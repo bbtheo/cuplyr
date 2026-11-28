@@ -14,9 +14,15 @@ namespace {
 // found but can't be used (exclusive mode, busy, out of memory) does.
 int g_query_error = 0;
 
+// A real failure is cleared from CUDA's last-error slot here, for every caller:
+// libcudf's CUDF_CHECK_CUDA would otherwise pick it up at its next check
+// (cudaGetLastError() resets non-sticky errors; a sticky one stays, and the
+// device then reports it again on every query).
 cudaError_t query_mem(size_t* free_mem, size_t* total_mem) {
     if (g_query_error != 0) return static_cast<cudaError_t>(g_query_error);
-    return cudaMemGetInfo(free_mem, total_mem);
+    cudaError_t err = cudaMemGetInfo(free_mem, total_mem);
+    if (err != cudaSuccess) cudaGetLastError();
+    return err;
 }
 
 std::string error_text(cudaError_t err) {
@@ -65,7 +71,6 @@ List gpu_info() {
     if (err == cudaSuccess) err = cudaGetDeviceProperties(&prop, device_id);
     if (err == cudaSuccess) err = query_mem(&free_mem, &total_mem);
     if (err != cudaSuccess) {
-        cudaGetLastError();  // clear the sticky error state of the failed call
         return List::create(
             Named("available") = false,
             Named("device_count") = device_count,

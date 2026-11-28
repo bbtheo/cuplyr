@@ -449,7 +449,7 @@ memory_resource_config <- function() {
 
   initial <- cuplyr_opt("pool_initial")
   if (is.na(initial)) {
-    free <- tryCatch(gpu_info()$free_memory, error = function(e) 0)
+    free <- tryCatch(gpu_info()$free_memory, error = function(e) 0) %||% 0
     initial <- min(2^30, 0.25 * free)
   }
 

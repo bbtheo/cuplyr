@@ -114,10 +114,19 @@ opt_parse_pool <- function(x, env = FALSE) {
   if (isFALSE(x)) {
     return(FALSE)
   }
-  if (!is.atomic(x) || length(x) == 0L) {
+  if (length(x) == 0L || !(is.atomic(x) || is.list(x))) {
     return(cuplyr_invalid)
   }
-  flag <- tolower(trimws(as.character(x[[1L]])))
+  # (a list reads as its first element, as before; a list holding a function
+  # or a symbol has no flag to read)
+  first <- x[[1L]]
+  if (!is.atomic(first) || length(first) != 1L) {
+    return(cuplyr_invalid)
+  }
+  flag <- tolower(trimws(as.character(first)))
+  if (is.na(flag)) {
+    return(cuplyr_invalid)
+  }
   if (flag %in% c("0", "false", "no", "off")) {
     FALSE
   } else if (flag %in% c("1", "true", "yes", "on")) {

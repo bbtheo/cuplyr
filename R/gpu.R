@@ -77,10 +77,10 @@ gpu_disabled <- function() {
 #' }
 #'
 #' If no GPU is available, returns `list(available = FALSE, device_count = 0)`.
-#' If a device exists but can't be queried (exclusive mode, busy, out of
-#' memory), it returns `available = FALSE`, the `device_count` and the `error`.
 #' The same happens when the `CUPLYR_DISABLE_GPU` testing switch is on, see
-#' [has_gpu()].
+#' [has_gpu()]. If a device exists but can't be queried (exclusive mode, busy,
+#' out of memory), it returns `available = FALSE`, the `device_count` and the
+#' `error`.
 #'
 #' @details
 #' ## Compute capability
@@ -163,10 +163,16 @@ show_gpu <- function() {
     if (is.character(info$error) && length(info$error) == 1L) {
       cat("\nThe device could not be queried:", info$error, "\n")
     }
-    cat("\nPossible reasons:\n")
-    cat("- No NVIDIA GPU installed\n")
-    cat("- CUDA drivers not installed\n")
-    cat("- GPU in use by another process (exclusive mode)\n")
+    if (is.character(info$error) && length(info$error) == 1L) {
+      cat("\nA device exists but can't be used. Possible reasons:\n")
+      cat("- GPU in use by another process (exclusive mode)\n")
+      cat("- GPU in a bad state or out of memory\n")
+    } else {
+      cat("\nPossible reasons:\n")
+      cat("- No NVIDIA GPU installed\n")
+      cat("- CUDA drivers not installed\n")
+      cat("- GPU in use by another process (exclusive mode)\n")
+    }
   }
 
   invisible(info)

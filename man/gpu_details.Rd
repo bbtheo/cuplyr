@@ -22,10 +22,10 @@ error, as \code{"<error name>: <message>"}. No size fields come with it.}
 }
 
 If no GPU is available, returns \code{list(available = FALSE, device_count = 0)}.
-If a device exists but can't be queried (exclusive mode, busy, out of
-memory), it returns \code{available = FALSE}, the \code{device_count} and the \code{error}.
 The same happens when the \code{CUPLYR_DISABLE_GPU} testing switch is on, see
-\code{\link[=has_gpu]{has_gpu()}}.
+\code{\link[=has_gpu]{has_gpu()}}. If a device exists but can't be queried (exclusive mode, busy,
+out of memory), it returns \code{available = FALSE}, the \code{device_count} and the
+\code{error}.
 }
 \description{
 Retrieves comprehensive information about the available GPU including
