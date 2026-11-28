@@ -155,3 +155,21 @@ test_that("a function or symbol in a load-time option warns as invalid and keeps
     expect_identical(out$resource, "async", label = label)
   }
 })
+
+test_that("readable values keep their meaning: a list holding a flag still reads as that flag", {
+  for (case in list(list(value = list(FALSE), want = FALSE),
+                    list(value = list("off"), want = FALSE),
+                    list(value = list(TRUE), want = TRUE),
+                    list(value = FALSE, want = FALSE),
+                    list(value = "no", want = FALSE),
+                    list(value = 0, want = FALSE))) {
+    r <- p76_read("memory_pool", case$value)
+    label <- paste("cuplyr.memory_pool =", paste(deparse(case$value), collapse = ""))
+    expect_null(r$error, label = label)
+    expect_identical(r$value, case$want, label = label)
+    expect_length(r$warnings, 0L)
+  }
+  r <- p76_read("memory_resource", list("pool"))
+  expect_identical(r$value, "pool")
+  expect_length(r$warnings, 0L)
+})

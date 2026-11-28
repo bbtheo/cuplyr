@@ -54,6 +54,8 @@ test_that("gpu_details() reports no GPU and the CUDA error, not a 0-byte device"
     expect_type(info$error, "character")
     expect_length(info$error, 1L)
     expect_match(info$error, "cudaErrorDevicesUnavailable", fixed = TRUE)
+    # the device was found; only its memory query failed
+    expect_gte(info$device_count, 1L)
     # no made-up sizes
     expect_true(is.null(info$total_memory) || is.na(info$total_memory))
     expect_true(is.null(info$free_memory) || is.na(info$free_memory))
@@ -98,11 +100,18 @@ test_that("gpu_memory_state() reports no memory figures while the query fails", 
 test_that("loading with a device that can't be queried records no GPU", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.gpu_available = NULL)
+  installs <- 0L
   local({
+    local_mocked_bindings(memory_resource_install = function() {
+      installs <<- installs + 1L
+      invisible("async")
+    })
     p76_local_query_error()
     cuplyr:::.onLoad(NULL, "cuplyr")
   })
   expect_false(getOption("cuplyr.gpu_available"))
+  # no memory resource set-up for a device that can't be used
+  expect_identical(installs, 0L)
 })
 
 test_that("the attach message names the failed query instead of a 0 GB GPU", {
