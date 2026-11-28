@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# fetch-wheels [--lock FILE] [--cache DIR] [--build] [--no-patchelf] DEST
+#
+# Lays out the RAPIDS/CUDA runtime that cuplyr loads in place of a conda
+# environment, from the PyPI wheels pinned in a lock (default
+# wheels-linux-x86_64.tsv next to this script; see lock-wheels). No Python and
+# nothing installed: the script writes the download cache and DEST, that is all.
+#
+#   DEST/lib/            the `runtime` rows' members, flat, each sha256-checked
+#   DEST/include/        with --build: every wheel's include/ tree, merged
+#   DEST/lib/            with --build: also the `build` rows' library members
+#   DEST/tools/          the `tool` rows' members (patchelf), executable
+#   DEST/inventory.tsv   file, size, sha256 of every file under DEST/lib; last
+#
+# Each wheel is checked against the lock's size, then sha256 (a verified wheel in
+# the cache is reused; a cached one that fails is fetched again; a download that
+# fails is deleted and the run stops). Unless --no-patchelf every runtime
+# library gets RPATH $ORIGIN (--force-rpath: DT_RPATH, which LD_LIBRARY_PATH
+# cannot override) from the lock's patchelf. Every NEEDED entry must then be in
+# lib/ or on a short system allowlist, and no libcuda, libcudart.so or libcufile
+# is ever bundled. DEST is built in a staging directory beside it and renamed
+# into place only when everything passed; an existing DEST is replaced only if
+# it has an inventory.tsv (so it is a previous run's). The default cache is
+# $(dirname DEST)/wheels. Needs curl, unzip, sha256sum and readelf.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+lock="$here/wheels-linux-x86_64.tsv"
+cache=""
+build=0
+patch=1
+dest=""
+
+die() { echo "fetch-wheels: error: $*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --lock) [ $# -ge 2 ] || die "--lock needs a file"; lock="$2"; shift 2 ;;
+        --cache) [ $# -ge 2 ] || die "--cache needs a directory"; cache="$2"; shift 2 ;;
+        --build) build=1; shift ;;
+        --no-patchelf) patch=0; shift ;;
+        -h|--help) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) die "unknown option: $1" ;;
+        *) [ -z "$dest" ] || die "more than one DEST given"; dest="$1"; shift ;;
+    esac
+done
+[ -n "$dest" ] || die "usage: fetch-wheels [--lock FILE] [--cache DIR] [--build] [--no-patchelf] DEST"
+[ -f "$lock" ] || die "lock file not found: $lock"
+for tool in curl unzip sha256sum readelf; do
+    command -v "$tool" >/dev/null || die "$tool is required"
+done
+
+# DEST and the cache as absolute paths (they may not exist yet)
+abs() { mkdir -p "$(dirname "$1")" && echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
+dest="$(abs "$dest")"
+cache="$(abs "${cache:-$(dirname "$dest")/wheels}")"
+
+# An existing DEST must be a previous run's (it has an inventory.tsv).
+if [ -e "$dest" ] && [ ! -f "$dest/inventory.tsv" ]; then
+    die "$dest exists and has no inventory.tsv, so it is not a fetch-wheels prefix; remove it or pick another DEST"
+fi
+
+# --- the lock -------------------------------------------------------------------
+
+columns=(role component package version filename url size sha256 members)
+IFS= read -r header < "$lock" || true
+header="${header%$'\r'}"
+want_header="$(IFS=$'\t'; echo "${columns[*]}")"
+[ "$header" = "$want_header" ] \
+    || die "$lock must start with the header line: ${columns[*]} (tab-separated; found: ${header//$'\t'/ })"
+
+declare -a r_role r_pkg r_file r_url r_size r_sha r_members
+n=0
+while IFS=$'\t' read -r role component package version filename url size sha256 members; do
+    [ -n "$role" ] || continue
+    for field in "$component" "$package" "$version" "$filename" "$url" "$size" "$sha256" "$members"; do
+        [ -n "$field" ] || die "$lock: an empty field in the row for ${package:-?}"
+    done
+    case "$role" in runtime|build|tool) ;; *) die "$lock: unknown role '$role' for $package" ;; esac
+    case "$url" in
+        https://*|file://*) ;;
+        http://*) die "$lock: $filename: only https:// (or file://) URLs are fetched, not $url" ;;
+        *) die "$lock: $filename: URL must be https://, not $url" ;;
+    esac
+    [[ "$size" =~ ^[0-9]+$ ]] || die "$lock: $filename: bad size '$size'"
+    [[ "$sha256" =~ ^[0-9a-f]{64}$ ]] || die "$lock: $filename: bad sha256 '$sha256'"
+    r_role[n]="$role"; r_pkg[n]="$package"; r_file[n]="$filename"; r_url[n]="$url"
+    r_size[n]="$size"; r_sha[n]="$sha256"; r_members[n]="$members"
+    n=$((n + 1))
+done < <(tail -n +2 "$lock" | tr -d '\r')
+[ "$n" -gt 0 ] || die "$lock has no rows"
+
+# rows to use: runtime and tool always, build only with --build
+use() { [ "${r_role[$1]}" != build ] || [ "$build" = 1 ]; }
+
+# never bundle the driver, a shared CUDA runtime or cuFile
+for ((i = 0; i < n; i++)); do
+    use "$i" || continue
+    IFS=',' read -r -a ms <<<"${r_members[$i]}"
+    for m in "${ms[@]}"; do
+        b="$(basename "${m%=*}")"
+        case "$b" in
+            libcuda.so*|libcudart.so*|libcufile*)
+                die "${r_pkg[$i]}: refusing to bundle $b (the driver, the shared CUDA runtime and cuFile are never bundled)" ;;
+        esac
+    done
+done
+
+patchelf_row=-1
+for ((i = 0; i < n; i++)); do
+    if [ "${r_role[$i]}" = tool ] && [ "${r_pkg[$i]}" = patchelf ]; then patchelf_row=$i; fi
+done
+if [ "$patch" = 1 ] && [ "$patchelf_row" -lt 0 ]; then
+    die "the lock has no patchelf row (role tool, package patchelf); add one or pass --no-patchelf"
+fi
+
+# --- download and verify ---------------------------------------------------------
+
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+
+# 0 when $1 has the lock's size and sha256 for row $2; else says which check failed
+wheel_check() {
+    local f="$1" i="$2" actual
+    actual="$(stat -c %s "$f")"
+    if [ "$actual" != "${r_size[$i]}" ]; then
+        echo "size ($actual bytes, the lock says ${r_size[$i]})"
+        return 1
+    fi
+    actual="$(sha "$f")"
+    if [ "$actual" != "${r_sha[$i]}" ]; then
+        echo "sha256 ($actual, the lock says ${r_sha[$i]})"
+        return 1
+    fi
+}
+
+mkdir -p "$cache"
+for ((i = 0; i < n; i++)); do
+    use "$i" || continue
+    whl="$cache/${r_file[$i]}"
+    if [ -f "$whl" ]; then
+        if why="$(wheel_check "$whl" "$i")"; then
+            echo "cached   ${r_file[$i]}"
+            continue
+        fi
+        echo "cached ${r_file[$i]} fails its $why; fetching it again"
+        rm -f "$whl"
+    fi
+    echo "fetching ${r_file[$i]}"
+    part="$whl.part.$$"
+    if ! curl -fsSL --proto '=https,file' --proto-redir '=https' -o "$part" "${r_url[$i]}"; then
+        rm -f "$part"
+        die "could not download ${r_file[$i]} from ${r_url[$i]}"
+    fi
+    if ! why="$(wheel_check "$part" "$i")"; then
+        rm -f "$part"
+        die "${r_file[$i]} fails the lock's $why; deleted"
+    fi
+    mv "$part" "$whl"
+done
+
+# --- stage -----------------------------------------------------------------------
+
+stage="$(dirname "$dest")/.$(basename "$dest").staging.$$"
+old=""
+finished=0
+cleanup() {
+    rm -rf "$stage"
+    if [ "$finished" = 0 ] && [ -n "$old" ] && [ -d "$old" ] && [ ! -e "$dest" ]; then
+        mv "$old" "$dest"
+    fi
+    if [ -n "$old" ] && [ -d "$old" ]; then rm -rf "$old"; fi
+}
+trap cleanup EXIT
+rm -rf "$stage"
+mkdir -p "$stage/lib"
+
+runtime_libs=()
+for ((i = 0; i < n; i++)); do
+    use "$i" || continue
+    whl="$cache/${r_file[$i]}"
+    listing="$(unzip -Z1 "$whl")"
+    IFS=',' read -r -a ms <<<"${r_members[$i]}"
+    for entry in "${ms[@]}"; do
+        path="${entry%=*}"
+        want="${entry##*=}"
+        [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "${r_pkg[$i]}: member entry '$entry' is not path=sha256"
+        grep -Fxq -- "$path" <<<"$listing" || die "${r_file[$i]} has no member $path"
+        base="$(basename "$path")"
+        case "${r_role[$i]}" in
+            tool) target="$stage/tools/$base" ;;
+            runtime) target="$stage/lib/$base" ;;
+            # a header of a build wheel is only checked; it comes in with the include/ trees
+            build) if [[ "/$path" == */include/* ]]; then target="$stage/.check.$$"; else target="$stage/lib/$base"; fi ;;
+        esac
+        mkdir -p "$(dirname "$target")"
+        [ ! -e "$target" ] || die "two members would both become $target ($path)"
+        unzip -p "$whl" "$path" > "$target"
+        got="$(sha "$target")"
+        [ "$got" = "$want" ] || die "$path from ${r_file[$i]} has sha256 $got, the lock says $want"
+        case "${r_role[$i]}" in
+            tool) chmod 755 "$target" ;;
+            runtime) chmod 755 "$target"; runtime_libs+=("$base") ;;
+            build) if [ "$target" = "$stage/.check.$$" ]; then rm -f "$target"; else chmod 644 "$target"; fi ;;
+        esac
+    done
+
+    if [ "$build" = 1 ]; then
+        # every include/ tree in the wheel, merged (overlaps are byte-identical)
+        roots="$(awk '{ s = "/" $0; i = index(s, "/include/"); if (i) print substr(s, 2, i + 6) }' <<<"$listing" | sort -u)"
+        while IFS= read -r root; do
+            [ -n "$root" ] || continue
+            scratch="$stage/.include.$$"
+            rm -rf "$scratch"; mkdir -p "$scratch" "$stage/include"
+            unzip -q -o "$whl" "$root/*" -d "$scratch"
+            cp -a "$scratch/$root/." "$stage/include/"
+            rm -rf "$scratch"
+        done <<<"$roots"
+    fi
+done
+
+# --- patch, validate -------------------------------------------------------------
+
+if [ "$patch" = 1 ]; then
+    for base in "${runtime_libs[@]}"; do
+        "$stage/tools/patchelf" --force-rpath --set-rpath '$ORIGIN' "$stage/lib/$base" \
+            || die "patchelf failed on $base"
+    done
+fi
+
+allow=" libc.so.6 libm.so.6 libdl.so.2 librt.so.1 libpthread.so.0 ld-linux-x86-64.so.2 libstdc++.so.6 libgcc_s.so.1 libz.so.1 libcuda.so.1 "
+for base in "${runtime_libs[@]}"; do
+    needed="$(readelf -d "$stage/lib/$base" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')" \
+        || die "readelf failed on $base"
+    while IFS= read -r dep; do
+        [ -n "$dep" ] || continue
+        [ -e "$stage/lib/$dep" ] && continue
+        case "$allow" in *" $dep "*) continue ;; esac
+        die "$base needs $dep, which is neither bundled in lib/ nor an allowed system library"
+    done <<<"$needed"
+done
+
+# --- inventory, then move into place ---------------------------------------------
+
+{
+    printf 'file\tsize\tsha256\n'
+    while IFS= read -r f; do
+        printf '%s\t%s\t%s\n' "$f" "$(stat -c %s "$stage/$f")" "$(sha "$stage/$f")"
+    done < <(cd "$stage" && find lib -type f | LC_ALL=C sort)
+} > "$stage/inventory.tsv.part"
+mv "$stage/inventory.tsv.part" "$stage/inventory.tsv"
+
+if [ -e "$dest" ]; then
+    old="$(dirname "$dest")/.$(basename "$dest").old.$$"
+    mv "$dest" "$old"
+fi
+mv "$stage" "$dest"
+finished=1
+echo "fetch-wheels: wrote $dest ($(find "$dest/lib" -type f | wc -l) files in lib/)"

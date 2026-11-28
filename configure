@@ -86,6 +86,108 @@ detect_distro() {
 }
 DISTRO=$(detect_distro)
 
+# Read the libcudf version (X.YY.Z) from its version_config.hpp. Defined up here
+# so the wheel mode below and the default path share one check.
+read_cudf_version() {
+    local header="$1"
+    [ -f "$header" ] || return 1
+    local major minor patch
+    major=$(sed -n 's/^[[:space:]]*#[[:space:]]*define[[:space:]][[:space:]]*CUDF_VERSION_MAJOR[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$header" | head -n1)
+    minor=$(sed -n 's/^[[:space:]]*#[[:space:]]*define[[:space:]][[:space:]]*CUDF_VERSION_MINOR[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$header" | head -n1)
+    patch=$(sed -n 's/^[[:space:]]*#[[:space:]]*define[[:space:]][[:space:]]*CUDF_VERSION_PATCH[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$header" | head -n1)
+    [ -n "$major" ] && [ -n "$minor" ] || return 1
+    # 10# reads zero-padded values such as 08 as decimal; %02d writes the
+    # minor as RAPIDS does (26.02.0, not 26.2.0)
+    printf '%d.%02d.%d\n' "$((10#$major))" "$((10#$minor))" "$((10#${patch:-0}))"
+}
+
+# major.minor as one integer (26.02 -> 26002), safe for zero-padded minors
+series_key() {
+    local major="${1%%.*}" minor="${1#*.}"
+    echo "$((10#$major * 1000 + 10#$minor))"
+}
+
+# Opt-in wheel mode (#177): CUPLYR_WHEEL_PREFIX names a prefix laid out by
+# tools/binding/fetch-wheels --build from the RAPIDS/CUDA wheels on PyPI
+# (headers in include/, libraries in lib/). The binding is compiled and linked
+# against that prefix alone, with the CUDA runtime linked statically (it finds
+# the driver, libcuda.so.1, when it starts), so there is no CUDA toolkit, nvcc,
+# conda environment, CUDF_HOME or CUDA_HOME in play. The prefix goes on DT_RPATH
+# (--disable-new-dtags), so LD_LIBRARY_PATH cannot swap a library under it.
+if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
+    WHEEL_PREFIX="$CUPLYR_WHEEL_PREFIX"
+    if [ ! -d "$WHEEL_PREFIX" ]; then
+        echo "ERROR: CUPLYR_WHEEL_PREFIX is not a directory: $WHEEL_PREFIX" >&2
+        echo "       Lay one out with: tools/binding/fetch-wheels --build $WHEEL_PREFIX" >&2
+        exit 1
+    fi
+    WHEEL_PREFIX="$(cd "$WHEEL_PREFIX" && pwd)"
+
+    # RMM's headers: rmm/rmm.hpp is gone in RMM 26.10, rmm/device_buffer.hpp is
+    # in every release
+    WHEEL_RMM_HEADER="include/rmm/device_buffer.hpp"
+    [ -f "$WHEEL_PREFIX/include/rmm/rmm.hpp" ] && WHEEL_RMM_HEADER="include/rmm/rmm.hpp"
+    for wheel_file in include/cudf/types.hpp "$WHEEL_RMM_HEADER" include/cuda_runtime_api.h \
+                      lib/libcudf.so lib/libcudart_static.a; do
+        if [ ! -f "$WHEEL_PREFIX/$wheel_file" ]; then
+            {
+                echo "ERROR: CUPLYR_WHEEL_PREFIX=$WHEEL_PREFIX has no $wheel_file."
+                echo ""
+                if [ "$wheel_file" = lib/libcudart_static.a ] || [ "$wheel_file" = include/cuda_runtime_api.h ]; then
+                    echo "The static CUDA runtime and the CUDA headers come from the build wheels."
+                fi
+                echo "Lay the prefix out with the build members included:"
+                echo "  tools/binding/fetch-wheels --build $WHEEL_PREFIX"
+            } >&2
+            exit 1
+        fi
+    done
+
+    if WHEEL_CUDF_VERSION=$(read_cudf_version "$WHEEL_PREFIX/include/cudf/version_config.hpp"); then
+        if [ "$(series_key "${WHEEL_CUDF_VERSION%.*}")" -lt "$(series_key "$CUDF_MIN_VERSION")" ]; then
+            echo "ERROR: libcudf $WHEEL_CUDF_VERSION in $WHEEL_PREFIX, but cuplyr needs libcudf >=$CUDF_MIN_VERSION." >&2
+            echo "       Re-run tools/binding/fetch-wheels --build with a lock that pins RAPIDS $CUDF_INSTALL_VERSION." >&2
+            exit 1
+        fi
+        echo "Found libcudf version: $WHEEL_CUDF_VERSION"
+    else
+        echo "WARNING: could not read the libcudf version from $WHEEL_PREFIX/include/cudf/version_config.hpp" >&2
+    fi
+
+    WHEEL_CCCL_INCLUDE=""
+    if [ -f "$WHEEL_PREFIX/include/rapids/cuda/stream_ref" ]; then
+        WHEEL_CCCL_INCLUDE="$WHEEL_PREFIX/include/rapids"
+    elif [ -f "$WHEEL_PREFIX/include/cuda/stream_ref" ]; then
+        WHEEL_CCCL_INCLUDE="$WHEEL_PREFIX/include"
+    fi
+    WHEEL_WERROR_FLAG=""
+    if werror_deprecated; then
+        WHEEL_WERROR_FLAG="-Werror=deprecated-declarations"
+    fi
+    WHEEL_PKG_LIBS="-L$WHEEL_PREFIX/lib -Wl,--disable-new-dtags -Wl,-rpath,$WHEEL_PREFIX/lib -lcudf -lrmm -l:libcudart_static.a -ldl -lrt -lpthread"
+
+    echo "Wheel mode: building against $WHEEL_PREFIX (static CUDA runtime, no toolkit)"
+    sed -e "s|^CUDA_HOME=.*|CUDA_HOME=$WHEEL_PREFIX|" \
+        -e "s|@CUDA_INCLUDE@|$WHEEL_PREFIX/include|g" \
+        -e "s|@CUDA_DRIVER_LIB@||g" \
+        -e "s|@CUDA_DRIVER_RPATH_FLAG@||g" \
+        -e "s|@CUDA_RUNTIME_LIB@|$WHEEL_PREFIX/lib|g" \
+        -e "s|@CUDF_INCLUDE@|$WHEEL_PREFIX/include|g" \
+        -e "s|@CUDF_LIB@|$WHEEL_PREFIX/lib|g" \
+        -e "s|@RMM_INCLUDE@|$WHEEL_PREFIX/include|g" \
+        -e "s|@CCCL_INCLUDE@|$WHEEL_CCCL_INCLUDE|g" \
+        -e "s|@RAPIDS_RPATHS@|$WHEEL_PREFIX/lib|g" \
+        -e "s|@WERROR_DEPRECATED_FLAG@|$WHEEL_WERROR_FLAG|g" \
+        -e "s|^PKG_LIBS=.*|PKG_LIBS=$WHEEL_PKG_LIBS|" \
+        src/Makevars.in > src/Makevars
+
+    echo ""
+    echo "Configuration complete. Generated src/Makevars:"
+    cat src/Makevars
+    echo ""
+    exit 0
+fi
+
 # The cuDF prefix CUDF_HOME points at: CUDF_HOME itself, or for a pip wheel
 # (.../lib/pythonX.Y/site-packages/libcudf) the environment four levels up.
 # Fails if CUDF_HOME is unset or neither holds the cudf headers.
@@ -439,25 +541,6 @@ echo "Found libcudf at: $CUDF_PREFIX"
 
 # Check the libcudf version before anything else is derived from it, so an
 # unsupported RAPIDS fails here and not in the compiler.
-read_cudf_version() {
-    local header="$1"
-    [ -f "$header" ] || return 1
-    local major minor patch
-    major=$(sed -n 's/^[[:space:]]*#[[:space:]]*define[[:space:]][[:space:]]*CUDF_VERSION_MAJOR[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$header" | head -n1)
-    minor=$(sed -n 's/^[[:space:]]*#[[:space:]]*define[[:space:]][[:space:]]*CUDF_VERSION_MINOR[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$header" | head -n1)
-    patch=$(sed -n 's/^[[:space:]]*#[[:space:]]*define[[:space:]][[:space:]]*CUDF_VERSION_PATCH[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$header" | head -n1)
-    [ -n "$major" ] && [ -n "$minor" ] || return 1
-    # 10# reads zero-padded values such as 08 as decimal; %02d writes the
-    # minor as RAPIDS does (26.02.0, not 26.2.0)
-    printf '%d.%02d.%d\n' "$((10#$major))" "$((10#$minor))" "$((10#${patch:-0}))"
-}
-
-# major.minor as one integer (26.02 -> 26002), safe for zero-padded minors
-series_key() {
-    local major="${1%%.*}" minor="${1#*.}"
-    echo "$((10#$major * 1000 + 10#$minor))"
-}
-
 CUDF_VERSION_HEADER="$CUDF_PREFIX/include/cudf/version_config.hpp"
 if CUDF_VERSION=$(read_cudf_version "$CUDF_VERSION_HEADER"); then
     CUDF_SERIES="${CUDF_VERSION%.*}"
