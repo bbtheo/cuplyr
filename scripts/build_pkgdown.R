@@ -16,8 +16,6 @@
 if (Sys.getenv("XDG_CACHE_HOME") == "") {
   Sys.setenv(XDG_CACHE_HOME = "/tmp")
 }
-pkgload::load_all(".", export_all = FALSE, helpers = FALSE, quiet = TRUE)
-
 source("tools/vignettes-lib.R")
 vignette_files <- list.files("vignettes", pattern = "[.]Rmd$", full.names = TRUE)
 committed <- lapply(vignette_files, function(f) readBin(f, "raw", file.size(f)))
@@ -28,8 +26,11 @@ restore_vignettes <- function() {
 }
 
 tryCatch({
-  cuplyr_knit_vignettes("vignettes")
+  # Each source is knitted in its own fresh R session, which loads this checkout
+  # itself, before this process loads it (and takes its share of GPU memory).
+  cuplyr_knit_vignettes("vignettes", pkg = ".")
 
+  pkgload::load_all(".", export_all = FALSE, helpers = FALSE, quiet = TRUE)
   pkgdown::clean_site(force = TRUE)
   pkg <- pkgdown::as_pkgdown(".")
   pkgdown::init_site(pkg)

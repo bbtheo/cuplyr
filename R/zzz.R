@@ -79,7 +79,7 @@ NULL
   if (gpu_disabled()) {
     packageStartupMessage(
       "cuplyr: GPU-accelerated data manipulation\n",
-      "The GPU is disabled (CUPLYR_DISABLE_GPU is set). Package will not function correctly."
+      "The GPU is switched off by CUPLYR_DISABLE_GPU."
     )
     return(invisible())
   }

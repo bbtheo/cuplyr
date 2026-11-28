@@ -1734,6 +1734,9 @@ expect_equal(
 )
 ```
 
+### Vignettes, examples and the no-GPU switch (#138)
+The vignettes ship precomputed. `vignettes/<name>.Rmd.orig` is the source; `vignettes/<name>.Rmd` is the same text with every chunk run on the GPU and its output written in as plain Markdown (no chunks, no inline code), so building or reading it needs no GPU. After editing a source, or when the output it shows is out of date, run `tools/vignettes-knit [name...]` and commit the `.Rmd` files. `cuplyr_knit_vignettes()` (`tools/vignettes-lib.R`) knits each source in its own fresh Rscript, which loads the checkout with `export_all = FALSE, helpers = FALSE`, so a vignette shows what a new session prints and not the state the one before it left (options, the memory pool, attached packages). `scripts/build_pkgdown.R` (`tools/site`) knits the sources the same way, so the site shows live output, and puts the committed `.Rmd` files back when it ends, also on error. Help-page examples that need the device carry `@examplesIf has_gpu()`. `CUPLYR_DISABLE_GPU=true` (or `1`) makes `has_gpu()` FALSE, `gpu_details()` report no GPU, and `.onLoad` skip the device query and the memory-resource set-up (`gpu_disabled()`, `R/gpu.R`, read on every call). `tools/check --no-gpu` runs R CMD check with that switch and an empty `CUDA_VISIBLE_DEVICES`, with vignettes built, so an example or vignette that touches the GPU unguarded fails. `test-parity-138-no-gpu.R` pins all of it, including that the shipped `.Rmd` matches a fresh knit of its source apart from the `#>` output lines.
+
 ## Code Review Checklist
 
 Before merging dev to main, verify:

@@ -23,8 +23,8 @@
 #' loading cuplyr skip the device query and the memory resource set-up. Any
 #' other value, or leaving it unset, leaves the check on. The variable is read
 #' on every call. It exists to test code, examples and vignettes as they run
-#' where no GPU is present; it changes only what cuplyr reports, so GPU code
-#' that you call directly still runs.
+#' where no GPU is present. It changes what cuplyr reports and skips the set-up
+#' at load; it does not stop GPU code that you call directly.
 #'
 #' @seealso
 #' \code{\link{gpu_details}} for detailed GPU information,
@@ -49,7 +49,9 @@ has_gpu <- function() {
 # case). Read on every call and never cached, so a switch set after the package
 # loaded is honoured; has_gpu(), gpu_details(), .onLoad and .onAttach all ask it.
 gpu_disabled <- function() {
-  tolower(Sys.getenv("CUPLYR_DISABLE_GPU", "")) %in% c("true", "1")
+  # useBytes: an invalid UTF-8 value must not make this (and so .onLoad) fail
+  grepl("^(true|1)$", Sys.getenv("CUPLYR_DISABLE_GPU", ""),
+        ignore.case = TRUE, useBytes = TRUE)
 }
 
 #' Get detailed GPU information

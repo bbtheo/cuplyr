@@ -18,6 +18,17 @@ write the same dplyr code. Only the table type changes.
 ``` r
 library(cuplyr)
 library(dplyr)
+#> 
+#> Attaching package: 'dplyr'
+#> The following objects are masked from 'package:cuplyr':
+#> 
+#>     bind_cols, bind_rows
+#> The following objects are masked from 'package:stats':
+#> 
+#>     filter, lag
+#> The following objects are masked from 'package:base':
+#> 
+#>     intersect, setdiff, setequal, union
 ```
 
 The GPU pays off on large data, usually above 10 million rows. Below about
@@ -134,8 +145,8 @@ show_query(pipeline)       # the plan, as R code
 #> mutate(x = hp * 2)
 ```
 
-Errors such as a missing column or a type mismatch still appear at the verb that
-causes them, not at `collect()`:
+Errors such as a missing column still appear at the verb that causes them, not
+at `collect()`:
 
 
 ``` r
@@ -144,24 +155,11 @@ try(tbl_gpu(mtcars) |> filter(nonexistent_column > 5))
 #>   ℹ In argument: `nonexistent_column > 5`.
 #> Caused by error:
 #> ! object 'nonexistent_column' not found
-try(tbl_gpu(mtcars) |> filter(mpg > "not a number"))
-#> # A tbl_gpu: 0 × 11
-#> $ mpg  <dbl> 
-#> $ cyl  <dbl> 
-#> $ disp <dbl> 
-#> $ hp   <dbl> 
-#> $ drat <dbl> 
-#> $ wt   <dbl> 
-#> $ qsec <dbl> 
-#> $ vs   <dbl> 
-#> $ am   <dbl> 
-#> $ gear <dbl> 
-#> $ carb <dbl>
 ```
 
-Printing a lazy table runs the plan and shows the first rows under a
-`# A tbl_gpu [lazy]:` header. It keeps no result, so printing twice runs the plan
-twice.
+Printing a lazy table runs the plan and shows the first rows. A lazy table with
+pending steps has a `# A tbl_gpu [lazy]:` header. Printing keeps no result, so
+printing twice runs the plan twice.
 
 In eager mode each verb runs right away, which helps when you step through a
 pipeline:
@@ -210,28 +208,28 @@ gpu_memory_state()
 #> [1] 12418416640
 #> 
 #> $free_bytes
-#> [1] 11586174976
+#> [1] 10595663872
 #> 
 #> $used_bytes
-#> [1] 832241664
+#> [1] 1822752768
 #> 
 #> $total_gb
 #> [1] 12.41842
 #> 
 #> $free_gb
-#> [1] 11.58617
+#> [1] 10.59566
 #> 
 #> $used_gb
-#> [1] 0.8322417
+#> [1] 1.822753
 #> 
 #> $resource
 #> [1] "async"
 #> 
 #> $pool_bytes
-#> [1] 33554432
+#> [1] 1073741824
 #> 
 #> $pool_used_bytes
-#> [1] 1141194
+#> [1] 19392
 ```
 
 

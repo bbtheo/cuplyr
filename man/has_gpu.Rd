@@ -31,8 +31,8 @@ device, makes \code{\link[=gpu_details]{gpu_details()}} and \code{\link[=show_gp
 loading cuplyr skip the device query and the memory resource set-up. Any
 other value, or leaving it unset, leaves the check on. The variable is read
 on every call. It exists to test code, examples and vignettes as they run
-where no GPU is present; it changes only what cuplyr reports, so GPU code
-that you call directly still runs.
+where no GPU is present. It changes what cuplyr reports and skips the set-up
+at load; it does not stop GPU code that you call directly.
 }
 }
 \examples{

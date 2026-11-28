@@ -24,6 +24,17 @@ timings, see `vignette("performance", package = "cuplyr")`.
 ``` r
 library(cuplyr)
 library(dplyr)
+#> 
+#> Attaching package: 'dplyr'
+#> The following objects are masked from 'package:cuplyr':
+#> 
+#>     bind_cols, bind_rows
+#> The following objects are masked from 'package:stats':
+#> 
+#>     filter, lag
+#> The following objects are masked from 'package:base':
+#> 
+#>     intersect, setdiff, setequal, union
 ```
 
 ## Reading the plan

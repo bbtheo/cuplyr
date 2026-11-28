@@ -109,17 +109,16 @@ has_pending_ops(pipeline)  # TRUE
 show_query(pipeline)       # the plan, as R code
 ```
 
-Errors such as a missing column or a type mismatch still appear at the verb that
-causes them, not at `collect()`:
+Errors such as a missing column still appear at the verb that causes them, not
+at `collect()`:
 
 ```{r errors, error=TRUE}
 try(tbl_gpu(mtcars) |> filter(nonexistent_column > 5))
-try(tbl_gpu(mtcars) |> filter(mpg > "not a number"))
 ```
 
-Printing a lazy table runs the plan and shows the first rows under a
-`# A tbl_gpu [lazy]:` header. It keeps no result, so printing twice runs the plan
-twice.
+Printing a lazy table runs the plan and shows the first rows. A lazy table with
+pending steps has a `# A tbl_gpu [lazy]:` header. Printing keeps no result, so
+printing twice runs the plan twice.
 
 In eager mode each verb runs right away, which helps when you step through a
 pipeline:

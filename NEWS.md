@@ -1,11 +1,13 @@
 # cuplyr (development version)
 
+* The vignettes installed with cuplyr now show real output, from a run on a
+  GPU, and building or reading them needs no GPU. Examples in the help pages
+  need a GPU and are skipped on a machine without one (#138).
+
 * `has_gpu()` follows a new testing switch: with the environment variable
   `CUPLYR_DISABLE_GPU` set to `"true"` or `"1"`, `has_gpu()` and `gpu_details()`
-  report no GPU, and loading cuplyr does not query the device. Examples that
-  need a GPU are guarded with `@examplesIf has_gpu()`, so they and the
-  vignettes build on a machine without one. The vignettes are precomputed on a
-  GPU from `vignettes/*.Rmd.orig` with real output (#138).
+  report no GPU, and loading cuplyr does not query the device or set up GPU
+  memory (#138).
 
 # cuplyr 0.2.0
 
