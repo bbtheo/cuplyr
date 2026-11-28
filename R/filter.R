@@ -412,6 +412,16 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   if (isTRUE(attr(dots, "needs_fallback"))) {
     return(filter_across_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement))
   }
+  # (#74) a min()/max(na.rm = TRUE) predicate goes to dplyr after the parse (the
+  # window plan below), and the parse folds the column-free calls of every dot
+  # (a grouped call was screened above): narm_screen()
+  if (length(verb_groups) == 0L && !rowwise) {
+    impure <- narm_screen(dots, current_schema(.data))
+    if (!is.null(impure)) {
+      return(filter_cpu_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
+                                 reason = impure))
+    }
+  }
 
   # Schema is stable across this whole call for every PLAIN dot: filter()
   # never adds/removes real columns. The one exception is Phase 5's

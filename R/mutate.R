@@ -205,7 +205,11 @@
 #'         na.rm = TRUE)` of an integer or logical runs on the CPU, because
 #'         dplyr makes the whole column a double when some group has no value
 #'         left. In `filter()` a `min()`/`max(x, na.rm = TRUE)` runs on the
-#'         CPU, so that dplyr names the predicate in its warning. `sd()` and
+#'         CPU, so that dplyr names the predicate in its warning. A call that
+#'         writes `min()`/`max()` with `na.rm` and also a call that reads no
+#'         column and is not known to be pure (`runif(1)`, a function of your
+#'         own) runs on the CPU, so that call is evaluated once, as in dplyr
+#'         (this applies to every verb). `sd()` and
 #'         `var()` with `na.rm = TRUE` run on the CPU, and so does `median()`
 #'         of a number (a `Date` or `POSIXct` one is on the GPU). `median()`
 #'         runs on the GPU for a double, `Date` or
@@ -581,6 +585,17 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
   .data <- cgid$data
   if (isTRUE(cgid$used)) orig_schema <- current_schema(.data)
   dots <- cgid$dots
+  # (#74) a min()/max(na.rm = TRUE) whose type is the data's, or whose warning
+  # the window plan can't name, sends the call to dplyr after the parse, which
+  # has folded the column-free calls of every dot by then (a grouped call was
+  # screened above): narm_screen()
+  if (!rowwise && length(verb_groups) == 0L) {
+    impure <- narm_screen(dots, orig_schema)
+    if (!is.null(impure)) {
+      return(mutate_expr_fallback(fallback_data, fallback_dots, .keep, before_quo, after_quo, by_quo,
+                                  reason = impure))
+    }
+  }
 
   # Phase 11, task L1: universal expression-level CPU fallback. Every dot is
   # parsed via the SAME ir_parse_quo()-driven parser as before -- the only

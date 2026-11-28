@@ -259,7 +259,15 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
     # quosure's `k`, see the splice rule after pronoun_call_name(), R/ir.R)
     # (its error names an unnamed dot as the user wrote it)
     unnamed <- !is_named[is_comp] & !unbound_ref[is_comp]
-    # (#74, narm_key_reason)
+    # (#74, narm_key_reason) The keys are parsed here and again by the
+    # mutate() below: screened first (narm_screen(), with this call's own
+    # collector for the mark)
+    prev <- fallback_reasons_open()
+    on.exit(fallback_reasons_close(prev), add = TRUE)
+    impure <- narm_screen(comp_dots, current_schema(working))
+    if (!is.null(impure)) {
+      return(group_by_fallback(impure))
+    }
     narm_dot <- narm_minmax_dot(comp_dots, current_schema(working))
     if (narm_dot > 0L) {
       return(group_by_fallback(narm_key_reason, notice_expr_text(comp_dots[[narm_dot]])))

@@ -211,3 +211,133 @@ test_that("#74: a key's min()/max(na.rm = TRUE) on the CPU names the key in its 
     expect_no_match(got$fallback, "for: (group_by|count|distinct|add_count)\\(\\)")
   }
 })
+
+# ---- round 4: a column-free call runs as often as dplyr runs it ----
+# A verb that parses a dot and then gives it to dplyr would run the dot's
+# column-free calls twice (the parse folds them, dplyr evaluates them again).
+# A call whose dots mention min()/max() with na.rm can be given up that way, so
+# one that also holds a call not known to be pure goes to dplyr unparsed.
+
+# How often `pipeline(d, f)` calls `f()`, for dplyr and for a tbl_gpu, eager
+# and lazy: the same each time.
+p74_evals <- function(df, pipeline) {
+  count_for <- function(d) {
+    cnt <- 0L
+    f <- function() {
+      cnt <<- cnt + 1L
+      0.4
+    }
+    suppressWarnings(suppressMessages(collect(pipeline(d, f))))
+    cnt
+  }
+  want <- count_for(tibble::as_tibble(df))
+  for (lazy in c(FALSE, TRUE)) {
+    expect_identical(count_for(tbl_gpu(df, lazy = lazy)), want,
+                     label = paste(if (lazy) "lazy" else "eager", "evaluations of f()"))
+  }
+  invisible(want)
+}
+
+# The result and the RNG state after `pipeline` under set.seed(1): dplyr's.
+p74_same_rng <- function(df, pipeline) {
+  withr::local_preserve_seed()
+  set.seed(1)
+  want <- tibble::as_tibble(suppressWarnings(pipeline(tibble::as_tibble(df))))
+  seed <- .Random.seed
+  for (lazy in c(FALSE, TRUE)) {
+    set.seed(1)
+    got <- tibble::as_tibble(suppressWarnings(suppressMessages(collect(pipeline(tbl_gpu(df, lazy = lazy))))))
+    expect_equal(got, want, ignore_attr = TRUE, info = paste("lazy:", lazy))
+    expect_identical(.Random.seed, seed, info = paste("lazy:", lazy))
+  }
+}
+
+test_that("#74: a column-free call next to min()/max(na.rm = TRUE) runs once (folded call)", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(0.1, 0.3, 0.5, 0.7, 0.9))
+  p74_evals(df, function(d, f) group_by(d, k = x > max(f(), na.rm = TRUE)))
+  p74_evals(df, function(d, f) add_count(d, wt = x * max(f(), na.rm = TRUE)))
+  p74_evals(df, function(d, f) count(d, k = x > max(f(), na.rm = TRUE)))
+  p74_evals(df, function(d, f) distinct(d, k = x > max(f(), na.rm = TRUE)))
+  p74_evals(df, function(d, f) mutate(d, k = x > max(f(), na.rm = TRUE)))
+  p74_evals(df, function(d, f) filter(d, x > max(f(), na.rm = TRUE)))
+  p74_same_rng(df, function(d) group_by(d, k = x > max(runif(1), na.rm = TRUE)))
+  p74_same_rng(df, function(d) add_count(d, wt = x * max(runif(1), na.rm = TRUE)))
+})
+
+test_that("#74: a column-free call next to a column's min()/max(na.rm = TRUE) runs once", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), v = c(1, NA, 3), i = c(1L, NA, 3L))
+  p74_evals(df, function(d, f) filter(d, x - max(v, na.rm = TRUE) > f()))
+  p74_evals(df, function(d, f) filter(d, f() < x, x - max(v, na.rm = TRUE) > 0))
+  p74_evals(df, function(d, f) count(d, k = x - max(v, na.rm = TRUE) > f()))
+  p74_evals(df, function(d, f) count(d, k = max(v, na.rm = TRUE) > 0, a = x + f()))
+  p74_evals(df, function(d, f) count(d, a = x + f(), k = max(v, na.rm = TRUE) > 0))
+  p74_evals(df, function(d, f) distinct(d, k = x - max(v, na.rm = TRUE) > f()))
+  p74_evals(df, function(d, f) distinct(d, a = x + f(), k = max(v, na.rm = TRUE)))
+  p74_evals(df, function(d, f) group_by(d, k = x - max(v, na.rm = TRUE) > f()))
+  p74_evals(df, function(d, f) add_count(d, wt = x - max(v, na.rm = TRUE) + f()))
+  p74_evals(df, function(d, f) add_count(d, k = x + f(), wt = max(v, na.rm = TRUE)))
+  p74_evals(df, function(d, f) add_count(d, g, wt = x * max(f(), na.rm = TRUE)))
+  # mutate(): an integer argument (the CPU's), and calls in two window stages
+  p74_evals(df, function(d, f) mutate(d, k = max(i + as.integer(f()), na.rm = TRUE)))
+  p74_evals(df, function(d, f) mutate(d, a = max(v, na.rm = TRUE), b = max(a + x, na.rm = TRUE) + f()))
+  p74_evals(df, function(d, f) mutate(d, k = x - max(v, na.rm = TRUE) > f()))
+  # summarise(), and grouped calls (dplyr runs f() once per group)
+  p74_evals(df, function(d, f) summarise(d, z = mean(x / max(v, na.rm = TRUE)) + f()))
+  p74_evals(df, function(d, f) summarise(d, z = mean(x / max(v, na.rm = TRUE)) + f(), .by = g))
+  p74_evals(df, function(d, f) filter(group_by(d, g), x - max(v, na.rm = TRUE) > f()))
+  p74_evals(df, function(d, f) mutate(d, k = x - max(v, na.rm = TRUE) > f(), .by = g))
+})
+
+test_that("#74: a folded min()/max(na.rm = TRUE) that warns warns once", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), v = c(1, NA, 3))
+  p74_parity(df, function(d) group_by(d, k = x > max(NA_real_, na.rm = TRUE)))
+  p74_parity(df, function(d) add_count(d, wt = x + max(NA_real_, na.rm = TRUE)))
+  p74_parity(df, function(d) add_count(d, g, wt = x + max(NA_real_, na.rm = TRUE)))
+  p74_parity(df, function(d) count(d, k = x - max(v, na.rm = TRUE) > max(NA_real_, na.rm = TRUE)))
+  p74_parity(df, function(d) distinct(d, k = x - max(v, na.rm = TRUE) > max(NA_real_, na.rm = TRUE)))
+  p74_parity(df, function(d) filter(d, x - max(v, na.rm = TRUE) > max(NA_real_, na.rm = TRUE)))
+  p74_parity(df, function(d) filter(group_by(d, g), x - max(v, na.rm = TRUE) > max(NA_real_, na.rm = TRUE)))
+  p74_parity(df, function(d) mutate(d, a = max(v, na.rm = TRUE), b = max(a + x, na.rm = TRUE) + max(NA_real_, na.rm = TRUE)))
+  p74_parity(df, function(d) summarise(d, z = mean(x) + max(NA_real_, na.rm = TRUE), .by = g))
+})
+
+test_that("#74: a key reading an earlier key is judged on that key's column", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = 1:2, v = c(NA_real_, NA_real_))
+  a2 <- 5
+  p74_parity(df, function(d) group_by(d, a2 = v * 2, k = max(a2, na.rm = TRUE)))
+  p74_parity(df, function(d) count(d, a2 = v * 2, k = max(a2, na.rm = TRUE)))
+  p74_parity(df, function(d) distinct(d, a2 = v * 2, k = max(a2, na.rm = TRUE)))
+  p74_parity(df, function(d) add_count(d, a2 = v * 2, wt = max(a2, na.rm = TRUE)))
+})
+
+test_that("#74: add_tally() of a zero-row table warns in `add_tally()` (F124)", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = numeric(0), v = numeric(0))
+  p74_native_warn(df, function(d) add_tally(d, wt = max(v)))
+})
+
+test_that("#74: an unsupplied {{ arg }} in min()/max(na.rm = TRUE) is dplyr's error", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), v = c(1, NA, 3))
+  verbs <- list(
+    function(d, w) add_count(d, wt = max({{ w }}, na.rm = TRUE)),
+    function(d, w) group_by(d, k = max({{ w }}, na.rm = TRUE)),
+    function(d, w) count(d, k = max({{ w }}, na.rm = TRUE)),
+    function(d, w) distinct(d, k = max({{ w }}, na.rm = TRUE)),
+    function(d, w) filter(d, x > max({{ w }}, na.rm = TRUE)),
+    function(d, w) mutate(d, k = max({{ w }}, na.rm = TRUE))
+  )
+  for (p in verbs) {
+    want <- tryCatch(p(df), error = function(e) e)
+    expect_s3_class(want, "error")
+    for (lazy in c(FALSE, TRUE)) {
+      got <- tryCatch(suppressMessages(collect(p(tbl_gpu(df, lazy = lazy)))), error = function(e) e)
+      expect_s3_class(got, "error")
+      expect_identical(conditionMessage(got), conditionMessage(want))
+    }
+  }
+})
