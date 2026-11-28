@@ -410,6 +410,16 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   if (isTRUE(attr(dots, "needs_fallback"))) {
     return(filter_across_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement))
   }
+  # (#74) a min()/max(na.rm = TRUE) predicate goes to dplyr after the parse (the
+  # window plan below), and the parse folds the column-free calls of every dot
+  # (a grouped call was screened above): narm_screen()
+  if (length(verb_groups) == 0L && !rowwise) {
+    impure <- narm_screen(dots, current_schema(.data))
+    if (!is.null(impure)) {
+      return(filter_cpu_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
+                                 reason = impure))
+    }
+  }
 
   # Schema is stable across this whole call for every PLAIN dot: filter()
   # never adds/removes real columns. The one exception is Phase 5's
@@ -697,6 +707,15 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
       # original table and dots, is safe.
       return(filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
                                     inline = inline))
+    }
+
+    # (#74) a min()/max() with na.rm = TRUE warns for a group with no value left,
+    # naming the predicate: dplyr's call, until a filter can say it
+    if (any(vapply(unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE), narm_minmax_spec,
+                   logical(1)))) {
+      return(filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
+                                    inline = inline,
+                                    reason = "a min()/max() with na.rm = TRUE in a filter() predicate."))
     }
 
     # A non-logical predicate must raise dplyr's own "`..1` must be a logical
