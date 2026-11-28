@@ -128,7 +128,7 @@ if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
     WHEEL_RMM_HEADER="include/rmm/device_buffer.hpp"
     [ -f "$WHEEL_PREFIX/include/rmm/rmm.hpp" ] && WHEEL_RMM_HEADER="include/rmm/rmm.hpp"
     for wheel_file in include/cudf/types.hpp "$WHEEL_RMM_HEADER" include/cuda_runtime_api.h \
-                      lib/libcudf.so lib/libcudart_static.a; do
+                      lib/libcudf.so lib/librmm.so lib/libcudart_static.a; do
         if [ ! -f "$WHEEL_PREFIX/$wheel_file" ]; then
             {
                 echo "ERROR: CUPLYR_WHEEL_PREFIX=$WHEEL_PREFIX has no $wheel_file."
@@ -164,7 +164,11 @@ if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
     if werror_deprecated; then
         WHEEL_WERROR_FLAG="-Werror=deprecated-declarations"
     fi
-    WHEEL_PKG_LIBS="-L$WHEEL_PREFIX/lib -Wl,--disable-new-dtags -Wl,-rpath,$WHEEL_PREFIX/lib -lcudf -lrmm -l:libcudart_static.a -ldl -lrt -lpthread"
+    # The prefix's libraries by absolute path, so that a libcudf.so in a system
+    # directory or in a -L of the user's own Makevars (those come first on the
+    # link line) cannot be the one linked; -lcudf after them finds the same
+    # SONAME already loaded and adds nothing.
+    WHEEL_PKG_LIBS="-L$WHEEL_PREFIX/lib -Wl,--disable-new-dtags -Wl,-rpath,$WHEEL_PREFIX/lib $WHEEL_PREFIX/lib/libcudf.so $WHEEL_PREFIX/lib/librmm.so $WHEEL_PREFIX/lib/libcudart_static.a -lcudf -ldl -lrt -lpthread"
 
     echo "Wheel mode: building against $WHEEL_PREFIX (static CUDA runtime, no toolkit)"
     sed -e "s|^CUDA_HOME=.*|CUDA_HOME=$WHEEL_PREFIX|" \
@@ -180,6 +184,16 @@ if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
         -e "s|@WERROR_DEPRECATED_FLAG@|$WHEEL_WERROR_FLAG|g" \
         -e "s|^PKG_LIBS=.*|PKG_LIBS=$WHEEL_PKG_LIBS|" \
         src/Makevars.in > src/Makevars
+
+    # the rewrites above depend on the template's lines: check what they made
+    if grep -q '@[A-Za-z_]*@' src/Makevars; then
+        echo "ERROR: wheel mode left a placeholder in src/Makevars: $(grep -o '@[A-Za-z_]*@' src/Makevars | sort -u | tr '\n' ' ')" >&2
+        exit 1
+    fi
+    if ! grep -q '^PKG_LIBS=.*libcudart_static' src/Makevars; then
+        echo "ERROR: wheel mode did not put the static CUDA runtime in PKG_LIBS of src/Makevars" >&2
+        exit 1
+    fi
 
     echo ""
     echo "Configuration complete. Generated src/Makevars:"

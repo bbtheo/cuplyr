@@ -11,17 +11,23 @@
 #   DEST/lib/            with --build: also the `build` rows' library members
 #   DEST/tools/          the `tool` rows' members (patchelf), executable
 #   DEST/inventory.tsv   file, size, sha256 of every file under DEST/lib; last
+#   DEST/.fetch-wheels   marks DEST as a fetch-wheels prefix (see below)
 #
 # Each wheel is checked against the lock's size, then sha256 (a verified wheel in
 # the cache is reused; a cached one that fails is fetched again; a download that
 # fails is deleted and the run stops). Unless --no-patchelf every runtime
 # library gets RPATH $ORIGIN (--force-rpath: DT_RPATH, which LD_LIBRARY_PATH
-# cannot override) from the lock's patchelf. Every NEEDED entry must then be in
-# lib/ or on a short system allowlist, and no libcuda, libcudart.so or libcufile
-# is ever bundled. DEST is built in a staging directory beside it and renamed
+# cannot override) from the lock's patchelf, and the script then checks that
+# each one has exactly that RPATH and no RUNPATH. With --no-patchelf an RPATH or
+# RUNPATH entry that does not start with $ORIGIN only draws a warning. Every
+# NEEDED entry must be in lib/ or on a short system allowlist, and no libcuda,
+# libcudart.so or libcufile is ever bundled. A symlink among the members or in an
+# include/ tree is refused, and two wheels that ship the same include/ path must
+# ship the same bytes. DEST is built in a staging directory beside it and renamed
 # into place only when everything passed; an existing DEST is replaced only if
-# it has an inventory.tsv (so it is a previous run's). The default cache is
-# $(dirname DEST)/wheels. Needs curl, unzip, sha256sum and readelf.
+# it holds the .fetch-wheels marker and an inventory.tsv written by this script
+# (so it is a previous run's). The default cache is $(dirname DEST)/wheels.
+# Needs curl, unzip, sha256sum and readelf.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,7 +45,7 @@ while [ $# -gt 0 ]; do
         --cache) [ $# -ge 2 ] || die "--cache needs a directory"; cache="$2"; shift 2 ;;
         --build) build=1; shift ;;
         --no-patchelf) patch=0; shift ;;
-        -h|--help) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) die "unknown option: $1" ;;
         *) [ -z "$dest" ] || die "more than one DEST given"; dest="$1"; shift ;;
     esac
@@ -55,10 +61,36 @@ abs() { mkdir -p "$(dirname "$1")" && echo "$(cd "$(dirname "$1")" && pwd)/$(bas
 dest="$(abs "$dest")"
 cache="$(abs "${cache:-$(dirname "$dest")/wheels}")"
 
-# An existing DEST must be a previous run's (it has an inventory.tsv).
-if [ -e "$dest" ] && [ ! -f "$dest/inventory.tsv" ]; then
-    die "$dest exists and has no inventory.tsv, so it is not a fetch-wheels prefix; remove it or pick another DEST"
+# An existing DEST must be a previous run's: the marker below and an inventory.tsv
+# with this script's header. (Anything else in its place might be someone's files.)
+marker_line="fetch-wheels prefix, format 1"
+inventory_header="$(printf 'file\tsize\tsha256')"
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+    first=""
+    ihead=""
+    [ -f "$dest/.fetch-wheels" ] && IFS= read -r first < "$dest/.fetch-wheels" || true
+    [ -f "$dest/inventory.tsv" ] && IFS= read -r ihead < "$dest/inventory.tsv" || true
+    if [ "$first" != "$marker_line" ] || [ "$ihead" != "$inventory_header" ]; then
+        die "$dest exists but is not a fetch-wheels prefix (no .fetch-wheels marker and inventory.tsv written by this script); remove it or pick another DEST"
+    fi
 fi
+
+# The staging directory, a replaced DEST and any partial download are removed on
+# exit, including after an interrupt.
+stage="$(dirname "$dest")/.$(basename "$dest").staging.$$"
+old=""
+finished=0
+cleanup() {
+    rm -f "$cache"/*.part."$$"
+    rm -rf "$stage"
+    if [ "$finished" = 0 ] && [ -n "$old" ] && [ -d "$old" ] && [ ! -e "$dest" ]; then
+        mv "$old" "$dest"
+    fi
+    if [ -n "$old" ] && [ -d "$old" ]; then rm -rf "$old"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 # --- the lock -------------------------------------------------------------------
 
@@ -147,7 +179,11 @@ for ((i = 0; i < n; i++)); do
     fi
     echo "fetching ${r_file[$i]}"
     part="$whl.part.$$"
-    if ! curl -fsSL --proto '=https,file' --proto-redir '=https' -o "$part" "${r_url[$i]}"; then
+    # --fail and --location; a redirect may only go to https; a connection that
+    # cannot be made or stalls below 1 kB/s for two minutes is given up on
+    if ! curl --fail --silent --show-error --location --proto '=https,file' --proto-redir '=https' \
+            --connect-timeout 30 --retry 3 --speed-limit 1024 --speed-time 120 \
+            -o "$part" "${r_url[$i]}"; then
         rm -f "$part"
         die "could not download ${r_file[$i]} from ${r_url[$i]}"
     fi
@@ -160,17 +196,6 @@ done
 
 # --- stage -----------------------------------------------------------------------
 
-stage="$(dirname "$dest")/.$(basename "$dest").staging.$$"
-old=""
-finished=0
-cleanup() {
-    rm -rf "$stage"
-    if [ "$finished" = 0 ] && [ -n "$old" ] && [ -d "$old" ] && [ ! -e "$dest" ]; then
-        mv "$old" "$dest"
-    fi
-    if [ -n "$old" ] && [ -d "$old" ]; then rm -rf "$old"; fi
-}
-trap cleanup EXIT
 rm -rf "$stage"
 mkdir -p "$stage/lib"
 
@@ -179,12 +204,15 @@ for ((i = 0; i < n; i++)); do
     use "$i" || continue
     whl="$cache/${r_file[$i]}"
     listing="$(unzip -Z1 "$whl")"
+    # the wheel's symlink entries (a wheel has no reason to hold one)
+    links="$(unzip -Z "$whl" | sed -n -E '/^l/ s/^([^ ]+ +){8}//p')"
     IFS=',' read -r -a ms <<<"${r_members[$i]}"
     for entry in "${ms[@]}"; do
         path="${entry%=*}"
         want="${entry##*=}"
         [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "${r_pkg[$i]}: member entry '$entry' is not path=sha256"
         grep -Fxq -- "$path" <<<"$listing" || die "${r_file[$i]} has no member $path"
+        if grep -Fxq -- "$path" <<<"$links"; then die "${r_file[$i]}: member $path is a symlink; refusing it"; fi
         base="$(basename "$path")"
         case "${r_role[$i]}" in
             tool) target="$stage/tools/$base" ;;
@@ -205,13 +233,25 @@ for ((i = 0; i < n; i++)); do
     done
 
     if [ "$build" = 1 ]; then
-        # every include/ tree in the wheel, merged (overlaps are byte-identical)
+        # every include/ tree in the wheel, merged; a path two wheels both ship
+        # must hold the same bytes, and a symlink is refused
         roots="$(awk '{ s = "/" $0; i = index(s, "/include/"); if (i) print substr(s, 2, i + 6) }' <<<"$listing" | sort -u)"
         while IFS= read -r root; do
             [ -n "$root" ] || continue
+            link="$(awk -v r="$root/" 'index($0, r) == 1 { print; exit }' <<<"$links")"
+            [ -z "$link" ] || die "${r_file[$i]}: $link is a symlink; refusing it"
             scratch="$stage/.include.$$"
             rm -rf "$scratch"; mkdir -p "$scratch" "$stage/include"
             unzip -q -o "$whl" "$root/*" -d "$scratch"
+            if [ -n "$(find "$scratch" -type l -print -quit)" ]; then
+                die "${r_file[$i]}: $(find "$scratch" -type l -print -quit | sed "s|^$scratch/||") is a symlink; refusing it"
+            fi
+            while IFS= read -r f; do
+                if [ -e "$stage/include/$f" ] && ! cmp -s "$scratch/$root/$f" "$stage/include/$f"; then
+                    die "include/$f differs between ${r_file[$i]} and a wheel merged before it"
+                fi
+            done < <(comm -12 <(cd "$scratch/$root" && find . -type f | sort) \
+                              <(cd "$stage/include" && find . -type f | sort))
             cp -a "$scratch/$root/." "$stage/include/"
             rm -rf "$scratch"
         done <<<"$roots"
@@ -227,6 +267,28 @@ if [ "$patch" = 1 ]; then
     done
 fi
 
+# What the dynamic section says, per runtime library: patched ones must have
+# exactly RPATH $ORIGIN and no RUNPATH; unpatched ones only draw a warning for a
+# search path that leaves $ORIGIN (an absolute build directory, say).
+for base in "${runtime_libs[@]}"; do
+    dyn="$(readelf -d "$stage/lib/$base")" || die "readelf failed on $base"
+    rpath="$(sed -n 's/.*(RPATH).*\[\(.*\)\].*/\1/p' <<<"$dyn")"
+    runpath="$(sed -n 's/.*(RUNPATH).*\[\(.*\)\].*/\1/p' <<<"$dyn")"
+    if [ "$patch" = 1 ]; then
+        if [ "$rpath" != '$ORIGIN' ] || [ -n "$runpath" ]; then
+            die "$base has RPATH '${rpath:-<none>}' and RUNPATH '${runpath:-<none>}' after patchelf; expected RPATH \$ORIGIN and no RUNPATH"
+        fi
+    else
+        IFS=':' read -r -a entries <<<"$rpath:$runpath"
+        for entry in "${entries[@]}"; do
+            case "$entry" in
+                ''|'$ORIGIN'|'$ORIGIN/'*|'${ORIGIN}'|'${ORIGIN}/'*) ;;
+                *) echo "fetch-wheels: warning: $base has the search path '$entry', which is not under \$ORIGIN (not patched: --no-patchelf)" >&2 ;;
+            esac
+        done
+    fi
+done
+
 allow=" libc.so.6 libm.so.6 libdl.so.2 librt.so.1 libpthread.so.0 ld-linux-x86-64.so.2 libstdc++.so.6 libgcc_s.so.1 libz.so.1 libcuda.so.1 "
 for base in "${runtime_libs[@]}"; do
     needed="$(readelf -d "$stage/lib/$base" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')" \
@@ -239,8 +301,9 @@ for base in "${runtime_libs[@]}"; do
     done <<<"$needed"
 done
 
-# --- inventory, then move into place ---------------------------------------------
+# --- marker and inventory, then move into place ----------------------------------
 
+printf '%s\n' "$marker_line" > "$stage/.fetch-wheels"
 {
     printf 'file\tsize\tsha256\n'
     while IFS= read -r f; do
