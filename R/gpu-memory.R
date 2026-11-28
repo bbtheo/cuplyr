@@ -768,22 +768,32 @@ gpu_alloc_tracking_active <- function() {
 # @keywords internal
 gpu_oom_abort <- function(op_name, err, frame) {
   state <- tryCatch(gpu_memory_state(), error = function(e) NULL)
+  # Why the device can't be queried, if it can't (a mocked unavailable state on a
+  # working device has no error here and keeps its advice). Error path only.
+  query_error <- if (!isTRUE(state$available)) {
+    tryCatch(gpu_details()$error, error = function(e) NULL)
+  }
   rlang::abort(
-    gpu_oom_bullets(op_name, state),
+    gpu_oom_bullets(op_name, state, query_error),
     class = "cuplyr_error_gpu_oom", parent = err, memory = state, op = op_name,
     call = verb_error_call(frame)
   )
 }
 
 # The message of gpu_oom_abort(): see there. `state` is gpu_memory_state() (or NULL).
+# `query_error` is the CUDA error when the device itself can't be queried: the
+# message then says so and leaves out the advice about freeing tables.
 # @keywords internal
-gpu_oom_bullets <- function(op_name, state) {
+gpu_oom_bullets <- function(op_name, state, query_error = NULL) {
+  unqueryable <- is.character(query_error) && length(query_error) == 1L
   size <- function(bytes) {
     format(structure(bytes, class = "object_size"), units = "auto", standard = "SI")
   }
   known <- function(x) is.numeric(x) && length(x) == 1L && !is.na(x)
   device <- if (isTRUE(state$available) && known(state$total_bytes) && known(state$free_bytes)) {
     paste0("Device memory: ", size(state$total_bytes), " total, ", size(state$free_bytes), " free.")
+  } else if (unqueryable) {
+    paste0("The GPU's memory can't be queried (", query_error, ").")
   } else {
     "GPU memory state unavailable."
   }
@@ -805,6 +815,15 @@ gpu_oom_bullets <- function(op_name, state) {
     "Collecting the result ran out of device memory."
   } else {
     paste0("GPU operation `", op_name, "` ran out of device memory.")
+  }
+  if (unqueryable) {
+    return(c(
+      headline,
+      i = "cuplyr freed unused memory (`gc()` and `gpu_gc()`) and retried once; the retry failed too.",
+      i = device,
+      i = "The device may be in use by another process or in a bad state; freeing tables here may not help.",
+      i = "See `vignette(\"memory\", package = \"cuplyr\")`."
+    ))
   }
   c(
     headline,

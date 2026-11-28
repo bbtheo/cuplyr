@@ -7,11 +7,42 @@
 
 using namespace Rcpp;
 
+namespace {
+
+// Test hook (#76): while nonzero, the device-memory query below reports this
+// CUDA error instead of calling cudaMemGetInfo(), the way a device that is
+// found but can't be used (exclusive mode, busy, out of memory) does.
+int g_query_error = 0;
+
+cudaError_t query_mem(size_t* free_mem, size_t* total_mem) {
+    if (g_query_error != 0) return static_cast<cudaError_t>(g_query_error);
+    return cudaMemGetInfo(free_mem, total_mem);
+}
+
+std::string error_text(cudaError_t err) {
+    return std::string(cudaGetErrorName(err)) + ": " + cudaGetErrorString(err);
+}
+
+}  // namespace
+
+// Set the injected error code (0 = off); returns the previous code. Internal.
+// [[Rcpp::export]]
+int gpu_query_error_inject(int code) {
+    int previous = g_query_error;
+    g_query_error = code;
+    return previous;
+}
+
+// TRUE when there is a device and its memory can be queried; a device that is
+// found but whose memory can't be read counts as no GPU.
 // [[Rcpp::export]]
 bool gpu_is_available() {
     int device_count = 0;
-    cudaError_t err = cudaGetDeviceCount(&device_count);
-    return (err == cudaSuccess && device_count > 0);
+    if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count <= 0) {
+        return false;
+    }
+    size_t free_mem = 0, total_mem = 0;
+    return query_mem(&free_mem, &total_mem) == cudaSuccess;
 }
 
 // [[Rcpp::export]]
@@ -27,13 +58,20 @@ List gpu_info() {
     }
 
     int device_id = 0;
-    cudaGetDevice(&device_id);
-
     cudaDeviceProp prop;
-    cudaGetDeviceProperties(&prop, device_id);
-
     size_t free_mem = 0, total_mem = 0;
-    cudaMemGetInfo(&free_mem, &total_mem);
+
+    err = cudaGetDevice(&device_id);
+    if (err == cudaSuccess) err = cudaGetDeviceProperties(&prop, device_id);
+    if (err == cudaSuccess) err = query_mem(&free_mem, &total_mem);
+    if (err != cudaSuccess) {
+        cudaGetLastError();  // clear the sticky error state of the failed call
+        return List::create(
+            Named("available") = false,
+            Named("device_count") = device_count,
+            Named("error") = error_text(err)
+        );
+    }
 
     return List::create(
         Named("available") = true,
@@ -56,7 +94,7 @@ NumericVector gpu_mem_info() {
     int device_count = 0;
     size_t free_mem = 0, total_mem = 0;
     if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count == 0 ||
-        cudaMemGetInfo(&free_mem, &total_mem) != cudaSuccess) {
+        query_mem(&free_mem, &total_mem) != cudaSuccess) {
         return NumericVector::create(NA_REAL, NA_REAL);
     }
     return NumericVector::create(static_cast<double>(free_mem), static_cast<double>(total_mem));

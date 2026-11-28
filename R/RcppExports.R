@@ -13,6 +13,10 @@ gpu_alloc_window_count <- function() {
     .Call(`_cuplyr_gpu_alloc_window_count`)
 }
 
+gpu_query_error_inject <- function(code) {
+    .Call(`_cuplyr_gpu_query_error_inject`, code)
+}
+
 gpu_is_available <- function() {
     .Call(`_cuplyr_gpu_is_available`)
 }

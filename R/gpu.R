@@ -5,7 +5,9 @@
 #' run when GPU acceleration is possible.
 #'
 #' @return `TRUE` if a GPU is available and CUDA is properly configured,
-#'   `FALSE` otherwise. Returns `FALSE` (not an error) if CUDA libraries
+#'   `FALSE` otherwise (also when a device is found but its memory can't be
+#'   queried: a GPU you can't use counts as no GPU, and [gpu_details()] says
+#'   why). Returns `FALSE` (not an error) if CUDA libraries
 #'   are not found.
 #'
 #' @details
@@ -13,7 +15,8 @@
 #' \enumerate{
 #'   \item CUDA driver is loaded
 #'   \item At least one CUDA device is present
-#'   \item Device is accessible (not in exclusive mode by another process)
+#'   \item Device is accessible: its memory can be queried (this fails when
+#'     another process has it in exclusive mode, or it is busy or out of memory)
 #' }
 #'
 #' ## Testing switch
@@ -69,9 +72,13 @@ gpu_disabled <- function() {
 #'   \item{total_memory}{Total GPU memory in bytes}
 #'   \item{free_memory}{Currently available GPU memory in bytes}
 #'   \item{multiprocessors}{Number of streaming multiprocessors (SMs)}
+#'   \item{error}{Only when a device was found but can't be queried: the CUDA
+#'     error, as `"<error name>: <message>"`. No size fields come with it.}
 #' }
 #'
 #' If no GPU is available, returns `list(available = FALSE, device_count = 0)`.
+#' If a device exists but can't be queried (exclusive mode, busy, out of
+#' memory), it returns `available = FALSE`, the `device_count` and the `error`.
 #' The same happens when the `CUPLYR_DISABLE_GPU` testing switch is on, see
 #' [has_gpu()].
 #'
@@ -153,6 +160,9 @@ show_gpu <- function() {
     cat("SMs:         ", info$multiprocessors, "\n")
   } else {
     cat("No GPU available\n")
+    if (is.character(info$error) && length(info$error) == 1L) {
+      cat("\nThe device could not be queried:", info$error, "\n")
+    }
     cat("\nPossible reasons:\n")
     cat("- No NVIDIA GPU installed\n")
     cat("- CUDA drivers not installed\n")
