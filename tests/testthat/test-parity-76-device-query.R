@@ -100,7 +100,7 @@ test_that("loading with a device that can't be queried records no GPU", {
   withr::local_options(cuplyr.gpu_available = NULL)
   local({
     p76_local_query_error()
-    .onLoad(NULL, "cuplyr")
+    cuplyr:::.onLoad(NULL, "cuplyr")
   })
   expect_false(getOption("cuplyr.gpu_available"))
 })
@@ -112,7 +112,7 @@ test_that("the attach message names the failed query instead of a 0 GB GPU", {
     p76_local_query_error()
     m <- character()
     withCallingHandlers(
-      .onAttach(NULL, "cuplyr"),
+      cuplyr:::.onAttach(NULL, "cuplyr"),
       message = function(cnd) {
         m <<- c(m, conditionMessage(cnd))
         invokeRestart("muffleMessage")
