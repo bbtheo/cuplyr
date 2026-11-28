@@ -213,7 +213,9 @@ narm_key_reason <- "dplyr's warning for a min()/max(na.rm = TRUE) over a group w
 # other plain warning is muffled: the verb's own parse, or dplyr, raises it.
 # @keywords internal
 narm_minmax_dot <- function(dots, schema) {
-  if (!expr_has_minmax_na_rm(dots)) {
+  # (all.names() first: a call that names neither min nor max, nearly every
+  # call, pays one C-level walk and nothing more)
+  if (!minmax_dots_mention(dots) || !expr_has_minmax_na_rm(dots)) {
     return(0L)
   }
   nms <- rlang::names2(dots)
@@ -251,12 +253,16 @@ narm_minmax_dot <- function(dots, schema) {
 # one warning rather than raised by the fold and again by dplyr.
 # @param dots the verb's quosures (`wt` included)
 # @param schema the schema they are evaluated against
+# @param mentions whether a dot names min or max at all (minmax_dots_mention()),
+#   when the verb has that answer already from a scan it makes anyway
+# @param grouped whether the verb evaluates the dots once per group (the notice's text)
 # @keywords internal
-narm_screen <- function(dots, schema) {
-  if (!expr_has_minmax_na_rm(dots)) {
+narm_screen <- function(dots, schema, mentions = minmax_dots_mention(dots), grouped = FALSE) {
+  # (the common call names neither: nothing is walked in R)
+  if (!mentions || !expr_has_minmax_na_rm(dots)) {
     return(NULL)
   }
-  impure <- impure_const_call_text(dots, schema, grouped = FALSE)
+  impure <- impure_const_call_text(dots, schema, grouped = grouped)
   if (is.null(impure)) {
     fallback_mark_screened()
   }
@@ -267,26 +273,37 @@ narm_screen <- function(dots, schema) {
 # argument anywhere? (The cheap syntactic screen before narm_minmax_dot()'s parse.)
 # @keywords internal
 expr_has_minmax_na_rm <- function(x) {
-  if (rlang::is_missing(x)) {
+  # (base checks: this runs per node; linear in the size of the call)
+  if (identical(x, quote(expr = ))) {
     return(FALSE)
   }
   # (recursing, so an embedded unsupplied `{{ arg }}` is tested as missing too)
-  if (rlang::is_quosure(x)) {
-    return(expr_has_minmax_na_rm(rlang::quo_get_expr(x)))
+  if (inherits(x, "quosure")) {
+    return(expr_has_minmax_na_rm(.subset2(x, 2L)))
   }
-  if (is.list(x) && !is.call(x)) {
-    return(any(vapply(x, expr_has_minmax_na_rm, logical(1))))
-  }
-  if (!is.call(x)) {
+  if (is.call(x)) {
+    # a call that names neither min nor max has no such call below it
+    if (!any(match(all.names(x), c("min", "max"), 0L) > 0L)) {
+      return(FALSE)
+    }
+    head <- call_head_name(x)
+    if (!is.null(head) && head %in% c("min", "max") && "na.rm" %in% names(x)) {
+      return(TRUE)
+    }
+    # (as.list(): x[[i]] on a call walks its argument list from the head)
+    args <- as.list(x)
+    for (i in seq_along(args)[-1L]) {
+      if (expr_has_minmax_na_rm(args[[i]])) {
+        return(TRUE)
+      }
+    }
     return(FALSE)
   }
-  head <- call_head_name(x)
-  if (!is.null(head) && head %in% c("min", "max") && "na.rm" %in% names(x)) {
-    return(TRUE)
-  }
-  for (i in seq_along(x)[-1L]) {
-    if (expr_has_minmax_na_rm(x[[i]])) {
-      return(TRUE)
+  if (is.list(x)) {
+    for (el in x) {
+      if (expr_has_minmax_na_rm(el)) {
+        return(TRUE)
+      }
     }
   }
   FALSE
@@ -675,8 +692,9 @@ add_count.tbl_gpu <- function(x, ..., wt = NULL, sort = FALSE, name = NULL, .dro
   # (narm_key_reason: the mutate() below would name itself): screened with the
   # keys (narm_screen()), and judged before the keys are computed, on the
   # columns they make (narm_minmax_dot()), so nothing runs that dplyr reruns.
-  if (is.null(shadowed) && expr_has_minmax_na_rm(wt_quo)) {
-    impure <- narm_screen(c(as.list(dots), list(wt_quo)), current_schema(x))
+  if (is.null(shadowed) && minmax_dots_mention(list(wt_quo)) && expr_has_minmax_na_rm(wt_quo)) {
+    impure <- narm_screen(c(as.list(dots), list(wt_quo)), current_schema(x),
+                          grouped = length(x$groups) > 0L)
     if (!is.null(impure)) {
       return(add_count_cpu(impure))
     }

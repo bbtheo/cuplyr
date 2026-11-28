@@ -378,8 +378,10 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   user_dots <- dots
   dots <- colwise_rewrite_dots(dots, current_schema(.data))
   # (dots that mention none of the names the next screens look for pass them
-  # all unchanged: dots_are_plain())
-  plain <- length(dots) > 0L && dots_are_plain(dots)
+  # all unchanged: dots_scan(), which also says whether one names min() or max(),
+  # #74: one all.names() walk answers both)
+  scan <- if (length(dots) > 0L) dots_scan(dots) else 2L
+  plain <- scan < 2L
   if (!plain) {
     dots <- rewrite_context_dots(dots, verb_groups)
   }
@@ -414,7 +416,8 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   # window plan below), and the parse folds the column-free calls of every dot
   # (a grouped call was screened above): narm_screen()
   if (length(verb_groups) == 0L && !rowwise) {
-    impure <- narm_screen(dots, current_schema(.data))
+    impure <- narm_screen(dots, current_schema(.data),
+                          mentions = if (plain) scan == 1L else minmax_dots_mention(dots))
     if (!is.null(impure)) {
       return(filter_cpu_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
                                  reason = impure))

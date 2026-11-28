@@ -1094,7 +1094,8 @@ slice_min.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
   # is one that writes min()/max() with na.rm next to a column-free call not
   # known to be pure: its parse may be given up after the fold (narm_screen())
   shadowed <- shadow_screen_text(list(order_quo)) %||%
-    narm_screen(list(order_quo), current_schema(.data))
+    narm_screen(list(order_quo), current_schema(.data),
+                grouped = !identical(gm$mode, "none"))
   if (length(dots) == 0 && is.null(shadowed)) {
     result <- if (identical(gm$mode, "none")) {
       slice_rank_native(.data, order_quo, amt, descending = FALSE,
@@ -1161,7 +1162,8 @@ slice_max.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
   # is one that writes min()/max() with na.rm next to a column-free call not
   # known to be pure: its parse may be given up after the fold (narm_screen())
   shadowed <- shadow_screen_text(list(order_quo)) %||%
-    narm_screen(list(order_quo), current_schema(.data))
+    narm_screen(list(order_quo), current_schema(.data),
+                grouped = !identical(gm$mode, "none"))
   if (length(dots) == 0 && is.null(shadowed)) {
     result <- if (identical(gm$mode, "none")) {
       slice_rank_native(.data, order_quo, amt, descending = TRUE,

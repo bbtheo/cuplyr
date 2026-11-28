@@ -587,8 +587,11 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
   # the window plan can't name, sends the call to dplyr after the parse, which
   # has folded the column-free calls of every dot by then (a grouped call was
   # screened above): narm_screen()
+  # (the one scan of min()/max() mentions, F124's below too: a plain call was
+  # scanned above, an expanded one is scanned here)
+  mentions_minmax <- if (plain) scan == 1L else minmax_dots_mention(dots)
   if (!rowwise && length(verb_groups) == 0L) {
-    impure <- narm_screen(dots, orig_schema)
+    impure <- narm_screen(dots, orig_schema, mentions = mentions_minmax)
     if (!is.null(impure)) {
       return(mutate_expr_fallback(fallback_data, fallback_dots, .keep, before_quo, after_quo, by_quo,
                                   reason = impure))
@@ -621,7 +624,7 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
   # run goes back to lazy (mutate_done()).
   mm <- NULL
   back_to_lazy <- FALSE
-  if (!rowwise && (if (plain) scan == 1L else minmax_dots_mention(dots))) {
+  if (!rowwise && mentions_minmax) {
     # (the frame of mutate.tbl_gpu(), for the call head of the warning)
     verb_frame <- sys.parent()
     mm <- minmax_win_open(.data, by_given, "mutate", verb_frame,
