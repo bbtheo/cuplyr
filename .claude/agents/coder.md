@@ -41,7 +41,10 @@ worktree a PM set up for you. Read `.claude/CLAUDE.md` and
   export changes: `WT/tools/document`.
 - Test with `WT/tools/test-file <files>`: the acceptance tests, plus the
   existing test files for the code you touched. You may add tests in new
-  files.
+  files. When you add or edit a file in `tests/testthat/`, add
+  `test-parity-78-robust-tests.R` to the list: it parses every test file and
+  fails on a raw timer (`Sys.time()`, `proc.time()`, `system.time()`), a
+  device-wide memory reading or a child process started the wrong way.
 - The full suite, perf and conformance runs are the tester's job, not yours.
 - Bug found along the way: write a failing test first, then fix.
 - Keep the GPU lock short. Batch test files into one `tools/test-file` call

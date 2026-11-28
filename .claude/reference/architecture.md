@@ -1724,10 +1724,11 @@ build and loads with `compile = FALSE`. `load_all(compile = TRUE)` would mean
 then load the R code with no native routines (`library.dynam2()` returns
 silently). The parent records the .so's size and mtime after the build and adds
 an `error` row if it differs at the end of the parallel or the serial phase.
-A runner that honours the marker prints one line saying it is not building,
-and stops if `newer_sources()` (`tools/run-tests-lib.R`: C/C++/CUDA sources and
-headers in `src/` and `Makevars.in`, mtimes only) finds one newer than the .so,
-so a marker exported by hand can't test a stale library; it is not
+A runner that honours the marker first stops if `newer_sources()`
+(`tools/run-tests-lib.R`: C/C++/CUDA sources and headers in `src/` and
+`Makevars.in`, mtimes only) finds one newer than the .so, so a marker exported
+by hand can't test a stale library, and otherwise prints one line saying it is
+not building; it is not
 `pkgbuild::needs_compile()`, which also counts the generated `src/Makevars`.
 (`cuplyr_ensure_optimized_dll()` itself rebuilds everything on every call:
 configure rewrites `src/Makevars`, and pkgbuild counts `Makevars*` among the
@@ -1762,6 +1763,11 @@ are left out of `--record-durations`. A child still alive
 `child_timeout()`; parsed like the shard count, before the build) is killed
 with its process tree (`kill_tree()`) and handled the same way, with "killed
 after N s, the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT)" as the how.
+A failed `kill_tree()` is printed and the child is killed alone; one still alive
+after three tries is reported (a log line, and "still alive after 3 attempts to
+kill it, pid N, left running" in its rows) and no longer waited for. The limit
+applies only to the children of a sharded run: `--shards 1`, `file` and `perf`
+runs have no time limit.
 Every child's log is printed after the run. The merged `--out` table is in file-name order, tests in file order, with
 `seconds` (testthat's per-test `real`), `file_seconds` and `shard` after
 `file test status`.

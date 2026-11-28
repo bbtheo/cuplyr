@@ -27,16 +27,27 @@ rd176_lib <- function() {
   e
 }
 
-rd176_run <- function(args, env = character()) {
+rd176_run <- function(args, env = character(), root = rd176_root()) {
   gpu_free_for_child()
   vars <- c(CUPLYR_MEMORY_POOL = "0")
   vars[names(env)] <- env
-  out <- withr::with_dir(rd176_root(), withr::with_envvar(
+  out <- withr::with_dir(root, withr::with_envvar(
     vars,
     suppressWarnings(system2(file.path(R.home("bin"), "Rscript"),
                              c("tools/run-tests.R", args), stdout = TRUE, stderr = TRUE))
   ))
   list(status = as.integer(attr(out, "status") %||% 0L), output = as.character(out))
+}
+
+# Options that point a `suite` run at an empty test directory and at serial
+# and durations files that don't exist: a test that only checks option
+# validation then runs nothing if the validation it checks ever stops working.
+rd176_empty_suite <- function() {
+  base <- withr::local_tempdir("cuplyr176e-", .local_envir = parent.frame())
+  dir.create(file.path(base, "tests"))
+  c("--dir", file.path(base, "tests"),
+    "--serial-list", file.path(base, "none.txt"),
+    "--durations", file.path(base, "none.tsv"))
 }
 
 rd176_read_tsv <- function(path) {
@@ -86,7 +97,8 @@ test_that("#176: suite_plan() spreads files whose recorded durations are all zer
 
 test_that("#176: an unknown option or a malformed --shards fails before anything runs", {
   rd176_skip()
-  r <- rd176_run(c("suite", "--shard", "2"))
+  empty <- rd176_empty_suite()
+  r <- rd176_run(c("suite", "--shard", "2", empty))
   expect_false(identical(r$status, 0L))
   expect_true(any(grepl("unknown option --shard", r$output, fixed = TRUE)), info = paste(r$output, collapse = "\n"))
 
@@ -95,7 +107,7 @@ test_that("#176: an unknown option or a malformed --shards fails before anything
   expect_true(any(grepl("unknown option --bogus", r$output, fixed = TRUE)), info = paste(r$output, collapse = "\n"))
 
   for (bad in c("2.5", "1e1", "0", "two")) {
-    r <- rd176_run(c("suite", "--shards", bad))
+    r <- rd176_run(c("suite", "--shards", bad, empty))
     expect_false(identical(r$status, 0L), info = bad)
     expect_true(any(grepl("--shards must be a positive whole number", r$output, fixed = TRUE)),
                 info = paste(bad, paste(r$output, collapse = "\n")))
@@ -193,15 +205,15 @@ test_that("#176: a child past the time limit is killed and reported like a crash
   utils::write.table(data.frame(file = c("test-a.R", "test-b.R", "test-c.R"), seconds = c(10, 4, 3)),
                      file.path(base, "durations.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
   out <- file.path(base, "r.tsv")
-  t0 <- proc.time()[["elapsed"]]
   r <- rd176_run(c("suite", "--dir", fix, "--shards", "2",
                    "--serial-list", file.path(base, "none.txt"),
                    "--durations", file.path(base, "durations.tsv"), "--out", out),
                  env = c(CUPLYR_TEST_CHILD_TIMEOUT = "20"))
-  secs <- proc.time()[["elapsed"]] - t0
   log <- paste(r$output, collapse = "\n")
+  # No bound on elapsed time: a child that was not killed would finish its
+  # sleep and write test-b.R's rows, so the "stopped while running" row below
+  # is what shows the kill.
   expect_identical(r$status, 1L, info = log)
-  expect_lt(secs, 120)
   expect_true(any(grepl("^\\[2\\] still running after 20 s", r$output)), info = log)
   # the killed child's log is kept
   expect_true(any(grepl("P176-HANG-MARKER", r$output, fixed = TRUE)), info = log)
@@ -228,7 +240,8 @@ test_that("#176: the time limit per child is a positive whole number of seconds"
                  "CUPLYR_TEST_CHILD_TIMEOUT must be a positive whole number", info = bad)
   }
   # a malformed limit stops a suite run before anything runs
-  r <- rd176_run(c("suite", "--shards", "2"), env = c(CUPLYR_TEST_CHILD_TIMEOUT = "1h"))
+  r <- rd176_run(c("suite", "--shards", "2", rd176_empty_suite()),
+                 env = c(CUPLYR_TEST_CHILD_TIMEOUT = "1h"))
   expect_false(identical(r$status, 0L))
   expect_true(any(grepl("CUPLYR_TEST_CHILD_TIMEOUT must be a positive whole number", r$output, fixed = TRUE)),
               info = paste(r$output, collapse = "\n"))
@@ -251,7 +264,7 @@ test_that("#176: a runner told not to build says so, and checks the library agai
   src <- file.path(withr::local_tempdir("cuplyr176s-"), "src")
   dir.create(src)
   so <- file.path(src, "cuplyr.so")
-  old <- Sys.time() - 3600
+  old <- as.POSIXct("2020-01-01", tz = "UTC")
   for (f in c("a.cpp", "b.hpp", "Makevars.in", "Makevars", "x.o", "RcppExports.cpp")) {
     file.create(file.path(src, f))
     Sys.setFileTime(file.path(src, f), old)
@@ -275,4 +288,35 @@ test_that("#176: a runner told not to build says so, and checks the library agai
   expect_identical(r$status, 0L, info = log)
   expect_true(any(grepl("run-tests: not building; CUPLYR_TEST_BUILT names this worktree", r$output,
                         fixed = TRUE)), info = log)
+})
+
+# A copy of the runner in a temp root, so the stale check can be driven to its
+# stop without touching this worktree. tools/ensure-optimized.R is left out on
+# purpose: a runner that wrongly took the build path would fail to source it
+# instead of building anything.
+test_that("#176: a runner told not to build stops when the library is older than src/", {
+  rd176_skip()
+  root <- normalizePath(withr::local_tempdir("cuplyr176b-"))
+  dir.create(file.path(root, "tools"))
+  dir.create(file.path(root, "src"))
+  file.copy(file.path(rd176_root(), "tools", c("run-tests.R", "run-tests-lib.R")),
+            file.path(root, "tools"))
+  file.copy(file.path(rd176_root(), "DESCRIPTION"), root)
+  so <- file.path(root, "src", "cuplyr.so")
+  file.create(so)
+  file.create(file.path(root, "src", "x.cpp"))
+  Sys.setFileTime(so, as.POSIXct("2020-01-01", tz = "UTC"))
+  Sys.setFileTime(file.path(root, "src", "x.cpp"), as.POSIXct("2020-01-02", tz = "UTC"))
+  writeLines('test_that("m", { expect_true(TRUE) })', file.path(root, "test-m.R"))
+
+  r <- rd176_run(c("file", "test-m.R"), env = c(CUPLYR_TEST_BUILT = root), root = root)
+  log <- paste(r$output, collapse = "\n")
+  expect_false(identical(r$status, 0L), info = log)
+  expect_true(any(grepl("src/x.cpp is newer than src/cuplyr.so: the library is stale", r$output,
+                        fixed = TRUE)), info = log)
+  # the check comes before the line that says the runner is not building
+  expect_false(any(grepl("run-tests: not building", r$output, fixed = TRUE)), info = log)
+  # nothing was built: the copied tree is as it was
+  expect_identical(file.size(so), 0)
+  expect_setequal(list.files(file.path(root, "src")), c("cuplyr.so", "x.cpp"))
 })

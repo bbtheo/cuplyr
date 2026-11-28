@@ -148,7 +148,10 @@ paths, and for round 2+ the reviewer's unresolved blocking findings verbatim.
 A **full round** runs:
 1. `tools/test-file` on the acceptance tests plus the existing test files for
    the code the change touches (the coder names them in its report; add more
-   if you know of files that exercise the same code)
+   if you know of files that exercise the same code), plus
+   `test-parity-78-robust-tests.R` whenever the change adds or edits a file in
+   `tests/testthat/` (it parses every test file for raw timers, device-wide
+   memory readings and child processes)
 2. `tools/perf`
 3. `tools/conformance <files>` for the conformance files named in the design,
    with `--ids` into the run dir
@@ -160,11 +163,13 @@ or when a reviewer suspects a regression outside the named files. Why: the
 full suite takes 25 to 30 minutes even in parallel shards (about 42 minutes
 in one process), and its floor is the serial phase, the timing and memory
 files that must run alone one after another (about 20 minutes of it). Four
-rounds of it would hold the GPU for well over an hour; the targeted files in
-each round plus the full run at the end catch the same regressions.
+rounds of it would hold the GPU for well over an hour. The targeted files in
+each round catch most regressions in the code they cover; the full run at the
+end (5.1) and the merge gate catch the rest, later.
 
 A **documentation-only round** runs only `tools/test-file` on the acceptance
-tests plus the test files the change touched or that check the changed text,
+tests plus the test files the change touched or that check the changed text
+(and `test-parity-78-robust-tests.R` when a file in `tests/testthat/` changed),
 and skips perf and conformance (and the full suite, unless the change touches
 `tests/testthat/helper-*.R`, as above). A round is documentation-only
 when every change since the last full round (`git -C WT diff --stat

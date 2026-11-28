@@ -23,7 +23,9 @@
 # all of them have exited. A child that dies or stops early fails the run; its
 # files that did not finish get an error row and its output is printed with the
 # rest. A child still running after CUPLYR_TEST_CHILD_TIMEOUT seconds (default:
-# an hour, tools/run-tests-lib.R) is killed and reported the same way.
+# an hour, tools/run-tests-lib.R) is killed and reported the same way (one
+# that survives three tries is reported and left running). --shards 1, file and
+# perf runs have no time limit.
 # --record-durations writes `file<TAB>seconds` for every file that ran:
 # refresh tools/test-durations.tsv from a `--shards 1` run.
 #
@@ -32,9 +34,9 @@
 # sees it (shards, runs a test starts) skips the build and loads with
 # compile = FALSE, so nothing replaces src/cuplyr.so under a running process.
 # A run that finds the .so changed at the end of a phase reports an error row.
-# A runner that skips the build says so, and stops if a C/C++/CUDA source is
-# newer than the .so (a marker exported by hand would otherwise test a stale
-# library).
+# A runner that skips the build stops if a C/C++/CUDA source is newer than the
+# .so (a marker exported by hand would otherwise test a stale library), and
+# otherwise says it is not building.
 #
 # `shard` is an internal mode: one child of a sharded suite run.
 
@@ -86,8 +88,6 @@ so_file <- function() file.path("src", paste0("cuplyr", .Platform$dynlib.ext))
 build_once <- function() {
   root <- normalizePath(".")
   if (identical(Sys.getenv("CUPLYR_TEST_BUILT"), root)) {
-    message("run-tests: not building; CUPLYR_TEST_BUILT names this worktree, so the run that set it built ",
-            so_file())
     stale <- newer_sources("src", so_file())
     if (length(stale) > 0L) {
       stop("CUPLYR_TEST_BUILT names this worktree, but ", paste(stale, collapse = ", "),
@@ -95,6 +95,8 @@ build_once <- function() {
            ": the library is stale. Unset CUPLYR_TEST_BUILT, or build first (tools/build).",
            call. = FALSE)
     }
+    message("run-tests: not building; CUPLYR_TEST_BUILT names this worktree, so the run that set it built ",
+            so_file())
     return(invisible())
   }
   source("tools/ensure-optimized.R")
@@ -268,7 +270,9 @@ if (identical(mode, "shard")) {
   event <- function(...) cat(paste(..., sep = "\t"), "\n", sep = "", file = events, append = TRUE)
   parallel <- isTRUE(opt[["--parallel"]])
 
-  build_once()  # a no-op under a suite run, which built before starting us
+  # The suite run that started us built and exported the marker: this only
+  # checks the library is not older than src/.
+  build_once()
 
   # A parallel shard does not need the 1 GiB the default resource reserves at
   # load, and N of them would hold N GiB: reserve nothing up front and give
@@ -335,7 +339,10 @@ bump <- function(peaks, key, value) {
 
 # Why a child ended: its exit status, or the time limit that killed it.
 describe_end <- function(s) {
-  if (isTRUE(s$timed_out)) {
+  if (isTRUE(s$left_running)) {
+    sprintf("past the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT, %d s) and still alive after %d attempts to kill it, pid %d, left running",
+            s$timeout, s$kill_tries, s$pid)
+  } else if (isTRUE(s$timed_out)) {
     sprintf("killed after %d s, the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT)", s$timeout)
   } else {
     describe_status(s$status)
@@ -346,6 +353,19 @@ describe_status <- function(status) {
   if (is.na(status)) "no exit status"
   else if (status < 0) sprintf("killed by signal %d", -as.integer(status))
   else sprintf("exit status %d", as.integer(status))
+}
+
+# Kill a child and the processes it started, then give it 5 s to go. A failure
+# of either kill is printed, not raised: the run must still report.
+kill_attempts <- 3L
+kill_child <- function(p, label) {
+  tryCatch(p$kill_tree(), error = function(e) {
+    cat(sprintf("[%s] kill_tree() failed (%s); killing the process alone\n", label, conditionMessage(e)))
+  })
+  tryCatch(p$kill(), error = function(e) {
+    cat(sprintf("[%s] kill() failed (%s)\n", label, conditionMessage(e)))
+  })
+  p$wait(5000)
 }
 
 # How a child is named in messages: "shard 2", or the serial phase's process.
@@ -362,7 +382,8 @@ who <- function(label) {
 # process, `id` names its files. Returns the specs with `status`, `seconds`,
 # `log`, `events` and `rows_dir` filled in. A child still running `timeout`
 # seconds after it started is killed with its own children (callr processes a
-# test started), and gets `timed_out`.
+# test started), and gets `timed_out`. One still alive after `kill_attempts`
+# tries is reported and no longer waited for (`left_running`; status NA).
 run_children <- function(specs, work, phase, peaks, timeout) {
   rscript <- file.path(R.home("bin"), "Rscript")
   procs <- list()
@@ -378,6 +399,7 @@ run_children <- function(specs, work, phase, peaks, timeout) {
     procs[[k]] <- processx::process$new(rscript, child_args, stdout = s$log,
                                         stderr = "2>&1", supervise = TRUE)
     s$started <- Sys.time()
+    s$pid <- procs[[k]]$get_pid()
     specs[[k]] <- s
   }
 
@@ -418,20 +440,28 @@ run_children <- function(specs, work, phase, peaks, timeout) {
       show_events(k)
       elapsed <- as.numeric(difftime(Sys.time(), specs[[k]]$started, units = "secs"))
       if (procs[[k]]$is_alive() && elapsed > timeout) {
-        cat(sprintf("[%s] still running after %d s, the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT); killing it\n",
-                    specs[[k]]$label, timeout))
-        try(procs[[k]]$kill_tree(), silent = TRUE)
-        procs[[k]]$kill()
-        procs[[k]]$wait(5000)
+        tries <- (specs[[k]]$kill_tries %||% 0L) + 1L
+        if (tries == 1L) {
+          cat(sprintf("[%s] still running after %d s, the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT); killing it\n",
+                      specs[[k]]$label, timeout))
+        }
+        kill_child(procs[[k]], specs[[k]]$label)
+        specs[[k]]$kill_tries <- tries
         specs[[k]]$timed_out <- TRUE
         specs[[k]]$timeout <- timeout
+        if (procs[[k]]$is_alive() && tries >= kill_attempts) {
+          specs[[k]]$left_running <- TRUE
+          cat(sprintf("[%s] still alive after %d attempts to kill it (pid %d); no longer waiting for it\n",
+                      specs[[k]]$label, tries, specs[[k]]$pid))
+        }
       }
-      if (!procs[[k]]$is_alive()) {
+      if (!procs[[k]]$is_alive() || isTRUE(specs[[k]]$left_running)) {
         done[[k]] <- TRUE
         show_events(k)
         specs[[k]]$seconds <- as.numeric(difftime(Sys.time(), specs[[k]]$started, units = "secs"))
-        specs[[k]]$status <- procs[[k]]$get_exit_status()
-        cat(sprintf("[%s] exited after %.0f s, %s\n", specs[[k]]$label,
+        specs[[k]]$status <- if (procs[[k]]$is_alive()) NA_integer_ else procs[[k]]$get_exit_status()
+        cat(sprintf("[%s] %s after %.0f s, %s\n", specs[[k]]$label,
+                    if (isTRUE(specs[[k]]$left_running)) "given up on" else "exited",
                     specs[[k]]$seconds, describe_end(specs[[k]])))
       }
     }

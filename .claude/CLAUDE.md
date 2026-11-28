@@ -152,7 +152,7 @@ How one feature moves:
    round it pushes again and comments on where the work stands.
 3. **Ready for review.** When the reviewer approves, the PM merges
    `origin/main` into the branch, has a tester run the full suite once on
-   that head (the rounds run only targeted test files), pushes it, completes
+   that head (most rounds run only targeted test files), pushes it, completes
    the description and marks the pull request ready. `tools/merge-queue`
    refuses drafts.
 4. **Gate and merge.** The orchestrator moves the issue to In review and
