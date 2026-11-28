@@ -288,6 +288,11 @@ test_that("#74: a column-free call next to a column's min()/max(na.rm = TRUE) ru
   p74_evals(df, function(d, f) summarise(d, z = mean(x / max(v, na.rm = TRUE)) + f(), .by = g))
   p74_evals(df, function(d, f) filter(group_by(d, g), x - max(v, na.rm = TRUE) > f()))
   p74_evals(df, function(d, f) mutate(d, k = x - max(v, na.rm = TRUE) > f(), .by = g))
+  # transmute() and slice_min()/slice_max() leave a window call to dplyr too
+  p74_evals(df, function(d, f) transmute(d, k = x - max(v, na.rm = TRUE) + f()))
+  p74_evals(df, function(d, f) transmute(d, a = max(v, na.rm = TRUE), b = max(a + x, na.rm = TRUE) + f()))
+  p74_evals(df, function(d, f) slice_min(d, x - max(v, na.rm = TRUE) + f()))
+  p74_evals(df, function(d, f) slice_max(d, x - max(v, na.rm = TRUE) + f(), by = g))
 })
 
 test_that("#74: a folded min()/max(na.rm = TRUE) that warns warns once", {
@@ -302,6 +307,8 @@ test_that("#74: a folded min()/max(na.rm = TRUE) that warns warns once", {
   p74_parity(df, function(d) filter(group_by(d, g), x - max(v, na.rm = TRUE) > max(NA_real_, na.rm = TRUE)))
   p74_parity(df, function(d) mutate(d, a = max(v, na.rm = TRUE), b = max(a + x, na.rm = TRUE) + max(NA_real_, na.rm = TRUE)))
   p74_parity(df, function(d) summarise(d, z = mean(x) + max(NA_real_, na.rm = TRUE), .by = g))
+  p74_parity(df, function(d) transmute(d, k = x - max(v, na.rm = TRUE) + max(NA_real_, na.rm = TRUE)))
+  p74_parity(df, function(d) slice_min(d, x - max(v, na.rm = TRUE) + max(NA_real_, na.rm = TRUE)))
 })
 
 test_that("#74: a key reading an earlier key is judged on that key's column", {

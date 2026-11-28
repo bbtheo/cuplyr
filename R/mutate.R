@@ -2341,6 +2341,16 @@ transmute_run <- function(.data, dots, rowwise = FALSE) {
   .data <- cgid$data
   schema <- current_schema(.data)
   dots <- cgid$dots
+  # (#74) as mutate_run(): a window call sends the call to dplyr after the
+  # parse below, and a min()/max(na.rm = TRUE) parses as one (narm_screen())
+  if (!rowwise && length(eff_groups) == 0L) {
+    impure <- narm_screen(dots, schema)
+    if (!is.null(impure)) {
+      return(gpu_fallback("transmute", fallback_data, function(tbl) {
+        cpu_verb_call(dplyr::transmute(.data = tbl, !!!fallback_dots), "transmute")
+      }, reason = impure))
+    }
+  }
 
   # Phase 11, task L1: same universal expression-level CPU fallback as
   # mutate.tbl_gpu() -- see mutate_expr_fallback()'s own docs for the full
