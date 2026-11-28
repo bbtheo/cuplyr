@@ -36,6 +36,7 @@ p177_fake_wheel_prefix <- function(root, version = c(26L, 10L, 2L), omit = chara
   )
   for (f in setdiff(files, omit)) p177_touch(file.path(root, f))
   if (!"include/cudf/version_config.hpp" %in% omit) {
+    dir.create(file.path(root, "include", "cudf"), recursive = TRUE, showWarnings = FALSE)
     writeLines(c(
       sprintf("#define CUDF_VERSION_MAJOR %d", version[[1]]),
       sprintf("#define CUDF_VERSION_MINOR %02d", version[[2]]),
@@ -79,7 +80,7 @@ p177_run_configure <- function(env, unset = character(), pkg = NULL) {
   unset <- unique(c(unset, "CUPLYR_WHEEL_PREFIX", "CUDF_HOME", "CUDA_HOME", "CONDA_PREFIX"))
   unset <- setdiff(unset, names(env))
   args <- c(
-    as.vector(rbind("-u", unset)),
+    if (length(unset)) as.vector(rbind("-u", unset)) else character(),
     sprintf("%s=%s", names(env), env),
     "CUPLYR_ALLOW_CUDA_STUBS=1",
     "bash", "configure"
