@@ -1,8 +1,8 @@
 # cuplyr (development version)
 
 * The vignettes installed with cuplyr now show real output, from a run on a
-  GPU, and building or reading them needs no GPU. Examples in the help pages
-  need a GPU and are skipped on a machine without one (#138).
+  GPU, and building or reading them needs no GPU. Help-page examples that need
+  a GPU are skipped on a machine without one (#138).
 
 * `has_gpu()` follows a new testing switch: with the environment variable
   `CUPLYR_DISABLE_GPU` set to `"true"` or `"1"`, `has_gpu()` and `gpu_details()`
