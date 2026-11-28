@@ -1,5 +1,14 @@
 # cuplyr (development version)
 
+* The vignettes installed with cuplyr now show real output, from a run on a
+  GPU, and building or reading them needs no GPU. Help-page examples that need
+  a GPU are skipped on a machine without one (#138).
+
+* `has_gpu()` follows a new testing switch: with the environment variable
+  `CUPLYR_DISABLE_GPU` set to `"true"` or `"1"`, `has_gpu()` and `gpu_details()`
+  report no GPU, and loading cuplyr does not query the device or set up GPU
+  memory (#138).
+
 # cuplyr 0.2.0
 
 cuplyr 0.2.0 brings most of dplyr to the GPU. Nearly every dplyr verb now
