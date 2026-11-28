@@ -54,7 +54,7 @@ p146_mini_pkg <- function(files = list(), env = parent.frame()) {
 # Runs configure in `dir` with CUPLYR_WERROR_DEPRECATED set to `value` (NA:
 # unset); returns the generated src/Makevars lines.
 p146_configure <- function(dir, value) {
-  withr::with_envvar(c(CUPLYR_WERROR_DEPRECATED = value), {
+  withr::with_envvar(c(CUPLYR_WERROR_DEPRECATED = value, CUPLYR_WHEEL_PREFIX = NA), {
     out <- suppressWarnings(system2(
       "bash", c("-c", shQuote(paste("cd", shQuote(dir), "&& ./configure"))),
       stdout = TRUE, stderr = TRUE
@@ -82,6 +82,7 @@ p146_run_check <- function(dir) {
   if (!file.exists(script)) {
     return(list(status = NA_integer_, output = character()))
   }
+  withr::local_envvar(CUPLYR_WHEEL_PREFIX = NA)
   out <- suppressWarnings(system2(script, c("--src", shQuote(dir)), stdout = TRUE, stderr = TRUE))
   list(status = as.integer(attr(out, "status") %||% 0L), output = out)
 }
