@@ -2,10 +2,16 @@
 # when sourced: functions only, nothing is loaded, read or run.
 
 # The shard count `tools/test` uses when neither --shards nor CUPLYR_TEST_SHARDS
-# says otherwise. Chosen from measured peaks of GPU and host memory, see
-# .github/CONTRIBUTING.md; capped by a third of the cores so the machine keeps
-# headroom. (An explicit count is not capped.)
+# says otherwise. Chosen from measured peaks of GPU and host memory (the figures
+# are in .github/CONTRIBUTING.md, "How the suite runs"); capped by a third of
+# the cores so the machine keeps headroom. (An explicit count is not capped.)
 cuplyr_default_test_shards <- 3L
+
+# Seconds a child process of a sharded run may run before it is killed and
+# reported like a crashed shard, unless CUPLYR_TEST_CHILD_TIMEOUT says
+# otherwise. The busiest child takes about 6 minutes; the limit only keeps a
+# hang from holding the GPU lock (and, during a gate, every GPU job) forever.
+cuplyr_default_child_timeout <- 3600L
 
 # A shard count from user input: a positive whole number written in digits.
 # `what` names where it came from, for the error.
@@ -30,6 +36,41 @@ default_shards <- function() {
     return(as.integer(min(cuplyr_default_test_shards, cap)))
   }
   check_shard_count(env, "CUPLYR_TEST_SHARDS")
+}
+
+# The time limit per child: CUPLYR_TEST_CHILD_TIMEOUT if set (a positive whole
+# number of seconds, checked like a shard count), else the default above.
+child_timeout <- function() {
+  env <- trimws(Sys.getenv("CUPLYR_TEST_CHILD_TIMEOUT", ""))
+  if (!nzchar(env)) return(cuplyr_default_child_timeout)
+  check_shard_count(env, "CUPLYR_TEST_CHILD_TIMEOUT")
+}
+
+# How skip_if_insufficient_gpu_memory() (tests/testthat/helper-gpu.R) words
+# its skip. TRUE for a skip message that starts with it, with or without the
+# "Reason: " testthat puts in front; test-parity-176-runner-details.R checks
+# this against the real helper, so rewording the helper fails a test.
+memory_skip_prefix <- "Insufficient GPU memory"
+is_memory_skip <- function(msg) {
+  startsWith(sub("^Reason: ", "", msg), memory_skip_prefix)
+}
+
+# The sources in `src` (C, C++ and CUDA files and headers, and Makevars.in)
+# modified after the library `so`; none when there is no `so`. Only reads
+# mtimes: it neither builds nor writes. run-tests.R uses it, rather than
+# pkgbuild::needs_compile(), to check a library it was told not to build:
+# needs_compile() also counts the generated src/Makevars, which configure
+# rewrites on every cuplyr_ensure_optimized_dll() call even when nothing
+# changed, so a tool start that configured and then failed or was stopped
+# before compiling would make a current library look stale. R/ is not compiled
+# in: load_all() reads it as it is.
+newer_sources <- function(src, so) {
+  so_mtime <- file.info(so)$mtime
+  if (is.na(so_mtime)) return(character())
+  srcs <- c(list.files(src, pattern = "\\.(c|cc|cpp|h|hpp|cu|cuh)$", full.names = TRUE),
+            file.path(src, "Makevars.in"))
+  m <- file.info(srcs)$mtime
+  srcs[!is.na(m) & m > so_mtime]
 }
 
 # One file name per line; '#' starts a comment; blank lines are ignored. A

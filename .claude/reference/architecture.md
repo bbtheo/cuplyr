@@ -1724,10 +1724,19 @@ build and loads with `compile = FALSE`. `load_all(compile = TRUE)` would mean
 then load the R code with no native routines (`library.dynam2()` returns
 silently). The parent records the .so's size and mtime after the build and adds
 an `error` row if it differs at the end of the parallel or the serial phase.
+A runner that honours the marker prints one line saying it is not building,
+and stops if `newer_sources()` (`tools/run-tests-lib.R`: C/C++/CUDA sources and
+headers in `src/` and `Makevars.in`, mtimes only) finds one newer than the .so,
+so a marker exported by hand can't test a stale library; it is not
+`pkgbuild::needs_compile()`, which also counts the generated `src/Makevars`.
 (`cuplyr_ensure_optimized_dll()` itself rebuilds everything on every call:
 configure rewrites `src/Makevars`, and pkgbuild counts `Makevars*` among the
-headers that make the .so stale, so `needs_clean()` adds `--preclean`; this is
-why any `tools/r` or `tools/conformance` start recompiles.)
+headers that make the .so stale, so `needs_clean()` adds `--preclean`. Every
+tool start that calls it pays that rebuild, about 25 s, most of them under the
+GPU lock: `tools/r`, `tools/conformance`, `tools/build`, and each top-level
+`tools/test-file`, `tools/perf` or `tools/test` run through `build_once()`.
+That is older than the sharded runner and outside it; the fix belongs in
+configure or `tools/ensure-optimized.R`.)
 
 Plan and run: `suite_plan()` takes the files not in `tools/test-serial.txt`,
 longest first by `tools/test-durations.tsv`, each to the least loaded shard (ties:
@@ -1748,8 +1757,12 @@ without an entry as unfinished whatever the exit status was and gives it an
 `error` row: "shard N stopped while running this file (<how it died>)" when it
 had started, "not run: shard N died (<how>)" when it had not (the serial
 phase's process is named "the serial-phase process"). Such placeholder entries
-are left out of `--record-durations`. Every child's log is printed after the
-run. The merged `--out` table is in file-name order, tests in file order, with
+are left out of `--record-durations`. A child still alive
+`CUPLYR_TEST_CHILD_TIMEOUT` seconds after it started (default 3600,
+`child_timeout()`; parsed like the shard count, before the build) is killed
+with its process tree (`kill_tree()`) and handled the same way, with "killed
+after N s, the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT)" as the how.
+Every child's log is printed after the run. The merged `--out` table is in file-name order, tests in file order, with
 `seconds` (testthat's per-test `real`), `file_seconds` and `shard` after
 `file test status`.
 
@@ -1758,8 +1771,8 @@ Memory: shard children load with
 around `load_all()` (the resource reads them once, in `.onLoad`; options, not
 environment variables, so the tests' own callr children keep the defaults); the
 serial files run with the defaults. In a parallel shard a test that skipped with
-a message starting "Insufficient GPU memory" (`skip_if_insufficient_gpu_memory()`)
-is reported as `error` (its name unchanged; the reason is in the `RUNNER:` log
+a message starting "Insufficient GPU memory" (`skip_if_insufficient_gpu_memory()`;
+`is_memory_skip()`, tied to the real helper by a test) is reported as `error` (its name unchanged; the reason is in the `RUNNER:` log
 line and a `NOTE:` before `RESULT:`); in the serial phase and with `--shards 1`
 it stays a skip. `perf` and `file` mode stay in one process.
 

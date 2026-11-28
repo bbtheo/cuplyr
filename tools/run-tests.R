@@ -22,7 +22,9 @@
 # and memory-sensitive ones) runs in a child of its own, one after another, once
 # all of them have exited. A child that dies or stops early fails the run; its
 # files that did not finish get an error row and its output is printed with the
-# rest. --record-durations writes `file<TAB>seconds` for every file that ran:
+# rest. A child still running after CUPLYR_TEST_CHILD_TIMEOUT seconds (default:
+# an hour, tools/run-tests-lib.R) is killed and reported the same way.
+# --record-durations writes `file<TAB>seconds` for every file that ran:
 # refresh tools/test-durations.tsv from a `--shards 1` run.
 #
 # The library is built once per top-level run, before anything is loaded: this
@@ -30,6 +32,9 @@
 # sees it (shards, runs a test starts) skips the build and loads with
 # compile = FALSE, so nothing replaces src/cuplyr.so under a running process.
 # A run that finds the .so changed at the end of a phase reports an error row.
+# A runner that skips the build says so, and stops if a C/C++/CUDA source is
+# newer than the .so (a marker exported by hand would otherwise test a stale
+# library).
 #
 # `shard` is an internal mode: one child of a sharded suite run.
 
@@ -80,7 +85,18 @@ so_file <- function() file.path("src", paste0("cuplyr", .Platform$dynlib.ext))
 # marker is the worktree path, so one inherited from another tree means nothing.
 build_once <- function() {
   root <- normalizePath(".")
-  if (identical(Sys.getenv("CUPLYR_TEST_BUILT"), root)) return(invisible())
+  if (identical(Sys.getenv("CUPLYR_TEST_BUILT"), root)) {
+    message("run-tests: not building; CUPLYR_TEST_BUILT names this worktree, so the run that set it built ",
+            so_file())
+    stale <- newer_sources("src", so_file())
+    if (length(stale) > 0L) {
+      stop("CUPLYR_TEST_BUILT names this worktree, but ", paste(stale, collapse = ", "),
+           if (length(stale) == 1L) " is" else " are", " newer than ", so_file(),
+           ": the library is stale. Unset CUPLYR_TEST_BUILT, or build first (tools/build).",
+           call. = FALSE)
+    }
+    return(invisible())
+  }
   source("tools/ensure-optimized.R")
   cuplyr_ensure_optimized_dll(".")
   Sys.setenv(CUPLYR_TEST_BUILT = root)
@@ -147,7 +163,7 @@ run_file <- function(f, shard, memory_skip_error = FALSE) {
         if (!inherits(r, "expectation_skip")) return(NA_character_)
         # testthat puts "Reason: " in front of a skip's message
         m <- sub("^Reason: ", "", conditionMessage(r))
-        if (startsWith(m, "Insufficient GPU memory")) m else NA_character_
+        if (is_memory_skip(m)) m else NA_character_
       }
       why <- vapply(res, function(t) {
         m <- stats::na.omit(vapply(t$results, lack, ""))
@@ -317,6 +333,15 @@ bump <- function(peaks, key, value) {
   if (is.finite(value) && (is.na(peaks[[key]]) || value > peaks[[key]])) peaks[[key]] <- value
 }
 
+# Why a child ended: its exit status, or the time limit that killed it.
+describe_end <- function(s) {
+  if (isTRUE(s$timed_out)) {
+    sprintf("killed after %d s, the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT)", s$timeout)
+  } else {
+    describe_status(s$status)
+  }
+}
+
 describe_status <- function(status) {
   if (is.na(status)) "no exit status"
   else if (status < 0) sprintf("killed by signal %d", -as.integer(status))
@@ -335,8 +360,10 @@ who <- function(label) {
 # itself or reads the device's memory should run next to). A spec is
 # list(label, id, files, paths, parallel); `label` is what the report calls the
 # process, `id` names its files. Returns the specs with `status`, `seconds`,
-# `log`, `events` and `rows_dir` filled in.
-run_children <- function(specs, work, phase, peaks) {
+# `log`, `events` and `rows_dir` filled in. A child still running `timeout`
+# seconds after it started is killed with its own children (callr processes a
+# test started), and gets `timed_out`.
+run_children <- function(specs, work, phase, peaks, timeout) {
   rscript <- file.path(R.home("bin"), "Rscript")
   procs <- list()
   for (k in seq_along(specs)) {
@@ -389,13 +416,23 @@ run_children <- function(specs, work, phase, peaks) {
     sample_now()
     for (k in which(!done)) {
       show_events(k)
+      elapsed <- as.numeric(difftime(Sys.time(), specs[[k]]$started, units = "secs"))
+      if (procs[[k]]$is_alive() && elapsed > timeout) {
+        cat(sprintf("[%s] still running after %d s, the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT); killing it\n",
+                    specs[[k]]$label, timeout))
+        try(procs[[k]]$kill_tree(), silent = TRUE)
+        procs[[k]]$kill()
+        procs[[k]]$wait(5000)
+        specs[[k]]$timed_out <- TRUE
+        specs[[k]]$timeout <- timeout
+      }
       if (!procs[[k]]$is_alive()) {
         done[[k]] <- TRUE
         show_events(k)
         specs[[k]]$seconds <- as.numeric(difftime(Sys.time(), specs[[k]]$started, units = "secs"))
         specs[[k]]$status <- procs[[k]]$get_exit_status()
         cat(sprintf("[%s] exited after %.0f s, %s\n", specs[[k]]$label,
-                    specs[[k]]$seconds, describe_status(specs[[k]]$status)))
+                    specs[[k]]$seconds, describe_end(specs[[k]])))
       }
     }
   }
@@ -411,7 +448,7 @@ collect_child <- function(s) {
   fields <- strsplit(ev, "\t", fixed = TRUE)
   started <- vapply(Filter(function(p) length(p) >= 2L && p[[1]] == "started", fields),
                     `[[`, "", 2L)
-  why <- describe_status(s$status)
+  why <- describe_end(s)
   entries <- list()
   unfinished <- FALSE
   for (f in s$files) {
@@ -431,8 +468,9 @@ collect_child <- function(s) {
     entries[[length(entries) + 1L]] <- e
   }
   # Every file finished, but the process did not end the way one that is done
-  # does (0, or 1 when something failed).
-  if (!unfinished && length(entries) > 0L && !(isTRUE(s$status %in% c(0L, 1L)))) {
+  # does (0, or 1 when something failed), or ran out of time on its way out.
+  if (!unfinished && length(entries) > 0L &&
+      (isTRUE(s$timed_out) || !isTRUE(s$status %in% c(0L, 1L)))) {
     last <- entries[[length(entries)]]
     extra <- data.frame(file = last$file,
                         test = sprintf("%s ended abnormally after its files (%s)", who(s$label), why),
@@ -464,13 +502,14 @@ if (identical(mode, "suite")) {
   } else {
     default_shards()
   }
+  timeout <- child_timeout()
 }
 
 build_once()
 so_before <- so_state()
 
 if (shards == 1L) {
-  # One process, every file in name order; what a run did before sharding.
+  # One process, every file in byte order of the name.
   load_package()
   if (identical(mode, "suite")) files <- file.path(dir, files)
   entries <- lapply(files, run_file, shard = "1")
@@ -510,7 +549,7 @@ before_host <- before$host[["used"]]
 finished <- list()
 so_rows <- NULL
 if (length(shard_specs) > 0L) {
-  finished <- run_children(shard_specs, work, "parallel", peaks)
+  finished <- run_children(shard_specs, work, "parallel", peaks, timeout)
   so_rows <- rbind(so_rows, so_changed_row(so_before, "parallel phase"))
   so_before <- so_state()
 }
@@ -519,7 +558,7 @@ if (length(shard_specs) > 0L) {
 for (k in seq_along(plan$serial)) {
   one <- list(list(label = "serial", id = sprintf("serial-%03d", k), files = plan$serial[[k]],
                    paths = file.path(dir, plan$serial[[k]]), parallel = FALSE))
-  finished <- c(finished, run_children(one, work, "serial", peaks))
+  finished <- c(finished, run_children(one, work, "serial", peaks, timeout))
 }
 if (length(plan$serial) > 0L) {
   so_rows <- rbind(so_rows, so_changed_row(so_before, "serial phase"))
@@ -533,7 +572,7 @@ for (s in finished) {
 # Every child's full output, in shard order.
 for (s in finished) {
   cat(sprintf("\n===== %s: %d file(s), %.0f s, %s =====\n", who(s$label), length(s$files),
-              s$seconds, describe_status(s$status)))
+              s$seconds, describe_end(s)))
   cat(paste(s$files, collapse = " "), "\n", sep = "")
   cat("-----\n")
   if (file.exists(s$log)) cat(paste0(readLines(s$log, warn = FALSE), "\n"), sep = "")

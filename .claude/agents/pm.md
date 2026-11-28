@@ -165,7 +165,8 @@ each round plus the full run at the end catch the same regressions.
 
 A **documentation-only round** runs only `tools/test-file` on the acceptance
 tests plus the test files the change touched or that check the changed text,
-and skips perf and conformance (and the full suite, as in every round). A round is documentation-only
+and skips perf and conformance (and the full suite, unless the change touches
+`tests/testthat/helper-*.R`, as above). A round is documentation-only
 when every change since the last full round (`git -C WT diff --stat
 <last-full-round-head>..HEAD`) is in: Markdown files, `vignettes/`, `NEWS.md`,
 `man/`, roxygen comments in `R/` (lines starting with `#'`, nothing else in the
@@ -219,9 +220,10 @@ Never weaken a test just to let the implementation pass.
    Then have a tester run the full suite (`tools/test --out RUN_DIR/suite.tsv`,
    with `run_in_background` and waiting for it: 25 to 30 minutes) on the
    final head, merge included, before anything is marked ready. A failure
-   there is handled as another round (coder on the failing tests, then
-   tester and reviewer); a failure that `origin/main` already has is not the
-   change's: say so in the pull request.
+   there starts another round (coder on the failing tests, then tester and
+   reviewer), and that round counts against the 4-round budget like any
+   other; a failure that `origin/main` already has is not the change's: say
+   so in the pull request.
 2. Check that `NEWS.md` has a bullet under "development version" for
    anything a user can see: function name first, what the user can now do,
    and the issue number at the end, `(#<ISSUE>)`.

@@ -180,7 +180,14 @@ the background.
   each phase (the GPU is not sampled during the serial phase), and the usual
   `RESULT:` line. A shard that crashes or stops early fails the run: the file
   it was running and the files it had not started get an `error` row, and its
-  output is kept.
+  output is kept. A process still running after an hour is stopped and
+  reported the same way, so a hung test can't hold the GPU indefinitely;
+  `CUPLYR_TEST_CHILD_TIMEOUT=<seconds>` changes the limit.
+- Measured with the default 3 shards on a 12 GB card: at the busiest moment
+  of the parallel phase the GPU had about 2.2 to 2.5 GiB in use, and the
+  suite added about 4.5 GiB of host memory to what the machine was already
+  using. More shards would save little time, because the serial phase takes
+  most of it.
 
 Set the number of shards with `CUPLYR_TEST_SHARDS=N` or `--shards N`
 (`pixi run test --shards 2`). The default is 3, or a third of the cores when

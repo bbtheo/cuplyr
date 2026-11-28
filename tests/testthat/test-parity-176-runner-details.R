@@ -1,8 +1,10 @@
 # #176, details of tools/run-tests.R that the acceptance file does not pin:
 # strict option parsing, shard planning with zero durations, serial files in
 # processes of their own, progress lines while the shards run, and durations
-# recorded from a run with a dead shard. Fixture test directories are written
-# to a temp dir; no run rebuilds the package library (see the acceptance file).
+# recorded from a run with a dead shard, the time limit per child, the
+# memory-skip matcher against the real helper, and the check of a library the
+# runner was told not to build. Fixture test directories are written to a temp
+# dir; no run rebuilds the package library (see the acceptance file).
 
 rd176_root <- function() {
   normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
@@ -128,7 +130,7 @@ test_that("#176: each serial file runs in a process of its own, and progress lin
                  env = c(P176_STATE = state))
   log <- paste(r$output, collapse = "\n")
   expect_identical(r$status, 0L, info = log)
-  pid <- function(x) readLines(file.path(state, paste0("pid-", x)))
+  pid <- function(x) readLines(file.path(state, paste0("pid-", x)), warn = FALSE)
   expect_false(pid("s1") == pid("s2"))
   expect_false(pid("p") == pid("q"))
   expect_false(pid("s1") %in% c(pid("p"), pid("q")))
@@ -175,4 +177,102 @@ test_that("#176: --record-durations leaves out files a dead shard never finished
   expect_identical(r$status, 1L, info = paste(r$output, collapse = "\n"))
   recorded <- rd176_lib()$read_durations(rec)
   expect_identical(names(recorded), "test-a.R")
+})
+
+test_that("#176: a child past the time limit is killed and reported like a crashed shard", {
+  rd176_skip()
+  base <- withr::local_tempdir("cuplyr176t-")
+  fix <- file.path(base, "tests")
+  dir.create(fix)
+  w <- function(name, lines) writeLines(lines, file.path(fix, paste0("test-", name, ".R")))
+  w("a", 'test_that("a", { expect_true(TRUE) })')
+  w("b", c('cat("P176-HANG-MARKER\\n", file = stderr())',
+           'test_that("b hangs", { Sys.sleep(600); expect_true(TRUE) })'))
+  w("c", 'test_that("c", { expect_true(TRUE) })')
+  # a alone on shard 1; b then c on shard 2
+  utils::write.table(data.frame(file = c("test-a.R", "test-b.R", "test-c.R"), seconds = c(10, 4, 3)),
+                     file.path(base, "durations.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
+  out <- file.path(base, "r.tsv")
+  t0 <- proc.time()[["elapsed"]]
+  r <- rd176_run(c("suite", "--dir", fix, "--shards", "2",
+                   "--serial-list", file.path(base, "none.txt"),
+                   "--durations", file.path(base, "durations.tsv"), "--out", out),
+                 env = c(CUPLYR_TEST_CHILD_TIMEOUT = "20"))
+  secs <- proc.time()[["elapsed"]] - t0
+  log <- paste(r$output, collapse = "\n")
+  expect_identical(r$status, 1L, info = log)
+  expect_lt(secs, 120)
+  expect_true(any(grepl("^\\[2\\] still running after 20 s", r$output)), info = log)
+  # the killed child's log is kept
+  expect_true(any(grepl("P176-HANG-MARKER", r$output, fixed = TRUE)), info = log)
+
+  res <- rd176_read_tsv(out)
+  expect_identical(res$status[res$file == "test-a.R"], "pass")
+  b <- res$test[res$file == "test-b.R"]
+  expect_length(b, 1L)
+  expect_match(b, "shard 2 stopped while running this file", fixed = TRUE)
+  expect_match(b, "killed after 20 s, the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT)", fixed = TRUE)
+  expect_identical(res$status[res$file == "test-b.R"], "error")
+  c_row <- res$test[res$file == "test-c.R"]
+  expect_length(c_row, 1L)
+  expect_match(c_row, "not run: shard 2 died (killed after 20 s", fixed = TRUE)
+})
+
+test_that("#176: the time limit per child is a positive whole number of seconds", {
+  rd176_skip()
+  lib <- rd176_lib()
+  expect_identical(withr::with_envvar(c(CUPLYR_TEST_CHILD_TIMEOUT = NA), lib$child_timeout()), 3600L)
+  expect_identical(withr::with_envvar(c(CUPLYR_TEST_CHILD_TIMEOUT = " 90 "), lib$child_timeout()), 90L)
+  for (bad in c("2.5", "1e3", "0", "-5", "soon")) {
+    expect_error(withr::with_envvar(c(CUPLYR_TEST_CHILD_TIMEOUT = bad), lib$child_timeout()),
+                 "CUPLYR_TEST_CHILD_TIMEOUT must be a positive whole number", info = bad)
+  }
+  # a malformed limit stops a suite run before anything runs
+  r <- rd176_run(c("suite", "--shards", "2"), env = c(CUPLYR_TEST_CHILD_TIMEOUT = "1h"))
+  expect_false(identical(r$status, 0L))
+  expect_true(any(grepl("CUPLYR_TEST_CHILD_TIMEOUT must be a positive whole number", r$output, fixed = TRUE)),
+              info = paste(r$output, collapse = "\n"))
+})
+
+test_that("#176: the runner recognizes the real skip_if_insufficient_gpu_memory() message", {
+  rd176_skip()
+  lib <- rd176_lib()
+  cond <- tryCatch(skip_if_insufficient_gpu_memory(1e18), skip = function(e) e)
+  expect_s3_class(cond, "skip")
+  msg <- conditionMessage(cond)
+  expect_true(lib$is_memory_skip(msg), info = msg)
+  expect_true(lib$is_memory_skip(sub("^Reason: ", "", msg)), info = msg)
+  expect_false(lib$is_memory_skip("Reason: GPU not available"))
+})
+
+test_that("#176: a runner told not to build says so, and checks the library against src/", {
+  rd176_skip()
+  lib <- rd176_lib()
+  src <- file.path(withr::local_tempdir("cuplyr176s-"), "src")
+  dir.create(src)
+  so <- file.path(src, "cuplyr.so")
+  old <- Sys.time() - 3600
+  for (f in c("a.cpp", "b.hpp", "Makevars.in", "Makevars", "x.o", "RcppExports.cpp")) {
+    file.create(file.path(src, f))
+    Sys.setFileTime(file.path(src, f), old)
+  }
+  expect_identical(lib$newer_sources(src, so), character())  # no library yet
+  file.create(so)
+  Sys.setFileTime(so, old + 60)
+  expect_identical(lib$newer_sources(src, so), character())
+  # configure rewriting the generated Makevars, or a new object file, is not a stale library
+  Sys.setFileTime(file.path(src, c("Makevars", "x.o")), old + 120)
+  expect_identical(lib$newer_sources(src, so), character())
+  Sys.setFileTime(file.path(src, c("b.hpp", "Makevars.in")), old + 120)
+  expect_setequal(lib$newer_sources(src, so), file.path(src, c("b.hpp", "Makevars.in")))
+
+  # a run inside this one sees the marker and says it is not building
+  fix <- withr::local_tempdir("cuplyr176m-")
+  writeLines('test_that("m", { expect_true(TRUE) })', file.path(fix, "test-m.R"))
+  r <- rd176_run(c("file", file.path(fix, "test-m.R")),
+                 env = c(CUPLYR_TEST_BUILT = rd176_root()))
+  log <- paste(r$output, collapse = "\n")
+  expect_identical(r$status, 0L, info = log)
+  expect_true(any(grepl("run-tests: not building; CUPLYR_TEST_BUILT names this worktree", r$output,
+                        fixed = TRUE)), info = log)
 })

@@ -35,8 +35,12 @@ WT/tools/r '<expr>' > RUN_DIR/r-<n>.log 2>&1            # when a reviewer asks
 
 Run them one after another, never in parallel. `tools/test-file`, `tools/perf`
 and `tools/conformance` are foreground Bash calls with `timeout: 600000`.
-Each run waits for the GPU lock on its own; the wait can be minutes if another
-feature's gate is running.
+Each run waits for the GPU lock on its own; the wait can be minutes, or more
+than half an hour if another feature's gate is running. A `tools/test-file`
+call whose list includes a heavy file (one named in `WT/tools/test-serial.txt`,
+such as `test-memory-regression.R`) or many files can pass the 10 minutes once
+the wait is added: start it with `run_in_background` and wait for it, like
+`tools/test` below.
 
 `WT/tools/test` runs the suite in parallel shards, then the timing and memory
 files one at a time; it takes 25 to 30 minutes (about 42 in one process), more

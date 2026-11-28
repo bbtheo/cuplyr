@@ -151,8 +151,10 @@ How one feature moves:
    the branch and opens a draft pull request with `Fixes #n`; after each
    round it pushes again and comments on where the work stands.
 3. **Ready for review.** When the reviewer approves, the PM merges
-   `origin/main` into the branch, pushes it, completes the description and
-   marks the pull request ready. `tools/merge-queue` refuses drafts.
+   `origin/main` into the branch, has a tester run the full suite once on
+   that head (the rounds run only targeted test files), pushes it, completes
+   the description and marks the pull request ready. `tools/merge-queue`
+   refuses drafts.
 4. **Gate and merge.** The orchestrator moves the issue to In review and
    runs `tools/merge-queue <name>`. The gate result is posted on the pull
    request; on a pass the pull request is squash-merged, which closes the
