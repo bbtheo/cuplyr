@@ -1,5 +1,15 @@
 # cuplyr (development version)
 
+* `vignette("memory")` has new measurements of the default `"async"` memory
+  resource against `"pool"`, on RAPIDS 26.10. On tables of real size (1e6 to
+  2.5e7 rows) the two run within 1-3% of each other, `"async"` reserves less and
+  `gpu_gc()` returns all of it, and the pool doubles its reservation. On very
+  small tables (1,000 rows) `"async"` takes 0.007 to 0.1 ms longer per call, 3-8%,
+  and the vignette now says so, with advice for loops of many small calls. It
+  also reports that slowdown after parquet IO, which on RAPIDS 25.12 had been
+  1-8%, is now at most 1-2% with libcudf's stream-pool switch off. The default
+  stays `"async"` (#32).
+
 * cuplyr now requires dplyr 1.2.0 or later, the release that added
   `filter_out()` (#76).
 

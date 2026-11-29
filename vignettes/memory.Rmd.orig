@@ -40,15 +40,16 @@ the R process goes through it.
 
 | Resource | What it is | Speed per allocation | Memory after you drop a table | Sharing the card |
 |---|---|---|---|---|
-| `"async"` (default) | CUDA's stream-ordered allocator (`cudaMallocAsync`) | Fast, same as the pool | Cached for reuse until `gpu_gc()` returns it, or returned by CUDA with the opt-in `cuplyr.release_threshold` | Good, `gpu_gc()` hands back what you dropped |
+| `"async"` (default) | CUDA's stream-ordered allocator (`cudaMallocAsync`) | Fast. Within 1-3% of the pool on real tables; a few per cent slower on very small ones (1,000 rows), 0.01-0.1 ms per call | Cached for reuse until `gpu_gc()` returns it, or returned by CUDA with the opt-in `cuplyr.release_threshold` | Good, `gpu_gc()` hands back what you dropped |
 | `"pool"` | RMM's pool, one big reservation split into columns | Fast | Kept until the R session ends, the pool never shrinks | Poor, the card stays as full as your peak |
 | `"cuda"` | No resource, a plain `cudaMalloc`/`cudaFree` per column | Slowest | Returned to the device when R collects the table | Good, but every allocation pays the driver |
 
 With `async`, cuplyr reserves `cuplyr.pool_initial` bytes at load so the first
 calls need no driver allocation. The default is a quarter of free device
 memory, at most 1 GiB. The async pool then grows when a pipeline needs more and
-keeps what it grew to for the next call, which is why it is as fast as the
-pool. Unlike the pool it can give memory back. `gpu_gc()` synchronises the
+keeps what it grew to for the next call, so on tables of real size it runs
+within a few per cent of the pool (the measurements at the end give the
+numbers). Unlike the pool it can give memory back. `gpu_gc()` synchronises the
 device and returns everything the async pool holds unused, so a pipeline that
 briefly needed 6 GB doesn't hold 6 GB for the rest of the session.
 
@@ -62,7 +63,7 @@ session holds more than the threshold, nothing freed stays cached, and every
 allocation goes to the driver at about the speed of plain `cudaMalloc`. A
 threshold of `0` keeps nothing. libcudf synchronises inside many calls, not
 only in `collect()`, `print()` and `gpu_sync()`, so a release can happen in the
-middle of a pipeline. The table at the end shows the cost.
+middle of a pipeline. The older measurement at the end shows the cost.
 
 ## Switching resources
 
@@ -167,8 +168,13 @@ c(freed = res$freed_bytes, released = res$released_bytes)
 
 ## How to choose
 
-* Keep the default, `async`, unless you have a reason not to. It is as fast as
-  the pool and `gpu_gc()` hands its memory back.
+* Keep the default, `async`, unless you have a reason not to. On tables of
+  real size it runs within 1-3% of the pool, and `gpu_gc()` hands its memory
+  back. What it costs is on very small tables: with 1,000 rows a call takes
+  0.007 to 0.03 ms (3-6%) longer than under the pool, and a join 0.11 ms (8%),
+  while a call takes 0.1 to 1.7 ms to begin with. A loop of many thousands of
+  calls on small tables, on a card only cuplyr uses, is the one case where
+  `"pool"` is worth trying.
 * Use `"pool"` only when cuplyr is the card's only user. It never gives memory
   back, not even after `gpu_gc()`. Released cuplyr versions up to 0.1.1 used
   no resource, which is `"cuda"`.
@@ -183,9 +189,127 @@ c(freed = res$freed_bytes, released = res$released_bytes)
 
 ## Measured on this machine
 
-Measured on 2026-10-23 with cuplyr 0.1.1.9000 on an RTX 5070 (12 GB). Each
-number is the median of 3 fresh R processes per configuration. The table is
-static and nothing is timed when this vignette builds.
+Both measurements are static: nothing is timed when this vignette builds.
+
+### async and pool (2026-11-29)
+
+Measured on 2026-11-29 with cuplyr 0.2.0.9000 and RAPIDS 26.10, on an RTX 5070
+(12 GB). Every configuration ran in its own fresh R process, because cuplyr
+picks its memory resource once per process. The two resources alternated in
+order from pair to pair (async first, then pool first, and so on), so a drift
+of the machine over the run doesn't favour either one. Timings come from 6
+processes per resource, memory from 2. Each process's number is the median over
+15 timed batches after a warm-up, with `gc()` before and a GPU synchronisation
+after each batch. The tables give the median over processes with the range
+(`[min-max]`), and the async/pool ratio is computed within each pair, then
+summarised the same way. The 1,000-row verbs were timed in turns, one batch of
+each verb after another, so that drift is spread over all of them.
+
+To repeat it, start from a checkout of the cuplyr source (the `bench/` folder
+isn't part of the installed package), with cuplyr loaded by `pkgload`. A full run
+takes about 15 minutes and starts one R process at a time. The header of
+`bench/memory-resource.R` lists the settings, for example `steps` to run only the
+small verbs, `"cuda"` among the `configs`, or `io = "suite"` for the heavier
+parquet step used below.
+
+```{r repeat-resources, eval = FALSE}
+pkgload::load_all()                      # the checkout, not an installed copy
+MR <- list(out_dir = "memory-resource-out")
+source("bench/memory-resource.R")        # runs every step, then prints the tables
+```
+
+**Small tables.** Eager verbs on a 1,000-row table with three columns, in
+milliseconds per call (ratio is async/pool: above 1 means the pool is faster):
+
+| Verb | `async` | `pool` | async / pool |
+|---|---|---|---|
+| `filter()` | 0.406 [0.403-0.408] | 0.388 [0.385-0.419] | 1.05 [0.96-1.06] |
+| `mutate()` | 0.444 [0.443-0.446] | 0.433 [0.430-0.475] | 1.03 [0.93-1.04] |
+| `arrange()` | 0.134 [0.133-0.135] | 0.127 [0.126-0.143] | 1.05 [0.93-1.07] |
+| grouped `summarise()` | 0.447 [0.441-0.449] | 0.420 [0.416-0.456] | 1.06 [0.97-1.08] |
+| `select()` | 0.109 [0.107-0.111] | 0.110 [0.108-0.114] | 1.00 [0.94-1.01] |
+| `left_join()` to a 10-row table | 1.66 [1.66-1.68] | 1.55 [1.54-1.69] | 1.08 [0.98-1.08] |
+
+**Real sizes.** Lazy pipelines and eager verbs on tables of 1e6 to 2.5e7 rows,
+in milliseconds per call:
+
+| Workload | `async` | `pool` | async / pool |
+|---|---|---|---|
+| 1e6-row lazy pipeline (`filter()`, `mutate()`, `group_by()`, `summarise()`, `collect()`) | 1.78 [1.76-2.25] | 1.74 [1.71-1.83] | 1.03 [1.00-1.23] |
+| `inner_join()`, 1e7 rows by 1e6 keys | 37.2 [37.2-38.0] | 37.0 [36.9-37.0] | 1.01 [1.01-1.03] |
+| `group_by()` and `summarise()`, 1e7 rows into 1e5 groups | 3.07 [3.07-3.53] | 3.03 [3.02-3.04] | 1.01 [1.01-1.16] |
+| `arrange()`, 1e7 rows | 21.6 [21.6-21.7] | 21.6 [21.6-21.7] | 1.00 [1.00-1.00] |
+| README workflow, 25M rows by 6 columns | 12.9 [12.8-14.0] | 12.8 [12.8-12.8] | 1.01 [1.00-1.09] |
+| `write_parquet_gpu()`, 1e7 rows by 3 columns | 101 [99.6-112] | 101 [99.8-102] | 1.00 [0.99-1.11] |
+| `read_parquet_gpu()`, same file, page cache warm | 24.2 [24.1-25.3] | 24.1 [24.0-24.2] | 1.01 [1.00-1.05] |
+
+**Memory.** In megabytes, for one run of each workload (two processes per
+resource gave the same numbers to the megabyte). "Reserved" is what the
+resource holds from the device after the run, with the tables still held.
+"After `gpu_gc()`" is the reservation once the tables are dropped and
+`gpu_gc()` has run.
+
+| Workload | Peak in use | Reserved, `async` | Reserved, `pool` | After `gpu_gc()`, `async` | After `gpu_gc()`, `pool` |
+|---|---|---|---|---|---|
+| 1e6-row lazy pipeline | 63 | 67 | 1,074 | 0 | 1,074 |
+| `group_by()` and `summarise()`, 1e7 rows | 480 | 503 | 1,074 | 0 | 1,074 |
+| `inner_join()`, 1e7 by 1e6 | 792 | 839 | 1,074 | 0 | 1,074 |
+| `arrange()`, 1e7 rows | 804 | 805 | 1,074 | 0 | 1,074 |
+| `read_parquet_gpu()`, 1e7 rows | 633 | 705 | 1,074 | 0 | 1,074 |
+| `write_parquet_gpu()`, 1e7 rows | 633 | 705 | 1,074 | 0 | 1,074 |
+| README workflow, 25M rows | 2,500 | 2,550 | 4,295 | 0 | 4,295 |
+
+**Fragmentation.** Twelve tables of alternating size (six of 64 MB, six of
+192 MB) are allocated, then enough filler that less than the request is left
+never handed out (7.5 MB under `async`, 163 MB under `pool`). The six 64 MB tables are
+dropped. That leaves 384 MB free, but in six holes of 64 MB, each between live
+tables. Then one 192 MB table is allocated. Under `async` the reservation was
+1,544 MB before the request and 1,544 MB after: the free memory was reused. Under
+`pool` it was 2,147 MB before and 4,295 MB after: no hole could take 192 MB, so
+the pool doubled, although 547 MB inside it were free.
+
+What the tables say:
+
+* **Small tables.** `async` takes 0.007 to 0.03 ms more per call than the pool on
+  `arrange()`, `mutate()`, `filter()` and grouped `summarise()`, which is 3-6% of
+  a call of 0.13 to 0.45 ms, and 0.11 ms (8%) more on the join. `select()` copies
+  no data and ties. The ratios in the table are medians over six pairs; a range
+  that reaches below 1 comes from a single pair in which the pool's process was
+  slower than its other five. The same ratios hold with libcudf's stream-pool
+  switch on or off (last bullet).
+* **Real sizes.** From 1e6 rows up the two tie within 1-3% in the median pair, and
+  the ranges are wider than the difference. A call takes 1.8 to 100 ms here, so
+  0.01 to 0.1 ms of allocation cost no longer shows.
+* **Reservation.** Both resources start with a reservation of 1 GiB
+  (`cuplyr.pool_initial`). The `async` numbers are after `gpu_gc()` trimmed that
+  initial reservation, so they show what a workload needed: its peak plus up to
+  about 70 MB. The pool keeps its first 1 GiB for the whole session and grows by
+  doubling when a workload needs more: the README workflow, with a peak of 2.5 GB,
+  took it to 4.3 GB. `gpu_gc()` gave back everything `async` held and nothing of
+  the pool.
+* **Fragmentation.** In this one deliberate pattern the pool took 2.1 GB more from
+  the device to place a 192 MB table and `async` took nothing. It shows that the
+  pool can grow while memory is free, not how often that happens.
+* **Streams.** On RAPIDS 25.12 a probe found `async` verbs 1-8% slower once
+  parquet IO had forked CUDA streams, which is why cuplyr sets
+  `LIBCUDF_USE_DEBUG_STREAM_POOL` when it loads. With RAPIDS 26.10 the six verbs
+  were timed fresh and again after parquet IO, with the switch on (the default)
+  and off, in the same pairs. After one write and one read of 1e6 rows, no verb's
+  median moved by more than about 1%, with the switch on or off, under `async` or
+  the pool. After a heavier step, cuplyr's own parquet test files run in the
+  process (106 tests, which take it from 6 to 16 threads whichever way the switch
+  is set; 4 pairs), every verb but `select()` was 2-5% slower than before it, with
+  the switch on or off, under `async` or the pool. With the switch off `async`
+  lost a further 1-2% on all six verbs in the median pair (individual pairs from 3%
+  faster to 3% slower), the pool 0-1%. So the slowdown of 25.12 is much smaller on
+  26.10, close to what this measurement can resolve, and cuplyr still sets the
+  switch.
+
+### async, pool and cuda (2026-10-23)
+
+The first measurement, taken on 2026-10-23 with cuplyr 0.1.1.9000 and RAPIDS
+25.12 on the same card, which also covers `cuda` and a release threshold of 0.
+Each number is the median of 3 fresh R processes per configuration.
 
 The columns are `async` as shipped, `async` with `cuplyr.release_threshold = 0`,
 `pool`, and `cuda`. Per-call time is the median over batches of calls after
@@ -214,8 +338,11 @@ dropping the table, running `gc()` and synchronising. The last row is
 | 3 GB table, after `gpu_gc()` (GB) | 0.00 | 0.00 | 4.29 | 0.00 |
 | Held by the resource after `gpu_gc()`, 1 GB run (GB) | 0.00 | 0.00 | 4.29 | n/a (no resource) |
 
-* Default `async` and `pool` run at the same speed. Plain `cuda` is slower at
-  1e6 rows (4.1 ms) and about 25% slower on the 25M-row workflow (18.0 ms).
+* Default `async` and `pool` were within 1% of each other on the small mutate
+  (0.85 and 0.84 ms) and tied on the two larger workloads; three processes can't
+  resolve the 1-3% that the newer measurement above finds on small tables. Plain
+  `cuda` is slower at 1e6 rows (4.1 ms) and about 25% slower on the 25M-row
+  workflow (18.0 ms).
 * `async` with `release_threshold = 0` keeps nothing after a synchronisation,
   but every call allocates from the driver again. The 25M-row workflow takes
   19.0 ms, about a third slower than the default.

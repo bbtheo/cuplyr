@@ -41,8 +41,9 @@ NULL
   # libcudf reads this once, when it first builds its stream pool, so it comes
   # before anything below that touches libcudf. It is a libcudf debug switch:
   # with it, forked CUDA streams are all the default stream. Under the async
-  # memory resource, the streams parquet reads and writes fork otherwise slow
-  # later arrange(), filter() and summarise() calls in the process a few percent;
+  # memory resource, the streams parquet reads and writes fork otherwise slowed
+  # later arrange(), filter() and summarise() calls in the process a few percent
+  # (RAPIDS 25.12; at most 1-2% on 26.10, see bench/memory-resource.R);
   # with it, reads with a warm page cache up to 1e8 rows and a cold one at 1e7
   # rows, and writes up to 1e8 rows, were no slower. libcudf only tests whether
   # the variable exists, so a user's own setting, whatever its value ("0"
