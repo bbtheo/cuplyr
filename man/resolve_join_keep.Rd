@@ -15,7 +15,7 @@ resolve_join_keep(keep, spec)
 \code{TRUE}/\code{FALSE}
 }
 \description{
-Ported directly from \code{dplyr:::join_cols()} (checked via \code{body()} against
+Ported directly from dplyr's internal \code{join_cols()} (checked via \code{body()} against
 dplyr 1.2.1): \code{keep = NULL}'s real resolution is not a single whole-join
 TRUE/FALSE decision -- it is per condition.
 \code{join_cols()}'s own \code{is_null(keep)} branch drops the right key column
@@ -31,7 +31,7 @@ the per-condition machinery to differ from either extreme.
 \details{
 Both \code{NULL} and a \emph{legal} explicit \code{FALSE} resolve to the same
 \code{FALSE} return value here: \code{build_join_output_info()}'s own \code{keep != TRUE} branch always applies the per-condition (\code{join_spec$op == "=="})
-logic, which -- per \code{dplyr:::join_cols()}'s own \code{is_null}/\code{is_false}
+logic, which -- per dplyr's internal \code{join_cols()}'s own \code{is_null}/\code{is_false}
 branches -- are byte-identical whenever \code{is_false(keep)} is even legal
 (i.e. an all-equi spec, where \code{by$x[equi] == by$x} and \code{by$y[equi] == by$y} make the two branches' cross-sets identical); explicit \code{keep = FALSE} on any spec with a genuinely non-equi condition is a hard error
 with dplyr's own text.

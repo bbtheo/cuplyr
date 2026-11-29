@@ -7,7 +7,7 @@
 warn_join(message, class)
 }
 \description{
-Mirrors \code{dplyr:::warn_join()}/\code{dplyr:::warn_dplyr()}: the final class
+Mirrors dplyr's internal \code{warn_join()}/dplyr's internal \code{warn_dplyr()}: the final class
 vector is \code{c(class, "dplyr_warning_join", "dplyr_warning")}, with
 \code{rlang::warn()} appending \code{"rlang_warning"}/\code{"warning"}/\code{"condition"}.
 \code{rlang::warn()} has no \code{call} parameter at all (unlike \code{rlang::abort()}),

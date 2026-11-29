@@ -7,7 +7,7 @@
 validate_join_suffix(suffix)
 }
 \description{
-Mirrors \code{dplyr:::standardise_join_suffix()} exactly (verified empirically
+Mirrors dplyr's internal \code{standardise_join_suffix()} exactly (verified empirically
 against dplyr 1.2.1): must be a length-2 character vector with no \code{NA}
 element. A single literal \code{""} element is legal (it means "don't suffix
 this side at all" -- see \code{add_suffixes()}'s own roxygen) and is NOT

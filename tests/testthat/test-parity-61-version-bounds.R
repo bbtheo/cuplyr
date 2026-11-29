@@ -198,6 +198,7 @@ run_configure_with <- function(prefix, cudf_home = NULL, stderr_only = FALSE,
 
   # env's -u options must come before its NAME=value assignments
   args <- c(
+    "-u", "CUPLYR_WHEEL_PREFIX",
     if (is.null(cudf_home)) c("-u", "CUDF_HOME"),
     if (is.null(cuda_home)) c("-u", "CUDA_HOME"),
     if (is.null(prefix)) c("-u", "CONDA_PREFIX"),
@@ -500,7 +501,7 @@ test_that("install.sh without --verbose shows why configure rejected libcudf", {
   file.create(file.path(src, "DESCRIPTION"))
 
   args <- c(
-    "-u", "CUDA_HOME", "-u", "CUDF_HOME",
+    "-u", "CUDA_HOME", "-u", "CUDF_HOME", "-u", "CUPLYR_WHEEL_PREFIX",
     paste0("HOME=", withr::local_tempdir("fake-home-")),
     paste0("PATH=", paste(c(bin, "/usr/bin", "/bin"), collapse = ":")),
     paste0("CONDA_PREFIX=", env_dir),

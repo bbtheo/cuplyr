@@ -14,7 +14,7 @@ stop_join_matches_multiple(i, x_name, y_name, class)
 \item{class}{The specific \verb{dplyr_error_join_relationship_*} class}
 }
 \description{
-Mirrors \code{dplyr:::stop_join_matches_multiple()} exactly -- the single
+Mirrors dplyr's internal \code{stop_join_matches_multiple()} exactly -- the single
 message-template function backing all three relationship-cardinality
 violations below (one-to-one's two directions, one-to-many, many-to-one)
 plus the (unreachable from any join verb this package implements --

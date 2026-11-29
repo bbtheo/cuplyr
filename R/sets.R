@@ -30,7 +30,7 @@
 #     both sides (`vec_in()`-style membership check, not a literal
 #     `identical()`).
 #
-# Column-compatibility contract (ported from `dplyr:::is_compatible()` /
+# Column-compatibility contract (ported from dplyr's internal `is_compatible()` /
 # `check_compatible()`, verified via `body()` against dplyr 1.2.1 + vctrs
 # 0.6+ `vec_ptype2()` common-type rules -- NOT the same, and deliberately
 # STRICTER, than this package's own `bind_rows()` type promotion, see
@@ -51,7 +51,7 @@
 #     about the result).
 #
 # `...` must be empty for every one of these six verbs (verified via
-# `body(dplyr:::union.data.frame)` et al: `check_dots_empty()` is the
+# the body of dplyr's internal `union.data.frame()` et al: `check_dots_empty()` is the
 # first statement in every one) -- `rlang::check_dots_empty()` produces a
 # byte-identical error (same function dplyr itself calls).
 
@@ -128,7 +128,7 @@ resolve_set_op_other_side <- function(y) {
 
 #' Check column-set/type compatibility for a set operation, dplyr-style
 #'
-#' Mirrors `dplyr:::is_compatible()` (checked against dplyr 1.2.1 + vctrs
+#' Mirrors dplyr's internal `is_compatible()` (checked against dplyr 1.2.1 + vctrs
 #' `vec_ptype2()`): same column count, same column name set (order
 #' tolerated), and a per-column common type, via
 #' `resolve_common_col_type()` (R/bind.R), the same ladder `bind_rows()`'s
@@ -626,7 +626,7 @@ setequal.tbl_gpu <- function(x, y, ...) {
   x_aligned <- align_set_op_side(x, chk$target_schema, groups = character())
   y_aligned <- align_set_op_side(y, chk$target_schema, groups = character())
 
-  # Mirrors `dplyr:::setequal.data.frame()`'s own
+  # Mirrors dplyr's internal `setequal.data.frame()`'s own
   # `all(vec_in(x, y)) && all(vec_in(y, x))`: every row of x (duplicates
   # included) must have a match somewhere in y, and vice versa -- exactly
   # "both anti-joins are empty" (short-circuits like dplyr's `&&`, no need
