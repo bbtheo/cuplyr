@@ -125,13 +125,16 @@ test_that("an error reading the switches warns and still pins this copy, creatin
   expect_identical(calls$enabled, FALSE)
 })
 
-test_that("an option memory_resource_config() can't read gives a warning, not a failed load", {
+test_that("an option memory_resource_config() can't read is invalid: the default is used, not a failed load", {
   f65r3_local_switches(cuplyr.memory_resource = function() "pool")
-  expect_error(memory_resource_config())
-  calls <- f65r3_mock_install()
-  expect_warning(kind <- memory_resource_install(), "plain cudaMalloc")
-  expect_identical(kind, "cuda")
-  expect_identical(calls$enabled, FALSE)
+  rm(list = ls(cuplyr_opt_state, all.names = TRUE), envir = cuplyr_opt_state)
+  expect_warning(cfg <- memory_resource_config(), class = "cuplyr_warning_invalid_option")
+  expect_identical(cfg$kind, "async")
+  expect_true(cfg$enabled)
+  calls <- f65r3_mock_install(fail = character())
+  expect_identical(memory_resource_install(), "async")
+  expect_identical(calls$kinds, "async")
+  expect_identical(calls$enabled, TRUE)
 })
 
 test_that("an error after gpu_mr_install() was called does not call it again", {
