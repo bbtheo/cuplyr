@@ -293,20 +293,22 @@ gpu_size_comparison <- function(x) {
 #' \describe{
 #'   \item{`"async"` (default)}{RMM's `cuda_async_memory_resource`, CUDA's
 #'     stream-ordered allocator (`cudaMallocAsync`). By default it keeps freed
-#'     memory cached for reuse, as the pool does, and runs at the same speed
-#'     (measured, see the vignette). Unlike the pool it can give the memory back:
-#'     [gpu_gc()] synchronises the device and returns everything the pool holds
-#'     unused, so other processes on the card can use it. With the opt-in
+#'     memory cached for reuse, as the pool does. On tables of real size it runs
+#'     within 1-3% of the pool; on very small tables (1,000 rows) a call takes
+#'     up to 8% longer, 0.007 to 0.1 ms (measured, see the vignette). Unlike
+#'     the pool it can give the memory back: [gpu_gc()] synchronises the device
+#'     and returns everything the pool holds unused, so other processes on the card can use it. With the opt-in
 #'     `cuplyr.release_threshold` (below) CUDA also returns unused memory by
 #'     itself, at the next synchronisation, while the pool's whole reservation
 #'     is above that threshold. The reservation counts tables in use, so a
 #'     session that holds more than the threshold keeps nothing cached and
 #'     allocates from the driver again, at about plain `cudaMalloc` speed.}
-#'   \item{`"pool"`}{RMM's `pool_memory_resource`. Same speed as async by
-#'     default, but it keeps the high-water mark of its size until the R session
-#'     ends, so the card's free memory (`free_bytes`) stays lower than the data
-#'     you hold; use `pool_used_bytes` for the latter. [gpu_gc()] cannot shrink
-#'     it (`released_bytes` is 0).}
+#'   \item{`"pool"`}{RMM's `pool_memory_resource`. A few per cent faster than
+#'     async on very small tables and level with it on real ones, but it keeps
+#'     the high-water mark of its size until the R session ends, so the card's
+#'     free memory (`free_bytes`) stays lower than the data you hold; use
+#'     `pool_used_bytes` for the latter. [gpu_gc()] cannot shrink it
+#'     (`released_bytes` is 0).}
 #'   \item{`"cuda"`}{No resource (`cuplyr.memory_pool = FALSE`, or
 #'     `cuplyr.memory_resource = "cuda"`): plain `cudaMalloc`/`cudaFree` for
 #'     every allocation. Slowest per allocation; device free memory is always
