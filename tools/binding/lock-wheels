@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# lock-wheels [--cache DIR] [--out FILE]
+#
+# Writes the wheel lock (wheels-linux-x86_64.tsv) that fetch-wheels reads. For
+# every pin below it asks the PyPI JSON API for the x86_64 wheel (URL, size,
+# sha256), downloads the wheel once into the cache (a cached file that matches
+# the size and sha256 PyPI reports is reused), and hashes each member by
+# extracting it. Needs curl, jq, unzip and sha256sum, and the network.
+#
+# Bumping a version is an edit of PINS and a re-run; review the diff of the lock.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+out="$here/wheels-linux-x86_64.tsv"
+cache="${TMPDIR:-/tmp}/cuplyr-wheels"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --cache) cache="$2"; shift 2 ;;
+        --out) out="$2"; shift 2 ;;
+        -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "lock-wheels: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+# role|component|package|version|members (comma-separated paths inside the wheel)
+# Runtime members are exactly the library closure of libcudf (libnvcomp_cpu,
+# libcudart.so, libcuda and libcufile are deliberately left out). The build
+# rows are only needed to compile the binding; headers come in whole.
+PINS='
+runtime|libcudf|libcudf-cu13|26.10.2|libcudf/lib64/libcudf.so
+runtime|librmm|librmm-cu13|26.10.0|librmm/lib64/librmm.so
+runtime|libkvikio|libkvikio-cu13|26.10.0|libkvikio/lib64/libkvikio.so,libkvikio_cu13.libs/libzstd-0d65387f.so.1.5.7
+runtime|rapids-logger|rapids-logger|0.3.0|rapids_logger/lib64/librapids_logger.so
+runtime|nvcomp|nvidia-libnvcomp-cu13|5.3.0.16|nvidia/libnvcomp/lib64/libnvcomp.so.5
+runtime|nvrtc|nvidia-cuda-nvrtc|13.3.33|nvidia/cu13/lib/libnvrtc.so.13,nvidia/cu13/lib/libnvrtc-builtins.so.13.3
+runtime|nvjitlink|nvidia-nvjitlink|13.3.33|nvidia/cu13/lib/libnvJitLink.so.13
+build|cuda-runtime|nvidia-cuda-runtime|13.3.29|nvidia/cu13/lib/libcudart_static.a
+build|cuda-crt|nvidia-cuda-crt|13.3.73|nvidia/cu13/include/crt/host_config.h
+tool|patchelf|patchelf|0.17.2.4|patchelf-0.17.2.4.data/scripts/patchelf
+'
+
+for tool in curl jq unzip sha256sum; do
+    command -v "$tool" >/dev/null || { echo "lock-wheels: $tool is required" >&2; exit 1; }
+done
+mkdir -p "$cache"
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+
+printf 'role\tcomponent\tpackage\tversion\tfilename\turl\tsize\tsha256\tmembers\n' > "$tmp"
+
+while IFS='|' read -r role component package version members; do
+    [ -n "$role" ] || continue
+    echo "lock-wheels: $package $version" >&2
+    meta="$(curl -fsSL --proto '=https' "https://pypi.org/pypi/$package/$version/json")"
+    # The x86_64 wheel; the first by file name if several fit.
+    entry="$(jq -c '[.urls[] | select(.packagetype == "bdist_wheel" and (.filename | test("x86_64[.a-z0-9_]*\\.whl$")))]
+                    | sort_by(.filename) | .[0] // empty' <<<"$meta")"
+    [ -n "$entry" ] || { echo "lock-wheels: no x86_64 wheel for $package $version" >&2; exit 1; }
+    filename="$(jq -r .filename <<<"$entry")"
+    url="$(jq -r .url <<<"$entry")"
+    size="$(jq -r .size <<<"$entry")"
+    want="$(jq -r .digests.sha256 <<<"$entry")"
+    case "$url" in https://files.pythonhosted.org/packages/*) ;;
+        *) echo "lock-wheels: unexpected URL for $filename: $url" >&2; exit 1 ;; esac
+
+    whl="$cache/$filename"
+    if [ ! -f "$whl" ] || [ "$(stat -c %s "$whl")" != "$size" ] || [ "$(sha "$whl")" != "$want" ]; then
+        rm -f "$whl"
+        curl -fsSL --proto '=https' -o "$whl.part" "$url"
+        if [ "$(stat -c %s "$whl.part")" != "$size" ] || [ "$(sha "$whl.part")" != "$want" ]; then
+            rm -f "$whl.part"
+            echo "lock-wheels: $filename does not match the size/sha256 PyPI reports" >&2
+            exit 1
+        fi
+        mv "$whl.part" "$whl"
+    fi
+
+    listed=""
+    IFS=',' read -r -a paths <<<"$members"
+    for m in "${paths[@]}"; do
+        h="$(unzip -p "$whl" "$m" | sha256sum | cut -d' ' -f1)"
+        # sha of nothing: the member is missing
+        [ "$h" != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ] \
+            || { echo "lock-wheels: $m is missing or empty in $filename" >&2; exit 1; }
+        listed="${listed:+$listed,}$m=$h"
+    done
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$role" "$component" "$package" "$version" "$filename" "$url" "$size" "$want" "$listed" >> "$tmp"
+done <<<"$PINS"
+
+mv "$tmp" "$out"
+trap - EXIT
+echo "lock-wheels: wrote $out" >&2

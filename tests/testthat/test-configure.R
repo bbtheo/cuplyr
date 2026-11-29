@@ -64,7 +64,7 @@ run_configure <- function(env, unset = character()) {
     file.path(pkg, "src")
   )
 
-  unset <- unique(c(unset, "CUDF_HOME"))
+  unset <- unique(c(unset, "CUDF_HOME", "CUPLYR_WHEEL_PREFIX"))
   args <- c(
     as.vector(rbind("-u", unset)),
     sprintf("%s=%s", names(env), env),
