@@ -574,6 +574,17 @@ test_that("perf: parquet_read_many_row_groups", {
                    k = rev(seq_len(n)))
   write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path, row_group_size = 100)
 
+  # what is timed: the filter reaches the reader and its statistics keep one
+  # row group of the 2,500
+  parquet_last_read(reset = TRUE)
+  read_parquet_gpu(path, lazy = TRUE) |>
+    dplyr::filter(id > 249900L) |>
+    collect()
+  read <- parquet_last_read()
+  expect_identical(read$predicates, "id > 249900")
+  expect_identical(read$row_groups_total, 2500L)
+  expect_identical(read$row_groups_after_stats, 1L)
+
   expect_no_perf_regression("parquet_read_many_row_groups", function() {
     read_parquet_gpu(path, lazy = TRUE) |>
       dplyr::filter(id > 249900L) |>

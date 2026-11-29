@@ -12,21 +12,36 @@
 // The footer is thrift-compact and nothing in it is believed: every read is
 // checked against the bytes left, a count is checked against the bytes left
 // before anything is allocated from it (every list element, map entry and
-// struct takes at least one byte), nesting is capped, a field of a type this
-// file doesn't know is skipped by its wire type, and a field whose wire type is
-// not the one the Parquet format gives it is a parse failure. A parse failure
-// of any kind (a footer cut short included: FileMetaData must end with its stop
-// byte) gives `parsed = false`, and the caller treats every column as untrusted.
+// struct takes at least one byte), nesting is capped, a varint past 64 bits
+// (or an i32 past 32) is refused rather than cut, a field of a type this file
+// doesn't know is skipped by its wire type, and a field whose wire type is not
+// the one the Parquet format gives it is a parse failure. So is a field id
+// given twice within one struct, in any struct: libcudf keeps the last value
+// of a scalar, merges a struct or a list of structs into the one it already
+// read (a row group listing its chunks twice gets chunks made of both copies)
+// and replaces an optional list, and this file models none of that; no writer
+// repeats a field. A parse failure of any kind (a footer cut short included:
+// FileMetaData must end with its stop byte) gives `parsed = false`, and the
+// caller treats every column as untrusted.
 //
 // What the reader takes from the footer for a pushed comparison on a column is:
-// the schema (to find the column), each row group's chunk for it by
-// path_in_schema, and from that chunk's ColumnMetaData its physical type, its
-// num_values and its Statistics' min_value, max_value, deprecated min and max,
-// and null_count. Nothing else (distinct_count, the is_*_exact flags,
-// nan_count, column_orders) is read there. So:
+// the schema (to find the column, and its LogicalType or ConvertedType, which
+// decide the type of the column the bounds are cast to), each row group's
+// chunk for it by path_in_schema, and from that chunk's ColumnMetaData its
+// physical type, its num_values and its Statistics' min_value, max_value,
+// deprecated min and max, and null_count. For `==` it also reads the chunk's
+// Bloom filter (bloom_filter_offset, bloom_filter_length and the filter's
+// bytes); those are outside this pass by agreement. Nothing else
+// (distinct_count, the is_*_exact flags, nan_count, column_orders) is read
+// there. So:
 //
 // a chunk whose path is not the full path of the leaf it sits at makes the
 // footer unparsed (every column untrusted). A top-level column is untrusted
+// when its annotations ask for another physical type than its own (an INTEGER
+// of 8, 16 or 32 bits, a DATE or a TIME in millis outside INT32; an INTEGER of
+// 64 bits, a TIMESTAMP or a TIME in micros or nanos outside INT64; the same for
+// the ConvertedTypes; libcudf takes the column's type from them and casts the
+// bounds to it, so INT64 bounds of a column read as INT32 would be cut), or
 // when, in any row group, its chunk has no meta_data (an encrypted column) or
 // one of another physical type than the schema's; one of
 // min/max/min_value/max_value is present with a width its physical type
@@ -35,11 +50,11 @@
 // present (a chunk with a bound has a value); an INT32/INT64 column has a lower
 // bound above its upper bound (whatever its annotations: an unsigned column is
 // never pushed, so the signed check costs nothing); or its column order is not
-// TYPE_ORDER. The bounds are the ones libcudf reads, min_value if present else
-// the deprecated min and max_value if present else the deprecated max, each
-// bound on its own, and also the current pair alone and the deprecated pair
-// alone. There is no rule on NaN (doubles are never pushed) nor on string and
-// boolean bounds (no fixed width, never pushed). A nested column is never
+// TYPE_ORDER alone. The bounds are the ones libcudf reads, min_value if present
+// else the deprecated min and max_value if present else the deprecated max,
+// each bound on its own, and also the current pair alone and the deprecated
+// pair alone. There is no rule on NaN (doubles are never pushed) nor on string
+// and boolean bounds (no fixed width, never pushed). A nested column is never
 // pushable and is ignored.
 //
 // Statistics that are consistent but false can't be seen from the footer: a
@@ -53,6 +68,7 @@
 
 #include <cstring>
 #include <utility>
+#include <vector>
 
 namespace cuplyr {
 namespace {
@@ -76,19 +92,22 @@ struct Reader {
         if (pos >= n) throw Bad{};
         return p[pos++];
     }
+    // (a varint past 64 bits is refused, not cut, so a value read here is the
+    // one any reader of it gets)
     uint64_t varint() {
         uint64_t v = 0;
         for (int shift = 0; shift < 70; shift += 7) {
             const uint8_t c = u8();
+            if (shift == 63 && c > 1) throw Bad{};
             v |= static_cast<uint64_t>(c & 0x7F) << shift;
             if (!(c & 0x80)) return v;
         }
         throw Bad{};
     }
-    int64_t zigzag() {
-        const uint64_t v = varint();
+    static int64_t unzigzag(uint64_t v) {
         return static_cast<int64_t>(v >> 1) ^ -static_cast<int64_t>(v & 1);
     }
+    int64_t zigzag() { return unzigzag(varint()); }
     // a length-prefixed byte string; the pointer stays inside the buffer
     const uint8_t* binary(size_t& len) {
         const uint64_t l = varint();
@@ -101,9 +120,16 @@ struct Reader {
     void need_type(int got, int want) const {
         if (got != want) throw Bad{};
     }
+    // an i32 whose varint doesn't fit 32 bits is refused, not cut
     int32_t i32(int type) {
         need_type(type, T_I32);
-        return static_cast<int32_t>(zigzag());
+        const uint64_t v = varint();
+        if (v > 0xFFFFFFFFu) throw Bad{};
+        return static_cast<int32_t>(unzigzag(v));
+    }
+    int8_t i8(int type) {
+        need_type(type, T_I8);
+        return static_cast<int8_t>(u8());
     }
     int64_t i64(int type) {
         need_type(type, T_I64);
@@ -111,11 +137,17 @@ struct Reader {
     }
 
     // A struct's fields: `on(id, type)` returns true when it consumed the
-    // field's value; anything else is skipped by its wire type.
+    // field's value; anything else is skipped by its wire type. A field id
+    // given twice in one struct is refused, in every struct (no writer repeats
+    // one): libcudf would keep the last value of a scalar, merge a struct or a
+    // list of structs into the one already read and replace an optional list,
+    // and none of that is modelled here.
     template <class F>
     void fields(int depth, F&& on) {
         if (depth > kMaxDepth) throw Bad{};
         int last = 0;
+        uint64_t seen = 0;               // ids 0-63: every field of the format
+        std::vector<uint64_t> seen_hi;   // the rest, as a bitset made on first use
         for (;;) {
             const uint8_t b = u8();
             if (b == 0) return;
@@ -131,6 +163,17 @@ struct Reader {
                 id = static_cast<int>(z);
             }
             last = id;
+            if (id < 64) {
+                const uint64_t bit = uint64_t(1) << id;
+                if (seen & bit) throw Bad{};
+                seen |= bit;
+            } else {
+                if (seen_hi.empty()) seen_hi.assign(32768 / 64, 0);
+                uint64_t& w = seen_hi[static_cast<size_t>(id) / 64];
+                const uint64_t bit = uint64_t(1) << (id % 64);
+                if (w & bit) throw Bad{};
+                w |= bit;
+            }
             if (!on(id, type)) skip(type, depth);
         }
     }
@@ -205,12 +248,42 @@ struct Reader {
     }
 };
 
+// The physical types an annotation allows, as bits 1 << type; kNoType is one
+// no type satisfies.
+constexpr unsigned kInt32 = 1u << 1, kInt64 = 1u << 2, kNoType = 1u << 8;
+
 struct Elem {
     int32_t type = -1;        // physical type; absent for a group
     int32_t type_length = 0;
     int32_t num_children = 0;
     std::string name;
+    unsigned needs = 0;       // what its annotations ask of the physical type
 };
+
+// A ConvertedType that libcudf reads as an integer, date, time or timestamp
+// column: the physical type it is stored in, as the format gives it.
+unsigned converted_needs(int32_t c) {
+    switch (c) {
+    case 6:                    // DATE
+    case 7:                    // TIME_MILLIS
+    case 11: case 12: case 13: // UINT_8, UINT_16, UINT_32
+    case 15: case 16: case 17: // INT_8, INT_16, INT_32
+        return kInt32;
+    case 8:                    // TIME_MICROS
+    case 9: case 10:           // TIMESTAMP_MILLIS, TIMESTAMP_MICROS
+    case 14: case 18:          // UINT_64, INT_64
+        return kInt64;
+    default:
+        return 0;
+    }
+}
+
+// Do the annotations of an element agree with its physical type?
+bool annotations_fit(const Elem& e) {
+    if (e.needs == 0) return true;
+    if (e.type < 0 || e.type > 7) return false;
+    return (e.needs & ~(1u << e.type)) == 0;
+}
 
 // One of the four statistics fields of a chunk.
 struct Stat {
@@ -268,7 +341,7 @@ private:
     std::vector<size_t> leaf_elem_;  // leaf index -> schema element
     std::vector<int> leaf_top_;      // leaf index -> its element when top-level, else -1
     std::vector<char> leaf_bad_;
-    bool schema_seen_ = false, rg_seen_ = false, orders_seen_ = false;
+    bool schema_seen_ = false, orders_seen_ = false;
     std::vector<char> order_ok_;
     std::vector<std::pair<const uint8_t*, size_t>> path_;  // the chunk being read's path_in_schema
 
@@ -276,17 +349,15 @@ private:
         r_.fields(0, [&](int id, int type) {
             switch (id) {
             case 2:
-                if (schema_seen_) throw Bad{};
                 r_.need_type(type, T_LIST);
                 read_schema();
                 return true;
             case 4:
-                if (!schema_seen_ || rg_seen_) throw Bad{};
+                if (!schema_seen_) throw Bad{};
                 r_.need_type(type, T_LIST);
                 read_row_groups();
                 return true;
             case 7:
-                if (orders_seen_) throw Bad{};
                 r_.need_type(type, T_LIST);
                 read_column_orders();
                 return true;
@@ -339,6 +410,7 @@ private:
             // (a name the R side couldn't hold as a string: leave nothing trusted)
             const std::string& nm = elems_[leaf_elem_[i]].name;
             if (std::memchr(nm.data(), 0, nm.size()) != nullptr) throw Bad{};
+            if (!annotations_fit(elems_[leaf_elem_[i]])) leaf_bad_[i] = 1;
         }
     }
 
@@ -359,6 +431,13 @@ private:
                 e.num_children = r_.i32(type);
                 if (e.num_children < 0) throw Bad{};
                 return true;
+            case 6:
+                e.needs |= converted_needs(r_.i32(type));
+                return true;
+            case 10:
+                r_.need_type(type, T_STRUCT);
+                e.needs |= logical_needs();
+                return true;
             default:
                 return false;
             }
@@ -366,11 +445,64 @@ private:
         return e;
     }
 
+    // A LogicalType (a union; libcudf takes the last member given, so each is
+    // checked): what its INTEGER, DATE, TIME or TIMESTAMP member asks of the
+    // physical type. libcudf picks the column's type from it without looking
+    // at the physical type, then casts the statistics to that type: INT64
+    // bounds of a column it reads as INT32 or as days are cut to 32 bits.
+    unsigned logical_needs() {
+        unsigned needs = 0;
+        r_.fields(2, [&](int id, int type) {
+            switch (id) {
+            case 6:  // DATE
+                r_.need_type(type, T_STRUCT);
+                r_.skip(T_STRUCT, 2);
+                needs |= kInt32;
+                return true;
+            case 7: {  // TIME: MILLIS in INT32, MICROS and NANOS in INT64
+                r_.need_type(type, T_STRUCT);
+                unsigned units = 0;
+                r_.fields(3, [&](int tid, int ttype) {
+                    if (tid != 2) return false;  // the unit, a union
+                    r_.need_type(ttype, T_STRUCT);
+                    r_.fields(4, [&](int uid, int utype) {
+                        r_.need_type(utype, T_STRUCT);
+                        r_.skip(T_STRUCT, 4);
+                        units |= uid < 31 ? 1u << uid : 1u << 31;
+                        return true;
+                    });
+                    return true;
+                });
+                needs |= units == 2u ? kInt32 : (units != 0 && (units & ~12u) == 0) ? kInt64 : kNoType;
+                return true;
+            }
+            case 8:  // TIMESTAMP
+                r_.need_type(type, T_STRUCT);
+                r_.skip(T_STRUCT, 2);
+                needs |= kInt64;
+                return true;
+            case 10: {  // INTEGER: bitWidth 8, 16, 32 in INT32, 64 in INT64
+                r_.need_type(type, T_STRUCT);
+                int bits = 0;
+                r_.fields(3, [&](int iid, int itype) {
+                    if (iid != 1) return false;
+                    bits = r_.i8(itype);
+                    return true;
+                });
+                needs |= (bits == 8 || bits == 16 || bits == 32) ? kInt32 : bits == 64 ? kInt64 : kNoType;
+                return true;
+            }
+            default:
+                return false;
+            }
+        });
+        return needs;
+    }
+
     void read_row_groups() {
         int et;
         const size_t size = r_.list_header(et);
         r_.need_type(et, T_STRUCT);
-        rg_seen_ = true;
         for (size_t g = 0; g < size; ++g) {
             r_.fields(1, [&](int id, int type) {
                 if (id != 1) return false;
@@ -393,9 +525,7 @@ private:
         int64_t null_count = 0;
         Stat st[4];  // max, min, max_value, min_value
         path_.clear();  // path_in_schema
-        bool path_seen = false;
-        // (a field given twice keeps its last value, a struct given twice is
-        // merged: libcudf reads both into one ColumnMetaData / Statistics)
+        // (no field here is given twice: fields() refuses that)
         r_.fields(2, [&](int id, int type) {
             if (id != 3) return false;
             r_.need_type(type, T_STRUCT);
@@ -406,8 +536,6 @@ private:
                     mtype = r_.i32(mtype_wire);
                     return true;
                 case 3: {
-                    if (path_seen) throw Bad{};
-                    path_seen = true;
                     r_.need_type(mtype_wire, T_LIST);
                     int pet;
                     const size_t np = r_.list_header(pet);
@@ -526,14 +654,20 @@ private:
         orders_seen_ = true;
         order_ok_.assign(size, 0);
         for (size_t i = 0; i < size; ++i) {
-            // a ColumnOrder is a union; member 1 is TYPE_ORDER
+            // a ColumnOrder is a union; member 1 is TYPE_ORDER, and it must be
+            // the only member (libcudf keeps the last one given)
+            bool type_order = false, other = false;
             r_.fields(1, [&](int id, int type) {
-                if (id != 1) return false;
+                if (id != 1) {
+                    other = true;
+                    return false;
+                }
                 r_.need_type(type, T_STRUCT);
                 r_.fields(2, [](int, int) { return false; });
-                order_ok_[i] = 1;
+                type_order = true;
                 return true;
             });
+            order_ok_[i] = type_order && !other;
         }
     }
 };

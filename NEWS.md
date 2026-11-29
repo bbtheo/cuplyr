@@ -4,7 +4,8 @@
   them to skip row groups for a filter. A column whose statistics are malformed
   (a minimum or maximum of the wrong width, a minimum above its maximum, or a
   null count below zero, above the row group's number of values, or saying
-  "all missing" next to a minimum or maximum) is filtered after the read
+  "all missing" next to a minimum or maximum), or whose type annotation
+  doesn't fit the way its values are stored, is filtered after the read
   instead, so the rows are the file's rows and the session no longer crashes,
   fails the read or loses them; the other columns of the same file still skip
   row groups. Doubles and strings still never skip row groups (#33).

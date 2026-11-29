@@ -176,36 +176,49 @@ matching rows, and every pushed comparison is ANDed with "the chunk is not all n
 (`push_non_null_guard()`, stats_filter_helpers.cpp), taken from the chunk's `null_count`
 against its `num_values` (row_group_stats_helpers.hpp): equal means all null and the row group
 is skipped, above it the read fails ("Invalid null count"), and a missing `num_values` is 0.
-For a pushed INT32/INT64/DATE/TIMESTAMP comparison (or `col > MIN` atom) the reader reads,
-per row group: the chunk found by `path_in_schema`, its ColumnMetaData `type` (the bounds are
-decoded by it, not by the schema's type), `num_values`, and the Statistics `min_value`,
-`max_value`, deprecated `min`/`max` and `null_count`; nothing else (`distinct_count`, the
-`is_*_exact` flags, `nan_count` and `column_orders` are not read there). The pass checks every
-one of them. `src/parquet_footer.cpp` reads the footer on its own (the bytes
+For a pushed INT32/INT64/DATE/TIMESTAMP comparison (or `col > MIN` atom) the reader reads the
+column's schema element (its LogicalType, else its ConvertedType, picks the column type the
+bounds are cast to, without looking at the physical type: reader_impl_helpers.cpp
+`to_type_id()`) and, per row group: the chunk found by `path_in_schema`, its ColumnMetaData
+`type` (the bounds are decoded by it, not by the schema's type), `num_values`, and the
+Statistics `min_value`, `max_value`, deprecated `min`/`max` and `null_count`. For `==` it also
+reads the chunk's Bloom filter (`bloom_filter_offset`/`length` and the filter bytes,
+predicate_pushdown.cpp); Bloom filters are outside the pass by agreement. Nothing else
+(`distinct_count`, the `is_*_exact` flags, `nan_count` and `column_orders` are not read
+there). The pass checks every one of them but the Bloom filter. `src/parquet_footer.cpp` reads the footer on its own (the bytes
 `gpu_parquet_probe()` reads once and shares with `footer_arrow_schema()`): a bounds-checked,
 depth-capped thrift-compact walk that never trusts a count it hasn't checked against the
 bytes left, skips unknown fields by wire type, and gives `parsed = FALSE` for anything
 malformed (a footer cut short included; the stop byte of FileMetaData is required; a field the
-pass reads with a wire type other than the format's, where libcudf would skip it). A field
-given twice keeps its last value and a struct given twice is merged, as libcudf reads them. The
+pass reads with a wire type other than the format's; a varint past 64 bits or an i32 past 32,
+refused rather than cut). A field id given twice within one struct is `parsed = FALSE` too, in
+every struct (`Reader::fields()`): libcudf keeps the last value of a scalar, merges a struct or
+a list of structs into the one it already read (`parquet_field_struct`,
+`parquet_field_struct_list`: a row group listing its `columns` twice gets chunks made of both
+copies, so two copies that are each consistent can merge into an inverted pair or an "all null"
+next to bounds) and replaces an optional list, and the pass models none of that; no writer
+repeats a field. The
 chunk is taken by path, as in the reader: a chunk with a `meta_data` whose path is not the full
 path of the leaf it sits at (the chunk count must equal the leaf count) is `parsed = FALSE`.
 Sibling names may repeat (`path_is_leaf()` accepts a chunk at either leaf of a repeated name;
 a file with repeated top-level names is refused on the R side before anything is pushed). A
-top-level column is untrusted when in any row group its chunk has no `meta_data` or a
+top-level column is untrusted when its annotations ask for another physical type than its own
+(LogicalType INTEGER of 8/16/32 bits, DATE or TIME(MILLIS) outside INT32; INTEGER of 64 bits,
+TIMESTAMP or TIME(MICROS/NANOS) outside INT64; the same for the ConvertedTypes; both are checked,
+and every member of a LogicalType union; an INT64 column read as INT32 or as days would have
+its bounds cut to 32 bits), or when in any row group its chunk has no `meta_data` or a
 physical type other than the schema's; a present min/max/min_value/max_value has a width its
 type doesn't (INT32/FLOAT 4, INT64/DOUBLE 8, INT96 12, FIXED_LEN_BYTE_ARRAY `type_length`;
 BOOLEAN and BYTE_ARRAY are not width-checked); a present `null_count` is negative, above
 `num_values`, or equal to a positive `num_values` while any bound is present (a chunk with a
 bound holds a value; any type); a physical INT32/INT64 column has a lower bound above its
-upper bound; or its `column_orders` entry isn't TYPE_ORDER. The bounds compared are the ones
+upper bound; or its `column_orders` entry isn't TYPE_ORDER alone. The bounds compared are the ones
 the reader takes, each on its own (`min_value` if present else the deprecated `min`, and
 `max_value` if present else `max`, so a pair split between the two field sets is compared
 too), and also the current pair alone and the deprecated pair alone (another libcudf build
 may pair them otherwise; a sound file never has either inverted). The check is signed
-whatever the annotations say (libcudf prefers the LogicalType over the ConvertedType, and an
-unsigned column is never pushed, so no annotation is read and an unsigned column loses
-nothing). No NaN rule (doubles are never pushed). What the footer can't show is statistics
+whatever the signedness the annotations say (an unsigned column is never pushed, so an
+unsigned column loses nothing). No NaN rule (doubles are never pushed). What the footer can't show is statistics
 that are consistent but false: bounds that aren't the chunk's real min/max, or a null count
 equal to `num_values` on a chunk with no bounds that does hold values (the reader skips that
 row group for every pushed comparison; no check short of reading the data sees it).
@@ -221,7 +234,8 @@ no fixture covers. Fixtures (`tests/testthat/fixtures/parquet/`): `malformed_{em
 deprecated}_stats` (widths), `inverted_stats`, `inverted_cross_{min,max}_stats` and
 `inverted_deprecated_stats` (bounds), `swapped_path_stats` (chunks by path),
 `annotated_unsigned_stats` (signed check whatever the ConvertedType), `nullcount_all_stats`
-and `nullcount_over_stats` (null counts); reads of them run in a child process, the checks
+and `nullcount_over_stats` (null counts), `dup_columns_{bounds,nullcount}_stats` (a row group
+listing its chunks twice); reads of them run in a child process, the checks
 having been written when the crash was real. The pass costs about 0.1 us per chunk (11 ms on
 a 100,000-chunk footer), twice per lazy collect (open and read); the
 `parquet_read_many_row_groups` benchmark guards it on a 10,000-chunk footer.
