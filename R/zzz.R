@@ -75,6 +75,14 @@ NULL
   invisible()
 }
 
+# Free the transfer layer's pinned staging buffers (#8). A library copy is never
+# really unloaded (the shared object is kept, see src/memory_resource.cpp), so a
+# load_all() reload would otherwise keep the old copy's pinned memory.
+.onUnload <- function(libpath) {
+  tryCatch(gpu_transfer_release_staging(), error = function(e) NULL)
+  invisible()
+}
+
 .onAttach <- function(libname, pkgname) {
   if (gpu_disabled()) {
     packageStartupMessage(

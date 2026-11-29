@@ -62,6 +62,32 @@ naming all the columns. Previews read the NULL as a placeholder and never raise.
 labels are `vec_ptype_abbr()` of the collected column. Test hook:
 `gpu_test_make_column()` (`src/test_fixture_column.cpp`).
 
+#### Transfers (#8)
+
+`tbl_gpu()` and `collect()` move column data through a bounded pool of pinned host
+buffers (`src/transfer_staging.cpp`): up to 4 buffers of `chunk_bytes` (default
+4 MiB, so at most 16 MiB pinned; `gpu_transfer_set_chunk_bytes()` takes 4096 bytes
+to 64 MiB), allocated lazily, one CUDA event per buffer, and ONE private
+non-blocking stream. The GPU has one copy engine per direction, so what overlaps is
+the host fill/convert of chunk k+1 with the DMA of chunk k. A column is never
+pinned whole, and a transfer of at most `min(64 KiB, chunk_bytes)` (a `%in%` set, a
+literal, factor levels) takes a plain synchronous copy and never creates the pool.
+The pool is a heap singleton, never destroyed by a static destructor (CUDA may be gone
+at exit); `.onUnload` calls `gpu_transfer_release_staging()` because a library copy
+is never really unloaded (see `src/memory_resource.cpp`).
+
+Stream-ordering invariant: device buffers are allocated and consumed on
+`cudf::get_default_stream()`; the transfer stream waits on an event recorded there
+before it touches a device buffer (`UploadSink` constructor, `download_chunks()`),
+the default stream waits on an event from the transfer stream when an upload ends
+(`UploadScope::finish()`), and no transfer is in flight when control returns to R: each
+column's operation ends with `cudaStreamSynchronize`, `UploadScope`'s destructor
+does the same on the exception path (declared after the device buffers, so it runs
+first), and every operation starts with a synchronize and clears the buffer
+`busy` flags, so a longjmp that skipped a destructor cannot let a buffer be reused
+mid-copy. Nothing from libcudf runs on the transfer stream. The pool is
+single-threaded like the R API.
+
 #### Parquet scans (F85)
 
 `read_parquet_gpu()` (`R/io.R`, `src/io_parquet.cpp`) reads with libcudf's reader.
@@ -824,7 +850,8 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
 | `src/cuda_utils.hpp` | `check_cuda()` error helper |
 | `src/r_strings.hpp` | R string <-> cudf boundary (F53): `r_string_utf8()`/`r_scalar_utf8()` translate every R string that becomes cudf data to UTF-8 (a "bytes" string is an error); `r_mk_utf8_char()` marks strings read back from cudf as UTF-8. Use them at any new site that sends R strings to cudf. |
 | `src/ops_common.hpp` | `get_compare_op()` (used by `expr_eval.hpp`'s string-comparison handler) |
-| `src/transfer_io.cpp` | `df_to_gpu()`, `gpu_collect()`, `gpu_head()`, `gpu_dim()`. Large strings (F97): `character_to_gpu()` gives the STRING offsets child INT64 when the column's bytes reach `cudf::strings::get_offset64_threshold()` (INT32 below; libcudf's own rule), and with large strings disabled `tbl_gpu()` refuses such a column before any upload (`check_string_columns_fit()` in `R/tbl-gpu.R` asks `large_strings_limit_if_disabled()` and `first_string_column_over()`, class `cuplyr_error_string_too_large`); `character_to_gpu()` keeps a plain C++ error as the backstop for its other callers. Collect is one converter, `collect_column()`, behind `gpu_collect()`, `gpu_head()` (a `cudf::slice` of the table) and the test hook `gpu_collect_slice()`; it never assumes `offset() == 0` (`HostValidity` reads the null mask at bit `offset()+i`; strings dispatch once on the offsets width and read chars from the first offset). Internal hooks `gpu_string_offsets_width()` and `gpu_collect_slice()` are not exported. |
+| `src/transfer_io.cpp` | `df_to_gpu()`, `gpu_collect()`, `gpu_head()`, `gpu_dim()`. Large strings (F97): `character_to_gpu()` gives the STRING offsets child INT64 when the column's bytes reach `cudf::strings::get_offset64_threshold()` (INT32 below; libcudf's own rule), and with large strings disabled `tbl_gpu()` refuses such a column before any upload (`check_string_columns_fit()` in `R/tbl-gpu.R` asks `large_strings_limit_if_disabled()` and `first_string_column_over()`, class `cuplyr_error_string_too_large`); `character_to_gpu()` keeps a plain C++ error as the backstop for its other callers. Collect is one converter, `collect_column()`, behind `gpu_collect()`, `gpu_head()` (a `cudf::slice` of the table) and the test hook `gpu_collect_slice()`; it never assumes `offset() == 0` (`HostValidity` reads the null mask at bit `offset()+i`; strings dispatch once on the offsets width and read chars from the first offset). Internal hooks `gpu_string_offsets_width()` and `gpu_collect_slice()` are not exported. Every column's bytes move through the staging pool of `src/transfer_staging.{hpp,cpp}` (see "Transfers (#8)"): fused converters fill a pinned chunk and build the validity words 64 rows at a time (`stage_rows()`/`upload_fixed()`), strings are scanned once (`scan_strings()`: validity, byte total, the "bytes" refusal, all before any device allocation) and streamed without a per-string allocation, downloads convert chunk by chunk (`download_convert()`/`download_copy()`) and apply nulls from the mask a byte at a time (`HostValidity::for_each_null()`). `factor_from_codes_cpp()` is the one-pass factor builder behind `factor_from_codes()` in `R/collect.R`. |
+| `src/transfer_staging.{hpp,cpp}` | The pinned staging pool behind `tbl_gpu()` and `collect()` (#8) and the hooks `gpu_transfer_staging_info()`, `gpu_transfer_set_chunk_bytes()`, `gpu_transfer_release_staging()` (see "Transfers (#8)"). |
 | `src/ops_filter.cpp` | `gpu_filter_bool()`, `gpu_filter_mask()` — CPU-eval fallback mask application only; every IR-parseable predicate now goes through `gpu_filter_expr()` (`ops_expr.cpp`) |
 | `src/expr_eval.hpp` | Expression-IR evaluator shared by filter/mutate/summarise temp columns (`eval_ctx`, `ast_expressible()`, `build_ast()`, `materialize()`, `apply_handler()`); `recode_lookup` (F61, internal op built only by `ir_parse_recode()`): `recode()` with literal keys is one node whose key and value vectors are literals; the handler finds each row's key with one `cudf::inner_join` (null/NaN rows read as null never match; -0 matches 0), `gather`s the values and `scatter`s them over `.default`/`x`, then `.missing` takes the missing rows (5000 keys at 1e6 rows: 2-4.6 s -> 37 ms); `build_join_ast()` (Phase 7 J7) is a side-aware sibling for non-equi `join_by()` conditions — emits `column_reference(LEFT\|RIGHT)`, never retrofitted into `build_ast()` |
 | `src/expr_cse.hpp` | #17: the common-subexpression marking pass (`cse::mark_list()`/`mark_one()`), run at the start of `gpu_mutate_expr()`/`gpu_filter_expr()`/`gpu_compute_column()`; see the *CSE* bullet under the expression engine |

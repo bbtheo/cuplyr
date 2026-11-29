@@ -38,6 +38,12 @@
 * lubridate's `year()`, `month()`, `yday()` and `wday()` on a `tbl_gpu` now
   return doubles, as lubridate does, instead of integers (#74).
 
+* `tbl_gpu()` and `collect()` copy data between R and the GPU through a small,
+  bounded pool of pinned host buffers with asynchronous copies, so converting
+  one chunk overlaps the transfer of the previous one. Uploads and collects of
+  1e7-row columns are faster for every column type, character columns and
+  collecting factors the most; results are unchanged (#8).
+
 # cuplyr 0.2.0
 
 cuplyr 0.2.0 brings most of dplyr to the GPU. Nearly every dplyr verb now
