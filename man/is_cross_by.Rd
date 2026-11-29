@@ -7,7 +7,7 @@
 is_cross_by(by)
 }
 \description{
-Mirrors \code{dplyr:::is_cross_by()}: \code{character()}, a named \code{character(0)}, or
+Mirrors dplyr's internal \code{is_cross_by()}: \code{character()}, a named \code{character(0)}, or
 \code{list(x = character(), y = character())}.
 }
 \keyword{internal}

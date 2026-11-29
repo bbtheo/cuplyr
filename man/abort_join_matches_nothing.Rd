@@ -7,7 +7,7 @@
 abort_join_matches_nothing(left_unmatched)
 }
 \description{
-Mirrors \code{dplyr:::rethrow_error_join_matches_nothing()} exactly (also the
+Mirrors dplyr's internal \code{rethrow_error_join_matches_nothing()} exactly (also the
 handler for \code{na_matches}-driven "incomplete" x-side violations --
 \code{rethrow_error_join_matches_incomplete()} just delegates to this same
 function, so no separate na_matches-specific class/text is needed here).

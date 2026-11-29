@@ -2,13 +2,13 @@
 % Please edit documentation in R/join.R
 \name{add_suffixes}
 \alias{add_suffixes}
-\title{Port of \code{dplyr:::add_suffixes()}}
+\title{Port of dplyr's internal \code{add_suffixes()}}
 \usage{
 add_suffixes(x, y, suffix)
 }
 \description{
 The real column-naming primitive behind every dplyr join's suffix
-handling (verified via \code{body(dplyr:::add_suffixes)} against dplyr 1.2.1)
+handling (verified via the body of dplyr's internal \code{add_suffixes()} against dplyr 1.2.1)
 -- not a one-shot "does this name collide with the other side" check.
 \code{x} is the set of
 names to (maybe) suffix; \code{y} is the "cross" name set to disambiguate

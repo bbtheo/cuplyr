@@ -238,7 +238,7 @@ p94_run_configure <- function(prefix) {
   dir.create(file.path(pkg, "src"))
   file.copy(p94_file("configure"), pkg)
   file.copy(p94_file("src", "Makevars.in"), file.path(pkg, "src"))
-  args <- c("-u", "CUDF_HOME", "-u", "CUDA_HOME",
+  args <- c("-u", "CUDF_HOME", "-u", "CUDA_HOME", "-u", "CUPLYR_WHEEL_PREFIX",
             sprintf("CONDA_PREFIX=%s", prefix), "CUPLYR_ALLOW_CUDA_STUBS=1",
             "bash", "configure")
   output <- withr::with_dir(pkg, suppressWarnings(

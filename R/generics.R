@@ -101,7 +101,7 @@ dplyr_row_slice.tbl_gpu <- function(data, i, ..., preserve = FALSE) {
 #' of already-computed R VALUES (not expressions) -- a `NULL` entry removes
 #' that column, a non-`NULL` entry adds or replaces it (recycled to
 #' `nrow(data)` via [vctrs::vec_recycle_common()], matching
-#' `dplyr:::dplyr_col_modify.data.frame()`'s own recycling contract,
+#' dplyr's internal `dplyr_col_modify.data.frame()`'s own recycling contract,
 #' including its error class on a size mismatch). Existing columns being
 #' replaced stay at their original position; genuinely new columns are
 #' appended at the end -- matching dplyr's own contract exactly.
@@ -211,7 +211,7 @@ apply_col_changes <- function(x, m, final_names, new_cols) {
 #' handle (`ptr`/`schema`/`lazy_ops`/`groups`/`exec_mode`/`group_drop`), not
 #' a row-oriented list -- `new_data_frame()` instead produces a degenerate
 #' `data.frame` whose "columns" are literally those six fields (verified
-#' directly: `dplyr:::dplyr_new_data_frame(a_tbl_gpu)` returns a 0-row
+#' directly: dplyr's internal `dplyr_new_data_frame(a_tbl_gpu)` returns a 0-row
 #' `data.frame(ptr=, schema=, lazy_ops=, groups=, exec_mode=,
 #' group_drop=)`). This method recovers the original `tbl_gpu` from that
 #' exact shape (`new_data_frame()` doesn't deep-copy anything, so the GPU

@@ -291,7 +291,7 @@ join_cond_ir_from_spec <- function(cond_spec) {
 
 #' Resolve `keep`'s `NULL` default against a join spec
 #'
-#' Ported directly from `dplyr:::join_cols()` (checked via `body()` against
+#' Ported directly from dplyr's internal `join_cols()` (checked via `body()` against
 #' dplyr 1.2.1): `keep = NULL`'s real resolution is not a single whole-join
 #' TRUE/FALSE decision -- it is per condition.
 #' `join_cols()`'s own `is_null(keep)` branch drops the right key column
@@ -308,7 +308,7 @@ join_cond_ir_from_spec <- function(cond_spec) {
 #' Both `NULL` and a *legal* explicit `FALSE` resolve to the same
 #' `FALSE` return value here: `build_join_output_info()`'s own `keep !=
 #' TRUE` branch always applies the per-condition (`join_spec$op == "=="`)
-#' logic, which -- per `dplyr:::join_cols()`'s own `is_null`/`is_false`
+#' logic, which -- per dplyr's internal `join_cols()`'s own `is_null`/`is_false`
 #' branches -- are byte-identical whenever `is_false(keep)` is even legal
 #' (i.e. an all-equi spec, where `by$x[equi] == by$x` and `by$y[equi] ==
 #' by$y` make the two branches' cross-sets identical); explicit `keep =
@@ -458,7 +458,7 @@ join_is_direct <- function(env) {
 
 #' Is `by` one of the three spellings dplyr treats as a cross join?
 #'
-#' Mirrors `dplyr:::is_cross_by()`: `character()`, a named `character(0)`, or
+#' Mirrors dplyr's internal `is_cross_by()`: `character()`, a named `character(0)`, or
 #' `list(x = character(), y = character())`.
 #' @keywords internal
 is_cross_by <- function(by) {
@@ -481,7 +481,7 @@ join_cross_spec <- function() {
 #'
 #' `lifecycle` derives the package named in "was deprecated in dplyr 1.1.0"
 #' from `env`, so `env` is dplyr's namespace (not cuplyr's), the same call
-#' `dplyr:::warn_join_cross_by()` makes. `user_env` is the user's calling
+#' dplyr's internal `warn_join_cross_by()` makes. `user_env` is the user's calling
 #' frame (the frame that called the join verb).
 #' @keywords internal
 warn_join_cross_by <- function(user_env) {
@@ -685,10 +685,10 @@ resolve_join_key_types <- function(x_schema, y_schema, join_spec,
   join_spec
 }
 
-#' Port of `dplyr:::add_suffixes()`
+#' Port of dplyr's internal `add_suffixes()`
 #'
 #' The real column-naming primitive behind every dplyr join's suffix
-#' handling (verified via `body(dplyr:::add_suffixes)` against dplyr 1.2.1)
+#' handling (verified via the body of dplyr's internal `add_suffixes()` against dplyr 1.2.1)
 #' -- not a one-shot "does this name collide with the other side" check.
 #' `x` is the set of
 #' names to (maybe) suffix; `y` is the "cross" name set to disambiguate
@@ -731,10 +731,10 @@ add_suffixes <- function(x, y, suffix) {
 }
 
 #' Compute a join's output column names/types/origin, mirroring
-#' `dplyr:::join_cols()` exactly
+#' dplyr's internal `join_cols()` exactly
 #'
 #' Ported directly from dplyr 1.2.1's own `join_cols()` (verified via
-#' `body(dplyr:::join_cols)`), specialized to this package's always-resolved
+#' the body of dplyr's internal `join_cols()`), specialized to this package's always-resolved
 #' `keep` (never `NULL` here -- every join verb calls `resolve_join_keep()`
 #' first, which returns `FALSE` for both the real
 #' `NULL` default AND a legal explicit `FALSE`; see its own roxygen for why
@@ -746,7 +746,7 @@ add_suffixes <- function(x, y, suffix) {
 #' `a.x`/`a.y` for BOTH copies of the shared key.
 #'
 #' `keep != TRUE` (the `NULL`-default/legal-`FALSE` case): PER CONDITION,
-#' mirroring `dplyr:::join_cols()`'s own `is_null(keep)` branch exactly
+#' mirroring dplyr's internal `join_cols()`'s own `is_null(keep)` branch exactly
 #' (this branch, not a whole-join TRUE/FALSE collapse, governs the real
 #' `keep = NULL` default in dplyr 1.2.1: `join_by(c == d, a >= b)` drops `d`
 #' but keeps both `a` and `b`). `is_eq <- join_spec$op == "=="` selects which condition PAIRS
@@ -1164,7 +1164,7 @@ validate_join_na_matches <- function(na_matches) {
 #'
 #' A minimal, purpose-built port of just enough of dplyr's
 #' `obj_type_friendly()`-driven text (walked via
-#' `body(dplyr:::standardise_join_suffix)`, empirically verified against
+#' the body of dplyr's internal `standardise_join_suffix()`, empirically verified against
 #' dplyr 1.2.1's actual message for `character(0)`/a length-1 string/a
 #' length-3 vector/a bare `NA`) to reproduce `validate_join_suffix()`'s
 #' messages exactly -- not a general-purpose friendly-type formatter.
@@ -1189,7 +1189,7 @@ describe_suffix_value <- function(x) {
 
 #' Validate `suffix=`, replicating dplyr's exact bad-value text
 #'
-#' Mirrors `dplyr:::standardise_join_suffix()` exactly (verified empirically
+#' Mirrors dplyr's internal `standardise_join_suffix()` exactly (verified empirically
 #' against dplyr 1.2.1): must be a length-2 character vector with no `NA`
 #' element. A single literal `""` element is legal (it means "don't suffix
 #' this side at all" -- see `add_suffixes()`'s own roxygen) and is NOT
@@ -1215,10 +1215,10 @@ validate_join_suffix <- function(suffix) {
 # Every rlang class + message/bullet text below was empirically transcribed
 # against dplyr 1.2.1 (`Rscript`, system R, dplyr 1.2.1/rlang 1.2.0 --
 # matches this package's declared dependency) by walking dplyr's own
-# internal condition-building functions (`dplyr:::stop_join_matches_multiple`,
-# `dplyr:::rethrow_error_join_relationship_one_to_one`/`_one_to_many`/
-# `_many_to_one`, `dplyr:::rethrow_warning_join_relationship_many_to_many`,
-# `dplyr:::rethrow_error_join_matches_nothing`/`_remaining`, `dplyr:::warn_join`/
+# internal condition-building functions (dplyr's internal `stop_join_matches_multiple`,
+# dplyr's internal `rethrow_error_join_relationship_one_to_one`/`_one_to_many`/
+# `_many_to_one`, dplyr's internal `rethrow_warning_join_relationship_many_to_many`,
+# dplyr's internal `rethrow_error_join_matches_nothing`/`_remaining`, dplyr's internal `warn_join`/
 # `stop_join`/`warn_dplyr`/`stop_dplyr` for the class-vector assembly) and
 # cross-checking every text/class/first-offender-row claim against live
 # `left_join()`/`inner_join()`/`full_join()`/`right_join()` calls (see
@@ -1252,7 +1252,7 @@ validate_join_suffix <- function(suffix) {
 
 #' Raise a `dplyr_error_join*` condition with dplyr's own class-vector shape
 #'
-#' Mirrors `dplyr:::stop_join()`/`dplyr:::stop_dplyr()`: the final class
+#' Mirrors dplyr's internal `stop_join()`/dplyr's internal `stop_dplyr()`: the final class
 #' vector is `c(class, "dplyr_error_join", "dplyr_error")`, with
 #' `rlang::abort()` appending `"rlang_error"`/`"error"`/`"condition"`.
 #' No `call` is threaded through (unlike dplyr's own `error_call` -- the
@@ -1270,7 +1270,7 @@ abort_join <- function(message, class) {
 
 #' Raise a `dplyr_warning_join*` condition with dplyr's own class-vector shape
 #'
-#' Mirrors `dplyr:::warn_join()`/`dplyr:::warn_dplyr()`: the final class
+#' Mirrors dplyr's internal `warn_join()`/dplyr's internal `warn_dplyr()`: the final class
 #' vector is `c(class, "dplyr_warning_join", "dplyr_warning")`, with
 #' `rlang::warn()` appending `"rlang_warning"`/`"warning"`/`"condition"`.
 #' `rlang::warn()` has no `call` parameter at all (unlike `rlang::abort()`),
@@ -1282,7 +1282,7 @@ warn_join <- function(message, class) {
 
 #' The shared "Each row in X must match at most 1 row in Y" error
 #'
-#' Mirrors `dplyr:::stop_join_matches_multiple()` exactly -- the single
+#' Mirrors dplyr's internal `stop_join_matches_multiple()` exactly -- the single
 #' message-template function backing all three relationship-cardinality
 #' violations below (one-to-one's two directions, one-to-many, many-to-one)
 #' plus the (unreachable from any join verb this package implements --
@@ -1360,7 +1360,7 @@ check_relationship_many_to_one <- function(left_multi) {
 #' verified empirically: a one-directional duplication pattern (e.g. many
 #' x-rows sharing a key that matches a single y-row) is a many-to-one
 #' pattern, not many-to-many, and does NOT warn. Mirrors
-#' `dplyr:::rethrow_warning_join_relationship_many_to_many()`'s exact
+#' dplyr's internal `rethrow_warning_join_relationship_many_to_many()`'s exact
 #' message (3 `i` bullets) and class.
 #' @keywords internal
 warn_relationship_many_to_many <- function(left_multi, right_multi) {
@@ -1379,7 +1379,7 @@ warn_relationship_many_to_many <- function(left_multi, right_multi) {
 
 #' `unmatched = "error"`, x-side: "Each row of x must have a match in y"
 #'
-#' Mirrors `dplyr:::rethrow_error_join_matches_nothing()` exactly (also the
+#' Mirrors dplyr's internal `rethrow_error_join_matches_nothing()` exactly (also the
 #' handler for `na_matches`-driven "incomplete" x-side violations --
 #' `rethrow_error_join_matches_incomplete()` just delegates to this same
 #' function, so no separate na_matches-specific class/text is needed here).
@@ -1396,7 +1396,7 @@ abort_join_matches_nothing <- function(left_unmatched) {
 
 #' `unmatched = "error"`, y-side: "Each row of y must be matched by x"
 #'
-#' Mirrors `dplyr:::rethrow_error_join_matches_remaining()` exactly.
+#' Mirrors dplyr's internal `rethrow_error_join_matches_remaining()` exactly.
 #' @keywords internal
 abort_join_matches_remaining <- function(right_unmatched) {
   abort_join(
@@ -1410,7 +1410,7 @@ abort_join_matches_remaining <- function(right_unmatched) {
 
 #' Split a validated `unmatched=` value into its x-side/y-side components
 #'
-#' Mirrors `dplyr:::check_unmatched()`'s own splitting (validation itself
+#' Mirrors dplyr's internal `check_unmatched()`'s own splitting (validation itself
 #' already happened in `validate_join_unmatched()`): length 1 applies
 #' identically to both sides (even though, per join type, only one side may
 #' ever actually be consulted -- see `check_join_cardinality()`); length 2
@@ -1440,7 +1440,7 @@ resolve_unmatched_sides <- function(unmatched) {
 #' `unmatched=`, the x-side check (`no_match`, "each row of x must have a
 #' match") always fires before the y-side check (`remaining`, "each row of
 #' y must be matched"). Per-join-type applicability of the unmatched checks
-#' mirrors `dplyr:::standardise_join_no_match()`/
+#' mirrors dplyr's internal `standardise_join_no_match()`/
 #' `standardise_join_remaining()`: x-side applies to `inner`/`right` (the
 #' join types where a genuinely-unmatched x row can be silently dropped),
 #' y-side applies to `inner`/`left` (where a genuinely-unmatched y row can
@@ -1588,7 +1588,7 @@ mutating_join <- function(join_type, x, y, by, copy, suffix, keep, na_matches,
   check_unique_join_inputs(x, y, call = rlang::caller_env())
   check_join_cols_unique(by, x, keep = keep, call = rlang::caller_env(), y = y)
   verb <- paste0(join_type, "_join")
-  verb_fn <- get(verb, envir = asNamespace("dplyr"))
+  verb_fn <- getExportedValue("dplyr", verb)
   fallback_args <- function(reason) {
     args <- list(by = by, suffix = suffix, keep = keep, na_matches = na_matches,
                  multiple = multiple)
@@ -1665,7 +1665,7 @@ filtering_join <- function(join_type, x, y, by, copy, na_matches, user_env) {
   check_unique_join_inputs(x, y, call = rlang::caller_env())
   check_join_cols_unique(by, x, call = rlang::caller_env(), y = y)
   verb <- paste0(join_type, "_join")
-  verb_fn <- get(verb, envir = asNamespace("dplyr"))
+  verb_fn <- getExportedValue("dplyr", verb)
   fallback_args <- function(reason) {
     join_route_to_fallback(verb, verb_fn, x, y, list(by = by, na_matches = na_matches),
                            user_env = user_env, reason = reason)

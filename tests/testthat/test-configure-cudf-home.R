@@ -48,7 +48,7 @@ run_configure <- function(conda_prefix, cudf_home) {
   file.copy(pkg_file("configure"), pkg)
   file.copy(pkg_file("src", "Makevars.in"), file.path(pkg, "src"))
   args <- c(
-    "-u", "CUDA_HOME",
+    "-u", "CUDA_HOME", "-u", "CUPLYR_WHEEL_PREFIX",
     sprintf("CUDF_HOME=%s", cudf_home),
     sprintf("CONDA_PREFIX=%s", conda_prefix),
     "CUPLYR_ALLOW_CUDA_STUBS=1",
