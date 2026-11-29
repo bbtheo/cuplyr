@@ -457,3 +457,33 @@ test_that("nothing is pushed into a read of several files when one footer doesn'
   # the first file's rows and the second's (whose `id` chunk holds day counts)
   expect_identical(got[[1L]]$off$ids, c(7:9, 18262L, 18264L, 18271L, 18272L, 18273L))
 })
+
+# ---------------------------------------------------------------------------
+# A row group that lists its chunks twice (added after the third review)
+# ---------------------------------------------------------------------------
+# libcudf reads a second `columns` list of a row group into the chunks the first
+# one filled, keeping every field the second copy lacks. Row group 2 of:
+#   dup_columns_bounds_stats     copy 1 {max_value = one below the min}, copy 2 {min_value}
+#   dup_columns_nullcount_stats  copy 1 {null_count 3 = num_values}, copy 2 {min_value, max_value}
+# on i, k, dt, ts. Each copy alone is consistent; merged, they skip row group 2.
+
+test_that("a row group listing its chunks twice is judged as the reader merges it", {
+  skip_if_no_gpu()
+  skip_if_not_installed("bit64")
+  cases <- list()
+  for (f in c("dup_columns_bounds_stats.parquet", "dup_columns_nullcount_stats.parquet")) {
+    expect_true(all(c("i", "k", "dt", "ts") %in% gpu_parquet_probe(normalizePath(pq_fixture(f)))[[1L]]$stats_bad),
+                info = f)
+    cases <- c(cases, list(
+      pq33_case(f, i == 11L),
+      pq33_case(f, i >= 11L),
+      pq33_case(f, i > 9L),
+      pq33_case(f, i <= 10L),
+      pq33_case(f, !is.na(i)),
+      pq33_case(f, k == !!pq33_k(11)),
+      pq33_case(f, dt >= !!pq33_dt(10)),
+      pq33_case(f, ts == !!pq33_ts(10))
+    ))
+  }
+  pq33_expect_cases(cases)
+})
