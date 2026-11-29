@@ -27,13 +27,17 @@ h_text_file <- function(text) {
   f
 }
 
-# A shared library; `rpath` becomes its RUNPATH (the linker's default).
-h_cc_lib <- function(path, soname, rpath = NULL) {
+# A shared library; `rpath` becomes its RUNPATH (the linker's default), or its
+# RPATH with `new_dtags = FALSE` (--disable-new-dtags).
+h_cc_lib <- function(path, soname, rpath = NULL, new_dtags = TRUE) {
   src <- tempfile(fileext = ".c")
   writeLines(sprintf("int %s_fn(void) { return 1; }", gsub("[^a-z]", "", soname)), src)
   args <- c("-shared", "-fPIC", "-o", shQuote(path), shQuote(src),
             shQuote(paste0("-Wl,-soname,", soname)))
-  if (!is.null(rpath)) args <- c(args, "-Wl,--enable-new-dtags", shQuote(paste0("-Wl,-rpath,", rpath)))
+  if (!is.null(rpath)) {
+    dtags <- if (new_dtags) "-Wl,--enable-new-dtags" else "-Wl,--disable-new-dtags"
+    args <- c(args, dtags, shQuote(paste0("-Wl,-rpath,", rpath)))
+  }
   out <- system2("cc", args, stdout = TRUE, stderr = TRUE)
   if (!file.exists(path)) stop("cc failed: ", paste(out, collapse = "\n"))
   path
@@ -62,17 +66,32 @@ h_row <- function(whl, role, package, members) {
 }
 
 # One runtime wheel holding a library with `rpath` as its search path.
-h_fixture <- function(rpath = NULL, env = parent.frame()) {
+h_fixture <- function(rpath = NULL, new_dtags = TRUE, env = parent.frame()) {
   root <- withr::local_tempdir("fetch-hardening-", .local_envir = env)
   srv <- file.path(root, "srv")
   dir.create(srv)
-  lib <- h_cc_lib(file.path(root, "libqux.so"), "libqux.so", rpath = rpath)
+  lib <- h_cc_lib(file.path(root, "libqux.so"), "libqux.so", rpath = rpath, new_dtags = new_dtags)
   lock <- h_row(
     h_make_wheel(file.path(srv, "libqux-1.0-py3-none-manylinux_2_28_x86_64.whl"),
                  c("libqux/lib64/libqux.so" = lib)),
     "runtime", "libqux", paste0("libqux/lib64/libqux.so=", h_sha256(lib)))
   list(root = root, srv = srv, lib = lib, lock = lock,
        dest = file.path(root, "out", "prefix"), cache = file.path(root, "cache"))
+}
+
+# The readelf (RUNPATH)/(RPATH) value of `lib`, so a fixture can be checked
+h_dyn_path <- function(lib, tag) {
+  dyn <- system2("readelf", c("-d", shQuote(lib)), stdout = TRUE)
+  sub(".*\\[(.*)\\].*", "\\1", grep(sprintf("(%s)", tag), dyn, fixed = TRUE, value = TRUE))
+}
+
+# fx's lock plus a "patchelf" tool wheel whose script is `lines`
+h_with_patchelf <- function(fx, lines) {
+  script <- h_text_file(lines)
+  inside <- "patchelf-0.17.2.4.data/scripts/patchelf"
+  whl <- h_make_wheel(file.path(fx$srv, "patchelf-0.17.2.4-py3-none-manylinux_2_5_x86_64.whl"),
+                      stats::setNames(script, inside))
+  rbind(fx$lock, h_row(whl, "tool", "patchelf", paste0(inside, "=", h_sha256(script))))
 }
 
 h_fetch <- function(fx, lock = fx$lock, args = "--no-patchelf", dest = fx$dest) {
@@ -145,6 +164,61 @@ test_that("a library that is still not RPATH $ORIGIN after patchelf is an error"
   expect_false(dir.exists(fx$dest))
 })
 
+test_that("an RPATH that is set but not exactly $ORIGIN after patchelf is an error", {
+  h_skip()
+  for (rpath in c("/opt/some/build/dir", "$ORIGIN/../lib", "$ORIGIN:/opt/some/build/dir")) {
+    fx <- h_fixture(rpath = rpath, new_dtags = FALSE)
+    expect_identical(h_dyn_path(fx$lib, "RPATH"), rpath)
+    expect_identical(h_dyn_path(fx$lib, "RUNPATH"), character(0))
+    # a "patchelf" that changes nothing, so the RPATH stays what cc wrote
+    lock <- h_with_patchelf(fx, c("#!/bin/sh", "exit 0"))
+
+    res <- h_fetch(fx, lock = lock, args = character())
+
+    expect_false(res$status == 0L, label = rpath, info = res$output)
+    expect_match(res$output, sprintf("has RPATH '%s'", rpath), fixed = TRUE, label = rpath)
+    expect_false(dir.exists(fx$dest))
+  }
+})
+
+test_that("a library with RPATH exactly $ORIGIN and no RUNPATH passes the patched check", {
+  h_skip()
+  fx <- h_fixture(rpath = "$ORIGIN", new_dtags = FALSE)
+  lock <- h_with_patchelf(fx, c("#!/bin/sh", "exit 0"))
+
+  res <- h_fetch(fx, lock = lock, args = character())
+
+  expect_equal(res$status, 0L, info = res$output)
+  expect_true(file.exists(file.path(fx$dest, "lib", "libqux.so")))
+})
+
+test_that("with --no-patchelf an absolute RPATH (not RUNPATH) draws a warning", {
+  h_skip()
+  fx <- h_fixture(rpath = "/opt/some/build/dir", new_dtags = FALSE)
+  expect_identical(h_dyn_path(fx$lib, "RPATH"), "/opt/some/build/dir")
+
+  res <- h_fetch(fx)
+
+  expect_equal(res$status, 0L, info = res$output)
+  expect_match(res$output, "warning", fixed = TRUE)
+  expect_match(res$output, "'/opt/some/build/dir'", fixed = TRUE)
+})
+
+test_that("with --no-patchelf the ${ORIGIN} spelling counts as $ORIGIN", {
+  h_skip()
+  for (new_dtags in c(TRUE, FALSE)) {
+    for (rpath in c("${ORIGIN}", "${ORIGIN}/../lib")) {
+      fx <- h_fixture(rpath = rpath, new_dtags = new_dtags)
+      expect_identical(h_dyn_path(fx$lib, if (new_dtags) "RUNPATH" else "RPATH"), rpath)
+
+      res <- h_fetch(fx)
+
+      expect_equal(res$status, 0L, info = res$output)
+      expect_false(grepl("warning", res$output, fixed = TRUE), label = rpath, info = res$output)
+    }
+  }
+})
+
 # --- the DEST guard -----------------------------------------------------------------
 
 test_that("a directory with an inventory.tsv but no marker is not replaced", {
@@ -187,6 +261,26 @@ test_that("a prefix this script wrote has the marker and is replaced", {
 
   expect_equal(res$status, 0L, info = res$output)
   expect_true(file.exists(file.path(fx$dest, ".fetch-wheels")))
+})
+
+test_that("a DEST created while the prefix is built is not written into", {
+  h_skip()
+  fx <- h_fixture(rpath = "$ORIGIN", new_dtags = FALSE)
+  # a "patchelf" that changes nothing but creates DEST, after the early check
+  lock <- h_with_patchelf(fx, c("#!/bin/sh",
+                                sprintf("mkdir -p '%s' && echo theirs > '%s/theirs.txt'",
+                                        fx$dest, fx$dest)))
+
+  res <- h_fetch(fx, lock = lock, args = character())
+
+  expect_false(res$status == 0L, info = res$output)
+  expect_match(res$output, fx$dest, fixed = TRUE)
+  # DEST holds what was put there and nothing else: no stage moved inside it
+  expect_identical(list.files(fx$dest, all.files = TRUE, no.. = TRUE), "theirs.txt")
+  expect_identical(readLines(file.path(fx$dest, "theirs.txt")), "theirs")
+  # and the stage beside DEST is gone
+  expect_identical(grep("staging", list.files(dirname(fx$dest), all.files = TRUE), value = TRUE),
+                   character(0))
 })
 
 # --- the header merge ----------------------------------------------------------------
@@ -265,10 +359,10 @@ test_that("a signal during a download leaves no partial file behind", {
   lock_file <- tempfile(fileext = ".tsv")
   utils::write.table(row, lock_file, sep = "\t", quote = FALSE, row.names = FALSE)
   script <- sprintf(paste(
-    "(echo partial; sleep 20) > %1$s &",
+    "(echo partial; exec sleep 120) > %1$s &",
     "setsid bash %2$s --lock %3$s --cache %4$s --no-patchelf %5$s >/dev/null 2>&1 &",
     "pid=$!",
-    "for i in 1 2 3 4 5 6 7 8 9 10; do",
+    "for i in $(seq 120); do",
     "  ls %4$s/*.part.* >/dev/null 2>&1 && break; sleep 0.5; done",
     "echo \"during: $(ls %4$s | grep -c part)\"",
     "kill -TERM -- -$pid; wait $pid",
