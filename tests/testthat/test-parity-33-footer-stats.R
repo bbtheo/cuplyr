@@ -319,3 +319,87 @@ test_that("a file with sound statistics keeps its pushdown and row-group skippin
   expect_identical(as.integer(r$read$row_groups_after_stats), 1L)
   expect_identical(as.integer(r$read$row_groups_total), 4L)
 })
+
+# ---------------------------------------------------------------------------
+# The bounds the reader actually uses (added after the first review)
+# ---------------------------------------------------------------------------
+# libcudf takes each bound on its own: min_value else the deprecated min, and
+# max_value else the deprecated max; it finds a column's chunk by its
+# path_in_schema; and it types a column from its LogicalType when it has one.
+# More fixtures, each with row group 2 (10, 11, 12) inverted:
+#   inverted_cross_min_stats   min_value = 12, deprecated max = 10 (i, k, dt, ts)
+#   inverted_cross_max_stats   deprecated min = 12, max_value = 10 (i, k, dt, ts)
+#   inverted_deprecated_stats  only the deprecated min = 12, max = 10 (i, k, dt, ts)
+#   annotated_unsigned_stats   `i`: ConvertedType UINT_32 but LogicalType INTEGER(32, signed)
+#   swapped_path_stats         `dt`'s chunk inverted, then path_in_schema swapped
+#                              between the `id` and `dt` chunks
+
+test_that("a min above its max is caught across the current and the deprecated statistics fields", {
+  skip_if_no_gpu()
+  skip_if_not_installed("bit64")
+  cases <- list()
+  for (f in c("inverted_cross_min_stats.parquet", "inverted_cross_max_stats.parquet",
+              "inverted_deprecated_stats.parquet")) {
+    cases <- c(cases, list(
+      pq33_case(f, i == 11L),
+      pq33_case(f, i >= 11L),
+      pq33_case(f, i > 10L),
+      pq33_case(f, i <= 10L),
+      pq33_case(f, k == !!pq33_k(11)),
+      pq33_case(f, dt >= !!pq33_dt(10)),
+      pq33_case(f, ts == !!pq33_ts(10)),
+      pq33_case(f, id > 6L, pushed = "id", skips = TRUE)
+    ))
+  }
+  pq33_expect_cases(cases)
+})
+
+test_that("a signed INT32 column's statistics are checked whatever its ConvertedType says", {
+  skip_if_no_gpu()
+  skip_if_not_installed("bit64")
+  f <- "annotated_unsigned_stats.parquet"
+  expect_identical(gpu_parquet_probe(normalizePath(pq_fixture(f)))[[1L]]$types[[2L]], "INT32")
+  pq33_expect_cases(list(
+    pq33_case(f, i == 11L),
+    pq33_case(f, i >= 11L),
+    pq33_case(f, i <= 10L),
+    pq33_case(f, k == !!pq33_k(11), pushed = "k", skips = TRUE)
+  ))
+})
+
+test_that("statistics are judged on the chunk the reader takes for the column", {
+  skip_if_no_gpu()
+  f <- "swapped_path_stats.parquet"
+  # the reader takes the chunk labelled `id` (dt's values, row group 2 inverted)
+  expect_true("id" %in% gpu_parquet_probe(normalizePath(pq_fixture(f)))[[1L]]$stats_bad)
+  cases <- list(
+    pq33_case(f, id == 18272L), pq33_case(f, id >= 18272L), pq33_case(f, id < 18272L),
+    pq33_case(f, id > 0L)
+  )
+  got <- pq33_run_in_child(cases)
+  if (is.null(got)) return(invisible())
+  for (j in seq_along(cases)) {
+    info <- rlang::expr_text(cases[[j]]$q[[1L]])
+    for (route in c("on", "off", "eager")) expect_null(got[[j]][[route]]$error, info = paste(info, route))
+    expect_identical(got[[j]]$on$ids, got[[j]]$off$ids, info = info)
+    expect_identical(got[[j]]$on$ids, got[[j]]$eager$ids, info = info)
+    expect_false("id" %in% pq33_pred_cols(got[[j]]$on$read$predicates), info = info)
+  }
+  # the rows of row group 2 are found (2020-01-11 is day 18272)
+  expect_identical(got[[1L]]$off$ids, 18272L)
+})
+
+test_that("the footer pass names the columns of the later fixtures", {
+  skip_if_no_gpu()
+  want <- list(
+    inverted_cross_min_stats.parquet = c("i", "k", "dt", "ts"),
+    inverted_cross_max_stats.parquet = c("i", "k", "dt", "ts"),
+    inverted_deprecated_stats.parquet = c("i", "k", "dt", "ts"),
+    annotated_unsigned_stats.parquet = "i"
+  )
+  for (f in names(want)) {
+    got <- parquet_stats_untrusted(pq33_footer(pq_fixture(f)))
+    expect_identical(got$parsed, TRUE, info = f)
+    expect_identical(sort(got$columns), sort(want[[f]]), info = f)
+  }
+})
