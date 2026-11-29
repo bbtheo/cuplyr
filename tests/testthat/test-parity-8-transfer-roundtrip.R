@@ -199,13 +199,24 @@ test_that("grouped and rowwise data frames upload and collect like dplyr", {
   skip_if_no_gpu()
   df <- p8_types_df(5003L, seed = 19L)
   grouped <- dplyr::group_by(df, fct, lgl)
+  rw <- dplyr::rowwise(df, int)
+  # The oracle ungroups its input (as_tibble()), so grouped and rowwise uploads
+  # are checked directly: same rows, same group structure.
   p8_with_chunk(4096, {
-    expect_same_as_dplyr(grouped, p8_identity)
-    expect_same_as_dplyr_lazy(grouped, p8_identity)
+    expect_same_as_dplyr(df, function(t) dplyr::group_by(t, fct, lgl))
+    expect_same_as_dplyr_lazy(df, function(t) dplyr::group_by(t, fct, lgl))
     expect_same_as_dplyr(df, function(t) dplyr::group_by(t, ord))
+    for (lazy in c(FALSE, TRUE)) {
+      out <- collect(tbl_gpu(grouped, lazy = lazy))
+      expect_identical(dplyr::group_vars(out), c("fct", "lgl"))
+      expect_identical(dplyr::group_data(out), dplyr::group_data(grouped))
+      p8_expect_exact(dplyr::ungroup(out), df, paste("grouped, lazy =", lazy))
+      out_rw <- collect(tbl_gpu(rw, lazy = lazy))
+      expect_s3_class(out_rw, "rowwise_df")
+      expect_identical(dplyr::group_vars(out_rw), "int")
+      p8_expect_exact(dplyr::ungroup(out_rw), df, paste("rowwise, lazy =", lazy))
+    }
   })
-  out <- collect(tbl_gpu(grouped))
-  expect_identical(dplyr::group_vars(out), c("fct", "lgl"))
 })
 
 test_that("vector constants and %in% sets upload through the same layer", {
