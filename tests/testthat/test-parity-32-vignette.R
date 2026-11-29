@@ -4,9 +4,11 @@
 # The measurement (bench/memory-resource.R, 2026-11-29, RAPIDS 26.10) found:
 # at real sizes (1e6-2.5e7 rows: pipelines, joins, group-by, arrange, parquet
 # read and write) async and pool run within 1-3% of each other; on 1,000-row
-# eager verbs async costs 2-8% more per call; pool reserves well above its peak
-# and never gives memory back, async reserves close to its peak and gpu_gc()
-# returns all of it. So async stays the default, and the vignette may no longer
+# eager verbs async costs 1-8% more per call; pool reserves well above its peak
+# and never gives memory back, while async (measured after a gpu_gc() had trimmed
+# its initial reservation) reserves close to its peak and gpu_gc() returns all
+# of it. With RAPIDS 26.10 no verb ran slower after parquet IO, with or without
+# LIBCUDF_USE_DEBUG_STREAM_POOL. So async stays the default, and the vignette may no longer
 # say it is as fast as the pool without the small-table caveat.
 
 mr32v_root <- function() {
