@@ -315,3 +315,71 @@ test_that("joins, including the ones dplyr runs for cuplyr, match dplyr", {
     tibble::as_tibble(inner_join(x, y, by = "k")) |> dplyr::arrange(k, a.x)
   )
 })
+
+# dplyr's bind_rows() reaches cuplyr's bind through vctrs; with named inputs
+# the chain runs dplyr's internal dataframe_ish() through map_lgl()/vapply, so
+# the frame's call is `FUN(...)` rather than `dataframe_ish(...)`.
+test_that("named inputs to dplyr::bind_rows() and map_dfr() still go to cuplyr's bind", {
+  skip_if_no_gpu()
+  g1 <- tbl_gpu(data.frame(x = 1:3))
+  # a tbl_gpu can't be packed into a data frame column, as dplyr would do
+  expect_error(dplyr::bind_rows(a = g1, b = 1), class = "cuplyr_error_bind_unsupported")
+  expect_error(dplyr::bind_rows(list(a = g1, b = 1:3)), class = "cuplyr_error_bind_unsupported")
+  skip_if_not_installed("purrr")
+  expect_error(
+    purrr::map_dfr(list(a = 1, b = 2), function(i) if (i == 1) g1 else 7),
+    class = "cuplyr_error_bind_unsupported"
+  )
+})
+
+test_that("named dplyr::bind_rows() and map_dfr() compute each lazy input once", {
+  skip_if_no_gpu()
+  mk <- function(cut) dplyr::filter(tbl_gpu(data.frame(x = 1:10), lazy = TRUE), x > cut)
+  lz1 <- mk(2L)
+  lz2 <- mk(5L)
+  # compute() runs the optimizer once per lazy pipeline (test-bind-computes.R)
+  n <- 0L
+  orig <- optimize_ast
+  local_mocked_bindings(optimize_ast = function(...) {
+    n <<- n + 1L
+    orig(...)
+  })
+  want <- c(3:10, 6:10)
+  n <- 0L
+  out <- dplyr::bind_rows(a = lz1, b = lz2, .id = "id")
+  expect_identical(n, 2L)
+  expect_identical(collect(out)$x, want)
+  expect_identical(collect(out)$id, rep(c("a", "b"), c(8L, 5L)))
+  n <- 0L
+  out <- dplyr::bind_rows(list(a = lz1, b = lz2), .id = "id")
+  expect_identical(n, 2L)
+  expect_identical(collect(out)$x, want)
+  skip_if_not_installed("purrr")
+  n <- 0L
+  out <- purrr::map_dfr(list(a = lz1, b = lz2), identity, .id = "id")
+  expect_identical(n, 2L)
+  expect_identical(collect(out)$x, want)
+})
+
+test_that("only dplyr's own top_n_rank() is rewritten, not another dplyr function bound to that name", {
+  skip_if_no_gpu()
+  df <- p137_df()
+  top_n_rank <- dplyr::cume_dist
+  want <- tryCatch(filter(df, top_n_rank(2, x)), error = identity)
+  expect_s3_class(want, "error")
+  for (lazy in c(FALSE, TRUE)) {
+    got <- tryCatch(collect(filter(tbl_gpu(df, lazy = lazy), top_n_rank(2, x))), error = identity)
+    expect_s3_class(got, "error")
+  }
+})
+
+test_that("with_groups(), dplyr's other caller of tbl_ptype(), matches dplyr", {
+  skip_if_no_gpu()
+  df <- p137_df()
+  p <- function(d) dplyr::with_groups(d, g, dplyr::mutate, m = mean(z, na.rm = TRUE))
+  expect_same_as_dplyr(df, p)
+  expect_same_as_dplyr_lazy(df, p)
+  p <- function(d) dplyr::with_groups(dplyr::group_by(d, g), NULL, dplyr::summarise, n = dplyr::n())
+  expect_same_as_dplyr(df, p)
+  expect_same_as_dplyr_lazy(df, p)
+})
