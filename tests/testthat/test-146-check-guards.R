@@ -49,7 +49,7 @@ g146_mini_pkg <- function(deprecated, env = parent.frame()) {
 
 g146_run_check <- function(dir, env) {
   script <- file.path(g146_root(), "tools", "check-deprecations")
-  out <- withr::with_envvar(env, suppressWarnings(
+  out <- withr::with_envvar(c(env, CUPLYR_WHEEL_PREFIX = NA), suppressWarnings(
     system2(script, c("--src", shQuote(dir)), stdout = TRUE, stderr = TRUE)
   ))
   list(status = as.integer(attr(out, "status") %||% 0L), output = paste(out, collapse = "\n"))

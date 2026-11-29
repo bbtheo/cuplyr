@@ -157,6 +157,11 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
   # the input schema, so there's nothing to compute. Only genuine renames
   # (`x = y`) or computed expressions (`z = x + 1`) need the mutate step.
   schema <- current_schema(.data)
+  # (#74, narm_screen(): the loop below may give a key up after parsing it)
+  impure <- narm_screen(dots, schema)
+  if (!is.null(impure)) {
+    return(distinct_fallback(.data, orig_dots, .keep_all, reason = impure))
+  }
   expressions <- list()
   computed <- logical(length(dots))
   any_window <- FALSE
@@ -180,6 +185,15 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
       return(distinct_fallback(
         .data, orig_dots, .keep_all,
         reason = fallback_failed_reason(orig_dots, "a key has a form the GPU engine does not support.")
+      ))
+    }
+
+    # (#74, narm_key_reason: no later key is parsed)
+    if (ir_has_narm_minmax(ir)) {
+      fallback_dot_failed(expr, narm_key_reason)
+      return(distinct_fallback(
+        .data, orig_dots, .keep_all,
+        reason = fallback_failed_reason(orig_dots, narm_key_reason)
       ))
     }
 

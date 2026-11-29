@@ -161,6 +161,7 @@ p135b_scratch_pkg <- function(envir = parent.frame(), inst = FALSE, n_excluded =
 }
 
 p135b_run <- function(pkg, cmd, env = character(), unset = character()) {
+  unset <- unique(c(unset, "CUPLYR_WHEEL_PREFIX"))  # wheel mode is opt-in, not under test here
   args <- c(as.vector(rbind("-u", unset)), sprintf("%s=%s", names(env), env), "bash", cmd)
   # a missing script makes bash exit 127, which system2() raises as an error
   output <- withr::with_dir(pkg, suppressWarnings(tryCatch(

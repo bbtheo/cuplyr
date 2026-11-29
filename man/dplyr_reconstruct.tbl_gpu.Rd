@@ -33,7 +33,7 @@ metadata), that's harmless. For \code{tbl_gpu} -- a FIXED six-field metadata
 handle (\code{ptr}/\code{schema}/\code{lazy_ops}/\code{groups}/\code{exec_mode}/\code{group_drop}), not
 a row-oriented list -- \code{new_data_frame()} instead produces a degenerate
 \code{data.frame} whose "columns" are literally those six fields (verified
-directly: \code{dplyr:::dplyr_new_data_frame(a_tbl_gpu)} returns a 0-row
+directly: dplyr's internal \code{dplyr_new_data_frame(a_tbl_gpu)} returns a 0-row
 \code{data.frame(ptr=, schema=, lazy_ops=, groups=, exec_mode=, group_drop=)}). This method recovers the original \code{tbl_gpu} from that
 exact shape (\code{new_data_frame()} doesn't deep-copy anything, so the GPU
 pointer/schema survive intact) rather than trying to re-upload it as if

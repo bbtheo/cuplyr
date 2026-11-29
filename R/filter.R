@@ -378,8 +378,10 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   user_dots <- dots
   dots <- colwise_rewrite_dots(dots, current_schema(.data))
   # (dots that mention none of the names the next screens look for pass them
-  # all unchanged: dots_are_plain())
-  plain <- length(dots) > 0L && dots_are_plain(dots)
+  # all unchanged: dots_scan(), which also says whether one names min() or max(),
+  # #74: one all.names() walk answers both)
+  scan <- if (length(dots) > 0L) dots_scan(dots) else 2L
+  plain <- scan < 2L
   if (!plain) {
     dots <- rewrite_context_dots(dots, verb_groups)
   }
@@ -409,6 +411,17 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   # the user wrote them (no cur_group_id() helper column)
   if (isTRUE(attr(dots, "needs_fallback"))) {
     return(filter_across_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement))
+  }
+  # (#74) a min()/max(na.rm = TRUE) predicate goes to dplyr after the parse (the
+  # window plan below), and the parse folds the column-free calls of every dot
+  # (a grouped call was screened above): narm_screen()
+  if (length(verb_groups) == 0L && !rowwise) {
+    impure <- narm_screen(dots, current_schema(.data),
+                          mentions = if (plain) scan == 1L else minmax_dots_mention(dots))
+    if (!is.null(impure)) {
+      return(filter_cpu_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
+                                 reason = impure))
+    }
   }
 
   # Schema is stable across this whole call for every PLAIN dot: filter()
@@ -697,6 +710,15 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
       # original table and dots, is safe.
       return(filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
                                     inline = inline))
+    }
+
+    # (#74) a min()/max() with na.rm = TRUE warns for a group with no value left,
+    # naming the predicate: dplyr's call, until a filter can say it
+    if (any(vapply(unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE), narm_minmax_spec,
+                   logical(1)))) {
+      return(filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
+                                    inline = inline,
+                                    reason = "a min()/max() with na.rm = TRUE in a filter() predicate."))
     }
 
     # A non-logical predicate must raise dplyr's own "`..1` must be a logical
@@ -1311,9 +1333,11 @@ top_n_parse_n <- function(n_arg, env, schema) {
 }
 
 # F110: FALSE only when top_n_rank_head() is FALSE for the root head of every
-# dot (top_n_rank_head() is TRUE only for the symbol `top_n_rank` or a call head,
-# `dplyr:::top_n_rank`): the two top_n screens run on every filter(). A dot that
-# is not a quosure takes the full test.
+# dot: the two top_n screens run on every filter(). This screen is TRUE for the
+# symbol `top_n_rank` and for any call head; top_n_rank_head() then accepts only
+# a `top_n_rank` that is dplyr's closure, or the one call that names it with the
+# triple-colon operator.
+# A dot that is not a quosure takes the full test.
 top_n_rank_any <- function(dots) {
   for (i in seq_along(dots)) {
     dot <- .subset2(dots, i)
@@ -1334,13 +1358,17 @@ ir_sym_top_n_rank <- as.name("top_n_rank")
 # TRUE iff `head` (the call head of a dot's expression) names dplyr's own
 # top_n_rank() as seen from the dot's environment.
 top_n_rank_head <- function(head, env) {
-  # dplyr doesn't export top_n_rank(), so only `dplyr:::top_n_rank` can name it
+  # dplyr doesn't export top_n_rank(), so only a call through `:::` can name it
   if (is.call(head) && length(head) == 3L && identical(head[[1]], as.name(":::"))) {
     return(identical(head[[2]], as.name("dplyr")) && identical(head[[3]], as.name("top_n_rank")))
   }
-  is.symbol(head) && identical(as.character(head), "top_n_rank") &&
-    identical(get0("top_n_rank", envir = env, mode = "function"),
-              get("top_n_rank", envir = asNamespace("dplyr")))
+  if (!(is.symbol(head) && identical(as.character(head), "top_n_rank"))) return(FALSE)
+  # dplyr's own: a closure of dplyr's namespace (top_n() builds the call in its
+  # frame), with top_n_rank()'s signature
+  fn <- get0("top_n_rank", envir = env, mode = "function")
+  is.function(fn) && !is.null(environment(fn)) &&
+    identical(topenv(environment(fn)), asNamespace("dplyr")) &&
+    identical(names(formals(fn)), c("n", "wt"))
 }
 
 # The native `min_rank(...) <= ...` predicate for one top_n_rank() dot, or

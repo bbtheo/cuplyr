@@ -7,7 +7,7 @@
 resolve_unmatched_sides(unmatched)
 }
 \description{
-Mirrors \code{dplyr:::check_unmatched()}'s own splitting (validation itself
+Mirrors dplyr's internal \code{check_unmatched()}'s own splitting (validation itself
 already happened in \code{validate_join_unmatched()}): length 1 applies
 identically to both sides (even though, per join type, only one side may
 ever actually be consulted -- see \code{check_join_cardinality()}); length 2

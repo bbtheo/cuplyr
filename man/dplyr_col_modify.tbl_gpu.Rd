@@ -22,7 +22,7 @@ Implements dplyr's \code{dplyr_col_modify()} extension-contract generic for
 of already-computed R VALUES (not expressions) -- a \code{NULL} entry removes
 that column, a non-\code{NULL} entry adds or replaces it (recycled to
 \code{nrow(data)} via \code{\link[vctrs:vec_recycle_common]{vctrs::vec_recycle_common()}}, matching
-\code{dplyr:::dplyr_col_modify.data.frame()}'s own recycling contract,
+dplyr's internal \code{dplyr_col_modify.data.frame()}'s own recycling contract,
 including its error class on a size mismatch). Existing columns being
 replaced stay at their original position; genuinely new columns are
 appended at the end -- matching dplyr's own contract exactly.

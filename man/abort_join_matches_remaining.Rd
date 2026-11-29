@@ -7,6 +7,6 @@
 abort_join_matches_remaining(right_unmatched)
 }
 \description{
-Mirrors \code{dplyr:::rethrow_error_join_matches_remaining()} exactly.
+Mirrors dplyr's internal \code{rethrow_error_join_matches_remaining()} exactly.
 }
 \keyword{internal}

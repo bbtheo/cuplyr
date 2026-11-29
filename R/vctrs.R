@@ -160,11 +160,12 @@ vctrs_lookup_source <- function(id) {
 # --- strong pins scoped to a vctrs call ------------------------------------
 
 # vctrs generics (UseMethod dispatchers). Their frames end as soon as the
-# method returns, so they are never the scope a pin should live in.
+# method returns, so they are never the scope a pin should live in. All are
+# vctrs exports, read with getExportedValue().
 vctrs_generic_names <- c(
   "vec_proxy", "vec_restore", "vec_cast", "vec_ptype2", "vec_proxy_equal",
   "vec_proxy_compare", "vec_proxy_order", "vec_ptype_abbr", "vec_ptype_full",
-  "vec_proxy_assign", "obj_print_data"
+  "obj_print_data"
 )
 
 # Index (into sys.frames()) of the innermost non-generic vctrs closure on the
@@ -193,7 +194,7 @@ vctrs_entry_frame <- function(from) {
       next
     }
     if (is.null(generics)) {
-      generics <- lapply(vctrs_generic_names, function(nm) ns[[nm]])
+      generics <- lapply(vctrs_generic_names, getExportedValue, ns = "vctrs")
     }
     if (!any(vapply(generics, identical, logical(1), fn))) {
       return(i)
@@ -435,9 +436,12 @@ vctrs_dplyr_binder <- function(x, entry) {
   parents <- sys.parents()
   through_ish <- FALSE
   p <- entry
-  # The real chain is obj_is_vector -> vec_is -> dataframe_ish -> vapply ->
-  # bind_rows (at most 5 frames above the binder); the cap only bounds the
-  # walk, since every frame on it must be a vctrs/dplyr/vapply frame.
+  # The real chains, from `entry` (vec_is() or obj_is_vector()) up:
+  #   unnamed: dataframe_ish(.x) -> bind_rows
+  #   named:   FUN (= dataframe_ish) -> vapply -> map_lgl's mold ->
+  #            map_lgl(dots, dataframe_ish) -> bind_rows
+  # The cap only bounds the walk: every frame on it must be a vctrs, dplyr or
+  # vapply frame.
   for (hop in seq_len(16L)) {
     p <- parents[[p]]
     if (p < 1L) {
@@ -464,15 +468,37 @@ vctrs_dplyr_binder <- function(x, entry) {
     if (direct) {
       return(NULL)
     }
-    if (identical(fn, dns$dataframe_ish)) {
+    in_dplyr <- is.function(fn) && !is.null(environment(fn)) &&
+      identical(topenv(environment(fn)), dns)
+    # dplyr runs dataframe_ish() from two places (bind-rows.R), and the frame
+    # running it is `dataframe_ish(.x)` in one and `FUN(X[[i]], ...)` (under
+    # map_lgl() -> vapply()) in the other, so the call head alone can't tell.
+    # What is exact is that, in dplyr's own code, the symbol `dataframe_ish`
+    # names it: as the head of the frame's call, or as an argument of the
+    # frame that hands it to map_lgl(). That flags both without reading a
+    # dplyr object, and without taking any other dplyr frame for the check.
+    if (in_dplyr && call_names_symbol(sys.call(p), ir_sym_dataframe_ish)) {
       through_ish <- TRUE
-    } else if (!(identical(fn, vns$vec_is) || identical(fn, base::vapply) ||
-                 (is.function(fn) && !is.null(environment(fn)) &&
-                  identical(topenv(environment(fn)), dns)))) {
+    } else if (!(identical(fn, vns$vec_is) || identical(fn, base::vapply) || in_dplyr)) {
       return(NULL)
     }
   }
   NULL
+}
+
+ir_sym_dataframe_ish <- as.name("dataframe_ish")
+
+# TRUE iff the symbol `sym` is the head of `call` or one of its arguments.
+call_names_symbol <- function(call, sym) {
+  if (identical(call[[1L]], sym)) {
+    return(TRUE)
+  }
+  for (i in seq_along(call)[-1L]) {
+    if (identical(call[[i]], sym)) {
+      return(TRUE)
+    }
+  }
+  FALSE
 }
 
 is_handle_frame <- function(x) {

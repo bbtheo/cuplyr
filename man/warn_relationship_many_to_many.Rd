@@ -12,7 +12,7 @@ matching multiple y rows, AND a y row matching multiple x rows) --
 verified empirically: a one-directional duplication pattern (e.g. many
 x-rows sharing a key that matches a single y-row) is a many-to-one
 pattern, not many-to-many, and does NOT warn. Mirrors
-\code{dplyr:::rethrow_warning_join_relationship_many_to_many()}'s exact
+dplyr's internal \code{rethrow_warning_join_relationship_many_to_many()}'s exact
 message (3 \code{i} bullets) and class.
 }
 \keyword{internal}

@@ -31,6 +31,7 @@ test-parity-F93-options.R       # option parsing at load, the computed pool_init
 test-F93-options-extra.R        # the same, plus timing_medians()
 
 # --- asserts wall-clock time -------------------------------------------------------
+test-74-a2-cost.R               # timing_medians()
 test-75-many-dots.R             # timing_medians()
 test-parity-75-perf-gaps.R      # timing_medians()
 test-parity-F00-gate.R          # perf_time() resolution against timing_spin(), perf gate calibration
