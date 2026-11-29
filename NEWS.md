@@ -1,5 +1,14 @@
 # cuplyr (development version)
 
+* `sqrt()`, `log()` (and `log2()`, `log10()`), `exp()`, `abs()`, `floor()`,
+  `ceiling()`, `sin()`, `cos()`, `tan()` and the arithmetic operators `+ - * /
+  ^ %% %/%` (and unary `-`) of a character value (a column, a character
+  literal such as `mpg + "a"`, or any expression that gives text) now raise
+  dplyr's own "non-numeric argument" error when the verb is called, in
+  `mutate()`, `transmute()`, `filter()`, `summarise()` and the computed keys of
+  `group_by()`, `count()` and `distinct()`, on an eager or a lazy table,
+  instead of a raw GPU error (#115).
+
 * cuplyr now requires dplyr 1.2.0 or later, the release that added
   `filter_out()` (#76).
 

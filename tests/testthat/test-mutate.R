@@ -413,19 +413,13 @@ test_that("mutate() errors on non-existent column", {
 test_that("mutate() errors on non-numeric scalar", {
   skip_if_no_gpu()
 
-  # Phase 1 expression-engine cutover (T5): `mpg + "ten"` now parses fine as
-  # IR (a `+` call over a column and a STRING literal) -- the error moves
-  # from parse time to type-inference time, via infer_mutate_output_type()'s
-  # existing STRING rejection (D5 rule 2, pinned verbatim at test-ast.R:205-
-  # 209), reached through ir_infer_type(). See
-  # scratchpad/phase1_expression_engine.md section 4's error-contract
-  # ledger: the message changes, but the underlying "no arithmetic on
-  # non-numeric input" rejection survives.
+  # `mpg + "ten"` parses as IR, whose type inference sends arithmetic on a
+  # STRING to the CPU (#115): the error is dplyr's own.
   gpu_df <- tbl_gpu(mtcars)
 
   expect_error(
     dplyr::mutate(gpu_df, new_col = mpg + "ten"),
-    "does not support arithmetic on STRING"
+    "non-numeric argument to binary operator"
   )
 })
 

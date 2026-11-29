@@ -6328,7 +6328,9 @@ ir_check_timespan_lit <- function(value) {
 # is ir_factor_rule()'s and the timestamps are ir_check_ts_operands()'s, so
 # neither is judged here either. Comparisons and `%in%` are
 # ir_check_type_operands()'s own rules, except that one with a DICTIONARY32
-# operand is ir_factor_rule()'s too (F50).
+# operand is ir_factor_rule()'s too (F50). The math functions and arithmetic
+# operators are not listed (BOOL8/INT32/FLOAT64 stay native) but a STRING
+# operand of one goes to the CPU (ir_string_math_ops, #115).
 # - the numeric reducers/windows take no STRING (dplyr coerces, warns or
 #   errors);
 # - median() of an INT32/BOOL8 is an integer or a double depending on each
@@ -6360,9 +6362,13 @@ ir_native_arg_types <- local({
 })
 
 # The ops ir_check_type_operands() judges: those of ir_native_arg_types, and the
-# comparisons and `%in%` when an argument is a STRING.
+# comparisons, `%in%`, native math functions and arithmetic operators
+# (ir_string_math_ops: base R's "non-numeric argument" error, #115) when an
+# argument is a STRING.
 ir_native_arg_op_names <- names(ir_native_arg_types)
-ir_string_checked_ops <- c("==", "!=", "<", "<=", ">", ">=", "%in%")
+ir_string_math_ops <- c("sqrt", "log", "exp", "abs", "floor", "ceil", "sin", "cos", "tan",
+                        "+", "-", "*", "/", "^", "%%", "%/%")
+ir_string_checked_ops <- c("==", "!=", "<", "<=", ">", ">=", "%in%", ir_string_math_ops)
 
 # Ops whose STRING argument is native only under a byte-order collation: the
 # one place the collation rule lives (ir_type_gate()). The comparisons are
@@ -6402,6 +6408,15 @@ ir_check_type_operands <- function(ir, arg_types) {
   if (op %in% names(ir_native_arg_types)) {
     if (length(types) >= 1L && !ir_type_gate(op, types[1])) {
       stop_type_needs_cpu(op, "() of a ", types[1], ": not on the GPU.")
+    }
+    return(invisible())
+  }
+  # #115/#194: a math function or arithmetic operator of a STRING (column,
+  # literal or computed) is base R's "non-numeric argument" error, which
+  # dplyr wraps: the CPU gives it. A factor operand is ir_factor_rule()'s.
+  if (match(op, ir_string_math_ops, 0L) > 0L) {
+    if ("STRING" %in% types && !"DICTIONARY32" %in% types) {
+      stop_type_needs_cpu("`", op, "` of a STRING: not on the GPU.")
     }
     return(invisible())
   }
