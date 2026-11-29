@@ -177,3 +177,75 @@ test_that("mr_threads() reads this process's thread count", {
   expect_true(is.integer(n))
   if (file.exists("/proc/self/status")) expect_gte(n, 1L) else expect_true(is.na(n))
 })
+
+# mr_child_verbs() with everything that touches the GPU shadowed in the sourced
+# environment: the uploads, the parquet calls and the timing loop. The shadowed
+# mr_time_interleaved() hands out a distinct k per verb when it is asked to size
+# them (`ks = NULL`) and otherwise uses the `ks` it was given, as the real one
+# does; what is under test is that the after-IO phase is given the fresh phase's
+# k per verb, and that the IO runs between the two phases.
+mr32x_verbs_child <- function(io, workloads = NULL) {
+  mr <- mr32x_lib()
+  l <- mr32x_logged(mr)
+  mr$tbl_gpu <- function(x, lazy) {
+    l$add("upload")
+    x
+  }
+  mr$write_parquet_gpu <- function(x, path) l$add("write")
+  mr$read_parquet_gpu <- function(path, lazy) {
+    l$add("read")
+    NULL
+  }
+  mr$mr_run_io_suite <- function(root, state) l$add("suite")
+  mr$mr_threads <- function() 7L
+  mr$mr_verb_calls <- function(tbl, dim) {
+    stats::setNames(lapply(mr$mr_verbs(), function(v) function() NULL), mr$mr_verbs())
+  }
+  fresh_k <- c(filter = 3L, mutate = 5L, arrange = 7L, summarise = 11L, select = 13L, join = 17L)
+  seen <- list()
+  mr$mr_time_interleaved <- function(fns, warmup, batches, ks = NULL, ...) {
+    seen[[length(seen) + 1L]] <<- list(names = names(fns), ks = ks)
+    l$add(if (is.null(ks)) "time_fresh" else "time_after")
+    k <- if (is.null(ks)) fresh_k[names(fns)] else vapply(names(fns), function(v) as.integer(ks[[v]]), 1L)
+    data.frame(workload = rep(names(fns), each = batches),
+               batch = rep(seq_len(batches), times = length(fns)),
+               seconds = 1e-4, calls = rep(unname(k), each = batches),
+               stringsAsFactors = FALSE)
+  }
+  state <- new.env()
+  out <- mr$mr_child_verbs(mr$mr_sizes(verb_rows = 10, io_rows = 10, batches = 2, warmup = 1),
+                           tmp = withr::local_tempdir(), workloads = workloads, io = io,
+                           root = ".", state = state)
+  list(out = out, seen = seen, events = l$log$events, state = state, fresh_k = fresh_k)
+}
+
+test_that("mr_child_verbs() times the after-IO phase with the fresh phase's k for every verb", {
+  r <- mr32x_verbs_child("light")
+  expect_length(r$seen, 2L)
+  expect_null(r$seen[[1]]$ks)
+  # the second phase is given the k the first one picked, verb by verb
+  expect_identical(lapply(r$seen[[2]]$ks, as.integer), as.list(r$fresh_k))
+  out <- r$out
+  expect_setequal(unique(out$phase), c("fresh", "after_io"))
+  for (v in names(r$fresh_k)) {
+    expect_identical(unique(out$calls[out$workload == v & out$phase == "fresh"]), r$fresh_k[[v]])
+    expect_identical(unique(out$calls[out$workload == v & out$phase == "after_io"]), r$fresh_k[[v]])
+  }
+  # a subset of the verbs gets the k of exactly those verbs
+  sub <- mr32x_verbs_child("light", workloads = c("join", "filter"))
+  expect_identical(sub$seen[[1]]$names, c("filter", "join"))
+  expect_identical(lapply(sub$seen[[2]]$ks, as.integer), as.list(r$fresh_k[c("filter", "join")]))
+})
+
+test_that("mr_child_verbs() runs the parquet IO between the two phases, the test files only with io = \"suite\"", {
+  ev_of <- function(r) r$events[r$events %in% c("time_fresh", "write", "read", "suite", "time_after")]
+  light <- mr32x_verbs_child("light")
+  expect_identical(ev_of(light), c("time_fresh", "write", "read", "time_after"))
+  suite <- mr32x_verbs_child("suite")
+  expect_identical(ev_of(suite), c("time_fresh", "write", "read", "suite", "time_after"))
+  # the stream reading is taken at the first parquet call, the thread counts around the IO
+  expect_false(is.null(suite$state$debug_stream))
+  expect_identical(suite$state$threads_before_io, 7L)
+  expect_identical(suite$state$threads_after_io, 7L)
+  expect_true(is.finite(suite$state$io_seconds))
+})
