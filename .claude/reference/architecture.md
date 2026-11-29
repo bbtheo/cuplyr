@@ -840,7 +840,7 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
 | `src/ops_gather.cpp` | vctrs support (F02): `gpu_handle_src()` (constant ALTREP source-id vector for row handles), `gpu_gather_rows()` (gather by (source,row) handles from one or several same-layout tables, NA -> null row) |
 | `src/ops_rolling.cpp`, `src/ops_rolling.hpp` | F59: `roll_sum`/`roll_mean`/`roll_sd`/`roll_min`/`roll_max` for `gpu_window()`'s rolling family, in time independent of the window width: segments of w rows, a head scan plus a mirrored tail scan per segment (SUM, or MIN/MAX for van Herk min/max), sums of squares about a member of each window part, NA/Inf from prefix counts, sd overflow recomputed on a 2^-k-scaled column; exact INT64 integer sums; `roll_native()` holds the measured crossover widths below which `ops_window.cpp` keeps cudf's `grouped_rolling_window()`; the internal option `cuplyr.roll_path` (env `CUPLYR_ROLL_PATH`, read in `R/roll.R`, passed in each rolling spec) forces either path for tests and benchmarks. The algorithm is described at the top of the .cpp |
 | `src/roll_median.cpp` | F59: CPU sliding median (`roll_median_cpp()`, a Fenwick tree over value ranks, O(n log n) whatever the width) behind `roll_median_sorted()` in `R/roll.R` |
-| `src/gpu_info.cpp` | device availability/info |
+| `src/gpu_info.cpp` | device availability/info; every memory read goes through `query_mem()`, which clears a failed call's CUDA error and honours the test hook `gpu_query_error_inject()` (#76: a device whose memory can't be queried is no GPU) |
 | `src/ops_window.cpp` | `gpu_window()`: shift/scan/rank/agg windows; its rolling branch hands numeric `roll_*()` specs to `ops_rolling.cpp` and keeps `cudf::grouped_rolling_window()` only for what that file does not cover |
 | `src/gpu_scope.cpp` | release scopes (F58): step and call scopes; free a user-level call's intermediate tables on return |
 | `src/oom_inject.cpp` | `gpu_oom_inject()` test hook (F58) |
@@ -1455,7 +1455,7 @@ To check a verb, measure what a full `gc()` releases with the result still refer
 - **Chunk-owned buffers (F61)**: a `SharedColumn` made from a `unique_ptr<cudf::column>` is its own owner. `group_split()` (`gpu_split_rows()`, `src/ops_slice.cpp`) gathers the rows into group order (skipped for ungrouped input) and cuts the result with ONE `cudf::contiguous_split`, which allocates one packed buffer per chunk. A chunk's `SharedColumn`s are the views of `packed_table.table`, all with that chunk's `rmm::device_buffer` as owner, so a kept chunk holds exactly its own rows' bytes (plus alignment), used or not, and the gathered table and the input are free once the split returns. Other ops need no special case: `get_shared_column()`/`select`/`bind_cols` pass a chunk's column on and keep only that chunk's buffer alive. A single group (ungrouped input or one key) skips the split: its table shares the gathered (or input) columns. Measured at 1e6 rows, 4 columns (ms, median): `group_split` 100 groups 14, 10k groups 57 (tibble 25 / 112); `gpu_split_rows` alone 2 / 16.
 
 ### Memory resource (F57)
-`.onLoad` (`R/zzz.R`) calls `memory_resource_install()` (`R/gpu-memory.R`) when a GPU is present (there is no `.onUnload` step). `src/memory_resource.cpp` creates a cuplyr-owned resource and makes it current (`cuplyr::mr::make_current()`, see "Resource handles and nodes" below): `"async"` (default since F65) is a `cuda_async_memory_resource`, `"pool"` a `pool_memory_resource` over a cuplyr-owned `cuda_memory_resource`; both sit under a cuplyr `StatsNode` (the installed object), so bytes in use are exact. Pool and async measured the same within noise (per-call 1e3/1e6 rows and a 1e7-row window mutate). Async is the default because it can give memory back; the pool keeps its high-water mark until exit. F65: async gets `initial_pool_size` = `cuplyr.pool_initial` (priming only; `nullopt` for 0) and, by default, `release_threshold` = `nullopt` (RMM: the device total, so no automatic release and freed memory stays cached like the pool). CUDA's threshold caps the pool's WHOLE reservation, tables in use included, and is applied at every sync (libcudf syncs inside many calls): a fixed default threshold made a session holding more than it run 23-34% slower than the pool at 1e7-2.5e7 rows (round-1 review), so the threshold is opt-in via `cuplyr.release_threshold` / `CUPLYR_RELEASE_THRESHOLD` (bytes; NA/negative into `gpu_mr_install()` = none; an explicit `optional(0)` for 0, which keeps nothing and costs plain-cudaMalloc speed past the threshold). `gpu_mr_release()` (`cudaDeviceSynchronize()` + `cudaMemPoolTrimTo(pool, 0)`, no-op for pool/cuda) is called at the end of `gpu_gc()` (which catches its CUDA error and warns), so memory returns on `gpu_gc()` and in the OOM retry; `gpu_gc()` reports `released_bytes` (drop in `pool_bytes`; 0 for pool, NA for cuda). Under async `pool_bytes` is `cudaMemPoolAttrReservedMemCurrent`. `gpu_mr_release_threshold()` (internal) reads the async pool's `cudaMemPoolAttrReleaseThreshold` (NA under pool/cuda; the device total by default), so tests can pin the default. An unknown kind warns (naming option or env var) and means async, or, with the off switch set, warns that it is ignored and the resource is "cuda"; a zero-length/NA `cuplyr.memory_pool` option, and a zero-length/NA/"" `cuplyr.release_threshold` option, count as unset. If creating the DEFAULT async resource fails (`cudaMallocAsync` unsupported: RMM's constructor throws), `memory_resource_install()` installs "pool" instead and warns; an async named in the option/env var (`memory_resource_config()$explicit`) or a failing pool warns and leaves plain cudaMalloc (the warning names every error). An error before `gpu_mr_install()` was called (an option `memory_resource_config()` can't read) still calls `gpu_mr_install(FALSE, ...)`, which creates nothing but pins this copy of the library. `R/gpu-memory.R`'s decision logic is unit-tested with `gpu_mr_install()`/`gpu_mr_exists()` mocked (`tests/testthat/test-F65-round3.R`). Against plain `cudaMalloc` at 1e6 rows (F57 measurement, ms): arrange 1.52 -> 0.92, filter 1.14 -> 0.70, plain mutate 0.90 -> 0.64, window mutate 1.80 -> 1.22, summarise 1.30 -> 0.88; a 1e7-row window mutate 3.5 -> 2.7.
+`.onLoad` (`R/zzz.R`) calls `memory_resource_install()` (`R/gpu-memory.R`) when a GPU is present (there is no `.onUnload` step). `src/memory_resource.cpp` creates a cuplyr-owned resource and makes it current (`cuplyr::mr::make_current()`, see "Resource handles and nodes" below): `"async"` (default since F65) is a `cuda_async_memory_resource`, `"pool"` a `pool_memory_resource` over a cuplyr-owned `cuda_memory_resource`; both sit under a cuplyr `StatsNode` (the installed object), so bytes in use are exact. Pool and async measured the same within noise (per-call 1e3/1e6 rows and a 1e7-row window mutate). Async is the default because it can give memory back; the pool keeps its high-water mark until exit. F65: async gets `initial_pool_size` = `cuplyr.pool_initial` (priming only; `nullopt` for 0) and, by default, `release_threshold` = `nullopt` (RMM: the device total, so no automatic release and freed memory stays cached like the pool). CUDA's threshold caps the pool's WHOLE reservation, tables in use included, and is applied at every sync (libcudf syncs inside many calls): a fixed default threshold made a session holding more than it run 23-34% slower than the pool at 1e7-2.5e7 rows (round-1 review), so the threshold is opt-in via `cuplyr.release_threshold` / `CUPLYR_RELEASE_THRESHOLD` (bytes; NA/negative into `gpu_mr_install()` = none; an explicit `optional(0)` for 0, which keeps nothing and costs plain-cudaMalloc speed past the threshold). `gpu_mr_release()` (`cudaDeviceSynchronize()` + `cudaMemPoolTrimTo(pool, 0)`, no-op for pool/cuda) is called at the end of `gpu_gc()` (which catches its CUDA error and warns), so memory returns on `gpu_gc()` and in the OOM retry; `gpu_gc()` reports `released_bytes` (drop in `pool_bytes`; 0 for pool, NA for cuda). Under async `pool_bytes` is `cudaMemPoolAttrReservedMemCurrent`. `gpu_mr_release_threshold()` (internal) reads the async pool's `cudaMemPoolAttrReleaseThreshold` (NA under pool/cuda; the device total by default), so tests can pin the default. An unknown kind warns (naming option or env var) and means async, or, with the off switch set, warns that it is ignored and the resource is "cuda"; a zero-length/NA `cuplyr.memory_pool` option, and a zero-length/NA/"" `cuplyr.release_threshold` option, count as unset. If creating the DEFAULT async resource fails (`cudaMallocAsync` unsupported: RMM's constructor throws), `memory_resource_install()` installs "pool" instead and warns; an async named in the option/env var (`memory_resource_config()$explicit`) or a failing pool warns and leaves plain cudaMalloc (the warning names every error). An error before `gpu_mr_install()` was called (anything `memory_resource_config()` throws; an unreadable option is no longer one: it is invalid, warns and takes its default, #76) still calls `gpu_mr_install(FALSE, ...)`, which creates nothing but pins this copy of the library. `R/gpu-memory.R`'s decision logic is unit-tested with `gpu_mr_install()`/`gpu_mr_exists()` mocked (`tests/testthat/test-F65-round3.R`). Against plain `cudaMalloc` at 1e6 rows (F57 measurement, ms): arrange 1.52 -> 0.92, filter 1.14 -> 0.70, plain mutate 0.90 -> 0.64, window mutate 1.80 -> 1.22, summarise 1.30 -> 0.88; a 1e7-row window mutate 3.5 -> 2.7.
 - Switches, read by the first load that creates the resource (a later load in the same process reuses it whatever they say, and reports it; restart R to change them). `memory_resource_install()` asks `gpu_mr_exists()` (this copy's `g_inst`, or `find_in_other_copies()`) first and, when a resource exists, calls `gpu_mr_install(FALSE, ...)` (reuse only) without reading the switches, so a reload never warns about them; the option wins over the env var: `options(cuplyr.memory_pool = FALSE)` / `CUPLYR_MEMORY_POOL` ("0"/"false"/"no"/"off" = off); `cuplyr.pool_initial` / `CUPLYR_POOL_INITIAL` (bytes; default min(1 GiB, a quarter of the free device memory); a larger request is clamped to 90% of the free memory; growth is the pool's own, doubling); `cuplyr.memory_resource` / `CUPLYR_MEMORY_RESOURCE` ("async", "pool", or "cuda"/"none" = no resource; an unknown value warns); `cuplyr.release_threshold` / `CUPLYR_RELEASE_THRESHOLD` (async only, opt-in, see above); `cuplyr.pool_initial` only primes. Off, when no earlier load created a resource, never calls `set_current_device_resource()`: plain `cudaMalloc`, `resource == "cuda"`.
 - `gpu_memory_state()` adds `resource` ("pool"/"async"/"cuda"), `pool_bytes` (what the resource holds from the device) and `pool_used_bytes` (allocated from it now); both NA when "cuda". `used_bytes` stays device-level (all processes) and includes the pages the resource holds, so it does not fall when a table is freed under the pool, and falls under async only after `gpu_gc()` or an opt-in release. `gpu_allocatable_bytes()` (`R/gpu-memory.R`) = device free + (`pool_bytes` - `pool_used_bytes`): what cuplyr can allocate; callers that ask "will it fit" (`warn_if_join_too_large()`, `skip_if_insufficient_gpu_memory()`, the attach message) use it, not `free_bytes`. `gpu_gc()$freed_bytes` is the drop in `pool_used_bytes` under a resource (device-level free memory doesn't move), the rise in free device memory otherwise. `gpu_details()`/`show_gpu()` stay device-level.
 - Lifetime: one resource per process, never freed (not by any load or unload, not at exit). Every `pkgload::load_all()` `dyn.load()`s a fresh copy of `cuplyr.so`, and each copy has its own RMM per-device map (RMM's map statics are GLOBAL symbols in `cuplyr.so`), while libcudf stays bound to the map of the first copy loaded in the process; so a resource can be referenced from several copies' maps and from columns any copy created, and no copy can know it is unreferenced. `gpu_mr_install(enabled, kind, initial, release_threshold)` makes the process's resource current in this copy's map, creating it (`create()`) only when none exists and the switch is on. Later copies find it without any R state: each copy exports `extern "C" cuplyr_process_mr_v3()` (returns the copy's `g_inst`), and `find_in_other_copies()` walks the loaded objects with `dl_iterate_phdr()` for other `.../cuplyr.so` files, `dlsym()`s that function in each, and checks what it returns (magic, `kAbi`, `sizeof(Installed)`) before use. Nothing in the R session can forge, clobber or carry it over (round 2's `.cuplyr_mr_handle` option could be all three), and copies are never unmapped, so a pointer returned is always live. Bump `kAbi` and the `_v3` in the function name when `Installed` changes layout (#94 did, for the handle/node model). On RMM 26.10 the per-device map holds an owning `cuda::mr::any_resource` whose type-erasure vtable is code in the copy that installed it; the `RTLD_NODELETE` pinning below is what keeps it callable from every other copy and at exit. `pin_this_library()` (`dladdr()` + `dlopen(RTLD_NOLOAD | RTLD_NODELETE)`) pins every copy at its first install call: the resource's vtables, the map libcudf is bound to and the finalizers of a copy's columns live in that copy, so `pkgload::unload()`'s `dyn.unload()` must not unmap it. libcudf's own scratch goes through the first copy's map, so after a reload an F56 tracking window (which wraps the current resource of the copy that opens it) does not see libcudf-internal scratch; `pool_used_bytes` still does once the first copy had a resource. F56's `gpu_alloc_tracking()` wraps whatever is current, so it sits on top of the pool and still counts every allocation cuplyr makes.
@@ -1708,6 +1708,81 @@ other processes on the GPU move. `test-parity-78-robust-tests.R` enforces both (
 names: it would not catch an alias of a timer or a renamed field), and that every
 `callr` child started from tests/testthat goes through `gpu_child_r()`; children the
 bench/ code starts are not scanned.
+
+### How the suite runs (`tools/run-tests.R`, `tools/run-tests-lib.R`)
+`tools/test` and the merge gate call `Rscript tools/run-tests.R suite` inside
+one `tools/gpu-run` hold. `--shards 1` runs every file in this process in
+byte-order name order (capital letters first; the old runner sorted in the
+session's locale). With more shards (default 3, `CUPLYR_TEST_SHARDS` or
+`--shards`; the default is capped at a third of the cores, an explicit count is
+not) the parent never loads the package (no GPU context of its own).
+
+Build once: every top-level run (`suite`, `file`, `perf`) calls
+`build_once()`, which runs `cuplyr_ensure_optimized_dll()` and then exports
+`CUPLYR_TEST_BUILT=<worktree path>`; a runner that sees it for its own worktree
+(a shard, or a run a test starts, as the #176 acceptance file does) skips the
+build and loads with `compile = FALSE`. `load_all(compile = TRUE)` would mean
+"clean and rebuild" and delete `src/cuplyr.so` under the other processes, which
+then load the R code with no native routines (`library.dynam2()` returns
+silently). The parent records the .so's size and mtime after the build and adds
+an `error` row if it differs at the end of the parallel or the serial phase.
+A runner that honours the marker first stops if `newer_sources()`
+(`tools/run-tests-lib.R`: C/C++/CUDA sources and headers in `src/` and
+`Makevars.in`, mtimes only) finds one newer than the .so, so a marker exported
+by hand can't test a stale library, and otherwise prints one line saying it is
+not building; it is not
+`pkgbuild::needs_compile()`, which also counts the generated `src/Makevars`.
+(`cuplyr_ensure_optimized_dll()` itself rebuilds everything on every call:
+configure rewrites `src/Makevars`, and pkgbuild counts `Makevars*` among the
+headers that make the .so stale, so `needs_clean()` adds `--preclean`. Every
+tool start that calls it pays that rebuild, about 25 s, most of them under the
+GPU lock: `tools/r`, `tools/conformance`, `tools/build`, and each top-level
+`tools/test-file`, `tools/perf` or `tools/test` run through `build_once()`.
+That is older than the sharded runner and outside it; the fix belongs in
+configure or `tools/ensure-optimized.R`.)
+
+Plan and run: `suite_plan()` takes the files not in `tools/test-serial.txt`,
+longest first by `tools/test-durations.tsv`, each to the least loaded shard (ties:
+fewer files, lowest index; no shard is left empty), and starts one
+`Rscript tools/run-tests.R shard --parallel ...` child per shard (processx, output
+to a log per child; children inherit `CUPLYR_GPU_LOCK_HELD` and never take the
+lock). It waits, sampling `nvidia-smi` memory.used (5 s timeout) and host
+MemTotal - MemAvailable every second for the parallel phase's peaks, and prints
+`[k] started <file>` / `[k] finished <file>` as the children's event files grow.
+Then each serial-listed file runs in a child of its own, one after another,
+sampling only `/proc/meminfo` (no `nvidia-smi` next to the timing and memory
+files). The `PEAK:` line gives the memory in use before the first child, the
+parallel phase's peak GPU and host figures, and the serial phase's peak host.
+
+A child writes a tab-separated `started\t<file>` line before each file and the
+file's entry (rows, seconds) after it with `finished`; the parent treats a file
+without an entry as unfinished whatever the exit status was and gives it an
+`error` row: "shard N stopped while running this file (<how it died>)" when it
+had started, "not run: shard N died (<how>)" when it had not (the serial
+phase's process is named "the serial-phase process"). Such placeholder entries
+are left out of `--record-durations`. A child still alive
+`CUPLYR_TEST_CHILD_TIMEOUT` seconds after it started (default 3600,
+`child_timeout()`; parsed like the shard count, before the build) is killed
+with its process tree (`kill_tree()`) and handled the same way, with "killed
+after N s, the time limit per process (CUPLYR_TEST_CHILD_TIMEOUT)" as the how.
+A failed `kill_tree()` is printed and the child is killed alone; one still alive
+after three tries is reported (a log line, and "still alive after 3 attempts to
+kill it, pid N, left running" in its rows) and no longer waited for. The limit
+applies only to the children of a sharded run: `--shards 1`, `file` and `perf`
+runs have no time limit.
+Every child's log is printed after the run. The merged `--out` table is in file-name order, tests in file order, with
+`seconds` (testthat's per-test `real`), `file_seconds` and `shard` after
+`file test status`.
+
+Memory: shard children load with
+`options(cuplyr.pool_initial = 0, cuplyr.release_threshold = 512 MiB)` set only
+around `load_all()` (the resource reads them once, in `.onLoad`; options, not
+environment variables, so the tests' own callr children keep the defaults); the
+serial files run with the defaults. In a parallel shard a test that skipped with
+a message starting "Insufficient GPU memory" (`skip_if_insufficient_gpu_memory()`;
+`is_memory_skip()`, tied to the real helper by a test) is reported as `error` (its name unchanged; the reason is in the `RUNNER:` log
+line and a `NOTE:` before `RESULT:`); in the serial phase and with `--shards 1`
+it stays a skip. `perf` and `file` mode stay in one process.
 
 ### Test Pattern
 ```r

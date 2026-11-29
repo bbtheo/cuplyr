@@ -1,0 +1,136 @@
+# Planning helpers for tools/run-tests.R (sharded suite runs). No side effects
+# when sourced: functions only, nothing is loaded, read or run.
+
+# The shard count `tools/test` uses when neither --shards nor CUPLYR_TEST_SHARDS
+# says otherwise. Chosen from measured peaks of GPU and host memory (the figures
+# are in .github/CONTRIBUTING.md, "How the suite runs"); capped by a third of
+# the cores so the machine keeps headroom. (An explicit count is not capped.)
+cuplyr_default_test_shards <- 3L
+
+# Seconds a child process of a sharded run may run before it is killed and
+# reported like a crashed shard, unless CUPLYR_TEST_CHILD_TIMEOUT says
+# otherwise. The busiest child takes about 6 minutes; the limit only keeps a
+# hang from holding the GPU lock (and, during a gate, every GPU job) forever.
+cuplyr_default_child_timeout <- 3600L
+
+# A shard count from user input: a positive whole number written in digits.
+# `what` names where it came from, for the error.
+check_shard_count <- function(x, what) {
+  x <- trimws(as.character(x))
+  n <- suppressWarnings(as.numeric(x))
+  if (length(x) != 1L || !grepl("^[0-9]+$", x) || is.na(n) || n < 1 || n > .Machine$integer.max) {
+    stop(what, " must be a positive whole number, not '", paste(x, collapse = " "), "'",
+         call. = FALSE)
+  }
+  as.integer(n)
+}
+
+# Shard count: CUPLYR_TEST_SHARDS if set (a positive whole number), else the
+# built-in default capped at a third of the cores (1 when the core count is
+# unknown).
+default_shards <- function() {
+  cores <- parallel::detectCores()
+  cap <- if (is.na(cores)) 1L else max(1L, cores %/% 3L)
+  env <- trimws(Sys.getenv("CUPLYR_TEST_SHARDS", ""))
+  if (!nzchar(env)) {
+    return(as.integer(min(cuplyr_default_test_shards, cap)))
+  }
+  check_shard_count(env, "CUPLYR_TEST_SHARDS")
+}
+
+# The time limit per child: CUPLYR_TEST_CHILD_TIMEOUT if set (a positive whole
+# number of seconds, checked like a shard count), else the default above.
+child_timeout <- function() {
+  env <- trimws(Sys.getenv("CUPLYR_TEST_CHILD_TIMEOUT", ""))
+  if (!nzchar(env)) return(cuplyr_default_child_timeout)
+  check_shard_count(env, "CUPLYR_TEST_CHILD_TIMEOUT")
+}
+
+# How skip_if_insufficient_gpu_memory() (tests/testthat/helper-gpu.R) words
+# its skip. TRUE for a skip message that starts with it, with or without the
+# "Reason: " testthat puts in front; test-parity-176-runner-details.R checks
+# this against the real helper, so rewording the helper fails a test.
+memory_skip_prefix <- "Insufficient GPU memory"
+is_memory_skip <- function(msg) {
+  startsWith(sub("^Reason: ", "", msg), memory_skip_prefix)
+}
+
+# The sources in `src` (C, C++ and CUDA files and headers, and Makevars.in)
+# modified after the library `so`; none when there is no `so`. Only reads
+# mtimes: it neither builds nor writes. run-tests.R uses it, rather than
+# pkgbuild::needs_compile(), to check a library it was told not to build:
+# needs_compile() also counts the generated src/Makevars, which configure
+# rewrites on every cuplyr_ensure_optimized_dll() call even when nothing
+# changed, so a tool start that configured and then failed or was stopped
+# before compiling would make a current library look stale. R/ is not compiled
+# in: load_all() reads it as it is.
+newer_sources <- function(src, so) {
+  so_mtime <- file.info(so)$mtime
+  if (is.na(so_mtime)) return(character())
+  srcs <- c(list.files(src, pattern = "\\.(c|cc|cpp|h|hpp|cu|cuh)$", full.names = TRUE),
+            file.path(src, "Makevars.in"))
+  m <- file.info(srcs)$mtime
+  srcs[!is.na(m) & m > so_mtime]
+}
+
+# One file name per line; '#' starts a comment; blank lines are ignored. A
+# missing file is an empty list.
+read_serial_list <- function(path) {
+  if (!file.exists(path)) return(character())
+  lines <- trimws(sub("#.*$", "", readLines(path, warn = FALSE)))
+  lines[nzchar(lines)]
+}
+
+# `file<TAB>seconds` with a header row, as a named numeric vector; a missing
+# file is an empty one.
+read_durations <- function(path) {
+  empty <- stats::setNames(numeric(), character())
+  if (!file.exists(path) || file.size(path) == 0L) return(empty)
+  d <- utils::read.delim(path, sep = "\t", quote = "", stringsAsFactors = FALSE,
+                         colClasses = c(file = "character", seconds = "numeric"))
+  d <- d[is.finite(d$seconds), , drop = FALSE]
+  if (nrow(d) == 0L) return(empty)
+  stats::setNames(d$seconds, d$file)
+}
+
+# Byte (C locale) order, whatever the session's locale.
+sort_bytes <- function(x) sort(x, method = "radix")
+
+# Which files run in which process. Serial-listed files go to `serial`; the
+# rest are dealt out longest-processing-time first: by recorded seconds,
+# longest first (ties by name), each to the least loaded shard (equal loads:
+# the one with fewer files, then the lowest index). A file with no recorded
+# duration counts as the median of the recorded ones of the files being planned
+# (1 s when none is recorded). There are never more shards than parallel files,
+# and none is left empty, even when every duration is zero. Each shard and
+# `serial` list their files in byte order of the name. The result does not
+# depend on the order of `files`, `durations` or `serial`.
+suite_plan <- function(files, durations, serial, shards) {
+  files <- unique(as.character(files))
+  serial <- sort_bytes(intersect(as.character(serial), files))
+  par <- setdiff(files, serial)
+  n <- min(as.integer(shards), length(par))
+  if (n < 1L) {
+    return(list(shards = list(), serial = serial))
+  }
+
+  secs <- as.numeric(durations[par])
+  known <- is.finite(secs)
+  guess <- if (any(known)) stats::median(secs[known]) else 1
+  secs[!known] <- guess
+  secs <- pmax(secs, 0)
+
+  ord <- order(-secs, factor(par, levels = sort_bytes(par)))
+  load <- numeric(n)
+  count <- integer(n)
+  bins <- vector("list", n)
+  for (i in ord) {
+    # least loaded; among equals the one with fewest files (so zero-second
+    # files still spread out and no shard stays empty), then the lowest index
+    k <- order(load, count)[[1L]]
+    bins[[k]] <- c(bins[[k]], par[[i]])
+    load[[k]] <- load[[k]] + secs[[i]]
+    count[[k]] <- count[[k]] + 1L
+  }
+  list(shards = lapply(bins, sort_bytes), serial = serial)
+}
