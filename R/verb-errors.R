@@ -744,18 +744,31 @@ group_by_abort_unbound <- function(quo, name, cols, frame) {
 # where dplyr's mutate() had the dot unnamed and says "In argument: `x + 1`.".
 # Re-raised with the dot as the user wrote it; returns for any other error.
 # @param cnd The error; `comp_dots` the named dots the mutate() ran; `unnamed`
-#   which of them the user left unnamed
+#   which of them the user left unnamed; `frame` group_by()'s frame
 # @keywords internal
-group_by_mutate_error <- function(cnd, comp_dots, unnamed) {
+group_by_mutate_error <- function(cnd, comp_dots, unnamed, frame) {
+  # A mutate() that went to the CPU (a math function of a STRING, #115) raises
+  # dplyr's error with the `dplyr::mutate()` call cuplyr's own mutate() frame
+  # gives it: dplyr's group_by() reports the user's call.
+  call <- cnd$call
+  if (rlang::is_call(call, "mutate", ns = "dplyr")) {
+    call <- verb_error_call(frame)
+  }
   for (j in which(unnamed)) {
     expr <- rlang::quo_get_expr(comp_dots[[j]])
     named <- paste0("In argument: `", mutate_error_label(names(comp_dots)[[j]], expr), "`.")
     if (identical(unname(cnd$message), named)) {
       rlang::abort(
         c(i = paste0("In argument: `", mutate_error_label("", expr), "`."), if (is.character(cnd$body)) cnd$body),
-        class = "dplyr:::mutate_error", parent = cnd$parent, call = cnd$call
+        class = "dplyr:::mutate_error", parent = cnd$parent, call = call
       )
     }
+  }
+  if (!identical(call, cnd$call)) {
+    rlang::abort(
+      c(cnd$message, if (is.character(cnd$body)) cnd$body),
+      class = "dplyr:::mutate_error", parent = cnd$parent, call = call
+    )
   }
   invisible(NULL)
 }

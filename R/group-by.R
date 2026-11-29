@@ -251,6 +251,7 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
   # pick() and friends see the whole table even when `.data` is already
   # grouped, and later dots see earlier ones' columns.
   working <- .data
+  frame <- environment()
   if (any(is_comp)) {
     comp_dots <- stats::setNames(dots[is_comp], ifelse(unbound_ref[is_comp], "", comp_names[is_comp]))
     # (spliced by mutate()'s own capture, so a raw `.data[[k]]` reads the
@@ -272,7 +273,7 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
     }
     working <- withCallingHandlers(
       dplyr::mutate(dplyr::ungroup(working), !!!comp_dots),
-      `dplyr:::mutate_error` = function(cnd) group_by_mutate_error(cnd, comp_dots, unnamed)
+      `dplyr:::mutate_error` = function(cnd) group_by_mutate_error(cnd, comp_dots, unnamed, frame)
     )
     if (!is_tbl_gpu(working)) {
       return(group_by_fallback("the computed grouping columns could not be built on the GPU."))

@@ -1,5 +1,14 @@
 # cuplyr (development version)
 
+* `sqrt()`, `log()` (and `log2()`, `log10()`), `exp()`, `abs()`, `floor()`,
+  `ceiling()`, `sin()`, `cos()`, `tan()` and the arithmetic operators `+ - * /
+  ^ %% %/%` (and unary `-`) of a character value (a column, a character
+  literal such as `mpg + "a"`, or any expression that gives text) now raise
+  dplyr's own error at the verb, eager and lazy, in `mutate()`, `transmute()`,
+  `filter()`, `summarise()` and the computed keys of `group_by()`, `count()`
+  and `distinct()`. Before, they gave a libcudf error or cuplyr's own "does
+  not support arithmetic on STRING columns" message (#115, #194).
+
 * `vignette("memory")` has new measurements of the default `"async"` memory
   resource against `"pool"`, on RAPIDS 26.10. On tables of real size (1e6 to
   2.5e7 rows) `"async"` runs within 1-3% of the pool, reserves less, and

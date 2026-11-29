@@ -13,7 +13,8 @@ stop_type_needs_cpu(...)
 Same shape as \code{\link[=stop_timestamp_needs_cpu]{stop_timestamp_needs_cpu()}} (a subclass of
 \code{cuplyr_factor_needs_cpu}, so \code{\link[=ir_parse_quo]{ir_parse_quo()}} turns it into \code{NULL}): a
 STRING/BOOL8/INT32 argument of a reducer, window or comparison that
-\code{ir_native_arg_types} does not list, or a Period/Duration value, goes to the
+\code{ir_native_arg_types} does not list, a STRING operand of a math function or
+arithmetic operator (#115), or a Period/Duration value, goes to the
 CPU, where dplyr gives its result, warning or error.
 }
 \keyword{internal}
