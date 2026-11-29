@@ -6,7 +6,10 @@
 // dictionaries, nested types). `values` are decimal strings (NA = null), parsed
 // here so UINT64 and DECIMAL128 values are exact. LIST rows are the two-element
 // list [v, v + 1]; a STRUCT has one INT32 field. "DICTIONARY32_INT32" is a
-// dictionary with INT32 keys. Not used by the package itself.
+// dictionary with INT32 keys. Two types keep bytes under null rows, which
+// libcudf allows and collect() must never read (#8): "STRING_NULL_BYTES" (every
+// null row has 2 to 62 bytes, the second a NUL) and "DICTIONARY32_NULL_INDEX_MAX"
+// (every null row's index is INT32_MAX). Not used by the package itself.
 
 #include <cudf/utilities/default_stream.hpp>
 #include "gpu_table.hpp"
@@ -30,6 +33,8 @@
 
 #include <Rcpp.h>
 
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -120,7 +125,8 @@ std::unique_ptr<cudf::column> struct_column(const Parsed& p) {
 // 26.02 sort them), and the F105 tests read the keys as factor levels. Sort the
 // keys and re-map the indices, so the fixture is the same on every series (a
 // no-op where encode() already sorted).
-std::unique_ptr<cudf::column> with_sorted_keys(std::unique_ptr<cudf::column> encoded) {
+std::unique_ptr<cudf::column> with_sorted_keys(std::unique_ptr<cudf::column> encoded,
+                                               int32_t null_index = 0) {
     cudf::dictionary_column_view dv(encoded->view());
     const cudf::data_type index_type = dv.indices().type();
     const cudf::table_view keys({dv.keys()});
@@ -133,11 +139,45 @@ std::unique_ptr<cudf::column> with_sorted_keys(std::unique_ptr<cudf::column> enc
     auto old_index = cudf::cast(dv.indices(), cudf::data_type{cudf::type_id::INT32});
     auto moved = std::move(cudf::gather(cudf::table_view({inverse->view()}), old_index->view(),
                                         cudf::out_of_bounds_policy::NULLIFY)->release().front());
-    // a null row's index is never read; keep it in range
-    auto filled = cudf::replace_nulls(moved->view(), cudf::numeric_scalar<int32_t>(0));
+    // a null row's index is never read; keep it in range (unless the caller asks)
+    auto filled = cudf::replace_nulls(moved->view(), cudf::numeric_scalar<int32_t>(null_index));
     auto new_index = cudf::cast(filled->view(), index_type);
     return cudf::make_dictionary_column(std::move(new_keys), std::move(new_index),
                                         cudf::copy_bitmask(encoded->view()), encoded->null_count());
+}
+
+// A strings column whose null rows hold bytes: 2 + (row % 61) of them, a NUL
+// second, so making a string of one would fail in R.
+std::unique_ptr<cudf::column> strings_with_null_bytes(Rcpp::CharacterVector values) {
+    const R_xlen_t n = values.size();
+    std::vector<int32_t> offsets(n + 1, 0);
+    std::vector<char> chars;
+    std::vector<uint8_t> validity(cudf::bitmask_allocation_size_bytes(n), 0xFF);
+    cudf::size_type null_count = 0;
+    for (R_xlen_t i = 0; i < n; ++i) {
+        if (Rcpp::CharacterVector::is_na(values[i])) {
+            validity[i / 8] &= ~(1 << (i % 8));
+            null_count++;
+            chars.push_back('g');
+            chars.push_back('\0');
+            chars.insert(chars.end(), static_cast<size_t>(i % 61), 'z');
+        } else {
+            const char* c = CHAR(STRING_ELT(values, i));
+            chars.insert(chars.end(), c, c + std::strlen(c));
+        }
+        offsets[i + 1] = static_cast<int32_t>(chars.size());
+    }
+    auto stream = cudf::get_default_stream();
+    auto mr = rmm::mr::get_current_device_resource_ref();
+    auto off_col = std::make_unique<cudf::column>(
+        cudf::data_type{cudf::type_id::INT32}, static_cast<cudf::size_type>(n + 1),
+        rmm::device_buffer(offsets.data(), offsets.size() * sizeof(int32_t), stream, mr),
+        rmm::device_buffer{}, 0);
+    rmm::device_buffer mask = null_count == 0 ? rmm::device_buffer{}
+                                              : rmm::device_buffer(validity.data(), validity.size(), stream, mr);
+    return cudf::make_strings_column(static_cast<cudf::size_type>(n), std::move(off_col),
+                                     rmm::device_buffer(chars.data(), chars.size(), stream, mr),
+                                     null_count, std::move(mask));
 }
 
 }  // namespace
@@ -151,6 +191,12 @@ SEXP gpu_test_make_column(std::string type, Rcpp::CharacterVector values, int sc
     if (type == "DICTIONARY32") {
         auto strings = cuplyr::character_to_gpu(values, "x");
         col = with_sorted_keys(cudf::dictionary::encode(strings->view()));
+    } else if (type == "DICTIONARY32_NULL_INDEX_MAX") {
+        auto strings = cuplyr::character_to_gpu(values, "x");
+        col = with_sorted_keys(cudf::dictionary::encode(strings->view()),
+                               std::numeric_limits<int32_t>::max());
+    } else if (type == "STRING_NULL_BYTES") {
+        col = strings_with_null_bytes(values);
     } else if (type == "DICTIONARY32_INT8_INDICES") {
         auto strings = cuplyr::character_to_gpu(values, "x");
         col = with_sorted_keys(cudf::dictionary::encode(strings->view(), data_type{type_id::INT8}));

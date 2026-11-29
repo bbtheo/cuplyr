@@ -1108,6 +1108,27 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_transfer_simulate_failure
+std::string gpu_transfer_simulate_failure(std::string what);
+RcppExport SEXP _cuplyr_gpu_transfer_simulate_failure(SEXP whatSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type what(whatSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_transfer_simulate_failure(what));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_transfer_take_cuda_error
+std::string gpu_transfer_take_cuda_error();
+RcppExport SEXP _cuplyr_gpu_transfer_take_cuda_error() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_transfer_take_cuda_error());
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_transfer_release_staging
 double gpu_transfer_release_staging();
 RcppExport SEXP _cuplyr_gpu_transfer_release_staging() {
@@ -1219,6 +1240,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_transfer_staging_info", (DL_FUNC) &_cuplyr_gpu_transfer_staging_info, 0},
     {"_cuplyr_gpu_transfer_set_chunk_bytes", (DL_FUNC) &_cuplyr_gpu_transfer_set_chunk_bytes, 1},
     {"_cuplyr_gpu_transfer_set_max_buffers", (DL_FUNC) &_cuplyr_gpu_transfer_set_max_buffers, 1},
+    {"_cuplyr_gpu_transfer_simulate_failure", (DL_FUNC) &_cuplyr_gpu_transfer_simulate_failure, 1},
+    {"_cuplyr_gpu_transfer_take_cuda_error", (DL_FUNC) &_cuplyr_gpu_transfer_take_cuda_error, 0},
     {"_cuplyr_gpu_transfer_release_staging", (DL_FUNC) &_cuplyr_gpu_transfer_release_staging, 0},
     {"_cuplyr_cuplyr_build_versions", (DL_FUNC) &_cuplyr_cuplyr_build_versions, 0},
     {NULL, NULL, 0}

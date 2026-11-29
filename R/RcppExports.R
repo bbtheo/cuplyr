@@ -357,6 +357,14 @@ gpu_transfer_set_max_buffers <- function(n) {
     .Call(`_cuplyr_gpu_transfer_set_max_buffers`, n)
 }
 
+gpu_transfer_simulate_failure <- function(what) {
+    .Call(`_cuplyr_gpu_transfer_simulate_failure`, what)
+}
+
+gpu_transfer_take_cuda_error <- function() {
+    .Call(`_cuplyr_gpu_transfer_take_cuda_error`)
+}
+
 gpu_transfer_release_staging <- function() {
     invisible(.Call(`_cuplyr_gpu_transfer_release_staging`))
 }

@@ -52,7 +52,8 @@
   1e7-row columns are faster for every column type, character columns and
   collecting factors the most; results are unchanged (#8). After its first
   large transfer the R process keeps up to 16 MiB of page-locked host memory
-  (4 MiB buffers, up to four) for the next one.
+  (4 MiB buffers, up to four) for the next one. A system that can't provide
+  page-locked memory still transfers, through ordinary memory and more slowly.
 
 # cuplyr 0.2.0
 
