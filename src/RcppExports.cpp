@@ -920,6 +920,17 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// parquet_stats_untrusted
+Rcpp::List parquet_stats_untrusted(Rcpp::RawVector footer);
+RcppExport SEXP _cuplyr_parquet_stats_untrusted(SEXP footerSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::RawVector >::type footer(footerSEXP);
+    rcpp_result_gen = Rcpp::wrap(parquet_stats_untrusted(footer));
+    return rcpp_result_gen;
+END_RCPP
+}
 // roll_median_cpp
 Rcpp::NumericVector roll_median_cpp(Rcpp::NumericVector x, int n, bool na_rm);
 RcppExport SEXP _cuplyr_roll_median_cpp(SEXP xSEXP, SEXP nSEXP, SEXP na_rmSEXP) {
@@ -1148,6 +1159,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_slice_rank", (DL_FUNC) &_cuplyr_gpu_slice_rank, 8},
     {"_cuplyr_gpu_slice_rank_grouped", (DL_FUNC) &_cuplyr_gpu_slice_rank_grouped, 9},
     {"_cuplyr_gpu_window", (DL_FUNC) &_cuplyr_gpu_window, 3},
+    {"_cuplyr_parquet_stats_untrusted", (DL_FUNC) &_cuplyr_parquet_stats_untrusted, 1},
     {"_cuplyr_roll_median_cpp", (DL_FUNC) &_cuplyr_roll_median_cpp, 3},
     {"_cuplyr_gpu_test_make_column", (DL_FUNC) &_cuplyr_gpu_test_make_column, 3},
     {"_cuplyr_gpu_dim", (DL_FUNC) &_cuplyr_gpu_dim, 1},

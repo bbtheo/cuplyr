@@ -168,18 +168,30 @@ MIN). `is.na()` is never pushed, and `!is.na()` only on an integer or integer64 
 atom: IS_NULL itself is not used, since it decides from each column's null count, which a
 writer may leave out next to min/max (the 26.12 source fixed an uninitialized read there).
 `col > MIN` on such a file is tested: `tests/testthat/fixtures/parquet/no_null_count_stats.parquet`
-is a patched footer with no null count, and the filter over it passes. **Malformed footer
-statistics are trusted**: a fixed-width statistic of the wrong length (an invalid file that no
-common writer produces, and DuckDB refuses it) is used as it is when a filter is pushed. Round 1
-saw two behaviours on an INT32 column. A zero-byte statistic crashed the R session (segfault
-inside libcudf's reader). A two-byte one didn't crash but was read past its end: `i > 5L` kept
-a row group that the same file with 8-byte statistics pruned. The rows returned were right; a
-bound misread the other way would prune a group holding matching rows and lose them, which is
-reasoned, not observed (`scratchpad/parity/features/F85-a2/reviews/round-1.md`, N1). The 26.12
-source rejects both with `CUDF_EXPECTS(stats_size == sizeof(T))`
-(`scratchpad/reference/cudf/cpp/src/io/parquet/stats_filter_helpers.hpp:70-75`). Theo chose to ship this documented in
-`?read_parquet_gpu` and NEWS, with `options(cuplyr.parquet_pushdown = FALSE)` as the way round
-it for untrusted files; validating footer statistics before trusting them is issue #33.
+is a patched footer with no null count, and the filter over it passes. **Footer statistics are checked first (#33)**: libcudf's stats filter reads
+`sizeof(T)` bytes of a row group's min/max without checking the length (a zero-byte
+statistic crashed the session on 25.12, 26.10 raises `CUDF_EXPECTS(stats_size == sizeof(T))`,
+a short one was read past its end), and a min above its max skips a row group that holds
+matching rows. `src/parquet_footer.cpp` reads the footer on its own (the bytes
+`gpu_parquet_probe()` reads once and shares with `footer_arrow_schema()`): a bounds-checked,
+depth-capped thrift-compact walk that never trusts a count it hasn't checked against the
+bytes left, skips unknown fields by wire type, and gives `parsed = FALSE` for anything
+malformed (a footer cut short included; the stop byte of FileMetaData is required). A
+top-level column is untrusted when in any row group its chunk has no `meta_data` or a
+physical type other than the schema's, a present min/max/min_value/max_value has a width its
+type doesn't (INT32/FLOAT 4, INT64/DOUBLE 8, INT96 12, FIXED_LEN_BYTE_ARRAY `type_length`;
+BOOLEAN and BYTE_ARRAY are not width-checked), a signed INT32/INT64 has min > max within a
+pair, or its `column_orders` entry isn't TYPE_ORDER. No NaN rule (doubles are never pushed).
+Nested columns are ignored. `gpu_parquet_probe()` returns the names as `stats_bad` (every
+column when the footer didn't parse); `parquet_make_scan()` keeps the union over the files as
+`scan$stats_bad`, `scan_atom()`'s `col_ok()` refuses those columns (the conjunct stays above
+the scan, like a double; other columns still push), and `lower_scan()` aborts with
+`cuplyr_error_parquet_schema_changed` when a column carrying a pushed atom is untrusted in the
+footers it probes again (the plan has no IR for the pushed conjuncts to rebuild the filter
+above the scan). `parquet_stats_untrusted(footer)` is the internal export the tests call with
+raw footer bytes. Fixtures `malformed_*_stats.parquet` and `inverted_stats.parquet`; reads of
+them run in a child process, the checks having been written when the crash was real.
+`options(cuplyr.parquet_pushdown = FALSE)` still turns the whole pushdown off.
 The `&`s of a predicate
 are split only when every operand is
 logical (`ir_infer_type()`). The atoms reach `gpu_parquet_read()` as a list and become libcudf
@@ -833,6 +845,7 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
 | `src/ops_select.cpp` | `gpu_select()` |
 | `src/ops_groupby.cpp` | `gpu_summarise()`. An ungrouped call (no group columns) builds one device-side constant INT32 key column and one sorted-keys `cudf::groupby::groupby` per call, shared by every aggregation and the quantile batch (F61; 6 aggregations at 1e7 rows 50.8 -> 7.2 ms). All `quantile()` aggregations of one call that read the same value column share one groupby request (`QuantileRequests`), so cudf sorts it once however many probabilities there are (F22: reframe's k rewritten dots). `median()` of a float column is one of them, at 0.5 (keeping median's NA propagation for na.rm = FALSE, not quantile's error); an integer median stays cudf MEDIAN. The value is R's type 7, which cudf LINEAR is not exactly: it blends `(1-f)*lo + f*hi` even at f = 0 (`0 * Inf = NaN`, noise next to a far neighbour such as 8 next to 1e9), where R takes `x[lo]`, and R's index `1 + (n-1)*p` rounds in two steps, so it can be whole where cudf's position is not. So EVERY quantile request (FLOAT64 and INT32 columns, and the float median) carries COUNT_VALID (once per request) + LOWER + HIGHER, each over all of the request's distinct probabilities at once (no LINEAR), and `QuantileRequests::type7()` recomputes R's index in separate (non-FMA) AST operations, with `n1 = max(count-1, 0)` once per request: a whole index takes its element (LOWER or HIGHER), the lower value is used wherever LOWER == HIGHER, and otherwise `(1-h)*lo + h*hi`, each product rounded. LOWER/HIGHER of an INT32 column are INT32 and are cast to FLOAT64 first. `type7()` does that arithmetic in chunks of whole groups (2^19 / K groups), each copied into one preallocated output, so a wide request holds LOWER, HIGHER, the output and one chunk; with a null in LOWER/HIGHER (an all-NA group under na.rm = TRUE) the output gets an all-valid mask that each chunk's copy writes, and its null count is taken once at the end. `take()` hands out a probability's G values, the K > 1 results gathered probability-major once. A quantile label is worked out on every call, never cached (it follows `options(OutDec)`): with the default digits it is written out with `formatC()` as `stats:::format_perc()` does; an explicit `digits` goes through `stats::quantile()` itself, whose `digits >= 1` check (and its warning past 50) sends the call to dplyr (`R/summarise.R`). GPU-computed NaN (`0 / 0`; an upload already turns R's NaN into null) is missing like in R: `inspect_float_column()` (one sum reduction as the gate, exact checks only when the sum isn't finite) finds NaN/Inf once per float column, and every na.rm = TRUE aggregation, plus min/max/median/quantile under na.rm = FALSE (`agg_reads_nan_as_null()`), reads the column with NaN made null, so quantile() errors and min/max/median give NA (R: NaN/NA). sum/mean/sd/var keep cudf's NaN; n_distinct/first/last/nth with na.rm = FALSE see the value |
 | `src/io_parquet.cpp` | F85: parquet probe / read (normalisation, INT_MIN nulling, the pushed AST filter) / write, footer netstrings and `ARROW:schema` time zones; see "Parquet scans" |
+| `src/parquet_footer.cpp`, `.hpp` | #33: the fail-safe thrift walk of the footer that names the columns with untrusted statistics (`parquet_stats_untrusted()`); plain C++, no libcudf |
 | `src/ops_arrange.cpp` | `gpu_arrange()` |
 | `src/ops_reframe.cpp` | `gpu_reframe_expand()` (F22): wide one-row-per-group table -> k rows per group on the device (`cudf::repeat` for keys/size-1 results, `cudf::interleave_columns` for a size-k result, a `sequence % m` gather map for literals) |
 | `src/ops_join.cpp` | join logic (equi hash joins, native `semi`/`anti`/`cross`/`right`, `gpu_cond_join()` for non-equi `join_by()` via `mixed_join`/`conditional_join`, `gpu_rolling_join()` for `closest()` (F24), `gpu_string_codes()` for non-equi STRING conditions) with the shared device-side sanitize→stable-sort→diag→`multiple=`-filter→gather/coalesce pipeline (`build_join_result()`) for dplyr row-order/cardinality parity |

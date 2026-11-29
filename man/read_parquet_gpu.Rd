@@ -174,10 +174,17 @@ as without pushdown, and a filter with anything left to apply is applied whole.
 The answer is the same either way.
 \code{options(cuplyr.parquet_pushdown = FALSE)} turns both pushdowns off.
 
-A file whose footer statistics are malformed (for example a fixed-width
-statistic of the wrong length; an invalid file that no common writer
-produces) can crash the R session when a filter is pushed into the scan. For
-files you don't trust, \code{options(cuplyr.parquet_pushdown = FALSE)} avoids it.
+Before a filter is pushed, the statistics in each file's footer are checked.
+A column whose statistics are malformed (a minimum or maximum of the wrong
+width for its type, or a minimum above its maximum; invalid files that no
+common writer produces) is not used to skip row groups: a filter on it is
+applied after the read and returns the rows the file holds, while the other
+columns of the same file are still pushed. The same goes when only one of
+several files has bad statistics for a column. A file whose footer can't be
+read at all has no column pushed. If a file's statistics turn bad between
+\code{read_parquet_gpu(lazy = TRUE)} and the read, the read stops with an error
+of class \code{cuplyr_error_parquet_schema_changed}, like any other change of the
+file.
 }
 
 \subsection{Previews}{

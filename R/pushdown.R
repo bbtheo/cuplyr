@@ -31,6 +31,13 @@
 # right rows, but string pushdown stays off until it is proved on more files).
 # Both filters give the same rows above the scan;
 # only the row-group skipping is given up.
+#
+# Nor is a column pushed whose footer statistics are untrustworthy: a fixed-width
+# min or max of the wrong length (libcudf reads it past its end, or refuses the
+# read, or on an older build crashes) or a min above its max (a row group
+# holding the rows is skipped). The footer pass of src/parquet_footer.cpp names
+# such columns (`scan$stats_bad`); a conjunct on one stays above the scan, as a
+# double does, and the other columns of the file are still pushed.
 
 # The pushdown option: `cuplyr.parquet_pushdown = FALSE` turns off both the
 # projection and the predicate pushdown.
@@ -189,7 +196,8 @@ scan_atom <- function(ir, scan, schema) {
     f <- match(name, scan$file_names)
     # the schema type is the file's: no cast column, and a factor is not one
     if (is.na(f) || !identical(schema$types[[i]], scan$file_types[[f]]) ||
-        !scan$file_types[[f]] %in% scan_pushable_types) {
+        !scan$file_types[[f]] %in% scan_pushable_types ||
+        name %in% scan$stats_bad) {
       return(NULL)
     }
     scan$file_types[[f]]
