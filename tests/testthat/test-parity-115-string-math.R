@@ -194,17 +194,54 @@ test_that("group_by(), count(), distinct(), arrange(): computed keys", {
 test_that("numeric results computed from character columns stay native and correct", {
   skip_if_no_gpu()
   df <- data.frame(x = 1:4, g = c("1.5", "22", NA, "4"), stringsAsFactors = FALSE)
-  pipelines <- list(
+  native <- list(
     function(d) mutate(d, z = sqrt(nchar(g)), w = nchar(g) + x),
-    function(d) mutate(d, z = as.numeric(g) * 2, w = -as.numeric(g)),
     function(d) filter(d, abs(nchar(g) - 2) < 1),
-    function(d) summarise(d, z = mean(sqrt(as.numeric(g)), na.rm = TRUE)),
+    function(d) summarise(d, z = mean(exp(nchar(g)), na.rm = TRUE)),
     function(d) mutate(d, z = paste0(g, "!"), e = g == "4", s = if_else(is.na(g), "-", g))
   )
-  for (p in pipelines) {
+  # (these must not take the CPU route: a fallback is an error here)
+  withr::with_options(list(cuplyr.fallback = "error"), {
+    for (p in native) {
+      expect_same_as_dplyr(df, p)
+      expect_same_as_dplyr_lazy(df, p)
+    }
+  })
+  # as.numeric() of a string: whatever route, dplyr's values
+  for (p in list(
+    function(d) mutate(d, z = as.numeric(g) * 2, w = -as.numeric(g)),
+    function(d) summarise(d, z = mean(sqrt(as.numeric(g)), na.rm = TRUE))
+  )) {
     expect_same_as_dplyr(df, p)
     expect_same_as_dplyr_lazy(df, p)
   }
+})
+
+test_that("across(), if_any() and colwise expansions of a character column", {
+  skip_if_no_gpu()
+  df <- p115_df()
+  p115_same_error(df, function(d) mutate(d, across(c(x, g), sqrt)))
+  p115_same_error(df, function(d) mutate(d, across(where(is.character), ~ .x * 2)))
+  p115_same_error(df, function(d) summarise(d, across(g, ~ mean(abs(.x)))))
+  p115_same_error(df, function(d) filter(d, if_any(c(x, g), ~ .x + 1 > 2)))
+  p115_same_error(df, function(d) filter(d, if_all(g, ~ log(.x) > 0)))
+})
+
+test_that("keys and weights that run on the CPU, and other operand types", {
+  skip_if_no_gpu()
+  df <- p115_df()
+  # qnorm() has no GPU form: group_by()'s computed keys run on dplyr
+  p115_same_error(df, function(d) group_by(d, qnorm(g)))
+  p115_same_error(df, function(d) group_by(d, q = qnorm(g), .add = TRUE))
+  p115_same_error(df, function(d) add_count(d, z = g * 2))
+  p115_same_error(df, function(d) count(d, k, wt = g + 1))
+  dt_df <- data.frame(
+    d = as.Date(c("2024-01-01", "2024-02-01")),
+    g = c("a", "b"),
+    stringsAsFactors = FALSE
+  )
+  p115_same_error(dt_df, function(t) mutate(t, z = d + "a"))
+  p115_same_error(dt_df, function(t) mutate(t, z = d - g))
 })
 
 test_that("a math function of a factor keeps dplyr's Math.factor() error", {
