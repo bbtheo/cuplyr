@@ -281,7 +281,8 @@ p78_other_launchers <- list(
   c("helper-parity-F63.R", "f63_render"),
   c("test-parity-F121-smoke.R", "f121_run_driver"),
   c("test-parity-F121-extras.R", "the driver's rowwise steps check, probe, time and cap at a small scale"),
-  c("test-parity-F121-lib.R", "pp_first_call() loads this checkout's cuplyr in the child")
+  c("test-parity-F121-lib.R", "pp_first_call() loads this checkout's cuplyr in the child"),
+  c("test-parity-32-bench-child.R", "mr32c_skip_unless_child_fits")
 )
 
 test_that("every child R process in the tests is started by gpu_child_r()", {

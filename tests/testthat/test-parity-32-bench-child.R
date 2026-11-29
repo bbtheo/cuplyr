@@ -27,12 +27,12 @@ mr32c_lib <- function() {
 }
 
 # The children allocate from the device, not from this process's resource,
-# which caches what earlier tests freed: hand it back first.
+# which caches what earlier tests freed: hand it back first
+# (gpu_free_for_child(), helper-memory.R, returns the device's free bytes then).
 mr32c_skip_unless_child_fits <- function(bytes = 3e9) {
   skip_if_no_gpu()
   skip_if_not_installed("callr")
-  gpu_gc(aggressive = FALSE)
-  free <- gpu_memory_state()$free_bytes
+  free <- gpu_free_for_child()
   if (is.na(free) || free < bytes) {
     skip(sprintf("needs %.1f GB free on the device, %.1f GB free", bytes / 1e9, free / 1e9))
   }
