@@ -1114,9 +1114,9 @@ impure_const_call_text <- function(dots, schema, grouped = TRUE) {
 # twice). The caller then gives the fold up like a failed one, and dplyr evaluates
 # the call and raises its own warning (per group, naming the argument) where the
 # fold would raise one bare warning. Where the screen did not run (a call whose
-# dots call no min()/max() with `na.rm`, narm_screen(); a grouped or `.by` mutate()
-# or filter()), or outside a verb call, the fold keeps its one evaluation and
-# its warning. A classed warning (cuplyr_opt_warn()'s once-only options
+# dots call no min()/max() with `na.rm`, narm_screen(): an ungrouped mutate() or
+# filter() without one; a fold outside a verb call), the fold keeps its one
+# evaluation and its warning. A classed warning (cuplyr_opt_warn()'s once-only options
 # warning) passes through: dplyr's rerun would not repeat it the same way. The
 # handler asks only when a warning fires, so the no-warning path pays for nothing.
 # `$value` of the result is the folded value or NULL, whichever way it ended.

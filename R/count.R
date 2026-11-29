@@ -271,21 +271,20 @@ narm_screen <- function(dots, schema, mentions = minmax_dots_mention(dots), grou
 
 # Does any of the quosures (or one expression) call min()/max() with a `na.rm`
 # argument anywhere? (The cheap syntactic screen before narm_minmax_dot()'s parse.)
+# One walk, linear in the size of the expression: it prunes nothing itself, the
+# callers gate on minmax_dots_mention() (one C-level all.names() per dot) first.
 # @keywords internal
 expr_has_minmax_na_rm <- function(x) {
-  # (base checks: this runs per node; linear in the size of the call)
+  # (base checks, per node. An element is passed on unforced and tested first:
+  # an empty argument, an unsupplied `{{ arg }}` and a lambda's formal with no
+  # default are the missing arg, which must not be assigned or looped over.)
   if (identical(x, quote(expr = ))) {
     return(FALSE)
   }
-  # (recursing, so an embedded unsupplied `{{ arg }}` is tested as missing too)
   if (inherits(x, "quosure")) {
     return(expr_has_minmax_na_rm(.subset2(x, 2L)))
   }
   if (is.call(x)) {
-    # a call that names neither min nor max has no such call below it
-    if (!any(match(all.names(x), c("min", "max"), 0L) > 0L)) {
-      return(FALSE)
-    }
     head <- call_head_name(x)
     if (!is.null(head) && head %in% c("min", "max") && "na.rm" %in% names(x)) {
       return(TRUE)
@@ -300,8 +299,9 @@ expr_has_minmax_na_rm <- function(x) {
     return(FALSE)
   }
   if (is.list(x)) {
-    for (el in x) {
-      if (expr_has_minmax_na_rm(el)) {
+    # (by index: `for (el in x)` would force a formals pairlist's missing arg)
+    for (i in seq_along(x)) {
+      if (expr_has_minmax_na_rm(.subset2(x, i))) {
         return(TRUE)
       }
     }
@@ -693,11 +693,16 @@ add_count.tbl_gpu <- function(x, ..., wt = NULL, sort = FALSE, name = NULL, .dro
   # keys (narm_screen()), and judged before the keys are computed, on the
   # columns they make (narm_minmax_dot()), so nothing runs that dplyr reruns.
   if (is.null(shadowed) && minmax_dots_mention(list(wt_quo)) && expr_has_minmax_na_rm(wt_quo)) {
-    impure <- narm_screen(c(as.list(dots), list(wt_quo)), current_schema(x),
-                          grouped = length(x$groups) > 0L)
+    # (the notice's text: dplyr evaluates the keys once, on ungroup(x), and `wt`
+    # once per group of the table, or of the keys when there are some)
+    # (narm_screen()'s two steps, split to word each: the same calls are judged)
+    impure <- impure_const_call_text(as.list(dots), current_schema(x), grouped = FALSE) %||%
+      impure_const_call_text(list(wt_quo), current_schema(x),
+                             grouped = length(x$groups) > 0L || length(dots) > 0L)
     if (!is.null(impure)) {
       return(add_count_cpu(impure))
     }
+    fallback_mark_screened()
     keys <- dots[!vapply(dots, rlang::quo_is_null, logical(1))]
     narm_dot <- narm_minmax_dot(c(as.list(name_dots_silently(keys)), list(wt_quo)), current_schema(x))
     if (narm_dot > 0L) {
