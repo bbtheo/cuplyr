@@ -176,12 +176,20 @@ matching rows. `src/parquet_footer.cpp` reads the footer on its own (the bytes
 `gpu_parquet_probe()` reads once and shares with `footer_arrow_schema()`): a bounds-checked,
 depth-capped thrift-compact walk that never trusts a count it hasn't checked against the
 bytes left, skips unknown fields by wire type, and gives `parsed = FALSE` for anything
-malformed (a footer cut short included; the stop byte of FileMetaData is required). A
+malformed (a footer cut short included; the stop byte of FileMetaData is required). libcudf
+finds a column's chunk in a row group by the chunk's `path_in_schema`, not by position, so the
+pass reads the path too: a chunk with a `meta_data` whose path is not the full path of the
+leaf it sits at (the chunk count must equal the leaf count) is `parsed = FALSE`. A
 top-level column is untrusted when in any row group its chunk has no `meta_data` or a
 physical type other than the schema's, a present min/max/min_value/max_value has a width its
 type doesn't (INT32/FLOAT 4, INT64/DOUBLE 8, INT96 12, FIXED_LEN_BYTE_ARRAY `type_length`;
-BOOLEAN and BYTE_ARRAY are not width-checked), a signed INT32/INT64 has min > max within a
-pair, or its `column_orders` entry isn't TYPE_ORDER. No NaN rule (doubles are never pushed).
+BOOLEAN and BYTE_ARRAY are not width-checked), a physical INT32/INT64 column has its lower
+bound above its upper bound, or its `column_orders` entry isn't TYPE_ORDER. The bounds are the
+ones the reader takes, each on its own: `min_value` if present else the deprecated `min`, and
+`max_value` if present else `max` (so a pair split between the two field sets is compared
+too). The check is signed whatever the annotations say (libcudf prefers the LogicalType over
+the ConvertedType, and an unsigned column is never pushed, so no annotation is read and an
+unsigned column loses nothing). No NaN rule (doubles are never pushed).
 Nested columns are ignored. `gpu_parquet_probe()` returns the names as `stats_bad` (every
 column when the footer didn't parse); `parquet_make_scan()` keeps the union over the files as
 `scan$stats_bad`, `scan_atom()`'s `col_ok()` refuses those columns (the conjunct stays above

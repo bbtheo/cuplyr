@@ -394,10 +394,11 @@ parquet_diff <- function(want, got) {
 #' applied after the read and returns the rows the file holds, while the other
 #' columns of the same file are still pushed. The same goes when only one of
 #' several files has bad statistics for a column. A file whose footer can't be
-#' read at all has no column pushed. If a file's statistics turn bad between
-#' `read_parquet_gpu(lazy = TRUE)` and the read, the read stops with an error
-#' of class `cuplyr_error_parquet_schema_changed`, like any other change of the
-#' file.
+#' read at all, or whose column chunks don't match its schema, has no column
+#' pushed. If a file's statistics turn bad between
+#' `read_parquet_gpu(lazy = TRUE)` and the read for a column whose condition was
+#' pushed, the read stops with an error of class
+#' `cuplyr_error_parquet_schema_changed`, like any other change of the file.
 #'
 #' ## Previews
 #' `print()` and `glimpse()` of a table that is a bare scan (or only `select()`s

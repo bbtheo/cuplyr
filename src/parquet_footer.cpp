@@ -17,13 +17,19 @@
 // of any kind (a footer cut short included: FileMetaData must end with its stop
 // byte) gives `parsed = false`, and the caller treats every column as untrusted.
 //
-// A top-level column is untrusted when, in any row group, its chunk has no
-// meta_data (an encrypted column) or one of another physical type than the
-// schema's, one of min/max/min_value/max_value is present with a width its
-// physical type doesn't have, a signed INT32/INT64 has a min above its max in
-// the same pair, or its column order is not TYPE_ORDER. There is no rule on
-// NaN (doubles are never pushed) nor on strings and booleans (no fixed width,
-// never pushed). A nested column is never pushable and is ignored.
+// libcudf finds a column's chunk in a row group by the chunk's path_in_schema,
+// not by position, so a chunk whose path is not the full path of the leaf it
+// sits at makes the footer unparsed (every column untrusted). A top-level
+// column is untrusted when, in any row group, its chunk has no meta_data (an
+// encrypted column) or one of another physical type than the schema's, one of
+// min/max/min_value/max_value is present with a width its physical type
+// doesn't have, an INT32/INT64 column has a lower bound above its upper bound
+// (whatever its annotations: an unsigned column is never pushed, so the signed
+// check costs nothing), or its column order is not TYPE_ORDER. The bounds are
+// the ones libcudf reads: min_value if present else the deprecated min, and
+// max_value if present else the deprecated max, each bound on its own. There is
+// no rule on NaN (doubles are never pushed) nor on strings and booleans (no
+// fixed width, never pushed). A nested column is never pushable and is ignored.
 
 #include "parquet_footer.hpp"
 
@@ -31,6 +37,7 @@
 #include "r_strings.hpp"
 
 #include <cstring>
+#include <utility>
 
 namespace cuplyr {
 namespace {
@@ -98,6 +105,7 @@ struct Reader {
             int id;
             if (delta != 0) {
                 id = last + delta;
+                if (id > 32767) throw Bad{};  // thrift field ids are i16
             } else {
                 const int64_t z = zigzag();
                 if (z < 0 || z > 32767) throw Bad{};
@@ -182,8 +190,6 @@ struct Elem {
     int32_t type = -1;        // physical type; absent for a group
     int32_t type_length = 0;
     int32_t num_children = 0;
-    int32_t converted = -1;
-    bool is_unsigned = false;
     std::string name;
 };
 
@@ -191,7 +197,7 @@ struct Elem {
 struct Stat {
     bool present = false;
     size_t len = 0;
-    int64_t val = 0;  // the value, sign-extended, when 1 <= len <= 8 and it is 4 or 8 wide
+    int64_t val = 0;  // the value, sign-extended, when len is 4 or 8
 };
 
 int64_t le_signed(const uint8_t* b, size_t len) {
@@ -239,6 +245,7 @@ public:
 private:
     Reader r_;
     std::vector<Elem> elems_;
+    std::vector<size_t> parent_;     // schema element -> its parent (the root's is 0)
     std::vector<size_t> leaf_elem_;  // leaf index -> schema element
     std::vector<int> leaf_top_;      // leaf index -> its element when top-level, else -1
     std::vector<char> leaf_bad_;
@@ -285,20 +292,26 @@ private:
 
         // The flat element list is a depth-first tree: the root's children are
         // the top-level columns, a leaf is an element with no children.
-        const Elem& root = elems_[0];
+        parent_.assign(size, 0);
+        std::vector<std::pair<size_t, int64_t>> open;  // element, children still to read
+        open.emplace_back(0, elems_[0].num_children);
         size_t pos = 1;
-        for (int32_t c = 0; c < root.num_children; ++c) {
-            const size_t top = pos;
-            int64_t open = 1;
-            while (open > 0) {
-                if (pos >= elems_.size()) throw Bad{};
-                open += elems_[pos].num_children - 1;
-                if (elems_[pos].num_children == 0) {
-                    leaf_elem_.push_back(pos);
-                    leaf_top_.push_back(pos == top ? static_cast<int>(top) : -1);
-                }
-                ++pos;
+        while (!open.empty()) {
+            if (open.back().second == 0) {
+                open.pop_back();
+                continue;
             }
+            if (pos >= elems_.size()) throw Bad{};
+            const size_t par = open.back().first;
+            --open.back().second;
+            parent_[pos] = par;
+            if (elems_[pos].num_children > 0) {
+                open.emplace_back(pos, elems_[pos].num_children);
+            } else {
+                leaf_elem_.push_back(pos);
+                leaf_top_.push_back(par == 0 ? static_cast<int>(pos) : -1);
+            }
+            ++pos;
         }
         if (pos != elems_.size()) throw Bad{};
         leaf_bad_.assign(leaf_elem_.size(), 0);
@@ -325,24 +338,6 @@ private:
             case 5:
                 e.num_children = r_.i32(type);
                 if (e.num_children < 0) throw Bad{};
-                return true;
-            case 6:
-                e.converted = r_.i32(type);
-                if (e.converted >= 11 && e.converted <= 14) e.is_unsigned = true;  // UINT_8..UINT_64
-                return true;
-            case 10:  // LogicalType, a union: INTEGER is member 10
-                r_.need_type(type, T_STRUCT);
-                r_.fields(2, [&](int lid, int ltype) {
-                    if (lid != 10) return false;
-                    r_.need_type(ltype, T_STRUCT);
-                    r_.fields(3, [&](int iid, int itype) {
-                        if (iid != 2) return false;
-                        if (itype != T_TRUE && itype != T_FALSE) throw Bad{};
-                        if (itype == T_FALSE) e.is_unsigned = true;  // isSigned = false
-                        return true;
-                    });
-                    return true;
-                });
                 return true;
             default:
                 return false;
@@ -374,6 +369,8 @@ private:
         bool has_meta = false;
         int32_t mtype = -1;
         Stat st[4];  // max, min, max_value, min_value
+        std::vector<std::pair<const uint8_t*, size_t>> path;  // path_in_schema
+        bool path_seen = false;
         r_.fields(2, [&](int id, int type) {
             if (id != 3) return false;
             r_.need_type(type, T_STRUCT);
@@ -381,6 +378,21 @@ private:
             r_.fields(3, [&](int mid, int mtype_wire) {
                 if (mid == 1) {
                     mtype = r_.i32(mtype_wire);
+                    return true;
+                }
+                if (mid == 3) {
+                    if (path_seen) throw Bad{};
+                    path_seen = true;
+                    r_.need_type(mtype_wire, T_LIST);
+                    int pet;
+                    const size_t np = r_.list_header(pet);
+                    r_.need_type(pet, T_BINARY);
+                    path.reserve(np);
+                    for (size_t k = 0; k < np; ++k) {
+                        size_t len;
+                        const uint8_t* b = r_.binary(len);
+                        path.emplace_back(b, len);
+                    }
                     return true;
                 }
                 if (mid != 12) return false;
@@ -407,6 +419,9 @@ private:
             return true;
         });
 
+        // libcudf takes the chunk of a column by its path, so a chunk that isn't
+        // at its own leaf makes every chunk's statistics belong to a guess
+        if (has_meta && !path_is_leaf(leaf, path)) throw Bad{};
         if (leaf_top_[leaf] < 0 || leaf_bad_[leaf]) return;  // nested, or already refused
         const Elem& e = elems_[leaf_elem_[leaf]];
         if (!has_meta || mtype != e.type) {
@@ -424,18 +439,32 @@ private:
                 return;
             }
         }
-        // signed integers are compared as such: a min above its max would make
-        // the reader skip a row group that holds the values asked for
-        if ((e.type == 1 || e.type == 2) && !e.is_unsigned) {
-            for (int pair = 0; pair < 2; ++pair) {
-                const Stat& mx = st[pair * 2];
-                const Stat& mn = st[pair * 2 + 1];
-                if (mx.present && mn.present && mn.val > mx.val) {
-                    leaf_bad_[leaf] = 1;
-                    return;
-                }
-            }
+        // A signed INT32/INT64 is compared as such (an unsigned one is never
+        // pushed, so nothing is lost by checking it too), with the bounds the
+        // reader takes: each of min_value / max_value, else min / max. A lower
+        // bound above the upper one would make it skip a row group that holds
+        // the values asked for.
+        if (e.type == 1 || e.type == 2) {
+            const Stat& lo = st[3].present ? st[3] : st[1];
+            const Stat& hi = st[2].present ? st[2] : st[0];
+            if (lo.present && hi.present && lo.val > hi.val) leaf_bad_[leaf] = 1;
         }
+    }
+
+    // Is `path` the full path (root excluded) of the leaf? Costs at most the
+    // length of `path`.
+    bool path_is_leaf(size_t leaf, const std::vector<std::pair<const uint8_t*, size_t>>& path) const {
+        size_t at = leaf_elem_[leaf];
+        for (size_t k = path.size(); k > 0; --k) {
+            if (at == 0) return false;
+            const std::string& nm = elems_[at].name;
+            if (nm.size() != path[k - 1].second ||
+                (nm.size() > 0 && std::memcmp(nm.data(), path[k - 1].first, nm.size()) != 0)) {
+                return false;
+            }
+            at = parent_[at];
+        }
+        return at == 0;
     }
 
     void read_column_orders() {
