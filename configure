@@ -115,13 +115,45 @@ series_key() {
 # conda environment, CUDF_HOME or CUDA_HOME in play. The prefix goes on DT_RPATH
 # (--disable-new-dtags), so LD_LIBRARY_PATH cannot swap a library under it.
 if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
+    # The path goes unquoted into the sed replacements below and into src/Makevars,
+    # where & | \ newline (sed), # $ (make), a space (word splitting) and , :
+    # (linker -Wl, and rpath lists) all mean something else. Allow a safe set
+    # only, in the value given and in the absolute path it becomes.
+    wheel_bad_chars() {
+        local p="$1" c i bad=""
+        for ((i = 0; i < ${#p}; i++)); do
+            c="${p:i:1}"
+            case "$c" in
+                [A-Za-z0-9._/+@~-]) continue ;;
+                ' ') c="space" ;;
+                $'\t') c="tab" ;;
+                $'\n') c="newline" ;;
+            esac
+            case " $bad " in *" $c "*) ;; *) bad="${bad:+$bad }$c" ;; esac
+        done
+        printf '%s' "$bad"
+    }
+    wheel_check_chars() {
+        local bad
+        bad="$(wheel_bad_chars "$1")"
+        [ -z "$bad" ] && return 0
+        {
+            echo "ERROR: CUPLYR_WHEEL_PREFIX has characters configure cannot write into src/Makevars: $bad"
+            echo "       The prefix path may hold only letters, digits and . _ / + - @ ~ (a symlink to it will do)."
+            echo "       Path: $(printf '%q' "$1")"
+        } >&2
+        exit 1
+    }
+
     WHEEL_PREFIX="$CUPLYR_WHEEL_PREFIX"
+    wheel_check_chars "$WHEEL_PREFIX"
     if [ ! -d "$WHEEL_PREFIX" ]; then
         echo "ERROR: CUPLYR_WHEEL_PREFIX is not a directory: $WHEEL_PREFIX" >&2
         echo "       Lay one out with: tools/binding/fetch-wheels --build $WHEEL_PREFIX" >&2
         exit 1
     fi
     WHEEL_PREFIX="$(cd "$WHEEL_PREFIX" && pwd)"
+    wheel_check_chars "$WHEEL_PREFIX"
 
     # RMM's headers: rmm/rmm.hpp is gone in RMM 26.10, rmm/device_buffer.hpp is
     # in every release
@@ -186,12 +218,15 @@ if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
         src/Makevars.in > src/Makevars
 
     # the rewrites above depend on the template's lines: check what they made
+    # (and remove a broken src/Makevars, as the default path's stub check does)
     if grep -q '@[A-Za-z_]*@' src/Makevars; then
         echo "ERROR: wheel mode left a placeholder in src/Makevars: $(grep -o '@[A-Za-z_]*@' src/Makevars | sort -u | tr '\n' ' ')" >&2
+        rm -f src/Makevars
         exit 1
     fi
     if ! grep -q '^PKG_LIBS=.*libcudart_static' src/Makevars; then
         echo "ERROR: wheel mode did not put the static CUDA runtime in PKG_LIBS of src/Makevars" >&2
+        rm -f src/Makevars
         exit 1
     fi
 

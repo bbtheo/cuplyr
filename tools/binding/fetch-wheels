@@ -63,17 +63,20 @@ cache="$(abs "${cache:-$(dirname "$dest")/wheels}")"
 
 # An existing DEST must be a previous run's: the marker below and an inventory.tsv
 # with this script's header. (Anything else in its place might be someone's files.)
+# Checked here and again just before DEST is replaced.
 marker_line="fetch-wheels prefix, format 1"
 inventory_header="$(printf 'file\tsize\tsha256')"
-if [ -e "$dest" ] || [ -L "$dest" ]; then
-    first=""
-    ihead=""
-    [ -f "$dest/.fetch-wheels" ] && IFS= read -r first < "$dest/.fetch-wheels" || true
-    [ -f "$dest/inventory.tsv" ] && IFS= read -r ihead < "$dest/inventory.tsv" || true
-    if [ "$first" != "$marker_line" ] || [ "$ihead" != "$inventory_header" ]; then
-        die "$dest exists but is not a fetch-wheels prefix (no .fetch-wheels marker and inventory.tsv written by this script); remove it or pick another DEST"
+check_dest() {
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        local first="" ihead=""
+        [ -f "$dest/.fetch-wheels" ] && IFS= read -r first < "$dest/.fetch-wheels" || true
+        [ -f "$dest/inventory.tsv" ] && IFS= read -r ihead < "$dest/inventory.tsv" || true
+        if [ "$first" != "$marker_line" ] || [ "$ihead" != "$inventory_header" ]; then
+            die "$dest exists but is not a fetch-wheels prefix (no .fetch-wheels marker and inventory.tsv written by this script); remove it or pick another DEST"
+        fi
     fi
-fi
+}
+check_dest
 
 # The staging directory, a replaced DEST and any partial download are removed on
 # exit, including after an interrupt.
@@ -86,7 +89,12 @@ cleanup() {
     if [ "$finished" = 0 ] && [ -n "$old" ] && [ -d "$old" ] && [ ! -e "$dest" ]; then
         mv "$old" "$dest"
     fi
-    if [ -n "$old" ] && [ -d "$old" ]; then rm -rf "$old"; fi
+    if [ "$finished" = 0 ] && [ -n "$old" ] && [ -d "$old" ]; then
+        # DEST was taken meanwhile: keep the previous prefix rather than delete it
+        echo "fetch-wheels: the previous prefix is kept in $old" >&2
+    elif [ -n "$old" ] && [ -d "$old" ]; then
+        rm -rf "$old"
+    fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -312,10 +320,14 @@ printf '%s\n' "$marker_line" > "$stage/.fetch-wheels"
 } > "$stage/inventory.tsv.part"
 mv "$stage/inventory.tsv.part" "$stage/inventory.tsv"
 
+# DEST may have appeared since the check at the top (the run takes minutes)
+check_dest
 if [ -e "$dest" ]; then
     old="$(dirname "$dest")/.$(basename "$dest").old.$$"
     mv "$dest" "$old"
 fi
-mv "$stage" "$dest"
+# -T: if something took DEST's place since then, this fails instead of moving
+# the stage inside it
+mv -T "$stage" "$dest" || die "could not move the new prefix to $dest (did something else create it meanwhile?)"
 finished=1
 echo "fetch-wheels: wrote $dest ($(find "$dest/lib" -type f | wc -l) files in lib/)"

@@ -4,18 +4,20 @@
 #   tools/r 'source("bench/native-call-overhead.R")'
 #
 # The entry points are small and do no GPU work, so what is timed is the R to
-# C++ call itself. Every variant is one R closure around one .Call(), byte-compiled
+# C++ call itself. Every wrapper is an R closure around one .Call(), byte-compiled
 # with compiler::cmpfun() (today's wrapper too: load_all() only JIT-compiles it)
-# and called from the same byte-compiled loop, so they differ only in how the
-# closure finds the native symbol:
+# and called from the same byte-compiled loop, so they differ in how the closure
+# finds the native symbol; for `accessor` that is a second closure call:
 #   today         the wrapper in R/RcppExports.R as generated now:
 #                 .Call(`_cuplyr_name`, ...), the NativeSymbolInfo object that
 #                 useDynLib(.registration = TRUE) leaves in the namespace
-#   today_local   the same body defined in this script, beside the other variants.
-#                 Their closures sit one environment below the namespace, so this
-#                 row is the control: its gap to `today` is that extra hop
-#   accessor      .Call(native("_cuplyr_name"), ...): a function returning the
-#                 symbol from an environment filled once by getNativeSymbolInfo()
+#   today_local   the same body, built the way this script builds the other
+#                 variants (its own environment under the namespace, holding the
+#                 symbol). A control: its gap to `today` is what that construction
+#                 costs, and should be noise
+#   accessor      .Call(native("_cuplyr_name"), ...): the wrapper plus a call of
+#                 native(), a closure returning the symbol from an environment
+#                 filled once by getNativeSymbolInfo() (the design #178 plans)
 #   env_dollar    .Call(syms$`_cuplyr_name`, ...): the same environment, read in
 #                 the wrapper
 #   closure_sym   the symbol captured in the wrapper's closure
