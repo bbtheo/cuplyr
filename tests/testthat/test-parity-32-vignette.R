@@ -3,16 +3,17 @@
 #
 # The measurement (bench/memory-resource.R, 2026-11-29, RAPIDS 26.10) found:
 # at real sizes (1e6-2.5e7 rows: pipelines, joins, group-by, arrange, parquet
-# read and write) async and pool run within 1-3% of each other; on 1,000-row
-# eager verbs async costs 1-8% more per call; pool reserves well above its peak
+# read and write) async is a consistent 0.5-3% slower than pool; on 1,000-row
+# eager verbs async costs 3-8% more per call (select() ties); pool reserves well above its peak
 # and never gives memory back, while async (measured after a gpu_gc() had trimmed
 # its initial reservation) reserves close to its peak and gpu_gc() returns all
 # of it. With RAPIDS 26.10 a single parquet write and read moved no verb by
 # more than about 1%, with LIBCUDF_USE_DEBUG_STREAM_POOL set or not; after
 # cuplyr's parquet test files every verb but select() was 2-5% slower under both
 # resources and both settings, and with the switch off async lost a further
-# 1-2% (the pool 0-1%), so the switch stays. So async stays the default, and the vignette may no longer
-# say it is as fast as the pool without the small-table caveat.
+# 0.5-1.5% (the pool 0-1%), so the switch stays. Async stays the default, and
+# the vignette may no longer say it is as fast as the pool without the
+# small-table caveat.
 
 mr32v_root <- function() {
   root <- testthat::test_path("..", "..")

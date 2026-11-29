@@ -180,7 +180,11 @@ test_that("the driver runs the configs in alternating order and writes runs, tim
                       min_free_bytes = 0),
            envir = globalenv())
     on.exit(rm("MR", envir = globalenv()), add = TRUE)
-    source(driver, local = new.env(parent = globalenv()))
+    # the driver prints its progress and tables; keep them out of the suite log
+    utils::capture.output(suppressMessages(
+      source(driver, local = new.env(parent = globalenv()))
+    ))
+    invisible()
   }
   run_driver("verbs")
 
@@ -249,6 +253,6 @@ test_that("the driver refuses to start a child when the device has too little fr
                     out_dir = out, root = root, min_free_bytes = 1e15),
          envir = globalenv())
   on.exit(rm("MR", envir = globalenv()), add = TRUE)
-  expect_error(source(driver, local = new.env(parent = globalenv())), "free")
+  expect_error(suppressMessages(source(driver, local = new.env(parent = globalenv()))), "free")
   expect_false(file.exists(file.path(out, "timings.csv")))
 })
