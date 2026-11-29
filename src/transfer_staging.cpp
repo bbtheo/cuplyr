@@ -31,12 +31,14 @@ struct Pool {
     size_t buf_bytes = 0;          // size of each allocated buffer
     uint64_t seq = 0;
     bool dirty = false;            // copies queued since the last synchronize
+    bool grow_failed = false;      // a pinned allocation failed: don't retry until release()
 };
 
 // A heap singleton that is never deleted by a static destructor: CUDA may already
 // be torn down when the process exits. release() frees it explicitly.
 Pool* g_pool = nullptr;
 size_t g_chunk = kDefaultChunkBytes;
+int g_max_buffers = kMaxBuffers;   // lowered only by the test hook set_max_buffers()
 
 Pool& pool() {
     if (!g_pool) {
@@ -79,7 +81,7 @@ void fence_transfer_after_default() {
 size_t chunk_bytes() { return g_chunk; }
 
 size_t pinned_bytes() {
-    return g_pool ? static_cast<size_t>(g_pool->count) * g_pool->buf_bytes : 0;
+    return g_pool ? static_cast<size_t>(g_pool->count) * (g_pool->buf_bytes + kSlack) : 0;
 }
 
 int buffer_count() { return g_pool ? g_pool->count : 0; }
@@ -106,7 +108,16 @@ size_t set_chunk_bytes(size_t bytes) {
     return old;
 }
 
-char* pool_acquire(int& idx) {
+int set_max_buffers(int n) {
+    const int old = g_max_buffers;
+    release();
+    g_max_buffers = std::max(1, std::min(n, kMaxBuffers));
+    return old;
+}
+
+int max_buffers() { return g_max_buffers; }
+
+char* pool_try_acquire(int& idx) {
     Pool& p = pool();
     auto take = [&](int i) { p.buf[i].busy = true; p.buf[i].pending = false; idx = i; return p.buf[i].p; };
 
@@ -115,11 +126,15 @@ char* pool_acquire(int& idx) {
         Buf& b = p.buf[i];
         if (b.busy) continue;
         if (!b.pending) return take(i);
-        if (cudaEventQuery(b.ev) == cudaSuccess) return take(i);
-        cudaGetLastError();   // clear a "not ready" so it isn't mistaken for a failure later
+        const cudaError_t q = cudaEventQuery(b.ev);
+        if (q == cudaSuccess) return take(i);
+        // "not ready" is the answer, not a failure; the runtime still records it as
+        // the last error, so clear it before a later cudaGetLastError reads it as one
+        if (q == cudaErrorNotReady) cudaGetLastError();
+        else check_cuda(q, "staging buffer query");
     }
     // 2. grow, up to the bound (the pool allocates what a transfer needs, lazily)
-    if (p.count < kMaxBuffers) {
+    if (p.count < g_max_buffers && !p.grow_failed) {
         Buf& b = p.buf[p.count];
         void* mem = nullptr;
         cudaError_t e = cudaHostAlloc(&mem, g_chunk + kSlack, cudaHostAllocDefault);
@@ -134,6 +149,7 @@ char* pool_acquire(int& idx) {
         }
         cudaGetLastError();
         if (p.count == 0) check_cuda(e, "staging buffer allocation (pinned host memory)");
+        p.grow_failed = true;   // a host short of pinned memory runs with what it has
     }
     // 3. wait for the buffer whose copy was submitted first
     int best = -1;
@@ -141,7 +157,7 @@ char* pool_acquire(int& idx) {
         if (p.buf[i].busy) continue;
         if (best < 0 || p.buf[i].seq < p.buf[best].seq) best = i;
     }
-    if (best < 0) Rcpp::stop("transfer staging: no free pinned buffer (internal error)");
+    if (best < 0) return nullptr;   // every buffer is held and the pool can't grow
     check_cuda(cudaEventSynchronize(p.buf[best].ev), "staging buffer wait");
     return take(best);
 }
@@ -173,16 +189,18 @@ UploadScope::~UploadScope() {
 }
 
 void UploadScope::finish() {
+    if (g_pool && g_pool->dirty) {
+        Pool& p = *g_pool;
+        // the finished copy is visible to whatever runs next on the default stream,
+        // and nothing is in flight when control returns to R
+        const cudaStream_t def = raw_stream(cudf::get_default_stream());
+        check_cuda(cudaEventRecord(p.fence, p.stream), "staging done record");
+        check_cuda(cudaStreamWaitEvent(def, p.fence, 0), "staging done wait");
+        check_cuda(cudaStreamSynchronize(p.stream), "staging upload synchronize");
+        p.dirty = false;
+    }
+    // only now: if a call above threw, the destructor still waits for the copies
     done_ = true;
-    if (!g_pool || !g_pool->dirty) return;
-    Pool& p = *g_pool;
-    // the finished copy is visible to whatever runs next on the default stream,
-    // and nothing is in flight when control returns to R
-    const cudaStream_t def = raw_stream(cudf::get_default_stream());
-    check_cuda(cudaEventRecord(p.fence, p.stream), "staging done record");
-    check_cuda(cudaStreamWaitEvent(def, p.fence, 0), "staging done wait");
-    check_cuda(cudaStreamSynchronize(p.stream), "staging upload synchronize");
-    p.dirty = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -205,11 +223,17 @@ UploadSink::~UploadSink() {
 
 void UploadSink::ensure() {
     if (cur_) return;
-    if (bypass_) {
-        cur_ = own_.data();
-    } else {
-        cur_ = pool_acquire(idx_);
+    own_cur_ = bypass_;
+    if (!bypass_) {
+        cur_ = pool_try_acquire(idx_);
+        if (!cur_) {
+            // every pinned buffer is held (a strings upload fills two sinks, and the
+            // pool may be down to one): this chunk goes through pageable memory
+            own_.resize(cap_);
+            own_cur_ = true;
+        }
     }
+    if (own_cur_) cur_ = own_.data();
     used_ = 0;
 }
 
@@ -217,12 +241,12 @@ void UploadSink::flush() {
     if (!cur_) return;
     if (used_ == 0) {
         // nothing to send: give the buffer back untouched
-        if (!bypass_) pool_abandon(idx_);
+        if (!own_cur_) pool_abandon(idx_);
         idx_ = -1;
         cur_ = nullptr;
         return;
     }
-    if (bypass_) {
+    if (own_cur_) {
         check_cuda(cudaMemcpy(dst_ + pos_, cur_, used_, cudaMemcpyHostToDevice),
                    "upload memcpy");
     } else {
@@ -243,6 +267,7 @@ void download_chunks(const void* dev_src, size_t bytes, size_t unit,
     if (is_small(bytes)) {
         alignas(64) char tmp[kBypassBytes + kSlack];
         check_cuda(cudaMemcpy(tmp, dev_src, bytes, cudaMemcpyDeviceToHost), "collect memcpy");
+        std::memset(tmp + bytes, 0, kSlack);   // the slack a consumer may read is defined
         consume(tmp, 0, bytes);
         return;
     }
@@ -250,7 +275,7 @@ void download_chunks(const void* dev_src, size_t bytes, size_t unit,
     Pool& p = pool();
     const size_t chunk = std::max<size_t>(unit, g_chunk / unit * unit);
     const size_t nchunks = (bytes + chunk - 1) / chunk;
-    const int depth = static_cast<int>(std::min<size_t>(nchunks, kMaxBuffers));
+    int depth = static_cast<int>(std::min<size_t>(nchunks, g_max_buffers));
     const char* src = static_cast<const char*>(dev_src);
 
     struct Guard {   // exception path: nothing may still be copying into the buffers
@@ -277,7 +302,13 @@ void download_chunks(const void* dev_src, size_t bytes, size_t unit,
 
     int slot[kMaxBuffers];
     for (int j = 0; j < depth; ++j) {
-        pool_acquire(slot[j]);
+        if (!pool_try_acquire(slot[j])) {
+            // the pool is smaller than asked for (pinned memory ran out): go on with
+            // the buffers there are; the first one always exists, or the call threw
+            if (j == 0) Rcpp::stop("transfer staging: no pinned buffer (internal error)");
+            depth = j;
+            break;
+        }
         guard.held[guard.n++] = slot[j];
         issue(static_cast<size_t>(j), slot[j]);
     }
@@ -285,6 +316,7 @@ void download_chunks(const void* dev_src, size_t bytes, size_t unit,
         const int idx = slot[k % depth];
         check_cuda(cudaEventSynchronize(p.buf[idx].ev), "collect staging wait");
         p.buf[idx].pending = false;
+        std::memset(p.buf[idx].p + len_of(k), 0, kSlack);   // the slack a consumer may read is defined
         consume(p.buf[idx].p, k * chunk, len_of(k));
         if (k + depth < nchunks) issue(k + depth, idx);
     }
@@ -321,6 +353,21 @@ double gpu_transfer_set_chunk_bytes(SEXP bytes) {
                    static_cast<int>(kMinChunkBytes), static_cast<int>(kMaxChunkBytes));
     }
     return static_cast<double>(set_chunk_bytes(static_cast<size_t>(b)));
+}
+
+// Test hook: allow at most `n` pinned buffers (1 to 4) from now on; frees the current
+// ones and returns the previous limit.
+// [[Rcpp::export]]
+double gpu_transfer_set_max_buffers(SEXP n) {
+    using namespace cuplyr::staging;
+    if ((TYPEOF(n) != REALSXP && TYPEOF(n) != INTSXP) || Rf_xlength(n) != 1) {
+        Rcpp::stop("`n` must be a single number");
+    }
+    const double d = Rcpp::as<double>(n);
+    if (!R_finite(d) || d < 1 || d > kMaxBuffers) {
+        Rcpp::stop("`n` must be a whole number between 1 and %d", kMaxBuffers);
+    }
+    return static_cast<double>(set_max_buffers(static_cast<int>(d)));
 }
 
 // Free every pinned buffer now; returns the bytes freed (0 when there were none).

@@ -42,7 +42,9 @@
   bounded pool of pinned host buffers with asynchronous copies, so converting
   one chunk overlaps the transfer of the previous one. Uploads and collects of
   1e7-row columns are faster for every column type, character columns and
-  collecting factors the most; results are unchanged (#8).
+  collecting factors the most; results are unchanged (#8). After its first
+  large transfer the R process keeps up to 16 MiB of page-locked host memory
+  (4 MiB buffers, up to four) for the next one.
 
 # cuplyr 0.2.0
 

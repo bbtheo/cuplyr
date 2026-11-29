@@ -1097,6 +1097,17 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_transfer_set_max_buffers
+double gpu_transfer_set_max_buffers(SEXP n);
+RcppExport SEXP _cuplyr_gpu_transfer_set_max_buffers(SEXP nSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type n(nSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_transfer_set_max_buffers(n));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_transfer_release_staging
 double gpu_transfer_release_staging();
 RcppExport SEXP _cuplyr_gpu_transfer_release_staging() {
@@ -1207,6 +1218,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_factor_from_codes_cpp", (DL_FUNC) &_cuplyr_factor_from_codes_cpp, 3},
     {"_cuplyr_gpu_transfer_staging_info", (DL_FUNC) &_cuplyr_gpu_transfer_staging_info, 0},
     {"_cuplyr_gpu_transfer_set_chunk_bytes", (DL_FUNC) &_cuplyr_gpu_transfer_set_chunk_bytes, 1},
+    {"_cuplyr_gpu_transfer_set_max_buffers", (DL_FUNC) &_cuplyr_gpu_transfer_set_max_buffers, 1},
     {"_cuplyr_gpu_transfer_release_staging", (DL_FUNC) &_cuplyr_gpu_transfer_release_staging, 0},
     {"_cuplyr_cuplyr_build_versions", (DL_FUNC) &_cuplyr_cuplyr_build_versions, 0},
     {NULL, NULL, 0}

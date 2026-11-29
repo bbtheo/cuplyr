@@ -480,12 +480,6 @@ struct HostValidity {
     }
 };
 
-// A fresh R vector without the zero fill Rcpp's constructors do: every element
-// is written by the transfer that follows.
-static SEXP new_vector(SEXPTYPE type, R_xlen_t n) {
-    return Rcpp::Shield<SEXP>(Rf_allocVector(type, n));
-}
-
 // Rows of a fixed-width device column (`dev` already at the view's offset)
 // converted chunk by chunk through the staging pool: out[j] = conv(dev[j]).
 template <typename T, typename Out, typename Conv>
@@ -511,7 +505,7 @@ static void download_copy(const T* dev, size_type n, T* out) {
 // Copy numeric column from GPU to R
 NumericVector gpu_to_numeric(const cudf::column_view& col) {
     const size_type n = col.size();
-    NumericVector result(new_vector(REALSXP, n));
+    NumericVector result(Rcpp::no_init(n));
     if (n == 0) return result;
 
     double* dst = REAL(result);
@@ -525,7 +519,7 @@ NumericVector gpu_to_numeric(const cudf::column_view& col) {
 // Copy integer column from GPU to R
 IntegerVector gpu_to_integer(const cudf::column_view& col) {
     const size_type n = col.size();
-    IntegerVector result(new_vector(INTSXP, n));
+    IntegerVector result(Rcpp::no_init(n));
     if (n == 0) return result;
 
     int* dst = INTEGER(result);
@@ -539,7 +533,7 @@ IntegerVector gpu_to_integer(const cudf::column_view& col) {
 // Copy bool column from GPU to R logical
 LogicalVector gpu_to_logical(const cudf::column_view& col) {
     const size_type n = col.size();
-    LogicalVector result(new_vector(LGLSXP, n));
+    LogicalVector result(Rcpp::no_init(n));
     if (n == 0) return result;
 
     int* dst = LOGICAL(result);
@@ -627,8 +621,8 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
         SET_STRING_ELT(result, i, r_mk_utf8_char(p, static_cast<int>(len)));
     };
 
-    // Null rows are set to NA once at the end (a null's bytes, if it has any, are
-    // skipped by the arithmetic below and overwritten there).
+    // Null rows are set to NA once at the end (the loop below never makes a string
+    // of a null row's bytes).
     const auto set_nulls = [&] {
         if (nulls) v.for_each_null(n, [&](size_type i) { SET_STRING_ELT(result, i, NA_STRING); });
     };
@@ -647,11 +641,15 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
             while (row < n) {
                 const size_t e = static_cast<size_t>(static_cast<int64_t>(off[row + 1]) - base);
                 if (e > c1) break;
+                // a null row's bytes (libcudf allows them) are never made into a string
+                const bool null_row = nulls && v.is_null(row);
                 if (s >= c0) {
-                    emit(row, buf + (s - c0), e - s, true);
+                    if (!null_row) emit(row, buf + (s - c0), e - s, true);
                 } else {
-                    carry.insert(carry.end(), buf, buf + (e - c0));
-                    emit(row, carry.data(), carry.size(), false);
+                    if (!null_row) {
+                        carry.insert(carry.end(), buf, buf + (e - c0));
+                        emit(row, carry.data(), carry.size(), false);
+                    }
                     carry.clear();
                 }
                 s = e;
@@ -686,7 +684,7 @@ CharacterVector gpu_to_character(const cudf::column_view& col) {
 template <typename T>
 static NumericVector fixed_to_numeric(const cudf::column_view& col, double scale) {
     const size_type n = col.size();
-    NumericVector rv(new_vector(REALSXP, n));
+    NumericVector rv(Rcpp::no_init(n));
     if (n == 0) return rv;
     double* dst = REAL(rv);
     download_convert<T, double>(col.data<T>(), n, dst,
@@ -700,7 +698,7 @@ static NumericVector fixed_to_numeric(const cudf::column_view& col, double scale
 // class "integer64", nulls as INT64_MIN (bit64's NA).
 static SEXP int64_to_bits(const cudf::column_view& col) {
     const size_type n = col.size();
-    Rcpp::NumericVector rv(new_vector(REALSXP, n));
+    Rcpp::NumericVector rv(Rcpp::no_init(n));
     int64_t* dst = reinterpret_cast<int64_t*>(REAL(rv));
     if (n > 0) {
         download_copy<int64_t>(col.data<int64_t>(), n, dst);
@@ -906,11 +904,14 @@ static IntegerVector dictionary_codes(const cudf::column_view& col) {
     // the indices child at the parent's offset (indices() does not apply it)
     const cudf::column_view& ic = col.child(0);
     cudf::column_view iv(ic.type(), n, ic.head(), nullptr, 0, col.offset() + ic.offset());
-    IntegerVector codes(new_vector(INTSXP, n));
+    IntegerVector codes(Rcpp::no_init(n));
     if (n == 0) return codes;
     int* dst = INTEGER(codes);
     download_convert<T, int>(iv.data<T>(), n, dst,
-                             [](T x) { return static_cast<int>(x) + 1; });
+                             [](T x) {
+                                 // unsigned: a garbage index under a null row must not overflow
+                                 return static_cast<int>(static_cast<uint32_t>(x) + 1u);
+                             });
     HostValidity hv(col);
     hv.for_each_null(n, [dst](size_type j) { dst[j] = NA_INTEGER; });
     return codes;

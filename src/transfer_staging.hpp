@@ -39,9 +39,11 @@ constexpr size_t kSlack = 16;   // readable bytes past the end of every chunk ha
 
 size_t chunk_bytes();                  // chunk size in use
 size_t set_chunk_bytes(size_t bytes);  // frees the buffers; returns the previous size
-size_t pinned_bytes();                 // pinned host memory held right now
+size_t pinned_bytes();                 // pinned host memory allocated right now (slack included)
 int buffer_count();                    // pinned buffers allocated right now
 size_t release();                      // free every pinned buffer; returns bytes freed
+int set_max_buffers(int n);            // test hook: cap the pool (1..kMaxBuffers); frees it
+int max_buffers();
 
 // A transfer this small is not worth a pool (a %in% set, a literal, factor
 // levels): it takes a plain synchronous copy and never allocates pinned memory.
@@ -52,7 +54,7 @@ inline bool is_small(size_t bytes) {
 }
 
 // Pool primitives (transfer_staging.cpp). Buffers are handed out by index.
-char* pool_acquire(int& idx);                                          // may allocate / wait
+char* pool_try_acquire(int& idx);   // may allocate / wait; nullptr when every buffer is held and none can be added
 void pool_submit_h2d(int idx, void* dev_dst, size_t bytes);            // async copy, frees idx
 void pool_abandon(int idx);                                            // give back unused
 void fence_alloc_to_transfer();   // transfer stream waits for the default stream's work
@@ -114,6 +116,7 @@ private:
 
     char* dst_;
     size_t total_;
+    bool own_cur_ = false;   // the current chunk is in own_ (small total, or no pinned buffer was free)
     size_t pos_ = 0;
     char* cur_ = nullptr;
     size_t used_ = 0;

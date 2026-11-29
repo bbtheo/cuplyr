@@ -353,6 +353,10 @@ gpu_transfer_set_chunk_bytes <- function(bytes) {
     .Call(`_cuplyr_gpu_transfer_set_chunk_bytes`, bytes)
 }
 
+gpu_transfer_set_max_buffers <- function(n) {
+    .Call(`_cuplyr_gpu_transfer_set_max_buffers`, n)
+}
+
 gpu_transfer_release_staging <- function() {
     invisible(.Call(`_cuplyr_gpu_transfer_release_staging`))
 }
