@@ -746,12 +746,12 @@ group_by_abort_unbound <- function(quo, name, cols, frame) {
 # @param cnd The error; `comp_dots` the named dots the mutate() ran; `unnamed`
 #   which of them the user left unnamed; `frame` group_by()'s frame
 # @keywords internal
-group_by_mutate_error <- function(cnd, comp_dots, unnamed, frame = NULL) {
+group_by_mutate_error <- function(cnd, comp_dots, unnamed, frame) {
   # A mutate() that went to the CPU (a math function of a STRING, #115) raises
   # dplyr's error with the `dplyr::mutate()` call cuplyr's own mutate() frame
   # gives it: dplyr's group_by() reports the user's call.
   call <- cnd$call
-  if (!is.null(frame) && rlang::is_call(call, "mutate", ns = "dplyr")) {
+  if (rlang::is_call(call, "mutate", ns = "dplyr")) {
     call <- verb_error_call(frame)
   }
   for (j in which(unnamed)) {

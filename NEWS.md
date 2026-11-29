@@ -4,10 +4,10 @@
   `ceiling()`, `sin()`, `cos()`, `tan()` and the arithmetic operators `+ - * /
   ^ %% %/%` (and unary `-`) of a character value (a column, a character
   literal such as `mpg + "a"`, or any expression that gives text) now raise
-  dplyr's own "non-numeric argument" error when the verb is called, in
-  `mutate()`, `transmute()`, `filter()`, `summarise()` and the computed keys of
-  `group_by()`, `count()` and `distinct()`, on an eager or a lazy table,
-  instead of a raw GPU error (#115).
+  dplyr's own error at the verb, eager and lazy, in `mutate()`, `transmute()`,
+  `filter()`, `summarise()` and the computed keys of `group_by()`, `count()`
+  and `distinct()`. Before, they gave a libcudf error or cuplyr's own "does
+  not support arithmetic on STRING columns" message (#115, #194).
 
 * cuplyr now requires dplyr 1.2.0 or later, the release that added
   `filter_out()` (#76).

@@ -125,11 +125,19 @@ test_that("F83: an impure n leaves an ungrouped top_n() evaluated once", {
   expect_equal(nrow(res), 2L)
 })
 
-test_that("F83: string arithmetic: a column or a written string keeps the GPU error", {
+test_that("F83: string arithmetic: a column or a written string raises dplyr's own error", {
   skip_if_no_gpu()
   t <- tbl_gpu(f83x_df())
-  expect_error(dplyr::mutate(t, v = s + 1), "does not support arithmetic on STRING")
-  expect_error(dplyr::mutate(t, v = x + "ten"), "does not support arithmetic on STRING")
+  expect_error(
+    dplyr::mutate(t, v = s + 1),
+    "non-numeric argument to binary operator",
+    class = "dplyr:::mutate_error"
+  )
+  expect_error(
+    dplyr::mutate(t, v = x + "ten"),
+    "non-numeric argument to binary operator",
+    class = "dplyr:::mutate_error"
+  )
 })
 
 test_that("F83: ir_fold_eval() declines a plain warning only under the mark", {
