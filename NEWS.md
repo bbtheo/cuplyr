@@ -1,5 +1,20 @@
 # cuplyr (development version)
 
+* cuplyr now requires dplyr 1.2.0 or later, the release that added
+  `filter_out()` (#76).
+
+* `has_gpu()` is `FALSE` when a device is found but its memory can't be
+  queried (exclusive mode, a busy or full device), and `gpu_details()` and
+  `show_gpu()` report the CUDA error instead of a GPU with 0 bytes. The start-up
+  message and the out-of-memory error name the failed query too, and the
+  out-of-memory error no longer advises freeing tables when the device itself
+  can't be queried (#76).
+
+* Reading `cuplyr.memory_pool` or `cuplyr.memory_resource` never fails: a value
+  that can't be read (a function, a symbol, a call) is reported as an invalid
+  option and the default is used, instead of loading cuplyr without a memory
+  resource (#76).
+
 * The vignettes installed with cuplyr now show real output, from a run on a
   GPU, and building or reading them needs no GPU. Help-page examples that need
   a GPU are skipped on a machine without one (#138).
@@ -8,6 +23,20 @@
   `CUPLYR_DISABLE_GPU` set to `"true"` or `"1"`, `has_gpu()` and `gpu_details()`
   report no GPU, and loading cuplyr does not query the device or set up GPU
   memory (#138).
+
+* `mean(x, na.rm = TRUE)` of a logical, integer or double in `mutate()` and
+  `filter()`, `min()`/`max(x, na.rm = TRUE)` of a double in `mutate()`
+  (`filter()` leaves that one to dplyr), `row_number(x)` and `ntile(x, n)`
+  inside `order_by()`/`with_order()`, integer64 `%in%`, `first()`/`last()`/
+  `nth()`, `n_distinct()`, `percent_rank()`, `cume_dist()` and
+  `lag()`/`lead()` with an integer64 or integer `default` (a double `default`
+  stays on the CPU), and a type-based `across(where(...))` after `n()`,
+  `row_number()`, `ntile()`, `year()` or `roll_*()` in the same `mutate()` now
+  run on the GPU instead of the CPU. `min()`/`max(x, na.rm = TRUE)` of an
+  all-`NA` group gives `Inf`/`-Inf` with dplyr's warning, as in dplyr (#74).
+
+* lubridate's `year()`, `month()`, `yday()` and `wday()` on a `tbl_gpu` now
+  return doubles, as lubridate does, instead of integers (#74).
 
 # cuplyr 0.2.0
 

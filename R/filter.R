@@ -378,8 +378,10 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   user_dots <- dots
   dots <- colwise_rewrite_dots(dots, current_schema(.data))
   # (dots that mention none of the names the next screens look for pass them
-  # all unchanged: dots_are_plain())
-  plain <- length(dots) > 0L && dots_are_plain(dots)
+  # all unchanged: dots_scan(), which also says whether one names min() or max(),
+  # #74: one all.names() walk answers both)
+  scan <- if (length(dots) > 0L) dots_scan(dots) else 2L
+  plain <- scan < 2L
   if (!plain) {
     dots <- rewrite_context_dots(dots, verb_groups)
   }
@@ -409,6 +411,17 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   # the user wrote them (no cur_group_id() helper column)
   if (isTRUE(attr(dots, "needs_fallback"))) {
     return(filter_across_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement))
+  }
+  # (#74) a min()/max(na.rm = TRUE) predicate goes to dplyr after the parse (the
+  # window plan below), and the parse folds the column-free calls of every dot
+  # (a grouped call was screened above): narm_screen()
+  if (length(verb_groups) == 0L && !rowwise) {
+    impure <- narm_screen(dots, current_schema(.data),
+                          mentions = if (plain) scan == 1L else minmax_dots_mention(dots))
+    if (!is.null(impure)) {
+      return(filter_cpu_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
+                                 reason = impure))
+    }
   }
 
   # Schema is stable across this whole call for every PLAIN dot: filter()
@@ -697,6 +710,15 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
       # original table and dots, is safe.
       return(filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
                                     inline = inline))
+    }
+
+    # (#74) a min()/max() with na.rm = TRUE warns for a group with no value left,
+    # naming the predicate: dplyr's call, until a filter can say it
+    if (any(vapply(unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE), narm_minmax_spec,
+                   logical(1)))) {
+      return(filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
+                                    inline = inline,
+                                    reason = "a min()/max() with na.rm = TRUE in a filter() predicate."))
     }
 
     # A non-logical predicate must raise dplyr's own "`..1` must be a logical

@@ -8,7 +8,9 @@ has_gpu()
 }
 \value{
 \code{TRUE} if a GPU is available and CUDA is properly configured,
-\code{FALSE} otherwise. Returns \code{FALSE} (not an error) if CUDA libraries
+\code{FALSE} otherwise (also when a device is found but its memory can't be
+queried: a GPU you can't use counts as no GPU, and \code{\link[=gpu_details]{gpu_details()}} says
+why). Returns \code{FALSE} (not an error) if CUDA libraries
 are not found.
 }
 \description{
@@ -21,7 +23,8 @@ This function checks:
 \enumerate{
 \item CUDA driver is loaded
 \item At least one CUDA device is present
-\item Device is accessible (not in exclusive mode by another process)
+\item Device is accessible: its memory can be queried (this fails when
+another process has it in exclusive mode, or it is busy or out of memory)
 }
 \subsection{Testing switch}{
 
