@@ -8,7 +8,7 @@ ir_parse_ntile(expr, env, schema)
 }
 \description{
 Fully desugars at parse time into dplyr's own \code{ntile()} algorithm
-(verified against dplyr's internal \code{ntile}'s actual body, not just its docs;
+(verified against the body of \code{dplyr::ntile()}, not just its docs;
 cross-checked numerically against a battery of cases including ties, a
 non-multiple group size, all-\code{NA}, and a zero-row input) expressed in
 plain IR plus two nested window calls -- \code{row_number(x)} (or bare

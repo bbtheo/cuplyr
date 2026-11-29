@@ -273,7 +273,7 @@ resolve_agg_name <- function(name, vars, arg = rlang::caller_arg(name),
 # BOTH `count()`/`tally()` (via `summarise()`) and `add_count()` (via
 # `mutate()`'s window/aggregate machinery) need na.rm=TRUE spelled out
 # explicitly -- this is the exact equivalent of dplyr's own
-# dplyr's internal `tally_n()`'s unconditional `sum(wt, na.rm = TRUE)`. Before Phase
+# `tally_n()`'s unconditional `sum(wt, na.rm = TRUE)`. Before Phase
 # 6 task 6.1 (Fix A), `summarise()`'s own real groupby aggregation always
 # excluded NA unconditionally (a bug -- it didn't honor R's na.rm = FALSE
 # default at all), so a bare `sum(<wt-expr>)` happened to already behave

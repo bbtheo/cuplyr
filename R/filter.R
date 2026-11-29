@@ -1311,9 +1311,11 @@ top_n_parse_n <- function(n_arg, env, schema) {
 }
 
 # F110: FALSE only when top_n_rank_head() is FALSE for the root head of every
-# dot (top_n_rank_head() is TRUE only for the symbol `top_n_rank` or a call head,
-# a `dplyr` `:::` call): the two top_n screens run on every filter(). A dot that
-# is not a quosure takes the full test.
+# dot: the two top_n screens run on every filter(). This screen is TRUE for the
+# symbol `top_n_rank` and for any call head; top_n_rank_head() then accepts only
+# a `top_n_rank` that is dplyr's closure, or the one call that names it with the
+# triple-colon operator.
+# A dot that is not a quosure takes the full test.
 top_n_rank_any <- function(dots) {
   for (i in seq_along(dots)) {
     dot <- .subset2(dots, i)
@@ -1334,15 +1336,17 @@ ir_sym_top_n_rank <- as.name("top_n_rank")
 # TRUE iff `head` (the call head of a dot's expression) names dplyr's own
 # top_n_rank() as seen from the dot's environment.
 top_n_rank_head <- function(head, env) {
-  # dplyr doesn't export top_n_rank(), so only a user's call through the `:::` operator can name it
+  # dplyr doesn't export top_n_rank(), so only a call through `:::` can name it
   if (is.call(head) && length(head) == 3L && identical(head[[1]], as.name(":::"))) {
     return(identical(head[[2]], as.name("dplyr")) && identical(head[[3]], as.name("top_n_rank")))
   }
   if (!(is.symbol(head) && identical(as.character(head), "top_n_rank"))) return(FALSE)
-  # dplyr's own: a closure of dplyr's namespace (top_n() builds the call in its frame)
+  # dplyr's own: a closure of dplyr's namespace (top_n() builds the call in its
+  # frame), with top_n_rank()'s signature
   fn <- get0("top_n_rank", envir = env, mode = "function")
   is.function(fn) && !is.null(environment(fn)) &&
-    identical(topenv(environment(fn)), asNamespace("dplyr"))
+    identical(topenv(environment(fn)), asNamespace("dplyr")) &&
+    identical(names(formals(fn)), c("n", "wt"))
 }
 
 # The native `min_rank(...) <= ...` predicate for one top_n_rank() dot, or

@@ -4218,7 +4218,7 @@ ir_parse_roll_na_rm <- function(na_rm_expr, env, schema) {
 #' Parse `ntile(x = row_number(), n)`
 #'
 #' Fully desugars at parse time into dplyr's own `ntile()` algorithm
-#' (verified against dplyr's internal `ntile`'s actual body, not just its docs;
+#' (verified against the body of `dplyr::ntile()`, not just its docs;
 #' cross-checked numerically against a battery of cases including ties, a
 #' non-multiple group size, all-`NA`, and a zero-row input) expressed in
 #' plain IR plus two nested window calls -- `row_number(x)` (or bare
@@ -7634,7 +7634,7 @@ ir_call_registry <- list(
   # own op name at all) ---
 
   # `near(x, y, tol = .Machine$double.eps^0.5)`: verified against dplyr's
-  # own source (dplyr's internal `near`) -- `abs(x - y) < tol`, nothing more. Always
+  # own source (`dplyr::near()`) -- `abs(x - y) < tol`, nothing more. Always
   # desugared at parse time (like `between`/`log2`/`log10` above), so "near"
   # never reaches lowering under its own op name.
   "near" = list(
