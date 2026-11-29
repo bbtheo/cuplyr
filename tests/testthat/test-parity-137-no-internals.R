@@ -370,6 +370,7 @@ test_that("only dplyr's own top_n_rank() is rewritten, not another dplyr functio
   for (lazy in c(FALSE, TRUE)) {
     got <- tryCatch(collect(filter(tbl_gpu(df, lazy = lazy), top_n_rank(2, x))), error = identity)
     expect_s3_class(got, "error")
+    expect_identical(conditionMessage(got), conditionMessage(want))
   }
 })
 
