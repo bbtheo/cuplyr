@@ -124,6 +124,12 @@ resolve_grouping_dots <- function(.data, dots, call = rlang::caller_env(),
                 names = unique(variable_reference_names(dots, schema, distinct = FALSE,
                                                         call = call))))
   }
+  # (#74, narm_screen(): the loop below may give a key up after parsing it)
+  impure <- narm_screen(dots, schema)
+  if (!is.null(impure)) {
+    fallback_dot_failed(attr(impure, "expr"), as.character(impure))
+    return(NULL)
+  }
   # (the names the user gave, for an error in a key)
   user_names <- names(dots) %||% rep("", length(dots))
   dots <- name_dots_silently(dots)
@@ -147,6 +153,11 @@ resolve_grouping_dots <- function(.data, dots, call = rlang::caller_env(),
     }
     if (ir_factor_rule(ir, schema) == "cpu") {
       fallback_dot_failed(expr, "a factor in this grouping expression needs its labels, which dplyr combines.")
+      return(NULL)
+    }
+    # (#74, narm_key_reason: no later key is parsed)
+    if (ir_has_narm_minmax(ir)) {
+      fallback_dot_failed(expr, narm_key_reason)
       return(NULL)
     }
 
@@ -178,6 +189,124 @@ resolve_grouping_dots <- function(.data, dots, call = rlang::caller_env(),
   result <- regroup_for_keys(result, names_out)
 
   list(data = result, names = unique(names_out))
+}
+
+# (#74) A key's (or `wt`'s) min()/max(na.rm = TRUE), for a group with no value
+# left, warns in dplyr with the verb that evaluates it (`count()`,
+# `distinct()`, `group_by()`, `add_count()`). The GPU computes the call in the
+# key's mutate(), whose warning would name `mutate()` and label a key the user
+# left unnamed by its column name: such a key is the verb's to run whole. Only
+# a key whose parse holds the call (ir_has_narm_minmax()) is: one that folds to
+# a constant, or with `na.rm = FALSE`, stays on the GPU.
+narm_key_reason <- "dplyr's warning for a min()/max(na.rm = TRUE) over a group with no value left names this verb."
+
+# The first of the quosures `dots` that holds a min()/max(na.rm = TRUE) the GPU
+# would compute, judged on its parse (0L for none). Each dot is parsed against
+# the running schema `schema` plus the columns the dots before it make, as the
+# verb evaluates them (a key reading an earlier key reads that key's column,
+# not a variable of its name). A dot that calls min()/max() with `na.rm` but
+# does not parse, or comes after a dot that does not, counts too: the GPU can't
+# say what it does. Parses only when some dot calls min()/max() with `na.rm`,
+# and the verb has screened the call then (narm_screen()): every column-free
+# call is pure, so parsing it here and again in the verb's own parse is the
+# same. A pure fold that warns gives the dot up (the screen's mark), and any
+# other plain warning is muffled: the verb's own parse, or dplyr, raises it.
+# @keywords internal
+narm_minmax_dot <- function(dots, schema) {
+  # (all.names() first: a call that names neither min nor max, nearly every
+  # call, pays one C-level walk and nothing more)
+  if (!minmax_dots_mention(dots) || !expr_has_minmax_na_rm(dots)) {
+    return(0L)
+  }
+  nms <- rlang::names2(dots)
+  for (i in seq_along(dots)) {
+    ir <- tryCatch(
+      withCallingHandlers(
+        ir_parse_quo(dots[[i]], schema),
+        warning = function(w) {
+          if (identical(class(w), ir_plain_warning_class)) invokeRestart("muffleWarning")
+        }
+      ),
+      error = function(e) NULL
+    )
+    if (is.null(ir)) {
+      later <- which(vapply(dots[i:length(dots)], expr_has_minmax_na_rm, logical(1)))
+      return(if (length(later) > 0L) i - 1L + later[[1L]] else 0L)
+    }
+    if (ir_has_narm_minmax(ir)) {
+      return(i)
+    }
+    nm <- if (nzchar(nms[[i]])) nms[[i]] else rlang::as_label(dots[[i]])
+    schema <- update_schema_for_expr(schema, make_mutate_expr(nm, ir, schema))
+  }
+  0L
+}
+
+# (#74) The screen of a verb call whose dots call min()/max() with `na.rm`: the
+# verb may parse such a dot and then give the call to dplyr (narm_key_reason,
+# filter()'s predicate, mutate()'s window stages), and the parse has folded the
+# dots' column-free calls by then, which dplyr evaluates again. So a call that
+# holds a column-free call not known to be pure (impure_const_call_text(), the
+# rule of summarise(), F75) goes to dplyr before anything is parsed: the
+# reason, or NULL. When every one is pure the call is marked screened
+# (fallback_mark_screened()), so a fold that warns is given up for dplyr's
+# one warning rather than raised by the fold and again by dplyr.
+# @param dots the verb's quosures (`wt` included)
+# @param schema the schema they are evaluated against
+# @param mentions whether a dot names min or max at all (minmax_dots_mention()),
+#   when the verb has that answer already from a scan it makes anyway
+# @param grouped whether the verb evaluates the dots once per group (the notice's text)
+# @keywords internal
+narm_screen <- function(dots, schema, mentions = minmax_dots_mention(dots), grouped = FALSE) {
+  # (the common call names neither: nothing is walked in R)
+  if (!mentions || !expr_has_minmax_na_rm(dots)) {
+    return(NULL)
+  }
+  impure <- impure_const_call_text(dots, schema, grouped = grouped)
+  if (is.null(impure)) {
+    fallback_mark_screened()
+  }
+  impure
+}
+
+# Does any of the quosures (or one expression) call min()/max() with a `na.rm`
+# argument anywhere? (The cheap syntactic screen before narm_minmax_dot()'s parse.)
+# One walk, linear in the size of the expression: it prunes nothing itself, the
+# callers gate on minmax_dots_mention() (one C-level all.names() per dot) first.
+# @keywords internal
+expr_has_minmax_na_rm <- function(x) {
+  # (base checks, per node. An element is passed on unforced and tested first:
+  # an empty argument, an unsupplied `{{ arg }}` and a lambda's formal with no
+  # default are the missing arg, which must not be assigned or looped over.)
+  if (identical(x, quote(expr = ))) {
+    return(FALSE)
+  }
+  if (inherits(x, "quosure")) {
+    return(expr_has_minmax_na_rm(.subset2(x, 2L)))
+  }
+  if (is.call(x)) {
+    head <- call_head_name(x)
+    if (!is.null(head) && head %in% c("min", "max") && "na.rm" %in% names(x)) {
+      return(TRUE)
+    }
+    # (as.list(): x[[i]] on a call walks its argument list from the head)
+    args <- as.list(x)
+    for (i in seq_along(args)[-1L]) {
+      if (expr_has_minmax_na_rm(args[[i]])) {
+        return(TRUE)
+      }
+    }
+    return(FALSE)
+  }
+  if (is.list(x)) {
+    # (by index: `for (el in x)` would force a formals pairlist's missing arg)
+    for (i in seq_along(x)) {
+      if (expr_has_minmax_na_rm(.subset2(x, i))) {
+        return(TRUE)
+      }
+    }
+  }
+  FALSE
 }
 
 # Compute the computed grouping keys `comp_dots` (a named list of quosures) of
@@ -554,6 +683,33 @@ add_count.tbl_gpu <- function(x, ..., wt = NULL, sort = FALSE, name = NULL, .dro
   # (F88: the reasons the grouping parses record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
+  add_count_cpu <- function(reason, expr = NA_character_) {
+    gpu_fallback("add_count", x, function(tbl) {
+      dplyr::add_count(tbl, !!!dots, wt = !!wt_quo, sort = sort, name = name)
+    }, reason = reason, expr = expr)
+  }
+  # (#74) `wt` too is parsed, and given up for a min()/max(na.rm = TRUE)
+  # (narm_key_reason: the mutate() below would name itself): screened with the
+  # keys (narm_screen()), and judged before the keys are computed, on the
+  # columns they make (narm_minmax_dot()), so nothing runs that dplyr reruns.
+  if (is.null(shadowed) && minmax_dots_mention(list(wt_quo)) && expr_has_minmax_na_rm(wt_quo)) {
+    # (the notice's text: dplyr evaluates the keys once, on ungroup(x), and `wt`
+    # once per group of the table, or of the keys when there are some)
+    # (narm_screen()'s two steps, split to word each: the same calls are judged)
+    impure <- impure_const_call_text(as.list(dots), current_schema(x), grouped = FALSE) %||%
+      impure_const_call_text(list(wt_quo), current_schema(x),
+                             grouped = length(x$groups) > 0L || length(dots) > 0L)
+    if (!is.null(impure)) {
+      return(add_count_cpu(impure))
+    }
+    fallback_mark_screened()
+    keys <- dots[!vapply(dots, rlang::quo_is_null, logical(1))]
+    narm_dot <- narm_minmax_dot(c(as.list(name_dots_silently(keys)), list(wt_quo)), current_schema(x))
+    if (narm_dot > 0L) {
+      return(add_count_cpu(narm_key_reason,
+                           notice_expr_text(if (narm_dot > length(keys)) wt_quo else keys[[narm_dot]])))
+    }
+  }
   resolved <- if (is.null(shadowed)) resolve_grouping_dots(x, dots, notice_verb = "add_count")
   if (is.null(resolved)) {
     return(gpu_fallback("add_count", x, function(tbl) {
