@@ -7,8 +7,11 @@
 # eager verbs async costs 1-8% more per call; pool reserves well above its peak
 # and never gives memory back, while async (measured after a gpu_gc() had trimmed
 # its initial reservation) reserves close to its peak and gpu_gc() returns all
-# of it. With RAPIDS 26.10 no verb ran slower after parquet IO, with or without
-# LIBCUDF_USE_DEBUG_STREAM_POOL. So async stays the default, and the vignette may no longer
+# of it. With RAPIDS 26.10 a single parquet write and read moved no verb by
+# more than about 1%, with LIBCUDF_USE_DEBUG_STREAM_POOL set or not; after
+# cuplyr's parquet test files every verb but select() was 2-5% slower under both
+# resources and both settings, and with the switch off async lost a further
+# 1-2% (the pool 0-1%), so the switch stays. So async stays the default, and the vignette may no longer
 # say it is as fast as the pool without the small-table caveat.
 
 mr32v_root <- function() {
