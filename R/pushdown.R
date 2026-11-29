@@ -34,10 +34,12 @@
 #
 # Nor is a column pushed whose footer statistics are untrustworthy: a fixed-width
 # min or max of the wrong length (libcudf reads it past its end, or refuses the
-# read, or on an older build crashes) or a min above its max (a row group
+# read, or on an older build crashes), a min above its max (a row group
 # holding the rows is skipped), the bounds being the ones the reader takes
 # (min_value else min, max_value else max) and a chunk having to sit at the
-# schema leaf its path names. The footer pass of src/parquet_footer.cpp names
+# schema leaf its path names, or a null count the reader would misuse (equal to
+# the chunk's value count while it has a bound: taken for "all null", the row
+# group is skipped; above the value count or negative: the read fails). The footer pass of src/parquet_footer.cpp names
 # such columns (`scan$stats_bad`); a conjunct on one stays above the scan, as a
 # double does, and the other columns of the file are still pushed.
 

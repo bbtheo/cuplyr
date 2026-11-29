@@ -176,8 +176,10 @@ The answer is the same either way.
 
 Before a filter is pushed, the statistics in each file's footer are checked.
 A column whose statistics are malformed (a minimum or maximum of the wrong
-width for its type, or a minimum above its maximum; invalid files that no
-common writer produces) is not used to skip row groups: a filter on it is
+width for its type, a minimum above its maximum, or a null count that is
+negative, larger than the row group's number of values, or says "all
+missing" for a row group that has a minimum or maximum; invalid files that
+no common writer produces) is not used to skip row groups: a filter on it is
 applied after the read and returns the rows the file holds, while the other
 columns of the same file are still pushed. The same goes when only one of
 several files has bad statistics for a column. A file whose footer can't be
@@ -186,6 +188,9 @@ pushed. If a file's statistics turn bad between
 \code{read_parquet_gpu(lazy = TRUE)} and the read for a column whose condition was
 pushed, the read stops with an error of class
 \code{cuplyr_error_parquet_schema_changed}, like any other change of the file.
+Statistics that are consistent but false (bounds that aren't the real ones,
+or "all missing" with no bounds for a row group that holds values) can't be
+detected from the footer.
 }
 
 \subsection{Previews}{

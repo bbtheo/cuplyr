@@ -1,12 +1,13 @@
 // src/parquet_footer.cpp
 //
 // The fail-safe footer pass (#33). libcudf's row-group filter trusts the
-// min/max statistics of the footer: a fixed-width statistic of the wrong length
-// is read past its end (or refused with an error, or on older builds crashes
-// the session), and a min above its max skips a row group that holds matching
-// rows. This file reads the same footer on its own, in plain C++ with no libcudf
-// call, and names the top-level columns whose statistics must not be pushed
-// into a read.
+// statistics of the footer: a fixed-width statistic of the wrong length is read
+// past its end (or refused with an error, or on older builds crashes the
+// session), a min above its max skips a row group that holds matching rows, and
+// so does a null count equal to the chunk's value count (taken for "all null"),
+// while one above it fails the read. This file reads the same footer on its
+// own, in plain C++ with no libcudf call, and names the top-level columns whose
+// statistics must not be pushed into a read.
 //
 // The footer is thrift-compact and nothing in it is believed: every read is
 // checked against the bytes left, a count is checked against the bytes left
@@ -17,19 +18,33 @@
 // of any kind (a footer cut short included: FileMetaData must end with its stop
 // byte) gives `parsed = false`, and the caller treats every column as untrusted.
 //
-// libcudf finds a column's chunk in a row group by the chunk's path_in_schema,
-// not by position, so a chunk whose path is not the full path of the leaf it
-// sits at makes the footer unparsed (every column untrusted). A top-level
-// column is untrusted when, in any row group, its chunk has no meta_data (an
-// encrypted column) or one of another physical type than the schema's, one of
+// What the reader takes from the footer for a pushed comparison on a column is:
+// the schema (to find the column), each row group's chunk for it by
+// path_in_schema, and from that chunk's ColumnMetaData its physical type, its
+// num_values and its Statistics' min_value, max_value, deprecated min and max,
+// and null_count. Nothing else (distinct_count, the is_*_exact flags,
+// nan_count, column_orders) is read there. So:
+//
+// a chunk whose path is not the full path of the leaf it sits at makes the
+// footer unparsed (every column untrusted). A top-level column is untrusted
+// when, in any row group, its chunk has no meta_data (an encrypted column) or
+// one of another physical type than the schema's; one of
 // min/max/min_value/max_value is present with a width its physical type
-// doesn't have, an INT32/INT64 column has a lower bound above its upper bound
-// (whatever its annotations: an unsigned column is never pushed, so the signed
-// check costs nothing), or its column order is not TYPE_ORDER. The bounds are
-// the ones libcudf reads: min_value if present else the deprecated min, and
-// max_value if present else the deprecated max, each bound on its own. There is
-// no rule on NaN (doubles are never pushed) nor on strings and booleans (no
-// fixed width, never pushed). A nested column is never pushable and is ignored.
+// doesn't have; the null count is negative, above num_values (0 when absent,
+// as in the reader), or equal to a positive num_values while a bound is
+// present (a chunk with a bound has a value); an INT32/INT64 column has a lower
+// bound above its upper bound (whatever its annotations: an unsigned column is
+// never pushed, so the signed check costs nothing); or its column order is not
+// TYPE_ORDER. The bounds are the ones libcudf reads, min_value if present else
+// the deprecated min and max_value if present else the deprecated max, each
+// bound on its own, and also the current pair alone and the deprecated pair
+// alone. There is no rule on NaN (doubles are never pushed) nor on string and
+// boolean bounds (no fixed width, never pushed). A nested column is never
+// pushable and is ignored.
+//
+// Statistics that are consistent but false can't be seen from the footer: a
+// bound that isn't the chunk's real min or max, or a null count equal to
+// num_values on a chunk that has no bounds but does hold values.
 
 #include "parquet_footer.hpp"
 
@@ -89,6 +104,10 @@ struct Reader {
     int32_t i32(int type) {
         need_type(type, T_I32);
         return static_cast<int32_t>(zigzag());
+    }
+    int64_t i64(int type) {
+        need_type(type, T_I64);
+        return zigzag();
     }
 
     // A struct's fields: `on(id, type)` returns true when it consumed the
@@ -251,6 +270,7 @@ private:
     std::vector<char> leaf_bad_;
     bool schema_seen_ = false, rg_seen_ = false, orders_seen_ = false;
     std::vector<char> order_ok_;
+    std::vector<std::pair<const uint8_t*, size_t>> path_;  // the chunk being read's path_in_schema
 
     void parse() {
         r_.fields(0, [&](int id, int type) {
@@ -368,40 +388,56 @@ private:
     void read_chunk(size_t leaf) {
         bool has_meta = false;
         int32_t mtype = -1;
+        int64_t num_values = 0;  // absent: 0, as in libcudf
+        bool has_null_count = false;
+        int64_t null_count = 0;
         Stat st[4];  // max, min, max_value, min_value
-        std::vector<std::pair<const uint8_t*, size_t>> path;  // path_in_schema
+        path_.clear();  // path_in_schema
         bool path_seen = false;
+        // (a field given twice keeps its last value, a struct given twice is
+        // merged: libcudf reads both into one ColumnMetaData / Statistics)
         r_.fields(2, [&](int id, int type) {
             if (id != 3) return false;
             r_.need_type(type, T_STRUCT);
             has_meta = true;
             r_.fields(3, [&](int mid, int mtype_wire) {
-                if (mid == 1) {
+                switch (mid) {
+                case 1:
                     mtype = r_.i32(mtype_wire);
                     return true;
-                }
-                if (mid == 3) {
+                case 3: {
                     if (path_seen) throw Bad{};
                     path_seen = true;
                     r_.need_type(mtype_wire, T_LIST);
                     int pet;
                     const size_t np = r_.list_header(pet);
                     r_.need_type(pet, T_BINARY);
-                    path.reserve(np);
+                    path_.reserve(np);
                     for (size_t k = 0; k < np; ++k) {
                         size_t len;
                         const uint8_t* b = r_.binary(len);
-                        path.emplace_back(b, len);
+                        path_.emplace_back(b, len);
                     }
                     return true;
                 }
-                if (mid != 12) return false;
+                case 5:
+                    num_values = r_.i64(mtype_wire);
+                    return true;
+                case 12:
+                    break;
+                default:
+                    return false;
+                }
                 r_.need_type(mtype_wire, T_STRUCT);
                 r_.fields(4, [&](int sid, int swire) {
                     int slot;
                     switch (sid) {
                     case 1: slot = 0; break;
                     case 2: slot = 1; break;
+                    case 3:
+                        null_count = r_.i64(swire);
+                        has_null_count = true;
+                        return true;
                     case 5: slot = 2; break;
                     case 6: slot = 3; break;
                     default: return false;
@@ -421,34 +457,50 @@ private:
 
         // libcudf takes the chunk of a column by its path, so a chunk that isn't
         // at its own leaf makes every chunk's statistics belong to a guess
-        if (has_meta && !path_is_leaf(leaf, path)) throw Bad{};
+        if (has_meta && !path_is_leaf(leaf, path_)) throw Bad{};
         if (leaf_top_[leaf] < 0 || leaf_bad_[leaf]) return;  // nested, or already refused
-        const Elem& e = elems_[leaf_elem_[leaf]];
-        if (!has_meta || mtype != e.type) {
+        if (!chunk_ok(elems_[leaf_elem_[leaf]], has_meta, mtype, num_values, has_null_count,
+                      null_count, st)) {
             leaf_bad_[leaf] = 1;
-            return;
         }
+    }
+
+    // Are a top-level chunk's statistics the ones the reader may use? These
+    // are all it reads of them for a pushed comparison: the chunk's physical
+    // type, the four bounds, the null count and the value count.
+    static bool chunk_ok(const Elem& e, bool has_meta, int32_t mtype, int64_t num_values,
+                         bool has_null_count, int64_t null_count, const Stat (&st)[4]) {
+        if (!has_meta || mtype != e.type) return false;
         const int w = stat_width(e);
-        if (w == -2) {
-            leaf_bad_[leaf] = 1;
-            return;
-        }
+        if (w == -2) return false;
         for (const Stat& s : st) {
-            if (s.present && w > 0 && s.len != static_cast<size_t>(w)) {
-                leaf_bad_[leaf] = 1;
-                return;
-            }
+            if (s.present && w > 0 && s.len != static_cast<size_t>(w)) return false;
+        }
+        const bool any_bound = st[0].present || st[1].present || st[2].present || st[3].present;
+        // The reader takes a chunk whose null count equals its value count for
+        // all null, and skips it for any comparison; above the value count it
+        // fails the read. So a null count must lie in [0, num_values], and it
+        // can't claim all null for a chunk that has a bound, i.e. a value.
+        if (has_null_count) {
+            if (null_count < 0 || null_count > num_values) return false;
+            if (null_count > 0 && null_count == num_values && any_bound) return false;
         }
         // A signed INT32/INT64 is compared as such (an unsigned one is never
-        // pushed, so nothing is lost by checking it too), with the bounds the
-        // reader takes: each of min_value / max_value, else min / max. A lower
-        // bound above the upper one would make it skip a row group that holds
-        // the values asked for.
+        // pushed, so nothing is lost by checking it too). The reader takes each
+        // bound on its own, min_value else min and max_value else max (26.10,
+        // 26.12); the current pair alone and the deprecated pair alone are
+        // checked too, for builds that pair them otherwise. A lower bound above
+        // the upper one would make it skip a row group that holds the values
+        // asked for.
         if (e.type == 1 || e.type == 2) {
+            const auto inverted = [](const Stat& lo, const Stat& hi) {
+                return lo.present && hi.present && lo.val > hi.val;
+            };
             const Stat& lo = st[3].present ? st[3] : st[1];
             const Stat& hi = st[2].present ? st[2] : st[0];
-            if (lo.present && hi.present && lo.val > hi.val) leaf_bad_[leaf] = 1;
+            if (inverted(lo, hi) || inverted(st[3], st[2]) || inverted(st[1], st[0])) return false;
         }
+        return true;
     }
 
     // Is `path` the full path (root excluded) of the leaf? Costs at most the

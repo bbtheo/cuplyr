@@ -561,6 +561,26 @@ test_that("perf: parquet_read", {
   }, calibration = "transfer")
 })
 
+# A footer of 2,500 row groups (four columns, 10,000 chunks) and a pushed
+# integer filter that keeps one of them: the time is the footer work (libcudf's
+# metadata, the stats filter and the fail-safe footer pass of #33, run at open
+# and again at collect()), not the transfer, so the class is "kernel".
+test_that("perf: parquet_read_many_row_groups", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  path <- withr::local_tempfile(fileext = ".parquet")
+  n <- 250000L
+  df <- data.frame(id = seq_len(n), g = rep_len(1:7, n), x = as.double(seq_len(n)),
+                   k = rev(seq_len(n)))
+  write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path, row_group_size = 100)
+
+  expect_no_perf_regression("parquet_read_many_row_groups", function() {
+    read_parquet_gpu(path, lazy = TRUE) |>
+      dplyr::filter(id > 249900L) |>
+      collect()
+  }, calibration = "kernel")
+})
+
 # =============================================================================
 # Transfer layer (guards df -> GPU -> R round trip in isolation)
 #
