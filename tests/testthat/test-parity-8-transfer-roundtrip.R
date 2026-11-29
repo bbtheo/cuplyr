@@ -20,7 +20,7 @@ p8_types_df <- function(n, seed = 1L) {
   ord <- factor(pick(c("s", "m", "l")), levels = c("s", "m", "l"), ordered = TRUE)
   date <- as.Date("2001-02-03") + pick(c(-40000L, -1L, 0L, 1L, 20000L, NA_integer_))
   posix <- as.POSIXct("2020-05-06 07:08:09", tz = "UTC") +
-    pick(c(-1e9, -0.5, 0, 0.123456, 3.25, 1e9, NA_real_))
+    pick(c(-1e9, -0.5, 0, 0.123456, 3.25, 1e9, 0.0078125, -0.0078125, NA_real_))
   posix_tz <- as.POSIXct("2020-05-06 07:08:09", tz = "America/New_York") +
     pick(c(-3600, 0, 7.5, NA_real_))
   # first and last rows NA where the type allows it: the edges of every chunk
@@ -47,6 +47,13 @@ p8_with_i64 <- function(df) {
 
 p8_identity <- function(x) x
 
+# A POSIXct as the GPU holds it: whole microseconds, a half rounded away from
+# zero (llround(), not R's round(), which rounds half to even).
+p8_micros <- function(x) {
+  s <- as.numeric(x) * 1e6
+  sign(s) * floor(abs(s) + 0.5) / 1e6
+}
+
 # Bit-exact comparison of a collected frame with its source, column by column:
 # doubles compare bitwise (-0 vs 0, NaN vs NA), factors by codes and levels,
 # POSIXct against the microsecond rounding the GPU type implies.
@@ -60,7 +67,7 @@ p8_expect_exact <- function(out, df, label = "") {
     if (inherits(want, "POSIXct")) {
       expect_s3_class(got, "POSIXct")
       expect_identical(attr(got, "tzone"), attr(want, "tzone"), info = info)
-      expect_identical(as.numeric(got), round(as.numeric(want) * 1e6) / 1e6, info = info)
+      expect_identical(as.numeric(got), p8_micros(want), info = info)
     } else if (inherits(want, "integer64")) {
       expect_identical(as.character(got), as.character(want), info = info)
     } else if (is.factor(want)) {
@@ -160,7 +167,7 @@ test_that("sliced views collect correctly across chunk boundaries", {
         expect_true(identical(unclass(got[[nm]]), unclass(want[[nm]]), num.eq = FALSE),
                     info = paste(nm, b[[1]], b[[2]]))
       }
-      expect_identical(as.numeric(got$posix), round(as.numeric(want$posix) * 1e6) / 1e6,
+      expect_identical(as.numeric(got$posix), p8_micros(want$posix),
                        info = paste("posix", b[[1]], b[[2]]))
     }
   })
@@ -244,6 +251,7 @@ test_that("timestamp upload warnings and counts are unchanged under chunked uplo
   d <- as.Date("2020-01-01") + seq_len(n)
   d_frac <- d
   d_frac[c(3L, 9000L, n)] <- d_frac[c(3L, 9000L, n)] + 0.5
+  d_frac[c(5L, 4100L)] <- as.Date(c(-10.25, -0.5))
   d_inf <- d
   d_inf[c(1L, 4097L, 12345L, n)] <- c(Inf, -Inf, Inf, -Inf)
   p <- as.POSIXct("2020-01-01", tz = "UTC") + seq_len(n)
@@ -324,4 +332,75 @@ test_that("a large multi-column table round-trips with the default staging size"
   )
   p8_expect_exact(collect(tbl_gpu(df, lazy = FALSE)), df, "eager")
   p8_expect_exact(collect(tbl_gpu(df, lazy = TRUE)), df, "lazy")
+})
+
+test_that("POSIXct exact halves of a microsecond round away from zero", {
+  skip_if_no_gpu()
+  x <- .POSIXct(c(0.0078125, -0.0078125, 1.0078125, -1.0078125, 2.5e-6, -2.5e-6, NA), tz = "UTC")
+  df <- data.frame(p = rep(x, length.out = 7001L))
+  p8_with_chunk(4096, {
+    out <- collect(tbl_gpu(df, lazy = FALSE))
+    expect_identical(as.numeric(out$p), p8_micros(df$p))
+  })
+  exact <- .POSIXct(c(0.0078125, -0.0078125, 1.0078125, -1.0078125, NA), tz = "UTC")
+  expect_identical(as.numeric(collect(tbl_gpu(data.frame(p = exact)))$p),
+                   c(7813, -7813, 1007813, -1007813, NA) / 1e6)
+})
+
+test_that("string downloads keep strings that share length and first and last bytes apart", {
+  skip_if_no_gpu()
+  head8 <- "ABCDEFGH"
+  tail8 <- "12345678"
+  pool <- c(
+    paste0(head8, "x", tail8), paste0(head8, "y", tail8),                      # 17 bytes
+    paste0(head8, strrep("m", 985), tail8), paste0(head8, strrep("n", 985), tail8),  # 1001 bytes
+    paste0(head8, strrep("m", 492), "q", strrep("m", 492), tail8),             # 1001, one byte apart
+    "12345678", "12345679",                                                   # 8 bytes
+    "123456789012345", "123456789012346",                                     # 15 bytes
+    "1234567890123456", "1234567890123457",                                   # 16 bytes
+    "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9", "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e8", # 16 bytes UTF-8
+    paste0(strrep("\u65e5", 6), "x"), paste0(strrep("\u65e5", 6), "y"),            # 19 bytes
+    "", NA
+  )
+  set.seed(37)
+  x <- pool[sample.int(length(pool), 50021L, replace = TRUE)]
+  df <- data.frame(x = x, stringsAsFactors = FALSE)
+  gt <- tbl_gpu(df, lazy = FALSE)
+  ptr <- unclass(gt)$ptr
+  for (bytes in c(4096, 12296, 65536, NA)) {
+    run <- function() {
+      expect_identical(collect(gt)$x, x, info = paste("chunk", bytes))
+      got <- gpu_collect_slice(ptr, "x", 4091L, 30017L)$x
+      expect_identical(got, x[4092:30017], info = paste("slice, chunk", bytes))
+    }
+    if (is.na(bytes)) run() else p8_with_chunk(bytes, run())
+  }
+})
+
+test_that("other libcudf column types collect the same at any chunk size", {
+  skip_if_no_gpu()
+  n <- 20011L
+  set.seed(41)
+  ints <- as.character(sample(c(-5e5:5e5), n, replace = TRUE))
+  ints[c(1L, 77L, n)] <- NA
+  keys <- sample(c("k1", "k2", "k10", NA), n, replace = TRUE)
+  cases <- list(
+    DICTIONARY32 = keys,
+    DICTIONARY32_INT8_INDICES = keys,
+    TIMESTAMP_SECONDS = ints,
+    TIMESTAMP_MILLISECONDS = ints,
+    DURATION_DAYS = ints
+  )
+  for (type in names(cases)) {
+    ptr <- gpu_test_make_column(type, cases[[type]], 0L)
+    ref <- gpu_collect(ptr, "x")$x
+    ref_slice <- gpu_collect_slice(ptr, "x", 3L, 12291L)$x
+    if (startsWith(type, "DICTIONARY")) {
+      expect_identical(as.character(ref), cases[[type]], info = type)
+    }
+    p8_with_chunk(4096, {
+      expect_identical(gpu_collect(ptr, "x")$x, ref, info = type)
+      expect_identical(gpu_collect_slice(ptr, "x", 3L, 12291L)$x, ref_slice, info = type)
+    })
+  }
 })

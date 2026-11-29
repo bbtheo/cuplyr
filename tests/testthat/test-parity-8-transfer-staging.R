@@ -59,6 +59,33 @@ test_that("pinned staging memory stays bounded for a large table", {
   out <- collect(gt)
   expect_lte(gpu_transfer_staging_info()$pinned_bytes, p8s_bound)
   expect_identical(as.data.frame(out), df)
+
+  # With a small chunk, a few chunks' worth is all that is ever pinned, never a
+  # whole column (the double column alone is 16 MB).
+  old <- gpu_transfer_set_chunk_bytes(65536)
+  on.exit(gpu_transfer_set_chunk_bytes(old), add = TRUE)
+  gt <- tbl_gpu(df, lazy = FALSE)
+  info <- gpu_transfer_staging_info()
+  expect_gt(info$buffers, 0)
+  expect_lte(info$pinned_bytes, 8 * 65536 + 4096)
+  out <- collect(gt)
+  expect_lte(gpu_transfer_staging_info()$pinned_bytes, 8 * 65536 + 4096)
+  expect_identical(as.data.frame(out), df)
+})
+
+test_that("small transfers do not allocate the staging pool", {
+  skip_if_no_gpu()
+  gpu_transfer_release_staging()
+  small <- data.frame(x = c(1.5, NA, 3), i = c(1L, NA, 3L), s = c("a", NA, "c"),
+                      d = as.Date(c("2020-01-01", NA, "2021-06-30")),
+                      f = factor(c("u", "v", NA)), stringsAsFactors = FALSE)
+  gt <- tbl_gpu(small, lazy = FALSE)
+  out <- collect(gt)
+  expect_identical(as.data.frame(out), small)
+  invisible(collect(dplyr::filter(gt, i %in% c(1L, 3L), s %in% c("a", "z"))))
+  info <- gpu_transfer_staging_info()
+  expect_equal(info$buffers, 0)
+  expect_equal(info$pinned_bytes, 0)
 })
 
 test_that("releasing the staging pool frees it and later transfers rebuild it", {
