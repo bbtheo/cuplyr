@@ -20,6 +20,11 @@ mr_tasks <- function() c("verbs", "workloads", "memory")
 
 mr_streams <- function() c("debug", "forked")
 
+# What the verbs task does between its two timing phases: "light" writes and reads
+# one parquet file; "suite" does that and then runs cuplyr's own parquet test files
+# in the child, which fork far more libcudf streams.
+mr_ios <- function() c("light", "suite")
+
 # The six small verbs of the `verbs` task.
 mr_verbs <- function() c("filter", "mutate", "arrange", "summarise", "select", "join")
 
@@ -89,6 +94,65 @@ mr_sizes <- function(...) {
   sizes
 }
 
+# The fields of the driver's `MR` list (bench/memory-resource.R) and the steps it knows.
+mr_driver_fields <- function() {
+  c("steps", "configs", "streams", "io", "reps", "sizes", "out_dir", "root",
+    "min_free_bytes", "timeout")
+}
+
+mr_driver_steps <- function() c("verbs", "workloads", "memory", "summary")
+
+# Stop, naming the bad value, when the driver's settings `cfg` (the merged list)
+# or the fields the user gave (`given`) are not usable. Nothing has run yet.
+mr_check_driver <- function(cfg, given = names(cfg)) {
+  bad_set <- function(what, got, known) {
+    stop("unknown ", what, ": ", paste(dQuote(got, FALSE), collapse = ", "), "; known: ",
+         paste(dQuote(known, FALSE), collapse = ", "), call. = FALSE)
+  }
+  one_of <- function(what, got, known) {
+    if (!is.character(got) || !length(got) || anyNA(got)) {
+      stop("`", what, "` must be character values from ", paste(dQuote(known, FALSE), collapse = ", "),
+           call. = FALSE)
+    }
+    if (length(unknown <- setdiff(got, known))) bad_set(what, unknown, known)
+  }
+  if (length(unknown <- setdiff(given, mr_driver_fields()))) bad_set("field in MR", unknown, mr_driver_fields())
+  one_of("step", cfg$steps, mr_driver_steps())
+  one_of("config", cfg$configs, mr_configs())
+  if (anyDuplicated(cfg$configs)) stop("`configs` has a value twice: ", cfg$configs[duplicated(cfg$configs)][[1L]], call. = FALSE)
+  one_of("streams value", cfg$streams, mr_streams())
+  if (!is.character(cfg$io) || length(cfg$io) != 1L || is.na(cfg$io) || !cfg$io %in% mr_ios()) {
+    stop("`io` must be one of ", paste(dQuote(mr_ios(), FALSE), collapse = ", "), ", not ",
+         paste(dQuote(format(cfg$io), FALSE), collapse = ", "), call. = FALSE)
+  }
+  reps <- cfg$reps
+  if (!is.numeric(reps) || !length(reps) || anyNA(reps) || any(reps < 1) || any(reps != round(reps))) {
+    stop("`reps` must be whole numbers of at least 1, not ", paste(format(reps), collapse = ", "), call. = FALSE)
+  }
+  if (!is.null(names(reps))) {
+    if (any(!nzchar(names(reps)))) stop("`reps` is partly named: name every value or none", call. = FALSE)
+    if (length(unknown <- setdiff(names(reps), setdiff(mr_driver_steps(), "summary")))) {
+      bad_set("step in `reps`", unknown, setdiff(mr_driver_steps(), "summary"))
+    }
+  } else if (length(reps) != 1L) {
+    stop("`reps` must be one number or named by step", call. = FALSE)
+  }
+  if (!is.list(cfg$sizes)) stop("`sizes` must be a list of mr_sizes() overrides", call. = FALSE)
+  do.call(mr_sizes, cfg$sizes)
+  num1 <- function(what, v, min) {
+    if (!is.numeric(v) || length(v) != 1L || is.na(v) || v < min) {
+      stop("`", what, "` must be a single number of at least ", min, ", not ",
+           paste(format(v), collapse = ", "), call. = FALSE)
+    }
+  }
+  num1("min_free_bytes", cfg$min_free_bytes, 0)
+  num1("timeout", cfg$timeout, 1)
+  if (!is.null(cfg$out_dir) && (!is.character(cfg$out_dir) || length(cfg$out_dir) != 1L || is.na(cfg$out_dir))) {
+    stop("`out_dir` must be a single path", call. = FALSE)
+  }
+  invisible(cfg)
+}
+
 # ---- summaries -------------------------------------------------------------------
 
 # One row per `by` group of d$value (NA ignored): median, min, max and n, the
@@ -142,6 +206,59 @@ mr_ratios <- function(d, num, den, by) {
   out
 }
 
+# The cost of parquet IO on the small verbs, with the drift taken out. `proc` has
+# one row per process, task "verbs", workload (the verb) and phase ("fresh" or
+# "after_io"), with columns run, pair, config, streams, io, workload, phase and
+# `value`, the process's median seconds per call. Within a process the ratio
+# after_io / fresh carries the machine's drift between the two phases as well as
+# any effect of the IO; the drift is the same whether libcudf forks streams or not.
+# So per config, io and verb the effect of the stream setting is the median of that
+# ratio over the "forked" processes divided by the median over the "debug" ones.
+# Returns list(processes, effect): `processes` is the ratio per process and verb,
+# `effect` one row per config, io and verb:
+#   forked_*, debug_*  median, min, max and n of the per-process ratios
+#   effect             forked_median / debug_median
+#   min, max, n_pairs  range and number of the same quotient taken within each pair
+#                      (the forked and the debug process of one pair and config)
+mr_io_effect <- function(proc) {
+  keys <- c("run", "pair", "config", "streams", "io", "workload")
+  after <- proc[proc$phase == "after_io", c(keys, "value"), drop = FALSE]
+  fresh <- proc[proc$phase == "fresh", c(keys, "value"), drop = FALSE]
+  both <- merge(after, fresh, by = keys, suffixes = c(".after", ".fresh"))
+  processes <- both[keys]
+  processes$ratio <- both$value.after / both$value.fresh
+  processes <- processes[do.call(order, unname(as.list(processes[keys]))), , drop = FALSE]
+  rownames(processes) <- NULL
+
+  by <- c("config", "io", "workload")
+  part <- function(st) {
+    d <- processes[processes$streams == st, , drop = FALSE]
+    d$value <- d$ratio
+    mr_summary(d, by)
+  }
+  forked <- part("forked")
+  debug <- part("debug")
+  eff <- merge(forked, debug, by = by, suffixes = c("_forked", "_debug"))
+  names(eff) <- sub("^(median|min|max|n)_(forked|debug)$", "\\2_\\1", names(eff))
+  eff$effect <- eff$forked_median / eff$debug_median
+  paired <- merge(processes[processes$streams == "forked", c("pair", by, "ratio")],
+                  processes[processes$streams == "debug", c("pair", by, "ratio")],
+                  by = c("pair", by), suffixes = c(".forked", ".debug"))
+  paired$value <- paired$ratio.forked / paired$ratio.debug
+  if (nrow(paired)) {
+    range <- mr_summary(paired, by)[c(by, "min", "max", "n")]
+    names(range)[names(range) == "n"] <- "n_pairs"
+    eff <- merge(eff, range, by = by)
+  } else {
+    eff$min <- numeric(nrow(eff))
+    eff$max <- numeric(nrow(eff))
+    eff$n_pairs <- integer(nrow(eff))
+  }
+  eff <- eff[do.call(order, unname(as.list(eff[by]))), , drop = FALSE]
+  rownames(eff) <- NULL
+  list(processes = processes, effect = eff)
+}
+
 # ---- machine snapshots -----------------------------------------------------------
 
 # Host memory in use (bytes), from `free -b`.
@@ -190,21 +307,30 @@ mr_check_free <- function(min_free_bytes) {
 
 # Run `task` ("verbs", "workloads" or "memory") for `config` in a fresh R process
 # that loads the checkout `root` and returns
-#   list(resource, debug_stream, timings, memory, info)
+#   list(resource, debug_stream, timings, memory, fragment, info)
 # `resource` is gpu_memory_state()$resource in the child; `debug_stream` whether
-# LIBCUDF_USE_DEBUG_STREAM_POOL was set when the first parquet call ran.
+# LIBCUDF_USE_DEBUG_STREAM_POOL was set when the task's first parquet call ran.
 # `streams`: "debug" keeps libcudf's debug stream pool (the package default);
 # "forked" unsets it right after loading, before any parquet call (the documented
 # opt-out), so parquet IO forks libcudf streams. `workloads` picks some of the
-# task's units (NULL: all). `timings` is for verbs and workloads, `memory` for
-# memory; the other is NULL.
+# task's units (NULL: all). `io` ("light" or "suite") is what the verbs task does
+# between its two phases, see mr_ios(). `timings` is for verbs and workloads,
+# `memory` for memory; the other is NULL. `fragment` (memory task, when the
+# "fragment" unit ran) is data.frame(metric, bytes): the reservation just before
+# and after one large request, see mr_workload(). `info` has the process id, the
+# seconds spent loading and in the task, the process's thread count before and
+# after the IO phase, what the suite's test files did (`io = "suite"`) and the
+# child's warnings (`warnings`, muffled, so none reaches a log).
 mr_run_child <- function(task, config, streams = "debug", sizes = mr_sizes(), root,
-                         timeout = 3600, workloads = NULL) {
+                         timeout = 3600, workloads = NULL, io = "light") {
   if (!is.character(task) || length(task) != 1L || !task %in% mr_tasks()) {
     stop("`task` must be one of ", paste(dQuote(mr_tasks(), FALSE), collapse = ", "), call. = FALSE)
   }
   if (!is.character(streams) || length(streams) != 1L || !streams %in% mr_streams()) {
     stop("`streams` must be one of ", paste(dQuote(mr_streams(), FALSE), collapse = ", "), call. = FALSE)
+  }
+  if (!is.character(io) || length(io) != 1L || !io %in% mr_ios()) {
+    stop("`io` must be one of ", paste(dQuote(mr_ios(), FALSE), collapse = ", "), call. = FALSE)
   }
   env <- mr_child_env(config)
   sizes <- do.call(mr_sizes, as.list(sizes))
@@ -228,78 +354,177 @@ mr_run_child <- function(task, config, streams = "debug", sizes = mr_sizes(), ro
     environment(f) <- globalenv()
     f
   })
-  runner <- function(fns, root, task, streams, sizes, workloads) {
+  runner <- function(fns, root, task, streams, sizes, workloads, io) {
     e <- new.env(parent = globalenv())
     for (nm in names(fns)) {
       f <- fns[[nm]]
       environment(f) <- e
       assign(nm, f, envir = e)
     }
-    e$mr_child_main(root, task, streams, sizes, workloads)
+    e$mr_child_main(root, task, streams, sizes, workloads, io)
   }
   environment(runner) <- globalenv()
 
   callr::r(runner,
            args = list(fns = fns, root = root, task = task, streams = streams,
-                       sizes = sizes, workloads = workloads),
+                       sizes = sizes, workloads = workloads, io = io),
            env = c(callr::rcmd_safe_env(), env), timeout = timeout)
 }
 
-# What runs inside the child (see mr_run_child()).
-mr_child_main <- function(root, task, streams, sizes, workloads) {
+# What runs inside the child (see mr_run_child()). `state` is where the task's
+# units leave what is not a table of numbers: the debug-stream reading, the
+# thread counts around the IO phase, the fragmentation readings.
+mr_child_main <- function(root, task, streams, sizes, workloads, io = "light") {
   now <- function() proc.time()[["elapsed"]]
   t_start <- now()
-  suppressMessages(pkgload::load_all(root, quiet = TRUE, debug = FALSE, compile = FALSE))
-  load_seconds <- now() - t_start
-  if (identical(streams, "forked")) Sys.unsetenv("LIBCUDF_USE_DEBUG_STREAM_POOL")
-  # nothing has called libcudf's parquet code yet: this is what its first call sees
-  debug_stream <- !is.na(Sys.getenv("LIBCUDF_USE_DEBUG_STREAM_POOL", NA_character_))
-  resource <- gpu_memory_state()$resource
-  set.seed(32L)
+  state <- new.env(parent = emptyenv())
+  warnings <- character()
   tmp <- tempfile("mr-child-")
   dir.create(tmp)
   on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  out <- withCallingHandlers({
+    suppressMessages(pkgload::load_all(root, quiet = TRUE, debug = FALSE, compile = FALSE))
+    load_seconds <- now() - t_start
+    if (identical(streams, "forked")) Sys.unsetenv("LIBCUDF_USE_DEBUG_STREAM_POOL")
+    resource <- gpu_memory_state()$resource
+    set.seed(32L)
 
-  t_task <- now()
-  timings <- NULL
-  memory <- NULL
-  if (identical(task, "verbs")) {
-    timings <- mr_child_verbs(sizes, tmp, workloads)
-  } else if (identical(task, "workloads")) {
-    timings <- mr_child_workloads(sizes, tmp, workloads)
-  } else {
-    memory <- mr_child_memory(sizes, tmp, workloads)
+    t_task <- now()
+    timings <- NULL
+    memory <- NULL
+    if (identical(task, "verbs")) {
+      timings <- mr_child_verbs(sizes, tmp, workloads, io, root, state)
+    } else if (identical(task, "workloads")) {
+      timings <- mr_child_workloads(sizes, tmp, workloads, state)
+    } else {
+      memory <- mr_child_memory(sizes, tmp, workloads, state)
+    }
+    # a task without a parquet call: nothing has changed the variable since the load
+    mr_note_stream(state)
+    list(resource = resource, debug_stream = state$debug_stream, timings = timings, memory = memory,
+         fragment = state$fragment, task_seconds = now() - t_task, load_seconds = load_seconds)
+  }, warning = function(w) {
+    warnings <<- c(warnings, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  })
+  na <- function(x) if (is.null(x)) NA_real_ else x
+  list(resource = out$resource, debug_stream = out$debug_stream, timings = out$timings,
+       memory = out$memory, fragment = out$fragment,
+       info = list(pid = Sys.getpid(), load_seconds = out$load_seconds,
+                   task_seconds = out$task_seconds, total_seconds = now() - t_start,
+                   threads_before_io = na(state$threads_before_io),
+                   threads_after_io = na(state$threads_after_io),
+                   io_seconds = na(state$io_seconds), io_tests_run = na(state$io_tests_run),
+                   io_tests_skipped = na(state$io_tests_skipped),
+                   io_tests_failed = na(state$io_tests_failed), warnings = warnings))
+}
+
+# Record, once, whether libcudf's debug stream pool is switched on. Called right
+# before a task's first parquet call (libcudf reads the variable when it first
+# needs a stream), so it is what that call sees.
+mr_note_stream <- function(state) {
+  if (is.null(state$debug_stream)) {
+    state$debug_stream <- !is.na(Sys.getenv("LIBCUDF_USE_DEBUG_STREAM_POOL", NA_character_))
   }
-  list(resource = resource, debug_stream = debug_stream, timings = timings, memory = memory,
-       info = list(pid = Sys.getpid(), load_seconds = load_seconds,
-                   task_seconds = now() - t_task, total_seconds = now() - t_start))
+  invisible(NULL)
+}
+
+# The process's thread count (Linux), NA elsewhere.
+mr_threads <- function() {
+  lines <- tryCatch(readLines("/proc/self/status", warn = FALSE), error = function(e) character())
+  line <- grep("^Threads:", lines, value = TRUE)
+  if (length(line)) as.integer(sub("^Threads:[[:space:]]*", "", line[[1L]])) else NA_integer_
+}
+
+# cuplyr's own parquet test files under `root`, the heavy IO of io = "suite". Not
+# the test that only checks the switch is on: with streams = "forked" it fails by
+# design.
+mr_parquet_test_files <- function(root) {
+  dir <- file.path(root, "tests", "testthat")
+  files <- unlist(lapply(c("test-io-parquet.R", "test-parity-F85-*.R", "test-parquet-*.R"),
+                         function(p) Sys.glob(file.path(dir, p))))
+  files <- sort(unique(files))
+  files[basename(files) != "test-parity-F85-a2-streams.R"]
+}
+
+# Run those files in this process and record what they did in `state`.
+mr_run_io_suite <- function(root, state) {
+  files <- mr_parquet_test_files(root)
+  if (!length(files)) {
+    stop("io = \"suite\" needs cuplyr's parquet test files, none found under ",
+         file.path(root, "tests", "testthat"), call. = FALSE)
+  }
+  t0 <- proc.time()[["elapsed"]]
+  res <- lapply(files, function(f) {
+    d <- as.data.frame(testthat::test_file(f, reporter = "silent", stop_on_failure = FALSE,
+                                           package = "cuplyr"))
+    data.frame(tests = nrow(d), skipped = sum(d$skipped), failed = sum(d$failed) + sum(d$error))
+  })
+  res <- do.call(rbind, res)
+  state$io_seconds <- proc.time()[["elapsed"]] - t0
+  state$io_tests_run <- sum(res$tests)
+  state$io_tests_skipped <- sum(res$skipped)
+  state$io_tests_failed <- sum(res$failed)
+  invisible(NULL)
 }
 
 # ---- timing loop -------------------------------------------------------------------
 
-# Time `fn` over `batches` batches of k calls: `warmup` untimed calls first, gc()
-# before each batch (not inside it), each batch ended by gpu_sync(); seconds is
-# per call. k comes from the warm-up so that a batch lasts at least ~40 ms, unless
-# the caller fixes it (the same k for every batch of a process and workload).
-# Returns data.frame(batch, seconds, calls).
-mr_time <- function(fn, warmup, batches, k = NULL, min_batch = 0.04, max_calls = 1000L) {
+# Time the closures `fns` (a named list) over `batches` batches of k calls each.
+# Per closure: `warmup` untimed calls first, each ended by gpu_sync(). Then batch b
+# of every closure comes before batch b + 1 of any, and the order of the closures
+# is rotated from batch to batch (a, b, c; b, c, a; c, a, b; ...), so a drift of
+# the machine over the run is spread over all of them instead of landing on the
+# last. Every batch is preceded by gc() (never inside it) and ended by one
+# gpu_sync(); seconds is per call. k, the calls per batch, comes from the closure's
+# own warm-up so that a batch lasts at least ~40 ms, unless `ks` (a named list)
+# fixes it: then the same k is used for every batch of that closure.
+# Returns data.frame(workload, batch, seconds, calls), the closures in the order given.
+mr_time_interleaved <- function(fns, warmup, batches, ks = NULL, min_batch = 0.04, max_calls = 1000L) {
   now <- function() as.numeric(Sys.time())   # microseconds; proc.time() ticks in whole milliseconds
-  warm <- numeric()
-  for (i in seq_len(warmup)) {
-    t0 <- now()
-    fn()
-    gpu_sync()
-    warm <- c(warm, now() - t0)
+  nms <- names(fns)
+  ks <- as.list(ks)
+  k <- list()
+  for (nm in nms) {
+    warm <- numeric()
+    for (i in seq_len(warmup)) {
+      t0 <- now()
+      fns[[nm]]()
+      gpu_sync()
+      warm <- c(warm, now() - t0)
+    }
+    k[[nm]] <- if (!is.null(ks[[nm]])) {
+      ks[[nm]]
+    } else {
+      max(1L, min(max_calls, as.integer(ceiling(min_batch / max(min(warm), 1e-6)))))
+    }
   }
-  if (is.null(k)) k <- max(1L, min(max_calls, as.integer(ceiling(min_batch / max(min(warm), 1e-6)))))
-  seconds <- vapply(seq_len(batches), function(b) {
-    gc(verbose = FALSE)
-    t0 <- now()
-    for (j in seq_len(k)) fn()
-    gpu_sync()
-    (now() - t0) / k
-  }, numeric(1))
-  data.frame(batch = seq_len(batches), seconds = seconds, calls = k)
+  n <- length(nms)
+  rows <- list()
+  for (b in seq_len(batches)) {
+    for (j in ((seq_len(n) + b - 2L) %% n) + 1L) {
+      nm <- nms[[j]]
+      gc(verbose = FALSE)
+      t0 <- now()
+      for (i in seq_len(k[[nm]])) fns[[nm]]()
+      gpu_sync()
+      rows[[length(rows) + 1L]] <- data.frame(workload = nm, batch = b,
+                                              seconds = (now() - t0) / k[[nm]],
+                                              calls = as.integer(k[[nm]]))
+    }
+  }
+  out <- do.call(rbind, rows)
+  out <- out[order(match(out$workload, nms), out$batch), , drop = FALSE]
+  rownames(out) <- NULL
+  out
+}
+
+# One closure: mr_time_interleaved() of a single one. Returns
+# data.frame(batch, seconds, calls).
+mr_time <- function(fn, warmup, batches, k = NULL, min_batch = 0.04, max_calls = 1000L) {
+  out <- mr_time_interleaved(list(fn = fn), warmup, batches, ks = if (!is.null(k)) list(fn = k),
+                             min_batch = min_batch, max_calls = max_calls)
+  out[c("batch", "seconds", "calls")]
 }
 
 # ---- workloads -----------------------------------------------------------------------
@@ -313,8 +538,8 @@ mr_data <- function(n, keys) {
 
 # Build the inputs of one workload (uploads included) and return list(run), where
 # run() does the work once and returns what it produced. `tmp`: the child's scratch
-# directory for the parquet files.
-mr_workload <- function(name, sizes, tmp) {
+# directory for the parquet files. `state`: see mr_child_main().
+mr_workload <- function(name, sizes, tmp, state) {
   switch(name,
     pipeline = {
       n <- as.integer(sizes$pipeline_rows)
@@ -370,11 +595,15 @@ mr_workload <- function(name, sizes, tmp) {
     parquet_write = {
       tbl <- tbl_gpu(mr_data(sizes$parquet_rows, 1e3), lazy = FALSE)
       path <- file.path(tmp, "write.parquet")
-      list(run = function() write_parquet_gpu(tbl, path))
+      list(run = function() {
+        mr_note_stream(state)
+        write_parquet_gpu(tbl, path)
+      })
     },
     parquet_read = {
       path <- file.path(tmp, "read.parquet")
       tbl <- tbl_gpu(mr_data(sizes$parquet_rows, 1e3), lazy = FALSE)
+      mr_note_stream(state)
       write_parquet_gpu(tbl, path)
       rm(tbl)
       gc(verbose = FALSE)
@@ -383,23 +612,57 @@ mr_workload <- function(name, sizes, tmp) {
       list(run = function() read_parquet_gpu(path, lazy = FALSE))
     },
     fragment = {
-      # Tables of alternating size (frag_mb and 3 * frag_mb), every other one
-      # dropped, then one table larger than any hole it left.
+      # Does a request that no hole can serve make the resource grow? Tables of
+      # alternating size (frag_mb = S and 3 * S) fill the reservation, then enough
+      # filler that what was never handed out is smaller than the request. Every
+      # other table (the six S ones) is dropped: the holes add up to twice the
+      # request but each is a third of it, and live L tables sit between them. One
+      # table of 3 * S, the request, follows. The reservation is read just before
+      # and just after it: unchanged means the freed memory was reused, larger
+      # that the resource took more from the device although 6 * S were free.
+      # The readings go to state$fragment (bytes; NA under "cuda", which has no
+      # reservation to read).
       doubles <- function(mb) numeric(as.integer(mb * 1e6 / 8))
       host <- list(small = data.frame(x = doubles(sizes$frag_mb)),
-                   large = data.frame(x = doubles(3 * sizes$frag_mb)),
-                   big = data.frame(x = doubles(3 * sizes$frag_mb)))
+                   large = data.frame(x = doubles(3 * sizes$frag_mb)))
       list(run = function() {
+        snap <- function() {
+          gpu_sync()
+          gpu_memory_state()
+        }
+        unused <- function(m) m$pool_bytes - m$pool_used_bytes
+        request <- 3 * sizes$frag_mb * 1e6
+        s0 <- snap()
         kept <- vector("list", 12L)
         for (i in seq_along(kept)) {
           kept[[i]] <- tbl_gpu(if (i %% 2L == 1L) host$small else host$large, lazy = FALSE)
         }
-        gpu_sync()
+        s1 <- snap()
+        filler <- list()
+        u <- unused(s1)
+        cap <- if (is.na(u)) 0L else as.integer(u / (sizes$frag_mb * 1e6)) + 4L
+        while (!is.na(u) && u >= request && length(filler) < cap) {
+          filler[[length(filler) + 1L]] <- tbl_gpu(host$small, lazy = FALSE)
+          s2 <- snap()
+          u <- unused(s2)
+        }
+        s2 <- snap()
         kept[seq(1L, 12L, by = 2L)] <- list(NULL)
         gc(verbose = FALSE)
-        gpu_sync()
-        kept$big <- tbl_gpu(host$big, lazy = FALSE)
-        gpu_sync()
+        gc(verbose = FALSE)
+        s3 <- snap()
+        kept$request <- tbl_gpu(host$large, lazy = FALSE)
+        s4 <- snap()
+        kept$filler <- filler
+        state$fragment <- data.frame(
+          metric = c("reserved_start_bytes", "reserved_after_tables_bytes", "filler_bytes",
+                     "never_used_bytes", "holes_bytes", "each_hole_bytes", "request_bytes",
+                     "request_reserved_before_bytes", "request_reserved_after_bytes"),
+          bytes = c(s0$pool_bytes, s1$pool_bytes, s2$pool_used_bytes - s1$pool_used_bytes,
+                    unused(s2), s2$pool_used_bytes - s3$pool_used_bytes,
+                    (s2$pool_used_bytes - s3$pool_used_bytes) / 6,
+                    s4$pool_used_bytes - s3$pool_used_bytes, s3$pool_bytes, s4$pool_bytes),
+          stringsAsFactors = FALSE)
         kept
       })
     },
@@ -419,7 +682,7 @@ mr_verb_calls <- function(tbl, dim) {
     join = function() dplyr::left_join(tbl, dim, by = "k"))
 }
 
-mr_child_verbs <- function(sizes, tmp, workloads) {
+mr_child_verbs <- function(sizes, tmp, workloads, io, root, state) {
   verbs <- if (is.null(workloads)) mr_verbs() else intersect(mr_verbs(), workloads)
   n <- as.integer(sizes$verb_rows)
   tbl <- tbl_gpu(mr_data(n, 10L), lazy = FALSE)
@@ -427,25 +690,35 @@ mr_child_verbs <- function(sizes, tmp, workloads) {
   calls <- mr_verb_calls(tbl, dim)[verbs]
   gpu_sync()
 
+  # the six verbs interleaved: batch b of every verb before batch b + 1
   collect <- function(phase, ks) {
-    out <- lapply(verbs, function(v) {
-      t <- mr_time(calls[[v]], sizes$warmup, sizes$batches, k = ks[[v]])
-      cbind(data.frame(task = "verbs", workload = v, phase = phase), t)
-    })
-    do.call(rbind, out)
+    t <- mr_time_interleaved(calls, sizes$warmup, sizes$batches, ks = ks)
+    data.frame(task = "verbs", workload = t$workload, phase = phase, batch = t$batch,
+               seconds = t$seconds, calls = t$calls)
   }
-  fresh <- collect("fresh", list())
+  fresh <- collect("fresh", NULL)
   ks <- stats::setNames(lapply(verbs, function(v) fresh$calls[fresh$workload == v][[1L]]), verbs)
 
   # parquet IO: under forked streams this is where libcudf forks its streams
+  state$threads_before_io <- mr_threads()
   path <- file.path(tmp, "io.parquet")
-  io <- tbl_gpu(mr_data(sizes$io_rows, 1e3), lazy = FALSE)
-  write_parquet_gpu(io, path)
+  io_tbl <- tbl_gpu(mr_data(sizes$io_rows, 1e3), lazy = FALSE)
+  mr_note_stream(state)
+  t_io <- proc.time()[["elapsed"]]
+  write_parquet_gpu(io_tbl, path)
   back <- read_parquet_gpu(path, lazy = FALSE)
   gpu_sync()
-  rm(io, back)
+  rm(io_tbl, back)
   gc(verbose = FALSE)
   gpu_sync()
+  state$io_seconds <- proc.time()[["elapsed"]] - t_io
+  if (identical(io, "suite")) {
+    mr_run_io_suite(root, state)
+    state$io_seconds <- proc.time()[["elapsed"]] - t_io
+    gc(verbose = FALSE)
+    gpu_sync()
+  }
+  state$threads_after_io <- mr_threads()
 
   after <- collect("after_io", ks)
   out <- rbind(fresh, after)
@@ -453,10 +726,10 @@ mr_child_verbs <- function(sizes, tmp, workloads) {
   out
 }
 
-mr_child_workloads <- function(sizes, tmp, workloads) {
+mr_child_workloads <- function(sizes, tmp, workloads, state) {
   names <- if (is.null(workloads)) mr_workloads() else intersect(mr_workloads(), workloads)
   out <- lapply(names, function(name) {
-    w <- mr_workload(name, sizes, tmp)
+    w <- mr_workload(name, sizes, tmp, state)
     gpu_sync()
     t <- mr_time(w$run, sizes$warmup, sizes$batches)
     rm(w)
@@ -471,14 +744,20 @@ mr_child_workloads <- function(sizes, tmp, workloads) {
 
 # For each workload: what the resource reserved, what the workload peaked at, what
 # is still taken after the tables are dropped and what gpu_gc() hands back.
-mr_child_memory <- function(sizes, tmp, workloads) {
+# `reserved_before_bytes` is read after a gpu_gc(), which trims async's initial
+# reservation (cuplyr.pool_initial) and leaves the pool's alone: under async it is
+# 0, under pool the 1 GiB it reserved at load. `held_after_gc_bytes` is the fall in
+# the device's free memory, so it is device-wide: a few MB that neither resource owns
+# (the CUDA context, other processes) are in it. The "fragment" unit also leaves
+# state$fragment, see mr_workload().
+mr_child_memory <- function(sizes, tmp, workloads, state) {
   names <- if (is.null(workloads)) mr_task_units("memory") else workloads
   out <- lapply(names, function(name) {
     gpu_gc(aggressive = FALSE)
     before <- gpu_memory_state()
     # the inputs are built inside the window, so the peak counts them
     tracked <- gpu_alloc_tracking({
-      w <- mr_workload(name, sizes, tmp)
+      w <- mr_workload(name, sizes, tmp, state)
       held <- w$run()
       gpu_sync()
       NULL
