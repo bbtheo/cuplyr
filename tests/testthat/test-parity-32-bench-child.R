@@ -29,12 +29,16 @@ mr32c_lib <- function() {
 # The children allocate from the device, not from this process's resource,
 # which caches what earlier tests freed: hand it back first
 # (gpu_free_for_child(), helper-memory.R, returns the device's free bytes then).
-mr32c_skip_unless_child_fits <- function(bytes = 3e9) {
+# A child needs its CUDA context and the resource's initial reservation (up to
+# 1 GiB). The message starts like skip_if_insufficient_gpu_memory()'s, so a skip
+# next to the suite's parallel shards counts as an error rather than vanishing.
+mr32c_skip_unless_child_fits <- function(bytes = 2e9) {
   skip_if_no_gpu()
   skip_if_not_installed("callr")
   free <- gpu_free_for_child()
   if (is.na(free) || free < bytes) {
-    skip(sprintf("needs %.1f GB free on the device, %.1f GB free", bytes / 1e9, free / 1e9))
+    skip(sprintf("Insufficient GPU memory: need %.1f GB free on the device for a child, have %.1f GB",
+                 bytes / 1e9, free / 1e9))
   }
 }
 
