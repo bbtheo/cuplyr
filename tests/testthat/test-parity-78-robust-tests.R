@@ -217,6 +217,10 @@ p78_device_allow <- c(
     "range checks of one reading",
   "test-gpu-info.R :: Multiple calls to gpu_details() return consistent info" =
     "two back-to-back readings within 10% of the card (1.2 GB here)",
+  "test-parity-76-device-query.R :: gpu_details() reports no GPU and the CUDA error, not a 0-byte device" =
+    "NA or NULL under the injected query error, plus total_memory > 0",
+  "test-parity-76-device-query.R :: gpu_memory_state() reports no memory figures while the query fails" =
+    "NA under the injected query error",
   "test-parity-F56-alloc-tracking.R :: f56_used" =
     "only in a failure message of the tracking test",
   "test-parity-F57-pool.R :: f57_state_fn" =

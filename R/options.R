@@ -39,6 +39,15 @@ opt_unset_na <- function(blank = FALSE, guard = TRUE) {
     if (guard && !is.atomic(x)) {
       return(FALSE)
     }
+    if (!is.atomic(x)) {
+      # (only a list has a first element to test; a list holding a function or
+      # a symbol is not NA, and testing it must not warn)
+      if (!is.list(x)) {
+        return(FALSE)
+      }
+      x1 <- x[[1L]]
+      return(is.atomic(x1) && length(x1) == 1L && is.na(x1))
+    }
     is.na(x[[1L]]) || (blank && is.character(x) && !nzchar(trimws(x[[1L]])))
   }
 }
@@ -78,7 +87,8 @@ opt_choice <- function(allowed, alias = NULL, fold = FALSE, first = FALSE) {
   force(first)
   function(x, env = FALSE) {
     if (first && (is.atomic(x) || is.list(x)) && length(x) >= 1L) {
-      x <- as.character(x)[1L]
+      # (a list holding a function, a call or a symbol can't be read as text)
+      x <- tryCatch(suppressWarnings(as.character(x)[1L]), error = function(e) NA_character_)
     }
     if (is.character(x) && length(x) == 1L && !is.na(x)) {
       if (fold) {
@@ -104,7 +114,19 @@ opt_parse_pool <- function(x, env = FALSE) {
   if (isFALSE(x)) {
     return(FALSE)
   }
-  flag <- tolower(trimws(as.character(x[[1L]])))
+  if (length(x) == 0L || !(is.atomic(x) || is.list(x))) {
+    return(cuplyr_invalid)
+  }
+  # (a list reads as its first element, as before; a list holding a function
+  # or a symbol has no flag to read)
+  first <- x[[1L]]
+  if (!is.atomic(first) || length(first) != 1L) {
+    return(cuplyr_invalid)
+  }
+  flag <- tolower(trimws(as.character(first)))
+  if (is.na(flag)) {
+    return(cuplyr_invalid)
+  }
   if (flag %in% c("0", "false", "no", "off")) {
     FALSE
   } else if (flag %in% c("1", "true", "yes", "on")) {

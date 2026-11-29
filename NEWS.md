@@ -1,5 +1,20 @@
 # cuplyr (development version)
 
+* cuplyr now requires dplyr 1.2.0 or later, the release that added
+  `filter_out()` (#76).
+
+* `has_gpu()` is `FALSE` when a device is found but its memory can't be
+  queried (exclusive mode, a busy or full device), and `gpu_details()` and
+  `show_gpu()` report the CUDA error instead of a GPU with 0 bytes. The start-up
+  message and the out-of-memory error name the failed query too, and the
+  out-of-memory error no longer advises freeing tables when the device itself
+  can't be queried (#76).
+
+* Reading `cuplyr.memory_pool` or `cuplyr.memory_resource` never fails: a value
+  that can't be read (a function, a symbol, a call) is reported as an invalid
+  option and the default is used, instead of loading cuplyr without a memory
+  resource (#76).
+
 * The vignettes installed with cuplyr now show real output, from a run on a
   GPU, and building or reading them needs no GPU. Help-page examples that need
   a GPU are skipped on a machine without one (#138).

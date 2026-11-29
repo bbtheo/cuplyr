@@ -47,7 +47,7 @@ requirements:
     # minimum versions. Rcpp is also in LinkingTo.
     - r-base >=4.3.0
     - r-rcpp >=1.0.12
-    - r-dplyr >=1.1.0
+    - r-dplyr >=1.2.0
     - r-rlang >=1.1.0
     - r-vctrs >=0.6.0
     - r-cli >=3.6.0
@@ -77,7 +77,7 @@ requirements:
     # the build's patch release (4.5.3).
     - r-base
     - r-rcpp >=1.0.12
-    - r-dplyr >=1.1.0
+    - r-dplyr >=1.2.0
     - r-rlang >=1.1.0
     - r-vctrs >=0.6.0
     - r-cli >=3.6.0

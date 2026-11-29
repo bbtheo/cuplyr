@@ -100,6 +100,12 @@ NULL
       "GPU: ", info$name, " (", info$compute_capability, ")\n",
       "Memory: ", free_gb, " GB free / ", total_gb, " GB total"
     )
+  } else if (is.character(info$error) && length(info$error) == 1L) {
+    msg <- paste0(
+      "cuplyr: GPU-accelerated data manipulation\n",
+      "WARNING: A GPU was found but its memory could not be queried (", info$error,
+      "). Package will not function correctly."
+    )
   } else {
     msg <- paste0(
       "cuplyr: GPU-accelerated data manipulation\n",
