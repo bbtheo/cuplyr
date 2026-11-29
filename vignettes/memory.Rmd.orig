@@ -237,11 +237,11 @@ in milliseconds per call:
 |---|---|---|---|
 | 1e6-row lazy pipeline (`filter()`, `mutate()`, `group_by()`, `summarise()`, `collect()`) | 1.78 [1.76-2.25] | 1.74 [1.71-1.83] | 1.03 [1.00-1.23] |
 | `inner_join()`, 1e7 rows by 1e6 keys | 37.2 [37.2-38.0] | 37.0 [36.9-37.0] | 1.01 [1.01-1.03] |
-| `group_by()` and `summarise()`, 1e7 rows into 1e5 groups | 3.07 [3.07-3.53] | 3.03 [3.02-3.04] | 1.01 [1.01-1.16] |
+| `group_by()` and `summarise()`, 1e7 rows into 1e5 groups | 3.07 [3.06-3.53] | 3.03 [3.02-3.04] | 1.01 [1.01-1.16] |
 | `arrange()`, 1e7 rows | 21.6 [21.6-21.7] | 21.6 [21.6-21.7] | 1.00 [1.00-1.00] |
 | README workflow, 25M rows by 6 columns | 12.9 [12.8-14.0] | 12.8 [12.8-12.8] | 1.01 [1.00-1.09] |
 | `write_parquet_gpu()`, 1e7 rows by 3 columns | 101 [99.6-112] | 101 [99.8-102] | 1.00 [0.99-1.11] |
-| `read_parquet_gpu()`, same file, page cache warm | 24.2 [24.1-25.3] | 24.1 [24.0-24.2] | 1.01 [1.00-1.05] |
+| `read_parquet_gpu()`, a file of the same shape, page cache warm | 24.2 [24.1-25.3] | 24.1 [24.0-24.2] | 1.01 [1.00-1.05] |
 
 **Memory.** In megabytes, for one run of each workload (two processes per
 resource gave the same numbers to the megabyte). "Reserved" is what the
@@ -262,8 +262,9 @@ resource holds from the device after the run, with the tables still held.
 **Fragmentation.** Twelve tables of alternating size (six of 64 MB, six of
 192 MB) are allocated, then enough filler that less than the request is left
 never handed out (7.5 MB under `async`, 163 MB under `pool`). The six 64 MB tables are
-dropped. That leaves 384 MB free, but in six holes of 64 MB, each between live
-tables. Then one 192 MB table is allocated. Under `async` the reservation was
+dropped. That leaves 384 MB free, in the pool as six holes of 64 MB, each between
+live tables (where CUDA places them under `async` can't be seen). Then one 192 MB
+table is allocated. Under `async` the reservation was
 1,544 MB before the request and 1,544 MB after: the free memory was reused. Under
 `pool` it was 2,147 MB before and 4,295 MB after: no hole could take 192 MB, so
 the pool doubled, although 547 MB inside it were free.
@@ -277,9 +278,12 @@ What the tables say:
   that reaches below 1 comes from a single pair in which the pool's process was
   slower than its other five. The same ratios hold with libcudf's stream-pool
   switch on or off (last bullet).
-* **Real sizes.** From 1e6 rows up the two tie within 1-3% in the median pair, and
-  the ranges are wider than the difference. A call takes 1.8 to 100 ms here, so
-  0.01 to 0.1 ms of allocation cost no longer shows.
+* **Real sizes.** From 1e6 rows up `async` was slower than the pool in all six
+  pairs on five of the seven workloads, by 0.5-3% in the median pair (the
+  pipeline 3%, group-by 1.5%, the join, the README workflow and the parquet read
+  under 1%); `arrange()` and the parquet write tied. The gap is consistent but far
+  below the 5% that would have made the pool the better default. A call takes 1.8
+  to 100 ms here, so 0.01 to 0.1 ms of allocation cost hardly shows.
 * **Reservation.** Both resources start with a reservation of 1 GiB
   (`cuplyr.pool_initial`). The `async` numbers are after `gpu_gc()` trimmed that
   initial reservation, so they show what a workload needed: its peak plus up to
@@ -290,25 +294,33 @@ What the tables say:
 * **Fragmentation.** In this one deliberate pattern the pool took 2.1 GB more from
   the device to place a 192 MB table and `async` took nothing. It shows that the
   pool can grow while memory is free, not how often that happens.
-* **Streams.** On RAPIDS 25.12 a probe found `async` verbs 1-8% slower once
-  parquet IO had forked CUDA streams, which is why cuplyr sets
-  `LIBCUDF_USE_DEBUG_STREAM_POOL` when it loads. With RAPIDS 26.10 the six verbs
-  were timed fresh and again after parquet IO, with the switch on (the default)
-  and off, in the same pairs. After one write and one read of 1e6 rows, no verb's
-  median moved by more than about 1%, with the switch on or off, under `async` or
-  the pool. After a heavier step, cuplyr's own parquet test files run in the
-  process (106 tests, which take it from 6 to 16 threads whichever way the switch
-  is set; 4 pairs), every verb but `select()` was 2-5% slower than before it, with
-  the switch on or off, under `async` or the pool. With the switch off `async`
-  lost a further 1-2% on all six verbs in the median pair (individual pairs from 3%
-  faster to 3% slower), the pool 0-1%. So the slowdown of 25.12 is much smaller on
-  26.10, close to what this measurement can resolve, and cuplyr still sets the
-  switch.
+* **Streams.** cuplyr sets `LIBCUDF_USE_DEBUG_STREAM_POOL` when it loads, so
+  that libcudf runs parquet IO on the default stream instead of forking streams.
+  On RAPIDS 25.12, which cuplyr no longer supports, a probe without the switch
+  had found `async` verbs 1-8% slower after cuplyr's main parquet test file
+  (`test-io-parquet.R`) than before it. With RAPIDS 26.10 the six verbs were
+  timed fresh and again after parquet IO in each process, with the switch on
+  (the default) and off, in the same pairs of processes. After one write and one
+  read of 1e6 rows no verb's median moved by more than about 1%, under either
+  resource, switch on or off. The heavier step was cuplyr's parquet test files, run in the
+  process (106 tests, which take it from 6 to 16 threads whichever way the
+  switch is set; 4 pairs). With the switch off, as in the older probe, `async`
+  verbs were then 4-5% slower than fresh (`select()` 2%). With it on they were
+  2-4% slower (`select()` 1%), and the pool's verbs 2-3% (`select()` 0%), so
+  most of that rise doesn't come from forked streams. Whether it is new in 26.10
+  or comes from the heavier step (the older probe ran only `test-io-parquet.R`)
+  this measurement can't tell. What the switch itself is worth is the quotient
+  of the two settings' slowdowns within a pair: turning it off cost `async` a
+  further 0.5-1.5% in the median pair (single pairs from 3% faster to 3% slower)
+  and the pool 0-1%. In every pair the processes with the switch on ran before
+  those with it off, so this small difference is also tied to run order. cuplyr
+  keeps setting the switch.
 
 ### async, pool and cuda (2026-10-23)
 
-The first measurement, taken on 2026-10-23 with cuplyr 0.1.1.9000 and RAPIDS
-25.12 on the same card, which also covers `cuda` and a release threshold of 0.
+The first measurement, taken on 2026-10-23 with cuplyr 0.1.1.9000 on the same
+card and RAPIDS 25.12, which cuplyr no longer supports. It also covers `cuda` and
+a release threshold of 0.
 Each number is the median of 3 fresh R processes per configuration.
 
 The columns are `async` as shipped, `async` with `cuplyr.release_threshold = 0`,
@@ -340,7 +352,8 @@ dropping the table, running `gc()` and synchronising. The last row is
 
 * Default `async` and `pool` were within 1% of each other on the small mutate
   (0.85 and 0.84 ms) and tied on the two larger workloads; three processes can't
-  resolve the 1-3% that the newer measurement above finds on small tables. Plain
+  resolve the 3-6% (8% on the join, `select()` tying) that the newer measurement
+  above finds on small tables. Plain
   `cuda` is slower at 1e6 rows (4.1 ms) and about 25% slower on the 25M-row
   workflow (18.0 ms).
 * `async` with `release_threshold = 0` keeps nothing after a synchronisation,
