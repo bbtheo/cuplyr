@@ -311,6 +311,17 @@ colwise_calls_cur <- function(expr) {
 # tbl_ptype(): dplyr's `_if` verbs pull every column to test `.p` on it
 # =============================================================================
 
+# TRUE iff frame `n` is dplyr's internal `tbl_if_vars()`: a closure of dplyr's
+# namespace that was called by that name (dplyr's other caller of tbl_ptype(),
+# `with_groups()`, and a user's own function of that name, don't qualify).
+colwise_called_by_tbl_if_vars <- function(n) {
+  if (n < 1L) return(FALSE)
+  fn <- sys.function(n)
+  env <- environment(fn)
+  !is.null(env) && identical(topenv(env), asNamespace("dplyr")) &&
+    identical(sys.call(n)[[1L]], as.name("tbl_if_vars"))
+}
+
 #' Prototype of a GPU table for dplyr's `_if` verbs
 #'
 #' `dplyr::tbl_if_vars()` (behind `mutate_if()`, `select_if()`, ...) calls
@@ -325,8 +336,7 @@ colwise_calls_cur <- function(expr) {
 #' @export
 #' @keywords internal
 tbl_ptype.tbl_gpu <- function(.data) {
-  caller <- tryCatch(sys.function(sys.parent()), error = function(e) NULL)
-  if (!identical(caller, utils::getFromNamespace("tbl_if_vars", "dplyr"))) {
+  if (!colwise_called_by_tbl_if_vars(sys.parent())) {
     return(.data)
   }
   frame <- parent.frame()

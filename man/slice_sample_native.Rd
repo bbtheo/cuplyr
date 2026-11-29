@@ -36,12 +36,12 @@ consume R's global RNG state the same way real dplyr does), so there is
 nothing left for a lazy AST/optimizer to defer.
 }
 \details{
-Semantics checked against dplyr 1.2.1 (\code{dplyr:::slice_sample.data.frame},
-\code{dplyr:::sample_int}, \code{dplyr:::get_slice_size},
-\code{dplyr:::compute_by_groups}):
+Semantics checked against dplyr 1.2.1 (dplyr's internal \code{slice_sample.data.frame},
+dplyr's internal \code{sample_int}, dplyr's internal \code{get_slice_size},
+dplyr's internal \code{compute_by_groups}):
 \itemize{
 \item Ungrouped: exactly one \code{sample.int(nrow, size, replace = replace)}
-call (\code{dplyr:::sample_int}'s own body: \code{if (size == 0L) integer(0) else sample.int(n, size, prob = wt, replace = replace)}, \code{wt} always
+call (dplyr's internal \code{sample_int}'s own body: \code{if (size == 0L) integer(0) else sample.int(n, size, prob = wt, replace = replace)}, \code{wt} always
 \code{NULL} here since \verb{weight_by=} never reaches this function -- see
 below).
 \item \code{group_by()}-grouped: dplyr iterates groups in ascending group-key
@@ -64,7 +64,7 @@ Implemented with \code{vctrs::vec_group_loc()} directly (the function
 diverge. Output is always ungrouped, as \verb{by=} always is.
 \item \verb{n=}/\verb{prop=} resolution: see \code{compute_slice_sample_size()}'s own
 docs for the exact (and slightly asymmetric) \verb{replace=}-dependent
-clamp rule, checked against \code{dplyr:::get_slice_size()}'s source.
+clamp rule, checked against dplyr's internal \code{get_slice_size()}'s source.
 Oversampling \code{n} without \code{replace} does not error -- it silently
 clamps to the table's (or group's) own row count, same as
 \code{slice_head()}/\code{slice_tail()}.

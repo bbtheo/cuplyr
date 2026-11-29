@@ -7,7 +7,7 @@
 abort_join(message, class)
 }
 \description{
-Mirrors \code{dplyr:::stop_join()}/\code{dplyr:::stop_dplyr()}: the final class
+Mirrors dplyr's internal \code{stop_join()}/dplyr's internal \code{stop_dplyr()}: the final class
 vector is \code{c(class, "dplyr_error_join", "dplyr_error")}, with
 \code{rlang::abort()} appending \code{"rlang_error"}/\code{"error"}/\code{"condition"}.
 No \code{call} is threaded through (unlike dplyr's own \code{error_call} -- the

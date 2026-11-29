@@ -3,7 +3,7 @@
 \name{build_join_output_info}
 \alias{build_join_output_info}
 \title{Compute a join's output column names/types/origin, mirroring
-\code{dplyr:::join_cols()} exactly}
+dplyr's internal \code{join_cols()} exactly}
 \usage{
 build_join_output_info(
   left_schema,
@@ -15,7 +15,7 @@ build_join_output_info(
 }
 \description{
 Ported directly from dplyr 1.2.1's own \code{join_cols()} (verified via
-\code{body(dplyr:::join_cols)}), specialized to this package's always-resolved
+the body of dplyr's internal \code{join_cols()}), specialized to this package's always-resolved
 \code{keep} (never \code{NULL} here -- every join verb calls \code{resolve_join_keep()}
 first, which returns \code{FALSE} for both the real
 \code{NULL} default AND a legal explicit \code{FALSE}; see its own roxygen for why
@@ -28,7 +28,7 @@ the right table -- reproduces e.g. \code{join_by(a)} + \code{keep = TRUE} giving
 \code{a.x}/\code{a.y} for BOTH copies of the shared key.
 
 \code{keep != TRUE} (the \code{NULL}-default/legal-\code{FALSE} case): PER CONDITION,
-mirroring \code{dplyr:::join_cols()}'s own \code{is_null(keep)} branch exactly
+mirroring dplyr's internal \code{join_cols()}'s own \code{is_null(keep)} branch exactly
 (this branch, not a whole-join TRUE/FALSE collapse, governs the real
 \code{keep = NULL} default in dplyr 1.2.1: \code{join_by(c == d, a >= b)} drops \code{d}
 but keeps both \code{a} and \code{b}). \code{is_eq <- join_spec$op == "=="} selects which condition PAIRS

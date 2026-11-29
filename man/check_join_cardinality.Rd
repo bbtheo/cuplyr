@@ -34,7 +34,7 @@ warning) is ALWAYS evaluated before \verb{unmatched=}, and within
 \verb{unmatched=}, the x-side check (\code{no_match}, "each row of x must have a
 match") always fires before the y-side check (\code{remaining}, "each row of
 y must be matched"). Per-join-type applicability of the unmatched checks
-mirrors \code{dplyr:::standardise_join_no_match()}/
+mirrors dplyr's internal \code{standardise_join_no_match()}/
 \code{standardise_join_remaining()}: x-side applies to \code{inner}/\code{right} (the
 join types where a genuinely-unmatched x row can be silently dropped),
 y-side applies to \code{inner}/\code{left} (where a genuinely-unmatched y row can
