@@ -403,3 +403,57 @@ test_that("the footer pass names the columns of the later fixtures", {
     expect_identical(sort(got$columns), sort(want[[f]]), info = f)
   }
 })
+
+# ---------------------------------------------------------------------------
+# Null counts (added after the second review)
+# ---------------------------------------------------------------------------
+# The reader also skips a row group whose null_count equals its num_values (all
+# null) for every pushed comparison, and stops the read when null_count is
+# above num_values. Row group 2 (10, 11, 12, no nulls) of:
+#   nullcount_all_stats   i, k, dt, ts: null_count 3 = num_values, bounds present
+#   nullcount_over_stats  i: null_count 4 > num_values 3
+
+test_that("a null count that contradicts the chunk's values or bounds keeps its column above the scan", {
+  skip_if_no_gpu()
+  skip_if_not_installed("bit64")
+  a <- "nullcount_all_stats.parquet"
+  o <- "nullcount_over_stats.parquet"
+  pq33_expect_cases(list(
+    pq33_case(a, i == 11L),
+    pq33_case(a, i >= 11L),
+    pq33_case(a, i > 5L),
+    pq33_case(a, i <= 10L),
+    pq33_case(a, !is.na(i)),
+    pq33_case(a, k == !!pq33_k(11)),
+    pq33_case(a, !is.na(k)),
+    pq33_case(a, dt == !!pq33_dt(10)),
+    pq33_case(a, ts == !!pq33_ts(10)),
+    pq33_case(a, id > 6L, pushed = "id", skips = TRUE),
+    pq33_case(o, i == 11L),
+    pq33_case(o, i > 5L),
+    pq33_case(o, k >= !!pq33_k(10), pushed = "k", skips = TRUE),
+    pq33_case(o, id > 6L, pushed = "id", skips = TRUE)
+  ))
+  for (f in c(a, o)) {
+    got <- parquet_stats_untrusted(pq33_footer(pq_fixture(f)))
+    expect_identical(got$parsed, TRUE, info = f)
+    expect_identical(sort(got$columns), sort(if (f == a) c("i", "k", "dt", "ts") else "i"), info = f)
+  }
+})
+
+test_that("nothing is pushed into a read of several files when one footer doesn't parse", {
+  skip_if_no_gpu()
+  files <- c("no_null_count_stats.parquet", "swapped_path_stats.parquet")
+  cases <- list(pq33_case(files, id > 6L), pq33_case(files, i >= 10L))
+  got <- pq33_run_in_child(cases)
+  if (is.null(got)) return(invisible())
+  for (j in seq_along(cases)) {
+    info <- rlang::expr_text(cases[[j]]$q[[1L]])
+    for (route in c("on", "off", "eager")) expect_null(got[[j]][[route]]$error, info = paste(info, route))
+    expect_identical(got[[j]]$on$ids, got[[j]]$off$ids, info = info)
+    expect_identical(got[[j]]$on$ids, got[[j]]$eager$ids, info = info)
+    expect_length(got[[j]]$on$read$predicates, 0L)
+  }
+  # the first file's rows and the second's (whose `id` chunk holds day counts)
+  expect_identical(got[[1L]]$off$ids, c(7:9, 18262L, 18264L, 18271L, 18272L, 18273L))
+})
