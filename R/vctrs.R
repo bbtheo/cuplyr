@@ -160,11 +160,12 @@ vctrs_lookup_source <- function(id) {
 # --- strong pins scoped to a vctrs call ------------------------------------
 
 # vctrs generics (UseMethod dispatchers). Their frames end as soon as the
-# method returns, so they are never the scope a pin should live in.
+# method returns, so they are never the scope a pin should live in. All are
+# vctrs exports, read with getExportedValue().
 vctrs_generic_names <- c(
   "vec_proxy", "vec_restore", "vec_cast", "vec_ptype2", "vec_proxy_equal",
   "vec_proxy_compare", "vec_proxy_order", "vec_ptype_abbr", "vec_ptype_full",
-  "vec_proxy_assign", "obj_print_data"
+  "obj_print_data"
 )
 
 # Index (into sys.frames()) of the innermost non-generic vctrs closure on the
@@ -193,7 +194,7 @@ vctrs_entry_frame <- function(from) {
       next
     }
     if (is.null(generics)) {
-      generics <- lapply(vctrs_generic_names, function(nm) ns[[nm]])
+      generics <- lapply(vctrs_generic_names, getExportedValue, ns = "vctrs")
     }
     if (!any(vapply(generics, identical, logical(1), fn))) {
       return(i)
@@ -464,11 +465,11 @@ vctrs_dplyr_binder <- function(x, entry) {
     if (direct) {
       return(NULL)
     }
-    if (identical(fn, dns$dataframe_ish)) {
+    in_dplyr <- is.function(fn) && !is.null(environment(fn)) &&
+      identical(topenv(environment(fn)), dns)
+    if (in_dplyr && identical(sys.call(p)[[1L]], as.name("dataframe_ish"))) {
       through_ish <- TRUE
-    } else if (!(identical(fn, vns$vec_is) || identical(fn, base::vapply) ||
-                 (is.function(fn) && !is.null(environment(fn)) &&
-                  identical(topenv(environment(fn)), dns)))) {
+    } else if (!(identical(fn, vns$vec_is) || identical(fn, base::vapply) || in_dplyr)) {
       return(NULL)
     }
   }

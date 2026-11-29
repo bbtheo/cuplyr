@@ -13,7 +13,7 @@ shape, and the one this window-agg family's \code{na.rm = FALSE} default (see
 \code{src/ops_window.cpp}'s "sticky-NA"-style whole-group-NA-propagation
 rule, matching R's own \code{sum()} default) is built for. But real,
 unmodified \code{dplyr::add_tally(wt = )} (a plain, non-generic dplyr
-function we don't control -- \code{dplyr:::tally_n()}) UNCONDITIONALLY emits
+function we don't control -- dplyr's internal \code{tally_n()}) UNCONDITIONALLY emits
 \verb{base::sum(<wt>, na.rm = TRUE)} as its internal \code{mutate()} dot,
 regardless of whether the weight column actually has any NAs -- so this
 2-arg shape must parse too, or \code{add_tally(wt = )} hard-errors.

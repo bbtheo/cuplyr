@@ -2047,7 +2047,7 @@ extract_quantile_probs <- function(expr, env, quo, schema = NULL) {
   if (isTRUE(names_val)) {
     # quantile()'s own label, worked out on every call (it follows
     # getOption("OutDec"), so none is kept). With the default digits it is
-    # stats:::format_perc() of one probability, written out; a given `digits`
+    # stats' internal `format_perc()` of one probability, written out; a given `digits`
     # goes through quantile() itself, whose checks (`digits >= 1`) then raise
     # the error that sends the call to dplyr, which raises its own; so does a
     # warning (`digits` past 50), which dplyr then gives.

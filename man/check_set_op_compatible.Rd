@@ -15,7 +15,7 @@ A list with \verb{$target_schema} (unified schema, x's names/order),
 \code{Date} next to a non-UTC \code{POSIXct}) and \verb{$fallback_reason}.
 }
 \description{
-Mirrors \code{dplyr:::is_compatible()} (checked against dplyr 1.2.1 + vctrs
+Mirrors dplyr's internal \code{is_compatible()} (checked against dplyr 1.2.1 + vctrs
 \code{vec_ptype2()}): same column count, same column name set (order
 tolerated), and a per-column common type, via
 \code{resolve_common_col_type()} (R/bind.R), the same ladder \code{bind_rows()}'s

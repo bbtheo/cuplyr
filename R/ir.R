@@ -1862,7 +1862,7 @@ ir_parse_expr <- function(expr, env, schema, allow_vector = FALSE) {
   # by unquoting an already-captured quosure into another call, e.g.
   # `rlang::expr(base::sum(!!wt, na.rm = TRUE))` where `wt <-
   # rlang::enquo(wt_arg)` (exactly what real, unmodified
-  # `dplyr:::tally_n()` does for `add_tally(wt = )`/`add_count(wt = )`'s
+  # dplyr's internal `tally_n()` does for `add_tally(wt = )`/`add_count(wt = )`'s
   # internal `mutate()` call, Phase 5 task W9) -- `!!wt` splices the
   # quosure OBJECT itself into that argument position (a one-sided
   # formula, `is.call()`-true but with head `` ` ~` ``, not the wrapped
@@ -4218,7 +4218,7 @@ ir_parse_roll_na_rm <- function(na_rm_expr, env, schema) {
 #' Parse `ntile(x = row_number(), n)`
 #'
 #' Fully desugars at parse time into dplyr's own `ntile()` algorithm
-#' (verified against `dplyr:::ntile`'s actual body, not just its docs;
+#' (verified against dplyr's internal `ntile`'s actual body, not just its docs;
 #' cross-checked numerically against a battery of cases including ties, a
 #' non-multiple group size, all-`NA`, and a zero-row input) expressed in
 #' plain IR plus two nested window calls -- `row_number(x)` (or bare
@@ -4344,7 +4344,7 @@ ir_parse_ntile <- function(expr, env, schema) {
 #' `src/ops_window.cpp`'s "sticky-NA"-style whole-group-NA-propagation
 #' rule, matching R's own `sum()` default) is built for. But real,
 #' unmodified `dplyr::add_tally(wt = )` (a plain, non-generic dplyr
-#' function we don't control -- `dplyr:::tally_n()`) UNCONDITIONALLY emits
+#' function we don't control -- dplyr's internal `tally_n()`) UNCONDITIONALLY emits
 #' `base::sum(<wt>, na.rm = TRUE)` as its internal `mutate()` dot,
 #' regardless of whether the weight column actually has any NAs -- so this
 #' 2-arg shape must parse too, or `add_tally(wt = )` hard-errors.
@@ -7634,7 +7634,7 @@ ir_call_registry <- list(
   # own op name at all) ---
 
   # `near(x, y, tol = .Machine$double.eps^0.5)`: verified against dplyr's
-  # own source (`dplyr:::near`) -- `abs(x - y) < tol`, nothing more. Always
+  # own source (dplyr's internal `near`) -- `abs(x - y) < tol`, nothing more. Always
   # desugared at parse time (like `between`/`log2`/`log10` above), so "near"
   # never reaches lowering under its own op name.
   "near" = list(
