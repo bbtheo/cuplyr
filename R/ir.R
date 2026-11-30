@@ -2457,6 +2457,113 @@ ir_rewrite_group_scalar <- function(ir, schema) {
   walk(ir)
 }
 
+# #126: the plain arithmetic/comparison dot. Most dots a verb gets are a few
+# columns of one numeric type or another and number literals under `+ - * /`
+# and the six comparisons (`x * 2 + y`, `x > 0.5`). For those, ir_parse_expr()
+# + ir_infer_type() + ir_has_window() + the factor and zone checks are a fixed
+# 60 us that always end the same way, and ir_parse_simple() builds the very same
+# IR and type in one pass. It answers only a tree it can prove that for, and
+# gives up (NULL) on every other shape, so the general path (and its errors and
+# fallback causes) keeps them:
+#   - a call of `(`, or of an op below with two unnamed arguments, never a
+#     namespaced head, a named argument or a pronoun;
+#   - a leaf is a column of the schema typed INT32 or FLOAT64, or a finite
+#     INT32/FLOAT64 scalar with no attributes (a name that is no column is a
+#     variable, looked up in the environment; NA, NaN and Inf stay with the
+#     general path);
+#   - no call has only literals (those fold, ir_fold_literal_call());
+#   - an operand of an op is INT32 or FLOAT64, never the BOOL8 of a comparison
+#     (type_arith_op() and ir_numeric_arith_type() take the rest);
+#   - the schema is unhashed (a many-dot mutate()) and has no POSIXct column
+#     (ir_check_tz_rules() visits every call then).
+# None of the ops has a `parse` hook that changes a numeric operand
+# (ir_parse_ts_arith() and ir_parse_factor_cmp() return the plain call unless an
+# operand is a timestamp or a factor, ir_int64_retype_cmp() unless it is
+# INT64), none is in ir_native_arg_op_names (ir_check_type_operands() judges a
+# STRING operand only), and the checks of ir_call_type() for timestamp, INT64 and
+# NA operands are on types and literals this never has (a test compares both
+# paths over random trees).
+ir_simple_ops <- c("+", "-", "*", "/", "==", "!=", "<", "<=", ">", ">=")
+ir_simple_cmp_ops <- c("==", "!=", "<", "<=", ">", ">=")
+# the type of the node ir_simple_node() built last (read by its caller at once)
+.ir_simple_state <- new.env(parent = emptyenv())
+
+# @return An IR node, with its type in `.ir_simple_state$type`, or NULL
+# @keywords internal
+ir_parse_simple <- function(expr, schema) {
+  if (!is.call(expr) || !is.null(.subset2(schema, ".hash")) ||
+        match("TIMESTAMP_MICROSECONDS", .subset2(schema, "types"), 0L) > 0L) {
+    return(NULL)
+  }
+  ir <- ir_simple_node(expr, .subset2(schema, "names"), .subset2(schema, "types"))
+  # (`(x)` is the column itself, whose type keeps the schema's names)
+  if (identical(.subset2(ir, "kind"), "call")) ir
+}
+
+ir_simple_node <- function(expr, names, types) {
+  if (is.symbol(expr)) {
+    nm <- as.character(expr)
+    idx <- match(nm, names, 0L)
+    if (idx == 0L) {
+      return(NULL)
+    }
+    type <- .subset2(types, idx)
+    if (!(identical(type, "FLOAT64") || identical(type, "INT32"))) {
+      return(NULL)
+    }
+    .ir_simple_state$type <- type
+    return(ir_col(nm))
+  }
+  if (!is.call(expr)) {
+    if (length(expr) != 1L || !is.null(attributes(expr))) {
+      return(NULL)
+    }
+    type <- if (is.double(expr)) "FLOAT64" else if (is.integer(expr)) "INT32" else return(NULL)
+    if (!is.finite(expr)) {
+      return(NULL)
+    }
+    .ir_simple_state$type <- type
+    return(ir_lit(value = expr, type = type, na = FALSE))
+  }
+  head <- .subset2(expr, 1L)
+  if (!is.symbol(head) || !is.null(attr(expr, "names")) || is.object(expr)) {
+    return(NULL)
+  }
+  n <- length(expr)
+  if (n == 2L) {
+    # `(` is transparent
+    return(if (identical(head, ir_paren_sym)) ir_simple_node(.subset2(expr, 2L), names, types))
+  }
+  op <- as.character(head)
+  if (n != 3L || match(op, ir_simple_ops, 0L) == 0L) {
+    return(NULL)
+  }
+  a <- ir_simple_node(.subset2(expr, 2L), names, types)
+  if (is.null(a)) {
+    return(NULL)
+  }
+  type_a <- .ir_simple_state$type
+  b <- ir_simple_node(.subset2(expr, 3L), names, types)
+  if (is.null(b)) {
+    return(NULL)
+  }
+  type_b <- .ir_simple_state$type
+  if ((identical(type_a, "BOOL8") || identical(type_b, "BOOL8")) ||
+        (identical(.subset2(a, "kind"), "lit") && identical(.subset2(b, "kind"), "lit"))) {
+    return(NULL)
+  }
+  .ir_simple_state$type <- if (match(op, ir_simple_cmp_ops, 0L) > 0L) {
+    "BOOL8"
+  } else if (op == "/") {
+    "FLOAT64"
+  } else if (identical(type_a, "FLOAT64") || identical(type_b, "FLOAT64")) {
+    "FLOAT64"
+  } else {
+    "INT32"
+  }
+  ir_call(op, list(a, b))
+}
+
 #' Parse an rlang quosure into cuplyr IR
 #'
 #' Columns shadow the environment; any subtree with no column reference is
@@ -2487,6 +2594,12 @@ ir_parse_quo <- function(quo, schema) {
   col <- fallback_reasons$cur
   if (!is.null(col)) {
     col$cause <- NULL
+  }
+  # (a plain arithmetic/comparison tree: the IR and type the steps below end in)
+  ir <- ir_parse_simple(expr, schema)
+  if (!is.null(ir)) {
+    ir_type_memo_set(ir, schema, .ir_simple_state$type)
+    return(ir)
   }
   ir <- tryCatch(
     {
