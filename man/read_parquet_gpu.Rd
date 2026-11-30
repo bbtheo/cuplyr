@@ -105,8 +105,8 @@ error of class \code{cuplyr_error_parquet_schema_changed} naming the file and th
 difference. If only the data changed (same columns, other rows), the new data
 is read: a lazy scan sees the file as it is when the plan runs, not as it was
 when the table was made. The row count \code{nrow()} of a bare scan comes from the
-footer at the time you ask. Reading one lazy table twice reads the file
-twice.
+footer at the time you ask. Collecting one lazy table twice reads the file
+twice; a table used twice in one plan (joined with itself) is read once.
 
 A window \code{min()} or \code{max()} in \code{mutate()} or \code{filter()} over a lazy table can
 also look at the files at the verb, before \code{collect()}: it may read the footers (the row count of a plan that
@@ -176,6 +176,11 @@ reads no column or is not logical on its own: then the whole filter is
 applied after the read too.
 The answer is the same either way.
 \code{options(cuplyr.parquet_pushdown = FALSE)} turns both pushdowns off.
+A scan that one plan uses more than once (a table joined with itself) is
+read once for all its uses, so a \code{filter()} that only one use applies is
+applied after the read; when every use filters with conditions the reader
+can apply and no column read is a DECIMAL or nanosecond timestamp, each use
+reads the file with its own filter instead.
 
 Before a filter is pushed, the statistics in each file's footer are checked.
 A column whose statistics are malformed (a minimum or maximum of the wrong

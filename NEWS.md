@@ -1,23 +1,18 @@
 # cuplyr (development version)
 
-* `inner_join()`, `left_join()` and the other joins of a lazy table with
-  itself (or of a table joined again further up the plan) run the shared
-  steps once at `collect()` or `compute()`, as dplyr evaluates a table once. A
-  warning of such a step, like an integer overflow in a `mutate()`, comes once
-  instead of once per use. A lazy `read_parquet_gpu()` table joined with
-  itself is read once, unless every use filters it on columns the reader can
-  filter by and the read can't round a value (and so can't warn): each use
-  then reads the file with its own filter. A table counts as the same when it
-  is the same object: two pipelines written separately (the same `mutate()`
-  typed twice, or two `read_parquet_gpu()` calls on one file) are still two
-  evaluations, as in dplyr. A step that a verb runs on the spot runs there and
-  again where the plan uses it: the input of `filter()`, `semi_join()` or
-  `anti_join()` on a grouped table with `.drop = FALSE`, a step that runs on
-  the CPU, and the steps of `x` in a join cuplyr runs on the CPU
-  (`nest_join()`, join shapes the GPU join does not support) when `y` is not
-  `x` itself, as in `nest_join(x, filter(x, ...))`. Set operations and
-  `rows_*()` with the same table on both sides still run it twice. Results are
-  unchanged (#110).
+* `inner_join()` and the other joins of a lazy table with itself (or of a
+  table joined again further up the plan) run the shared steps once at
+  `collect()` or `compute()`, as dplyr evaluates a table once, so a warning of
+  such a step, like an integer overflow in `mutate()`, comes once. A lazy
+  `read_parquet_gpu()` table joined with itself is read once; if every use
+  filters it with a condition the reader can apply and none reads a DECIMAL or
+  nanosecond timestamp column, each use reads the file with its own filter
+  instead. Pipelines written separately stay two evaluations, as in dplyr.
+  Steps that cuplyr runs when a verb is called, before `collect()`, can still
+  run twice: for example the input of a step that runs on the CPU, of
+  `nest_join()` when `y` is built from `x`, or of `semi_join()` on a grouped
+  table with `.drop = FALSE`, and a table given twice to a set operation,
+  `rows_*()`, `bind_rows()` or `bind_cols()`. Results are unchanged (#110).
 
 * `filter()`, `mutate()`, `summarise()`, `count()` and other verbs spend less
   time in R on each call. On a 1,000-row table, `filter()` takes about 11% less
