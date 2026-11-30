@@ -20,11 +20,15 @@ namespace cuplyr {
 // Invalid bytes in an unmarked/UTF-8 string pass through unchanged (bytewise,
 // as dplyr compares them). A "bytes"-encoded string compares unequal to every
 // non-bytes string in base R, which the GPU cannot reproduce, so it is refused.
-inline std::string r_string_utf8(SEXP charsxp) {
+inline void r_refuse_bytes(SEXP charsxp) {
     if (Rf_getCharCE(charsxp) == CE_BYTES) {
         Rcpp::stop("a string in the \"bytes\" encoding cannot be sent to the GPU; "
                    "convert it first with iconv() or enc2utf8()");
     }
+}
+
+inline std::string r_string_utf8(SEXP charsxp) {
+    r_refuse_bytes(charsxp);
     const char* p = Rf_translateCharUTF8(charsxp);
     return std::string(p);
 }
