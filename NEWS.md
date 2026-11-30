@@ -29,6 +29,14 @@
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
   condition once (#109).
+
+* `paste0()` on a GPU table pastes a named `sep =` as one more value, as R
+  does, instead of using it as a separator. `paste()` and `paste0()` of a
+  single value no longer fail. `paste()` reads a `sep` column before an
+  environment variable of the same name, and a `recycle0` given as a string
+  is left to R instead of being pasted as a value. `recycle0 = FALSE`,
+  written or held in a variable, now stays on the GPU (#139).
+
 * `read_parquet_gpu()` checks the statistics in a file's footer before it uses
   them to skip row groups for a filter. A column whose statistics are malformed
   (a minimum or maximum of the wrong width, a minimum above its maximum, or a
