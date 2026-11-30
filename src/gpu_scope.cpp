@@ -287,6 +287,37 @@ void gpu_call_scope_exit(SEXP frame, SEXP keep) {
   if (TYPEOF(v) == REALSXP && Rf_xlength(v) == 1) close_scope(REAL(v)[0], keep);
 }
 
+// The running frame, below frame `p`, that is the environment `env`: the
+// highest j < p with frames[[j]] identical to `env`, 0 when there is none.
+// `frames` is what sys.frames() returns: a pairlist of environments (NULL at
+// top level). gpu_frame_kind() (R/utils.R) asks for the maker of a closure; the
+// same search as a loop of identical(frames[[j]], env) in R costs 0.3 us a
+// frame (and `[[` on a pairlist walks it again). The frame's function is not
+// read here: an eval() context is a frame whose function is a builtin, and
+// only sys.function() tells it from a closure's frame.
+// [[Rcpp::export(rng = false)]]
+int gpu_frame_find(SEXP env, SEXP frames, int p) {
+  int found = 0;
+  int j = 1;
+  for (SEXP f = frames; f != R_NilValue && TYPEOF(f) == LISTSXP && j < p; f = CDR(f), ++j) {
+    if (CAR(f) == env) found = j;
+  }
+  return found;
+}
+
+// The kind of code a closure environment `env` stands for, when `env` alone
+// settles it: 1 cuplyr's namespace `ns`, 2 base's namespace, 0 the global
+// environment or no environment (a builtin), -1 any other environment (only
+// the running frames can tell). Three identical() calls in R cost 1 us each.
+// [[Rcpp::export(rng = false)]]
+int gpu_env_kind(SEXP env, SEXP ns) {
+  if (TYPEOF(env) != ENVSXP) return 0;
+  if (env == ns) return 1;
+  if (env == R_BaseNamespace) return 2;
+  if (env == R_GlobalEnv) return 0;
+  return -1;
+}
+
 // [[Rcpp::export(rng = false)]]
 int gpu_scope_depth() {
   return static_cast<int>(g_scopes.size());
