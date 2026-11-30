@@ -324,8 +324,10 @@ are 1 for any \code{x} and \code{y} (\code{NA} and \code{NaN} included), \code{x
 \code{x * x}, \code{x^0.5} is \code{sqrt(x)}, a \code{-0} base is a \code{0} base, and a
 negative base with an infinite exponent, or a \code{-Inf} base with a
 fractional one, is \code{NaN}. The same holds around a reducer in
-\code{\link[=summarise.tbl_gpu]{summarise.tbl_gpu()}}. Only the last bit of a general finite power
-can differ from R's, which computes it in extended precision.
+\code{\link[=summarise.tbl_gpu]{summarise.tbl_gpu()}}. The finite value of a literal exponent of 0,
+1, 2, 0.5 or -1 equals R's; any other exponent, and a computed one,
+uses the GPU's \code{pow()}, whose last bit can differ from R's
+extended-precision result.
 \item \code{+}, \code{-}, \code{*}, \code{\%\%}, \code{\%/\%} keep integers: the result is an
 integer when every input column and R literal involved is integer
 or logical (\code{TRUE + TRUE} is \code{2L}, as in R). Like R, an

@@ -39,8 +39,7 @@ pow_case <- function(conds, vals, default) {
 }
 
 # The value of a constant operand: a numeric, logical or NA literal, under unary
-# minus (the parser leaves `-1`, `-Inf` a call) or parentheses; NA_real_ for an NA,
-# NaN for a NaN. NULL for anything else (a column, a call, a string).
+# minus (the parser leaves `-1`, `-Inf` a call); NA_real_ for an NA, NaN for a NaN. NULL for anything else (a column, a call, a string).
 pow_const <- function(node) {
   sign <- 1
   repeat {
@@ -49,8 +48,8 @@ pow_const <- function(node) {
       break
     }
     if (identical(kind, "call") && length(.subset2(node, "args")) == 1L &&
-        match(.subset2(node, "op"), c("-", "("), 0L) > 0L) {
-      if (identical(.subset2(node, "op"), "-")) sign <- -sign
+        identical(.subset2(node, "op"), "-")) {
+      sign <- -sign
       node <- .subset2(.subset2(node, "args"), 1L)
       next
     }
@@ -79,8 +78,16 @@ pow_type <- function(node, schema) {
   if (match(t, c("FLOAT64", "INT32", "BOOL8"), 0L) == 0L) "" else t
 }
 
+# A power of two constants, as R computes it. The parser folds most of these, but
+# not a NaN result or an operand under a unary minus, which would reach libcudf's
+# pow() as they are.
+pow_fold <- function(x, y) {
+  v <- x^y
+  if (is.nan(v)) pow_lit(NaN) else if (is.na(v)) pow_na() else pow_lit(v)
+}
+
 # `^` node `ir` bound as R's rules: the expansion, bound; or NULL when the node
-# stays as it is (both operands constant, an operand that is not a plain number).
+# stays as it is (an operand that is not a plain number).
 ir_pow_bind <- function(ir, schema, pos) {
   args <- .subset2(ir, "args")
   x <- .subset2(args, 1L)
@@ -88,7 +95,7 @@ ir_pow_bind <- function(ir, schema, pos) {
   kx <- pow_const(x)
   ky <- pow_const(y)
   if (!is.null(kx) && !is.null(ky)) {
-    return(NULL)
+    return(pow_fold(kx$v, ky$v))
   }
   tx <- if (is.null(kx)) pow_type(x, schema)
   ty <- if (is.null(ky)) pow_type(y, schema)
@@ -109,9 +116,15 @@ ir_pow_bind <- function(ir, schema, pos) {
   pow_const_exp(ir_bind(x, schema, pos), ky$v, tx, float_x)
 }
 
-# a double view of an operand for comparisons: a FLOAT64 column as it is
+# an operand for comparisons against a double: a FLOAT64 or INT32 operand as it is
+# (compared without a computed copy), any other as `x + 0`
 pow_dbl <- function(a, type) {
-  if (identical(type, "FLOAT64")) a else pow_plus0(a)
+  if (identical(type, "FLOAT64") || identical(type, "INT32")) a else pow_plus0(a)
+}
+
+# y is not a whole number (an infinite or NaN y is not: NaN or NA compares as NA)
+pow_fractional <- function(y) {
+  ir_call("!=", list(ir_call("%%", list(y, pow_lit(1))), pow_lit(0)))
 }
 
 # x^k, the exponent a constant
@@ -180,7 +193,7 @@ pow_const_base <- function(b, y, ty, float_y) {
     vals <- list(pow_lit(1))
     if (float_y) {
       conds <- c(conds, list(ir_call("==", list(ir_call("abs", list(yd)), pow_lit(Inf))),
-                             ir_call("!=", list(ir_call("floor", list(yd)), yd))))
+                             pow_fractional(yd)))
       vals <- c(vals, list(nan, nan))
     }
     conds <- c(conds, list(ir_call("<", list(yd, pow_lit(0)))))
@@ -203,8 +216,8 @@ pow_general <- function(x, y, tx, ty, float_x, float_y) {
   conds <- list(ir_call("==", list(yd, pow_lit(0))), ir_call("==", list(xd, pow_lit(1))))
   vals <- list(pow_lit(1), pow_lit(1))
   if (float_x) {
-    # NaN^NA is NaN (R's `x + y`), where the null of the NA would win
-    conds <- c(conds, list(ir_call("&", list(ir_call("is.nan", list(x)), ir_call("is.na", list(y))))))
+    # a NaN base is NaN (R's `x + y`; for an NA y too, where the null would win)
+    conds <- c(conds, list(ir_call("is.nan", list(x))))
     vals <- c(vals, list(nan))
   }
   if (float_y) {
@@ -215,7 +228,7 @@ pow_general <- function(x, y, tx, ty, float_x, float_y) {
   if (float_x) {
     ninf <- ir_call("==", list(xd, pow_lit(-Inf)))
     if (float_y) {
-      conds <- c(conds, list(ir_call("&", list(ninf, ir_call("!=", list(ir_call("floor", list(yd)), yd))))))
+      conds <- c(conds, list(ir_call("&", list(ninf, pow_fractional(yd)))))
       vals <- c(vals, list(nan))
     }
     conds <- c(conds, list(ir_call("&", list(ninf, ir_call("<", list(yd, pow_lit(0)))))))

@@ -299,8 +299,10 @@
 #'     `x * x`, `x^0.5` is `sqrt(x)`, a `-0` base is a `0` base, and a
 #'     negative base with an infinite exponent, or a `-Inf` base with a
 #'     fractional one, is `NaN`. The same holds around a reducer in
-#'     [summarise.tbl_gpu()]. Only the last bit of a general finite power
-#'     can differ from R's, which computes it in extended precision.
+#'     [summarise.tbl_gpu()]. The finite value of a literal exponent of 0,
+#'     1, 2, 0.5 or -1 equals R's; any other exponent, and a computed one,
+#'     uses the GPU's `pow()`, whose last bit can differ from R's
+#'     extended-precision result.
 #'   \item `+`, `-`, `*`, `%%`, `%/%` keep integers: the result is an
 #'     integer when every input column and R literal involved is integer
 #'     or logical (`TRUE + TRUE` is `2L`, as in R). Like R, an

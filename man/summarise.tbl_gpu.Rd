@@ -169,9 +169,10 @@ result with \code{\link[=mutate.tbl_gpu]{mutate.tbl_gpu()}}'s expressions, so th
 types and \code{NA} values, with three exceptions. Math with no real value
 (\code{sqrt(mean(x))} of a negative mean) is \code{NaN} without R's "NaNs produced"
 warning. A power has R's special values (\code{mean(x)^0}, \code{1^mean(x)} and
-\code{n()^0.5} too) and, as in \code{\link[=mutate.tbl_gpu]{mutate.tbl_gpu()}}, differs from R's in the
-last bit only for an exponent other than 0, 1, 2, 0.5, -1, \code{NA}, \code{NaN} or
-an infinity (R computes a general power in extended precision).
+\code{n()^0.5} too). As in \code{\link[=mutate.tbl_gpu]{mutate.tbl_gpu()}}, its finite values equal R's
+only for a literal exponent of 0, 1, 2, 0.5 or -1; any other exponent,
+and a computed one (\code{mean(x)^(n() - 1L)}), uses the GPU's \code{pow()}, which
+can differ from R's extended-precision result in the last bit.
 An integer \code{sum()} that leaves the integer range in some group is a double
 in every group, so \code{sum(x) + 1L} gives a value in a group whose sum still
 is an integer where dplyr warns about the overflow and gives \code{NA}.
