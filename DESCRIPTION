@@ -15,6 +15,8 @@ BugReports: https://github.com/bbtheo/cuplyr/issues
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 SystemRequirements:
+    The GPU code is a separately built binding (inst/binding, loaded from
+    CUPLYR_BINDING or binding/cuplyr.so in the package directory),
     NVIDIA GPU with Compute Capability >= 7.5 (Turing or newer),
     RAPIDS libcudf (>= 26.02), developed and tested on 26.10,
     CUDA 13 (a source build needs CUDA Toolkit >= 12.2)
@@ -48,8 +50,7 @@ Suggests:
     jsonlite,
     withr
 VignetteBuilder: knitr
-LinkingTo:
-    Rcpp
 Config/testthat/edition: 3
-NeedsCompilation: yes
+NeedsCompilation: no
+OS_type: unix
 Config/roxygen2/version: 8.0.0

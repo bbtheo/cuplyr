@@ -57,7 +57,7 @@ versions cuplyr was built against, the libcudf loaded and its version
 \item \strong{GPU info}: device name, compute capability, memory
 \item \strong{GPU memory resource}: the active resource and its pool size
 \item \strong{Options}: every cuplyr option with its value, source and default
-\item \strong{Library paths}: LD_LIBRARY_PATH, RPATH of cuplyr.so
+\item \strong{Library paths}: LD_LIBRARY_PATH, RPATH of the loaded binding (cuplyr.so)
 \item \strong{Environment}: OS, distro, key environment variables
 }
 }
