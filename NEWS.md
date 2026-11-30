@@ -1,5 +1,15 @@
 # cuplyr (development version)
 
+* `read_parquet_gpu()` checks the statistics in a file's footer before it uses
+  them to skip row groups for a filter. A column whose statistics are malformed
+  (a minimum or maximum of the wrong width, a minimum above its maximum, or a
+  null count below zero, above the row group's number of values, or saying
+  "all missing" next to a minimum or maximum), or whose type annotation
+  doesn't fit the way its values are stored, is filtered after the read
+  instead, so the rows are the file's rows and the session no longer crashes,
+  fails the read or loses them; the other columns of the same file still skip
+  row groups. Doubles and strings still never skip row groups (#33).
+
 * `infer_schema()` is deprecated. It reads a table's internal query plan and
   was not meant to be exported; it still works, with a deprecation warning,
   and will be removed in a later release. To see a table's columns and types
@@ -59,6 +69,17 @@
 
 * lubridate's `year()`, `month()`, `yday()` and `wday()` on a `tbl_gpu` now
   return doubles, as lubridate does, instead of integers (#74).
+
+* `tbl_gpu()` and `collect()` move data between R and the GPU about twice as
+  fast: a 1e7-row data frame with integer, double, logical, Date, POSIXct,
+  factor and character columns uploads in about a third of the time and
+  collects in under half, with every value unchanged. Copies go through a
+  small, bounded pool of pinned host buffers with asynchronous copies, so
+  converting one chunk overlaps the transfer of the previous one. After its
+  first large transfer the R process keeps up to 16 MiB of page-locked host
+  memory (4 MiB buffers, up to four) for the next one; a system that can't
+  provide page-locked memory still transfers, through ordinary memory and more
+  slowly (#8).
 
 # cuplyr 0.2.0
 

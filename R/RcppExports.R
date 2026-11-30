@@ -293,6 +293,10 @@ gpu_window <- function(xptr, frames, group_indices) {
     .Call(`_cuplyr_gpu_window`, xptr, frames, group_indices)
 }
 
+parquet_stats_untrusted <- function(footer) {
+    .Call(`_cuplyr_parquet_stats_untrusted`, footer)
+}
+
 roll_median_cpp <- function(x, n, na_rm) {
     .Call(`_cuplyr_roll_median_cpp`, x, n, na_rm)
 }
@@ -339,6 +343,34 @@ gpu_collect <- function(xptr, col_names) {
 
 gpu_collect_slice <- function(xptr, col_names, begin, end) {
     .Call(`_cuplyr_gpu_collect_slice`, xptr, col_names, begin, end)
+}
+
+factor_from_codes_cpp <- function(codes, levels, ordered) {
+    .Call(`_cuplyr_factor_from_codes_cpp`, codes, levels, ordered)
+}
+
+gpu_transfer_staging_info <- function() {
+    .Call(`_cuplyr_gpu_transfer_staging_info`)
+}
+
+gpu_transfer_set_chunk_bytes <- function(bytes) {
+    .Call(`_cuplyr_gpu_transfer_set_chunk_bytes`, bytes)
+}
+
+gpu_transfer_set_max_buffers <- function(n) {
+    .Call(`_cuplyr_gpu_transfer_set_max_buffers`, n)
+}
+
+gpu_transfer_simulate_failure <- function(what) {
+    .Call(`_cuplyr_gpu_transfer_simulate_failure`, what)
+}
+
+gpu_transfer_take_cuda_error <- function() {
+    .Call(`_cuplyr_gpu_transfer_take_cuda_error`)
+}
+
+gpu_transfer_release_staging <- function() {
+    invisible(.Call(`_cuplyr_gpu_transfer_release_staging`))
 }
 
 cuplyr_build_versions <- function() {
