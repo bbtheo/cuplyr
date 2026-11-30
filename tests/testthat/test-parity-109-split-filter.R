@@ -371,7 +371,7 @@ test_that("a split filter over stored NA values, integer64 and POSIXct gives the
   if (requireNamespace("bit64", quietly = TRUE)) {
     pipes <- c(pipes, list(
       b_lt = function(x) filter(x, b < 0L, id %in% 1:4),
-      b_ne = function(x) filter(x, b != 1, id %in% 1:4),
+      b_ne = function(x) filter(x, b != bit64::as.integer64(1L), id %in% 1:4),
       b_notna = function(x) filter(x, !is.na(b), id %in% 1:4)
     ))
   }
