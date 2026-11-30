@@ -183,7 +183,9 @@ plan_stub_needs <- function(plan, need) {
 #' shared; one read without predicates would bring every row to the device.
 #' When any use reads the scan unfiltered (or with a filter the reader can't
 #' take, or with the pushdown off), one read serves them all (never more rows
-#' than that use reads alone).
+#' than that use reads alone). So does a scan whose read may round a value
+#' (`parquet_scan_may_round()` of the optimized definition's scan, which reads
+#' the columns every use needs): each read would warn.
 #'
 #' @param ops The plan (an AST node)
 #' @param fallback The pointer the plan's lowering starts with (`x$ptr`)
@@ -200,6 +202,15 @@ plan_share_plan <- function(ops, fallback = NULL) {
   })
   filtered <- !vapply(scans, is.null, logical(1))
   if (!any(filtered) || !scan_pushdown_enabled()) return(plan)
+  # (the optimized definition is the scan, perhaps under a select, with the
+  # columns its uses read)
+  for (id in which(filtered)) {
+    src <- plan$defs[[id]]
+    while (!is.null(.subset2(src, "input"))) src <- .subset2(src, "input")
+    if (parquet_scan_may_round(.subset2(src, "scan") %||% .subset2(scans[[id]], "scan"))) {
+      filtered[[id]] <- FALSE
+    }
+  }
   for (p in c(list(plan$main), plan$defs)) filtered <- plan_stub_filtered(p, filtered, scans)
   apart <- shared$keys[filtered]
   if (length(apart) == 0L) return(plan)

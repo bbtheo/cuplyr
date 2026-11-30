@@ -119,3 +119,41 @@ test_that("plan_share_plan() leaves a parquet scan filtered on every side unshar
   withr::local_options(cuplyr.parquet_pushdown = FALSE)
   expect_length(plan_share_plan(ops(inner_join(filter(x, k > 1L), filter(x, k < 5L), by = "k")))$defs, 1L)
 })
+
+test_that("plan_share_plan() keeps a filtered-everywhere parquet scan shared when its read may round", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.parquet_pushdown = TRUE)
+  ops <- function(t) .subset2(t, "lazy_ops")
+  # `t` is a nanosecond timestamp: each read of it would warn, so one read
+  x <- read_parquet_gpu(pq_fixture("arrow_ts_subus.parquet"), lazy = TRUE)
+  expect_length(plan_share_plan(ops(inner_join(filter(x, id >= 0L), filter(x, id < 1000000L),
+                                               by = "id")))$defs, 1L)
+  # no use reads `t`: the reads can't round, each side reads with its own filter
+  expect_null(plan_share_plan(ops(inner_join(select(filter(x, id >= 0L), id),
+                                             select(filter(x, id < 1000000L), id), by = "id"))))
+
+  # a DECIMAL column (the footer type of `v` stands in for one: nothing is read)
+  df <- tibble::tibble(k = 1:5, v = c(1.5, 2, -2, 0, 3.25))
+  y <- read_parquet_gpu(pq_write(df), lazy = TRUE)
+  expect_null(plan_share_plan(ops(inner_join(filter(y, k > 1L), filter(y, k < 5L), by = "k"))))
+  for (dec in c("DECIMAL32", "DECIMAL64", "DECIMAL128")) {
+    node <- .subset2(y, "lazy_ops")
+    node$scan$file_types[[match("v", node$scan$file_names)]] <- dec
+    yd <- set_tbl_gpu_field(y, "lazy_ops", node)
+    expect_length(plan_share_plan(ops(inner_join(filter(yd, k > 1L), filter(yd, k < 5L),
+                                                 by = "k")))$defs, 1L)
+    expect_null(plan_share_plan(ops(inner_join(select(filter(yd, k > 1L), k),
+                                               select(filter(yd, k < 5L), k), by = "k"))))
+  }
+})
+
+test_that("parquet_scan_may_round() reads the footer types of the columns a scan reads", {
+  skip_if_no_gpu()
+  scan <- .subset2(read_parquet_gpu(pq_fixture("arrow_precision.parquet"), lazy = TRUE), "lazy_ops")$scan
+  expect_true(parquet_scan_may_round(scan))
+  expect_true(parquet_scan_may_round(modifyList(scan, list(columns = "dec"))))
+  expect_true(parquet_scan_may_round(modifyList(scan, list(columns = "t"))))
+  plain <- .subset2(read_parquet_gpu(pq_write(tibble::tibble(k = 1:2, d = as.Date("2020-01-01") + 0:1)),
+                                     lazy = TRUE), "lazy_ops")$scan
+  expect_false(parquet_scan_may_round(plain))
+})

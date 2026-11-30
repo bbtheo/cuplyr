@@ -24,6 +24,8 @@ with its own predicates pushed into the read, as it did before plans were
 shared; one read without predicates would bring every row to the device.
 When any use reads the scan unfiltered (or with a filter the reader can't
 take, or with the pushdown off), one read serves them all (never more rows
-than that use reads alone).
+than that use reads alone). So does a scan whose read may round a value
+(\code{parquet_scan_may_round()} of the optimized definition's scan, which reads
+the columns every use needs): each read would warn.
 }
 \keyword{internal}

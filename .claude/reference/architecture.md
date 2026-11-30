@@ -1164,7 +1164,11 @@ eager path has nothing to share. A plan with no join node pays one walk of its
   again without it and each side reads the file with its own predicate
   pushdown, as before sharing. One occurrence read unfiltered (or through a
   filter the reader can't take, or with the pushdown off) keeps the single
-  read.
+  read, and so does a scan whose read may round a value
+  (`parquet_scan_may_round()`: a DECIMAL32/64/128 or TIMESTAMP_NANOSECONDS file
+  type among the columns the optimized definition's scan reads, the only
+  sources of the reader's `lossy` flag): each read would raise the precision
+  warning (`parquet_raise_read_issues()`).
 - **Lower**: `lower_and_execute()`'s `"source"` case reads the `shared` field
   first and calls `lower_shared()`, which lowers the definition once, with the
   fallback pointer recorded for it (`.shared_run$fallbacks`), and caches the
@@ -1180,6 +1184,12 @@ eager path has nothing to share. A plan with no join node pays one walk of its
   `nest_join()`, a zero-column join) compute a table joined with itself once
   (`same_pending_plan()`, `gpu_fallback(computed = )`), but only when both sides
   are the same table: a `y` derived from `x` still runs x's steps again there.
+- **Not covered**: a step a verb runs on the spot (F71's compute of a grouped
+  `.drop = FALSE` input in `filter()`/`semi_join()`/`anti_join()` when `y`
+  holds only part of x's plan, a CPU-fallback step, a CPU join route with `y`
+  derived from `x`) runs there and again where the plan uses it; set
+  operations and `rows_*()` with the same table on both sides run it twice.
+  NEWS says so.
 
 ### Schemas of lazy plans (F68a)
 Recording a lazy verb and running a plan are linear in the plan's depth, so a

@@ -102,6 +102,17 @@ parquet_type_supported <- function(file_type) {
                    "TIMESTAMP_SECONDS", "TIMESTAMP_MILLISECONDS", "TIMESTAMP_NANOSECONDS")
 }
 
+# Can a read of `scan` round a value, and so warn (parquet_raise_read_issues())?
+# The reader's DECIMAL columns become doubles and its nanosecond timestamps
+# microseconds (normalise() in src/io_parquet.cpp), the only roundings it does.
+# From the footer types of the columns the scan reads: whether a value is
+# rounded is known only after the read.
+parquet_scan_may_round <- function(scan) {
+  cols <- scan$columns %||% scan$file_names
+  any(scan$file_types[match(cols, scan$file_names)] %in%
+        c("DECIMAL32", "DECIMAL64", "DECIMAL128", "TIMESTAMP_NANOSECONDS"))
+}
+
 # -----------------------------------------------------------------------------
 # The footer
 # -----------------------------------------------------------------------------

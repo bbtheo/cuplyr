@@ -340,7 +340,9 @@ has_pending_ops <- function(.data) {
 #' * A join prints its right-hand plan under `y:`.
 #' * A table the plan uses more than once (a table joined with itself) prints at
 #'   each use, each as the optimizer would treat that use alone, but runs once
-#'   when the plan runs.
+#'   when the plan runs. A parquet scan that every use filters on columns the
+#'   reader can filter by, and whose read can't round a value, is the exception:
+#'   each use reads the file with its own filter.
 #'
 #' With `optimized = TRUE` the plan is what the optimizer made of the steps: the
 #' columns nothing reads are left out, consecutive `mutate()` calls are fused,
