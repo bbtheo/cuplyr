@@ -317,21 +317,29 @@ test_that("a sliced write needs far less GPU memory than a single write", {
   df <- as.data.frame(stats::setNames(replicate(10, runif(n), simplify = FALSE), paste0("d", 1:10)))
   g <- tbl_gpu(df, lazy = FALSE)
   table_bytes <- n * 10 * 8
-  peak <- function(bytes) {
+  peak <- function(bytes, compression) {
     path <- withr::local_tempfile(fileext = ".parquet")
     old <- parquet_write_slice_bytes(bytes)
     on.exit(parquet_write_slice_bytes(old), add = TRUE)
     gc()
     gpu_gc(verbose = FALSE)
-    gpu_alloc_tracking(write_parquet_gpu(g, path, compression = "zstd", row_group_size = 20000L))$peak_bytes
+    gpu_alloc_tracking(
+      write_parquet_gpu(g, path, compression = compression, row_group_size = 20000L)
+    )$peak_bytes
   }
-  single <- peak(Inf)
-  sliced <- peak(1)
-  # a single write holds encode buffers for the whole table at once
+  # snappy: a single write holds encode buffers for the whole table at once,
+  # a sliced one for one row group (1/20 of the table) at a time
+  single <- peak(Inf, "snappy")
+  sliced <- peak(1, "snappy")
   expect_gt(single, table_bytes)
-  # one row group (1/20 of the table) at a time
   expect_lt(sliced, 0.25 * single)
   expect_lt(sliced, 0.5 * table_bytes)
+  # zstd: nvcomp's workspace is a floor of over 100 MB per write call (a
+  # 1000-row column peaks there too), so the saving is smaller at this size
+  single <- peak(Inf, "zstd")
+  sliced <- peak(1, "zstd")
+  expect_gt(single, table_bytes)
+  expect_lt(sliced, single)
 })
 
 # --- failures ----------------------------------------------------------------
