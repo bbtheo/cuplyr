@@ -171,10 +171,27 @@ ran before forked ones in every pair, so that quotient is tied to run order. The
 A write goes to a temporary file in the target's
 directory and is renamed into place. `gpu_parquet_write()` (#34) goes through
 `cudf::io::chunked_parquet_writer`, one `write()` per slice of whole row groups
-(`cudf::slice` views; rows per slice = row group rows * max(1, floor(budget /
-(bytes_per_row * row group rows))), the budget `parquet_write_slice_bytes()`,
-256 MiB by default, bytes_per_row from the table's device bytes), because libcudf
-sizes its encode buffers for one `write()` call. Nullability is set per column
+(`cudf::slice` views), because libcudf sizes its encode buffers for one `write()`
+call. "Whole row groups" is what libcudf makes, not `row_group_size`: libcudf closes a
+row group only at a whole page fragment (writer_impl.cu, the greedy loop over row-group
+fragments, l.1935-1980), and cuplyr sets the fragment to F = min(R, 5000) rows for
+`row_group_size` R (5000 by default, where R = 1e6). A full group is therefore
+G = F * floor(R / F) rows (R = 7000: 5000; R = 65536: 65000), and a single write cuts
+groups of G rows until the rows left are <= R, then ONE last group takes them all (21000
+rows at R = 7000: 5000 5000 5000 6000). Rows per slice = G * max(1, floor(budget /
+(bytes_per_row * G))), the budget `parquet_write_slice_bytes()` (256 MiB by default),
+bytes_per_row the table's average device bytes per row: sized by the average, so a skewed
+string column can make one slice several times the budget. Slices start at multiples of G,
+so their fragments align with the single write's; a cut at c reproduces its groups iff
+n - c > R - G, so when the next cut would leave n - c <= R - G rows the current slice runs
+to n. `row_group_rows` is G. The rule assumes libcudf keeps F: the 26.12 source has a
+fragment-shrink loop (`compute_smaller_fragment_size`, l.1873) that the 26.10 build
+doesn't take for 400-character strings; the long-string case in
+`test-parity-34-chunked-write.R` is its tripwire. What a sliced file shares with a single
+write: row groups, row counts, statistics, schema, key-values; the page boundaries of a
+string column can differ, so don't expect identical bytes. Memory beyond the table is a
+small multiple of one slice (about 2x with snappy; zstd adds nvcomp's workspace on top,
+see below). Nullability is set per column
 (`set_nullability(column.nullable())`): the chunked writer otherwise marks every
 column OPTIONAL where a single write marks a column without a null mask REQUIRED.
 Hooks for tests: `parquet_write_slice_bytes()`, `parquet_last_write()` (slices,

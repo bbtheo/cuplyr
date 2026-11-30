@@ -48,17 +48,18 @@ std::vector<uint8_t> layout_footer_bytes(const std::string& path) {
     return buf;
 }
 
-// Lowercase hex of a statistic's bytes, NA when it is absent.
+// Lowercase hex of a statistic's bytes, nullopt when it is absent. (A std::string,
+// not a CHARSXP: nothing here may hold an unprotected R string across allocations.)
 template <class Opt>
-SEXP hex_or_na(const Opt& v) {
-    if (!v.has_value()) return NA_STRING;
+std::optional<std::string> hex_or_na(const Opt& v) {
+    if (!v.has_value()) return std::nullopt;
     static const char* digits = "0123456789abcdef";
     std::string s;
     for (uint8_t b : *v) {
         s += digits[b >> 4];
         s += digits[b & 15];
     }
-    return Rf_mkChar(s.c_str());
+    return s;
 }
 
 }  // namespace
@@ -96,7 +97,7 @@ List parquet_footer_layout_cpp(std::string path) {
     std::vector<int> c_rg, c_codec;
     std::vector<std::string> c_col;
     std::vector<double> c_nvals, c_nulls;
-    std::vector<SEXP> c_min, c_max, c_minv, c_maxv;
+    std::vector<std::optional<std::string>> c_min, c_max, c_minv, c_maxv;
     for (R_xlen_t g = 0; g < nrg; ++g) {
         const auto& rgp = md.row_groups[g];
         rg_rows[g] = static_cast<double>(rgp.num_rows);
@@ -117,9 +118,12 @@ List parquet_footer_layout_cpp(std::string path) {
             c_maxv.push_back(hex_or_na(m.statistics.max_value));
         }
     }
-    auto chr = [](const std::vector<SEXP>& v) {
+    auto chr = [](const std::vector<std::optional<std::string>>& v) {
         CharacterVector out(v.size());
-        for (size_t i = 0; i < v.size(); ++i) SET_STRING_ELT(out, i, v[i]);
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (v[i].has_value()) out[i] = *v[i];  // (the element is set, so protected, at once)
+            else out[i] = NA_STRING;
+        }
         return out;
     };
     return List::create(

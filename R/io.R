@@ -363,11 +363,14 @@ parquet_diff <- function(want, got) {
 #' write permission on the directory, not only on an existing file.
 #'
 #' The table is written in slices of whole row groups, so the GPU memory a
-#' write needs beyond the table itself is about that of one slice (a few
-#' hundred megabytes of table data), not a multiple of the whole table. One row
-#' group is the smallest slice: a very large `row_group_size` saves nothing.
-#' The file is the file a single write gives: the same row groups, statistics,
-#' schema and footer.
+#' write needs beyond the table itself is a small multiple of one slice (a few
+#' hundred megabytes of table data; about twice the slice with snappy), not a
+#' multiple of the whole table. `zstd` adds the compressor's own workspace, over
+#' 100 MB per write call, whatever the slice. One row group is the smallest
+#' slice: a very large `row_group_size` saves nothing. The row groups, row
+#' counts, statistics, schema and key-value metadata are those of a single
+#' write; the page boundaries of a string column can differ, so the file's bytes
+#' can too.
 #'
 #' ## Pushdown
 #' When a lazy plan over a scan runs through the optimizer (`compute()`,
@@ -687,14 +690,15 @@ parquet_write_slice_bytes <- function(bytes) {
 }
 
 # Internal test hook: what the last successful write did (slices, slice_rows,
-# row_group_rows, nrow, table_bytes), NULL before any write since the last
-# `reset = TRUE`.
+# row_group_rows (rows of a full row group), nrow, table_bytes), NULL before any
+# write since the last `reset = TRUE`. `reset = TRUE` clears the record and
+# returns NULL.
 # @keywords internal
 parquet_last_write <- function(reset = FALSE) {
   out <- parquet_state$last_write
   if (isTRUE(reset)) {
     parquet_state$last_write <- NULL
-    return(invisible(out))
+    return(NULL)
   }
   out
 }
@@ -739,6 +743,10 @@ write_parquet_gpu <- function(.data, path, compression = "snappy", row_group_siz
       !(is.numeric(row_group_size) && length(row_group_size) == 1L && !is.na(row_group_size) &&
         row_group_size >= 1 && row_group_size == round(row_group_size))) {
     rlang::abort("`row_group_size` must be a positive whole number.", class = "cuplyr_error_parquet")
+  }
+  if (!is.null(row_group_size) && row_group_size > .Machine$integer.max) {
+    rlang::abort(sprintf("`row_group_size` must be at most %d.", .Machine$integer.max),
+                 class = "cuplyr_error_parquet")
   }
   path <- path.expand(path)
   if (!dir.exists(dirname(path))) {

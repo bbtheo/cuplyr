@@ -2,11 +2,16 @@
 
 * `write_parquet_gpu()` writes the table in slices of whole row groups instead
   of encoding the whole table at once, so the GPU memory a write needs beyond
-  the table itself is about one slice's worth (a few hundred megabytes of table
-  data, at least one row group) rather than several times the table. A wide
-  table that ran the card out of memory when written with zstd now writes. The
-  file is the same: the same row groups, statistics, schema and footer
-  metadata (#34).
+  the table itself is a small multiple of one slice (a few hundred megabytes of
+  table data, at least one row group; measured about twice the slice with
+  snappy, and zstd adds its own workspace of over 100 MB per write call) rather
+  than several times the table. A wide table that ran the card out of memory
+  when written with zstd now writes. The row groups, row counts, statistics,
+  schema and footer metadata are those of a single write; the page boundaries of
+  a string column can differ (#34).
+* `write_parquet_gpu()` refuses a `row_group_size` above the largest integer
+  (`.Machine$integer.max`) with a `cuplyr_error_parquet` instead of silently
+  writing row groups of the default size.
 * `read_parquet_gpu()` checks the statistics in a file's footer before it uses
   them to skip row groups for a filter. A column whose statistics are malformed
   (a minimum or maximum of the wrong width, a minimum above its maximum, or a

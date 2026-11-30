@@ -146,11 +146,14 @@ into place, so a failed write leaves an existing file as it was. It needs
 write permission on the directory, not only on an existing file.
 
 The table is written in slices of whole row groups, so the GPU memory a
-write needs beyond the table itself is about that of one slice (a few
-hundred megabytes of table data), not a multiple of the whole table. One row
-group is the smallest slice: a very large \code{row_group_size} saves nothing.
-The file is the file a single write gives: the same row groups, statistics,
-schema and footer.
+write needs beyond the table itself is a small multiple of one slice (a few
+hundred megabytes of table data; about twice the slice with snappy), not a
+multiple of the whole table. \code{zstd} adds the compressor's own workspace, over
+100 MB per write call, whatever the slice. One row group is the smallest
+slice: a very large \code{row_group_size} saves nothing. The row groups, row
+counts, statistics, schema and key-value metadata are those of a single
+write; the page boundaries of a string column can differ, so the file's bytes
+can too.
 }
 
 \subsection{Pushdown}{
