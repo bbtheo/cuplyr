@@ -170,7 +170,9 @@ literal against an \code{integer64} column, a column that was converted on
 reading such as a factor, a filter on a grouped table, with \code{.by}, or on a
 rowwise table, a filter that comes after a \code{mutate()} that changes its column,
 or after a \code{slice()}, \code{distinct()} or \code{summarise()}) is applied after the read,
-as without pushdown, and a filter with anything left to apply is applied whole.
+as without pushdown. Only the conditions that were not pushed are applied after
+the read, except that a filter whose leftover part is a bare \code{NA}, has no column or is not
+logical on its own is applied whole.
 The answer is the same either way.
 \code{options(cuplyr.parquet_pushdown = FALSE)} turns both pushdowns off.
 
