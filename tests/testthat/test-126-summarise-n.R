@@ -92,6 +92,22 @@ test_that("summarise_dots_all_simple() names exactly the dots the screens it ski
   }
 })
 
+test_that("the screens summarise() skips for fn(<column>) dots find nothing in them", {
+  schema <- list(names = c("g", "x", "y"), types = c(g = "INT32", x = "FLOAT64", y = "FLOAT64"))
+  for (dots in list(
+    rlang::quos(m = mean(x), s = sum(y)),
+    rlang::quos(a = min(y), b = max(g), c = median(x)),
+    rlang::quos(m = mean(x))
+  )) {
+    expect_true(summarise_dots_all_simple(dots, schema))
+    for (grouped in c(TRUE, FALSE)) {
+      expect_null(impure_const_call_text(dots, schema, grouped = grouped))
+    }
+    expect_identical(colwise_rewrite_dots(dots, schema), dots)
+    expect_no_error(summarise_missing_column_check(dots, schema))
+  }
+})
+
 test_that("summarise() of fn(<column>) dots matches dplyr, and its errors are dplyr's", {
   skip_if_no_gpu()
   set.seed(7)

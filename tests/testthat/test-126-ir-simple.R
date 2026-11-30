@@ -4,11 +4,15 @@
 # and only answer what it can prove that for.
 
 simple_schema <- function(extra = NULL) {
-  names <- c("i", "f", "j", "g", "b", "s", "d", "l", "p")
+  names <- c("i", "f", "j", "g", "b", "s", "d", "l", "p", "fc")
   types <- c(i = "INT32", f = "FLOAT64", j = "INT32", g = "FLOAT64", b = "BOOL8", s = "STRING",
-             d = "TIMESTAMP_DAYS", l = "INT64", p = "TIMESTAMP_MICROSECONDS")
+             d = "TIMESTAMP_DAYS", l = "INT64", p = "TIMESTAMP_MICROSECONDS", fc = "DICTIONARY32")
   keep <- !names %in% extra
-  list(names = names[keep], types = types[keep])
+  schema <- list(names = names[keep], types = types[keep])
+  if ("fc" %in% schema$names) {
+    schema$factor_levels <- list(fc = c("a", "b", "c"))
+  }
+  schema
 }
 
 # `plain`: only the leaves and ops the plain path takes (so a good share of the
@@ -36,15 +40,19 @@ random_tree <- function(depth, leaves, ops, plain = FALSE) {
 }
 
 # what a parse gives, as comparable values: the IR (or NULL), the type of a
-# non-NULL IR, or the condition it raised
+# non-NULL IR, the condition it raised, and the cause it leaves pending in the
+# verb's fallback collector (seeded with a stale one, which every parse must
+# have dropped or replaced)
 parse_outcome <- function(quo, schema) {
-  col <- fallback_reasons_open()
-  on.exit(fallback_reasons_close(col))
+  prev <- fallback_reasons_open()
+  on.exit(fallback_reasons_close(prev))
+  fallback_reasons$cur$cause <- "stale cause of an earlier dot"
   ir <- tryCatch(ir_parse_quo(quo, schema), error = function(e) e)
+  cause <- fallback_reasons$cur$cause
   if (inherits(ir, "error")) {
-    return(list(error = c(class(ir), conditionMessage(ir))))
+    return(list(error = c(class(ir), conditionMessage(ir)), cause = cause))
   }
-  list(ir = ir,
+  list(ir = ir, cause = cause,
        type = if (!is.null(ir)) tryCatch(ir_infer_type_memo(ir, schema), error = function(e) conditionMessage(e)),
        fresh_type = if (!is.null(ir)) tryCatch(ir_infer_type(ir, schema), error = function(e) conditionMessage(e)))
 }
@@ -58,12 +66,13 @@ test_that("the plain-dot parse is the general parse on random trees", {
     simple_schema(),
     simple_schema(extra = "p"),
     simple_schema(extra = c("p", "d", "l", "b", "s")),
+    simple_schema(extra = c("p", "fc")),
     schema_hash_new(simple_schema(extra = "p"))
   )
   hits <- 0L
   total <- 0L
   for (schema in schemas) {
-    leaves <- c("i", "f", "j", "g", "b", "s", "d", "l", "p", "zz")
+    leaves <- c("i", "f", "j", "g", "b", "s", "d", "l", "p", "fc", "zz")
     for (n in 1:250) {
       plain <- n %% 2L == 0L
       expr <- if (plain) {
@@ -82,6 +91,7 @@ test_that("the plain-dot parse is the general parse on random trees", {
         ir_parse_simple = function(expr, schema) NULL
       )
       expect_identical(fast$error, general$error, info = shown)
+      expect_identical(fast$cause, general$cause, info = shown)
       expect_identical(fast$ir, general$ir, info = shown)
       expect_identical(fast$type, general$type, info = shown)
       expect_identical(fast$fresh_type, general$fresh_type, info = shown)
@@ -103,7 +113,7 @@ test_that("the plain-dot parse answers the common shapes and gives up on the res
   no <- list(quote(b + 1), quote(s == "a"), quote(l + 1L), quote(d + 1), quote(2 * 3), quote(-f), quote(f^2),
              quote(f %% 2), quote(zz + 1), quote(f + NA_real_), quote(f * Inf), quote(base::`+`(f, 1)),
              quote(f(1, 2)), quote((f > 1) + 1), quote(.data$f + 1), quote(f), quote((f)), 2,
-             quote(`+`(e1 = f, e2 = 1)))
+             quote(`+`(e1 = f, e2 = 1)), quote(fc + 1), quote(fc == 1L))
   for (e in no) {
     expect_null(ir_parse_simple(e, schema), info = deparse(e))
   }
@@ -114,13 +124,26 @@ test_that("the plain-dot parse answers the common shapes and gives up on the res
   expect_false(any(ir_simple_ops %in% ir_native_arg_op_names))
 })
 
-test_that("a column of a table with a POSIXct, factor or integer64 column still parses the same", {
+test_that("a table with a POSIXct, factor or integer64 column still parses the same", {
   skip_if_no_gpu()
-  df <- data.frame(x = c(1, 2, 3), y = c(4, 5, 6))
-  df$when <- as.POSIXct("2024-01-01", tz = "UTC") + 1:3
-  df$fac <- factor(c("a", "b", "a"))
-  for (lazy in c(FALSE, TRUE)) {
-    check <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr
-    check(df, function(d) d |> mutate(z = x * 2 + y, w = (x + y) / 2) |> filter(z > 5))
+  df <- data.frame(x = c(1, 2, 3), y = c(4, 5, 6), k = 1:3)
+  pipeline <- function(d) d |> mutate(z = x * 2 + y, w = (x + y) / 2, v = k * 3L) |> filter(z > 5, k >= 2L)
+  # a POSIXct column switches the plain-dot path off for the whole schema
+  with_when <- df
+  with_when$when <- as.POSIXct("2024-01-01", tz = "UTC") + 1:3
+  with_when$fac <- factor(c("a", "b", "a"))
+  # a factor (DICTIONARY32) or an integer64 (INT64) column does not: the plain
+  # path answers the numeric dots next to them
+  with_fac <- df
+  with_fac$fac <- factor(c("a", "b", "a"))
+  with_i64 <- df
+  with_i64$big <- bit64::as.integer64(c(1, 2, 3))
+  with_both <- with_fac
+  with_both$big <- with_i64$big
+  expect_false(is.null(ir_parse_simple(quote(x * 2 + y), tbl_gpu(with_both, lazy = FALSE)$schema)))
+  expect_null(ir_parse_simple(quote(x * 2 + y), tbl_gpu(with_when, lazy = FALSE)$schema))
+  for (tbl in list(with_when, with_fac, with_i64, with_both)) {
+    expect_same_as_dplyr(tbl, pipeline)
+    expect_same_as_dplyr_lazy(tbl, pipeline)
   }
 })

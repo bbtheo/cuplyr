@@ -2485,7 +2485,11 @@ ir_rewrite_group_scalar <- function(ir, schema) {
 # paths over random trees).
 ir_simple_ops <- c("+", "-", "*", "/", "==", "!=", "<", "<=", ">", ">=")
 ir_simple_cmp_ops <- c("==", "!=", "<", "<=", ">", ">=")
-# the type of the node ir_simple_node() built last (read by its caller at once)
+# the type of the node ir_simple_node() built last (read by its caller at once).
+# A global is safe here only because ir_simple_node() evaluates nothing: no user
+# code, no promise, no lazy dot runs between a subtree setting it and its parent
+# reading it, so nothing can re-enter ir_parse_quo() and overwrite it. An op that
+# evaluated a leaf would have to return its type instead.
 .ir_simple_state <- new.env(parent = emptyenv())
 
 # @return An IR node, with its type in `.ir_simple_state$type`, or NULL
