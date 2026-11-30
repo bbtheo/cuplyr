@@ -109,9 +109,19 @@ in the group's current row order
 \item \code{any(x)} / \code{all(x)} - Logical reductions with R's three-valued
 logic
 }
-On the GPU, \code{mean()} and \code{median()} of a \code{Date} are floored to whole days
-with a \code{cuplyr_warning_fractional_date} warning, where dplyr keeps the
-fractional \code{Date}.
+On the GPU, \code{mean()} and \code{median()} of a \code{POSIXct} give a \code{POSIXct} in the
+column's time zone, rounded to a whole microsecond, where dplyr keeps an
+unrounded double of seconds. \code{median()} is the exact median rounded half
+away from zero; for dates after 2112 or before 1827 a half-microsecond tie
+can round to even. \code{mean()} is computed in double precision on the
+column's microseconds since 1970, then rounded the same way. A double holds
+a present-day microsecond count only to a quarter of a microsecond, so
+\code{mean()} can be a microsecond off even over a few rows, a few microseconds
+off over about a million rows or more, and tens of microseconds at about
+ten million rows. \code{mean()} and \code{median()} of a \code{Date} give a \code{Date}
+floored to a whole day, where dplyr keeps the fractional \code{Date}; when a
+result had a fraction, a \code{cuplyr_warning_fractional_date} warning names
+the output columns.
 
 Some argument types run in dplyr on the CPU: a factor column under any
 aggregation but \code{n_distinct()}; an integer64 column under \code{sum()},

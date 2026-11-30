@@ -208,7 +208,7 @@ test_that("prune_dead_columns drops an unused mutate output feeding a semi/anti 
   }
 })
 
-test_that("infer_schema.ast_join returns x's schema verbatim for semi/anti (incl. factor_levels)", {
+test_that("node_schema.ast_join returns x's schema verbatim for semi/anti (incl. factor_levels)", {
   left_schema <- list(names = c("k", "a"), types = c("INT32", "FLOAT64"),
                       factor_levels = list(a = c("x", "y")))
   right_schema <- list(names = c("k", "b"), types = c("INT32", "FLOAT64"))
@@ -217,7 +217,7 @@ test_that("infer_schema.ast_join returns x's schema verbatim for semi/anti (incl
 
   for (jt in c("semi", "anti")) {
     join <- ast_join(jt, left, right, by = list(left = "k", right = "k"))
-    schema <- infer_schema(join)
+    schema <- node_schema(join)
     expect_identical(schema$names, left_schema$names, info = jt)
     expect_identical(schema$types, left_schema$types, info = jt)
     expect_identical(schema$factor_levels, left_schema$factor_levels, info = jt)
@@ -296,7 +296,7 @@ test_that("push_down_projections preserves a renamed column feeding a join", {
   # used to insert ast_select(source, "y") below the rename -- dropping
   # "x" (the rename's own input column) entirely.
   expect_s3_class(optimized$left$input, "ast_source")
-  expect_equal(sort(infer_schema(optimized$left$input)$names), c("x", "y"))
+  expect_equal(sort(node_schema(optimized$left$input)$names), c("x", "y"))
 })
 
 test_that("prune_dead_columns preserves a mutate output consumed by a rename feeding a join", {
@@ -329,7 +329,7 @@ test_that("push_down_projections preserves distinct's own key_cols feeding a joi
 
   distinct_node <- optimized$input$left
   expect_s3_class(distinct_node, "ast_distinct")
-  expect_equal(sort(infer_schema(distinct_node$input)$names), c("extra", "k"))
+  expect_equal(sort(node_schema(distinct_node$input)$names), c("extra", "k"))
 })
 
 test_that("push_down_projections preserves slice(mode='rank')'s order_col feeding a join", {
@@ -346,7 +346,7 @@ test_that("push_down_projections preserves slice(mode='rank')'s order_col feedin
 
   slice_node <- optimized$input$left
   expect_s3_class(slice_node, "ast_slice")
-  expect_equal(sort(infer_schema(slice_node$input)$names), c("k", "rank_by"))
+  expect_equal(sort(node_schema(slice_node$input)$names), c("k", "rank_by"))
 })
 
 # -----------------------------------------------------------------------------

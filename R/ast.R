@@ -689,45 +689,65 @@ make_aggregation <- function(output_col, input_col, fn, input_type = NULL, na_rm
 # Schema Inference
 # -----------------------------------------------------------------------------
 
-#' Infer output schema from an AST node
+#' Output schema of an AST node
 #'
 #' @param node An AST node
 #' @return List with names and types vectors
-#' @export
-infer_schema <- function(node) {
-  UseMethod("infer_schema")
+#' @keywords internal
+#' @noRd
+node_schema <- function(node) {
+  UseMethod("node_schema")
 }
 
-#' `infer_schema()` through the schema memo
+#' Output schema of a query plan (deprecated)
+#'
+#' @description
+#' `infer_schema()` was deprecated in cuplyr 0.3.0. It reads a table's internal
+#' query plan, which was not meant for users. To see a table's columns and
+#' types use `names()` or `dplyr::tbl_vars()`, and `glimpse()` or `print()`.
+#'
+#' @param node A node of a table's internal query plan.
+#' @return A list with the plan's output column `names` and `types`.
+#' @keywords internal
+#' @export
+infer_schema <- function(node) {
+  lifecycle::deprecate_soft(
+    "0.3.0", "infer_schema()",
+    details = "To see a table's columns and types use `names()` or `glimpse()`."
+  )
+  node_schema(node)
+}
+
+#' `node_schema()` through the schema memo
 #'
 #' What the methods, the optimizer and the lowering call to get a node's
 #' schema. Outside a memo scope (see `schema_memo_open()`) it is plain
-#' `infer_schema()`. Inside one (an outermost `compute()`, an eager chain's
+#' `node_schema()`. Inside one (an outermost `compute()`, an eager chain's
 #' lowering, `show_query()`) the result is remembered by node identity, so
 #' inferring every node's input schema along a plan is linear in its depth
 #' instead of quadratic.
 #'
 #' @param node An AST node (or `NULL`)
-#' @return List with `names`, `types` (plus whatever `infer_schema()` gives)
+#' @return List with `names`, `types` (plus whatever `node_schema()` gives)
 #' @keywords internal
 infer_schema_memo <- function(node) {
   memo <- .schema_memo$plain
   if (is.null(memo) || !is.list(node)) {
-    # (a source node's schema is infer_schema.ast_source()'s answer)
+    # (a source node's schema is node_schema.ast_source()'s answer)
     if (is.list(node) && identical(.subset2(node, "type"), "source")) {
       return(.subset2(node, "schema"))
     }
-    return(infer_schema(node))
+    return(node_schema(node))
   }
   key <- obj_address(node)
   hit <- memo[[key]]
   if (!is.null(hit)) {
     return(.subset2(hit, "schema"))
   }
-  # What the infer_schema() methods say, without their S3 dispatch.
+  # What the node_schema() methods say, without their S3 dispatch.
   schema <- switch(.subset2(node, "type"),
     source = .subset2(node, "schema"),
-    join = infer_schema(node),
+    join = node_schema(node),
     infer_schema_from(node, infer_schema_memo(.subset2(node, "input")))
   )
   # The entry holds `node`, so its address cannot be reused while the memo
@@ -737,7 +757,7 @@ infer_schema_memo <- function(node) {
   schema
 }
 
-# Memo of `infer_schema()` by node identity, alive for one outermost
+# Memo of `node_schema()` by node identity, alive for one outermost
 # `compute()` / eager chain lowering. Nodes are never annotated: the
 # optimizer rewrites them with `node$input <- ...`.
 .schema_memo <- new.env(parent = emptyenv())
@@ -762,7 +782,7 @@ schema_memo_open <- function() {
 
 #' Output `names`/`types` of a node from its input's schema
 #'
-#' The body of every `infer_schema.ast_*()` method, with the input schema
+#' The body of every `node_schema.ast_*()` method, with the input schema
 #' passed in: `push_op()` calls it with the schema it already has, so recording
 #' a verb never walks the pending plan. Joins have two inputs and go through
 #' `infer_join_schema()`.
@@ -892,57 +912,57 @@ infer_schema_from <- function(node, input_schema) {
       )
     },
     source = node$schema,
-    infer_schema(node)  # join: two inputs
+    node_schema(node)  # join: two inputs
   )
 }
 
 #' @export
-infer_schema.ast_source <- function(node) {
+node_schema.ast_source <- function(node) {
   node$schema
 }
 
 #' @export
-infer_schema.ast_filter <- function(node) {
+node_schema.ast_filter <- function(node) {
   infer_schema_memo(node$input)
 }
 
 #' @export
-infer_schema.ast_select <- function(node) {
+node_schema.ast_select <- function(node) {
   infer_schema_from(node, infer_schema_memo(node$input))
 }
 
 #' @export
-infer_schema.ast_mutate <- function(node) {
+node_schema.ast_mutate <- function(node) {
   infer_schema_from(node, infer_schema_memo(node$input))
 }
 
 #' @export
-infer_schema.ast_arrange <- function(node) {
+node_schema.ast_arrange <- function(node) {
   infer_schema_memo(node$input)
 }
 
 #' @export
-infer_schema.ast_barrier <- function(node) {
+node_schema.ast_barrier <- function(node) {
   infer_schema_memo(node$input)
 }
 
 #' @export
-infer_schema.ast_rename <- function(node) {
+node_schema.ast_rename <- function(node) {
   infer_schema_from(node, infer_schema_memo(node$input))
 }
 
 #' @export
-infer_schema.ast_distinct <- function(node) {
+node_schema.ast_distinct <- function(node) {
   infer_schema_from(node, infer_schema_memo(node$input))
 }
 
 #' @export
-infer_schema.ast_slice <- function(node) {
+node_schema.ast_slice <- function(node) {
   infer_schema_from(node, infer_schema_memo(node$input))
 }
 
 #' @export
-infer_schema.ast_summarise <- function(node) {
+node_schema.ast_summarise <- function(node) {
   infer_schema_from(node, infer_schema_memo(node$input))
 }
 
@@ -952,7 +972,7 @@ infer_schema.ast_summarise <- function(node) {
 #' aggregate named like a grouping column replace that key in place (same
 #' position, the aggregate's type); every other aggregate follows the keys in
 #' call order. This returns the 1-based permutation of `c(keys, aggregates)`
-#' that yields dplyr's layout, shared by `infer_schema.ast_summarise()` and
+#' that yields dplyr's layout, shared by `node_schema.ast_summarise()` and
 #' `lower_summarise()` so the schema and the table cannot disagree. It is the
 #' identity when no aggregate collides with a key. Duplicate aggregate names
 #' never reach a node (`summarise()` routes them to the CPU fallback).
@@ -973,14 +993,14 @@ summarise_output_index <- function(groups, agg_names) {
 }
 
 #' @export
-infer_schema.ast_reframe <- function(node) {
+node_schema.ast_reframe <- function(node) {
   infer_schema_from(node, infer_schema_memo(node$input))
 }
 
 #' @export
-infer_schema.ast_join <- function(node) {
+node_schema.ast_join <- function(node) {
   # *_full(): the children's factor levels and POSIXct zones (F32) are
-  # metadata that plain infer_schema() drops above a source.
+  # metadata that plain node_schema() drops above a source.
   left_schema <- infer_schema_full(node$left)
   right_schema <- if (!node$join_type %in% c("semi", "anti")) infer_schema_full(node$right)
   infer_join_schema(node, left_schema, right_schema)
@@ -1014,12 +1034,12 @@ infer_join_schema <- function(node, left_schema, right_schema) {
 }
 
 #' @export
-infer_schema.ast_window <- function(node) {
+node_schema.ast_window <- function(node) {
   infer_schema_from(node, infer_schema_memo(node$input))
 }
 
 #' @export
-infer_schema.NULL <- function(node) {
+node_schema.NULL <- function(node) {
   list(names = character(0), types = character(0))
 }
 

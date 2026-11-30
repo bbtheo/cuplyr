@@ -305,7 +305,7 @@ test_that("lazy exec mode produces the same result as eager", {
 })
 
 # -----------------------------------------------------------------------------
-# ast_window()/infer_schema()/is_barrier() plumbing (pure R, no GPU)
+# ast_window()/node_schema()/is_barrier() plumbing (pure R, no GPU)
 # -----------------------------------------------------------------------------
 
 test_that("ast_window() appends one column per spec, never replaces", {
@@ -316,7 +316,7 @@ test_that("ast_window() appends one column per spec, never replaces", {
   expect_s3_class(node, "ast_window")
   expect_equal(node$type, "window")
 
-  schema <- infer_schema(node)
+  schema <- node_schema(node)
   expect_equal(schema$names, c("x", "grp", "cs"))
   expect_equal(unname(schema$types), c("FLOAT64", "INT32", "FLOAT64"))
 })

@@ -81,7 +81,7 @@ test_that("current_schema() infers schema from pending lazy AST", {
   tbl <- tbl_gpu(df, lazy = TRUE) |> dplyr::select(x)
 
   expect_equal(current_schema(tbl)$names, "x")
-  expect_equal(current_schema(tbl), infer_schema(tbl$lazy_ops))
+  expect_equal(current_schema(tbl), node_schema(tbl$lazy_ops))
 })
 
 # =============================================================================
@@ -148,7 +148,7 @@ test_that("push_op() on lazy tbl_gpu stores the node without executing", {
   expect_equal(result$schema$names, "x")
 })
 
-test_that("push_op() lazy schema matches infer_schema(node)", {
+test_that("push_op() lazy schema matches node_schema(node)", {
   skip_if_no_gpu()
 
   df <- data.frame(x = 1:5, y = 5:1, z = c("a", "b", "c", "d", "e"))
@@ -157,7 +157,7 @@ test_that("push_op() lazy schema matches infer_schema(node)", {
   node <- ast_select(input_node(tbl), c("z", "x"))
   result <- push_op(tbl, node)
 
-  expect_equal(result$schema, infer_schema(node))
+  expect_equal(result$schema, node_schema(node))
 })
 
 # =============================================================================
