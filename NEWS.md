@@ -1,5 +1,13 @@
 # cuplyr (development version)
 
+* `inner_join()`, `left_join()` and the other joins of a lazy table with
+  itself (or of a table joined again further up the plan) run the shared
+  steps once at `collect()` or `compute()`, as dplyr evaluates a table once. A
+  warning of such a step, like an integer overflow in a `mutate()`, comes once
+  instead of once per use, and a lazy `read_parquet_gpu()` table joined with
+  itself is read once. Two pipelines written separately are still two
+  evaluations. Results are unchanged (#110).
+
 * `filter()`, `mutate()`, `summarise()`, `count()` and other verbs spend less
   time in R on each call. On a 1,000-row table, `filter()` takes about 11% less
   time, `mutate()` 19% and a grouped `summarise()` 8%; a lazy chain of

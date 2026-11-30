@@ -1128,6 +1128,36 @@ execution path for every AST node in both schedules — there are no
 separate eager/lazy implementations (`*_lazy()`/`*_one()` functions) per
 verb any more.
 
+### Plan sharing (#110)
+A table a lazy plan uses more than once (a self-join, a table joined again
+further up) runs once per `collect()`/`compute()`, as dplyr evaluates a data
+frame once however often it is used. Only `compute_plan()` does this
+(`R/plan-share.R`); `explain()`/`show_query()` print the plan as written and the
+eager path has nothing to share. A plan with no join node pays one walk of its
+`$input` chain.
+- **Detection**: `plan_share(ops)` hash-conses the plan bottom-up. Join sides
+  are copies (`join_input_node()` -> `set_ast_source_ptr()`), so identity by
+  address is not enough: each node's children are replaced by their canonical
+  representative, then the node is looked up among earlier nodes with the same
+  cheap key (type, children's addresses, a leaf's pointer or scan paths) and
+  compared with `identical()`. Two separately written `mutate(b = a + 1L)` stay
+  apart (each expression record holds its own `checked_int` cell), as dplyr
+  evaluates them twice. A canonical node with two or more parent edges is
+  shared; a source that does no work (it has a `source_ptr`, or no scan) never is.
+- **Cut**: every occurrence becomes a stub `ast_source(<schema>, shared = id)`;
+  the shared bodies (themselves cut) are listed in consumer order.
+- **Optimize**: `plan_share_optimize()` optimizes the main plan, then each
+  definition with `optimize_with_barriers(body, required)`, `required` = the
+  union over every occurrence of its stub of the `pruned` select on it (a bare
+  stub: all columns). A filter only one consumer applies above the shared input
+  therefore runs on its result instead of being pushed into it.
+- **Lower**: `lower_and_execute()`'s `"source"` case reads the `shared` field
+  first and calls `lower_shared()`, which lowers the definition once and caches
+  the pointer in `.shared_run$ptrs`. `compute_plan()` saves/restores
+  `.shared_run` (nested runs) and makes `ptrs` fresh inside the
+  `wrap_gpu_call()` expression, so an OOM retry never reads the first attempt's
+  released tables. No lowering function frees or changes an input table.
+
 ### Schemas of lazy plans (F68a)
 Recording a lazy verb and running a plan are linear in the plan's depth, so a
 pipeline of any length costs the same per verb:

@@ -15,7 +15,9 @@ lower_and_execute <- function(ast, source_ptr) {
   }
 
   switch(.subset2(ast, "type"),
-    "source" = if (!is.null(.subset2(ast, "source_ptr"))) {
+    "source" = if (!is.null(id <- .subset2(ast, "shared"))) {
+      lower_shared(id, source_ptr)
+    } else if (!is.null(.subset2(ast, "source_ptr"))) {
       .subset2(ast, "source_ptr")
     } else if (!is.null(scan <- .subset2(ast, "scan"))) {
       lower_scan(scan, .subset2(ast, "schema"))

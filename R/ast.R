@@ -47,10 +47,13 @@ ast_node_classes <- lapply(
 #' @param origin The CPU step that produced the table (`plan_origin()`,
 #'   R/plan-text.R: plain text only), or NULL. Read only by `explain()` and
 #'   `show_query()`.
+#' @param shared The id of a plan the run lowers once and reads from every
+#'   place that uses it (`plan_share()`, R/plan-share.R), or NULL. The node is a
+#'   stub holding that plan's schema.
 #' @return An ast_source node
 #' @keywords internal
-ast_source <- function(schema, source_ptr = NULL, scan = NULL, origin = NULL) {
-  if (is.null(scan) && is.null(origin)) {
+ast_source <- function(schema, source_ptr = NULL, scan = NULL, origin = NULL, shared = NULL) {
+  if (is.null(scan) && is.null(origin) && is.null(shared)) {
     return(ast_node("source", schema = schema, source_ptr = source_ptr, input = NULL))
   }
   # F85: a parquet scan is a source whose rows are read when the plan runs
@@ -59,6 +62,7 @@ ast_source <- function(schema, source_ptr = NULL, scan = NULL, origin = NULL) {
   node <- ast_node("source", schema = schema, source_ptr = source_ptr, input = NULL)
   if (!is.null(scan)) node$scan <- scan
   if (!is.null(origin)) node$origin <- origin
+  if (!is.null(shared)) node$shared <- shared
   node
 }
 
