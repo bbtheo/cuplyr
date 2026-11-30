@@ -144,34 +144,20 @@ gpu_wrap_state$depth <- 0L
 # cuplyr's namespace.
 gpu_frame_kind <- function(p, ns, frames = sys.frames(), env = environment(sys.function(p))) {
   repeat {
-    if (is.null(env)) {
-      return(0L)
-    }
-    if (identical(env, ns)) {
-      return(1L)
-    }
-    if (identical(env, .BaseNamespaceEnv)) {
-      return(2L)
-    }
-    # Top-level code: the global environment is no running call's frame (an
-    # eval() context that evaluates in it is a builtin's, kind 0 below), so the
-    # search below can only end in 0.
-    if (identical(env, .GlobalEnv)) {
-      return(0L)
+    # (cuplyr code, a base closure, a closure of the global environment: no
+    # running call's frame is that environment, so the search below could only
+    # end in 0; or no environment)
+    kind <- gpu_env_kind(env, ns)
+    if (kind >= 0L) {
+      return(kind)
     }
     # A closure made inside a function (`lapply(x, function(t) ...)`) is the
     # code of the function that made it, if that call is still running. Under
     # load_all() a test's environment also descends from the namespace, so
     # the namespace is only reached through running frames. (`frames` is a
     # promise: the stack is read only when a frame needs the search, once per
-    # gpu_entry_frame() walk.)
-    q <- 0L
-    for (j in rev(seq_len(p - 1L))) {
-      if (identical(frames[[j]], env)) {
-        q <- j
-        break
-      }
-    }
+    # gpu_entry_frame() walk. The search is C++, gpu_frame_find().)
+    q <- gpu_frame_find(env, frames, p)
     if (q == 0L) {
       return(0L)
     }
@@ -194,14 +180,11 @@ gpu_entry_frame <- function(n) {
     if (p <= 0L || p >= i) {
       return(entry)
     }
-    # (the two common answers, cuplyr code and a base closure, without the call)
-    env <- environment(sys.function(p))
-    kind <- if (identical(env, ns)) {
-      1L
-    } else if (identical(env, .BaseNamespaceEnv)) {
-      2L
-    } else {
-      gpu_frame_kind(p, ns, frames, env)
+    # (cuplyr code and a base closure are told by the environment alone)
+    kind <- gpu_env_kind(env <- environment(sys.function(p)), ns)
+    if (kind < 0L) {
+      q <- gpu_frame_find(env, frames, p)
+      kind <- if (q == 0L) 0L else gpu_frame_kind(q, ns, frames)
     }
     if (kind == 0L) {
       return(entry)

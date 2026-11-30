@@ -131,6 +131,29 @@ BEGIN_RCPP
     return R_NilValue;
 END_RCPP
 }
+// gpu_frame_find
+int gpu_frame_find(SEXP env, SEXP frames, int p);
+RcppExport SEXP _cuplyr_gpu_frame_find(SEXP envSEXP, SEXP framesSEXP, SEXP pSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::traits::input_parameter< SEXP >::type env(envSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type frames(framesSEXP);
+    Rcpp::traits::input_parameter< int >::type p(pSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_frame_find(env, frames, p));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_env_kind
+int gpu_env_kind(SEXP env, SEXP ns);
+RcppExport SEXP _cuplyr_gpu_env_kind(SEXP envSEXP, SEXP nsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::traits::input_parameter< SEXP >::type env(envSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type ns(nsSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_env_kind(env, ns));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_scope_depth
 int gpu_scope_depth();
 RcppExport SEXP _cuplyr_gpu_scope_depth() {
@@ -1187,6 +1210,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_call_scope_active", (DL_FUNC) &_cuplyr_gpu_call_scope_active, 1},
     {"_cuplyr_gpu_call_scope_open", (DL_FUNC) &_cuplyr_gpu_call_scope_open, 1},
     {"_cuplyr_gpu_call_scope_exit", (DL_FUNC) &_cuplyr_gpu_call_scope_exit, 2},
+    {"_cuplyr_gpu_frame_find", (DL_FUNC) &_cuplyr_gpu_frame_find, 3},
+    {"_cuplyr_gpu_env_kind", (DL_FUNC) &_cuplyr_gpu_env_kind, 2},
     {"_cuplyr_gpu_scope_depth", (DL_FUNC) &_cuplyr_gpu_scope_depth, 0},
     {"_cuplyr_gpu_parquet_probe", (DL_FUNC) &_cuplyr_gpu_parquet_probe, 1},
     {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 7},
