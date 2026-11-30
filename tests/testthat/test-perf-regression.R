@@ -561,6 +561,24 @@ test_that("perf: parquet_read", {
   }, calibration = "transfer")
 })
 
+# =============================================================================
+# Parquet write path (#34: the sliced writer; 1e6 rows is one slice)
+#
+# Calibration class: "transfer" -- like parquet_read, the file goes through the
+# page cache to disk; the encode is a kernel but the sink is the larger part.
+# =============================================================================
+
+test_that("perf: parquet_write", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  path <- withr::local_tempfile(fileext = ".parquet")
+  g <- tbl_gpu(perf_big_df, lazy = FALSE)
+
+  expect_no_perf_regression("parquet_write", function() {
+    write_parquet_gpu(g, path)
+  }, calibration = "transfer")
+})
+
 # A footer of 2,500 row groups (four columns, 10,000 chunks) and a pushed
 # integer filter that keeps one of them: the time is the footer work (libcudf's
 # metadata, the stats filter and the fail-safe footer pass of #33, run at open

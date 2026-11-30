@@ -5,6 +5,13 @@ inst/binding/src/*.so
 inst/binding/src/*.d
 inst/binding/src/Makevars
 inst/binding/src/.cuplyr-build-env
+# The old root src/ build outputs: a worktree that merges main keeps them
+# untracked until the first tool run removes them.
+/src/*.o
+/src/*.so
+/src/*.d
+/src/Makevars
+/src/.cuplyr-build-env
 *.html
 */libs/*
 

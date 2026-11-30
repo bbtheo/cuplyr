@@ -192,9 +192,10 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_parquet_write
-void gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::string compression, int row_group_size, CharacterVector kv_keys, CharacterVector kv_vals);
-RcppExport SEXP _cuplyr_gpu_parquet_write(SEXP xptrSEXP, SEXP namesSEXP, SEXP pathSEXP, SEXP compressionSEXP, SEXP row_group_sizeSEXP, SEXP kv_keysSEXP, SEXP kv_valsSEXP) {
+List gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::string compression, int row_group_size, CharacterVector kv_keys, CharacterVector kv_vals, double slice_bytes);
+RcppExport SEXP _cuplyr_gpu_parquet_write(SEXP xptrSEXP, SEXP namesSEXP, SEXP pathSEXP, SEXP compressionSEXP, SEXP row_group_sizeSEXP, SEXP kv_keysSEXP, SEXP kv_valsSEXP, SEXP slice_bytesSEXP) {
 BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
     Rcpp::traits::input_parameter< CharacterVector >::type names(namesSEXP);
@@ -203,8 +204,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type row_group_size(row_group_sizeSEXP);
     Rcpp::traits::input_parameter< CharacterVector >::type kv_keys(kv_keysSEXP);
     Rcpp::traits::input_parameter< CharacterVector >::type kv_vals(kv_valsSEXP);
-    gpu_parquet_write(xptr, names, path, compression, row_group_size, kv_keys, kv_vals);
-    return R_NilValue;
+    Rcpp::traits::input_parameter< double >::type slice_bytes(slice_bytesSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_write(xptr, names, path, compression, row_group_size, kv_keys, kv_vals, slice_bytes));
+    return rcpp_result_gen;
 END_RCPP
 }
 // parquet_encode_netstrings
@@ -954,6 +956,17 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// parquet_footer_layout_cpp
+List parquet_footer_layout_cpp(std::string path);
+RcppExport SEXP _cuplyr_parquet_footer_layout_cpp(SEXP pathSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    rcpp_result_gen = Rcpp::wrap(parquet_footer_layout_cpp(path));
+    return rcpp_result_gen;
+END_RCPP
+}
 // roll_median_cpp
 Rcpp::NumericVector roll_median_cpp(Rcpp::NumericVector x, int n, bool na_rm);
 RcppExport SEXP _cuplyr_roll_median_cpp(SEXP xSEXP, SEXP nSEXP, SEXP na_rmSEXP) {
@@ -1202,7 +1215,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_scope_depth", (DL_FUNC) &_cuplyr_gpu_scope_depth, 0},
     {"_cuplyr_gpu_parquet_probe", (DL_FUNC) &_cuplyr_gpu_parquet_probe, 1},
     {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 7},
-    {"_cuplyr_gpu_parquet_write", (DL_FUNC) &_cuplyr_gpu_parquet_write, 7},
+    {"_cuplyr_gpu_parquet_write", (DL_FUNC) &_cuplyr_gpu_parquet_write, 8},
     {"_cuplyr_parquet_encode_netstrings", (DL_FUNC) &_cuplyr_parquet_encode_netstrings, 1},
     {"_cuplyr_parquet_decode_netstrings", (DL_FUNC) &_cuplyr_parquet_decode_netstrings, 1},
     {"_cuplyr_parquet_arrow_tz", (DL_FUNC) &_cuplyr_parquet_arrow_tz, 1},
@@ -1261,6 +1274,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_slice_rank_grouped", (DL_FUNC) &_cuplyr_gpu_slice_rank_grouped, 9},
     {"_cuplyr_gpu_window", (DL_FUNC) &_cuplyr_gpu_window, 3},
     {"_cuplyr_parquet_stats_untrusted", (DL_FUNC) &_cuplyr_parquet_stats_untrusted, 1},
+    {"_cuplyr_parquet_footer_layout_cpp", (DL_FUNC) &_cuplyr_parquet_footer_layout_cpp, 1},
     {"_cuplyr_roll_median_cpp", (DL_FUNC) &_cuplyr_roll_median_cpp, 3},
     {"_cuplyr_gpu_test_make_column", (DL_FUNC) &_cuplyr_gpu_test_make_column, 3},
     {"_cuplyr_gpu_dim", (DL_FUNC) &_cuplyr_gpu_dim, 1},

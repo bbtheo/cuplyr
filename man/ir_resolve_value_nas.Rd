@@ -15,7 +15,8 @@ if_else()'s yes/no/missing, never its cond)}
 \value{
 \code{nodes}, with every isolated bare-NA node's \code{type} field filled
 in from the first non-isolated sibling's inferred type (returned
-unchanged if none, or all, of \code{nodes} are isolated)
+unchanged if none of \code{nodes} is isolated; when all of them are, each is
+typed BOOL8, vctrs' type for an all-NA vector, #215)
 }
 \description{
 \code{if_else()}/\code{case_when()}/\code{coalesce()}/\code{na_if()} each have several "value

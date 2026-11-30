@@ -15,7 +15,8 @@ against this, exactly like any other IR subtree)}
 \item{schema}{List with \code{names}/\code{types}}
 }
 \value{
-An \code{ir_call("case_when", ...)} node, or \code{NULL} if unsupported
+An \code{ir_call("case_when", ...)} node, or \code{NULL} if unsupported or if
+dplyr's result, warning or error is wanted (see above)
 }
 \description{
 \code{case_when(cond1 ~ val1, cond2 ~ val2, ..., .default = val)} dots are
@@ -27,7 +28,14 @@ generic per-arg parse loop. Recognizes exactly: any number of two-sided
 argument. Returns \code{NULL} (unsupported, caller falls back per the normal
 contract) for anything else, which isn't supported:
 \verb{.ptype=}, \verb{.size=}, \verb{.unmatched=}, one-sided formulas, non-formula dots,
-or zero clauses.
+or zero clauses. Two more shapes return \code{NULL} so dplyr gives its own
+result: a literal condition that isn't logical (dplyr's "must be a logical
+vector" error), and the size rule -- every condition has one value
+(\code{\link[=ir_is_group_scalar]{ir_is_group_scalar()}}) while some value or the \code{.default} has another size
+(dplyr's size-1 deprecation warning, or its \code{.default} recycling error),
+except on a rowwise table, whose groups are single rows. A bare \code{NA}
+condition is dplyr's logical NA: it is typed BOOL8 here, since the type
+inference can't borrow a sibling value's type for it.
 }
 \details{
 Normalizes into a single flat \code{ir_call("case_when", args)} where \code{args}

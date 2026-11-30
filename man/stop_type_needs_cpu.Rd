@@ -15,6 +15,9 @@ Same shape as \code{\link[=stop_timestamp_needs_cpu]{stop_timestamp_needs_cpu()}
 STRING/BOOL8/INT32 argument of a reducer, window or comparison that
 \code{ir_native_arg_types} does not list, a STRING operand of a math function or
 arithmetic operator (#115), or a Period/Duration value, goes to the
-CPU, where dplyr gives its result, warning or error.
+CPU, where dplyr gives its result, warning or error. \code{ir_unify_types()},
+\code{type_if_else()} and \code{type_case_when()} raise it too (#140): values vctrs
+can't combine, or a \code{case_when()} condition that isn't logical, go to the
+CPU so dplyr/vctrs raise their own error.
 }
 \keyword{internal}

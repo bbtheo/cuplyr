@@ -233,8 +233,8 @@ summarise_post_split <- function(dots, expanded, in_schema, groups) {
 #   NaN as NA, the engine as TRUE; of a string R's error, the engine's failure.
 # - `if_else()`/`case_when()` with a condition that is not a logical expression:
 #   dplyr's error, where the engine fails at execution. An NA constant condition
-#   is dplyr's NA: kept on dplyr's route too (case_when() leaves a bare NA
-#   untyped, which the engine can't take as a condition).
+#   is dplyr's NA: kept on dplyr's route too (conservative: case_when() now
+#   types a bare NA condition BOOL8, but dplyr's route stays correct).
 # @param nonneg The names in `schema` that are never -Inf or -0
 # @keywords internal
 summarise_post_na_rule <- function(ir, schema, nonneg = character()) {

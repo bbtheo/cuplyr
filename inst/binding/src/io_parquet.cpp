@@ -36,6 +36,8 @@
 #include <cudf/io/types.hpp>
 #include <cudf/join/join.hpp>
 #include <cudf/null_mask.hpp>
+#include <cudf/strings/strings_column_view.hpp>
+#include <cudf/utilities/default_stream.hpp>
 #include <cudf/reduction.hpp>
 #include <cudf/aggregation.hpp>
 #include <cudf/scalar/scalar.hpp>
@@ -599,10 +601,38 @@ SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
     return out;
 }
 
-// Write the table to `path`. `kv_keys`/`kv_vals` go in the footer.
+namespace {
+
+// Device bytes of a column: fixed-width data, the null mask, a string column's
+// chars and offsets, the children of a list or struct. What the writer's
+// slicing sizes a slice by (a decoded factor is a string column by now).
+double column_device_bytes(const cudf::column_view& c) {
+    const double n = static_cast<double>(c.size());
+    double b = 0.0;
+    if (c.nullable()) b += static_cast<double>(cudf::bitmask_allocation_size_bytes(c.size()));
+    const cudf::type_id id = c.type().id();
+    if (id == cudf::type_id::STRING) {
+        cudf::strings_column_view sc(c);
+        b += static_cast<double>(sc.chars_size(cudf::get_default_stream()));
+        b += (n + 1.0) * sizeof(cudf::size_type);  // offsets (int32 up to the 2 GB chars limit)
+    } else if (cudf::is_fixed_width(c.type())) {
+        b += n * static_cast<double>(cudf::size_of(c.type()));
+    } else {
+        for (cudf::size_type i = 0; i < c.num_children(); ++i) b += column_device_bytes(c.child(i));
+    }
+    return b;
+}
+
+}  // namespace
+
+// Write the table to `path`. `kv_keys`/`kv_vals` go in the footer. The table is
+// written through the chunked writer in runs of whole row groups of about
+// `slice_bytes` of table data each (Inf: one run), so libcudf's encode buffers
+// are sized for one run, not the table (#34). Returns what the slicing did.
 // [[Rcpp::export]]
-void gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::string compression,
-                       int row_group_size, CharacterVector kv_keys, CharacterVector kv_vals) {
+List gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::string compression,
+                       int row_group_size, CharacterVector kv_keys, CharacterVector kv_vals,
+                       double slice_bytes) {
     using namespace cuplyr;
     kvikio_defaults();
 
@@ -617,15 +647,19 @@ void gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::
     else Rcpp::stop("unknown compression '%s'", compression.c_str());
 
     cudf::io::table_input_metadata meta(view);
-    for (R_xlen_t i = 0; i < names.size() && i < static_cast<R_xlen_t>(meta.column_metadata.size()); ++i) {
-        meta.column_metadata[i].set_name(r_string_utf8(STRING_ELT(names, i)));
+    for (R_xlen_t i = 0; i < static_cast<R_xlen_t>(meta.column_metadata.size()); ++i) {
+        if (i < names.size()) meta.column_metadata[i].set_name(r_string_utf8(STRING_ELT(names, i)));
+        // A chunked write marks every column OPTIONAL unless told; a single write
+        // marks a column without a null mask REQUIRED. Say which, so a sliced
+        // file has the single write's schema.
+        meta.column_metadata[i].set_nullability(view.column(static_cast<cudf::size_type>(i)).nullable());
     }
     std::map<std::string, std::string> kv;
     for (R_xlen_t i = 0; i < kv_keys.size(); ++i) {
         kv[r_string_utf8(STRING_ELT(kv_keys, i))] = r_string_utf8(STRING_ELT(kv_vals, i));
     }
 
-    auto builder = cudf::io::parquet_writer_options::builder(cudf::io::sink_info(path), view)
+    auto builder = cudf::io::chunked_parquet_writer_options::builder(cudf::io::sink_info(path))
                        .metadata(std::move(meta))
                        .compression(ct)
                        .key_value_metadata({kv});
@@ -633,9 +667,63 @@ void gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::
         // (row groups end at page-fragment boundaries, 5000 rows by default: a
         // smaller row group needs smaller fragments)
         builder.row_group_size_rows(row_group_size);
-        builder.max_page_fragment_size(std::min<cudf::size_type>(row_group_size, 5000));
+        builder.max_page_fragment_size(
+            std::min<cudf::size_type>(row_group_size, cudf::io::default_max_page_fragment_size));
     }
-    cudf::io::write_parquet(builder.build());
+
+    // The row groups a single write makes (writer_impl.cu, the greedy loop over
+    // row-group fragments, l.1935-1980; fragments of F = min(R, 5000) rows, l.1764
+    // and cuplyr's max_page_fragment_size above). A row group closes only at a
+    // whole fragment, so with R the row-group size a full group has
+    //   G = F * floor(R / F)
+    // rows (R = 7000: 5000; R = 65536: 65000; the default R = 1e6: 1e6). Groups of
+    // G rows are cut until the rows left are <= R; then ONE last group takes all of
+    // them, so it can be longer than G (21000 rows at R = 7000: 5000 5000 5000
+    // 6000). Slices start at multiples of G, so their fragments align with the
+    // single write's, and a cut at c (0 < c < n) reproduces its groups iff
+    // n - c > R - G; when the next cut would leave n - c <= R - G rows, the
+    // current slice runs to n instead. (Inside a slice of m*G rows libcudf cuts
+    // the same G-row groups: 2G > R, so a remainder of j*G with j >= 2 never fits
+    // one group.) The rule is exact unless one fragment's page exceeds 2 GB
+    // (libcudf 26.12 then shrinks the fragment size, compute_smaller_fragment_size,
+    // MAX_PARQUET_PAGE_SIZE = INT32_MAX) or a column chunk exceeds 4 GB (it then
+    // cuts the row group early, is_chunk_size_exceeded, UINT32_MAX); no test
+    // reaches either.
+    const double nrow = static_cast<double>(view.num_rows());
+    const double R = row_group_size > 0 ? static_cast<double>(row_group_size)
+                                        : static_cast<double>(cudf::io::default_row_group_size_rows);
+    const double F = std::min(R, static_cast<double>(cudf::io::default_max_page_fragment_size));
+    const double G = F * std::floor(R / F);
+    double table_bytes = 0.0;
+    for (cudf::size_type j = 0; j < view.num_columns(); ++j) table_bytes += column_device_bytes(view.column(j));
+    // rows per slice: whole row groups (G rows each), at least one. Sized by the
+    // average row width, so skewed row widths make some slice bigger than the budget.
+    double slice_rows = nrow;
+    if (nrow > 0 && table_bytes > 0 && std::isfinite(slice_bytes)) {
+        const double bytes_per_row = table_bytes / nrow;
+        slice_rows = G * std::max(1.0, std::floor(slice_bytes / (bytes_per_row * G)));
+    }
+    slice_rows = std::min(slice_rows, nrow);
+
+    cudf::io::chunked_parquet_writer writer(builder.build());
+    int slices = 0;
+    if (nrow == 0) {
+        writer.write(view);  // (the file still carries the schema)
+        slices = 1;
+    } else {
+        for (double from = 0; from < nrow;) {
+            double to = std::min(from + slice_rows, nrow);
+            if (nrow - to <= R - G) to = nrow;  // the rest is the single write's last group
+            const auto b = static_cast<cudf::size_type>(from);
+            const auto e = static_cast<cudf::size_type>(to);
+            writer.write(cudf::slice(view, {b, e}, cudf::get_default_stream()).front());
+            ++slices;
+            from = to;
+        }
+    }
+    writer.close();
+    return List::create(_["slices"] = slices, _["slice_rows"] = slice_rows, _["row_group_rows"] = G,
+                        _["nrow"] = nrow, _["table_bytes"] = table_bytes);
 }
 
 // Netstrings: "<bytes>:<utf8>" per string, concatenated, so a label can hold any

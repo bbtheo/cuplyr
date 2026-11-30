@@ -188,7 +188,10 @@ test_that("the driver runs the configs in alternating order and writes runs, tim
   }
   run_driver("verbs")
 
-  runs <- utils::read.csv(file.path(out, "runs.csv"), stringsAsFactors = FALSE)
+  # mr_read_csv() reads every byte column as double (#219): read.csv() alone
+  # types a column from its values, so one appended row above 2^31 - 1 bytes
+  # would change the type of the rows read before it
+  runs <- mr$mr_read_csv(file.path(out, "runs.csv"))
   expect_true(all(c("run", "pair", "config", "streams", "task", "resource",
                     "git_head", "load1",
                     "host_used_bytes_before", "host_used_bytes_after",
@@ -208,6 +211,10 @@ test_that("the driver runs the configs in alternating order and writes runs, tim
   expect_true(all(nzchar(runs$git_head)))
   expect_true(all(is.finite(runs$host_used_bytes_before) & runs$host_used_bytes_before > 0))
   expect_true(all(is.finite(runs$gpu_used_bytes_after) & runs$gpu_used_bytes_after > 0))
+  for (col in c("host_used_bytes_before", "host_used_bytes_after",
+                "gpu_used_bytes_before", "gpu_used_bytes_after")) {
+    expect_type(runs[[col]], "double")
+  }
 
   tim <- utils::read.csv(file.path(out, "timings.csv"), stringsAsFactors = FALSE)
   expect_true(all(c("run", "config", "streams", "task", "workload", "phase",
@@ -231,7 +238,7 @@ test_that("the driver runs the configs in alternating order and writes runs, tim
 
   # a second verbs run appends, never overwrites, and numbers its runs on
   run_driver("verbs", streams = "debug", reps = 1L)
-  runs2 <- utils::read.csv(file.path(out, "runs.csv"), stringsAsFactors = FALSE)
+  runs2 <- mr$mr_read_csv(file.path(out, "runs.csv"))
   expect_equal(nrow(runs2), 10L)
   expect_false(anyDuplicated(runs2$run) > 0)
   expect_identical(runs2[seq_len(8), names(runs)], runs)
