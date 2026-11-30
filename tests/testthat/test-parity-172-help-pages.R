@@ -208,7 +208,8 @@ test_that("mean()/median() of a Date are floored to a whole day, with a warning"
 
 test_that("the help pages say what type mean()/median() of a Date or POSIXct give and how they round", {
   for (page in c("summarise.tbl_gpu.Rd", "mutate.tbl_gpu.Rd")) {
-    rd <- p172_read("man", page)
+    # line breaks are roxygen's wrapping, not part of a phrase
+    rd <- gsub("\\s+", " ", p172_read("man", page))
     expect_match(rd, "microsecond", ignore.case = TRUE, info = page)
     expect_match(rd, "half away from zero", ignore.case = TRUE, info = page)
     expect_match(rd, "time zone", ignore.case = TRUE, info = page)
