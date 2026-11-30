@@ -294,6 +294,13 @@
 #'     difference of two dates, ...) runs in dplyr on the CPU.
 #'   \item `/` and `^` always give a double, as in R (`1L / 2L` and
 #'     `2L ^ 2L` are both doubles).
+#'   \item `^` follows R's rules for its special values: `x^0` and `1^y`
+#'     are 1 for any `x` and `y` (`NA` and `NaN` included), `x^2` is
+#'     `x * x`, `x^0.5` is `sqrt(x)`, a `-0` base is a `0` base, and a
+#'     negative base with an infinite exponent, or a `-Inf` base with a
+#'     fractional one, is `NaN`. The same holds around a reducer in
+#'     [summarise.tbl_gpu()]. Only the last bit of a general finite power
+#'     can differ from R's, which computes it in extended precision.
 #'   \item `+`, `-`, `*`, `%%`, `%/%` keep integers: the result is an
 #'     integer when every input column and R literal involved is integer
 #'     or logical (`TRUE + TRUE` is `2L`, as in R). Like R, an

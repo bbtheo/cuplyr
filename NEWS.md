@@ -1,5 +1,14 @@
 # cuplyr (development version)
 
+* `^` in `mutate()`, `filter()` and `summarise()` now follows R's rules for
+  its special values: `x^0` and `1^y` are 1 for any `x` and `y` (`NA` and `NaN`
+  included), `x^2` is `x * x`, `x^0.5` equals `sqrt(x)`, a `-0` base is a `0`
+  base, and a negative base with an infinite exponent or a `-Inf` base with a
+  fractional exponent is `NaN`. A power around a reducer
+  (`summarise(m = mean(x)^0.5)`) runs on the GPU instead of falling back to
+  dplyr. Only the last bit of a general finite power can differ from R's
+  (#123).
+
 * `case_when()` with a bare `NA` or other one-value condition (`NA ~ x`,
   `TRUE ~ x`) now gives dplyr's result and its size-1 deprecation warning,
   and a condition that isn't logical gives dplyr's error. `if_else()`,

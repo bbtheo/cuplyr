@@ -319,6 +319,13 @@ date and date-time arithmetic (\code{t + 3600} on a \code{POSIXct}, the
 difference of two dates, ...) runs in dplyr on the CPU.
 \item \code{/} and \code{^} always give a double, as in R (\code{1L / 2L} and
 \code{2L ^ 2L} are both doubles).
+\item \code{^} follows R's rules for its special values: \code{x^0} and \code{1^y}
+are 1 for any \code{x} and \code{y} (\code{NA} and \code{NaN} included), \code{x^2} is
+\code{x * x}, \code{x^0.5} is \code{sqrt(x)}, a \code{-0} base is a \code{0} base, and a
+negative base with an infinite exponent, or a \code{-Inf} base with a
+fractional one, is \code{NaN}. The same holds around a reducer in
+\code{\link[=summarise.tbl_gpu]{summarise.tbl_gpu()}}. Only the last bit of a general finite power
+can differ from R's, which computes it in extended precision.
 \item \code{+}, \code{-}, \code{*}, \code{\%\%}, \code{\%/\%} keep integers: the result is an
 integer when every input column and R literal involved is integer
 or logical (\code{TRUE + TRUE} is \code{2L}, as in R). Like R, an
