@@ -276,3 +276,28 @@ test_that("unsupported operand types keep dplyr's errors and results", {
   expect_same_as_dplyr(i6, function(t) mutate(t, p = i^2, q = i^0, r = i^2L))
   expect_same_as_dplyr_lazy(i6, function(t) mutate(t, p = i^2, q = i^0, r = i^2L))
 })
+
+test_that("a power of two constants inside a column expression follows R", {
+  skip_if_no_gpu()
+  # the parser does not fold every constant pair (a NaN result, a unary minus),
+  # so these reach the GPU as a power of two constants
+  df <- data.frame(x = c(1, 2, NA))
+  k <- -1
+  b <- -Inf
+  cols <- c("p", "q", "r", "s", "u", "v", "w", "z", "h", "m")
+  pow_both(df, function(t) mutate(t, p = x * k^Inf, q = x + (-1)^Inf, r = x + (-0)^-1,
+                                  s = x + b^0.5, u = x / (-Inf)^-3, v = x + NA^0, w = x * 1^NA,
+                                  z = x + (-Inf)^-0.5, h = x * (-0)^0.5, m = x + (-2)^-Inf),
+           col = cols)
+  for (p in list(function(t) filter(t, x < k^Inf + 10), function(t) filter(t, x + (-0)^-1 > 0),
+                 function(t) filter(t, x * NA^0 >= 1))) {
+    expect_same_as_dplyr(df, p)
+    expect_same_as_dplyr_lazy(df, p)
+  }
+  withr::local_options(cuplyr.fallback = "error")
+  dg <- data.frame(g = c(1L, 1L, 2L), x = c(1, 2, 3))
+  pow_both(dg, function(t) t |> group_by(g) |>
+             summarise(p = mean(x) + (-1)^Inf, q = mean(x) * k^Inf, r = mean(x) + (-0)^-1,
+                       s = mean(x) * NA^0, .groups = "drop"),
+           col = c("p", "q", "r", "s"), arrange_by = "g")
+})
