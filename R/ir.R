@@ -2604,6 +2604,19 @@ ir_parse_case_when <- function(expr, env, schema) {
     if (is.null(cond_ir)) {
       return(NULL)
     }
+    # dplyr reads a bare `NA` condition as a logical NA (it never matches); typed
+    # here, the inference can't give it a sibling value's type. A literal of
+    # another type is dplyr's error ("must be a logical vector"), raised on the
+    # CPU route (a column condition: type_case_when()).
+    if (identical(.subset2(cond_ir, "kind"), "lit")) {
+      if (ir_is_untyped_na(cond_ir)) {
+        cond_ir$type <- "BOOL8"
+      } else if (!is.null(.subset2(cond_ir, "type")) && .subset2(cond_ir, "type") != "BOOL8") {
+        fallback_cause(paste0("unsupported type: a `case_when()` condition of type ",
+                              .subset2(cond_ir, "type"), " (dplyr requires a logical one)."))
+        return(NULL)
+      }
+    }
     val_ir <- ir_parse_expr(f[[3]], env, schema)
     if (is.null(val_ir)) {
       return(NULL)
@@ -2624,6 +2637,19 @@ ir_parse_case_when <- function(expr, env, schema) {
 
   values <- ir_resolve_value_nas(c(vals, list(default_ir)), schema)
   n_when <- length(conds)
+
+  # dplyr sizes the conditions and the values separately (case_when_size_common()
+  # in case-when.R): when every condition has one value and some value, or the
+  # `.default`, has another size, dplyr warns (size-1 LHS with size >1 RHS) or
+  # raises the `.default` recycling error. The CPU route runs dplyr for both
+  # (the same one-value-condition rule as the if_else() hook). A rowwise call
+  # on an input known to have rows has one-row groups, so every size is 1.
+  if (all(vapply(conds, ir_is_group_scalar, logical(1), post = TRUE)) &&
+      !all(vapply(values, ir_is_group_scalar, logical(1), post = TRUE)) &&
+      !rowwise_groups_are_rows()) {
+    fallback_cause("dplyr cannot recycle the values of this `case_when()` to the size of its one-value conditions.")
+    return(NULL)
+  }
 
   interleaved <- vector("list", n_when * 2L)
   interleaved[seq(1L, n_when * 2L, by = 2L)] <- conds
@@ -6621,7 +6647,9 @@ ir_unify_types <- function(types, op_name) {
   } else if (any(uniq %in% cuplyr_timestamp_types)) {
     stop_timestamp_needs_cpu
   } else {
-    function(...) stop(..., call. = FALSE)
+    # vctrs can't combine these (or the GPU has no rank for them): the CPU
+    # route lets dplyr/vctrs raise their own error (class, message, call)
+    stop_type_needs_cpu
   }
 
   if ("STRING" %in% uniq) {
@@ -6651,6 +6679,11 @@ type_if_else <- function(arg_types) {
 type_case_when <- function(arg_types) {
   n <- length(arg_types)
   value_idx <- c(seq(2L, n - 1L, by = 2L), n)  # val_1, val_2, ..., default
+  cond_types <- arg_types[seq(1L, n - 1L, by = 2L)]
+  if (any(cond_types != "BOOL8")) {
+    stop_type_needs_cpu("a `case_when()` condition of type ", cond_types[cond_types != "BOOL8"][[1L]],
+                        " (dplyr requires a logical one)")
+  }
   ir_unify_types(arg_types[value_idx], "case_when")
 }
 
@@ -6704,7 +6737,15 @@ ir_resolve_value_nas <- function(nodes, schema) {
     identical(n$kind, "lit") && isTRUE(n$na) && is.null(n$type)
   }, logical(1))
 
-  if (!any(is_isolated_na) || all(is_isolated_na)) {
+  if (!any(is_isolated_na)) {
+    return(nodes)
+  }
+  if (all(is_isolated_na)) {
+    # vctrs: an unspecified (all-NA) common type is logical (#215), so
+    # `if_else(l, NA, NA)` is a logical column a filter() accepts
+    for (i in seq_along(nodes)) {
+      nodes[[i]]$type <- "BOOL8"
+    }
     return(nodes)
   }
 

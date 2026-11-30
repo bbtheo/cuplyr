@@ -1,5 +1,15 @@
 # cuplyr (development version)
 
+* `case_when()` with a bare `NA` or other one-value condition (`NA ~ x`,
+  `TRUE ~ x`) now gives dplyr's result and its size-1 deprecation warning,
+  and a condition that isn't logical gives dplyr's error. `if_else()`,
+  `case_when()` and `coalesce()` values that can't be combined (a character
+  with a number, ...) give vctrs' own error (same class, message and call),
+  eager and lazy. Before, these gave cuplyr's own errors (#140).
+
+* `if_else(l, NA, NA)` and `case_when(l ~ NA)` are logical, as in dplyr, so
+  `filter()` accepts them and keeps no row (#215).
+
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each

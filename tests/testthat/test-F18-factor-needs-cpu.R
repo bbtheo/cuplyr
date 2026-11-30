@@ -27,19 +27,18 @@ test_that("type checks raise cuplyr_factor_needs_cpu only for a factor operand",
                "does not support arithmetic on DICTIONARY32 columns",
                class = "cuplyr_factor_needs_cpu")
 
-  # No factor and no timestamp (F37 routes those to the CPU too): the same
-  # plain errors as before, not the fallback class.
+  # No factor and no timestamp: the values can't be combined, and the CPU
+  # route lets vctrs raise its own error (#140), so the class is the generic
+  # type fallback; an arithmetic type error without a factor stays plain.
   for (thunk in list(
     function() ir_unify_types(c("FLOAT64", "STRING"), "coalesce"),
-    function() ir_unify_types(c("BOOL8", "STRING"), "if_else"),
-    function() infer_mutate_output_type("+", c("STRING", "INT32"), NULL)
+    function() ir_unify_types(c("BOOL8", "STRING"), "if_else")
   )) {
-    err <- tryCatch(thunk(), error = function(e) e)
-    expect_s3_class(err, "error")
-    expect_false(inherits(err, "cuplyr_factor_needs_cpu"))
+    expect_error(thunk(), class = "cuplyr_type_needs_cpu")
   }
-  expect_error(ir_unify_types(c("FLOAT64", "STRING"), "coalesce"),
-               "coalesce\\(\\): can't combine <FLOAT64> and <STRING>")
+  err <- tryCatch(infer_mutate_output_type("+", c("STRING", "INT32"), NULL), error = function(e) e)
+  expect_s3_class(err, "error")
+  expect_false(inherits(err, "cuplyr_factor_needs_cpu"))
 })
 
 test_that("ir_parse_quo() returns NULL when a nested type check trips on a factor", {
@@ -47,10 +46,10 @@ test_that("ir_parse_quo() returns NULL when a nested type check trips on a facto
   expect_null(ir_parse_quo(rlang::quo(paste0(coalesce(f, "none"), "!")), schema))
   expect_null(ir_parse_quo(rlang::quo(if_else(n > 2, f - 1, NA)), schema))
 
-  # Without a factor the nested type error still propagates.
+  # Without a factor the values still can't be combined: the CPU route too, so
+  # dplyr/vctrs raise their own error (#140).
   schema2 <- list(names = c("x", "n"), types = c("FLOAT64", "INT32"))
-  expect_error(ir_parse_quo(rlang::quo(paste0(coalesce(x, "none"), "!")), schema2),
-               "can't combine <FLOAT64> and <STRING>")
+  expect_null(ir_parse_quo(rlang::quo(paste0(coalesce(x, "none"), "!")), schema2))
 })
 
 test_that("factor-in-helper dots fall back in every verb that parses expressions", {
@@ -71,11 +70,11 @@ test_that("factor-in-helper dots fall back in every verb that parses expressions
   f18n_same(df, function(d) dplyr::mutate(d, y = dplyr::lag(paste0(dplyr::coalesce(f, "q")))))
 })
 
-test_that("a type mismatch without a factor still errors at parse time", {
+test_that("a type mismatch without a factor is vctrs' own error", {
   skip_if_no_gpu()
   df <- f18n_df()
   expect_error(dplyr::mutate(tbl_gpu(df), y = paste0(dplyr::coalesce(n, "a"), "!")),
-               "can't combine <INT32> and <STRING>")
+               class = "vctrs_error_incompatible_type")
 })
 
 test_that("a mutate factor copy whose source has no recorded levels drops the old entry (R2-N3)", {

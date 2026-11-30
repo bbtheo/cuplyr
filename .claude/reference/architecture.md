@@ -615,7 +615,17 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
   `filter(d < 5)` and `filter(d %in% dates)` give dplyr's result through the
   CPU. A
   timestamp mixed with another type in `ir_unify_types()` /
-  `ir_check_cast_to_x()` goes to the CPU too (vctrs' error). summarise()
+  `ir_check_cast_to_x()` goes to the CPU too (vctrs' error); so do values
+  `ir_unify_types()` can't combine at all (a STRING with a non-STRING, an
+  unranked type: `stop_type_needs_cpu()`), so `if_else()`/`case_when()`/
+  `coalesce()` raise vctrs' own error. `ir_parse_case_when()` types a bare NA
+  condition BOOL8 and sends a non-logical literal condition (and
+  `type_case_when()` a non-BOOL8 column one) to the CPU; when every condition
+  is one value (`ir_is_group_scalar()`) and some value or the `.default` isn't
+  (and not `rowwise_groups_are_rows()`), it returns `NULL` so dplyr gives its
+  size-1 deprecation warning or `.default` error (the `if_else()` hook's rule).
+  `ir_resolve_value_nas()` types all-bare-NA values BOOL8 (vctrs: unspecified
+  is logical; #215). summarise()
   aggregates aren't IR calls, so `summarise_dots_parseable()` keeps its own
   list: only `min`/`max`/`first`/`last`/`nth`/`n_distinct` take a timestamp.
   The `+`/`-` hook returns early when the schema and the literal args hold no
