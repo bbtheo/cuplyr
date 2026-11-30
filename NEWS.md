@@ -4,11 +4,17 @@
   time in R on each call. On a 1,000-row table, `filter()` takes about 11% less
   time, `mutate()` 19% and a grouped `summarise()` 8%; a lazy chain of
   `filter()`, `mutate()`, `group_by()`, `summarise()`, `arrange()` and
-  `collect()` takes 16% less, part of it from #204. Arithmetic and comparisons
-  of numeric columns are parsed in one pass, `summarise()` takes a shorter path
-  for `n()` and summaries like `mean(x)`, and each verb finds more cheaply the
-  call whose return frees its temporary GPU memory. Results, warnings and
-  errors are unchanged (#126).
+  `collect()` takes 16% less, part of it from the faster `collect()` (#8).
+  `+`, `-`, `*`, `/` and comparisons of integer and double columns and numbers
+  are parsed in one pass, `summarise()` takes a shorter path for `n()` and
+  summaries like `mean(x)`, and each verb finds more cheaply the call whose
+  return frees its temporary GPU memory. Results, warnings and errors are
+  unchanged (#126).
+
+* A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
+  GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
+  3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
+  condition once (#109).
 
 * `read_parquet_gpu()` checks the statistics in a file's footer before it uses
   them to skip row groups for a filter. A column whose statistics are malformed
