@@ -16,18 +16,18 @@ f68_chain <- function() {
   list(src = src, filter = f, mutate = m, select = s, rename = r)
 }
 
-test_that("infer_schema_from() gives what infer_schema() gives, node by node", {
+test_that("infer_schema_from() gives what node_schema() gives, node by node", {
   ch <- f68_chain()
   for (nm in c("filter", "mutate", "select", "rename")) {
     node <- ch[[nm]]
-    expect_identical(infer_schema_from(node, infer_schema(node$input)), infer_schema(node), info = nm)
-    expect_identical(infer_schema_memo(node), infer_schema(node), info = nm)
+    expect_identical(infer_schema_from(node, node_schema(node$input)), node_schema(node), info = nm)
+    expect_identical(infer_schema_memo(node), node_schema(node), info = nm)
   }
   distinct <- ast_distinct(ch$mutate, c("c"), keep_all = FALSE)
-  expect_identical(infer_schema_from(distinct, infer_schema(ch$mutate)), infer_schema(distinct))
+  expect_identical(infer_schema_from(distinct, node_schema(ch$mutate)), node_schema(distinct))
   summ <- ast_summarise(ch$mutate, list(make_aggregation("t", "a", "sum", "FLOAT64")), groups = "c",
                         result_groups = character())
-  expect_identical(infer_schema_from(summ, infer_schema(ch$mutate)), infer_schema(summ))
+  expect_identical(infer_schema_from(summ, node_schema(ch$mutate)), node_schema(summ))
 })
 
 test_that("infer_push_schema() walks a verb's fresh node chain, not the pending plan", {
@@ -36,9 +36,9 @@ test_that("infer_push_schema() walks a verb's fresh node chain, not the pending 
   # rename's input is the select, whose input is the table's own input node.
   sel <- ast_select(ch$mutate, c("e", "c"))
   ren <- ast_rename(sel, "e", "e2")
-  expect_identical(infer_push_schema(ren, infer_schema(ch$mutate), base = ch$mutate),
-                   infer_schema(ren))
-  expect_identical(infer_push_schema(ren, infer_schema(ch$mutate), base = ch$mutate)$names,
+  expect_identical(infer_push_schema(ren, node_schema(ch$mutate), base = ch$mutate),
+                   node_schema(ren))
+  expect_identical(infer_push_schema(ren, node_schema(ch$mutate), base = ch$mutate)$names,
                    c("e2", "c"))
   # no pending plan: the chain ends at a source
   sel0 <- ast_select(ch$src, c("b", "a"))
@@ -49,8 +49,8 @@ test_that("infer_push_schema() walks a verb's fresh node chain, not the pending 
 test_that("infer_schema_full() is a single pass that matches the recursive definition", {
   ch <- f68_chain()
   full <- infer_schema_full(ch$rename)
-  expect_identical(full$names, infer_schema(ch$rename)$names)
-  expect_identical(unname(full$types), unname(infer_schema(ch$rename)$types))
+  expect_identical(full$names, node_schema(ch$rename)$names)
+  expect_identical(unname(full$types), unname(node_schema(ch$rename)$types))
 })
 
 test_that("the schema memo never serves a stale entry", {
@@ -181,7 +181,7 @@ test_that("optimize_segment() equals running all five passes on random plans", {
   }
   for (i in 1:150) {
     plan <- build()
-    req <- infer_schema(plan)$names
+    req <- node_schema(plan)$names
     expect_identical(optimize_segment(plan, req), all_passes(plan, req), info = paste("plan", i))
     expect_identical(optimize_segment(plan), all_passes(plan, req), info = paste("plan", i, "NULL"))
   }

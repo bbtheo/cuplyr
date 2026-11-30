@@ -11,7 +11,7 @@ propagate_groups(node, groups, schema)
 
 \item{groups}{Character vector of the input's group columns}
 
-\item{schema}{The node's output schema (post-op), as from \code{infer_schema()}}
+\item{schema}{The node's output schema (post-op), as from \code{node_schema()}}
 }
 \value{
 Character vector of group columns to carry forward

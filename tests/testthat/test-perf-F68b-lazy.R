@@ -81,7 +81,7 @@ test_that("a settled segment optimizes to what the five passes give", {
   n_settled <- 0L
   for (i in 1:300) {
     plan <- f68b_random_chain(allow_select = i %% 3L == 0L)
-    req <- infer_schema(plan)$names
+    req <- node_schema(plan)$names
     if (settled_chain(plan, NULL) > 0L) n_settled <- n_settled + 1L
     expect_identical(optimize_segment(plan, req), f68b_all_passes(plan, req), info = paste("plan", i))
     expect_identical(optimize_segment(plan), f68b_all_passes(plan, req), info = paste("plan", i, "NULL"))

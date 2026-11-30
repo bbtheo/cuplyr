@@ -523,7 +523,7 @@ lower_distinct <- function(ast, source_ptr) {
 #' clamp, and `slice()`'s index-vector validation/negative-index handling)
 #' happens entirely in C++, since the input's actual row count is only
 #' available once `ast$input` has actually been lowered/executed -- it
-#' can't be computed from `infer_schema()` (which only tracks
+#' can't be computed from `node_schema()` (which only tracks
 #' names/types, not row counts) at R-side parse time, and a lazy AST may
 #' not even have a concrete row count until this point in the pipeline
 #' runs. See `src/ops_common.hpp::compute_slice_size()`.
@@ -592,7 +592,7 @@ lower_slice <- function(ast, source_ptr) {
 #' table, so there is no GPU call to make here at all -- this simply lowers
 #' `ast$input` and returns its pointer unchanged. `push_op()`
 #' (`R/execute.R`) is what actually applies the new (renamed) schema to the
-#' resulting `tbl_gpu`, via `infer_schema()`.
+#' resulting `tbl_gpu`, via `node_schema()`.
 #' @keywords internal
 lower_rename <- function(ast, source_ptr) {
   lower_and_execute(ast$input, source_ptr)
@@ -793,7 +793,7 @@ lower_join <- function(ast, source_ptr) {
     # the right/key table, probes with the left table, sorts the returned
     # (unordered, non-duplicated) left-row index vector ascending before
     # gathering the FULL left table (no right columns at all -- see
-    # infer_schema.ast_join's semi/anti branch, x's schema verbatim). No
+    # node_schema.ast_join's semi/anti branch, x's schema verbatim). No
     # diag list here -- semi_join()/anti_join() have no multiple=/unmatched=/
     # relationship= in dplyr's own signatures.
     "semi" = finish(gpu_semi_anti_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
@@ -803,7 +803,7 @@ lower_join <- function(ast, source_ptr) {
     # cross (Phase 7 J3): native via cudf::cross_join (gpu_cross_join(),
     # src/ops_join.cpp) -- no keys, no drops; the cartesian product's column
     # order (left's columns, then right's) already matches
-    # infer_schema.ast_join's regular (non-semi/anti) branch, since
+    # node_schema.ast_join's regular (non-semi/anti) branch, since
     # cross_join.tbl_gpu() (R/join.R) builds an empty spec + keep = TRUE, and
     # build_join_output_info() with keep = TRUE never drops any right column.
     "cross" = gpu_cross_join(left_ptr, right_ptr),
@@ -1164,7 +1164,7 @@ lower_cross_by_join <- function(ast, left_ptr, right_ptr, left_schema, right_sch
 #'
 #' `out_pos` (each spec's 0-based position among the node's own appended
 #' columns) is simply the spec's position in `ast$specs` -- the same order
-#' `infer_schema.ast_window()` (`R/ast.R`) appends spec output columns in, so
+#' `node_schema.ast_window()` (`R/ast.R`) appends spec output columns in, so
 #' the two always agree on where a given spec's result lands in the final
 #' schema.
 #'

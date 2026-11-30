@@ -10,6 +10,11 @@
   fails the read or loses them; the other columns of the same file still skip
   row groups. Doubles and strings still never skip row groups (#33).
 
+* `infer_schema()` is deprecated. It reads a table's internal query plan and
+  was not meant to be exported; it still works, with a deprecation warning,
+  and will be removed in a later release. To see a table's columns and types
+  use `names()` or `glimpse()` (#172).
+
 * `sqrt()`, `log()` (and `log2()`, `log10()`), `exp()`, `abs()`, `floor()`,
   `ceiling()`, `sin()`, `cos()`, `tan()` and the arithmetic operators `+ - * /
   ^ %% %/%` (and unary `-`) of a character value (a column, a character

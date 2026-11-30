@@ -12,6 +12,6 @@ schema (see \code{ast_rename()}, \code{R/ast.R}), never on the underlying GPU
 table, so there is no GPU call to make here at all -- this simply lowers
 \code{ast$input} and returns its pointer unchanged. \code{push_op()}
 (\code{R/execute.R}) is what actually applies the new (renamed) schema to the
-resulting \code{tbl_gpu}, via \code{infer_schema()}.
+resulting \code{tbl_gpu}, via \code{node_schema()}.
 }
 \keyword{internal}

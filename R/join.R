@@ -1039,7 +1039,7 @@ warn_if_join_too_large <- function(join_type, x, y, join_spec, suffix, keep) {
   )
 
   # semi/anti never merge columns (output is x's own schema verbatim, see
-  # infer_schema.ast_join's semi/anti branch) -- build_join_output_info()'s
+  # node_schema.ast_join's semi/anti branch) -- build_join_output_info()'s
   # merged-schema estimate would be wrong here (and keep/suffix are unused
   # for these join types), so estimate straight from x's own schema.
   schema <- if (join_type %in% c("semi", "anti")) {

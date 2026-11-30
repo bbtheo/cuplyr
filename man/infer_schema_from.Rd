@@ -16,7 +16,7 @@ infer_schema_from(node, input_schema)
 List with \code{names} and \code{types}
 }
 \description{
-The body of every \verb{infer_schema.ast_*()} method, with the input schema
+The body of every \verb{node_schema.ast_*()} method, with the input schema
 passed in: \code{push_op()} calls it with the schema it already has, so recording
 a verb never walks the pending plan. Joins have two inputs and go through
 \code{infer_join_schema()}.

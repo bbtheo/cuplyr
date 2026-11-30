@@ -212,7 +212,7 @@ append_schema_cols <- function(schema, names, types, tz = rep("UTC", length(name
 #'
 #' @param node The AST node being applied
 #' @param input_schema The schema of the op's input (pre-op)
-#' @param new_schema The node's output `names`/`types` (from `infer_schema()`)
+#' @param new_schema The node's output `names`/`types` (from `node_schema()`)
 #' @return A `schema$tz` value
 #' @keywords internal
 propagate_tz <- function(node, input_schema, new_schema) {
@@ -315,7 +315,7 @@ propagate_tz <- function(node, input_schema, new_schema) {
   tz_from_positions(new_schema$names, new_schema$types, out)
 }
 
-# `infer_schema()` plus the metadata that rides on a schema (factor levels and
+# `node_schema()` plus the metadata that rides on a schema (factor levels and
 # zones), for a node whose input schema is known.
 # @keywords internal
 propagate_schema_meta <- function(node, input_schema, new_schema) {

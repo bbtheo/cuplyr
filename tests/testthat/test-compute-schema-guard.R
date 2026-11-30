@@ -8,7 +8,7 @@ test_that("compute() realigns a reordered optimized plan by name", {
   df <- tibble::tibble(x = 1:3, y = 4:6, z = 7:9)
   lz <- tbl_gpu(df, lazy = TRUE) |> mutate(a = x + y)
   local_mocked_bindings(optimize_ast = function(ast) {
-    ast_select(ast, rev(infer_schema(ast)$names))
+    ast_select(ast, rev(node_schema(ast)$names))
   })
   res <- tibble::as_tibble(collect(lz))
   expect_identical(res, dplyr::mutate(df, a = x + y))

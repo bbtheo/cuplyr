@@ -2,16 +2,19 @@
 % Please edit documentation in R/ast.R
 \name{infer_schema}
 \alias{infer_schema}
-\title{Infer output schema from an AST node}
+\title{Output schema of a query plan (deprecated)}
 \usage{
 infer_schema(node)
 }
 \arguments{
-\item{node}{An AST node}
+\item{node}{A node of a table's internal query plan.}
 }
 \value{
-List with names and types vectors
+A list with the plan's output column \code{names} and \code{types}.
 }
 \description{
-Infer output schema from an AST node
+\code{infer_schema()} was deprecated in cuplyr 0.3.0. It reads a table's internal
+query plan, which was not meant for users. To see a table's columns and
+types use \code{names()} or \code{dplyr::tbl_vars()}, and \code{glimpse()} or \code{print()}.
 }
+\keyword{internal}
