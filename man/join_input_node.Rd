@@ -2,7 +2,7 @@
 % Please edit documentation in R/execute.R
 \name{join_input_node}
 \alias{join_input_node}
-\title{Build one side of a join's AST, always anchoring the source pointer}
+\title{Build one side of a join's AST}
 \usage{
 join_input_node(tbl)
 }
@@ -10,19 +10,20 @@ join_input_node(tbl)
 \item{tbl}{A \code{tbl_gpu} object (one side of a join)}
 }
 \value{
-An \code{ast_node} with its leaf \code{source_ptr} set to \code{tbl$ptr}
+An \code{ast_node}: \code{tbl$lazy_ops}, or a new source holding \code{tbl$ptr}
 }
 \description{
-Like \code{input_node()}, but \emph{unconditionally} attaches \code{tbl$ptr} to the leaf
-\code{ast_source} node, even when \code{tbl} is lazy with no pending ops (the case
-where \code{input_node()} deliberately leaves the pointer unset and relies on
-\code{lower_and_execute()}'s single \code{source_ptr} argument as a fallback, filled
-in later by \code{compute()}/\code{collect()}). A join has \emph{two} independent input
-trees, so that single-fallback mechanism can't serve both leaves --
-instead, each side's own concrete GPU pointer must be anchored explicitly
-at construction time. This is safe because \code{tbl$ptr} is always a valid
-pointer to that side's own (possibly stale, pre-pending-ops) base table:
-\code{push_op()} carries it forward unchanged across lazy operations, only
+Like \code{input_node()}, but a lazy table with nothing pending gets a source that
+carries \code{tbl$ptr} (\code{input_node()} deliberately leaves it unset and relies on
+\code{lower_and_execute()}'s single \code{source_ptr} argument as a fallback, filled in
+later by \code{compute()}/\code{collect()}). A join has \emph{two} independent input trees,
+so that single fallback can't serve both: \code{push_join()} records each side's
+pointer on the join node (\code{left_ptr}/\code{right_ptr}) and \code{lower_join()} lowers
+the side with it as the fallback. A table with pending steps gives its plan
+as it is, the same object every time, so a table joined with itself is one
+plan that appears twice (R/plan-share.R runs it once). \code{tbl$ptr} is always
+a valid pointer to that side's own (possibly stale, pre-pending-ops) base
+table: \code{push_op()} carries it forward unchanged across lazy operations, only
 \code{compute()}/\code{collect()} ever replace it.
 }
 \keyword{internal}

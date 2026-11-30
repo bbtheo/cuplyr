@@ -105,19 +105,23 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
 
   # A subtree the plan uses more than once (a self-join) is cut out and run
   # once (R/plan-share.R); a plan without a join pays one chain walk.
-  run_prev <- list(defs = .shared_run$defs, ptrs = .shared_run$ptrs)
+  run_prev <- list(defs = .shared_run$defs, fallbacks = .shared_run$fallbacks,
+                   ptrs = .shared_run$ptrs)
   on.exit({
     .shared_run$defs <- run_prev$defs
+    .shared_run$fallbacks <- run_prev$fallbacks
     .shared_run$ptrs <- run_prev$ptrs
   }, add = TRUE)
-  shared <- plan_share(ops)
+  shared <- plan_share(ops, .subset2(x, "ptr"))
   defs <- NULL
+  fallbacks <- NULL
   if (is.null(shared)) {
     optimized <- optimize_ast(ops)
   } else {
     plan <- plan_share_optimize(shared)
     optimized <- plan$main
     defs <- plan$defs
+    fallbacks <- plan$fallbacks
   }
   # The stored schema (R/execute.R `current_schema()`) is the plan's output
   # schema with its factor levels and POSIXct zones: every writer of
@@ -148,8 +152,9 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
   new_ptr <- wrap_gpu_call("compute", reword = FALSE, {
     # (fresh for each attempt: a retry must not read the first one's tables)
     .shared_run$defs <- defs
+    .shared_run$fallbacks <- fallbacks
     .shared_run$ptrs <- if (!is.null(defs)) new.env(parent = emptyenv())
-    ptr <-lower_and_execute(optimized, .subset2(x, "ptr"))
+    ptr <- lower_and_execute(optimized, .subset2(x, "ptr"))
     if (is.null(reorder)) ptr else gpu_select(ptr, reorder)
   })
 

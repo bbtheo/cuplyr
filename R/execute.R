@@ -770,26 +770,30 @@ carry_fixed_keys <- function(node, .data, new_groups) {
   keys
 }
 
-#' Build one side of a join's AST, always anchoring the source pointer
+#' Build one side of a join's AST
 #'
-#' Like `input_node()`, but *unconditionally* attaches `tbl$ptr` to the leaf
-#' `ast_source` node, even when `tbl` is lazy with no pending ops (the case
-#' where `input_node()` deliberately leaves the pointer unset and relies on
-#' `lower_and_execute()`'s single `source_ptr` argument as a fallback, filled
-#' in later by `compute()`/`collect()`). A join has *two* independent input
-#' trees, so that single-fallback mechanism can't serve both leaves --
-#' instead, each side's own concrete GPU pointer must be anchored explicitly
-#' at construction time. This is safe because `tbl$ptr` is always a valid
-#' pointer to that side's own (possibly stale, pre-pending-ops) base table:
-#' `push_op()` carries it forward unchanged across lazy operations, only
+#' Like `input_node()`, but a lazy table with nothing pending gets a source that
+#' carries `tbl$ptr` (`input_node()` deliberately leaves it unset and relies on
+#' `lower_and_execute()`'s single `source_ptr` argument as a fallback, filled in
+#' later by `compute()`/`collect()`). A join has *two* independent input trees,
+#' so that single fallback can't serve both: `push_join()` records each side's
+#' pointer on the join node (`left_ptr`/`right_ptr`) and `lower_join()` lowers
+#' the side with it as the fallback. A table with pending steps gives its plan
+#' as it is, the same object every time, so a table joined with itself is one
+#' plan that appears twice (R/plan-share.R runs it once). `tbl$ptr` is always
+#' a valid pointer to that side's own (possibly stale, pre-pending-ops) base
+#' table: `push_op()` carries it forward unchanged across lazy operations, only
 #' `compute()`/`collect()` ever replace it.
 #'
 #' @param tbl A `tbl_gpu` object (one side of a join)
-#' @return An `ast_node` with its leaf `source_ptr` set to `tbl$ptr`
+#' @return An `ast_node`: `tbl$lazy_ops`, or a new source holding `tbl$ptr`
 #' @keywords internal
 join_input_node <- function(tbl) {
-  node <- if (has_pending_ops(tbl)) tbl$lazy_ops else ast_source(tbl$schema, origin = table_origin(tbl))
-  set_ast_source_ptr(node, tbl$ptr)
+  if (has_pending_ops(tbl)) {
+    tbl$lazy_ops
+  } else {
+    ast_source(tbl$schema, source_ptr = tbl$ptr, origin = table_origin(tbl))
+  }
 }
 
 # Does a join's `unmatched` / `relationship` check need the joined rows?
@@ -809,7 +813,7 @@ join_check_reads_data <- function(unmatched, relationship) {
 #' one `exec_mode`/`ptr`/`schema` to decide the schedule. A join has two
 #' independent inputs (`x`/`y`) whose *either* side being lazy forces the
 #' whole join lazy (mirroring the pre-unification behavior), and whose eager
-#' execution needs both sides' pointers anchored -- see `join_input_node()`.
+#' execution needs both sides' pointers recorded -- see `join_input_node()`.
 #'
 #' Groups: every dplyr join ends with `dplyr_reconstruct(out, x)`, so
 #' for EVERY join type the result is grouped by `intersect(x$groups,
@@ -873,7 +877,9 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
     multiple = multiple,
     unmatched = unmatched,
     relationship = relationship,
-    cross_by = cross_by
+    cross_by = cross_by,
+    left_ptr = .subset2(x, "ptr"),
+    right_ptr = .subset2(y, "ptr")
   )
 
   # both sides' schemas are stored on x and y: no walk of either plan

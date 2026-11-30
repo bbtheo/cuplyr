@@ -32,98 +32,99 @@ plan_node_shareable <- function(node) {
   !is.null(.subset2(node, "scan")) && is.null(.subset2(node, "source_ptr"))
 }
 
+# What names a node in the plan: the object itself and the table the lowering
+# falls back to under it (`ptr`, or none). The same node under another fallback
+# is another evaluation.
+# @keywords internal
+plan_key <- function(node, ptr) {
+  paste0(obj_address(node), "|", if (is.null(ptr)) "none" else obj_address(ptr))
+}
+
 #' Find the subtrees a plan uses more than once and cut them out
 #'
-#' The sides of a join are copies of the plan they were made from
-#' (`join_input_node()` attaches each side's pointer to a copy), so the same
-#' step is not the same object in both. The plan is hash-consed bottom-up: each
-#' node's children are replaced by their canonical representative, then the node
-#' is looked up among the earlier nodes with the same cheap key (type, the
-#' children's addresses, a leaf's pointer or scan paths) and compared with
-#' `identical()`, which stops at pointer equality below. It cannot merge two
-#' plans that differ, and two separately written `mutate(b = a + 1L)` stay
-#' apart: each expression record holds its own `checked_int` environment cell.
-#' A canonical node with two or more parent edges is shared.
+#' A table a user joins twice is one plan object that two places of the plan
+#' hold (`join_input_node()` gives a side's plan as the table holds it), while
+#' two pipelines written separately are two objects, as in dplyr. So "the same
+#' step" is the same object and nothing is compared by content. The plan is
+#' walked as a DAG carrying the pointer its leaves fall back to (`fallback` at
+#' the root; a join side's recorded `left_ptr`/`right_ptr` below a join, when it
+#' has one); a node is named by its address and its fallback's, and one reached
+#' through two or more parent edges is shared. Its children are walked on the
+#' first visit only.
 #'
 #' @param ops The plan (an AST node)
-#' @return `NULL` when nothing is shared. Otherwise `list(main, defs)`: the plan
-#'   with each shared node replaced by a stub source (`shared = <id>`, holding
-#'   the node's schema), and the shared nodes' own plans (themselves cut) in
-#'   consumer order, a definition before the ones it uses; `defs[[id]]`.
+#' @param fallback The pointer the plan's lowering starts with (`x$ptr`)
+#' @return `NULL` when nothing is shared. Otherwise `list(main, defs, fallbacks)`:
+#'   the plan with each shared node replaced by a stub source (`shared = <id>`,
+#'   holding the node's schema), the shared nodes' own plans (themselves cut) in
+#'   consumer order, a definition before the ones it uses; and the fallback
+#'   pointer each definition is lowered with (`defs[[id]]`, `fallbacks[[id]]`).
 #' @keywords internal
-plan_share <- function(ops) {
+plan_share <- function(ops, fallback = NULL) {
   if (!plan_has_join(ops)) return(NULL)
 
-  nodes <- new.env(hash = TRUE, parent = emptyenv())    # address -> canonical node
-  parents <- new.env(hash = TRUE, parent = emptyenv())  # address -> parent edges
-  buckets <- new.env(hash = TRUE, parent = emptyenv())  # key -> canonical nodes
-  created <- character()                                # addresses, post-order
+  counts <- new.env(hash = TRUE, parent = emptyenv())     # key -> parent edges
+  nodes <- new.env(hash = TRUE, parent = emptyenv())      # key -> node
+  fallbacks <- new.env(hash = TRUE, parent = emptyenv())  # key -> list(pointer)
+  created <- character()                                  # keys, post-order
 
-  canon <- function(node) {
-    child_key <- ""
-    for (f in plan_child_fields) {
-      child <- .subset2(node, f)
-      if (is.null(child)) next
-      canonical <- canon(child)
-      if (!is_reference(canonical, child)) node[[f]] <- canonical
-      child_key <- paste0(child_key, "|", obj_address(canonical))
+  visit <- function(node, ptr) {
+    chain <- character()
+    repeat {
+      type <- .subset2(node, "type")
+      if (!plan_node_shareable(node)) break
+      key <- plan_key(node, ptr)
+      seen <- counts[[key]]
+      if (!is.null(seen)) {
+        counts[[key]] <- seen + 1L
+        break
+      }
+      counts[[key]] <- 1L
+      nodes[[key]] <- node
+      fallbacks[[key]] <- list(ptr)
+      chain[[length(chain) + 1L]] <- key
+      if (identical(type, "join")) {
+        visit(.subset2(node, "left"), .subset2(node, "left_ptr") %||% ptr)
+        visit(.subset2(node, "right"), .subset2(node, "right_ptr") %||% ptr)
+        break
+      }
+      node <- .subset2(node, "input")
+      if (is.null(node)) break
     }
-    type <- .subset2(node, "type")
-    key <- if (identical(type, "source")) {
-      ptr <- .subset2(node, "source_ptr")
-      scan <- .subset2(node, "scan")
-      paste0(type, "|", if (!is.null(ptr)) obj_address(ptr) else paste(scan$paths, collapse = "|"))
-    } else {
-      paste0(type, child_key)
-    }
-    bucket <- buckets[[key]]
-    for (cand in bucket) {
-      if (identical(node, cand)) return(cand)
-    }
-    buckets[[key]] <- c(bucket, list(node))
-    addr <- obj_address(node)
-    nodes[[addr]] <- node
-    created[[length(created) + 1L]] <<- addr
-    for (f in plan_child_fields) {
-      child <- .subset2(node, f)
-      if (is.null(child)) next
-      ca <- obj_address(child)
-      parents[[ca]] <- (parents[[ca]] %||% 0L) + 1L
-    }
-    node
+    created <<- c(created, rev(chain))
   }
-  root <- canon(ops)
+  visit(ops, fallback)
 
-  shared_addr <- created[vapply(created, function(a) {
-    (parents[[a]] %||% 0L) >= 2L && plan_node_shareable(nodes[[a]])
-  }, logical(1))]
-  if (length(shared_addr) == 0L) return(NULL)
+  shared_key <- created[vapply(created, function(k) counts[[k]] >= 2L, logical(1))]
+  if (length(shared_key) == 0L) return(NULL)
 
   # `created` is post-order (children first): reversed, a node comes before the
   # nodes it uses
-  shared_addr <- rev(shared_addr)
+  shared_key <- rev(shared_key)
   stubs <- new.env(hash = TRUE, parent = emptyenv())
-  for (id in seq_along(shared_addr)) {
-    stub <- ast_source(infer_schema_memo(nodes[[shared_addr[[id]]]]), shared = id)
-    stubs[[shared_addr[[id]]]] <- stub
+  for (id in seq_along(shared_key)) {
+    stubs[[shared_key[[id]]]] <- ast_source(infer_schema_memo(nodes[[shared_key[[id]]]]),
+                                            shared = id)
   }
 
-  cut <- function(node, top = FALSE) {
+  cut <- function(node, ptr, top = FALSE) {
     if (!top) {
-      stub <- stubs[[obj_address(node)]]
+      stub <- stubs[[plan_key(node, ptr)]]
       if (!is.null(stub)) return(stub)
     }
     for (f in plan_child_fields) {
       child <- .subset2(node, f)
       if (is.null(child)) next
-      cut_child <- cut(child)
+      child_ptr <- if (identical(f, "input")) ptr else .subset2(node, paste0(f, "_ptr")) %||% ptr
+      cut_child <- cut(child, child_ptr)
       if (!is_reference(cut_child, child)) node[[f]] <- cut_child
     }
     node
   }
   list(
-    main = cut(root),
-    defs = lapply(shared_addr, function(a) cut(nodes[[a]], top = TRUE))
+    main = cut(ops, fallback),
+    defs = lapply(shared_key, function(k) cut(nodes[[k]], fallbacks[[k]][[1L]], top = TRUE)),
+    fallbacks = lapply(shared_key, function(k) fallbacks[[k]][[1L]])
   )
 }
 
@@ -176,7 +177,7 @@ plan_stub_needs <- function(plan, need) {
 #' select means every column.
 #'
 #' @param shared `plan_share()`'s result
-#' @return `list(main, defs)`, both optimized
+#' @return `list(main, defs, fallbacks)`: the first two optimized
 #' @keywords internal
 plan_share_optimize <- function(shared) {
   main <- optimize_ast(shared$main)
@@ -193,7 +194,8 @@ plan_share_optimize <- function(shared) {
   # than its stubs were made with, and the selects on the stubs find columns by
   # position in the stub's schema: give every stub its definition's real output.
   schemas <- lapply(defs, infer_schema_memo)
-  list(main = plan_restub(main, schemas), defs = lapply(defs, plan_restub, schemas))
+  list(main = plan_restub(main, schemas), defs = lapply(defs, plan_restub, schemas),
+       fallbacks = shared$fallbacks)
 }
 
 # `plan` with the schema of every shared stub replaced by `schemas[[id]]`
@@ -216,24 +218,26 @@ plan_restub <- function(node, schemas) {
   node
 }
 
-# The definitions and result pointers of the run being lowered. compute_plan()
-# saves and restores it (nested runs are safe); `ptrs` is made fresh for each
-# attempt of the GPU step, because an out-of-memory retry re-runs the step after
-# the first attempt's tables were released.
+# The definitions, their fallback pointers and result pointers of the run being
+# lowered. compute_plan() saves and restores it (nested runs are safe); `ptrs` is
+# made fresh for each attempt of the GPU step, because an out-of-memory retry
+# re-runs the step after the first attempt's tables were released.
 .shared_run <- new.env(parent = emptyenv())
 
-# Lower the definition of shared plan `id` once per run; every other occurrence
-# gets the same pointer. Nothing in lowering frees or changes an input table, so
-# the consumers can all read it; the cache dies with the run.
+# Lower the definition of shared plan `id` once per run, with the fallback
+# pointer `plan_share()` recorded for it (every occurrence has that same one);
+# every other occurrence gets the same pointer. Nothing in lowering frees or
+# changes an input table, so the consumers can all read it; the cache dies with
+# the run.
 # @keywords internal
-lower_shared <- function(id, source_ptr) {
+lower_shared <- function(id) {
   ptrs <- .shared_run$ptrs
   if (is.null(ptrs)) {
     stop("Internal error: a shared plan was reached outside compute().", call. = FALSE)
   }
   hit <- ptrs[[as.character(id)]]
   if (!is.null(hit)) return(hit)
-  ptr <- lower_and_execute(.subset2(.shared_run$defs, id), source_ptr)
+  ptr <- lower_and_execute(.subset2(.shared_run$defs, id), .subset2(.shared_run$fallbacks, id))
   ptrs[[as.character(id)]] <- ptr
   ptr
 }

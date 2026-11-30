@@ -4,7 +4,13 @@
 \alias{ast_source}
 \title{Create a source AST node (leaf node)}
 \usage{
-ast_source(schema, source_ptr = NULL, scan = NULL, origin = NULL)
+ast_source(
+  schema,
+  source_ptr = NULL,
+  scan = NULL,
+  origin = NULL,
+  shared = NULL
+)
 }
 \arguments{
 \item{schema}{List with names and types vectors}
@@ -16,6 +22,10 @@ ast_source(schema, source_ptr = NULL, scan = NULL, origin = NULL)
 \item{origin}{The CPU step that produced the table (\code{plan_origin()},
 R/plan-text.R: plain text only), or NULL. Read only by \code{explain()} and
 \code{show_query()}.}
+
+\item{shared}{The id of a plan the run lowers once and reads from every
+place that uses it (\code{plan_share()}, R/plan-share.R), or NULL. The node is a
+stub holding that plan's schema.}
 }
 \value{
 An ast_source node

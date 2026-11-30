@@ -16,7 +16,7 @@ lower_and_execute <- function(ast, source_ptr) {
 
   switch(.subset2(ast, "type"),
     "source" = if (!is.null(id <- .subset2(ast, "shared"))) {
-      lower_shared(id, source_ptr)
+      lower_shared(id)
     } else if (!is.null(.subset2(ast, "source_ptr"))) {
       .subset2(ast, "source_ptr")
     } else if (!is.null(scan <- .subset2(ast, "scan"))) {
@@ -628,8 +628,11 @@ lower_rename <- function(ast, source_ptr) {
 #' so `check_join_cardinality()` applies identically either way.
 #' @keywords internal
 lower_join <- function(ast, source_ptr) {
-  left_ptr <- lower_and_execute(ast$left, source_ptr)
-  right_ptr <- lower_and_execute(ast$right, source_ptr)
+  # Each side starts from the table `push_join()` recorded for it (none for a
+  # lazy join result, whose own join node holds its pointers): the fallback for
+  # a leaf without a pointer.
+  left_ptr <- lower_and_execute(ast$left, .subset2(ast, "left_ptr") %||% source_ptr)
+  right_ptr <- lower_and_execute(ast$right, .subset2(ast, "right_ptr") %||% source_ptr)
 
   left_schema <- infer_schema_memo(ast$left)
   right_schema <- infer_schema_memo(ast$right)
