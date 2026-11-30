@@ -449,3 +449,19 @@ test_that("a parquet scan filtered on every side keeps each side's pushdown", {
   expect_equal(tibble::as_tibble(got), want)
   expect_length(preds, 1L)
 })
+
+test_that("a filtered parquet self-join whose read warns gives the warning once", {
+  skip_if_no_gpu()
+  # `t` holds nanoseconds finer than a microsecond: every read of it warns
+  path <- pq_fixture("arrow_ts_subus.parquet")
+  withr::local_options(cuplyr.parquet_pushdown = TRUE)
+  x <- read_parquet_gpu(path, lazy = TRUE)
+  alone <- p110_capture(collect(x))
+  expect_true(length(alone$warnings) >= 1L)
+
+  got <- p110_capture(collect(inner_join(filter(x, id >= 0L), filter(x, id < 1000000L), by = "id")))
+  expect_identical(length(got$warnings), length(alone$warnings))
+  xa <- alone$value
+  want <- dplyr::inner_join(dplyr::filter(xa, id >= 0L), dplyr::filter(xa, id < 1000000L), by = "id")
+  expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want))
+})
