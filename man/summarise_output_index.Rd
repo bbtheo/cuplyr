@@ -19,7 +19,7 @@ Integer vector indexing \code{c(keys, aggregates)}
 aggregate named like a grouping column replace that key in place (same
 position, the aggregate's type); every other aggregate follows the keys in
 call order. This returns the 1-based permutation of \code{c(keys, aggregates)}
-that yields dplyr's layout, shared by \code{infer_schema.ast_summarise()} and
+that yields dplyr's layout, shared by \code{node_schema.ast_summarise()} and
 \code{lower_summarise()} so the schema and the table cannot disagree. It is the
 identity when no aggregate collides with a key. Duplicate aggregate names
 never reach a node (\code{summarise()} routes them to the CPU fallback).

@@ -34,7 +34,7 @@ test_that("keep_mutates: the settled shortcut gives the plan the passes give", {
   }
   for (i in seq_along(plans)) {
     plan <- plain_ops(plans[[i]])
-    out <- infer_schema(plan)$names
+    out <- node_schema(plan)$names
     subsets <- unlist(lapply(seq_along(out), function(k) utils::combn(out, k, simplify = FALSE)),
                       recursive = FALSE)
     for (req in subsets) {

@@ -399,7 +399,10 @@ parquet_diff <- function(want, got) {
 #' reading such as a factor, a filter on a grouped table, with `.by`, or on a
 #' rowwise table, a filter that comes after a `mutate()` that changes its column,
 #' or after a `slice()`, `distinct()` or `summarise()`) is applied after the read,
-#' as without pushdown, and a filter with anything left to apply is applied whole.
+#' as without pushdown. A condition given to the reader is not checked again
+#' after the read, unless a remaining condition holds a missing value (`NA`),
+#' reads no column or is not logical on its own: then the whole filter is
+#' applied after the read too.
 #' The answer is the same either way.
 #' `options(cuplyr.parquet_pushdown = FALSE)` turns both pushdowns off.
 #'

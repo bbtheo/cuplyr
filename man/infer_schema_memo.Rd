@@ -2,7 +2,7 @@
 % Please edit documentation in R/ast.R
 \name{infer_schema_memo}
 \alias{infer_schema_memo}
-\title{\code{infer_schema()} through the schema memo}
+\title{\code{node_schema()} through the schema memo}
 \usage{
 infer_schema_memo(node)
 }
@@ -10,12 +10,12 @@ infer_schema_memo(node)
 \item{node}{An AST node (or \code{NULL})}
 }
 \value{
-List with \code{names}, \code{types} (plus whatever \code{infer_schema()} gives)
+List with \code{names}, \code{types} (plus whatever \code{node_schema()} gives)
 }
 \description{
 What the methods, the optimizer and the lowering call to get a node's
 schema. Outside a memo scope (see \code{schema_memo_open()}) it is plain
-\code{infer_schema()}. Inside one (an outermost \code{compute()}, an eager chain's
+\code{node_schema()}. Inside one (an outermost \code{compute()}, an eager chain's
 lowering, \code{show_query()}) the result is remembered by node identity, so
 inferring every node's input schema along a plan is linear in its depth
 instead of quadratic.

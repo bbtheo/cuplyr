@@ -12,8 +12,8 @@
 
 #' Infer a node's output schema, INCLUDING `factor_levels`
 #'
-#' `infer_schema()` (R/ast.R) computes `names`/`types` recursively via each
-#' node type's own S3 method, but only `infer_schema.ast_join` threads
+#' `node_schema()` (R/ast.R) computes `names`/`types` recursively via each
+#' node type's own S3 method, but only `node_schema.ast_join` threads
 #' `factor_levels` through on its own -- every other node
 #' type (filter/mutate/select/arrange/summarise/distinct/slice/rename/
 #' window/barrier) relies entirely on `push_op()`'s separate
@@ -23,12 +23,12 @@
 #' AST, but `current_schema()`/`compute.tbl_gpu()` both need to recompute
 #' the schema for an ARBITRARY-depth pending AST from scratch (a multi-op
 #' lazy chain, or a chain built on top of another lazy op) by calling plain
-#' `infer_schema()` directly -- which, for any of those non-join node
+#' `node_schema()` directly -- which, for any of those non-join node
 #' types, silently drops `factor_levels` for the whole subtree above the
 #' leaf `ast_source` (the one place besides `ast_join` that genuinely
 #' carries `factor_levels`, via `input_node()`'s `ast_source(.data$schema)`).
 #'
-#' This wraps `infer_schema()` to recurse down to each node's input FIRST
+#' This wraps `node_schema()` to recurse down to each node's input FIRST
 #' (recovering the leaf's real `factor_levels` from its `ast_source`
 #' schema, or an `ast_join`'s own self-contained computation), then
 #' reapplies `propagate_factor_levels()` on the way back up -- exactly what
@@ -45,7 +45,7 @@ infer_schema_full <- function(node) {
     return(node$schema)
   }
   if (identical(node$type, "join")) {
-    return(infer_schema(node))  # already factor_levels-aware, see build_join_schema()
+    return(node_schema(node))  # already factor_levels-aware, see build_join_schema()
   }
 
   input_schema <- infer_schema_full(node$input)
@@ -433,7 +433,7 @@ names_need_position <- function(nms) {
 #'
 #' @param node The AST node being applied
 #' @param groups Character vector of the input's group columns
-#' @param schema The node's output schema (post-op), as from `infer_schema()`
+#' @param schema The node's output schema (post-op), as from `node_schema()`
 #' @return Character vector of group columns to carry forward
 #' @keywords internal
 propagate_groups <- function(node, groups, schema) {
@@ -561,7 +561,7 @@ infer_push_schema <- function(node, input_schema, base) {
       # `input_node(.data)`'s source; one that is not (a node built over another
       # table's plan) is inferred from its own plan, as before
       if (!identical(.subset2(.subset2(input, "schema"), "names"), input_schema$names)) {
-        return(infer_schema(node))
+        return(node_schema(node))
       }
     } else {
       input_schema <- infer_push_schema(input, input_schema, base)

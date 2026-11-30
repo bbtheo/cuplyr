@@ -2,7 +2,7 @@
 #
 # Before F68a, recording a verb on a lazy table re-inferred the schema of the
 # whole pending AST (current_schema() -> infer_schema_full(), itself calling
-# the recursive infer_schema() at every level), and lowering/optimizing
+# the recursive node_schema() at every level), and lowering/optimizing
 # re-inferred each node's input schema the same way: both grow with the square
 # of the plan's depth. On F62's 5-verb pipeline that made lazy ~1 ms slower
 # than eager at 1e3 and 1e6 rows (F62/measure/summary.txt).

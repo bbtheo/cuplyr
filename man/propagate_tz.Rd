@@ -11,7 +11,7 @@ propagate_tz(node, input_schema, new_schema)
 
 \item{input_schema}{The schema of the op's input (pre-op)}
 
-\item{new_schema}{The node's output \code{names}/\code{types} (from \code{infer_schema()})}
+\item{new_schema}{The node's output \code{names}/\code{types} (from \code{node_schema()})}
 }
 \value{
 A \code{schema$tz} value

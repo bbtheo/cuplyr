@@ -247,7 +247,7 @@ test_that("F38: the optimized plan keeps the unoptimized column order", {
   )
   for (p in pipes) {
     ops <- .subset2(p(tbl_gpu(df, lazy = TRUE)), "lazy_ops")
-    expect_identical(infer_schema(optimize_ast(ops))$names, infer_schema(ops)$names)
+    expect_identical(node_schema(optimize_ast(ops))$names, node_schema(ops)$names)
     expect_same_as_dplyr_lazy(df, p)
   }
   # y must live on the same source as d: a tbl_gpu with the same exec mode.

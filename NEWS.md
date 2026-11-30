@@ -2,17 +2,22 @@
 
 * `write_parquet_gpu()` writes the table in slices of whole row groups instead
   of encoding it all at once, so the GPU memory a write needs beyond the table
-  is a multiple of one slice (a few hundred megabytes of table data) rather than
-  of the whole table: about twice the slice with snappy, four to five times with
-  zstd at the default slice size. One row group is the smallest slice, so only a table with more rows than
-  one row group (1e6 by default) saves memory; factor columns are still decoded
-  to strings for the whole table first. A wide table that ran the card out of
-  memory when written with zstd now writes. The row groups, row counts,
-  statistics, schema and footer metadata are those of a single write; the page
-  boundaries of a string column can differ (#34).
+  is a multiple of one slice (a few hundred megabytes of table data) rather
+  than of the whole table: about twice the slice with snappy, four to five
+  times with zstd at the default slice size. One row group is the smallest
+  slice, so only a table with more rows than one row group (1e6 by default)
+  saves memory; factor columns are still decoded to strings for the whole
+  table first. A wide table that ran the card out of memory when written with
+  zstd now writes. The row groups, row counts, statistics, schema and footer
+  metadata are those of a single write; the page boundaries of a string column
+  can differ (#34).
 * `write_parquet_gpu()` refuses a `row_group_size` above the largest integer
   (`.Machine$integer.max`) with a `cuplyr_error_parquet` instead of writing row
   groups of the default size after a coercion warning (#34).
+* A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
+  GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
+  3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
+  condition once (#109).
 * `read_parquet_gpu()` checks the statistics in a file's footer before it uses
   them to skip row groups for a filter. A column whose statistics are malformed
   (a minimum or maximum of the wrong width, a minimum above its maximum, or a
@@ -22,6 +27,11 @@
   instead, so the rows are the file's rows and the session no longer crashes,
   fails the read or loses them; the other columns of the same file still skip
   row groups. Doubles and strings still never skip row groups (#33).
+
+* `infer_schema()` is deprecated. It reads a table's internal query plan and
+  was not meant to be exported; it still works, with a deprecation warning,
+  and will be removed in a later release. To see a table's columns and types
+  use `names()` or `glimpse()` (#172).
 
 * `sqrt()`, `log()` (and `log2()`, `log10()`), `exp()`, `abs()`, `floor()`,
   `ceiling()`, `sin()`, `cos()`, `tan()` and the arithmetic operators `+ - * /
