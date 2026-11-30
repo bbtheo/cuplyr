@@ -10,9 +10,16 @@
 # 3. mean()/median() of a Date or POSIXct column: the help pages say what
 #    type comes back and how it is rounded, and these tests pin that
 #    behaviour (verified on the GPU with tools/r):
-#      - POSIXct -> POSIXct in the column's time zone, rounded to a whole
-#        microsecond since 1970, half away from zero (1.5 us -> 2,
-#        2.5 us -> 3, -1.5 us -> -2). dplyr keeps the exact double.
+#      - POSIXct -> POSIXct in the column's time zone, on the microseconds
+#        since 1970, rounded to a whole microsecond half away from zero
+#        (1.5 us -> 2, 2.5 us -> 3, -1.5 us -> -2). dplyr keeps an unrounded
+#        double of seconds. The aggregate is a double before that rounding,
+#        so it is exact only where a double holds it: the median for dates
+#        between 1827 and 2112, the mean not even then (a present-day
+#        microsecond count is held to a quarter microsecond, so about one
+#        5-row mean in five is a microsecond off, more over a million rows).
+#        The behaviour tests use two-row groups at magnitudes where every
+#        step is exact; the page text checks pin the caveats.
 #      - Date -> Date, floored to a whole day (1.5 -> 1, -1.5 -> -2), with a
 #        `cuplyr_warning_fractional_date` warning. dplyr keeps the fraction.
 #
@@ -215,9 +222,12 @@ test_that("the help pages say what type mean()/median() of a Date or POSIXct giv
     expect_match(rd, "time zone", ignore.case = TRUE, info = page)
     expect_match(rd, "floored", ignore.case = TRUE, info = page)
     # The mean/median is a double on the microsecond count before it is
-    # rounded, so the page says the result can be off for many rows or far
-    # dates (a two-row mean in 2128, 15625 us apart, ties to even; a mean of
-    # 1e7 copies of one current timestamp is off by 10-20 us).
+    # rounded, so the page says the result can be off (a two-row median in
+    # 2128, 15625 us apart, ties to even; a 5-row mean in 2023 of offsets
+    # 0, 0, 0, 0, 2 us is +1 us; a mean of 1e7 copies of one current
+    # timestamp is off by 10-20 us).
     expect_match(rd, "double precision", ignore.case = TRUE, info = page)
+    # ... and that a mean() can be off over a handful of rows, not only big ones
+    expect_match(rd, "a few rows", ignore.case = TRUE, info = page)
   }
 })
