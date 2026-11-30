@@ -133,3 +133,16 @@ test_that("a preview of a file with columns R cannot hold shows a placeholder, n
   # the data itself is still refused
   expect_error(collect(x), class = "cuplyr_error_parquet_unsupported_type")
 })
+
+test_that("a row_group_size past the largest integer is refused, not turned into NA (#34)", {
+  skip_if_no_gpu()
+  path <- withr::local_tempfile(fileext = ".parquet")
+  g <- tbl_gpu(data.frame(x = 1:3), lazy = FALSE)
+  expect_error(write_parquet_gpu(g, path, row_group_size = 2^31), class = "cuplyr_error_parquet",
+               regexp = "row_group_size")
+  expect_error(write_parquet_gpu(g, path, row_group_size = 1e10), class = "cuplyr_error_parquet")
+  expect_false(file.exists(path))
+  # the largest integer itself is a valid size: one row group
+  write_parquet_gpu(g, path, row_group_size = .Machine$integer.max)
+  expect_identical(collect(read_parquet_gpu(path, lazy = FALSE))$x, 1:3)
+})

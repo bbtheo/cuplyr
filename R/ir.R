@@ -2665,7 +2665,14 @@ ir_parse_quo <- function(quo, schema) {
 #' argument. Returns `NULL` (unsupported, caller falls back per the normal
 #' contract) for anything else, which isn't supported:
 #' `.ptype=`, `.size=`, `.unmatched=`, one-sided formulas, non-formula dots,
-#' or zero clauses.
+#' or zero clauses. Two more shapes return `NULL` so dplyr gives its own
+#' result: a literal condition that isn't logical (dplyr's "must be a logical
+#' vector" error), and the size rule -- every condition has one value
+#' ([ir_is_group_scalar()]) while some value or the `.default` has another size
+#' (dplyr's size-1 deprecation warning, or its `.default` recycling error),
+#' except on a rowwise table, whose groups are single rows. A bare `NA`
+#' condition is dplyr's logical NA: it is typed BOOL8 here, since the type
+#' inference can't borrow a sibling value's type for it.
 #'
 #' Normalizes into a single flat `ir_call("case_when", args)` where `args`
 #' is `list(cond1, val1, cond2, val2, ..., valN, default)` -- always
@@ -2686,7 +2693,8 @@ ir_parse_quo <- function(quo, schema) {
 #' @param env The quosure's environment (conditions/values are parsed
 #'   against this, exactly like any other IR subtree)
 #' @param schema List with `names`/`types`
-#' @return An `ir_call("case_when", ...)` node, or `NULL` if unsupported
+#' @return An `ir_call("case_when", ...)` node, or `NULL` if unsupported or if
+#'   dplyr's result, warning or error is wanted (see above)
 #' @keywords internal
 ir_parse_case_when <- function(expr, env, schema) {
   args_raw <- as.list(expr)[-1]
@@ -2721,6 +2729,19 @@ ir_parse_case_when <- function(expr, env, schema) {
     if (is.null(cond_ir)) {
       return(NULL)
     }
+    # dplyr reads a bare `NA` condition as a logical NA (it never matches); typed
+    # here, the inference can't give it a sibling value's type. A literal of
+    # another type is dplyr's error ("must be a logical vector"), raised on the
+    # CPU route (a column condition: type_case_when()).
+    if (identical(.subset2(cond_ir, "kind"), "lit")) {
+      if (ir_is_untyped_na(cond_ir)) {
+        cond_ir$type <- "BOOL8"
+      } else if (!is.null(.subset2(cond_ir, "type")) && .subset2(cond_ir, "type") != "BOOL8") {
+        fallback_cause(paste0("unsupported type: a `case_when()` condition of type ",
+                              .subset2(cond_ir, "type"), " (dplyr requires a logical one)."))
+        return(NULL)
+      }
+    }
     val_ir <- ir_parse_expr(f[[3]], env, schema)
     if (is.null(val_ir)) {
       return(NULL)
@@ -2741,6 +2762,19 @@ ir_parse_case_when <- function(expr, env, schema) {
 
   values <- ir_resolve_value_nas(c(vals, list(default_ir)), schema)
   n_when <- length(conds)
+
+  # dplyr sizes the conditions and the values separately (case_when_size_common()
+  # in case-when.R): when every condition has one value and some value, or the
+  # `.default`, has another size, dplyr warns (size-1 LHS with size >1 RHS) or
+  # raises the `.default` recycling error. The CPU route runs dplyr for both
+  # (the same one-value-condition rule as the if_else() hook). A rowwise call
+  # on an input known to have rows has one-row groups, so every size is 1.
+  if (all(vapply(conds, ir_is_group_scalar, logical(1), post = TRUE)) &&
+      !all(vapply(values, ir_is_group_scalar, logical(1), post = TRUE)) &&
+      !rowwise_groups_are_rows()) {
+    fallback_cause("every condition of this `case_when()` has one value and some value has another size: dplyr gives its size-1 deprecation warning (or its `.default` size error).")
+    return(NULL)
+  }
 
   interleaved <- vector("list", n_when * 2L)
   interleaved[seq(1L, n_when * 2L, by = 2L)] <- conds
@@ -6702,7 +6736,10 @@ stop_timestamp_needs_cpu <- function(...) {
 #' STRING/BOOL8/INT32 argument of a reducer, window or comparison that
 #' `ir_native_arg_types` does not list, a STRING operand of a math function or
 #' arithmetic operator (#115), or a Period/Duration value, goes to the
-#' CPU, where dplyr gives its result, warning or error.
+#' CPU, where dplyr gives its result, warning or error. `ir_unify_types()`,
+#' `type_if_else()` and `type_case_when()` raise it too (#140): values vctrs
+#' can't combine, or a `case_when()` condition that isn't logical, go to the
+#' CPU so dplyr/vctrs raise their own error.
 #'
 #' @param ... Message pieces, pasted together
 #' @keywords internal
@@ -6738,7 +6775,9 @@ ir_unify_types <- function(types, op_name) {
   } else if (any(uniq %in% cuplyr_timestamp_types)) {
     stop_timestamp_needs_cpu
   } else {
-    function(...) stop(..., call. = FALSE)
+    # vctrs can't combine these (or the GPU has no rank for them): the CPU
+    # route lets dplyr/vctrs raise their own error (class, message, call)
+    stop_type_needs_cpu
   }
 
   if ("STRING" %in% uniq) {
@@ -6768,6 +6807,11 @@ type_if_else <- function(arg_types) {
 type_case_when <- function(arg_types) {
   n <- length(arg_types)
   value_idx <- c(seq(2L, n - 1L, by = 2L), n)  # val_1, val_2, ..., default
+  cond_types <- arg_types[seq(1L, n - 1L, by = 2L)]
+  if (any(cond_types != "BOOL8")) {
+    stop_type_needs_cpu("a `case_when()` condition of type ", cond_types[cond_types != "BOOL8"][[1L]],
+                        " (dplyr requires a logical one)")
+  }
   ir_unify_types(arg_types[value_idx], "case_when")
 }
 
@@ -6814,14 +6858,23 @@ type_na_if <- function(arg_types) {
 #' @param schema List with `names`/`types`
 #' @return `nodes`, with every isolated bare-NA node's `type` field filled
 #'   in from the first non-isolated sibling's inferred type (returned
-#'   unchanged if none, or all, of `nodes` are isolated)
+#'   unchanged if none of `nodes` is isolated; when all of them are, each is
+#'   typed BOOL8, vctrs' type for an all-NA vector, #215)
 #' @keywords internal
 ir_resolve_value_nas <- function(nodes, schema) {
   is_isolated_na <- vapply(nodes, function(n) {
     identical(n$kind, "lit") && isTRUE(n$na) && is.null(n$type)
   }, logical(1))
 
-  if (!any(is_isolated_na) || all(is_isolated_na)) {
+  if (!any(is_isolated_na)) {
+    return(nodes)
+  }
+  if (all(is_isolated_na)) {
+    # vctrs: an unspecified (all-NA) common type is logical (#215), so
+    # `if_else(l, NA, NA)` is a logical column a filter() accepts
+    for (i in seq_along(nodes)) {
+      nodes[[i]]$type <- "BOOL8"
+    }
     return(nodes)
   }
 
@@ -7158,27 +7211,38 @@ ir_parse_trimws <- function(expr, env, schema) {
   ir_call("trimws", list(x_ir, ir_lit_from_r(which_val)))
 }
 
-#' Parse `paste0(..., collapse = NULL)` / `paste(..., sep = " ", collapse =
-#' NULL)`
+#' Parse `paste0(..., collapse = NULL, recycle0 = FALSE)` / `paste(..., sep =
+#' " ", collapse = NULL, recycle0 = FALSE)`
 #'
-#' `collapse=` (reduce-to-one-string) is not supported -- its
-#' presence at all falls back. `sep=` (`paste()` only; `paste0()` is always
-#' `sep = ""`) must be a constant string. Every dot must resolve to a
-#' STRING-typed IR node -- ANY non-STRING dot (numeric, logical, ...) falls
-#' back rather than replicating R's `as.character()` formatting rules
-#' (verified empirically: `paste0("x", 4)` is `"x4"`, NOT `"x4.0"` --
-#' faithfully reproducing `as.character()`'s numeric-formatting edge cases
-#' for every type is explicitly out of scope). The lowered `ir_call("paste_cols", ...)` node's
-#' LAST argument is always a STRING literal carrying the separator (never a
-#' per-row value) -- `apply_handler()`'s `narep = "NA"` reproduces R's own
-#' "a genuine NA argument becomes the literal two-character string `\"NA\"`"
-#' behavior (verified: `paste0("a", NA, "b")` is `"aNAb"`, not `NA`).
+#' `collapse=` (reduce-to-one-string) is not supported -- a non-NULL one
+#' falls back. Arguments after `...` match by exact name only, so the only
+#' named controls are `collapse` and `recycle0` (both functions) and `sep`
+#' (`paste()` only). Every other named argument, including a `sep =` given to
+#' `paste0()`, is a value pasted in argument order (`paste0("a", "b", sep =
+#' "-")` is `"ab-"`); `paste0()`'s separator is always `""`. A `sep` must be a
+#' constant string, and one that names a column falls back (R reads the column
+#' before an environment variable of that name). `recycle0` is ignored when
+#' it evaluates to `FALSE` (written or held in a variable) and otherwise
+#' falls back, where R gives the result or the error. Every
+#' value must resolve to a STRING-typed IR node -- ANY non-STRING value
+#' (numeric, logical, ...) falls back rather than replicating R's
+#' `as.character()` formatting rules (verified empirically: `paste0("x", 4)`
+#' is `"x4"`, NOT `"x4.0"` -- faithfully reproducing `as.character()`'s
+#' numeric-formatting edge cases for every type is explicitly out of scope).
+#' The lowered `ir_call("paste_cols", ...)` node's LAST argument is always a
+#' STRING literal carrying the separator (never a per-row value) --
+#' `apply_handler()`'s `narep = "NA"` reproduces R's own "a genuine NA
+#' argument becomes the literal two-character string `\"NA\"`" behavior
+#' (verified: `paste0("a", NA, "b")` is `"aNAb"`, not `NA`). A single value
+#' is padded with an empty-string literal and the `""` separator (cuDF's
+#' concatenate needs two columns), which gives the value with NA as `"NA"`.
 #' @keywords internal
 ir_parse_paste_call <- function(expr, env, schema, fn_name) {
-  proto <- if (identical(fn_name, "paste0")) {
-    function(..., collapse = NULL) NULL
+  is_paste0 <- identical(fn_name, "paste0")
+  proto <- if (is_paste0) {
+    function(..., collapse = NULL, recycle0 = FALSE) NULL
   } else {
-    function(..., sep = " ", collapse = NULL) NULL
+    function(..., sep = " ", collapse = NULL, recycle0 = FALSE) NULL
   }
   present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
   if (is.null(present)) {
@@ -7186,25 +7250,40 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
   }
   present_args <- as.list(present)[-1]
 
-  if (!is.null(present_args$collapse)) {
+  if (!is.null(present_args[["collapse"]])) {
     return(NULL)
-  }
-
-  sep_val <- if (identical(fn_name, "paste0")) "" else " "
-  if (ir_arg_supplied(present_args, "sep")) {
-    sep_eval <- ir_eval_constant(present_args$sep, env)
-    if (!sep_eval$ok || !is.character(sep_eval$value) || length(sep_eval$value) != 1 ||
-        is.na(sep_eval$value)) {
-      return(NULL)
-    }
-    sep_val <- sep_eval$value
   }
 
   arg_names <- names(present_args)
   if (is.null(arg_names)) {
     arg_names <- rep("", length(present_args))
   }
-  dots_raw <- present_args[!(arg_names %in% c("sep", "collapse"))]
+
+  if ("recycle0" %in% arg_names) {
+    if (!isFALSE(ir_na_flag_value(present_args[["recycle0"]], env, schema))) {
+      return(NULL)
+    }
+  }
+
+  sep_val <- if (is_paste0) "" else " "
+  controls <- c("collapse", "recycle0")
+  if (!is_paste0) {
+    controls <- c("sep", controls)
+    if ("sep" %in% arg_names) {
+      # a column of that name wins over an environment variable
+      if (expr_has_column_ref(present_args[["sep"]], schema)) {
+        return(NULL)
+      }
+      sep_eval <- ir_eval_constant(present_args[["sep"]], env)
+      if (!sep_eval$ok || !is.character(sep_eval$value) || length(sep_eval$value) != 1 ||
+          is.na(sep_eval$value)) {
+        return(NULL)
+      }
+      sep_val <- sep_eval$value
+    }
+  }
+
+  dots_raw <- present_args[!(arg_names %in% controls)]
   if (length(dots_raw) == 0) {
     return(NULL)  # zero-dot edge case: not implemented this wave
   }
@@ -7216,6 +7295,11 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
       return(NULL)  # non-STRING/unparseable arg: fall back (no as.character())
     }
     dot_irs[[i]] <- node
+  }
+
+  if (length(dot_irs) == 1) {
+    dot_irs <- c(dot_irs, list(ir_lit_from_r("")))
+    sep_val <- ""
   }
 
   ir_call("paste_cols", c(dot_irs, list(ir_lit_from_r(sep_val))))

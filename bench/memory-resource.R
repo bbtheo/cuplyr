@@ -101,18 +101,10 @@ local({
     if (is.null(names(r))) return(as.integer(r[[1L]]))
     as.integer(if (step %in% names(r)) r[[step]] else defaults$reps[[step]])
   }
-  read_csv <- function(f) {
-    if (file.exists(out(f))) utils::read.csv(out(f), stringsAsFactors = FALSE) else NULL
-  }
+  # Byte columns are read back as double (mr_read_csv), whatever their values.
+  read_csv <- function(f) mr_read_csv(out(f))
   # Rows are only ever appended; the columns must match what is there.
-  append_csv <- function(d, f) {
-    old <- file.exists(out(f))
-    if (old) {
-      have <- names(utils::read.csv(out(f), nrows = 1L))
-      if (!identical(have, names(d))) stop(f, " has other columns than this version writes", call. = FALSE)
-    }
-    utils::write.table(d, out(f), sep = ",", row.names = FALSE, col.names = !old, append = old)
-  }
+  append_csv <- function(d, f) mr_append_csv(d, out(f))
   last <- function(col) {
     r <- read_csv("runs.csv")
     if (is.null(r) || !nrow(r)) 0L else as.integer(max(r[[col]]))
