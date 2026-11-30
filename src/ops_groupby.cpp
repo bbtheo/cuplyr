@@ -911,11 +911,35 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
         req.aggregations.push_back(cudf::make_count_aggregation<cudf::groupby_aggregation>(
             cudf::null_policy::EXCLUDE));
     };
-    auto finish_mean = [](cudf::groupby::aggregation_result& r) {
+    // #67: `r` holds a double SUM (results[0]) and, for a mean, its COUNT_VALID
+    // (results[1]); `values` is the column the request read. A SUM with a +-Inf
+    // in some group is recomputed from the input scaled by 2^-31 (see
+    // overflowed_sum_rows()); `keys` are the result keys of the call that made
+    // `r`, `same_order` whether a second call on `gb` returns groups in the
+    // same order.
+    auto fix_overflowed_sum = [](cudf::groupby::aggregation_result& r, bool mean,
+                                 cudf::column_view values, cudf::groupby::groupby& gb,
+                                 cudf::table_view keys, bool same_order) {
+        auto mask = overflowed_sum_rows(r.results[0]->view());
+        if (!mask) return;
+        auto scaled = scaled_group_sums(gb, values, keys, same_order);
+        cudf::column_view counts;
+        if (mean) counts = r.results[1]->view();
+        patch_overflowed_sums(r.results[0], mask->view(), scaled->view(), mean ? &counts : nullptr);
+    };
+    auto finish_mean = [&](cudf::groupby::aggregation_result& r, cudf::column_view values,
+                           cudf::groupby::groupby& gb, cudf::table_view keys, bool same_order) {
         unsign_zero_sum(r.results[0]);
+        // the mean is patched after the division, from the mask of the sum
+        auto mask = overflowed_sum_rows(r.results[0]->view());
         r.results[0] = cudf::binary_operation(r.results[0]->view(), r.results[1]->view(),
                                               cudf::binary_operator::DIV,
                                               cudf::data_type{cudf::type_id::FLOAT64});
+        if (mask) {
+            auto scaled = scaled_group_sums(gb, values, keys, same_order);
+            cudf::column_view counts = r.results[1]->view();
+            patch_overflowed_sums(r.results[0], mask->view(), scaled->view(), &counts);
+        }
     };
     for (int i = 0; i < num_aggs; ++i) {
         std::string t = Rcpp::as<std::string>(agg_types[i]);
@@ -1181,7 +1205,11 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
                 }
 
                 auto [result_keys, result_aggs] = gb.aggregate(requests);
-                if (split_mean(i, col)) finish_mean(result_aggs[0]);
+                if (split_mean(i, col)) {
+                    finish_mean(result_aggs[0], col, gb, result_keys->view(), true);
+                } else if (agg_type == "sum" && col.type().id() == cudf::type_id::FLOAT64) {
+                    fix_overflowed_sum(result_aggs[0], false, col, gb, result_keys->view(), true);
+                }
 
                 std::unique_ptr<cudf::column> agg_result = std::move(result_aggs[0].results[0]);
                 if (need_na_prop) {
@@ -1401,6 +1429,16 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
 
         quantiles.finish_requests(requests);
         auto [result_keys, result_aggs] = gb.aggregate(requests);
+        // #67: the double sums and means, while gb can still answer a rescan
+        for (int i = 0; i < num_aggs; ++i) {
+            if (split_mean(i, eff[i])) {
+                finish_mean(result_aggs[main_request_idx[i]], eff[i], gb, result_keys->view(), false);
+            } else if (eff[i].type().id() == cudf::type_id::FLOAT64 && !quantiles.has(i) &&
+                       Rcpp::as<std::string>(agg_types[i]) == "sum") {
+                fix_overflowed_sum(result_aggs[main_request_idx[i]], false, eff[i], gb,
+                                   result_keys->view(), false);
+            }
+        }
         // (#75) the groupby keeps the keys' sort and the sorted values alive: not needed
         // from here, and the type-7 arithmetic of a wide quantile() holds several
         // columns of G * K values
@@ -1408,10 +1446,6 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
         // the n-row sequence is not needed again. `requests` still holds a view
         // of the freed column: it must not be read after this line.
         row_position.reset();
-        for (int i = 0; i < num_aggs; ++i) {
-            if (split_mean(i, eff[i])) finish_mean(result_aggs[main_request_idx[i]]);
-        }
-
         // The quantile results leave their shared requests first, so everything
         // below that reads `results[0]` of a request sees only its own aggregation.
         std::vector<std::unique_ptr<cudf::column>> quantile_cols(num_aggs);

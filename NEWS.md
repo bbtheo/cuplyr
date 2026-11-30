@@ -1,5 +1,20 @@
 # cuplyr (development version)
 
+* `inner_join()` and the other joins with a non-equi condition (`>=`, `<=`,
+  `between()`, `within()`, `overlaps()`) match a `NaN` key to a `NaN` key under
+  `na_matches = "na"`, as dplyr does; they dropped such rows (#67).
+
+* `!`, `&` and `|` on a double read `NaN` as `NA`, as base R does (`!NaN` is
+  `NA`, `NaN & TRUE` is `NA`), for a column and for a `NaN` computed in the
+  expression (#67).
+
+* `sum()` and `mean()` of doubles in `summarise()` and in `mutate()` no longer
+  give `Inf` (or `NaN`) when a partial sum overflows but the result fits, as in
+  `mean(c(1e308, 1e308))`. A double `sum()` or `mean()` can still differ from
+  base R in the last bits, and the sign of a zero from `min()`, `max()` or
+  `median()` can differ; `cumsum()`, `cummean()` and rowwise sums near the
+  double limit can still overflow (#67).
+
 * `inner_join()` and the other joins of a lazy table with itself (or of a
   table joined again further up the plan) run the shared steps once at
   `collect()` or `compute()`, as dplyr evaluates a table once, so a warning of
