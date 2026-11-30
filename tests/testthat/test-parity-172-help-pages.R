@@ -66,6 +66,25 @@ test_that("verbs, collect() and show_query() never raise infer_schema()'s deprec
   expect_no_warning(run(lazy = TRUE), class = "lifecycle_warning_deprecated")
 })
 
+test_that("no code in R/ calls the deprecated infer_schema()", {
+  skip_if_no_source_tree()
+  dir <- file.path(p172_root(), "R")
+  skip_if_not(dir.exists(dir), "R/ not available in this test context")
+  files <- list.files(dir, pattern = "\\.R$", full.names = TRUE)
+  expect_gt(length(files), 20L)
+  bad <- character()
+  for (f in files) {
+    lines <- readLines(f, warn = FALSE)
+    code <- sub("#.*$", "", lines)
+    # a call by name, not inside a string ("infer_schema()" in the warning)
+    # and not infer_schema_full()/_memo()/_from()
+    hit <- grep("(?<![\\w.\"'`])infer_schema\\(", code, perl = TRUE)
+    if (length(hit)) bad <- c(bad, sprintf("%s:%d: %s", basename(f), hit, trimws(lines[hit])))
+  }
+  expect(length(bad) == 0L,
+         paste("calls of the deprecated infer_schema():", paste(bad, collapse = "\n")))
+})
+
 test_that("infer_schema()'s help page is internal and says it is deprecated", {
   rd <- p172_read("man", "infer_schema.Rd")
   expect_match(rd, "\\keyword{internal}", fixed = TRUE)
@@ -194,5 +213,10 @@ test_that("the help pages say what type mean()/median() of a Date or POSIXct giv
     expect_match(rd, "half away from zero", ignore.case = TRUE, info = page)
     expect_match(rd, "time zone", ignore.case = TRUE, info = page)
     expect_match(rd, "floored", ignore.case = TRUE, info = page)
+    # The mean/median is a double on the microsecond count before it is
+    # rounded, so the page says the result can be off for many rows or far
+    # dates (a two-row mean in 2128, 15625 us apart, ties to even; a mean of
+    # 1e7 copies of one current timestamp is off by 10-20 us).
+    expect_match(rd, "double precision", ignore.case = TRUE, info = page)
   }
 })
