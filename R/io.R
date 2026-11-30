@@ -387,10 +387,25 @@ parquet_diff <- function(want, got) {
 #' The answer is the same either way.
 #' `options(cuplyr.parquet_pushdown = FALSE)` turns both pushdowns off.
 #'
-#' A file whose footer statistics are malformed (for example a fixed-width
-#' statistic of the wrong length; an invalid file that no common writer
-#' produces) can crash the R session when a filter is pushed into the scan. For
-#' files you don't trust, `options(cuplyr.parquet_pushdown = FALSE)` avoids it.
+#' Before a filter is pushed, the statistics in each file's footer are checked.
+#' A column whose statistics are malformed (a minimum or maximum of the wrong
+#' width for its type, a minimum above its maximum, or a null count that is
+#' negative, larger than the row group's number of values, or says "all
+#' missing" for a row group that has a minimum or maximum; invalid files that
+#' no common writer produces) is not used to skip row groups: a filter on it is
+#' applied after the read and returns the rows the file holds, while the other
+#' columns of the same file are still pushed. A column whose type annotation
+#' doesn't fit the way its values are stored (a 32-bit integer or a date stored
+#' in 64 bits, for example) is treated the same way, and so is a column that
+#' has bad statistics in only one of several files. A file whose footer can't
+#' be read at all, gives a field twice, or whose column chunks don't match its
+#' schema, has no column pushed. If a file's statistics turn bad between
+#' `read_parquet_gpu(lazy = TRUE)` and the read for a column whose condition was
+#' pushed, the read stops with an error of class
+#' `cuplyr_error_parquet_schema_changed`, like any other change of the file.
+#' Statistics that are consistent but false (bounds that aren't the real ones,
+#' or "all missing" with no bounds for a row group that holds values) can't be
+#' detected from the footer.
 #'
 #' ## Previews
 #' `print()` and `glimpse()` of a table that is a bare scan (or only `select()`s
@@ -494,6 +509,9 @@ parquet_make_scan <- function(paths, columns) {
     row_groups = sum(vapply(infos, function(i) i$row_groups, integer(1))),
     columns = columns,
     predicates = list(),
+    # columns whose footer statistics some file has malformed (scan_atom() never
+    # pushes a conjunct on one; lower_scan() holds the files to it)
+    stats_bad = unique(unlist(lapply(infos, function(i) i$stats_bad), use.names = FALSE)) %||% character(),
     meta = first$meta,
     schema = schema
   )
@@ -507,12 +525,27 @@ lower_scan <- function(scan, schema) {
   paths <- scan$paths
   infos <- parquet_probe(paths)
   want <- list(names = scan$file_names, types = scan$file_types, meta = scan$meta)
+  pushed_cols <- unique(vapply(unlist(lapply(scan$predicates, `[[`, "atoms"), recursive = FALSE, use.names = FALSE),
+                               function(a) a$col, character(1)))
   for (k in seq_along(paths)) {
     d <- parquet_diff(want, parquet_fingerprint(infos[[k]], parquet_footer_meta(infos[[k]])))
     if (!is.null(d)) {
       abort_parquet("schema_changed",
                     sprintf("Parquet file '%s' changed after it was opened.", paths[[k]]),
                     paths[[k]], bullets = c(x = d, i = "Call `read_parquet_gpu()` again."))
+    }
+    # a column whose conjunct went to the reader must still have statistics the
+    # reader can use; the plan can't be rebuilt from here, so this is a change
+    # of the file like any other
+    bad_now <- intersect(pushed_cols, infos[[k]]$stats_bad)
+    if (length(bad_now) > 0L) {
+      abort_parquet("schema_changed",
+                    sprintf("Parquet file '%s' changed after it was opened.", paths[[k]]),
+                    paths[[k]],
+                    bullets = c(x = sprintf("The statistics of column%s %s are malformed now.",
+                                            if (length(bad_now) > 1L) "s" else "",
+                                            paste0("`", bad_now, "`", collapse = ", ")),
+                                i = "Call `read_parquet_gpu()` again."))
     }
   }
 
