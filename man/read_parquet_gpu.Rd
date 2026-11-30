@@ -144,6 +144,13 @@ of GPU memory is \code{cuplyr_error_gpu_oom}, with the file in the message.
 \code{write_parquet_gpu()} writes to a temporary file beside \code{path} and renames it
 into place, so a failed write leaves an existing file as it was. It needs
 write permission on the directory, not only on an existing file.
+
+The table is written in slices of whole row groups, so the GPU memory a
+write needs beyond the table itself is about that of one slice (a few
+hundred megabytes of table data), not a multiple of the whole table. One row
+group is the smallest slice: a very large \code{row_group_size} saves nothing.
+The file is the file a single write gives: the same row groups, statistics,
+schema and footer.
 }
 
 \subsection{Pushdown}{

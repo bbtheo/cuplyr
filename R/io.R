@@ -7,8 +7,10 @@
 # fingerprint) and is read by lower_scan() when the plan runs. src/io_parquet.cpp
 # has the libcudf glue; every condition is raised here.
 
-# The record of the last read, for tests (`parquet_last_read()`).
+# The record of the last read and of the last write, for tests
+# (`parquet_last_read()`, `parquet_last_write()`), and the write's slice budget.
 parquet_state <- new.env(parent = emptyenv())
+parquet_state$slice_bytes <- 256 * 2^20
 
 # -----------------------------------------------------------------------------
 # Errors
@@ -360,6 +362,13 @@ parquet_diff <- function(want, got) {
 #' into place, so a failed write leaves an existing file as it was. It needs
 #' write permission on the directory, not only on an existing file.
 #'
+#' The table is written in slices of whole row groups, so the GPU memory a
+#' write needs beyond the table itself is about that of one slice (a few
+#' hundred megabytes of table data), not a multiple of the whole table. One row
+#' group is the smallest slice: a very large `row_group_size` saves nothing.
+#' The file is the file a single write gives: the same row groups, statistics,
+#' schema and footer.
+#'
 #' ## Pushdown
 #' When a lazy plan over a scan runs through the optimizer (`compute()`,
 #' `collect()`), the scan reads only the columns the plan uses, and the
@@ -660,6 +669,57 @@ parquet_last_read <- function(reset = FALSE) {
 # write_parquet_gpu()
 # -----------------------------------------------------------------------------
 
+# Internal test hook: the bytes of table data one slice of a write holds (a
+# double). With no argument it is returned; with a positive number (`Inf`: one
+# slice, a single write) it is set and the previous value returned invisibly.
+# A slice is whole row groups, at least one.
+# @keywords internal
+parquet_write_slice_bytes <- function(bytes) {
+  if (missing(bytes)) {
+    return(parquet_state$slice_bytes)
+  }
+  if (!is.numeric(bytes) || length(bytes) != 1L || is.na(bytes) || bytes <= 0) {
+    rlang::abort("`bytes` must be a single positive number.", class = "cuplyr_error_parquet")
+  }
+  old <- parquet_state$slice_bytes
+  parquet_state$slice_bytes <- as.double(bytes)
+  invisible(old)
+}
+
+# Internal test hook: what the last successful write did (slices, slice_rows,
+# row_group_rows, nrow, table_bytes), NULL before any write since the last
+# `reset = TRUE`.
+# @keywords internal
+parquet_last_write <- function(reset = FALSE) {
+  out <- parquet_state$last_write
+  if (isTRUE(reset)) {
+    parquet_state$last_write <- NULL
+    return(invisible(out))
+  }
+  out
+}
+
+# Internal test hook: the parsed footer of a file (src/parquet_layout_hook.cpp).
+# list(num_rows, kv (named character, footer order), schema (leaf columns:
+# name, physical, repetition, converted), row_groups (num_rows,
+# total_byte_size), chunks (one row per row group and column, statistics as
+# lowercase hex)).
+# @keywords internal
+parquet_footer_layout <- function(path) {
+  f <- parquet_footer_layout_cpp(path.expand(path))
+  list(
+    num_rows = f$num_rows,
+    kv = stats::setNames(f$kv_vals, f$kv_keys),
+    schema = data.frame(name = f$s_name, physical = f$s_physical, repetition = f$s_repetition,
+                        converted = f$s_converted, stringsAsFactors = FALSE),
+    row_groups = data.frame(num_rows = f$rg_rows, total_byte_size = f$rg_bytes),
+    chunks = data.frame(row_group = f$c_rg, column = f$c_column, codec = f$c_codec,
+                        num_values = f$c_num_values, null_count = f$c_null_count,
+                        min = f$c_min, max = f$c_max, min_value = f$c_min_value,
+                        max_value = f$c_max_value, stringsAsFactors = FALSE)
+  )
+}
+
 #' @rdname read_parquet_gpu
 #' @export
 write_parquet_gpu <- function(.data, path, compression = "snappy", row_group_size = NULL) {
@@ -753,8 +813,9 @@ write_parquet_gpu <- function(.data, path, compression = "snappy", row_group_siz
     # (a full disk, a directory without room) leaves the file it was asked to
     # replace as it was.
     tmp <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path), fileext = ".tmp")
-    tryCatch(
-      gpu_parquet_write(ptr, nms, tmp, compression, as.integer(row_group_size %||% 0L), keys, vals),
+    done <- tryCatch(
+      gpu_parquet_write(ptr, nms, tmp, compression, as.integer(row_group_size %||% 0L), keys, vals,
+                        parquet_state$slice_bytes),
       error = function(e) {
         unlink(tmp)
         tmp <<- NULL
@@ -767,6 +828,7 @@ write_parquet_gpu <- function(.data, path, compression = "snappy", row_group_siz
                                      path), path)
     }
     tmp <- NULL
+    parquet_state$last_write <- done
     NULL
   })
   invisible(.data)

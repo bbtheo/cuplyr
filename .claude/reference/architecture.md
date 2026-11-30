@@ -169,7 +169,19 @@ own part, per-pair quotient (forked after/fresh) / (debug after/fresh), median: 
 (arrange, mutate) to 1.015 (filter, join), pairs 0.97-1.03; pool 1.00-1.01. Debug processes
 ran before forked ones in every pair, so that quotient is tied to run order. The switch stays.
 A write goes to a temporary file in the target's
-directory and is renamed into place. C++ reports conversions through attributes on the
+directory and is renamed into place. `gpu_parquet_write()` (#34) goes through
+`cudf::io::chunked_parquet_writer`, one `write()` per slice of whole row groups
+(`cudf::slice` views; rows per slice = row group rows * max(1, floor(budget /
+(bytes_per_row * row group rows))), the budget `parquet_write_slice_bytes()`,
+256 MiB by default, bytes_per_row from the table's device bytes), because libcudf
+sizes its encode buffers for one `write()` call. Nullability is set per column
+(`set_nullability(column.nullable())`): the chunked writer otherwise marks every
+column OPTIONAL where a single write marks a column without a null mask REQUIRED.
+Hooks for tests: `parquet_write_slice_bytes()`, `parquet_last_write()` (slices,
+slice_rows, row_group_rows, nrow, table_bytes) and `parquet_footer_layout(path)`
+(the footer parsed through libcudf's `hybrid_scan_reader`, `src/parquet_layout_hook.cpp`).
+The zstd (nvcomp) workspace is largely independent of the slice: a floor of
+~170-340 MB per write call, growing with the page size. C++ reports conversions through attributes on the
 returned pointer (`lossy`, `u64_over`, ...) and R raises. libcudf erases `ARROW:schema` from the key-values
 it returns, so `footer_arrow_schema()` finds it in the footer bytes and `parquet_arrow_tz()`
 walks the flatbuffer (bounds-checked; nothing from a footer is ever unserialized).
