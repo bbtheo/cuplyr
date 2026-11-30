@@ -70,6 +70,10 @@ test_that("paste0(sep = ) resolves a value from the calling environment", {
   p139_native(p139_df(), function(tbl) {
     dplyr::mutate(tbl, p = paste0(a, b, sep = dash))
   })
+  # paste() takes an environment separator as a constant, on the GPU
+  p139_native(p139_df(), function(tbl) {
+    dplyr::mutate(tbl, p = paste(a, b, sep = dash))
+  })
 })
 
 test_that("paste0() keeps other named arguments as values, in order", {
