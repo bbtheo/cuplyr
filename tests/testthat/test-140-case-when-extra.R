@@ -53,6 +53,8 @@ x140_same <- function(df, pipeline, error, native = FALSE) {
       if (inherits(gpu, "error")) next
       expect_equal(dplyr::ungroup(tibble::as_tibble(gpu)),
                    dplyr::ungroup(tibble::as_tibble(cpu)), info = mode)
+      # expect_equal() (edition 3) takes an integer for a double: types too
+      expect_identical(lapply(gpu, class), lapply(cpu, class), info = mode)
     }
   }
   invisible(cpu)
@@ -80,11 +82,16 @@ test_that("a one-value condition with a column-sized .default is dplyr's error",
 test_that("a summarise() post step with one-value conditions and values stays native", {
   skip_if_no_gpu()
   df <- x140_df()
+  # one group's mean(x) is above 1 and the other's isn't, so both the matched
+  # value and the `.default` are used
+  df$x <- c(3, 0, 0.5)
   # the aggregates have one value per group, so every size is 1: no CPU route
   x140_same(df, function(d) d |> group_by(g) |>
               summarise(p = case_when(mean(x) > 1 ~ mean(y), .default = 0)),
             error = FALSE, native = TRUE)
   x140_same(df, function(d) summarise(d, p = case_when(mean(x) > 1 ~ mean(y), .default = 0)),
+            error = FALSE, native = TRUE)
+  x140_same(df, function(d) summarise(d, p = case_when(mean(x) > 2 ~ mean(y), .default = 0)),
             error = FALSE, native = TRUE)
 })
 
@@ -96,11 +103,13 @@ test_that("an all-NA if_else()/case_when() is logical: arithmetic and sum() give
   x140_same(df, function(d) d |> mutate(p = if_else(l, NA, NA) + 1L) |>
               summarise(s = sum(p)), error = FALSE, native = TRUE)
   # the types themselves, not only agreement with dplyr
-  out <- collect(mutate(tbl_gpu(df), p = if_else(l, NA, NA) + 1L, q = if_else(l, NA, NA)))
-  expect_type(out$p, "integer")
-  expect_type(out$q, "logical")
-  s <- collect(summarise(mutate(tbl_gpu(df), p = if_else(l, NA, NA) + 1L), s = sum(p)))
-  expect_type(s$s, "integer")
+  for (lazy in c(FALSE, TRUE)) {
+    out <- collect(mutate(tbl_gpu(df, lazy = lazy), p = if_else(l, NA, NA) + 1L, q = if_else(l, NA, NA)))
+    expect_type(out$p, "integer")
+    expect_type(out$q, "logical")
+    s <- collect(summarise(mutate(tbl_gpu(df, lazy = lazy), p = if_else(l, NA, NA) + 1L), s = sum(p)))
+    expect_type(s$s, "integer")
+  }
 })
 
 test_that("case_match() with values that can't be combined is vctrs' error", {
