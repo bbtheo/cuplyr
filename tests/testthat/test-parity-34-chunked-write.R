@@ -146,9 +146,9 @@ test_that("slices follow the row groups libcudf makes for any row-group size", {
     single <- cw_write(big, Inf, row_group_size = rgs)
     rows <- cw_layout(single$path)$rg_rows
     expect_gt(sliced$write$slices, 1L)
-    expect_identical(cw_layout(sliced$path), cw_layout(single$path), info = rgs)
-    expect_identical(sliced$write$row_group_rows, max(rows), info = rgs)
-    expect_identical(cw_read(sliced$path), tibble::as_tibble(big), info = rgs)
+    expect_identical(cw_layout(sliced$path), cw_layout(single$path), info = paste("row_group_size", rgs))
+    expect_identical(sliced$write$row_group_rows, max(rows), info = paste("row_group_size", rgs))
+    expect_identical(cw_read(sliced$path), tibble::as_tibble(big), info = paste("row_group_size", rgs))
   }
   expect_identical(cw_layout(single$path)$rg_rows, c(65000, 65000, 65000, 5000))
 
@@ -167,7 +167,7 @@ test_that("slices follow the row groups libcudf makes for any row-group size", {
   for (bytes in c(1, 2.5 * 5000 * per_row)) {
     sliced <- cw_write(tail, bytes, row_group_size = 7000L)
     expect_gt(sliced$write$slices, 1L)
-    expect_identical(cw_layout(sliced$path), cw_layout(single$path), info = bytes)
+    expect_identical(cw_layout(sliced$path), cw_layout(single$path), info = paste("budget", bytes))
   }
 
   # long strings (a 5000-row fragment is far above libcudf's 512 KB page)
