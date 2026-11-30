@@ -108,6 +108,9 @@ p140_same <- function(df, pipeline, native = FALSE, warns = NA, error = NA) {
       expect_equal(dplyr::ungroup(tibble::as_tibble(gpu$value)),
                    dplyr::ungroup(tibble::as_tibble(cpu$value)),
                    info = sprintf("value (%s)", mode))
+      # expect_equal() (edition 3) takes an integer for a double: types too
+      expect_identical(lapply(gpu$value, class), lapply(cpu$value, class),
+                       info = sprintf("column classes (%s)", mode))
     }
     expect_identical(p140_warning_text(gpu$warnings), p140_warning_text(cpu$warnings),
                      info = sprintf("warnings (%s)", mode))
