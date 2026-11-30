@@ -1,5 +1,10 @@
 # cuplyr (development version)
 
+* `paste0()` on a GPU table pastes a named `sep =` as one more value, as R
+  does, instead of using it as a separator. `paste()` and `paste0()` of a
+  single value no longer fail, and a `recycle0` other than `FALSE` is left to
+  R instead of being pasted as a value (#139).
+
 * `read_parquet_gpu()` checks the statistics in a file's footer before it uses
   them to skip row groups for a filter. A column whose statistics are malformed
   (a minimum or maximum of the wrong width, a minimum above its maximum, or a

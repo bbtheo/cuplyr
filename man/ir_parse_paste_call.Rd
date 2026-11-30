@@ -2,22 +2,29 @@
 % Please edit documentation in R/ir.R
 \name{ir_parse_paste_call}
 \alias{ir_parse_paste_call}
-\title{Parse \code{paste0(..., collapse = NULL)} / \code{paste(..., sep = " ", collapse = NULL)}}
+\title{Parse \code{paste0(..., collapse = NULL, recycle0 = FALSE)} / \code{paste(..., sep = " ", collapse = NULL, recycle0 = FALSE)}}
 \usage{
 ir_parse_paste_call(expr, env, schema, fn_name)
 }
 \description{
-\verb{collapse=} (reduce-to-one-string) is not supported -- its
-presence at all falls back. \verb{sep=} (\code{paste()} only; \code{paste0()} is always
-\code{sep = ""}) must be a constant string. Every dot must resolve to a
-STRING-typed IR node -- ANY non-STRING dot (numeric, logical, ...) falls
-back rather than replicating R's \code{as.character()} formatting rules
-(verified empirically: \code{paste0("x", 4)} is \code{"x4"}, NOT \code{"x4.0"} --
-faithfully reproducing \code{as.character()}'s numeric-formatting edge cases
-for every type is explicitly out of scope). The lowered \code{ir_call("paste_cols", ...)} node's
-LAST argument is always a STRING literal carrying the separator (never a
-per-row value) -- \code{apply_handler()}'s \code{narep = "NA"} reproduces R's own
-"a genuine NA argument becomes the literal two-character string \verb{\\"NA\\"}"
-behavior (verified: \code{paste0("a", NA, "b")} is \code{"aNAb"}, not \code{NA}).
+\verb{collapse=} (reduce-to-one-string) is not supported -- a non-NULL one
+falls back. Arguments after \code{...} match by exact name only, so the only
+named controls are \code{collapse} and \code{recycle0} (both functions) and \code{sep}
+(\code{paste()} only). Every other named argument, including a \verb{sep =} given to
+\code{paste0()}, is a value pasted in argument order (\code{paste0("a", "b", sep = "-")} is \code{"ab-"}); \code{paste0()}'s separator is always \code{""}. A \code{sep} must be a
+constant string. \code{recycle0} is ignored when it is the constant \code{FALSE}
+and otherwise falls back, where R gives the result or the error. Every
+value must resolve to a STRING-typed IR node -- ANY non-STRING value
+(numeric, logical, ...) falls back rather than replicating R's
+\code{as.character()} formatting rules (verified empirically: \code{paste0("x", 4)}
+is \code{"x4"}, NOT \code{"x4.0"} -- faithfully reproducing \code{as.character()}'s
+numeric-formatting edge cases for every type is explicitly out of scope).
+The lowered \code{ir_call("paste_cols", ...)} node's LAST argument is always a
+STRING literal carrying the separator (never a per-row value) --
+\code{apply_handler()}'s \code{narep = "NA"} reproduces R's own "a genuine NA
+argument becomes the literal two-character string \verb{\\"NA\\"}" behavior
+(verified: \code{paste0("a", NA, "b")} is \code{"aNAb"}, not \code{NA}). A single value
+is padded with an empty-string literal and the \code{""} separator (cuDF's
+concatenate needs two columns), which gives the value with NA as \code{"NA"}.
 }
 \keyword{internal}
