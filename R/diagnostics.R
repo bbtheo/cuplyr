@@ -165,22 +165,21 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   # -- Library paths --
   info$ld_library_path <- Sys.getenv("LD_LIBRARY_PATH", "")
 
-  # The binding in use (R/binding.R), not libs/cuplyr.so: the package has no libs/.
-  info$cuplyr_so_path <- tryCatch({
-    if (!is.null(.cuplyr_binding$path)) {
-      .cuplyr_binding$path
-    } else if (!is.null(.cuplyr_binding$error)) {
-      "not found"
-    } else {
-      "not loaded"
-    }
-  }, error = function(e) "error")
+  # The binding in use (R/binding.R), not libs/cuplyr.so: the package has no
+  # libs/. A refused binding gives the loader's reason: no file, or a file whose
+  # routines differ from the manifest.
+  so_path <- .cuplyr_binding$path
+  info$cuplyr_so_path <- if (!is.null(so_path)) {
+    so_path
+  } else if (!is.null(.cuplyr_binding$error)) {
+    paste0("not loaded: ", .cuplyr_binding$error)
+  } else {
+    "not loaded"
+  }
 
   info$cuplyr_runpath <- tryCatch({
-    if (info$cuplyr_so_path != "not found" &&
-        info$cuplyr_so_path != "not loaded" &&
-        info$cuplyr_so_path != "error") {
-      out <- system2("readelf", c("-d", info$cuplyr_so_path),
+    if (!is.null(so_path)) {
+      out <- system2("readelf", c("-d", so_path),
                      stdout = TRUE, stderr = TRUE)
       rp <- grep("RUNPATH|RPATH", out, value = TRUE)
       if (length(rp) > 0) trimws(rp[1]) else "no RPATH/RUNPATH"
