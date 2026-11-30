@@ -5,8 +5,7 @@
 #
 # Builds the source tarball with scripts/build-tarball.sh, then runs
 # R CMD check on it with the check settings of `pixi run check`
-# (_R_CHECK_FORCE_SUGGESTS_=false, --no-manual --ignore-vignettes), plus the
-# deprecation switch below, which that task does not set; extra
+# (_R_CHECK_FORCE_SUGGESTS_=false, --no-manual --ignore-vignettes); extra
 # arguments go to R CMD check (e.g. --as-cran). The check installs the package
 # only into its own DIR/cuplyr.Rcheck/ library, never into a user or site
 # library. DIR defaults to scratchpad/check/ in this worktree (gitignored); the
@@ -23,12 +22,16 @@
 # no network. Extra arguments still go to R CMD check:
 #   tools/check --no-gpu --as-cran --no-tests
 #
-# The package has nothing to compile (the C++ binding is built separately, by
-# tools/build), so the check installs and tests it as a pure R package. The
+# The package has nothing to compile on install (the C++ binding is built
+# separately), so the check installs and tests it as a pure R package. In GPU
+# mode this script first builds the binding as tools/build does (outside the
+# lock), so the tests run the current sources, and stops if there is none; the
 # check's processes inherit CUPLYR_BINDING from lib.sh, so the installed
-# tarball runs on this worktree's build; --no-gpu unsets it (a machine without
-# a GPU has no binding), so tests that call native code must skip there.
-# Deprecated declarations in the C++ are tools/check-deprecations' job.
+# tarball runs on that build. --no-gpu builds nothing and unsets it (a machine
+# without a GPU has no binding), so tests that call native code skip there
+# (skip_if_no_binding()). Both modes remove a leftover root src/ first, which
+# the tarball would otherwise ship. Deprecated declarations in the C++ are
+# tools/check-deprecations' job.
 source "$(dirname "$0")/lib.sh"
 cd "$CUPLYR_WT_ROOT"
 
@@ -53,6 +56,18 @@ if $no_gpu; then
 fi
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
+
+# Outside the lock (compiling is CPU-only), like tools/build.
+if $no_gpu; then
+  cuplyr_activate_env
+  Rscript -e 'source("tools/ensure-optimized.R"); cuplyr_remove_leftover_src(".")'
+else
+  "$CUPLYR_WT_ROOT/tools/build"
+  if [[ ! -f "$CUPLYR_BINDING" ]]; then
+    echo "tools/check: no binding at $CUPLYR_BINDING after tools/build; the check would run no GPU code" >&2
+    exit 1
+  fi
+fi
 
 # Arguments: out, count and list of build args, count and list of check args,
 # then the extra arguments for R CMD check.

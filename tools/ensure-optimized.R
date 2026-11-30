@@ -1,5 +1,5 @@
 # Shared by tools/build, tools/document, tools/r, tools/run-tests.R and
-# tools/run-dplyr-conformance.R: make sure src/cuplyr.so is compiled with
+# tools/run-dplyr-conformance.R: make sure inst/binding/cuplyr.so is compiled with
 # optimization before anything is loaded or timed.
 #
 # The binding, inst/binding/cuplyr.so, is built by `make -C inst/binding` (R CMD

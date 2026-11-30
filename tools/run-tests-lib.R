@@ -59,11 +59,10 @@ is_memory_skip <- function(msg) {
 # modified after the library `so`; none when there is no `so`. Only reads
 # mtimes: it neither builds nor writes. run-tests.R uses it, rather than
 # pkgbuild::needs_compile(), to check a library it was told not to build:
-# needs_compile() also counts the generated src/Makevars, which configure
-# rewrites on every cuplyr_ensure_optimized_dll() call even when nothing
-# changed, so a tool start that configured and then failed or was stopped
-# before compiling would make a current library look stale. R/ is not compiled
-# in: load_all() reads it as it is.
+# the make rules in inst/binding/Makefile are the build's own answer, but they
+# need make (and a configure run) to ask, and this only reads mtimes. The
+# generated src/Makevars is left out: only the sources count. R/ is not
+# compiled in: load_all() reads it as it is.
 newer_sources <- function(src, so) {
   so_mtime <- file.info(so)$mtime
   if (is.na(so_mtime)) return(character())
