@@ -3,7 +3,9 @@
 # rewritten only when its content changes (so a second tool start compiles
 # nothing), Rcpp's headers come from configure, the Makefile is plain make (R CMD
 # check reads it), the tools clear an old root src/, and the loader names what
-# differs between a binding and the manifest. No GPU needed.
+# differs between a binding and the manifest; build-tarball.sh leaves an old
+# root src/ out, the skip helpers fail rather than skip where the tools require
+# the binding, and diagnostics() says why a binding was refused. No GPU needed.
 
 b178_root <- function() {
   normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
@@ -140,6 +142,111 @@ test_that("an old root src/ holding only build outputs is removed, anything else
   expect_warning(removed <- env$cuplyr_remove_leftover_src(root), "mine.cpp")
   expect_false(removed)
   expect_setequal(list.files(src), c("x.o", "mine.cpp"))
+})
+
+# A tiny package with this tree's scripts/build-tarball.sh and the cleanup it
+# sources (tools/ensure-optimized.R), and a root src/ holding `src_files`.
+b178_fake_package <- function(src_files, env = parent.frame()) {
+  root <- withr::local_tempdir("cuplyr178p-", .local_envir = env)
+  writeLines(c("Package: b178fake", "Version: 0.0.1", "Title: Fake", "Description: Fake.",
+               "License: MIT", "Author: x", "Maintainer: x <x@example.com>"),
+             file.path(root, "DESCRIPTION"))
+  writeLines("export(f)", file.path(root, "NAMESPACE"))
+  b178_touch(file.path(root, "R", "f.R"))
+  writeLines("f <- function() 1", file.path(root, "R", "f.R"))
+  for (d in c("scripts", "tools")) dir.create(file.path(root, d))
+  file.copy(file.path(b178_root(), "scripts", "build-tarball.sh"), file.path(root, "scripts"))
+  file.copy(file.path(b178_root(), "tools", "ensure-optimized.R"), file.path(root, "tools"))
+  for (f in src_files) b178_touch(file.path(root, "src", f))
+  root
+}
+
+# Runs the fake package's build-tarball.sh; returns its status, output and tarball.
+b178_build_tarball <- function(root) {
+  out <- withr::local_tempdir("cuplyr178o-")
+  stage <- withr::local_tempdir("cuplyr178g-")
+  log <- suppressWarnings(system2(
+    "bash", c(shQuote(file.path(root, "scripts", "build-tarball.sh")),
+              "--out-dir", shQuote(out), "--stage-dir", shQuote(stage)),
+    stdout = TRUE, stderr = TRUE,
+    env = paste0("PATH=", shQuote(paste(R.home("bin"), Sys.getenv("PATH"), sep = ":")))
+  ))
+  tarball <- list.files(out, pattern = "\\.tar\\.gz$", full.names = TRUE)
+  list(status = as.integer(attr(log, "status") %||% 0L), output = paste(log, collapse = "\n"),
+       files = if (length(tarball) == 1L) utils::untar(tarball, list = TRUE) else NULL)
+}
+
+test_that("build-tarball.sh leaves out an old root src/ of build outputs, and stops on any other", {
+  skip_on_os("windows")
+  skip_if_not(file.exists(file.path(b178_root(), "scripts", "build-tarball.sh")) &&
+                file.exists(file.path(b178_root(), "tools", "ensure-optimized.R")),
+              "scripts/ and tools/ are not shipped in the package tarball")
+
+  root <- b178_fake_package(c("cuplyr.so", "a.o", "Makevars", ".cuplyr-build-env"))
+  r <- b178_build_tarball(root)
+  expect_identical(r$status, 0L, label = r$output)
+  expect_true("b178fake/R/f.R" %in% r$files, label = r$output)
+  expect_false(any(grepl("^b178fake/src(/|$)", r$files)), label = "a src/ directory in the tarball")
+  expect_true(file.exists(file.path(root, "src", "a.o")))  # only the staged copy loses it
+
+  root <- b178_fake_package(c("a.o", "mine.cpp"))
+  r <- b178_build_tarball(root)
+  expect_false(identical(r$status, 0L))
+  expect_match(r$output, "holds files other than old build outputs", fixed = TRUE)
+  expect_null(r$files)
+})
+
+# Makes the loader's state say the binding was refused for `reason`, until the
+# calling test ends.
+b178_local_refused_binding <- function(reason, env = parent.frame()) {
+  saved <- mget(c("path", "error"), envir = .cuplyr_binding, ifnotfound = list(NULL, NULL))
+  withr::defer({
+    .cuplyr_binding$path <- saved$path
+    .cuplyr_binding$error <- saved$error
+  }, envir = env)
+  .cuplyr_binding$path <- NULL
+  .cuplyr_binding$error <- reason
+}
+
+# "ran", "skipped", or the error message.
+b178_skip_outcome <- function(expr) {
+  tryCatch({
+    expr
+    "ran"
+  }, skip = function(e) "skipped", error = function(e) conditionMessage(e))
+}
+
+test_that("a refused binding is a failure under the tools and under CUPLYR_REQUIRE_GPU, else a skip", {
+  b178_local_refused_binding("refused for the test")
+  withr::local_envvar(CUPLYR_DISABLE_GPU = "true", CUPLYR_REQUIRE_GPU = NA,
+                      CUPLYR_TEST_BUILT = "/some/worktree")
+  # tools/ runners: skip_if_no_binding() lets the test run, so its native call fails
+  expect_identical(b178_skip_outcome(skip_if_no_binding()), "ran")
+
+  # R CMD check (no CUPLYR_TEST_BUILT): a skip, as on a machine with no binding ...
+  withr::local_envvar(CUPLYR_TEST_BUILT = NA)
+  expect_identical(b178_skip_outcome(skip_if_no_binding()), "skipped")
+  expect_identical(b178_skip_outcome(skip_if_no_gpu()), "skipped")
+
+  # ... unless tools/check runs it in GPU mode, which sets CUPLYR_REQUIRE_GPU
+  withr::local_envvar(CUPLYR_REQUIRE_GPU = "1")
+  expect_identical(b178_skip_outcome(skip_if_no_binding()),
+                   "the C++ binding is not available, and CUPLYR_REQUIRE_GPU is set: refused for the test")
+  expect_identical(b178_skip_outcome(skip_if_no_gpu()),
+                   "GPU not available, and CUPLYR_REQUIRE_GPU is set: refused for the test")
+})
+
+test_that("diagnostics() names the loaded binding, or why there is none", {
+  path <- .cuplyr_binding$path
+  if (!is.null(path)) {
+    expect_identical(diagnostics(redact = FALSE)$cuplyr_so_path, path)
+  }
+
+  reason <- "/x/cuplyr.so does not match this version of cuplyr (_cuplyr_f is missing)"
+  b178_local_refused_binding(reason)
+  info <- diagnostics(redact = FALSE)
+  expect_identical(info$cuplyr_so_path, paste0("not loaded: ", reason))
+  expect_identical(info$cuplyr_runpath, NA_character_)
 })
 
 test_that("the binding check names every kind of difference from the manifest", {
