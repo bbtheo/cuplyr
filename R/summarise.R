@@ -423,8 +423,14 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
     }, reason = shadowed))
   }
 
+  # (#126) `fn(<column>)` dots only: each reads a column of the table, and its
+  # head is a symbol, so the three screens below, which look for a dot that
+  # reads a name that is no column, a column-free call that isn't known to be
+  # pure, and a function-object head, have nothing to find
+  lean <- summarise_dots_all_simple(dots, in_schema)
+
   # A dot that reads a column the table lacks is dplyr's error, before any CPU route.
-  if (!isTRUE(reframe_state$wide)) {
+  if (!lean && !isTRUE(reframe_state$wide)) {
     summarise_missing_column_check(dots, in_schema)
   }
 
@@ -434,8 +440,9 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   # (impure_const_call_text()); any other call (a user function, runif(),
   # ...) sends the whole call to dplyr before anything is parsed, so no
   # later CPU exit evaluates it a second time.
-  impure <- impure_const_call_text(dots, in_schema,
-                                   grouped = by_given || length(.subset2(.data, "groups")) > 0L)
+  impure <- if (!lean) {
+    impure_const_call_text(dots, in_schema, grouped = by_given || length(.subset2(.data, "groups")) > 0L)
+  }
   if (!is.null(impure)) {
     return(gpu_fallback("summarise", .data, function(tbl) {
       dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
@@ -457,7 +464,9 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   # native shape, a dot that is exactly `cur_group_id()`, is handled just above.
   # length(cur_group_rows()) is n(); the CPU fallbacks keep the user's dots.
   user_dots <- dots
-  dots <- colwise_rewrite_dots(dots, in_schema)
+  if (!lean) {
+    dots <- colwise_rewrite_dots(dots, in_schema)
+  }
   # (dots that mention none of the names the next screens look for pass them
   # all unchanged: dots_are_plain())
   plain <- dots_are_plain(dots)
@@ -1505,8 +1514,30 @@ summarise_simple_dot <- function(quo, schema) {
   list(fn = fn, col = col, idx = idx)
 }
 
-# Internal: parse_aggregations() of dots that are all summarise_simple_dot()s, or
-# NULL when some dot is not.
+# Internal: is every dot a `fn(<column>)` (summarise_simple_dot()) quosure?
+# @keywords internal
+summarise_dots_all_simple <- function(dots, schema) {
+  n <- length(dots)
+  for (i in seq_len(n)) {
+    dot <- dots[[i]]
+    if (!inherits(dot, "quosure") || is.null(summarise_simple_dot(dot, schema))) {
+      return(FALSE)
+    }
+  }
+  n > 0L
+}
+
+# Internal: is `quo` exactly `n()`, the symbol `n` called with no argument?
+# (summarise_is_bare_n() also takes `pkg::n()`, which stays on the general steps.)
+# @keywords internal
+summarise_dot_is_plain_n <- function(quo) {
+  expr <- if (inherits(quo, "quosure")) .subset2(quo, 2L) else rlang::quo_get_expr(quo)
+  is.call(expr) && length(expr) == 1L && is.null(names(expr)) &&
+    identical(.subset2(expr, 1L), summarise_n_sym)
+}
+
+# Internal: parse_aggregations() of dots that are all summarise_simple_dot()s (or
+# a bare `n()`), or NULL when some dot is not.
 # @param dots Named quosures (after auto_name_dots())
 # @param schema The input's schema
 # @keywords internal
@@ -1516,9 +1547,9 @@ summarise_simple_aggregations <- function(dots, schema) {
 
 # Internal: summarise_simple_aggregations() together with the verdict of
 # summarise_dots_parseable() on the same dots, in one pass over them: for dots
-# that are all summarise_simple_dot()s, `parseable` is what that function says
-# (TRUE iff none is summarise_simple_cpu()).
-# @return `list(aggregations =, parseable =)`, or NULL when some dot is not simple
+# that are all summarise_simple_dot()s or a bare `n()`, `parseable` is what that
+# function says (TRUE iff none is summarise_simple_cpu()).
+# @return `list(aggregations =, parseable =)`, or NULL when some dot is neither
 # @keywords internal
 summarise_simple_plan <- function(dots, schema) {
   n <- length(dots)
@@ -1529,6 +1560,12 @@ summarise_simple_plan <- function(dots, schema) {
   aggregations <- vector("list", n)
   parseable <- TRUE
   for (i in seq_len(n)) {
+    # a bare `n()` has no column to judge and no flag or shape to take out:
+    # parse_aggregations() makes this very aggregation for it
+    if (summarise_dot_is_plain_n(dots[[i]])) {
+      aggregations[[i]] <- make_aggregation(dot_names[i], NA_character_, "n")
+      next
+    }
     simple <- summarise_simple_dot(dots[[i]], schema)
     if (is.null(simple)) {
       return(NULL)
@@ -1552,6 +1589,11 @@ summarise_simple_plan <- function(dots, schema) {
 # @keywords internal
 summarise_simple_cpu <- function(simple, schema) {
   type <- .subset2(schema, "types")[.subset2(simple, "idx")]
+  # (a double column: no timestamp or factor, and every reducer of
+  # summarise_simple_fns lists FLOAT64 in ir_native_arg_types)
+  if (identical(unname(type), "FLOAT64")) {
+    return(FALSE)
+  }
   fn <- .subset2(simple, "fn")
   (match(fn, summarise_ts_ok_fns, 0L) == 0L && match(unname(type), cuplyr_timestamp_types, 0L) > 0L) ||
     identical(unname(type), "DICTIONARY32") || !ir_type_gate(fn, type)
