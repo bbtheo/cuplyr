@@ -24,8 +24,10 @@
 ^docs/
 ^\.github$
 ^\.github/
-^src/Makevars$
-^src/\.cuplyr-build-env$
+^inst/binding/cuplyr\.so$
+^inst/binding/src/.*\.(o|so|d)$
+^inst/binding/src/Makevars$
+^inst/binding/src/\.cuplyr-build-env$
 ^install\.sh$
 ^notebooks$
 ^notebooks/

@@ -1,9 +1,10 @@
 # Compiled code
-src/*.o
-src/*.so
-src/*.dll
-src/Makevars
-src/.cuplyr-build-env
+inst/binding/cuplyr.so
+inst/binding/src/*.o
+inst/binding/src/*.so
+inst/binding/src/*.d
+inst/binding/src/Makevars
+inst/binding/src/.cuplyr-build-env
 *.html
 */libs/*
 

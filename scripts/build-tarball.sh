@@ -83,7 +83,17 @@ rsync -a --delete \
   --exclude 'benchmark' \
   --exclude 'benchmark_data' \
   --exclude 'scratchpad' \
+  --exclude '/inst/binding/cuplyr.so' \
+  --exclude '/inst/binding/src/*.o' \
+  --exclude '/inst/binding/src/*.so' \
+  --exclude '/inst/binding/src/*.d' \
+  --exclude '/inst/binding/src/Makevars' \
+  --exclude '/inst/binding/src/.cuplyr-build-env' \
   "${REPO_ROOT}/" "${STAGE_PKG_DIR}/"
+
+# The tarball has no src/ and nothing to compile: the C++ lives in inst/binding/
+# and is built separately (inst/binding/Makefile). The excludes above keep the
+# local build outputs out of the staged copy; .Rbuildignore drops them anyway.
 
 # A symlink into an excluded directory (AGENTS.md -> .claude/CLAUDE.md) dangles
 # in the staged copy, and R CMD build's copy step fails on it before it applies

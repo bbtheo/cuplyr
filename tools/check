@@ -23,8 +23,12 @@
 # no network. Extra arguments still go to R CMD check:
 #   tools/check --no-gpu --as-cran --no-tests
 #
-# The install compiles with CUPLYR_WERROR_DEPRECATED=1 (deprecated declarations
-# are errors); set it to 0 to check without.
+# The package has nothing to compile (the C++ binding is built separately, by
+# tools/build), so the check installs and tests it as a pure R package. The
+# check's processes inherit CUPLYR_BINDING from lib.sh, so the installed
+# tarball runs on this worktree's build; --no-gpu unsets it (a machine without
+# a GPU has no binding), so tests that call native code must skip there.
+# Deprecated declarations in the C++ are tools/check-deprecations' job.
 source "$(dirname "$0")/lib.sh"
 cd "$CUPLYR_WT_ROOT"
 
@@ -37,11 +41,11 @@ while [[ $# -gt 0 ]]; do
     *) break ;;
   esac
 done
-export CUPLYR_WERROR_DEPRECATED="${CUPLYR_WERROR_DEPRECATED:-1}"
 build_args=()
 check_args=(--no-manual --ignore-vignettes)
 if $no_gpu; then
   export CUPLYR_DISABLE_GPU=true
+  export CUPLYR_CHECK_NO_BINDING=1
   export CUDA_VISIBLE_DEVICES=
   export _R_CHECK_CRAN_INCOMING_REMOTE_="${_R_CHECK_CRAN_INCOMING_REMOTE_:-false}"
   build_args=(--build-vignettes)
@@ -54,6 +58,8 @@ out="$(cd "$out" && pwd)"
 # then the extra arguments for R CMD check.
 exec "$(dirname "$0")/gpu-run" --label check -- bash -c '
   set -euo pipefail
+  # lib.sh (sourced again by gpu-run) exports CUPLYR_BINDING; --no-gpu has none
+  [[ -z "${CUPLYR_CHECK_NO_BINDING:-}" ]] || unset CUPLYR_BINDING
   out="$1"; nb="$2"; shift 2
   build_args=("${@:1:$nb}"); shift "$nb"
   nc="$1"; shift
