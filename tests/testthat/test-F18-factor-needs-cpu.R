@@ -1,7 +1,8 @@
 # F18 round 3: a parse-time type check that fails only because a factor
 # operand is involved signals cuplyr_factor_needs_cpu, and ir_parse_quo()
-# turns that into NULL (CPU fallback). Type errors without a factor keep
-# their plain errors.
+# turns that into NULL (CPU fallback). Values that can't be combined, with no
+# factor, signal the generic cuplyr_type_needs_cpu (#140); an arithmetic type
+# error without a factor keeps its plain error.
 
 f18n_df <- function() {
   tibble::tibble(
@@ -16,7 +17,7 @@ f18n_same <- function(df, pipeline, ...) {
   expect_same_as_dplyr_lazy(df, pipeline, ...)
 }
 
-test_that("type checks raise cuplyr_factor_needs_cpu only for a factor operand", {
+test_that("type checks raise cuplyr_factor_needs_cpu for a factor operand, cuplyr_type_needs_cpu for uncombinable values", {
   expect_error(ir_unify_types(c("DICTIONARY32", "STRING"), "coalesce"),
                "coalesce\\(\\): can't combine <DICTIONARY32> and <STRING>",
                class = "cuplyr_factor_needs_cpu")

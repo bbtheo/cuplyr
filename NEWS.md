@@ -5,7 +5,10 @@
   and a condition that isn't logical gives dplyr's error. `if_else()`,
   `case_when()` and `coalesce()` values that can't be combined (a character
   with a number, ...) give vctrs' own error (same class, message and call),
-  eager and lazy. Before, these gave cuplyr's own errors (#140).
+  eager and lazy. Before, these gave cuplyr's own errors. A `case_when()`
+  whose conditions all have one value and whose `.default` is column-sized
+  (a grouped `case_when(n() == 1 ~ "single", .default = a)`) gives dplyr's
+  recycling error where it used to return a value (#140).
 
 * `if_else(l, NA, NA)` and `case_when(l ~ NA)` are logical, as in dplyr, so
   `filter()` accepts them and keeps no row (#215).
