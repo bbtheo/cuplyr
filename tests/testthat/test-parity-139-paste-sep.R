@@ -177,11 +177,22 @@ test_that("paste0(collapse = ) still collapses, with sep = as a value", {
 test_that("recycle0 = is never pasted as a value", {
   skip_if_no_gpu()
   p139_parity(p139_df(), function(tbl) {
+    dplyr::mutate(tbl, p = paste0(a, b, recycle0 = TRUE))
+  })
+  p139_parity(p139_df()[0, ], function(tbl) {
+    dplyr::mutate(tbl, p = paste0(a, b, recycle0 = TRUE))
+  })
+})
+
+test_that("recycle0 = FALSE (the default) stays on the GPU", {
+  skip_if_no_gpu()
+  no <- FALSE
+  p139_native(p139_df(), function(tbl) {
     dplyr::mutate(
       tbl,
-      p = paste0(a, b, recycle0 = TRUE),
       q = paste0(a, b, sep = "-", recycle0 = FALSE),
-      r = paste(a, b, sep = "-", recycle0 = FALSE)
+      r = paste(a, b, sep = "-", recycle0 = FALSE),
+      t = paste0(a, recycle0 = no)
     )
   })
 })
@@ -189,9 +200,50 @@ test_that("recycle0 = is never pasted as a value", {
 test_that("recycle0 = with a non-logical value errors like R", {
   skip_if_no_gpu()
   df <- p139_df()
-  expect_error(dplyr::mutate(df, p = paste0(a, recycle0 = "x")))
-  expect_error(collect(dplyr::mutate(tbl_gpu(df), p = paste0(a, recycle0 = "x"))))
-  expect_error(collect(dplyr::mutate(tbl_gpu(df, lazy = TRUE), p = paste0(a, recycle0 = "x"))))
+  withr::local_options(cuplyr.fallback = "silent")
+  msg <- "coercion to boolean"
+  expect_error(dplyr::mutate(df, p = paste0(a, recycle0 = "x")), msg)
+  expect_error(
+    collect(dplyr::mutate(tbl_gpu(df, lazy = FALSE), p = paste0(a, recycle0 = "x"))),
+    msg
+  )
+  expect_error(
+    collect(dplyr::mutate(tbl_gpu(df, lazy = TRUE), p = paste0(a, recycle0 = "x"))),
+    msg
+  )
+})
+
+test_that("only the exact names collapse and recycle0 (and sep for paste()) are controls", {
+  skip_if_no_gpu()
+  # After `...`, R matches argument names exactly: `col =`, `rec =`, `se =`,
+  # `collapsed =` and a second `sep =` given to paste0() are all values.
+  p139_native(p139_df(), function(tbl) {
+    dplyr::mutate(
+      tbl,
+      p1 = paste0(a, sep = "-", sep = "+"),
+      p2 = paste0(a, col = ",", rec = "!"),
+      p3 = paste(a, b, se = "-"),
+      p4 = paste0(a, collapsed = ","),
+      p5 = paste(a, sep = "-", sep2 = b)
+    )
+  })
+})
+
+test_that("paste(sep = ) reads a column before an environment variable of that name", {
+  skip_if_no_gpu()
+  # dplyr's data mask resolves `s` to the column; the GPU must not take the
+  # environment's `s` as a constant separator.
+  s <- "+"
+  df <- tibble::tibble(a = c("x", "y"), b = c("1", "2"), s = c("-", "-"))
+  p139_parity(df, function(tbl) {
+    dplyr::mutate(tbl, p = paste(a, b, sep = s))
+  })
+  p139_parity(df, function(tbl) {
+    dplyr::mutate(tbl, q = paste0(a, sep = s))
+  })
+  p139_parity(df, function(tbl) {
+    dplyr::filter(tbl, paste(a, b, sep = s) == "x-1")
+  })
 })
 
 test_that("paste() reads sep = as the separator and other names as values", {
