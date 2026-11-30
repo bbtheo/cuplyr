@@ -1,14 +1,16 @@
 # cuplyr (development version)
 
-* `mutate()`, `filter()` and the lazy verbs that record them, `summarise()` (also
-  `count()` and `tally()`), `group_by()`'s computed keys and every other verb that parses an
-  expression, run faster at small sizes (about 80 microseconds off a 1,000-row
-  `mutate()`, 50 off a `filter()`, and 10 to 20 off an eager `summarise()`, of 0.4 to 0.5
-  milliseconds): a plain expression of columns and numbers under `+ - * /` and
-  the comparisons is parsed in one step, `summarise()` takes `n()` next to
-  `fn(<column>)` dots without the general screens, and the stack walk that
-  hands each verb's tables to the verb that made them is cheaper. Results,
-  warnings and errors are unchanged (#126).
+* `mutate()`, `filter()`, `summarise()`, `count()`, `tally()` and every other verb
+  that parses an expression run faster at small sizes. A plain expression of
+  columns and numbers under `+ - * /` and the comparisons is parsed in one step,
+  `summarise()` takes `n()` next to `fn(<column>)` dots without the general
+  screens, and the stack walk that hands each verb's tables to the verb that
+  made them is cheaper (`count()` and `tally()` gain from the walk only). On a
+  1,000-row table, `filter()` takes about 377 microseconds instead of 424,
+  `mutate()` 385 instead of 475, a grouped `summarise()` 437 instead of 475, and a lazy
+  five-verb chain 1.82 milliseconds instead of 2.16 (that last figure
+  includes a faster `collect()` from another change). Results, warnings and
+  errors are unchanged (#126).
 
 * `read_parquet_gpu()` checks the statistics in a file's footer before it uses
   them to skip row groups for a filter. A column whose statistics are malformed
