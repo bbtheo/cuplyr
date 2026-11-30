@@ -49,6 +49,14 @@ gpu_call_scope_exit <- function(frame, keep) {
     invisible(.Call(`_cuplyr_gpu_call_scope_exit`, frame, keep))
 }
 
+gpu_frame_find <- function(env, frames, p) {
+    .Call(`_cuplyr_gpu_frame_find`, env, frames, p)
+}
+
+gpu_env_kind <- function(env, ns) {
+    .Call(`_cuplyr_gpu_env_kind`, env, ns)
+}
+
 gpu_scope_depth <- function() {
     .Call(`_cuplyr_gpu_scope_depth`)
 }
