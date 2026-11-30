@@ -1,7 +1,8 @@
 # #34: write_parquet_gpu() writes through libcudf's chunked writer, in slices of
-# whole row groups, so the memory a write needs beyond the table is about one
-# slice's worth. The file stays what a single write gives: the same row groups,
-# row counts, statistics, schema and footer key-values.
+# whole row groups, so the memory a write needs beyond the table is a small
+# multiple of one slice instead of a multiple of the table. The row groups, row
+# counts, statistics, schema and footer key-values are those of a single write
+# (the pages of a string column can be cut at other rows).
 #
 # Internal hooks these tests rely on (see the #34 design):
 #   parquet_write_slice_bytes(bytes)  the slice budget (bytes of table data per
@@ -417,7 +418,9 @@ test_that("a failed write leaves the existing file and no temporary file", {
   parquet_last_write(reset = TRUE)
   withr::defer(gpu_oom_inject(0L))
   gpu_oom_inject(100000L)
-  expect_error(write_parquet_gpu(g, path, row_group_size = 1000L), class = "cuplyr_error_gpu_oom")
+  err <- expect_error(write_parquet_gpu(g, path, row_group_size = 1000L), class = "cuplyr_error_gpu_oom")
+  # (the failure is the writer's, not an earlier step's)
+  expect_match(conditionMessage(err), "writing parquet file", fixed = TRUE)
   gpu_oom_inject(0L)
   expect_identical(readBin(path, "raw", file.size(path)), before)
   expect_identical(list.files(dir, all.files = TRUE, no.. = TRUE), "out.parquet")
