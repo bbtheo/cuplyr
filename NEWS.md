@@ -1,5 +1,15 @@
 # cuplyr (development version)
 
+* `mutate()`, `filter()` and the lazy verbs that record them, `summarise()` (also
+  `count()` and `tally()`), `group_by()`'s computed keys and every other verb that parses an
+  expression, run faster at small sizes (about 80 microseconds off a 1,000-row
+  `mutate()`, 50 off a `filter()`, and 10 to 20 off an eager `summarise()`, of 0.4 to 0.5
+  milliseconds): a plain expression of columns and numbers under `+ - * /` and
+  the comparisons is parsed in one step, `summarise()` takes `n()` next to
+  `fn(<column>)` dots without the general screens, and the stack walk that
+  hands each verb's tables to the verb that made them is cheaper. Results,
+  warnings and errors are unchanged (#126).
+
 * `sqrt()`, `log()` (and `log2()`, `log10()`), `exp()`, `abs()`, `floor()`,
   `ceiling()`, `sin()`, `cos()`, `tan()` and the arithmetic operators `+ - * /
   ^ %% %/%` (and unary `-`) of a character value (a column, a character
