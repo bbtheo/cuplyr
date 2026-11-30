@@ -387,3 +387,65 @@ test_that("no table of a self-join run outlives collect()", {
   invisible(gc())
   expect_lte(gpu_alloc_used_bytes(), before)
 })
+
+test_that("a grouped .drop = FALSE filtering join of a table with itself warns once", {
+  skip_if_no_gpu()
+  df <- p110_df()
+  df$f <- factor(df$g, levels = c("a", "b", "c", "z"))
+  # the filtering join computes x at the verb to keep its empty groups; y is the
+  # same table, or a step on it
+  p110_same(df, function(t) {
+    x <- group_by(t, f, .drop = FALSE) |> mutate(b = a + 1L)
+    semi_join(x, x, by = "k")
+  }, info = "semi")
+  p110_same(df, function(t) {
+    x <- group_by(t, f, .drop = FALSE) |> mutate(b = a + 1L)
+    anti_join(x, x, by = "k")
+  }, info = "anti")
+  p110_same(df, function(t) {
+    x <- group_by(t, f, .drop = FALSE) |> mutate(b = a + 1L)
+    semi_join(x, select(x, k), by = "k")
+  }, info = "semi on a select of x")
+})
+
+test_that("a join that runs on the CPU warns once for a table joined with itself", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(k = 1:4, v = c(0.5, 2, 1, 3), a = c(1L, 2L, .Machine$integer.max, 4L))
+  o <- p110_same(df, function(t) {
+    x <- mutate(t, b = a + 1L)
+    nest_join(x, x, by = "k")
+  }, info = "nest_join")
+  expect_length(o$warnings, 1L)
+  p110_same(df, function(t) {
+    x <- mutate(t, b = a + 1L)
+    left_join(x, x, by = dplyr::join_by(closest(k > k), v < v))
+  }, info = "closest() with an inequality")
+})
+
+test_that("a parquet scan filtered on every side keeps each side's pushdown", {
+  skip_if_no_gpu()
+  df <- p110_df()
+  path <- pq_write(df)
+  preds <- list()
+  orig <- lower_scan
+  local_mocked_bindings(lower_scan = function(scan, ...) {
+    preds[[length(preds) + 1L]] <<- vapply(scan$predicates, function(p) p$text, character(1))
+    orig(scan, ...)
+  })
+  withr::local_options(cuplyr.parquet_pushdown = TRUE)
+  x <- read_parquet_gpu(path, lazy = TRUE)
+
+  # each side reads only what its filter keeps: two reads, each with its filter
+  got <- collect(inner_join(filter(x, k > 1L), filter(x, k < 5L), by = "k"))
+  want <- dplyr::inner_join(dplyr::filter(df, k > 1L), dplyr::filter(df, k < 5L), by = "k")
+  expect_equal(tibble::as_tibble(got), want)
+  expect_length(preds, 2L)
+  expect_true(all(lengths(preds) >= 1L))
+
+  # one side reads every row: one read serves both
+  preds <- list()
+  got <- collect(inner_join(x, filter(x, k > 1L), by = "k"))
+  want <- dplyr::inner_join(df, dplyr::filter(df, k > 1L), by = "k")
+  expect_equal(tibble::as_tibble(got), want)
+  expect_length(preds, 1L)
+})
