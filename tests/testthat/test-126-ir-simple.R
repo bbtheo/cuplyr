@@ -124,26 +124,71 @@ test_that("the plain-dot parse answers the common shapes and gives up on the res
   expect_false(any(ir_simple_ops %in% ir_native_arg_op_names))
 })
 
-test_that("a table with a POSIXct, factor or integer64 column still parses the same", {
+# Runs `code` with ir_parse_simple() wrapped: `calls` counts its calls, `hits`
+# those it answered (a non-NULL IR).
+plain_path_tally <- function(code) {
+  orig <- ir_parse_simple
+  calls <- 0L
+  hits <- 0L
+  value <- testthat::with_mocked_bindings(
+    code,
+    ir_parse_simple = function(expr, schema) {
+      ir <- orig(expr, schema)
+      calls <<- calls + 1L
+      if (!is.null(ir)) hits <<- hits + 1L
+      ir
+    }
+  )
+  list(value = value, calls = calls, hits = hits)
+}
+
+# Eager and lazy, the pipeline's five dots take the plain path (`plain`) or none
+# of them does; either way the result is the general path's and dplyr's.
+expect_plain_path_pipeline <- function(df, plain) {
+  pipeline <- function(d) d |> mutate(z = x * 2 + y, w = (x + y) / 2, v = k * 3L) |> filter(z > 5, k >= 2L)
+  for (lazy in c(FALSE, TRUE)) {
+    run <- function() tibble::as_tibble(collect(pipeline(tbl_gpu(df, lazy = lazy))))
+    fast <- plain_path_tally(run())
+    general <- testthat::with_mocked_bindings(run(), ir_parse_simple = function(expr, schema) NULL)
+    shown <- paste("lazy =", lazy)
+    expect_identical(fast$value, general, info = shown)
+    expect_gte(fast$calls, 5L)
+    if (plain) {
+      expect_identical(fast$hits, fast$calls, info = shown)
+    } else {
+      expect_identical(fast$hits, 0L, info = shown)
+    }
+  }
+  expect_same_as_dplyr(df, pipeline)
+  expect_same_as_dplyr_lazy(df, pipeline)
+}
+
+test_that("a POSIXct column turns the plain path off, a factor column doesn't; results match dplyr", {
   skip_if_no_gpu()
   df <- data.frame(x = c(1, 2, 3), y = c(4, 5, 6), k = 1:3)
-  pipeline <- function(d) d |> mutate(z = x * 2 + y, w = (x + y) / 2, v = k * 3L) |> filter(z > 5, k >= 2L)
   # a POSIXct column switches the plain-dot path off for the whole schema
   with_when <- df
   with_when$when <- as.POSIXct("2024-01-01", tz = "UTC") + 1:3
   with_when$fac <- factor(c("a", "b", "a"))
-  # a factor (DICTIONARY32) or an integer64 (INT64) column does not: the plain
-  # path answers the numeric dots next to them
+  expect_null(ir_parse_simple(quote(x * 2 + y), tbl_gpu(with_when, lazy = FALSE)$schema))
+  expect_plain_path_pipeline(with_when, plain = FALSE)
+  # a factor (DICTIONARY32) column does not: the plain path answers the numeric
+  # dots next to it
   with_fac <- df
   with_fac$fac <- factor(c("a", "b", "a"))
+  expect_false(is.null(ir_parse_simple(quote(x * 2 + y), tbl_gpu(with_fac, lazy = FALSE)$schema)))
+  expect_plain_path_pipeline(with_fac, plain = TRUE)
+})
+
+test_that("an integer64 column doesn't turn the plain path off; results match dplyr", {
+  skip_if_no_gpu()
+  skip_if_not_installed("bit64")
+  df <- data.frame(x = c(1, 2, 3), y = c(4, 5, 6), k = 1:3)
   with_i64 <- df
   with_i64$big <- bit64::as.integer64(c(1, 2, 3))
-  with_both <- with_fac
-  with_both$big <- with_i64$big
+  with_both <- with_i64
+  with_both$fac <- factor(c("a", "b", "a"))
   expect_false(is.null(ir_parse_simple(quote(x * 2 + y), tbl_gpu(with_both, lazy = FALSE)$schema)))
-  expect_null(ir_parse_simple(quote(x * 2 + y), tbl_gpu(with_when, lazy = FALSE)$schema))
-  for (tbl in list(with_when, with_fac, with_i64, with_both)) {
-    expect_same_as_dplyr(tbl, pipeline)
-    expect_same_as_dplyr_lazy(tbl, pipeline)
-  }
+  expect_plain_path_pipeline(with_i64, plain = TRUE)
+  expect_plain_path_pipeline(with_both, plain = TRUE)
 })
