@@ -193,11 +193,15 @@ the columns it reads (`plan_keep_columns()`) so the plan it computes early reads
 the other `plan_run_now()` callers do not (they read the whole scan).
 *Predicates*: `push_into_scan()` is the last pass of `optimize_segment()` (a segment under
 a barrier gets it like the top one; both sides of a join are walked). A `filter` directly on
-a scan gives the reader what `scan_atom()` accepts. If anything is not pushable the whole
-filter stays above as the user wrote it, pushed conjuncts included: a conjunct alone is not
-the expression it was beside its siblings (a bare NA or `if_else(l, NA, NA)` takes its sibling's
-type and is FLOAT64 on its own, which `gpu_filter_expr()` refuses), and this keeps what runs
-above the scan equal to the pushdown-off plan. A filter fully pushed has no node left above. Nothing is pushed from a `grouped` filter (`ast_filter(grouped =)`,
+a scan gives the reader what `scan_atom()` accepts. What is not pushed stays above:
+a predicate fully pushed is dropped, one with some parts pushed (a split `a & b`) keeps its
+unpushed parts ANDed left to right (`make_predicate()`), the rest are kept as written (#109). The
+reader already applies row by row what it was given, so the residual sees the same rows. A part
+alone is not the expression it was beside its siblings (a bare NA or `if_else(l, NA, NA)` takes
+its sibling's type and is FLOAT64 on its own, which `gpu_filter_expr()` refuses), so
+`scan_part_standalone()` gates every residual part (a column, no missing literal anywhere in
+its tree, `ir_infer_type()` BOOL8; `ir_infer_type()` alone says BOOL8 for a bare NA). If any
+part fails, the whole filter stays above as the user wrote it, pushed conjuncts included. A filter fully pushed has no node left above. Nothing is pushed from a `grouped` filter (`ast_filter(grouped =)`,
 set by `filter_run()` for grouped, `.by` and rowwise; the optimizer carries it, and
 `reorder_filters()` does not merge filters of different `grouped`; a rowwise filter also
 carries `rowwise = TRUE` (`ast_filter(rowwise =)`, field present only then, carried by

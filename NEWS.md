@@ -1,5 +1,10 @@
 # cuplyr (development version)
 
+* A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
+  GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
+  3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
+  condition once (#109).
+
 * `read_parquet_gpu()` checks the statistics in a file's footer before it uses
   them to skip row groups for a filter. A column whose statistics are malformed
   (a minimum or maximum of the wrong width, a minimum above its maximum, or a

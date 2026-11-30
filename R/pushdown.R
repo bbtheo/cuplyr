@@ -2,7 +2,7 @@
 #
 # `push_into_scan()` is the last pass of optimize_segment(): a filter() sitting
 # directly on a scan gives the reader the conjuncts that libcudf's AST filter can
-# decide exactly, and keeps the rest above the scan. Column projection is
+# decide exactly, and keeps the rest above the scan (only what was not pushed, see scan_absorb_filter()). Column projection is
 # push_down_projections()'s source case (scan_project()).
 #
 # A wrong row set is the worst outcome of this feature, so a conjunct is pushed
@@ -255,15 +255,50 @@ scan_value_text <- function(lit) {
   format(v)
 }
 
+# Does an IR tree hold a missing literal anywhere (the `na` flag, a missing
+# scalar of any type, or a vector holding one)? Anything not recognised counts
+# as missing: this is a safety test, and it errs towards "yes".
+scan_ir_has_missing <- function(ir) {
+  switch(as.character(.subset2(ir, "kind"))[1L],
+    col = FALSE,
+    lit = {
+      v <- .subset2(ir, "value")
+      isTRUE(.subset2(ir, "na")) || is.null(v) || !is.atomic(v) ||
+        (inherits(v, "integer64") && !requireNamespace("bit64", quietly = TRUE)) ||
+        anyNA(v)
+    },
+    vec = {
+      v <- .subset2(ir, "value")
+      is.null(v) || !is.atomic(v) ||
+        (inherits(v, "integer64") && !requireNamespace("bit64", quietly = TRUE)) ||
+        anyNA(v)
+    },
+    call = any(vapply(.subset2(ir, "args"), scan_ir_has_missing, logical(1))),
+    TRUE
+  )
+}
+
+# May `part` run on its own as a filter condition, away from its siblings? lower_filter()
+# folds a node's predicates into one `&`, where a missing literal takes the type
+# of the operand beside it; alone it is FLOAT64 and gpu_filter_expr() refuses it
+# (ir_infer_type() says BOOL8 for a bare NA, so the type alone proves nothing).
+# So a part needs a column, no missing literal, and a logical type.
+scan_part_standalone <- function(part, schema) {
+  length(ir_cols(part)) > 0L && !scan_ir_has_missing(part) &&
+    identical(tryCatch(ir_infer_type(part, schema), error = function(e) NA_character_), "BOOL8")
+}
+
 # A filter() directly on a parquet scan, with what the reader can decide moved
 # into the scan. Returns the scan node when every conjunct was pushed, the filter
 # over the narrower scan when some were, or `node` itself when none was.
 #
-# Whatever has to run above the scan runs as the user wrote it, pushed conjuncts
-# included. A part alone is not the expression it was next to its siblings: a
-# bare NA, or a call of NAs like if_else(l, NA, NA), takes the type of the
-# operand beside it and is FLOAT64 on its own, which gpu_filter_expr() refuses.
-# The pushed conjuncts only cost one more comparison per row that survived them.
+# What is left above the scan is the conditions that were not pushed: a
+# predicate fully pushed is dropped, one partly pushed (a split `a & b`) keeps
+# its unpushed parts ANDed in order. The rows the reader keeps are exactly the
+# rows those pushed conditions keep, so dropping them changes no row. A part
+# alone is not the expression it was next to its siblings (see
+# scan_part_standalone()): if any part left above fails that test, the user's
+# whole filter stays above the scan, pushed conjuncts included.
 scan_absorb_filter <- function(node) {
   scan_node <- .subset2(node, "input")
   scan <- .subset2(scan_node, "scan")
@@ -280,28 +315,44 @@ scan_absorb_filter <- function(node) {
   }
 
   pushed <- list()
-  all_pushed <- TRUE
+  residual <- list()
+  parts_left <- list()
   for (p in preds) {
     ir <- .subset2(p, "ir")
-    for (part in scan_split_conjuncts(ir, schema) %||% list(ir)) {
-      hit <- scan_atom(part, scan, schema)
-      if (is.null(hit)) {
-        all_pushed <- FALSE
-      } else {
-        pushed[[length(pushed) + 1L]] <- hit
-      }
+    split <- scan_split_conjuncts(ir, schema)
+    parts <- split %||% list(ir)
+    hits <- lapply(parts, scan_atom, scan = scan, schema = schema)
+    done <- !vapply(hits, is.null, logical(1))
+    pushed <- c(pushed, hits[done])
+    if (all(done)) {
+      next
     }
+    if (!any(done)) {
+      residual[[length(residual) + 1L]] <- p
+      parts_left <- c(parts_left, parts)
+      next
+    }
+    rest <- parts[!done]
+    parts_left <- c(parts_left, rest)
+    anded <- rest[[1L]]
+    for (r in rest[-1L]) {
+      anded <- ir_call("&", list(anded, r))
+    }
+    residual[[length(residual) + 1L]] <- make_predicate(anded, schema)
   }
   if (length(pushed) == 0L) {
     return(node)
   }
   scan$predicates <- c(scan$predicates, pushed)
   scan_node$scan <- scan
-  if (all_pushed) {
+  if (length(residual) == 0L) {
     return(scan_node)
   }
-  node$input <- scan_node
-  node
+  if (!all(vapply(parts_left, scan_part_standalone, logical(1), schema = schema))) {
+    node$input <- scan_node
+    return(node)
+  }
+  ast_filter_like(node, scan_node, residual)
 }
 
 # Does a segment hold a filter directly on a scan?
