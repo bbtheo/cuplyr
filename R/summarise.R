@@ -93,15 +93,18 @@
 #'     logic
 #' }
 #' On the GPU, `mean()` and `median()` of a `POSIXct` give a `POSIXct` in the
-#' column's time zone. They are computed in double precision on the column's
-#' microseconds since 1970, then rounded to a whole microsecond,
-#' half away from zero, where dplyr keeps the exact value. Because of the
-#' double precision, a `mean()` over about a million rows or more can differ
-#' from dplyr's by a few microseconds (tens, around ten million rows), and a
-#' half-microsecond tie after 2112 or before 1827 can round to even. Those of
-#' a `Date` give a `Date` floored to a whole day, where dplyr keeps the
-#' fractional `Date`; when a result had a fraction, a
-#' `cuplyr_warning_fractional_date` warning names the output columns.
+#' column's time zone, rounded to a whole microsecond, where dplyr keeps an
+#' unrounded double of seconds. `median()` is the exact median rounded half
+#' away from zero; for dates after 2112 or before 1827 a half-microsecond tie
+#' can round to even. `mean()` is computed in double precision on the
+#' column's microseconds since 1970, then rounded the same way. A double holds
+#' a present-day microsecond count only to a quarter of a microsecond, so
+#' `mean()` can be a microsecond off even over a few rows, a few microseconds
+#' off over about a million rows or more, and tens of microseconds at about
+#' ten million rows. `mean()` and `median()` of a `Date` give a `Date`
+#' floored to a whole day, where dplyr keeps the fractional `Date`; when a
+#' result had a fraction, a `cuplyr_warning_fractional_date` warning names
+#' the output columns.
 #'
 #' Some argument types run in dplyr on the CPU: a factor column under any
 #' aggregation but `n_distinct()`; an integer64 column under `sum()`,
