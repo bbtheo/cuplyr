@@ -172,6 +172,57 @@ test_that("two separately built plans are two evaluations, as in dplyr", {
   }, info = "different filters")
 })
 
+test_that("steps written twice stay two evaluations whatever the verb", {
+  skip_if_no_gpu()
+  df <- p110_df()
+  # a window step (cumsum() overflows at the third row)
+  o <- p110_same(df, function(t) {
+    inner_join(mutate(t, cs = cumsum(a)), mutate(t, cs = cumsum(a)), by = "k")
+  }, info = "cumsum twice")
+  expect_length(o$warnings, 2L)
+  o <- p110_same(df, function(t) {
+    x <- mutate(t, cs = cumsum(a))
+    inner_join(x, x, by = "k")
+  }, info = "cumsum shared")
+  expect_length(o$warnings, 1L)
+  # min(na.rm = TRUE) over an all-NA group
+  p110_same(df, function(t) {
+    inner_join(mutate(group_by(t, g), m = min(v, na.rm = TRUE)),
+               mutate(group_by(t, g), m = min(v, na.rm = TRUE)), by = "k")
+  }, info = "grouped min twice")
+  # a many-to-many join (dplyr's advisory warning), written twice and shared
+  mm <- function(t) left_join(t, select(t, g, w = v), by = "g")
+  p110_same(df, function(t) inner_join(mm(t), mm(t), by = c("k", "w")),
+            info = "many-to-many twice")
+  p110_same(df, function(t) { m <- mm(t); inner_join(m, m, by = c("k", "w")) },
+            info = "many-to-many shared")
+})
+
+test_that("steps that differ only in the sign of a zero are not merged", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(k = 1:3, v = c(1.5, 2.5, 3.5))
+  pipe <- function(t) {
+    inner_join(mutate(t, l = lag(v, default = -0)), mutate(t, l = lag(v, default = 0)), by = "k")
+  }
+  want <- pipe(df)
+  expect_identical(1 / want$l.x[[1L]], -Inf)
+  for (lazy in c(TRUE, FALSE)) {
+    got <- collect(pipe(tbl_gpu(df, lazy = lazy)))
+    expect_identical(1 / got$l.x[[1L]], -Inf, info = paste("lazy:", lazy))
+    expect_identical(1 / got$l.y[[1L]], Inf, info = paste("lazy:", lazy))
+  }
+})
+
+test_that("a shared input holding a collapse() barrier", {
+  skip_if_no_gpu()
+  df <- p110_df()
+  o <- p110_same(df, function(t) {
+    x <- mutate(t, b = a + 1L) |> collapse() |> filter(k > 1L)
+    inner_join(x, select(x, k, v), by = "k")
+  }, info = "collapse inside")
+  expect_length(o$warnings, 1L)
+})
+
 test_that("the shared steps are lowered once", {
   skip_if_no_gpu()
   df <- p110_df()
@@ -266,6 +317,38 @@ test_that("a filter inside a shared parquet plan is still pushed into the read",
   expect_identical(r$read$predicates, alone)
   dff <- dplyr::filter(df, k > 1L)
   expect_equal(tibble::as_tibble(r$result), dplyr::inner_join(dff, dff, by = "k"))
+})
+
+test_that("a parquet scan whose sides filter differently gives dplyr's rows", {
+  skip_if_no_gpu()
+  df <- p110_df()
+  for (pushdown in c(TRUE, FALSE)) {
+    withr::local_options(cuplyr.parquet_pushdown = pushdown)
+    path <- pq_write(df)
+    x <- read_parquet_gpu(path, lazy = TRUE)
+    got <- collect(inner_join(filter(x, k > 1L), filter(x, v > 0), by = "k"))
+    want <- dplyr::inner_join(dplyr::filter(df, k > 1L), dplyr::filter(df, v > 0), by = "k")
+    expect_equal(tibble::as_tibble(got), want, info = paste("pushdown:", pushdown))
+    got <- collect(left_join(x, filter(x, g == "a"), by = "k") |> filter(v.x > 0))
+    want <- dplyr::left_join(df, dplyr::filter(df, g == "a"), by = "k") |> dplyr::filter(v.x > 0)
+    expect_equal(tibble::as_tibble(got), want, info = paste("pushdown:", pushdown))
+  }
+})
+
+test_that("two separate reads of the same file are two reads", {
+  skip_if_no_gpu()
+  df <- p110_df()
+  path <- pq_write(df)
+  reads <- 0L
+  orig <- lower_scan
+  local_mocked_bindings(lower_scan = function(...) {
+    reads <<- reads + 1L
+    orig(...)
+  })
+  got <- collect(inner_join(read_parquet_gpu(path, lazy = TRUE),
+                            read_parquet_gpu(path, lazy = TRUE), by = "k"))
+  expect_identical(reads, 2L)
+  expect_equal(tibble::as_tibble(got), dplyr::inner_join(df, df, by = "k"))
 })
 
 test_that("an out-of-memory retry of a self-join does not reuse a released table", {
