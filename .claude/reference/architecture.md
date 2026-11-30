@@ -169,7 +169,40 @@ own part, per-pair quotient (forked after/fresh) / (debug after/fresh), median: 
 (arrange, mutate) to 1.015 (filter, join), pairs 0.97-1.03; pool 1.00-1.01. Debug processes
 ran before forked ones in every pair, so that quotient is tied to run order. The switch stays.
 A write goes to a temporary file in the target's
-directory and is renamed into place. C++ reports conversions through attributes on the
+directory and is renamed into place. `gpu_parquet_write()` (#34) goes through
+`cudf::io::chunked_parquet_writer`, one `write()` per slice of whole row groups
+(`cudf::slice` views), because libcudf sizes its encode buffers for one `write()`
+call. "Whole row groups" is what libcudf makes, not `row_group_size`: libcudf closes a
+row group only at a whole page fragment (writer_impl.cu, the greedy loop over row-group
+fragments, l.1935-1980), and cuplyr sets the fragment to F = min(R, 5000) rows for
+`row_group_size` R (`default_max_page_fragment_size` = 5000 by default, where R = 1e6). A full group is therefore
+G = F * floor(R / F) rows (R = 7000: 5000; R = 65536: 65000), and a single write cuts
+groups of G rows until the rows left are <= R, then ONE last group takes them all (21000
+rows at R = 7000: 5000 5000 5000 6000). Rows per slice = G * max(1, floor(budget /
+(bytes_per_row * G))), the budget `parquet_write_slice_bytes()` (256 MiB by default),
+bytes_per_row the table's average device bytes per row: sized by the average, so a skewed
+string column can make one slice several times the budget. Slices start at multiples of G,
+so their fragments align with the single write's; a cut at c reproduces its groups iff
+n - c > R - G, so when the next cut would leave n - c <= R - G rows the current slice runs
+to n. `row_group_rows` is G. The rule is exact unless one fragment's page exceeds 2 GB
+(26.12's `compute_smaller_fragment_size()` then shrinks F; `MAX_PARQUET_PAGE_SIZE` =
+INT32_MAX, parquet_gpu.hpp) or a column chunk exceeds 4 GB (26.12 then cuts the row group
+early, `is_chunk_size_exceeded`, UINT32_MAX); no test reaches either (400-character strings
+don't). What a sliced file shares with a single
+write: row groups, row counts, statistics, schema, key-values; the page boundaries of a
+string column can differ, so don't expect identical bytes. Memory beyond the table is a
+multiple of one slice: measured ~2x with snappy (41 cols x 1e6, a 314 MB slice: 622 MB) and
+~4.4-5x with zstd (1377 MB there; 3 cols x 1e8 in 260 MB slices: 1296 MB), whose nvcomp
+workspace grows with the slice from a floor of ~170 MB per write call (a tiny slice: 176 MB).
+Factor columns are decoded to strings (`gpu_decode_factor()`) for the whole table before
+the write, not per slice. A table of at most one row group (1e6 rows by default) is one
+slice and saves nothing. Nullability is set per column
+(`set_nullability(column.nullable())`): the chunked writer otherwise marks every
+column OPTIONAL where a single write marks a column without a null mask REQUIRED.
+Hooks for tests: `parquet_write_slice_bytes()`, `parquet_last_write()` (slices,
+slice_rows, row_group_rows, nrow, table_bytes) and `parquet_footer_layout(path)`
+(the footer parsed through libcudf's `hybrid_scan_reader`, `src/parquet_layout_hook.cpp`).
+C++ reports conversions through attributes on the
 returned pointer (`lossy`, `u64_over`, ...) and R raises. libcudf erases `ARROW:schema` from the key-values
 it returns, so `footer_arrow_schema()` finds it in the footer bytes and `parquet_arrow_tz()`
 walks the flatbuffer (bounds-checked; nothing from a footer is ever unserialized).

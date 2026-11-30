@@ -303,6 +303,33 @@ mr_check_free <- function(min_free_bytes) {
   invisible(free)
 }
 
+# ---- CSV files ---------------------------------------------------------------------
+
+# The CSV at `path`, or NULL when it does not exist. read.csv types a column from
+# its values, so one value above 2^31 - 1 in a later appended row would turn an
+# integer byte column into a double one; every column with `bytes` as a name part
+# (`bytes`, `reserved_before_bytes`, `gpu_used_bytes_after`) is therefore read as
+# double (an all-NA column, read as logical, becomes NA_real_).
+mr_read_csv <- function(path) {
+  if (!file.exists(path)) return(NULL)
+  d <- utils::read.csv(path, stringsAsFactors = FALSE)
+  for (col in grep("(^|_)bytes(_|$)", names(d), value = TRUE)) d[[col]] <- as.double(d[[col]])
+  d
+}
+
+# Append the rows of `d` to the CSV at `path` (header written when it is new). The
+# columns must match what is there; nothing is written otherwise.
+mr_append_csv <- function(d, path) {
+  old <- file.exists(path)
+  if (old) {
+    have <- names(utils::read.csv(path, nrows = 1L))
+    if (!identical(have, names(d))) {
+      stop(basename(path), " has other columns than this version writes", call. = FALSE)
+    }
+  }
+  utils::write.table(d, path, sep = ",", row.names = FALSE, col.names = !old, append = old)
+}
+
 # ---- one child process -------------------------------------------------------------
 
 # Run `task` ("verbs", "workloads" or "memory") for `config` in a fresh R process

@@ -7,14 +7,28 @@
   with a number, ...) give vctrs' own error (same class, message and call),
   eager and lazy. Before, a bare `NA` condition, a non-logical condition and
   values that can't be combined gave cuplyr's own errors, and other one-value
-  conditions ran without dplyr's warning. A `case_when()`
-  whose conditions all have one value and whose `.default` is column-sized
-  (a grouped `case_when(n() == 1 ~ "single", .default = a)`) gives dplyr's
-  recycling error where it used to return a value (#140).
+  conditions ran without dplyr's warning. A `case_when()` whose conditions all
+  have one value and whose `.default` is column-sized (a grouped
+  `case_when(n() == 1 ~ "single", .default = a)`) gives dplyr's recycling
+  error where it used to return a value (#140).
 
 * `if_else(l, NA, NA)` and `case_when(l ~ NA)` are logical, as in dplyr, so
   `filter()` accepts them and keeps no row (#215).
 
+* `write_parquet_gpu()` writes the table in slices of whole row groups instead
+  of encoding it all at once, so the GPU memory a write needs beyond the table
+  is a multiple of one slice (a few hundred megabytes of table data) rather
+  than of the whole table: about twice the slice with snappy, four to five
+  times with zstd at the default slice size. One row group is the smallest
+  slice, so only a table with more rows than one row group (1e6 by default)
+  saves memory; factor columns are still decoded to strings for the whole
+  table first. A wide table that ran the card out of memory when written with
+  zstd now writes. The row groups, row counts, statistics, schema and footer
+  metadata are those of a single write; the page boundaries of a string column
+  can differ (#34).
+* `write_parquet_gpu()` refuses a `row_group_size` above the largest integer
+  (`.Machine$integer.max`) with a `cuplyr_error_parquet` instead of writing row
+  groups of the default size after a coercion warning (#34).
 * `filter()`, `mutate()`, `summarise()`, `count()` and other verbs spend less
   time in R on each call. On a 1,000-row table, `filter()` takes about 11% less
   time, `mutate()` 19% and a grouped `summarise()` 8%; a lazy chain of
@@ -30,6 +44,13 @@
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
   condition once (#109).
+
+* `paste0()` on a GPU table pastes a named `sep =` as one more value, as R
+  does, instead of using it as a separator. `paste()` and `paste0()` of a
+  single value no longer fail. `paste()` reads a `sep` column before an
+  environment variable of the same name, and a `recycle0` given as a string
+  is left to R instead of being pasted as a value. `recycle0 = FALSE`,
+  written or held in a variable, now stays on the GPU (#139).
 
 * `read_parquet_gpu()` checks the statistics in a file's footer before it uses
   them to skip row groups for a filter. A column whose statistics are malformed
