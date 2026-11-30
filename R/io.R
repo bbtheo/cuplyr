@@ -394,10 +394,12 @@ parquet_diff <- function(want, got) {
 #' missing" for a row group that has a minimum or maximum; invalid files that
 #' no common writer produces) is not used to skip row groups: a filter on it is
 #' applied after the read and returns the rows the file holds, while the other
-#' columns of the same file are still pushed. The same goes when only one of
-#' several files has bad statistics for a column. A file whose footer can't be
-#' read at all, or whose column chunks don't match its schema, has no column
-#' pushed. If a file's statistics turn bad between
+#' columns of the same file are still pushed. A column whose type annotation
+#' doesn't fit the way its values are stored (a 32-bit integer or a date stored
+#' in 64 bits, for example) is treated the same way, and so is a column that
+#' has bad statistics in only one of several files. A file whose footer can't
+#' be read at all, gives a field twice, or whose column chunks don't match its
+#' schema, has no column pushed. If a file's statistics turn bad between
 #' `read_parquet_gpu(lazy = TRUE)` and the read for a column whose condition was
 #' pushed, the read stops with an error of class
 #' `cuplyr_error_parquet_schema_changed`, like any other change of the file.
