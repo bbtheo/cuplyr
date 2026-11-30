@@ -1063,6 +1063,82 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// factor_from_codes_cpp
+SEXP factor_from_codes_cpp(IntegerVector codes, SEXP levels, bool ordered);
+RcppExport SEXP _cuplyr_factor_from_codes_cpp(SEXP codesSEXP, SEXP levelsSEXP, SEXP orderedSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< IntegerVector >::type codes(codesSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type levels(levelsSEXP);
+    Rcpp::traits::input_parameter< bool >::type ordered(orderedSEXP);
+    rcpp_result_gen = Rcpp::wrap(factor_from_codes_cpp(codes, levels, ordered));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_transfer_staging_info
+Rcpp::List gpu_transfer_staging_info();
+RcppExport SEXP _cuplyr_gpu_transfer_staging_info() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_transfer_staging_info());
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_transfer_set_chunk_bytes
+double gpu_transfer_set_chunk_bytes(SEXP bytes);
+RcppExport SEXP _cuplyr_gpu_transfer_set_chunk_bytes(SEXP bytesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type bytes(bytesSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_transfer_set_chunk_bytes(bytes));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_transfer_set_max_buffers
+double gpu_transfer_set_max_buffers(SEXP n);
+RcppExport SEXP _cuplyr_gpu_transfer_set_max_buffers(SEXP nSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type n(nSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_transfer_set_max_buffers(n));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_transfer_simulate_failure
+std::string gpu_transfer_simulate_failure(std::string what);
+RcppExport SEXP _cuplyr_gpu_transfer_simulate_failure(SEXP whatSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type what(whatSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_transfer_simulate_failure(what));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_transfer_take_cuda_error
+std::string gpu_transfer_take_cuda_error();
+RcppExport SEXP _cuplyr_gpu_transfer_take_cuda_error() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_transfer_take_cuda_error());
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_transfer_release_staging
+double gpu_transfer_release_staging();
+RcppExport SEXP _cuplyr_gpu_transfer_release_staging() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_transfer_release_staging());
+    return rcpp_result_gen;
+END_RCPP
+}
 // cuplyr_build_versions
 Rcpp::CharacterVector cuplyr_build_versions();
 RcppExport SEXP _cuplyr_cuplyr_build_versions() {
@@ -1160,6 +1236,13 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_df_to_gpu", (DL_FUNC) &_cuplyr_df_to_gpu, 1},
     {"_cuplyr_gpu_collect", (DL_FUNC) &_cuplyr_gpu_collect, 2},
     {"_cuplyr_gpu_collect_slice", (DL_FUNC) &_cuplyr_gpu_collect_slice, 4},
+    {"_cuplyr_factor_from_codes_cpp", (DL_FUNC) &_cuplyr_factor_from_codes_cpp, 3},
+    {"_cuplyr_gpu_transfer_staging_info", (DL_FUNC) &_cuplyr_gpu_transfer_staging_info, 0},
+    {"_cuplyr_gpu_transfer_set_chunk_bytes", (DL_FUNC) &_cuplyr_gpu_transfer_set_chunk_bytes, 1},
+    {"_cuplyr_gpu_transfer_set_max_buffers", (DL_FUNC) &_cuplyr_gpu_transfer_set_max_buffers, 1},
+    {"_cuplyr_gpu_transfer_simulate_failure", (DL_FUNC) &_cuplyr_gpu_transfer_simulate_failure, 1},
+    {"_cuplyr_gpu_transfer_take_cuda_error", (DL_FUNC) &_cuplyr_gpu_transfer_take_cuda_error, 0},
+    {"_cuplyr_gpu_transfer_release_staging", (DL_FUNC) &_cuplyr_gpu_transfer_release_staging, 0},
     {"_cuplyr_cuplyr_build_versions", (DL_FUNC) &_cuplyr_cuplyr_build_versions, 0},
     {NULL, NULL, 0}
 };

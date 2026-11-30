@@ -339,9 +339,6 @@ as.matrix.tbl_gpu <- function(x, ...) {
 # a missing or out-of-range code is a real NA.
 # @keywords internal
 factor_from_codes <- function(codes, lvls) {
-  n <- length(lvls)
-  codes <- as.integer(codes)
-  codes[!is.na(codes) & (codes < 1L | codes > n)] <- NA_integer_
-  structure(codes, levels = as.vector(lvls),
-            class = if (isTRUE(attr(lvls, "ordered"))) c("ordered", "factor") else "factor")
+  # one pass in C++ (the range check, the copy and the attributes)
+  factor_from_codes_cpp(as.integer(codes), as.vector(lvls), isTRUE(attr(lvls, "ordered")))
 }
