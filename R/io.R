@@ -363,14 +363,18 @@ parquet_diff <- function(want, got) {
 #' write permission on the directory, not only on an existing file.
 #'
 #' The table is written in slices of whole row groups, so the GPU memory a
-#' write needs beyond the table itself is a small multiple of one slice (a few
-#' hundred megabytes of table data; about twice the slice with snappy), not a
-#' multiple of the whole table. `zstd` adds the compressor's own workspace, over
-#' 100 MB per write call, whatever the slice. One row group is the smallest
-#' slice: a very large `row_group_size` saves nothing. The row groups, row
-#' counts, statistics, schema and key-value metadata are those of a single
-#' write; the page boundaries of a string column can differ, so the file's bytes
-#' can too.
+#' write needs beyond the table itself is a multiple of one slice (a few hundred
+#' megabytes of table data), not of the whole table: about twice the slice with
+#' snappy and, at the default slice size, four to five times with zstd, whose
+#' workspace grows with the slice but is at least about 170 MB per write call.
+#' One row group is the smallest slice:
+#' a table with no more rows than one row group (`row_group_size`, 1e6 rows by
+#' default) is written in one slice, and a very large `row_group_size` saves
+#' nothing. Factor columns are decoded to strings for the whole table before the
+#' write, so their strings take GPU memory on top of the table, not per slice.
+#' The row groups, row counts, statistics, schema and key-value metadata are
+#' those of a single write; the page boundaries of a string column can differ,
+#' so the file's bytes can too.
 #'
 #' ## Pushdown
 #' When a lazy plan over a scan runs through the optimizer (`compute()`,
@@ -689,8 +693,10 @@ parquet_write_slice_bytes <- function(bytes) {
   invisible(old)
 }
 
-# Internal test hook: what the last successful write did (slices, slice_rows,
-# row_group_rows (rows of a full row group), nrow, table_bytes), NULL before any
+# Internal test hook: what the last successful write did (slices, slice_rows
+# (rows per slice; the last slice can be shorter, or longer by up to
+# row_group_size - row_group_rows rows when it takes the single write's last
+# group), row_group_rows (rows of a full row group), nrow, table_bytes), NULL before any
 # write since the last `reset = TRUE`. `reset = TRUE` clears the record and
 # returns NULL.
 # @keywords internal

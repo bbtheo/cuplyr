@@ -62,6 +62,19 @@ std::optional<std::string> hex_or_na(const Opt& v) {
     return s;
 }
 
+// A UTF-8 marked character vector (names and key-values are UTF-8 in a parquet
+// footer); a NUL byte is a C++ error, not an R longjmp from Rf_mkCharLenCE().
+CharacterVector layout_utf8(const std::vector<std::string>& v) {
+    for (const auto& s : v) {
+        if (std::memchr(s.data(), 0, s.size()) != nullptr) Rcpp::stop("a footer string contains a NUL byte");
+    }
+    CharacterVector out(v.size());
+    for (size_t i = 0; i < v.size(); ++i) {
+        SET_STRING_ELT(out, i, cuplyr::r_mk_utf8_char(v[i].data(), static_cast<int>(v[i].size())));
+    }
+    return out;
+}
+
 }  // namespace
 
 // [[Rcpp::export]]
@@ -73,11 +86,10 @@ List parquet_footer_layout_cpp(std::string path) {
     px::hybrid_scan_reader reader(cudf::host_span<uint8_t const>(bytes.data(), bytes.size()), opts);
     const cudf::io::parquet::FileMetaData md = reader.parquet_metadata();
 
-    const R_xlen_t nkv = static_cast<R_xlen_t>(md.key_value_metadata.size());
-    CharacterVector kv_keys(nkv), kv_vals(nkv);
-    for (R_xlen_t i = 0; i < nkv; ++i) {
-        kv_keys[i] = md.key_value_metadata[i].key;
-        kv_vals[i] = md.key_value_metadata[i].value;
+    std::vector<std::string> kv_keys, kv_vals;
+    for (const auto& kv : md.key_value_metadata) {
+        kv_keys.push_back(kv.key);
+        kv_vals.push_back(kv.value);
     }
 
     // leaf columns, the root excluded
@@ -127,10 +139,10 @@ List parquet_footer_layout_cpp(std::string path) {
         return out;
     };
     return List::create(
-        _["num_rows"] = static_cast<double>(md.num_rows), _["kv_keys"] = kv_keys, _["kv_vals"] = kv_vals,
-        _["s_name"] = wrap(sname), _["s_physical"] = wrap(sphys), _["s_repetition"] = wrap(srep),
+        _["num_rows"] = static_cast<double>(md.num_rows), _["kv_keys"] = layout_utf8(kv_keys),
+        _["kv_vals"] = layout_utf8(kv_vals), _["s_name"] = layout_utf8(sname), _["s_physical"] = wrap(sphys), _["s_repetition"] = wrap(srep),
         _["s_converted"] = wrap(sconv), _["rg_rows"] = rg_rows, _["rg_bytes"] = rg_bytes,
-        _["c_rg"] = wrap(c_rg), _["c_column"] = wrap(c_col), _["c_codec"] = wrap(c_codec),
+        _["c_rg"] = wrap(c_rg), _["c_column"] = layout_utf8(c_col), _["c_codec"] = wrap(c_codec),
         _["c_num_values"] = wrap(c_nvals), _["c_null_count"] = wrap(c_nulls), _["c_min"] = chr(c_min),
         _["c_max"] = chr(c_max), _["c_min_value"] = chr(c_minv), _["c_max_value"] = chr(c_maxv));
 }

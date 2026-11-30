@@ -667,7 +667,8 @@ List gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::
         // (row groups end at page-fragment boundaries, 5000 rows by default: a
         // smaller row group needs smaller fragments)
         builder.row_group_size_rows(row_group_size);
-        builder.max_page_fragment_size(std::min<cudf::size_type>(row_group_size, 5000));
+        builder.max_page_fragment_size(
+            std::min<cudf::size_type>(row_group_size, cudf::io::default_max_page_fragment_size));
     }
 
     // The row groups a single write makes (writer_impl.cu, the greedy loop over
@@ -683,9 +684,11 @@ List gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::
     // n - c > R - G; when the next cut would leave n - c <= R - G rows, the
     // current slice runs to n instead. (Inside a slice of m*G rows libcudf cuts
     // the same G-row groups: 2G > R, so a remainder of j*G with j >= 2 never fits
-    // one group.) Assumes libcudf doesn't shrink the fragment size for this data
-    // (compute_smaller_fragment_size, l.1873, newer than libcudf 26.10 here: very
-    // long strings); the test with 400-character strings is the tripwire.
+    // one group.) The rule is exact unless one fragment's page exceeds 2 GB
+    // (libcudf 26.12 then shrinks the fragment size, compute_smaller_fragment_size,
+    // MAX_PARQUET_PAGE_SIZE = INT32_MAX) or a column chunk exceeds 4 GB (it then
+    // cuts the row group early, is_chunk_size_exceeded, UINT32_MAX); no test
+    // reaches either.
     const double nrow = static_cast<double>(view.num_rows());
     const double R = row_group_size > 0 ? static_cast<double>(row_group_size)
                                         : static_cast<double>(cudf::io::default_row_group_size_rows);

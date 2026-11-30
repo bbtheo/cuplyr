@@ -1,17 +1,18 @@
 # cuplyr (development version)
 
 * `write_parquet_gpu()` writes the table in slices of whole row groups instead
-  of encoding the whole table at once, so the GPU memory a write needs beyond
-  the table itself is a small multiple of one slice (a few hundred megabytes of
-  table data, at least one row group; measured about twice the slice with
-  snappy, and zstd adds its own workspace of over 100 MB per write call) rather
-  than several times the table. A wide table that ran the card out of memory
-  when written with zstd now writes. The row groups, row counts, statistics,
-  schema and footer metadata are those of a single write; the page boundaries of
-  a string column can differ (#34).
+  of encoding it all at once, so the GPU memory a write needs beyond the table
+  is a multiple of one slice (a few hundred megabytes of table data) rather than
+  of the whole table: about twice the slice with snappy, four to five times with
+  zstd at the default slice size. One row group is the smallest slice, so only a table with more rows than
+  one row group (1e6 by default) saves memory; factor columns are still decoded
+  to strings for the whole table first. A wide table that ran the card out of
+  memory when written with zstd now writes. The row groups, row counts,
+  statistics, schema and footer metadata are those of a single write; the page
+  boundaries of a string column can differ (#34).
 * `write_parquet_gpu()` refuses a `row_group_size` above the largest integer
-  (`.Machine$integer.max`) with a `cuplyr_error_parquet` instead of silently
-  writing row groups of the default size.
+  (`.Machine$integer.max`) with a `cuplyr_error_parquet` instead of writing row
+  groups of the default size after a coercion warning (#34).
 * `read_parquet_gpu()` checks the statistics in a file's footer before it uses
   them to skip row groups for a filter. A column whose statistics are malformed
   (a minimum or maximum of the wrong width, a minimum above its maximum, or a
