@@ -609,6 +609,44 @@ test_that("perf: transfer_roundtrip", {
   }, calibration = "transfer")
 })
 
+# 1e7-row upload and download on their own (#8), one column of every common
+# type: integer and double (with NA), logical, Date, POSIXct, factor and a
+# short string. Built only when perf runs (about 0.5 GB on the host).
+perf_transfer_1e7_df <- function() {
+  set.seed(20261129)
+  n <- 1e7
+  data.frame(
+    i = replace(sample.int(1e6, n, replace = TRUE), sample.int(n, 1e4), NA),
+    x = replace(runif(n), sample.int(n, 1e4), NA),
+    l = sample(c(TRUE, FALSE, NA), n, replace = TRUE),
+    d = as.Date("2000-01-01") + sample.int(9000L, n, replace = TRUE),
+    p = as.POSIXct("2010-01-01", tz = "UTC") + sample.int(1e8, n, replace = TRUE),
+    f = factor(sample(month.abb, n, replace = TRUE)),
+    s = sample(c("alpha", "beta", "gamma", "delta", NA), n, replace = TRUE),
+    stringsAsFactors = FALSE
+  )
+}
+
+test_that("perf: transfer_upload_1e7", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  df <- perf_transfer_1e7_df()
+
+  expect_no_perf_regression("transfer_upload_1e7", function() {
+    tbl_gpu(df, lazy = FALSE)
+  }, calibration = "transfer")
+})
+
+test_that("perf: transfer_download_1e7", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  gt <- tbl_gpu(perf_transfer_1e7_df(), lazy = FALSE)
+
+  expect_no_perf_regression("transfer_download_1e7", function() {
+    collect(gt)
+  }, calibration = "transfer")
+})
+
 # =============================================================================
 # Checked integer arithmetic and rolling windows (F61)
 #

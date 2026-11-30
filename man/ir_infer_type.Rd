@@ -17,7 +17,9 @@ GPU type string
 \description{
 Recurses; for arithmetic call nodes this delegates to the existing
 \code{\link[=infer_mutate_output_type]{infer_mutate_output_type()}} unchanged, so its rules (and its pinned
-STRING/DICTIONARY32/TIMESTAMP_* error messages) apply verbatim. Every
+DICTIONARY32/TIMESTAMP_* error messages) apply verbatim. A STRING operand
+of arithmetic or a math function never gets there: it signals
+\code{cuplyr_type_needs_cpu} first (ir_check_type_operands(), #115). Every
 other op class is resolved via its \link{ir_call_registry} entry's \code{type}
 function.
 }

@@ -447,14 +447,11 @@ test_that("ir_infer_type() delegates ^ to FLOAT64 promotion (D5 rule 4)", {
   expect_equal(ir_infer_type(ir, schema), "FLOAT64")
 })
 
-test_that("ir_infer_type() re-raises infer_mutate_output_type's STRING error verbatim", {
+test_that("ir_infer_type() sends arithmetic of a STRING operand to the CPU", {
   schema <- list(names = "s", types = "STRING")
   ir <- ir_call("+", list(ir_col("s"), ir_lit_from_r(1)))
 
-  expect_error(
-    ir_infer_type(ir, schema),
-    "mutate\\(\\) does not support arithmetic on STRING columns"
-  )
+  expect_error(ir_infer_type(ir, schema), class = "cuplyr_type_needs_cpu")
 })
 
 test_that("ir_infer_type() is BOOL8 for comparisons", {

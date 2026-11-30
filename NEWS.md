@@ -10,6 +10,23 @@
   fails the read or loses them; the other columns of the same file still skip
   row groups. Doubles and strings still never skip row groups (#33).
 
+* `sqrt()`, `log()` (and `log2()`, `log10()`), `exp()`, `abs()`, `floor()`,
+  `ceiling()`, `sin()`, `cos()`, `tan()` and the arithmetic operators `+ - * /
+  ^ %% %/%` (and unary `-`) of a character value (a column, a character
+  literal such as `mpg + "a"`, or any expression that gives text) now raise
+  dplyr's own error at the verb, eager and lazy, in `mutate()`, `transmute()`,
+  `filter()`, `summarise()` and the computed keys of `group_by()`, `count()`
+  and `distinct()`. Before, they gave a libcudf error or cuplyr's own "does
+  not support arithmetic on STRING columns" message (#115, #194).
+
+* `vignette("memory")` has new measurements of the default `"async"` memory
+  resource against `"pool"`, on RAPIDS 26.10. On tables of real size (1e6 to
+  2.5e7 rows) `"async"` runs within 1-3% of the pool, reserves less, and
+  `gpu_gc()` returns all of it, while the pool grows by doubling and never gives
+  memory back. On very small tables (1,000 rows) the pool is 3-8% faster per call (0.007
+  to 0.11 ms; `select()` ties), and the vignette now says so, with advice for
+  loops of many small calls. The default stays `"async"` (#32).
+
 * cuplyr now requires dplyr 1.2.0 or later, the release that added
   `filter_out()` (#76).
 
@@ -47,6 +64,17 @@
 
 * lubridate's `year()`, `month()`, `yday()` and `wday()` on a `tbl_gpu` now
   return doubles, as lubridate does, instead of integers (#74).
+
+* `tbl_gpu()` and `collect()` move data between R and the GPU about twice as
+  fast: a 1e7-row data frame with integer, double, logical, Date, POSIXct,
+  factor and character columns uploads in about a third of the time and
+  collects in under half, with every value unchanged. Copies go through a
+  small, bounded pool of pinned host buffers with asynchronous copies, so
+  converting one chunk overlaps the transfer of the previous one. After its
+  first large transfer the R process keeps up to 16 MiB of page-locked host
+  memory (4 MiB buffers, up to four) for the next one; a system that can't
+  provide page-locked memory still transfers, through ordinary memory and more
+  slowly (#8).
 
 # cuplyr 0.2.0
 

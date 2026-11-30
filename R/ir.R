@@ -692,7 +692,8 @@ ir_transparent_heads <- c("(", "{", "~", "function", "if")
 # real function reachable by ir_canonical_fns() (base or a loaded namespace
 # such as stats), so a user's own `qnorm` is still called by dplyr. A new name
 # that can return a string stays off, because a fold to a string reaches native
-# ops that don't guard a string operand.
+# ops that don't guard a string operand (an op outside ir_native_arg_types and
+# ir_string_checked_ops, e.g. nchar()).
 ir_pure_extra_names <- c(
   # constructors, subsetting, shape
   "c", ":", "seq", "seq_len", "seq_along", "rep", "rep_len", "rev", "sort", "order", "unique",
@@ -5214,7 +5215,9 @@ ir_has_dictionary_value <- function(node) {
 #'
 #' Recurses; for arithmetic call nodes this delegates to the existing
 #' [infer_mutate_output_type()] unchanged, so its rules (and its pinned
-#' STRING/DICTIONARY32/TIMESTAMP_* error messages) apply verbatim. Every
+#' DICTIONARY32/TIMESTAMP_* error messages) apply verbatim. A STRING operand
+#' of arithmetic or a math function never gets there: it signals
+#' `cuplyr_type_needs_cpu` first (ir_check_type_operands(), #115). Every
 #' other op class is resolved via its [ir_call_registry] entry's `type`
 #' function.
 #'
@@ -5411,10 +5414,11 @@ ir_call_type <- function(ir, entry, arg_types, is_isolated_na) {
   }
   # F48: the same for the STRING/BOOL8/INT32 arguments of reducers, windows
   # and comparisons (see ir_native_arg_types). ir_check_type_operands()
-  # judges the ops of ir_native_arg_types, and a comparison or `%in%` that has
-  # a STRING argument; it returns at once for anything else.
+  # judges the ops of ir_native_arg_types, and a comparison, `%in%`, math
+  # function or arithmetic operator that has a STRING argument (#115); it
+  # returns at once for anything else.
   if (match(op, ir_native_arg_op_names, 0L) > 0L ||
-        (match(op, ir_string_checked_ops, 0L) > 0L && "STRING" %in% arg_types)) {
+        (match(op, ir_string_checked_ops, 0L) > 0L && match("STRING", arg_types, 0L) > 0L)) {
     ir_check_type_operands(ir, arg_types)
   }
 
@@ -6328,7 +6332,9 @@ ir_check_timespan_lit <- function(value) {
 # is ir_factor_rule()'s and the timestamps are ir_check_ts_operands()'s, so
 # neither is judged here either. Comparisons and `%in%` are
 # ir_check_type_operands()'s own rules, except that one with a DICTIONARY32
-# operand is ir_factor_rule()'s too (F50).
+# operand is ir_factor_rule()'s too (F50). The math functions and arithmetic
+# operators are not listed (BOOL8/INT32/FLOAT64 stay native) but a STRING
+# operand of one goes to the CPU (ir_string_math_ops, #115).
 # - the numeric reducers/windows take no STRING (dplyr coerces, warns or
 #   errors);
 # - median() of an INT32/BOOL8 is an integer or a double depending on each
@@ -6360,9 +6366,13 @@ ir_native_arg_types <- local({
 })
 
 # The ops ir_check_type_operands() judges: those of ir_native_arg_types, and the
-# comparisons and `%in%` when an argument is a STRING.
+# comparisons, `%in%`, native math functions and arithmetic operators
+# (ir_string_math_ops: base R's "non-numeric argument" error, #115) when an
+# argument is a STRING.
 ir_native_arg_op_names <- names(ir_native_arg_types)
-ir_string_checked_ops <- c("==", "!=", "<", "<=", ">", ">=", "%in%")
+ir_string_math_ops <- c("sqrt", "log", "exp", "abs", "floor", "ceil", "sin", "cos", "tan",
+                        "+", "-", "*", "/", "^", "%%", "%/%")
+ir_string_checked_ops <- c("==", "!=", "<", "<=", ">", ">=", "%in%", ir_string_math_ops)
 
 # Ops whose STRING argument is native only under a byte-order collation: the
 # one place the collation rule lives (ir_type_gate()). The comparisons are
@@ -6394,7 +6404,8 @@ ir_type_gate <- function(op, type, c_order = FALSE) {
 # whose first argument type isn't listed; a comparison or `%in%` mixing a
 # STRING with a number/logical (dplyr compares as character); an ordering
 # comparison with a STRING operand outside a byte-order collation (except
-# between()'s, flagged `meta$c_order`).
+# between()'s, flagged `meta$c_order`); a math function or arithmetic operator
+# with a STRING operand (base R's "non-numeric argument" error, #115).
 # @keywords internal
 ir_check_type_operands <- function(ir, arg_types) {
   op <- ir$op
@@ -6402,6 +6413,18 @@ ir_check_type_operands <- function(ir, arg_types) {
   if (op %in% names(ir_native_arg_types)) {
     if (length(types) >= 1L && !ir_type_gate(op, types[1])) {
       stop_type_needs_cpu(op, "() of a ", types[1], ": not on the GPU.")
+    }
+    return(invisible())
+  }
+  # #115/#194: a math function or arithmetic operator of a STRING (column,
+  # literal or computed) is base R's "non-numeric argument" error, which
+  # dplyr wraps: the CPU gives it. A factor operand is ir_factor_rule()'s.
+  if (match(op, ir_string_math_ops, 0L) > 0L) {
+    if ("STRING" %in% types && !"DICTIONARY32" %in% types) {
+      stop_type_needs_cpu(
+        if (grepl("^[a-z]", op)) paste0(if (op == "ceil") "ceiling" else op, "()") else paste0("`", op, "`"),
+        " of a STRING: not on the GPU."
+      )
     }
     return(invisible())
   }
@@ -6560,7 +6583,8 @@ stop_timestamp_needs_cpu <- function(...) {
 #' Same shape as [stop_timestamp_needs_cpu()] (a subclass of
 #' `cuplyr_factor_needs_cpu`, so [ir_parse_quo()] turns it into `NULL`): a
 #' STRING/BOOL8/INT32 argument of a reducer, window or comparison that
-#' `ir_native_arg_types` does not list, or a Period/Duration value, goes to the
+#' `ir_native_arg_types` does not list, a STRING operand of a math function or
+#' arithmetic operator (#115), or a Period/Duration value, goes to the
 #' CPU, where dplyr gives its result, warning or error.
 #'
 #' @param ... Message pieces, pasted together

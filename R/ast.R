@@ -547,7 +547,9 @@ infer_mutate_output_type <- function(op, input_types, scalar) {
     # route then raises F18's upload error unless the result drops it). The
     # other operators keep the plain error here, though an IR expression
     # with `*`, `%%`, ... on a timestamp never gets this far:
-    # ir_check_ts_operands() (R/ir.R) sends it to the CPU first.
+    # ir_check_ts_operands() (R/ir.R) sends it to the CPU first. Likewise an
+    # IR call node with a STRING operand never gets here (ir_check_type_operands()
+    # sends it to the CPU, #115); this branch answers direct callers.
     if ("DICTIONARY32" %in% input_types) {
       stop_factor_needs_cpu(msg)
     }
