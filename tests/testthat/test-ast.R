@@ -67,57 +67,57 @@ test_that("ast_summarise stores groups explicitly", {
 
 # Schema Inference Tests
 
-test_that("infer_schema.ast_source returns schema", {
+test_that("node_schema.ast_source returns schema", {
   schema <- list(names = c("a", "b"), types = c("FLOAT64", "INT32"))
   node <- ast_source(schema)
 
-  result <- infer_schema(node)
+  result <- node_schema(node)
   expect_equal(result$names, c("a", "b"))
   expect_equal(result$types, c("FLOAT64", "INT32"))
 })
 
-test_that("infer_schema.ast_filter preserves schema", {
+test_that("node_schema.ast_filter preserves schema", {
   schema <- list(names = c("x", "y"), types = c("FLOAT64", "INT32"))
   source <- ast_source(schema)
   node <- ast_filter(source, list(make_predicate(ir_call(">", list(ir_col("x"), ir_lit(0, "FLOAT64"))), schema)))
 
-  result <- infer_schema(node)
+  result <- node_schema(node)
   expect_equal(result$names, c("x", "y"))
   expect_equal(result$types, c("FLOAT64", "INT32"))
 })
 
-test_that("infer_schema.ast_select subsets schema", {
+test_that("node_schema.ast_select subsets schema", {
   source <- ast_source(list(names = c("a", "b", "c"), types = c("FLOAT64", "INT32", "FLOAT64")))
   node <- ast_select(source, c("c", "a"))
 
-  result <- infer_schema(node)
+  result <- node_schema(node)
   expect_equal(result$names, c("c", "a"))
   expect_equal(result$types, c("FLOAT64", "FLOAT64"))
 })
 
-test_that("infer_schema.ast_mutate adds new columns", {
+test_that("node_schema.ast_mutate adds new columns", {
   schema <- list(names = "x", types = "FLOAT64")
   source <- ast_source(schema)
   expr <- make_mutate_expr("y", ir_call("*", list(ir_col("x"), ir_lit_from_r(2))), schema)
   node <- ast_mutate(source, list(expr))
 
-  result <- infer_schema(node)
+  result <- node_schema(node)
   expect_equal(result$names, c("x", "y"))
   expect_equal(result$types, c("FLOAT64", "FLOAT64"))
 })
 
-test_that("infer_schema.ast_mutate replaces existing columns", {
+test_that("node_schema.ast_mutate replaces existing columns", {
   schema <- list(names = c("x", "y"), types = c("INT32", "INT32"))
   source <- ast_source(schema)
   expr <- make_mutate_expr("x", ir_call("/", list(ir_col("y"), ir_lit_from_r(2))), schema)
   node <- ast_mutate(source, list(expr))
 
-  result <- infer_schema(node)
+  result <- node_schema(node)
   expect_equal(result$names, c("x", "y"))
   expect_equal(result$types, c("FLOAT64", "INT32"))  # x changed to FLOAT64
 })
 
-test_that("infer_schema.ast_summarise returns group + agg columns", {
+test_that("node_schema.ast_summarise returns group + agg columns", {
   source <- ast_source(list(names = c("g", "x", "y"), types = c("INT32", "FLOAT64", "FLOAT64")))
   aggs <- list(
     make_aggregation("total", "x", "sum", "FLOAT64"),
@@ -125,7 +125,7 @@ test_that("infer_schema.ast_summarise returns group + agg columns", {
   )
   node <- ast_summarise(source, aggs, groups = "g")
 
-  result <- infer_schema(node)
+  result <- node_schema(node)
   expect_equal(result$names, c("g", "total", "avg"))
   expect_equal(result$types, c("INT32", "FLOAT64", "FLOAT64"))
 })

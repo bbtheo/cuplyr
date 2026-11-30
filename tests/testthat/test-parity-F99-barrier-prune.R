@@ -45,7 +45,7 @@ f99_node <- function(plan, type) {
 f99_reach <- function(plan, type) {
   node <- f99_node(plan, type)
   expect_false(is.null(node), label = paste("plan holds a", type, "node"))
-  infer_schema(node$input)$names
+  node_schema(node$input)$names
 }
 
 f99_wide_cols <- c("w1", "w2", "w3", "w4")
@@ -146,7 +146,7 @@ test_that("a chain of barriers prunes all the way down", {
     if (identical(bottom$type, "filter")) last_filter <- bottom
     bottom <- bottom$input
   }
-  expect_setequal(infer_schema(last_filter$input)$names, c("x1", "x2", "x3", "x4"))
+  expect_setequal(node_schema(last_filter$input)$names, c("x1", "x2", "x3", "x4"))
   expect_false(any(f99_wide_cols %in% f99_reach(plan, "arrange")))
 })
 
@@ -156,8 +156,8 @@ test_that("a join below a barrier prunes through the existing side rules", {
   plan <- f99_plan(f99_lazy() |> left_join(tbl_gpu(y, lazy = TRUE), by = "g") |>
                      summarise(m = mean(x2 + v, na.rm = TRUE)))
   join <- f99_node(plan, "join")
-  expect_false(any(f99_wide_cols %in% infer_schema(join$left)$names))
-  expect_false("unused_y" %in% infer_schema(join$right)$names)
+  expect_false(any(f99_wide_cols %in% node_schema(join$left)$names))
+  expect_false("unused_y" %in% node_schema(join$right)$names)
 })
 
 test_that("a select the user wrote below a barrier is narrowed too", {
@@ -172,7 +172,7 @@ test_that("the filter is not pushed back below the pruning select", {
   df <- f99_df()
   plan <- f99_plan(f99_lazy(df) |> filter(x1 > 0) |> summarise(m = mean(x2, na.rm = TRUE)))
   filter_node <- f99_node(plan, "filter")
-  expect_lt(length(infer_schema(filter_node$input)$names), length(names(df)))
+  expect_lt(length(node_schema(filter_node$input)$names), length(names(df)))
 })
 
 test_that("a filter above a barrier keeps its predicate column when no column is spare", {
@@ -226,7 +226,7 @@ test_that("a mutate below a barrier keeps its dead expressions and their warning
   node <- f99_node(plan, "mutate")
   expect_false(is.null(node))
   expect_identical(vapply(node$expressions, `[[`, "", "output_col"), "z")
-  reach <- infer_schema(node$input)$names
+  reach <- node_schema(node$input)$names
   expect_setequal(reach, c("x1", "x2"))
 })
 
@@ -456,7 +456,7 @@ test_that("a plan with no barrier is unchanged and needs no required-set walk", 
   df <- f99_df()
   x <- f99_lazy(df) |> filter(x1 > 0) |> mutate(z = x1 * 2)
   plan <- f99_plan(x)
-  expect_setequal(infer_schema(f99_node(plan, "mutate")$input)$names, names(df))
+  expect_setequal(node_schema(f99_node(plan, "mutate")$input)$names, names(df))
   expect_null(f99_node(plan, "select"))
 
   # optimized plan of a no-barrier chain is the input node itself

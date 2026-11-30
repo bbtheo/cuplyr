@@ -215,9 +215,12 @@
 #'         runs on the GPU for a double, `Date` or
 #'         `POSIXct` column (of an integer or logical one, on the CPU), and
 #'         `min()`/`max()` of a string column under the collation rule of the
-#'         comparisons above. On the GPU, `mean()` and `median()` of a `Date`
-#'         are floored to whole days with a `cuplyr_warning_fractional_date`
-#'         warning, where dplyr keeps the fractional `Date`.
+#'         comparisons above. On the GPU, `mean()` and `median()` of a
+#'         `POSIXct` give a `POSIXct` in the column's time zone, rounded to a
+#'         whole microsecond (half away from zero), where dplyr keeps the
+#'         exact value. Those of a `Date` give a `Date` floored to a whole
+#'         day, with a `cuplyr_warning_fractional_date` warning naming the
+#'         columns, where dplyr keeps the fractional `Date`.
 #'         `sum()` of an integer or logical is an
 #'         integer, as in dplyr. When a sum leaves the integer range dplyr
 #'         returns a double (for the whole column, and for any expression
@@ -2091,7 +2094,7 @@ mutate_needs_select <- function(orig_names, expressions, keep, before_quo, after
 # Update the running schema after adding a mutate expression: a replacement
 # keeps its existing position and just gets a new type; a new output column
 # is appended. Shared by mutate.tbl_gpu()'s per-dot loop and (independently)
-# by infer_schema.ast_mutate() (R/ast.R), which recomputes the same result
+# by node_schema.ast_mutate() (R/ast.R), which recomputes the same result
 # from a finished `expressions` list.
 #
 # @param schema List with names/types

@@ -13,8 +13,8 @@ infer_schema_full(node)
 List with \code{names}, \code{types}, and (if any survive) \code{factor_levels}
 }
 \description{
-\code{infer_schema()} (R/ast.R) computes \code{names}/\code{types} recursively via each
-node type's own S3 method, but only \code{infer_schema.ast_join} threads
+\code{node_schema()} (R/ast.R) computes \code{names}/\code{types} recursively via each
+node type's own S3 method, but only \code{node_schema.ast_join} threads
 \code{factor_levels} through on its own -- every other node
 type (filter/mutate/select/arrange/summarise/distinct/slice/rename/
 window/barrier) relies entirely on \code{push_op()}'s separate
@@ -24,13 +24,13 @@ OWN immediate input schema). That's fine for a freshly-built single-node
 AST, but \code{current_schema()}/\code{compute.tbl_gpu()} both need to recompute
 the schema for an ARBITRARY-depth pending AST from scratch (a multi-op
 lazy chain, or a chain built on top of another lazy op) by calling plain
-\code{infer_schema()} directly -- which, for any of those non-join node
+\code{node_schema()} directly -- which, for any of those non-join node
 types, silently drops \code{factor_levels} for the whole subtree above the
 leaf \code{ast_source} (the one place besides \code{ast_join} that genuinely
 carries \code{factor_levels}, via \code{input_node()}'s \code{ast_source(.data$schema)}).
 }
 \details{
-This wraps \code{infer_schema()} to recurse down to each node's input FIRST
+This wraps \code{node_schema()} to recurse down to each node's input FIRST
 (recovering the leaf's real \code{factor_levels} from its \code{ast_source}
 schema, or an \code{ast_join}'s own self-contained computation), then
 reapplies \code{propagate_factor_levels()} on the way back up -- exactly what

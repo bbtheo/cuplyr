@@ -109,9 +109,11 @@ in the group's current row order
 \item \code{any(x)} / \code{all(x)} - Logical reductions with R's three-valued
 logic
 }
-On the GPU, \code{mean()} and \code{median()} of a \code{Date} are floored to whole days
-with a \code{cuplyr_warning_fractional_date} warning, where dplyr keeps the
-fractional \code{Date}.
+On the GPU, \code{mean()} and \code{median()} of a \code{POSIXct} give a \code{POSIXct} in the
+column's time zone, rounded to a whole microsecond (half away from zero),
+where dplyr keeps the exact value. Those of a \code{Date} give a \code{Date} floored
+to a whole day, with a \code{cuplyr_warning_fractional_date} warning naming the
+columns, where dplyr keeps the fractional \code{Date}.
 
 Some argument types run in dplyr on the CPU: a factor column under any
 aggregation but \code{n_distinct()}; an integer64 column under \code{sum()},

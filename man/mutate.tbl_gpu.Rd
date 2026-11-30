@@ -236,9 +236,12 @@ of a number (a \code{Date} or \code{POSIXct} one is on the GPU). \code{median()}
 runs on the GPU for a double, \code{Date} or
 \code{POSIXct} column (of an integer or logical one, on the CPU), and
 \code{min()}/\code{max()} of a string column under the collation rule of the
-comparisons above. On the GPU, \code{mean()} and \code{median()} of a \code{Date}
-are floored to whole days with a \code{cuplyr_warning_fractional_date}
-warning, where dplyr keeps the fractional \code{Date}.
+comparisons above. On the GPU, \code{mean()} and \code{median()} of a
+\code{POSIXct} give a \code{POSIXct} in the column's time zone, rounded to a
+whole microsecond (half away from zero), where dplyr keeps the
+exact value. Those of a \code{Date} give a \code{Date} floored to a whole
+day, with a \code{cuplyr_warning_fractional_date} warning naming the
+columns, where dplyr keeps the fractional \code{Date}.
 \code{sum()} of an integer or logical is an
 integer, as in dplyr. When a sum leaves the integer range dplyr
 returns a double (for the whole column, and for any expression

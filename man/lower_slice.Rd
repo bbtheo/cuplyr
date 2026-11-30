@@ -12,7 +12,7 @@ Dispatches on \code{ast$mode} to the matching C++ entry point
 clamp, and \code{slice()}'s index-vector validation/negative-index handling)
 happens entirely in C++, since the input's actual row count is only
 available once \code{ast$input} has actually been lowered/executed -- it
-can't be computed from \code{infer_schema()} (which only tracks
+can't be computed from \code{node_schema()} (which only tracks
 names/types, not row counts) at R-side parse time, and a lazy AST may
 not even have a concrete row count until this point in the pipeline
 runs. See \code{src/ops_common.hpp::compute_slice_size()}.

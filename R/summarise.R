@@ -92,9 +92,11 @@
 #'   \item `any(x)` / `all(x)` - Logical reductions with R's three-valued
 #'     logic
 #' }
-#' On the GPU, `mean()` and `median()` of a `Date` are floored to whole days
-#' with a `cuplyr_warning_fractional_date` warning, where dplyr keeps the
-#' fractional `Date`.
+#' On the GPU, `mean()` and `median()` of a `POSIXct` give a `POSIXct` in the
+#' column's time zone, rounded to a whole microsecond (half away from zero),
+#' where dplyr keeps the exact value. Those of a `Date` give a `Date` floored
+#' to a whole day, with a `cuplyr_warning_fractional_date` warning naming the
+#' columns, where dplyr keeps the fractional `Date`.
 #'
 #' Some argument types run in dplyr on the CPU: a factor column under any
 #' aggregation but `n_distinct()`; an integer64 column under `sum()`,
