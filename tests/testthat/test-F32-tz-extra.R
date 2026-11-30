@@ -171,7 +171,7 @@ test_that("print() and glimpse() show NA dates and zoned times", {
 
 # ---- round 2 ----------------------------------------------------------------
 
-test_that("a timestamp mix signals the timestamp CPU route; other mixes stay plain errors", {
+test_that("only a timestamp mix signals the timestamp CPU route; other uncombinable mixes the generic type route", {
   # F37: a timestamp next to any other value type goes to the CPU, so dplyr
   # combines it (Date + POSIXct) or raises vctrs' own error (Date + number)
   for (types in list(c("TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS"),
@@ -183,8 +183,10 @@ test_that("a timestamp mix signals the timestamp CPU route; other mixes stay pla
     expect_s3_class(err, "cuplyr_factor_needs_cpu")
   }
   err <- tryCatch(ir_unify_types(c("FLOAT64", "STRING"), "coalesce"), error = function(e) e)
-  expect_s3_class(err, "error")
-  expect_false(inherits(err, "cuplyr_factor_needs_cpu"))
+  # no timestamp: vctrs can't combine them either, but that is the generic
+  # type route (#140), not the timestamp one
+  expect_s3_class(err, "cuplyr_type_needs_cpu")
+  expect_false(inherits(err, "cuplyr_timestamp_needs_cpu"))
 })
 
 test_that("ir_parse_quo() sends timestamp +/- numeric to the CPU, leaves the rest alone", {

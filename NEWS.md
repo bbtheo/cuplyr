@@ -1,5 +1,20 @@
 # cuplyr (development version)
 
+* `case_when()` with a bare `NA` or other one-value condition (`NA ~ x`,
+  `TRUE ~ x`) now gives dplyr's result and its size-1 deprecation warning,
+  and a condition that isn't logical gives dplyr's error. `if_else()`,
+  `case_when()` and `coalesce()` values that can't be combined (a character
+  with a number, ...) give vctrs' own error (same class, message and call),
+  eager and lazy. Before, a bare `NA` condition, a non-logical condition and
+  values that can't be combined gave cuplyr's own errors, and other one-value
+  conditions ran without dplyr's warning. A `case_when()` whose conditions all
+  have one value and whose `.default` is column-sized (a grouped
+  `case_when(n() == 1 ~ "single", .default = a)`) gives dplyr's recycling
+  error where it used to return a value (#140).
+
+* `if_else(l, NA, NA)` and `case_when(l ~ NA)` are logical, as in dplyr, so
+  `filter()` accepts them and keeps no row (#215).
+
 * `write_parquet_gpu()` writes the table in slices of whole row groups instead
   of encoding it all at once, so the GPU memory a write needs beyond the table
   is a multiple of one slice (a few hundred megabytes of table data) rather
