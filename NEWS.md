@@ -1,5 +1,16 @@
 # cuplyr (development version)
 
+* The C++ is no longer compiled when the package is installed. The package is
+  pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or
+  libcudf), and the GPU code is a separate library, `cuplyr.so`, built from
+  `inst/binding/` and loaded when cuplyr loads. Without it the package still
+  loads and `has_gpu()` is `FALSE`, and a call that needs the GPU says that
+  the binding is missing and where it looked. For development, `CUPLYR_BINDING`
+  names the library to load, and a library whose routines don't match the
+  package's list of them is refused with the differing routines named. Source
+  installs (`install_cuplyr(source = TRUE)`) don't build a binding yet; that
+  comes with the new installers (#178).
+
 * `filter()`, `mutate()`, `summarise()`, `count()` and other verbs spend less
   time in R on each call. On a 1,000-row table, `filter()` takes about 11% less
   time, `mutate()` 19% and a grouped `summarise()` 8%; a lazy chain of
