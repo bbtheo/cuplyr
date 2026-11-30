@@ -12,8 +12,10 @@ falls back. Arguments after \code{...} match by exact name only, so the only
 named controls are \code{collapse} and \code{recycle0} (both functions) and \code{sep}
 (\code{paste()} only). Every other named argument, including a \verb{sep =} given to
 \code{paste0()}, is a value pasted in argument order (\code{paste0("a", "b", sep = "-")} is \code{"ab-"}); \code{paste0()}'s separator is always \code{""}. A \code{sep} must be a
-constant string. \code{recycle0} is ignored when it is the constant \code{FALSE}
-and otherwise falls back, where R gives the result or the error. Every
+constant string, and one that names a column falls back (R reads the column
+before an environment variable of that name). \code{recycle0} is ignored when
+it evaluates to \code{FALSE} (written or held in a variable) and otherwise
+falls back, where R gives the result or the error. Every
 value must resolve to a STRING-typed IR node -- ANY non-STRING value
 (numeric, logical, ...) falls back rather than replicating R's
 \code{as.character()} formatting rules (verified empirically: \code{paste0("x", 4)}

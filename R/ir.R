@@ -7050,8 +7050,10 @@ ir_parse_trimws <- function(expr, env, schema) {
 #' (`paste()` only). Every other named argument, including a `sep =` given to
 #' `paste0()`, is a value pasted in argument order (`paste0("a", "b", sep =
 #' "-")` is `"ab-"`); `paste0()`'s separator is always `""`. A `sep` must be a
-#' constant string. `recycle0` is ignored when it is the constant `FALSE`
-#' and otherwise falls back, where R gives the result or the error. Every
+#' constant string, and one that names a column falls back (R reads the column
+#' before an environment variable of that name). `recycle0` is ignored when
+#' it evaluates to `FALSE` (written or held in a variable) and otherwise
+#' falls back, where R gives the result or the error. Every
 #' value must resolve to a STRING-typed IR node -- ANY non-STRING value
 #' (numeric, logical, ...) falls back rather than replicating R's
 #' `as.character()` formatting rules (verified empirically: `paste0("x", 4)`
@@ -7088,8 +7090,7 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
   }
 
   if ("recycle0" %in% arg_names) {
-    r0 <- present_args[["recycle0"]]
-    if (!isFALSE(r0)) {
+    if (!isFALSE(ir_na_flag_value(present_args[["recycle0"]], env, schema))) {
       return(NULL)
     }
   }
@@ -7099,6 +7100,10 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
   if (!is_paste0) {
     controls <- c("sep", controls)
     if ("sep" %in% arg_names) {
+      # a column of that name wins over an environment variable
+      if (expr_has_column_ref(present_args[["sep"]], schema)) {
+        return(NULL)
+      }
       sep_eval <- ir_eval_constant(present_args[["sep"]], env)
       if (!sep_eval$ok || !is.character(sep_eval$value) || length(sep_eval$value) != 1 ||
           is.na(sep_eval$value)) {
