@@ -134,6 +134,50 @@ test_that("a row count that is a multiple of the row-group size leaves no empty 
   expect_identical(cw_read(w$path), df)
 })
 
+# libcudf closes a row group only at a whole page fragment (min(row_group_size,
+# 5000) rows when row_group_size is given), so a full group has
+# F * floor(row_group_size / F) rows, and the last group of a single write takes
+# every remaining row that fits in row_group_size.
+test_that("slices follow the row groups libcudf makes for any row-group size", {
+  skip_if_no_gpu()
+  big <- data.frame(x = seq_len(200000L), y = c(NA, seq_len(199999L)))
+  for (rgs in c(4999L, 5000L, 7000L, 12345L, 65536L)) {
+    sliced <- cw_write(big, 1, row_group_size = rgs)
+    single <- cw_write(big, Inf, row_group_size = rgs)
+    rows <- cw_layout(single$path)$rg_rows
+    expect_gt(sliced$write$slices, 1L)
+    expect_identical(cw_layout(sliced$path), cw_layout(single$path), info = rgs)
+    expect_identical(sliced$write$row_group_rows, max(rows), info = rgs)
+    expect_identical(cw_read(sliced$path), tibble::as_tibble(big), info = rgs)
+  }
+  expect_identical(cw_layout(single$path)$rg_rows, c(65000, 65000, 65000, 5000))
+
+  # several row groups per slice
+  one <- cw_write(big, Inf, row_group_size = 65536L)
+  per_row <- one$write$table_bytes / one$write$nrow
+  mid <- cw_write(big, 2.5 * 65000 * per_row, row_group_size = 65536L)
+  expect_identical(mid$write$slice_rows, 130000)
+  expect_identical(mid$write$slices, 2L)
+  expect_identical(cw_layout(mid$path), cw_layout(one$path))
+
+  # the last group of a single write is longer than the others
+  tail <- data.frame(x = seq_len(21000L), y = c(NA, seq_len(20999L)))
+  single <- cw_write(tail, Inf, row_group_size = 7000L)
+  expect_identical(cw_layout(single$path)$rg_rows, c(5000, 5000, 5000, 6000))
+  for (bytes in c(1, 2.5 * 5000 * per_row)) {
+    sliced <- cw_write(tail, bytes, row_group_size = 7000L)
+    expect_gt(sliced$write$slices, 1L)
+    expect_identical(cw_layout(sliced$path), cw_layout(single$path), info = bytes)
+  }
+
+  # long strings (a 5000-row fragment is far above libcudf's 512 KB page)
+  long <- data.frame(s = strrep("x", 400), i = seq_len(21000L))
+  sliced <- cw_write(long, 1, row_group_size = 7000L)
+  single <- cw_write(long, Inf, row_group_size = 7000L)
+  expect_gt(sliced$write$slices, 1L)
+  expect_identical(cw_layout(sliced$path), cw_layout(single$path))
+})
+
 test_that("a row group larger than the table is one slice", {
   skip_if_no_gpu()
   df <- cw_df(10007L)
@@ -185,8 +229,10 @@ test_that("a sliced write keeps the row groups, statistics, schema and key-value
   expect_true(all(c("cuplyr.levels.f", "cuplyr.levels.o", "cuplyr.ordered.o", "cuplyr.tz.ts") %in%
                     names(lay$kv)))
   expect_identical(lay$schema$name, names(df))
-  # a column with missing values is OPTIONAL (1)
+  # a column with missing values is OPTIONAL (1), one without is REQUIRED (0),
+  # as in a single write
   expect_identical(lay$schema$repetition[lay$schema$name == "i"], 1L)
+  expect_identical(lay$schema$repetition[lay$schema$name == "id"], 0L)
 
   # the statistics are the data's, per row group
   rg <- (seq_len(nrow(df)) - 1L) %/% 1000L + 1L
