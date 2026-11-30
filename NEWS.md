@@ -1,5 +1,19 @@
 # cuplyr (development version)
 
+* `write_parquet_gpu()` writes the table in slices of whole row groups instead
+  of encoding it all at once, so the GPU memory a write needs beyond the table
+  is a multiple of one slice (a few hundred megabytes of table data) rather
+  than of the whole table: about twice the slice with snappy, four to five
+  times with zstd at the default slice size. One row group is the smallest
+  slice, so only a table with more rows than one row group (1e6 by default)
+  saves memory; factor columns are still decoded to strings for the whole
+  table first. A wide table that ran the card out of memory when written with
+  zstd now writes. The row groups, row counts, statistics, schema and footer
+  metadata are those of a single write; the page boundaries of a string column
+  can differ (#34).
+* `write_parquet_gpu()` refuses a `row_group_size` above the largest integer
+  (`.Machine$integer.max`) with a `cuplyr_error_parquet` instead of writing row
+  groups of the default size after a coercion warning (#34).
 * `filter()`, `mutate()`, `summarise()`, `count()` and other verbs spend less
   time in R on each call. On a 1,000-row table, `filter()` takes about 11% less
   time, `mutate()` 19% and a grouped `summarise()` 8%; a lazy chain of
