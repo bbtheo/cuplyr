@@ -170,7 +170,14 @@ test_that("slices follow the row groups libcudf makes for any row-group size", {
     expect_identical(cw_layout(sliced$path), cw_layout(single$path), info = paste("budget", bytes))
   }
 
-  # long strings (a 5000-row fragment is far above libcudf's 512 KB page)
+  # the tail exactly at row_group_size: one group of 7000 at the end
+  edge <- data.frame(x = seq_len(22000L), y = c(NA, seq_len(21999L)))
+  single <- cw_write(edge, Inf, row_group_size = 7000L)
+  expect_identical(cw_layout(single$path)$rg_rows, c(5000, 5000, 5000, 7000))
+  sliced <- cw_write(edge, 1, row_group_size = 7000L)
+  expect_identical(cw_layout(sliced$path), cw_layout(single$path))
+
+  # long strings (pages of 512 KB are cut inside each 5000-row fragment)
   long <- data.frame(s = strrep("x", 400), i = seq_len(21000L))
   sliced <- cw_write(long, 1, row_group_size = 7000L)
   single <- cw_write(long, Inf, row_group_size = 7000L)
@@ -267,10 +274,16 @@ test_that("a sliced write with the default row-group size keeps the layout", {
 test_that("every compression gives the single write's layout", {
   skip_if_no_gpu()
   df <- cw_df(5003L)
+  # parquet's CompressionCodec: UNCOMPRESSED 0, SNAPPY 1, ZSTD 6, LZ4_RAW 7
+  codec <- c(snappy = 1L, zstd = 6L, lz4 = 7L, none = 0L)
   for (comp in c("snappy", "zstd", "lz4", "none")) {
     sliced <- cw_write(df, 1, row_group_size = 500L, compression = comp)
     single <- cw_write(df, Inf, row_group_size = 500L, compression = comp)
     expect_identical(sliced$write$slices, 11L, info = comp)
+    # (libcudf leaves a chunk uncompressed when compressing doesn't make it smaller)
+    used <- parquet_footer_layout(sliced$path)$chunks$codec
+    expect_true(all(used %in% c(0L, codec[[comp]])), info = comp)
+    expect_true(any(used == codec[[comp]]), info = comp)
     expect_identical(cw_layout(sliced$path), cw_layout(single$path), info = comp)
     expect_identical(cw_read(sliced$path), df, info = comp)
   }
@@ -396,7 +409,9 @@ test_that("a failed write leaves the existing file and no temporary file", {
   path <- file.path(dir, "out.parquet")
   write_parquet_gpu(tbl_gpu(data.frame(x = 1:3), lazy = FALSE), path)
   before <- readBin(path, "raw", file.size(path))
-  g <- tbl_gpu(cw_df(), lazy = FALSE)
+  # (no factor column: decoding it would take the injected failure before the
+  # writer runs)
+  g <- tbl_gpu(cw_fixed_df(), lazy = FALSE)
   old <- parquet_write_slice_bytes(1)
   withr::defer(parquet_write_slice_bytes(old))
   parquet_last_write(reset = TRUE)
