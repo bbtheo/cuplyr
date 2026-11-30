@@ -12,8 +12,9 @@
 # with nothing changed leaves cuplyr.so (and its mtime) alone.
 #
 # SHLIB knows neither header nor Makevars dependencies: when one is newer than
-# the library (other flags, another libcudf), all objects are rebuilt (which
-# ones are affected is not tracked). The leading + hands make's jobserver to
+# an object (other flags, another libcudf), all objects are rebuilt (which
+# ones are affected is not tracked). The comparison is with the objects, not
+# the library, so a header change after a failed link rebuilds them too. The leading + hands make's jobserver to
 # the compile. R_BIN names the R to build with (default $R_HOME/bin/R, else R).
 #
 # Plain make only, no GNU extensions: R CMD check reads every Makefile in the
@@ -22,8 +23,8 @@
 R_BIN =
 
 all: src/Makevars
-	@if [ -f cuplyr.so ]; then for f in src/Makevars src/*.hpp; do \
-	  if [ "$$f" -nt cuplyr.so ]; then rm -f src/*.o; break; fi; done; fi
+	@for f in src/Makevars src/*.hpp; do for o in src/*.o; do \
+	  if [ -f "$$o" ] && [ "$$f" -nt "$$o" ]; then rm -f src/*.o; break 2; fi; done; done
 	+@rbin="$(R_BIN)"; [ -n "$$rbin" ] || rbin="$${R_HOME:+$$R_HOME/bin/}R"; \
 	cd src && echo "$$rbin CMD SHLIB -o ../cuplyr.so *.cpp" && "$$rbin" CMD SHLIB -o ../cuplyr.so *.cpp
 

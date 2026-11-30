@@ -33,6 +33,18 @@ cuplyr_call_entries <- function(path) {
              stringsAsFactors = FALSE)
 }
 
+# sha256 of files: tools::sha256sum() (newer R), else the sha256sum command.
+cuplyr_sha256 <- function(paths) {
+  if (exists("sha256sum", envir = asNamespace("tools"), inherits = FALSE)) {
+    return(unname(tools::sha256sum(paths)))
+  }
+  if (!nzchar(Sys.which("sha256sum"))) {
+    stop("neither tools::sha256sum() (R 4.5 and later) nor the sha256sum command is available", call. = FALSE)
+  }
+  out <- system2("sha256sum", c("--", shQuote(paths)), stdout = TRUE)
+  sub("^([0-9a-f]{64}) .*$", "\\1", out)
+}
+
 # The source hash of the binding directory: the sha256 of the text made of one
 # "<sha256 of file>  <path relative to dir>\n" line per file, files in C-locale
 # order. The files are every non-hidden file except build outputs (*.o, *.so,
@@ -42,12 +54,12 @@ cuplyr_binding_source_hash <- function(dir) {
   files <- list.files(dir, recursive = TRUE)
   files <- files[!grepl("\\.(o|so|d)$", files) & files != "src/Makevars"]
   files <- files[order(files, method = "radix")]
-  sums <- unname(tools::sha256sum(file.path(dir, files)))
+  sums <- cuplyr_sha256(file.path(dir, files))
   txt <- paste0(sums, "  ", files, "\n", collapse = "")
   tmp <- tempfile("binding-hash-")
   on.exit(unlink(tmp), add = TRUE)
   writeBin(charToRaw(txt), tmp)
-  unname(tools::sha256sum(tmp))
+  cuplyr_sha256(tmp)
 }
 
 cuplyr_generate_binding_files <- function(root = ".") {
@@ -55,9 +67,6 @@ cuplyr_generate_binding_files <- function(root = ".") {
   binding <- file.path(root, "inst", "binding")
   if (!dir.exists(file.path(binding, "src"))) {
     stop("no inst/binding/src/ under ", root, call. = FALSE)
-  }
-  if (!exists("sha256sum", envir = asNamespace("tools"), inherits = FALSE)) {
-    stop("tools::sha256sum() needs R >= 4.5 (the binding source hash)", call. = FALSE)
   }
 
   # The skeleton: a package that declares Rcpp and registered routines, with a
