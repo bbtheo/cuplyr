@@ -314,11 +314,15 @@ test_that("reloading or unloading the package reuses the one binding already loa
   dev <- p178_dev_binding()
 
   res <- gpu_child_r(function(root, loader) {
+    handle <- function() unclass(getLoadedDLLs()[["cuplyr"]])[["handle"]]
     loader(root)
+    h1 <- handle()
     g <- tbl_gpu(mtcars, lazy = FALSE)
     loader(root)
     pkgload::unload("cuplyr")
+    still_loaded <- "cuplyr" %in% names(getLoadedDLLs())
     loader(root)
+    h2 <- handle()
     n_old <- nrow(dplyr::collect(g))
     n_new <- nrow(dplyr::collect(tbl_gpu(mtcars)))
     rm(g)
@@ -326,12 +330,66 @@ test_that("reloading or unloading the package reuses the one binding already loa
     dlls <- unclass(getLoadedDLLs())
     dlls <- dlls[names(dlls) == "cuplyr"]
     list(paths = vapply(dlls, function(d) unclass(d)[["path"]], ""),
+         still_loaded = still_loaded, same_handle = identical(h1, h2),
          n_old = n_old, n_new = n_new, gpu = has_gpu())
   }, args = list(root = root, loader = p178_load_source), env = c(CUPLYR_BINDING = dev))
 
   expect_length(res$paths, 1L)
   expect_identical(normalizePath(unname(res$paths)), dev)
+  expect_true(res$still_loaded, label = "the binding is still loaded after pkgload::unload()")
+  expect_true(res$same_handle, label = "the reloaded package uses the same DLL handle")
   expect_identical(res$n_old, 32L)
   expect_identical(res$n_new, 32L)
   expect_true(res$gpu)
+})
+
+test_that("with CUPLYR_BINDING unset, load_all() uses the tree's own build in inst/binding/", {
+  skip_if_no_gpu()
+  root <- p178_skip_if_no_source()
+  built <- file.path(root, "inst", "binding", "cuplyr.so")
+  skip_if(!file.exists(built), "no built binding (run tools/build)")
+
+  res <- gpu_child_r(function(root, loader) {
+    loader(root)
+    dlls <- unclass(getLoadedDLLs())
+    dlls <- dlls[names(dlls) == "cuplyr"]
+    list(paths = vapply(dlls, function(d) unclass(d)[["path"]], ""), gpu = has_gpu())
+  }, args = list(root = root, loader = p178_load_source), env = c(CUPLYR_BINDING = ""))
+
+  expect_identical(normalizePath(unname(res$paths)), normalizePath(built))
+  expect_true(res$gpu)
+})
+
+test_that("a session keeps the binding it loaded when CUPLYR_BINDING changes, and says so", {
+  skip_if_no_gpu()
+  root <- p178_skip_if_no_source()
+  dev <- p178_dev_binding()
+  other <- file.path(withr::local_tempdir("p178-switch-"), "cuplyr.so")
+  expect_true(file.copy(dev, other))
+
+  res <- gpu_child_r(function(root, loader, other) {
+    loader(root)
+    Sys.setenv(CUPLYR_BINDING = other)
+    msgs <- character()
+    withCallingHandlers(
+      pkgload::load_all(root, quiet = FALSE, compile = FALSE, export_all = TRUE,
+                        helpers = FALSE, attach_testthat = FALSE),
+      message = function(m) {
+        msgs <<- c(msgs, conditionMessage(m))
+        invokeRestart("muffleMessage")
+      }
+    )
+    dlls <- unclass(getLoadedDLLs())
+    dlls <- dlls[names(dlls) == "cuplyr"]
+    list(paths = vapply(dlls, function(d) unclass(d)[["path"]], ""),
+         msgs = msgs,
+         n = nrow(dplyr::collect(tbl_gpu(mtcars))))
+  }, args = list(root = root, loader = p178_load_source, other = other),
+  env = c(CUPLYR_BINDING = dev))
+
+  expect_identical(normalizePath(unname(res$paths)), dev)
+  expect_identical(res$n, 32L)
+  said <- paste(res$msgs, collapse = "\n")
+  expect_match(said, dev, fixed = TRUE)
+  expect_match(said, "restart", ignore.case = TRUE)
 })
