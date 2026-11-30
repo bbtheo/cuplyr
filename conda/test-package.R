@@ -16,7 +16,7 @@ if (!startsWith(pkg_dir, paste0(prefix, "/"))) {
        prefix, call. = FALSE)
 }
 
-so <- system.file("libs", "cuplyr.so", package = "cuplyr")
+so <- system.file("binding", "cuplyr.so", package = "cuplyr")
 stopifnot(nzchar(so))
 
 ldd <- system2("ldd", shQuote(so), stdout = TRUE, stderr = TRUE)
