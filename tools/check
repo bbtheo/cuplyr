@@ -29,9 +29,12 @@
 # check's processes inherit CUPLYR_BINDING from lib.sh, so the installed
 # tarball runs on that build. --no-gpu builds nothing and unsets it (a machine
 # without a GPU has no binding), so tests that call native code skip there
-# (skip_if_no_binding()). Both modes remove a leftover root src/ first, which
-# the tarball would otherwise ship. Deprecated declarations in the C++ are
-# tools/check-deprecations' job.
+# (skip_if_no_binding()). GPU mode also exports CUPLYR_REQUIRE_GPU=1: R CMD
+# check doesn't set CUPLYR_TEST_BUILT, so a binding refused inside the check
+# would otherwise make skip_if_no_gpu() and skip_if_no_binding() skip every GPU
+# test and the check pass; with it they fail instead. Both modes remove a
+# leftover root src/ first, which the tarball would otherwise ship. Deprecated
+# declarations in the C++ are tools/check-deprecations' job.
 source "$(dirname "$0")/lib.sh"
 cd "$CUPLYR_WT_ROOT"
 
@@ -47,12 +50,15 @@ done
 build_args=()
 check_args=(--no-manual --ignore-vignettes)
 if $no_gpu; then
+  unset CUPLYR_REQUIRE_GPU
   export CUPLYR_DISABLE_GPU=true
   export CUPLYR_CHECK_NO_BINDING=1
   export CUDA_VISIBLE_DEVICES=
   export _R_CHECK_CRAN_INCOMING_REMOTE_="${_R_CHECK_CRAN_INCOMING_REMOTE_:-false}"
   build_args=(--build-vignettes)
   check_args=(--no-manual)
+else
+  export CUPLYR_REQUIRE_GPU=1
 fi
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
