@@ -16,7 +16,7 @@ rd176_skip <- function() {
   skip_if_not(
     file.exists(file.path(root, "tools", "run-tests.R")) &&
       file.exists(file.path(root, "DESCRIPTION")) &&
-      dir.exists(file.path(root, "src")),
+      dir.exists(file.path(root, "inst", "binding", "src")),
     "source tree not available in this test context"
   )
 }
@@ -258,7 +258,7 @@ test_that("#176: the runner recognizes the real skip_if_insufficient_gpu_memory(
   expect_false(lib$is_memory_skip("Reason: GPU not available"))
 })
 
-test_that("#176: a runner told not to build says so, and checks the library against src/", {
+test_that("#176: a runner told not to build says so, and checks the library against inst/binding/src/", {
   rd176_skip()
   lib <- rd176_lib()
   src <- file.path(withr::local_tempdir("cuplyr176s-"), "src")
@@ -294,29 +294,30 @@ test_that("#176: a runner told not to build says so, and checks the library agai
 # stop without touching this worktree. tools/ensure-optimized.R is left out on
 # purpose: a runner that wrongly took the build path would fail to source it
 # instead of building anything.
-test_that("#176: a runner told not to build stops when the library is older than src/", {
+test_that("#176: a runner told not to build stops when the library is older than inst/binding/src/", {
   rd176_skip()
   root <- normalizePath(withr::local_tempdir("cuplyr176b-"))
   dir.create(file.path(root, "tools"))
-  dir.create(file.path(root, "src"))
+  dir.create(file.path(root, "inst", "binding", "src"), recursive = TRUE)
   file.copy(file.path(rd176_root(), "tools", c("run-tests.R", "run-tests-lib.R")),
             file.path(root, "tools"))
   file.copy(file.path(rd176_root(), "DESCRIPTION"), root)
-  so <- file.path(root, "src", "cuplyr.so")
+  so <- file.path(root, "inst", "binding", "cuplyr.so")
   file.create(so)
-  file.create(file.path(root, "src", "x.cpp"))
+  file.create(file.path(root, "inst", "binding", "src", "x.cpp"))
   Sys.setFileTime(so, as.POSIXct("2020-01-01", tz = "UTC"))
-  Sys.setFileTime(file.path(root, "src", "x.cpp"), as.POSIXct("2020-01-02", tz = "UTC"))
+  Sys.setFileTime(file.path(root, "inst", "binding", "src", "x.cpp"), as.POSIXct("2020-01-02", tz = "UTC"))
   writeLines('test_that("m", { expect_true(TRUE) })', file.path(root, "test-m.R"))
 
   r <- rd176_run(c("file", "test-m.R"), env = c(CUPLYR_TEST_BUILT = root), root = root)
   log <- paste(r$output, collapse = "\n")
   expect_false(identical(r$status, 0L), info = log)
-  expect_true(any(grepl("src/x.cpp is newer than src/cuplyr.so: the library is stale", r$output,
+  expect_true(any(grepl("inst/binding/src/x.cpp is newer than inst/binding/cuplyr.so: the library is stale", r$output,
                         fixed = TRUE)), info = log)
   # the check comes before the line that says the runner is not building
   expect_false(any(grepl("run-tests: not building", r$output, fixed = TRUE)), info = log)
   # nothing was built: the copied tree is as it was
   expect_identical(file.size(so), 0)
-  expect_setequal(list.files(file.path(root, "src")), c("cuplyr.so", "x.cpp"))
+  expect_setequal(list.files(file.path(root, "inst", "binding"), recursive = TRUE),
+                  c("cuplyr.so", "src/x.cpp"))
 })

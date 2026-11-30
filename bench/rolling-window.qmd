@@ -84,7 +84,7 @@ key_ver <- c(ver, libcudf = if (is.na(cudf_ver)) "unknown" else cudf_ver, polars
 # bench/rolling-window.R passes); it is deliberately not part of the key
 key_config <- params[setdiff(names(params), c("root", "out_dir", "cache_dir", "rebuild"))]
 # src/Makevars holds the compile flags of cuplyr's C++ (written by configure)
-key_files <- c("rolling-lib.R", rw_cuplyr_sources(params$root), file.path(params$root, "src", "Makevars"))
+key_files <- c("rolling-lib.R", rw_cuplyr_sources(params$root), file.path(params$root, "inst", "binding", "src", "Makevars"))
 # the key is kept: the render-time record at the end names the code it timed
 cache_key <- rw_cache_key(key_files, key_ver, key_config)
 knitr::opts_chunk$set(
@@ -1119,8 +1119,8 @@ grep_lines <- function(file, pattern, fixed = TRUE) {
 ln_window <- grep_lines("R/mutate.R", "push_op(result, ast_window(")[1]
 ln_mutate <- grep_lines("R/mutate.R", "push_op(result, ast_mutate(input_node(result), batch_plan$expressions)")[1]
 ln_select <- { l <- grep_lines("R/mutate.R", "push_op(result, select_node"); l[l > ln_mutate][1] }
-ln_copy <- grep_lines("src/ops_window.cpp", "get_shared_column(ptr, i)")[1]
-src_files <- list.files(file.path(root, "src"), pattern = "\\.(cpp|cu|cuh|h|hpp)$", full.names = TRUE)
+ln_copy <- grep_lines("inst/binding/src/ops_window.cpp", "get_shared_column(ptr, i)")[1]
+src_files <- list.files(file.path(root, "inst", "binding", "src"), pattern = "\\.(cpp|cu|cuh|h|hpp)$", full.names = TRUE)
 # F57: cuplyr exports gpu_sync() (cudaDeviceSynchronize in src/memory_resource.cpp)
 has_sync <- "gpu_sync" %in% getNamespaceExports("cuplyr")
 n_sync <- sum(vapply(src_files, function(f) sum(grepl("cudaDeviceSynchronize|cudaStreamSynchronize|synchronize\\(", readLines(f, warn = FALSE))), 0))

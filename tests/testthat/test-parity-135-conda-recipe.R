@@ -108,7 +108,7 @@ p135_floor_is <- function(spec, ver) {
 }
 
 p135_configure_var <- function(name) {
-  lines <- readLines(p135_file("configure"), warn = FALSE)
+  lines <- readLines(p135_file("inst", "binding", "configure"), warn = FALSE)
   hit <- grep(sprintf("^%s=", name), lines, value = TRUE)
   expect_length(hit, 1L)
   gsub("\"|'", "", sub("^[^=]*=", "", hit[[1]]))

@@ -4,11 +4,11 @@
 
 local_fake_root <- function(text, frame = parent.frame()) {
   root <- withr::local_tempdir(.local_envir = frame)
-  dir.create(file.path(root, "src"))
+  dir.create(file.path(root, "inst", "binding"), recursive = TRUE)
   if (!is.null(text)) {
     writeBin(
       c(as.raw(c(0x7f, 0x45, 0x4c, 0x46, 0x00)), charToRaw(text), as.raw(0x00)),
-      file.path(root, "src", "cuplyr.so")
+      file.path(root, "inst", "binding", "cuplyr.so")
     )
   }
   root

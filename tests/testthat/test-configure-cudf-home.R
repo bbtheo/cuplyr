@@ -10,7 +10,8 @@ pkg_file <- function(...) {
 skip_if_no_configure <- function() {
   skip_on_os("windows")
   skip_if_not(
-    file.exists(pkg_file("configure")) && file.exists(pkg_file("src", "Makevars.in")),
+    file.exists(pkg_file("inst", "binding", "configure")) &&
+      file.exists(pkg_file("inst", "binding", "src", "Makevars.in")),
     message = "configure not available in this test context"
   )
   skip_if(Sys.which("bash") == "", message = "bash not available")
@@ -45,8 +46,8 @@ fake_prefix <- function(root, cudf_version) {
 run_configure <- function(conda_prefix, cudf_home) {
   pkg <- withr::local_tempdir("cuplyr-configure-", .local_envir = parent.frame())
   dir.create(file.path(pkg, "src"))
-  file.copy(pkg_file("configure"), pkg)
-  file.copy(pkg_file("src", "Makevars.in"), file.path(pkg, "src"))
+  file.copy(pkg_file("inst", "binding", "configure"), pkg)
+  file.copy(pkg_file("inst", "binding", "src", "Makevars.in"), file.path(pkg, "src"))
   args <- c(
     "-u", "CUDA_HOME", "-u", "CUPLYR_WHEEL_PREFIX",
     sprintf("CUDF_HOME=%s", cudf_home),

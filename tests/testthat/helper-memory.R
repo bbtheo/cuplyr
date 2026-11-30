@@ -181,11 +181,11 @@ child_defer_closures <- function(x) {
 
 # The root of the package source tree these tests run in, or NULL when they run
 # elsewhere (the check runs them from <pkg>.Rcheck/tests/testthat, with the
-# package installed and no R/, man/, src/ or vignettes/ around).
+# package installed and no R/, man/, inst/binding/ or vignettes/ around).
 cuplyr_source_root <- function() {
   root <- normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
   if (file.exists(file.path(root, "DESCRIPTION")) && dir.exists(file.path(root, "R")) &&
-      dir.exists(file.path(root, "man")) && dir.exists(file.path(root, "src"))) {
+      dir.exists(file.path(root, "man")) && dir.exists(file.path(root, "inst", "binding"))) {
     root
   } else {
     NULL
@@ -206,7 +206,8 @@ skip_if_no_source_tree <- function() {
 # to a child.
 cuplyr_child_loader <- function() {
   load <- function(root) {
-    if (file.exists(file.path(root, "DESCRIPTION")) && dir.exists(file.path(root, "src"))) {
+    if (file.exists(file.path(root, "DESCRIPTION")) &&
+        dir.exists(file.path(root, "inst", "binding"))) {
       suppressMessages(pkgload::load_all(root, quiet = TRUE, compile = FALSE,
                                          export_all = TRUE, helpers = FALSE,
                                          attach_testthat = FALSE))
