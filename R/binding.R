@@ -150,6 +150,14 @@ cuplyr_binding_load <- function() {
         "the file ", path, " (from ", spec$from, ") does not exist"
       )))
     }
+    # The library's init routine is R_init_cuplyr, which R looks for by the file
+    # name: under any other name it loads with no routines registered.
+    if (!identical(basename(path), "cuplyr.so")) {
+      return(cuplyr_binding_refuse(paste0(
+        "the file ", path, " (from ", spec$from, ") is not named cuplyr.so, ",
+        "which the library's init routine (R_init_cuplyr) needs"
+      )))
+    }
     dll <- tryCatch(
       dyn.load(path, local = FALSE, now = TRUE),
       error = function(e) e
@@ -177,10 +185,15 @@ cuplyr_binding_load <- function() {
   }
 
   if (!identical(normalizePath(loaded_path, mustWork = FALSE), normalizePath(path, mustWork = FALSE))) {
-    message("cuplyr: this session already has a binding loaded from ", loaded_path,
-            " and keeps using it instead of ", path, " (restart R to switch)")
+    packageStartupMessage("cuplyr: this session already has a binding loaded from ", loaded_path,
+                          " and keeps using it instead of ", path, " (restart R to switch)")
   }
+  # After a refusal the entries are active bindings (their stopper takes no
+  # argument), so remove them before assigning the routines.
   for (name in names(routines)) {
+    if (exists(name, envir = .cuplyr_native, inherits = FALSE)) {
+      rm(list = name, envir = .cuplyr_native)
+    }
     assign(name, routines[[name]], envir = .cuplyr_native)
   }
   .cuplyr_binding$path <- loaded_path
