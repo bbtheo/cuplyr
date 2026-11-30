@@ -629,8 +629,8 @@ lower_rename <- function(ast, source_ptr) {
 #' @keywords internal
 lower_join <- function(ast, source_ptr) {
   # Each side starts from the table `push_join()` recorded for it (none for a
-  # lazy join result, whose own join node holds its pointers): the fallback for
-  # a leaf without a pointer.
+  # lazy join result, whose own join node holds its pointers, or a lazy parquet
+  # read, whose scan reads the file): the fallback for a leaf without a pointer.
   left_ptr <- lower_and_execute(ast$left, .subset2(ast, "left_ptr") %||% source_ptr)
   right_ptr <- lower_and_execute(ast$right, .subset2(ast, "right_ptr") %||% source_ptr)
 

@@ -52,6 +52,9 @@ under the oldest one the input reads \verb{not shown (older CPU steps)}.
 history.
 \item A step that does not fit in 80 characters prints one argument per line.
 \item A join prints its right-hand plan under \verb{y:}.
+\item A table the plan uses more than once (a table joined with itself) prints at
+each use, each as the optimizer would treat that use alone, but runs once
+when the plan runs.
 }
 
 With \code{optimized = TRUE} the plan is what the optimizer made of the steps: the

@@ -532,19 +532,26 @@ zero_column_result <- function(.data, verb, n = NULL) {
 # Row count of `.data`, computing pending lazy operations to get it.
 # @keywords internal
 zero_column_nrow <- function(.data, verb) {
-  if (has_pending_ops(.data)) {
-    cuplyr_plan_break_notify(
-      verb, "a result with no columns keeps only its row count, so the pending steps run first",
-      data = .data
-    )
-    .data <- compute(.data)
-  }
+  .data <- zero_column_compute(.data, verb)
   n <- base_dim(.data)[1]
   if (is.na(n)) {
     stop("`", verb, "()` is not supported on a tbl_gpu with no columns ",
          "and an unknown number of rows.", call. = FALSE)
   }
   n
+}
+
+# `.data` with its pending steps run, for its row count.
+# @keywords internal
+zero_column_compute <- function(.data, verb) {
+  if (!has_pending_ops(.data)) {
+    return(.data)
+  }
+  cuplyr_plan_break_notify(
+    verb, "a result with no columns keeps only its row count, so the pending steps run first",
+    data = .data
+  )
+  compute(.data)
 }
 
 # Names and types of `node`, a verb's node over `input_node(.data)`, from the
@@ -864,6 +871,11 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
   # that reads x's data, so pending ops are computed first (as filter_impl()
   # does) and the join result stays lazy if either side is.
   prep <- row_slice_prepare(x, eligible = join_type %in% c("semi", "anti"))
+  if (!is_reference(prep$data, x)) {
+    # x ran at the verb: where y holds x's plan (y is x, or a step on it), it
+    # reads the computed table, so x's steps run once (#110)
+    y <- join_side_reuse(y, x, prep$data)
+  }
   x <- prep$data
 
   join_ast <- ast_join(
@@ -961,6 +973,29 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
   row_slice_finish(carry_frame_meta(out, x), prep)
 }
 
+# `y` with `x`'s pending plan replaced by `computed`, x's computed table: `y`
+# itself when it is the same table as `x` (same_pending_plan(); its own
+# metadata kept), else each place y's plan holds x's plan object over x's
+# pointer reads a source of the computed table. That source has x's schema, so
+# y's stored schema still is its plan's.
+# @keywords internal
+join_side_reuse <- function(y, x, computed) {
+  if (!has_pending_ops(y)) {
+    return(y)
+  }
+  if (same_pending_plan(x, y)) {
+    return(computed_tbl(y, .subset2(computed, "ptr"), .subset2(computed, "schema")))
+  }
+  ops <- .subset2(y, "lazy_ops")
+  source <- ast_source(current_schema(x), source_ptr = .subset2(computed, "ptr"))
+  new_ops <- plan_replace(ops, .subset2(y, "ptr"), .subset2(x, "lazy_ops"),
+                          .subset2(x, "ptr"), source)
+  if (!is_reference(new_ops, ops)) {
+    y$lazy_ops <- new_ops
+  }
+  y
+}
+
 # A join with a zero-column side (a cross join, or `by = character()`): cudf
 # sees no rows in such a table, so a side with no columns is replaced by a
 # one-column stand-in of its row count under a name neither side has, the
@@ -971,6 +1006,11 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
 push_join_zero_column <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
                                   multiple, unmatched, relationship, cross_by) {
   verb <- paste0(join_type, "_join")
+  # a table joined with itself runs once (#110)
+  if (same_pending_plan(x, y)) {
+    x <- zero_column_compute(x, verb)
+    y <- computed_tbl(y, .subset2(x, "ptr"), .subset2(x, "schema"))
+  }
 
   # Two zero-column sides: the answer is a row count, no GPU join needed. The
   # cross-product kinds (cross, `by = character()` mutating joins) skip it when

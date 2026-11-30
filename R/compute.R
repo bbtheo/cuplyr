@@ -75,10 +75,18 @@ compute.tbl_gpu <- function(x, ..., name = NULL) {
   }
 
   plan <- compute_plan(x, ops)
+  computed_tbl(x, plan$ptr, plan$schema)
+}
 
+# `x` with its pending plan run: the GPU table `ptr` with the plan's `schema`,
+# and the rest of x's metadata. compute() builds its result with it; a table
+# that is the same as one already computed (same_pending_plan(), #110) takes
+# that one's pointer and schema with it instead of running the plan again.
+# @keywords internal
+computed_tbl <- function(x, ptr, schema) {
   copy_frame_meta(new_tbl_gpu(
-    ptr = plan$ptr,
-    schema = plan$schema,
+    ptr = ptr,
+    schema = schema,
     lazy_ops = NULL,
     groups = .subset2(x, "groups"),
     exec_mode = .subset2(x, "exec_mode"),
@@ -112,13 +120,12 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
     .shared_run$fallbacks <- run_prev$fallbacks
     .shared_run$ptrs <- run_prev$ptrs
   }, add = TRUE)
-  shared <- plan_share(ops, .subset2(x, "ptr"))
+  plan <- plan_share_plan(ops, .subset2(x, "ptr"))
   defs <- NULL
   fallbacks <- NULL
-  if (is.null(shared)) {
+  if (is.null(plan)) {
     optimized <- optimize_ast(ops)
   } else {
-    plan <- plan_share_optimize(shared)
     optimized <- plan$main
     defs <- plan$defs
     fallbacks <- plan$fallbacks
@@ -331,6 +338,9 @@ has_pending_ops <- function(.data) {
 #'   history.
 #' * A step that does not fit in 80 characters prints one argument per line.
 #' * A join prints its right-hand plan under `y:`.
+#' * A table the plan uses more than once (a table joined with itself) prints at
+#'   each use, each as the optimizer would treat that use alone, but runs once
+#'   when the plan runs.
 #'
 #' With `optimized = TRUE` the plan is what the optimizer made of the steps: the
 #' columns nothing reads are left out, consecutive `mutate()` calls are fused,

@@ -1154,7 +1154,17 @@ eager path has nothing to share. A plan with no join node pays one walk of its
   definition with `optimize_with_barriers(body, required)`, `required` = the
   union over every occurrence of its stub of the `pruned` select on it (a bare
   stub: all columns). A filter only one consumer applies above the shared input
-  therefore runs on its result instead of being pushed into it.
+  therefore runs on its result instead of being pushed into it. The body is
+  optimized under that barrier rule alone, so a `mutate()` column no consumer
+  reads is still computed there (as dplyr evaluates it). Exception
+  (`plan_share_plan()`): a shared definition that is a bare parquet scan, every
+  occurrence of which has a filter directly on its stub (or on the pruning
+  select on it) that the reader takes predicates of (`scan_absorb_filter()`
+  on the scan pushes something), is not shared: `plan_share(exclude = )` cuts
+  again without it and each side reads the file with its own predicate
+  pushdown, as before sharing. One occurrence read unfiltered (or through a
+  filter the reader can't take, or with the pushdown off) keeps the single
+  read.
 - **Lower**: `lower_and_execute()`'s `"source"` case reads the `shared` field
   first and calls `lower_shared()`, which lowers the definition once, with the
   fallback pointer recorded for it (`.shared_run$fallbacks`), and caches the
@@ -1162,6 +1172,14 @@ eager path has nothing to share. A plan with no join node pays one walk of its
   `.shared_run` (nested runs) and makes `ptrs` fresh inside the
   `wrap_gpu_call()` expression, so an OOM retry never reads the first attempt's
   released tables. No lowering function frees or changes an input table.
+- **Computed at the verb**: a verb that computes one side of a join before the
+  plan runs (a grouped `.drop = FALSE` semi/anti join, F71's
+  `row_slice_prepare()`) gives `y` the result where y holds x's plan
+  (`join_side_reuse()`: y is x, or `plan_replace()` swaps x's plan object for a
+  source of the computed table). The CPU join routes (`join_route_to_fallback()`,
+  `nest_join()`, a zero-column join) compute a table joined with itself once
+  (`same_pending_plan()`, `gpu_fallback(computed = )`), but only when both sides
+  are the same table: a `y` derived from `x` still runs x's steps again there.
 
 ### Schemas of lazy plans (F68a)
 Recording a lazy verb and running a plan are linear in the plan's depth, so a
@@ -1313,7 +1331,8 @@ filter node with N predicates is already exactly one fused kernel.
   holds (never a copy: see "Plan sharing")
 - Each side's source pointer is recorded on the join node (`left_ptr`/`right_ptr`,
   the side table's `$ptr`; absent for a lazy join result, whose own join node
-  holds its pointers). `lower_join()` lowers a side with `left_ptr %||%
+  holds its pointers, and for a lazy `read_parquet_gpu()` table, whose `$ptr`
+  is NULL: its scan reads the file). `lower_join()` lowers a side with `left_ptr %||%
   source_ptr` as its fallback, so a side's ptr-less leaf finds its own table
 - Schema inference: `node_schema.ast_join` uses `build_join_schema()` in `R/join.R`
 - Right join (Phase 7 J4): native `gpu_right_join()` (`cudf::inner_join()` for

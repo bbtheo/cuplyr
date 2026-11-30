@@ -54,13 +54,16 @@ plan_key <- function(node, ptr) {
 #'
 #' @param ops The plan (an AST node)
 #' @param fallback The pointer the plan's lowering starts with (`x$ptr`)
-#' @return `NULL` when nothing is shared. Otherwise `list(main, defs, fallbacks)`:
-#'   the plan with each shared node replaced by a stub source (`shared = <id>`,
-#'   holding the node's schema), the shared nodes' own plans (themselves cut) in
-#'   consumer order, a definition before the ones it uses; and the fallback
-#'   pointer each definition is lowered with (`defs[[id]]`, `fallbacks[[id]]`).
+#' @param exclude Keys (`keys` of an earlier result) of nodes not to share:
+#'   each of their occurrences stays in the plan and runs on its own
+#' @return `NULL` when nothing is shared. Otherwise `list(main, defs, fallbacks,
+#'   keys)`: the plan with each shared node replaced by a stub source (`shared =
+#'   <id>`, holding the node's schema), the shared nodes' own plans (themselves
+#'   cut) in consumer order, a definition before the ones it uses; the fallback
+#'   pointer each definition is lowered with (`defs[[id]]`, `fallbacks[[id]]`);
+#'   and the key naming each shared node.
 #' @keywords internal
-plan_share <- function(ops, fallback = NULL) {
+plan_share <- function(ops, fallback = NULL, exclude = character()) {
   if (!plan_has_join(ops)) return(NULL)
 
   counts <- new.env(hash = TRUE, parent = emptyenv())     # key -> parent edges
@@ -96,6 +99,7 @@ plan_share <- function(ops, fallback = NULL) {
   visit(ops, fallback)
 
   shared_key <- created[vapply(created, function(k) counts[[k]] >= 2L, logical(1))]
+  shared_key <- shared_key[!shared_key %in% exclude]
   if (length(shared_key) == 0L) return(NULL)
 
   # `created` is post-order (children first): reversed, a node comes before the
@@ -124,7 +128,8 @@ plan_share <- function(ops, fallback = NULL) {
   list(
     main = cut(ops, fallback),
     defs = lapply(shared_key, function(k) cut(nodes[[k]], fallbacks[[k]][[1L]], top = TRUE)),
-    fallbacks = lapply(shared_key, function(k) fallbacks[[k]][[1L]])
+    fallbacks = lapply(shared_key, function(k) fallbacks[[k]][[1L]]),
+    keys = shared_key
   )
 }
 
@@ -166,6 +171,85 @@ plan_stub_needs <- function(plan, need) {
     }
   }
   need
+}
+
+#' Cut and optimize a plan that uses a subtree more than once
+#'
+#' `plan_share()` and `plan_share_optimize()`, with one exception: a shared
+#' parquet scan that every one of its uses filters (a filter directly on its
+#' stub, or on the select on the stub, in the optimized plans) with a filter
+#' the reader takes predicates of is not shared. Each use then reads the file
+#' with its own predicates pushed into the read, as it did before plans were
+#' shared; one read without predicates would bring every row to the device.
+#' When any use reads the scan unfiltered (or with a filter the reader can't
+#' take, or with the pushdown off), one read serves them all (never more rows
+#' than that use reads alone).
+#'
+#' @param ops The plan (an AST node)
+#' @param fallback The pointer the plan's lowering starts with (`x$ptr`)
+#' @return `NULL` when nothing is shared (optimize `ops` as usual), else
+#'   `plan_share_optimize()`'s result
+#' @keywords internal
+plan_share_plan <- function(ops, fallback = NULL) {
+  shared <- plan_share(ops, fallback)
+  if (is.null(shared)) return(NULL)
+  plan <- plan_share_optimize(shared)
+
+  scans <- lapply(shared$defs, function(d) {
+    if (identical(.subset2(d, "type"), "source") && !is.null(.subset2(d, "scan"))) d
+  })
+  filtered <- !vapply(scans, is.null, logical(1))
+  if (!any(filtered) || !scan_pushdown_enabled()) return(plan)
+  for (p in c(list(plan$main), plan$defs)) filtered <- plan_stub_filtered(p, filtered, scans)
+  apart <- shared$keys[filtered]
+  if (length(apart) == 0L) return(plan)
+
+  # (a scan is a leaf: leaving it out changes no other shared node)
+  shared <- plan_share(ops, fallback, exclude = apart)
+  if (is.null(shared)) NULL else plan_share_optimize(shared)
+}
+
+# `filtered` (a logical by stub id) with FALSE for each shared parquet scan
+# (`scans[[id]]`, the scan source) that `plan` reads without a filter directly
+# on its stub, or on the select on the stub, that would push predicates into the
+# read (scan_absorb_filter()). After the cut a plan is a tree: one walk.
+# @keywords internal
+plan_stub_filtered <- function(plan, filtered, scans) {
+  pushes <- function(filter, scan) {
+    if (!identical(.subset2(filter, "type"), "filter")) return(FALSE)
+    on_scan <- ast_filter_like(filter, scan, .subset2(filter, "predicates"))
+    !is_reference(scan_absorb_filter(on_scan), on_scan)
+  }
+  # (each entry: a node, its parent and its grandparent)
+  pending <- list(list(plan, NULL, NULL))
+  while (length(pending) > 0L) {
+    item <- pending[[length(pending)]]
+    pending[[length(pending)]] <- NULL
+    node <- item[[1L]]
+    above <- item[[2L]]
+    above2 <- item[[3L]]
+    while (!is.null(node)) {
+      type <- .subset2(node, "type")
+      if (identical(type, "source")) {
+        id <- .subset2(node, "shared")
+        if (!is.null(id) && filtered[[id]]) {
+          filter <- if (identical(.subset2(above, "type"), "select")) above2 else above
+          if (!pushes(filter, scans[[id]])) filtered[[id]] <- FALSE
+        }
+        break
+      }
+      if (identical(type, "join")) {
+        pending[[length(pending) + 1L]] <- list(.subset2(node, "right"), node, above)
+        next_node <- .subset2(node, "left")
+      } else {
+        next_node <- .subset2(node, "input")
+      }
+      above2 <- above
+      above <- node
+      node <- next_node
+    }
+  }
+  filtered
 }
 
 #' Optimize a cut plan and its shared definitions
@@ -216,6 +300,41 @@ plan_restub <- function(node, schemas) {
     if (!is_reference(new_child, child)) node[[f]] <- new_child
   }
   node
+}
+
+# Are `x` and `y` the same table for running: the same pending plan object
+# over the same base pointer (their metadata, groups say, may differ)? Then
+# running one is running the other.
+# @keywords internal
+same_pending_plan <- function(x, y) {
+  has_pending_ops(x) && has_pending_ops(y) &&
+    is_reference(.subset2(x, "lazy_ops"), .subset2(y, "lazy_ops")) &&
+    is_reference(.subset2(x, "ptr"), .subset2(y, "ptr"))
+}
+
+# `node`, a plan whose leaves fall back to `ptr`, with every occurrence of the
+# plan object `target` under the fallback `target_ptr` (the same evaluation as
+# `plan_share()` names it) replaced by `replacement`. Nodes on the way to a
+# replaced one are rebuilt; the rest stay the same object.
+# @keywords internal
+plan_replace <- function(node, ptr, target, target_ptr, replacement) {
+  done <- new.env(hash = TRUE, parent = emptyenv())  # (a node reached twice)
+  walk <- function(node, ptr) {
+    if (is_reference(node, target) && is_reference(ptr, target_ptr)) return(replacement)
+    key <- plan_key(node, ptr)
+    hit <- done[[key]]
+    if (!is.null(hit)) return(hit)
+    for (f in plan_child_fields) {
+      child <- .subset2(node, f)
+      if (is.null(child)) next
+      child_ptr <- if (identical(f, "input")) ptr else .subset2(node, paste0(f, "_ptr")) %||% ptr
+      new_child <- walk(child, child_ptr)
+      if (!is_reference(new_child, child)) node[[f]] <- new_child
+    }
+    done[[key]] <- node
+    node
+  }
+  walk(node, ptr)
 }
 
 # The definitions, their fallback pointers and result pointers of the run being

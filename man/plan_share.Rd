@@ -4,19 +4,21 @@
 \alias{plan_share}
 \title{Find the subtrees a plan uses more than once and cut them out}
 \usage{
-plan_share(ops, fallback = NULL)
+plan_share(ops, fallback = NULL, exclude = character())
 }
 \arguments{
 \item{ops}{The plan (an AST node)}
 
 \item{fallback}{The pointer the plan's lowering starts with (\code{x$ptr})}
+
+\item{exclude}{Keys (\code{keys} of an earlier result) of nodes not to share:
+each of their occurrences stays in the plan and runs on its own}
 }
 \value{
-\code{NULL} when nothing is shared. Otherwise \code{list(main, defs, fallbacks)}:
-the plan with each shared node replaced by a stub source (\verb{shared = <id>},
-holding the node's schema), the shared nodes' own plans (themselves cut) in
-consumer order, a definition before the ones it uses; and the fallback
-pointer each definition is lowered with (\code{defs[[id]]}, \code{fallbacks[[id]]}).
+\code{NULL} when nothing is shared. Otherwise \code{list(main, defs, fallbacks, keys)}: the plan with each shared node replaced by a stub source (\verb{shared = <id>}, holding the node's schema), the shared nodes' own plans (themselves
+cut) in consumer order, a definition before the ones it uses; the fallback
+pointer each definition is lowered with (\code{defs[[id]]}, \code{fallbacks[[id]]});
+and the key naming each shared node.
 }
 \description{
 A table a user joins twice is one plan object that two places of the plan

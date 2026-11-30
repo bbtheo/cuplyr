@@ -394,8 +394,9 @@ ast_rename <- function(input, old_names, new_names, positions = NULL) {
 #' @param cross_by `TRUE` for dplyr's deprecated `by = character()` cross
 #'   spelling (`by` is then the empty spec; see `lower_cross_by_join()`)
 #' @param left_ptr,right_ptr The GPU table each side's plan starts from
-#'   (`push_join()` gives each side table's `$ptr`), or `NULL` for a side that
-#'   is a lazy join result (its own join node holds its pointers). The lowering
+#'   (`push_join()` gives each side table's `$ptr`), or `NULL` for a side
+#'   without one: a lazy join result (its own join node holds its pointers) or
+#'   a lazy `read_parquet_gpu()` table (its scan reads the file). The lowering
 #'   fallback for that side's plan; the fields exist only when non-`NULL`.
 #' @return An ast_join node
 #' @keywords internal
