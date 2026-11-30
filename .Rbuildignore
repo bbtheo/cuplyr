@@ -44,4 +44,3 @@
 ^conda$
 ^conda/
 ^vignettes/.*\.Rmd\.orig$
-^\.Rinstignore$
