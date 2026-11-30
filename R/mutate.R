@@ -216,11 +216,16 @@
 #'         `POSIXct` column (of an integer or logical one, on the CPU), and
 #'         `min()`/`max()` of a string column under the collation rule of the
 #'         comparisons above. On the GPU, `mean()` and `median()` of a
-#'         `POSIXct` give a `POSIXct` in the column's time zone, rounded to a
-#'         whole microsecond (half away from zero), where dplyr keeps the
-#'         exact value. Those of a `Date` give a `Date` floored to a whole
-#'         day, with a `cuplyr_warning_fractional_date` warning naming the
-#'         columns, where dplyr keeps the fractional `Date`.
+#'         `POSIXct` give a `POSIXct` in the column's time zone. They are
+#'         computed in double precision on the column's microseconds since
+#'         1970, then rounded to a whole microsecond, half away from zero,
+#'         where dplyr keeps the exact value. Because of the double precision,
+#'         a `mean()` over about a million rows or more can differ from dplyr's
+#'         by a few microseconds (tens, around ten million rows), and a
+#'         half-microsecond tie after 2112 or before 1827 can round to even.
+#'         Those of a `Date` give a `Date` floored to a whole day, where dplyr
+#'         keeps the fractional `Date`; when a result had a fraction, a
+#'         `cuplyr_warning_fractional_date` warning names the output columns.
 #'         `sum()` of an integer or logical is an
 #'         integer, as in dplyr. When a sum leaves the integer range dplyr
 #'         returns a double (for the whole column, and for any expression

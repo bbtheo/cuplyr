@@ -19,6 +19,6 @@
 }
 \description{
 \code{tbl_gpu} method for dplyr's \code{\link[dplyr:explain]{dplyr::explain()}} generic. cuplyr has no query
-language apart from the plan, so it prints the same text as \link[=show_query.tbl_gpu]{show_query()};
+language apart from the plan, so it prints the same text as \code{\link[=show_query.tbl_gpu]{show_query()}};
 see there for the format. Nothing is executed.
 }
