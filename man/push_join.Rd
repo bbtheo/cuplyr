@@ -49,7 +49,7 @@ as-is because it is built around a single \code{.data} input: it reads exactly
 one \code{exec_mode}/\code{ptr}/\code{schema} to decide the schedule. A join has two
 independent inputs (\code{x}/\code{y}) whose \emph{either} side being lazy forces the
 whole join lazy (mirroring the pre-unification behavior), and whose eager
-execution needs both sides' pointers anchored -- see \code{join_input_node()}.
+execution needs both sides' pointers recorded -- see \code{join_input_node()}.
 }
 \details{
 Groups: every dplyr join ends with \code{dplyr_reconstruct(out, x)}, so

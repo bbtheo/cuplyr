@@ -75,10 +75,18 @@ compute.tbl_gpu <- function(x, ..., name = NULL) {
   }
 
   plan <- compute_plan(x, ops)
+  computed_tbl(x, plan$ptr, plan$schema)
+}
 
+# `x` with its pending plan run: the GPU table `ptr` with the plan's `schema`,
+# and the rest of x's metadata. compute() builds its result with it; a table
+# that is the same as one already computed (same_pending_plan(), #110) takes
+# that one's pointer and schema with it instead of running the plan again.
+# @keywords internal
+computed_tbl <- function(x, ptr, schema) {
   copy_frame_meta(new_tbl_gpu(
-    ptr = plan$ptr,
-    schema = plan$schema,
+    ptr = ptr,
+    schema = schema,
     lazy_ops = NULL,
     groups = .subset2(x, "groups"),
     exec_mode = .subset2(x, "exec_mode"),
@@ -103,8 +111,25 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
   on.exit(.schema_memo$plain <- memo_prev, add = TRUE)
   schema_memo_open()
 
-  # Run optimizer and execute
-  optimized <- optimize_ast(ops)
+  # A subtree the plan uses more than once (a self-join) is cut out and run
+  # once (R/plan-share.R); a plan without a join pays one chain walk.
+  run_prev <- list(defs = .shared_run$defs, fallbacks = .shared_run$fallbacks,
+                   ptrs = .shared_run$ptrs)
+  on.exit({
+    .shared_run$defs <- run_prev$defs
+    .shared_run$fallbacks <- run_prev$fallbacks
+    .shared_run$ptrs <- run_prev$ptrs
+  }, add = TRUE)
+  plan <- plan_share_plan(ops, .subset2(x, "ptr"))
+  defs <- NULL
+  fallbacks <- NULL
+  if (is.null(plan)) {
+    optimized <- optimize_ast(ops)
+  } else {
+    optimized <- plan$main
+    defs <- plan$defs
+    fallbacks <- plan$fallbacks
+  }
   # The stored schema (R/execute.R `current_schema()`) is the plan's output
   # schema with its factor levels and POSIXct zones: every writer of
   # `lazy_ops` stores what `infer_schema_full(lazy_ops)` would give.
@@ -132,6 +157,10 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
   # errors pass through as lowering raised them (`reword = FALSE`), as they
   # did before F58.
   new_ptr <- wrap_gpu_call("compute", reword = FALSE, {
+    # (fresh for each attempt: a retry must not read the first one's tables)
+    .shared_run$defs <- defs
+    .shared_run$fallbacks <- fallbacks
+    .shared_run$ptrs <- if (!is.null(defs)) new.env(parent = emptyenv())
     ptr <- lower_and_execute(optimized, .subset2(x, "ptr"))
     if (is.null(reorder)) ptr else gpu_select(ptr, reorder)
   })
@@ -309,6 +338,11 @@ has_pending_ops <- function(.data) {
 #'   history.
 #' * A step that does not fit in 80 characters prints one argument per line.
 #' * A join prints its right-hand plan under `y:`.
+#' * A table the plan uses more than once (a table joined with itself) prints at
+#'   each use, each as the optimizer would treat that use alone, but runs once
+#'   when the plan runs. A parquet scan that every use filters on columns the
+#'   reader can filter by, and whose read can't round a value, is the exception:
+#'   each use reads the file with its own filter.
 #'
 #' With `optimized = TRUE` the plan is what the optimizer made of the steps: the
 #' columns nothing reads are left out, consecutive `mutate()` calls are fused,

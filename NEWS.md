@@ -1,5 +1,19 @@
 # cuplyr (development version)
 
+* `inner_join()` and the other joins of a lazy table with itself (or of a
+  table joined again further up the plan) run the shared steps once at
+  `collect()` or `compute()`, as dplyr evaluates a table once, so a warning of
+  such a step, like an integer overflow in `mutate()`, comes once. A lazy
+  `read_parquet_gpu()` table joined with itself is read once; if every use
+  filters it with a condition the reader can apply and none reads a DECIMAL or
+  nanosecond timestamp column, each use reads the file with its own filter
+  instead. Pipelines written separately stay two evaluations, as in dplyr.
+  Steps that cuplyr runs when a verb is called, before `collect()`, can still
+  run twice: for example the input of a step that runs on the CPU, of
+  `nest_join()` when `y` is built from `x`, or of `semi_join()` on a grouped
+  table with `.drop = FALSE`, and a table given twice to a set operation,
+  `rows_*()`, `bind_rows()` or `bind_cols()`. Results are unchanged (#110).
+
 * `case_when()` with a bare `NA` or other one-value condition (`NA ~ x`,
   `TRUE ~ x`) now gives dplyr's result and its size-1 deprecation warning,
   and a condition that isn't logical gives dplyr's error. `if_else()`,
@@ -29,6 +43,7 @@
 * `write_parquet_gpu()` refuses a `row_group_size` above the largest integer
   (`.Machine$integer.max`) with a `cuplyr_error_parquet` instead of writing row
   groups of the default size after a coercion warning (#34).
+
 * `filter()`, `mutate()`, `summarise()`, `count()` and other verbs spend less
   time in R on each call. On a 1,000-row table, `filter()` takes about 11% less
   time, `mutate()` 19% and a grouped `summarise()` 8%; a lazy chain of

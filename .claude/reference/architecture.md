@@ -1161,6 +1161,69 @@ execution path for every AST node in both schedules — there are no
 separate eager/lazy implementations (`*_lazy()`/`*_one()` functions) per
 verb any more.
 
+### Plan sharing (#110)
+A table a lazy plan uses more than once (a self-join, a table joined again
+further up) runs once per `collect()`/`compute()`, as dplyr evaluates a data
+frame once however often it is used. Only `compute_plan()` does this
+(`R/plan-share.R`); `explain()`/`show_query()` print the plan as written and the
+eager path has nothing to share. A plan with no join node pays one walk of its
+`$input` chain.
+- **Detection**: `plan_share(ops, fallback)` walks the plan as a DAG. "The
+  same step" means the same R object: a join side is the plan object the user's
+  table holds (`join_input_node()` returns `tbl$lazy_ops` unchanged, never a
+  copy), so `x <- mutate(t, ...); inner_join(x, x)` holds one object twice,
+  while two pipelines written separately (the same text typed twice, or two
+  `read_parquet_gpu()` calls on one file) are two objects and stay two
+  evaluations, as in dplyr. Nothing is compared by content (no `identical()`:
+  equal content is not "the same verb call"). A node is keyed by `obj_address()`
+  plus the address of the fallback pointer in effect (`x$ptr` at the root, a
+  join side's `left_ptr`/`right_ptr` when it has one, as `lower_join()` uses
+  them); a key reached through two or more parent edges is shared and its
+  children are walked on the first visit only. A source that does no work (it
+  has a `source_ptr`, or no scan) never is.
+- **Cut**: every occurrence becomes a stub `ast_source(<schema>, shared = id)`;
+  the shared bodies (themselves cut) are listed in consumer order.
+- **Optimize**: `plan_share_optimize()` optimizes the main plan, then each
+  definition with `optimize_with_barriers(body, required)`, `required` = the
+  union over every occurrence of its stub of the `pruned` select on it (a bare
+  stub: all columns). A filter only one consumer applies above the shared input
+  therefore runs on its result instead of being pushed into it. The body is
+  optimized under that barrier rule alone, so a `mutate()` column no consumer
+  reads is still computed there (as dplyr evaluates it). Exception
+  (`plan_share_plan()`): a shared definition that is a bare parquet scan, every
+  occurrence of which has a filter directly on its stub (or on the pruning
+  select on it) that the reader takes predicates of (`scan_absorb_filter()`
+  on the scan pushes something), is not shared: `plan_share(exclude = )` cuts
+  again without it and each side reads the file with its own predicate
+  pushdown, as before sharing. One occurrence read unfiltered (or through a
+  filter the reader can't take, or with the pushdown off) keeps the single
+  read, and so does a scan whose read may round a value
+  (`parquet_scan_may_round()`: a DECIMAL32/64/128 or TIMESTAMP_NANOSECONDS file
+  type among the columns the optimized definition's scan reads, the only
+  sources of the reader's `lossy` flag): each read would raise the precision
+  warning (`parquet_raise_read_issues()`).
+- **Lower**: `lower_and_execute()`'s `"source"` case reads the `shared` field
+  first and calls `lower_shared()`, which lowers the definition once, with the
+  fallback pointer recorded for it (`.shared_run$fallbacks`), and caches the
+  pointer in `.shared_run$ptrs`. `compute_plan()` saves/restores
+  `.shared_run` (nested runs) and makes `ptrs` fresh inside the
+  `wrap_gpu_call()` expression, so an OOM retry never reads the first attempt's
+  released tables. No lowering function frees or changes an input table.
+- **Computed at the verb**: a verb that computes one side of a join before the
+  plan runs (a grouped `.drop = FALSE` semi/anti join, F71's
+  `row_slice_prepare()`) gives `y` the result where y holds x's plan
+  (`join_side_reuse()`: y is x, or `plan_replace()` swaps x's plan object for a
+  source of the computed table). The CPU join routes (`join_route_to_fallback()`,
+  `nest_join()`, a zero-column join) compute a table joined with itself once
+  (`same_pending_plan()`, `gpu_fallback(computed = )`), but only when both sides
+  are the same table: a `y` derived from `x` still runs x's steps again there.
+- **Not covered**: a step a verb runs on the spot (F71's compute of a grouped
+  `.drop = FALSE` input in `filter()`/`semi_join()`/`anti_join()` when `y`
+  holds only part of x's plan, a CPU-fallback step, a CPU join route with `y`
+  derived from `x`) runs there and again where the plan uses it; set
+  operations and `rows_*()` with the same table on both sides run it twice.
+  NEWS says so.
+
 ### Schemas of lazy plans (F68a)
 Recording a lazy verb and running a plan are linear in the plan's depth, so a
 pipeline of any length costs the same per verb:
@@ -1307,8 +1370,13 @@ evaluates it as a single `gpu_filter_expr()`/`compute_column()` kernel, so a
 filter node with N predicates is already exactly one fused kernel.
 
 ### Join-Specific Notes
-- Lazy joins build `ast_join` with two inputs
-- Source pointers attached via `set_ast_source_ptr()` before lowering
+- Lazy joins build `ast_join` with two inputs, each the plan object its table
+  holds (never a copy: see "Plan sharing")
+- Each side's source pointer is recorded on the join node (`left_ptr`/`right_ptr`,
+  the side table's `$ptr`; absent for a lazy join result, whose own join node
+  holds its pointers, and for a lazy `read_parquet_gpu()` table, whose `$ptr`
+  is NULL: its scan reads the file). `lower_join()` lowers a side with `left_ptr %||%
+  source_ptr` as its fallback, so a side's ptr-less leaf finds its own table
 - Schema inference: `node_schema.ast_join` uses `build_join_schema()` in `R/join.R`
 - Right join (Phase 7 J4): native `gpu_right_join()` (`cudf::inner_join()` for
   matched pairs + a `filtered_join` anti-join for unmatched-y rows), NOT a
@@ -1640,7 +1708,7 @@ At 1e3 rows a verb is almost all R (the kernel is 0.04-0.13 ms of a 0.4-0.5 ms e
 - **summarise()** (#126): a bare `n()` dot (symbol head, no argument) is part of `summarise_simple_plan()` too (`summarise_dot_is_plain_n()`: the aggregation `parse_aggregations()` makes for it), so `summarise(m = mean(z), n = n())` skips the general steps (`count()` and `tally()` don't take this `n()` shortcut: `build_count_agg_call()` returns `quote(dplyr::n())`, which `summarise_dot_is_plain_n()` rejects on purpose, and `test-126-summarise-n.R` asserts that; a computed key of `count()`/`add_count()`/`distinct()` still takes the plain-dot parse, through `parse_key_ir()` -> `ir_parse_quo()`, and `tally()` has no key, so it gains from the frame walk only); `summarise_simple_cpu()` answers a FLOAT64 column at once (every simple reducer lists it in `ir_native_arg_types`); and when every dot is `fn(<column>)` (`summarise_dots_all_simple()`, quosures only) `summarise_impl()` skips `summarise_missing_column_check()`, `impure_const_call_text()` and `colwise_rewrite_dots()`, which have nothing to find in a dot that reads a column of the table under a symbol head (a dot with `n()` still runs them).
 - **summarise()**: `summarise_simple_dot()` recognises `fn(<column>)` (symbol head from `summarise_simple_fns`, one unnamed symbol argument naming a column): for such a dot the na.rm/shape extraction, the temp-column step and `parse_aggregations()` are the identity, so `summarise_core()` builds the aggregation directly (`summarise_simple_aggregations()`), and `summarise_dots_parseable()` decides it from the column's type alone (timestamp, factor, `ir_type_gate()`: `summarise_simple_cpu()`); `summarise_simple_plan()` gives the aggregations and that verdict in one pass for an all-simple call, which `summarise_impl()` uses instead of calling both. `summarise_impl()` builds those aggregations once (`simple_aggs`: they read a column, so they skip `summarise_has_constant_agg()`, and `summarise_core(simple_aggs =)` reuses them); `summarise_is_bare_n()` replaces the `quo_text()` test for `n()`; `retry_on_sum_overflow()` spells its two class names (`rlang::inject()` only for another).
 - **push_op() and results**: `propagate_groups()` returns `character()` for no groups; `propagate_schema_meta()` returns after the two NULL-slot assignments when the input has no factor levels or zones and a mutate makes no POSIXct (`node_outputs_posixct()`); `push_op()` gives a table with only names/class attributes (the usual one) its bare data.frame class through `new_tbl_gpu(bare_df =)` instead of a second copy in `carry_frame_meta()`, which answers such a table without `frame_meta()` for every other caller; `set_diff()`/`set_intersect()` return an empty `x` at once; `mutate_needs_select()` and `check_droppable_groups()` return at once for one output name / no dropped column. Fields of AST nodes and tables are read with `.subset2()` on the per-call path (`$` dispatches).
-- **Lazy compute** (R/optimizer.R): `settled_chain()` recognises a segment that is a chain of filters and mutates (none empty) on a source, whose filters read only their input's columns and whose requirement leaves nothing to drop: every output column required, or (a barrier's narrower requirement, F99) a requirement that, walked down the chain, keeps every source column, covers every predicate and every mutate output. `push_down_projections()` provably leaves such a chain as it is and `prune_dead_columns()` keeps every expression, so `optimize_segment()` skips the first and replaces the second by `settled_prune()`, which repeats the pass's only change: `exprs[keep]` drops the expression list's parse-time attributes (`dot_order`, `has_window`, ...), names kept. With no mutate or filter directly on a mutate or filter (`settled_chain()` gives 2L) no later pass applies either, and `optimize_with_barriers()` returns `settled_prune()` at once; a barrier node whose input comes back as the same object is not copied. Anything else runs every pass as before. `test-perf-F68b-lazy.R` compares the result with the five passes on random chains and with `optimize_ast()` with the shortcut mocked off on verb-built plans (same plan, `explain()` text and result). `set_ast_source_ptr()` (a join side's pending plan) reads node fields with `.subset2()`; it still copies the path down to the source, so recording a join grows with the depth of a pending plan (about 2.5 us per node: 0.61 ms at 120 nodes against 0.30 at 3).
+- **Lazy compute** (R/optimizer.R): `settled_chain()` recognises a segment that is a chain of filters and mutates (none empty) on a source, whose filters read only their input's columns and whose requirement leaves nothing to drop: every output column required, or (a barrier's narrower requirement, F99) a requirement that, walked down the chain, keeps every source column, covers every predicate and every mutate output. `push_down_projections()` provably leaves such a chain as it is and `prune_dead_columns()` keeps every expression, so `optimize_segment()` skips the first and replaces the second by `settled_prune()`, which repeats the pass's only change: `exprs[keep]` drops the expression list's parse-time attributes (`dot_order`, `has_window`, ...), names kept. With no mutate or filter directly on a mutate or filter (`settled_chain()` gives 2L) no later pass applies either, and `optimize_with_barriers()` returns `settled_prune()` at once; a barrier node whose input comes back as the same object is not copied. Anything else runs every pass as before. `test-perf-F68b-lazy.R` compares the result with the five passes on random chains and with `optimize_ast()` with the shortcut mocked off on verb-built plans (same plan, `explain()` text and result). Recording a join does not copy a side's pending plan (the side's pointer goes on the join node), so it costs the same at any depth.
 
 ### Per-call R cost: the F110 shortcuts
 F68b's per-call cost came back up by ~20% at 1e3 rows (filter 0.34 -> 0.41 ms, mutate 0.38 -> 0.45, grouped summarise 0.38 -> 0.45) as F70/F75/F77/F80/F82 each added a screen that ran on every verb. F110 applies the F68b rules to them (tests: `test-F110-shortcuts.R` compares each with the general path; `test-parity-F110-verb-cost.R` times the verbs against dplyr's own, `test-parity-F110-invalidation.R` guards the no-cache rule). No result is cached across calls: a function head is still looked up from the quosure's env on every call (F77), purity is still decided per call (F75).

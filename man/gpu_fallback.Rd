@@ -13,7 +13,8 @@ gpu_fallback(
   detail = NULL,
   reason = detail,
   expr = NA_character_,
-  also = NULL
+  also = NULL,
+  computed = NULL
 )
 }
 \arguments{
@@ -50,6 +51,11 @@ fault (\code{NA}: the call as a whole goes).}
 \item{also}{A second \code{tbl_gpu} (the \code{y} of a join, set operation or
 \verb{rows_*()}; or a list of them) the fallback collects too: its size is added
 to the notice. It must not have pending operations (compute it first).}
+
+\item{computed}{\code{.data} with its pending operations already run, or \code{NULL}
+(the default: they run here). A two-table route whose \code{y} is the same table
+as \code{.data} passes \code{y}'s computed table (\code{fallback_same_side()}), so the
+table's steps run once; \code{.data} itself still gives the result's history.}
 }
 \value{
 Either a new \code{tbl_gpu} (grouping, execution mode, and factor
