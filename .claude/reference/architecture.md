@@ -201,7 +201,7 @@ slice and saves nothing. Nullability is set per column
 column OPTIONAL where a single write marks a column without a null mask REQUIRED.
 Hooks for tests: `parquet_write_slice_bytes()`, `parquet_last_write()` (slices,
 slice_rows, row_group_rows, nrow, table_bytes) and `parquet_footer_layout(path)`
-(the footer parsed through libcudf's `hybrid_scan_reader`, `src/parquet_layout_hook.cpp`).
+(the footer parsed through libcudf's `hybrid_scan_reader`, `inst/binding/src/parquet_layout_hook.cpp`).
 C++ reports conversions through attributes on the
 returned pointer (`lossy`, `u64_over`, ...) and R raises. libcudf erases `ARROW:schema` from the key-values
 it returns, so `footer_arrow_schema()` finds it in the footer bytes and `parquet_arrow_tz()`
