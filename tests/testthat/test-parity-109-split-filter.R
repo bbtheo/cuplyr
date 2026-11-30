@@ -354,3 +354,53 @@ test_that("a file whose statistics went bad after it was opened still fails with
   expect_identical(p109_filters(res$plan), "filter(id > 6L | is.na(i))")
   expect_true("cuplyr_error_parquet_schema_changed" %in% res$err)
 })
+
+test_that("a split filter over stored NA values, integer64 and POSIXct gives the file's rows", {
+  skip_if_no_gpu()
+  # R's NA value stored as a plain number (written by arrow): the reader sees it
+  # as a value, the read makes it missing
+  p <- pq_fixture("arrow_r_na_sentinels.parquet")
+  eager <- tibble::as_tibble(collect(read_parquet_gpu(p, lazy = FALSE)))
+  pipes <- list(
+    i_lt = function(x) filter(x, i < 0L, id %in% 1:4),
+    i_le_and = function(x) filter(x, i <= 1L & id %in% 1:4),
+    i_ne = function(x) filter(x, i != 1L, id %in% 1:4),
+    i_notna = function(x) filter(x, !is.na(i), id %in% 1:4),
+    i_flip = function(x) filter(x, 0L > i, id %in% 1:4)
+  )
+  if (requireNamespace("bit64", quietly = TRUE)) {
+    pipes <- c(pipes, list(
+      b_lt = function(x) filter(x, b < 0L, id %in% 1:4),
+      b_ne = function(x) filter(x, b != 1, id %in% 1:4),
+      b_notna = function(x) filter(x, !is.na(b), id %in% 1:4)
+    ))
+  }
+  for (nm in names(pipes)) {
+    q <- pipes[[nm]](read_parquet_gpu(p, lazy = TRUE))
+    lines <- p109_plan(q)
+    expect_length(p109_reader(lines), 1L)
+    expect_length(p109_filters(lines), 1L)
+    expect_match(p109_filters(lines), "^filter\\(id %in% .*\\)$", info = nm)
+    off <- withr::with_options(list(cuplyr.parquet_pushdown = FALSE),
+                               collect(pipes[[nm]](read_parquet_gpu(p, lazy = TRUE))))
+    expect_identical(collect(q)$id, pipes[[nm]](eager)$id, info = nm)
+    expect_identical(off$id, pipes[[nm]](eager)$id, info = nm)
+  }
+
+  skip_if_not_installed("bit64")
+  t0 <- as.POSIXct("2024-05-06 07:08:09", tz = "UTC")
+  df <- tibble::tibble(
+    id = 1:40,
+    k = bit64::as.integer64(c(1:39, NA)) * bit64::as.integer64(1e10),
+    ts = t0 + c(seq(0, 3800, by = 100), NA),
+    d = c(seq(-2, 1.8, by = 0.1), NaN)
+  )
+  for (pipe in list(
+    function(x) filter(x, k >= bit64::as.integer64(2e11), d > 0),
+    function(x) filter(x, k != bit64::as.integer64(3e10) & d < 1),
+    function(x) filter(x, ts < as.POSIXct("2024-05-06 07:30:00", tz = "UTC"), !is.na(d)),
+    function(x) filter(x, !is.na(ts), !is.na(k), d >= 0.5)
+  )) {
+    p109_same(df, pipe, "integer64 / POSIXct", row_group_size = 10L)
+  }
+})
