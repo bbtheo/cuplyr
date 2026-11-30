@@ -15,7 +15,9 @@ ast_join(
   multiple = "all",
   unmatched = "drop",
   relationship = NULL,
-  cross_by = FALSE
+  cross_by = FALSE,
+  left_ptr = NULL,
+  right_ptr = NULL
 )
 }
 \arguments{
@@ -45,6 +47,12 @@ execution, see \code{check_join_cardinality()} in \code{R/join.R})}
 
 \item{cross_by}{\code{TRUE} for dplyr's deprecated \code{by = character()} cross
 spelling (\code{by} is then the empty spec; see \code{lower_cross_by_join()})}
+
+\item{left_ptr, right_ptr}{The GPU table each side's plan starts from
+(\code{push_join()} gives each side table's \verb{$ptr}), or \code{NULL} for a side
+without one: a lazy join result (its own join node holds its pointers) or
+a lazy \code{read_parquet_gpu()} table (its scan reads the file). The lowering
+fallback for that side's plan; the fields exist only when non-\code{NULL}.}
 }
 \value{
 An ast_join node

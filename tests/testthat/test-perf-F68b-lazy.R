@@ -252,28 +252,10 @@ test_that("current_schema() checks a lazy plan exactly when check_schema_cache_o
   }
 })
 
-# set_ast_source_ptr() as it was before F68b (round 3 reads fields with
-# .subset2(); the answers must not change).
-f68b_set_ast_source_ptr_ref <- function(node, ptr) {
-  if (is.null(node)) return(NULL)
-  if (is.null(ptr)) return(node)
-  if (node$type == "source") {
-    if (is.null(node$source_ptr)) node$source_ptr <- ptr
-    return(node)
-  }
-  if (!is.null(node$input)) {
-    node$input <- f68b_set_ast_source_ptr_ref(node$input, ptr)
-  }
-  if (!is.null(node$left)) {
-    node$left <- f68b_set_ast_source_ptr_ref(node$left, ptr)
-  }
-  if (!is.null(node$right)) {
-    node$right <- f68b_set_ast_source_ptr_ref(node$right, ptr)
-  }
-  node
-}
-
-test_that("set_ast_source_ptr() attaches pointers as before, on every plan shape", {
+# A join side keeps the plan object the user's table holds (no copy); the join
+# node records each side table's pointer, which lower_join() hands to the side's
+# lowering as its fallback.
+test_that("a join records each side's pointer on every plan shape", {
   skip_if_no_gpu()
   set.seed(3)
   df <- data.frame(g = sample.int(4L, 20, TRUE), x = runif(20), y = runif(20))
@@ -286,27 +268,34 @@ test_that("set_ast_source_ptr() attaches pointers as before, on every plan shape
   j1 <- left_join(filter(deep, y > 0.2), mutate(rt, v = v * 2), by = "g")
   j2 <- inner_join(mutate(j1, w = x + v), rt2, by = "g")
   j3 <- semi_join(arrange(lz, x), filter(rt, v > 0.1), by = "g")
-  plans <- list(
-    source = ast_source(.subset2(lz, "schema")),
-    attached = ast_source(.subset2(lz, "schema"), source_ptr = .subset2(rt, "ptr")),
-    deep = .subset2(deep, "lazy_ops"),
-    join = .subset2(j1, "lazy_ops"),
-    join_of_join = .subset2(j2, "lazy_ops"),
-    semi = .subset2(j3, "lazy_ops"),
-    eager_input = input_node(filter(eg, x > 0.5))
-  )
-  ptrs <- list(lz = .subset2(lz, "ptr"), rt = .subset2(rt, "ptr"), none = NULL)
-  for (pn in names(plans)) {
-    for (qn in names(ptrs)) {
-      expect_identical(set_ast_source_ptr(plans[[pn]], ptrs[[qn]]),
-                       f68b_set_ast_source_ptr_ref(plans[[pn]], ptrs[[qn]]),
-                       info = paste(pn, qn))
-    }
-  }
-  expect_null(set_ast_source_ptr(NULL, ptrs$lz))
+  j4 <- inner_join(lz, eg, by = "g")
+
+  # nothing pending: a new source holding the table's pointer; pending steps:
+  # the plan itself, the same object each time
+  src <- join_input_node(lz)
+  expect_s3_class(src, "ast_source")
+  expect_identical(.subset2(src, "source_ptr"), .subset2(lz, "ptr"))
+  expect_true(rlang::is_reference(join_input_node(deep), .subset2(deep, "lazy_ops")))
+  expect_null(.subset2(.subset2(deep, "lazy_ops"), "source_ptr"))
+
+  # the pointers are on the join node; a lazy join result has none to give
+  node <- .subset2(j1, "lazy_ops")
+  expect_identical(.subset2(node, "left_ptr"), .subset2(deep, "ptr"))
+  expect_identical(.subset2(node, "right_ptr"), .subset2(rt, "ptr"))
+  node2 <- .subset2(j2, "lazy_ops")
+  expect_false("left_ptr" %in% names(node2))
+  expect_identical(.subset2(node2, "right_ptr"), .subset2(rt2, "ptr"))
+  expect_identical(.subset2(.subset2(j3, "lazy_ops"), "left_ptr"), .subset2(lz, "ptr"))
+  expect_identical(.subset2(.subset2(j4, "lazy_ops"), "right_ptr"), .subset2(eg, "ptr"))
+  expect_identical(.subset2(.subset2(.subset2(j4, "lazy_ops"), "right"), "source_ptr"),
+                   .subset2(eg, "ptr"))
+
   # the joins built on these plans still collect what eager gives
   expect_identical(collect(j2),
                    collect(inner_join(mutate(left_join(filter(as_eager(deep), y > 0.2),
                                                        mutate(as_eager(rt), v = v * 2), by = "g"),
                                              w = x + v), as_eager(rt2), by = "g")))
+  expect_identical(collect(j3),
+                   collect(semi_join(arrange(as_eager(lz), x), filter(as_eager(rt), v > 0.1), by = "g")))
+  expect_identical(collect(j4), collect(inner_join(as_eager(lz), eg, by = "g")))
 })
