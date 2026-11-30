@@ -202,7 +202,7 @@ test_that("steps that differ only in the sign of a zero are not merged", {
   skip_if_no_gpu()
   df <- tibble::tibble(k = 1:3, v = c(1.5, 2.5, 3.5))
   pipe <- function(t) {
-    inner_join(mutate(t, l = lag(v, default = -0)), mutate(t, l = lag(v, default = 0)), by = "k")
+    inner_join(mutate(t, l = dplyr::lag(v, default = -0)), mutate(t, l = dplyr::lag(v, default = 0)), by = "k")
   }
   want <- pipe(df)
   expect_identical(1 / want$l.x[[1L]], -Inf)
