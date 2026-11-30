@@ -293,6 +293,10 @@ gpu_window <- function(xptr, frames, group_indices) {
     .Call(`_cuplyr_gpu_window`, xptr, frames, group_indices)
 }
 
+parquet_stats_untrusted <- function(footer) {
+    .Call(`_cuplyr_parquet_stats_untrusted`, footer)
+}
+
 roll_median_cpp <- function(x, n, na_rm) {
     .Call(`_cuplyr_roll_median_cpp`, x, n, na_rm)
 }

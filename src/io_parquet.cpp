@@ -11,6 +11,7 @@
 //   gpu_parquet_write()   the writer, footer key-values included
 //   parquet_*netstring*   the footer encoding of factor levels
 //   parquet_arrow_tz()    the time zones in a footer's ARROW:schema
+// (src/parquet_footer.cpp: the pass that checks footer statistics, #33)
 //
 // C++ never raises a condition R classifies: what R must report (a value
 // that could not be converted, a rounding) is flagged in attributes on the
@@ -21,6 +22,7 @@
 #include <variant>  // libcudf 26.10's cudf/ast/expressions.hpp uses std::variant without including it
 #include "cuda_utils.hpp"
 #include "gpu_table.hpp"
+#include "parquet_footer.hpp"
 #include "r_strings.hpp"
 #include "r_to_column.hpp"
 
@@ -319,6 +321,28 @@ std::unique_ptr<cudf::column> normalise(std::unique_ptr<cudf::column> col, const
 
 SEXP int_vec(const std::vector<int>& v) { return Rcpp::wrap(v); }
 
+// The footer's thrift bytes (FileMetaData, without its length and the magic),
+// or false when the file has no footer this can read. Read once per probe and
+// shared by the ARROW:schema search and the statistics pass.
+bool read_footer_bytes(const std::string& path, std::string& buf) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.seekg(0, std::ios::end);
+    const std::streamoff size = f.tellg();
+    if (size < 12) return false;
+    unsigned char tail[8];
+    f.seekg(size - 8);
+    f.read(reinterpret_cast<char*>(tail), 8);
+    if (!f || std::memcmp(tail + 4, "PAR1", 4) != 0) return false;
+    const uint64_t flen = static_cast<uint64_t>(tail[0]) | (static_cast<uint64_t>(tail[1]) << 8) |
+                          (static_cast<uint64_t>(tail[2]) << 16) | (static_cast<uint64_t>(tail[3]) << 24);
+    if (flen == 0 || flen > static_cast<uint64_t>(size) - 8 || flen > (256u << 20)) return false;
+    buf.assign(flen, '\0');
+    f.seekg(size - 8 - static_cast<std::streamoff>(flen));
+    f.read(&buf[0], static_cast<std::streamsize>(flen));
+    return static_cast<bool>(f);
+}
+
 // libcudf erases ARROW:schema from the key-values it reports, so read it from
 // the footer itself. The footer is thrift-compact; the KeyValue struct holds the
 // key as field 1 (0x18, length, bytes) and the value as field 2 (0x18, varint
@@ -326,23 +350,7 @@ SEXP int_vec(const std::vector<int>& v) { return Rcpp::wrap(v); }
 // a match inside another string cannot produce anything but "no information"
 // (parquet_arrow_tz() validates what is left). Every length is checked against
 // the buffer. Returns "" when there is no such entry.
-std::string footer_arrow_schema(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return "";
-    f.seekg(0, std::ios::end);
-    const std::streamoff size = f.tellg();
-    if (size < 12) return "";
-    unsigned char tail[8];
-    f.seekg(size - 8);
-    f.read(reinterpret_cast<char*>(tail), 8);
-    if (!f || std::memcmp(tail + 4, "PAR1", 4) != 0) return "";
-    const uint64_t flen = static_cast<uint64_t>(tail[0]) | (static_cast<uint64_t>(tail[1]) << 8) |
-                          (static_cast<uint64_t>(tail[2]) << 16) | (static_cast<uint64_t>(tail[3]) << 24);
-    if (flen == 0 || flen > static_cast<uint64_t>(size) - 8 || flen > (256u << 20)) return "";
-    std::string buf(flen, '\0');
-    f.seekg(size - 8 - static_cast<std::streamoff>(flen));
-    f.read(&buf[0], static_cast<std::streamsize>(flen));
-    if (!f) return "";
+std::string footer_arrow_schema(const std::string& buf) {
     static const char key[] = "ARROW:schema";
     const size_t klen = sizeof(key) - 1;
     size_t at = 0;
@@ -374,8 +382,9 @@ std::string footer_arrow_schema(const std::string& path) {
 }  // namespace
 
 // Footer facts and the reader's column types for each file: a list with one
-// entry per path (nrow, row_groups, names, types, kv). `kv` holds only the keys
-// R reads: ARROW:schema and the cuplyr.* ones.
+// entry per path (nrow, row_groups, names, types, kv, stats_bad). `kv` holds only
+// the keys R reads: ARROW:schema and the cuplyr.* ones. `stats_bad` names the
+// columns whose footer statistics are untrusted (see src/parquet_footer.cpp).
 // [[Rcpp::export]]
 List gpu_parquet_probe(CharacterVector paths) {
     kvikio_defaults();
@@ -406,7 +415,9 @@ List gpu_parquet_probe(CharacterVector paths) {
                 kvv.push_back(kv.second);
             }
         }
-        if (std::string a = footer_arrow_schema(path_at(paths, i)); !a.empty()) {
+        std::string footer;
+        const bool have_footer = read_footer_bytes(path_at(paths, i), footer);
+        if (std::string a = have_footer ? footer_arrow_schema(footer) : std::string(); !a.empty()) {
             kk.push_back("ARROW:schema");
             kvv.push_back(a);
         }
@@ -416,10 +427,20 @@ List gpu_parquet_probe(CharacterVector paths) {
         for (size_t j = 0; j < kvv.size(); ++j) kv[j] = kvv[j];
         kv.names() = utf8_strsxp(kk);
 
+        // Columns whose footer statistics must not reach the reader's row-group
+        // filter (#33); every column when the footer can't be read or parsed.
+        std::vector<std::string> bad;
+        cuplyr::FooterVerdict verdict;
+        if (have_footer) {
+            verdict = cuplyr::parquet_footer_verdict(reinterpret_cast<const uint8_t*>(footer.data()), footer.size());
+        }
+        bad = verdict.parsed ? verdict.untrusted : nm;
+
         out[i] = List::create(
             _["nrow"] = static_cast<double>(md.num_rows()),
             _["row_groups"] = static_cast<int>(md.num_rowgroups()),
-            _["names"] = names, _["types"] = types, _["kv"] = kv);
+            _["names"] = names, _["types"] = types, _["kv"] = kv,
+            _["stats_bad"] = utf8_strsxp(bad));
     }
     return out;
 }
