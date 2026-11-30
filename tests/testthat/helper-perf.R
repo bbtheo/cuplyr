@@ -557,13 +557,12 @@ perf_git_commit <- function() {
 
 #' Path of the active cuplyr shared object, NA if none is loaded
 #'
-#' After an in-process pkgload::load_all() reload, pkgload loads the rebuilt
-#' DLL from a new private temp copy but leaves the old one loaded, so the
-#' list holds several "cuplyr" entries and `[["cuplyr"]]` returns the first,
-#' stale one: after a reload to a partial -O0 build, the check would scan the
-#' previous, optimized DLL and pass. R appends new DLLs to the end of its table
-#' and keeps the order when it drops entries, so the last entry is the most
-#' recently loaded one, which is the one the reloaded namespace uses.
+#' The loader (R/binding.R) reuses the DLL a session has, so a
+#' pkgload::load_all() reload adds no second entry; a copy loaded from another
+#' path still can, and then the list holds several "cuplyr" entries and
+#' `[["cuplyr"]]` returns the first, which may be stale. R appends new DLLs to
+#' the end of its table and keeps the order when it drops entries, so the last
+#' entry is the most recently loaded one, which is the one the namespace uses.
 #' @param dlls A DLLInfoList; defaults to getLoadedDLLs().
 #' @keywords internal
 perf_loaded_dll_path <- function(dlls = getLoadedDLLs()) {

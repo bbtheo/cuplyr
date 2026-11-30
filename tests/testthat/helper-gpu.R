@@ -26,6 +26,24 @@ skip_if_no_gpu <- function() {
   }
 }
 
+#' Skip test if the C++ binding is not loaded
+#'
+#' For a test that calls native code but needs no device (a pure CPU routine, a
+#' check that fails before the GPU is touched). It runs under CUPLYR_DISABLE_GPU
+#' and on a machine that has the binding; it skips only where there is no
+#' binding at all, as in `tools/check --no-gpu` (a CRAN machine). Under the
+#' tools/ test runners (CUPLYR_TEST_BUILT is set) a missing binding is a
+#' failure, never a skip. Don't use skip_if_no_gpu() for these: it also skips
+#' where the binding is loaded and the device is switched off.
+skip_if_no_binding <- function() {
+  if (nzchar(Sys.getenv("CUPLYR_TEST_BUILT"))) {
+    return(invisible())
+  }
+  if (!is.null(.cuplyr_binding$error)) {
+    skip(paste0("the C++ binding is not available: ", .cuplyr_binding$error))
+  }
+}
+
 #' Skip test if GPU memory is insufficient
 #'
 #' @param required_bytes Minimum GPU memory cuplyr can allocate, in bytes: the

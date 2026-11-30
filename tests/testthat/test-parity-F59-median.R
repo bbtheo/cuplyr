@@ -65,10 +65,12 @@ f59m_expect_engine <- function(engine, label) {
 }
 
 test_that("F59: roll_median() is identical to the old R reference (fuzz incl. NA/NaN/Inf/int/lgl)", {
+  skip_if_no_binding()
   f59m_expect_engine(function(x, n, na.rm) roll_median(x, n, na.rm = na.rm), "roll_median")
 })
 
 test_that("F59: roll_median() midpoint of two huge values does not overflow", {
+  skip_if_no_binding()
   x <- c(1e308, 1.5e308, 1.7e308, -1.7e308, -1.6e308)
   expect_identical(roll_median(x, 2), f59m_ref(x, 2))
   expect_identical(roll_median(x, 2)[2:3], c(1.25e308, 1.6e308))
@@ -76,6 +78,7 @@ test_that("F59: roll_median() midpoint of two huge values does not overflow", {
 })
 
 test_that("F59: the data.table-free roll_median_sorted() is identical to the old R reference", {
+  skip_if_no_binding()
   sorted <- getFromNamespace("roll_median_sorted", "cuplyr")
   f59m_expect_engine(function(x, n, na.rm) sorted(x, n, na.rm), "roll_median_sorted")
 })
@@ -94,6 +97,7 @@ test_that("F59: both median engines validate n like before", {
 })
 
 test_that("F59: roll_median() at 1e6 rows takes well under a second; the sorted engine a few seconds", {
+  skip_if_no_binding()
   set.seed(5910)
   x <- rnorm(1e6)
   x[sample.int(1e6, 1e4)] <- NA

@@ -100,6 +100,7 @@ expect_same_walk <- function(res) {
 }
 
 test_that("the C++ frame search finds the highest running frame below p", {
+  skip_if_no_binding()
   f <- function() {
     e <- environment()
     g <- function() {
@@ -120,6 +121,7 @@ test_that("the C++ frame search finds the highest running frame below p", {
 })
 
 test_that("the walk matches the original: top level and test_that", {
+  skip_if_no_binding()
   expect_same_walk(probe())
   expect_same_walk(inner_ns())
   expect_same_walk(outer_ns())
@@ -129,6 +131,7 @@ test_that("the walk matches the original: top level and test_that", {
 })
 
 test_that("the walk matches the original: closures and base closures", {
+  skip_if_no_binding()
   # a user closure calling cuplyr code, called by lapply()
   expect_same_walk(lapply(1:2, function(i) inner_ns())[[1L]])
   # a user closure made by a function that is still running
@@ -155,6 +158,7 @@ test_that("the walk matches the original: closures and base closures", {
 })
 
 test_that("the walk matches the original: data masks and eval()", {
+  skip_if_no_binding()
   expect_same_walk(eval(quote(inner_ns()), new.env()))
   expect_same_walk(eval(quote(inner_ns()), list(a = 1), environment()))
   mask <- rlang::new_data_mask(rlang::env(a = 1))
@@ -173,6 +177,7 @@ test_that("the walk matches the original: data masks and eval()", {
 })
 
 test_that("the walk matches the original: purrr-style closures", {
+  skip_if_no_binding()
   skip_if_not_installed("purrr")
   res <- purrr::map(1:2, function(i) inner_ns())
   for (r in res) expect_same_walk(r)
@@ -182,6 +187,7 @@ test_that("the walk matches the original: purrr-style closures", {
 })
 
 test_that("the walk matches the original: a closure from a loaded namespace's own env", {
+  skip_if_no_binding()
   # a closure of the namespace's child (like a test env under load_all())
   child <- new.env(parent = asNamespace("cuplyr"))
   f <- ns_fn(bquote(.(inner_ns)()), child)

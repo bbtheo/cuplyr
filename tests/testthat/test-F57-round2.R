@@ -344,8 +344,8 @@ test_that("pkgload::unload() then load_all() keeps old tables and libcudf workin
   skip_if_no_gpu()
   skip_if_no_source_tree()   # every claim here is about a reload
   # `first_pool`: whether the first load in the process has the pool. With it
-  # off, the second load (a fresh copy of the library) creates the resource, and
-  # it is that copy pkgload::unload() later dyn.unload()s.
+  # off, the second load creates the resource (the binding is the same DLL both
+  # times; pkgload::unload() never unloads it).
   run <- function(first_pool) {
     f57r2_subprocess(function(load) {
       df <- data.frame(g = c(1L, 2L, 1L, 2L, 3L), x = c(5, 1, 4, 2, 3))
