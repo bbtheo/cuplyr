@@ -403,8 +403,9 @@ natively only when every level is UTF-8 (`ir_strings_are_utf8()`) and no
 non-UTF-8 string literal sits in the same expression, `meta` included
 (`ir_decode_meets_non_utf8()`); otherwise it runs on the CPU. The names in
 `ir_internal_ops` (`factor_codes`, `factor_labels`, `cast_int32`,
-`cast_float64`, `second_dbl`, `rw_agg_i32`, `rw_agg_f64`, `recode_lookup`) are registry entries only the parser builds: a user call by
-those names is never dispatched to them.
+`cast_float64`, `second_dbl`, `rw_agg_i32`, `rw_agg_f64`, `recode_lookup`)
+are registry entries only the parser builds: a user call by those names is
+never dispatched to them.
 
 Both gather a small per-level lookup table (an uploaded INT32 map or
 STRING levels column) using the physical codes as the index -- see
@@ -922,10 +923,10 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
   allowlist `across_r_typed_fns` (a `pkg::` prefix must name the function's own
   package), minus `median()` of a non-double, `max()`/`min()`/`cummax()`/
   `cummin()`/unary `-` of a logical and environment values of other classes
-  than Date/POSIXct. Anything else the IR parses (a call outside
-  `across_r_typed_fns`, e.g. a user's own function the IR still parses) is NA-typed but
-  not `maybe`, so name-only selections over it stay native. (`ntile()`, lubridate's
-  accessors including `second()`, and `roll_*()` are in the allowlist and typed.) An unnamed bare
+  than Date/POSIXct. Anything else the IR parses (any call outside
+  `across_r_typed_fns`) is NA-typed but not `maybe`, so name-only selections
+  over it stay native. (`ntile()`, lubridate's accessors including `second()`,
+  and `roll_*()` are in the allowlist and typed.) An unnamed bare
   symbol naming a `run$maybe` column sets `run$unknown_set` (it may be an
   environment value, appended, unpacked or skipped).
 - **Fractional Date constants (native floor)**: a column-free dot whose value
