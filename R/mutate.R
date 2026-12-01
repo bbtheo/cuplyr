@@ -294,6 +294,16 @@
 #'     difference of two dates, ...) runs in dplyr on the CPU.
 #'   \item `/` and `^` always give a double, as in R (`1L / 2L` and
 #'     `2L ^ 2L` are both doubles).
+#'   \item `^` follows R's rules for its special values: `x^0` and `1^y`
+#'     are 1 for any `x` and `y` (`NA` and `NaN` included), `x^2` is
+#'     `x * x`, a `-0` base is a `0` base, and a negative base with an
+#'     infinite exponent, or a `-Inf` base with a fractional one, is `NaN`.
+#'     The same holds around a reducer in [summarise.tbl_gpu()]. The finite
+#'     value of a literal exponent of 0, 1 or 2 equals R's. `x^0.5` is
+#'     `sqrt(x)` and `x^-1` is `1 / x`, both correctly rounded, where R's
+#'     extended-precision result can differ in the last bit. Any other
+#'     exponent, and a computed one, uses the GPU's `pow()`, whose last bit
+#'     can differ from R's.
 #'   \item `+`, `-`, `*`, `%%`, `%/%` keep integers: the result is an
 #'     integer when every input column and R literal involved is integer
 #'     or logical (`TRUE + TRUE` is `2L`, as in R). Like R, an

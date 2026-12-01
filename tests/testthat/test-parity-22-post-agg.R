@@ -328,16 +328,16 @@ test_that("#22: empty groups of a .drop = FALSE grouping", {
   f124_check(fdf, function(d) summarise(group_by(d, f, .drop = FALSE), mx = max(x) + 1L))
 })
 
-test_that("#22: a power next to a reducer follows R's NA rules", {
+test_that("#22: a power next to a reducer follows R's NA rules, on the GPU (#123)", {
   skip_if_no_gpu()
   df <- tibble::tibble(g = c(1L, 1L, 2L), y = c(NA, 1, 2))
   # R: NA^0 and 1^NA are 1
   f124_check(df, function(d) {
     summarise(group_by(d, g), p = mean(y)^0, q = 1^mean(y), .groups = "drop")
-  }, native = FALSE)
+  })
   k <- 0
-  f124_check(df, function(d) summarise(group_by(d, g), p = mean(y)^k, r = sum(y)^NA), native = FALSE)
-  # a literal exponent that is neither 0 nor NA keeps R's value on the GPU
+  f124_check(df, function(d) summarise(group_by(d, g), p = mean(y)^k, r = sum(y)^NA))
+  # any other literal exponent keeps R's value on the GPU
   f124_check(df, function(d) summarise(group_by(d, g), p = mean(y)^2, n2 = n()^2, h = sd(y)^0.5))
 })
 
@@ -349,18 +349,17 @@ test_that("#22: a power of a -Inf or -0 aggregate follows R's rules", {
   f124_check(df, function(d) {
     summarise(group_by(d, g), r = max(y, na.rm = TRUE)^0.5, s = max(y, na.rm = TRUE)^-0.5,
               t = max(y, na.rm = TRUE)^(1 / 3), u = max(y, na.rm = TRUE)^-3, .groups = "drop")
-  }, native = FALSE)
+  })
   fdf <- tibble::tibble(f = factor(c("a", "a", "b"), levels = c("a", "b", "c")), x = c(1, 4, 9))
-  f124_check(fdf, function(d) summarise(group_by(d, f, .drop = FALSE), r = max(x)^0.5, .groups = "drop"),
-             native = FALSE)
-  f124_check(tibble::tibble(y = numeric(0)), function(d) summarise(d, r = max(y)^0.5), native = FALSE)
+  f124_check(fdf, function(d) summarise(group_by(d, f, .drop = FALSE), r = max(x)^0.5, .groups = "drop"))
+  f124_check(tibble::tibble(y = numeric(0)), function(d) summarise(d, r = max(y)^0.5))
   # -mean(y) is -0 for a zero mean: R gives +Inf for a negative odd power and +0 for a
   # positive odd one (read through 1 / v)
   dz <- tibble::tibble(g = c(1L, 1L, 2L, 2L), y = c(-1, 1, -0, 2))
   p22_exact(dz, function(d) {
     summarise(group_by(d, g), a = (-mean(y))^-1, b = min(y)^-1, c3 = (-mean(y))^3,
               inv_c3 = 1 / (-mean(y))^3, .groups = "drop")
-  }, native = FALSE)
+  })
   # an even power is exact for every base, and a count's or a spread's power too
   f124_check(df, function(d) {
     summarise(group_by(d, g), e = max(y, na.rm = TRUE)^2, n3 = n()^0.5, v = var(y)^1.5,
