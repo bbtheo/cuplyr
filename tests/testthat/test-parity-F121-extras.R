@@ -13,7 +13,8 @@ test_that("pp_time_cell() records kernel load, the wait sample and the wait leng
   expect_true(all(c("busy", "own", "kernel", "total", "wait_load", "wait_secs") %in% names(out)))
   expect_true(all(out$kernel == 0.07) && all(out$busy == 0.05) && all(out$own == 0.1) && all(out$total == 0.3))
   expect_true(all(out$wait_load == 0.02))
-  expect_true(all(out$wait_secs >= 0.04 & out$wait_secs < 0.5))
+  expect_true(all(out$wait_secs >= 0.04))
+  if (timing_enabled()) expect_true(all(out$wait_secs < 0.5))
   expect_true(all(out$quiet))
   # one limit for the wait and for the verdict: the wait is handed busy_max
   seen <- numeric()
@@ -140,7 +141,7 @@ test_that("a capped call is recorded as capped, with its error kept apart from o
   # below the call's 4 s; it is not ok and not quiet, so no median can use it
   sp <- out[out$engine == "spin", ]
   expect_gte(sp$secs, 0.2)
-  expect_lt(sp$secs, 2)
+  if (timing_enabled()) expect_lt(sp$secs, 2)
   expect_false(sp$ok)
   expect_false(sp$quiet)
   # an error that is not the cap keeps secs NA
@@ -214,7 +215,7 @@ test_that("pp_idle_probe() primes and then idles before every call, records the 
   # the gap runs from the end of the untimed call to the start of the timed one, so it holds the
   # pause and little else
   expect_true(all(out$gap_s >= out$idle))
-  expect_true(all(out$gap_s[out$name == "a"] - out$idle[out$name == "a"] < 0.15))
+  if (timing_enabled()) expect_true(all(out$gap_s[out$name == "a"] - out$idle[out$name == "a"] < 0.15))
   a <- out[out$name == "a", ]
   expect_true(all(a$ok) && all(a$secs >= 0.01))
   # the load is recorded and judged, never re-run

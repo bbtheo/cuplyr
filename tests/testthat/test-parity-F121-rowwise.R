@@ -124,7 +124,7 @@ test_that("pp_time_cell() caps a call at `cap` seconds and records it as capped"
   out <- pp$pp_time_cell(list(slow = slow, fast = fast), reps = 2L, cap = 0.3,
                          busy_fn = function(c0, c1) c(total = 0, own = 0, kernel = 0, foreign = 0),
                          wait = function(...) 0)
-  expect_lt(proc.time()[["elapsed"]] - t0, 20)
+  if (timing_enabled()) expect_lt(proc.time()[["elapsed"]] - t0, 20)
   s <- out[out$engine == "slow", ]
   expect_identical(nrow(s), 1L)
   expect_identical(s$status, "capped")

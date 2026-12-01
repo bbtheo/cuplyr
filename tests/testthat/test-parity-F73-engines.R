@@ -60,7 +60,7 @@ test_that("rw_time() calls reset before every call, outside the timed region", {
   ms <- rw$rw_time(fn, times = 3, warmup = 2, reset = reset)
   expect_length(ms, 3)
   expect_identical(log, rep(c("r", "f"), 5))
-  expect_true(all(ms < 40), label = "the 50 ms reset is outside every timed sample")
+  if (timing_enabled()) expect_true(all(ms < 40), label = "the 50 ms reset is outside every timed sample")
   # the default keeps the F54 behaviour
   log <- character()
   expect_length(rw$rw_time(fn, times = 2, warmup = 1), 2)

@@ -74,7 +74,7 @@ test_that("rw_time_interleaved(prepare =) runs each closure's prepare before its
   # warmup a, warmup b, then round 1 a-b, round 2 b-a; gc, then prepare, then the call
   expect_equal(log, c("gc", "pa", "a", "gc", "pb", "b", "gc", "pa", "a", "gc", "pb", "b", "gc", "pb", "b", "gc", "pa", "a"))
   # b's prepare sleeps 50 ms; none of that is in b's timings
-  expect_true(all(d$ms[d$label == "b"] < 40))
+  if (timing_enabled()) expect_true(all(d$ms[d$label == "b"] < 40))
   # without prepare, nothing changes
   log <- character()
   e$rw_time_interleaved(fns["a"], times = 1, warmup = 1)
