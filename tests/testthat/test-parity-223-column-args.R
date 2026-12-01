@@ -322,3 +322,75 @@ test_that("a column of the same name created earlier in the same mutate() is rea
     dplyr::mutate(tbl, which = "right", m = trimws(x, which = which[1]))
   })
 })
+
+# --- added after the first review --------------------------------------------
+
+test_that("trimws(which = <vector variable>) is match.arg()'s error, as in dplyr", {
+  skip_if_no_gpu()
+  d <- tibble::tibble(x = c(" a ", " b "), which = c("left", "left"))
+  which <- c("left", "right")
+  wh <- c("left", "right")
+  for (pipeline in list(
+    function(tbl) dplyr::mutate(tbl, m = trimws(x, which = .env$which)),
+    function(tbl) dplyr::mutate(tbl, m = trimws(x, which = wh))
+  )) {
+    expect_error(pipeline(d), class = "dplyr:::mutate_error")
+    expect_error(collect(pipeline(tbl_gpu(d, lazy = FALSE))), class = "dplyr:::mutate_error")
+    expect_error(collect(pipeline(tbl_gpu(d, lazy = TRUE))), class = "dplyr:::mutate_error")
+  }
+  # the full choices vector is match.arg()'s default, "both"
+  wh_all <- c("both", "left", "right")
+  p223_parity(d, function(tbl) dplyr::mutate(tbl, m = trimws(x, which = wh_all)))
+})
+
+test_that("slice() dots read a column before an environment variable of that name", {
+  skip_if_no_gpu()
+  d <- tibble::tibble(x = c("a", "b", "c", "d"), n = c(2L, 1L, 2L, 1L), g = c(1L, 1L, 2L, 2L))
+  n <- 1L
+  p223_parity(d, function(tbl) dplyr::slice(tbl, n))
+  p223_parity(d, function(tbl) dplyr::slice(dplyr::group_by(tbl, g), n))
+  p223_parity(d, function(tbl) dplyr::slice(tbl, n[1]))
+  p223_parity(d, function(tbl) dplyr::slice(tbl, .env$n))
+  p223_parity(d, function(tbl) dplyr::slice(dplyr::group_by(tbl, g), .env$n))
+})
+
+test_that("a list field named like a column ($) is no column read and stays on the GPU", {
+  skip_if_no_gpu()
+  p223_env()
+  cfg <- list(n = 1L, pattern = "d", which = "both", type = "chars")
+  p223_native(p223_df(), function(tbl) {
+    dplyr::mutate(
+      tbl,
+      m1 = dplyr::lag(x, n = cfg$n),
+      m2 = grepl(cfg$pattern, x),
+      m3 = trimws(x, which = cfg$which),
+      m4 = nchar(x, type = cfg[["type"]]),
+      m5 = dplyr::ntile(v, cfg$n)
+    )
+  })
+  p223_native(p223_df(), function(tbl) dplyr::filter(tbl, grepl(cfg$pattern, x)))
+})
+
+test_that("injected and embraced arguments follow the same rule", {
+  skip_if_no_gpu()
+  p223_env()
+  d <- p223_df()
+  # `!!pattern` injects the environment's value as a literal: GPU
+  p223_native(d, function(tbl) dplyr::mutate(tbl, m = grepl(!!pattern, x)))
+  # an injected expression that reads the column: dplyr's mask
+  q <- rlang::quo(pattern[1])
+  p223_parity(d, function(tbl) dplyr::mutate(tbl, m = grepl(!!q, x)))
+  f <- function(tbl, p) dplyr::mutate(tbl, m = grepl({{ p }}, x))
+  p223_parity(d, function(tbl) f(tbl, pattern[1]))
+  p223_native(d, function(tbl) f(tbl, .env$pattern))
+})
+
+test_that("summarise() arguments and filter() .env$ follow the same rule", {
+  skip_if_no_gpu()
+  p223_env()
+  d <- p223_df()
+  p223_parity(d, function(tbl) {
+    dplyr::summarise(dplyr::group_by(tbl, g), s = sum(grepl(pattern[1], x), na.rm = TRUE))
+  })
+  p223_native(d, function(tbl) dplyr::filter(tbl, grepl(.env$pattern, x)))
+})
