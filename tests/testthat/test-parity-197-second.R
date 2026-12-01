@@ -236,3 +236,37 @@ test_that("#197: second() of a sub-second POSIXct in other time zones", {
     p197_exact(df, pipeline)
   }
 })
+
+# -----------------------------------------------------------------------------
+# Other parse sites: around a reducer in summarise(), on a summarise() output,
+# on a rowwise table
+# -----------------------------------------------------------------------------
+
+test_that("#197: second() around a reducer and on a summarise() output", {
+  skip_if_no_gpu()
+  skip_if_not_installed("lubridate")
+  df <- p197_df()
+  p74_native(df, function(d) {
+    summarise(d, s = lubridate::second(max(t, na.rm = TRUE)),
+              s0 = lubridate::second(min(t, na.rm = TRUE)), .by = g)
+  }, arrange_by = "g")
+  p74_native(df, function(d) {
+    d |>
+      summarise(m = max(t, na.rm = TRUE), .by = g) |>
+      mutate(s = lubridate::second(m))
+  }, arrange_by = "g")
+  p197_exact(df, function(d) {
+    d |>
+      summarise(m = max(t, na.rm = TRUE), .by = g) |>
+      mutate(s = lubridate::second(m)) |>
+      arrange(g)
+  })
+})
+
+test_that("#197: second() on a rowwise table", {
+  skip_if_no_gpu()
+  skip_if_not_installed("lubridate")
+  df <- p197_df()
+  p74_native(df, function(d) mutate(rowwise(d), s = lubridate::second(t)))
+  p74_native(df, function(d) mutate(rowwise(d, v), s = lubridate::second(t) + v))
+})
