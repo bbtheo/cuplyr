@@ -2,24 +2,24 @@
 # rows readr samples to guess a type, and the guess itself (a port of vroom's
 # guess_type__()), checked against readr.
 
-test_that("csv_guess_rows() picks vroom's rows: every step-th and always the last", {
-  expect_identical(csv_guess_rows(0, 1000), numeric())
-  expect_identical(csv_guess_rows(1, 1000), 0)
-  expect_identical(csv_guess_rows(5, 1000), c(0, 1, 2, 3, 4))
+test_that("gpu_csv_guess_rows() picks vroom's rows: every step-th and always the last", {
+  expect_identical(gpu_csv_guess_rows(0, 1000), numeric())
+  expect_identical(gpu_csv_guess_rows(1, 1000), 0)
+  expect_identical(gpu_csv_guess_rows(5, 1000), c(0, 1, 2, 3, 4))
   # 3000 rows, guess_max 10: step 300, rows 0, 300, ..., 2400 and the last
-  rows <- csv_guess_rows(3000, 10)
+  rows <- gpu_csv_guess_rows(3000, 10)
   expect_identical(rows, c(seq(0, 2400, by = 300), 2999))
   expect_length(rows, 10L)
   # one row guessed: the last one
-  expect_identical(csv_guess_rows(50, 1), 49)
-  expect_identical(csv_guess_rows(3000, Inf), as.numeric(0:2999))
+  expect_identical(gpu_csv_guess_rows(50, 1), 49)
+  expect_identical(gpu_csv_guess_rows(3000, Inf), as.numeric(0:2999))
 })
 
 test_that("csv_first_record() reads the header the way readr names the columns", {
   rec <- function(txt, skip = 0, delim = ",", quote = "\"", raw = NULL) {
     f <- withr::local_tempfile(fileext = ".csv")
     writeBin(raw %||% charToRaw(enc2utf8(txt)), f)
-    csv_first_record(f, skip, delim, quote)
+    csv_head(f, skip, delim, quote)$fields
   }
   expect_identical(rec("a,b,c\n1,2,3\n"), c("a", "b", "c"))
   expect_identical(rec("a,b\r\n1,2\r\n"), c("a", "b"))

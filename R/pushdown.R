@@ -76,12 +76,14 @@ scan_project <- function(node, keep) {
 }
 
 # The column a plan that reads none still has to read, for its row count: the
-# first one R can hold (a LIST column would be an error), else the first.
+# first one R can hold (a LIST column would be an error), else the first. A CSV
+# file's first text column (nothing is converted, so nothing can warn), else the first.
 scan_row_count_column <- function(node) {
   scan <- node$scan
   nms <- node$schema$names
   if (identical(scan$format, "csv")) {
-    return(nms[[1L]])
+    text <- which(scan$file_types[match(nms, scan$file_names)] == "STRING")
+    return(nms[[if (length(text) > 0L) text[[1L]] else 1L]])
   }
   types <- scan$file_types[match(nms, scan$file_names)]
   ok <- which(vapply(types, parquet_type_supported, logical(1)))

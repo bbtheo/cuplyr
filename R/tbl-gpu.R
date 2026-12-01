@@ -839,9 +839,15 @@ dim.tbl_gpu <- function(x) {
       }
     }
     # a bare parquet scan knows its rows from the footer (F85)
-    # (a CSV file has no footer: its rows are known once it is read, like those of any other plan)
-    if (!is.null(scan <- bare_scan_of(x)) && !identical(scan$format, "csv")) {
-      return(c(as.integer(parquet_nrow(scan$paths)), length(current_schema(x)$names)))
+    if (!is.null(scan <- bare_scan_of(x))) {
+      if (!identical(scan$format, "csv")) {
+        return(c(as.integer(parquet_nrow(scan$paths)), length(current_schema(x)$names)))
+      }
+      # a CSV file has no footer: its rows are known once it is read, and counting them needs
+      # one column, a text one if there is one (nothing is converted, nothing warns)
+      keep <- scan_row_count_column(.subset2(x, "lazy_ops"))
+      rows <- gpu_dim(compute(dplyr::select(x, dplyr::all_of(keep)))$ptr)[[1L]]
+      return(c(rows, length(current_schema(x)$names)))
     }
     return(gpu_dim(compute(x)$ptr))
   }

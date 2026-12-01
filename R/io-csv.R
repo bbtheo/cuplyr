@@ -78,83 +78,164 @@ csv_col_types <- function(col_types) {
 # The header
 # -----------------------------------------------------------------------------
 
-# The fields of the first record of the file after `skip` lines (and any blank
-# lines), as readr would name the columns: spaces around a field trimmed, quotes
-# taken off. NULL for a file with no record. Reads the head of the file only: a
-# record that doesn't fit is looked for again with a longer one.
-csv_first_record <- function(path, skip, delim, quote) {
-  con <- file(path, "rb")
-  on.exit(close(con))
-  size <- 65536L
-  repeat {
-    seek(con, 0)
-    b <- readBin(con, "raw", size)
-    eof <- length(b) < size
-    rec <- csv_record_in(b, skip, delim, quote, eof)
-    if (!identical(rec, "more")) {
-      return(rec)
+# Where the data of a file starts and what its header says. libcudf is told the
+# number of *records* before the header (`skiprows`), so R and libcudf must agree
+# on what a record is. The rule is the one libcudf and readr follow: a quote opens
+# a quoted field only as the first byte of the field, and a line end inside a
+# quoted field does not end the record (a quote in the middle of a field is a
+# plain character: `5" pipe`).
+
+# The bytes of a file that are compressed with a format libcudf would read by
+# the file's extension.
+csv_compressed_magic <- list(
+  gzip = as.raw(c(0x1f, 0x8b)), zip = as.raw(c(0x50, 0x4b, 0x03, 0x04)), bzip2 = as.raw(c(0x42, 0x5a, 0x68)),
+  xz = as.raw(c(0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00)), zstd = as.raw(c(0x28, 0xb5, 0x2f, 0xfd))
+)
+
+csv_check_plain_text <- function(first_bytes, path) {
+  for (kind in names(csv_compressed_magic)) {
+    magic <- csv_compressed_magic[[kind]]
+    if (length(first_bytes) >= length(magic) && all(first_bytes[seq_along(magic)] == magic)) {
+      abort_csv(NULL, sprintf("CSV file '%s' is %s-compressed.", path, kind), path,
+                bullets = c(i = "`read_csv_gpu()` reads plain text files: decompress it first."))
     }
-    size <- size * 16L
   }
+  invisible()
 }
 
-# The first record in the bytes `b` of the head of a file ("more" when it may
-# go on past them, NULL when there is none).
-csv_record_in <- function(b, skip, delim, quote, eof) {
-  nl <- as.raw(10L)
-  cr <- as.raw(13L)
-  n <- length(b)
-  pos <- 1L
-  if (n >= 3L && all(b[1:3] == as.raw(c(0xef, 0xbb, 0xbf)))) {
-    pos <- 4L
+# The quoted fields of the bytes `b`, as the positions of their opening and
+# closing quote (`close` is Inf for a field the bytes end inside of). A doubled
+# quote inside a quoted field is part of it.
+csv_quote_spans <- function(b, delim, quote) {
+  q <- which(b == quote)
+  nq <- length(q)
+  if (nq == 0L) {
+    return(list(open = integer(), close = numeric()))
   }
-  end_of_data <- function() if (eof) NULL else "more"
-  for (i in seq_len(skip)) {
-    if (pos > n) {
-      return(end_of_data())
+  before <- b[pmax(q - 1L, 1L)]
+  starts <- which(q == 1L | before == delim | before == as.raw(10L))
+  open <- integer(length(starts))
+  close <- numeric(length(starts))
+  m <- 0L
+  k <- 1L
+  while (k <= length(starts)) {
+    i <- starts[[k]]
+    j <- i + 1L
+    while (j < nq && q[[j + 1L]] == q[[j]] + 1L) {
+      j <- j + 2L
     }
-    hit <- which(b[pos:n] == nl)
-    if (length(hit) == 0L) {
-      return(end_of_data())
-    }
-    pos <- pos + hit[[1L]]
-  }
-  # blank lines come before the header
-  repeat {
-    if (pos > n) {
-      return(end_of_data())
-    }
-    if (b[[pos]] == nl) {
-      pos <- pos + 1L
-    } else if (b[[pos]] == cr && pos < n && b[[pos + 1L]] == nl) {
-      pos <- pos + 2L
-    } else if (b[[pos]] == cr && pos == n && !eof) {
-      return("more")
-    } else {
+    m <- m + 1L
+    open[[m]] <- q[[i]]
+    if (j > nq) {
+      close[[m]] <- Inf
       break
     }
-  }
-  seg <- b[pos:n]
-  quoted <- if (nzchar(quote)) cumsum(seg == charToRaw(quote)) else integer(length(seg))
-  stops <- which(seg == nl & quoted %% 2L == 0L)
-  if (length(stops) == 0L) {
-    if (!eof) {
-      return("more")
+    close[[m]] <- q[[j]]
+    k <- k + 1L
+    while (k <= length(starts) && starts[[k]] <= j) {
+      k <- k + 1L
     }
-    rec <- seg
+  }
+  list(open = open[seq_len(m)], close = close[seq_len(m)])
+}
+
+# The positions `at` (of bytes of `b`) that are inside a quoted field.
+csv_inside_quotes <- function(at, spans) {
+  if (length(spans$open) == 0L || length(at) == 0L) {
+    return(logical(length(at)))
+  }
+  last <- findInterval(at, spans$open)
+  last > 0L & at < spans$close[pmax(last, 1L)]
+}
+
+# The records that end in the bytes `b`, which start at a record: where each
+# one begins and ends (its bytes, without the line end) and how many bytes of
+# `b` they take up. `eof` says `b` ends the file, so that an unterminated last
+# line is a record too.
+csv_records <- function(b, delim, quote, eof) {
+  nl <- which(b == as.raw(10L))
+  if (length(quote) == 1L && length(nl) > 0L) {
+    nl <- nl[!csv_inside_quotes(nl, csv_quote_spans(b, delim, quote))]
+  }
+  n <- length(b)
+  start <- c(1L, nl + 1L)
+  end <- c(nl - 1L, n)
+  taken <- if (length(nl) > 0L) nl[[length(nl)]] else 0L
+  if (eof && start[[length(start)]] <= n) {
+    taken <- n
   } else {
-    rec <- seg[seq_len(stops[[1L]] - 1L)]
+    start <- start[-length(start)]
+    end <- end[-length(end)]
   }
-  if (length(rec) > 0L && rec[[length(rec)]] == cr) {
-    rec <- rec[-length(rec)]
+  cr <- end >= start & b[pmax(end, 1L)] == as.raw(13L)
+  end[cr] <- end[cr] - 1L
+  list(start = start, end = end, taken = taken)
+}
+
+# A record of only spaces and tabs (or nothing): readr takes it for a blank line.
+csv_blank_record <- function(rec) {
+  all(rec %in% as.raw(c(32L, 9L)))
+}
+
+# Where the data of the file starts: the first record after the `skip` first ones
+# that is not blank, with the number of records before it (`skiprows`: what
+# libcudf is told) and the fields of it. NULL for a file with no such record.
+# Reads a window of the file at a time, from a record start: a record that does
+# not fit is looked for again with a larger one.
+csv_head <- function(path, skip, delim, quote) {
+  if (skip > .Machine$integer.max) {
+    return(NULL)
   }
-  csv_split_record(rec, delim, quote)
+  size <- file.size(path)
+  con <- file(path, "rb")
+  on.exit(close(con))
+  magic <- readBin(con, "raw", 6L)
+  csv_check_plain_text(magic, path)
+  dl <- charToRaw(delim)
+  qb <- if (nzchar(quote)) charToRaw(quote) else raw()
+  pos <- if (length(magic) >= 3L && all(magic[1:3] == as.raw(c(0xef, 0xbb, 0xbf)))) 3 else 0
+  window <- 2^16  # (grown at every pass: a header is found in the first one)
+  seen <- 0
+  repeat {
+    seek(con, pos, rw = "read")
+    b <- readBin(con, "raw", window)
+    eof <- pos + length(b) >= size
+    recs <- csv_records(b, dl, qb, eof)
+    count <- length(recs$start)
+    used <- min(count, max(skip - seen, 0))
+    seen <- seen + used
+    while (used < count) {
+      used <- used + 1L
+      rec <- if (recs$end[[used]] >= recs$start[[used]]) b[recs$start[[used]]:recs$end[[used]]] else raw()
+      if (!csv_blank_record(rec)) {
+        if (seen > .Machine$integer.max) {
+          abort_csv("invalid", sprintf("CSV file '%s' has more than 2^31 - 1 lines before its first row.", path), path)
+        }
+        return(list(fields = csv_split_record(rec, dl, qb), skiprows = seen))
+      }
+      seen <- seen + 1
+    }
+    if (eof) {
+      return(NULL)
+    }
+    if (count == 0L) {
+      window <- window * 4
+      if (window > .Machine$integer.max) {
+        abort_csv("invalid", sprintf("CSV file '%s' has a record longer than 2 GB.", path), path)
+      }
+    } else {
+      pos <- pos + recs$taken
+      window <- min(window * 4, 2^24)
+    }
+  }
 }
 
 # The fields of one record (raw bytes, no line end).
 csv_split_record <- function(rec, delim, quote) {
-  inside <- if (nzchar(quote)) cumsum(rec == charToRaw(quote)) %% 2L == 1L else logical(length(rec))
-  cuts <- which(rec == charToRaw(delim) & !inside)
+  cuts <- which(rec == delim)
+  if (length(quote) == 1L) {
+    cuts <- cuts[!csv_inside_quotes(cuts, csv_quote_spans(rec, delim, quote))]
+  }
   from <- c(1L, cuts + 1L)
   to <- c(cuts - 1L, length(rec))
   vapply(seq_along(from), function(k) {
@@ -164,6 +245,7 @@ csv_split_record <- function(rec, delim, quote) {
 }
 
 csv_field_text <- function(piece, quote) {
+  quote <- rawToChar(quote)
   blank <- piece %in% as.raw(c(32L, 9L))
   if (length(piece) > 0L && !all(blank)) {
     first <- which(!blank)[[1L]]
@@ -177,6 +259,7 @@ csv_field_text <- function(piece, quote) {
   if (nzchar(quote) && length(piece) >= 2L && startsWith(txt, quote) && endsWith(txt, quote)) {
     txt <- substr(txt, 2L, nchar(txt) - 1L)
     txt <- gsub(strrep(quote, 2L), quote, txt, fixed = TRUE)
+    txt <- gsub("^[ \t]+|[ \t]+$", "", txt)
   }
   txt
 }
@@ -200,18 +283,6 @@ csv_column_names <- function(fields, col_names, quiet) {
 # -----------------------------------------------------------------------------
 # Guessing a column's type, as vroom's guess_type__() does
 # -----------------------------------------------------------------------------
-
-# The rows vroom looks at: `guess_num = min(rows, guess_max)` of them, rows
-# 0, step, 2 * step, ... (step = rows %/% guess_num) and always the last one.
-# 0-based row numbers.
-csv_guess_rows <- function(rows, guess_max) {
-  num <- min(rows, guess_max)
-  if (num <= 0) {
-    return(numeric())
-  }
-  step <- rows %/% num
-  c(if (num > 1) (seq_len(num - 1) - 1) * step, rows - 1)
-}
 
 csv_re_double <- function(decimal) {
   dm <- if (identical(decimal, ",")) "[,]" else "[.]"
@@ -278,26 +349,28 @@ csv_nrows <- function(n_max, limit = NULL) {
 }
 
 # One read of `cols` of the file, as the types `types` (GPU type names).
-csv_read_ptr <- function(path, opts, file_names, cols, types, nrows) {
+csv_read_ptr <- function(path, opts, head, file_names, cols, types, nrows) {
   tryCatch(
-    gpu_csv_read(path, file_names, cols, types, opts$header, opts$skip, nrows, opts$delim, opts$quote,
+    gpu_csv_read(path, file_names, cols, types, opts$header, head$skiprows, nrows, opts$delim, opts$quote,
                  opts$na, opts$decimal_mark),
     error = function(e) csv_cpp_error(e, path)
   )
 }
 
 # The types of the columns `cols` that `col_types` doesn't declare, guessed from
-# the rows vroom samples: one parse of those columns as text, the whole file
-# (after `skip`, up to `n_max`) because the rows sampled depend on how many
-# there are, then only the sampled rows are collected.
-csv_guess_columns <- function(path, opts, file_names, cols, guess_max) {
-  ptr <- csv_read_ptr(path, opts, file_names, cols, rep("STRING", length(cols)), csv_nrows(opts$n_max))
-  rows <- gpu_dim(ptr)[[1L]]
-  idx <- csv_guess_rows(rows, guess_max)
-  if (length(idx) == 0L) {
+# the rows vroom samples (see gpu_csv_sample()): one parse of those columns as
+# text, the whole file (after `skip`, up to `n_max`) because the rows sampled
+# depend on how many there are; only the sampled rows are collected.
+csv_guess_columns <- function(path, opts, head, file_names, cols, guess_max) {
+  ptr <- tryCatch(
+    gpu_csv_sample(path, file_names, cols, opts$header, head$skiprows, csv_nrows(opts$n_max), opts$delim,
+                   opts$quote, opts$na, guess_max),
+    error = function(e) csv_cpp_error(e, path)
+  )
+  if (attr(ptr, "rows", exact = TRUE) == 0) {
     return(rep("STRING", length(cols)))
   }
-  sample <- gpu_collect(gpu_gather_rows(list(ptr), as.double(idx)), cols)
+  sample <- gpu_collect(ptr, cols)
   vapply(cols, function(nm) {
     csv_gpu_types[[csv_guess_type(sample[[nm]], opts$decimal_mark)]]
   }, character(1), USE.NAMES = FALSE)
@@ -317,10 +390,11 @@ csv_schema_for <- function(cols, scan) {
 # The scan record of a file: its header read, the columns checked, the types of
 # the columns it reads decided. Returns it with its R-facing `schema`.
 csv_make_scan <- function(path, columns, declared, col_names, opts, guess_max) {
-  fields <- csv_first_record(path, opts$skip, opts$delim, opts$quote)
-  if (is.null(fields)) {
+  head <- csv_head(path, opts$skip, opts$delim, opts$quote)
+  if (is.null(head)) {
     abort_csv("invalid", sprintf("CSV file '%s' has no columns: it is empty after `skip`.", path), path)
   }
+  fields <- head$fields
   file_names <- csv_column_names(fields, col_names, quiet = FALSE)
   if (is.null(file_names)) {
     abort_csv(NULL, sprintf("`col_names` has %d names but CSV file '%s' has %d columns.",
@@ -345,7 +419,7 @@ csv_make_scan <- function(path, columns, declared, col_names, opts, guess_max) {
   types[names(declared)[names(declared) %in% used]] <- declared[names(declared) %in% used]
   guess <- used[is.na(types[used])]
   if (length(guess) > 0L) {
-    types[guess] <- csv_guess_columns(path, opts, file_names, guess, guess_max)
+    types[guess] <- csv_guess_columns(path, opts, head, file_names, guess, guess_max)
   }
   scan <- list(
     format = "csv",
@@ -372,9 +446,9 @@ csv_lower_scan <- function(scan, schema) {
               sprintf(if (dir.exists(path)) "'%s' is a directory, not a CSV file." else "CSV file '%s' does not exist.",
                       path), path)
   }
-  fields <- csv_first_record(path, opts$skip, opts$delim, opts$quote)
+  head <- csv_head(path, opts$skip, opts$delim, opts$quote)
   names_arg <- switch(opts$col_names, given = scan$file_names, header = TRUE, none = FALSE)
-  now <- if (is.null(fields)) NULL else csv_column_names(fields, names_arg, quiet = TRUE)
+  now <- if (is.null(head)) NULL else csv_column_names(head$fields, names_arg, quiet = TRUE)
   if (!identical(now, scan$file_names)) {
     abort_csv("schema_changed", sprintf("CSV file '%s' changed after it was opened.", path), path,
               bullets = c(x = if (is.null(now)) "it has no columns now" else
@@ -388,8 +462,11 @@ csv_lower_scan <- function(scan, schema) {
     rlang::abort("Internal error: the scan's columns differ from its schema.", class = "cuplyr_error_internal")
   }
   types <- scan$file_types[match(cols, scan$file_names)]
-  ptr <- csv_read_ptr(path, opts, scan$file_names, cols, types, csv_nrows(opts$n_max, scan$limit))
-  csv_raise_read_issues(ptr, cols, path)
+  ptr <- csv_read_ptr(path, opts, head, scan$file_names, cols, types, csv_nrows(opts$n_max, scan$limit))
+  # (a preview shows what is there: it does not warn)
+  if (!isTRUE(scan$preview)) {
+    csv_raise_read_issues(ptr, cols, path)
+  }
   for (a in c("bad", "int_over")) {
     attr(ptr, a) <- NULL
   }
@@ -438,12 +515,13 @@ csv_last_read <- function(reset = FALSE) {
 
 #' Read a CSV file straight onto the GPU
 #'
-#' `read_csv_gpu()` parses a CSV file on the GPU with libcudf and gives the
-#' result readr's `read_csv()` gives for the same file: the same column types,
-#' the same missing values, the same values. Like [tbl_gpu()] it respects the
-#' execution mode: a lazy table (the default) holds a *scan* that reads the file
-#' when the plan runs, so a later `select()` or `summarise()` reads only the
-#' columns it uses; an eager one reads it now.
+#' `read_csv_gpu()` parses a CSV file on the GPU with libcudf and, for a
+#' well-formed file, gives the result readr's `read_csv()` gives: the same column
+#' types, the same missing values, the same values (what differs, and how a file
+#' that is not well-formed reads, is listed under "Differences from readr").
+#' Like [tbl_gpu()] it respects the execution mode: a lazy table (the default)
+#' holds a *scan* that reads the file when the plan runs, so a later `select()`
+#' or `summarise()` reads only the columns it uses; an eager one reads it now.
 #'
 #' @param path One CSV file. (libcudf reads one source at a time; read several
 #'   files one by one and combine them with `bind_rows()`.)
@@ -465,7 +543,8 @@ csv_last_read <- function(reset = FALSE) {
 #' @param na Character vector of strings that are missing values. A field
 #'   equal to one of them (after the spaces around it are trimmed, quoted or
 #'   not) is `NA`. libcudf's own list (`"NULL"`, `"n/a"`, ...) is not used.
-#' @param skip Lines to skip before the header (or the first row).
+#' @param skip Lines to skip before the header (or the first row). A quoted
+#'   field with a line end in it is one line.
 #' @param n_max Most data rows to read (not counting the header), `Inf` for all.
 #' @param decimal_mark The decimal mark of the numbers: `"."` or `","`.
 #' @param guess_max Number of rows the column types are guessed from, as in
@@ -503,15 +582,15 @@ csv_last_read <- function(reset = FALSE) {
 #' the file again every time it runs, with the types that were decided.
 #'
 #' ## Differences from readr
-#' * One file only, not a vector of files or a URL; no compressed files.
+#' * One file only, not a vector of files or a URL. A compressed file (gzip,
+#'   zip, bzip2, xz or zstd) is an error: decompress it first.
 #' * `col_types` takes R type names, not `readr::cols()`; there is no `factor`,
 #'   `time` (hms), `number` or `skip` type, and no `col_guess()` per column
 #'   (leave a column out of `col_types` to guess it).
 #' * A column that readr guesses as `number` (digits with grouping marks such as
-#'   `1,000`, or a currency sign) or as `time` (`10:00:00`, an `hms`) is
-#'   `character` here. Compact ISO 8601 date-times without separators
-#'   (`20200101T100000`) are `character` too; with `col_types = "POSIXct"` they
-#'   are `NA`.
+#'   `1,000`) or as `time` (`10:00:00`, an `hms`) is `character` here. Compact
+#'   ISO 8601 date-times without separators (`20200101T100000`) are `character`
+#'   too; with `col_types = "POSIXct"` they are `NA`.
 #' * A date-time offset is applied, as in readr; a fraction of a second is cut
 #'   at microseconds, which is what a GPU `POSIXct` holds.
 #' * An `integer64` text of more than 19 digits (past 64 bits) is `NA`; readr's
@@ -523,15 +602,33 @@ csv_last_read <- function(reset = FALSE) {
 #'   `delim` and `quote` must be one byte.
 #' * `read_csv_gpu()` has no `name_repair`: duplicate and empty names are made
 #'   unique as readr does (`a...1`, `a...2`, `...3`, with its message).
-#' * A row with too few fields has `NA` for the rest, a row with too many drops
-#'   the extra fields; readr says so in `problems()`, this does not.
+#' * A row with too few fields has `NA` for the rest, as in readr. A row with too
+#'   many: readr puts the rest of the line, delimiters included, in the last
+#'   column and warns; here the extra fields are dropped and nothing is said.
+#' * A file with no row at all (empty, or only blank lines, or nothing after
+#'   `skip`) is an error of class `cuplyr_error_csv_invalid`; readr gives a table
+#'   with no rows and no columns.
+#' * A line of only spaces or tabs is skipped, like a blank line, as in readr.
+#'   So is a row whose first field is only spaces or tabs (`"  "` quoted too)
+#'   and whose other fields are all empty, as in `  ,`: libcudf cannot tell it
+#'   from a line of spaces, and readr keeps it as a row of `NA`. The other
+#'   fields looked at are those of the columns read, the second and the last.
+#' * A quote opens a quoted field only as the first byte of a field, as in readr's
+#'   data rows and libcudf (`5" pipe` is plain text). In the header, or a line
+#'   `skip` skips, readr takes any quote as the start of a quoted field that runs
+#'   to the next one (to the end of the file if none follows: a header with
+#'   `len 5" pipe` in it makes the rest of the file the header); here a quote
+#'   there is plain text as well. Spaces before a quoted field and after its
+#'   closing quote are dropped and the quotes taken off, as readr does, but a
+#'   delimiter or a line end inside a field that starts after a space ends the
+#'   field or the record: put the quote first.
 #' * A lazy table does not use a reader filter: libcudf's CSV reader has none,
 #'   so a `filter()` runs on the GPU after the read. Column pruning does reach
 #'   the reader.
 #' * The `print()` and `glimpse()` of a lazy table over a file of at most
 #'   128 MB read its first rows, and do not know its row count (`??`); a
-#'   larger file prints its columns only. `dim()` of a lazy table reads the
-#'   file.
+#'   larger file prints its columns only. `dim()` of a lazy table reads one
+#'   column of the file (a text one if it has one).
 #'
 #' ## If the file changes
 #' A lazy table remembers the column names and types the file had when

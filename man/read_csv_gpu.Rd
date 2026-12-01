@@ -47,7 +47,8 @@ inside a quoted field is written twice.}
 equal to one of them (after the spaces around it are trimmed, quoted or
 not) is \code{NA}. libcudf's own list (\code{"NULL"}, \code{"n/a"}, ...) is not used.}
 
-\item{skip}{Lines to skip before the header (or the first row).}
+\item{skip}{Lines to skip before the header (or the first row). A quoted
+field with a line end in it is one line.}
 
 \item{n_max}{Most data rows to read (not counting the header), \code{Inf} for all.}
 
@@ -64,12 +65,13 @@ and always the last one), not the first rows.}
 A \code{tbl_gpu}.
 }
 \description{
-\code{read_csv_gpu()} parses a CSV file on the GPU with libcudf and gives the
-result readr's \code{read_csv()} gives for the same file: the same column types,
-the same missing values, the same values. Like \code{\link[=tbl_gpu]{tbl_gpu()}} it respects the
-execution mode: a lazy table (the default) holds a \emph{scan} that reads the file
-when the plan runs, so a later \code{select()} or \code{summarise()} reads only the
-columns it uses; an eager one reads it now.
+\code{read_csv_gpu()} parses a CSV file on the GPU with libcudf and, for a
+well-formed file, gives the result readr's \code{read_csv()} gives: the same column
+types, the same missing values, the same values (what differs, and how a file
+that is not well-formed reads, is listed under "Differences from readr").
+Like \code{\link[=tbl_gpu]{tbl_gpu()}} it respects the execution mode: a lazy table (the default)
+holds a \emph{scan} that reads the file when the plan runs, so a later \code{select()}
+or \code{summarise()} reads only the columns it uses; an eager one reads it now.
 }
 \details{
 \subsection{Types}{
@@ -101,15 +103,15 @@ the file again every time it runs, with the types that were decided.
 
 \subsection{Differences from readr}{
 \itemize{
-\item One file only, not a vector of files or a URL; no compressed files.
+\item One file only, not a vector of files or a URL. A compressed file (gzip,
+zip, bzip2, xz or zstd) is an error: decompress it first.
 \item \code{col_types} takes R type names, not \code{readr::cols()}; there is no \code{factor},
 \code{time} (hms), \code{number} or \code{skip} type, and no \code{col_guess()} per column
 (leave a column out of \code{col_types} to guess it).
 \item A column that readr guesses as \code{number} (digits with grouping marks such as
-\verb{1,000}, or a currency sign) or as \code{time} (\code{10:00:00}, an \code{hms}) is
-\code{character} here. Compact ISO 8601 date-times without separators
-(\verb{20200101T100000}) are \code{character} too; with \code{col_types = "POSIXct"} they
-are \code{NA}.
+\verb{1,000}) or as \code{time} (\code{10:00:00}, an \code{hms}) is \code{character} here. Compact
+ISO 8601 date-times without separators (\verb{20200101T100000}) are \code{character}
+too; with \code{col_types = "POSIXct"} they are \code{NA}.
 \item A date-time offset is applied, as in readr; a fraction of a second is cut
 at microseconds, which is what a GPU \code{POSIXct} holds.
 \item An \code{integer64} text of more than 19 digits (past 64 bits) is \code{NA}; readr's
@@ -121,15 +123,33 @@ lines are skipped, and \code{decimal_mark} is the one locale setting.
 \code{delim} and \code{quote} must be one byte.
 \item \code{read_csv_gpu()} has no \code{name_repair}: duplicate and empty names are made
 unique as readr does (\code{a...1}, \code{a...2}, \code{...3}, with its message).
-\item A row with too few fields has \code{NA} for the rest, a row with too many drops
-the extra fields; readr says so in \code{problems()}, this does not.
+\item A row with too few fields has \code{NA} for the rest, as in readr. A row with too
+many: readr puts the rest of the line, delimiters included, in the last
+column and warns; here the extra fields are dropped and nothing is said.
+\item A file with no row at all (empty, or only blank lines, or nothing after
+\code{skip}) is an error of class \code{cuplyr_error_csv_invalid}; readr gives a table
+with no rows and no columns.
+\item A line of only spaces or tabs is skipped, like a blank line, as in readr.
+So is a row whose first field is only spaces or tabs (\code{"  "} quoted too)
+and whose other fields are all empty, as in \verb{  ,}: libcudf cannot tell it
+from a line of spaces, and readr keeps it as a row of \code{NA}. The other
+fields looked at are those of the columns read, the second and the last.
+\item A quote opens a quoted field only as the first byte of a field, as in readr's
+data rows and libcudf (\verb{5" pipe} is plain text). In the header, or a line
+\code{skip} skips, readr takes any quote as the start of a quoted field that runs
+to the next one (to the end of the file if none follows: a header with
+\verb{len 5" pipe} in it makes the rest of the file the header); here a quote
+there is plain text as well. Spaces before a quoted field and after its
+closing quote are dropped and the quotes taken off, as readr does, but a
+delimiter or a line end inside a field that starts after a space ends the
+field or the record: put the quote first.
 \item A lazy table does not use a reader filter: libcudf's CSV reader has none,
 so a \code{filter()} runs on the GPU after the read. Column pruning does reach
 the reader.
 \item The \code{print()} and \code{glimpse()} of a lazy table over a file of at most
 128 MB read its first rows, and do not know its row count (\verb{??}); a
-larger file prints its columns only. \code{dim()} of a lazy table reads the
-file.
+larger file prints its columns only. \code{dim()} of a lazy table reads one
+column of the file (a text one if it has one).
 }
 }
 
