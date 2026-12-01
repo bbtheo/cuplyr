@@ -313,11 +313,14 @@ SEXP gpu_cast_column(SEXP xptr, int col_idx, std::string target_type) {
     }
 
     // Cast the column. Callers are vctrs casts (bind_rows(), set ops, join
-    // keys, summarise()'s numeric ladder), so a Date -> POSIXct cast nulls the
-    // days vctrs gives NA (outside 0000-01-01..9999-12-31), silently.
+    // keys, rows_*() via rows_cast_y(), summarise()'s numeric ladder), so a
+    // Date -> POSIXct cast nulls the days vctrs gives NA (outside
+    // 0000-01-01..9999-12-31), silently. Only the microsecond target is
+    // bounded; a Date sent to TIMESTAMP_SECONDS/MILLISECONDS/NANOSECONDS is a
+    // plain cast (no user path makes those types; parquet gives microseconds).
     auto casted = (source_col.type().id() == cudf::type_id::TIMESTAMP_DAYS &&
                    target_dtype.id() == cudf::type_id::TIMESTAMP_MICROSECONDS)
-                      ? cuplyr::days_to_micros(source_col, -719528, 2932896)
+                      ? cuplyr::days_to_micros(source_col, cuplyr::kVctrsMinDay, cuplyr::kVctrsMaxDay)
                       : cudf::cast(source_col, target_dtype);
 
     // Rebuild table with casted column; the others are shared

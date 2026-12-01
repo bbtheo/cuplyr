@@ -3322,11 +3322,11 @@ inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ct
             return std::make_unique<cudf::column>(x_col);
         }
         // A Date holds int32 days; a POSIXct int64 microseconds only reaches
-        // +-106751991 days (R's double never overflows). A Date beyond that is
+        // cuplyr::kMicrosMaxDays (R's double never overflows). A Date beyond that is
         // NA, flagged for R's warning, never a wrapped value.
         if (op == "as_posixct" && x_col.type().id() == cudf::type_id::TIMESTAMP_DAYS) {
-            constexpr int32_t kMaxDays = 106751991;
-            return cuplyr::days_to_micros(x_col, -kMaxDays, kMaxDays, &ctx.ts_out_of_range);
+            return cuplyr::days_to_micros(x_col, -cuplyr::kMicrosMaxDays, cuplyr::kMicrosMaxDays,
+                                          &ctx.ts_out_of_range);
         }
         return cudf::cast(x_col, target);
     }

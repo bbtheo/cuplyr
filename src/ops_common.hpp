@@ -75,13 +75,23 @@ inline std::unique_ptr<cudf::column> nan_nulled_copy(cudf::column_view col) {
     return copy;
 }
 
+// Day bounds for a Date -> POSIXct cast (days since 1970-01-01).
+// kVctrsMinDay..kVctrsMaxDay is 0000-01-01..9999-12-31, the range vctrs' cast
+// keeps (bind_rows(), set ops, join keys, rows_*()); kMicrosMaxDays is what a
+// GPU int64-microsecond timestamp holds (+-106751991 days), the bound of the
+// base-R as.POSIXct() cast, whose value R's double never overflows.
+constexpr int32_t kVctrsMinDay = -719528;
+constexpr int32_t kVctrsMaxDay = 2932896;
+constexpr int32_t kMicrosMaxDays = 106751991;
+
 // A Date column (TIMESTAMP_DAYS) as TIMESTAMP_MICROSECONDS, with the days
 // outside [lo, hi] made NA first (a plain cast wraps or keeps them). One
 // minmax reduction decides; only a column with a day out of bounds pays for
 // the nulling. `out_of_range`, when given, is set when it nulled something.
-// as_posixct() uses R's own bounds (what int64 microseconds hold) and warns;
-// the vctrs cast of bind_rows()/set ops/join keys uses [-719528, 2932896]
-// (0000-01-01..9999-12-31) and is silent, as vctrs is.
+// as_posixct() passes [-kMicrosMaxDays, kMicrosMaxDays] and warns; the vctrs
+// cast passes [kVctrsMinDay, kVctrsMaxDay] and is silent, as vctrs is.
+// Only the microsecond target is bounded: gpu_cast_column() sends a Date to
+// the other TIMESTAMP_* targets through a plain cudf::cast.
 inline std::unique_ptr<cudf::column> days_to_micros(cudf::column_view x_col, int32_t lo, int32_t hi,
                                                     bool* out_of_range = nullptr) {
     const cudf::data_type micros{cudf::type_id::TIMESTAMP_MICROSECONDS};
