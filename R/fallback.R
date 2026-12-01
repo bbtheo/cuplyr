@@ -43,6 +43,10 @@
 #' @param also A second `tbl_gpu` (the `y` of a join, set operation or
 #'   `rows_*()`; or a list of them) the fallback collects too: its size is added
 #'   to the notice. It must not have pending operations (compute it first).
+#' @param computed `.data` with its pending operations already run, or `NULL`
+#'   (the default: they run here). A two-table route whose `y` is the same table
+#'   as `.data` passes `y`'s computed table (`fallback_same_side()`), so the
+#'   table's steps run once; `.data` itself still gives the result's history.
 #' @param as_is Logical. If `TRUE`, `expr_fn`'s return value is always
 #'   returned unchanged, never re-uploaded -- for a verb that returns
 #'   metadata *about* the grouping/data rather than a transformed dataset,
@@ -65,7 +69,8 @@
 #'   `fixed_keys_of()`); verbs that regroup get none.
 #' @keywords internal
 gpu_fallback <- function(verb_name, .data, expr_fn, ..., as_is = FALSE, detail = NULL,
-                         reason = detail, expr = NA_character_, also = NULL) {
+                         reason = detail, expr = NA_character_, also = NULL,
+                         computed = NULL) {
   if (!is_tbl_gpu(.data)) {
     stop("gpu_fallback() requires a tbl_gpu object.", call. = FALSE)
   }
@@ -81,7 +86,13 @@ gpu_fallback <- function(verb_name, .data, expr_fn, ..., as_is = FALSE, detail =
 
   # Materialize any pending lazy ops first, per Phase 2 design: the fallback
   # always operates on a real, fully-computed GPU table.
-  materialized <- if (has_pending_ops(.data)) compute(.data) else .data
+  materialized <- if (!is.null(computed)) {
+    computed
+  } else if (has_pending_ops(.data)) {
+    compute(.data)
+  } else {
+    .data
+  }
 
   if (is.na(expr) && !is.null(attr(reason, "expr"))) {
     expr <- attr(reason, "expr")
@@ -481,6 +492,18 @@ fallback_materialize <- function(y) {
   if (has_pending_ops(y)) compute(y) else y
 }
 
+# `x` computed for gpu_fallback()'s `computed` when it is the same table as the
+# other side (same_pending_plan() of x and `y_plan`, the other side before
+# fallback_materialize() made `y` of it): y's computed table with x's own
+# metadata, so a table joined with itself runs once, as in dplyr (#110). Else
+# NULL.
+# @keywords internal
+fallback_same_side <- function(x, y_plan, y) {
+  if (same_pending_plan(x, y_plan)) {
+    computed_tbl(x, .subset2(y, "ptr"), .subset2(y, "schema"))
+  }
+}
+
 # Collect the "other side" of a two-table verb (join, set operation, rows_*)
 # to a plain data frame if it's a tbl_gpu (materializing pending lazy ops via
 # collect()'s own compute() call), or pass a plain data.frame through as-is.
@@ -651,6 +674,7 @@ nest_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE, keep = NULL,
   }
   # dplyr nests pieces of y's own class (dplyr_reconstruct(template = y)): a
   # grouped or rowwise tbl_gpu y is collected with its grouping (F49).
+  y_plan <- y
   y <- fallback_materialize(y)
   y_tbl <- if (is_tbl_gpu(y)) collect(y) else collect_other_side(y)
   # `by = character()`: dplyr's own deprecation warning would blame the
@@ -666,7 +690,8 @@ nest_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE, keep = NULL,
                        na_matches = na_matches, unmatched = unmatched),
       cross_by
     )
-  }, reason = "nest_join() builds a list column of data frames, which has no GPU form.", also = y)
+  }, reason = "nest_join() builds a list column of data frames, which has no GPU form.", also = y,
+     computed = fallback_same_side(x, y_plan, y))
 }
 
 # rows_insert()/rows_append()/rows_update()/rows_patch()/rows_upsert()/

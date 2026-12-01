@@ -104,6 +104,17 @@ parquet_type_supported <- function(file_type) {
                    "TIMESTAMP_SECONDS", "TIMESTAMP_MILLISECONDS", "TIMESTAMP_NANOSECONDS")
 }
 
+# Can a read of `scan` round a value, and so warn (parquet_raise_read_issues())?
+# The reader's DECIMAL columns become doubles and its nanosecond timestamps
+# microseconds (normalise() in src/io_parquet.cpp), the only roundings it does.
+# From the footer types of the columns the scan reads: whether a value is
+# rounded is known only after the read.
+parquet_scan_may_round <- function(scan) {
+  cols <- scan$columns %||% scan$file_names
+  any(scan$file_types[match(cols, scan$file_names)] %in%
+        c("DECIMAL32", "DECIMAL64", "DECIMAL128", "TIMESTAMP_NANOSECONDS"))
+}
+
 # -----------------------------------------------------------------------------
 # The footer
 # -----------------------------------------------------------------------------
@@ -326,8 +337,8 @@ parquet_diff <- function(want, got) {
 #' difference. If only the data changed (same columns, other rows), the new data
 #' is read: a lazy scan sees the file as it is when the plan runs, not as it was
 #' when the table was made. The row count `nrow()` of a bare scan comes from the
-#' footer at the time you ask. Reading one lazy table twice reads the file
-#' twice.
+#' footer at the time you ask. Collecting one lazy table twice reads the file
+#' twice; a table used twice in one plan (joined with itself) is read once.
 #'
 #' A window `min()` or `max()` in `mutate()` or `filter()` over a lazy table can
 #' also look at the files at the verb, before `collect()`: it may read the footers (the row count of a plan that
@@ -405,6 +416,11 @@ parquet_diff <- function(want, got) {
 #' applied after the read too.
 #' The answer is the same either way.
 #' `options(cuplyr.parquet_pushdown = FALSE)` turns both pushdowns off.
+#' A scan that one plan uses more than once (a table joined with itself) is
+#' read once for all its uses, so a `filter()` that only one use applies is
+#' applied after the read; when every use filters with conditions the reader
+#' can apply and no column read is a DECIMAL or nanosecond timestamp, each use
+#' reads the file with its own filter instead.
 #'
 #' Before a filter is pushed, the statistics in each file's footer are checked.
 #' A column whose statistics are malformed (a minimum or maximum of the wrong

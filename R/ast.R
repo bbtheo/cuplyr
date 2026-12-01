@@ -47,10 +47,13 @@ ast_node_classes <- lapply(
 #' @param origin The CPU step that produced the table (`plan_origin()`,
 #'   R/plan-text.R: plain text only), or NULL. Read only by `explain()` and
 #'   `show_query()`.
+#' @param shared The id of a plan the run lowers once and reads from every
+#'   place that uses it (`plan_share()`, R/plan-share.R), or NULL. The node is a
+#'   stub holding that plan's schema.
 #' @return An ast_source node
 #' @keywords internal
-ast_source <- function(schema, source_ptr = NULL, scan = NULL, origin = NULL) {
-  if (is.null(scan) && is.null(origin)) {
+ast_source <- function(schema, source_ptr = NULL, scan = NULL, origin = NULL, shared = NULL) {
+  if (is.null(scan) && is.null(origin) && is.null(shared)) {
     return(ast_node("source", schema = schema, source_ptr = source_ptr, input = NULL))
   }
   # F85: a parquet scan is a source whose rows are read when the plan runs
@@ -59,6 +62,7 @@ ast_source <- function(schema, source_ptr = NULL, scan = NULL, origin = NULL) {
   node <- ast_node("source", schema = schema, source_ptr = source_ptr, input = NULL)
   if (!is.null(scan)) node$scan <- scan
   if (!is.null(origin)) node$origin <- origin
+  if (!is.null(shared)) node$shared <- shared
   node
 }
 
@@ -389,16 +393,24 @@ ast_rename <- function(input, old_names, new_names, positions = NULL) {
 #'   execution, see `check_join_cardinality()` in `R/join.R`)
 #' @param cross_by `TRUE` for dplyr's deprecated `by = character()` cross
 #'   spelling (`by` is then the empty spec; see `lower_cross_by_join()`)
+#' @param left_ptr,right_ptr The GPU table each side's plan starts from
+#'   (`push_join()` gives each side table's `$ptr`), or `NULL` for a side
+#'   without one: a lazy join result (its own join node holds its pointers) or
+#'   a lazy `read_parquet_gpu()` table (its scan reads the file). The lowering
+#'   fallback for that side's plan; the fields exist only when non-`NULL`.
 #' @return An ast_join node
 #' @keywords internal
 ast_join <- function(type, left, right, by, keep = FALSE,
                      suffix = c(".x", ".y"), na_matches = "na",
                      multiple = "all", unmatched = "drop", relationship = NULL,
-                     cross_by = FALSE) {
-  ast_node("join", left = left, right = right, join_type = type, by = by,
-           keep = keep, suffix = suffix, na_matches = na_matches,
-           multiple = multiple, unmatched = unmatched, relationship = relationship,
-           cross_by = cross_by)
+                     cross_by = FALSE, left_ptr = NULL, right_ptr = NULL) {
+  node <- ast_node("join", left = left, right = right, join_type = type, by = by,
+                   keep = keep, suffix = suffix, na_matches = na_matches,
+                   multiple = multiple, unmatched = unmatched, relationship = relationship,
+                   cross_by = cross_by)
+  if (!is.null(left_ptr)) node$left_ptr <- left_ptr
+  if (!is.null(right_ptr)) node$right_ptr <- right_ptr
+  node
 }
 
 # -----------------------------------------------------------------------------
@@ -1190,40 +1202,6 @@ ast_count_ops <- function(node) {
     return(1L + ast_count_ops(node$left) + ast_count_ops(node$right))
   }
   1L + ast_count_ops(node$input)
-}
-
-#' Attach a source pointer to the source node in an AST
-#'
-#' @param node Root AST node
-#' @param ptr External pointer to GPU table
-#' @return AST node with source pointer attached
-#' @keywords internal
-set_ast_source_ptr <- function(node, ptr) {
-  if (is.null(node)) return(NULL)
-  # A lazy join result has no pointer of its own: its sources already carry
-  # theirs (attached by the inner push_join()), so there is nothing to do.
-  if (is.null(ptr)) return(node)
-  if (.subset2(node, "type") == "source") {
-    # Never overwrite an attached pointer (a chained join's inner sources).
-    if (is.null(.subset2(node, "source_ptr"))) node$source_ptr <- ptr
-    return(node)
-  }
-  # (fields read by exact name, without `$`'s dispatch on the node class: this
-  # runs once per node of a join side's pending plan; only a join node has
-  # `left`/`right`)
-  child <- .subset2(node, "input")
-  if (!is.null(child)) {
-    node$input <- set_ast_source_ptr(child, ptr)
-  }
-  child <- .subset2(node, "left")
-  if (!is.null(child)) {
-    node$left <- set_ast_source_ptr(child, ptr)
-  }
-  child <- .subset2(node, "right")
-  if (!is.null(child)) {
-    node$right <- set_ast_source_ptr(child, ptr)
-  }
-  node
 }
 
 # -----------------------------------------------------------------------------

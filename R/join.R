@@ -1520,6 +1520,7 @@ check_join_cardinality <- function(diag, join_type, multiple, relationship, unma
 #' @keywords internal
 join_route_to_fallback <- function(verb_name, verb_fn, x, y, args, user_env = NULL,
                                    reason = "this join has a shape the GPU join does not support.") {
+  y_plan <- y
   y <- fallback_materialize(y)
   y_tbl <- collect_other_side(y)
   # `by = character()`: dplyr's own deprecation warning would blame the
@@ -1544,7 +1545,9 @@ join_route_to_fallback <- function(verb_name, verb_fn, x, y, args, user_env = NU
       mute_cross_by_warning = mute_cross_by_warning
     )
   }
-  gpu_fallback(verb_name, x, run, reason = reason, also = y)
+  # (x the same table as y: it runs once, #110)
+  gpu_fallback(verb_name, x, run, reason = reason, also = y,
+               computed = fallback_same_side(x, y_plan, y))
 }
 
 #' Evaluate `expr`, muting dplyr's `by = character()` deprecation warning

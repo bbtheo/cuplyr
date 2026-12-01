@@ -532,19 +532,26 @@ zero_column_result <- function(.data, verb, n = NULL) {
 # Row count of `.data`, computing pending lazy operations to get it.
 # @keywords internal
 zero_column_nrow <- function(.data, verb) {
-  if (has_pending_ops(.data)) {
-    cuplyr_plan_break_notify(
-      verb, "a result with no columns keeps only its row count, so the pending steps run first",
-      data = .data
-    )
-    .data <- compute(.data)
-  }
+  .data <- zero_column_compute(.data, verb)
   n <- base_dim(.data)[1]
   if (is.na(n)) {
     stop("`", verb, "()` is not supported on a tbl_gpu with no columns ",
          "and an unknown number of rows.", call. = FALSE)
   }
   n
+}
+
+# `.data` with its pending steps run, for its row count.
+# @keywords internal
+zero_column_compute <- function(.data, verb) {
+  if (!has_pending_ops(.data)) {
+    return(.data)
+  }
+  cuplyr_plan_break_notify(
+    verb, "a result with no columns keeps only its row count, so the pending steps run first",
+    data = .data
+  )
+  compute(.data)
 }
 
 # Names and types of `node`, a verb's node over `input_node(.data)`, from the
@@ -770,26 +777,30 @@ carry_fixed_keys <- function(node, .data, new_groups) {
   keys
 }
 
-#' Build one side of a join's AST, always anchoring the source pointer
+#' Build one side of a join's AST
 #'
-#' Like `input_node()`, but *unconditionally* attaches `tbl$ptr` to the leaf
-#' `ast_source` node, even when `tbl` is lazy with no pending ops (the case
-#' where `input_node()` deliberately leaves the pointer unset and relies on
-#' `lower_and_execute()`'s single `source_ptr` argument as a fallback, filled
-#' in later by `compute()`/`collect()`). A join has *two* independent input
-#' trees, so that single-fallback mechanism can't serve both leaves --
-#' instead, each side's own concrete GPU pointer must be anchored explicitly
-#' at construction time. This is safe because `tbl$ptr` is always a valid
-#' pointer to that side's own (possibly stale, pre-pending-ops) base table:
-#' `push_op()` carries it forward unchanged across lazy operations, only
+#' Like `input_node()`, but a lazy table with nothing pending gets a source that
+#' carries `tbl$ptr` (`input_node()` deliberately leaves it unset and relies on
+#' `lower_and_execute()`'s single `source_ptr` argument as a fallback, filled in
+#' later by `compute()`/`collect()`). A join has *two* independent input trees,
+#' so that single fallback can't serve both: `push_join()` records each side's
+#' pointer on the join node (`left_ptr`/`right_ptr`) and `lower_join()` lowers
+#' the side with it as the fallback. A table with pending steps gives its plan
+#' as it is, the same object every time, so a table joined with itself is one
+#' plan that appears twice (R/plan-share.R runs it once). `tbl$ptr` is always
+#' a valid pointer to that side's own (possibly stale, pre-pending-ops) base
+#' table: `push_op()` carries it forward unchanged across lazy operations, only
 #' `compute()`/`collect()` ever replace it.
 #'
 #' @param tbl A `tbl_gpu` object (one side of a join)
-#' @return An `ast_node` with its leaf `source_ptr` set to `tbl$ptr`
+#' @return An `ast_node`: `tbl$lazy_ops`, or a new source holding `tbl$ptr`
 #' @keywords internal
 join_input_node <- function(tbl) {
-  node <- if (has_pending_ops(tbl)) tbl$lazy_ops else ast_source(tbl$schema, origin = table_origin(tbl))
-  set_ast_source_ptr(node, tbl$ptr)
+  if (has_pending_ops(tbl)) {
+    tbl$lazy_ops
+  } else {
+    ast_source(tbl$schema, source_ptr = tbl$ptr, origin = table_origin(tbl))
+  }
 }
 
 # Does a join's `unmatched` / `relationship` check need the joined rows?
@@ -809,7 +820,7 @@ join_check_reads_data <- function(unmatched, relationship) {
 #' one `exec_mode`/`ptr`/`schema` to decide the schedule. A join has two
 #' independent inputs (`x`/`y`) whose *either* side being lazy forces the
 #' whole join lazy (mirroring the pre-unification behavior), and whose eager
-#' execution needs both sides' pointers anchored -- see `join_input_node()`.
+#' execution needs both sides' pointers recorded -- see `join_input_node()`.
 #'
 #' Groups: every dplyr join ends with `dplyr_reconstruct(out, x)`, so
 #' for EVERY join type the result is grouped by `intersect(x$groups,
@@ -860,6 +871,11 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
   # that reads x's data, so pending ops are computed first (as filter_impl()
   # does) and the join result stays lazy if either side is.
   prep <- row_slice_prepare(x, eligible = join_type %in% c("semi", "anti"))
+  if (!is_reference(prep$data, x)) {
+    # x ran at the verb: where y holds x's plan (y is x, or a step on it), it
+    # reads the computed table, so x's steps run once (#110)
+    y <- join_side_reuse(y, x, prep$data)
+  }
   x <- prep$data
 
   join_ast <- ast_join(
@@ -873,7 +889,9 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
     multiple = multiple,
     unmatched = unmatched,
     relationship = relationship,
-    cross_by = cross_by
+    cross_by = cross_by,
+    left_ptr = .subset2(x, "ptr"),
+    right_ptr = .subset2(y, "ptr")
   )
 
   # both sides' schemas are stored on x and y: no walk of either plan
@@ -955,6 +973,29 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
   row_slice_finish(carry_frame_meta(out, x), prep)
 }
 
+# `y` with `x`'s pending plan replaced by `computed`, x's computed table: `y`
+# itself when it is the same table as `x` (same_pending_plan(); its own
+# metadata kept), else each place y's plan holds x's plan object over x's
+# pointer reads a source of the computed table. That source has x's schema, so
+# y's stored schema still is its plan's.
+# @keywords internal
+join_side_reuse <- function(y, x, computed) {
+  if (!has_pending_ops(y)) {
+    return(y)
+  }
+  if (same_pending_plan(x, y)) {
+    return(computed_tbl(y, .subset2(computed, "ptr"), .subset2(computed, "schema")))
+  }
+  ops <- .subset2(y, "lazy_ops")
+  source <- ast_source(current_schema(x), source_ptr = .subset2(computed, "ptr"))
+  new_ops <- plan_replace(ops, .subset2(y, "ptr"), .subset2(x, "lazy_ops"),
+                          .subset2(x, "ptr"), source)
+  if (!is_reference(new_ops, ops)) {
+    y$lazy_ops <- new_ops
+  }
+  y
+}
+
 # A join with a zero-column side (a cross join, or `by = character()`): cudf
 # sees no rows in such a table, so a side with no columns is replaced by a
 # one-column stand-in of its row count under a name neither side has, the
@@ -965,6 +1006,11 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
 push_join_zero_column <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
                                   multiple, unmatched, relationship, cross_by) {
   verb <- paste0(join_type, "_join")
+  # a table joined with itself runs once (#110)
+  if (same_pending_plan(x, y)) {
+    x <- zero_column_compute(x, verb)
+    y <- computed_tbl(y, .subset2(x, "ptr"), .subset2(x, "schema"))
+  }
 
   # Two zero-column sides: the answer is a row count, no GPU join needed. The
   # cross-product kinds (cross, `by = character()` mutating joins) skip it when
