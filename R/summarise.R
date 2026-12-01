@@ -147,9 +147,13 @@
 #' result with [mutate.tbl_gpu()]'s expressions, so the result has dplyr's
 #' types and `NA` values, with three exceptions. Math with no real value
 #' (`sqrt(mean(x))` of a negative mean) is `NaN` without R's "NaNs produced"
-#' warning. A power can differ from R's in the last bit (`var(x)^0.5` of 9
-#' is 2.9999999999999996, where R computes 3 in extended precision), as in
-#' [mutate.tbl_gpu()].
+#' warning. A power has R's special values (`mean(x)^0`, `1^mean(x)` and
+#' `n()^0.5` too). As in [mutate.tbl_gpu()], its finite values equal R's
+#' only for a literal exponent of 0, 1 or 2. `^0.5` and `^-1` are `sqrt()`
+#' and `1 /`, correctly rounded, where R's extended-precision result can
+#' differ in the last bit; any other exponent, and a computed one
+#' (`mean(x)^(n() - 1L)`), uses the GPU's `pow()`, which can differ from R's
+#' in the last bit.
 #' An integer `sum()` that leaves the integer range in some group is a double
 #' in every group, so `sum(x) + 1L` gives a value in a group whose sum still
 #' is an integer where dplyr warns about the overflow and gives `NA`.
@@ -157,13 +161,7 @@
 #' These stay with dplyr (the fallback notice names the reason, see
 #' [cuplyr-fallback]): a
 #' function of the group's rows around a reducer (`lag(mean(x))`,
-#' `cumsum(sum(x))`); `^` whose exponent is not a constant other than 0, `NA`
-#' and an infinity (R's `NA^0` and `1^NA` are 1, the GPU's are `NA`); `^` with
-#' an odd or non-integer exponent (`mean(x)^3`, `max(x)^0.5`, `(-mean(x))^-1`)
-#' unless its base is `n()`, `n_distinct()`, `sd()` or `var()` (R's power of a
-#' `-Inf` or `-0`, which `max()` of an empty group or `-mean(x)` of a zero
-#' mean gives, is not the GPU's: `(-Inf)^0.5` is `NaN` in R, `Inf` on the
-#' GPU); `&`, `|` or `!` of anything but a logical or an integer (R reads a
+#' `cumsum(sum(x))`); `&`, `|` or `!` of anything but a logical or an integer (R reads a
 #' double's `NaN` there as `NA`, and a string is R's error); `if_else()` or
 #' `case_when()` with a condition that is not a logical expression; a column
 #' of the input outside a reducer (`mean(x) + x`, dplyr's "must be size 1"
