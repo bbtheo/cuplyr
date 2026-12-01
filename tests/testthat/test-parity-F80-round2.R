@@ -115,20 +115,37 @@ test_that("a lazy integer sum runs the pending steps first, with a plan-break no
   expect_length(f80r2_breaks(suppressWarnings(summarise(eg, s = sum(i)))), 0L)
 })
 
-# ---- N1: the notice of a join that checks its rows at the verb --------------
+# ---- N1: a join that checks its rows is no plan break (#112) ----------------
 
-test_that("a restrictive join's plan-break notice does not count the join as an early step", {
+test_that("a restrictive join stays in the plan: no plan break, its check runs at collect()", {
   skip_if_no_gpu()
   x <- tibble::tibble(k = 1:3, a = c(10, 20, 30))
   y <- tibble::tibble(k = 1:3, b = c("p", "q", "r"))
   lx <- tbl_gpu(x, lazy = TRUE)
   ly <- tbl_gpu(y, lazy = TRUE)
-  breaks <- f80r2_breaks(left_join(lx, ly, by = "k", relationship = "one-to-one"))
+  breaks <- f80r2_breaks(j1 <- left_join(lx, ly, by = "k", relationship = "one-to-one"))
+  expect_length(breaks, 0L)
+  expect_true(has_pending_ops(j1))
+
+  breaks <- f80r2_breaks(j2 <- left_join(filter(lx, a > 0), ly, by = "k", relationship = "one-to-one"))
+  expect_length(breaks, 0L)
+  expect_true(has_pending_ops(j2))
+  expect_equal(tibble::as_tibble(collect(j2)),
+               tibble::as_tibble(left_join(filter(x, a > 0), y, by = "k", relationship = "one-to-one")))
+})
+
+test_that("a by = character() join that checks its rows runs at the verb, and its notice does not count it as an early step", {
+  skip_if_no_gpu()
+  x <- tibble::tibble(k = 1:3, a = c(10, 20, 30))
+  y <- tibble::tibble(b = "p")
+  lx <- tbl_gpu(x, lazy = TRUE)
+  ly <- tbl_gpu(y, lazy = TRUE)
+  breaks <- f80r2_breaks(left_join(lx, ly, by = character(), relationship = "many-to-one"))
   expect_length(breaks, 1L)
   expect_match(conditionMessage(breaks[[1]]), "left_join() ran on the GPU at the verb", fixed = TRUE)
   expect_no_match(conditionMessage(breaks[[1]]), "pending step")
 
-  breaks <- f80r2_breaks(left_join(filter(lx, a > 0), ly, by = "k", relationship = "one-to-one"))
+  breaks <- f80r2_breaks(left_join(filter(lx, a > 0), ly, by = character(), unmatched = "error"))
   expect_length(breaks, 1L)
   expect_match(conditionMessage(breaks[[1]]), "with 1 pending step", fixed = TRUE)
 })
