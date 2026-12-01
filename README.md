@@ -60,7 +60,7 @@ These run on the GPU:
   - base string functions such as `paste()`, `substr()`, `nchar()`, `grepl()`, `sub()`, `gsub()` and `toupper()`
   - date parts: `year()`, `month()`, and fixed-unit `floor_date()` and `round_date()`
 - rolling windows with `roll_mean()`, `roll_sum()`, `roll_min()`, `roll_max()` and `roll_sd()` (`roll_median()` runs on the CPU)
-- Parquet files, read and written on the GPU with `read_parquet_gpu()` and `write_parquet_gpu()`
+- Parquet files, read and written on the GPU with `read_parquet_gpu()` and `write_parquet_gpu()`, and CSV files read on the GPU with `read_csv_gpu()`, which gives the columns and values of `readr::read_csv()`
 
 Anything else falls back to the CPU. cuplyr collects the data, runs dplyr and uploads the result. Your code still works, but the data makes a round trip. The fallback is silent by default. Set `options(cuplyr.fallback = "warn")` to see each fallback with its expression and reason, or `"error"` to forbid them.
 
