@@ -797,7 +797,7 @@ RawRead read_raw(const std::string& path, const std::vector<std::string>& file_n
             std::vector<cudf::column_view> views;
             for (size_t j : at) views.push_back(cols[j]->view());
             auto keep = not_(drop->view());
-            auto filtered = cudf::apply_boolean_mask(cudf::table_view(views), keep->view());
+            auto filtered = cuplyr::apply_retention_mask(cudf::table_view(views), keep->view());
             for (auto& c : filtered->release()) out.cols.push_back(std::move(c));
             out.rows = kept;
         }

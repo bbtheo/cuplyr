@@ -54,19 +54,32 @@ test_that("csv_head() counts a line of only spaces or tabs as blank, and the lin
 })
 
 test_that("csv_head() with a large skip takes time in the size of the file, not skip x size", {
-  txt <- paste0(paste0(1:30000, ",", 30000:1, collapse = "\n"), "\n")
-  f <- csv_text(txt)
-  elapsed <- system.time(h <- csv_head(f, 20000, ",", "\""))[["elapsed"]]
-  expect_identical(h$fields, c("20001", "10000"))
-  expect_identical(h$skiprows, 20000)
-  expect_lt(elapsed, 1)
+  plain <- function(n, env = parent.frame()) {
+    csv_text(paste0(paste0(1:n, ",", n:1, collapse = "\n"), "\n"), env = env)
+  }
+  quoted <- function(n, env = parent.frame()) {
+    csv_text(paste0(paste0("\"", 1:n, "\",\"x\""), collapse = "\n"), env = env)
+  }
+  f <- list(n10k = plain(10000), n40k = plain(40000))
+  q <- list(n10k = quoted(10000), n40k = quoted(40000))
+  h <- csv_head(f$n40k, 30000, ",", "\"")
+  expect_identical(h$fields, c("30001", "10000"))
+  expect_identical(h$skiprows, 30000)
   # a skip past the integer range is past the end of any file libcudf reads
-  expect_null(csv_head(f, 2^31, ",", "\""))
-  # quoted lines are tokenized in a loop over the quotes, not over the bytes
-  q <- csv_text(paste0(paste0("\"", 1:20000, "\",\"x\""), collapse = "\n"))
-  elapsed <- system.time(h <- csv_head(q, 15000, ",", "\""))[["elapsed"]]
-  expect_identical(h$fields, c("15001", "x"))
-  expect_lt(elapsed, 2)
+  expect_null(csv_head(f$n10k, 2^31, ",", "\""))
+  h <- csv_head(q$n40k, 30000, ",", "\"")
+  expect_identical(h$fields, c("30001", "x"))
+  skip_timing_under_check()
+  # A skip of 3/4 of the lines, at 4x the lines: linear is ~4x, skip x size ~16x.
+  # Quoted lines are tokenized in a loop over the quotes, which is linear too.
+  tm <- timing_medians(list(
+    plain10k = function() csv_head(f$n10k, 7500, ",", "\""),
+    plain40k = function() csv_head(f$n40k, 30000, ",", "\""),
+    quoted10k = function() csv_head(q$n10k, 7500, ",", "\""),
+    quoted40k = function() csv_head(q$n40k, 30000, ",", "\"")
+  ), samples = 5L, warmup = 1L, sync = FALSE, label = "csv_head() skip growth")
+  expect_lt(tm[["plain40k"]] / tm[["plain10k"]], 8)
+  expect_lt(tm[["quoted40k"]] / tm[["quoted10k"]], 8)
 })
 
 test_that("csv_head() finds a record longer than the window it reads first", {
