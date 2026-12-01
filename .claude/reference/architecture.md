@@ -403,8 +403,9 @@ natively only when every level is UTF-8 (`ir_strings_are_utf8()`) and no
 non-UTF-8 string literal sits in the same expression, `meta` included
 (`ir_decode_meets_non_utf8()`); otherwise it runs on the CPU. The names in
 `ir_internal_ops` (`factor_codes`, `factor_labels`, `cast_int32`,
-`cast_float64`) are registry entries only the parser builds: a user call by
-those names is never dispatched to them.
+`cast_float64`, `second_dbl`, `rw_agg_i32`, `rw_agg_f64`, `recode_lookup`)
+are registry entries only the parser builds: a user call by those names is
+never dispatched to them.
 
 Both gather a small per-level lookup table (an uploaded INT32 map or
 STRING levels column) using the physical codes as the index -- see
@@ -703,7 +704,7 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
   error, not base's abs). Homonyms (`ir_shadow_homonyms`) are taken out of the
   native set: `stats::lag` (`dplyr::lag` shifts), and data.table's
   `between`/`first`/`last` and the lubridate accessors it also exports
-  (`second()` is integer there). Cost: the screen runs on every verb, so a dot
+  (`second()` is integer there, a double in lubridate). Cost: the screen runs on every verb, so a dot
   is first reduced to the names it CALLS (two `all.names()` passes, one with
   `functions = FALSE`; a column or variable is never looked up, so no promise
   bound to one is forced, as dplyr leaves it alone), and each that is checked at
@@ -924,9 +925,10 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
   allowlist `across_r_typed_fns` (a `pkg::` prefix must name the function's own
   package), minus `median()` of a non-double, `max()`/`min()`/`cummax()`/
   `cummin()`/unary `-` of a logical and environment values of other classes
-  than Date/POSIXct. Anything else the IR parses (`ntile()`, lubridate's
-  `year()`/`month()`/`second()`/`yday()`/`wday()`, `roll_*()`) is NA-typed but
-  not `maybe`, so name-only selections over it stay native. An unnamed bare
+  than Date/POSIXct. Anything else the IR parses (any call outside
+  `across_r_typed_fns`) is NA-typed but not `maybe`, so name-only selections
+  over it stay native. (`ntile()`, lubridate's accessors including `second()`,
+  and `roll_*()` are in the allowlist and typed.) An unnamed bare
   symbol naming a `run$maybe` column sets `run$unknown_set` (it may be an
   environment value, appended, unpacked or skipped).
 - **Fractional Date constants (native floor)**: a column-free dot whose value
@@ -1323,7 +1325,7 @@ pipeline of any length costs the same per verb:
 
 ### Lazy by default (F80)
 `resolve_exec_mode()` gives `"lazy"` unless the `lazy` argument, `options(cuplyr.exec_mode)` or `CUPLYR_EXEC_MODE` (in that order) says `"eager"`. Every verb result carries its input's mode; a multi-input verb's result is lazy when any GPU-table input is (`push_join()`'s rule, applied to `bind_rows()`/`bind_cols()`/the set operations by `result_mode_of_inputs()` (R/bind.R, `set_op_mode()` in R/sets.R) and to a rowwise `x` that leaves through `rowwise_cpu()`); a data-frame input never decides it. `print()`/`glimpse()` of a lazy table with pending steps run the plan once into a local (`compute()`), render it like an eager table under `# A tbl_gpu [lazy]:` and keep nothing; a failing plan is reported, never raised. The plan can't know three things before it runs, and a lazy verb that meets one runs at the verb, as an eager table would, instead of recording a step the schema can't describe. Each is a plan break (`cuplyr_plan_break_notify()`, only when steps are pending) that computes the pending plan, runs the verb on it as an eager table and hands back a lazy table (`plan_run_now()`/`plan_back_to_lazy()`, R/execute.R):
-- **A restrictive join** (`join_check_reads_data()`: `unmatched = "error"`, or a `relationship` of one-to-one/one-to-many/many-to-one). dplyr raises those checks at the verb, so `push_join()` records the join and computes it at once (the result has nothing pending, and is not run twice). The notice says the join ran at the verb (`own_step = TRUE`), not that it ran steps early. The optimizer's "push nothing below such a join" rule stays as a guard for a hand-built plan; no verb reaches it. A logical key joined to a string/Date/POSIXct/factor key (an all-NA check on the data, #70) breaks the same way (`join_key_check_reads_data()`). Declaring `relationship =`/`unmatched =` is therefore a cost on a lazy table: the join's memory is held and nothing is pruned across it. With nothing pending on either side `warn_if_join_too_large()` still runs in the lazy branch (the row counts come from `base_dim()`); with pending steps there is no row count to read, so it is skipped. Its memory read is `gpu_memory_state()`, which uses `gpu_mem_info()` (inst/binding/src/gpu_info.cpp: `cudaMemGetInfo()` only, ~0.02 ms); `gpu_info()`/`gpu_details()` also call `cudaGetDeviceProperties()` (~0.7 ms) and must stay out of per-verb paths.
+- **A logical join key against a key of another type** (an all-NA check on the data, #70; `join_key_check_reads_data()`): dplyr raises its error at the verb, so `push_join()` records the join and computes it at once (the result has nothing pending, and is not run twice). The notice says the join ran at the verb (`own_step = TRUE`), not that it ran steps early. A restrictive join (`unmatched = "error"`, or a `relationship` of one-to-one/one-to-many/many-to-one, `join_check_reads_data()`) is NOT a plan break any more (#112): it stays in the plan and its check runs when the plan does ("Join check" below), so its error comes at `collect()`/`compute()`. The exception is a `by = character()` join: it has no key to run the check on (the optimizer pushes nothing below it), and dplyr raises its error at the verb, so it still computes at once with the same notice. With nothing pending on either side `warn_if_join_too_large()` still runs in the lazy branch (the row counts come from `base_dim()`); with pending steps there is no row count to read, so it is skipped. Its memory read is `gpu_memory_state()`, which uses `gpu_mem_info()` (inst/binding/src/gpu_info.cpp: `cudaMemGetInfo()` only, ~0.02 ms); `gpu_info()`/`gpu_details()` also call `cudaGetDeviceProperties()` (~0.7 ms) and must stay out of per-verb paths.
 - **A vector constant** (`mutate(y = 1:4)`, `group_by(k = c(...))`, an ungrouped table): its length must be the row count (dplyr: "Can't recycle"). `check_vector_constant_sizes()` (R/mutate.R) checks it at the verb against `base_dim()` when nothing is pending, and otherwise computes the pending plan first (a plan break), so the error is dplyr's, at the verb. Grouped and rowwise calls already decide it per group.
 - **An integer sum()** (below). A value the GPU can't type (an environment, a function, a list, a complex or POSIXlt value) never reaches the IR: `ir_lit_or_unsupported()` (R/ir.R) returns `NULL` for a literal typed `"UNKNOWN"`, so the whole call takes the verb's CPU route and dplyr gives its own result or error at the verb in both modes.
 
@@ -1381,21 +1383,28 @@ The optimizer transforms the AST before execution. Pass order matters:
      - Left join: only left-only predicates pushed
      - Right join: only right-only predicates pushed
      - Full join: no side-only pushdown allowed
-     - No pushdown at all below an inner/left/right join that can raise dplyr's
-       many-to-many warning (`relationship = NULL`, `multiple = "all"`): the join
-       must see the full inputs (F53). `relationship = "many-to-many"` opts back in.
-     - Nothing is pushed below a left/inner/right join with `unmatched = "error"`
-       or `relationship` one-to-one/one-to-many/many-to-one: dplyr's checks read
-       the full inputs, so a pushed filter could hide or create the error. (F80:
-       no verb reaches this rule any more, since such a join is computed at the
-       verb, see "Lazy by default"; it guards a hand-built plan, and
-       `test-parity-F35-pushdown.R` covers it with `optimize_ast()`.)
+     - A join that has a check (#112) -- dplyr's many-to-many warning of a
+       default relationship (`relationship = NULL`, `multiple = "all"`), a
+       stated one-to-one/one-to-many/many-to-one relationship, or
+       `unmatched = "error"` -- pushes by the same per-type rules: dplyr checks
+       the key columns of the FULL inputs before any later filter, so the
+       optimizer records the unfiltered key plans on the node (`check`, see
+       "Join check") and the join itself runs on the filtered inputs with
+       `relationship = "many-to-many"`, `unmatched = "drop"`. A receiving side
+       must be re-readable (`join_side_key_plan()`: only select/rename/filter/
+       mutate over a source, no checked integer, rowwise step, `as_posixct`
+       or vector literal, a parquet read that can't round a value), else its
+       predicates stay above, under the names they had above the join. A cross
+       join (`by = character()`) with a stated check pushes nothing (and runs at
+       the verb). A predicate that warns by its rows (checked integer, rowwise
+       flag aggregate, `as.POSIXct()`: `join_pred_row_signals()`) only enters
+       the left input of a left join or the right input of a right join, as
+       the F70 rule always had it for checked integers. `relationship = "many-to-many"` and the joins
+       dplyr doesn't check have no check: nothing extra.
      - No right-side pushdown when `multiple` is first/last/any (the pick is
        among all of an x row's y matches); left-side pushdown is unaffected
      - A pushed predicate is rewritten from output names (`v.x`) to the side's
        source names (`join_source_predicate()`)
-     - Accepted limitation: with default `relationship = NULL` pushdown may
-       suppress dplyr's advisory many-to-many warning (rows are identical)
 
 **Top-k slice (F98)**: `gpu_slice_rank(xptr, col, desc, amount, is_prop, with_ties, na_rm, path = "auto")` (`inst/binding/src/ops_slice.cpp`) has two routes and sets `attr(result, "topk")` to the one that ran (`lower_slice()` strips it and passes `cuplyr_opt("topk_path")`: `"auto"`, `"topk"`, `"sort"`). Top-k needs a key of INT32/INT64/FLOAT32/FLOAT64/TIMESTAMP_DAYS/TIMESTAMP_MICROSECONDS, `1 <= size <= valid rows` (valid: non-null after NaN becomes null; a larger size puts NA rows in the result, so the sort route does it), `path != "sort"` and, under `"auto"`, `size <= kTopkFraction * nrow` (0.25, measured; no minimum table size). `cudf::top_k_order()` only takes its radix fast path for a non-null, non-float key (anything else is a full `stable_sorted_order`), so nulls are dropped first and a float is mapped to an INT64 with `bits ^ ((bits >> 63) & INT64_MAX)` (`sortable_int64()`). The cut value t is the max (asc) / min (desc) of the original-domain keys of those `size` rows (so -0 ties +0); rows `key <= t` / `>= t` (null and NaN compare to null and drop out) are boolean-masked together with a row-position sequence, stable-sorted, truncated to `size` when `!with_ties`, and the full table is gathered once (cost independent of the column count). Timestamps are compared as their integer ticks (`cudf::bit_cast`). `with_ties = FALSE` off the top-k route is `stable_sorted_order` + first `size` (+ NA drop for `na_rm`) + gather, not the two-pass rank. `rewrite_slice_over_arrange()` (`R/optimizer.R`) turns `slice(mode = "head")` directly over an ungrouped one-key `arrange()` of a column of those types into `ast_slice(arrange$input, mode = "rank", with_ties = FALSE, na_rm = FALSE, top_k = TRUE)` (`head(n)` over a stable NA-last sort is `slice_min(with_ties = FALSE)`, same `compute_slice_size()`); `optimize_with_barriers()` calls it at both barrier sites, behind a `type == "slice"` test so other plans pay nothing. Only lazy plans get it (an eager `arrange()` has sorted before `head()` runs); eager `slice_min()/slice_max()` use the route directly. Grouped slices never reach it.
 
@@ -1414,6 +1423,64 @@ There is no separate filter-fusion pass: `lower_filter()` always folds every
 predicate in a filter node together with `&` into one IR expression and
 evaluates it as a single `gpu_filter_expr()`/`compute_column()` kernel, so a
 filter node with N predicates is already exactly one fused kernel.
+
+### Join check (#112)
+dplyr's `join_rows()` evaluates the many-to-many warning, the one-to-one /
+one-to-many / many-to-one errors and `unmatched = "error"` on the join KEY
+columns of the full inputs; a `filter()` after the join runs later. So the
+optimizer may move a filter into the inputs if the check still sees the
+unfiltered keys:
+- **Record** (`push_down_filters()`, `join_side_key_plan()`, R/optimizer.R): when
+  predicates move into a side of a join that needs a check, the node gets
+  `check = list(left, right, relationship, unmatched)`. `left`/`right` is the
+  side's plan as it was before the push, projected to its key columns and
+  optimized on its own (`optimize_with_barriers()`: a parquet scan reads only
+  the keys, with the filters written below the join as reader predicates), or
+  `NULL` for a side that received nothing (the check then reads the join's own
+  input). `relationship`/`unmatched` are the user's; the node's own become
+  `"many-to-many"`/`"drop"` (it checks nothing any more). A node that already
+  holds a check keeps it, and a side keeps its check plan. A second push is
+  therefore a pure addition.
+- **Re-readable sides**: the check lowers a receiving side's key plan next to
+  the filtered plan, so the side's chain may only hold steps whose lowering
+  signals nothing (select, rename, filter, mutate over a source; no F42 checked
+  integer, F49 rowwise flag, `as_posixct`, vector literal; a parquet read that
+  can't round a value). A shared stub (#110) qualifies: the run cache serves the
+  second use. Other sides keep their predicates above the join as before.
+  `plan_restub()` (R/plan-share.R) restubs the check plans too.
+- **Run** (`lower_join()` -> `lower_join_checked()` -> `lower_join_check()`,
+  R/lower.R), in dplyr's order: sides without a check plan are lowered first (x,
+  then y; the join reuses them); then the check; then the filtered sides and the
+  join. The check is a precheck by distinct key counts
+  (`gpu_distinct_key_count()` vs `gpu_dim()`, y before x, only the sides it
+  needs): y's keys distinct rules out the many-to-many warning and many-to-one,
+  x's one-to-many, both one-to-one. It only ever concludes "no violation"
+  (NA/NaN count as equal); all-`==` joins only. A factor key is counted on its
+  codes (a GPU join only sees factor pairs with the same levels, or a factor
+  decoded against a character key). A pair of two types (`by$key_casts`) is
+  counted on the values the join compares: each side's key table is cast with
+  `cast_join_key_side()` first (a cast need not be injective: an out-of-range
+  Date is an NA date-time, #233); an all-NA logical key checked on its values,
+  or a key column in two pairs next to a cast, takes the exact check.
+  `join_check_trace$path` records the path taken ("precheck" / "exact") for the
+  tests. `unmatched = "error"` has its
+  own precheck, after the multiplicity one: an anti join of the key tables
+  (`gpu_semi_anti_join()`, `na_matches` as the join has it, so it calls a row
+  matched exactly when the exact check's join does) with no row left rules out
+  the x side (inner/right) and, for `multiple = "all"` only (first/last/any can
+  leave over a y row that has an x match), the y side (inner/left). Anything it
+  can't rule out runs the exact check: the same join on the key-only
+  inputs through `lower_join_sides()` with the user's `relationship`/`unmatched`
+  and the node's `multiple`, whose `check_join_cardinality()` raises dplyr's
+  condition; the result is dropped. The anti join and the exact join's tables are
+  made in a step scope of their own (`wrap_gpu_call()` with a `NULL` value), so
+  they are freed when the check ends; no plan is lowered inside it (a shared
+  stub's run cache would keep a released table). A join with no `check` takes
+  today's path.
+- **Plan text**: `plan_join()` prints the user's `relationship`/`unmatched` from
+  `check` and a `check: ... on the join keys of the unfiltered inputs` line that
+  names what dplyr checks (relationship: a default one of a `multiple = "all"`
+  join or a restrictive stated one; unmatched).
 
 ### Join-Specific Notes
 - Lazy joins build `ast_join` with two inputs, each the plan object its table
@@ -1476,16 +1543,15 @@ filter node with N predicates is already exactly one fused kernel.
   replaces the column with a null column of the other side's physical type. Whether the column is
   all NA is the data's, and dplyr raises that error at the verb, so a lazy
   `push_join()` that holds an unmarked cast (`join_key_check_reads_data()`)
-  is a plan break like a restrictive join: it records the join and computes it
-  at once. A pair with no common type after such an unchecked pair is stored as
+  is a plan break: it records the join and computes it at once. A pair with no common type after such an unchecked pair is stored as
   `join_spec$key_abort` (dplyr names the first bad pair in `by` order, and the
   earlier pair is only known from the data); `apply_join_key_casts()` raises it
   after the earlier pairs' checks. `check_unspecified_key_result()` reproduces
   dplyr's `vctrs_error_cast` for a merged x-side key without marker when the
   join returns no rows. Non-equi/rolling pairs with such a key go to the CPU
   (`join_key_fallback_reason()`); the optimizer's "push no filter below such a
-  join" rule (unmarked casts only: a marker key has no data check) is a guard,
-  as for a restrictive join. The output key takes the
+  join" rule (unmarked casts only: a marker key has no data check) is a guard
+  for a hand-built plan. The output key takes the
   cast type, the factor side's levels (either side) and the POSIXct side's zone.
 - Rolling joins (F24): `join_by(<== keys>, closest(x$t <op> y$s))` with exactly
   one `closest()` (`>=`, `>`, `<=`, `<`) is native when the rolling pair is one
@@ -1545,8 +1611,9 @@ filter node with N predicates is already exactly one fused kernel.
   `mutating_join()` decides at the verb call (`join_may_warn_many_to_many()`:
   all-`==` spec and `join_is_direct(user_env)`, a port of `is_direct()`); when it
   may not warn, a default `relationship` becomes `"many-to-many"` on the node
-  (a no-op check, survives optimizer rebuilds). Known limitation (roxygen): a
-  pushed-down filter can still change the warning's row numbers. Cast-key temp
+  (a no-op check, survives optimizer rebuilds). A filter above such a join may
+  move into the inputs: the warning is raised from the unfiltered keys, so its
+  row numbers are dplyr's ("Join check", #112). Cast-key temp
   columns in `apply_join_key_casts()` get names absent from both schemas
   (`.cuplyr_key_x1`, then `_1`, ...). `vctrs::unspecified()` columns upload as
   BOOL8 and are named in `$unspecified` (tbl field, like `fixed_keys`); only
@@ -1890,7 +1957,7 @@ A new fallback path: claim at the decision with a specific reason, don't add a r
 `show_query()` and `explain()` (`R/compute.R`) print the same text, from `R/plan-text.R`; nothing is read or run. `plan_show()` prints a header (`<cuplyr plan: optimized>` / `<cuplyr plan: as written>`; an eager table prints `<cuplyr plan>` and a line saying it has none) and `plan_node_block(plan_node_text(...))`. The format is pinned by `tests/testthat/_snaps/parity-10-explain.md`.
 - A rendered plan is a **block**: parallel `text`, `level` and `role` vectors. `level` is how many CPU-fallback blocks a line sits inside (0 = none); `role = "input"` marks a CPU block's `input (computed at ...)` line. `plan_apply_cap()` shows only lines of level <= 3 (the newest three CPU steps) and turns the input of a level-3 block that holds a deeper one into `input: not shown (older CPU steps)`; it finds that input by indentation.
 - `plan_node_block()` walks a plan iteratively (top-first chain to the source, then renders bottom-up); a join renders its left chain in the loop and its right plan recursively under `y:`. Joins are never wrapped (a step over 80 characters is split one argument per line, a join is not). A `select(pruned = TRUE)` directly on a non-scan source is folded into the source's `columns read:` line; on a parquet scan it stays a step (pushdown off).
-- Expressions come from the IR (`plan_ir()`): its own printer with a precedence table (`plan_infix_prec`), explicit `(` only where a child binds looser than its parent (`(x + 1) * 2`, `!(a & b)`), internal ops mapped back to user syntax: `ceil` -> `ceiling`, `cast_*`/`factor_*` -> `as.*`, the date/POSIXct shift ops -> `+`/`-`, and `plan_user_call()` for the ops whose IR has another order or form than the call (grepl/sub/gsub pattern first and `fixed = TRUE` only when set, `starts_with` -> `startsWith`, the 0-based `substr()` start, `paste_cols` -> `paste0`/`paste(sep =)`, `as_date`/`floor_date_hour` -> `as.Date(x, tz = "UTC")`/`floor_date(x, "hour")`, `as_posixct` -> `as.POSIXct(x)` (no `tz`: the GPU keeps a POSIXct's zone, and a Date becomes UTC midnight as in R), `trimws(x)` without the default `"both"`, rowwise `rw_agg_*` -> the operands as written (`meta$form`, recorded by `rowwise_operands()`: `max(a, b)`, `sum(c(a, b))`, `sum(c_across(c(a, b)))`; the `c_across()` selection prints resolved), `recode_lookup` -> `recode()` with every replacement up to `plan_recode_cap` (20), then `<k more>`, `replace_when` clauses as `cond ~ value`). A new IR op with an encoded form needs a case there: no internal op name may reach the text (test-plan-text.R checks one call of each mapped op and every `ir_internal_ops` name).
+- Expressions come from the IR (`plan_ir()`): its own printer with a precedence table (`plan_infix_prec`), explicit `(` only where a child binds looser than its parent (`(x + 1) * 2`, `!(a & b)`), internal ops mapped back to user syntax: `ceil` -> `ceiling`, `cast_*`/`factor_*` -> `as.*`, `second_dbl` -> `second`, the date/POSIXct shift ops -> `+`/`-`, and `plan_user_call()` for the ops whose IR has another order or form than the call (grepl/sub/gsub pattern first and `fixed = TRUE` only when set, `starts_with` -> `startsWith`, the 0-based `substr()` start, `paste_cols` -> `paste0`/`paste(sep =)`, `as_date`/`floor_date_hour` -> `as.Date(x, tz = "UTC")`/`floor_date(x, "hour")`, `as_posixct` -> `as.POSIXct(x)` (no `tz`: the GPU keeps a POSIXct's zone, and a Date becomes UTC midnight as in R), `trimws(x)` without the default `"both"`, rowwise `rw_agg_*` -> the operands as written (`meta$form`, recorded by `rowwise_operands()`: `max(a, b)`, `sum(c(a, b))`, `sum(c_across(c(a, b)))`; the `c_across()` selection prints resolved), `recode_lookup` -> `recode()` with every replacement up to `plan_recode_cap` (20), then `<k more>`, `replace_when` clauses as `cond ~ value`). A new IR op with an encoded form needs a case there: no internal op name may reach the text (test-plan-text.R checks one call of each mapped op and every `ir_internal_ops` name).
 - **Markers.** A filter prints `  # rowwise` when its node has `rowwise = TRUE` or a predicate holds an `rw_agg_*` call (only a rowwise table builds one), else `  # grouped` when `grouped`; a mutate holding an `rw_agg_*` call prints `  # rowwise` (`plan_has_rw_agg()`): `max(x, i)` in it is the per-row maximum, which the same text on a plain table is not. A rowwise mutate with no such aggregate has no marker (its expressions are elementwise, the same on any table). A parquet scan's `reader filter:` prints each pushed conjunct's `code` (written as code, stored on the predicate record in `scan_atom()` next to the reader's `text`). `print.ast_node()`, `ast_to_string()` and `ir_deparse()` are unchanged (internal debugging, error text, tests).
 - **CPU history.** A lazy CPU fallback computes its input at the verb and re-uploads, so the result is a fresh table. `gpu_fallback()` therefore sets `origin` on a lazy result (`fallback_record_origin()`, after the regroup, on both return paths that return a `tbl_gpu`): the `cuplyr_fallback_notify()` fields (verb/expr/reason, after the `fallback_reasons$as` remap; the function returns them invisibly), the result's column names, and the input plan rendered in both modes at fallback time. It is plain character/integer data only (no AST, external pointer, environment or quosure: a stored AST would keep a join side's GPU table alive) and cut at 3 nested CPU levels. A render error is caught and stored as one line, so a fallback never fails because of it. `input_node()` (lazy, nothing pending), `join_input_node()` and `collapse()` hand it to the `ast_source(..., origin = )` they build (field present only when non-NULL); `table_origin()` returns it only while `origin$names` equals the table's column names and `origin$ptr` (`obj_address()` of the result's GPU table) is the table's own. `group_by()` and `ungroup()` (which keep the GPU table and schema) hand it on with `carry_origin()`; `rowwise()` keeps it as a field copy; every other verb builds a new table and drops it. `compute()` of a table with pending steps starts a new plan with no history (a table with nothing pending is returned as it is, history included). `origin` is in `tbl_gpu_fields` (so `x$origin` is the raw field for package code, like `groups`).
 - Not recorded: plan breaks (`plan_run_now()`, run early on the GPU), CPU steps of an eager table, row counts.

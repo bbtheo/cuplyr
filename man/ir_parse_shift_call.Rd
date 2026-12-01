@@ -11,7 +11,7 @@ Builds a window-class \code{ir_call(fn_name, list(x_ir), meta = list(n = , defau
 \link{ir_call_registry} entry / \code{\link[=ir_bind]{ir_bind()}}'s guard). \code{n} must be a
 non-negative whole-number constant (dplyr itself requires this);
 \code{default}, if supplied, must be a CONSTANT expression -- evaluable via
-\code{\link[=ir_eval_constant]{ir_eval_constant()}} with no data mask, so \code{default = -1}, `default = 2L
+\code{\link[=ir_eval_constant]{ir_eval_constant()}} (an empty data mask), so \code{default = -1}, `default = 2L
 \itemize{
 \item 3L\verb{, or any other column-free expression all work (not just a bare literal token), but }default = first(x)` (a real, column-referencing
 dplyr default) is not supported.

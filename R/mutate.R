@@ -92,7 +92,9 @@
 #'     `ceiling_date()` and `round_date()`, and `as.Date()`/`as.POSIXct()`,
 #'     for the arguments the GPU supports; other forms run on the CPU.
 #'     `year()`, `month()`, `yday()` and `wday()` are doubles, as in
-#'     lubridate (`day()`, `quarter()`, `hour()`, `minute()` are integers)
+#'     lubridate (`day()`, `quarter()`, `hour()`, `minute()` are integers);
+#'     `second()` is a double that keeps the fractional seconds, as in
+#'     lubridate
 #'   \item A factor column compared with a label (`f == "a"`, `f %in%
 #'     c("a", "b")`, and `<`, `>`, ... for an ordered factor), and
 #'     `as.character()`, `as.integer()` or `as.numeric()` of a factor column

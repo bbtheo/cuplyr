@@ -103,7 +103,9 @@ test_that("#74: other na.rm forms keep dplyr's result", {
   df <- p74_narm_df()
   # na.rm = FALSE is the plain call
   p74_native(df, function(d) mutate(d, m = mean(v, na.rm = FALSE), .by = g))
-  p74_native(df, function(d) mutate(d, m = max(v, na.rm = FALSE), .by = g))
+  p74_native(df, function(d) mutate(d, m = max(v, na.rm = FALSE), .by = g, .keep = "none"),
+             ignore_nan = paste("accepted divergence (F22/F55): max() without na.rm over a group",
+                                "holding a NaN is NA on the GPU, where R gives NaN"))
   p74_parity(df, function(d) mutate(d, m = median(v, na.rm = TRUE), .by = g))
   p74_parity(df, function(d) mutate(d, m = sd(v, na.rm = TRUE), .by = g))
   # a na.rm that is not TRUE/FALSE: dplyr's result, wherever it runs

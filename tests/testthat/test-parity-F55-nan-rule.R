@@ -31,12 +31,22 @@ f55_up <- function() {
 # (notify_materialization(), R/summarise.R), with or without a NaN.
 f55_same <- function(df, pipeline, native = TRUE, nan_skip = character(),
                      arrange_by = NULL) {
+  # the accepted divergence: cuplyr gives NA where R gives NaN for min()/max()
+  # without na.rm and for cummax()/cummin(); the other columns are checked below
+  skip_reason <- if (length(nan_skip)) {
+    sprintf("accepted divergence in %s: NA on the GPU where R gives NaN (min/max without na.rm, cummax/cummin)",
+            paste(nan_skip, collapse = ", "))
+  } else {
+    FALSE
+  }
   for (lazy in c(FALSE, TRUE)) {
     run <- function() {
       if (lazy) {
-        expect_same_as_dplyr_lazy(df, pipeline, arrange_by = arrange_by)
+        expect_same_as_dplyr_lazy(df, pipeline, arrange_by = arrange_by,
+                                  ignore_nan = skip_reason)
       } else {
-        expect_same_as_dplyr(df, pipeline, arrange_by = arrange_by)
+        expect_same_as_dplyr(df, pipeline, arrange_by = arrange_by,
+                             ignore_nan = skip_reason)
       }
     }
     res <- if (native && !lazy) {

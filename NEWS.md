@@ -14,6 +14,38 @@
   arrive (#183, #184). The pixi route of `install.sh` and `pixi run install`
   still work (#178).
 
+* `grepl()`, `sub()`, `gsub()`, `trimws()`, `substr()`, `nchar()`, `startsWith()`,
+  `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()`, the rolling-window
+  functions and `slice()` give dplyr's result when an argument that sets how
+  they work (`pattern`, `replacement`, `which`, `start`, `n`, `default`, ...)
+  reads a column named like an environment variable: such a call now runs
+  through dplyr, which reads the column, instead of using the variable.
+  `.env$name` in these arguments now stays on the GPU and reads the variable.
+  `trimws(which = )` with a vector that is not one string or
+  `c("both", "left", "right")` raises dplyr's error instead of using its first
+  element (#223).
+
+* `second()` from lubridate on a POSIXct column gives lubridate's value: a
+  double that keeps the fractional seconds (`59.25`, not `59L`), also before
+  1970; on a Date it is a double `0` (#197).
+
+* `inner_join()`, `left_join()` and `right_join()` of lazy tables now move the
+  conditions of a `filter()` after them into the join's inputs with the default
+  `relationship`, a stated `relationship` and `unmatched = "error"`, where
+  before only `relationship = "many-to-many"` did, so `explain()` shows them at
+  the inputs and a parquet input skips the rows dropped by the conditions its
+  reader can apply. dplyr's many-to-many warning and its `relationship` and
+  `unmatched` errors are unchanged (same text, row numbers and class): they
+  are checked on the join keys of the unfiltered inputs, as dplyr does, and
+  `explain()` marks the join with a `check:` line. A join with a stated
+  `relationship` or `unmatched = "error"` stays in the lazy plan and raises its
+  error at `collect()` or `compute()`.
+  Conditions stay above the join when the input they would move into is not a
+  plain table or parquet read with `select()`, `rename()`, `filter()` and
+  `mutate()` steps (an `arrange()`, `summarise()`, `distinct()`, `slice()`, a
+  window step or another join). Nothing moves below a `by = character()` join
+  with a stated check, which still raises at the verb (#112).
+
 * `bind_rows()`, the set operations (`union_all()`, `union()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) and the joins that combine a `Date`
   with a `POSIXct` give `NA` for a `Date` before the year 0 or after 9999, as

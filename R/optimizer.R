@@ -1343,7 +1343,7 @@ push_down_filters <- function(ast) {
       # also be evaluated on the x rows the join drops. dplyr evaluates every
       # predicate of one filter() on the same rows, so its siblings stay with it
       # (pushing them alone would hide rows from the checked predicate).
-      if (any(vapply(ast$predicates, pred_checked_int, logical(1)))) {
+      if (any(vapply(ast$predicates, join_pred_row_signals, logical(1)))) {
         return(ast)
       }
       input$left <- ast_filter_like(ast, input$left, ast$predicates)
@@ -1366,33 +1366,28 @@ push_down_filters <- function(ast) {
       sides
     }
 
+    # (`left_preds`/`right_preds` are renamed to the side's own column names;
+    # `left_orig`/`right_orig` keep the same predicates as written above the join
+    # for the ones that have to go back)
     left_preds <- list()
     right_preds <- list()
+    left_orig <- list()
+    right_orig <- list()
     stay_preds <- list()
 
     # dplyr's join_rows() runs its cardinality checks (unmatched = "error",
-    # relationship = one-to-one/one-to-many/many-to-one) over the FULL
-    # inputs, so a filter below the join could hide or create an error:
-    # push nothing. multiple = first/last/any picks among ALL of an x row's
-    # y matches, so y must not be filtered first (x-side pushdown is fine).
-    # The same goes for a closest() condition (below).
-    # A join that can raise dplyr's advisory many-to-many warning (default
-    # relationship = NULL, multiple = "all") checks the FULL inputs, so a
-    # filter pushed below it would suppress the warning or change its row
-    # numbers: push nothing, the join then warns exactly like dplyr (join_by()
-    # conditions dplyr never checks already carry relationship = "many-to-many",
-    # see join_may_warn_many_to_many()). Trade-off: a default-relationship
-    # join loses pushdown; say relationship = "many-to-many" (or another
-    # relationship) to keep it.
-    if (input$join_type %in% c("inner", "left", "right") &&
-        is.null(input$relationship) && identical(input$multiple, "all")) {
+    # relationship = one-to-one/one-to-many/many-to-one, and the advisory
+    # many-to-many warning of a default relationship) over the key columns of the
+    # FULL inputs, before the filter above the join runs. A join that has such a
+    # check keeps it: the check runs on the unfiltered inputs' keys, the join
+    # itself on the filtered inputs (`join_side_key_plan()`, `lower_join()`).
+    # A cross join with a stated check has no key to read it from: nothing moves.
+    needs_check <- join_needs_check(input)
+    if (needs_check && isTRUE(input$cross_by)) {
       return(ast)
     }
-    if (input$join_type %in% c("inner", "left", "right") &&
-        (any(input$unmatched == "error") ||
-         any(input$relationship %in% c("one-to-one", "one-to-many", "many-to-one")))) {
-      return(ast)
-    }
+    # multiple = first/last/any picks among ALL of an x row's y matches, so y
+    # must not be filtered first (x-side pushdown is fine).
     # A closest() join keeps only the extremal y rows of each x row's matches
     # (F24), so a predicate on y columns pushed below it would change which
     # y row is closest, exactly like multiple = first/last/any.
@@ -1413,15 +1408,48 @@ push_down_filters <- function(ast) {
       # F70: a checked integer predicate is evaluated on every row of the input
       # it moves into, so it may only go where every row reaches the join
       # output: the left input of a left join, the right input of a right join.
-      checked <- pred_checked_int(pred)
+      # The same holds for any predicate whose lowering warns by its rows (a
+      # rowwise min()/max() of all-NA values, as.POSIXct() out of range).
+      checked <- join_pred_row_signals(pred)
       if (side == "left" && input$join_type %in% c("inner", "left", "cross") &&
           (!checked || input$join_type == "left")) {
         left_preds <- c(left_preds, list(join_source_predicate(pred, info, "left")))
+        left_orig <- c(left_orig, list(pred))
       } else if (side == "right" && input$join_type %in% c("inner", "right", "cross") &&
                  right_push_ok && (!checked || input$join_type == "right")) {
         right_preds <- c(right_preds, list(join_source_predicate(pred, info, "right")))
+        right_orig <- c(right_orig, list(pred))
       } else {
         stay_preds <- c(stay_preds, list(pred))
+      }
+    }
+
+    # A join with a check reads each receiving side twice (the key plan for the
+    # check, the filtered plan for the join): a side that can't be read twice
+    # without repeating a warning keeps its predicates above.
+    check <- NULL
+    if (needs_check) {
+      check <- .subset2(input, "check")
+      fresh <- is.null(check)
+      if (fresh) {
+        check <- list(left = NULL, right = NULL, relationship = input$relationship,
+                      unmatched = input$unmatched)
+      }
+      for (side in c("left", "right")) {
+        preds <- if (side == "left") left_preds else right_preds
+        if (length(preds) == 0L) next
+        # (a side that holds its check plan from an earlier push was vetted then)
+        plan <- .subset2(check, side)
+        if (is.null(plan)) {
+          plan <- join_side_key_plan(input, side)
+        }
+        if (is.null(plan)) {
+          # (back above the join under the names it writes there)
+          stay_preds <- c(stay_preds, if (side == "left") left_orig else right_orig)
+          if (side == "left") left_preds <- list() else right_preds <- list()
+        } else {
+          check[side] <- list(plan)
+        }
       }
     }
 
@@ -1429,7 +1457,11 @@ push_down_filters <- function(ast) {
     # checked predicate stays above the join, pushing a sibling would hide rows
     # from it, so the whole node stays (a checked predicate that moves is
     # evaluated on every row that reaches the output, siblings may go as usual).
-    if (any(vapply(stay_preds, pred_checked_int, logical(1)))) {
+    if (any(vapply(stay_preds, join_pred_row_signals, logical(1)))) {
+      return(ast)
+    }
+
+    if (length(left_preds) == 0L && length(right_preds) == 0L) {
       return(ast)
     }
 
@@ -1438,6 +1470,13 @@ push_down_filters <- function(ast) {
     }
     if (length(right_preds) > 0) {
       input$right <- ast_filter_like(ast, input$right, right_preds)
+    }
+    if (needs_check) {
+      # the node checks nothing any more: the check reads the unfiltered keys
+      # (`lower_join()`), the join sees the filtered inputs
+      input$check <- check
+      input$relationship <- "many-to-many"
+      input$unmatched <- "drop"
     }
 
     if (length(stay_preds) == 0) {
@@ -1450,6 +1489,97 @@ push_down_filters <- function(ast) {
   }
 
   ast
+}
+
+# Does a join check something dplyr evaluates on the key columns of the full
+# inputs (`join_rows()`): the advisory many-to-many warning of a default
+# relationship, a stated one-to-one/one-to-many/many-to-one relationship, or
+# `unmatched = "error"`? A node whose filters were already pushed holds `check`.
+# @keywords internal
+join_needs_check <- function(node) {
+  if (!(.subset2(node, "join_type") %in% c("inner", "left", "right"))) {
+    return(FALSE)
+  }
+  relationship <- .subset2(node, "relationship")
+  !is.null(.subset2(node, "check")) ||
+    (is.null(relationship) && identical(.subset2(node, "multiple"), "all")) ||
+    any(.subset2(node, "unmatched") == "error") ||
+    any(relationship %in% c("one-to-one", "one-to-many", "many-to-one"))
+}
+
+# The key-only plan of one side of a join for its check: the side's plan
+# (`left` or `right`) projected to the columns the join reads, optimized on its
+# own, so a parquet scan reads only those columns, with the filters written below
+# the join as reader predicates. `NULL` when the side can't be run a second
+# time: the check then runs the side's plan once more next to the join's own,
+# so every step on the way must signal nothing at lowering (select, rename,
+# filter and mutate over a source; no checked integer, rowwise step,
+# as.POSIXct() or vector literal), and a parquet read must not round a value
+# (its precision warning).
+# @keywords internal
+join_side_key_plan <- function(join, side) {
+  plan <- .subset2(join, side)
+  node <- plan
+  while (!identical(.subset2(node, "type"), "source")) {
+    if (is.null(node) || !join_step_rereadable(node)) return(NULL)
+    node <- .subset2(node, "input")
+  }
+  keys <- unique.default(.subset2(.subset2(join, "by"), side))
+  schema <- infer_schema_memo(plan)
+  if (anyDuplicated(schema$names) > 0L || !all(keys %in% schema$names)) return(NULL)
+  key_plan <- optimize_with_barriers(ast_select(plan, keys))
+  node <- key_plan
+  while (!identical(.subset2(node, "type"), "source")) {
+    node <- .subset2(node, "input")
+    if (is.null(node)) return(NULL)
+  }
+  scan <- .subset2(node, "scan")
+  if (!is.null(scan) && parquet_scan_may_round(scan)) return(NULL)
+  key_plan
+}
+
+# Does lowering this step signal nothing (see join_side_key_plan())?
+# @keywords internal
+join_step_rereadable <- function(node) {
+  switch(.subset2(node, "type"),
+    select = , rename = TRUE,
+    filter = !isTRUE(.subset2(node, "rowwise")) &&
+      !any(vapply(.subset2(node, "predicates"), join_record_signals, logical(1))),
+    mutate = !any(vapply(.subset2(node, "expressions"), join_record_signals, logical(1))),
+    FALSE
+  )
+}
+
+# Does a predicate warn or error by the rows it is evaluated on: a checked
+# integer (F42), a rowwise flag aggregate (F49), as.POSIXct() of a Date? Such a
+# predicate must see the rows dplyr shows it (see `push_down_filters()`).
+# @keywords internal
+join_pred_row_signals <- function(pred) {
+  ir <- .subset2(pred, "ir")
+  record_checked_int(pred) || ir_has_rw_flag_agg(ir) || ir_has_op(ir, "as_posixct")
+}
+
+# Does a predicate or mutate expression signal a condition when it is lowered: a
+# checked integer (F42), a rowwise flag aggregate (F49), as.POSIXct() of a Date
+# (its out-of-range warning), a vector literal (its upload and size error)?
+# @keywords internal
+join_record_signals <- function(record) {
+  join_pred_row_signals(record) || identical(.subset2(.subset2(record, "ir"), "kind"), "vec")
+}
+
+# TRUE iff the IR holds a call of `op` (an IR node or a list of them).
+# @keywords internal
+ir_has_op <- function(ir, op) {
+  if (!is.list(ir)) {
+    return(FALSE)
+  }
+  if (inherits(ir, "cuplyr_ir")) {
+    if (!identical(ir$kind, "call")) {
+      return(FALSE)
+    }
+    return(identical(ir$op, op) || ir_has_op(ir$args, op))
+  }
+  any(vapply(ir, ir_has_op, logical(1), op = op))
 }
 
 # -----------------------------------------------------------------------------
