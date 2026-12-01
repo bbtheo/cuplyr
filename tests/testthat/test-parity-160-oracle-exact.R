@@ -112,6 +112,23 @@ test_that("integer64 columns pass when identical", {
   p160_expect_pass(expect_same_as_dplyr_lazy(df, p160_identity), "lazy integer64")
 })
 
+test_that("factor levels that differ only in declared encoding pass", {
+  skip_if_no_gpu()
+  # cuplyr uploads latin1 levels as UTF-8 by design; the strings are equal, so
+  # the type check must not tell them apart (waldo compares the level values)
+  lv <- iconv("café", "UTF-8", "latin1")
+  expect_identical(Encoding(lv), "latin1")
+  df <- tibble::tibble(f = factor(c(lv, "b", NA)))
+  p160_expect_pass(expect_same_as_dplyr(df, p160_identity), "eager latin1 levels")
+  p160_expect_pass(expect_same_as_dplyr_lazy(df, p160_identity), "lazy latin1 levels")
+
+  # different level values still fail
+  other <- p160_oracle_only(function(tbl) {
+    dplyr::mutate(tbl, f = factor(f, levels = c("b", lv)))
+  })
+  p160_expect_fail(expect_same_as_dplyr(df, other), "latin1 levels reordered")
+})
+
 test_that("integer vs double fails, eager and lazy, and names the column", {
   skip_if_no_gpu()
   df <- p160_df()
