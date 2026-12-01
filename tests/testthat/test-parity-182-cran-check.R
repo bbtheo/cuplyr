@@ -200,6 +200,18 @@ test_that("the check is R CMD check --as-cran with the network cut on both syste
   # Linux: a network namespace. macOS: a sandbox profile without network.
   expect_match(code, "unshare", fixed = TRUE)
   expect_match(code, "sandbox-exec", fixed = TRUE)
+  # The build and the check themselves run inside the cut: every command line
+  # (with its backslash continuations) that runs R CMD build or R CMD check
+  # goes through offline.sh.
+  cmd_lines <- strsplit(gsub("\\\\\n\\s*", " ", code), "\n", fixed = TRUE)[[1]]
+  cmd_lines <- cmd_lines[!grepl("^\\s*(-\\s+)?name:", cmd_lines)]
+  runs <- grep("R CMD (build|check)\\b", cmd_lines, value = TRUE)
+  expect_true(any(grepl("R CMD build", runs, fixed = TRUE)))
+  expect_true(any(grepl("R CMD check", runs, fixed = TRUE)))
+  for (l in runs) {
+    expect_match(l, "offline.sh", fixed = TRUE,
+                 label = sprintf("`%s` runs through offline.sh", trimws(l)))
+  }
   # The check-log step judges the result.
   expect_match(code, "check-log.R", fixed = TRUE)
   # Dependencies come from pak, not from a native toolchain.
@@ -297,6 +309,37 @@ test_that("an expected NOTE with something else in it fails", {
     "   .Call(\"foo\", x, PACKAGE = \"cuplyr\")"
   ))
   expect_true(length(env$check_log_problems(p182_log(ffc = unregistered))) >= 1L)
+})
+
+test_that("the 00check.log layout of the tests step is read too", {
+  env <- p182_check_log_env()
+  # In 00check.log the status sits on the header line, then the runner line.
+  tests_ok <- c("* checking tests ... [85s/85s] OK", "  Running 'testthat.R' [85s/85s]")
+  lg <- p182_log()
+  i <- which(lg == "* checking tests ...")
+  log_layout <- c(lg[seq_len(i - 1L)], tests_ok, lg[-seq_len(i + 2L)])
+  expect_identical(length(env$check_log_problems(log_layout)), 0L)
+  tests_err <- c(
+    "* checking tests ... [85s/85s] ERROR",
+    "  Running 'testthat.R' [85s/85s]",
+    "Running the tests in 'tests/testthat.R' failed.",
+    "Last 13 lines of output:",
+    "  [ FAIL 1 | WARN 0 | SKIP 10 | PASS 100 ]"
+  )
+  log_err <- c(lg[seq_len(i - 1L)], tests_err, lg[-seq_len(i + 2L)])
+  log_err[length(log_err)] <- "Status: 1 ERROR, 2 NOTEs"
+  probs <- env$check_log_problems(log_err)
+  expect_true(length(probs) >= 1L)
+  expect_true(any(grepl("tests", probs, fixed = TRUE)))
+})
+
+test_that("a Status line that counts more than the log shows fails", {
+  env <- p182_check_log_env()
+  # The headers say 2 allowed NOTEs, the summary disagrees: something was missed.
+  expect_true(length(env$check_log_problems(p182_log(status = "Status: 1 WARNING, 2 NOTEs"))) >= 1L)
+  expect_true(length(env$check_log_problems(p182_log(status = "Status: 1 ERROR, 2 NOTEs"))) >= 1L)
+  expect_true(length(env$check_log_problems(p182_log(status = "Status: 3 NOTEs"))) >= 1L)
+  expect_identical(length(env$check_log_problems(p182_log(status = "Status: 2 NOTEs"))), 0L)
 })
 
 test_that("a truncated or empty log fails", {
