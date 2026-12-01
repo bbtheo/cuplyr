@@ -524,6 +524,84 @@ test_that("perf: join_nonequi_lazy", {
 })
 
 # =============================================================================
+# Filtered default join (#112)
+#
+# A default inner_join() of a 2e6-row table (sorted by `distance`) with a
+# 20-row dimension table, then a filter on one column of each side. dplyr's
+# many-to-many check reads the keys of the full inputs, so the optimizer pushes
+# each condition into its input and the join checks `carrier` of the unfiltered
+# tables first: y's 20 keys are distinct, so that is one distinct count of 20
+# rows and the join never sees the filtered-out rows. Over parquet the
+# conditions also reach the reader (the file is sorted by `distance`, so the
+# row-group statistics skip the ~93% of rows `distance > 2800L` drops). The
+# result is a one-row summary, so nothing but
+# the join and the filters is timed.
+#
+# Calibration class: "kernel" -- hash join and filter of a few 1e5 rows; the
+# parquet variant adds the file read (in the page cache after the write).
+# =============================================================================
+
+perf_join_filter_dfs <- local({
+  set.seed(20261201)
+  n <- 2e6
+  fl <- data.frame(
+    carrier = sample(sprintf("C%02d", 1:20), n, replace = TRUE),
+    distance = sample(100:3000, n, replace = TRUE),
+    air_time = runif(n, 30, 400),
+    stringsAsFactors = FALSE
+  )
+  fl <- fl[order(fl$distance), ]
+  rownames(fl) <- NULL
+  list(
+    fl = fl,
+    cr = data.frame(carrier = sprintf("C%02d", 1:20), founded = 1910L + 1:20,
+                    stringsAsFactors = FALSE)
+  )
+})
+
+perf_join_filter_query <- function(x, y) {
+  x |>
+    dplyr::inner_join(y, by = "carrier") |>
+    dplyr::filter(distance > 2800L, founded < 1925L) |>
+    dplyr::summarise(n = dplyr::n(), t = sum(air_time)) |>
+    collect()
+}
+
+test_that("perf: join_filter_parquet_lazy", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  p_fl <- withr::local_tempfile(fileext = ".parquet")
+  p_cr <- withr::local_tempfile(fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(perf_join_filter_dfs$fl, lazy = FALSE), p_fl,
+                    row_group_size = 100000L)
+  write_parquet_gpu(tbl_gpu(perf_join_filter_dfs$cr, lazy = FALSE), p_cr)
+
+  # what is timed: each condition reaches its own reader
+  q <- read_parquet_gpu(p_fl, lazy = TRUE) |>
+    dplyr::inner_join(read_parquet_gpu(p_cr, lazy = TRUE), by = "carrier") |>
+    dplyr::filter(distance > 2800L, founded < 1925L)
+  out <- utils::capture.output(explain(q))
+  expect_true(any(grepl("reader filter: distance > 2800L", out, fixed = TRUE)))
+  expect_true(any(grepl("reader filter: founded < 1925L", out, fixed = TRUE)))
+
+  expect_no_perf_regression("join_filter_parquet_lazy", function() {
+    perf_join_filter_query(read_parquet_gpu(p_fl, lazy = TRUE),
+                           read_parquet_gpu(p_cr, lazy = TRUE))
+  }, calibration = "kernel")
+})
+
+test_that("perf: join_filter_mem_lazy", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  gpu_fl <- tbl_gpu(perf_join_filter_dfs$fl, lazy = TRUE)
+  gpu_cr <- tbl_gpu(perf_join_filter_dfs$cr, lazy = TRUE)
+
+  expect_no_perf_regression("join_filter_mem_lazy", function() {
+    perf_join_filter_query(gpu_fl, gpu_cr)
+  }, calibration = "kernel")
+})
+
+# =============================================================================
 # Fused lazy pipeline - exists specifically to catch optimizer regressions
 # (lost fusion/pushdown across filter/mutate/select).
 # =============================================================================
