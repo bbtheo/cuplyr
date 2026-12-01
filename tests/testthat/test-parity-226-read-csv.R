@@ -340,7 +340,9 @@ test_that("read_csv_gpu(skip =) counts a quoted field across lines as one record
   for (lazy in c(FALSE, TRUE)) {
     got <- collect(read_csv_gpu(g, lazy = lazy))
     expect_identical(names(got), c("a", "len 5\" pipe", "c"))
+    expect_identical(nrow(got), 1L)
     expect_identical(got$a, 1)
+    expect_identical(got[[2L]], 2)
     expect_identical(got$c, 3)
   }
   # skipping many lines doesn't take time quadratic in the lines skipped
@@ -563,6 +565,100 @@ test_that("a CSV file changed after a lazy read_csv_gpu() is an error when the p
   lazy <- read_csv_gpu(f, lazy = TRUE)
   writeBin(charToRaw("a,z\n1,x\n2,y\n"), f)
   expect_error(collect(lazy), class = "cuplyr_error_csv_schema_changed")
+})
+
+# -----------------------------------------------------------------------------
+# Malformed and blank-looking input: the session survives, rows don't depend on
+# the columns read
+# -----------------------------------------------------------------------------
+
+# The GPU still works after a read (a CUDA fault would poison the context).
+expect_gpu_alive <- function() {
+  expect_identical(nrow(collect(tbl_gpu(data.frame(x = 1:3), lazy = FALSE))), 3L)
+}
+
+test_that("read_csv_gpu() reads a lone quote between spaces like readr, and the GPU keeps working", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  cases <- c(
+    mid = "a,b\n1, \" \n2,x\n",
+    mid_tab = "a,b,c\n1,\t\"\t,z\n2,x,y\n",
+    ditto = "item,colour\nshirt,red\nsocks, \"\nhat,blue\n"
+  )
+  for (nm in names(cases)) {
+    f <- csv_write(cases[[nm]])
+    expect_csv_both(f, csv_readr(f))
+    expect_gpu_alive()
+    types <- stats::setNames(as.list(rep("character", ncol(csv_readr(f)))), names(csv_readr(f)))
+    want_t <- csv_readr(f, col_types = readr::cols(.default = readr::col_character()))
+    expect_csv_both(f, want_t, col_types = types)
+    expect_gpu_alive()
+  }
+})
+
+test_that("a file ending in an opening quote reads like readr or is a classed error, never a GPU fault", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  for (txt in c("a,b\n1,x\n2,\"", "a,b\n1,x\n2,\" ")) {
+    f <- csv_write(txt)
+    want <- csv_readr(f)
+    for (lazy in c(FALSE, TRUE)) {
+      res <- tryCatch(collect(read_csv_gpu(f, lazy = lazy)), cuplyr_error_csv_invalid = function(e) e)
+      if (!inherits(res, "cuplyr_error_csv_invalid")) {
+        expect_csv_identical(res, want, paste("lazy =", lazy))
+      }
+      expect_gpu_alive()
+    }
+  }
+})
+
+test_that("the rows of a CSV read don't depend on the columns read", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  # a row whose first field is spaces and whose data is in a later column
+  f <- csv_write("a,b,c,d\n1,2,3,4\n  ,,9,\n5,6,7,8\n")
+  want <- csv_readr(f)
+  expect_identical(nrow(want), 3L)
+  expect_csv_both(f, want)
+  expect_csv_both(f, csv_readr(f, col_select = c("a", "b")), columns = c("a", "b"))
+  for (lazy in c(FALSE, TRUE)) {
+    expect_identical(nrow(collect(read_csv_gpu(f, lazy = lazy) |> dplyr::select(a, b))), 3L)
+    expect_identical(collect(read_csv_gpu(f, lazy = lazy) |> dplyr::count())$n, 3L)
+    expect_identical(collect(read_csv_gpu(f, lazy = lazy) |> dplyr::count(a))$n, c(1L, 1L, 1L))
+    expect_identical(dim(read_csv_gpu(f, lazy = lazy)), c(3L, 4L))
+    expect_identical(nrow(collect(read_csv_gpu(f, n_max = 2, lazy = lazy) |> dplyr::select(a))), 2L)
+  }
+  # a padded report row
+  g <- csv_write("region,rep,product,units,sales\nNorth,ann,A,1,10\n     ,   ,B,2,   \nSouth,bo,C,3,30\n")
+  want_g <- csv_readr(g)
+  expect_csv_both(g, want_g)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- read_csv_gpu(g, lazy = lazy) |> dplyr::count(region) |> dplyr::arrange(region) |> collect()
+    expect_csv_identical(got, want_g |> dplyr::count(region) |> dplyr::arrange(region), paste("count, lazy =", lazy))
+    expect_identical(nrow(read_csv_gpu(g, lazy = lazy)), nrow(want_g))
+  }
+})
+
+test_that("a line of only delimiters and spaces or tabs reads like readr", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  f <- csv_write("a\tb\tc\n1\t2\t3\n\t\t\n4\t5\t6\n")
+  expect_csv_both(f, csv_readr_delim(f, delim = "\t"), delim = "\t")
+  g <- csv_write("a,b\nx,1\n  ,\ny,2\n")
+  expect_csv_both(g, csv_readr(g))
+  expect_csv_both(g, csv_readr(g, na = character()), na = character())
+})
+
+test_that("read_csv_gpu(n_max =) stays fast past many blank-looking lines", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  f <- csv_write(paste0(paste(c("a,b", "1,x", rep("   ", 8000), paste0(2:10, ",y")), collapse = "\n"), "\n"))
+  want <- csv_readr(f, n_max = 3)
+  elapsed <- system.time(got <- collect(read_csv_gpu(f, n_max = 3, lazy = FALSE)))[["elapsed"]]
+  expect_csv_identical(got, want, "n_max 3")
+  expect_lt(elapsed, 1)
+  lazy <- read_csv_gpu(f, col_types = c(a = "double", b = "character"), lazy = TRUE)
+  expect_lt(system.time(utils::capture.output(print(lazy)))[["elapsed"]], 1)
 })
 
 # -----------------------------------------------------------------------------
