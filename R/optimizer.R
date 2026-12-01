@@ -1343,7 +1343,7 @@ push_down_filters <- function(ast) {
       # also be evaluated on the x rows the join drops. dplyr evaluates every
       # predicate of one filter() on the same rows, so its siblings stay with it
       # (pushing them alone would hide rows from the checked predicate).
-      if (any(vapply(ast$predicates, pred_checked_int, logical(1)))) {
+      if (any(vapply(ast$predicates, join_pred_row_signals, logical(1)))) {
         return(ast)
       }
       input$left <- ast_filter_like(ast, input$left, ast$predicates)
@@ -1366,8 +1366,13 @@ push_down_filters <- function(ast) {
       sides
     }
 
+    # (`left_preds`/`right_preds` are renamed to the side's own column names;
+    # `left_orig`/`right_orig` keep the same predicates as written above the join
+    # for the ones that have to go back)
     left_preds <- list()
     right_preds <- list()
+    left_orig <- list()
+    right_orig <- list()
     stay_preds <- list()
 
     # dplyr's join_rows() runs its cardinality checks (unmatched = "error",
@@ -1403,13 +1408,17 @@ push_down_filters <- function(ast) {
       # F70: a checked integer predicate is evaluated on every row of the input
       # it moves into, so it may only go where every row reaches the join
       # output: the left input of a left join, the right input of a right join.
-      checked <- pred_checked_int(pred)
+      # The same holds for any predicate whose lowering warns by its rows (a
+      # rowwise min()/max() of all-NA values, as.POSIXct() out of range).
+      checked <- join_pred_row_signals(pred)
       if (side == "left" && input$join_type %in% c("inner", "left", "cross") &&
           (!checked || input$join_type == "left")) {
         left_preds <- c(left_preds, list(join_source_predicate(pred, info, "left")))
+        left_orig <- c(left_orig, list(pred))
       } else if (side == "right" && input$join_type %in% c("inner", "right", "cross") &&
                  right_push_ok && (!checked || input$join_type == "right")) {
         right_preds <- c(right_preds, list(join_source_predicate(pred, info, "right")))
+        right_orig <- c(right_orig, list(pred))
       } else {
         stay_preds <- c(stay_preds, list(pred))
       }
@@ -1435,7 +1444,8 @@ push_down_filters <- function(ast) {
           plan <- join_side_key_plan(input, side)
         }
         if (is.null(plan)) {
-          stay_preds <- c(stay_preds, if (side == "left") left_preds else right_preds)
+          # (back above the join under the names it writes there)
+          stay_preds <- c(stay_preds, if (side == "left") left_orig else right_orig)
           if (side == "left") left_preds <- list() else right_preds <- list()
         } else {
           check[side] <- list(plan)
@@ -1447,7 +1457,7 @@ push_down_filters <- function(ast) {
     # checked predicate stays above the join, pushing a sibling would hide rows
     # from it, so the whole node stays (a checked predicate that moves is
     # evaluated on every row that reaches the output, siblings may go as usual).
-    if (any(vapply(stay_preds, pred_checked_int, logical(1)))) {
+    if (any(vapply(stay_preds, join_pred_row_signals, logical(1)))) {
       return(ast)
     }
 
@@ -1540,14 +1550,21 @@ join_step_rereadable <- function(node) {
   )
 }
 
+# Does a predicate warn or error by the rows it is evaluated on: a checked
+# integer (F42), a rowwise flag aggregate (F49), as.POSIXct() of a Date? Such a
+# predicate must see the rows dplyr shows it (see `push_down_filters()`).
+# @keywords internal
+join_pred_row_signals <- function(pred) {
+  ir <- .subset2(pred, "ir")
+  record_checked_int(pred) || ir_has_rw_flag_agg(ir) || ir_has_op(ir, "as_posixct")
+}
+
 # Does a predicate or mutate expression signal a condition when it is lowered: a
 # checked integer (F42), a rowwise flag aggregate (F49), as.POSIXct() of a Date
 # (its out-of-range warning), a vector literal (its upload and size error)?
 # @keywords internal
 join_record_signals <- function(record) {
-  ir <- .subset2(record, "ir")
-  record_checked_int(record) || identical(.subset2(ir, "kind"), "vec") ||
-    ir_has_rw_flag_agg(ir) || ir_has_op(ir, "as_posixct")
+  join_pred_row_signals(record) || identical(.subset2(.subset2(record, "ir"), "kind"), "vec")
 }
 
 # TRUE iff the IR holds a call of `op` (an IR node or a list of them).

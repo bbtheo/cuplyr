@@ -320,8 +320,13 @@ x |> inner_join(y_k2, join_by(k >= k2)) |> filter(a > 10) |> explain()
 
 A stated `relationship` or `unmatched = "error"` is checked the same way, and
 the join stays in the plan (its error comes at `collect()`). With
-`relationship = "many-to-many"` nothing is checked. In every case the filter is
-split by predicate:
+`relationship = "many-to-many"` nothing is checked. A join with a check reads
+each input it receives conditions for twice, so a condition moves only into an
+input that is a plain table or parquet read followed by `select()`, `rename()`,
+`filter()` and `mutate()` steps; below an `arrange()`, `summarise()`,
+`distinct()`, `slice()`, a window step or another join it stays above the join.
+With a `by = character()` join and a stated check nothing moves, and the check
+runs when you call the join. In every case the filter is split by predicate:
 
 - A predicate on left columns only moves into the left input of an inner or
   left join.

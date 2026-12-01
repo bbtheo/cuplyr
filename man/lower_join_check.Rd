@@ -12,15 +12,23 @@ lower_join_check(ast, check, ptrs, fallback)
 \item{fallback}{The pointer each side's leaves fall back to}
 }
 \description{
-First a precheck that can only conclude "no violation": an x row matches
-several y rows only if y's key values are not distinct, and a y row matches
-several x rows only if x's are not (equi join, so a count of distinct keys
-against the row count decides it without any join). NA and NaN keys count as
-equal, which can only report a duplicate that vctrs would not see, and that
-goes to the exact check. Anything the precheck can't rule out (a duplicate
-key, \code{unmatched = "error"}, a non-equi or rolling join, a key cast) runs the
-same join on the key-only inputs with the user's \code{relationship}/\code{unmatched}
-through \code{lower_join_sides()}, whose \code{check_join_cardinality()} raises dplyr's
-condition; its result is discarded.
+First a precheck that can only conclude "nothing to report". A multiplicity
+violation: an x row matches several y rows only if y's key values are not
+distinct, and a y row matches several x rows only if x's are not (equi join,
+so a count of distinct keys against the row count decides it without any
+join). NA and NaN keys count as equal, which can only report a duplicate that
+vctrs would not see, and that goes to the exact check. \code{unmatched = "error"}:
+an anti join of x's keys against y's (x side) or of y's against x's (y side,
+only for \code{multiple = "all"}: with first/last/any a y row can be left over
+while it has an x match) that returns no row leaves nothing unmatched. The
+anti join matches keys the way the join itself does (the same C++ key views,
+\code{na_matches} included), so it never calls a row matched that the exact check
+would call unmatched.
+Anything the precheck can't rule out (a duplicate key, an unmatched row, a
+non-equi or rolling join, a key cast, a factor key) runs the same join on the
+key-only inputs with the user's \code{relationship}/\code{unmatched} through
+\code{lower_join_sides()}, whose \code{check_join_cardinality()} raises dplyr's
+condition (relationship before unmatched, x side before y side); its result
+is discarded.
 }
 \keyword{internal}

@@ -867,16 +867,24 @@ join_precheck_types <- c("BOOL8", "INT32", "INT64", "FLOAT32", "FLOAT64", "STRIN
 
 #' Run a join's check on the unfiltered inputs' keys
 #'
-#' First a precheck that can only conclude "no violation": an x row matches
-#' several y rows only if y's key values are not distinct, and a y row matches
-#' several x rows only if x's are not (equi join, so a count of distinct keys
-#' against the row count decides it without any join). NA and NaN keys count as
-#' equal, which can only report a duplicate that vctrs would not see, and that
-#' goes to the exact check. Anything the precheck can't rule out (a duplicate
-#' key, `unmatched = "error"`, a non-equi or rolling join, a key cast) runs the
-#' same join on the key-only inputs with the user's `relationship`/`unmatched`
-#' through `lower_join_sides()`, whose `check_join_cardinality()` raises dplyr's
-#' condition; its result is discarded.
+#' First a precheck that can only conclude "nothing to report". A multiplicity
+#' violation: an x row matches several y rows only if y's key values are not
+#' distinct, and a y row matches several x rows only if x's are not (equi join,
+#' so a count of distinct keys against the row count decides it without any
+#' join). NA and NaN keys count as equal, which can only report a duplicate that
+#' vctrs would not see, and that goes to the exact check. `unmatched = "error"`:
+#' an anti join of x's keys against y's (x side) or of y's against x's (y side,
+#' only for `multiple = "all"`: with first/last/any a y row can be left over
+#' while it has an x match) that returns no row leaves nothing unmatched. The
+#' anti join matches keys the way the join itself does (the same C++ key views,
+#' `na_matches` included), so it never calls a row matched that the exact check
+#' would call unmatched.
+#' Anything the precheck can't rule out (a duplicate key, an unmatched row, a
+#' non-equi or rolling join, a key cast, a factor key) runs the same join on the
+#' key-only inputs with the user's `relationship`/`unmatched` through
+#' `lower_join_sides()`, whose `check_join_cardinality()` raises dplyr's
+#' condition (relationship before unmatched, x side before y side); its result
+#' is discarded.
 #' @param ptrs The tables of the inputs without a check plan
 #' @param fallback The pointer each side's leaves fall back to
 #' @keywords internal
@@ -908,24 +916,55 @@ lower_join_check <- function(ast, check, ptrs, fallback) {
     ptr <- side_keys(side)
     gpu_distinct_key_count(ptr, seq_along(keys[[side]]) - 1L) == gpu_dim(ptr)[[1L]]
   }
+  # TRUE when every `probe` row has a match among the `build` rows
+  all_matched <- function(probe, build) {
+    n_unmatched <- NA_integer_
+    probe_ptr <- side_keys(probe)
+    build_ptr <- side_keys(build)
+    # (the anti join's table is released when the step scope closes)
+    wrap_gpu_call("join key check", {
+      anti <- gpu_semi_anti_join(probe_ptr, build_ptr,
+                                 seq_along(keys[[probe]]) - 1L, seq_along(keys[[build]]) - 1L,
+                                 TRUE, !identical(.subset2(ast, "na_matches"), "never"))
+      n_unmatched <- gpu_dim(anti)[[1L]]
+      NULL
+    }, reword = FALSE)
+    n_unmatched == 0L
+  }
 
+  join_type <- .subset2(ast, "join_type")
   relationship <- .subset2(check, "relationship")
-  multiplicity_only <- !any(.subset2(check, "unmatched") == "error") &&
-    is.null(by$key_casts) && all(by$op == "==") && all(by$filter == "none")
-  if (multiplicity_only) {
-    # (the advisory warning needs both sides to hold a duplicate; y is the
-    # cheaper side to look at first, a dimension table as a rule)
-    ruled_out <- switch(relationship %||% "warn",
+  unmatched <- resolve_unmatched_sides(.subset2(check, "unmatched"))
+  check_x <- join_type %in% c("inner", "right") && identical(unmatched$x, "error")
+  check_y <- join_type %in% c("inner", "left") && identical(unmatched$y, "error")
+  # (the keys of a plain equi join: same type on both sides, `by` pairs distinct)
+  equi <- is.null(by$key_casts) && all(by$op == "==") && all(by$filter == "none")
+  if (equi) {
+    # dplyr checks no relationship of a default join that is not `multiple = "all"`
+    ruled_out <- switch(
+      relationship %||% (if (identical(.subset2(ast, "multiple"), "all")) "warn" else "none"),
+      # (the advisory warning needs both sides to hold a duplicate; y is the
+      # cheaper side to look at first, a dimension table as a rule)
       "warn" = distinct("right") || distinct("left"),
       "many-to-one" = distinct("right"),
       "one-to-many" = distinct("left"),
       "one-to-one" = distinct("right") && distinct("left"),
       TRUE
     )
+    if (ruled_out && (check_x || check_y)) {
+      ruled_out <- anyDuplicated(by$left) == 0L && anyDuplicated(by$right) == 0L &&
+        all(key_types("left") %in% join_precheck_types) &&
+        all(key_types("right") %in% join_precheck_types) &&
+        (!check_y || identical(.subset2(ast, "multiple"), "all")) &&
+        (!check_x || all_matched("left", "right")) &&
+        (!check_y || all_matched("right", "left"))
+    }
     if (ruled_out) return(invisible())
   }
 
-  # the exact check: the join on the key columns, as the user wrote it
+  # the exact check: the join on the key columns, as the user wrote it. Its
+  # tables are made in a step scope of their own, released when it closes (no
+  # plan is lowered inside it: the shared-plan cache of a run holds none of them).
   node <- ast
   node$check <- NULL
   node$relationship <- relationship
@@ -934,8 +973,12 @@ lower_join_check <- function(ast, check, ptrs, fallback) {
     plan <- .subset2(check, side) %||% ast_select(.subset2(ast, side), keys[[side]])
     node[[side]] <- plan
   }
-  result <- lower_join_sides(node, side_keys("left"), side_keys("right"))
-  rm(result)
+  left_keys <- side_keys("left")
+  right_keys <- side_keys("right")
+  wrap_gpu_call("join key check", {
+    lower_join_sides(node, left_keys, right_keys)
+    NULL
+  }, reword = FALSE)
   invisible()
 }
 

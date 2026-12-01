@@ -1,20 +1,20 @@
 # cuplyr (development version)
 
 * `inner_join()`, `left_join()` and `right_join()` of lazy tables now move the
-  conditions of a `filter()` after them into their inputs whatever the
-  `relationship` and `unmatched` arguments, where before only
-  `relationship = "many-to-many"` did (and the default relationship, a stated
-  one-to-one/one-to-many/many-to-one relationship and `unmatched = "error"`
-  kept every filter above the join), so `explain()` shows the conditions at the
-  inputs, and a parquet input reads only the rows and columns the join needs.
-  dplyr's many-to-many warning and its relationship and `unmatched` errors are
-  unchanged (same text, row numbers and class): they are checked on the join
-  key columns of the unfiltered inputs, as dplyr does before any later
-  `filter()`, and `explain()` marks such a join with a `check:` line. A join
-  with a stated `relationship` or `unmatched = "error"` stays in the lazy plan
-  instead of running when the verb is called, and its error is raised at
-  `collect()` or `compute()` (an eager table still raises it at the verb)
-  (#112).
+  conditions of a `filter()` after them into the join's inputs with the default
+  `relationship`, a stated `relationship` and `unmatched = "error"`, where
+  before only `relationship = "many-to-many"` did, so `explain()` shows them at
+  the inputs and a parquet input skips the rows they drop. dplyr's many-to-many
+  warning and its `relationship` and `unmatched` errors are unchanged (same
+  text, row numbers and class): they are checked on the join keys of the
+  unfiltered inputs, as dplyr does, and `explain()` marks the join with a
+  `check:` line. A join with a stated `relationship` or `unmatched = "error"`
+  stays in the lazy plan and raises its error at `collect()` or `compute()`.
+  Conditions stay above the join when the input they would move into is not a
+  plain table or parquet read with `select()`, `rename()`, `filter()` and
+  `mutate()` steps (an `arrange()`, `summarise()`, `distinct()`, `slice()`, a
+  window step or another join), and below a `by = character()` join with a
+  stated check, which still raises at the verb (#112).
 
 * `inner_join()` and the other joins with a non-equi condition (`>=`, `<=`,
   `between()`, `within()`, `overlaps()`) match a `NaN` key to a `NaN` key under

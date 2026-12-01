@@ -556,8 +556,12 @@ plan_join <- function(node, optimized) {
   right <- plan_indent(plan_node_block(.subset2(node, "right"), optimized), 4L)
   check <- .subset2(node, "check")
   check_line <- if (!is.null(check)) {
-    what <- c(if (is.null(.subset2(check, "relationship")) ||
-                  !identical(.subset2(check, "relationship"), "many-to-many")) "relationship",
+    # (what dplyr checks: the advisory warning of a default relationship of a
+    # `multiple = "all"` join, a stated one-to-one/one-to-many/many-to-one, and
+    # `unmatched = "error"`)
+    relationship <- .subset2(check, "relationship")
+    what <- c(if (if (is.null(relationship)) identical(.subset2(node, "multiple"), "all")
+                   else relationship %in% c("one-to-one", "one-to-many", "many-to-one")) "relationship",
               if (any(.subset2(check, "unmatched") == "error")) "unmatched")
     paste0("  check: ", paste(what, collapse = " and "), " on the join keys of the unfiltered inputs")
   }

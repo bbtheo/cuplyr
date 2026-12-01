@@ -601,6 +601,24 @@ test_that("perf: join_filter_mem_lazy", {
   }, calibration = "kernel")
 })
 
+# The same join with `unmatched = "error"`: every x row has a match and every y
+# row is matched, which two anti joins of the unfiltered keys (against y's 20
+# rows, and y's 20 rows against x's) show without a join of the key columns.
+test_that("perf: join_filter_unmatched_lazy", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  gpu_fl <- tbl_gpu(perf_join_filter_dfs$fl, lazy = TRUE)
+  gpu_cr <- tbl_gpu(perf_join_filter_dfs$cr, lazy = TRUE)
+
+  expect_no_perf_regression("join_filter_unmatched_lazy", function() {
+    gpu_fl |>
+      dplyr::inner_join(gpu_cr, by = "carrier", unmatched = "error") |>
+      dplyr::filter(distance > 2800L, founded < 1925L) |>
+      dplyr::summarise(n = dplyr::n(), t = sum(air_time)) |>
+      collect()
+  }, calibration = "kernel")
+})
+
 # =============================================================================
 # Fused lazy pipeline - exists specifically to catch optimizer regressions
 # (lost fusion/pushdown across filter/mutate/select).

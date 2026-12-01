@@ -803,6 +803,16 @@ join_input_node <- function(tbl) {
   }
 }
 
+# Does a join's `unmatched` / `relationship` check need the joined rows?
+# ("many-to-many" and NULL, the advisory default, check nothing that stops the
+# join.)
+# @keywords internal
+join_check_reads_data <- function(unmatched, relationship) {
+  any(unmatched != "drop") ||
+    (!is.null(relationship) &&
+       relationship %in% c("one-to-one", "one-to-many", "many-to-one"))
+}
+
 #' Apply a two-input join AST node, dispatching on exec_mode
 #'
 #' The join analogue of `push_op()`. Joins can't reuse `push_op()`
@@ -920,8 +930,17 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
     out <- row_slice_finish(carry_frame_meta(out, x), prep)
     # `unmatched = "error"` and a one-to-one / one-to-many / many-to-one
     # `relationship` stay in the plan: their check reads the keys of the inputs
-    # when the plan runs (lower_join()), and the error is raised there.
-    if (join_key_check_reads_data(join_spec)) {
+    # when the plan runs (lower_join()), and the error is raised there. A
+    # `by = character()` join has no key to read them from (the optimizer pushes
+    # nothing below it either), and dplyr raises its error at the verb: it runs
+    # now.
+    if (cross_by && join_check_reads_data(unmatched, relationship)) {
+      cuplyr_plan_break_notify(
+        verb, "its unmatched = \"error\" / relationship check reads the joined rows, which dplyr raises at the verb",
+        data = out, own_step = TRUE
+      )
+      out <- compute(out)
+    } else if (join_key_check_reads_data(join_spec)) {
       # A logical key joined to a string/Date/POSIXct/factor key is typed by its
       # values (all NA or not), and dplyr raises its error at the verb: it runs
       # now.

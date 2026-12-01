@@ -444,8 +444,9 @@ test_that("join checks that read the data (unmatched, relationship) error when t
     }
   }
   # a zero-column x with `unmatched = "error"` (dplyr's own conformance case)
-  e0 <- f80_capture_error(collect(dplyr::left_join(tbl_gpu(tibble::tibble()), tbl_gpu(tibble::tibble(x = 1)),
-                                                   by = character(), unmatched = "error")))
+  # (a by = character() join has no key to check, so it still raises at the verb)
+  e0 <- f80_capture_error(dplyr::left_join(tbl_gpu(tibble::tibble()), tbl_gpu(tibble::tibble(x = 1)),
+                                           by = character(), unmatched = "error"))
   expect_s3_class(e0, "error")
   # checks that pass keep the join lazy and give dplyr's rows
   ok <- dplyr::left_join(tbl_gpu(x), tbl_gpu(y), by = "k", relationship = "many-to-one")

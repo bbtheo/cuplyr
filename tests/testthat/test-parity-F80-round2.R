@@ -134,6 +134,22 @@ test_that("a restrictive join stays in the plan: no plan break, its check runs a
                tibble::as_tibble(left_join(filter(x, a > 0), y, by = "k", relationship = "one-to-one")))
 })
 
+test_that("a by = character() join that checks its rows runs at the verb, and its notice does not count it as an early step", {
+  skip_if_no_gpu()
+  x <- tibble::tibble(k = 1:3, a = c(10, 20, 30))
+  y <- tibble::tibble(b = "p")
+  lx <- tbl_gpu(x, lazy = TRUE)
+  ly <- tbl_gpu(y, lazy = TRUE)
+  breaks <- f80r2_breaks(left_join(lx, ly, by = character(), relationship = "many-to-one"))
+  expect_length(breaks, 1L)
+  expect_match(conditionMessage(breaks[[1]]), "left_join() ran on the GPU at the verb", fixed = TRUE)
+  expect_no_match(conditionMessage(breaks[[1]]), "pending step")
+
+  breaks <- f80r2_breaks(left_join(filter(lx, a > 0), ly, by = character(), unmatched = "error"))
+  expect_length(breaks, 1L)
+  expect_match(conditionMessage(breaks[[1]]), "with 1 pending step", fixed = TRUE)
+})
+
 # ---- N9: a set operation's result mode with a rowwise x ----------------------
 
 test_that("a set operation with a rowwise x is lazy when either side is", {
