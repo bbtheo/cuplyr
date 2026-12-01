@@ -3,8 +3,9 @@
 #
 # Lays out the RAPIDS/CUDA runtime that cuplyr loads in place of a conda
 # environment, from the PyPI wheels pinned in a lock (default
-# wheels-linux-x86_64.tsv next to this script; see lock-wheels). No Python and
-# nothing installed: the script writes the download cache and DEST, that is all.
+# inst/runtime/linux-x86_64.tsv, which cuplyr_install() also reads; see
+# lock-wheels). No Python and nothing installed: the script writes the
+# download cache and DEST, that is all.
 #
 #   DEST/lib/            the `runtime` rows' members, flat, each sha256-checked
 #   DEST/include/        with --build: every wheel's include/ tree, merged
@@ -31,7 +32,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-lock="$here/wheels-linux-x86_64.tsv"
+lock="$here/../../inst/runtime/linux-x86_64.tsv"
 cache=""
 build=0
 patch=1
@@ -324,7 +325,7 @@ mv "$stage/inventory.tsv.part" "$stage/inventory.tsv"
 check_dest
 if [ -e "$dest" ]; then
     old="$(dirname "$dest")/.$(basename "$dest").old.$$"
-    mv "$dest" "$old"
+    mv -T "$dest" "$old"
 fi
 # -T: if something took DEST's place since then, this fails instead of moving
 # the stage inside it

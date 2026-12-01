@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # lock-wheels [--cache DIR] [--out FILE]
 #
-# Writes the wheel lock (wheels-linux-x86_64.tsv) that fetch-wheels reads. For
-# every pin below it asks the PyPI JSON API for the x86_64 wheel (URL, size,
-# sha256), downloads the wheel once into the cache (a cached file that matches
+# Writes the wheel lock (inst/runtime/linux-x86_64.tsv) that fetch-wheels and
+# cuplyr_install() read. For every pin below it asks the PyPI JSON API for the
+# x86_64 wheel (URL, size, sha256), downloads the wheel once into the cache (a cached file that matches
 # the size and sha256 PyPI reports is reused), and hashes each member by
 # extracting it. Needs curl, jq, unzip and sha256sum, and the network.
 #
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-out="$here/wheels-linux-x86_64.tsv"
+out="$here/../../inst/runtime/linux-x86_64.tsv"
 cache="${TMPDIR:-/tmp}/cuplyr-wheels"
 
 while [ $# -gt 0 ]; do

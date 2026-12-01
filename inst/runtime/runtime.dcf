@@ -1,0 +1,6 @@
+Schema: 1
+RAPIDS: 26.10.2
+CUDA: 13.3
+Minimum-Driver: 580.65.06
+Minimum-glibc: 2.28
+Platforms: linux-x86_64
