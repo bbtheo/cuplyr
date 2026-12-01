@@ -224,14 +224,21 @@ read a scan dispatch on the format (`scan_project()`, `scan_row_count_column()`,
 `scan_absorb_filter()` (a CSV scan never takes a predicate: libcudf's CSV reader has no
 filter), `scan_read_may_signal()`, `minmax_lazy_rows()`, `dim()`, the preview and
 `plan_source_block()`). Types are decided when the function is called, in R, as readr
-decides them: the header is read in R (`csv_first_record()`, the head of the file only), the
-undeclared columns are parsed as STRING by libcudf, `csv_guess_rows()` picks the rows
-vroom samples (`collectors.h`: rows `j * step` and always the last, which needs the row
-count, hence the whole parse), those rows are collected and `csv_guess_type()` (a port of
-vroom's `guess_type__()`) guesses each column. `scan$file_types` holds GPU types, NA for a
+decides them: the header is read in R (`csv_head()`, a window of the file at a time: the
+first record after `skip` records and any lines of only spaces or tabs, where a quote opens
+a quoted field only as a field's first byte, as in libcudf and readr, and the number of records
+before it is the `skiprows` libcudf gets), the undeclared columns are parsed as STRING by
+libcudf and `gpu_csv_sample()` picks the rows vroom samples (`collectors.h`: rows `j * step`
+and always the last, which needs the row count, hence the whole parse; only the sample leaves
+C++), `csv_guess_type()` (a port of vroom's `guess_type__()`) guesses each column from them.
+`scan$file_types` holds GPU types, NA for a
 column `columns =` leaves out. A read (`gpu_csv_read()`) parses the columns it needs
-as STRING with `na_filter(false)` and does everything else on the GPU in this file: trim
-spaces and tabs, null the `na` strings, then convert by type. libcudf's typed parse is not
+as STRING with `na_filter(false)` and `detect_whitespace_around_quotes` (so `1, "x"` loses its
+quotes; the 26.10 header says the flag does nothing with `doublequote`, it does), drops the
+lines of only spaces or tabs libcudf reads as rows (found from the file's first two columns,
+which it reads whether or not the plan wants them), and does everything else on the GPU in this
+file, a slice of 2^20 rows at a time so the memory of a conversion is bounded: trim spaces and
+tabs, null the `na` strings, then convert by type. libcudf's typed parse is not
 used because readr's differs (spaces, a text that is not of the type, `Inf`, logical
 spellings, a date that doesn't exist) and, above all, its doubles are `bsd_strtod()`'s,
 which is not correctly rounded: `to_double()` repeats its arithmetic (two integers of at most
