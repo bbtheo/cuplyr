@@ -994,26 +994,23 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
                 // #67: a double sum with a +-Inf group is recomputed from the
                 // input scaled by 2^-31 (overflowed_sum_rows()); gb is
                 // sorted::YES, so the second call keeps the group order.
-                auto values_of = [&](const AggJob& j) {
-                    return requests[static_cast<size_t>(j.request_idx)].values;
+                auto rescan = [&](const AggJob& j) {
+                    return cuplyr::rescan_overflowed_sum(
+                        res[0]->view(), gb, requests[static_cast<size_t>(j.request_idx)].values,
+                        cudf::table_view{}, true);
                 };
                 if (job.split_mean) {
+                    auto fix = rescan(job);
                     cuplyr::unsign_zero_sum(res[0]);
-                    auto mask = cuplyr::overflowed_sum_rows(res[0]->view());
                     res[0] = cudf::binary_operation(res[0]->view(), res[1]->view(),
                                                     cudf::binary_operator::DIV,
                                                     cudf::data_type{cudf::type_id::FLOAT64});
-                    if (mask) {
-                        auto scaled = cuplyr::scaled_group_sums(gb, values_of(job), cudf::table_view{}, true);
-                        cudf::column_view counts = res[1]->view();
-                        cuplyr::patch_overflowed_sums(res[0], mask->view(), scaled->view(), &counts);
-                    }
+                    cudf::column_view counts = res[1]->view();
+                    cuplyr::patch_overflowed_sums(res[0], fix, &counts);
                 } else if (specs[static_cast<size_t>(job.spec_index)].fn == "sum") {
+                    auto fix = rescan(job);
                     cuplyr::unsign_zero_sum(res[0]);
-                    if (auto mask = cuplyr::overflowed_sum_rows(res[0]->view())) {
-                        auto scaled = cuplyr::scaled_group_sums(gb, values_of(job), cudf::table_view{}, true);
-                        cuplyr::patch_overflowed_sums(res[0], mask->view(), scaled->view(), nullptr);
-                    }
+                    cuplyr::patch_overflowed_sums(res[0], fix, nullptr);
                 }
             }
 

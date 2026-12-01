@@ -79,15 +79,25 @@ inline void unsign_zero_sum(std::unique_ptr<cudf::column>& col) {
 // of up to 2^31 finite doubles stays below 2^1024), and each such group takes
 // scaled_sum * 2^31 (sum) or scaled_sum / count * 2^31 (mean). A group whose
 // input holds an Inf or NaN gets the same Inf/NaN back from the scaled sum, so
-// no input test is needed. Normal-path cost: overflowed_sum_rows() on the
-// k-row (or scalar) result; the n-row rescan happens only after an overflow.
+// no input test is needed. Normal-path cost: one SUM reduction of the
+// k-row (or scalar) result (overflowed_sum_rows()); the n-row rescan happens only after an overflow.
 constexpr double kSumScaleDown = 0x1p-31;
 constexpr double kSumScaleUp = 0x1p31;
 
 // BOOL8 mask of the rows of a FLOAT64 sum that are +-Inf or NaN, or nullptr when
-// there is none (or the column isn't FLOAT64). One host sync.
+// there is none (or the column isn't FLOAT64). Normal path: one SUM reduction of
+// the k-row result and one host sync. A +-Inf or NaN row can never sum to a
+// finite total (Inf + -Inf is NaN, and NaN stays NaN), so a finite total proves
+// no group needs patching; only a non-finite total builds the mask. The total
+// is a double sum itself, so k finite group sums can overflow it (two groups of
+// 1e308): that sends a call to the mask, which finds no row, and costs time,
+// never a wrong result.
 inline std::unique_ptr<cudf::column> overflowed_sum_rows(cudf::column_view const& sum) {
     if (sum.type().id() != cudf::type_id::FLOAT64 || sum.size() == 0) return nullptr;
+    auto total = cudf::reduce(sum, *cudf::make_sum_aggregation<cudf::reduce_aggregation>(),
+                              sum.type());
+    auto* t = static_cast<cudf::numeric_scalar<double>*>(total.get());
+    if (!t->is_valid() || std::isfinite(t->value())) return nullptr;
     auto mag = cudf::unary_operation(sum, cudf::unary_operator::ABS);
     // not finite: +-Inf, and NaN (a parallel add of +Inf and -Inf partial sums
     // gives NaN where R's sequential long double sum is finite or Inf)
@@ -131,6 +141,25 @@ inline std::unique_ptr<cudf::column> scaled_group_sums(
     return std::move(out->release()[0]);
 }
 
+// The overflow rescan of one double SUM, split from applying it so a caller can
+// run the rescan while its groupby is alive (it needs `gb`) and the patch later.
+// Both columns are null on the normal path.
+struct SumRescan {
+    std::unique_ptr<cudf::column> mask;    // rows of the SUM that are +-Inf or NaN
+    std::unique_ptr<cudf::column> scaled;  // per-group SUM of the input * 2^-31
+};
+
+// `sum` is the SUM column of a groupby result; see scaled_group_sums() for the
+// other arguments.
+inline SumRescan rescan_overflowed_sum(cudf::column_view const& sum, cudf::groupby::groupby& gb,
+                                       cudf::column_view const& values,
+                                       cudf::table_view const& first_keys, bool same_order) {
+    SumRescan out;
+    out.mask = overflowed_sum_rows(sum);
+    if (out.mask) out.scaled = scaled_group_sums(gb, values, first_keys, same_order);
+    return out;
+}
+
 // result := mask ? scaled_sum [/ counts] * 2^31 : result. `counts` is the
 // COUNT_VALID column of a mean (result is then the mean), nullptr for a sum.
 inline void patch_overflowed_sums(std::unique_ptr<cudf::column>& result, cudf::column_view const& mask,
@@ -142,6 +171,12 @@ inline void patch_overflowed_sums(std::unique_ptr<cudf::column>& result, cudf::c
                                      cudf::numeric_scalar<double>(kSumScaleUp, true),
                                      cudf::binary_operator::MUL, f64);
     result = cudf::copy_if_else(up->view(), result->view(), mask);
+}
+
+// patch_overflowed_sums() for a rescan; nothing when the sum didn't overflow.
+inline void patch_overflowed_sums(std::unique_ptr<cudf::column>& result, SumRescan const& fix,
+                                  cudf::column_view const* counts) {
+    if (fix.mask) patch_overflowed_sums(result, fix.mask->view(), fix.scaled->view(), counts);
 }
 
 // The same for the cumsum() scan of ONE group (an ungrouped window), in scan
