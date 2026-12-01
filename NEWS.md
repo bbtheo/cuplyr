@@ -1,5 +1,10 @@
 # cuplyr (development version)
 
+* `bind_rows()`, the set operations (`union()`, `intersect()`, `setdiff()`,
+  `union_all()`, `setequal()`) and the joins give `NA` for a `Date` outside
+  years 0000-9999 that is combined with a `POSIXct` column, as dplyr does,
+  instead of a wrapped or out-of-range time, and without a warning (#133).
+
 * `inner_join()` and the other joins of a lazy table with itself (or of a
   table joined again further up the plan) run the shared steps once at
   `collect()` or `compute()`, as dplyr evaluates a table once, so a warning of

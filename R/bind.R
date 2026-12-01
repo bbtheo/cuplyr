@@ -803,7 +803,8 @@ bind_rows_gpu_run <- function(dots, .id, call) {
 #'     TIMESTAMP_NANOSECONDS`): promotes to the wider member. The timestamp
 #'     cast (Date <-> POSIXct, etc.) is native (`gpu_cast_column()`,
 #'     `src/ops_bind.cpp`, handles the TIMESTAMP_* targets), so this ladder
-#'     is native for both callers.
+#'     is native for both callers. As in vctrs, a `Date` outside
+#'     0000-01-01..9999-12-31 becomes `NA` in the `POSIXct`, with no warning.
 #'   \item Anything else (e.g. numeric vs. character, factor vs. numeric,
 #'     numeric vs. timestamp): `$ok = FALSE` -- the caller reports its own
 #'     verb-specific incompatibility error (sets.R's `"`x` and `y` are not

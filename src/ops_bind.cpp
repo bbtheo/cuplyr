@@ -5,6 +5,7 @@
 #include "cuda_utils.hpp"
 #include "r_to_column.hpp"
 #include "factor_gather.hpp"
+#include "ops_common.hpp"
 
 #include <cudf/table/table.hpp>
 #include <cudf/table/table_view.hpp>
@@ -311,8 +312,13 @@ SEXP gpu_cast_column(SEXP xptr, int col_idx, std::string target_type) {
         return make_gpu_table_xptr(std::move(columns));
     }
 
-    // Cast the column
-    auto casted = cudf::cast(source_col, target_dtype);
+    // Cast the column. Callers are vctrs casts (bind_rows(), set ops, join
+    // keys, summarise()'s numeric ladder), so a Date -> POSIXct cast nulls the
+    // days vctrs gives NA (outside 0000-01-01..9999-12-31), silently.
+    auto casted = (source_col.type().id() == cudf::type_id::TIMESTAMP_DAYS &&
+                   target_dtype.id() == cudf::type_id::TIMESTAMP_MICROSECONDS)
+                      ? cuplyr::days_to_micros(source_col, -719528, 2932896)
+                      : cudf::cast(source_col, target_dtype);
 
     // Rebuild table with casted column; the others are shared
     std::vector<SharedColumn> columns;

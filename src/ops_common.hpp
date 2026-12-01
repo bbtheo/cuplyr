@@ -4,6 +4,10 @@
 #include <variant>  // libcudf 26.10's cudf/ast/expressions.hpp (via cudf/transform.hpp) uses std::variant without including it
 #include <Rcpp.h>
 #include <cudf/binaryop.hpp>
+#include <cudf/copying.hpp>
+#include <cudf/reduction.hpp>
+#include <cudf/scalar/scalar.hpp>
+#include <cudf/unary.hpp>
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_view.hpp>
 #include <cudf/transform.hpp>
@@ -69,6 +73,38 @@ inline std::unique_ptr<cudf::column> nan_nulled_copy(cudf::column_view col) {
     auto copy = std::make_unique<cudf::column>(col);
     copy->set_null_mask(std::move(*mask.first), mask.second);
     return copy;
+}
+
+// A Date column (TIMESTAMP_DAYS) as TIMESTAMP_MICROSECONDS, with the days
+// outside [lo, hi] made NA first (a plain cast wraps or keeps them). One
+// minmax reduction decides; only a column with a day out of bounds pays for
+// the nulling. `out_of_range`, when given, is set when it nulled something.
+// as_posixct() uses R's own bounds (what int64 microseconds hold) and warns;
+// the vctrs cast of bind_rows()/set ops/join keys uses [-719528, 2932896]
+// (0000-01-01..9999-12-31) and is silent, as vctrs is.
+inline std::unique_ptr<cudf::column> days_to_micros(cudf::column_view x_col, int32_t lo, int32_t hi,
+                                                    bool* out_of_range = nullptr) {
+    const cudf::data_type micros{cudf::type_id::TIMESTAMP_MICROSECONDS};
+    if (x_col.size() > x_col.null_count()) {
+        auto days = cudf::bit_cast(x_col, cudf::data_type{cudf::type_id::INT32});
+        auto mm = cudf::minmax(days);
+        auto* mn = static_cast<cudf::numeric_scalar<int32_t>*>(mm.first.get());
+        auto* mx = static_cast<cudf::numeric_scalar<int32_t>*>(mm.second.get());
+        if (mn->is_valid() && mx->is_valid() && (mn->value() < lo || mx->value() > hi)) {
+            if (out_of_range) *out_of_range = true;
+            cudf::numeric_scalar<int32_t> lo_s(lo), hi_s(hi);
+            auto ge = cudf::binary_operation(days, lo_s, cudf::binary_operator::GREATER_EQUAL,
+                                             cudf::data_type{cudf::type_id::BOOL8});
+            auto le = cudf::binary_operation(days, hi_s, cudf::binary_operator::LESS_EQUAL,
+                                             cudf::data_type{cudf::type_id::BOOL8});
+            auto ok = cudf::binary_operation(ge->view(), le->view(), cudf::binary_operator::LOGICAL_AND,
+                                             cudf::data_type{cudf::type_id::BOOL8});
+            cudf::timestamp_scalar<cudf::timestamp_D> none(cudf::timestamp_D{}, false);
+            auto kept = cudf::copy_if_else(x_col, none, ok->view());
+            return cudf::cast(kept->view(), micros);
+        }
+    }
+    return cudf::cast(x_col, micros);
 }
 
 } // namespace cuplyr
