@@ -260,8 +260,8 @@ test_that("year()/month()/day()/quarter()/yday() match lubridate on a Date colum
       yd = lubridate::yday(d)
     )
   }
-  expect_same_as_dplyr(df, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, pipeline)
+  expect_same_as_dplyr_lazy(df, pipeline)
 })
 
 test_that("hour()/minute()/second() match lubridate on a POSIXct column", {
@@ -274,11 +274,17 @@ test_that("hour()/minute()/second() match lubridate on a POSIXct column", {
   ))
 
   pipeline <- function(tbl) {
-    dplyr::mutate(tbl, h = lubridate::hour(dt), mi = lubridate::minute(dt),
-                  se = lubridate::second(dt))
+    dplyr::mutate(tbl, h = lubridate::hour(dt), mi = lubridate::minute(dt))
   }
-  expect_same_as_dplyr(df, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, pipeline)
+  expect_same_as_dplyr_lazy(df, pipeline)
+
+  # only second() differs in type; the columns above stay exact
+  second_pipeline <- function(tbl) dplyr::mutate(tbl, se = lubridate::second(dt))
+  why <- paste("cuplyr's native second() returns whole seconds as an integer",
+               "(sub-second values truncated); lubridate returns a fractional double")
+  expect_same_as_dplyr(df, second_pipeline, ignore_col_types = why)
+  expect_same_as_dplyr_lazy(df, second_pipeline, ignore_col_types = why)
 })
 
 test_that("wday() matches lubridate's default (Sun=1..Sat=7) on both Date and POSIXct", {
@@ -297,10 +303,8 @@ test_that("wday() matches lubridate's default (Sun=1..Sat=7) on both Date and PO
   oracle_wday <- lubridate::wday(df$d)
   expect_equal(oracle_wday, c(2, 3, 4, 5, 6, 7, 1))
 
-  expect_same_as_dplyr(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)),
-                        ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)),
-                             ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)))
+  expect_same_as_dplyr_lazy(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)))
 })
 
 test_that("wday() with a non-default week_start falls back to CPU and matches dplyr", {

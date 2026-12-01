@@ -310,6 +310,17 @@ plan_restub <- function(node, schemas) {
     new_child <- plan_restub(child, schemas)
     if (!is_reference(new_child, child)) node[[f]] <- new_child
   }
+  # a join's check plans (R/optimizer.R `join_side_key_plan()`) read the stubs
+  # by position as well
+  check <- .subset2(node, "check")
+  if (!is.null(check)) {
+    for (side in c("left", "right")) {
+      plan <- .subset2(check, side)
+      if (is.null(plan)) next
+      new_plan <- plan_restub(plan, schemas)
+      if (!is_reference(new_plan, plan)) node$check[[side]] <- new_plan
+    }
+  }
   node
 }
 

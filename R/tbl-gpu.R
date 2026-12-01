@@ -57,9 +57,10 @@
 #' reads are dropped early, consecutive `mutate()` calls are combined,
 #' `filter()` conditions move closer to the data (below a `mutate()` they
 #' don't depend on, or into an input of a join when that can't change the
-#' join's result, errors or warnings, for example below a cross join or a
-#' join with `relationship = "many-to-many"`), and of several `filter()`
-#' calls in a row the cheaper conditions run first.
+#' join's result, errors or warnings: dplyr's `relationship` and `unmatched`
+#' checks of the join keys are still made on the inputs as they were before
+#' the move), and of several `filter()` calls in a row the cheaper conditions
+#' run first.
 #'
 #' Errors in a verb's arguments (a missing column, a type error) are still
 #' raised when the verb is called. Printing a lazy table with pending
