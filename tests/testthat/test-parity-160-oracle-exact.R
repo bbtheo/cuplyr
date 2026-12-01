@@ -124,7 +124,7 @@ test_that("factor levels that differ only in declared encoding pass", {
 
   # different level values still fail
   other <- p160_oracle_only(function(tbl) {
-    dplyr::mutate(tbl, f = factor(f, levels = c("b", lv)))
+    dplyr::mutate(tbl, f = factor(f, levels = c(lv, "b")))
   })
   p160_expect_fail(expect_same_as_dplyr(df, other), "latin1 levels reordered")
 })
