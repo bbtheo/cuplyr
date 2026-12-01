@@ -232,6 +232,7 @@ p179_local_env <- function(env = parent.frame()) {
 }
 
 p179_use_lock <- function(lock_dir, env = parent.frame()) {
+  force(lock_dir) # made now, in the caller's frame, not when the mock is first called
   testthat::local_mocked_bindings(cuplyr_runtime_lock_dir = function() lock_dir, .env = env)
 }
 

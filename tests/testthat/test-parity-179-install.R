@@ -556,7 +556,10 @@ test_that("an interrupt during the download leaves no staging directory and no l
     real(url, destfile)
   })
 
-  expect_condition(cuplyr_install(quiet = TRUE), class = "interrupt")
+  # tryCatch() unwinds, as a user's Ctrl-C does; a calling handler (what
+  # expect_condition() uses) can't stop an interrupt from halting the run
+  got <- tryCatch(cuplyr_install(quiet = TRUE), interrupt = function(cnd) "interrupted")
+  expect_identical(got, "interrupted")
 
   p179_expect_nothing_installed(ev$cache)
   expect_false(cuplyr_backend_info()$runtime_installed)
