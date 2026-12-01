@@ -2,7 +2,7 @@
 
 <!-- badges: start -->
 [![Lifecycle: experimental](https://img.shields.io/badge/lifecycle-experimental-orange.svg)](https://lifecycle.r-lib.org/articles/stages.html#experimental)
-[![Install checks](https://github.com/bbtheo/cuplyr/actions/workflows/install-matrix.yml/badge.svg?branch=main)](https://github.com/bbtheo/cuplyr/actions/workflows/install-matrix.yml)
+[![R-CMD-check](https://github.com/bbtheo/cuplyr/actions/workflows/R-CMD-check.yaml/badge.svg?branch=main)](https://github.com/bbtheo/cuplyr/actions/workflows/R-CMD-check.yaml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bbtheo/cuplyr-material/blob/main/notebooks/try-cuplyr-colab.ipynb)
 <!-- badges: end -->

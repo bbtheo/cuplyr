@@ -1,0 +1,186 @@
+# R CMD check --as-cran on every pull request and on main: Linux (R release and
+# R devel) and macOS (R release). No GPU, nothing native, and no network while
+# the package is built and checked, as on a CRAN machine.
+#
+# Dependencies come first, with the network on: pak into R_LIBS_USER, which is
+# cached. Then the network is cut (.github/scripts/offline.sh proves it) and
+# `R CMD build` and `R CMD check` run inside the cut. .github/scripts/check-log.R
+# judges the log: R CMD check exits non-zero only on an ERROR, but warnings and
+# unexplained notes must fail too.
+#
+# Not r-lib/actions/setup-r-dependencies: it nests quarto-dev/quarto-actions,
+# which the repository's allowed-actions policy rejects for the whole workflow.
+# Not r-lib/actions/check-r-package: it can't run inside a network namespace.
+name: R-CMD-check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: R-CMD-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  R-CMD-check:
+    name: ${{ matrix.config.os }} (${{ matrix.config.r }})
+    runs-on: ${{ matrix.config.os }}
+    # The first run on R devel builds packages from source.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - {os: ubuntu-latest, r: release}
+          - {os: ubuntu-latest, r: devel}
+          - {os: macos-latest, r: release}
+    env:
+      CHECK_R: ${{ matrix.config.r }}
+      # Both need the network; CRAN runs them on its side.
+      _R_CHECK_CRAN_INCOMING_REMOTE_: "false"
+      _R_CHECK_FUTURE_FILE_TIMESTAMPS_: "false"
+      _R_CHECK_SYSTEM_CLOCK_: "false"
+      # These need `tidy` and V8, which a runner may not have; CRAN runs them.
+      _R_CHECK_RD_VALIDATE_RD2HTML_: "false"
+      _R_CHECK_RD_MATH_RENDERING_: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Fail in seconds, not after the dependencies, if this runner can't cut
+      # the network (see .github/scripts/offline.sh).
+      - name: Check the runner can cut the network
+        if: runner.os == 'Linux'
+        run: sudo unshare --net true
+
+      - name: Check the runner can cut the network
+        if: runner.os == 'macOS'
+        run: sandbox-exec -p '(version 1)(allow default)' true
+
+      - uses: r-lib/actions/setup-pandoc@v2
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ matrix.config.r }}
+          use-public-rspm: true
+
+      - name: R version for the cache key
+        id: rver
+        shell: bash
+        run: |
+          echo "mm=$(Rscript -e 'cat(R.version$major, sub("[.].*", "", R.version$minor), sep = ".")')" >> "$GITHUB_OUTPUT"
+
+      # Keyed on the system, R major.minor and DESCRIPTION; an older entry for
+      # the same R is a fine start (pak only adds what is missing).
+      - name: Cache R packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.R_LIBS_USER }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.rver.outputs.mm }}-${{ hashFiles('DESCRIPTION') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.rver.outputs.mm }}-
+
+      # pak comes from the r-lib binary repo into its own library, outside
+      # R_LIBS_USER (so it is not cached and not seen by the check). All of
+      # Imports and Suggests go to R_LIBS_USER. On R devel a Suggests package
+      # that can't be built is skipped, and the check then doesn't insist on it.
+      - name: Install dependencies with pak
+        shell: Rscript {0}
+        run: |
+          pak_lib <- file.path(Sys.getenv("RUNNER_TEMP"), "pak")
+          lib <- Sys.getenv("R_LIBS_USER")
+          dir.create(pak_lib, recursive = TRUE, showWarnings = FALSE)
+          dir.create(lib, recursive = TRUE, showWarnings = FALSE)
+          install.packages("pak", lib = pak_lib, repos = sprintf(
+            "https://r-lib.github.io/p/pak/stable/%s/%s/%s",
+            .Platform$pkgType, R.Version()$os, R.Version()$arch))
+          # pak works in a callr session that inherits .libPaths(), so pak_lib
+          # has to be on the path before the first pak call.
+          .libPaths(c(pak_lib, .libPaths()))
+          devel <- identical(Sys.getenv("CHECK_R"), "devel")
+          ok <- tryCatch({
+            pak::local_install_deps(".", lib = lib, dependencies = TRUE, upgrade = FALSE)
+            TRUE
+          }, error = function(e) {
+            if (!devel) stop(e)
+            cat("::warning::dependencies did not all install on R devel: ",
+                conditionMessage(e), "\n", sep = "")
+            FALSE
+          })
+          if (!ok) {
+            pak::local_install_deps(".", lib = lib, upgrade = FALSE,
+                                    dependencies = c("Depends", "Imports", "LinkingTo"))
+            desc <- read.dcf("DESCRIPTION", fields = "Suggests")[1, 1]
+            sugg <- trimws(sub("\\(.*$", "", strsplit(desc, ",")[[1]]))
+            for (p in sugg[nzchar(sugg)]) {
+              tryCatch(pak::pkg_install(p, lib = lib, upgrade = FALSE),
+                       error = function(e) cat("::warning::skipped Suggests ", p, "\n", sep = ""))
+            }
+          }
+          # A cache hit brings packages whose system libraries may be missing
+          # on this runner.
+          if (Sys.info()[["sysname"]] == "Linux") {
+            pak::sysreqs_fix_installed(library = lib)
+          }
+          sugg <- strsplit(read.dcf("DESCRIPTION", fields = "Suggests")[1, 1], ",")[[1]]
+          sugg <- trimws(sub("\\(.*$", "", sugg))
+          sugg <- sugg[nzchar(sugg)]
+          missing <- sugg[!vapply(sugg, requireNamespace, logical(1), quietly = TRUE)]
+          if (length(missing)) {
+            if (!devel) stop("Suggests not available: ", paste(missing, collapse = ", "))
+            cat("_R_CHECK_FORCE_SUGGESTS_=false\n",
+                file = Sys.getenv("GITHUB_ENV"), append = TRUE)
+          }
+
+      # CRAN's package index, as a local repository, for the check's lookup of
+      # the names used in tests (see the script). R_REPOSITORIES points every R
+      # process of the next steps at it.
+      - name: Fetch CRAN's package index for the offline check
+        shell: bash
+        run: |
+          Rscript .github/scripts/cran-index.R "$RUNNER_TEMP/cran-index"
+          echo "R_REPOSITORIES=$RUNNER_TEMP/cran-index/repositories" >> "$GITHUB_ENV"
+
+      - name: Build the package without a network
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/build"
+          cd "$RUNNER_TEMP/build"
+          "$GITHUB_WORKSPACE/.github/scripts/offline.sh" R CMD build "$GITHUB_WORKSPACE"
+          ls -l
+
+      - name: R CMD check --as-cran without a network
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/check"
+          cd "$RUNNER_TEMP/check"
+          "$GITHUB_WORKSPACE/.github/scripts/offline.sh" \
+            R CMD check --as-cran --no-manual "$RUNNER_TEMP"/build/cuplyr_*.tar.gz
+
+      - name: Judge the check log
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/check/cuplyr.Rcheck/00check.log"
+          if [ ! -f "$log" ]; then echo "no check log: the check did not run"; exit 1; fi
+          Rscript .github/scripts/check-log.R "$log"
+
+      - name: Show the check output
+        if: failure()
+        shell: bash
+        run: |
+          d="$RUNNER_TEMP/check/cuplyr.Rcheck"
+          cat "$d/00check.log" || true
+          cat "$d/tests/testthat.Rout.fail" || true
+
+      - name: Upload the check directory
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.config.os }}-r-${{ matrix.config.r }}-cuplyr-Rcheck
+          path: ${{ runner.temp }}/check/cuplyr.Rcheck
+          if-no-files-found: ignore

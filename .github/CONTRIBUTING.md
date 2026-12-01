@@ -126,7 +126,7 @@ issue before you start so two people don't do the same work (see
 
 ### The merge gate
 
-Every test needs a CUDA GPU, and GitHub's free runners have none. A
+Most tests need a CUDA GPU, and GitHub's free runners have none. A
 maintainer runs the gate on a workstation GPU instead, against your branch
 merged into the current default branch. All four parts must pass:
 
@@ -140,6 +140,13 @@ merged into the current default branch. All four parts must pass:
 The performance baseline comes from the maintainer's GPU, so your own
 `pixi run perf` numbers are only a rough guide. If the gate fails, the
 maintainer posts the failing tests or benchmarks on the pull request.
+
+Every pull request, drafts included, also runs `R CMD check --as-cran` on
+GitHub Actions: Linux with R release and R devel, and macOS. These runs have
+no GPU and no network, the way a CRAN machine would check the package. They
+must finish with no errors, no warnings and no notes beyond the two the
+package is known to have. `tools/check --no-gpu --as-cran` runs the same
+check locally.
 
 You can contribute without a GPU. Say so in the pull request and a maintainer
 runs the tests for you. This takes longer.

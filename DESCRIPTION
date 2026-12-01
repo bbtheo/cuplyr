@@ -48,7 +48,17 @@ Suggests:
     lubridate,
     waldo,
     jsonlite,
-    withr
+    withr,
+    DBI,
+    RcppRoll,
+    callr,
+    duckdb,
+    hms,
+    pkgload,
+    purrr,
+    slider,
+    stringr,
+    yaml
 VignetteBuilder: knitr
 Config/testthat/edition: 3
 NeedsCompilation: no

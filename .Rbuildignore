@@ -1,4 +1,5 @@
 ^LICENSE\.md$
+^cran-comments\.md$
 ^\.pixi$
 ^\.pixi/
 ^pixi\.toml$
