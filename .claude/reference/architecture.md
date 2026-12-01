@@ -233,12 +233,21 @@ and always the last, which needs the row count, hence the whole parse; only the 
 C++), `csv_guess_type()` (a port of vroom's `guess_type__()`) guesses each column from them.
 `scan$file_types` holds GPU types, NA for a
 column `columns =` leaves out. A read (`gpu_csv_read()`) parses the columns it needs
-as STRING with `na_filter(false)` and `detect_whitespace_around_quotes` (so `1, "x"` loses its
-quotes; the 26.10 header says the flag does nothing with `doublequote`, it does), drops the
-lines of only spaces or tabs libcudf reads as rows (found from the file's first two columns,
-which it reads whether or not the plan wants them), and does everything else on the GPU in this
-file, a slice of 2^20 rows at a time so the memory of a conversion is bounded: trim spaces and
-tabs, null the `na` strings, then convert by type. libcudf's typed parse is not
+as STRING with `na_filter(false)` and libcudf's default quoting (never
+`detect_whitespace_around_quotes`: it reads one byte before a lone quote's field and faults the
+GPU; a file whose last byte is a quote that opens a field faults it even without the flag, so
+`csv_head()` refuses one first, `csv_check_tail()`). `read_raw()` drops the lines readr skips
+with a rule that depends on the line alone, never on the plan's columns: with
+`skip_blank_lines(false)` (several columns) libcudf reads a field a line lacks as null and an
+empty one as "", so a blank line is a row whose first field is only spaces or tabs and whose
+second is null (a CR LF line end adds one empty field, taken from the header's line end; a
+column past the file's is read for a two-column file); one column keeps `skip_blank_lines(true)`;
+a space or tab delimiter needs every field blank (other columns read in batches, only while
+candidates are left). The first two columns are read in the same pass as the plan's. When
+dropped lines leave fewer than `nrows`, the limit doubles. Then everything else runs on the GPU
+in this file, a slice of 2^20 rows at a time so the memory of a conversion is bounded: trim
+spaces and tabs, take off the quotes libcudf left around a field with spaces outside them
+(`clean_text()`), null the `na` strings, then convert by type. libcudf's typed parse is not
 used because readr's differs (spaces, a text that is not of the type, `Inf`, logical
 spellings, a date that doesn't exist) and, above all, its doubles are `bsd_strtod()`'s,
 which is not correctly rounded: `to_double()` repeats its arithmetic (two integers of at most
