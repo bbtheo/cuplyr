@@ -53,7 +53,10 @@ Inside \code{mutate()}/\code{filter()} on a \code{tbl_gpu}, \code{roll_mean()}/\
 \code{roll_min()}/\code{roll_max()}/\code{roll_sd()} (not \code{roll_median()}, see below)
 run on the GPU, and per group on a grouped table; on an integer or double
 column they take time that does not depend on the window width. Called on
-an ordinary R vector, these functions run in R and give the same values.
+an ordinary R vector, these functions run in R and give the same values,
+except that \code{roll_sum()} and \code{roll_mean()} of values near the double limit
+(about 1e308) can overflow to \code{Inf} on the GPU where R's long double
+arithmetic gives a finite result.
 The result types differ in one place: \code{roll_min()} and \code{roll_max()} of an
 integer, logical, \code{Date} or \code{POSIXct} column keep that type on the GPU,
 while the R functions return a double, and so do dplyr on a data frame and

@@ -1321,7 +1321,12 @@ inline cudf::ast::expression const& build_ast(Rcpp::List node,
     // data holds no NaN, so the kernel is the non-nullable one. A NaN literal is
     // a null scalar. An in-AST guard instead would force the (much slower)
     // nullable kernel on every comparison.
-    const bool nan_sensitive = ir_op_is_comparison(op) || op == "is.na";
+    //
+    // #67: `!`, `&` and `|` read a FLOAT64 operand the same way (as.logical(NaN)
+    // is NA, so `!NaN` and `NaN & TRUE` are NA). Their BOOL8 operands are
+    // untouched (nan_operand needs a FLOAT64 operand).
+    const bool nan_sensitive = ir_op_is_comparison(op) || op == "is.na" ||
+                               op == "!" || op == "&" || op == "|";
 
     std::vector<std::reference_wrapper<cudf::ast::expression const>> operand_refs;
     operand_refs.reserve(args.size());
@@ -1479,13 +1484,23 @@ inline cudf::data_type join_col_type(int side, int index,
 // default case, and only for "==" (unreachable here in practice --
 // join_cond_spec() always splits "==" into the equi-key subset instead,
 // see R/join.R -- but handled defensively)/"=>"/"<=".
+//
+// #67: dplyr (vctrs, nan_distinct = TRUE) also matches a NaN to a NaN under the
+// inclusive operators. A NaN is not null here (F55 keeps it a value), so the
+// comparison is false for it; when BOTH operands are natively FLOAT64 a
+// "both NaN" branch (`x != x` is the AST's NaN test) is ORed in next to the
+// "both null" one. The pair is evaluated per row pair, so the branch is added
+// only when `nan_pair(lhs_view_col, rhs_view_col)` says both columns hold a NaN.
+using join_nan_pair_fn = std::function<bool(cudf::column_view const&, cudf::column_view const&)>;
+
 inline cudf::ast::expression const& build_join_ast(
     Rcpp::List node,
     cudf::ast::tree& tree,
     const cudf::table_view& x_view,
     const cudf::table_view& y_view,
     bool swap_sides,
-    bool na_matches_na = true) {
+    bool na_matches_na = true,
+    const join_nan_pair_fn* nan_pair = nullptr) {
 
     std::string kind = ir_kind(node);
 
@@ -1514,8 +1529,8 @@ inline cudf::ast::expression const& build_join_ast(
     }
 
     if (op == "&") {
-        cudf::ast::expression const& lhs = build_join_ast(args[0], tree, x_view, y_view, swap_sides, na_matches_na);
-        cudf::ast::expression const& rhs = build_join_ast(args[1], tree, x_view, y_view, swap_sides, na_matches_na);
+        cudf::ast::expression const& lhs = build_join_ast(args[0], tree, x_view, y_view, swap_sides, na_matches_na, nan_pair);
+        cudf::ast::expression const& rhs = build_join_ast(args[1], tree, x_view, y_view, swap_sides, na_matches_na, nan_pair);
         return tree.emplace<cudf::ast::operation>(ast_op, lhs, rhs);
     }
 
@@ -1536,8 +1551,8 @@ inline cudf::ast::expression const& build_join_ast(
     cudf::data_type lhs_type = join_col_type(lhs_side, lhs_index, x_view, y_view);
     cudf::data_type rhs_type = join_col_type(rhs_side, rhs_index, x_view, y_view);
 
-    cudf::ast::expression const& lhs_ref = build_join_ast(lhs_node, tree, x_view, y_view, swap_sides, na_matches_na);
-    cudf::ast::expression const& rhs_ref = build_join_ast(rhs_node, tree, x_view, y_view, swap_sides, na_matches_na);
+    cudf::ast::expression const& lhs_ref = build_join_ast(lhs_node, tree, x_view, y_view, swap_sides, na_matches_na, nan_pair);
+    cudf::ast::expression const& rhs_ref = build_join_ast(rhs_node, tree, x_view, y_view, swap_sides, na_matches_na, nan_pair);
 
     cudf::ast::expression const* lhs_final = &lhs_ref;
     cudf::ast::expression const* rhs_final = &rhs_ref;
@@ -1585,8 +1600,23 @@ inline cudf::ast::expression const& build_join_ast(
     cudf::ast::expression const& both_null = tree.emplace<cudf::ast::operation>(
         cudf::ast::ast_operator::NULL_LOGICAL_AND, lhs_is_null, rhs_is_null);
 
-    return tree.emplace<cudf::ast::operation>(
+    cudf::ast::expression const& matched = tree.emplace<cudf::ast::operation>(
         cudf::ast::ast_operator::NULL_LOGICAL_OR, cmp, both_null);
+
+    if (nan_pair != nullptr && lhs_type.id() == cudf::type_id::FLOAT64 &&
+        rhs_type.id() == cudf::type_id::FLOAT64 &&
+        (*nan_pair)(lhs_side == 1 ? y_view.column(lhs_index) : x_view.column(lhs_index),
+                    rhs_side == 1 ? y_view.column(rhs_index) : x_view.column(rhs_index))) {
+        cudf::ast::expression const& lhs_nan = tree.emplace<cudf::ast::operation>(
+            cudf::ast::ast_operator::NOT_EQUAL, *lhs_final, *lhs_final);
+        cudf::ast::expression const& rhs_nan = tree.emplace<cudf::ast::operation>(
+            cudf::ast::ast_operator::NOT_EQUAL, *rhs_final, *rhs_final);
+        cudf::ast::expression const& both_nan = tree.emplace<cudf::ast::operation>(
+            cudf::ast::ast_operator::NULL_LOGICAL_AND, lhs_nan, rhs_nan);
+        return tree.emplace<cudf::ast::operation>(
+            cudf::ast::ast_operator::NULL_LOGICAL_OR, matched, both_nan);
+    }
+    return matched;
 }
 
 // -----------------------------------------------------------------------------

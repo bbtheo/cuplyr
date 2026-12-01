@@ -219,25 +219,16 @@ summarise_post_split <- function(dots, expanded, in_schema, groups) {
 # take (NA, or NaN: `mean()` of an empty group; -Inf: `max()` of one; -0), in post
 # expression `ir`; NULL when it gives R's. A reducer's result is one of these far
 # more often than a column value is, so these, which mutate() shares, are kept off
-# the post step:
-# - `^`: R's `NA^0` and `1^NA` are 1, the engine's pow is NA when either side is
-#   (and R's `(-1)^Inf` is NaN): the exponent must be a constant other than 0, NA
-#   and an infinity. R_pow() also special-cases a `-Inf` or `-0` base, where C's
-#   pow() differs: `(-Inf)^0.5` is NaN in R, Inf in pow; `(-0)^-1` Inf, -Inf;
-#   `(-0)^3` 0, -0; `(-Inf)^-3` 0, -0. Both agree for an even integer exponent,
-#   and for any base that can be neither: `nonneg`, the aggregates that are n(),
-#   n_distinct(), sd() or var() (a base computed from them may be -0: `-sd(x)`).
-#   (Finite values also differ in the last bit where R uses powl(): `9^0.5` is
-#   3 in R, 2.9999999999999996 on the GPU, as in mutate().)
+# the post step. (`^` is not one: ir_bind() binds it as R's rules, R/pow.R, a power
+# of a reducer included.)
 # - `&`, `|`, `!` of anything but a logical or an integer: of a double R reads
 #   NaN as NA, the engine as TRUE; of a string R's error, the engine's failure.
 # - `if_else()`/`case_when()` with a condition that is not a logical expression:
 #   dplyr's error, where the engine fails at execution. An NA constant condition
 #   is dplyr's NA: kept on dplyr's route too (conservative: case_when() now
 #   types a bare NA condition BOOL8, but dplyr's route stays correct).
-# @param nonneg The names in `schema` that are never -Inf or -0
 # @keywords internal
-summarise_post_na_rule <- function(ir, schema, nonneg = character()) {
+summarise_post_na_rule <- function(ir, schema) {
   if (!inherits(ir, "cuplyr_ir") || !identical(.subset2(ir, "kind"), "call")) {
     return(NULL)
   }
@@ -250,34 +241,7 @@ summarise_post_na_rule <- function(ir, schema, nonneg = character()) {
     }
     tryCatch(unname(ir_infer_type(a, schema)), error = function(e) NA_character_)
   }
-  if (identical(op, "^")) {
-    # (the exponent's value: a literal, under a unary minus or parentheses)
-    ex <- .subset2(args, 2L)
-    sign <- 1
-    while (identical(.subset2(ex, "kind"), "call") && length(.subset2(ex, "args")) == 1L &&
-           match(.subset2(ex, "op"), c("-", "("), 0L) > 0L) {
-      if (identical(.subset2(ex, "op"), "-")) sign <- -sign
-      ex <- .subset2(.subset2(ex, "args"), 1L)
-    }
-    v <- if (identical(.subset2(ex, "kind"), "lit") && !isTRUE(.subset2(ex, "na"))) .subset2(ex, "value")
-    if (is.numeric(v) || is.logical(v)) v <- sign * v
-    if (!((is.numeric(v) || is.logical(v)) && length(v) == 1L && is.finite(v) && v != 0)) {
-      return(paste0(
-        "`^` around a reducer runs on the GPU only with a constant exponent other than 0, NA or an ",
-        "infinity: R's `NA^0` and `1^NA` are 1, where the GPU engine gives NA."
-      ))
-    }
-    base <- .subset2(args, 1L)
-    if (v %% 2 != 0 &&
-        !(identical(.subset2(base, "kind"), "col") && match(.subset2(base, "name"), nonneg, 0L) > 0L)) {
-      return(paste0(
-        "`^` around a reducer runs on the GPU only with an even exponent, or over `n()`, ",
-        "`n_distinct()`, `sd()` or `var()`: R's power of a `-Inf` or `-0` (`max()` of an empty ",
-        "group, `-mean(x)` of a zero mean) differs from the GPU engine's, such as `(-Inf)^0.5`, ",
-        "NaN in R and Inf on the GPU."
-      ))
-    }
-  } else if (match(op, c("&", "|", "!"), 0L) > 0L) {
+  if (match(op, c("&", "|", "!"), 0L) > 0L) {
     for (a in args) {
       t <- type_of(a)
       if (identical(t, "FLOAT64")) {
@@ -305,7 +269,7 @@ summarise_post_na_rule <- function(ir, schema, nonneg = character()) {
     }
   }
   for (a in args) {
-    why <- summarise_post_na_rule(a, schema, nonneg)
+    why <- summarise_post_na_rule(a, schema)
     if (!is.null(why)) {
       return(why)
     }
@@ -369,11 +333,6 @@ summarise_post_screen <- function(post, in_schema, ir_cache, simple_aggs = NULL)
   }
 
   schema <- list(names = names(dots), types = types)
-  # (the aggregates that are never -Inf or -0, for a power's base)
-  nonneg <- names(dots)[vapply(dots, function(q) {
-    h <- summarise_post_head(rlang::quo_get_expr(q))
-    !is.null(h) && match(h, c("n", "n_distinct", "sd", "var"), 0L) > 0L
-  }, logical(1))]
   for (p in post$post) {
     fallback_dot_begin()
     ir <- tryCatch(
@@ -398,7 +357,7 @@ summarise_post_screen <- function(post, in_schema, ir_cache, simple_aggs = NULL)
         "is evaluated per group by dplyr."
       )))
     }
-    why <- summarise_post_na_rule(ir, schema, nonneg)
+    why <- summarise_post_na_rule(ir, schema)
     if (!is.null(why)) {
       return(no(p$origin, why))
     }

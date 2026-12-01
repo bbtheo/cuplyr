@@ -911,11 +911,27 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
         req.aggregations.push_back(cudf::make_count_aggregation<cudf::groupby_aggregation>(
             cudf::null_policy::EXCLUDE));
     };
-    auto finish_mean = [](cudf::groupby::aggregation_result& r) {
+    // #67: `r` holds a double SUM (results[0]) and, for a mean, its COUNT_VALID
+    // (results[1]); `values` is the column the request read. A SUM with a +-Inf
+    // in some group is recomputed from the input scaled by 2^-31 (see
+    // overflowed_sum_rows()); `keys` are the result keys of the call that made
+    // `r`, `same_order` whether a second call on `gb` returns groups in the
+    // same order. rescan_sum() needs `gb`, so it runs first; the division and
+    // the patch (finish_mean(), finish_sum_patch()) can wait until `gb` is freed.
+    auto rescan_sum = [](cudf::groupby::aggregation_result& r, cudf::column_view values,
+                         cudf::groupby::groupby& gb, cudf::table_view keys, bool same_order) {
+        return rescan_overflowed_sum(r.results[0]->view(), gb, values, keys, same_order);
+    };
+    auto finish_sum_patch = [](cudf::groupby::aggregation_result& r, SumRescan const& fix) {
+        patch_overflowed_sums(r.results[0], fix, nullptr);
+    };
+    auto finish_mean = [](cudf::groupby::aggregation_result& r, SumRescan const& fix) {
         unsign_zero_sum(r.results[0]);
         r.results[0] = cudf::binary_operation(r.results[0]->view(), r.results[1]->view(),
                                               cudf::binary_operator::DIV,
                                               cudf::data_type{cudf::type_id::FLOAT64});
+        cudf::column_view counts = r.results[1]->view();
+        patch_overflowed_sums(r.results[0], fix, &counts);
     };
     for (int i = 0; i < num_aggs; ++i) {
         std::string t = Rcpp::as<std::string>(agg_types[i]);
@@ -1181,7 +1197,11 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
                 }
 
                 auto [result_keys, result_aggs] = gb.aggregate(requests);
-                if (split_mean(i, col)) finish_mean(result_aggs[0]);
+                if (split_mean(i, col)) {
+                    finish_mean(result_aggs[0], rescan_sum(result_aggs[0], col, gb, result_keys->view(), true));
+                } else if (agg_type == "sum" && col.type().id() == cudf::type_id::FLOAT64) {
+                    finish_sum_patch(result_aggs[0], rescan_sum(result_aggs[0], col, gb, result_keys->view(), true));
+                }
 
                 std::unique_ptr<cudf::column> agg_result = std::move(result_aggs[0].results[0]);
                 if (need_na_prop) {
@@ -1401,6 +1421,22 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
 
         quantiles.finish_requests(requests);
         auto [result_keys, result_aggs] = gb.aggregate(requests);
+        // #67: only the rescan of an overflowed double sum needs gb; the check
+        // is one reduction, and the division and patch wait for the frees below
+        std::vector<SumRescan> sum_rescans(num_aggs);
+        std::vector<char> is_dbl_sum(num_aggs, 0);  // 1: a sum() to patch, 2: a mean()
+        for (int i = 0; i < num_aggs; ++i) {
+            if (split_mean(i, eff[i])) {
+                is_dbl_sum[i] = 2;
+            } else if (eff[i].type().id() == cudf::type_id::FLOAT64 && !quantiles.has(i) &&
+                       Rcpp::as<std::string>(agg_types[i]) == "sum") {
+                is_dbl_sum[i] = 1;
+            } else {
+                continue;
+            }
+            sum_rescans[i] = rescan_sum(result_aggs[main_request_idx[i]], eff[i], gb,
+                                        result_keys->view(), false);
+        }
         // (#75) the groupby keeps the keys' sort and the sorted values alive: not needed
         // from here, and the type-7 arithmetic of a wide quantile() holds several
         // columns of G * K values
@@ -1409,9 +1445,12 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
         // of the freed column: it must not be read after this line.
         row_position.reset();
         for (int i = 0; i < num_aggs; ++i) {
-            if (split_mean(i, eff[i])) finish_mean(result_aggs[main_request_idx[i]]);
+            if (is_dbl_sum[i] == 2) {
+                finish_mean(result_aggs[main_request_idx[i]], sum_rescans[i]);
+            } else if (is_dbl_sum[i] == 1) {
+                finish_sum_patch(result_aggs[main_request_idx[i]], sum_rescans[i]);
+            }
         }
-
         // The quantile results leave their shared requests first, so everything
         // below that reads `results[0]` of a request sees only its own aggregation.
         std::vector<std::unique_ptr<cudf::column>> quantile_cols(num_aggs);

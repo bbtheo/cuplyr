@@ -118,56 +118,31 @@ sp_fallback <- function(f, df, lazy) {
   if (length(got) > 0L) got[[1L]]
 }
 
-test_that("a power around a reducer runs on the GPU only with a constant exponent R and the GPU agree on", {
+test_that("a power around a reducer runs on the GPU with R's values (#123)", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
   df <- tibble::tibble(g = c(1L, 1L, 2L, 3L), y = c(NA, 1, 2, -1))
   k <- 0
-  # (R: NA^0, 1^NA and NA^FALSE are 1; (-1)^Inf is NaN. The GPU engine's pow gives NA and 1.)
-  declined <- list(
-    list(f = function(d) summarise(group_by(d, g), p = mean(y)^0), expr = "mean(y)^0"),
-    list(f = function(d) summarise(group_by(d, g), p = mean(y)^k), expr = "mean(y)^k"),
-    list(f = function(d) summarise(group_by(d, g), p = mean(y)^FALSE), expr = "mean(y)^FALSE"),
-    list(f = function(d) summarise(group_by(d, g), p = 1^mean(y)), expr = "1^mean(y)"),
-    list(f = function(d) summarise(group_by(d, g), p = 2^n()), expr = "2^n()"),
-    list(f = function(d) summarise(group_by(d, g), p = mean(y)^Inf), expr = "mean(y)^Inf"),
-    list(f = function(d) summarise(group_by(d, g), p = mean(y)^NA_real_), expr = "mean(y)^NA_real_"),
-    list(f = function(d) summarise(group_by(d, g), s = sum(y), p = (s + 1)^0), expr = "(s + 1)^0")
-  )
-  for (cs in declined) {
-    f124_check(df, cs$f, native = FALSE)
-    for (lazy in c(FALSE, TRUE)) {
-      got <- sp_fallback(cs$f, df, lazy)
-      expect_identical(got$expr, cs$expr)
-      expect_match(got$reason, "`^` around a reducer runs on the GPU only with a constant exponent", fixed = TRUE)
-    }
-  }
+  # (R: NA^0, 1^NA and NA^FALSE are 1; (-1)^Inf is NaN. These used to run on dplyr.)
+  f124_check(df, function(d) summarise(group_by(d, g), p = mean(y)^0, q = mean(y)^k, r = mean(y)^FALSE,
+                                       s = 1^mean(y), t = 2^n(), u = mean(y)^Inf,
+                                       v = mean(y)^NA_real_, .groups = "drop"))
+  f124_check(df, function(d) summarise(group_by(d, g), s = sum(y), p = (s + 1)^0, .groups = "drop"))
   f124_check(df, function(d) summarise(group_by(d, g), a = mean(y)^-2, b = n()^3L, c = sd(y)^TRUE))
+  for (lazy in c(FALSE, TRUE)) {
+    expect_null(sp_fallback(function(d) summarise(group_by(d, g), p = mean(y)^0), df, lazy))
+  }
 })
 
-test_that("a power around a reducer that may be -Inf or -0 runs on the GPU only when R and the GPU agree", {
+test_that("a power of a reducer that may be -Inf or -0 runs on the GPU with R's values (#123)", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
   # group 2: max(y, na.rm = TRUE) is -Inf; group 3: -mean(y) is -0
   df <- tibble::tibble(g = c(1L, 1L, 2L, 3L, 3L), y = c(4, 9, NA, -1, 1))
-  declined <- list(
-    list(f = function(d) summarise(group_by(d, g), p = max(y, na.rm = TRUE)^0.5),
-         expr = "max(y, na.rm = TRUE)^0.5"),
-    list(f = function(d) summarise(group_by(d, g), p = (-mean(y))^-1), expr = "(-mean(y))^(-1)"),
-    list(f = function(d) summarise(group_by(d, g), p = mean(y)^TRUE), expr = "mean(y)^TRUE"),
-    list(f = function(d) summarise(group_by(d, g), p = (-sd(y))^3), expr = "(-sd(y))^3"),
-    list(f = function(d) summarise(group_by(d, g), m = max(y, na.rm = TRUE), p = m^-3), expr = "m^(-3)")
-  )
-  for (cs in declined) {
-    f124_check(df, cs$f, native = FALSE)
-    for (lazy in c(FALSE, TRUE)) {
-      got <- sp_fallback(cs$f, df, lazy)
-      expect_identical(got$expr, cs$expr)
-      expect_match(got$reason, "with an even exponent, or over `n()`", fixed = TRUE)
-    }
-  }
-  # an even exponent for any base; any exponent for a count's or a spread's base, an
-  # earlier dot's too
+  f124_check(df, function(d) {
+    summarise(group_by(d, g), p = max(y, na.rm = TRUE)^0.5, q = (-mean(y))^-1, r = mean(y)^TRUE,
+              s = (-sd(y))^3, m = max(y, na.rm = TRUE), t = m^-3, .groups = "drop")
+  })
   f124_check(df, function(d) {
     summarise(group_by(d, g), a = max(y, na.rm = TRUE)^-2, b = (-mean(y))^4, c = n()^-0.5,
               d = n_distinct(y)^1.5, e = var(y)^3, v = sd(y), w = v^(1 / 3), .groups = "drop")
