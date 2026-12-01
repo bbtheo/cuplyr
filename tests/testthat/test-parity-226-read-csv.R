@@ -253,6 +253,32 @@ test_that("read_csv_gpu() trims spaces around unquoted fields, like readr", {
   expect_csv_both(f, csv_readr(f))
 })
 
+test_that("read_csv_gpu() reads a quoted field with spaces outside its quotes like readr", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  f <- csv_write("a,b\n1, \"x\"\n2, \"NA\"\n3,\"y\" \n")
+  want <- csv_readr(f)
+  expect_identical(want$b, c("x", NA, "y"))
+  expect_csv_both(f, want)
+  g <- csv_write("a,b\n1, \"2.5\"\n2, \"3\"\n")
+  want_g <- csv_readr(g)
+  expect_identical(want_g$b, c(2.5, 3))
+  expect_csv_both(g, want_g)
+})
+
+test_that("read_csv_gpu() skips lines of only spaces, before the header and between rows", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  f <- csv_write("a,b\n1,x\n   \n2,y\n")
+  want <- csv_readr(f)
+  expect_identical(nrow(want), 2L)
+  expect_csv_both(f, want)
+  g <- csv_write("   \na,b\n1,x\n")
+  want_g <- csv_readr(g)
+  expect_identical(names(want_g), c("a", "b"))
+  expect_csv_both(g, want_g)
+})
+
 test_that("read_csv_gpu(delim =) reads other delimiters", {
   skip_if_no_gpu()
   skip_if_not_installed("readr")
@@ -297,6 +323,26 @@ test_that("read_csv_gpu(skip =) skips lines before the header", {
   f <- csv_write("a note\nanother note\na,b\n1,x\n2,y\n")
   expect_csv_both(f, csv_readr(f, skip = 2), skip = 2)
   expect_csv_both(f, csv_readr(f, skip = 3, col_names = FALSE), skip = 3, col_names = FALSE)
+})
+
+test_that("read_csv_gpu(skip =) counts a quoted field across lines as one record, and is fast", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  f <- csv_write("\"note\nmore\",z\na,b\n1,2\n")
+  want <- csv_readr(f, skip = 1)
+  expect_identical(names(want), c("a", "b"))
+  expect_csv_both(f, want, skip = 1)
+  # a quote inside an unquoted header field is a plain character
+  g <- csv_write("a,len 5\" pipe,c\n1,2,3\n")
+  want_g <- csv_readr(g)
+  expect_identical(ncol(want_g), 3L)
+  expect_csv_both(g, want_g)
+  # skipping many lines doesn't take time quadratic in the lines skipped
+  h <- csv_write(paste0(paste0(1:30000, ",", 30000:1, collapse = "\n"), "\n"))
+  want_h <- csv_readr(h, skip = 20000, col_names = FALSE)
+  elapsed <- system.time(got <- collect(read_csv_gpu(h, skip = 20000, col_names = FALSE, lazy = FALSE)))[["elapsed"]]
+  expect_csv_identical(got, want_h, "skip 20000")
+  expect_lt(elapsed, 5)
 })
 
 test_that("read_csv_gpu(n_max =) reads at most that many data rows", {
