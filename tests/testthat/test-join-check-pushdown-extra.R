@@ -100,7 +100,7 @@ test_that("a multi-column and a character key check from the unfiltered inputs",
   })
 })
 
-test_that("factor keys are checked through the exact path", {
+test_that("factor keys give dplyr's check", {
   skip_if_no_gpu()
   x <- tibble::tibble(k = factor(c("u", "u", "v")), a = c(1, 2, 3))
   y <- tibble::tibble(k = factor(c("u", "u", "v")), b = c(1, 2, 3))
@@ -293,4 +293,95 @@ test_that("a join check's explain() line names what is checked (N6)", {
   j <- inner_join(lx, ly, by = c("k1", "k2"), relationship = "many-to-one", unmatched = "error") |>
     filter(a > 5, b > 5)
   expect_match(text(j), "check: relationship and unmatched on the join keys", fixed = TRUE)
+})
+
+# The path the check of `fn`'s join took on lazy inputs: "precheck" (no join of
+# the key columns) or "exact" (N9).
+jc_check_path <- function(tables, fn) {
+  rm(list = ls(join_check_trace), envir = join_check_trace)
+  # (the conditions themselves are compared by jc_expect_same())
+  try(suppressWarnings(collect(do.call(fn, unname(f35_inputs(tables, "lazy"))))), silent = TRUE)
+  get0("path", envir = join_check_trace, inherits = FALSE)
+}
+
+test_that("plain, factor and cast keys are checked without a key join when nothing is wrong (B5, N9)", {
+  skip_if_no_gpu()
+  chr <- c("a", "a", "b", "c", "c")
+  lv <- c("a", "b", "c")
+  # x's keys repeat, y's are distinct, every row on each side has a match
+  cases <- list(
+    "chr-chr" = list(chr, lv),
+    "int-int" = list(match(chr, lv), seq_along(lv)),
+    "fct-fct" = list(factor(chr, levels = lv), factor(lv, levels = lv)),
+    "chr-fct" = list(chr, factor(lv, levels = lv)),
+    "fct-chr" = list(factor(chr, levels = lv), lv),
+    "int-dbl" = list(match(chr, lv), as.double(seq_along(lv))),
+    "dbl-int" = list(as.double(match(chr, lv)), seq_along(lv)),
+    "date-dttm" = list(as.Date("2020-01-01") + match(chr, lv),
+                       as.POSIXct(as.Date("2020-01-01") + seq_along(lv), tz = "UTC"))
+  )
+  fns <- list(
+    default = function(x, y) inner_join(x, y, by = "k") |> filter(a > 1, b > 1),
+    many_to_one = function(x, y) {
+      inner_join(x, y, by = "k", relationship = "many-to-one") |> filter(a > 1, b > 1)
+    },
+    unmatched = function(x, y) inner_join(x, y, by = "k", unmatched = "error") |> filter(a > 1, b > 1),
+    left_unmatched = function(x, y) {
+      left_join(x, y, by = "k", unmatched = "error", relationship = "many-to-one") |> filter(a > 1)
+    },
+    keep = function(x, y) {
+      inner_join(x, y, by = "k", keep = TRUE, unmatched = "error") |> filter(a > 1, b > 1)
+    }
+  )
+  for (nm in names(cases)) {
+    x <- tibble::tibble(k = cases[[nm]][[1]], a = seq_along(chr))
+    y <- tibble::tibble(k = cases[[nm]][[2]], b = seq_along(lv) + 0.5)
+    for (fn_nm in names(fns)) {
+      expect_identical(jc_check_path(list(x, y), fns[[fn_nm]]), "precheck",
+                       info = paste(nm, fn_nm))
+      jc_expect_same(list(x, y), fns[[fn_nm]])
+    }
+    # duplicates on both sides: the warning needs the exact check
+    y2 <- y[c(1, 1, 2, 3), ]
+    expect_identical(jc_check_path(list(x, y2), fns$default), "exact", info = nm)
+    jc_expect_same(list(x, y2), fns$default)
+    # an x key without a match: the anti join finds it, the exact check reports it
+    expect_identical(jc_check_path(list(x, y[-2, ]), fns$unmatched), "exact", info = nm)
+    jc_expect_same(list(x, y[-2, ]), fns$unmatched)
+  }
+})
+
+test_that("a cast key is checked on its cast values: two Dates outside a date-time's range are both NA (B5)", {
+  skip_if_no_gpu()
+  # vctrs casts a Date before year 0 to an NA date-time (#233), so y's two
+  # distinct Dates are two NA keys and both of x's NA rows match both of them
+  x <- tibble::tibble(k = as.POSIXct(c(NA, NA, 0), tz = "UTC"), a = c(1, 2, 3))
+  y <- tibble::tibble(k = as.Date(c(-1e7, -2e7, 0)), b = c(1, 2, 3))
+  fn <- function(x, y) inner_join(x, y, by = "k") |> filter(a > 1, b > 1)
+  expect_identical(jc_check_path(list(x, y), fn), "exact")
+  jc_expect_same(list(x, y), fn)
+  fn <- function(x, y) inner_join(x, y, by = "k", relationship = "many-to-one") |> filter(a > 1)
+  expect_identical(jc_check_path(list(x, y), fn), "exact")
+  jc_expect_same(list(x, y), fn)
+})
+
+test_that("factor keys with NA codes and unused levels match dplyr's check", {
+  skip_if_no_gpu()
+  lv <- c("a", "b", "c", "z")
+  x <- tibble::tibble(k = factor(c("a", NA, NA, "b"), levels = lv), a = 1:4)
+  y <- tibble::tibble(k = factor(c("a", "b", NA), levels = lv), b = c(1, 2, 3))
+  for (rel in list(NULL, "many-to-one", "one-to-one")) {
+    for (na in c("na", "never")) {
+      jc_expect_same(list(x, y), function(x, y) {
+        inner_join(x, y, by = "k", relationship = rel, na_matches = na) |> filter(a > 1, b > 1)
+      })
+      jc_expect_same(list(x, y), function(x, y) {
+        inner_join(x, y, by = "k", relationship = rel, na_matches = na, unmatched = "error") |>
+          filter(a > 1, b > 1)
+      })
+    }
+  }
+  expect_identical(jc_check_path(list(x, y), function(x, y) {
+    inner_join(x, y, by = "k", unmatched = "error") |> filter(a > 1)
+  }), "precheck")
 })

@@ -24,8 +24,14 @@ while it has an x match) that returns no row leaves nothing unmatched. The
 anti join matches keys the way the join itself does (the same C++ key views,
 \code{na_matches} included), so it never calls a row matched that the exact check
 would call unmatched.
+A key pair of two types (\code{by$key_casts}) is prechecked on the values the join
+compares: each side's key table is cast to the pairs' common types first
+(\code{cast_join_key_side()}, as \code{apply_join_key_casts()} does for the join). A
+cast need not keep distinct values distinct (a Date outside a date-time's
+range is NA, #233), so the uncast keys would not do.
 Anything the precheck can't rule out (a duplicate key, an unmatched row, a
-non-equi or rolling join, a key cast, a factor key) runs the same join on the
+non-equi or rolling join, an all-NA logical key whose values decide its
+cast, one key column in two pairs next to a cast) runs the same join on the
 key-only inputs with the user's \code{relationship}/\code{unmatched} through
 \code{lower_join_sides()}, whose \code{check_join_cardinality()} raises dplyr's
 condition (relationship before unmatched, x side before y side); its result

@@ -4,17 +4,18 @@
   conditions of a `filter()` after them into the join's inputs with the default
   `relationship`, a stated `relationship` and `unmatched = "error"`, where
   before only `relationship = "many-to-many"` did, so `explain()` shows them at
-  the inputs and a parquet input skips the rows they drop. dplyr's many-to-many
-  warning and its `relationship` and `unmatched` errors are unchanged (same
-  text, row numbers and class): they are checked on the join keys of the
-  unfiltered inputs, as dplyr does, and `explain()` marks the join with a
-  `check:` line. A join with a stated `relationship` or `unmatched = "error"`
-  stays in the lazy plan and raises its error at `collect()` or `compute()`.
+  the inputs and a parquet input skips the rows dropped by the conditions its
+  reader can apply. dplyr's many-to-many warning and its `relationship` and
+  `unmatched` errors are unchanged (same text, row numbers and class): they
+  are checked on the join keys of the unfiltered inputs, as dplyr does, and
+  `explain()` marks the join with a `check:` line. A join with a stated
+  `relationship` or `unmatched = "error"` stays in the lazy plan and raises its
+  error at `collect()` or `compute()`.
   Conditions stay above the join when the input they would move into is not a
   plain table or parquet read with `select()`, `rename()`, `filter()` and
   `mutate()` steps (an `arrange()`, `summarise()`, `distinct()`, `slice()`, a
-  window step or another join), and below a `by = character()` join with a
-  stated check, which still raises at the verb (#112).
+  window step or another join). Nothing moves below a `by = character()` join
+  with a stated check, which still raises at the verb (#112).
 
 * `bind_rows()`, the set operations (`union_all()`, `union()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) and the joins that combine a `Date`

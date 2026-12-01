@@ -1409,8 +1409,15 @@ unfiltered keys:
   (`gpu_distinct_key_count()` vs `gpu_dim()`, y before x, only the sides it
   needs): y's keys distinct rules out the many-to-many warning and many-to-one,
   x's one-to-many, both one-to-one. It only ever concludes "no violation"
-  (NA/NaN count as equal, key types a count doesn't stand for -- factors -- fail
-  it); all-`==` joins without `by$key_casts` only. `unmatched = "error"` has its
+  (NA/NaN count as equal); all-`==` joins only. A factor key is counted on its
+  codes (a GPU join only sees factor pairs with the same levels, or a factor
+  decoded against a character key). A pair of two types (`by$key_casts`) is
+  counted on the values the join compares: each side's key table is cast with
+  `cast_join_key_side()` first (a cast need not be injective: an out-of-range
+  Date is an NA date-time, #233); an all-NA logical key checked on its values,
+  or a key column in two pairs next to a cast, takes the exact check.
+  `join_check_trace$path` records the path taken ("precheck" / "exact") for the
+  tests. `unmatched = "error"` has its
   own precheck, after the multiplicity one: an anti join of the key tables
   (`gpu_semi_anti_join()`, `na_matches` as the join has it, so it calls a row
   matched exactly when the exact check's join does) with no row left rules out

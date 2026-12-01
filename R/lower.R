@@ -859,11 +859,19 @@ lower_join_checked <- function(ast, check, source_ptr) {
   lower_join_sides(ast, ptrs$left, ptrs$right)
 }
 
-# Key types a distinct count can stand for "equal as the join sees it"
-# (a factor's logical type is a dictionary, and floating NaN/NA are decided
-# by the exact check below)
+# The path the last join check took: "precheck" (decided without a join of the
+# key columns) or "exact" (the key-only join). Read by tests only.
+join_check_trace <- new.env(parent = emptyenv())
+
+# Key types whose distinct count stands for "equal as the join sees it". NA and
+# NaN count as one value each, which can only report a duplicate the join would
+# not see (the exact check then decides). A factor key reaches a GPU join only
+# against a factor with the same levels or none known (different levels go to
+# dplyr, `join_factor_key_levels_conflict()`) or as a character key's partner
+# (decoded to labels by its cast): its INT32 codes, NA a null, are what the
+# join compares.
 join_precheck_types <- c("BOOL8", "INT32", "INT64", "FLOAT32", "FLOAT64", "STRING",
-                         "TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS")
+                         "TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS", "DICTIONARY32")
 
 #' Run a join's check on the unfiltered inputs' keys
 #'
@@ -879,8 +887,14 @@ join_precheck_types <- c("BOOL8", "INT32", "INT64", "FLOAT32", "FLOAT64", "STRIN
 #' anti join matches keys the way the join itself does (the same C++ key views,
 #' `na_matches` included), so it never calls a row matched that the exact check
 #' would call unmatched.
+#' A key pair of two types (`by$key_casts`) is prechecked on the values the join
+#' compares: each side's key table is cast to the pairs' common types first
+#' (`cast_join_key_side()`, as `apply_join_key_casts()` does for the join). A
+#' cast need not keep distinct values distinct (a Date outside a date-time's
+#' range is NA, #233), so the uncast keys would not do.
 #' Anything the precheck can't rule out (a duplicate key, an unmatched row, a
-#' non-equi or rolling join, a key cast, a factor key) runs the same join on the
+#' non-equi or rolling join, an all-NA logical key whose values decide its
+#' cast, one key column in two pairs next to a cast) runs the same join on the
 #' key-only inputs with the user's `relationship`/`unmatched` through
 #' `lower_join_sides()`, whose `check_join_cardinality()` raises dplyr's
 #' condition (relationship before unmatched, x side before y side); its result
@@ -905,22 +919,51 @@ lower_join_check <- function(ast, check, ptrs, fallback) {
     }
     key_ptrs[[side]]
   }
+  # The casts the precheck can apply on its own: every pair's key column is a
+  # column of its own (column i of a key table is pair i's), and no pair is an
+  # all-NA logical key checked on its values or a non-equi string pair.
+  casts <- by$key_casts
+  castable <- is.null(casts) || (
+    is.null(by$key_abort) && anyDuplicated(by$left) == 0L && anyDuplicated(by$right) == 0L &&
+      all(vapply(casts, function(cast) {
+        !isTRUE(cast$string_codes) && (!isTRUE(cast$unspecified) || isTRUE(cast$marker))
+      }, logical(1)))
+  )
+  cast_ptrs <- list(left = NULL, right = NULL)
+  # side_keys() with each pair cast to its common type (the precheck's view)
+  cast_keys <- function(side) {
+    if (is.null(casts)) return(side_keys(side))
+    if (is.null(cast_ptrs[[side]])) {
+      ptr <- side_keys(side)
+      for (cast in casts) {
+        if (isTRUE(cast[[paste0("cast_", side)]])) {
+          ptr <- cast_join_key_side(ptr, cast$idx - 1L, side, cast, by)
+        }
+      }
+      cast_ptrs[[side]] <<- ptr
+    }
+    cast_ptrs[[side]]
+  }
   key_types <- function(side) {
     plan <- .subset2(check, side) %||% .subset2(ast, side)
     schema <- infer_schema_memo(plan)
-    schema$types[match(keys[[side]], schema$names)]
+    types <- schema$types[match(keys[[side]], schema$names)]
+    for (cast in casts) {
+      if (isTRUE(cast[[paste0("cast_", side)]])) types[[cast$idx]] <- cast$type
+    }
+    types
   }
   # TRUE when the side's key tuples are all distinct (FALSE: may hold a duplicate)
   distinct <- function(side) {
     if (!all(key_types(side) %in% join_precheck_types)) return(FALSE)
-    ptr <- side_keys(side)
+    ptr <- cast_keys(side)
     gpu_distinct_key_count(ptr, seq_along(keys[[side]]) - 1L) == gpu_dim(ptr)[[1L]]
   }
   # TRUE when every `probe` row has a match among the `build` rows
   all_matched <- function(probe, build) {
     n_unmatched <- NA_integer_
-    probe_ptr <- side_keys(probe)
-    build_ptr <- side_keys(build)
+    probe_ptr <- cast_keys(probe)
+    build_ptr <- cast_keys(build)
     # (the anti join's table is released when the step scope closes)
     wrap_gpu_call("join key check", {
       anti <- gpu_semi_anti_join(probe_ptr, build_ptr,
@@ -937,8 +980,8 @@ lower_join_check <- function(ast, check, ptrs, fallback) {
   unmatched <- resolve_unmatched_sides(.subset2(check, "unmatched"))
   check_x <- join_type %in% c("inner", "right") && identical(unmatched$x, "error")
   check_y <- join_type %in% c("inner", "left") && identical(unmatched$y, "error")
-  # (the keys of a plain equi join: same type on both sides, `by` pairs distinct)
-  equi <- is.null(by$key_casts) && all(by$op == "==") && all(by$filter == "none")
+  # (the keys of an equi join, of one type on both sides once cast)
+  equi <- castable && all(by$op == "==") && all(by$filter == "none")
   if (equi) {
     # dplyr checks no relationship of a default join that is not `multiple = "all"`
     ruled_out <- switch(
@@ -959,8 +1002,12 @@ lower_join_check <- function(ast, check, ptrs, fallback) {
         (!check_x || all_matched("left", "right")) &&
         (!check_y || all_matched("right", "left"))
     }
-    if (ruled_out) return(invisible())
+    if (ruled_out) {
+      join_check_trace$path <- "precheck"
+      return(invisible())
+    }
   }
+  join_check_trace$path <- "exact"
 
   # the exact check: the join on the key columns, as the user wrote it. Its
   # tables are made in a step scope of their own, released when it closes (no

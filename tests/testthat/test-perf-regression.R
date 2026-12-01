@@ -619,6 +619,29 @@ test_that("perf: join_filter_unmatched_lazy", {
   }, calibration = "kernel")
 })
 
+# The same join on an integer key in x and a double key in y: the check counts
+# y's 20 keys, already of the common type (no join of the key columns; only the
+# filtered x keys are cast, for the join).
+test_that("perf: join_filter_cast_lazy", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  lv <- perf_join_filter_dfs$cr$carrier
+  fl <- perf_join_filter_dfs$fl
+  fl$k <- match(fl$carrier, lv)
+  fl$carrier <- NULL
+  cr <- data.frame(k = as.double(seq_along(lv)), founded = perf_join_filter_dfs$cr$founded)
+  gpu_fl <- tbl_gpu(fl, lazy = TRUE)
+  gpu_cr <- tbl_gpu(cr, lazy = TRUE)
+
+  expect_no_perf_regression("join_filter_cast_lazy", function() {
+    gpu_fl |>
+      dplyr::inner_join(gpu_cr, by = "k") |>
+      dplyr::filter(distance > 2800L, founded < 1925L) |>
+      dplyr::summarise(n = dplyr::n(), t = sum(air_time)) |>
+      collect()
+  }, calibration = "kernel")
+})
+
 # =============================================================================
 # Fused lazy pipeline - exists specifically to catch optimizer regressions
 # (lost fusion/pushdown across filter/mutate/select).
