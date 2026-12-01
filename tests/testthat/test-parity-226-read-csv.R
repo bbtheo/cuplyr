@@ -332,11 +332,17 @@ test_that("read_csv_gpu(skip =) counts a quoted field across lines as one record
   want <- csv_readr(f, skip = 1)
   expect_identical(names(want), c("a", "b"))
   expect_csv_both(f, want, skip = 1)
-  # a quote inside an unquoted header field is a plain character
+  # a quote inside an unquoted header field is a plain character. (readr 2.2.0
+  # toggles its quote state there while finding the header line and returns 7
+  # columns and no rows, though it reads such a quote in a data row as text;
+  # cuplyr reads the header the way libcudf and readr read data rows.)
   g <- csv_write("a,len 5\" pipe,c\n1,2,3\n")
-  want_g <- csv_readr(g)
-  expect_identical(ncol(want_g), 3L)
-  expect_csv_both(g, want_g)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- collect(read_csv_gpu(g, lazy = lazy))
+    expect_identical(names(got), c("a", "len 5\" pipe", "c"))
+    expect_identical(got$a, 1)
+    expect_identical(got$c, 3)
+  }
   # skipping many lines doesn't take time quadratic in the lines skipped
   h <- csv_write(paste0(paste0(1:30000, ",", 30000:1, collapse = "\n"), "\n"))
   want_h <- csv_readr(h, skip = 20000, col_names = FALSE)
