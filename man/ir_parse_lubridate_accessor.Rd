@@ -35,13 +35,8 @@ from its own default, this remap would be wrong, so \code{wday()} additionally
 checks the CURRENT option value at parse time and falls back if it isn't
 the default 7.
 
-KNOWN, DOCUMENTED DIVERGENCE (see
-\code{test-dplyr-datetime.R}): \code{lubridate::second()} returns a FRACTIONAL
-value for a POSIXct with sub-second precision (e.g. \code{second(x)} where
-\code{x} is \code{13:45:30.75} is \code{30.75}, not \code{30}) -- cuDF's \code{SECOND} component
-is always a whole integer, so \code{second()} on a genuinely sub-second-
-precision column silently truncates natively instead of falling back.
-Whole-second POSIXct values (the overwhelming majority of real usage,
-and every \code{Date}/whole-second \code{POSIXct}) are unaffected.
+\code{second()} is a double that keeps the fractional seconds, as lubridate's
+(\code{as.POSIXlt(x)$sec}): a POSIXct goes through the internal \code{second_dbl} op,
+a Date gives a double 0 (#197).
 }
 \keyword{internal}

@@ -1570,7 +1570,7 @@ ir_foldable_window_fns <- c(
 # function: constant-folded or sent to the CPU, where the user's own function
 # of that name runs.
 ir_internal_ops <- c("cast_int32", "factor_codes", "factor_labels", "cast_float64",
-                     "rw_agg_i32", "rw_agg_f64", "recode_lookup")
+                     "second_dbl", "rw_agg_i32", "rw_agg_f64", "recode_lookup")
 
 # The call heads ir_parse_expr() treats specially before registry dispatch
 # (everything ir_parse_pre_registry() tests `fn_name` against). A head outside
@@ -6352,7 +6352,7 @@ ir_ts_native_ops <- c(
   "row_number", "min_rank", "dense_rank", "percent_rank", "cume_dist",
   "consecutive_id", "roll_min", "roll_max",
   "as.Date", "as.POSIXct", "as_date", "as_posixct",
-  "year", "month", "day", "hour", "minute", "second", "quarter", "yday", "wday",
+  "year", "month", "day", "hour", "minute", "second", "second_dbl", "quarter", "yday", "wday",
   ir_round_ops
 )
 
@@ -7603,14 +7603,9 @@ ir_needs_cpu_tz <- function(ir, schema) {
 #' checks the CURRENT option value at parse time and falls back if it isn't
 #' the default 7.
 #'
-#' KNOWN, DOCUMENTED DIVERGENCE (see
-#' `test-dplyr-datetime.R`): `lubridate::second()` returns a FRACTIONAL
-#' value for a POSIXct with sub-second precision (e.g. `second(x)` where
-#' `x` is `13:45:30.75` is `30.75`, not `30`) -- cuDF's `SECOND` component
-#' is always a whole integer, so `second()` on a genuinely sub-second-
-#' precision column silently truncates natively instead of falling back.
-#' Whole-second POSIXct values (the overwhelming majority of real usage,
-#' and every `Date`/whole-second `POSIXct`) are unaffected.
+#' `second()` is a double that keeps the fractional seconds, as lubridate's
+#' (`as.POSIXlt(x)$sec`): a POSIXct goes through the internal `second_dbl` op,
+#' a Date gives a double 0 (#197).
 #'
 #' @keywords internal
 ir_parse_lubridate_accessor <- function(expr, env, schema, fn_name) {
@@ -7661,6 +7656,17 @@ ir_parse_lubridate_accessor <- function(expr, env, schema, fn_name) {
   # to the type R gives it.
   if (fn_name %in% c("year", "month", "yday", "wday")) {
     return(ir_call("cast_float64", list(ir_call(fn_name, list(x_ir)))))
+  }
+  # (#197) second() is a double with the fraction (`as.POSIXlt(x)$sec`): the
+  # microsecond column goes through second_dbl; a Date's is a double 0.
+  if (identical(fn_name, "second")) {
+    if (identical(x_type, "TIMESTAMP_MICROSECONDS")) {
+      return(ir_call("second_dbl", list(x_ir)))
+    }
+    if (identical(x_type, "TIMESTAMP_DAYS")) {
+      return(ir_call("cast_float64", list(ir_call("second", list(x_ir)))))
+    }
+    return(NULL)  # ms/ns/s timestamps would lose the fraction: run on the CPU
   }
   ir_call(fn_name, list(x_ir))
 }
@@ -8366,6 +8372,10 @@ ir_call_registry <- list(
                          lower = list(handler = "factor_labels")),
   "cast_float64" = list(arity = 1L, parse = NULL, type = type_float64,
                         lower = list(handler = "cast_float64")),
+  # (#197) lubridate::second() of a POSIXct: R's double, fraction kept
+  # (`as.POSIXlt(x)$sec`); built only by ir_parse_lubridate_accessor().
+  "second_dbl" = list(arity = 1L, parse = NULL, type = type_float64,
+                      lower = list(handler = "second_dbl")),
   # F49: a rowwise horizontal aggregate (sum/mean/min/max/prod over the
   # columns of one row); meta$fn and meta$na_rm say which. Built only by
   # R/rowwise.R's rewrite and embedded in the dot as `.cuplyr_rw(<node>, cols)`
@@ -8406,6 +8416,8 @@ ir_call_registry <- list(
   "day" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "day")),
   "hour" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "hour")),
   "minute" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "minute")),
+  # second: the whole second as INT32; second() itself lowers to second_dbl
+  # (a double, the fraction kept), or to a cast of this for a Date.
   "second" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "second")),
   "quarter" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "quarter")),
   "yday" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "yday")),

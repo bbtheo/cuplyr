@@ -51,26 +51,10 @@ f32_zones <- c("UTC", "Etc/GMT+5", "Asia/Kolkata", "America/New_York")
 
 f32_accessors <- function(d) {
   dplyr::mutate(d,
-    h = lubridate::hour(t), mi = lubridate::minute(t),
+    h = lubridate::hour(t), mi = lubridate::minute(t), s = lubridate::second(t),
     dd = lubridate::day(t), mo = lubridate::month(t), y = lubridate::year(t),
     wd = lubridate::wday(t), yd = lubridate::yday(t), q = lubridate::quarter(t)
   )
-}
-
-# second() is native only for a UTC-equivalent zone (elsewhere R computes it and
-# matches lubridate exactly). Native, it returns whole seconds as an integer
-# (sub-second values truncated), where lubridate returns a fractional double: the
-# type check is excused for that case only.
-f32_second <- function(d) dplyr::mutate(d, s = lubridate::second(t), .keep = "none")
-
-f32_second_both <- function(tz) {
-  if (tz_is_utc(tz)) {
-    f32_both(f32_df(tz), f32_second,
-             ignore_col_types = paste("cuplyr's native second() returns whole seconds as an integer",
-                                      "(sub-second values truncated); lubridate returns a fractional double"))
-  } else {
-    f32_both(f32_df(tz), f32_second)
-  }
 }
 
 # -----------------------------------------------------------------------------
@@ -188,7 +172,6 @@ test_that("lubridate accessors give wall-clock values in the column's zone", {
   skip_if_no_gpu()
   for (tz in f32_zones) {
     f32_both(f32_df(tz), f32_accessors)
-    f32_second_both(tz)
   }
 })
 
@@ -196,10 +179,8 @@ test_that("accessors on a tz-less column use the session's local zone", {
   skip_if_no_gpu()
   withr::local_timezone("America/Chicago")
   f32_both(f32_df(""), f32_accessors)
-  f32_second_both("")
   withr::local_timezone("UTC")
   f32_both(f32_df(""), f32_accessors)
-  f32_second_both("")
 })
 
 test_that("accessors respect the zone in grouped mutate, filter and summarise", {

@@ -2236,9 +2236,8 @@ across_infer_parsed <- function(quo, run, unknown) {
 # input the native path takes, with the package a `pkg::fn` call may name.
 # Each was checked against dplyr 1.2.1 and lubridate on plain tibbles, for
 # logical, integer, double, character, Date and POSIXct inputs, n odd and
-# even. Left out because R's type differs: second() (a double in lubridate, the
-# GPU's is the whole second), cuplyr's roll_median() and data.table's
-# froll*(). roll_sum()/roll_mean()/roll_sd() are doubles (so is roll_min()/
+# even. Left out because R's type differs: cuplyr's roll_median() and
+# data.table's froll*(). roll_sum()/roll_mean()/roll_sd() are doubles (so is roll_min()/
 # roll_max() of a double: across_r_typed() takes those for a FLOAT64 argument
 # only). across_r_typed() adds the cases that depend on the input type.
 # @keywords internal
@@ -2268,7 +2267,7 @@ across_r_typed_fns <- c(
   coalesce = "dplyr", na_if = "dplyr", case_match = "dplyr",
   recode = "dplyr", recode_values = "dplyr", replace_values = "dplyr", replace_when = "dplyr",
   as_date = "lubridate", day = "lubridate", hour = "lubridate",
-  minute = "lubridate", quarter = "lubridate",
+  minute = "lubridate", quarter = "lubridate", second = "lubridate",
   year = "lubridate", month = "lubridate", yday = "lubridate", wday = "lubridate",
   n = "dplyr", ntile = "dplyr",
   roll_sum = "cuplyr", roll_mean = "cuplyr", roll_sd = "cuplyr",
