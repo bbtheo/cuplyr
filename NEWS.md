@@ -16,6 +16,31 @@
   `collect()` or `compute()` (an eager table still raises it at the verb)
   (#112).
 
+* `inner_join()` and the other joins with a non-equi condition (`>=`, `<=`,
+  `between()`, `within()`, `overlaps()`) match a `NaN` key to a `NaN` key under
+  `na_matches = "na"`, as dplyr does; they never matched a `NaN` key (#67).
+
+* `!`, `&` and `|` on a double read `NaN` as `NA`, as base R does (`!NaN` is
+  `NA`, `NaN & TRUE` is `NA`), for a column and for a `NaN` computed in the
+  expression (#67).
+
+* `sum()` and `mean()` of doubles in `summarise()` and in `mutate()` no longer
+  give `Inf` (or `NaN`) when a partial sum overflows but the result fits, as in
+  `mean(c(1e308, 1e308))`. A double `sum()` or `mean()` can still differ from
+  base R in the last bits of the largest values added, and the sign of a zero
+  from `min()`, `max()` or `median()` can differ; `sd()`, `var()`, `cumsum()`,
+  `cummean()`, `roll_sum()`, `roll_mean()` and rowwise sums near the double
+  limit can still overflow (#67).
+
+* `^` in `mutate()`, `filter()` and `summarise()` now follows R's rules for
+  its special values: `x^0` and `1^y` are 1 for any `x` and `y` (`NA` and `NaN`
+  included), `x^2` is `x * x`, a `-0` base is a `0` base, and a negative base
+  with an infinite exponent or a `-Inf` base with a fractional exponent is
+  `NaN`. A power around a reducer (`summarise(m = mean(x)^0.5)`) runs on the
+  GPU instead of falling back to dplyr. The last bit of a finite power can
+  differ from R's, which computes it in extended precision: `x^0.5` and `x^-1`
+  are `sqrt(x)` and `1 / x`, correctly rounded (#123).
+
 * `inner_join()` and the other joins of a lazy table with itself (or of a
   table joined again further up the plan) run the shared steps once at
   `collect()` or `compute()`, as dplyr evaluates a table once, so a warning of

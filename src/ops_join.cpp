@@ -1039,6 +1039,15 @@ SEXP gpu_cond_join(SEXP xptr_left,
     auto stream = cudf::get_default_stream();
     auto mr = rmm::mr::get_current_device_resource_ref();
 
+    // #67: build_join_ast() adds its "both NaN" branch only for a pair of key
+    // columns that both hold a NaN (one host-side scan each, no copy).
+    auto holds_nan = [](cudf::column_view const& col) {
+        return col.size() > 0 && cuplyr::nan_null_mask(col).second > col.null_count();
+    };
+    cuplyr::join_nan_pair_fn nan_pair = [&](cudf::column_view const& a, cudf::column_view const& b) {
+        return nulls_equal && holds_nan(a) && holds_nan(b);
+    };
+
     if (join_kind == "right") {
         // See this function's own file-level comment for the full
         // derivation. build_join_ast()'s `swap_sides = true` tags x's
@@ -1049,7 +1058,7 @@ SEXP gpu_cond_join(SEXP xptr_left,
         // kept), x plays the "right" role (matched-or-sentinel).
         cudf::ast::tree tree;
         cudf::ast::expression const& predicate =
-            build_join_ast(cond_ir, tree, left_view, right_view, /*swap_sides=*/true, nulls_equal);
+            build_join_ast(cond_ir, tree, left_view, right_view, /*swap_sides=*/true, nulls_equal, &nan_pair);
 
         std::unique_ptr<rmm::device_uvector<cudf::size_type>> y_map;
         std::unique_ptr<rmm::device_uvector<cudf::size_type>> x_map;
@@ -1090,7 +1099,7 @@ SEXP gpu_cond_join(SEXP xptr_left,
 
     cudf::ast::tree tree;
     cudf::ast::expression const& predicate =
-        build_join_ast(cond_ir, tree, left_view, right_view, /*swap_sides=*/false, nulls_equal);
+        build_join_ast(cond_ir, tree, left_view, right_view, /*swap_sides=*/false, nulls_equal, &nan_pair);
 
     if (join_kind == "semi" || join_kind == "anti") {
         std::unique_ptr<rmm::device_uvector<cudf::size_type>> idx;

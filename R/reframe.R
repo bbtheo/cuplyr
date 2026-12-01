@@ -375,8 +375,9 @@ reframe_agg_ns <- c(n = "dplyr", sum = "base", mean = "base", min = "base", max 
                     sd = "stats", var = "stats", median = "stats", quantile = "stats")
 
 # Base functions a computed aggregation argument may call. Left out because
-# the GPU disagrees with R: `^` (R's `NA ^ 0` is 1), sqrt()/log() (R warns
-# "NaNs produced"), `%%`/`%/%` with a double divisor column (zero and infinite
+# the GPU disagrees with R or isn't checked here: `^` (its R-rules lowering is
+# tested for mutate() and summarise() only), sqrt()/log() (R warns "NaNs
+# produced"), `%%`/`%/%` with a double divisor column (zero and infinite
 # divisors), unary `+` (the IR has none).
 reframe_arg_fns <- c("(", "+", "-", "*", "/", "%%", "%/%", "abs", "exp",
                      "==", "!=", "<", "<=", ">", ">=", "&", "|", "!", "is.na")
