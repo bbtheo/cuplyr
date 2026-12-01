@@ -1,14 +1,5 @@
 # cuplyr (development version)
 
-* `^` in `mutate()`, `filter()` and `summarise()` now follows R's rules for
-  its special values: `x^0` and `1^y` are 1 for any `x` and `y` (`NA` and `NaN`
-  included), `x^2` is `x * x`, a `-0` base is a `0` base, and a negative base
-  with an infinite exponent or a `-Inf` base with a fractional exponent is
-  `NaN`. A power around a reducer (`summarise(m = mean(x)^0.5)`) runs on the
-  GPU instead of falling back to dplyr. The last bit of a finite power can
-  differ from R's, which computes it in extended precision: `x^0.5` and `x^-1`
-  are `sqrt(x)` and `1 / x`, correctly rounded (#123).
-
 * `inner_join()` and the other joins with a non-equi condition (`>=`, `<=`,
   `between()`, `within()`, `overlaps()`) match a `NaN` key to a `NaN` key under
   `na_matches = "na"`, as dplyr does; they never matched a `NaN` key (#67).
@@ -24,6 +15,15 @@
   from `min()`, `max()` or `median()` can differ; `sd()`, `var()`, `cumsum()`,
   `cummean()`, `roll_sum()`, `roll_mean()` and rowwise sums near the double
   limit can still overflow (#67).
+
+* `^` in `mutate()`, `filter()` and `summarise()` now follows R's rules for
+  its special values: `x^0` and `1^y` are 1 for any `x` and `y` (`NA` and `NaN`
+  included), `x^2` is `x * x`, a `-0` base is a `0` base, and a negative base
+  with an infinite exponent or a `-Inf` base with a fractional exponent is
+  `NaN`. A power around a reducer (`summarise(m = mean(x)^0.5)`) runs on the
+  GPU instead of falling back to dplyr. The last bit of a finite power can
+  differ from R's, which computes it in extended precision: `x^0.5` and `x^-1`
+  are `sqrt(x)` and `1 / x`, correctly rounded (#123).
 
 * `inner_join()` and the other joins of a lazy table with itself (or of a
   table joined again further up the plan) run the shared steps once at
