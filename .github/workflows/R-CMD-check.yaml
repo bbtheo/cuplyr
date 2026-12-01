@@ -110,8 +110,17 @@ jobs:
           # has to be on the path before the first pak call.
           .libPaths(c(pak_lib, .libPaths()))
           devel <- identical(Sys.getenv("CHECK_R"), "devel")
+          # pak also takes the system requirements of the package it reads, and
+          # this package's SystemRequirements name the GPU toolkit. Read the
+          # dependencies from a copy of DESCRIPTION without that field: the
+          # system libraries of the dependencies are still set up.
+          dcf <- read.dcf("DESCRIPTION")
+          dcf <- dcf[, colnames(dcf) != "SystemRequirements", drop = FALSE]
+          deps_dir <- file.path(Sys.getenv("RUNNER_TEMP"), "deps")
+          dir.create(deps_dir, showWarnings = FALSE)
+          write.dcf(dcf, file.path(deps_dir, "DESCRIPTION"))
           ok <- tryCatch({
-            pak::local_install_deps(".", lib = lib, dependencies = TRUE, upgrade = FALSE)
+            pak::local_install_deps(deps_dir, lib = lib, dependencies = TRUE, upgrade = FALSE)
             TRUE
           }, error = function(e) {
             if (!devel) stop(e)
@@ -120,7 +129,7 @@ jobs:
             FALSE
           })
           if (!ok) {
-            pak::local_install_deps(".", lib = lib, upgrade = FALSE,
+            pak::local_install_deps(deps_dir, lib = lib, upgrade = FALSE,
                                     dependencies = c("Depends", "Imports", "LinkingTo"))
             desc <- read.dcf("DESCRIPTION", fields = "Suggests")[1, 1]
             sugg <- trimws(sub("\\(.*$", "", strsplit(desc, ",")[[1]]))
@@ -130,7 +139,7 @@ jobs:
             }
           }
           # A cache hit brings packages whose system libraries may be missing
-          # on this runner.
+          # on this runner. It reads installed packages only; this one isn't.
           if (Sys.info()[["sysname"]] == "Linux") {
             pak::sysreqs_fix_installed(library = lib)
           }
@@ -152,6 +161,12 @@ jobs:
         with:
           path: ${{ env.R_LIBS_USER }}
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # Nothing of the GPU stack may be on the runner (the dependency step
+      # must not have pulled it in); the script prints what it looked for.
+      - name: Check no GPU stack is present
+        shell: bash
+        run: .github/scripts/no-gpu-stack.sh
 
       # CRAN's package index, as a local repository, for the check's lookup of
       # the names used in tests (see the script). R_REPOSITORIES points every R
