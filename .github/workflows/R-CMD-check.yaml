@@ -76,9 +76,17 @@ jobs:
           echo "mm=$(Rscript -e 'cat(R.version$major, sub("[.].*", "", R.version$minor), sep = ".")')" >> "$GITHUB_OUTPUT"
 
       # Keyed on the system, R major.minor and DESCRIPTION; an older entry for
-      # the same R is a fine start (pak only adds what is missing).
-      - name: Cache R packages
-        uses: actions/cache@v4
+      # the same R is a fine start (pak only adds what is missing). Restore and
+      # save are separate steps: the save sits right after the dependencies, so
+      # the library is kept whatever the check does (a single actions/cache step
+      # saves in its post step, which is skipped when the job fails, and R devel
+      # compiles for about an hour). A cache made on a pull-request branch is
+      # visible only to that branch; other pull requests start from main's
+      # cache, so the first run on main after a DESCRIPTION change is the slow
+      # one.
+      - name: Restore R packages
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.R_LIBS_USER }}
           key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.rver.outputs.mm }}-${{ hashFiles('DESCRIPTION') }}
@@ -135,6 +143,15 @@ jobs:
             cat("_R_CHECK_FORCE_SUGGESTS_=false\n",
                 file = Sys.getenv("GITHUB_ENV"), append = TRUE)
           }
+
+      # Saved before the network is cut and the check runs. Skipped on an exact
+      # hit, where there is nothing new to store.
+      - name: Save R packages
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.R_LIBS_USER }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       # CRAN's package index, as a local repository, for the check's lookup of
       # the names used in tests (see the script). R_REPOSITORIES points every R
