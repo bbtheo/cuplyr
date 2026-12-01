@@ -8,7 +8,8 @@
 //                    quotes, line ends, the byte order mark), without the
 //                    lines of only spaces readr skips (read_raw()), then
 //                    readr's own rules on the GPU, column by column: spaces
-//                    around a field are trimmed, a field that is one of the
+//                    around a field are trimmed and the quotes libcudf left
+//                    taken off (clean_text()), a field that is one of the
 //                    `na` strings is missing, and the text is converted to the
 //                    type R asked for (a text that is not of that type is
 //                    missing), a slice of rows at a time so that what a
@@ -58,9 +59,11 @@
 #include <cudf/strings/convert/convert_datetime.hpp>
 #include <cudf/strings/convert/convert_integers.hpp>
 #include <cudf/strings/extract.hpp>
+#include <cudf/strings/find.hpp>
 #include <cudf/strings/padding.hpp>
 #include <cudf/strings/regex/regex_program.hpp>
 #include <cudf/strings/replace.hpp>
+#include <cudf/strings/replace_re.hpp>
 #include <cudf/strings/slice.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/strings/strip.hpp>
@@ -277,8 +280,12 @@ int64_t count_true(const cudf::column_view& b) {
 }
 
 // readr's integer: [-]digits that fit R's integer (INT32 without its NA, INT_MIN),
-// or with `wide` (integer64) INT64 without its NA.
-Converted to_integer(const cudf::column_view& txt, bool wide) {
+// or with `wide` (integer64) INT64 without its NA. vroom's integer parser reads a lone
+// "-" as 0.
+Converted to_integer(const cudf::column_view& in, bool wide) {
+    ColPtr minus_zero;
+    if (!wide) minus_zero = pick(cudf::string_scalar("0"), in, equals(in, "-")->view());
+    const cudf::column_view txt = wide ? in : minus_zero->view();
     auto shape = matches(txt, "^-?[0-9]+$");
     auto fits = no_nulls(cudf::strings::is_integer(cudf::strings_column_view(txt), dt(cudf::type_id::INT64)));
     auto parsable = land(shape->view(), fits->view());
@@ -503,18 +510,79 @@ Converted to_datetime(const cudf::column_view& txt) {
     return finish(reinterpret(total->view(), cudf::type_id::TIMESTAMP_MICROSECONDS), txt, ok->view());
 }
 
+// -----------------------------------------------------------------------------
+// Quotes
+// -----------------------------------------------------------------------------
+
+// `c` as a regex that matches that byte and nothing else.
+std::string regex_literal(char c) {
+    const bool plain = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    return plain ? std::string(1, c) : std::string("\\") + c;
+}
+
+// The text of fields as readr reads them, from what libcudf made of them (`raw`): trimmed of
+// spaces and tabs, and the quotes taken off a quoted field that has spaces or tabs outside its
+// quotes (` "x" `), which libcudf leaves as it is because the field does not start with the
+// quote (it takes them off only a field quoted from its first to its last byte; its flag that
+// would take them off here reads one byte before a lone quote's field and faults the GPU).
+// Inside those quotes a doubled quote is one quote and a single one is dropped (readr reads
+// ` "x"y"` as `xy`), and the text is trimmed again. A field that is the quote alone, between
+// spaces (` " `, a ditto mark), is empty, as in readr. (A field libcudf has unquoted whose text
+// is again a quoted text between spaces, `" ""x"" "`, loses those quotes too: it can't be
+// told from ` "x" `.)
+ColPtr clean_text(const cudf::column_view& raw, const std::string& quote) {
+    auto trimmed = trim_ws(raw);
+    if (quote.empty() || raw.size() == 0) return trimmed;
+    const cudf::string_scalar q(quote);
+    const cudf::strings_column_view tv(trimmed->view());
+    auto padded = no_nulls(binop(cudf::strings::count_bytes(cudf::strings_column_view(raw))->view(),
+                                 cudf::strings::count_bytes(tv)->view(), cudf::binary_operator::NOT_EQUAL,
+                                 cudf::type_id::BOOL8));
+    if (count_true(padded->view()) == 0) return trimmed;  // (most files: nothing to look at)
+    auto quoted = land(no_nulls(cudf::strings::starts_with(tv, q))->view(),
+                       no_nulls(cudf::strings::ends_with(tv, q))->view());
+    auto chars = cudf::strings::count_characters(tv);
+    auto two = no_nulls(binop(chars->view(), cudf::numeric_scalar<int32_t>(2),
+                              cudf::binary_operator::GREATER_EQUAL, cudf::type_id::BOOL8));
+    auto strip = land(land(padded->view(), quoted->view())->view(), two->view());
+    auto lone = land(padded->view(), equals(trimmed->view(), quote)->view());
+    if (count_true(strip->view()) > 0) {
+        // the characters 1 .. n - 2 (a row that is not stripped is sliced harmlessly)
+        auto stop = max_with(binop(chars->view(), cudf::numeric_scalar<int32_t>(1), cudf::binary_operator::SUB,
+                                   cudf::type_id::INT32)->view(),
+                             cudf::numeric_scalar<int32_t>(1));
+        auto stop_filled = cudf::replace_nulls(stop->view(), cudf::numeric_scalar<int32_t>(1));
+        auto inner = cudf::strings::slice_strings(tv, i32_const(raw.size(), 1)->view(), stop_filled->view());
+        const std::string ql = regex_literal(quote[0]);
+        auto prog = cudf::strings::regex_program::create(ql + "(" + ql + "?)");
+        auto unescaped = cudf::strings::replace_with_backrefs(cudf::strings_column_view(inner->view()), *prog, "\\1");
+        auto retrimmed = trim_ws(unescaped->view());
+        trimmed = pick(retrimmed->view(), trimmed->view(), strip->view());
+    }
+    if (count_true(lone->view()) > 0) trimmed = pick(cudf::string_scalar(""), trimmed->view(), lone->view());
+    return trimmed;
+}
+
+// -----------------------------------------------------------------------------
+// The read
+// -----------------------------------------------------------------------------
+
 // The libcudf read of `use_cols`, every one as STRING, in file order.
 // `names` are the file's columns, all of them (the header is read in the
-// calling language, which repairs the names); `skiprows` records come before
-// the first row, which is the header when `header` is true (libcudf drops it).
-// R counts the records (a quoted field with a line end in it is one) and the
-// lines of only spaces or tabs before the header, which libcudf would take for
-// the header. (The decimal mark is not given to libcudf: it reads text, and
-// refuses a mark equal to the delimiter.)
+// calling language, which repairs the names), maybe with one more past them
+// (see read_raw()); `skiprows` records come before the first row, which is the
+// header when `header` is true (libcudf drops it). R counts the records (a
+// quoted field with a line end in it is one) and the lines of only spaces or
+// tabs before the header, which libcudf would take for the header. With
+// `skip_blank` libcudf skips a line whose first byte is a line end (and adds an
+// empty field to the row before it for each); without, such a line is a row.
+// libcudf's quoting is left at its defaults (see clean_text()). (The decimal
+// mark is not given to libcudf: it reads text, and refuses a mark equal to the
+// delimiter.)
 cudf::io::table_with_metadata read_text(const std::string& path, const std::vector<std::string>& names,
                                         const std::vector<std::string>& use_cols, bool header,
                                         double skiprows, double nrows, const std::string& delim,
-                                        const std::string& quote) {
+                                        const std::string& quote, bool skip_blank) {
     csv_kvikio_defaults();
     std::map<std::string, cudf::data_type> types;
     for (const auto& c : use_cols) types[c] = dt(cudf::type_id::STRING);
@@ -527,16 +595,13 @@ cudf::io::table_with_metadata read_text(const std::string& path, const std::vect
                        .keep_default_na(false)
                        .na_filter(false)
                        .mangle_dupe_cols(false)
+                       .skip_blank_lines(skip_blank)
                        .dtypes(types)
                        .use_cols_names(use_cols);
     if (quote.empty()) {
         builder.quoting(cudf::io::quote_style::NONE);
     } else {
-        // libcudf takes the quotes off a field that is quoted from its first to its last
-        // byte; with detect_whitespace_around_quotes also off one with spaces outside them
-        // (` "x" `), as readr does (the header of libcudf says it has no effect with
-        // doublequote on: on 26.10 it does)
-        builder.quotechar(quote[0]).doublequote(true).detect_whitespace_around_quotes(true);
+        builder.quotechar(quote[0]).doublequote(true);
     }
     if (nrows >= 0) builder.nrows(static_cast<cudf::size_type>(nrows));
     return cudf::io::read_csv(builder.build());
@@ -547,36 +612,78 @@ struct RawRead {
     int64_t rows = 0;
 };
 
-// A text that is missing or only spaces and tabs.
-ColPtr blank_or_null(const cudf::column_view& c) {
-    return lor(cudf::is_null(c)->view(), matches(c, "^[ \\t]*$")->view());
+// A text of one or more spaces and tabs (no nulls). (A cheap pass over every row finds a text
+// of any white space; the exact test is made only when it finds one.)
+ColPtr spaces_only(const cudf::column_view& c) {
+    auto space = no_nulls(cudf::strings::all_characters_of_type(cudf::strings_column_view(c),
+                                                                cudf::strings::string_character_types::SPACE));
+    if (count_true(space->view()) == 0) return space;
+    return land(space->view(), matches(c, "^[ \\t]+$")->view());
 }
 
-// The read of `want`, as libcudf parsed them (not trimmed, no `na`), without the lines of
-// only spaces and tabs, which readr skips and libcudf reads as a row (it skips only a line
-// whose first byte is a line end). Such a row has a first field of spaces and nothing in
-// the others. libcudf can't tell a field that is absent from an empty one (before a line end
-// it skips, it reads an absent field as empty), so "nothing" is missing, empty or spaces,
-// and a row like `  ,` goes too. This reads the first column, and when one of its fields
-// is only spaces the second and the last too: a column that is not read is not looked at.
+// A text that is missing, empty or only spaces and tabs.
+ColPtr blank_or_null(const cudf::column_view& c) {
+    auto empty = no_nulls(binop(cudf::strings::count_bytes(cudf::strings_column_view(c))->view(),
+                                cudf::numeric_scalar<int32_t>(0), cudf::binary_operator::EQUAL, cudf::type_id::BOOL8));
+    auto missing = lor(cudf::is_null(c)->view(), empty->view());
+    return lor(missing->view(), spaces_only(c)->view());
+}
+
+// Columns of the file read at a time when every field of some rows must be looked at.
+constexpr size_t kBlankBatch = 8;
+
+// The read of `want`, as libcudf parsed them (not trimmed, no `na`), without the lines that
+// readr skips: a line of nothing but spaces and tabs. Which rows those are depends on the
+// line alone, never on the columns the caller wants. libcudf (`na_filter` off) reads a field
+// a line doesn't have as null and an empty one as "", so a line of several fields is told
+// from one of one field by its second field (a column past the file's is read where the
+// file has too few):
+//   * one column: libcudf skips the empty lines; a row whose field is only spaces or tabs goes.
+//   * several columns: empty lines are rows too (libcudf would otherwise add their line ends
+//     to the row before as empty fields, which hides how many fields it had); a row goes when
+//     its first field is only spaces or tabs (or empty) and it has no second field. A line
+//     ending in CR LF has one more empty field after its last one (`crlf`, the line end of
+//     the header): there the row goes when the second field is absent, or empty with no third.
+//   * a space or tab delimiter: a line of only spaces and tabs has as many fields as it has
+//     delimiters, every one blank; the row goes when every field is blank or absent (the other
+//     columns are read, `kBlankBatch` at a time, only when the first ones leave candidates).
+//     With one column: a first field of spaces and tabs and nothing in the second, or an empty
+//     first field (the line starts with the delimiter) and a blank second.
+//   * readr reads a file that does not end in a line end (`open_end` 1, or 2 when its last
+//     byte is the delimiter) through a connection, which keeps a blank last line as a row of
+//     NA when it has as many fields as the file has columns (it counts rows as fields over
+//     columns, rounded down): always with one column, never with several and a delimiter that
+//     isn't white space. (libcudf has no field after a delimiter that is the file's last byte:
+//     there the line has one more field than it shows.)
 // `nrows` counts the rows that are left: when lines were dropped from the first `nrows`, more
-// are read.
-RawRead read_raw(const std::string& path, const std::vector<std::string>& names,
+// are read, twice as many each time.
+RawRead read_raw(const std::string& path, const std::vector<std::string>& file_names,
                  const std::vector<std::string>& want, bool header, double skiprows, double nrows,
-                 const std::string& delim, const std::string& quote) {
-    std::vector<std::string> use = want;
-    auto add = [&use](const std::string& name) {
-        if (std::find(use.begin(), use.end(), name) == use.end()) {
-            use.push_back(name);
-            return true;
+                 const std::string& delim, const std::string& quote, bool crlf, int open_end) {
+    const size_t nf = file_names.size();
+    const bool one_col = nf == 1;
+    const bool ws_delim = delim == " " || delim == "\t";
+    std::vector<std::string> names = file_names;
+    // the columns the rule looks at, read with the ones wanted in the same pass
+    auto column = [&names](size_t k) {
+        while (names.size() <= k) {
+            std::string extra = "\x01past";
+            while (std::find(names.begin(), names.end(), extra) != names.end()) extra += "_";
+            names.push_back(extra);
         }
-        return false;
+        return names[k];
     };
-    if (!names.empty()) add(names[0]);
-    bool widened = false;
+    std::vector<std::string> probe;
+    if (nf > 0) probe.push_back(names[0]);
+    if (nf > 0 && (!one_col || ws_delim)) probe.push_back(column(1));
+    if (nf > 0 && !one_col && crlf) probe.push_back(column(2));
+    std::vector<std::string> use = want;
+    for (const auto& p : probe) {
+        if (std::find(use.begin(), use.end(), p) == use.end()) use.push_back(p);
+    }
     double limit = nrows;
     for (;;) {
-        auto res = read_text(path, names, use, header, skiprows, limit, delim, quote);
+        auto res = read_text(path, names, use, header, skiprows, limit, delim, quote, one_col);
         const auto& info = res.metadata.schema_info;
         auto cols = res.tbl->release();
         if (cols.size() != use.size() || info.size() != use.size()) {
@@ -590,33 +697,94 @@ RawRead read_raw(const std::string& path, const std::vector<std::string>& names,
             return j;
         };
         const int64_t rows = cols.empty() ? 0 : cols[0]->size();
+        // whether the last row has a field in the file's last column, and in the one before
+        // (for `open_end`)
+        bool last_full = false, prev_full = false;
+        auto note_last = [&](const std::string& name, const cudf::column_view& c) {
+            if (rows == 0 || nf < 2) return;
+            if (name == names[nf - 1] || name == names[nf - 2]) {
+                const bool valid = cudf::get_element(c, static_cast<cudf::size_type>(rows - 1))->is_valid();
+                (name == names[nf - 1] ? last_full : prev_full) = valid;
+            }
+        };
         ColPtr drop;
-        if (!names.empty()) {
-            // (one cheap pass over every row, which finds a field of any white space; the exact
-            // test, spaces and tabs, is made on the few it finds)
+        if (one_col && !ws_delim) {
+            drop = spaces_only(cols[find(names[0])]->view());
+        } else if (one_col) {
             const auto first = cols[find(names[0])]->view();
-            drop = cudf::strings::all_characters_of_type(cudf::strings_column_view(first),
-                                                         cudf::strings::string_character_types::SPACE);
-            drop = no_nulls(std::move(drop));
-            if (count_true(drop->view()) == 0) {
-                drop.reset();
-            } else if (!widened) {
-                widened = true;
-                bool grew = names.size() > 1 && add(names[1]);
-                grew = add(names.back()) || grew;
-                if (grew) continue;
+            const auto second = cols[find(probe[1])]->view();
+            auto spaces = land(spaces_only(first)->view(), blank_or_null(second)->view());
+            auto delims = land(land(equals(first, "")->view(), cudf::is_valid(second)->view())->view(),
+                               blank_or_null(second)->view());
+            drop = lor(spaces->view(), delims->view());
+        } else if (nf > 0 && ws_delim) {
+            drop = blank_or_null(cols[find(names[0])]->view());
+            note_last(names[0], cols[find(names[0])]->view());
+            for (size_t k = 1; k < probe.size(); ++k) {
+                drop = land(drop->view(), blank_or_null(cols[find(probe[k])]->view())->view());
+                note_last(probe[k], cols[find(probe[k])]->view());
+            }
+            // the columns read already, then the others a batch at a time while rows are left
+            std::vector<std::string> rest;
+            for (size_t k = 0; k < nf; ++k) {
+                if (std::find(probe.begin(), probe.end(), names[k]) != probe.end()) continue;
+                if (std::find(use.begin(), use.end(), names[k]) != use.end()) {
+                    drop = land(drop->view(), blank_or_null(cols[find(names[k])]->view())->view());
+                    note_last(names[k], cols[find(names[k])]->view());
+                } else {
+                    rest.push_back(names[k]);
+                }
+            }
+            for (size_t from = 0; from < rest.size() && count_true(drop->view()) > 0; from += kBlankBatch) {
+                std::vector<std::string> batch(rest.begin() + from,
+                                               rest.begin() + std::min(rest.size(), from + kBlankBatch));
+                auto more = read_text(path, names, batch, header, skiprows, limit, delim, quote, false);
+                const auto& more_info = more.metadata.schema_info;
+                auto more_cols = more.tbl->release();
+                for (size_t j = 0; j < more_cols.size(); ++j) {
+                    if (more_cols[j]->size() != rows) {
+                        Rcpp::stop("csv read returned %d rows, expected %d", static_cast<int>(more_cols[j]->size()),
+                                   static_cast<int>(rows));
+                    }
+                    drop = land(drop->view(), blank_or_null(more_cols[j]->view())->view());
+                    if (j < more_info.size()) note_last(more_info[j].name, more_cols[j]->view());
+                }
+            }
+        } else if (nf > 0) {
+            const auto second = cols[find(names[1])]->view();
+            ColPtr alone = cudf::is_null(second);
+            if (crlf) {
+                auto cr_end = land(equals(second, "")->view(), cudf::is_null(cols[find(names[2])]->view())->view());
+                alone = lor(alone->view(), cr_end->view());
+            }
+            // (a short row is rare: the first field is looked at only when there is one)
+            if (count_true(alone->view()) > 0) {
+                drop = land(blank_or_null(cols[find(names[0])]->view())->view(), alone->view());
             }
         }
-        if (drop) {
-            drop = land(drop->view(), matches(cols[find(names[0])]->view(), "^[ \\t]+$")->view());
-            for (size_t j = 0; j < cols.size(); ++j) {
-                if (info[j].name != names[0]) drop = land(drop->view(), blank_or_null(cols[j]->view())->view());
+        // the file's last line, with no line end after it (the read was not cut short)
+        const bool whole = limit < 0 || static_cast<double>(rows) < limit;
+        bool keep_last = one_col || (ws_delim && (last_full || (open_end == 2 && prev_full)));
+        if (!one_col && !ws_delim && nf > 0 && open_end == 2 && rows > 0) {
+            // the fields of a blank-looking row are in the columns looked at
+            size_t fields = 1;
+            for (const auto& p : probe) {
+                fields += cudf::get_element(cols[find(p)]->view(), static_cast<cudf::size_type>(rows - 1))->is_valid();
             }
+            keep_last = fields >= nf;
+        }
+        if (drop && open_end > 0 && whole && rows > 0 && keep_last) {
+            auto head = cudf::slice(drop->view(), std::vector<cudf::size_type>{0, static_cast<cudf::size_type>(rows - 1)})[0];
+            auto no = all_bool(1, false);
+            drop = cudf::concatenate(std::vector<cudf::column_view>{head, no->view()});
         }
         const int64_t dropped = drop ? count_true(drop->view()) : 0;
         const int64_t kept = rows - dropped;
-        if (nrows >= 0 && kept < nrows && static_cast<double>(rows) >= limit && dropped > 0) {
-            limit += static_cast<double>(nrows - kept);  // the limit cut into rows that are there
+        if (nrows >= 0 && kept < nrows && limit >= 0 && static_cast<double>(rows) >= limit && dropped > 0) {
+            // the limit cut into rows that are there: read twice as many (a run of such lines
+            // costs a number of reads logarithmic in its length)
+            limit = std::max(2 * limit, limit + 4096);
+            if (limit >= static_cast<double>(std::numeric_limits<cudf::size_type>::max())) limit = -1;
             continue;
         }
         RawRead out;
@@ -678,13 +846,14 @@ Converted convert_text(const std::string& kind, const cudf::column_view& txt, ch
     Rcpp::stop("unknown csv column type '%s'", kind.c_str());
 }
 
-// `raw` (as libcudf parsed it) as `kind`: trimmed, the `na` strings missing, converted.
+// `raw` (as libcudf parsed it) as `kind`: cleaned (clean_text()), the `na` strings missing,
+// converted.
 // `raw` is released as soon as it is not needed.
 Converted convert_column(ColPtr& raw, const std::string& kind, const std::vector<std::string>& nas,
-                         char decimal) {
+                         char decimal, const std::string& quote) {
     Converted out;
     if (kind == "STRING") {
-        out.col = null_na(trim_ws(raw->view()), nas);
+        out.col = null_na(clean_text(raw->view(), quote), nas);
         raw.reset();
         return out;
     }
@@ -694,7 +863,7 @@ Converted convert_column(ColPtr& raw, const std::string& kind, const std::vector
         const int64_t to = std::min<int64_t>(from + kSliceRows, n);
         auto piece = cudf::slice(raw->view(), std::vector<cudf::size_type>{static_cast<cudf::size_type>(from),
                                                                            static_cast<cudf::size_type>(to)})[0];
-        auto txt = null_na(trim_ws(piece), nas);
+        auto txt = null_na(clean_text(piece, quote), nas);
         auto conv = convert_text(kind, txt->view(), decimal);
         out.bad += conv.bad;
         out.int_over += conv.int_over;
@@ -724,10 +893,11 @@ NumericVector gpu_csv_guess_rows(double rows, double guess_max) {
 // [[Rcpp::export]]
 SEXP gpu_csv_read(std::string path, CharacterVector names, CharacterVector use_cols,
                   CharacterVector targets, bool header, double skiprows, double nrows,
-                  std::string delim, std::string quote, CharacterVector na, std::string decimal) {
+                  std::string delim, std::string quote, CharacterVector na, std::string decimal,
+                  bool crlf, int open_end) {
     using namespace cuplyr;
     const auto want = utf8_vector(use_cols);
-    auto raw = read_raw(path, utf8_vector(names), want, header, skiprows, nrows, delim, quote);
+    auto raw = read_raw(path, utf8_vector(names), want, header, skiprows, nrows, delim, quote, crlf, open_end);
     const auto nas = utf8_vector(na);
     const auto kinds = utf8_vector(targets);
     if (kinds.size() != want.size()) Rcpp::stop("one target type per column");
@@ -736,7 +906,7 @@ SEXP gpu_csv_read(std::string path, CharacterVector names, CharacterVector use_c
     NumericVector bad(want.size());
     NumericVector over(want.size());
     for (size_t k = 0; k < want.size(); ++k) {
-        auto conv = convert_column(raw.cols[k], kinds[k], nas, decimal[0]);
+        auto conv = convert_column(raw.cols[k], kinds[k], nas, decimal[0], quote);
         bad[k] = static_cast<double>(conv.bad);
         over[k] = static_cast<double>(conv.int_over);
         out.push_back(share_column(std::move(conv.col)));
@@ -749,16 +919,16 @@ SEXP gpu_csv_read(std::string path, CharacterVector names, CharacterVector use_c
 }
 
 // The rows of `use_cols` readr samples to guess a type (see guess_rows()), as text
-// (trimmed, the `na` strings missing), with the number of rows of the file in the
+// (cleaned, the `na` strings missing), with the number of rows of the file in the
 // attribute `rows`. The whole file is parsed, to know how many rows there are, and
 // only the sample leaves this function.
 // [[Rcpp::export]]
 SEXP gpu_csv_sample(std::string path, CharacterVector names, CharacterVector use_cols, bool header,
                     double skiprows, double nrows, std::string delim, std::string quote,
-                    CharacterVector na, double guess_max) {
+                    CharacterVector na, double guess_max, bool crlf, int open_end) {
     using namespace cuplyr;
     const auto want = utf8_vector(use_cols);
-    auto raw = read_raw(path, utf8_vector(names), want, header, skiprows, nrows, delim, quote);
+    auto raw = read_raw(path, utf8_vector(names), want, header, skiprows, nrows, delim, quote, crlf, open_end);
     const auto nas = utf8_vector(na);
     const auto idx = guess_rows(static_cast<double>(raw.rows), guess_max);
     std::vector<cudf::column_view> views;
@@ -779,7 +949,7 @@ SEXP gpu_csv_sample(std::string path, CharacterVector names, CharacterVector use
     raw.cols.clear();
     std::vector<SharedColumn> out;
     for (auto& c : sample->release()) {
-        out.push_back(share_column(null_na(trim_ws(c->view()), nas)));
+        out.push_back(share_column(null_na(clean_text(c->view(), quote), nas)));
     }
     auto xp = make_gpu_table_xptr(std::move(out));
     SEXP result = xp;

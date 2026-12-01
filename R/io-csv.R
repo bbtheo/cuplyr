@@ -179,13 +179,12 @@ csv_blank_record <- function(rec) {
 
 # Where the data of the file starts: the first record after the `skip` first ones
 # that is not blank, with the number of records before it (`skiprows`: what
-# libcudf is told) and the fields of it. NULL for a file with no such record.
-# Reads a window of the file at a time, from a record start: a record that does
-# not fit is looked for again with a larger one.
+# libcudf is told), the fields of it, whether it ends in CR LF (`crlf`) and how the
+# file ends (`open_end`, see csv_check_tail()). NULL for a file with no such
+# record. Reads a window of the file at a time, from a record start: a record that
+# does not fit is looked for again with a larger one. A file libcudf can't read
+# safely is refused first (csv_check_tail()).
 csv_head <- function(path, skip, delim, quote) {
-  if (skip > .Machine$integer.max) {
-    return(NULL)
-  }
   size <- file.size(path)
   con <- file(path, "rb")
   on.exit(close(con))
@@ -194,6 +193,10 @@ csv_head <- function(path, skip, delim, quote) {
   dl <- charToRaw(delim)
   qb <- if (nzchar(quote)) charToRaw(quote) else raw()
   pos <- if (length(magic) >= 3L && all(magic[1:3] == as.raw(c(0xef, 0xbb, 0xbf)))) 3 else 0
+  open_end <- csv_check_tail(con, size, pos, dl, qb, path)
+  if (skip > .Machine$integer.max) {
+    return(NULL)
+  }
   window <- 2^16  # (grown at every pass: a header is found in the first one)
   seen <- 0
   repeat {
@@ -211,7 +214,9 @@ csv_head <- function(path, skip, delim, quote) {
         if (seen > .Machine$integer.max) {
           abort_csv("invalid", sprintf("CSV file '%s' has more than 2^31 - 1 lines before its first row.", path), path)
         }
-        return(list(fields = csv_split_record(rec, dl, qb), skiprows = seen))
+        after <- recs$end[[used]] + 1L
+        crlf <- after <= length(b) && b[[after]] == as.raw(13L)
+        return(list(fields = csv_split_record(rec, dl, qb), skiprows = seen, crlf = crlf, open_end = open_end))
       }
       seen <- seen + 1
     }
@@ -219,6 +224,55 @@ csv_head <- function(path, skip, delim, quote) {
       return(NULL)
     }
     if (count == 0L) {
+      window <- window * 4
+      if (window > .Machine$integer.max) {
+        abort_csv("invalid", sprintf("CSV file '%s' has a record longer than 2 GB.", path), path)
+      }
+    } else {
+      pos <- pos + recs$taken
+      window <- min(window * 4, 2^24)
+    }
+  }
+}
+
+# The end of the file, read before libcudf reads it. Returns `open_end`: 0 when the
+# last byte is a line end, 1 when it isn't, 2 when it is the delimiter (readr
+# reads such a file differently, see read_raw() in io_csv.cpp). libcudf reads one
+# byte before the field of a quote that opens a field and is the last byte of the
+# file (`2,"`), which faults the GPU for the rest of the session: such a file is an
+# error here. Only a file whose last byte is the quote, after a delimiter or a line
+# end, is looked at further: the quoted fields are found from where the data starts
+# (`start`), a window at a time, to see whether that quote opens one or closes one
+# (`"x,"`).
+csv_check_tail <- function(con, size, start, delim, quote, path) {
+  if (is.na(size) || size <= start) {
+    return(0L)
+  }
+  seek(con, max(size - 2, start), rw = "read")
+  tail <- readBin(con, "raw", 2L)
+  n <- length(tail)
+  open_end <- if (n == 0L || tail[[n]] %in% as.raw(c(10L, 13L))) 0L else if (tail[[n]] == delim) 2L else 1L
+  if (length(quote) == 0L || n == 0L || tail[[n]] != quote) {
+    return(open_end)
+  }
+  if (size - 1 > start && !(tail[[1L]] %in% c(delim, as.raw(10L)))) {
+    return(open_end)
+  }
+  pos <- start
+  window <- 2^20
+  repeat {
+    seek(con, pos, rw = "read")
+    b <- readBin(con, "raw", window)
+    if (pos + length(b) >= size) {
+      spans <- csv_quote_spans(b, delim, quote)
+      if (length(b) %in% spans$open) {
+        abort_csv("invalid", sprintf("CSV file '%s' ends in a quote that opens a field.", path), path,
+                  bullets = c(i = "The file looks cut short: its last field is never closed."))
+      }
+      return(open_end)
+    }
+    recs <- csv_records(b, delim, quote, FALSE)
+    if (length(recs$start) == 0L) {
       window <- window * 4
       if (window > .Machine$integer.max) {
         abort_csv("invalid", sprintf("CSV file '%s' has a record longer than 2 GB.", path), path)
@@ -352,7 +406,7 @@ csv_nrows <- function(n_max, limit = NULL) {
 csv_read_ptr <- function(path, opts, head, file_names, cols, types, nrows) {
   tryCatch(
     gpu_csv_read(path, file_names, cols, types, opts$header, head$skiprows, nrows, opts$delim, opts$quote,
-                 opts$na, opts$decimal_mark),
+                 opts$na, opts$decimal_mark, head$crlf, head$open_end),
     error = function(e) csv_cpp_error(e, path)
   )
 }
@@ -364,7 +418,7 @@ csv_read_ptr <- function(path, opts, head, file_names, cols, types, nrows) {
 csv_guess_columns <- function(path, opts, head, file_names, cols, guess_max) {
   ptr <- tryCatch(
     gpu_csv_sample(path, file_names, cols, opts$header, head$skiprows, csv_nrows(opts$n_max), opts$delim,
-                   opts$quote, opts$na, guess_max),
+                   opts$quote, opts$na, guess_max, head$crlf, head$open_end),
     error = function(e) csv_cpp_error(e, path)
   )
   if (attr(ptr, "rows", exact = TRUE) == 0) {
@@ -608,11 +662,16 @@ csv_last_read <- function(reset = FALSE) {
 #' * A file with no row at all (empty, or only blank lines, or nothing after
 #'   `skip`) is an error of class `cuplyr_error_csv_invalid`; readr gives a table
 #'   with no rows and no columns.
-#' * A line of only spaces or tabs is skipped, like a blank line, as in readr.
-#'   So is a row whose first field is only spaces or tabs (`"  "` quoted too)
-#'   and whose other fields are all empty, as in `  ,`: libcudf cannot tell it
-#'   from a line of spaces, and readr keeps it as a row of `NA`. The other
-#'   fields looked at are those of the columns read, the second and the last.
+#' * A line of only spaces or tabs is skipped, like a blank line, as in readr,
+#'   whatever the delimiter (a line of only tabs in a tab-delimited file too),
+#'   and a line with a delimiter in it, such as `  ,`, is a row of `NA`, as in
+#'   readr. Which rows a read returns never depends on the columns it reads.
+#'   What differs: a line that is only a quoted empty or blank text (`""`,
+#'   `"  "`) is skipped in a file of several columns, and `"  "` in a file of
+#'   one column (readr reads a row of `NA`). Whether a line ends in CR LF is
+#'   taken from the header's line end, so in a file that mixes line ends a line
+#'   of spaces ending in CR LF under a header ending in LF is a row of `NA`, and
+#'   a line `  ,` ending in LF under a header ending in CR LF is skipped.
 #' * A quote opens a quoted field only as the first byte of a field, as in readr's
 #'   data rows and libcudf (`5" pipe` is plain text). In the header, or a line
 #'   `skip` skips, readr takes any quote as the start of a quoted field that runs
@@ -621,14 +680,22 @@ csv_last_read <- function(reset = FALSE) {
 #'   there is plain text as well. Spaces before a quoted field and after its
 #'   closing quote are dropped and the quotes taken off, as readr does, but a
 #'   delimiter or a line end inside a field that starts after a space ends the
-#'   field or the record: put the quote first.
+#'   field or the record: put the quote first. A lone quote between spaces (a
+#'   ditto mark, `socks, "`) is an empty field, so `NA`, as in readr. A quoted
+#'   field whose text is itself a quoted text with spaces around it
+#'   (`" ""x"" "`) loses those inner quotes too: it reads as `x`, readr's is
+#'   `"x"`.
+#' * A file whose last byte is a quote that opens a field (`2,"`, a file cut
+#'   short) is an error of class `cuplyr_error_csv_invalid`; readr reads that
+#'   field as `NA`.
 #' * A lazy table does not use a reader filter: libcudf's CSV reader has none,
 #'   so a `filter()` runs on the GPU after the read. Column pruning does reach
 #'   the reader.
 #' * The `print()` and `glimpse()` of a lazy table over a file of at most
 #'   128 MB read its first rows, and do not know its row count (`??`); a
 #'   larger file prints its columns only. `dim()` of a lazy table reads one
-#'   column of the file (a text one if it has one).
+#'   column of the file (a text one if it has one), and the first two, which
+#'   tell a blank line from a row.
 #'
 #' ## If the file changes
 #' A lazy table remembers the column names and types the file had when

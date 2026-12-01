@@ -133,15 +133,138 @@ test_that("lines of only spaces are skipped, and n_max counts the rows that are 
   expect_identical(collect(read_csv_gpu(g))$a, want$a)
 })
 
-test_that("a row of spaces and delimiters only is skipped, which readr does not", {
+readr_chr <- function(f, ...) {
+  suppressWarnings(suppressMessages(readr::read_delim(f, col_types = readr::cols(.default = "c"), trim_ws = TRUE,
+                                                      show_col_types = FALSE, progress = FALSE, ...)))
+}
+
+# Every way of reading `f` returns readr's rows: eager, lazy, a lazy select() of
+# each column alone, count(), dim(), `columns =`.
+expect_rows_like_readr <- function(f, delim = ",") {
+  want <- readr_chr(f, delim = delim)
+  types <- stats::setNames(as.list(rep("character", ncol(want))), names(want))
+  for (lazy in c(FALSE, TRUE)) {
+    got <- collect(read_csv_gpu(f, delim = delim, col_types = types, lazy = lazy))
+    for (nm in names(want)) expect_identical(got[[nm]], want[[nm]], info = paste(nm, "lazy", lazy))
+  }
+  n <- nrow(want)
+  lz <- read_csv_gpu(f, delim = delim, col_types = types, lazy = TRUE)
+  expect_identical(collect(dplyr::count(lz))$n, n)
+  expect_identical(dim(lz)[[1L]], n)
+  for (nm in names(want)) {
+    expect_identical(collect(dplyr::select(lz, dplyr::all_of(nm)))[[nm]], want[[nm]], info = nm)
+    expect_identical(collect(read_csv_gpu(f, delim = delim, columns = nm, col_types = types[nm], lazy = FALSE))[[nm]],
+                     want[[nm]], info = nm)
+  }
+}
+
+test_that("a row of spaces and a delimiter is a row, as in readr, whichever columns are read", {
   skip_if_no_gpu()
-  f <- csv_text("a,b\n1,2\n  ,\n3,4\n,\n")
-  got <- collect(read_csv_gpu(f, lazy = FALSE))
-  expect_identical(got$a, c(1, 3, NA))
-  # (readr gives 1, NA, 3, NA)
+  skip_if_not_installed("readr")
+  expect_rows_like_readr(csv_text("a,b\n1,2\n  ,\n3,4\n,\n"))
+  expect_rows_like_readr(csv_text("a,b,c\n1,2,3\n  \n\n4,5,6\n  ,,\n1\n\n7,8,9\n"))
   # a value in the second column keeps the row
-  g <- csv_text("a,b\n1,2\n  ,x\n")
-  expect_identical(collect(read_csv_gpu(g, lazy = FALSE))$b, c("2", "x"))
+  expect_rows_like_readr(csv_text("a,b\n1,2\n  ,x\n"))
+  # blank lines at the end, after a byte order mark
+  expect_rows_like_readr(csv_text("a,b\n1,2\n\n  \n\n"))
+  expect_rows_like_readr(csv_text("\xef\xbb\xbfa,b\n  \n1,2\n"))
+})
+
+test_that("blank lines are found in CR LF files, from the line alone", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  # (a CR LF line end gives libcudf one more empty field; with two columns a third is read past them)
+  expect_rows_like_readr(csv_text("a,b,c\r\n1,2,3\r\n  \r\n\r\n4,5,6\r\n  ,\r\n"))
+  expect_rows_like_readr(csv_text("a,b\r\n1,2\r\n  \r\n  ,\r\n4,5\r\n"))
+  expect_rows_like_readr(csv_text("a,b\r\n1,2\r\n  \r\n4,5\r\n  "))
+  expect_rows_like_readr(csv_text("a\r\n1\r\n  \r\n\r\n2\r\n"))
+})
+
+test_that("a line of only tabs or spaces in a tab-delimited file is blank, however many columns it has", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  expect_rows_like_readr(csv_text("a\tb\tc\n1\t2\t3\n \t \t\n\t\tx\n4\t5\t6\n"), delim = "\t")
+  expect_rows_like_readr(csv_text("a\tb\tc\r\n1\t2\t3\r\n\t\t\r\n4\t5\t6\r\n"), delim = "\t")
+  # more columns than one batch: the blank-looking row with a value in column 11 stays, the
+  # line of only tabs goes
+  header <- paste(letters[1:12], collapse = "\t")
+  full <- paste(1:12, collapse = "\t")
+  late <- paste(c(rep("", 10), "x", ""), collapse = "\t")
+  tabs <- strrep("\t", 11)
+  f <- csv_text(paste0(paste(c(header, full, late, tabs, full), collapse = "\n"), "\n"))
+  expect_identical(nrow(readr_chr(f, delim = "\t")), 3L)
+  expect_rows_like_readr(f, delim = "\t")
+  # one column: a line of tabs has an empty first field, `""` is a row
+  expect_rows_like_readr(csv_text("a\n1\n\t\n \t \n2\n\"\"\n3\n"), delim = "\t")
+})
+
+test_that("a blank last line with no line end after it is a row where readr makes one", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  # readr keeps it when it has as many fields as the file has columns
+  # (libcudf shows no field after a delimiter that ends the file: `  ,` there is two fields)
+  for (txt in c("a\n1\n  ", "a\n1\n\t", "a\r\n1\r\n  ", "a\n1\n\n ", "a,b\n1,2\n  ", "a,b\r\n1,2\r\n  \r\n4,5\r\n  ",
+                "a,b\n1,2\n  ,", "a,b,c\n1,2,3\n  ,")) {
+    expect_rows_like_readr(csv_text(txt))
+  }
+  for (txt in c("a\tb\n1\t2\n\t", "a\tb\n1\t2\n \t ", "a\tb\n1\t2\n  ", "a\tb\tc\n1\t2\t3\n\t")) {
+    expect_rows_like_readr(csv_text(txt), delim = "\t")
+  }
+  # a limit that stops before the last line doesn't keep anything
+  f <- csv_text("a\n1\n2\n  ")
+  expect_identical(collect(read_csv_gpu(f, n_max = 2, lazy = FALSE))$a, c(1, 2))
+})
+
+test_that("a line that is only a quoted blank text is skipped, which readr does not", {
+  skip_if_no_gpu()
+  # libcudf takes the quotes off `""` and `"  "`: such a line can't be told from a blank one
+  f <- csv_text("a,b\n1,2\n\"\"\n\"  \"\n3,4\n")
+  expect_identical(collect(read_csv_gpu(f, lazy = FALSE))$a, c(1, 3))
+  # (readr: 1, NA, NA, 3.) In a file of one column `""` is a row, as in readr
+  g <- csv_text("a\n1\n\n\"\"\n\"  \"\n2\n")
+  expect_identical(collect(read_csv_gpu(g, lazy = FALSE))$a, c(1, NA, 2))
+})
+
+test_that("a file ending in a quote that opens a field is refused before libcudf reads it", {
+  # (no GPU: the check runs in R, and libcudf faults on such a file)
+  for (txt in c("a,b\n1,x\n2,\"", "a,b\n1,x\n\"", "\"", "\xef\xbb\xbf\"")) {
+    err <- tryCatch(head_of(txt), error = function(e) e)
+    expect_s3_class(err, "cuplyr_error_csv_invalid")
+  }
+  # a quote that closes a field, or follows anything else, is fine
+  expect_identical(head_of("a,b\n1,\"x,\"")$fields, c("a", "b"))
+  expect_identical(head_of("a,\"b\n,\"")$fields, c("a", "b\n,"))
+  expect_identical(head_of("a,b\n1,x\"")$fields, c("a", "b"))
+  expect_identical(head_of("a,b\n1, \"")$fields, c("a", "b"))
+  # with no quoting, a quote is text
+  expect_identical(head_of("a,b\n1,\"", quote = "")$fields, c("a", "b"))
+  # the check looks past the first window of the file
+  long <- paste0("a,b\n", strrep("1,\"x\ny\"\n", 2e5), "2,\"")
+  expect_error(head_of(long), class = "cuplyr_error_csv_invalid")
+})
+
+test_that("a lone quote with spaces around it, and stray quotes inside quotes, read as readr reads them", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  f <- csv_text("a,b\n1, \" \n2,\t\"\t\n3, \"x\"y\"\n4, \"\"\"y\"\"\" \n5,\"\"\"z\"\"\"\n")
+  want <- readr_chr(f, delim = ",")
+  for (lazy in c(FALSE, TRUE)) {
+    got <- collect(read_csv_gpu(f, col_types = c(a = "character", b = "character"), lazy = lazy))
+    expect_identical(got$b, want$b)
+  }
+  # quoted text inside a quoted field between spaces: the inner quotes go too (readr keeps them)
+  g <- csv_text("a,b\n1,\" \"\"x\"\" \"\n")
+  expect_identical(collect(read_csv_gpu(g, lazy = FALSE))$b, "x")
+  # another quote character, which is special in a regex
+  h <- csv_text("a|b\n1| *x**y* \n2| * \n")
+  expect_identical(collect(read_csv_gpu(h, delim = "|", quote = "*", lazy = FALSE))$b, c("x*y", NA))
+})
+
+test_that("a declared integer reads a lone minus sign as 0, as readr does", {
+  skip_if_no_gpu()
+  f <- csv_text("a\n-\n1\n -1\n")
+  expect_no_warning(got <- collect(read_csv_gpu(f, col_types = c(a = "integer"), lazy = FALSE)))
+  expect_identical(got$a, c(0L, 1L, -1L))
 })
 
 test_that("a row with more fields than the header keeps the first ones, and an empty file is an error", {

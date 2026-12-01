@@ -66,12 +66,12 @@ gpu_csv_guess_rows <- function(rows, guess_max) {
     .Call(.cuplyr_native$`_cuplyr_gpu_csv_guess_rows`, rows, guess_max)
 }
 
-gpu_csv_read <- function(path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_csv_read`, path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal)
+gpu_csv_read <- function(path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal, crlf, open_end) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_csv_read`, path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal, crlf, open_end)
 }
 
-gpu_csv_sample <- function(path, names, use_cols, header, skiprows, nrows, delim, quote, na, guess_max) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_csv_sample`, path, names, use_cols, header, skiprows, nrows, delim, quote, na, guess_max)
+gpu_csv_sample <- function(path, names, use_cols, header, skiprows, nrows, delim, quote, na, guess_max, crlf, open_end) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_csv_sample`, path, names, use_cols, header, skiprows, nrows, delim, quote, na, guess_max, crlf, open_end)
 }
 
 gpu_parquet_probe <- function(paths) {

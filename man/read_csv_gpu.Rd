@@ -129,11 +129,16 @@ column and warns; here the extra fields are dropped and nothing is said.
 \item A file with no row at all (empty, or only blank lines, or nothing after
 \code{skip}) is an error of class \code{cuplyr_error_csv_invalid}; readr gives a table
 with no rows and no columns.
-\item A line of only spaces or tabs is skipped, like a blank line, as in readr.
-So is a row whose first field is only spaces or tabs (\code{"  "} quoted too)
-and whose other fields are all empty, as in \verb{  ,}: libcudf cannot tell it
-from a line of spaces, and readr keeps it as a row of \code{NA}. The other
-fields looked at are those of the columns read, the second and the last.
+\item A line of only spaces or tabs is skipped, like a blank line, as in readr,
+whatever the delimiter (a line of only tabs in a tab-delimited file too),
+and a line with a delimiter in it, such as \verb{  ,}, is a row of \code{NA}, as in
+readr. Which rows a read returns never depends on the columns it reads.
+What differs: a line that is only a quoted empty or blank text (\code{""},
+\code{"  "}) is skipped in a file of several columns, and \code{"  "} in a file of
+one column (readr reads a row of \code{NA}). Whether a line ends in CR LF is
+taken from the header's line end, so in a file that mixes line ends a line
+of spaces ending in CR LF under a header ending in LF is a row of \code{NA}, and
+a line \verb{  ,} ending in LF under a header ending in CR LF is skipped.
 \item A quote opens a quoted field only as the first byte of a field, as in readr's
 data rows and libcudf (\verb{5" pipe} is plain text). In the header, or a line
 \code{skip} skips, readr takes any quote as the start of a quoted field that runs
@@ -142,14 +147,22 @@ to the next one (to the end of the file if none follows: a header with
 there is plain text as well. Spaces before a quoted field and after its
 closing quote are dropped and the quotes taken off, as readr does, but a
 delimiter or a line end inside a field that starts after a space ends the
-field or the record: put the quote first.
+field or the record: put the quote first. A lone quote between spaces (a
+ditto mark, \verb{socks, "}) is an empty field, so \code{NA}, as in readr. A quoted
+field whose text is itself a quoted text with spaces around it
+(\verb{" ""x"" "}) loses those inner quotes too: it reads as \code{x}, readr's is
+\code{"x"}.
+\item A file whose last byte is a quote that opens a field (\verb{2,"}, a file cut
+short) is an error of class \code{cuplyr_error_csv_invalid}; readr reads that
+field as \code{NA}.
 \item A lazy table does not use a reader filter: libcudf's CSV reader has none,
 so a \code{filter()} runs on the GPU after the read. Column pruning does reach
 the reader.
 \item The \code{print()} and \code{glimpse()} of a lazy table over a file of at most
 128 MB read its first rows, and do not know its row count (\verb{??}); a
 larger file prints its columns only. \code{dim()} of a lazy table reads one
-column of the file (a text one if it has one).
+column of the file (a text one if it has one), and the first two, which
+tell a blank line from a row.
 }
 }
 
