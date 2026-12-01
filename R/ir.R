@@ -3449,15 +3449,25 @@ ir_parse_when_reduce <- function(expr, env, schema, fn_name) {
 #'
 #' @param raw_expr A language object (not a quosure)
 #' @param env The environment to evaluate against
+#' @param schema The running schema: an argument that reads one of its columns
+#'   is not a constant (`ok = FALSE`)
+#' @param allow_int64 Keep an integer64 value instead of declining it
 #'
 #' @return `list(ok = <logical>, value = <the evaluated R value, or NULL>)`
 #' @keywords internal
-ir_eval_constant <- function(raw_expr, env, allow_int64 = FALSE) {
+ir_eval_constant <- function(raw_expr, env, schema, allow_int64 = FALSE) {
   if (ir_fold_reaches_mask(raw_expr)) {
     return(list(ok = FALSE, value = NULL))
   }
+  # (#223) dplyr's data mask reads a column before an environment variable of
+  # the same name, so an argument that reads one is not a constant: dplyr
+  # evaluates it. (A literal needs no walk; `.env$x` is no column read.)
+  if (is.language(raw_expr) && expr_has_column_ref(raw_expr, schema)) {
+    return(list(ok = FALSE, value = NULL))
+  }
   # (F83: a pure call that warns is dplyr's, see ir_fold_eval())
-  got <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(raw_expr, env)))
+  # An empty mask, so `.env$x` resolves to the environment.
+  got <- ir_fold_eval(rlang::eval_tidy(raw_expr, data = list(), env = env))
   if (is.null(got) || !is.null(got$declined)) {
     return(list(ok = FALSE, value = NULL))
   }
@@ -3486,7 +3496,7 @@ ir_na_flag_value <- function(raw_expr, env, schema) {
   if (expr_has_column_ref(raw_expr, schema)) {
     return(NULL)
   }
-  evaluated <- ir_eval_constant(raw_expr, env)
+  evaluated <- ir_eval_constant(raw_expr, env, schema)
   value <- evaluated$value
   if (!evaluated$ok || !is.logical(value) || length(value) != 1L || is.na(value)) {
     return(NULL)
@@ -3549,7 +3559,7 @@ ir_parse_shift_call <- function(expr, env, schema, fn_name) {
   n_value <- 1L
   # presence by name: `n = NULL` is dplyr's error, not the default
   if (ir_arg_supplied(present_args, "n")) {
-    n_eval <- ir_eval_constant(present_args$n, env)
+    n_eval <- ir_eval_constant(present_args$n, env, schema)
     n_val <- n_eval$value
     # A Period/Duration `n` is dplyr's error to raise (F48): CPU
     if (!n_eval$ok || is_timespan_value(n_val) || !is.numeric(n_val) || length(n_val) != 1 ||
@@ -3562,7 +3572,7 @@ ir_parse_shift_call <- function(expr, env, schema, fn_name) {
   default_ir <- NULL
   if (!is.null(present_args$default)) {
     # (#74) an integer64 default is read here, for an integer64 `x` only
-    default_eval <- ir_eval_constant(present_args$default, env, allow_int64 = TRUE)
+    default_eval <- ir_eval_constant(present_args$default, env, schema, allow_int64 = TRUE)
     if (!default_eval$ok) {
       return(NULL)  # non-constant default: not implemented this wave
     }
@@ -3649,7 +3659,7 @@ ir_parse_first_last_nth <- function(expr, env, schema, fn_name) {
     if (is.null(present_args$n)) {
       return(NULL)
     }
-    n_eval <- ir_eval_constant(present_args$n, env)
+    n_eval <- ir_eval_constant(present_args$n, env, schema)
     n_val <- n_eval$value
     if (!n_eval$ok || is_timespan_value(n_val) || !is.numeric(n_val) || length(n_val) != 1 ||
         is.na(n_val) || n_val != round(n_val) || n_val == 0) {
@@ -4277,7 +4287,7 @@ ir_parse_roll_call <- function(expr, env, schema, fn_name) {
     return(NULL)
   }
 
-  n_value <- ir_parse_roll_window_width(present_args$n, env)
+  n_value <- ir_parse_roll_window_width(present_args$n, env, schema)
   if (is.null(n_value)) {
     return(NULL)
   }
@@ -4333,31 +4343,31 @@ ir_parse_froll_call <- function(expr, env, schema, dt_fn_name) {
   }
 
   if (!is.null(present_args$align)) {
-    align_eval <- ir_eval_constant(present_args$align, env)
+    align_eval <- ir_eval_constant(present_args$align, env, schema)
     if (!align_eval$ok || !identical(align_eval$value, "right")) {
       return(NULL)  # align="left"/"center": not implemented this wave
     }
   }
   if (!is.null(present_args$fill)) {
-    fill_eval <- ir_eval_constant(present_args$fill, env)
+    fill_eval <- ir_eval_constant(present_args$fill, env, schema)
     if (!fill_eval$ok || length(fill_eval$value) != 1 || !is.na(fill_eval$value)) {
       return(NULL)  # a non-NA fill: not implemented this wave
     }
   }
   if (!is.null(present_args$adaptive)) {
-    adaptive_eval <- ir_eval_constant(present_args$adaptive, env)
+    adaptive_eval <- ir_eval_constant(present_args$adaptive, env, schema)
     if (!adaptive_eval$ok || !isFALSE(adaptive_eval$value)) {
       return(NULL)  # adaptive=TRUE (per-row window vector): not implemented this wave
     }
   }
   if (!is.null(present_args$partial)) {
-    partial_eval <- ir_eval_constant(present_args$partial, env)
+    partial_eval <- ir_eval_constant(present_args$partial, env, schema)
     if (!partial_eval$ok || !isFALSE(partial_eval$value)) {
       return(NULL)  # partial=TRUE: different windowing semantics, not implemented this wave
     }
   }
   if (!is.null(present_args$give.names)) {
-    give_names_eval <- ir_eval_constant(present_args$give.names, env)
+    give_names_eval <- ir_eval_constant(present_args$give.names, env, schema)
     if (!give_names_eval$ok || !isFALSE(give_names_eval$value)) {
       return(NULL)  # give.names=TRUE: changes return shape entirely, not implemented this wave
     }
@@ -4369,7 +4379,7 @@ ir_parse_froll_call <- function(expr, env, schema, dt_fn_name) {
     return(NULL)
   }
 
-  n_value <- ir_parse_roll_window_width(present_args$n, env)
+  n_value <- ir_parse_roll_window_width(present_args$n, env, schema)
   if (is.null(n_value)) {
     return(NULL)
   }
@@ -4388,8 +4398,8 @@ ir_parse_froll_call <- function(expr, env, schema, dt_fn_name) {
 # vector-`n` case that would otherwise reach here, and `length(...) != 1`
 # rejects it defensively too). Returns an integer scalar, or `NULL` (not
 # implemented this wave / not a constant).
-ir_parse_roll_window_width <- function(n_expr, env) {
-  n_eval <- ir_eval_constant(n_expr, env)
+ir_parse_roll_window_width <- function(n_expr, env, schema) {
+  n_eval <- ir_eval_constant(n_expr, env, schema)
   n_val <- n_eval$value
   if (!n_eval$ok || is_timespan_value(n_val) || !is.numeric(n_val) || length(n_val) != 1 ||
       is.na(n_val) || n_val != round(n_val) || n_val < 1) {
@@ -4455,7 +4465,7 @@ ir_parse_ntile <- function(expr, env, schema) {
   if (is.null(present_args$n)) {
     return(NULL)  # n is mandatory (no default); dplyr itself errors here
   }
-  n_eval <- ir_eval_constant(present_args$n, env)
+  n_eval <- ir_eval_constant(present_args$n, env, schema)
   n_val <- n_eval$value
   if (!n_eval$ok || is_timespan_value(n_val) || !is.numeric(n_val) || length(n_val) != 1 ||
       is.na(n_val) || n_val != round(n_val) || n_val <= 0) {
@@ -7106,7 +7116,7 @@ ir_parse_nchar <- function(expr, env, schema) {
     return(NULL)
   }
   if (ir_arg_supplied(present_args, "type")) {
-    type_eval <- ir_eval_constant(present_args$type, env)
+    type_eval <- ir_eval_constant(present_args$type, env, schema)
     if (!type_eval$ok || !identical(type_eval$value, "chars")) {
       return(NULL)  # type = "bytes"/"width": not implemented this wave
     }
@@ -7154,8 +7164,8 @@ ir_parse_substr <- function(expr, env, schema) {
     return(NULL)
   }
 
-  start_eval <- ir_eval_constant(present_args$start, env)
-  stop_eval <- ir_eval_constant(present_args$stop, env)
+  start_eval <- ir_eval_constant(present_args$start, env, schema)
+  stop_eval <- ir_eval_constant(present_args$stop, env, schema)
   if (!start_eval$ok || !stop_eval$ok) {
     return(NULL)
   }
@@ -7205,7 +7215,7 @@ ir_parse_trimws <- function(expr, env, schema) {
 
   which_val <- "both"
   if (!is.null(present_args$which)) {
-    which_eval <- ir_eval_constant(present_args$which, env)
+    which_eval <- ir_eval_constant(present_args$which, env, schema)
     if (!which_eval$ok || !is.character(which_eval$value) || length(which_eval$value) < 1) {
       return(NULL)
     }
@@ -7278,11 +7288,7 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
   if (!is_paste0) {
     controls <- c("sep", controls)
     if ("sep" %in% arg_names) {
-      # a column of that name wins over an environment variable
-      if (expr_has_column_ref(present_args[["sep"]], schema)) {
-        return(NULL)
-      }
-      sep_eval <- ir_eval_constant(present_args[["sep"]], env)
+      sep_eval <- ir_eval_constant(present_args[["sep"]], env, schema)
       if (!sep_eval$ok || !is.character(sep_eval$value) || length(sep_eval$value) != 1 ||
           is.na(sep_eval$value)) {
         return(NULL)
@@ -7346,7 +7352,7 @@ ir_parse_grepl <- function(expr, env, schema) {
     return(NULL)
   }
 
-  pattern_eval <- ir_eval_constant(present_args$pattern, env)
+  pattern_eval <- ir_eval_constant(present_args$pattern, env, schema)
   if (!pattern_eval$ok || !is.character(pattern_eval$value) ||
       length(pattern_eval$value) != 1 || is.na(pattern_eval$value)) {
     return(NULL)
@@ -7354,7 +7360,7 @@ ir_parse_grepl <- function(expr, env, schema) {
 
   fixed_val <- FALSE
   if (!is.null(present_args$fixed)) {
-    fixed_eval <- ir_eval_constant(present_args$fixed, env)
+    fixed_eval <- ir_eval_constant(present_args$fixed, env, schema)
     if (!fixed_eval$ok || !is.logical(fixed_eval$value) || length(fixed_eval$value) != 1 ||
         is.na(fixed_eval$value)) {
       return(NULL)
@@ -7401,12 +7407,12 @@ ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
     return(NULL)
   }
 
-  pattern_eval <- ir_eval_constant(present_args$pattern, env)
+  pattern_eval <- ir_eval_constant(present_args$pattern, env, schema)
   if (!pattern_eval$ok || !is.character(pattern_eval$value) ||
       length(pattern_eval$value) != 1 || is.na(pattern_eval$value)) {
     return(NULL)
   }
-  repl_eval <- ir_eval_constant(present_args$replacement, env)
+  repl_eval <- ir_eval_constant(present_args$replacement, env, schema)
   if (!repl_eval$ok || !is.character(repl_eval$value) ||
       length(repl_eval$value) != 1 || is.na(repl_eval$value)) {
     return(NULL)
@@ -7414,7 +7420,7 @@ ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
 
   fixed_val <- FALSE
   if (!is.null(present_args$fixed)) {
-    fixed_eval <- ir_eval_constant(present_args$fixed, env)
+    fixed_eval <- ir_eval_constant(present_args$fixed, env, schema)
     if (!fixed_eval$ok || !is.logical(fixed_eval$value) || length(fixed_eval$value) != 1 ||
         is.na(fixed_eval$value)) {
       return(NULL)
@@ -7464,7 +7470,7 @@ ir_parse_starts_ends_with <- function(expr, env, schema, fn_name) {
     return(NULL)
   }
 
-  target_eval <- ir_eval_constant(present_args[[target_name]], env)
+  target_eval <- ir_eval_constant(present_args[[target_name]], env, schema)
   if (!target_eval$ok || !is.character(target_eval$value) ||
       length(target_eval$value) != 1 || is.na(target_eval$value)) {
     return(NULL)

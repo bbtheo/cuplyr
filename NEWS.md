@@ -1,5 +1,12 @@
 # cuplyr (development version)
 
+* `grepl()`, `sub()`, `gsub()`, `trimws()`, `substr()`, `nchar()`, `startsWith()`,
+  `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()` and the rolling-window
+  functions read a column named like an environment variable in their control
+  arguments (`pattern`, `replacement`, `which`, `start`, `n`, `default`, ...)
+  as dplyr does, instead of using the environment variable; `.env$name` still
+  reads the variable (#223).
+
 * `bind_rows()`, the set operations (`union_all()`, `union()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) and the joins that combine a `Date`
   with a `POSIXct` give `NA` for a `Date` before the year 0 or after 9999, as
