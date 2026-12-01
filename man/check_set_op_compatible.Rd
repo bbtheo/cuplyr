@@ -39,8 +39,9 @@ This function adds the column-count/name-set checks and its own
 verb-specific ("\code{x} and \code{y} are not compatible.", bulleted) error
 formatting on top of the shared ladder. A \code{Date}-vs-\code{POSIXct} column
 promotes to \code{POSIXct} on the GPU (\code{gpu_cast_column()}'s timestamp
-targets), except next to a non-UTC \code{POSIXct}, where the \code{Date} becomes
-local midnight of that zone: \verb{$needs_fallback} is then \code{TRUE}, as it is
-for duplicated column names.
+targets; a \code{Date} outside years 0-9999 becomes \code{NA}, as in vctrs), except
+next to a non-UTC \code{POSIXct}, where the \code{Date} becomes local midnight of
+that zone: \verb{$needs_fallback} is then \code{TRUE}, as it is for duplicated column
+names.
 }
 \keyword{internal}
