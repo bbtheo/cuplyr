@@ -1,5 +1,9 @@
 # cuplyr (development version)
 
+* `second()` from lubridate on a POSIXct column gives lubridate's value: a
+  double that keeps the fractional seconds (`59.25`, not `59L`), also before
+  1970; on a Date it is a double `0` (#197).
+
 * `inner_join()` and the other joins with a non-equi condition (`>=`, `<=`,
   `between()`, `within()`, `overlaps()`) match a `NaN` key to a `NaN` key under
   `na_matches = "na"`, as dplyr does; they never matched a `NaN` key (#67).

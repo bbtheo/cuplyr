@@ -802,7 +802,7 @@ inline cudf::data_type resolve_static_type(Rcpp::List node, const eval_ctx& ctx)
     if (op == "as_posixct") return cudf::data_type{cudf::type_id::TIMESTAMP_MICROSECONDS};
 
     // F50: as.numeric() of a factor's codes.
-    if (op == "cast_float64") return cudf::data_type{cudf::type_id::FLOAT64};
+    if (op == "cast_float64" || op == "second_dbl") return cudf::data_type{cudf::type_id::FLOAT64};
 
     // %in%'s first argument type, or any other unrecognized op: safe FLOAT64
     // default (matches ir_infer_type()'s bare-NA-in-isolation fallback).
@@ -3489,6 +3489,27 @@ inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ct
         Rcpp::CharacterVector levels = Rf_isNull(lev_value) ? Rcpp::CharacterVector(0)
                                                             : Rcpp::CharacterVector(lev_value);
         return decode_codes_to_labels(x_col, levels);
+    }
+
+    // ---- second_dbl(x) (#197): lubridate::second() of a POSIXct, R's
+    // as.POSIXlt()$sec: a double, `(floor(d) %% 60) + (d - floor(d))` for the
+    // instant d in seconds. d is computed as collect() does (int64 microseconds
+    // to double, then true division by 1e6) so the value is bit-for-bit what R
+    // gives on the collected column. Nulls stay null. ----
+    if (op == "second_dbl") {
+        Rcpp::List x_node = args[0];
+        cudf::size_type x_idx = materialize(x_node, ctx);
+        cudf::column_view x_col = ctx.cols[x_idx];
+        const cudf::data_type f64{cudf::type_id::FLOAT64};
+        auto us = cudf::bit_cast(x_col, cudf::data_type{cudf::type_id::INT64});
+        auto usd = cudf::cast(us, f64);
+        cudf::numeric_scalar<double> million(1e6, true);
+        cudf::numeric_scalar<double> sixty(60.0, true);
+        auto d = cudf::binary_operation(usd->view(), million, cudf::binary_operator::TRUE_DIV, f64);
+        auto fl = cudf::unary_operation(d->view(), cudf::unary_operator::FLOOR);
+        auto frac = cudf::binary_operation(d->view(), fl->view(), cudf::binary_operator::SUB, f64);
+        auto whole = cudf::binary_operation(fl->view(), sixty, cudf::binary_operator::PYMOD, f64);
+        return cudf::binary_operation(whole->view(), frac->view(), cudf::binary_operator::ADD, f64);
     }
 
     // ---- cast_float64(x) (F50): as.numeric() of a factor's codes; nulls kept ----

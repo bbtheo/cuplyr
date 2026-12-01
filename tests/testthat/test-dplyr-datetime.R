@@ -399,22 +399,15 @@ test_that("year()/month()/etc. nest correctly inside a larger filter() AST", {
   })
 })
 
-test_that("second() truncates fractional seconds natively (documented divergence)", {
+test_that("second() keeps the fractional seconds, as a double (#197)", {
   skip_if_no_gpu()
   skip_if_no_lubridate()
 
-  # KNOWN, DOCUMENTED DIVERGENCE (see ir_parse_lubridate_accessor()'s own
-  # docs, R/ir.R): lubridate::second() returns a FRACTIONAL value for a
-  # sub-second-precision POSIXct (verified empirically: second() on
-  # 13:45:30.75 is 30.75, not 30). cuDF's SECOND component is always a whole
-  # integer. This is a real, accepted divergence for sub-second input,
-  # scoped out of native support this wave -- pinned explicitly here rather
-  # than silently passing or silently failing.
   dt <- as.POSIXct("2024-01-01 13:45:30.75", tz = "UTC")
   expect_equal(lubridate::second(dt), 30.75)
 
   df <- tibble::tibble(dt = dt)
   result <- collect(tbl_gpu(df) |> dplyr::mutate(se = lubridate::second(dt)))
-  expect_equal(result$se, 30L)
-  expect_false(isTRUE(all.equal(result$se, lubridate::second(dt))))
+  expect_identical(result$se, 30.75)
+  expect_identical(result$se, lubridate::second(dt))
 })

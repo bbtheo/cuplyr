@@ -701,7 +701,7 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
   error, not base's abs). Homonyms (`ir_shadow_homonyms`) are taken out of the
   native set: `stats::lag` (`dplyr::lag` shifts), and data.table's
   `between`/`first`/`last` and the lubridate accessors it also exports
-  (`second()` is integer there). Cost: the screen runs on every verb, so a dot
+  (`second()` is integer there, a double in lubridate). Cost: the screen runs on every verb, so a dot
   is first reduced to the names it CALLS (two `all.names()` passes, one with
   `functions = FALSE`; a column or variable is never looked up, so no promise
   bound to one is forced, as dplyr leaves it alone), and each that is checked at
@@ -923,7 +923,7 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
   package), minus `median()` of a non-double, `max()`/`min()`/`cummax()`/
   `cummin()`/unary `-` of a logical and environment values of other classes
   than Date/POSIXct. Anything else the IR parses (`ntile()`, lubridate's
-  `year()`/`month()`/`second()`/`yday()`/`wday()`, `roll_*()`) is NA-typed but
+  `year()`/`month()`/`yday()`/`wday()`, `roll_*()`) is NA-typed but
   not `maybe`, so name-only selections over it stay native. An unnamed bare
   symbol naming a `run$maybe` column sets `run$unknown_set` (it may be an
   environment value, appended, unpacked or skipped).
