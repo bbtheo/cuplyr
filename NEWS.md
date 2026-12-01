@@ -2,15 +2,17 @@
 
 * New `read_csv_gpu()` reads a CSV file on the GPU, eagerly or as a lazy scan
   that a later `select()` or `summarise()` prunes to the columns it uses
-  (`explain()` shows `csv scan:`). For a well-formed file it gives the columns
-  and values of `readr::read_csv()`: the column types are guessed from the rows
+  (`explain()` shows `csv scan:`). For most well-formed files it gives the
+  columns and values of `readr::read_csv()`: the column types are guessed from the rows
   readr samples, `col_types =` declares types by R type name, and `col_names`,
   `skip`, `n_max`, `delim`, `quote`, `na` and `decimal_mark` work as in readr,
   with doubles that have readr's bits. A value that is not of its column's type
   is `NA` with a `cuplyr_warning_csv_parse` warning. A lazy table has no reader
   filter, one file is read per call, and a column readr guesses as `number` or
-  `time` is `character`. How a file that is not well-formed reads, and the other
-  differences from readr, are in `?read_csv_gpu` (#226).
+  `time` is `character`. How a file that is not well-formed reads, the few
+  well-formed values that read differently (such as a value that begins and
+  ends with a quote and has a space at one end), and the other differences
+  from readr are in `?read_csv_gpu` (#226).
 
 * The C++ is no longer compiled when the package is installed. The package is
   pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or

@@ -242,12 +242,17 @@ with a rule that depends on the line alone, never on the plan's columns: with
 empty one as "", so a blank line is a row whose first field is only spaces or tabs and whose
 second is null (a CR LF line end adds one empty field, taken from the header's line end; a
 column past the file's is read for a two-column file); one column keeps `skip_blank_lines(true)`;
-a space or tab delimiter needs every field blank (other columns read in batches, only while
-candidates are left). The first two columns are read in the same pass as the plan's. When
+a space or tab delimiter needs every field blank (other columns read in batches of 8 doubling to 64, only while
+candidates are left). The first two columns are read in the same pass as the plan's. In a
+file with no line end after its last line, that line is a row only when it has a field for
+every column, as in readr (the last column, and the one before after a final delimiter, are
+read for it). When
 dropped lines leave fewer than `nrows`, the limit doubles. Then everything else runs on the GPU
-in this file, a slice of 2^20 rows at a time so the memory of a conversion is bounded: trim
-spaces and tabs, take off the quotes libcudf left around a field with spaces outside them
-(`clean_text()`), null the `na` strings, then convert by type. libcudf's typed parse is not
+in this file, a slice of 2^20 rows at a time so the memory of a conversion is bounded: a
+null (a field the row lacks) is "", trim spaces and tabs, take off the quotes libcudf left
+around a field with spaces outside them when every quote inside is doubled (a single one means
+libcudf already unquoted it: write.csv()'s ` "a" and "b"`) (`clean_text()`), null the `na`
+strings, then convert by type. libcudf's typed parse is not
 used because readr's differs (spaces, a text that is not of the type, `Inf`, logical
 spellings, a date that doesn't exist) and, above all, its doubles are `bsd_strtod()`'s,
 which is not correctly rounded: `to_double()` repeats its arithmetic (two integers of at most
