@@ -183,7 +183,7 @@ test_that("a lock without a readable owner is waited for, never taken over", {
   p179_use_lock(p179_lock_dir(fx))
   lock <- file.path(ev$cache, "install.lock")
   dir.create(lock, recursive = TRUE)
-  Sys.setFileTime(lock, Sys.time() - 3600)
+  Sys.setFileTime(lock, as.POSIXct("2020-01-01", tz = "UTC"))
   withr::local_options(cuplyr.install_lock_timeout = 1)
 
   expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error",

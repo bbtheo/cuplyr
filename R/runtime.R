@@ -715,7 +715,8 @@ cuplyr_pid_alive <- function(pid) {
 # is none (or it can't be read). `token` is NA in a lock written by hand.
 cuplyr_lock_owner <- function(lock) {
   path <- file.path(lock, "owner")
-  d <- if (file.exists(path)) tryCatch(read.dcf(path), error = function(e) NULL) else NULL
+  # the file can vanish between the two calls (a lock being released or moved)
+  d <- if (file.exists(path)) tryCatch(suppressWarnings(read.dcf(path)), error = function(e) NULL) else NULL
   if (is.null(d) || nrow(d) == 0L || !all(c("PID", "Host") %in% colnames(d))) {
     return(NULL)
   }
@@ -785,8 +786,9 @@ cuplyr_lock_release <- function(root, token) {
 }
 
 # Move away the lock `owner` left, whose process is gone. TRUE when the lock
-# was moved (by this call), FALSE when it is still there; an error when this
-# process can't move it.
+# was moved (by this call); FALSE when the dead owner's lock is no longer at the
+# path (another waiter moved it, and any new holder is waited for); an error
+# when it is still there and this process can't move it.
 cuplyr_lock_break <- function(root, lock, owner) {
   gone <- file.path(root, cuplyr_scratch_name("trash"))
   moved <- cuplyr_with_why(file.rename(lock, gone))
@@ -802,8 +804,8 @@ cuplyr_lock_break <- function(root, lock, owner) {
     }
     return(TRUE)
   }
-  if (!dir.exists(lock)) {
-    return(FALSE) # another waiter moved it first
+  if (!identical(cuplyr_lock_owner(lock), owner)) {
+    return(FALSE) # another waiter moved the dead lock; a new holder, if any, is waited for
   }
   cuplyr_install_abort(c(
     paste0(lock, " was left by PID ", owner$pid, " on ", owner$host,
@@ -864,17 +866,19 @@ cuplyr_lock_acquire <- function(root, token, quiet = FALSE) {
 # installs that were killed. Only their reserved names; the caller holds the
 # install lock. A claim on the lock is made without holding it and lives for a
 # moment, so a young one may be another process's in flight: it is left alone.
-# Returns the paths it removed.
+# Returns the paths it removed; one it couldn't delete is warned about instead.
 cuplyr_remove_leftovers <- function(root) {
   left <- list.files(root, pattern = cuplyr_scratch_pattern, all.files = TRUE, full.names = TRUE)
   age <- as.numeric(difftime(Sys.time(), file.mtime(left), units = "secs"))
   young <- grepl("^\\.cuplyr-lock-", basename(left)) & !is.na(age) & age < 60
   left <- left[!young]
-  if (length(left) > 0L && unlink(left, recursive = TRUE) != 0L) {
-    rlang::warn(paste0("could not remove all of ", paste(left, collapse = ", "),
+  unlink(left, recursive = TRUE)
+  kept <- file.exists(left)
+  if (any(kept)) {
+    rlang::warn(paste0("could not remove ", paste(left[kept], collapse = ", "),
                        "; the next install or cuplyr_cache_clean() tries again"))
   }
-  invisible(left)
+  invisible(left[!kept])
 }
 
 # --- preflight --------------------------------------------------------------------------
@@ -1391,7 +1395,9 @@ cuplyr_say_unused <- function(root, lock, minor, quiet) {
 #' @rdname cuplyr_backend_info
 #' @param all Remove everything cuplyr keeps in the cache (the runtime and
 #'   binding directories and the leftovers of killed installs, which are the
-#'   `.cuplyr-staging-*`, `.cuplyr-trash-*` and `.cuplyr-lock-*` directories),
+#'   `.cuplyr-staging-*`, `.cuplyr-trash-*` and `.cuplyr-lock-*` directories;
+#'   a `.cuplyr-lock-*` directory younger than 60 seconds may be another
+#'   process's claim in flight and is kept),
 #'   then the cache directory itself if that leaves it empty and it is not a
 #'   symbolic link. Other files in it are never touched. The default removes
 #'   only what no visible cuplyr installation uses: leftovers of interrupted

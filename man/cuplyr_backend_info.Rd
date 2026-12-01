@@ -15,7 +15,9 @@ cuplyr_cache_clean(all = FALSE, quiet = FALSE)
 \arguments{
 \item{all}{Remove everything cuplyr keeps in the cache (the runtime and
 binding directories and the leftovers of killed installs, which are the
-\verb{.cuplyr-staging-*}, \verb{.cuplyr-trash-*} and \verb{.cuplyr-lock-*} directories),
+\verb{.cuplyr-staging-*}, \verb{.cuplyr-trash-*} and \verb{.cuplyr-lock-*} directories;
+a \verb{.cuplyr-lock-*} directory younger than 60 seconds may be another
+process's claim in flight and is kept),
 then the cache directory itself if that leaves it empty and it is not a
 symbolic link. Other files in it are never touched. The default removes
 only what no visible cuplyr installation uses: leftovers of interrupted
