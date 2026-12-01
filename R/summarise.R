@@ -2009,7 +2009,7 @@ extract_agg_shape_param <- function(quo, schema = NULL) {
     return(extract_quantile_probs(expr, env, quo, schema))
   }
   if (identical(fn_name, "nth")) {
-    return(extract_nth_position(expr, env, quo))
+    return(extract_nth_position(expr, env, quo, schema))
   }
 
   list(quo = quo, extra = NA_real_)
@@ -2151,7 +2151,7 @@ extract_quantile_probs <- function(expr, env, quo, schema = NULL) {
 # `src/ops_window.cpp`'s existing translation for the window path).
 #
 # @keywords internal
-extract_nth_position <- function(expr, env, quo) {
+extract_nth_position <- function(expr, env, quo, schema = NULL) {
   proto <- function(x, n, order_by = NULL, default = NULL, na_rm = FALSE) NULL
   present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
   if (is.null(present)) {
@@ -2173,7 +2173,12 @@ extract_nth_position <- function(expr, env, quo) {
     stop("nth() requires `x` and `n` arguments: ", rlang::quo_text(quo), call. = FALSE)
   }
 
-  n_val <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(present_args$n, env)))$value
+  # (#223) `n` is evaluated here, outside the data mask: one that reads a
+  # column is dplyr's to evaluate, in the mask.
+  if (!is.null(schema) && is.language(present_args$n) && expr_has_column_ref(present_args$n, schema)) {
+    stop("summarise()'s nth() takes no column in `n`: ", rlang::quo_text(quo), call. = FALSE)
+  }
+  n_val <- ir_fold_eval(rlang::eval_tidy(present_args$n, data = list(), env = env))$value
   ir_check_timespan_lit(n_val)  # F48: a Period/Duration `n`: CPU (parseable pre-pass)
   if (is.null(n_val) || !is.numeric(n_val) || inherits(n_val, "integer64") ||
       length(n_val) != 1 || is.na(n_val) || n_val != round(n_val) || n_val == 0) {

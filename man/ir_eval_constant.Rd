@@ -4,24 +4,29 @@
 \alias{ir_eval_constant}
 \title{Evaluate a raw (unparsed) expression as a constant in \code{env}}
 \usage{
-ir_eval_constant(raw_expr, env, allow_int64 = FALSE)
+ir_eval_constant(raw_expr, env, schema, allow_int64 = FALSE)
 }
 \arguments{
 \item{raw_expr}{A language object (not a quosure)}
 
 \item{env}{The environment to evaluate against}
+
+\item{schema}{The running schema: an argument that reads one of its columns
+is not a constant (\code{ok = FALSE})}
+
+\item{allow_int64}{Keep an integer64 value instead of declining it}
 }
 \value{
 \verb{list(ok = <logical>, value = <the evaluated R value, or NULL>)}
 }
 \description{
-No data mask is supplied, so a genuine column reference (or anything
-else that isn't resolvable from \code{env} alone) raises an ordinary R
-error, caught here and reported as "not a constant" (\code{ok = FALSE})
-rather than propagating -- the same "no data mask" trick
-\code{resolve_slice_dots()} (\code{R/slice.R}) already relies on to distinguish
-plain R values from column references. An integer64 value is \code{ok = FALSE},
-and so, unevaluated, is a call that reaches the data mask by name
-(\code{expr_reaches_mask()}).
+dplyr's data mask reads a column before an environment variable of the same
+name, so an expression that reads a column of \code{schema}
+(\code{expr_has_column_ref()}) is not a constant: \code{ok = FALSE}, unevaluated. The
+rest is evaluated against an empty data mask, so \code{.env$x} reads \code{env} and
+anything else that \code{env} cannot resolve raises an ordinary R error, caught
+here and reported as \code{ok = FALSE} rather than propagating. An integer64
+value is \code{ok = FALSE}, and so, unevaluated, is a call that reaches the data
+mask by name (\code{expr_reaches_mask()}).
 }
 \keyword{internal}

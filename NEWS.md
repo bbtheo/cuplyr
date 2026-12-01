@@ -1,5 +1,16 @@
 # cuplyr (development version)
 
+* `grepl()`, `sub()`, `gsub()`, `trimws()`, `substr()`, `nchar()`, `startsWith()`,
+  `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()`, the rolling-window
+  functions and `slice()` give dplyr's result when an argument that sets how
+  they work (`pattern`, `replacement`, `which`, `start`, `n`, `default`, ...)
+  reads a column named like an environment variable: such a call now runs
+  through dplyr, which reads the column, instead of using the variable.
+  `.env$name` in these arguments now stays on the GPU and reads the variable.
+  `trimws(which = )` with a vector that is not one string or
+  `c("both", "left", "right")` raises dplyr's error instead of using its first
+  element (#223).
+
 * `second()` from lubridate on a POSIXct column gives lubridate's value: a
   double that keeps the fractional seconds (`59.25`, not `59L`), also before
   1970; on a Date it is a double `0` (#197).
