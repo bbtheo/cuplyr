@@ -687,3 +687,32 @@ test_that("an install never removes the user's own files in the cache directory"
   expect_identical(readLines(file.path(ev$cache, "trash-20240115", "b.txt")), "mine")
   expect_identical(readLines(file.path(ev$cache, "notes.txt")), "mine")
 })
+
+test_that("a stale lock that can't be moved fails at once instead of spinning", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  p179_use_lock(p179_lock_dir(fx))
+  dir.create(ev$cache)
+  lock <- file.path(ev$cache, "install.lock")
+  dir.create(lock)
+  dead <- as.integer(system("sh -c 'echo $$'", intern = TRUE))
+  writeLines(c(paste("PID:", dead), paste("Host:", Sys.info()[["nodename"]])),
+             file.path(lock, "owner"))
+  Sys.chmod(ev$cache, "555")
+  withr::defer(Sys.chmod(ev$cache, "755"))
+  skip_if(file.access(ev$cache, 2L) == 0L, "the directory is writable anyway (running as root?)")
+  withr::local_options(cuplyr.install_lock_timeout = 1)
+  # a spinning loop would hang the suite; the time limit turns it into a failure
+  setTimeLimit(elapsed = 60, transient = FALSE)
+  withr::defer(setTimeLimit(elapsed = Inf))
+
+  err_clean <- expect_error(cuplyr_cache_clean(), class = "cuplyr_install_error")
+  err_install <- expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error")
+
+  for (msg in c(conditionMessage(err_clean), conditionMessage(err_install))) {
+    expect_match(msg, "install.lock", fixed = TRUE)
+    expect_no_match(msg, "time limit", ignore.case = TRUE)
+  }
+  expect_true(dir.exists(lock))
+})
