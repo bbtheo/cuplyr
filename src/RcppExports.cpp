@@ -163,6 +163,27 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_csv_read
+SEXP gpu_csv_read(std::string path, CharacterVector names, CharacterVector use_cols, CharacterVector targets, bool header, double skiprows, double nrows, std::string delim, std::string quote, CharacterVector na, std::string decimal);
+RcppExport SEXP _cuplyr_gpu_csv_read(SEXP pathSEXP, SEXP namesSEXP, SEXP use_colsSEXP, SEXP targetsSEXP, SEXP headerSEXP, SEXP skiprowsSEXP, SEXP nrowsSEXP, SEXP delimSEXP, SEXP quoteSEXP, SEXP naSEXP, SEXP decimalSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type names(namesSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type use_cols(use_colsSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type targets(targetsSEXP);
+    Rcpp::traits::input_parameter< bool >::type header(headerSEXP);
+    Rcpp::traits::input_parameter< double >::type skiprows(skiprowsSEXP);
+    Rcpp::traits::input_parameter< double >::type nrows(nrowsSEXP);
+    Rcpp::traits::input_parameter< std::string >::type delim(delimSEXP);
+    Rcpp::traits::input_parameter< std::string >::type quote(quoteSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type na(naSEXP);
+    Rcpp::traits::input_parameter< std::string >::type decimal(decimalSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_csv_read(path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_parquet_probe
 List gpu_parquet_probe(CharacterVector paths);
 RcppExport SEXP _cuplyr_gpu_parquet_probe(SEXP pathsSEXP) {
@@ -1213,6 +1234,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_frame_find", (DL_FUNC) &_cuplyr_gpu_frame_find, 3},
     {"_cuplyr_gpu_env_kind", (DL_FUNC) &_cuplyr_gpu_env_kind, 2},
     {"_cuplyr_gpu_scope_depth", (DL_FUNC) &_cuplyr_gpu_scope_depth, 0},
+    {"_cuplyr_gpu_csv_read", (DL_FUNC) &_cuplyr_gpu_csv_read, 11},
     {"_cuplyr_gpu_parquet_probe", (DL_FUNC) &_cuplyr_gpu_parquet_probe, 1},
     {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 7},
     {"_cuplyr_gpu_parquet_write", (DL_FUNC) &_cuplyr_gpu_parquet_write, 8},

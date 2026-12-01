@@ -61,6 +61,10 @@ gpu_scope_depth <- function() {
     .Call(`_cuplyr_gpu_scope_depth`)
 }
 
+gpu_csv_read <- function(path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal) {
+    .Call(`_cuplyr_gpu_csv_read`, path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal)
+}
+
 gpu_parquet_probe <- function(paths) {
     .Call(`_cuplyr_gpu_parquet_probe`, paths)
 }

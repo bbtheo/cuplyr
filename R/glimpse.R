@@ -69,7 +69,7 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
     if (identical(kind, "other")) {
       # a plan over a parquet file (F85) is never run to print it
       glimpse_lazy_failure(x, NULL, paste0("Lazy: ", n_ops, " pending step", if (n_ops != 1L) "s",
-                                           " over a parquet file; not run for this preview\n"))
+                                           " over a file; not run for this preview\n"))
       return(invisible(x))
     }
     lazy_line <- paste0("Lazy: ", n_ops, " pending step", if (n_ops != 1L) "s",
@@ -93,7 +93,7 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
     if (is.null(res)) {
       # (the file's first row groups are large: not read for a preview)
       glimpse_lazy_failure(x, NULL, paste0("Lazy: ", n_ops, " pending step", if (n_ops != 1L) "s",
-                                           " over a parquet file; not run for this preview\n"))
+                                           " over a file; not run for this preview\n"))
       return(invisible(x))
     }
     materialized <- res
@@ -105,7 +105,7 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
   lvls <- levels_by_position(materialized$schema)
   types <- schema_type_abbr(materialized$schema, materialized[["unspecified"]], lvls)
 
-  cat("Rows: ", format(dims[1], big.mark = ","), "\n", sep = "")
+  cat("Rows: ", if (is.na(dims[1])) "??" else format(dims[1], big.mark = ","), "\n", sep = "")
   cat("Columns: ", dims[2], "\n", sep = "")
   cat(lazy_line)
 

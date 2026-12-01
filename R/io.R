@@ -115,6 +115,16 @@ parquet_scan_may_round <- function(scan) {
         c("DECIMAL32", "DECIMAL64", "DECIMAL128", "TIMESTAMP_NANOSECONDS"))
 }
 
+# Can a read of `scan`, of either format, signal (a warning)? A CSV read warns
+# for a value that isn't of its column's type, so any column that isn't text can.
+scan_read_may_signal <- function(scan) {
+  if (identical(scan$format, "csv")) {
+    cols <- scan$columns %||% scan$file_names
+    return(any(scan$file_types[match(cols, scan$file_names)] != "STRING"))
+  }
+  parquet_scan_may_round(scan)
+}
+
 # -----------------------------------------------------------------------------
 # The footer
 # -----------------------------------------------------------------------------
@@ -557,6 +567,9 @@ parquet_make_scan <- function(paths, columns) {
 # read returns. `scan$limit` (a preview) reads only that many rows.
 # @return the pointer to the GPU table
 lower_scan <- function(scan, schema) {
+  if (identical(scan$format, "csv")) {
+    return(csv_lower_scan(scan, schema))
+  }
   paths <- scan$paths
   infos <- parquet_probe(paths)
   want <- list(names = scan$file_names, types = scan$file_types, meta = scan$meta)
@@ -896,7 +909,10 @@ plan_scan_kind <- function(node, projection_only) {
   while (!is.null(node)) {
     type <- .subset2(node, "type")
     if (identical(type, "source")) {
-      if (is.null(.subset2(node, "scan"))) return(NULL)
+      scan <- .subset2(node, "scan")
+      if (is.null(scan)) return(NULL)
+      # (a CSV file has no footer to say how much a preview reads: a small file is read, a big one is not)
+      if (identical(.subset2(scan, "format"), "csv") && !csv_preview_ok(scan)) projection_only <- FALSE
       return(if (projection_only) "projection" else "other")
     }
     if (identical(type, "join")) {
@@ -931,7 +947,11 @@ scan_of_projection <- function(x) {
 
 # Rows of the file(s) behind a "projection" plan, from the footer alone.
 scan_footer_nrow <- function(x) {
-  parquet_nrow(scan_of_projection(x)$paths)
+  scan <- scan_of_projection(x)
+  if (identical(scan$format, "csv")) {
+    return(NA_integer_)
+  }
+  parquet_nrow(scan$paths)
 }
 
 # libcudf decodes whole row groups, so a preview is only as cheap as the row
@@ -947,16 +967,24 @@ scan_preview_max_bytes <- 128 * 1024^2
 # hold those rows are large (printing a table must not read a big file); errors
 # propagate.
 scan_preview_table <- function(x, n) {
-  paths <- scan_of_projection(x)$paths
-  for (p in paths) {
-    if (!file.exists(p)) {
-      abort_parquet("not_found", sprintf("Parquet file '%s' does not exist.", p), p)
+  scan <- scan_of_projection(x)
+  paths <- scan$paths
+  if (identical(scan$format, "csv")) {
+    # (csv_lower_scan() reads the first `n` rows and raises a missing file itself)
+    if (!csv_preview_ok(scan)) {
+      return(NULL)
     }
-  }
-  widest <- tryCatch(gpu_parquet_preview_rows(paths, n, scan_preview_max_bytes),
-                     error = function(e) parquet_cpp_error(e, paths, "invalid", "read"))
-  if (widest > scan_preview_max_rows) {
-    return(NULL)
+  } else {
+    for (p in paths) {
+      if (!file.exists(p)) {
+        abort_parquet("not_found", sprintf("Parquet file '%s' does not exist.", p), p)
+      }
+    }
+    widest <- tryCatch(gpu_parquet_preview_rows(paths, n, scan_preview_max_bytes),
+                       error = function(e) parquet_cpp_error(e, paths, "invalid", "read"))
+    if (widest > scan_preview_max_rows) {
+      return(NULL)
+    }
   }
   plan <- compute_plan(x, with_scan_limit(.subset2(x, "lazy_ops"), n))
   new_tbl_gpu(ptr = plan$ptr, schema = plan$schema, exec_mode = "eager",
@@ -966,7 +994,7 @@ scan_preview_table <- function(x, n) {
 # "5,000 x 2" the way pillar::dim_desc() writes a table's dimensions.
 dim_desc_n <- function(nrow, ncol) {
   mark <- if (identical(getOption("OutDec"), ",")) "." else ","
-  paste0(formatC(nrow, big.mark = mark, format = "d"),
+  paste0(if (is.na(nrow)) "??" else formatC(nrow, big.mark = mark, format = "d"),
          if (cli::is_utf8_output()) " \u00d7 " else " x ", formatC(ncol, big.mark = mark, format = "d"))
 }
 
@@ -974,6 +1002,9 @@ dim_desc_n <- function(nrow, ncol) {
 # text, not what explain()/show_query() print, see R/plan-text.R): the file(s),
 # the columns the scan returns and, once pushed (phase B), the filter.
 scan_to_string <- function(scan, schema) {
+  if (identical(scan$format, "csv")) {
+    return(csv_scan_to_string(scan, schema))
+  }
   files <- paste(basename(scan$paths), collapse = ",")
   filt <- if (length(scan$predicates) > 0L) {
     paste0("; filter=", paste(vapply(scan$predicates, function(p) p$text %||% "?", ""), collapse = " & "))

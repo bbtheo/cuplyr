@@ -839,7 +839,8 @@ dim.tbl_gpu <- function(x) {
       }
     }
     # a bare parquet scan knows its rows from the footer (F85)
-    if (!is.null(scan <- bare_scan_of(x))) {
+    # (a CSV file has no footer: its rows are known once it is read, like those of any other plan)
+    if (!is.null(scan <- bare_scan_of(x)) && !identical(scan$format, "csv")) {
       return(c(as.integer(parquet_nrow(scan$paths)), length(current_schema(x)$names)))
     }
     return(gpu_dim(compute(x)$ptr))

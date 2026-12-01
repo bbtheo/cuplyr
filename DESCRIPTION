@@ -46,6 +46,8 @@ Suggests:
     lubridate,
     waldo,
     jsonlite,
+    readr,
+    vroom,
     withr
 VignetteBuilder: knitr
 LinkingTo:
