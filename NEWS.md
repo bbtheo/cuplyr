@@ -10,8 +10,8 @@
   is `NA` with a `cuplyr_warning_csv_parse` warning. A lazy table has no reader
   filter, one file is read per call, and a column readr guesses as `number` or
   `time` is `character`. How a file that is not well-formed reads, the few
-  well-formed values that read differently (such as a value that begins and
-  ends with a quote and has a space at one end), and the other differences
+  well-formed values that read differently (such as `"Yes" `, a quoted word
+  followed by a space, which reads as `Yes`), and the other differences
   from readr are in `?read_csv_gpu` (#226).
 
 * The C++ is no longer compiled when the package is installed. The package is

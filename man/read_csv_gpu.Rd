@@ -65,8 +65,8 @@ and always the last one), not the first rows.}
 A \code{tbl_gpu}.
 }
 \description{
-\code{read_csv_gpu()} parses a CSV file on the GPU with libcudf and, for a
-well-formed file, gives the result readr's \code{read_csv()} gives: the same column
+\code{read_csv_gpu()} parses a CSV file on the GPU with libcudf and, for most
+well-formed files, gives the result readr's \code{read_csv()} gives: the same column
 types, the same missing values, the same values (what differs, and how a file
 that is not well-formed reads, is listed under "Differences from readr").
 Like \code{\link[=tbl_gpu]{tbl_gpu()}} it respects the execution mode: a lazy table (the default)
@@ -155,7 +155,8 @@ field or the record: put the quote first. A lone quote between spaces (a
 ditto mark, \verb{socks, "}) is an empty field, so \code{NA}, as in readr.
 \item Quotes inside a value are kept, as in readr: \code{write.csv()} and
 \code{readr::write_csv()} write the value \verb{"to be" or not "to be" } as
-\verb{"""to be"" or not ""to be"" "}, which reads back as written. Two cases
+\verb{"""to be"" or not ""to be"" "}, which reads as readr reads it,
+\verb{"to be" or not "to be"} (the trailing space trimmed). Two cases
 differ. A value that begins and ends with a quote, has a space or tab
 before the first quote or after the last, and has no single quote between
 those two (doubled ones, or none) loses those two quotes, and a doubled
