@@ -346,8 +346,8 @@ test_that("summarise() with sd() matches dplyr in eager and lazy modes", {
 
   pipeline <- function(d) d |> dplyr::summarise(sd_mpg = sd(mpg))
 
-  expect_same_as_dplyr(mtcars, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline)
+  expect_same_as_dplyr_lazy(mtcars, pipeline)
 })
 
 test_that("summarise() with var() matches dplyr in eager and lazy modes", {
@@ -355,8 +355,8 @@ test_that("summarise() with var() matches dplyr in eager and lazy modes", {
 
   pipeline <- function(d) d |> dplyr::summarise(var_mpg = var(mpg))
 
-  expect_same_as_dplyr(mtcars, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline)
+  expect_same_as_dplyr_lazy(mtcars, pipeline)
 })
 
 test_that("summarise() with grouped sd()/var() matches dplyr in eager and lazy modes", {
@@ -368,8 +368,8 @@ test_that("summarise() with grouped sd()/var() matches dplyr in eager and lazy m
       dplyr::summarise(sd_mpg = sd(mpg), var_hp = var(hp), .groups = "drop")
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl")
+  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl")
 })
 
 test_that("lazy summarise() with sum() of a comparison expression matches dplyr (temp-column path)", {
@@ -382,8 +382,8 @@ test_that("lazy summarise() with sum() of a comparison expression matches dplyr 
       dplyr::summarise(high_carb = sum(carb > 3), .groups = "drop")
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl")
+  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl")
 })
 
 test_that("lazy summarise() temp-column path stays in the plan; an integer sum() breaks it", {
@@ -426,10 +426,10 @@ test_that("summarise() accepts dplyr::n() (namespaced call) in eager and lazy mo
       dplyr::summarise(count = dplyr::n(), .groups = "drop")
   }
 
-  expect_same_as_dplyr(mtcars, pipeline_ungrouped, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline_ungrouped, ignore_col_types = TRUE)
-  expect_same_as_dplyr(mtcars, pipeline_grouped, arrange_by = "cyl", ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline_grouped, arrange_by = "cyl", ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline_ungrouped)
+  expect_same_as_dplyr_lazy(mtcars, pipeline_ungrouped)
+  expect_same_as_dplyr(mtcars, pipeline_grouped, arrange_by = "cyl")
+  expect_same_as_dplyr_lazy(mtcars, pipeline_grouped, arrange_by = "cyl")
 })
 
 test_that("summarise() accepts stats::sd() (namespaced call) in eager and lazy modes", {
@@ -442,10 +442,10 @@ test_that("summarise() accepts stats::sd() (namespaced call) in eager and lazy m
       dplyr::summarise(sd_mpg = stats::sd(mpg), .groups = "drop")
   }
 
-  expect_same_as_dplyr(mtcars, pipeline_ungrouped, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline_ungrouped, ignore_col_types = TRUE)
-  expect_same_as_dplyr(mtcars, pipeline_grouped, arrange_by = "cyl", ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline_grouped, arrange_by = "cyl", ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline_ungrouped)
+  expect_same_as_dplyr_lazy(mtcars, pipeline_ungrouped)
+  expect_same_as_dplyr(mtcars, pipeline_grouped, arrange_by = "cyl")
+  expect_same_as_dplyr_lazy(mtcars, pipeline_grouped, arrange_by = "cyl")
 })
 
 # =============================================================================
@@ -461,8 +461,8 @@ test_that("summarise() accepts a compound logical sub-expression (sum(x > 3 & y 
     dplyr::summarise(d, high_carb_light = sum(carb > 3 & wt < 4))
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline)
+  expect_same_as_dplyr_lazy(mtcars, pipeline)
 })
 
 test_that("summarise() accepts a compound logical sub-expression (sum(x > 3 & y < 2)) grouped", {
@@ -474,8 +474,8 @@ test_that("summarise() accepts a compound logical sub-expression (sum(x > 3 & y 
       dplyr::summarise(high_carb_light = sum(carb > 3 & wt < 4), .groups = "drop")
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl")
+  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl")
 })
 
 test_that("summarise() accepts a math-function sub-expression (mean(sqrt(x))) ungrouped", {
@@ -485,8 +485,8 @@ test_that("summarise() accepts a math-function sub-expression (mean(sqrt(x))) un
     dplyr::summarise(d, mean_sqrt_hp = mean(sqrt(hp)))
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline)
+  expect_same_as_dplyr_lazy(mtcars, pipeline)
 })
 
 test_that("summarise() accepts a math-function sub-expression (mean(sqrt(x))) grouped", {
@@ -498,8 +498,8 @@ test_that("summarise() accepts a math-function sub-expression (mean(sqrt(x))) gr
       dplyr::summarise(mean_sqrt_hp = mean(sqrt(hp)), .groups = "drop")
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl")
+  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl")
 })
 
 test_that("summarise() accepts a modulo comparison sub-expression (sum(x %% 2 == 0)) ungrouped", {
@@ -509,8 +509,8 @@ test_that("summarise() accepts a modulo comparison sub-expression (sum(x %% 2 ==
     dplyr::summarise(d, even_carb = sum(carb %% 2 == 0))
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline)
+  expect_same_as_dplyr_lazy(mtcars, pipeline)
 })
 
 test_that("summarise() accepts a modulo comparison sub-expression (sum(x %% 2 == 0)) grouped", {
@@ -522,8 +522,8 @@ test_that("summarise() accepts a modulo comparison sub-expression (sum(x %% 2 ==
       dplyr::summarise(even_carb = sum(carb %% 2 == 0), .groups = "drop")
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl")
+  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl")
 })
 
 test_that("summarise() accepts a column-vs-column arithmetic sub-expression (mean(x / y)) ungrouped", {
@@ -533,8 +533,8 @@ test_that("summarise() accepts a column-vs-column arithmetic sub-expression (mea
     dplyr::summarise(d, power_weight = mean(hp / wt))
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline)
+  expect_same_as_dplyr_lazy(mtcars, pipeline)
 })
 
 test_that("summarise() accepts a column-vs-column arithmetic sub-expression (mean(x / y)) grouped", {
@@ -546,8 +546,8 @@ test_that("summarise() accepts a column-vs-column arithmetic sub-expression (mea
       dplyr::summarise(power_weight = mean(hp / wt), .groups = "drop")
   }
 
-  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl", ignore_col_types = TRUE)
+  expect_same_as_dplyr(mtcars, pipeline, arrange_by = "cyl")
+  expect_same_as_dplyr_lazy(mtcars, pipeline, arrange_by = "cyl")
 })
 
 test_that("summarise() falls back (rather than erroring) for a genuinely unparseable aggregation sub-expression", {

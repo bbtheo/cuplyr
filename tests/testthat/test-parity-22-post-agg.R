@@ -309,9 +309,14 @@ test_that("#22: zero-row input", {
   empty <- p22_df[0, ]
   # ungrouped: one row of empty-input values
   f124_check(empty, function(d) {
-    summarise(d, avg = sum(x) / n(), m = mean(y) + 1, lo = mean(y) - qnorm(.975) * sd(y) / sqrt(n()),
-              s = sum(x) + 1L)
+    summarise(d, avg = sum(x) / n(), m = mean(y) + 1, s = sum(x) + 1L)
   })
+  # NaN - NA: ?NA says either may result, depending on the platform. On x86 R
+  # gives NaN (mean(y) of no rows is NaN, sd(y) is NA); the GPU's is NA. Only
+  # this column is excused.
+  f124_check(empty, function(d) {
+    summarise(d, lo = mean(y) - qnorm(.975) * sd(y) / sqrt(n()))
+  }, ignore_nan = "R's NaN - NA is platform-dependent (?NA) and NaN here; the GPU gives NA")
   # grouped: no rows, the types kept
   f124_check(empty, function(d) summarise(group_by(d, g), avg = sum(x) / n(), s = sum(x) + 1L))
 })

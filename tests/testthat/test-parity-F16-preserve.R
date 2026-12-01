@@ -164,10 +164,10 @@ test_that("summarise() after filter(.preserve = TRUE) returns the empty groups",
   df <- f16p_df()
   f16p_parity(df, function(d) {
     summarise(filter(group_by(d, g), x > 3, .preserve = TRUE), n = dplyr::n(), s = sum(x))
-  }, arrange_by = "g", ignore_col_types = TRUE)
+  }, arrange_by = "g")
   f16p_parity(df, function(d) {
     summarise(dplyr::filter_out(group_by(d, g), x > 2, .preserve = TRUE), n = dplyr::n())
-  }, arrange_by = "g", ignore_col_types = TRUE)
+  }, arrange_by = "g")
 })
 
 test_that(".preserve = TRUE is a plain filter on ungrouped input", {
@@ -189,6 +189,5 @@ test_that(".drop = FALSE factor groups keep their unobserved levels either way",
   f16p_groups_parity(df, function(d) filter(gd(d), f == 1))
   f16p_groups_parity(df, function(d) dplyr::filter_out(gd(d), f == 1))
   f16p_groups_parity(df, function(d) dplyr::filter_out(gd(d), f == 1, .preserve = TRUE))
-  f16p_parity(df, function(d) dplyr::ungroup(dplyr::count(dplyr::filter_out(gd(d), f == 1))),
-              ignore_col_types = TRUE)
+  f16p_parity(df, function(d) dplyr::ungroup(dplyr::count(dplyr::filter_out(gd(d), f == 1))))
 })
