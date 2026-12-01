@@ -55,7 +55,8 @@ test_that("a many-dot mutate() raises to the power as R does", {
   )
   expect_length(dots, 25L)
   pe_check(df, function(t) mutate(t, !!!dots), names(dots))
-  # the same dots as several mutate() calls (typed, pruned expansions)
+  # the same dots as several mutate() calls (typed, pruned expansions): lazy too,
+  # as fuse_mutates() fuses no more than 8 expressions into one mutate
   pe_check(df, function(t) {
     for (k in split(names(dots), rep(1:5, each = 5))) t <- mutate(t, !!!dots[k])
     t
@@ -99,4 +100,43 @@ test_that("a power of constants is a column of the right length", {
   pe_check(df, function(t) mutate(t, p = (-1)^Inf, q = k^-1, r = NA^0, s = (-Inf)^-3,
                                   u = NaN^1, v = NA^NA, w = 2^0.5),
            c("p", "q", "r", "s", "u", "v", "w"))
+})
+
+test_that("a power of two constants keeps R's NA and the sign of a zero", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  # (no NaN in x: R's `NaN + NA` is NaN, cuplyr's NA; not a matter of `^`)
+  df <- data.frame(x = c(1, -2, NA, 0, -0, Inf, -Inf))
+  # (-1)^NA and (-0)^NA are NA (not NaN); (-1e-200)^3 underflows to -0
+  pe_check(df, function(t) mutate(t, a = x + (-1)^NA, b = x + (-0)^NA, c = x / (-1e-200)^3,
+                                  d = x * (-1e-200)^3),
+           c("a", "b", "c", "d"))
+  expect_same_as_dplyr(df, function(t) filter(t, x > (-1)^NA | x / (-1e-200)^3 < 0))
+  expect_same_as_dplyr_lazy(df, function(t) filter(t, x > (-1)^NA | x / (-1e-200)^3 < 0))
+})
+
+test_that("a power of two constants after a reducer in grouped summarise() follows R", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  df <- data.frame(g = c(1L, 1L, 2L, 2L, 3L, 4L), x = c(1, 3, -2, NA, 0, -5))
+  pe_check(df, function(t) summarise(group_by(t, g), m = mean(x), a = m + (-1)^NA,
+                                     b = sum(x) + (-0)^NA, c = mean(x) / (-1e-200)^3,
+                                     d = max(x)^0 + (-1)^Inf, e = m * (-2)^3),
+           c("m", "a", "b", "c", "d", "e"))
+})
+
+test_that("a huge literal exponent gives R's value, and no warning when negative", {
+  skip_if_no_gpu()
+  df <- data.frame(x = c(1, 2, NA, -Inf, 0.5, -2, -0.5, 0, -0, Inf, NaN, -1))
+  # every double past 2^53 is an even whole number, and R's `%%` warns on one past
+  # about 1.8e19; R's (-Inf)^k is 0 for a whole k < 0 without that `%%`
+  expect_no_warning(
+    pe_check(df, function(t) mutate(t, a = x^-1e20, d = x^-1e300, f = x^-2^60,
+                                    h = x^-(2^53 + 2), i = x^-(2^53 - 1)),
+             c("a", "d", "f", "h", "i"))
+  )
+  # a positive one: R's own (-Inf)^1e20 warns (its `%%` of the exponent), cuplyr doesn't
+  suppressWarnings(
+    pe_check(df, function(t) mutate(t, b = x^1e20, c = x^1e300, e = x^2^60), c("b", "c", "e"))
+  )
 })

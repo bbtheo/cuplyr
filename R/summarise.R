@@ -149,9 +149,11 @@
 #' (`sqrt(mean(x))` of a negative mean) is `NaN` without R's "NaNs produced"
 #' warning. A power has R's special values (`mean(x)^0`, `1^mean(x)` and
 #' `n()^0.5` too). As in [mutate.tbl_gpu()], its finite values equal R's
-#' only for a literal exponent of 0, 1, 2, 0.5 or -1; any other exponent,
-#' and a computed one (`mean(x)^(n() - 1L)`), uses the GPU's `pow()`, which
-#' can differ from R's extended-precision result in the last bit.
+#' only for a literal exponent of 0, 1 or 2. `^0.5` and `^-1` are `sqrt()`
+#' and `1 /`, correctly rounded, where R's extended-precision result can
+#' differ in the last bit; any other exponent, and a computed one
+#' (`mean(x)^(n() - 1L)`), uses the GPU's `pow()`, which can differ from R's
+#' in the last bit.
 #' An integer `sum()` that leaves the integer range in some group is a double
 #' in every group, so `sum(x) + 1L` gives a value in a group whose sum still
 #' is an integer where dplyr warns about the overflow and gives `NA`.

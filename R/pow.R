@@ -39,7 +39,8 @@ pow_case <- function(conds, vals, default) {
 }
 
 # The value of a constant operand: a numeric, logical or NA literal, under unary
-# minus (the parser leaves `-1`, `-Inf` a call); NA_real_ for an NA, NaN for a NaN. NULL for anything else (a column, a call, a string).
+# minus (the parser leaves `-1`, `-Inf` a call); NA_real_ for an NA, NaN for a
+# NaN. NULL for anything else (a column, a call, a string).
 pow_const <- function(node) {
   sign <- 1
   repeat {
@@ -122,9 +123,11 @@ pow_dbl <- function(a, type) {
   if (identical(type, "FLOAT64") || identical(type, "INT32")) a else pow_plus0(a)
 }
 
-# y is not a whole number (an infinite or NaN y is not: NaN or NA compares as NA)
+# y is not a whole number (floor(Inf) is Inf; a NaN y reads as NA in the
+# comparison). floor() stays inline and reuses y's NaN-as-null view, where `%%`
+# would be computed into a column first.
 pow_fractional <- function(y) {
-  ir_call("!=", list(ir_call("%%", list(y, pow_lit(1))), pow_lit(0)))
+  ir_call("!=", list(ir_call("floor", list(y)), y))
 }
 
 # x^k, the exponent a constant
@@ -169,7 +172,8 @@ pow_const_exp <- function(x, k, tx, float_x) {
     if (k != floor(k)) {
       return(pow_case(list(ninf), list(nan), raw))
     }
-    if (k < 0 && k %% 2 != 0) {
+    # (every double past 2^53 is even; R's `%%` warns on a k past about 1.8e19)
+    if (k < 0 && abs(k) < 2^53 && k %% 2 != 0) {
       return(pow_case(list(ninf), list(pow_lit(0)), raw))
     }
   }
@@ -216,7 +220,8 @@ pow_general <- function(x, y, tx, ty, float_x, float_y) {
   conds <- list(ir_call("==", list(yd, pow_lit(0))), ir_call("==", list(xd, pow_lit(1))))
   vals <- list(pow_lit(1), pow_lit(1))
   if (float_x) {
-    # a NaN base is NaN (R's `x + y`; for an NA y too, where the null would win)
+    # a NaN base is NaN (R's `x + y`; for an NA y too, where the null would win).
+    # The y == 0 clause must come first: NaN^0 is 1.
     conds <- c(conds, list(ir_call("is.nan", list(x))))
     vals <- c(vals, list(nan))
   }
