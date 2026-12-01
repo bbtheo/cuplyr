@@ -313,3 +313,85 @@ test_that("expect_parquet_same_as_dplyr() checks types and NaN exactly too", {
                    "parquet ignore_nan")
   expect_error(expect_parquet_same_as_dplyr(df, to_double, ignore_col_types = TRUE), "reason")
 })
+
+test_that("NaN positions are compared, not only the NaN count", {
+  skip_if_no_gpu()
+  df <- p160_df()
+  # d is c(1.5, NA, NaN, -2) on the GPU and c(1.5, NaN, NA, -2) in dplyr
+  swap <- p160_oracle_only(function(tbl) {
+    dplyr::mutate(tbl, d = dplyr::case_when(
+      is.nan(d) ~ NA_real_, is.na(d) ~ NaN, TRUE ~ d
+    ))
+  })
+  p160_expect_fail(expect_same_as_dplyr(df, swap), "eager NaN/NA swapped",
+                   pattern = "\\bd\\b")
+  p160_expect_fail(expect_same_as_dplyr_lazy(df, swap), "lazy NaN/NA swapped",
+                   pattern = "\\bd\\b")
+})
+
+test_that("the exact check looks inside data-frame columns", {
+  # oracle_expect_exact() is the shared check every oracle helper calls
+  inner <- function(x) tibble::tibble(k = 1:3, p = tibble::tibble(v = x))
+  p160_expect_pass(oracle_expect_exact(inner(c(1, NaN, NA)), inner(c(1, NaN, NA))),
+                   "nested identical")
+  p160_expect_fail(oracle_expect_exact(inner(c(1, NaN, NA)), inner(c(1, NA, NA))),
+                   "nested NaN vs NA")
+  p160_expect_fail(oracle_expect_exact(inner(c(1L, 2L, NA)), inner(c(1, 2, NA))),
+                   "nested int vs double")
+})
+
+test_that("expect_parquet_same_as_dplyr() rejects unknown arguments", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(i = c(1L, NA, 3L))
+  expect_error(expect_parquet_same_as_dplyr(df, p160_identity, ignore_types = "why"))
+})
+
+# The other shared dplyr-oracle helpers: f35_expect_parity() (several inputs,
+# eager/lazy/mixed), f124_check() (also behind p74_native() and friends) and
+# f26_check() (two-table verbs) must apply the same exact check.
+
+test_that("f35_expect_parity() checks types and NaN exactly", {
+  skip_if_no_gpu()
+  df <- p160_df()
+  p160_expect_pass(f35_expect_parity(list(df), p160_identity), "f35 identity")
+  to_double <- p160_oracle_only(function(tbl) dplyr::mutate(tbl, i = as.double(i)))
+  p160_expect_fail(f35_expect_parity(list(df), to_double), "f35 int vs double",
+                   pattern = "\\bi\\b")
+  nan_to_na <- p160_oracle_only(function(tbl) {
+    dplyr::mutate(tbl, d = dplyr::if_else(is.nan(d), NA_real_, d))
+  })
+  p160_expect_fail(f35_expect_parity(list(df), nan_to_na), "f35 NaN vs NA",
+                   pattern = "\\bd\\b")
+})
+
+test_that("f124_check() checks NaN exactly and takes an ignore_nan reason", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(i = c(1L, NA, 3L), d = c(NaN, 1, NA))
+  p160_expect_pass(f124_check(df, p160_identity), "f124 identity")
+  to_double <- p160_oracle_only(function(tbl) dplyr::mutate(tbl, i = as.double(i)))
+  p160_expect_fail(f124_check(df, to_double), "f124 int vs double")
+  nan_to_na <- p160_oracle_only(function(tbl) {
+    dplyr::mutate(tbl, d = dplyr::if_else(is.nan(d), NA_real_, d))
+  })
+  p160_expect_fail(f124_check(df, nan_to_na), "f124 NaN vs NA", pattern = "\\bd\\b")
+  p160_expect_fail(p74_native(df, nan_to_na), "p74_native NaN vs NA")
+  p160_expect_pass(f124_check(df, nan_to_na, ignore_nan = "a known NaN/NA difference"),
+                   "f124 ignore_nan")
+  expect_error(f124_check(df, nan_to_na, ignore_nan = TRUE), "reason")
+})
+
+test_that("f26_check() checks types exactly", {
+  skip_if_no_gpu()
+  x <- tibble::tibble(i = c(1L, NA, 3L), d = c(NaN, 1, NA))
+  y <- tibble::tibble(i = 1L)
+  first <- function(a, b) a
+  p160_expect_pass(f26_check(x, y, first), "f26 identity")
+  to_double <- function(a, b) {
+    if (is_tbl_gpu(a)) a else dplyr::mutate(a, i = as.double(i))
+  }
+  p160_expect_fail(f26_check(x, y, to_double), "f26 int vs double", pattern = "\\bi\\b")
+  nan_to_na <- function(a, b) {
+    if (is_tbl_gpu(a)) a else dplyr::mutate(a, d = dplyr::if_else(is.nan(d), NA_real_, d))
+  }
+  p160_expect_fail(f26_check(x, y, nan_to_na), "f26 NaN vs NA")
+})
