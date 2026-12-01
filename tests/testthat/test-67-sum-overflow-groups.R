@@ -28,8 +28,7 @@ p67g_expect <- function(df, pipeline, ...) {
 p67g_k <- 4000L
 p67g_a <- 1.7e308 * (0.6 + 0.4 * seq_len(p67g_k) / p67g_k)
 p67g_shuffle <- function(df) {
-  set.seed(67)
-  df <- df[sample(nrow(df)), ]
+  df <- df[withr::with_seed(67, sample(nrow(df))), ]
   rownames(df) <- NULL
   df
 }
@@ -107,7 +106,8 @@ test_that("two keys get each patch on its own group", {
 
 test_that("a median() next to an overflowing sum() keeps the patch aligned", {
   skip_if_no_gpu()
-  # median() takes the sorted groupby path, a different group order
+  # median() makes the groupby build its sort helper, so the rescan sorts too:
+  # this pins the sort path's (identity) alignment, next to the hash-path tests
   df <- p67g_shuffle(data.frame(g = rep(sprintf("k%05d", seq_len(p67g_k)), each = 3),
                                 x = p67g_x))
   p67g_expect(df, function(t) {

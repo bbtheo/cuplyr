@@ -294,7 +294,7 @@
 #' `mean(c(1e308, 1e308))` are finite, as in base R; `sd()`, `var()`, `cumsum()`, `cummean()`,
 #' `roll_sum()`, `roll_mean()` (and `data.table::frollsum()`/`frollmean()`) and
 #' a rowwise `sum()` or `mean()` near the double limit can still overflow to
-#' `Inf`. The sign of a zero from `min()`, `max()` or `median()` can differ
+#' `Inf` or `NaN`. The sign of a zero from `min()`, `max()` or `median()` can differ
 #' from base R (`min(c(0, -0))` is `0` there).
 #'
 #' ## `.by` group order

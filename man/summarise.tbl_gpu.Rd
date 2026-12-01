@@ -329,7 +329,7 @@ scaled by a power of two), so \code{sum(c(1e308, 1e308, -1e308))} and
 \code{mean(c(1e308, 1e308))} are finite, as in base R; \code{sd()}, \code{var()}, \code{cumsum()}, \code{cummean()},
 \code{roll_sum()}, \code{roll_mean()} (and \code{data.table::frollsum()}/\code{frollmean()}) and
 a rowwise \code{sum()} or \code{mean()} near the double limit can still overflow to
-\code{Inf}. The sign of a zero from \code{min()}, \code{max()} or \code{median()} can differ
+\code{Inf} or \code{NaN}. The sign of a zero from \code{min()}, \code{max()} or \code{median()} can differ
 from base R (\code{min(c(0, -0))} is \code{0} there).
 }
 
