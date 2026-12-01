@@ -152,21 +152,28 @@ cuplyr_readlink <- function(paths) {
   out
 }
 
-cuplyr_cache_dir <- function() {
+# The cache root, absolute: a relative CUPLYR_CACHE_DIR is taken against the
+# working directory now, whether or not it exists yet. `resolve = FALSE` keeps
+# the path as named rather than with its symlinks resolved.
+cuplyr_cache_dir <- function(resolve = TRUE) {
   dir <- Sys.getenv("CUPLYR_CACHE_DIR", "")
-  normalizePath(path.expand(if (nzchar(dir)) dir else tools::R_user_dir("cuplyr", "cache")),
-                mustWork = FALSE)
+  dir <- path.expand(if (nzchar(dir)) dir else tools::R_user_dir("cuplyr", "cache"))
+  if (!grepl("^([A-Za-z]:)?[/\\\\]", dir)) {
+    dir <- file.path(getwd(), dir)
+  }
+  dir <- sub("(.)[/\\\\]+$", "\\1", dir)
+  if (resolve) normalizePath(dir, mustWork = FALSE) else dir
 }
 
 # The names of cuplyr's scratch directories in the cache root: a staging
-# directory of an install, and a trash directory that something is moved to
-# before it is deleted. Reserved: only names of exactly this form are ever
-# removed as leftovers, never another file of the user's.
+# directory of an install, a trash directory that something is moved to before
+# it is deleted, and a lock being made. Reserved: only names of exactly this
+# form are ever removed as leftovers, never another file of the user's.
 cuplyr_scratch_name <- function(kind) {
   basename(tempfile(paste0(".cuplyr-", kind, "-")))
 }
 
-cuplyr_scratch_pattern <- "^\\.cuplyr-(staging|trash)-[0-9a-f]+$"
+cuplyr_scratch_pattern <- "^\\.cuplyr-(staging|trash|lock)-[0-9a-f]+$"
 
 cuplyr_r_minor <- function() {
   v <- getRversion()
@@ -460,7 +467,7 @@ cuplyr_fetch <- function(row, mirror, dest, quiet) {
   on.exit(options(old), add = TRUE)
   last <- NULL
   for (attempt in 1:3) {
-    if (attempt > 1L) Sys.sleep(0.5 * (attempt - 1L))
+    if (attempt > 1L) Sys.sleep(c(2, 5)[[attempt - 1L]]) # a server or proxy that blipped
     unlink(dest)
     last <- tryCatch({
       cuplyr_download_file(url, dest, quiet = quiet)
@@ -630,7 +637,9 @@ cuplyr_check_load <- function(res, what, state, lock) {
 
 # inventory.tsv: every file under `dir` with its size, its sha256 as installed,
 # the sha256 the lock gives for it (patchelf changes a library, so the two
-# differ) and, for a symlink, its target.
+# differ) and, for a symlink, its target. A link's sha256 is its target's when
+# that is listed too (a SONAME link) and empty otherwise (the binding's links
+# to the runtime): the runtime's libraries are not hashed a second time.
 cuplyr_write_inventory <- function(dir, lock_hashes, link_override = NULL) {
   files <- list.files(dir, recursive = TRUE, all.files = TRUE, no.. = TRUE)
   files <- sort(setdiff(files, c("inventory.tsv", "COMPLETE")), method = "radix")
@@ -640,10 +649,15 @@ cuplyr_write_inventory <- function(dir, lock_hashes, link_override = NULL) {
     hit <- match(names(link_override), files)
     link[hit[!is.na(hit)]] <- link_override[!is.na(hit)]
   }
+  is_link <- nzchar(link)
+  sha <- character(length(files))
+  sha[!is_link] <- cuplyr_sha256(full[!is_link])
+  sha[is_link] <- sha[match(file.path(dirname(files[is_link]), link[is_link]), files)]
+  sha[is.na(sha)] <- ""
   lock_sha <- unname(lock_hashes[files])
   lock_sha[is.na(lock_sha)] <- ""
   inv <- data.frame(file = files, size = sprintf("%.0f", file.size(full)),
-                    sha256 = cuplyr_sha256(full), lock_sha256 = lock_sha, link = link,
+                    sha256 = sha, lock_sha256 = lock_sha, link = link,
                     stringsAsFactors = FALSE)
   utils::write.table(inv, file.path(dir, "inventory.tsv"), sep = "\t", quote = FALSE,
                      row.names = FALSE)
@@ -697,124 +711,165 @@ cuplyr_pid_alive <- function(pid) {
   isTRUE(tools::pskill(pid, 0L))
 }
 
+# The owner file of a lock directory: list(pid, host, token), or NULL when there
+# is none (or it can't be read). `token` is NA in a lock written by hand.
 cuplyr_lock_owner <- function(lock) {
   path <- file.path(lock, "owner")
   d <- if (file.exists(path)) tryCatch(read.dcf(path), error = function(e) NULL) else NULL
-  if (is.null(d) || !all(c("PID", "Host") %in% colnames(d))) {
+  if (is.null(d) || nrow(d) == 0L || !all(c("PID", "Host") %in% colnames(d))) {
     return(NULL)
   }
-  list(pid = suppressWarnings(as.integer(d[1L, "PID"])), host = unname(d[1L, "Host"]))
+  list(pid = suppressWarnings(as.integer(d[1L, "PID"])), host = unname(d[1L, "Host"]),
+       token = if ("Token" %in% colnames(d)) unname(d[1L, "Token"]) else NA_character_)
 }
 
-# dir.create() with its reason: list(ok, why), `why` the text of the warning
-# ("cannot create dir '...', reason 'Permission denied'") when it failed.
-cuplyr_mkdir <- function(path, recursive = FALSE) {
+# A call's claim on the lock: the lock it takes carries this token, so that
+# releasing it can't remove a lock the call never took, even one of this process.
+cuplyr_lock_token <- function() {
+  basename(tempfile(""))
+}
+
+# `expr` with its warnings caught: list(value, why), `why` the text of the last
+# warning ("cannot create dir '...', reason 'Permission denied'"), else NA.
+cuplyr_with_why <- function(expr) {
   why <- NA_character_
-  ok <- withCallingHandlers(
-    dir.create(path, recursive = recursive),
-    warning = function(w) {
-      why <<- conditionMessage(w)
-      invokeRestart("muffleWarning")
-    }
-  )
-  list(ok = ok, why = why)
+  value <- withCallingHandlers(expr, warning = function(w) {
+    why <<- conditionMessage(w)
+    invokeRestart("muffleWarning")
+  })
+  list(value = value, why = why)
+}
+
+cuplyr_reason <- function(why) {
+  if (is.na(why)) "" else paste0(": ", sub(".*reason '(.*)'.*", "\\1", why))
 }
 
 cuplyr_cannot_write <- function(path, what, why) {
-  reason <- sub(".*reason '(.*)'.*", "\\1", why)
   cuplyr_install_abort(c(
-    paste0("cuplyr cannot ", what, " ", path, if (!is.na(why)) paste0(": ", reason)),
+    paste0("cuplyr cannot ", what, " ", path, cuplyr_reason(why)),
     i = "Is the cache directory writable? CUPLYR_CACHE_DIR sets where it is."
   ))
 }
 
-# Take `<root>/install.lock`, a directory (dir.create() is atomic) holding a
-# DCF `owner` file with this process's PID and host. A lock of this host whose
-# process is gone is stale and taken over; any other is waited for, up to
+# Make `lock` with an owner file naming this process and `token`, or return
+# FALSE when there is one already. The lock is built complete under a reserved
+# scratch name and renamed into place: rename(2) won't replace a directory that
+# isn't empty, so of several callers one wins, and no one ever sees a lock
+# without its owner. A cache that can't be written is an error.
+cuplyr_lock_claim <- function(root, lock, token) {
+  tmp <- file.path(root, cuplyr_scratch_name("lock"))
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE) # gone after a rename: a no-op then
+  made <- cuplyr_with_why(dir.create(tmp))
+  if (!made$value) {
+    cuplyr_cannot_write(root, "create the install lock in", made$why)
+  }
+  owner <- c(paste0("PID: ", Sys.getpid()), paste0("Host: ", Sys.info()[["nodename"]]),
+             paste0("Token: ", token))
+  wrote <- tryCatch({
+    writeLines(owner, file.path(tmp, "owner"))
+    TRUE
+  }, error = function(e) conditionMessage(e), warning = function(w) conditionMessage(w))
+  if (!isTRUE(wrote)) {
+    cuplyr_cannot_write(file.path(tmp, "owner"), "write", wrote)
+  }
+  cuplyr_with_why(file.rename(tmp, lock))$value
+}
+
+# Release the lock if this call's claim (`token`) took it; otherwise a no-op.
+cuplyr_lock_release <- function(root, token) {
+  lock <- file.path(root, "install.lock")
+  if (identical(cuplyr_lock_owner(lock)$token, token)) {
+    unlink(lock, recursive = TRUE)
+  }
+  invisible()
+}
+
+# Move away the lock `owner` left, whose process is gone. TRUE when the lock
+# was moved (by this call), FALSE when it is still there; an error when this
+# process can't move it.
+cuplyr_lock_break <- function(root, lock, owner) {
+  gone <- file.path(root, cuplyr_scratch_name("trash"))
+  moved <- cuplyr_with_why(file.rename(lock, gone))
+  if (moved$value) {
+    # Two waiters can both judge the same dead owner stale, and the slower one's
+    # rename then moves the faster one's new lock: put back what isn't the dead
+    # owner's. (If a third claim got in meanwhile, the put-back fails and two
+    # installs run; the window is the time between two renames.)
+    if (identical(cuplyr_lock_owner(gone), owner)) {
+      unlink(gone, recursive = TRUE)
+    } else {
+      cuplyr_with_why(file.rename(gone, lock))
+    }
+    return(TRUE)
+  }
+  if (!dir.exists(lock)) {
+    return(FALSE) # another waiter moved it first
+  }
+  cuplyr_install_abort(c(
+    paste0(lock, " was left by PID ", owner$pid, " on ", owner$host,
+           ", which is no longer running, and cuplyr can't remove it", cuplyr_reason(moved$why)),
+    i = paste0("Delete ", lock, ", or make ", root, " writable.")
+  ))
+}
+
+# Take `<root>/install.lock` for the claim `token`; cuplyr_lock_release(root,
+# token) gives it back, and is safe to register before this is called. A lock
+# of this host whose process is gone is stale and broken; any other (a live
+# process, another host, no readable owner) is waited for, up to
 # getOption("cuplyr.install_lock_timeout", 3600) seconds. A cache that can't be
-# written is an error at once, not a lock to wait for. Returns the function
-# that releases the lock. (Swapping this for filelock::lock() later changes only
-# this function.)
-cuplyr_lock_acquire <- function(root, quiet = FALSE) {
+# written is an error at once, not a lock to wait for. (Swapping this for
+# filelock::lock() later changes only these functions.)
+cuplyr_lock_acquire <- function(root, token, quiet = FALSE) {
   if (!dir.exists(root)) {
-    made <- cuplyr_mkdir(root, recursive = TRUE)
-    if (!made$ok && !dir.exists(root)) {
+    made <- cuplyr_with_why(dir.create(root, recursive = TRUE))
+    if (!dir.exists(root)) {
       cuplyr_cannot_write(root, "create the cache directory", made$why)
     }
   }
   lock <- file.path(root, "install.lock")
-  pid <- Sys.getpid()
   host <- Sys.info()[["nodename"]]
   timeout <- getOption("cuplyr.install_lock_timeout", 3600)
   start <- Sys.time()
   told <- FALSE
+  # Every pass either takes the lock, breaks a stale one (progress: that lock is
+  # gone), stops with an error, or sleeps and checks the timeout. Nothing else
+  # goes round, so the loop can't spin.
   repeat {
-    made <- cuplyr_mkdir(lock)
-    if (made$ok) {
-      wrote <- tryCatch({
-        writeLines(c(paste0("PID: ", pid), paste0("Host: ", host)), file.path(lock, "owner"))
-        TRUE
-      }, error = function(e) FALSE, warning = function(w) FALSE)
-      if (!wrote) {
-        unlink(lock, recursive = TRUE)
-        cuplyr_cannot_write(file.path(lock, "owner"), "write", NA_character_)
-      }
+    if (!file.exists(lock) && cuplyr_lock_claim(root, lock, token)) {
       break
     }
-    # A lock that is not there and could not be made is not a busy lock. (One that
-    # exists, or vanished since dir.create() looked, is: go round again.)
-    if (!dir.exists(lock) && !grepl("already exists", made$why, fixed = TRUE)) {
-      cuplyr_cannot_write(lock, "create the install lock", made$why)
-    }
     owner <- cuplyr_lock_owner(lock)
-    stale <- if (is.null(owner)) {
-      # no readable owner: a holder that died before writing it
-      isTRUE(difftime(Sys.time(), file.info(lock)$mtime, units = "secs") > 600)
-    } else {
-      identical(owner$host, host) && !identical(owner$pid, pid) && !cuplyr_pid_alive(owner$pid)
-    }
-    if (stale) {
-      # Two waiters can both judge the same dead owner stale, and the slower one's
-      # rename then moves the faster one's fresh lock. So look at what was moved,
-      # and put it back if it isn't the dead owner's.
-      gone <- file.path(root, cuplyr_scratch_name("trash"))
-      if (file.rename(lock, gone)) {
-        if (identical(cuplyr_lock_owner(gone), owner)) {
-          unlink(gone, recursive = TRUE)
-        } else {
-          file.rename(gone, lock)
-        }
-      }
+    stale <- !is.null(owner) && identical(owner$host, host) && !cuplyr_pid_alive(owner$pid)
+    if (stale && cuplyr_lock_break(root, lock, owner)) {
       next
     }
     if (as.numeric(difftime(Sys.time(), start, units = "secs")) >= timeout) {
-      who <- if (is.null(owner)) "an unknown process" else
+      who <- if (is.null(owner)) "an unknown process: it has no readable owner file" else
         paste0("PID ", owner$pid, " on ", owner$host)
       cuplyr_install_abort(c(
         paste0("another cuplyr install holds ", lock, " (", who, "); gave up after ", timeout, " s"),
-        i = "If that process is gone, delete the directory."
+        i = "If no cuplyr install is running, delete the directory."
       ))
     }
-    if (!told) {
+    if (!told && dir.exists(lock)) {
       cuplyr_say(quiet, "Waiting for another cuplyr install to finish")
       told <- TRUE
     }
     Sys.sleep(0.2)
   }
-  function() {
-    o <- cuplyr_lock_owner(lock)
-    if (!is.null(o) && identical(o$pid, pid) && identical(o$host, host)) {
-      unlink(lock, recursive = TRUE)
-    }
-    invisible()
-  }
+  invisible()
 }
 
-# Remove cuplyr's own leftovers in the cache root, the staging and trash
-# directories of installs that were killed. Only their reserved names; the
-# caller holds the install lock.
+# Remove cuplyr's own leftovers in the cache root, the scratch directories of
+# installs that were killed. Only their reserved names; the caller holds the
+# install lock. A claim on the lock is made without holding it and lives for a
+# moment, so a young one may be another process's in flight: it is left alone.
+# Returns the paths it removed.
 cuplyr_remove_leftovers <- function(root) {
   left <- list.files(root, pattern = cuplyr_scratch_pattern, all.files = TRUE, full.names = TRUE)
+  age <- as.numeric(difftime(Sys.time(), file.mtime(left), units = "secs"))
+  young <- grepl("^\\.cuplyr-lock-", basename(left)) & !is.na(age) & age < 60
+  left <- left[!young]
   if (length(left) > 0L && unlink(left, recursive = TRUE) != 0L) {
     rlang::warn(paste0("could not remove all of ", paste(left, collapse = ", "),
                        "; the next install or cuplyr_cache_clean() tries again"))
@@ -1064,7 +1119,7 @@ cuplyr_install <- function(mirror = Sys.getenv("CUPLYR_BACKEND_MIRROR"), reinsta
       if (inherits(e, "cuplyr_install_error")) {
         stop(e)
       }
-      cuplyr_install_abort(paste0("the install failed: ", conditionMessage(e)), parent = e)
+      cuplyr_install_abort("the install failed", parent = e)
     }
   )
 }
@@ -1094,12 +1149,16 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
     cuplyr_say(quiet, "The runtime and the binding are already installed")
     return(invisible())
   }
-  release <- cuplyr_lock_acquire(root, quiet)
+  # The cleanup is registered before the lock is taken (releasing a lock this
+  # call's token didn't take is a no-op), so no interrupt can fall between taking
+  # it and arranging its release; a second Ctrl-C can't stop the release itself.
+  token <- cuplyr_lock_token()
   staging <- file.path(root, cuplyr_scratch_name("staging"))
   on.exit({
+    suspendInterrupts(cuplyr_lock_release(root, token))
     unlink(staging, recursive = TRUE)
-    release()
   }, add = TRUE)
+  cuplyr_lock_acquire(root, token, quiet)
   # what an install holding the lock before us finished
   if (done()) {
     cuplyr_say(quiet, "The runtime and the binding are already installed")
@@ -1111,6 +1170,7 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
   state <- new.env(parent = emptyenv())
   cuplyr_install_runtime(lock, root, staging, mirror, reinstall, quiet, state)
   cuplyr_install_binding(lock, row, root, staging, mirror, reinstall, quiet, state, minor)
+  cuplyr_say_unused(root, lock, minor, quiet)
   invisible()
 }
 
@@ -1265,26 +1325,91 @@ cuplyr_visible_lock_dirs <- function() {
   unique(normalizePath(dirs[nzchar(dirs) & dir.exists(dirs)]))
 }
 
+# The locks with a runtime for `platform` of the cuplyr installations in sight,
+# `own` (this package's) first. One that can't be read is left out.
+cuplyr_visible_locks <- function(own, platform) {
+  others <- lapply(cuplyr_visible_lock_dirs(), function(d) {
+    tryCatch(cuplyr_runtime_lock(d, platform), error = function(e) NULL)
+  })
+  Filter(function(l) !is.null(l) && !is.na(l$runtime_id), c(list(own), others))
+}
+
+# The runtime and binding directories no lock in `locks` uses, as paths:
+# bindings of R `minor` the locks don't list, any binding whose runtime is not
+# installed, and runtimes no lock uses and no binding kept here needs. Bindings
+# of other R versions are kept. Only reads.
+cuplyr_cache_unused <- function(root, locks, platform, minor) {
+  used_ids <- vapply(locks, function(l) l$runtime_id, "")
+  used_pairs <- unlist(lapply(locks, function(l) {
+    b <- l$binding_rows
+    if (is.null(b)) return(character())
+    paste(substr(b$sha256[b$platform == platform & b$r_version == minor], 1L, 16L), l$runtime_id)
+  }))
+  rt_root <- file.path(root, "runtime-v1", platform)
+  bd_root <- file.path(root, "bindings-v1", platform)
+  unused <- character()
+  needed <- character()
+  for (r in list.files(bd_root, pattern = "^r-[0-9.]+$")) {
+    for (bid in list.files(file.path(bd_root, r))) {
+      for (rid in list.files(file.path(bd_root, r, bid))) {
+        drop <- !cuplyr_is_complete(file.path(rt_root, rid)) ||
+          (identical(r, paste0("r-", minor)) && !paste(bid, rid) %in% used_pairs)
+        if (drop) unused <- c(unused, file.path(bd_root, r, bid, rid)) else needed <- c(needed, rid)
+      }
+    }
+  }
+  ids <- list.files(rt_root, pattern = "^[0-9a-f]{16}$")
+  c(unused, file.path(rt_root, setdiff(ids, c(used_ids, needed))))
+}
+
+# The bytes of the regular files under `paths` (links not followed).
+cuplyr_tree_size <- function(paths) {
+  files <- unlist(lapply(paths, list.files, recursive = TRUE, all.files = TRUE, full.names = TRUE))
+  sum(file.size(files[!nzchar(cuplyr_readlink(files))]), na.rm = TRUE)
+}
+
+# After an install, say how much space the runtimes and bindings no visible
+# cuplyr uses take (an upgrade leaves the old ones); cuplyr_cache_clean()
+# removes them. Only says: nothing is deleted without that call.
+cuplyr_say_unused <- function(root, lock, minor, quiet) {
+  if (quiet) {
+    return(invisible())
+  }
+  # a hint must not turn a finished install into a failure
+  unused <- tryCatch(
+    cuplyr_cache_unused(root, cuplyr_visible_locks(lock, lock$platform), lock$platform, minor),
+    error = function(e) character()
+  )
+  if (length(unused) > 0L) {
+    size <- format(structure(cuplyr_tree_size(unused), class = "object_size"), units = "auto")
+    cuplyr_say(FALSE, paste0("Runtimes and bindings that no cuplyr installation uses take ", size,
+                             " in the cache; cuplyr_cache_clean() removes them"))
+  }
+  invisible()
+}
+
 #' @rdname cuplyr_backend_info
 #' @param all Remove everything cuplyr keeps in the cache (the runtime and
 #'   binding directories and the leftovers of killed installs, which are the
-#'   `.cuplyr-staging-*` and `.cuplyr-trash-*` directories), then the cache
-#'   directory itself if that leaves it empty. Other files in it are never
-#'   touched. The default removes only what no visible cuplyr installation
-#'   uses: leftovers of interrupted installs, runtimes whose id none of their
-#'   lockfiles gives, and bindings of this R version they don't list. Bindings
-#'   of other R versions are left alone. It stops with an error, removing
-#'   nothing, if this version of cuplyr's own lockfiles can't be read.
+#'   `.cuplyr-staging-*`, `.cuplyr-trash-*` and `.cuplyr-lock-*` directories),
+#'   then the cache directory itself if that leaves it empty and it is not a
+#'   symbolic link. Other files in it are never touched. The default removes
+#'   only what no visible cuplyr installation uses: leftovers of interrupted
+#'   installs, runtimes whose id none of their lockfiles gives, and bindings of
+#'   this R version they don't list. Bindings of other R versions are left
+#'   alone. It stops with an error, removing nothing, if this version of
+#'   cuplyr's own lockfiles can't be read.
+#' @param quiet Don't say so when waiting for a running install to finish.
 #' @export
-cuplyr_cache_clean <- function(all = FALSE) {
+cuplyr_cache_clean <- function(all = FALSE, quiet = FALSE) {
   check_bool(all)
+  check_bool(quiet)
   root <- cuplyr_cache_dir()
   if (!dir.exists(root)) {
     return(invisible(character()))
   }
   minor <- cuplyr_r_minor()
   platform <- cuplyr_platform_id()
-  locks <- list()
   if (!all) {
     # Which runtimes are in use comes from the locks of the cuplyr installations
     # in sight. If this package's own can't be read, nothing can be said to be
@@ -1296,14 +1421,13 @@ cuplyr_cache_clean <- function(all = FALSE) {
         i = paste0("Its lockfiles for ", platform, " are missing or unreadable.")
       ))
     }
-    locks <- Filter(Negate(is.null), lapply(cuplyr_visible_lock_dirs(), function(d) {
-      tryCatch(cuplyr_runtime_lock(d, platform), error = function(e) NULL)
-    }))
-    locks <- Filter(function(l) !is.na(l$runtime_id), c(list(own), locks))
+    locks <- cuplyr_visible_locks(own, platform)
   }
-  release <- cuplyr_lock_acquire(root, quiet = TRUE)
-  on.exit(release(), add = TRUE)
-  removed <- character()
+  # as in cuplyr_install_run(): the release is registered first and shielded
+  token <- cuplyr_lock_token()
+  on.exit(suspendInterrupts(cuplyr_lock_release(root, token)), add = TRUE)
+  cuplyr_lock_acquire(root, token, quiet)
+  removed <- cuplyr_remove_leftovers(root)
   # Each path is moved to a trash name first, then deleted, so that a failed or
   # interrupted delete can't leave a half-deleted directory under its own name
   # (a COMPLETE marker with the libraries gone).
@@ -1321,50 +1445,27 @@ cuplyr_cache_clean <- function(all = FALSE) {
       }
     }
   }
-  leftovers <- list.files(root, pattern = cuplyr_scratch_pattern, all.files = TRUE, full.names = TRUE)
-  if (length(leftovers) > 0L) {
-    if (unlink(leftovers, recursive = TRUE) != 0L) {
-      rlang::warn(paste0("could not remove all of ", paste(leftovers, collapse = ", ")))
-    }
-    removed <- c(removed, leftovers)
-  }
+  empty <- function(dir) dir.exists(dir) && length(list.files(dir, all.files = TRUE, no.. = TRUE)) == 0L
   if (all) {
     drop(file.path(root, c("runtime-v1", "bindings-v1")))
-    # our own lock last, then the directory itself, only if nothing else is in it
-    release()
-    if (length(list.files(root, all.files = TRUE, no.. = TRUE)) == 0L && file.remove(root)) {
+    # Our own lock last, then the directory itself if nothing else is in it. A
+    # root named through a symlink stays: removing the link's target would leave
+    # the link dangling.
+    cuplyr_lock_release(root, token)
+    if (!nzchar(cuplyr_readlink(cuplyr_cache_dir(resolve = FALSE))) && empty(root) &&
+        file.remove(root)) {
       removed <- c(removed, root)
     }
     return(invisible(removed))
   }
-
-  used_ids <- unique(vapply(locks, function(l) l$runtime_id, ""))
-  used_pairs <- unique(unlist(lapply(locks, function(l) {
-    b <- l$binding_rows
-    if (is.null(b)) return(character())
-    sha <- b$sha256[b$platform == platform & b$r_version == minor]
-    paste(substr(sha, 1L, 16L), l$runtime_id)
-  })))
-
-  rt_root <- file.path(root, "runtime-v1", platform)
+  drop(cuplyr_cache_unused(root, locks, platform, minor))
+  # and the directories of binding ids and R versions that this left empty
   bd_root <- file.path(root, "bindings-v1", platform)
-  runtime_ok <- function(id) cuplyr_is_complete(file.path(rt_root, id))
-  empty <- function(dir) length(list.files(dir, all.files = TRUE, no.. = TRUE)) == 0L
-  # bindings: those of this R version no lock lists, and any whose runtime is gone
-  referenced <- character()
-  for (r in list.files(bd_root, pattern = "^r-[0-9.]+$")) {
-    for (bid in list.files(file.path(bd_root, r))) {
-      for (rid in list.files(file.path(bd_root, r, bid))) {
-        stale <- !runtime_ok(rid) ||
-          (identical(r, paste0("r-", minor)) && !paste(bid, rid) %in% used_pairs)
-        if (stale) drop(file.path(bd_root, r, bid, rid)) else referenced <- c(referenced, rid)
-      }
-      if (empty(file.path(bd_root, r, bid))) file.remove(file.path(bd_root, r, bid))
+  for (r in list.files(bd_root, pattern = "^r-[0-9.]+$", full.names = TRUE)) {
+    for (bid in list.files(r, full.names = TRUE)) {
+      if (empty(bid)) file.remove(bid)
     }
-    if (empty(file.path(bd_root, r))) file.remove(file.path(bd_root, r))
-  }
-  for (id in list.files(rt_root, pattern = "^[0-9a-f]{16}$")) {
-    if (!id %in% used_ids && !id %in% referenced) drop(file.path(rt_root, id))
+    if (empty(r)) file.remove(r)
   }
   invisible(removed)
 }
