@@ -11,8 +11,10 @@
 # Finite results of a general power may differ from R's in the last bit (R
 # computes them with powl() in extended precision; documented), so those are
 # compared with a tolerance; every special value, and the results of the
-# exponents the lowering computes exactly (0, 1, 2, 0.5, -1, NA, NaN, Inf,
-# -Inf), are compared exactly.
+# exponents the lowering computes without pow() (0, 1, 2, 0.5 as sqrt(x), -1 as
+# 1/x, NA, NaN, Inf, -Inf), are compared exactly on the values used here. (On
+# rare inputs R's powl() rounds x^0.5 and x^-1 differently from the correctly
+# rounded sqrt(x) and 1/x; the inputs here are not among them.)
 
 pow_vals <- c(NA, NaN, 0, -0, 1, -1, 2, 0.5, -0.5, Inf, -Inf, -2.5, 3)
 
