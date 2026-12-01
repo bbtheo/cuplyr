@@ -282,6 +282,19 @@
 #' gives a `NaN` Date/POSIXct, and `min()`/`max()`
 #' of a character column runs the whole call on the CPU when a group is empty.
 #'
+#' ## Floating-point results
+#' The GPU adds doubles in parallel, in no fixed order and without base R's
+#' long double accumulator, so a double `sum()` or `mean()` can differ from
+#' base R in the last bits of the largest values added (a small result of
+#' large values that cancel can differ by more), and between two identical
+#' calls. A sum that overflows on the way is recomputed (from the input
+#' scaled by a power of two), so `sum(c(1e308, 1e308, -1e308))` and
+#' `mean(c(1e308, 1e308))` are finite, as in base R; `sd()`, `var()`, `cumsum()`, `cummean()`,
+#' `roll_sum()`, `roll_mean()` (and `data.table::frollsum()`/`frollmean()`) and
+#' a rowwise `sum()` or `mean()` near the double limit can still overflow to
+#' `Inf` or `NaN`. The sign of a zero from `min()`, `max()` or `median()` can differ
+#' from base R (`min(c(0, -0))` is `0` there).
+#'
 #' ## `.by` group order
 #' `summarise(.by = )` gives one row per distinct `.by` combination, in the
 #' order that combination first appears in `.data`, as dplyr does:

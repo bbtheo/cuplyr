@@ -316,6 +316,21 @@ gives a \code{NaN} Date/POSIXct, and \code{min()}/\code{max()}
 of a character column runs the whole call on the CPU when a group is empty.
 }
 
+\subsection{Floating-point results}{
+
+The GPU adds doubles in parallel, in no fixed order and without base R's
+long double accumulator, so a double \code{sum()} or \code{mean()} can differ from
+base R in the last bits of the largest values added (a small result of
+large values that cancel can differ by more), and between two identical
+calls. A sum that overflows on the way is recomputed (from the input
+scaled by a power of two), so \code{sum(c(1e308, 1e308, -1e308))} and
+\code{mean(c(1e308, 1e308))} are finite, as in base R; \code{sd()}, \code{var()}, \code{cumsum()}, \code{cummean()},
+\code{roll_sum()}, \code{roll_mean()} (and \code{data.table::frollsum()}/\code{frollmean()}) and
+a rowwise \code{sum()} or \code{mean()} near the double limit can still overflow to
+\code{Inf} or \code{NaN}. The sign of a zero from \code{min()}, \code{max()} or \code{median()} can differ
+from base R (\code{min(c(0, -0))} is \code{0} there).
+}
+
 \subsection{\code{.by} group order}{
 
 \code{summarise(.by = )} gives one row per distinct \code{.by} combination, in the

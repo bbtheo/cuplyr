@@ -111,8 +111,9 @@
 #'     `filter(FALSE)` and `filter(NA)` both return zero rows
 #' }
 #' A floating `NaN` (e.g. a computed `0/0`) stays a value on the GPU, but
-#' `is.na()`, the six comparisons and `coalesce()` read it as missing, as in
-#' R: `NaN > 1` is `NA` (the row is dropped) and `is.na(NaN)` is `TRUE`.
+#' `is.na()`, the six comparisons, `coalesce()` and the logical operators `!`,
+#' `&` and `|` read it as missing, as in R: `NaN > 1` is `NA` (the row is
+#' dropped) and `is.na(NaN)` is `TRUE`.
 #' `is.nan()` runs on the GPU too.
 #'
 #' ## Conditions that run on the CPU

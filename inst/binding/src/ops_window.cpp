@@ -991,13 +991,26 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
             // per-group results, before the broadcast.
             for (const auto& job : agg_jobs) {
                 auto& res = agg_results[static_cast<size_t>(job.request_idx)].results;
+                // #67: a double sum with a +-Inf group is recomputed from the
+                // input scaled by 2^-31 (overflowed_sum_rows()); gb is
+                // sorted::YES, so the second call keeps the group order.
+                auto rescan = [&](const AggJob& j) {
+                    return cuplyr::rescan_overflowed_sum(
+                        res[0]->view(), gb, requests[static_cast<size_t>(j.request_idx)].values,
+                        cudf::table_view{}, true);
+                };
                 if (job.split_mean) {
+                    auto fix = rescan(job);
                     cuplyr::unsign_zero_sum(res[0]);
                     res[0] = cudf::binary_operation(res[0]->view(), res[1]->view(),
                                                     cudf::binary_operator::DIV,
                                                     cudf::data_type{cudf::type_id::FLOAT64});
+                    cudf::column_view counts = res[1]->view();
+                    cuplyr::patch_overflowed_sums(res[0], fix, &counts);
                 } else if (specs[static_cast<size_t>(job.spec_index)].fn == "sum") {
+                    auto fix = rescan(job);
                     cuplyr::unsign_zero_sum(res[0]);
+                    cuplyr::patch_overflowed_sums(res[0], fix, nullptr);
                 }
             }
 

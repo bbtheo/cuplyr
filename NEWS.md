@@ -14,6 +14,22 @@
   arrive (#183, #184). The pixi route of `install.sh` and `pixi run install`
   still work (#178).
 
+* `inner_join()` and the other joins with a non-equi condition (`>=`, `<=`,
+  `between()`, `within()`, `overlaps()`) match a `NaN` key to a `NaN` key under
+  `na_matches = "na"`, as dplyr does; they never matched a `NaN` key (#67).
+
+* `!`, `&` and `|` on a double read `NaN` as `NA`, as base R does (`!NaN` is
+  `NA`, `NaN & TRUE` is `NA`), for a column and for a `NaN` computed in the
+  expression (#67).
+
+* `sum()` and `mean()` of doubles in `summarise()` and in `mutate()` no longer
+  give `Inf` (or `NaN`) when a partial sum overflows but the result fits, as in
+  `mean(c(1e308, 1e308))`. A double `sum()` or `mean()` can still differ from
+  base R in the last bits of the largest values added, and the sign of a zero
+  from `min()`, `max()` or `median()` can differ; `sd()`, `var()`, `cumsum()`,
+  `cummean()`, `roll_sum()`, `roll_mean()` and rowwise sums near the double
+  limit can still overflow (#67).
+
 * `^` in `mutate()`, `filter()` and `summarise()` now follows R's rules for
   its special values: `x^0` and `1^y` are 1 for any `x` and `y` (`NA` and `NaN`
   included), `x^2` is `x * x`, a `-0` base is a `0` base, and a negative base
