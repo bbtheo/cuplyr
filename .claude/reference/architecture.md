@@ -216,6 +216,56 @@ schema-only print, no read). `dim()` of a bare scan is the footer row count.
 conjunct texts, rows read, `row_groups_total` / `row_groups_after_stats` from libcudf's
 metadata).
 
+#### CSV scans (#226)
+
+`read_csv_gpu()` (`R/io-csv.R`, `inst/binding/src/io_csv.cpp`) makes the same scan node with
+`scan$format = "csv"`; `lower_scan()` hands it to `csv_lower_scan()`, and the places that
+read a scan dispatch on the format (`scan_project()`, `scan_row_count_column()`,
+`scan_absorb_filter()` (a CSV scan never takes a predicate: libcudf's CSV reader has no
+filter), `scan_read_may_signal()`, `minmax_lazy_rows()`, `dim()`, the preview and
+`plan_source_block()`). Types are decided when the function is called, in R, as readr
+decides them: the header is read in R (`csv_head()`, a window of the file at a time: the
+first record after `skip` records and any lines of only spaces or tabs, where a quote opens
+a quoted field only as a field's first byte, as in libcudf and readr, and the number of records
+before it is the `skiprows` libcudf gets), the undeclared columns are parsed as STRING by
+libcudf and `gpu_csv_sample()` picks the rows vroom samples (`collectors.h`: rows `j * step`
+and always the last, which needs the row count, hence the whole parse; only the sample leaves
+C++), `csv_guess_type()` (a port of vroom's `guess_type__()`) guesses each column from them.
+`scan$file_types` holds GPU types, NA for a
+column `columns =` leaves out. A read (`gpu_csv_read()`) parses the columns it needs
+as STRING with `na_filter(false)` and libcudf's default quoting (never
+`detect_whitespace_around_quotes`: it reads one byte before a lone quote's field and faults the
+GPU; a file whose last byte is a quote that opens a field faults it even without the flag, so
+`csv_head()` refuses one first, `csv_check_tail()`). `read_raw()` drops the lines readr skips
+with a rule that depends on the line alone, never on the plan's columns: with
+`skip_blank_lines(false)` (several columns) libcudf reads a field a line lacks as null and an
+empty one as "", so a blank line is a row whose first field is only spaces or tabs and whose
+second is null (a CR LF line end adds one empty field, taken from the header's line end; a
+column past the file's is read for a two-column file); one column keeps `skip_blank_lines(true)`;
+a space or tab delimiter needs every field blank (other columns read in batches of 8 doubling to 64, only while
+candidates are left). The first two columns are read in the same pass as the plan's. In a
+file with no line end after its last line, that line is a row only when it has a field for
+every column, as in readr (the last column, and the one before after a final delimiter, are
+read for it). With no
+line end at the end, libcudf is asked for `nrows + 1` rows: the last line can be told from
+a row cut off by the limit only when the read ends before the limit, and a read that does stop at
+it with lines dropped is redone until `nrows + 1` rows are kept or the file ends (else row
+`nrows` could be a short last line). When dropped lines leave fewer than `nrows`, the limit
+doubles. Then everything else runs on the GPU
+in this file, a slice of 2^20 rows at a time so the memory of a conversion is bounded: a
+null (a field the row lacks) is "", trim spaces and tabs, take off the quotes libcudf left
+around a field with spaces outside them when every quote inside is doubled (a single one means
+libcudf already unquoted it: write.csv()'s ` "a" and "b"`) (`clean_text()`), null the `na`
+strings, then convert by type. libcudf's typed parse is not
+used because readr's differs (spaces, a text that is not of the type, `Inf`, logical
+spellings, a date that doesn't exist) and, above all, its doubles are `bsd_strtod()`'s,
+which is not correctly rounded: `to_double()` repeats its arithmetic (two integers of at most
+9 digits, `1e9 * a + b`, a power of ten built from a table) column by column, so the bits
+are readr's. A text that can't be converted is null and counted: `bad` and `int_over`
+attributes on the pointer, raised as `cuplyr_warning_csv_parse` in R. `csv_last_read()` is
+the test hook (columns, rows_read). A preview (`print()`, `glimpse()`) reads the first rows
+of a file of at most `scan_preview_max_bytes`; the row count is unknown (`??`).
+
 **Pushdown (`R/pushdown.R`, option `cuplyr.parquet_pushdown`, default on).**
 *Projection*: the `"source"` case of `push_down_projections()` narrows the scan instead of
 inserting a pruning select (`scan_project()`: `scan$columns` and the schema, rebuilt from
@@ -1037,6 +1087,7 @@ the ALTREP registration are unchanged) and loaded by the package at `.onLoad`.
 | `inst/binding/src/ops_expr.cpp` | `gpu_compute_column()`, `gpu_filter_expr()`, `gpu_mutate_expr()` — the IR entry points |
 | `inst/binding/src/ops_select.cpp` | `gpu_select()` |
 | `inst/binding/src/ops_groupby.cpp` | `gpu_summarise()`. An ungrouped call (no group columns) builds one device-side constant INT32 key column and one sorted-keys `cudf::groupby::groupby` per call, shared by every aggregation and the quantile batch (F61; 6 aggregations at 1e7 rows 50.8 -> 7.2 ms). All `quantile()` aggregations of one call that read the same value column share one groupby request (`QuantileRequests`), so cudf sorts it once however many probabilities there are (F22: reframe's k rewritten dots). `median()` of a float column is one of them, at 0.5 (keeping median's NA propagation for na.rm = FALSE, not quantile's error); an integer median stays cudf MEDIAN. The value is R's type 7, which cudf LINEAR is not exactly: it blends `(1-f)*lo + f*hi` even at f = 0 (`0 * Inf = NaN`, noise next to a far neighbour such as 8 next to 1e9), where R takes `x[lo]`, and R's index `1 + (n-1)*p` rounds in two steps, so it can be whole where cudf's position is not. So EVERY quantile request (FLOAT64 and INT32 columns, and the float median) carries COUNT_VALID (once per request) + LOWER + HIGHER, each over all of the request's distinct probabilities at once (no LINEAR), and `QuantileRequests::type7()` recomputes R's index in separate (non-FMA) AST operations, with `n1 = max(count-1, 0)` once per request: a whole index takes its element (LOWER or HIGHER), the lower value is used wherever LOWER == HIGHER, and otherwise `(1-h)*lo + h*hi`, each product rounded. LOWER/HIGHER of an INT32 column are INT32 and are cast to FLOAT64 first. `type7()` does that arithmetic in chunks of whole groups (2^19 / K groups), each copied into one preallocated output, so a wide request holds LOWER, HIGHER, the output and one chunk; with a null in LOWER/HIGHER (an all-NA group under na.rm = TRUE) the output gets an all-valid mask that each chunk's copy writes, and its null count is taken once at the end. `take()` hands out a probability's G values, the K > 1 results gathered probability-major once. A quantile label is worked out on every call, never cached (it follows `options(OutDec)`): with the default digits it is written out with `formatC()` as `stats:::format_perc()` does; an explicit `digits` goes through `stats::quantile()` itself, whose `digits >= 1` check (and its warning past 50) sends the call to dplyr (`R/summarise.R`). GPU-computed NaN (`0 / 0`; an upload already turns R's NaN into null) is missing like in R: `inspect_float_column()` (one sum reduction as the gate, exact checks only when the sum isn't finite) finds NaN/Inf once per float column, and every na.rm = TRUE aggregation, plus min/max/median/quantile under na.rm = FALSE (`agg_reads_nan_as_null()`), reads the column with NaN made null, so quantile() errors and min/max/median give NA (R: NaN/NA). sum/mean/sd/var keep cudf's NaN; n_distinct/first/last/nth with na.rm = FALSE see the value |
+| `inst/binding/src/io_csv.cpp` | #226: `gpu_csv_read()`, libcudf's CSV read as text plus readr's trimming, `na` strings and typed conversions (doubles with `bsd_strtod()` arithmetic); see "CSV scans" |
 | `inst/binding/src/io_parquet.cpp` | F85: parquet probe / read (normalisation, INT_MIN nulling, the pushed AST filter) / write, footer netstrings and `ARROW:schema` time zones; see "Parquet scans" |
 | `inst/binding/src/parquet_footer.cpp`, `.hpp` | #33: the fail-safe thrift walk of the footer that names the columns with untrusted statistics (`parquet_stats_untrusted()`); plain C++, no libcudf |
 | `inst/binding/src/ops_arrange.cpp` | `gpu_arrange()` |
@@ -1058,6 +1109,7 @@ the ALTREP registration are unchanged) and loaded by the package at `.onLoad`.
 |------|---------|
 | `R/tbl-gpu.R` | `tbl_gpu()`, `new_tbl_gpu()`, `is_tbl_gpu()`, `resolve_exec_mode()` (argument > `options(cuplyr.exec_mode)` > `CUPLYR_EXEC_MODE` > **lazy**, F80). `dim()`/`nrow()` of a lazy table with pending ops (a join/set-op result has a NULL `ptr`) run the plan on the GPU (`compute()`, no collect, caller untouched); `ncol()`/`NCOL()` are answered from the schema (`dim.tbl_gpu` checks that its caller is `base::ncol`/`NCOL`). Internal code that only needs a cheap size uses `base_dim()` (base table's dims, never executes). |
 | `R/utils.R` | `gpu_type_from_r()`, `col_index()` |
+| `R/io-csv.R` | #226: `read_csv_gpu()`, the header, the type guess (port of vroom's `guess_type__()`), `csv_lower_scan()`; see "CSV scans" |
 | `R/io.R`, `R/pushdown.R` | F85: `read_parquet_gpu()`/`write_parquet_gpu()`, the scan record, `lower_scan()`, previews; the scan's projection and predicate pushdown (see "Parquet scans") |
 | `R/tz.R` | POSIXct time zone metadata (F32): `tz_is_utc()`, `tz_fold()`, `tz_by_position()`/`tz_from_positions()`, `propagate_tz()`, `propagate_schema_meta()`, `restore_tz()`; see "POSIXct time zones" above |
 | `R/col-attrs.R` | #21: `$col_attrs` (element names, extra attributes, one-column matrices): `col_attrs_extract()`, `col_attrs_restore()`, `col_origin()`, `carry_col_attrs()`; see "Column names and attributes" above |

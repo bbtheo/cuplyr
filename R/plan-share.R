@@ -184,7 +184,7 @@ plan_stub_needs <- function(plan, need) {
 #' When any use reads the scan unfiltered (or with a filter the reader can't
 #' take, or with the pushdown off), one read serves them all (never more rows
 #' than that use reads alone). So does a scan whose read may round a value
-#' (`parquet_scan_may_round()` of the optimized definition's scan, which reads
+#' (`scan_read_may_signal()` of the optimized definition's scan, which reads
 #' the columns every use needs): each read would warn.
 #'
 #' @param ops The plan (an AST node)
@@ -207,7 +207,7 @@ plan_share_plan <- function(ops, fallback = NULL) {
   for (id in which(filtered)) {
     src <- plan$defs[[id]]
     while (!is.null(.subset2(src, "input"))) src <- .subset2(src, "input")
-    if (parquet_scan_may_round(.subset2(src, "scan") %||% .subset2(scans[[id]], "scan"))) {
+    if (scan_read_may_signal(.subset2(src, "scan") %||% .subset2(scans[[id]], "scan"))) {
       filtered[[id]] <- FALSE
     }
   }

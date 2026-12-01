@@ -681,6 +681,35 @@ test_that("perf: parquet_read", {
 })
 
 # =============================================================================
+# CSV read path (#226: libcudf's CSV reader, the type guess of read_csv_gpu()
+# and the conversions to the types readr gives)
+#
+# Calibration class: "transfer" -- the table is collected at the end, as in
+# parquet_read. What is timed is the whole read: the header and the guess (one
+# parse of the file as text), the typed read, and collect(). The file (about
+# 25 MB: two numeric columns, an integer key, a string and a date) is written
+# once, outside the timing.
+# =============================================================================
+
+test_that("perf: csv_read", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  path <- withr::local_tempfile(fileext = ".csv")
+  df <- data.frame(id = perf_big_df$id, x = perf_big_df$x, z = round(perf_big_df$z, 4),
+                   grp = perf_big_df$grp,
+                   day = as.Date("2020-01-01") + perf_big_df$id %% 365L,
+                   stringsAsFactors = FALSE)
+  utils::write.csv(df, path, row.names = FALSE)
+  got <- read_csv_gpu(path, lazy = FALSE) |> collect()
+  expect_identical(dim(got), c(1000000L, 5L))
+
+  expect_no_perf_regression("csv_read", function() {
+    read_csv_gpu(path, lazy = TRUE) |>
+      collect()
+  }, calibration = "transfer")
+})
+
+# =============================================================================
 # Parquet write path (#34: the sliced writer; 1e6 rows is one slice)
 #
 # Calibration class: "transfer" -- like parquet_read, the file goes through the

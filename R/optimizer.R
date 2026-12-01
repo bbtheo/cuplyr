@@ -1534,7 +1534,7 @@ join_side_key_plan <- function(join, side) {
     if (is.null(node)) return(NULL)
   }
   scan <- .subset2(node, "scan")
-  if (!is.null(scan) && parquet_scan_may_round(scan)) return(NULL)
+  if (!is.null(scan) && scan_read_may_signal(scan)) return(NULL)
   key_plan
 }
 

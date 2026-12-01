@@ -65,18 +65,26 @@ node_scan <- function(node) {
 # The scan node reading only `keep` (file order of the node's schema).
 scan_project <- function(node, keep) {
   scan <- node$scan
-  node$schema <- parquet_schema_for(keep, list(names = scan$file_names, types = scan$file_types),
-                                    scan$meta)
+  node$schema <- if (identical(scan$format, "csv")) {
+    csv_schema_for(keep, scan)
+  } else {
+    parquet_schema_for(keep, list(names = scan$file_names, types = scan$file_types), scan$meta)
+  }
   scan$columns <- keep
   node$scan <- scan
   node
 }
 
 # The column a plan that reads none still has to read, for its row count: the
-# first one R can hold (a LIST column would be an error), else the first.
+# first one R can hold (a LIST column would be an error), else the first. A CSV
+# file's first text column (nothing is converted, so nothing can warn), else the first.
 scan_row_count_column <- function(node) {
   scan <- node$scan
   nms <- node$schema$names
+  if (identical(scan$format, "csv")) {
+    text <- which(scan$file_types[match(nms, scan$file_names)] == "STRING")
+    return(nms[[if (length(text) > 0L) text[[1L]] else 1L]])
+  }
   types <- scan$file_types[match(nms, scan$file_names)]
   ok <- which(vapply(types, parquet_type_supported, logical(1)))
   nms[[if (length(ok) > 0L) ok[[1L]] else 1L]]
@@ -303,6 +311,10 @@ scan_absorb_filter <- function(node) {
   scan_node <- .subset2(node, "input")
   scan <- .subset2(scan_node, "scan")
   schema <- .subset2(scan_node, "schema")
+  # a CSV reader has no filter: the filter stays a step above the scan
+  if (identical(.subset2(scan, "format"), "csv")) {
+    return(node)
+  }
   # grouped, `.by` and rowwise filters stay whole; so does a filter holding an
   # integer-overflow check (F70): every predicate of one filter() sees the same
   # rows in dplyr, and the check warns for the rows its siblings would drop

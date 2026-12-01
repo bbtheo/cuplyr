@@ -143,6 +143,10 @@ p78_timer_allow <- c(
     "5 s bound; dplyr's per-row route takes ~20 s",
   "test-parity-F66-median-exact.R :: F66: the exact default stays fast at 1e6 rows for w = 11/101/1001" =
     "0.14-0.21 s vs 2 s, 9.8-14x (measured 2026-11-22): single-threaded code, just under the 10x rule",
+  "test-parity-226-read-csv.R :: read_csv_gpu(skip =) counts a quoted field across lines as one record, and is fast" =
+    "5 s bound; 0.01 s measured (2026-12-01), 28 s when skip was quadratic",
+  "test-parity-226-read-csv.R :: read_csv_gpu(n_max =) stays fast past many blank-looking lines" =
+    "1 s bounds; 0.011 s read and 0.044 s print measured (2026-12-01), 3.6 s when each dropped line re-read the file",
   # not speed checks
   "helper-parity-F63.R :: f63_render" =
     "reports how long a render took; no bound",

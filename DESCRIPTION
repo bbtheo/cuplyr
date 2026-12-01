@@ -50,6 +50,8 @@ Suggests:
     waldo,
     digest,
     jsonlite,
+    readr,
+    vroom,
     withr
 VignetteBuilder: knitr
 Config/testthat/edition: 3
