@@ -14,6 +14,9 @@ _cuplyr_gpu_call_scope_exit	2
 _cuplyr_gpu_frame_find	3
 _cuplyr_gpu_env_kind	2
 _cuplyr_gpu_scope_depth	0
+_cuplyr_gpu_csv_guess_rows	2
+_cuplyr_gpu_csv_read	11
+_cuplyr_gpu_csv_sample	10
 _cuplyr_gpu_parquet_probe	1
 _cuplyr_gpu_parquet_read	7
 _cuplyr_gpu_parquet_write	8
