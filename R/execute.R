@@ -929,10 +929,12 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
     )
     out <- row_slice_finish(carry_frame_meta(out, x), prep)
     # `unmatched = "error"` and a one-to-one / one-to-many / many-to-one
-    # `relationship` are checks on the join's rows, and dplyr raises them at the
-    # verb: the join runs now (the result is the computed table, so it is not
-    # run twice).
-    if (join_check_reads_data(unmatched, relationship)) {
+    # `relationship` stay in the plan: their check reads the keys of the inputs
+    # when the plan runs (lower_join()), and the error is raised there. A
+    # `by = character()` join has no key to read them from (the optimizer pushes
+    # nothing below it either), and dplyr raises its error at the verb: it runs
+    # now.
+    if (cross_by && join_check_reads_data(unmatched, relationship)) {
       cuplyr_plan_break_notify(
         verb, "its unmatched = \"error\" / relationship check reads the joined rows, which dplyr raises at the verb",
         data = out, own_step = TRUE
@@ -941,7 +943,7 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
     } else if (join_key_check_reads_data(join_spec)) {
       # A logical key joined to a string/Date/POSIXct/factor key is typed by its
       # values (all NA or not), and dplyr raises its error at the verb: it runs
-      # now, like the restrictive join above.
+      # now.
       cuplyr_plan_break_notify(
         verb, "a logical join key against a key of another type is only joinable when it is all NA, which dplyr checks at the verb",
         data = out, own_step = TRUE

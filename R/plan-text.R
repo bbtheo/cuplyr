@@ -538,21 +538,36 @@ plan_join <- function(node, optimized) {
     if (!is.null(multiple) && !identical(multiple, "all")) {
       args <- c(args, paste0("multiple = ", deparse(multiple)))
     }
-    unmatched <- .subset2(node, "unmatched")
+    # a node whose filters moved into its inputs holds the user's checks in
+    # `check` (its own relationship/unmatched check nothing any more)
+    check <- .subset2(node, "check")
+    unmatched <- if (is.null(check)) .subset2(node, "unmatched") else .subset2(check, "unmatched")
     if (!is.null(unmatched) && !all(unmatched == "drop")) {
       args <- c(args, paste0("unmatched = ", paste(deparse(unname(unmatched), width.cutoff = 500L), collapse = "")))
     }
     # dplyr only checks an all-`==` join: for any other the node carries
     # "many-to-many" as the default, which the user didn't write
-    relationship <- .subset2(node, "relationship")
+    relationship <- if (is.null(check)) .subset2(node, "relationship") else .subset2(check, "relationship")
     equi <- length(.subset2(by, "op")) > 0L && all(.subset2(by, "op") == "==")
     if (!is.null(relationship) && !(identical(relationship, "many-to-many") && !equi)) {
       args <- c(args, paste0("relationship = ", deparse(relationship)))
     }
   }
   right <- plan_indent(plan_node_block(.subset2(node, "right"), optimized), 4L)
+  check <- .subset2(node, "check")
+  check_line <- if (!is.null(check)) {
+    # (what dplyr checks: the advisory warning of a default relationship of a
+    # `multiple = "all"` join, a stated one-to-one/one-to-many/many-to-one, and
+    # `unmatched = "error"`)
+    relationship <- .subset2(check, "relationship")
+    what <- c(if (if (is.null(relationship)) identical(.subset2(node, "multiple"), "all")
+                   else relationship %in% c("one-to-one", "one-to-many", "many-to-one")) "relationship",
+              if (any(.subset2(check, "unmatched") == "error")) "unmatched")
+    paste0("  check: ", paste(what, collapse = " and "), " on the join keys of the unfiltered inputs")
+  }
   plan_block_c(list(
     plan_block(plan_step_lines(if (cross) "cross_join" else paste0(type, "_join"), args, wrap = FALSE)),
+    plan_block(check_line %||% character()),
     plan_block("  y:"),
     right
   ))
