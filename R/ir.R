@@ -3447,7 +3447,7 @@ ir_parse_when_reduce <- function(expr, env, schema, fn_name) {
 #'
 #' dplyr's data mask reads a column before an environment variable of the same
 #' name, so an expression that reads a column of `schema`
-#' ([expr_has_column_ref()]) is not a constant: `ok = FALSE`, unevaluated. The
+#' (`expr_has_column_ref()`) is not a constant: `ok = FALSE`, unevaluated. The
 #' rest is evaluated against an empty data mask, so `.env$x` reads `env` and
 #' anything else that `env` cannot resolve raises an ordinary R error, caught
 #' here and reported as `ok = FALSE` rather than propagating. An integer64
