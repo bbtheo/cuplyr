@@ -5085,6 +5085,14 @@ ir_bind <- function(ir, schema, pos = NULL) {
   # successfully because "mean"/"lag"/etc. are registry entries) fails
   # loudly here instead of silently mis-executing as an ordinary AST op.
   op <- .subset2(ir, "op")
+  # #123: `^` is bound as R's rules (R/pow.R); the raw power inside such an
+  # expansion (`meta$raw_pow`) binds as any call
+  if (identical(op, "^") && is.null(.subset2(.subset2(ir, "meta"), "raw_pow"))) {
+    expanded <- ir_pow_bind(ir, schema, pos)
+    if (!is.null(expanded)) {
+      return(expanded)
+    }
+  }
   entry <- ir_call_registry[[op]]
   if (!is.null(entry) && !is.null(entry$window)) {
     stop("internal: window op '", op, "' reached lowering", call. = FALSE)
