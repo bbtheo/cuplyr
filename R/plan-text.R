@@ -677,10 +677,11 @@ plan_source_block <- function(node, optimized, columns = NULL) {
 
   if (!is.null(scan)) {
     files <- basename(.subset2(scan, "paths"))
+    kind <- .subset2(scan, "format") %||% "parquet"
     head <- if (length(files) == 1L) {
-      paste0("parquet scan: ", files)
+      paste0(kind, " scan: ", files)
     } else {
-      sprintf("parquet scan: %d files (%s%s)", length(files), paste(utils::head(files, 3L), collapse = ", "),
+      sprintf("%s scan: %d files (%s%s)", kind, length(files), paste(utils::head(files, 3L), collapse = ", "),
               if (length(files) > 3L) ", ..." else "")
     }
     file_names <- .subset2(scan, "file_names")

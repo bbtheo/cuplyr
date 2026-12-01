@@ -39,8 +39,8 @@ filter(z > 0.5)
 select(carrier, z)
 }\if{html}{\out{</div>}}
 \itemize{
-\item A table on the GPU, a parquet file (\verb{parquet scan:}) or the result of a
-step that ran on the CPU starts the plan, with the columns the plan reads
+\item A table on the GPU, a parquet or CSV file (\verb{parquet scan:}, \verb{csv scan:}) or
+the result of a step that ran on the CPU starts the plan, with the columns the plan reads
 from it: \verb{columns read: 5 of 41 (...)} is a scan reading 5 of the file's
 41 columns. A parquet scan also shows the comparisons the reader applies
 (\verb{reader filter:}), written as code.
