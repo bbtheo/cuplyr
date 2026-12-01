@@ -4,6 +4,11 @@
   double that keeps the fractional seconds (`59.25`, not `59L`), also before
   1970; on a Date it is a double `0` (#197).
 
+* `bind_rows()`, the set operations (`union_all()`, `union()`, `intersect()`,
+  `setdiff()`, `symdiff()`, `setequal()`) and the joins that combine a `Date`
+  with a `POSIXct` give `NA` for a `Date` before the year 0 or after 9999, as
+  dplyr does, instead of a wrapped or out-of-range date-time (#133).
+
 * `inner_join()` and the other joins with a non-equi condition (`>=`, `<=`,
   `between()`, `within()`, `overlaps()`) match a `NaN` key to a `NaN` key under
   `na_matches = "na"`, as dplyr does; they never matched a `NaN` key (#67).

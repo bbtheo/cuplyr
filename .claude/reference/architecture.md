@@ -604,8 +604,10 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
   `join_date_posixct_needs_cpu()`; `bind_rows()` / set ops:
   `compute_unified_schema()$cpu_tz` / `check_set_op_compatible()`) goes to the
   CPU, since dplyr casts the Date to *local midnight of that zone*. UTC pairs
-  keep the native UTC cast. `t + n` / `t - n` (one timestamp operand, the other
-  numeric), `if_else()`/`case_when()`/`coalesce()` mixing a Date with a
+  keep the native UTC cast, which nulls the days outside
+  [-719528, 2932896] (0000-01-01..9999-12-31) without a warning, as vctrs'
+  `vec_cast()` does (#133; `cuplyr::days_to_micros()`, `src/ops_common.hpp`). `t + n` / `t - n`
+  (one timestamp operand, the other numeric), `if_else()`/`case_when()`/`coalesce()` mixing a Date with a
   POSIXct, and a Date + POSIXct mix in `na_if()`/`replace_when()` (the GPU
   cast would reinterpret the ticks; a `lag()`/`lead()` default whose type
   differs from a timestamp `x` makes `ir_parse_shift_call()` return `NULL`
@@ -666,7 +668,7 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
   exception is a whole column-free mutate()/transmute() dot, see
   "Evaluate-once" below.
 - **Unrepresentable timestamps at upload (F81)**: `date_to_gpu()` and `posixct_to_gpu()` (`src/transfer_io.cpp`) take a `TimestampUpload` (`src/r_to_column.hpp`) and make one range test per element (Date: `v >= -2^31 && v < 2^31` before the floor; POSIXct: `x * 1e6` in `[-2^63, 2^63)`), false for NA/NaN/+-Inf, so no undefined cast. Only the rare branch separates +-Inf (`infinite`), finite out of range (`out_of_range`) and NA/NaN (silent null). `df_to_gpu()` flags the columns and counts as `infinite_timestamps` / `out_of_range_timestamps` attributes (column indices carrying an `n` attribute) on the pointer; `tbl_gpu.data.frame()` warns through `warn_unrepresentable_timestamps()` (`R/tbl-gpu.R`): one warning per class per upload listing every column with its count, classes `cuplyr_warning_infinite_timestamp` / `cuplyr_warning_timestamp_out_of_range`, both also `cuplyr_warning_timestamp_unrepresentable`. The `%in%` set upload ignores the counts. Every CPU fallback result re-uploads through `tbl_gpu()`, so it warns the same; `lower_mutate()`'s vector-constant upload passes the user's output names (not the `..vecN..` temps) but muffles the timestamp warnings of the vectors marked `warned`: `parse_mutate_dots()` computes `timestamp_vector_loss()` once per Date/POSIXct vector constant (the upload's own tests) and stores it on the `ir_vec()` (`loss`, with `warned = loss$lossy`), and `mutate()`/`transmute()` raise the warnings once for the call, when it is made (`warn_vector_constant_timestamps()`, R/tbl-gpu.R, behind a `has_vec` check), so a lazy plan doesn't repeat them at every `collect()`/`compute()`/print/join. `lower_mutate()` mutes nothing when a Date/POSIXct vector isn't marked (another producer of `ir_vec()`), so that warning isn't lost. A vector staged by across() (computed into an `..across_k..` temp, then copied) is warned for under the user column that copies the temp (`staged_copy_names()`). A later dot reading a lossy vector constant (fractional, +-Inf, out of range; `timestamp_vector_loss()$lossy`) takes the CPU route (the `floored_vec` reader rule of `parse_mutate_dots()`), where dplyr sees the real value.
-- **`as.POSIXct()` of a Date beyond int64 microseconds**: a GPU POSIXct holds +-106751991 days; the `as_posixct` cast in `src/expr_eval.hpp` (TIMESTAMP_DAYS source only) runs one `cudf::minmax()` of the days, and only when a value is outside that range nulls those rows before the cast and sets `ctx.ts_out_of_range`, which `finish_expr_result()`/`gpu_mutate_expr()` hand to R as a `ts_out_of_range` pointer attribute (as F42's `int_overflow`). `warn_int_overflow()` (R/lower.R) raises `cuplyr_warning_timestamp_out_of_range` (also `..._unrepresentable`) once per verb call (at the verb when eager, at `collect()` when lazy). A filter predicate on such a value is NA, so the row is dropped.
+- **`as.POSIXct()` of a Date beyond int64 microseconds**: a GPU POSIXct holds +-106751991 days; the `as_posixct` cast in `src/expr_eval.hpp` (TIMESTAMP_DAYS source only) runs one `cudf::minmax()` of the days, and only when a value is outside that range nulls those rows before the cast and sets `ctx.ts_out_of_range`, which `finish_expr_result()`/`gpu_mutate_expr()` hand to R as a `ts_out_of_range` pointer attribute (as F42's `int_overflow`). `warn_int_overflow()` (R/lower.R) raises `cuplyr_warning_timestamp_out_of_range` (also `..._unrepresentable`) once per verb call (at the verb when eager, at `collect()` when lazy). A filter predicate on such a value is NA, so the row is dropped. This is the base-R cast (the value is kept, bounded by `kMicrosMaxDays`); the vctrs cast of `bind_rows()`/set ops/join keys is a different one with tighter bounds and no warning. Both go through `cuplyr::days_to_micros()` (`src/ops_common.hpp`); don't reuse `gpu_cast_column()` for a base-R cast.
 - **Timestamp literals (F37, F81)**: `ir_check_ts_lit()` (`R/ir.R`) sends a Date literal that is not a whole int32 day, and a POSIXct literal that is +-Inf or outside int64 microseconds (the upload's range test), to the CPU, so `filter()` gets dplyr's result and a `mutate()` re-uploads with the F81 warning. `build_scalar()` (`src/expr_eval.hpp`) additionally makes any such literal a null scalar rather than an undefined cast; R routes them away first.
 - **Fractional Dates at upload**: a TIMESTAMP_DAYS column holds whole days, so
   `date_to_gpu()` (`src/transfer_io.cpp`) floors every double Date while it
@@ -1416,6 +1418,10 @@ filter node with N predicates is already exactly one fused kernel.
   evaluator never sees mismatched operand types. `cast_join_key_column()`
   errors clearly on a factor key whose levels are unknown (NULL).
   Factor -> STRING uses `gpu_decode_factor()`, never `gpu_cast_column()`.
+  `gpu_cast_column()` is the vctrs cast: a Date -> POSIXct (microseconds)
+  cast nulls the days outside [-719528, 2932896] silently, as dplyr's
+  `vec_cast()` does for `bind_rows()`, set ops, `rows_*()` and join keys (#133).
+  A Date sent to the other TIMESTAMP_* targets is a plain cast (unreachable).
   An all-NA logical key against a STRING/factor/Date/POSIXct key (#70) is not
   rejected by the schema: `resolve_join_key_types()` records an
   `unspecified = TRUE` cast (with `marker` for a `vctrs::unspecified()` column,
