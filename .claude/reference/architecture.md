@@ -246,8 +246,12 @@ a space or tab delimiter needs every field blank (other columns read in batches 
 candidates are left). The first two columns are read in the same pass as the plan's. In a
 file with no line end after its last line, that line is a row only when it has a field for
 every column, as in readr (the last column, and the one before after a final delimiter, are
-read for it). When
-dropped lines leave fewer than `nrows`, the limit doubles. Then everything else runs on the GPU
+read for it). With no
+line end at the end, libcudf is asked for `nrows + 1` rows: the last line can be told from
+a row cut off by the limit only when the read ends before the limit, and a read that does stop at
+it with lines dropped is redone until `nrows + 1` rows are kept or the file ends (else row
+`nrows` could be a short last line). When dropped lines leave fewer than `nrows`, the limit
+doubles. Then everything else runs on the GPU
 in this file, a slice of 2^20 rows at a time so the memory of a conversion is bounded: a
 null (a field the row lacks) is "", trim spaces and tabs, take off the quotes libcudf left
 around a field with spaces outside them when every quote inside is doubled (a single one means

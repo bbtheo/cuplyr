@@ -804,7 +804,10 @@ RawRead read_raw(const std::string& path, const std::vector<std::string>& file_n
         }
         const int64_t dropped = drop ? count_true(drop->view()) : 0;
         const int64_t kept = rows - dropped;
-        if (nrows >= 0 && kept < nrows && limit >= 0 && static_cast<double>(rows) >= limit && dropped > 0) {
+        // with no line end at the end, one row past `nrows` too: a row `nrows` that may be the
+        // file's last line is known to be a row only once the read reaches the end or a row after it
+        const double need = open_end > 0 && nrows > 0 ? nrows + 1 : nrows;
+        if (nrows >= 0 && kept < need && limit >= 0 && static_cast<double>(rows) >= limit && dropped > 0) {
             // the limit cut into rows that are there: read twice as many (a run of such lines
             // costs a number of reads logarithmic in its length)
             limit = std::max(2 * limit, limit + 4096);

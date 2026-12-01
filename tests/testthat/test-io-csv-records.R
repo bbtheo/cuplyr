@@ -153,21 +153,23 @@ readr_chr <- function(f, ...) {
 
 # Every way of reading `f` returns readr's rows: eager, lazy, a lazy select() of
 # each column alone, count(), dim(), `columns =`.
-expect_rows_like_readr <- function(f, delim = ",") {
-  want <- readr_chr(f, delim = delim)
+expect_rows_like_readr <- function(f, delim = ",", n_max = Inf) {
+  want <- readr_chr(f, delim = delim, n_max = n_max)
   types <- stats::setNames(as.list(rep("character", ncol(want))), names(want))
+  info <- paste("n_max", n_max)
   for (lazy in c(FALSE, TRUE)) {
-    got <- collect(read_csv_gpu(f, delim = delim, col_types = types, lazy = lazy))
-    for (nm in names(want)) expect_identical(got[[nm]], want[[nm]], info = paste(nm, "lazy", lazy))
+    got <- collect(read_csv_gpu(f, delim = delim, n_max = n_max, col_types = types, lazy = lazy))
+    for (nm in names(want)) expect_identical(got[[nm]], want[[nm]], info = paste(nm, "lazy", lazy, info))
   }
   n <- nrow(want)
-  lz <- read_csv_gpu(f, delim = delim, col_types = types, lazy = TRUE)
-  expect_identical(collect(dplyr::count(lz))$n, n)
-  expect_identical(dim(lz)[[1L]], n)
+  lz <- read_csv_gpu(f, delim = delim, n_max = n_max, col_types = types, lazy = TRUE)
+  expect_identical(collect(dplyr::count(lz))$n, n, info = info)
+  expect_identical(dim(lz)[[1L]], n, info = info)
   for (nm in names(want)) {
-    expect_identical(collect(dplyr::select(lz, dplyr::all_of(nm)))[[nm]], want[[nm]], info = nm)
-    expect_identical(collect(read_csv_gpu(f, delim = delim, columns = nm, col_types = types[nm], lazy = FALSE))[[nm]],
-                     want[[nm]], info = nm)
+    expect_identical(collect(dplyr::select(lz, dplyr::all_of(nm)))[[nm]], want[[nm]], info = paste(nm, info))
+    expect_identical(collect(read_csv_gpu(f, delim = delim, n_max = n_max, columns = nm, col_types = types[nm],
+                                          lazy = FALSE))[[nm]],
+                     want[[nm]], info = paste(nm, info))
   }
 }
 
@@ -245,6 +247,27 @@ test_that("a short last line with no line end after it is not a row, as in readr
     want <- suppressWarnings(readr::read_csv(f, n_max = n, col_types = readr::cols(.default = "c"), progress = FALSE))
     expect_identical(collect(read_csv_gpu(f, n_max = n, lazy = FALSE))$a, want$a, info = n)
   }
+})
+
+test_that("n_max that reaches a short last line past a dropped blank line doesn't bring it back", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  # one blank line dropped before the last line: the read of n_max + 1 lines ends on it
+  for (txt in c("a,b\n1,x\n\n2,y\n3", "a,b\n1,x\n   \n2,y\nw", "a,b,c\nx,y,z\n\nu,v,w\nq,r",
+                "a,b\r\n1,x\r\n\r\n2,y\r\n3")) {
+    for (n in c(2, 3, 4, Inf)) expect_rows_like_readr(csv_text(txt), n_max = n)
+  }
+  for (n in c(2, 3, 4, Inf)) expect_rows_like_readr(csv_text("a\tb\n1\tx\n\t\n2\ty\n3"), delim = "\t", n_max = n)
+  # a guessed type sees only the rows
+  f <- csv_text("a,b\n1,2\n\n3,4\nx")
+  for (lazy in c(FALSE, TRUE)) {
+    expect_identical(collect(read_csv_gpu(f, n_max = 3, lazy = lazy))$a, c(1, 3), info = lazy)
+  }
+  # nor does the print preview
+  f <- csv_text(paste0("a,b\n", paste0(1:5, ",x", collapse = "\n"), "\n\n", paste0(6:9, ",y", collapse = "\n"), "\nshort"))
+  out <- capture.output(print(read_csv_gpu(f, lazy = TRUE)))
+  expect_false(any(grepl("NA", out, fixed = TRUE)))
+  expect_true(any(grepl("$ a <dbl> 1, 2, 3, 4, 5, 6, 7, 8, 9", out, fixed = TRUE)))
 })
 
 test_that("with na = character(), an absent field is empty in guessed and declared columns too", {
