@@ -535,7 +535,9 @@ minmax_lazy_rows <- function(.data, footer = FALSE) {
     if (identical(type, "source")) {
       scan <- .subset2(node, "scan")
       if (!is.null(scan)) {
-        if (length(.subset2(scan, "predicates")) > 0L || !is.null(.subset2(scan, "limit"))) {
+        # (a CSV file has no footer to count the rows: they are known once it is read)
+        if (length(.subset2(scan, "predicates")) > 0L || !is.null(.subset2(scan, "limit")) ||
+            identical(.subset2(scan, "format"), "csv")) {
           return(NA_integer_)
         }
         rows <- as.integer(parquet_nrow(.subset2(scan, "paths")))

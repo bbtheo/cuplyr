@@ -325,8 +325,8 @@ has_pending_ops <- function(.data) {
 #' select(carrier, z)
 #' ```
 #'
-#' * A table on the GPU, a parquet file (`parquet scan:`) or the result of a
-#'   step that ran on the CPU starts the plan, with the columns the plan reads
+#' * A table on the GPU, a parquet or CSV file (`parquet scan:`, `csv scan:`) or
+#'   the result of a step that ran on the CPU starts the plan, with the columns the plan reads
 #'   from it: `columns read: 5 of 41 (...)` is a scan reading 5 of the file's
 #'   41 columns. A parquet scan also shows the comparisons the reader applies
 #'   (`reader filter:`), written as code.

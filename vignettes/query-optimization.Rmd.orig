@@ -453,6 +453,10 @@ parquet scan: flights.parquet
 `columns read: all 41`, and any pruning shows as a `select()` step above it. See
 `?read_parquet_gpu` for the full rules.
 
+A lazy table from `read_csv_gpu()` is the same kind of scan (`csv scan:`) with
+projection pruning only: libcudf's CSV reader has no filter, so a `filter()`
+stays a step that runs on the GPU after the read. See `?read_csv_gpu`.
+
 ## Steps that run on the CPU
 
 A call cuplyr can't run on the GPU, such as `pnorm()`, runs on the CPU at the
