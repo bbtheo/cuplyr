@@ -656,9 +656,12 @@ csv_last_read <- function(reset = FALSE) {
 #'   `delim` and `quote` must be one byte.
 #' * `read_csv_gpu()` has no `name_repair`: duplicate and empty names are made
 #'   unique as readr does (`a...1`, `a...2`, `...3`, with its message).
-#' * A row with too few fields has `NA` for the rest, as in readr. A row with too
-#'   many: readr puts the rest of the line, delimiters included, in the last
-#'   column and warns; here the extra fields are dropped and nothing is said.
+#' * A field a row doesn't have (the row has too few) reads as an empty one, as
+#'   in readr: `NA` with the default `na`, and `""` in a text column when `na`
+#'   lacks `""`. As in readr too, the file's last line, when no line end follows
+#'   it, is not a row if it has too few fields. A row with too many: readr puts
+#'   the rest of the line, delimiters included, in the last column and warns;
+#'   here the extra fields are dropped and nothing is said.
 #' * A file with no row at all (empty, or only blank lines, or nothing after
 #'   `skip`) is an error of class `cuplyr_error_csv_invalid`; readr gives a table
 #'   with no rows and no columns.
@@ -669,9 +672,10 @@ csv_last_read <- function(reset = FALSE) {
 #'   What differs: a line that is only a quoted empty or blank text (`""`,
 #'   `"  "`) is skipped in a file of several columns, and `"  "` in a file of
 #'   one column (readr reads a row of `NA`). Whether a line ends in CR LF is
-#'   taken from the header's line end, so in a file that mixes line ends a line
-#'   of spaces ending in CR LF under a header ending in LF is a row of `NA`, and
-#'   a line `  ,` ending in LF under a header ending in CR LF is skipped.
+#'   taken from the header's line end, so in a file that mixes line ends an
+#'   empty line or a line of spaces ending in CR LF under a header ending in LF
+#'   is a row of `NA` (readr skips it), and a line `  ,` ending in LF under a
+#'   header ending in CR LF is skipped.
 #' * A quote opens a quoted field only as the first byte of a field, as in readr's
 #'   data rows and libcudf (`5" pipe` is plain text). In the header, or a line
 #'   `skip` skips, readr takes any quote as the start of a quoted field that runs
@@ -681,10 +685,19 @@ csv_last_read <- function(reset = FALSE) {
 #'   closing quote are dropped and the quotes taken off, as readr does, but a
 #'   delimiter or a line end inside a field that starts after a space ends the
 #'   field or the record: put the quote first. A lone quote between spaces (a
-#'   ditto mark, `socks, "`) is an empty field, so `NA`, as in readr. A quoted
-#'   field whose text is itself a quoted text with spaces around it
-#'   (`" ""x"" "`) loses those inner quotes too: it reads as `x`, readr's is
-#'   `"x"`.
+#'   ditto mark, `socks, "`) is an empty field, so `NA`, as in readr.
+#' * Quotes inside a value are kept, as in readr: `write.csv()` and
+#'   `readr::write_csv()` write the value `"to be" or not "to be" ` as
+#'   `"""to be"" or not ""to be"" "`, which reads back as written. Two cases
+#'   differ. A value that begins and ends with a quote, has a space or tab
+#'   before the first quote or after the last, and has no single quote between
+#'   those two (doubled ones, or none) loses those two quotes, and a doubled
+#'   quote between them is one: the value `"Yes" `, written `"""Yes"" "`, reads
+#'   as `Yes` (readr's is `"Yes"`). libcudf hands it over as ` "Yes" `, which is
+#'   how a quoted field with a space outside its quotes looks too. And a field
+#'   with spaces outside its quotes and a single quote inside them, such as
+#'   ` "x"y"` (not well-formed: a quote inside a quoted field is doubled), keeps
+#'   all its quotes and reads as `"x"y"`; readr's is `xy`.
 #' * A file whose last byte is a quote that opens a field (`2,"`, a file cut
 #'   short) is an error of class `cuplyr_error_csv_invalid`; readr reads that
 #'   field as `NA`.
@@ -694,8 +707,11 @@ csv_last_read <- function(reset = FALSE) {
 #' * The `print()` and `glimpse()` of a lazy table over a file of at most
 #'   128 MB read its first rows, and do not know its row count (`??`); a
 #'   larger file prints its columns only. `dim()` of a lazy table reads one
-#'   column of the file (a text one if it has one), and the first two, which
-#'   tell a blank line from a row.
+#'   column of the file (a text one if it has one), and the ones that tell a
+#'   blank line from a row: the first two (three when lines end in CR LF), and
+#'   with a space or tab delimiter the others, a batch at a time, while a line
+#'   might still be blank; and the last column when the file doesn't end in a
+#'   line end.
 #'
 #' ## If the file changes
 #' A lazy table remembers the column names and types the file had when

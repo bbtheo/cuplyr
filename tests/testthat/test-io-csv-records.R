@@ -228,6 +228,75 @@ test_that("a blank last line with no line end after it is a row where readr make
   expect_identical(collect(read_csv_gpu(f, n_max = 2, lazy = FALSE))$a, c(1, 2))
 })
 
+test_that("a short last line with no line end after it is not a row, as in readr", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  # readr keeps the line only when it has a field for every column (`w,v,` has three)
+  for (txt in c("a,b,c\nx,y,z\nw", "a,b,c\nx,y,z\nw,v", "a,b,c\nx,y,z\nw,v,", "a,b,c\nx,y,z\nw,v,u",
+                "a,b\nx,y\nw", "a,b,c\nw\nv\nx", "a,b,c\nw\nx,y,z", "a,b,c\r\nx,y,z\r\nw")) {
+    expect_rows_like_readr(csv_text(txt))
+  }
+  for (txt in c("a\tb\tc\n1\t2\t3\nw", "a\tb\tc\n1\t2\t3\nw\tv\t")) {
+    expect_rows_like_readr(csv_text(txt), delim = "\t")
+  }
+  # n_max as many as the file's lines, or one less
+  f <- csv_text("a,b,c\nx,y,z\nw")
+  for (n in 1:3) {
+    want <- suppressWarnings(readr::read_csv(f, n_max = n, col_types = readr::cols(.default = "c"), progress = FALSE))
+    expect_identical(collect(read_csv_gpu(f, n_max = n, lazy = FALSE))$a, want$a, info = n)
+  }
+})
+
+test_that("with na = character(), an absent field is empty in guessed and declared columns too", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  f <- csv_text("a,b,c\nx,1,2020-01-01\nw\nv,3,2020-01-02\n")
+  want <- suppressWarnings(readr::read_csv(f, na = character(), show_col_types = FALSE, progress = FALSE))
+  # the empty fields are not numbers or dates: NA with a warning, as in readr
+  expect_warning(got <- collect(read_csv_gpu(f, na = character(), lazy = FALSE)), class = "cuplyr_warning_csv_parse")
+  expect_identical(got$a, want$a)
+  expect_identical(got$b, want$b)
+  expect_equal(got$c, want$c)
+  expect_warning(typed <- collect(read_csv_gpu(f, na = character(), col_types = c(b = "integer"), lazy = TRUE)),
+                 class = "cuplyr_warning_csv_parse")
+  expect_identical(typed$b, c(1L, NA, 3L))
+})
+
+test_that("a padded quoted field is unquoted only when every quote inside it is doubled", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  # 1, 2: quoted after a space, doubled quotes inside; 3: a value libcudf has unquoted, with
+  # quotes in it and a space at its start
+  f <- csv_text("a,b\n1, \"x \"\"y\"\" z\" \n2,\t\"a\"\"\"\"b\"\t\n3,\" \"\"a\"\" and \"\"b\"\"\"\n")
+  want <- readr_chr(f, delim = ",")
+  expect_identical(want$b, c("x \"y\" z", "a\"\"b", "\"a\" and \"b\""))
+  for (lazy in c(FALSE, TRUE)) {
+    got <- collect(read_csv_gpu(f, col_types = c(a = "character", b = "character"), lazy = lazy))
+    expect_identical(got$b, want$b)
+  }
+})
+
+test_that("a tab-delimited file many batches wide finds its blank lines", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  nc <- 150L
+  header <- paste0("c", seq_len(nc))
+  full <- paste(seq_len(nc), collapse = "\t")
+  late <- paste(c(rep("", nc - 2L), "x", ""), collapse = "\t")  # a value in the last batch
+  tabs <- strrep("\t", nc - 1L)
+  spaces <- paste(rep(" ", nc), collapse = "\t")
+  f <- csv_text(paste0(paste(c(paste(header, collapse = "\t"), full, tabs, late, spaces, full), collapse = "\n"), "\n"))
+  want <- readr_chr(f, delim = "\t")
+  expect_identical(nrow(want), 3L)
+  types <- stats::setNames(as.list(rep("character", nc)), header)
+  got <- collect(read_csv_gpu(f, delim = "\t", col_types = types, lazy = FALSE))
+  expect_identical(names(got), names(want))
+  for (nm in header) expect_identical(got[[nm]], want[[nm]], info = nm)
+  lz <- read_csv_gpu(f, delim = "\t", col_types = types, lazy = TRUE)
+  expect_identical(collect(dplyr::select(lz, c1))$c1, want$c1)
+  expect_identical(collect(dplyr::count(lz))$n, 3L)
+})
+
 test_that("a line that is only a quoted blank text is skipped, which readr does not", {
   skip_if_no_gpu()
   # libcudf takes the quotes off `""` and `"  "`: such a line can't be told from a blank one
@@ -263,7 +332,9 @@ test_that("a lone quote with spaces around it, and stray quotes inside quotes, r
   want <- readr_chr(f, delim = ",")
   for (lazy in c(FALSE, TRUE)) {
     got <- collect(read_csv_gpu(f, col_types = c(a = "character", b = "character"), lazy = lazy))
-    expect_identical(got$b, want$b)
+    expect_identical(got$b[-3], want$b[-3])
+    # a single quote inside quotes after a space: the field is left as it is (readr: xy)
+    expect_identical(got$b[[3]], "\"x\"y\"")
   }
   # quoted text inside a quoted field between spaces: the inner quotes go too (readr keeps them)
   g <- csv_text("a,b\n1,\" \"\"x\"\" \"\n")
