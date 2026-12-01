@@ -128,8 +128,9 @@ R's \code{\%in\%} and \code{match()}
 \code{filter(FALSE)} and \code{filter(NA)} both return zero rows
 }
 A floating \code{NaN} (e.g. a computed \code{0/0}) stays a value on the GPU, but
-\code{is.na()}, the six comparisons and \code{coalesce()} read it as missing, as in
-R: \code{NaN > 1} is \code{NA} (the row is dropped) and \code{is.na(NaN)} is \code{TRUE}.
+\code{is.na()}, the six comparisons, \code{coalesce()} and the logical operators \code{!},
+\code{&} and \code{|} read it as missing, as in R: \code{NaN > 1} is \code{NA} (the row is
+dropped) and \code{is.na(NaN)} is \code{TRUE}.
 \code{is.nan()} runs on the GPU too.
 }
 
