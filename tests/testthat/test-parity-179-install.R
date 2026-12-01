@@ -716,3 +716,36 @@ test_that("a stale lock that can't be moved fails at once instead of spinning", 
   }
   expect_true(dir.exists(lock))
 })
+
+test_that("a stale lock that another waiter replaced is waited for, not reported as unremovable", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  p179_use_lock(p179_lock_dir(fx))
+  lock <- file.path(ev$cache, "install.lock")
+  dir.create(lock, recursive = TRUE)
+  dead <- as.integer(system("sh -c 'echo $$'", intern = TRUE))
+  host <- Sys.info()[["nodename"]]
+  writeLines(c(paste("PID:", dead), paste("Host:", host)), file.path(lock, "owner"))
+  # Between this call's stale judgement and its move, another waiter breaks the
+  # dead lock and takes a new one (a live process: this one, another token), and
+  # this call's move fails.
+  real <- cuplyr_scratch_name
+  raced <- FALSE
+  local_mocked_bindings(cuplyr_scratch_name = function(kind) {
+    if (kind == "trash" && !raced) {
+      raced <<- TRUE
+      unlink(lock, recursive = TRUE)
+      dir.create(lock)
+      writeLines(c(paste("PID:", Sys.getpid()), paste("Host:", host), "Token: other"),
+                 file.path(lock, "owner"))
+      return(file.path("no-such-dir", real(kind)))
+    }
+    real(kind)
+  })
+  withr::local_options(cuplyr.install_lock_timeout = 1)
+
+  expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error", regexp = "gave up")
+  expect_true(raced)
+  expect_identical(cuplyr_lock_owner(lock)$token, "other")
+})
