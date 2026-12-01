@@ -683,9 +683,9 @@ rw_cache_key <- function(files, versions, config) {
   unname(tools::md5sum(tf))
 }
 
-# cuplyr's own sources under `root`: R/*.R and src/*.{cpp,cu,cuh,h,hpp}.
+# cuplyr's own sources under `root`: R/*.R and inst/binding/src/*.{cpp,cu,cuh,h,hpp}.
 rw_cuplyr_sources <- function(root) {
   r <- list.files(file.path(root, "R"), pattern = "\\.R$", full.names = TRUE)
-  s <- list.files(file.path(root, "src"), pattern = "\\.(cpp|cu|cuh|h|hpp)$", full.names = TRUE)
+  s <- list.files(file.path(root, "inst", "binding", "src"), pattern = "\\.(cpp|cu|cuh|h|hpp)$", full.names = TRUE)
   sort(c(r, s))
 }

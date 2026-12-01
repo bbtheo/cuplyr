@@ -172,7 +172,7 @@ the background.
   is reported as an error, because the card is fuller next to other shards:
   move that file to the serial list or free the GPU.
 - The library is compiled once, before anything starts; the shards and the
-  runs that tests start themselves only load it. If `src/cuplyr.so` changes
+  runs that tests start themselves only load it. If `inst/binding/cuplyr.so` changes
   while the suite runs, the run reports an error.
 - The run prints `[k] started <file>` as each shard begins a file, then each
   process's output, then the slowest files, a `PEAK:` line with the GPU and
@@ -206,7 +206,7 @@ quiet machine and commit the result.
 ## Developer setup
 
 You need Linux, an NVIDIA GPU with compute capability 7.5 (Turing) or
-newer, a system CUDA toolkit (`./configure` accepts 12.2 or newer, but
+newer, a system CUDA toolkit (`inst/binding/configure` accepts 12.2 or newer, but
 RAPIDS 26.x is tested with CUDA 13, which pixi and the installers use; it
 finds the toolkit through `CUDA_HOME` or `/usr/local/cuda`), and
 [pixi](https://pixi.sh). pixi installs R, RAPIDS libcudf and every R package
@@ -251,7 +251,7 @@ activated; a worktree's untracked `.cuplyr-env` file (`KEY=VALUE` lines); the
 main checkout's `pixi.toml` and its default environment. So `pixi run -e
 rapids2602 ...` wins over a `.cuplyr-env` that pins another series.
 The tools rebuild the C++ when the active RAPIDS changes (they record what
-`src/` was built against in `src/.cuplyr-build-env`), so you can switch back and
+`inst/binding/src/` was built against in `inst/binding/src/.cuplyr-build-env`), so you can switch back and
 forth in one checkout. The release check runs the dplyr conformance suite on
 26.02 as well as 26.10; see the release checklist.
 
@@ -260,8 +260,16 @@ The test commands load the package from the source tree with
 lock so two runs never share the GPU. The memory tests need that to stay
 stable.
 
-`pixi run install` installs the package into the pixi environment. Use it to
-try cuplyr as a user would.
+cuplyr itself is pure R. Its C++ is the *binding*, a separate library built from
+`inst/binding/` (`tools/build`, or `make -C inst/binding`) as
+`inst/binding/cuplyr.so`, which the package loads with `dyn.load()`. The `tools/`
+scripts point the package at your worktree's own build (`CUPLYR_BINDING`, set in
+`tools/lib.sh`); to load the source tree by hand with `devtools::load_all()` the
+package also finds `inst/binding/cuplyr.so` without the variable.
+
+`pixi run install` builds the binding and installs the package into the pixi
+environment; the install carries the built library as `binding/cuplyr.so`. Use
+it to try cuplyr as a user would.
 
 `.claude/reference/architecture.md` explains how the code works: the AST and
 optimizer, joins, factors and the libcudf calls to be careful with. Read it
@@ -270,13 +278,13 @@ before a larger change.
 ### Deprecated libcudf and RMM calls
 
 RAPIDS deprecates APIs a release or two before it removes them. Setting
-`CUPLYR_WERROR_DEPRECATED=1` (also `true`, `yes`, `on`) when `./configure`
-runs adds `-Werror=deprecated-declarations` to the compile flags, so a call to
+`CUPLYR_WERROR_DEPRECATED=1` (also `true`, `yes`, `on`) when
+`inst/binding/configure` runs adds `-Werror=deprecated-declarations` to the compile flags, so a call to
 a deprecated declaration fails the build with its file and line. It is off by
-default, so a new RAPIDS release never breaks an ordinary install. cuplyr's
+default, so a new RAPIDS release never breaks an ordinary build. cuplyr's
 sources never silence a deprecation (no `#pragma GCC diagnostic ignored`, no
 `-Wno-deprecated`); a test fails on either. Port the call instead, with a
-wrapper in `src/cuplyr_compat.hpp` when 26.02 lacks the replacement.
+wrapper in `inst/binding/src/cuplyr_compat.hpp` when 26.02 lacks the replacement.
 
 `tools/check-deprecations` compiles a fresh copy of the sources with the switch
 on, with no GPU, no lock and nothing installed or written into your checkout.
@@ -295,7 +303,7 @@ Three things to know about what it reports:
   only libcudf and RMM ones: an R, Rcpp or CUDA header deprecating something
   cuplyr calls turns it red as well. The fix is the same, move to the
   replacement (or, if only one RAPIDS series has it, a wrapper in
-  `src/cuplyr_compat.hpp`).
+  `inst/binding/src/cuplyr_compat.hpp`).
 - A deprecated *header* (a `#pragma GCC warning`, such as CCCL's
   `<cuda/stream_ref>` that RMM's headers include on RAPIDS 26.02) is listed in
   the summary but never fails the check, even when cuplyr includes that header
@@ -304,20 +312,25 @@ Three things to know about what it reports:
 - A pass means the check really ran: it fails if a compile command lacks
   `-Werror=deprecated-declarations`, if a later flag cancels it (`-w`,
   `-Wno-deprecated-declarations`, `-Wno-error=deprecated-declarations` and the
-  like, say from `~/.R/Makevars`), or if `./configure` found a libcudf other
+  like, say from `~/.R/Makevars`), or if `configure` found a libcudf other
   than the active environment's (a valid `CUDF_HOME` takes precedence over
   `CONDA_PREFIX`).
 
-The pre-merge gate runs it first, and `tools/check` builds with the switch on.
+The pre-merge gate runs it first. `tools/check` compiles nothing (the tarball has
+no `src/`), so it has no such switch.
 
 ## Code guidelines
 
 ### Exports
 
-Never edit `NAMESPACE` or the Rcpp export files by hand. Add roxygen tags
-(`@export`, `@importFrom`) and run `pixi run document`.
-Commit the regenerated `src/RcppExports.cpp` and `R/RcppExports.R` with your
-C++ change. A source install from a clone uses them as they are.
+Never edit `NAMESPACE` or the generated binding files by hand. Add roxygen tags
+(`@export`, `@importFrom`) and run `pixi run document`. It also regenerates
+`inst/binding/src/RcppExports.cpp`, `R/native.R` (the R wrappers),
+`inst/native-symbols.tsv` (the list of routines the package expects from the
+binding) and `inst/binding-source.sha256` (a hash of `inst/binding/`). Run it
+after every C++ change and commit the regenerated files with it: a test
+compares the recorded hash with the sources, so a C++ change can't be
+published without the record changing.
 
 ### Tests
 
@@ -400,12 +413,14 @@ Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 ```
 cuplyr/
 ├── R/               # R code (dplyr verbs, AST, optimizer)
-├── src/             # C++ code (Rcpp bindings to libcudf)
+├── inst/binding/    # The C++ binding (Rcpp bindings to libcudf), built separately
+│   ├── src/         #   its sources
+│   ├── configure    #   detects CUDA and libcudf, writes src/Makevars
+│   └── Makefile     #   builds cuplyr.so
 ├── tests/testthat/  # Test suite, including the oracle helpers
 ├── tools/           # Wrappers for builds, tests, the perf and conformance gates
 ├── vignettes/       # Long-form documentation
 ├── man/             # Generated docs (don't edit directly)
-├── configure        # Detects CUDA and libcudf, writes src/Makevars
 ├── pixi.toml        # Dependencies and tasks
 └── DESCRIPTION      # R package metadata
 ```

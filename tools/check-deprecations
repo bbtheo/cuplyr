@@ -3,7 +3,7 @@
 #
 #   tools/check-deprecations [--src DIR] [--log FILE]
 #
-# Copies DIR's package sources (default: this worktree) to a temp dir and
+# Copies DIR's binding sources (inst/binding) (default: this worktree) to a temp dir and
 # compiles every translation unit from scratch with CUPLYR_WERROR_DEPRECATED=1,
 # so a call to a deprecated declaration is a compile error with its file:line.
 # Nothing is installed and nothing is written into DIR. make runs with -k, so
@@ -11,7 +11,7 @@
 #
 # The check fails on ANY deprecated declaration reached from a non-system
 # header, not only libcudf/RMM ones: an R, Rcpp or CUDA deprecation turns it
-# red too. Port the call (src/cuplyr_compat.hpp holds the version-dependent
+# red too. Port the call (inst/binding/src/cuplyr_compat.hpp holds the version-dependent
 # ones); never silence it. A deprecated *header* (#pragma GCC warning, as
 # CCCL's <cuda/stream_ref> is on RAPIDS 26.02) is shown in the summary but is
 # not fatal.
@@ -43,7 +43,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -d "$src" ]] || bad_input "--src $src is not a directory"
 src="$(cd "$src" && pwd)"
-for need in DESCRIPTION NAMESPACE configure src; do
+for need in DESCRIPTION NAMESPACE inst/binding/configure inst/binding/Makefile inst/binding/src; do
   [[ -e "$src/$need" ]] || bad_input "$src has no $need: not a package source tree"
 done
 if [[ -n "$log" ]]; then
@@ -54,19 +54,19 @@ cuplyr_activate_env
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-tar -C "$src" -cf - --exclude='*.o' --exclude='*.so' --exclude=src/Makevars \
-  --exclude=src/.cuplyr-build-env DESCRIPTION NAMESPACE configure src | tar -C "$tmp" -xf -
+tar -C "$src" -cf - --exclude='*.o' --exclude='*.so' --exclude='*.d' --exclude=inst/binding/src/Makevars \
+  --exclude=inst/binding/src/.cuplyr-build-env DESCRIPTION NAMESPACE inst/binding | tar -C "$tmp" -xf -
 
-# R CMD INSTALL (inside compile_dll) runs ./configure itself, with this switch.
+# The Makefile runs ./configure itself (src/Makevars is missing), with this switch.
 export CUPLYR_WERROR_DEPRECATED=1
 export MAKEFLAGS="$MAKEFLAGS -k"
 build_log="$tmp/build.log"
 
-cd "$tmp"
+cd "$tmp/inst/binding"
 # The build output is shown as it comes, kept in $build_log for the summary
 # and copied to --log. rc is the build's own exit status, not tee's.
 set +e
-Rscript -e 'pkgbuild::compile_dll(".", debug = FALSE, quiet = FALSE)' 2>&1 \
+make 2>&1 \
   | tee "$build_log" ${log:+"$log"}
 rc=${PIPESTATUS[0]}
 set -e
@@ -109,7 +109,7 @@ if [[ -z "$compile_lines" ]]; then
   exit 1
 fi
 if grep -qvF -- '-Werror=deprecated-declarations' <<< "$compile_lines"; then
-  echo "deprecations: FAIL (a compile command lacks -Werror=deprecated-declarations: configure, src/Makevars.in or a user Makevars dropped the switch)"
+  echo "deprecations: FAIL (a compile command lacks -Werror=deprecated-declarations: configure, inst/binding/src/Makevars.in or a user Makevars dropped the switch)"
   exit 1
 fi
 # The last of conflicting -W flags wins, and -w drops every warning wherever it

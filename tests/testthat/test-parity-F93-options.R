@@ -316,6 +316,7 @@ test_that("F93: an invalid cuplyr.fallback / cuplyr.plan_break warns once across
 })
 
 test_that("F93: an invalid cuplyr.roll_median warns once and the exact engine is used", {
+  skip_if_no_binding()
   f93_local_clean()
   withr::local_options(cuplyr.roll_median = "fast-f93")
   got <- f93_capture(roll_median_engine())

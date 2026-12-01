@@ -115,6 +115,7 @@ test_that("the gate's max ratio stays 1.5", {
 # -----------------------------------------------------------------------------
 
 test_that("the loaded cuplyr build is optimized", {
+  skip_if_no_binding()
   # tools/wt-new and tools/build used pkgbuild's debug default, which adds
   # -O0: every worktree and the integration worktree ran 2.5-5x slower
   # than the -O2 build the perf baseline was recorded with.

@@ -53,6 +53,7 @@ f66_local_reset_note <- function(env = parent.frame()) {
 # -----------------------------------------------------------------------------
 
 test_that("F66: default roll_median() is R's median on the ulp-trap pair", {
+  skip_if_no_binding()
   f66_local_default()
   x <- c(1, 2^-53 + 2^-70)
   expect_identical(roll_median(x, 2), c(NA, 0.5))
@@ -60,6 +61,7 @@ test_that("F66: default roll_median() is R's median on the ulp-trap pair", {
 })
 
 test_that("F66: default roll_median() never takes the data.table path", {
+  skip_if_no_binding()
   f66_local_default()
   local_mocked_bindings(roll_median_dt = function(...) stop("data.table path used"))
   x <- f66_trap()
@@ -72,6 +74,7 @@ test_that("F66: default roll_median() never takes the data.table path", {
 })
 
 test_that("F66: default roll_median() is identical to the reference where data.table is not", {
+  skip_if_no_binding()
   f66_local_default()
   skip_if_not_installed("data.table", "1.18.4")
   x <- f66_trap()
@@ -84,6 +87,7 @@ test_that("F66: default roll_median() is identical to the reference where data.t
 })
 
 test_that("F66: default roll_median() handles NA/NaN/Inf/int/lgl/empty exactly", {
+  skip_if_no_binding()
   f66_local_default()
   set.seed(6601)
   cases <- list(
@@ -180,6 +184,7 @@ test_that("F66: data.table::frollmedian() written in mutate() keeps data.table's
 # -----------------------------------------------------------------------------
 
 test_that("F66: cuplyr.roll_median = 'frollmedian' gives data.table's result", {
+  skip_if_no_binding()
   skip_if_not_installed("data.table", "1.18.4")
   withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
   withr::local_options(cuplyr.roll_median = "frollmedian")
@@ -204,6 +209,7 @@ test_that("F66: cuplyr.roll_median = 'frollmedian' gives data.table's result", {
 })
 
 test_that("F66: CUPLYR_ROLL_MEDIAN selects the engine when the option is unset; the option wins", {
+  skip_if_no_binding()
   skip_if_not_installed("data.table", "1.18.4")
   x <- c(1, 2^-53 + 2^-70)
   withr::local_options(cuplyr.roll_median = NULL)
@@ -237,6 +243,7 @@ test_that("F66: the opt-in reaches tbl_gpu pipelines (grouped, eager and lazy)",
 })
 
 test_that("F66: opt-in without a usable data.table falls back to exact with a one-time message", {
+  skip_if_no_binding()
   f66_local_reset_note()
   withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
   withr::local_options(cuplyr.roll_median = "frollmedian")
@@ -256,6 +263,7 @@ test_that("F66: opt-in without a usable data.table falls back to exact with a on
 })
 
 test_that("F66: the default engine never shows the fallback message", {
+  skip_if_no_binding()
   f66_local_reset_note()
   f66_local_default()
   local_mocked_bindings(roll_has_frollmedian = function() FALSE)
@@ -265,6 +273,7 @@ test_that("F66: the default engine never shows the fallback message", {
 })
 
 test_that("F66: an invalid cuplyr.roll_median value warns, naming the option, and the exact engine runs", {
+  skip_if_no_binding()
   withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
   # An invalid value warns once per session; NA, 1 and TRUE may have been used
   # by another file, so forget what was warned about before each one.
@@ -289,6 +298,7 @@ test_that("F66: an invalid cuplyr.roll_median value warns, naming the option, an
 # -----------------------------------------------------------------------------
 
 test_that("F66: the exact default stays fast at 1e6 rows for w = 11/101/1001", {
+  skip_if_no_binding()
   f66_local_default()
   set.seed(6603)
   x <- rnorm(1e6)
@@ -312,6 +322,7 @@ test_that("F66: the exact default stays fast at 1e6 rows for w = 11/101/1001", {
 # -----------------------------------------------------------------------------
 
 test_that("F66: roll_median() coerces na.rm like the reference and roll_mean()", {
+  skip_if_no_binding()
   f66_local_default()
   x <- c(1, NA, 3, 4)
   for (v in list(1, "TRUE", 0, "FALSE", TRUE, FALSE)) {
@@ -351,6 +362,7 @@ test_that("F66: na.rm = 1 inside tbl_gpu mutate() agrees with roll_mean() (eager
 # -----------------------------------------------------------------------------
 
 test_that("F66: opt-in overflow recompute holds next to Inf and with NA in the window", {
+  skip_if_no_binding()
   skip_if_not_installed("data.table", "1.18.4")
   withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
   withr::local_options(cuplyr.roll_median = "frollmedian")

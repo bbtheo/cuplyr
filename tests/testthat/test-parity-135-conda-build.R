@@ -14,10 +14,11 @@
 # - Without the switch a source install behaves as before: a driver found on
 #   the machine is linked and its directory is on RUNPATH.
 # - conda/build.sh (run by rattler-build in the source
-#   directory, with PREFIX = the host environment) configures against PREFIX
-#   only, whatever CONDA_PREFIX, CUDA_HOME or CUDF_HOME the caller's shell
-#   has; removes compiled objects copied from a development checkout; forces
-#   the stub; installs with $R CMD INSTALL; and stops when configure fails.
+#   directory, with PREFIX = the host environment) configures the binding
+#   (inst/binding) against PREFIX only, whatever CONDA_PREFIX, CUDA_HOME or
+#   CUDF_HOME the caller's shell has; removes compiled objects copied from a
+#   development checkout; forces the stub; builds the binding with $R and
+#   installs with $R CMD INSTALL; and stops when configure fails.
 # - R, as build.sh starts it, reads none of the user's startup files
 #   (R_ENVIRON_USER, R_PROFILE_USER) and no personal Makevars
 #   (R_MAKEVARS_USER): rattler-build outside strict isolation passes HOME
@@ -38,7 +39,7 @@ p135b_file <- function(...) file.path(p135b_root(), ...)
 p135b_skip_if_no_sources <- function(...) {
   skip_on_os("windows")
   skip_if_not(
-    file.exists(p135b_file("configure")) && dir.exists(p135b_file("conda")),
+    file.exists(p135b_file("inst", "binding", "configure")) && dir.exists(p135b_file("conda")),
     message = "configure / conda/ not available in this test context"
   )
 }
@@ -70,6 +71,8 @@ p135b_fake_prefix <- function(root, stub = TRUE, nvcc = TRUE, cudf_version = c(2
                  "echo 'Cuda compilation tools, release 13.0, V13.0.0'")
   }
   p135b_touch(file.path(root, "lib", "libcudart.so"))
+  # r-rcpp, a host requirement: configure takes Rcpp's headers from the host
+  p135b_touch(file.path(root, "lib", "R", "library", "Rcpp", "include", "Rcpp.h"))
   p135b_touch(file.path(root, "include", "cudf", "types.hpp"))
   p135b_touch(file.path(root, "include", "rmm", "rmm.hpp"))
   writeLines(
@@ -85,11 +88,15 @@ p135b_fake_prefix <- function(root, stub = TRUE, nvcc = TRUE, cudf_version = c(2
   # The fake R does what `R CMD INSTALL` does before compiling: R reads the
   # user's Renviron (R_ENVIRON_USER, else ~/.Renviron), then INSTALL runs
   # ./configure unless --no-configure is given. It records its arguments and
-  # environment.
+  # environment. `R CMD SHLIB -o <file>` (the binding build) makes <file>.
   p135b_script(file.path(root, "bin", "R"), c(
     "here=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"",
     "printf '%s\\n' \"$*\" >> \"$here/r-calls.txt\"",
     "env > \"$here/r-env.txt\"",
+    "case \" $* \" in *\" CMD SHLIB \"*)",
+    "  out=''; prev=''; for a in \"$@\"; do [ \"$prev\" = -o ] && out=\"$a\"; prev=\"$a\"; done",
+    "  [ -z \"$out\" ] || : > \"$out\" ;;",
+    "esac",
     "renv=\"${R_ENVIRON_USER:-$HOME/.Renviron}\"",
     "if [ -f \"$renv\" ]; then set -a; . \"$renv\"; set +a; fi",
     "case \" $* \" in",
@@ -139,11 +146,12 @@ p135b_fake_system_cuda <- function(root) {
 # long names) and one it keeps (docker).
 p135b_scratch_pkg <- function(envir = parent.frame(), inst = FALSE, n_excluded = 4000L) {
   pkg <- normalizePath(withr::local_tempdir("cuplyr-conda-", .local_envir = envir))
-  dir.create(file.path(pkg, "src"))
+  binding <- file.path(pkg, "inst", "binding")
+  dir.create(file.path(binding, "src"), recursive = TRUE)
   dir.create(file.path(pkg, "conda"))
-  file.copy(p135b_file("configure"), pkg)
+  file.copy(p135b_file("inst", "binding", c("configure", "Makefile")), binding)
   file.copy(p135b_file("DESCRIPTION"), pkg)
-  file.copy(p135b_file("src", "Makevars.in"), file.path(pkg, "src"))
+  file.copy(p135b_file("inst", "binding", "src", "Makevars.in"), file.path(binding, "src"))
   if (file.exists(p135b_file("conda", "build.sh"))) {
     file.copy(p135b_file("conda", "build.sh"), file.path(pkg, "conda"))
   }
@@ -160,16 +168,16 @@ p135b_scratch_pkg <- function(envir = parent.frame(), inst = FALSE, n_excluded =
   pkg
 }
 
-p135b_run <- function(pkg, cmd, env = character(), unset = character()) {
+p135b_run <- function(pkg, cmd, env = character(), unset = character(), wd = pkg) {
   unset <- unique(c(unset, "CUPLYR_WHEEL_PREFIX"))  # wheel mode is opt-in, not under test here
   args <- c(as.vector(rbind("-u", unset)), sprintf("%s=%s", names(env), env), "bash", cmd)
   # a missing script makes bash exit 127, which system2() raises as an error
-  output <- withr::with_dir(pkg, suppressWarnings(tryCatch(
+  output <- withr::with_dir(wd, suppressWarnings(tryCatch(
     system2("env", args, stdout = TRUE, stderr = TRUE),
     error = function(e) structure(conditionMessage(e), status = 127L)
   )))
   status <- attr(output, "status")
-  makevars <- file.path(pkg, "src", "Makevars")
+  makevars <- file.path(pkg, "inst", "binding", "src", "Makevars")
   vars <- character()
   text <- character()
   if (file.exists(makevars)) {
@@ -189,7 +197,7 @@ p135b_configure <- function(prefix, force = NULL) {
   pkg <- p135b_scratch_pkg(parent.frame())
   env <- c(CONDA_PREFIX = prefix)
   if (!is.null(force)) env <- c(env, CUPLYR_FORCE_CUDA_STUBS = force)
-  p135b_run(pkg, "configure", env = env,
+  p135b_run(pkg, "configure", env = env, wd = file.path(pkg, "inst", "binding"),
             unset = c("CUDA_HOME", "CUDF_HOME", "CUPLYR_ALLOW_CUDA_STUBS", "CUPLYR_FORCE_CUDA_STUBS"))
 }
 
@@ -336,8 +344,9 @@ test_that("conda/build.sh configures against the host prefix only and installs w
 
   pkg <- p135b_scratch_pkg()
   # objects and a Makevars left by a development build of the checkout
-  for (f in c("stale.o", "cuplyr.so")) p135b_touch(file.path(pkg, "src", f))
-  writeLines("CUDF_INCLUDE=/somewhere/else", file.path(pkg, "src", "Makevars"))
+  p135b_touch(file.path(pkg, "inst", "binding", "src", "stale.o"))
+  p135b_touch(file.path(pkg, "inst", "binding", "cuplyr.so"))
+  writeLines("CUDF_INCLUDE=/somewhere/else", file.path(pkg, "inst", "binding", "src", "Makevars"))
 
   home <- normalizePath(withr::local_tempdir("home-"))
   env <- c(p135b_build_env(pkg, host, build, home),
@@ -346,8 +355,11 @@ test_that("conda/build.sh configures against the host prefix only and installs w
                    unset = c("CUPLYR_ALLOW_CUDA_STUBS", "CUPLYR_FORCE_CUDA_STUBS"))
 
   expect_identical(res$status, 0L, info = res$output)
-  expect_false(file.exists(file.path(pkg, "src", "stale.o")))
-  expect_false(file.exists(file.path(pkg, "src", "cuplyr.so")))
+  expect_false(file.exists(file.path(pkg, "inst", "binding", "src", "stale.o")))
+  # the stale library is gone; the one the fake R "built" took its place
+  expect_identical(file.size(file.path(pkg, "inst", "binding", "cuplyr.so")), 0)
+  expect_match(paste(readLines(file.path(host, "r-calls.txt")), collapse = "\n"),
+               "CMD SHLIB -o ../cuplyr.so", fixed = TRUE)
 
   expect_identical(res$vars[["CUDF_INCLUDE"]], file.path(host, "include"), info = res$makevars)
   expect_identical(res$vars[["CUDA_INCLUDE"]],
@@ -458,7 +470,7 @@ test_that("conda/build.sh run outside a conda build changes nothing", {
   # without PREFIX, or without SRC_DIR, it stops before touching the tree
   for (missing in c("PREFIX", "SRC_DIR")) {
     pkg <- p135b_scratch_pkg(inst = TRUE, n_excluded = 3L)
-    p135b_touch(file.path(pkg, "src", "keep.o"))
+    p135b_touch(file.path(pkg, "inst", "binding", "src", "keep.o"))
     env <- p135b_build_env(pkg, host, build, home)
     env <- env[names(env) != missing]
     res <- p135b_run(pkg, file.path("conda", "build.sh"), env = env,
@@ -467,7 +479,7 @@ test_that("conda/build.sh run outside a conda build changes nothing", {
 
     expect_false(identical(res$status, 0L), info = paste(missing, res$output))
     expect_true(dir.exists(file.path(pkg, "inst", "dplyr-conformance")), info = missing)
-    expect_true(file.exists(file.path(pkg, "src", "keep.o")), info = missing)
+    expect_true(file.exists(file.path(pkg, "inst", "binding", "src", "keep.o")), info = missing)
     expect_match(res$output, missing, fixed = TRUE, info = missing)
   }
   expect_false(file.exists(file.path(host, "r-calls.txt")))
@@ -502,7 +514,7 @@ test_that("conda/build.sh checks every path in the generated Makevars, not a fix
   pkg <- p135b_scratch_pkg()
   # a path variable a later template could add, pointing outside the host env
   cat(sprintf("EXTRA_LIB_DIR=%s/lib\n", elsewhere),
-      file = file.path(pkg, "src", "Makevars.in"), append = TRUE)
+      file = file.path(pkg, "inst", "binding", "src", "Makevars.in"), append = TRUE)
 
   res <- p135b_run(pkg, file.path("conda", "build.sh"),
                    env = p135b_build_env(pkg, host, build, home),
@@ -526,7 +538,7 @@ test_that("conda/build.sh checks every word of a multi-word Makevars value", {
   # the first word is outside the host env, the second inside it (configure
   # fills in @CUDF_LIB@): every word is checked, not only the last
   cat(sprintf("EXTRA_FLAGS=-L%s/lib2 -L@CUDF_LIB@\n", elsewhere),
-      file = file.path(pkg, "src", "Makevars.in"), append = TRUE)
+      file = file.path(pkg, "inst", "binding", "src", "Makevars.in"), append = TRUE)
 
   res <- p135b_run(pkg, file.path("conda", "build.sh"),
                    env = p135b_build_env(pkg, host, build, home),

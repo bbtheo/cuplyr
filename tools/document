@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# Regenerate NAMESPACE, man/ and Rcpp exports (loads the package, so it takes the GPU lock).
+# Regenerate the files derived from the C++ binding, NAMESPACE and man/ (loads the
+# package, so it takes the GPU lock).
+#
+# tools/binding/generate.R writes inst/binding/src/RcppExports.cpp, R/native.R,
+# inst/native-symbols.tsv and inst/binding-source.sha256 (each only when its
+# content changes); then the binding is built (it must match the sources just
+# generated), and roxygen loads the package on it. Run it after every change to
+# inst/binding/: the recorded source hash is part of the tests.
 source "$(dirname "$0")/lib.sh"
 cd "$CUPLYR_WT_ROOT"
-exec "$(dirname "$0")/gpu-run" --label document -- Rscript -e 'source("tools/ensure-optimized.R"); Rcpp::compileAttributes(); cuplyr_ensure_optimized_dll("."); roxygen2::roxygenise()'
+exec "$(dirname "$0")/gpu-run" --label document -- Rscript -e 'source("tools/binding/generate.R"); cuplyr_generate_binding_files("."); source("tools/ensure-optimized.R"); cuplyr_ensure_optimized_dll("."); roxygen2::roxygenise()'

@@ -158,7 +158,7 @@ A **full round** runs:
 
 It does not run the full suite: that is one run at the end (5.1). Add
 `tools/test` to a round when the change touches code many files depend on
-(`R/lower.R`, `R/execute.R`, `src/`, the helpers in `tests/testthat/helper-*.R`),
+(`R/lower.R`, `R/execute.R`, `inst/binding/src/`, the helpers in `tests/testthat/helper-*.R`),
 or when a reviewer suspects a regression outside the named files. Why: the
 full suite takes 25 to 30 minutes even in parallel shards (about 42 minutes
 in one process), and its floor is the serial phase, the timing and memory
@@ -180,7 +180,8 @@ file), `DESCRIPTION` text fields (not `Imports`, `Depends`, `LinkingTo`,
 `tests/testthat/` files, `conda/`, `.github/` or `.claude/`. When roxygen
 changed, run `tools/document` first and commit its `man/` output; if
 `NAMESPACE` changes, the round is not documentation-only. Anything else, including
-`R/` code, `src/`, `configure`, `tools/`, `NAMESPACE` or package dependencies,
+`R/` code, `inst/binding/` (the C++ and its `configure`), the generated
+`R/native.R` and `inst/native-symbols.tsv`, `tools/`, `NAMESPACE` or package dependencies,
 needs a full round. The first round after a coder writes code is always full.
 The full run in 5.1 and the merge gate (full suite, perf and conformance)
 come before anything reaches `main`, so a documentation-only round loses no

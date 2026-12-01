@@ -142,7 +142,7 @@ test_that("NEWS records that RAPIDS 25.12 is no longer supported", {
 # ---------------------------------------------------------------------------
 
 test_that("no build file turns on RMM's legacy memory-resource interface", {
-  for (f in c("configure", file.path("src", "Makevars.in"))) {
+  for (f in c(file.path("inst", "binding", "configure"), file.path("inst", "binding", "src", "Makevars.in"))) {
     p94_skip_if_no_file(f)
     lines <- readLines(p94_file(f), warn = FALSE)
     lines <- lines[!grepl("^\\s*#", lines)]
@@ -151,8 +151,9 @@ test_that("no build file turns on RMM's legacy memory-resource interface", {
 })
 
 test_that("no C++ source uses rmm::mr::device_memory_resource or get_current_device_resource()", {
-  skip_if_not(dir.exists(p94_file("src")), message = "src/ not available in this test context")
-  files <- list.files(p94_file("src"), pattern = "\\.(c|cc|cpp|cu|cuh|h|hpp)$",
+  skip_if_not(dir.exists(p94_file("inst", "binding", "src")),
+              message = "inst/binding/src/ not available in this test context")
+  files <- list.files(p94_file("inst", "binding", "src"), pattern = "\\.(c|cc|cpp|cu|cuh|h|hpp)$",
                       recursive = TRUE, full.names = TRUE)
   files <- files[!grepl("RcppExports", files)]
   expect_gt(length(files), 0L)
@@ -196,8 +197,8 @@ test_that("no C++ source uses rmm::mr::device_memory_resource or get_current_dev
 
 p94_skip_if_no_configure <- function() {
   skip_on_os("windows")
-  p94_skip_if_no_file("configure")
-  p94_skip_if_no_file("src", "Makevars.in")
+  p94_skip_if_no_file("inst", "binding", "configure")
+  p94_skip_if_no_file("inst", "binding", "src", "Makevars.in")
   skip_if(Sys.which("bash") == "", message = "bash not available")
 }
 
@@ -236,8 +237,8 @@ p94_fake_prefix <- function(root, cudf_version, release = "13.4") {
 p94_run_configure <- function(prefix) {
   pkg <- withr::local_tempdir("cuplyr-configure-", .local_envir = parent.frame())
   dir.create(file.path(pkg, "src"))
-  file.copy(p94_file("configure"), pkg)
-  file.copy(p94_file("src", "Makevars.in"), file.path(pkg, "src"))
+  file.copy(p94_file("inst", "binding", "configure"), pkg)
+  file.copy(p94_file("inst", "binding", "src", "Makevars.in"), file.path(pkg, "src"))
   args <- c("-u", "CUDF_HOME", "-u", "CUDA_HOME", "-u", "CUPLYR_WHEEL_PREFIX",
             sprintf("CONDA_PREFIX=%s", prefix), "CUPLYR_ALLOW_CUDA_STUBS=1",
             "bash", "configure")

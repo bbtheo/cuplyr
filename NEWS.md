@@ -1,5 +1,19 @@
 # cuplyr (development version)
 
+* The C++ is no longer compiled when the package is installed. The package is
+  pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or
+  libcudf), and the GPU code is a separate library, `cuplyr.so`, built from
+  `inst/binding/` and loaded when cuplyr loads. Without it the package still
+  loads and `has_gpu()` is `FALSE`, and a call that needs the GPU says that
+  the binding is missing and where it looked. For development, `CUPLYR_BINDING`
+  names the library to load, and a library whose routines don't match the
+  package's list of them is refused with the differing routines named.
+  `install_cuplyr(method = "conda")`, `install_cuplyr(method = "system")` and
+  `install.sh --method=conda|system` run `./configure` at the top of the
+  source tree, which no longer exists, so they fail until the new installers
+  arrive (#183, #184). The pixi route of `install.sh` and `pixi run install`
+  still work (#178).
+
 * `grepl()`, `sub()`, `gsub()`, `trimws()`, `substr()`, `nchar()`, `startsWith()`,
   `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()`, the rolling-window
   functions and `slice()` give dplyr's result when an argument that sets how

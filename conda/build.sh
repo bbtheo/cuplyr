@@ -13,9 +13,10 @@ set -euo pipefail
 
 cd "$SRC_DIR"
 
-# The source is a copy of the checkout. Drop objects and a Makevars left by a
-# development build, which would point at another machine's paths.
-rm -f src/*.o src/*.so src/Makevars
+# The source is a copy of the checkout. Drop objects, the library and a Makevars
+# left by a development build, which would point at another machine's paths.
+# (The C++ is the binding, inst/binding: the package has no src/.)
+rm -f inst/binding/src/*.o inst/binding/src/*.d inst/binding/src/Makevars inst/binding/cuplyr.so
 
 # The install below copies the checkout, not a tarball from R CMD build, so
 # .Rbuildignore has not been applied. Remove from inst/ what it excludes
@@ -78,17 +79,21 @@ export CUDF_HOME="$PREFIX"
 # at run time. configure puts no driver or stub directory on RUNPATH.
 export CUPLYR_FORCE_CUDA_STUBS=1
 
-./configure
+# Rcpp's headers come from the host environment too (r-rcpp is a host
+# requirement), whatever R the caller's PATH finds first.
+export RCPP_INCLUDE="$PREFIX/lib/R/library/Rcpp/include"
+
+(cd inst/binding && ./configure)
 
 # configure falls back to a toolkit elsewhere on the machine (/usr/local/cuda,
 # /opt/cuda) when the host environment lacks one, for example without nvcc.
 # The binary must be built from the host environment alone, so check every
-# absolute path in src/Makevars before compiling anything, whichever variable
+# absolute path in inst/binding/src/Makevars before compiling anything, whichever variable
 # holds it.
 
-# The value of one variable in src/Makevars ("" when absent or empty).
+# The value of one variable in inst/binding/src/Makevars ("" when absent or empty).
 makevar() {
-    awk -v key="$1" 'index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }' src/Makevars
+    awk -v key="$1" 'index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }' inst/binding/src/Makevars
 }
 
 # The host prefix as given and with symlinks resolved; paths under either count.
@@ -126,7 +131,7 @@ while IFS= read -r line; do
             /*) in_host_prefix "$word" || problems+=("$name: $word") ;;
         esac
     done
-done < src/Makevars
+done < inst/binding/src/Makevars
 
 # forced-stub mode records no driver directory in the library
 driver_rpath="$(makevar CUDA_DRIVER_RPATH_FLAG)"
@@ -155,8 +160,13 @@ if [ ! -f "$cuda_include/crt/host_config.h" ]; then
     exit 1
 fi
 
-# R CMD INSTALL loads the package once after linking; with libcuda linked
-# --as-needed that works on a machine without a GPU. --no-configure makes the
-# configure run above the one the compile uses, instead of a second run from
-# R's own process.
-"${R:-$PREFIX/bin/R}" CMD INSTALL --no-configure --library="$PREFIX/lib/R/library" .
+# Build the binding with the host's R, then install the package: it has nothing
+# to compile, and R CMD INSTALL copies inst/ into it, so inst/binding/cuplyr.so
+# becomes binding/cuplyr.so (where the package looks for it, R/binding.R).
+# The objects are not part of the package. With libcuda linked --as-needed, the
+# install's load test works on a machine without a GPU.
+host_r="${R:-$PREFIX/bin/R}"
+make -C inst/binding R_BIN="$host_r"
+rm -f inst/binding/src/*.o inst/binding/src/*.d
+[ -f inst/binding/cuplyr.so ] || { echo "ERROR: the build made no inst/binding/cuplyr.so" >&2; exit 1; }
+"$host_r" CMD INSTALL --library="$PREFIX/lib/R/library" .

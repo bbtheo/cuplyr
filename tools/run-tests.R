@@ -32,7 +32,7 @@
 # The library is built once per top-level run, before anything is loaded: this
 # process exports CUPLYR_TEST_BUILT (the worktree path), and every runner that
 # sees it (shards, runs a test starts) skips the build and loads with
-# compile = FALSE, so nothing replaces src/cuplyr.so under a running process.
+# compile = FALSE, so nothing replaces inst/binding/cuplyr.so under a running process.
 # A run that finds the .so changed at the end of a phase reports an error row.
 # A runner that skips the build stops if a C/C++/CUDA source is newer than the
 # .so (a marker exported by hand would otherwise test a stale library), and
@@ -80,7 +80,7 @@ source("tools/run-tests-lib.R")
 
 # --- the library: built once, loaded without compiling ---------------------------
 
-so_file <- function() file.path("src", paste0("cuplyr", .Platform$dynlib.ext))
+so_file <- function() file.path("inst", "binding", paste0("cuplyr", .Platform$dynlib.ext))
 
 # Build the library once per top-level run (a stale -O0 build is replaced, see
 # tools/ensure-optimized.R) and tell every runner below this one not to. The
@@ -88,7 +88,7 @@ so_file <- function() file.path("src", paste0("cuplyr", .Platform$dynlib.ext))
 build_once <- function() {
   root <- normalizePath(".")
   if (identical(Sys.getenv("CUPLYR_TEST_BUILT"), root)) {
-    stale <- newer_sources("src", so_file())
+    stale <- newer_sources(file.path("inst", "binding", "src"), so_file())
     if (length(stale) > 0L) {
       stop("CUPLYR_TEST_BUILT names this worktree, but ", paste(stale, collapse = ", "),
            if (length(stale) == 1L) " is" else " are", " newer than ", so_file(),
@@ -130,7 +130,7 @@ so_changed_row <- function(before, phase) {
   }
   data.frame(
     file = "tools/run-tests.R",
-    test = sprintf("src/cuplyr.so changed during the %s (%s -> %s): something rebuilt the library while the suite was using it",
+    test = sprintf("inst/binding/cuplyr.so changed during the %s (%s -> %s): something rebuilt the library while the suite was using it",
                    phase, describe(before), describe(now)),
     status = "error", seconds = 0, file_seconds = 0, shard = "runner",
     stringsAsFactors = FALSE
@@ -271,7 +271,7 @@ if (identical(mode, "shard")) {
   parallel <- isTRUE(opt[["--parallel"]])
 
   # The suite run that started us built and exported the marker: this only
-  # checks the library is not older than src/.
+  # checks the library is not older than inst/binding/src/.
   build_once()
 
   # A parallel shard does not need the 1 GiB the default resource reserves at

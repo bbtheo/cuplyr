@@ -76,8 +76,8 @@ to revisit this.
 
 From a fresh `git clone`, not a development checkout. rattler-build honours
 `.gitignore`, but a clone is still the safest way to build exactly what is
-committed. `build.sh` removes `src/*.o`, `src/*.so` and `src/Makevars` from
-the copy, and the `inst/` paths that `.Rbuildignore` excludes (such as the
+committed. `build.sh` removes `inst/binding/src/*.o`, `inst/binding/cuplyr.so`
+and `inst/binding/src/Makevars` from the copy, and the `inst/` paths that `.Rbuildignore` excludes (such as the
 vendored dplyr tests), so the binary leaves out what the source package leaves
 out. The channels are the ones `pixi.toml` uses.
 
@@ -94,11 +94,12 @@ package is written to `<dir>/linux-64/`.
 rattler-build passes `HOME` on outside strict isolation, and a `CUDA_HOME` or
 `CUDF_HOME` in `~/.Renviron` would send `configure` to a system toolkit, while
 a personal `LDFLAGS` would replace the toolchain's and search the system
-libraries first. It runs `configure` once itself and calls
-`R CMD INSTALL --no-configure`, so that run is the one the compile uses.
+libraries first. The package has nothing to compile: `build.sh` runs
+`inst/binding/configure`, builds the binding with `make -C inst/binding` and
+installs the package, which carries the result as `binding/cuplyr.so`.
 
 After `configure`, `build.sh` checks every absolute path it wrote into
-`src/Makevars`. If the host environment lacks part of the toolkit (`nvcc`, for
+`inst/binding/src/Makevars`. If the host environment lacks part of the toolkit (`nvcc`, for
 one), `configure` would fall back to a toolkit elsewhere on the build machine,
 such as `/usr/local/cuda`; `build.sh` then stops and lists the paths outside
 the host environment, with the variable that holds each. It also stops if the

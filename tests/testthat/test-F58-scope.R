@@ -133,6 +133,7 @@ test_that("a table deep inside a returned value (a long lazy plan) is kept", {
 })
 
 test_that("scope ids are doubles that never repeat", {
+  skip_if_no_binding()
   id1 <- cuplyr:::gpu_scope_open()
   id2 <- cuplyr:::gpu_scope_open()
   cuplyr:::gpu_scope_close(id1, NULL)
@@ -249,6 +250,7 @@ test_that("multi-step verbs reached from other verbs free their step tables (1e6
 # -----------------------------------------------------------------------------
 
 test_that("a condition R code classed on purpose passes through every wrap unchanged", {
+  skip_if_no_binding()
   for (cls in c("cuplyr_summarise_rerun", "cuplyr_error_rowwise_retype", "dplyr_error_join",
                 "some_future_cuplyr_class")) {
     err <- expect_error(
@@ -265,6 +267,7 @@ test_that("a condition R code classed on purpose passes through every wrap uncha
 })
 
 test_that("C++ exceptions and plain stop() are reworded; the message is kept", {
+  skip_if_no_binding()
   cpp <- structure(class = c("cudf::logic_error", "C++Error", "error", "condition"),
                    list(message = "bad column", call = NULL))
   err <- expect_error(cuplyr:::wrap_gpu_call("op", stop(cpp)), class = "cuplyr_error_gpu")
@@ -275,6 +278,7 @@ test_that("C++ exceptions and plain stop() are reworded; the message is kept", {
 })
 
 test_that("an R condition that merely mentions out of memory is not retried", {
+  skip_if_no_binding()
   k <- 0L
   expect_error(
     cuplyr:::wrap_gpu_call("op", {
@@ -400,6 +404,7 @@ test_that("a retried step does not signal its first attempt's warnings again", {
 })
 
 test_that("compute() passes lowering errors through unworded, and still retries an OOM", {
+  skip_if_no_binding()
   err <- expect_error(cuplyr:::wrap_gpu_call("compute", reword = FALSE, stop("lowering said no")))
   expect_identical(class(err), c("simpleError", "error", "condition"))
   expect_identical(conditionMessage(err), "lowering said no")

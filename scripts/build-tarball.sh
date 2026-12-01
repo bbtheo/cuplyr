@@ -83,7 +83,30 @@ rsync -a --delete \
   --exclude 'benchmark' \
   --exclude 'benchmark_data' \
   --exclude 'scratchpad' \
+  --exclude '/inst/binding/cuplyr.so' \
+  --exclude '/inst/binding/src/*.o' \
+  --exclude '/inst/binding/src/*.so' \
+  --exclude '/inst/binding/src/*.d' \
+  --exclude '/inst/binding/src/Makevars' \
+  --exclude '/inst/binding/src/.cuplyr-build-env' \
   "${REPO_ROOT}/" "${STAGE_PKG_DIR}/"
+
+# The tarball has no src/ and nothing to compile: the C++ lives in inst/binding/
+# and is built separately (inst/binding/Makefile). The excludes above keep the
+# local build outputs out of the staged copy; .Rbuildignore drops them anyway.
+# A root src/ left by a build from before the C++ moved there (a checkout that
+# was just updated) is dropped from the staged copy when it holds only those old
+# build outputs, by the rule tools/check applies to the tree
+# (cuplyr_remove_leftover_src()); holding anything else, it stops the build.
+if [[ -d "${STAGE_PKG_DIR}/src" ]]; then
+  Rscript -e 'a <- commandArgs(TRUE); source(a[1]); cuplyr_remove_leftover_src(a[2])' \
+    "${REPO_ROOT}/tools/ensure-optimized.R" "${STAGE_PKG_DIR}"
+  if [[ -d "${STAGE_PKG_DIR}/src" ]]; then
+    echo "build-tarball: ${REPO_ROOT}/src holds files other than old build outputs;" \
+      "the C++ sources are in inst/binding/src/ now. Move or remove src/ and build again." >&2
+    exit 1
+  fi
+fi
 
 # A symlink into an excluded directory (AGENTS.md -> .claude/CLAUDE.md) dangles
 # in the staged copy, and R CMD build's copy step fails on it before it applies

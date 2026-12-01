@@ -1,6 +1,6 @@
 # #146: tools/check-deprecations only passes when the check really ran with
 # deprecations as errors, against the active environment's libcudf. These
-# build a one-file package (the real configure and src/Makevars.in), like
+# build a one-file binding (the real inst/binding configure, Makefile and src/Makevars.in), like
 # test-parity-146-deprecations.R, and skip without the source tree.
 
 g146_root <- function() {
@@ -10,8 +10,8 @@ g146_root <- function() {
 g146_skip_if_no_source_tree <- function() {
   root <- g146_root()
   skip_if_not(
-    file.exists(file.path(root, "configure")) &&
-      file.exists(file.path(root, "src", "Makevars.in")) &&
+    file.exists(file.path(root, "inst", "binding", "configure")) &&
+      file.exists(file.path(root, "inst", "binding", "src", "Makevars.in")) &&
       file.exists(file.path(root, "tools", "check-deprecations")),
     "source tree not available in this test context"
   )
@@ -22,11 +22,12 @@ g146_skip_if_no_source_tree <- function() {
 g146_mini_pkg <- function(deprecated, env = parent.frame()) {
   root <- g146_root()
   dir <- withr::local_tempdir("cuplyr146g-", .local_envir = env)
-  dir.create(file.path(dir, "src"))
-  stopifnot(file.copy(file.path(root, "configure"), dir))
-  Sys.chmod(file.path(dir, "configure"), "755")
-  stopifnot(all(file.copy(file.path(root, "src", c("Makevars.in", "cuplyr_compat.hpp")),
-                          file.path(dir, "src"))))
+  binding <- file.path(dir, "inst", "binding")
+  dir.create(file.path(binding, "src"), recursive = TRUE)
+  stopifnot(all(file.copy(file.path(root, "inst", "binding", c("configure", "Makefile")), binding)))
+  Sys.chmod(file.path(binding, "configure"), "755")
+  stopifnot(all(file.copy(file.path(root, "inst", "binding", "src", c("Makevars.in", "cuplyr_compat.hpp")),
+                          file.path(binding, "src"))))
   writeLines(c(
     "Package: cuplyrprobe146g",
     "Version: 0.0.1",
@@ -34,7 +35,7 @@ g146_mini_pkg <- function(deprecated, env = parent.frame()) {
     "Description: Compiles one file with the cuplyr build flags.",
     "License: GPL-3"
   ), file.path(dir, "DESCRIPTION"))
-  writeLines("useDynLib(cuplyrprobe146g)", file.path(dir, "NAMESPACE"))
+  writeLines("# probe", file.path(dir, "NAMESPACE"))
   writeLines(c(
     '#include "cuplyr_compat.hpp"',
     '[[deprecated("probe146")]] inline int cuplyr_probe_old_api() { return 1; }',
@@ -43,7 +44,7 @@ g146_mini_pkg <- function(deprecated, env = parent.frame()) {
     } else {
       'extern "C" int cuplyr_probe_g() { return 0; }'
     }
-  ), file.path(dir, "src", "probe.cpp"))
+  ), file.path(binding, "src", "probe.cpp"))
   dir
 }
 

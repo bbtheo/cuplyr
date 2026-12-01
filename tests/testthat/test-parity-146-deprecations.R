@@ -1,15 +1,14 @@
 # #146: calls to deprecated declarations (libcudf, RMM or any other non-system header) fail a check.
 #
 # The ordinary build never fails on a deprecation (a new RAPIDS release must
-# not break an install). The opt-in switch CUPLYR_WERROR_DEPRECATED=1, read by
+# not break a build). The opt-in switch CUPLYR_WERROR_DEPRECATED=1, read by
 # configure, compiles with -Werror=deprecated-declarations, and
-# tools/check-deprecations builds a fresh copy of the sources with it (no GPU,
-# no lock, the source tree untouched). The merge gate runs that check and
-# tools/check (the release check) builds with the switch on.
+# tools/check-deprecations builds a fresh copy of the binding sources with it
+# (no GPU, no lock, the source tree untouched). The merge gate runs that check.
 #
-# The compile tests build a one-file package from the real configure and
-# src/Makevars.in, so they exercise the same flags as the package build in a
-# few seconds instead of a full rebuild. They need the source tree and the
+# The compile tests build a one-file binding (inst/binding) from the real
+# configure, Makefile and inst/binding/src/Makevars.in, so they exercise the
+# same flags as the binding build in a few seconds instead of a full rebuild. They need the source tree and the
 # build environment, so they skip under R CMD check (tests run from the
 # installed package there).
 
@@ -20,24 +19,26 @@ p146_root <- function() {
 p146_skip_if_no_source_tree <- function() {
   root <- p146_root()
   skip_if_not(
-    file.exists(file.path(root, "configure")) &&
-      file.exists(file.path(root, "src", "Makevars.in")) &&
-      file.exists(file.path(root, "src", "cuplyr_compat.hpp")) &&
+    file.exists(file.path(root, "inst", "binding", "configure")) &&
+      file.exists(file.path(root, "inst", "binding", "src", "Makevars.in")) &&
+      file.exists(file.path(root, "inst", "binding", "src", "cuplyr_compat.hpp")) &&
       dir.exists(file.path(root, "tools")),
     "source tree not available in this test context"
   )
 }
 
-# A one-file package: the real configure, src/Makevars.in and
-# src/cuplyr_compat.hpp, plus `files` (name -> lines) in src/.
+# A one-file package: the real inst/binding/configure and Makefile,
+# src/Makevars.in and src/cuplyr_compat.hpp, plus `files` (name -> lines) in
+# inst/binding/src/.
 p146_mini_pkg <- function(files = list(), env = parent.frame()) {
   root <- p146_root()
   dir <- withr::local_tempdir("cuplyr146-", .local_envir = env)
-  dir.create(file.path(dir, "src"))
-  stopifnot(file.copy(file.path(root, "configure"), dir))
-  Sys.chmod(file.path(dir, "configure"), "755")
-  stopifnot(all(file.copy(file.path(root, "src", c("Makevars.in", "cuplyr_compat.hpp")),
-                          file.path(dir, "src"))))
+  binding <- file.path(dir, "inst", "binding")
+  dir.create(file.path(binding, "src"), recursive = TRUE)
+  stopifnot(all(file.copy(file.path(root, "inst", "binding", c("configure", "Makefile")), binding)))
+  Sys.chmod(file.path(binding, "configure"), "755")
+  stopifnot(all(file.copy(file.path(root, "inst", "binding", "src", c("Makevars.in", "cuplyr_compat.hpp")),
+                          file.path(binding, "src"))))
   writeLines(c(
     "Package: cuplyrprobe146",
     "Version: 0.0.1",
@@ -46,8 +47,8 @@ p146_mini_pkg <- function(files = list(), env = parent.frame()) {
     "License: GPL-3",
     "Encoding: UTF-8"
   ), file.path(dir, "DESCRIPTION"))
-  writeLines("useDynLib(cuplyrprobe146)", file.path(dir, "NAMESPACE"))
-  for (nm in names(files)) writeLines(files[[nm]], file.path(dir, "src", nm))
+  writeLines("# probe", file.path(dir, "NAMESPACE"))
+  for (nm in names(files)) writeLines(files[[nm]], file.path(binding, "src", nm))
   dir
 }
 
@@ -56,14 +57,14 @@ p146_mini_pkg <- function(files = list(), env = parent.frame()) {
 p146_configure <- function(dir, value) {
   withr::with_envvar(c(CUPLYR_WERROR_DEPRECATED = value, CUPLYR_WHEEL_PREFIX = NA), {
     out <- suppressWarnings(system2(
-      "bash", c("-c", shQuote(paste("cd", shQuote(dir), "&& ./configure"))),
+      "bash", c("-c", shQuote(paste("cd", shQuote(file.path(dir, "inst", "binding")), "&& ./configure"))),
       stdout = TRUE, stderr = TRUE
     ))
   })
   status <- attr(out, "status") %||% 0L
   expect_identical(as.integer(status), 0L,
                    label = paste("configure exit status\n", paste(out, collapse = "\n")))
-  readLines(file.path(dir, "src", "Makevars"), warn = FALSE)
+  readLines(file.path(dir, "inst", "binding", "src", "Makevars"), warn = FALSE)
 }
 
 p146_werror_lines <- function(makevars) {
@@ -111,7 +112,7 @@ test_that("#146: configure adds -Werror=deprecated-declarations only when asked"
 test_that("#146: deprecations are detected, never suppressed", {
   p146_skip_if_no_source_tree()
   root <- p146_root()
-  makevars_in <- readLines(file.path(root, "src", "Makevars.in"), warn = FALSE)
+  makevars_in <- readLines(file.path(root, "inst", "binding", "src", "Makevars.in"), warn = FALSE)
   expect_false(any(grepl("-Wno-deprecated", makevars_in, fixed = TRUE)))
   expect_false(any(grepl("-Wno-error", makevars_in, fixed = TRUE)))
   dir <- p146_mini_pkg()
@@ -176,7 +177,8 @@ test_that("#146: the check fails on a call to a deprecated API and names the cal
                label = "summary holds no compile command lines")
   # The sources are compiled in a copy: nothing is written next to them.
   expect_identical(
-    list.files(file.path(dir, "src"), pattern = "(\\.o|\\.so)$|^Makevars$"),
+    c(list.files(file.path(dir, "inst", "binding", "src"), pattern = "(\\.o|\\.so)$|^Makevars$"),
+      list.files(file.path(dir, "inst", "binding"), pattern = "\\.so$")),
     character()
   )
 })
@@ -218,7 +220,7 @@ test_that("#146: cuplyr's sources never silence a deprecation", {
   # The check is only as good as the sources it compiles: a
   # `#pragma GCC diagnostic ignored "-Wdeprecated-declarations"` around a call
   # makes it pass silently (GCC's `ignored` beats -Werror=). No exceptions.
-  src <- file.path(p146_root(), "src")
+  src <- file.path(p146_root(), "inst", "binding", "src")
   files <- list.files(src, pattern = "\\.(c|cc|cpp|h|hpp|cu|cuh)$|^Makevars", full.names = TRUE)
   files <- files[basename(files) != "Makevars"]  # generated; Makevars.in is checked
   pattern <- paste(
@@ -287,11 +289,11 @@ test_that("#146: a POSIXct mean still rounds half away from zero, eager, lazy, g
   expect_identical(is.na(got$n), c(TRUE, TRUE))
 })
 
-test_that("#146: src/Makevars.in stays portable make (no GNU extensions)", {
+test_that("#146: inst/binding/src/Makevars.in stays portable make (no GNU extensions)", {
   p146_skip_if_no_source_tree()
   # The package check warns on these in src/Makevars(.in) ("checking for GNU
   # extensions in Makefiles"); main passes that check.
-  lines <- readLines(file.path(p146_root(), "src", "Makevars.in"), warn = FALSE)
+  lines <- readLines(file.path(p146_root(), "inst", "binding", "src", "Makevars.in"), warn = FALSE)
   code <- lines[!grepl("^\\s*#", lines)]
   gnu <- "\\+=|:=|\\?=|!=|^\\s*(ifeq|ifneq|ifdef|ifndef|else|endif)\\b|\\$\\(shell|\\$\\(wildcard|\\.NOTPARALLEL"
   expect_identical(grep(gnu, code, value = TRUE, perl = TRUE), character())
@@ -306,7 +308,7 @@ test_that("#146: the check fails when the switch does not reach the compiler", {
   # strip the deprecation placeholder from the probe's Makevars.in.
   probe <- c('#include "cuplyr_compat.hpp"', 'extern "C" int cuplyr_probe_ok() { return 0; }')
   dir <- p146_mini_pkg(list(probe.cpp = probe))
-  mi <- file.path(dir, "src", "Makevars.in")
+  mi <- file.path(dir, "inst", "binding", "src", "Makevars.in")
   lines <- readLines(mi, warn = FALSE)
   stripped <- gsub("@[A-Z_]*DEPRECAT[A-Z_]*@", "", lines)
   expect_false(identical(stripped, lines), label = "Makevars.in has a deprecation placeholder")
@@ -342,7 +344,7 @@ test_that("#146: one check run lists the call sites of every file", {
               label = paste("summary lists probe_b.cpp\n", paste(summary, collapse = "\n")))
 })
 
-test_that("#146: the merge gate and the release check run with deprecations as errors", {
+test_that("#146: the merge gate runs the deprecation check", {
   p146_skip_if_no_source_tree()
   root <- p146_root()
   gate <- readLines(file.path(root, "tools", "merge-gate"), warn = FALSE)
@@ -351,8 +353,7 @@ test_that("#146: the merge gate and the release check run with deprecations as e
               label = "tools/merge-gate runs tools/check-deprecations")
   expect_true(any(grepl("deprecations: FAIL", gate_code, fixed = TRUE)),
               label = "tools/merge-gate reports a failed deprecation check")
-  check <- readLines(file.path(root, "tools", "check"), warn = FALSE)
-  check_code <- check[!grepl("^\\s*#", check)]
-  expect_true(any(grepl("CUPLYR_WERROR_DEPRECATED", check_code, fixed = TRUE)),
-              label = "tools/check builds with CUPLYR_WERROR_DEPRECATED")
+  # tools/check no longer compiles anything (the tarball has no src/; the C++
+  # is built by tools/build), so it has no deprecation switch: the gate's
+  # tools/check-deprecations is the one place the binding is compiled with it.
 })

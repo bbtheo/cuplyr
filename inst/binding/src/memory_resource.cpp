@@ -15,8 +15,9 @@
 //
 // Lifetime: one resource per process, never freed. device_buffer deallocates
 // through the resource it came from, long after the call that allocated it, and
-// RMM's "current resource" is per copy of this library: every
-// pkgload::load_all() dyn.load()s a fresh copy, with its own copy of RMM's
+// RMM's "current resource" is per copy of this library: a copy loaded from
+// another path (R/binding.R reuses the one DLL named "cuplyr" a session already
+// has, so a pkgload::load_all() reload adds none) has its own copy of RMM's
 // per-device map, while libcudf stays bound to the map of the first copy loaded
 // in the process. So a resource one copy made can still be referenced from
 // another copy's map and from columns any copy created; no copy can know it is

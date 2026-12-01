@@ -17,12 +17,47 @@
 # Skip Helpers
 # =============================================================================
 
+# TRUE when CUPLYR_REQUIRE_GPU is set, as `tools/check` sets it in GPU mode:
+# R CMD check doesn't set CUPLYR_TEST_BUILT, so without it a check whose
+# binding was refused would skip every GPU test and still pass.
+test_requires_gpu <- function() nzchar(Sys.getenv("CUPLYR_REQUIRE_GPU"))
+
 #' Skip test if no GPU is available
 #'
-#' Use this at the start of any test that requires a GPU
+#' Use this at the start of any test that requires a GPU. Under
+#' CUPLYR_REQUIRE_GPU a missing GPU is a failure, never a skip.
 skip_if_no_gpu <- function() {
   if (!has_gpu()) {
+    if (test_requires_gpu()) {
+      stop("GPU not available, and CUPLYR_REQUIRE_GPU is set",
+           if (!is.null(.cuplyr_binding$error)) paste0(": ", .cuplyr_binding$error),
+           call. = FALSE)
+    }
     skip("GPU not available")
+  }
+}
+
+#' Skip test if the C++ binding is not loaded
+#'
+#' For a test that calls native code but needs no device (a pure CPU routine, a
+#' check that fails before the GPU is touched). It runs under CUPLYR_DISABLE_GPU
+#' and on a machine that has the binding; it skips only where there is no
+#' binding at all, as in `tools/check --no-gpu` (a CRAN machine). Under the
+#' tools/ test runners (CUPLYR_TEST_BUILT is set) a missing binding is a
+#' failure, never a skip: the test's native call fails. Under
+#' CUPLYR_REQUIRE_GPU (`tools/check` in GPU mode) it fails here. Don't use
+#' skip_if_no_gpu() for these: it also skips where the binding is loaded and
+#' the device is switched off.
+skip_if_no_binding <- function() {
+  if (nzchar(Sys.getenv("CUPLYR_TEST_BUILT"))) {
+    return(invisible())
+  }
+  if (!is.null(.cuplyr_binding$error)) {
+    if (test_requires_gpu()) {
+      stop("the C++ binding is not available, and CUPLYR_REQUIRE_GPU is set: ",
+           .cuplyr_binding$error, call. = FALSE)
+    }
+    skip(paste0("the C++ binding is not available: ", .cuplyr_binding$error))
   }
 }
 

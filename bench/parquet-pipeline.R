@@ -163,7 +163,7 @@ local({
     tryCatch(suppressWarnings(system2("git", c("-C", shQuote(cfg$root), ...), stdout = TRUE, stderr = FALSE)),
              error = function(e) character())
   }
-  pkg_paths <- c("R", "src", "DESCRIPTION", "NAMESPACE")
+  pkg_paths <- c("R", "inst/binding/src", "DESCRIPTION", "NAMESPACE")
   provenance <- function() {
     list(git_head = git("rev-parse", "--short", "HEAD")[1L] %||% NA_character_,
          bench_dirty = length(git("status", "--porcelain", "--", "bench")) > 0L,
