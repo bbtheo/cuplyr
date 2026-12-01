@@ -98,14 +98,13 @@ test_that("the allowlist matcher follows the repository policy", {
   expect_false(ci51_is_allowed("docker://alpine:3"))
 })
 
-test_that("the workflow scanner finds the actions of the Install Matrix workflow", {
-  path <- file.path(ci51_root(), ".github", "workflows", "install-matrix.yml")
+test_that("the workflow scanner finds the actions of the R CMD check workflow", {
+  path <- file.path(ci51_root(), ".github", "workflows", "R-CMD-check.yaml")
   expect_true(file.exists(path))
   uses <- ci51_uses(path)
   expect_true("actions/checkout" %in% ci51_action_name(uses))
   expect_true("r-lib/actions/setup-r" %in% ci51_action_name(uses))
-  expect_true("prefix-dev/setup-pixi" %in% ci51_action_name(uses))
-  expect_true("conda-incubator/setup-miniconda" %in% ci51_action_name(uses))
+  expect_true("r-lib/actions/setup-pandoc" %in% ci51_action_name(uses))
 })
 
 test_that("every action a workflow uses is classified as leaf or composite", {
@@ -130,14 +129,15 @@ test_that("every action a workflow uses, nested ones included, is allowed", {
   )
 })
 
-test_that("the pixi job still installs the package's hard dependencies with pak", {
-  path <- file.path(ci51_root(), ".github", "workflows", "install-matrix.yml")
+test_that("the check job gets its R packages with pak, not setup-r-dependencies", {
+  path <- file.path(ci51_root(), ".github", "workflows", "R-CMD-check.yaml")
   lines <- readLines(path, warn = FALSE)
   # Comments (YAML or R) don't count.
   lines <- sub("#.*$", "", lines[!grepl("^\\s*#", lines)])
   txt <- paste(lines, collapse = "\n")
   expect_match(txt, "pak::", fixed = TRUE)
-  expect_match(txt, "\"hard\"", fixed = TRUE)
-  expect_match(txt, "Config/Needs/build", fixed = TRUE)
   expect_match(txt, "r-lib.github.io/p/pak", fixed = TRUE)
+  # setup-r-dependencies nests quarto-dev/quarto-actions, which the policy
+  # rejects for the whole workflow.
+  expect_false(grepl("setup-r-dependencies", txt, fixed = TRUE))
 })
