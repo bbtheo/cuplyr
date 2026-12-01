@@ -4,12 +4,17 @@
 \alias{ir_eval_constant}
 \title{Evaluate a raw (unparsed) expression as a constant in \code{env}}
 \usage{
-ir_eval_constant(raw_expr, env, allow_int64 = FALSE)
+ir_eval_constant(raw_expr, env, schema, allow_int64 = FALSE)
 }
 \arguments{
 \item{raw_expr}{A language object (not a quosure)}
 
 \item{env}{The environment to evaluate against}
+
+\item{schema}{The running schema: an argument that reads one of its columns
+is not a constant (\code{ok = FALSE})}
+
+\item{allow_int64}{Keep an integer64 value instead of declining it}
 }
 \value{
 \verb{list(ok = <logical>, value = <the evaluated R value, or NULL>)}
