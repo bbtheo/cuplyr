@@ -115,7 +115,9 @@ days, lubridate's \code{year()}, \code{month()}, \code{day()}, \code{hour()}, \c
 \code{ceiling_date()} and \code{round_date()}, and \code{as.Date()}/\code{as.POSIXct()},
 for the arguments the GPU supports; other forms run on the CPU.
 \code{year()}, \code{month()}, \code{yday()} and \code{wday()} are doubles, as in
-lubridate (\code{day()}, \code{quarter()}, \code{hour()}, \code{minute()} are integers)
+lubridate (\code{day()}, \code{quarter()}, \code{hour()}, \code{minute()} are integers);
+\code{second()} is a double that keeps the fractional seconds, as in
+lubridate
 \item A factor column compared with a label (\code{f == "a"}, \code{f \%in\% c("a", "b")}, and \code{<}, \code{>}, ... for an ordered factor), and
 \code{as.character()}, \code{as.integer()} or \code{as.numeric()} of a factor column
 \item \code{if_else(cond, yes, no, missing = NULL)} -- strict-but-promoting

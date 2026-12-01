@@ -1,5 +1,9 @@
 # cuplyr (development version)
 
+* `second()` from lubridate on a POSIXct column gives lubridate's value: a
+  double that keeps the fractional seconds (`59.25`, not `59L`), also before
+  1970; on a Date it is a double `0` (#197).
+
 * `inner_join()`, `left_join()` and `right_join()` of lazy tables now move the
   conditions of a `filter()` after them into the join's inputs with the default
   `relationship`, a stated `relationship` and `unmatched = "error"`, where
