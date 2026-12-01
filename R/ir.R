@@ -7640,7 +7640,10 @@ ir_parse_lubridate_accessor <- function(expr, env, schema, fn_name) {
     if (identical(x_type, "TIMESTAMP_MICROSECONDS")) {
       return(ir_call("second_dbl", list(x_ir)))
     }
-    return(ir_call("cast_float64", list(ir_call("second", list(x_ir)))))
+    if (identical(x_type, "TIMESTAMP_DAYS")) {
+      return(ir_call("cast_float64", list(ir_call("second", list(x_ir)))))
+    }
+    return(NULL)  # ms/ns/s timestamps would lose the fraction: run on the CPU
   }
   ir_call(fn_name, list(x_ir))
 }

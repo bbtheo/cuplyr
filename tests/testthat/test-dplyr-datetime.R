@@ -277,8 +277,8 @@ test_that("hour()/minute()/second() match lubridate on a POSIXct column", {
     dplyr::mutate(tbl, h = lubridate::hour(dt), mi = lubridate::minute(dt),
                   se = lubridate::second(dt))
   }
-  expect_same_as_dplyr(df, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, pipeline)
+  expect_same_as_dplyr_lazy(df, pipeline)
 })
 
 test_that("wday() matches lubridate's default (Sun=1..Sat=7) on both Date and POSIXct", {

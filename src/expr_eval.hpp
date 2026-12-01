@@ -3500,15 +3500,24 @@ inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ct
         Rcpp::List x_node = args[0];
         cudf::size_type x_idx = materialize(x_node, ctx);
         cudf::column_view x_col = ctx.cols[x_idx];
+        if (x_col.type().id() != cudf::type_id::TIMESTAMP_MICROSECONDS) {
+            Rcpp::stop("second_dbl(): operand is not a TIMESTAMP_MICROSECONDS column");
+        }
         const cudf::data_type f64{cudf::type_id::FLOAT64};
         auto us = cudf::bit_cast(x_col, cudf::data_type{cudf::type_id::INT64});
-        auto usd = cudf::cast(us, f64);
         cudf::numeric_scalar<double> million(1e6, true);
         cudf::numeric_scalar<double> sixty(60.0, true);
-        auto d = cudf::binary_operation(usd->view(), million, cudf::binary_operator::TRUE_DIV, f64);
+        // Each FLOAT64 temporary is released as soon as it is dead: peak is
+        // three columns (8 bytes a row each) rather than six.
+        auto d = [&] {
+            auto usd = cudf::cast(us, f64);
+            return cudf::binary_operation(usd->view(), million, cudf::binary_operator::TRUE_DIV, f64);
+        }();
         auto fl = cudf::unary_operation(d->view(), cudf::unary_operator::FLOOR);
         auto frac = cudf::binary_operation(d->view(), fl->view(), cudf::binary_operator::SUB, f64);
+        d.reset();
         auto whole = cudf::binary_operation(fl->view(), sixty, cudf::binary_operator::PYMOD, f64);
+        fl.reset();
         return cudf::binary_operation(whole->view(), frac->view(), cudf::binary_operator::ADD, f64);
     }
 
