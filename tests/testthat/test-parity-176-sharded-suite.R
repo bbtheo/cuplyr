@@ -23,7 +23,7 @@ p176_skip <- function() {
   skip_if_not(
     file.exists(file.path(root, "tools", "run-tests.R")) &&
       file.exists(file.path(root, "DESCRIPTION")) &&
-      dir.exists(file.path(root, "src")),
+      dir.exists(file.path(root, "inst", "binding", "src")),
     "source tree not available in this test context"
   )
 }
@@ -56,7 +56,7 @@ p176_run <- function(args, env = character()) {
 
 # The built library's size, mtime and md5, to show no run rebuilt it.
 p176_so_state <- function() {
-  so <- file.path(p176_root(), "src", paste0("cuplyr", .Platform$dynlib.ext))
+  so <- file.path(p176_root(), "inst", "binding", paste0("cuplyr", .Platform$dynlib.ext))
   if (!file.exists(so)) return(NULL)
   info <- file.info(so)
   list(size = info$size, mtime = info$mtime, md5 = unname(tools::md5sum(so)))

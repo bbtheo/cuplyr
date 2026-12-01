@@ -3,7 +3,7 @@
 # The check itself (tools/check) is the acceptance test. These tests reproduce
 # the individual check findings with the same tools:: functions R CMD check
 # uses, so each one fails fast under tools/test-file instead of after a
-# 40-minute check. The ones that read the source tree (R/, man/, src/) skip
+# 40-minute check. The ones that read the source tree (R/, man/, inst/binding/) skip
 # when it isn't there (under R CMD check, which runs the real checks itself);
 # the NAMESPACE ones also run against the installed package.
 
@@ -16,7 +16,7 @@ p166_has_source_tree <- function() {
   file.exists(file.path(root, "DESCRIPTION")) &&
     dir.exists(file.path(root, "R")) &&
     dir.exists(file.path(root, "man")) &&
-    dir.exists(file.path(root, "src"))
+    dir.exists(file.path(root, "inst", "binding", "src"))
 }
 
 p166_skip_if_no_source_tree <- function() {
@@ -199,13 +199,13 @@ test_that("#166: every package the R code calls with :: is a stated dependency",
 #
 # The source outside the two marked compatibility headers uses none of the
 # APIs libcudf 26.10 deprecates. Whatever differs between 26.02 (the minimum)
-# and 26.10 lives in src/cuplyr_compat.hpp (or the RMM block in
-# src/cuplyr_mr.hpp). The real criterion is a build with no
+# and 26.10 lives in inst/binding/src/cuplyr_compat.hpp (or the RMM block in
+# inst/binding/src/cuplyr_mr.hpp). The real criterion is a build with no
 # -Wdeprecated-declarations warnings; this catches a reintroduced call
 # without a compile.
 
 p166_src_files <- function() {
-  src <- file.path(p166_root(), "src")
+  src <- file.path(p166_root(), "inst", "binding", "src")
   files <- list.files(src, pattern = "\\.(cpp|hpp|h|cu|cuh)$", full.names = TRUE)
   files[!basename(files) %in% c("cuplyr_compat.hpp", "cuplyr_mr.hpp", "RcppExports.cpp")]
 }

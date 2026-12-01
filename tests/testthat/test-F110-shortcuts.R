@@ -282,6 +282,7 @@ test_that("ir_impure_none() never hides a call the walk reports", {
 # ---------------------------------------------------------------------------
 
 test_that("top_n_rank_any() is FALSE only for dots the top_n screens leave alone", {
+  skip_if_no_binding()
   env <- globalenv()
   schema <- list(names = c("x", "y"), types = c("FLOAT64", "FLOAT64"))
   q <- function(e) rlang::new_quosure(e, env)

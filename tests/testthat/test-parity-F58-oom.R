@@ -26,6 +26,7 @@ f58_oom_condition <- function(msg = "std::bad_alloc: out_of_memory: RMM failure 
 # -----------------------------------------------------------------------------
 
 test_that("a non-OOM error is not retried and keeps its message", {
+  skip_if_no_binding()
   k <- 0L
   err <- expect_error(
     wrap_gpu_call("op", {
@@ -39,6 +40,7 @@ test_that("a non-OOM error is not retried and keeps its message", {
 })
 
 test_that("an OOM is retried once and the retry's value is returned", {
+  skip_if_no_binding()
   k <- 0L
   out <- wrap_gpu_call("op", {
     k <- k + 1L
@@ -50,6 +52,7 @@ test_that("an OOM is retried once and the retry's value is returned", {
 })
 
 test_that("an OOM recognised by its message only (plain error class) is retried", {
+  skip_if_no_binding()
   k <- 0L
   out <- wrap_gpu_call("op", {
     k <- k + 1L
@@ -61,6 +64,7 @@ test_that("an OOM recognised by its message only (plain error class) is retried"
 })
 
 test_that("a second OOM raises cuplyr_error_gpu_oom after exactly two attempts", {
+  skip_if_no_binding()
   k <- 0L
   err <- expect_error(
     wrap_gpu_call("filter", {
@@ -78,6 +82,7 @@ test_that("a second OOM raises cuplyr_error_gpu_oom after exactly two attempts",
 })
 
 test_that("garbage is collected before the retry", {
+  skip_if_no_binding()
   finalized <- FALSE
   local({
     e <- new.env()
@@ -96,6 +101,7 @@ test_that("garbage is collected before the retry", {
 })
 
 test_that("a nested wrap that already gave up is not retried again (no loop)", {
+  skip_if_no_binding()
   k <- 0L
   expect_error(
     wrap_gpu_call("outer", {
@@ -110,6 +116,7 @@ test_that("a nested wrap that already gave up is not retried again (no loop)", {
 })
 
 test_that("a warning from the failed attempt is not signalled twice", {
+  skip_if_no_binding()
   k <- 0L
   n_warn <- 0L
   out <- withCallingHandlers(
@@ -130,6 +137,7 @@ test_that("a warning from the failed attempt is not signalled twice", {
 })
 
 test_that("passthrough classes are still not reworded or retried", {
+  skip_if_no_binding()
   k <- 0L
   expect_error(
     wrap_gpu_call("op", {

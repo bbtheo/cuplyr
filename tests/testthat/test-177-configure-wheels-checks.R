@@ -7,7 +7,8 @@
 # against fake prefixes: no GPU and no CUDA install needed.
 
 cw_configure_script <- function() {
-  normalizePath(file.path(testthat::test_path("..", ".."), "configure"), mustWork = FALSE)
+  normalizePath(file.path(testthat::test_path("..", ".."), "inst", "binding", "configure"),
+                mustWork = FALSE)
 }
 
 cw_skip <- function() {

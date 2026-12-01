@@ -28,6 +28,7 @@ test_that("F66: roll_has_frollmedian() computes the data.table check once per se
 })
 
 test_that("F66: the note names the environment variable as well as the option", {
+  skip_if_no_binding()
   old <- roll_median_state$noted
   roll_median_state$noted <- FALSE
   withr::defer(roll_median_state$noted <- old)
@@ -40,6 +41,7 @@ test_that("F66: the note names the environment variable as well as the option", 
 })
 
 test_that("F66: the opt-in's exact pass at +-Inf positions drops NAs with na.rm = TRUE", {
+  skip_if_no_binding()
   skip_if_not_installed("data.table", "1.18.4")
   withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
   withr::local_options(cuplyr.roll_median = "frollmedian")
@@ -57,6 +59,7 @@ test_that("F66: the opt-in's exact pass at +-Inf positions drops NAs with na.rm 
 })
 
 test_that("F66: the opt-in keeps data.table's value wherever it is finite", {
+  skip_if_no_binding()
   skip_if_not_installed("data.table", "1.18.4")
   x <- c(0.1, 0.7, 1.5e308, 1.7e308, Inf, 0.3, NA, 0.9, 0.2, 0.4)
   for (na_rm in c(FALSE, TRUE)) {
@@ -70,6 +73,7 @@ test_that("F66: the opt-in keeps data.table's value wherever it is finite", {
 })
 
 test_that("F66: roll_median_sorted() rejects a non-flag na.rm", {
+  skip_if_no_binding()
   expect_error(roll_median_sorted(c(1, 2, 3), 2, NA), "must be TRUE or FALSE", fixed = TRUE)
   expect_error(roll_median_sorted(c(1, 2, 3), 2, 1), "must be TRUE or FALSE", fixed = TRUE)
   expect_error(roll_median_sorted(c(1, 2, 3), 2, c(TRUE, TRUE)), "must be TRUE or FALSE",

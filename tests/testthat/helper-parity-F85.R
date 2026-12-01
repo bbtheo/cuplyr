@@ -24,7 +24,11 @@ pq_fixture <- function(name) test_path("fixtures", "parquet", name)
 # without pushdown, and over tbl_gpu(df), each against dplyr on the tibble.
 expect_parquet_same_as_dplyr <- function(df, pipeline, ..., arrange_by = NULL,
                                          ignore_col_types = FALSE,
+                                         ignore_nan = FALSE,
                                          row_group_size = NULL, info = NULL) {
+  rlang::check_dots_empty()
+  oracle_check_reason(ignore_col_types, "ignore_col_types")
+  oracle_check_reason(ignore_nan, "ignore_nan")
   path <- pq_write(df, row_group_size = row_group_size)
   oracle_result <- pipeline(tibble::as_tibble(df))
   oracle_groups <- oracle_group_vars(oracle_result)
@@ -37,6 +41,7 @@ expect_parquet_same_as_dplyr <- function(df, pipeline, ..., arrange_by = NULL,
     got <- oracle_normalize(collect(result), arrange_by, ignore_col_types)
     testthat::expect_equal(names(got), names(oracle_tbl), info = lbl)
     testthat::expect_equal(got, oracle_tbl, info = lbl)
+    oracle_expect_exact(got, oracle_tbl, ignore_col_types, ignore_nan, info = lbl)
   }
 
   check(read_parquet_gpu(path, lazy = FALSE), "eager read")

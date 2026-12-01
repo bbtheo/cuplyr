@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # configure - Detect CUDA and libcudf, generate src/Makevars
+#
+# Run from inst/binding/ (the Makefile there does it): it reads src/Makevars.in
+# and writes src/Makevars, both relative to the working directory. Makevars is
+# only rewritten when its content changes, so a second run leaves the objects up
+# to date.
 
 echo "Configuring cuplyr..."
 echo ""
@@ -73,6 +78,37 @@ version_at_least() {
     local current="$1"
     local required="$2"
     [ "$(printf '%s\n%s\n' "$required" "$current" | sort -V | head -n1)" = "$required" ]
+}
+
+# Rcpp's include directory, which the package used to get from LinkingTo.
+# RCPP_INCLUDE in the environment wins (a build without the R tooling on PATH).
+find_rcpp_include() {
+    if [ -n "${RCPP_INCLUDE:-}" ]; then
+        echo "$RCPP_INCLUDE"
+        return 0
+    fi
+    local rscript="Rscript"
+    [ -n "${R_HOME:-}" ] && [ -x "$R_HOME/bin/Rscript" ] && rscript="$R_HOME/bin/Rscript"
+    "$rscript" --no-init-file -e 'cat(system.file("include", package = "Rcpp"))' 2>/dev/null
+}
+# Called once the toolchain checks have passed, just before Makevars is written.
+resolve_rcpp_include() {
+    RCPP_INCLUDE="$(find_rcpp_include)" || RCPP_INCLUDE=""
+    if [ -z "$RCPP_INCLUDE" ] || [ ! -f "$RCPP_INCLUDE/Rcpp.h" ]; then
+        echo "ERROR: Rcpp's headers were not found (looked for Rcpp.h in '${RCPP_INCLUDE}')." >&2
+        echo "       Install the Rcpp R package, or set RCPP_INCLUDE to its include directory." >&2
+        exit 1
+    fi
+}
+
+# Install the generated Makevars from $1 as src/Makevars, leaving the file (and
+# its mtime) alone when the content is the same, so make doesn't rebuild.
+install_makevars() {
+    if [ -f src/Makevars ] && cmp -s "$1" src/Makevars; then
+        rm -f "$1"
+    else
+        mv -f "$1" src/Makevars
+    fi
 }
 
 # Detect Linux distro for remediation hints
@@ -202,6 +238,7 @@ if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
     # SONAME already loaded and adds nothing.
     WHEEL_PKG_LIBS="-L$WHEEL_PREFIX/lib -Wl,--disable-new-dtags -Wl,-rpath,$WHEEL_PREFIX/lib $WHEEL_PREFIX/lib/libcudf.so $WHEEL_PREFIX/lib/librmm.so $WHEEL_PREFIX/lib/libcudart_static.a -lcudf -ldl -lrt -lpthread"
 
+    resolve_rcpp_include
     echo "Wheel mode: building against $WHEEL_PREFIX (static CUDA runtime, no toolkit)"
     sed -e "s|^CUDA_HOME=.*|CUDA_HOME=$WHEEL_PREFIX|" \
         -e "s|@CUDA_INCLUDE@|$WHEEL_PREFIX/include|g" \
@@ -214,21 +251,23 @@ if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
         -e "s|@CCCL_INCLUDE@|$WHEEL_CCCL_INCLUDE|g" \
         -e "s|@RAPIDS_RPATHS@|$WHEEL_PREFIX/lib|g" \
         -e "s|@WERROR_DEPRECATED_FLAG@|$WHEEL_WERROR_FLAG|g" \
+        -e "s|@RCPP_INCLUDE@|$RCPP_INCLUDE|g" \
         -e "s|^PKG_LIBS=.*|PKG_LIBS=$WHEEL_PKG_LIBS|" \
-        src/Makevars.in > src/Makevars
+        src/Makevars.in > src/Makevars.new
 
     # the rewrites above depend on the template's lines: check what they made
     # (and remove a broken src/Makevars, as the default path's stub check does)
-    if grep -q '@[A-Za-z_]*@' src/Makevars; then
-        echo "ERROR: wheel mode left a placeholder in src/Makevars: $(grep -o '@[A-Za-z_]*@' src/Makevars | sort -u | tr '\n' ' ')" >&2
-        rm -f src/Makevars
+    if grep -q '@[A-Za-z_]*@' src/Makevars.new; then
+        echo "ERROR: wheel mode left a placeholder in src/Makevars: $(grep -o '@[A-Za-z_]*@' src/Makevars.new | sort -u | tr '\n' ' ')" >&2
+        rm -f src/Makevars src/Makevars.new
         exit 1
     fi
-    if ! grep -q '^PKG_LIBS=.*libcudart_static' src/Makevars; then
+    if ! grep -q '^PKG_LIBS=.*libcudart_static' src/Makevars.new; then
         echo "ERROR: wheel mode did not put the static CUDA runtime in PKG_LIBS of src/Makevars" >&2
-        rm -f src/Makevars
+        rm -f src/Makevars src/Makevars.new
         exit 1
     fi
+    install_makevars src/Makevars.new
 
     echo ""
     echo "Configuration complete. Generated src/Makevars:"
@@ -766,6 +805,7 @@ if werror_deprecated; then
 fi
 
 # Generate Makevars from template
+resolve_rcpp_include
 sed "${LINK_CUDA_EXPR[@]}" \
     -e "s|@CUDA_HOME@|$CUDA_HOME|g" \
     -e "s|@CUDA_INCLUDE@|$CUDA_INCLUDE|g" \
@@ -778,20 +818,22 @@ sed "${LINK_CUDA_EXPR[@]}" \
     -e "s|@CCCL_INCLUDE@|$CCCL_INCLUDE|g" \
     -e "s|@RAPIDS_RPATHS@|$RAPIDS_RPATHS|g" \
     -e "s|@WERROR_DEPRECATED_FLAG@|$WERROR_DEPRECATED_FLAG|g" \
-    src/Makevars.in > src/Makevars
+    -e "s|@RCPP_INCLUDE@|$RCPP_INCLUDE|g" \
+    src/Makevars.in > src/Makevars.new
 
 # The substitution above matches the spacing around -lcuda in the template. If
 # the template is reformatted, forced mode would silently link libcuda
 # normally, so fail rather than build a package that needs a driver to load.
-if force_cuda_stubs && ! grep -q -- '--as-needed -lcuda' src/Makevars; then
-    rm -f src/Makevars
+if force_cuda_stubs && ! grep -q -- '--as-needed -lcuda' src/Makevars.new; then
+    rm -f src/Makevars src/Makevars.new
     echo "ERROR: CUPLYR_FORCE_CUDA_STUBS is set, but src/Makevars.in has no ' -lcuda ' to link --as-needed."
     echo "       Update the substitution in configure to match the template."
     exit 1
 fi
+install_makevars src/Makevars.new
 
 echo ""
 echo "Configuration complete. Generated src/Makevars:"
 cat src/Makevars
 echo ""
-echo "Run 'R CMD INSTALL .' to build the package."
+echo "Run 'make -C inst/binding' to build the binding."

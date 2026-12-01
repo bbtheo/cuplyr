@@ -3,7 +3,7 @@
 
 configure_script <- function() {
   normalizePath(
-    file.path(testthat::test_path("..", ".."), "configure"),
+    file.path(testthat::test_path("..", ".."), "inst", "binding", "configure"),
     mustWork = FALSE
   )
 }

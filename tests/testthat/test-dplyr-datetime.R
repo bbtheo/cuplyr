@@ -260,8 +260,8 @@ test_that("year()/month()/day()/quarter()/yday() match lubridate on a Date colum
       yd = lubridate::yday(d)
     )
   }
-  expect_same_as_dplyr(df, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, pipeline)
+  expect_same_as_dplyr_lazy(df, pipeline)
 })
 
 test_that("hour()/minute()/second() match lubridate on a POSIXct column", {
@@ -277,8 +277,8 @@ test_that("hour()/minute()/second() match lubridate on a POSIXct column", {
     dplyr::mutate(tbl, h = lubridate::hour(dt), mi = lubridate::minute(dt),
                   se = lubridate::second(dt))
   }
-  expect_same_as_dplyr(df, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, pipeline)
+  expect_same_as_dplyr_lazy(df, pipeline)
 })
 
 test_that("wday() matches lubridate's default (Sun=1..Sat=7) on both Date and POSIXct", {
@@ -297,10 +297,8 @@ test_that("wday() matches lubridate's default (Sun=1..Sat=7) on both Date and PO
   oracle_wday <- lubridate::wday(df$d)
   expect_equal(oracle_wday, c(2, 3, 4, 5, 6, 7, 1))
 
-  expect_same_as_dplyr(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)),
-                        ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)),
-                             ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)))
+  expect_same_as_dplyr_lazy(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)))
 })
 
 test_that("wday() with a non-default week_start falls back to CPU and matches dplyr", {
@@ -399,22 +397,15 @@ test_that("year()/month()/etc. nest correctly inside a larger filter() AST", {
   })
 })
 
-test_that("second() truncates fractional seconds natively (documented divergence)", {
+test_that("second() keeps the fractional seconds, as a double (#197)", {
   skip_if_no_gpu()
   skip_if_no_lubridate()
 
-  # KNOWN, DOCUMENTED DIVERGENCE (see ir_parse_lubridate_accessor()'s own
-  # docs, R/ir.R): lubridate::second() returns a FRACTIONAL value for a
-  # sub-second-precision POSIXct (verified empirically: second() on
-  # 13:45:30.75 is 30.75, not 30). cuDF's SECOND component is always a whole
-  # integer. This is a real, accepted divergence for sub-second input,
-  # scoped out of native support this wave -- pinned explicitly here rather
-  # than silently passing or silently failing.
   dt <- as.POSIXct("2024-01-01 13:45:30.75", tz = "UTC")
   expect_equal(lubridate::second(dt), 30.75)
 
   df <- tibble::tibble(dt = dt)
   result <- collect(tbl_gpu(df) |> dplyr::mutate(se = lubridate::second(dt)))
-  expect_equal(result$se, 30L)
-  expect_false(isTRUE(all.equal(result$se, lubridate::second(dt))))
+  expect_identical(result$se, 30.75)
+  expect_identical(result$se, lubridate::second(dt))
 })

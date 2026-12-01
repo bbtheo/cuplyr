@@ -614,6 +614,7 @@ test_that("dots named like enquos()'s own arguments bind as in dplyr, verb by ve
 })
 
 test_that("gpu_frame_kind()/gpu_entry_frame() answer as the walk they replace, in every kind of context", {
+  skip_if_no_binding()
   ns <- asNamespace("cuplyr")
   # the walk as it was before the global-environment and inline-kind shortcuts
   ref_kind <- function(p, ns) {

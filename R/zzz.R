@@ -11,7 +11,8 @@
 # `if_else` is the same for the expressions rows_patch()/rows_update() hand to a
 # dplyr::mutate() that runs on the CPU (R/rows.R), `row_number` for the unevaluated
 # prototype of ir_parse_ntile()'s call_match().
-#' @useDynLib cuplyr, .registration = TRUE
+# `sourceCpp` is imported only so that Rcpp's own library is loaded before the
+# binding, which is Rcpp code (R/binding.R).
 #' @importFrom Rcpp sourceCpp
 #' @importFrom rlang %||% obj_address is_reference
 #' @importFrom rlang abort caller_arg caller_env is_call is_character is_closure
@@ -38,6 +39,13 @@ NULL
 # on line-wrapping, not any real content difference.
 .__rlang_use_cli__. <- c(format = TRUE, inline = FALSE)
 .onLoad <- function(libname, pkgname) {
+  # The C++ binding (R/binding.R). Without a usable one the package still loads
+  # and has_gpu() is FALSE; the native wrappers say why.
+  tryCatch(
+    cuplyr_binding_load(),
+    error = function(e) cuplyr_binding_refuse(conditionMessage(e))
+  )
+
   # libcudf reads this once, when it first builds its stream pool, so it comes
   # before anything below that touches libcudf. It is a libcudf debug switch:
   # with it, forked CUDA streams are all the default stream. Under the async
@@ -76,9 +84,10 @@ NULL
   invisible()
 }
 
-# Free the transfer layer's pinned staging buffers (#8). A library copy is never
-# really unloaded (the shared object is kept, see src/memory_resource.cpp), so a
-# load_all() reload would otherwise keep the old copy's pinned memory.
+# Free the transfer layer's pinned staging buffers (#8). The binding is never
+# unloaded (the shared object is kept, see inst/binding/src/memory_resource.cpp,
+# and the next load reuses it), so a load_all() reload would otherwise keep the
+# old namespace's pinned memory.
 .onUnload <- function(libpath) {
   tryCatch(gpu_transfer_release_staging(), error = function(e) NULL)
   invisible()
@@ -89,6 +98,15 @@ NULL
     packageStartupMessage(
       "cuplyr: GPU-accelerated data manipulation\n",
       "The GPU is switched off by CUPLYR_DISABLE_GPU."
+    )
+    return(invisible())
+  }
+
+  if (!is.null(.cuplyr_binding$error)) {
+    packageStartupMessage(
+      "cuplyr: GPU-accelerated data manipulation\n",
+      "WARNING: cuplyr's GPU binding is not available: ", .cuplyr_binding$error, "\n",
+      "Package will not function correctly."
     )
     return(invisible())
   }

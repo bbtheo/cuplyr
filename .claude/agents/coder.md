@@ -34,11 +34,14 @@ worktree a PM set up for you. Read `.claude/CLAUDE.md` and
 ## How to work
 
 - Follow the existing architecture: one AST node per verb through
-  `push_op()`, lowering in `R/lower.R`, IR in `R/ir.R`, C++ in `src/ops_*.cpp`.
-  Prefer extending what exists over adding parallel paths. Match the
-  surrounding style and comment density.
-- After C++ changes: `WT/tools/build` (outside the GPU lock). After roxygen or
-  export changes: `WT/tools/document`.
+  `push_op()`, lowering in `R/lower.R`, IR in `R/ir.R`, C++ in
+  `inst/binding/src/ops_*.cpp`. Prefer extending what exists over adding
+  parallel paths. Match the surrounding style and comment density.
+- After C++ changes: `WT/tools/build` (outside the GPU lock), and before
+  committing them `WT/tools/document`, which regenerates `R/native.R`,
+  `inst/binding/src/RcppExports.cpp`, the manifest `inst/native-symbols.tsv`
+  and `inst/binding-source.sha256`; commit those with the change. After
+  roxygen or export changes: `WT/tools/document`.
 - Test with `WT/tools/test-file <files>`: the acceptance tests, plus the
   existing test files for the code you touched. You may add tests in new
   files. When you add or edit a file in `tests/testthat/`, add

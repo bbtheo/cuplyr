@@ -9,7 +9,8 @@
 # self-contained in configure. No GPU and no real CUDA install needed.
 
 p177_configure_script <- function() {
-  normalizePath(file.path(testthat::test_path("..", ".."), "configure"), mustWork = FALSE)
+  normalizePath(file.path(testthat::test_path("..", ".."), "inst", "binding", "configure"),
+                mustWork = FALSE)
 }
 
 p177_skip_if_no_configure <- function() {

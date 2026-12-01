@@ -72,3 +72,9 @@ export MAKEFLAGS="${MAKEFLAGS:--j8}"
 # build perf baselines are recorded with. Turn the extra debug flags off for
 # every compile path that goes through a tool.
 export PKG_BUILD_EXTRA_FLAGS=false
+
+# The C++ binding this worktree built (tools/build). The package is pure R and
+# loads the binding from CUPLYR_BINDING, so every tool and every child R process
+# runs on this worktree's own build. Unconditional: a value inherited from
+# another worktree's shell must never win.
+export CUPLYR_BINDING="$CUPLYR_WT_ROOT/inst/binding/cuplyr.so"

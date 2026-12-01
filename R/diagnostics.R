@@ -45,7 +45,7 @@
 #'   \item **GPU info**: device name, compute capability, memory
 #'   \item **GPU memory resource**: the active resource and its pool size
 #'   \item **Options**: every cuplyr option with its value, source and default
-#'   \item **Library paths**: LD_LIBRARY_PATH, RPATH of cuplyr.so
+#'   \item **Library paths**: LD_LIBRARY_PATH, RPATH of the loaded binding (cuplyr.so)
 #'   \item **Environment**: OS, distro, key environment variables
 #' }
 #'
@@ -165,19 +165,21 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   # -- Library paths --
   info$ld_library_path <- Sys.getenv("LD_LIBRARY_PATH", "")
 
-  info$cuplyr_so_path <- tryCatch({
-    pkg_path <- find.package("cuplyr", quiet = TRUE)
-    if (length(pkg_path) > 0) {
-      so <- file.path(pkg_path, "libs", "cuplyr.so")
-      if (file.exists(so)) so else "not found"
-    } else "package not installed"
-  }, error = function(e) "error")
+  # The binding in use (R/binding.R), not libs/cuplyr.so: the package has no
+  # libs/. A refused binding gives the loader's reason: no file, or a file whose
+  # routines differ from the manifest.
+  so_path <- .cuplyr_binding$path
+  info$cuplyr_so_path <- if (!is.null(so_path)) {
+    so_path
+  } else if (!is.null(.cuplyr_binding$error)) {
+    paste0("not loaded: ", .cuplyr_binding$error)
+  } else {
+    "not loaded"
+  }
 
   info$cuplyr_runpath <- tryCatch({
-    if (info$cuplyr_so_path != "not found" &&
-        info$cuplyr_so_path != "package not installed" &&
-        info$cuplyr_so_path != "error") {
-      out <- system2("readelf", c("-d", info$cuplyr_so_path),
+    if (!is.null(so_path)) {
+      out <- system2("readelf", c("-d", so_path),
                      stdout = TRUE, stderr = TRUE)
       rp <- grep("RUNPATH|RPATH", out, value = TRUE)
       if (length(rp) > 0) trimws(rp[1]) else "no RPATH/RUNPATH"
@@ -298,7 +300,7 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
 
   cat("Library Paths\n")
   cat("  LD_LIBRARY_PATH: ", if (nzchar(info$ld_library_path)) info$ld_library_path else "(not set)", "\n")
-  cat("  cuplyr.so:       ", info$cuplyr_so_path, "\n")
+  cat("  binding:         ", info$cuplyr_so_path, "\n")
   if (!is.na(info$cuplyr_runpath)) {
     cat("  RUNPATH:         ", info$cuplyr_runpath, "\n")
   }

@@ -11,6 +11,36 @@
   filter, one file is read per call, and a column readr guesses as `number` or
   `time` is `character`. How a file that is not well-formed reads, and the other
   differences from readr, are in `?read_csv_gpu` (#226).
+
+* The C++ is no longer compiled when the package is installed. The package is
+  pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or
+  libcudf), and the GPU code is a separate library, `cuplyr.so`, built from
+  `inst/binding/` and loaded when cuplyr loads. Without it the package still
+  loads and `has_gpu()` is `FALSE`, and a call that needs the GPU says that
+  the binding is missing and where it looked. For development, `CUPLYR_BINDING`
+  names the library to load, and a library whose routines don't match the
+  package's list of them is refused with the differing routines named.
+  `install_cuplyr(method = "conda")`, `install_cuplyr(method = "system")` and
+  `install.sh --method=conda|system` run `./configure` at the top of the
+  source tree, which no longer exists, so they fail until the new installers
+  arrive (#183, #184). The pixi route of `install.sh` and `pixi run install`
+  still work (#178).
+
+* `grepl()`, `sub()`, `gsub()`, `trimws()`, `substr()`, `nchar()`, `startsWith()`,
+  `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()`, the rolling-window
+  functions and `slice()` give dplyr's result when an argument that sets how
+  they work (`pattern`, `replacement`, `which`, `start`, `n`, `default`, ...)
+  reads a column named like an environment variable: such a call now runs
+  through dplyr, which reads the column, instead of using the variable.
+  `.env$name` in these arguments now stays on the GPU and reads the variable.
+  `trimws(which = )` with a vector that is not one string or
+  `c("both", "left", "right")` raises dplyr's error instead of using its first
+  element (#223).
+
+* `second()` from lubridate on a POSIXct column gives lubridate's value: a
+  double that keeps the fractional seconds (`59.25`, not `59L`), also before
+  1970; on a Date it is a double `0` (#197).
+
 * `inner_join()`, `left_join()` and `right_join()` of lazy tables now move the
   conditions of a `filter()` after them into the join's inputs with the default
   `relationship`, a stated `relationship` and `unmatched = "error"`, where

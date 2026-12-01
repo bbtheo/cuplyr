@@ -13,6 +13,8 @@ behavior) is implemented -- an explicit \verb{whitespace=} argument at all
 falls back. \verb{which=} maps to \verb{cudf::strings::side_type}
 (\code{"both"}/\code{"left"}/\code{"right"}), matched via \code{pmatch()} against the 3 full
 names (real \code{trimws()} uses \code{match.arg()} internally, which also accepts
-an unambiguous partial match like \code{"l"}).
+an unambiguous partial match like \code{"l"}). \verb{which=} must be one string, or
+the whole \code{c("both", "left", "right")} (\code{match.arg()}'s default, "both");
+any other vector is \code{match.arg()}'s error, so it falls back.
 }
 \keyword{internal}

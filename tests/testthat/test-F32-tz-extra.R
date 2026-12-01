@@ -143,8 +143,7 @@ test_that("a Date set-op with a zoned POSIXct goes to the CPU and keeps the zone
 test_that("window ops over POSIXct keep the zone and feed the accessors", {
   skip_if_no_gpu()
   df <- data.frame(t = f32x_instants("America/New_York"), g = c(1, 1, 2, 2, 2, 2), v = 1:6)
-  expect_same_as_dplyr(df, function(d) dplyr::mutate(d, h = lubridate::hour(dplyr::lag(t))),
-                       ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, function(d) dplyr::mutate(d, h = lubridate::hour(dplyr::lag(t))))
   expect_same_as_dplyr(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(first_t = dplyr::first(t), last_t = dplyr::last(t))
   })

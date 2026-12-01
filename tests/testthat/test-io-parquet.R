@@ -2,6 +2,7 @@
 # odd labels and zones, the plan display, dim().
 
 test_that("netstrings round-trip any label and reject anything malformed", {
+  skip_if_no_binding()
   x <- c("a", "", "b:c", "3:ab", "line\nbreak", "é中")
   expect_identical(parquet_decode_netstrings(parquet_encode_netstrings(x)), x)
   expect_identical(parquet_decode_netstrings(""), character())
@@ -11,6 +12,7 @@ test_that("netstrings round-trip any label and reject anything malformed", {
 })
 
 test_that("an ARROW:schema value that is not valid gives no information, never an error", {
+  skip_if_no_binding()
   for (bad in c("", "AAAA", "////", "not base64 !!", strrep("A", 64), "/////wAAAAA=")) {
     res <- parquet_arrow_tz(bad)
     expect_identical(res$names, character(), info = bad)

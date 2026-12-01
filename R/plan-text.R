@@ -35,7 +35,8 @@ plan_infix_prec <- c(
 # Internal ops printed under the R function they stand for
 plan_op_names <- c(
   ceil = "ceiling", cast_float64 = "as.double", cast_int32 = "as.integer",
-  factor_codes = "as.integer", factor_labels = "as.character"
+  factor_codes = "as.integer", factor_labels = "as.character",
+  second_dbl = "second"
 )
 
 # -----------------------------------------------------------------------------

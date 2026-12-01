@@ -43,17 +43,17 @@ default = ["rapids2610"]
 rapids2602 = ["rapids2602"]
 
 [tasks]
-configure = { cmd = "./configure", description = "Detect paths, generate Makevars" }
-install = { cmd = "R CMD INSTALL .", depends-on = ["configure"], description = "Configure and install R package" }
+configure = { cmd = "cd inst/binding && ./configure", description = "Detect paths, generate inst/binding/src/Makevars" }
+install = { cmd = "make -C inst/binding && R CMD INSTALL .", depends-on = ["configure"], description = "Build the binding and install the R package (the install carries the built binding as binding/cuplyr.so)" }
 test = { cmd = "tools/test", description = "Full test suite (GPU lock, load_all)" }
 test-file = { cmd = "tools/test-file", description = "Run given test files (GPU lock, load_all)" }
 perf = { cmd = "tools/perf", description = "Perf regression gate (GPU lock)" }
 conformance = { cmd = "tools/conformance", description = "dplyr conformance harness (GPU lock)" }
-document = { cmd = "tools/document", description = "Regenerate NAMESPACE, man/, Rcpp exports (GPU lock)" }
-build-dll = { cmd = "tools/build", description = "Compile C++ in place (no install, no lock)" }
+document = { cmd = "tools/document", description = "Regenerate NAMESPACE, man/, R/native.R, the binding manifest and source hash (GPU lock)" }
+build-dll = { cmd = "tools/build", description = "Compile the C++ binding, inst/binding/cuplyr.so (no install, no lock)" }
 check = { cmd = "_R_CHECK_FORCE_SUGGESTS_=false R CMD check --no-manual --ignore-vignettes cuplyr_*.tar.gz", depends-on = ["build"], description = "R CMD check (tarball)" }
-clean = { cmd = "rm -f src/*.o src/*.so src/Makevars 2>/dev/null || true", description = "Clean artifacts" }
-dev = { cmd = "./configure && R CMD INSTALL .", depends-on = ["clean"], description = "Clean rebuild" }
+clean = { cmd = "make -C inst/binding clean", description = "Clean the binding's build artifacts" }
+dev = { cmd = "make -C inst/binding && R CMD INSTALL .", depends-on = ["clean"], description = "Clean rebuild of the binding and install" }
 bench = { cmd = "Rscript inst/benchmarks/run_benchmarks.R", description = "Run benchmarks" }
 r = { cmd = "R", description = "Start R with pixi environment" }
 load-dev = { cmd = "tools/r 'invisible(NULL)'", description = "Load package in dev mode (GPU lock)" }
@@ -63,7 +63,6 @@ site-publish = { cmd = "tools/site-publish", description = "Build the site from 
 
 [tasks.build]
 cmd = "./scripts/build-tarball.sh"
-depends-on = ["configure"]
 description = "Build source tarball (excludes .pixi)"
 
 [tasks.full-check]

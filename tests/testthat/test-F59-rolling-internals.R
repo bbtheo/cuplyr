@@ -114,6 +114,7 @@ test_that("widths either side of the cudf/scan threshold agree with the referenc
 })
 
 test_that("B4: the opt-in falls back to the sorted engine when data.table lacks frollmedian", {
+  skip_if_no_binding()
   withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
   withr::local_options(cuplyr.roll_median = "frollmedian")
   old <- roll_median_state$noted

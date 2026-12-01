@@ -171,16 +171,16 @@ test_that("a POSIXct literal compares as an instant", {
 test_that("lubridate accessors give wall-clock values in the column's zone", {
   skip_if_no_gpu()
   for (tz in f32_zones) {
-    f32_both(f32_df(tz), f32_accessors, ignore_col_types = TRUE)
+    f32_both(f32_df(tz), f32_accessors)
   }
 })
 
 test_that("accessors on a tz-less column use the session's local zone", {
   skip_if_no_gpu()
   withr::local_timezone("America/Chicago")
-  f32_both(f32_df(""), f32_accessors, ignore_col_types = TRUE)
+  f32_both(f32_df(""), f32_accessors)
   withr::local_timezone("UTC")
-  f32_both(f32_df(""), f32_accessors, ignore_col_types = TRUE)
+  f32_both(f32_df(""), f32_accessors)
 })
 
 test_that("accessors respect the zone in grouped mutate, filter and summarise", {
@@ -188,16 +188,15 @@ test_that("accessors respect the zone in grouped mutate, filter and summarise", 
   df <- f32_df("America/New_York")
   f32_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(h = lubridate::hour(t))
-  }, ignore_col_types = TRUE)
+  })
   f32_both(df, function(d) dplyr::filter(d, lubridate::hour(t) == 1L))
   f32_both(df, function(d) dplyr::filter(d, lubridate::day(t) == 3L))
   f32_both(df, function(d) {
     d |> dplyr::group_by(g) |>
       dplyr::summarise(hmax = max(lubridate::hour(t), na.rm = TRUE))
-  }, ignore_col_types = TRUE)
+  })
   # accessor on a derived POSIXct keeps using the zone
-  f32_both(df, function(d) dplyr::mutate(d, h = lubridate::hour(t + 3600)),
-           ignore_col_types = TRUE)
+  f32_both(df, function(d) dplyr::mutate(d, h = lubridate::hour(t + 3600)))
 })
 
 test_that("as_date() uses the column's zone, as.Date() uses UTC", {
@@ -310,7 +309,7 @@ test_that("lazy pipelines keep zones through the optimizer", {
       dplyr::filter(v > 1L) |>
       dplyr::left_join(f32_like(d, y), by = "v") |>
       dplyr::select(t2, h, seen, v)
-  }, ignore_col_types = TRUE)
+  })
   out <- tbl_gpu(df, lazy = TRUE) |> dplyr::mutate(t2 = t + 1) |> compute() |> collect()
   expect_identical(attr(out$t2, "tzone"), "America/New_York")
 })

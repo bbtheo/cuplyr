@@ -110,6 +110,7 @@ test_that("join_by_is_non_equi() classifies every shape correctly", {
 })
 
 test_that("parse_join_by() maps an equi join_by() object onto the 4-vector spec", {
+  skip_if_no_binding()
   x <- tbl_gpu(data.frame(a = 1, c = 1))
   y <- tbl_gpu(data.frame(b = 1, d = 1))
 

@@ -139,6 +139,7 @@ test_that("no internal op name is ever a call in the text", {
     ceil = pt_call("ceil", pt_col("x")),
     cast_float64 = pt_call("cast_float64", pt_col("i")),
     cast_int32 = pt_call("cast_int32", pt_col("x")),
+    second_dbl = pt_call("second_dbl", pt_col("t")),
     factor_codes = pt_call("factor_codes", pt_col("f")),
     factor_labels = pt_call("factor_labels", pt_col("f"), str(c("a", "b"))),
     date_add_days = pt_call("date_add_days", pt_col("d"), int(1L)),

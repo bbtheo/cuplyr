@@ -14,8 +14,7 @@ path="$CUPLYR_WT_PARENT/$name"
 git -C "$CUPLYR_MAIN" fetch -q origin "$CUPLYR_TRUNK" >&2
 git -C "$CUPLYR_MAIN" worktree add --no-track -b "feat/$name" "$path" "origin/$CUPLYR_TRUNK" >&2
 
-cd "$path"
-cuplyr_activate_env
-./configure >&2
-Rscript -e 'pkgbuild::compile_dll(debug = FALSE, quiet = TRUE)' >&2
+# The new tree's own tools/build compiles its binding (inst/binding/cuplyr.so),
+# whatever the layout of that tree is.
+"$path/tools/build" >&2
 echo "$path"

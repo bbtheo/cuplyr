@@ -93,8 +93,8 @@ test_that("the getting-started article's RAPIDS requirement names the lower boun
 })
 
 test_that("configure states a lower bound only", {
-  skip_if_no_pkg_file("configure")
-  lines <- readLines(pkg_file("configure"))
+  skip_if_no_pkg_file("inst", "binding", "configure")
+  lines <- readLines(pkg_file("inst", "binding", "configure"))
   lines <- lines[!grepl("^\\s*#", lines)]
 
   expect_false(any(grepl("CUDF_MAX_VERSION", lines, fixed = TRUE)))
@@ -107,9 +107,10 @@ test_that("configure states a lower bound only", {
 # ---------------------------------------------------------------------------
 
 test_that("no C++ source includes a deprecated rmm/mr/device/ forwarding header", {
-  skip_if_not(dir.exists(pkg_file("src")), message = "src/ not available in this test context")
+  skip_if_not(dir.exists(pkg_file("inst", "binding", "src")),
+              message = "inst/binding/src/ not available in this test context")
   files <- list.files(
-    pkg_file("src"),
+    pkg_file("inst", "binding", "src"),
     pattern = "\\.(c|cc|cpp|cu|cuh|h|hpp)$",
     recursive = TRUE,
     full.names = TRUE
@@ -134,8 +135,8 @@ test_that("no C++ source includes a deprecated rmm/mr/device/ forwarding header"
 
 skip_if_no_configure <- function() {
   skip_on_os("windows")
-  skip_if_no_pkg_file("configure")
-  skip_if_no_pkg_file("src", "Makevars.in")
+  skip_if_no_pkg_file("inst", "binding", "configure")
+  skip_if_no_pkg_file("inst", "binding", "src", "Makevars.in")
   skip_if(Sys.which("bash") == "", message = "bash not available")
 }
 
@@ -193,8 +194,8 @@ run_configure_with <- function(prefix, cudf_home = NULL, stderr_only = FALSE,
                                cuda_home = NULL) {
   pkg <- withr::local_tempdir("cuplyr-configure-", .local_envir = parent.frame())
   dir.create(file.path(pkg, "src"))
-  file.copy(pkg_file("configure"), pkg)
-  file.copy(pkg_file("src", "Makevars.in"), file.path(pkg, "src"))
+  file.copy(pkg_file("inst", "binding", "configure"), pkg)
+  file.copy(pkg_file("inst", "binding", "src", "Makevars.in"), file.path(pkg, "src"))
 
   # env's -u options must come before its NAME=value assignments
   args <- c(
@@ -496,8 +497,8 @@ test_that("install.sh without --verbose shows why configure rejected libcudf", {
   # a scratch source tree holding this configure
   src <- withr::local_tempdir("cuplyr-src-")
   dir.create(file.path(src, "src"))
-  file.copy(pkg_file("configure"), src)
-  file.copy(pkg_file("src", "Makevars.in"), file.path(src, "src"))
+  file.copy(pkg_file("inst", "binding", "configure"), src)
+  file.copy(pkg_file("inst", "binding", "src", "Makevars.in"), file.path(src, "src"))
   file.create(file.path(src, "DESCRIPTION"))
 
   args <- c(

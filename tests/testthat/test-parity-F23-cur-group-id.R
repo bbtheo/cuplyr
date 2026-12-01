@@ -49,7 +49,7 @@ f23_grouped_pipes <- list(
 test_that("F23 A1: grouped dplyr::cur_group_id() matches dplyr, eager and lazy", {
   skip_if_no_gpu()
   for (nm in names(f23_grouped_pipes)) {
-    f23_both(f23_df(), f23_grouped_pipes[[nm]], label = nm)
+    f23_both(f23_df(), f23_grouped_pipes[[nm]], info = nm)
   }
 })
 
@@ -85,7 +85,7 @@ f23_drop_pipes <- list(
 test_that("F23 A2: dplyr::cur_group_id() under .drop = FALSE counts empty groups (eager and lazy)", {
   skip_if_no_gpu()
   for (nm in names(f23_drop_pipes)) {
-    f23_both(f23_df(), f23_drop_pipes[[nm]], label = nm)
+    f23_both(f23_df(), f23_drop_pipes[[nm]], info = nm)
   }
 })
 
@@ -153,7 +153,7 @@ f23_by_pipes <- list(
 test_that("F23 A4: dplyr::cur_group_id() with .by follows first appearance (eager and lazy)", {
   skip_if_no_gpu()
   for (nm in names(f23_by_pipes)) {
-    f23_both(f23_df(), f23_by_pipes[[nm]], label = nm)
+    f23_both(f23_df(), f23_by_pipes[[nm]], info = nm)
   }
 })
 
@@ -216,6 +216,6 @@ test_that("F23 A3: logical dplyr::if_any()/dplyr::if_all() still work (no false 
     mutate_cgid_by = function(d) d |> mutate(a = dplyr::if_any(c(x, n), ~ .x > dplyr::cur_group_id()), .by = g)
   )
   for (nm in names(ok)) {
-    f23_both(f23_df(), ok[[nm]], label = nm)
+    f23_both(f23_df(), ok[[nm]], info = nm)
   }
 })

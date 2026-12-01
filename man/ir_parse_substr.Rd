@@ -8,7 +8,7 @@ ir_parse_substr(expr, env, schema)
 }
 \description{
 \code{start}/\code{stop} must be constant (non-column) whole numbers -- resolved
-via \code{\link[=ir_eval_constant]{ir_eval_constant()}} with no data mask, exactly like \code{lag()}'s \verb{n=}.
+via \code{\link[=ir_eval_constant]{ir_eval_constant()}} (an empty data mask), exactly like \code{lag()}'s \verb{n=}.
 Converts R's inclusive 1-based \verb{[start, stop]} into cuDF
 \code{slice_strings()}'s (\code{strings/slice.hpp}) exclusive 0-based \verb{[start, stop)}, replicating R's own clamping (verified empirically against real
 \code{substr()}): a \code{start} below 1 clamps UP to 1 \emph{before} the 0-based
