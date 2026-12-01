@@ -1,19 +1,22 @@
 # cuplyr (development version)
 
-* `cuplyr_install()` downloads the RAPIDS and CUDA libraries and a prebuilt
-  binding that cuplyr runs on, so a GPU machine no longer needs conda or a
-  compiler. The libraries are the PyPI wheels pinned in the package's
-  lockfiles; every file is checked against its pinned size and sha256, relinked
-  with patchelf and test-loaded in a separate R process before it counts as
-  installed, and an interrupted install leaves nothing behind that does. It
-  installs into `CUPLYR_CACHE_DIR` (default `tools::R_user_dir("cuplyr",
-  "cache")`), can fetch from a `https://` or `file://` mirror
-  (`CUPLYR_BACKEND_MIRROR`), and downloads only when you call it, never when
-  cuplyr is loaded, installed or checked. `cuplyr_backend_info()` shows what is
-  pinned and installed, `cuplyr_runtime_audit()` re-checks the installed files
-  against the inventory written at install time, and `cuplyr_cache_clean()`
-  removes what no cuplyr installation uses. Loading what it installs is not
-  part of it yet (#179).
+* `cuplyr_install()` is the installer for the runtime that cuplyr will run on
+  without conda or a compiler. It downloads the RAPIDS and CUDA libraries (the
+  PyPI wheels pinned in the package's lockfiles) and a prebuilt binding,
+  checks every file against its pinned size and sha256, relinks the libraries
+  with patchelf and test-loads them in a separate R process before they count
+  as installed. An interrupted or failed install leaves nothing behind that
+  does, and two installs at once wait for each other. It installs into
+  `CUPLYR_CACHE_DIR` (default `tools::R_user_dir("cuplyr", "cache")`), can
+  fetch from a `https://` or `file://` mirror (`CUPLYR_BACKEND_MIRROR`), and
+  downloads only when you call it, never when cuplyr is loaded, installed or
+  checked. `cuplyr_backend_info()` shows what is pinned and installed,
+  `cuplyr_runtime_audit()` re-checks the installed files against the
+  inventory written at install time, and `cuplyr_cache_clean()` removes what
+  no cuplyr installation uses. This is the installer only: cuplyr doesn't
+  load what it installs yet (#180), and no prebuilt binding is published yet
+  (#181), so for now `cuplyr_install()` stops at "no prebuilt cuplyr binding
+  is published" (#179).
 
 * The C++ is no longer compiled when the package is installed. The package is
   pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or

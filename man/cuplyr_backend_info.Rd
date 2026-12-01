@@ -14,12 +14,14 @@ cuplyr_cache_clean(all = FALSE)
 }
 \arguments{
 \item{all}{Remove everything cuplyr keeps in the cache (the runtime and
-binding directories, leftovers and the install lock), then the cache
+binding directories and the leftovers of killed installs, which are the
+\verb{.cuplyr-staging-*} and \verb{.cuplyr-trash-*} directories), then the cache
 directory itself if that leaves it empty. Other files in it are never
 touched. The default removes only what no visible cuplyr installation
 uses: leftovers of interrupted installs, runtimes whose id none of their
 lockfiles gives, and bindings of this R version they don't list. Bindings
-of other R versions are left alone.}
+of other R versions are left alone. It stops with an error, removing
+nothing, if this version of cuplyr's own lockfiles can't be read.}
 }
 \value{
 \code{cuplyr_backend_info()} returns a list of class \code{cuplyr_backend_info}:
