@@ -2,8 +2,8 @@
 #
 # f35_expect_parity() runs one pipeline function on plain tibbles (the dplyr
 # oracle), on eager tbl_gpu inputs, on lazy tbl_gpu inputs, and on a mix (odd
-# inputs lazy, even inputs eager), and compares groups, `.drop`, names and
-# values.
+# inputs lazy, even inputs eager), and compares groups, `.drop`, names, values
+# and, exactly, column types and NaN positions (`oracle_expect_exact()`).
 
 f35_inputs <- function(tables, mode) {
   switch(mode,
@@ -27,6 +27,7 @@ f35_expect_parity <- function(tables, fn, modes = c("eager", "lazy", "mixed")) {
     got_tbl <- oracle_normalize(collect(got))
     expect_equal(names(got_tbl), names(want_tbl), info = paste("names", m))
     expect_equal(got_tbl, want_tbl, info = paste("values", m))
+    oracle_expect_exact(got_tbl, want_tbl, info = paste("GPU", m, "vs dplyr"))
   }
 }
 

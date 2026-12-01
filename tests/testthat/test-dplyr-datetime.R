@@ -274,13 +274,17 @@ test_that("hour()/minute()/second() match lubridate on a POSIXct column", {
   ))
 
   pipeline <- function(tbl) {
-    dplyr::mutate(tbl, h = lubridate::hour(dt), mi = lubridate::minute(dt),
-                  se = lubridate::second(dt))
+    dplyr::mutate(tbl, h = lubridate::hour(dt), mi = lubridate::minute(dt))
   }
-  expect_same_as_dplyr(df, pipeline,
-                       ignore_col_types = "cuplyr returns integer for lubridate::second(); lubridate returns double")
-  expect_same_as_dplyr_lazy(df, pipeline,
-                       ignore_col_types = "cuplyr returns integer for lubridate::second(); lubridate returns double")
+  expect_same_as_dplyr(df, pipeline)
+  expect_same_as_dplyr_lazy(df, pipeline)
+
+  # only second() differs in type; the columns above stay exact
+  second_pipeline <- function(tbl) dplyr::mutate(tbl, se = lubridate::second(dt))
+  why <- paste("cuplyr's native second() returns whole seconds as an integer",
+               "(sub-second values truncated); lubridate returns a fractional double")
+  expect_same_as_dplyr(df, second_pipeline, ignore_col_types = why)
+  expect_same_as_dplyr_lazy(df, second_pipeline, ignore_col_types = why)
 })
 
 test_that("wday() matches lubridate's default (Sun=1..Sat=7) on both Date and POSIXct", {

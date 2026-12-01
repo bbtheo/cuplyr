@@ -2,7 +2,9 @@
 #
 # f124_check() runs `pipeline` on a tibble (dplyr, the oracle) and on a tbl_gpu,
 # eager and lazy, and compares:
-#   - the collected values and column types (exactly);
+#   - the collected values, and exactly the column types and NaN positions
+#     (`ignore_nan = "<reason>"` skips the NaN check, as in
+#     expect_same_as_dplyr());
 #   - the group vars;
 #   - the warnings: dplyr folds a verb's warnings into ONE condition
 #     ("There was 1 warning in `summarise()`." / "There were N warnings in
@@ -66,8 +68,10 @@ f124_has_ts_inf <- function(frame) {
 }
 
 f124_check <- function(df, pipeline, native = TRUE, arrange_by = NULL,
-                       lazy_warns_at = c("any", "collect"), modes = c("eager", "lazy")) {
+                       lazy_warns_at = c("any", "collect"), modes = c("eager", "lazy"),
+                       ignore_nan = FALSE) {
   lazy_warns_at <- match.arg(lazy_warns_at)
+  oracle_check_reason(ignore_nan, "ignore_nan")
   oracle <- f124_capture(pipeline(tibble::as_tibble(df)))
   oracle_groups <- dplyr::group_vars(oracle$value)
   oracle_tbl <- oracle_normalize(oracle$value, arrange_by)
@@ -89,6 +93,8 @@ f124_check <- function(df, pipeline, native = TRUE, arrange_by = NULL,
     expect_identical(f124_col_types(gpu_tbl), f124_col_types(oracle_tbl),
                      info = paste(mode, "collected column types"))
     expect_equal(gpu_tbl, f124_ts_inf_to_na(oracle_tbl), info = paste(mode, "values"))
+    oracle_expect_exact(gpu_tbl, f124_ts_inf_to_na(oracle_tbl), ignore_nan = ignore_nan,
+                        info = paste("GPU", mode, "vs dplyr oracle"))
     if (lazy) {
       expect_identical(planned, f124_col_types(oracle_tbl),
                        info = "lazy schema before collect() vs collected types")

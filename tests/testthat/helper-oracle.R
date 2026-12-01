@@ -66,11 +66,14 @@ oracle_coerce_numeric <- function(tbl) {
 
 # Normalize a pipeline result (tibble or data.frame) for comparison:
 # drop grouping structure (compared separately) and coerce to a tibble.
+# `ignore_col_types` is treated as on for anything but FALSE: this function does
+# no reason check, so callers must come through a public helper's validation
+# (oracle_check_reason()), or pass FALSE.
 # @keywords internal
 oracle_normalize <- function(x, arrange_by = NULL, ignore_col_types = FALSE) {
   tbl <- dplyr::ungroup(tibble::as_tibble(x))
 
-  # callers pass FALSE, a reason string, or (older helpers) TRUE
+  # callers pass FALSE or a reason string (already validated by the caller)
   if (!isFALSE(ignore_col_types)) {
     tbl <- oracle_coerce_numeric(tbl)
   }
