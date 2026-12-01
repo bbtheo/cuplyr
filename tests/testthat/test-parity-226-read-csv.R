@@ -661,6 +661,44 @@ test_that("read_csv_gpu(n_max =) stays fast past many blank-looking lines", {
   expect_lt(system.time(utils::capture.output(print(lazy)))[["elapsed"]], 1)
 })
 
+test_that("quotes inside values written by write.csv() and write_csv() are kept", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  x <- data.frame(id = 1:5, txt = c('"Yes" ', ' "a" and "b"', '"He said "hi" to me" ', "plain",
+                                     '"to be" or not "to be" '))
+  f <- withr::local_tempfile(fileext = ".csv")
+  utils::write.csv(x, f, row.names = FALSE)
+  g <- withr::local_tempfile(fileext = ".csv")
+  readr::write_csv(x, g)
+  for (path in c(f, g)) {
+    want <- csv_readr(path)
+    expect_identical(want$txt, c('"Yes"', '"a" and "b"', '"He said "hi" to me"', "plain", '"to be" or not "to be"'))
+    for (lazy in c(FALSE, TRUE)) {
+      got <- collect(read_csv_gpu(path, lazy = lazy))
+      # rows 2-5 as readr; row 1 (a value that starts and ends with a quote and
+      # has a space inside the field's quotes) is a documented difference
+      expect_identical(got$txt[2:5], want$txt[2:5])
+      expect_identical(got$txt[[1L]], "Yes")
+      expect_identical(got$id, want$id)
+    }
+  }
+})
+
+test_that("with na = character(), a field a short row doesn't have is an empty string, as in readr", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  types <- c(a = "character", b = "character", c = "character")
+  for (eol in c("\n", "\r\n")) {
+    f <- csv_write(paste0("a,b,c", eol, "x,y,z", eol, "w", eol))
+    want <- csv_readr(f, na = character(), col_types = readr::cols(.default = readr::col_character()))
+    expect_identical(want$b, c("y", ""))
+    expect_csv_both(f, want, na = character(), col_types = types)
+    # with the default na the missing fields are NA
+    expect_csv_both(f, csv_readr(f, col_types = readr::cols(.default = readr::col_character())),
+                    col_types = types)
+  }
+})
+
 # -----------------------------------------------------------------------------
 # Errors
 # -----------------------------------------------------------------------------
