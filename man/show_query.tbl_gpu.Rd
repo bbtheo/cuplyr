@@ -51,7 +51,12 @@ under the oldest one the input reads \verb{not shown (older CPU steps)}.
 \code{compute()} of a table with pending steps starts a new plan with no
 history.
 \item A step that does not fit in 80 characters prints one argument per line.
-\item A join prints its right-hand plan under \verb{y:}.
+\item A join prints its right-hand plan under \verb{y:}. A join with a \code{relationship}
+or \code{unmatched = "error"} check (the default \code{relationship} included, for a
+join called from your own code) whose inputs received filters prints
+\verb{check: ... on the join keys of the unfiltered inputs}: dplyr checks those
+on the inputs as they were before the filters moved, and cuplyr does too.
+The join step shows the \code{relationship} and \code{unmatched} you wrote.
 \item A table the plan uses more than once (a table joined with itself) prints at
 each use, each as the optimizer would treat that use alone, but runs once
 when the plan runs. A parquet scan that every use filters on columns the

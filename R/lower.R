@@ -628,12 +628,25 @@ lower_rename <- function(ast, source_ptr) {
 #' so `check_join_cardinality()` applies identically either way.
 #' @keywords internal
 lower_join <- function(ast, source_ptr) {
+  # A join whose filters the optimizer moved into its inputs checks the
+  # unfiltered inputs' keys first (R/optimizer.R `push_down_filters()`).
+  if (!is.null(check <- .subset2(ast, "check"))) {
+    return(lower_join_checked(ast, check, source_ptr))
+  }
   # Each side starts from the table `push_join()` recorded for it (none for a
   # lazy join result, whose own join node holds its pointers, or a lazy parquet
   # read, whose scan reads the file): the fallback for a leaf without a pointer.
   left_ptr <- lower_and_execute(ast$left, .subset2(ast, "left_ptr") %||% source_ptr)
   right_ptr <- lower_and_execute(ast$right, .subset2(ast, "right_ptr") %||% source_ptr)
+  lower_join_sides(ast, left_ptr, right_ptr)
+}
 
+#' Lower a join node from its lowered inputs
+#'
+#' The join itself, given the two input tables (`ast$left`/`ast$right` are
+#' read for their schemas only).
+#' @keywords internal
+lower_join_sides <- function(ast, left_ptr, right_ptr) {
   left_schema <- infer_schema_memo(ast$left)
   right_schema <- infer_schema_memo(ast$right)
 
@@ -814,6 +827,116 @@ lower_join <- function(ast, source_ptr) {
     "cross" = gpu_cross_join(left_ptr, right_ptr),
     stop("Unknown join type: ", ast$join_type, call. = FALSE)
   )
+}
+
+#' Lower a join whose filters were pushed into its inputs (#112)
+#'
+#' dplyr checks a join's `relationship` (the many-to-many warning of the default
+#' included) and `unmatched = "error"` on the key columns of the inputs it
+#' is given, before any filter above the join runs. The optimizer moved such a
+#' filter into the inputs and left the user's checks in `ast$check` (`left` /
+#' `right`: the key-only plan of an input that received predicates, `NULL` for
+#' one that did not; `relationship`, `unmatched`). In dplyr's order: each input
+#' without a check plan is lowered (x, then y; the join reuses it), the check
+#' runs on the unfiltered keys, then the filtered inputs are lowered and joined.
+#' The node's own `relationship`/`unmatched` check nothing any more.
+#' @keywords internal
+lower_join_checked <- function(ast, check, source_ptr) {
+  fallback <- list(left = .subset2(ast, "left_ptr") %||% source_ptr,
+                   right = .subset2(ast, "right_ptr") %||% source_ptr)
+  ptrs <- list(left = NULL, right = NULL)
+  for (side in c("left", "right")) {
+    if (is.null(.subset2(check, side))) {
+      ptrs[[side]] <- lower_and_execute(.subset2(ast, side), fallback[[side]])
+    }
+  }
+  lower_join_check(ast, check, ptrs, fallback)
+  for (side in c("left", "right")) {
+    if (!is.null(.subset2(check, side))) {
+      ptrs[[side]] <- lower_and_execute(.subset2(ast, side), fallback[[side]])
+    }
+  }
+  lower_join_sides(ast, ptrs$left, ptrs$right)
+}
+
+# Key types a distinct count can stand for "equal as the join sees it"
+# (a factor's logical type is a dictionary, and floating NaN/NA are decided
+# by the exact check below)
+join_precheck_types <- c("BOOL8", "INT32", "INT64", "FLOAT32", "FLOAT64", "STRING",
+                         "TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS")
+
+#' Run a join's check on the unfiltered inputs' keys
+#'
+#' First a precheck that can only conclude "no violation": an x row matches
+#' several y rows only if y's key values are not distinct, and a y row matches
+#' several x rows only if x's are not (equi join, so a count of distinct keys
+#' against the row count decides it without any join). NA and NaN keys count as
+#' equal, which can only report a duplicate that vctrs would not see, and that
+#' goes to the exact check. Anything the precheck can't rule out (a duplicate
+#' key, `unmatched = "error"`, a non-equi or rolling join, a key cast) runs the
+#' same join on the key-only inputs with the user's `relationship`/`unmatched`
+#' through `lower_join_sides()`, whose `check_join_cardinality()` raises dplyr's
+#' condition; its result is discarded.
+#' @param ptrs The tables of the inputs without a check plan
+#' @param fallback The pointer each side's leaves fall back to
+#' @keywords internal
+lower_join_check <- function(ast, check, ptrs, fallback) {
+  by <- .subset2(ast, "by")
+  keys <- list(left = unique.default(by$left), right = unique.default(by$right))
+  key_ptrs <- list(left = NULL, right = NULL)
+  # the table of one side's key columns (only), its schema and the row count
+  side_keys <- function(side) {
+    if (is.null(key_ptrs[[side]])) {
+      plan <- .subset2(check, side)
+      if (is.null(plan)) {
+        schema <- infer_schema_memo(.subset2(ast, side))
+        key_ptrs[[side]] <<- gpu_select(ptrs[[side]], match(keys[[side]], schema$names) - 1L)
+      } else {
+        key_ptrs[[side]] <<- lower_and_execute(plan, fallback[[side]])
+      }
+    }
+    key_ptrs[[side]]
+  }
+  key_types <- function(side) {
+    plan <- .subset2(check, side) %||% .subset2(ast, side)
+    schema <- infer_schema_memo(plan)
+    schema$types[match(keys[[side]], schema$names)]
+  }
+  # TRUE when the side's key tuples are all distinct (FALSE: may hold a duplicate)
+  distinct <- function(side) {
+    if (!all(key_types(side) %in% join_precheck_types)) return(FALSE)
+    ptr <- side_keys(side)
+    gpu_distinct_key_count(ptr, seq_along(keys[[side]]) - 1L) == gpu_dim(ptr)[[1L]]
+  }
+
+  relationship <- .subset2(check, "relationship")
+  multiplicity_only <- !any(.subset2(check, "unmatched") == "error") &&
+    is.null(by$key_casts) && all(by$op == "==") && all(by$filter == "none")
+  if (multiplicity_only) {
+    # (the advisory warning needs both sides to hold a duplicate; y is the
+    # cheaper side to look at first, a dimension table as a rule)
+    ruled_out <- switch(relationship %||% "warn",
+      "warn" = distinct("right") || distinct("left"),
+      "many-to-one" = distinct("right"),
+      "one-to-many" = distinct("left"),
+      "one-to-one" = distinct("right") && distinct("left"),
+      TRUE
+    )
+    if (ruled_out) return(invisible())
+  }
+
+  # the exact check: the join on the key columns, as the user wrote it
+  node <- ast
+  node$check <- NULL
+  node$relationship <- relationship
+  node$unmatched <- .subset2(check, "unmatched")
+  for (side in c("left", "right")) {
+    plan <- .subset2(check, side) %||% ast_select(.subset2(ast, side), keys[[side]])
+    node[[side]] <- plan
+  }
+  result <- lower_join_sides(node, side_keys("left"), side_keys("right"))
+  rm(result)
+  invisible()
 }
 
 #' Cast one join key column to its common type

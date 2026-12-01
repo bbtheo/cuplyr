@@ -1,5 +1,21 @@
 # cuplyr (development version)
 
+* `inner_join()`, `left_join()` and `right_join()` of lazy tables now move the
+  conditions of a `filter()` after them into their inputs whatever the
+  `relationship` and `unmatched` arguments, where before only
+  `relationship = "many-to-many"` did (and the default relationship, a stated
+  one-to-one/one-to-many/many-to-one relationship and `unmatched = "error"`
+  kept every filter above the join), so `explain()` shows the conditions at the
+  inputs, and a parquet input reads only the rows and columns the join needs.
+  dplyr's many-to-many warning and its relationship and `unmatched` errors are
+  unchanged (same text, row numbers and class): they are checked on the join
+  key columns of the unfiltered inputs, as dplyr does before any later
+  `filter()`, and `explain()` marks such a join with a `check:` line. A join
+  with a stated `relationship` or `unmatched = "error"` stays in the lazy plan
+  instead of running when the verb is called, and its error is raised at
+  `collect()` or `compute()` (an eager table still raises it at the verb)
+  (#112).
+
 * `inner_join()` and the other joins of a lazy table with itself (or of a
   table joined again further up the plan) run the shared steps once at
   `collect()` or `compute()`, as dplyr evaluates a table once, so a warning of
