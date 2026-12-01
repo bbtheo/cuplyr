@@ -171,27 +171,30 @@ test_that("filter on suffixed columns of a self-join", {
 
 # ---- pushdown stays narrow: the safe cases still push -----------------------
 
-test_that("a join with a data-reading check runs at the verb, like dplyr", {
+test_that("a join with a data-reading check stays in the plan and raises at collect()", {
   skip_if_no_gpu()
   lx <- tbl_gpu(px, lazy = TRUE)
   ly <- tbl_gpu(py, lazy = TRUE)
 
-  # data that fails the check: dplyr's error at the verb
+  # data that fails the check: dplyr's error, when the plan runs (#112; it was
+  # raised at the verb while such a join ran there)
   for (join in list(
     function() inner_join(lx, ly, by = "k", unmatched = "error"),
     function() left_join(lx, ly, by = "k", unmatched = "error"),
     function() inner_join(lx, ly, by = "k", relationship = "one-to-one")
   )) {
-    expect_error(join(), class = "dplyr_error_join")
+    j <- join()
+    expect_true(has_pending_ops(j))
+    expect_error(collect(j), class = "dplyr_error_join")
   }
 
-  # data that passes it: the join has run (nothing pending), and a filter
-  # after it matches dplyr
+  # data that passes it: the join is still pending, and a filter after it
+  # matches dplyr
   x <- tibble::tibble(k = 1:3, a = c(10, 20, 30))
   y <- tibble::tibble(k = 1:3, b = c("p", "q", "r"))
   joined <- inner_join(tbl_gpu(x, lazy = TRUE), tbl_gpu(y, lazy = TRUE), by = "k",
                        unmatched = "error")
-  expect_false(has_pending_ops(joined))
+  expect_true(has_pending_ops(joined))
   expect_true(is_lazy(joined))
   expect_equal(
     tibble::as_tibble(collect(filter(joined, a > 15, b != "q"))),
@@ -206,10 +209,16 @@ test_that("pushdown is blocked only where it is unsafe", {
   both <- function(j) j |> filter(a > 15, b != "q")
 
   # default inner join (relationship = NULL, multiple = "all"): it may raise
-  # dplyr's many-to-many warning, which looks at the FULL inputs, so nothing
-  # is pushed (F53 item 6; was "both sides pushed" before F53)
+  # dplyr's many-to-many warning, which looks at the FULL inputs. Both sides
+  # still receive their conditions (#112): the join records its check on the
+  # unfiltered keys and itself checks nothing.
   p <- f35_plan(both(inner_join(lx, ly, by = "k")))
-  expect_equal(p, list(above = TRUE, left = FALSE, right = FALSE))
+  expect_equal(p, list(above = FALSE, left = TRUE, right = TRUE))
+  node <- optimize_ast(.subset2(both(inner_join(lx, ly, by = "k")), "lazy_ops"))
+  expect_null(node$check$relationship)
+  expect_identical(node$relationship, "many-to-many")
+  expect_false(is.null(node$check$left))
+  expect_false(is.null(node$check$right))
 
   # multiple = "first"/"last"/"any": x side still pushed, y side stays
   for (m in c("first", "last", "any")) {
@@ -217,30 +226,32 @@ test_that("pushdown is blocked only where it is unsafe", {
     expect_equal(p, list(above = TRUE, left = TRUE, right = FALSE), info = m)
   }
 
-  # unmatched = "error" and a constraining relationship check the joined rows,
-  # which dplyr raises at the verb: the verb computes such a join (F80), so a
-  # filter after it is a plain filter on a table with nothing pending, and the
-  # optimizer rule below only guards an AST that reaches it some other way.
-  # (A node built with the check set by hand, off a many-to-many join:)
+  # unmatched = "error" and a constraining relationship check the keys of the
+  # full inputs: the join stays in the plan (#112, it ran at the verb before
+  # F80 and #112), pushes like any join and records the user's check. (A node
+  # built with the check set by hand, off a many-to-many join:)
   checked <- function(field, value) {
     ops <- .subset2(lx |> inner_join(ly, by = "k", relationship = "many-to-many") |>
                       filter(a > 15, b != "q"), "lazy_ops")
     ops$input[[field]] <- value
-    f35_plan(list(lazy_ops = ops))
+    node <- optimize_ast(ops)
+    list(plan = f35_plan(list(lazy_ops = ops)), check = node$check)
   }
-  expect_equal(checked("unmatched", c("error", "error")),
-               list(above = TRUE, left = FALSE, right = FALSE))
+  got <- checked("unmatched", c("error", "error"))
+  expect_equal(got$plan, list(above = FALSE, left = TRUE, right = TRUE))
+  expect_identical(got$check$unmatched, c("error", "error"))
   for (rel in c("one-to-one", "one-to-many", "many-to-one")) {
-    expect_equal(checked("relationship", rel),
-                 list(above = TRUE, left = FALSE, right = FALSE), info = rel)
+    got <- checked("relationship", rel)
+    expect_equal(got$plan, list(above = FALSE, left = TRUE, right = TRUE), info = rel)
+    expect_identical(got$check$relationship, rel, info = rel)
   }
   # many-to-many: both pushed
   p <- f35_plan(both(inner_join(lx, ly, by = "k", relationship = "many-to-many")))
   expect_equal(p, list(above = FALSE, left = TRUE, right = TRUE))
 
-  # left join default: may warn, so nothing pushed (F53 item 6)
+  # left join default: may warn, so it checks the unfiltered keys; x side pushed
   p <- f35_plan(lx |> left_join(ly, by = "k") |> filter(a > 15))
-  expect_equal(p, list(above = TRUE, left = FALSE, right = FALSE))
+  expect_equal(p, list(above = FALSE, left = TRUE, right = FALSE))
   # left join that can't warn: x side pushed
   p <- f35_plan(lx |> left_join(ly, by = "k", relationship = "many-to-many") |>
                   filter(a > 15))

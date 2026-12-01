@@ -415,7 +415,7 @@ test_that("nrow() and dim() of lazy joins and set operations give the result's s
   }
 })
 
-test_that("join checks that read the data (unmatched, relationship) error at the verb on the lazy default", {
+test_that("join checks that read the data (unmatched, relationship) error when the plan runs on the lazy default, at the verb when eager", {
   skip_if_no_gpu()
   f80_local_default()
   withr::local_options(lifecycle_verbosity = "quiet")
@@ -433,9 +433,10 @@ test_that("join checks that read the data (unmatched, relationship) error at the
   for (nm in names(cases)) {
     fn <- cases[[nm]]
     expect_error(fn(x, y), info = paste(nm, "(dplyr)"))
-    e_lazy <- f80_capture_error(fn(tbl_gpu(x), tbl_gpu(y)))
+    # (#112: the lazy join stays in the plan, its check runs at collect())
+    e_lazy <- f80_capture_error(collect(fn(tbl_gpu(x), tbl_gpu(y))))
     e_eager <- f80_capture_error(fn(tbl_gpu(x, lazy = FALSE), tbl_gpu(y, lazy = FALSE)))
-    expect_false(is.null(e_lazy), info = paste(nm, "(lazy verb did not error)"))
+    expect_false(is.null(e_lazy), info = paste(nm, "(lazy join did not error)"))
     expect_false(is.null(e_eager), info = paste(nm, "(eager verb did not error)"))
     if (!is.null(e_lazy) && !is.null(e_eager)) {
       expect_identical(class(e_lazy), class(e_eager), info = nm)
@@ -443,12 +444,14 @@ test_that("join checks that read the data (unmatched, relationship) error at the
     }
   }
   # a zero-column x with `unmatched = "error"` (dplyr's own conformance case)
+  # (a by = character() join has no key to check, so it still raises at the verb)
   e0 <- f80_capture_error(dplyr::left_join(tbl_gpu(tibble::tibble()), tbl_gpu(tibble::tibble(x = 1)),
                                            by = character(), unmatched = "error"))
   expect_s3_class(e0, "error")
   # checks that pass keep the join lazy and give dplyr's rows
   ok <- dplyr::left_join(tbl_gpu(x), tbl_gpu(y), by = "k", relationship = "many-to-one")
   expect_identical(f80_mode(ok), "lazy")
+  expect_true(has_pending_ops(ok))
   expect_equal(f80_rows(ok), f80_rows(dplyr::left_join(x, y, by = "k", relationship = "many-to-one")))
 })
 
