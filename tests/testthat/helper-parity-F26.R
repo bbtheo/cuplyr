@@ -36,13 +36,6 @@ f26_run <- function(thunk) {
   list(value = value, error = err, messages = msgs, message_classes = classes)
 }
 
-# Per column, the rows holding NaN (double-backed columns only).
-f26_nan_positions <- function(df) {
-  lapply(as.list(tibble::as_tibble(dplyr::ungroup(df))), function(col) {
-    if (is.double(col)) which(is.nan(unclass(col))) else integer()
-  })
-}
-
 # x/y execution modes: both eager, both lazy, and the two mixed cases.
 f26_modes <- list(c(FALSE, FALSE), c(TRUE, TRUE), c(FALSE, TRUE), c(TRUE, FALSE))
 
@@ -61,7 +54,8 @@ f26_user_attrs <- function(df) {
 #   lazy) with the same class vector and the same conditionMessage();
 # - otherwise: a tbl_gpu whose exec mode is x's, and, after collect(), the same
 #   class, group_vars, .drop, group_data (empty groups included), user
-#   attributes and data (names, types, values, row order, NaN vs NA).
+#   attributes and data (names, values, row order), with column types and
+#   NaN vs NA compared exactly by `oracle_expect_exact()` (helper-oracle.R).
 # `native = TRUE` runs the GPU call and collect() with
 # options(cuplyr.fallback = "error"), so any CPU fallback fails the test.
 f26_check <- function(x, y, fn, native = TRUE) {
@@ -120,11 +114,10 @@ f26_check <- function(x, y, fn, native = TRUE) {
                  info = paste0(label, ": group_data differs"))
     expect_identical(f26_user_attrs(got), f26_user_attrs(want),
                      info = paste0(label, ": frame attributes differ"))
-    expect_equal(tibble::as_tibble(dplyr::ungroup(got)),
-                 tibble::as_tibble(dplyr::ungroup(want)),
-                 info = paste0(label, ": data differs from dplyr"))
-    # expect_equal() doesn't tell NaN from NA; dplyr does (review round 2)
-    expect_identical(f26_nan_positions(got), f26_nan_positions(want),
-                     info = paste0(label, ": NaN positions differ from dplyr"))
+    got_tbl <- oracle_normalize(got)
+    want_tbl <- oracle_normalize(want)
+    expect_equal(got_tbl, want_tbl, info = paste0(label, ": data differs from dplyr"))
+    # expect_equal() tells neither integer from double nor NaN from NA; dplyr does
+    oracle_expect_exact(got_tbl, want_tbl, info = paste0(label, ": GPU vs dplyr"))
   }
 }

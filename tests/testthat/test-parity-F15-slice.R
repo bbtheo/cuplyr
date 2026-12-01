@@ -132,7 +132,7 @@ test_that("summarise() after slice(.preserve = TRUE) returns the empty groups", 
   pipe <- function(d) {
     summarise(slice(group_by(d, g), 2, 3, .preserve = TRUE), n = n(), s = sum(id))
   }
-  f15_parity(df, pipe, arrange_by = "g", ignore_col_types = TRUE)
+  f15_parity(df, pipe, arrange_by = "g")
 })
 
 # ---------------------------------------------------------------------------

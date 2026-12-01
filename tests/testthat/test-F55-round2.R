@@ -16,11 +16,19 @@ f55r2_df <- function() {
 }
 
 f55r2_same <- function(df, pipeline, nan_skip = character()) {
+  # the accepted divergence: max() of a NaN group is NA here, NaN in R (F22);
+  # the other columns are checked below
+  skip_reason <- if (length(nan_skip)) {
+    sprintf("accepted divergence in %s: NA on the GPU where R gives NaN (F22)",
+            paste(nan_skip, collapse = ", "))
+  } else {
+    FALSE
+  }
   for (lazy in c(FALSE, TRUE)) {
     res <- if (lazy) {
-      expect_same_as_dplyr_lazy(df, pipeline)
+      expect_same_as_dplyr_lazy(df, pipeline, ignore_nan = skip_reason)
     } else {
-      expect_same_as_dplyr(df, pipeline)
+      expect_same_as_dplyr(df, pipeline, ignore_nan = skip_reason)
     }
     for (nm in setdiff(names(res$oracle), nan_skip)) {
       if (is.double(res$oracle[[nm]])) {

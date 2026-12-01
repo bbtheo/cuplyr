@@ -260,8 +260,8 @@ test_that("year()/month()/day()/quarter()/yday() match lubridate on a Date colum
       yd = lubridate::yday(d)
     )
   }
-  expect_same_as_dplyr(df, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, pipeline)
+  expect_same_as_dplyr_lazy(df, pipeline)
 })
 
 test_that("hour()/minute()/second() match lubridate on a POSIXct column", {
@@ -297,10 +297,8 @@ test_that("wday() matches lubridate's default (Sun=1..Sat=7) on both Date and PO
   oracle_wday <- lubridate::wday(df$d)
   expect_equal(oracle_wday, c(2, 3, 4, 5, 6, 7, 1))
 
-  expect_same_as_dplyr(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)),
-                        ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)),
-                             ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)))
+  expect_same_as_dplyr_lazy(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)))
 })
 
 test_that("wday() with a non-default week_start falls back to CPU and matches dplyr", {
