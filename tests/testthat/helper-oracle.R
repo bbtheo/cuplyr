@@ -1,10 +1,11 @@
-# Mirrored oracle test infrastructure
+# Oracle test infrastructure
 #
-# This file provides the shared harness that every future dplyr-parity test
-# (`test-dplyr-<file>.R`, per scratchpad/todo.md Phase 0) will build on:
+# The shared harness that every dplyr-parity test builds on:
 #
 #   expect_same_as_dplyr(df, pipeline, ...)       - eager GPU vs dplyr-on-tibble
 #   expect_same_as_dplyr_lazy(df, pipeline, ...)  - lazy GPU vs dplyr-on-tibble
+#   expect_parquet_same_as_dplyr(df, pipeline)    - the same over parquet reads
+#                                                   (helper-parity-F85.R)
 #
 # The idea: write ONE `pipeline` function (a plain function of one table
 # argument, using dplyr verbs) and run it against a tibble (the "oracle") and
@@ -12,14 +13,19 @@
 #
 # Design decisions (documented here since they affect every parity test):
 #
-# 1. Column types: by default we compare with `ignore_col_types = FALSE`,
-#    i.e. types must match exactly. Known, tracked divergences (e.g. mutate()
-#    always tagging FLOAT64 even for INT32+INT32, per scratchpad/todo.md
-#    Phase 0 "Fix mutate output-type inference divergence") mean some
-#    pipelines can only be compared with `ignore_col_types = TRUE`, which
-#    coerces all numeric-family columns (integer/double/logical) to double
-#    on BOTH sides before comparing, so values are still checked exactly but
-#    integer-vs-double distinctions are ignored.
+# 1. Exact types and NaN. testthat's expect_equal() is tolerant: integer and
+#    double are one numeric type to it, and NaN equals NA. So after the tolerant
+#    value comparison, `oracle_expect_exact()` compares, exactly,
+#    (a) each column's type (`vctrs::vec_ptype_full()`: integer vs double,
+#    factor levels, Date vs POSIXct, time zone, ...) and (b) the positions of
+#    the NaNs in every double column. A failure names the column.
+#    A test that legitimately needs a looser comparison says why, in a string:
+#      `ignore_col_types = "<reason>"`  coerces the numeric family
+#          (integer/double/logical) to double on both sides and skips (a);
+#      `ignore_nan = "<reason>"`        skips (b).
+#    Each takes FALSE (the default) or one non-empty string; TRUE is an error.
+#    Unknown arguments are an error too, so a misspelled opt-out can't turn
+#    into no check at all.
 #
 # 2. Row order: dplyr guarantees row order is preserved (filter/mutate/select)
 #    or well-defined (arrange). Some GPU operations (group-by aggregation,
@@ -64,7 +70,8 @@ oracle_coerce_numeric <- function(tbl) {
 oracle_normalize <- function(x, arrange_by = NULL, ignore_col_types = FALSE) {
   tbl <- dplyr::ungroup(tibble::as_tibble(x))
 
-  if (ignore_col_types) {
+  # callers pass FALSE, a reason string, or (older helpers) TRUE
+  if (!isFALSE(ignore_col_types)) {
     tbl <- oracle_coerce_numeric(tbl)
   }
 
@@ -86,11 +93,81 @@ oracle_group_vars <- function(x) {
   dplyr::group_vars(x)
 }
 
+# An opt-out is FALSE or one non-empty, non-NA string giving the reason.
+# @keywords internal
+oracle_check_reason <- function(x, arg, call = rlang::caller_env()) {
+  if (isFALSE(x) || (is.character(x) && length(x) == 1L && !is.na(x) && nzchar(x))) {
+    return(invisible(x))
+  }
+  rlang::abort(
+    sprintf(
+      "`%s` must be FALSE or a single non-empty string giving the reason the test needs the looser comparison.",
+      arg
+    ),
+    call = call
+  )
+}
+
+# One type string per column, as a named list so a failure reads
+# `actual$col` vs `expected$col`.
+# @keywords internal
+oracle_col_types <- function(tbl) {
+  as.list(vapply(tbl, vctrs::vec_ptype_full, character(1)))
+}
+
+# Positions of the NaNs in every double column (integer64 excluded: its bits
+# can read as NaN), recursing into data-frame columns; named by column path.
+# @keywords internal
+oracle_nan_positions <- function(tbl, prefix = "") {
+  out <- list()
+  for (nm in names(tbl)) {
+    col <- tbl[[nm]]
+    path <- paste0(prefix, nm)
+    if (is.data.frame(col)) {
+      out <- c(out, oracle_nan_positions(col, paste0(path, "$")))
+    } else if (typeof(col) == "double" && !inherits(col, "integer64")) {
+      out[[path]] <- which(is.nan(unclass(col)))
+    }
+  }
+  out
+}
+
+# The exact half of the comparison, run after the tolerant expect_equal():
+# column types and NaN positions. Shared by oracle_compare() and
+# expect_parquet_same_as_dplyr(). Both tables are already normalized.
+# @keywords internal
+oracle_expect_exact <- function(got, want, ignore_col_types = FALSE,
+                                ignore_nan = FALSE, info = NULL) {
+  if (isFALSE(ignore_col_types)) {
+    testthat::expect_identical(
+      oracle_col_types(got), oracle_col_types(want),
+      info = paste(c(info, "column types differ"), collapse = ": ")
+    )
+  }
+  if (isFALSE(ignore_nan)) {
+    # a column that is double on one side only is a type mismatch, reported
+    # above (or excused), not a second NaN failure
+    got_nan <- oracle_nan_positions(got)
+    want_nan <- oracle_nan_positions(want)
+    shared <- intersect(names(got_nan), names(want_nan))
+    got_nan <- stats::setNames(got_nan[shared], shared)
+    want_nan <- stats::setNames(want_nan[shared], shared)
+    testthat::expect_identical(
+      got_nan, want_nan,
+      info = paste(c(info, "NaN positions differ"), collapse = ": ")
+    )
+  }
+  invisible(NULL)
+}
+
 # Shared comparison body used by both expect_same_as_dplyr() and
 # expect_same_as_dplyr_lazy(). `label` distinguishes error messages
 # between the eager and lazy variants.
 # @keywords internal
-oracle_compare <- function(df, pipeline, arrange_by, ignore_col_types, label) {
+oracle_compare <- function(df, pipeline, arrange_by, ignore_col_types,
+                           ignore_nan, label) {
+  oracle_check_reason(ignore_col_types, "ignore_col_types", call = rlang::caller_env(2))
+  oracle_check_reason(ignore_nan, "ignore_nan", call = rlang::caller_env(2))
   stopifnot(is.data.frame(df), is.function(pipeline))
 
   # --- CPU oracle ---
@@ -126,6 +203,11 @@ oracle_compare <- function(df, pipeline, arrange_by, ignore_col_types, label) {
     info = sprintf("GPU (%s) result differs from dplyr oracle", label)
   )
 
+  oracle_expect_exact(
+    gpu_tbl, oracle_tbl, ignore_col_types, ignore_nan,
+    info = sprintf("GPU (%s) vs dplyr oracle", label)
+  )
+
   invisible(list(oracle = oracle_tbl, gpu = gpu_tbl))
 }
 
@@ -146,15 +228,20 @@ oracle_compare <- function(df, pipeline, arrange_by, ignore_col_types, label) {
 #'   both the oracle and GPU results are arranged by these columns before
 #'   comparing, for operations that don't guarantee row order (e.g. joins,
 #'   group-by aggregation).
-#' @param ignore_col_types Default `FALSE`. When `TRUE`, numeric-family
-#'   columns (integer/double/logical) are coerced to double on both sides
-#'   before comparing, to paper over known type divergences (see file header
-#'   comment).
+#' @param ignore_col_types Default `FALSE`: column types must match exactly.
+#'   A single non-empty string giving the reason relaxes that: numeric-family
+#'   columns (integer/double/logical) are coerced to double on both sides and
+#'   the exact type check is skipped. `TRUE` is an error.
+#' @param ignore_nan Default `FALSE`: NaN and NA must sit in the same places.
+#'   A single non-empty string giving the reason skips that check.
 #' @return Invisibly, a list with the normalized `oracle` and `gpu` tibbles.
 expect_same_as_dplyr <- function(df, pipeline, ...,
                                   arrange_by = NULL,
-                                  ignore_col_types = FALSE) {
-  oracle_compare(df, pipeline, arrange_by, ignore_col_types, label = "eager")
+                                  ignore_col_types = FALSE,
+                                  ignore_nan = FALSE) {
+  rlang::check_dots_empty()
+  oracle_compare(df, pipeline, arrange_by, ignore_col_types, ignore_nan,
+                 label = "eager")
 }
 
 #' Compare a lazy tbl_gpu pipeline against dplyr-on-tibble
@@ -168,6 +255,9 @@ expect_same_as_dplyr <- function(df, pipeline, ...,
 #' @return Invisibly, a list with the normalized `oracle` and `gpu` tibbles.
 expect_same_as_dplyr_lazy <- function(df, pipeline, ...,
                                       arrange_by = NULL,
-                                      ignore_col_types = FALSE) {
-  oracle_compare(df, pipeline, arrange_by, ignore_col_types, label = "lazy")
+                                      ignore_col_types = FALSE,
+                                      ignore_nan = FALSE) {
+  rlang::check_dots_empty()
+  oracle_compare(df, pipeline, arrange_by, ignore_col_types, ignore_nan,
+                 label = "lazy")
 }

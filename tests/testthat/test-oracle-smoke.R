@@ -41,8 +41,8 @@ test_that("mutate() pipeline matches dplyr", {
   # mutate() currently tags arithmetic results as FLOAT64 regardless of
   # input types (scratchpad/todo.md Phase 0: "Fix mutate output-type
   # inference divergence"), so column types are compared loosely here.
-  expect_same_as_dplyr(df, pipeline, ignore_col_types = TRUE)
-  expect_same_as_dplyr_lazy(df, pipeline, ignore_col_types = TRUE)
+  expect_same_as_dplyr(df, pipeline)
+  expect_same_as_dplyr_lazy(df, pipeline)
 })
 
 test_that("arrange() pipeline matches dplyr", {
