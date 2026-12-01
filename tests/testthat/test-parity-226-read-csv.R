@@ -699,6 +699,23 @@ test_that("with na = character(), a field a short row doesn't have is an empty s
   }
 })
 
+test_that("n_max doesn't bring back a short last line without a line end", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  types <- c(a = "character", b = "character")
+  for (txt in c("a,b\n1,x\n\n2,y\n3", "a,b\n1,x\n   \n2,y\n3", "a,b\r\n1,x\r\n\r\n2,y\r\n3")) {
+    f <- csv_write(txt)
+    for (n in c(2, 3, 4, Inf)) {
+      want <- csv_readr(f, n_max = n, col_types = readr::cols(.default = readr::col_character()))
+      expect_csv_both(f, want, n_max = n, col_types = types)
+      expect_identical(collect(read_csv_gpu(f, n_max = n, col_types = types, lazy = TRUE) |> dplyr::count())$n,
+                       nrow(want))
+    }
+  }
+  g <- csv_write("a,b\n1,2\n\n3,4\nx")
+  expect_csv_both(g, csv_readr(g, n_max = 3), n_max = 3)
+})
+
 # -----------------------------------------------------------------------------
 # Errors
 # -----------------------------------------------------------------------------
