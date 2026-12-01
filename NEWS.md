@@ -1,11 +1,15 @@
 # cuplyr (development version)
 
 * `grepl()`, `sub()`, `gsub()`, `trimws()`, `substr()`, `nchar()`, `startsWith()`,
-  `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()` and the rolling-window
-  functions read a column named like an environment variable in their control
-  arguments (`pattern`, `replacement`, `which`, `start`, `n`, `default`, ...)
-  as dplyr does, instead of using the environment variable; `.env$name` still
-  reads the variable (#223).
+  `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()`, the rolling-window
+  functions and `slice()` give dplyr's result when an argument that sets how
+  they work (`pattern`, `replacement`, `which`, `start`, `n`, `default`, ...)
+  reads a column named like an environment variable: such a call now runs
+  through dplyr, which reads the column, instead of using the variable.
+  `.env$name` in these arguments now stays on the GPU and reads the variable.
+  `trimws(which = )` with a vector that is not one string or
+  `c("both", "left", "right")` raises dplyr's error instead of using its first
+  element (#223).
 
 * `inner_join()`, `left_join()` and `right_join()` of lazy tables now move the
   conditions of a `filter()` after them into the join's inputs with the default

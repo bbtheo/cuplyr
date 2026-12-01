@@ -20,13 +20,13 @@ is not a constant (\code{ok = FALSE})}
 \verb{list(ok = <logical>, value = <the evaluated R value, or NULL>)}
 }
 \description{
-No data mask is supplied, so a genuine column reference (or anything
-else that isn't resolvable from \code{env} alone) raises an ordinary R
-error, caught here and reported as "not a constant" (\code{ok = FALSE})
-rather than propagating -- the same "no data mask" trick
-\code{resolve_slice_dots()} (\code{R/slice.R}) already relies on to distinguish
-plain R values from column references. An integer64 value is \code{ok = FALSE},
-and so, unevaluated, is a call that reaches the data mask by name
-(\code{expr_reaches_mask()}).
+dplyr's data mask reads a column before an environment variable of the same
+name, so an expression that reads a column of \code{schema}
+(\code{\link[=expr_has_column_ref]{expr_has_column_ref()}}) is not a constant: \code{ok = FALSE}, unevaluated. The
+rest is evaluated against an empty data mask, so \code{.env$x} reads \code{env} and
+anything else that \code{env} cannot resolve raises an ordinary R error, caught
+here and reported as \code{ok = FALSE} rather than propagating. An integer64
+value is \code{ok = FALSE}, and so, unevaluated, is a call that reaches the data
+mask by name (\code{expr_reaches_mask()}).
 }
 \keyword{internal}

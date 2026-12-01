@@ -502,7 +502,8 @@ ir_schema_has_timestamp <- function(schema) {
 
 # F110: TRUE only when the call in quosure `quo` provably reads a column, by
 # expr_has_column_ref()'s second shortcut alone (no `.data`/`.env` pronoun,
-# function literal or formula in it, and a non-head symbol that is a column);
+# function literal, formula or `$`/`@` in it, and a non-head symbol that is a
+# column);
 # FALSE means "ask expr_has_column_ref()". The verbs ask this of every dot.
 # @keywords internal
 quo_reads_column_fast <- function(quo, schema) {
@@ -523,7 +524,7 @@ quo_reads_column_fast <- function(quo, schema) {
       found
     }
 }
-ir_pronoun_syntax_names <- c(".data", ".env", "function", "~")
+ir_pronoun_syntax_names <- c(".data", ".env", "function", "~", "$", "@")
 
 # TRUE iff `expr` contains a symbol matching a schema column name anywhere
 # in its subtree (used to decide whether an unrecognized call's subtree can
@@ -538,15 +539,16 @@ expr_has_column_ref <- function(expr, schema) {
   # included; all.vars(): those that are not a call head):
   # - the walk can only take a symbol it finds in the expression, so one with
   #   no column name and no `.data` in it is FALSE;
-  # - with no `.data`/`.env` pronoun, function literal or formula/quosure (the
-  #   cases the walk treats specially), a non-head symbol that is a column is
-  #   what the walk finds.
+  # - with no `.data`/`.env` pronoun, function literal, formula/quosure or
+  #   `$`/`@` (the cases the walk treats specially: the name after a `$` is a
+  #   field, not a column), a non-head symbol that is a column is what the walk
+  #   finds.
   if (is.call(expr)) {
     nm <- all.names(expr)
     if (!any(nm %in% schema$names) && !".data" %in% nm) {
       return(FALSE)
     }
-    if (!any(c(".data", ".env", "function", "~") %in% nm) && any(all.vars(expr) %in% schema$names)) {
+    if (!any(ir_pronoun_syntax_names %in% nm) && any(all.vars(expr) %in% schema$names)) {
       return(TRUE)
     }
   }
@@ -644,6 +646,11 @@ expr_has_column_ref_walk <- function(expr, schema) {
     # share its name (`mutate(c = 1, y = x %in% c("a", "b"))`) is skipped by
     # R's own call evaluation, so it is not a column reference.
     if (is.symbol(parts[[1]])) {
+      # `obj$field` / `obj@slot` evaluate `obj` only: the name after is a field
+      # (`cfg$n` with a column `n` reads `cfg`), not a column
+      if (length(parts) > 1L && (identical(parts[[1L]], as.name("$")) || identical(parts[[1L]], as.name("@")))) {
+        return(expr_has_column_ref_walk(parts[[2L]], schema))
+      }
       parts <- parts[-1]
     }
     return(any(vapply(parts, expr_has_column_ref_walk, logical(1), schema = schema)))
@@ -3438,14 +3445,14 @@ ir_parse_when_reduce <- function(expr, env, schema, fn_name) {
 
 #' Evaluate a raw (unparsed) expression as a constant in `env`
 #'
-#' No data mask is supplied, so a genuine column reference (or anything
-#' else that isn't resolvable from `env` alone) raises an ordinary R
-#' error, caught here and reported as "not a constant" (`ok = FALSE`)
-#' rather than propagating -- the same "no data mask" trick
-#' `resolve_slice_dots()` (`R/slice.R`) already relies on to distinguish
-#' plain R values from column references. An integer64 value is `ok = FALSE`,
-#' and so, unevaluated, is a call that reaches the data mask by name
-#' (`expr_reaches_mask()`).
+#' dplyr's data mask reads a column before an environment variable of the same
+#' name, so an expression that reads a column of `schema`
+#' ([expr_has_column_ref()]) is not a constant: `ok = FALSE`, unevaluated. The
+#' rest is evaluated against an empty data mask, so `.env$x` reads `env` and
+#' anything else that `env` cannot resolve raises an ordinary R error, caught
+#' here and reported as `ok = FALSE` rather than propagating. An integer64
+#' value is `ok = FALSE`, and so, unevaluated, is a call that reaches the data
+#' mask by name (`expr_reaches_mask()`).
 #'
 #' @param raw_expr A language object (not a quosure)
 #' @param env The environment to evaluate against
@@ -3518,7 +3525,7 @@ ir_arg_supplied <- function(present_args, name) {
 #' [ir_call_registry] entry / [ir_bind()]'s guard). `n` must be a
 #' non-negative whole-number constant (dplyr itself requires this);
 #' `default`, if supplied, must be a CONSTANT expression -- evaluable via
-#' [ir_eval_constant()] with no data mask, so `default = -1`, `default = 2L
+#' [ir_eval_constant()] (an empty data mask), so `default = -1`, `default = 2L
 #' + 3L`, or any other column-free expression all work (not just a bare
 #' literal token), but `default = first(x)` (a real, column-referencing
 #' dplyr default) is not supported.
@@ -7078,9 +7085,9 @@ ir_parse_consecutive_id <- function(args, schema) {
 # the canonical statement of this rule).
 #
 # `pattern`/`start`/`stop`/`which`/`sep`/etc. arguments are all evaluated as
-# R-side CONSTANTS via [ir_eval_constant()] (no data mask) -- exactly the
+# R-side CONSTANTS via [ir_eval_constant()] (an empty data mask) -- exactly the
 # `lag()`'s `n=`/`default=` precedent -- never as column expressions; a
-# column-valued position/pattern falls back.
+# column-valued position/pattern (an argument that reads a column) falls back.
 # -----------------------------------------------------------------------------
 
 # TRUE iff `ir_node`'s inferred GPU type is STRING. Shared guard for every
@@ -7136,7 +7143,7 @@ ir_parse_nchar <- function(expr, env, schema) {
 #' Parse `substr(x, start, stop)`
 #'
 #' `start`/`stop` must be constant (non-column) whole numbers -- resolved
-#' via [ir_eval_constant()] with no data mask, exactly like `lag()`'s `n=`.
+#' via [ir_eval_constant()] (an empty data mask), exactly like `lag()`'s `n=`.
 #' Converts R's inclusive 1-based `[start, stop]` into cuDF
 #' `slice_strings()`'s (`strings/slice.hpp`) exclusive 0-based `[start,
 #' stop)`, replicating R's own clamping (verified empirically against real
@@ -7191,7 +7198,9 @@ ir_parse_substr <- function(expr, env, schema) {
 #' falls back. `which=` maps to `cudf::strings::side_type`
 #' (`"both"`/`"left"`/`"right"`), matched via `pmatch()` against the 3 full
 #' names (real `trimws()` uses `match.arg()` internally, which also accepts
-#' an unambiguous partial match like `"l"`).
+#' an unambiguous partial match like `"l"`). `which=` must be one string, or
+#' the whole `c("both", "left", "right")` (`match.arg()`'s default, "both");
+#' any other vector is `match.arg()`'s error, so it falls back.
 #' @keywords internal
 ir_parse_trimws <- function(expr, env, schema) {
   proto <- function(x, which = "both", whitespace = "[ \t\r\n]") NULL
@@ -7216,14 +7225,22 @@ ir_parse_trimws <- function(expr, env, schema) {
   which_val <- "both"
   if (!is.null(present_args$which)) {
     which_eval <- ir_eval_constant(present_args$which, env, schema)
-    if (!which_eval$ok || !is.character(which_eval$value) || length(which_eval$value) < 1) {
+    choices <- c("both", "left", "right")
+    if (!which_eval$ok || !is.character(which_eval$value)) {
       return(NULL)
     }
-    matched <- pmatch(which_eval$value[1], c("both", "left", "right"))
-    if (is.na(matched)) {
-      return(NULL)
+    # match.arg() takes one string, or the whole choices vector (its default,
+    # "both"); any other length, or NA, is its error: dplyr's to raise
+    if (!identical(which_eval$value, choices)) {
+      if (length(which_eval$value) != 1L || is.na(which_eval$value)) {
+        return(NULL)
+      }
+      matched <- pmatch(which_eval$value, choices)
+      if (is.na(matched)) {
+        return(NULL)
+      }
+      which_val <- choices[matched]
     }
-    which_val <- c("both", "left", "right")[matched]
   }
 
   ir_call("trimws", list(x_ir, ir_lit_from_r(which_val)))

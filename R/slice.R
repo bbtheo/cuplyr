@@ -234,21 +234,21 @@ slice_np <- function(n, prop) {
 # vector, or throw if any dot can't be evaluated as a plain, data-independent
 # index expression.
 #
-# Each dot is evaluated via `rlang::eval_tidy()` with NO data mask -- so a
-# bare symbol resolves only against the quosure's own captured (lexical, R
-# calling-frame) environment. This has exactly the effect we want: ordinary
-# R variables the user has in scope (`slice(df, my_idx)`) resolve fine, but
-# a bare *column* reference (`slice(df, which(x > 5))`) raises "object
-# 'x' not found" (there is no column-name binding without a data mask),
-# which the caller catches and routes to the CPU fallback -- including
-# dplyr's own `n()` (not bound here, so `slice(df, 1:n())` also, correctly,
-# falls back rather than silently resolving to something wrong).
+# A dot that reads a column of `schema` is dplyr's: its data mask reads the
+# column before an environment variable of the same name (`slice(df, n)` with a
+# column `n`). The rest is evaluated against an empty data mask, so a bare
+# symbol resolves against the quosure's own captured environment and
+# `.env$n` reads it too. Ordinary R variables in scope (`slice(df, my_idx)`)
+# resolve fine, but anything the environment cannot resolve (dplyr's own
+# `n()`) raises an R error, which the caller catches and routes to the CPU
+# fallback.
 #
 # @param dots A list of quosures (from `rlang::enquos(...)`)
+# @param schema The running schema
 # @return A numeric vector (possibly empty), matching dplyr's own
 #   `vec_c()`-concatenation-of-dots contract
 # @keywords internal
-resolve_slice_dots <- function(dots) {
+resolve_slice_dots <- function(dots, schema) {
   if (length(dots) == 0) {
     return(numeric(0))
   }
@@ -259,7 +259,13 @@ resolve_slice_dots <- function(dots) {
     if (expr_reaches_mask(rlang::quo_get_expr(d))) {
       stop("slice() index reaches the data mask; dplyr evaluates it.", call. = FALSE)
     }
-    v <- rlang::eval_tidy(d)
+    # dplyr's mask reads a column before an environment variable of that name
+    # (`slice(df, n)` with a column `n`), so a dot that reads one is dplyr's
+    if (expr_has_column_ref(rlang::quo_get_expr(d), schema)) {
+      stop("slice() index reads a column; dplyr evaluates it.", call. = FALSE)
+    }
+    # an empty mask, so `.env$n` reads the environment
+    v <- rlang::eval_tidy(d, data = list())
     # A Period/Duration index is dplyr's error to raise (F48): the stop
     # sends the call to the CPU fallback like any non-numeric index (an
     # integer64 index too: its bits are not a number, and dplyr rejects it)
@@ -767,7 +773,7 @@ slice.tbl_gpu <- function(.data, ..., .by = NULL, .preserve = FALSE) {
   # F77: a call whose head resolves to a function of the user's rather than the
   # native op is dplyr's to run
   shadowed <- shadow_screen_text(dots)
-  idx <- if (is.null(shadowed)) tryCatch(resolve_slice_dots(dots), error = function(e) NULL)
+  idx <- if (is.null(shadowed)) tryCatch(resolve_slice_dots(dots, .data$schema), error = function(e) NULL)
   if (!is.null(idx)) {
     result <- if (identical(gm$mode, "none")) {
       push_op(.data, ast_slice(input_node(.data), mode = "index", raw_indices = idx))
