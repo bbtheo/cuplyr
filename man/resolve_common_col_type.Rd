@@ -52,7 +52,8 @@ that INT64 (integer64) and FLOAT64 have no common type) or
 both in the timestamp ladder (\verb{TIMESTAMP_DAYS < ... < TIMESTAMP_NANOSECONDS}): promotes to the wider member. The timestamp
 cast (Date <-> POSIXct, etc.) is native (\code{gpu_cast_column()},
 \code{src/ops_bind.cpp}, handles the TIMESTAMP_* targets), so this ladder
-is native for both callers.
+is native for both callers. As in vctrs, a \code{Date} outside
+0000-01-01..9999-12-31 becomes \code{NA} in the \code{POSIXct}, with no warning.
 \item Anything else (e.g. numeric vs. character, factor vs. numeric,
 numeric vs. timestamp): \verb{$ok = FALSE} -- the caller reports its own
 verb-specific incompatibility error (sets.R's \verb{"}x\code{and}y\verb{ are not compatible."} bulleted form vs. bind.R's \code{vctrs}-style \verb{"Can't combine ...}"\verb{form, see}abort_bind_rows_incompatible()`).

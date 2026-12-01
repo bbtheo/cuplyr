@@ -151,9 +151,10 @@ resolve_set_op_other_side <- function(y) {
 #' verb-specific ("`x` and `y` are not compatible.", bulleted) error
 #' formatting on top of the shared ladder. A `Date`-vs-`POSIXct` column
 #' promotes to `POSIXct` on the GPU (`gpu_cast_column()`'s timestamp
-#' targets), except next to a non-UTC `POSIXct`, where the `Date` becomes
-#' local midnight of that zone: `$needs_fallback` is then `TRUE`, as it is
-#' for duplicated column names.
+#' targets; a `Date` outside years 0-9999 becomes `NA`, as in vctrs), except
+#' next to a non-UTC `POSIXct`, where the `Date` becomes local midnight of
+#' that zone: `$needs_fallback` is then `TRUE`, as it is for duplicated column
+#' names.
 #'
 #' @param x_schema,y_schema Schemas (`current_schema()`) of `x`/`y`.
 #' @return A list with `$target_schema` (unified schema, x's names/order),
