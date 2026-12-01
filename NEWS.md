@@ -1,7 +1,7 @@
 # cuplyr (development version)
 
-* New `read_csv_gpu()` reads a CSV file on the GPU, eagerly or as a lazy scan
-  that a later `select()` or `summarise()` prunes to the columns it uses
+* `read_csv_gpu()` is new: it reads a CSV file on the GPU, eagerly or as a
+  lazy scan that a later `select()` or `summarise()` prunes to the columns it uses
   (`explain()` shows `csv scan:`). For most well-formed files it gives the
   columns and values of `readr::read_csv()`: the column types are guessed from the rows
   readr samples, `col_types =` declares types by R type name, and `col_names`,
