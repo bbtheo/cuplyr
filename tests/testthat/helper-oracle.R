@@ -112,7 +112,13 @@ oracle_check_reason <- function(x, arg, call = rlang::caller_env()) {
 # `actual$col` vs `expected$col`.
 # @keywords internal
 oracle_col_types <- function(tbl) {
-  as.list(vapply(tbl, vctrs::vec_ptype_full, character(1)))
+  # the factor type string hashes the level bytes, so levels that differ only
+  # in declared encoding (cuplyr uploads latin1 levels as UTF-8) would differ
+  utf8_levels <- function(x) {
+    if (is.factor(x)) levels(x) <- enc2utf8(levels(x))
+    x
+  }
+  as.list(vapply(tbl, function(x) vctrs::vec_ptype_full(utf8_levels(x)), character(1)))
 }
 
 # Positions of the NaNs in every double column (integer64 excluded: its bits
@@ -165,10 +171,13 @@ oracle_expect_exact <- function(got, want, ignore_col_types = FALSE,
 # between the eager and lazy variants.
 # @keywords internal
 oracle_compare <- function(df, pipeline, arrange_by, ignore_col_types,
-                           ignore_nan, label) {
+                           ignore_nan, label, info = NULL) {
   oracle_check_reason(ignore_col_types, "ignore_col_types", call = rlang::caller_env(2))
   oracle_check_reason(ignore_nan, "ignore_nan", call = rlang::caller_env(2))
   stopifnot(is.data.frame(df), is.function(pipeline))
+
+  # the caller's `info` leads every expectation's message
+  msg <- function(...) paste(c(info, sprintf(...)), collapse = " / ")
 
   # --- CPU oracle ---
   oracle_input <- dplyr::as_tibble(df)
@@ -183,9 +192,7 @@ oracle_compare <- function(df, pipeline, arrange_by, ignore_col_types,
 
   testthat::expect_equal(
     gpu_groups, oracle_groups,
-    info = sprintf(
-      "group_vars() mismatch between GPU (%s) and dplyr oracle result", label
-    )
+    info = msg("group_vars() mismatch between GPU (%s) and dplyr oracle result", label)
   )
 
   gpu_collected <- collect(gpu_result)
@@ -195,17 +202,17 @@ oracle_compare <- function(df, pipeline, arrange_by, ignore_col_types,
 
   testthat::expect_equal(
     names(gpu_tbl), names(oracle_tbl),
-    info = sprintf("column names mismatch between GPU (%s) and dplyr oracle", label)
+    info = msg("column names mismatch between GPU (%s) and dplyr oracle", label)
   )
 
   testthat::expect_equal(
     gpu_tbl, oracle_tbl,
-    info = sprintf("GPU (%s) result differs from dplyr oracle", label)
+    info = msg("GPU (%s) result differs from dplyr oracle", label)
   )
 
   oracle_expect_exact(
     gpu_tbl, oracle_tbl, ignore_col_types, ignore_nan,
-    info = sprintf("GPU (%s) vs dplyr oracle", label)
+    info = msg("GPU (%s) vs dplyr oracle", label)
   )
 
   invisible(list(oracle = oracle_tbl, gpu = gpu_tbl))
@@ -234,14 +241,16 @@ oracle_compare <- function(df, pipeline, arrange_by, ignore_col_types,
 #'   the exact type check is skipped. `TRUE` is an error.
 #' @param ignore_nan Default `FALSE`: NaN and NA must sit in the same places.
 #'   A single non-empty string giving the reason skips that check.
+#' @param info Optional text added to the message of every expectation.
 #' @return Invisibly, a list with the normalized `oracle` and `gpu` tibbles.
 expect_same_as_dplyr <- function(df, pipeline, ...,
                                   arrange_by = NULL,
                                   ignore_col_types = FALSE,
-                                  ignore_nan = FALSE) {
+                                  ignore_nan = FALSE,
+                                  info = NULL) {
   rlang::check_dots_empty()
   oracle_compare(df, pipeline, arrange_by, ignore_col_types, ignore_nan,
-                 label = "eager")
+                 label = "eager", info = info)
 }
 
 #' Compare a lazy tbl_gpu pipeline against dplyr-on-tibble
@@ -256,8 +265,9 @@ expect_same_as_dplyr <- function(df, pipeline, ...,
 expect_same_as_dplyr_lazy <- function(df, pipeline, ...,
                                       arrange_by = NULL,
                                       ignore_col_types = FALSE,
-                                      ignore_nan = FALSE) {
+                                      ignore_nan = FALSE,
+                                      info = NULL) {
   rlang::check_dots_empty()
   oracle_compare(df, pipeline, arrange_by, ignore_col_types, ignore_nan,
-                 label = "lazy")
+                 label = "lazy", info = info)
 }

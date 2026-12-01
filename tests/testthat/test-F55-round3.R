@@ -4,12 +4,12 @@
 # (one per value column per frame), so R/roll.R's is.na()/anyNA() treatment of
 # NaN holds for every function and both na.rm settings.
 
-f55r3_same <- function(df, pipeline) {
+f55r3_same <- function(df, pipeline, ...) {
   for (lazy in c(FALSE, TRUE)) {
     res <- if (lazy) {
-      expect_same_as_dplyr_lazy(df, pipeline)
+      expect_same_as_dplyr_lazy(df, pipeline, ...)
     } else {
-      expect_same_as_dplyr(df, pipeline)
+      expect_same_as_dplyr(df, pipeline, ...)
     }
     for (nm in names(res$oracle)) {
       if (is.double(res$oracle[[nm]])) {
@@ -49,7 +49,10 @@ test_that("F55 r3: roll_*() leave a NaN-free double and an integer column as the
       c = roll_sum(i, 2), e = roll_min(i, 2, na.rm = TRUE),
       .by = g
     )
-  })
+  }, ignore_col_types = paste(
+    "documented divergence (?roll, F59): roll_min()/roll_max() of an integer",
+    "column (`e`) keep the integer type on the GPU, where the R function returns a double"
+  ))
 })
 
 test_that("F55 r3: roll_sd() of a window with fewer than two values is NA, not NaN", {

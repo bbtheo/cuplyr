@@ -21,8 +21,8 @@ test_that("F38: filter() CPU fallback with cur_group_id() matches dplyr (eager)"
   skip_if_no_gpu()
   for (nm in names(f38_cg_pipes)) {
     p <- f38_cg_pipes[[nm]]
-    expect_same_as_dplyr(f38_cg_num(), p, label = nm)
-    expect_same_as_dplyr(f38_cg_chr(), p, label = nm)
+    expect_same_as_dplyr(f38_cg_num(), p, info = nm)
+    expect_same_as_dplyr(f38_cg_chr(), p, info = nm)
   }
 })
 
@@ -30,8 +30,8 @@ test_that("F38: filter() CPU fallback with cur_group_id() matches dplyr (lazy)",
   skip_if_no_gpu()
   for (nm in names(f38_cg_pipes)) {
     p <- f38_cg_pipes[[nm]]
-    expect_same_as_dplyr_lazy(f38_cg_num(), p, label = nm)
-    expect_same_as_dplyr_lazy(f38_cg_chr(), p, label = nm)
+    expect_same_as_dplyr_lazy(f38_cg_num(), p, info = nm)
+    expect_same_as_dplyr_lazy(f38_cg_chr(), p, info = nm)
   }
 })
 

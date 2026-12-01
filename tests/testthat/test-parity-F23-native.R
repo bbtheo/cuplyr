@@ -28,7 +28,7 @@ f23n_both <- function(df, p, ...) {
 
 # Same result as dplyr AND no CPU fallback, eager and lazy.
 f23n_native <- function(df, p, label) {
-  f23n_both(df, p, label = label)
+  f23n_both(df, p, info = label)
   withr::local_options(cuplyr.fallback = "error")
   for (lazy in c(FALSE, TRUE)) {
     lab <- paste(label, if (lazy) "lazy" else "eager")
@@ -90,7 +90,7 @@ test_that("F23 B: shapes that need a list or data frame still match dplyr via th
     unnamed_across = function(d) d |> group_by(g) |> summarise(id = dplyr::cur_group_id(), dplyr::across(x, mean))
   )
   for (nm in names(pipes)) {
-    f23n_both(f23n_df(), pipes[[nm]], label = nm)
+    f23n_both(f23n_df(), pipes[[nm]], info = nm)
   }
 })
 
