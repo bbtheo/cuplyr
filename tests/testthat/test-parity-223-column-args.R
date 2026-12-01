@@ -394,3 +394,26 @@ test_that("summarise() arguments and filter() .env$ follow the same rule", {
   })
   p223_native(d, function(tbl) dplyr::filter(tbl, grepl(.env$pattern, x)))
 })
+
+# --- added after the second review -------------------------------------------
+
+test_that("slice() reads a column made by a pending step, and .env$ stays on the GPU", {
+  skip_if_no_gpu()
+  d <- tibble::tibble(x = c("a", "b", "c", "d"), n = c(2L, 1L, 2L, 1L), g = c(1L, 1L, 2L, 2L))
+  n <- 1L
+  d0 <- dplyr::select(d, x, g)
+  p223_parity(d0, function(tbl) dplyr::slice(dplyr::mutate(tbl, n = 2L), n))
+  p223_parity(d0, function(tbl) dplyr::slice(dplyr::rename(tbl, n = g), n))
+  p223_native(d, function(tbl) dplyr::slice(dplyr::select(tbl, -n), n))
+  p223_native(d, function(tbl) dplyr::slice(tbl, .env$n))
+  p223_native(d, function(tbl) dplyr::slice(dplyr::group_by(tbl, g), .env$n))
+})
+
+test_that("an S4 slot named like a column (@) is no column read", {
+  skip_if_no_gpu()
+  methods::setClass("P223Cfg", methods::representation(n = "integer"))
+  withr::defer(methods::removeClass("P223Cfg"))
+  obj <- methods::new("P223Cfg", n = 1L)
+  d <- tibble::tibble(x = c("a", "b", "c", "d"), n = c(2L, 1L, 2L, 1L))
+  p223_native(d, function(tbl) dplyr::mutate(tbl, m = dplyr::lag(x, obj@n)))
+})
