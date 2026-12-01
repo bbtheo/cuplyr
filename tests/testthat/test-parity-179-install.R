@@ -183,7 +183,7 @@ test_that("the mirror argument wins over the variable, and http:// mirrors are r
 
 p179_expect_nothing_installed <- function(cache) {
   left <- p179_tree(cache)
-  expect_false(any(grepl("^staging-|install\\.lock", left)), info = paste(left, collapse = ", "))
+  expect_false(any(grepl("^\\.cuplyr-(staging|trash)-|install\\.lock", left)), info = paste(left, collapse = ", "))
   expect_false(any(file.exists(file.path(cache, left[grepl("/COMPLETE$", left)]))))
 }
 
@@ -249,7 +249,7 @@ test_that("a binding archive that fails its sha256 leaves the runtime but no bin
   expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error", regexp = "sha256")
   info <- cuplyr_backend_info()
   expect_false(info$binding_installed)
-  expect_false(any(grepl("^staging-", list.files(ev$cache))))
+  expect_false(any(grepl("^\\.cuplyr-(staging|trash)-", list.files(ev$cache, all.files = TRUE))))
 })
 
 test_that("plain http URLs in the lock are refused before anything is downloaded", {
@@ -528,8 +528,8 @@ test_that("leftovers of an interrupted install are removed and don't count as in
   p179_use_lock(p179_lock_dir(fx))
   id <- cuplyr_backend_info()$runtime_id
   # a killed run: a staging directory, and a runtime directory with no marker
-  dir.create(file.path(ev$cache, "staging-deadbeef", "lib"), recursive = TRUE)
-  writeLines("partial", file.path(ev$cache, "staging-deadbeef", "lib", "libcudf.so"))
+  dir.create(file.path(ev$cache, ".cuplyr-staging-deadbeef", "lib"), recursive = TRUE)
+  writeLines("partial", file.path(ev$cache, ".cuplyr-staging-deadbeef", "lib", "libcudf.so"))
   half <- file.path(ev$cache, "runtime-v1", "linux-x86_64", id)
   dir.create(file.path(half, "lib"), recursive = TRUE)
   writeLines("partial", file.path(half, "lib", "libbar.so"))
@@ -538,7 +538,7 @@ test_that("leftovers of an interrupted install are removed and don't count as in
   info <- cuplyr_install(quiet = TRUE)
 
   expect_true(info$runtime_installed)
-  expect_false(dir.exists(file.path(ev$cache, "staging-deadbeef")))
+  expect_false(dir.exists(file.path(ev$cache, ".cuplyr-staging-deadbeef")))
   expect_identical(p179_sha256(file.path(half, "lib", "libbar.so")), p179_sha256(fx$libs$bar))
   expect_setequal(list.files(ev$cache, all.files = TRUE, no.. = TRUE), c("runtime-v1", "bindings-v1"))
 })
@@ -598,4 +598,92 @@ test_that("a lock left by a process that is gone is taken over", {
 
   expect_true(info$runtime_installed)
   expect_false(dir.exists(lock))
+})
+
+test_that("an interrupt stays an interrupt: error handlers and try() don't catch it", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  p179_use_lock(p179_lock_dir(fx))
+  local_mocked_bindings(cuplyr_download_file = function(...) rlang::interrupt())
+
+  got <- tryCatch(cuplyr_install(quiet = TRUE),
+                  error = function(cnd) "error", interrupt = function(cnd) "interrupt")
+
+  expect_identical(got, "interrupt")
+  p179_expect_nothing_installed(ev$cache)
+})
+
+test_that("reinstall = TRUE with the files available installs afresh", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  p179_use_lock(p179_lock_dir(fx))
+  first <- cuplyr_install(quiet = TRUE)
+  unlink(ev$log)
+
+  second <- cuplyr_install(reinstall = TRUE, quiet = TRUE)
+
+  expect_true(second$runtime_installed)
+  expect_true(second$binding_installed)
+  expect_identical(second$runtime_path, first$runtime_path)
+  # patchelf ran again, so the files were laid out again
+  expect_true(any(grepl("/lib/libbar.so$", readLines(ev$log))))
+  expect_setequal(list.files(ev$cache, all.files = TRUE, no.. = TRUE), c("runtime-v1", "bindings-v1"))
+  expect_true(all(cuplyr_runtime_audit()$status == "ok"))
+})
+
+test_that("a cache directory that can't be written fails at once, not as a busy lock", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  p179_use_lock(p179_lock_dir(fx))
+  ro <- file.path(ev$base, "ro")
+  dir.create(ro)
+  Sys.chmod(ro, "555")
+  withr::defer(Sys.chmod(ro, "755"))
+  skip_if(file.access(ro, 2L) == 0L, "the directory is writable anyway (running as root?)")
+  withr::local_options(cuplyr.install_lock_timeout = 1)
+  withr::local_envvar(CUPLYR_CACHE_DIR = file.path(ro, "cache"))
+
+  err <- expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error")
+
+  msg <- conditionMessage(err)
+  expect_true(grepl(ro, msg, fixed = TRUE) || grepl(normalizePath(ro), msg, fixed = TRUE), info = msg)
+  expect_no_match(msg, "another", ignore.case = TRUE)
+})
+
+test_that("an install with nothing to do writes nothing, even to a read-only cache", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  p179_use_lock(p179_lock_dir(fx))
+  cuplyr_install(quiet = TRUE)
+  Sys.chmod(ev$cache, "555")
+  withr::defer(Sys.chmod(ev$cache, "755"))
+  skip_if(file.access(ev$cache, 2L) == 0L, "the directory is writable anyway (running as root?)")
+  withr::local_options(cuplyr.install_lock_timeout = 1)
+
+  info <- cuplyr_install(quiet = TRUE)
+
+  expect_true(info$runtime_installed)
+  expect_true(info$binding_installed)
+})
+
+test_that("an install never removes the user's own files in the cache directory", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  p179_use_lock(p179_lock_dir(fx))
+  dir.create(file.path(ev$cache, "staging-photos"), recursive = TRUE)
+  dir.create(file.path(ev$cache, "trash-20240115"))
+  writeLines("mine", file.path(ev$cache, "staging-photos", "a.txt"))
+  writeLines("mine", file.path(ev$cache, "trash-20240115", "b.txt"))
+  writeLines("mine", file.path(ev$cache, "notes.txt"))
+
+  cuplyr_install(quiet = TRUE)
+
+  expect_identical(readLines(file.path(ev$cache, "staging-photos", "a.txt")), "mine")
+  expect_identical(readLines(file.path(ev$cache, "trash-20240115", "b.txt")), "mine")
+  expect_identical(readLines(file.path(ev$cache, "notes.txt")), "mine")
 })

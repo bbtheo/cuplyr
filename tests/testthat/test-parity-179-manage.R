@@ -146,13 +146,13 @@ test_that("cleaning removes runtimes and bindings of another lock and keeps the 
   p179_use_lock(new_lock)
   new <- cuplyr_install(quiet = TRUE)
   expect_false(identical(old$runtime_id, new$runtime_id))
-  dir.create(file.path(ev$cache, "staging-0123abcd"))
+  dir.create(file.path(ev$cache, ".cuplyr-trash-0123abcd"))
 
   removed <- cuplyr_cache_clean()
 
   expect_false(dir.exists(old$runtime_path))
   expect_false(dir.exists(old$binding_path))
-  expect_false(dir.exists(file.path(ev$cache, "staging-0123abcd")))
+  expect_false(dir.exists(file.path(ev$cache, ".cuplyr-trash-0123abcd")))
   expect_true(dir.exists(new$runtime_path))
   expect_true(dir.exists(new$binding_path))
   expect_true(cuplyr_backend_info()$runtime_installed)
@@ -258,4 +258,74 @@ test_that("cuplyr_elf_dynamic() reads the real libcudf when one is given", {
   expect_identical(got$needed, p179_readelf_field(dyn, "NEEDED"))
   expect_identical(got$soname, p179_readelf_field(dyn, "SONAME"))
   expect_identical(got$runpath, p179_readelf_field(dyn, "RUNPATH"))
+})
+
+test_that("cleaning an existing empty cache, or one holding only a runtime, works", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  dir.create(ev$cache)
+  p179_use_lock(p179_lock_dir(fx))
+
+  expect_length(cuplyr_cache_clean(), 0L)
+  expect_true(dir.exists(ev$cache))
+
+  # a failed binding download leaves the runtime alone in the cache
+  old_rows <- fx$rows
+  old_rows$version[old_rows$package == "libbar-cu13"] <- "0.9.0"
+  bad_binding <- fx$binding_rows
+  bad_binding$sha256 <- strrep("c", 64)
+  old <- local({
+    p179_use_lock(p179_lock_dir(fx, rows = old_rows, binding_rows = bad_binding))
+    expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error")
+    cuplyr_backend_info()
+  })
+  expect_true(old$runtime_installed)
+  expect_false(old$binding_installed)
+
+  removed <- cuplyr_cache_clean()
+
+  expect_false(dir.exists(old$runtime_path))
+  expect_true(normalizePath(old$runtime_path, mustWork = FALSE) %in%
+                normalizePath(removed, mustWork = FALSE))
+})
+
+test_that("cleaning never removes the user's own files, even with all = TRUE", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  p179_use_lock(p179_lock_dir(fx))
+  cuplyr_install(quiet = TRUE)
+  dir.create(file.path(ev$cache, "staging-photos"))
+  dir.create(file.path(ev$cache, "trash-20240115"))
+  writeLines("mine", file.path(ev$cache, "staging-photos", "a.txt"))
+  writeLines("mine", file.path(ev$cache, "trash-20240115", "b.txt"))
+
+  cuplyr_cache_clean()
+  expect_identical(readLines(file.path(ev$cache, "staging-photos", "a.txt")), "mine")
+  expect_identical(readLines(file.path(ev$cache, "trash-20240115", "b.txt")), "mine")
+
+  cuplyr_cache_clean(all = TRUE)
+  expect_setequal(list.files(ev$cache, all.files = TRUE, no.. = TRUE),
+                  c("staging-photos", "trash-20240115"))
+  expect_identical(readLines(file.path(ev$cache, "staging-photos", "a.txt")), "mine")
+  expect_false(cuplyr_backend_info()$runtime_installed)
+})
+
+test_that("cleaning a cache that can't be written fails at once, not as a busy lock", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  p179_use_lock(p179_lock_dir(fx))
+  cuplyr_install(quiet = TRUE)
+  Sys.chmod(ev$cache, "555")
+  withr::defer(Sys.chmod(ev$cache, "755"))
+  skip_if(file.access(ev$cache, 2L) == 0L, "the directory is writable anyway (running as root?)")
+  withr::local_options(cuplyr.install_lock_timeout = 1)
+
+  err <- expect_error(cuplyr_cache_clean(all = TRUE), class = "cuplyr_install_error")
+
+  msg <- conditionMessage(err)
+  expect_true(grepl(ev$cache, msg, fixed = TRUE) || grepl(normalizePath(ev$cache), msg, fixed = TRUE), info = msg)
+  expect_no_match(msg, "another", ignore.case = TRUE)
 })
