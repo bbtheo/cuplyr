@@ -227,12 +227,16 @@ test_that("under the tools, the session runs on this worktree's build, named by 
   root <- p178_skip_if_no_source()
   skip_if(!nzchar(Sys.getenv("CUPLYR_TEST_BUILT")), "not run by the tools/ test runner")
   b <- Sys.getenv("CUPLYR_BINDING")
+  expect_true(nzchar(b), label = "CUPLYR_BINDING is set by the tools")
   skip_if(!nzchar(b), "CUPLYR_BINDING is unset")
-  # (a runner that points CUPLYR_BINDING at another build, such as a managed
-  # runtime's, has no worktree build to check)
-  worktree <- normalizePath(file.path(root, "inst", "binding", "cuplyr.so"), mustWork = FALSE)
-  skip_if(!identical(normalizePath(b, mustWork = FALSE), worktree),
-          "CUPLYR_BINDING is not this worktree's build")
+  # a runner that points CUPLYR_BINDING at a managed runtime's binding (the
+  # cache's bindings-v1/) has no worktree build to check; any other path must
+  # be this worktree's
+  managed <- normalizePath(file.path(cuplyr_cache_dir(), "bindings-v1"), mustWork = FALSE)
+  skip_if(startsWith(normalizePath(b, mustWork = FALSE), paste0(managed, "/")),
+          "CUPLYR_BINDING is a managed runtime's binding")
+  expect_identical(normalizePath(b, mustWork = FALSE),
+                   normalizePath(file.path(root, "inst", "binding", "cuplyr.so"), mustWork = FALSE))
   # the backend loads on first use
   cuplyr_require_backend()
   dlls <- p178_cuplyr_dlls()

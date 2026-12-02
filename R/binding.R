@@ -22,7 +22,9 @@
 #   3. the managed runtime of this package's lock (what cuplyr_install() lays
 #      out, R/runtime.R): the libraries in the runtime's lib/ are loaded first
 #      (local = TRUE, in dependency order), then the installed binding. Only
-#      read: no write, no network, no hashing (cuplyr_runtime_audit() does that).
+#      read: no write, no network, no prompt, and no hashing of files
+#      (cuplyr_runtime_audit() does that); the runtime's id is a hash of the
+#      lock's text made in memory, kept for the session (see cuplyr_runtime_id()).
 #
 # Every way it can fail is an error of class cuplyr_binding_error and one of
 # cuplyr_error_backend_{not_installed, r_version, platform, no_driver,
@@ -158,7 +160,7 @@ cuplyr_restart_note <- " A failed load is not retried: restart R after fixing th
 
 # A field of the package's runtime lock, NA when the lock can't be read.
 cuplyr_lock_field <- function(field) {
-  tryCatch(cuplyr_runtime_lock()[[field]], error = function(e) NA_character_)
+  tryCatch(cuplyr_runtime_lock(quiet = TRUE)[[field]], error = function(e) NA_character_)
 }
 
 # "13.3" or "4.6.1" as "13.3" / "4.6": its first two numbers.
@@ -224,7 +226,8 @@ cuplyr_resolve_managed <- function() {
          problem = list(class = class, message = message))
   }
   p <- cuplyr_platform()
-  lock <- tryCatch(cuplyr_runtime_lock(platform = cuplyr_platform_id(p)), error = function(e) e)
+  lock <- tryCatch(cuplyr_runtime_lock(platform = cuplyr_platform_id(p), quiet = TRUE),
+                   error = function(e) e)
   if (inherits(lock, "error")) {
     return(none("cuplyr_error_backend_corrupt", paste0(
       "cuplyr's runtime lock files could not be read (", conditionMessage(lock),
@@ -241,6 +244,15 @@ cuplyr_resolve_managed <- function() {
       "cuplyr's GPU runtime needs Linux on x86_64 with glibc ", lock$min_glibc,
       " or newer; this machine is ", found, ". Use a supported machine, or a cuplyr built ",
       "against your own RAPIDS (CUPLYR_BINDING)."
+    )))
+  }
+  if (isTRUE(lock$id_unavailable)) {
+    # where the runtime would be is named by a hash of the lock, which this R
+    # makes only with the digest package; nothing is installed for it
+    return(none("cuplyr_error_backend_not_installed", paste0(
+      "cuplyr's GPU runtime is not installed, and this R (", getRversion(), ") can't find where ",
+      "it would be without the 'digest' package. Run install.packages(\"digest\"), then ",
+      "cuplyr_install() to download the runtime once."
     )))
   }
   if (is.na(lock$runtime_id)) {
@@ -282,22 +294,44 @@ cuplyr_resolve_managed <- function() {
        runtime = runtime, lock = lock)
 }
 
-# The directory the libcudf of a binding outside the managed runtime comes from:
-# its RUNPATH (or RPATH) entries with $ORIGIN expanded, then LD_LIBRARY_PATH,
-# the first holding a libcudf.so. NULL when it can't be told.
-cuplyr_binding_libcudf_dir <- function(path) {
+# The libcudf.so in `dir` as a resolved path (the maps file lists real files, and
+# a runtime's libcudf.so is often a link), NULL when there is none.
+cuplyr_libcudf_in <- function(dir) {
+  if (!dir.exists(dir)) {
+    return(NULL)
+  }
+  files <- list.files(dir, pattern = "^libcudf\\.so(\\.[0-9]+)*$")
+  if (length(files) == 0L) {
+    return(NULL)
+  }
+  normalizePath(file.path(dir, if ("libcudf.so" %in% files) "libcudf.so" else files[[1L]]),
+                mustWork = FALSE)
+}
+
+# The libcudf file a binding outside the managed runtime would resolve: the
+# dynamic linker looks in the directories of its RPATH only when it has no
+# RUNPATH, then in LD_LIBRARY_PATH; with a RUNPATH, LD_LIBRARY_PATH comes first
+# and the RUNPATH after it ($ORIGIN is the binding's directory). NULL when the
+# file can't be read or none of the directories holds one (the system's own
+# directories are not searched: unknown means no refusal).
+cuplyr_binding_libcudf_file <- function(path) {
   dyn <- tryCatch(cuplyr_elf_dynamic(path), error = function(e) NULL)
   if (is.null(dyn)) {
     return(NULL)
   }
-  rpath <- if (!is.na(dyn$runpath)) dyn$runpath else dyn$rpath
+  split <- function(x) if (is.na(x)) character() else strsplit(x, ":", fixed = TRUE)[[1L]]
+  env <- strsplit(Sys.getenv("LD_LIBRARY_PATH", ""), ":", fixed = TRUE)[[1L]]
+  dirs <- if (!is.na(dyn$runpath)) {
+    c(env, split(dyn$runpath))
+  } else {
+    c(split(dyn$rpath), env)
+  }
   origin <- dirname(normalizePath(path, mustWork = FALSE))
-  dirs <- c(if (!is.na(rpath)) strsplit(rpath, ":", fixed = TRUE)[[1L]],
-            strsplit(Sys.getenv("LD_LIBRARY_PATH", ""), ":", fixed = TRUE)[[1L]])
   dirs <- gsub("${ORIGIN}", origin, gsub("$ORIGIN", origin, dirs, fixed = TRUE), fixed = TRUE)
-  for (d in dirs[nzchar(dirs) & dir.exists(dirs)]) {
-    if (any(grepl("^libcudf\\.so(\\.[0-9]+)*$", list.files(d)))) {
-      return(d)
+  for (d in dirs[nzchar(dirs)]) {
+    found <- cuplyr_libcudf_in(d)
+    if (!is.null(found)) {
+      return(found)
     }
   }
   NULL
@@ -311,19 +345,20 @@ cuplyr_libcudf_conflict <- function(res) {
     return(NULL)
   }
   want <- if (identical(res$source, "managed")) {
-    file.path(res$runtime, "lib")
+    dir <- file.path(res$runtime, "lib")
+    cuplyr_libcudf_in(dir) %||% file.path(dir, "libcudf.so")
   } else {
-    cuplyr_binding_libcudf_dir(res$path)
+    cuplyr_binding_libcudf_file(res$path)
   }
   if (is.null(want)) {
     return(NULL)
   }
-  if (identical(normalizePath(dirname(lib), mustWork = FALSE), normalizePath(want, mustWork = FALSE))) {
+  if (identical(normalizePath(lib, mustWork = FALSE), normalizePath(want, mustWork = FALSE))) {
     return(NULL)
   }
   paste0(
     "another libcudf is already loaded in this R process (", lib, "), and cuplyr's GPU binding ",
-    "(", res$path, ") uses the one in ", want, ". Two copies of libcudf in a process are ",
+    "(", res$path, ") uses ", want, ". Two copies of libcudf in a process are ",
     "not supported. Restart R and load cuplyr before the package that loads the other ",
     "libcudf, or remove it from LD_LIBRARY_PATH."
   )
@@ -413,6 +448,13 @@ cuplyr_load_files <- function(res) {
   cuplyr_load_one(res, res$path, local = FALSE)
 }
 
+# Call a routine of a library whose symbols are not committed yet, taking no
+# arguments. Through do.call(): R CMD check evaluates the target of every literal
+# .Call() in the namespace, and this one is a local value.
+cuplyr_call_routine <- function(routine) {
+  do.call(.Call, list(routine))
+}
+
 # Compare a loaded library with this package: the routines, then the versions
 # it reports (R, the CUDA driver, and for the managed runtime libcudf).
 # Signals a sticky error when the library can't be used.
@@ -434,7 +476,8 @@ cuplyr_check_loaded <- function(dll, res, path) {
     ), sticky = TRUE)
   }
 
-  versions <- tryCatch(.Call(routines[["_cuplyr_cuplyr_build_versions"]]), error = function(e) NULL)
+  versions <- tryCatch(cuplyr_call_routine(routines[["_cuplyr_cuplyr_build_versions"]]),
+                       error = function(e) NULL)
   ver <- function(name) {
     if (is.null(versions) || !name %in% names(versions)) NA_character_ else unname(versions[[name]])
   }
@@ -449,7 +492,8 @@ cuplyr_check_loaded <- function(dll, res, path) {
     ), sticky = TRUE)
   }
 
-  driver <- tryCatch(as.integer(.Call(routines[["_cuplyr_gpu_driver_version"]])), error = function(e) NA_integer_)
+  driver <- tryCatch(as.integer(cuplyr_call_routine(routines[["_cuplyr_gpu_driver_version"]])),
+                     error = function(e) NA_integer_)
   runtime <- cuplyr_major_minor(ver("cuda_runtime"))
   min_driver <- if (managed) res$lock$min_driver else cuplyr_lock_field("min_driver")
   needs <- if (is.na(runtime)) NA_integer_ else as.integer(sub("\\..*", "", runtime))
@@ -521,23 +565,24 @@ cuplyr_backend_load <- function() {
     packageStartupMessage("cuplyr: this session already has a binding loaded from ", loaded_path,
                           " and keeps using it instead of ", res$path, " (restart R to switch)")
   }
-  # The routines are plain NativeSymbolInfo objects: the cheapest thing `.Call()`
-  # takes, and what the wrappers read from here on. The active bindings .onLoad
-  # made are removed first.
+  # The routines the library registered (NativeSymbolInfo objects, the cheapest
+  # thing `.Call()` takes) are what the wrappers read from here on. The active
+  # bindings .onLoad made are removed first.
   for (name in names(routines)) {
-    sym <- routines[[name]]
-    class(sym) <- "NativeSymbolInfo"
     if (exists(name, envir = .cuplyr_native, inherits = FALSE)) {
       rm(list = name, envir = .cuplyr_native)
     }
-    assign(name, sym, envir = .cuplyr_native)
+    assign(name, routines[[name]], envir = .cuplyr_native)
   }
   .cuplyr_binding$path <- loaded_path
   .cuplyr_binding$source <- source
   .cuplyr_binding$error <- NULL
   .cuplyr_binding$failure <- NULL
-  .cuplyr_binding$loaded <- TRUE
+  # `loaded` is the last thing set: an interrupt or an error in the set-up leaves
+  # the next call to do it again (the symbols above are already plain, so the
+  # set-up's own native calls don't come back here)
   cuplyr_backend_setup()
+  .cuplyr_binding$loaded <- TRUE
   invisible(TRUE)
 }
 
@@ -613,7 +658,7 @@ cuplyr_managed_libcudf_version <- function(path) {
   if (length(path) != 1L || is.na(path)) {
     return(NA_character_)
   }
-  lock <- cuplyr_runtime_lock()
+  lock <- cuplyr_runtime_lock(quiet = TRUE)
   if (is.na(lock$runtime_id)) {
     return(NA_character_)
   }

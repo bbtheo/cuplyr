@@ -69,7 +69,10 @@ file is an error naming it; there is no fallback),
 source build),
 \item the managed runtime for this version of cuplyr that \code{\link[=cuplyr_install]{cuplyr_install()}}
 put in the cache. It is only read: nothing is created, downloaded or
-hashed.
+asked for, and no file is hashed. Where the runtime would be is named by
+a hash of the lock, which R before 4.5 makes only with the digest
+package: without it the runtime counts as not installed, and the message
+says to run \code{install.packages("digest")} and then \code{cuplyr_install()}.
 }
 
 A failure is an error that inherits from \code{cuplyr_binding_error} and says

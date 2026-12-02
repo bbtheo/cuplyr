@@ -44,8 +44,8 @@ that you call directly.
 Loading cuplyr loads no native code. The first call that needs the GPU
 (\code{has_gpu()} is one, unless the switch above is on) loads the backend; see
 \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} for which binding it uses and what each failure
-says. \code{has_gpu()} is \code{FALSE}, with no error, message or output, when the
-backend is not installed or can't be loaded, and it loads nothing when
+says. When the backend is not installed or can't be loaded, \code{has_gpu()}
+returns \code{FALSE} and raises no error and prints nothing; it loads nothing when
 nothing is installed. After a runtime is installed with \code{\link[=cuplyr_install]{cuplyr_install()}}
 the next call finds it, without restarting R.
 }

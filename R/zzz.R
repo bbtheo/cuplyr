@@ -56,7 +56,7 @@ NULL
     Sys.setenv(LIBCUDF_USE_DEBUG_STREAM_POOL = "1")
   }
 
-  # No native code is loaded here, and nothing is created or downloaded: the
+  # No native code is loaded here, and nothing is created or fetched: the
   # entries the wrappers read load the GPU backend when first used
   # (cuplyr_require_backend(), R/binding.R), which also does the set-up that used
   # to be here (device query, memory resource).

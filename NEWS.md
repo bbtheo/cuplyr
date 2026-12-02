@@ -20,7 +20,7 @@
 * `cuplyr_backend_info()` and `has_gpu()`: cuplyr now loads its GPU backend
   on first use, not when the package loads. The first call that needs the GPU
   (`library(cuplyr)` is one) loads the first complete binding of
-  `CUPLYR_BINDING`, the one shipped in the package, and the managed runtime
+  `CUPLYR_BINDING`, the one shipped in the package, or the managed runtime
   that `cuplyr_install()` installed; loading the package itself loads no
   native code and creates nothing. Each way it can fail is an error that
   names the fix: the runtime is not installed (run `cuplyr_install()`, with

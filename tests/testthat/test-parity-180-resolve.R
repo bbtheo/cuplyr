@@ -142,3 +142,158 @@ test_that("the placeholders load nothing and leave routines that are already pla
   expect_identical(after, before)
   expect_false(any(vapply(names(after), bindingIsActive, NA, env = .cuplyr_native)))
 })
+
+# --- the runtime id on the load path (R before 4.5 has no tools::sha256sum) ---------------
+
+# Forget the ids kept for the session until the test ends, so the hash is made.
+p180s_local_empty_memo <- function(env = parent.frame()) {
+  saved <- .cuplyr_memo$ids
+  .cuplyr_memo$ids <- NULL
+  withr::defer(.cuplyr_memo$ids <- saved, envir = env)
+}
+
+test_that("without a way to hash in memory, the managed runtime counts as not installed and the message names the fix", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180s_local_managed()
+  p180s_local_empty_memo()
+  local_mocked_bindings(
+    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"),
+    cuplyr_tools_sha256 = function() NULL,
+    cuplyr_has_digest = function() FALSE
+  )
+  asked <- 0L
+  local_mocked_bindings(
+    check_installed = function(...) {
+      asked <<- asked + 1L
+      stop("rlang::check_installed() was reached")
+    },
+    .package = "rlang"
+  )
+
+  lock <- cuplyr_runtime_lock(quiet = TRUE)
+  expect_true(lock$id_unavailable)
+  expect_true(is.na(lock$runtime_id))
+
+  res <- cuplyr_resolve_binding()
+  expect_true(is.na(res$source))
+  expect_identical(res$problem$class, "cuplyr_error_backend_not_installed")
+  expect_match(res$problem$message, "install.packages(\"digest\")", fixed = TRUE)
+  expect_match(res$problem$message, "cuplyr_install()", fixed = TRUE)
+
+  # the reports read the same lock, and none of it asks for a package or fails
+  info <- cuplyr_backend_info()
+  expect_true(is.na(info$runtime_id))
+  expect_false(info$runtime_installed)
+  expect_true(is.na(cuplyr_managed_libcudf_version("/anywhere/libcudf.so")))
+  expect_identical(asked, 0L)
+})
+
+test_that("the load path never asks for a package, with or without tools::sha256sum", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180s_local_managed()
+  local_mocked_bindings(cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"))
+  local_mocked_bindings(
+    check_installed = function(...) stop("rlang::check_installed() was reached from the load path"),
+    .package = "rlang"
+  )
+  for (variant in c("as is", "no tools", "digest only")) {
+    p180s_local_empty_memo()
+    if (variant != "as is") {
+      local_mocked_bindings(cuplyr_tools_sha256 = function() NULL)
+    }
+    if (variant == "digest only") {
+      skip_if_not_installed("digest")
+      local_mocked_bindings(cuplyr_has_digest = function() TRUE)
+    }
+    expect_no_error(cuplyr_resolve_binding())
+    expect_no_error(cuplyr_backend_info())
+    expect_no_error(cuplyr_lock_field("min_driver"))
+    expect_no_error(cuplyr_binding_state())
+  }
+})
+
+test_that("the in-memory runtime id is the installer's, by either way of hashing, and is made once per session", {
+  skip_if_not_installed("digest")
+  rows <- data.frame(
+    package = "libcudf-cu13", version = "26.10.2", filename = "x.whl", size = "1",
+    sha256 = paste(sample(c(0:9, letters[1:6]), 64L, replace = TRUE), collapse = ""),
+    members = "a=b", stringsAsFactors = FALSE
+  )
+  want <- cuplyr_runtime_id(rows)
+  expect_match(want, "^[0-9a-f]{16}$")
+
+  p180s_local_empty_memo()
+  expect_identical(cuplyr_runtime_id(rows, quiet = TRUE), want)
+
+  p180s_local_empty_memo()
+  local_mocked_bindings(cuplyr_tools_sha256 = function() NULL, cuplyr_has_digest = function() TRUE)
+  expect_identical(cuplyr_runtime_id(rows, quiet = TRUE), want)
+
+  # kept: the second call needs no hash
+  local_mocked_bindings(cuplyr_has_digest = function() stop("hashed again"))
+  expect_identical(cuplyr_runtime_id(rows, quiet = TRUE), want)
+
+  # a hash that can't be made is not kept
+  p180s_local_empty_memo()
+  local_mocked_bindings(cuplyr_has_digest = function() FALSE)
+  expect_true(is.na(cuplyr_runtime_id(rows, quiet = TRUE)))
+  local_mocked_bindings(cuplyr_has_digest = function() TRUE)
+  expect_identical(cuplyr_runtime_id(rows, quiet = TRUE), want)
+})
+
+test_that("the C library version is asked from the system once per session", {
+  saved <- .cuplyr_memo$glibc
+  withr::defer(.cuplyr_memo$glibc <- saved)
+  .cuplyr_memo$glibc <- "2.99"
+  expect_identical(cuplyr_glibc_version(), "2.99")
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "glibc is read on Linux only")
+  expect_identical(cuplyr_platform()$glibc, "2.99")
+})
+
+# --- which libcudf a binding would resolve -----------------------------------------------
+
+test_that("a binding with a RUNPATH finds LD_LIBRARY_PATH's libcudf first; one with only an RPATH, its own", {
+  p179_skip_unless_tools()
+  base <- withr::local_tempdir("p180s-")
+  own <- file.path(base, "own")
+  env <- file.path(base, "env")
+  for (d in c(own, env)) {
+    dir.create(d)
+    file.create(file.path(d, "libcudf.so"))
+  }
+  withr::local_envvar(LD_LIBRARY_PATH = env)
+
+  runpath <- p179_cc(file.path(base, "runpath-cuplyr.so"), "cuplyr.so", rpath = NULL, runpath = own)
+  rpath <- p179_cc(file.path(base, "rpath-cuplyr.so"), "cuplyr.so", rpath = own, runpath = NULL)
+  expect_identical(cuplyr_binding_libcudf_file(runpath), normalizePath(file.path(env, "libcudf.so")))
+  expect_identical(cuplyr_binding_libcudf_file(rpath), normalizePath(file.path(own, "libcudf.so")))
+
+  # $ORIGIN is the binding's directory
+  origin <- p179_cc(file.path(base, "origin-cuplyr.so"), "cuplyr.so", rpath = "$ORIGIN/own")
+  expect_identical(cuplyr_binding_libcudf_file(origin), normalizePath(file.path(own, "libcudf.so")))
+
+  # none of the directories holds one: unknown
+  empty <- file.path(base, "empty")
+  dir.create(empty)
+  none <- p179_cc(file.path(base, "none-cuplyr.so"), "cuplyr.so", rpath = NULL, runpath = empty)
+  withr::local_envvar(LD_LIBRARY_PATH = file.path(base, "nowhere"))
+  expect_null(cuplyr_binding_libcudf_file(none))
+})
+
+test_that("a libcudf that is a link in the runtime is the same library as the file it points to", {
+  base <- withr::local_tempdir("p180s-")
+  runtime <- file.path(base, "runtime")
+  other <- file.path(base, "elsewhere")
+  dir.create(file.path(runtime, "lib"), recursive = TRUE)
+  dir.create(other)
+  real <- file.path(other, "libcudf.so.26")
+  file.create(real)
+  file.symlink(real, file.path(runtime, "lib", "libcudf.so"))
+  managed <- list(source = "managed", path = file.path(base, "b.so"), runtime = runtime)
+
+  # /proc/self/maps names the real file
+  local_mocked_bindings(loaded_libcudf_path = function(...) normalizePath(real))
+  expect_null(cuplyr_libcudf_conflict(managed))
+  local_mocked_bindings(loaded_libcudf_path = function(...) "/opt/other/libcudf.so.26")
+  expect_match(cuplyr_libcudf_conflict(managed), "/opt/other/libcudf.so.26", fixed = TRUE)
+})

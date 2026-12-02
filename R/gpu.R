@@ -34,8 +34,8 @@
 #' Loading cuplyr loads no native code. The first call that needs the GPU
 #' (`has_gpu()` is one, unless the switch above is on) loads the backend; see
 #' [cuplyr_backend_info()] for which binding it uses and what each failure
-#' says. `has_gpu()` is `FALSE`, with no error, message or output, when the
-#' backend is not installed or can't be loaded, and it loads nothing when
+#' says. When the backend is not installed or can't be loaded, `has_gpu()`
+#' returns `FALSE` and raises no error and prints nothing; it loads nothing when
 #' nothing is installed. After a runtime is installed with [cuplyr_install()]
 #' the next call finds it, without restarting R.
 #'
