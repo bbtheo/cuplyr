@@ -104,8 +104,7 @@ test_that("rw_time() warms up, times every sample, returns ms", {
   expect_type(t, "double")
   expect_length(t, 3)
   # 10 ms of sleep, reported in milliseconds (not seconds, not ns).
-  expect_true(all(t >= 9))
-  if (timing_enabled()) expect_true(all(t < 1000))
+  expect_true(all(t >= 9 & t < 1000))
 })
 
 test_that("rw_reference() is data.table's right-aligned froll*", {

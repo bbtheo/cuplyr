@@ -29,7 +29,7 @@ test_that("rw_time() runs gc() before every call and keeps it out of the timed r
   t <- rw$rw_time(f, times = 3, warmup = 2)
   expect_identical(events, rep(c("gc", "fn"), 5))
   # 50 ms per gc: none of it lands in a sample.
-  if (timing_enabled()) expect_true(all(t < 40), info = paste(round(t, 1), collapse = ", "))
+  expect_true(all(t < 40), info = paste(round(t, 1), collapse = ", "))
 })
 
 test_that("rw_plan_cell() records exactly what it says it times", {

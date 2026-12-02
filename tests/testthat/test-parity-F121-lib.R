@@ -326,7 +326,7 @@ test_that("pp_busy() counts other processes' user-space load, not this process o
   expect_true(all(c("total", "own", "kernel", "foreign") %in% names(b)))
   expect_true(all(b >= 0 & b <= 1))
   # one busy R thread is about 1/ncpu of the machine, and it is not foreign
-  if (timing_enabled()) expect_gt(b[["own"]], 0.5 / ncpu)
+  expect_gt(b[["own"]], 0.5 / ncpu)
   # the parts add up to the total (clock-tick rounding aside)
   expect_lt(abs(b[["own"]] + b[["kernel"]] + b[["foreign"]] - b[["total"]]), 0.02)
 
@@ -337,10 +337,8 @@ test_that("pp_busy() counts other processes' user-space load, not this process o
   Sys.sleep(1)
   c1 <- pp$pp_cpu()
   b2 <- pp$pp_busy(c0, c1)
-  if (timing_enabled()) {
-    expect_gt(b2[["foreign"]], 0.6 / ncpu)
-    expect_lt(b2[["own"]], 0.3 / ncpu)
-  }
+  expect_gt(b2[["foreign"]], 0.6 / ncpu)
+  expect_lt(b2[["own"]], 0.3 / ncpu)
 })
 
 test_that("pp_busy() splits a known /proc/stat delta into own, kernel and foreign", {
@@ -377,8 +375,7 @@ test_that("pp_time_cell() times only the call, rotates engines, and keeps a warm
     expect_identical(sort(r$rep), 0:3, label = paste(e, "has rep 0 (warm-up) and reps 1-3"))
   }
   # the hook's 0.15 s sleep is outside the timed region
-  expect_true(all(out$secs >= 0.025), label = paste(round(out$secs, 3), collapse = " "))
-  if (timing_enabled()) expect_true(all(out$secs < 0.14), label = paste(round(out$secs, 3), collapse = " "))
+  expect_true(all(out$secs >= 0.025 & out$secs < 0.14), label = paste(round(out$secs, 3), collapse = " "))
   expect_true(all(out$resident == 0.5))
   expect_true(all(out$ok) && all(out$quiet) && all(out$status == "ok"))
   expect_identical(checks, nrow(out))
