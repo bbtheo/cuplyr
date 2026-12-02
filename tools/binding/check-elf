@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# check-elf --max-glibc V --libs DIR FILE
+#
+# Checks the binding FILE (cuplyr.so) before it is packed:
+#
+#   glibc    the highest GLIBC_x.y version FILE needs, compared as numbers (2.14
+#            is newer than 2.3), must not be above V (the runtime's
+#            Minimum-glibc, inst/runtime/runtime.dcf)
+#   RPATH    exactly $ORIGIN, and no RUNPATH (cuplyr_install() links the
+#            runtime's libraries next to the binding, so $ORIGIN finds them, and
+#            LD_LIBRARY_PATH must not be able to swap one)
+#   NEEDED   every entry is a file in DIR (the wheel prefix's lib/), or on the
+#            system allowlist of R/runtime.R (cuplyr_system_allowlist) plus
+#            libR.so; libcudart.so* is never allowed (the CUDA runtime is linked
+#            statically)
+#   stack    PT_GNU_STACK must not ask for an executable stack (glibc 2.41 and
+#            newer refuse to load such a library)
+#
+# A GLIBC_ version need that is not a number (GLIBC_ABI_DT_RELR, GLIBC_PRIVATE)
+# is refused by name: it cannot be compared with the floor, and the glibc of
+# an older system has no such version.
+#
+# Prints GLIBC_MAX=<v> and GLIBCXX_MAX=<v> (the highest GLIBCXX_ version FILE
+# needs; reported, not limited), or `none` when FILE needs no such version, on
+# stdout. On a failure it prints every reason on stderr and exits 1. Needs readelf.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+die() { echo "check-elf: error: $*" >&2; exit 1; }
+
+max=""; libs=""; file=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --max-glibc) [ $# -ge 2 ] || die "--max-glibc needs a version"; max="$2"; shift 2 ;;
+        --libs) [ $# -ge 2 ] || die "--libs needs a directory"; libs="$2"; shift 2 ;;
+        -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -*) die "unknown option: $1" ;;
+        *) [ -z "$file" ] || die "more than one FILE given"; file="$1"; shift ;;
+    esac
+done
+[[ "$max" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "--max-glibc must be a version such as 2.28"
+[ -n "$libs" ] && [ -d "$libs" ] || die "--libs must name a directory"
+[ -n "$file" ] && [ -f "$file" ] || die "usage: check-elf --max-glibc V --libs DIR FILE"
+command -v readelf >/dev/null || die "readelf is required"
+
+# the system allowlist, read from the R code that enforces it at install time
+allow="$(awk '/^cuplyr_system_allowlist <- c\(/ { on = 1 } on { print } on && /^\)/ { exit }' \
+    "$here/../../R/runtime.R" | grep -o '"[^"]*"' | tr -d '"' | tr '\n' ' ')"
+[ -n "$allow" ] || die "could not read cuplyr_system_allowlist from R/runtime.R"
+allow=" $allow libR.so "
+
+problems=()
+
+# the highest version of a prefix ("GLIBC_") among the file's version needs
+highest() {
+    sed -n "s/.*Name: $1_\\([0-9][0-9.]*\\).*/\\1/p" <<<"$versions" | sort -V | tail -n 1
+}
+versions="$(readelf -V -W "$file")" || die "readelf -V failed on $file"
+# every GLIBC_ need must be a number: GLIBC_2.28, not GLIBC_ABI_DT_RELR
+while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    [[ "$v" =~ ^GLIBC_[0-9]+(\.[0-9]+)*$ ]] \
+        || problems+=("needs $v, which is not a numbered glibc version (an older system has no such version)")
+done < <(sed -n 's/.*Name: \(GLIBC_[^ ]*\).*/\1/p' <<<"$versions" | LC_ALL=C sort -u)
+glibc="$(highest GLIBC)"
+glibcxx="$(highest GLIBCXX)"
+if [ -n "$glibc" ] && [ "$(printf '%s\n%s\n' "$glibc" "$max" | sort -V | tail -n 1)" != "$max" ]; then
+    # name the symbols that need the newest version
+    who="$(readelf --dyn-syms -W "$file" | awk -v v="@GLIBC_$glibc" 'index($0, v) { print $8 }' | tr '\n' ' ')"
+    problems+=("needs GLIBC_$glibc, newer than the floor GLIBC_$max (${who:-no symbol found})")
+fi
+
+dyn="$(readelf -d -W "$file")" || die "readelf -d failed on $file"
+rpath="$(sed -n 's/.*(RPATH).*\[\(.*\)\].*/\1/p' <<<"$dyn")"
+runpath="$(sed -n 's/.*(RUNPATH).*\[\(.*\)\].*/\1/p' <<<"$dyn")"
+if [ "$rpath" != '$ORIGIN' ] || grep -q '(RUNPATH)' <<<"$dyn"; then
+    problems+=("has RPATH '${rpath:-<none>}' and RUNPATH '${runpath:-<none>}'; expected RPATH \$ORIGIN and no RUNPATH")
+fi
+
+while IFS= read -r dep; do
+    [ -n "$dep" ] || continue
+    case "$dep" in
+        libcudart.so*) problems+=("needs $dep; the CUDA runtime must be linked statically"); continue ;;
+    esac
+    [ -e "$libs/$dep" ] && continue
+    case "$allow" in *" $dep "*) continue ;; esac
+    problems+=("needs $dep, which is neither in $libs nor an allowed system library")
+done < <(sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p' <<<"$dyn")
+
+# a library that asks for an executable stack (RWE) is refused by glibc 2.41 on
+stack="$(readelf -l -W "$file" | sed -n -E 's/^ *GNU_STACK( +0x[0-9a-f]+){5} +([RWE ]*[RWE]) +0x[0-9a-f]+ *$/\2/p')"
+if [ -z "$stack" ]; then
+    problems+=("has no readable PT_GNU_STACK header; the loader would assume an executable stack")
+elif [[ "$stack" == *E* ]]; then
+    problems+=("asks for an executable stack (PT_GNU_STACK $stack); link with -z noexecstack")
+fi
+
+if [ "${#problems[@]}" -gt 0 ]; then
+    for p in "${problems[@]}"; do echo "check-elf: $file $p" >&2; done
+    exit 1
+fi
+echo "GLIBC_MAX=${glibc:-none}"
+echo "GLIBCXX_MAX=${glibcxx:-none}"

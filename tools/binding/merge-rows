@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# merge-rows LOCK ROWFILE...
+#
+# Merges the rows binding-row printed (one per R minor, no header) into the
+# binding lock LOCK (inst/runtime/binding.tsv), in place and atomically:
+#
+#   - every new row has nine tab-separated fields, a platform, an R minor X.Y,
+#     one cuplyr version and one source sha256 (the same in all new rows), an
+#     https:// URL and 64-digit hashes, and no (platform, R minor) appears twice
+#   - a row of LOCK is dropped when its source sha256 is not the new one (the
+#     binding it describes is stale) or when a new row has its platform and R
+#     minor; the other rows are kept
+#   - the result is sorted by platform, then by R minor as a number (4.9 before
+#     4.10), written with LF line endings and a final newline
+#
+# Any error leaves LOCK as it was. LOCK must start with the header line of
+# binding.tsv (see cuplyr_binding_columns in R/runtime.R).
+set -euo pipefail
+
+die() { echo "merge-rows: error: $*" >&2; exit 1; }
+
+case "${1:-}" in -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; exit 0 ;; esac
+[ $# -ge 2 ] || die "usage: merge-rows LOCK ROWFILE..."
+lock="$1"; shift
+[ -f "$lock" ] || die "no such lock file: $lock"
+for f in "$@"; do [ -f "$f" ] || die "no such row file: $f"; done
+
+header="$(printf 'platform\tr_version\tcuplyr_version\tsource_sha256\tfilename\turl\tsize\tsha256\tmembers')"
+first=""
+IFS= read -r first < "$lock" || true
+first="${first%$'\r'}"
+[ "$first" = "$header" ] || die "$lock must start with the header line: ${header//$'\t'/ } (tab-separated)"
+
+out="$(mktemp "$(dirname "$lock")/.binding.tsv.XXXXXX")"
+trap 'rm -f "$out"' EXIT
+
+# The row files come first, then the lock. awk prints "platform major minor line"
+# for every row that stays; sort orders them and cut drops the keys.
+{
+    printf '%s\n' "$header"
+    awk -v lock="$lock" '
+        BEGIN { FS = "\t"; nnew = 0 }
+        function fail(msg) { print "merge-rows: error: " msg > "/dev/stderr"; failed = 1; exit 1 }
+        # no interval expressions (x{64}) here: older mawk releases have none
+        function hex64(x) { return length(x) == 64 && x !~ /[^0-9a-f]/ }
+        function members_ok(x,    k, i, parts, eq) {
+            k = split(x, parts, ",")
+            for (i = 1; i <= k; i++) {
+                eq = index(parts[i], "=")
+                if (eq < 2 || !hex64(substr(parts[i], eq + 1))) return 0
+            }
+            return k > 0
+        }
+        function check(file, n) {
+            if (NF != 9) fail(file ":" n ": expected 9 tab-separated fields, found " NF)
+            if ($1 !~ /^[a-z0-9_-]+$/) fail(file ":" n ": bad platform \"" $1 "\"")
+            if ($2 !~ /^[0-9]+\.[0-9]+$/) fail(file ":" n ": bad R version \"" $2 "\" (want X.Y)")
+            if ($3 !~ /^[A-Za-z0-9._+-]+$/) fail(file ":" n ": bad cuplyr version \"" $3 "\"")
+            if (!hex64($4)) fail(file ":" n ": source_sha256 is not 64 hex digits")
+            if ($5 !~ /^[A-Za-z0-9._+-]+$/) fail(file ":" n ": bad file name \"" $5 "\"")
+            if ($6 !~ /^https:\/\/[^ ]+$/) fail(file ":" n ": the URL must start with https://")
+            if ($7 !~ /^[0-9]+$/) fail(file ":" n ": bad size \"" $7 "\"")
+            if (!hex64($8)) fail(file ":" n ": sha256 is not 64 hex digits")
+            if (!members_ok($9)) fail(file ":" n ": bad members \"" $9 "\"")
+        }
+        FILENAME != lock {
+            sub(/\r$/, "")
+            if ($0 == "") next
+            check(FILENAME, FNR)
+            key = $1 SUBSEP $2
+            if (key in seen) fail(FILENAME ":" FNR ": a second row for " $1 " R " $2)
+            seen[key] = 1
+            if (nnew == 0) { version = $3; source = $4 }
+            if ($3 != version) fail(FILENAME ":" FNR ": cuplyr version " $3 " differs from " version)
+            if ($4 != source) fail(FILENAME ":" FNR ": source sha256 differs from the first row")
+            nnew++
+            split($2, v, ".")
+            rows[++n] = $1 "\t" v[1] "\t" v[2] "\t" $0
+            next
+        }
+        FILENAME == lock {
+            sub(/\r$/, "")
+            if (FNR == 1 || $0 == "") next
+            check(lock, FNR)
+            if (nnew == 0) fail("no new rows given")
+            if ($4 != source) next
+            if (($1 SUBSEP $2) in seen) next
+            split($2, v, ".")
+            rows[++n] = $1 "\t" v[1] "\t" v[2] "\t" $0
+        }
+        END {
+            if (failed) exit 1
+            if (nnew == 0) fail("no new rows given")
+            for (i = 1; i <= n; i++) print rows[i]
+        }
+    ' "$@" "$lock" | LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2n -k3,3n -s | cut -f4-
+} > "$out"
+
+chmod --reference="$lock" "$out" 2>/dev/null || chmod 644 "$out"
+mv -f "$out" "$lock"
+echo "merge-rows: $lock now has $(($(wc -l < "$lock") - 1)) row(s)"
