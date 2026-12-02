@@ -2,7 +2,7 @@
 % Please edit documentation in R/install.R
 \name{install_cuplyr}
 \alias{install_cuplyr}
-\title{Install cuplyr from source}
+\title{Install cuplyr from source (deprecated)}
 \usage{
 install_cuplyr(
   method = c("auto", "pixi", "conda", "system"),
@@ -45,12 +45,23 @@ environment is added to, never replaced.}
 Invisibly returns \code{TRUE} on success.
 }
 \description{
-Installs cuplyr by setting up build dependencies (if needed), building the
+\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}}
+
+\code{install_cuplyr()} is deprecated as of cuplyr 0.3.0 and will be removed in
+0.4.0. Install the package with \code{install.packages("cuplyr")} and then run
+\code{\link[=cuplyr_install]{cuplyr_install()}}, which downloads the GPU runtime and needs no compiler.
+To build the binding against your own RAPIDS, use
+\code{cuplyr_install(source = TRUE, prefix = ...)}; it replaces \code{method} and
+\code{configure_args} here. \code{repo} and \code{ref} have no counterpart: to get another
+version of cuplyr, install that version of the package (from GitHub, say)
+and run \code{cuplyr_install()}.
+}
+\details{
+It installs cuplyr by setting up build dependencies (if needed), building the
 GPU binding (\code{inst/binding}: \code{./configure} and \code{make}) and installing the
 package, which carries the binding as \code{binding/cuplyr.so}. Supports
 multiple methods for providing CUDA/cuDF dependencies.
-}
-\details{
+
 \subsection{Method details}{
 
 \strong{auto} (default): Tries methods in order of preference:
@@ -98,7 +109,7 @@ install_cuplyr(repo = "https://github.com/bbtheo/cuplyr.git")
 }
 }
 \seealso{
-\code{\link[=check_deps]{check_deps()}} for dependency checking,
-\code{\link[=verify_installation]{verify_installation()}} for post-install verification,
+\code{\link[=cuplyr_install]{cuplyr_install()}} (the replacement), \code{\link[=check_deps]{check_deps()}} for dependency
+checking, \code{\link[=verify_installation]{verify_installation()}} for post-install verification,
 \code{\link[=diagnostics]{diagnostics()}} for troubleshooting
 }

@@ -141,7 +141,7 @@ p183c_colab_install <- function(x, method, env = parent.frame()) {
   calls <- new.env(parent = emptyenv())
   calls$runs <- list()
   testthat::local_mocked_bindings(
-    detect_environment = function(override = "") "colab",
+    install_environment = function(override = "") "colab",
     find_real_driver_lib = function() "/nonexistent/driver",
     register_library_paths = function(...) invisible(TRUE),
     patch_makevars_for_cloud = function(...) invisible(TRUE),
@@ -214,7 +214,7 @@ test_that("diagnose_loader() finds the binding of an install made since the bind
   withr::local_envvar(CONDA_PREFIX = x$prefix)
 
   res <- NULL
-  utils::capture.output(res <- diagnose_loader())
+  lifecycle::expect_deprecated(utils::capture.output(res <- diagnose_loader()))
   expect_true(res$found)
   # the loaded package's own install is looked at first (under load_all() that
   # is the checkout's inst/, with a built binding), then the libraries
