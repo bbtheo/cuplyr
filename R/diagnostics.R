@@ -23,7 +23,8 @@
 #'     a `WARNING` line when either version is older than 26.02, the oldest
 #'     libcudf cuplyr supports.
 #'   * `binding_source`: where the GPU binding came from (`"CUPLYR_BINDING"`,
-#'     `"package"` or `"managed"`, see [cuplyr_backend_info()]): the binding in
+#'     `"package"`, `"source"` (a source build) or `"managed"`, see
+#'     [cuplyr_backend_info()]): the binding in
 #'     use, else the one the next load would use, `NA` when there is none;
 #'     `cuplyr_so_path` is its file, or why there is none. For a
 #'     libcudf in the managed runtime, `libcudf_loaded_version` is the

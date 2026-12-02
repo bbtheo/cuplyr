@@ -14,8 +14,8 @@ Invisibly returns a list with:
 \item{gpu_available}{Logical: GPU detected and accessible}
 \item{gpu_name}{Character: GPU model name, or \code{NA}}
 \item{binding_source}{Character: where the GPU binding was loaded from
-(\code{"CUPLYR_BINDING"}, \code{"package"} or \code{"managed"}, see
-\code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}), or \code{NA}}
+(\code{"CUPLYR_BINDING"}, \code{"package"}, \code{"source"} (a source build) or
+\code{"managed"}, see \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}), or \code{NA}}
 \item{libcudf_version}{Character: the libcudf version cuplyr was built
 against (such as \code{"26.10.2"}), or \code{NA} when it is unknown}
 \item{roundtrip_ok}{Logical: data round-trip succeeded}

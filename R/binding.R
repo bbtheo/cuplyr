@@ -17,9 +17,13 @@
 #   1. $CUPLYR_BINDING, when set: exactly that path. A missing file is an
 #      error naming the path, with no fallback to the next choice.
 #   2. binding/cuplyr.so in the package directory (cuplyr_package_binding_path()):
-#      a binding shipped with the install (conda, a source build), and, under
+#      a binding shipped with the install (conda, an install from a checkout), and, under
 #      pkgload::load_all(), the development build in inst/binding/.
-#   3. the managed runtime of this package's lock (what cuplyr_install() lays
+#   3. a complete source build for this R minor and these binding sources
+#      (cuplyr_install(source = TRUE, prefix = ), R/runtime.R): an explicit
+#      choice for this R, so it comes before the download. A build of other
+#      sources (the package was upgraded) is not used.
+#   4. the managed runtime of this package's lock (what cuplyr_install() lays
 #      out, R/runtime.R): the libraries in the runtime's lib/ are loaded first
 #      (local = TRUE, in dependency order), then the installed binding. Only
 #      read: no write, no network, no prompt, and no hashing of files
@@ -186,8 +190,10 @@ cuplyr_format_rapids <- function(version) {
 # --- choosing a binding, without loading it ---------------------------------------
 
 # Where the binding would come from: list(source, path, problem). `source` is
-# "CUPLYR_BINDING", "package" or "managed" (NA when there is none), `path` the
-# file; for "managed" also `runtime` (its directory) and `lock`. `problem` is
+# "CUPLYR_BINDING", "package", "source" (a cuplyr_install(source = TRUE) build) or
+# "managed" (NA when there is none), `path` the file; for "source" also `prefix`
+# (the RAPIDS it was built against), for "managed" `runtime` (its directory) and
+# `lock`. `problem` is
 # NULL, or list(class, message) of why nothing can be loaded. Read-only: it
 # creates nothing and loads nothing.
 cuplyr_resolve_binding <- function() {
@@ -201,7 +207,7 @@ cuplyr_resolve_binding <- function() {
       return(none("cuplyr_error_backend_corrupt", paste0(
         "the GPU binding ", named, " (named by CUPLYR_BINDING) does not exist. ",
         "Point CUPLYR_BINDING at a built cuplyr.so, or unset it to use the package's ",
-        "own binding or the managed runtime (cuplyr_install())."
+        "own binding, a source build or the managed runtime (cuplyr_install())."
       )))
     }
     # The library's init routine is R_init_cuplyr, which R looks for by the file
@@ -217,6 +223,10 @@ cuplyr_resolve_binding <- function() {
   shipped <- cuplyr_package_binding_path()
   if (nzchar(shipped)) {
     return(list(source = "package", path = shipped, problem = NULL))
+  }
+  built <- cuplyr_source_build()
+  if (!is.null(built)) {
+    return(list(source = "source", path = built$so, problem = NULL, prefix = built$prefix))
   }
   cuplyr_resolve_managed()
 }
@@ -243,8 +253,11 @@ cuplyr_resolve_managed <- function() {
   if (!platform_ok) {
     return(none("cuplyr_error_backend_platform", paste0(
       "cuplyr's GPU runtime needs Linux on x86_64 with glibc ", lock$min_glibc,
-      " or newer; this machine is ", found, ". Use a supported machine, or a cuplyr built ",
-      "against your own RAPIDS (CUPLYR_BINDING)."
+      " or newer; this machine is ", found, ". Use a supported machine, ",
+      if (identical(p$os, "Linux")) {
+        "build the binding against your own RAPIDS with cuplyr_install(source = TRUE, prefix = ...), "
+      },
+      "or point CUPLYR_BINDING at one."
     )))
   }
   # no wheel lock for this platform (a lock whose id this R can't hash has one)
@@ -266,7 +279,8 @@ cuplyr_resolve_managed <- function() {
       if (length(published) > 0L) paste0("published for R ", paste(published, collapse = ", "))
       else "none is published for this version of cuplyr yet",
       "). Use R ", if (length(published) > 0L) "of one of those versions" else "with a build of cuplyr that has one",
-      ", or install a cuplyr release built for R ", minor, "."
+      ", install a cuplyr release built for R ", minor, ", or build the binding against your own ",
+      "RAPIDS with cuplyr_install(source = TRUE, prefix = ...)."
     )))
   }
   # Only now the runtime id matters: it names the cache directories. This R
@@ -437,6 +451,15 @@ cuplyr_load_failure <- function(res, path, what) {
       "or incomplete: run cuplyr_runtime_audit() to see which files differ, then ",
       "cuplyr_install(reinstall = TRUE).", cuplyr_restart_note
     )
+  } else if (identical(res$source, "source")) {
+    # a build whose prefix changed underneath it (RAPIDS moved or upgraded) fails here
+    prefix <- res$prefix %||% NA_character_
+    msg <- paste0(
+      "the GPU binding ", path, " (from a source build",
+      if (!is.na(prefix)) paste0(" against ", prefix), ") could not be loaded: ", text,
+      ". Rebuild it with cuplyr_install(source = TRUE, reinstall = TRUE), or delete ",
+      dirname(dirname(path)), " to use the managed runtime again.", cuplyr_restart_note
+    )
   } else {
     msg <- paste0(
       "the GPU binding ", path, " (from ", res$source, ") could not be loaded: ", text,
@@ -526,6 +549,9 @@ cuplyr_check_loaded <- function(dll, res, path) {
   managed <- identical(res$source, "managed")
   advice <- if (managed) {
     " Run cuplyr_runtime_audit() to see which files differ, then cuplyr_install(reinstall = TRUE)."
+  } else if (identical(res$source, "source")) {
+    paste0(" The file is ", path, " (from a source build). Rebuild it with ",
+           "cuplyr_install(source = TRUE, reinstall = TRUE).")
   } else {
     paste0(" The file is ", path, " (from ", res$source, ").")
   }

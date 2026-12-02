@@ -7,20 +7,30 @@
 cuplyr_install(
   mirror = Sys.getenv("CUPLYR_BACKEND_MIRROR"),
   reinstall = FALSE,
-  quiet = FALSE
+  quiet = FALSE,
+  source = FALSE,
+  prefix = NULL
 )
 }
 \arguments{
 \item{mirror}{Where to download from instead of the URLs in the lockfiles:
 a \verb{https://} or \verb{file://} location holding the files by name. The default
 is the environment variable \code{CUPLYR_BACKEND_MIRROR}; empty means the
-lockfiles' URLs.}
+lockfiles' URLs. Ignored when \code{source = TRUE}.}
 
 \item{reinstall}{Download and install again even if this version is
-already installed. The old install stays in place until the new one has
-passed every check.}
+already installed (with \code{source = TRUE}: build again). The old install
+stays in place until the new one has passed every check.}
 
 \item{quiet}{Don't report progress.}
+
+\item{source}{Build the binding from source against a RAPIDS in \code{prefix}
+instead of downloading one. \code{FALSE} by default.}
+
+\item{prefix}{With \code{source = TRUE}, the directory holding the RAPIDS
+headers and libraries to build against (it must have
+\code{include/cudf/types.hpp}). \code{NULL} means the active conda environment,
+the environment variable \code{CONDA_PREFIX}. An error without \code{source = TRUE}.}
 }
 \value{
 \code{cuplyr_backend_info()}, invisibly. Errors have class
@@ -34,12 +44,17 @@ relinks the libraries so they find each other, and test-loads them in a
 separate R process. It needs Linux on x86_64 with glibc 2.28 or newer; the
 GPU itself needs an NVIDIA driver, which is never downloaded.
 }
+\details{
+With \code{source = TRUE} it builds the binding on this machine instead, against
+a RAPIDS you already have (see the section on source builds).
+}
 \section{Nothing downloads except on this explicit call}{
 
 The download happens only when you call \code{cuplyr_install()}. Nothing is
 downloaded when cuplyr is loaded, on first use, when the package is
 installed, or by \verb{R CMD check}, and the examples are not run. Calling the
-function is the consent: it asks no question.
+function is the consent: it asks no question. A source build downloads
+nothing at all.
 }
 
 \section{Where the files go}{
@@ -63,6 +78,33 @@ the project's release page. The same size and sha256 checks apply, so a
 mirror cannot change what is installed. Plain \verb{http://} is refused.
 }
 
+\section{Building the binding from source}{
+
+\code{cuplyr_install(source = TRUE, prefix = )} compiles the binding from the
+C++ sources that ship with the package against the RAPIDS headers and
+libraries in \code{prefix}: a conda or pixi environment with libcudf, librmm and
+the CUDA compiler and headers, or any prefix laid out like one. \code{prefix}
+defaults to the active conda environment (\code{CONDA_PREFIX}). It needs a C++
+compiler, \code{make} and Linux (any CPU, any glibc); it needs no published
+binding and no runtime lock row, so it is the way out for an R version or
+platform that has no prebuilt binding. The compile takes several minutes.
+
+The build is made in a scratch directory in the cache and its log is kept
+in the result; when it fails the error shows the end of the log and where
+the whole log was saved, and nothing is installed. The finished binding is
+test-loaded in a separate R process and checked against the routines this
+version of cuplyr expects, like a downloaded one, and goes to
+\verb{source-builds-v1/<platform>/r-<R version>/<source id>/} in the cache.
+cuplyr loads it when the package carries no binding of its own and
+\code{CUPLYR_BINDING} is unset, before the managed runtime
+(\code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}\verb{$binding_source} is \code{"source"}). It links to the
+libraries in \code{prefix}, which must stay where they are. There is one build per
+R version and version of the sources: building against another \code{prefix}
+replaces it, and calling again with the same \code{prefix} builds nothing unless
+\code{reinstall = TRUE}. Upgrading cuplyr needs a new build;
+\code{\link[=cuplyr_cache_clean]{cuplyr_cache_clean()}} removes builds no installed cuplyr uses.
+}
+
 \examples{
 \dontrun{
 cuplyr_install()
@@ -70,6 +112,9 @@ cuplyr_install()
 # from a local mirror, into a chosen cache
 Sys.setenv(CUPLYR_CACHE_DIR = "/data/cuplyr-cache")
 cuplyr_install(mirror = "file:///data/wheels")
+
+# build the binding against a RAPIDS environment you already have
+cuplyr_install(source = TRUE, prefix = "~/miniforge3/envs/rapids")
 }
 }
 \seealso{

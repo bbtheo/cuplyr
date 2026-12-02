@@ -18,7 +18,7 @@ pixi global install rattler-build
 | `recipe.yaml` | The recipe (rattler-build, recipe schema v1). |
 | `variants.yaml` | The RAPIDS series (`rapids_version`), the CUDA major (`cuda_version`), and the C standard library and compiler versions to build with. |
 | `build.sh` | The recipe's build script. Uses no network and ignores the builder's R startup files. |
-| `test-package.R` | The package test: loads cuplyr and checks that libcudf and librmm resolve. Needs no GPU. |
+| `test-package.R` | The package test: loads cuplyr, checks that it loads its own binding (`cuplyr_backend_info()$binding_source` is `"package"`) and that libcudf and librmm resolve. Needs no GPU. |
 
 ## What the package contains
 
@@ -30,6 +30,14 @@ build, 26.10 by default. cuplyr itself supports 26.02 and later, so to also
 build 26.02, add `"26.02"` to `rapids_version` (quoted: unquoted, 26.10 is the
 number 26.1) or pass `--variant rapids_version=26.02`. `configure` rejects an
 older series.
+
+The package carries its GPU binding as `binding/cuplyr.so`, built by
+`build.sh` against the RAPIDS libraries in the environment. cuplyr's loader
+takes that file before anything in the user's cache, so
+`cuplyr_backend_info()$binding_source` is `"package"` and nothing is ever
+downloaded: `cuplyr_install()` is not needed (and not meant) for this package.
+The package test checks exactly that: it unsets `CUPLYR_BINDING`, loads cuplyr
+and stops unless the binding in use is the packaged one.
 
 The version comes from `context.version` in `recipe.yaml`; a test keeps it
 equal to `Version` in `DESCRIPTION`, so change them together when the version
@@ -86,8 +94,10 @@ rattler-build build --recipe conda/recipe.yaml -m conda/variants.yaml \
   -c rapidsai -c conda-forge -c nvidia --output-dir <dir>
 ```
 
-No GPU is needed. The package test runs at the end of the build, and the
-package is written to `<dir>/linux-64/`.
+No GPU is needed. The package test (`test-package.R`, which reports the
+packaged binding) runs at the end of the build, and the package is written to
+`<dir>/linux-64/`. Building the package is a maintainers' step: nothing in the
+repository's test suite runs it.
 
 `build.sh` sets `R_ENVIRON_USER`, `R_PROFILE_USER` and `R_MAKEVARS_USER` to
 `/dev/null`, so R reads no `~/.Renviron`, `~/.Rprofile` or `~/.R/Makevars`.

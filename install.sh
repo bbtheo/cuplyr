@@ -111,7 +111,9 @@ detect_method() {
 # --- Clone source if needed ---
 SRC_DIR=""
 ensure_source() {
-  if [ -f "DESCRIPTION" ] && [ -f "configure" ]; then
+  # the binding's configure lives in inst/binding (#178); a tree with the old
+  # top-level one counts too
+  if [ -f "DESCRIPTION" ] && { [ -f "inst/binding/configure" ] || [ -f "configure" ]; }; then
     SRC_DIR="$(pwd)"
     return
   fi
@@ -119,6 +121,35 @@ ensure_source() {
   log "Cloning cuplyr (ref: $REF)..."
   SRC_DIR="$(mktemp -d)/cuplyr"
   run git clone --depth 1 -b "$REF" https://github.com/bbtheo/cuplyr.git "$SRC_DIR"
+}
+
+# Where the binding is configured and built: inst/binding, or the top level of a
+# tree that still has its configure there (which has nothing to make: the
+# package's own install compiles it).
+binding_dir() {
+  if [ ! -f "$SRC_DIR/inst/binding/configure" ] && [ -f "$SRC_DIR/configure" ]; then
+    echo "$SRC_DIR"
+  else
+    echo "$SRC_DIR/inst/binding"
+  fi
+}
+
+# Configure and make the binding, then install the package, which carries
+# cuplyr.so as binding/cuplyr.so. Expects the environment configure needs.
+build_and_install() {
+  local bdir
+  bdir="$(binding_dir)"
+
+  log "Configuring the cuplyr binding..."
+  (cd "$bdir" && run ./configure)
+
+  if [ "$bdir" != "$SRC_DIR" ]; then
+    log "Building the cuplyr binding..."
+    (cd "$bdir" && run make R_BIN="$(command -v R)")
+  fi
+
+  log "Installing cuplyr..."
+  (cd "$SRC_DIR" && run R CMD INSTALL .)
 }
 
 # --- Install via pixi ---
@@ -241,7 +272,12 @@ install_conda() {
   # Dry-run path: print intended commands and exit before filesystem checks.
   if $DRY_RUN; then
     echo "[dry-run] $conda_cmd $verb -y -p \"$prefix\" ${channel_args[*]} ${rapids_pkgs[*]} ${cuda_pkgs[*]}"
-    echo "[dry-run] (cd \"$SRC_DIR\" && CONDA_PREFIX=\"$prefix\" ./configure)"
+    local bdir
+    bdir="$(binding_dir)"
+    echo "[dry-run] (cd \"$bdir\" && CONDA_PREFIX=\"$prefix\" ./configure)"
+    if [ "$bdir" != "$SRC_DIR" ]; then
+      echo "[dry-run] (cd \"$bdir\" && make)"
+    fi
     echo "[dry-run] (cd \"$SRC_DIR\" && R CMD INSTALL .)"
     return
   fi
@@ -308,21 +344,33 @@ install_conda() {
     ldconfig 2>/dev/null || vlog "Warning: Could not run ldconfig (may need sudo)"
   fi
 
-  log "Configuring cuplyr..."
-  cd "$SRC_DIR"
-  run ./configure
-
-  # Cloud: patch Makevars to prepend conda lib and driver RUNPATH
-  if [ -n "$driver_lib" ] && [ -f "src/Makevars" ]; then
-    log "Patching Makevars for cloud library paths..."
-    # Prepend conda lib (libstdc++) and driver lib (libcuda.so.1) to RUNPATH
-    sed -i.bak "s|^PKG_LIBS=|PKG_LIBS=-Wl,--enable-new-dtags -Wl,-rpath,$prefix/lib -Wl,-rpath,$driver_lib |" src/Makevars
-    # Clean stale build artifacts to force relink
-    rm -f src/*.o src/*.so 2>/dev/null || true
+  # Cloud: configure, then patch the binding's Makevars to prepend conda lib and
+  # driver RUNPATH before it is built
+  if [ -n "$driver_lib" ]; then
+    local bdir
+    bdir="$(binding_dir)"
+    log "Configuring the cuplyr binding..."
+    (cd "$bdir" && run ./configure)
+    if [ -f "$bdir/src/Makevars" ]; then
+      log "Patching Makevars for cloud library paths..."
+      # Prepend conda lib (libstdc++) and driver lib (libcuda.so.1) to RUNPATH
+      # (no `sed -i.bak`: a Makevars.bak would be installed with the sources and
+      # break their hash)
+      sed "s|^PKG_LIBS=|PKG_LIBS=-Wl,--enable-new-dtags -Wl,-rpath,$prefix/lib -Wl,-rpath,$driver_lib |" \
+        "$bdir/src/Makevars" > "$bdir/src/Makevars.new" \
+        && mv "$bdir/src/Makevars.new" "$bdir/src/Makevars"
+      # Clean stale build artifacts to force relink
+      rm -f "$bdir"/src/*.o "$bdir"/src/*.so 2>/dev/null || true
+    fi
+    if [ "$bdir" != "$SRC_DIR" ]; then
+      log "Building the cuplyr binding..."
+      (cd "$bdir" && run make R_BIN="$(command -v R)")
+    fi
+    log "Installing cuplyr..."
+    (cd "$SRC_DIR" && run R CMD INSTALL .)
+  else
+    build_and_install
   fi
-
-  log "Building cuplyr..."
-  run R CMD INSTALL .
 }
 
 # --- Install via system ---
@@ -330,19 +378,18 @@ install_system() {
   log "Installing from system dependencies..."
 
   if $DRY_RUN; then
-    echo "[dry-run] (cd \"$SRC_DIR\" && ./configure)"
+    local bdir
+    bdir="$(binding_dir)"
+    echo "[dry-run] (cd \"$bdir\" && ./configure)"
+    if [ "$bdir" != "$SRC_DIR" ]; then
+      echo "[dry-run] (cd \"$bdir\" && make)"
+    fi
     echo "[dry-run] (cd \"$SRC_DIR\" && R CMD INSTALL .)"
     return
   fi
 
   # configure searches for CUDA and explains what is missing.
-  cd "$SRC_DIR"
-
-  log "Configuring cuplyr..."
-  run ./configure
-
-  log "Building cuplyr..."
-  run R CMD INSTALL .
+  build_and_install
 }
 
 # --- Main ---

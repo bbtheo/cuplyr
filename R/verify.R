@@ -12,8 +12,8 @@
 #'   \item{gpu_available}{Logical: GPU detected and accessible}
 #'   \item{gpu_name}{Character: GPU model name, or `NA`}
 #'   \item{binding_source}{Character: where the GPU binding was loaded from
-#'     (`"CUPLYR_BINDING"`, `"package"` or `"managed"`, see
-#'     [cuplyr_backend_info()]), or `NA`}
+#'     (`"CUPLYR_BINDING"`, `"package"`, `"source"` (a source build) or
+#'     `"managed"`, see [cuplyr_backend_info()]), or `NA`}
 #'   \item{libcudf_version}{Character: the libcudf version cuplyr was built
 #'     against (such as `"26.10.2"`), or `NA` when it is unknown}
 #'   \item{roundtrip_ok}{Logical: data round-trip succeeded}
