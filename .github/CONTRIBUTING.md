@@ -142,11 +142,22 @@ The performance baseline comes from the maintainer's GPU, so your own
 maintainer posts the failing tests or benchmarks on the pull request.
 
 Every pull request, drafts included, also runs `R CMD check --as-cran` on
-GitHub Actions: Linux with R release and R devel, and macOS. These runs have
-no GPU and no network, the way a CRAN machine would check the package. They
-must finish with no errors, no warnings and no notes beyond the two the
-package is known to have. `tools/check --no-gpu --as-cran` runs the same
-check locally.
+GitHub Actions: Linux with R release and R devel, and macOS. These runs have no
+GPU and nothing native installed, and the package is built and checked with the
+network cut off (the dependencies are installed first, with the network on).
+They must finish with no errors, no warnings and no notes beyond the two the
+package is known to have; a script reads the check log to enforce that.
+
+They differ from the check CRAN runs. They skip the PDF manual (`--no-manual`),
+so the Rd files are not validated as HTML, and they switch off the remote part
+of CRAN's incoming check (URL validity, what CRAN already holds under this
+name), because that part needs the network. Run `urlchecker::url_check()`
+before a release; it finds the links that have moved.
+
+`tools/check --no-gpu --as-cran` is the closest local equivalent: the same
+check, but with the network on and without the script that reads the log. To
+judge a log yourself, run
+`Rscript .github/scripts/check-log.R <dir>/cuplyr.Rcheck/00check.log`.
 
 You can contribute without a GPU. Say so in the pull request and a maintainer
 runs the tests for you. This takes longer.
@@ -216,7 +227,7 @@ You need Linux, an NVIDIA GPU with compute capability 7.5 (Turing) or
 newer, a system CUDA toolkit (`inst/binding/configure` accepts 12.2 or newer, but
 RAPIDS 26.x is tested with CUDA 13, which pixi and the installers use; it
 finds the toolkit through `CUDA_HOME` or `/usr/local/cuda`), and
-[pixi](https://pixi.sh). pixi installs R, RAPIDS libcudf and every R package
+[pixi](https://pixi.prefix.dev/). pixi installs R, RAPIDS libcudf and every R package
 into the project directory. The default pixi environment is RAPIDS 26.10, the
 series cuplyr is developed, tested and gated on. It carries no CUDA compiler:
 `nvcc` and the CUDA headers come from the system toolkit.

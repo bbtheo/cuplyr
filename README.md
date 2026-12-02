@@ -7,7 +7,7 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bbtheo/cuplyr-material/blob/main/notebooks/try-cuplyr-colab.ipynb)
 <!-- badges: end -->
 
-cuplyr runs dplyr code on an NVIDIA GPU. It is a dplyr backend, like dbplyr, built on [RAPIDS cuDF](https://github.com/rapidsai/cudf). Upload a data frame with `tbl_gpu()`, use the dplyr verbs you already know, and `collect()` the result back into R.
+cuplyr runs dplyr code on an NVIDIA GPU. It is a dplyr backend, like dbplyr, built on [RAPIDS cuDF](https://github.com/NVIDIA/cudf). Upload a data frame with `tbl_gpu()`, use the dplyr verbs you already know, and `collect()` the result back into R.
 
 ```r
 library(cuplyr)
@@ -186,4 +186,4 @@ If something is wrong, `check_deps()` lists what is missing. `diagnostics()` pri
 
 ## Acknowledgments
 
-cuplyr is built on [RAPIDS cuDF](https://rapids.ai/), NVIDIA's open-source GPU data frame library, by the RAPIDS team.
+cuplyr is built on [RAPIDS cuDF](https://developer.nvidia.com/topics/ai/data-science/cuda-x-for-data-science), NVIDIA's open-source GPU data frame library, by the RAPIDS team.

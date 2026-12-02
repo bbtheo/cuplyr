@@ -34,7 +34,7 @@
 #' 3. If CUDA and cuDF are already available, use system
 #'
 #' **pixi**: Runs `pixi run install` which handles everything.
-#' Requires [pixi](https://pixi.sh) to be installed.
+#' Requires [pixi](https://pixi.prefix.dev/) to be installed.
 #'
 #' **conda**: Installs RAPIDS 26.10 for CUDA 13, with the CUDA compiler and
 #' headers, into a conda environment, then configures and builds cuplyr
