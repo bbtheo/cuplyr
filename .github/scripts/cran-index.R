@@ -13,7 +13,10 @@
 # local directories (the BioC ones are empty). Setting R_REPOSITORIES to that
 # file makes tools:::.get_standard_repository_URLs(), and so every R process
 # of the check, use it (utils:::.get_repositories() honours the variable).
-# Base R only.
+# <dir>/Rprofile sets options(repos) to the same local CRAN: the dependency-cycle
+# check reads getOption("repos"), which setup-r points at a package manager on
+# the network. R_PROFILE_USER=<dir>/Rprofile makes the R processes of the check
+# use it. Base R only.
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) != 1L) stop("usage: cran-index.R <dir>")
@@ -35,9 +38,24 @@ cran <- file.path(dir, "cran")
 cran_url <- "https://cloud.r-project.org"
 src <- file.path(cran, "src", "contrib")
 dir.create(src, recursive = TRUE, showWarnings = FALSE)
+# A required job must not go red on one CDN hiccup: three attempts, a pause
+# between them.
+download_retry <- function(url, dest, attempts = 3L, pause = 10) {
+  for (i in seq_len(attempts)) {
+    ok <- tryCatch(
+      identical(utils::download.file(url, dest, mode = "wb", quiet = TRUE), 0L),
+      error = function(e) FALSE, warning = function(w) FALSE
+    )
+    if (ok) return(invisible(TRUE))
+    if (i < attempts) {
+      message("download of ", url, " failed (attempt ", i, " of ", attempts, "); retrying")
+      Sys.sleep(pause)
+    }
+  }
+  stop("could not download ", url, " after ", attempts, " attempts")
+}
 for (f in c("PACKAGES", "PACKAGES.gz", "PACKAGES.rds")) {
-  utils::download.file(paste0(cran_url, "/src/contrib/", f), file.path(src, f),
-                       mode = "wb", quiet = TRUE)
+  download_retry(paste0(cran_url, "/src/contrib/", f), file.path(src, f))
 }
 for (d in contrib_dirs(paste0("file://", cran))) {
   if (identical(normalizePath(d, mustWork = FALSE), normalizePath(src))) next
@@ -74,6 +92,10 @@ for (b in bioc) lines <- set_url(lines, b, paste0("file://", file.path(dir, b)))
 out <- file.path(dir, "repositories")
 writeLines(lines, out)
 
+# The profile: options(repos) at the local CRAN, read after Rprofile.site.
+profile <- file.path(dir, "Rprofile")
+writeLines(sprintf('options(repos = c(CRAN = "file://%s"))', cran), profile)
+
 # Prove it from the reader's side, the way the check will use it.
 Sys.setenv(R_REPOSITORIES = out)
 repos <- tools:::.get_standard_repository_URLs()
@@ -82,3 +104,13 @@ if (!"dplyr" %in% rownames(avail) || "polars" %in% rownames(avail)) {
   stop("the offline index does not look like CRAN's: ", nrow(avail), " packages")
 }
 cat("offline CRAN index:", nrow(avail), "packages;", out, "\n")
+
+# And that a fresh R process, started with the profile, sees the local CRAN.
+seen <- system2(file.path(R.home("bin"), "R"),
+                c("--no-echo", "--no-restore", "-e", shQuote("cat(getOption('repos'))")),
+                stdout = TRUE, stderr = FALSE,
+                env = paste0("R_PROFILE_USER=", profile))
+if (!identical(seen, paste0("file://", cran))) {
+  stop("R_PROFILE_USER did not set options(repos): a fresh R sees '", paste(seen, collapse = " "), "'")
+}
+cat("options(repos) in a fresh R with R_PROFILE_USER:", seen, "\n")

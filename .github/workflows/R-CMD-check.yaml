@@ -1,12 +1,17 @@
 # R CMD check --as-cran on every pull request and on main: Linux (R release and
 # R devel) and macOS (R release). No GPU, nothing native, and no network while
-# the package is built and checked, as on a CRAN machine.
+# the package is built and checked.
 #
 # Dependencies come first, with the network on: pak into R_LIBS_USER, which is
 # cached. Then the network is cut (.github/scripts/offline.sh proves it) and
 # `R CMD build` and `R CMD check` run inside the cut. .github/scripts/check-log.R
 # judges the log: R CMD check exits non-zero only on an ERROR, but warnings and
 # unexplained notes must fail too.
+#
+# What differs from the check CRAN runs: --no-manual (no PDF manual, no HTML
+# validation of the Rd files), no remote part of the incoming checks (URL
+# validity, versions already on CRAN: CRAN's side, `urlchecker::url_check()`
+# before a release) and no system-clock check. Both of those need the network.
 #
 # Not r-lib/actions/setup-r-dependencies: it nests quarto-dev/quarto-actions,
 # which the repository's allowed-actions policy rejects for the whole workflow.
@@ -30,24 +35,27 @@ jobs:
   R-CMD-check:
     name: ${{ matrix.config.os }} (${{ matrix.config.r }})
     runs-on: ${{ matrix.config.os }}
-    # The first run on R devel builds packages from source.
-    timeout-minutes: 90
+    # Warm runs take 6 to 10 minutes and a cold release run about 12. A cold
+    # R devel run builds packages from source and spends about 75 minutes on the
+    # dependencies (duckdb alone about 53), so devel gets a long limit. The
+    # dependency step has its own, shorter limit: when it runs out, the library
+    # built so far is saved ("Save the R packages built so far") and the next
+    # run carries on from it, so a cold build can't leave a required check
+    # permanently red.
+    timeout-minutes: ${{ matrix.config.timeout }}
     strategy:
       fail-fast: false
       matrix:
         config:
-          - {os: ubuntu-latest, r: release}
-          - {os: ubuntu-latest, r: devel}
-          - {os: macos-latest, r: release}
+          - {os: ubuntu-latest, r: release, timeout: 45, deps_timeout: 30}
+          - {os: ubuntu-latest, r: devel, timeout: 150, deps_timeout: 120}
+          - {os: macos-latest, r: release, timeout: 45, deps_timeout: 30}
     env:
       CHECK_R: ${{ matrix.config.r }}
-      # Both need the network; CRAN runs them on its side.
+      # Both need the network; CRAN runs the first on its side, and the second
+      # asks a time server (setup-r sets it too).
       _R_CHECK_CRAN_INCOMING_REMOTE_: "false"
-      _R_CHECK_FUTURE_FILE_TIMESTAMPS_: "false"
       _R_CHECK_SYSTEM_CLOCK_: "false"
-      # These need `tidy` and V8, which a runner may not have; CRAN runs them.
-      _R_CHECK_RD_VALIDATE_RD2HTML_: "false"
-      _R_CHECK_RD_MATH_RENDERING_: "false"
 
     steps:
       - uses: actions/checkout@v4
@@ -62,6 +70,12 @@ jobs:
         if: runner.os == 'macOS'
         run: sandbox-exec -p '(version 1)(allow default)' true
 
+      # The cut itself, with a command that does nothing: the proof it prints is
+      # the one the build and the check print later.
+      - name: Check the cut works
+        shell: bash
+        run: .github/scripts/offline.sh true
+
       - uses: r-lib/actions/setup-pandoc@v2
 
       - uses: r-lib/actions/setup-r@v2
@@ -69,40 +83,41 @@ jobs:
           r-version: ${{ matrix.config.r }}
           use-public-rspm: true
 
-      - name: R version for the cache key
-        id: rver
+      # The cache key names the runner image and R's major.minor. The image
+      # comes from ImageOS (or os-release) in the shell: the `env` context of
+      # an expression doesn't hold variables the runner itself sets. Binary
+      # packages are built per distribution, so a library made on one Ubuntu
+      # must not be restored on another.
+      - name: Runner image and R version for the cache key
+        id: key
         shell: bash
         run: |
           echo "mm=$(Rscript -e 'cat(R.version$major, sub("[.].*", "", R.version$minor), sep = ".")')" >> "$GITHUB_OUTPUT"
-
-      # Keyed on the system, R major.minor and DESCRIPTION; an older entry for
-      # the same R is a fine start (pak only adds what is missing). Restore and
-      # save are separate steps: the save sits right after the dependencies, so
-      # the library is kept whatever the check does (a single actions/cache step
-      # saves in its post step, which is skipped when the job fails, and R devel
-      # compiles for about an hour). A cache made on a pull-request branch is
-      # visible only to that branch; other pull requests start from main's
-      # cache, so the first run on main after a DESCRIPTION change is the slow
-      # one.
-      - name: Restore R packages
-        id: cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.R_LIBS_USER }}
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.rver.outputs.mm }}-${{ hashFiles('DESCRIPTION') }}
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.rver.outputs.mm }}-
+          image="${ImageOS:-}"
+          if [ -z "$image" ] && [ -r /etc/os-release ]; then
+            image="$(. /etc/os-release; echo "$ID$VERSION_ID")"
+          fi
+          if [ -z "$image" ] && command -v sw_vers >/dev/null 2>&1; then
+            image="macos$(sw_vers -productVersion | cut -d. -f1)"
+          fi
+          echo "image=${image:-$(uname -s)}" >> "$GITHUB_OUTPUT"
 
       # pak comes from the r-lib binary repo into its own library, outside
-      # R_LIBS_USER (so it is not cached and not seen by the check). All of
-      # Imports and Suggests go to R_LIBS_USER. On R devel a Suggests package
-      # that can't be built is skipped, and the check then doesn't insist on it.
-      - name: Install dependencies with pak
+      # R_LIBS_USER (so it is not cached and not seen by the check). It resolves
+      # the dependencies of DESCRIPTION to exact versions in .github/pkg.lock
+      # (.github is buildignored). The cache is keyed on that resolution, so a
+      # new release of any dependency makes a new key; the older library still
+      # restores (restore-keys) and only what moved is rebuilt.
+      #
+      # pak also takes the system requirements of the package it reads, and this
+      # package's SystemRequirements name the GPU toolkit. The dependencies are
+      # read from a copy of DESCRIPTION without that field: the system libraries
+      # of the dependencies are still set up.
+      - name: Resolve the dependencies with pak
         shell: Rscript {0}
         run: |
           pak_lib <- file.path(Sys.getenv("RUNNER_TEMP"), "pak")
-          lib <- Sys.getenv("R_LIBS_USER")
           dir.create(pak_lib, recursive = TRUE, showWarnings = FALSE)
-          dir.create(lib, recursive = TRUE, showWarnings = FALSE)
           install.packages("pak", lib = pak_lib, repos = sprintf(
             "https://r-lib.github.io/p/pak/stable/%s/%s/%s",
             .Platform$pkgType, R.Version()$os, R.Version()$arch))
@@ -110,17 +125,75 @@ jobs:
           # has to be on the path before the first pak call.
           .libPaths(c(pak_lib, .libPaths()))
           devel <- identical(Sys.getenv("CHECK_R"), "devel")
-          # pak also takes the system requirements of the package it reads, and
-          # this package's SystemRequirements name the GPU toolkit. Read the
-          # dependencies from a copy of DESCRIPTION without that field: the
-          # system libraries of the dependencies are still set up.
           dcf <- read.dcf("DESCRIPTION")
           dcf <- dcf[, colnames(dcf) != "SystemRequirements", drop = FALSE]
           deps_dir <- file.path(Sys.getenv("RUNNER_TEMP"), "deps")
           dir.create(deps_dir, showWarnings = FALSE)
           write.dcf(dcf, file.path(deps_dir, "DESCRIPTION"))
+          lock <- file.path(Sys.getenv("GITHUB_WORKSPACE"), ".github", "pkg.lock")
+          key <- file.path(Sys.getenv("GITHUB_WORKSPACE"), ".github", "pkg.lock.key")
+          # `deps::.` from inside deps_dir: the lockfile then holds no
+          # machine-specific path. The resolution runs against an explicitly
+          # empty library (pak 0.11's `lib = NULL` is the first library on
+          # .libPaths(), not an empty one), so the lockfile always names the
+          # newest versions and never the ones a library on this runner holds.
+          empty_lib <- file.path(Sys.getenv("RUNNER_TEMP"), "empty-lib")
+          dir.create(empty_lib, showWarnings = FALSE)
+          old <- setwd(deps_dir)
           ok <- tryCatch({
-            pak::local_install_deps(deps_dir, lib = lib, dependencies = TRUE, upgrade = FALSE)
+            pak::lockfile_create("deps::.", lockfile = lock, lib = empty_lib, dependencies = TRUE)
+            TRUE
+          }, error = function(e) {
+            if (!devel) stop(e)
+            cat("::warning::the dependencies of R devel did not resolve (",
+                conditionMessage(e), "); the cache is keyed by the week instead\n", sep = "")
+            FALSE
+          })
+          setwd(old)
+          # The cache key hashes the lockfile without the lines that change
+          # with the R build (R devel's revision moves daily; the key already
+          # holds R's major.minor and the image).
+          if (ok) {
+            lines <- readLines(lock)
+            writeLines(lines[!grepl('^  "(os|r_version)": ', lines)], key)
+          } else {
+            unlink(lock)
+            writeLines(format(Sys.Date(), "%G-W%V"), key)
+          }
+
+      - name: Restore R packages
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.R_LIBS_USER }}
+          key: ${{ runner.os }}-${{ steps.key.outputs.image }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.key.outputs.mm }}-${{ hashFiles('.github/pkg.lock.key') }}
+          restore-keys: ${{ runner.os }}-${{ steps.key.outputs.image }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.key.outputs.mm }}-
+
+      # The step stops at its own limit, inside the job's, so the cache is saved
+      # even when a cold build on R devel doesn't finish (the second step after
+      # this one). On R devel a Suggests package that can't be built is skipped, and
+      # the check then doesn't insist on it; the step says which ones.
+      - name: Install dependencies with pak
+        id: deps
+        timeout-minutes: ${{ matrix.config.deps_timeout }}
+        shell: Rscript {0}
+        run: |
+          pak_lib <- file.path(Sys.getenv("RUNNER_TEMP"), "pak")
+          lib <- Sys.getenv("R_LIBS_USER")
+          dir.create(lib, recursive = TRUE, showWarnings = FALSE)
+          .libPaths(c(pak_lib, lib, .libPaths()))
+          devel <- identical(Sys.getenv("CHECK_R"), "devel")
+          deps_dir <- file.path(Sys.getenv("RUNNER_TEMP"), "deps")
+          lock <- file.path(Sys.getenv("GITHUB_WORKSPACE"), ".github", "pkg.lock")
+          # A restored library may hold a package that a stopped run left half
+          # installed (or a 00LOCK directory): drop anything without its
+          # metadata, pak then installs it again.
+          for (d in list.dirs(lib, recursive = FALSE)) {
+            if (!file.exists(file.path(d, "Meta", "package.rds"))) unlink(d, recursive = TRUE)
+          }
+          ok <- tryCatch({
+            if (!file.exists(lock)) stop("no lockfile")
+            pak::lockfile_install(lock, lib = lib)
             TRUE
           }, error = function(e) {
             if (!devel) stop(e)
@@ -129,12 +202,12 @@ jobs:
             FALSE
           })
           if (!ok) {
-            pak::local_install_deps(deps_dir, lib = lib, upgrade = FALSE,
+            pak::local_install_deps(deps_dir, lib = lib, upgrade = TRUE,
                                     dependencies = c("Depends", "Imports", "LinkingTo"))
             desc <- read.dcf("DESCRIPTION", fields = "Suggests")[1, 1]
             sugg <- trimws(sub("\\(.*$", "", strsplit(desc, ",")[[1]]))
             for (p in sugg[nzchar(sugg)]) {
-              tryCatch(pak::pkg_install(p, lib = lib, upgrade = FALSE),
+              tryCatch(pak::pkg_install(p, lib = lib, upgrade = TRUE),
                        error = function(e) cat("::warning::skipped Suggests ", p, "\n", sep = ""))
             }
           }
@@ -149,18 +222,33 @@ jobs:
           missing <- sugg[!vapply(sugg, requireNamespace, logical(1), quietly = TRUE)]
           if (length(missing)) {
             if (!devel) stop("Suggests not available: ", paste(missing, collapse = ", "))
+            cat("::warning::R devel: these Suggests packages are missing or don't load, ",
+                "so the check doesn't insist on them (_R_CHECK_FORCE_SUGGESTS_=false): ",
+                paste(missing, collapse = ", "), "\n", sep = "")
             cat("_R_CHECK_FORCE_SUGGESTS_=false\n",
                 file = Sys.getenv("GITHUB_ENV"), append = TRUE)
           }
 
-      # Saved before the network is cut and the check runs. Skipped on an exact
-      # hit, where there is nothing new to store.
+      # Saved before the network is cut and the check runs, so the library is
+      # kept whatever the check does. Skipped on an exact hit: that key holds
+      # exactly these versions already.
       - name: Save R packages
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.deps.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.R_LIBS_USER }}
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # A cold R devel build can run past the dependency step's limit. What it
+      # built is saved under its own key (the run id), and the next run restores
+      # it by prefix and carries on: a cache entry can't be overwritten, so the
+      # primary key is kept for a library that is complete.
+      - name: Save the R packages built so far
+        if: always() && (steps.deps.outcome == 'failure' || steps.deps.outcome == 'cancelled')
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.R_LIBS_USER }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}-partial-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Nothing of the GPU stack may be on the runner (the dependency step
       # must not have pulled it in); the script prints what it looked for.
@@ -169,13 +257,15 @@ jobs:
         run: .github/scripts/no-gpu-stack.sh
 
       # CRAN's package index, as a local repository, for the check's lookup of
-      # the names used in tests (see the script). R_REPOSITORIES points every R
-      # process of the next steps at it.
+      # the names used in tests and its dependency-cycle check (see the script).
+      # R_REPOSITORIES and R_PROFILE_USER point every R process of the next
+      # steps at it, so none of them tries RSPM or CRAN inside the cut.
       - name: Fetch CRAN's package index for the offline check
         shell: bash
         run: |
           Rscript .github/scripts/cran-index.R "$RUNNER_TEMP/cran-index"
           echo "R_REPOSITORIES=$RUNNER_TEMP/cran-index/repositories" >> "$GITHUB_ENV"
+          echo "R_PROFILE_USER=$RUNNER_TEMP/cran-index/Rprofile" >> "$GITHUB_ENV"
 
       - name: Build the package without a network
         shell: bash
@@ -184,6 +274,11 @@ jobs:
           cd "$RUNNER_TEMP/build"
           "$GITHUB_WORKSPACE/.github/scripts/offline.sh" R CMD build "$GITHUB_WORKSPACE"
           ls -l
+
+      # The tarball must carry no binding either.
+      - name: Check the built package has no binding
+        shell: bash
+        run: .github/scripts/no-gpu-stack.sh "$RUNNER_TEMP"/build/cuplyr_*.tar.gz
 
       - name: R CMD check --as-cran without a network
         shell: bash

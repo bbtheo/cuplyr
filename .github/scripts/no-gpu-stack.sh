@@ -2,6 +2,10 @@
 # Fail if any part of the GPU stack is on this machine or in this checkout.
 # The CRAN-style check must run where none of it exists, so a green run proves
 # the package builds and checks without it. Prints what it looked for.
+#
+#   .github/scripts/no-gpu-stack.sh [built-tarball.tar.gz]
+#
+# With a tarball, its file list is checked too: a binding must not ship in it.
 set -u
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -17,10 +21,23 @@ if command -v nvcc >/dev/null 2>&1; then report "nvcc at $(command -v nvcc)"; fi
 echo "- CUPLYR_BINDING in the environment"
 if [ -n "${CUPLYR_BINDING:-}" ]; then report "CUPLYR_BINDING=$CUPLYR_BINDING"; fi
 
-echo "- binding/cuplyr.so in the checkout"
-for f in "$root"/binding/cuplyr.so "$root"/binding/cuplyr.dylib; do
+# The binding is built at inst/binding/ in a checkout; binding/ is the layout
+# of an installed package (and of the unpacked tarball).
+echo "- binding/cuplyr.so in the checkout (inst/binding/, binding/)"
+for f in "$root"/inst/binding/cuplyr.so "$root"/inst/binding/cuplyr.dylib \
+         "$root"/binding/cuplyr.so "$root"/binding/cuplyr.dylib; do
   if [ -e "$f" ]; then report "$f"; fi
 done
+
+if [ $# -ge 1 ]; then
+  echo "- binding/cuplyr.* in the built tarball $(basename "$1")"
+  if [ ! -f "$1" ]; then
+    report "no such tarball: $1"
+  else
+    listed="$(tar -tzf "$1" 2>/dev/null | grep -E '(^|/)binding/cuplyr\.' || true)"
+    if [ -n "$listed" ]; then report "in the tarball:"; echo "$listed"; fi
+  fi
+fi
 
 if [ "$(uname -s)" = Linux ]; then
   echo "- linker cache: libcudart, libcuda.so, libcudf, librmm"

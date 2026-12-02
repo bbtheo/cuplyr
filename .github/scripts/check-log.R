@@ -5,8 +5,10 @@
 # R CMD check exits non-zero only on an ERROR, so the workflow reads the log.
 # A problem is any ERROR or WARNING, a log that is empty or has no `* DONE`
 # line (the check died), and any NOTE that is not one of the allowed NOTEs
-# below with only its allowed content. Base R only; sourcing this file defines
-# functions and runs nothing.
+# below with only its allowed content. The final `Status:` line is cross-checked:
+# an ERROR or WARNING count above zero, or more NOTEs than the log shows
+# headers for, means a problem this judge did not read. Base R only; sourcing
+# this file defines functions and runs nothing.
 
 # The NOTEs that are allowed, by the name of the check. `body_ok(lines)`
 # returns the lines of the NOTE body that are NOT allowed.
@@ -119,15 +121,32 @@ check_log_sections <- function(lines) {
   out
 }
 
+# The counts on the final `Status:` line: `Status: OK` is all zeros,
+# `Status: 1 ERROR, 2 WARNINGs, 3 NOTEs` names the ones that are there.
+# NULL when the log has no Status line.
+check_log_status_counts <- function(lines) {
+  st <- grep("^Status: ", lines, value = TRUE)
+  if (!length(st)) return(NULL)
+  st <- st[[length(st)]]
+  counts <- c(ERROR = 0L, WARNING = 0L, NOTE = 0L)
+  for (kind in names(counts)) {
+    m <- regmatches(st, regexec(paste0("([0-9]+) ", kind, "s?\\b"), st))[[1L]]
+    if (length(m)) counts[[kind]] <- as.integer(m[[2L]])
+  }
+  counts
+}
+
 # One element per problem, each naming its check. Empty means the log passes.
 check_log_problems <- function(lines) {
   lines <- sub("\\s+$", "", lines)
   if (!length(lines[nzchar(lines)])) return("the check log is empty")
   problems <- character()
-  if (!any(grepl("^\\* DONE", lines))) {
+  done <- any(grepl("^\\* DONE", lines))
+  if (!done) {
     problems <- c(problems, "the check log has no '* DONE' line: the check did not finish")
   }
-  for (s in check_log_sections(lines)) {
+  sections <- check_log_sections(lines)
+  for (s in sections) {
     if (is.na(s$status)) next
     if (s$status %in% c("ERROR", "WARNING")) {
       problems <- c(problems, sprintf("checking %s: %s", s$name, s$status))
@@ -143,6 +162,26 @@ check_log_problems <- function(lines) {
           problems <- c(problems, sprintf("checking %s: NOTE has content that is not allowed: %s",
                                           s$name, paste(trimws(left), collapse = " | ")))
         }
+      }
+    }
+  }
+  # The summary line is R's own count. If it counts more than the sections
+  # above show, a problem is in the log in a form this judge did not read.
+  if (done) {
+    counts <- check_log_status_counts(lines)
+    if (is.null(counts)) {
+      problems <- c(problems, "the check log has no 'Status:' line after '* DONE'")
+    } else {
+      seen_notes <- sum(vapply(sections, function(s) identical(s$status, "NOTE"), logical(1)))
+      if (counts[["ERROR"]] > 0L || counts[["WARNING"]] > 0L) {
+        problems <- c(problems, sprintf(
+          "the Status line counts %d ERROR(s) and %d WARNING(s)",
+          counts[["ERROR"]], counts[["WARNING"]]))
+      }
+      if (counts[["NOTE"]] > seen_notes) {
+        problems <- c(problems, sprintf(
+          "the Status line counts %d NOTE(s), the log shows %d: one was not read",
+          counts[["NOTE"]], seen_notes))
       }
     }
   }
