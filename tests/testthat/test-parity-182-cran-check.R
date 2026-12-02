@@ -218,6 +218,37 @@ test_that("the check is R CMD check --as-cran with the network cut on both syste
   expect_match(code, "pak::", fixed = TRUE)
 })
 
+test_that("the dependency cache follows new CRAN releases", {
+  code <- p182_workflow_code()
+  # Resolved versions decide the cache key; a stale library is upgraded.
+  expect_match(code, "pak::lockfile_create", fixed = TRUE)
+  expect_match(code, "pak::lockfile_install", fixed = TRUE)
+  expect_match(code, "hashFiles('.github/pkg.lock", fixed = TRUE)
+  expect_false(grepl("hashFiles('DESCRIPTION')", code, fixed = TRUE))
+  expect_false(grepl("upgrade\\s*=\\s*FALSE", code))
+})
+
+test_that("the job names to require on main don't depend on runs-on", {
+  wf <- p182_workflow()
+  job <- wf$jobs[[1]]
+  expect_false(grepl("matrix.config.os", job$name %||% "", fixed = TRUE))
+  names_seen <- vapply(p182_matrix_entries(wf), function(e) unname(e[["name"]] %||% NA_character_),
+                       character(1))
+  expect_setequal(names_seen, c("ubuntu-latest (release)", "ubuntu-latest (devel)",
+                                "macos-latest (release)"))
+})
+
+test_that("the moved links CRAN's URL check reported are gone", {
+  root <- p182_root()
+  files <- c(file.path(root, "README.md"),
+             dir(file.path(root, "man"), pattern = "[.]Rd$", full.names = TRUE))
+  txt <- unlist(lapply(files, readLines, warn = FALSE))
+  for (old in c("https://github.com/rapidsai/cudf", "https://pixi.sh",
+                "https://rapids.ai")) {
+    expect_false(any(grepl(old, txt, fixed = TRUE)), label = sprintf("%s is still linked", old))
+  }
+})
+
 test_that("the README badge points at the R CMD check workflow", {
   readme <- readLines(file.path(p182_root(), "README.md"), warn = FALSE)
   expect_false(any(grepl("install-matrix", readme, fixed = TRUE)))
@@ -340,6 +371,15 @@ test_that("a Status line that counts more than the log shows fails", {
   expect_true(length(env$check_log_problems(p182_log(status = "Status: 1 ERROR, 2 NOTEs"))) >= 1L)
   expect_true(length(env$check_log_problems(p182_log(status = "Status: 3 NOTEs"))) >= 1L)
   expect_identical(length(env$check_log_problems(p182_log(status = "Status: 2 NOTEs"))), 0L)
+  # Singular, as R prints one NOTE.
+  one <- p182_log(incoming = "* checking CRAN incoming feasibility ... OK",
+                  status = "Status: 1 NOTE")
+  expect_identical(length(env$check_log_problems(one)), 0L)
+  # A release version: the incoming check passes with a note to the CRAN
+  # maintainers, which is not a NOTE.
+  rel <- c("* checking CRAN incoming feasibility ... [3s/3s] Note_to_CRAN_maintainers",
+           paste0("Maintainer: ", p182_q("Theo Blauberg <theo.blauberg@outlook.com>")))
+  expect_identical(length(env$check_log_problems(p182_log(incoming = rel, status = "Status: 1 NOTE"))), 0L)
 })
 
 test_that("a truncated or empty log fails", {
