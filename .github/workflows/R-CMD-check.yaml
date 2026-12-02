@@ -33,32 +33,37 @@ concurrency:
 
 jobs:
   R-CMD-check:
-    name: ${{ matrix.config.os }} (${{ matrix.config.r }})
+    # The job names are what branch protection requires, so each matrix entry
+    # carries its own: moving `runs-on` to a pinned image must not rename them.
+    name: ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
-    # Warm runs take 6 to 10 minutes and a cold release run about 12. A cold
-    # R devel run builds packages from source and spends about 75 minutes on the
-    # dependencies (duckdb alone about 53), so devel gets a long limit. The
-    # dependency step has its own, shorter limit: when it runs out, the library
-    # built so far is saved ("Save the R packages built so far") and the next
-    # run carries on from it, so a cold build can't leave a required check
+    # Warm runs take 6 to 10 minutes. A cold release run takes up to about 40
+    # minutes, depending on how fast the runner's apt mirror is for the system
+    # libraries. A cold R devel run takes about 70 minutes: it builds packages
+    # from source, and duckdb alone is most of that. So devel gets a long limit.
+    # The dependency step has its own, shorter limit: when it runs out, the
+    # library built so far is saved ("Save the R packages built so far") and the
+    # next run carries on from it, so a cold build can't leave a required check
     # permanently red.
     timeout-minutes: ${{ matrix.config.timeout }}
     strategy:
       fail-fast: false
       matrix:
         config:
-          - {os: ubuntu-latest, r: release, timeout: 45, deps_timeout: 30}
-          - {os: ubuntu-latest, r: devel, timeout: 150, deps_timeout: 120}
-          - {os: macos-latest, r: release, timeout: 45, deps_timeout: 30}
+          - {name: ubuntu-latest (release), os: ubuntu-latest, r: release, timeout: 60, deps_timeout: 45}
+          - {name: ubuntu-latest (devel), os: ubuntu-latest, r: devel, timeout: 150, deps_timeout: 120}
+          - {name: macos-latest (release), os: macos-latest, r: release, timeout: 60, deps_timeout: 45}
     env:
       CHECK_R: ${{ matrix.config.r }}
+      # Part of every cache key: raise it to drop all saved libraries at once.
+      CACHE_VERSION: "1"
       # Both need the network; CRAN runs the first on its side, and the second
       # asks a time server (setup-r sets it too).
       _R_CHECK_CRAN_INCOMING_REMOTE_: "false"
       _R_CHECK_SYSTEM_CLOCK_: "false"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Fail in seconds, not after the dependencies, if this runner can't cut
       # the network (see .github/scripts/offline.sh).
@@ -83,16 +88,20 @@ jobs:
           r-version: ${{ matrix.config.r }}
           use-public-rspm: true
 
-      # The cache key names the runner image and R's major.minor. The image
-      # comes from ImageOS (or os-release) in the shell: the `env` context of
-      # an expression doesn't hold variables the runner itself sets. Binary
+      # The cache key names the runner image and R's version. The image comes
+      # from ImageOS (or os-release) in the shell: the `env` context of an
+      # expression doesn't hold variables the runner itself sets. Binary
       # packages are built per distribution, so a library made on one Ubuntu
-      # must not be restored on another.
+      # must not be restored on another. The R part is major.minor; on R devel
+      # it also holds the graphics engine version and the id of R's internals,
+      # as r-lib/actions/setup-r-dependencies keys its devel cache: R core
+      # changes those during the devel cycle, and a library compiled against
+      # the old ones must not be reused.
       - name: Runner image and R version for the cache key
         id: key
         shell: bash
         run: |
-          echo "mm=$(Rscript -e 'cat(R.version$major, sub("[.].*", "", R.version$minor), sep = ".")')" >> "$GITHUB_OUTPUT"
+          echo "mm=$(Rscript -e 'mm <- paste(R.version$major, sub("[.].*", "", R.version$minor), sep = "."); if (grepl("development", R.version.string)) { pdf(tempfile()); ge <- attr(recordPlot(), "engineVersion"); invisible(dev.off()); mm <- paste0(mm, "-ge", ge, "-iid", .Internal(internalsID())) }; cat(mm)')" >> "$GITHUB_OUTPUT"
           image="${ImageOS:-}"
           if [ -z "$image" ] && [ -r /etc/os-release ]; then
             image="$(. /etc/os-release; echo "$ID$VERSION_ID")"
@@ -133,10 +142,11 @@ jobs:
           lock <- file.path(Sys.getenv("GITHUB_WORKSPACE"), ".github", "pkg.lock")
           key <- file.path(Sys.getenv("GITHUB_WORKSPACE"), ".github", "pkg.lock.key")
           # `deps::.` from inside deps_dir: the lockfile then holds no
-          # machine-specific path. The resolution runs against an explicitly
-          # empty library (pak 0.11's `lib = NULL` is the first library on
-          # .libPaths(), not an empty one), so the lockfile always names the
-          # newest versions and never the ones a library on this runner holds.
+          # machine-specific path. The resolution runs against an empty
+          # library (`lib = NULL` means an empty temporary one, too; the
+          # directory is explicit so this doesn't rest on that default), so the
+          # lockfile always names the newest versions and never the ones a
+          # library on this runner holds.
           empty_lib <- file.path(Sys.getenv("RUNNER_TEMP"), "empty-lib")
           dir.create(empty_lib, showWarnings = FALSE)
           old <- setwd(deps_dir)
@@ -163,16 +173,18 @@ jobs:
 
       - name: Restore R packages
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.R_LIBS_USER }}
-          key: ${{ runner.os }}-${{ steps.key.outputs.image }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.key.outputs.mm }}-${{ hashFiles('.github/pkg.lock.key') }}
-          restore-keys: ${{ runner.os }}-${{ steps.key.outputs.image }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.key.outputs.mm }}-
+          key: v${{ env.CACHE_VERSION }}-${{ runner.os }}-${{ steps.key.outputs.image }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.key.outputs.mm }}-${{ hashFiles('.github/pkg.lock.key') }}
+          restore-keys: v${{ env.CACHE_VERSION }}-${{ runner.os }}-${{ steps.key.outputs.image }}-${{ runner.arch }}-${{ matrix.config.r }}-${{ steps.key.outputs.mm }}-
 
       # The step stops at its own limit, inside the job's, so the cache is saved
       # even when a cold build on R devel doesn't finish (the second step after
       # this one). On R devel a Suggests package that can't be built is skipped, and
-      # the check then doesn't insist on it; the step says which ones.
+      # the check then doesn't insist on it; the step says which ones. A package
+      # that failed is remembered with its locked version in the cached library
+      # (.github/scripts/failed-builds.R) and left out until that version changes.
       - name: Install dependencies with pak
         id: deps
         timeout-minutes: ${{ matrix.config.deps_timeout }}
@@ -191,6 +203,34 @@ jobs:
           for (d in list.dirs(lib, recursive = FALSE)) {
             if (!file.exists(file.path(d, "Meta", "package.rds"))) unlink(d, recursive = TRUE)
           }
+          source(file.path(Sys.getenv("GITHUB_WORKSPACE"), ".github", "scripts", "failed-builds.R"))
+          sugg <- suggests_of(read.dcf("DESCRIPTION"))
+          # R devel: a Suggests package that did not build at the version the
+          # lockfile names now is left out of the resolution (see
+          # .github/scripts/failed-builds.R), so it isn't built again.
+          failed <- read_failed_builds(lib)
+          locked <- if (devel && file.exists(lock)) locked_versions(lock) else character()
+          skip <- still_failing(failed, locked, sugg)
+          if (devel && length(skip)) {
+            cat("::warning::R devel: not built, it failed at this version before: ",
+                paste(skip, collapse = ", "), "\n", sep = "")
+            skip_dir <- file.path(Sys.getenv("RUNNER_TEMP"), "deps-skip")
+            dir.create(skip_dir, showWarnings = FALSE)
+            write.dcf(drop_suggests(read.dcf(file.path(deps_dir, "DESCRIPTION")), skip),
+                      file.path(skip_dir, "DESCRIPTION"))
+            skip_lock <- file.path(Sys.getenv("RUNNER_TEMP"), "pkg-skip.lock")
+            empty_lib <- file.path(Sys.getenv("RUNNER_TEMP"), "empty-lib")
+            dir.create(empty_lib, showWarnings = FALSE)
+            old <- setwd(skip_dir)
+            tryCatch({
+              pak::lockfile_create("deps::.", lockfile = skip_lock, lib = empty_lib,
+                                   dependencies = TRUE)
+              lock <- skip_lock
+            }, error = function(e) cat("::warning::the dependencies did not resolve without them: ",
+                                       conditionMessage(e), "\n", sep = ""))
+            setwd(old)
+          }
+          new_failed <- character()
           ok <- tryCatch({
             if (!file.exists(lock)) stop("no lockfile")
             pak::lockfile_install(lock, lib = lib)
@@ -199,26 +239,41 @@ jobs:
             if (!devel) stop(e)
             cat("::warning::dependencies did not all install on R devel: ",
                 conditionMessage(e), "\n", sep = "")
+            # Which Suggests packages are missing at their locked version, and
+            # which of those the error blames: those are not built a second time.
+            have <- installed_versions(lib)
+            pending <- setdiff(sugg, skip)
+            pending <- pending[!installed_at_locked(have, locked, pending)]
+            msg <- paste(conditionMessage(e), if (!is.null(e$parent)) conditionMessage(e$parent))
+            new_failed <<- named_in_failure(msg, pending)
             FALSE
           })
           if (!ok) {
             pak::local_install_deps(deps_dir, lib = lib, upgrade = TRUE,
                                     dependencies = c("Depends", "Imports", "LinkingTo"))
-            desc <- read.dcf("DESCRIPTION", fields = "Suggests")[1, 1]
-            sugg <- trimws(sub("\\(.*$", "", strsplit(desc, ",")[[1]]))
-            for (p in sugg[nzchar(sugg)]) {
+            have <- installed_versions(lib)
+            for (p in setdiff(sugg, c(skip, new_failed))) {
+              if (installed_at_locked(have, locked, p)) next
               tryCatch(pak::pkg_install(p, lib = lib, upgrade = TRUE),
-                       error = function(e) cat("::warning::skipped Suggests ", p, "\n", sep = ""))
+                       error = function(e) {
+                         cat("::warning::skipped Suggests ", p, "\n", sep = "")
+                         new_failed <<- c(new_failed, p)
+                       })
             }
+          }
+          if (devel) {
+            # Remember them with the version the lockfile named (none without one).
+            fresh <- unique(new_failed[new_failed %in% names(locked)])
+            write_failed_builds(lib, rbind(
+              failed[failed$package %in% skip, , drop = FALSE],
+              data.frame(package = fresh, version = unname(locked[fresh]),
+                         stringsAsFactors = FALSE)))
           }
           # A cache hit brings packages whose system libraries may be missing
           # on this runner. It reads installed packages only; this one isn't.
           if (Sys.info()[["sysname"]] == "Linux") {
             pak::sysreqs_fix_installed(library = lib)
           }
-          sugg <- strsplit(read.dcf("DESCRIPTION", fields = "Suggests")[1, 1], ",")[[1]]
-          sugg <- trimws(sub("\\(.*$", "", sugg))
-          sugg <- sugg[nzchar(sugg)]
           missing <- sugg[!vapply(sugg, requireNamespace, logical(1), quietly = TRUE)]
           if (length(missing)) {
             if (!devel) stop("Suggests not available: ", paste(missing, collapse = ", "))
@@ -234,7 +289,7 @@ jobs:
       # exactly these versions already.
       - name: Save R packages
         if: steps.deps.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.R_LIBS_USER }}
           key: ${{ steps.cache.outputs.cache-primary-key }}
@@ -243,9 +298,16 @@ jobs:
       # built is saved under its own key (the run id), and the next run restores
       # it by prefix and carries on: a cache entry can't be overwritten, so the
       # primary key is kept for a library that is complete.
+      #
+      # Only when the step failed (a package that didn't build, or its limit:
+      # a step that times out has the outcome `failure`) and only when the
+      # restore was not an exact hit: an exact hit holds this resolution's
+      # versions already, so there is nothing new to keep. A run cancelled by a
+      # newer push has the outcome `cancelled` and saves nothing (that push
+      # starts its own run, which restores the last complete library).
       - name: Save the R packages built so far
-        if: always() && (steps.deps.outcome == 'failure' || steps.deps.outcome == 'cancelled')
-        uses: actions/cache/save@v4
+        if: always() && steps.deps.outcome == 'failure' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.R_LIBS_USER }}
           key: ${{ steps.cache.outputs.cache-primary-key }}-partial-${{ github.run_id }}-${{ github.run_attempt }}
@@ -306,7 +368,7 @@ jobs:
 
       - name: Upload the check directory
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.config.os }}-r-${{ matrix.config.r }}-cuplyr-Rcheck
           path: ${{ runner.temp }}/check/cuplyr.Rcheck

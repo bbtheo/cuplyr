@@ -10,8 +10,8 @@
 # headers for, means a problem this judge did not read. Base R only; sourcing
 # this file defines functions and runs nothing.
 
-# The NOTEs that are allowed, by the name of the check. `body_ok(lines)`
-# returns the lines of the NOTE body that are NOT allowed.
+# The NOTEs that are allowed, by the name of the check. Each entry is a function
+# of the lines of the NOTE body that returns the lines that are NOT allowed.
 allowed_notes <- list(
   # A development version has a 4-part version; a release has 3 parts. The
   # maintainer line is always there, and "New submission" is what CRAN prints

@@ -154,10 +154,17 @@ of CRAN's incoming check (URL validity, what CRAN already holds under this
 name), because that part needs the network. Run `urlchecker::url_check()`
 before a release; it finds the links that have moved.
 
-`tools/check --no-gpu --as-cran` is the closest local equivalent: the same
-check, but with the network on and without the script that reads the log. To
-judge a log yourself, run
-`Rscript .github/scripts/check-log.R <dir>/cuplyr.Rcheck/00check.log`.
+`tools/check --no-gpu --as-cran` is the closest local equivalent, not the same
+check. It differs in four ways:
+
+- the network is on, where CI cuts it;
+- no script reads the log, so a warning or a new note doesn't fail the run (to
+  judge a log yourself, run
+  `Rscript .github/scripts/check-log.R <dir>/cuplyr.Rcheck/00check.log`);
+- Suggests packages are not forced (`_R_CHECK_FORCE_SUGGESTS_=false`), where CI
+  insists on them on R release;
+- `NOT_CRAN` is unset, so the tests that call `skip_on_cran()` are skipped
+  locally and run in CI.
 
 You can contribute without a GPU. Say so in the pull request and a maintainer
 runs the tests for you. This takes longer.

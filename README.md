@@ -186,4 +186,4 @@ If something is wrong, `check_deps()` lists what is missing. `diagnostics()` pri
 
 ## Acknowledgments
 
-cuplyr is built on [RAPIDS cuDF](https://developer.nvidia.com/topics/ai/data-science/cuda-x-for-data-science), NVIDIA's open-source GPU data frame library, by the RAPIDS team.
+cuplyr is built on [RAPIDS cuDF](https://github.com/NVIDIA/cudf), NVIDIA's open-source GPU data frame library, by the RAPIDS team.

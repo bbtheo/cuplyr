@@ -24,29 +24,37 @@ if [[ $# -eq 0 ]]; then
 fi
 
 # Runs inside the cut: prove it, then run the command.
-# Only a failure to resolve (curl exit 6), to connect (7) or a timeout (28)
-# counts as cut: a missing curl, a TLS error or any other exit is an unexpected
-# state, not proof.
+# Two fetches must fail: a CRAN URL (a name lookup: macOS denies the resolver's
+# socket, Linux has no route) and a literal IP address (no lookup: the macOS IP
+# rule, the Linux namespace). Only a failure to resolve (curl exit 6), to
+# connect (7) or a timeout (28) counts as cut, and the IP fetch can't fail to
+# resolve: a missing curl, a TLS error or any other exit is an unexpected state,
+# not proof.
 inside() {
   if ! command -v curl >/dev/null 2>&1; then
     echo "offline.sh: curl is missing, so the cut can't be proven" >&2
     exit 1
   fi
-  local rc=0
-  curl -sS --max-time 10 -o /dev/null https://cloud.r-project.org/ 2>/dev/null || rc=$?
-  case "$rc" in
-    0)
-      echo "offline.sh: the network is NOT cut: https://cloud.r-project.org/ answered" >&2
-      exit 1
-      ;;
-    6|7|28)
-      echo "offline.sh: the network is cut (https://cloud.r-project.org/ is unreachable; curl exit $rc)"
-      ;;
-    *)
-      echo "offline.sh: unexpected curl exit $rc: can't tell whether the network is cut" >&2
-      exit 1
-      ;;
-  esac
+  local url rc
+  # The second is one of Cloudflare's anycast addresses (1.1.1.1).
+  for url in https://cloud.r-project.org/ https://1.1.1.1/; do
+    rc=0
+    curl -sS --max-time 10 -o /dev/null "$url" 2>/dev/null || rc=$?
+    case "$url:$rc" in
+      *:0)
+        echo "offline.sh: the network is NOT cut: $url answered" >&2
+        exit 1
+        ;;
+      https://cloud.r-project.org/:6|*:7|*:28)
+        echo "offline.sh: $url is unreachable (curl exit $rc)"
+        ;;
+      *)
+        echo "offline.sh: unexpected curl exit $rc for $url: can't tell whether the network is cut" >&2
+        exit 1
+        ;;
+    esac
+  done
+  echo "offline.sh: the network is cut"
   exec "$@"
 }
 
