@@ -279,7 +279,10 @@ test_that("#176: a runner told not to build says so, and checks the library agai
   Sys.setFileTime(file.path(src, c("b.hpp", "Makevars.in")), old + 120)
   expect_setequal(lib$newer_sources(src, so), file.path(src, c("b.hpp", "Makevars.in")))
 
-  # a run inside this one sees the marker and says it is not building
+  # a run inside this one sees the marker and says it is not building: the
+  # runner of a development tree, which tools/runtime-check's managed run has no
+  # build of (it runs with CUPLYR_TEST_MANAGED=1 and says so instead)
+  skip_if_managed_binding()
   fix <- withr::local_tempdir("cuplyr176m-")
   writeLines('test_that("m", { expect_true(TRUE) })', file.path(fix, "test-m.R"))
   r <- rd176_run(c("file", file.path(fix, "test-m.R")),
@@ -309,7 +312,10 @@ test_that("#176: a runner told not to build stops when the library is older than
   Sys.setFileTime(file.path(root, "inst", "binding", "src", "x.cpp"), as.POSIXct("2020-01-02", tz = "UTC"))
   writeLines('test_that("m", { expect_true(TRUE) })', file.path(root, "test-m.R"))
 
-  r <- rd176_run(c("file", "test-m.R"), env = c(CUPLYR_TEST_BUILT = root), root = root)
+  # (the copy is a development tree: a managed run's variable would send it down
+  # the managed path, which is not what is being checked here)
+  r <- rd176_run(c("file", "test-m.R"), env = c(CUPLYR_TEST_BUILT = root, CUPLYR_TEST_MANAGED = NA),
+                 root = root)
   log <- paste(r$output, collapse = "\n")
   expect_false(identical(r$status, 0L), info = log)
   expect_true(any(grepl("inst/binding/src/x.cpp is newer than inst/binding/cuplyr.so: the library is stale", r$output,

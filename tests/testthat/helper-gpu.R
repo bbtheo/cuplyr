@@ -68,6 +68,31 @@ skip_if_no_binding <- function() {
   }
 }
 
+#' Skip test if the session runs on the managed runtime's binding
+#'
+#' For a test that checks the development build itself (its compiler flags, the
+#' worktree's own cuplyr.so). Under tools/runtime-check the suite runs against
+#' the binding cuplyr_install() put in the cache, which has none of that.
+skip_if_managed_binding <- function() {
+  if (identical(cuplyr_backend_info()$binding_source, "managed")) {
+    skip("checks the development build, and this session runs on the managed runtime's binding")
+  }
+}
+
+#' Skip test unless `root` is a git checkout
+#'
+#' For a test that runs a tools/ bash wrapper: they all source tools/lib.sh, which
+#' asks git for the checkout's common directory (locks, pixi manifest) and stops
+#' outside one. tools/runtime-check runs the suite in a `git archive` export with
+#' git kept from looking above it, so there they skip. `.git` is a directory in a
+#' clone and a file in a worktree; an export has neither.
+#' @param root The source tree the wrapper lives in.
+skip_unless_git_checkout <- function(root) {
+  if (!file.exists(file.path(root, ".git"))) {
+    skip("runs a tools/ wrapper, which sources tools/lib.sh and so needs a git checkout")
+  }
+}
+
 #' Skip test if GPU memory is insufficient
 #'
 #' @param required_bytes Minimum GPU memory cuplyr can allocate, in bytes: the

@@ -89,9 +89,20 @@ find_pkg_root <- function() {
   normalizePath(".")
 }
 pkg_root <- find_pkg_root()
-source(file.path(pkg_root, "tools", "ensure-optimized.R"))
-cuplyr_ensure_optimized_dll(pkg_root)
-pkgload::load_all(pkg_root, quiet = TRUE, debug = FALSE)
+if (identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")) {
+  # tools/runtime-check: no build; run against the managed binding or not at all
+  # (the refusals are shared with tools/run-tests.R)
+  source(file.path(pkg_root, "tools", "run-tests-lib.R"))
+  why <- managed_refusal_before_load(file.path(pkg_root, "inst", "binding", "cuplyr.so"))
+  if (!is.null(why)) stop(why, call. = FALSE)
+  pkgload::load_all(pkg_root, quiet = TRUE, debug = FALSE, compile = FALSE)
+  why <- managed_refusal_after_load(cuplyr::cuplyr_backend_info())
+  if (!is.null(why)) stop(why, call. = FALSE)
+} else {
+  source(file.path(pkg_root, "tools", "ensure-optimized.R"))
+  cuplyr_ensure_optimized_dll(pkg_root)
+  pkgload::load_all(pkg_root, quiet = TRUE, debug = FALSE)
+}
 source(file.path(pkg_root, "tools", "conformance-lib.R"))
 tests_dir <- file.path(pkg_root, "inst", "dplyr-conformance", "tests")
 source(file.path(pkg_root, "inst", "dplyr-conformance", "manifest.R"))

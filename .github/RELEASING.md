@@ -93,11 +93,80 @@ them and opens a pull request that adds the rows to
 5. Do not publish the draft until the GPU release check for the
    downloaded runtime (#185) has passed on it. The workflow has no GPU: it
    shows that the zips build, install, load and register their routines
-   without one, not that they compute correctly. The GPU release check is what
-   installs the draft's bindings on a machine with an NVIDIA GPU and runs the
-   test suite against them; until it exists, leave the release a draft. Once
-   it has passed, publish the release by hand, and keep it from becoming the
-   repository's "latest" release
+   without one, not that they compute correctly. The GPU release check installs
+   the draft's binding and the runtime its lock pins into a cache of its own on
+   a machine with an NVIDIA GPU, and runs against them (instead of a development
+   build) the test suite, dplyr's own test suite and the perf gate, then an
+   upgrade from the previous release. Run it from the maintainers' checkout, the
+   one with the GPU tooling and the perf and conformance baselines (it reads
+   them from there), in the background (40 to 50 minutes under the GPU lock):
+
+   ```sh
+   tools/runtime-check --release binding-0.3.0 --out <empty directory>
+   ```
+
+   From the second release on, add `--previous-ref <commit>`: the commit of
+   `main` that merged the previous release's lockfile pull request, whose
+   `inst/runtime/` holds that release's rows (the release tag itself does not).
+   Without a previous release the upgrade step is skipped and says so.
+
+   The check reads the tag and the branch `feat/lock-binding-0.3.0` from
+   `origin`, downloads the draft's zips with `gh` (you need access to the
+   draft) and the wheels the lock names, verified against the lock's sizes and
+   sha256, and takes the GPU lock once. It first checks that a fresh R session
+   uses the managed binding from the new cache (the test runners refuse to run
+   a single test against any other), and ends with a table of what passed,
+   failed or was skipped in `summary.tsv` in the directory, next to the logs.
+   It exits 0 when no step failed. What it checks:
+
+   - the test suite, with two kinds of test skipped: those that check the
+     development build itself, and those that run the maintainers' scripts in
+     `tools/`, which need a git checkout (the check runs on an exported copy of
+     the tree, not a checkout);
+   - dplyr's own test suite: no test that passes in the maintainers' baseline
+     may fail here;
+   - the perf gate, against the maintainers' baseline;
+   - the upgrade: the previous release's runtime and binding, then the new
+     ones, installed into one cache; the new one loads from its own
+     directories; `cuplyr_cache_clean()` removes neither old directory while the
+     previous installation is visible, and removes them (keeping the new ones,
+     which still load) once it is not.
+
+   It compares with the baselines and reports; it records and changes none of
+   them. It checks only the binding of the R minor version of the machine it
+   runs on; the other three are covered by the workflow's no-GPU smoke tests.
+
+   Three things to know when reading a failure:
+
+   - A timing test of the suite (one that holds cuplyr's time to a bound, such
+     as a ratio to dplyr's) can miss its bound by a few percent. Before holding
+     the release for it, run that one test file on a development build of the
+     same tag (in a worktree at the tag). If it misses there too, the release
+     binding is not the cause: the test or its bound is a problem of `main`, to
+     track and fix there, and it does not by itself hold the release. If it
+     passes there, it is a failure of the release binding like any other.
+   - The suite and the perf gate run on the tag's own tree, but the baselines
+     are `main`'s, which can be newer than the tag: a benchmark or a dplyr test
+     that `main` gained or sped up since can show as a regression that no commit
+     of the release caused. Compare with a development run of the same tag
+     (`tools/perf` and `tools/conformance` in a worktree at the tag), or give
+     the check the baselines as they were with `--perf-baseline FILE` and
+     `--conformance-baseline FILE`.
+   - The upgrade step also checks that `cuplyr_cache_clean()` removes the
+     previous release once nothing refers to it, which it can't tell when any
+     cuplyr is installed in one of the machine's R libraries: that step fails
+     with "another cuplyr installation is visible". Run the check from a
+     session whose libraries hold no installed cuplyr (or remove it for the
+     run).
+
+   A tag older than this check, whose test runners have no managed mode, is
+   refused before anything runs (it would otherwise build and test a
+   development binding); `--steps upgrade` still works on one.
+
+   If it fails (other than a timing test that misses the same way on the
+   development build, above), leave the release a draft, fix the cause on
+   `main` and cut a new release. Once it has passed, publish the release by
+   hand, and keep it from becoming the repository's "latest" release
    (`gh release edit binding-0.3.0 --draft=false --latest=false`, or the
    release page). A run on a test tag is never published; see
    [Trying it before a real release](#trying-it-before-a-real-release).
@@ -139,6 +208,21 @@ them and opens a pull request that adds the rows to
   failing at the commit. The release step before it still fails while a release
   for the tag exists.
 
+## When cuplyr 0.3.0 is on CRAN
+
+The package itself is released to CRAN separately from the bindings. Until
+the first CRAN release, the install instructions tell users how to install
+without it, in sentences and asides that begin "Until cuplyr 0.3.0 is on
+CRAN". Once 0.3.0 is on CRAN, remove them in a pull request, rewording what is
+left around each one so that it reads as the plain install instructions. Find
+them with
+
+```sh
+git grep -ni "until cuplyr 0.3.0"
+```
+
+which, once all are gone, finds only this page.
+
 ## One-time repository settings
 
 The `publish` job opens its pull request with the workflow's `GITHUB_TOKEN`,
@@ -177,8 +261,17 @@ gh workflow run binding.yaml --ref binding-test-1
 
 Check the four jobs, the draft release `binding-test-1` and the pull request
 from `feat/lock-binding-test-1`. A test-tag run is never published: it only
-checks the workflow, so neither the release check nor the lockfile pull
-request's merge applies to it. Clean up after it:
+checks the workflow, so the full release check and the lockfile pull
+request's merge do not apply to it. The one part of the release check worth
+running on it is the install and the managed-binding check, a few minutes, which
+shows that the draft's files download, verify, install and compute (there is no
+previous release to upgrade from, so that step is skipped):
+
+```sh
+tools/runtime-check --release binding-test-1 --steps upgrade --out <empty directory>
+```
+
+Clean up after it:
 
 ```sh
 gh release delete binding-test-1 --cleanup-tag --yes

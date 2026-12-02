@@ -342,6 +342,7 @@ test_that("F64 ratchet: the baseline write is atomic and round-trips through the
 # ---------------------------------------------------------------------------
 
 f64_run_tool <- function(tool, args) {
+  skip_unless_git_checkout(dirname(f64_tools_dir()))
   out <- suppressWarnings(system2("bash", c(shQuote(file.path(f64_tools_dir(), tool)), args),
     stdout = TRUE, stderr = TRUE))
   list(status = attr(out, "status") %||% 0L, output = out)

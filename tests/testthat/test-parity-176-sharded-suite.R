@@ -582,6 +582,12 @@ test_that("#176: tools/test-file mode records durations in the same columns", {
 # Last in the file: every run above has finished.
 test_that("#176: no run rebuilt the package library", {
   p176_skip()
+  if (is.null(p176_so_before) && identical(cuplyr_backend_info()$binding_source, "managed")) {
+    # tools/runtime-check: the tree has no build of its own, and no run above may
+    # have made one (the managed runners never build)
+    expect_null(p176_so_state(), label = "a library built in a tree under the managed binding")
+    return(invisible())
+  }
   skip_if(is.null(p176_so_before), "no built library to compare")
   expect_identical(p176_so_state(), p176_so_before)
 })

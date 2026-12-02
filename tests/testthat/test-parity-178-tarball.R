@@ -113,14 +113,15 @@ p178t_probe <- function(lib) {
   ns <- asNamespace("cuplyr")
   err <- tryCatch({
     ns$cuplyr_build_versions()
-    NA_character_
-  }, error = function(e) conditionMessage(e))
+    list(message = NA_character_, class = character())
+  }, error = function(e) list(message = conditionMessage(e), class = class(e)))
   dlls <- unclass(getLoadedDLLs())
   dlls <- dlls[names(dlls) == "cuplyr"]
   list(pkg = normalizePath(find.package("cuplyr")),
        gpu = has_gpu(),
        dlls = unname(vapply(dlls, function(d) unclass(d)[["path"]], "")),
-       err = err)
+       err = err$message,
+       err_class = err$class)
 }
 
 test_that("the source tarball has no src/, nothing to compile, and ships the binding sources", {
@@ -180,12 +181,22 @@ test_that("the installed binding sources hash to the recorded value", {
 test_that("without a binding the installed package loads, has no GPU, and native calls say why", {
   lib <- p178t_install()
   skip_if(p178t_state$install_status != 0L, "the install failed (see the install test)")
-  res <- gpu_child_r(p178t_probe, args = list(lib = lib), env = c(CUPLYR_BINDING = ""))
+  # an empty cache of its own: a managed runtime in the user's cache, or in the
+  # one tools/runtime-check names, would be a binding this child can find
+  cache <- withr::local_tempdir("p178t-cache-")
+  res <- gpu_child_r(p178t_probe, args = list(lib = lib),
+                     env = c(CUPLYR_BINDING = "", CUPLYR_CACHE_DIR = cache))
 
   expect_identical(res$pkg, normalizePath(file.path(lib, "cuplyr")))
   expect_false(res$gpu)
   expect_identical(res$dlls, character())
-  expect_match(res$err, "binding", ignore.case = TRUE)
+  # the error says why there is no GPU: no binding found, or (when the tree's lock
+  # has a row for this R, as a release's does) the runtime is not installed and
+  # cuplyr_install() fetches it
+  expect_match(res$err, "binding|cuplyr_install\\(\\)", ignore.case = TRUE)
+  # and it is the loader's own error, whichever of the two messages it carries
+  expect_true("cuplyr_binding_error" %in% res$err_class,
+              label = paste("the error's class is", paste(res$err_class, collapse = "/")))
 })
 
 test_that("with CUPLYR_BINDING the installed package runs pipelines on the development binding", {

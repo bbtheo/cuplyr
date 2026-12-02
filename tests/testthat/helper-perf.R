@@ -607,11 +607,49 @@ perf_build_is_optimized <- function(path = perf_loaded_dll_path()) {
   has_producer && length(grepRaw(" -O0 ", bytes, fixed = TRUE)) == 0
 }
 
-#' Refuse to time an unoptimized build
-#' @param optimized Whether the build is optimized; defaults to asking the
-#'   loaded DLL. Overridable so the check itself is testable.
+#' Is the loaded binding the one the downloaded runtime installed?
+#'
+#' tools/runtime-check runs the perf gate against a released binding. That file is
+#' stripped (`strip --strip-debug`), so it records no compiler flags for
+#' perf_build_is_optimized() to read, and the flags are not what the check is
+#' for: a release build that is slow fails the ratio against the baseline, which
+#' is exactly what the step should report.
 #' @keywords internal
-perf_check_build <- function(optimized = perf_build_is_optimized()) {
+perf_binding_is_managed <- function() {
+  identical(cuplyr_backend_info()$binding_source, "managed")
+}
+
+#' May the perf gate time the loaded binding?
+#'
+#' A managed (downloaded) binding always may; a development build only when
+#' perf_build_is_optimized() finds its flags and no `-O0` among them.
+#' @param managed Whether the binding is the managed one; defaults to asking the
+#'   loader. Overridable so the check itself is testable.
+#' @keywords internal
+perf_build_is_timeable <- function(managed = perf_binding_is_managed()) {
+  isTRUE(managed) || perf_build_is_optimized()
+}
+
+# Say which binding file the managed run is timing, so the log of
+# tools/runtime-check names it: once per test file, as testthat sources the
+# helpers again for each file (and so starts this record afresh).
+.perf_managed_noted <- new.env(parent = emptyenv())
+perf_note_managed_build <- function() {
+  if (is.null(.perf_managed_noted$path)) {
+    .perf_managed_noted$path <- perf_loaded_dll_path()
+    message("perf: timing the managed binding ", .perf_managed_noted$path,
+            " (a downloaded binding is stripped, so its compiler flags are not read)")
+  }
+  invisible(TRUE)
+}
+
+#' Refuse to time an unoptimized build
+#' @param optimized Whether the build may be timed (an optimized development
+#'   build, or the managed binding); defaults to asking the loaded DLL.
+#'   Overridable so the check itself is testable.
+#' @keywords internal
+perf_check_build <- function(optimized = perf_build_is_timeable()) {
+  if (isTRUE(optimized) && perf_binding_is_managed()) perf_note_managed_build()
   if (!isTRUE(optimized)) {
     rlang::abort(
       paste0(
