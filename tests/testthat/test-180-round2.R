@@ -97,7 +97,10 @@ test_that("diagnostics()$binding_source is the binding in use, else the one the 
   expect_identical(run()$binding_source, "managed")
   local_mocked_bindings(cuplyr_backend_state = state(NA_character_))
   expect_true(is.na(run()$binding_source))
-  doc <- paste(readLines(test_path("..", "..", "R", "diagnostics.R")), collapse = "\n")
+  # the roxygen source exists only in a source checkout (not under R CMD check)
+  src <- test_path("..", "..", "R", "diagnostics.R")
+  skip_if_not(file.exists(src), "package source not available")
+  doc <- paste(readLines(src), collapse = "\n")
   expect_match(doc, "the one the next load would use", fixed = TRUE)
 })
 
