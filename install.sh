@@ -14,6 +14,9 @@ install.sh is deprecated as of cuplyr 0.3.0 and will be removed in 0.4.0.
 Install the package with install.packages("cuplyr"), then run cuplyr_install()
 in R to download the GPU runtime (no compiler needed). To build the binding
 against your own RAPIDS, run cuplyr_install(source = TRUE, prefix = ...) in R.
+Until cuplyr 0.3.0 is on CRAN, install the conda package r-cuplyr, or install
+the package from GitHub with pak::pak("bbtheo/cuplyr") and build the binding
+with cuplyr_install(source = TRUE, prefix = ...).
 DEPRECATED
 
 usage() {

@@ -46,6 +46,11 @@ calling it is the consent. The download is about 435 MB and takes a few
 minutes; it happens once per version of cuplyr. Nothing is downloaded when the
 package is installed or loaded, and nothing is compiled.
 
+Until cuplyr 0.3.0 is on CRAN, use the conda package (see "conda and pixi"
+below), or install the R package from GitHub with `pak::pak("bbtheo/cuplyr")`
+and build the binding from source (see "Building the binding from source"
+below).
+
 The files go into your user cache directory, `tools::R_user_dir("cuplyr",
 "cache")`. The loader looks there in every session, not only when you install,
 so to put them somewhere else, set `CUPLYR_CACHE_DIR` in your `.Renviron` file
@@ -149,7 +154,9 @@ pixi add r-cuplyr
 ### Building the binding from source
 
 To compile the binding on your machine against a RAPIDS you already have, for
-an R version or Linux platform that has no downloadable binding, run:
+an R version or Linux platform that has no downloadable binding, install the R
+package (until cuplyr 0.3.0 is on CRAN, from GitHub with
+`pak::pak("bbtheo/cuplyr")`), then run:
 
 ```r
 cuplyr_install(source = TRUE, prefix = "/path/to/rapids")
@@ -200,6 +207,10 @@ case, so follow it; the list says what each class covers.
     `cuplyr.so`: fix the variable, or unset it. Reinstalling the runtime
     changes nothing here, because `CUPLYR_BINDING` is used before it.
   - cuplyr's own lock files cannot be read: reinstall the cuplyr package.
+  - A binding that ships inside the package (the conda package `r-cuplyr`
+    carries one; the message says it is "from package") does not load or does
+    not match: reinstall that package. Reinstalling the runtime changes
+    nothing here, because a binding in the package is used before it.
   - A binding you built from source no longer loads, for example because
     RAPIDS moved or was upgraded: build it again with `reinstall = TRUE` (see
     "Building the binding from source" above), or delete the build directory
@@ -222,7 +233,7 @@ These are deprecated as of cuplyr 0.3.0 and will be removed in 0.4.0:
 
 | Deprecated | Use instead |
 |---|---|
-| `install_cuplyr()` | `install.packages("cuplyr")` and `cuplyr_install()`. Its `method` and `configure_args` arguments are replaced by `cuplyr_install(source = TRUE, prefix = ...)`, which builds the binding against your own RAPIDS. `repo` and `ref` have no counterpart: to get another version of cuplyr, install that version of the package (for example `pak::pak("bbtheo/cuplyr@<ref>")`) and run `cuplyr_install()`. |
+| `install_cuplyr()` | `install.packages("cuplyr")` and `cuplyr_install()`. Its `method` and `configure_args` arguments are replaced by `cuplyr_install(source = TRUE, prefix = ...)`, which builds the binding against your own RAPIDS. `repo` and `ref` have no counterpart: to get another version of cuplyr, install that version of the package (for example `pak::pak("bbtheo/cuplyr@<ref>")`) and run `cuplyr_install()`. For a version with no published binding, such as a development version, build the binding from source instead (see "Building the binding from source"). |
 | `install.sh` | The same: `install.packages("cuplyr")` then `cuplyr_install()` in R. The script prints a notice and still works until 0.4.0. |
 | `detect_environment()` | Nothing: `cuplyr_install()` and the loader need no environment-specific setup. |
 | `diagnose_loader()` | `cuplyr_backend_info()`, and `cuplyr_runtime_audit()` for the downloaded runtime. `diagnose_loader()` does not see a source build, the downloaded runtime or `CUPLYR_BINDING`. |

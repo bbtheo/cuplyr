@@ -1026,7 +1026,8 @@ diagnose_loader <- function(verbose = FALSE) {
   if (is.null(so_path)) {
     cat("\u2717 cuplyr shared library not found\n")
     cat("  Expected under: ", paste(.libPaths(), collapse = ", "), "\n")
-    cat("  Run cuplyr_install() first.\n")
+    cat("  This only looks for a binding inside the installed package, not for the\n")
+    cat("  downloaded runtime or a source build. Run cuplyr_backend_info() instead.\n")
     return(invisible(list(found = FALSE)))
   }
   cat("\u2713 cuplyr.so found:\n")

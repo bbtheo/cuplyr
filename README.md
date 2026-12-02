@@ -134,7 +134,7 @@ cuplyr needs Linux on x86_64 (Windows works through WSL2) and no compiler or CUD
 | R | 4.3 or newer; on 4.3 and 4.4 also the digest package |
 | RAPIDS libcudf | 26.02 or newer, only for a source build (developed and tested on 26.10) |
 
-Volta GPUs are not supported: the CUDA 13 libraries have no code for them. Until cuplyr 0.3.0 is on CRAN, use the conda package or a source build (both below). Then install the package and download the GPU runtime once:
+Volta GPUs are not supported: the CUDA 13 libraries have no code for them. Until cuplyr 0.3.0 is on CRAN, use the conda package, or install the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the binding from source (both below). Once it is on CRAN, install the package and download the GPU runtime once:
 
 ```r
 install.packages("cuplyr")
@@ -156,7 +156,7 @@ conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
 
 ### Building from source
 
-To compile the binding against your own RAPIDS instead of downloading one, run `cuplyr_install(source = TRUE, prefix = ...)` with the conda or pixi environment that holds libcudf as `prefix`. It needs a C++ compiler and `make`.
+To compile the binding against your own RAPIDS instead of downloading one, install the R package (until cuplyr 0.3.0 is on CRAN, from GitHub as above), then run `cuplyr_install(source = TRUE, prefix = ...)` with the conda or pixi environment that holds libcudf as `prefix`. It needs a C++ compiler and `make`.
 
 The [installation article](https://bbtheo.github.io/cuplyr/articles/installation.html) (`vignette("installation")`) has the requirements, pixi, building from source and what each error message means.
 

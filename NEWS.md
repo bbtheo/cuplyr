@@ -1,8 +1,8 @@
 # cuplyr (development version)
 
 * `install_cuplyr()` is deprecated and will be removed in 0.4.0. Use
-  `install.packages("cuplyr")` and then `cuplyr_install()`; its `method` and
-  `configure_args` arguments are replaced by
+  `install.packages("cuplyr")` and then `cuplyr_install()`.
+  `install_cuplyr()`'s `method` and `configure_args` arguments are replaced by
   `cuplyr_install(source = TRUE, prefix = ...)`. `repo` and `ref` have no
   counterpart: install the version of the package you want and run
   `cuplyr_install()`. A call warns once, naming the argument when it is one of

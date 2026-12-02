@@ -262,6 +262,10 @@ install.packages("cuplyr")
 cuplyr::cuplyr_install()   # downloads about 435 MB, once
 ```
 
+Until cuplyr 0.3.0 is on CRAN, use the conda package `r-cuplyr`, or install
+the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the
+binding from source; `vignette("installation")` has both.
+
 Then check that the GPU works:
 
 ```r
