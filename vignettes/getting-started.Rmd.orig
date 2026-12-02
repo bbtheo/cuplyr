@@ -178,9 +178,12 @@ final result is copied back to R.
 
 ## Installation
 
-cuplyr needs Linux on x86_64 and an NVIDIA driver that supports CUDA 13. It
-needs no CUDA toolkit, and unless you build the binding from source, cuplyr
-itself compiles nothing.
+cuplyr needs Linux on x86_64 and an NVIDIA driver that supports CUDA 13. The
+download and the conda package need no CUDA toolkit; unless you build the
+binding from source, cuplyr itself compiles nothing. A source build needs a
+C++ compiler and the CUDA compiler and headers (the conda packages `cuda-nvcc`
+and `cuda-cudart-dev` in the environment you build against, or a system CUDA
+toolkit).
 
 Until cuplyr 0.3.0 is on CRAN, use the conda package `r-cuplyr`, or install
 the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the

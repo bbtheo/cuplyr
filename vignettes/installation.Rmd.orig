@@ -170,7 +170,9 @@ cuplyr_install(source = TRUE, prefix = "/path/to/rapids")
 
 `prefix` is a conda or pixi environment that holds libcudf, librmm and the CUDA
 compiler and headers (it must contain `include/cudf/types.hpp`); it defaults to
-the active conda environment. The build needs a C++ compiler and `make`, takes
+the active conda environment. The build needs a C++ compiler, `make`, and the CUDA compiler and headers, which
+come from the conda packages `cuda-nvcc` and `cuda-cudart-dev` in `prefix` or
+from a system CUDA toolkit. It takes
 several minutes, and downloads nothing. The finished binding is test-loaded in
 a separate R process and kept in the cache. It links to the libraries in
 `prefix`, which must stay where they are. A source build is loaded after a

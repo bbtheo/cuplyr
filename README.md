@@ -124,7 +124,7 @@ The GPU loses when you upload a table, run one cheap verb and collect it. Upload
 
 ## Installation
 
-cuplyr needs Linux on x86_64 (Windows works through WSL2) and no CUDA toolkit. Unless you build it from source, cuplyr itself compiles nothing. It needs:
+cuplyr needs Linux on x86_64 (Windows works through WSL2). The download and the conda package need no CUDA toolkit; unless you build the binding from source, cuplyr itself compiles nothing. It needs:
 
 | | |
 |---|---|
@@ -158,7 +158,7 @@ conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
 
 ### Building from source
 
-To compile the binding against your own RAPIDS instead of downloading one, install the R package (until cuplyr 0.3.0 is on CRAN, from GitHub as above), then run `cuplyr_install(source = TRUE, prefix = ...)` with the conda or pixi environment that holds libcudf as `prefix`. It needs a C++ compiler and `make`.
+To compile the binding against your own RAPIDS instead of downloading one, install the R package (until cuplyr 0.3.0 is on CRAN, from GitHub as above), then run `cuplyr_install(source = TRUE, prefix = ...)` with the conda or pixi environment that holds libcudf as `prefix`. It needs a C++ compiler, `make`, and the CUDA compiler and headers, from `prefix` (the conda packages `cuda-nvcc` and `cuda-cudart-dev`) or from a system CUDA toolkit.
 
 The [installation article](https://bbtheo.github.io/cuplyr/articles/installation.html) (`vignette("installation")`) has the requirements, pixi, building from source and what each error message means.
 
