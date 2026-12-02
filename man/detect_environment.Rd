@@ -14,13 +14,13 @@ One of \code{"local"}, \code{"colab"}, \code{"container"}, \code{"cloud_gpu"}.
 }
 \description{
 \ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}}
-}
-\details{
+
 \code{detect_environment()} is deprecated as of cuplyr 0.3.0 and will be removed
 in 0.4.0. It has no replacement: \code{\link[=cuplyr_install]{cuplyr_install()}} and the binding loader
 need no environment-specific setup, and \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} reports what
 is installed.
-
+}
+\details{
 It identifies whether we're running on Colab, in a container, on a cloud GPU
 instance, or locally, for the deprecated \code{\link[=install_cuplyr]{install_cuplyr()}}.
 }

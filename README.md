@@ -131,17 +131,17 @@ cuplyr needs Linux on x86_64 (Windows works through WSL2) and no compiler or CUD
 | NVIDIA GPU | compute capability 7.5 (Turing) or newer |
 | NVIDIA driver | one that supports CUDA 13 (580.65.06 or newer) |
 | glibc | 2.28 or newer |
-| R | 4.3 or newer |
+| R | 4.3 or newer; on 4.3 and 4.4 also the digest package |
 | RAPIDS libcudf | 26.02 or newer, only for a source build (developed and tested on 26.10) |
 
-Volta (7.0) GPUs are not supported: the CUDA 13 libraries have no code for them. Install the package, then download the GPU runtime once:
+Volta GPUs are not supported: the CUDA 13 libraries have no code for them. Until cuplyr 0.3.0 is on CRAN, use the conda package or a source build (both below). Then install the package and download the GPU runtime once:
 
 ```r
 install.packages("cuplyr")
 cuplyr::cuplyr_install()
 ```
 
-`cuplyr_install()` asks no question and downloads about 435 MB into your user cache directory (`CUPLYR_CACHE_DIR` moves it, and `CUPLYR_BACKEND_MIRROR` points it at your own mirror). Nothing is downloaded or compiled when the package is installed or loaded. Check the result from R:
+`cuplyr_install()` asks for no confirmation before it downloads about 435 MB into your user cache directory (`CUPLYR_CACHE_DIR` moves it, and `CUPLYR_BACKEND_MIRROR` points it at your own mirror). On R 4.3 and 4.4 it first offers to install digest if that is missing. Nothing is downloaded or compiled when the package is installed or loaded. Check the result from R:
 
 ```r
 library(cuplyr)

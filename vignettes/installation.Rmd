@@ -12,19 +12,23 @@ vignette: >
 cuplyr is two pieces: the R package, and a GPU binding (a compiled library
 built on RAPIDS cuDF) that the package loads the first time you use the GPU.
 `install.packages("cuplyr")` installs the first. Then
-`cuplyr_install()` downloads the second, and needs no compiler. Nothing in this article runs when the
-vignette is built; the commands are for you to run.
+`cuplyr_install()` downloads the second, and needs no compiler.
 
 ## Requirements
 
-- Linux on x86_64, with glibc 2.28 or newer. Windows works through WSL2 (use
-  the Linux instructions inside it). macOS installs the R package but has no
-  GPU binding, so there is nothing for the GPU to run.
+- Linux on x86_64, with glibc 2.28 or newer. Windows works through WSL2: use
+  the Linux instructions inside it, with the NVIDIA driver installed on
+  Windows. That driver is the one WSL2 uses; do not install a Linux driver
+  inside WSL2. macOS can install the R package, but cuplyr has no GPU binding
+  for it.
 - An NVIDIA GPU with compute capability 7.5 (Turing) or newer. Volta (7.0)
   GPUs are not supported.
 - An NVIDIA driver for CUDA 13, version 580.65.06 or newer. The driver is never
-  downloaded; install it with your system's package manager or from NVIDIA.
-- R 4.3 or newer.
+  downloaded; on Linux, install it with your system's package manager or from
+  NVIDIA.
+- R 4.3 or newer. On R 4.3 and 4.4, also the digest package;
+  `cuplyr_install()` offers to install it (in a session that cannot ask, run
+  `install.packages("digest")` first).
 
 You do not need the CUDA toolkit or a C++ compiler for the route below.
 
@@ -32,24 +36,27 @@ You do not need the CUDA toolkit or a C++ compiler for the route below.
 
 ```r
 install.packages("cuplyr")
-library(cuplyr)
-cuplyr_install()
+cuplyr::cuplyr_install()
 ```
 
 `cuplyr_install()` downloads the CUDA and RAPIDS libraries and the binding
 for your R version, checks each file against the size and checksum cuplyr
-pins, and installs them. It asks no question: calling it is the consent. The
-download is about 435 MB and takes a few minutes; it happens once per version
-of cuplyr. Nothing is downloaded when the package is installed or loaded, and
-nothing is compiled.
+pins, and installs them. It asks for no confirmation before it downloads:
+calling it is the consent. The download is about 435 MB and takes a few
+minutes; it happens once per version of cuplyr. Nothing is downloaded when the
+package is installed or loaded, and nothing is compiled.
 
 The files go into your user cache directory, `tools::R_user_dir("cuplyr",
-"cache")`. To put them somewhere else, set the environment variable
-`CUPLYR_CACHE_DIR` before you start R, or in `.Renviron`:
+"cache")`. The loader looks there in every session, not only when you install,
+so to put them somewhere else, set `CUPLYR_CACHE_DIR` in your `.Renviron` file
+(`usethis::edit_r_environ()` opens it):
 
-```bash
-export CUPLYR_CACHE_DIR=/data/cuplyr-cache
 ```
+CUPLYR_CACHE_DIR=/data/cuplyr-cache
+```
+
+A variable set in the shell before R starts works too, as long as it is set
+for every session that uses cuplyr.
 
 ### Machines without internet access
 
@@ -58,6 +65,12 @@ Copy the files cuplyr needs to a directory or web server you control, and set
 location. `cuplyr_install()` then fetches every file from
 `<mirror>/<file name>` instead of the public sites. The same size and checksum
 checks apply, so a mirror cannot change what is installed.
+
+The files to copy are named in the lock files that ship with the package, in
+`system.file("runtime", package = "cuplyr")`. In `linux-x86_64.tsv`, take the
+`filename` of every row whose `role` is `runtime` or `tool`; in `binding.tsv`,
+the `filename` of the row for your platform, R version and cuplyr version. Put
+each file directly in the mirror under that name, with no subdirectories.
 
 ```r
 cuplyr_install(mirror = "file:///data/cuplyr-mirror")
@@ -79,15 +92,22 @@ verify_installation()
 #> Checking GPU binding... OK (managed: <cache>/bindings-v1/...)
 #> Checking libcudf version... OK (26.10.2)
 #> Checking GPU access... OK (NVIDIA GeForce RTX 5070)
-#> Running round-trip test... OK (0.12s)
+#> Running round-trip test... OK (0.00s)
+#> --------------------------------------------------
 #> cuplyr is working correctly!
+#> GPU: NVIDIA GeForce RTX 5070
 ```
 
-`library(cuplyr)` loads the GPU binding and fails with an error that says what
-to do if it cannot. `cuplyr_backend_info()` tells you which binding is in use
-and where it came from, and why none is when there is a problem.
-`verify_installation()` also runs a small GPU round trip.
-`diagnostics()` prints the system details to paste into a bug report.
+`library(cuplyr)` attaches the package whether or not the GPU runtime is
+installed. When it is not, `library()` prints a startup message marked
+`WARNING` that says what to do, and a GPU call then stops with one of the
+errors under "Troubleshooting" below. So a `library(cuplyr)` that ran does not
+by itself mean the install worked: read the startup message, and run
+`cuplyr_backend_info()` or `verify_installation()`.
+`cuplyr_backend_info()` tells you which binding is in use and where it came
+from, and why none is when there is a problem. `verify_installation()` also
+runs a small GPU round trip. `diagnostics()` prints the system details to paste
+into a bug report.
 
 ## Manage the runtime
 
@@ -149,7 +169,8 @@ the same `prefix` builds nothing unless you pass `reinstall = TRUE`.
 
 A GPU call that cannot load the binding stops with an error whose class says
 why. Each class below also inherits from `cuplyr_binding_error`; `has_gpu()`
-is `FALSE` in each case.
+is `FALSE` in each case. The message names the cause and the fix for your
+case, so follow it; the list says what each class covers.
 
 - `cuplyr_error_backend_not_installed`: the GPU runtime has not been
   downloaded for this version of cuplyr. Run `cuplyr_install()`. The message
@@ -161,15 +182,28 @@ is `FALSE` in each case.
 - `cuplyr_error_backend_platform`: this is not Linux on x86_64 with glibc 2.28
   or newer. Use a supported machine, or on another Linux machine build the
   binding yourself (see above). macOS ends up here.
-- `cuplyr_error_backend_no_driver`: `libcuda.so.1` is missing, so there is no
-  NVIDIA driver. Install it. In a container, pass the GPU in (`--gpus all`).
+- `cuplyr_error_backend_no_driver`: cuplyr found no working NVIDIA driver.
+  Either `libcuda.so.1` is missing, so install the driver, or a driver is
+  installed but the CUDA runtime cannot use it: check that the NVIDIA kernel
+  module is loaded and that `nvidia-smi` works. In a container, pass the GPU in
+  (`--gpus all`).
 - `cuplyr_error_backend_old_driver`: the driver is older than the CUDA 13
   libraries need (580.65.06 or newer for the downloaded runtime). The message
-  gives the CUDA version the driver supports. Update the driver.
-- `cuplyr_error_backend_corrupt`: a runtime or binding file is damaged,
-  missing or does not match what this cuplyr expects. Run
-  `cuplyr_runtime_audit()` to see which files differ, then
-  `cuplyr_install(reinstall = TRUE)`.
+  gives the CUDA version the driver supports, or, when the library failed to
+  load, the driver version it found. Update the driver.
+- `cuplyr_error_backend_corrupt`: cuplyr found a binding or runtime it cannot
+  use. The message says which, and the fix depends on it:
+  - A file of the downloaded runtime or binding is damaged, missing or does
+    not match what this cuplyr expects: run `cuplyr_runtime_audit()` to see
+    which files differ, then `cuplyr_install(reinstall = TRUE)`.
+  - `CUPLYR_BINDING` names a file that does not exist or is not called
+    `cuplyr.so`: fix the variable, or unset it. Reinstalling the runtime
+    changes nothing here, because `CUPLYR_BINDING` is used before it.
+  - cuplyr's own lock files cannot be read: reinstall the cuplyr package.
+  - A binding you built from source no longer loads, for example because
+    RAPIDS moved or was upgraded: build it again with `reinstall = TRUE` (see
+    "Building the binding from source" above), or delete the build directory
+    the message names to go back to the downloaded runtime.
 - `cuplyr_error_backend_system_library`: a system library is older than the
   binding needs, for example `libstdc++` shadowed by an older copy earlier on
   `LD_LIBRARY_PATH` (conda environments and module systems add one). Remove
@@ -188,7 +222,7 @@ These are deprecated as of cuplyr 0.3.0 and will be removed in 0.4.0:
 
 | Deprecated | Use instead |
 |---|---|
-| `install_cuplyr()` | `install.packages("cuplyr")` and `cuplyr_install()`. Its `method`, `repo`, `ref` and `configure_args` arguments are replaced by `cuplyr_install(source = TRUE, prefix = ...)`. |
+| `install_cuplyr()` | `install.packages("cuplyr")` and `cuplyr_install()`. Its `method` and `configure_args` arguments are replaced by `cuplyr_install(source = TRUE, prefix = ...)`, which builds the binding against your own RAPIDS. `repo` and `ref` have no counterpart: to get another version of cuplyr, install that version of the package (for example `pak::pak("bbtheo/cuplyr@<ref>")`) and run `cuplyr_install()`. |
 | `install.sh` | The same: `install.packages("cuplyr")` then `cuplyr_install()` in R. The script prints a notice and still works until 0.4.0. |
 | `detect_environment()` | Nothing: `cuplyr_install()` and the loader need no environment-specific setup. |
 | `diagnose_loader()` | `cuplyr_backend_info()`, and `cuplyr_runtime_audit()` for the downloaded runtime. `diagnose_loader()` does not see a source build, the downloaded runtime or `CUPLYR_BINDING`. |

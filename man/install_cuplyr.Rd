@@ -46,19 +46,22 @@ Invisibly returns \code{TRUE} on success.
 }
 \description{
 \ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}}
-}
-\details{
+
 \code{install_cuplyr()} is deprecated as of cuplyr 0.3.0 and will be removed in
 0.4.0. Install the package with \code{install.packages("cuplyr")} and then run
 \code{\link[=cuplyr_install]{cuplyr_install()}}, which downloads the GPU runtime and needs no compiler.
 To build the binding against your own RAPIDS, use
-\code{cuplyr_install(source = TRUE, prefix = ...)}; its \code{source} argument replaces
-\code{method}, \code{repo}, \code{ref} and \code{configure_args} here.
-
+\code{cuplyr_install(source = TRUE, prefix = ...)}; it replaces \code{method} and
+\code{configure_args} here. \code{repo} and \code{ref} have no counterpart: to get another
+version of cuplyr, install that version of the package (from GitHub, say)
+and run \code{cuplyr_install()}.
+}
+\details{
 It installs cuplyr by setting up build dependencies (if needed), building the
 GPU binding (\code{inst/binding}: \code{./configure} and \code{make}) and installing the
 package, which carries the binding as \code{binding/cuplyr.so}. Supports
 multiple methods for providing CUDA/cuDF dependencies.
+
 \subsection{Method details}{
 
 \strong{auto} (default): Tries methods in order of preference:

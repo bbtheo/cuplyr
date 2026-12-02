@@ -103,12 +103,19 @@ build one with \code{cuplyr_install(source = TRUE, prefix = )}.
 \item Not Linux x86_64 with a recent enough glibc
 (\code{cuplyr_error_backend_platform}): a source build is the way out on other
 Linux machines.
-\item No NVIDIA driver (\code{cuplyr_error_backend_no_driver}, \code{libcuda.so.1} is
-missing) or one too old for CUDA 13 (\code{cuplyr_error_backend_old_driver},
-the message gives the CUDA version it supports): install or update the
-driver.
-\item A damaged or mismatched file (\code{cuplyr_error_backend_corrupt}): run
-\code{cuplyr_runtime_audit()}, then \code{cuplyr_install(reinstall = TRUE)}.
+\item No NVIDIA driver (\code{cuplyr_error_backend_no_driver}: \code{libcuda.so.1} is
+missing, or a driver is installed but the CUDA runtime gets nothing from
+it, so check that \code{nvidia-smi} works) or one too old for CUDA 13
+(\code{cuplyr_error_backend_old_driver}; the message gives the CUDA version the
+driver supports, or the driver version when the library failed to load):
+install, repair or update the driver.
+\item A binding or runtime that cannot be used (\code{cuplyr_error_backend_corrupt}).
+The message says which, and the fix depends on it. For a damaged or
+mismatched managed runtime or binding, run \code{cuplyr_runtime_audit()}, then
+\code{cuplyr_install(reinstall = TRUE)}. When \code{CUPLYR_BINDING} names a file that
+is missing or not called \code{cuplyr.so}, fix or unset the variable. When
+cuplyr's lock files cannot be read, reinstall cuplyr. When a source build
+no longer loads, run \code{cuplyr_install(source = TRUE, reinstall = TRUE)}.
 \item A system library older than the binding needs
 (\code{cuplyr_error_backend_system_library}, such as \verb{libstdc++} shadowed by an
 older copy on \code{LD_LIBRARY_PATH}).

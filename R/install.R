@@ -1,14 +1,18 @@
 #' Install cuplyr from source (deprecated)
 #'
+#' @description
 #' `r lifecycle::badge("deprecated")`
 #'
 #' `install_cuplyr()` is deprecated as of cuplyr 0.3.0 and will be removed in
 #' 0.4.0. Install the package with `install.packages("cuplyr")` and then run
 #' [cuplyr_install()], which downloads the GPU runtime and needs no compiler.
 #' To build the binding against your own RAPIDS, use
-#' `cuplyr_install(source = TRUE, prefix = ...)`; its `source` argument replaces
-#' `method`, `repo`, `ref` and `configure_args` here.
+#' `cuplyr_install(source = TRUE, prefix = ...)`; it replaces `method` and
+#' `configure_args` here. `repo` and `ref` have no counterpart: to get another
+#' version of cuplyr, install that version of the package (from GitHub, say)
+#' and run `cuplyr_install()`.
 #'
+#' @details
 #' It installs cuplyr by setting up build dependencies (if needed), building the
 #' GPU binding (`inst/binding`: `./configure` and `make`) and installing the
 #' package, which carries the binding as `binding/cuplyr.so`. Supports
@@ -98,11 +102,21 @@ install_cuplyr <- function(
   source_arg <- c(method = !missing(method), repo = !missing(repo),
                   ref = !missing(ref), configure_args = !missing(configure_args))
   if (any(source_arg)) {
-    lifecycle::deprecate_warn(
-      "0.3.0", paste0("install_cuplyr(", names(which(source_arg))[[1]], ")"),
-      "cuplyr_install(source)",
-      details = "Use `cuplyr_install(source = TRUE, prefix = ...)` to build the binding against your own RAPIDS."
-    )
+    given <- names(which(source_arg))[[1]]
+    what <- paste0("install_cuplyr(", given, ")")
+    if (given %in% c("repo", "ref")) {
+      # `source` cannot choose which cuplyr to install: that is the package's
+      # own installation. It only builds the binding of the installed package.
+      lifecycle::deprecate_warn("0.3.0", what, details = c(
+        "To get another version of cuplyr, install that version of the package (for example `pak::pak(\"bbtheo/cuplyr@<ref>\")`) and then run `cuplyr_install()`.",
+        "To build the binding against your own RAPIDS, use `cuplyr_install(source = TRUE, prefix = ...)`."
+      ))
+    } else {
+      lifecycle::deprecate_warn(
+        "0.3.0", what, "cuplyr_install(source)",
+        details = "Use `cuplyr_install(source = TRUE, prefix = ...)` to build the binding against your own RAPIDS."
+      )
+    }
   } else {
     lifecycle::deprecate_warn("0.3.0", "install_cuplyr()", "cuplyr_install()")
   }
@@ -591,6 +605,7 @@ default_conda_prefix <- function() {
 
 #' Detect the runtime environment (deprecated)
 #'
+#' @description
 #' `r lifecycle::badge("deprecated")`
 #'
 #' `detect_environment()` is deprecated as of cuplyr 0.3.0 and will be removed
@@ -598,6 +613,7 @@ default_conda_prefix <- function() {
 #' need no environment-specific setup, and [cuplyr_backend_info()] reports what
 #' is installed.
 #'
+#' @details
 #' It identifies whether we're running on Colab, in a container, on a cloud GPU
 #' instance, or locally, for the deprecated [install_cuplyr()].
 #'
@@ -979,12 +995,14 @@ validate_cloud_loader_resolution <- function(conda_prefix, verbose = FALSE, lib 
 
 #' Diagnose dynamic linker configuration for cuplyr (deprecated)
 #'
+#' @description
 #' `r lifecycle::badge("deprecated")`
 #'
 #' `diagnose_loader()` is deprecated as of cuplyr 0.3.0 and will be removed in
 #' 0.4.0. Use [cuplyr_backend_info()] to see which GPU binding is loaded and why
 #' one is not, and [cuplyr_runtime_audit()] to check the managed runtime.
 #'
+#' @details
 #' It prints how the cuplyr shared library will resolve its dependencies
 #' (libstdc++, libcudf, libcuda), but it only looks at a binding inside an
 #' installed package. It does not see a source build, the managed runtime that

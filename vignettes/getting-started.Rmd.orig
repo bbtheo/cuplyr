@@ -200,8 +200,8 @@ System requirements:
 - NVIDIA GPU with compute capability 7.5 (Turing) or newer; Volta is not supported
 - NVIDIA driver that supports CUDA 13 (580.65.06 or newer)
 - RAPIDS libcudf 26.02 or newer, only when you build the binding yourself
-- R 4.3.0 or later
+- R 4.3.0 or later; on 4.3 and 4.4 also the digest package, which
+  `cuplyr_install()` offers to install
 
 `vignette("installation")` has the requirements, the conda and source-build
 alternatives, and what each error message means.
-
