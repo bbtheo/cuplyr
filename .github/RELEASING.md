@@ -32,10 +32,11 @@ For R 4.3, 4.4, 4.5 and 4.6 (one job each, `fail-fast` off) it runs in the
    `cuplyr_install()` from a `file://` mirror (no warning, with no
    `libcuda.so.1` and with a stand-in one: the libraries load without a
    driver), and loads the binding in a fresh R in both cases (`has_gpu()` is
-   `FALSE`, the "No GPU detected" message shows, the versions and the installed
-   files check out, and the stand-in driver was loaded, which it records in a
-   log of its own; with no stand-in offered, no `libcuda.so.1` is mapped and
-   the stand-in writes no log);
+   `FALSE`, the binding loads and is refused for the missing driver with the
+   no-driver message, which the startup message shows instead of "No GPU
+   detected", the versions and the installed files check out, and the stand-in
+   driver was loaded, which it records in a log of its own; with no stand-in
+   offered, no `libcuda.so.1` is mapped and the stand-in writes no log);
 7. uploads the zip and row as the workflow artifact `binding-r<minor>`.
 
 A pull request that touches the binding, `tools/binding/`, `inst/runtime/`, the

@@ -556,6 +556,19 @@ cuplyr_check_loaded <- function(dll, res, path) {
     ), sticky = TRUE)
   }
 
+  # the pin first: a refusal for the driver below then means the routines, the R
+  # version and libcudf were all checked
+  if (managed) {
+    built_cudf <- cuplyr_major_minor(ver("libcudf"))
+    pinned <- cuplyr_major_minor(res$lock$rapids)
+    if (!is.na(built_cudf) && !is.na(pinned) && !identical(built_cudf, pinned)) {
+      cuplyr_backend_fail("cuplyr_error_backend_corrupt", paste0(
+        "the installed GPU binding was built for libcudf ", built_cudf, " but this version of ",
+        "cuplyr pins RAPIDS ", pinned, " (", path, ").", advice, cuplyr_restart_note
+      ), sticky = TRUE)
+    }
+  }
+
   driver <- tryCatch(as.integer(cuplyr_call_routine(routines[["_cuplyr_gpu_driver_version"]])),
                      error = function(e) NA_integer_)
   runtime <- cuplyr_major_minor(ver("cuda_runtime"))
@@ -573,10 +586,20 @@ cuplyr_check_loaded <- function(dll, res, path) {
   }
   if (!is.na(driver) && !is.na(needs)) {
     if (driver == 0L) {
+      # The CUDA runtime is linked statically and opens libcuda.so.1 on first use,
+      # so the binding loads without a driver and the version comes back 0. The
+      # library may be absent, a stub, or a driver the kernel module doesn't serve.
+      found <- cuplyr_nvidia_driver_version()
+      install <- paste0("Install the NVIDIA driver", cuplyr_driver_need(min_driver(), runtime))
       cuplyr_backend_fail("cuplyr_error_backend_no_driver", paste0(
-        "cuplyr could not find a working NVIDIA driver (libcuda.so.1 reports no CUDA version). ",
-        "Install the NVIDIA driver", cuplyr_driver_need(min_driver(), runtime),
-        " on this machine.", cuplyr_restart_note
+        if (is.na(found)) {
+          paste0("cuplyr found no working NVIDIA driver. ", install, " on this machine")
+        } else {
+          paste0("an NVIDIA driver (", found, ") is installed, but cuplyr cannot use it: the CUDA ",
+                 "runtime got no CUDA version from libcuda.so.1. Check that the NVIDIA kernel ",
+                 "module is loaded and that nvidia-smi works. ", install, " again if it does not")
+        },
+        "; a container needs the GPU passed in (--gpus all).", cuplyr_restart_note
       ), sticky = TRUE)
     }
     if (driver %/% 1000L < needs) {
@@ -590,16 +613,6 @@ cuplyr_check_loaded <- function(dll, res, path) {
     }
   }
 
-  if (managed) {
-    built_cudf <- cuplyr_major_minor(ver("libcudf"))
-    pinned <- cuplyr_major_minor(res$lock$rapids)
-    if (!is.na(built_cudf) && !is.na(pinned) && !identical(built_cudf, pinned)) {
-      cuplyr_backend_fail("cuplyr_error_backend_corrupt", paste0(
-        "the installed GPU binding was built for libcudf ", built_cudf, " but this version of ",
-        "cuplyr pins RAPIDS ", pinned, " (", path, ").", advice, cuplyr_restart_note
-      ), sticky = TRUE)
-    }
-  }
   routines
 }
 
