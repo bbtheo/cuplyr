@@ -173,7 +173,7 @@ test_that("--dry-run prints the plan for a local candidate and creates nothing",
   expect_identical(p185_plan(res$lines, "cache"), file.path(normalizePath(dirname(out)), "check", "cache"))
   # perf and conformance are compared with the main checkout's baselines, read only
   expect_match(p185_plan(res$lines, "perf-baseline"), "scratchpad/perf_baseline\\.json$")
-  expect_match(p185_plan(res$lines, "conformance-baseline"), "scratchpad/conformance_baseline\\.tsv$")
+  expect_match(p185_plan(res$lines, "conformance-baseline"), "scratchpad/parity/conformance_baseline\\.tsv$")
   # every step, in order; no previous release given, so no upgrade
   expect_identical(p185_steps(res$lines), c("install", "managed", "suite", "conformance", "perf", "upgrade"))
   expect_match(p185_plan(res$lines, "step")[[6L]], "^upgrade skipped")
