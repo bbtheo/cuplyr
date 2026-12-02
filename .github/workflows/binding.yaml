@@ -118,12 +118,11 @@ jobs:
 
       - name: Check, pack and describe the binding
         env:
-          CONTAINER_IMAGE: ${{ job.container.image }}
           URL_BASE: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_type == 'tag' && github.ref_name || 'binding-unreleased' }}
         run: tools/binding/ci-build pack
 
-      # No GPU here: the install and the load are checked against a stand-in
-      # libcuda.so.1 (tools/binding/stub-libcuda).
+      # No GPU here: the install and the load are checked once with no
+      # libcuda.so.1 and once against a stand-in one (tools/binding/stub-libcuda).
       - name: Smoke test
         run: |
           Rscript tools/binding/smoke-test.R \

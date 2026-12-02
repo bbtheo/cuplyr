@@ -16,12 +16,12 @@
 #                 check-elf, write binding.dcf, pack the zip, write the
 #                 binding.tsv row, build the stub libcuda for the smoke test
 #
-# Settings, from the environment (the workflow sets the first four):
+# Settings, from the environment (the workflow sets URL_BASE; the container image
+# recorded in binding.dcf is read from the workflow's `container:` line):
 #   DEPS         the wheel prefix            (default /opt/cuplyr/deps)
 #   WHEELS       the verified wheels         (default /opt/cuplyr/wheels)
 #   OUT          where the results go        (default /opt/cuplyr/out)
 #   URL_BASE     the release download URL the row's url starts with (pack)
-#   CONTAINER_IMAGE   the image reference, digest included, recorded in binding.dcf
 #   JOBS         parallel compiles           (default 4: the TUs that include
 #                libcudf headers take about 3 GB each)
 #
@@ -102,7 +102,7 @@ dcf_field() { sed -n "s/^$1: *//p" "$2" | head -n 1; }
 phase_pack() {
     [ -n "${URL_BASE:-}" ] || die "URL_BASE is not set"
     [ -f inst/binding/cuplyr.so ] || die "inst/binding/cuplyr.so does not exist; run the compile phase first"
-    local version min_glibc src epoch pack art zip cxx glibc_max glibcxx_max
+    local version min_glibc src epoch pack art zip cxx imageglibc_max glibcxx_max
     version="$(dcf_field Version DESCRIPTION)"
     min_glibc="$(dcf_field Minimum-glibc inst/runtime/runtime.dcf)"
     [ -n "$version" ] && [ -n "$min_glibc" ] || die "could not read the package version and Minimum-glibc"
@@ -125,6 +125,11 @@ phase_pack() {
     glibcxx_max="$(sed -n 's/^GLIBCXX_MAX=//p' "$OUT/elf.txt")"
     echo "highest GLIBC needed: $glibc_max (floor $min_glibc); highest GLIBCXX: $glibcxx_max"
 
+    # the image is read from the workflow's `container:` line, the one place it is
+    # pinned (${{ job.container.image }} is empty inside a step)
+    image="$(sed -n 's/^ *container: *\(quay\.io\/[^ ]*@sha256:[0-9a-f]\{64\}\) *$/\1/p' .github/workflows/binding.yaml | head -n 1)"
+    [ -n "$image" ] || die "no 'container: <image>@sha256:<digest>' line in .github/workflows/binding.yaml"
+
     cxx="$(R CMD config CXX20 2>/dev/null || true)"
     cxx="${cxx%% *}"
     # provenance: no run id and no wall-clock time, so the same inputs pack to the same bytes
@@ -137,7 +142,7 @@ phase_pack() {
         echo "Source-SHA256: $src"
         echo "Rcpp-Version: $(Rscript -e 'cat(as.character(packageVersion("Rcpp")))')"
         echo "Compiler: $("${cxx:-g++}" --version | head -n 1)"
-        echo "Container: ${CONTAINER_IMAGE:-unknown}"
+        echo "Container: $image"
         echo "Commit: $(git rev-parse HEAD)"
         echo "GLIBC-Max: $glibc_max"
         echo "GLIBCXX-Max: $glibcxx_max"
