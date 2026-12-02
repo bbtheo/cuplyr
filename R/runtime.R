@@ -818,7 +818,7 @@ cuplyr_lock_break <- function(root, lock, owner) {
 # token) gives it back, and is safe to register before this is called. A lock
 # of this host whose process is gone is stale and broken; any other (a live
 # process, another host, no readable owner) is waited for, up to
-# getOption("cuplyr.install_lock_timeout", 3600) seconds. A cache that can't be
+# cuplyr_opt("install_lock_timeout") seconds. A cache that can't be
 # written is an error at once, not a lock to wait for. (Swapping this for
 # filelock::lock() later changes only these functions.)
 cuplyr_lock_acquire <- function(root, token, quiet = FALSE) {
@@ -830,7 +830,7 @@ cuplyr_lock_acquire <- function(root, token, quiet = FALSE) {
   }
   lock <- file.path(root, "install.lock")
   host <- Sys.info()[["nodename"]]
-  timeout <- getOption("cuplyr.install_lock_timeout", 3600)
+  timeout <- cuplyr_opt("install_lock_timeout")
   start <- Sys.time()
   told <- FALSE
   # Every pass either takes the lock, breaks a stale one (progress: that lock is
@@ -1076,7 +1076,8 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' runtime. An install is complete only once it has passed every check and been
 #' renamed into place, so an interrupted one leaves nothing that counts as
 #' installed. Two installs at once wait for each other (up to
-#' `getOption("cuplyr.install_lock_timeout", 3600)` seconds).
+#' `cuplyr.install_lock_timeout` seconds, 3600 by default; see
+#' [cuplyr-options]).
 #'
 #' @section Mirrors:
 #' Set `CUPLYR_BACKEND_MIRROR` (or pass `mirror`) to a `https://` or `file://`

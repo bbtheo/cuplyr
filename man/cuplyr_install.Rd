@@ -51,7 +51,8 @@ libraries do, and the binding in \verb{bindings-v1/}, one per R version and
 runtime. An install is complete only once it has passed every check and been
 renamed into place, so an interrupted one leaves nothing that counts as
 installed. Two installs at once wait for each other (up to
-\code{getOption("cuplyr.install_lock_timeout", 3600)} seconds).
+\code{cuplyr.install_lock_timeout} seconds, 3600 by default; see
+\link{cuplyr-options}).
 }
 
 \section{Mirrors}{
