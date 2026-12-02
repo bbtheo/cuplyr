@@ -35,8 +35,12 @@ for, such as \code{"4.6"}), \code{rapids} and \code{cuda} (the pinned versions),
 (what identifies the pinned libraries), \code{runtime_installed}, \code{runtime_path},
 \code{binding_available} (whether a binding is published for this platform, R
 version and cuplyr), \code{binding_installed}, \code{binding_path} (the directory
-holding \code{lib/cuplyr.so}; \code{NA} when none is published) and \code{loaded_binding}
-(the library this session loaded, \code{NA} when none).
+holding \code{lib/cuplyr.so}; \code{NA} when none is published), \code{loaded_binding}
+(the library this session loaded, \code{NA} when none), \code{binding_source} (where
+the binding comes from: \code{"CUPLYR_BINDING"}, \code{"package"} or \code{"managed"}; the
+loaded one, else the one the next load would use, found without loading;
+\code{NA} when there is none) and \code{binding_error} (why the last attempt to load
+one failed, or why none can be loaded, \code{NA} when there is no problem).
 
 \code{cuplyr_runtime_audit()} returns a data frame with \code{path} and \code{status}, one
 of \code{"ok"}, \code{"missing"}, \code{"modified"} (the content or link differs from the
@@ -53,6 +57,49 @@ creates nothing and downloads nothing. \code{cuplyr_runtime_audit()} re-checks
 every installed file against the inventory written at install time.
 \code{cuplyr_cache_clean()} removes what no cuplyr installation uses any more.
 }
+\section{Which binding is used}{
+
+Loading cuplyr loads no native code. The first call that needs the GPU
+(\code{library(cuplyr)} is one, and so is any verb, but \code{\link[=has_gpu]{has_gpu()}} under
+\code{CUPLYR_DISABLE_GPU} is not) loads the GPU binding, the first of:
+\enumerate{
+\item the file named by the environment variable \code{CUPLYR_BINDING} (a missing
+file is an error naming it; there is no fallback),
+\item the binding shipped in the package (\code{binding/cuplyr.so}: a conda or
+source build),
+\item the managed runtime for this version of cuplyr that \code{\link[=cuplyr_install]{cuplyr_install()}}
+put in the cache. It is only read: nothing is created, downloaded or
+hashed.
+}
+
+A failure is an error that inherits from \code{cuplyr_binding_error} and says
+what to do. \code{\link[=has_gpu]{has_gpu()}} is \code{FALSE} in each case, without a message.
+\itemize{
+\item Not installed (\code{cuplyr_error_backend_not_installed}): run
+\code{cuplyr_install()}; the message gives the download size. A runtime
+installed during the session is found by the next call.
+\item No binding for this R version (\code{cuplyr_error_backend_r_version}), also
+when a binding was built for another R: use an R version it exists for.
+\item Not Linux x86_64 with a recent enough glibc
+(\code{cuplyr_error_backend_platform}).
+\item No NVIDIA driver (\code{cuplyr_error_backend_no_driver}, \code{libcuda.so.1} is
+missing) or one too old for CUDA 13 (\code{cuplyr_error_backend_old_driver},
+the message gives the CUDA version it supports): install or update the
+driver.
+\item A damaged or mismatched file (\code{cuplyr_error_backend_corrupt}): run
+\code{cuplyr_runtime_audit()}, then \code{cuplyr_install(reinstall = TRUE)}.
+\item A system library older than the binding needs
+(\code{cuplyr_error_backend_system_library}, such as \verb{libstdc++} shadowed by an
+older copy on \code{LD_LIBRARY_PATH}).
+\item Another libcudf already in the process
+(\code{cuplyr_error_backend_libcudf_conflict}): restart R.
+}
+
+A failure that happened after a library was loaded is kept for the session,
+which has to be restarted once the cause is fixed. Failures before that are
+checked again by every call.
+}
+
 \examples{
 cuplyr_backend_info()
 

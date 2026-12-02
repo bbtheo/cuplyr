@@ -3,7 +3,8 @@
 # in inst/runtime/, checks them against the pinned size and sha256, lays them
 # out under a cache directory, relinks them with patchelf and test-loads them
 # in a child R process. Nothing here runs at load time, and nothing but
-# cuplyr_install() downloads. Loading what it installs is #180.
+# cuplyr_install() downloads. Loading what it installs is cuplyr_require_backend()
+# (R/binding.R).
 #
 # Layout under the cache root (CUPLYR_CACHE_DIR, else the user cache):
 #
@@ -15,7 +16,8 @@
 # install leaves nothing a later call mistakes for an install.
 #
 # Seams the acceptance tests replace: cuplyr_runtime_lock_dir(), cuplyr_platform(),
-# cuplyr_download_file() and cuplyr_child_load().
+# cuplyr_download_file() and cuplyr_child_load(). #180's loader (R/binding.R)
+# adds cuplyr_package_binding_path() and cuplyr_dyn_load().
 
 # NEEDED entries a runtime library may have without bundling them.
 cuplyr_system_allowlist <- c(
@@ -1196,8 +1198,12 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 #' (what identifies the pinned libraries), `runtime_installed`, `runtime_path`,
 #' `binding_available` (whether a binding is published for this platform, R
 #' version and cuplyr), `binding_installed`, `binding_path` (the directory
-#' holding `lib/cuplyr.so`; `NA` when none is published) and `loaded_binding`
-#' (the library this session loaded, `NA` when none).
+#' holding `lib/cuplyr.so`; `NA` when none is published), `loaded_binding`
+#' (the library this session loaded, `NA` when none), `binding_source` (where
+#' the binding comes from: `"CUPLYR_BINDING"`, `"package"` or `"managed"`; the
+#' loaded one, else the one the next load would use, found without loading;
+#' `NA` when there is none) and `binding_error` (why the last attempt to load
+#' one failed, or why none can be loaded, `NA` when there is no problem).
 #'
 #' `cuplyr_runtime_audit()` returns a data frame with `path` and `status`, one
 #' of `"ok"`, `"missing"`, `"modified"` (the content or link differs from the
@@ -1206,6 +1212,43 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 #' binding of this version of cuplyr. It has no rows when nothing is installed.
 #'
 #' `cuplyr_cache_clean()` returns the removed paths, invisibly.
+#'
+#' @section Which binding is used:
+#' Loading cuplyr loads no native code. The first call that needs the GPU
+#' (`library(cuplyr)` is one, and so is any verb, but [has_gpu()] under
+#' `CUPLYR_DISABLE_GPU` is not) loads the GPU binding, the first of:
+#' 1. the file named by the environment variable `CUPLYR_BINDING` (a missing
+#'    file is an error naming it; there is no fallback),
+#' 2. the binding shipped in the package (`binding/cuplyr.so`: a conda or
+#'    source build),
+#' 3. the managed runtime for this version of cuplyr that [cuplyr_install()]
+#'    put in the cache. It is only read: nothing is created, downloaded or
+#'    hashed.
+#'
+#' A failure is an error that inherits from `cuplyr_binding_error` and says
+#' what to do. [has_gpu()] is `FALSE` in each case, without a message.
+#' * Not installed (`cuplyr_error_backend_not_installed`): run
+#'   `cuplyr_install()`; the message gives the download size. A runtime
+#'   installed during the session is found by the next call.
+#' * No binding for this R version (`cuplyr_error_backend_r_version`), also
+#'   when a binding was built for another R: use an R version it exists for.
+#' * Not Linux x86_64 with a recent enough glibc
+#'   (`cuplyr_error_backend_platform`).
+#' * No NVIDIA driver (`cuplyr_error_backend_no_driver`, `libcuda.so.1` is
+#'   missing) or one too old for CUDA 13 (`cuplyr_error_backend_old_driver`,
+#'   the message gives the CUDA version it supports): install or update the
+#'   driver.
+#' * A damaged or mismatched file (`cuplyr_error_backend_corrupt`): run
+#'   `cuplyr_runtime_audit()`, then `cuplyr_install(reinstall = TRUE)`.
+#' * A system library older than the binding needs
+#'   (`cuplyr_error_backend_system_library`, such as `libstdc++` shadowed by an
+#'   older copy on `LD_LIBRARY_PATH`).
+#' * Another libcudf already in the process
+#'   (`cuplyr_error_backend_libcudf_conflict`): restart R.
+#'
+#' A failure that happened after a library was loaded is kept for the session,
+#' which has to be restarted once the cause is fixed. Failures before that are
+#' checked again by every call.
 #' @seealso [cuplyr_install()]
 #' @examples
 #' cuplyr_backend_info()
@@ -1226,6 +1269,10 @@ cuplyr_backend_info <- function() {
   } else {
     cuplyr_binding_dir(root, lock, row, minor)
   }
+  # the loaded binding's source, else the one the next load would use (found
+  # without loading anything)
+  loaded <- isTRUE(.cuplyr_binding$loaded)
+  chosen <- if (loaded) NULL else cuplyr_resolve_binding()
   structure(list(
     cache_dir = root,
     platform = lock$platform,
@@ -1238,7 +1285,9 @@ cuplyr_backend_info <- function() {
     binding_available = !is.null(row),
     binding_installed = !is.na(binding_path) && cuplyr_is_complete(binding_path),
     binding_path = binding_path,
-    loaded_binding = .cuplyr_binding$path %||% NA_character_
+    loaded_binding = .cuplyr_binding$path %||% NA_character_,
+    binding_source = if (loaded) .cuplyr_binding$source %||% NA_character_ else chosen$source,
+    binding_error = .cuplyr_binding$error %||% chosen$problem$message %||% NA_character_
   ), class = "cuplyr_backend_info")
 }
 
@@ -1253,6 +1302,10 @@ print.cuplyr_backend_info <- function(x, ...) {
       if (x$binding_available) yn(x$binding_installed) else "none published", "\n", sep = "")
   cat("  loaded:   ", if (is.na(x$loaded_binding)) "no binding loaded" else x$loaded_binding,
       "\n", sep = "")
+  cat("  source:   ", if (is.na(x$binding_source)) "none" else x$binding_source, "\n", sep = "")
+  if (!is.na(x$binding_error)) {
+    cat("  problem:  ", x$binding_error, "\n", sep = "")
+  }
   invisible(x)
 }
 

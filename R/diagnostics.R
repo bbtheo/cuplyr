@@ -22,6 +22,11 @@
 #'     against another libcudf than it was built with. The printed report adds
 #'     a `WARNING` line when either version is older than 26.02, the oldest
 #'     libcudf cuplyr supports.
+#'   * `binding_source`: where the GPU binding came from (`"CUPLYR_BINDING"`,
+#'     `"package"` or `"managed"`, see [cuplyr_backend_info()]), `NA` when none
+#'     is loaded; `cuplyr_so_path` is its file, or why there is none. For a
+#'     libcudf in the managed runtime, `libcudf_loaded_version` is the
+#'     version the runtime lock pins, since the runtime ships no headers.
 #'   * `memory`: a list with `available`, the memory `resource` (`"async"`,
 #'     `"pool"` or `"cuda"`), `pool_bytes` and `pool_used_bytes`. See
 #'     [gpu_memory_state()].
@@ -136,14 +141,21 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   # The libcudf actually loaded, and the version its headers say it is. A
   # libcudf from another environment (LD_LIBRARY_PATH) shows up as a mismatch.
   info$libcudf_path <- diag_chr(tryCatch(loaded_libcudf_path(), error = function(e) NULL))
+  # (the managed runtime ships no headers: its libcudf takes the lock's version)
   info$libcudf_loaded_version <- tryCatch({
     if (is.na(info$libcudf_path)) {
       NA_character_
     } else {
-      prefix <- dirname(dirname(info$libcudf_path))
-      read_cudf_version_header(
-        file.path(prefix, "include", "cudf", "version_config.hpp")
-      )
+      managed <- tryCatch(cuplyr_managed_libcudf_version(info$libcudf_path),
+                          error = function(e) NA_character_)
+      if (!is.na(managed)) {
+        managed
+      } else {
+        prefix <- dirname(dirname(info$libcudf_path))
+        read_cudf_version_header(
+          file.path(prefix, "include", "cudf", "version_config.hpp")
+        )
+      }
     }
   }, error = function(e) NA_character_)
 
@@ -166,13 +178,15 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   info$ld_library_path <- Sys.getenv("LD_LIBRARY_PATH", "")
 
   # The binding in use (R/binding.R), not libs/cuplyr.so: the package has no
-  # libs/. A refused binding gives the loader's reason: no file, or a file whose
-  # routines differ from the manifest.
-  so_path <- .cuplyr_binding$path
+  # libs/. Without one the loader's reason: not installed, no binding for this R,
+  # no driver, or a file whose routines differ from the manifest.
+  state <- tryCatch(cuplyr_binding_state(), error = function(e) list(path = NULL, source = NA_character_, error = NULL))
+  so_path <- state$path
+  info$binding_source <- diag_chr(state$source)
   info$cuplyr_so_path <- if (!is.null(so_path)) {
     so_path
-  } else if (!is.null(.cuplyr_binding$error)) {
-    paste0("not loaded: ", .cuplyr_binding$error)
+  } else if (!is.null(state$error)) {
+    paste0("not loaded: ", state$error)
   } else {
     "not loaded"
   }
@@ -301,6 +315,7 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   cat("Library Paths\n")
   cat("  LD_LIBRARY_PATH: ", if (nzchar(info$ld_library_path)) info$ld_library_path else "(not set)", "\n")
   cat("  binding:         ", info$cuplyr_so_path, "\n")
+  cat("  binding source:  ", diag_show(info$binding_source, "none"), "\n")
   if (!is.na(info$cuplyr_runpath)) {
     cat("  RUNPATH:         ", info$cuplyr_runpath, "\n")
   }

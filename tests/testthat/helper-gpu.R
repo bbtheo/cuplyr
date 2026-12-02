@@ -27,6 +27,8 @@ test_requires_gpu <- function() nzchar(Sys.getenv("CUPLYR_REQUIRE_GPU"))
 #' Use this at the start of any test that requires a GPU. Under
 #' CUPLYR_REQUIRE_GPU a missing GPU is a failure, never a skip.
 skip_if_no_gpu <- function() {
+  # has_gpu() loads the backend on first use, and leaves why it can't in
+  # .cuplyr_binding$error
   if (!has_gpu()) {
     if (test_requires_gpu()) {
       stop("GPU not available, and CUPLYR_REQUIRE_GPU is set",
@@ -51,6 +53,11 @@ skip_if_no_gpu <- function() {
 skip_if_no_binding <- function() {
   if (nzchar(Sys.getenv("CUPLYR_TEST_BUILT"))) {
     return(invisible())
+  }
+  # The backend loads on first use, so nothing is known before it is tried
+  # (.cuplyr_binding$error is NULL until then).
+  if (!isTRUE(.cuplyr_binding$loaded) && is.null(.cuplyr_binding$error)) {
+    tryCatch(cuplyr_require_backend(), error = function(e) NULL)
   }
   if (!is.null(.cuplyr_binding$error)) {
     if (test_requires_gpu()) {

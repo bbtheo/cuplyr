@@ -22,12 +22,22 @@
 #' ## Testing switch
 #' Setting the environment variable `CUPLYR_DISABLE_GPU` to `"true"` or `"1"`
 #' (case-insensitive) makes `has_gpu()` return `FALSE` without asking the
-#' device, makes [gpu_details()] and [show_gpu()] report no GPU, and makes
-#' loading cuplyr skip the device query and the memory resource set-up. Any
-#' other value, or leaving it unset, leaves the check on. The variable is read
-#' on every call. It exists to test code, examples and vignettes as they run
-#' where no GPU is present. It changes what cuplyr reports and skips the set-up
-#' at load; it does not stop GPU code that you call directly.
+#' device or loading the GPU backend, makes [gpu_details()] and [show_gpu()]
+#' report no GPU, and makes the backend, when something else loads it, skip the
+#' device query and the memory resource set-up. Any other value, or leaving it
+#' unset, leaves the check on. The variable is read on every call. It exists to
+#' test code, examples and vignettes as they run where no GPU is present. It
+#' changes what cuplyr reports and skips the set-up; it does not stop GPU code
+#' that you call directly.
+#'
+#' ## The GPU backend
+#' Loading cuplyr loads no native code. The first call that needs the GPU
+#' (`has_gpu()` is one, unless the switch above is on) loads the backend; see
+#' [cuplyr_backend_info()] for which binding it uses and what each failure
+#' says. `has_gpu()` is `FALSE`, with no error, message or output, when the
+#' backend is not installed or can't be loaded, and it loads nothing when
+#' nothing is installed. After a runtime is installed with [cuplyr_install()]
+#' the next call finds it, without restarting R.
 #'
 #' @seealso
 #' \code{\link{gpu_details}} for detailed GPU information,
@@ -50,9 +60,9 @@ has_gpu <- function() {
 
 # TRUE when the CUPLYR_DISABLE_GPU testing switch is on ("true" or "1", any
 # case). Read on every call and never cached, so a switch set after the package
-# loaded is honoured; has_gpu(), gpu_details(), .onLoad and .onAttach all ask it.
+# loaded is honoured; has_gpu(), gpu_details(), the backend set-up and .onAttach all ask it.
 gpu_disabled <- function() {
-  # useBytes: an invalid UTF-8 value must not make this (and so .onLoad) fail
+  # useBytes: an invalid UTF-8 value must not make this (and so the backend set-up) fail
   grepl("^(true|1)$", Sys.getenv("CUPLYR_DISABLE_GPU", ""),
         ignore.case = TRUE, useBytes = TRUE)
 }

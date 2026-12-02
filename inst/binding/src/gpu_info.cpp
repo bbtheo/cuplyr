@@ -41,6 +41,20 @@ int gpu_query_error_inject(int code) {
 
 // TRUE when there is a device and its memory can be queried; a device that is
 // found but whose memory can't be read counts as no GPU.
+// The CUDA version the installed NVIDIA driver supports (1000 * major +
+// 10 * minor, 13000 for CUDA 13.0), or 0 when there is no driver or it can't be
+// asked. Needs no device. The error is cleared so that libcudf's next check
+// does not pick it up.
+// [[Rcpp::export]]
+int gpu_driver_version() {
+    int version = 0;
+    if (cudaDriverGetVersion(&version) != cudaSuccess) {
+        cudaGetLastError();
+        return 0;
+    }
+    return version;
+}
+
 // [[Rcpp::export]]
 bool gpu_is_available() {
     int device_count = 0;

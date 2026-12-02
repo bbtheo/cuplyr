@@ -46,6 +46,9 @@ libcudf version it finds (from \code{cudf/version_config.hpp}) and fails for
 a libcudf older than 26.02; a version it can't read is not a failure.
 \item \strong{R Version}: Checks R >= 4.3.0
 \item \strong{R Packages}: Verifies required R packages are installed
+\item \strong{GPU Binding}: Loads the GPU binding if nothing has yet and
+reports where it comes from (see \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}) and its file,
+or why there is none and what to do
 \item \strong{GPU Access}: Tests if a GPU device is accessible (if cuplyr
 is already installed)
 }

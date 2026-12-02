@@ -36,6 +36,9 @@
 #'     a libcudf older than 26.02; a version it can't read is not a failure.
 #'   \item **R Version**: Checks R >= 4.3.0
 #'   \item **R Packages**: Verifies required R packages are installed
+#'   \item **GPU Binding**: Loads the GPU binding if nothing has yet and
+#'     reports where it comes from (see [cuplyr_backend_info()]) and its file,
+#'     or why there is none and what to do
 #'   \item **GPU Access**: Tests if a GPU device is accessible (if cuplyr
 #'     is already installed)
 #' }
@@ -77,7 +80,10 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE) {
   # 5. Required R packages
   checks$r_packages <- check_r_packages()
 
-  # 6. GPU access (only if cuplyr is loaded)
+  # 6. The GPU binding (loads it when nothing has)
+  checks$binding <- check_gpu_binding()
+
+  # 7. GPU access (only if cuplyr is loaded)
   checks$gpu <- check_gpu_access()
 
   # Treat NA checks as "not evaluated" (non-fatal), but fail on explicit FALSE.
@@ -445,6 +451,24 @@ check_r_packages <- function() {
     name = "R Packages",
     value = paste(required, collapse = ", "),
     message = paste0("All ", length(required), " required packages installed")
+  )
+}
+
+check_gpu_binding <- function() {
+  state <- cuplyr_binding_state()
+  if (is.null(state$error) && !is.null(state$path)) {
+    return(list(
+      ok = TRUE,
+      name = "GPU Binding",
+      value = state$path,
+      message = paste0(state$path, " (source: ", if (is.na(state$source)) "unknown" else state$source, ")")
+    ))
+  }
+  list(
+    ok = FALSE,
+    name = "GPU Binding",
+    value = NA_character_,
+    message = state$error %||% "no GPU binding is loaded"
   )
 }
 
