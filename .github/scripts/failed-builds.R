@@ -83,16 +83,26 @@ still_failing <- function(failed, locked, candidates) {
   failed$package[!is.na(v) & v == failed$version & failed$package %in% candidates]
 }
 
-# Of `candidates`, the packages an error message names on a line about a
-# failure: pak's error for a package that did not build says so on the line
-# that names it.
+# The text of an error and of the error that caused it (pak wraps the message
+# of the failing package in a parent).
+error_text <- function(e) {
+  paste(conditionMessage(e), if (!is.null(e$parent)) conditionMessage(e$parent))
+}
+
+# Of `candidates`, the packages an error message blames for a build failure.
+# pkgdepends words one as "Failed to build source package <pkg>." (the error)
+# or "Failed to build <pkg> <version>" (the progress line). A download or
+# network failure ("Failed to download <pkg> from <url>.") is not one, nor is
+# a compile line that happens to hold a package's name (a path, `-Werror=`):
+# only the text right after "Failed to build" names the package.
 named_in_failure <- function(msg, candidates) {
   lines <- unlist(strsplit(msg, "\n", fixed = TRUE))
-  lines <- lines[grepl("fail|error", lines, ignore.case = TRUE)]
+  lines <- lines[grepl("Failed to build", lines, fixed = TRUE)]
   hit <- vapply(candidates, function(p) {
     # A name ends at a character that can't be part of one; a full stop ends
     # it too, unless a name character follows (the end of a sentence).
-    re <- paste0("(^|[^A-Za-z0-9._])", gsub(".", "\\.", p, fixed = TRUE),
+    re <- paste0("Failed to build +(source +package +)?",
+                 gsub(".", "\\.", p, fixed = TRUE),
                  "([^A-Za-z0-9._]|[.]([^A-Za-z0-9._]|$)|$)")
     any(grepl(re, lines))
   }, logical(1))

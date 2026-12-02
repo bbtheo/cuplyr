@@ -99,6 +99,41 @@ test_that("only a package named on a failure line is blamed", {
   msg2 <- "! Failed to build source package data.table2."
   expect_identical(env$named_in_failure(msg2, c("data.table", "data_table")), character())
   expect_identical(env$named_in_failure("all fine", "cli"), character())
+  # The progress line names the package and its version.
+  expect_identical(env$named_in_failure("✖ Failed to build duckdb 1.4.2 (41m 3s)",
+                                        c("duckdb", "cli")), "duckdb")
+})
+
+test_that("a download or network failure blames no package", {
+  env <- p182f_env()
+  msg <- paste("Error: ! error in pak subprocess",
+               "Caused by error:",
+               "! Failed to download duckdb from https://cloud.r-project.org/src/contrib/duckdb_1.4.2.tar.gz.",
+               "Caused by error in `download.file()`:",
+               "! Timeout of 60 seconds was reached", sep = "\n")
+  expect_identical(env$named_in_failure(msg, c("duckdb", "cli")), character())
+  expect_identical(env$named_in_failure("Failed to download cli 3.6.5 from the cache.", "cli"),
+                   character())
+  # The error text of a condition holds the parent's message too.
+  e <- structure(class = c("error", "condition"),
+                 list(message = "Failed to install duckdb", call = NULL,
+                      parent = simpleError("Failed to build source package duckdb.")))
+  expect_identical(env$named_in_failure(env$error_text(e), "duckdb"), "duckdb")
+  e2 <- simpleError("Failed to download duckdb from https://example.org/duckdb.tar.gz.")
+  expect_identical(env$named_in_failure(env$error_text(e2), "duckdb"), character())
+})
+
+test_that("a compile line does not blame an unrelated package", {
+  env <- p182f_env()
+  msg <- paste(
+    "! Failed to build source package duckdb.",
+    "g++ -std=gnu++17 -Wall -Werror=format-security -I/tmp/Rtmp/cli/include -c cli.cpp",
+    "ERROR: compilation failed for package 'duckdb' (see /home/runner/work/cli/cli.log)",
+    "error: cli.h: No such file or directory", sep = "\n")
+  # `cli` is in a path and on lines that say "error"/"failed", yet isn't blamed.
+  expect_identical(env$named_in_failure(msg, c("duckdb", "cli", "Werror", "format")), "duckdb")
+  expect_identical(env$named_in_failure(
+    "-Werror=format-security /build/cli/src/x.c: error: failed", c("cli", "format")), character())
 })
 
 test_that("the Suggests helpers read and trim a DESCRIPTION", {

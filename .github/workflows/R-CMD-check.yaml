@@ -44,15 +44,17 @@ jobs:
     # The dependency step has its own, shorter limit: when it runs out, the
     # library built so far is saved ("Save the R packages built so far") and the
     # next run carries on from it, so a cold build can't leave a required check
-    # permanently red.
+    # permanently red. The job limit of release and macOS (70) leaves 25 minutes
+    # for the steps before the dependencies (setup, the resolution) and for the
+    # save after the dependency step's 45.
     timeout-minutes: ${{ matrix.config.timeout }}
     strategy:
       fail-fast: false
       matrix:
         config:
-          - {name: ubuntu-latest (release), os: ubuntu-latest, r: release, timeout: 60, deps_timeout: 45}
+          - {name: ubuntu-latest (release), os: ubuntu-latest, r: release, timeout: 70, deps_timeout: 45}
           - {name: ubuntu-latest (devel), os: ubuntu-latest, r: devel, timeout: 150, deps_timeout: 120}
-          - {name: macos-latest (release), os: macos-latest, r: release, timeout: 60, deps_timeout: 45}
+          - {name: macos-latest (release), os: macos-latest, r: release, timeout: 70, deps_timeout: 45}
     env:
       CHECK_R: ${{ matrix.config.r }}
       # Part of every cache key: raise it to drop all saved libraries at once.
@@ -99,9 +101,13 @@ jobs:
       # the old ones must not be reused.
       - name: Runner image and R version for the cache key
         id: key
+        # `shell: bash` runs as `bash -eo pipefail`: a failing command stops the step.
         shell: bash
         run: |
-          echo "mm=$(Rscript -e 'mm <- paste(R.version$major, sub("[.].*", "", R.version$minor), sep = "."); if (grepl("development", R.version.string)) { pdf(tempfile()); ge <- attr(recordPlot(), "engineVersion"); invisible(dev.off()); mm <- paste0(mm, "-ge", ge, "-iid", .Internal(internalsID())) }; cat(mm)')" >> "$GITHUB_OUTPUT"
+          # Its own assignment: `echo "mm=$(...)"` would hide a failing R.
+          mm="$(Rscript -e 'mm <- paste(R.version$major, sub("[.].*", "", R.version$minor), sep = "."); if (grepl("development", R.version.string)) { pdf(tempfile()); ge <- attr(recordPlot(), "engineVersion"); invisible(dev.off()); mm <- paste0(mm, "-ge", ge, "-iid", .Internal(internalsID())) }; cat(mm)')"
+          if [ -z "$mm" ]; then echo "could not read R's version for the cache key"; exit 1; fi
+          echo "mm=$mm" >> "$GITHUB_OUTPUT"
           image="${ImageOS:-}"
           if [ -z "$image" ] && [ -r /etc/os-release ]; then
             image="$(. /etc/os-release; echo "$ID$VERSION_ID")"
@@ -244,8 +250,7 @@ jobs:
             have <- installed_versions(lib)
             pending <- setdiff(sugg, skip)
             pending <- pending[!installed_at_locked(have, locked, pending)]
-            msg <- paste(conditionMessage(e), if (!is.null(e$parent)) conditionMessage(e$parent))
-            new_failed <<- named_in_failure(msg, pending)
+            new_failed <<- named_in_failure(error_text(e), pending)
             FALSE
           })
           if (!ok) {
@@ -257,7 +262,11 @@ jobs:
               tryCatch(pak::pkg_install(p, lib = lib, upgrade = TRUE),
                        error = function(e) {
                          cat("::warning::skipped Suggests ", p, "\n", sep = "")
-                         new_failed <<- c(new_failed, p)
+                         # Remembered only when it did not build: a download
+                         # or network failure is tried again next run.
+                         if (length(named_in_failure(error_text(e), p))) {
+                           new_failed <<- c(new_failed, p)
+                         }
                        })
             }
           }
