@@ -27,7 +27,9 @@
 #      libcuda.so.1 and once with the stub: the binding is accepted, the libcudf
 #      and RMM it was built against are the lock's, has_gpu() is FALSE,
 #      cuplyr_runtime_audit() finds every installed file "ok", and the startup
-#      message says "No GPU detected"; what each child saw is printed
+#      message says "No GPU detected". After has_gpu(), /proc/self/maps must list
+#      the stub's libcuda.so.1 (so the stub case did load the stub) or, in the
+#      case with none, no libcuda.so.1 at all; what each child saw is printed
 #
 # Exits with an error naming the first check that fails.
 
@@ -184,12 +186,23 @@ writeLines(c(
   "  fail('built against libcudf', b[['libcudf']], 'and RMM', b[['rmm']], ', the lock says', args[[2L]], 'and', args[[3L]])",
   "gpu <- has_gpu()",
   "if (gpu) fail('has_gpu() is TRUE on a machine without a GPU')",
+  "# has_gpu() made the CUDA runtime look for the driver: with the stub on",
+  "# LD_LIBRARY_PATH that is the stub's libcuda.so.1, otherwise there is none",
+  "maps <- readLines('/proc/self/maps')",
+  "cuda <- unique(sub('^.* ', '', grep('libcuda[.]so[.]1', maps, value = TRUE)))",
+  "if (nzchar(args[[4L]])) {",
+  "  if (!any(normalizePath(cuda, mustWork = FALSE) == args[[4L]]))",
+  "    fail('the stub driver ', args[[4L]], ' is not mapped after has_gpu(); mapped:', if (length(cuda)) cuda else 'no libcuda.so.1')",
+  "} else if (length(cuda)) {",
+  "  fail('a libcuda.so.1 is mapped, but none was offered:', cuda)",
+  "}",
   "audit <- cuplyr_runtime_audit()",
   "if (nrow(audit) == 0L || !all(audit$status == 'ok'))",
   "  fail('cuplyr_runtime_audit() is not all ok:', paste(audit$path, audit$status, collapse = '; '))",
   "if (!any(grepl('No GPU detected', startup, fixed = TRUE)))",
   "  fail('the startup message does not say \"No GPU detected\":', paste(startup, collapse = ' / '))",
   "cat('startup message:', gsub('\\n', ' | ', paste(startup, collapse = ' / ')), '\\n')",
+  "cat('libcuda.so.1 mapped:', if (length(cuda)) paste(cuda, collapse = ', ') else 'no', '\\n')",
   "cat('loaded', info$loaded_binding, '; libcudf', b[['libcudf']], 'RMM', b[['rmm']],",
   "    '; has_gpu()', gpu, ';', nrow(audit), 'files ok\\n')"
 ), child)
@@ -198,20 +211,21 @@ writeLines(c(
 # here (the child then proves the install is found without help) and check the
 # driver message #180 adds for a machine without libcuda.so.1 instead of today's
 # "No GPU detected" text.
-run_child <- function(ld_path) {
+run_child <- function(ld_path, stub = "") {
   system2(file.path(R.home("bin"), "Rscript"),
           c("--vanilla", shQuote(child), shQuote(binding), shQuote(built[["libcudf"]]),
-            shQuote(built[["rmm"]])),
+            shQuote(built[["rmm"]]), shQuote(stub)),
           stdout = TRUE, stderr = TRUE,
           env = c(paste0("CUPLYR_BINDING=", shQuote(binding)),
                   paste0("CUPLYR_CACHE_DIR=", shQuote(cache)),
                   paste0("LD_LIBRARY_PATH=", shQuote(ld_path)),
                   paste0("R_LIBS=", shQuote(paste(.libPaths(), collapse = ":")))))
 }
-for (case in list(list(label = "no libcuda.so.1", ld_path = ld),
-                  list(label = "the stub libcuda.so.1", ld_path = ld_stub))) {
+stub_so <- normalizePath(file.path(stub_dir, "libcuda.so.1"))
+for (case in list(list(label = "no libcuda.so.1", ld_path = ld, stub = ""),
+                  list(label = "the stub libcuda.so.1", ld_path = ld_stub, stub = stub_so))) {
   step("a fresh R loads the installed binding with ", case$label)
-  out <- run_child(case$ld_path)
+  out <- run_child(case$ld_path, case$stub)
   cat(out, sep = "\n")
   check(is.null(attr(out, "status")), "the fresh R with ", case$label, " failed (status ",
         attr(out, "status"), ")")

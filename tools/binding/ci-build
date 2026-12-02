@@ -21,6 +21,8 @@
 #   DEPS         the wheel prefix            (default /opt/cuplyr/deps)
 #   WHEELS       the verified wheels         (default /opt/cuplyr/wheels)
 #   OUT          where the results go        (default /opt/cuplyr/out)
+#   RPKGS        the R package files, and their SHA256SUMS, that
+#                tools/binding/install-r-packages.R kept (default $OUT/rpkgs)
 #   URL_BASE     the release download URL the row's url starts with (pack)
 #   JOBS         parallel compiles           (default 4: the TUs that include
 #                libcudf headers take about 3 GB each)
@@ -36,6 +38,7 @@ cd "$root"
 DEPS="${DEPS:-/opt/cuplyr/deps}"
 WHEELS="${WHEELS:-/opt/cuplyr/wheels}"
 OUT="${OUT:-/opt/cuplyr/out}"
+RPKGS="${RPKGS:-$OUT/rpkgs}"
 JOBS="${JOBS:-4}"
 
 die() { echo "::error::ci-build: $*" >&2; exit 1; }
@@ -102,7 +105,7 @@ dcf_field() { sed -n "s/^$1: *//p" "$2" | head -n 1; }
 phase_pack() {
     [ -n "${URL_BASE:-}" ] || die "URL_BASE is not set"
     [ -f inst/binding/cuplyr.so ] || die "inst/binding/cuplyr.so does not exist; run the compile phase first"
-    local version min_glibc src epoch pack art zip cxx imageglibc_max glibcxx_max
+    local version min_glibc src epoch pack art zip cxx image glibc_max glibcxx_max rcpp_sha
     version="$(dcf_field Version DESCRIPTION)"
     min_glibc="$(dcf_field Minimum-glibc inst/runtime/runtime.dcf)"
     [ -n "$version" ] && [ -n "$min_glibc" ] || die "could not read the package version and Minimum-glibc"
@@ -130,6 +133,11 @@ phase_pack() {
     image="$(sed -n 's/^ *container: *\(quay\.io\/[^ ]*@sha256:[0-9a-f]\{64\}\) *$/\1/p' .github/workflows/binding.yaml | head -n 1)"
     [ -n "$image" ] || die "no 'container: <image>@sha256:<digest>' line in .github/workflows/binding.yaml"
 
+    # the sha256 of the Rcpp file Package Manager served (the binding is compiled
+    # against its headers), from the list install-r-packages.R wrote
+    rcpp_sha="$(sed -n 's/^\([0-9a-f]\{64\}\)  Rcpp_.*\.tar\.gz$/\1/p' "$RPKGS/SHA256SUMS" 2>/dev/null | head -n 1)"
+    [ -n "$rcpp_sha" ] || die "no Rcpp file in $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
+
     cxx="$(R CMD config CXX20 2>/dev/null || true)"
     cxx="${cxx%% *}"
     # provenance: no run id and no wall-clock time, so the same inputs pack to the same bytes
@@ -141,6 +149,8 @@ phase_pack() {
         echo "R-Minor: $r_minor"
         echo "Source-SHA256: $src"
         echo "Rcpp-Version: $(Rscript -e 'cat(as.character(packageVersion("Rcpp")))')"
+        echo "Rcpp-SHA256: $rcpp_sha"
+        echo "Package-Snapshot: ${P3M_DATE:-unknown}"
         echo "Compiler: $("${cxx:-g++}" --version | head -n 1)"
         echo "Container: $image"
         echo "Commit: $(git rev-parse HEAD)"
@@ -166,6 +176,6 @@ case "${1:-}" in
     prefix) phase_prefix ;;
     compile) phase_compile ;;
     pack) phase_pack ;;
-    -h|--help) sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+    -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}" ;;
     *) die "usage: ci-build check-source|prefix|compile|pack" ;;
 esac
