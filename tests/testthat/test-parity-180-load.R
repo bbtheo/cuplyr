@@ -229,8 +229,10 @@ p180_kit <- list(
 # Run `func(root, kit, ...)` in a fresh R process with the GPU switch off.
 p180_run <- function(func, args = list(), env = character()) {
   root <- p180_skip_if_no_source()
+  # the caller's values win (callr takes the first of duplicated names)
+  env <- c(env, CUPLYR_DISABLE_GPU = "")
   gpu_child_r(func, args = c(list(root = root, kit = p180_kit), args),
-              env = c(CUPLYR_DISABLE_GPU = "", env))
+              env = env[!duplicated(names(env))])
 }
 
 p180_expect_class <- function(err, class) {
@@ -260,8 +262,9 @@ test_that("loading the namespace loads no native code; the first call loads the 
       exists(s, envir = native, inherits = FALSE) && bindingIsActive(s, native)
     }, NA)
     classes <- vapply(m$symbol, function(s) {
-      if (exists(s, envir = native, inherits = FALSE)) class(get(s, envir = native))[[1]] else "missing"
-    }, "")
+      exists(s, envir = native, inherits = FALSE) &&
+        inherits(get(s, envir = native), "NativeSymbolInfo")
+    }, NA)
     n <- nrow(dplyr::collect(ns$tbl_gpu(data.frame(x = 1:3))))
     list(before = before, gpu = gpu, after = kit$dlls(), active = active, classes = classes,
          n = n, source = ns$cuplyr_backend_info()$binding_source, cache = dir.exists(cache))
@@ -274,7 +277,7 @@ test_that("loading the namespace loads no native code; the first call loads the 
   expect_identical(normalizePath(res$after), dev)
   # after the first call a wrapper reads a plain NativeSymbolInfo: no per-call cost
   expect_false(any(res$active), label = "an active binding left in .cuplyr_native after the load")
-  expect_true(all(res$classes == "NativeSymbolInfo"))
+  expect_true(all(res$classes), label = "every routine is cached as its NativeSymbolInfo")
   expect_identical(res$n, 3L)
   expect_identical(res$source, "CUPLYR_BINDING")
   expect_false(res$cache, label = "the cache directory was created")
