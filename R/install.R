@@ -1,6 +1,19 @@
-#' Install cuplyr from source
+#' Install cuplyr from source (deprecated)
 #'
-#' Installs cuplyr by setting up build dependencies (if needed), building the
+#' @description
+#' `r lifecycle::badge("deprecated")`
+#'
+#' `install_cuplyr()` is deprecated as of cuplyr 0.3.0 and will be removed in
+#' 0.4.0. Install the package with `install.packages("cuplyr")` and then run
+#' [cuplyr_install()], which downloads the GPU runtime and needs no compiler.
+#' To build the binding against your own RAPIDS, use
+#' `cuplyr_install(source = TRUE, prefix = ...)`; it replaces `method` and
+#' `configure_args` here. `repo` and `ref` have no counterpart: to get another
+#' version of cuplyr, install that version of the package (from GitHub, say)
+#' and run `cuplyr_install()`.
+#'
+#' @details
+#' It installs cuplyr by setting up build dependencies (if needed), building the
 #' GPU binding (`inst/binding`: `./configure` and `make`) and installing the
 #' package, which carries the binding as `binding/cuplyr.so`. Supports
 #' multiple methods for providing CUDA/cuDF dependencies.
@@ -52,8 +65,8 @@
 #' any missing dependencies. With `method = "conda"`, missing RAPIDS
 #' packages are installed automatically.
 #'
-#' @seealso [check_deps()] for dependency checking,
-#'   [verify_installation()] for post-install verification,
+#' @seealso [cuplyr_install()] (the replacement), [check_deps()] for dependency
+#'   checking, [verify_installation()] for post-install verification,
 #'   [diagnostics()] for troubleshooting
 #'
 #' @export
@@ -83,6 +96,31 @@ install_cuplyr <- function(
   dry_run = FALSE,
   verbose = FALSE
 ) {
+  # One warning per call, removed in 0.4.0 with the Colab helpers below. A
+  # source-install argument gets its own message pointing to
+  # cuplyr_install(source = TRUE); the plain call points to the replacement.
+  source_arg <- c(method = !missing(method), repo = !missing(repo),
+                  ref = !missing(ref), configure_args = !missing(configure_args))
+  if (any(source_arg)) {
+    given <- names(which(source_arg))[[1]]
+    what <- paste0("install_cuplyr(", given, ")")
+    if (given %in% c("repo", "ref")) {
+      # `source` cannot choose which cuplyr to install: that is the package's
+      # own installation. It only builds the binding of the installed package.
+      lifecycle::deprecate_warn("0.3.0", what, details = c(
+        "To get another version of cuplyr, install that version of the package (for example `pak::pak(\"bbtheo/cuplyr@<ref>\")`) and then run `cuplyr_install()`.",
+        "To build the binding against your own RAPIDS, use `cuplyr_install(source = TRUE, prefix = ...)`."
+      ))
+    } else {
+      lifecycle::deprecate_warn(
+        "0.3.0", what, "cuplyr_install(source)",
+        details = "Use `cuplyr_install(source = TRUE, prefix = ...)` to build the binding against your own RAPIDS."
+      )
+    }
+  } else {
+    lifecycle::deprecate_warn("0.3.0", "install_cuplyr()", "cuplyr_install()")
+  }
+
   method <- match.arg(method)
 
   # If repo is a URL, clone it first
@@ -280,7 +318,7 @@ install_via_pixi <- function(src_dir, dry_run, verbose) {
 
 install_via_conda <- function(src_dir, conda_prefix, configure_args,
                                dry_run, verbose) {
-  env <- detect_environment()
+  env <- install_environment()
   message("Installing via conda... (environment: ", env, ")")
 
   conda_cmd <- if (has_command("mamba")) "mamba" else "conda"
@@ -447,7 +485,7 @@ install_via_conda <- function(src_dir, conda_prefix, configure_args,
 }
 
 install_via_system <- function(src_dir, configure_args, dry_run, verbose) {
-  env <- detect_environment()
+  env <- install_environment()
   conda_prefix <- Sys.getenv("CONDA_PREFIX", "/opt/rapids")
   message("Installing from system dependencies... (environment: ", env, ")")
 
@@ -565,17 +603,36 @@ default_conda_prefix <- function() {
 # Environment detection
 # =============================================================================
 
-#' Detect the runtime environment
+#' Detect the runtime environment (deprecated)
 #'
-#' Identifies whether we're running on Colab, in a container, on a cloud GPU
-#' instance, or locally. Used by [install_cuplyr()] to apply environment-specific
-#' fixes (e.g. CUDA stub disabling on Colab).
+#' @description
+#' `r lifecycle::badge("deprecated")`
+#'
+#' `detect_environment()` is deprecated as of cuplyr 0.3.0 and will be removed
+#' in 0.4.0. It has no replacement: [cuplyr_install()] and the binding loader
+#' need no environment-specific setup, and [cuplyr_backend_info()] reports what
+#' is installed.
+#'
+#' @details
+#' It identifies whether we're running on Colab, in a container, on a cloud GPU
+#' instance, or locally, for the deprecated [install_cuplyr()].
 #'
 #' @param override Explicit override, e.g. from `CUPLYR_ENV` env var.
 #' @return One of `"local"`, `"colab"`, `"container"`, `"cloud_gpu"`.
 #'
 #' @export
 detect_environment <- function(override = Sys.getenv("CUPLYR_ENV")) {
+  lifecycle::deprecate_warn(
+    "0.3.0", "detect_environment()",
+    details = paste("`cuplyr_install()` and the loader need no environment-specific setup;",
+                    "`cuplyr_backend_info()` reports what is installed.")
+  )
+  install_environment(override)
+}
+
+# detect_environment() without the deprecation warning, for the installer, so a
+# deprecated install_cuplyr() call warns once. Goes with install_cuplyr() in 0.4.0.
+install_environment <- function(override = Sys.getenv("CUPLYR_ENV")) {
   if (nzchar(override)) {
     valid <- c("local", "colab", "container", "cloud_gpu")
     if (override %in% valid) return(override)
@@ -619,6 +676,8 @@ detect_environment <- function(override = Sys.getenv("CUPLYR_ENV")) {
 # =============================================================================
 # Cloud / Colab helpers
 # =============================================================================
+# Used only by install_cuplyr(); removed with it in 0.4.0. Not exported, so they
+# carry no deprecation warning of their own.
 
 #' Find the real NVIDIA driver library path (not stubs)
 #' @return Path to directory containing real libcuda.so.1, or NULL.
@@ -934,11 +993,20 @@ validate_cloud_loader_resolution <- function(conda_prefix, verbose = FALSE, lib 
 # Diagnostic helpers
 # =============================================================================
 
-#' Diagnose dynamic linker configuration for cuplyr
+#' Diagnose dynamic linker configuration for cuplyr (deprecated)
 #'
-#' Prints diagnostic information about how the cuplyr shared library will
-#' resolve its dependencies (libstdc++, libcudf, libcuda). Useful when
-#' `library(cuplyr)` fails with missing symbol errors.
+#' @description
+#' `r lifecycle::badge("deprecated")`
+#'
+#' `diagnose_loader()` is deprecated as of cuplyr 0.3.0 and will be removed in
+#' 0.4.0. Use [cuplyr_backend_info()] to see which GPU binding is loaded and why
+#' one is not, and [cuplyr_runtime_audit()] to check the managed runtime.
+#'
+#' @details
+#' It prints how the cuplyr shared library will resolve its dependencies
+#' (libstdc++, libcudf, libcuda), but it only looks at a binding inside an
+#' installed package. It does not see a source build, the managed runtime that
+#' [cuplyr_install()] downloads, or a binding named by `CUPLYR_BINDING`.
 #'
 #' @param verbose If TRUE, print full ldd output.
 #' @return Invisibly returns a list with diagnostic results.
@@ -949,6 +1017,8 @@ validate_cloud_loader_resolution <- function(conda_prefix, verbose = FALSE, lib 
 #' diagnose_loader()
 #' }
 diagnose_loader <- function(verbose = FALSE) {
+  lifecycle::deprecate_warn("0.3.0", "diagnose_loader()", "cuplyr_backend_info()",
+                            details = "`cuplyr_runtime_audit()` checks the managed runtime.")
   cat("=== cuplyr Dynamic Linker Diagnostics ===\n\n")
 
   # Find cuplyr.so
@@ -956,7 +1026,8 @@ diagnose_loader <- function(verbose = FALSE) {
   if (is.null(so_path)) {
     cat("\u2717 cuplyr shared library not found\n")
     cat("  Expected under: ", paste(.libPaths(), collapse = ", "), "\n")
-    cat("  Run install_cuplyr() first.\n")
+    cat("  This only looks for a binding inside the installed package, not for the\n")
+    cat("  downloaded runtime or a source build. Run cuplyr_backend_info() instead.\n")
     return(invisible(list(found = FALSE)))
   }
   cat("\u2713 cuplyr.so found:\n")

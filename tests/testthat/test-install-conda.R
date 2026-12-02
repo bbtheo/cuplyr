@@ -31,7 +31,7 @@ local_fake_mamba <- function(populate = TRUE, status = 0L, env = parent.frame())
 
 local_installer_mocks <- function(env = parent.frame()) {
   testthat::local_mocked_bindings(
-    detect_environment = function(override = "") "container",
+    install_environment = function(override = "") "container",
     run_in_dir = function(dir, cmd, args = character(), verbose = FALSE) 0L,
     .env = env
   )
@@ -140,6 +140,7 @@ test_that("install_via_conda() adds nvcc to a prefix that already has libcudf", 
 })
 
 test_that("install_cuplyr() looks for pixi.toml in the source tree", {
+  withr::local_options(lifecycle_verbosity = "quiet")
   src_dir <- withr::local_tempdir("cuplyr-src-")
   writeLines(c("Package: cuplyr", "Version: 0.0.1"), file.path(src_dir, "DESCRIPTION"))
   file.create(file.path(src_dir, c("configure", "pixi.toml")))

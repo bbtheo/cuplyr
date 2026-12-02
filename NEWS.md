@@ -1,5 +1,26 @@
 # cuplyr (development version)
 
+* `install_cuplyr()` is deprecated and will be removed in 0.4.0. Use
+  `install.packages("cuplyr")` and then `cuplyr_install()`.
+  `install_cuplyr()`'s `method` and `configure_args` arguments are replaced by
+  `cuplyr_install(source = TRUE, prefix = ...)`. `repo` and `ref` have no
+  counterpart: install the version of the package you want and run
+  `cuplyr_install()`. A call warns once, naming the argument when it is one of
+  those four (#184).
+* `detect_environment()` and `diagnose_loader()` are deprecated and will be
+  removed in 0.4.0. `diagnose_loader()` is replaced by `cuplyr_backend_info()`
+  (it did not see a source build, the downloaded runtime or `CUPLYR_BINDING`);
+  `detect_environment()` has no replacement (#184).
+* `install.sh` prints a deprecation notice on stderr and will be removed in
+  0.4.0. `verify_installation()` no longer sets `LD_LIBRARY_PATH` on Colab and
+  cloud GPUs, which had no effect after the process started, and `check_deps()`
+  and `verify_installation()` point to `?cuplyr_install` (#184).
+* New article `vignette("installation")`: the requirements, `install.packages()`
+  followed by `cuplyr_install()`, the cache and mirror settings, managing the
+  runtime, the conda and source-build alternatives, and what each loader error
+  means. The README and the getting-started vignette now lead with the same
+  route (#184).
+
 * `cuplyr_install(source = TRUE, prefix = )` builds the GPU binding on your
   machine from the sources that ship with cuplyr, against the RAPIDS headers
   and libraries of a conda or pixi environment (`prefix`, by default the

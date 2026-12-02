@@ -35,7 +35,8 @@ test_that("detect_environment() prioritizes Colab signals over container marker"
     KUBERNETES_SERVICE_HOST = ""
   ))
 
-  expect_equal(detect_environment(), "colab")
+  lifecycle::expect_deprecated(env <- detect_environment())
+  expect_equal(env, "colab")
 })
 
 test_that("install_via_conda() errors clearly when libcudf artifacts are missing", {
@@ -64,7 +65,7 @@ test_that("install_via_conda() errors clearly when libcudf artifacts are missing
   withr::local_envvar(c(PATH = paste(fake_bin, Sys.getenv("PATH"), sep = ":")))
 
   testthat::local_mocked_bindings(
-    detect_environment = function(override = "") "container",
+    install_environment = function(override = "") "container",
     run_in_dir = function(dir, cmd, args = character(), verbose = FALSE) 0L
   )
 
@@ -184,7 +185,8 @@ test_that("detect_environment() detects local by default", {
     has_command = function(cmd) FALSE
   )
 
-  expect_equal(detect_environment(), "local")
+  lifecycle::expect_deprecated(env <- detect_environment())
+  expect_equal(env, "local")
 })
 
 test_that("detect_environment() detects container from Kubernetes env var", {
@@ -195,5 +197,6 @@ test_that("detect_environment() detects container from Kubernetes env var", {
     CUPLYR_ENV = ""
   ))
 
-  expect_equal(detect_environment(), "container")
+  lifecycle::expect_deprecated(env <- detect_environment())
+  expect_equal(env, "container")
 })

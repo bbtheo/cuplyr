@@ -53,8 +53,10 @@ a RAPIDS you already have (see the section on source builds).
 The download happens only when you call \code{cuplyr_install()}. Nothing is
 downloaded when cuplyr is loaded, on first use, when the package is
 installed, or by \verb{R CMD check}, and the examples are not run. Calling the
-function is the consent: it asks no question. A source build downloads
-nothing at all.
+function is the consent: it asks for no confirmation before it downloads.
+(On R 4.3 and 4.4 it needs the digest package to hash files, and an
+interactive session is offered to install it first.) A source build
+downloads nothing at all.
 }
 
 \section{Where the files go}{
