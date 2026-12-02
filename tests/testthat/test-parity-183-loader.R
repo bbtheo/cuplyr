@@ -127,7 +127,11 @@ test_that("with no binding published for this R, the loader's message names the 
   p179_use_lock(lock)
   e <- p179_local_env()
   withr::local_envvar(CUPLYR_BINDING = "")
-  testthat::local_mocked_bindings(cuplyr_package_binding_path = function() "")
+  # a machine the runtime covers, whatever this one is (the check runs on macOS too)
+  testthat::local_mocked_bindings(
+    cuplyr_package_binding_path = function() "",
+    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35")
+  )
 
   res <- cuplyr_resolve_binding()
   expect_identical(res$problem$class, "cuplyr_error_backend_r_version")
@@ -153,10 +157,28 @@ test_that("cuplyr_install() with no binding published for this R says to build o
   lock <- p183_lock(cuplyr_source_hash(), r_versions = "0.1")
   p179_use_lock(lock)
   e <- p179_local_env()
-  testthat::local_mocked_bindings(cuplyr_download_file = function(...) stop("no download"))
+  testthat::local_mocked_bindings(
+    cuplyr_download_file = function(...) stop("no download"),
+    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35")
+  )
 
   err <- expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error")
   expect_match(conditionMessage(err), "source = TRUE", fixed = TRUE)
+})
+
+test_that("cuplyr_install() on a Linux the runtime doesn't cover says to build from source", {
+  lock <- p183_lock(cuplyr_source_hash())
+  p179_use_lock(lock)
+  e <- p179_local_env()
+  testthat::local_mocked_bindings(cuplyr_download_file = function(...) stop("no download"))
+
+  for (p in list(list(os = "Linux", arch = "aarch64", glibc = "2.39"),
+                 list(os = "Linux", arch = "x86_64", glibc = "2.17"))) {
+    testthat::local_mocked_bindings(cuplyr_platform = function() p)
+    err <- expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error")
+    expect_match(conditionMessage(err), "source = TRUE", fixed = TRUE)
+  }
+  expect_false(dir.exists(file.path(e$cache, "runtime-v1")))
 })
 
 # --- the cache ----------------------------------------------------------------------------------

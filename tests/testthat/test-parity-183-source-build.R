@@ -236,7 +236,10 @@ test_that("source must be TRUE or FALSE, and prefix a single string", {
 
 test_that("prefix without source = TRUE is an error that names source = TRUE", {
   e <- p179_local_env()
-  testthat::local_mocked_bindings(cuplyr_download_file = function(...) stop("no download"))
+  testthat::local_mocked_bindings(
+    cuplyr_download_file = function(...) stop("no download"),
+    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35")
+  )
   err <- expect_error(cuplyr_install(prefix = "/opt/rapids", quiet = TRUE),
                       class = "cuplyr_install_error")
   expect_match(conditionMessage(err), "source = TRUE", fixed = TRUE)
