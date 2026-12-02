@@ -25,8 +25,12 @@
 #'     the environment of the libcudf that cuplyr has loaded, the pixi
 #'     environment (`PIXI_PROJECT_ROOT`, or `.pixi` in the working
 #'     directory), the system CUDA directories and `PATH`, in that order.
-#'     Validates CUDA >= 12.2 and reports the CUDA version
-#'   \item **libcudf**: Reports the libcudf that cuplyr has loaded, if any.
+#'     Validates CUDA >= 12.2 and reports the CUDA version. Not evaluated
+#'     when the binding is the managed runtime's ([cuplyr_install()]), which
+#'     brings its own CUDA libraries: a toolkit only builds from source.
+#'   \item **libcudf**: Reports the libcudf that cuplyr has loaded, if any
+#'     (for the managed runtime, which ships no headers, with the version its
+#'     lock pins).
 #'     Otherwise looks for cudf headers and `libcudf.so` under `CUDF_HOME`,
 #'     `CONDA_PREFIX`, the pixi environment (`PIXI_PROJECT_ROOT`, or `.pixi`
 #'     in the working directory) and standard paths. A `CUDF_HOME` or
@@ -36,6 +40,10 @@
 #'     a libcudf older than 26.02; a version it can't read is not a failure.
 #'   \item **R Version**: Checks R >= 4.3.0
 #'   \item **R Packages**: Verifies required R packages are installed
+#'   \item **GPU Binding**: Loads the GPU binding if nothing has yet (before
+#'     the other checks, so they see the libcudf it loaded) and reports where
+#'     it comes from (see [cuplyr_backend_info()]) and its file, or why there
+#'     is none and what to do
 #'   \item **GPU Access**: Tests if a GPU device is accessible (if cuplyr
 #'     is already installed)
 #' }
@@ -60,6 +68,11 @@
 check_deps <- function(format = c("text", "json"), verbose = FALSE) {
   format <- match.arg(format)
 
+  # The GPU binding first (it loads the backend when nothing has): the toolkit
+  # and libcudf checks report the libcudf cuplyr loaded and whether the binding
+  # is the managed runtime's. Printed in the order below.
+  binding <- check_gpu_binding()
+
   checks <- list()
 
   # 1. NVIDIA Driver
@@ -77,7 +90,10 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE) {
   # 5. Required R packages
   checks$r_packages <- check_r_packages()
 
-  # 6. GPU access (only if cuplyr is loaded)
+  # 6. The GPU binding
+  checks$binding <- binding
+
+  # 7. GPU access (only if cuplyr is loaded)
   checks$gpu <- check_gpu_access()
 
   # Treat NA checks as "not evaluated" (non-fatal), but fail on explicit FALSE.
@@ -185,6 +201,18 @@ is_cuda_version_supported <- function(version, required = "12.2") {
 
 check_cuda_toolkit <- function() {
   required <- "12.2"
+
+  # The managed runtime brings its CUDA libraries: a toolkit only builds the
+  # binding from source.
+  if (identical(cuplyr_binding_source_now(), "managed")) {
+    return(list(
+      ok = NA,
+      name = "CUDA Toolkit",
+      value = NA_character_,
+      message = paste0("not needed: the managed GPU runtime (cuplyr_install()) brings its own ",
+                       "CUDA libraries; a toolkit is only needed to build the binding from source")
+    ))
+  }
 
   # An explicit CUDA_HOME, the active conda/pixi environment, the environment
   # whose libcudf cuplyr has loaded (a pixi install used outside `pixi run`),
@@ -303,8 +331,8 @@ libcudf_version_in <- function(prefix) {
 
 # `res` (a libcudf check result for `prefix`) with the version found: `$version`,
 # the version in the message, and ok = FALSE when it is older than the minimum.
-with_libcudf_version <- function(res, prefix) {
-  version <- libcudf_version_in(prefix)
+# `version` is read from the headers under `prefix` unless given.
+with_libcudf_version <- function(res, prefix, version = libcudf_version_in(prefix)) {
   res$version <- version
   if (is.na(version)) {
     return(res)
@@ -337,12 +365,16 @@ check_libcudf <- function(search_paths = NULL) {
 
   lib <- loaded_libcudf_path()
   res <- if (!is.na(lib)) {
+    # the managed runtime ships no headers: its libcudf has the lock's version
+    managed <- tryCatch(cuplyr_managed_libcudf_version(lib), error = function(e) NA_character_)
+    prefix <- dirname(dirname(lib))
     with_libcudf_version(list(
       ok = TRUE,
       name = "libcudf",
-      value = dirname(dirname(lib)),
-      message = paste0("libcudf loaded by cuplyr from ", lib)
-    ), dirname(dirname(lib)))
+      value = prefix,
+      message = paste0("libcudf loaded by cuplyr from ",
+                       if (!is.na(managed)) "the managed runtime, ", lib)
+    ), prefix, version = if (is.na(managed)) libcudf_version_in(prefix) else managed)
   } else {
     find_libcudf_in(default_cudf_search_paths())
   }
@@ -445,6 +477,24 @@ check_r_packages <- function() {
     name = "R Packages",
     value = paste(required, collapse = ", "),
     message = paste0("All ", length(required), " required packages installed")
+  )
+}
+
+check_gpu_binding <- function() {
+  state <- cuplyr_binding_state()
+  if (is.null(state$error) && !is.null(state$path)) {
+    return(list(
+      ok = TRUE,
+      name = "GPU Binding",
+      value = state$path,
+      message = paste0(state$path, " (source: ", if (is.na(state$source)) "unknown" else state$source, ")")
+    ))
+  }
+  list(
+    ok = FALSE,
+    name = "GPU Binding",
+    value = NA_character_,
+    message = state$error %||% "no GPU binding is loaded"
   )
 }
 

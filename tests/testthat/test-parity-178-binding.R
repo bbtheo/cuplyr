@@ -229,8 +229,16 @@ test_that("under the tools, the session runs on this worktree's build, named by 
   b <- Sys.getenv("CUPLYR_BINDING")
   expect_true(nzchar(b), label = "CUPLYR_BINDING is set by the tools")
   skip_if(!nzchar(b), "CUPLYR_BINDING is unset")
+  # a runner that points CUPLYR_BINDING at a managed runtime's binding (the
+  # cache's bindings-v1/) has no worktree build to check; any other path must
+  # be this worktree's
+  managed <- normalizePath(file.path(cuplyr_cache_dir(), "bindings-v1"), mustWork = FALSE)
+  skip_if(startsWith(normalizePath(b, mustWork = FALSE), paste0(managed, "/")),
+          "CUPLYR_BINDING is a managed runtime's binding")
   expect_identical(normalizePath(b, mustWork = FALSE),
                    normalizePath(file.path(root, "inst", "binding", "cuplyr.so"), mustWork = FALSE))
+  # the backend loads on first use
+  cuplyr_require_backend()
   dlls <- p178_cuplyr_dlls()
   expect_length(dlls, 1L)
   if (length(dlls) == 1L) {
@@ -239,6 +247,9 @@ test_that("under the tools, the session runs on this worktree's build, named by 
 })
 
 test_that("the loaded binding registers exactly the manifest's routines, cached in .cuplyr_native", {
+  # the backend loads on first use
+  skip_if_no_binding()
+  tryCatch(cuplyr_require_backend(), error = function(e) NULL)
   dlls <- p178_cuplyr_dlls()
   skip_if(length(dlls) == 0L, "no cuplyr binding is loaded")
   m <- p178_read_manifest(p178_inst("native-symbols.tsv"))
@@ -267,6 +278,10 @@ test_that("CUPLYR_BINDING chooses the binding a fresh session loads", {
   dir <- withr::local_tempdir("p178-binding-")
   copy <- file.path(dir, "cuplyr.so")
   expect_true(file.copy(dev, copy))
+  # A managed binding finds its libraries through $ORIGIN, next to itself: link
+  # what sits beside the original so the copy resolves them too.
+  beside <- setdiff(list.files(dirname(dev), all.files = TRUE, no.. = TRUE), "cuplyr.so")
+  for (f in beside) file.symlink(file.path(dirname(dev), f), file.path(dir, f))
 
   res <- gpu_child_r(function(root, loader) {
     loader(root)
@@ -369,21 +384,24 @@ test_that("a session keeps the binding it loaded when CUPLYR_BINDING changes, an
 
   res <- gpu_child_r(function(root, loader, other) {
     loader(root)
+    # the backend loads on first use: this is the binding the session keeps
+    invisible(has_gpu())
     Sys.setenv(CUPLYR_BINDING = other)
     msgs <- character()
-    withCallingHandlers(
+    n <- withCallingHandlers({
       pkgload::load_all(root, quiet = FALSE, compile = FALSE, export_all = TRUE,
-                        helpers = FALSE, attach_testthat = FALSE),
-      message = function(m) {
-        msgs <<- c(msgs, conditionMessage(m))
-        invokeRestart("muffleMessage")
-      }
-    )
+                        helpers = FALSE, attach_testthat = FALSE)
+      # the reloaded package reaches its binding at the first GPU call
+      nrow(dplyr::collect(tbl_gpu(mtcars)))
+    },
+    message = function(m) {
+      msgs <<- c(msgs, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    })
     dlls <- unclass(getLoadedDLLs())
     dlls <- dlls[names(dlls) == "cuplyr"]
     list(paths = vapply(dlls, function(d) unclass(d)[["path"]], ""),
-         msgs = msgs,
-         n = nrow(dplyr::collect(tbl_gpu(mtcars))))
+         msgs = msgs, n = n)
   }, args = list(root = root, loader = p178_load_source, other = other),
   env = c(CUPLYR_BINDING = dev))
 

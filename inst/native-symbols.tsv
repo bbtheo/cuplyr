@@ -3,6 +3,7 @@ _cuplyr_gpu_alloc_window_push	0
 _cuplyr_gpu_alloc_window_pop	1
 _cuplyr_gpu_alloc_window_count	0
 _cuplyr_gpu_query_error_inject	1
+_cuplyr_gpu_driver_version	0
 _cuplyr_gpu_is_available	0
 _cuplyr_gpu_info	0
 _cuplyr_gpu_mem_info	0

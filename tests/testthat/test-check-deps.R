@@ -66,6 +66,7 @@ test_that("check_deps() treats skipped GPU check as non-fatal", {
     check_libcudf = function() make_check(TRUE, "libcudf"),
     check_r_version = function() make_check(TRUE, "R Version"),
     check_r_packages = function() make_check(TRUE, "R Packages"),
+    check_gpu_binding = function() make_check(TRUE, "GPU binding"),
     check_gpu_access = function() make_check(NA, "GPU Access", "cuplyr not yet installed (skipped)")
   )
 

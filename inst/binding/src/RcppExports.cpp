@@ -52,6 +52,16 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_driver_version
+int gpu_driver_version();
+RcppExport SEXP _cuplyr_gpu_driver_version() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_driver_version());
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_is_available
 bool gpu_is_available();
 RcppExport SEXP _cuplyr_gpu_is_available() {
@@ -1259,6 +1269,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_alloc_window_pop", (DL_FUNC) &_cuplyr_gpu_alloc_window_pop, 1},
     {"_cuplyr_gpu_alloc_window_count", (DL_FUNC) &_cuplyr_gpu_alloc_window_count, 0},
     {"_cuplyr_gpu_query_error_inject", (DL_FUNC) &_cuplyr_gpu_query_error_inject, 1},
+    {"_cuplyr_gpu_driver_version", (DL_FUNC) &_cuplyr_gpu_driver_version, 0},
     {"_cuplyr_gpu_is_available", (DL_FUNC) &_cuplyr_gpu_is_available, 0},
     {"_cuplyr_gpu_info", (DL_FUNC) &_cuplyr_gpu_info, 0},
     {"_cuplyr_gpu_mem_info", (DL_FUNC) &_cuplyr_gpu_mem_info, 0},

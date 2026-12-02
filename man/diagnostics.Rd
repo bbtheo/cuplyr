@@ -27,6 +27,11 @@ can't be found). A difference from \code{libcudf_version} means cuplyr runs
 against another libcudf than it was built with. The printed report adds
 a \code{WARNING} line when either version is older than 26.02, the oldest
 libcudf cuplyr supports.
+\item \code{binding_source}: where the GPU binding came from (\code{"CUPLYR_BINDING"},
+\code{"package"} or \code{"managed"}, see \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}), \code{NA} when none
+is loaded; \code{cuplyr_so_path} is its file, or why there is none. For a
+libcudf in the managed runtime, \code{libcudf_loaded_version} is the
+version the runtime lock pins, since the runtime ships no headers.
 \item \code{memory}: a list with \code{available}, the memory \code{resource} (\code{"async"},
 \code{"pool"} or \code{"cuda"}), \code{pool_bytes} and \code{pool_used_bytes}. See
 \code{\link[=gpu_memory_state]{gpu_memory_state()}}.

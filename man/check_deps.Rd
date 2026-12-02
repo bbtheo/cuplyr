@@ -35,8 +35,12 @@ and, failing that, from the \verb{Driver Version:} or \verb{KMD Version:} header
 the environment of the libcudf that cuplyr has loaded, the pixi
 environment (\code{PIXI_PROJECT_ROOT}, or \code{.pixi} in the working
 directory), the system CUDA directories and \code{PATH}, in that order.
-Validates CUDA >= 12.2 and reports the CUDA version
-\item \strong{libcudf}: Reports the libcudf that cuplyr has loaded, if any.
+Validates CUDA >= 12.2 and reports the CUDA version. Not evaluated
+when the binding is the managed runtime's (\code{\link[=cuplyr_install]{cuplyr_install()}}), which
+brings its own CUDA libraries: a toolkit only builds from source.
+\item \strong{libcudf}: Reports the libcudf that cuplyr has loaded, if any
+(for the managed runtime, which ships no headers, with the version its
+lock pins).
 Otherwise looks for cudf headers and \code{libcudf.so} under \code{CUDF_HOME},
 \code{CONDA_PREFIX}, the pixi environment (\code{PIXI_PROJECT_ROOT}, or \code{.pixi}
 in the working directory) and standard paths. A \code{CUDF_HOME} or
@@ -46,6 +50,10 @@ libcudf version it finds (from \code{cudf/version_config.hpp}) and fails for
 a libcudf older than 26.02; a version it can't read is not a failure.
 \item \strong{R Version}: Checks R >= 4.3.0
 \item \strong{R Packages}: Verifies required R packages are installed
+\item \strong{GPU Binding}: Loads the GPU binding if nothing has yet (before
+the other checks, so they see the libcudf it loaded) and reports where
+it comes from (see \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}) and its file, or why there
+is none and what to do
 \item \strong{GPU Access}: Tests if a GPU device is accessible (if cuplyr
 is already installed)
 }

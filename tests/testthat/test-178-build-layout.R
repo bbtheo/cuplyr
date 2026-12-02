@@ -197,15 +197,27 @@ test_that("build-tarball.sh leaves out an old root src/ of build outputs, and st
 })
 
 # Makes the loader's state say the binding was refused for `reason`, until the
-# calling test ends.
+# calling test ends: a sticky failure, as a load that was tried and failed leaves
+# (without it the report would run the loader again and replace the reason).
 b178_local_refused_binding <- function(reason, env = parent.frame()) {
-  saved <- mget(c("path", "error"), envir = .cuplyr_binding, ifnotfound = list(NULL, NULL))
+  fields <- c("path", "error", "failure", "loaded")
+  saved <- mget(fields, envir = .cuplyr_binding, ifnotfound = rep(list(NULL), length(fields)))
   withr::defer({
-    .cuplyr_binding$path <- saved$path
-    .cuplyr_binding$error <- saved$error
+    for (f in fields) {
+      if (is.null(saved[[f]])) {
+        if (exists(f, envir = .cuplyr_binding, inherits = FALSE)) rm(list = f, envir = .cuplyr_binding)
+      } else {
+        assign(f, saved[[f]], envir = .cuplyr_binding)
+      }
+    }
   }, envir = env)
   .cuplyr_binding$path <- NULL
+  .cuplyr_binding$loaded <- NULL
   .cuplyr_binding$error <- reason
+  .cuplyr_binding$failure <- structure(
+    class = c("cuplyr_error_backend_corrupt", "cuplyr_binding_error", "error", "condition"),
+    list(message = reason, call = NULL)
+  )
 }
 
 # "ran", "skipped", or the error message.

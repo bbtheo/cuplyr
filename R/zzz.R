@@ -39,16 +39,9 @@ NULL
 # on line-wrapping, not any real content difference.
 .__rlang_use_cli__. <- c(format = TRUE, inline = FALSE)
 .onLoad <- function(libname, pkgname) {
-  # The C++ binding (R/binding.R). Without a usable one the package still loads
-  # and has_gpu() is FALSE; the native wrappers say why.
-  tryCatch(
-    cuplyr_binding_load(),
-    error = function(e) cuplyr_binding_refuse(conditionMessage(e))
-  )
-
-  # libcudf reads this once, when it first builds its stream pool, so it comes
-  # before anything below that touches libcudf. It is a libcudf debug switch:
-  # with it, forked CUDA streams are all the default stream. Under the async
+  # libcudf reads this once, when it first builds its stream pool, so it is set
+  # before anything touches libcudf (the backend loads on first use). It is a
+  # libcudf debug switch: with it, forked CUDA streams are all the default stream. Under the async
   # memory resource, the streams parquet reads and writes fork otherwise slowed
   # later arrange(), filter() and summarise() calls in the process a few percent
   # (RAPIDS 25.12; at most 1-2% on 26.10, see bench/memory-resource.R);
@@ -63,23 +56,11 @@ NULL
     Sys.setenv(LIBCUDF_USE_DEBUG_STREAM_POOL = "1")
   }
 
-  # Check GPU availability
-  # (not under the CUPLYR_DISABLE_GPU testing switch: then the device is never
-  # queried and no memory resource is set up)
-  gpu_ok <- !gpu_disabled() && tryCatch(
-    gpu_is_available(),
-    error = function(e) FALSE
-  )
-
-  # Set package options
-  op <- options()
-  op.cuplyr <- list(
-    cuplyr.gpu_available = gpu_ok
-  )
-  toset <- !(names(op.cuplyr) %in% names(op))
-  if (any(toset)) options(op.cuplyr[toset])
-
-  if (gpu_ok) memory_resource_install()
+  # No native code is loaded here, and nothing is created or fetched: the
+  # entries the wrappers read load the GPU backend when first used
+  # (cuplyr_require_backend(), R/binding.R), which also does the set-up that used
+  # to be here (device query, memory resource).
+  cuplyr_native_placeholders()
 
   invisible()
 }
@@ -87,9 +68,13 @@ NULL
 # Free the transfer layer's pinned staging buffers (#8). The binding is never
 # unloaded (the shared object is kept, see inst/binding/src/memory_resource.cpp,
 # and the next load reuses it), so a load_all() reload would otherwise keep the
-# old namespace's pinned memory.
+# old namespace's pinned memory. Done whenever the routine is plain, also after a
+# set-up that failed (`loaded` FALSE, but wrappers may have run since); never
+# through the getter, which would load the binding on the way out.
 .onUnload <- function(libpath) {
-  tryCatch(gpu_transfer_release_staging(), error = function(e) NULL)
+  if (cuplyr_routine_ready("_cuplyr_gpu_transfer_release_staging")) {
+    tryCatch(gpu_transfer_release_staging(), error = function(e) NULL)
+  }
   invisible()
 }
 
@@ -102,11 +87,16 @@ NULL
     return(invisible())
   }
 
-  if (!is.null(.cuplyr_binding$error)) {
+  # library(cuplyr) is a GPU need: it loads the backend, to show the banner or
+  # to say what to do when it can't.
+  failed <- tryCatch({
+    cuplyr_require_backend()
+    NULL
+  }, error = function(e) e)
+  if (!is.null(failed)) {
     packageStartupMessage(
       "cuplyr: GPU-accelerated data manipulation\n",
-      "WARNING: cuplyr's GPU binding is not available: ", .cuplyr_binding$error, "\n",
-      "Package will not function correctly."
+      "WARNING: ", conditionMessage(failed)
     )
     return(invisible())
   }

@@ -219,11 +219,13 @@ test_that("the startup message under the switch does not ask the device", {
   expect_false(called)
 })
 
-test_that("loading the package under the switch records no GPU", {
+test_that("loading the backend under the switch records no GPU", {
   skip_if_no_gpu()
   p138_skip_if_no_source_tree()
   run <- p138_run_rscript(
     c(
+      # the backend loads on first use; under the switch its set-up asks no device
+      "cuplyr:::cuplyr_require_backend()",
       "saveRDS(list(",
       "  option = getOption('cuplyr.gpu_available'),",
       "  has_gpu = has_gpu()",

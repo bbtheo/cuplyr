@@ -562,6 +562,9 @@ test_that("F93: valid notice, roll and memory values are read as before, silentl
 })
 
 test_that("F93: the dead options cuplyr.lazy / cuplyr.verbose are not set at load", {
+  # cuplyr.gpu_available is recorded when the backend loads (first use)
+  skip_if_no_binding()
+  cuplyr_require_backend()
   expect_null(getOption("cuplyr.lazy"))
   expect_null(getOption("cuplyr.verbose"))
   expect_true(is.logical(getOption("cuplyr.gpu_available")))

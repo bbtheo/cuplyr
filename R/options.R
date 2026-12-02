@@ -205,14 +205,14 @@ cuplyr_option_registry <- list(
     "memory_resource", "async", "CUPLYR_MEMORY_RESOURCE",
     opt_choice(c("async", "pool", "cuda", "none"), fold = TRUE, first = TRUE),
     opt_unset_na(guard = FALSE),
-    "GPU memory resource: async (default), pool, or cuda (none). Read at load.",
+    "GPU memory resource: async (default), pool, or cuda (none). Read at the first GPU call.",
     paste0("one of ", opt_quote(c("async", "pool", "cuda")), " (or \"none\", no resource)"),
     blank = opt_blank_chr1
   ),
   memory_pool = opt_new(
     "memory_pool", TRUE, "CUPLYR_MEMORY_POOL",
     opt_parse_pool, opt_unset_na(guard = FALSE),
-    "Set FALSE (or 0, no, off) to use no memory resource. Read at load.",
+    "Set FALSE (or 0, no, off) to use no memory resource. Read at the first GPU call.",
     paste0("TRUE, FALSE, or one of ",
            opt_quote(c("1", "true", "yes", "on", "0", "false", "no", "off"))),
     blank = opt_blank_chr,
@@ -221,7 +221,7 @@ cuplyr_option_registry <- list(
   pool_initial = opt_new(
     "pool_initial", NA_real_, "CUPLYR_POOL_INITIAL",
     opt_parse_bytes, opt_unset_null,
-    "Initial pool size in bytes (default: a quarter of free GPU memory, at most 1 GiB). Read at load.",
+    "Initial pool size in bytes (default: a quarter of free GPU memory, at most 1 GiB). Read at the first GPU call.",
     "a number of bytes, 0 or more",
     blank = opt_blank_na,
     default_label = "the default size", computed = TRUE
@@ -229,7 +229,7 @@ cuplyr_option_registry <- list(
   release_threshold = opt_new(
     "release_threshold", NA_real_, "CUPLYR_RELEASE_THRESHOLD",
     opt_parse_release, opt_unset_na(blank = TRUE),
-    "Bytes the async resource keeps before returning memory to the driver (unset: never). Read at load.",
+    "Bytes the async resource keeps before returning memory to the driver (unset: never). Read at the first GPU call.",
     "a number of bytes, 0 or more",
     message = function(shown, r) {
       sprintf(paste0("Invalid release threshold '%s' in %s (expected a number of ",

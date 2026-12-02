@@ -97,7 +97,7 @@ test_that("gpu_memory_state() reports no memory figures while the query fails", 
   expect_true(gpu_memory_state()$available)
 })
 
-test_that("loading with a device that can't be queried records no GPU", {
+test_that("the backend set-up with a device that can't be queried records no GPU", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.gpu_available = NULL)
   installs <- 0L
@@ -107,7 +107,9 @@ test_that("loading with a device that can't be queried records no GPU", {
       invisible("async")
     })
     p76_local_query_error()
-    cuplyr:::.onLoad(NULL, "cuplyr")
+    # what the first native call runs after the binding is loaded (it used to be
+    # .onLoad)
+    cuplyr:::cuplyr_backend_setup()
   })
   expect_false(getOption("cuplyr.gpu_available"))
   # no memory resource set-up for a device that can't be used
