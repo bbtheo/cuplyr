@@ -4,12 +4,18 @@
 \alias{find_installed_cuplyr_so}
 \title{Find installed cuplyr shared object path}
 \usage{
-find_installed_cuplyr_so()
+find_installed_cuplyr_so(lib = NULL)
+}
+\arguments{
+\item{lib}{The library to look in (the one \verb{R CMD INSTALL} wrote to). \code{NULL}
+looks at the loaded package's install, then each of \code{.libPaths()}.}
 }
 \value{
 Path to installed cuplyr shared object, or NULL if not found.
 }
 \description{
-Find installed cuplyr shared object path
+The binding a cuplyr install carries is \verb{<library>/cuplyr/binding/cuplyr.so}
+(\code{libs/cuplyr.so} in an install from before the binding moved out of the
+package's compiled code, which is only a fallback).
 }
 \keyword{internal}

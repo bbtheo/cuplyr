@@ -1,5 +1,24 @@
 # cuplyr (development version)
 
+* `cuplyr_install(source = TRUE, prefix = )` builds the GPU binding on your
+  machine from the sources that ship with cuplyr, against the RAPIDS headers
+  and libraries of a conda or pixi environment (`prefix`, by default the
+  active conda environment). It needs a compiler and `make` and downloads
+  nothing, so it is the way to use cuplyr with an R version or Linux platform
+  that has no prebuilt binding. The build is checked like a download (a test
+  load in a separate R process and the routines against what cuplyr expects),
+  kept in the cache, and loaded after a binding shipped in the package and
+  before the managed runtime (`cuplyr_backend_info()$binding_source` is
+  `"source"`; `source_build_path` and `source_build_prefix` say where it is
+  and what it was built against). `cuplyr_cache_clean()` removes builds for
+  sources no installed cuplyr has, also on a platform with no managed runtime.
+  On Colab and cloud GPUs, the check after `install_cuplyr()` looks at the
+  binding the install just wrote. The conda package's test now checks that
+  the package loads its own binding. `install_cuplyr(method = "conda")`,
+  `install_cuplyr(method = "system")` and `install.sh` build the binding in
+  `inst/binding` again, which they stopped doing when the C++ moved there
+  (#183).
+
 * `cuplyr_install()` is the installer for the runtime that cuplyr will run on
   without conda or a compiler. It downloads the RAPIDS and CUDA libraries (the
   PyPI wheels pinned in the package's lockfiles) and a prebuilt binding,

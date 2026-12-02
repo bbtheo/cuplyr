@@ -34,7 +34,8 @@ Defaults to the active conda environment (unless it is \code{base}), then
 \verb{~/.local/share/cuplyr/rapids} (or under \code{XDG_DATA_HOME}). An existing
 environment is added to, never replaced.}
 
-\item{configure_args}{Extra arguments passed to \code{./configure}.}
+\item{configure_args}{Extra arguments passed to the binding's \code{./configure}
+(\code{inst/binding/configure}).}
 
 \item{dry_run}{If \code{TRUE}, print what would be done without executing.}
 
@@ -44,9 +45,10 @@ environment is added to, never replaced.}
 Invisibly returns \code{TRUE} on success.
 }
 \description{
-Installs cuplyr by setting up build dependencies (if needed) and
-running \verb{./configure && R CMD INSTALL .}. Supports multiple methods
-for providing CUDA/cuDF dependencies.
+Installs cuplyr by setting up build dependencies (if needed), building the
+GPU binding (\code{inst/binding}: \code{./configure} and \code{make}) and installing the
+package, which carries the binding as \code{binding/cuplyr.so}. Supports
+multiple methods for providing CUDA/cuDF dependencies.
 }
 \details{
 \subsection{Method details}{
@@ -66,7 +68,8 @@ headers, into a conda environment, then configures and builds cuplyr
 against it. Requires \code{mamba} or \code{conda}.
 
 \strong{system}: Assumes \code{CUDA_HOME} and \code{CONDA_PREFIX}/\code{CUDF_HOME} are
-already set. Runs \verb{./configure && R CMD INSTALL .} directly.
+already set. Builds the binding in \code{inst/binding} (\code{./configure}, then
+\code{make}) and runs \verb{R CMD INSTALL .} directly.
 }
 
 \subsection{Pre-flight}{
