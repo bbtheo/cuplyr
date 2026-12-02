@@ -28,7 +28,8 @@ against another libcudf than it was built with. The printed report adds
 a \code{WARNING} line when either version is older than 26.02, the oldest
 libcudf cuplyr supports.
 \item \code{binding_source}: where the GPU binding came from (\code{"CUPLYR_BINDING"},
-\code{"package"} or \code{"managed"}, see \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}): the binding in
+\code{"package"}, \code{"source"} (a source build) or \code{"managed"}, see
+\code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}): the binding in
 use, else the one the next load would use, \code{NA} when there is none;
 \code{cuplyr_so_path} is its file, or why there is none. For a
 libcudf in the managed runtime, \code{libcudf_loaded_version} is the

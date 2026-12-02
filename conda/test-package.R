@@ -1,10 +1,15 @@
 # Package test for the r-cuplyr conda package, run by conda/recipe.yaml with
 # `Rscript --vanilla` inside the test environment. It needs no GPU: build
-# machines have none. It checks that the package loads from this environment
-# and that the compiled library finds libcudf and librmm inside it.
+# machines have none. It checks that the package loads from this environment,
+# that the binding it loads is the one the package carries (binding/cuplyr.so:
+# the loader takes it before anything in the user's cache, so nothing is
+# downloaded) and that the compiled library finds libcudf and librmm inside it.
 
 # The environment prefix, from R itself: <prefix>/lib/R.
 prefix <- normalizePath(file.path(R.home(), "..", ".."))
+
+# A CUPLYR_BINDING in the builder's environment would be loaded instead.
+Sys.unsetenv("CUPLYR_BINDING")
 
 library(cuplyr)
 
@@ -14,6 +19,14 @@ pkg_dir <- normalizePath(find.package("cuplyr"))
 if (!startsWith(pkg_dir, paste0(prefix, "/"))) {
   stop("cuplyr was loaded from ", pkg_dir, ", not from the environment ",
        prefix, call. = FALSE)
+}
+
+# Loading cuplyr loads the binding; report which one it is.
+info <- cuplyr_backend_info()
+print(info)
+if (!identical(cuplyr_backend_info()$binding_source, "package")) {
+  stop("cuplyr's binding comes from ", format(cuplyr_backend_info()$binding_source),
+       ", not from the package (binding_source should be \"package\")", call. = FALSE)
 }
 
 so <- system.file("binding", "cuplyr.so", package = "cuplyr")

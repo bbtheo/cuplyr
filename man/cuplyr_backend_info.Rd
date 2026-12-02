@@ -14,17 +14,20 @@ cuplyr_cache_clean(all = FALSE, quiet = FALSE)
 }
 \arguments{
 \item{all}{Remove everything cuplyr keeps in the cache (the runtime and
-binding directories and the leftovers of killed installs, which are the
+binding directories, the source builds and the leftovers of killed
+installs, which are the
 \verb{.cuplyr-staging-*}, \verb{.cuplyr-trash-*} and \verb{.cuplyr-lock-*} directories;
 a \verb{.cuplyr-lock-*} directory younger than 60 seconds may be another
 process's claim in flight and is kept),
 then the cache directory itself if that leaves it empty and it is not a
 symbolic link. Other files in it are never touched. The default removes
 only what no visible cuplyr installation uses: leftovers of interrupted
-installs, runtimes whose id none of their lockfiles gives, and bindings of
-this R version they don't list. Bindings of other R versions are left
-alone. It stops with an error, removing nothing, if this version of
-cuplyr's own lockfiles can't be read.}
+installs, runtimes whose id none of their lockfiles gives, bindings of
+this R version they don't list, and source builds of this R version for
+binding sources no visible cuplyr has (an upgrade leaves the old build).
+Bindings and source builds of other R versions are left alone. It stops
+with an error, removing nothing, if this version of cuplyr's own lockfiles
+can't be read.}
 
 \item{quiet}{Don't say so when waiting for a running install to finish.}
 }
@@ -37,11 +40,16 @@ for, such as \code{"4.6"}), \code{rapids} and \code{cuda} (the pinned versions),
 version and cuplyr), \code{binding_installed}, \code{binding_path} (the directory
 holding \code{lib/cuplyr.so}; \code{NA} when none is published), \code{loaded_binding}
 (the library this session loaded, \code{NA} when none), \code{binding_source} (where
-the binding comes from: \code{"CUPLYR_BINDING"}, \code{"package"} or \code{"managed"}; the
+the binding comes from: \code{"CUPLYR_BINDING"}, \code{"package"}, \code{"source"} (a
+build made by \code{cuplyr_install(source = TRUE)}) or \code{"managed"}; the
 loaded one, else the one the next load would use, found without loading;
-\code{NA} when there is none) and \code{binding_error} (why no binding can be used: a
-load that failed in this session, or what the next load would find now, such
-as no runtime installed; \code{NA} when there is no problem).
+\code{NA} when there is none), \code{source_build_path} and \code{source_build_prefix}
+(the directory of the complete source build for this R version and these
+binding sources and the RAPIDS prefix it was built against; \code{NA} when there
+is none, whether or not it is the one in use) and \code{binding_error} (why no
+binding can be used: a load that failed in this session, or what the next
+load would find now, such as no runtime installed; \code{NA} when there is no
+problem).
 
 \code{cuplyr_runtime_audit()} returns a data frame with \code{path} and \code{status}, one
 of \code{"ok"}, \code{"missing"}, \code{"modified"} (the content or link differs from the
@@ -66,8 +74,11 @@ Loading cuplyr loads no native code. The first call that needs the GPU
 \enumerate{
 \item the file named by the environment variable \code{CUPLYR_BINDING} (a missing
 file is an error naming it; there is no fallback),
-\item the binding shipped in the package (\code{binding/cuplyr.so}: a conda or
-source build),
+\item the binding shipped in the package (\code{binding/cuplyr.so}: a conda
+package, or an install from a checkout),
+\item the complete source build for this R version and these binding sources
+that \code{cuplyr_install(source = TRUE)} made in the cache (\code{binding_source}
+\code{"source"}),
 \item the managed runtime for this version of cuplyr that \code{\link[=cuplyr_install]{cuplyr_install()}}
 put in the cache. It is only read: nothing is created, downloaded or
 asked for, and no file is hashed. Where the runtime would be is named by
@@ -83,9 +94,11 @@ what to do. \code{\link[=has_gpu]{has_gpu()}} is \code{FALSE} in each case, with
 \code{cuplyr_install()}; the message gives the download size. A runtime
 installed during the session is found by the next call.
 \item No binding for this R version (\code{cuplyr_error_backend_r_version}), also
-when a binding was built for another R: use an R version it exists for.
+when a binding was built for another R: use an R version it exists for, or
+build one with \code{cuplyr_install(source = TRUE, prefix = )}.
 \item Not Linux x86_64 with a recent enough glibc
-(\code{cuplyr_error_backend_platform}).
+(\code{cuplyr_error_backend_platform}): a source build is the way out on other
+Linux machines.
 \item No NVIDIA driver (\code{cuplyr_error_backend_no_driver}, \code{libcuda.so.1} is
 missing) or one too old for CUDA 13 (\code{cuplyr_error_backend_old_driver},
 the message gives the CUDA version it supports): install or update the

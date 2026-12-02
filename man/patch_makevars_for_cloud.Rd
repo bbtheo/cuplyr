@@ -7,7 +7,8 @@
 patch_makevars_for_cloud(src_dir, driver_lib)
 }
 \arguments{
-\item{src_dir}{Source directory containing src/Makevars.}
+\item{src_dir}{Source tree whose binding configure wrote
+\code{inst/binding/src/Makevars}.}
 
 \item{driver_lib}{Real driver library path.}
 }

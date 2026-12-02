@@ -10,13 +10,19 @@
 #
 #   runtime-v1/<platform>/<runtime id>/{lib/, tools/, licenses/, inventory.tsv, COMPLETE}
 #   bindings-v1/<platform>/r-<minor>/<binding id>/<runtime id>/{lib/, inventory.tsv, COMPLETE}
+#   source-builds-v1/<platform>/r-<minor>/<source hash>/{lib/, build.dcf, build.log, COMPLETE}
+#
+# The last is what cuplyr_install(source = TRUE, prefix = ) builds from the
+# package's binding sources against a RAPIDS prefix (#183). It is its own tree,
+# so the walk over bindings-v1 never takes it for a managed binding.
 #
 # A directory counts as installed only when COMPLETE exists; COMPLETE is written
 # last, and the directory is renamed into place only after that, so a killed
 # install leaves nothing a later call mistakes for an install.
 #
 # Seams the acceptance tests replace: cuplyr_runtime_lock_dir(), cuplyr_platform(),
-# cuplyr_download_file() and cuplyr_child_load(). #180's loader (R/binding.R)
+# cuplyr_download_file(), cuplyr_child_load() and, for the source build,
+# cuplyr_binding_source_dir(). #180's loader (R/binding.R)
 # adds cuplyr_package_binding_path(), cuplyr_dyn_load(),
 # cuplyr_nvidia_driver_version() and, here, cuplyr_glibc_probe().
 
@@ -32,6 +38,13 @@ cuplyr_system_allowlist <- c(
 # The directory holding runtime.dcf, <platform>.tsv and binding.tsv.
 cuplyr_runtime_lock_dir <- function() {
   system.file("runtime", package = "cuplyr")
+}
+
+# The binding's sources as the package carries them (an install keeps inst/binding
+# as binding/, build outputs left out; load_all() points at inst/binding/, which
+# also holds a development build's outputs), "" when there are none.
+cuplyr_binding_source_dir <- function() {
+  system.file("binding", package = "cuplyr")
 }
 
 # This machine: list(os, arch, glibc); glibc is NA_character_ when the C library
@@ -720,8 +733,9 @@ cuplyr_check_load <- function(res, what, state, lock) {
       rlang::warn(c(
         paste0("The test-load of ", what, " failed because libcuda.so.1 (the NVIDIA driver) ",
                "is not available here, so it was not checked."),
-        i = paste0("The install continues. The GPU needs an NVIDIA driver of version ",
-                   lock$min_driver, " or newer.")
+        i = paste0("The install continues. The GPU needs an NVIDIA driver",
+                   if (!is.na(lock$min_driver)) paste0(" of version ", lock$min_driver, " or newer"),
+                   ".")
       ), class = "cuplyr_install_warning")
     }
     return("driver")
@@ -1006,7 +1020,8 @@ cuplyr_install_preflight <- function(p, lock, row, mirror, minor) {
     cuplyr_install_abort(c(
       paste0("no prebuilt cuplyr binding is published for R ", minor,
              " and this version of cuplyr."),
-      i = "Install a cuplyr release that has one, or build the binding yourself."
+      i = paste0("Install a cuplyr release that has one, or build the binding against your own ",
+                 "RAPIDS: cuplyr_install(source = TRUE, prefix = ...).")
     ))
   }
   if (nzchar(mirror) && !cuplyr_url_ok(mirror)) {
@@ -1157,11 +1172,15 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' separate R process. It needs Linux on x86_64 with glibc 2.28 or newer; the
 #' GPU itself needs an NVIDIA driver, which is never downloaded.
 #'
+#' With `source = TRUE` it builds the binding on this machine instead, against
+#' a RAPIDS you already have (see the section on source builds).
+#'
 #' @section Nothing downloads except on this explicit call:
 #' The download happens only when you call `cuplyr_install()`. Nothing is
 #' downloaded when cuplyr is loaded, on first use, when the package is
 #' installed, or by `R CMD check`, and the examples are not run. Calling the
-#' function is the consent: it asks no question.
+#' function is the consent: it asks no question. A source build downloads
+#' nothing at all.
 #'
 #' @section Where the files go:
 #' The files go under the directory named by the environment variable
@@ -1181,14 +1200,45 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' the project's release page. The same size and sha256 checks apply, so a
 #' mirror cannot change what is installed. Plain `http://` is refused.
 #'
+#' @section Building the binding from source:
+#' `cuplyr_install(source = TRUE, prefix = )` compiles the binding from the
+#' C++ sources that ship with the package against the RAPIDS headers and
+#' libraries in `prefix`: a conda or pixi environment with libcudf, librmm and
+#' the CUDA compiler and headers, or any prefix laid out like one. `prefix`
+#' defaults to the active conda environment (`CONDA_PREFIX`). It needs a C++
+#' compiler, `make` and Linux (any CPU, any glibc); it needs no published
+#' binding and no runtime lock row, so it is the way out for an R version or
+#' platform that has no prebuilt binding. The compile takes several minutes.
+#'
+#' The build is made in a scratch directory in the cache and its log is kept
+#' in the result; when it fails the error shows the end of the log and where
+#' the whole log was saved, and nothing is installed. The finished binding is
+#' test-loaded in a separate R process and checked against the routines this
+#' version of cuplyr expects, like a downloaded one, and goes to
+#' `source-builds-v1/<platform>/r-<R version>/<source id>/` in the cache.
+#' cuplyr loads it when the package carries no binding of its own and
+#' `CUPLYR_BINDING` is unset, before the managed runtime
+#' ([cuplyr_backend_info()]`$binding_source` is `"source"`). It links to the
+#' libraries in `prefix`, which must stay where they are. There is one build per
+#' R version and version of the sources: building against another `prefix`
+#' replaces it, and calling again with the same `prefix` builds nothing unless
+#' `reinstall = TRUE`. Upgrading cuplyr needs a new build;
+#' [cuplyr_cache_clean()] removes builds no installed cuplyr uses.
+#'
 #' @param mirror Where to download from instead of the URLs in the lockfiles:
 #'   a `https://` or `file://` location holding the files by name. The default
 #'   is the environment variable `CUPLYR_BACKEND_MIRROR`; empty means the
-#'   lockfiles' URLs.
+#'   lockfiles' URLs. Ignored when `source = TRUE`.
 #' @param reinstall Download and install again even if this version is
-#'   already installed. The old install stays in place until the new one has
-#'   passed every check.
+#'   already installed (with `source = TRUE`: build again). The old install
+#'   stays in place until the new one has passed every check.
 #' @param quiet Don't report progress.
+#' @param source Build the binding from source against a RAPIDS in `prefix`
+#'   instead of downloading one. `FALSE` by default.
+#' @param prefix With `source = TRUE`, the directory holding the RAPIDS
+#'   headers and libraries to build against (it must have
+#'   `include/cudf/types.hpp`). `NULL` means the active conda environment,
+#'   the environment variable `CONDA_PREFIX`. An error without `source = TRUE`.
 #'
 #' @return `cuplyr_backend_info()`, invisibly. Errors have class
 #'   `cuplyr_install_error`.
@@ -1201,13 +1251,18 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' # from a local mirror, into a chosen cache
 #' Sys.setenv(CUPLYR_CACHE_DIR = "/data/cuplyr-cache")
 #' cuplyr_install(mirror = "file:///data/wheels")
+#'
+#' # build the binding against a RAPIDS environment you already have
+#' cuplyr_install(source = TRUE, prefix = "~/miniforge3/envs/rapids")
 #' }
 #' @export
 cuplyr_install <- function(mirror = Sys.getenv("CUPLYR_BACKEND_MIRROR"), reinstall = FALSE,
-                           quiet = FALSE) {
+                           quiet = FALSE, source = FALSE, prefix = NULL) {
   check_string(mirror)
   check_bool(reinstall)
   check_bool(quiet)
+  check_bool(source)
+  check_string(prefix, allow_null = TRUE)
   mirror <- sub("/+$", "", trimws(mirror))
 
   # Every failure is a cuplyr_install_error, the original kept as its parent. An
@@ -1215,7 +1270,19 @@ cuplyr_install <- function(mirror = Sys.getenv("CUPLYR_BACKEND_MIRROR"), reinsta
   # cuplyr_install_run() runs while it unwinds, and a user's Ctrl-C must still
   # get past try() and tryCatch(error =).
   tryCatch(
-    cuplyr_install_all(mirror, reinstall, quiet),
+    {
+      if (!source && !is.null(prefix)) {
+        cuplyr_install_abort(c(
+          "`prefix` is only used by a source build.",
+          i = "Call cuplyr_install(source = TRUE, prefix = ...) to build the binding against it."
+        ))
+      }
+      if (source) {
+        cuplyr_install_source(prefix, reinstall, quiet)
+      } else {
+        cuplyr_install_all(mirror, reinstall, quiet)
+      }
+    },
     error = function(e) {
       if (inherits(e, "cuplyr_install_error")) {
         stop(e)
@@ -1275,6 +1342,219 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
   invisible()
 }
 
+# --- the source build ------------------------------------------------------------------------
+
+# sha256 of a binding source tree, as tools/binding/generate.R makes it for
+# inst/binding-source.sha256: the non-hidden files except objects, dependency
+# files, libraries and src/Makevars, in C order, as "<sha256>  <path>" lines.
+cuplyr_binding_tree_files <- function(dir) {
+  files <- list.files(dir, recursive = TRUE)
+  files <- files[!grepl("\\.(o|so|d)$", files) & files != "src/Makevars"]
+  files[order(files, method = "radix")]
+}
+
+cuplyr_binding_tree_hash <- function(dir, files = cuplyr_binding_tree_files(dir)) {
+  sums <- if (length(files) > 0L) cuplyr_sha256(file.path(dir, files)) else character()
+  cuplyr_sha256_text(paste0(sums, "  ", files, "\n", collapse = ""))
+}
+
+# The directory of the source build for these binding sources, R minor and platform.
+cuplyr_source_build_dir <- function(root, platform, minor, hash) {
+  file.path(root, "source-builds-v1", platform, paste0("r-", minor), substr(hash, 1L, 16L))
+}
+
+# The complete source build for this platform, R minor and these binding
+# sources, as list(path, so, prefix), or NULL. Only reads.
+cuplyr_source_build <- function(root = cuplyr_cache_dir(), platform = cuplyr_platform_id(),
+                                minor = cuplyr_r_minor()) {
+  hash <- cuplyr_source_hash()
+  if (is.na(hash)) {
+    return(NULL)
+  }
+  dir <- cuplyr_source_build_dir(root, platform, minor, hash)
+  so <- file.path(dir, "lib", "cuplyr.so")
+  if (!cuplyr_is_complete(dir) || !file.exists(so)) {
+    return(NULL)
+  }
+  prefix <- tryCatch(unname(read.dcf(file.path(dir, "build.dcf"), fields = "Prefix")[1L, 1L]),
+                     error = function(e) NA_character_)
+  list(path = dir, so = so, prefix = prefix)
+}
+
+# The checks of a source build, before anything is written: Linux, a prefix with
+# libcudf's headers, make, and binding sources that are the ones this package
+# records. Returns the normalized prefix.
+cuplyr_source_preflight <- function(prefix, src) {
+  p <- cuplyr_platform()
+  if (!identical(p$os, "Linux")) {
+    cuplyr_install_abort(paste0("cuplyr_install(source = TRUE) supports Linux only; this is ", p$os, "."))
+  }
+  if (is.null(prefix)) {
+    prefix <- Sys.getenv("CONDA_PREFIX", "")
+  }
+  if (!nzchar(prefix)) {
+    cuplyr_install_abort(c(
+      "A source build needs the RAPIDS prefix to build against: `prefix` was not given and CONDA_PREFIX is not set.",
+      i = "Pass cuplyr_install(source = TRUE, prefix = \"/path/to/rapids\"), or activate the environment."
+    ))
+  }
+  prefix <- path.expand(prefix)
+  if (!dir.exists(prefix)) {
+    cuplyr_install_abort(paste0("the prefix ", prefix, " is not a directory."))
+  }
+  header <- file.path(prefix, "include", "cudf", "types.hpp")
+  if (!file.exists(header)) {
+    cuplyr_install_abort(c(
+      paste0("the prefix ", prefix, " has no libcudf headers (", header, " is missing)."),
+      i = "It must be an environment with libcudf, librmm and the CUDA compiler installed."
+    ))
+  }
+  if (!nzchar(Sys.which("make"))) {
+    cuplyr_install_abort("a source build needs `make`, and it was not found on the PATH.")
+  }
+  want <- cuplyr_source_hash()
+  if (!nzchar(src) || !dir.exists(src)) {
+    cuplyr_install_abort(c(
+      "this cuplyr has no binding sources to build from.",
+      i = "Install cuplyr from a source package or a checkout, which carry them."
+    ))
+  }
+  if (is.na(want) || !identical(cuplyr_binding_tree_hash(src), want)) {
+    cuplyr_install_abort(c(
+      paste0("the binding sources in ", src, " are not the ones this version of cuplyr was released with, ",
+             "so they are not built."),
+      i = "Reinstall cuplyr, or remove the changes under inst/binding."
+    ))
+  }
+  normalizePath(prefix)
+}
+
+# -j for make: the user's MAKEFLAGS decide when set, else a bounded number of
+# jobs (the compile is heavy: a job needs a few GB).
+cuplyr_make_jobs <- function() {
+  if (nzchar(Sys.getenv("MAKEFLAGS", ""))) {
+    return(character())
+  }
+  n <- suppressWarnings(as.integer(getOption("Ncpus", NA)))
+  if (is.na(n)) {
+    out <- tryCatch(suppressWarnings(system2("nproc", stdout = TRUE, stderr = FALSE)),
+                    error = function(e) character())
+    n <- suppressWarnings(as.integer(out[1L]))
+  }
+  paste0("-j", max(1L, min(if (is.na(n)) 2L else n, 4L)))
+}
+
+# Run `command` in `dir` with its output appended to `log`; the exit status. The
+# environment is the caller's with the wheel mode off and the prefix named.
+cuplyr_build_step <- function(dir, command, log, prefix) {
+  env <- c("env", "-u", "CUPLYR_WHEEL_PREFIX", paste0("CONDA_PREFIX=", prefix),
+           paste0("CUDF_HOME=", prefix))
+  script <- 'cd "$1" || exit 127; log=$2; shift 2; exec "$@" >> "$log" 2>&1'
+  suppressWarnings(system2("sh", shQuote(c("-c", script, "sh", dir, log, env, command))))
+}
+
+# A failed step as an error: the end of the log, and a copy of the whole log kept
+# outside the staging directory (which is removed).
+cuplyr_build_failed <- function(what, status, log) {
+  lines <- if (file.exists(log)) readLines(log, warn = FALSE) else character()
+  kept <- tempfile("cuplyr-source-build-", fileext = ".log")
+  if (file.exists(log)) file.copy(log, kept)
+  cuplyr_install_abort(c(
+    paste0(what, " failed (exit status ", status, "). The end of the build log:"),
+    x = paste(utils::tail(lines, 20L), collapse = "\n"),
+    i = paste0("The whole log is in ", kept)
+  ))
+}
+
+# The source build: preflight, then the work under the install lock.
+cuplyr_install_source <- function(prefix, reinstall, quiet) {
+  minor <- cuplyr_r_minor()
+  prefix <- cuplyr_source_preflight(prefix, cuplyr_binding_source_dir())
+  platform <- cuplyr_platform_id()
+  root <- cuplyr_cache_dir()
+  hash <- cuplyr_source_hash()
+  final <- cuplyr_source_build_dir(root, platform, minor, hash)
+  # a build of this R and these sources against this prefix, complete
+  done <- function() {
+    built <- cuplyr_source_build(root, platform, minor)
+    !reinstall && !is.null(built) && identical(built$prefix, prefix)
+  }
+  if (done()) {
+    cuplyr_say(quiet, paste0("The source build against ", prefix, " is already installed"))
+    return(invisible(cuplyr_backend_info()))
+  }
+  token <- cuplyr_lock_token()
+  staging <- file.path(root, cuplyr_scratch_name("staging"))
+  on.exit({
+    suspendInterrupts(cuplyr_lock_release(root, token))
+    unlink(staging, recursive = TRUE)
+  }, add = TRUE)
+  cuplyr_lock_acquire(root, token, quiet)
+  if (done()) {
+    cuplyr_say(quiet, paste0("The source build against ", prefix, " is already installed"))
+    return(invisible(cuplyr_backend_info()))
+  }
+  cuplyr_remove_leftovers(root)
+  work <- file.path(staging, "build")
+  copy <- file.path(staging, "sources")
+  dir.create(file.path(work, "lib"), recursive = TRUE)
+  dir.create(copy)
+  log <- file.path(work, "build.log")
+
+  # The hashed files and nothing else: a development build's objects, library and
+  # Makevars stay behind, so configure runs and nothing stale is linked.
+  src <- cuplyr_binding_source_dir()
+  files <- cuplyr_binding_tree_files(src)
+  for (d in unique(dirname(files))) dir.create(file.path(copy, d), recursive = TRUE, showWarnings = FALSE)
+  if (!all(file.copy(file.path(src, files), file.path(copy, files)))) {
+    cuplyr_install_abort(paste0("could not copy the binding sources from ", src, " to ", copy))
+  }
+  if (!identical(cuplyr_binding_tree_hash(copy), hash)) {
+    cuplyr_install_abort(paste0("the binding sources in ", src, " changed while they were copied"))
+  }
+
+  cuplyr_say(quiet, paste0("Building the binding against ", prefix, " (this takes several minutes)"))
+  file.create(log)
+  status <- cuplyr_build_step(copy, c("bash", "configure"), log, prefix)
+  if (!isTRUE(status == 0L)) {
+    cuplyr_build_failed("configuring the binding", status, log)
+  }
+  r_bin <- file.path(R.home("bin"), "R")
+  status <- cuplyr_build_step(copy, c("make", "-C", copy, paste0("R_BIN=", r_bin), cuplyr_make_jobs()),
+                              log, prefix)
+  if (!isTRUE(status == 0L)) {
+    cuplyr_build_failed("compiling the binding", status, log)
+  }
+  built <- file.path(copy, "cuplyr.so")
+  so <- file.path(work, "lib", "cuplyr.so")
+  if (!file.exists(built) || !file.copy(built, so)) {
+    cuplyr_build_failed("compiling the binding (it made no cuplyr.so)", 0L, log)
+  }
+
+  cuplyr_say(quiet, "Test-loading the binding in a child R process")
+  lock <- tryCatch(cuplyr_runtime_lock(quiet = TRUE), error = function(e) list(min_driver = NA_character_))
+  res <- cuplyr_child_load(character(), binding = so)
+  if (identical(cuplyr_check_load(res, "the binding", new.env(parent = emptyenv()), lock), "ok")) {
+    routines <- stats::setNames(lapply(res$routines$nargs, function(n) list(numParameters = n)),
+                                res$routines$name)
+    differences <- cuplyr_binding_differences(routines, cuplyr_read_manifest())
+    if (length(differences) > 0L) {
+      cuplyr_install_abort(c("the binding that was built does not match this version of cuplyr:",
+                             x = paste(differences, collapse = "; ")))
+    }
+  }
+
+  info <- matrix(c(prefix, hash, as.character(getRversion()),
+                   as.character(utils::packageVersion("cuplyr")),
+                   format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")), nrow = 1L,
+                 dimnames = list(NULL, c("Prefix", "Source-SHA256", "R-Version", "cuplyr-Version", "Built")))
+  write.dcf(info, file.path(work, "build.dcf"), keep.white = "Prefix")
+  writeLines(paste("cuplyr source build", hash), file.path(work, "COMPLETE"))
+  cuplyr_move_into_place(work, final, root)
+  cuplyr_say(quiet, paste0("Installed the binding in ", final))
+  invisible(cuplyr_backend_info())
+}
+
 # --- what is installed ---------------------------------------------------------------------
 
 #' What the managed runtime is and what is installed
@@ -1294,11 +1574,16 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 #' version and cuplyr), `binding_installed`, `binding_path` (the directory
 #' holding `lib/cuplyr.so`; `NA` when none is published), `loaded_binding`
 #' (the library this session loaded, `NA` when none), `binding_source` (where
-#' the binding comes from: `"CUPLYR_BINDING"`, `"package"` or `"managed"`; the
+#' the binding comes from: `"CUPLYR_BINDING"`, `"package"`, `"source"` (a
+#' build made by `cuplyr_install(source = TRUE)`) or `"managed"`; the
 #' loaded one, else the one the next load would use, found without loading;
-#' `NA` when there is none) and `binding_error` (why no binding can be used: a
-#' load that failed in this session, or what the next load would find now, such
-#' as no runtime installed; `NA` when there is no problem).
+#' `NA` when there is none), `source_build_path` and `source_build_prefix`
+#' (the directory of the complete source build for this R version and these
+#' binding sources and the RAPIDS prefix it was built against; `NA` when there
+#' is none, whether or not it is the one in use) and `binding_error` (why no
+#' binding can be used: a load that failed in this session, or what the next
+#' load would find now, such as no runtime installed; `NA` when there is no
+#' problem).
 #'
 #' `cuplyr_runtime_audit()` returns a data frame with `path` and `status`, one
 #' of `"ok"`, `"missing"`, `"modified"` (the content or link differs from the
@@ -1314,9 +1599,12 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 #' `CUPLYR_DISABLE_GPU` is not) loads the GPU binding, the first of:
 #' 1. the file named by the environment variable `CUPLYR_BINDING` (a missing
 #'    file is an error naming it; there is no fallback),
-#' 2. the binding shipped in the package (`binding/cuplyr.so`: a conda or
-#'    source build),
-#' 3. the managed runtime for this version of cuplyr that [cuplyr_install()]
+#' 2. the binding shipped in the package (`binding/cuplyr.so`: a conda
+#'    package, or an install from a checkout),
+#' 3. the complete source build for this R version and these binding sources
+#'    that `cuplyr_install(source = TRUE)` made in the cache (`binding_source`
+#'    `"source"`),
+#' 4. the managed runtime for this version of cuplyr that [cuplyr_install()]
 #'    put in the cache. It is only read: nothing is created, downloaded or
 #'    asked for, and no file is hashed. Where the runtime would be is named by
 #'    a hash of the lock, which R before 4.5 makes only with the digest
@@ -1329,9 +1617,11 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 #'   `cuplyr_install()`; the message gives the download size. A runtime
 #'   installed during the session is found by the next call.
 #' * No binding for this R version (`cuplyr_error_backend_r_version`), also
-#'   when a binding was built for another R: use an R version it exists for.
+#'   when a binding was built for another R: use an R version it exists for, or
+#'   build one with `cuplyr_install(source = TRUE, prefix = )`.
 #' * Not Linux x86_64 with a recent enough glibc
-#'   (`cuplyr_error_backend_platform`).
+#'   (`cuplyr_error_backend_platform`): a source build is the way out on other
+#'   Linux machines.
 #' * No NVIDIA driver (`cuplyr_error_backend_no_driver`, `libcuda.so.1` is
 #'   missing) or one too old for CUDA 13 (`cuplyr_error_backend_old_driver`,
 #'   the message gives the CUDA version it supports): install or update the
@@ -1372,6 +1662,7 @@ cuplyr_backend_info <- function() {
   # what stands in the way now (not the message of an earlier attempt: a
   # runtime installed since then is no longer missing)
   state <- cuplyr_backend_state()
+  built <- cuplyr_source_build(root, lock$platform, minor)
   structure(list(
     cache_dir = root,
     platform = lock$platform,
@@ -1386,6 +1677,8 @@ cuplyr_backend_info <- function() {
     binding_path = binding_path,
     loaded_binding = if (state$loaded) state$path else NA_character_,
     binding_source = state$source,
+    source_build_path = if (is.null(built)) NA_character_ else built$path,
+    source_build_prefix = if (is.null(built)) NA_character_ else built$prefix,
     binding_error = state$problem
   ), class = "cuplyr_backend_info")
 }
@@ -1402,6 +1695,10 @@ print.cuplyr_backend_info <- function(x, ...) {
   cat("  loaded:   ", if (is.na(x$loaded_binding)) "no binding loaded" else x$loaded_binding,
       "\n", sep = "")
   cat("  source:   ", if (is.na(x$binding_source)) "none" else x$binding_source, "\n", sep = "")
+  if (!is.null(x$source_build_path) && !is.na(x$source_build_path)) {
+    cat("  source build: built against ", x$source_build_prefix, " (", x$source_build_path, ")\n",
+        sep = "")
+  }
   if (!is.na(x$binding_error)) {
     cat("  problem:  ", x$binding_error, "\n", sep = "")
   }
@@ -1519,6 +1816,20 @@ cuplyr_cache_unused <- function(root, locks, platform, minor) {
   c(unused, file.path(rt_root, setdiff(ids, c(used_ids, needed))))
 }
 
+# The source builds of R `minor` that no visible cuplyr can use: those whose
+# source id is neither this package's nor that of a cuplyr in a library. Builds
+# of other R versions are kept. Only reads.
+cuplyr_source_builds_unused <- function(root, platform, minor) {
+  records <- file.path(.libPaths(), "cuplyr", "binding-source.sha256")
+  others <- vapply(records[file.exists(records)], function(f) {
+    tryCatch(trimws(readLines(f, n = 1L, warn = FALSE)), error = function(e) NA_character_)
+  }, "", USE.NAMES = FALSE)
+  keep <- substr(c(cuplyr_source_hash(), others), 1L, 16L)
+  dir <- file.path(root, "source-builds-v1", platform, paste0("r-", minor))
+  ids <- list.files(dir, pattern = "^[0-9a-f]{16}$")
+  file.path(dir, setdiff(ids, keep))
+}
+
 # The bytes of the regular files under `paths` (links not followed).
 cuplyr_tree_size <- function(paths) {
   files <- unlist(lapply(paths, list.files, recursive = TRUE, all.files = TRUE, full.names = TRUE))
@@ -1547,17 +1858,20 @@ cuplyr_say_unused <- function(root, lock, minor, quiet) {
 
 #' @rdname cuplyr_backend_info
 #' @param all Remove everything cuplyr keeps in the cache (the runtime and
-#'   binding directories and the leftovers of killed installs, which are the
+#'   binding directories, the source builds and the leftovers of killed
+#'   installs, which are the
 #'   `.cuplyr-staging-*`, `.cuplyr-trash-*` and `.cuplyr-lock-*` directories;
 #'   a `.cuplyr-lock-*` directory younger than 60 seconds may be another
 #'   process's claim in flight and is kept),
 #'   then the cache directory itself if that leaves it empty and it is not a
 #'   symbolic link. Other files in it are never touched. The default removes
 #'   only what no visible cuplyr installation uses: leftovers of interrupted
-#'   installs, runtimes whose id none of their lockfiles gives, and bindings of
-#'   this R version they don't list. Bindings of other R versions are left
-#'   alone. It stops with an error, removing nothing, if this version of
-#'   cuplyr's own lockfiles can't be read.
+#'   installs, runtimes whose id none of their lockfiles gives, bindings of
+#'   this R version they don't list, and source builds of this R version for
+#'   binding sources no visible cuplyr has (an upgrade leaves the old build).
+#'   Bindings and source builds of other R versions are left alone. It stops
+#'   with an error, removing nothing, if this version of cuplyr's own lockfiles
+#'   can't be read.
 #' @param quiet Don't say so when waiting for a running install to finish.
 #' @export
 cuplyr_cache_clean <- function(all = FALSE, quiet = FALSE) {
@@ -1606,7 +1920,7 @@ cuplyr_cache_clean <- function(all = FALSE, quiet = FALSE) {
   }
   empty <- function(dir) dir.exists(dir) && length(list.files(dir, all.files = TRUE, no.. = TRUE)) == 0L
   if (all) {
-    drop(file.path(root, c("runtime-v1", "bindings-v1")))
+    drop(file.path(root, c("runtime-v1", "bindings-v1", "source-builds-v1")))
     # Our own lock last, then the directory itself if nothing else is in it. A
     # root named through a symlink stays: removing the link's target would leave
     # the link dangling.
@@ -1617,8 +1931,13 @@ cuplyr_cache_clean <- function(all = FALSE, quiet = FALSE) {
     }
     return(invisible(removed))
   }
-  drop(cuplyr_cache_unused(root, locks, platform, minor))
+  drop(c(cuplyr_cache_unused(root, locks, platform, minor),
+         cuplyr_source_builds_unused(root, platform, minor)))
   # and the directories of binding ids and R versions that this left empty
+  sb_root <- file.path(root, "source-builds-v1", platform)
+  for (r in list.files(sb_root, pattern = "^r-[0-9.]+$", full.names = TRUE)) {
+    if (empty(r)) file.remove(r)
+  }
   bd_root <- file.path(root, "bindings-v1", platform)
   for (r in list.files(bd_root, pattern = "^r-[0-9.]+$", full.names = TRUE)) {
     for (bid in list.files(r, full.names = TRUE)) {
