@@ -56,12 +56,16 @@
 # bounds back at 1.16, 1.12, 1.16 and 5.87.
 #
 # 2026-12: grouped summarise read 1.161-1.170 on main in full runs (the
-# merge gates of #183 and #184 and a #185 test run; best quiet attempts
-# 1.165 / 1.161 / 1.170 / 1.166 / 1.164) and file-alone runs (bests 1.1617,
-# 1.1608, 1.1616), so the check failed most merge gates by about 0.5%. Its
-# bound went up to 1.20 while #245 finds out whether summarise got slower at
-# this size or 1.16 was too tight; filter and mutate read about 1.01 and
-# 0.95 and keep theirs.
+# merge gates of #183 and #184 and a #185 test run) and alone, so the check
+# failed most merge gates by about 0.5%; its bound went to 1.20 while #245
+# looked for the cause. A bisect (each commit's own build, tools/r under
+# test_that()) found it: #229's overflow check of a double sum()/mean() (a
+# device reduction of the per-group result and a host sync) added ~25 us per
+# call, 424 -> 450 us, and nothing merged after it added more. #245 makes
+# that check a host read of a small result: 431 us. The file then read 1.121
+# alone and 1.126 in a full run. The bound is 1.17: those plus the ~3% that
+# the same code moves between sessions (1.130-1.165 on identical builds),
+# still below what a #229-sized regression (+0.045) reads.
 
 f110_df <- function(n) {
   set.seed(1)
@@ -146,7 +150,7 @@ test_that("one verb at 1e3 rows costs about what it did after F68b, relative to 
   bounds <- list(
     filter = list("ref_filter", 1.16),
     mutate = list("ref_mutate", 1.12),
-    summarise = list("ref_mutate", 1.20),
+    summarise = list("ref_mutate", 1.17),
     select = list("ref_filter", 0.345),
     arrange = list("ref_filter", 0.49),
     floor5 = list("ref_filter", 5.10),

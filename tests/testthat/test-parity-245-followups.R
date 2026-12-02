@@ -364,7 +364,7 @@ test_that("the quote check scans again when the file's size or modification time
 
   # the same size, another modification time
   writeBin(charToRaw('a,b\n3,"z,"\n4,"w,"'), f)
-  Sys.setFileTime(f, Sys.time() + 120)
+  Sys.setFileTime(f, file.mtime(f) + 120)
   want <- h245_readr(f)
   n3 <- h245_count_scans(expect_identical(h245_plain(collect(read_csv_gpu(f, lazy = FALSE))), want))
   expect_identical(n3, 1L)
