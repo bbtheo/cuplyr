@@ -59,6 +59,7 @@ Suggests:
     duckdb,
     hms,
     pkgload,
+    processx,
     purrr,
     slider,
     stringr,

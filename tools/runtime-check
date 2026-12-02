@@ -6,7 +6,8 @@
 #
 #   tools/runtime-check --out DIR (--release TAG | --lock DIR [--mirror DIR] [--ref REF])
 #       [--wheels DIR] [--previous-ref REF] [--previous-lock DIR] [--previous-mirror DIR]
-#       [--steps suite,conformance,perf,upgrade] [--dry-run] [--help]
+#       [--steps suite,conformance,perf,upgrade] [--perf-baseline FILE]
+#       [--conformance-baseline FILE] [--dry-run] [--help]
 #
 # See --help. A real run takes 40 to 50 minutes under the GPU lock; run it in the
 # background. It never writes a perf or conformance baseline.
@@ -26,7 +27,8 @@ tools/runtime-check: the GPU release check for the downloaded runtime.
 
 usage: tools/runtime-check --out DIR (--release TAG | --lock DIR [--mirror DIR] [--ref REF])
            [--wheels DIR] [--previous-ref REF] [--previous-lock DIR]
-           [--previous-mirror DIR] [--steps LIST] [--dry-run]
+           [--previous-mirror DIR] [--steps LIST] [--perf-baseline FILE]
+           [--conformance-baseline FILE] [--dry-run]
 
 It installs a release candidate's runtime and binding into a cache of its own
 (CUPLYR_CACHE_DIR=DIR/cache, never your user cache), checks that a fresh R
@@ -47,14 +49,20 @@ and summarise equal to dplyr's), then, in one hold of the GPU lock:
 
 Only the binding of this machine's R minor version is checked. Both baselines
 are read from the main checkout (scratchpad/perf_baseline.json and
-scratchpad/parity/conformance_baseline.tsv): the script compares and reports,
-it never records or ratchets one. A baseline a selected step needs but that is
-missing is an error for a real run; --dry-run only notes it.
+scratchpad/parity/conformance_baseline.tsv) unless --perf-baseline or
+--conformance-baseline names another file: the script compares and reports, it
+never records or ratchets one. A baseline a selected step needs but that is
+missing is an error for a real run; --dry-run only notes it. The baselines
+follow main, which is newer than a release tag: a perf or conformance regression
+that is not in the release's own commits may be the baseline's age (see
+.github/RELEASING.md), so pass the baselines of the tag's time if you have them.
 
 options:
   --out DIR            where everything goes: the exported tree, the mirror, the
-                       caches, the logs and summary.tsv. Required; absent or empty.
-                       There is no default, so no install ends up in /tmp.
+                       caches, the logs and summary.tsv. Required; absent or empty
+                       (its parents are created); an absolute path is used as given,
+                       a relative one is taken from the working directory. There is
+                       no default, so no install ends up in /tmp.
   --release TAG        check the draft release TAG: its tree is the tag, its lock is
                        inst/runtime/ of origin's branch feat/lock-TAG (the lockfile
                        pull request the publish job opens), its mirror is DIR/mirror,
@@ -78,20 +86,28 @@ options:
                        inst/runtime/. With only this, the tree is the candidate's.
   --previous-mirror DIR  the previous release's files by name (default: the URLs
                        in its lock).
-                       Without a previous release the upgrade step is skipped.
   --steps LIST         comma-separated GPU steps to run, from suite, conformance,
                        perf and upgrade (default: all). The install and the
-                       managed-binding check always run.
+                       managed-binding check always run. Without a previous
+                       release (--previous-ref or --previous-lock) the upgrade
+                       step is skipped, and says so.
+  --perf-baseline FILE   the perf baseline to compare with (default: the main
+                       checkout's scratchpad/perf_baseline.json).
+  --conformance-baseline FILE  the conformance baseline to compare with (default:
+                       the main checkout's scratchpad/parity/conformance_baseline.tsv).
   --dry-run            check the arguments and the local inputs, print the plan as
                        `key value` lines, and create, fetch and install nothing.
   --help               this text.
 
-Exit status: 0 when no step failed, 1 when one did, 2 on a usage error (before
-anything is created or the GPU lock is taken).
+Exit status: 0 when no step failed, 1 when one did, 2 on a usage error, or when
+the tree to check has runners without a managed mode (so it would build and test
+its own binding), before the GPU lock is taken.
 
 The R processes run with CUPLYR_BINDING and CUPLYR_TEST_BUILT unset and
 LD_LIBRARY_PATH cleared, CUPLYR_TEST_MANAGED=1 (the runners refuse to run unless
-the managed binding is the one loaded) and CUPLYR_REQUIRE_GPU=1.
+the managed binding is the one loaded), CUPLYR_REQUIRE_GPU=1, and
+GIT_CEILING_DIRECTORIES set to the parent of --out, so git in the exported tree
+never finds a checkout around it.
 EOF
 }
 
@@ -119,12 +135,19 @@ scrubbed() {
   shift
   env -u CUPLYR_BINDING -u CUPLYR_TEST_BUILT -u LD_LIBRARY_PATH -u CUPLYR_BACKEND_MIRROR \
       -u CUPLYR_PERF_RECORD -u CUPLYR_PERF_BASELINE -u CUPLYR_PERF_OBSERVATIONS -u CUPLYR_PERF \
+      GIT_CEILING_DIRECTORIES="$(dirname "$out")" \
       CUPLYR_CACHE_DIR="$cache" CUPLYR_TEST_MANAGED=1 CUPLYR_REQUIRE_GPU=1 "$@"
 }
 
+# A row of summary.tsv; a tab or newline in the detail would break the columns.
 record() { # step status detail
-  printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$out/summary.tsv"
+  local detail=${3//$'\t'/ }
+  detail=${detail//$'\r'/ }
+  printf '%s\t%s\t%s\n' "$1" "$2" "${detail//$'\n'/ }" >> "$out/summary.tsv"
 }
+
+# The last line of a log, for a detail column.
+last_line() { tail -n 1 "$1" | tr '\t\r' '  '; }
 
 # The R helpers the steps run: written once, into DIR/r/.
 write_r_helpers() {
@@ -197,8 +220,33 @@ want <- mtcars |> group_by(cyl) |> summarise(n = n(), m = mean(mpg)) |> ungroup(
 got$n <- as.numeric(got$n); want$n <- as.numeric(want$n)
 eq <- all.equal(got, want, check.attributes = FALSE)
 if (!isTRUE(eq)) fail("group_by + summarise differs from dplyr: ", paste(eq, collapse = "; "))
+
+# The binding and libcudf must share one RMM current device resource. The managed
+# loader gives each its own library group, so they share RMM's per-device map only
+# when its symbol is GNU-unique in both. A binding built so that it is not (the
+# linker was told to bind symbols locally, say) sets its tracking adaptor and its
+# pool in a map libcudf never reads: everything libcudf allocates then bypasses
+# them, and the suite fails in places that look unrelated (memory accounting, the
+# out-of-memory retry, timings). A parquet write allocates only inside libcudf, so
+# the bytes the tracking window sees must cover the table it wrote.
+n <- 200000L
+set.seed(1)
+wide <- as.data.frame(replicate(4L, runif(n), simplify = FALSE), col.names = paste0("d", 1:4))
+path <- tempfile(fileext = ".parquet")
+tracked <- ns$gpu_alloc_tracking(ns$write_parquet_gpu(ns$tbl_gpu(wide, lazy = FALSE), path))
+unlink(path)
+table_bytes <- n * 4 * 8
+cat(sprintf("parquet write: %.0f bytes allocated inside libcudf, table %.0f bytes\n",
+            tracked$allocated_bytes, table_bytes))
+if (!is.finite(tracked$allocated_bytes) || tracked$allocated_bytes < table_bytes) {
+  fail("an allocation made inside libcudf (a parquet write of a ", table_bytes, " byte table) reached the binding's ",
+       "memory resource as ", tracked$allocated_bytes, " bytes: the binding and libcudf do not share RMM's current ",
+       "device resource (RMM's per-device map should be a unique symbol, type `u` in `nm -D` of the binding, ",
+       "as it is in libcudf.so)")
+}
 writeLines(c(paste0("binding_source=", info$binding_source), paste0("runtime_id=", info$runtime_id),
-             paste0("binding=", normalizePath(info$loaded_binding)), paste0("libcudf=", cudf[[1L]])), report)
+             paste0("binding=", normalizePath(info$loaded_binding)), paste0("libcudf=", cudf[[1L]]),
+             paste0("libcudf_write_tracked_bytes=", tracked$allocated_bytes)), report)
 cat("managed binding ok:", normalizePath(info$loaded_binding), "\n")
 R
 
@@ -304,7 +352,7 @@ gpu_phase() {
   (cd "$tree" && scrubbed "$cache" Rscript "$out/r/managed.R" "$tree" "$out/managed.txt") > "$out/managed.log" 2>&1
   rc=$?
   if ((rc != 0)); then
-    record managed FAIL "$(tail -n 1 "$out/managed.log")"
+    record managed FAIL "$(last_line "$out/managed.log")"
     return 1
   fi
   record managed PASS "binding_source managed, $(grep '^binding=' "$out/managed.txt")"
@@ -368,7 +416,7 @@ step_upgrade() {
         "$prev_tree" "$prev_lock") >> "$out/upgrade.log" 2>&1
     rc=$?
     if ((rc != 0)); then
-      record upgrade FAIL "$mode: $(tail -n 1 "$out/upgrade.log")"
+      record upgrade FAIL "$mode: $(last_line "$out/upgrade.log")"
       return 1
     fi
   done
@@ -383,6 +431,8 @@ fi
 # --- arguments ----------------------------------------------------------------------
 
 out="" release="" lock="" mirror="" ref="" wheels="" prev_ref="" prev_lock_arg="" prev_mirror="" steps_arg=""
+perf_arg="" conf_arg=""
+steps_given=0
 dry=0
 
 need_value() { # option, remaining argument count
@@ -401,7 +451,9 @@ while (($#)); do
     --previous-ref) need_value "$1" $#; prev_ref=$2; shift 2 ;;
     --previous-lock) need_value "$1" $#; prev_lock_arg=$2; shift 2 ;;
     --previous-mirror) need_value "$1" $#; prev_mirror=$2; shift 2 ;;
-    --steps) need_value "$1" $#; steps_arg=$2; shift 2 ;;
+    --steps) need_value "$1" $#; steps_arg=$2; steps_given=1; shift 2 ;;
+    --perf-baseline) need_value "$1" $#; perf_arg=$2; shift 2 ;;
+    --conformance-baseline) need_value "$1" $#; conf_arg=$2; shift 2 ;;
     --dry-run) dry=1; shift ;;
     *) usage_error "unknown option $1" ;;
   esac
@@ -420,8 +472,11 @@ fi
 
 abs_dir() { (cd "$1" 2>/dev/null && pwd -P); }
 
-# --out: absent or empty; where it would be, without creating it
-out=${out%/}
+# --out: absent or empty; where it would be, without creating it. The path is taken
+# as given (a relative one from the working directory): only trailing slashes go, and
+# a path of nothing but slashes is the root, not a place to write.
+out=${out%"${out##*[!/]}"}
+[[ -n $out ]] || usage_error "--out / is the root directory (it must be absent or empty)"
 if [[ -e $out ]]; then
   [[ -d $out ]] || usage_error "--out $out exists and is not a directory (it must be absent or empty)"
   [[ -z "$(ls -A "$out")" ]] || usage_error "--out $out is not empty (it must be absent or empty)"
@@ -430,16 +485,22 @@ else
   parent="$(dirname "$out")"
   if [[ -d $parent ]]; then
     out_abs="$(abs_dir "$parent")/$(basename "$out")"
+  elif [[ $out == /* ]]; then
+    out_abs="$out"
   else
     out_abs="$(pwd -P)/${out#./}"
   fi
 fi
+[[ $out_abs != / ]] || usage_error "--out / is the root directory (it must be absent or empty)"
 
-check_lock() { # option, dir
-  [[ -d $2 ]] || usage_error "$1: $2 is not a directory"
+# `fail` is what to call with the message: usage_error before anything is created,
+# die after.
+check_lock() { # option, dir, [fail]
+  local fail=${3:-usage_error}
+  [[ -d $2 ]] || "$fail" "$1: $2 is not a directory"
   local f
   for f in runtime.dcf linux-x86_64.tsv binding.tsv; do
-    [[ -f $2/$f ]] || usage_error "$1: $2 has no $f"
+    [[ -f $2/$f ]] || "$fail" "$1: $2 has no $f"
   done
 }
 check_dir() { [[ -d $2 ]] || usage_error "$1: $2 is not a directory"; }
@@ -470,9 +531,10 @@ fi
 
 # the GPU steps, in their fixed order
 steps=""
-if [[ -z $steps_arg ]]; then
+if ((!steps_given)); then
   steps="suite conformance perf upgrade"
 else
+  [[ -n $steps_arg ]] || usage_error "--steps needs at least one of suite, conformance, perf, upgrade"
   IFS=',' read -r -a asked <<< "$steps_arg"
   for s in "${asked[@]}"; do
     [[ $s == suite || $s == conformance || $s == perf || $s == upgrade ]] \
@@ -485,15 +547,42 @@ else
   done
 fi
 
-# baselines of the main checkout, read only
+# the baselines: the main checkout's unless a file is named; read only
 perf_baseline="$CUPLYR_MAIN/scratchpad/perf_baseline.json"
 conf_baseline="$CUPLYR_PARITY_DIR/conformance_baseline.tsv"
+abs_file() { printf '%s/%s' "$(abs_dir "$(dirname "$1")")" "$(basename "$1")"; }
+if [[ -n $perf_arg ]]; then
+  [[ -f $perf_arg ]] || usage_error "--perf-baseline: $perf_arg is not a file"
+  perf_baseline="$(abs_file "$perf_arg")"
+fi
+if [[ -n $conf_arg ]]; then
+  [[ -f $conf_arg ]] || usage_error "--conformance-baseline: $conf_arg is not a file"
+  conf_baseline="$(abs_file "$conf_arg")"
+fi
 
 wants() { [[ " $steps " == *" $1 "* ]]; }
 
 # without a previous release there is nothing to upgrade from
 upgrade_skipped=0
 if wants upgrade && ((!have_prev)); then upgrade_skipped=1; steps="${steps/upgrade/}"; steps="${steps% }"; fi
+
+# A tree whose runners have no managed mode would build its own binding in the
+# exported tree and test that, saying nothing of it (an old --ref, or an old tag):
+# refuse it. Only the runners the selected steps use count.
+ref_without_managed_runner() { # ref: prints the first runner of the steps that doesn't know the mode
+  local r text
+  for r in tools/run-tests.R tools/run-dplyr-conformance.R; do
+    if [[ $r == tools/run-tests.R ]]; then wants suite || wants perf || continue; else wants conformance || continue; fi
+    text="$(git -C "$WT" show "$1:$r" 2>/dev/null || true)"
+    if [[ $text != *CUPLYR_TEST_MANAGED* ]]; then echo "$r"; return 0; fi
+  done
+  return 1
+}
+if [[ -z $release ]]; then
+  if bad_runner="$(ref_without_managed_runner "$ref")"; then
+    usage_error "--ref $ref: its $bad_runner has no managed mode (CUPLYR_TEST_MANAGED), so a run on it would build and test its own binding, not the downloaded one. Use a newer --ref, or --steps upgrade"
+  fi
+fi
 
 missing_baseline=""
 if wants perf && [[ ! -f $perf_baseline ]]; then missing_baseline="the perf baseline $perf_baseline"; fi
@@ -549,6 +638,40 @@ fi
 cuplyr_activate_env
 command -v Rscript > /dev/null || die "Rscript is not on PATH"
 
+cleanup_refs() { git -C "$WT" for-each-ref --format='%(refname)' refs/runtime-check | xargs -r -n1 git -C "$WT" update-ref -d; }
+
+# `owner/name` of origin on GitHub: gh resolves its repository from its own default
+# remote, which need not be the one git fetched the tag from.
+github_repo() {
+  local url
+  url="$(git -C "$WT" remote get-url origin 2> /dev/null)" || return 1
+  url=${url%/}
+  url=${url%.git}
+  [[ $url == *github.com[:/]* ]] || return 1
+  printf '%s\n' "${url#*github.com[:/]}"
+}
+
+# What a draft release needs, checked before anything is created in --out: gh, the tag
+# and the lock branch fetched from origin (into temporary refs, removed on exit), the
+# runners of the tag, the lock files of the branch.
+if [[ -n $release ]]; then
+  command -v gh > /dev/null || usage_error "the gh command is needed to download the draft release"
+  gh_repo="$(github_repo)" || usage_error "origin ($(git -C "$WT" remote get-url origin 2> /dev/null)) is not a GitHub remote, so gh can't be pointed at its releases"
+  trap cleanup_refs EXIT
+  say "fetching $release and feat/lock-$release from origin"
+  git -C "$WT" fetch --quiet --no-tags origin "+refs/tags/$release:refs/runtime-check/tag-$release" \
+    || die "could not fetch the tag $release from origin"
+  git -C "$WT" fetch --quiet --no-tags origin "+refs/heads/feat/lock-$release:refs/runtime-check/lock-$release" \
+    || die "origin has no branch feat/lock-$release (the lockfile pull request the publish job opens; its branch is gone once the pull request is merged). Check the draft with --lock DIR (inst/runtime/ of main, once that pull request is merged) and --mirror DIR (the draft's zips and the wheels) instead of --release"
+  if bad_runner="$(ref_without_managed_runner "refs/runtime-check/tag-$release")"; then
+    usage_error "the tag $release: its $bad_runner has no managed mode (CUPLYR_TEST_MANAGED), so a run on it would build and test its own binding, not the downloaded one. Use --steps upgrade for a tag that old"
+  fi
+  for f in runtime.dcf linux-x86_64.tsv binding.tsv; do
+    git -C "$WT" cat-file -e "refs/runtime-check/lock-$release:inst/runtime/$f" 2> /dev/null \
+      || usage_error "the branch feat/lock-$release has no inst/runtime/$f"
+  done
+fi
+
 mkdir -p "$out_abs"
 out="$out_abs"
 tree="$out/tree"
@@ -556,8 +679,6 @@ cache="$out/cache"
 mkdir -p "$tree" "$cache"
 printf 'step\tstatus\tdetail\n' > "$out/summary.tsv"
 write_r_helpers
-
-cleanup_refs() { git -C "$WT" for-each-ref --format='%(refname)' refs/runtime-check | xargs -r -n1 git -C "$WT" update-ref -d; }
 
 export_tree() { # ref, dest dir
   mkdir -p "$2"
@@ -572,20 +693,16 @@ use_lock() { # lock dir, tree dir: the tree's inst/runtime/ becomes the lock's f
 
 mirror_url=""
 if [[ -n $release ]]; then
-  trap cleanup_refs EXIT
-  say "fetching $release and feat/lock-$release from origin"
-  git -C "$WT" fetch --quiet origin "+refs/tags/$release:refs/runtime-check/tag-$release" \
-    "+refs/heads/feat/lock-$release:refs/runtime-check/lock-$release" \
-    || die "could not fetch the tag $release and the branch feat/lock-$release from origin"
   export_tree "refs/runtime-check/tag-$release" "$tree"
-  export_tree "refs/runtime-check/lock-$release" "$out/lock-branch"
-  check_lock "the branch feat/lock-$release" "$out/lock-branch/inst/runtime"
+  mkdir -p "$out/lock-branch"
+  git -C "$WT" archive --format=tar "refs/runtime-check/lock-$release" inst/runtime | tar -x -C "$out/lock-branch" \
+    || die "could not export inst/runtime of the branch feat/lock-$release"
   lock_abs="$out/lock-branch/inst/runtime"
+  check_lock "the branch feat/lock-$release" "$lock_abs" die
   use_lock "$lock_abs" "$tree"
   mkdir -p "$out/mirror"
-  command -v gh > /dev/null || die "the gh command is needed to download the draft release"
   say "downloading the assets of $release"
-  (cd "$WT" && gh release download "$release" --dir "$out/mirror" --pattern 'cuplyr-binding-*.zip') \
+  gh release download "$release" -R "$gh_repo" --dir "$out/mirror" --pattern 'cuplyr-binding-*.zip' \
     || die "could not download the assets of $release (is the draft visible to you?)"
   if [[ -n $wheels_abs ]]; then
     for f in "$wheels_abs"/*.whl; do ln -sf "$f" "$out/mirror/$(basename "$f")"; done
@@ -613,7 +730,7 @@ if ((have_prev)); then
   fi
   [[ -z $prev_lock_abs ]] || use_lock "$prev_lock_abs" "$prev_tree"
   prev_lock="$prev_tree/inst/runtime"
-  check_lock "the previous release" "$prev_lock"
+  check_lock "the previous release" "$prev_lock" die
 fi
 
 install_into() { # tree, mirror url, cache, report, log
@@ -649,7 +766,7 @@ say "install: the candidate into $cache"
 if install_into "$tree" "$mirror_url" "$cache" "$out/install.txt" "$out/install.log"; then
   record install PASS "$(grep '^runtime_id=' "$out/install.txt"), binding $(grep '^binding_path=' "$out/install.txt" | cut -d= -f2)"
 else
-  record install FAIL "cuplyr_install() failed, see install.log: $(tail -n 1 "$out/install.log")"
+  record install FAIL "cuplyr_install() failed, see install.log: $(last_line "$out/install.log")"
   finish
 fi
 
@@ -683,6 +800,13 @@ gpu_rc=0
 "$WT/tools/gpu-run" --label runtime-check -- \
   env -u CUPLYR_BINDING -u CUPLYR_TEST_BUILT -u LD_LIBRARY_PATH bash "$SELF" --gpu-phase "$out" || gpu_rc=$?
 if ((gpu_rc != 0)) && ! awk -F'\t' 'NR > 1 && $2 == "FAIL" { bad = 1 } END { exit !bad }' "$out/summary.tsv"; then
-  record managed FAIL "the GPU phase ended with status $gpu_rc before any step failed"
+  # killed, or the lock could not be taken: no step reported the failure itself
+  record gpu-phase FAIL "the GPU phase ended with status $gpu_rc before any step reported a failure"
+fi
+# The tests must have run on the managed binding alone: a development build that
+# appeared in the exported tree means something compiled one and the run may have
+# used it (the runners of a tree with no managed mode do).
+if [[ -e $tree/inst/binding/cuplyr.so ]]; then
+  record no-dev-build FAIL "$tree/inst/binding/cuplyr.so exists after the GPU phase: something built a development binding in the exported tree"
 fi
 finish

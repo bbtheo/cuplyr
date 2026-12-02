@@ -91,18 +91,13 @@ find_pkg_root <- function() {
 pkg_root <- find_pkg_root()
 if (identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")) {
   # tools/runtime-check: no build; run against the managed binding or not at all
-  # (see tools/run-tests.R)
-  if (nzchar(Sys.getenv("CUPLYR_BINDING"))) {
-    stop("CUPLYR_TEST_MANAGED=1 runs against the managed runtime's binding, but CUPLYR_BINDING names ",
-         Sys.getenv("CUPLYR_BINDING"), ". Unset CUPLYR_BINDING.", call. = FALSE)
-  }
+  # (the refusals are shared with tools/run-tests.R)
+  source(file.path(pkg_root, "tools", "run-tests-lib.R"))
+  why <- managed_refusal_before_load(file.path(pkg_root, "inst", "binding", "cuplyr.so"))
+  if (!is.null(why)) stop(why, call. = FALSE)
   pkgload::load_all(pkg_root, quiet = TRUE, debug = FALSE, compile = FALSE)
-  source <- cuplyr::cuplyr_backend_info()$binding_source
-  if (!identical(source, "managed")) {
-    stop("CUPLYR_TEST_MANAGED=1 needs the managed binding, but this tree's binding_source is ",
-         if (is.na(source)) "NA (no binding can be loaded)" else paste0('"', source, '"'),
-         ". Nothing was run.", call. = FALSE)
-  }
+  why <- managed_refusal_after_load(cuplyr::cuplyr_backend_info()$binding_source)
+  if (!is.null(why)) stop(why, call. = FALSE)
 } else {
   source(file.path(pkg_root, "tools", "ensure-optimized.R"))
   cuplyr_ensure_optimized_dll(pkg_root)

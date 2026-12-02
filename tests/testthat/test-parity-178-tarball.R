@@ -180,7 +180,11 @@ test_that("the installed binding sources hash to the recorded value", {
 test_that("without a binding the installed package loads, has no GPU, and native calls say why", {
   lib <- p178t_install()
   skip_if(p178t_state$install_status != 0L, "the install failed (see the install test)")
-  res <- gpu_child_r(p178t_probe, args = list(lib = lib), env = c(CUPLYR_BINDING = ""))
+  # an empty cache of its own: a managed runtime in the user's cache, or in the
+  # one tools/runtime-check names, would be a binding this child can find
+  cache <- withr::local_tempdir("p178t-cache-")
+  res <- gpu_child_r(p178t_probe, args = list(lib = lib),
+                     env = c(CUPLYR_BINDING = "", CUPLYR_CACHE_DIR = cache))
 
   expect_identical(res$pkg, normalizePath(file.path(lib, "cuplyr")))
   expect_false(res$gpu)

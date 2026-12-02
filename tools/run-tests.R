@@ -88,16 +88,12 @@ source("tools/run-tests-lib.R")
 
 so_file <- function() file.path("inst", "binding", paste0("cuplyr", .Platform$dynlib.ext))
 
-managed_mode <- function() identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")
-
-# Managed mode only: stop unless CUPLYR_BINDING is unset. The binding source is
-# checked after the package is loaded, in load_package().
-refuse_named_binding <- function() {
-  named <- Sys.getenv("CUPLYR_BINDING")
-  if (nzchar(named)) {
-    stop("CUPLYR_TEST_MANAGED=1 runs the tests against the managed runtime's binding, but ",
-         "CUPLYR_BINDING names ", named, ". Unset CUPLYR_BINDING.", call. = FALSE)
-  }
+# (managed_mode() and the refusals are in tools/run-tests-lib.R: the conformance
+# runner shares them.) Managed mode, before anything is loaded: stop unless the
+# loader would choose the managed binding.
+refuse_before_load <- function() {
+  why <- managed_refusal_before_load(so_file())
+  if (!is.null(why)) stop(why, call. = FALSE)
 }
 
 # Build the library once per top-level run (a stale -O0 build is replaced, see
@@ -105,7 +101,7 @@ refuse_named_binding <- function() {
 # marker is the worktree path, so one inherited from another tree means nothing.
 build_once <- function() {
   if (managed_mode()) {
-    refuse_named_binding()
+    refuse_before_load()
     message("run-tests: CUPLYR_TEST_MANAGED=1, so no build: the tests run against the managed binding")
     return(invisible())
   }
@@ -132,15 +128,12 @@ build_once <- function() {
 # silently load the R code with no native routines.
 load_package <- function() {
   if (managed_mode()) {
-    refuse_named_binding()
+    refuse_before_load()
     pkgload::load_all(quiet = TRUE, debug = FALSE, compile = FALSE)
-    source <- cuplyr::cuplyr_backend_info()$binding_source
-    if (!identical(source, "managed")) {
-      stop("CUPLYR_TEST_MANAGED=1 needs the managed binding, but this tree's binding_source is ",
-           if (is.na(source)) "NA (no binding can be loaded)" else paste0('"', source, '"'),
-           if (identical(source, "package")) " (inst/binding/cuplyr.so exists: run from a tree without a build)" else "",
-           ". Nothing was run.", call. = FALSE)
-    }
+    info <- cuplyr::cuplyr_backend_info()
+    why <- managed_refusal_after_load(info$binding_source)
+    if (!is.null(why)) stop(why, call. = FALSE)
+    message("run-tests: the managed binding in use is ", info$loaded_binding)
     return(invisible())
   }
   if (!file.exists(so_file())) {
@@ -159,7 +152,10 @@ so_state <- function() {
 # build the other processes of this run have loaded), else NULL.
 so_changed_row <- function(before, phase) {
   now <- so_state()
-  if (is.null(before) || identical(now, before)) return(NULL)
+  # `before` is NULL in a managed run, which has no build of its own: a
+  # library that appears in the tree meanwhile is a development build somebody
+  # made while the managed binding was under test.
+  if (identical(now, before)) return(NULL)
   describe <- function(x) {
     if (is.null(x)) "missing" else sprintf("%.0f bytes, mtime %.3f", x[["size"]], x[["mtime"]])
   }

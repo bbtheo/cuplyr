@@ -97,8 +97,9 @@ them and opens a pull request that adds the rows to
    the draft's binding and the runtime its lock pins into a cache of its own on
    a machine with an NVIDIA GPU, and runs against them (instead of a development
    build) the test suite, dplyr's own test suite and the perf gate, then an
-   upgrade from the previous release. Run it from a clone with the GPU tooling
-   set up, in the background (40 to 50 minutes under the GPU lock):
+   upgrade from the previous release. Run it from the maintainers' checkout, the
+   one with the GPU tooling and the perf and conformance baselines (it reads
+   them from there), in the background (40 to 50 minutes under the GPU lock):
 
    ```sh
    tools/runtime-check --release binding-0.3.0 --out <empty directory>
@@ -132,9 +133,27 @@ them and opens a pull request that adds the rows to
    It compares with the baselines and reports; it records and changes none of
    them. It checks only the binding of the R minor version of the machine it
    runs on; the other three are covered by the workflow's no-GPU smoke tests.
-   The check has passed on a local release candidate (the same kinds of files
-   served from a directory with `--lock` and `--mirror`); the first run on a
-   real draft, once the workflow has run on a test tag, is the maintainers'.
+
+   Two things to know when reading a failure:
+
+   - The suite and the perf gate run on the tag's own tree, but the baselines
+     are `main`'s, which can be newer than the tag: a benchmark or a dplyr test
+     that `main` gained or sped up since can show as a regression that no commit
+     of the release caused. Compare with a development run of the same tag
+     (`tools/perf` and `tools/conformance` in a worktree at the tag), or give
+     the check the baselines as they were with `--perf-baseline FILE` and
+     `--conformance-baseline FILE`.
+   - The upgrade step also checks that `cuplyr_cache_clean()` removes the
+     previous release once nothing refers to it, which it can't tell when any
+     cuplyr is installed in one of the machine's R libraries: that step fails
+     with "another cuplyr installation is visible". Run the check from a
+     session whose libraries hold no installed cuplyr (or remove it for the
+     run).
+
+   A tag older than this check, whose test runners have no managed mode, is
+   refused before anything runs (it would otherwise build and test a
+   development binding); `--steps upgrade` still works on one.
+
    If it fails, leave the release a draft, fix the cause on `main` and cut a
    new release. Once it has passed, publish the release by hand, and keep it
    from becoming the repository's "latest" release
@@ -217,8 +236,17 @@ gh workflow run binding.yaml --ref binding-test-1
 
 Check the four jobs, the draft release `binding-test-1` and the pull request
 from `feat/lock-binding-test-1`. A test-tag run is never published: it only
-checks the workflow, so neither the release check nor the lockfile pull
-request's merge applies to it. Clean up after it:
+checks the workflow, so the full release check and the lockfile pull
+request's merge do not apply to it. The one part of the release check worth
+running on it is the install and the managed-binding check, a few minutes, which
+shows that the draft's files download, verify, install and compute (there is no
+previous release to upgrade from, so that step is skipped):
+
+```sh
+tools/runtime-check --release binding-test-1 --steps upgrade --out <empty directory>
+```
+
+Clean up after it:
 
 ```sh
 gh release delete binding-test-1 --cleanup-tag --yes

@@ -72,6 +72,43 @@ newer_sources <- function(src, so) {
   srcs[!is.na(m) & m > so_mtime]
 }
 
+# --- managed mode (tools/runtime-check) ---------------------------------------------
+#
+# CUPLYR_TEST_MANAGED=1 runs a runner against the managed binding, the one
+# cuplyr_install() put in the cache, instead of a development build. tools/run-tests.R
+# and tools/run-dplyr-conformance.R refuse to start unless that is what they
+# will load, in two steps that share these messages: before the package is
+# loaded (no GPU work: nothing is attached, no CUDA context made), from what the
+# environment and the tree say, and after it, from what the loader chose.
+
+managed_mode <- function() identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")
+
+# The reason a managed run must not start, from the environment and the tree
+# alone (`so` is the tree's own inst/binding/cuplyr.so), or NULL. The loader
+# prefers CUPLYR_BINDING, then the tree's own build, then the managed one.
+managed_refusal_before_load <- function(so, named = Sys.getenv("CUPLYR_BINDING")) {
+  if (nzchar(named)) {
+    return(paste0("CUPLYR_TEST_MANAGED=1 runs the tests against the managed runtime's binding, but ",
+                  "CUPLYR_BINDING names ", named, ". Unset CUPLYR_BINDING. Nothing was run."))
+  }
+  if (file.exists(so)) {
+    return(paste0("CUPLYR_TEST_MANAGED=1 runs the tests against the managed runtime's binding, but ",
+                  so, " exists, so the loader would use this tree's own build (binding_source \"package\"). ",
+                  "Run from a tree without a build. Nothing was run."))
+  }
+  NULL
+}
+
+# The reason a managed run must not go on once the package is loaded: the
+# loader chose a binding that is not the managed one (`source` is
+# cuplyr_backend_info()$binding_source). A second guard behind the one above.
+managed_refusal_after_load <- function(source) {
+  if (identical(source, "managed")) return(NULL)
+  paste0("CUPLYR_TEST_MANAGED=1 needs the managed binding, but this tree's binding_source is ",
+         if (length(source) != 1L || is.na(source)) "NA (no binding can be loaded)" else paste0('"', source, '"'),
+         ". Nothing was run.")
+}
+
 # One file name per line; '#' starts a comment; blank lines are ignored. A
 # missing file is an empty list.
 read_serial_list <- function(path) {

@@ -298,8 +298,12 @@ p78_process_allow <- c(
     "bash, running tools/runtime-check --help or --dry-run: no R, no GPU",
   "test-parity-185-runtime-check.R :: tools/runtime-check is an executable bash script that parses" =
     "bash -n and git: no R, no GPU",
+  "test-parity-185-runtime-check-r2.R :: p185b_run" =
+    "bash (tools/runtime-check --dry-run) or an Rscript runner that refuses before it loads the package: no GPU work",
+  "test-parity-185-runtime-check-r2.R :: p185b_mini_checkout" =
+    "git: makes a throwaway checkout, no R, no GPU",
   "test-parity-185-runtime-check.R :: p185_managed_run" =
-    "a runner that refuses before it runs any test; the child holds only its own CUDA context"
+    "a runner that refuses before it loads the package, so before any CUDA context or GPU work"
 )
 
 test_that("every child R process in the tests is started by gpu_child_r()", {
