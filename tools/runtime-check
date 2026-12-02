@@ -263,7 +263,9 @@ if (mode == "load") {
 } else if (mode == "clean-keep") {
   need(d$cand_rt, d$cand_bd, d$prev_rt, d$prev_bd)
   vis <- ns$cuplyr_visible_lock_dirs()
-  if (!norm(prev_lock) %in% vis) fail("the previous installation is not visible (", paste(vis, collapse = ", "), ")")
+  other <- setdiff(vis, norm(ns$cuplyr_runtime_lock_dir()))
+  seen <- vapply(other, function(x) ns$cuplyr_runtime_lock(x, platform)$runtime_id, "")
+  if (!prev$runtime_id %in% seen) fail("the previous installation is not visible (", paste(vis, collapse = ", "), ")")
   removed <- ns$cuplyr_cache_clean(quiet = TRUE)
   if (length(removed) > 0L) fail("cuplyr_cache_clean() removed ", paste(removed, collapse = ", "), " with the previous installation visible")
   need(d$cand_rt, d$cand_bd, d$prev_rt, d$prev_bd)
