@@ -110,7 +110,7 @@ test_that("the build job covers R 4.3 to 4.6, one job per minor, from the Depend
   minors <- sub("^([0-9]+\\.[0-9]+)\\..*$", "\\1", r)
   expect_setequal(minors, c("4.3", "4.4", "4.5", "4.6"))
   expect_false(anyDuplicated(minors) > 0)
-  desc <- read.dcf(file.path(b181_root(), "DESCRIPTION"), fields = "Depends")[1, 1]
+  desc <- unname(read.dcf(file.path(b181_root(), "DESCRIPTION"), fields = "Depends")[1, 1])
   floor <- regmatches(desc, regexpr("R \\(>= [0-9.]+\\)", desc))
   floor_minor <- sub("^R \\(>= ([0-9]+\\.[0-9]+).*$", "\\1", floor)
   expect_identical(min(numeric_version(minors)), numeric_version(floor_minor))
@@ -245,17 +245,17 @@ test_that("pack-binding writes the same zip for the same bytes, whatever the mti
 test_that("pack-binding refuses a missing SOURCE_DATE_EPOCH, a missing cuplyr.so and extra files", {
   b181_skip_unless(c("zip", "unzip", "sha256sum"))
   epoch <- "SOURCE_DATE_EPOCH=1764547200"
-  d <- b181_pack_dir(Sys.time())
+  d <- b181_pack_dir(as.POSIXct("2021-03-04 05:06:08", tz = "UTC"))
   z <- tempfile(fileext = ".zip")
   expect_false(b181_run("pack-binding", c(z, d), env = "SOURCE_DATE_EPOCH=")$status == 0L)
   expect_false(file.exists(z))
 
-  extra <- b181_pack_dir(Sys.time())
+  extra <- b181_pack_dir(as.POSIXct("2021-03-04 05:06:08", tz = "UTC"))
   writeLines("x", file.path(extra, "notes.txt"))
   expect_false(b181_run("pack-binding", c(z, extra), env = epoch)$status == 0L)
   expect_false(file.exists(z))
 
-  missing <- b181_pack_dir(Sys.time())
+  missing <- b181_pack_dir(as.POSIXct("2021-03-04 05:06:08", tz = "UTC"))
   unlink(file.path(missing, "cuplyr.so"))
   expect_false(b181_run("pack-binding", c(z, missing), env = epoch)$status == 0L)
   expect_false(file.exists(z))
@@ -319,7 +319,7 @@ test_that("binding-row writes the row cuplyr_install() reads, and the zip round-
 
 test_that("binding-row refuses a bad R minor, source hash, URL base or a zip without cuplyr.so", {
   b181_skip_unless(c("zip", "unzip", "sha256sum"))
-  d <- b181_pack_dir(Sys.time())
+  d <- b181_pack_dir(as.POSIXct("2021-03-04 05:06:08", tz = "UTC"))
   zip <- tempfile(fileext = ".zip")
   expect_identical(b181_run("pack-binding", c(zip, d), env = "SOURCE_DATE_EPOCH=1764547200")$status, 0L)
   base <- "https://github.com/bbtheo/cuplyr/releases/download/binding-0.3.0"
