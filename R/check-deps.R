@@ -344,7 +344,7 @@ with_libcudf_version <- function(res, prefix, version = libcudf_version_in(prefi
     res$ok <- FALSE
     res$message <- paste0(
       base, ": libcudf ", version, " is too old, cuplyr needs libcudf >= ",
-      cuplyr_min_libcudf, ". Use RAPIDS 26.10 (see ?install_cuplyr)."
+      cuplyr_min_libcudf, ". Use RAPIDS 26.10 (see ?cuplyr_install)."
     )
   }
   res

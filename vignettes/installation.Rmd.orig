@@ -1,0 +1,197 @@
+---
+title: "Installing cuplyr"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Installing cuplyr}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+<!-- Generated from installation.Rmd.orig by tools/vignettes-knit; edit that file instead. -->
+
+cuplyr is two pieces: the R package, and a GPU binding (a compiled library
+built on RAPIDS cuDF) that the package loads the first time you use the GPU.
+`install.packages("cuplyr")` installs the first. Then
+`cuplyr_install()` downloads the second, and needs no compiler. Nothing in this article runs when the
+vignette is built; the commands are for you to run.
+
+## Requirements
+
+- Linux on x86_64, with glibc 2.28 or newer. Windows works through WSL2 (use
+  the Linux instructions inside it). macOS installs the R package but has no
+  GPU binding, so there is nothing for the GPU to run.
+- An NVIDIA GPU with compute capability 7.5 (Turing) or newer. Volta (7.0)
+  GPUs are not supported.
+- An NVIDIA driver for CUDA 13, version 580.65.06 or newer. The driver is never
+  downloaded; install it with your system's package manager or from NVIDIA.
+- R 4.3 or newer.
+
+You do not need the CUDA toolkit or a C++ compiler for the route below.
+
+## Install the package and the GPU runtime
+
+```r
+install.packages("cuplyr")
+library(cuplyr)
+cuplyr_install()
+```
+
+`cuplyr_install()` downloads the CUDA and RAPIDS libraries and the binding
+for your R version, checks each file against the size and checksum cuplyr
+pins, and installs them. It asks no question: calling it is the consent. The
+download is about 435 MB and takes a few minutes; it happens once per version
+of cuplyr. Nothing is downloaded when the package is installed or loaded, and
+nothing is compiled.
+
+The files go into your user cache directory, `tools::R_user_dir("cuplyr",
+"cache")`. To put them somewhere else, set the environment variable
+`CUPLYR_CACHE_DIR` before you start R, or in `.Renviron`:
+
+```bash
+export CUPLYR_CACHE_DIR=/data/cuplyr-cache
+```
+
+### Machines without internet access
+
+Copy the files cuplyr needs to a directory or web server you control, and set
+`CUPLYR_BACKEND_MIRROR` (or pass `mirror`) to a `https://` or `file://`
+location. `cuplyr_install()` then fetches every file from
+`<mirror>/<file name>` instead of the public sites. The same size and checksum
+checks apply, so a mirror cannot change what is installed.
+
+```r
+cuplyr_install(mirror = "file:///data/cuplyr-mirror")
+```
+
+## Check the installation
+
+```r
+library(cuplyr)
+cuplyr_backend_info()
+verify_installation()
+```
+
+`verify_installation()` prints one line per check and ends with a summary:
+
+```r
+verify_installation()
+#> Checking package load... OK
+#> Checking GPU binding... OK (managed: <cache>/bindings-v1/...)
+#> Checking libcudf version... OK (26.10.2)
+#> Checking GPU access... OK (NVIDIA GeForce RTX 5070)
+#> Running round-trip test... OK (0.12s)
+#> cuplyr is working correctly!
+```
+
+`library(cuplyr)` loads the GPU binding and fails with an error that says what
+to do if it cannot. `cuplyr_backend_info()` tells you which binding is in use
+and where it came from, and why none is when there is a problem.
+`verify_installation()` also runs a small GPU round trip.
+`diagnostics()` prints the system details to paste into a bug report.
+
+## Manage the runtime
+
+```r
+cuplyr_backend_info()               # what is installed and which binding loads
+cuplyr_runtime_audit()              # compare the installed files with their inventory
+cuplyr_install(reinstall = TRUE)    # download and install again
+cuplyr_cache_clean()                # remove runtimes no installed cuplyr uses
+```
+
+`cuplyr_runtime_audit()` returns a table of files with a status of `"ok"`,
+`"missing"`, `"modified"` or `"unexpected"`. After upgrading cuplyr, run
+`cuplyr_install()` again; `cuplyr_cache_clean()` then frees the space the old
+runtime used.
+
+## Alternatives
+
+### conda and pixi
+
+The conda package `r-cuplyr` on the `bbtheo` channel carries its own binding,
+built against RAPIDS 26.10 and CUDA 13, so it needs no `cuplyr_install()`, no
+compiler and no CUDA toolkit. It does need the NVIDIA driver. Install it into
+an active conda environment:
+
+```bash
+conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
+```
+
+`mamba` takes the same arguments. If your conda configuration sets strict
+channel priority and the solve fails, add `--no-channel-priority`. With pixi,
+create a project with the same channels and add the package:
+
+```bash
+pixi init -c bbtheo -c rapidsai -c conda-forge -c nvidia cuplyr-project
+cd cuplyr-project
+pixi add r-cuplyr
+```
+
+### Building the binding from source
+
+To compile the binding on your machine against a RAPIDS you already have, for
+an R version or Linux platform that has no downloadable binding, run:
+
+```r
+cuplyr_install(source = TRUE, prefix = "/path/to/rapids")
+```
+
+`prefix` is a conda or pixi environment that holds libcudf, librmm and the CUDA
+compiler and headers (it must contain `include/cudf/types.hpp`); it defaults to
+the active conda environment. The build needs a C++ compiler and `make`, takes
+several minutes, and downloads nothing. The finished binding is test-loaded in
+a separate R process and kept in the cache. It links to the libraries in
+`prefix`, which must stay where they are. A source build is loaded after a
+binding shipped in the package and before the downloaded runtime;
+`cuplyr_backend_info()$binding_source` is then `"source"`. Calling it again with
+the same `prefix` builds nothing unless you pass `reinstall = TRUE`.
+
+## Troubleshooting
+
+A GPU call that cannot load the binding stops with an error whose class says
+why. Each class below also inherits from `cuplyr_binding_error`; `has_gpu()`
+is `FALSE` in each case.
+
+- `cuplyr_error_backend_not_installed`: the GPU runtime has not been
+  downloaded for this version of cuplyr. Run `cuplyr_install()`. The message
+  gives the download size and where cuplyr looked.
+- `cuplyr_error_backend_r_version`: no binding exists for this R version, or
+  the binding on disk was built for another R. Use an R version a binding is
+  published for, install a cuplyr release built for your R, or build the
+  binding yourself (see "Building the binding from source" above).
+- `cuplyr_error_backend_platform`: this is not Linux on x86_64 with glibc 2.28
+  or newer. Use a supported machine, or on another Linux machine build the
+  binding yourself (see above). macOS ends up here.
+- `cuplyr_error_backend_no_driver`: `libcuda.so.1` is missing, so there is no
+  NVIDIA driver. Install it. In a container, pass the GPU in (`--gpus all`).
+- `cuplyr_error_backend_old_driver`: the driver is older than the CUDA 13
+  libraries need (580.65.06 or newer for the downloaded runtime). The message
+  gives the CUDA version the driver supports. Update the driver.
+- `cuplyr_error_backend_corrupt`: a runtime or binding file is damaged,
+  missing or does not match what this cuplyr expects. Run
+  `cuplyr_runtime_audit()` to see which files differ, then
+  `cuplyr_install(reinstall = TRUE)`.
+- `cuplyr_error_backend_system_library`: a system library is older than the
+  binding needs, for example `libstdc++` shadowed by an older copy earlier on
+  `LD_LIBRARY_PATH` (conda environments and module systems add one). Remove
+  that entry from `LD_LIBRARY_PATH` or update the library.
+- `cuplyr_error_backend_libcudf_conflict`: another copy of libcudf is already
+  loaded in this R process, by another package. Restart R and load cuplyr
+  first.
+
+A failure that happened after a library was loaded is kept for the session:
+restart R once the cause is fixed. Failures before that are checked again on
+the next call, so installing the runtime and retrying works without a restart.
+
+## Deprecated install helpers
+
+These are deprecated as of cuplyr 0.3.0 and will be removed in 0.4.0:
+
+| Deprecated | Use instead |
+|---|---|
+| `install_cuplyr()` | `install.packages("cuplyr")` and `cuplyr_install()`. Its `method`, `repo`, `ref` and `configure_args` arguments are replaced by `cuplyr_install(source = TRUE, prefix = ...)`. |
+| `install.sh` | The same: `install.packages("cuplyr")` then `cuplyr_install()` in R. The script prints a notice and still works until 0.4.0. |
+| `detect_environment()` | Nothing: `cuplyr_install()` and the loader need no environment-specific setup. |
+| `diagnose_loader()` | `cuplyr_backend_info()`, and `cuplyr_runtime_audit()` for the downloaded runtime. `diagnose_loader()` does not see a source build, the downloaded runtime or `CUPLYR_BINDING`. |
+
+The Colab-specific setup that `install_cuplyr()` did (disabling CUDA stubs,
+registering library paths) is not needed with `cuplyr_install()`.

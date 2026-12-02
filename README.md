@@ -124,59 +124,41 @@ The GPU loses when you upload a table, run one cheap verb and collect it. Upload
 
 ## Installation
 
-The conda and pixi package below needs only Linux x86_64, an NVIDIA GPU with compute capability 7.5 (Turing) or newer and a driver that supports CUDA 13. It brings its own R and libraries, and needs no CUDA toolkit or compiler.
-
-To build from source (the install script), you need Linux x86_64 and:
+cuplyr needs Linux on x86_64 (Windows works through WSL2) and no compiler or CUDA toolkit:
 
 | | |
 |---|---|
 | NVIDIA GPU | compute capability 7.5 (Turing) or newer |
-| CUDA Toolkit | 12.2 or newer (RAPIDS 26.x is tested with CUDA 13, which the installers and pixi use) |
-| RAPIDS libcudf | 26.02 or newer (developed and tested on 26.10) |
+| NVIDIA driver | one that supports CUDA 13 (580.65.06 or newer) |
+| glibc | 2.28 or newer |
 | R | 4.3 or newer |
+| RAPIDS libcudf | 26.02 or newer, only for a source build (developed and tested on 26.10) |
 
-Volta (7.0) GPUs are not supported: that would need a source build against a CUDA 12 RAPIDS, which no install route provides.
+Volta (7.0) GPUs are not supported: the CUDA 13 libraries have no code for them. Install the package, then download the GPU runtime once:
 
-The install script clones cuplyr, finds libcudf through pixi, conda or your system (in that order), and builds the package. The pixi environment carries libcudf and the CUDA 13 build tools (`nvcc` and the CUDA headers), so `--method=pixi` needs only a system C++ compiler; a system toolkit set through `CUDA_HOME` still wins. The conda method installs `cuda-nvcc` into its environment itself:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/bbtheo/cuplyr/main/install.sh | bash
+```r
+install.packages("cuplyr")
+cuplyr::cuplyr_install()
 ```
 
-To pick the method yourself, pass `--method=pixi`, `--method=conda` or `--method=system`. `--dry-run` shows what the script would do. From a clone, run `./install.sh` with the same options.
-
-### conda and pixi
-
-The conda package `r-cuplyr` is published on the `bbtheo` channel on anaconda.org. It is a binary built against RAPIDS libcudf 26.10 and CUDA 13, so it needs no compiler or CUDA toolkit on your machine, only an NVIDIA driver that supports CUDA 13. Install it into an active conda environment (for a new one, run `conda create -n cuplyr` and `conda activate cuplyr` first):
-
-```bash
-conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
-```
-
-`mamba` takes the same arguments. If your conda configuration sets strict channel priority and the solve fails, add `--no-channel-priority`.
-
-With pixi, create a project with the same channels and add the package:
-
-```bash
-pixi init -c bbtheo -c rapidsai -c conda-forge -c nvidia cuplyr-project
-cd cuplyr-project
-pixi add r-cuplyr
-```
-
-Then start R in the project with `pixi run R` (or `pixi shell`, then `R`).
-
-How the package is built and published is described in [conda/README.md](https://github.com/bbtheo/cuplyr/blob/main/conda/README.md).
-
-### Check the installation
-
-Check the installation from R:
+`cuplyr_install()` asks no question and downloads about 435 MB into your user cache directory (`CUPLYR_CACHE_DIR` moves it, and `CUPLYR_BACKEND_MIRROR` points it at your own mirror). Nothing is downloaded or compiled when the package is installed or loaded. Check the result from R:
 
 ```r
 library(cuplyr)
 verify_installation()
 ```
 
-If something is wrong, `check_deps()` lists what is missing. `diagnostics()` prints the system details to paste into a bug report.
+If you use conda or pixi, the `r-cuplyr` package from the `bbtheo` channel carries its own binding and needs no `cuplyr_install()`:
+
+```bash
+conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
+```
+
+### Building from source
+
+To compile the binding against your own RAPIDS instead of downloading one, run `cuplyr_install(source = TRUE, prefix = ...)` with the conda or pixi environment that holds libcudf as `prefix`. It needs a C++ compiler and `make`.
+
+The [installation article](https://bbtheo.github.io/cuplyr/articles/installation.html) (`vignette("installation")`) has the requirements, pixi, building from source and what each error message means.
 
 ## Learn more
 
