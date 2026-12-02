@@ -151,6 +151,11 @@ opt_parse_flag <- function(x, env = FALSE) {
   if (isTRUE(x) || isFALSE(x)) x else cuplyr_invalid
 }
 
+# Seconds: one positive finite number (cuplyr.install_lock_timeout).
+opt_parse_seconds <- function(x, env = FALSE) {
+  if (is.numeric(x) && length(x) == 1L && is.finite(x) && x > 0) x else cuplyr_invalid
+}
+
 opt_parse_check <- function(x, env = FALSE) {
   if (env) x %in% cuplyr_check_env_on else isTRUE(x)
 }
@@ -259,6 +264,13 @@ cuplyr_option_registry <- list(
     "Internal: force the slice_min()/slice_max() route (auto, topk or sort).",
     paste0("one of ", opt_quote(cuplyr_topk_paths)),
     internal = TRUE
+  ),
+  install_lock_timeout = opt_new(
+    "install_lock_timeout", 3600, NA_character_,
+    opt_parse_seconds, opt_unset_null,
+    "Seconds cuplyr_install() and cuplyr_cache_clean() wait for another install's lock (default 3600).",
+    "one positive number of seconds",
+    default_label = "3600 seconds"
   ),
   check_schema_cache = opt_new(
     "check_schema_cache", FALSE, "CUPLYR_CHECK_SCHEMA_CACHE",
@@ -507,6 +519,10 @@ opt_render <- function(x) {
 #' * `cuplyr.roll_median` (`CUPLYR_ROLL_MEDIAN`): `"exact"` (the default) or
 #'   `"frollmedian"`, the engine of [roll_median()].
 #'
+#' * `cuplyr.install_lock_timeout`: the number of seconds [cuplyr_install()]
+#'   and [cuplyr_cache_clean()] wait for another install's lock before giving
+#'   up, one positive number. The default is 3600.
+#'
 #' The memory options are read once, when cuplyr is loaded: changing them
 #' later has no effect until the next R session.
 #'
@@ -564,6 +580,7 @@ opt_render <- function(x) {
 #' @aliases cuplyr.memory_resource cuplyr.memory_pool cuplyr.pool_initial
 #' @aliases cuplyr.release_threshold cuplyr.roll_median cuplyr.roll_path
 #' @aliases cuplyr.check_schema_cache cuplyr.parquet_pushdown cuplyr.topk_path
+#' @aliases cuplyr.install_lock_timeout
 NULL
 
 #' @rdname cuplyr-options

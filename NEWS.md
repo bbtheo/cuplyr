@@ -1,5 +1,23 @@
 # cuplyr (development version)
 
+* `cuplyr_install()` is the installer for the runtime that cuplyr will run on
+  without conda or a compiler. It downloads the RAPIDS and CUDA libraries (the
+  PyPI wheels pinned in the package's lockfiles) and a prebuilt binding,
+  checks every file against its pinned size and sha256, relinks the libraries
+  with patchelf and test-loads them in a separate R process before they count
+  as installed. An interrupted or failed install leaves nothing behind that
+  does, and two installs at once wait for each other. It installs into
+  `CUPLYR_CACHE_DIR` (default `tools::R_user_dir("cuplyr", "cache")`), can
+  fetch from a `https://` or `file://` mirror (`CUPLYR_BACKEND_MIRROR`), and
+  downloads only when you call it, never when cuplyr is loaded, installed or
+  checked. `cuplyr_backend_info()` shows what is pinned and installed,
+  `cuplyr_runtime_audit()` re-checks the installed files against the
+  inventory written at install time, and `cuplyr_cache_clean()` removes what
+  no cuplyr installation uses. This is the installer only: cuplyr doesn't
+  load what it installs yet (#180), and no prebuilt binding is published yet
+  (#181), so for now `cuplyr_install()` stops at "no prebuilt cuplyr binding
+  is published" (#179).
+
 * `read_csv_gpu()` is new: it reads a CSV file on the GPU, eagerly or as a
   lazy scan that a later `select()` or `summarise()` prunes to the columns it uses
   (`explain()` shows `csv scan:`). For most well-formed files it gives the

@@ -305,21 +305,80 @@ mr_check_free <- function(min_free_bytes) {
 
 # ---- CSV files ---------------------------------------------------------------------
 
-# The CSV at `path`, or NULL when it does not exist. read.csv types a column from
-# its values, so one value above 2^31 - 1 in a later appended row would turn an
-# integer byte column into a double one; every column with `bytes` as a name part
-# (`bytes`, `reserved_before_bytes`, `gpu_used_bytes_after`) is therefore read as
-# double (an all-NA column, read as logical, becomes NA_real_).
+# The type each CSV column the driver writes is read back as, by column name.
+# read.csv types a column from its values, so the same column read as integer
+# while every value was whole and as double after one was not (#219, #241).
+mr_csv_types <- function() {
+  c(
+    # integer: identifiers and counts
+    run = "integer", pair = "integer", rep = "integer", batch = "integer",
+    calls = "integer", n_warnings = "integer",
+    threads_before_io = "integer", threads_after_io = "integer",
+    io_tests_run = "integer", io_tests_skipped = "integer", io_tests_failed = "integer",
+    # double: measured quantities
+    load1 = "double", seconds = "double", bytes = "double",
+    load_seconds = "double", task_seconds = "double", io_seconds = "double",
+    host_used_bytes_before = "double", host_used_bytes_after = "double",
+    gpu_used_bytes_before = "double", gpu_used_bytes_after = "double",
+    # character: labels and stamps
+    config = "character", streams = "character", io = "character", task = "character",
+    workload = "character", phase = "character", metric = "character",
+    message = "character", resource = "character", git_head = "character",
+    start = "character", end = "character",
+    # logical
+    debug_stream = "logical")
+}
+
+# Stop, naming the columns of `cols` that mr_csv_types() has no type for.
+mr_check_csv_cols <- function(cols, what) {
+  bad <- setdiff(cols, names(mr_csv_types()))
+  if (length(bad)) {
+    stop(what, " has columns with no declared type: ", paste0("`", bad, "`", collapse = ", "),
+         "; add them to mr_csv_types()", call. = FALSE)
+  }
+}
+
+# The CSV at `path`, or NULL when it does not exist. Every column is read as text
+# and converted to its mr_csv_types() type, so the types depend on the column
+# names only: an all-NA column is NA of its type, and in an integer column a whole
+# double written as `1e+05` is a whole integer. A column with no declared type, or
+# a value that does not parse as its column's type (a non-whole number in an
+# integer column, say), is an error.
 mr_read_csv <- function(path) {
   if (!file.exists(path)) return(NULL)
-  d <- utils::read.csv(path, stringsAsFactors = FALSE)
-  for (col in grep("(^|_)bytes(_|$)", names(d), value = TRUE)) d[[col]] <- as.double(d[[col]])
+  d <- utils::read.csv(path, colClasses = "character", stringsAsFactors = FALSE)
+  mr_check_csv_cols(names(d), basename(path))
+  types <- mr_csv_types()
+  for (col in names(d)) {
+    x <- d[[col]]
+    d[[col]] <- switch(types[[col]],
+      character = x,
+      double = suppressWarnings(as.double(x)),
+      logical = as.logical(x),
+      integer = {
+        v <- suppressWarnings(as.double(x))
+        if (any(is.na(v) != is.na(x)) || any(v != round(v), na.rm = TRUE) ||
+            any(abs(v) > .Machine$integer.max, na.rm = TRUE)) {
+          stop(basename(path), ": column `", col, "` has a value that is not a whole integer",
+               call. = FALSE)
+        }
+        as.integer(v)
+      },
+      stop(basename(path), ": column `", col, "` has the unknown type `", types[[col]], "`",
+           call. = FALSE))
+    if (types[[col]] %in% c("double", "logical") && any(is.na(d[[col]]) != is.na(x))) {
+      stop(basename(path), ": column `", col, "` has a value that is not ", types[[col]],
+           call. = FALSE)
+    }
+  }
   d
 }
 
 # Append the rows of `d` to the CSV at `path` (header written when it is new). The
-# columns must match what is there; nothing is written otherwise.
+# columns must match what is there and each needs a declared type (mr_csv_types());
+# nothing is written otherwise.
 mr_append_csv <- function(d, path) {
+  mr_check_csv_cols(names(d), basename(path))
   old <- file.exists(path)
   if (old) {
     have <- names(utils::read.csv(path, nrows = 1L))
@@ -327,7 +386,9 @@ mr_append_csv <- function(d, path) {
       stop(basename(path), " has other columns than this version writes", call. = FALSE)
     }
   }
-  utils::write.table(d, path, sep = ",", row.names = FALSE, col.names = !old, append = old)
+  # qmethod = "double": read.csv() undoes a doubled quote, not write.table()'s default `\"`
+  utils::write.table(d, path, sep = ",", row.names = FALSE, col.names = !old, append = old,
+                     qmethod = "double")
 }
 
 # ---- one child process -------------------------------------------------------------

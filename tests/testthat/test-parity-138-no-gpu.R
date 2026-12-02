@@ -298,7 +298,7 @@ test_that("help pages guard GPU examples with @examplesIf, out of sight", {
   # Pages whose examples run without a GPU by design.
   no_gpu_pages <- c(
     "has_gpu.Rd", "gpu_details.Rd", "show_gpu.Rd", "check_deps.Rd",
-    "diagnostics.Rd", "cuplyr-options.Rd"
+    "diagnostics.Rd", "cuplyr-options.Rd", "cuplyr_backend_info.Rd"
   )
   files <- list.files(file.path(p138_root(), "man"), pattern = "[.]Rd$",
                       full.names = TRUE)

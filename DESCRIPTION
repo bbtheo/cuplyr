@@ -33,6 +33,7 @@ Imports:
     tibble (>= 3.2.0),
     pillar,
     stats,
+    tools,
     utils
 Suggests:
     testthat (>= 3.2.0),
@@ -47,6 +48,7 @@ Suggests:
     data.table,
     lubridate,
     waldo,
+    digest,
     jsonlite,
     readr,
     vroom,
