@@ -45,7 +45,7 @@
 # with no GPU form, an integer sum overflow a caller reruns on the CPU), which
 # are not what the user's dot threw.
 mutate_error_passthrough <- c(
-  "cuplyr_error_gpu", "cuplyr_error_gpu_oom", "cuplyr_error_fallback",
+  "cuplyr_error_gpu", "cuplyr_error_gpu_oom", "cuplyr_error_gpu_fatal", "cuplyr_error_fallback",
   "cuplyr_error_internal", "cuplyr_error_unsupported_class", "cuplyr_error_sum_overflow"
 )
 

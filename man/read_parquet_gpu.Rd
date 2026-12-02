@@ -136,7 +136,8 @@ after a \code{min()}/\code{max()} typed a plan from its footer), \verb{_write} a
 \verb{_compression}.
 Several files are read by one libcudf call that doesn't say which file a
 problem is in, so those messages say "one of the parquet files". Running out
-of GPU memory is \code{cuplyr_error_gpu_oom}, with the file in the message.
+of GPU memory is \code{cuplyr_error_gpu_oom}, with the file in the message; a sticky
+CUDA error (restart R) is \code{cuplyr_error_gpu_fatal}.
 }
 
 \subsection{Writing}{

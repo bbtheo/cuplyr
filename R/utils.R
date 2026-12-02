@@ -230,6 +230,28 @@ is_gpu_oom_error <- function(e) {
        grepl("out[_ ]of[_ ]memory|bad_alloc|cudaErrorMemoryAllocation", conditionMessage(e)))
 }
 
+# The CUDA errors after which the context stays broken for the rest of the
+# process (the CUDA runtime docs' "sticky" errors): every later call fails the
+# same way, so retrying or freeing memory can't help. libcudf raises the first
+# as `cudf::fatal_cuda_error` ("Fatal CUDA error ..."); RMM's allocations then
+# fail as `rmm::bad_alloc` with the CUDA error's name in the text.
+gpu_fatal_cuda_errors <- c(
+  "cudaErrorIllegalAddress", "cudaErrorLaunchFailure", "cudaErrorIllegalInstruction",
+  "cudaErrorMisalignedAddress", "cudaErrorInvalidAddressSpace", "cudaErrorInvalidPc",
+  "cudaErrorHardwareStackError", "cudaErrorAssert", "cudaErrorLaunchTimeout",
+  "cudaErrorECCUncorrectable"
+)
+gpu_fatal_pattern <- paste0("Fatal CUDA error|\\b(", paste(gpu_fatal_cuda_errors, collapse = "|"), ")\\b")
+
+# A sticky CUDA error (see above), from the GPU layer or an allocation failure.
+# Checked before is_gpu_oom_error(): a broken context makes every allocation
+# fail with a bad_alloc that is not a lack of memory.
+is_gpu_fatal_error <- function(e) {
+  inherits(e, "cudf::fatal_cuda_error") ||
+    ((gpu_rewordable(e) || inherits(e, c("std::bad_alloc", "rmm::bad_alloc"))) &&
+       grepl(gpu_fatal_pattern, conditionMessage(e)))
+}
+
 wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   state <- gpu_wrap_state
   depth <- state$depth
@@ -266,6 +288,11 @@ wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   gpu_scope_close(scope, NULL)
   scope <- NULL
 
+  # A sticky CUDA error is raised at once, by the innermost wrapper (the
+  # classed error passes the outer ones): no gc(), no retry
+  if (is_gpu_fatal_error(err)) {
+    gpu_fatal_abort(op_name, err, parent.frame())
+  }
   if (is_gpu_oom_error(err)) {
     if (!outermost) stop(err)
     # (only the retry needs the expression and the caller's frame)
@@ -291,6 +318,9 @@ wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
     }, error = function(e) e)
     gpu_scope_close(scope, NULL)
     scope <- NULL
+    if (is_gpu_fatal_error(err)) {
+      gpu_fatal_abort(op_name, err, env)
+    }
     if (is_gpu_oom_error(err)) {
       gpu_oom_abort(op_name, err, env)
     }
