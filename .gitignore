@@ -37,6 +37,11 @@ Thumbs.db
 #other
 scratchpad/
 
+# Written by the R-CMD-check workflow (the resolved dependencies, and the part
+# of that file the cache key hashes)
+.github/pkg.lock
+.github/pkg.lock.key
+
 #becnhmark data
 benchmark_data/
 /.quarto/
