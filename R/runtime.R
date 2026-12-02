@@ -395,6 +395,24 @@ cuplyr_binding_dir <- function(root, lock, row, minor = cuplyr_r_minor()) {
 
 # --- the ELF reader --------------------------------------------------------------
 
+# `path` opened for binary reading. R's file() warns and then fails with "cannot
+# open the connection"; the warning (which names the file and the cause) is
+# muffled and becomes the error, so a caller that handles the error prints nothing.
+cuplyr_open_binary <- function(path) {
+  why <- NULL
+  con <- withCallingHandlers(
+    tryCatch(file(path, "rb"), error = function(e) NULL),
+    warning = function(w) {
+      why <<- conditionMessage(w)
+      invokeRestart("muffleWarning")
+    }
+  )
+  if (is.null(con)) {
+    stop(why %||% paste0("cannot open file '", path, "'"), call. = FALSE)
+  }
+  con
+}
+
 # The dynamic section of a 64-bit little-endian ELF shared library, read in base R
 # (no readelf on a user's machine): list(needed, soname, rpath, runpath), the last
 # three NA_character_ when absent. Reads only the headers and the strings it needs,
@@ -403,7 +421,7 @@ cuplyr_elf_dynamic <- function(path) {
   if (!file.exists(path)) {
     stop("no such file: ", path, call. = FALSE)
   }
-  con <- file(path, "rb")
+  con <- cuplyr_open_binary(path)
   on.exit(close(con), add = TRUE)
   uint <- function(bytes) sum(as.numeric(as.integer(bytes)) * 256^(seq_along(bytes) - 1L))
   hdr <- readBin(con, "raw", 64L)
