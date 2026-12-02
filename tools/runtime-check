@@ -229,8 +229,9 @@ if (!isTRUE(eq)) fail("group_by + summarise differs from dplyr: ", paste(eq, col
 # them, and the suite fails in places that look unrelated (memory accounting, the
 # out-of-memory retry, timings). A parquet write allocates only inside libcudf (the
 # table is on the device already), so the bytes the tracking window sees must cover
-# the table it wrote: about 29 MB for the 6.4 MB table here, and none when the two
-# do not share the resource.
+# the table it wrote: about 23 MB for the 6.4 MB table here, and none when the two
+# do not share the resource. The table is uploaded before the window opens: the
+# upload is the binding's own allocation, which its resource sees either way.
 n <- 200000L
 set.seed(1)
 wide <- as.data.frame(replicate(4L, runif(n), simplify = FALSE), col.names = paste0("d", 1:4))
@@ -641,7 +642,10 @@ fi
 cuplyr_activate_env
 command -v Rscript > /dev/null || die "Rscript is not on PATH"
 
-cleanup_refs() { git -C "$WT" for-each-ref --format='%(refname)' refs/runtime-check | xargs -r -n1 git -C "$WT" update-ref -d; }
+# The temporary refs of this run: under a prefix of its own (the refs are shared by
+# every worktree of the repository), so two runs at once never remove each other's.
+tmp_refs="refs/runtime-check/$$"
+cleanup_refs() { git -C "$WT" for-each-ref --format='%(refname)' "$tmp_refs/" | xargs -r -n1 git -C "$WT" update-ref -d; }
 
 # `owner/name` of origin on GitHub: gh resolves its repository from its own default
 # remote, which need not be the one git fetched the tag from.
@@ -662,15 +666,15 @@ if [[ -n $release ]]; then
   gh_repo="$(github_repo)" || usage_error "origin ($(git -C "$WT" remote get-url origin 2> /dev/null)) is not a GitHub remote, so gh can't be pointed at its releases"
   trap cleanup_refs EXIT
   say "fetching $release and feat/lock-$release from origin"
-  git -C "$WT" fetch --quiet --no-tags origin "+refs/tags/$release:refs/runtime-check/tag-$release" \
+  git -C "$WT" fetch --quiet --no-tags origin "+refs/tags/$release:$tmp_refs/tag-$release" \
     || die "could not fetch the tag $release from origin"
-  git -C "$WT" fetch --quiet --no-tags origin "+refs/heads/feat/lock-$release:refs/runtime-check/lock-$release" \
+  git -C "$WT" fetch --quiet --no-tags origin "+refs/heads/feat/lock-$release:$tmp_refs/lock-$release" \
     || die "origin has no branch feat/lock-$release (the lockfile pull request the publish job opens; its branch is gone once the pull request is merged). Check the draft with --lock DIR (inst/runtime/ of main, once that pull request is merged) and --mirror DIR (the draft's zips and the wheels) instead of --release"
-  if bad_runner="$(ref_without_managed_runner "refs/runtime-check/tag-$release")"; then
+  if bad_runner="$(ref_without_managed_runner "$tmp_refs/tag-$release")"; then
     usage_error "the tag $release: its $bad_runner has no managed mode (CUPLYR_TEST_MANAGED), so a run on it would build and test its own binding, not the downloaded one. Use --steps upgrade for a tag that old"
   fi
   for f in runtime.dcf linux-x86_64.tsv binding.tsv; do
-    git -C "$WT" cat-file -e "refs/runtime-check/lock-$release:inst/runtime/$f" 2> /dev/null \
+    git -C "$WT" cat-file -e "$tmp_refs/lock-$release:inst/runtime/$f" 2> /dev/null \
       || usage_error "the branch feat/lock-$release has no inst/runtime/$f"
   done
 fi
@@ -696,9 +700,9 @@ use_lock() { # lock dir, tree dir: the tree's inst/runtime/ becomes the lock's f
 
 mirror_url=""
 if [[ -n $release ]]; then
-  export_tree "refs/runtime-check/tag-$release" "$tree"
+  export_tree "$tmp_refs/tag-$release" "$tree"
   mkdir -p "$out/lock-branch"
-  git -C "$WT" archive --format=tar "refs/runtime-check/lock-$release" inst/runtime | tar -x -C "$out/lock-branch" \
+  git -C "$WT" archive --format=tar "$tmp_refs/lock-$release" inst/runtime | tar -x -C "$out/lock-branch" \
     || die "could not export inst/runtime of the branch feat/lock-$release"
   lock_abs="$out/lock-branch/inst/runtime"
   check_lock "the branch feat/lock-$release" "$lock_abs" die

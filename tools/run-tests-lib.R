@@ -99,14 +99,26 @@ managed_refusal_before_load <- function(so, named = Sys.getenv("CUPLYR_BINDING")
   NULL
 }
 
-# The reason a managed run must not go on once the package is loaded: the
-# loader chose a binding that is not the managed one (`source` is
-# cuplyr_backend_info()$binding_source). A second guard behind the one above.
-managed_refusal_after_load <- function(source) {
-  if (identical(source, "managed")) return(NULL)
-  paste0("CUPLYR_TEST_MANAGED=1 needs the managed binding, but this tree's binding_source is ",
-         if (length(source) != 1L || is.na(source)) "NA (no binding can be loaded)" else paste0('"', source, '"'),
-         ". Nothing was run.")
+# The reason a managed run must not go on once the package is loaded (attaching it
+# loads the binding), or NULL: the loader chose a binding that is not the managed
+# one, or loaded none. `info` is cuplyr_backend_info(); with nothing loaded its
+# binding_source is the one the next load would use, so "managed" there is not
+# enough. A second guard behind the one above.
+managed_refusal_after_load <- function(info) {
+  src <- info$binding_source
+  if (!identical(src, "managed")) {
+    return(paste0("CUPLYR_TEST_MANAGED=1 needs the managed binding, but this tree's binding_source is ",
+                  if (length(src) != 1L || is.na(src)) "NA (no binding can be loaded)" else paste0('"', src, '"'),
+                  ". Nothing was run."))
+  }
+  loaded <- info$loaded_binding
+  if (length(loaded) != 1L || is.na(loaded)) {
+    err <- info$binding_error
+    return(paste0("CUPLYR_TEST_MANAGED=1 needs the managed binding, but no binding is loaded",
+                  if (length(err) == 1L && !is.na(err)) paste0(": ", err) else "",
+                  ". Nothing was run."))
+  }
+  NULL
 }
 
 # One file name per line; '#' starts a comment; blank lines are ignored. A

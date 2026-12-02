@@ -7,6 +7,8 @@
 #   - the runners refuse a managed run before they load the package (no GPU work)
 #   - tools/runtime-check: baseline overrides, `--steps ''`, and a tree whose
 #     runners have no managed mode is refused
+#   - the managed step's RMM check uploads its table outside the tracking window
+#   - skip_unless_git_checkout(), for the tests that run a tools/ wrapper
 #
 # No GPU is needed. Source checkout only.
 
@@ -20,7 +22,7 @@ p185b_root <- function() {
 
 p185b_skip_unless_git <- function() {
   root <- p185b_root()
-  skip_if_not(file.exists(file.path(root, ".git")), "not a git checkout")
+  skip_unless_git_checkout(root)
   skip_if_not(identical(Sys.info()[["sysname"]], "Linux"), "Linux only")
   skip_if(!nzchar(Sys.which("bash")) || !nzchar(Sys.which("git")), "bash or git not available")
   skip_if_not_installed("processx")
@@ -68,7 +70,8 @@ test_that("the perf gate times a managed binding without reading its flags, and 
     expect_true(perf_build_is_timeable())
     noted$path <- NULL
     expect_message(perf_check_build(), "managed binding")
-    # the file is named once per session, not once per benchmark
+    # the file is named once per test file (the helpers are sourced again for
+    # each), not once per benchmark
     expect_no_message(perf_check_build())
     # a build that was told explicitly to be refused still is
     expect_error(perf_check_build(optimized = FALSE), class = "cuplyr_perf_unoptimized_build")
@@ -115,11 +118,23 @@ test_that("managed mode refuses a named binding or the tree's own build from wha
   expect_match(msg, "package", fixed = TRUE)
   expect_match(msg, "managed", fixed = TRUE)
 
-  # after the load, whatever the loader chose has to be the managed binding
-  expect_null(lib$managed_refusal_after_load("managed"))
-  expect_match(lib$managed_refusal_after_load("package"), '"package"', fixed = TRUE)
-  expect_match(lib$managed_refusal_after_load("CUPLYR_BINDING"), '"CUPLYR_BINDING"', fixed = TRUE)
-  expect_match(lib$managed_refusal_after_load(NA_character_), "no binding can be loaded", fixed = TRUE)
+  # after the load, whatever the loader chose has to be the managed binding, and
+  # it has to be loaded: cuplyr_backend_info() reports the source the next load
+  # would use when nothing is loaded, so "managed" alone proves nothing ran on it
+  info <- function(source, loaded = NA_character_, error = NA_character_) {
+    list(binding_source = source, loaded_binding = loaded, binding_error = error)
+  }
+  cache_so <- "/cache/bindings-v1/lib/cuplyr.so"
+  expect_null(lib$managed_refusal_after_load(info("managed", cache_so)))
+  expect_match(lib$managed_refusal_after_load(info("package", so)), '"package"', fixed = TRUE)
+  expect_match(lib$managed_refusal_after_load(info("CUPLYR_BINDING", so)), '"CUPLYR_BINDING"', fixed = TRUE)
+  expect_match(lib$managed_refusal_after_load(info(NA_character_)), "no binding can be loaded", fixed = TRUE)
+  msg <- lib$managed_refusal_after_load(info("managed", error = "the device is gone"))
+  expect_match(msg, "no binding is loaded", fixed = TRUE)
+  expect_match(msg, "the device is gone", fixed = TRUE)
+  expect_match(msg, "Nothing was run", fixed = TRUE)
+  # nothing loaded and no error kept: still refused, and the message says so
+  expect_match(lib$managed_refusal_after_load(info("managed")), "no binding is loaded", fixed = TRUE)
 })
 
 # A root with the runners and nothing to load: no DESCRIPTION, no R/ and no
@@ -271,4 +286,70 @@ test_that("a tree whose runners have no managed mode is refused before anything 
   # both know it: the plan is made
   mini <- p185b_mini_checkout(list(`run-tests.R` = new, `run-dplyr-conformance.R` = new))
   expect_identical(p185b_mini_check(mini, c("--out", out, "--lock", lock))$status, 0L)
+})
+
+# --- the managed step's RMM check --------------------------------------------------
+
+# The R code of a helper tools/runtime-check writes into DIR/r/ (a quoted heredoc).
+p185b_heredoc <- function(name) {
+  lines <- readLines(p185b_script())
+  start <- which(lines == sprintf("  cat > \"$out/r/%s\" <<'R'", name))
+  expect_length(start, 1L)
+  end <- start + which(lines[-seq_len(start)] == "R")[[1L]]
+  lines[(start + 1L):(end - 1L)]
+}
+
+# The first call to a function named `fn` (bare or ns$fn) in `expr`, or NULL.
+p185b_find_call <- function(expr, fn) {
+  if (!is.call(expr)) return(NULL)
+  head <- expr[[1L]]
+  if (is.call(head) && identical(head[[1L]], as.name("$"))) head <- head[[3L]]
+  if (identical(head, as.name(fn))) return(expr)
+  for (i in seq_along(expr)[-1L]) {
+    if (identical(expr[[i]], quote(expr = ))) next
+    hit <- p185b_find_call(expr[[i]], fn)
+    if (!is.null(hit)) return(hit)
+  }
+  NULL
+}
+
+test_that("the managed step's RMM check uploads its table before the tracking window opens", {
+  p185b_root()
+  # The check passes when the parquet write's allocations reach the binding's
+  # tracking adaptor, which they do only when libcudf shares the binding's RMM
+  # resource. The upload is the binding's own allocation, seen either way: inside
+  # the window it alone met the threshold and passed a binding that shares nothing.
+  code <- parse(text = p185b_heredoc("managed.R"), keep.source = FALSE)
+  at <- which(vapply(code, function(e) !is.null(p185b_find_call(e, "gpu_alloc_tracking")), NA))
+  expect_length(at, 1L)
+  window <- p185b_find_call(code[[at]], "gpu_alloc_tracking")[[2L]]
+  write <- p185b_find_call(window, "write_parquet_gpu")
+  expect_false(is.null(write), label = "a parquet write inside the window")
+  expect_false(any(c("tbl_gpu", "as_tbl_gpu", "copy_to") %in% all.names(window)),
+               label = paste("an upload inside the window:", deparse1(window)))
+
+  # the table it writes is a name, bound to a tbl_gpu() upload before the window
+  tab <- write[[2L]]
+  expect_true(is.name(tab), label = paste("the table written is a name:", deparse1(tab)))
+  upload <- Filter(function(e) {
+    is.call(e) && as.character(e[[1L]]) %in% c("<-", "=") && identical(e[[2L]], tab) &&
+      "tbl_gpu" %in% all.names(e[[3L]])
+  }, as.list(code[seq_len(at - 1L)]))
+  expect_length(upload, 1L)
+  # and the bound the check applies is the table's size, not less
+  expect_match(paste(p185b_heredoc("managed.R"), collapse = "\n"),
+               "tracked$allocated_bytes < table_bytes", fixed = TRUE)
+})
+
+test_that("skip_unless_git_checkout() skips outside a clone or a worktree, and only there", {
+  export <- withr::local_tempdir("p185b-export-")
+  res <- tryCatch({ skip_unless_git_checkout(export); "ran" }, skip = function(e) conditionMessage(e))
+  expect_match(res, "tools/lib.sh", fixed = TRUE)
+  expect_match(res, "git checkout", fixed = TRUE)
+  # a clone has a .git directory, a worktree a .git file
+  dir.create(file.path(export, ".git"))
+  expect_identical(tryCatch({ skip_unless_git_checkout(export); "ran" }, skip = function(e) "skipped"), "ran")
+  wt <- withr::local_tempdir("p185b-wt-")
+  writeLines("gitdir: /somewhere/.git/worktrees/x", file.path(wt, ".git"))
+  expect_identical(tryCatch({ skip_unless_git_checkout(wt); "ran" }, skip = function(e) "skipped"), "ran")
 })

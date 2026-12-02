@@ -79,6 +79,20 @@ skip_if_managed_binding <- function() {
   }
 }
 
+#' Skip test unless `root` is a git checkout
+#'
+#' For a test that runs a tools/ bash wrapper: they all source tools/lib.sh, which
+#' asks git for the checkout's common directory (locks, pixi manifest) and stops
+#' outside one. tools/runtime-check runs the suite in a `git archive` export with
+#' git kept from looking above it, so there they skip. `.git` is a directory in a
+#' clone and a file in a worktree; an export has neither.
+#' @param root The source tree the wrapper lives in.
+skip_unless_git_checkout <- function(root) {
+  if (!file.exists(file.path(root, ".git"))) {
+    skip("runs a tools/ wrapper, which sources tools/lib.sh and so needs a git checkout")
+  }
+}
+
 #' Skip test if GPU memory is insufficient
 #'
 #' @param required_bytes Minimum GPU memory cuplyr can allocate, in bytes: the

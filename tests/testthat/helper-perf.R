@@ -630,8 +630,9 @@ perf_build_is_timeable <- function(managed = perf_binding_is_managed()) {
   isTRUE(managed) || perf_build_is_optimized()
 }
 
-# Say once per session which binding file the managed run is timing, so the log
-# of tools/runtime-check names it.
+# Say which binding file the managed run is timing, so the log of
+# tools/runtime-check names it: once per test file, as testthat sources the
+# helpers again for each file (and so starts this record afresh).
 .perf_managed_noted <- new.env(parent = emptyenv())
 perf_note_managed_build <- function() {
   if (is.null(.perf_managed_noted$path)) {

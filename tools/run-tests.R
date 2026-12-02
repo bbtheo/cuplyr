@@ -131,7 +131,7 @@ load_package <- function() {
     refuse_before_load()
     pkgload::load_all(quiet = TRUE, debug = FALSE, compile = FALSE)
     info <- cuplyr::cuplyr_backend_info()
-    why <- managed_refusal_after_load(info$binding_source)
+    why <- managed_refusal_after_load(info)
     if (!is.null(why)) stop(why, call. = FALSE)
     message("run-tests: the managed binding in use is ", info$loaded_binding)
     return(invisible())

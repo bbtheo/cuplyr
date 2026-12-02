@@ -119,8 +119,10 @@ them and opens a pull request that adds the rows to
    failed or was skipped in `summary.tsv` in the directory, next to the logs.
    It exits 0 when no step failed. What it checks:
 
-   - the test suite, with the tests that check the development build itself
-     skipped;
+   - the test suite, with two kinds of test skipped: those that check the
+     development build itself, and those that run the maintainers' scripts in
+     `tools/`, which need a git checkout (the check runs on an exported copy of
+     the tree, not a checkout);
    - dplyr's own test suite: no test that passes in the maintainers' baseline
      may fail here;
    - the perf gate, against the maintainers' baseline;

@@ -96,7 +96,7 @@ if (identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")) {
   why <- managed_refusal_before_load(file.path(pkg_root, "inst", "binding", "cuplyr.so"))
   if (!is.null(why)) stop(why, call. = FALSE)
   pkgload::load_all(pkg_root, quiet = TRUE, debug = FALSE, compile = FALSE)
-  why <- managed_refusal_after_load(cuplyr::cuplyr_backend_info()$binding_source)
+  why <- managed_refusal_after_load(cuplyr::cuplyr_backend_info())
   if (!is.null(why)) stop(why, call. = FALSE)
 } else {
   source(file.path(pkg_root, "tools", "ensure-optimized.R"))
