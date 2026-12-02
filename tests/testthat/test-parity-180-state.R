@@ -181,7 +181,8 @@ p180t_child <- function(root, home, lock, mocks, dyn_load_error, libcudf) {
   }
   withr::local_envvar(HOME = home)
 
-  info_before <- ns$cuplyr_backend_info()
+  info_before_q <- quiet(ns$cuplyr_backend_info())
+  info_before <- info_before_q$value
   deps <- quiet(ns$check_deps())
   verify <- quiet(ns$verify_installation())
   diag <- quiet(ns$diagnostics(redact = FALSE))
@@ -194,12 +195,14 @@ p180t_child <- function(root, home, lock, mocks, dyn_load_error, libcudf) {
     ns$cuplyr_require_backend()
     NULL
   }, error = function(e) list(class = class(e), message = conditionMessage(e)))
-  info_after <- ns$cuplyr_backend_info()
+  info_after_q <- quiet(ns$cuplyr_backend_info())
+  info_after <- info_after_q$value
   printed <- utils::capture.output(print(info_after))
   binding <- Filter(function(ch) grepl("binding", ch$name, ignore.case = TRUE),
                     if (is.list(deps$value)) deps$value$checks else list())
   list(
     info_before = unclass(info_before), info_after = unclass(info_after), printed = printed,
+    info_warnings = c(info_before_q$warnings, info_after_q$warnings),
     deps = deps, binding = binding, verify = verify, diag = diag, diag_red = diag_red,
     diag_json = diag_json, details = details, show = show, gpu = gpu, err = err,
     dlls = unname(vapply(Filter(function(d) identical(unclass(d)[["name"]], "cuplyr"),
@@ -220,6 +223,7 @@ p180t_check <- function(case) {
   lock_dir <- p180t_lock(file.path(home, "lock"), r_versions = case$r_versions %||% p180t_minor())
   setup <- case$setup %||% function(home, cache, lock_dir) list()
   extra <- setup(home, cache, lock_dir)
+  if (is.function(case$skip_unless)) case$skip_unless(home, cache, lock_dir)
   env <- c(CUPLYR_BINDING = extra$binding %||% "", CUPLYR_CACHE_DIR = cache,
            CUPLYR_DISABLE_GPU = "")
   res <- gpu_child_r(p180t_child, args = list(
@@ -246,7 +250,8 @@ p180t_check <- function(case) {
   expect_identical(res$gpu$value, FALSE, label = label("has_gpu()"))
   expect_length(c(res$gpu$output, res$gpu$messages, res$gpu$warnings), 0L)
 
-  # cuplyr_backend_info(): what stands in the way, the loader's own text
+  # cuplyr_backend_info(): what stands in the way, the loader's own text, without a warning
+  expect_length(res$info_warnings, 0L)
   expect_identical(res$info_after$binding_error, msg, label = label("binding_error after the call"))
   expect_true(is.na(res$info_after$loaded_binding), label = label("loaded_binding"))
   expect_match(paste(res$printed, collapse = "\n"), msg, fixed = TRUE,
@@ -374,7 +379,42 @@ test_that("a runtime library that can't be read: every report says to audit and 
   ))
 })
 
+test_that("a runtime library that can't be opened: no warning, and every report names the file, as the loader does", {
+  p180t_check(list(
+    name = "runtime library not readable", class = "cuplyr_error_backend_corrupt", preload = TRUE,
+    mocks = "no_package_binding",
+    setup = function(home, cache, lock_dir) {
+      p <- p180t_install(cache, lock_dir, runtime_libs = "librmm.so")
+      Sys.chmod(file.path(p$runtime, "lib", "librmm.so"), "000")
+      list()
+    },
+    # root reads a file whatever its mode
+    skip_unless = function(home, cache, lock_dir) {
+      libs <- list.files(cache, pattern = "^librmm[.]so$", recursive = TRUE, full.names = TRUE)
+      skip_if(length(libs) != 1L || file.access(libs, 4L) == 0L,
+              "a mode-000 file is readable here (running as root)")
+    },
+    fix = c("librmm.so", "cuplyr_runtime_audit()", "cuplyr_install(reinstall = TRUE)")
+  ))
+})
+
 # --- what only a load shows ------------------------------------------------------------
+
+test_that("a driver that reports no CUDA version after the binding loaded: every report says to install the driver, as the loader does", {
+  # The CUDA 13 runtime libraries load without libcuda.so.1 and look for the
+  # driver on first use, so a machine without a driver (or with only a stub)
+  # loads the binding and then gets driver version 0.
+  p180t_check(list(
+    name = "no driver after load", class = "cuplyr_error_backend_no_driver", preload = FALSE,
+    mocks = "no_package_binding",
+    setup = function(home, cache, lock_dir) {
+      so <- p180t_fake_binding(file.path(home, "fake"), driver = 0L)
+      p180t_install(cache, lock_dir, so = so)
+      list()
+    },
+    fix = c("NVIDIA driver", "--gpus all")
+  ))
+})
 
 test_that("no NVIDIA driver: every report names libcuda.so.1, as the loader does", {
   p180t_check(list(
