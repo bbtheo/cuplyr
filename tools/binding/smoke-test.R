@@ -35,8 +35,8 @@
 #      libcudf and RMM it was built against (read by calling the loaded DLL's
 #      routine directly, as the wrappers refuse after a failed load) are the
 #      lock's, has_gpu() is FALSE, and cuplyr_runtime_audit() finds every
-#      installed file "ok". After has_gpu() the child with no driver must have
-#      no libcuda.so.1 mapped and no stub log (the stub was never reached); the
+#      installed file "ok". After the first GPU call the child with no driver must
+#      have no libcuda.so.1 mapped and no stub log (the stub was never reached); the
 #      child with the stub must find "loaded" in the log the stub writes
 #      (CUPLYR_STUB_LOG, see stub-libcuda), which proves the CUDA runtime took
 #      the stub as the driver. The mapped libraries can't show that: the runtime
@@ -232,7 +232,7 @@ writeLines(c(
   "if (nzchar(args[[4L]])) {",
   "  stub_log <- if (file.exists(args[[5L]])) readLines(args[[5L]]) else character()",
   "  if (!'loaded' %in% stub_log)",
-  "    fail('the stub driver', args[[4L]], 'was never loaded; its log', args[[5L]], 'says:',",
+  "    fail('the stub driver', args[[4L]], 'was never loaded by the first GPU call; its log', args[[5L]], 'says:',",
   "         if (length(stub_log)) paste(stub_log, collapse = ' / ') else 'nothing')",
   "} else {",
   "  if (length(cuda)) fail('a libcuda.so.1 is mapped, but none was offered:', cuda)",

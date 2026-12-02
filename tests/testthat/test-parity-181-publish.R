@@ -817,11 +817,11 @@ test_that("ci-build's pack phase declares every variable it assigns as local", {
   }
 })
 
-test_that("the smoke test shows the stub driver was loaded (or no driver at all was mapped) after has_gpu()", {
+test_that("the smoke test shows the stub driver was loaded (or no driver at all was mapped) after the first GPU call", {
   txt <- b181p_text(b181p_script("smoke-test.R"))
   # the stub's own log, not /proc/self/maps: the CUDA runtime dlcloses a failing driver
   expect_match(txt, "CUPLYR_STUB_LOG", fixed = TRUE)
-  expect_match(txt, "was never loaded after has_gpu()", fixed = TRUE)
+  expect_match(txt, "was never loaded by the first GPU call", fixed = TRUE)
   expect_match(txt, "libcuda[.]so[.]1", fixed = TRUE)
   expect_match(txt, "a libcuda.so.1 is mapped, but none was offered", fixed = TRUE)
   expect_false(grepl("is not mapped after has_gpu()", txt, fixed = TRUE))
