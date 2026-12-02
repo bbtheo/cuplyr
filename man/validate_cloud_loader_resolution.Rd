@@ -4,12 +4,15 @@
 \alias{validate_cloud_loader_resolution}
 \title{Validate cloud runtime loader resolution after install}
 \usage{
-validate_cloud_loader_resolution(conda_prefix, verbose = FALSE)
+validate_cloud_loader_resolution(conda_prefix, verbose = FALSE, lib = NULL)
 }
 \arguments{
 \item{conda_prefix}{RAPIDS/conda prefix.}
 
 \item{verbose}{Logical; print pass details.}
+
+\item{lib}{The library the package was just installed into; the binding
+checked is the one in it, never one of an older install elsewhere.}
 }
 \description{
 Confirms cuplyr.so RUNPATH includes conda lib and that ldd resolves

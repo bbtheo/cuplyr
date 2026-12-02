@@ -27,7 +27,11 @@ this R version they don't list, and source builds of this R version for
 binding sources no visible cuplyr has (an upgrade leaves the old build).
 Bindings and source builds of other R versions are left alone. It stops
 with an error, removing nothing, if this version of cuplyr's own lockfiles
-can't be read.}
+can't be read. On a platform it has no runtime lock for (only a source
+build serves it) it keeps the runtimes and bindings and removes the
+rest. To drop only a source build, so that the managed runtime is used
+again, remove its directory (\code{source_build_path} of \code{cuplyr_backend_info()})
+or use \code{all = TRUE}, which also removes the managed runtime.}
 
 \item{quiet}{Don't say so when waiting for a running install to finish.}
 }

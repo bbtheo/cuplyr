@@ -11,7 +11,9 @@
   before the managed runtime (`cuplyr_backend_info()$binding_source` is
   `"source"`; `source_build_path` and `source_build_prefix` say where it is
   and what it was built against). `cuplyr_cache_clean()` removes builds for
-  sources no installed cuplyr has. The conda package's test now checks that
+  sources no installed cuplyr has, also on a platform with no managed runtime.
+  On Colab and cloud GPUs, the check after `install_cuplyr()` looks at the
+  binding the install just wrote. The conda package's test now checks that
   the package loads its own binding. `install_cuplyr(method = "conda")`,
   `install_cuplyr(method = "system")` and `install.sh` build the binding in
   `inst/binding` again, which they stopped doing when the C++ moved there

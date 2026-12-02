@@ -190,8 +190,10 @@ cuplyr_format_rapids <- function(version) {
 # --- choosing a binding, without loading it ---------------------------------------
 
 # Where the binding would come from: list(source, path, problem). `source` is
-# "CUPLYR_BINDING", "package" or "managed" (NA when there is none), `path` the
-# file; for "managed" also `runtime` (its directory) and `lock`. `problem` is
+# "CUPLYR_BINDING", "package", "source" (a cuplyr_install(source = TRUE) build) or
+# "managed" (NA when there is none), `path` the file; for "source" also `prefix`
+# (the RAPIDS it was built against), for "managed" `runtime` (its directory) and
+# `lock`. `problem` is
 # NULL, or list(class, message) of why nothing can be loaded. Read-only: it
 # creates nothing and loads nothing.
 cuplyr_resolve_binding <- function() {
@@ -251,9 +253,11 @@ cuplyr_resolve_managed <- function() {
   if (!platform_ok) {
     return(none("cuplyr_error_backend_platform", paste0(
       "cuplyr's GPU runtime needs Linux on x86_64 with glibc ", lock$min_glibc,
-      " or newer; this machine is ", found, ". Use a supported machine, or build ",
-      "the binding against your own RAPIDS with cuplyr_install(source = TRUE, prefix = ...), or ",
-      "point CUPLYR_BINDING at one."
+      " or newer; this machine is ", found, ". Use a supported machine, ",
+      if (identical(p$os, "Linux")) {
+        "build the binding against your own RAPIDS with cuplyr_install(source = TRUE, prefix = ...), "
+      },
+      "or point CUPLYR_BINDING at one."
     )))
   }
   # no wheel lock for this platform (a lock whose id this R can't hash has one)
@@ -446,6 +450,15 @@ cuplyr_load_failure <- function(res, path, what) {
       "the GPU runtime in ", res$runtime, " could not be loaded: ", text, ". It may be damaged ",
       "or incomplete: run cuplyr_runtime_audit() to see which files differ, then ",
       "cuplyr_install(reinstall = TRUE).", cuplyr_restart_note
+    )
+  } else if (identical(res$source, "source")) {
+    # a build whose prefix changed underneath it (RAPIDS moved or upgraded) fails here
+    prefix <- res$prefix %||% NA_character_
+    msg <- paste0(
+      "the GPU binding ", path, " (from a source build",
+      if (!is.na(prefix)) paste0(" against ", prefix), ") could not be loaded: ", text,
+      ". Rebuild it with cuplyr_install(source = TRUE, reinstall = TRUE), or delete ",
+      dirname(dirname(path)), " to use the managed runtime again.", cuplyr_restart_note
     )
   } else {
     msg <- paste0(

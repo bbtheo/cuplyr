@@ -993,6 +993,13 @@ cuplyr_remove_leftovers <- function(root) {
 
 # --- preflight --------------------------------------------------------------------------
 
+# The way out of a platform the managed runtime doesn't cover (not x86_64, an old
+# glibc): a source build needs neither.
+cuplyr_source_build_hint <- function() {
+  paste0("To build the binding against your own RAPIDS instead, use ",
+         "cuplyr_install(source = TRUE, prefix = ...).")
+}
+
 # The checks that need nothing from the lockfiles: Linux, x86_64, glibc.
 cuplyr_preflight_platform <- function() {
   p <- cuplyr_platform()
@@ -1000,7 +1007,10 @@ cuplyr_preflight_platform <- function() {
     cuplyr_install_abort(paste0("cuplyr_install() supports Linux only; this is ", p$os, "."))
   }
   if (!p$arch %in% c("x86_64", "amd64")) {
-    cuplyr_install_abort(paste0("cuplyr_install() supports x86_64 only; this machine is ", p$arch, "."))
+    cuplyr_install_abort(c(
+      paste0("cuplyr_install() downloads x86_64 runtimes only; this machine is ", p$arch, "."),
+      i = cuplyr_source_build_hint()
+    ))
   }
   if (is.na(p$glibc)) {
     cuplyr_install_abort("cuplyr_install() needs glibc; this system doesn't use it.")
@@ -1010,8 +1020,10 @@ cuplyr_preflight_platform <- function() {
 
 cuplyr_install_preflight <- function(p, lock, row, mirror, minor) {
   if (utils::compareVersion(p$glibc, lock$min_glibc) < 0L) {
-    cuplyr_install_abort(paste0("glibc ", p$glibc, " is older than the ", lock$min_glibc,
-                                " the runtime needs."))
+    cuplyr_install_abort(c(
+      paste0("glibc ", p$glibc, " is older than the ", lock$min_glibc, " the runtime needs."),
+      i = cuplyr_source_build_hint()
+    ))
   }
   if (is.null(lock$rows)) {
     cuplyr_install_abort(paste0("the package has no runtime lock for ", lock$platform, "."))
@@ -1389,12 +1401,17 @@ cuplyr_source_preflight <- function(prefix, src) {
   if (!identical(p$os, "Linux")) {
     cuplyr_install_abort(paste0("cuplyr_install(source = TRUE) supports Linux only; this is ", p$os, "."))
   }
-  if (is.null(prefix)) {
+  given <- !is.null(prefix)
+  if (!given) {
     prefix <- Sys.getenv("CONDA_PREFIX", "")
   }
   if (!nzchar(prefix)) {
     cuplyr_install_abort(c(
-      "A source build needs the RAPIDS prefix to build against: `prefix` was not given and CONDA_PREFIX is not set.",
+      if (given) {
+        "A source build needs the RAPIDS prefix to build against: `prefix` is empty."
+      } else {
+        "A source build needs the RAPIDS prefix to build against: `prefix` was not given and CONDA_PREFIX is not set."
+      },
       i = "Pass cuplyr_install(source = TRUE, prefix = \"/path/to/rapids\"), or activate the environment."
     ))
   }
@@ -1514,6 +1531,8 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
   }
 
   cuplyr_say(quiet, paste0("Building the binding against ", prefix, " (this takes several minutes)"))
+  cuplyr_say(quiet, paste0("The build's output is in ", log, " (kept as ",
+                           file.path(final, "build.log"), " when it succeeds)"))
   file.create(log)
   status <- cuplyr_build_step(copy, c("bash", "configure"), log, prefix)
   if (!isTRUE(status == 0L)) {
@@ -1532,9 +1551,11 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
   }
 
   cuplyr_say(quiet, "Test-loading the binding in a child R process")
-  lock <- tryCatch(cuplyr_runtime_lock(quiet = TRUE), error = function(e) list(min_driver = NA_character_))
+  # no driver floor is named: the managed runtime's is for its own CUDA, and this
+  # build may be against another
+  no_lock <- list(min_driver = NA_character_)
   res <- cuplyr_child_load(character(), binding = so)
-  if (identical(cuplyr_check_load(res, "the binding", new.env(parent = emptyenv()), lock), "ok")) {
+  if (identical(cuplyr_check_load(res, "the binding", new.env(parent = emptyenv()), no_lock), "ok")) {
     routines <- stats::setNames(lapply(res$routines$nargs, function(n) list(numParameters = n)),
                                 res$routines$name)
     differences <- cuplyr_binding_differences(routines, cuplyr_read_manifest())
@@ -1548,10 +1569,17 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
                    as.character(utils::packageVersion("cuplyr")),
                    format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")), nrow = 1L,
                  dimnames = list(NULL, c("Prefix", "Source-SHA256", "R-Version", "cuplyr-Version", "Built")))
-  write.dcf(info, file.path(work, "build.dcf"), keep.white = "Prefix")
+  write.dcf(info, file.path(work, "build.dcf"), keep.white = colnames(info))
   writeLines(paste("cuplyr source build", hash), file.path(work, "COMPLETE"))
   cuplyr_move_into_place(work, final, root)
   cuplyr_say(quiet, paste0("Installed the binding in ", final))
+  # a source build comes after these two in the loader's order
+  if (nzchar(Sys.getenv("CUPLYR_BINDING", ""))) {
+    cuplyr_say(quiet, "It is not used while the environment variable CUPLYR_BINDING is set; unset it to use it")
+  } else if (nzchar(cuplyr_package_binding_path())) {
+    cuplyr_say(quiet, paste0("It is not used: this cuplyr carries its own binding (",
+                             cuplyr_package_binding_path(), ")"))
+  }
   invisible(cuplyr_backend_info())
 }
 
@@ -1822,7 +1850,8 @@ cuplyr_cache_unused <- function(root, locks, platform, minor) {
 cuplyr_source_builds_unused <- function(root, platform, minor) {
   records <- file.path(.libPaths(), "cuplyr", "binding-source.sha256")
   others <- vapply(records[file.exists(records)], function(f) {
-    tryCatch(trimws(readLines(f, n = 1L, warn = FALSE)), error = function(e) NA_character_)
+    # an empty record reads as no lines: it names no build
+    tryCatch(trimws(readLines(f, n = 1L, warn = FALSE))[1L], error = function(e) NA_character_)
   }, "", USE.NAMES = FALSE)
   keep <- substr(c(cuplyr_source_hash(), others), 1L, 16L)
   dir <- file.path(root, "source-builds-v1", platform, paste0("r-", minor))
@@ -1871,7 +1900,11 @@ cuplyr_say_unused <- function(root, lock, minor, quiet) {
 #'   binding sources no visible cuplyr has (an upgrade leaves the old build).
 #'   Bindings and source builds of other R versions are left alone. It stops
 #'   with an error, removing nothing, if this version of cuplyr's own lockfiles
-#'   can't be read.
+#'   can't be read. On a platform it has no runtime lock for (only a source
+#'   build serves it) it keeps the runtimes and bindings and removes the
+#'   rest. To drop only a source build, so that the managed runtime is used
+#'   again, remove its directory (`source_build_path` of `cuplyr_backend_info()`)
+#'   or use `all = TRUE`, which also removes the managed runtime.
 #' @param quiet Don't say so when waiting for a running install to finish.
 #' @export
 cuplyr_cache_clean <- function(all = FALSE, quiet = FALSE) {
@@ -1883,18 +1916,28 @@ cuplyr_cache_clean <- function(all = FALSE, quiet = FALSE) {
   }
   minor <- cuplyr_r_minor()
   platform <- cuplyr_platform_id()
+  managed <- FALSE
   if (!all) {
     # Which runtimes are in use comes from the locks of the cuplyr installations
-    # in sight. If this package's own can't be read, nothing can be said to be
-    # unused: stop before anything is deleted.
+    # in sight. If this package's own can't be read, or can't be turned into a
+    # runtime id on this R, nothing can be said to be unused: stop before
+    # anything is deleted. A platform the package has no lockfiles for at all
+    # (only a source build serves it) has no managed runtime to judge: that part
+    # is skipped, and leftovers and source builds are still cleaned.
     own <- tryCatch(cuplyr_runtime_lock(), error = function(e) NULL)
-    if (is.null(own) || is.na(own$runtime_id)) {
+    if (is.null(own) || isTRUE(own$id_unavailable)) {
       cuplyr_install_abort(c(
         "cuplyr_cache_clean() can't tell which runtime this version of cuplyr uses, so it removes nothing.",
         i = paste0("Its lockfiles for ", platform, " are missing or unreadable.")
       ))
     }
-    locks <- cuplyr_visible_locks(own, platform)
+    managed <- !is.na(own$runtime_id)
+    if (managed) {
+      locks <- cuplyr_visible_locks(own, platform)
+    } else {
+      cuplyr_say(quiet, paste0("This version of cuplyr has no runtime lock for ", platform,
+                               ", so the runtimes and bindings in the cache are kept"))
+    }
   }
   # as in cuplyr_install_run(): the release is registered first and shielded
   token <- cuplyr_lock_token()
@@ -1931,7 +1974,7 @@ cuplyr_cache_clean <- function(all = FALSE, quiet = FALSE) {
     }
     return(invisible(removed))
   }
-  drop(c(cuplyr_cache_unused(root, locks, platform, minor),
+  drop(c(if (managed) cuplyr_cache_unused(root, locks, platform, minor),
          cuplyr_source_builds_unused(root, platform, minor)))
   # and the directories of binding ids and R versions that this left empty
   sb_root <- file.path(root, "source-builds-v1", platform)

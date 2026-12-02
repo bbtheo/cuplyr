@@ -354,7 +354,11 @@ install_conda() {
     if [ -f "$bdir/src/Makevars" ]; then
       log "Patching Makevars for cloud library paths..."
       # Prepend conda lib (libstdc++) and driver lib (libcuda.so.1) to RUNPATH
-      sed -i.bak "s|^PKG_LIBS=|PKG_LIBS=-Wl,--enable-new-dtags -Wl,-rpath,$prefix/lib -Wl,-rpath,$driver_lib |" "$bdir/src/Makevars"
+      # (no `sed -i.bak`: a Makevars.bak would be installed with the sources and
+      # break their hash)
+      sed "s|^PKG_LIBS=|PKG_LIBS=-Wl,--enable-new-dtags -Wl,-rpath,$prefix/lib -Wl,-rpath,$driver_lib |" \
+        "$bdir/src/Makevars" > "$bdir/src/Makevars.new" \
+        && mv "$bdir/src/Makevars.new" "$bdir/src/Makevars"
       # Clean stale build artifacts to force relink
       rm -f "$bdir"/src/*.o "$bdir"/src/*.so 2>/dev/null || true
     fi

@@ -227,9 +227,35 @@ binding_build_dir <- function(src_dir) {
   binding
 }
 
-# make's arguments: build with the R that runs the installer.
+# The R that runs the installer: it builds the binding and installs the package,
+# so both are for the same R.
+installer_r <- function() {
+  file.path(R.home("bin"), "R")
+}
+
+# make's arguments (system2() goes through the shell, so a path with a space or a
+# quote is quoted).
 make_binding_args <- function() {
-  paste0("R_BIN=", file.path(R.home("bin"), "R"))
+  shQuote(paste0("R_BIN=", installer_r()))
+}
+
+# Build the binding, then install the package that carries it with `R CMD
+# INSTALL`. The library is named, the first of this session's, so that what runs
+# afterwards looks in the library the install wrote to. Returns that library.
+build_and_install_package <- function(src_dir, verbose = FALSE) {
+  build_binding(src_dir, verbose = verbose)
+  lib <- .libPaths()[1L]
+  status <- run_in_dir(src_dir, installer_r(),
+                       c("CMD", "INSTALL", shQuote(paste0("--library=", lib)), "."),
+                       verbose = verbose)
+  if (status != 0) {
+    stop(
+      "R CMD INSTALL failed (exit code ", status, ").\n",
+      "Check the build log above for errors.",
+      call. = FALSE
+    )
+  }
+  lib
 }
 
 install_via_pixi <- function(src_dir, dry_run, verbose) {
@@ -411,18 +437,10 @@ install_via_conda <- function(src_dir, conda_prefix, configure_args,
   }
 
   # Build the binding, then install the package that carries it
-  build_binding(src_dir, verbose = verbose)
-  status <- run_in_dir(src_dir, "R", c("CMD", "INSTALL", "."), verbose = verbose)
-  if (status != 0) {
-    stop(
-      "R CMD INSTALL failed (exit code ", status, ").\n",
-      "Check the build log above for errors.",
-      call. = FALSE
-    )
-  }
+  lib <- build_and_install_package(src_dir, verbose = verbose)
 
   if (env %in% c("colab", "cloud_gpu")) {
-    validate_cloud_loader_resolution(conda_prefix, verbose = verbose)
+    validate_cloud_loader_resolution(conda_prefix, verbose = verbose, lib = lib)
   }
 
   invisible(TRUE)
@@ -492,14 +510,10 @@ install_via_system <- function(src_dir, configure_args, dry_run, verbose) {
   }
 
   # Build the binding, then install the package that carries it
-  build_binding(src_dir, verbose = verbose)
-  status <- run_in_dir(src_dir, "R", c("CMD", "INSTALL", "."), verbose = verbose)
-  if (status != 0) {
-    stop("R CMD INSTALL failed (exit code ", status, ").", call. = FALSE)
-  }
+  lib <- build_and_install_package(src_dir, verbose = verbose)
 
   if (env %in% c("colab", "cloud_gpu")) {
-    validate_cloud_loader_resolution(conda_prefix, verbose = verbose)
+    validate_cloud_loader_resolution(conda_prefix, verbose = verbose, lib = lib)
   }
 
   invisible(TRUE)
@@ -764,24 +778,33 @@ patch_makevars_for_cloud <- function(src_dir, driver_lib) {
 }
 
 #' Find installed cuplyr shared object path
+#'
+#' The binding a cuplyr install carries is `<library>/cuplyr/binding/cuplyr.so`
+#' (`libs/cuplyr.so` in an install from before the binding moved out of the
+#' package's compiled code, which is only a fallback).
+#'
+#' @param lib The library to look in (the one `R CMD INSTALL` wrote to). `NULL`
+#'   looks at the loaded package's install, then each of `.libPaths()`.
 #' @return Path to installed cuplyr shared object, or NULL if not found.
 #' @keywords internal
-find_installed_cuplyr_so <- function() {
+find_installed_cuplyr_so <- function(lib = NULL) {
   ext <- .Platform$dynlib.ext
-  pkg_dir <- tryCatch(system.file(package = "cuplyr"), error = function(e) "")
-  if (nzchar(pkg_dir)) {
-    so <- file.path(pkg_dir, "libs", paste0("cuplyr", ext))
-    if (file.exists(so)) {
-      return(so)
+  in_package <- function(pkg_dir) {
+    candidates <- c(file.path(pkg_dir, "binding", paste0("cuplyr", ext)),
+                    file.path(pkg_dir, "libs", paste0("cuplyr", ext)))
+    candidates <- candidates[nzchar(pkg_dir) & file.exists(candidates)]
+    if (length(candidates) > 0L) candidates[[1L]] else NULL
+  }
+  if (!is.null(lib)) {
+    return(in_package(file.path(lib, "cuplyr")))
+  }
+  for (pkg_dir in c(tryCatch(system.file(package = "cuplyr"), error = function(e) ""),
+                    file.path(.libPaths(), "cuplyr"))) {
+    found <- in_package(pkg_dir)
+    if (!is.null(found)) {
+      return(found)
     }
   }
-
-  candidates <- file.path(.libPaths(), "cuplyr", "libs", paste0("cuplyr", ext))
-  candidates <- candidates[file.exists(candidates)]
-  if (length(candidates) > 0) {
-    return(candidates[[1]])
-  }
-
   NULL
 }
 
@@ -792,8 +815,10 @@ find_installed_cuplyr_so <- function() {
 #'
 #' @param conda_prefix RAPIDS/conda prefix.
 #' @param verbose Logical; print pass details.
+#' @param lib The library the package was just installed into; the binding
+#'   checked is the one in it, never one of an older install elsewhere.
 #' @keywords internal
-validate_cloud_loader_resolution <- function(conda_prefix, verbose = FALSE) {
+validate_cloud_loader_resolution <- function(conda_prefix, verbose = FALSE, lib = NULL) {
   conda_lib <- file.path(conda_prefix, "lib")
   if (!dir.exists(conda_lib)) {
     stop(
@@ -811,11 +836,11 @@ validate_cloud_loader_resolution <- function(conda_prefix, verbose = FALSE) {
     )
   }
 
-  so_path <- find_installed_cuplyr_so()
+  so_path <- find_installed_cuplyr_so(lib)
   if (is.null(so_path)) {
     stop(
       "Post-build loader validation failed: could not locate installed cuplyr shared library.\n",
-      "Expected under: ", paste(.libPaths(), collapse = ", "),
+      "Expected under: ", paste(if (is.null(lib)) .libPaths() else lib, collapse = ", "),
       call. = FALSE
     )
   }
