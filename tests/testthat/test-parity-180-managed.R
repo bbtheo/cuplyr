@@ -39,7 +39,7 @@ p180m_lock <- function(env = parent.frame()) {
                "Minimum-glibc: 2.28", "Platforms: linux-x86_64"),
              file.path(dir, "runtime.dcf"))
   utils::write.table(
-    data.frame(role = "runtime", component = "cudf", package = "libcudf-cu13",
+    data.frame(role = "runtime", component = "libcudf", package = "libcudf-cu13",
                version = "26.10.2", filename = "libcudf.whl", url = "file:///nonexistent/a.whl",
                size = "400000000", sha256 = hex("a"),
                members = paste0("libcudf/lib64/libcudf.so=", hex("b")), stringsAsFactors = FALSE),
@@ -380,4 +380,169 @@ test_that("unloading frees the staging buffers whenever the routines are plain, 
   expect_match(res$failed$message, "interrupted in the set-up", fixed = TRUE)
   expect_false(isTRUE(res$loaded))
   expect_identical(res$released, 1L)
+})
+
+# --- what the reports say on a managed runtime -------------------------------------
+
+# A runtime whose lib/ holds a libcudf.so (a small library named so), which the
+# loader maps into the process as it would the real one.
+p180m_cudf_libs <- function(env = parent.frame()) {
+  dir <- withr::local_tempdir("p180m-cudf-", .local_envir = env)
+  list(libcudf.so = p179_cc(file.path(dir, "libcudf.so"), "libcudf.so",
+                            code = "int cudf_fake(void) { return 1; }"))
+}
+
+test_that("check_deps() loads the binding before it checks libcudf, so a first call reports the managed runtime", {
+  fake <- p180m_fake_binding()
+  cache <- file.path(withr::local_tempdir("p180m-"), "cache")
+  lock <- p180m_lock()
+  runtime <- p180m_install(cache, lock, fake, p180m_cudf_libs())
+
+  res <- p180m_run(function(ns, kit, args) {
+    # nothing that would find another libcudf: only the one cuplyr loads counts
+    withr::local_envvar(CONDA_PREFIX = NA, CUDF_HOME = NA, PIXI_PROJECT_ROOT = NA,
+                        CUDA_HOME = NA)
+    withr::local_dir(tempdir())
+    first <- ns$.cuplyr_binding$loaded
+    utils::capture.output(r1 <- ns$check_deps())
+    utils::capture.output(r2 <- ns$check_deps())
+    list(first = first, r1 = r1, r2 = r2)
+  }, lock, cache)
+
+  expect_false(isTRUE(res$first))
+  for (r in list(res$r1, res$r2)) {
+    expect_identical(names(r$checks),
+                     c("driver", "cuda", "cudf", "r_version", "r_packages", "binding", "gpu"))
+    expect_true(isTRUE(r$checks$binding$ok))
+    expect_match(r$checks$binding$message, "managed", fixed = TRUE)
+    expect_true(isTRUE(r$checks$cudf$ok), info = r$checks$cudf$message)
+    expect_match(r$checks$cudf$message, "libcudf loaded by cuplyr from the managed runtime",
+                 fixed = TRUE)
+    expect_match(r$checks$cudf$message, file.path(runtime, "lib", "libcudf.so"), fixed = TRUE)
+    expect_match(r$checks$cudf$message, "(libcudf 26.10.2)", fixed = TRUE)
+    expect_identical(r$checks$cudf$version, "26.10.2")
+    # the managed runtime needs no toolkit: not evaluated, not a failure
+    expect_true(is.na(r$checks$cuda$ok))
+    expect_match(r$checks$cuda$message, "not needed", fixed = TRUE)
+  }
+})
+
+test_that("diagnostics() loads the binding before it reads the loaded libcudf, so a first call has its version", {
+  fake <- p180m_fake_binding()
+  cache <- file.path(withr::local_tempdir("p180m-"), "cache")
+  lock <- p180m_lock()
+  runtime <- p180m_install(cache, lock, fake, p180m_cudf_libs())
+
+  res <- p180m_run(function(ns, kit, args) {
+    first <- ns$.cuplyr_binding$loaded
+    utils::capture.output(info <- ns$diagnostics(redact = FALSE))
+    list(first = first, info = info[c("libcudf_path", "libcudf_loaded_version", "binding_source")])
+  }, lock, cache)
+
+  expect_false(isTRUE(res$first))
+  expect_identical(res$info$binding_source, "managed")
+  expect_identical(normalizePath(res$info$libcudf_path),
+                   normalizePath(file.path(runtime, "lib", "libcudf.so")))
+  expect_identical(res$info$libcudf_loaded_version, "26.10.2")
+})
+
+test_that("cuplyr_backend_info() and show_gpu() say what is missing, and stop saying it once it is installed", {
+  fake <- p180m_fake_binding()
+  base <- withr::local_tempdir("p180m-")
+  staged <- file.path(base, "staged")
+  cache <- file.path(base, "cache")
+  lock <- p180m_lock()
+  p180m_install(staged, lock, fake)
+
+  res <- p180m_run(function(ns, kit, args) {
+    # the switch off: has_gpu() and show_gpu() try the backend
+    withr::local_envvar(CUPLYR_DISABLE_GPU = NA)
+    out <- utils::capture.output(msgs <- testthat::capture_messages(gpu <- ns$has_gpu()))
+    shown <- utils::capture.output(ns$show_gpu())
+    details <- ns$gpu_details()
+    before <- ns$cuplyr_backend_info()
+    # what cuplyr_install() lays out, during the session
+    dir.create(args$cache, recursive = TRUE)
+    file.copy(list.files(args$staged, full.names = TRUE), args$cache, recursive = TRUE)
+    after <- ns$cuplyr_backend_info()
+    printed <- utils::capture.output(print(after))
+    list(gpu = gpu, out = out, msgs = msgs, shown = shown, details = details,
+         before = unclass(before)[c("runtime_installed", "binding_source", "binding_error")],
+         after = unclass(after)[c("runtime_installed", "binding_installed", "binding_source",
+                                  "binding_error", "loaded_binding")],
+         printed = printed, loaded = ns$.cuplyr_binding$loaded,
+         dlls = names(getLoadedDLLs()))
+  }, lock, cache, args = list(staged = staged, cache = cache))
+
+  # has_gpu() is silent; show_gpu() and gpu_details() give the loader's reason
+  expect_false(res$gpu)
+  expect_length(res$out, 0L)
+  expect_length(res$msgs, 0L)
+  shown <- paste(res$shown, collapse = "\n")
+  expect_match(shown, "No GPU available", fixed = TRUE)
+  expect_match(shown, "cuplyr_install()", fixed = TRUE)
+  expect_no_match(shown, "CUDA drivers not installed", fixed = TRUE)
+  expect_false(res$details$available)
+  expect_match(res$details$backend_error, "not installed", fixed = TRUE)
+
+  expect_false(res$before$runtime_installed)
+  expect_true(is.na(res$before$binding_source))
+  expect_match(res$before$binding_error, "cuplyr_install()", fixed = TRUE)
+
+  # installed: the next load would use it, and nothing is reported missing
+  expect_true(res$after$runtime_installed)
+  expect_true(res$after$binding_installed)
+  expect_identical(res$after$binding_source, "managed")
+  expect_true(is.na(res$after$binding_error))
+  expect_true(is.na(res$after$loaded_binding))
+  expect_no_match(paste(res$printed, collapse = "\n"), "problem:", fixed = TRUE)
+  # and nothing was loaded to find that out
+  expect_false(isTRUE(res$loaded))
+  expect_false("cuplyr" %in% res$dlls)
+})
+
+test_that("a package binding the driver is too old for is an old driver, with the lock's minimum for its CUDA", {
+  fake <- p180m_fake_binding(driver = 12080L, cuda = "13.3")
+  cache <- file.path(withr::local_tempdir("p180m-"), "cache")
+  lock <- p180m_lock()
+
+  res <- p180m_run(function(ns, kit, args) {
+    testthat::local_mocked_bindings(cuplyr_package_binding_path = function() args$fake,
+                                    .package = "cuplyr")
+    req <- kit$catch(ns$cuplyr_require_backend())
+    again <- kit$catch(ns$cuplyr_require_backend())
+    list(req = req, again = again)
+  }, lock, cache, args = list(fake = fake))
+
+  expect_true(all(c("cuplyr_error_backend_old_driver", "cuplyr_binding_error") %in% res$req$class))
+  expect_match(res$req$message, "it supports CUDA 12.8", fixed = TRUE)
+  expect_match(res$req$message, "needs CUDA 13", fixed = TRUE)
+  expect_match(res$req$message, "driver 580.65.06 or newer", fixed = TRUE)
+  expect_match(res$req$message, "Update the NVIDIA driver", fixed = TRUE)
+  expect_identical(res$again$class, res$req$class)
+})
+
+test_that("a package binding that loads reads no runtime lock", {
+  fake <- p180m_fake_binding()
+  cache <- file.path(withr::local_tempdir("p180m-"), "cache")
+  lock <- p180m_lock()
+
+  res <- p180m_run(function(ns, kit, args) {
+    reads <- 0L
+    real <- ns$cuplyr_runtime_lock
+    testthat::local_mocked_bindings(
+      cuplyr_package_binding_path = function() args$fake,
+      cuplyr_runtime_lock = function(...) {
+        reads <<- reads + 1L
+        real(...)
+      },
+      .package = "cuplyr"
+    )
+    req <- kit$catch(ns$cuplyr_require_backend())
+    list(req = req, reads = reads, source = ns$.cuplyr_binding$source)
+  }, lock, cache, args = list(fake = fake))
+
+  expect_null(res$req)
+  expect_identical(res$source, "package")
+  expect_identical(res$reads, 0L)
 })

@@ -84,6 +84,9 @@ gpu_disabled <- function() {
 #'   \item{multiprocessors}{Number of streaming multiprocessors (SMs)}
 #'   \item{error}{Only when a device was found but can't be queried: the CUDA
 #'     error, as `"<error name>: <message>"`. No size fields come with it.}
+#'   \item{backend_error}{Only when the GPU backend can't be loaded (no runtime
+#'     installed, no NVIDIA driver, ...): why, and what to do, such as running
+#'     [cuplyr_install()]. See [cuplyr_backend_info()].}
 #' }
 #'
 #' If no GPU is available, returns `list(available = FALSE, device_count = 0)`.
@@ -126,7 +129,14 @@ gpu_details <- function() {
   if (gpu_disabled()) {
     return(list(available = FALSE, device_count = 0L))
   }
-  tryCatch(gpu_info(), error = function(e) list(available = FALSE))
+  tryCatch(gpu_info(), error = function(e) {
+    out <- list(available = FALSE)
+    # no GPU backend to ask (not installed, no driver, ...): the loader's reason
+    if (inherits(e, "cuplyr_binding_error")) {
+      out$backend_error <- conditionMessage(e)
+    }
+    out
+  })
 }
 
 #' Display GPU information
@@ -173,7 +183,10 @@ show_gpu <- function() {
     if (is.character(info$error) && length(info$error) == 1L) {
       cat("\nThe device could not be queried:", info$error, "\n")
     }
-    if (is.character(info$error) && length(info$error) == 1L) {
+    if (is.character(info$backend_error) && length(info$backend_error) == 1L) {
+      # the backend that would ask the device is missing: the loader names the fix
+      cat("\nThe GPU backend could not be loaded:", info$backend_error, "\n")
+    } else if (is.character(info$error) && length(info$error) == 1L) {
       cat("\nA device exists but can't be used. Possible reasons:\n")
       cat("- GPU in use by another process (exclusive mode)\n")
       cat("- GPU in a bad state or out of memory\n")

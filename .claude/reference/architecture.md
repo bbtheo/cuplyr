@@ -1032,7 +1032,8 @@ the column's `tzone` is R-side metadata in `schema$tz`, the sibling of
 The package is pure R (`NeedsCompilation: no`, no `src/`, no `LinkingTo`, no
 `useDynLib`). Its C++ is a separate Rcpp library, the *binding*, built from
 `inst/binding/` as `inst/binding/cuplyr.so` (DLL name `cuplyr`, so `R_init_cuplyr` and
-the ALTREP registration are unchanged) and loaded by the package at `.onLoad`.
+the ALTREP registration are unchanged) and loaded by the package at the first GPU call
+(not at `.onLoad`; see **Loading** below).
 
 - **Build.** `make -C inst/binding` (what `tools/build` runs, through
   `cuplyr_ensure_optimized_dll()` in `tools/ensure-optimized.R`): runs
@@ -2187,7 +2188,9 @@ Every child's log is printed after the run. The merged `--out` table is in file-
 
 Memory: shard children load with
 `options(cuplyr.pool_initial = 0, cuplyr.release_threshold = 512 MiB)` set only
-around `load_all()` (the resource reads them once, in `.onLoad`; options, not
+around `load_all()` (the resource reads them once, when the backend loads at the first
+GPU call; they reach it because `load_all()` attaches the package and `.onAttach` loads
+the backend inside that window; options, not
 environment variables, so the tests' own callr children keep the defaults); the
 serial files run with the defaults. In a parallel shard a test that skipped with
 a message starting "Insufficient GPU memory" (`skip_if_insufficient_gpu_memory()`;
@@ -2223,7 +2226,7 @@ expect_equal(
 ```
 
 ### Vignettes, examples and the no-GPU switch (#138)
-The vignettes ship precomputed. `vignettes/<name>.Rmd.orig` is the source; `vignettes/<name>.Rmd` is the same text with every chunk run on the GPU and its output written in as plain Markdown (no chunks, no inline code), so building or reading it needs no GPU. After editing a source, or when the output it shows is out of date, run `tools/vignettes-knit [name...]` and commit the `.Rmd` files. `cuplyr_knit_vignettes()` (`tools/vignettes-lib.R`) knits each source in its own fresh Rscript, which loads the checkout with `export_all = FALSE, helpers = FALSE`, so a vignette shows what a new session prints and not the state the one before it left (options, the memory pool, attached packages). One limit: `load_all()` attaches cuplyr before the vignette runs, so its own `library(cuplyr)` is a no-op (no startup message) and anything meant to run before it, such as `options(cuplyr.memory_resource = )`, would not take effect. `scripts/build_pkgdown.R` (`tools/site`) knits the sources the same way, so the site shows live output, and puts the committed `.Rmd` files back when it ends, also on error. Help-page examples that need the device carry `@examplesIf has_gpu()`. `CUPLYR_DISABLE_GPU=true` (or `1`) makes `has_gpu()` FALSE, `gpu_details()` report no GPU, and `.onLoad` skip the device query and the memory-resource set-up (`gpu_disabled()`, `R/gpu.R`, read on every call). `tools/check --no-gpu` runs R CMD check with that switch, an empty `CUDA_VISIBLE_DEVICES` and no `CUPLYR_BINDING` (so no binding is loaded, as on a CRAN machine; tests that call native code start with `skip_if_no_binding()`, `tests/testthat/helper-gpu.R`), with vignettes built, so an example or vignette that touches the GPU unguarded fails. `test-parity-138-no-gpu.R` pins the switch, the example guards, the shipped vignettes (no chunks, sources excluded from the build), the knit functions (per-session isolation included) and that each shipped `.Rmd` matches an in-process knit of its source apart from the `#>` output lines; the site build's restore and `tools/check --no-gpu` are not covered by tests.
+The vignettes ship precomputed. `vignettes/<name>.Rmd.orig` is the source; `vignettes/<name>.Rmd` is the same text with every chunk run on the GPU and its output written in as plain Markdown (no chunks, no inline code), so building or reading it needs no GPU. After editing a source, or when the output it shows is out of date, run `tools/vignettes-knit [name...]` and commit the `.Rmd` files. `cuplyr_knit_vignettes()` (`tools/vignettes-lib.R`) knits each source in its own fresh Rscript, which loads the checkout with `export_all = FALSE, helpers = FALSE`, so a vignette shows what a new session prints and not the state the one before it left (options, the memory pool, attached packages). One limit: `load_all()` attaches cuplyr before the vignette runs, so its own `library(cuplyr)` is a no-op (no startup message) and anything meant to run before it, such as `options(cuplyr.memory_resource = )`, would not take effect. `scripts/build_pkgdown.R` (`tools/site`) knits the sources the same way, so the site shows live output, and puts the committed `.Rmd` files back when it ends, also on error. Help-page examples that need the device carry `@examplesIf has_gpu()`. `CUPLYR_DISABLE_GPU=true` (or `1`) makes `has_gpu()` FALSE without loading the backend, `gpu_details()` report no GPU, `.onAttach` load nothing, and the backend set-up (`cuplyr_backend_setup()`, when something else loads the backend) skip the device query and the memory-resource set-up (`gpu_disabled()`, `R/gpu.R`, read on every call). `tools/check --no-gpu` runs R CMD check with that switch, an empty `CUDA_VISIBLE_DEVICES` and no `CUPLYR_BINDING` (so no binding is loaded, as on a CRAN machine; tests that call native code start with `skip_if_no_binding()`, `tests/testthat/helper-gpu.R`), with vignettes built, so an example or vignette that touches the GPU unguarded fails. `test-parity-138-no-gpu.R` pins the switch, the example guards, the shipped vignettes (no chunks, sources excluded from the build), the knit functions (per-session isolation included) and that each shipped `.Rmd` matches an in-process knit of its source apart from the `#>` output lines; the site build's restore and `tools/check --no-gpu` are not covered by tests.
 
 ## Code Review Checklist
 

@@ -16,7 +16,7 @@ p180s_lock <- function(env = parent.frame()) {
                "Minimum-glibc: 2.28", "Platforms: linux-x86_64"),
              file.path(dir, "runtime.dcf"))
   utils::write.table(
-    data.frame(role = "runtime", component = "cudf", package = "libcudf-cu13",
+    data.frame(role = "runtime", component = "libcudf", package = "libcudf-cu13",
                version = "26.10.2", filename = "libcudf.whl", url = "file:///nonexistent/a.whl",
                size = "400000000", sha256 = hex("a"),
                members = paste0("libcudf/lib64/libcudf.so=", hex("b")), stringsAsFactors = FALSE),
@@ -454,4 +454,73 @@ test_that("the driver version is read from the kernel module's report, NA when t
   writeLines("something else", f)
   expect_true(is.na(cuplyr_nvidia_driver_version(f)))
   expect_true(is.na(cuplyr_nvidia_driver_version(file.path(dir, "absent"))))
+})
+
+# --- the managed runtime's libcudf in the reports ----------------------------------------
+
+test_that("the libcudf row of the shipped lock gives the version of the runtime's libcudf", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  withr::local_envvar(CUPLYR_CACHE_DIR = file.path(withr::local_tempdir("p180s-"), "cache"))
+  # the package's own lock, as shipped (inst/runtime/)
+  lock <- cuplyr_runtime_lock(quiet = TRUE)
+  skip_if(is.na(lock$runtime_id), "this R can't name the runtime's directory")
+  shipped <- utils::read.delim(file.path(cuplyr_runtime_lock_dir(), paste0(lock$platform, ".tsv")),
+                               colClasses = "character")
+  want <- shipped$version[grepl("^libcudf-cu[0-9]+$", shipped$package)]
+  expect_length(want, 1L)
+
+  lib <- file.path(cuplyr_runtime_dir(cuplyr_cache_dir(), lock), "lib")
+  dir.create(lib, recursive = TRUE)
+  file.create(file.path(lib, "libcudf.so"))
+  file.create(file.path(lib, "librmm.so"))
+  expect_identical(cuplyr_managed_libcudf_version(file.path(lib, "libcudf.so")),
+                   cuplyr_format_rapids(want))
+  expect_identical(cuplyr_managed_libcudf_version(file.path(lib, "libcudf.so")),
+                   cuplyr_format_rapids(lock$rapids))
+  # another file in that directory is not its libcudf
+  expect_true(is.na(cuplyr_managed_libcudf_version(file.path(lib, "librmm.so"))))
+})
+
+test_that("the runtime's libcudf is found by the file it resolves to, not by its directory", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180s_local_managed()
+  lib <- file.path(m$runtime, "lib")
+  dir.create(lib, recursive = TRUE)
+  # libcudf.so is a link to the versioned file, which /proc/self/maps names
+  real <- file.path(lib, "libcudf.so.26")
+  file.create(real)
+  file.symlink(real, file.path(lib, "libcudf.so"))
+
+  expect_identical(cuplyr_managed_libcudf_version(normalizePath(real)), "26.10.2")
+  expect_identical(cuplyr_managed_libcudf_version(file.path(lib, "libcudf.so")), "26.10.2")
+  # a libcudf.so elsewhere is not the runtime's, whatever its directory is called
+  other <- file.path(withr::local_tempdir("p180s-"), "lib")
+  dir.create(other)
+  file.create(file.path(other, "libcudf.so"))
+  expect_true(is.na(cuplyr_managed_libcudf_version(file.path(other, "libcudf.so"))))
+})
+
+test_that("check_libcudf() reports the lock's version for the managed runtime's libcudf", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180s_local_managed()
+  withr::local_envvar(CUDF_HOME = NA, CONDA_PREFIX = NA)
+  so <- file.path(m$runtime, "lib", "libcudf.so")
+  dir.create(dirname(so), recursive = TRUE)
+  file.create(so)
+  local_mocked_bindings(loaded_libcudf_path = function(...) so)
+
+  res <- check_libcudf()
+  expect_true(res$ok)
+  expect_identical(res$version, "26.10.2")
+  expect_match(res$message, "from the managed runtime", fixed = TRUE)
+  expect_match(res$message, "(libcudf 26.10.2)", fixed = TRUE)
+})
+
+test_that("check_cuda_toolkit() does not ask for a toolkit when the binding is the managed runtime's", {
+  local_mocked_bindings(cuplyr_binding_source_now = function() "managed")
+  res <- check_cuda_toolkit()
+  expect_true(is.na(res$ok))
+  expect_identical(res$name, "CUDA Toolkit")
+  expect_match(res$message, "not needed", fixed = TRUE)
+  expect_match(res$message, "from source", fixed = TRUE)
 })

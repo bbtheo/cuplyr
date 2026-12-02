@@ -272,8 +272,8 @@ gpu_size_comparison <- function(x) {
 #'   \item{free_gb}{Free GPU memory in gigabytes}
 #'   \item{used_gb}{Used GPU memory in gigabytes}
 #'   \item{resource}{`"async"` (the default), `"pool"` or `"cuda"`: the RMM
-#'     memory resource cuplyr installed at load time (see below). `"cuda"` means
-#'     none: every allocation is a plain `cudaMalloc`.}
+#'     memory resource cuplyr installed when its GPU backend loaded (see
+#'     below). `"cuda"` means none: every allocation is a plain `cudaMalloc`.}
 #'   \item{pool_bytes}{Bytes the resource currently holds from the device. Under
 #'     `"pool"` that is the pool's size; under `"async"` it is the async pool's
 #'     reserved memory (`cudaMemPoolAttrReservedMemCurrent`), which shrinks when
@@ -286,10 +286,11 @@ gpu_size_comparison <- function(x) {
 #' }
 #'
 #' @section The memory resource:
-#' Loading cuplyr installs an RMM memory resource as the current device
-#' resource, so the many short-lived columns a pipeline allocates are carved out
-#' of memory reserved once instead of going through `cudaMalloc`/`cudaFree`
-#' each time. There are three resources:
+#' The first GPU call of a session loads cuplyr's GPU backend (see
+#' [cuplyr_backend_info()]), which installs an RMM memory resource as the
+#' current device resource, so the many short-lived columns a pipeline
+#' allocates are carved out of memory reserved once instead of going through
+#' `cudaMalloc`/`cudaFree` each time. There are three resources:
 #' \describe{
 #'   \item{`"async"` (default)}{RMM's `cuda_async_memory_resource`, CUDA's
 #'     stream-ordered allocator (`cudaMallocAsync`). By default it keeps freed
@@ -320,11 +321,14 @@ gpu_size_comparison <- function(x) {
 #' pipeline. See `vignette("memory", package = "cuplyr")` for measurements and
 #' advice on choosing.
 #'
-#' The resource is chosen when the package loads, from options (which win) or
-#' environment variables. There is one resource per R process: the switches are
-#' read by the first load that creates it, and loading the package again in the
-#' same session (`pkgload::load_all()`, or a reload after unloading) reuses that
-#' resource, whatever the switches say then, and reports it; such a load does
+#' The resource is chosen when the GPU backend loads, at the first GPU call of
+#' the session (`library(cuplyr)` is one; `loadNamespace()` is not), from
+#' options (which win) or environment variables: options set after the package
+#' is loaded and before that first call take effect. There is one resource per
+#' R process: the switches are read by the first backend load that creates it,
+#' and loading the package again in the same session (`pkgload::load_all()`,
+#' or a reload after unloading) reuses that resource, whatever the switches say
+#' then, and reports it; such a load does
 #' not read the switches, so it does not warn about them either. Restart R to
 #' change them.
 #'
@@ -347,7 +351,7 @@ gpu_size_comparison <- function(x) {
 #'     used; when `cuplyr.memory_pool` switches the resource off, the warning
 #'     says the value is ignored and no resource (`"cuda"`) is used.}
 #'   \item{`cuplyr.pool_initial` / `CUPLYR_POOL_INITIAL`}{How much the resource
-#'     reserves at load, in bytes, so the first calls need no driver
+#'     reserves when it is created, in bytes, so the first calls need no driver
 #'     allocation. Default: a quarter of the free device memory, at most 1 GiB.
 #'     A larger request is clamped to 90 percent of the free memory. `0`
 #'     reserves nothing up front. Both `"pool"` and `"async"` grow by
@@ -444,8 +448,9 @@ gpu_allocatable_bytes <- function(state = gpu_memory_state()) {
   free + max(held - used, 0)
 }
 
-# The memory resource (F57, internal). The switches are read at load; only the
-# first load that creates the resource uses them.
+# The memory resource (F57, internal). The switches are read when the GPU
+# backend loads (cuplyr_backend_setup()); only the first load that creates the
+# resource uses them.
 memory_resource_config <- function() {
   enabled <- cuplyr_opt("memory_pool")
 

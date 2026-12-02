@@ -1278,8 +1278,9 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 #' (the library this session loaded, `NA` when none), `binding_source` (where
 #' the binding comes from: `"CUPLYR_BINDING"`, `"package"` or `"managed"`; the
 #' loaded one, else the one the next load would use, found without loading;
-#' `NA` when there is none) and `binding_error` (why the last attempt to load
-#' one failed, or why none can be loaded, `NA` when there is no problem).
+#' `NA` when there is none) and `binding_error` (why no binding can be used: a
+#' load that failed in this session, or what the next load would find now, such
+#' as no runtime installed; `NA` when there is no problem).
 #'
 #' `cuplyr_runtime_audit()` returns a data frame with `path` and `status`, one
 #' of `"ok"`, `"missing"`, `"modified"` (the content or link differs from the
@@ -1349,9 +1350,9 @@ cuplyr_backend_info <- function() {
     cuplyr_binding_dir(root, lock, row, minor)
   }
   # the loaded binding's source, else the one the next load would use (found
-  # without loading anything)
-  loaded <- isTRUE(.cuplyr_binding$loaded)
-  chosen <- if (loaded) NULL else cuplyr_resolve_binding()
+  # without loading anything); the problem is the session's kept failure, else
+  # what stands in the way now (not the message of an earlier attempt: a
+  # runtime installed since then is no longer missing)
   structure(list(
     cache_dir = root,
     platform = lock$platform,
@@ -1365,8 +1366,8 @@ cuplyr_backend_info <- function() {
     binding_installed = !is.na(binding_path) && cuplyr_is_complete(binding_path),
     binding_path = binding_path,
     loaded_binding = .cuplyr_binding$path %||% NA_character_,
-    binding_source = if (loaded) .cuplyr_binding$source %||% NA_character_ else chosen$source,
-    binding_error = .cuplyr_binding$error %||% chosen$problem$message %||% NA_character_
+    binding_source = cuplyr_binding_source_now(),
+    binding_error = cuplyr_binding_problem_now()
   ), class = "cuplyr_backend_info")
 }
 

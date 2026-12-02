@@ -533,26 +533,31 @@ cuplyr_check_loaded <- function(dll, res, path) {
                      error = function(e) NA_integer_)
   runtime <- cuplyr_major_minor(ver("cuda_runtime"))
   needs <- if (is.na(runtime)) NA_integer_ else as.integer(sub("\\..*", "", runtime))
-  # the lock's minimum driver is for the lock's CUDA: named for another binding
-  # only when it was built for the same CUDA major
-  min_driver <- if (managed) res$lock$min_driver else {
+  # The lock's minimum driver is for the lock's CUDA: named for another binding
+  # only when it was built for the same CUDA major. Read only to say it (a
+  # successful load reads no lock here).
+  min_driver <- function() {
+    if (managed) {
+      return(res$lock$min_driver)
+    }
     lock_cuda <- cuplyr_lock_field("cuda")
-    same <- !is.na(needs) && !is.na(lock_cuda) && identical(sub("\\..*", "", lock_cuda), as.character(needs))
+    same <- !is.na(lock_cuda) && identical(sub("\\..*", "", lock_cuda), as.character(needs))
     if (same) cuplyr_lock_field("min_driver") else NA_character_
   }
   if (!is.na(driver) && !is.na(needs)) {
     if (driver == 0L) {
       cuplyr_backend_fail("cuplyr_error_backend_no_driver", paste0(
         "cuplyr could not find a working NVIDIA driver (libcuda.so.1 reports no CUDA version). ",
-        "Install the NVIDIA driver", cuplyr_driver_need(min_driver, runtime),
+        "Install the NVIDIA driver", cuplyr_driver_need(min_driver(), runtime),
         " on this machine.", cuplyr_restart_note
       ), sticky = TRUE)
     }
     if (driver %/% 1000L < needs) {
+      need_driver <- min_driver()
       cuplyr_backend_fail("cuplyr_error_backend_old_driver", paste0(
         "the NVIDIA driver is too old for cuplyr's GPU runtime: it supports CUDA ",
         driver %/% 1000L, ".", (driver %% 1000L) %/% 10L, " and the runtime needs CUDA ", needs,
-        if (!is.na(min_driver)) paste0(" (driver ", min_driver, " or newer)"),
+        if (!is.na(need_driver)) paste0(" (driver ", need_driver, " or newer)"),
         ". Update the NVIDIA driver.", cuplyr_restart_note
       ), sticky = TRUE)
     }
@@ -622,10 +627,12 @@ cuplyr_backend_load <- function() {
   .cuplyr_binding$error <- NULL
   .cuplyr_binding$failure <- NULL
   # `loaded` is the last thing set: an interrupt or an error in the set-up leaves
-  # the next call to do it again (the symbols above are already plain, so the
-  # set-up's own native calls don't come back here). That next call is only an
-  # explicit cuplyr_require_backend() (library(cuplyr), has_gpu(), the reports):
-  # the wrappers read the plain symbols and never come back here. Memory stays
+  # it FALSE (the symbols above are already plain, so the set-up's own native
+  # calls don't come back here). The set-up is then done again only by an
+  # explicit cuplyr_require_backend(): library(cuplyr) (.onAttach), the reports
+  # (check_deps(), verify_installation(), diagnostics(), through
+  # cuplyr_binding_state()) and the tests' skip_if_no_binding(). Every wrapper,
+  # has_gpu() included, reads the plain symbols and never comes back here. Memory stays
   # safe meanwhile: without the set-up, libcudf allocates from RMM's default
   # resource (plain cudaMalloc, never freed itself), and a buffer is freed
   # through the resource it came from, so a later set-up that makes the pool
@@ -709,6 +716,32 @@ cuplyr_binding_state <- function() {
        error = .cuplyr_binding$error)
 }
 
+# The source of the binding in use, else of the one the next load would use
+# (found without loading anything): "CUPLYR_BINDING", "package", "managed", or NA.
+cuplyr_binding_source_now <- function() {
+  if (isTRUE(.cuplyr_binding$loaded)) {
+    return(.cuplyr_binding$source %||% NA_character_)
+  }
+  tryCatch(cuplyr_resolve_binding()$source, error = function(e) NA_character_)
+}
+
+# Why no binding can be used now, NA when nothing stands in the way. A failure
+# after a load attempt is kept for the session; otherwise what the next load
+# would find (nothing installed, another libcudf in the process), checked now,
+# so a runtime installed since the last attempt is no longer reported missing.
+cuplyr_binding_problem_now <- function() {
+  if (isTRUE(.cuplyr_binding$loaded)) {
+    return(NA_character_)
+  }
+  if (!is.null(.cuplyr_binding$failure)) {
+    return(conditionMessage(.cuplyr_binding$failure))
+  }
+  tryCatch({
+    chosen <- cuplyr_resolve_binding()
+    chosen$problem$message %||% cuplyr_libcudf_conflict(chosen) %||% NA_character_
+  }, error = function(e) conditionMessage(e))
+}
+
 # The libcudf version the lock pins, when `path` is the libcudf in the managed
 # runtime's lib/ (which ships no headers to read it from); else NA.
 cuplyr_managed_libcudf_version <- function(path) {
@@ -719,10 +752,15 @@ cuplyr_managed_libcudf_version <- function(path) {
   if (is.na(lock$runtime_id)) {
     return(NA_character_)
   }
-  lib <- file.path(cuplyr_runtime_dir(cuplyr_cache_dir(), lock), "lib")
-  if (!identical(normalizePath(dirname(path), mustWork = FALSE), normalizePath(lib, mustWork = FALSE))) {
+  # the file the loader preloads from the runtime (resolved, as the maps file
+  # lists it), not just any file in that directory
+  ours <- cuplyr_libcudf_in(file.path(cuplyr_runtime_dir(cuplyr_cache_dir(), lock), "lib"))
+  if (is.null(ours) || !identical(normalizePath(path, mustWork = FALSE), ours)) {
     return(NA_character_)
   }
-  row <- lock$runtime_rows[lock$runtime_rows$component == "cudf", , drop = FALSE]
+  # the lock names the row "libcudf" (package libcudf-cu13)
+  rows <- lock$runtime_rows
+  hit <- rows$component == "libcudf" | grepl("^libcudf([-_]|$)", rows$package)
+  row <- rows[hit, , drop = FALSE]
   if (nrow(row) == 0L) NA_character_ else cuplyr_format_rapids(row$version[[1L]])
 }

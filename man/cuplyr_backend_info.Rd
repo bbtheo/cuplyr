@@ -39,8 +39,9 @@ holding \code{lib/cuplyr.so}; \code{NA} when none is published), \code{loaded_bi
 (the library this session loaded, \code{NA} when none), \code{binding_source} (where
 the binding comes from: \code{"CUPLYR_BINDING"}, \code{"package"} or \code{"managed"}; the
 loaded one, else the one the next load would use, found without loading;
-\code{NA} when there is none) and \code{binding_error} (why the last attempt to load
-one failed, or why none can be loaded, \code{NA} when there is no problem).
+\code{NA} when there is none) and \code{binding_error} (why no binding can be used: a
+load that failed in this session, or what the next load would find now, such
+as no runtime installed; \code{NA} when there is no problem).
 
 \code{cuplyr_runtime_audit()} returns a data frame with \code{path} and \code{status}, one
 of \code{"ok"}, \code{"missing"}, \code{"modified"} (the content or link differs from the

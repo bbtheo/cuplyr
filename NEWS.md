@@ -32,7 +32,10 @@
   runtime installed during the session is found by the next call.
   `cuplyr_backend_info()` reports `binding_source` and `binding_error`, and
   `check_deps()`, `verify_installation()` and `diagnostics()` say which
-  binding was chosen and why (#180).
+  binding was chosen and why; on the managed runtime they give its libcudf
+  version, and `check_deps()` no longer asks for a CUDA toolkit. Without a
+  backend, `show_gpu()` and `gpu_details()` (`backend_error`) give the
+  loader's reason (#180).
 
 * `read_csv_gpu()` is new: it reads a CSV file on the GPU, eagerly or as a
   lazy scan that a later `select()` or `summarise()` prunes to the columns it uses

@@ -132,6 +132,10 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   info$conda_prefix <- Sys.getenv("CONDA_PREFIX", "")
   info$cudf_home <- Sys.getenv("CUDF_HOME", "")
 
+  # The binding first: loading it (when nothing has tried yet) maps the libcudf
+  # read below. Without one, the loader's reason (see further down).
+  state <- tryCatch(cuplyr_binding_state(), error = function(e) list(path = NULL, source = NA_character_, error = NULL))
+
   # The versions cuplyr was compiled against (no GPU needed). Every lookup
   # below is wrapped: diagnostics() is for broken installs, so it must not fail.
   built <- tryCatch(cuplyr_build_versions(), error = function(e) NULL)
@@ -180,7 +184,6 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   # The binding in use (R/binding.R), not libs/cuplyr.so: the package has no
   # libs/. Without one the loader's reason: not installed, no binding for this R,
   # no driver, or a file whose routines differ from the manifest.
-  state <- tryCatch(cuplyr_binding_state(), error = function(e) list(path = NULL, source = NA_character_, error = NULL))
   so_path <- state$path
   info$binding_source <- diag_chr(state$source)
   info$cuplyr_so_path <- if (!is.null(so_path)) {
