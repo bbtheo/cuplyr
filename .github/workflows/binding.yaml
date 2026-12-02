@@ -5,11 +5,13 @@
 #
 # Two ways to run it:
 #
-#   pull_request   a pull request that touches the binding, its build scripts or
-#                  the runtime lock builds and smoke-tests all four. Nothing is
-#                  released; the zips are kept as workflow artifacts for two
-#                  weeks. This is also the compile check of the binding on R 4.3
-#                  to 4.6.
+#   pull_request   a pull request that touches the binding, its build scripts,
+#                  the runtime lock or the R code that loads the binding builds
+#                  and smoke-tests all four. Nothing is released; the zips are
+#                  kept as workflow artifacts for two weeks, and `publish-dry-run`
+#                  runs the publish job's row checks and the lockfile merge on
+#                  them, with no write permission. This is also the compile
+#                  check of the binding on R 4.3 to 4.6.
 #   workflow_dispatch on a tag `binding-*`   a maintainer's release run: the same
 #                  builds, then the `publish` job makes a DRAFT release with the
 #                  four zips and opens a pull request with their rows for
@@ -29,6 +31,12 @@ on:
       - inst/binding-source.sha256
       - inst/runtime/**
       - inst/native-symbols.tsv
+      # the R code the smoke test exercises (loading, the driver message)
+      - R/runtime.R
+      - R/binding.R
+      - R/gpu.R
+      - R/zzz.R
+      - DESCRIPTION
 
 permissions:
   contents: read
@@ -45,6 +53,9 @@ env:
   # The R packages come from this dated Posit Package Manager snapshot, so a
   # rerun installs the same Rcpp the binding was compiled against.
   P3M_DATE: "2026-11-30"
+  # the R minor versions the build matrix covers (its `r` list); keep in step
+  # with it. The publish checks expect exactly one row for each.
+  MINORS: "4.3 4.4 4.5 4.6"
 
 jobs:
   build:
@@ -81,14 +92,19 @@ jobs:
       - name: Install R ${{ matrix.r }}
         id: r
         run: |
-          dnf install -y "https://cdn.posit.co/r/centos-8/pkgs/R-${R_VERSION}-1-1.x86_64.rpm"
+          # the RPM is checked against the hash recorded in tools/binding/r-rpms.sha256
+          # before it is installed (a new R version needs a new line there)
+          rpm="R-${R_VERSION}-1-1.x86_64.rpm"
+          curl -sSfL --retry 3 -o "/tmp/$rpm" "https://cdn.posit.co/r/centos-8/pkgs/$rpm"
+          (cd /tmp && grep -F -- "  $rpm" "$GITHUB_WORKSPACE/tools/binding/r-rpms.sha256" | sha256sum --check --strict -)
+          dnf install -y "/tmp/$rpm"
           ln -sf "/opt/R/${R_VERSION}/bin/R" /usr/local/bin/R
           ln -sf "/opt/R/${R_VERSION}/bin/Rscript" /usr/local/bin/Rscript
           R --version | head -n 1
           echo "minor=${R_VERSION%.*}" >> "$GITHUB_OUTPUT"
 
       - name: Install the R packages
-        run: Rscript tools/binding/install-r-packages.R "$P3M_DATE"
+        run: Rscript tools/binding/install-r-packages.R "$P3M_DATE" "$OUT/rpkgs"
 
       - name: Check the binding source record
         run: tools/binding/ci-build check-source
@@ -143,6 +159,42 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+  # The publish job's row checks and the lockfile merge, run on every pull
+  # request that builds the binding: on the plain ubuntu-latest runner (its awk
+  # is mawk, not the gawk of a developer's machine), with no write permission
+  # (it inherits the read-only default) and so no release and no pull request.
+  # In a pull request the rows must be for the checked-out inst/binding-source.sha256;
+  # that this is also main's is checked only by the real publish job.
+  publish-dry-run:
+    name: Check the rows (dry run of the publish job)
+    needs: build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binding-r*
+          path: artifacts
+
+      - name: Check the rows
+        run: |
+          find artifacts -type f | sort
+          tools/binding/check-rows --minors "$MINORS" \
+            --source-sha256 "$(tr -d '[:space:]' < inst/binding-source.sha256)" \
+            --artifacts artifacts --out rows.tsv
+          cat rows.tsv
+
+      - name: Merge the rows into a copy of the lock
+        run: |
+          (readlink -f "$(command -v awk)"; awk -W version 2>&1 | head -n 1) || true
+          cp inst/runtime/binding.tsv "$RUNNER_TEMP/binding.tsv"
+          tools/binding/merge-rows "$RUNNER_TEMP/binding.tsv" rows.tsv
+          cat "$RUNNER_TEMP/binding.tsv"
+
   publish:
     name: Draft release and lockfile pull request
     needs: build
@@ -156,8 +208,6 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ github.ref_name }}
-      # the R minors the build matrix covers; keep in step with it
-      MINORS: "4.3 4.4 4.5 4.6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,80 +218,88 @@ jobs:
           pattern: binding-r*
           path: artifacts
 
-      # The rows go to main, so they must describe main's binding: four rows, one
-      # per minor, all for the source hash the tag holds and main holds. Anything
-      # else stops here, before a release exists.
-      - name: Check the rows
+      # The rows go to main, so they must describe main's binding, built against
+      # main's runtime: the tag must hold main's binding source and main's
+      # runtime lock, and the four rows must be right (tools/binding/check-rows).
+      # Anything else stops here, before a release exists.
+      - name: Check the tag against main, and the rows
         run: |
-          cat artifacts/*/binding.tsv > rows.tsv
-          cat rows.tsv
           tag_hash="$(tr -d '[:space:]' < inst/binding-source.sha256)"
           main_hash="$(git show origin/main:inst/binding-source.sha256 | tr -d '[:space:]')"
           if [ "$tag_hash" != "$main_hash" ]; then
             echo "::error::$TAG holds binding source $tag_hash but main holds $main_hash; the rows would not match main. Tag a commit of main whose inst/binding/ is main's current one."
             exit 1
           fi
-          minors="$(cut -f2 rows.tsv | sort -V | tr '\n' ' ' | sed 's/ $//')"
-          if [ "$minors" != "$MINORS" ]; then
-            echo "::error::expected one row each for R $MINORS, found: $minors"
+          # the bindings were compiled and smoke-tested against the tag's wheels
+          if ! git diff --quiet "$GITHUB_SHA" origin/main -- inst/runtime/linux-x86_64.tsv inst/runtime/runtime.dcf; then
+            git diff --stat "$GITHUB_SHA" origin/main -- inst/runtime/linux-x86_64.tsv inst/runtime/runtime.dcf
+            echo "::error::main's runtime lock (inst/runtime/linux-x86_64.tsv, runtime.dcf) differs from $TAG's, which the bindings were built against. Tag a commit of main."
             exit 1
           fi
-          if [ "$(cut -f4 rows.tsv | sort -u)" != "$tag_hash" ]; then
-            echo "::error::a row is for another binding source than $tag_hash"
+          find artifacts -type f | sort
+          if ! tools/binding/check-rows --minors "$MINORS" --source-sha256 "$tag_hash" \
+                 --artifacts artifacts --out rows.tsv; then
+            echo "::error::the rows of the four builds do not check out; see the lines above"
             exit 1
           fi
-          if [ "$(cut -f3 rows.tsv | sort -u | wc -l)" != 1 ]; then
-            echo "::error::the rows are for different cuplyr versions"
-            exit 1
-          fi
-          if [ "$(ls artifacts/*/*.zip | wc -l)" != 4 ]; then
-            echo "::error::expected four zips"
-            exit 1
-          fi
+          cat rows.tsv
 
       - name: Attest the provenance of the zips
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: artifacts/*/*.zip
 
-      # A draft: nothing is public until a maintainer publishes it by hand after
-      # the GPU release check (#185). The workflow never publishes.
+      # A draft, and not the repository's "latest" release: nothing is public
+      # until a maintainer publishes it by hand. The workflow never publishes.
       - name: Create the draft release
         run: |
           version="$(cut -f3 rows.tsv | sort -u)"
           glibc="$(cat artifacts/*/binding.dcf | sed -n 's/^GLIBC-Max: //p' | sort -V | tail -n 1)"
+          first_minor="${MINORS%% *}"
+          last_minor="${MINORS##* }"
           {
-            echo "cuplyr binding $version for R 4.3 to 4.6, linux-x86_64 (glibc 2.28 or newer)."
+            echo "cuplyr binding $version for R $first_minor to $last_minor, linux-x86_64 (glibc 2.28 or newer)."
             echo
             echo "- Binding source: \`$(tr -d '[:space:]' < inst/binding-source.sha256)\`"
             echo "- RAPIDS $(sed -n 's/^RAPIDS: //p' inst/runtime/runtime.dcf), CUDA $(sed -n 's/^CUDA: //p' inst/runtime/runtime.dcf)"
             echo "- Highest glibc symbol version the bindings need: $glibc"
             echo "- Built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
-            echo "Draft: publish it after the GPU release check (#185). The zips are attested; \`gh attestation verify <zip> --repo ${GITHUB_REPOSITORY}\` checks one."
+            echo "The zips are attested; \`gh attestation verify <zip> --repo ${GITHUB_REPOSITORY}\` checks one."
           } > notes.md
-          gh release create "$TAG" --draft --verify-tag --title "cuplyr binding $version ($TAG)" \
-            --notes-file notes.md artifacts/*/*.zip
+          gh release create "$TAG" --draft --latest=false --verify-tag \
+            --title "cuplyr binding $version ($TAG)" --notes-file notes.md artifacts/*/*.zip
 
       # The pull request adds the rows to inst/runtime/binding.tsv. merge-rows
-      # comes from the tagged commit (the tag's build produced these rows).
+      # comes from the tagged commit (the tag's build produced these rows). A
+      # re-run (the branch or the pull request exists already, or the rows were
+      # merged) neither fails nor duplicates anything.
       - name: Open the lockfile pull request
         run: |
-          branch="feat/binding-lock-$TAG"
+          branch="feat/lock-$TAG"
           cp tools/binding/merge-rows "$RUNNER_TEMP/merge-rows"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch" origin/main
           "$RUNNER_TEMP/merge-rows" inst/runtime/binding.tsv rows.tsv
+          if git diff --quiet -- inst/runtime/binding.tsv; then
+            echo "::notice::main's inst/runtime/binding.tsv already holds these rows; no pull request is needed."
+            exit 0
+          fi
           git add inst/runtime/binding.tsv
           git commit -m "chore: lock the cuplyr binding $TAG" \
             -m "Adds the rows of the four bindings built from $TAG to inst/runtime/binding.tsv."
-          git push origin "$branch"
+          # the branch belongs to this workflow: a re-run replaces its earlier commit
+          git push --force-with-lease origin "$branch"
+          if [ -n "$(gh pr list --head "$branch" --base main --state open --json number --jq '.[].number')" ]; then
+            echo "::notice::the pull request for $branch is open already; its branch is updated."
+            exit 0
+          fi
           {
             echo "Adds the binding.tsv rows of the draft release \`$TAG\` (one per R minor, linux-x86_64)."
             echo
             echo "Built and smoke-tested by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
-            echo "Merge it only after the draft release has been published (#185): until then the URLs in the rows do not resolve."
+            echo "Merge it only after the draft release has been published: until then the URLs in the rows do not resolve."
             echo
             echo "A pull request opened with the workflow token starts no workflows. Close and reopen it, or push to it, to run the checks."
           } > pr-body.md
