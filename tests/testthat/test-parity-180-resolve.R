@@ -242,7 +242,7 @@ test_that("the load path never asks for a package, with or without tools::sha256
     expect_no_error(cuplyr_resolve_binding())
     expect_no_error(cuplyr_backend_info())
     expect_no_error(cuplyr_lock_field("min_driver"))
-    expect_no_error(cuplyr_binding_state())
+    expect_no_error(cuplyr_backend_state(load = TRUE))
   }
 })
 
@@ -517,10 +517,73 @@ test_that("check_libcudf() reports the lock's version for the managed runtime's 
 })
 
 test_that("check_cuda_toolkit() does not ask for a toolkit when the binding is the managed runtime's", {
-  local_mocked_bindings(cuplyr_binding_source_now = function() "managed")
+  local_mocked_bindings(cuplyr_backend_state = function(load = FALSE) list(source = "managed"))
   res <- check_cuda_toolkit()
   expect_true(is.na(res$ok))
   expect_identical(res$name, "CUDA Toolkit")
   expect_match(res$message, "not needed", fixed = TRUE)
   expect_match(res$message, "from source", fixed = TRUE)
+})
+
+# An installed managed runtime and binding in `m`'s cache, with `libs` as
+# 0-byte files in the runtime's lib/; the loader's state is a fresh one.
+p180s_local_installed <- function(m, libs = character(), env = parent.frame()) {
+  local_mocked_bindings(
+    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"),
+    loaded_libcudf_path = function(...) NA_character_,
+    cuplyr_loaded_dll = function(path) NULL,
+    .cuplyr_binding = new.env(),
+    .env = env
+  )
+  dir.create(file.path(m$runtime, "lib"), recursive = TRUE)
+  for (f in libs) file.create(file.path(m$runtime, "lib", f))
+  writeLines("x", file.path(m$runtime, "COMPLETE"))
+  dir.create(file.path(m$binding, "lib"), recursive = TRUE)
+  file.create(file.path(m$binding, "lib", "cuplyr.so"))
+  writeLines("x", file.path(m$binding, "COMPLETE"))
+  invisible(m)
+}
+
+test_that("the state reports no libcudf conflict when the cuplyr DLL for the chosen path is already loaded", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180s_local_managed()
+  p180s_local_installed(m)
+  foreign <- file.path(withr::local_tempdir("p180s-"), "libcudf.so")
+  local_mocked_bindings(loaded_libcudf_path = function(...) foreign)
+
+  # nothing loaded: another libcudf is in the process, and that is the problem
+  before <- cuplyr_backend_state()
+  expect_false(before$loaded)
+  expect_identical(before$class, "cuplyr_error_backend_libcudf_conflict")
+  expect_match(before$problem, foreign, fixed = TRUE)
+
+  # the cuplyr DLL of this path is there: the conflict is not looked at
+  local_mocked_bindings(cuplyr_loaded_dll = function(path) structure(list(path = path), class = "DLLInfo"))
+  after <- cuplyr_backend_state()
+  expect_false(after$loaded)
+  expect_true(is.na(after$problem))
+  expect_true(is.na(after$class))
+  expect_identical(after$source, "managed")
+  expect_null(cuplyr_backend_plan()$problem)
+})
+
+test_that("the plan's problem and the loader's error are the same for a runtime library that can't be read", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180s_local_managed()
+  p180s_local_installed(m, libs = "librmm.so")
+
+  plan <- cuplyr_backend_plan()
+  expect_identical(plan$problem$class, "cuplyr_error_backend_corrupt")
+  expect_match(plan$problem$message, "could not be read", fixed = TRUE)
+  expect_match(plan$problem$message, "cuplyr_runtime_audit()", fixed = TRUE)
+  expect_match(plan$problem$message, "reinstall = TRUE", fixed = TRUE)
+
+  err <- tryCatch(cuplyr_backend_load(), error = function(e) e)
+  expect_s3_class(err, plan$problem$class)
+  expect_identical(conditionMessage(err), plan$problem$message)
+
+  state <- cuplyr_backend_state()
+  expect_identical(state$problem, plan$problem$message)
+  expect_identical(state$class, plan$problem$class)
+  expect_identical(cuplyr_backend_info()$binding_error, plan$problem$message)
 })

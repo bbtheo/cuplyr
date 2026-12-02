@@ -134,7 +134,9 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
 
   # The binding first: loading it (when nothing has tried yet) maps the libcudf
   # read below. Without one, the loader's reason (see further down).
-  state <- tryCatch(cuplyr_binding_state(), error = function(e) list(path = NULL, source = NA_character_, error = NULL))
+  state <- tryCatch(cuplyr_backend_state(load = TRUE),
+                    error = function(e) list(loaded = FALSE, source = NA_character_, path = NA_character_,
+                                             problem = NA_character_, class = NA_character_))
 
   # The versions cuplyr was compiled against (no GPU needed). Every lookup
   # below is wrapped: diagnostics() is for broken installs, so it must not fail.
@@ -184,12 +186,12 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   # The binding in use (R/binding.R), not libs/cuplyr.so: the package has no
   # libs/. Without one the loader's reason: not installed, no binding for this R,
   # no driver, or a file whose routines differ from the manifest.
-  so_path <- state$path
+  so_path <- if (isTRUE(state$loaded)) state$path else NULL
   info$binding_source <- diag_chr(state$source)
   info$cuplyr_so_path <- if (!is.null(so_path)) {
     so_path
-  } else if (!is.null(state$error)) {
-    paste0("not loaded: ", state$error)
+  } else if (!is.na(state$problem)) {
+    paste0("not loaded: ", state$problem)
   } else {
     "not loaded"
   }
@@ -218,13 +220,19 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
       if (nzchar(user)) x <- gsub(user, "<user>", x, fixed = TRUE, useBytes = TRUE)
       x
     }
-    info$cuda_home <- redact_path(info$cuda_home)
-    info$conda_prefix <- redact_path(info$conda_prefix)
-    info$cudf_home <- redact_path(info$cudf_home)
-    info$ld_library_path <- redact_path(info$ld_library_path)
-    info$cuplyr_so_path <- redact_path(info$cuplyr_so_path)
-    info$cuplyr_runpath <- redact_path(info$cuplyr_runpath)
-    info$libcudf_path <- redact_path(info$libcudf_path)
+    # every character value, however nested (a new field can't leak)
+    redact_all <- function(x) {
+      if (is.character(x)) {
+        x[] <- vapply(x, redact_path, "", USE.NAMES = FALSE)
+        x
+      } else if (is.list(x)) {
+        x[] <- lapply(x, redact_all)
+        x
+      } else {
+        x
+      }
+    }
+    info <- redact_all(info)
   }
 
   if (format == "json") {

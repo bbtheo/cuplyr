@@ -82,10 +82,10 @@ verify_installation <- function() {
 
   # 2. The GPU binding
   cat("Checking GPU binding... ")
-  state <- cuplyr_binding_state()
-  if (!is.null(state$error) || is.null(state$path)) {
+  state <- cuplyr_backend_state(load = TRUE)
+  if (!state$loaded) {
     cat(cli::col_red("FAILED"), "\n")
-    cat(state$error %||% "no GPU binding is loaded", "\n", sep = "")
+    cat(if (is.na(state$problem)) "no GPU binding is loaded" else state$problem, "\n", sep = "")
     cat("\nRun: diagnostics() for details.\n")
     return(invisible(result))
   }

@@ -455,27 +455,54 @@ cuplyr_load_one <- function(res, path, local) {
   out
 }
 
-# Load the managed runtime's libraries, then the binding. The DLL.
-cuplyr_load_files <- function(res) {
-  # a conflicting libcudf fails before anything is loaded, and is looked at again
-  # on the next call
+# What the loader finds out before it loads anything, read-only (loads nothing,
+# writes nothing, keeps no failure): the source chosen, the cuplyr DLL already
+# loaded for its path (then nothing else is looked at), else the problem that
+# stands in the way (the resolution's, another libcudf in the process, a
+# runtime library that can't be read) and for the managed runtime the order its
+# libraries load in. list(res, dll, order, problem = NULL | list(class, message)).
+# cuplyr_backend_load() fails with `problem`; the reports read it through
+# cuplyr_backend_state(), so they can't disagree with the loader about it.
+cuplyr_backend_plan <- function() {
+  res <- cuplyr_resolve_binding()
+  dll <- cuplyr_loaded_dll(if (is.na(res$path)) "" else res$path)
+  plan <- list(res = res, dll = dll, order = NULL, problem = NULL)
+  if (!is.null(dll)) {
+    return(plan)
+  }
+  if (!is.null(res$problem)) {
+    plan$problem <- list(class = res$problem$class, message = res$problem$message)
+    return(plan)
+  }
   conflict <- cuplyr_libcudf_conflict(res)
   if (!is.null(conflict)) {
-    cuplyr_backend_fail("cuplyr_error_backend_libcudf_conflict", conflict)
+    plan$problem <- list(class = "cuplyr_error_backend_libcudf_conflict", message = conflict)
+    return(plan)
   }
   if (identical(res$source, "managed")) {
-    lib <- file.path(res$runtime, "lib")
-    order <- tryCatch(cuplyr_load_order(lib), error = function(e) e)
+    order <- tryCatch(cuplyr_load_order(file.path(res$runtime, "lib")), error = function(e) e)
     if (inherits(order, "error")) {
-      cuplyr_backend_fail("cuplyr_error_backend_corrupt", paste0(
+      plan$problem <- list(class = "cuplyr_error_backend_corrupt", message = paste0(
         "the GPU runtime in ", res$runtime, " could not be read: ", conditionMessage(order),
         ". Run cuplyr_runtime_audit() to see which files differ, then cuplyr_install(reinstall = TRUE)."
       ))
+    } else {
+      plan$order <- order
     }
+  }
+  plan
+}
+
+# Load the managed runtime's libraries (in the plan's order), then the binding.
+# The DLL.
+cuplyr_load_files <- function(plan) {
+  res <- plan$res
+  if (identical(res$source, "managed")) {
+    lib <- file.path(res$runtime, "lib")
     # a second dyn.load() of a loaded path unloads the first
     have <- vapply(unclass(getLoadedDLLs()),
                    function(d) normalizePath(unclass(d)[["path"]], mustWork = FALSE), "")
-    for (f in order) {
+    for (f in plan$order) {
       p <- file.path(lib, f)
       if (!normalizePath(p, mustWork = FALSE) %in% have) {
         cuplyr_load_one(res, p, local = TRUE)
@@ -591,13 +618,14 @@ cuplyr_source_of <- function(path, res) {
 # Load and check the binding and fill .cuplyr_native. An error (see the top of
 # this file) when there is no usable binding.
 cuplyr_backend_load <- function() {
-  res <- cuplyr_resolve_binding()
-  dll <- cuplyr_loaded_dll(if (is.na(res$path)) "" else res$path)
+  plan <- cuplyr_backend_plan()
+  res <- plan$res
+  dll <- plan$dll
   if (is.null(dll)) {
-    if (!is.null(res$problem)) {
-      cuplyr_backend_fail(res$problem$class, res$problem$message)
+    if (!is.null(plan$problem)) {
+      cuplyr_backend_fail(plan$problem$class, plan$problem$message)
     }
-    dll <- cuplyr_load_files(res)
+    dll <- cuplyr_load_files(plan)
     loaded_path <- res$path
   } else {
     loaded_path <- unclass(dll)[["path"]]
@@ -631,7 +659,7 @@ cuplyr_backend_load <- function() {
   # calls don't come back here). The set-up is then done again only by an
   # explicit cuplyr_require_backend(): library(cuplyr) (.onAttach), the reports
   # (check_deps(), verify_installation(), diagnostics(), through
-  # cuplyr_binding_state()) and the tests' skip_if_no_binding(). Every wrapper,
+  # cuplyr_backend_state()) and the tests' skip_if_no_binding(). Every wrapper,
   # has_gpu() included, reads the plain symbols and never comes back here. Memory stays
   # safe meanwhile: without the set-up, libcudf allocates from RMM's default
   # resource (plain cudaMalloc, never freed itself), and a buffer is freed
@@ -706,40 +734,41 @@ cuplyr_native_placeholders <- function() {
   invisible()
 }
 
-# The state the reports show, loading the backend when nothing was tried:
-# list(path, source, error) of the loaded binding or why there is none.
-cuplyr_binding_state <- function() {
-  if (!isTRUE(.cuplyr_binding$loaded) && is.null(.cuplyr_binding$failure)) {
+# The one state the reports read: list(loaded, source, path, problem, class).
+# Loaded: the binding in use (problem NA). Else why there is none: the failure
+# kept for the session, or what the next load would find before it loads
+# anything (cuplyr_backend_plan(): nothing installed, another libcudf, an
+# unreadable runtime library), NA when nothing stands in the way. What only a
+# load can show (no driver, an old driver, a file that isn't a library) is known
+# once a load failed. `load = TRUE` first tries to load when nothing was tried
+# and nothing is loaded (the reports that must say what a GPU call would).
+cuplyr_backend_state <- function(load = FALSE) {
+  if (load && !isTRUE(.cuplyr_binding$loaded) && is.null(.cuplyr_binding$failure)) {
     tryCatch(cuplyr_require_backend(), error = function(e) NULL)
   }
-  list(path = .cuplyr_binding$path, source = .cuplyr_binding$source %||% NA_character_,
-       error = .cuplyr_binding$error)
-}
-
-# The source of the binding in use, else of the one the next load would use
-# (found without loading anything): "CUPLYR_BINDING", "package", "managed", or NA.
-cuplyr_binding_source_now <- function() {
   if (isTRUE(.cuplyr_binding$loaded)) {
-    return(.cuplyr_binding$source %||% NA_character_)
+    return(list(loaded = TRUE, source = .cuplyr_binding$source %||% NA_character_,
+                path = .cuplyr_binding$path %||% NA_character_,
+                problem = NA_character_, class = NA_character_))
   }
-  tryCatch(cuplyr_resolve_binding()$source, error = function(e) NA_character_)
-}
-
-# Why no binding can be used now, NA when nothing stands in the way. A failure
-# after a load attempt is kept for the session; otherwise what the next load
-# would find (nothing installed, another libcudf in the process), checked now,
-# so a runtime installed since the last attempt is no longer reported missing.
-cuplyr_binding_problem_now <- function() {
-  if (isTRUE(.cuplyr_binding$loaded)) {
-    return(NA_character_)
+  plan <- tryCatch(cuplyr_backend_plan(), error = function(e) e)
+  source <- if (inherits(plan, "error")) NA_character_ else plan$res$source %||% NA_character_
+  path <- if (inherits(plan, "error")) NA_character_ else plan$res$path %||% NA_character_
+  failure <- .cuplyr_binding$failure
+  if (!is.null(failure)) {
+    problem <- conditionMessage(failure)
+    class <- class(failure)[[1L]]
+  } else if (inherits(plan, "error")) {
+    problem <- conditionMessage(plan)
+    class <- NA_character_
+  } else if (!is.null(plan$problem)) {
+    problem <- plan$problem$message
+    class <- plan$problem$class
+  } else {
+    problem <- NA_character_
+    class <- NA_character_
   }
-  if (!is.null(.cuplyr_binding$failure)) {
-    return(conditionMessage(.cuplyr_binding$failure))
-  }
-  tryCatch({
-    chosen <- cuplyr_resolve_binding()
-    chosen$problem$message %||% cuplyr_libcudf_conflict(chosen) %||% NA_character_
-  }, error = function(e) conditionMessage(e))
+  list(loaded = FALSE, source = source, path = path, problem = problem, class = class)
 }
 
 # The libcudf version the lock pins, when `path` is the libcudf in the managed

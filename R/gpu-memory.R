@@ -812,7 +812,7 @@ gpu_oom_bullets <- function(op_name, state, query_error = NULL) {
   }
   pool <- if (identical(resource, "pool")) {
     paste0("The \"pool\" resource keeps all the memory it grew to and can fragment; the default ",
-           "\"async\" resource (`options(cuplyr.memory_resource = \"async\")`, read when cuplyr loads) ",
+           "\"async\" resource (`options(cuplyr.memory_resource = \"async\")`, read at the first GPU call) ",
            "may fit more.")
   }
   # (compute and collect are what the user calls; any other step has no name they know)

@@ -204,7 +204,7 @@ check_cuda_toolkit <- function() {
 
   # The managed runtime brings its CUDA libraries: a toolkit only builds the
   # binding from source.
-  if (identical(cuplyr_binding_source_now(), "managed")) {
+  if (identical(cuplyr_backend_state()$source, "managed")) {
     return(list(
       ok = NA,
       name = "CUDA Toolkit",
@@ -481,8 +481,8 @@ check_r_packages <- function() {
 }
 
 check_gpu_binding <- function() {
-  state <- cuplyr_binding_state()
-  if (is.null(state$error) && !is.null(state$path)) {
+  state <- cuplyr_backend_state(load = TRUE)
+  if (state$loaded) {
     return(list(
       ok = TRUE,
       name = "GPU Binding",
@@ -494,7 +494,7 @@ check_gpu_binding <- function() {
     ok = FALSE,
     name = "GPU Binding",
     value = NA_character_,
-    message = state$error %||% "no GPU binding is loaded"
+    message = if (is.na(state$problem)) "no GPU binding is loaded" else state$problem
   )
 }
 
@@ -551,7 +551,6 @@ print_deps_text <- function(result, verbose = FALSE) {
   cat(strrep("-", 50), "\n")
   if (result$ok) {
     cat(cli::col_green("All checks passed."), "\n")
-    cat("Next step: ./configure && R CMD INSTALL .\n")
   } else {
     cat(cli::col_red("Some checks failed."), " Fix the issues above.\n", sep = "")
   }

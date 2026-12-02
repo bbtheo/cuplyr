@@ -1086,7 +1086,7 @@ the ALTREP registration are unchanged) and loaded by the package at the first GP
 | File | Purpose |
 |------|---------|
 | `inst/binding/src/gpu_table.hpp` | The `tbl_gpu$ptr` payload (F57): `GpuTable` = a vector of `SharedColumn`s (a column view plus the owner of its memory, F61), `GpuTablePtr` (what the XPtr holds), `make_gpu_table_xptr()` (from a fresh `cudf::table` or from shared columns), `get_table_view()`, `get_shared_column()`, `share_column()`; see "Shared columns" |
-| `inst/binding/src/memory_resource.cpp` | The RMM memory resource installed at load (F57): `gpu_mr_install()`/`gpu_mr_exists()`/`gpu_mr_state()`/`gpu_mr_kind()`/`gpu_mr_release()`/`gpu_mr_release_threshold()`, plus `gpu_sync_device()` (`cudaDeviceSynchronize()` behind `gpu_sync()`); see "Memory resource" |
+| `inst/binding/src/memory_resource.cpp` | The RMM memory resource installed at the first GPU call (F57): `gpu_mr_install()`/`gpu_mr_exists()`/`gpu_mr_state()`/`gpu_mr_kind()`/`gpu_mr_release()`/`gpu_mr_release_threshold()`, plus `gpu_sync_device()` (`cudaDeviceSynchronize()` behind `gpu_sync()`); see "Memory resource" |
 | `inst/binding/src/cuda_utils.hpp` | `check_cuda()` error helper |
 | `inst/binding/src/r_strings.hpp` | R string <-> cudf boundary (F53): `r_string_utf8()`/`r_scalar_utf8()` translate every R string that becomes cudf data to UTF-8 (a "bytes" string is an error); `r_mk_utf8_char()` marks strings read back from cudf as UTF-8. Use them at any new site that sends R strings to cudf. |
 | `inst/binding/src/ops_common.hpp` | `get_compare_op()` (used by `expr_eval.hpp`'s string-comparison handler) |

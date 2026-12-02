@@ -1353,6 +1353,7 @@ cuplyr_backend_info <- function() {
   # without loading anything); the problem is the session's kept failure, else
   # what stands in the way now (not the message of an earlier attempt: a
   # runtime installed since then is no longer missing)
+  state <- cuplyr_backend_state()
   structure(list(
     cache_dir = root,
     platform = lock$platform,
@@ -1365,9 +1366,9 @@ cuplyr_backend_info <- function() {
     binding_available = !is.null(row),
     binding_installed = !is.na(binding_path) && cuplyr_is_complete(binding_path),
     binding_path = binding_path,
-    loaded_binding = .cuplyr_binding$path %||% NA_character_,
-    binding_source = cuplyr_binding_source_now(),
-    binding_error = cuplyr_binding_problem_now()
+    loaded_binding = if (state$loaded) state$path else NA_character_,
+    binding_source = state$source,
+    binding_error = state$problem
   ), class = "cuplyr_backend_info")
 }
 
