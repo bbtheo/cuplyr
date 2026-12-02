@@ -1,0 +1,690 @@
+#!/usr/bin/env bash
+# The GPU release check for the downloaded runtime: installs a release
+# candidate's runtime and binding into a fresh cache, makes sure that managed
+# binding is the one in use, and runs the test suite, dplyr's conformance suite
+# and the perf gate against it, then an upgrade from the previous release.
+#
+#   tools/runtime-check --out DIR (--release TAG | --lock DIR [--mirror DIR] [--ref REF])
+#       [--wheels DIR] [--previous-ref REF] [--previous-lock DIR] [--previous-mirror DIR]
+#       [--steps suite,conformance,perf,upgrade] [--dry-run] [--help]
+#
+# See --help. A real run takes 40 to 50 minutes under the GPU lock; run it in the
+# background. It never writes a perf or conformance baseline.
+#
+# Internal: `--gpu-phase DIR` is the part that runs inside the GPU lock.
+
+source "$(dirname "$0")/lib.sh"
+
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+WT="$CUPLYR_WT_ROOT"
+
+# --- usage ---------------------------------------------------------------------------
+
+usage() {
+  cat <<'EOF'
+tools/runtime-check: the GPU release check for the downloaded runtime.
+
+usage: tools/runtime-check --out DIR (--release TAG | --lock DIR [--mirror DIR] [--ref REF])
+           [--wheels DIR] [--previous-ref REF] [--previous-lock DIR]
+           [--previous-mirror DIR] [--steps LIST] [--dry-run]
+
+It installs a release candidate's runtime and binding into a cache of its own
+(CUPLYR_CACHE_DIR=DIR/cache, never your user cache), checks that a fresh R
+session on a source tree with no build of its own uses that managed binding
+(binding_source "managed", libraries mapped from the cache, a small group_by
+and summarise equal to dplyr's), then, in one hold of the GPU lock:
+
+  suite        the test suite (tools/run-tests.R suite) on the managed binding
+  conformance  dplyr's own test suite; a test that passes in the conformance
+               baseline and does not pass here fails the step
+  perf         the perf gate against the perf baseline
+  upgrade      installs the previous release's runtime and binding, then the
+               candidate's, into a second cache: the candidate loads from its own
+               directories; cuplyr_cache_clean() with the previous installation
+               visible removes neither; without it, removes the previous
+               runtime (if its id differs) and binding and keeps the candidate's,
+               which still loads
+
+Only the binding of this machine's R minor version is checked. Both baselines
+are read from the main checkout (scratchpad/perf_baseline.json and
+scratchpad/conformance_baseline.tsv, else scratchpad/parity/conformance_baseline.tsv):
+the script compares and reports, it never records or ratchets one.
+
+options:
+  --out DIR            where everything goes: the exported tree, the mirror, the
+                       caches, the logs and summary.tsv. Required; absent or empty.
+                       There is no default, so no install ends up in /tmp.
+  --release TAG        check the draft release TAG: its tree is the tag, its lock is
+                       inst/runtime/ of origin's branch feat/lock-TAG (the lockfile
+                       pull request the publish job opens), its mirror is DIR/mirror,
+                       filled by `gh release download TAG` plus the wheels. Fetches
+                       the tag and the branch from origin first.
+  --lock DIR           a candidate lock instead: a directory with runtime.dcf,
+                       linux-x86_64.tsv and binding.tsv. The tree is exported from
+                       --ref and its inst/runtime/ replaced by these files.
+  --mirror DIR         with --lock: a directory holding the candidate's files by
+                       name (the binding zip and the wheels), served as file://.
+                       Without it, the URLs in the lock are used.
+  --ref REF            with --lock: the commit to export (default HEAD of the
+                       checkout this script is in).
+  --wheels DIR         with --release: a directory of the wheels the lock names, linked
+                       into the mirror; without it they are downloaded from the lock's
+                       URLs and checked against its sizes and sha256.
+  --previous-ref REF   the previous release, for the upgrade: a commit whose
+                       inst/runtime/ holds that release's rows (the commit that merged
+                       its lockfile pull request; the release tag itself has no rows).
+  --previous-lock DIR  the previous release's lock, in place of that commit's
+                       inst/runtime/. With only this, the tree is the candidate's.
+  --previous-mirror DIR  the previous release's files by name (default: the URLs
+                       in its lock).
+                       Without a previous release the upgrade step is skipped.
+  --steps LIST         comma-separated GPU steps to run, from suite, conformance,
+                       perf and upgrade (default: all). The install and the
+                       managed-binding check always run.
+  --dry-run            check the arguments and the local inputs, print the plan as
+                       `key value` lines, and create, fetch and install nothing.
+  --help               this text.
+
+Exit status: 0 when no step failed, 1 when one did, 2 on a usage error (before
+anything is created or the GPU lock is taken).
+
+The R processes run with CUPLYR_BINDING and CUPLYR_TEST_BUILT unset and
+LD_LIBRARY_PATH cleared, CUPLYR_TEST_MANAGED=1 (the runners refuse to run unless
+the managed binding is the one loaded) and CUPLYR_REQUIRE_GPU=1.
+EOF
+}
+
+usage_error() {
+  echo "runtime-check: error: $*" >&2
+  echo "Try tools/runtime-check --help." >&2
+  exit 2
+}
+
+die() {
+  echo "runtime-check: error: $*" >&2
+  exit 1
+}
+
+say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+
+# --- the GPU phase's helpers (also used by the install phase) -------------------------
+
+# Run a command with the environment of a managed-binding run: the development
+# binding and its libraries out of the way, the cache named, the runners in managed
+# mode. $1 is the cache directory; the rest is the command (it may start with
+# NAME=value assignments for env).
+scrubbed() {
+  local cache=$1
+  shift
+  env -u CUPLYR_BINDING -u CUPLYR_TEST_BUILT -u LD_LIBRARY_PATH -u CUPLYR_BACKEND_MIRROR \
+      -u CUPLYR_PERF_RECORD -u CUPLYR_PERF_BASELINE -u CUPLYR_PERF_OBSERVATIONS -u CUPLYR_PERF \
+      CUPLYR_CACHE_DIR="$cache" CUPLYR_TEST_MANAGED=1 CUPLYR_REQUIRE_GPU=1 "$@"
+}
+
+record() { # step status detail
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$out/summary.tsv"
+}
+
+# The R helpers the steps run: written once, into DIR/r/.
+write_r_helpers() {
+  mkdir -p "$out/r"
+
+  # Install a lock's runtime and binding from a tree (no backend is loaded).
+  cat > "$out/r/install.R" <<'R'
+args <- commandArgs(TRUE)
+tree <- args[[1L]]; mirror <- args[[2L]]; report <- args[[3L]]
+suppressMessages(pkgload::load_all(tree, quiet = TRUE, compile = FALSE, attach = FALSE,
+  export_all = TRUE, helpers = FALSE, attach_testthat = FALSE))
+ns <- asNamespace("cuplyr")
+ns$cuplyr_install(mirror = mirror)
+info <- ns$cuplyr_backend_info()
+print(info)
+writeLines(c(paste0("runtime_id=", info$runtime_id), paste0("runtime_path=", info$runtime_path),
+             paste0("binding_path=", info$binding_path)), report)
+if (!isTRUE(info$runtime_installed) || !isTRUE(info$binding_installed)) {
+  message("FAIL: the runtime or the binding is not installed after cuplyr_install()")
+  quit(status = 1L)
+}
+R
+
+  # Fetch the wheels of the tree's lock into a mirror directory, checked against the
+  # lock's size and sha256 by the package's own code.
+  cat > "$out/r/fetch-wheels.R" <<'R'
+args <- commandArgs(TRUE)
+tree <- args[[1L]]; dest <- args[[2L]]
+suppressMessages(pkgload::load_all(tree, quiet = TRUE, compile = FALSE, attach = FALSE,
+  export_all = TRUE, helpers = FALSE, attach_testthat = FALSE))
+ns <- asNamespace("cuplyr")
+rows <- ns$cuplyr_runtime_lock()$runtime_rows
+for (i in seq_len(nrow(rows))) {
+  row <- as.list(rows[i, , drop = FALSE])
+  file <- file.path(dest, row$filename)
+  if (file.exists(file) && is.null(ns$cuplyr_file_problem(file, row$size, row$sha256))) next
+  unlink(file)
+  ns$cuplyr_fetch(row, "", file, quiet = FALSE)
+}
+R
+
+  # A fresh session on the tree uses the managed binding, from the cache.
+  cat > "$out/r/managed.R" <<'R'
+args <- commandArgs(TRUE)
+tree <- args[[1L]]; report <- args[[2L]]
+fail <- function(...) { message("FAIL: ", ...); quit(status = 1L) }
+if (nzchar(Sys.getenv("CUPLYR_BINDING"))) fail("CUPLYR_BINDING is set: ", Sys.getenv("CUPLYR_BINDING"))
+cache <- normalizePath(Sys.getenv("CUPLYR_CACHE_DIR"), mustWork = TRUE)
+suppressMessages(pkgload::load_all(tree, quiet = TRUE, compile = FALSE, attach = FALSE,
+  export_all = TRUE, helpers = FALSE, attach_testthat = FALSE))
+ns <- asNamespace("cuplyr")
+if (!isTRUE(ns$has_gpu())) fail("has_gpu() is FALSE: ", ns$.cuplyr_binding$error)
+info <- ns$cuplyr_backend_info()
+under <- function(p) startsWith(normalizePath(p, mustWork = FALSE), paste0(cache, "/"))
+if (!identical(info$binding_source, "managed")) {
+  fail("binding_source is ", deparse(info$binding_source), ", not \"managed\"")
+}
+if (is.na(info$loaded_binding) || !under(info$loaded_binding)) {
+  fail("the loaded binding ", info$loaded_binding, " is not under the cache ", cache)
+}
+maps <- readLines("/proc/self/maps")
+cudf <- unique(sub("^.* ", "", grep("libcudf[^/]*[.]so", maps, value = TRUE)))
+if (length(cudf) == 0L) fail("no libcudf is mapped")
+if (!all(vapply(cudf, under, NA))) fail("libcudf is mapped from outside the cache: ", paste(cudf, collapse = ", "))
+library(dplyr, warn.conflicts = FALSE)
+got <- ns$tbl_gpu(mtcars) |> group_by(cyl) |> summarise(n = n(), m = mean(mpg)) |> collect() |>
+  ungroup() |> arrange(cyl) |> as.data.frame()
+want <- mtcars |> group_by(cyl) |> summarise(n = n(), m = mean(mpg)) |> ungroup() |>
+  arrange(cyl) |> as.data.frame()
+got$n <- as.numeric(got$n); want$n <- as.numeric(want$n)
+eq <- all.equal(got, want, check.attributes = FALSE)
+if (!isTRUE(eq)) fail("group_by + summarise differs from dplyr: ", paste(eq, collapse = "; "))
+writeLines(c(paste0("binding_source=", info$binding_source), paste0("runtime_id=", info$runtime_id),
+             paste0("binding=", normalizePath(info$loaded_binding)), paste0("libcudf=", cudf[[1L]])), report)
+cat("managed binding ok:", normalizePath(info$loaded_binding), "\n")
+R
+
+  # The conformance results against the baseline: every test that passes in the
+  # baseline must pass here (the merge gate's rule, with the tree's known failures
+  # accepted). Writes the regressions to $3.
+  cat > "$out/r/compare-conformance.R" <<'R'
+args <- commandArgs(TRUE)
+tree <- args[[1L]]; baseline <- args[[2L]]; new <- args[[3L]]; regressions <- args[[4L]]
+lib <- new.env(parent = globalenv())
+sys.source(file.path(tree, "tools", "conformance-lib.R"), envir = lib)
+known <- lib$conformance_load_known_failures(file.path(tree, "tools", "conformance-known-failures.tsv"))
+res <- lib$conformance_gate_check(
+  baseline = lib$conformance_read_gate_ids(baseline), new = lib$conformance_read_gate_ids(new),
+  known_candidate = known, known_base = known, feature = "runtime-check", harness_changed = FALSE)
+reg <- res$regressions
+writeLines(if (nrow(reg) > 0L) sprintf("%s :: %s (%s)", reg$file, reg$test, reg$new_status) else character(),
+           regressions)
+cat(lib$conformance_gate_summary(res), sep = "\n")
+quit(status = if (nrow(reg) == 0L) 0L else 1L)
+R
+
+  # The upgrade's checks, one mode per fresh session.
+  cat > "$out/r/upgrade-check.R" <<'R'
+args <- commandArgs(TRUE)
+mode <- args[[1L]]; tree <- args[[2L]]; prev_tree <- args[[3L]]; prev_lock <- args[[4L]]
+fail <- function(...) { message("FAIL: ", ...); quit(status = 1L) }
+suppressMessages(pkgload::load_all(tree, quiet = TRUE, compile = FALSE, attach = FALSE,
+  export_all = TRUE, helpers = FALSE, attach_testthat = FALSE))
+ns <- asNamespace("cuplyr")
+norm <- function(x) normalizePath(x, mustWork = FALSE)
+root <- ns$cuplyr_cache_dir()
+platform <- ns$cuplyr_platform_id()
+minor <- ns$cuplyr_r_minor()
+cand <- ns$cuplyr_runtime_lock()
+prev <- ns$cuplyr_runtime_lock(prev_lock, platform)
+prev_source <- trimws(readLines(file.path(prev_tree, "inst", "binding-source.sha256"), n = 1L))
+cand_row <- ns$cuplyr_binding_row(cand, minor)
+prev_row <- ns$cuplyr_binding_row(prev, minor, prev_source)
+if (is.null(cand_row) || is.null(prev_row)) fail("no binding row for R ", minor, " in one of the locks")
+d <- list(cand_rt = ns$cuplyr_runtime_dir(root, cand), cand_bd = ns$cuplyr_binding_dir(root, cand, cand_row, minor),
+          prev_rt = ns$cuplyr_runtime_dir(root, prev), prev_bd = ns$cuplyr_binding_dir(root, prev, prev_row, minor))
+d <- lapply(d, norm)
+cat("candidate runtime", cand$runtime_id, "previous runtime", prev$runtime_id, "\n")
+need <- function(...) for (p in c(...)) if (!ns$cuplyr_is_complete(p)) fail(p, " is not a complete installation")
+
+if (mode == "load") {
+  need(d$cand_rt, d$cand_bd)
+  if (!isTRUE(ns$has_gpu())) fail("has_gpu() is FALSE: ", ns$.cuplyr_binding$error)
+  info <- ns$cuplyr_backend_info()
+  if (!identical(info$binding_source, "managed")) fail("binding_source is ", deparse(info$binding_source))
+  want <- norm(file.path(d$cand_bd, "lib", "cuplyr.so"))
+  if (!identical(norm(info$loaded_binding), want)) fail("loaded ", info$loaded_binding, ", not ", want)
+  maps <- readLines("/proc/self/maps")
+  cudf <- unique(sub("^.* ", "", grep("libcudf[^/]*[.]so", maps, value = TRUE)))
+  if (length(cudf) == 0L) fail("no libcudf is mapped")
+  if (!all(startsWith(vapply(cudf, norm, ""), paste0(d$cand_rt, "/")))) {
+    fail("libcudf is not all mapped from the candidate's runtime ", d$cand_rt, ": ", paste(cudf, collapse = ", "))
+  }
+  n <- nrow(dplyr::collect(ns$tbl_gpu(mtcars)))
+  if (!identical(as.integer(n), 32L)) fail("a table round trip gave ", n, " rows")
+  cat("candidate loads managed from", d$cand_bd, "\n")
+} else if (mode == "clean-keep") {
+  need(d$cand_rt, d$cand_bd, d$prev_rt, d$prev_bd)
+  vis <- ns$cuplyr_visible_lock_dirs()
+  if (!norm(prev_lock) %in% vis) fail("the previous installation is not visible (", paste(vis, collapse = ", "), ")")
+  removed <- ns$cuplyr_cache_clean(quiet = TRUE)
+  if (length(removed) > 0L) fail("cuplyr_cache_clean() removed ", paste(removed, collapse = ", "), " with the previous installation visible")
+  need(d$cand_rt, d$cand_bd, d$prev_rt, d$prev_bd)
+  cat("cuplyr_cache_clean() with the previous installation visible removed nothing\n")
+} else if (mode == "clean-drop") {
+  vis <- ns$cuplyr_visible_lock_dirs()
+  if (!identical(vis, norm(ns$cuplyr_runtime_lock_dir()))) {
+    fail("another cuplyr installation is visible, so the previous one can't be told unused: ", paste(vis, collapse = ", "))
+  }
+  removed <- vapply(ns$cuplyr_cache_clean(quiet = TRUE), norm, "")
+  want <- c(if (!identical(d$prev_bd, d$cand_bd)) d$prev_bd,
+            if (!identical(d$prev_rt, d$cand_rt)) d$prev_rt)
+  if (!setequal(removed, want)) {
+    fail("removed ", paste(removed, collapse = ", "), "; expected ", paste(want, collapse = ", "))
+  }
+  need(d$cand_rt, d$cand_bd)
+  for (p in want) if (dir.exists(p)) fail(p, " is still there")
+  cat("cuplyr_cache_clean() without it removed", length(removed), "previous director(ies) and kept the candidate's\n")
+} else {
+  fail("unknown mode ", mode)
+}
+R
+}
+
+# --- the GPU phase: runs inside tools/gpu-run, one hold for every step ----------------
+
+gpu_phase() {
+  out=$1
+  # shellcheck disable=SC1091
+  source "$out/plan.env"
+  set +e
+  local rc line
+
+  say "managed: a fresh R on the tree must use the managed binding"
+  (cd "$tree" && scrubbed "$cache" Rscript "$out/r/managed.R" "$tree" "$out/managed.txt") > "$out/managed.log" 2>&1
+  rc=$?
+  if ((rc != 0)); then
+    record managed FAIL "$(tail -n 1 "$out/managed.log")"
+    return 1
+  fi
+  record managed PASS "binding_source managed, $(grep '^binding=' "$out/managed.txt")"
+
+  local s failed=0
+  for s in $steps; do
+    "step_$s" || failed=1
+  done
+  return $failed
+}
+
+step_suite() {
+  say "suite: tools/run-tests.R suite (log $out/suite.log)"
+  (cd "$tree" && scrubbed "$cache" Rscript tools/run-tests.R suite --out "$out/suite.tsv") > "$out/suite.log" 2>&1
+  local rc=$? line
+  line="$(grep '^RESULT:' "$out/suite.log" | tail -n 1)"
+  if ((rc == 0)); then record suite PASS "$line"; else record suite FAIL "exit $rc: ${line:-no RESULT line, see suite.log}"; return 1; fi
+}
+
+step_conformance() {
+  say "conformance: tools/run-dplyr-conformance.R (log $out/conformance.log)"
+  (cd "$tree" && scrubbed "$cache" Rscript tools/run-dplyr-conformance.R \
+      --ids "$out/conformance.tsv" --report "$out/conformance.md") > "$out/conformance.log" 2>&1
+  local rc=$?
+  if ((rc != 0)); then
+    record conformance FAIL "the harness exited $rc, see conformance.log"
+    return 1
+  fi
+  (cd "$tree" && scrubbed "$cache" Rscript "$out/r/compare-conformance.R" "$tree" "$conf_baseline_used" \
+      "$out/conformance.tsv" "$out/conformance-regressions.txt") > "$out/conformance-compare.log" 2>&1
+  rc=$?
+  local summary
+  summary="$(head -n 1 "$out/conformance-compare.log")"
+  if ((rc == 0)); then
+    record conformance PASS "$summary"
+  else
+    record conformance FAIL "${summary:-the comparison failed}; regressions in conformance-regressions.txt"
+    return 1
+  fi
+}
+
+step_perf() {
+  say "perf: tools/run-tests.R perf against $perf_baseline (log $out/perf.log)"
+  (cd "$tree" && scrubbed "$cache" CUPLYR_PERF_BASELINE="$perf_baseline" \
+      CUPLYR_PERF_OBSERVATIONS="$out/perf-observations.tsv" \
+      Rscript tools/run-tests.R perf --out "$out/perf.tsv") > "$out/perf.log" 2>&1
+  local rc=$? line
+  line="$(grep '^RESULT:' "$out/perf.log" | tail -n 1)"
+  if ((rc == 0)); then record perf PASS "$line"; else record perf FAIL "exit $rc: ${line:-no RESULT line, see perf.log}"; return 1; fi
+}
+
+step_upgrade() {
+  say "upgrade: candidate over the previous release in $out/upgrade/cache"
+  local ucache="$out/upgrade/cache" mode rc
+  local -a libs
+  for mode in load clean-keep clean-drop load; do
+    # the previous installation is visible to the session through a library of its own
+    libs=()
+    if [[ $mode == clean-keep ]]; then libs=(R_LIBS="$out/upgrade/lib${R_LIBS:+:$R_LIBS}"); fi
+    (cd "$tree" && scrubbed "$ucache" ${libs[@]+"${libs[@]}"} Rscript "$out/r/upgrade-check.R" "$mode" "$tree" \
+        "$prev_tree" "$prev_lock") >> "$out/upgrade.log" 2>&1
+    rc=$?
+    if ((rc != 0)); then
+      record upgrade FAIL "$mode: $(tail -n 1 "$out/upgrade.log")"
+      return 1
+    fi
+  done
+  record upgrade PASS "$(grep '^candidate runtime' "$out/upgrade.log" | head -n 1); cache clean keeps and removes the right directories"
+}
+
+if [[ ${1:-} == --gpu-phase ]]; then
+  gpu_phase "$2"
+  exit $?
+fi
+
+# --- arguments ----------------------------------------------------------------------
+
+out="" release="" lock="" mirror="" ref="" wheels="" prev_ref="" prev_lock_arg="" prev_mirror="" steps_arg=""
+dry=0
+
+need_value() { # option, remaining argument count
+  (($2 >= 2)) || usage_error "$1 needs a value"
+}
+
+while (($#)); do
+  case "$1" in
+    --help|-h) usage; exit 0 ;;
+    --out) need_value "$1" $#; out=$2; shift 2 ;;
+    --release) need_value "$1" $#; release=$2; shift 2 ;;
+    --lock) need_value "$1" $#; lock=$2; shift 2 ;;
+    --mirror) need_value "$1" $#; mirror=$2; shift 2 ;;
+    --ref) need_value "$1" $#; ref=$2; shift 2 ;;
+    --wheels) need_value "$1" $#; wheels=$2; shift 2 ;;
+    --previous-ref) need_value "$1" $#; prev_ref=$2; shift 2 ;;
+    --previous-lock) need_value "$1" $#; prev_lock_arg=$2; shift 2 ;;
+    --previous-mirror) need_value "$1" $#; prev_mirror=$2; shift 2 ;;
+    --steps) need_value "$1" $#; steps_arg=$2; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    *) usage_error "unknown option $1" ;;
+  esac
+done
+
+[[ -n $out ]] || usage_error "--out DIR is required"
+if [[ -n $release && -n $lock ]]; then usage_error "give --release or --lock, not both"; fi
+[[ -n $release || -n $lock ]] || usage_error "one of --release TAG or --lock DIR is required"
+if [[ -n $release ]]; then
+  [[ -z $mirror ]] || usage_error "--mirror goes with --lock; --release fills its own mirror"
+  [[ -z $ref ]] || usage_error "--ref goes with --lock; --release checks out the tag"
+  [[ $release =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage_error "--release $release is not a tag name"
+else
+  [[ -z $wheels ]] || usage_error "--wheels goes with --release"
+fi
+
+abs_dir() { (cd "$1" 2>/dev/null && pwd -P); }
+
+# --out: absent or empty; where it would be, without creating it
+out=${out%/}
+if [[ -e $out ]]; then
+  [[ -d $out ]] || usage_error "--out $out exists and is not a directory (it must be absent or empty)"
+  [[ -z "$(ls -A "$out")" ]] || usage_error "--out $out is not empty (it must be absent or empty)"
+  out_abs="$(abs_dir "$out")"
+else
+  parent="$(dirname "$out")"
+  if [[ -d $parent ]]; then
+    out_abs="$(abs_dir "$parent")/$(basename "$out")"
+  else
+    out_abs="$(pwd -P)/${out#./}"
+  fi
+fi
+
+check_lock() { # option, dir
+  [[ -d $2 ]] || usage_error "$1: $2 is not a directory"
+  local f
+  for f in runtime.dcf linux-x86_64.tsv binding.tsv; do
+    [[ -f $2/$f ]] || usage_error "$1: $2 has no $f"
+  done
+}
+check_dir() { [[ -d $2 ]] || usage_error "$1: $2 is not a directory"; }
+check_commit() { # option, ref
+  git -C "$WT" rev-parse --verify -q "$2^{commit}" > /dev/null || usage_error "$1: $2 is not a commit"
+}
+
+lock_abs="" mirror_abs="" wheels_abs=""
+if [[ -n $lock ]]; then
+  check_lock --lock "$lock"
+  lock_abs="$(abs_dir "$lock")"
+  [[ -z $mirror ]] || { check_dir --mirror "$mirror"; mirror_abs="$(abs_dir "$mirror")"; }
+  ref=${ref:-HEAD}
+  check_commit --ref "$ref"
+fi
+if [[ -n $wheels ]]; then check_dir --wheels "$wheels"; wheels_abs="$(abs_dir "$wheels")"; fi
+
+have_prev=0
+prev_lock_abs="" prev_mirror_abs=""
+if [[ -n $prev_ref || -n $prev_lock_arg ]]; then
+  have_prev=1
+  [[ -z $prev_ref ]] || check_commit --previous-ref "$prev_ref"
+  if [[ -n $prev_lock_arg ]]; then check_lock --previous-lock "$prev_lock_arg"; prev_lock_abs="$(abs_dir "$prev_lock_arg")"; fi
+elif [[ -n $prev_mirror ]]; then
+  usage_error "--previous-mirror needs --previous-ref or --previous-lock"
+fi
+[[ -z $prev_mirror ]] || { check_dir --previous-mirror "$prev_mirror"; prev_mirror_abs="$(abs_dir "$prev_mirror")"; }
+
+# the GPU steps, in their fixed order
+steps=""
+if [[ -z $steps_arg ]]; then
+  steps="suite conformance perf upgrade"
+else
+  IFS=',' read -r -a asked <<< "$steps_arg"
+  for s in "${asked[@]}"; do
+    [[ $s == suite || $s == conformance || $s == perf || $s == upgrade ]] \
+      || usage_error "--steps: unknown step '$s' (known: suite, conformance, perf, upgrade)"
+  done
+  for s in suite conformance perf upgrade; do
+    for a in "${asked[@]}"; do
+      if [[ $a == "$s" ]]; then steps="${steps:+$steps }$s"; break; fi
+    done
+  done
+fi
+
+# baselines of the main checkout, read only
+perf_baseline="$CUPLYR_MAIN/scratchpad/perf_baseline.json"
+conf_baseline="$CUPLYR_MAIN/scratchpad/conformance_baseline.tsv"
+conf_baseline_used="$conf_baseline"
+if [[ ! -f $conf_baseline && -f $CUPLYR_PARITY_DIR/conformance_baseline.tsv ]]; then
+  conf_baseline_used="$CUPLYR_PARITY_DIR/conformance_baseline.tsv"
+fi
+
+wants() { [[ " $steps " == *" $1 "* ]]; }
+
+# without a previous release there is nothing to upgrade from
+upgrade_skipped=0
+if wants upgrade && ((!have_prev)); then upgrade_skipped=1; steps="${steps/upgrade/}"; steps="${steps% }"; fi
+
+missing_baseline=""
+if wants perf && [[ ! -f $perf_baseline ]]; then missing_baseline="the perf baseline $perf_baseline"; fi
+if wants conformance && [[ ! -f $conf_baseline_used ]]; then
+  missing_baseline="${missing_baseline:+$missing_baseline and }the conformance baseline $conf_baseline"
+fi
+
+# --- the plan ----------------------------------------------------------------------
+
+print_plan() {
+  echo "out $out_abs"
+  if [[ -n $release ]]; then
+    echo "tree $release"
+    echo "lock origin/feat/lock-$release:inst/runtime"
+    echo "mirror $out_abs/mirror (gh release download $release, then the wheels: ${wheels_abs:-from the lock URLs})"
+  else
+    echo "tree $ref ($(git -C "$WT" rev-parse --short=12 "$ref^{commit}"))"
+    echo "lock $lock_abs"
+    echo "mirror ${mirror_abs:-the URLs in the lock}"
+  fi
+  echo "cache $out_abs/cache"
+  echo "perf-baseline $perf_baseline"
+  echo "conformance-baseline $conf_baseline"
+  if [[ $conf_baseline_used != "$conf_baseline" ]]; then echo "conformance-baseline-used $conf_baseline_used"; fi
+  if ((have_prev)); then
+    echo "previous tree ${prev_ref:-the candidate tree} lock ${prev_lock_abs:-inst/runtime of ${prev_ref}} mirror ${prev_mirror_abs:-the URLs in its lock}"
+  else
+    echo "previous none"
+  fi
+  echo "step install"
+  echo "step managed"
+  local s
+  for s in suite conformance perf upgrade; do
+    if [[ $s == upgrade ]] && ((upgrade_skipped)); then
+      echo "step upgrade skipped no previous release given (--previous-ref or --previous-lock)"
+    elif wants "$s"; then
+      echo "step $s"
+    fi
+  done
+}
+
+if ((dry)); then
+  print_plan
+  if [[ -n $missing_baseline ]]; then
+    echo "runtime-check: note: $missing_baseline does not exist; a real run needs it" >&2
+  fi
+  exit 0
+fi
+
+[[ -z $missing_baseline ]] || usage_error "$missing_baseline does not exist (the check compares with it and never writes one)"
+
+# --- a real run -----------------------------------------------------------------------
+
+cuplyr_activate_env
+command -v Rscript > /dev/null || die "Rscript is not on PATH"
+
+mkdir -p "$out_abs"
+out="$out_abs"
+tree="$out/tree"
+cache="$out/cache"
+mkdir -p "$tree" "$cache"
+printf 'step\tstatus\tdetail\n' > "$out/summary.tsv"
+write_r_helpers
+
+cleanup_refs() { git -C "$WT" for-each-ref --format='%(refname)' refs/runtime-check | xargs -r -n1 git -C "$WT" update-ref -d; }
+
+export_tree() { # ref, dest dir
+  mkdir -p "$2"
+  git -C "$WT" archive --format=tar "$1" | tar -x -C "$2" || die "could not export $1"
+}
+
+use_lock() { # lock dir, tree dir: the tree's inst/runtime/ becomes the lock's files
+  rm -rf "$2/inst/runtime"
+  mkdir -p "$2/inst/runtime"
+  cp "$1/runtime.dcf" "$1/linux-x86_64.tsv" "$1/binding.tsv" "$2/inst/runtime/"
+}
+
+mirror_url=""
+if [[ -n $release ]]; then
+  trap cleanup_refs EXIT
+  say "fetching $release and feat/lock-$release from origin"
+  git -C "$WT" fetch --quiet origin "+refs/tags/$release:refs/runtime-check/tag-$release" \
+    "+refs/heads/feat/lock-$release:refs/runtime-check/lock-$release" \
+    || die "could not fetch the tag $release and the branch feat/lock-$release from origin"
+  export_tree "refs/runtime-check/tag-$release" "$tree"
+  export_tree "refs/runtime-check/lock-$release" "$out/lock-branch"
+  check_lock "the branch feat/lock-$release" "$out/lock-branch/inst/runtime"
+  lock_abs="$out/lock-branch/inst/runtime"
+  use_lock "$lock_abs" "$tree"
+  mkdir -p "$out/mirror"
+  command -v gh > /dev/null || die "the gh command is needed to download the draft release"
+  say "downloading the assets of $release"
+  (cd "$WT" && gh release download "$release" --dir "$out/mirror" --pattern 'cuplyr-binding-*.zip') \
+    || die "could not download the assets of $release (is the draft visible to you?)"
+  if [[ -n $wheels_abs ]]; then
+    for f in "$wheels_abs"/*.whl; do ln -sf "$f" "$out/mirror/$(basename "$f")"; done
+  else
+    say "downloading the wheels the lock names, checking their size and sha256"
+    scrubbed "$cache" Rscript "$out/r/fetch-wheels.R" "$tree" "$out/mirror" > "$out/wheels.log" 2>&1 \
+      || { tail -n 5 "$out/wheels.log" >&2; die "could not fetch the wheels (see $out/wheels.log)"; }
+  fi
+  mirror_url="file://$out/mirror"
+else
+  export_tree "$ref" "$tree"
+  use_lock "$lock_abs" "$tree"
+  [[ -z $mirror_abs ]] || mirror_url="file://$mirror_abs"
+fi
+[[ ! -e $tree/inst/binding/cuplyr.so ]] || die "the exported tree has a built binding"
+
+prev_tree="" prev_lock=""
+if ((have_prev)); then
+  prev_tree="$out/prev-tree"
+  if [[ -n $prev_ref ]]; then
+    export_tree "$prev_ref" "$prev_tree"
+  else
+    mkdir -p "$prev_tree"
+    cp -a "$tree/." "$prev_tree/"
+  fi
+  [[ -z $prev_lock_abs ]] || use_lock "$prev_lock_abs" "$prev_tree"
+  prev_lock="$prev_tree/inst/runtime"
+  check_lock "the previous release" "$prev_lock"
+fi
+
+install_into() { # tree, mirror url, cache, report, log
+  scrubbed "$3" Rscript "$out/r/install.R" "$1" "$2" "$4" > "$5" 2>&1
+}
+
+finish() {
+  local s
+  for s in managed $steps upgrade; do
+    grep -q "^$s"$'\t' "$out/summary.tsv" && continue
+    if [[ $s == upgrade ]] && ((upgrade_skipped)); then
+      record upgrade SKIPPED "no previous release given"
+    elif [[ $s != upgrade ]] || wants upgrade; then
+      record "$s" "NOT RUN" "an earlier step stopped the check"
+    fi
+  done
+  echo
+  echo "summary ($out/summary.tsv):"
+  column -t -s "$(printf '\t')" "$out/summary.tsv" || cat "$out/summary.tsv"
+  if [[ -f $out/managed.txt ]]; then
+    echo
+    sed 's/^/  /' "$out/managed.txt"
+  fi
+  if awk -F'\t' 'NR > 1 && $2 == "FAIL" { bad = 1 } END { exit !bad }' "$out/summary.tsv"; then
+    echo "runtime-check: FAILED"
+    exit 1
+  fi
+  echo "runtime-check: no step failed"
+  exit 0
+}
+
+say "install: the candidate into $cache"
+if install_into "$tree" "$mirror_url" "$cache" "$out/install.txt" "$out/install.log"; then
+  record install PASS "$(grep '^runtime_id=' "$out/install.txt"), binding $(grep '^binding_path=' "$out/install.txt" | cut -d= -f2)"
+else
+  record install FAIL "cuplyr_install() failed, see install.log: $(tail -n 1 "$out/install.log")"
+  finish
+fi
+
+if wants upgrade; then
+  say "install: the previous release, then the candidate, into $out/upgrade/cache"
+  mkdir -p "$out/upgrade/cache" "$out/upgrade/lib/cuplyr/runtime"
+  cp "$prev_lock/runtime.dcf" "$prev_lock/linux-x86_64.tsv" "$prev_lock/binding.tsv" "$out/upgrade/lib/cuplyr/runtime/"
+  prev_mirror_url=""
+  [[ -z $prev_mirror_abs ]] || prev_mirror_url="file://$prev_mirror_abs"
+  if ! { install_into "$prev_tree" "$prev_mirror_url" "$out/upgrade/cache" "$out/upgrade/prev-install.txt" "$out/upgrade/prev-install.log" &&
+         install_into "$tree" "$mirror_url" "$out/upgrade/cache" "$out/upgrade/install.txt" "$out/upgrade/install.log"; }; then
+    record upgrade FAIL "installing the previous release and the candidate failed, see upgrade/*.log"
+    steps="${steps/upgrade/}"
+    steps="${steps% }"
+  fi
+fi
+
+# what the GPU phase needs
+{
+  printf 'tree=%q\n' "$tree"
+  printf 'cache=%q\n' "$cache"
+  printf 'steps=%q\n' "$steps"
+  printf 'perf_baseline=%q\n' "$perf_baseline"
+  printf 'conf_baseline_used=%q\n' "$conf_baseline_used"
+  printf 'prev_tree=%q\n' "$prev_tree"
+  printf 'prev_lock=%q\n' "$prev_lock"
+} > "$out/plan.env"
+
+say "taking the GPU lock for: managed${steps:+ $steps}"
+gpu_rc=0
+"$WT/tools/gpu-run" --label runtime-check -- \
+  env -u CUPLYR_BINDING -u CUPLYR_TEST_BUILT -u LD_LIBRARY_PATH bash "$SELF" --gpu-phase "$out" || gpu_rc=$?
+if ((gpu_rc != 0)) && ! awk -F'\t' 'NR > 1 && $2 == "FAIL" { bad = 1 } END { exit !bad }' "$out/summary.tsv"; then
+  record managed FAIL "the GPU phase ended with status $gpu_rc before any step failed"
+fi
+finish

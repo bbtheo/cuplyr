@@ -93,11 +93,51 @@ them and opens a pull request that adds the rows to
 5. Do not publish the draft until the GPU release check for the
    downloaded runtime (#185) has passed on it. The workflow has no GPU: it
    shows that the zips build, install, load and register their routines
-   without one, not that they compute correctly. The GPU release check is what
-   installs the draft's bindings on a machine with an NVIDIA GPU and runs the
-   test suite against them; until it exists, leave the release a draft. Once
-   it has passed, publish the release by hand, and keep it from becoming the
-   repository's "latest" release
+   without one, not that they compute correctly. The GPU release check installs
+   the draft's binding and the runtime its lock pins into a cache of its own on
+   a machine with an NVIDIA GPU, and runs against them (instead of a development
+   build) the test suite, dplyr's own test suite and the perf gate, then an
+   upgrade from the previous release. Run it from a clone with the GPU tooling
+   set up, in the background (40 to 50 minutes under the GPU lock):
+
+   ```sh
+   tools/runtime-check --release binding-0.3.0 --out <empty directory>
+   ```
+
+   From the second release on, add `--previous-ref <commit>`: the commit of
+   `main` that merged the previous release's lockfile pull request, whose
+   `inst/runtime/` holds that release's rows (the release tag itself does not).
+   Without a previous release the upgrade step is skipped and says so.
+
+   The check reads the tag and the branch `feat/lock-binding-0.3.0` from
+   `origin`, downloads the draft's zips with `gh` (you need access to the
+   draft) and the wheels the lock names, verified against the lock's sizes and
+   sha256, and takes the GPU lock once. It first checks that a fresh R session
+   uses the managed binding from the new cache (the test runners refuse to run
+   a single test against any other), and ends with a table of what passed,
+   failed or was skipped in `summary.tsv` in the directory, next to the logs.
+   It exits 0 when no step failed. What it checks:
+
+   - the test suite, with the tests that check the development build itself
+     skipped;
+   - dplyr's own test suite: no test that passes in the maintainers' baseline
+     may fail here;
+   - the perf gate, against the maintainers' baseline;
+   - the upgrade: the previous release's runtime and binding, then the new
+     ones, installed into one cache; the new one loads from its own
+     directories; `cuplyr_cache_clean()` removes neither old directory while the
+     previous installation is visible, and removes them (keeping the new ones,
+     which still load) once it is not.
+
+   It compares with the baselines and reports; it records and changes none of
+   them. It checks only the binding of the R minor version of the machine it
+   runs on; the other three are covered by the workflow's no-GPU smoke tests.
+   The check has passed on a local release candidate (the same kinds of files
+   served from a directory with `--lock` and `--mirror`); the first run on a
+   real draft, once the workflow has run on a test tag, is the maintainers'.
+   If it fails, leave the release a draft, fix the cause on `main` and cut a
+   new release. Once it has passed, publish the release by hand, and keep it
+   from becoming the repository's "latest" release
    (`gh release edit binding-0.3.0 --draft=false --latest=false`, or the
    release page). A run on a test tag is never published; see
    [Trying it before a real release](#trying-it-before-a-real-release).

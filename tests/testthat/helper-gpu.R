@@ -68,6 +68,17 @@ skip_if_no_binding <- function() {
   }
 }
 
+#' Skip test if the session runs on the managed runtime's binding
+#'
+#' For a test that checks the development build itself (its compiler flags, the
+#' worktree's own cuplyr.so). Under tools/runtime-check the suite runs against
+#' the binding cuplyr_install() put in the cache, which has none of that.
+skip_if_managed_binding <- function() {
+  if (identical(cuplyr_backend_info()$binding_source, "managed")) {
+    skip("checks the development build, and this session runs on the managed runtime's binding")
+  }
+}
+
 #' Skip test if GPU memory is insufficient
 #'
 #' @param required_bytes Minimum GPU memory cuplyr can allocate, in bytes: the

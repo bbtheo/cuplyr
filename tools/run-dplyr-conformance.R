@@ -89,9 +89,25 @@ find_pkg_root <- function() {
   normalizePath(".")
 }
 pkg_root <- find_pkg_root()
-source(file.path(pkg_root, "tools", "ensure-optimized.R"))
-cuplyr_ensure_optimized_dll(pkg_root)
-pkgload::load_all(pkg_root, quiet = TRUE, debug = FALSE)
+if (identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")) {
+  # tools/runtime-check: no build; run against the managed binding or not at all
+  # (see tools/run-tests.R)
+  if (nzchar(Sys.getenv("CUPLYR_BINDING"))) {
+    stop("CUPLYR_TEST_MANAGED=1 runs against the managed runtime's binding, but CUPLYR_BINDING names ",
+         Sys.getenv("CUPLYR_BINDING"), ". Unset CUPLYR_BINDING.", call. = FALSE)
+  }
+  pkgload::load_all(pkg_root, quiet = TRUE, debug = FALSE, compile = FALSE)
+  source <- cuplyr::cuplyr_backend_info()$binding_source
+  if (!identical(source, "managed")) {
+    stop("CUPLYR_TEST_MANAGED=1 needs the managed binding, but this tree's binding_source is ",
+         if (is.na(source)) "NA (no binding can be loaded)" else paste0('"', source, '"'),
+         ". Nothing was run.", call. = FALSE)
+  }
+} else {
+  source(file.path(pkg_root, "tools", "ensure-optimized.R"))
+  cuplyr_ensure_optimized_dll(pkg_root)
+  pkgload::load_all(pkg_root, quiet = TRUE, debug = FALSE)
+}
 source(file.path(pkg_root, "tools", "conformance-lib.R"))
 tests_dir <- file.path(pkg_root, "inst", "dplyr-conformance", "tests")
 source(file.path(pkg_root, "inst", "dplyr-conformance", "manifest.R"))

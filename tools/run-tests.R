@@ -38,6 +38,12 @@
 # .so (a marker exported by hand would otherwise test a stale library), and
 # otherwise says it is not building.
 #
+# CUPLYR_TEST_MANAGED=1 (tools/runtime-check) runs everything against the
+# managed binding instead: there is no build (no ensure-optimized, and no
+# inst/binding/cuplyr.so is needed), and no test runs unless CUPLYR_BINDING is
+# unset and cuplyr_backend_info()$binding_source is "managed". Shards and the
+# R processes tests start inherit the variable.
+#
 # `shard` is an internal mode: one child of a sharded suite run.
 
 args <- commandArgs(trailingOnly = TRUE)
@@ -82,10 +88,27 @@ source("tools/run-tests-lib.R")
 
 so_file <- function() file.path("inst", "binding", paste0("cuplyr", .Platform$dynlib.ext))
 
+managed_mode <- function() identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")
+
+# Managed mode only: stop unless CUPLYR_BINDING is unset. The binding source is
+# checked after the package is loaded, in load_package().
+refuse_named_binding <- function() {
+  named <- Sys.getenv("CUPLYR_BINDING")
+  if (nzchar(named)) {
+    stop("CUPLYR_TEST_MANAGED=1 runs the tests against the managed runtime's binding, but ",
+         "CUPLYR_BINDING names ", named, ". Unset CUPLYR_BINDING.", call. = FALSE)
+  }
+}
+
 # Build the library once per top-level run (a stale -O0 build is replaced, see
 # tools/ensure-optimized.R) and tell every runner below this one not to. The
 # marker is the worktree path, so one inherited from another tree means nothing.
 build_once <- function() {
+  if (managed_mode()) {
+    refuse_named_binding()
+    message("run-tests: CUPLYR_TEST_MANAGED=1, so no build: the tests run against the managed binding")
+    return(invisible())
+  }
   root <- normalizePath(".")
   if (identical(Sys.getenv("CUPLYR_TEST_BUILT"), root)) {
     stale <- newer_sources(file.path("inst", "binding", "src"), so_file())
@@ -108,6 +131,18 @@ build_once <- function() {
 # rebuild; building is build_once()'s job. Without the .so, load_all() would
 # silently load the R code with no native routines.
 load_package <- function() {
+  if (managed_mode()) {
+    refuse_named_binding()
+    pkgload::load_all(quiet = TRUE, debug = FALSE, compile = FALSE)
+    source <- cuplyr::cuplyr_backend_info()$binding_source
+    if (!identical(source, "managed")) {
+      stop("CUPLYR_TEST_MANAGED=1 needs the managed binding, but this tree's binding_source is ",
+           if (is.na(source)) "NA (no binding can be loaded)" else paste0('"', source, '"'),
+           if (identical(source, "package")) " (inst/binding/cuplyr.so exists: run from a tree without a build)" else "",
+           ". Nothing was run.", call. = FALSE)
+    }
+    return(invisible())
+  }
   if (!file.exists(so_file())) {
     stop(so_file(), " is missing: the library is not built", call. = FALSE)
   }
