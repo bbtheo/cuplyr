@@ -89,34 +89,17 @@ them and opens a pull request that adds the rows to
    with four zips, and a pull request from the branch `feat/lock-binding-0.3.0`
    with the new rows. The release is a draft: its asset URLs do not work until
    it is published.
-5. Check the draft's zips on a machine with an NVIDIA GPU, which the workflow
-   does not have, and publish the release only after they pass. Publishing
-   waits for the GPU release check (#185); until it exists, check by hand. On
-   the GPU machine, from a clone of the repository, install with the rows of
-   the lockfile pull request from a `file://` mirror that holds the draft's
-   zips and the locked wheels, then run the tests with the installed binding:
-
-   ```sh
-   git fetch origin
-   git switch --detach origin/feat/lock-binding-0.3.0
-   mkdir -p /tmp/cuplyr-mirror
-   gh release download binding-0.3.0 --dir /tmp/cuplyr-mirror
-   awk -F '\t' 'NR > 1 && $1 != "build" { print $5, $6 }' inst/runtime/linux-x86_64.tsv |
-     while read -r file url; do curl -fsSL -o "/tmp/cuplyr-mirror/$file" "$url"; done
-   export CUPLYR_BACKEND_MIRROR=file:///tmp/cuplyr-mirror CUPLYR_CACHE_DIR=/tmp/cuplyr-cache
-   Rscript -e 'pkgload::load_all(); cuplyr_install()'
-   export CUPLYR_BINDING="$(Rscript -e 'pkgload::load_all(quiet = TRUE); cat(cuplyr_backend_info()$binding_path)')/lib/cuplyr.so"
-   Rscript -e 'pkgload::load_all(); stopifnot(has_gpu())'
-   Rscript -e 'testthat::test_local()'
-   ```
-
-   `cuplyr_install()` checks every file's size and sha256 against the rows and
-   the wheel lock, so the binding it installs is the draft's zip for the
-   machine's R minor; check other R minors the same way where you can. Then
-   publish the release by hand, and keep it from becoming the repository's
-   "latest" release
+5. Do not publish the draft until the GPU release check for the
+   downloaded runtime (#185) has passed on it. The workflow has no GPU: it
+   shows that the zips build, install, load and register their routines
+   without one, not that they compute correctly. The GPU release check is what
+   installs the draft's bindings on a machine with an NVIDIA GPU and runs the
+   test suite against them; until it exists, leave the release a draft. Once
+   it has passed, publish the release by hand, and keep it from becoming the
+   repository's "latest" release
    (`gh release edit binding-0.3.0 --draft=false --latest=false`, or the
-   release page).
+   release page). A run on a test tag is never published; see
+   [Trying it before a real release](#trying-it-before-a-real-release).
 6. Check that the rows are still current, then merge the lockfile pull request
    (after publishing: the rows point at the release's URLs). The rows are tied
    to the binding source and runtime lock of the tag; if `main` moved on in the
@@ -191,10 +174,22 @@ git push origin binding-test-1
 gh workflow run binding.yaml --ref binding-test-1
 ```
 
-Check the four jobs, the draft release `binding-test-1` and the pull request,
-then delete the lot: close the pull request, delete the branch
-`feat/lock-binding-test-1`, the draft release and the tag
-(`gh release delete binding-test-1 --cleanup-tag --yes`).
+Check the four jobs, the draft release `binding-test-1` and the pull request
+from `feat/lock-binding-test-1`. A test-tag run is never published: it only
+checks the workflow, so neither the release check nor the lockfile pull
+request's merge applies to it. Clean up after it:
+
+```sh
+gh release delete binding-test-1 --cleanup-tag --yes
+gh pr close feat/lock-binding-test-1 --delete-branch
+git tag -d binding-test-1
+```
+
+The first line deletes the draft release and, with `--cleanup-tag`, the tag on
+GitHub; the second closes the lockfile pull request and deletes its branch; the
+third deletes the tag in your clone. If the job could not open the pull request
+(the setting above is off), there is only the branch to delete:
+`git push origin --delete feat/lock-binding-test-1`.
 
 ## Moving the build environment
 

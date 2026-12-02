@@ -758,6 +758,27 @@ test_that("pack-binding takes a relative output path, and refuses one whose dire
   expect_match(res$stderr, "does not exist", fixed = TRUE)
 })
 
+# With CDPATH exported, a plain `cd out` goes to the first CDPATH entry holding
+# an out/ and prints it, which would send the zip elsewhere (or garble its path).
+test_that("pack-binding writes a relative output path where it names, whatever CDPATH holds", {
+  b181p_skip_unless(c("zip", "unzip", "sha256sum"))
+  base <- tempfile("b181p-cdpath-")
+  decoy <- tempfile("b181p-decoy-")
+  d <- file.path(base, "pack")
+  dir.create(file.path(base, "out"), recursive = TRUE)
+  dir.create(file.path(decoy, "out"), recursive = TRUE)
+  dir.create(d)
+  writeBin(as.raw(c(0x7f, 0x45, 0x4c, 0x46, 1:200)), file.path(d, "cuplyr.so"))
+  writeLines("Package: cuplyr", file.path(d, "binding.dcf"))
+  res <- b181p_sh(paste("exec bash", shQuote(b181p_script("pack-binding")), "out/rel.zip pack"),
+                  env = c("SOURCE_DATE_EPOCH=1764547200", paste0("CDPATH=", shQuote(decoy))),
+                  dir = base)
+  expect_identical(res$status, 0L, info = res$stderr)
+  expect_true(file.exists(file.path(base, "out", "rel.zip")))
+  expect_length(list.files(decoy, recursive = TRUE, all.files = TRUE), 0L)
+  expect_identical(res$stdout, paste("pack-binding: wrote", file.path(base, "out", "rel.zip")))
+})
+
 # --- the scripts' own help and syntax ------------------------------------------------
 
 b181p_bash_scripts <- function() {
@@ -968,14 +989,16 @@ test_that("RELEASING.md says the lockfile pull request merges through the GPU ga
   }
 })
 
-test_that("RELEASING.md gives a GPU check to run by hand until the release check exists", {
+test_that("RELEASING.md leaves the GPU check to the release check, and gives no suite command", {
   txt <- b181p_releasing()
-  expect_match(txt, "Publishing\\s+waits for the GPU release check \\(#185\\)")
+  expect_match(txt, "Do not publish the draft until the GPU release check for the\\s+downloaded runtime \\(#185\\) has passed on it")
   expect_false(grepl("Run the GPU release check (#185)", txt, fixed = TRUE))
-  for (piece in c("export CUPLYR_BACKEND_MIRROR=file://", "cuplyr_install()", "CUPLYR_BINDING=",
-                  "cuplyr_backend_info()$binding_path", "origin/feat/lock-binding-0.3.0",
-                  "stopifnot(has_gpu())", "testthat::test_local()")) {
-    expect_match(txt, piece, fixed = TRUE, info = piece)
+  # no command sequence for a GPU check by hand: the suite is written for the
+  # development build, and no such sequence was ever run as written
+  for (piece in c("testthat::test_local", "test_local(", "devtools::test", "test_dir(", "tools/test",
+                  "run-tests.R", "check by hand", "CUPLYR_BACKEND_MIRROR=", "export CUPLYR_BINDING",
+                  "Rscript", "gh release download", "git switch")) {
+    expect_false(grepl(piece, txt, fixed = TRUE), info = piece)
   }
   # the replaced /proc/self/maps description of the smoke test is gone
   expect_false(grepl("the `libcuda.so.1` the process\\s+mapped", txt))
@@ -984,21 +1007,17 @@ test_that("RELEASING.md gives a GPU check to run by hand until the release check
   expect_match(txt, "merge\\s+into a copy of `main`'s `inst/runtime/binding.tsv`")
 })
 
-# The wheel download line of the manual GPU check, run on the real wheel lock: it
-# lists the runtime and tool wheels by file name and URL, not the build-only ones.
-test_that("RELEASING.md's manual check downloads exactly the wheels cuplyr_install() fetches", {
-  b181p_skip_unless("awk")
-  lines <- readLines(file.path(b181p_root(), ".github", "RELEASING.md"), warn = FALSE)
-  at <- grep("^\\s*awk -F", lines)
-  expect_length(at, 1L)
-  cmd <- sub("\\s*\\|\\s*$", "", trimws(lines[[at]]))
-  res <- b181p_sh(cmd, dir = b181p_root())
-  expect_identical(res$status, 0L, info = res$stderr)
-  lock <- utils::read.delim(file.path(b181p_root(), "inst", "runtime", "linux-x86_64.tsv"),
-                            colClasses = "character")
-  want <- lock[lock$role != "build", ]
-  expect_identical(res$stdout, paste(want$filename, want$url))
-  expect_true(all(c("runtime", "tool") %in% want$role))
+test_that("RELEASING.md says a test-tag run is never published, and how to clean one up", {
+  txt <- b181p_releasing()
+  expect_match(txt, "A test-tag run is never\\s+published")
+  for (cmd in c("gh release delete binding-test-1 --cleanup-tag --yes",
+                "gh pr close feat/lock-binding-test-1 --delete-branch",
+                "git tag -d binding-test-1",
+                "git push origin --delete feat/lock-binding-test-1")) {
+    expect_match(txt, cmd, fixed = TRUE, info = cmd)
+  }
+  # no publishing command names the test tag
+  expect_false(grepl("gh release edit binding-test", txt, fixed = TRUE))
 })
 
 test_that("RELEASING.md covers the latest flag, the branch name, tagging origin/main, re-runs and the setting", {
