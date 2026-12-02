@@ -311,20 +311,22 @@ mr_check_free <- function(min_free_bytes) {
 mr_csv_types <- function() {
   c(
     # integer: identifiers and counts
-    stats::setNames(rep("integer", 11L),
-                    c("run", "pair", "rep", "batch", "calls", "n_warnings",
-                      "threads_before_io", "threads_after_io",
-                      "io_tests_run", "io_tests_skipped", "io_tests_failed")),
+    run = "integer", pair = "integer", rep = "integer", batch = "integer",
+    calls = "integer", n_warnings = "integer",
+    threads_before_io = "integer", threads_after_io = "integer",
+    io_tests_run = "integer", io_tests_skipped = "integer", io_tests_failed = "integer",
     # double: measured quantities
-    stats::setNames(rep("double", 10L),
-                    c("load1", "seconds", "bytes", "load_seconds", "task_seconds",
-                      "io_seconds", "host_used_bytes_before", "host_used_bytes_after",
-                      "gpu_used_bytes_before", "gpu_used_bytes_after")),
+    load1 = "double", seconds = "double", bytes = "double",
+    load_seconds = "double", task_seconds = "double", io_seconds = "double",
+    host_used_bytes_before = "double", host_used_bytes_after = "double",
+    gpu_used_bytes_before = "double", gpu_used_bytes_after = "double",
     # character: labels and stamps
-    stats::setNames(rep("character", 12L),
-                    c("config", "streams", "io", "task", "workload", "phase", "metric",
-                      "message", "resource", "git_head", "start", "end")),
-    c(debug_stream = "logical"))
+    config = "character", streams = "character", io = "character", task = "character",
+    workload = "character", phase = "character", metric = "character",
+    message = "character", resource = "character", git_head = "character",
+    start = "character", end = "character",
+    # logical
+    debug_stream = "logical")
 }
 
 # Stop, naming the columns of `cols` that mr_csv_types() has no type for.
@@ -338,8 +340,10 @@ mr_check_csv_cols <- function(cols, what) {
 
 # The CSV at `path`, or NULL when it does not exist. Every column is read as text
 # and converted to its mr_csv_types() type, so the types depend on the column
-# names only: an all-NA column is NA of its type, a whole double written as `1e+05`
-# is a whole integer, and a non-whole value in an integer column is an error.
+# names only: an all-NA column is NA of its type, and in an integer column a whole
+# double written as `1e+05` is a whole integer. A column with no declared type, or
+# a value that does not parse as its column's type (a non-whole number in an
+# integer column, say), is an error.
 mr_read_csv <- function(path) {
   if (!file.exists(path)) return(NULL)
   d <- utils::read.csv(path, colClasses = "character", stringsAsFactors = FALSE)
@@ -359,7 +363,9 @@ mr_read_csv <- function(path) {
                call. = FALSE)
         }
         as.integer(v)
-      })
+      },
+      stop(basename(path), ": column `", col, "` has the unknown type `", types[[col]], "`",
+           call. = FALSE))
     if (types[[col]] %in% c("double", "logical") && any(is.na(d[[col]]) != is.na(x))) {
       stop(basename(path), ": column `", col, "` has a value that is not ", types[[col]],
            call. = FALSE)
@@ -380,7 +386,9 @@ mr_append_csv <- function(d, path) {
       stop(basename(path), " has other columns than this version writes", call. = FALSE)
     }
   }
-  utils::write.table(d, path, sep = ",", row.names = FALSE, col.names = !old, append = old)
+  # qmethod = "double": read.csv() undoes a doubled quote, not write.table()'s default `\"`
+  utils::write.table(d, path, sep = ",", row.names = FALSE, col.names = !old, append = old,
+                     qmethod = "double")
 }
 
 # ---- one child process -------------------------------------------------------------
