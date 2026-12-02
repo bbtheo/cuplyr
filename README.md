@@ -124,7 +124,7 @@ The GPU loses when you upload a table, run one cheap verb and collect it. Upload
 
 ## Installation
 
-cuplyr needs Linux on x86_64 (Windows works through WSL2) and no compiler or CUDA toolkit:
+cuplyr needs Linux on x86_64 (Windows works through WSL2) and no CUDA toolkit. Unless you build it from source, cuplyr itself compiles nothing. It needs:
 
 | | |
 |---|---|
@@ -134,7 +134,9 @@ cuplyr needs Linux on x86_64 (Windows works through WSL2) and no compiler or CUD
 | R | 4.3 or newer; on 4.3 and 4.4 also the digest package |
 | RAPIDS libcudf | 26.02 or newer, only for a source build (developed and tested on 26.10) |
 
-Volta GPUs are not supported: the CUDA 13 libraries have no code for them. Until cuplyr 0.3.0 is on CRAN, use the conda package, or install the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the binding from source (both below). Once it is on CRAN, install the package and download the GPU runtime once:
+Volta GPUs are not supported: the CUDA 13 libraries have no code for them.
+
+Until cuplyr 0.3.0 is on CRAN, use the conda package, or install the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the binding from source (both below). Once it is on CRAN, install the package and download the GPU runtime once:
 
 ```r
 install.packages("cuplyr")
@@ -148,7 +150,7 @@ library(cuplyr)
 verify_installation()
 ```
 
-If you use conda or pixi, the `r-cuplyr` package from the `bbtheo` channel carries its own binding and needs no `cuplyr_install()`:
+If you use conda or pixi, the `r-cuplyr` package from the `bbtheo` channel carries its own binding and needs no `cuplyr_install()`. Install it into an active conda environment (for a new one, run `conda create -n cuplyr` and `conda activate cuplyr` first):
 
 ```bash
 conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr

@@ -114,8 +114,10 @@ The message says which, and the fix depends on it. For a damaged or
 mismatched managed runtime or binding, run \code{cuplyr_runtime_audit()}, then
 \code{cuplyr_install(reinstall = TRUE)}. When \code{CUPLYR_BINDING} names a file that
 is missing or not called \code{cuplyr.so}, fix or unset the variable. When
-cuplyr's lock files cannot be read, reinstall cuplyr. When a source build
-no longer loads, run \code{cuplyr_install(source = TRUE, reinstall = TRUE)}.
+cuplyr's lock files cannot be read, reinstall cuplyr. When a binding
+shipped in the package (the conda package carries one) does not load or
+does not match, reinstall that package. When a source build no longer
+loads, run \code{cuplyr_install(source = TRUE, reinstall = TRUE)}.
 \item A system library older than the binding needs
 (\code{cuplyr_error_backend_system_library}, such as \verb{libstdc++} shadowed by an
 older copy on \code{LD_LIBRARY_PATH}).

@@ -12,7 +12,8 @@ vignette: >
 cuplyr is two pieces: the R package, and a GPU binding (a compiled library
 built on RAPIDS cuDF) that the package loads the first time you use the GPU.
 `install.packages("cuplyr")` installs the first. Then
-`cuplyr_install()` downloads the second, and needs no compiler.
+`cuplyr_install()` downloads the second, already built, so cuplyr itself
+compiles nothing.
 
 ## Requirements
 
@@ -30,9 +31,16 @@ built on RAPIDS cuDF) that the package loads the first time you use the GPU.
   `cuplyr_install()` offers to install it (in a session that cannot ask, run
   `install.packages("digest")` first).
 
-You do not need the CUDA toolkit or a C++ compiler for the route below.
+The route below needs no CUDA toolkit, and cuplyr compiles none of its own
+code. On Linux, `install.packages()` may still compile cuplyr's dependencies,
+such as dplyr, when your repository has no binary packages of them.
 
 ## Install the package and the GPU runtime
+
+Until cuplyr 0.3.0 is on CRAN, use the conda package (see "conda and pixi"
+below), or install the R package from GitHub with `pak::pak("bbtheo/cuplyr")`
+and build the binding from source (see "Building the binding from source"
+below). Once it is on CRAN:
 
 ```r
 install.packages("cuplyr")
@@ -45,11 +53,6 @@ pins, and installs them. It asks for no confirmation before it downloads:
 calling it is the consent. The download is about 435 MB and takes a few
 minutes; it happens once per version of cuplyr. Nothing is downloaded when the
 package is installed or loaded, and nothing is compiled.
-
-Until cuplyr 0.3.0 is on CRAN, use the conda package (see "conda and pixi"
-below), or install the R package from GitHub with `pak::pak("bbtheo/cuplyr")`
-and build the binding from source (see "Building the binding from source"
-below).
 
 The files go into your user cache directory, `tools::R_user_dir("cuplyr",
 "cache")`. The loader looks there in every session, not only when you install,
@@ -135,7 +138,8 @@ runtime used.
 The conda package `r-cuplyr` on the `bbtheo` channel carries its own binding,
 built against RAPIDS 26.10 and CUDA 13, so it needs no `cuplyr_install()`, no
 compiler and no CUDA toolkit. It does need the NVIDIA driver. Install it into
-an active conda environment:
+an active conda environment (for a new one, run `conda create -n cuplyr` and
+`conda activate cuplyr` first):
 
 ```bash
 conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
@@ -150,6 +154,8 @@ pixi init -c bbtheo -c rapidsai -c conda-forge -c nvidia cuplyr-project
 cd cuplyr-project
 pixi add r-cuplyr
 ```
+
+Then start R in the project with `pixi run R` (or `pixi shell`, then `R`).
 
 ### Building the binding from source
 

@@ -1663,8 +1663,10 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
 #'   mismatched managed runtime or binding, run `cuplyr_runtime_audit()`, then
 #'   `cuplyr_install(reinstall = TRUE)`. When `CUPLYR_BINDING` names a file that
 #'   is missing or not called `cuplyr.so`, fix or unset the variable. When
-#'   cuplyr's lock files cannot be read, reinstall cuplyr. When a source build
-#'   no longer loads, run `cuplyr_install(source = TRUE, reinstall = TRUE)`.
+#'   cuplyr's lock files cannot be read, reinstall cuplyr. When a binding
+#'   shipped in the package (the conda package carries one) does not load or
+#'   does not match, reinstall that package. When a source build no longer
+#'   loads, run `cuplyr_install(source = TRUE, reinstall = TRUE)`.
 #' * A system library older than the binding needs
 #'   (`cuplyr_error_backend_system_library`, such as `libstdc++` shadowed by an
 #'   older copy on `LD_LIBRARY_PATH`).

@@ -253,18 +253,19 @@ final result is copied back to R.
 
 ## Installation
 
-Install the package, then download the GPU runtime once from R. It needs
-Linux on x86_64 and an NVIDIA driver that supports CUDA 13, and no compiler or
-CUDA toolkit:
+cuplyr needs Linux on x86_64 and an NVIDIA driver that supports CUDA 13. It
+needs no CUDA toolkit, and unless you build the binding from source, cuplyr
+itself compiles nothing.
+
+Until cuplyr 0.3.0 is on CRAN, use the conda package `r-cuplyr`, or install
+the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the
+binding from source; `vignette("installation")` has both. Once it is on CRAN,
+install the package, then download the GPU runtime once from R:
 
 ```r
 install.packages("cuplyr")
 cuplyr::cuplyr_install()   # downloads about 435 MB, once
 ```
-
-Until cuplyr 0.3.0 is on CRAN, use the conda package `r-cuplyr`, or install
-the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the
-binding from source; `vignette("installation")` has both.
 
 Then check that the GPU works:
 
