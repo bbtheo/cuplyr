@@ -8,6 +8,7 @@
 #   - tools/runtime-check: baseline overrides, `--steps ''`, and a tree whose
 #     runners have no managed mode is refused
 #   - the managed step's RMM check uploads its table outside the tracking window
+#   - scrubbed(), the environment every R process of the check runs with
 #   - skip_unless_git_checkout(), for the tests that run a tools/ wrapper
 #
 # No GPU is needed. Source checkout only.
@@ -332,13 +333,73 @@ test_that("the managed step's RMM check uploads its table before the tracking wi
   tab <- write[[2L]]
   expect_true(is.name(tab), label = paste("the table written is a name:", deparse1(tab)))
   upload <- Filter(function(e) {
-    is.call(e) && as.character(e[[1L]]) %in% c("<-", "=") && identical(e[[2L]], tab) &&
+    is.call(e) && (identical(e[[1L]], as.name("<-")) || identical(e[[1L]], as.name("="))) &&
+      identical(e[[2L]], tab) &&
       "tbl_gpu" %in% all.names(e[[3L]])
   }, as.list(code[seq_len(at - 1L)]))
   expect_length(upload, 1L)
   # and the bound the check applies is the table's size, not less
   expect_match(paste(p185b_heredoc("managed.R"), collapse = "\n"),
                "tracked$allocated_bytes < table_bytes", fixed = TRUE)
+})
+
+# --- the environment of the check's R processes ------------------------------------
+
+test_that("scrubbed() runs a command with the managed environment, git fenced at --out's parent", {
+  skip_if(!nzchar(Sys.which("bash")), "bash not available")
+  skip_if_not_installed("processx")
+  lines <- readLines(p185b_script())
+  start <- which(lines == "scrubbed() {")
+  expect_length(start, 1L)
+  end <- start + which(lines[-seq_len(start)] == "}")[[1L]]
+
+  base <- withr::local_tempdir("p185b-scrub-")
+  out <- file.path(base, "check")
+  cache <- file.path(base, "cache")
+  # the function alone, with the script's $out; an assignment after the cache
+  # (as the perf step passes its baseline) reaches the command
+  code <- paste(c(lines[start:end], 'out=$1', 'scrubbed "$2" CUPLYR_PERF_BASELINE=/given env'),
+                collapse = "\n")
+  leaked <- c(CUPLYR_BINDING = "/dev/cuplyr.so", CUPLYR_TEST_BUILT = "1", LD_LIBRARY_PATH = "/dev/lib",
+              CUPLYR_BACKEND_MIRROR = "file:///m", CUPLYR_PERF_RECORD = "1", CUPLYR_PERF = "1",
+              CUPLYR_PERF_BASELINE = "/main.json", CUPLYR_PERF_OBSERVATIONS = "/obs.tsv",
+              GIT_CEILING_DIRECTORIES = "/elsewhere", CUPLYR_CACHE_DIR = "/other-cache")
+  res <- p185b_run("bash", c("-c", code, "scrubbed", out, cache), base, set = leaked)
+  expect_identical(res$status, 0L, info = res$out)
+  value <- function(name) {
+    hit <- res$lines[startsWith(res$lines, paste0(name, "="))]
+    if (length(hit) == 1L) substring(hit, nchar(name) + 2L) else NA_character_
+  }
+  expect_identical(value("GIT_CEILING_DIRECTORIES"), base)
+  expect_identical(value("CUPLYR_CACHE_DIR"), cache)
+  expect_identical(value("CUPLYR_TEST_MANAGED"), "1")
+  expect_identical(value("CUPLYR_REQUIRE_GPU"), "1")
+  expect_identical(value("CUPLYR_PERF_BASELINE"), "/given")
+  for (name in c("CUPLYR_BINDING", "CUPLYR_TEST_BUILT", "LD_LIBRARY_PATH", "CUPLYR_BACKEND_MIRROR",
+                 "CUPLYR_PERF_RECORD", "CUPLYR_PERF", "CUPLYR_PERF_OBSERVATIONS")) {
+    expect_true(is.na(value(name)), info = name)
+  }
+})
+
+test_that("every R process tools/runtime-check starts runs through scrubbed()", {
+  lines <- readLines(p185b_script())
+  # one string per command: continuation lines joined, comments dropped
+  cmds <- character()
+  acc <- ""
+  for (l in lines) {
+    acc <- paste(acc, l)
+    if (!grepl("\\\\$", l)) {
+      cmds <- c(cmds, acc)
+      acc <- ""
+    }
+  }
+  cmds <- cmds[!grepl("^\\s*#", cmds)]
+  rscript <- cmds[grepl("\\bRscript\\b", cmds) & !grepl("command -v Rscript", cmds, fixed = TRUE)]
+  # managed, suite, conformance (two), perf, upgrade, wheels, install
+  expect_gte(length(rscript), 8L)
+  for (cmd in rscript) {
+    expect_match(cmd, "scrubbed \"\\$[[:alnum:]_]+\"[^|;&]*\\bRscript\\b", info = trimws(cmd))
+  }
 })
 
 test_that("skip_unless_git_checkout() skips outside a clone or a worktree, and only there", {

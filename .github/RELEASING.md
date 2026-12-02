@@ -136,8 +136,15 @@ them and opens a pull request that adds the rows to
    them. It checks only the binding of the R minor version of the machine it
    runs on; the other three are covered by the workflow's no-GPU smoke tests.
 
-   Two things to know when reading a failure:
+   Three things to know when reading a failure:
 
+   - A timing test of the suite (one that holds cuplyr's time to a bound, such
+     as a ratio to dplyr's) can miss its bound by a few percent. Before holding
+     the release for it, run that one test file on a development build of the
+     same tag (in a worktree at the tag). If it misses there too, the release
+     binding is not the cause: the test or its bound is a problem of `main`, to
+     track and fix there, and it does not by itself hold the release. If it
+     passes there, it is a failure of the release binding like any other.
    - The suite and the perf gate run on the tag's own tree, but the baselines
      are `main`'s, which can be newer than the tag: a benchmark or a dplyr test
      that `main` gained or sped up since can show as a regression that no commit
@@ -156,9 +163,10 @@ them and opens a pull request that adds the rows to
    refused before anything runs (it would otherwise build and test a
    development binding); `--steps upgrade` still works on one.
 
-   If it fails, leave the release a draft, fix the cause on `main` and cut a
-   new release. Once it has passed, publish the release by hand, and keep it
-   from becoming the repository's "latest" release
+   If it fails (other than a timing test that misses the same way on the
+   development build, above), leave the release a draft, fix the cause on
+   `main` and cut a new release. Once it has passed, publish the release by
+   hand, and keep it from becoming the repository's "latest" release
    (`gh release edit binding-0.3.0 --draft=false --latest=false`, or the
    release page). A run on a test tag is never published; see
    [Trying it before a real release](#trying-it-before-a-real-release).
@@ -199,6 +207,21 @@ them and opens a pull request that adds the rows to
   `inst/runtime/binding.tsv` holds them and opens no pull request, instead of
   failing at the commit. The release step before it still fails while a release
   for the tag exists.
+
+## When cuplyr 0.3.0 is on CRAN
+
+The package itself is released to CRAN separately from the bindings. Until
+the first CRAN release, the install instructions tell users how to install
+without it, in sentences and asides that begin "Until cuplyr 0.3.0 is on
+CRAN". Once 0.3.0 is on CRAN, remove them in a pull request, rewording what is
+left around each one so that it reads as the plain install instructions. Find
+them with
+
+```sh
+git grep -ni "until cuplyr 0.3.0"
+```
+
+which, once all are gone, finds only this page.
 
 ## One-time repository settings
 
