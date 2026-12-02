@@ -160,9 +160,11 @@ jobs:
           compression-level: 0
 
   # The publish job's row checks and the lockfile merge, run on every pull
-  # request that builds the binding: on the plain ubuntu-latest runner (its awk
-  # is mawk, not the gawk of a developer's machine), with no write permission
-  # (it inherits the read-only default) and so no release and no pull request.
+  # request that builds the binding: on the plain ubuntu-latest runner the
+  # publish job uses (not the build container), with no write permission (it
+  # inherits the read-only default) and so no release and no pull request. The
+  # scripts use no awk extension such as interval expressions (`{n}`), which
+  # older mawk releases lack; the step prints which awk the runner has.
   # In a pull request the rows must be for the checked-out inst/binding-source.sha256;
   # that this is also main's is checked only by the real publish job.
   publish-dry-run:
@@ -220,8 +222,10 @@ jobs:
 
       # The rows go to main, so they must describe main's binding, built against
       # main's runtime: the tag must hold main's binding source and main's
-      # runtime lock, and the four rows must be right (tools/binding/check-rows).
-      # Anything else stops here, before a release exists.
+      # runtime lock, the four rows must be right (tools/binding/check-rows) and
+      # merge into main's inst/runtime/binding.tsv (tools/binding/merge-rows, on
+      # a copy: it checks every field, the URL and members included). Anything
+      # else stops here, before a release exists.
       - name: Check the tag against main, and the rows
         run: |
           tag_hash="$(tr -d '[:space:]' < inst/binding-source.sha256)"
@@ -243,6 +247,11 @@ jobs:
             exit 1
           fi
           cat rows.tsv
+          git show origin/main:inst/runtime/binding.tsv > "$RUNNER_TEMP/binding-check.tsv"
+          if ! tools/binding/merge-rows "$RUNNER_TEMP/binding-check.tsv" rows.tsv; then
+            echo "::error::the rows do not merge into main's inst/runtime/binding.tsv; see the lines above"
+            exit 1
+          fi
 
       - name: Attest the provenance of the zips
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

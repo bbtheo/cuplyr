@@ -1,14 +1,13 @@
-# #181, round 2: the publish side of .github/workflows/binding.yaml and the
-# scripts it leans on. The protected file test-parity-181-binding-ci.R covers
-# the build side; this one covers
+# #181: the publish side of .github/workflows/binding.yaml and the scripts it
+# leans on. test-parity-181-binding-ci.R covers the build side; this one covers
 #
 #   - tools/binding/check-rows, the row checks of the publish job
-#   - merge-rows on an awk without interval expressions (ubuntu-latest has mawk)
+#   - merge-rows on an awk without interval expressions (older mawk releases)
 #   - the publish job's own steps, run for real against a local git origin and a
 #     stand-in `gh` (its checks against main, and its re-runs)
 #   - check-elf's refusal of non-numbered GLIBC_ needs and executable stacks
-#   - pack-binding ignoring ZIPOPT / ZIP
-#   - the workflow's and RELEASING.md's text where a review asked for it
+#   - pack-binding ignoring ZIPOPT / ZIP, and a relative output path
+#   - the parts of the workflow's and RELEASING.md's text that no run can check
 #
 # No GPU, no network, no container. Source checkout only (.github/ and tools/
 # are not shipped), like the protected file.
@@ -294,6 +293,32 @@ test_that("check-rows refuses an artifact whose row file is not exactly one row"
   expect_false(b181p_check_rows(empty)$status == 0L)
 })
 
+test_that("check-rows refuses an empty field, and does not take a run of tabs for one tab", {
+  b181p_skip_unless(c("zip", "unzip", "sha256sum"))
+  edit_row <- function(fun) {
+    d <- b181p_artifacts()
+    f <- file.path(d, "binding-r4.4", "binding.tsv")
+    fields <- strsplit(readLines(f), "\t", fixed = TRUE)[[1L]]
+    writeLines(paste(fun(fields), collapse = "\t"), f)
+    b181p_check_rows(d)
+  }
+  # the good rows pass as they are
+  expect_identical(edit_row(identity)$status, 0L)
+  # nine fields, the URL empty
+  res <- edit_row(function(x) replace(x, 6L, ""))
+  expect_false(res$status == 0L)
+  expect_match(res$stderr, "field(s) 6 of the row are empty", fixed = TRUE)
+  # ten fields, one of them empty: split at runs of tabs, that is nine good ones
+  res <- edit_row(function(x) append(x, "", after = 5L))
+  expect_false(res$status == 0L)
+  expect_match(res$stderr, "nine tab-separated fields (it has 10)", fixed = TRUE)
+  # a trailing tab is an empty tenth field
+  res <- edit_row(function(x) c(x, ""))
+  expect_false(res$status == 0L)
+  expect_match(res$stderr, "(it has 10)", fixed = TRUE)
+  expect_false(file.exists(res$out))
+})
+
 # --- merge-rows on an awk with no interval expressions ---------------------------
 
 test_that("merge-rows does not use interval expressions in its awk program", {
@@ -302,7 +327,7 @@ test_that("merge-rows does not use interval expressions in its awk program", {
   expect_false(any(grepl("\\{[0-9]+(,[0-9]*)?\\}", code)), info = paste(grep("\\{[0-9]+(,[0-9]*)?\\}", code, value = TRUE), collapse = "\n"))
 })
 
-# An `awk` first on PATH that is mawk (ubuntu-latest's) where it is installed,
+# An `awk` first on PATH that is mawk where it is installed,
 # else gawk in its traditional mode (which only older gawks take as "no
 # interval expressions"; the static test above is what catches `{64}` here).
 b181p_awk_shim <- function() {
@@ -507,6 +532,32 @@ test_that("the publish job stops on bad rows, with the reason in the log", {
   expect_match(paste(c(res$stdout, res$stderr), collapse = "\n"), "do not check out", fixed = TRUE)
 })
 
+test_that("the publish job stops, before a release, on a row merge-rows refuses (URL, members)", {
+  b181p_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  cases <- list(
+    url = function(row) sub("\thttps://", "\thttp://", row, fixed = TRUE),
+    members = function(row) sub("\tcuplyr.so=[0-9a-f]+$", "\tcuplyr.so=xyz", row)
+  )
+  for (case in names(cases)) {
+    o <- b181p_origin()
+    dir <- b181p_checkout(o)
+    art <- b181p_artifacts()
+    f <- file.path(art, "binding-r4.5", "binding.tsv")
+    row <- readLines(f)
+    bad <- cases[[case]](row)
+    expect_false(identical(bad, row), info = case)
+    writeLines(bad, f)
+    # check-rows alone does not look at these fields
+    expect_identical(b181p_check_rows(art)$status, 0L, info = case)
+    b181p_put_artifacts(dir, art)
+    res <- b181p_run_step(b181p_step_run("publish", "Check the tag against main"), dir, b181p_publish_env(dir))
+    out <- paste(c(res$stdout, res$stderr), collapse = "\n")
+    expect_false(res$status == 0L, info = case)
+    expect_match(out, "merge-rows: error:", fixed = TRUE, info = case)
+    expect_match(out, "do not merge into main's inst/runtime/binding.tsv", fixed = TRUE, info = case)
+  }
+})
+
 # A `gh` that records its arguments; `gh pr list` prints $FAKE_GH_PR_LIST and
 # `gh pr create` exits with $FAKE_GH_CREATE_STATUS.
 b181p_fake_gh <- function() {
@@ -679,6 +730,34 @@ test_that("pack-binding ignores ZIPOPT and ZIP in the environment", {
   expect_true(all(grepl(" defN ", info)), info = paste(info, collapse = "\n"))
 })
 
+test_that("pack-binding takes a relative output path, and refuses one whose directory is missing", {
+  b181p_skip_unless(c("zip", "unzip", "sha256sum"))
+  base <- tempfile("b181p-rel-")
+  d <- file.path(base, "pack")
+  dir.create(file.path(base, "out"), recursive = TRUE)
+  dir.create(d)
+  writeBin(as.raw(c(0x7f, 0x45, 0x4c, 0x46, 1:200)), file.path(d, "cuplyr.so"))
+  writeLines("Package: cuplyr", file.path(d, "binding.dcf"))
+  epoch <- "SOURCE_DATE_EPOCH=1764547200"
+  abs <- file.path(base, "abs.zip")
+  expect_identical(b181p_run("pack-binding", c(abs, d), env = epoch)$status, 0L)
+  pack <- function(out) {
+    b181p_sh(paste("exec bash", shQuote(b181p_script("pack-binding")), shQuote(out), "pack"),
+             env = epoch, dir = base)
+  }
+  for (out in c("rel.zip", "out/rel.zip", "./out/../rel2.zip")) {
+    res <- pack(out)
+    expect_identical(res$status, 0L, info = paste(out, res$stderr))
+    expect_true(file.exists(file.path(base, out)), info = out)
+    expect_identical(b181p_sha(file.path(base, out)), b181p_sha(abs), info = out)
+  }
+  # no .part file is left anywhere
+  expect_length(list.files(base, pattern = "[.]part[.]", recursive = TRUE, all.files = TRUE), 0L)
+  res <- pack("missing/rel.zip")
+  expect_false(res$status == 0L)
+  expect_match(res$stderr, "does not exist", fixed = TRUE)
+})
+
 # --- the scripts' own help and syntax ------------------------------------------------
 
 b181p_bash_scripts <- function() {
@@ -725,6 +804,11 @@ test_that("the smoke test shows the stub driver was loaded (or no driver at all 
   expect_match(txt, "libcuda[.]so[.]1", fixed = TRUE)
   expect_match(txt, "a libcuda.so.1 is mapped, but none was offered", fixed = TRUE)
   expect_false(grepl("is not mapped after has_gpu()", txt, fixed = TRUE))
+  # with no driver offered, a stub log means the stub was reached (and maybe closed again)
+  expect_match(txt, "if (file.exists(args[[5L]]))", fixed = TRUE)
+  expect_match(txt, "the stub driver was reached, but none was offered", fixed = TRUE)
+  # both children get the log variable, so the stub would write it in either
+  expect_match(txt, "paste0(\"CUPLYR_STUB_LOG=\", shQuote(stub_log))", fixed = TRUE)
 })
 
 test_that("the stub driver logs its load, its unload and its calls to CUPLYR_STUB_LOG, and only then", {
@@ -821,6 +905,10 @@ test_that("the publish job releases only after the checks against main's lock, a
   expect_lt(regexpr("check-rows", runs, fixed = TRUE)[[1L]], regexpr("gh release create", runs, fixed = TRUE)[[1L]])
   expect_lt(regexpr("git diff --quiet \"$GITHUB_SHA\"", runs, fixed = TRUE)[[1L]],
             regexpr("gh release create", runs, fixed = TRUE)[[1L]])
+  # merge-rows checks every field of the rows against main's lock in the check step
+  check <- b181p_step_run("publish", "Check the tag against main")
+  expect_match(check, "git show origin/main:inst/runtime/binding.tsv", fixed = TRUE)
+  expect_match(check, "tools/binding/merge-rows", fixed = TRUE)
   # a re-run
   expect_match(runs, "git push --force-with-lease origin", fixed = TRUE)
   expect_false(grepl("git push origin", runs, fixed = TRUE))
@@ -857,6 +945,10 @@ test_that("the R RPMs are checked against recorded hashes before they are instal
 test_that("the binding's provenance records the Rcpp file's hash", {
   txt <- b181p_text(b181p_script("ci-build"))
   expect_match(txt, "Rcpp-SHA256", fixed = TRUE)
+  # a missing list stops with a message, not silently under set -e
+  expect_match(txt, "[ -f \"$RPKGS/SHA256SUMS\" ] || die", fixed = TRUE)
+  expect_lt(regexpr("[ -f \"$RPKGS/SHA256SUMS\" ]", txt, fixed = TRUE)[[1L]],
+            regexpr("rcpp_sha=\"$(sed", txt, fixed = TRUE)[[1L]])
   expect_match(b181p_text(b181p_script("install-r-packages.R")), "SHA256SUMS", fixed = TRUE)
   expect_match(b181p_job_runs("build"), "install-r-packages.R \"$P3M_DATE\" \"$OUT/rpkgs\"", fixed = TRUE)
 })
@@ -874,6 +966,39 @@ test_that("RELEASING.md says the lockfile pull request merges through the GPU ga
   for (internal in c("merge-queue", "scratchpad", ".commit.txt", ".protected", "orchestrator")) {
     expect_false(grepl(internal, txt, fixed = TRUE), info = internal)
   }
+})
+
+test_that("RELEASING.md gives a GPU check to run by hand until the release check exists", {
+  txt <- b181p_releasing()
+  expect_match(txt, "Publishing\\s+waits for the GPU release check \\(#185\\)")
+  expect_false(grepl("Run the GPU release check (#185)", txt, fixed = TRUE))
+  for (piece in c("export CUPLYR_BACKEND_MIRROR=file://", "cuplyr_install()", "CUPLYR_BINDING=",
+                  "cuplyr_backend_info()$binding_path", "origin/feat/lock-binding-0.3.0",
+                  "stopifnot(has_gpu())", "testthat::test_local()")) {
+    expect_match(txt, piece, fixed = TRUE, info = piece)
+  }
+  # the replaced /proc/self/maps description of the smoke test is gone
+  expect_false(grepl("the `libcuda.so.1` the process\\s+mapped", txt))
+  expect_match(txt, "the stand-in writes no log", fixed = TRUE)
+  # the publish job's merge-rows check is described
+  expect_match(txt, "merge\\s+into a copy of `main`'s `inst/runtime/binding.tsv`")
+})
+
+# The wheel download line of the manual GPU check, run on the real wheel lock: it
+# lists the runtime and tool wheels by file name and URL, not the build-only ones.
+test_that("RELEASING.md's manual check downloads exactly the wheels cuplyr_install() fetches", {
+  b181p_skip_unless("awk")
+  lines <- readLines(file.path(b181p_root(), ".github", "RELEASING.md"), warn = FALSE)
+  at <- grep("^\\s*awk -F", lines)
+  expect_length(at, 1L)
+  cmd <- sub("\\s*\\|\\s*$", "", trimws(lines[[at]]))
+  res <- b181p_sh(cmd, dir = b181p_root())
+  expect_identical(res$status, 0L, info = res$stderr)
+  lock <- utils::read.delim(file.path(b181p_root(), "inst", "runtime", "linux-x86_64.tsv"),
+                            colClasses = "character")
+  want <- lock[lock$role != "build", ]
+  expect_identical(res$stdout, paste(want$filename, want$url))
+  expect_true(all(c("runtime", "tool") %in% want$role))
 })
 
 test_that("RELEASING.md covers the latest flag, the branch name, tagging origin/main, re-runs and the setting", {

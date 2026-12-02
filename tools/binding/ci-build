@@ -135,7 +135,8 @@ phase_pack() {
 
     # the sha256 of the Rcpp file Package Manager served (the binding is compiled
     # against its headers), from the list install-r-packages.R wrote
-    rcpp_sha="$(sed -n 's/^\([0-9a-f]\{64\}\)  Rcpp_.*\.tar\.gz$/\1/p' "$RPKGS/SHA256SUMS" 2>/dev/null | head -n 1)"
+    [ -f "$RPKGS/SHA256SUMS" ] || die "no $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
+    rcpp_sha="$(sed -n 's/^\([0-9a-f]\{64\}\)  Rcpp_.*\.tar\.gz$/\1/p' "$RPKGS/SHA256SUMS" | head -n 1)"
     [ -n "$rcpp_sha" ] || die "no Rcpp file in $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
 
     cxx="$(R CMD config CXX20 2>/dev/null || true)"

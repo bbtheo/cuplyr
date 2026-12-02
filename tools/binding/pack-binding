@@ -22,7 +22,9 @@ die() { echo "pack-binding: error: $*" >&2; exit 1; }
 
 case "${1:-}" in -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; exit 0 ;; esac
 [ $# -eq 2 ] || die "usage: pack-binding OUT.zip DIR"
-out="$1"
+# absolute: zip runs in a scratch directory
+[ -d "$(dirname "$1")" ] || die "the directory of $1 does not exist"
+out="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 dir="$2"
 
 [[ "${SOURCE_DATE_EPOCH:-}" =~ ^[0-9]+$ ]] \

@@ -28,7 +28,8 @@
 #      and RMM it was built against are the lock's, has_gpu() is FALSE,
 #      cuplyr_runtime_audit() finds every installed file "ok", and the startup
 #      message says "No GPU detected". After has_gpu() the child with no driver
-#      must have no libcuda.so.1 mapped; the child with the stub must find
+#      must have no libcuda.so.1 mapped and no stub log (the stub was never
+#      reached); the child with the stub must find
 #      "loaded" in the log the stub writes (CUPLYR_STUB_LOG, see stub-libcuda),
 #      which proves the CUDA runtime took the stub as the driver. The mapped
 #      libraries can't show that: the runtime dlcloses a driver that fails. What
@@ -202,8 +203,12 @@ writeLines(c(
   "  if (!'loaded' %in% stub_log)",
   "    fail('the stub driver', args[[4L]], 'was never loaded after has_gpu(); its log', args[[5L]], 'says:',",
   "         if (length(stub_log)) paste(stub_log, collapse = ' / ') else 'nothing')",
-  "} else if (length(cuda)) {",
-  "  fail('a libcuda.so.1 is mapped, but none was offered:', cuda)",
+  "} else {",
+  "  if (length(cuda)) fail('a libcuda.so.1 is mapped, but none was offered:', cuda)",
+  "  # a driver loaded and closed again leaves no mapping, but the stub logs its load",
+  "  if (file.exists(args[[5L]]))",
+  "    fail('the stub driver was reached, but none was offered; its log', args[[5L]], 'says:',",
+  "         paste(readLines(args[[5L]]), collapse = ' / '))",
   "}",
   "audit <- cuplyr_runtime_audit()",
   "if (nrow(audit) == 0L || !all(audit$status == 'ok'))",

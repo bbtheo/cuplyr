@@ -69,11 +69,29 @@ for rowfile in "${rowfiles[@]}"; do
         continue
     fi
     row="${lines[0]}"
-    IFS=$'\t' read -r f_platform f_minor f_version f_src f_file f_url f_size f_sha f_members extra <<<"$row"
-    if [ -n "${extra:-}" ] || [ -z "${f_members:-}" ]; then
-        problems+=("$name/binding.tsv: the row does not have nine tab-separated fields")
+    # split at every tab: `IFS=$'\t' read` would take a run of tabs for one
+    # separator and so hide an empty field
+    fields=()
+    rest="$row"
+    while [[ "$rest" == *$'\t'* ]]; do
+        fields+=("${rest%%$'\t'*}")
+        rest="${rest#*$'\t'}"
+    done
+    fields+=("$rest")
+    if [ "${#fields[@]}" -ne 9 ]; then
+        problems+=("$name/binding.tsv: the row does not have nine tab-separated fields (it has ${#fields[@]})")
         continue
     fi
+    empty=""
+    for i in "${!fields[@]}"; do
+        [ -n "${fields[$i]}" ] || empty+=" $((i + 1))"
+    done
+    if [ -n "$empty" ]; then
+        problems+=("$name/binding.tsv: field(s)$empty of the row are empty")
+        continue
+    fi
+    f_platform="${fields[0]}"; f_minor="${fields[1]}"; f_version="${fields[2]}"; f_src="${fields[3]}"
+    f_file="${fields[4]}"; f_size="${fields[6]}"; f_sha="${fields[7]}"
     rows+="$row"$'\n'
     nrows=$((nrows + 1))
 

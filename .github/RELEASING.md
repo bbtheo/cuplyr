@@ -33,8 +33,9 @@ For R 4.3, 4.4, 4.5 and 4.6 (one job each, `fail-fast` off) it runs in the
    `libcuda.so.1` and with a stand-in one: the libraries load without a
    driver), and loads the binding in a fresh R in both cases (`has_gpu()` is
    `FALSE`, the "No GPU detected" message shows, the versions and the installed
-   files check out, and the stand-in driver is the `libcuda.so.1` the process
-   mapped, or none is mapped when no stand-in is offered);
+   files check out, and the stand-in driver was loaded, which it records in a
+   log of its own; with no stand-in offered, no `libcuda.so.1` is mapped and
+   the stand-in writes no log);
 7. uploads the zip and row as the workflow artifact `binding-r<minor>`.
 
 A pull request that touches the binding, `tools/binding/`, `inst/runtime/`, the
@@ -50,7 +51,9 @@ On a dispatch on a `binding-*` tag, the `publish` job runs instead once all four
 builds passed. It checks that the tag holds `main`'s binding source and `main`'s
 runtime lock (the bindings were built against the tag's wheels), that the four
 rows are right (`check-rows`: one per R minor, one source hash, one cuplyr
-version, each row's name, size and sha256 those of its zip), attests the
+version, each row's name, size and sha256 those of its zip) and that they merge
+into a copy of `main`'s `inst/runtime/binding.tsv` (`merge-rows`, which also
+checks every field, the URL and the members among them), attests the
 provenance of the zips, creates a **draft** release (not marked "latest") with
 them and opens a pull request that adds the rows to
 `inst/runtime/binding.tsv`. It uses only `GITHUB_TOKEN` and never publishes.
@@ -86,9 +89,32 @@ them and opens a pull request that adds the rows to
    with four zips, and a pull request from the branch `feat/lock-binding-0.3.0`
    with the new rows. The release is a draft: its asset URLs do not work until
    it is published.
-5. Run the GPU release check (#185) against the draft's zips: it needs a GPU,
-   which the workflow does not have. Publish the release by hand only after it
-   passes, and keep it from becoming the repository's "latest" release
+5. Check the draft's zips on a machine with an NVIDIA GPU, which the workflow
+   does not have, and publish the release only after they pass. Publishing
+   waits for the GPU release check (#185); until it exists, check by hand. On
+   the GPU machine, from a clone of the repository, install with the rows of
+   the lockfile pull request from a `file://` mirror that holds the draft's
+   zips and the locked wheels, then run the tests with the installed binding:
+
+   ```sh
+   git fetch origin
+   git switch --detach origin/feat/lock-binding-0.3.0
+   mkdir -p /tmp/cuplyr-mirror
+   gh release download binding-0.3.0 --dir /tmp/cuplyr-mirror
+   awk -F '\t' 'NR > 1 && $1 != "build" { print $5, $6 }' inst/runtime/linux-x86_64.tsv |
+     while read -r file url; do curl -fsSL -o "/tmp/cuplyr-mirror/$file" "$url"; done
+   export CUPLYR_BACKEND_MIRROR=file:///tmp/cuplyr-mirror CUPLYR_CACHE_DIR=/tmp/cuplyr-cache
+   Rscript -e 'pkgload::load_all(); cuplyr_install()'
+   export CUPLYR_BINDING="$(Rscript -e 'pkgload::load_all(quiet = TRUE); cat(cuplyr_backend_info()$binding_path)')/lib/cuplyr.so"
+   Rscript -e 'pkgload::load_all(); stopifnot(has_gpu())'
+   Rscript -e 'testthat::test_local()'
+   ```
+
+   `cuplyr_install()` checks every file's size and sha256 against the rows and
+   the wheel lock, so the binding it installs is the draft's zip for the
+   machine's R minor; check other R minors the same way where you can. Then
+   publish the release by hand, and keep it from becoming the repository's
+   "latest" release
    (`gh release edit binding-0.3.0 --draft=false --latest=false`, or the
    release page).
 6. Check that the rows are still current, then merge the lockfile pull request

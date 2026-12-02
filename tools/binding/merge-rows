@@ -41,7 +41,7 @@ trap 'rm -f "$out"' EXIT
     awk -v lock="$lock" '
         BEGIN { FS = "\t"; nnew = 0 }
         function fail(msg) { print "merge-rows: error: " msg > "/dev/stderr"; failed = 1; exit 1 }
-        # no interval expressions (x{64}) here: mawk, the default awk of Ubuntu, has none
+        # no interval expressions (x{64}) here: older mawk releases have none
         function hex64(x) { return length(x) == 64 && x !~ /[^0-9a-f]/ }
         function members_ok(x,    k, i, parts, eq) {
             k = split(x, parts, ",")
