@@ -9,6 +9,11 @@
 #   - libcudf of another major.minor than the lock's RAPIDS: corrupt
 #   - a driver that reports no CUDA version: no_driver
 #   - a managed binding built for another R minor: r_version
+#   - a library needing a driver function the driver lacks: old_driver
+#   - a package binding for another CUDA than the lock's: no claim of the lock's
+#     minimum driver
+#   - .onUnload frees the staging buffers whenever the routines are plain, and
+#     loads nothing when they are not
 
 p180m_root <- function() {
   root <- normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
@@ -50,11 +55,11 @@ p180m_lock <- function(env = parent.frame()) {
 }
 
 # A fake cuplyr.so: one .Call routine per manifest row; cuplyr_build_versions()
-# reports `versions`, gpu_driver_version() `driver`.
+# reports `versions` (`cuda` is its CUDA runtime), gpu_driver_version() `driver`.
 p180m_fake_binding <- function(libcudf = "26.10.2", r = as.character(getRversion()),
-                               driver = 13000L, env = parent.frame()) {
+                               driver = 13000L, cuda = "13.3", env = parent.frame()) {
   dir <- withr::local_tempdir("p180m-fake-", .local_envir = env)
-  versions <- c(libcudf = libcudf, rmm = "26.10.0", cuda_runtime = "13.3", r = r)
+  versions <- c(libcudf = libcudf, rmm = "26.10.0", cuda_runtime = cuda, r = r)
   m <- p179_manifest()
   q <- function(x) paste0("\"", x, "\"")
   fns <- vapply(seq_len(nrow(m)), function(i) {
@@ -289,4 +294,90 @@ test_that("the binding counts as loaded only after the set-up ran; a failed set-
   # the routines keep the class R registered them with
   expect_true(res$plain)
   expect_true(all(c("CallRoutine", "NativeSymbolInfo") %in% res$class))
+})
+
+test_that("a library that needs a driver function the driver lacks is an old driver, kept for the session", {
+  fake <- p180m_fake_binding()
+  cache <- file.path(withr::local_tempdir("p180m-"), "cache")
+  lock <- p180m_lock()
+  p180m_install(cache, lock, fake)
+
+  res <- p180m_run(function(ns, kit, args) {
+    calls <- 0L
+    testthat::local_mocked_bindings(
+      cuplyr_dyn_load = function(path, local = TRUE) {
+        calls <<- calls + 1L
+        stop(sprintf("unable to load shared object '%s':\n  %s: undefined symbol: cuKernelGetName",
+                     path, path), call. = FALSE)
+      },
+      cuplyr_nvidia_driver_version = function() "535.104.05",
+      .package = "cuplyr"
+    )
+    req <- kit$catch(ns$cuplyr_require_backend())
+    first <- calls
+    again <- kit$catch(ns$cuplyr_require_backend())
+    list(req = req, again = again, first = first, calls = calls, gpu = ns$has_gpu())
+  }, lock, cache)
+
+  expect_true(all(c("cuplyr_error_backend_old_driver", "cuplyr_binding_error") %in% res$req$class))
+  expect_match(res$req$message, "cuKernelGetName", fixed = TRUE)
+  expect_match(res$req$message, "535.104.05", fixed = TRUE)
+  expect_match(res$req$message, "580.65.06", fixed = TRUE)
+  expect_match(res$req$message, "CUDA 13.3", fixed = TRUE)
+  expect_no_match(res$req$message, "cuplyr_runtime_audit", fixed = TRUE)
+  expect_identical(res$again$class, res$req$class)
+  expect_identical(res$calls, res$first)
+  expect_false(res$gpu)
+})
+
+test_that("a package binding built for another CUDA than the lock's is not told the lock's minimum driver", {
+  fake <- p180m_fake_binding(driver = 0L, cuda = "12.8")
+  cache <- file.path(withr::local_tempdir("p180m-"), "cache")
+  lock <- p180m_lock()
+
+  res <- p180m_run(function(ns, kit, args) {
+    testthat::local_mocked_bindings(cuplyr_package_binding_path = function() args$fake,
+                                    .package = "cuplyr")
+    list(req = kit$catch(ns$cuplyr_require_backend()))
+  }, lock, cache, args = list(fake = fake))
+
+  expect_true(all(c("cuplyr_error_backend_no_driver", "cuplyr_binding_error") %in% res$req$class))
+  expect_match(res$req$message, "Install the NVIDIA driver", fixed = TRUE)
+  expect_no_match(res$req$message, "580.65.06", fixed = TRUE)
+})
+
+test_that("unloading frees the staging buffers whenever the routines are plain, and loads nothing before", {
+  fake <- p180m_fake_binding()
+  cache <- file.path(withr::local_tempdir("p180m-"), "cache")
+  lock <- p180m_lock()
+  p180m_install(cache, lock, fake)
+
+  res <- p180m_run(function(ns, kit, args) {
+    record <- args$record(ns)
+    released <- 0L
+    testthat::local_mocked_bindings(
+      gpu_transfer_release_staging = function() {
+        released <<- released + 1L
+        invisible(0)
+      },
+      .package = "cuplyr"
+    )
+    ns$.onUnload("")
+    before <- list(calls = length(record()), released = released)
+    # the set-up fails after the routines were made plain: `loaded` stays FALSE,
+    # but wrappers called now reach the binding (and may make staging buffers)
+    failed <- testthat::with_mocked_bindings(
+      kit$catch(ns$cuplyr_require_backend()),
+      cuplyr_backend_setup = function() stop("interrupted in the set-up"),
+      .package = "cuplyr"
+    )
+    ns$.onUnload("")
+    list(before = before, failed = failed, loaded = ns$.cuplyr_binding$loaded, released = released)
+  }, lock, cache, args = list(record = p180m_record))
+
+  expect_identical(res$before$calls, 0L)
+  expect_identical(res$before$released, 0L)
+  expect_match(res$failed$message, "interrupted in the set-up", fixed = TRUE)
+  expect_false(isTRUE(res$loaded))
+  expect_identical(res$released, 1L)
 })

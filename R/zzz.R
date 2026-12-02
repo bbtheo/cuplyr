@@ -68,9 +68,11 @@ NULL
 # Free the transfer layer's pinned staging buffers (#8). The binding is never
 # unloaded (the shared object is kept, see inst/binding/src/memory_resource.cpp,
 # and the next load reuses it), so a load_all() reload would otherwise keep the
-# old namespace's pinned memory.
+# old namespace's pinned memory. Done whenever the routine is plain, also after a
+# set-up that failed (`loaded` FALSE, but wrappers may have run since); never
+# through the getter, which would load the binding on the way out.
 .onUnload <- function(libpath) {
-  if (isTRUE(.cuplyr_binding$loaded)) {
+  if (cuplyr_routine_ready("_cuplyr_gpu_transfer_release_staging")) {
     tryCatch(gpu_transfer_release_staging(), error = function(e) NULL)
   }
   invisible()

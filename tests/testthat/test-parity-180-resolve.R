@@ -188,6 +188,40 @@ test_that("without a way to hash in memory, the managed runtime counts as not in
   expect_identical(asked, 0L)
 })
 
+test_that("without a way to hash in memory, a lock with no binding for this R says so, not to install digest", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180s_local_managed()
+  p180s_local_empty_memo()
+  local_mocked_bindings(
+    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"),
+    cuplyr_tools_sha256 = function() NULL,
+    cuplyr_has_digest = function() FALSE
+  )
+  binding_tsv <- file.path(cuplyr_runtime_lock_dir(), "binding.tsv")
+  rows <- utils::read.delim(binding_tsv, colClasses = "character")
+  write_rows <- function(x) {
+    utils::write.table(x, binding_tsv, sep = "\t", quote = FALSE, row.names = FALSE)
+  }
+  expect_true(cuplyr_runtime_lock(quiet = TRUE)$id_unavailable)
+
+  # a binding for another R minor only
+  rows$r_version <- "3.9"
+  write_rows(rows)
+  res <- cuplyr_resolve_binding()
+  expect_true(is.na(res$source))
+  expect_identical(res$problem$class, "cuplyr_error_backend_r_version")
+  expect_match(res$problem$message, paste0("no GPU binding for R ", p180s_minor()), fixed = TRUE)
+  expect_match(res$problem$message, "published for R 3.9", fixed = TRUE)
+  expect_no_match(res$problem$message, "digest", fixed = TRUE)
+
+  # none at all: the package's own binding.tsv today, a header and no rows
+  write_rows(rows[0L, , drop = FALSE])
+  res <- cuplyr_resolve_binding()
+  expect_identical(res$problem$class, "cuplyr_error_backend_r_version")
+  expect_match(res$problem$message, "none is published for this version of cuplyr yet", fixed = TRUE)
+  expect_no_match(res$problem$message, "digest", fixed = TRUE)
+})
+
 test_that("the load path never asks for a package, with or without tools::sha256sum", {
   skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
   m <- p180s_local_managed()
@@ -250,6 +284,38 @@ test_that("the C library version is asked from the system once per session", {
   expect_identical(cuplyr_platform()$glibc, "2.99")
 })
 
+test_that("a C library version that could not be read is asked again, and one that was read is kept", {
+  saved <- .cuplyr_memo$glibc
+  withr::defer(.cuplyr_memo$glibc <- saved)
+  .cuplyr_memo$glibc <- NULL
+  asked <- 0L
+  local_mocked_bindings(cuplyr_glibc_probe = function() {
+    asked <<- asked + 1L
+    character()
+  })
+  expect_true(is.na(cuplyr_glibc_version()))
+  expect_true(is.na(cuplyr_glibc_version()))
+  expect_identical(asked, 2L)
+
+  # getconf's answer, and ldd's as glibc distributions word it
+  for (out in list("glibc 2.39", "ldd (Ubuntu GLIBC 2.39-0ubuntu8) 2.39", "ldd (GNU libc) 2.39")) {
+    .cuplyr_memo$glibc <- NULL
+    local_mocked_bindings(cuplyr_glibc_probe = function() {
+      asked <<- asked + 1L
+      out
+    })
+    asked <- 0L
+    expect_identical(cuplyr_glibc_version(), "2.39")
+    expect_identical(cuplyr_glibc_version(), "2.39")
+    expect_identical(asked, 1L)
+  }
+
+  # musl's ldd is no glibc
+  .cuplyr_memo$glibc <- NULL
+  local_mocked_bindings(cuplyr_glibc_probe = function() "musl libc (x86_64) Version 1.2.4")
+  expect_true(is.na(cuplyr_glibc_version()))
+})
+
 # --- which libcudf a binding would resolve -----------------------------------------------
 
 test_that("a binding with a RUNPATH finds LD_LIBRARY_PATH's libcudf first; one with only an RPATH, its own", {
@@ -296,4 +362,96 @@ test_that("a libcudf that is a link in the runtime is the same library as the fi
   expect_null(cuplyr_libcudf_conflict(managed))
   local_mocked_bindings(loaded_libcudf_path = function(...) "/opt/other/libcudf.so.26")
   expect_match(cuplyr_libcudf_conflict(managed), "/opt/other/libcudf.so.26", fixed = TRUE)
+})
+
+# --- what a failed dyn.load() says -----------------------------------------------------------
+
+# Keep the loader's error and failure as they were: cuplyr_load_one() makes a
+# failure sticky, and this session's binding is not to be touched.
+p180s_local_binding_state <- function(env = parent.frame()) {
+  saved <- list(error = .cuplyr_binding$error, failure = .cuplyr_binding$failure)
+  withr::defer({
+    .cuplyr_binding$error <- saved$error
+    .cuplyr_binding$failure <- saved$failure
+  }, envir = env)
+}
+
+p180s_load_error <- function(res, path, text) {
+  local_mocked_bindings(cuplyr_dyn_load = function(path, local = TRUE) stop(text, call. = FALSE))
+  tryCatch(cuplyr_load_one(res, path, local = TRUE), error = identity)
+}
+
+p180s_managed_res <- list(source = "managed", path = "/r/b/lib/cuplyr.so", runtime = "/r/rt",
+                          lock = list(min_driver = "580.65.06", cuda = "13.3"))
+p180s_package_res <- list(source = "package", path = "/p/binding/cuplyr.so")
+
+test_that("a library that needs a driver function libcuda.so.1 lacks is an old driver, not a damaged runtime", {
+  p180s_local_binding_state()
+  text <- paste0("unable to load shared object '/r/rt/lib/libcudf.so':\n",
+                 "  /r/rt/lib/libcudf.so: undefined symbol: cuLibraryGetKernel")
+
+  local_mocked_bindings(cuplyr_nvidia_driver_version = function() NA_character_)
+  err <- p180s_load_error(p180s_managed_res, "/r/rt/lib/libcudf.so", text)
+  expect_s3_class(err, "cuplyr_error_backend_old_driver")
+  expect_s3_class(err, "cuplyr_binding_error")
+  expect_match(conditionMessage(err), "cuLibraryGetKernel", fixed = TRUE)
+  expect_match(conditionMessage(err), "580.65.06 or newer", fixed = TRUE)
+  expect_match(conditionMessage(err), "CUDA 13.3", fixed = TRUE)
+  expect_match(conditionMessage(err), "could not be read", fixed = TRUE)
+  expect_match(conditionMessage(err), "restart R", fixed = TRUE)
+  expect_no_match(conditionMessage(err), "cuplyr_runtime_audit", fixed = TRUE)
+  # kept: a load was attempted
+  expect_identical(.cuplyr_binding$failure, err)
+
+  local_mocked_bindings(cuplyr_nvidia_driver_version = function() "535.104.05")
+  err <- p180s_load_error(p180s_managed_res, "/r/rt/lib/libcudf.so", text)
+  expect_s3_class(err, "cuplyr_error_backend_old_driver")
+  expect_match(conditionMessage(err), "535.104.05", fixed = TRUE)
+
+  # a binding of the package or CUPLYR_BINDING: its CUDA is not known before it loads
+  err <- p180s_load_error(p180s_package_res, p180s_package_res$path, text)
+  expect_s3_class(err, "cuplyr_error_backend_old_driver")
+  expect_match(conditionMessage(err), "535.104.05", fixed = TRUE)
+  expect_no_match(conditionMessage(err), "580.65.06", fixed = TRUE)
+  expect_no_match(conditionMessage(err), "CUDA 1", fixed = TRUE)
+
+  # a missing runtime-API or libcudf symbol is no driver's
+  # (cuFile is libcufile's API, not the driver's)
+  for (sym in c("cudaGraphInstantiateWithParams", "_ZN4cudf6detail3fooEv", "curandCreateGenerator",
+                "cuFileDriverOpen")) {
+    err <- p180s_load_error(p180s_managed_res, "/r/rt/lib/libcudf.so",
+                            paste0("/r/rt/lib/libcudf.so: undefined symbol: ", sym))
+    expect_s3_class(err, "cuplyr_error_backend_corrupt")
+  }
+})
+
+test_that("a missing libcuda.so.1 names the CUDA and driver only for the managed runtime", {
+  p180s_local_binding_state()
+  text <- paste0("unable to load shared object '/x/cuplyr.so':\n",
+                 "  libcuda.so.1: cannot open shared object file: No such file or directory")
+
+  err <- p180s_load_error(p180s_managed_res, "/x/cuplyr.so", text)
+  expect_s3_class(err, "cuplyr_error_backend_no_driver")
+  expect_match(conditionMessage(err), "580.65.06 or newer, for CUDA 13.3", fixed = TRUE)
+
+  err <- p180s_load_error(p180s_package_res, "/x/cuplyr.so", text)
+  expect_s3_class(err, "cuplyr_error_backend_no_driver")
+  expect_match(conditionMessage(err), "Install the NVIDIA driver", fixed = TRUE)
+  expect_no_match(conditionMessage(err), "CUDA 1", fixed = TRUE)
+  expect_no_match(conditionMessage(err), "580.65.06", fixed = TRUE)
+})
+
+test_that("the driver version is read from the kernel module's report, NA when there is none", {
+  dir <- withr::local_tempdir("p180s-")
+  f <- file.path(dir, "version")
+  writeLines(c(
+    "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  580.95.05  Release Build  (dvs-builder@U16-I1-N08-12-1)  Sat Sep 20 00:00:00 UTC 2025",
+    "GCC version:  gcc version 14.2.1 20250207 (GCC)"
+  ), f)
+  expect_identical(cuplyr_nvidia_driver_version(f), "580.95.05")
+  writeLines("NVRM version: NVIDIA UNIX x86_64 Kernel Module  535.104.05  Sat Aug 19 01:15:15 UTC 2023", f)
+  expect_identical(cuplyr_nvidia_driver_version(f), "535.104.05")
+  writeLines("something else", f)
+  expect_true(is.na(cuplyr_nvidia_driver_version(f)))
+  expect_true(is.na(cuplyr_nvidia_driver_version(file.path(dir, "absent"))))
 })

@@ -17,7 +17,8 @@
 #
 # Seams the acceptance tests replace: cuplyr_runtime_lock_dir(), cuplyr_platform(),
 # cuplyr_download_file() and cuplyr_child_load(). #180's loader (R/binding.R)
-# adds cuplyr_package_binding_path() and cuplyr_dyn_load().
+# adds cuplyr_package_binding_path(), cuplyr_dyn_load(),
+# cuplyr_nvidia_driver_version() and, here, cuplyr_glibc_probe().
 
 # NEEDED entries a runtime library may have without bundling them.
 cuplyr_system_allowlist <- c(
@@ -45,14 +46,9 @@ cuplyr_platform <- function() {
 # on the load path.
 .cuplyr_memo <- new.env(parent = emptyenv())
 
-# The glibc version, "2.35", or NA_character_. Asked from the system once per
-# session (a subprocess), since the load path asks every time something needs the
-# GPU while nothing is installed.
-cuplyr_glibc_version <- function() {
-  if (!is.null(.cuplyr_memo$glibc)) {
-    return(.cuplyr_memo$glibc)
-  }
-  glibc <- NA_character_
+# What the system says of its C library: getconf's answer, else the lines of
+# `ldd --version`; character() when neither runs. A seam.
+cuplyr_glibc_probe <- function() {
   out <- character()
   if (nzchar(Sys.which("getconf"))) {
     out <- suppressWarnings(tryCatch(
@@ -65,14 +61,28 @@ cuplyr_glibc_version <- function() {
       system2("ldd", "--version", stdout = TRUE, stderr = FALSE),
       error = function(e) character()
     ))
-    out <- utils::head(out[grepl("glibc", out, ignore.case = TRUE)], 1L)
   }
-  version <- regmatches(out, regexpr("[0-9]+\\.[0-9]+", out))
-  if (length(out) > 0L && grepl("glibc", out[[1L]], ignore.case = TRUE) && length(version) > 0L) {
-    glibc <- version[[1L]]
+  out
+}
+
+# The glibc version, "2.35", or NA_character_. Asked from the system once per
+# session (a subprocess), since the load path asks every time something needs the
+# GPU while nothing is installed. Only an answer is kept: a probe that failed
+# (NA) is asked again.
+cuplyr_glibc_version <- function() {
+  if (!is.null(.cuplyr_memo$glibc)) {
+    return(.cuplyr_memo$glibc)
   }
-  .cuplyr_memo$glibc <- glibc
-  glibc
+  # getconf says "glibc 2.35"; ldd "ldd (Ubuntu GLIBC 2.35-0ubuntu3) 2.35" or
+  # "ldd (GNU libc) 2.35", and musl's ldd names musl
+  out <- cuplyr_glibc_probe()
+  line <- utils::head(out[grepl("glibc|GNU libc", out, ignore.case = TRUE)], 1L)
+  version <- regmatches(line, regexpr("[0-9]+\\.[0-9]+", line))
+  if (length(version) == 0L) {
+    return(NA_character_)
+  }
+  .cuplyr_memo$glibc <- version[[1L]]
+  version[[1L]]
 }
 
 # One download attempt; the caller retries and checks the file. download.file()
