@@ -1071,8 +1071,18 @@ the ALTREP registration are unchanged) and loaded by the package at the first GP
   old_driver,corrupt,system_library,libcudf_conflict}` (all also `cuplyr_binding_error`), each
   message naming the fix. Failures before any `dyn.load` are re-checked on every call; those
   after one are kept in `.cuplyr_binding$failure` (no second dlopen). `.cuplyr_binding` holds
-  `loaded`, `path`, `source` and `error`; `cuplyr_resolve_binding()` finds the source without
-  loading (`cuplyr_backend_info()$binding_source`). The tools export
+  `loaded`, `path`, `source`, `error` and `failure`. The rule for who reads what: the loader's
+  decisions before any `dyn.load` are `cuplyr_backend_plan()` (`cuplyr_resolve_binding()`, the
+  libcudf conflict, the runtime's load order; read-only); `cuplyr_backend_load()` fails with
+  the plan's `problem` exactly. Every report (`cuplyr_backend_info()`, `check_deps()`,
+  `verify_installation()`, `diagnostics()`) reads only `cuplyr_backend_state()` (loaded, else
+  the failure kept for the session, else the plan's problem; `load = TRUE` first tries to
+  load), so it can't disagree with the loader. `gpu_details()`, `show_gpu()` and `.onAttach`
+  use the loader's own condition. A driver that reports CUDA version 0 after the binding
+  loaded (the CUDA 13 runtime libraries load without `libcuda.so.1`) is refused by
+  `cuplyr_check_loaded()` as `no_driver`, after the routines, R version and libcudf pin
+  were checked. `cuplyr_elf_dynamic()` opens files through `cuplyr_open_binary()`, which
+  turns R's warning into the error (the file and the cause named, nothing printed). The tools export
   `CUPLYR_BINDING=<worktree>/inst/binding/cuplyr.so` from `tools/lib.sh`, so every tool and
   child process runs the worktree's own build. Tests: `skip_if_no_gpu()` /
   `skip_if_no_binding()` load the backend on first use.

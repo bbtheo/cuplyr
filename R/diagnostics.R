@@ -23,8 +23,9 @@
 #'     a `WARNING` line when either version is older than 26.02, the oldest
 #'     libcudf cuplyr supports.
 #'   * `binding_source`: where the GPU binding came from (`"CUPLYR_BINDING"`,
-#'     `"package"` or `"managed"`, see [cuplyr_backend_info()]), `NA` when none
-#'     is loaded; `cuplyr_so_path` is its file, or why there is none. For a
+#'     `"package"` or `"managed"`, see [cuplyr_backend_info()]): the binding in
+#'     use, else the one the next load would use, `NA` when there is none;
+#'     `cuplyr_so_path` is its file, or why there is none. For a
 #'     libcudf in the managed runtime, `libcudf_loaded_version` is the
 #'     version the runtime lock pins, since the runtime ships no headers.
 #'   * `memory`: a list with `available`, the memory `resource` (`"async"`,
@@ -207,19 +208,7 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
 
   # -- Redaction --
   if (redact) {
-    home <- Sys.getenv("HOME", "~")
-    user <- Sys.info()[["user"]]
-    redact_path <- function(x) {
-      if (is.na(x) || !is.character(x)) return(x)
-      # useBytes: a path with non-UTF-8 bytes must not make gsub() fail.
-      # An empty HOME is skipped (gsub() refuses an empty pattern), and so is
-      # HOME = "/" (it would turn every "/" into "~").
-      if (nzchar(home) && home != "/") {
-        x <- gsub(home, "~", x, fixed = TRUE, useBytes = TRUE)
-      }
-      if (nzchar(user)) x <- gsub(user, "<user>", x, fixed = TRUE, useBytes = TRUE)
-      x
-    }
+    redact_path <- cuplyr_redactor()
     # every character value, however nested (a new field can't leak)
     redact_all <- function(x) {
       if (is.character(x)) {
@@ -487,5 +476,28 @@ to_json <- function(x) {
     sprintf("%.15g", as.numeric(x))
   } else {
     paste0('"', json_escape(as.character(x)), '"')
+  }
+}
+
+# The function that redacts one string: HOME (and what it resolves to, longest
+# first) becomes "~", and the user name becomes "<user>" where it is a path
+# segment (a "/" on at least one side, so a short name leaves version strings,
+# option names and the GPU name alone). useBytes: a path with non-UTF-8 bytes
+# must not make gsub() fail. An empty HOME is skipped (gsub() refuses an empty
+# pattern), and so is HOME = "/" (it would turn every "/" into "~").
+cuplyr_redactor <- function(home = Sys.getenv("HOME", "~"), user = Sys.info()[["user"]]) {
+  homes <- unique(c(home, normalizePath(home, mustWork = FALSE)))
+  homes <- homes[nzchar(homes) & homes != "/" & !is.na(homes)]
+  homes <- homes[order(nchar(homes), decreasing = TRUE)]
+  segment <- "[A-Za-z0-9._-]"
+  pattern <- if (!is.na(user) && nzchar(user)) {
+    name <- gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", user)
+    paste0("(?<!", segment, ")", name, "(?=/)|(?<=/)", name, "(?!", segment, ")")
+  }
+  function(x) {
+    if (is.na(x) || !is.character(x)) return(x)
+    for (h in homes) x <- gsub(h, "~", x, fixed = TRUE, useBytes = TRUE)
+    if (!is.null(pattern)) x <- gsub(pattern, "<user>", x, perl = TRUE, useBytes = TRUE)
+    x
   }
 }

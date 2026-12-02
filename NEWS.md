@@ -54,9 +54,9 @@
 * The C++ is no longer compiled when the package is installed. The package is
   pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or
   libcudf), and the GPU code is a separate library, `cuplyr.so`, built from
-  `inst/binding/` and loaded when cuplyr loads. Without it the package still
-  loads and `has_gpu()` is `FALSE`, and a call that needs the GPU says that
-  the binding is missing and where it looked. For development, `CUPLYR_BINDING`
+  `inst/binding/` and loaded at the first GPU call (#180). Without it the package
+  still loads and `has_gpu()` is `FALSE`, and a call that needs the GPU says
+  that the binding is missing and what to do. For development, `CUPLYR_BINDING`
   names the library to load, and a library whose routines don't match the
   package's list of them is refused with the differing routines named.
   `install_cuplyr(method = "conda")`, `install_cuplyr(method = "system")` and

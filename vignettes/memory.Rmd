@@ -74,8 +74,9 @@ middle of a pipeline. The older measurement at the end shows the cost.
 
 ## Switching resources
 
-cuplyr picks the resource when the package loads, one per R process. Set the
-option before `library(cuplyr)`, and restart R to change it.
+cuplyr picks the resource at the first GPU call (`library(cuplyr)` is one),
+one per R process. Set the option before `library(cuplyr)`, and restart R to
+change it.
 
 | What | Option | Environment variable |
 |---|---|---|
