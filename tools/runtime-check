@@ -47,8 +47,9 @@ and summarise equal to dplyr's), then, in one hold of the GPU lock:
 
 Only the binding of this machine's R minor version is checked. Both baselines
 are read from the main checkout (scratchpad/perf_baseline.json and
-scratchpad/conformance_baseline.tsv, else scratchpad/parity/conformance_baseline.tsv):
-the script compares and reports, it never records or ratchets one.
+scratchpad/parity/conformance_baseline.tsv): the script compares and reports,
+it never records or ratchets one. A baseline a selected step needs but that is
+missing is an error for a real run; --dry-run only notes it.
 
 options:
   --out DIR            where everything goes: the exported tree, the mirror, the
@@ -332,7 +333,7 @@ step_conformance() {
     record conformance FAIL "the harness exited $rc, see conformance.log"
     return 1
   fi
-  (cd "$tree" && scrubbed "$cache" Rscript "$out/r/compare-conformance.R" "$tree" "$conf_baseline_used" \
+  (cd "$tree" && scrubbed "$cache" Rscript "$out/r/compare-conformance.R" "$tree" "$conf_baseline" \
       "$out/conformance.tsv" "$out/conformance-regressions.txt") > "$out/conformance-compare.log" 2>&1
   rc=$?
   local summary
@@ -486,11 +487,7 @@ fi
 
 # baselines of the main checkout, read only
 perf_baseline="$CUPLYR_MAIN/scratchpad/perf_baseline.json"
-conf_baseline="$CUPLYR_MAIN/scratchpad/conformance_baseline.tsv"
-conf_baseline_used="$conf_baseline"
-if [[ ! -f $conf_baseline && -f $CUPLYR_PARITY_DIR/conformance_baseline.tsv ]]; then
-  conf_baseline_used="$CUPLYR_PARITY_DIR/conformance_baseline.tsv"
-fi
+conf_baseline="$CUPLYR_PARITY_DIR/conformance_baseline.tsv"
 
 wants() { [[ " $steps " == *" $1 "* ]]; }
 
@@ -500,7 +497,7 @@ if wants upgrade && ((!have_prev)); then upgrade_skipped=1; steps="${steps/upgra
 
 missing_baseline=""
 if wants perf && [[ ! -f $perf_baseline ]]; then missing_baseline="the perf baseline $perf_baseline"; fi
-if wants conformance && [[ ! -f $conf_baseline_used ]]; then
+if wants conformance && [[ ! -f $conf_baseline ]]; then
   missing_baseline="${missing_baseline:+$missing_baseline and }the conformance baseline $conf_baseline"
 fi
 
@@ -520,7 +517,6 @@ print_plan() {
   echo "cache $out_abs/cache"
   echo "perf-baseline $perf_baseline"
   echo "conformance-baseline $conf_baseline"
-  if [[ $conf_baseline_used != "$conf_baseline" ]]; then echo "conformance-baseline-used $conf_baseline_used"; fi
   if ((have_prev)); then
     echo "previous tree ${prev_ref:-the candidate tree} lock ${prev_lock_abs:-inst/runtime of ${prev_ref}} mirror ${prev_mirror_abs:-the URLs in its lock}"
   else
@@ -677,7 +673,7 @@ fi
   printf 'cache=%q\n' "$cache"
   printf 'steps=%q\n' "$steps"
   printf 'perf_baseline=%q\n' "$perf_baseline"
-  printf 'conf_baseline_used=%q\n' "$conf_baseline_used"
+  printf 'conf_baseline=%q\n' "$conf_baseline"
   printf 'prev_tree=%q\n' "$prev_tree"
   printf 'prev_lock=%q\n' "$prev_lock"
 } > "$out/plan.env"
