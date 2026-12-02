@@ -27,6 +27,10 @@
 #include <cudf/search.hpp>
 #include <cudf/types.hpp>
 
+#include <cudf/utilities/default_stream.hpp>
+
+#include <cuda_runtime.h>
+
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -83,6 +87,8 @@ inline void unsign_zero_sum(std::unique_ptr<cudf::column>& col) {
 // k-row (or scalar) result (overflowed_sum_rows()); the n-row rescan happens only after an overflow.
 constexpr double kSumScaleDown = 0x1p-31;
 constexpr double kSumScaleUp = 0x1p31;
+// Results up to this many rows are checked on the host (overflowed_sum_rows()).
+constexpr cudf::size_type kSumHostCheckRows = 65536;
 
 // BOOL8 mask of the rows of a FLOAT64 sum that are +-Inf or NaN, or nullptr when
 // there is none (or the column isn't FLOAT64). Normal path: one SUM reduction of
@@ -94,6 +100,23 @@ constexpr double kSumScaleUp = 0x1p31;
 // never a wrong result.
 inline std::unique_ptr<cudf::column> overflowed_sum_rows(cudf::column_view const& sum) {
     if (sum.type().id() != cudf::type_id::FLOAT64 || sum.size() == 0) return nullptr;
+    // A small result (a grouped summarise at a few thousand groups) is cheaper to
+    // read whole than to reduce: one copy and one sync, no kernels or temp storage.
+    // Any non-finite value (also the garbage under a null row) takes the device
+    // path below, which stays the source of truth.
+    if (sum.size() <= kSumHostCheckRows) {
+        std::vector<double> host(static_cast<size_t>(sum.size()));
+        auto stream = cudf::get_default_stream();
+        if (cudaMemcpyAsync(host.data(), sum.data<double>(), host.size() * sizeof(double),
+                            cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess &&
+            cudaStreamSynchronize(stream.get()) == cudaSuccess) {
+            bool all_finite = true;
+            for (double v : host) {
+                if (!std::isfinite(v)) { all_finite = false; break; }
+            }
+            if (all_finite) return nullptr;
+        }
+    }
     auto total = cudf::reduce(sum, *cudf::make_sum_aggregation<cudf::reduce_aggregation>(),
                               sum.type());
     auto* t = static_cast<cudf::numeric_scalar<double>*>(total.get());
