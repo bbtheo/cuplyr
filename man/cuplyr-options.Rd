@@ -14,6 +14,7 @@
 \alias{cuplyr.check_schema_cache}
 \alias{cuplyr.parquet_pushdown}
 \alias{cuplyr.topk_path}
+\alias{cuplyr.install_lock_timeout}
 \alias{cuplyr_options}
 \title{cuplyr options}
 \usage{
@@ -65,6 +66,9 @@ Parquet files without projection and predicate pushdown. See
 \code{\link[=read_parquet_gpu]{read_parquet_gpu()}}.
 \item \code{cuplyr.roll_median} (\code{CUPLYR_ROLL_MEDIAN}): \code{"exact"} (the default) or
 \code{"frollmedian"}, the engine of \code{\link[=roll_median]{roll_median()}}.
+\item \code{cuplyr.install_lock_timeout}: the number of seconds \code{\link[=cuplyr_install]{cuplyr_install()}}
+and \code{\link[=cuplyr_cache_clean]{cuplyr_cache_clean()}} wait for another install's lock before giving
+up, one positive number. The default is 3600.
 }
 
 The memory options are read once, when cuplyr is loaded: changing them

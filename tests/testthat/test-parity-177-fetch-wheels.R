@@ -480,10 +480,10 @@ test_that("without --no-patchelf a lock with no patchelf tool row is an error", 
 # --- the shipped lock ------------------------------------------------------------
 
 p177_real_lock <- function() {
-  path <- normalizePath(file.path(testthat::test_path("..", ".."), "tools", "binding",
-                                  "wheels-linux-x86_64.tsv"), mustWork = FALSE)
+  path <- normalizePath(file.path(testthat::test_path("..", ".."), "inst", "runtime",
+                                  "linux-x86_64.tsv"), mustWork = FALSE)
   p177_skip_unless_checkout()
-  if (!file.exists(path)) stop("tools/binding/wheels-linux-x86_64.tsv is missing")
+  if (!file.exists(path)) stop("inst/runtime/linux-x86_64.tsv is missing")
   utils::read.delim(path, colClasses = "character", quote = "")
 }
 
