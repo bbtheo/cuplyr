@@ -40,6 +40,7 @@ ci51_leaf_actions <- c(
   "actions/cache/save",
   "actions/upload-artifact",
   "actions/download-artifact",
+  "actions/attest",
   "r-lib/actions/setup-r",
   "r-lib/actions/setup-pandoc",
   "prefix-dev/setup-pixi",
@@ -48,6 +49,7 @@ ci51_leaf_actions <- c(
 
 # Composite actions and every action their steps reference.
 ci51_composite_actions <- list(
+  "actions/attest-build-provenance" = c("actions/attest"),
   "r-lib/actions/setup-r-dependencies" = c(
     "actions/cache",
     "actions/cache/restore",
