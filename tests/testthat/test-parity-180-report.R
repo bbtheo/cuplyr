@@ -69,7 +69,7 @@ test_that("diagnostics() takes the libcudf version of a managed runtime from the
              file.path(lock_dir, "runtime.dcf"))
   hex <- function(ch) strrep(ch, 64L)
   rows <- data.frame(
-    role = c("runtime", "runtime"), component = c("cudf", "rmm"),
+    role = c("runtime", "runtime"), component = c("libcudf", "librmm"),
     package = c("libcudf-cu13", "librmm-cu13"), version = c("26.10.2", "26.10.0"),
     filename = c("libcudf.whl", "librmm.whl"),
     url = c("file:///nonexistent/libcudf.whl", "file:///nonexistent/librmm.whl"),

@@ -72,7 +72,7 @@ p180_lock <- function(r_versions = p180_minor(), rapids = "26.10.2", cuda = "13.
                "Platforms: linux-x86_64"),
              file.path(dir, "runtime.dcf"))
   rows <- data.frame(
-    role = "runtime", component = "cudf", package = "libcudf-cu13", version = rapids,
+    role = "runtime", component = "libcudf", package = "libcudf-cu13", version = rapids,
     filename = "libcudf_cu13-fake.whl", url = "file:///nonexistent/libcudf_cu13-fake.whl",
     size = "400000000", sha256 = p180_hex("a"),
     members = paste0("libcudf/lib64/libcudf.so=", p180_hex("b")),
