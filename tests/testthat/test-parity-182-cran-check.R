@@ -150,7 +150,7 @@ p182_log <- function(incoming = p182_incoming_note(), ffc = p182_ffc_note(),
 
 # --- The workflow ---
 
-test_that("the install-matrix workflow is gone and no workflow builds against RAPIDS", {
+test_that("the install-matrix workflow is gone and no workflow but binding.yaml builds against RAPIDS", {
   root <- p182_root()
   wf_dir <- file.path(root, ".github", "workflows")
   expect_false(file.exists(file.path(wf_dir, "install-matrix.yml")))
@@ -158,8 +158,14 @@ test_that("the install-matrix workflow is gone and no workflow builds against RA
   expect_true(length(files) >= 1L)
   for (f in files) {
     code <- p182_workflow_code(f)
-    for (word in c("pixi", "conda", "install.sh", "cuda", "rapids", "cudf",
-                   "nvidia", "CUPLYR_BINDING")) {
+    words <- c("pixi", "conda", "install.sh", "cuda", "rapids", "cudf", "nvidia", "CUPLYR_BINDING")
+    # binding.yaml builds the binding against the locked RAPIDS and CUDA wheels
+    # on purpose (#181), and names them in its release notes; it still uses no
+    # pixi, conda or install.sh
+    if (basename(f) == "binding.yaml") {
+      words <- setdiff(words, c("cuda", "rapids", "cudf", "nvidia"))
+    }
+    for (word in words) {
       expect_false(grepl(word, code, ignore.case = TRUE, fixed = FALSE),
                    label = sprintf("%s mentions '%s'", basename(f), word))
     }
