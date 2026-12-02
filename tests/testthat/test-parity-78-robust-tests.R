@@ -291,9 +291,21 @@ p78_other_launchers <- list(
   c("test-bench-32-fragment.R", "mr32f_skip_unless_child_fits")
 )
 
+# Other processx::run() callers, with why they don't need gpu_child_r(): none of
+# them holds device memory the child could be waiting for.
+p78_process_allow <- c(
+  "test-parity-185-runtime-check.R :: p185_run" =
+    "bash, running tools/runtime-check --help or --dry-run: no R, no GPU",
+  "test-parity-185-runtime-check.R :: tools/runtime-check is an executable bash script that parses" =
+    "bash -n and git: no R, no GPU",
+  "test-parity-185-runtime-check.R :: p185_managed_run" =
+    "a runner that refuses before it runs any test; the child holds only its own CUDA context"
+)
+
 test_that("every child R process in the tests is started by gpu_child_r()", {
   found <- p78_scan(p78_process_tags)
-  expect_identical(found, "helper-memory.R :: gpu_child_r")
+  expect_identical(sort(setdiff(found, names(p78_process_allow))), "helper-memory.R :: gpu_child_r")
+  expect_identical(sort(setdiff(names(p78_process_allow), found)), character(0))
 })
 
 test_that("GPU children started by quarto or the benchmark drivers free this process's memory first", {
