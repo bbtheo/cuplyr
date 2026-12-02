@@ -227,13 +227,16 @@ if (!isTRUE(eq)) fail("group_by + summarise differs from dplyr: ", paste(eq, col
 # linker was told to bind symbols locally, say) sets its tracking adaptor and its
 # pool in a map libcudf never reads: everything libcudf allocates then bypasses
 # them, and the suite fails in places that look unrelated (memory accounting, the
-# out-of-memory retry, timings). A parquet write allocates only inside libcudf, so
-# the bytes the tracking window sees must cover the table it wrote.
+# out-of-memory retry, timings). A parquet write allocates only inside libcudf (the
+# table is on the device already), so the bytes the tracking window sees must cover
+# the table it wrote: about 29 MB for the 6.4 MB table here, and none when the two
+# do not share the resource.
 n <- 200000L
 set.seed(1)
 wide <- as.data.frame(replicate(4L, runif(n), simplify = FALSE), col.names = paste0("d", 1:4))
 path <- tempfile(fileext = ".parquet")
-tracked <- ns$gpu_alloc_tracking(ns$write_parquet_gpu(ns$tbl_gpu(wide, lazy = FALSE), path))
+gtab <- ns$tbl_gpu(wide, lazy = FALSE)  # uploaded by the binding itself: outside the window
+tracked <- ns$gpu_alloc_tracking(ns$write_parquet_gpu(gtab, path))
 unlink(path)
 table_bytes <- n * 4 * 8
 cat(sprintf("parquet write: %.0f bytes allocated inside libcudf, table %.0f bytes\n",
