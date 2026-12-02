@@ -101,7 +101,7 @@ local({
     if (is.null(names(r))) return(as.integer(r[[1L]]))
     as.integer(if (step %in% names(r)) r[[step]] else defaults$reps[[step]])
   }
-  # Byte columns are read back as double (mr_read_csv), whatever their values.
+  # Each column is read back with its declared type (mr_csv_types), whatever its values.
   read_csv <- function(f) mr_read_csv(out(f))
   # Rows are only ever appended; the columns must match what is there.
   append_csv <- function(d, f) mr_append_csv(d, out(f))

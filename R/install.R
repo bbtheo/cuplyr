@@ -34,7 +34,7 @@
 #' 3. If CUDA and cuDF are already available, use system
 #'
 #' **pixi**: Runs `pixi run install` which handles everything.
-#' Requires [pixi](https://pixi.sh) to be installed.
+#' Requires [pixi](https://pixi.prefix.dev/) to be installed.
 #'
 #' **conda**: Installs RAPIDS 26.10 for CUDA 13, with the CUDA compiler and
 #' headers, into a conda environment, then configures and builds cuplyr
@@ -136,7 +136,7 @@ detect_install_method <- function(src_dir = ".", verbose = FALSE) {
     "Could not auto-detect install method.\n",
     "No pixi, conda/mamba, or system CUDA+cuDF found.\n\n",
     "Options:\n",
-    "  1. Install pixi: curl -fsSL https://pixi.sh/install.sh | bash\n",
+    "  1. Install pixi: curl -fsSL https://pixi.prefix.dev/install.sh | bash\n",
     "  2. Install mamba: https://mamba.readthedocs.io/\n",
     "  3. Install CUDA + cuDF manually, then: install_cuplyr(method = 'system')\n",
     call. = FALSE

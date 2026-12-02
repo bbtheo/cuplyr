@@ -57,7 +57,7 @@ test_that("a row above 2^31 - 1 bytes appended later leaves the earlier rows ide
   for (col in mr219_byte_cols) expect_type(runs2[[col]], "double")
   expect_identical(runs2[seq_len(2), names(runs)], runs)
   expect_identical(runs2$gpu_used_bytes_after[3], big)
-  # the other columns keep read.csv()'s own types
+  # the other columns have the types mr_csv_types() declares for their names
   expect_type(runs2$run, "integer")
   expect_type(runs2$config, "character")
   expect_type(runs2$load1, "double")
@@ -105,7 +105,7 @@ test_that("mr_read_csv() gives NULL for a missing file and mr_append_csv() keeps
   expect_identical(sum(grepl("^\"?run\"?,", lines)), 1L)
   # a later version's columns are refused, and the file is left as it was
   other <- mr219_run(3L, 1e9)
-  other$extra <- 1
+  other$rep <- 1L
   expect_error(mr$mr_append_csv(other, f), "columns")
   expect_identical(readLines(f), lines)
 })

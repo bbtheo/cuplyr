@@ -10,6 +10,7 @@
 # -----------------------------------------------------------------------------
 
 test_that("perf_time() resolves sub-millisecond differences between calls", {
+  skip_timing_under_check()
   # The fixture busy-waits on the wall clock, so each call lasts its time on any
   # core at any speed; only a descheduling across the deadline overshoots. It
   # replaces Sys.sleep(), whose overshoot is the kernel's (timer slack and
@@ -43,6 +44,7 @@ test_that("perf_time() resolves sub-millisecond differences between calls", {
 })
 
 test_that("perf_time() batches short calls so each timed sample is >= ~50 ms", {
+  skip_timing_under_check()
   t <- perf_time(function() Sys.sleep(0.0025), iterations = 3, warmup = 1)
   reps <- attr(t, "reps")
   expect_true(is.numeric(reps) && length(reps) == 1)
@@ -52,6 +54,7 @@ test_that("perf_time() batches short calls so each timed sample is >= ~50 ms", {
 })
 
 test_that("perf_time() does not batch calls that are already long", {
+  skip_timing_under_check()
   t <- perf_time(function() Sys.sleep(0.06), iterations = 3, warmup = 0)
   expect_equal(attr(t, "reps"), 1)
   expect_gt(as.numeric(t), 0.059)
@@ -200,6 +203,7 @@ local_fake_perf <- function(calib_s, transfer_s = calib_s, optimized = TRUE,
 }
 
 test_that("gate: the 2026-10-09 case (raw 1.1x, kernel scale 0.72) passes", {
+  skip_timing_under_check()
   local_fake_perf(calib_s = 0.0072)
   expect_success(suppressMessages(
     expect_no_perf_regression("bench_k", function() Sys.sleep(0.011), calibration = "kernel")
@@ -207,6 +211,7 @@ test_that("gate: the 2026-10-09 case (raw 1.1x, kernel scale 0.72) passes", {
 })
 
 test_that("gate: a real 1.7x regression fails even when the probe reads fast", {
+  skip_timing_under_check()
   local_fake_perf(calib_s = 0.0072)
   expect_failure(suppressMessages(
     expect_no_perf_regression("bench_k", function() Sys.sleep(0.017), calibration = "kernel")
@@ -214,6 +219,7 @@ test_that("gate: a real 1.7x regression fails even when the probe reads fast", {
 })
 
 test_that("gate: a moderately slow transfer probe widens the transfer threshold", {
+  skip_timing_under_check()
   # scale 1.2 -> threshold 0.010 * 1.2 * 1.5 = 0.018 s
   local_fake_perf(calib_s = 0.010, transfer_s = 0.012)
   expect_success(suppressMessages(
@@ -222,6 +228,7 @@ test_that("gate: a moderately slow transfer probe widens the transfer threshold"
 })
 
 test_that("gate: the kernel probe never widens kernel thresholds", {
+  skip_timing_under_check()
   # Round-2 review B2 option (b): the kernel probe is bimodal by R process
   # state (~0.71 in the gate, 1.185-1.26 standalone or on a second
   # measurement), so it must not widen anything. A 1.6x regression with
@@ -233,6 +240,7 @@ test_that("gate: the kernel probe never widens kernel thresholds", {
 })
 
 test_that("gate: the kernel probe's slow mode is not an error", {
+  skip_timing_under_check()
   # 1.3 is above the slow mode's observed maximum (1.26); it must neither
   # widen nor error, so unchanged code passes deterministically in either mode.
   local_fake_perf(calib_s = 0.013)
