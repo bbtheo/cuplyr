@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# check-rows --minors "4.3 4.4 4.5 4.6" --source-sha256 H --artifacts DIR [--out FILE] [--platform P]
+#
+# Checks the four builds of a binding release before anything is published: DIR
+# holds the downloaded workflow artifacts, one directory per R minor, each with
+# the row (binding.tsv, one line, no header) and the zip it describes. The
+# rows must be:
+#
+#   - one per R minor of --minors, and no others (a minor twice, missing or
+#     extra is an error)
+#   - all for the platform P (default linux-x86_64), for the one source sha256 H
+#     (the hash of inst/binding/ the lockfile pull request will have to match)
+#     and for one cuplyr version
+#   - each described by the zip in its own artifact: the row's file name, size
+#     and sha256 are the zip's; and DIR holds no zip that no row describes
+#
+# On success the rows, sorted by R minor, go to FILE (or stdout) as one file
+# merge-rows takes. On a failure every reason is printed on stderr, nothing is
+# written, and the exit status is 1. Needs sha256sum.
+set -euo pipefail
+
+die() { echo "check-rows: error: $*" >&2; exit 1; }
+
+minors=""; src=""; dir=""; out=""; platform="linux-x86_64"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --minors|--source-sha256|--artifacts|--out|--platform)
+            [ $# -ge 2 ] || die "$1 needs a value"
+            case "$1" in
+                --minors) minors="$2" ;;
+                --source-sha256) src="$2" ;;
+                --artifacts) dir="$2" ;;
+                --out) out="$2" ;;
+                --platform) platform="$2" ;;
+            esac
+            shift 2 ;;
+        -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
+[ -n "$minors" ] || die "--minors is required"
+for m in $minors; do [[ "$m" =~ ^[0-9]+\.[0-9]+$ ]] || die "--minors must list R minors such as 4.6, not '$m'"; done
+[[ "$src" =~ ^[0-9a-f]{64}$ ]] || die "--source-sha256 must be 64 lower-case hex digits"
+[ -n "$dir" ] && [ -d "$dir" ] || die "--artifacts must name a directory"
+command -v sha256sum >/dev/null || die "sha256sum is required"
+
+problems=()
+rows=""           # the rows, one per line
+nrows=0
+declare -A seen_minor=()
+versions=""
+expected_zips=0
+
+shopt -s nullglob
+rowfiles=("$dir"/*/binding.tsv)
+[ "${#rowfiles[@]}" -gt 0 ] || die "$dir holds no */binding.tsv"
+
+for rowfile in "${rowfiles[@]}"; do
+    art="$(dirname "$rowfile")"
+    name="$(basename "$art")"
+    lines=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        [ -z "$line" ] || lines+=("$line")
+    done < "$rowfile"
+    if [ "${#lines[@]}" -ne 1 ]; then
+        problems+=("$name/binding.tsv has ${#lines[@]} rows; each artifact holds exactly one")
+        continue
+    fi
+    row="${lines[0]}"
+    # split at every tab: `IFS=$'\t' read` would take a run of tabs for one
+    # separator and so hide an empty field
+    fields=()
+    rest="$row"
+    while [[ "$rest" == *$'\t'* ]]; do
+        fields+=("${rest%%$'\t'*}")
+        rest="${rest#*$'\t'}"
+    done
+    fields+=("$rest")
+    if [ "${#fields[@]}" -ne 9 ]; then
+        problems+=("$name/binding.tsv: the row does not have nine tab-separated fields (it has ${#fields[@]})")
+        continue
+    fi
+    empty=""
+    for i in "${!fields[@]}"; do
+        [ -n "${fields[$i]}" ] || empty+=" $((i + 1))"
+    done
+    if [ -n "$empty" ]; then
+        problems+=("$name/binding.tsv: field(s)$empty of the row are empty")
+        continue
+    fi
+    f_platform="${fields[0]}"; f_minor="${fields[1]}"; f_version="${fields[2]}"; f_src="${fields[3]}"
+    f_file="${fields[4]}"; f_size="${fields[6]}"; f_sha="${fields[7]}"
+    rows+="$row"$'\n'
+    nrows=$((nrows + 1))
+
+    [ "$f_platform" = "$platform" ] || problems+=("$name: the row is for platform '$f_platform', not $platform")
+    if [ -n "${seen_minor[$f_minor]:-}" ]; then
+        problems+=("$name: a second row for R $f_minor (also in ${seen_minor[$f_minor]})")
+    fi
+    seen_minor[$f_minor]="$name"
+    [ "$f_src" = "$src" ] || problems+=("$name: the row is for binding source $f_src, not $src")
+    case " $versions " in *" $f_version "*) ;; *) versions+="$f_version " ;; esac
+
+    # the zip of the row, in the row's own artifact
+    zip="$art/$f_file"
+    if [ ! -f "$zip" ]; then
+        problems+=("$name: the row names $f_file, which is not in the artifact")
+        continue
+    fi
+    expected_zips=$((expected_zips + 1))
+    actual_size="$(stat -c %s "$zip")"
+    actual_sha="$(sha256sum "$zip" | cut -d' ' -f1)"
+    [ "$actual_size" = "$f_size" ] || problems+=("$name: the row says $f_file is $f_size bytes, it is $actual_size")
+    [ "$actual_sha" = "$f_sha" ] || problems+=("$name: the row says $f_file has sha256 $f_sha, it has $actual_sha")
+done
+
+# exactly the minors asked for
+got="$(for m in "${!seen_minor[@]}"; do echo "$m"; done | LC_ALL=C sort -V | tr '\n' ' ')"
+want="$(for m in $minors; do echo "$m"; done | LC_ALL=C sort -V | tr '\n' ' ')"
+[ "$got" = "$want" ] || problems+=("expected one row each for R ${want% }, found R ${got% }")
+
+# one cuplyr version
+[ "$(wc -w <<<"$versions")" -le 1 ] || problems+=("the rows are for different cuplyr versions: ${versions% }")
+
+# one zip per row, and no other
+nzips="$(find "$dir" -type f -name '*.zip' | wc -l)"
+[ "$nzips" -eq "$nrows" ] || problems+=("$dir holds $nzips zips for $nrows rows")
+
+if [ "${#problems[@]}" -gt 0 ]; then
+    for p in "${problems[@]}"; do echo "check-rows: $p" >&2; done
+    exit 1
+fi
+
+sorted="$(printf '%s' "$rows" | LC_ALL=C sort -s -t "$(printf '\t')" -k2,2V)"
+if [ -n "$out" ]; then
+    printf '%s\n' "$sorted" > "$out"
+else
+    printf '%s\n' "$sorted"
+fi
+echo "check-rows: $nrows rows for R ${want% } ok (binding source $src, cuplyr ${versions% })" >&2

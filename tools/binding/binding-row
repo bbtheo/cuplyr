@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# binding-row --zip Z --r-version X.Y --cuplyr-version V --source-sha256 H \
+#             --url-base https://.../releases/download/<tag> [--platform P]
+#
+# Prints the one row of inst/runtime/binding.tsv that describes the binding zip
+# Z (no header line): nine tab-separated fields,
+#
+#   platform  r_version  cuplyr_version  source_sha256  filename  url  size  sha256  members
+#
+# filename is the zip's name, url is <url-base>/<filename>, size and sha256 are
+# the zip's, members is `cuplyr.so=<sha256 of the member>`, which is what
+# cuplyr_install() checks after it unpacks the zip. Refuses a zip that holds no
+# cuplyr.so, an R version that is not X.Y, a source hash that is not 64 hex
+# digits and a URL base that is not https://. Needs unzip and sha256sum.
+set -euo pipefail
+
+die() { echo "binding-row: error: $*" >&2; exit 1; }
+
+zip=""; rver=""; cver=""; src=""; base=""; platform="linux-x86_64"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --zip|--r-version|--cuplyr-version|--source-sha256|--url-base|--platform)
+            [ $# -ge 2 ] || die "$1 needs a value"
+            case "$1" in
+                --zip) zip="$2" ;;
+                --r-version) rver="$2" ;;
+                --cuplyr-version) cver="$2" ;;
+                --source-sha256) src="$2" ;;
+                --url-base) base="$2" ;;
+                --platform) platform="$2" ;;
+            esac
+            shift 2 ;;
+        -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
+[ -n "$zip" ] && [ -f "$zip" ] || die "--zip must name an existing file"
+[[ "$rver" =~ ^[0-9]+\.[0-9]+$ ]] || die "--r-version must be an R minor version such as 4.6, not '$rver'"
+[[ "$cver" =~ ^[A-Za-z0-9._+-]+$ ]] || die "--cuplyr-version must be a version such as 0.3.0, not '$cver'"
+[[ "$src" =~ ^[0-9a-f]{64}$ ]] || die "--source-sha256 must be 64 lower-case hex digits"
+[[ "$base" =~ ^https://[^[:space:]]+$ ]] || die "--url-base must start with https://, not '$base'"
+[[ "$platform" =~ ^[a-z0-9_-]+$ ]] || die "--platform must be like linux-x86_64, not '$platform'"
+base="${base%/}"
+for tool in unzip sha256sum; do command -v "$tool" >/dev/null || die "$tool is required"; done
+
+unzip -Z1 "$zip" | grep -Fxq cuplyr.so || die "$zip holds no cuplyr.so"
+filename="$(basename "$zip")"
+[[ "$filename" =~ ^[A-Za-z0-9._+-]+$ ]] || die "the zip's name '$filename' has characters a URL needs escaped"
+size="$(stat -c %s "$zip")"
+sha="$(sha256sum "$zip" | cut -d' ' -f1)"
+member="$(unzip -p "$zip" cuplyr.so | sha256sum | cut -d' ' -f1)"
+
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$platform" "$rver" "$cver" "$src" "$filename" "$base/$filename" "$size" "$sha" "cuplyr.so=$member"

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# pack-binding OUT.zip DIR
+#
+# Packs a binding into the zip that a row of inst/runtime/binding.tsv describes
+# and cuplyr_install() unpacks (R/runtime.R). DIR holds exactly two files,
+# binding.dcf and cuplyr.so. The zip is deterministic: the same bytes in give
+# the same zip out, whatever the files' mtimes and modes, the umask or the time
+# zone, and whatever ZIPOPT or ZIP the environment holds (zip reads both as
+# extra options; they are dropped, and the compression level is passed).
+#
+#   entries     binding.dcf, then cuplyr.so (that order), no directory entries
+#   modes       cuplyr.so 0755, binding.dcf 0644
+#   mtimes      SOURCE_DATE_EPOCH (required: the commit time), stored as UTC
+#   extra data  none (zip -X: no timestamps in extra fields, no uid/gid)
+#   compression deflate, level 6 (-6), stated rather than left to the default
+#
+# OUT.zip is written to a temporary name and moved into place, so a failed run
+# leaves no OUT.zip. Needs zip.
+set -euo pipefail
+
+die() { echo "pack-binding: error: $*" >&2; exit 1; }
+
+case "${1:-}" in -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; exit 0 ;; esac
+[ $# -eq 2 ] || die "usage: pack-binding OUT.zip DIR"
+# absolute: zip runs in a scratch directory (CDPATH emptied: with it, cd may go
+# elsewhere and print the directory)
+[ -d "$(dirname -- "$1")" ] || die "the directory of $1 does not exist"
+out="$(CDPATH= cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")"
+dir="$2"
+
+[[ "${SOURCE_DATE_EPOCH:-}" =~ ^[0-9]+$ ]] \
+    || die "SOURCE_DATE_EPOCH must be set to the commit time in seconds (git log -1 --format=%ct)"
+# a zip cannot hold a time before 1980
+[ "$SOURCE_DATE_EPOCH" -ge 315532800 ] || die "SOURCE_DATE_EPOCH $SOURCE_DATE_EPOCH is before 1980, which a zip cannot store"
+command -v zip >/dev/null || die "zip is required"
+# zip takes options from these variables too: a -9 there would change the bytes
+unset ZIPOPT ZIP
+[ -d "$dir" ] || die "$dir is not a directory"
+
+# exactly binding.dcf and cuplyr.so, as plain files
+listing="$(find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)"
+want="$(printf 'binding.dcf\ncuplyr.so')"
+[ "$listing" = "$want" ] || die "$dir must hold exactly binding.dcf and cuplyr.so (found: $(echo $listing))"
+for f in binding.dcf cuplyr.so; do
+    [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ] || die "$dir/$f is not a regular file"
+done
+
+work="$(mktemp -d)"
+tmp="$(dirname "$out")/.$(basename "$out").part.$$"
+trap 'rm -rf "$work"; rm -f "$tmp"' EXIT
+
+cp "$dir/binding.dcf" "$dir/cuplyr.so" "$work/"
+chmod 0644 "$work/binding.dcf"
+chmod 0755 "$work/cuplyr.so"
+touch -d "@$SOURCE_DATE_EPOCH" "$work/binding.dcf" "$work/cuplyr.so"
+
+# zip writes the mtime as local time: UTC makes it the same everywhere
+(cd "$work" && TZ=UTC zip -6 -X -D -q "$tmp" binding.dcf cuplyr.so)
+mv -f "$tmp" "$out"
+echo "pack-binding: wrote $out"

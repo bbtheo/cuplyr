@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# ci-build PHASE
+#
+# The steps of the build job of .github/workflows/binding.yaml that need more
+# than a line or two, one PHASE per workflow step, run from the repository root
+# inside the manylinux container with R (the version to build for) on PATH:
+#
+#   check-source  inst/binding-source.sha256 must be the hash of inst/binding/
+#                 as checked out (the source record a binding row is tied to)
+#   prefix        lay out the wheel prefix: fetch-wheels --build, from the wheels
+#                 in $WHEELS (tools/binding/fetch-deps.R put them there)
+#   compile       build inst/binding/cuplyr.so against the prefix (the
+#                 CUPLYR_WHEEL_PREFIX mode of inst/binding/configure)
+#   pack          copy cuplyr.so to a scratch directory (inst/binding/ and its
+#                 hash stay as they were), strip debug info, set RPATH $ORIGIN,
+#                 check-elf, write binding.dcf, pack the zip, write the
+#                 binding.tsv row, build the stub libcuda for the smoke test
+#
+# Settings, from the environment (the workflow sets URL_BASE; the container image
+# recorded in binding.dcf is read from the workflow's `container:` line):
+#   DEPS         the wheel prefix            (default /opt/cuplyr/deps)
+#   WHEELS       the verified wheels         (default /opt/cuplyr/wheels)
+#   OUT          where the results go        (default /opt/cuplyr/out)
+#   RPKGS        the R package files, and their SHA256SUMS, that
+#                tools/binding/install-r-packages.R kept (default $OUT/rpkgs)
+#   URL_BASE     the release download URL the row's url starts with (pack)
+#   JOBS         parallel compiles           (default 4: the TUs that include
+#                libcudf headers take about 3 GB each)
+#
+# `pack` leaves in $OUT/artifact/ what the workflow uploads: the zip, binding.tsv
+# (the row, no header) and binding.dcf, and in $OUT/stub/ libcuda.so.1.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+cd "$root"
+
+DEPS="${DEPS:-/opt/cuplyr/deps}"
+WHEELS="${WHEELS:-/opt/cuplyr/wheels}"
+OUT="${OUT:-/opt/cuplyr/out}"
+RPKGS="${RPKGS:-$OUT/rpkgs}"
+JOBS="${JOBS:-4}"
+
+die() { echo "::error::ci-build: $*" >&2; exit 1; }
+group() { echo "::group::$*"; }
+endgroup() { echo "::endgroup::"; }
+
+# the R this runs with: X.Y.Z and X.Y
+r_full="$(Rscript -e 'cat(as.character(getRversion()))')"
+r_minor="${r_full%.*}"
+
+source_hash() {
+    Rscript -e 'source("tools/binding/generate.R"); cat(cuplyr_binding_source_hash("inst/binding"))'
+}
+
+phase_check_source() {
+    local recorded actual
+    recorded="$(tr -d '[:space:]' < inst/binding-source.sha256)"
+    actual="$(source_hash)"
+    echo "inst/binding-source.sha256:   $recorded"
+    echo "inst/binding/ as checked out: $actual"
+    [ "$recorded" = "$actual" ] \
+        || die "inst/binding-source.sha256 is not the hash of inst/binding/; run tools/document and commit the result"
+}
+
+phase_prefix() {
+    tools/binding/fetch-wheels --build --cache "$WHEELS" --lock inst/runtime/linux-x86_64.tsv "$DEPS"
+    du -sh "$DEPS"
+}
+
+# Posit's R is built on CentOS 8 with its gcc 8, which may have recorded no C++20
+# compiler in Makeconf; inst/binding needs C++20 (CXX_STD = CXX20). Where R has
+# none, a user Makevars names the container's compiler (gcc-toolset, first on PATH).
+phase_compile() {
+    local cxx20 toolset
+    # the image's newest gcc-toolset first on PATH (it is the default compiler of
+    # the image; installing R's RPM may have added the system gcc 8 beside it)
+    toolset="$(ls -d /opt/rh/gcc-toolset-*/root/usr/bin 2>/dev/null | sort -V | tail -n 1 || true)"
+    [ -z "$toolset" ] || export PATH="$toolset:$PATH"
+    cxx20="$(R CMD config CXX20 2>/dev/null || true)"
+    if [ -z "$cxx20" ]; then
+        echo "R $r_full has no CXX20 in its Makeconf; using $(command -v g++) with -std=gnu++20"
+        mkdir -p "$OUT"
+        cat > "$OUT/Makevars.user" <<MK
+CXX20 = g++
+CXX20STD = -std=gnu++20
+CXX20FLAGS = -O2
+CXX20PICFLAGS = -fPIC
+SHLIB_CXX20LD = g++ -std=gnu++20
+SHLIB_CXX20LDFLAGS = -shared
+MK
+        export R_MAKEVARS_USER="$OUT/Makevars.user"
+    else
+        echo "R $r_full compiles C++20 with: $cxx20"
+    fi
+    g++ --version | head -n 1
+    export CUPLYR_WHEEL_PREFIX="$DEPS"
+    export MAKEFLAGS="-j$JOBS"
+    make -C inst/binding
+    ls -l inst/binding/cuplyr.so
+}
+
+dcf_field() { sed -n "s/^$1: *//p" "$2" | head -n 1; }
+
+phase_pack() {
+    [ -n "${URL_BASE:-}" ] || die "URL_BASE is not set"
+    [ -f inst/binding/cuplyr.so ] || die "inst/binding/cuplyr.so does not exist; run the compile phase first"
+    local version min_glibc src epoch pack art zip cxx image glibc_max glibcxx_max rcpp_sha
+    version="$(dcf_field Version DESCRIPTION)"
+    min_glibc="$(dcf_field Minimum-glibc inst/runtime/runtime.dcf)"
+    [ -n "$version" ] && [ -n "$min_glibc" ] || die "could not read the package version and Minimum-glibc"
+    src="$(tr -d '[:space:]' < inst/binding-source.sha256)"
+    epoch="$(git log -1 --format=%ct)"
+
+    rm -rf "$OUT/pack" "$OUT/artifact" "$OUT/stub"
+    pack="$OUT/pack"; art="$OUT/artifact"
+    mkdir -p "$pack" "$art"
+    cp inst/binding/cuplyr.so "$pack/cuplyr.so"
+    strip --strip-debug "$pack/cuplyr.so"
+    # RPATH $ORIGIN (DT_RPATH, which LD_LIBRARY_PATH cannot override), the same
+    # change cuplyr_install() makes on the user's machine
+    "$DEPS/tools/patchelf" --force-rpath --set-rpath '$ORIGIN' "$pack/cuplyr.so"
+
+    group "check-elf"
+    tools/binding/check-elf --max-glibc "$min_glibc" --libs "$DEPS/lib" "$pack/cuplyr.so" | tee "$OUT/elf.txt"
+    endgroup
+    glibc_max="$(sed -n 's/^GLIBC_MAX=//p' "$OUT/elf.txt")"
+    glibcxx_max="$(sed -n 's/^GLIBCXX_MAX=//p' "$OUT/elf.txt")"
+    echo "highest GLIBC needed: $glibc_max (floor $min_glibc); highest GLIBCXX: $glibcxx_max"
+
+    # the image is read from the workflow's `container:` line, the one place it is
+    # pinned (${{ job.container.image }} is empty inside a step)
+    image="$(sed -n 's/^ *container: *\(quay\.io\/[^ ]*@sha256:[0-9a-f]\{64\}\) *$/\1/p' .github/workflows/binding.yaml | head -n 1)"
+    [ -n "$image" ] || die "no 'container: <image>@sha256:<digest>' line in .github/workflows/binding.yaml"
+
+    # the sha256 of the Rcpp file Package Manager served (the binding is compiled
+    # against its headers), from the list install-r-packages.R wrote
+    [ -f "$RPKGS/SHA256SUMS" ] || die "no $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
+    rcpp_sha="$(sed -n 's/^\([0-9a-f]\{64\}\)  Rcpp_.*\.tar\.gz$/\1/p' "$RPKGS/SHA256SUMS" | head -n 1)"
+    [ -n "$rcpp_sha" ] || die "no Rcpp file in $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
+
+    cxx="$(R CMD config CXX20 2>/dev/null || true)"
+    cxx="${cxx%% *}"
+    # provenance: no run id and no wall-clock time, so the same inputs pack to the same bytes
+    {
+        echo "Package: cuplyr"
+        echo "Version: $version"
+        echo "Platform: linux-x86_64"
+        echo "R-Version: $r_full"
+        echo "R-Minor: $r_minor"
+        echo "Source-SHA256: $src"
+        echo "Rcpp-Version: $(Rscript -e 'cat(as.character(packageVersion("Rcpp")))')"
+        echo "Rcpp-SHA256: $rcpp_sha"
+        echo "Package-Snapshot: ${P3M_DATE:-unknown}"
+        echo "Compiler: $("${cxx:-g++}" --version | head -n 1)"
+        echo "Container: $image"
+        echo "Commit: $(git rev-parse HEAD)"
+        echo "GLIBC-Max: $glibc_max"
+        echo "GLIBCXX-Max: $glibcxx_max"
+    } > "$pack/binding.dcf"
+    cat "$pack/binding.dcf"
+
+    zip="$art/cuplyr-binding-$version-r$r_minor-linux-x86_64.zip"
+    SOURCE_DATE_EPOCH="$epoch" tools/binding/pack-binding "$zip" "$pack"
+    tools/binding/binding-row --zip "$zip" --r-version "$r_minor" --cuplyr-version "$version" \
+        --source-sha256 "$src" --url-base "$URL_BASE" > "$art/binding.tsv"
+    cp "$pack/binding.dcf" "$art/binding.dcf"
+    cat "$art/binding.tsv"
+    ls -l "$art"
+
+    # the stand-in driver the smoke test loads the libraries against
+    tools/binding/stub-libcuda "$OUT/stub" "$DEPS"/lib/*.so* "$pack/cuplyr.so"
+}
+
+case "${1:-}" in
+    check-source) phase_check_source ;;
+    prefix) phase_prefix ;;
+    compile) phase_compile ;;
+    pack) phase_pack ;;
+    -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}" ;;
+    *) die "usage: ci-build check-source|prefix|compile|pack" ;;
+esac
