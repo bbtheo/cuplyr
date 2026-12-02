@@ -178,29 +178,38 @@ final result is copied back to R.
 
 ## Installation
 
-The conda package `r-cuplyr` on the `bbtheo` channel is a binary for RAPIDS
-26.10 and CUDA 13. It needs an NVIDIA driver that supports CUDA 13, but no
-CUDA toolkit or compiler:
+cuplyr needs Linux on x86_64 and an NVIDIA driver that supports CUDA 13. The
+download and the conda package need no CUDA toolkit; unless you build the
+binding from source, cuplyr itself compiles nothing. A source build needs a
+C++ compiler and the CUDA compiler and headers (the conda packages `cuda-nvcc`
+and `cuda-cudart-dev` in the environment you build against, or a system CUDA
+toolkit).
 
-```bash
-conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
+Until cuplyr 0.3.0 is on CRAN, use the conda package `r-cuplyr`, or install
+the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the
+binding from source; `vignette("installation")` has both. Once it is on CRAN,
+install the package, then download the GPU runtime once from R:
+
+```r
+install.packages("cuplyr")
+cuplyr::cuplyr_install()   # downloads about 435 MB, once
 ```
 
-With pixi, run `pixi add r-cuplyr` in a project with the same channels. To
-build from source, use the install script; the
-[README](https://github.com/bbtheo/cuplyr#installation) has both routes. Then
-check the installation from R:
+Then check that the GPU works:
 
 ```r
 library(cuplyr)
 verify_installation()  # runs a small GPU round trip
-check_deps()           # lists anything missing
-diagnostics()          # system details for a bug report
 ```
 
-## System requirements
+System requirements:
 
-- NVIDIA GPU with compute capability 7.5 (Turing) or newer
-- CUDA Toolkit 12.2 or later (RAPIDS 26.x is tested with CUDA 13, which the installers and pixi use)
-- RAPIDS libcudf 26.02 or newer (developed and tested on 26.10)
-- R 4.3.0 or later
+- Linux on x86_64 (Windows through WSL2)
+- NVIDIA GPU with compute capability 7.5 (Turing) or newer; Volta is not supported
+- NVIDIA driver that supports CUDA 13 (580.65.06 or newer)
+- RAPIDS libcudf 26.02 or newer, only when you build the binding yourself
+- R 4.3.0 or later; on 4.3 and 4.4 also the digest package, which
+  `cuplyr_install()` offers to install
+
+`vignette("installation")` has the requirements, the conda and source-build
+alternatives, and what each error message means.

@@ -1191,8 +1191,10 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' The download happens only when you call `cuplyr_install()`. Nothing is
 #' downloaded when cuplyr is loaded, on first use, when the package is
 #' installed, or by `R CMD check`, and the examples are not run. Calling the
-#' function is the consent: it asks no question. A source build downloads
-#' nothing at all.
+#' function is the consent: it asks for no confirmation before it downloads.
+#' (On R 4.3 and 4.4 it needs the digest package to hash files, and an
+#' interactive session is offered to install it first.) A source build
+#' downloads nothing at all.
 #'
 #' @section Where the files go:
 #' The files go under the directory named by the environment variable
@@ -1650,12 +1652,21 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
 #' * Not Linux x86_64 with a recent enough glibc
 #'   (`cuplyr_error_backend_platform`): a source build is the way out on other
 #'   Linux machines.
-#' * No NVIDIA driver (`cuplyr_error_backend_no_driver`, `libcuda.so.1` is
-#'   missing) or one too old for CUDA 13 (`cuplyr_error_backend_old_driver`,
-#'   the message gives the CUDA version it supports): install or update the
-#'   driver.
-#' * A damaged or mismatched file (`cuplyr_error_backend_corrupt`): run
-#'   `cuplyr_runtime_audit()`, then `cuplyr_install(reinstall = TRUE)`.
+#' * No NVIDIA driver (`cuplyr_error_backend_no_driver`: `libcuda.so.1` is
+#'   missing, or a driver is installed but the CUDA runtime gets nothing from
+#'   it, so check that `nvidia-smi` works) or one too old for CUDA 13
+#'   (`cuplyr_error_backend_old_driver`; the message gives the CUDA version the
+#'   driver supports, or the driver version when the library failed to load):
+#'   install, repair or update the driver.
+#' * A binding or runtime that cannot be used (`cuplyr_error_backend_corrupt`).
+#'   The message says which, and the fix depends on it. For a damaged or
+#'   mismatched managed runtime or binding, run `cuplyr_runtime_audit()`, then
+#'   `cuplyr_install(reinstall = TRUE)`. When `CUPLYR_BINDING` names a file that
+#'   is missing or not called `cuplyr.so`, fix or unset the variable. When
+#'   cuplyr's lock files cannot be read, reinstall cuplyr. When a binding
+#'   shipped in the package (the conda package carries one) does not load or
+#'   does not match, reinstall that package. When a source build no longer
+#'   loads, run `cuplyr_install(source = TRUE, reinstall = TRUE)`.
 #' * A system library older than the binding needs
 #'   (`cuplyr_error_backend_system_library`, such as `libstdc++` shadowed by an
 #'   older copy on `LD_LIBRARY_PATH`).

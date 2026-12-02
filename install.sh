@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# install.sh - Install cuplyr from source
+# install.sh - Install cuplyr from source (deprecated, removed in cuplyr 0.4.0)
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/bbtheo/cuplyr/main/install.sh | bash
 #   # or locally:
 #   ./install.sh [--method=auto|pixi|conda|system] [--dry-run] [--verbose]
+
+# The very first output, before the arguments are read, so --help shows it too.
+cat >&2 <<'DEPRECATED'
+install.sh is deprecated as of cuplyr 0.3.0 and will be removed in 0.4.0.
+Install the package with install.packages("cuplyr"), then run cuplyr_install()
+in R to download the GPU runtime (no compiler needed). To build the binding
+against your own RAPIDS, run cuplyr_install(source = TRUE, prefix = ...) in R;
+the prefix needs the CUDA compiler and headers (cuda-nvcc, cuda-cudart-dev).
+Until cuplyr 0.3.0 is on CRAN, install the conda package r-cuplyr, or install
+the package from GitHub with pak::pak("bbtheo/cuplyr") and build the binding
+with cuplyr_install(source = TRUE, prefix = ...).
+DEPRECATED
 
 usage() {
   cat <<'USAGE'

@@ -106,7 +106,7 @@ p183_record_runs <- function(env = parent.frame()) {
   calls <- new.env(parent = emptyenv())
   calls$runs <- list()
   testthat::local_mocked_bindings(
-    detect_environment = function(override = "") "container",
+    install_environment = function(override = "") "container",
     run_in_dir = function(dir, cmd, args = character(), verbose = FALSE) {
       calls$runs[[length(calls$runs) + 1L]] <- list(
         dir = normalizePath(dir, mustWork = FALSE), cmd = cmd, args = args,

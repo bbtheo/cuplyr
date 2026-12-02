@@ -1,4 +1,10 @@
 url: https://bbtheo.github.io/cuplyr/
 template:
   bootstrap: 5
-
+navbar:
+  structure:
+    left: [intro, installation, reference, articles, news]
+  components:
+    installation:
+      text: Installation
+      href: articles/installation.html

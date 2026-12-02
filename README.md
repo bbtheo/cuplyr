@@ -124,59 +124,43 @@ The GPU loses when you upload a table, run one cheap verb and collect it. Upload
 
 ## Installation
 
-The conda and pixi package below needs only Linux x86_64, an NVIDIA GPU with compute capability 7.5 (Turing) or newer and a driver that supports CUDA 13. It brings its own R and libraries, and needs no CUDA toolkit or compiler.
-
-To build from source (the install script), you need Linux x86_64 and:
+cuplyr needs Linux on x86_64 (Windows works through WSL2). The download and the conda package need no CUDA toolkit; unless you build the binding from source, cuplyr itself compiles nothing. It needs:
 
 | | |
 |---|---|
 | NVIDIA GPU | compute capability 7.5 (Turing) or newer |
-| CUDA Toolkit | 12.2 or newer (RAPIDS 26.x is tested with CUDA 13, which the installers and pixi use) |
-| RAPIDS libcudf | 26.02 or newer (developed and tested on 26.10) |
-| R | 4.3 or newer |
+| NVIDIA driver | one that supports CUDA 13 (580.65.06 or newer) |
+| glibc | 2.28 or newer |
+| R | 4.3 or newer; on 4.3 and 4.4 also the digest package |
+| RAPIDS libcudf | 26.02 or newer, only for a source build (developed and tested on 26.10) |
 
-Volta (7.0) GPUs are not supported: that would need a source build against a CUDA 12 RAPIDS, which no install route provides.
+Volta GPUs are not supported: the CUDA 13 libraries have no code for them.
 
-The install script clones cuplyr, finds libcudf through pixi, conda or your system (in that order), and builds the package. The pixi environment carries libcudf and the CUDA 13 build tools (`nvcc` and the CUDA headers), so `--method=pixi` needs only a system C++ compiler; a system toolkit set through `CUDA_HOME` still wins. The conda method installs `cuda-nvcc` into its environment itself:
+Until cuplyr 0.3.0 is on CRAN, use the conda package, or install the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the binding from source (both below). Once it is on CRAN, install the package and download the GPU runtime once:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/bbtheo/cuplyr/main/install.sh | bash
+```r
+install.packages("cuplyr")
+cuplyr::cuplyr_install()
 ```
 
-To pick the method yourself, pass `--method=pixi`, `--method=conda` or `--method=system`. `--dry-run` shows what the script would do. From a clone, run `./install.sh` with the same options.
-
-### conda and pixi
-
-The conda package `r-cuplyr` is published on the `bbtheo` channel on anaconda.org. It is a binary built against RAPIDS libcudf 26.10 and CUDA 13, so it needs no compiler or CUDA toolkit on your machine, only an NVIDIA driver that supports CUDA 13. Install it into an active conda environment (for a new one, run `conda create -n cuplyr` and `conda activate cuplyr` first):
-
-```bash
-conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
-```
-
-`mamba` takes the same arguments. If your conda configuration sets strict channel priority and the solve fails, add `--no-channel-priority`.
-
-With pixi, create a project with the same channels and add the package:
-
-```bash
-pixi init -c bbtheo -c rapidsai -c conda-forge -c nvidia cuplyr-project
-cd cuplyr-project
-pixi add r-cuplyr
-```
-
-Then start R in the project with `pixi run R` (or `pixi shell`, then `R`).
-
-How the package is built and published is described in [conda/README.md](https://github.com/bbtheo/cuplyr/blob/main/conda/README.md).
-
-### Check the installation
-
-Check the installation from R:
+`cuplyr_install()` asks for no confirmation before it downloads about 435 MB into your user cache directory (`CUPLYR_CACHE_DIR` moves it, and `CUPLYR_BACKEND_MIRROR` points it at your own mirror). On R 4.3 and 4.4 it first offers to install digest if that is missing. Nothing is downloaded or compiled when the package is installed or loaded. Check the result from R:
 
 ```r
 library(cuplyr)
 verify_installation()
 ```
 
-If something is wrong, `check_deps()` lists what is missing. `diagnostics()` prints the system details to paste into a bug report.
+If you use conda or pixi, the `r-cuplyr` package from the `bbtheo` channel carries its own binding and needs no `cuplyr_install()`. Install it into an active conda environment (for a new one, run `conda create -n cuplyr` and `conda activate cuplyr` first):
+
+```bash
+conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
+```
+
+### Building from source
+
+To compile the binding against your own RAPIDS instead of downloading one, install the R package (until cuplyr 0.3.0 is on CRAN, from GitHub as above), then run `cuplyr_install(source = TRUE, prefix = ...)` with the conda or pixi environment that holds libcudf as `prefix`. It needs a C++ compiler, `make`, and the CUDA compiler and headers, from `prefix` (the conda packages `cuda-nvcc` and `cuda-cudart-dev`) or from a system CUDA toolkit.
+
+The [installation article](https://bbtheo.github.io/cuplyr/articles/installation.html) (`vignette("installation")`) has the requirements, pixi, building from source and what each error message means.
 
 ## Learn more
 

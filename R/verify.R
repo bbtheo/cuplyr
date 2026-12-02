@@ -55,16 +55,6 @@ verify_installation <- function() {
     time_seconds = NA_real_
   )
 
-  # 0. Auto-configure cloud library paths if needed
-  env <- detect_environment()
-  if (env %in% c("colab", "cloud_gpu")) {
-    driver_lib <- find_real_driver_lib()
-    if (!is.null(driver_lib)) {
-      conda_prefix <- Sys.getenv("CONDA_PREFIX", "/opt/rapids")
-      configure_cloud_library_paths(driver_lib, conda_prefix)
-    }
-  }
-
   # 1. Package load
   cat("Checking package load... ")
   loaded <- tryCatch({
@@ -101,7 +91,7 @@ verify_installation <- function() {
     cat(cli::col_red("FAILED"), "\n")
     cat("cuplyr was built against libcudf ", result$libcudf_version,
         ", but it needs libcudf >= ", cuplyr_min_libcudf, ".\n", sep = "")
-    cat("Rebuild against RAPIDS 26.10 (see ?install_cuplyr).\n")
+    cat("Rebuild against RAPIDS 26.10 (see ?cuplyr_install).\n")
     return(invisible(result))
   }
   cat(cli::col_green("OK"),

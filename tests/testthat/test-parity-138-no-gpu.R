@@ -30,7 +30,7 @@ p138_skip_if_no_source_tree <- function() {
 }
 
 p138_vignette_names <- c(
-  "complex-analysis", "getting-started", "memory", "performance",
+  "complex-analysis", "getting-started", "installation", "memory", "performance",
   "query-optimization"
 )
 
