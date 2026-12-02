@@ -179,6 +179,24 @@ test_that("--dry-run prints the plan for a local candidate and creates nothing",
   expect_match(p185_plan(res$lines, "step")[[6L]], "^upgrade skipped")
 })
 
+test_that("--out is taken as given: an absolute path with missing parents, never the working directory", {
+  p185_skip_unless_git()
+  lock <- p185_lock_dir()
+  # parents that don't exist yet are fine and stay where they were named
+  base <- withr::local_tempdir("p185-deep-")
+  out <- file.path(normalizePath(base), "not", "yet", "check")
+  res <- p185_run(c("--out", out, "--lock", lock, "--dry-run"))
+  expect_identical(res$status, 0L, info = res$out)
+  expect_identical(p185_plan(res$lines, "cache"), file.path(out, "cache"))
+  expect_false(dir.exists(file.path(base, "not")))
+  # `/` is not empty, and a trailing slash doesn't make it something else
+  for (bad in c("/", "//")) {
+    res <- p185_run(c("--out", bad, "--lock", lock, "--dry-run"))
+    expect_identical(res$status, 2L, info = paste(bad, res$out, sep = ": "))
+    expect_false(any(startsWith(res$lines, "cache ")), info = bad)
+  }
+})
+
 test_that("--dry-run with a previous lock plans the upgrade; --steps limits the GPU steps", {
   p185_skip_unless_git()
   lock <- p185_lock_dir()
