@@ -164,6 +164,8 @@ test_that("check_cuda_toolkit() finds nvcc in a conda environment", {
   )
   Sys.chmod(nvcc, "0755")
   withr::local_envvar(CUDA_HOME = NA, CONDA_PREFIX = prefix, PATH = "/usr/bin:/bin")
+  # a session on the managed runtime skips the toolkit check (#180)
+  local_mocked_bindings(cuplyr_backend_state = function(load = FALSE) list(source = NA_character_))
 
   res <- check_cuda_toolkit()
 

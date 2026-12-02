@@ -277,7 +277,8 @@ if (identical(mode, "shard")) {
   # A parallel shard does not need the 1 GiB the default resource reserves at
   # load, and N of them would hold N GiB: reserve nothing up front and give
   # unused memory back above 512 MiB. Options, not environment variables: the
-  # resource reads them once, at load, and an environment variable would also
+  # resource reads them once, when the GPU backend loads, which load_all()'s
+  # attach (.onAttach) does inside this window; an environment variable would also
   # reach the callr children some tests start. A value the caller set in the
   # environment is left to decide.
   if (parallel) {

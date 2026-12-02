@@ -22,12 +22,22 @@
 #' ## Testing switch
 #' Setting the environment variable `CUPLYR_DISABLE_GPU` to `"true"` or `"1"`
 #' (case-insensitive) makes `has_gpu()` return `FALSE` without asking the
-#' device, makes [gpu_details()] and [show_gpu()] report no GPU, and makes
-#' loading cuplyr skip the device query and the memory resource set-up. Any
-#' other value, or leaving it unset, leaves the check on. The variable is read
-#' on every call. It exists to test code, examples and vignettes as they run
-#' where no GPU is present. It changes what cuplyr reports and skips the set-up
-#' at load; it does not stop GPU code that you call directly.
+#' device or loading the GPU backend, makes [gpu_details()] and [show_gpu()]
+#' report no GPU, and makes the backend, when something else loads it, skip the
+#' device query and the memory resource set-up. Any other value, or leaving it
+#' unset, leaves the check on. The variable is read on every call. It exists to
+#' test code, examples and vignettes as they run where no GPU is present. It
+#' changes what cuplyr reports and skips the set-up; it does not stop GPU code
+#' that you call directly.
+#'
+#' ## The GPU backend
+#' Loading cuplyr loads no native code. The first call that needs the GPU
+#' (`has_gpu()` is one, unless the switch above is on) loads the backend; see
+#' [cuplyr_backend_info()] for which binding it uses and what each failure
+#' says. When the backend is not installed or can't be loaded, `has_gpu()`
+#' returns `FALSE` and raises no error and prints nothing; it loads nothing when
+#' nothing is installed. After a runtime is installed with [cuplyr_install()]
+#' the next call finds it, without restarting R.
 #'
 #' @seealso
 #' \code{\link{gpu_details}} for detailed GPU information,
@@ -50,9 +60,9 @@ has_gpu <- function() {
 
 # TRUE when the CUPLYR_DISABLE_GPU testing switch is on ("true" or "1", any
 # case). Read on every call and never cached, so a switch set after the package
-# loaded is honoured; has_gpu(), gpu_details(), .onLoad and .onAttach all ask it.
+# loaded is honoured; has_gpu(), gpu_details(), the backend set-up and .onAttach all ask it.
 gpu_disabled <- function() {
-  # useBytes: an invalid UTF-8 value must not make this (and so .onLoad) fail
+  # useBytes: an invalid UTF-8 value must not make this (and so the backend set-up) fail
   grepl("^(true|1)$", Sys.getenv("CUPLYR_DISABLE_GPU", ""),
         ignore.case = TRUE, useBytes = TRUE)
 }
@@ -74,6 +84,9 @@ gpu_disabled <- function() {
 #'   \item{multiprocessors}{Number of streaming multiprocessors (SMs)}
 #'   \item{error}{Only when a device was found but can't be queried: the CUDA
 #'     error, as `"<error name>: <message>"`. No size fields come with it.}
+#'   \item{backend_error}{Only when the GPU backend can't be loaded (no runtime
+#'     installed, no NVIDIA driver, ...): why, and what to do, such as running
+#'     [cuplyr_install()]. See [cuplyr_backend_info()].}
 #' }
 #'
 #' If no GPU is available, returns `list(available = FALSE, device_count = 0)`.
@@ -116,7 +129,14 @@ gpu_details <- function() {
   if (gpu_disabled()) {
     return(list(available = FALSE, device_count = 0L))
   }
-  tryCatch(gpu_info(), error = function(e) list(available = FALSE))
+  tryCatch(gpu_info(), error = function(e) {
+    out <- list(available = FALSE)
+    # no GPU backend to ask (not installed, no driver, ...): the loader's reason
+    if (inherits(e, "cuplyr_binding_error")) {
+      out$backend_error <- conditionMessage(e)
+    }
+    out
+  })
 }
 
 #' Display GPU information
@@ -163,7 +183,10 @@ show_gpu <- function() {
     if (is.character(info$error) && length(info$error) == 1L) {
       cat("\nThe device could not be queried:", info$error, "\n")
     }
-    if (is.character(info$error) && length(info$error) == 1L) {
+    if (is.character(info$backend_error) && length(info$backend_error) == 1L) {
+      # the backend that would ask the device is missing: the loader names the fix
+      cat("\nThe GPU backend could not be loaded:", info$backend_error, "\n")
+    } else if (is.character(info$error) && length(info$error) == 1L) {
       cat("\nA device exists but can't be used. Possible reasons:\n")
       cat("- GPU in use by another process (exclusive mode)\n")
       cat("- GPU in a bad state or out of memory\n")

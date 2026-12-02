@@ -23,17 +23,25 @@
 #   3. with the stub libcuda.so.1 on LD_LIBRARY_PATH, cuplyr_install(reinstall =
 #      TRUE) must finish with no warning: the child test-load ran, and the
 #      binding's routines matched inst/native-symbols.tsv
-#   4. a fresh R loads cuplyr with the installed binding, once with no
-#      libcuda.so.1 and once with the stub: the binding is accepted, the libcudf
-#      and RMM it was built against are the lock's, has_gpu() is FALSE,
-#      cuplyr_runtime_audit() finds every installed file "ok", and the startup
-#      message says "No GPU detected". After has_gpu() the child with no driver
-#      must have no libcuda.so.1 mapped and no stub log (the stub was never
-#      reached); the child with the stub must find
-#      "loaded" in the log the stub writes (CUPLYR_STUB_LOG, see stub-libcuda),
-#      which proves the CUDA runtime took the stub as the driver. The mapped
-#      libraries can't show that: the runtime dlcloses a driver that fails. What
-#      each child saw, and the stub's calls, are printed
+#   4. a fresh R, with CUPLYR_BINDING empty (so the loader has to find the
+#      installed binding itself), loads cuplyr, once with no libcuda.so.1 and
+#      once with the stub. Neither has a driver, and none of the runtime's
+#      libraries needs one to load, so the binding LOADS and reports driver
+#      version 0: cuplyr_backend_info()$binding_source is "managed", the first
+#      GPU call fails with cuplyr_error_backend_no_driver, and the startup
+#      message carries that message instead of "No GPU detected". The installed
+#      binding is among the loaded DLLs (so dlopen, the manifest, the R version
+#      and the libcudf pin passed: the pin is checked before the driver), the
+#      libcudf and RMM it was built against (read by calling the loaded DLL's
+#      routine directly, as the wrappers refuse after a failed load) are the
+#      lock's, has_gpu() is FALSE, and cuplyr_runtime_audit() finds every
+#      installed file "ok". After the first GPU call the child with no driver must
+#      have no libcuda.so.1 mapped and no stub log (the stub was never reached); the
+#      child with the stub must find "loaded" in the log the stub writes
+#      (CUPLYR_STUB_LOG, see stub-libcuda), which proves the CUDA runtime took
+#      the stub as the driver. The mapped libraries can't show that: the runtime
+#      dlcloses a driver that fails. What each child saw, and the stub's calls,
+#      are printed
 #
 # Exits with an error naming the first check that fails.
 
@@ -182,26 +190,49 @@ writeLines(c(
   "    startup <<- c(startup, conditionMessage(m)); invokeRestart('muffleMessage')",
   "  }",
   ")",
+  "# no CUPLYR_BINDING and no binding in the package: the loader finds the install",
+  "if (nzchar(Sys.getenv('CUPLYR_BINDING'))) fail('CUPLYR_BINDING is set in the child')",
   "info <- cuplyr_backend_info()",
-  "if (is.na(info$loaded_binding) || normalizePath(info$loaded_binding) != normalizePath(args[[1L]]))",
-  "  fail('the loaded binding is', info$loaded_binding, ', not', args[[1L]], ':', cuplyr:::.cuplyr_binding$error)",
-  "b <- cuplyr:::cuplyr_build_versions()",
+  "if (!identical(info$binding_source, 'managed'))",
+  "  fail('the binding source is', info$binding_source, ', not \"managed\"')",
+  "# no driver: the first GPU call is refused, sticky, with the loader's message",
+  "err <- tryCatch(cuplyr:::cuplyr_require_backend(), error = function(e) e)",
+  "if (!inherits(err, 'cuplyr_error_backend_no_driver'))",
+  "  fail('the first GPU call gave', if (inherits(err, 'error')) paste(class(err), collapse = '/') else 'no error',",
+  "       ':', if (inherits(err, 'error')) conditionMessage(err) else '')",
+  "msg <- conditionMessage(err)",
+  "if (!grepl('NVIDIA driver', msg, fixed = TRUE) || !grepl('--gpus all', msg, fixed = TRUE))",
+  "  fail('the no-driver message does not name the driver and the container fix:', msg)",
+  "again <- tryCatch(cuplyr:::cuplyr_require_backend(), error = function(e) e)",
+  "if (!inherits(again, 'cuplyr_error_backend_no_driver') || !identical(conditionMessage(again), msg))",
+  "  fail('a second GPU call did not repeat the refusal')",
+  "if (!identical(cuplyr_backend_info()$binding_error, msg))",
+  "  fail('cuplyr_backend_info()$binding_error is not the loader message:', cuplyr_backend_info()$binding_error)",
+  "# The binding is a loaded DLL: dlopen, the manifest, the R version and the libcudf",
+  "# pin (all checked before the driver) passed. The wrappers are refused after the",
+  "# failed first call, so the versions are read from the DLL's own routine.",
+  "dlls <- unclass(getLoadedDLLs())",
+  "mine <- Filter(function(d) identical(normalizePath(unclass(d)[['path']], mustWork = FALSE),",
+  "                                      normalizePath(args[[1L]], mustWork = FALSE)), dlls)",
+  "if (length(mine) != 1L) fail('the installed binding', args[[1L]], 'is not a loaded DLL')",
+  "sym <- getNativeSymbolInfo('_cuplyr_cuplyr_build_versions', mine[[1L]])",
+  "b <- do.call(.Call, list(sym))",
   "if (!identical(unname(b[['libcudf']]), args[[2L]]) || !identical(unname(b[['rmm']]), args[[3L]]))",
   "  fail('built against libcudf', b[['libcudf']], 'and RMM', b[['rmm']], ', the lock says', args[[2L]], 'and', args[[3L]])",
   "gpu <- has_gpu()",
   "if (gpu) fail('has_gpu() is TRUE on a machine without a GPU')",
-  "# has_gpu() made the CUDA runtime look for the driver. With no driver offered,",
-  "# none may be mapped. With the stub on LD_LIBRARY_PATH the stub must have been",
-  "# loaded: it says so in the file CUPLYR_STUB_LOG names, with every call made.",
-  "# /proc/self/maps can't show that: the CUDA runtime dlcloses a driver that",
-  "# reports CUDA_ERROR_STUB_LIBRARY, so the stub is gone again by now.",
+  "# The CUDA runtime looked for the driver when the binding was checked. With no",
+  "# driver offered, none may be mapped. With the stub on LD_LIBRARY_PATH the stub",
+  "# must have been loaded: it says so in the file CUPLYR_STUB_LOG names, with every",
+  "# call made. /proc/self/maps can't show that: the CUDA runtime dlcloses a driver",
+  "# that reports CUDA_ERROR_STUB_LIBRARY, so the stub is gone again by now.",
   "maps <- readLines('/proc/self/maps')",
   "cuda <- unique(sub('^.* ', '', grep('libcuda[.]so[.]1', maps, value = TRUE)))",
   "stub_log <- character()",
   "if (nzchar(args[[4L]])) {",
   "  stub_log <- if (file.exists(args[[5L]])) readLines(args[[5L]]) else character()",
   "  if (!'loaded' %in% stub_log)",
-  "    fail('the stub driver', args[[4L]], 'was never loaded after has_gpu(); its log', args[[5L]], 'says:',",
+  "    fail('the stub driver', args[[4L]], 'was never loaded by the first GPU call; its log', args[[5L]], 'says:',",
   "         if (length(stub_log)) paste(stub_log, collapse = ' / ') else 'nothing')",
   "} else {",
   "  if (length(cuda)) fail('a libcuda.so.1 is mapped, but none was offered:', cuda)",
@@ -213,19 +244,19 @@ writeLines(c(
   "audit <- cuplyr_runtime_audit()",
   "if (nrow(audit) == 0L || !all(audit$status == 'ok'))",
   "  fail('cuplyr_runtime_audit() is not all ok:', paste(audit$path, audit$status, collapse = '; '))",
-  "if (!any(grepl('No GPU detected', startup, fixed = TRUE)))",
-  "  fail('the startup message does not say \"No GPU detected\":', paste(startup, collapse = ' / '))",
+  "# the startup message is the no-driver message, not \"No GPU detected\"",
+  "if (!grepl(msg, paste(startup, collapse = ' '), fixed = TRUE))",
+  "  fail('the startup message does not carry the no-driver message:', paste(startup, collapse = ' / '))",
+  "if (any(grepl('No GPU detected', startup, fixed = TRUE)))",
+  "  fail('the startup message says \"No GPU detected\": ', paste(startup, collapse = ' / '))",
   "cat('startup message:', gsub('\\n', ' | ', paste(startup, collapse = ' / ')), '\\n')",
   "cat('libcuda.so.1 mapped:', if (length(cuda)) paste(cuda, collapse = ', ') else 'no', '\\n')",
   "if (nzchar(args[[4L]])) cat('stub driver log:', paste(stub_log, collapse = ' / '), '\\n')",
-  "cat('loaded', info$loaded_binding, '; libcudf', b[['libcudf']], 'RMM', b[['rmm']],",
-  "    '; has_gpu()', gpu, ';', nrow(audit), 'files ok\\n')"
+  "cat('source', info$binding_source, '; first call:', class(err)[[1L]], '; loaded DLL', args[[1L]],",
+  "    '; libcudf', b[['libcudf']], 'RMM', b[['rmm']], '; has_gpu()', gpu, ';', nrow(audit), 'files ok\\n')"
 ), child)
 
-# TODO(#180): once the loader finds the managed binding itself, drop CUPLYR_BINDING
-# here (the child then proves the install is found without help) and check the
-# driver message #180 adds for a machine without libcuda.so.1 instead of today's
-# "No GPU detected" text.
+# CUPLYR_BINDING is empty: the child proves the loader finds the install without help.
 stub_log <- file.path(work, "stub.log")
 run_child <- function(ld_path, stub = "") {
   unlink(stub_log)
@@ -233,7 +264,7 @@ run_child <- function(ld_path, stub = "") {
           c("--vanilla", shQuote(child), shQuote(binding), shQuote(built[["libcudf"]]),
             shQuote(built[["rmm"]]), shQuote(stub), shQuote(stub_log)),
           stdout = TRUE, stderr = TRUE,
-          env = c(paste0("CUPLYR_BINDING=", shQuote(binding)),
+          env = c("CUPLYR_BINDING=",
                   paste0("CUPLYR_STUB_LOG=", shQuote(stub_log)),
                   paste0("CUPLYR_CACHE_DIR=", shQuote(cache)),
                   paste0("LD_LIBRARY_PATH=", shQuote(ld_path)),

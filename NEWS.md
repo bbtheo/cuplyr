@@ -13,10 +13,29 @@
   checked. `cuplyr_backend_info()` shows what is pinned and installed,
   `cuplyr_runtime_audit()` re-checks the installed files against the
   inventory written at install time, and `cuplyr_cache_clean()` removes what
-  no cuplyr installation uses. This is the installer only: cuplyr doesn't
-  load what it installs yet (#180), and no prebuilt binding is published yet
-  (#181), so for now `cuplyr_install()` stops at "no prebuilt cuplyr binding
-  is published" (#179).
+  no cuplyr installation uses. No prebuilt binding is published yet (#181),
+  so for now `cuplyr_install()` stops at "no prebuilt cuplyr binding is
+  published" (#179).
+
+* `cuplyr_backend_info()` and `has_gpu()`: cuplyr now loads its GPU backend
+  on first use, not when the package loads. The first call that needs the GPU
+  (`library(cuplyr)` is one) loads the first complete binding of
+  `CUPLYR_BINDING`, the one shipped in the package, or the managed runtime
+  that `cuplyr_install()` installed; loading the package itself loads no
+  native code and creates nothing. Each way it can fail is an error that
+  names the fix: the runtime is not installed (run `cuplyr_install()`, with
+  the download size), no binding for this R version or platform, no NVIDIA
+  driver or one too old for CUDA 13 (with the CUDA version it supports), a
+  damaged file (`cuplyr_runtime_audit()`, then `cuplyr_install(reinstall =
+  TRUE)`), a system library older than the binding needs, or another libcudf
+  in the process. `has_gpu()` is `FALSE` without a message in each case, and a
+  runtime installed during the session is found by the next call.
+  `cuplyr_backend_info()` reports `binding_source` and `binding_error`, and
+  `check_deps()`, `verify_installation()` and `diagnostics()` say which
+  binding was chosen and why; on the managed runtime they give its libcudf
+  version, and `check_deps()` no longer asks for a CUDA toolkit. Without a
+  backend, `show_gpu()` and `gpu_details()` (`backend_error`) give the
+  loader's reason (#180).
 
 * `read_csv_gpu()` is new: it reads a CSV file on the GPU, eagerly or as a
   lazy scan that a later `select()` or `summarise()` prunes to the columns it uses
@@ -35,9 +54,9 @@
 * The C++ is no longer compiled when the package is installed. The package is
   pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or
   libcudf), and the GPU code is a separate library, `cuplyr.so`, built from
-  `inst/binding/` and loaded when cuplyr loads. Without it the package still
-  loads and `has_gpu()` is `FALSE`, and a call that needs the GPU says that
-  the binding is missing and where it looked. For development, `CUPLYR_BINDING`
+  `inst/binding/` and loaded at the first GPU call (#180). Without it the package
+  still loads and `has_gpu()` is `FALSE`, and a call that needs the GPU says
+  that the binding is missing and what to do. For development, `CUPLYR_BINDING`
   names the library to load, and a library whose routines don't match the
   package's list of them is refused with the differing routines named.
   `install_cuplyr(method = "conda")`, `install_cuplyr(method = "system")` and

@@ -3,7 +3,8 @@
 # in inst/runtime/, checks them against the pinned size and sha256, lays them
 # out under a cache directory, relinks them with patchelf and test-loads them
 # in a child R process. Nothing here runs at load time, and nothing but
-# cuplyr_install() downloads. Loading what it installs is #180.
+# cuplyr_install() downloads. Loading what it installs is cuplyr_require_backend()
+# (R/binding.R).
 #
 # Layout under the cache root (CUPLYR_CACHE_DIR, else the user cache):
 #
@@ -15,7 +16,9 @@
 # install leaves nothing a later call mistakes for an install.
 #
 # Seams the acceptance tests replace: cuplyr_runtime_lock_dir(), cuplyr_platform(),
-# cuplyr_download_file() and cuplyr_child_load().
+# cuplyr_download_file() and cuplyr_child_load(). #180's loader (R/binding.R)
+# adds cuplyr_package_binding_path(), cuplyr_dyn_load(),
+# cuplyr_nvidia_driver_version() and, here, cuplyr_glibc_probe().
 
 # NEEDED entries a runtime library may have without bundling them.
 cuplyr_system_allowlist <- c(
@@ -35,28 +38,51 @@ cuplyr_runtime_lock_dir <- function() {
 # is not glibc (or cannot be told).
 cuplyr_platform <- function() {
   info <- Sys.info()
-  glibc <- NA_character_
-  if (identical(info[["sysname"]], "Linux")) {
-    out <- character()
-    if (nzchar(Sys.which("getconf"))) {
-      out <- suppressWarnings(tryCatch(
-        system2("getconf", "GNU_LIBC_VERSION", stdout = TRUE, stderr = FALSE),
-        error = function(e) character()
-      ))
-    }
-    if (length(out) == 0L && nzchar(Sys.which("ldd"))) {
-      out <- suppressWarnings(tryCatch(
-        system2("ldd", "--version", stdout = TRUE, stderr = FALSE),
-        error = function(e) character()
-      ))
-      out <- utils::head(out[grepl("glibc", out, ignore.case = TRUE)], 1L)
-    }
-    version <- regmatches(out, regexpr("[0-9]+\\.[0-9]+", out))
-    if (length(out) > 0L && grepl("glibc", out[[1L]], ignore.case = TRUE) && length(version) > 0L) {
-      glibc <- version[[1L]]
-    }
-  }
+  glibc <- if (identical(info[["sysname"]], "Linux")) cuplyr_glibc_version() else NA_character_
   list(os = info[["sysname"]], arch = info[["machine"]], glibc = glibc)
+}
+
+# What is kept for the session: the C library version, and the runtime ids made
+# on the load path.
+.cuplyr_memo <- new.env(parent = emptyenv())
+
+# What the system says of its C library: getconf's answer, else the lines of
+# `ldd --version`; character() when neither runs. A seam.
+cuplyr_glibc_probe <- function() {
+  out <- character()
+  if (nzchar(Sys.which("getconf"))) {
+    out <- suppressWarnings(tryCatch(
+      system2("getconf", "GNU_LIBC_VERSION", stdout = TRUE, stderr = FALSE),
+      error = function(e) character()
+    ))
+  }
+  if (length(out) == 0L && nzchar(Sys.which("ldd"))) {
+    out <- suppressWarnings(tryCatch(
+      system2("ldd", "--version", stdout = TRUE, stderr = FALSE),
+      error = function(e) character()
+    ))
+  }
+  out
+}
+
+# The glibc version, "2.35", or NA_character_. Asked from the system once per
+# session (a subprocess), since the load path asks every time something needs the
+# GPU while nothing is installed. Only an answer is kept: a probe that failed
+# (NA) is asked again.
+cuplyr_glibc_version <- function() {
+  if (!is.null(.cuplyr_memo$glibc)) {
+    return(.cuplyr_memo$glibc)
+  }
+  # getconf says "glibc 2.35"; ldd "ldd (Ubuntu GLIBC 2.35-0ubuntu3) 2.35" or
+  # "ldd (GNU libc) 2.35", and musl's ldd names musl
+  out <- cuplyr_glibc_probe()
+  line <- utils::head(out[grepl("glibc|GNU libc", out, ignore.case = TRUE)], 1L)
+  version <- regmatches(line, regexpr("[0-9]+\\.[0-9]+", line))
+  if (length(version) == 0L) {
+    return(NA_character_)
+  }
+  .cuplyr_memo$glibc <- version[[1L]]
+  version[[1L]]
 }
 
 # One download attempt; the caller retries and checks the file. download.file()
@@ -206,6 +232,32 @@ cuplyr_sha256_text <- function(text) {
   cuplyr_sha256(path)
 }
 
+# The two ways to hash bytes in memory, with no prompt and no file; seams the
+# tests replace. `tools::sha256sum(bytes =)` is what R 4.5 has; before that the
+# digest package, when it is installed (never asked for: this is the load path).
+cuplyr_tools_sha256 <- function() {
+  fn <- tryCatch(getExportedValue("tools", "sha256sum"), error = function(e) NULL)
+  if (!is.null(fn) && "bytes" %in% names(formals(fn))) fn else NULL
+}
+
+cuplyr_has_digest <- function() {
+  requireNamespace("digest", quietly = TRUE)
+}
+
+# sha256 of a string with neither a prompt nor a file written, or NA_character_
+# when this R can't (before 4.5, without digest). Unlike cuplyr_sha256_text(),
+# which the installer uses and which asks for digest to be installed.
+cuplyr_sha256_text_quiet <- function(text) {
+  fn <- cuplyr_tools_sha256()
+  if (!is.null(fn)) {
+    return(unname(as.character(fn(bytes = charToRaw(text)))))
+  }
+  if (cuplyr_has_digest()) {
+    return(digest::digest(charToRaw(text), algo = "sha256", serialize = FALSE))
+  }
+  NA_character_
+}
+
 cuplyr_url_ok <- function(url) {
   grepl("^(https|file)://", url)
 }
@@ -258,15 +310,39 @@ cuplyr_platform_id <- function(p = cuplyr_platform()) {
 # rows' package, version, filename, size, sha256 and members (not the URL, not
 # the build rows), so moving a URL keeps the id and changing a library makes a
 # new one.
-cuplyr_runtime_id <- function(rows) {
+#
+# `quiet` is the load path's: the hash is made in memory without asking for a
+# package (cuplyr_sha256_text_quiet()) and kept for the session, and NA_character_
+# comes back when this R can't make it.
+cuplyr_runtime_id <- function(rows, quiet = FALSE) {
   cols <- c("package", "version", "filename", "size", "sha256", "members")
   lines <- do.call(paste, c(unname(as.list(rows[cols])), sep = "\t"))
-  substr(cuplyr_sha256_text(paste(sort(lines, method = "radix"), collapse = "\n")), 1L, 16L)
+  text <- paste(sort(lines, method = "radix"), collapse = "\n")
+  if (!quiet) {
+    return(substr(cuplyr_sha256_text(text), 1L, 16L))
+  }
+  # a list of (text, id): the texts are too long to be names
+  for (entry in .cuplyr_memo$ids) {
+    if (identical(entry$text, text)) {
+      return(entry$id)
+    }
+  }
+  hash <- cuplyr_sha256_text_quiet(text)
+  if (is.na(hash)) {
+    return(NA_character_)
+  }
+  id <- substr(hash, 1L, 16L)
+  .cuplyr_memo$ids <- c(.cuplyr_memo$ids, list(list(text = text, id = id)))
+  id
 }
 
 # What the package pins: runtime.dcf, the wheel lock of this platform and the
 # binding rows. `rows` is NULL when there is no lock for the platform.
-cuplyr_runtime_lock <- function(dir = cuplyr_runtime_lock_dir(), platform = cuplyr_platform_id()) {
+# `quiet` is for what runs when the GPU is needed (R/binding.R): the runtime id
+# is made without a prompt or a file, and when this R can't make it the lock says
+# so (`id_unavailable`, runtime_id NA) instead of asking for a package.
+cuplyr_runtime_lock <- function(dir = cuplyr_runtime_lock_dir(), platform = cuplyr_platform_id(),
+                                quiet = FALSE) {
   dcf_path <- file.path(dir, "runtime.dcf")
   if (!nzchar(dir) || !file.exists(dcf_path)) {
     cuplyr_install_abort(paste0("the package's runtime lock files are missing (looked for ",
@@ -278,10 +354,12 @@ cuplyr_runtime_lock <- function(dir = cuplyr_runtime_lock_dir(), platform = cupl
   rows <- NULL
   runtime_rows <- NULL
   runtime_id <- NA_character_
+  id_unavailable <- FALSE
   if (file.exists(lock_path)) {
     rows <- cuplyr_read_tsv(lock_path, cuplyr_lock_columns)
     runtime_rows <- rows[rows$role %in% c("runtime", "tool"), , drop = FALSE]
-    runtime_id <- cuplyr_runtime_id(runtime_rows)
+    runtime_id <- cuplyr_runtime_id(runtime_rows, quiet = quiet)
+    id_unavailable <- is.na(runtime_id)
   }
   binding_path <- file.path(dir, "binding.tsv")
   binding_rows <- if (file.exists(binding_path)) {
@@ -292,7 +370,7 @@ cuplyr_runtime_lock <- function(dir = cuplyr_runtime_lock_dir(), platform = cupl
   list(dir = dir, platform = platform, rapids = field("RAPIDS"), cuda = field("CUDA"),
        min_driver = field("Minimum-Driver"), min_glibc = field("Minimum-glibc"),
        rows = rows, runtime_rows = runtime_rows, binding_rows = binding_rows,
-       runtime_id = runtime_id)
+       runtime_id = runtime_id, id_unavailable = id_unavailable)
 }
 
 # The binding row for this platform, R minor and binding source, as a list, or NULL.
@@ -317,6 +395,24 @@ cuplyr_binding_dir <- function(root, lock, row, minor = cuplyr_r_minor()) {
 
 # --- the ELF reader --------------------------------------------------------------
 
+# `path` opened for binary reading. R's file() warns and then fails with "cannot
+# open the connection"; the warning (which names the file and the cause) is
+# muffled and becomes the error, so a caller that handles the error prints nothing.
+cuplyr_open_binary <- function(path) {
+  why <- NULL
+  con <- withCallingHandlers(
+    tryCatch(file(path, "rb"), error = function(e) NULL),
+    warning = function(w) {
+      why <<- conditionMessage(w)
+      invokeRestart("muffleWarning")
+    }
+  )
+  if (is.null(con)) {
+    stop(why %||% paste0("cannot open file '", path, "'"), call. = FALSE)
+  }
+  con
+}
+
 # The dynamic section of a 64-bit little-endian ELF shared library, read in base R
 # (no readelf on a user's machine): list(needed, soname, rpath, runpath), the last
 # three NA_character_ when absent. Reads only the headers and the strings it needs,
@@ -325,7 +421,7 @@ cuplyr_elf_dynamic <- function(path) {
   if (!file.exists(path)) {
     stop("no such file: ", path, call. = FALSE)
   }
-  con <- file(path, "rb")
+  con <- cuplyr_open_binary(path)
   on.exit(close(con), add = TRUE)
   uint <- function(bytes) sum(as.numeric(as.integer(bytes)) * 256^(seq_along(bytes) - 1L))
   hdr <- readBin(con, "raw", 64L)
@@ -1196,8 +1292,13 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 #' (what identifies the pinned libraries), `runtime_installed`, `runtime_path`,
 #' `binding_available` (whether a binding is published for this platform, R
 #' version and cuplyr), `binding_installed`, `binding_path` (the directory
-#' holding `lib/cuplyr.so`; `NA` when none is published) and `loaded_binding`
-#' (the library this session loaded, `NA` when none).
+#' holding `lib/cuplyr.so`; `NA` when none is published), `loaded_binding`
+#' (the library this session loaded, `NA` when none), `binding_source` (where
+#' the binding comes from: `"CUPLYR_BINDING"`, `"package"` or `"managed"`; the
+#' loaded one, else the one the next load would use, found without loading;
+#' `NA` when there is none) and `binding_error` (why no binding can be used: a
+#' load that failed in this session, or what the next load would find now, such
+#' as no runtime installed; `NA` when there is no problem).
 #'
 #' `cuplyr_runtime_audit()` returns a data frame with `path` and `status`, one
 #' of `"ok"`, `"missing"`, `"modified"` (the content or link differs from the
@@ -1206,6 +1307,46 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 #' binding of this version of cuplyr. It has no rows when nothing is installed.
 #'
 #' `cuplyr_cache_clean()` returns the removed paths, invisibly.
+#'
+#' @section Which binding is used:
+#' Loading cuplyr loads no native code. The first call that needs the GPU
+#' (`library(cuplyr)` is one, and so is any verb, but [has_gpu()] under
+#' `CUPLYR_DISABLE_GPU` is not) loads the GPU binding, the first of:
+#' 1. the file named by the environment variable `CUPLYR_BINDING` (a missing
+#'    file is an error naming it; there is no fallback),
+#' 2. the binding shipped in the package (`binding/cuplyr.so`: a conda or
+#'    source build),
+#' 3. the managed runtime for this version of cuplyr that [cuplyr_install()]
+#'    put in the cache. It is only read: nothing is created, downloaded or
+#'    asked for, and no file is hashed. Where the runtime would be is named by
+#'    a hash of the lock, which R before 4.5 makes only with the digest
+#'    package: without it the runtime counts as not installed, and the message
+#'    says to run `install.packages("digest")` and then `cuplyr_install()`.
+#'
+#' A failure is an error that inherits from `cuplyr_binding_error` and says
+#' what to do. [has_gpu()] is `FALSE` in each case, without a message.
+#' * Not installed (`cuplyr_error_backend_not_installed`): run
+#'   `cuplyr_install()`; the message gives the download size. A runtime
+#'   installed during the session is found by the next call.
+#' * No binding for this R version (`cuplyr_error_backend_r_version`), also
+#'   when a binding was built for another R: use an R version it exists for.
+#' * Not Linux x86_64 with a recent enough glibc
+#'   (`cuplyr_error_backend_platform`).
+#' * No NVIDIA driver (`cuplyr_error_backend_no_driver`, `libcuda.so.1` is
+#'   missing) or one too old for CUDA 13 (`cuplyr_error_backend_old_driver`,
+#'   the message gives the CUDA version it supports): install or update the
+#'   driver.
+#' * A damaged or mismatched file (`cuplyr_error_backend_corrupt`): run
+#'   `cuplyr_runtime_audit()`, then `cuplyr_install(reinstall = TRUE)`.
+#' * A system library older than the binding needs
+#'   (`cuplyr_error_backend_system_library`, such as `libstdc++` shadowed by an
+#'   older copy on `LD_LIBRARY_PATH`).
+#' * Another libcudf already in the process
+#'   (`cuplyr_error_backend_libcudf_conflict`): restart R.
+#'
+#' A failure that happened after a library was loaded is kept for the session,
+#' which has to be restarted once the cause is fixed. Failures before that are
+#' checked again by every call.
 #' @seealso [cuplyr_install()]
 #' @examples
 #' cuplyr_backend_info()
@@ -1216,7 +1357,7 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 #' }
 #' @export
 cuplyr_backend_info <- function() {
-  lock <- cuplyr_runtime_lock()
+  lock <- cuplyr_runtime_lock(quiet = TRUE)
   root <- cuplyr_cache_dir()
   minor <- cuplyr_r_minor()
   row <- cuplyr_binding_row(lock, minor)
@@ -1226,6 +1367,11 @@ cuplyr_backend_info <- function() {
   } else {
     cuplyr_binding_dir(root, lock, row, minor)
   }
+  # the loaded binding's source, else the one the next load would use (found
+  # without loading anything); the problem is the session's kept failure, else
+  # what stands in the way now (not the message of an earlier attempt: a
+  # runtime installed since then is no longer missing)
+  state <- cuplyr_backend_state()
   structure(list(
     cache_dir = root,
     platform = lock$platform,
@@ -1238,7 +1384,9 @@ cuplyr_backend_info <- function() {
     binding_available = !is.null(row),
     binding_installed = !is.na(binding_path) && cuplyr_is_complete(binding_path),
     binding_path = binding_path,
-    loaded_binding = .cuplyr_binding$path %||% NA_character_
+    loaded_binding = if (state$loaded) state$path else NA_character_,
+    binding_source = state$source,
+    binding_error = state$problem
   ), class = "cuplyr_backend_info")
 }
 
@@ -1253,6 +1401,10 @@ print.cuplyr_backend_info <- function(x, ...) {
       if (x$binding_available) yn(x$binding_installed) else "none published", "\n", sep = "")
   cat("  loaded:   ", if (is.na(x$loaded_binding)) "no binding loaded" else x$loaded_binding,
       "\n", sep = "")
+  cat("  source:   ", if (is.na(x$binding_source)) "none" else x$binding_source, "\n", sep = "")
+  if (!is.na(x$binding_error)) {
+    cat("  problem:  ", x$binding_error, "\n", sep = "")
+  }
   invisible(x)
 }
 

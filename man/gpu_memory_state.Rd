@@ -22,8 +22,8 @@ below). Use \code{pool_used_bytes} for what cuplyr's tables occupy.}
 \item{free_gb}{Free GPU memory in gigabytes}
 \item{used_gb}{Used GPU memory in gigabytes}
 \item{resource}{\code{"async"} (the default), \code{"pool"} or \code{"cuda"}: the RMM
-memory resource cuplyr installed at load time (see below). \code{"cuda"} means
-none: every allocation is a plain \code{cudaMalloc}.}
+memory resource cuplyr installed when its GPU backend loaded (see
+below). \code{"cuda"} means none: every allocation is a plain \code{cudaMalloc}.}
 \item{pool_bytes}{Bytes the resource currently holds from the device. Under
 \code{"pool"} that is the pool's size; under \code{"async"} it is the async pool's
 reserved memory (\code{cudaMemPoolAttrReservedMemCurrent}), which shrinks when
@@ -42,10 +42,11 @@ usage during operations.
 }
 \section{The memory resource}{
 
-Loading cuplyr installs an RMM memory resource as the current device
-resource, so the many short-lived columns a pipeline allocates are carved out
-of memory reserved once instead of going through \code{cudaMalloc}/\code{cudaFree}
-each time. There are three resources:
+The first GPU call of a session loads cuplyr's GPU backend (see
+\code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}), which installs an RMM memory resource as the
+current device resource, so the many short-lived columns a pipeline
+allocates are carved out of memory reserved once instead of going through
+\code{cudaMalloc}/\code{cudaFree} each time. There are three resources:
 \describe{
 \item{\code{"async"} (default)}{RMM's \code{cuda_async_memory_resource}, CUDA's
 stream-ordered allocator (\code{cudaMallocAsync}). By default it keeps freed
@@ -76,11 +77,14 @@ back to the host), so an automatic release can happen in the middle of a
 pipeline. See \code{vignette("memory", package = "cuplyr")} for measurements and
 advice on choosing.
 
-The resource is chosen when the package loads, from options (which win) or
-environment variables. There is one resource per R process: the switches are
-read by the first load that creates it, and loading the package again in the
-same session (\code{pkgload::load_all()}, or a reload after unloading) reuses that
-resource, whatever the switches say then, and reports it; such a load does
+The resource is chosen when the GPU backend loads, at the first GPU call of
+the session (\code{library(cuplyr)} is one; \code{loadNamespace()} is not), from
+options (which win) or environment variables: options set after the package
+is loaded and before that first call take effect. There is one resource per
+R process: the switches are read by the first backend load that creates it,
+and loading the package again in the same session (\code{pkgload::load_all()},
+or a reload after unloading) reuses that resource, whatever the switches say
+then, and reports it; such a load does
 not read the switches, so it does not warn about them either. Restart R to
 change them.
 
@@ -103,7 +107,7 @@ warning naming the option or variable and the value as typed, and async is
 used; when \code{cuplyr.memory_pool} switches the resource off, the warning
 says the value is ignored and no resource (\code{"cuda"}) is used.}
 \item{\code{cuplyr.pool_initial} / \code{CUPLYR_POOL_INITIAL}}{How much the resource
-reserves at load, in bytes, so the first calls need no driver
+reserves when it is created, in bytes, so the first calls need no driver
 allocation. Default: a quarter of the free device memory, at most 1 GiB.
 A larger request is clamped to 90 percent of the free memory. \code{0}
 reserves nothing up front. Both \code{"pool"} and \code{"async"} grow by

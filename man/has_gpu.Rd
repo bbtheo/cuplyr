@@ -30,12 +30,24 @@ another process has it in exclusive mode, or it is busy or out of memory)
 
 Setting the environment variable \code{CUPLYR_DISABLE_GPU} to \code{"true"} or \code{"1"}
 (case-insensitive) makes \code{has_gpu()} return \code{FALSE} without asking the
-device, makes \code{\link[=gpu_details]{gpu_details()}} and \code{\link[=show_gpu]{show_gpu()}} report no GPU, and makes
-loading cuplyr skip the device query and the memory resource set-up. Any
-other value, or leaving it unset, leaves the check on. The variable is read
-on every call. It exists to test code, examples and vignettes as they run
-where no GPU is present. It changes what cuplyr reports and skips the set-up
-at load; it does not stop GPU code that you call directly.
+device or loading the GPU backend, makes \code{\link[=gpu_details]{gpu_details()}} and \code{\link[=show_gpu]{show_gpu()}}
+report no GPU, and makes the backend, when something else loads it, skip the
+device query and the memory resource set-up. Any other value, or leaving it
+unset, leaves the check on. The variable is read on every call. It exists to
+test code, examples and vignettes as they run where no GPU is present. It
+changes what cuplyr reports and skips the set-up; it does not stop GPU code
+that you call directly.
+}
+
+\subsection{The GPU backend}{
+
+Loading cuplyr loads no native code. The first call that needs the GPU
+(\code{has_gpu()} is one, unless the switch above is on) loads the backend; see
+\code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} for which binding it uses and what each failure
+says. When the backend is not installed or can't be loaded, \code{has_gpu()}
+returns \code{FALSE} and raises no error and prints nothing; it loads nothing when
+nothing is installed. After a runtime is installed with \code{\link[=cuplyr_install]{cuplyr_install()}}
+the next call finds it, without restarting R.
 }
 }
 \examples{

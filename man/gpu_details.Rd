@@ -19,6 +19,9 @@ A named list with GPU details:
 \item{multiprocessors}{Number of streaming multiprocessors (SMs)}
 \item{error}{Only when a device was found but can't be queried: the CUDA
 error, as \code{"<error name>: <message>"}. No size fields come with it.}
+\item{backend_error}{Only when the GPU backend can't be loaded (no runtime
+installed, no NVIDIA driver, ...): why, and what to do, such as running
+\code{\link[=cuplyr_install]{cuplyr_install()}}. See \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}.}
 }
 
 If no GPU is available, returns \code{list(available = FALSE, device_count = 0)}.

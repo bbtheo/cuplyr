@@ -359,10 +359,11 @@ test_that("common lazy-default pipelines raise no notices, even with both notice
 # 5. Dead options and test helpers
 # ---------------------------------------------------------------------------
 
-test_that(".onLoad no longer sets the dead options cuplyr.lazy and cuplyr.verbose", {
+test_that(".onLoad and the backend set-up no longer set the dead options cuplyr.lazy and cuplyr.verbose", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.lazy = NULL, cuplyr.verbose = NULL)
   cuplyr:::.onLoad(dirname(system.file(package = "cuplyr")), "cuplyr")
+  cuplyr:::cuplyr_backend_setup()
   expect_null(getOption("cuplyr.lazy"))
   expect_null(getOption("cuplyr.verbose"))
   expect_false(is.null(getOption("cuplyr.gpu_available")))

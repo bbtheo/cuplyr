@@ -22,6 +22,12 @@
 #'     against another libcudf than it was built with. The printed report adds
 #'     a `WARNING` line when either version is older than 26.02, the oldest
 #'     libcudf cuplyr supports.
+#'   * `binding_source`: where the GPU binding came from (`"CUPLYR_BINDING"`,
+#'     `"package"` or `"managed"`, see [cuplyr_backend_info()]): the binding in
+#'     use, else the one the next load would use, `NA` when there is none;
+#'     `cuplyr_so_path` is its file, or why there is none. For a
+#'     libcudf in the managed runtime, `libcudf_loaded_version` is the
+#'     version the runtime lock pins, since the runtime ships no headers.
 #'   * `memory`: a list with `available`, the memory `resource` (`"async"`,
 #'     `"pool"` or `"cuda"`), `pool_bytes` and `pool_used_bytes`. See
 #'     [gpu_memory_state()].
@@ -127,6 +133,12 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   info$conda_prefix <- Sys.getenv("CONDA_PREFIX", "")
   info$cudf_home <- Sys.getenv("CUDF_HOME", "")
 
+  # The binding first: loading it (when nothing has tried yet) maps the libcudf
+  # read below. Without one, the loader's reason (see further down).
+  state <- tryCatch(cuplyr_backend_state(load = TRUE),
+                    error = function(e) list(loaded = FALSE, source = NA_character_, path = NA_character_,
+                                             problem = NA_character_, class = NA_character_))
+
   # The versions cuplyr was compiled against (no GPU needed). Every lookup
   # below is wrapped: diagnostics() is for broken installs, so it must not fail.
   built <- tryCatch(cuplyr_build_versions(), error = function(e) NULL)
@@ -136,14 +148,21 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   # The libcudf actually loaded, and the version its headers say it is. A
   # libcudf from another environment (LD_LIBRARY_PATH) shows up as a mismatch.
   info$libcudf_path <- diag_chr(tryCatch(loaded_libcudf_path(), error = function(e) NULL))
+  # (the managed runtime ships no headers: its libcudf takes the lock's version)
   info$libcudf_loaded_version <- tryCatch({
     if (is.na(info$libcudf_path)) {
       NA_character_
     } else {
-      prefix <- dirname(dirname(info$libcudf_path))
-      read_cudf_version_header(
-        file.path(prefix, "include", "cudf", "version_config.hpp")
-      )
+      managed <- tryCatch(cuplyr_managed_libcudf_version(info$libcudf_path),
+                          error = function(e) NA_character_)
+      if (!is.na(managed)) {
+        managed
+      } else {
+        prefix <- dirname(dirname(info$libcudf_path))
+        read_cudf_version_header(
+          file.path(prefix, "include", "cudf", "version_config.hpp")
+        )
+      }
     }
   }, error = function(e) NA_character_)
 
@@ -166,13 +185,14 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   info$ld_library_path <- Sys.getenv("LD_LIBRARY_PATH", "")
 
   # The binding in use (R/binding.R), not libs/cuplyr.so: the package has no
-  # libs/. A refused binding gives the loader's reason: no file, or a file whose
-  # routines differ from the manifest.
-  so_path <- .cuplyr_binding$path
+  # libs/. Without one the loader's reason: not installed, no binding for this R,
+  # no driver, or a file whose routines differ from the manifest.
+  so_path <- if (isTRUE(state$loaded)) state$path else NULL
+  info$binding_source <- diag_chr(state$source)
   info$cuplyr_so_path <- if (!is.null(so_path)) {
     so_path
-  } else if (!is.null(.cuplyr_binding$error)) {
-    paste0("not loaded: ", .cuplyr_binding$error)
+  } else if (!is.na(state$problem)) {
+    paste0("not loaded: ", state$problem)
   } else {
     "not loaded"
   }
@@ -188,26 +208,20 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
 
   # -- Redaction --
   if (redact) {
-    home <- Sys.getenv("HOME", "~")
-    user <- Sys.info()[["user"]]
-    redact_path <- function(x) {
-      if (is.na(x) || !is.character(x)) return(x)
-      # useBytes: a path with non-UTF-8 bytes must not make gsub() fail.
-      # An empty HOME is skipped (gsub() refuses an empty pattern), and so is
-      # HOME = "/" (it would turn every "/" into "~").
-      if (nzchar(home) && home != "/") {
-        x <- gsub(home, "~", x, fixed = TRUE, useBytes = TRUE)
+    redact_path <- cuplyr_redactor()
+    # every character value, however nested (a new field can't leak)
+    redact_all <- function(x) {
+      if (is.character(x)) {
+        x[] <- vapply(x, redact_path, "", USE.NAMES = FALSE)
+        x
+      } else if (is.list(x)) {
+        x[] <- lapply(x, redact_all)
+        x
+      } else {
+        x
       }
-      if (nzchar(user)) x <- gsub(user, "<user>", x, fixed = TRUE, useBytes = TRUE)
-      x
     }
-    info$cuda_home <- redact_path(info$cuda_home)
-    info$conda_prefix <- redact_path(info$conda_prefix)
-    info$cudf_home <- redact_path(info$cudf_home)
-    info$ld_library_path <- redact_path(info$ld_library_path)
-    info$cuplyr_so_path <- redact_path(info$cuplyr_so_path)
-    info$cuplyr_runpath <- redact_path(info$cuplyr_runpath)
-    info$libcudf_path <- redact_path(info$libcudf_path)
+    info <- redact_all(info)
   }
 
   if (format == "json") {
@@ -301,6 +315,7 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   cat("Library Paths\n")
   cat("  LD_LIBRARY_PATH: ", if (nzchar(info$ld_library_path)) info$ld_library_path else "(not set)", "\n")
   cat("  binding:         ", info$cuplyr_so_path, "\n")
+  cat("  binding source:  ", diag_show(info$binding_source, "none"), "\n")
   if (!is.na(info$cuplyr_runpath)) {
     cat("  RUNPATH:         ", info$cuplyr_runpath, "\n")
   }
@@ -461,5 +476,28 @@ to_json <- function(x) {
     sprintf("%.15g", as.numeric(x))
   } else {
     paste0('"', json_escape(as.character(x)), '"')
+  }
+}
+
+# The function that redacts one string: HOME (and what it resolves to, longest
+# first) becomes "~", and the user name becomes "<user>" where it is a path
+# segment (a "/" on at least one side, so a short name leaves version strings,
+# option names and the GPU name alone). useBytes: a path with non-UTF-8 bytes
+# must not make gsub() fail. An empty HOME is skipped (gsub() refuses an empty
+# pattern), and so is HOME = "/" (it would turn every "/" into "~").
+cuplyr_redactor <- function(home = Sys.getenv("HOME", "~"), user = Sys.info()[["user"]]) {
+  homes <- unique(c(home, normalizePath(home, mustWork = FALSE)))
+  homes <- homes[nzchar(homes) & homes != "/" & !is.na(homes)]
+  homes <- homes[order(nchar(homes), decreasing = TRUE)]
+  segment <- "[A-Za-z0-9._-]"
+  pattern <- if (!is.na(user) && nzchar(user)) {
+    name <- gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", user)
+    paste0("(?<!", segment, ")", name, "(?=/)|(?<=/)", name, "(?!", segment, ")")
+  }
+  function(x) {
+    if (is.na(x) || !is.character(x)) return(x)
+    for (h in homes) x <- gsub(h, "~", x, fixed = TRUE, useBytes = TRUE)
+    if (!is.null(pattern)) x <- gsub(pattern, "<user>", x, perl = TRUE, useBytes = TRUE)
+    x
   }
 }

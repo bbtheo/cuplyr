@@ -13,6 +13,9 @@ Invisibly returns a list with:
 \item{package_loaded}{Logical: package loads without error}
 \item{gpu_available}{Logical: GPU detected and accessible}
 \item{gpu_name}{Character: GPU model name, or \code{NA}}
+\item{binding_source}{Character: where the GPU binding was loaded from
+(\code{"CUPLYR_BINDING"}, \code{"package"} or \code{"managed"}, see
+\code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}), or \code{NA}}
 \item{libcudf_version}{Character: the libcudf version cuplyr was built
 against (such as \code{"26.10.2"}), or \code{NA} when it is unknown}
 \item{roundtrip_ok}{Logical: data round-trip succeeded}
@@ -26,9 +29,11 @@ to R. This confirms that the package loads, GPU is accessible, and
 basic operations work.
 }
 \details{
-This function runs four checks in sequence:
+This function runs five checks in sequence:
 \enumerate{
 \item \strong{Package load}: \code{library(cuplyr)} succeeds
+\item \strong{GPU binding}: the GPU binding loads (when it can't, the message
+says what to do, such as running \code{\link[=cuplyr_install]{cuplyr_install()}})
 \item \strong{libcudf version}: the libcudf cuplyr was built against is
 26.02 or newer (an unknown version passes)
 \item \strong{GPU detection}: \code{gpu_details()} shows an available GPU

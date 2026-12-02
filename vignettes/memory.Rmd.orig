@@ -44,7 +44,7 @@ the R process goes through it.
 | `"pool"` | RMM's pool, one big reservation split into columns | Fast | Kept until the R session ends, the pool never shrinks | Poor, the card stays as full as your peak |
 | `"cuda"` | No resource, a plain `cudaMalloc`/`cudaFree` per column | Slowest | Returned to the device when R collects the table | Good, but every allocation pays the driver |
 
-With `async`, cuplyr reserves `cuplyr.pool_initial` bytes at load so the first
+With `async`, cuplyr reserves `cuplyr.pool_initial` bytes at the first GPU call so the first
 calls need no driver allocation. The default is a quarter of free device
 memory, at most 1 GiB. The async pool then grows when a pipeline needs more and
 keeps what it grew to for the next call, so on tables of real size it runs
@@ -67,14 +67,15 @@ middle of a pipeline. The older measurement at the end shows the cost.
 
 ## Switching resources
 
-cuplyr picks the resource when the package loads, one per R process. Set the
-option before `library(cuplyr)`, and restart R to change it.
+cuplyr picks the resource at the first GPU call (`library(cuplyr)` is one),
+one per R process. Set the option before `library(cuplyr)`, and restart R to
+change it.
 
 | What | Option | Environment variable |
 |---|---|---|
 | Kind of resource: `"async"` (default), `"pool"`, or `"cuda"`/`"none"` for no resource | `cuplyr.memory_resource` | `CUPLYR_MEMORY_RESOURCE` |
 | Turn the resource off (`"cuda"`): `FALSE`, `"0"`, `"false"`, `"no"`, `"off"` | `cuplyr.memory_pool` | `CUPLYR_MEMORY_POOL` |
-| How much the resource reserves at load, in bytes (not a limit) | `cuplyr.pool_initial` | `CUPLYR_POOL_INITIAL` |
+| How much the resource reserves at the first GPU call, in bytes (not a limit) | `cuplyr.pool_initial` | `CUPLYR_POOL_INITIAL` |
 | Async only: release unused memory automatically while the whole reservation is above this many bytes | `cuplyr.release_threshold` | `CUPLYR_RELEASE_THRESHOLD` |
 
 An option wins over its environment variable. Case and surrounding spaces
@@ -104,7 +105,7 @@ library(cuplyr)
 ```
 
 From a shell, `CUPLYR_MEMORY_RESOURCE=pool Rscript script.R` does the same.
-`cuplyr.pool_initial = 0` only skips the reservation at load. The pool still
+`cuplyr.pool_initial = 0` only skips the reservation at the first GPU call. The pool still
 grows and caches as it needs.
 
 ## Reading the numbers

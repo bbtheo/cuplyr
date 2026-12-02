@@ -36,6 +36,17 @@ local_no_cudf_env <- function(.local_envir = parent.frame()) {
     PIXI_PROJECT_ROOT = NA, PIXI_ENVIRONMENT_NAME = NA,
     .local_envir = .local_envir
   )
+  # which binding the session uses (a managed one skips the toolkit check) is not
+  # what these tests are about: its source is unknown, the rest is the real state
+  real_state <- cuplyr_backend_state
+  local_mocked_bindings(
+    cuplyr_backend_state = function(load = FALSE) {
+      state <- real_state(load = load)
+      state$source <- NA_character_
+      state
+    },
+    .env = .local_envir
+  )
   empty <- withr::local_tempdir(.local_envir = .local_envir)
   withr::local_dir(empty, .local_envir = .local_envir)
   invisible(empty)

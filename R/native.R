@@ -18,6 +18,10 @@ gpu_query_error_inject <- function(code) {
     .Call(.cuplyr_native$`_cuplyr_gpu_query_error_inject`, code)
 }
 
+gpu_driver_version <- function() {
+    .Call(.cuplyr_native$`_cuplyr_gpu_driver_version`)
+}
+
 gpu_is_available <- function() {
     .Call(.cuplyr_native$`_cuplyr_gpu_is_available`)
 }
