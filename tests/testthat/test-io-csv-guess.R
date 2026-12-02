@@ -3,6 +3,8 @@
 # guess_type__()), checked against readr.
 
 test_that("gpu_csv_guess_rows() picks vroom's rows: every step-th and always the last", {
+  # A C++ function of the binding: it needs the library, not a GPU.
+  skip_if_no_binding()
   expect_identical(gpu_csv_guess_rows(0, 1000), numeric())
   expect_identical(gpu_csv_guess_rows(1, 1000), 0)
   expect_identical(gpu_csv_guess_rows(5, 1000), c(0, 1, 2, 3, 4))
