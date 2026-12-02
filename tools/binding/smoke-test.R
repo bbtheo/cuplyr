@@ -27,9 +27,12 @@
 #      libcuda.so.1 and once with the stub: the binding is accepted, the libcudf
 #      and RMM it was built against are the lock's, has_gpu() is FALSE,
 #      cuplyr_runtime_audit() finds every installed file "ok", and the startup
-#      message says "No GPU detected". After has_gpu(), /proc/self/maps must list
-#      the stub's libcuda.so.1 (so the stub case did load the stub) or, in the
-#      case with none, no libcuda.so.1 at all; what each child saw is printed
+#      message says "No GPU detected". After has_gpu() the child with no driver
+#      must have no libcuda.so.1 mapped; the child with the stub must find
+#      "loaded" in the log the stub writes (CUPLYR_STUB_LOG, see stub-libcuda),
+#      which proves the CUDA runtime took the stub as the driver. The mapped
+#      libraries can't show that: the runtime dlcloses a driver that fails. What
+#      each child saw, and the stub's calls, are printed
 #
 # Exits with an error naming the first check that fails.
 
@@ -186,13 +189,19 @@ writeLines(c(
   "  fail('built against libcudf', b[['libcudf']], 'and RMM', b[['rmm']], ', the lock says', args[[2L]], 'and', args[[3L]])",
   "gpu <- has_gpu()",
   "if (gpu) fail('has_gpu() is TRUE on a machine without a GPU')",
-  "# has_gpu() made the CUDA runtime look for the driver: with the stub on",
-  "# LD_LIBRARY_PATH that is the stub's libcuda.so.1, otherwise there is none",
+  "# has_gpu() made the CUDA runtime look for the driver. With no driver offered,",
+  "# none may be mapped. With the stub on LD_LIBRARY_PATH the stub must have been",
+  "# loaded: it says so in the file CUPLYR_STUB_LOG names, with every call made.",
+  "# /proc/self/maps can't show that: the CUDA runtime dlcloses a driver that",
+  "# reports CUDA_ERROR_STUB_LIBRARY, so the stub is gone again by now.",
   "maps <- readLines('/proc/self/maps')",
   "cuda <- unique(sub('^.* ', '', grep('libcuda[.]so[.]1', maps, value = TRUE)))",
+  "stub_log <- character()",
   "if (nzchar(args[[4L]])) {",
-  "  if (!any(normalizePath(cuda, mustWork = FALSE) == args[[4L]]))",
-  "    fail('the stub driver ', args[[4L]], ' is not mapped after has_gpu(); mapped:', if (length(cuda)) cuda else 'no libcuda.so.1')",
+  "  stub_log <- if (file.exists(args[[5L]])) readLines(args[[5L]]) else character()",
+  "  if (!'loaded' %in% stub_log)",
+  "    fail('the stub driver', args[[4L]], 'was never loaded after has_gpu(); its log', args[[5L]], 'says:',",
+  "         if (length(stub_log)) paste(stub_log, collapse = ' / ') else 'nothing')",
   "} else if (length(cuda)) {",
   "  fail('a libcuda.so.1 is mapped, but none was offered:', cuda)",
   "}",
@@ -203,6 +212,7 @@ writeLines(c(
   "  fail('the startup message does not say \"No GPU detected\":', paste(startup, collapse = ' / '))",
   "cat('startup message:', gsub('\\n', ' | ', paste(startup, collapse = ' / ')), '\\n')",
   "cat('libcuda.so.1 mapped:', if (length(cuda)) paste(cuda, collapse = ', ') else 'no', '\\n')",
+  "if (nzchar(args[[4L]])) cat('stub driver log:', paste(stub_log, collapse = ' / '), '\\n')",
   "cat('loaded', info$loaded_binding, '; libcudf', b[['libcudf']], 'RMM', b[['rmm']],",
   "    '; has_gpu()', gpu, ';', nrow(audit), 'files ok\\n')"
 ), child)
@@ -211,12 +221,15 @@ writeLines(c(
 # here (the child then proves the install is found without help) and check the
 # driver message #180 adds for a machine without libcuda.so.1 instead of today's
 # "No GPU detected" text.
+stub_log <- file.path(work, "stub.log")
 run_child <- function(ld_path, stub = "") {
+  unlink(stub_log)
   system2(file.path(R.home("bin"), "Rscript"),
           c("--vanilla", shQuote(child), shQuote(binding), shQuote(built[["libcudf"]]),
-            shQuote(built[["rmm"]]), shQuote(stub)),
+            shQuote(built[["rmm"]]), shQuote(stub), shQuote(stub_log)),
           stdout = TRUE, stderr = TRUE,
           env = c(paste0("CUPLYR_BINDING=", shQuote(binding)),
+                  paste0("CUPLYR_STUB_LOG=", shQuote(stub_log)),
                   paste0("CUPLYR_CACHE_DIR=", shQuote(cache)),
                   paste0("LD_LIBRARY_PATH=", shQuote(ld_path)),
                   paste0("R_LIBS=", shQuote(paste(.libPaths(), collapse = ":")))))

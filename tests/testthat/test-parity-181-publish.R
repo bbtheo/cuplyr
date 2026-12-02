@@ -717,12 +717,61 @@ test_that("ci-build's pack phase declares every variable it assigns as local", {
   }
 })
 
-test_that("the smoke test shows the stub driver mapped (or no driver at all) after has_gpu()", {
+test_that("the smoke test shows the stub driver was loaded (or no driver at all was mapped) after has_gpu()", {
   txt <- b181p_text(b181p_script("smoke-test.R"))
-  expect_match(txt, "/proc/self/maps", fixed = TRUE)
+  # the stub's own log, not /proc/self/maps: the CUDA runtime dlcloses a failing driver
+  expect_match(txt, "CUPLYR_STUB_LOG", fixed = TRUE)
+  expect_match(txt, "was never loaded after has_gpu()", fixed = TRUE)
   expect_match(txt, "libcuda[.]so[.]1", fixed = TRUE)
-  expect_match(txt, "is not mapped after has_gpu()", fixed = TRUE)
   expect_match(txt, "a libcuda.so.1 is mapped, but none was offered", fixed = TRUE)
+  expect_false(grepl("is not mapped after has_gpu()", txt, fixed = TRUE))
+})
+
+test_that("the stub driver logs its load, its unload and its calls to CUPLYR_STUB_LOG, and only then", {
+  b181p_skip_unless(c("cc", "nm"))
+  d <- tempfile("b181p-stublog-")
+  dir.create(d)
+  writeLines(c("extern int cuMemAlloc_v2(void *, unsigned long);",
+               "int use(void) { return cuMemAlloc_v2(0, 0); }"), file.path(d, "user.c"))
+  expect_identical(b181p_sh(paste("cc -shared -fPIC -o", shQuote(file.path(d, "libuser.so")),
+                                  shQuote(file.path(d, "user.c"))))$status, 0L)
+  res <- b181p_run("stub-libcuda", c(file.path(d, "stub"), file.path(d, "libuser.so")))
+  expect_identical(res$status, 0L, info = res$stderr)
+  # a driver client: dlopen the library by its SONAME through the search path, ask for
+  # a symbol the way the CUDA runtime does, call another, and dlclose it
+  writeLines(c(
+    "#include <dlfcn.h>",
+    "#include <stdio.h>",
+    "int main(void) {",
+    "  void *h = dlopen(\"libcuda.so.1\", RTLD_NOW);",
+    "  if (!h) { puts(dlerror()); return 2; }",
+    "  int (*lookup)(const char *, void **, int, unsigned long long) = dlsym(h, \"cuGetProcAddress\");",
+    "  int (*init)(unsigned) = dlsym(h, \"cuInit\");",
+    "  void *fn = 0;",
+    "  int a = lookup(\"cuMemAlloc\", &fn, 12000, 0);",
+    "  int b = init(0);",
+    "  printf(\"%d %d\\n\", a, b);",
+    "  return dlclose(h);",
+    "}"), file.path(d, "client.c"))
+  expect_identical(b181p_sh(paste("cc -o", shQuote(file.path(d, "client")), shQuote(file.path(d, "client.c")),
+                                  "-ldl"))$status, 0L)
+  log <- file.path(d, "stub.log")
+  run <- function(env) {
+    b181p_sh(shQuote(file.path(d, "client")), env = c(paste0("LD_LIBRARY_PATH=", shQuote(file.path(d, "stub"))), env))
+  }
+  # no log requested: the stub works and writes nothing
+  res <- run(character())
+  expect_identical(res$status, 0L, info = res$stderr)
+  expect_identical(res$stdout, "34 34")
+  expect_false(file.exists(log))
+  # a log requested: loaded, the calls with the symbol asked for, unloaded
+  res <- run(paste0("CUPLYR_STUB_LOG=", shQuote(log)))
+  expect_identical(res$status, 0L, info = res$stderr)
+  expect_identical(res$stdout, "34 34")
+  expect_identical(readLines(log), c("loaded", "cuGetProcAddress cuMemAlloc", "cuInit", "unloaded"))
+  # the log is appended to, not truncated (a second client run adds its lines)
+  run(paste0("CUPLYR_STUB_LOG=", shQuote(log)))
+  expect_length(readLines(log), 8L)
 })
 
 # --- the workflow's text ---------------------------------------------------------------
