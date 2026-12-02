@@ -189,7 +189,10 @@ test_that("without a binding the installed package loads, has no GPU, and native
   expect_identical(res$pkg, normalizePath(file.path(lib, "cuplyr")))
   expect_false(res$gpu)
   expect_identical(res$dlls, character())
-  expect_match(res$err, "binding", ignore.case = TRUE)
+  # the error says why there is no GPU: no binding found, or (when the tree's lock
+  # has a row for this R, as a release's does) the runtime is not installed and
+  # cuplyr_install() fetches it
+  expect_match(res$err, "binding|cuplyr_install\\(\\)", ignore.case = TRUE)
 })
 
 test_that("with CUPLYR_BINDING the installed package runs pipelines on the development binding", {
