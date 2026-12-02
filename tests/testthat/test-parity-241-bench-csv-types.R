@@ -141,7 +141,7 @@ test_that("an all-NA column of any declared type reads as NA of that type", {
   }
 })
 
-test_that("timings.csv, memory.csv and fragment.csv read with fixed types too", {
+test_that("timings.csv, memory.csv and warnings.csv read with fixed types too", {
   mr <- mr241_lib()
   dir <- withr::local_tempdir()
 
@@ -163,7 +163,7 @@ test_that("timings.csv, memory.csv and fragment.csv read with fixed types too", 
   mr241_expect_types(t2)
   expect_identical(t2[1, , drop = FALSE], t1)
 
-  # memory.csv and fragment.csv: workload and metric values that look numeric
+  # memory.csv: workload and metric values that look numeric
   g <- file.path(dir, "memory.csv")
   mr$mr_append_csv(data.frame(run = 1L, pair = 1L, config = "pool", task = "memory",
                               workload = "1", metric = "2", bytes = 1048576,
@@ -173,6 +173,7 @@ test_that("timings.csv, memory.csv and fragment.csv read with fixed types too", 
   expect_identical(m$workload, "1")
   expect_identical(m$metric, "2")
 
+  # warnings.csv: a message that looks logical
   h <- file.path(dir, "warnings.csv")
   mr$mr_append_csv(data.frame(run = 1L, message = "TRUE", stringsAsFactors = FALSE), h)
   w <- mr$mr_read_csv(h)
@@ -197,11 +198,45 @@ test_that("a column without a declared type is refused, on read and on append", 
   expect_error(mr$mr_read_csv(g), "mystery_col")
 })
 
-test_that("a non-whole value in an integer column is an error, not truncated", {
+test_that("a value that does not fit its column's type is an error naming the column", {
   mr <- mr241_lib()
-  f <- file.path(withr::local_tempdir(), "timings.csv")
-  utils::write.csv(data.frame(run = 1.5, seconds = 2), f, row.names = FALSE)
-  expect_error(mr$mr_read_csv(f))
+  dir <- withr::local_tempdir()
+  bad <- function(name, d) {
+    f <- file.path(dir, name)
+    utils::write.csv(d, f, row.names = FALSE)
+    f
+  }
+  # not truncated to an integer
+  expect_error(mr$mr_read_csv(bad("a.csv", data.frame(run = 1.5, seconds = 2))), "`run`")
+  # not wrapped to NA past the integer range
+  expect_error(mr$mr_read_csv(bad("b.csv", data.frame(calls = 2^31, seconds = 2))), "`calls`")
+  # not read as NA when it is no number or logical
+  expect_error(mr$mr_read_csv(bad("c.csv", data.frame(run = 1L, seconds = "fast"))), "`seconds`")
+  expect_error(mr$mr_read_csv(bad("d.csv", data.frame(run = 1L, debug_stream = "maybe"))),
+               "`debug_stream`")
+})
+
+test_that("an append with other declared columns than the file's is refused", {
+  mr <- mr241_lib()
+  f <- file.path(withr::local_tempdir(), "runs.csv")
+  mr$mr_append_csv(mr241_run(1L, whole = TRUE), f)
+  lines <- readLines(f)
+  # every column has a declared type, but the set differs from the file's
+  other <- mr241_run(2L, whole = TRUE)
+  other$rep <- NULL
+  expect_error(mr$mr_append_csv(other, f), "other columns")
+  expect_identical(readLines(f), lines)
+})
+
+test_that("free text with quotes and commas reads back as written", {
+  mr <- mr241_lib()
+  f <- file.path(withr::local_tempdir(), "warnings.csv")
+  msgs <- c('a "b, c" d', 'say "x", then "y, z"', "plain")
+  mr$mr_append_csv(data.frame(run = 1L, message = msgs[1], stringsAsFactors = FALSE), f)
+  mr$mr_append_csv(data.frame(run = 2:3, message = msgs[2:3], stringsAsFactors = FALSE), f)
+  w <- mr$mr_read_csv(f)
+  expect_identical(w$run, 1:3)
+  expect_identical(w$message, msgs)
 })
 
 test_that("every column the driver writes has a declared type", {
