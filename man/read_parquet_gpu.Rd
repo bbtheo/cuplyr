@@ -228,6 +228,37 @@ instead (write files with smaller row groups, \verb{row_group_size =}, to get a
 preview). Any other plan over a file prints its schema and is not run.
 }
 
+\subsection{Files larger than GPU memory}{
+
+A lazy plan over a file whose columns would take more than half of the GPU
+memory it may use (the option \code{cuplyr.stream_budget}, by default the memory
+cuplyr can allocate when the plan runs, see \link{cuplyr-options}) is run in
+chunks of whole row groups instead of being read in one piece, so the file
+can be larger than the GPU. Each chunk is read (with the filter and the
+columns the reader takes, see Pushdown), run through the row-by-row steps of
+the plan (\code{filter()}, \code{select()}, \code{rename()} and \code{mutate()} of expressions that
+work on each row alone) and freed before the next. A \code{summarise()} (or
+\code{count()}, \code{tally()}) of \code{n()}, \code{sum()}, \code{mean()}, \code{min()}, \code{max()}, \code{any()}
+and \code{all()} directly above them is computed per chunk and the partial results
+are combined by the group keys, with the result, the group order and the
+warnings of a read in one piece. \code{\link[dplyr:explain]{explain()}} says when a scan streams
+(\verb{streamed: 14 chunks of row groups, budget 512 MB}); \code{read_parquet_gpu()}
+of an eager table is refused when the file would not fit.
+
+The steps that need the whole table (\code{arrange()}, joins, window functions,
+\code{distinct()}, \code{slice()}, \code{median()}, \code{n_distinct()} and a summary of those)
+run on the result of the chunked part, which therefore has to be small: a
+result larger than a quarter of the budget is an error of class
+\code{cuplyr_error_stream_too_large} naming the verb, and so is a \code{collect()} of a
+plan whose result is that large. Filter or select before such a step, or
+reduce the data with a \code{summarise()} first. A step that falls back to the CPU
+computes the plan below it first, which has to fit like any other result. A
+file cannot be split finer than its row groups: write large files with a
+\verb{row_group_size =} of at most a few million rows. A table a plan uses more
+than once (a self-join) is read in one piece. \code{cuplyr.stream_budget = Inf}
+turns streaming off.
+}
+
 \subsection{File access}{
 
 libcudf's file layer (kvikio) is put in its compatibility mode, reading

@@ -758,6 +758,42 @@ test_that("perf: parquet_read_many_row_groups", {
   }, calibration = "kernel")
 })
 
+# A filter plus grouped summary over a file streamed in chunks (#9): 1e7 rows
+# (g, x, y: 16 bytes a row, about 160 MB on the device) in ten row groups under a
+# budget of an eighth of that, so the plan runs in ten chunks of one row group
+# whose chunk step, partial summaries and merge are what is timed. The device
+# holds a chunk and its temporaries (under 100 MB), not the file. The file is
+# read from the page cache and the result is 100 rows, so the class is "kernel".
+test_that("perf: stream_parquet_summarise", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  path <- withr::local_tempfile(fileext = ".parquet")
+  n <- 1e7
+  i <- seq_len(n)
+  df <- data.frame(g = as.integer((i * 7L) %% 101L), x = (i %% 10007L) / 8, y = as.integer(i %% 50000L))
+  rm(i)
+  write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path, row_group_size = 1e6)
+  rm(df)
+  withr::local_options(cuplyr.stream_budget = n * 16 / 8)
+
+  stream_last_run(reset = TRUE)
+  res <- read_parquet_gpu(path, lazy = TRUE) |>
+    dplyr::filter(y > 1000L) |>
+    dplyr::group_by(g) |>
+    dplyr::summarise(n = dplyr::n(), s = sum(x, na.rm = TRUE), mn = min(y), mx = max(x, na.rm = TRUE)) |>
+    collect()
+  expect_identical(stream_last_run()$chunks, 10L)
+  expect_identical(nrow(res), 101L)
+
+  expect_no_perf_regression("stream_parquet_summarise", function() {
+    read_parquet_gpu(path, lazy = TRUE) |>
+      dplyr::filter(y > 1000L) |>
+      dplyr::group_by(g) |>
+      dplyr::summarise(n = dplyr::n(), s = sum(x, na.rm = TRUE), mn = min(y), mx = max(x, na.rm = TRUE)) |>
+      collect()
+  }, calibration = "kernel")
+})
+
 # =============================================================================
 # Transfer layer (guards df -> GPU -> R round trip in isolation)
 #

@@ -464,6 +464,35 @@ parquet_diff <- function(want, got) {
 #' instead (write files with smaller row groups, `row_group_size =`, to get a
 #' preview). Any other plan over a file prints its schema and is not run.
 #'
+#' ## Files larger than GPU memory
+#' A lazy plan over a file whose columns would take more than half of the GPU
+#' memory it may use (the option `cuplyr.stream_budget`, by default the memory
+#' cuplyr can allocate when the plan runs, see [cuplyr-options]) is run in
+#' chunks of whole row groups instead of being read in one piece, so the file
+#' can be larger than the GPU. Each chunk is read (with the filter and the
+#' columns the reader takes, see Pushdown), run through the row-by-row steps of
+#' the plan (`filter()`, `select()`, `rename()` and `mutate()` of expressions that
+#' work on each row alone) and freed before the next. A `summarise()` (or
+#' `count()`, `tally()`) of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()`
+#' and `all()` directly above them is computed per chunk and the partial results
+#' are combined by the group keys, with the result, the group order and the
+#' warnings of a read in one piece. [explain()] says when a scan streams
+#' (`streamed: 14 chunks of row groups, budget 512 MB`); `read_parquet_gpu()`
+#' of an eager table is refused when the file would not fit.
+#'
+#' The steps that need the whole table (`arrange()`, joins, window functions,
+#' `distinct()`, `slice()`, `median()`, `n_distinct()` and a summary of those)
+#' run on the result of the chunked part, which therefore has to be small: a
+#' result larger than a quarter of the budget is an error of class
+#' `cuplyr_error_stream_too_large` naming the verb, and so is a `collect()` of a
+#' plan whose result is that large. Filter or select before such a step, or
+#' reduce the data with a `summarise()` first. A step that falls back to the CPU
+#' computes the plan below it first, which has to fit like any other result. A
+#' file cannot be split finer than its row groups: write large files with a
+#' `row_group_size =` of at most a few million rows. A table a plan uses more
+#' than once (a self-join) is read in one piece. `cuplyr.stream_budget = Inf`
+#' turns streaming off.
+#'
 #' ## File access
 #' libcudf's file layer (kvikio) is put in its compatibility mode, reading
 #' through the page cache, unless the environment variable `KVIKIO_COMPAT_MODE`

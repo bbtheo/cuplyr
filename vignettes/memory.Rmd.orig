@@ -190,7 +190,43 @@ c(freed = res$freed_bytes, released = res$released_bytes)
   while it works, counting live tables and uncollected results. Below that,
   every call allocates from the driver and runs at about the speed of `"cuda"`.
 * No resource lets data bigger than the card fit. They only change how much is
-  held on the side.
+  held on the side. A lazy parquet plan can be larger than the card, see below.
+
+## Files larger than the card
+
+A lazy `read_parquet_gpu()` plan can run over a file that does not fit on the
+card. When the columns a plan reads would take more than half of the memory it
+may use, cuplyr reads the file in chunks of whole row groups, runs the
+row-by-row steps (`filter()`, `select()`, `rename()`, `mutate()`) on each chunk,
+frees it and goes on to the next one. A `summarise()` (or `count()`) of `n()`,
+`sum()`, `mean()`, `min()`, `max()`, `any()` and `all()` above them is combined
+across the chunks, so the answer is the one a read in one piece gives.
+
+```{r, eval = FALSE}
+library(dplyr)
+read_parquet_gpu("trips.parquet") |>
+  filter(distance > 1000) |>
+  group_by(carrier) |>
+  summarise(n = n(), mean_delay = mean(arr_delay, na.rm = TRUE), worst = max(arr_delay)) |>
+  collect()
+```
+
+The memory a plan may use is `cuplyr.stream_budget` (bytes; by default what
+cuplyr can allocate when the plan runs, so memory held by other tables counts).
+`options(cuplyr.stream_budget = Inf)` turns streaming off, a smaller number
+streams earlier. `explain()` prints `streamed: 14 chunks of row groups, budget
+512 MB` under a scan that streams. A chunk is about an eighth of the budget, and
+one that still runs out of memory is read again in two halves.
+
+What does not stream is whatever needs the whole table: `arrange()`, joins,
+window functions, `distinct()`, `slice()`, `median()` and `n_distinct()`. They
+run on the result of the chunked part, so that has to be small, at most a
+quarter of the budget. When it is not, the call stops with an error of class
+`cuplyr_error_stream_too_large` that names the verb, instead of running the card
+out of memory: put a `filter()` or `select()` before it, or a `summarise()`.
+Reading the file with `lazy = FALSE` is refused in the same way when it would
+not fit. The chunks are as small as the file's row groups, so write large files
+with row groups of at most a few million rows.
 
 ## Measured on this machine
 

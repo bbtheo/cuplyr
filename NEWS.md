@@ -1,5 +1,21 @@
 # cuplyr (development version)
 
+* A lazy `read_parquet_gpu()` plan can now run over a file larger than GPU
+  memory. When the columns a plan reads would take more than half of the memory
+  it may use (the new option `cuplyr.stream_budget`, by default what cuplyr can
+  allocate), the file is read in chunks of whole row groups. `filter()`,
+  `select()`, `rename()` and `mutate()` run on each chunk, and a `summarise()`
+  or `count()` of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()` and `all()`
+  is combined across the chunks with the result, group order and warnings of a
+  read in one piece, including an integer `sum()` that overflows only across
+  chunks. `explain()` says when a scan streams. A step that needs the whole
+  table (`arrange()`, joins, window functions, `median()`, ...) runs on the
+  chunked part's result; when that is larger than a quarter of the budget the
+  call fails with the new error class `cuplyr_error_stream_too_large` naming
+  the verb, and so does an eager `read_parquet_gpu(lazy = FALSE)` of a file that
+  does not fit. Reading the next chunk while the current one is computed is not
+  done yet. See "Files larger than GPU memory" in `?read_parquet_gpu` and
+  `vignette("memory")` (#9).
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
   `summarise()` skip work when the rows are already in the order they need, for
