@@ -1,0 +1,472 @@
+# #9: streaming execution of lazy parquet plans, on small files.
+#
+# Streaming is forced with the option `cuplyr.stream_budget` (bytes of GPU
+# memory one parquet plan may use): the files here are a few hundred KB in
+# 1000-row row groups and the budget is 64 KB, so every plan over them streams
+# in several chunks. The real memory bound is tested under a device-memory cap
+# in test-parity-9-larger-than-memory.R.
+#
+# Internal hooks these tests rely on:
+#   stream_last_run(reset = FALSE): NULL when no plan streamed since the last
+#     reset, else list(chunks = <integer>, rows_read = <number>) for the last
+#     streamed scan.
+#   cuplyr.stream_budget: Inf = never stream; unset = the memory cuplyr can
+#     allocate when the plan runs.
+
+st9_budget <- 64 * 1024
+
+# 20,000 rows: NA in every column but `id`, NaN (and no NA) in `z`.
+st9_df <- function(n = 20000L) {
+  i <- seq_len(n)
+  g <- (i * 7L) %% 13L
+  g[i %% 17L == 0L] <- NA
+  k <- c("a", "b", "c", "d", "e")[(i %% 5L) + 1L]
+  k[i %% 23L == 0L] <- NA
+  x <- (i %% 101L) / 4
+  x[i %% 29L == 0L] <- NA
+  z <- (i %% 53L) / 8
+  z[i %% 31L == 0L] <- NaN
+  y <- i %% 1000L
+  y[i %% 37L == 0L] <- NA
+  b <- i %% 3L == 0L
+  b[i %% 41L == 0L] <- NA
+  d <- as.Date("2020-01-01") + (i %% 400L)
+  data.frame(id = i, g = g, k = k, x = x, z = z, y = y, b = b, d = d,
+             stringsAsFactors = FALSE)
+}
+
+# Parquet copies of `df` in 1000-row row groups: one file, or `files` files
+# holding consecutive slices of the rows. Deleted with the calling frame.
+st9_write <- function(df, files = 1L, envir = parent.frame()) {
+  n <- nrow(df)
+  cuts <- split(seq_len(n), ceiling(seq_len(n) * files / n))
+  vapply(cuts, function(rows) {
+    pq_write(df[rows, , drop = FALSE], row_group_size = 1000L, envir = envir)
+  }, character(1), USE.NAMES = FALSE)
+}
+
+# Every warning of `expr`, muffled, with the value.
+st9_capture <- function(expr) {
+  ws <- list()
+  val <- withCallingHandlers(expr, warning = function(w) {
+    ws[[length(ws) + 1L]] <<- w
+    invokeRestart("muffleWarning")
+  })
+  list(value = val, msgs = vapply(ws, function(w) cli::ansi_strip(conditionMessage(w)),
+                                  character(1)))
+}
+
+# `pipeline` over a lazy parquet read of `df` under the forced budget, against
+# dplyr on the tibble: values, exact types and NaN positions, group vars and
+# the warnings. `stream = TRUE` also requires that the plan streamed in more
+# than one chunk.
+expect_stream_same_as_dplyr <- function(df, pipeline, ..., files = 1L, stream = TRUE,
+                                        budget = st9_budget, arrange_by = NULL,
+                                        info = NULL) {
+  rlang::check_dots_empty()
+  paths <- st9_write(df, files)
+  want <- st9_capture(pipeline(tibble::as_tibble(df)))
+  want_groups <- oracle_group_vars(want$value)
+  want_tbl <- oracle_normalize(want$value, arrange_by)
+
+  withr::local_options(cuplyr.stream_budget = budget)
+  stream_last_run(reset = TRUE)
+  got <- st9_capture({
+    res <- pipeline(read_parquet_gpu(paths, lazy = TRUE))
+    list(groups = oracle_group_vars(res), data = collect(res))
+  })
+  run <- stream_last_run()
+
+  lbl <- paste(c(info, "streamed lazy parquet"), collapse = " / ")
+  if (stream) {
+    expect_false(is.null(run), info = paste(lbl, "/ the plan streamed"))
+    expect_gt(run$chunks %||% 0L, 1L)
+  }
+  expect_equal(got$value$groups, want_groups, info = lbl)
+  got_tbl <- oracle_normalize(got$value$data, arrange_by)
+  expect_equal(names(got_tbl), names(want_tbl), info = lbl)
+  expect_equal(got_tbl, want_tbl, info = lbl)
+  oracle_expect_exact(got_tbl, want_tbl, info = lbl)
+  expect_identical(got$msgs, want$msgs, info = paste(lbl, "/ warnings"))
+  invisible(run)
+}
+
+# --- mergeable summaries -------------------------------------------------------
+
+test_that("a filter plus grouped summary streams and equals dplyr (na.rm = FALSE)", {
+  skip_if_no_gpu()
+  expect_stream_same_as_dplyr(st9_df(), function(tb) {
+    tb |>
+      filter(id > 100L) |>
+      group_by(g) |>
+      summarise(n = n(), s = sum(x), m = mean(x), mn = min(x), mx = max(x),
+                a = any(b), al = all(b))
+  })
+})
+
+test_that("every mergeable aggregate with na.rm = TRUE", {
+  skip_if_no_gpu()
+  expect_stream_same_as_dplyr(st9_df(), function(tb) {
+    tb |>
+      filter(id > 100L) |>
+      group_by(g) |>
+      summarise(n = n(), s = sum(x, na.rm = TRUE), m = mean(x, na.rm = TRUE),
+                mn = min(x, na.rm = TRUE), mx = max(x, na.rm = TRUE),
+                a = any(b, na.rm = TRUE), al = all(b, na.rm = TRUE))
+  })
+})
+
+# (min()/max() of a group holding NaN are NA on the GPU where dplyr has NaN,
+# streamed or not: a separate, older divergence, left out here)
+test_that("NaN propagates through the merge as it does in dplyr", {
+  skip_if_no_gpu()
+  expect_stream_same_as_dplyr(st9_df(), function(tb) {
+    tb |>
+      group_by(g) |>
+      summarise(s = sum(z), m = mean(z), n = n())
+  })
+})
+
+test_that("integer sum(), min() and max() (typed by the data) stream", {
+  skip_if_no_gpu()
+  expect_stream_same_as_dplyr(st9_df(), function(tb) {
+    tb |>
+      filter(id > 100L) |>
+      group_by(g) |>
+      summarise(s = sum(y, na.rm = TRUE), mn = min(y, na.rm = TRUE),
+                mx = max(y, na.rm = TRUE), s_na = sum(y), mn_na = min(y))
+  })
+})
+
+test_that("an integer sum() that overflows only across chunks is a double", {
+  skip_if_no_gpu()
+  n <- 20000L
+  i <- seq_len(n)
+  # one large value per row group: no chunk of one row group overflows, the
+  # group's total does
+  df <- data.frame(id = i, g = (i %% 2L) + 1L,
+                   y = ifelse(i %% 1000L == 1L | i %% 1000L == 2L, 1500000000L, 1L))
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> group_by(g) |> summarise(s = sum(y), n = n())
+  })
+})
+
+test_that("min()/max() of a group empty in some chunks only: no identity, no warning", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  # group 1 has no y before row 6000
+  df$y[df$g %in% 1L & df$id < 6000L] <- NA
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |>
+      group_by(g) |>
+      summarise(mn = min(y, na.rm = TRUE), mx = max(y, na.rm = TRUE),
+                mnx = min(x, na.rm = TRUE))
+  })
+})
+
+test_that("min()/max() of a group empty in every chunk: Inf and dplyr's warnings, once", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  df$y[df$g %in% 3L] <- NA
+  df$x[df$g %in% 3L] <- NA
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |>
+      group_by(g) |>
+      summarise(mn = min(y, na.rm = TRUE), mx = max(x, na.rm = TRUE), n = n())
+  })
+})
+
+test_that("Date min() and max() stream", {
+  skip_if_no_gpu()
+  expect_stream_same_as_dplyr(st9_df(), function(tb) {
+    tb |> filter(id > 50L) |> group_by(g) |> summarise(first_d = min(d), last_d = max(d))
+  })
+})
+
+test_that("an ungrouped summary streams", {
+  skip_if_no_gpu()
+  expect_stream_same_as_dplyr(st9_df(), function(tb) {
+    tb |>
+      filter(id %% 3L != 0L) |>
+      summarise(n = n(), s = sum(x, na.rm = TRUE), m = mean(x, na.rm = TRUE),
+                mn = min(x, na.rm = TRUE), mx = max(y, na.rm = TRUE),
+                a = any(b, na.rm = TRUE), al = all(b), nb = sum(b, na.rm = TRUE))
+  })
+})
+
+# --- empty chunks --------------------------------------------------------------
+
+test_that("chunks the filter empties contribute nothing", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  # every chunk before row 15500 is empty after the filter
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |>
+      filter(id > 15500L) |>
+      group_by(g) |>
+      summarise(n = n(), s = sum(x, na.rm = TRUE), mn = min(y, na.rm = TRUE),
+                a = any(b, na.rm = TRUE))
+  })
+  # every chunk after row 4500
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |>
+      filter(id <= 4500L) |>
+      group_by(k) |>
+      summarise(n = n(), m = mean(z), al = all(b, na.rm = TRUE))
+  })
+})
+
+test_that("a filter that removes every row: ungrouped and grouped", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |>
+      filter(id < 0L) |>
+      summarise(n = n(), s = sum(x), m = mean(x), a = any(b), al = all(b),
+                nb = sum(b))
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |>
+      filter(id < 0L) |>
+      group_by(g) |>
+      summarise(n = n(), s = sum(x), m = mean(x), mn = min(z), a = any(b))
+  })
+  # dplyr's Inf and warning for min() of nothing
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> filter(id < 0L) |> summarise(mn = min(x), n = n())
+  })
+})
+
+# --- keys and grouping ---------------------------------------------------------
+
+test_that("string keys with NA, two keys and the result's grouping", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> group_by(k) |> summarise(n = n(), s = sum(x, na.rm = TRUE))
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> group_by(g, k) |> summarise(n = n(), m = mean(x, na.rm = TRUE))
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> group_by(g, k) |> summarise(n = n(), .groups = "keep")
+  })
+})
+
+test_that(".by keeps first-appearance order across chunks", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  # "late" first appears in the 16th row group
+  df$k2 <- ifelse(df$id > 15000L & df$id %% 2L == 0L, "late", ifelse(df$id %% 3L == 0L, "m", "a"))
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> summarise(n = n(), s = sum(x, na.rm = TRUE), .by = k2)
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> filter(id > 2000L) |> summarise(n = n(), mx = max(y, na.rm = TRUE), .by = c(k2, g))
+  })
+})
+
+test_that("double keys with NA and NaN, factor keys", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  df$w <- c(1, NA, NaN, 2)[(df$id %% 4L) + 1L]
+  df$f <- factor(c("lo", "mid", "hi")[(df$id %% 3L) + 1L], levels = c("hi", "mid", "lo", "unused"))
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> group_by(w) |> summarise(n = n(), s = sum(y, na.rm = TRUE))
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> summarise(n = n(), .by = w)
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> group_by(f) |> summarise(n = n(), m = mean(x, na.rm = TRUE))
+  })
+})
+
+test_that("count() and tally() stream", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  expect_stream_same_as_dplyr(df, function(tb) tb |> count(g))
+  expect_stream_same_as_dplyr(df, function(tb) tb |> filter(b) |> count(g, k))
+  expect_stream_same_as_dplyr(df, function(tb) tb |> group_by(k) |> tally())
+})
+
+# --- row-local steps -----------------------------------------------------------
+
+test_that("mutate(), select() and rename() below the summary, expressions inside it", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |>
+      mutate(x2 = x * 3 + y) |>
+      filter(x2 > 10) |>
+      group_by(g) |>
+      summarise(s = sum(x2, na.rm = TRUE), m = mean(x2, na.rm = TRUE))
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |>
+      select(g, val = x, y) |>
+      group_by(g) |>
+      summarise(s2 = sum(val * 2, na.rm = TRUE), m1 = mean(val, na.rm = TRUE) + 1,
+                half = n() / 2)
+  })
+})
+
+test_that("a filter-only plan streams and keeps the file's row order", {
+  skip_if_no_gpu()
+  expect_stream_same_as_dplyr(st9_df(), function(tb) {
+    tb |> filter(id %% 200L == 0L) |> select(id, g, x, d) |> mutate(x1 = x + 1)
+  })
+})
+
+test_that("several files stream as one table", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  expect_stream_same_as_dplyr(df, files = 3L, function(tb) {
+    tb |> filter(id > 10L) |> group_by(g) |> summarise(n = n(), s = sum(x, na.rm = TRUE))
+  })
+  expect_stream_same_as_dplyr(df, files = 3L, function(tb) {
+    tb |> summarise(n = n(), .by = k)
+  })
+})
+
+test_that("compute() of a streamed plan gives a table that collects to dplyr's answer", {
+  skip_if_no_gpu()
+  expect_stream_same_as_dplyr(st9_df(), function(tb) {
+    out <- tb |> filter(id > 5L) |> group_by(g) |> summarise(n = n(), m = mean(x, na.rm = TRUE))
+    if (inherits(out, "tbl_gpu")) compute(out) else out
+  })
+})
+
+# --- steps that need the whole table -------------------------------------------
+
+st9_lookup <- data.frame(g = 0:12, label = sprintf("g%02d", 0:12))
+
+st9_join_lookup <- function(tb) {
+  y <- if (inherits(tb, "tbl_gpu")) tbl_gpu(st9_lookup, lazy = TRUE) else st9_lookup
+  tb |> left_join(y, by = "g")
+}
+
+test_that("verbs that need the whole table run on a small streamed result", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  # the filter keeps 100 of 20,000 rows
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> filter(id %% 200L == 0L) |> arrange(desc(x), id)
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |>
+      filter(id %% 200L == 0L) |>
+      group_by(g) |>
+      summarise(md = median(x, na.rm = TRUE), nd = n_distinct(y))
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> filter(id %% 200L == 0L) |> group_by(g) |> mutate(cs = cumsum(id), r = row_number())
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> filter(id %% 200L == 0L) |> st9_join_lookup()
+  })
+  expect_stream_same_as_dplyr(df, function(tb) {
+    tb |> filter(id %% 200L == 0L) |> group_by(g) |> filter(x > mean(x, na.rm = TRUE))
+  })
+})
+
+test_that("a verb that needs the whole table over too much data is a classed error naming it", {
+  skip_if_no_gpu()
+  path <- st9_write(st9_df())
+  withr::local_options(cuplyr.stream_budget = st9_budget)
+  q <- function() read_parquet_gpu(path, lazy = TRUE)
+
+  expect_error(collect(q() |> arrange(x)),
+               class = "cuplyr_error_stream_too_large", regexp = "arrange")
+  expect_error(collect(q() |> group_by(g) |> summarise(md = median(x, na.rm = TRUE))),
+               class = "cuplyr_error_stream_too_large", regexp = "summarise")
+  expect_error(collect(q() |> group_by(g) |> mutate(cs = cumsum(id))),
+               class = "cuplyr_error_stream_too_large", regexp = "mutate")
+  expect_error(collect(q() |> st9_join_lookup()),
+               class = "cuplyr_error_stream_too_large", regexp = "join")
+  # a row-local plan whose own result is too large
+  expect_error(collect(q() |> mutate(x1 = x + 1)), class = "cuplyr_error_stream_too_large")
+  # the message suggests filtering or selecting first
+  expect_error(collect(q() |> arrange(x)),
+               class = "cuplyr_error_stream_too_large", regexp = "filter\\(\\)|select\\(\\)")
+})
+
+test_that("an eager read larger than the budget is a classed error pointing at lazy = TRUE", {
+  skip_if_no_gpu()
+  path <- st9_write(st9_df())
+  withr::local_options(cuplyr.stream_budget = st9_budget)
+  expect_error(read_parquet_gpu(path, lazy = FALSE),
+               class = "cuplyr_error_stream_too_large", regexp = "lazy = TRUE")
+})
+
+# --- when streaming applies, and the option ------------------------------------
+
+test_that("small files don't stream by default, and the eager path is unchanged", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  path <- st9_write(df)
+  withr::local_options(cuplyr.stream_budget = NULL)
+  withr::local_envvar(CUPLYR_STREAM_BUDGET = NA)
+  pipeline <- function(tb) {
+    tb |> filter(id > 100L) |> group_by(g) |> summarise(n = n(), s = sum(x, na.rm = TRUE))
+  }
+  want <- oracle_normalize(pipeline(tibble::as_tibble(df)))
+  for (lazy in c(TRUE, FALSE)) {
+    stream_last_run(reset = TRUE)
+    got <- oracle_normalize(collect(pipeline(read_parquet_gpu(path, lazy = lazy))))
+    expect_null(stream_last_run(), label = paste("stream_last_run(), lazy =", lazy))
+    expect_equal(got, want)
+    oracle_expect_exact(got, want)
+  }
+})
+
+test_that("explain() says when a scan streams", {
+  skip_if_no_gpu()
+  path <- st9_write(st9_df())
+  q <- function() {
+    read_parquet_gpu(path, lazy = TRUE) |> filter(id > 100L) |> group_by(g) |> summarise(n = n())
+  }
+  withr::with_options(list(cuplyr.stream_budget = st9_budget), {
+    out <- paste(capture.output(explain(q())), collapse = "\n")
+  })
+  expect_match(out, "stream", ignore.case = TRUE)
+  withr::with_options(list(cuplyr.stream_budget = Inf), {
+    out <- paste(capture.output(explain(q())), collapse = "\n")
+  })
+  expect_no_match(out, "stream", ignore.case = TRUE)
+})
+
+test_that("cuplyr.stream_budget: Inf never streams, the environment variable works, bad values warn", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  path <- st9_write(df)
+  q <- function() {
+    read_parquet_gpu(path, lazy = TRUE) |> group_by(g) |> summarise(n = n())
+  }
+  want <- oracle_normalize(tibble::as_tibble(df) |> group_by(g) |> summarise(n = n()))
+
+  withr::with_options(list(cuplyr.stream_budget = Inf), {
+    stream_last_run(reset = TRUE)
+    expect_equal(oracle_normalize(collect(q())), want)
+    expect_null(stream_last_run())
+  })
+
+  withr::with_options(list(cuplyr.stream_budget = NULL), {
+    withr::with_envvar(c(CUPLYR_STREAM_BUDGET = as.character(st9_budget)), {
+      stream_last_run(reset = TRUE)
+      expect_equal(oracle_normalize(collect(q())), want)
+      expect_gt(stream_last_run()$chunks %||% 0L, 1L)
+    })
+  })
+
+  withr::with_options(list(cuplyr.stream_budget = "not-a-size-9"), {
+    expect_warning(res <- collect(q()), class = "cuplyr_warning_invalid_option")
+    expect_equal(oracle_normalize(res), want)
+  })
+  withr::with_options(list(cuplyr.stream_budget = -9), {
+    expect_warning(collect(q()), class = "cuplyr_warning_invalid_option")
+  })
+
+  opts <- cuplyr_options()
+  expect_true("cuplyr.stream_budget" %in% opts$option)
+})

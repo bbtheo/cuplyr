@@ -55,3 +55,6 @@ test-gpu-info.R                 # has_gpu() under 1 s; device free memory
 test-dplyr-glimpse.R            # glimpse() of a large lazy table under 5 s
 test-parity-F49-rowwise-rewrites.R  # a rowwise rewrite under 5 s
 test-parity-F66-median-exact.R  # roll_median() of 1e6 rows under 2 s
+
+# --- writes a large file and installs a device-memory cap --------------------------
+test-parity-9-larger-than-memory.R  # ~1.6 GB parquet under the tree, ~5 GB host memory, caps its own resource
