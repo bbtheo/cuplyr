@@ -174,7 +174,11 @@ types without touching the device. Tables that share columns, such as a
    instead of failing.
 4. When a GPU step runs out of device memory, cuplyr runs `gc()` and
    `gpu_gc(aggressive = FALSE)` and retries the step once. A second failure
-   raises an error of class `cuplyr_error_gpu_oom`.
+   raises an error of class `cuplyr_error_gpu_oom`. A sticky CUDA error (an
+   illegal memory access, a kernel launch failure, or another error CUDA says
+   the process must restart after, found by the error's name or CUDA's
+   description of it in the message) is not retried: it raises
+   `cuplyr_error_gpu_fatal` at once, and the GPU can't be used until R restarts.
 
 
 ``` r

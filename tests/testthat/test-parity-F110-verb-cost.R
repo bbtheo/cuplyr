@@ -54,6 +54,20 @@
 # about 1.13 (mutate), 1.16 (summarise) and 5.92 (lazy5) in full runs, so the
 # check failed on unrelated changes. #126 won that time back and put the
 # bounds back at 1.16, 1.12, 1.16 and 5.87.
+#
+# 2026-12: grouped summarise read 1.161-1.170 on main in full runs (the
+# merge gates of #183 and #184 and a #185 test run) and alone, so the check
+# failed most merge gates by about 0.5%; its bound went to 1.20 while #245
+# looked for the cause. A bisect (each commit's own build, tools/r under
+# test_that()) found it: #229's overflow check of a double sum()/mean() (a
+# device reduction of the per-group result and a host sync) added ~25 us per
+# call, 424 -> 450 us, and nothing merged after it added more. #245 makes
+# that check a host read of a small result: 431 us. Over two days the file
+# then read 1.115-1.136 alone (five runs) and 1.126 and 1.140 in full runs.
+# The bound is 1.18: the highest of those plus ~3.5%, about what the same
+# code moves between sessions (dplyr's mutate() read 384-406 us on identical
+# builds). In a full run it catches a regression of about +0.06 (some 25 us
+# per call, #229's size) or more.
 
 f110_df <- function(n) {
   set.seed(1)
@@ -138,7 +152,7 @@ test_that("one verb at 1e3 rows costs about what it did after F68b, relative to 
   bounds <- list(
     filter = list("ref_filter", 1.16),
     mutate = list("ref_mutate", 1.12),
-    summarise = list("ref_mutate", 1.16),
+    summarise = list("ref_mutate", 1.18),
     select = list("ref_filter", 0.345),
     arrange = list("ref_filter", 0.49),
     floor5 = list("ref_filter", 5.10),

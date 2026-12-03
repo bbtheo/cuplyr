@@ -230,6 +230,62 @@ is_gpu_oom_error <- function(e) {
        grepl("out[_ ]of[_ ]memory|bad_alloc|cudaErrorMemoryAllocation", conditionMessage(e)))
 }
 
+# The CUDA errors after which the context stays broken for the rest of the
+# process: the ones the CUDA runtime header (driver_types.h, CUDA 13.4) says "leave
+# the process in an inconsistent state" so that it "must be terminated and
+# relaunched" (plus cudaErrorECCUncorrectable, which libcudf treats as fatal).
+# Every later call fails the same way, so retrying or freeing memory can't help.
+# libcudf raises the first as `cudf::fatal_cuda_error` ("Fatal CUDA error ...");
+# RMM's allocations then fail as `rmm::bad_alloc` with the CUDA error's name in the
+# text. cuplyr's own checks (check_cuda() in the binding) word an error with
+# cudaGetErrorString() only, the description, so both are matched: the name and
+# the description, as CUDA 13.4 words them.
+gpu_fatal_cuda_errors <- c(
+  cudaErrorIllegalAddress = "an illegal memory access was encountered",
+  cudaErrorLaunchFailure = "unspecified launch failure",
+  cudaErrorIllegalInstruction = "an illegal instruction was encountered",
+  cudaErrorMisalignedAddress = "misaligned address",
+  cudaErrorInvalidAddressSpace = "operation not supported on global/shared address space",
+  cudaErrorInvalidPc = "invalid program counter",
+  cudaErrorHardwareStackError = "hardware stack error",
+  cudaErrorAssert = "device-side assert triggered",
+  cudaErrorLaunchTimeout = "the launch timed out and was terminated",
+  cudaErrorECCUncorrectable = "uncorrectable ECC error encountered",
+  cudaErrorContained = "Invalid access of peer GPU memory over nvlink or a hardware error",
+  cudaErrorTensorMemoryLeak = "tensor memory not completely freed",
+  cudaErrorMpsClientTerminated = "the MPS client has been terminated by the server",
+  # (sic: CUDA's own spelling)
+  cudaErrorExternalDevice = "an async error has occured in external entity outside of CUDA"
+)
+gpu_fatal_name_pattern <- paste0("\\b(", paste(names(gpu_fatal_cuda_errors), collapse = "|"), ")\\b")
+
+# What in message `msg` marks a sticky CUDA error: libcudf's "Fatal CUDA error",
+# or one of the errors' names, or one of their descriptions. NULL when none.
+gpu_fatal_marker <- function(msg) {
+  if (grepl("Fatal CUDA error", msg, fixed = TRUE)) {
+    return("Fatal CUDA error")
+  }
+  hit <- regmatches(msg, regexpr(gpu_fatal_name_pattern, msg))
+  if (length(hit) == 1L) {
+    return(hit)
+  }
+  for (text in gpu_fatal_cuda_errors) {
+    if (grepl(text, msg, fixed = TRUE)) {
+      return(text)
+    }
+  }
+  NULL
+}
+
+# A sticky CUDA error (see above), from the GPU layer or an allocation failure.
+# Checked before is_gpu_oom_error(): a broken context makes every allocation
+# fail with a bad_alloc that is not a lack of memory.
+is_gpu_fatal_error <- function(e) {
+  inherits(e, "cudf::fatal_cuda_error") ||
+    ((gpu_rewordable(e) || inherits(e, c("std::bad_alloc", "rmm::bad_alloc"))) &&
+       !is.null(gpu_fatal_marker(conditionMessage(e))))
+}
+
 wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   state <- gpu_wrap_state
   depth <- state$depth
@@ -266,6 +322,11 @@ wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   gpu_scope_close(scope, NULL)
   scope <- NULL
 
+  # A sticky CUDA error is raised at once, by the innermost wrapper (the
+  # classed error passes the outer ones): no gc(), no retry
+  if (is_gpu_fatal_error(err)) {
+    gpu_fatal_abort(op_name, err, parent.frame())
+  }
   if (is_gpu_oom_error(err)) {
     if (!outermost) stop(err)
     # (only the retry needs the expression and the caller's frame)
@@ -291,6 +352,9 @@ wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
     }, error = function(e) e)
     gpu_scope_close(scope, NULL)
     scope <- NULL
+    if (is_gpu_fatal_error(err)) {
+      gpu_fatal_abort(op_name, err, env)
+    }
     if (is_gpu_oom_error(err)) {
       gpu_oom_abort(op_name, err, env)
     }

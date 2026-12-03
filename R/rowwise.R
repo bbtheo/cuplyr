@@ -206,7 +206,7 @@ rowwise_attempt <- function(native) {
     error = function(cnd) {
       # (re-raised from this outermost handler: from a sibling handler it would
       # be caught by this one)
-      if (inherits(cnd, "cuplyr_error_gpu_oom")) stop(cnd)
+      if (inherits(cnd, c("cuplyr_error_gpu_oom", "cuplyr_error_gpu_fatal"))) stop(cnd)
       rowwise_note_attempt(cnd, declined = inherits(cnd, "cuplyr_rowwise_bail"))
       NULL
     }
@@ -360,7 +360,7 @@ rowwise_rewrite_dots <- function(.data, dots, named = TRUE) {
     error = function(cnd) {
       # an OOM that survived the retry (F58) is the user's to see, not a reason
       # to rerun the call on the CPU
-      if (inherits(cnd, "cuplyr_error_gpu_oom")) stop(cnd)
+      if (inherits(cnd, c("cuplyr_error_gpu_oom", "cuplyr_error_gpu_fatal"))) stop(cnd)
       rowwise_note_attempt(cnd, declined = FALSE)
       NULL
     }

@@ -30,6 +30,9 @@ csv_cpp_error <- function(e, path) {
   if (inherits(e, "cuplyr_error_csv")) {
     stop(e)
   }
+  if (is_gpu_fatal_error(e)) {
+    stop(e)
+  }
   if (is_gpu_oom_error(e)) {
     e$message <- paste0(conditionMessage(e), " (reading CSV file '", path, "')")
     stop(e)
@@ -258,6 +261,36 @@ csv_check_tail <- function(con, size, start, delim, quote, path) {
   if (size - 1 > start && !(tail[[1L]] %in% c(delim, as.raw(10L)))) {
     return(open_end)
   }
+  # The scan is O(file) in R and csv_head() runs for every read of the file (and
+  # again at collect), so its answer is kept per file version.
+  info <- file.info(path, extra_cols = FALSE)
+  # ctime moves on every write, rename and utime, and user tools can't set it, so a
+  # same-size rewrite with its mtime put back still misses the cache; the clock's
+  # granularity is the limit (two writes inside one tick of it read the same).
+  stamp <- list(size = size, mtime = as.numeric(info$mtime), ctime = as.numeric(info$ctime),
+                start = start, delim = delim, quote = quote)
+  hit <- csv_state$tails[[path]]
+  opens <- if (!is.null(hit) && identical(hit$stamp, stamp)) hit$opens else csv_tail_opens_field(con, size, start, delim, quote)
+  if (is.na(opens)) {
+    abort_csv("invalid", sprintf("CSV file '%s' has a record longer than 2 GB.", path), path)
+  }
+  if (is.null(hit) || !identical(hit$stamp, stamp)) {
+    tails <- csv_state$tails %||% list()
+    if (length(tails) >= 32L) tails <- tails[-1L]
+    tails[[path]] <- list(stamp = stamp, opens = opens)
+    csv_state$tails <- tails
+  }
+  if (opens) {
+    abort_csv("invalid", sprintf("CSV file '%s' ends in a quote that opens a field.", path), path,
+              bullets = c(i = "The file looks cut short: its last field is never closed."))
+  }
+  open_end
+}
+
+# TRUE when the last byte of the file (a quote) opens a field, FALSE when it closes
+# one: the quoted fields are found from `start`, a window at a time. NA when a
+# record is longer than 2 GB.
+csv_tail_opens_field <- function(con, size, start, delim, quote) {
   pos <- start
   window <- 2^20
   repeat {
@@ -265,17 +298,13 @@ csv_check_tail <- function(con, size, start, delim, quote, path) {
     b <- readBin(con, "raw", window)
     if (pos + length(b) >= size) {
       spans <- csv_quote_spans(b, delim, quote)
-      if (length(b) %in% spans$open) {
-        abort_csv("invalid", sprintf("CSV file '%s' ends in a quote that opens a field.", path), path,
-                  bullets = c(i = "The file looks cut short: its last field is never closed."))
-      }
-      return(open_end)
+      return(length(b) %in% spans$open)
     }
     recs <- csv_records(b, delim, quote, FALSE)
     if (length(recs$start) == 0L) {
       window <- window * 4
       if (window > .Machine$integer.max) {
-        abort_csv("invalid", sprintf("CSV file '%s' has a record longer than 2 GB.", path), path)
+        return(NA)
       }
     } else {
       pos <- pos + recs$taken
@@ -600,6 +629,8 @@ csv_last_read <- function(reset = FALSE) {
 #' @param skip Lines to skip before the header (or the first row). A quoted
 #'   field with a line end in it is one line.
 #' @param n_max Most data rows to read (not counting the header), `Inf` for all.
+#'   With `col_names = FALSE`, `n_max = 0` gives a table with no columns and no
+#'   rows, as in readr; with a header or given names it gives the named columns.
 #' @param decimal_mark The decimal mark of the numbers: `"."` or `","`.
 #' @param guess_max Number of rows the column types are guessed from, as in
 #'   readr: up to this many rows spread over the file (rows 1, 1 + k, 1 + 2k, ...
@@ -726,7 +757,8 @@ csv_last_read <- function(reset = FALSE) {
 #' names the file: `cuplyr_error_csv_not_found`, `_unknown_column` (`columns` or
 #' `col_types` names a column the file doesn't have), `_schema_changed` and
 #' `_invalid` (libcudf could not read the file). A wrong argument is a plain
-#' `cuplyr_error_csv`. Running out of GPU memory is `cuplyr_error_gpu_oom`.
+#' `cuplyr_error_csv`. Running out of GPU memory is `cuplyr_error_gpu_oom`;
+#' a sticky CUDA error (restart R; see [gpu_gc()]) is `cuplyr_error_gpu_fatal`.
 #'
 #' @seealso [read_parquet_gpu()], [tbl_gpu()], [collect.tbl_gpu()]
 #' @export
@@ -794,13 +826,20 @@ read_csv_gpu <- function(path, columns = NULL, col_types = NULL, col_names = TRU
 
   wrap_gpu_call("read_csv", {
     scan <- csv_make_scan(path, columns, declared, col_names, opts, guess_max)
-    schema <- scan$schema
-    scan$schema <- NULL
-    if (identical(mode, "lazy")) {
-      new_tbl_gpu(ptr = NULL, schema = schema, lazy_ops = ast_source(schema, scan = scan),
-                  exec_mode = "lazy")
+    # No header and no rows: readr's table has no columns either (0 x 0). The table
+    # is the value of this expression, not a return(): a non-local return would
+    # close the step scope with nothing kept and release it.
+    if (!isTRUE(col_names) && !is.character(col_names) && n_max == 0) {
+      tbl_gpu(tibble::tibble(), lazy = identical(mode, "lazy"))
     } else {
-      new_tbl_gpu(ptr = lower_scan(scan, schema), schema = schema, exec_mode = "eager")
+      schema <- scan$schema
+      scan$schema <- NULL
+      if (identical(mode, "lazy")) {
+        new_tbl_gpu(ptr = NULL, schema = schema, lazy_ops = ast_source(schema, scan = scan),
+                    exec_mode = "lazy")
+      } else {
+        new_tbl_gpu(ptr = lower_scan(scan, schema), schema = schema, exec_mode = "eager")
+      }
     }
   })
 }

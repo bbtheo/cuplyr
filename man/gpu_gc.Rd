@@ -45,7 +45,12 @@ them yet: the \code{group_by()} result of a one-line pipeline lives until R's
 next collection. So does the inner result of a dplyr verb that dplyr itself
 builds from several verb calls, such as \code{add_tally(sort = TRUE)}. When a GPU step runs out of device memory, cuplyr runs
 \code{gc()} and \code{gpu_gc(aggressive = FALSE)} itself and retries that step once;
-a second failure raises an error of class \code{cuplyr_error_gpu_oom}.
+a second failure raises an error of class \code{cuplyr_error_gpu_oom}. A sticky
+CUDA error (an illegal memory access or a kernel launch failure, or another
+error CUDA says the process must restart after: the GPU can't be used until R
+restarts) is not retried: it raises \code{cuplyr_error_gpu_fatal} at once. An error
+counts as sticky when its message holds the CUDA error's name or the text CUDA
+gives it (\code{cudaGetErrorString()}).
 
 Under the default \code{"async"} resource, this function also synchronises the
 device and returns all unused memory of cuplyr's async pool to the device, so

@@ -21,6 +21,14 @@
   means. The README and the getting-started vignette now lead with the same
   route (#184).
 
+* A verb, `compute()`, `collect()` or `read_parquet_gpu()` that hits a CUDA
+  error leaving the GPU unusable for the rest of the R session (an illegal
+  memory access, a kernel launch failure) now raises `cuplyr_error_gpu_fatal`
+  at once, with a message that names the CUDA error and says to restart R.
+  Before, that error and every later GPU step were reported as running out of
+  memory: cuplyr ran `gc()` and `gpu_gc()`, retried, and advised freeing
+  tables, and `read_parquet_gpu()` called the file invalid (#245).
+
 * `cuplyr_install(source = TRUE, prefix = )` builds the GPU binding on your
   machine from the sources that ship with cuplyr, against the RAPIDS headers
   and libraries of a conda or pixi environment (`prefix`, by default the

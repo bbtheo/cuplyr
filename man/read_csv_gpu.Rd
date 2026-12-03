@@ -50,7 +50,9 @@ not) is \code{NA}. libcudf's own list (\code{"NULL"}, \code{"n/a"}, ...) is not 
 \item{skip}{Lines to skip before the header (or the first row). A quoted
 field with a line end in it is one line.}
 
-\item{n_max}{Most data rows to read (not counting the header), \code{Inf} for all.}
+\item{n_max}{Most data rows to read (not counting the header), \code{Inf} for all.
+With \code{col_names = FALSE}, \code{n_max = 0} gives a table with no columns and no
+rows, as in readr; with a header or given names it gives the named columns.}
 
 \item{decimal_mark}{The decimal mark of the numbers: \code{"."} or \code{","}.}
 
@@ -198,7 +200,8 @@ All errors have class \code{cuplyr_error_csv}, and a more specific one that
 names the file: \code{cuplyr_error_csv_not_found}, \verb{_unknown_column} (\code{columns} or
 \code{col_types} names a column the file doesn't have), \verb{_schema_changed} and
 \verb{_invalid} (libcudf could not read the file). A wrong argument is a plain
-\code{cuplyr_error_csv}. Running out of GPU memory is \code{cuplyr_error_gpu_oom}.
+\code{cuplyr_error_csv}. Running out of GPU memory is \code{cuplyr_error_gpu_oom};
+a sticky CUDA error (restart R; see \code{\link[=gpu_gc]{gpu_gc()}}) is \code{cuplyr_error_gpu_fatal}.
 }
 }
 \examples{

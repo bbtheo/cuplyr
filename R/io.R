@@ -50,6 +50,9 @@ parquet_cpp_error <- function(e, path, kind = "invalid", what = "read", pushed =
   if (inherits(e, "cuplyr_error_parquet")) {
     stop(e)
   }
+  if (is_gpu_fatal_error(e)) {
+    stop(e)
+  }
   if (is_gpu_oom_error(e)) {
     e$message <- paste0(conditionMessage(e), " (", if (identical(what, "write")) "writing " else "reading ",
                         parquet_files_label(path), ")")
@@ -376,7 +379,8 @@ parquet_diff <- function(want, got) {
 #' `_compression`.
 #' Several files are read by one libcudf call that doesn't say which file a
 #' problem is in, so those messages say "one of the parquet files". Running out
-#' of GPU memory is `cuplyr_error_gpu_oom`, with the file in the message.
+#' of GPU memory is `cuplyr_error_gpu_oom`, with the file in the message; a sticky
+#' CUDA error (restart R; see [gpu_gc()]) is `cuplyr_error_gpu_fatal`.
 #'
 #' ## Writing
 #' `write_parquet_gpu()` writes to a temporary file beside `path` and renames it
