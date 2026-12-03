@@ -114,6 +114,9 @@ col_index <- function(x, name) {
 # - A GPU op outside wrap_gpu_call() is not tracked (left to R's GC) and gets
 #   no OOM retry, so every op that creates a table goes through one.
 #
+# (A run that streamed a parquet scan (#9) is not retried: the retry would stream
+# it again. Its out-of-memory error is raised at once.)
+#
 # OOM retry: an out-of-memory failure in the OUTERMOST active wrapper frees the
 # attempt's step scope, runs gc() + gpu_gc(), and evaluates `expr` once more, in
 # the caller's frame. So `expr` must be safe to evaluate twice: it reads only
@@ -301,6 +304,9 @@ wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   gpu_call_scope_ensure(sys.nframe())
   state$depth <- depth + 1L
   scope <- gpu_scope_open()
+  # (#9) set by a scan that streams (R/stream.R): the retry below would stream
+  # it a second time, so a run that streamed raises its out-of-memory error once
+  if (outermost) state$streamed <- FALSE
 
   # Warnings/messages of the first attempt (outermost wrapper only), so the
   # retry can muffle the repeats.
@@ -329,6 +335,7 @@ wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   }
   if (is_gpu_oom_error(err)) {
     if (!outermost) stop(err)
+    if (isTRUE(state$streamed)) gpu_oom_abort(op_name, err, parent.frame())
     # (only the retry needs the expression and the caller's frame)
     ex <- substitute(expr)
     env <- parent.frame()

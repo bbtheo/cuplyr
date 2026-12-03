@@ -157,7 +157,8 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
   # R/stream.R); a plan without a parquet scan pays this one walk.
   streams <- plan_has_scan(optimized) || (!is.null(defs) && any(vapply(defs, plan_has_scan, NA)))
 
-  # One GPU step (F58): an out-of-memory failure is retried once. Other
+  # One GPU step (F58): an out-of-memory failure is retried once (not once a
+  # scan has streamed: the retry would stream it again, wrap_gpu_call()). Other
   # errors pass through as lowering raised them (`reword = FALSE`), as they
   # did before F58.
   run <- function(ctx) {

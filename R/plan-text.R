@@ -791,8 +791,9 @@ plan_node_text <- function(node, optimized) {
 # What `show_query()` and `explain()` print for `x`. No verb of the plan runs;
 # for a parquet scan large enough to stream (#9), the stream line asks libcudf
 # which row groups the pushed filter keeps (its statistics filter, run on the
-# device over the footers: stream_prune()), and with the default budget an
-# estimate over it runs R's collector once (stream_over()).
+# device over the footers: stream_prune()), may read a bounded sample of its
+# string columns to size it (stream_sample(); never the counting pass), and with
+# the default budget an estimate over it runs R's collector once (stream_over()).
 plan_show <- function(x, optimized) {
   if (!identical(.subset2(x, "exec_mode"), "lazy")) {
     cat("<cuplyr plan>\n",
