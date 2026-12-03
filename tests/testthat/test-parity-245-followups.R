@@ -110,6 +110,12 @@ h245_expect_gpu_alive <- function() {
 
 test_that("an illegal-address error is cuplyr_error_gpu_fatal at once, not retried as out of memory", {
   skip_if_no_binding()
+  # (gpu_gc() is silent on a healthy device: count its calls instead)
+  n_gc <- 0L
+  local_mocked_bindings(gpu_gc = function(...) {
+    n_gc <<- n_gc + 1L
+    invisible(NULL)
+  })
   for (make in list(h245_fatal_700, h245_bad_alloc_700)) {
     k <- 0L
     got <- h245_catch(wrap_gpu_call("filter", {
@@ -122,6 +128,7 @@ test_that("an illegal-address error is cuplyr_error_gpu_fatal at once, not retri
     expect_identical(k, 1L)
     expect_identical(got$warnings, 0L)
   }
+  expect_identical(n_gc, 0L)
 })
 
 test_that("other sticky CUDA errors are cuplyr_error_gpu_fatal too", {
@@ -436,7 +443,7 @@ test_that("the quote check is not fooled by a same-size rewrite that keeps the m
   }
 })
 
-test_that("the quote check scans again for another delimiter or quote on the same file", {
+test_that("the quote check scans again for another delimiter on the same file", {
   skip_if_no_gpu()
   f <- withr::local_tempfile(fileext = ".csv")
   # a lone quote on the last line opens a field whatever the delimiter
