@@ -465,73 +465,70 @@ parquet_diff <- function(want, got) {
 #' preview). Any other plan over a file prints its schema and is not run.
 #'
 #' ## Files larger than GPU memory
-#' A lazy plan over a file whose columns would take more than the GPU memory it
-#' may use (the option `cuplyr.stream_budget`, by default the memory cuplyr can
+#' A lazy plan that ends in a `summarise()` (or `count()`, `tally()`) of `n()`,
+#' `sum()`, `mean()`, `min()`, `max()`, `any()` and `all()`, or in a `head()` or
+#' `slice_head(n =)`, over a file whose columns would take more than the GPU memory
+#' it may use (the option `cuplyr.stream_budget`, by default the memory cuplyr can
 #' allocate when the plan runs, see [cuplyr-options]; before a plan counts as
 #' over that default, cuplyr runs R's garbage collector once, so tables you
-#' dropped but R has not collected yet don't count) is run in chunks of whole
-#' row groups instead of being read in one piece, so the file can be larger than
-#' the GPU. Each chunk is read (with the filter and the columns the reader
-#' takes, see Pushdown), run through the row-by-row steps of the plan
-#' (`filter()`, `select()`, `rename()` and `mutate()` of expressions that work on
-#' each row alone) and freed before the next. A `summarise()` (or `count()`,
-#' `tally()`) of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()` and `all()`
-#' directly above them is computed per chunk and the partial results are
-#' combined by the group keys, with the result, the group order and the warnings
-#' of a read in one piece. A `head()` or `slice_head(n =)` there stops reading
-#' once it has its rows. [explain()] says when a scan streams (`streamed: 14
-#' chunks of row groups, budget 512 MB`), and says so exactly when the plan will
-#' at that budget.
+#' dropped but R has not collected yet don't count) is run in chunks of whole row
+#' groups instead of being read in one piece, so the file can be larger than the
+#' GPU. Each chunk is read (with the filter and the columns the reader takes, see
+#' Pushdown), run through the row-by-row steps of the plan (`filter()`, `select()`,
+#' `rename()` and `mutate()` of expressions that work on each row alone) and freed
+#' before the next. The summary is computed per chunk and the partial results are
+#' combined by the group keys, with the result, the group order and the warnings of
+#' a read in one piece. A `head()` stops reading once it has its rows. [explain()]
+#' says when a scan streams (`streamed: 14 chunks of row groups, budget 512 MB`),
+#' and says so exactly when the plan will at that budget.
 #'
-#' The decision is made once, before anything is read, from the file's footer:
-#' the size of the columns the plan reads, counted over the row groups that the
-#' reader's filter does not skip by their statistics (a filter on a sorted
-#' column can leave a few row groups of a large file, which are then all that is
-#' counted and read). Fixed-width columns are sized exactly from the row counts.
-#' A string column is sized from the footer: exactly when the writer recorded
-#' its byte count, else from its pages, and for a dictionary-encoded column by
-#' counting every value at the length of the longer of its minimum and maximum.
-#' That is a guess. It is far too high when a few values are much longer than
-#' the rest (the file is then streamed although it would fit; the refusals
-#' below rest on what the chunks measure, not on the guess). It can be too
-#' low: values longer than both the minimum and the maximum, a column of
-#' `DELTA_BYTE_ARRAY` or `DELTA_LENGTH_BYTE_ARRAY` pages, or a
-#' dictionary-encoded column whose statistics are missing or truncated, are
-#' counted at less than they decode to, and list or struct columns at 8 bytes a
-#' row. A plan sized too low runs out of
-#' memory with the usual error of class `cuplyr_error_gpu_oom`, as it would
-#' without streaming; nothing is run a second time. A chunk that runs out of
+#' How much the columns take is counted from what the file holds, over the row
+#' groups that the reader's filter does not skip by their statistics (a filter on a
+#' sorted column can leave a few row groups of a large file, which are then all
+#' that is counted and read), and before the filter the reader applies to the rows
+#' it decodes. Fixed-width columns are counted exactly from the row counts. A
+#' string column is counted from the footer when the writer recorded its byte
+#' count; otherwise cuplyr reads the string columns of a few row groups spread over
+#' the file (at most an eighth of the budget by the footer's own guess, no
+#' filter), measures what they take, and extrapolates per row to the others. A
+#' file whose footer is within half of the budget is not sampled. A summary or a
+#' `head()` runs in chunks when the columns it reads take more than the budget, or
+#' more than half of it (to keep the memory it holds low); a plan whose columns fit
+#' is otherwise read in one piece, as it always was. A chunk that runs out of
 #' memory is read again in two halves.
 #'
-#' A plan whose estimate fits the budget is never refused. It is read in one
-#' piece, as it always was, unless its columns take more than half of the budget
-#' and the plan ends in such a summary or a `head()`: that is run in chunks too,
-#' to keep the memory it holds low.
-#'
-#' The steps that need the whole table (`arrange()`, joins, window functions,
-#' `distinct()`, `slice()` other than `head()`, `median()`, `n_distinct()`, a
-#' step that runs on the CPU, and a summary of those) run on the result of the
-#' chunked part, which therefore has to be small: for a plan whose estimate is
-#' over the budget, a result of the chunked part larger than a quarter of the
-#' budget (measured as the chunks come in) is an error of class
-#' `cuplyr_error_stream_too_large` naming the verb (the one that needs it,
-#' `summarise()` also when it computes its input at the call), and so is a
-#' `collect()` of a plan whose result is that large, and a summary whose groups
-#' alone are that large. Filter or select before such a step, or reduce the data
-#' with a `summarise()` first. That error is raised only while the file, as
-#' measured by the chunks read so far (and the estimate of the rest, scaled by
-#' how far the estimate of those chunks was from what they took), still looks
-#' larger than the budget. A table read in one piece anywhere in a plan (one
-#' the plan uses more than once, a join's check of its keys) is refused with the
-#' same error when even the footer's lower bound of its columns, over the row
-#' groups its filter keeps by their statistics, is over the budget (not when
-#' the filter has an `==`, whose row groups a bloom filter may skip as well);
-#' so is
+#' Every other plan is never streamed, since that would only hold the chunks'
+#' results whole: a `filter()` and `select()` that end in `collect()`, `arrange()`,
+#' joins, window functions, `distinct()`, `slice()` other than `head()`,
+#' `median()`, `n_distinct()`, a step that runs on the CPU, and a summary of those.
+#' When the columns such a plan reads fit the budget it is read in one piece. When
+#' they do not, it fails before a chunk is read with an error of class
+#' `cuplyr_error_stream_too_large` naming the verb: reduce the data with a
+#' `summarise()` of the functions above or a `head()`, or use `filter()` and
+#' `select()` to keep less. A plan is refused only when the file is over the budget
+#' for sure, from a lower bound of what it takes (the footer's, and the sampled
+#' row groups as measured) and, when that alone does not decide, a count: the
+#' string columns of the row groups the sample did not read are read in chunks and
+#' freed until their total passes the budget, and a file the count shows to fit is
+#' read in one piece. A file that fits is therefore never refused, however its
+#' footer looks. A summary with more groups than fit (past a quarter of the budget
+#' for a file over the budget for sure) fails the same way, naming `summarise()`. A
+#' table read in one piece anywhere in a plan (one the plan uses more than once, a
+#' join's check of its keys) is refused by the same rule (not when its filter has
+#' an `==`, whose row groups a bloom filter may skip as well), and so is
 #' `read_parquet_gpu(lazy = FALSE)` of a file whose columns do not fit. A file
 #' cannot be split finer than its row groups: write large files with a
-#' `row_group_size =` of at most a few million rows. `cuplyr.stream_budget =
-#' Inf` turns streaming and these refusals off. Reading the next chunk while the
-#' current one is computed is not done.
+#' `row_group_size =` of at most a few million rows. `cuplyr.stream_budget = Inf`
+#' turns streaming and these refusals off. Reading the next chunk while the current
+#' one is computed is not done.
+#'
+#' The sample is a measurement, so a skewed file can still be sized too low (long
+#' strings only in row groups the sample did not read), and so can a column of
+#' `DELTA_BYTE_ARRAY` or `DELTA_LENGTH_BYTE_ARRAY` pages, or a list or struct
+#' column (counted at 8 bytes a row). A plan sized too low runs out of memory with
+#' the usual error of class `cuplyr_error_gpu_oom`; a plan that streamed is never
+#' run a second time.
+#'
 #'
 #' ## File access
 #' libcudf's file layer (kvikio) is put in its compatibility mode, reading

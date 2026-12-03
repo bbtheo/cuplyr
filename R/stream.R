@@ -471,14 +471,18 @@ stream_count <- function(scan, sz, ctx) {
 # else the bytes the read takes at least, over the budget: the lower bound of
 # stream_size(), counted exactly (stream_count()) when it alone does not pass the
 # budget while the estimate does. A scan that fits (as far as is counted) is
-# never refused, however its footer looks; one with a pushed `==` is never
-# refused either (the read may skip more row groups by their bloom filters
-# than the statistics show). Confirmed fits are remembered for the run.
-stream_over_lb <- function(scan, ctx) {
+# never refused, however its footer looks. `bloom`: a scan with a pushed `==` is
+# never refused (the read may skip more row groups by their bloom filters than
+# the statistics show); the guard of a one-piece read asks for it, the plan's own
+# scan, whose filter the reader applies after reading its row groups, does not.
+# Confirmed fits are remembered for the run.
+stream_over_lb <- function(scan, ctx, bloom = FALSE) {
   est <- stream_estimate(scan)
   if (is.null(est) || sum(est$hi) <= ctx$budget) return(NULL)
-  atoms <- unlist(lapply(.subset2(scan, "predicates"), `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
-  if (any(vapply(atoms, function(a) identical(.subset2(a, "op"), "EQUAL"), NA))) return(NULL)
+  if (bloom) {
+    atoms <- unlist(lapply(.subset2(scan, "predicates"), `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
+    if (any(vapply(atoms, function(a) identical(.subset2(a, "op"), "EQUAL"), NA))) return(NULL)
+  }
   key <- rlang::hash(list(scan$paths, scan$columns, lapply(.subset2(scan, "predicates"), `[[`, "text")))
   if (isTRUE(ctx$fits[[key]])) return(NULL)
   sz <- stream_size(scan, ctx, 1, pays = FALSE, est = est)
@@ -1339,7 +1343,7 @@ stream_check_eager <- function(scan) {
 stream_guard_scan <- function(scan) {
   ctx <- .stream_state$ctx
   if (is.null(ctx) || is.infinite(ctx$budget)) return(invisible())
-  total <- stream_over_lb(scan, ctx)
+  total <- stream_over_lb(scan, ctx, bloom = TRUE)
   if (is.null(total)) return(invisible())
   consumer <- stream_consumer_verb()
   rlang::abort(

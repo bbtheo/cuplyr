@@ -525,13 +525,16 @@ opt_render <- function(x) {
 #'   Parquet files without projection and predicate pushdown. See
 #'   [read_parquet_gpu()].
 #' * `cuplyr.stream_budget` (`CUPLYR_STREAM_BUDGET`): the bytes of GPU memory
-#'   one lazy parquet plan may use, 0 or more, or `Inf`. A plan over a parquet
-#'   file whose columns (over the row groups its filter keeps) are estimated to
-#'   need more than that is run in chunks of row groups instead of being read
-#'   whole, and so is a summary or `head()` of one that needs more than half of
-#'   it (see "Files larger than GPU memory" in [read_parquet_gpu()]); for a plan
-#'   over the budget, a result or a table read whole that can't fit is an error
-#'   of class `cuplyr_error_stream_too_large`. `Inf` never streams and never
+#'   one lazy parquet plan may use, 0 or more, or `Inf`. A plan that ends in a
+#'   `summarise()` of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()` or
+#'   `all()`, or in a `head()`, over a parquet file whose columns (over the row
+#'   groups its filter keeps, string columns measured on a sample read) need
+#'   more than that, or more than half of it, is run in chunks of row groups
+#'   instead of being read whole (see "Files larger than GPU memory" in
+#'   [read_parquet_gpu()]). Any other plan over the budget is never streamed:
+#'   it is read in one piece when its columns fit, and fails with an error of
+#'   class `cuplyr_error_stream_too_large` when they can't (so do a table read
+#'   whole and `read_parquet_gpu(lazy = FALSE)`). `Inf` never streams and never
 #'   refuses. Unset (the default): the memory cuplyr can allocate when the plan
 #'   runs.
 #' * `cuplyr.roll_median` (`CUPLYR_ROLL_MEDIAN`): `"exact"` (the default) or

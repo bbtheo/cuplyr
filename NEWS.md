@@ -1,30 +1,30 @@
 # cuplyr (development version)
 
-* A lazy `read_parquet_gpu()` plan can now run over a file larger than GPU
-  memory. When the columns a plan reads would take more than the memory it may
-  use (the new option `cuplyr.stream_budget`, by default what cuplyr can
-  allocate), the file is read in chunks of whole row groups. `filter()`,
-  `select()`, `rename()` and `mutate()` run on each chunk, a `summarise()` or
-  `count()` of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()` and `all()`
-  is combined across the chunks with the result, group order and warnings of a
-  read in one piece (including an integer `sum()` that overflows only across
-  chunks), and a `head()` stops reading once it has its rows. The size is
-  estimated from the footer, over the row groups the plan's filter does not skip
-  by their statistics, and only those are read. A plan whose estimate fits is
-  read in one piece, as before, and never refused; it runs in chunks only for a
-  summary or `head()` whose columns take more than half of the budget. The
-  estimate of a string column is a guess and can be too low for some files
-  (delta-encoded pages, dictionary-encoded columns without statistics); such a
-  plan runs out of memory with the usual `cuplyr_error_gpu_oom`. `explain()`
-  says when a scan streams. A step that needs the whole table (`arrange()`,
-  joins, window functions, `median()`, a step that runs on the CPU, ...) runs on
-  the chunked part's result; for a plan whose file, as measured by the chunks
-  read, does not fit, a result larger than a quarter of the budget fails with
-  the new error class `cuplyr_error_stream_too_large` naming the verb. So does a table read in one
-  piece in a plan (a self-join, a join's check of its keys) and an eager
-  `read_parquet_gpu(lazy = FALSE)` whose columns can't fit. Reading the next
-  chunk while the current one is computed is not done yet. See "Files larger
-  than GPU memory" in `?read_parquet_gpu` and `vignette("memory")` (#9).
+* A lazy `read_parquet_gpu()` plan that ends in a `summarise()` (or `count()`)
+  of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()` and `all()`, or in a
+  `head()`, can now run over a file larger than GPU memory. When the columns the
+  plan reads take more than the memory it may use (the new option
+  `cuplyr.stream_budget`, by default what cuplyr can allocate), or more than half
+  of it, the file is read in chunks of whole row groups: `filter()`, `select()`,
+  `rename()` and `mutate()` run on each chunk, the summary is combined across the
+  chunks with the result, group order and warnings of a read in one piece
+  (including an integer `sum()` that overflows only across chunks), and `head()`
+  stops reading once it has its rows. The size is counted from the file, not the
+  footer's guess: exactly for fixed-width columns, and for string columns from a
+  sample read of a few row groups, over the row groups the plan's filter does not
+  skip by their statistics. Any other plan over the budget (`arrange()`, joins,
+  window functions, `distinct()`, `median()`, a step that runs on the CPU, or a
+  plain `collect()` of a filter) is not streamed, since that would only hold the
+  chunks' results whole: it is read in one piece when the file fits, and fails
+  with the new error class `cuplyr_error_stream_too_large` naming the verb, before
+  a chunk is read, only when the file is over the budget for sure (a file that fits
+  is never refused, however its footer looks). So does a table read in one piece
+  in a plan (a self-join, a join's check of its keys) and an eager
+  `read_parquet_gpu(lazy = FALSE)` whose columns can't fit. An out-of-memory error
+  above a streamed scan is raised once and the scan is not streamed again.
+  `explain()` says when a scan streams. Reading the next chunk while the current
+  one is computed is not done yet. See "Files larger than GPU memory" in
+  `?read_parquet_gpu` and `vignette("memory")` (#9).
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
   `summarise()` skip work when the rows are already in the order they need, for
