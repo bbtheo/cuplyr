@@ -5,6 +5,9 @@
 # summary at the verb, explain() lines, the verb an error names, the memory cap
 # hooks and the option.
 #
+# Only a plan whose streamed part ends in a mergeable summary or a head()
+# streams; any other plan over the budget is refused before a chunk is read.
+#
 # Streaming is forced with `cuplyr.stream_budget` over files of a few hundred KB
 # in 1000-row row groups (about 28 KB each on the device).
 
@@ -56,7 +59,9 @@ test_that("a chunk that runs out of memory is read again in two halves", {
   skip_if_no_gpu()
   df <- x9_df()
   path <- x9_write(df)
-  pipeline <- function(tb) tb |> filter(id %% 500L == 0L)
+  pipeline <- function(tb) {
+    tb |> filter(id %% 500L == 0L) |> group_by(g) |> summarise(n = n(), s = sum(x, na.rm = TRUE))
+  }
   want <- oracle_normalize(pipeline(tibble::as_tibble(df)))
   # a budget that gives chunks of two row groups (the plan reads 6 columns of
   # about 30 bytes a row: 595 KB in all, so it streams)
@@ -78,9 +83,14 @@ test_that("a row group that does not fit even alone is a classed error", {
   # (595 KB of columns against 500 KB: the scan is over the budget, so it streams)
   withr::local_options(cuplyr.stream_budget = 500 * 1024)
   gpu_oom_inject(100)
-  expect_error(collect(read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 500L == 0L)),
+  stream_last_run(reset = TRUE)
+  # (the summary reads every column, as the comment above counts them)
+  expect_error(collect(read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 500L == 0L) |> group_by(g) |>
+                         summarise(s = sum(x, na.rm = TRUE), m = max(z, na.rm = TRUE), a = any(b), my = mean(y))),
                class = "cuplyr_error_stream_too_large", regexp = "row group")
   gpu_oom_inject(0)
+  # raised once: the out-of-memory retry does not stream the scan again
+  expect_identical(stream_last_run()$runs, 1L)
   # the session still works
   expect_equal(nrow(collect(read_parquet_gpu(path, lazy = TRUE) |> filter(id == 5L))), 1L)
 })
@@ -99,28 +109,41 @@ test_that("files with different row group sizes stream as one table", {
   expect_gt(stream_last_run()$chunks, 3L)
   expect_equal(got, want)
   oracle_expect_exact(got, want)
-  # in file order, a chunk running over a file boundary
-  pipeline2 <- function(tb) tb |> filter(id %% 777L == 0L) |> select(id)
+  # in file order, a chunk running over a file boundary (rows from all three files)
+  pipeline2 <- function(tb) tb |> filter(id %% 777L == 0L) |> select(id) |> head(20)
   got2 <- oracle_normalize(collect(pipeline2(read_parquet_gpu(paths, lazy = TRUE))))
   expect_equal(got2, oracle_normalize(pipeline2(tibble::as_tibble(df))))
 })
 
-test_that("a join of two streamed inputs and a streamed input under a join", {
+test_that("a join of two streamed summaries, and a join over a scan that can't stream", {
   skip_if_no_gpu()
   df <- x9_df()
   path <- x9_write(df)
-  right <- data.frame(id = seq(200L, 20000L, by = 200L), tag = sprintf("t%03d", seq(200L, 20000L, by = 200L)))
   withr::local_options(cuplyr.stream_budget = x9_budget)
   stream_last_run(reset = TRUE)
   got <- collect(
     read_parquet_gpu(path, lazy = TRUE) |>
-      filter(id %% 400L == 0L) |>
-      inner_join(read_parquet_gpu(x9_write(right), lazy = TRUE), by = "id") |>
-      select(id, g, tag)
+      filter(id %% 4L == 0L) |>
+      count(g) |>
+      inner_join(read_parquet_gpu(path, lazy = TRUE) |> group_by(g) |> summarise(m = mean(x, na.rm = TRUE)),
+                 by = "g")
   )
   expect_false(is.null(stream_last_run()))
-  want <- tibble::as_tibble(df) |> filter(id %% 400L == 0L) |> inner_join(right, by = "id") |> select(id, g, tag)
-  expect_equal(oracle_normalize(got), oracle_normalize(want))
+  tb <- tibble::as_tibble(df)
+  want <- tb |> filter(id %% 4L == 0L) |> count(g) |>
+    inner_join(tb |> group_by(g) |> summarise(m = mean(x, na.rm = TRUE)), by = "g")
+  expect_equal(oracle_normalize(got, arrange_by = "g"), oracle_normalize(want, arrange_by = "g"))
+  # a filter-only side over the budget: the join is named, nothing streamed
+  right <- data.frame(id = seq(200L, 20000L, by = 200L), tag = sprintf("t%03d", seq(200L, 20000L, by = 200L)))
+  stream_last_run(reset = TRUE)
+  cnd <- expect_error(
+    collect(read_parquet_gpu(path, lazy = TRUE) |>
+              filter(id %% 400L == 0L) |>
+              inner_join(read_parquet_gpu(x9_write(right), lazy = TRUE), by = "id")),
+    class = "cuplyr_error_stream_too_large"
+  )
+  expect_identical(cnd$verb, "inner_join()")
+  expect_null(stream_last_run())
 })
 
 test_that("a warning of the chain is raised once for the whole scan", {
@@ -202,7 +225,8 @@ test_that("the budget is read as bytes: 0 streams every scan, a file that fits n
   one <- x9_write(df, row_group_size = 1e6)
   stream_last_run(reset = TRUE)
   withr::local_options(cuplyr.stream_budget = x9_budget)
-  expect_error(collect(read_parquet_gpu(one, lazy = TRUE) |> filter(id <= 3L) |> mutate(w = id + 1L)),
+  expect_error(collect(read_parquet_gpu(one, lazy = TRUE) |> filter(id <= 3L) |> mutate(w = id + 1L) |>
+                         summarise(s = sum(w))),
                NA)
   expect_equal(stream_last_run()$chunks, 1L)
   # and a plan whose scan fits the budget is read as it always was
@@ -216,7 +240,8 @@ test_that("explain() counts the chunks and names the budget", {
   skip_if_no_gpu()
   path <- x9_write(x9_df())
   withr::local_options(cuplyr.stream_budget = x9_budget)
-  out <- paste(capture.output(explain(read_parquet_gpu(path, lazy = TRUE) |> filter(id > 5L))), collapse = "\n")
+  out <- paste(capture.output(explain(read_parquet_gpu(path, lazy = TRUE) |> filter(id > 5L) |> count(g))),
+               collapse = "\n")
   expect_match(out, "streamed: [0-9]+ chunks of row groups, budget 64 KB")
 })
 
@@ -275,14 +300,19 @@ test_that("a grouped filter that calls a window function does not stream, one th
   expect_equal(oracle_normalize(got), oracle_normalize(want))
 })
 
-test_that("a plan that streams records what it read even when it then fails", {
+test_that("a plan that can't stream is refused before a chunk is read; one that streams records what it read when it then fails", {
   skip_if_no_gpu()
   path <- x9_write(x9_df())
   withr::local_options(cuplyr.stream_budget = x9_budget)
   stream_last_run(reset = TRUE)
   expect_error(collect(read_parquet_gpu(path, lazy = TRUE) |> arrange(x)), class = "cuplyr_error_stream_too_large")
+  expect_null(stream_last_run())
+  # every id is a group: refused when folded, after some chunks
+  expect_error(collect(read_parquet_gpu(path, lazy = TRUE) |> group_by(id) |> summarise(n = n())),
+               class = "cuplyr_error_stream_too_large")
   expect_gte(stream_last_run()$chunks, 1L)
   expect_gt(stream_last_run()$rows_read, 0)
+  expect_identical(stream_last_run()$runs, 1L)
 })
 
 test_that("a table a plan uses twice is read in one piece, so a large one is refused first", {
@@ -379,9 +409,10 @@ test_that("a step that runs on the CPU names itself when its input is too large"
   expect_identical(cnd$verb, "mutate()")
   cnd <- expect_error(collect(q() |> slice_sample(n = 3)), class = "cuplyr_error_stream_too_large")
   expect_identical(cnd$verb, "slice_sample()")
-  # with the rows filtered first it runs on the CPU as it does for any table
-  got <- collect(q() |> filter(id %% 1000L == 0L) |> mutate(z = rev(x)))
-  want <- tibble::as_tibble(df) |> filter(id %% 1000L == 0L) |> mutate(z = rev(x))
+  # with the rows filtered first (the statistics keep one row group) it runs on
+  # the CPU as it does for any table
+  got <- collect(q() |> filter(id <= 1000L) |> mutate(z = rev(x)))
+  want <- tibble::as_tibble(df) |> filter(id <= 1000L) |> mutate(z = rev(x))
   expect_equal(oracle_normalize(got), oracle_normalize(want))
 })
 
@@ -497,7 +528,7 @@ test_that("chunks a filter the reader can't take empties: a summary of no rows, 
     function(tb) tb |> filter(id * 2L < 0L) |> summarise(n = n(), s = sum(x), m = mean(x), a = any(b)),
     function(tb) tb |> filter(id * 2L < 0L) |> group_by(g) |> summarise(n = n(), mn = min(z)),
     function(tb) tb |> filter(id * 2L > 31000L) |> group_by(g) |> summarise(n = n(), s = sum(y)),
-    function(tb) tb |> filter(id * 2L < 0L) |> select(id, x)
+    function(tb) tb |> filter(id * 2L < 0L) |> select(id, x) |> head(5)
   )) {
     want <- withCallingHandlers(
       oracle_normalize(pipeline(tibble::as_tibble(df))),
@@ -556,13 +587,25 @@ test_that("the default budget is read again after R's collector once a run, only
 })
 
 test_that("an error names the option as the budget's source only when it is set", {
-  with_opt <- tryCatch(abort_stream_too_large("the result", "collect() or compute()", 2^20, bytes = 2^19, fixed = TRUE),
-                       error = function(e) cli::ansi_strip(conditionMessage(e)))
-  without <- tryCatch(abort_stream_too_large("the result", "collect() or compute()", 2^20, bytes = 2^19, fixed = FALSE),
-                      error = function(e) cli::ansi_strip(conditionMessage(e)))
-  expect_match(with_opt, "budget is 1 MB (`cuplyr.stream_budget`)", fixed = TRUE)
-  expect_no_match(without, "budget is 1 MB (`cuplyr.stream_budget`)", fixed = TRUE)
-  expect_match(without, "the GPU memory cuplyr can allocate now", fixed = TRUE)
+  skip_if_no_gpu()
+  path <- x9_write(x9_df())
+  msg <- function() {
+    cnd <- expect_error(collect(read_parquet_gpu(path, lazy = TRUE) |> arrange(x)),
+                        class = "cuplyr_error_stream_too_large")
+    cli::ansi_strip(conditionMessage(cnd))
+  }
+  withr::with_options(list(cuplyr.stream_budget = 64 * 1024), {
+    with_opt <- msg()
+  })
+  withr::with_options(list(cuplyr.stream_budget = NULL), {
+    withr::with_envvar(c(CUPLYR_STREAM_BUDGET = NA), {
+      local_mocked_bindings(gpu_allocatable_bytes = function(...) 64 * 1024)
+      without <- msg()
+    })
+  })
+  expect_match(with_opt, "budget is 64 KB (`cuplyr.stream_budget`)", fixed = TRUE)
+  expect_no_match(without, "(`cuplyr.stream_budget`)", fixed = TRUE)
+  expect_match(without, "cuplyr can allocate", fixed = TRUE)
 })
 
 test_that("the eager check under the default budget says where the budget comes from", {
@@ -577,7 +620,7 @@ test_that("the eager check under the default budget says where the budget comes 
   expect_no_match(msg, "(`cuplyr.stream_budget`)", fixed = TRUE)
 })
 
-test_that("a long string outlier streams a file that fits, and the measured read decides the refusals", {
+test_that("a long string outlier doesn't stream a file that fits, and what the file holds decides the refusals", {
   skip_if_no_gpu()
   n <- 20000L
   s <- rep("a", n)
@@ -590,7 +633,8 @@ test_that("a long string outlier streams a file that fits, and the measured read
   scan <- read_parquet_gpu(path, lazy = TRUE)$lazy_ops$scan
   expect_gt(sum(stream_estimate(scan)$hi), 10 * budget)
   r <- x9_run(path, identity, budget = budget)
-  expect_gt(r$run$chunks, 1L)
+  # (it fits: read in one piece, not streamed and held)
+  expect_null(r$run)
   expect_equal(r$got, oracle_normalize(df))
   r <- x9_run(path, function(tb) tb |> arrange(desc(id)), budget = budget)
   expect_equal(r$got, oracle_normalize(dplyr::arrange(tibble::as_tibble(df), desc(id))))
@@ -642,7 +686,7 @@ test_that("values rounded in different chunks give one warning naming every colu
     ws <- list()
     withCallingHandlers(
       # (a filter the reader can't take: every row group is read, two rows kept)
-      collect(read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 9999L == 0L) |> select(id, a, b)),
+      collect(read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 9999L == 0L) |> select(id, a, b) |> head(5)),
       warning = function(w) {
         ws[[length(ws) + 1L]] <<- w
         invokeRestart("muffleWarning")

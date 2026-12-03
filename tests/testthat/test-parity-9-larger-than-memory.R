@@ -115,16 +115,25 @@ test_that("a filter plus grouped summary over a file larger than GPU memory retu
   })
 })
 
-test_that("a selective filter over the large file collects dplyr's rows in order", {
+test_that("a filter-only plan over the large file is refused, and its first rows stream", {
   skip_if_no_gpu()
   b <- big9_setup()
   with_big9_cap({
+    # (only a plan ending in a mergeable summary or a head() streams: the
+    # filtered rows would have to be held whole)
     stream_last_run(reset = TRUE)
-    got <- oracle_normalize(collect(big9_select_query(read_parquet_gpu(b$path, lazy = TRUE))))
-    expect_gt(stream_last_run()$chunks %||% 0L, 2L)
-    want <- oracle_normalize(b$select)
+    cnd <- expect_error(collect(big9_select_query(read_parquet_gpu(b$path, lazy = TRUE))),
+                        class = "cuplyr_error_stream_too_large")
+    expect_identical(cnd$verb, "collect() or compute()")
+    expect_null(stream_last_run())
+    got <- oracle_normalize(collect(big9_select_query(read_parquet_gpu(b$path, lazy = TRUE)) |> head(40)))
+    run <- stream_last_run()
+    expect_false(is.null(run))
+    expect_lt(run$rows_read, big9_rows / 4)
+    want <- oracle_normalize(utils::head(b$select, 40))
     expect_equal(got, want)
     oracle_expect_exact(got, want)
+    expect_lte(gpu_test_memory_cap_state()$peak, big9_cap)
   })
 })
 
@@ -282,5 +291,103 @@ test_that("a long outlier in a dictionary string column doesn't refuse a file th
   with_small_cap(128 * 1024^2, {
     got <- collect(read_parquet_gpu(path, lazy = TRUE))
     expect_equal(oracle_normalize(got), oracle_normalize(df))
+  })
+})
+
+# --- second design: decided after the first read; only summaries and head() stream --
+
+# `df` written by cuplyr under the source tree (not /tmp) in row groups of
+# `rgs` rows; deleted with the calling frame.
+big9_write_local <- function(df, rgs, name, envir = parent.frame()) {
+  dir <- tempfile(paste0("stream9-", name, "-"), tmpdir = normalizePath(testthat::test_path("..", "..")))
+  dir.create(dir)
+  withr::defer(unlink(dir, recursive = TRUE), envir = envir)
+  path <- file.path(dir, paste0(name, ".parquet"))
+  write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path, row_group_size = rgs)
+  gc()
+  gpu_gc()
+  path
+}
+
+test_that("a long value only in the last row group: a file that fits is read whole, in its memory", {
+  skip_if_no_gpu()
+  n <- 3e6
+  s <- rep("a", n)
+  s[n] <- strrep("z", 300L)
+  df <- data.frame(id = seq_len(n), x = (seq_len(n) %% 977L) / 3, s = s, stringsAsFactors = FALSE)
+  path <- big9_write_local(df, 5e5, "last")
+  want <- oracle_normalize(df)
+
+  # ~51 MB on the device (about 65 MB at the peak of the read); the footer's
+  # guess for `s` is 300 bytes a row, 900 MB
+  with_small_cap(128 * 1024^2, {
+    stream_last_run(reset = TRUE)
+    got <- oracle_normalize(collect(read_parquet_gpu(path, lazy = TRUE)))
+    expect_null(stream_last_run())
+    expect_equal(got, want)
+    summ <- function(tb) tb |> group_by(s) |> summarise(n = n(), m = mean(x))
+    expect_equal(oracle_normalize(collect(summ(read_parquet_gpu(path, lazy = TRUE)))),
+                 oracle_normalize(summ(tibble::as_tibble(df))))
+  })
+  # streaming it and holding the chunks would need about twice the read
+  with_small_cap(80 * 1024^2, {
+    stream_last_run(reset = TRUE)
+    got <- oracle_normalize(collect(read_parquet_gpu(path, lazy = TRUE)))
+    expect_null(stream_last_run())
+    expect_equal(got, want)
+    expect_lte(gpu_test_memory_cap_state()$peak, 80 * 1024^2)
+  })
+})
+
+big9_b3 <- function(envir = parent.frame()) {
+  n <- 1e7
+  i <- seq_len(n)
+  df <- data.frame(id = i, k = i %% 1000L, x = i / 3)
+  path <- big9_write_local(df, 1e6, "b3", envir = envir)
+  list(df = df, path = path)
+}
+
+test_that("a filter the reader applies doesn't hide a scan larger than the memory", {
+  skip_if_no_gpu()
+  b <- big9_b3()
+  # 1e7 rows of id, k, x: 156 MB on the device, against a 128 MB cap; the
+  # reader's filter keeps ~45% of the rows of every row group
+  with_small_cap(128 * 1024^2, {
+    q <- function() read_parquet_gpu(b$path, lazy = TRUE)
+    stream_last_run(reset = TRUE)
+    cnd <- expect_error(collect(q() |> filter(k < 450L)), class = "cuplyr_error_stream_too_large")
+    expect_identical(cnd$verb, "collect() or compute()")
+    cnd <- expect_error(collect(q() |> filter(k < 400L) |> arrange(desc(x))),
+                        class = "cuplyr_error_stream_too_large")
+    expect_identical(cnd$verb, "arrange()")
+    expect_null(stream_last_run())
+    # a summary of it streams
+    pipeline <- function(tb) tb |> filter(k < 450L) |> group_by(k) |> summarise(n = n(), s = sum(x))
+    got <- oracle_normalize(collect(pipeline(q())))
+    expect_identical(stream_last_run()$runs, 1L)
+    want <- oracle_normalize(pipeline(tibble::as_tibble(b$df)))
+    expect_equal(got, want)
+    oracle_expect_exact(got, want)
+    expect_lte(gpu_test_memory_cap_state()$peak, 128 * 1024^2)
+  })
+})
+
+test_that("an out-of-memory error above streamed scans doesn't stream them again", {
+  skip_if_no_gpu()
+  b <- big9_b3()
+  with_small_cap(128 * 1024^2, {
+    q <- function() read_parquet_gpu(b$path, lazy = TRUE)
+    # two streamed summaries of 20,000 groups each (key 0 or 1), joined on the
+    # key: 2e8 rows, far more than the cap
+    a <- q() |> mutate(key = id %% 2L, m = id %% 20000L) |> group_by(key, m) |>
+      summarise(s = sum(x), mk = max(k), .groups = "drop")
+    z <- q() |> mutate(key = id %% 2L, j = id %% 20000L) |> group_by(key, j) |>
+      summarise(t = sum(x), .groups = "drop")
+    stream_last_run(reset = TRUE)
+    expect_error(collect(inner_join(a, z, by = "key", relationship = "many-to-many")),
+                 class = "cuplyr_error_gpu_oom")
+    # each scan streamed once
+    expect_identical(stream_last_run()$runs, 2L)
+    expect_lte(gpu_test_memory_cap_state()$peak, 128 * 1024^2)
   })
 })

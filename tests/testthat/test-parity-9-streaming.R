@@ -2,9 +2,13 @@
 #
 # Streaming is forced with the option `cuplyr.stream_budget` (bytes of GPU
 # memory one parquet plan may use): the files here are a few hundred KB in
-# 1000-row row groups and the budget is 64 KB, so every plan over them streams
-# in several chunks. The real memory bound is tested under a device-memory cap
-# in test-parity-9-larger-than-memory.R.
+# 1000-row row groups and the budget is 64 KB, so every plan over them that ends
+# in a mergeable summary or a head() streams in several chunks. Any other plan
+# over the budget (a filter-only collect(), an arrange(), a join, a window, a
+# summary that can't be merged) is refused with `cuplyr_error_stream_too_large`
+# before a chunk is read: nothing is streamed and then held whole. The real
+# memory bound is tested under a device-memory cap in
+# test-parity-9-larger-than-memory.R.
 #
 # Internal hooks these tests rely on:
 #   stream_last_run(reset = FALSE): NULL when no plan streamed since the last
@@ -314,11 +318,24 @@ test_that("mutate(), select() and rename() below the summary, expressions inside
   })
 })
 
-test_that("a filter-only plan streams and keeps the file's row order", {
+test_that("a filter-only plan over the budget is refused before any chunk is read", {
   skip_if_no_gpu()
-  expect_stream_same_as_dplyr(st9_df(), function(tb) {
-    tb |> filter(id %% 200L == 0L) |> select(id, g, x, d) |> mutate(x1 = x + 1)
-  })
+  path <- st9_write(st9_df())
+  withr::local_options(cuplyr.stream_budget = st9_budget)
+  q <- function() {
+    read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 200L == 0L) |> select(id, g, x, d) |>
+      mutate(x1 = x + 1)
+  }
+  stream_last_run(reset = TRUE)
+  cnd <- expect_error(collect(q()), class = "cuplyr_error_stream_too_large")
+  expect_identical(cnd$verb, "collect() or compute()")
+  expect_null(stream_last_run())
+  expect_error(compute(q()), class = "cuplyr_error_stream_too_large")
+  expect_null(stream_last_run())
+  # the message points at what does stream
+  msg <- cli::ansi_strip(conditionMessage(cnd))
+  expect_match(msg, "summarise()", fixed = TRUE)
+  expect_match(msg, "head()", fixed = TRUE)
 })
 
 test_that("several files stream as one table", {
@@ -349,27 +366,26 @@ st9_join_lookup <- function(tb) {
   tb |> left_join(y, by = "g")
 }
 
-test_that("verbs that need the whole table run on a small streamed result", {
+test_that("verbs that need the whole table run on the result of a streamed summary", {
   skip_if_no_gpu()
   df <- st9_df()
-  # the filter keeps 100 of 20,000 rows
   expect_stream_same_as_dplyr(df, function(tb) {
-    tb |> filter(id %% 200L == 0L) |> arrange(desc(x), id)
+    tb |> filter(id > 100L) |> count(g) |> arrange(desc(n), g)
   })
   expect_stream_same_as_dplyr(df, function(tb) {
     tb |>
-      filter(id %% 200L == 0L) |>
-      group_by(g) |>
-      summarise(md = median(x, na.rm = TRUE), nd = n_distinct(y))
+      group_by(g, k) |>
+      summarise(s = sum(x, na.rm = TRUE), .groups = "drop_last") |>
+      summarise(md = median(s), nd = n_distinct(k))
   })
   expect_stream_same_as_dplyr(df, function(tb) {
-    tb |> filter(id %% 200L == 0L) |> group_by(g) |> mutate(cs = cumsum(id), r = row_number())
+    tb |> group_by(g, k) |> summarise(n = n()) |> mutate(cs = cumsum(n), r = row_number())
   })
   expect_stream_same_as_dplyr(df, function(tb) {
-    tb |> filter(id %% 200L == 0L) |> st9_join_lookup()
+    tb |> group_by(g) |> summarise(m = mean(x, na.rm = TRUE)) |> st9_join_lookup()
   })
   expect_stream_same_as_dplyr(df, function(tb) {
-    tb |> filter(id %% 200L == 0L) |> group_by(g) |> filter(x > mean(x, na.rm = TRUE))
+    tb |> group_by(g, k) |> summarise(n = n(), .groups = "drop_last") |> filter(n > mean(n))
   })
 })
 
@@ -565,7 +581,7 @@ test_that("explain() says stream exactly when the plan streams", {
   plans <- list(
     small_projection = function() read_parquet_gpu(path, lazy = TRUE) |> select(b) |> filter(b),
     summary = function() read_parquet_gpu(path, lazy = TRUE) |> group_by(g) |> summarise(n = n()),
-    filter_only = function() read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 500L == 0L)
+    head = function() read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 500L == 0L) |> head(3)
   )
   for (nm in names(plans)) {
     says <- grepl("stream", paste(capture.output(explain(plans[[nm]]())), collapse = "\n"),
@@ -574,6 +590,14 @@ test_that("explain() says stream exactly when the plan streams", {
     collect(plans[[nm]]())
     expect_identical(says, !is.null(stream_last_run()), info = nm)
   }
+  # a plan over the budget that can't stream: explain() says nothing of
+  # streaming, and the run is refused without streaming
+  filter_only <- function() read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 500L == 0L)
+  expect_no_match(paste(capture.output(explain(filter_only())), collapse = "\n"), "stream",
+                  ignore.case = TRUE)
+  stream_last_run(reset = TRUE)
+  expect_error(collect(filter_only()), class = "cuplyr_error_stream_too_large")
+  expect_null(stream_last_run())
 })
 
 # --- added after the second review -----------------------------------------------
@@ -604,14 +628,25 @@ test_that("a warning of a streamed step is given once, as dplyr gives it", {
   labels <- paste0(strrep("x", 95L), "-", letters[1:8])
   df <- data.frame(id = i, k = labels[(i %% 8L) + 1L], v = i %% 1000L, stringsAsFactors = FALSE)
   path <- st9_write(df)
-  pipeline <- function(tb) tb |> mutate(w = v * 3000000L) |> filter(id %% 200L == 0L)
-  want <- st9_capture(pipeline(tibble::as_tibble(df)))
-  for (budget in c(64 * 1024, 512 * 1024)) {
-    withr::with_options(list(cuplyr.stream_budget = budget), {
-      got <- st9_capture(collect(pipeline(read_parquet_gpu(path, lazy = TRUE))))
-    })
-    expect_equal(oracle_normalize(got$value), oracle_normalize(want$value), info = budget)
-    expect_length(got$msgs, length(want$msgs))
+  # (the integer overflow of `v * 3000000L` warns in every chunk)
+  pipelines <- list(
+    summary = function(tb) {
+      tb |> mutate(w = v * 3000000L) |> filter(id %% 200L == 0L) |> group_by(k) |>
+        summarise(n = n(), m = mean(w, na.rm = TRUE), mx = max(w, na.rm = TRUE))
+    },
+    head = function(tb) tb |> mutate(w = v * 3000000L) |> filter(id * 2L > 39000L) |> head(7)
+  )
+  for (nm in names(pipelines)) {
+    want <- st9_capture(pipelines[[nm]](tibble::as_tibble(df)))
+    for (budget in c(64 * 1024, 512 * 1024)) {
+      withr::with_options(list(cuplyr.stream_budget = budget), {
+        stream_last_run(reset = TRUE)
+        got <- st9_capture(collect(pipelines[[nm]](read_parquet_gpu(path, lazy = TRUE))))
+      })
+      expect_false(is.null(stream_last_run()), info = paste(nm, budget))
+      expect_equal(oracle_normalize(got$value), oracle_normalize(want$value), info = paste(nm, budget))
+      expect_length(got$msgs, length(want$msgs))
+    }
   }
 })
 
