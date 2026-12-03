@@ -201,7 +201,7 @@ names the file: \code{cuplyr_error_csv_not_found}, \verb{_unknown_column} (\code
 \code{col_types} names a column the file doesn't have), \verb{_schema_changed} and
 \verb{_invalid} (libcudf could not read the file). A wrong argument is a plain
 \code{cuplyr_error_csv}. Running out of GPU memory is \code{cuplyr_error_gpu_oom};
-a sticky CUDA error (restart R) is \code{cuplyr_error_gpu_fatal}.
+a sticky CUDA error (restart R; see \code{\link[=gpu_gc]{gpu_gc()}}) is \code{cuplyr_error_gpu_fatal}.
 }
 }
 \examples{

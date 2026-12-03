@@ -25,17 +25,11 @@
   illegal memory access, a kernel launch failure) is now its own error, of class
   `cuplyr_error_gpu_fatal`, raised at once. Before, every later allocation
   failure was taken for a lack of memory: cuplyr ran `gc()` and `gpu_gc()`,
-  retried, and advised freeing tables. The message names the operation and the
-  CUDA error, says to restart R and where to report the bug; `read_csv_gpu()`
-  and `read_parquet_gpu()` no longer report it as an invalid file (#245).
-
-* `read_csv_gpu(col_names = FALSE, n_max = 0)` returns a table with no columns
-  and no rows, as `readr::read_csv()` does, instead of 0 rows of `X1`, `X2`, ...
-  (#245).
-
-* Grouped `summarise()` with a double `sum()` or `mean()` is about 20 us per
-  call faster on small results: the check for overflowed sums reads the result
-  on the host instead of running a device reduction (#245).
+  retried, and advised freeing tables. The message names the CUDA error, says
+  to restart R and where to report the problem, and cuplyr's own CUDA checks
+  (such as the copy in `collect()`) are recognised by the error's description as
+  well as its name; `read_csv_gpu()` and `read_parquet_gpu()` no longer report it
+  as an invalid file (#245).
 
 * `cuplyr_install(source = TRUE, prefix = )` builds the GPU binding on your
   machine from the sources that ship with cuplyr, against the RAPIDS headers

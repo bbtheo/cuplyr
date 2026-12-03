@@ -634,8 +634,11 @@ gpu_sync <- function() {
 #' builds from several verb calls, such as `add_tally(sort = TRUE)`. When a GPU step runs out of device memory, cuplyr runs
 #' `gc()` and `gpu_gc(aggressive = FALSE)` itself and retries that step once;
 #' a second failure raises an error of class `cuplyr_error_gpu_oom`. A sticky
-#' CUDA error (an illegal memory access: the GPU can't be used until R restarts)
-#' is not retried: it raises `cuplyr_error_gpu_fatal` at once.
+#' CUDA error (an illegal memory access or a kernel launch failure, or another
+#' error CUDA says the process must restart after: the GPU can't be used until R
+#' restarts) is not retried: it raises `cuplyr_error_gpu_fatal` at once. An error
+#' counts as sticky when its message holds the CUDA error's name or the text CUDA
+#' gives it (`cudaGetErrorString()`).
 #'
 #' Under the default `"async"` resource, this function also synchronises the
 #' device and returns all unused memory of cuplyr's async pool to the device, so
@@ -797,18 +800,24 @@ gpu_oom_abort <- function(op_name, err, frame) {
 # @keywords internal
 gpu_fatal_abort <- function(op_name, err, frame) {
   msg <- conditionMessage(err)
+  marker <- gpu_fatal_marker(msg)
   name <- regmatches(msg, regexpr("cudaError[A-Za-z0-9]+", msg))
   detail <- if (length(name) == 1L) {
     text <- trimws(sub("\\r?\\n.*$", "", sub(paste0(".*", name, "[[:space:]]*"), "", msg)))
     paste0("CUDA error: ", name, if (nzchar(text)) paste0(" (", text, ")"))
+  } else if (!is.null(marker) && !identical(marker, "Fatal CUDA error")) {
+    # a check of cuplyr's own: the description is all it says
+    paste0("CUDA error: ", marker)
   } else {
     paste0("CUDA error: ", trimws(sub("\\r?\\n.*$", "", msg)))
   }
+  # The innermost wrapper raises, so `op_name` can be an internal step
+  # (`filter_mask`, `align_to_schema`) the user never called.
   headline <- if (op_name %in% c("compute", "collect")) {
     paste0("A CUDA error broke the GPU while ", if (identical(op_name, "compute")) "computing the plan" else "collecting the result",
            ", and it can't be used for the rest of this R session.")
   } else {
-    paste0("GPU operation `", op_name, "` hit a CUDA error that breaks the GPU for the rest of this R session.")
+    paste0("A GPU step (`", op_name, "`) failed with a CUDA error that leaves the GPU unusable for the rest of this R session.")
   }
   url <- tryCatch(
     trimws(strsplit(utils::packageDescription("cuplyr", fields = "BugReports"), "[[:space:]]")[[1L]][[1L]]),
@@ -820,7 +829,8 @@ gpu_fatal_abort <- function(op_name, err, frame) {
       headline,
       x = detail,
       i = "Restart R to use the GPU again; the GPU tables of this session are lost.",
-      i = paste0("This is a bug in cuplyr or libcudf, not a lack of memory. Please report it at ", url, ".")
+      i = paste0("This is not a lack of memory, and most likely a bug in cuplyr or libcudf. ",
+                 "If you can reproduce it, please report it at ", url, ".")
     ),
     class = c("cuplyr_error_gpu_fatal", "cuplyr_error_gpu"), parent = err, op = op_name,
     call = verb_error_call(frame)
