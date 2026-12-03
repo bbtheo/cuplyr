@@ -24,9 +24,9 @@
 #
 # What "larger than the budget" means is decided from the data, not from the
 # footer's guess (which a few long strings or a dictionary make useless in both
-# directions). Per scan, over the row groups the reader's statistics filter keeps
-# for the pushed predicates (gpu_parquet_row_groups_kept()), counted BEFORE the
-# pushed filter:
+# directions). Per scan, over the row groups the reader decodes for the pushed
+# predicates, those its statistics filter and then, for an `==`, its bloom
+# filters keep (gpu_parquet_row_groups_kept()), counted BEFORE the pushed filter:
 #
 # * fixed-width columns: exact, from the row counts;
 # * string columns: from the footer when it is exact (the writer's byte count);
@@ -37,15 +37,16 @@
 #   measured, the footer's lower bound for the others.
 #
 # A footer figure within half the budget settles it with no sample (small files
-# pay nothing). Then: a part ending in a summarise or head() streams when `est`
-# is over the budget, or over half of it (it pays); every other plan is
-# refused only when `LB` is over the budget, after a COUNTING PASS
-# (stream_count(): the string columns of the unsampled row groups read in
-# chunks of an eighth of the budget, adding their exact bytes to `LB`, until it
-# is over) when `LB` alone does not say; a scan the count shows to fit is read
-# in one piece. A summary's folded groups are refused only when `LB` is over the
-# budget. The eager read and the one-piece guard (a table a plan uses twice, a
-# join's check of its keys) are refused by the same rule.
+# pay nothing). Then: a part ending in a summarise or head() streams when the
+# footer's figure or `est` is over the budget, or `est` over half of it (it
+# pays); every other plan is refused only when `LB` is over the budget, after a
+# COUNTING PASS (stream_count(): the string columns of the unsampled row groups
+# read in chunks of an eighth of the budget, adding their exact bytes to `LB`,
+# until it is over) when `LB` alone does not say; a scan the count shows to fit
+# is read in one piece. A summary's folded groups (a head()'s rows held) are
+# refused only when `LB` is over the budget. The eager read and the one-piece
+# guard (a table a plan uses twice, a join's check of its keys) are refused by
+# the same rule.
 #
 # Nothing is run twice: an out-of-memory error above a streamed scan is raised
 # as `cuplyr_error_gpu_oom`, once (wrap_gpu_call() does not retry a run that
@@ -98,7 +99,9 @@ stream_budget <- function(opt = cuplyr_opt("stream_budget")) {
 # `lines`, by the address of their scan record). `samples` holds the sample
 # reads of the run (stream_sample(), by what they read), shared by the runs one
 # call makes (summarise_run_now() and the compute() it ends in); `fits` the
-# scans a one-piece read was confirmed for.
+# scans a one-piece read was confirmed for, `prunes` the row groups the reader
+# keeps for a scan's pushed predicates (stream_prune()), `verified` the files
+# whose footers the sample and counting reads have compared with the scan.
 stream_ctx <- function(dry = FALSE) {
   ctx <- new.env(parent = emptyenv())
   opt <- cuplyr_opt("stream_budget")
@@ -109,6 +112,8 @@ stream_ctx <- function(dry = FALSE) {
   ctx$lines <- list()
   ctx$samples <- .stream_state$samples %||% new.env(parent = emptyenv())
   ctx$fits <- new.env(parent = emptyenv())
+  ctx$prunes <- new.env(parent = emptyenv())
+  ctx$verified <- new.env(parent = emptyenv())
   ctx
 }
 
@@ -235,17 +240,24 @@ stream_estimate <- function(scan) {
   )
 }
 
-# `est` (stream_estimate()) cut to the row groups a read of `scan` returns rows
-# of: those the reader's statistics filter keeps for the scan's pushed
-# predicates (gpu_parquet_row_groups_kept(): libcudf's own pruning, from the
-# footers). `est` itself when nothing is pushed or the footers can't be filtered
-# (every row group is then counted, as the read would read them).
-stream_prune <- function(scan, est) {
+# `est` (stream_estimate()) cut to the row groups a read of `scan` decodes: those
+# the reader keeps for the scan's pushed predicates, by the statistics and then,
+# for a pushed `==`, by the bloom filters (gpu_parquet_row_groups_kept(): libcudf's
+# own pruning, from the footers and the filters' bytes). `est` itself when
+# nothing is pushed or the footers can't be filtered (every row group is then
+# counted, as the read would read them). With a `ctx` the answer is kept for the
+# run.
+stream_prune <- function(scan, est, ctx = NULL) {
   atoms <- unlist(lapply(.subset2(scan, "predicates"), `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
   if (length(atoms) == 0L || length(est$lo) == 0L) return(est)
   paths <- .subset2(scan, "paths")
-  kept <- tryCatch(gpu_parquet_row_groups_kept(paths, atoms), error = function(e) NULL)
-  if (!is.list(kept) || length(kept) != length(paths)) return(est)
+  key <- if (!is.null(ctx)) rlang::hash(list(paths, lapply(.subset2(scan, "predicates"), `[[`, "text")))
+  kept <- if (!is.null(key)) ctx$prunes[[key]]
+  if (is.null(kept)) {
+    kept <- tryCatch(gpu_parquet_row_groups_kept(paths, atoms), error = function(e) NULL)
+    if (!is.list(kept) || length(kept) != length(paths)) return(est)
+    if (!is.null(key)) ctx$prunes[[key]] <- kept
+  }
   keep <- logical(length(est$lo))
   for (k in seq_along(kept)) {
     keep[est$file == k & est$index %in% kept[[k]]] <- TRUE
@@ -310,24 +322,39 @@ stream_row_groups <- function(est, pos, n_files) {
 
 # The order a sample takes row groups from `n` in: the first, the last, then the
 # middles of the gaps, over and over, so that however few are taken they are
-# spread over the file (positions 1..n).
+# spread over the file (positions 1..n). A generator: each call returns the next
+# round of positions (the first call the ends, later ones the middles of the
+# gaps of the round before; integer(0) when there are no more), so a sample that
+# stops early never builds the rest, and no round is built by growing a vector.
 stream_spread <- function(n) {
-  if (n <= 2L) return(seq_len(n))
-  out <- c(1L, n)
-  gaps <- list(c(1L, n))
-  while (length(gaps) > 0L) {
-    mids <- integer()
-    nxt <- list()
-    for (g in gaps) {
-      if (g[[2L]] - g[[1L]] < 2L) next
-      m <- (g[[1L]] + g[[2L]]) %/% 2L
-      mids <- c(mids, m)
-      nxt <- c(nxt, list(c(g[[1L]], m), c(m, g[[2L]])))
+  lo <- NULL
+  hi <- NULL
+  started <- FALSE
+  function() {
+    if (!started) {
+      started <<- TRUE
+      if (n <= 2L) return(seq_len(n))
+      lo <<- 1L
+      hi <<- n
+      return(c(1L, n))
     }
-    out <- c(out, mids)
-    gaps <- nxt
+    open <- hi - lo >= 2L
+    lo <<- lo[open]
+    hi <<- hi[open]
+    mid <- (lo + hi) %/% 2L
+    k <- length(mid)
+    if (k == 0L) return(integer())
+    # (the gaps of the next round: each gap's left half, then its right half)
+    new_lo <- integer(2L * k)
+    new_hi <- integer(2L * k)
+    new_lo[c(TRUE, FALSE)] <- lo
+    new_lo[c(FALSE, TRUE)] <- mid
+    new_hi[c(TRUE, FALSE)] <- mid
+    new_hi[c(FALSE, TRUE)] <- hi
+    lo <<- new_lo
+    hi <<- new_hi
+    mid
   }
-  out
 }
 
 # The row groups (positions in `est`) a sample reads: taken in spread order while
@@ -335,18 +362,29 @@ stream_spread <- function(n) {
 # first is always taken, so a sample is at least one row group; one that would
 # pass the limit is skipped for a smaller one.
 stream_pick_sample <- function(est, limit) {
-  n <- length(est$hi)
-  pick <- integer()
+  next_round <- stream_spread(length(est$hi))
+  picked <- list()
+  taken <- 0L
   acc <- 0
-  for (i in stream_spread(n)) {
-    b <- est$str_hi[[i]]
-    if (length(pick) == 0L || acc + b <= limit) {
-      pick <- c(pick, i)
-      acc <- acc + b
+  # (nothing more fits once the smallest figure doesn't)
+  smallest <- if (length(est$str_hi) > 0L) min(est$str_hi) else 0
+  repeat {
+    round <- next_round()
+    if (length(round) == 0L || (taken > 0L && acc + smallest > limit)) break
+    b <- est$str_hi[round]
+    take <- logical(length(round))
+    for (j in seq_along(round)) {
+      if (taken == 0L || acc + b[[j]] <= limit) {
+        take[[j]] <- TRUE
+        taken <- taken + 1L
+        acc <- acc + b[[j]]
+      }
+      if (acc >= limit) break
     }
-    if (acc >= limit) break
+    picked[[length(picked) + 1L]] <- round[take]
+    if (acc >= limit || acc + smallest > limit) break
   }
-  sort(pick)
+  sort(unlist(picked, use.names = FALSE))
 }
 
 # The error for a row group that does not fit even read alone.
@@ -367,6 +405,12 @@ abort_stream_row_group <- function(scan, bytes, budget, fixed, parent = NULL) {
 # one row group that can't be read alone is the row-group error). The tables are
 # released at once. The reader's record of its last read is left as it was.
 stream_measure_strings <- function(scan, est, pos, ctx) {
+  # (the footers are compared with the scan once for all the reads of the run)
+  vkey <- rlang::hash(scan$paths)
+  if (is.null(ctx$verified[[vkey]])) {
+    parquet_scan_verify(scan, parquet_probe(scan$paths))
+    ctx$verified[[vkey]] <- TRUE
+  }
   strs <- stream_string_columns(scan)
   sub <- scan
   sub$columns <- strs
@@ -384,7 +428,7 @@ stream_measure_strings <- function(scan, est, pos, ctx) {
     queue <- queue[-1L]
     res <- tryCatch(
       wrap_gpu_call("stream_sample", {
-        ptr <- lower_scan(sub, schema, row_groups = stream_row_groups(est, p, n_files))
+        ptr <- lower_scan(sub, schema, row_groups = stream_row_groups(est, p, n_files), verified = TRUE)
         list(bytes = gpu_table_bytes(ptr), rows = gpu_dim(ptr)[[1L]])
       }),
       error = function(e) if (is_gpu_oom_error(e)) e else stop(e)
@@ -420,21 +464,24 @@ stream_sample <- function(scan, est, ctx) {
 # How much a read of `scan` takes, over the row groups its pushed predicates
 # keep (stream_prune()), counted before the filter the reader applies. NULL when
 # the footer settles that it is within `fraction` of the budget (no estimate
-# needed: small files pay nothing). Else `list(est, total, lb, sampled, known)`:
-# `est` the kept row groups with the best figure (`hi`; chunks are sized by it),
-# `total` its sum, `lb` a true lower bound of what the read takes, `sampled`
-# the positions of `est` whose strings were read, `known` whether every figure
-# is exact (no string column of a kept row group was guessed). Fixed-width
-# columns are exact; strings are exact where the footer says so, else measured
-# on a sample and extrapolated per row. `pays`: the part above streams when it
-# is over `fraction` of the budget, so the sample is wanted whatever the lower
-# bound; else it is skipped when the footer's lower bound already passes the
-# budget (the read is refused; the caller checks).
+# needed: small files pay nothing). Else `list(est, total, footer, footer_est, lb,
+# sampled, known)`: `est` the kept row groups with the best figure (`hi`; chunks
+# are sized by it), `total` its sum, `footer_est` and `footer` the same by the
+# footer's own figure (what they are before a sample replaces it), `lb` a true lower bound of what the
+# read takes (counted from the file), `sampled` the positions of `est` whose
+# strings were read, `known` whether every figure is exact (no string column of a
+# kept row group was guessed). Fixed-width columns are exact; strings are exact
+# where the footer says so, else measured on a sample and extrapolated per row.
+# `pays`: the part above streams when it is over `fraction` of the budget, so the
+# sample is wanted whatever the lower bound; else it is skipped when the footer's
+# lower bound already passes the budget (the read is refused; the caller checks).
 stream_size <- function(scan, ctx, fraction, pays, est = stream_estimate(scan)) {
   if (is.null(est) || sum(est$hi) <= ctx$budget * fraction) return(NULL)
-  est <- stream_prune(scan, est)
+  est <- stream_prune(scan, est, ctx)
   n <- length(est$hi)
-  out <- list(est = est, total = sum(est$hi), lb = sum(est$lo), sampled = integer(), known = TRUE)
+  footer <- sum(est$hi)
+  out <- list(est = est, total = footer, footer = footer, footer_est = est, lb = sum(est$lo),
+              sampled = integer(), known = TRUE)
   if (n == 0L || !any(est$str_hi > est$str_lo) || out$total <= ctx$budget * fraction) return(out)
   if (!pays && stream_over(ctx, out$lb)) return(out)
   smp <- stream_sample(scan, est, ctx)
@@ -442,7 +489,7 @@ stream_size <- function(scan, ctx, fraction, pays, est = stream_estimate(scan)) 
   taken <- seq_len(n) %in% smp$pos
   est$str_hi <- est$rows * rate
   est$hi <- pmax(est$fix_hi + est$str_hi, est$lo)
-  list(est = est, total = sum(est$hi),
+  list(est = est, total = sum(est$hi), footer = footer, footer_est = out$footer_est,
        lb = sum(est$fix_lo) + smp$bytes + sum(est$str_lo[!taken]),
        sampled = smp$pos, known = all(taken))
 }
@@ -470,19 +517,14 @@ stream_count <- function(scan, sz, ctx) {
 # Is a read of `scan` in one piece over the budget of `ctx`? NULL when it fits,
 # else the bytes the read takes at least, over the budget: the lower bound of
 # stream_size(), counted exactly (stream_count()) when it alone does not pass the
-# budget while the estimate does. A scan that fits (as far as is counted) is
-# never refused, however its footer looks. `bloom`: a scan with a pushed `==` is
-# never refused (the read may skip more row groups by their bloom filters than
-# the statistics show); the guard of a one-piece read asks for it, the plan's own
-# scan, whose filter the reader applies after reading its row groups, does not.
+# budget while the estimate does. Over the row groups the reader decodes (the
+# statistics and bloom filters have dropped the others, stream_prune()). A scan
+# that fits (as far as is counted) is never refused, however its footer looks;
+# the figure refused on is counted from the file, a lower bound of the read.
 # Confirmed fits are remembered for the run.
-stream_over_lb <- function(scan, ctx, bloom = FALSE) {
+stream_over_lb <- function(scan, ctx) {
   est <- stream_estimate(scan)
   if (is.null(est) || sum(est$hi) <= ctx$budget) return(NULL)
-  if (bloom) {
-    atoms <- unlist(lapply(.subset2(scan, "predicates"), `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
-    if (any(vapply(atoms, function(a) identical(.subset2(a, "op"), "EQUAL"), NA))) return(NULL)
-  }
   key <- rlang::hash(list(scan$paths, scan$columns, lapply(.subset2(scan, "predicates"), `[[`, "text")))
   if (isTRUE(ctx$fits[[key]])) return(NULL)
   sz <- stream_size(scan, ctx, 1, pays = FALSE, est = est)
@@ -499,9 +541,11 @@ stream_over_lb <- function(scan, ctx, bloom = FALSE) {
 }
 
 # Does the part of a plan that ends in a mergeable summarise or a head(), over
-# `scan`, stream under `ctx`? It does when the scan's estimate is over the
-# budget, or over half of it (then it pays: the chunks keep the memory it holds
-# low). The estimate is stream_size(): over the row groups the scan's pushed
+# `scan`, stream under `ctx`? It does when the scan is over the budget by either
+# figure (the footer's, or the sample's where the footer can't say: a sample
+# taken from the short row groups of a skewed file must not talk it out of
+# streaming), or over half of it (then it pays: the chunks keep the memory it
+# holds low). The sizes are stream_size(): over the row groups the scan's pushed
 # predicates keep, strings from a sample where the footer can't say. NULL when it
 # does not stream, else `list(est, total, budget, over, lb, fixed)`: `est` the
 # kept row groups (`hi` sizes the chunks), `total` their sum, `budget` what sizes
@@ -516,9 +560,19 @@ stream_decide <- function(scan, ctx) {
   est <- sz$est
   # (over the whole budget, the default one is read again first: stream_over())
   over <- stream_over(ctx, sz$total)
+  over_footer <- over || stream_over(ctx, sz$footer)
   budget <- ctx$budget
-  if (sz$total <= budget * stream_fit_fraction || (!over && length(est$hi) < 2L)) return(NULL)
-  list(est = est, total = sz$total, budget = budget, over = over, lb = sz$lb, fixed = ctx$fixed)
+  if (!over_footer && sz$total <= budget * stream_fit_fraction) return(NULL)
+  # (one row group that fits is one chunk: nothing to gain)
+  if (!over && length(est$hi) < 2L) return(NULL)
+  total <- sz$total
+  if (!over && over_footer) {
+    # (the sample says it fits, the footer that it does not: the chunks are
+    # sized by the footer, which a sample of short row groups can't undercut)
+    est <- sz$footer_est
+    total <- sz$footer
+  }
+  list(est = est, total = total, budget = budget, over = over, lb = sz$lb, fixed = ctx$fixed)
 }
 
 # "512 MB" (1024-based), for messages and plan text.
@@ -879,9 +933,10 @@ stream_run <- function(part, m, dec) {
   chain_schema <- infer_schema_memo(m$chain)
   bare <- stream_bare_chain(m$chain, ast_source(src_schema))
   plan <- if (!is.null(summ)) stream_agg_plan(.subset2(summ, "aggregations"))
-  # The groups of a summary are too many to hold when the folded partials pass
-  # `keep_limit` while the scan is over the budget for sure (its lower bound is):
-  # a scan that may fit is never refused for its groups.
+  # The groups of a summary (the rows of a head()) are too many to hold when the
+  # folded partials (the rows held) pass `keep_limit` while the scan is over the
+  # budget for sure (its lower bound is): a scan that may fit is never refused
+  # for them.
   keep_limit <- budget * stream_keep_fraction
   too_many_groups <- function(bytes) bytes > keep_limit && dec$lb > budget
   runs <- (.stream_state$runs %||% 0L) + 1L
@@ -961,8 +1016,13 @@ stream_run <- function(part, m, dec) {
         next
       }
       # One row group that doesn't fit: the out-of-memory error it is, for a scan
-      # that fits the budget; else the file can't be read in pieces this small.
+      # that fits the budget; else the file can't be read in pieces this small,
+      # unless a head() already holds rows: then it is the rows held that don't
+      # fit next to the row group, whatever its size.
       if (!dec$over) stop(res)
+      if (!is.null(limit) && part_bytes > 0) {
+        abort_stream_too_large("the rows of the head()", "head()", budget, part_bytes, dec$fixed)
+      }
       abort_stream_row_group(scan, est$hi[[pos]], budget, dec$fixed, res)
     }
     chunks <- chunks + 1L
@@ -986,6 +1046,11 @@ stream_run <- function(part, m, dec) {
     part_bytes <- part_bytes + res$bytes
     if (is.null(summ)) {
       if (rows_out >= limit) break
+      # the rows held pass what a head() may take while the scan is over the
+      # budget for sure: the rest of the rows asked for won't fit either
+      if (too_many_groups(part_bytes)) {
+        abort_stream_too_large("the rows of the head()", "head()", budget, part_bytes, dec$fixed)
+      }
     } else if (part_bytes > fold_at && length(parts) >= 2L) {
       # the partials so far combined into one, to keep what is held small
       before <- folded
@@ -1289,7 +1354,9 @@ abort_stream_too_large <- function(what, consumer, budget, bytes = NULL, fixed =
     sprintf("Can't run `%s` on a parquet plan larger than GPU memory: the columns it reads need at least %s, more than the memory budget.",
             consumer, stream_bytes_text(bytes))
   }
-  tip <- if (!is.null(what)) {
+  tip <- if (!is.null(what) && grepl("^head", consumer)) {
+    "Ask `head()` for fewer rows, or use `filter()` or `select()` to keep fewer rows or columns before it."
+  } else if (!is.null(what)) {
     "Group by fewer columns, or use `filter()` or `select()` to keep less before the summary."
   } else {
     paste("Only a `summarise()` of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()` or `all()`, and `head()`, run in chunks over a file larger than GPU memory.",
@@ -1316,8 +1383,8 @@ abort_count_overflow <- function() {
 
 # An eager `read_parquet_gpu(lazy = FALSE)` reads the whole file: refused, before
 # the read, when its columns are over the memory budget (counted from the data
-# where the footer can't say, stream_over_lb(): a file that fits is never
-# refused, however its footer looks).
+# where the footer can't say, stream_over_lb(): refused only on a lower bound
+# counted from the file, so a file whose footer only looks too large is read).
 stream_check_eager <- function(scan) {
   ctx <- stream_ctx()
   if (is.infinite(ctx$budget)) return(invisible())
@@ -1338,12 +1405,13 @@ stream_check_eager <- function(scan) {
 # streams never comes here) is refused, before the read, when it is over the
 # memory budget of the run, counted as for stream_over_lb(): only when a lower
 # bound of what it takes (measured on the data where the footer can't say) passes
-# the budget, so one that fits is read. Only while a plan runs
-# (`.stream_state$ctx`); an eager read has its own check.
+# the budget, so one that fits is read. Over the row groups the reader decodes
+# (a pushed `==` counts only those its bloom filters keep). Only while a plan
+# runs (`.stream_state$ctx`); an eager read has its own check.
 stream_guard_scan <- function(scan) {
   ctx <- .stream_state$ctx
   if (is.null(ctx) || is.infinite(ctx$budget)) return(invisible())
-  total <- stream_over_lb(scan, ctx, bloom = TRUE)
+  total <- stream_over_lb(scan, ctx)
   if (is.null(total)) return(invisible())
   consumer <- stream_consumer_verb()
   rlang::abort(

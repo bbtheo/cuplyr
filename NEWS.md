@@ -12,14 +12,15 @@
   stops reading once it has its rows. The size is counted from the file, not the
   footer's guess: exactly for fixed-width columns, and for string columns from a
   sample read of a few row groups, over the row groups the plan's filter does not
-  skip by their statistics. Any other plan over the budget (`arrange()`, joins,
-  window functions, `distinct()`, `median()`, a step that runs on the CPU, or a
-  plain `collect()` of a filter) is not streamed, since that would only hold the
-  chunks' results whole: it is read in one piece when the file fits, and fails
-  with the new error class `cuplyr_error_stream_too_large` naming the verb, before
-  a chunk is read, only when the file is over the budget for sure (a file that fits
-  is never refused, however its footer looks). So does a table read in one piece
-  in a plan (a self-join, a join's check of its keys) and an eager
+  skip by their statistics or, for an `==`, their bloom filters. Any other plan
+  over the budget (`arrange()`, joins, window functions, `distinct()`,
+  `median()`, a step that runs on the CPU, or a plain `collect()` of a filter) is
+  not streamed, since that would only hold the chunks' results whole: it is read
+  in one piece when the file fits, and fails with the new error class
+  `cuplyr_error_stream_too_large` naming the verb, before a chunk is read, only
+  when a lower bound counted from the file is over the budget (a file whose
+  footer only looks too large is read). So does a table read in one piece in a
+  plan (a self-join, a join's check of its keys) and an eager
   `read_parquet_gpu(lazy = FALSE)` whose columns can't fit. An out-of-memory error
   above a streamed scan is raised once and the scan is not streamed again.
   `explain()` says when a scan streams. Reading the next chunk while the current

@@ -483,17 +483,19 @@ parquet_diff <- function(want, got) {
 #' and says so exactly when the plan will at that budget.
 #'
 #' How much the columns take is counted from what the file holds, over the row
-#' groups that the reader's filter does not skip by their statistics (a filter on a
-#' sorted column can leave a few row groups of a large file, which are then all
-#' that is counted and read), and before the filter the reader applies to the rows
-#' it decodes. Fixed-width columns are counted exactly from the row counts. A
+#' groups that the reader decodes: those its filter does not skip by their
+#' statistics or, for an `==` on a column with bloom filters, by the bloom filters
+#' (a filter on a sorted column can leave a few row groups of a large file, which
+#' are then all that is counted and read), and before the filter the reader
+#' applies to the rows it decodes. Fixed-width columns are counted exactly from the row counts. A
 #' string column is counted from the footer when the writer recorded its byte
 #' count; otherwise cuplyr reads the string columns of a few row groups spread over
 #' the file (at most an eighth of the budget by the footer's own guess, no
 #' filter), measures what they take, and extrapolates per row to the others. A
 #' file whose footer is within half of the budget is not sampled. A summary or a
-#' `head()` runs in chunks when the columns it reads take more than the budget, or
-#' more than half of it (to keep the memory it holds low); a plan whose columns fit
+#' `head()` runs in chunks when the columns it reads take more than the budget by
+#' the footer's figure or by the sample's, or more than half of it (to keep the
+#' memory it holds low); a plan whose columns fit
 #' is otherwise read in one piece, as it always was. A chunk that runs out of
 #' memory is read again in two halves.
 #'
@@ -505,17 +507,19 @@ parquet_diff <- function(want, got) {
 #' they do not, it fails before a chunk is read with an error of class
 #' `cuplyr_error_stream_too_large` naming the verb: reduce the data with a
 #' `summarise()` of the functions above or a `head()`, or use `filter()` and
-#' `select()` to keep less. A plan is refused only when the file is over the budget
-#' for sure, from a lower bound of what it takes (the footer's, and the sampled
-#' row groups as measured) and, when that alone does not decide, a count: the
-#' string columns of the row groups the sample did not read are read in chunks and
-#' freed until their total passes the budget, and a file the count shows to fit is
-#' read in one piece. A file that fits is therefore never refused, however its
-#' footer looks. A summary with more groups than fit (past a quarter of the budget
-#' for a file over the budget for sure) fails the same way, naming `summarise()`. A
-#' table read in one piece anywhere in a plan (one the plan uses more than once, a
-#' join's check of its keys) is refused by the same rule (not when its filter has
-#' an `==`, whose row groups a bloom filter may skip as well), and so is
+#' `select()` to keep less. A plan is refused only on a lower bound of what the
+#' columns take, counted from the file (the footer's, and the sampled row groups
+#' as measured) and, when that alone does not decide, a count: the string columns
+#' of the row groups the sample did not read are read in chunks and freed until
+#' their total passes the budget, and a file the count shows to fit is read in one
+#' piece. So a file whose footer only looks too large is read. The bound is the
+#' size of the columns on the device, not a promise to the byte: under a budget you
+#' set, a file just over it can still be refused for what the reader adds while
+#' decoding. A summary with more groups than fit (past a quarter of the budget for
+#' a file over the budget by that bound) fails the same way, naming `summarise()`,
+#' and so does a `head()` whose rows held pass it, naming `head()`. A table read
+#' in one piece anywhere in a plan (one the plan uses more than once, a join's
+#' check of its keys) is refused by the same rule, and so is
 #' `read_parquet_gpu(lazy = FALSE)` of a file whose columns do not fit. A file
 #' cannot be split finer than its row groups: write large files with a
 #' `row_group_size =` of at most a few million rows. `cuplyr.stream_budget = Inf`

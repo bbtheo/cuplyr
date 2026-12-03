@@ -335,7 +335,13 @@ wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   }
   if (is_gpu_oom_error(err)) {
     if (!outermost) stop(err)
-    if (isTRUE(state$streamed)) gpu_oom_abort(op_name, err, parent.frame())
+    if (isTRUE(state$streamed)) {
+      # (not run again, but what the failed run left is freed before the error
+      # is final, so the next call finds the memory)
+      invisible(gc(full = TRUE))
+      try(gpu_gc(aggressive = FALSE), silent = TRUE)
+      gpu_oom_abort(op_name, err, parent.frame())
+    }
     # (only the retry needs the expression and the caller's frame)
     ex <- substitute(expr)
     env <- parent.frame()

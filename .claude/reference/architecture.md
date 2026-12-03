@@ -238,14 +238,20 @@ nothing. Errors name the option as the budget's source only when it is set (`str
 No re-run. An out-of-memory error above a scan that streamed is `cuplyr_error_gpu_oom`, raised
 once: `stream_run()` sets `gpu_wrap_state$streamed`, and `wrap_gpu_call()`'s F58 retry (compute-level,
 outermost wrapper; the flag is cleared when an outermost wrapper starts) raises instead of
-evaluating the plan again, which would stream the scan again. A plan that did not stream keeps the
+evaluating the plan again, which would stream the scan again; it runs `gc(full = TRUE)` and
+`gpu_gc()` first, so the next call finds the memory the failed run left. A plan that did not stream keeps the
 retry. `stream_last_run()` is `list(chunks, rows_read, runs)`: `runs` counts the scans that
 streamed since the last `reset = TRUE`.
 
-Sizing a scan (`stream_size(scan, ctx, fraction, pays)`), over the row groups the pushed filter keeps
-by statistics (`stream_prune()`: `gpu_parquet_row_groups_kept()`, libcudf's `hybrid_scan_reader`
-`filter_row_groups_with_stats()` on the footer), counted BEFORE the filter the reader applies (a
-filter that keeps 45% of every row group does not make the scan 45% as large):
+Sizing a scan (`stream_size(scan, ctx, fraction, pays)`), over the row groups the reader decodes for
+the pushed filter (`stream_prune()`: `gpu_parquet_row_groups_kept()`, the two stages `read_parquet()`
+applies before it decodes anything, by libcudf's `hybrid_scan_reader`: `filter_row_groups_with_stats()`
+on the footer, then for a pushed `==` the bloom filters, whose bytes the binding reads from the file
+(`bloom_kept_row_groups()`, `io_parquet.cpp`; on 26.10 `fetch_bloom_filters_to_device()` gives the
+header-stripped aligned bitsets, on 26.02 one device buffer per byte range as in the file; a failure
+of that stage keeps the statistics' row groups). The answer is cached in `ctx$prunes`. Counted BEFORE
+the filter the reader applies (a filter that keeps 45% of every row group does not make the scan 45% as
+large). It runs only when an estimate passes the threshold, so a small file pays nothing:
 - `stream_estimate()` is the footer's figure per row group (`lo`, `hi`, and their fixed-width and
   string shares). Fixed-width columns are widths x rows: `hi` counts each column at its reader type
   plus its converted copy (`stream_converted_bytes`), `lo` the larger of the two sums, plus 1 bit a
@@ -270,8 +276,10 @@ filter that keeps 45% of every row group does not make the scan 45% as large):
 - A non-paying shape skips the sample when the footer's lower bound already passes the budget.
 
 The decision for a part that ends in a summary or a head() (`stream_decide(scan, ctx)`, per scan):
-`est` over the budget: stream, `over = TRUE`; `est` within the budget but over `stream_fit_fraction`
-(0.5) of it, at least two row groups: stream (it pays; `over = FALSE`); otherwise one piece. For any
+`est` over the budget: stream, `over = TRUE`; the footer's figure (`sz$footer`) over the budget while the
+sample says it fits (a sample of short row groups of a skewed file): stream, `over = FALSE`, the chunks
+sized by the footer's figure; `est` within the budget but over `stream_fit_fraction` (0.5) of it, at
+least two row groups: stream (it pays; `over = FALSE`); otherwise one piece. For any
 other shape (`stream_rewrite()`, a chain with no summarise or head() on top) and for the one-piece
 reads, `stream_over_lb(scan, ctx)` answers NULL (fits) or a refusing figure: `est` within the budget
 fits; `LB` over the budget refuses at once; else, when the sample did not cover every kept row group,
@@ -342,8 +350,11 @@ places refuse: `stream_rewrite()` for a plan that cannot stream (before any chun
 summary's folded groups when they pass `stream_keep_fraction` (1/4) of the budget AND `LB` passes
 the budget, and the one-piece reads: `stream_check_eager()` (`read_parquet_gpu(lazy = FALSE)`) and
 `stream_guard_scan()` (called from `lower_scan()` for a scan read whole while a plan runs: a shared
-definition, a join's check plan; budget from `.stream_state$ctx`), the guard exempting a scan with a
-pushed `EQUAL` (a bloom filter may skip row groups the statistics keep). A CPU step computes its
+definition, a join's check plan; budget from `.stream_state$ctx`). All three count the row groups the
+reader decodes, so a pushed `==` that its bloom filters mostly skip is sized by the survivors and is
+not refused when they fit. A head() whose rows held pass the keep fraction while `LB` passes the budget
+is refused the same way as a summary's groups (`abort_stream_too_large("the rows of the head()",
+"head()", ...)`); the row-group error names the row group only when no rows are held. A CPU step computes its
 input with `compute()`, which sizes and streams that plan like any other.
 
 `summarise_run_now()` (an INT32 `sum()`/`min()`/`max()` on a lazy table computes its input at the
@@ -363,6 +374,11 @@ strings sit in row groups the sample did not read (the counting pass catches thi
 would be refused), delta-encoded strings and FIXED_LEN_BYTE_ARRAY, list/struct columns (8 bytes a row),
 and what the reader allocates while decoding.
 
+Every refusal rests on a lower bound counted from the file (the footer's `lo`, the sample as measured,
+the count); under a budget set by the option the bound is the size of the columns, not a promise to
+the byte: what the reader adds while decoding is not in it. The sample and the counting pass compare
+the footers with the scan once per run (`ctx$verified`), then read with `lower_scan(verified = TRUE)`.
+
 Test hooks: `stream_last_run(reset = FALSE)`, `gpu_test_memory_cap(bytes)` /
 `gpu_test_memory_cap_state()` (`inst/binding/src/memory_cap.cpp`: a `Forwarder` node that throws
 `rmm::out_of_memory` past `bytes`, never destroyed, a new node and peak per install;
@@ -370,7 +386,9 @@ Test hooks: `stream_last_run(reset = FALSE)`, `gpu_test_memory_cap(bytes)` /
 `gpu_parquet_row_groups_kept()`, `gpu_parquet_probe()`'s `rg_rows` / `rg_str` / `rg_str_hi` and
 `gpu_table_bytes()` are in `io_parquet.cpp`. Tests: `test-parity-9-decide.R` (what streams and what is
 refused, skewed strings), `test-parity-9-streaming.R` (small files, forced budget),
-`test-parity-9-streaming-extra.R`, `test-parity-9-larger-than-memory.R` (512, 128 and 80 MB caps, on
+`test-parity-9-streaming-extra.R`, `test-parity-9-bloom-kept.R` (the kept row groups against the
+reader's own counts), `test-parity-9-round2.R` (sample order, footer-or-sample, footer probes,
+the gc before a final out-of-memory error), `test-parity-9-larger-than-memory.R` (512, 128 and 80 MB caps, on
 `tools/test-serial.txt`). The perf id is `stream_parquet_summarise`.
 
 #### CSV scans (#226)

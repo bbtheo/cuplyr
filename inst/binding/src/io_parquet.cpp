@@ -37,6 +37,9 @@
 #include <cudf/io/experimental/hybrid_scan.hpp>
 #include <cudf/io/parquet.hpp>
 #include <cudf/io/parquet_metadata.hpp>
+#if CUPLYR_CUDF_NEW_API
+#include <cudf/io/parquet_io_utils.hpp>
+#endif
 #include <cudf/io/types.hpp>
 #include <cudf/join/join.hpp>
 #include <cudf/null_mask.hpp>
@@ -681,14 +684,64 @@ SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
     return out;
 }
 
-// The row groups of each of `paths` that the statistics filter of a read with
-// the pushed predicate `filters` (see build_filter()) keeps: one integer vector
-// of 0-based indices per path, every row group when there is no predicate. This
-// is libcudf's own pruning, the one read_parquet() applies (the hybrid scan
-// reader's stats filter, from the footer: no data page is read). A later bloom
-// filter stage may drop more, so it is a superset of what a read returns rows
-// of. Streaming (#9) sizes a filtered read by these row groups and chunks over
-// them.
+namespace {
+
+// The row groups of `kept` that the file's bloom filters keep for the pushed
+// predicate of `opts`: the stage after the statistics that read_parquet() runs
+// (the hybrid scan reader's own bloom filter pruning, on the filters' bytes read
+// from the file). `kept` itself when no pushed `==` has a bloom filter. Any
+// failure of this stage (an unreadable range, a device out of memory) keeps the
+// statistics' row groups: more row groups than the read decodes, never fewer.
+std::vector<cudf::size_type> bloom_kept_row_groups(cudf::io::parquet::experimental::hybrid_scan_reader& reader,
+                                                   const std::string& path,
+                                                   const std::vector<cudf::size_type>& kept,
+                                                   const cudf::io::parquet_reader_options& opts) {
+    try {
+        if (kept.empty()) return kept;
+        auto stream = cudf::get_default_stream();
+#if CUPLYR_CUDF_NEW_API
+        // (26.10: complete filters in, header-stripped aligned bitsets out)
+        auto ranges = reader.bloom_filters_byte_ranges(kept, opts);
+        if (ranges.empty()) return kept;
+        auto source = cudf::io::datasource::create(path);
+        auto fetched = cudf::io::parquet::fetch_bloom_filters_to_device(
+            *source, ranges, cudf::io::parquet::io_submission_policy::SERIALIZE, stream);
+        return reader.filter_row_groups_with_bloom_filters(fetched.second, kept, opts, stream);
+#else
+        // (26.02: the filters' bytes as they are in the file, one device buffer each;
+        // a device buffer is at least 256-byte aligned)
+        auto ranges = reader.secondary_filters_byte_ranges(kept, opts).first;
+        if (ranges.empty()) return kept;
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return kept;
+        std::vector<rmm::device_buffer> bufs;
+        bufs.reserve(ranges.size());
+        std::string host;
+        for (const auto& r : ranges) {
+            host.resize(static_cast<size_t>(r.size()));
+            f.seekg(static_cast<std::streamoff>(r.offset()));
+            f.read(host.data(), static_cast<std::streamsize>(host.size()));
+            if (!f) return kept;
+            bufs.emplace_back(host.data(), host.size(), stream);
+        }
+        stream.synchronize();
+        return reader.filter_row_groups_with_bloom_filters(bufs, kept, opts, stream);
+#endif
+    } catch (const std::exception&) {
+        return kept;
+    }
+}
+
+}  // namespace
+
+// The row groups of each of `paths` that a read with the pushed predicate
+// `filters` (see build_filter()) decodes: one integer vector of 0-based indices
+// per path, every row group when there is no predicate. This is libcudf's own
+// pruning, the two stages read_parquet() applies before it decodes anything:
+// the hybrid scan reader's statistics filter (from the footer: no data page is
+// read), then, for a pushed `==` on a column that has bloom filters, the bloom
+// filters (read from the file; bloom_kept_row_groups()). Streaming (#9) sizes a
+// filtered read by these row groups and chunks over them.
 // [[Rcpp::export]]
 List gpu_parquet_row_groups_kept(CharacterVector paths, List filters) {
     namespace px = cudf::io::parquet::experimental;
@@ -705,7 +758,10 @@ List gpu_parquet_row_groups_kept(CharacterVector paths, List filters) {
         px::hybrid_scan_reader reader(
             cudf::host_span<uint8_t const>(reinterpret_cast<const uint8_t*>(footer.data()), footer.size()), opts);
         std::vector<cudf::size_type> kept = reader.all_row_groups(opts);
-        if (filter.root) kept = reader.filter_row_groups_with_stats(kept, opts, cudf::get_default_stream());
+        if (filter.root) {
+            kept = reader.filter_row_groups_with_stats(kept, opts, cudf::get_default_stream());
+            kept = bloom_kept_row_groups(reader, path, kept, opts);
+        }
         out[i] = IntegerVector(kept.begin(), kept.end());
     }
     return out;

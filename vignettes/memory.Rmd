@@ -221,6 +221,7 @@ chunks of whole row groups, runs the row-by-row steps (`filter()`, `select()`,
 summary is combined across the chunks, so the answer is the one a read in one
 piece gives, and a `head()` stops reading once it has its rows.
 
+
 ``` r
 library(dplyr)
 read_parquet_gpu("trips.parquet") |>
@@ -235,26 +236,29 @@ cuplyr can allocate when the plan runs, so memory held by other tables counts;
 before a plan counts as over that default, cuplyr runs R's garbage collector
 once, so tables you dropped but R has not collected yet are freed first).
 "The columns the plan reads" is counted from what the file holds, not from its
-footer's guess, over the row groups the plan's filter does not skip by their
-statistics (so a filter on a sorted column that keeps a few row groups of a
-large file counts, and reads, only those), and before the filter the reader
-applies to the rows it decodes. Fixed-width columns are counted exactly from the
-row counts. A string column is counted from the footer when the writer recorded
-its size, and otherwise from a sample: cuplyr reads the string columns of a few
+footer's guess, over the row groups the reader decodes: those the plan's filter
+does not skip by their statistics or, for an `==` on a column with bloom
+filters, by the bloom filters (so a filter on a sorted column that keeps a few
+row groups of a large file counts, and reads, only those), and before the filter
+the reader applies to the rows it decodes. Fixed-width columns are counted
+exactly from the row counts. A string column is counted from the footer when the
+writer recorded its size, and otherwise from a sample: cuplyr reads the string columns of a few
 row groups spread over the file (at most an eighth of the budget by the
 footer's own guess, with no filter), measures what they take, and extrapolates
 per row to the others. A file whose footer is small enough to fit with room to
 spare (within half of the budget) is not sampled at all.
 
 A summary or a `head()` runs in chunks when the columns it reads take more than
-the budget, or more than half of it (the chunks keep the memory it holds low).
+the budget by the footer's figure or by the sample's, or more than half of it
+(the chunks keep the memory it holds low).
 `options(cuplyr.stream_budget = Inf)` turns streaming off; a smaller number
 streams earlier. `explain()` prints `streamed: 14 chunks of row groups, budget
 512 MB` under a scan that streams, and only then; it makes the same decision as
 the run, including the sample read. A chunk is about an eighth of the budget,
 and one that still runs out of memory is read again in two halves. A summary
 with more groups than fit is refused, naming `summarise()`, when the file is
-over the budget for sure.
+over the budget by that bound, and so is a `head()` whose rows held pass it,
+naming `head()`.
 
 Every other plan is never streamed, because streaming it would only hold the
 chunks' results whole: a `filter()` and `select()` that end in `collect()`,
@@ -266,17 +270,19 @@ was. When they do not, it stops with an error of class
 reduce the data with a `summarise()` of the functions above or a `head()`, or put
 a `filter()` or `select()` before it (a filter that the file's statistics can use
 to skip row groups counts only the row groups it keeps). A plan is only refused
-when what the file holds is over the budget for sure: from the footer's lower
-bound and the sample, and, when those do not decide, from a count of the string
-columns of the row groups the sample did not read (they are read in chunks and
-freed, until the total passes the budget). A file that fits is read, whatever
-its footer looks like (a few very long values in otherwise short strings make
-the footer's guess far too high). A table a plan reads in one piece (one it
-uses twice, a join's check of its keys) and `read_parquet_gpu(lazy = FALSE)` are
-refused by the same rule (a filter with `==` is not refused for a shared table,
-as a bloom filter may skip more row groups than the statistics show). The
-chunks are as small as the file's row groups, so write large files with row
-groups of at most a few million rows.
+on a lower bound of what the columns take, counted from the file: the footer's
+lower bound and the sample as measured and, when those do not decide, a count of
+the string columns of the row groups the sample did not read (they are read in
+chunks and freed, until the total passes the budget). A file whose footer only
+looks too large is read (a few very long values in otherwise short strings make
+the footer's guess far too high). The bound is the size of the columns on the
+device, not a promise to the byte: under a budget you set, a file just over it
+can still be refused for what the reader adds while decoding. A table a plan
+reads in one piece (one it uses twice, a join's check of its keys) and
+`read_parquet_gpu(lazy = FALSE)` are refused by the same rule, over the row
+groups the reader decodes (a filter with `==` counts only those its bloom
+filters keep). The chunks are as small as the file's row groups, so write large
+files with row groups of at most a few million rows.
 
 The sample is a measurement, so a skewed file can still be sized too low (long
 strings only in row groups the sample did not read). Such a plan runs out of
