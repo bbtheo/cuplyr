@@ -510,8 +510,17 @@ test_that("dictionary-encoded strings are sized by what they decode to", {
 test_that("head() and slice_head() of a streamed row-local chain", {
   skip_if_no_gpu()
   df <- st9_df()
-  expect_stream_same_as_dplyr(df, function(tb) tb |> filter(id %% 2L == 0L) |> head(5))
-  expect_stream_same_as_dplyr(df, function(tb) tb |> mutate(x2 = x + 1) |> slice_head(n = 3))
+  # the rows are in the first row group: the run streams and stops reading early
+  # (one chunk may be all it reads)
+  run <- expect_stream_same_as_dplyr(df, stream = FALSE,
+                                     function(tb) tb |> filter(id %% 2L == 0L) |> head(5))
+  expect_false(is.null(run))
+  expect_lt(run$rows_read %||% Inf, nrow(df))
+  run <- expect_stream_same_as_dplyr(df, stream = FALSE,
+                                     function(tb) tb |> mutate(x2 = x + 1) |> slice_head(n = 3))
+  expect_false(is.null(run))
+  expect_lt(run$rows_read %||% Inf, nrow(df))
+  # the rows are in the last row group
   expect_stream_same_as_dplyr(df, function(tb) tb |> filter(id > 19990L) |> head(20))
 })
 
