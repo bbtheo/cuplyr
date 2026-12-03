@@ -216,3 +216,78 @@ test_that("an out-of-memory error inside a streamed scan is raised once, without
     expect_equal(r$got, oracle_normalize(pipeline(tibble::as_tibble(df))), info = paste(budget))
   }
 })
+
+# --- added after the first review ------------------------------------------------
+
+test_that("a pushed == is sized by the row groups the read keeps after its bloom filters", {
+  skip_if_no_gpu()
+  skip_if_not_installed("duckdb")
+  skip_if_not_installed("DBI")
+  n <- 20480L
+  i <- seq_len(n)
+  # 10 row groups of 2048 rows. Every row group's statistics range of `k` holds
+  # 1007, but only the 8th row group has it (its bloom filter says so); `m`
+  # holds 7 in every row group.
+  df <- data.frame(id = i, k = (i %% 100L) * 20L + (i - 1L) %/% 2048L, m = i %% 50L, x = i / 3)
+  path <- withr::local_tempfile(fileext = ".parquet")
+  con <- DBI::dbConnect(duckdb::duckdb())
+  DBI::dbExecute(con, "SET preserve_insertion_order = true")
+  duckdb::duckdb_register(con, "d9b", df)
+  DBI::dbExecute(con, sprintf("COPY d9b TO '%s' (FORMAT PARQUET, ROW_GROUP_SIZE 2048)", path))
+  duckdb::duckdb_unregister(con, "d9b")
+  DBI::dbDisconnect(con, shutdown = TRUE)
+  tb <- tibble::as_tibble(df)
+  # 410 KB of columns against 128 KB; one row group is 41 KB
+  budget <- 128 * 1024
+
+  r <- d9_run(path, function(t) t |> filter(k == 1007L), budget)
+  expect_null(r$run)
+  expect_equal(r$got, oracle_normalize(filter(tb, k == 1007L)))
+  # a value no row group holds: the empty answer
+  r <- d9_run(path, function(t) t |> filter(k == 1010L), budget)
+  expect_equal(r$got, oracle_normalize(filter(tb, k == 1010L)))
+  r <- d9_run(path, function(t) t |> filter(k == 1007L) |> arrange(desc(x)), budget)
+  expect_equal(r$got, oracle_normalize(filter(tb, k == 1007L) |> arrange(desc(x))))
+  # the same scan read in one piece for a self-join
+  withr::with_options(list(cuplyr.stream_budget = budget), {
+    a <- read_parquet_gpu(path, lazy = TRUE) |> filter(k == 1007L)
+    got <- collect(a |> select(id, k) |> inner_join(a |> select(id, x), by = "id"))
+  })
+  wa <- filter(tb, k == 1007L)
+  expect_equal(oracle_normalize(got, arrange_by = "id"),
+               oracle_normalize(inner_join(select(wa, id, k), select(wa, id, x), by = "id"), arrange_by = "id"))
+
+  # an == the bloom filters keep every row group for is still over the budget
+  withr::with_options(list(cuplyr.stream_budget = budget), {
+    stream_last_run(reset = TRUE)
+    cnd <- expect_error(collect(read_parquet_gpu(path, lazy = TRUE) |> filter(m == 7L)),
+                        class = "cuplyr_error_stream_too_large")
+    expect_identical(cnd$verb, "collect() or compute()")
+    expect_null(stream_last_run())
+    a <- read_parquet_gpu(path, lazy = TRUE) |> filter(m == 7L)
+    expect_error(collect(a |> select(id, k) |> inner_join(a |> select(id, x), by = "id")),
+                 class = "cuplyr_error_stream_too_large")
+  })
+  r <- d9_run(path, function(t) t |> filter(m == 7L) |> count(k), budget)
+  expect_equal(r$got, oracle_normalize(count(filter(tb, m == 7L), k)))
+})
+
+test_that("a head() of more rows than the budget holds is refused naming head(), not the row groups", {
+  skip_if_no_gpu()
+  i <- seq_len(20000L)
+  df <- data.frame(id = i, k = i %% 1000L, x = i / 3)
+  path <- d9_write(df)
+  # 320 KB of columns against 64 KB
+  budget <- 64 * 1024
+  withr::local_options(cuplyr.stream_budget = budget)
+  stream_last_run(reset = TRUE)
+  cnd <- expect_error(collect(read_parquet_gpu(path, lazy = TRUE) |> filter(k < 999L) |> head(1e6)),
+                      class = "cuplyr_error_stream_too_large")
+  msg <- cli::ansi_strip(conditionMessage(cnd))
+  expect_match(msg, "head()", fixed = TRUE)
+  expect_no_match(msg, "row group")
+  expect_identical(stream_last_run()$runs, 1L)
+  # a head() that fits
+  r <- d9_run(path, function(t) t |> filter(k < 999L) |> head(50), budget)
+  expect_equal(r$got, oracle_normalize(head(filter(tibble::as_tibble(df), k < 999L), 50)))
+})
