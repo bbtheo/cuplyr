@@ -63,9 +63,11 @@
 # device reduction of the per-group result and a host sync) added ~25 us per
 # call, 424 -> 450 us, and nothing merged after it added more. #245 makes
 # that check a host read of a small result: 431 us. The file then read 1.121
-# alone and 1.126 in a full run. The bound is 1.17: those plus the ~3% that
-# the same code moves between sessions (1.130-1.165 on identical builds),
-# still below what a #229-sized regression (+0.045) reads.
+# alone (1.115-1.126 over three runs) and 1.126 in a full run. The bound is
+# 1.17: those plus the ~3% that the same code moves between sessions
+# (dplyr's mutate() read 384-403 us on identical builds). It catches a
+# regression of about +0.05 (some 20 us per call) or more; if it flakes, the
+# next step is 1.18, not a code change.
 
 f110_df <- function(n) {
   set.seed(1)

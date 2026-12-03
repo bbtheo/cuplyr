@@ -254,6 +254,47 @@ test_that("read_parquet_gpu() reports a sticky error as cuplyr_error_gpu_fatal, 
   expect_identical(nrow(collect(read_parquet_gpu(path, lazy = FALSE))), 3L)
 })
 
+test_that("cuplyr's own CUDA checks, which name the error only by its text, are fatal too", {
+  skip_if_no_gpu()
+  # check_cuda() (inst/binding/src/cuda_utils.hpp) words an error with
+  # cudaGetErrorString() only: the collect copy of a table made before the fault
+  own <- function(what, text) h245_cpp_error("Rcpp::exception", sprintf("CUDA error (%s): %s", what, text))
+  eg <- tbl_gpu(data.frame(x = c(1, 2, 3)), lazy = FALSE)
+  local({
+    local_mocked_bindings(gpu_collect = function(...) stop(own("collect memcpy", "an illegal memory access was encountered")))
+    h245_expect_fatal(h245_catch(collect(eg))$err, "illegal memory access")
+  })
+  local({
+    local_mocked_bindings(gpu_collect = function(...) stop(own("collect memcpy", "unspecified launch failure")))
+    h245_expect_fatal(h245_catch(collect(eg))$err, "unspecified launch failure")
+  })
+  # a context-preserving error worded the same way is not fatal
+  local({
+    local_mocked_bindings(gpu_collect = function(...) stop(own("collect memcpy", "invalid argument")))
+    err <- h245_catch(collect(eg))$err
+    expect_s3_class(err, "cuplyr_error_gpu")
+    expect_false(inherits(err, "cuplyr_error_gpu_fatal"))
+  })
+  expect_identical(nrow(collect(eg)), 3L)
+})
+
+test_that("a rowwise verb whose GPU step hits a sticky error raises it instead of rerunning on the CPU", {
+  skip_if_no_gpu()
+  rw <- rowwise(tbl_gpu(data.frame(x = c(1, 2, 3), y = c(4, 5, 6)), lazy = FALSE))
+  local({
+    n <- 0L
+    local_mocked_bindings(lower_and_execute = function(...) {
+      n <<- n + 1L
+      stop(h245_fatal_700())
+    })
+    h245_expect_fatal(h245_catch(mutate(rw, z = x + y))$err)
+    h245_expect_fatal(h245_catch(mutate(rw, z = max(c(x, y))))$err)
+    h245_expect_fatal(h245_catch(summarise(rw, z = x + y))$err)
+    expect_gt(n, 0L)
+  })
+  h245_expect_gpu_alive()
+})
+
 # -----------------------------------------------------------------------------
 # 2. read_csv_gpu(col_names = FALSE, n_max = 0)
 # -----------------------------------------------------------------------------
@@ -287,6 +328,11 @@ test_that("read_csv_gpu(col_names = FALSE, n_max = 0) is a 0 x 0 table, as readr
     expect_identical(dim(x), c(0L, 0L), label = paste("dim(), lazy =", lazy))
     expect_identical(names(x), character(), label = paste("names(), lazy =", lazy))
     expect_identical(h245_plain(collect(x)), want, label = paste("collect(), lazy =", lazy))
+    # the table is usable: a verb on it runs on the GPU table read_csv_gpu() returned
+    expect_identical(h245_plain(collect(mutate(x, a = 1))), dplyr::mutate(want, a = 1),
+                     label = paste("mutate(), lazy =", lazy))
+    expect_identical(h245_plain(collect(dplyr::count(x))), dplyr::count(want),
+                     label = paste("count(), lazy =", lazy))
   }
   # with `skip`, and a guess of no rows
   for (lazy in c(FALSE, TRUE)) {
@@ -368,6 +414,40 @@ test_that("the quote check scans again when the file's size or modification time
   want <- h245_readr(f)
   n3 <- h245_count_scans(expect_identical(h245_plain(collect(read_csv_gpu(f, lazy = FALSE))), want))
   expect_identical(n3, 1L)
+})
+
+test_that("the quote check is not fooled by a same-size rewrite that keeps the modification time", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  f <- withr::local_tempfile(fileext = ".csv")
+  t0 <- as.POSIXct("2026-01-01 00:00:00", tz = "UTC")
+  # 11 bytes whose last quote opens a field: refused
+  writeBin(charToRaw('a,b\n1,x\n2,"'), f)
+  Sys.setFileTime(f, t0)
+  expect_error(read_csv_gpu(f, lazy = FALSE), class = "cuplyr_error_csv_invalid")
+  # 11 bytes whose last quote closes a field, the same modification time (as
+  # `cp -p`, `touch -r`, `rsync -t` or an unzip leave it): read
+  writeBin(charToRaw('a,b\n1,"xy,"'), f)
+  Sys.setFileTime(f, t0)
+  expect_identical(file.size(f), 11)
+  want <- h245_readr(f)
+  for (lazy in c(FALSE, TRUE)) {
+    expect_identical(h245_plain(collect(read_csv_gpu(f, lazy = lazy))), want)
+  }
+})
+
+test_that("the quote check scans again for another delimiter or quote on the same file", {
+  skip_if_no_gpu()
+  f <- withr::local_tempfile(fileext = ".csv")
+  # a lone quote on the last line opens a field whatever the delimiter
+  writeBin(charToRaw('a,b\n1,2\n"'), f)
+  n <- h245_count_scans({
+    expect_error(read_csv_gpu(f, lazy = FALSE), class = "cuplyr_error_csv_invalid")
+    expect_error(read_csv_gpu(f, lazy = FALSE), class = "cuplyr_error_csv_invalid")
+    expect_error(read_csv_gpu(f, delim = ";", lazy = FALSE), class = "cuplyr_error_csv_invalid")
+  })
+  expect_identical(n, 2L)
+  h245_expect_gpu_alive()
 })
 
 test_that("a file ending in an opening quote is refused on every read, and the GPU keeps working", {
