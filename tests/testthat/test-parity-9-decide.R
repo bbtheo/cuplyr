@@ -291,3 +291,36 @@ test_that("a head() of more rows than the budget holds is refused naming head(),
   r <- d9_run(path, function(t) t |> filter(k < 999L) |> head(50), budget)
   expect_equal(r$got, oracle_normalize(head(filter(tibble::as_tibble(df), k < 999L), 50)))
 })
+
+# --- added after the second review -----------------------------------------------
+
+test_that("two scans of one file whose filters print alike keep their own row groups", {
+  skip_if_no_gpu()
+  # the hour repeated at the end of daylight saving time: two instants an hour
+  # apart that print the same in their zone
+  d1 <- .POSIXct(as.numeric(as.POSIXct("2021-11-07 05:30:00", tz = "UTC")), tz = "America/New_York")
+  d2 <- d1 + 3600
+  expect_identical(format(d1), format(d2))
+  n <- 20000L
+  i <- seq_len(n)
+  # row groups 1-10 hold d1 +- 1 s, row group 11 holds d2 +- 1 s, 12-20 a day later
+  base <- ifelse(i <= 10000L, as.numeric(d1), ifelse(i <= 11000L, as.numeric(d2), as.numeric(d1) + 86400))
+  df <- data.frame(id = i, ts = .POSIXct(base + (i %% 3L) - 1, tz = "America/New_York"), x = i / 3)
+  path <- d9_write(df)
+  tb <- tibble::as_tibble(df)
+  # 320 KB of ts, x against 96 KB: the first scan streams over ten row groups,
+  # the second keeps one
+  withr::local_options(cuplyr.stream_budget = 96 * 1024)
+  q <- function() read_parquet_gpu(path, lazy = TRUE)
+  a <- q() |> filter(ts == d1) |> summarise(na = n(), sa = sum(x))
+  b <- q() |> filter(ts == d2) |> summarise(nb = n(), sb = sum(x))
+  want_a <- tb |> filter(ts == d1) |> summarise(na = n(), sa = sum(x))
+  want_b <- tb |> filter(ts == d2) |> summarise(nb = n(), sb = sum(x))
+  expect_equal(oracle_normalize(collect(cross_join(a, b))), oracle_normalize(cross_join(want_a, want_b)))
+  expect_equal(oracle_normalize(collect(cross_join(b, a))), oracle_normalize(cross_join(want_b, want_a)))
+  # a second scan that fits is read, whatever the first one needed
+  rows_b <- q() |> filter(ts == d2) |> select(id, x)
+  want_rows <- tb |> filter(ts == d2) |> select(id, x)
+  expect_equal(oracle_normalize(collect(cross_join(a, rows_b)), arrange_by = "id"),
+               oracle_normalize(cross_join(want_a, want_rows), arrange_by = "id"))
+})
