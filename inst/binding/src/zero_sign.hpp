@@ -31,6 +31,9 @@
 
 #include <cuda_runtime.h>
 
+#include "cuda_utils.hpp"
+#include "cuplyr_compat.hpp"
+
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -83,12 +86,14 @@ inline void unsign_zero_sum(std::unique_ptr<cudf::column>& col) {
 // of up to 2^31 finite doubles stays below 2^1024), and each such group takes
 // scaled_sum * 2^31 (sum) or scaled_sum / count * 2^31 (mean). A group whose
 // input holds an Inf or NaN gets the same Inf/NaN back from the scaled sum, so
-// no input test is needed. Normal-path cost: one SUM reduction of the
-// k-row (or scalar) result (overflowed_sum_rows()); the n-row rescan happens only after an overflow.
+// no input test is needed. Normal-path cost: a host read of the k-row
+// result up to kSumHostCheckRows rows, else one SUM reduction of it
+// (overflowed_sum_rows()); the n-row rescan happens only after an overflow.
 constexpr double kSumScaleDown = 0x1p-31;
 constexpr double kSumScaleUp = 0x1p31;
-// Results up to this many rows are checked on the host (overflowed_sum_rows()).
-constexpr cudf::size_type kSumHostCheckRows = 65536;
+// Results up to this many rows are checked on the host (overflowed_sum_rows()): a
+// 32 KB pageable copy. Not measured above that size, where the reduce stays.
+constexpr cudf::size_type kSumHostCheckRows = 4096;
 
 // BOOL8 mask of the rows of a FLOAT64 sum that are +-Inf or NaN, or nullptr when
 // there is none (or the column isn't FLOAT64). Normal path: one SUM reduction of
@@ -106,16 +111,18 @@ inline std::unique_ptr<cudf::column> overflowed_sum_rows(cudf::column_view const
     // path below, which stays the source of truth.
     if (sum.size() <= kSumHostCheckRows) {
         std::vector<double> host(static_cast<size_t>(sum.size()));
-        auto stream = cudf::get_default_stream();
-        if (cudaMemcpyAsync(host.data(), sum.data<double>(), host.size() * sizeof(double),
-                            cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess &&
-            cudaStreamSynchronize(stream.get()) == cudaSuccess) {
-            bool all_finite = true;
-            for (double v : host) {
-                if (!std::isfinite(v)) { all_finite = false; break; }
-            }
-            if (all_finite) return nullptr;
+        const cudaStream_t stream = raw_stream(cudf::get_default_stream());
+        // A failed copy or sync throws (check_cuda() names the CUDA error, so a sticky
+        // one reaches R as itself) rather than leaving it for the next CUDF_CHECK_CUDA.
+        check_cuda(cudaMemcpyAsync(host.data(), sum.data<double>(), host.size() * sizeof(double),
+                                   cudaMemcpyDeviceToHost, stream),
+                   "overflow check copy");
+        check_cuda(cudaStreamSynchronize(stream), "overflow check sync");
+        bool all_finite = true;
+        for (double v : host) {
+            if (!std::isfinite(v)) { all_finite = false; break; }
         }
+        if (all_finite) return nullptr;
     }
     auto total = cudf::reduce(sum, *cudf::make_sum_aggregation<cudf::reduce_aggregation>(),
                               sum.type());
