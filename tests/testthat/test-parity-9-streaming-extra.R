@@ -509,3 +509,170 @@ test_that("chunks a filter the reader can't take empties: a summary of no rows, 
     oracle_expect_exact(r$got, want)
   }
 })
+
+# --- round 4 ---------------------------------------------------------------------
+
+test_that("the lower bound counts a converted column once, the estimate to stream by twice", {
+  # (no GPU: the estimate is arithmetic on the scan record)
+  scan <- list(paths = "f.parquet", rg_rows = list(c(10, 20)), columns = NULL,
+               file_names = c("a", "b", "c", "d"),
+               file_types = c("FLOAT32", "INT8", "TIMESTAMP_NANOSECONDS", "DECIMAL128"))
+  est <- stream_estimate(scan)
+  # read: 4 + 1 + 8 + 16 = 29; converted: 8 + 4 + 8 + 8 = 28; both: 57; masks 4/8
+  expect_equal(est$lo, c(10, 20) * (29 + 0.5))
+  expect_equal(est$hi, c(10, 20) * (57 + 0.5))
+  scan$file_types <- c("FLOAT32", "INT8", "INT32", "FLOAT64")
+  est <- stream_estimate(scan)
+  # read: 4 + 1 + 4 + 8 = 17; converted: 8 + 4 + 4 + 8 = 24
+  expect_equal(est$lo, c(10, 20) * (24 + 0.5))
+  expect_equal(est$hi, c(10, 20) * (29 + 0.5))
+})
+
+test_that("the default budget is read again after R's collector once a run, only when an estimate passes it", {
+  calls <- 0L
+  local_mocked_bindings(gpu_allocatable_bytes = function(...) {
+    calls <<- calls + 1L
+    1000
+  })
+  ctx <- new.env(parent = emptyenv())
+  ctx$budget <- 100
+  ctx$fixed <- FALSE
+  ctx$collected <- FALSE
+  expect_false(stream_over(ctx, 50))
+  expect_identical(calls, 0L)
+  expect_false(stream_over(ctx, 500))
+  expect_identical(calls, 1L)
+  expect_identical(ctx$budget, 1000)
+  expect_true(stream_over(ctx, 5000))
+  expect_identical(calls, 1L)
+  # a budget the option set is never read again
+  ctx2 <- new.env(parent = emptyenv())
+  ctx2$budget <- 100
+  ctx2$fixed <- TRUE
+  ctx2$collected <- FALSE
+  expect_true(stream_over(ctx2, 500))
+  expect_identical(calls, 1L)
+  expect_identical(ctx2$budget, 100)
+})
+
+test_that("an error names the option as the budget's source only when it is set", {
+  with_opt <- tryCatch(abort_stream_too_large("the result", "collect() or compute()", 2^20, bytes = 2^19, fixed = TRUE),
+                       error = function(e) cli::ansi_strip(conditionMessage(e)))
+  without <- tryCatch(abort_stream_too_large("the result", "collect() or compute()", 2^20, bytes = 2^19, fixed = FALSE),
+                      error = function(e) cli::ansi_strip(conditionMessage(e)))
+  expect_match(with_opt, "budget is 1 MB (`cuplyr.stream_budget`)", fixed = TRUE)
+  expect_no_match(without, "budget is 1 MB (`cuplyr.stream_budget`)", fixed = TRUE)
+  expect_match(without, "the GPU memory cuplyr can allocate now", fixed = TRUE)
+})
+
+test_that("the eager check under the default budget says where the budget comes from", {
+  skip_if_no_gpu()
+  path <- x9_write(x9_df())
+  withr::local_options(cuplyr.stream_budget = NULL)
+  withr::local_envvar(CUPLYR_STREAM_BUDGET = NA)
+  local_mocked_bindings(gpu_allocatable_bytes = function(...) 64 * 1024)
+  cnd <- expect_error(read_parquet_gpu(path, lazy = FALSE), class = "cuplyr_error_stream_too_large")
+  msg <- cli::ansi_strip(conditionMessage(cnd))
+  expect_match(msg, "cuplyr can allocate", fixed = TRUE)
+  expect_no_match(msg, "(`cuplyr.stream_budget`)", fixed = TRUE)
+})
+
+test_that("a long string outlier streams a file that fits, and the measured read decides the refusals", {
+  skip_if_no_gpu()
+  n <- 20000L
+  s <- rep("a", n)
+  s[seq(1L, n, by = 1000L)] <- strrep("z", 300L)
+  df <- data.frame(id = seq_len(n), s = s, stringsAsFactors = FALSE)
+  path <- x9_write(df)
+  # every row group has an outlier: `hi` counts each of its rows at 300 bytes
+  # (~6 MB), the read takes ~110 KB
+  budget <- 512 * 1024
+  scan <- read_parquet_gpu(path, lazy = TRUE)$lazy_ops$scan
+  expect_gt(sum(stream_estimate(scan)$hi), 10 * budget)
+  r <- x9_run(path, identity, budget = budget)
+  expect_gt(r$run$chunks, 1L)
+  expect_equal(r$got, oracle_normalize(df))
+  r <- x9_run(path, function(tb) tb |> arrange(desc(id)), budget = budget)
+  expect_equal(r$got, oracle_normalize(dplyr::arrange(tibble::as_tibble(df), desc(id))))
+  # a file that measures over the budget is still refused
+  expect_error(x9_run(path, identity, budget = 64 * 1024), class = "cuplyr_error_stream_too_large")
+})
+
+test_that("the folds of a summary with many groups stay few", {
+  skip_if_no_gpu()
+  df <- x9_df()
+  path <- x9_write(df)
+  folds <- 0L
+  combine <- stream_combine
+  local_mocked_bindings(stream_combine = function(...) {
+    folds <<- folds + 1L
+    combine(...)
+  })
+  # 20 row groups of id, x (~245 KB) under a 256 KB budget: the scan fits, its
+  # summary streams in 10 chunks, and every id is a group
+  pipeline <- function(tb) tb |> group_by(id) |> summarise(s = sum(x, na.rm = TRUE))
+  r <- x9_run(path, pipeline, budget = 256 * 1024)
+  expect_gte(r$run$chunks, 8L)
+  expect_equal(r$got, oracle_normalize(pipeline(tibble::as_tibble(df))))
+  expect_gte(folds, 1L)
+  expect_lte(folds, 4L)
+})
+
+test_that("values rounded in different chunks give one warning naming every column", {
+  skip_if_no_gpu()
+  skip_if_not_installed("duckdb")
+  skip_if_not_installed("DBI")
+  dir <- withr::local_tempdir(tmpdir = normalizePath(testthat::test_path("..", "..")))
+  path <- file.path(dir, "ns.parquet")
+  con <- DBI::dbConnect(duckdb::duckdb())
+  withr::defer(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbExecute(con, "SET preserve_insertion_order = true")
+  # `a` has nanoseconds only in the first row, `b` only in the last
+  DBI::dbExecute(con, sprintf(paste(
+    "COPY (SELECT CAST(i AS INTEGER) AS id,",
+    "  CASE WHEN i = 0 THEN CAST('2020-01-01 00:00:00.000000001' AS TIMESTAMP_NS)",
+    "       ELSE CAST('2020-01-01 00:00:00' AS TIMESTAMP_NS) END AS a,",
+    "  CASE WHEN i = 9999 THEN CAST('2020-01-01 00:00:00.000000001' AS TIMESTAMP_NS)",
+    "       ELSE CAST('2020-01-01 00:00:00' AS TIMESTAMP_NS) END AS b",
+    "FROM range(10000) t(i) ORDER BY i)",
+    "TO '%s' (FORMAT PARQUET, ROW_GROUP_SIZE 2048)"), path))
+  capture <- function(budget) {
+    withr::local_options(cuplyr.stream_budget = budget)
+    stream_last_run(reset = TRUE)
+    ws <- list()
+    withCallingHandlers(
+      # (a filter the reader can't take: every row group is read, two rows kept)
+      collect(read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 9999L == 0L) |> select(id, a, b)),
+      warning = function(w) {
+        ws[[length(ws) + 1L]] <<- w
+        invokeRestart("muffleWarning")
+      }
+    )
+    list(ws = ws, run = stream_last_run())
+  }
+  whole <- capture(Inf)
+  streamed <- capture(16 * 1024)
+  expect_null(whole$run)
+  expect_gt(streamed$run$chunks, 1L)
+  msgs <- function(ws) vapply(ws, conditionMessage, "")
+  expect_length(whole$ws, 1L)
+  expect_identical(msgs(streamed$ws), msgs(whole$ws))
+  expect_s3_class(streamed$ws[[1L]], "cuplyr_warning_collect_precision")
+  expect_match(msgs(streamed$ws), "`a`, `b`", fixed = TRUE)
+})
+
+test_that("a table read in one piece whose filter has an == is not refused up front (bloom filters)", {
+  skip_if_no_gpu()
+  df <- x9_df()
+  path <- x9_write(df)
+  # the statistics keep one row group (~30 KB of columns) of the 20, more than
+  # the budget: a `<=` is refused, an `==` is read (a bloom filter could skip it)
+  withr::local_options(cuplyr.stream_budget = 16 * 1024)
+  le <- read_parquet_gpu(path, lazy = TRUE) |> filter(id <= 5L)
+  expect_error(collect(le |> inner_join(le, by = "id")), class = "cuplyr_error_stream_too_large")
+  eq <- read_parquet_gpu(path, lazy = TRUE) |> filter(id == 5L)
+  got <- collect(eq |> inner_join(eq, by = "id"))
+  want <- tibble::as_tibble(df) |> filter(id == 5L)
+  want <- inner_join(want, want, by = "id")
+  expect_equal(oracle_normalize(got), oracle_normalize(want))
+})

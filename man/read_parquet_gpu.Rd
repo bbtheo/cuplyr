@@ -232,7 +232,9 @@ preview). Any other plan over a file prints its schema and is not run.
 
 A lazy plan over a file whose columns would take more than the GPU memory it
 may use (the option \code{cuplyr.stream_budget}, by default the memory cuplyr can
-allocate when the plan runs, see \link{cuplyr-options}) is run in chunks of whole
+allocate when the plan runs, see \link{cuplyr-options}; before a plan counts as
+over that default, cuplyr runs R's garbage collector once, so tables you
+dropped but R has not collected yet don't count) is run in chunks of whole
 row groups instead of being read in one piece, so the file can be larger than
 the GPU. Each chunk is read (with the filter and the columns the reader
 takes, see Pushdown), run through the row-by-row steps of the plan
@@ -253,10 +255,14 @@ counted and read). Fixed-width columns are sized exactly from the row counts.
 A string column is sized from the footer: exactly when the writer recorded
 its byte count, else from its pages, and for a dictionary-encoded column by
 counting every value at the length of the longer of its minimum and maximum.
-That is a guess, and it can be too low: a column of \code{DELTA_BYTE_ARRAY} or
-\code{DELTA_LENGTH_BYTE_ARRAY} pages, or a dictionary-encoded column whose
-statistics are missing or truncated, is counted at less than it decodes to,
-and list or struct columns at 8 bytes a row. A plan sized too low runs out of
+That is a guess. It is far too high when a few values are much longer than
+the rest (the file is then streamed although it would fit; the refusals
+below rest on what the chunks measure, not on the guess). It can be too
+low: values longer than both the minimum and the maximum, a column of
+\code{DELTA_BYTE_ARRAY} or \code{DELTA_LENGTH_BYTE_ARRAY} pages, or a
+dictionary-encoded column whose statistics are missing or truncated, are
+counted at less than they decode to, and list or struct columns at 8 bytes a
+row. A plan sized too low runs out of
 memory with the usual error of class \code{cuplyr_error_gpu_oom}, as it would
 without streaming; nothing is run a second time. A chunk that runs out of
 memory is read again in two halves.
@@ -276,10 +282,15 @@ budget (measured as the chunks come in) is an error of class
 \code{summarise()} also when it computes its input at the call), and so is a
 \code{collect()} of a plan whose result is that large, and a summary whose groups
 alone are that large. Filter or select before such a step, or reduce the data
-with a \code{summarise()} first. A table read in one piece anywhere in a plan (one
+with a \code{summarise()} first. That error is raised only while the file, as
+measured by the chunks read so far (and the estimate of the rest, scaled by
+how far the estimate of those chunks was from what they took), still looks
+larger than the budget. A table read in one piece anywhere in a plan (one
 the plan uses more than once, a join's check of its keys) is refused with the
 same error when even the footer's lower bound of its columns, over the row
-groups its filter keeps, is over the budget; so is
+groups its filter keeps by their statistics, is over the budget (not when
+the filter has an \code{==}, whose row groups a bloom filter may skip as well);
+so is
 \code{read_parquet_gpu(lazy = FALSE)} of a file whose columns do not fit. A file
 cannot be split finer than its row groups: write large files with a
 \verb{row_group_size =} of at most a few million rows. \code{cuplyr.stream_budget = Inf} turns streaming and these refusals off. Reading the next chunk while the

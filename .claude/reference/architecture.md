@@ -222,14 +222,23 @@ metadata).
 the plan (or a shared definition) holds a scan (`plan_has_scan()`); every other plan pays that one
 walk. `stream_compute()` makes the run's state (`stream_ctx()`: the budget, read once) and calls
 `run(ctx)` once, whose lowering is of `stream_rewrite(optimized, NULL, ctx)`. Nothing reruns a plan:
-no fallback to one piece, no streamed rerun after an out-of-memory error (round 2 had both; they
-repeated warnings and turned other steps' OOMs into refusals). The budget is `cuplyr.stream_budget`
-(`Inf` = never stream, never refuse) else `gpu_allocatable_bytes()` (under `gpu_test_memory_cap()`,
-at most `cap - used`).
+no fallback to one piece, no streamed rerun after an out-of-memory error (either would repeat
+warnings and turn other steps' OOMs into refusals). The budget is `cuplyr.stream_budget`
+(`Inf` = never stream, never refuse; `ctx$fixed`) else `gpu_allocatable_bytes()` (under
+`gpu_test_memory_cap()`, at most `cap - used`). Every comparison that can go against a plan (stream
+it, refuse a read) goes through `stream_over(ctx, bytes)`: with the default budget, the first
+estimate over it in a run runs `gc(full = TRUE)` (the finalizers of dropped tables return their
+memory to the resource, which `gpu_allocatable_bytes()` counts; no `gpu_gc()`, whose trim moves
+bytes between the two terms of that sum) and reads the budget again. A fixed budget, or an estimate
+within the budget, costs nothing. Errors name the option as the budget's source only when it is set
+(`stream_budget_text()`).
 
 Two estimates of a scan (`stream_estimate()`, per row group, from the scan record's `rg_rows` /
 `rg_str` / `rg_str_hi`, filled at open from `gpu_parquet_probe()`, so a run probes nothing new):
-fixed-width columns are `stream_type_bytes` x rows (the peak, converted types counted twice), a
+fixed-width columns are widths x rows: `hi` counts each column at its reader type
+(`stream_type_bytes`) plus its converted copy (`stream_converted_bytes`, what `normalise()` turns it
+into), `lo` the larger of the reader types' sum and the converted types' sum (both tables exist at
+some point of the read), a
 string column's offsets come from the rows and its characters from the footer pass
 (`src/parquet_footer.cpp`, `StringSizes`): the writer's unencoded byte count when the chunk has
 one, else the pages' uncompressed size less 4 bytes a value (exact for a plain-encoded chunk, a
@@ -248,7 +257,8 @@ the scan has pushed predicates, `gpu_parquet_row_groups_kept()` (io_parquet.cpp:
 groups each file keeps, and the estimate is cut to them. Every decision, every refusal and the
 chunks use the pruned estimate: a filter on a sorted column that keeps one row group of a large
 file is read like a small file. (A bloom filter stage of the read may drop more; the pruned set is
-a superset.) A failure of the call keeps every row group.
+a superset, so `stream_guard_scan()` never refuses a scan with a pushed `EQUAL` atom.) A failure of
+the call keeps every row group.
 
 The rule (`stream_decide(scan, ctx, pays)`, per scan, from the plan's shape): `hi` over the budget:
 stream, `refuse = TRUE`; `hi` within the budget but over `stream_fit_fraction` (0.5) of it, at
@@ -279,7 +289,9 @@ runs the chain on each with the scan replaced by a bare source (`stream_bare_cha
 chunks leave lives in a release scope of `stream_run()`'s own, closed (keeping the folded partial or
 the concatenation) after each fold and at the end, so combined partials are freed at once; the
 fold a new fold replaces was handed down by an earlier scope, so it is freed by hand
-(`gpu_table_release()`, gpu_scope.cpp). A warning is kept the first time only. A chunk that fails
+(`gpu_table_release()`, gpu_scope.cpp). A warning is kept the first time only; the reader's
+rounding warning (`cuplyr_warning_collect_precision`, `parquet_lossy_warning()`, which carries its
+`columns`) is held back and raised once at the end, naming every column any chunk rounded. A chunk that fails
 with an out-of-memory error is split in half and read again (`gpu_oom_inject(1)` tests it); a
 single row group that fails is a `cuplyr_error_stream_too_large` for a scan over the budget, and
 the out-of-memory error itself for one that fits. The chunks' results are concatenated in chunk
@@ -300,12 +312,18 @@ warning (`lower_summarise_hits()`) happen only for a group with no value in any 
 (read off the device with one min and one max a column; then the column is a double, or
 `abort_sum_overflow()` under `on_sum_overflow = "error"`; an `n()` past it is
 `abort_count_overflow()`). `mean` is `sum / count` through `gpu_mutate_expr()`. The group order is
-the merge's: sorted keys, or `"first"` (`.by`). When the partials passed `keep_limit / 2` they are
-combined in place (`stream_combine()`, the same merge with `final = FALSE`).
+the merge's: sorted keys, or `"first"` (`.by`). When the partials pass `fold_at` (first
+`keep_limit / 2`, then at least twice what the last fold left) they are combined in place
+(`stream_combine()`, the same merge with `final = FALSE`), so the folding work stays linear in the
+chunks however many groups there are.
 
 Too large: the materialised result of a chain may use `stream_keep_fraction` (1/4) of the budget,
 measured after each chunk with `gpu_table_bytes()` (for a summary: its folded groups). Past it, for
-a scan over the budget (`dec$refuse`), `abort_stream_too_large()` raises
+a scan over the budget (`dec$refuse`) that still looks over it as measured (`scan_total()`: the
+bytes the chunks' reads took, `gpu_table_bytes()` of each read before the chain, plus the `hi` of
+the row groups not read yet scaled by measured / `hi` of those read; a `hi` far too high, such as a
+long min or max of a dictionary string column, is corrected after the first chunk),
+`abort_stream_too_large()` raises
 `cuplyr_error_stream_too_large` naming the verb above (`stream_verb_name()` of the next node up; at
 the top of a plan, or for a summarise that computes its input at the call,
 `stream_consumer_verb()`: the innermost `<verb>.tbl_gpu` method of the package on the call stack,

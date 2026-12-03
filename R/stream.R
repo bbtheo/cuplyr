@@ -24,7 +24,9 @@
 #   streams, and a result of it that has to be held (the concatenated chunks
 #   under an arrange, a join, a collect(); the folded groups of a summary) is
 #   refused with `cuplyr_error_stream_too_large`, naming the verb that needs it,
-#   once its measured size passes a quarter of the budget;
+#   once its measured size passes a quarter of the budget while the scan, as
+#   measured so far (the bytes the chunks read, the rest of `hi` scaled by how
+#   far `hi` was from them), still looks over the budget;
 # * `hi` within the budget: the plan runs as it always did, in one piece,
 #   except that a part ending in a mergeable summarise or a head() streams when
 #   `hi` is over half the budget (the chunks keep the memory it holds low); such
@@ -36,7 +38,8 @@
 # budget; an eager read (no predicates) the same. Nothing is run twice: an
 # estimate that is too low ends as the out-of-memory error it would be without
 # streaming (`cuplyr_error_gpu_oom`). The estimates' known gaps are listed at
-# stream_estimate().
+# stream_estimate(). The default budget is read again, after R's collector has
+# run, before an estimate counts as over it (stream_over()).
 #
 # `stream_rewrite()` is the one entry (stream_compute(), from compute_plan()): it
 # walks the optimized plan, runs each streamable part that needs it and returns
@@ -64,8 +67,8 @@ stream_last_run <- function(reset = FALSE) {
 # The bytes of GPU memory a parquet plan may use: `cuplyr.stream_budget`, else
 # what cuplyr can allocate now (under the test memory cap, what is left of it).
 # Inf (no GPU figure, or the option) never streams.
-stream_budget <- function() {
-  budget <- cuplyr_opt("stream_budget")
+stream_budget <- function(opt = cuplyr_opt("stream_budget")) {
+  budget <- opt
   if (is.na(budget)) {
     budget <- gpu_allocatable_bytes()
     if (is.na(budget)) budget <- Inf
@@ -73,28 +76,70 @@ stream_budget <- function() {
   budget
 }
 
-# The state of one run of a plan: the budget (read once) and whether it is a dry
+# The state of one run of a plan: the budget (read once), whether the option set
+# it (`fixed`; else it is the memory cuplyr can allocate) and whether it is a dry
 # run (explain(): nothing runs, the scans that would stream are recorded in
 # `lines`, by the address of their scan record).
 stream_ctx <- function(dry = FALSE) {
   ctx <- new.env(parent = emptyenv())
-  ctx$budget <- stream_budget()
+  opt <- cuplyr_opt("stream_budget")
+  ctx$fixed <- !is.na(opt)
+  ctx$budget <- stream_budget(opt)
+  ctx$collected <- FALSE
   ctx$dry <- dry
   ctx$lines <- list()
   ctx
+}
+
+# Is `bytes` over the budget of `ctx`, times `fraction`? The default budget is the
+# memory cuplyr can allocate, and tables R has dropped but not collected yet
+# still hold theirs until their finalizers run. So before an estimate counts as
+# over it (to stream a scan, to refuse a read), they are collected, once a run,
+# as the out-of-memory retry does (F58), and the budget is read again. A budget
+# the option set, and every estimate within the budget, cost nothing.
+stream_over <- function(ctx, bytes, fraction = 1) {
+  if (bytes <= ctx$budget * fraction) return(FALSE)
+  if (ctx$fixed || ctx$collected) return(TRUE)
+  ctx$collected <- TRUE
+  # (gc() runs the finalizers it finds: the tables' memory is back in cuplyr's
+  # resource, which gpu_allocatable_bytes() counts; trimming the resource with
+  # gpu_gc() would only move it from one term of that sum to the other)
+  invisible(gc(full = TRUE))
+  budget <- gpu_allocatable_bytes()
+  ctx$budget <- if (is.na(budget)) Inf else budget
+  bytes > ctx$budget * fraction
+}
+
+# The sentence of an error that says what the budget is and where it came from.
+stream_budget_text <- function(budget, fixed) {
+  if (isTRUE(fixed)) {
+    sprintf("The memory budget is %s (`cuplyr.stream_budget`).", stream_bytes_text(budget))
+  } else {
+    sprintf("The memory budget is %s, the GPU memory cuplyr can allocate now (the option `cuplyr.stream_budget` sets another).",
+            stream_bytes_text(budget))
+  }
 }
 
 # -----------------------------------------------------------------------------
 # Size estimates and chunks
 # -----------------------------------------------------------------------------
 
-# Peak device bytes per row of a column by the type the reader returns: the type
-# itself, plus the converted copy for a type the reader converts (normalise()).
+# Device bytes per row of a column by the type the reader returns, and of the
+# type the read converts it to (normalise(), src/io_parquet.cpp; the same type
+# when it keeps it). While a column is converted both are held, which is what
+# `hi` counts for each column; `lo` counts only what the read is sure to hold at
+# some point: the columns as the reader returns them, or as converted, whichever
+# is more.
 stream_type_bytes <- c(
-  BOOL8 = 1, INT8 = 5, UINT8 = 5, INT16 = 6, UINT16 = 6, INT32 = 4, UINT32 = 12,
-  INT64 = 8, UINT64 = 16, FLOAT32 = 12, FLOAT64 = 8, DECIMAL32 = 12, DECIMAL64 = 16,
-  DECIMAL128 = 24, TIMESTAMP_DAYS = 4, TIMESTAMP_SECONDS = 16, TIMESTAMP_MILLISECONDS = 16,
-  TIMESTAMP_MICROSECONDS = 8, TIMESTAMP_NANOSECONDS = 16
+  BOOL8 = 1, INT8 = 1, UINT8 = 1, INT16 = 2, UINT16 = 2, INT32 = 4, UINT32 = 4,
+  INT64 = 8, UINT64 = 8, FLOAT32 = 4, FLOAT64 = 8, DECIMAL32 = 4, DECIMAL64 = 8,
+  DECIMAL128 = 16, TIMESTAMP_DAYS = 4, TIMESTAMP_SECONDS = 8, TIMESTAMP_MILLISECONDS = 8,
+  TIMESTAMP_MICROSECONDS = 8, TIMESTAMP_NANOSECONDS = 8
+)
+stream_converted_bytes <- c(
+  INT8 = 4, UINT8 = 4, INT16 = 4, UINT16 = 4, UINT32 = 8, UINT64 = 8, FLOAT32 = 8,
+  DECIMAL32 = 8, DECIMAL64 = 8, DECIMAL128 = 8, TIMESTAMP_SECONDS = 8,
+  TIMESTAMP_MILLISECONDS = 8, TIMESTAMP_NANOSECONDS = 8
 )
 
 # The device bytes a read of `scan` takes, row group by row group, for the
@@ -134,10 +179,14 @@ stream_estimate <- function(scan) {
   is_str <- types == "STRING"
   width <- unname(stream_type_bytes[types[!is_str]])
   width[is.na(width)] <- 8
-  per_row <- sum(width) + length(cols) / 8 + 4 * sum(is_str)
+  conv <- unname(stream_converted_bytes[types[!is_str]])
+  fixed_lo <- max(sum(width), sum(ifelse(is.na(conv), width, conv)))
+  fixed_hi <- sum(width) + sum(conv, na.rm = TRUE)
+  other <- length(cols) / 8 + 4 * sum(is_str)
   n <- lengths(rows)
-  bytes <- unlist(rows, use.names = FALSE) * per_row
-  lo <- hi <- bytes
+  count <- unlist(rows, use.names = FALSE)
+  lo <- count * (fixed_lo + other)
+  hi <- count * (fixed_hi + other)
   rg_lo <- .subset2(scan, "rg_str")
   rg_hi <- .subset2(scan, "rg_str_hi") %||% rg_lo
   pick <- function(src, nm) {
@@ -229,21 +278,24 @@ stream_row_groups <- function(est, pos, n_files) {
 # streaming worth it even when the scan fits (a mergeable summarise, a head()).
 # The estimate is over the row groups the scan's pushed predicates keep (looked
 # up only when the whole file is large enough to matter). NULL when it does not
-# stream, else `list(est, total, budget, refuse)`: `est` the kept row groups,
-# `total` their `hi`, `budget` what sizes the chunks and `refuse` whether a
-# result too large to hold is an error (the scan is over the budget; a scan
-# that fits is never refused).
+# stream, else `list(est, total, budget, refuse, fixed)`: `est` the kept row
+# groups, `total` their `hi`, `budget` what sizes the chunks, `refuse` whether
+# a result too large to hold may be an error (the scan is over the budget; a
+# scan that fits is never refused) and `fixed` whether the option set the
+# budget.
 stream_decide <- function(scan, ctx, pays = FALSE) {
-  budget <- ctx$budget
-  if (is.infinite(budget)) return(NULL)
+  if (is.infinite(ctx$budget)) return(NULL)
   est <- stream_estimate(scan)
   if (is.null(est)) return(NULL)
-  floor <- if (pays) budget * stream_fit_fraction else budget
-  if (sum(est$hi) <= floor) return(NULL)
+  fraction <- if (pays) stream_fit_fraction else 1
+  if (sum(est$hi) <= ctx$budget * fraction) return(NULL)
   est <- stream_prune(scan, est)
   hi <- sum(est$hi)
-  if (hi <= floor || (hi <= budget && length(est$hi) < 2L)) return(NULL)
-  list(est = est, total = hi, budget = budget, refuse = hi > budget)
+  # (over the whole budget, the default one is read again first: stream_over())
+  over <- stream_over(ctx, hi)
+  budget <- ctx$budget
+  if (hi <= budget * fraction || (!over && length(est$hi) < 2L)) return(NULL)
+  list(est = est, total = hi, budget = budget, refuse = over, fixed = ctx$fixed)
 }
 
 # "512 MB" (1024-based), for messages and plan text.
@@ -594,11 +646,25 @@ stream_run <- function(part, m, dec, verb) {
   chain_schema <- infer_schema_memo(m$chain)
   bare <- stream_bare_chain(m$chain, ast_source(src_schema))
   plan <- if (!is.null(summ)) stream_agg_plan(.subset2(summ, "aggregations"))
-  # (what the chunks' results may take, measured: past it a result too large to
-  # hold is an error, for a scan over the budget only)
+  # What the chunks' results may take: past `keep_limit` a result is too large
+  # to hold, for a scan over the budget only, and only while the scan itself
+  # still looks over the budget once measured: the bytes the chunks read so far,
+  # and the rest of the estimate scaled by how far it was from what they read
+  # (a guess such as that of a dictionary-encoded string column can be many
+  # times what is read).
   keep_limit <- budget * stream_keep_fraction
+  hi_total <- sum(est$hi)
+  hi_done <- 0
+  read_done <- 0
+  scan_total <- function() {
+    if (hi_done <= 0) return(hi_total)
+    read_done + (hi_total - hi_done) * (read_done / hi_done)
+  }
+  too_large_now <- function(bytes) dec$refuse && bytes > keep_limit && scan_total() > budget
   consumer <- function() if (!is.null(summ)) "summarise()" else verb %||% stream_consumer_verb()
-  too_large <- function(what, bytes) abort_stream_too_large(what, consumer(), budget, bytes = bytes)
+  too_large <- function(what, bytes) {
+    abort_stream_too_large(what, consumer(), budget, bytes = bytes, fixed = dec$fixed)
+  }
 
   # The files are held to what they were when the scan was opened, once for all
   # the chunks.
@@ -625,8 +691,12 @@ stream_run <- function(part, m, dec, verb) {
     stream_chunks_growing(est$hi, budget * stream_chunk_fraction)
   }
   seen <- character()
+  lossy <- character()
   parts <- list()
   part_bytes <- 0
+  # (the partials are combined when they pass this, which doubles past what a
+  # combination leaves: folding stays linear in the chunks however many groups)
+  fold_at <- keep_limit / 2
   folded <- NULL
   template <- NULL
   rows_read <- 0
@@ -643,6 +713,12 @@ stream_run <- function(part, m, dec, verb) {
         # (a warning the chain raises once per call in one piece, as for the
         # integer overflow of an expression, is raised once for the whole scan)
         warning = function(w) {
+          # (a column of the file rounded as it is read: one warning at the end
+          # naming every such column, as the read in one piece gives)
+          if (!is.null(w$columns) && inherits(w, "cuplyr_warning_collect_precision")) {
+            lossy <<- union(lossy, w$columns)
+            tryInvokeRestart("muffleWarning")
+          }
           key <- paste(class(w)[[1L]], conditionMessage(w))
           if (key %in% seen) {
             tryInvokeRestart("muffleWarning")
@@ -664,15 +740,18 @@ stream_run <- function(part, m, dec, verb) {
       # that fits the budget; else the file can't be read in pieces this small.
       if (!dec$refuse) stop(res)
       rlang::abort(
-        c(sprintf("Can't read a row group of %s: about %s do not fit the memory budget of %s.",
-                  parquet_files_label(scan$paths), stream_bytes_text(est$hi[[pos]]), stream_bytes_text(budget)),
-          i = "Write the file with smaller row groups (`row_group_size` of `write_parquet_gpu()`), or raise `cuplyr.stream_budget`."),
+        c(sprintf("Can't read a row group of %s: about %s do not fit the memory budget.",
+                  parquet_files_label(scan$paths), stream_bytes_text(est$hi[[pos]])),
+          x = stream_budget_text(budget, dec$fixed),
+          i = "Write the file with smaller row groups (`row_group_size` of `write_parquet_gpu()`)."),
         class = "cuplyr_error_stream_too_large", verb = "read_parquet_gpu()", budget = budget,
         bytes = est$hi[[pos]], parent = res, call = NULL
       )
     }
     chunks <- chunks + 1L
     rows_read <- rows_read + res$rows
+    hi_done <- hi_done + sum(est$hi[pos])
+    read_done <- read_done + res$read_bytes
     .stream_state$last <- list(chunks = chunks, rows_read = rows_read)
     if (res$empty) {
       if (is.null(template)) template <- res$ptr
@@ -691,17 +770,18 @@ stream_run <- function(part, m, dec, verb) {
     parts[[length(parts) + 1L]] <- res$ptr
     part_bytes <- part_bytes + res$bytes
     if (is.null(summ)) {
-      if (dec$refuse && part_bytes > keep_limit) {
+      if (too_large_now(part_bytes)) {
         too_large(if (grepl("^collect", consumer())) "the result" else "its input", part_bytes)
       }
       if (!is.null(limit) && rows_out >= limit) break
-    } else if (part_bytes > keep_limit / 2 && length(parts) >= 2L) {
+    } else if (part_bytes > fold_at && length(parts) >= 2L) {
       # the partials so far combined into one, to keep what is held small
       before <- folded
       folded <- wrap_gpu_call("stream_fold", stream_combine(parts, summ, plan))
       parts <- list(folded)
       part_bytes <- gpu_table_bytes(folded)
-      if (dec$refuse && part_bytes > keep_limit) too_large("the groups of the summary", part_bytes)
+      fold_at <- max(fold_at, 2 * part_bytes)
+      if (too_large_now(part_bytes)) too_large("the groups of the summary", part_bytes)
       # What the fold combined is released now: the chunks' partials by their
       # scope, the fold it replaces (which an earlier scope handed down) by hand.
       gpu_scope_close(scope, folded)
@@ -728,22 +808,28 @@ stream_run <- function(part, m, dec, verb) {
   }
   gpu_scope_close(scope, ptr)
   scope <- NULL
+  if (length(lossy) > 0L) {
+    cols <- scan$columns %||% scan$file_names
+    warning(parquet_lossy_warning(cols[sort(match(lossy, cols))], parquet_files_label(scan$paths)))
+  }
   ast_source(infer_schema_memo(part), source_ptr = ptr)
 }
 
 # One chunk: read the row groups `pos`, run the chain, reduce to partial
 # aggregates when there is a summary. The tables it makes are released when it
-# returns, but the result.
+# returns, but the result. `read_bytes` is what the read itself took.
 stream_chunk <- function(scan, src_schema, est, pos, bare, summ, plan, chain_schema) {
   row_groups <- stream_row_groups(est, pos, length(scan$paths))
   wrap_gpu_call("stream_chunk", {
     read <- lower_scan(scan, src_schema, row_groups = row_groups, verified = TRUE)
     rows <- parquet_state$last$rows_read
+    read_bytes <- gpu_table_bytes(read)
     out <- lower_and_execute(bare, read)
     out_rows <- gpu_dim(out)[[1L]]
     empty <- out_rows == 0L
     ptr <- if (!is.null(summ) && !empty) stream_partial(out, summ, plan, chain_schema) else out
-    list(ptr = ptr, empty = empty, rows = rows, out_rows = out_rows, bytes = gpu_table_bytes(ptr))
+    list(ptr = ptr, empty = empty, rows = rows, out_rows = out_rows, bytes = gpu_table_bytes(ptr),
+         read_bytes = read_bytes)
   })
 }
 
@@ -974,8 +1060,9 @@ stream_merge <- function(parts, summ, plan, chain_schema) {
 
 # `cuplyr_error_stream_too_large` for `what` ("its input", "the result", ...), which
 # `consumer` (the verb above it, or "collect() or compute()") needs whole: more than
-# the quarter of the memory budget a result may use.
-abort_stream_too_large <- function(what, consumer, budget, bytes = NULL) {
+# the quarter of the memory budget a result may use. `fixed`: the option set the
+# budget.
+abort_stream_too_large <- function(what, consumer, budget, bytes = NULL, fixed = FALSE) {
   size <- if (!is.null(bytes)) sprintf(" (at least %s)", stream_bytes_text(bytes)) else ""
   collecting <- grepl("^collect", consumer)
   head <- if (collecting) {
@@ -993,8 +1080,8 @@ abort_stream_too_large <- function(what, consumer, budget, bytes = NULL) {
   }
   rlang::abort(
     c(head,
-      x = sprintf("The memory budget is %s (`cuplyr.stream_budget`); a result may use a quarter of it.",
-                  stream_bytes_text(budget)),
+      x = paste(stream_budget_text(budget, fixed),
+                "A result of a file larger than the budget may use a quarter of it."),
       i = tip),
     class = "cuplyr_error_stream_too_large", verb = consumer, budget = budget, bytes = bytes,
     call = NULL
@@ -1015,41 +1102,46 @@ abort_count_overflow <- function() {
 # the read, when its columns (strings counted at the lower bound the footer
 # gives, so that a read that fits is never refused) would not fit the budget.
 stream_check_eager <- function(scan) {
-  budget <- stream_budget()
-  if (is.infinite(budget)) return(invisible())
+  ctx <- stream_ctx()
+  if (is.infinite(ctx$budget)) return(invisible())
   est <- stream_estimate(scan)
   if (is.null(est)) return(invisible())
   total <- sum(est$lo)
-  if (total <= budget) return(invisible())
+  if (!stream_over(ctx, total)) return(invisible())
   rlang::abort(
-    c(sprintf("Can't read %s into GPU memory: its columns need at least %s and the memory budget is %s.",
-              parquet_files_label(scan$paths), stream_bytes_text(total), stream_bytes_text(budget)),
-      x = "An eager read holds the whole file on the GPU (`cuplyr.stream_budget` is the memory a read may use).",
-      i = "Use `read_parquet_gpu(lazy = TRUE)` and `filter()`, `select()` or `summarise()` before `collect()`: the file is then read in chunks."),
-    class = "cuplyr_error_stream_too_large", verb = "read_parquet_gpu()", budget = budget, bytes = total,
+    c(sprintf("Can't read %s into GPU memory: its columns need at least %s, more than the memory budget.",
+              parquet_files_label(scan$paths), stream_bytes_text(total)),
+      x = stream_budget_text(ctx$budget, ctx$fixed),
+      i = "An eager read holds the whole file on the GPU. Use `read_parquet_gpu(lazy = TRUE)` and `filter()`, `select()` or `summarise()` before `collect()`: the file is then read in chunks."),
+    class = "cuplyr_error_stream_too_large", verb = "read_parquet_gpu()", budget = ctx$budget, bytes = total,
     call = NULL
   )
 }
 
 # A scan a plan reads in one piece (a table the plan uses twice, a join's check
 # of its keys: whatever lower_scan() reads that is not a chunk; a scan that
-# streams never comes here) is refused, before the read, when even the footer's lower bound of its
-# columns, over the row groups its pushed predicates keep, is over the memory
-# budget of the run. Only while a plan runs (`.stream_state$ctx`); an eager read
-# has its own check.
+# streams never comes here) is refused, before the read, when even the footer's
+# lower bound of its columns, over the row groups its pushed predicates keep by
+# their statistics, is over the memory budget of the run. Only while a plan
+# runs (`.stream_state$ctx`); an eager read has its own check. A scan with a
+# pushed `==` is never refused: the read may skip more row groups by their
+# bloom filters, which the footer's statistics don't show (the read then fits,
+# or runs out of memory as it would without this check).
 stream_guard_scan <- function(scan) {
   ctx <- .stream_state$ctx
   if (is.null(ctx) || is.infinite(ctx$budget)) return(invisible())
   est <- stream_estimate(scan)
   if (is.null(est) || sum(est$lo) <= ctx$budget) return(invisible())
+  atoms <- unlist(lapply(.subset2(scan, "predicates"), `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
+  if (any(vapply(atoms, function(a) identical(.subset2(a, "op"), "EQUAL"), NA))) return(invisible())
   total <- sum(stream_prune(scan, est)$lo)
-  if (total <= ctx$budget) return(invisible())
+  if (!stream_over(ctx, total)) return(invisible())
   consumer <- stream_consumer_verb()
   rlang::abort(
-    c(sprintf("Can't read %s in one piece: its columns need at least %s and the memory budget is %s.",
-              parquet_files_label(scan$paths), stream_bytes_text(total), stream_bytes_text(ctx$budget)),
-      x = "The plan needs this table whole: it uses it more than once, or a join's check of its keys reads it.",
-      i = "Use `filter()` or `select()` to keep fewer rows or columns before that step, or raise `cuplyr.stream_budget`."),
+    c(sprintf("Can't read %s in one piece: its columns need at least %s, more than the memory budget.",
+              parquet_files_label(scan$paths), stream_bytes_text(total)),
+      x = stream_budget_text(ctx$budget, ctx$fixed),
+      i = "The plan needs this table whole: it uses it more than once, or a join's check of its keys reads it. Use `filter()` or `select()` to keep fewer rows or columns before that step."),
     class = "cuplyr_error_stream_too_large", verb = consumer, budget = ctx$budget, bytes = total,
     call = NULL
   )

@@ -18,9 +18,9 @@
   plan runs out of memory with the usual `cuplyr_error_gpu_oom`. `explain()`
   says when a scan streams. A step that needs the whole table (`arrange()`,
   joins, window functions, `median()`, a step that runs on the CPU, ...) runs on
-  the chunked part's result; for a plan whose estimate does not fit, a result
-  larger than a quarter of the budget fails with the new error class
-  `cuplyr_error_stream_too_large` naming the verb. So does a table read in one
+  the chunked part's result; for a plan whose file, as measured by the chunks
+  read, does not fit, a result larger than a quarter of the budget fails with
+  the new error class `cuplyr_error_stream_too_large` naming the verb. So does a table read in one
   piece in a plan (a self-join, a join's check of its keys) and an eager
   `read_parquet_gpu(lazy = FALSE)` whose columns can't fit. Reading the next
   chunk while the current one is computed is not done yet. See "Files larger

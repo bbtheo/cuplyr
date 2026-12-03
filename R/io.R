@@ -467,7 +467,9 @@ parquet_diff <- function(want, got) {
 #' ## Files larger than GPU memory
 #' A lazy plan over a file whose columns would take more than the GPU memory it
 #' may use (the option `cuplyr.stream_budget`, by default the memory cuplyr can
-#' allocate when the plan runs, see [cuplyr-options]) is run in chunks of whole
+#' allocate when the plan runs, see [cuplyr-options]; before a plan counts as
+#' over that default, cuplyr runs R's garbage collector once, so tables you
+#' dropped but R has not collected yet don't count) is run in chunks of whole
 #' row groups instead of being read in one piece, so the file can be larger than
 #' the GPU. Each chunk is read (with the filter and the columns the reader
 #' takes, see Pushdown), run through the row-by-row steps of the plan
@@ -489,10 +491,14 @@ parquet_diff <- function(want, got) {
 #' A string column is sized from the footer: exactly when the writer recorded
 #' its byte count, else from its pages, and for a dictionary-encoded column by
 #' counting every value at the length of the longer of its minimum and maximum.
-#' That is a guess, and it can be too low: a column of `DELTA_BYTE_ARRAY` or
-#' `DELTA_LENGTH_BYTE_ARRAY` pages, or a dictionary-encoded column whose
-#' statistics are missing or truncated, is counted at less than it decodes to,
-#' and list or struct columns at 8 bytes a row. A plan sized too low runs out of
+#' That is a guess. It is far too high when a few values are much longer than
+#' the rest (the file is then streamed although it would fit; the refusals
+#' below rest on what the chunks measure, not on the guess). It can be too
+#' low: values longer than both the minimum and the maximum, a column of
+#' `DELTA_BYTE_ARRAY` or `DELTA_LENGTH_BYTE_ARRAY` pages, or a
+#' dictionary-encoded column whose statistics are missing or truncated, are
+#' counted at less than they decode to, and list or struct columns at 8 bytes a
+#' row. A plan sized too low runs out of
 #' memory with the usual error of class `cuplyr_error_gpu_oom`, as it would
 #' without streaming; nothing is run a second time. A chunk that runs out of
 #' memory is read again in two halves.
@@ -512,10 +518,15 @@ parquet_diff <- function(want, got) {
 #' `summarise()` also when it computes its input at the call), and so is a
 #' `collect()` of a plan whose result is that large, and a summary whose groups
 #' alone are that large. Filter or select before such a step, or reduce the data
-#' with a `summarise()` first. A table read in one piece anywhere in a plan (one
+#' with a `summarise()` first. That error is raised only while the file, as
+#' measured by the chunks read so far (and the estimate of the rest, scaled by
+#' how far the estimate of those chunks was from what they took), still looks
+#' larger than the budget. A table read in one piece anywhere in a plan (one
 #' the plan uses more than once, a join's check of its keys) is refused with the
 #' same error when even the footer's lower bound of its columns, over the row
-#' groups its filter keeps, is over the budget; so is
+#' groups its filter keeps by their statistics, is over the budget (not when
+#' the filter has an `==`, whose row groups a bloom filter may skip as well);
+#' so is
 #' `read_parquet_gpu(lazy = FALSE)` of a file whose columns do not fit. A file
 #' cannot be split finer than its row groups: write large files with a
 #' `row_group_size =` of at most a few million rows. `cuplyr.stream_budget =
@@ -771,16 +782,23 @@ parquet_raise_read_issues <- function(ptr, cols, paths) {
                           cols[[j[[1L]]]], where), paths[[1L]])
   }
   if (!is.null(j <- attr(ptr, "lossy", exact = TRUE))) {
-    warning(structure(
-      class = c("cuplyr_warning_collect_precision", "warning", "condition"),
-      list(message = paste0(
-        "Column", if (length(j) > 1L) "s", " ", paste0("`", cols[j], "`", collapse = ", "),
-        " of ", where, " cannot be held exactly in R and ", if (length(j) > 1L) "were" else "was",
-        " rounded (a double keeps 15 significant decimal digits; POSIXct keeps microseconds)."
-      ), call = NULL)
-    ))
+    warning(parquet_lossy_warning(cols[j], where))
   }
   invisible()
+}
+
+# The warning for the columns `lossy` of a read (`where`, parquet_files_label())
+# that were rounded as they were read. The columns are in the condition
+# (`columns`), so that a read in chunks (R/stream.R) gives one for all of them.
+parquet_lossy_warning <- function(lossy, where) {
+  structure(
+    class = c("cuplyr_warning_collect_precision", "warning", "condition"),
+    list(message = paste0(
+      "Column", if (length(lossy) > 1L) "s", " ", paste0("`", lossy, "`", collapse = ", "),
+      " of ", where, " cannot be held exactly in R and ", if (length(lossy) > 1L) "were" else "was",
+      " rounded (a double keeps 15 significant decimal digits; POSIXct keeps microseconds)."
+    ), call = NULL, columns = lossy)
+  )
 }
 
 # Internal test hook: what the last scan read asked of the reader (paths, columns,

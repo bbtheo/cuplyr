@@ -213,7 +213,9 @@ read_parquet_gpu("trips.parquet") |>
 ```
 
 The memory a plan may use is `cuplyr.stream_budget` (bytes; by default what
-cuplyr can allocate when the plan runs, so memory held by other tables counts).
+cuplyr can allocate when the plan runs, so memory held by other tables counts;
+before a plan counts as over that default, cuplyr runs R's garbage collector
+once, so tables you dropped but R has not collected yet are freed first).
 The decision is made once, before anything is read, from the file's footer:
 the size of the columns the plan reads, over the row groups its filter does not
 skip by their statistics (so a filter on a sorted column that keeps a few row
@@ -227,24 +229,32 @@ and only then. A chunk is about an eighth of the budget, and one that still runs
 out of memory is read again in two halves.
 
 The estimate is exact for fixed-width columns. For a string column it is read
-off the footer, and it is a guess for a dictionary-encoded column (every value
-counted at the length of the longer of its minimum and maximum) and can be too
-low for some files: `DELTA_BYTE_ARRAY` or `DELTA_LENGTH_BYTE_ARRAY` pages, a
-dictionary-encoded column without statistics or with truncated ones, list and
-struct columns. A plan sized too low runs out of memory with the usual
-`cuplyr_error_gpu_oom`, as it would without streaming; it is not run again.
+off the footer, and it is a guess for a dictionary-encoded column: every value
+counted at the length of the longer of its minimum and maximum. A few values
+much longer than the rest make that far too high (one 300-character value in
+row groups of single letters counts every row at 300 bytes), so a file that
+would fit is streamed; nothing is refused for it, since the refusals below rest
+on what the chunks measure. The guess can also be too low: values longer than
+both the minimum and the maximum, `DELTA_BYTE_ARRAY` or
+`DELTA_LENGTH_BYTE_ARRAY` pages, a dictionary-encoded column without
+statistics or with truncated ones, list and struct columns. A plan sized too
+low runs out of memory with the usual `cuplyr_error_gpu_oom`, as it would
+without streaming; it is not run again.
 
 What does not stream is whatever needs the whole table: `arrange()`, joins,
 window functions, `distinct()`, `slice()` other than `head()`, `median()`,
 `n_distinct()` and steps that run on the CPU. They run on the result of the
 chunked part, so for a plan whose estimate is over the budget that result has
 to be small, at most a quarter of the budget, measured as the chunks come in.
-When it is not, the call stops with an error of class
+When it is not, and the file still looks larger than the budget from what the
+chunks read so far took (the estimate of the rest is scaled by how far the
+estimate of those chunks was from it), the call stops with an error of class
 `cuplyr_error_stream_too_large` that names the verb: put a `filter()` or
 `select()` before it, or a `summarise()`. A table a plan reads in one piece (one
 it uses twice, a join's check of its keys) and `read_parquet_gpu(lazy = FALSE)`
 are refused in the same way when even the footer's lower bound of their columns
-would not fit. The chunks are as small as the file's row groups, so write large
+would not fit (the row groups a filter keeps are those its statistics keep; a
+filter with `==` is not refused, as a bloom filter may skip more). The chunks are as small as the file's row groups, so write large
 files with row groups of at most a few million rows.
 
 ## Measured on this machine
