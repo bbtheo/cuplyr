@@ -67,10 +67,13 @@ Parquet files without projection and predicate pushdown. See
 \code{\link[=read_parquet_gpu]{read_parquet_gpu()}}.
 \item \code{cuplyr.stream_budget} (\code{CUPLYR_STREAM_BUDGET}): the bytes of GPU memory
 one lazy parquet plan may use, 0 or more, or \code{Inf}. A plan over a parquet
-file whose columns need more than half of it is run in chunks of row
-groups instead of being read whole (see "Files larger than GPU memory" in
-\code{\link[=read_parquet_gpu]{read_parquet_gpu()}}); \code{Inf} never streams. Unset (the default): the
-memory cuplyr can allocate when the plan runs.
+file whose columns need more than that is run in chunks of row groups
+instead of being read whole, and so is a summary or \code{head()} of one that
+needs more than half of it (see "Files larger than GPU memory" in
+\code{\link[=read_parquet_gpu]{read_parquet_gpu()}}); a result or a table read whole that can't fit is an
+error of class \code{cuplyr_error_stream_too_large}. \code{Inf} never streams and
+never refuses. Unset (the default): the memory cuplyr can allocate when the
+plan runs.
 \item \code{cuplyr.roll_median} (\code{CUPLYR_ROLL_MEDIAN}): \code{"exact"} (the default) or
 \code{"frollmedian"}, the engine of \code{\link[=roll_median]{roll_median()}}.
 \item \code{cuplyr.install_lock_timeout}: the number of seconds \code{\link[=cuplyr_install]{cuplyr_install()}}

@@ -66,6 +66,7 @@
 #include <Rcpp.h>
 #include "r_strings.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -326,10 +327,14 @@ public:
             out.parsed = true;
             for (size_t i = 0; i < leaf_elem_.size(); ++i) {
                 if (leaf_top_[i] >= 0 && leaf_bad_[i]) out.untrusted.push_back(elems_[leaf_elem_[i]].name);
+                if (leaf_top_[i] >= 0 && elems_[leaf_elem_[i]].type == 6) {
+                    out.strings.push_back(StringSizes{elems_[leaf_elem_[i]].name, str_lo_[i], str_hi_[i]});
+                }
             }
         } catch (...) {  // Bad, or std::bad_alloc: nothing here is trusted
             out.parsed = false;
             out.untrusted.clear();
+            out.strings.clear();
         }
         return out;
     }
@@ -341,6 +346,7 @@ private:
     std::vector<size_t> leaf_elem_;  // leaf index -> schema element
     std::vector<int> leaf_top_;      // leaf index -> its element when top-level, else -1
     std::vector<char> leaf_bad_;
+    std::vector<std::vector<double>> str_lo_, str_hi_;  // leaf -> per row group (#9)
     bool schema_seen_ = false, orders_seen_ = false;
     std::vector<char> order_ok_;
     std::vector<std::pair<const uint8_t*, size_t>> path_;  // the chunk being read's path_in_schema
@@ -406,6 +412,8 @@ private:
         }
         if (pos != elems_.size()) throw Bad{};
         leaf_bad_.assign(leaf_elem_.size(), 0);
+        str_lo_.assign(leaf_elem_.size(), {});
+        str_hi_.assign(leaf_elem_.size(), {});
         for (size_t i = 0; i < leaf_elem_.size(); ++i) {
             // (a name the R side couldn't hold as a string: leave nothing trusted)
             const std::string& nm = elems_[leaf_elem_[i]].name;
@@ -524,6 +532,10 @@ private:
         bool has_null_count = false;
         int64_t null_count = 0;
         Stat st[4];  // max, min, max_value, min_value
+        // what the memory estimate of a streamed read takes (#9); read leniently:
+        // a field of an unexpected wire type is skipped, never a parse failure
+        int64_t total_unc = -1, unencoded = -1;
+        bool dictionary = false;
         path_.clear();  // path_in_schema
         // (no field here is given twice: fields() refuses that)
         r_.fields(2, [&](int id, int type) {
@@ -550,6 +562,32 @@ private:
                 }
                 case 5:
                     num_values = r_.i64(mtype_wire);
+                    return true;
+                case 2: {  // encodings
+                    if (mtype_wire != T_LIST) return false;
+                    int eet;
+                    const size_t ne = r_.list_header(eet);
+                    for (size_t k = 0; k < ne; ++k) {
+                        if (eet != T_I32) {
+                            r_.skip_element(eet, 4);
+                            continue;
+                        }
+                        const int32_t enc = r_.i32(eet);
+                        if (enc == 2 || enc == 8) dictionary = true;  // PLAIN_DICTIONARY, RLE_DICTIONARY
+                    }
+                    return true;
+                }
+                case 6:  // total_uncompressed_size
+                    if (mtype_wire != T_I64) return false;
+                    total_unc = r_.i64(mtype_wire);
+                    return true;
+                case 16:  // size_statistics
+                    if (mtype_wire != T_STRUCT) return false;
+                    r_.fields(4, [&](int zid, int zwire) {
+                        if (zid != 1 || zwire != T_I64) return false;
+                        unencoded = r_.i64(zwire);
+                        return true;
+                    });
                     return true;
                 case 12:
                     break;
@@ -586,11 +624,45 @@ private:
         // libcudf takes the chunk of a column by its path, so a chunk that isn't
         // at its own leaf makes every chunk's statistics belong to a guess
         if (has_meta && !path_is_leaf(leaf, path_)) throw Bad{};
+        if (leaf_top_[leaf] >= 0 && elems_[leaf_elem_[leaf]].type == 6) {
+            string_chunk(leaf, has_meta && mtype == 6, num_values, has_null_count ? null_count : 0, total_unc,
+                         unencoded, dictionary, st);
+        }
         if (leaf_top_[leaf] < 0 || leaf_bad_[leaf]) return;  // nested, or already refused
         if (!chunk_ok(elems_[leaf_elem_[leaf]], has_meta, mtype, num_values, has_null_count,
                       null_count, st)) {
             leaf_bad_[leaf] = 1;
         }
+    }
+
+    // The characters of a BYTE_ARRAY chunk (#9). The writer's unencoded byte
+    // count is exact. Otherwise the footer's uncompressed size less the 4-byte
+    // length of each value is what a plain-encoded chunk decodes to, and is a
+    // lower bound for a dictionary-encoded one, whose decoded size the footer
+    // doesn't hold: its values are guessed at the longer of its min and max.
+    void string_chunk(size_t leaf, bool ok, int64_t num_values, int64_t null_count, int64_t total_unc,
+                      int64_t unencoded, bool dictionary, const Stat (&st)[4]) {
+        double lo = -1, hi = -1;
+        if (ok && unencoded >= 0) {
+            lo = hi = static_cast<double>(unencoded);
+        } else if (ok && total_unc >= 0 && num_values >= 0) {
+            lo = std::max(static_cast<double>(total_unc) - 4.0 * static_cast<double>(num_values), 0.0);
+            hi = lo;
+            if (dictionary) {
+                size_t longest = 0;
+                bool any = false;
+                for (const Stat& s : st) {
+                    if (s.present) {
+                        any = true;
+                        longest = std::max(longest, s.len);
+                    }
+                }
+                const int64_t values = std::max<int64_t>(num_values - std::max<int64_t>(null_count, 0), 0);
+                if (any) hi = std::max(lo, static_cast<double>(values) * static_cast<double>(longest));
+            }
+        }
+        str_lo_[leaf].push_back(lo);
+        str_hi_[leaf].push_back(hi);
     }
 
     // Are a top-level chunk's statistics the ones the reader may use? These

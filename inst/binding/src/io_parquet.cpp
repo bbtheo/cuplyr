@@ -19,6 +19,7 @@
 // exceptions pass through as C++ errors and R maps them.
 
 #include "cuplyr_compat.hpp"
+#include <algorithm>
 #include <variant>  // libcudf 26.10's cudf/ast/expressions.hpp uses std::variant without including it
 #include "cuda_utils.hpp"
 #include "gpu_table.hpp"
@@ -385,11 +386,13 @@ std::string footer_arrow_schema(const std::string& buf) {
 
 // Footer facts and the reader's column types for each file: a list with one
 // entry per path (nrow, row_groups, names, types, kv, stats_bad, rg_rows,
-// rg_str). `kv` holds only the keys R reads: ARROW:schema and the cuplyr.* ones.
+// rg_str, rg_str_hi). `kv` holds only the keys R reads: ARROW:schema and the cuplyr.* ones.
 // `stats_bad` names the columns whose footer statistics are untrusted (see
 // src/parquet_footer.cpp). `rg_rows` is the row count of each row group;
-// `rg_str` the footer's uncompressed bytes per row group of each STRING column
-// (a named list, NULL when none): what streaming (#9) sizes its chunks by.
+// `rg_str` and `rg_str_hi` the bytes of characters per row group of each STRING
+// column (named lists, NULL when none): a lower bound and a guess at the most
+// the footer allows (a dictionary-encoded column decodes to more than its
+// pages hold). What streaming (#9) sizes its chunks and its memory decisions by.
 // [[Rcpp::export]]
 List gpu_parquet_probe(CharacterVector paths) {
     kvikio_defaults();
@@ -450,23 +453,52 @@ List gpu_parquet_probe(CharacterVector paths) {
             auto it = rgm[r].find("num_rows");
             rg_rows[r] = it == rgm[r].end() ? NA_REAL : static_cast<double>(it->second);
         }
-        List rg_str;
+        // (a lower bound `rg_str` and a guess at the most, `rg_str_hi`: of the
+        // characters of each STRING column's chunk, from the footer pass when it
+        // parsed, else from libcudf's uncompressed size less the 4-byte lengths)
+        List rg_str, rg_str_hi;
         {
             std::vector<std::string> sn;
-            List held;
+            List held, held_hi;
             const auto& cc = md.columnchunk_metadata();
             for (size_t j = 0; j < nm.size(); ++j) {
                 if (ty[j] != "STRING") continue;
+                NumericVector lo(rgm.size()), hi(rgm.size());
+                bool have = false;
+                if (verdict.parsed) {
+                    for (const auto& sz : verdict.strings) {
+                        if (sz.name != nm[j] || sz.lo.size() != rgm.size()) continue;
+                        have = true;
+                        for (size_t r = 0; r < rgm.size(); ++r) {
+                            lo[r] = sz.lo[r] < 0 ? NA_REAL : sz.lo[r];
+                            hi[r] = sz.hi[r] < 0 ? NA_REAL : sz.hi[r];
+                        }
+                        break;
+                    }
+                }
                 auto it = cc.find(nm[j]);
-                if (it == cc.end() || it->second.size() != rgm.size()) continue;
-                NumericVector v(it->second.size());
-                for (size_t r = 0; r < it->second.size(); ++r) v[r] = static_cast<double>(it->second[r]);
-                held.push_back(v);
+                const bool unc = it != cc.end() && it->second.size() == rgm.size();
+                if (!have && !unc) continue;
+                for (size_t r = 0; r < rgm.size(); ++r) {
+                    if (have && !ISNAN(lo[r])) continue;
+                    // (no footer figure for this chunk: libcudf's)
+                    if (!unc) {
+                        lo[r] = hi[r] = NA_REAL;
+                        continue;
+                    }
+                    const auto rit = rgm[r].find("num_rows");
+                    const double rows = rit == rgm[r].end() ? 0.0 : static_cast<double>(rit->second);
+                    lo[r] = hi[r] = std::max(static_cast<double>(it->second[r]) - 4.0 * rows, 0.0);
+                }
+                held.push_back(lo);
+                held_hi.push_back(hi);
                 sn.push_back(nm[j]);
             }
             if (!sn.empty()) {
                 held.names() = utf8_strsxp(sn);
+                held_hi.names() = utf8_strsxp(sn);
                 rg_str = held;
+                rg_str_hi = held_hi;
             }
         }
 
@@ -475,7 +507,7 @@ List gpu_parquet_probe(CharacterVector paths) {
             _["row_groups"] = static_cast<int>(md.num_rowgroups()),
             _["names"] = names, _["types"] = types, _["kv"] = kv,
             _["stats_bad"] = utf8_strsxp(bad),
-            _["rg_rows"] = rg_rows, _["rg_str"] = rg_str);
+            _["rg_rows"] = rg_rows, _["rg_str"] = rg_str, _["rg_str_hi"] = rg_str_hi);
     }
     return out;
 }

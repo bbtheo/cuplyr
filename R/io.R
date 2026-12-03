@@ -465,33 +465,47 @@ parquet_diff <- function(want, got) {
 #' preview). Any other plan over a file prints its schema and is not run.
 #'
 #' ## Files larger than GPU memory
-#' A lazy plan over a file whose columns would take more than half of the GPU
-#' memory it may use (the option `cuplyr.stream_budget`, by default the memory
-#' cuplyr can allocate when the plan runs, see [cuplyr-options]) is run in
-#' chunks of whole row groups instead of being read in one piece, so the file
-#' can be larger than the GPU. Each chunk is read (with the filter and the
-#' columns the reader takes, see Pushdown), run through the row-by-row steps of
-#' the plan (`filter()`, `select()`, `rename()` and `mutate()` of expressions that
-#' work on each row alone) and freed before the next. A `summarise()` (or
-#' `count()`, `tally()`) of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()`
-#' and `all()` directly above them is computed per chunk and the partial results
-#' are combined by the group keys, with the result, the group order and the
-#' warnings of a read in one piece. [explain()] says when a scan streams
-#' (`streamed: 14 chunks of row groups, budget 512 MB`); `read_parquet_gpu()`
-#' of an eager table is refused when the file would not fit.
+#' A lazy plan over a file whose columns would take more than the GPU memory it
+#' may use (the option `cuplyr.stream_budget`, by default the memory cuplyr can
+#' allocate when the plan runs, see [cuplyr-options]) is run in chunks of whole
+#' row groups instead of being read in one piece, so the file can be larger than
+#' the GPU. Each chunk is read (with the filter and the columns the reader
+#' takes, see Pushdown), run through the row-by-row steps of the plan
+#' (`filter()`, `select()`, `rename()` and `mutate()` of expressions that work on
+#' each row alone) and freed before the next. A `summarise()` (or `count()`,
+#' `tally()`) of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()` and `all()`
+#' directly above them is computed per chunk and the partial results are
+#' combined by the group keys, with the result, the group order and the warnings
+#' of a read in one piece. A `head()` or `slice_head(n =)` there stops reading
+#' once it has its rows. [explain()] says when a scan streams (`streamed: 14
+#' chunks of row groups, budget 512 MB`), and says so exactly when the plan will.
+#'
+#' A file that fits is never refused. It is read in one piece, as it always was,
+#' unless its columns take more than half of the budget and the plan ends in a
+#' summary or a `head()`: that is run in chunks too, to keep the memory it holds
+#' low. The size of a string column is a guess from the footer (the writer's byte
+#' count when it has one, else the pages' size, and for a dictionary-encoded
+#' column the length of its longest value for every row): when the guess says
+#' a file does not fit and a plan's result would be too large for the budget, but
+#' even the footer's lower bound fits, the plan is run in one piece after all.
+#' A plan that was read in one piece and ran out of memory is run again in
+#' chunks.
 #'
 #' The steps that need the whole table (`arrange()`, joins, window functions,
-#' `distinct()`, `slice()`, `median()`, `n_distinct()` and a summary of those)
-#' run on the result of the chunked part, which therefore has to be small: a
-#' result larger than a quarter of the budget is an error of class
-#' `cuplyr_error_stream_too_large` naming the verb, and so is a `collect()` of a
-#' plan whose result is that large. Filter or select before such a step, or
-#' reduce the data with a `summarise()` first. A step that falls back to the CPU
-#' computes the plan below it first, which has to fit like any other result. A
-#' file cannot be split finer than its row groups: write large files with a
-#' `row_group_size =` of at most a few million rows. A table a plan uses more
-#' than once (a self-join) is read in one piece. `cuplyr.stream_budget = Inf`
-#' turns streaming off.
+#' `distinct()`, `slice()` other than `head()`, `median()`, `n_distinct()` and a
+#' summary of those) run on the result of the chunked part, which therefore has
+#' to be small: for a file that does not fit, a result larger than a quarter of
+#' the budget is an error of class `cuplyr_error_stream_too_large` naming the
+#' verb (the one that needs it, `summarise()` also when it computes its input at
+#' the call), and so is a `collect()` of a plan whose result is that large.
+#' Filter or select before such a step, or reduce the data with a `summarise()`
+#' first. A table read in one piece anywhere in a plan (one the plan uses more
+#' than once, a join's check of its keys, the input of a step that falls back to
+#' the CPU) is refused with the same error when its columns do not fit; so is
+#' `read_parquet_gpu(lazy = FALSE)` of a file that does not. A file cannot be
+#' split finer than its row groups: write large files with a `row_group_size =`
+#' of at most a few million rows. `cuplyr.stream_budget = Inf` turns streaming
+#' and these refusals off.
 #'
 #' ## File access
 #' libcudf's file layer (kvikio) is put in its compatibility mode, reading
@@ -588,9 +602,11 @@ parquet_make_scan <- function(paths, columns) {
     nrow = sum(vapply(infos, function(i) i$nrow, numeric(1))),
     row_groups = sum(vapply(infos, function(i) i$row_groups, integer(1))),
     # what streaming sizes its chunks by (R/stream.R): the rows of each row group
-    # and the footer's bytes of each STRING column's chunks, file by file
+    # and the footer's bytes of characters of each STRING column's chunks (a lower
+    # bound, and a guess at the most), file by file
     rg_rows = lapply(infos, function(i) i$rg_rows),
     rg_str = lapply(infos, function(i) i$rg_str),
+    rg_str_hi = lapply(infos, function(i) i$rg_str_hi),
     columns = columns,
     predicates = list(),
     # columns whose footer statistics some file has malformed (scan_atom() never
@@ -617,6 +633,9 @@ lower_scan <- function(scan, schema, row_groups = NULL, verified = FALSE) {
   if (!verified) {
     parquet_scan_verify(scan, parquet_probe(paths))
   }
+  # (#9) a plan reading the whole file in one piece (not a chunk, not a preview)
+  # is refused when the file can't fit
+  if (is.null(row_groups) && is.null(scan$limit)) stream_guard_scan(scan)
   lower_scan_read(scan, schema, row_groups)
 }
 

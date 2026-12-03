@@ -218,39 +218,55 @@ metadata).
 
 #### Streaming parquet scans (#9)
 
-`R/stream.R`. `compute_plan()` (R/compute.R) calls `stream_rewrite(optimized)` inside its
-`wrap_gpu_call()` when `plan_has_scan()`; every other plan pays that one walk. For each
-parquet scan, reached through single-input nodes (a join's sides are rewritten on their own),
-`stream_decide()` compares `stream_estimate(scan)` with `stream_budget()`: the scan streams
-when its estimate passes `stream_fit_fraction` (0.5) of the budget and it has at least two
-row groups. The budget is `cuplyr.stream_budget` (`Inf` = never) else `gpu_allocatable_bytes()`
-(under `gpu_test_memory_cap()`, at most `cap - used`). The estimate is per row group, from the
-scan record's `rg_rows` / `rg_str` (filled at open from `gpu_parquet_probe()`, so a run probes
-nothing new): the columns the optimized scan reads, fixed-width by `stream_type_bytes` x rows
-(the peak, converted types counted twice), a string column's offsets from the rows and its
-characters from the footer's uncompressed chunk size (a lower bound, a dictionary-encoded
-column decodes to more: that is what the out-of-memory split below is for), +1 bit a row per
-column for the null mask. Footer sizes alone are no estimate for fixed-width columns
-(dictionary encoding: 5 MB a row group in the footer, 17.5 MB on the device).
+`R/stream.R`. `compute_plan()` (R/compute.R) runs its GPU step through `stream_compute(run)` when
+the plan (or a shared definition) holds a scan (`plan_has_scan()`); every other plan pays that one
+walk. `stream_compute()` makes the run's state (`stream_ctx()`: the budget, read once, and the
+flags below) and calls `run(ctx)`, whose lowering is of `stream_rewrite(optimized, NULL, ctx)`. The
+budget is `cuplyr.stream_budget` (`Inf` = never stream, never refuse) else `gpu_allocatable_bytes()`
+(under `gpu_test_memory_cap()`, at most `cap - used`).
 
-What streams (`stream_match()`): the maximal chain of row-by-row nodes from the scan
-(`select`, `rename`, `barrier`, a `filter` that is not `grouped`, a `mutate` whose IR has no
-window call and no vector literal, `stream_ir_row_local()`), optionally topped by ONE
-`summarise` whose aggregations are all `n`, `sum`/`mean` of INT32/FLOAT64/BOOL8,
-`min`/`max` of INT32/FLOAT64/STRING/Date/POSIXct, `any`/`all` (`stream_mergeable()`; a factor
-column is typed DICTIONARY32 and so refused). `stream_run()` reads chunks of `stream_chunk_fraction`
-(1/8) of the budget in estimated bytes, whole row groups (`stream_chunks()`, `lower_scan(row_groups =
-, verified = TRUE)`: the footers are probed and compared once per run), runs the chain on each
-with the scan replaced by a bare source (`stream_bare_chain()`, so the AST is built once and
-the schema memo keeps working) inside one `wrap_gpu_call("stream_chunk")`, which releases what
-the chunk made but its result. A warning is kept the first time only (the integer-overflow
-warning of a mutate is "once per verb call"). A chunk that fails with an out-of-memory error is
-split in half and read again (`gpu_oom_inject(1)` tests it); a single row group that fails is a
-`cuplyr_error_stream_too_large`. The chunks' results are concatenated in chunk order
-(`gpu_bind_rows_aligned()`: file order, so a filter-only plan keeps the file's row order); a
-chunk with no rows adds nothing, and when every chunk is empty the result is the plain
-`lower_summarise()` of the empty chain output (all of today's empty-input rules for free). The
-plan above is lowered on a source holding the result (`ast_source(source_ptr =)`).
+Two estimates of a scan (`stream_estimate()`, per row group, from the scan record's `rg_rows` /
+`rg_str` / `rg_str_hi`, filled at open from `gpu_parquet_probe()`, so a run probes nothing new):
+fixed-width columns are `stream_type_bytes` x rows (the peak, converted types counted twice), a
+string column's offsets come from the rows and its characters from the footer pass
+(`src/parquet_footer.cpp`, `StringSizes`): the writer's unencoded byte count when the chunk has
+one, else the pages' uncompressed size less 4 bytes a value (exact for a plain-encoded chunk, a
+lower bound for a dictionary one), and for a dictionary-encoded chunk `hi` is the number of values
+times the longer of its min and max statistics. Plus 1 bit a row a column for the null mask. `hi`
+decides whether to stream and sizes the chunks; `lo` is all a refusal rests on. Footer sizes alone
+are no estimate for fixed-width columns (dictionary encoding: 5 MB a row group in the footer, 17.5
+MB on the device) nor for dictionary strings (0.76 MB for a column that decodes to 200 MB).
+
+The rule (`stream_decide(scan, ctx, pays)`, per scan, from the plan's shape): `hi` over the budget:
+stream; `hi` within the budget but over `stream_fit_fraction` (0.5) of it: stream only when it pays
+(`pays`: the part ends in a mergeable summarise or a head limit); otherwise the plan runs in one
+piece as it always did. `explain()`/`show_query()` run the same walk dry (`stream_explain_lines()`:
+`ctx$dry`, over the plan as `compute_plan()` would run it, shared definitions cut out) and print
+`  streamed: N chunks of row groups, budget 512 MB` under exactly those scans
+(`stream_scan_line()`, looked up by the scan's files, via `plan_source_block()`), whether the
+as-written or the optimized plan is printed.
+
+What streams (`stream_match()`): the maximal chain of row-by-row nodes from the scan (`select`,
+`rename`, `barrier`, a `filter` that is not rowwise, a `mutate`, whose IR has no window call and no
+vector literal, `stream_ir_row_local()`: a grouped filter that calls no window function is one),
+optionally topped by ONE `summarise` whose aggregations are all `n`, `sum`/`mean` of
+INT32/FLOAT64/BOOL8, `min`/`max` of INT32/FLOAT64/STRING/Date/POSIXct, `any`/`all`
+(`stream_mergeable()`; a factor column is typed DICTIONARY32 and so refused), or by a `head()`
+(`slice` mode "head", a count: `stream_slice_head()`), whose chunks grow (one row group, then
+twice the bytes) and stop at the first that completes the rows; the slice itself stays in the
+plan on the materialised chain. `stream_run()` reads chunks of `stream_chunk_fraction` (1/8) of the
+budget in estimated bytes, whole row groups (`stream_chunks()`, `lower_scan(row_groups =,
+verified = TRUE)`: the footers are probed and compared once per run), runs the chain on each with
+the scan replaced by a bare source (`stream_bare_chain()`) inside one `wrap_gpu_call("stream_chunk")`,
+which releases what the chunk made but its result. What the chunks leave lives in a release scope
+of `stream_run()`'s own, closed (keeping the folded partial or the concatenation) after each fold
+and at the end, so combined partials are freed at once. A warning is kept the first time only. A
+chunk that fails with an out-of-memory error is split in half and read again
+(`gpu_oom_inject(1)` tests it); a single row group that fails is a `cuplyr_error_stream_too_large`.
+The chunks' results are concatenated in chunk order (`gpu_bind_rows_aligned()`: file order); a chunk
+with no rows adds nothing, and when every chunk is empty the result is the plain `lower_summarise()`
+of the empty chain output. The plan above is lowered on a source holding the result
+(`ast_source(source_ptr =)`). `stream_last_run()` is updated after every chunk.
 
 Partial aggregates (`stream_agg_plan()`, `stream_partial()`, `stream_merge()`): `n()` -> a row
 count; `sum` -> `sum`; `mean` -> `sum` + count (the rows for na.rm = FALSE, a temp 0/1 "is not
@@ -259,21 +275,27 @@ NA" column summed for na.rm = TRUE, so NaN is not counted either); `min`/`max` -
 has the same types. The merge is `gpu_summarise()` over the concatenated partials with the
 call's own `na.rm`, so NA propagation and the three-valued `any()`/`all()` come out as in one
 piece; `min`/`max` keep the call's `identity`, so Inf, the INT32 -> double promotion and dplyr's
-warning (`lower_summarise_hits()`, given the merge result and the chain's schema) happen only
-for a group with no value in any chunk, once. An `n()`/integer `sum()` is narrowed to INT32
-after the merge unless a value leaves R's integer range (then the column is a double, or
-`abort_sum_overflow()` under the node's `on_sum_overflow = "error"`, as `lower_summarise()`
-does). `mean` is `sum / count` through `gpu_mutate_expr()`. The group order is the merge's:
-sorted keys, or `"first"` (`.by`), where the concatenation in chunk order preserves first
-appearance. When the partials passed `keep_limit / 2` they are combined in place
-(`stream_combine()`, the same merge with `final = FALSE`).
+warning (`lower_summarise_hits()`) happen only for a group with no value in any chunk, once. An
+`n()`/integer `sum()` is narrowed to INT32 after the merge unless a value leaves R's integer range
+(read off the device with one min and one max a column; then the column is a double, or
+`abort_sum_overflow()` under `on_sum_overflow = "error"`; an `n()` past it is
+`abort_count_overflow()`). `mean` is `sum / count` through `gpu_mutate_expr()`. The group order is
+the merge's: sorted keys, or `"first"` (`.by`). When the partials passed `keep_limit / 2` they are
+combined in place (`stream_combine()`, the same merge with `final = FALSE`).
 
-Guard: the materialised result of a chain may use `stream_keep_fraction` (1/4) of the budget,
-checked after each chunk with `gpu_table_bytes()`; past it `abort_stream_too_large()` raises
-`cuplyr_error_stream_too_large` naming the verb above (`stream_verb_name()`: the next node up, or
-"collect() or compute()") and suggesting `filter()`/`select()`/a `summarise()`. An eager
-`read_parquet_gpu(lazy = FALSE)` whose estimate passes the whole budget raises the same class
-before reading (`stream_check_eager()`).
+Too large: the materialised result of a chain may use `stream_keep_fraction` (1/4) of the budget,
+checked after each chunk with `gpu_table_bytes()`. Past it, when even `lo` of the scan is over the
+budget (`dec$certain`), `abort_stream_too_large()` raises `cuplyr_error_stream_too_large` naming the
+verb above (`stream_verb_name()` of the next node up; at the top of a plan, or for a summarise that
+computes its input at the call, `stream_consumer_verb()`: the innermost dplyr verb on the call
+stack, else "collect() or compute()"). When only `hi` is over the budget the stream is given up
+instead (`cuplyr_stream_abandon`, caught by `stream_compute()`): the plan is run again in one piece
+(`ctx$off`). A scan read in one piece in a plan that streams (a shared definition, a join's check
+plan, a CPU step's input, ...) goes through `lower_scan()`, which calls `stream_guard_scan()`
+(budget from `.stream_state$ctx`): refused with the same class when `lo` is over the budget. An
+eager `read_parquet_gpu(lazy = FALSE)` is refused the same way by `stream_check_eager()`. A plan that
+was not streamed and failed with `cuplyr_error_gpu_oom` is run again with `ctx$force`: every scan
+that can streams, in chunks of an eighth of half its estimate.
 
 `summarise_run_now()` (an INT32 `sum()`/`min()`/`max()` on a lazy table computes its input at the
 verb): when the input is a chain over a scan that streams (`stream_plan_may_stream()` on the plan
@@ -281,19 +303,18 @@ as written, then `stream_run_now()` on the optimized one) it pushes the summaris
 (`on_sum_overflow = "double"`) and `compute()`s that, so the input is never materialised; the
 caller reconciles the types from the result. Anything else takes today's path.
 
-`explain()`/`show_query()` print `  streamed: N chunks of row groups, budget 512 MB` under a scan
-that streams (`stream_scan_line()`, via `plan_source_block()`), nothing otherwise. Not streamed:
-a shared definition (a table a plan uses twice), a scan with a preview `limit`, a CSV scan,
-the plan under a CPU step (it is computed whole at that step). Read/compute overlap is not done.
+Not streamed: a shared definition (a table a plan uses twice), a scan with a preview `limit`, a CSV
+scan, the plan under a CPU step (it is computed whole at that step). Read/compute overlap is not
+done.
 
 Test hooks: `stream_last_run(reset = FALSE)` (NULL, else `list(chunks, rows_read)` of the last
 streamed scan), `gpu_test_memory_cap(bytes)` / `gpu_test_memory_cap_state()`
 (`inst/binding/src/memory_cap.cpp`: a `Forwarder` node that throws `rmm::out_of_memory` past
 `bytes`, never destroyed, a new node and peak per install; `gpu_allocatable_bytes()` honours it).
-`gpu_parquet_read(row_groups = )`, `gpu_parquet_probe()`'s `rg_rows` / `rg_str` and
+`gpu_parquet_read(row_groups = )`, `gpu_parquet_probe()`'s `rg_rows` / `rg_str` / `rg_str_hi` and
 `gpu_table_bytes()` are in `io_parquet.cpp`. Tests: `test-parity-9-streaming.R` (small files, forced
-budget), `test-parity-9-streaming-extra.R`, `test-parity-9-larger-than-memory.R` (a 512 MB cap, on
-`tools/test-serial.txt`). The perf id is `stream_parquet_summarise`.
+budget), `test-parity-9-streaming-extra.R`, `test-parity-9-larger-than-memory.R` (512, 128 and 64 MB
+caps, on `tools/test-serial.txt`). The perf id is `stream_parquet_summarise`.
 
 #### CSV scans (#226)
 

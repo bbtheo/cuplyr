@@ -155,19 +155,23 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
 
   # A parquet scan too large for the memory budget runs in chunks (#9,
   # R/stream.R); a plan without a parquet scan pays this one walk.
-  streams <- plan_has_scan(optimized)
+  streams <- plan_has_scan(optimized) || (!is.null(defs) && any(vapply(defs, plan_has_scan, NA)))
 
   # One GPU step (F58): an out-of-memory failure is retried once. Other
   # errors pass through as lowering raised them (`reword = FALSE`), as they
   # did before F58.
-  new_ptr <- wrap_gpu_call("compute", reword = FALSE, {
-    # (fresh for each attempt: a retry must not read the first one's tables)
-    .shared_run$defs <- defs
-    .shared_run$fallbacks <- fallbacks
-    .shared_run$ptrs <- if (!is.null(defs)) new.env(parent = emptyenv())
-    ptr <- lower_and_execute(if (streams) stream_rewrite(optimized) else optimized, .subset2(x, "ptr"))
-    if (is.null(reorder)) ptr else gpu_select(ptr, reorder)
-  })
+  run <- function(ctx) {
+    wrap_gpu_call("compute", reword = FALSE, {
+      # (fresh for each attempt: a retry must not read the first one's tables)
+      .shared_run$defs <- defs
+      .shared_run$fallbacks <- fallbacks
+      .shared_run$ptrs <- if (!is.null(defs)) new.env(parent = emptyenv())
+      ptr <- lower_and_execute(if (is.null(ctx)) optimized else stream_rewrite(optimized, NULL, ctx),
+                               .subset2(x, "ptr"))
+      if (is.null(reorder)) ptr else gpu_select(ptr, reorder)
+    })
+  }
+  new_ptr <- if (streams) stream_compute(run) else run(NULL)
 
   list(ptr = new_ptr, schema = final_schema)
 }

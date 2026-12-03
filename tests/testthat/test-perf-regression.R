@@ -767,7 +767,11 @@ test_that("perf: parquet_read_many_row_groups", {
 test_that("perf: stream_parquet_summarise", {
   skip_if_no_gpu()
   skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
-  path <- withr::local_tempfile(fileext = ".parquet")
+  # (160 MB: under the source tree, not in /tmp, which is memory)
+  dir <- tempfile("stream9-perf-", tmpdir = normalizePath(testthat::test_path("..", "..")))
+  dir.create(dir)
+  withr::defer(unlink(dir, recursive = TRUE))
+  path <- file.path(dir, "stream.parquet")
   n <- 1e7
   i <- seq_len(n)
   df <- data.frame(g = as.integer((i * 7L) %% 101L), x = (i %% 10007L) / 8, y = as.integer(i %% 50000L))
