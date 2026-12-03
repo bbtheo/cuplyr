@@ -694,7 +694,9 @@ plan_source_block <- function(node, optimized, columns = NULL) {
       }, character(1))
       paste0("  reader filter: ", paste(texts, collapse = ", "))
     }
-    return(plan_block(c(head, paste0("  ", plan_columns_text(read, length(file_names))), filter_line)))
+    stream_line <- if (identical(kind, "parquet")) stream_scan_line(scan)
+    return(plan_block(c(head, paste0("  ", plan_columns_text(read, length(file_names))), filter_line,
+                        stream_line)))
   }
 
   plan_block(c("table on the GPU",

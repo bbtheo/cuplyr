@@ -19,13 +19,16 @@ _cuplyr_gpu_csv_guess_rows	2
 _cuplyr_gpu_csv_read	13
 _cuplyr_gpu_csv_sample	12
 _cuplyr_gpu_parquet_probe	1
-_cuplyr_gpu_parquet_read	7
+_cuplyr_gpu_parquet_read	8
+_cuplyr_gpu_table_bytes	1
 _cuplyr_gpu_parquet_write	8
 _cuplyr_parquet_encode_netstrings	1
 _cuplyr_parquet_decode_netstrings	1
 _cuplyr_parquet_arrow_tz	1
 _cuplyr_gpu_parquet_nrow	1
 _cuplyr_gpu_parquet_preview_rows	3
+_cuplyr_gpu_test_memory_cap	1
+_cuplyr_gpu_test_memory_cap_state	0
 _cuplyr_gpu_mr_install	4
 _cuplyr_gpu_mr_state	0
 _cuplyr_gpu_mr_release	0

@@ -30,8 +30,8 @@
 f93_user_opts <- c(
   "cuplyr.exec_mode", "cuplyr.fallback", "cuplyr.plan_break",
   "cuplyr.memory_resource", "cuplyr.memory_pool", "cuplyr.pool_initial",
-  "cuplyr.release_threshold", "cuplyr.parquet_pushdown", "cuplyr.roll_median",
-  "cuplyr.install_lock_timeout"
+  "cuplyr.release_threshold", "cuplyr.parquet_pushdown", "cuplyr.stream_budget",
+  "cuplyr.roll_median", "cuplyr.install_lock_timeout"
 )
 f93_internal_opts <- c("cuplyr.roll_path", "cuplyr.topk_path",
                        "cuplyr.check_schema_cache")
@@ -45,6 +45,7 @@ f93_env_vars <- c(
   cuplyr.pool_initial = "CUPLYR_POOL_INITIAL",
   cuplyr.release_threshold = "CUPLYR_RELEASE_THRESHOLD",
   cuplyr.parquet_pushdown = NA,
+  cuplyr.stream_budget = "CUPLYR_STREAM_BUDGET",
   cuplyr.roll_median = "CUPLYR_ROLL_MEDIAN",
   cuplyr.install_lock_timeout = NA,
   cuplyr.roll_path = "CUPLYR_ROLL_PATH",
@@ -58,13 +59,13 @@ f93_local_clean <- function(env = parent.frame()) {
     cuplyr.exec_mode = NULL, cuplyr.fallback = NULL, cuplyr.plan_break = NULL,
     cuplyr.memory_resource = NULL, cuplyr.memory_pool = NULL,
     cuplyr.pool_initial = NULL, cuplyr.release_threshold = NULL,
-    cuplyr.roll_median = NULL, cuplyr.roll_path = NULL,
+    cuplyr.roll_median = NULL, cuplyr.roll_path = NULL, cuplyr.stream_budget = NULL,
     .local_envir = env
   )
   withr::local_envvar(
     CUPLYR_EXEC_MODE = NA, CUPLYR_MEMORY_RESOURCE = NA, CUPLYR_MEMORY_POOL = NA,
     CUPLYR_POOL_INITIAL = NA, CUPLYR_RELEASE_THRESHOLD = NA,
-    CUPLYR_ROLL_MEDIAN = NA, CUPLYR_ROLL_PATH = NA,
+    CUPLYR_ROLL_MEDIAN = NA, CUPLYR_ROLL_PATH = NA, CUPLYR_STREAM_BUDGET = NA,
     .local_envir = env
   )
 }

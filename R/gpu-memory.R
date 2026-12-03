@@ -441,11 +441,16 @@ gpu_allocatable_bytes <- function(state = gpu_memory_state()) {
   resource <- state$resource
   held <- state$pool_bytes
   used <- state$pool_used_bytes
-  if (is.null(resource) || identical(resource, "cuda") ||
-      is.null(held) || is.null(used) || is.na(held) || is.na(used)) {
-    return(free)
+  room <- if (is.null(resource) || identical(resource, "cuda") ||
+              is.null(held) || is.null(used) || is.na(held) || is.na(used)) {
+    free
+  } else {
+    free + max(held - used, 0)
   }
-  free + max(held - used, 0)
+  # (#9) under the test memory cap (gpu_test_memory_cap()) what is left of it
+  cap <- gpu_test_memory_cap_state()
+  if (cap$cap > 0) room <- min(room, max(cap$cap - cap$used, 0))
+  room
 }
 
 # The memory resource (F57, internal). The switches are read when the GPU

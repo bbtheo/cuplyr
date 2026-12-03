@@ -519,6 +519,8 @@ read_parquet_gpu <- function(path, columns = NULL, lazy = NULL) {
       new_tbl_gpu(ptr = NULL, schema = schema, lazy_ops = ast_source(schema, scan = scan),
                   exec_mode = "lazy")
     } else {
+      # (#9) the whole file goes to the GPU: refused when it can't fit
+      stream_check_eager(scan)
       new_tbl_gpu(ptr = lower_scan(scan, schema), schema = schema, exec_mode = "eager")
     }
   })
@@ -556,6 +558,10 @@ parquet_make_scan <- function(paths, columns) {
     file_types = first$types,
     nrow = sum(vapply(infos, function(i) i$nrow, numeric(1))),
     row_groups = sum(vapply(infos, function(i) i$row_groups, integer(1))),
+    # what streaming sizes its chunks by (R/stream.R): the rows of each row group
+    # and the footer's bytes of each STRING column's chunks, file by file
+    rg_rows = lapply(infos, function(i) i$rg_rows),
+    rg_str = lapply(infos, function(i) i$rg_str),
     columns = columns,
     predicates = list(),
     # columns whose footer statistics some file has malformed (scan_atom() never
@@ -569,13 +575,26 @@ parquet_make_scan <- function(paths, columns) {
 # Read a scan: probe the footers again, compare them with the scan's fingerprint,
 # read, normalise, report. `schema` is the R-facing schema of the columns the
 # read returns. `scan$limit` (a preview) reads only that many rows.
+# `row_groups` (a chunk of a streamed run, R/stream.R) reads only those row
+# groups: one integer vector of 0-based indices per path. `verified = TRUE` skips
+# the probe and the comparison: the caller (the chunks of one streamed run) did
+# them already.
 # @return the pointer to the GPU table
-lower_scan <- function(scan, schema) {
+lower_scan <- function(scan, schema, row_groups = NULL, verified = FALSE) {
   if (identical(scan$format, "csv")) {
     return(csv_lower_scan(scan, schema))
   }
   paths <- scan$paths
-  infos <- parquet_probe(paths)
+  if (!verified) {
+    parquet_scan_verify(scan, parquet_probe(paths))
+  }
+  lower_scan_read(scan, schema, row_groups)
+}
+
+# The files' footers `infos` against what the scan was opened with: a file that
+# changed since is a classed error. Returns `infos`.
+parquet_scan_verify <- function(scan, infos) {
+  paths <- scan$paths
   want <- list(names = scan$file_names, types = scan$file_types, meta = scan$meta)
   pushed_cols <- unique(vapply(unlist(lapply(scan$predicates, `[[`, "atoms"), recursive = FALSE, use.names = FALSE),
                                function(a) a$col, character(1)))
@@ -612,7 +631,13 @@ lower_scan <- function(scan, schema) {
                   bullets = c(x = "A min() or max() in this plan was typed from the rows the file had; dplyr types it differently for none.",
                               i = "Call `read_parquet_gpu()` again."))
   }
+  invisible(infos)
+}
 
+# The read of lower_scan(): the columns checked against the schema, the reader
+# called (every row group, or the `row_groups` chunk), the result normalised.
+lower_scan_read <- function(scan, schema, row_groups = NULL) {
+  paths <- scan$paths
   cols <- scan$columns %||% scan$file_names
   if (!identical(cols, schema$names)) {
     rlang::abort("Internal error: the scan's columns differ from its schema.",
@@ -635,7 +660,8 @@ lower_scan <- function(scan, schema) {
   atoms <- unlist(lapply(scan$predicates, `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
   pushed <- vapply(scan$predicates, function(p) p$text, character(1))
   ptr <- tryCatch(
-    gpu_parquet_read(paths, scan$columns, limit, unname(schema$types), lvls, atoms %||% list(), cols),
+    gpu_parquet_read(paths, scan$columns, limit, unname(schema$types), lvls, atoms %||% list(), cols,
+                     row_groups),
     error = function(e) parquet_cpp_error(e, paths, "invalid", "read", pushed = pushed)
   )
   parquet_raise_read_issues(ptr, cols, paths)

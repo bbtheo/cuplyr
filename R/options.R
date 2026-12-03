@@ -244,6 +244,14 @@ cuplyr_option_registry <- list(
     "TRUE or FALSE",
     default_label = "the default (on)"
   ),
+  stream_budget = opt_new(
+    "stream_budget", NA_real_, "CUPLYR_STREAM_BUDGET",
+    opt_parse_bytes, opt_unset_null,
+    "Bytes of GPU memory one parquet plan may use before it is streamed in chunks (Inf: never; default: what cuplyr can allocate).",
+    "a number of bytes, 0 or more (Inf: never stream)",
+    blank = opt_blank_na,
+    default_label = "the default budget (the memory cuplyr can allocate)", computed = TRUE
+  ),
   roll_median = opt_new(
     "roll_median", "exact", "CUPLYR_ROLL_MEDIAN",
     opt_choice(cuplyr_roll_medians), opt_unset_null,
@@ -516,6 +524,12 @@ opt_render <- function(x) {
 #' * `cuplyr.parquet_pushdown`: `TRUE` (the default) or `FALSE`. `FALSE` reads
 #'   Parquet files without projection and predicate pushdown. See
 #'   [read_parquet_gpu()].
+#' * `cuplyr.stream_budget` (`CUPLYR_STREAM_BUDGET`): the bytes of GPU memory
+#'   one lazy parquet plan may use, 0 or more, or `Inf`. A plan over a parquet
+#'   file whose columns need more than half of it is run in chunks of row
+#'   groups instead of being read whole (see "Files larger than GPU memory" in
+#'   [read_parquet_gpu()]); `Inf` never streams. Unset (the default): the
+#'   memory cuplyr can allocate when the plan runs.
 #' * `cuplyr.roll_median` (`CUPLYR_ROLL_MEDIAN`): `"exact"` (the default) or
 #'   `"frollmedian"`, the engine of [roll_median()].
 #'
@@ -555,8 +569,9 @@ opt_render <- function(x) {
 #'
 #' A blank option is not invalid. `""` means the default, without a warning and
 #' without consulting the environment variable, for `cuplyr.memory_resource`,
-#' `cuplyr.memory_pool`, `cuplyr.pool_initial`, `cuplyr.roll_median` and
-#' `cuplyr.roll_path` (`NA` too for `cuplyr.pool_initial`). For
+#' `cuplyr.memory_pool`, `cuplyr.pool_initial`, `cuplyr.stream_budget`,
+#' `cuplyr.roll_median` and `cuplyr.roll_path` (`NA` too for
+#' `cuplyr.pool_initial` and `cuplyr.stream_budget`). For
 #' `cuplyr.exec_mode` and `cuplyr.release_threshold`, `""` and `NA` count as
 #' unset, so the environment variable decides, as `NA` does for
 #' `cuplyr.memory_resource` and `cuplyr.memory_pool`. An environment variable
@@ -580,7 +595,7 @@ opt_render <- function(x) {
 #' @aliases cuplyr.memory_resource cuplyr.memory_pool cuplyr.pool_initial
 #' @aliases cuplyr.release_threshold cuplyr.roll_median cuplyr.roll_path
 #' @aliases cuplyr.check_schema_cache cuplyr.parquet_pushdown cuplyr.topk_path
-#' @aliases cuplyr.install_lock_timeout
+#' @aliases cuplyr.install_lock_timeout cuplyr.stream_budget
 NULL
 
 #' @rdname cuplyr-options

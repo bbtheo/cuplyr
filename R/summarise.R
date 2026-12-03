@@ -1811,7 +1811,16 @@ summarise_run_now <- function(.data, aggregations, retained_groups, group_order 
   # (the summarise reads its groups and aggregation inputs: a parquet scan
   # underneath reads just those columns, F85)
   inputs <- unlist(lapply(aggregations, `[[`, "input_col"), use.names = FALSE)
-  base <- compute(plan_keep_columns(.data, c(.subset2(.data, "groups"), inputs[!is.na(inputs)])))
+  kept <- plan_keep_columns(.data, c(.subset2(.data, "groups"), inputs[!is.na(inputs)]))
+  # (#9) an input that is a parquet scan too large for the memory budget is never
+  # materialised: its chain and the summary run together, chunk by chunk
+  if (was_lazy) {
+    streamed <- stream_run_now(kept, aggregations, retained_groups, group_order)
+    if (!is.null(streamed)) {
+      return(reconcile_summarise_types(streamed))
+    }
+  }
+  base <- compute(kept)
   base$exec_mode <- "eager"
   result <- push_op(base, ast_summarise(input_node(base), aggregations,
                                         base$groups, retained_groups,

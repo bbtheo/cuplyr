@@ -384,9 +384,12 @@ std::string footer_arrow_schema(const std::string& buf) {
 }  // namespace
 
 // Footer facts and the reader's column types for each file: a list with one
-// entry per path (nrow, row_groups, names, types, kv, stats_bad). `kv` holds only
-// the keys R reads: ARROW:schema and the cuplyr.* ones. `stats_bad` names the
-// columns whose footer statistics are untrusted (see src/parquet_footer.cpp).
+// entry per path (nrow, row_groups, names, types, kv, stats_bad, rg_rows,
+// rg_str). `kv` holds only the keys R reads: ARROW:schema and the cuplyr.* ones.
+// `stats_bad` names the columns whose footer statistics are untrusted (see
+// src/parquet_footer.cpp). `rg_rows` is the row count of each row group;
+// `rg_str` the footer's uncompressed bytes per row group of each STRING column
+// (a named list, NULL when none): what streaming (#9) sizes its chunks by.
 // [[Rcpp::export]]
 List gpu_parquet_probe(CharacterVector paths) {
     kvikio_defaults();
@@ -438,11 +441,41 @@ List gpu_parquet_probe(CharacterVector paths) {
         }
         bad = verdict.parsed ? verdict.untrusted : nm;
 
+        // What streaming (#9) sizes a chunk by: the rows of each row group and,
+        // for each STRING column, the footer's uncompressed bytes of each row
+        // group's chunk (fixed-width columns are sized from the rows)
+        const auto& rgm = md.rowgroup_metadata();
+        NumericVector rg_rows(rgm.size());
+        for (size_t r = 0; r < rgm.size(); ++r) {
+            auto it = rgm[r].find("num_rows");
+            rg_rows[r] = it == rgm[r].end() ? NA_REAL : static_cast<double>(it->second);
+        }
+        List rg_str;
+        {
+            std::vector<std::string> sn;
+            List held;
+            const auto& cc = md.columnchunk_metadata();
+            for (size_t j = 0; j < nm.size(); ++j) {
+                if (ty[j] != "STRING") continue;
+                auto it = cc.find(nm[j]);
+                if (it == cc.end() || it->second.size() != rgm.size()) continue;
+                NumericVector v(it->second.size());
+                for (size_t r = 0; r < it->second.size(); ++r) v[r] = static_cast<double>(it->second[r]);
+                held.push_back(v);
+                sn.push_back(nm[j]);
+            }
+            if (!sn.empty()) {
+                held.names() = utf8_strsxp(sn);
+                rg_str = held;
+            }
+        }
+
         out[i] = List::create(
             _["nrow"] = static_cast<double>(md.num_rows()),
             _["row_groups"] = static_cast<int>(md.num_rowgroups()),
             _["names"] = names, _["types"] = types, _["kv"] = kv,
-            _["stats_bad"] = utf8_strsxp(bad));
+            _["stats_bad"] = utf8_strsxp(bad),
+            _["rg_rows"] = rg_rows, _["rg_str"] = rg_str);
     }
     return out;
 }
@@ -532,11 +565,12 @@ void build_filter(const List& atoms, ReadFilter& f) {
 // are attributes on the returned pointer: rows_read, row_groups_total,
 // row_groups_after_stats and row_groups_after_bloom (NA when that stage did not
 // run), lossy, u64_over, dec_over,
-// bad_factor.
+// bad_factor. `row_groups` (NULL: all) lists the row groups to read from each
+// path, 0-based (streaming reads a chunk of whole row groups at a time, #9).
 // [[Rcpp::export]]
 SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
                       CharacterVector targets, List levels, List filters,
-                      CharacterVector expect) {
+                      CharacterVector expect, SEXP row_groups = R_NilValue) {
     using namespace cuplyr;
 
     ReadFilter filter;
@@ -551,6 +585,17 @@ SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
         cuplyr::parquet_builder_column_names(builder, std::move(cols));
     }
     if (num_rows >= 0) builder.num_rows(static_cast<int64_t>(num_rows));
+    if (!Rf_isNull(row_groups)) {
+        // one vector of 0-based row group indices per path (empty: none of that file)
+        List rg(row_groups);
+        if (rg.size() != paths.size()) Rcpp::stop("row_groups needs one entry per path");
+        std::vector<std::vector<cudf::size_type>> sel(rg.size());
+        for (R_xlen_t k = 0; k < rg.size(); ++k) {
+            IntegerVector v = rg[k];
+            for (R_xlen_t r = 0; r < v.size(); ++r) sel[k].push_back(static_cast<cudf::size_type>(v[r]));
+        }
+        builder.row_groups(std::move(sel));
+    }
     if (filter.root) builder.filter(*filter.root);
     auto res = cudf::io::read_parquet(builder.build());
 
@@ -624,6 +669,18 @@ double column_device_bytes(const cudf::column_view& c) {
 }
 
 }  // namespace
+
+// Device bytes of a table (see column_device_bytes()): what streaming (#9)
+// counts a chunk's result by.
+// [[Rcpp::export]]
+double gpu_table_bytes(SEXP xptr) {
+    using namespace cuplyr;
+    Rcpp::XPtr<GpuTablePtr> ptr(xptr);
+    cudf::table_view view = get_table_view(ptr);
+    double b = 0.0;
+    for (cudf::size_type i = 0; i < view.num_columns(); ++i) b += column_device_bytes(view.column(i));
+    return b;
+}
 
 // Write the table to `path`. `kv_keys`/`kv_vals` go in the footer. The table is
 // written through the chunked writer in runs of whole row groups of about

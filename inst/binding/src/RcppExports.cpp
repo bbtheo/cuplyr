@@ -242,8 +242,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_parquet_read
-SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows, CharacterVector targets, List levels, List filters, CharacterVector expect);
-RcppExport SEXP _cuplyr_gpu_parquet_read(SEXP pathsSEXP, SEXP columnsSEXP, SEXP num_rowsSEXP, SEXP targetsSEXP, SEXP levelsSEXP, SEXP filtersSEXP, SEXP expectSEXP) {
+SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows, CharacterVector targets, List levels, List filters, CharacterVector expect, SEXP row_groups);
+RcppExport SEXP _cuplyr_gpu_parquet_read(SEXP pathsSEXP, SEXP columnsSEXP, SEXP num_rowsSEXP, SEXP targetsSEXP, SEXP levelsSEXP, SEXP filtersSEXP, SEXP expectSEXP, SEXP row_groupsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -254,7 +254,19 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< List >::type levels(levelsSEXP);
     Rcpp::traits::input_parameter< List >::type filters(filtersSEXP);
     Rcpp::traits::input_parameter< CharacterVector >::type expect(expectSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_parquet_read(paths, columns, num_rows, targets, levels, filters, expect));
+    Rcpp::traits::input_parameter< SEXP >::type row_groups(row_groupsSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_read(paths, columns, num_rows, targets, levels, filters, expect, row_groups));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_table_bytes
+double gpu_table_bytes(SEXP xptr);
+RcppExport SEXP _cuplyr_gpu_table_bytes(SEXP xptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_table_bytes(xptr));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -330,6 +342,26 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< double >::type n(nSEXP);
     Rcpp::traits::input_parameter< double >::type max_bytes(max_bytesSEXP);
     rcpp_result_gen = Rcpp::wrap(gpu_parquet_preview_rows(paths, n, max_bytes));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_test_memory_cap
+void gpu_test_memory_cap(double bytes);
+RcppExport SEXP _cuplyr_gpu_test_memory_cap(SEXP bytesSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< double >::type bytes(bytesSEXP);
+    gpu_test_memory_cap(bytes);
+    return R_NilValue;
+END_RCPP
+}
+// gpu_test_memory_cap_state
+Rcpp::List gpu_test_memory_cap_state();
+RcppExport SEXP _cuplyr_gpu_test_memory_cap_state() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_test_memory_cap_state());
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1306,13 +1338,16 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_csv_read", (DL_FUNC) &_cuplyr_gpu_csv_read, 13},
     {"_cuplyr_gpu_csv_sample", (DL_FUNC) &_cuplyr_gpu_csv_sample, 12},
     {"_cuplyr_gpu_parquet_probe", (DL_FUNC) &_cuplyr_gpu_parquet_probe, 1},
-    {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 7},
+    {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 8},
+    {"_cuplyr_gpu_table_bytes", (DL_FUNC) &_cuplyr_gpu_table_bytes, 1},
     {"_cuplyr_gpu_parquet_write", (DL_FUNC) &_cuplyr_gpu_parquet_write, 8},
     {"_cuplyr_parquet_encode_netstrings", (DL_FUNC) &_cuplyr_parquet_encode_netstrings, 1},
     {"_cuplyr_parquet_decode_netstrings", (DL_FUNC) &_cuplyr_parquet_decode_netstrings, 1},
     {"_cuplyr_parquet_arrow_tz", (DL_FUNC) &_cuplyr_parquet_arrow_tz, 1},
     {"_cuplyr_gpu_parquet_nrow", (DL_FUNC) &_cuplyr_gpu_parquet_nrow, 1},
     {"_cuplyr_gpu_parquet_preview_rows", (DL_FUNC) &_cuplyr_gpu_parquet_preview_rows, 3},
+    {"_cuplyr_gpu_test_memory_cap", (DL_FUNC) &_cuplyr_gpu_test_memory_cap, 1},
+    {"_cuplyr_gpu_test_memory_cap_state", (DL_FUNC) &_cuplyr_gpu_test_memory_cap_state, 0},
     {"_cuplyr_gpu_mr_install", (DL_FUNC) &_cuplyr_gpu_mr_install, 4},
     {"_cuplyr_gpu_mr_state", (DL_FUNC) &_cuplyr_gpu_mr_state, 0},
     {"_cuplyr_gpu_mr_release", (DL_FUNC) &_cuplyr_gpu_mr_release, 0},

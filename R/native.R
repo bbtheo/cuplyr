@@ -82,8 +82,12 @@ gpu_parquet_probe <- function(paths) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_probe`, paths)
 }
 
-gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect)
+gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect, row_groups = NULL) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect, row_groups)
+}
+
+gpu_table_bytes <- function(xptr) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_table_bytes`, xptr)
 }
 
 gpu_parquet_write <- function(xptr, names, path, compression, row_group_size, kv_keys, kv_vals, slice_bytes) {
@@ -108,6 +112,14 @@ gpu_parquet_nrow <- function(paths) {
 
 gpu_parquet_preview_rows <- function(paths, n, max_bytes) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_preview_rows`, paths, n, max_bytes)
+}
+
+gpu_test_memory_cap <- function(bytes) {
+    invisible(.Call(.cuplyr_native$`_cuplyr_gpu_test_memory_cap`, bytes))
+}
+
+gpu_test_memory_cap_state <- function() {
+    .Call(.cuplyr_native$`_cuplyr_gpu_test_memory_cap_state`)
 }
 
 gpu_mr_install <- function(enabled, kind, initial, release_threshold) {

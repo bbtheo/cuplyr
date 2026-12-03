@@ -15,6 +15,7 @@
 \alias{cuplyr.parquet_pushdown}
 \alias{cuplyr.topk_path}
 \alias{cuplyr.install_lock_timeout}
+\alias{cuplyr.stream_budget}
 \alias{cuplyr_options}
 \title{cuplyr options}
 \usage{
@@ -64,6 +65,12 @@ resource keeps before returning memory to the driver, 0 or more. Unset
 \item \code{cuplyr.parquet_pushdown}: \code{TRUE} (the default) or \code{FALSE}. \code{FALSE} reads
 Parquet files without projection and predicate pushdown. See
 \code{\link[=read_parquet_gpu]{read_parquet_gpu()}}.
+\item \code{cuplyr.stream_budget} (\code{CUPLYR_STREAM_BUDGET}): the bytes of GPU memory
+one lazy parquet plan may use, 0 or more, or \code{Inf}. A plan over a parquet
+file whose columns need more than half of it is run in chunks of row
+groups instead of being read whole (see "Files larger than GPU memory" in
+\code{\link[=read_parquet_gpu]{read_parquet_gpu()}}); \code{Inf} never streams. Unset (the default): the
+memory cuplyr can allocate when the plan runs.
 \item \code{cuplyr.roll_median} (\code{CUPLYR_ROLL_MEDIAN}): \code{"exact"} (the default) or
 \code{"frollmedian"}, the engine of \code{\link[=roll_median]{roll_median()}}.
 \item \code{cuplyr.install_lock_timeout}: the number of seconds \code{\link[=cuplyr_install]{cuplyr_install()}}
@@ -109,8 +116,9 @@ read).
 
 A blank option is not invalid. \code{""} means the default, without a warning and
 without consulting the environment variable, for \code{cuplyr.memory_resource},
-\code{cuplyr.memory_pool}, \code{cuplyr.pool_initial}, \code{cuplyr.roll_median} and
-\code{cuplyr.roll_path} (\code{NA} too for \code{cuplyr.pool_initial}). For
+\code{cuplyr.memory_pool}, \code{cuplyr.pool_initial}, \code{cuplyr.stream_budget},
+\code{cuplyr.roll_median} and \code{cuplyr.roll_path} (\code{NA} too for
+\code{cuplyr.pool_initial} and \code{cuplyr.stream_budget}). For
 \code{cuplyr.exec_mode} and \code{cuplyr.release_threshold}, \code{""} and \code{NA} count as
 unset, so the environment variable decides, as \code{NA} does for
 \code{cuplyr.memory_resource} and \code{cuplyr.memory_pool}. An environment variable
