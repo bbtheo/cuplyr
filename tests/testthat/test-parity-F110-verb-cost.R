@@ -62,12 +62,12 @@
 # test_that()) found it: #229's overflow check of a double sum()/mean() (a
 # device reduction of the per-group result and a host sync) added ~25 us per
 # call, 424 -> 450 us, and nothing merged after it added more. #245 makes
-# that check a host read of a small result: 431 us. The file then read 1.121
-# alone (1.115-1.126 over three runs) and 1.126 in a full run. The bound is
-# 1.17: those plus the ~3% that the same code moves between sessions
-# (dplyr's mutate() read 384-403 us on identical builds). It catches a
-# regression of about +0.05 (some 20 us per call) or more; if it flakes, the
-# next step is 1.18, not a code change.
+# that check a host read of a small result: 431 us. Over two days the file
+# then read 1.115-1.136 alone (five runs) and 1.126 and 1.140 in full runs.
+# The bound is 1.18: the highest of those plus ~3.5%, about what the same
+# code moves between sessions (dplyr's mutate() read 384-406 us on identical
+# builds). In a full run it catches a regression of about +0.06 (some 25 us
+# per call, #229's size) or more.
 
 f110_df <- function(n) {
   set.seed(1)
@@ -152,7 +152,7 @@ test_that("one verb at 1e3 rows costs about what it did after F68b, relative to 
   bounds <- list(
     filter = list("ref_filter", 1.16),
     mutate = list("ref_mutate", 1.12),
-    summarise = list("ref_mutate", 1.17),
+    summarise = list("ref_mutate", 1.18),
     select = list("ref_filter", 0.345),
     arrange = list("ref_filter", 0.49),
     floor5 = list("ref_filter", 5.10),
