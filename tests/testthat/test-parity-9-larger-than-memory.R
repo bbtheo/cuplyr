@@ -184,6 +184,8 @@ test_that("a file of long categorical strings larger than the cap streams (dicti
     expect_gt(stream_last_run()$chunks %||% 0L, 2L)
     expect_equal(got, want)
     oracle_expect_exact(got, want)
+    # all of it can't be held: a classed error, not an out-of-memory one
+    expect_error(collect(read_parquet_gpu(path, lazy = TRUE)), class = "cuplyr_error_stream_too_large")
   })
 })
 
@@ -206,5 +208,29 @@ test_that("a file that fits the memory is read whole by any plan, at the default
     expect_equal(oracle_normalize(got), oracle_normalize(df))
     got <- collect(read_parquet_gpu(path, lazy = TRUE) |> filter(a < 20L))
     expect_equal(nrow(got), sum(df$a < 20L))
+  })
+})
+
+test_that("an out-of-memory error that isn't the scan's stays an out-of-memory error", {
+  skip_if_no_gpu()
+  i <- seq_len(3e6)
+  df <- data.frame(g = i %% 10L, v = (i %% 977L) / 3)
+  dir <- tempfile("stream9-oom-", tmpdir = normalizePath(testthat::test_path("..", "..")))
+  dir.create(dir)
+  withr::defer(unlink(dir, recursive = TRUE))
+  path <- file.path(dir, "join.parquet")
+  write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path, row_group_size = 5e5)
+  rm(df)
+  gc()
+  gpu_gc()
+  lk <- data.frame(g = rep(0:9, each = 20L), w = 1:200)
+
+  # a ~37 MB scan that fits a 128 MB cap; the many-to-many join (6e7 rows) doesn't
+  with_small_cap(128 * 1024^2, {
+    expect_error(
+      collect(read_parquet_gpu(path, lazy = TRUE) |>
+                inner_join(tbl_gpu(lk, lazy = TRUE), by = "g", relationship = "many-to-many")),
+      class = "cuplyr_error_gpu_oom"
+    )
   })
 })

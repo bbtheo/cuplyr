@@ -571,3 +571,42 @@ test_that("explain() says stream exactly when the plan streams", {
     expect_identical(says, !is.null(stream_last_run()), info = nm)
   }
 })
+
+# --- added after the second review -----------------------------------------------
+
+test_that("a file over the budget whose filter skips row groups by their statistics is read like one that fits", {
+  skip_if_no_gpu()
+  # `id` is sorted, so `id <= 1000` keeps the first of 20 row groups
+  df <- st9_df()
+  path <- st9_write(df)
+  withr::local_options(cuplyr.stream_budget = st9_budget)
+  q <- function() read_parquet_gpu(path, lazy = TRUE) |> filter(id <= 1000L)
+  want <- tibble::as_tibble(df) |> filter(id <= 1000L)
+
+  got <- collect(q() |> select(id, x) |> arrange(desc(x), id))
+  expect_equal(oracle_normalize(got), oracle_normalize(want |> select(id, x) |> arrange(desc(x), id)))
+  got <- collect(q() |> select(id, x) |> slice_tail(n = 3))
+  expect_equal(oracle_normalize(got), oracle_normalize(want |> select(id, x) |> slice_tail(n = 3)))
+  s <- q() |> select(id, g)
+  got <- collect(inner_join(s, s |> count(g), by = "g"))
+  ws <- want |> select(id, g)
+  expect_equal(oracle_normalize(got, arrange_by = "id"),
+               oracle_normalize(inner_join(ws, ws |> count(g), by = "g"), arrange_by = "id"))
+})
+
+test_that("a warning of a streamed step is given once, as dplyr gives it", {
+  skip_if_no_gpu()
+  i <- seq_len(20000L)
+  labels <- paste0(strrep("x", 95L), "-", letters[1:8])
+  df <- data.frame(id = i, k = labels[(i %% 8L) + 1L], v = i %% 1000L, stringsAsFactors = FALSE)
+  path <- st9_write(df)
+  pipeline <- function(tb) tb |> mutate(w = v * 3000000L) |> filter(id %% 200L == 0L)
+  want <- st9_capture(pipeline(tibble::as_tibble(df)))
+  for (budget in c(64 * 1024, 512 * 1024)) {
+    withr::with_options(list(cuplyr.stream_budget = budget), {
+      got <- st9_capture(collect(pipeline(read_parquet_gpu(path, lazy = TRUE))))
+    })
+    expect_equal(oracle_normalize(got$value), oracle_normalize(want$value), info = budget)
+    expect_length(got$msgs, length(want$msgs))
+  }
+})
