@@ -24,6 +24,13 @@
 # arrange() ties NaN with NA, so "sorted" double keys can interleave NaN and
 # NA rows. Those cases are checked for results here, whichever route runs.
 
+# The test process does not attach dplyr: bind the window helpers the
+# pipelines use (`lag` would otherwise be stats::lag()).
+for (.p16f in c("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")) {
+  assign(.p16f, getExportedValue("dplyr", .p16f))
+}
+rm(.p16f)
+
 p16_sorted_on <- function(env = parent.frame()) {
   old <- gpu_sorted_min_rows(0L)
   withr::defer(gpu_sorted_min_rows(old), envir = env)

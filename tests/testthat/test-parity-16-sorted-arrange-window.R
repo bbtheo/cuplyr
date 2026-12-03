@@ -21,6 +21,13 @@
 # last in either direction (R/arrange.R, vec_order_radix()); grouped windows
 # see rows in their original order within a group.
 
+# The test process does not attach dplyr: bind the window helpers the
+# pipelines use (`lag` would otherwise be stats::lag()).
+for (.p16f in c("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")) {
+  assign(.p16f, getExportedValue("dplyr", .p16f))
+}
+rm(.p16f)
+
 p16_sorted_on <- function(env = parent.frame()) {
   old <- gpu_sorted_min_rows(0L)
   withr::defer(gpu_sorted_min_rows(old), envir = env)
