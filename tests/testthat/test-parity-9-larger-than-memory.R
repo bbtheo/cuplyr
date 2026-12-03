@@ -141,3 +141,70 @@ test_that("arrange() of the whole large file and an eager read are classed error
     expect_equal(collect(tbl_gpu(data.frame(v = 1:3), lazy = TRUE) |> summarise(s = sum(v)))$s, 6L)
   })
 })
+
+# --- added after the first review ------------------------------------------------
+
+# Run `code` under a cap of `cap` bytes (smaller than the large file's).
+with_small_cap <- function(cap, code) {
+  withr::local_options(cuplyr.stream_budget = NULL)
+  withr::local_envvar(CUPLYR_STREAM_BUDGET = NA)
+  gpu_test_memory_cap(cap)
+  on.exit(gpu_test_memory_cap(0), add = TRUE)
+  if (!identical(as.numeric(gpu_test_memory_cap_state()$cap), as.numeric(cap))) {
+    stop("the memory cap is not installed; refusing to read the file")
+  }
+  force(code)
+}
+
+test_that("a file of long categorical strings larger than the cap streams (dictionary encoding)", {
+  skip_if_no_gpu()
+  skip_if_not_installed("duckdb")
+  skip_if_not_installed("DBI")
+  i <- seq_len(2e6)
+  labels <- paste0(strrep("x", 95L), "-", letters[1:8])
+  df <- data.frame(k = labels[(i %% 8L) + 1L], v = i %% 1000L, stringsAsFactors = FALSE)
+  dir <- tempfile("stream9-str-", tmpdir = normalizePath(testthat::test_path("..", "..")))
+  dir.create(dir)
+  withr::defer(unlink(dir, recursive = TRUE))
+  path <- file.path(dir, "strings.parquet")
+  con <- DBI::dbConnect(duckdb::duckdb())
+  duckdb::duckdb_register(con, "s9", df)
+  DBI::dbExecute(con, sprintf(
+    "COPY s9 TO '%s' (FORMAT PARQUET, ROW_GROUP_SIZE 100000, COMPRESSION 'snappy')", path))
+  duckdb::duckdb_unregister(con, "s9")
+  DBI::dbDisconnect(con, shutdown = TRUE)
+  query <- function(tb) tb |> group_by(k) |> summarise(n = n(), m = mean(v))
+  want <- oracle_normalize(query(tibble::as_tibble(df)))
+  rm(df)
+
+  # ~210 MB decoded against a 64 MB cap
+  with_small_cap(64 * 1024^2, {
+    stream_last_run(reset = TRUE)
+    got <- oracle_normalize(collect(query(read_parquet_gpu(path, lazy = TRUE))))
+    expect_gt(stream_last_run()$chunks %||% 0L, 2L)
+    expect_equal(got, want)
+    oracle_expect_exact(got, want)
+  })
+})
+
+test_that("a file that fits the memory is read whole by any plan, at the default budget", {
+  skip_if_no_gpu()
+  i <- seq_len(5.6e6)
+  df <- data.frame(a = i %% 100L, x = (i %% 1000L) / 8)
+  dir <- tempfile("stream9-fit-", tmpdir = normalizePath(testthat::test_path("..", "..")))
+  dir.create(dir)
+  withr::defer(unlink(dir, recursive = TRUE))
+  path <- file.path(dir, "fits.parquet")
+  write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path, row_group_size = 5e5)
+  gc()
+  gpu_gc()
+
+  # ~68 MB on the device against a 128 MB cap
+  with_small_cap(128 * 1024^2, {
+    got <- collect(read_parquet_gpu(path, lazy = TRUE))
+    expect_equal(nrow(got), nrow(df))
+    expect_equal(oracle_normalize(got), oracle_normalize(df))
+    got <- collect(read_parquet_gpu(path, lazy = TRUE) |> filter(a < 20L))
+    expect_equal(nrow(got), sum(df$a < 20L))
+  })
+})

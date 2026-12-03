@@ -470,3 +470,95 @@ test_that("cuplyr.stream_budget: Inf never streams, the environment variable wor
   opts <- cuplyr_options()
   expect_true("cuplyr.stream_budget" %in% opts$option)
 })
+
+# --- added after the first review ------------------------------------------------
+
+test_that("a plan whose scan fits the budget is never refused, whatever its shape", {
+  skip_if_no_gpu()
+  i <- seq_len(20000L)
+  df <- data.frame(id = i, g = (i * 7L) %% 13L, x = (i %% 101L) / 4)
+  # ~320 KB on the device: between half and all of a 400 KB budget
+  budget <- 400 * 1024
+  for (pipeline in list(
+    function(tb) tb,
+    function(tb) tb |> filter(id %% 2L == 0L),
+    function(tb) tb |> arrange(desc(x), id),
+    function(tb) tb |> mutate(x2 = x * 2) |> head(7),
+    function(tb) tb |> group_by(g) |> summarise(n = n(), s = sum(x))
+  )) {
+    expect_stream_same_as_dplyr(df, pipeline, stream = FALSE, budget = budget)
+  }
+  # and an eager read of it is accepted
+  path <- st9_write(df)
+  withr::local_options(cuplyr.stream_budget = budget)
+  expect_equal(oracle_normalize(collect(read_parquet_gpu(path, lazy = FALSE))),
+               oracle_normalize(df))
+})
+
+test_that("dictionary-encoded strings are sized by what they decode to", {
+  skip_if_no_gpu()
+  i <- seq_len(20000L)
+  labels <- paste0(strrep("x", 95L), "-", letters[1:8])
+  df <- data.frame(k = labels[(i %% 8L) + 1L], v = i %% 1000L, stringsAsFactors = FALSE)
+  # ~2 MB decoded; the footer's sizes are a few KB
+  run <- expect_stream_same_as_dplyr(df, budget = 512 * 1024, function(tb) {
+    tb |> group_by(k) |> summarise(n = n(), m = mean(v))
+  })
+  expect_gt(run$chunks %||% 0L, 2L)
+})
+
+test_that("head() and slice_head() of a streamed row-local chain", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  expect_stream_same_as_dplyr(df, function(tb) tb |> filter(id %% 2L == 0L) |> head(5))
+  expect_stream_same_as_dplyr(df, function(tb) tb |> mutate(x2 = x + 1) |> slice_head(n = 3))
+  expect_stream_same_as_dplyr(df, function(tb) tb |> filter(id > 19990L) |> head(20))
+})
+
+test_that("a filter on a grouped table that reads no group streams", {
+  skip_if_no_gpu()
+  expect_stream_same_as_dplyr(st9_df(), function(tb) {
+    tb |> group_by(g) |> filter(x > 1, !is.na(y)) |> summarise(n = n(), s = sum(x))
+  })
+})
+
+test_that("summaries that run at the verb name summarise() when the data is too large", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  df$f <- factor(c("lo", "mid", "hi")[(df$id %% 3L) + 1L], levels = c("hi", "mid", "lo", "unused"))
+  path <- st9_write(df)
+  withr::local_options(cuplyr.stream_budget = st9_budget)
+  q <- function() read_parquet_gpu(path, lazy = TRUE)
+  # (the condition's `verb` field names the verb that needs the whole table)
+  # an integer sum() runs at the verb; median() can't be merged
+  cnd <- expect_error(collect(q() |> group_by(g) |> summarise(s = sum(y), md = median(x))),
+                      class = "cuplyr_error_stream_too_large")
+  expect_identical(cnd$verb, "summarise()")
+  # .drop = FALSE with a factor key computes its input at the verb
+  cnd <- expect_error(collect(q() |> group_by(f, .drop = FALSE) |> summarise(n = n())),
+                      class = "cuplyr_error_stream_too_large")
+  expect_identical(cnd$verb, "summarise()")
+  # the same summary as a lazy node
+  cnd <- expect_error(collect(q() |> group_by(g) |> summarise(md = median(x))),
+                      class = "cuplyr_error_stream_too_large")
+  expect_identical(cnd$verb, "summarise()")
+})
+
+test_that("explain() says stream exactly when the plan streams", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  path <- st9_write(df)
+  withr::local_options(cuplyr.stream_budget = 128 * 1024)
+  plans <- list(
+    small_projection = function() read_parquet_gpu(path, lazy = TRUE) |> select(b) |> filter(b),
+    summary = function() read_parquet_gpu(path, lazy = TRUE) |> group_by(g) |> summarise(n = n()),
+    filter_only = function() read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 500L == 0L)
+  )
+  for (nm in names(plans)) {
+    says <- grepl("stream", paste(capture.output(explain(plans[[nm]]())), collapse = "\n"),
+                  ignore.case = TRUE)
+    stream_last_run(reset = TRUE)
+    collect(plans[[nm]]())
+    expect_identical(says, !is.null(stream_last_run()), info = nm)
+  }
+})
