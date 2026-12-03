@@ -614,3 +614,31 @@ test_that("a warning of a streamed step is given once, as dplyr gives it", {
     expect_length(got$msgs, length(want$msgs))
   }
 })
+
+# --- added after the third review ------------------------------------------------
+
+test_that("a long outlier in a dictionary string column doesn't refuse a file that fits", {
+  skip_if_no_gpu()
+  n <- 20000L
+  s <- rep("a", n)
+  s[seq(1L, n, by = 5000L)] <- strrep("z", 300L)
+  df <- data.frame(id = seq_len(n), x = (seq_len(n) %% 977L) / 3, s = s, stringsAsFactors = FALSE)
+  # ~340 KB on the device; counting every value of `s` at 300 bytes gives ~6 MB
+  budget <- 1024 * 1024
+  expect_stream_same_as_dplyr(df, function(tb) tb, stream = FALSE, budget = budget)
+  expect_stream_same_as_dplyr(df, function(tb) tb |> arrange(desc(x), id), stream = FALSE,
+                              budget = budget)
+  expect_stream_same_as_dplyr(df, function(tb) tb |> group_by(s) |> summarise(n = n(), m = mean(x)),
+                              stream = FALSE, budget = budget)
+})
+
+test_that("a filter whose statistics skip every row group gives dplyr's empty summary", {
+  skip_if_no_gpu()
+  df <- st9_df()
+  expect_stream_same_as_dplyr(df, stream = FALSE, function(tb) {
+    tb |> filter(id < 0L) |> summarise(mn = min(x), n = n(), s = sum(y))
+  })
+  expect_stream_same_as_dplyr(df, stream = FALSE, function(tb) {
+    tb |> filter(id < 0L) |> group_by(g) |> summarise(n = n(), m = mean(x))
+  })
+})

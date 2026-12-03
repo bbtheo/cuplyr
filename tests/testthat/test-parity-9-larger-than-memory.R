@@ -234,3 +234,53 @@ test_that("an out-of-memory error that isn't the scan's stays an out-of-memory e
     )
   })
 })
+
+# --- added after the third review ------------------------------------------------
+
+test_that("memory held by tables R hasn't collected yet doesn't refuse a plan that fits", {
+  skip_if_no_gpu()
+  i <- seq_len(3.5e6)
+  df <- data.frame(a = i, x = i / 7)
+  dir <- tempfile("stream9-gc-", tmpdir = normalizePath(testthat::test_path("..", "..")))
+  dir.create(dir)
+  withr::defer(unlink(dir, recursive = TRUE))
+  path <- file.path(dir, "gc.parquet")
+  write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path, row_group_size = 5e5)
+  gc()
+  gpu_gc()
+
+  # ~41 MB to read under a 128 MB cap, after a 96 MB table that nothing refers to
+  with_small_cap(128 * 1024^2, {
+    make_garbage <- function() {
+      junk <- tbl_gpu(data.frame(v = as.double(seq_len(1.2e7))), lazy = FALSE)
+      NULL
+    }
+    make_garbage()
+    got <- collect(read_parquet_gpu(path, lazy = TRUE))
+    expect_equal(oracle_normalize(got), oracle_normalize(df))
+    make_garbage()
+    got <- collect(read_parquet_gpu(path, lazy = FALSE))
+    expect_equal(nrow(got), nrow(df))
+  })
+})
+
+test_that("a long outlier in a dictionary string column doesn't refuse a file that fits the cap", {
+  skip_if_no_gpu()
+  n <- 3e6
+  s <- rep("a", n)
+  s[seq(1, n, by = 5e5)] <- strrep("z", 300L)
+  df <- data.frame(id = seq_len(n), x = (seq_len(n) %% 977L) / 3, s = s, stringsAsFactors = FALSE)
+  dir <- tempfile("stream9-outlier-", tmpdir = normalizePath(testthat::test_path("..", "..")))
+  dir.create(dir)
+  withr::defer(unlink(dir, recursive = TRUE))
+  path <- file.path(dir, "outlier.parquet")
+  write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path, row_group_size = 5e5)
+  gc()
+  gpu_gc()
+
+  # ~50 MB on the device against a 128 MB cap
+  with_small_cap(128 * 1024^2, {
+    got <- collect(read_parquet_gpu(path, lazy = TRUE))
+    expect_equal(oracle_normalize(got), oracle_normalize(df))
+  })
+})
