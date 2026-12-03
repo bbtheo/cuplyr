@@ -216,24 +216,27 @@ test_that("chunks the filter empties contribute nothing", {
   })
 })
 
+# (`id * 2L < 0L` can't be pushed to the reader, so every row group is read
+# and every chunk comes back empty; `id < 0L` would let the reader skip them all
+# by their statistics, and then nothing streams)
 test_that("a filter that removes every row: ungrouped and grouped", {
   skip_if_no_gpu()
   df <- st9_df()
   expect_stream_same_as_dplyr(df, function(tb) {
     tb |>
-      filter(id < 0L) |>
+      filter(id * 2L < 0L) |>
       summarise(n = n(), s = sum(x), m = mean(x), a = any(b), al = all(b),
                 nb = sum(b))
   })
   expect_stream_same_as_dplyr(df, function(tb) {
     tb |>
-      filter(id < 0L) |>
+      filter(id * 2L < 0L) |>
       group_by(g) |>
       summarise(n = n(), s = sum(x), m = mean(x), mn = min(z), a = any(b))
   })
   # dplyr's Inf and warning for min() of nothing
   expect_stream_same_as_dplyr(df, function(tb) {
-    tb |> filter(id < 0L) |> summarise(mn = min(x), n = n())
+    tb |> filter(id * 2L < 0L) |> summarise(mn = min(x), n = n())
   })
 })
 
@@ -520,8 +523,9 @@ test_that("head() and slice_head() of a streamed row-local chain", {
                                      function(tb) tb |> mutate(x2 = x + 1) |> slice_head(n = 3))
   expect_false(is.null(run))
   expect_lt(run$rows_read %||% Inf, nrow(df))
-  # the rows are in the last row group
-  expect_stream_same_as_dplyr(df, function(tb) tb |> filter(id > 19990L) |> head(20))
+  # the rows are in the last row group (a filter the reader can't push, so it
+  # reads every row group to find them)
+  expect_stream_same_as_dplyr(df, function(tb) tb |> filter(id * 2L > 39980L) |> head(20))
 })
 
 test_that("a filter on a grouped table that reads no group streams", {
