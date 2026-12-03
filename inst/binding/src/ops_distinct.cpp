@@ -18,6 +18,7 @@
 
 #include "gpu_table.hpp"
 #include "cuda_utils.hpp"
+#include "sorted_path.hpp"
 
 #include <cudf/stream_compaction.hpp>
 #include <cudf/table/table.hpp>
@@ -49,6 +50,20 @@ SEXP gpu_distinct(SEXP xptr, IntegerVector key_indices) {
                        idx, view.num_columns());
         }
         keys.push_back(static_cast<cudf::size_type>(idx));
+    }
+
+    // #16: key rows already ascending (NA last) put equal key tuples next to
+    // each other, so the first row of each run is dplyr's first occurrence, in
+    // input order. Float keys keep stable_distinct() (NaN/NA equality rules).
+    {
+        std::vector<cudf::column_view> key_views;
+        key_views.reserve(keys.size());
+        for (auto k : keys) key_views.push_back(view.column(k));
+        if (sorted_path::check_ascending(cudf::table_view(key_views))) {
+            sorted_path::hit(sorted_path::Site::Distinct);
+            return make_gpu_table_xptr(cudf::unique(
+                view, keys, cudf::duplicate_keep_option::KEEP_FIRST, cudf::null_equality::EQUAL));
+        }
     }
 
     std::unique_ptr<cudf::table> result = cudf::stable_distinct(

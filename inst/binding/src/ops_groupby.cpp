@@ -5,6 +5,7 @@
 #include "int_sum.hpp"
 #include "zero_sign.hpp"
 #include "ts_agg.hpp"
+#include "sorted_path.hpp"
 
 #include <variant>  // libcudf 26.10's ast/expressions.hpp uses std::variant without including it
 #include <cudf/aggregation.hpp>
@@ -1092,6 +1093,18 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
                     rmm::device_buffer{},
                     0
                 ));
+            } else if (classify_agg(agg_type) == AggKind::NUNIQUE &&
+                       sorted_path::check_ascending(cudf::table_view({col}))) {
+                // #16: a sorted column's distinct count is its number of runs
+                // (non-floating only). Nulls sort last, so one run of them;
+                // na.rm = TRUE leaves it out, like the groupby's EXCLUDE.
+                sorted_path::hit(sorted_path::Site::NDistinct);
+                cudf::null_policy np = static_cast<bool>(na_rm[i])
+                    ? cudf::null_policy::EXCLUDE : cudf::null_policy::INCLUDE;
+                int32_t runs = static_cast<int32_t>(
+                    cudf::unique_count(col, np, cudf::nan_policy::NAN_IS_VALID));
+                result_columns.push_back(cudf::make_column_from_scalar(
+                    cudf::numeric_scalar<int32_t>(runs, true), 1));
             } else {
                 cudf::groupby::groupby& gb = whole_table_groupby();
 
@@ -1238,6 +1251,15 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
     }
     cudf::table_view keys_table(keys_views);
 
+    // #16: keys already ascending (NA last) are what the groupby would sort
+    // them into: tell it so (sorted::YES), and the result comes out in dplyr's
+    // group order, which is also first appearance, so both reorders below
+    // (F33's key sort, #50's first-row sort) are skipped. Float keys keep the
+    // hash route (NaN/NA equality differs from the sort order's ties).
+    const bool sorted_route = sorted_path::check_ascending(keys_table);
+    if (sorted_route) sorted_path::hit(sorted_path::Site::Summarise);
+    const bool first_row_req = order_by_first_row && !sorted_route;
+
     // null_policy::INCLUDE: see the comment on the other groupby::groupby
     // construction above -- dplyr's group_by()/summarise() always treats
     // NA as its own group; cudf's default (null_policy::EXCLUDE) would
@@ -1248,7 +1270,12 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
     // F124: the aggregations whose hit mask is a trailing column of `result`
     std::vector<int> mask_agg;
     {
-        auto gb_owner = std::make_unique<cudf::groupby::groupby>(keys_table, cudf::null_policy::INCLUDE);
+        auto gb_owner = sorted_route
+            ? std::make_unique<cudf::groupby::groupby>(
+                  keys_table, cudf::null_policy::INCLUDE, cudf::sorted::YES,
+                  std::vector<cudf::order>(num_groups, cudf::order::ASCENDING),
+                  std::vector<cudf::null_order>(num_groups, cudf::null_order::AFTER))
+            : std::make_unique<cudf::groupby::groupby>(keys_table, cudf::null_policy::INCLUDE);
         cudf::groupby::groupby& gb = *gb_owner;
 
         std::vector<cudf::groupby::aggregation_request> requests;
@@ -1409,7 +1436,7 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
         // (identity, NaN propagation, narrowing) sees it.
         std::unique_ptr<cudf::column> row_position;
         int first_request_idx = -1;
-        if (order_by_first_row) {
+        if (first_row_req) {
             row_position = cudf::sequence(view.num_rows(), cudf::numeric_scalar<int32_t>(0, true),
                                           cudf::numeric_scalar<int32_t>(1, true));
             cudf::groupby::aggregation_request first_req;
@@ -1544,8 +1571,8 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
             mask_agg.push_back(i);
             result_columns.push_back(std::move(hit_masks[i]));
         }
-        // last column: the first-row positions (order_by_first_row), dropped below
-        if (order_by_first_row) {
+        // last column: the first-row positions (first_row_req), dropped below
+        if (first_row_req) {
             result_columns.push_back(std::move(result_aggs[first_request_idx].results[0]));
         }
 
@@ -1559,7 +1586,7 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
     const cudf::size_type k = result->num_rows();
     std::vector<cudf::size_type> key_cols(num_groups);
     std::iota(key_cols.begin(), key_cols.end(), 0);
-    if (!first_order && k > 1) {
+    if (!first_order && k > 1 && !sorted_route) {
         std::vector<cudf::order> order(num_groups, cudf::order::ASCENDING);
         std::vector<cudf::null_order> nulls(num_groups, cudf::null_order::AFTER);
         auto idx = cudf::sorted_order(result->view().select(key_cols), order, nulls);
@@ -1570,7 +1597,7 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
     // #50: `result` carries the first-row position as its last column. Sort by
     // it (the positions are distinct), drop it, and gather keys + aggs (and the
     // F124 hit masks) only.
-    if (order_by_first_row) {
+    if (first_row_req) {
         auto cols = result->release();
         std::unique_ptr<cudf::column> idx;
         if (cols[0]->size() > 1) {

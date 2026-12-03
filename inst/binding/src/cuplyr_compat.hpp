@@ -12,6 +12,7 @@
 #include <cudf/column/column.hpp>
 #include <cudf/io/parquet.hpp>
 #include <cudf/join/filtered_join.hpp>
+#include <cudf/join/sort_merge_join.hpp>
 #include <cudf/stream_compaction.hpp>
 #include <cudf/strings/slice.hpp>
 #include <cudf/null_mask.hpp>
@@ -23,6 +24,8 @@
 #include <cudf/utilities/default_stream.hpp>
 
 #include <cuda_runtime.h>
+
+#include <rmm/device_uvector.hpp>
 
 #include <memory>
 #include <optional>
@@ -40,6 +43,7 @@
 // would need one macro per API.
 #if __has_include(<cudf/reduction/distinct_count.hpp>)
 #include <cudf/reduction/distinct_count.hpp>
+#include <cudf/reduction/unique_count.hpp>  // 26.10 moved unique_count() here too
 #define CUPLYR_CUDF_NEW_API 1
 #else
 #include <cudf/stream_compaction.hpp>
@@ -89,6 +93,27 @@ inline std::unique_ptr<cudf::table> apply_retention_mask(
   return cudf::apply_retention_mask(input, mask, stream, mr);
 #else
   return cudf::apply_boolean_mask(input, mask, stream, mr);
+#endif
+}
+
+// Sort-merge join maps of `left` against the right table `smj` was built on
+// (#16). 26.10 deprecated the is_left_sorted overloads (the argument is ignored
+// there); 26.02 has only those, and is told NO so it sorts `left` itself. Either
+// way the map order is not a documented contract: callers check it.
+using JoinMaps = std::pair<std::unique_ptr<rmm::device_uvector<cudf::size_type>>,
+                           std::unique_ptr<rmm::device_uvector<cudf::size_type>>>;
+inline JoinMaps sort_merge_inner_join(cudf::sort_merge_join& smj, cudf::table_view const& left) {
+#if CUPLYR_CUDF_NEW_API
+  return smj.inner_join(left);
+#else
+  return smj.inner_join(left, cudf::sorted::NO);
+#endif
+}
+inline JoinMaps sort_merge_left_join(cudf::sort_merge_join& smj, cudf::table_view const& left) {
+#if CUPLYR_CUDF_NEW_API
+  return smj.left_join(left);
+#else
+  return smj.left_join(left, cudf::sorted::NO);
 #endif
 }
 

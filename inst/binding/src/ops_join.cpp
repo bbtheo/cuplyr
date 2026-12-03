@@ -7,6 +7,7 @@
 #include "cuda_utils.hpp"
 #include "gpu_table.hpp"
 #include "expr_eval.hpp"
+#include "sorted_path.hpp"
 
 #if __has_include(<cudf/join/join.hpp>)
 #include <cudf/join/join.hpp>
@@ -410,6 +411,19 @@ std::pair<std::unique_ptr<cudf::column>, std::unique_ptr<cudf::column>> apply_mu
     return {std::move(cols[0]), std::move(cols[1])};
 }
 
+// #16: the equi keys of an inner/left join qualify for the sort-merge route
+// when no key column is floating (or nested) and the LEFT keys are already
+// ascending, nulls last: libcudf sorts what it is given, so the left side being
+// in order is what makes its matches come out in left-row order. Both tables
+// must have rows (an empty right side keeps today's route).
+bool sort_merge_route(const cudf::table_view& left_keys, const cudf::table_view& right_keys) {
+    if (right_keys.num_rows() == 0 || left_keys.num_rows() == 0) return false;
+    for (cudf::size_type i = 0; i < right_keys.num_columns(); ++i) {
+        if (!cuplyr::sorted_path::exact_key_type(right_keys.column(i))) return false;
+    }
+    return cuplyr::sorted_path::check_ascending(left_keys);
+}
+
 struct JoinBuildResult {
     std::unique_ptr<cudf::table> table;
     Rcpp::List diag;
@@ -436,7 +450,8 @@ JoinBuildResult build_join_result(
     const std::vector<cudf::size_type>& left_key_cols = {},
     const std::vector<cudf::size_type>& right_key_cols = {},
     const std::string& multiple = "all",
-    bool reclassify_excess = false) {
+    bool reclassify_excess = false,
+    bool maps_from_smj = false) {
 
     auto stream = cudf::get_default_stream();
     auto mr = rmm::mr::get_current_device_resource_ref();
@@ -459,13 +474,21 @@ JoinBuildResult build_join_result(
     // strictly after every real left index).
     cudf::table_view map_tbl({left_map_view, right_map_view});
     std::vector<cudf::order> order_cols = {cudf::order::ASCENDING, cudf::order::ASCENDING};
-    auto order = cudf::stable_sorted_order(map_tbl, order_cols);
-    auto sorted_maps = cudf::gather(map_tbl, order->view(),
-                                    cudf::out_of_bounds_policy::DONT_CHECK,
-                                    stream, mr);
-    auto sorted_view = sorted_maps->view();
-    left_map_view = sorted_view.column(0);
-    right_map_view = sorted_view.column(1);
+    // #16: a sort-merge join's map order is not documented, so it is checked,
+    // not assumed; a map already in (left, right) order is what the stable
+    // sort would return.
+    const bool maps_in_order = maps_from_smj && map_tbl.num_rows() > 0 &&
+                               cudf::is_sorted(map_tbl, order_cols, {});
+    std::unique_ptr<cudf::table> sorted_maps;
+    if (!maps_in_order) {
+        auto order = cudf::stable_sorted_order(map_tbl, order_cols);
+        sorted_maps = cudf::gather(map_tbl, order->view(),
+                                   cudf::out_of_bounds_policy::DONT_CHECK,
+                                   stream, mr);
+        auto sorted_view = sorted_maps->view();
+        left_map_view = sorted_view.column(0);
+        right_map_view = sorted_view.column(1);
+    }
 
     // Step 3.5 (Phase 7 J5): multiple= filtering, on the now-sorted maps
     // (see apply_multiple_filter()'s own comment for the grouping/
@@ -620,8 +643,17 @@ SEXP gpu_left_join(SEXP xptr_left,
 
     auto null_equality = nulls_equal ? cudf::null_equality::EQUAL
                                      : cudf::null_equality::UNEQUAL;
-    auto [left_map, right_map] = cudf::left_join(
-        left_key_view, right_key_view, null_equality);
+    const bool smj = sort_merge_route(left_key_view, right_key_view);
+    cuplyr::JoinMaps maps;
+    if (smj) {
+        cuplyr::sorted_path::hit(cuplyr::sorted_path::Site::Join);
+        cudf::sort_merge_join merge(right_key_view, cudf::sorted::NO, null_equality);
+        maps = cuplyr::sort_merge_left_join(merge, left_key_view);
+    } else {
+        maps = cudf::left_join(left_key_view, right_key_view, null_equality);
+    }
+    auto& left_map = maps.first;
+    auto& right_map = maps.second;
 
     auto right_keep = compute_right_keep_cols(right_view, right_drop);
     // reclassify_excess = false: left_join never surfaces a capped-out
@@ -631,7 +663,7 @@ SEXP gpu_left_join(SEXP xptr_left,
     auto build = build_join_result(left_view, right_view,
                                    map_as_column_view(*left_map),
                                    map_as_column_view(*right_map),
-                                   right_keep, {}, {}, multiple, false);
+                                   right_keep, {}, {}, multiple, false, smj);
 
     return wrap_join_build_result(std::move(build));
 }
@@ -662,8 +694,17 @@ SEXP gpu_inner_join(SEXP xptr_left,
 
     auto null_equality = nulls_equal ? cudf::null_equality::EQUAL
                                      : cudf::null_equality::UNEQUAL;
-    auto [left_map, right_map] = cudf::inner_join(
-        left_key_view, right_key_view, null_equality);
+    const bool smj = sort_merge_route(left_key_view, right_key_view);
+    cuplyr::JoinMaps maps;
+    if (smj) {
+        cuplyr::sorted_path::hit(cuplyr::sorted_path::Site::Join);
+        cudf::sort_merge_join merge(right_key_view, cudf::sorted::NO, null_equality);
+        maps = cuplyr::sort_merge_inner_join(merge, left_key_view);
+    } else {
+        maps = cudf::inner_join(left_key_view, right_key_view, null_equality);
+    }
+    auto& left_map = maps.first;
+    auto& right_map = maps.second;
 
     auto right_keep = compute_right_keep_cols(right_view, right_drop);
     // reclassify_excess = false: same rationale as gpu_left_join() above --
@@ -672,7 +713,7 @@ SEXP gpu_inner_join(SEXP xptr_left,
     auto build = build_join_result(left_view, right_view,
                                    map_as_column_view(*left_map),
                                    map_as_column_view(*right_map),
-                                   right_keep, {}, {}, multiple, false);
+                                   right_keep, {}, {}, multiple, false, smj);
 
     return wrap_join_build_result(std::move(build));
 }

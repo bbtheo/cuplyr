@@ -1,5 +1,13 @@
 # cuplyr (development version)
 
+* `arrange()`, grouped `summarise()`, `distinct()`, ungrouped `n_distinct()`,
+  grouped windows (`mutate()`/`filter()` on a grouped table) and inner and left
+  joins are faster on data that is already in order, for tables of 100000 rows
+  or more: each checks on the GPU whether the rows it would sort are already
+  sorted and skips the sort (or uses a sort-based group-by, `unique()`,
+  `unique_count()` or a sort-merge join). Results and row order are unchanged;
+  double keys use the same routes as before for everything but `arrange()` and
+  windows (#16).
 * `install_cuplyr()` is deprecated and will be removed in 0.4.0. Use
   `install.packages("cuplyr")` and then `cuplyr_install()`.
   `install_cuplyr()`'s `method` and `configure_args` arguments are replaced by
