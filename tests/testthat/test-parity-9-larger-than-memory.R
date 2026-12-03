@@ -377,10 +377,11 @@ test_that("an out-of-memory error above streamed scans doesn't stream them again
   b <- big9_b3()
   with_small_cap(128 * 1024^2, {
     q <- function() read_parquet_gpu(b$path, lazy = TRUE)
-    # two streamed summaries of 20,000 groups each (key 0 or 1), joined on the
+    # two streamed summaries of 20,000 groups each (key 0 or 1; double columns
+    # only, so neither runs at the verb), joined on the
     # key: 2e8 rows, far more than the cap
     a <- q() |> mutate(key = id %% 2L, m = id %% 20000L) |> group_by(key, m) |>
-      summarise(s = sum(x), mk = max(k), .groups = "drop")
+      summarise(s = sum(x), mk = max(x), .groups = "drop")
     z <- q() |> mutate(key = id %% 2L, j = id %% 20000L) |> group_by(key, j) |>
       summarise(t = sum(x), .groups = "drop")
     stream_last_run(reset = TRUE)
