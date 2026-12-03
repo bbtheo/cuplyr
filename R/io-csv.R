@@ -264,7 +264,11 @@ csv_check_tail <- function(con, size, start, delim, quote, path) {
   # The scan is O(file) in R and csv_head() runs for every read of the file (and
   # again at collect), so its answer is kept per file version.
   info <- file.info(path, extra_cols = FALSE)
-  stamp <- list(size = size, mtime = as.numeric(info$mtime), start = start, delim = delim, quote = quote)
+  # ctime moves on every write, rename and utime, and user tools can't set it, so a
+  # same-size rewrite with its mtime put back still misses the cache; the clock's
+  # granularity is the limit (two writes inside one tick of it read the same).
+  stamp <- list(size = size, mtime = as.numeric(info$mtime), ctime = as.numeric(info$ctime),
+                start = start, delim = delim, quote = quote)
   hit <- csv_state$tails[[path]]
   opens <- if (!is.null(hit) && identical(hit$stamp, stamp)) hit$opens else csv_tail_opens_field(con, size, start, delim, quote)
   if (is.na(opens)) {
@@ -754,7 +758,7 @@ csv_last_read <- function(reset = FALSE) {
 #' `col_types` names a column the file doesn't have), `_schema_changed` and
 #' `_invalid` (libcudf could not read the file). A wrong argument is a plain
 #' `cuplyr_error_csv`. Running out of GPU memory is `cuplyr_error_gpu_oom`;
-#' a sticky CUDA error (restart R) is `cuplyr_error_gpu_fatal`.
+#' a sticky CUDA error (restart R; see [gpu_gc()]) is `cuplyr_error_gpu_fatal`.
 #'
 #' @seealso [read_parquet_gpu()], [tbl_gpu()], [collect.tbl_gpu()]
 #' @export
@@ -822,17 +826,20 @@ read_csv_gpu <- function(path, columns = NULL, col_types = NULL, col_names = TRU
 
   wrap_gpu_call("read_csv", {
     scan <- csv_make_scan(path, columns, declared, col_names, opts, guess_max)
-    # No header and no rows: readr's table has no columns either (0 x 0)
+    # No header and no rows: readr's table has no columns either (0 x 0). The table
+    # is the value of this expression, not a return(): a non-local return would
+    # close the step scope with nothing kept and release it.
     if (!isTRUE(col_names) && !is.character(col_names) && n_max == 0) {
-      return(tbl_gpu(tibble::tibble(), lazy = identical(mode, "lazy")))
-    }
-    schema <- scan$schema
-    scan$schema <- NULL
-    if (identical(mode, "lazy")) {
-      new_tbl_gpu(ptr = NULL, schema = schema, lazy_ops = ast_source(schema, scan = scan),
-                  exec_mode = "lazy")
+      tbl_gpu(tibble::tibble(), lazy = identical(mode, "lazy"))
     } else {
-      new_tbl_gpu(ptr = lower_scan(scan, schema), schema = schema, exec_mode = "eager")
+      schema <- scan$schema
+      scan$schema <- NULL
+      if (identical(mode, "lazy")) {
+        new_tbl_gpu(ptr = NULL, schema = schema, lazy_ops = ast_source(schema, scan = scan),
+                    exec_mode = "lazy")
+      } else {
+        new_tbl_gpu(ptr = lower_scan(scan, schema), schema = schema, exec_mode = "eager")
+      }
     }
   })
 }
