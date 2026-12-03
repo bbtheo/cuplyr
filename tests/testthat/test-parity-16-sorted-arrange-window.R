@@ -5,14 +5,23 @@
 # whether the rows an operation would sort are already in that order, and if
 # so skips the sort. There is no "sorted" flag on the table: the check reads
 # the data each time, so it can't go stale. Tables with fewer rows than a
-# threshold skip the check (a kernel launch costs more than it saves there).
+# per-route threshold skip the check (below it the check costs more than it
+# saves; each route's default is measured).
 #
 # Two internal hooks make the fast paths testable:
-#   gpu_sorted_min_rows(n)  sets the row threshold to `n` and returns the
-#                           previous value; `NA` only reads it.
+#   gpu_sorted_min_rows(n)  the row thresholds, a named integer vector with one
+#                           entry per route ("arrange", "window", "summarise",
+#                           "distinct", "n_distinct"; more entries are allowed).
+#                           `n` NA reads them; a single number sets every
+#                           route's threshold; a named vector sets those
+#                           routes. Returns the thresholds as they were, so
+#                           passing the result back restores them.
 #   gpu_sorted_hits()       named counts of how often each fast path ran in
 #                           this process: "arrange", "window", "summarise",
-#                           "distinct", "n_distinct", "join".
+#                           "distinct", "n_distinct".
+# (Round 1 of #16 also tried a sort-merge join for sorted join keys; it was
+# measured slower than the hash join on realistic shapes and dropped. The join
+# tests in part 2 keep checking results on sorted keys.)
 #
 # This file: arrange() (a stable sort of rows already in order is the
 # identity) and grouped window functions (mutate()/filter() on a grouped
@@ -68,32 +77,75 @@ p16_sorted_df <- function(n = 40L) {
 test_that("gpu_sorted_hits() names every fast path", {
   skip_if_no_gpu()
   h <- gpu_sorted_hits()
-  expect_setequal(names(h), c("arrange", "window", "summarise", "distinct", "n_distinct", "join"))
+  expect_setequal(names(h), c("arrange", "window", "summarise", "distinct", "n_distinct"))
   expect_true(all(h >= 0))
 })
 
-test_that("gpu_sorted_min_rows() sets the threshold and returns the old one", {
+test_that("gpu_sorted_min_rows() reads, sets and restores the thresholds", {
   skip_if_no_gpu()
   old <- gpu_sorted_min_rows(NA_integer_)
   withr::defer(gpu_sorted_min_rows(old))
-  # the default keeps small tables off the check (F110's per-call cost)
-  expect_gt(old, 1000)
+  expect_true(all(c("arrange", "window", "summarise", "distinct", "n_distinct") %in% names(old)))
+  # the defaults keep small tables off the check (F110's per-call cost)
+  expect_true(all(old > 1000))
+  # one number sets every route; the old values come back
   expect_equal(gpu_sorted_min_rows(5L), old)
-  expect_equal(gpu_sorted_min_rows(NA_integer_), 5L)
+  now <- gpu_sorted_min_rows(NA_integer_)
+  expect_equal(names(now), names(old))
+  expect_true(all(now == 5L))
   g <- tbl_gpu(data.frame(x = 1:10), lazy = FALSE)
   expect_equal(p16_hits("arrange", collect(arrange(g, x))), 1)
   gpu_sorted_min_rows(11L)
   expect_equal(p16_hits("arrange", collect(arrange(g, x))), 0)
+  # a named vector sets only those routes
+  gpu_sorted_min_rows(c(arrange = 5L))
+  now <- gpu_sorted_min_rows(NA_integer_)
+  expect_equal(now[["arrange"]], 5L)
+  expect_equal(now[["summarise"]], 11L)
+  expect_equal(p16_hits("arrange", collect(arrange(g, x))), 1)
+  expect_equal(p16_hits("summarise", collect(count(g, x))), 0)
+  # passing the old vector back restores every value
+  gpu_sorted_min_rows(old)
+  expect_equal(gpu_sorted_min_rows(NA_integer_), old)
 })
 
-test_that("a table below the default threshold never runs the check", {
+test_that("a table below the default thresholds never runs the check", {
   skip_if_no_gpu()
   old <- gpu_sorted_min_rows(NA_integer_)
   g <- tbl_gpu(data.frame(x = 1:10, y = 10:1), lazy = FALSE)
   expect_equal(p16_hits("arrange", collect(arrange(g, x))), 0)
   expect_equal(p16_hits("summarise", collect(summarise(group_by(g, x), s = sum(y)))), 0)
   expect_equal(p16_hits("distinct", collect(distinct(g, x))), 0)
+  expect_equal(p16_hits("n_distinct", collect(summarise(g, d = n_distinct(x)))), 0)
+  expect_equal(p16_hits("window", collect(mutate(group_by(g, x), c = cumsum(y)))), 0)
   expect_equal(gpu_sorted_min_rows(NA_integer_), old)
+})
+
+test_that("at the default thresholds a large sorted table takes the grouped routes", {
+  skip_if_no_gpu()
+  # 3e5 rows, sorted by k (NA last), duplicated keys; a few MB on the device
+  n <- 3e5L
+  set.seed(1616)
+  k <- sort(sample.int(5000L, n, TRUE))
+  k[(n - 99L):n] <- NA_integer_
+  df <- data.frame(k = k, v = round(runif(n), 3), s = sprintf("k%05d", k))
+  for (lazy in c(FALSE, TRUE)) {
+    run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr
+    expect_gte(p16_hits("summarise", run(df, function(d) {
+      summarise(group_by(d, k), sv = sum(v), n = n(), .groups = "drop")
+    })), 1)
+    expect_gte(p16_hits("window", run(df, function(d) {
+      mutate(group_by(d, k), cs = cumsum(v), r = row_number()) |> ungroup() |> filter(r <= 2L)
+    })), 1)
+    expect_gte(p16_hits("n_distinct", run(df, function(d) {
+      summarise(d, a = n_distinct(k), b = n_distinct(s), c = n_distinct(k, na.rm = TRUE))
+    })), 1)
+    # whichever route the thresholds pick for these, the result is dplyr's
+    run(df, function(d) arrange(d, k, s))
+    run(df, function(d) distinct(d, k, .keep_all = TRUE))
+    run(df[sample.int(n), ], function(d) arrange(d, k))
+    run(df[sample.int(n), ], function(d) summarise(group_by(d, k), sv = sum(v)))
+  }
 })
 
 # ---------------------------------------------------------------------------
@@ -209,6 +261,17 @@ test_that("grouped arrange(.by_group = TRUE) skips the sort when groups and keys
   # .by_group = FALSE sorts by w alone
   pipe2 <- function(d) arrange(group_by(d, k), w)
   expect_true(all(p16_both(df, pipe2, "arrange") == 0))
+})
+
+test_that("arrange() and grouped windows on an all-NA key", {
+  skip_if_no_gpu()
+  p16_sorted_on()
+  df <- data.frame(k = rep(NA_integer_, 6), s = rep(NA_character_, 6), v = c(3, 1, 2, 6, 5, 4))
+  expect_true(all(p16_both(df, function(d) arrange(d, k), "arrange") == 1))
+  expect_true(all(p16_both(df, function(d) arrange(d, desc(s), v), "arrange") == 0))
+  expect_true(all(p16_both(df, function(d) mutate(group_by(d, k), cs = cumsum(v)), "window") >= 1))
+  expect_same_as_dplyr(df, function(d) mutate(group_by(d, s), r = row_number(v), lg = lag(v)))
+  expect_same_as_dplyr_lazy(df, function(d) mutate(group_by(d, s), r = row_number(v), lg = lag(v)))
 })
 
 test_that("arrange() on 0 and 1 rows", {
