@@ -526,13 +526,14 @@ opt_render <- function(x) {
 #'   [read_parquet_gpu()].
 #' * `cuplyr.stream_budget` (`CUPLYR_STREAM_BUDGET`): the bytes of GPU memory
 #'   one lazy parquet plan may use, 0 or more, or `Inf`. A plan over a parquet
-#'   file whose columns need more than that is run in chunks of row groups
-#'   instead of being read whole, and so is a summary or `head()` of one that
-#'   needs more than half of it (see "Files larger than GPU memory" in
-#'   [read_parquet_gpu()]); a result or a table read whole that can't fit is an
-#'   error of class `cuplyr_error_stream_too_large`. `Inf` never streams and
-#'   never refuses. Unset (the default): the memory cuplyr can allocate when the
-#'   plan runs.
+#'   file whose columns (over the row groups its filter keeps) are estimated to
+#'   need more than that is run in chunks of row groups instead of being read
+#'   whole, and so is a summary or `head()` of one that needs more than half of
+#'   it (see "Files larger than GPU memory" in [read_parquet_gpu()]); for a plan
+#'   over the budget, a result or a table read whole that can't fit is an error
+#'   of class `cuplyr_error_stream_too_large`. `Inf` never streams and never
+#'   refuses. Unset (the default): the memory cuplyr can allocate when the plan
+#'   runs.
 #' * `cuplyr.roll_median` (`CUPLYR_ROLL_MEDIAN`): `"exact"` (the default) or
 #'   `"frollmedian"`, the engine of [roll_median()].
 #'

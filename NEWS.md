@@ -8,18 +8,23 @@
   `count()` of `n()`, `sum()`, `mean()`, `min()`, `max()`, `any()` and `all()`
   is combined across the chunks with the result, group order and warnings of a
   read in one piece (including an integer `sum()` that overflows only across
-  chunks), and a `head()` stops reading once it has its rows. A file that fits
-  is never refused: it is read in one piece, as before, and runs in chunks only
-  for a summary or `head()` that takes more than half of the budget. A plan that
-  ran out of memory in one piece is run again in chunks. `explain()` says when a
-  scan streams. A step that needs the whole table (`arrange()`, joins, window
-  functions, `median()`, ...) runs on the chunked part's result; for a file that
-  does not fit, a result larger than a quarter of the budget fails with the new
-  error class `cuplyr_error_stream_too_large` naming the verb. So does a table
-  read in one piece anywhere in a plan (a self-join, a CPU step's input) and an
-  eager `read_parquet_gpu(lazy = FALSE)` whose columns do not fit. Reading the
-  next chunk while the current one is computed is not done yet. See "Files
-  larger than GPU memory" in `?read_parquet_gpu` and `vignette("memory")` (#9).
+  chunks), and a `head()` stops reading once it has its rows. The size is
+  estimated from the footer, over the row groups the plan's filter does not skip
+  by their statistics, and only those are read. A plan whose estimate fits is
+  read in one piece, as before, and never refused; it runs in chunks only for a
+  summary or `head()` whose columns take more than half of the budget. The
+  estimate of a string column is a guess and can be too low for some files
+  (delta-encoded pages, dictionary-encoded columns without statistics); such a
+  plan runs out of memory with the usual `cuplyr_error_gpu_oom`. `explain()`
+  says when a scan streams. A step that needs the whole table (`arrange()`,
+  joins, window functions, `median()`, a step that runs on the CPU, ...) runs on
+  the chunked part's result; for a plan whose estimate does not fit, a result
+  larger than a quarter of the budget fails with the new error class
+  `cuplyr_error_stream_too_large` naming the verb. So does a table read in one
+  piece in a plan (a self-join, a join's check of its keys) and an eager
+  `read_parquet_gpu(lazy = FALSE)` whose columns can't fit. Reading the next
+  chunk while the current one is computed is not done yet. See "Files larger
+  than GPU memory" in `?read_parquet_gpu` and `vignette("memory")` (#9).
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
   `summarise()` skip work when the rows are already in the order they need, for

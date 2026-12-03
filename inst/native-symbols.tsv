@@ -9,6 +9,7 @@ _cuplyr_gpu_info	0
 _cuplyr_gpu_mem_info	0
 _cuplyr_gpu_scope_open	0
 _cuplyr_gpu_scope_close	2
+_cuplyr_gpu_table_release	1
 _cuplyr_gpu_call_scope_active	1
 _cuplyr_gpu_call_scope_open	1
 _cuplyr_gpu_call_scope_exit	2
@@ -20,6 +21,7 @@ _cuplyr_gpu_csv_read	13
 _cuplyr_gpu_csv_sample	12
 _cuplyr_gpu_parquet_probe	1
 _cuplyr_gpu_parquet_read	8
+_cuplyr_gpu_parquet_row_groups_kept	2
 _cuplyr_gpu_table_bytes	1
 _cuplyr_gpu_parquet_write	8
 _cuplyr_parquet_encode_netstrings	1

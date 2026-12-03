@@ -111,6 +111,15 @@ BEGIN_RCPP
     return R_NilValue;
 END_RCPP
 }
+// gpu_table_release
+void gpu_table_release(SEXP xptr);
+RcppExport SEXP _cuplyr_gpu_table_release(SEXP xptrSEXP) {
+BEGIN_RCPP
+    Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
+    gpu_table_release(xptr);
+    return R_NilValue;
+END_RCPP
+}
 // gpu_call_scope_active
 bool gpu_call_scope_active(SEXP frame);
 RcppExport SEXP _cuplyr_gpu_call_scope_active(SEXP frameSEXP) {
@@ -256,6 +265,18 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< CharacterVector >::type expect(expectSEXP);
     Rcpp::traits::input_parameter< SEXP >::type row_groups(row_groupsSEXP);
     rcpp_result_gen = Rcpp::wrap(gpu_parquet_read(paths, columns, num_rows, targets, levels, filters, expect, row_groups));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_parquet_row_groups_kept
+List gpu_parquet_row_groups_kept(CharacterVector paths, List filters);
+RcppExport SEXP _cuplyr_gpu_parquet_row_groups_kept(SEXP pathsSEXP, SEXP filtersSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< CharacterVector >::type paths(pathsSEXP);
+    Rcpp::traits::input_parameter< List >::type filters(filtersSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_row_groups_kept(paths, filters));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1328,6 +1349,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_mem_info", (DL_FUNC) &_cuplyr_gpu_mem_info, 0},
     {"_cuplyr_gpu_scope_open", (DL_FUNC) &_cuplyr_gpu_scope_open, 0},
     {"_cuplyr_gpu_scope_close", (DL_FUNC) &_cuplyr_gpu_scope_close, 2},
+    {"_cuplyr_gpu_table_release", (DL_FUNC) &_cuplyr_gpu_table_release, 1},
     {"_cuplyr_gpu_call_scope_active", (DL_FUNC) &_cuplyr_gpu_call_scope_active, 1},
     {"_cuplyr_gpu_call_scope_open", (DL_FUNC) &_cuplyr_gpu_call_scope_open, 1},
     {"_cuplyr_gpu_call_scope_exit", (DL_FUNC) &_cuplyr_gpu_call_scope_exit, 2},
@@ -1339,6 +1361,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_csv_sample", (DL_FUNC) &_cuplyr_gpu_csv_sample, 12},
     {"_cuplyr_gpu_parquet_probe", (DL_FUNC) &_cuplyr_gpu_parquet_probe, 1},
     {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 8},
+    {"_cuplyr_gpu_parquet_row_groups_kept", (DL_FUNC) &_cuplyr_gpu_parquet_row_groups_kept, 2},
     {"_cuplyr_gpu_table_bytes", (DL_FUNC) &_cuplyr_gpu_table_bytes, 1},
     {"_cuplyr_gpu_parquet_write", (DL_FUNC) &_cuplyr_gpu_parquet_write, 8},
     {"_cuplyr_parquet_encode_netstrings", (DL_FUNC) &_cuplyr_parquet_encode_netstrings, 1},

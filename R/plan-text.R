@@ -795,10 +795,12 @@ plan_show <- function(x, optimized) {
         "No pending operations: an eager table runs each verb when it is called.\n", sep = "")
     return(invisible(NULL))
   }
-  # (#9) the scans the run would stream, whichever plan is printed
-  .stream_state$explain <- stream_explain_lines(plan_root_node(x), .subset2(x, "ptr"))
+  root <- plan_root_node(x)
+  printed <- if (optimized && !identical(.subset2(root, "type"), "source")) optimize_ast(root) else root
+  # (#9) the scans of the printed plan the run would stream
+  .stream_state$explain <- stream_explain_lines(root, .subset2(x, "ptr"), printed)
   on.exit(.stream_state$explain <- NULL, add = TRUE)
-  block <- plan_apply_cap(plan_node_text(plan_root_node(x), optimized))
+  block <- plan_apply_cap(plan_node_block(printed, optimized))
   cat(paste0(c(paste0("<cuplyr plan: ", if (optimized) "optimized" else "as written", ">"), block$text), "\n"),
       sep = "")
   invisible(NULL)

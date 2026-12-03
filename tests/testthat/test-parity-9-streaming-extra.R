@@ -1,7 +1,9 @@
 # #9: streaming of parquet plans, beyond the acceptance tests: the chunk loop's
 # own behaviour (an out-of-memory chunk split in two, files with different row
-# group sizes, what is raised once), the merge of NaN and na.rm, the plan
-# notice of a summary at the verb, the memory cap hooks and the option.
+# group sizes, what is raised once, the folded groups of a summary), the row
+# groups a pushed filter skips, the merge of NaN and na.rm, the plan notice of a
+# summary at the verb, explain() lines, the verb an error names, the memory cap
+# hooks and the option.
 #
 # Streaming is forced with `cuplyr.stream_budget` over files of a few hundred KB
 # in 1000-row row groups (about 28 KB each on the device).
@@ -73,7 +75,8 @@ test_that("a row group that does not fit even alone is a classed error", {
   skip_if_no_gpu()
   path <- x9_write(x9_df())
   withr::defer(gpu_oom_inject(0))
-  withr::local_options(cuplyr.stream_budget = 700 * 1024)
+  # (595 KB of columns against 500 KB: the scan is over the budget, so it streams)
+  withr::local_options(cuplyr.stream_budget = 500 * 1024)
   gpu_oom_inject(100)
   expect_error(collect(read_parquet_gpu(path, lazy = TRUE) |> filter(id %% 500L == 0L)),
                class = "cuplyr_error_stream_too_large", regexp = "row group")
@@ -230,12 +233,20 @@ test_that("head() of a streamed chain stops reading once it has its rows", {
   # the first row group holds 500 matching rows: nothing else is read
   expect_lt(r$run$rows_read, 20000)
   expect_equal(r$run$chunks, 1L)
-  # rows only a later row group has: the early chunks are read, the rest are not
+  # rows only later row groups have: the early ones are skipped by their
+  # statistics, the first one kept has the rows and the rest is not read
   pipeline2 <- function(tb) tb |> filter(id > 9500L) |> mutate(w = id * 2L) |> slice_head(n = 7)
   r2 <- x9_run(path, pipeline2)
   expect_equal(r2$got, oracle_normalize(pipeline2(tibble::as_tibble(df))))
-  expect_lt(r2$run$rows_read, 20000)
-  expect_gt(r2$run$chunks, 1L)
+  expect_lte(r2$run$rows_read, 1000)
+  expect_equal(r2$run$chunks, 1L)
+  # rows a filter the reader can't take finds only late: the early chunks are
+  # read, the rest are not
+  pipeline2b <- function(tb) tb |> filter(id * 2L > 19000L) |> mutate(w = id * 2L) |> slice_head(n = 7)
+  r2b <- x9_run(path, pipeline2b)
+  expect_equal(r2b$got, oracle_normalize(pipeline2b(tibble::as_tibble(df))))
+  expect_lt(r2b$run$rows_read, 20000)
+  expect_gt(r2b$run$chunks, 1L)
   # a head() over more rows than the file has
   r3 <- x9_run(path, function(tb) tb |> filter(id <= 30L) |> head(100))
   expect_equal(nrow(r3$got), 30L)
@@ -290,7 +301,7 @@ test_that("a table a plan uses twice is read in one piece, so a large one is ref
   expect_equal(oracle_normalize(got), oracle_normalize(want))
 })
 
-test_that("a plan that was not streamed and runs out of memory is run again streamed", {
+test_that("a plan that was not streamed and runs out of memory is not run again streamed", {
   skip_if_no_gpu()
   df <- x9_df()
   path <- x9_write(df)
@@ -298,19 +309,18 @@ test_that("a plan that was not streamed and runs out of memory is run again stre
   withr::local_envvar(CUPLYR_STREAM_BUDGET = NA)
   withr::defer(gpu_oom_inject(0))
   pipeline <- function(tb) tb |> filter(id %% 1000L == 0L) |> select(id, g)
-  want <- oracle_normalize(pipeline(tibble::as_tibble(df)))
   stream_last_run(reset = TRUE)
-  # (the step's own retry fails too; the streamed run then has memory)
+  # (the step's own retry fails too): today's out-of-memory error, nothing streamed
   gpu_oom_inject(2)
+  expect_error(collect(pipeline(read_parquet_gpu(path, lazy = TRUE))), class = "cuplyr_error_gpu_oom")
+  gpu_oom_inject(0)
+  expect_null(stream_last_run())
+  # and with one failure the step's retry gives the answer
+  gpu_oom_inject(1)
   got <- oracle_normalize(collect(pipeline(read_parquet_gpu(path, lazy = TRUE))))
   gpu_oom_inject(0)
-  expect_false(is.null(stream_last_run()))
-  expect_equal(got, want)
-  oracle_expect_exact(got, want)
-  # an out-of-memory failure that is not the scan's is still an out-of-memory error
-  gpu_oom_inject(50)
-  expect_error(collect(tbl_gpu(df, lazy = TRUE) |> filter(id > 5L)), class = "cuplyr_error_gpu_oom")
-  gpu_oom_inject(0)
+  expect_null(stream_last_run())
+  expect_equal(got, oracle_normalize(pipeline(tibble::as_tibble(df))))
 })
 
 test_that("the footer estimate of a dictionary-encoded string column is not the pages' size", {
@@ -373,4 +383,129 @@ test_that("a step that runs on the CPU names itself when its input is too large"
   got <- collect(q() |> filter(id %% 1000L == 0L) |> mutate(z = rev(x)))
   want <- tibble::as_tibble(df) |> filter(id %% 1000L == 0L) |> mutate(z = rev(x))
   expect_equal(oracle_normalize(got), oracle_normalize(want))
+})
+
+# --- round 3: row groups skipped by statistics, folds, explain() per scan, verbs --
+
+test_that("only the row groups the pushed filter keeps are sized and read", {
+  skip_if_no_gpu()
+  df <- x9_df()
+  path <- x9_write(df)
+  # id > 17000 keeps the last 3 of 20 row groups (about 49 KB of the columns
+  # read): over half of the budget, so the summary streams, over those only
+  pipeline <- function(tb) tb |> filter(id > 17000L) |> group_by(g) |> summarise(n = n(), s = sum(x, na.rm = TRUE))
+  r <- x9_run(path, pipeline)
+  expect_false(is.null(r$run))
+  expect_equal(r$run$rows_read, 3000)
+  expect_equal(r$got, oracle_normalize(pipeline(tibble::as_tibble(df))))
+  # the estimate of the optimized scan, before and after the pruning
+  node <- optimize_ast(pipeline(read_parquet_gpu(path, lazy = TRUE))$lazy_ops)
+  while (!identical(node$type, "source")) node <- node$input
+  scan <- node$scan
+  est <- stream_estimate(scan)
+  kept <- stream_prune(scan, est)
+  expect_length(est$hi, 20L)
+  expect_identical(kept$index, 17:19)
+  # a filter that keeps no row group: nothing to stream, the empty answer
+  pipeline0 <- function(tb) tb |> filter(id > 50000L) |> select(id, x)
+  r0 <- x9_run(path, pipeline0)
+  expect_null(r0$run)
+  expect_equal(nrow(r0$got), 0L)
+})
+
+test_that("a summary whose groups are too many to hold is refused when folded, naming summarise()", {
+  skip_if_no_gpu()
+  df <- x9_df()
+  path <- x9_write(df)
+  withr::local_options(cuplyr.stream_budget = x9_budget)
+  stream_last_run(reset = TRUE)
+  # every id is its own group: the partials only grow as they are combined
+  cnd <- expect_error(
+    collect(read_parquet_gpu(path, lazy = TRUE) |> group_by(id) |> summarise(s = sum(x, na.rm = TRUE))),
+    class = "cuplyr_error_stream_too_large", regexp = "groups of the summary"
+  )
+  expect_identical(cnd$verb, "summarise()")
+  expect_gt(stream_last_run()$chunks, 1L)
+  # with fewer groups the folds stay small and the answer is dplyr's
+  pipeline <- function(tb) tb |> mutate(k = id %% 300L) |> group_by(k) |> summarise(s = sum(x, na.rm = TRUE), n = n())
+  r <- x9_run(path, pipeline)
+  expect_gt(r$run$chunks, 1L)
+  expect_equal(r$got, oracle_normalize(pipeline(tibble::as_tibble(df))))
+})
+
+test_that("explain() puts the stream line under the scan that streams, not every scan of its file", {
+  skip_if_no_gpu()
+  df <- x9_df()
+  path <- x9_write(df)
+  withr::local_options(cuplyr.stream_budget = x9_budget)
+  # the left scan keeps one row group by its filter and is read whole; the
+  # right one (every row) streams its count
+  q <- function() {
+    read_parquet_gpu(path, lazy = TRUE) |>
+      filter(id <= 1000L) |>
+      left_join(read_parquet_gpu(path, lazy = TRUE) |> count(g), by = "g")
+  }
+  for (optimized in c(TRUE, FALSE)) {
+    out <- capture.output(explain(q(), optimized = optimized))
+    expect_identical(sum(grepl("streamed:", out)), 1L, info = optimized)
+  }
+  stream_last_run(reset = TRUE)
+  got <- collect(q())
+  expect_false(is.null(stream_last_run()))
+  want <- tibble::as_tibble(df) |> filter(id <= 1000L) |> left_join(tibble::as_tibble(df) |> count(g), by = "g")
+  expect_equal(oracle_normalize(got, arrange_by = "id"), oracle_normalize(want, arrange_by = "id"))
+})
+
+test_that("a collect() inside a verb on a data frame is named collect(), not that verb", {
+  skip_if_no_gpu()
+  path <- x9_write(x9_df())
+  withr::local_options(cuplyr.stream_budget = x9_budget)
+  big <- read_parquet_gpu(path, lazy = TRUE) |> mutate(x1 = x + 1)
+  got <- NULL
+  dplyr::mutate(data.frame(a = 1), n = {
+    got <<- tryCatch(collect(big), cuplyr_error_stream_too_large = function(e) e)
+    1
+  })
+  expect_s3_class(got, "cuplyr_error_stream_too_large")
+  expect_identical(got$verb, "collect() or compute()")
+  # and a summary computed at the verb names summarise() wherever it is called from
+  f <- function(tb) tb |> group_by(g) |> summarise(s = sum(y), md = median(x))
+  cnd <- expect_error(collect(f(read_parquet_gpu(path, lazy = TRUE))), class = "cuplyr_error_stream_too_large")
+  expect_identical(cnd$verb, "summarise()")
+})
+
+test_that("a streamed summary of a scan that fits the budget refuses nothing", {
+  skip_if_no_gpu()
+  df <- x9_df()
+  path <- x9_write(df)
+  # 20 row groups of id, x: 245 KB, over half of a 400 KB budget, so the summary
+  # streams; its 20,000 groups take more than a quarter of the budget, which
+  # would be refused for a scan over the budget
+  pipeline <- function(tb) tb |> group_by(id) |> summarise(s = sum(x, na.rm = TRUE))
+  r <- x9_run(path, pipeline, budget = 400 * 1024)
+  expect_false(is.null(r$run))
+  expect_equal(r$got, oracle_normalize(pipeline(tibble::as_tibble(df))))
+})
+
+test_that("chunks a filter the reader can't take empties: a summary of no rows, a table of none", {
+  skip_if_no_gpu()
+  df <- x9_df()
+  path <- x9_write(df)
+  # (`id * 2L < 0L` is not a comparison of a column with a value, so the reader
+  # skips no row group by it: every chunk is read and comes out empty)
+  for (pipeline in list(
+    function(tb) tb |> filter(id * 2L < 0L) |> summarise(n = n(), s = sum(x), m = mean(x), a = any(b)),
+    function(tb) tb |> filter(id * 2L < 0L) |> group_by(g) |> summarise(n = n(), mn = min(z)),
+    function(tb) tb |> filter(id * 2L > 31000L) |> group_by(g) |> summarise(n = n(), s = sum(y)),
+    function(tb) tb |> filter(id * 2L < 0L) |> select(id, x)
+  )) {
+    want <- withCallingHandlers(
+      oracle_normalize(pipeline(tibble::as_tibble(df))),
+      warning = function(w) invokeRestart("muffleWarning")
+    )
+    r <- withCallingHandlers(x9_run(path, pipeline), warning = function(w) invokeRestart("muffleWarning"))
+    expect_gt(r$run$chunks, 1L)
+    expect_equal(r$got, want)
+    oracle_expect_exact(r$got, want)
+  }
 })

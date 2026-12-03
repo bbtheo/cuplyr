@@ -13,28 +13,30 @@
 # concatenated, or, for a summarise, reduced to partial aggregates that are
 # combined by the group keys at the end; a head() stops reading once it has its
 # rows. Everything above that part of the plan (arrange, joins, windows, a
-# summary that cannot be merged, ...) runs on the materialised result as usual;
-# a result larger than a fraction of the budget is a classed error
-# (`cuplyr_error_stream_too_large`) naming the verb, not a GPU out-of-memory
-# failure.
+# summary that cannot be merged, ...) runs on the materialised result as usual.
 #
-# When a plan streams (the decision is per scan, from the plan's shape):
+# One decision per scan, before anything runs, from the footers: every
+# estimate covers only the row groups the reader's statistics filter keeps for
+# the scan's pushed predicates (libcudf's own pruning, gpu_parquet_row_groups_kept()),
+# and chunks are made of those row groups only.
 #
-# * the scan's estimate is over the budget: always, and a result of the
-#   row-by-row part that is too large for the budget is the error;
-# * the estimate fits the budget but is over half of it: only when streaming
-#   pays, that is when the part ends in a mergeable summarise or a head(); the
-#   chunks then keep the memory low, and nothing is ever refused: a result too
-#   large for the budget abandons the streaming and the plan runs in one piece;
-# * otherwise the plan runs as it always did, in one piece.
+# * `hi` (what the columns most likely decode to) over the budget: the part
+#   streams, and a result of it that has to be held (the concatenated chunks
+#   under an arrange, a join, a collect(); the folded groups of a summary) is
+#   refused with `cuplyr_error_stream_too_large`, naming the verb that needs it,
+#   once its measured size passes a quarter of the budget;
+# * `hi` within the budget: the plan runs as it always did, in one piece,
+#   except that a part ending in a mergeable summarise or a head() streams when
+#   `hi` is over half the budget (the chunks keep the memory it holds low); such
+#   a run refuses nothing.
 #
-# There are two estimates of a scan, both from the footers: `hi`, what the
-# columns most likely decode to (a dictionary-encoded string column counted at
-# the longer of its min and max values for every row), which decides whether to
-# stream, and `lo`, a lower bound, which is all a refusal rests on: a scan read
-# in one piece (an eager read, a table a plan uses twice, a join's check, a CPU
-# step's input) is refused only when even `lo` is over the budget. A plan that
-# was not streamed and runs out of memory is run again streamed.
+# A scan read in one piece while a plan runs (a table the plan uses twice, a
+# join's check of its keys) is refused before the read only
+# when `lo`, the footer's lower bound of its kept row groups, is over the
+# budget; an eager read (no predicates) the same. Nothing is run twice: an
+# estimate that is too low ends as the out-of-memory error it would be without
+# streaming (`cuplyr_error_gpu_oom`). The estimates' known gaps are listed at
+# stream_estimate().
 #
 # `stream_rewrite()` is the one entry (stream_compute(), from compute_plan()): it
 # walks the optimized plan, runs each streamable part that needs it and returns
@@ -71,25 +73,15 @@ stream_budget <- function() {
   budget
 }
 
-# The state of one run of a plan: the budget (read once), whether streaming is
-# forced (a plan that ran out of memory unstreamed, run again), off (a stream
-# abandoned: the plan runs in one piece), a dry run (explain(): nothing runs, the
-# scans that would stream are recorded in `lines`), and whether anything streamed.
-stream_ctx <- function(force = FALSE, dry = FALSE) {
+# The state of one run of a plan: the budget (read once) and whether it is a dry
+# run (explain(): nothing runs, the scans that would stream are recorded in
+# `lines`, by the address of their scan record).
+stream_ctx <- function(dry = FALSE) {
   ctx <- new.env(parent = emptyenv())
   ctx$budget <- stream_budget()
-  ctx$force <- force
   ctx$dry <- dry
-  ctx$off <- FALSE
-  ctx$streamed <- FALSE
   ctx$lines <- list()
   ctx
-}
-
-# The condition stream_run() raises to give a stream up (see stream_compute()).
-stream_abandon_condition <- function() {
-  structure(class = c("cuplyr_stream_abandon", "error", "condition"),
-            list(message = "streaming abandoned: the plan runs in one piece", call = NULL))
 }
 
 # -----------------------------------------------------------------------------
@@ -112,6 +104,22 @@ stream_type_bytes <- c(
 # and for a dictionary-encoded column a guess at the most, `hi`, see
 # src/parquet_footer.cpp). Plus a null mask per column. NULL when the scan has
 # no row group facts (a record from before they existed).
+#
+# Known gaps, where `hi` can be under what the read takes (the read then runs
+# out of memory as it would without streaming):
+# * a string chunk without the writer's unencoded byte count whose pages are
+#   DELTA_BYTE_ARRAY (shared prefixes are stored once) or DELTA_LENGTH_BYTE_ARRAY
+#   (no 4-byte lengths to subtract) is counted at its pages' size less 4 bytes a
+#   value, under its decoded size;
+# * a dictionary-encoded chunk whose min/max statistics are missing or truncated
+#   by the writer gets no guess from their length: `hi` is its pages' size;
+# * a FIXED_LEN_BYTE_ARRAY column the reader returns as STRING has no footer
+#   figure of ours and is counted from libcudf's uncompressed size less 4 bytes
+#   a value, which it does not have;
+# * a type not in `stream_type_bytes` (LIST, STRUCT, ...) counts 8 bytes a row,
+#   whatever its children hold.
+# The decoded size of a string column also includes what the reader allocates
+# while decoding (page buffers), which no estimate here counts.
 # @return `list(lo, hi, file, index)`: per row group, in file order, its
 #   estimated bytes (a lower bound and the figure to stream by), its file's
 #   position and its 0-based index in the file
@@ -149,6 +157,24 @@ stream_estimate <- function(scan) {
     file = rep.int(seq_along(rows), n),
     index = unlist(lapply(n, function(m) seq_len(m) - 1L), use.names = FALSE)
   )
+}
+
+# `est` (stream_estimate()) cut to the row groups a read of `scan` returns rows
+# of: those the reader's statistics filter keeps for the scan's pushed
+# predicates (gpu_parquet_row_groups_kept(): libcudf's own pruning, from the
+# footers). `est` itself when nothing is pushed or the footers can't be filtered
+# (every row group is then counted, as the read would read them).
+stream_prune <- function(scan, est) {
+  atoms <- unlist(lapply(.subset2(scan, "predicates"), `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
+  if (length(atoms) == 0L || length(est$lo) == 0L) return(est)
+  paths <- .subset2(scan, "paths")
+  kept <- tryCatch(gpu_parquet_row_groups_kept(paths, atoms), error = function(e) NULL)
+  if (!is.list(kept) || length(kept) != length(paths)) return(est)
+  keep <- logical(length(est$lo))
+  for (k in seq_along(kept)) {
+    keep[est$file == k & est$index %in% kept[[k]]] <- TRUE
+  }
+  lapply(est, function(v) v[keep])
 }
 
 # Split row groups of estimated `bytes` into runs of about `target` bytes each (a
@@ -201,21 +227,23 @@ stream_row_groups <- function(est, pos, n_files) {
 
 # Does the scan stream under `ctx`? `pays`: the part of the plan above it makes
 # streaming worth it even when the scan fits (a mergeable summarise, a head()).
-# NULL when it does not, else `list(est, total, budget, keep, certain)`: `budget`
-# sizes the chunks, `keep` is what a result is held against (the same, except
-# when a run that ran out of memory is forced to stream) and `certain` whether
-# even the lower bound of the scan is over the budget (the only case a result too
-# large for the budget is an error: otherwise the plan runs in one piece).
-stream_decide <- function(scan, ctx, pays = FALSE, est = stream_estimate(scan)) {
+# The estimate is over the row groups the scan's pushed predicates keep (looked
+# up only when the whole file is large enough to matter). NULL when it does not
+# stream, else `list(est, total, budget, refuse)`: `est` the kept row groups,
+# `total` their `hi`, `budget` what sizes the chunks and `refuse` whether a
+# result too large to hold is an error (the scan is over the budget; a scan
+# that fits is never refused).
+stream_decide <- function(scan, ctx, pays = FALSE) {
   budget <- ctx$budget
-  if (is.null(est) || is.infinite(budget)) return(NULL)
+  if (is.infinite(budget)) return(NULL)
+  est <- stream_estimate(scan)
+  if (is.null(est)) return(NULL)
+  floor <- if (pays) budget * stream_fit_fraction else budget
+  if (sum(est$hi) <= floor) return(NULL)
+  est <- stream_prune(scan, est)
   hi <- sum(est$hi)
-  if (isTRUE(ctx$force)) {
-    if (length(est$hi) < 2L) return(NULL)
-    return(list(est = est, total = hi, budget = min(budget, hi) / 2, keep = budget, certain = TRUE))
-  }
-  if (hi <= budget && (length(est$hi) < 2L || !(pays && hi > budget * stream_fit_fraction))) return(NULL)
-  list(est = est, total = hi, budget = budget, keep = budget, certain = sum(est$lo) > budget)
+  if (hi <= floor || (hi <= budget && length(est$hi) < 2L)) return(NULL)
+  list(est = est, total = hi, budget = budget, refuse = hi > budget)
 }
 
 # "512 MB" (1024-based), for messages and plan text.
@@ -227,21 +255,52 @@ stream_bytes_text <- function(x) {
   paste(format(signif(v, 3), trim = TRUE, scientific = FALSE), units[[k]])
 }
 
-# What names a scan in explain()'s lines: its files.
-stream_scan_key <- function(scan) paste(.subset2(scan, "paths"), collapse = "\r")
-
 # The line `explain()` prints under a parquet scan that streams, else NULL (the
-# scans that stream are those stream_explain_lines() found for this print).
+# scans that stream are those stream_explain_lines() found for this print, by
+# the address of the printed scan record).
 stream_scan_line <- function(scan) {
   lines <- .stream_state$explain
-  if (is.null(lines)) NULL else lines[[stream_scan_key(scan)]]
+  if (is.null(lines)) NULL else lines[[obj_address(scan)]]
 }
 
-# The scans of the plan rooted at `root` that its run would stream, by
-# stream_scan_key(), each with the line explain() prints: a dry run of
-# stream_rewrite() over the plan as compute_plan() would run it (a table the
-# plan uses twice is read whole, so it is not among them). NULL when none.
-stream_explain_lines <- function(root, ptr = NULL) {
+# The parquet scan records of a plan in a fixed order: a join's left side before
+# its right, and the definition of a shared subtree (`defs`, plan_share()) in
+# place of each of its stubs, so that the plan a run lowers and the plan
+# explain() prints list the same scans in the same order.
+stream_plan_scans <- function(node, defs = NULL) {
+  out <- list()
+  walk <- function(node) {
+    while (!is.null(node)) {
+      type <- .subset2(node, "type")
+      if (identical(type, "source")) {
+        id <- .subset2(node, "shared")
+        scan <- .subset2(node, "scan")
+        if (!is.null(id)) {
+          if (!is.null(defs)) walk(.subset2(defs, id))
+        } else if (!is.null(scan) && identical(.subset2(scan, "format"), "parquet")) {
+          out[[length(out) + 1L]] <<- scan
+        }
+        return(invisible())
+      }
+      if (identical(type, "join")) {
+        walk(.subset2(node, "left"))
+        node <- .subset2(node, "right")
+      } else {
+        node <- .subset2(node, "input")
+      }
+    }
+  }
+  walk(node)
+  out
+}
+
+# The lines explain() prints under the scans of `printed` (the plan it prints of
+# the lazy plan `root`, as written or optimized) that the run of `root` would
+# stream: a dry run of stream_rewrite() over the plan as compute_plan() would
+# run it (a table the plan uses twice is read whole, so it is not among them),
+# its scans matched to the printed ones in order (stream_plan_scans()). A named
+# list by the address of the printed scan record; NULL when none streams.
+stream_explain_lines <- function(root, ptr, printed) {
   if (!plan_has_scan(root)) return(NULL)
   ctx <- stream_ctx(dry = TRUE)
   if (is.infinite(ctx$budget)) return(NULL)
@@ -250,22 +309,33 @@ stream_explain_lines <- function(root, ptr = NULL) {
     shared <- plan_share_plan(root, ptr)
     plan <- if (is.null(shared)) optimize_ast(root) else shared$main
     stream_rewrite(plan, NULL, ctx)
-    if (length(ctx$lines) == 0L) NULL else ctx$lines
+    if (length(ctx$lines) == 0L) return(NULL)
+    run <- stream_plan_scans(plan, shared$defs)
+    out <- list()
+    j <- 1L
+    for (s in stream_plan_scans(printed)) {
+      # the run's next scan of the same files
+      k <- j
+      while (k <= length(run) && !identical(.subset2(run[[k]], "paths"), .subset2(s, "paths"))) k <- k + 1L
+      if (k > length(run)) next
+      line <- ctx$lines[[obj_address(run[[k]])]]
+      if (!is.null(line)) out[[obj_address(s)]] <- line
+      j <- k + 1L
+    }
+    if (length(out) == 0L) NULL else out
   }, error = function(e) NULL)
 }
 
-# A lazy summarise at the verb (summarise_run_now()) streams only when its input
-# is a row-by-row chain over a parquet scan whose columns, all of them, would
-# stream: a cheap test on the plan as written, before anything is optimized.
-stream_plan_may_stream <- function(ops, ctx) {
+# The parquet scan at the bottom of a chain without joins (as summarise_run_now()
+# hands it, before anything is optimized), else NULL. No memory state is read.
+stream_plan_scan <- function(ops) {
   node <- ops
   while (!is.null(node) && !identical(.subset2(node, "type"), "source")) {
-    if (identical(.subset2(node, "type"), "join")) return(FALSE)
+    if (identical(.subset2(node, "type"), "join")) return(NULL)
     node <- .subset2(node, "input")
   }
   scan <- .subset2(node, "scan")
-  if (is.null(scan) || !identical(.subset2(scan, "format"), "parquet")) return(FALSE)
-  !is.null(stream_decide(scan, ctx, pays = TRUE))
+  if (is.null(scan) || !identical(.subset2(scan, "format"), "parquet")) NULL else scan
 }
 
 # -----------------------------------------------------------------------------
@@ -385,8 +455,9 @@ stream_verb_name <- function(node) {
   )
 }
 
-# The dplyr functions whose own frame on the call stack names the verb a plan was
-# computed for (a verb that runs its input at the call, a CPU step, ...).
+# The dplyr verbs whose `tbl_gpu` method, running on the call stack, names the
+# verb a plan was computed for (a verb that runs its input at the call, a CPU
+# step, ...).
 stream_verbs <- c(
   "filter", "mutate", "transmute", "summarise", "summarize", "arrange", "distinct", "slice",
   "slice_head", "slice_tail", "slice_min", "slice_max", "slice_sample", "count", "tally",
@@ -397,18 +468,45 @@ stream_verbs <- c(
 )
 
 # The verb a plan is being computed for, when nothing in the plan says: the
-# innermost dplyr verb on the call stack (a summarise() that runs its input at
-# the call, a CPU step's input, ...), else collect() or compute().
+# innermost `<verb>.tbl_gpu` method of this package on the call stack (a
+# summarise() that runs its input at the call, a CPU step's input, ...), else
+# collect() or compute(). Frames are matched by their function, not by the name
+# they were called by, so a user's own `mutate()` on a data frame or a function
+# called `filter` is never taken for one; and the search stops at a collect() or
+# compute() of a `tbl_gpu` called from code that is not this package's (the
+# user's own collect(), even inside a verb's arguments). Messages only: the
+# answer never changes what runs. (Passing the verb down from every place that
+# computes a plan at a verb would touch some twenty call sites for the same
+# answer.)
 stream_consumer_verb <- function() {
-  calls <- sys.calls()
-  for (i in rev(seq_along(calls))) {
-    f <- calls[[i]][[1L]]
-    if (is.call(f) && (identical(f[[1L]], quote(`::`)) || identical(f[[1L]], quote(`:::`)))) f <- f[[3L]]
-    if (!is.symbol(f)) next
-    name <- as.character(f)
-    if (name %in% stream_verbs) return(paste0(if (name == "summarize") "summarise" else name, "()"))
+  ns <- topenv(environment(stream_consumer_verb))
+  fallback <- "collect() or compute()"
+  method <- function(v) get0(paste0(v, ".tbl_gpu"), envir = ns, mode = "function", inherits = FALSE)
+  ends <- Filter(Negate(is.null), list(method("collect"), method("compute")))
+  verbs <- lapply(stream_verbs, method)
+  ours <- function(f) {
+    is.function(f) && !is.primitive(f) && identical(topenv(environment(f)), ns)
   }
-  "collect() or compute()"
+  n <- sys.nframe() - 1L
+  if (n < 1L) return(fallback)
+  parents <- sys.parents()
+  for (i in rev(seq_len(n))) {
+    f <- sys.function(i)
+    if (!ours(f)) next
+    if (any(vapply(ends, identical, NA, f))) {
+      # who called it: past the generic's own frame, if it is on the stack
+      p <- parents[[i]]
+      while (p > 0L && isTRUE(utils::isS3stdGeneric(sys.function(p)))) p <- parents[[p]]
+      if (p == 0L || !ours(sys.function(p))) return(fallback)
+      next
+    }
+    hit <- which(vapply(verbs, function(m) !is.null(m) && identical(m, f), NA))
+    if (length(hit) > 0L) {
+      name <- stream_verbs[[hit[[1L]]]]
+      return(paste0(if (name == "summarize") "summarise" else name, "()"))
+    }
+  }
+  fallback
 }
 
 # -----------------------------------------------------------------------------
@@ -421,7 +519,7 @@ stream_consumer_verb <- function() {
 # stream_consumer_verb()). `ctx` is the run's state (stream_ctx()). In a dry run
 # nothing runs: the scans that would stream are recorded in `ctx$lines`.
 stream_rewrite <- function(node, verb = NULL, ctx) {
-  if (is.null(node) || isTRUE(ctx$off)) return(node)
+  if (is.null(node)) return(node)
   # A node with one scan under it, through single-input nodes, whose scan fits is
   # left alone (the common case: nothing else is looked at).
   src <- node
@@ -432,7 +530,7 @@ stream_rewrite <- function(node, verb = NULL, ctx) {
     scan <- .subset2(src, "scan")
     if (is.null(scan) || !identical(.subset2(scan, "format"), "parquet")) return(node)
     est <- stream_estimate(scan)
-    if (is.null(est) || (!isTRUE(ctx$force) && sum(est$hi) <= ctx$budget * stream_fit_fraction)) return(node)
+    if (is.null(est) || sum(est$hi) <= ctx$budget * stream_fit_fraction) return(node)
   }
   m <- stream_match(node)
   if (!is.null(m)) {
@@ -440,12 +538,17 @@ stream_rewrite <- function(node, verb = NULL, ctx) {
     dec <- stream_decide(scan, ctx, pays = !is.null(m$summ) || !is.null(m$limit))
     if (is.null(dec)) return(node)
     if (isTRUE(ctx$dry)) {
-      n <- length(stream_chunks(dec$est$hi, dec$budget * stream_chunk_fraction))
-      ctx$lines[[stream_scan_key(scan)]] <- sprintf("  streamed: %d chunks of row groups, budget %s", n,
-                                                    stream_bytes_text(dec$budget))
+      # (a head() may stop before its last chunk)
+      n <- if (is.null(m$limit)) {
+        length(stream_chunks(dec$est$hi, dec$budget * stream_chunk_fraction))
+      } else {
+        length(stream_chunks_growing(dec$est$hi, dec$budget * stream_chunk_fraction))
+      }
+      ctx$lines[[obj_address(scan)]] <- sprintf("  streamed: %s%d chunks of row groups, budget %s",
+                                                 if (is.null(m$limit)) "" else "up to ", n,
+                                                 stream_bytes_text(dec$budget))
       return(node)
     }
-    ctx$streamed <- TRUE
     done <- stream_run(if (is.null(m$summ)) m$chain else node, m, dec, verb)
     if (is.null(m$limit)) return(done)
     node$input <- done
@@ -491,14 +594,11 @@ stream_run <- function(part, m, dec, verb) {
   chain_schema <- infer_schema_memo(m$chain)
   bare <- stream_bare_chain(m$chain, ast_source(src_schema))
   plan <- if (!is.null(summ)) stream_agg_plan(.subset2(summ, "aggregations"))
-  keep_limit <- dec$keep * stream_keep_fraction
+  # (what the chunks' results may take, measured: past it a result too large to
+  # hold is an error, for a scan over the budget only)
+  keep_limit <- budget * stream_keep_fraction
   consumer <- function() if (!is.null(summ)) "summarise()" else verb %||% stream_consumer_verb()
-  # A result too large to keep is an error when the scan is over the budget for
-  # sure; when only the footer's guess is, the plan runs in one piece instead.
-  too_large <- function(what, bytes) {
-    if (!dec$certain) stop(stream_abandon_condition())
-    abort_stream_too_large(what, consumer(), dec$keep, bytes = bytes)
-  }
+  too_large <- function(what, bytes) abort_stream_too_large(what, consumer(), budget, bytes = bytes)
 
   # The files are held to what they were when the scan was opened, once for all
   # the chunks.
@@ -527,6 +627,7 @@ stream_run <- function(part, m, dec, verb) {
   seen <- character()
   parts <- list()
   part_bytes <- 0
+  folded <- NULL
   template <- NULL
   rows_read <- 0
   rows_out <- 0
@@ -559,6 +660,9 @@ stream_run <- function(part, m, dec, verb) {
         queue <- c(list(pos[seq_len(h)], pos[-seq_len(h)]), queue)
         next
       }
+      # One row group that doesn't fit: the out-of-memory error it is, for a scan
+      # that fits the budget; else the file can't be read in pieces this small.
+      if (!dec$refuse) stop(res)
       rlang::abort(
         c(sprintf("Can't read a row group of %s: about %s do not fit the memory budget of %s.",
                   parquet_files_label(scan$paths), stream_bytes_text(est$hi[[pos]]), stream_bytes_text(budget)),
@@ -587,20 +691,22 @@ stream_run <- function(part, m, dec, verb) {
     parts[[length(parts) + 1L]] <- res$ptr
     part_bytes <- part_bytes + res$bytes
     if (is.null(summ)) {
-      if (part_bytes > keep_limit) {
+      if (dec$refuse && part_bytes > keep_limit) {
         too_large(if (grepl("^collect", consumer())) "the result" else "its input", part_bytes)
       }
       if (!is.null(limit) && rows_out >= limit) break
     } else if (part_bytes > keep_limit / 2 && length(parts) >= 2L) {
+      # the partials so far combined into one, to keep what is held small
+      before <- folded
       folded <- wrap_gpu_call("stream_fold", stream_combine(parts, summ, plan))
       parts <- list(folded)
       part_bytes <- gpu_table_bytes(folded)
-      if (part_bytes > keep_limit) too_large("the groups of the summary", part_bytes)
-      # (what the fold combined is released now; the folded partial it replaces
-      # one from before is left to R's collector)
+      if (dec$refuse && part_bytes > keep_limit) too_large("the groups of the summary", part_bytes)
+      # What the fold combined is released now: the chunks' partials by their
+      # scope, the fold it replaces (which an earlier scope handed down) by hand.
       gpu_scope_close(scope, folded)
       scope <- gpu_scope_open()
-      if (part_bytes > dec$keep / 32) invisible(gc())
+      if (!is.null(before)) gpu_table_release(before)
     }
   }
 
@@ -926,22 +1032,23 @@ stream_check_eager <- function(scan) {
 }
 
 # A scan a plan reads in one piece (a table the plan uses twice, a join's check
-# of its keys, the input of a CPU step: whatever lower_scan() reads that is not a
-# chunk) is refused, before the read, when even the footer's lower bound of its
-# columns is over the memory budget of the run. Only while a plan runs
-# (`.stream_state$ctx`); an eager read has its own check.
+# of its keys: whatever lower_scan() reads that is not a chunk; a scan that
+# streams never comes here) is refused, before the read, when even the footer's lower bound of its
+# columns, over the row groups its pushed predicates keep, is over the memory
+# budget of the run. Only while a plan runs (`.stream_state$ctx`); an eager read
+# has its own check.
 stream_guard_scan <- function(scan) {
   ctx <- .stream_state$ctx
   if (is.null(ctx) || is.infinite(ctx$budget)) return(invisible())
   est <- stream_estimate(scan)
-  if (is.null(est)) return(invisible())
-  total <- sum(est$lo)
+  if (is.null(est) || sum(est$lo) <= ctx$budget) return(invisible())
+  total <- sum(stream_prune(scan, est)$lo)
   if (total <= ctx$budget) return(invisible())
   consumer <- stream_consumer_verb()
   rlang::abort(
     c(sprintf("Can't read %s in one piece: its columns need at least %s and the memory budget is %s.",
               parquet_files_label(scan$paths), stream_bytes_text(total), stream_bytes_text(ctx$budget)),
-      x = "The plan needs this table whole: it uses it more than once, or a join's check or a step that runs on the CPU reads it.",
+      x = "The plan needs this table whole: it uses it more than once, or a join's check of its keys reads it.",
       i = "Use `filter()` or `select()` to keep fewer rows or columns before that step, or raise `cuplyr.stream_budget`."),
     class = "cuplyr_error_stream_too_large", verb = consumer, budget = ctx$budget, bytes = total,
     call = NULL
@@ -953,30 +1060,15 @@ stream_guard_scan <- function(scan) {
 # -----------------------------------------------------------------------------
 
 # Run a plan whose scans may stream: `run(ctx)` runs it (compute_plan()'s GPU
-# step) with the run's state `ctx` (NULL: not streamed). A stream given up (a
-# result the footer's guess called too large, but whose scan may well fit) runs
-# the plan in one piece; a plan that was not streamed and ran out of memory runs
-# again with every scan that can streamed.
+# step) with the run's state `ctx` (NULL: nothing streams, the budget is Inf).
+# The state is also where the one-piece guard (stream_guard_scan()) finds the
+# budget. The plan runs once: nothing here retries it.
 stream_compute <- function(run) {
   ctx <- stream_ctx()
   prev <- .stream_state$ctx
   .stream_state$ctx <- ctx
   on.exit(.stream_state$ctx <- prev, add = TRUE)
-  if (is.infinite(ctx$budget)) return(run(NULL))
-  tryCatch(
-    run(ctx),
-    cuplyr_stream_abandon = function(e) {
-      ctx$off <- TRUE
-      ctx$streamed <- FALSE
-      run(ctx)
-    },
-    cuplyr_error_gpu_oom = function(e) {
-      if (ctx$streamed) stop(e)
-      forced <- stream_ctx(force = TRUE)
-      .stream_state$ctx <- forced
-      run(forced)
-    }
-  )
+  run(if (is.infinite(ctx$budget)) NULL else ctx)
 }
 
 # -----------------------------------------------------------------------------
@@ -992,8 +1084,13 @@ stream_compute <- function(run) {
 stream_run_now <- function(.data, aggregations, retained_groups, group_order) {
   ops <- .subset2(.data, "lazy_ops")
   if (!inherits(ops, "ast_node")) return(NULL)
+  # (a plan without a parquet scan under a chain reads no memory state)
+  scan <- stream_plan_scan(ops)
+  if (is.null(scan)) return(NULL)
+  # a cheap test first: the scan as written (every column, every row group) is
+  # at least what the optimized plan reads
   ctx <- stream_ctx()
-  if (!stream_plan_may_stream(ops, ctx)) return(NULL)
+  if (is.null(stream_decide(scan, ctx, pays = TRUE))) return(NULL)
   node <- ast_summarise(input_node(.data), aggregations, .subset2(.data, "groups"), retained_groups,
                         on_sum_overflow = "double", group_order = group_order)
   x <- push_op(.data, node)

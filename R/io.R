@@ -478,34 +478,49 @@ parquet_diff <- function(want, got) {
 #' combined by the group keys, with the result, the group order and the warnings
 #' of a read in one piece. A `head()` or `slice_head(n =)` there stops reading
 #' once it has its rows. [explain()] says when a scan streams (`streamed: 14
-#' chunks of row groups, budget 512 MB`), and says so exactly when the plan will.
+#' chunks of row groups, budget 512 MB`), and says so exactly when the plan will
+#' at that budget.
 #'
-#' A file that fits is never refused. It is read in one piece, as it always was,
-#' unless its columns take more than half of the budget and the plan ends in a
-#' summary or a `head()`: that is run in chunks too, to keep the memory it holds
-#' low. The size of a string column is a guess from the footer (the writer's byte
-#' count when it has one, else the pages' size, and for a dictionary-encoded
-#' column the length of its longest value for every row): when the guess says
-#' a file does not fit and a plan's result would be too large for the budget, but
-#' even the footer's lower bound fits, the plan is run in one piece after all.
-#' A plan that was read in one piece and ran out of memory is run again in
-#' chunks.
+#' The decision is made once, before anything is read, from the file's footer:
+#' the size of the columns the plan reads, counted over the row groups that the
+#' reader's filter does not skip by their statistics (a filter on a sorted
+#' column can leave a few row groups of a large file, which are then all that is
+#' counted and read). Fixed-width columns are sized exactly from the row counts.
+#' A string column is sized from the footer: exactly when the writer recorded
+#' its byte count, else from its pages, and for a dictionary-encoded column by
+#' counting every value at the length of the longer of its minimum and maximum.
+#' That is a guess, and it can be too low: a column of `DELTA_BYTE_ARRAY` or
+#' `DELTA_LENGTH_BYTE_ARRAY` pages, or a dictionary-encoded column whose
+#' statistics are missing or truncated, is counted at less than it decodes to,
+#' and list or struct columns at 8 bytes a row. A plan sized too low runs out of
+#' memory with the usual error of class `cuplyr_error_gpu_oom`, as it would
+#' without streaming; nothing is run a second time. A chunk that runs out of
+#' memory is read again in two halves.
+#'
+#' A plan whose estimate fits the budget is never refused. It is read in one
+#' piece, as it always was, unless its columns take more than half of the budget
+#' and the plan ends in such a summary or a `head()`: that is run in chunks too,
+#' to keep the memory it holds low.
 #'
 #' The steps that need the whole table (`arrange()`, joins, window functions,
-#' `distinct()`, `slice()` other than `head()`, `median()`, `n_distinct()` and a
-#' summary of those) run on the result of the chunked part, which therefore has
-#' to be small: for a file that does not fit, a result larger than a quarter of
-#' the budget is an error of class `cuplyr_error_stream_too_large` naming the
-#' verb (the one that needs it, `summarise()` also when it computes its input at
-#' the call), and so is a `collect()` of a plan whose result is that large.
-#' Filter or select before such a step, or reduce the data with a `summarise()`
-#' first. A table read in one piece anywhere in a plan (one the plan uses more
-#' than once, a join's check of its keys, the input of a step that falls back to
-#' the CPU) is refused with the same error when its columns do not fit; so is
-#' `read_parquet_gpu(lazy = FALSE)` of a file that does not. A file cannot be
-#' split finer than its row groups: write large files with a `row_group_size =`
-#' of at most a few million rows. `cuplyr.stream_budget = Inf` turns streaming
-#' and these refusals off.
+#' `distinct()`, `slice()` other than `head()`, `median()`, `n_distinct()`, a
+#' step that runs on the CPU, and a summary of those) run on the result of the
+#' chunked part, which therefore has to be small: for a plan whose estimate is
+#' over the budget, a result of the chunked part larger than a quarter of the
+#' budget (measured as the chunks come in) is an error of class
+#' `cuplyr_error_stream_too_large` naming the verb (the one that needs it,
+#' `summarise()` also when it computes its input at the call), and so is a
+#' `collect()` of a plan whose result is that large, and a summary whose groups
+#' alone are that large. Filter or select before such a step, or reduce the data
+#' with a `summarise()` first. A table read in one piece anywhere in a plan (one
+#' the plan uses more than once, a join's check of its keys) is refused with the
+#' same error when even the footer's lower bound of its columns, over the row
+#' groups its filter keeps, is over the budget; so is
+#' `read_parquet_gpu(lazy = FALSE)` of a file whose columns do not fit. A file
+#' cannot be split finer than its row groups: write large files with a
+#' `row_group_size =` of at most a few million rows. `cuplyr.stream_budget =
+#' Inf` turns streaming and these refusals off. Reading the next chunk while the
+#' current one is computed is not done.
 #'
 #' ## File access
 #' libcudf's file layer (kvikio) is put in its compatibility mode, reading

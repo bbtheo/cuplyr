@@ -42,6 +42,10 @@ gpu_scope_close <- function(id, keep) {
     invisible(.Call(.cuplyr_native$`_cuplyr_gpu_scope_close`, id, keep))
 }
 
+gpu_table_release <- function(xptr) {
+    invisible(.Call(.cuplyr_native$`_cuplyr_gpu_table_release`, xptr))
+}
+
 gpu_call_scope_active <- function(frame) {
     .Call(.cuplyr_native$`_cuplyr_gpu_call_scope_active`, frame)
 }
@@ -84,6 +88,10 @@ gpu_parquet_probe <- function(paths) {
 
 gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect, row_groups = NULL) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect, row_groups)
+}
+
+gpu_parquet_row_groups_kept <- function(paths, filters) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_row_groups_kept`, paths, filters)
 }
 
 gpu_table_bytes <- function(xptr) {

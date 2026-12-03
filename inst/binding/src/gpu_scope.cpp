@@ -259,6 +259,23 @@ void gpu_scope_close(double id, SEXP keep) {
   close_scope(id, keep);
 }
 
+// Release one table now, as a closing scope releases what nobody kept: its
+// column references are dropped (a column another table shares lives on) and a
+// later use is an error. For an intermediate the caller made and holds the only
+// reference to, that a scope can no longer reach (a streamed summary's partial
+// result, replaced by the next fold, #9).
+// [[Rcpp::export(rng = false)]]
+void gpu_table_release(SEXP xptr) {
+  if (TYPEOF(xptr) != EXTPTRSXP || R_ExternalPtrTag(xptr) != cuplyr::gpu_table_xptr_tag()) {
+    Rcpp::stop("gpu_table_release(): not a GPU table");
+  }
+  auto* p = static_cast<cuplyr::GpuTablePtr*>(R_ExternalPtrAddr(xptr));
+  if (p == nullptr || !*p) return;
+  (*p)->columns.clear();
+  (*p)->columns.shrink_to_fit();
+  (*p)->released = true;
+}
+
 // Does the call running in `frame` have an open call scope?
 // [[Rcpp::export(rng = false)]]
 bool gpu_call_scope_active(SEXP frame) {

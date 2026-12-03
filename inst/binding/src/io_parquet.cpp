@@ -8,6 +8,8 @@
 //                         can disagree with the reader
 //   gpu_parquet_read()    the read, with the normalisation of every column the
 //                         type map changes (cast, round, decode, encode)
+//   gpu_parquet_row_groups_kept()  the row groups the read's statistics filter
+//                         keeps (streaming sizes a read by them, #9)
 //   gpu_parquet_write()   the writer, footer key-values included
 //   parquet_*netstring*   the footer encoding of factor levels
 //   parquet_arrow_tz()    the time zones in a footer's ARROW:schema
@@ -32,6 +34,7 @@
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
+#include <cudf/io/experimental/hybrid_scan.hpp>
 #include <cudf/io/parquet.hpp>
 #include <cudf/io/parquet_metadata.hpp>
 #include <cudf/io/types.hpp>
@@ -674,6 +677,36 @@ SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
         if (f.v->empty()) continue;
         Rcpp::Shield<SEXP> iv(int_vec(*f.v));
         Rf_setAttrib(out, Rf_install(f.nm), iv);
+    }
+    return out;
+}
+
+// The row groups of each of `paths` that the statistics filter of a read with
+// the pushed predicate `filters` (see build_filter()) keeps: one integer vector
+// of 0-based indices per path, every row group when there is no predicate. This
+// is libcudf's own pruning, the one read_parquet() applies (the hybrid scan
+// reader's stats filter, from the footer: no data page is read). A later bloom
+// filter stage may drop more, so it is a superset of what a read returns rows
+// of. Streaming (#9) sizes a filtered read by these row groups and chunks over
+// them.
+// [[Rcpp::export]]
+List gpu_parquet_row_groups_kept(CharacterVector paths, List filters) {
+    namespace px = cudf::io::parquet::experimental;
+    ReadFilter filter;
+    build_filter(filters, filter);
+    List out(paths.size());
+    for (R_xlen_t i = 0; i < paths.size(); ++i) {
+        const std::string path = path_at(paths, i);
+        std::string footer;
+        if (!read_footer_bytes(path, footer)) Rcpp::stop("can't read the footer of '%s'", path.c_str());
+        auto builder = cudf::io::parquet_reader_options::builder(cudf::io::source_info(path)).use_pandas_metadata(false);
+        if (filter.root) builder.filter(*filter.root);
+        const auto opts = builder.build();
+        px::hybrid_scan_reader reader(
+            cudf::host_span<uint8_t const>(reinterpret_cast<const uint8_t*>(footer.data()), footer.size()), opts);
+        std::vector<cudf::size_type> kept = reader.all_row_groups(opts);
+        if (filter.root) kept = reader.filter_row_groups_with_stats(kept, opts, cudf::get_default_stream());
+        out[i] = IntegerVector(kept.begin(), kept.end());
     }
     return out;
 }
