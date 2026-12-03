@@ -989,12 +989,18 @@ test_that("RELEASING.md says the lockfile pull request merges through the GPU ga
   }
 })
 
-test_that("RELEASING.md leaves the GPU check to the release check, and gives no suite command", {
+test_that("RELEASING.md runs the GPU release check with tools/runtime-check, and gives no suite command", {
   txt <- b181p_releasing()
   expect_match(txt, "Do not publish the draft until the GPU release check for the\\s+downloaded runtime \\(#185\\) has passed on it")
   expect_false(grepl("Run the GPU release check (#185)", txt, fixed = TRUE))
+  # #185: the release check exists now, and step 5 gives its command on the
+  # draft release, with the upgrade from the previous release
+  expect_false(grepl("until it exists", txt, fixed = TRUE))
+  expect_match(txt, "tools/runtime-check --release binding-0.3.0", fixed = TRUE)
+  expect_match(txt, "--previous-ref", fixed = TRUE)
   # no command sequence for a GPU check by hand: the suite is written for the
-  # development build, and no such sequence was ever run as written
+  # development build, and tools/runtime-check is the one way to run it against
+  # a downloaded binding
   for (piece in c("testthat::test_local", "test_local(", "devtools::test", "test_dir(", "tools/test",
                   "run-tests.R", "check by hand", "CUPLYR_BACKEND_MIRROR=", "export CUPLYR_BINDING",
                   "Rscript", "gh release download", "git switch")) {

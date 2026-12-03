@@ -78,6 +78,7 @@ p146_check_script <- function() {
 
 # Runs tools/check-deprecations --src `dir`; list(status, output).
 p146_run_check <- function(dir) {
+  skip_unless_git_checkout(p146_root())
   script <- p146_check_script()
   expect_true(file.exists(script), label = "tools/check-deprecations exists")
   if (!file.exists(script)) {

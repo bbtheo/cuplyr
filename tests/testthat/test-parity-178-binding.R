@@ -225,6 +225,8 @@ test_that("inst/binding-source.sha256 records the hash of the binding sources", 
 
 test_that("under the tools, the session runs on this worktree's build, named by CUPLYR_BINDING", {
   root <- p178_skip_if_no_source()
+  # the managed runner leaves CUPLYR_TEST_BUILT unset too: say why it skips
+  skip_if_managed_binding()
   skip_if(!nzchar(Sys.getenv("CUPLYR_TEST_BUILT")), "not run by the tools/ test runner")
   b <- Sys.getenv("CUPLYR_BINDING")
   expect_true(nzchar(b), label = "CUPLYR_BINDING is set by the tools")

@@ -17,7 +17,8 @@ f64o_transfer_factor <- 1.1
 
 f64o_setup <- function(env = parent.frame(), observations = TRUE, calibration = TRUE) {
   skip_if_no_gpu()
-  skip_if_not(perf_build_is_optimized(), "perf timing needs an optimized (-O2) build; load through tools/")
+  # (a managed binding is stripped and is timed as it is, see perf_build_is_timeable())
+  skip_if_not(perf_build_is_timeable(), "perf timing needs an optimized (-O2) build; load through tools/")
   base <- withr::local_tempfile(fileext = ".json", .local_envir = env)
   obs <- withr::local_tempfile(fileext = ".tsv", .local_envir = env)
   withr::local_envvar(
