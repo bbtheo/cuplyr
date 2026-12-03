@@ -113,7 +113,7 @@ SEXP gpu_arrange(SEXP xptr, IntegerVector col_indices, LogicalVector descending)
     // #16: rows already in this order (same key views, orders and null
     // precedence the sort below would use) make the stable permutation the
     // identity, for every key type: return the input columns, shared.
-    if (sorted_path::check(keys_table, column_order, null_precedence)) {
+    if (sorted_path::check_arrange(keys_table, column_order, null_precedence)) {
         sorted_path::hit(sorted_path::Site::Arrange);
         std::vector<SharedColumn> shared;
         shared.reserve(static_cast<size_t>(view.num_columns()));

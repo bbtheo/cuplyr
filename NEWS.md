@@ -1,13 +1,19 @@
 # cuplyr (development version)
 
-* `arrange()`, grouped `summarise()`, `distinct()`, ungrouped `n_distinct()`,
-  grouped windows (`mutate()`/`filter()` on a grouped table) and inner and left
-  joins are faster on data that is already in order, for tables of 100000 rows
-  or more: each checks on the GPU whether the rows it would sort are already
-  sorted and skips the sort (or uses a sort-based group-by, `unique()`,
-  `unique_count()` or a sort-merge join). Results and row order are unchanged;
-  double keys use the same routes as before for everything but `arrange()` and
-  windows (#16).
+* `arrange()`, grouped `summarise()`, grouped windows (`mutate()`/`filter()` on a
+  grouped table), `distinct()` and ungrouped `n_distinct()` are faster when the
+  rows they sort or group by are already in order, for tables above a size that
+  is set for each of them (10000 to 4 million rows). Each checks on the GPU
+  whether the rows are already sorted by exactly the keys it would use, and
+  skips the sort (or uses a sort-based group-by, `unique()` or
+  `unique_count()`); results and row order are unchanged. Measured at 1e7 rows
+  with integer keys: `arrange()` 6x, `distinct()` 2x, grouped `summarise()`
+  1.6x, grouped windows 1.9x and `n_distinct()` 13x faster; `arrange()` of
+  sorted string keys is about 100x faster. Double keys take this route for
+  `arrange()` and windows only, and `distinct()` is not faster on string keys.
+  Joins are not affected: a sort-merge join was slower than the hash join on
+  most shapes. On data that is not sorted the check adds about 0.05 ms to each
+  of these operations (a little more when the data is nearly sorted) (#16).
 * `install_cuplyr()` is deprecated and will be removed in 0.4.0. Use
   `install.packages("cuplyr")` and then `cuplyr_install()`.
   `install_cuplyr()`'s `method` and `configure_args` arguments are replaced by

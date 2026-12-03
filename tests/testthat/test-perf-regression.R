@@ -1166,6 +1166,9 @@ test_that("perf: window_sorted_grouped_eager", {
   }, calibration = "kernel")
 })
 
+# Joins take no sorted route (a sort-merge join was measured slower than the hash
+# join on realistic shapes and dropped); this id keeps the hash join on sorted keys
+# honest.
 test_that("perf: join_inner_sorted_eager", {
   skip_if_no_gpu()
   gpu_df <- tbl_gpu(perf_sorted_df(), lazy = FALSE)
@@ -1173,6 +1176,51 @@ test_that("perf: join_inner_sorted_eager", {
 
   expect_no_perf_regression("join_inner_sorted_eager", function() {
     out <- dplyr::inner_join(gpu_df, gpu_y, by = "k")
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# The checks must stay off where they would cost more than they save: UNSORTED
+# keys at 1e6 rows (an int-key arrange() is 0.3 ms there and a check adds ~0.045 ms;
+# the arrange and distinct thresholds sit above this size) and a sorted STRING key
+# through distinct() (cudf::unique() is slower than the hash route on strings, so
+# strings never take that route).
+perf_unsorted_df <- function(n = 1e6, groups = 1e4) {
+  df <- perf_sorted_df(n, groups)
+  df[sample.int(n), ]
+}
+
+test_that("perf: arrange_unsorted_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_unsorted_df(), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_unsorted_eager", function() {
+    out <- dplyr::arrange(gpu_df, k)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: distinct_unsorted_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_unsorted_df(), lazy = FALSE)
+
+  expect_no_perf_regression("distinct_unsorted_eager", function() {
+    out <- dplyr::distinct(gpu_df, k, .keep_all = TRUE)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: distinct_sorted_string_eager", {
+  skip_if_no_gpu()
+  df <- perf_sorted_df(1e6)
+  df$s <- sprintf("key%06d", df$k)
+  gpu_df <- tbl_gpu(df, lazy = FALSE)
+
+  expect_no_perf_regression("distinct_sorted_string_eager", function() {
+    out <- dplyr::distinct(gpu_df, s, .keep_all = TRUE)
     gpu_sync()
     out
   }, calibration = "kernel")

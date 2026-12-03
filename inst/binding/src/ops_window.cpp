@@ -529,7 +529,7 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
                 static_cast<size_t>(n_group_cols), cudf::null_order::AFTER);
             null_precs.insert(null_precs.end(), order_col_null_precs.begin(), order_col_null_precs.end());
 
-            if (cuplyr::sorted_path::check(sort_keys, col_orders, null_precs)) {
+            if (cuplyr::sorted_path::check(cuplyr::sorted_path::Route::Window, sort_keys, col_orders, null_precs)) {
                 // #16: already in this order, so the stable permutation is the
                 // identity: no perm, no gather, and step 6's scatter is skipped.
                 cuplyr::sorted_path::hit(cuplyr::sorted_path::Site::Window);

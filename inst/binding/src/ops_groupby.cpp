@@ -1094,15 +1094,23 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
                     0
                 ));
             } else if (classify_agg(agg_type) == AggKind::NUNIQUE &&
-                       sorted_path::check_ascending(cudf::table_view({col}))) {
+                       sorted_path::check_ascending(sorted_path::Route::NDistinct,
+                                                    cudf::table_view({col}))) {
                 // #16: a sorted column's distinct count is its number of runs
-                // (non-floating only). Nulls sort last, so one run of them;
+                // (allowlisted types only). Nulls sort last, so one run of them;
                 // na.rm = TRUE leaves it out, like the groupby's EXCLUDE.
+                // cudf::unique_count() returns 0 for an all-null column whatever
+                // the policy, but the groupby counts that one NA: say so here.
                 sorted_path::hit(sorted_path::Site::NDistinct);
-                cudf::null_policy np = static_cast<bool>(na_rm[i])
-                    ? cudf::null_policy::EXCLUDE : cudf::null_policy::INCLUDE;
-                int32_t runs = static_cast<int32_t>(
-                    cudf::unique_count(col, np, cudf::nan_policy::NAN_IS_VALID));
+                const bool drop_na = static_cast<bool>(na_rm[i]);
+                int32_t runs;
+                if (col.null_count() == col.size()) {
+                    runs = drop_na ? 0 : 1;
+                } else {
+                    runs = static_cast<int32_t>(cudf::unique_count(
+                        col, drop_na ? cudf::null_policy::EXCLUDE : cudf::null_policy::INCLUDE,
+                        cudf::nan_policy::NAN_IS_VALID));
+                }
                 result_columns.push_back(cudf::make_column_from_scalar(
                     cudf::numeric_scalar<int32_t>(runs, true), 1));
             } else {
@@ -1255,8 +1263,9 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
     // them into: tell it so (sorted::YES), and the result comes out in dplyr's
     // group order, which is also first appearance, so both reorders below
     // (F33's key sort, #50's first-row sort) are skipped. Float keys keep the
-    // hash route (NaN/NA equality differs from the sort order's ties).
-    const bool sorted_route = sorted_path::check_ascending(keys_table);
+    // hash route (NaN/NA equality differs from the sort order's ties), as does any
+    // key type off the allowlist.
+    const bool sorted_route = sorted_path::check_ascending(sorted_path::Route::Summarise, keys_table);
     if (sorted_route) sorted_path::hit(sorted_path::Site::Summarise);
     const bool first_row_req = order_by_first_row && !sorted_route;
 

@@ -1048,12 +1048,12 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_sorted_min_rows
-int gpu_sorted_min_rows(int n);
+Rcpp::IntegerVector gpu_sorted_min_rows(Rcpp::IntegerVector n);
 RcppExport SEXP _cuplyr_gpu_sorted_min_rows(SEXP nSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< int >::type n(nSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type n(nSEXP);
     rcpp_result_gen = Rcpp::wrap(gpu_sorted_min_rows(n));
     return rcpp_result_gen;
 END_RCPP
