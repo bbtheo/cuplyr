@@ -1,19 +1,16 @@
 # cuplyr (development version)
 
-* `arrange()`, grouped `summarise()`, grouped windows (`mutate()`/`filter()` on a
-  grouped table), `distinct()` and ungrouped `n_distinct()` are faster when the
-  rows they sort or group by are already in order, for tables above a size that
-  is set for each of them (10000 to 4 million rows). Each checks on the GPU
-  whether the rows are already sorted by exactly the keys it would use, and
-  skips the sort (or uses a sort-based group-by, `unique()` or
-  `unique_count()`); results and row order are unchanged. Measured at 1e7 rows
-  with integer keys: `arrange()` 6x, `distinct()` 2x, grouped `summarise()`
-  1.6x, grouped windows 1.9x and `n_distinct()` 13x faster; `arrange()` of
-  sorted string keys is about 100x faster. Double keys take this route for
-  `arrange()` and windows only, and `distinct()` is not faster on string keys.
-  Joins are not affected: a sort-merge join was slower than the hash join on
-  most shapes. On data that is not sorted the check adds about 0.05 ms to each
-  of these operations (a little more when the data is nearly sorted) (#16).
+* `arrange()`, grouped `summarise()` and `count()`, window functions in
+  `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
+  `summarise()` skip work when the rows are already in the order they need, for
+  example right after `arrange()` or on data that arrives sorted. At 1e7 rows
+  with integer keys: `arrange()` 6x, `n_distinct()` 13x, `distinct()` 2x, window
+  functions 1.9x and grouped `summarise()` 1.6x faster, and `arrange()` on a
+  sorted string key about 100x. The check runs on the GPU each time, so nothing
+  depends on a stored "sorted" flag, and only for tables above a size set per
+  operation (10,000 to 4 million rows); on unsorted data it adds about 0.05 ms.
+  Joins and `distinct()` on string keys keep their current route, which measured
+  faster (#16).
 * `install_cuplyr()` is deprecated and will be removed in 0.4.0. Use
   `install.packages("cuplyr")` and then `cuplyr_install()`.
   `install_cuplyr()`'s `method` and `configure_args` arguments are replaced by
