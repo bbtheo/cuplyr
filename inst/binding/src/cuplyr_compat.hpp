@@ -40,6 +40,7 @@
 // would need one macro per API.
 #if __has_include(<cudf/reduction/distinct_count.hpp>)
 #include <cudf/reduction/distinct_count.hpp>
+#include <cudf/reduction/unique_count.hpp>  // 26.10 moved unique_count() here too
 #define CUPLYR_CUDF_NEW_API 1
 #else
 #include <cudf/stream_compaction.hpp>

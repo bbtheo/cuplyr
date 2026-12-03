@@ -1047,6 +1047,27 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_sorted_min_rows
+Rcpp::IntegerVector gpu_sorted_min_rows(Rcpp::IntegerVector n);
+RcppExport SEXP _cuplyr_gpu_sorted_min_rows(SEXP nSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type n(nSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_sorted_min_rows(n));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_sorted_hits
+Rcpp::NumericVector gpu_sorted_hits();
+RcppExport SEXP _cuplyr_gpu_sorted_hits() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_sorted_hits());
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_test_make_column
 SEXP gpu_test_make_column(std::string type, Rcpp::CharacterVector values, int scale);
 RcppExport SEXP _cuplyr_gpu_test_make_column(SEXP typeSEXP, SEXP valuesSEXP, SEXP scaleSEXP) {
@@ -1347,6 +1368,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_parquet_stats_untrusted", (DL_FUNC) &_cuplyr_parquet_stats_untrusted, 1},
     {"_cuplyr_parquet_footer_layout_cpp", (DL_FUNC) &_cuplyr_parquet_footer_layout_cpp, 1},
     {"_cuplyr_roll_median_cpp", (DL_FUNC) &_cuplyr_roll_median_cpp, 3},
+    {"_cuplyr_gpu_sorted_min_rows", (DL_FUNC) &_cuplyr_gpu_sorted_min_rows, 1},
+    {"_cuplyr_gpu_sorted_hits", (DL_FUNC) &_cuplyr_gpu_sorted_hits, 0},
     {"_cuplyr_gpu_test_make_column", (DL_FUNC) &_cuplyr_gpu_test_make_column, 3},
     {"_cuplyr_gpu_dim", (DL_FUNC) &_cuplyr_gpu_dim, 1},
     {"_cuplyr_gpu_head", (DL_FUNC) &_cuplyr_gpu_head, 3},

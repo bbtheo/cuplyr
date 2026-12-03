@@ -330,6 +330,14 @@ roll_median_cpp <- function(x, n, na_rm) {
     .Call(.cuplyr_native$`_cuplyr_roll_median_cpp`, x, n, na_rm)
 }
 
+gpu_sorted_min_rows <- function(n) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_sorted_min_rows`, n)
+}
+
+gpu_sorted_hits <- function() {
+    .Call(.cuplyr_native$`_cuplyr_gpu_sorted_hits`)
+}
+
 gpu_test_make_column <- function(type, values, scale = 0L) {
     .Call(.cuplyr_native$`_cuplyr_gpu_test_make_column`, type, values, scale)
 }

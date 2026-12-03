@@ -87,6 +87,7 @@
 // with duplicate + NA keys) -- both recorded in the W4 commit message.
 
 #include "gpu_table.hpp"
+#include "sorted_path.hpp"
 #include "cuda_utils.hpp"
 #include "expr_eval.hpp"  // build_scalar(), expr_type_from_str()
 #include "int_sum.hpp"   // narrow_int_sum()
@@ -528,11 +529,18 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
                 static_cast<size_t>(n_group_cols), cudf::null_order::AFTER);
             null_precs.insert(null_precs.end(), order_col_null_precs.begin(), order_col_null_precs.end());
 
-            // STABLE is mandatory: cumsum()/lag()/row_number() must follow
-            // ORIGINAL row order within a group.
-            perm = cudf::stable_sorted_order(sort_keys, col_orders, null_precs);
-            gathered = cudf::gather(needed_view, perm->view(), cudf::out_of_bounds_policy::DONT_CHECK);
-            work_view = gathered->view();
+            if (cuplyr::sorted_path::check(cuplyr::sorted_path::Route::Window, sort_keys, col_orders, null_precs)) {
+                // #16: already in this order, so the stable permutation is the
+                // identity: no perm, no gather, and step 6's scatter is skipped.
+                cuplyr::sorted_path::hit(cuplyr::sorted_path::Site::Window);
+                work_view = needed_view;
+            } else {
+                // STABLE is mandatory: cumsum()/lag()/row_number() must follow
+                // ORIGINAL row order within a group.
+                perm = cudf::stable_sorted_order(sort_keys, col_orders, null_precs);
+                gathered = cudf::gather(needed_view, perm->view(), cudf::out_of_bounds_policy::DONT_CHECK);
+                work_view = gathered->view();
+            }
         } else {
             work_view = needed_view;
         }

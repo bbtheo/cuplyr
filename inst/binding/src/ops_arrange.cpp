@@ -7,6 +7,7 @@
 #include "gpu_table.hpp"
 #include "cuda_utils.hpp"
 #include "ops_common.hpp"
+#include "sorted_path.hpp"
 
 #include <cudf/sorting.hpp>
 #include <cudf/copying.hpp>
@@ -107,6 +108,17 @@ SEXP gpu_arrange(SEXP xptr, IntegerVector col_indices, LogicalVector descending)
         null_precedence.push_back(
             descending[i] ? cudf::null_order::BEFORE : cudf::null_order::AFTER
         );
+    }
+
+    // #16: rows already in this order (same key views, orders and null
+    // precedence the sort below would use) make the stable permutation the
+    // identity, for every key type: return the input columns, shared.
+    if (sorted_path::check_arrange(keys_table, column_order, null_precedence)) {
+        sorted_path::hit(sorted_path::Site::Arrange);
+        std::vector<SharedColumn> shared;
+        shared.reserve(static_cast<size_t>(view.num_columns()));
+        for (int i = 0; i < view.num_columns(); ++i) shared.push_back(get_shared_column(ptr, i));
+        return make_gpu_table_xptr(std::move(shared));
     }
 
     // Phase 1: Compute sort order (memory: nrow * 4 bytes)

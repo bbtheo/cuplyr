@@ -81,6 +81,8 @@ _cuplyr_gpu_window	3
 _cuplyr_parquet_stats_untrusted	1
 _cuplyr_parquet_footer_layout_cpp	1
 _cuplyr_roll_median_cpp	3
+_cuplyr_gpu_sorted_min_rows	1
+_cuplyr_gpu_sorted_hits	0
 _cuplyr_gpu_test_make_column	3
 _cuplyr_gpu_dim	1
 _cuplyr_gpu_head	3

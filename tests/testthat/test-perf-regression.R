@@ -1085,3 +1085,143 @@ test_that("perf: quantile_many_probs_grouped_eager", {
     out
   }, calibration = "kernel")
 })
+
+# =============================================================================
+# #16: sorted inputs. Rows already in the order an operation would sort or group
+# by skip that work (a cudf::is_sorted() check at run time, no table metadata).
+# Eager, results kept on the device (gpu_sync() instead of a download).
+# =============================================================================
+
+perf_sorted_df <- function(n = 4e6, groups = 1e4) {
+  set.seed(20261203)
+  k <- sort(sample.int(groups, n, replace = TRUE))
+  data.frame(k = k, v = runif(n), w = sample.int(1000L, n, replace = TRUE))
+}
+
+test_that("perf: arrange_sorted_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_sorted_df(), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_sorted_eager", function() {
+    out <- dplyr::arrange(gpu_df, k)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: arrange_sorted_string_eager", {
+  skip_if_no_gpu()
+  df <- perf_sorted_df(1e6)
+  df$s <- sprintf("key%06d", df$k)
+  gpu_df <- tbl_gpu(df, lazy = FALSE)
+
+  expect_no_perf_regression("arrange_sorted_string_eager", function() {
+    out <- dplyr::arrange(gpu_df, s)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: summarise_sorted_keys_eager", {
+  skip_if_no_gpu()
+  gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)
+
+  expect_no_perf_regression("summarise_sorted_keys_eager", function() {
+    out <- dplyr::summarise(gpu_df, s = sum(v), m = mean(v), hi = max(w), n = n())
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: distinct_sorted_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_sorted_df(), lazy = FALSE)
+
+  expect_no_perf_regression("distinct_sorted_eager", function() {
+    out <- dplyr::distinct(gpu_df, k, .keep_all = TRUE)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: n_distinct_sorted_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_sorted_df(), lazy = FALSE)
+
+  expect_no_perf_regression("n_distinct_sorted_eager", function() {
+    out <- dplyr::summarise(gpu_df, nd = dplyr::n_distinct(k))
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: window_sorted_grouped_eager", {
+  skip_if_no_gpu()
+  gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)
+
+  expect_no_perf_regression("window_sorted_grouped_eager", function() {
+    out <- dplyr::mutate(gpu_df, m = mean(v), cs = cumsum(v))
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# Joins take no sorted route (a sort-merge join was measured slower than the hash
+# join on realistic shapes and dropped); this id keeps the hash join on sorted keys
+# honest.
+test_that("perf: join_inner_sorted_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_sorted_df(), lazy = FALSE)
+  gpu_y <- tbl_gpu(data.frame(k = sample.int(1e4L), lab = runif(1e4)), lazy = FALSE)
+
+  expect_no_perf_regression("join_inner_sorted_eager", function() {
+    out <- dplyr::inner_join(gpu_df, gpu_y, by = "k")
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# The checks must stay off where they would cost more than they save: UNSORTED
+# keys at 1e6 rows (an int-key arrange() is 0.3 ms there and a check adds ~0.045 ms;
+# the arrange and distinct thresholds sit above this size) and a sorted STRING key
+# through distinct() (cudf::unique() is slower than the hash route on strings, so
+# strings never take that route).
+perf_unsorted_df <- function(n = 1e6, groups = 1e4) {
+  df <- perf_sorted_df(n, groups)
+  df[sample.int(n), ]
+}
+
+test_that("perf: arrange_unsorted_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_unsorted_df(), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_unsorted_eager", function() {
+    out <- dplyr::arrange(gpu_df, k)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: distinct_unsorted_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_unsorted_df(), lazy = FALSE)
+
+  expect_no_perf_regression("distinct_unsorted_eager", function() {
+    out <- dplyr::distinct(gpu_df, k, .keep_all = TRUE)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: distinct_sorted_string_eager", {
+  skip_if_no_gpu()
+  df <- perf_sorted_df(1e6)
+  df$s <- sprintf("key%06d", df$k)
+  gpu_df <- tbl_gpu(df, lazy = FALSE)
+
+  expect_no_perf_regression("distinct_sorted_string_eager", function() {
+    out <- dplyr::distinct(gpu_df, s, .keep_all = TRUE)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
