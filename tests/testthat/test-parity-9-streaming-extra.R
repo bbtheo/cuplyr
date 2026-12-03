@@ -705,15 +705,20 @@ test_that("values rounded in different chunks give one warning naming every colu
   expect_match(msgs(streamed$ws), "`a`, `b`", fixed = TRUE)
 })
 
-test_that("a table read in one piece whose filter has an == is not refused up front (bloom filters)", {
+test_that("a table read in one piece whose filter has an == is sized by the row groups the read decodes", {
   skip_if_no_gpu()
   df <- x9_df()
+  # (written by cuplyr: no bloom filters, so the statistics' row groups are
+  # what the read decodes; files with bloom filters: test-parity-9-decide.R)
   path <- x9_write(df)
   # the statistics keep one row group (~30 KB of columns) of the 20, more than
-  # the budget: a `<=` is refused, an `==` is read (a bloom filter could skip it)
+  # a 16 KB budget: `<=` and `==` alike are refused; under 64 KB both are read
   withr::local_options(cuplyr.stream_budget = 16 * 1024)
   le <- read_parquet_gpu(path, lazy = TRUE) |> filter(id <= 5L)
   expect_error(collect(le |> inner_join(le, by = "id")), class = "cuplyr_error_stream_too_large")
+  eq <- read_parquet_gpu(path, lazy = TRUE) |> filter(id == 5L)
+  expect_error(collect(eq |> inner_join(eq, by = "id")), class = "cuplyr_error_stream_too_large")
+  withr::local_options(cuplyr.stream_budget = 64 * 1024)
   eq <- read_parquet_gpu(path, lazy = TRUE) |> filter(id == 5L)
   got <- collect(eq |> inner_join(eq, by = "id"))
   want <- tibble::as_tibble(df) |> filter(id == 5L)
