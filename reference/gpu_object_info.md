@@ -77,14 +77,12 @@ to check if data is on GPU
 ## Examples
 
 ``` r
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
-  info <- gpu_object_info(gpu_mtcars)
-  cat("Rows:", info$nrow, "\n")
-  cat("GPU memory:", round(info$estimated_gpu_mb, 2), "MB\n")
-  cat("Data on GPU:", info$data_on_gpu, "\n")
-}
+gpu_mtcars <- tbl_gpu(mtcars)
+info <- gpu_object_info(gpu_mtcars)
+cat("Rows:", info$nrow, "\n")
 #> Rows: 32 
+cat("GPU memory:", round(info$estimated_gpu_mb, 2), "MB\n")
 #> GPU memory: 0 MB
+cat("Data on GPU:", info$data_on_gpu, "\n")
 #> Data on GPU: TRUE 
 ```

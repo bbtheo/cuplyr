@@ -169,7 +169,11 @@ function runs on the CPU. These run on the GPU:
   `second()`, `quarter()`, `yday()`, `wday()`, `floor_date()`,
   `ceiling_date()` and `round_date()`, and
   [`as.Date()`](https://rdrr.io/r/base/as.Date.html)/[`as.POSIXct()`](https://rdrr.io/r/base/as.POSIXlt.html),
-  for the arguments the GPU supports; other forms run on the CPU
+  for the arguments the GPU supports; other forms run on the CPU.
+  `year()`, `month()`, `yday()` and `wday()` are doubles, as in
+  lubridate (`day()`, `quarter()`, `hour()`, `minute()` are integers);
+  `second()` is a double that keeps the fractional seconds, as in
+  lubridate
 
 - A factor column compared with a label (`f == "a"`,
   `f %in% c("a", "b")`, and `<`, `>`, ... for an ordered factor), and
@@ -332,16 +336,52 @@ function runs on the CPU. These run on the GPU:
     [`n()`](https://dplyr.tidyverse.org/reference/context.html) always
     counts every row regardless of `NA`s, and
     [`n_distinct()`](https://dplyr.tidyverse.org/reference/n_distinct.html)
-    counts `NA` as a value.
+    counts `NA` as a value. `mean(x, na.rm = TRUE)` of a logical,
+    integer or double drops `NA` and `NaN` (a group with none left is
+    `NaN`), and so does
+    [`min()`](https://rdrr.io/r/base/Extremes.html)/`max(x, na.rm = TRUE)`
+    of a double (a group with none left is `Inf`/`-Inf`, with dplyr's
+    warning);
+    [`min()`](https://rdrr.io/r/base/Extremes.html)/`max(x, na.rm = TRUE)`
+    of an integer or logical runs on the CPU, because dplyr makes the
+    whole column a double when some group has no value left. In
+    [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) a
+    [`min()`](https://rdrr.io/r/base/Extremes.html)/`max(x, na.rm = TRUE)`
+    runs on the CPU, so that dplyr names the predicate in its warning. A
+    call that writes
+    [`min()`](https://rdrr.io/r/base/Extremes.html)/[`max()`](https://rdrr.io/r/base/Extremes.html)
+    with `na.rm` and also a call that reads no column and is not known
+    to be pure (`runif(1)`, a function of your own) runs on the CPU, so
+    that call is evaluated once, as in dplyr (this applies to every
+    verb). [`sd()`](https://rdrr.io/r/stats/sd.html) and
+    [`var()`](https://rdrr.io/r/stats/cor.html) with `na.rm = TRUE` run
+    on the CPU, and so does
+    [`median()`](https://rdrr.io/r/stats/median.html) of a number (a
+    `Date` or `POSIXct` one is on the GPU).
     [`median()`](https://rdrr.io/r/stats/median.html) runs on the GPU
     for a double, `Date` or `POSIXct` column (of an integer or logical
     one, on the CPU), and
     [`min()`](https://rdrr.io/r/base/Extremes.html)/[`max()`](https://rdrr.io/r/base/Extremes.html)
     of a string column under the collation rule of the comparisons
     above. On the GPU, [`mean()`](https://rdrr.io/r/base/mean.html) and
-    [`median()`](https://rdrr.io/r/stats/median.html) of a `Date` are
-    floored to whole days with a `cuplyr_warning_fractional_date`
-    warning, where dplyr keeps the fractional `Date`.
+    [`median()`](https://rdrr.io/r/stats/median.html) of a `POSIXct`
+    give a `POSIXct` in the column's time zone, rounded to a whole
+    microsecond, where dplyr keeps an unrounded double of seconds.
+    [`median()`](https://rdrr.io/r/stats/median.html) is the exact
+    median rounded half away from zero; for dates after 2112 or before
+    1827 a half-microsecond tie can round to even.
+    [`mean()`](https://rdrr.io/r/base/mean.html) is computed in double
+    precision on the column's microseconds since 1970, then rounded the
+    same way. A double holds a present-day microsecond count only to a
+    quarter of a microsecond, so
+    [`mean()`](https://rdrr.io/r/base/mean.html) can be a microsecond
+    off even over a few rows, a few microseconds off over about a
+    million rows or more, and tens of microseconds at about ten million
+    rows. [`mean()`](https://rdrr.io/r/base/mean.html) and
+    [`median()`](https://rdrr.io/r/stats/median.html) of a `Date` give a
+    `Date` floored to a whole day, where dplyr keeps the fractional
+    `Date`; when a result had a fraction, a
+    `cuplyr_warning_fractional_date` warning names the output columns.
     [`sum()`](https://rdrr.io/r/base/sum.html) of an integer or logical
     is an integer, as in dplyr. When a sum leaves the integer range
     dplyr returns a double (for the whole column, and for any expression
@@ -380,16 +420,16 @@ function runs on the CPU. These run on the GPU:
     the rank functions that depend only on the values
     ([`min_rank()`](https://dplyr.tidyverse.org/reference/row_number.html),
     [`dense_rank()`](https://dplyr.tidyverse.org/reference/row_number.html),
-    ... are unaffected by the order), and an elementwise call whose
-    other arguments are scalars (`order_by(o, cumsum(x) * 2)` is
-    `cumsum(x) * 2`: the window inside the first argument runs in row
-    order, as in dplyr). Everything else runs the whole call on the CPU,
-    which gives dplyr's value or error:
+    ... are unaffected by the order), `row_number(x)` and `ntile(x, n)`
+    (the ties of `x` are broken by the order, then by row), and an
+    elementwise call whose other arguments are scalars
+    (`order_by(o, cumsum(x) * 2)` is `cumsum(x) * 2`: the window inside
+    the first argument runs in row order, as in dplyr). Everything else
+    runs the whole call on the CPU, which gives dplyr's value or error:
     [`roll_median()`](https://bbtheo.github.io/cuplyr/reference/roll.md),
     an elementwise call with another column argument
     (`order_by(o, cumsum(x) + lag(x))`), a `NULL` or empty extra
-    argument (`lag(x, default = NULL)`), `row_number(x)`/`ntile(x, n)`
-    (ties broken by the order),
+    argument (`lag(x, default = NULL)`),
     [`first()`](https://dplyr.tidyverse.org/reference/nth.html)/[`last()`](https://dplyr.tidyverse.org/reference/nth.html)/[`nth()`](https://dplyr.tidyverse.org/reference/nth.html),
     aggregates, a nested
     [`order_by()`](https://dplyr.tidyverse.org/reference/order_by.html)
@@ -426,6 +466,18 @@ type), as in R:
 
 - `/` and `^` always give a double, as in R (`1L / 2L` and `2L ^ 2L` are
   both doubles).
+
+- `^` follows R's rules for its special values: `x^0` and `1^y` are 1
+  for any `x` and `y` (`NA` and `NaN` included), `x^2` is `x * x`, a
+  `-0` base is a `0` base, and a negative base with an infinite
+  exponent, or a `-Inf` base with a fractional one, is `NaN`. The same
+  holds around a reducer in
+  [`summarise.tbl_gpu()`](https://bbtheo.github.io/cuplyr/reference/summarise.tbl_gpu.md).
+  The finite value of a literal exponent of 0, 1 or 2 equals R's.
+  `x^0.5` is `sqrt(x)` and `x^-1` is `1 / x`, both correctly rounded,
+  where R's extended-precision result can differ in the last bit. Any
+  other exponent, and a computed one, uses the GPU's `pow()`, whose last
+  bit can differ from R's.
 
 - `+`, `-`, `*`, `%%`, `%/%` keep integers: the result is an integer
   when every input column and R literal involved is integer or logical
@@ -480,8 +532,15 @@ for example [`cummax()`](https://rdrr.io/r/base/cumsum.html) of a
 logical column, or [`sum()`](https://rdrr.io/r/base/sum.html),
 [`mean()`](https://rdrr.io/r/base/mean.html),
 [`min()`](https://rdrr.io/r/base/Extremes.html) or
-[`max()`](https://rdrr.io/r/base/Extremes.html) of an integer64 column.
-Among the other cases:
+[`max()`](https://rdrr.io/r/base/Extremes.html) of an integer64 column
+(an integer64 column stays on the GPU for comparisons,
+[`is.na()`](https://rdrr.io/r/base/NA.html), the rank functions,
+[`first()`](https://dplyr.tidyverse.org/reference/nth.html)/[`last()`](https://dplyr.tidyverse.org/reference/nth.html)/[`nth()`](https://dplyr.tidyverse.org/reference/nth.html),
+[`n_distinct()`](https://dplyr.tidyverse.org/reference/n_distinct.html),
+[`lag()`](https://dplyr.tidyverse.org/reference/lead-lag.html)/[`lead()`](https://dplyr.tidyverse.org/reference/lead-lag.html)
+with an integer64 or integer `default`, and `%in%` an integer64 or
+integer vector; `%in%` a double vector runs on the CPU). Among the other
+cases:
 
 - [`order_by()`](https://dplyr.tidyverse.org/reference/order_by.html)/[`with_order()`](https://dplyr.tidyverse.org/reference/with_order.html)
   with a general expression as the ordering argument (only a bare
@@ -530,29 +589,27 @@ for retrieving results
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars <- tbl_gpu(mtcars)
 
-  # Add a new column
-  result <- gpu_mtcars |>
-    mutate(kpl = mpg * 0.425) |>
-    collect()
+# Add a new column
+result <- gpu_mtcars |>
+  mutate(kpl = mpg * 0.425) |>
+  collect()
 
-  # Modify an existing column
-  adjusted <- gpu_mtcars |>
-    mutate(mpg = mpg + 5) |>
-    collect()
+# Modify an existing column
+adjusted <- gpu_mtcars |>
+  mutate(mpg = mpg + 5) |>
+  collect()
 
-  # Combine two columns
-  gpu_cars <- tbl_gpu(cars)
-  result <- gpu_cars |>
-    mutate(ratio = dist / speed) |>
-    collect()
+# Combine two columns
+gpu_cars <- tbl_gpu(cars)
+result <- gpu_cars |>
+  mutate(ratio = dist / speed) |>
+  collect()
 
-  # Chain multiple mutations
-  result <- gpu_mtcars |>
-    mutate(power_weight = hp / wt) |>
-    mutate(efficiency = mpg * power_weight) |>
-    collect()
-}
+# Chain multiple mutations
+result <- gpu_mtcars |>
+  mutate(power_weight = hp / wt) |>
+  mutate(efficiency = mpg * power_weight) |>
+  collect()
 ```

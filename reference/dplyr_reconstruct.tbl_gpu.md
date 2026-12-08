@@ -43,7 +43,8 @@ really are one implicit "row" of metadata), that's harmless. For
 (`ptr`/`schema`/`lazy_ops`/`groups`/`exec_mode`/`group_drop`), not a
 row-oriented list – `new_data_frame()` instead produces a degenerate
 `data.frame` whose "columns" are literally those six fields (verified
-directly: `dplyr:::dplyr_new_data_frame(a_tbl_gpu)` returns a 0-row
+directly: dplyr's internal `dplyr_new_data_frame(a_tbl_gpu)` returns a
+0-row
 `data.frame(ptr=, schema=, lazy_ops=, groups=, exec_mode=, group_drop=)`).
 This method recovers the original `tbl_gpu` from that exact shape
 (`new_data_frame()` doesn't deep-copy anything, so the GPU

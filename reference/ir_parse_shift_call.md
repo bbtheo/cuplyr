@@ -10,7 +10,7 @@ guard). `n` must be a non-negative whole-number constant (dplyr itself
 requires this); `default`, if supplied, must be a CONSTANT expression –
 evaluable via
 [`ir_eval_constant()`](https://bbtheo.github.io/cuplyr/reference/ir_eval_constant.md)
-with no data mask, so `default = -1`, \`default = 2L
+(an empty data mask), so `default = -1`, \`default = 2L
 
 - 3L`, or any other column-free expression all work (not just a bare literal token), but `default
   = first(x)\` (a real, column-referencing dplyr default) is not

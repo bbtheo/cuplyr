@@ -30,18 +30,16 @@ An ungrouped `tbl_gpu` object.
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars <- tbl_gpu(mtcars)
 
-  grouped <- gpu_mtcars |>
-    group_by(cyl)
+grouped <- gpu_mtcars |>
+  group_by(cyl)
 
-  # Remove grouping
-  ungrouped <- grouped |>
-    ungroup()
+# Remove grouping
+ungrouped <- grouped |>
+  ungroup()
 
-  # Verify groups are removed
-  length(group_vars(ungrouped))  # 0
-}
+# Verify groups are removed
+length(group_vars(ungrouped))  # 0
 #> [1] 0
 ```

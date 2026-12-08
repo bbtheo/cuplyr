@@ -13,7 +13,7 @@ runs in dplyr on the CPU, and its result comes back to the GPU."><meta property=
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -21,11 +21,13 @@ runs in dplyr on the CPU, and its result comes back to the GPU."><meta property=
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -175,7 +177,11 @@ pattern (<code>ignore.case</code>, <code>perl</code> and <code>useBytes</code> r
 days, lubridate's <code>year()</code>, <code>month()</code>, <code>day()</code>, <code>hour()</code>, <code>minute()</code>,
 <code>second()</code>, <code>quarter()</code>, <code>yday()</code>, <code>wday()</code>, <code>floor_date()</code>,
 <code>ceiling_date()</code> and <code>round_date()</code>, and <code><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date()</a></code>/<code><a href="https://rdrr.io/r/base/as.POSIXlt.html" class="external-link">as.POSIXct()</a></code>,
-for the arguments the GPU supports; other forms run on the CPU</p></li>
+for the arguments the GPU supports; other forms run on the CPU.
+<code>year()</code>, <code>month()</code>, <code>yday()</code> and <code>wday()</code> are doubles, as in
+lubridate (<code>day()</code>, <code>quarter()</code>, <code>hour()</code>, <code>minute()</code> are integers);
+<code>second()</code> is a double that keeps the fractional seconds, as in
+lubridate</p></li>
 <li><p>A factor column compared with a label (<code>f == "a"</code>, <code>f %in% c("a", "b")</code>, and <code>&lt;</code>, <code>&gt;</code>, ... for an ordered factor), and
 <code><a href="https://rdrr.io/r/base/character.html" class="external-link">as.character()</a></code>, <code><a href="https://rdrr.io/r/base/integer.html" class="external-link">as.integer()</a></code> or <code><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric()</a></code> of a factor column</p></li>
 <li><p><code>if_else(cond, yes, no, missing = NULL)</code> – strict-but-promoting
@@ -278,12 +284,36 @@ of its group (or the whole table, ungrouped);
 follow R's <code>na.rm = FALSE</code> default (any <code>NA</code> in the group
 makes that group's result <code>NA</code>); <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code> always counts every
 row regardless of <code>NA</code>s, and <code><a href="https://dplyr.tidyverse.org/reference/n_distinct.html" class="external-link">n_distinct()</a></code> counts <code>NA</code> as a
-value. <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> runs on the GPU for a double, <code>Date</code> or
+value. <code>mean(x, na.rm = TRUE)</code> of a logical, integer or double
+drops <code>NA</code> and <code>NaN</code> (a group with none left is <code>NaN</code>), and so
+does <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code>/<code>max(x, na.rm = TRUE)</code> of a double (a group with none
+left is <code>Inf</code>/<code>-Inf</code>, with dplyr's warning); <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code>/<code>max(x, na.rm = TRUE)</code> of an integer or logical runs on the CPU, because
+dplyr makes the whole column a double when some group has no value
+left. In <code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code> a <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code>/<code>max(x, na.rm = TRUE)</code> runs on the
+CPU, so that dplyr names the predicate in its warning. A call that
+writes <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code>/<code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max()</a></code> with <code>na.rm</code> and also a call that reads no
+column and is not known to be pure (<code>runif(1)</code>, a function of your
+own) runs on the CPU, so that call is evaluated once, as in dplyr
+(this applies to every verb). <code><a href="https://rdrr.io/r/stats/sd.html" class="external-link">sd()</a></code> and
+<code><a href="https://rdrr.io/r/stats/cor.html" class="external-link">var()</a></code> with <code>na.rm = TRUE</code> run on the CPU, and so does <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code>
+of a number (a <code>Date</code> or <code>POSIXct</code> one is on the GPU). <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code>
+runs on the GPU for a double, <code>Date</code> or
 <code>POSIXct</code> column (of an integer or logical one, on the CPU), and
 <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code>/<code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max()</a></code> of a string column under the collation rule of the
-comparisons above. On the GPU, <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> and <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> of a <code>Date</code>
-are floored to whole days with a <code>cuplyr_warning_fractional_date</code>
-warning, where dplyr keeps the fractional <code>Date</code>.
+comparisons above. On the GPU, <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> and <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> of a
+<code>POSIXct</code> give a <code>POSIXct</code> in the column's time zone, rounded to a
+whole microsecond, where dplyr keeps an unrounded double of
+seconds. <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> is the exact median rounded half away from
+zero; for dates after 2112 or before 1827 a half-microsecond tie
+can round to even. <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> is computed in double precision on the
+column's microseconds since 1970, then rounded the same way. A
+double holds a present-day microsecond count only to a quarter of a
+microsecond, so <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> can be a microsecond off even over a few
+rows, a few microseconds off over about a million rows or more, and
+tens of microseconds at about ten million rows. <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> and
+<code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> of a <code>Date</code> give a <code>Date</code> floored to a whole day, where
+dplyr keeps the fractional <code>Date</code>; when a result had a fraction, a
+<code>cuplyr_warning_fractional_date</code> warning names the output columns.
 <code><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum()</a></code> of an integer or logical is an
 integer, as in dplyr. When a sum leaves the integer range dplyr
 returns a double (for the whole column, and for any expression
@@ -311,6 +341,8 @@ GPU: a window call wrapped directly (<code><a href="https://rdrr.io/r/base/cumsu
 and <code><a href="https://dplyr.tidyverse.org/reference/cumall.html" class="external-link">cummean()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/cumall.html" class="external-link">cumall()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/cumall.html" class="external-link">cumany()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/consecutive_id.html" class="external-link">consecutive_id()</a></code>),
 the rank functions that depend only on the values
 (<code><a href="https://dplyr.tidyverse.org/reference/row_number.html" class="external-link">min_rank()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/row_number.html" class="external-link">dense_rank()</a></code>, ... are unaffected by the order),
+<code>row_number(x)</code> and <code>ntile(x, n)</code> (the ties of <code>x</code> are broken by
+the order, then by row),
 and an elementwise call whose other arguments are scalars
 (<code>order_by(o, cumsum(x) * 2)</code> is <code>cumsum(x) * 2</code>: the window
 inside the first argument runs in row order, as in dplyr).
@@ -318,7 +350,6 @@ Everything else runs the whole call on the CPU, which gives
 dplyr's value or error: <code><a href="roll.html">roll_median()</a></code>, an elementwise call with
 another column argument (<code>order_by(o, cumsum(x) + lag(x))</code>), a
 <code>NULL</code> or empty extra argument (<code>lag(x, default = NULL)</code>),
-<code>row_number(x)</code>/<code>ntile(x, n)</code> (ties broken by the order),
 <code><a href="https://dplyr.tidyverse.org/reference/nth.html" class="external-link">first()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/nth.html" class="external-link">last()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/nth.html" class="external-link">nth()</a></code>, aggregates, a nested <code><a href="https://dplyr.tidyverse.org/reference/order_by.html" class="external-link">order_by()</a></code> as
 the wrapped call itself (<code>order_by(o, order_by(i, cumsum(x)))</code>;
 nested inside the first argument it stays on the GPU), and shapes
@@ -352,6 +383,16 @@ date and date-time arithmetic (<code>t + 3600</code> on a <code>POSIXct</code>, 
 difference of two dates, ...) runs in dplyr on the CPU.</p></li>
 <li><p><code>/</code> and <code>^</code> always give a double, as in R (<code>1L / 2L</code> and
 <code>2L ^ 2L</code> are both doubles).</p></li>
+<li><p><code>^</code> follows R's rules for its special values: <code>x^0</code> and <code>1^y</code>
+are 1 for any <code>x</code> and <code>y</code> (<code>NA</code> and <code>NaN</code> included), <code>x^2</code> is
+<code>x * x</code>, a <code>-0</code> base is a <code>0</code> base, and a negative base with an
+infinite exponent, or a <code>-Inf</code> base with a fractional one, is <code>NaN</code>.
+The same holds around a reducer in <code><a href="summarise.tbl_gpu.html">summarise.tbl_gpu()</a></code>. The finite
+value of a literal exponent of 0, 1 or 2 equals R's. <code>x^0.5</code> is
+<code>sqrt(x)</code> and <code>x^-1</code> is <code>1 / x</code>, both correctly rounded, where R's
+extended-precision result can differ in the last bit. Any other
+exponent, and a computed one, uses the GPU's <code>pow()</code>, whose last bit
+can differ from R's.</p></li>
 <li><p><code>+</code>, <code>-</code>, <code>*</code>, <code>%%</code>, <code>%/%</code> keep integers: the result is an
 integer when every input column and R literal involved is integer
 or logical (<code>TRUE + TRUE</code> is <code>2L</code>, as in R). Like R, an
@@ -389,8 +430,11 @@ sends to the CPU, runs the whole <code><a href="https://dplyr.tidyverse.org/refe
 <code>options(cuplyr.fallback = "warn")</code> to be told when; see
 <a href="cuplyr-fallback.html">cuplyr-fallback</a>). So does an argument type for which the GPU would not
 give R's result, for example <code><a href="https://rdrr.io/r/base/cumsum.html" class="external-link">cummax()</a></code> of a logical column, or <code><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum()</a></code>,
-<code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code>, <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code> or <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max()</a></code> of an integer64 column. Among the other
-cases:</p><ul><li><p><code><a href="https://dplyr.tidyverse.org/reference/order_by.html" class="external-link">order_by()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/with_order.html" class="external-link">with_order()</a></code> with a general expression as the
+<code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code>, <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code> or <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max()</a></code> of an integer64 column (an integer64 column
+stays on the GPU for comparisons, <code><a href="https://rdrr.io/r/base/NA.html" class="external-link">is.na()</a></code>, the rank functions,
+<code><a href="https://dplyr.tidyverse.org/reference/nth.html" class="external-link">first()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/nth.html" class="external-link">last()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/nth.html" class="external-link">nth()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/n_distinct.html" class="external-link">n_distinct()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/lead-lag.html" class="external-link">lag()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/lead-lag.html" class="external-link">lead()</a></code> with an
+integer64 or integer <code>default</code>, and <code>%in%</code> an integer64 or integer vector;
+<code>%in%</code> a double vector runs on the CPU). Among the other cases:</p><ul><li><p><code><a href="https://dplyr.tidyverse.org/reference/order_by.html" class="external-link">order_by()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/with_order.html" class="external-link">with_order()</a></code> with a general expression as the
 ordering argument (only a bare column, <code>desc(column)</code>, or <code>-column</code>
 is on the GPU, with <code>-</code> for numeric/logical columns and <code><a href="https://dplyr.tidyverse.org/reference/desc.html" class="external-link">desc()</a></code> of a
 string only under a C collation: <code>order_by(a + b, cumsum(x))</code> runs on
@@ -424,31 +468,29 @@ limiting factor, not compute.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="has_gpu.html">has_gpu</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span></span>
-<span class="r-in"><span>  <span class="va">gpu_mtcars</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="va">gpu_mtcars</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Add a new column</span></span></span>
-<span class="r-in"><span>  <span class="va">result</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>kpl <span class="op">=</span> <span class="va">mpg</span> <span class="op">*</span> <span class="fl">0.425</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="co"># Add a new column</span></span></span>
+<span class="r-in"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>kpl <span class="op">=</span> <span class="va">mpg</span> <span class="op">*</span> <span class="fl">0.425</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Modify an existing column</span></span></span>
-<span class="r-in"><span>  <span class="va">adjusted</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>mpg <span class="op">=</span> <span class="va">mpg</span> <span class="op">+</span> <span class="fl">5</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="co"># Modify an existing column</span></span></span>
+<span class="r-in"><span><span class="va">adjusted</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>mpg <span class="op">=</span> <span class="va">mpg</span> <span class="op">+</span> <span class="fl">5</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Combine two columns</span></span></span>
-<span class="r-in"><span>  <span class="va">gpu_cars</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="va">cars</span><span class="op">)</span></span></span>
-<span class="r-in"><span>  <span class="va">result</span> <span class="op">&lt;-</span> <span class="va">gpu_cars</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>ratio <span class="op">=</span> <span class="va">dist</span> <span class="op">/</span> <span class="va">speed</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="co"># Combine two columns</span></span></span>
+<span class="r-in"><span><span class="va">gpu_cars</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="va">cars</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="va">gpu_cars</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>ratio <span class="op">=</span> <span class="va">dist</span> <span class="op">/</span> <span class="va">speed</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Chain multiple mutations</span></span></span>
-<span class="r-in"><span>  <span class="va">result</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>power_weight <span class="op">=</span> <span class="va">hp</span> <span class="op">/</span> <span class="va">wt</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>efficiency <span class="op">=</span> <span class="va">mpg</span> <span class="op">*</span> <span class="va">power_weight</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="op">}</span></span></span>
+<span class="r-in"><span><span class="co"># Chain multiple mutations</span></span></span>
+<span class="r-in"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>power_weight <span class="op">=</span> <span class="va">hp</span> <span class="op">/</span> <span class="va">wt</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>efficiency <span class="op">=</span> <span class="va">mpg</span> <span class="op">*</span> <span class="va">power_weight</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

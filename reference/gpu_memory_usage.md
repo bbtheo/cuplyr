@@ -58,10 +58,8 @@ for detailed object information
 ## Examples
 
 ``` r
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
-  size <- gpu_memory_usage(gpu_mtcars)
-  cat("Estimated GPU memory:", round(size / 1024, 1), "KB\n")
-}
+gpu_mtcars <- tbl_gpu(mtcars)
+size <- gpu_memory_usage(gpu_mtcars)
+cat("Estimated GPU memory:", round(size / 1024, 1), "KB\n")
 #> Estimated GPU memory: 2.8 KB
 ```

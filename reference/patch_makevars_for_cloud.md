@@ -12,7 +12,7 @@ patch_makevars_for_cloud(src_dir, driver_lib)
 
 - src_dir:
 
-  Source directory containing src/Makevars.
+  Source tree whose binding configure wrote `inst/binding/src/Makevars`.
 
 - driver_lib:
 

@@ -22,7 +22,8 @@ gpu_fallback(
   detail = NULL,
   reason = detail,
   expr = NA_character_,
-  also = NULL
+  also = NULL,
+  computed = NULL
 )
 ```
 
@@ -82,6 +83,14 @@ gpu_fallback(
   A second `tbl_gpu` (the `y` of a join, set operation or `rows_*()`; or
   a list of them) the fallback collects too: its size is added to the
   notice. It must not have pending operations (compute it first).
+
+- computed:
+
+  `.data` with its pending operations already run, or `NULL` (the
+  default: they run here). A two-table route whose `y` is the same table
+  as `.data` passes `y`'s computed table (`fallback_same_side()`), so
+  the table's steps run once; `.data` itself still gives the result's
+  history.
 
 ## Value
 

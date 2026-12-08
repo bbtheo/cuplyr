@@ -1,8 +1,8 @@
 # Raise a `dplyr_error_join*` condition with dplyr's own class-vector shape
 
-Mirrors `dplyr:::stop_join()`/`dplyr:::stop_dplyr()`: the final class
-vector is `c(class, "dplyr_error_join", "dplyr_error")`, with
-[`rlang::abort()`](https://rlang.r-lib.org/reference/abort.html)
+Mirrors dplyr's internal `stop_join()`/dplyr's internal `stop_dplyr()`:
+the final class vector is `c(class, "dplyr_error_join", "dplyr_error")`,
+with [`rlang::abort()`](https://rlang.r-lib.org/reference/abort.html)
 appending `"rlang_error"`/`"error"`/`"condition"`. No `call` is threaded
 through (unlike dplyr's own `error_call` – the user's
 [`left_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html)/etc.

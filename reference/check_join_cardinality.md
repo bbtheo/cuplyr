@@ -45,7 +45,7 @@ warning) is ALWAYS evaluated before `unmatched=`, and within
 `unmatched=`, the x-side check (`no_match`, "each row of x must have a
 match") always fires before the y-side check (`remaining`, "each row of
 y must be matched"). Per-join-type applicability of the unmatched checks
-mirrors `dplyr:::standardise_join_no_match()`/
+mirrors dplyr's internal `standardise_join_no_match()`/
 `standardise_join_remaining()`: x-side applies to `inner`/`right` (the
 join types where a genuinely-unmatched x row can be silently dropped),
 y-side applies to `inner`/`left` (where a genuinely-unmatched y row can

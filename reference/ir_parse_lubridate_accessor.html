@@ -21,7 +21,7 @@ match, but e.g. month(x, label = TRUE) does not)."><meta property="og:image" con
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -29,11 +29,13 @@ match, but e.g. month(x, label = TRUE) does not)."><meta property="og:image" con
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -86,14 +88,9 @@ algebraically against the empirical ground truth: Mon <code>(1 %% 7) + 1 = 2</co
 from its own default, this remap would be wrong, so <code>wday()</code> additionally
 checks the CURRENT option value at parse time and falls back if it isn't
 the default 7.</p>
-<p>KNOWN, DOCUMENTED DIVERGENCE (see
-<code>test-dplyr-datetime.R</code>): <code><a href="https://lubridate.tidyverse.org/reference/second.html" class="external-link">lubridate::second()</a></code> returns a FRACTIONAL
-value for a POSIXct with sub-second precision (e.g. <code>second(x)</code> where
-<code>x</code> is <code>13:45:30.75</code> is <code>30.75</code>, not <code>30</code>) – cuDF's <code>SECOND</code> component
-is always a whole integer, so <code>second()</code> on a genuinely sub-second-
-precision column silently truncates natively instead of falling back.
-Whole-second POSIXct values (the overwhelming majority of real usage,
-and every <code>Date</code>/whole-second <code>POSIXct</code>) are unaffected.</p>
+<p><code>second()</code> is a double that keeps the fractional seconds, as lubridate's
+(<code>as.POSIXlt(x)$sec</code>): a POSIXct goes through the internal <code>second_dbl</code> op,
+a Date gives a double 0 (#197).</p>
     </div>
 
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

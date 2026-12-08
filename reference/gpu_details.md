@@ -46,8 +46,26 @@ A named list with GPU details:
 
   Number of streaming multiprocessors (SMs)
 
+- error:
+
+  Only when a device was found but can't be queried: the CUDA error, as
+  `"<error name>: <message>"`. No size fields come with it.
+
+- backend_error:
+
+  Only when the GPU backend can't be loaded (no runtime installed, no
+  NVIDIA driver, ...): why, and what to do, such as running
+  [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md).
+  See
+  [`cuplyr_backend_info()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md).
+
 If no GPU is available, returns
-`list(available = FALSE, device_count = 0)`.
+`list(available = FALSE, device_count = 0)`. The same happens when the
+`CUPLYR_DISABLE_GPU` testing switch is on, see
+[`has_gpu()`](https://bbtheo.github.io/cuplyr/reference/has_gpu.md). If
+a device exists but can't be queried (exclusive mode, busy, out of
+memory), it returns `available = FALSE`, the `device_count` and the
+`error`.
 
 ## Details
 

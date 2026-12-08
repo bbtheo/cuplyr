@@ -16,7 +16,8 @@ ast_window(
   specs,
   group_cols = character(),
   on_sum_overflow = "error",
-  minmax_warn = NULL
+  minmax_warn = NULL,
+  narm_warn = NULL
 )
 ```
 
@@ -64,6 +65,14 @@ ast_window(
   (`minmax_win_lazy_prep()`): lowering signals it when the node's input
   has no rows, or every time it runs when it is `always` (a parquet plan
   whose empty groups a facts query found at the verb).
+
+- narm_warn:
+
+  `NULL`, or what lowering needs to signal dplyr's warning for a
+  [`min()`](https://rdrr.io/r/base/Extremes.html)/[`max()`](https://rdrr.io/r/base/Extremes.html)
+  call with `na.rm = TRUE` over a group with no value left
+  (`narm_warn_plan()`, R/minmax-warn.R): the call head, whether groups
+  are in first-appearance order, and the calls in evaluation order.
 
 ## Value
 

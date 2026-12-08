@@ -5,7 +5,13 @@ Create a source AST node (leaf node)
 ## Usage
 
 ``` r
-ast_source(schema, source_ptr = NULL, scan = NULL, origin = NULL)
+ast_source(
+  schema,
+  source_ptr = NULL,
+  scan = NULL,
+  origin = NULL,
+  shared = NULL
+)
 ```
 
 ## Arguments
@@ -30,6 +36,14 @@ ast_source(schema, source_ptr = NULL, scan = NULL, origin = NULL)
   plain text only), or NULL. Read only by
   [`explain()`](https://dplyr.tidyverse.org/reference/explain.html) and
   [`show_query()`](https://dplyr.tidyverse.org/reference/explain.html).
+
+- shared:
+
+  The id of a plan the run lowers once and reads from every place that
+  uses it
+  ([`plan_share()`](https://bbtheo.github.io/cuplyr/reference/plan_share.md),
+  R/plan-share.R), or NULL. The node is a stub holding that plan's
+  schema.
 
 ## Value
 

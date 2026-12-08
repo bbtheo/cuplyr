@@ -41,17 +41,15 @@ for detailed information
 ## Examples
 
 ``` r
-if (has_gpu()) {
-  # Create a larger dataset
-  df <- data.frame(matrix(runif(10000), ncol = 10))
-  gpu_df <- tbl_gpu(df)
+# Create a larger dataset
+df <- data.frame(matrix(runif(10000), ncol = 10))
+gpu_df <- tbl_gpu(df)
 
-  comparison <- gpu_size_comparison(gpu_df)
-  cat("R object:", round(comparison$r_bytes / 1024, 1), "KB\n")
-  cat("GPU data:", round(comparison$gpu_bytes / 1024, 1), "KB\n")
-  cat("Ratio:", round(comparison$ratio, 1), "x\n")
-}
+comparison <- gpu_size_comparison(gpu_df)
+cat("R object:", round(comparison$r_bytes / 1024, 1), "KB\n")
 #> R object: 3.7 KB
+cat("GPU data:", round(comparison$gpu_bytes / 1024, 1), "KB\n")
 #> GPU data: 79.3 KB
+cat("Ratio:", round(comparison$ratio, 1), "x\n")
 #> Ratio: 21.7 x
 ```

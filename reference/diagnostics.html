@@ -13,7 +13,7 @@ cuplyr options in effect and environment variables."><meta property="og:image" c
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -21,11 +21,13 @@ cuplyr options in effect and environment variables."><meta property="og:image" c
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -85,6 +87,13 @@ can't be found). A difference from <code>libcudf_version</code> means cuplyr run
 against another libcudf than it was built with. The printed report adds
 a <code>WARNING</code> line when either version is older than 26.02, the oldest
 libcudf cuplyr supports.</p></li>
+<li><p><code>binding_source</code>: where the GPU binding came from (<code>"CUPLYR_BINDING"</code>,
+<code>"package"</code>, <code>"source"</code> (a source build) or <code>"managed"</code>, see
+<code><a href="cuplyr_backend_info.html">cuplyr_backend_info()</a></code>): the binding in
+use, else the one the next load would use, <code>NA</code> when there is none;
+<code>cuplyr_so_path</code> is its file, or why there is none. For a
+libcudf in the managed runtime, <code>libcudf_loaded_version</code> is the
+version the runtime lock pins, since the runtime ships no headers.</p></li>
 <li><p><code>memory</code>: a list with <code>available</code>, the memory <code>resource</code> (<code>"async"</code>,
 <code>"pool"</code> or <code>"cuda"</code>), <code>pool_bytes</code> and <code>pool_used_bytes</code>. See
 <code><a href="gpu_memory_state.html">gpu_memory_state()</a></code>.</p></li>
@@ -106,7 +115,7 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <li><p><strong>GPU info</strong>: device name, compute capability, memory</p></li>
 <li><p><strong>GPU memory resource</strong>: the active resource and its pool size</p></li>
 <li><p><strong>Options</strong>: every cuplyr option with its value, source and default</p></li>
-<li><p><strong>Library paths</strong>: LD_LIBRARY_PATH, RPATH of cuplyr.so</p></li>
+<li><p><strong>Library paths</strong>: LD_LIBRARY_PATH, RPATH of the loaded binding (cuplyr.so)</p></li>
 <li><p><strong>Environment</strong>: OS, distro, key environment variables</p></li>
 </ul></div>
     <div class="section level2">
@@ -124,7 +133,7 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span> ================================================== </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Package Versions</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr:     0.2.0 </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr:     0.2.0.9000 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   R:         4.6.1 (x86_64-pc-linux-gnu)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Rcpp:       1.1.2 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   dplyr:      1.2.1 </span>
@@ -149,7 +158,7 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Available:  YES</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Name:       NVIDIA GeForce RTX 5070 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Compute:    12.0 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   Memory:     11.6 GiB total,  9.7 GiB free</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   Memory:     11.6 GiB total,  9.8 GiB free</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Memory resource</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Memory resource: async</span>
@@ -168,11 +177,14 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.roll_median = exact (default; default exact)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.roll_path = auto (default; default auto) [internal]</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.topk_path = auto (default; default auto) [internal]</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.install_lock_timeout = 3600 (default; default 3600)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.check_schema_cache = FALSE (default; default FALSE) [internal]</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Library Paths</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   LD_LIBRARY_PATH:  /usr/lib64/R/lib:/usr/lib/jvm/java-26-openjdk/lib/server </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.so:        not found </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   binding:          ~/cuplr/inst/binding/cuplyr.so </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   binding source:   CUPLYR_BINDING </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   RUNPATH:          0x000000000000001d (RUNPATH)            Library runpath: [~/cuplr/.pixi/envs/default/lib:/usr/lib:/opt/cuda/lib64] </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> ================================================== </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Paste this output in bug reports: https://github.com/bbtheo/cuplyr/issues</span>
@@ -183,7 +195,7 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span> ================================================== </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Package Versions</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr:     0.2.0 </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr:     0.2.0.9000 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   R:         4.6.1 (x86_64-pc-linux-gnu)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Rcpp:       1.1.2 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   dplyr:      1.2.1 </span>
@@ -208,7 +220,7 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Available:  YES</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Name:       NVIDIA GeForce RTX 5070 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Compute:    12.0 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   Memory:     11.6 GiB total,  9.7 GiB free</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   Memory:     11.6 GiB total,  9.8 GiB free</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Memory resource</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Memory resource: async</span>
@@ -227,11 +239,14 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.roll_median = exact (default; default exact)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.roll_path = auto (default; default auto) [internal]</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.topk_path = auto (default; default auto) [internal]</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.install_lock_timeout = 3600 (default; default 3600)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.check_schema_cache = FALSE (default; default FALSE) [internal]</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Library Paths</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   LD_LIBRARY_PATH:  /usr/lib64/R/lib:/usr/lib/jvm/java-26-openjdk/lib/server </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.so:        not found </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   binding:          ~/cuplr/inst/binding/cuplyr.so </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   binding source:   CUPLYR_BINDING </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   RUNPATH:          0x000000000000001d (RUNPATH)            Library runpath: [~/cuplr/.pixi/envs/default/lib:/usr/lib:/opt/cuda/lib64] </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> ================================================== </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Paste this output in bug reports: https://github.com/bbtheo/cuplyr/issues</span>
@@ -242,7 +257,7 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span> ================================================== </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Package Versions</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr:     0.2.0 </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr:     0.2.0.9000 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   R:         4.6.1 (x86_64-pc-linux-gnu)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Rcpp:       1.1.2 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   dplyr:      1.2.1 </span>
@@ -267,7 +282,7 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Available:  YES</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Name:       NVIDIA GeForce RTX 5070 </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Compute:    12.0 </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   Memory:     11.6 GiB total,  9.7 GiB free</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   Memory:     11.6 GiB total,  9.8 GiB free</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Memory resource</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   Memory resource: async</span>
@@ -286,18 +301,21 @@ versions cuplyr was built against, the libcudf loaded and its version</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.roll_median = exact (default; default exact)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.roll_path = auto (default; default auto) [internal]</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.topk_path = auto (default; default auto) [internal]</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.install_lock_timeout = 3600 (default; default 3600)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.check_schema_cache = FALSE (default; default FALSE) [internal]</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Library Paths</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   LD_LIBRARY_PATH:  /usr/lib64/R/lib:/usr/lib/jvm/java-26-openjdk/lib/server </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   cuplyr.so:        not found </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   binding:          /home/theo/cuplr/inst/binding/cuplyr.so </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   binding source:   CUPLYR_BINDING </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   RUNPATH:          0x000000000000001d (RUNPATH)            Library runpath: [/home/theo/cuplr/.pixi/envs/default/lib:/usr/lib:/opt/cuda/lib64] </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> ================================================== </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Paste this output in bug reports: https://github.com/bbtheo/cuplyr/issues</span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="co"># As JSON, for scripts</span></span></span>
 <span class="r-in"><span><span class="fu">diagnostics</span><span class="op">(</span>format <span class="op">=</span> <span class="st">"json"</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> {"cuplyr_version":"0.2.0","r_version":"4.6.1","r_platform":"x86_64-pc-linux-gnu","rcpp_version":"1.1.2","dplyr_version":"1.2.1","os":"Linux","os_release":"Omarchy","cuda_home":"/opt/cuda","cuda_version":"13.4","driver_version":"615.78.08","conda_prefix":"~/cuplr/.pixi/envs/default","cudf_home":"~/cuplr/rapids-dev/lib/python3.12/site-packages/libcudf","libcudf_version":"26.10.2","rmm_version":"26.10.0","libcudf_path":"~/cuplr/.pixi/envs/default/lib/libcudf.so","libcudf_loaded_version":"26.10.2","gpu":{"available":true,"device_count":1,"device_id":0,"name":"NVIDIA GeForce RTX 5070","compute_capability":"12.0","total_memory":12441747456,"free_memory":10438049792,"multiprocessors":48},"memory":{"available":true,"resource":"async","pool_bytes":1073741824,"pool_used_bytes":5632},"options":[{"option":"cuplyr.exec_mode","value":"lazy","default":"lazy","source":"default","env_var":"CUPLYR_EXEC_MODE","internal":false,"description":"Execution mode of new tables: lazy plans (default) or eager, one verb at a time."},{"option":"cuplyr.fallback","value":"silent","default":"silent","source":"default","env_var":null,"internal":false,"description":"What a CPU fallback does: stay silent, warn, or error."},{"option":"cuplyr.plan_break","value":"silent","default":"silent","source":"default","env_var":null,"internal":false,"description":"What a plan break does: stay silent or warn."},{"option":"cuplyr.memory_resource","value":"async","default":"async","source":"default","env_var":"CUPLYR_MEMORY_RESOURCE","internal":false,"description":"GPU memory resource: async (default), pool, or cuda (none). Read at load."},{"option":"cuplyr.memory_pool","value":"TRUE","default":"TRUE","source":"default","env_var":"CUPLYR_MEMORY_POOL","internal":false,"description":"Set FALSE (or 0, no, off) to use no memory resource. Read at load."},{"option":"cuplyr.pool_initial","value":null,"default":null,"source":"default","env_var":"CUPLYR_POOL_INITIAL","internal":false,"description":"Initial pool size in bytes (default: a quarter of free GPU memory, at most 1 GiB). Read at load."},{"option":"cuplyr.release_threshold","value":null,"default":null,"source":"default","env_var":"CUPLYR_RELEASE_THRESHOLD","internal":false,"description":"Bytes the async resource keeps before returning memory to the driver (unset: never). Read at load."},{"option":"cuplyr.parquet_pushdown","value":"TRUE","default":"TRUE","source":"default","env_var":null,"internal":false,"description":"Set FALSE to read Parquet files without projection and predicate pushdown."},{"option":"cuplyr.roll_median","value":"exact","default":"exact","source":"default","env_var":"CUPLYR_ROLL_MEDIAN","internal":false,"description":"Engine of roll_median(): exact (default) or frollmedian (data.table)."},{"option":"cuplyr.roll_path","value":"auto","default":"auto","source":"default","env_var":"CUPLYR_ROLL_PATH","internal":true,"description":"Internal: force the rolling-window path (auto, scans or cudf)."},{"option":"cuplyr.topk_path","value":"auto","default":"auto","source":"default","env_var":null,"internal":true,"description":"Internal: force the slice_min()/slice_max() route (auto, topk or sort)."},{"option":"cuplyr.check_schema_cache","value":"FALSE","default":"FALSE","source":"default","env_var":"CUPLYR_CHECK_SCHEMA_CACHE","internal":true,"description":"Internal: verify the cached schema of a lazy table on every use (debug)."}],"ld_library_path":"/usr/lib64/R/lib:/usr/lib/jvm/java-26-openjdk/lib/server","cuplyr_so_path":"not found","cuplyr_runpath":null}</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> {"cuplyr_version":"0.2.0.9000","r_version":"4.6.1","r_platform":"x86_64-pc-linux-gnu","rcpp_version":"1.1.2","dplyr_version":"1.2.1","os":"Linux","os_release":"Omarchy","cuda_home":"/opt/cuda","cuda_version":"13.4","driver_version":"615.78.08","conda_prefix":"~/cuplr/.pixi/envs/default","cudf_home":"~/cuplr/rapids-dev/lib/python3.12/site-packages/libcudf","libcudf_version":"26.10.2","rmm_version":"26.10.0","libcudf_path":"~/cuplr/.pixi/envs/default/lib/libcudf.so","libcudf_loaded_version":"26.10.2","gpu":{"available":true,"device_count":1,"device_id":0,"name":"NVIDIA GeForce RTX 5070","compute_capability":"12.0","total_memory":12433162240,"free_memory":10519248896,"multiprocessors":48},"memory":{"available":true,"resource":"async","pool_bytes":1073741824,"pool_used_bytes":5632},"options":[{"option":"cuplyr.exec_mode","value":"lazy","default":"lazy","source":"default","env_var":"CUPLYR_EXEC_MODE","internal":false,"description":"Execution mode of new tables: lazy plans (default) or eager, one verb at a time."},{"option":"cuplyr.fallback","value":"silent","default":"silent","source":"default","env_var":null,"internal":false,"description":"What a CPU fallback does: stay silent, warn, or error."},{"option":"cuplyr.plan_break","value":"silent","default":"silent","source":"default","env_var":null,"internal":false,"description":"What a plan break does: stay silent or warn."},{"option":"cuplyr.memory_resource","value":"async","default":"async","source":"default","env_var":"CUPLYR_MEMORY_RESOURCE","internal":false,"description":"GPU memory resource: async (default), pool, or cuda (none). Read at the first GPU call."},{"option":"cuplyr.memory_pool","value":"TRUE","default":"TRUE","source":"default","env_var":"CUPLYR_MEMORY_POOL","internal":false,"description":"Set FALSE (or 0, no, off) to use no memory resource. Read at the first GPU call."},{"option":"cuplyr.pool_initial","value":null,"default":null,"source":"default","env_var":"CUPLYR_POOL_INITIAL","internal":false,"description":"Initial pool size in bytes (default: a quarter of free GPU memory, at most 1 GiB). Read at the first GPU call."},{"option":"cuplyr.release_threshold","value":null,"default":null,"source":"default","env_var":"CUPLYR_RELEASE_THRESHOLD","internal":false,"description":"Bytes the async resource keeps before returning memory to the driver (unset: never). Read at the first GPU call."},{"option":"cuplyr.parquet_pushdown","value":"TRUE","default":"TRUE","source":"default","env_var":null,"internal":false,"description":"Set FALSE to read Parquet files without projection and predicate pushdown."},{"option":"cuplyr.roll_median","value":"exact","default":"exact","source":"default","env_var":"CUPLYR_ROLL_MEDIAN","internal":false,"description":"Engine of roll_median(): exact (default) or frollmedian (data.table)."},{"option":"cuplyr.roll_path","value":"auto","default":"auto","source":"default","env_var":"CUPLYR_ROLL_PATH","internal":true,"description":"Internal: force the rolling-window path (auto, scans or cudf)."},{"option":"cuplyr.topk_path","value":"auto","default":"auto","source":"default","env_var":null,"internal":true,"description":"Internal: force the slice_min()/slice_max() route (auto, topk or sort)."},{"option":"cuplyr.install_lock_timeout","value":"3600","default":"3600","source":"default","env_var":null,"internal":false,"description":"Seconds cuplyr_install() and cuplyr_cache_clean() wait for another install's lock (default 3600)."},{"option":"cuplyr.check_schema_cache","value":"FALSE","default":"FALSE","source":"default","env_var":"CUPLYR_CHECK_SCHEMA_CACHE","internal":true,"description":"Internal: verify the cached schema of a lazy table on every use (debug)."}],"ld_library_path":"/usr/lib64/R/lib:/usr/lib/jvm/java-26-openjdk/lib/server","binding_source":"CUPLYR_BINDING","cuplyr_so_path":"~/cuplr/inst/binding/cuplyr.so","cuplyr_runpath":"0x000000000000001d (RUNPATH)            Library runpath: [~/cuplr/.pixi/envs/default/lib:/usr/lib:/opt/cuda/lib64]"}</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

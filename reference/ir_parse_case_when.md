@@ -10,7 +10,16 @@ number of two-sided `cond ~ value` clauses, plus an optional
 `.default = value` named argument. Returns `NULL` (unsupported, caller
 falls back per the normal contract) for anything else, which isn't
 supported: `.ptype=`, `.size=`, `.unmatched=`, one-sided formulas,
-non-formula dots, or zero clauses.
+non-formula dots, or zero clauses. Two more shapes return `NULL` so
+dplyr gives its own result: a literal condition that isn't logical
+(dplyr's "must be a logical vector" error), and the size rule – every
+condition has one value
+([`ir_is_group_scalar()`](https://bbtheo.github.io/cuplyr/reference/ir_is_group_scalar.md))
+while some value or the `.default` has another size (dplyr's size-1
+deprecation warning, or its `.default` recycling error), except on a
+rowwise table, whose groups are single rows. A bare `NA` condition is
+dplyr's logical NA: it is typed BOOL8 here, since the type inference
+can't borrow a sibling value's type for it.
 
 ## Usage
 
@@ -35,7 +44,8 @@ ir_parse_case_when(expr, env, schema)
 
 ## Value
 
-An `ir_call("case_when", ...)` node, or `NULL` if unsupported
+An `ir_call("case_when", ...)` node, or `NULL` if unsupported or if
+dplyr's result, warning or error is wanted (see above)
 
 ## Details
 

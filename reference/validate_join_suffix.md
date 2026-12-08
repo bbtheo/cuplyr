@@ -1,6 +1,6 @@
 # Validate `suffix=`, replicating dplyr's exact bad-value text
 
-Mirrors `dplyr:::standardise_join_suffix()` exactly (verified
+Mirrors dplyr's internal `standardise_join_suffix()` exactly (verified
 empirically against dplyr 1.2.1): must be a length-2 character vector
 with no `NA` element. A single literal `""` element is legal (it means
 "don't suffix this side at all" – see

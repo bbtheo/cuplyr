@@ -71,6 +71,13 @@ it shows the same table.
   or `"frollmedian"`, the engine of
   [`roll_median()`](https://bbtheo.github.io/cuplyr/reference/roll.md).
 
+- `cuplyr.install_lock_timeout`: the number of seconds
+  [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+  and
+  [`cuplyr_cache_clean()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  wait for another install's lock before giving up, one positive number.
+  The default is 3600.
+
 The memory options are read once, when cuplyr is loaded: changing them
 later has no effect until the next R session.
 
@@ -134,17 +141,19 @@ cuplyr_options()
 #> cuplyr.plan_break = silent  (default)
 #>     What a plan break does: stay silent or warn.
 #> cuplyr.memory_resource = async  (default, CUPLYR_MEMORY_RESOURCE)
-#>     GPU memory resource: async (default), pool, or cuda (none). Read at load.
+#>     GPU memory resource: async (default), pool, or cuda (none). Read at the first GPU call.
 #> cuplyr.memory_pool = TRUE  (default, CUPLYR_MEMORY_POOL)
-#>     Set FALSE (or 0, no, off) to use no memory resource. Read at load.
+#>     Set FALSE (or 0, no, off) to use no memory resource. Read at the first GPU call.
 #> cuplyr.pool_initial = <unset>  (default, CUPLYR_POOL_INITIAL)
-#>     Initial pool size in bytes (default: a quarter of free GPU memory, at most 1 GiB). Read at load.
+#>     Initial pool size in bytes (default: a quarter of free GPU memory, at most 1 GiB). Read at the first GPU call.
 #> cuplyr.release_threshold = <unset>  (default, CUPLYR_RELEASE_THRESHOLD)
-#>     Bytes the async resource keeps before returning memory to the driver (unset: never). Read at load.
+#>     Bytes the async resource keeps before returning memory to the driver (unset: never). Read at the first GPU call.
 #> cuplyr.parquet_pushdown = TRUE  (default)
 #>     Set FALSE to read Parquet files without projection and predicate pushdown.
 #> cuplyr.roll_median = exact  (default, CUPLYR_ROLL_MEDIAN)
 #>     Engine of roll_median(): exact (default) or frollmedian (data.table).
+#> cuplyr.install_lock_timeout = 3600  (default)
+#>     Seconds cuplyr_install() and cuplyr_cache_clean() wait for another install's lock (default 3600).
 
 # Scope an option to a block
 withr::with_options(list(cuplyr.fallback = "warn"), {

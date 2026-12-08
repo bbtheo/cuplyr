@@ -17,7 +17,7 @@ lower_window(ast, source_ptr)
 
 `out_pos` (each spec's 0-based position among the node's own appended
 columns) is simply the spec's position in `ast$specs` – the same order
-`infer_schema.ast_window()` (`R/ast.R`) appends spec output columns in,
+`node_schema.ast_window()` (`R/ast.R`) appends spec output columns in,
 so the two always agree on where a given spec's result lands in the
 final schema.
 

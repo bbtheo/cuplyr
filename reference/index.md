@@ -50,11 +50,20 @@
 - [`cuplyr_options()`](https://bbtheo.github.io/cuplyr/reference/cuplyr-options.md)
   : cuplyr options
 
+- [`cuplyr_backend_info()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  [`cuplyr_runtime_audit()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  [`cuplyr_cache_clean()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  : What the managed runtime is and what is installed
+
+- [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+  : Install the GPU runtime and binding
+
 - [`detect_environment()`](https://bbtheo.github.io/cuplyr/reference/detect_environment.md)
-  : Detect the runtime environment
+  **\[deprecated\]** : Detect the runtime environment (deprecated)
 
 - [`diagnose_loader()`](https://bbtheo.github.io/cuplyr/reference/diagnose_loader.md)
-  : Diagnose dynamic linker configuration for cuplyr
+  **\[deprecated\]** : Diagnose dynamic linker configuration for cuplyr
+  (deprecated)
 
 - [`diagnostics()`](https://bbtheo.github.io/cuplyr/reference/diagnostics.md)
   : System diagnostics for cuplyr
@@ -130,11 +139,8 @@
 - [`head(`*`<tbl_gpu>`*`)`](https://bbtheo.github.io/cuplyr/reference/head.tbl_gpu.md)
   : First rows of a GPU table
 
-- [`infer_schema()`](https://bbtheo.github.io/cuplyr/reference/infer_schema.md)
-  : Infer output schema from an AST node
-
 - [`install_cuplyr()`](https://bbtheo.github.io/cuplyr/reference/install_cuplyr.md)
-  : Install cuplyr from source
+  **\[deprecated\]** : Install cuplyr from source (deprecated)
 
 - [`is_lazy()`](https://bbtheo.github.io/cuplyr/reference/is_lazy.md) :
   Check if a tbl_gpu uses lazy execution
@@ -168,6 +174,9 @@
 
 - [`pull(`*`<tbl_gpu>`*`)`](https://bbtheo.github.io/cuplyr/reference/pull.tbl_gpu.md)
   : Pull a single column from a GPU table
+
+- [`read_csv_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_csv_gpu.md)
+  : Read a CSV file straight onto the GPU
 
 - [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
   [`write_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)

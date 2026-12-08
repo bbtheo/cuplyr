@@ -1,8 +1,18 @@
-# Install cuplyr from source
+# Install cuplyr from source (deprecated)
 
-Installs cuplyr by setting up build dependencies (if needed) and running
-`./configure && R CMD INSTALL .`. Supports multiple methods for
-providing CUDA/cuDF dependencies.
+**\[deprecated\]**
+
+`install_cuplyr()` is deprecated as of cuplyr 0.3.0 and will be removed
+in 0.4.0. Install the package with `install.packages("cuplyr")` and then
+run
+[`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md),
+which downloads the GPU runtime and needs no compiler. To build the
+binding against your own RAPIDS, use
+`cuplyr_install(source = TRUE, prefix = ...)`; it replaces `method` and
+`configure_args` here. `repo` and `ref` have no counterpart: to get
+another version of cuplyr, install that version of the package (from
+GitHub, say) and run
+[`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md).
 
 ## Usage
 
@@ -59,7 +69,8 @@ install_cuplyr(
 
 - configure_args:
 
-  Extra arguments passed to `./configure`.
+  Extra arguments passed to the binding's `./configure`
+  (`inst/binding/configure`).
 
 - dry_run:
 
@@ -75,6 +86,12 @@ Invisibly returns `TRUE` on success.
 
 ## Details
 
+It installs cuplyr by setting up build dependencies (if needed),
+building the GPU binding (`inst/binding`: `./configure` and `make`) and
+installing the package, which carries the binding as
+`binding/cuplyr.so`. Supports multiple methods for providing CUDA/cuDF
+dependencies.
+
 ### Method details
 
 **auto** (default): Tries methods in order of preference:
@@ -86,14 +103,15 @@ Invisibly returns `TRUE` on success.
 3.  If CUDA and cuDF are already available, use system
 
 **pixi**: Runs `pixi run install` which handles everything. Requires
-[pixi](https://pixi.sh) to be installed.
+[pixi](https://pixi.prefix.dev/) to be installed.
 
 **conda**: Installs RAPIDS 26.10 for CUDA 13, with the CUDA compiler and
 headers, into a conda environment, then configures and builds cuplyr
 against it. Requires `mamba` or `conda`.
 
 **system**: Assumes `CUDA_HOME` and `CONDA_PREFIX`/`CUDF_HOME` are
-already set. Runs `./configure && R CMD INSTALL .` directly.
+already set. Builds the binding in `inst/binding` (`./configure`, then
+`make`) and runs `R CMD INSTALL .` directly.
 
 ### Pre-flight
 
@@ -104,6 +122,8 @@ RAPIDS packages are installed automatically.
 
 ## See also
 
+[`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+(the replacement),
 [`check_deps()`](https://bbtheo.github.io/cuplyr/reference/check_deps.md)
 for dependency checking,
 [`verify_installation()`](https://bbtheo.github.io/cuplyr/reference/verify_installation.md)

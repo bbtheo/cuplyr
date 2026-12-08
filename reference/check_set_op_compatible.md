@@ -1,8 +1,8 @@
 # Check column-set/type compatibility for a set operation, dplyr-style
 
-Mirrors `dplyr:::is_compatible()` (checked against dplyr 1.2.1 + vctrs
-`vec_ptype2()`): same column count, same column name set (order
-tolerated), and a per-column common type, via
+Mirrors dplyr's internal `is_compatible()` (checked against dplyr
+1.2.1 + vctrs `vec_ptype2()`): same column count, same column name set
+(order tolerated), and a per-column common type, via
 [`resolve_common_col_type()`](https://bbtheo.github.io/cuplyr/reference/resolve_common_col_type.md)
 (R/bind.R), the same ladder
 [`bind_rows()`](https://bbtheo.github.io/cuplyr/reference/bind_rows.md)'s
@@ -51,6 +51,7 @@ This function adds the column-count/name-set checks and its own
 verb-specific ("`x` and `y` are not compatible.", bulleted) error
 formatting on top of the shared ladder. A `Date`-vs-`POSIXct` column
 promotes to `POSIXct` on the GPU (`gpu_cast_column()`'s timestamp
-targets), except next to a non-UTC `POSIXct`, where the `Date` becomes
-local midnight of that zone: `$needs_fallback` is then `TRUE`, as it is
-for duplicated column names.
+targets; a `Date` outside years 0-9999 becomes `NA`, as in vctrs),
+except next to a non-UTC `POSIXct`, where the `Date` becomes local
+midnight of that zone: `$needs_fallback` is then `TRUE`, as it is for
+duplicated column names.

@@ -1,9 +1,13 @@
-# Diagnose dynamic linker configuration for cuplyr
+# Diagnose dynamic linker configuration for cuplyr (deprecated)
 
-Prints diagnostic information about how the cuplyr shared library will
-resolve its dependencies (libstdc++, libcudf, libcuda). Useful when
-[`library(cuplyr)`](https://github.com/bbtheo/cuplyr) fails with missing
-symbol errors.
+**\[deprecated\]**
+
+`diagnose_loader()` is deprecated as of cuplyr 0.3.0 and will be removed
+in 0.4.0. Use
+[`cuplyr_backend_info()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+to see which GPU binding is loaded and why one is not, and
+[`cuplyr_runtime_audit()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+to check the managed runtime.
 
 ## Usage
 
@@ -20,6 +24,15 @@ diagnose_loader(verbose = FALSE)
 ## Value
 
 Invisibly returns a list with diagnostic results.
+
+## Details
+
+It prints how the cuplyr shared library will resolve its dependencies
+(libstdc++, libcudf, libcuda), but it only looks at a binding inside an
+installed package. It does not see a source build, the managed runtime
+that
+[`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+downloads, or a binding named by `CUPLYR_BINDING`.
 
 ## Examples
 

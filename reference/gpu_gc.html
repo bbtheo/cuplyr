@@ -11,7 +11,7 @@ or before large allocations."><meta property="og:image" content="https://bbtheo.
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -19,11 +19,13 @@ or before large allocations."><meta property="og:image" content="https://bbtheo.
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -97,7 +99,12 @@ them yet: the <code><a href="https://dplyr.tidyverse.org/reference/group_by.html
 next collection. So does the inner result of a dplyr verb that dplyr itself
 builds from several verb calls, such as <code>add_tally(sort = TRUE)</code>. When a GPU step runs out of device memory, cuplyr runs
 <code><a href="https://rdrr.io/r/base/gc.html" class="external-link">gc()</a></code> and <code>gpu_gc(aggressive = FALSE)</code> itself and retries that step once;
-a second failure raises an error of class <code>cuplyr_error_gpu_oom</code>.</p>
+a second failure raises an error of class <code>cuplyr_error_gpu_oom</code>. A sticky
+CUDA error (an illegal memory access or a kernel launch failure, or another
+error CUDA says the process must restart after: the GPU can't be used until R
+restarts) is not retried: it raises <code>cuplyr_error_gpu_fatal</code> at once. An error
+counts as sticky when its message holds the CUDA error's name or the text CUDA
+gives it (<code>cudaGetErrorString()</code>).</p>
 <p>Under the default <code>"async"</code> resource, this function also synchronises the
 device and returns all unused memory of cuplyr's async pool to the device, so
 other processes can use it (see <code><a href="gpu_memory_state.html">gpu_memory_state()</a></code> and
@@ -121,14 +128,12 @@ the next call grow the pool again.</p>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="has_gpu.html">has_gpu</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span></span>
-<span class="r-in"><span>  <span class="co"># Create and discard a GPU table</span></span></span>
-<span class="r-in"><span>  <span class="va">gpu_df</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span>x <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fl">1000000</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></span>
-<span class="r-in"><span>  <span class="fu"><a href="https://rdrr.io/r/base/rm.html" class="external-link">rm</a></span><span class="op">(</span><span class="va">gpu_df</span><span class="op">)</span></span></span>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="co"># Create and discard a GPU table</span></span></span>
+<span class="r-in"><span><span class="va">gpu_df</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span>x <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fl">1000000</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="fu"><a href="https://rdrr.io/r/base/rm.html" class="external-link">rm</a></span><span class="op">(</span><span class="va">gpu_df</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Force cleanup</span></span></span>
-<span class="r-in"><span>  <span class="fu">gpu_gc</span><span class="op">(</span>verbose <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="op">}</span></span></span>
+<span class="r-in"><span><span class="co"># Force cleanup</span></span></span>
+<span class="r-in"><span><span class="fu">gpu_gc</span><span class="op">(</span>verbose <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> GPU memory freed: 8002816 bytes (allocator level)</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Returned to the device: 1.04 GB</span>
 </code></pre></div>

@@ -1,8 +1,8 @@
 # cuplyr
 
 cuplyr runs dplyr code on an NVIDIA GPU. It is a dplyr backend, like
-dbplyr, built on [RAPIDS cuDF](https://github.com/rapidsai/cudf). Upload
-a data frame with
+dbplyr, built on [RAPIDS cuDF](https://github.com/NVIDIA/cudf). Upload a
+data frame with
 [`tbl_gpu()`](https://bbtheo.github.io/cuplyr/reference/tbl_gpu.md), use
 the dplyr verbs you already know, and
 [`collect()`](https://dplyr.tidyverse.org/reference/compute.html) the
@@ -123,7 +123,14 @@ These run on the GPU:
 - Parquet files, read and written on the GPU with
   [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
   and
-  [`write_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
+  [`write_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md),
+  and CSV files read on the GPU with
+  [`read_csv_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_csv_gpu.md),
+  which gives the columns and values of
+  [`readr::read_csv()`](https://readr.tidyverse.org/reference/read_delim.html)
+  for most well-formed files (see
+  [`?read_csv_gpu`](https://bbtheo.github.io/cuplyr/reference/read_csv_gpu.md)
+  for the differences)
 
 Anything else falls back to the CPU. cuplyr collects the data, runs
 dplyr and uploads the result. Your code still works, but the data makes
@@ -228,82 +235,67 @@ it back.
 
 ## Installation
 
-The conda and pixi package below needs only Linux x86_64, an NVIDIA GPU
-with compute capability 7.5 (Turing) or newer and a driver that supports
-CUDA 13. It brings its own R and libraries, and needs no CUDA toolkit or
-compiler.
-
-To build from source (the install script), you need Linux x86_64 and:
+cuplyr needs Linux on x86_64 (Windows works through WSL2). The download
+and the conda package need no CUDA toolkit; unless you build the binding
+from source, cuplyr itself compiles nothing. It needs:
 
 |  |  |
 |----|----|
 | NVIDIA GPU | compute capability 7.5 (Turing) or newer |
-| CUDA Toolkit | 12.2 or newer (RAPIDS 26.x is tested with CUDA 13, which the installers and pixi use) |
-| RAPIDS libcudf | 26.02 or newer (developed and tested on 26.10) |
-| R | 4.3 or newer |
+| NVIDIA driver | one that supports CUDA 13 (580.65.06 or newer) |
+| glibc | 2.28 or newer |
+| R | 4.3 or newer; on 4.3 and 4.4 also the digest package |
+| RAPIDS libcudf | 26.02 or newer, only for a source build (developed and tested on 26.10) |
 
-Volta (7.0) GPUs are not supported: that would need a source build
-against a CUDA 12 RAPIDS, which no install route provides.
+Volta GPUs are not supported: the CUDA 13 libraries have no code for
+them.
 
-The install script clones cuplyr, finds libcudf through pixi, conda or
-your system (in that order), and builds the package. The pixi
-environment carries libcudf and the CUDA 13 build tools (`nvcc` and the
-CUDA headers), so `--method=pixi` needs only a system C++ compiler; a
-system toolkit set through `CUDA_HOME` still wins. The conda method
-installs `cuda-nvcc` into its environment itself:
+Until cuplyr 0.3.0 is on CRAN, use the conda package, or install the R
+package from GitHub with `pak::pak("bbtheo/cuplyr")` and build the
+binding from source (both below). Once it is on CRAN, install the
+package and download the GPU runtime once:
 
-``` bash
-curl -fsSL https://raw.githubusercontent.com/bbtheo/cuplyr/main/install.sh | bash
-```
+\
+[`install.packages`](https://rdrr.io/r/utils/install.packages.html)`(``"cuplyr"``)`\
+`cuplyr``::`[`cuplyr_install`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)`(``)`
 
-To pick the method yourself, pass `--method=pixi`, `--method=conda` or
-`--method=system`. `--dry-run` shows what the script would do. From a
-clone, run `./install.sh` with the same options.
-
-### conda and pixi
-
-The conda package `r-cuplyr` is published on the `bbtheo` channel on
-anaconda.org. It is a binary built against RAPIDS libcudf 26.10 and CUDA
-13, so it needs no compiler or CUDA toolkit on your machine, only an
-NVIDIA driver that supports CUDA 13. Install it into an active conda
-environment (for a new one, run `conda create -n cuplyr` and
-`conda activate cuplyr` first):
-
-``` bash
-conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
-```
-
-`mamba` takes the same arguments. If your conda configuration sets
-strict channel priority and the solve fails, add
-`--no-channel-priority`.
-
-With pixi, create a project with the same channels and add the package:
-
-``` bash
-pixi init -c bbtheo -c rapidsai -c conda-forge -c nvidia cuplyr-project
-cd cuplyr-project
-pixi add r-cuplyr
-```
-
-Then start R in the project with `pixi run R` (or `pixi shell`, then
-`R`).
-
-How the package is built and published is described in
-[conda/README.md](https://github.com/bbtheo/cuplyr/blob/main/conda/README.md).
-
-### Check the installation
-
-Check the installation from R:
+[`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+asks for no confirmation before it downloads about 435 MB into your user
+cache directory (`CUPLYR_CACHE_DIR` moves it, and
+`CUPLYR_BACKEND_MIRROR` points it at your own mirror). On R 4.3 and 4.4
+it first offers to install digest if that is missing. Nothing is
+downloaded or compiled when the package is installed or loaded. Check
+the result from R:
 
 \
 [`library`](https://rdrr.io/r/base/library.html)`(`[`cuplyr`](https://github.com/bbtheo/cuplyr)`)`\
 [`verify_installation`](https://bbtheo.github.io/cuplyr/reference/verify_installation.md)`(``)`
 
-If something is wrong,
-[`check_deps()`](https://bbtheo.github.io/cuplyr/reference/check_deps.md)
-lists what is missing.
-[`diagnostics()`](https://bbtheo.github.io/cuplyr/reference/diagnostics.md)
-prints the system details to paste into a bug report.
+If you use conda or pixi, the `r-cuplyr` package from the `bbtheo`
+channel carries its own binding and needs no
+[`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md).
+Install it into an active conda environment (for a new one, run
+`conda create -n cuplyr` and `conda activate cuplyr` first):
+
+``` bash
+conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
+```
+
+### Building from source
+
+To compile the binding against your own RAPIDS instead of downloading
+one, install the R package (until cuplyr 0.3.0 is on CRAN, from GitHub
+as above), then run `cuplyr_install(source = TRUE, prefix = ...)` with
+the conda or pixi environment that holds libcudf as `prefix`. It needs a
+C++ compiler, `make`, and the CUDA compiler and headers, from `prefix`
+(the conda packages `cuda-nvcc` and `cuda-cudart-dev`) or from a system
+CUDA toolkit.
+
+The [installation
+article](https://bbtheo.github.io/cuplyr/articles/installation.html)
+([`vignette("installation")`](https://bbtheo.github.io/cuplyr/articles/installation.md))
+has the requirements, pixi, building from source and what each error
+message means.
 
 ## Learn more
 
@@ -319,8 +311,8 @@ prints the system details to paste into a bug report.
 
 ## Acknowledgments
 
-cuplyr is built on [RAPIDS cuDF](https://rapids.ai/), NVIDIA’s
-open-source GPU data frame library, by the RAPIDS team.
+cuplyr is built on [RAPIDS cuDF](https://github.com/NVIDIA/cudf),
+NVIDIA’s open-source GPU data frame library, by the RAPIDS team.
 
 # Package index
 
@@ -374,11 +366,20 @@ open-source GPU data frame library, by the RAPIDS team.
 - [`cuplyr_options()`](https://bbtheo.github.io/cuplyr/reference/cuplyr-options.md)
   : cuplyr options
 
+- [`cuplyr_backend_info()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  [`cuplyr_runtime_audit()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  [`cuplyr_cache_clean()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  : What the managed runtime is and what is installed
+
+- [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+  : Install the GPU runtime and binding
+
 - [`detect_environment()`](https://bbtheo.github.io/cuplyr/reference/detect_environment.md)
-  : Detect the runtime environment
+  **\[deprecated\]** : Detect the runtime environment (deprecated)
 
 - [`diagnose_loader()`](https://bbtheo.github.io/cuplyr/reference/diagnose_loader.md)
-  : Diagnose dynamic linker configuration for cuplyr
+  **\[deprecated\]** : Diagnose dynamic linker configuration for cuplyr
+  (deprecated)
 
 - [`diagnostics()`](https://bbtheo.github.io/cuplyr/reference/diagnostics.md)
   : System diagnostics for cuplyr
@@ -454,11 +455,8 @@ open-source GPU data frame library, by the RAPIDS team.
 - [`head(`*`<tbl_gpu>`*`)`](https://bbtheo.github.io/cuplyr/reference/head.tbl_gpu.md)
   : First rows of a GPU table
 
-- [`infer_schema()`](https://bbtheo.github.io/cuplyr/reference/infer_schema.md)
-  : Infer output schema from an AST node
-
 - [`install_cuplyr()`](https://bbtheo.github.io/cuplyr/reference/install_cuplyr.md)
-  : Install cuplyr from source
+  **\[deprecated\]** : Install cuplyr from source (deprecated)
 
 - [`is_lazy()`](https://bbtheo.github.io/cuplyr/reference/is_lazy.md) :
   Check if a tbl_gpu uses lazy execution
@@ -492,6 +490,9 @@ open-source GPU data frame library, by the RAPIDS team.
 
 - [`pull(`*`<tbl_gpu>`*`)`](https://bbtheo.github.io/cuplyr/reference/pull.tbl_gpu.md)
   : Pull a single column from a GPU table
+
+- [`read_csv_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_csv_gpu.md)
+  : Read a CSV file straight onto the GPU
 
 - [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
   [`write_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
@@ -630,6 +631,8 @@ open-source GPU data frame library, by the RAPIDS team.
   cuplyr](https://bbtheo.github.io/cuplyr/articles/complex-analysis.md):
 - [Getting started with
   cuplyr](https://bbtheo.github.io/cuplyr/articles/getting-started.md):
+- [Installing
+  cuplyr](https://bbtheo.github.io/cuplyr/articles/installation.md):
 - [GPU memory in
   cuplyr](https://bbtheo.github.io/cuplyr/articles/memory.md):
 - [Performance: eager and lazy

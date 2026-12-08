@@ -157,9 +157,23 @@ columns and computed aggregations.
 - `any(x)` / `all(x)` - Logical reductions with R's three-valued logic
 
 On the GPU, [`mean()`](https://rdrr.io/r/base/mean.html) and
-[`median()`](https://rdrr.io/r/stats/median.html) of a `Date` are
-floored to whole days with a `cuplyr_warning_fractional_date` warning,
-where dplyr keeps the fractional `Date`.
+[`median()`](https://rdrr.io/r/stats/median.html) of a `POSIXct` give a
+`POSIXct` in the column's time zone, rounded to a whole microsecond,
+where dplyr keeps an unrounded double of seconds.
+[`median()`](https://rdrr.io/r/stats/median.html) is the exact median
+rounded half away from zero; for dates after 2112 or before 1827 a
+half-microsecond tie can round to even.
+[`mean()`](https://rdrr.io/r/base/mean.html) is computed in double
+precision on the column's microseconds since 1970, then rounded the same
+way. A double holds a present-day microsecond count only to a quarter of
+a microsecond, so [`mean()`](https://rdrr.io/r/base/mean.html) can be a
+microsecond off even over a few rows, a few microseconds off over about
+a million rows or more, and tens of microseconds at about ten million
+rows. [`mean()`](https://rdrr.io/r/base/mean.html) and
+[`median()`](https://rdrr.io/r/stats/median.html) of a `Date` give a
+`Date` floored to a whole day, where dplyr keeps the fractional `Date`;
+when a result had a fraction, a `cuplyr_warning_fractional_date` warning
+names the output columns.
 
 Some argument types run in dplyr on the CPU: a factor column under any
 aggregation but
@@ -215,7 +229,10 @@ functions
 runs on the GPU), and the aggregation then reduces that per-row result,
 as dplyr does. This applies to the argument of one aggregation; several
 aggregation calls in one expression are combined as described in the
-next section.
+next section. One exception: an argument holding
+[`min()`](https://rdrr.io/r/base/Extremes.html)/`max(x, na.rm = TRUE)`
+(`mean(v / max(v, na.rm = TRUE))`) is left to dplyr, which warns for a
+group with no value left.
 
 ### Arithmetic around reducers
 
@@ -229,31 +246,26 @@ result with
 [`mutate.tbl_gpu()`](https://bbtheo.github.io/cuplyr/reference/mutate.tbl_gpu.md)'s
 expressions, so the result has dplyr's types and `NA` values, with three
 exceptions. Math with no real value (`sqrt(mean(x))` of a negative mean)
-is `NaN` without R's "NaNs produced" warning. A power can differ from
-R's in the last bit (`var(x)^0.5` of 9 is 2.9999999999999996, where R
-computes 3 in extended precision), as in
-[`mutate.tbl_gpu()`](https://bbtheo.github.io/cuplyr/reference/mutate.tbl_gpu.md).
-An integer [`sum()`](https://rdrr.io/r/base/sum.html) that leaves the
-integer range in some group is a double in every group, so `sum(x) + 1L`
-gives a value in a group whose sum still is an integer where dplyr warns
-about the overflow and gives `NA`.
+is `NaN` without R's "NaNs produced" warning. A power has R's special
+values (`mean(x)^0`, `1^mean(x)` and `n()^0.5` too). As in
+[`mutate.tbl_gpu()`](https://bbtheo.github.io/cuplyr/reference/mutate.tbl_gpu.md),
+its finite values equal R's only for a literal exponent of 0, 1 or 2.
+`^0.5` and `^-1` are [`sqrt()`](https://rdrr.io/r/base/MathFun.html) and
+`1 /`, correctly rounded, where R's extended-precision result can differ
+in the last bit; any other exponent, and a computed one
+(`mean(x)^(n() - 1L)`), uses the GPU's `pow()`, which can differ from
+R's in the last bit. An integer
+[`sum()`](https://rdrr.io/r/base/sum.html) that leaves the integer range
+in some group is a double in every group, so `sum(x) + 1L` gives a value
+in a group whose sum still is an integer where dplyr warns about the
+overflow and gives `NA`.
 
 These stay with dplyr (the fallback notice names the reason, see
 [cuplyr-fallback](https://bbtheo.github.io/cuplyr/reference/cuplyr-fallback.md)):
 a function of the group's rows around a reducer (`lag(mean(x))`,
-`cumsum(sum(x))`); `^` whose exponent is not a constant other than 0,
-`NA` and an infinity (R's `NA^0` and `1^NA` are 1, the GPU's are `NA`);
-`^` with an odd or non-integer exponent (`mean(x)^3`, `max(x)^0.5`,
-`(-mean(x))^-1`) unless its base is
-[`n()`](https://dplyr.tidyverse.org/reference/context.html),
-[`n_distinct()`](https://dplyr.tidyverse.org/reference/n_distinct.html),
-[`sd()`](https://rdrr.io/r/stats/sd.html) or
-[`var()`](https://rdrr.io/r/stats/cor.html) (R's power of a `-Inf` or
-`-0`, which [`max()`](https://rdrr.io/r/base/Extremes.html) of an empty
-group or `-mean(x)` of a zero mean gives, is not the GPU's: `(-Inf)^0.5`
-is `NaN` in R, `Inf` on the GPU); `&`, `|` or `!` of anything but a
-logical or an integer (R reads a double's `NaN` there as `NA`, and a
-string is R's error);
+`cumsum(sum(x))`); `&`, `|` or `!` of anything but a logical or an
+integer (R reads a double's `NaN` there as `NA`, and a string is R's
+error);
 [`if_else()`](https://dplyr.tidyverse.org/reference/if_else.html) or
 [`case_when()`](https://dplyr.tidyverse.org/reference/case-and-replace-when.html)
 with a condition that is not a logical expression; a column of the input
@@ -449,6 +461,32 @@ is `NA` for an empty group where dplyr gives a `NaN` Date/POSIXct, and
 of a character column runs the whole call on the CPU when a group is
 empty.
 
+### Floating-point results
+
+The GPU adds doubles in parallel, in no fixed order and without base R's
+long double accumulator, so a double
+[`sum()`](https://rdrr.io/r/base/sum.html) or
+[`mean()`](https://rdrr.io/r/base/mean.html) can differ from base R in
+the last bits of the largest values added (a small result of large
+values that cancel can differ by more), and between two identical calls.
+A sum that overflows on the way is recomputed (from the input scaled by
+a power of two), so `sum(c(1e308, 1e308, -1e308))` and
+`mean(c(1e308, 1e308))` are finite, as in base R;
+[`sd()`](https://rdrr.io/r/stats/sd.html),
+[`var()`](https://rdrr.io/r/stats/cor.html),
+[`cumsum()`](https://rdrr.io/r/base/cumsum.html),
+[`cummean()`](https://dplyr.tidyverse.org/reference/cumall.html),
+[`roll_sum()`](https://bbtheo.github.io/cuplyr/reference/roll.md),
+[`roll_mean()`](https://bbtheo.github.io/cuplyr/reference/roll.md) (and
+[`data.table::frollsum()`](https://rdrr.io/pkg/data.table/man/froll.html)/`frollmean()`)
+and a rowwise [`sum()`](https://rdrr.io/r/base/sum.html) or
+[`mean()`](https://rdrr.io/r/base/mean.html) near the double limit can
+still overflow to `Inf` or `NaN`. The sign of a zero from
+[`min()`](https://rdrr.io/r/base/Extremes.html),
+[`max()`](https://rdrr.io/r/base/Extremes.html) or
+[`median()`](https://rdrr.io/r/stats/median.html) can differ from base R
+(`min(c(0, -0))` is `0` there).
+
 ### `.by` group order
 
 `summarise(.by = )` gives one row per distinct `.by` combination, in the
@@ -471,33 +509,31 @@ for retrieving results
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars <- tbl_gpu(mtcars)
 
-  # Simple aggregation over all rows
-  total <- gpu_mtcars |>
-    summarise(avg_mpg = mean(mpg)) |>
-    collect()
+# Simple aggregation over all rows
+total <- gpu_mtcars |>
+  summarise(avg_mpg = mean(mpg)) |>
+  collect()
 
-  # Grouped aggregation
-  by_cyl <- gpu_mtcars |>
-    group_by(cyl) |>
-    summarise(
-      avg_mpg = mean(mpg),
-      max_hp = max(hp),
-      count = n()
-    ) |>
-    collect()
+# Grouped aggregation
+by_cyl <- gpu_mtcars |>
+  group_by(cyl) |>
+  summarise(
+    avg_mpg = mean(mpg),
+    max_hp = max(hp),
+    count = n()
+  ) |>
+  collect()
 
-  # Multiple grouping columns
-  by_cyl_gear <- gpu_mtcars |>
-    group_by(cyl, gear) |>
-    summarise(
-      mean_mpg = mean(mpg),
-      min_wt = min(wt)
-    ) |>
-    collect()
-}
+# Multiple grouping columns
+by_cyl_gear <- gpu_mtcars |>
+  group_by(cyl, gear) |>
+  summarise(
+    mean_mpg = mean(mpg),
+    min_wt = min(wt)
+  ) |>
+  collect()
 #> `summarise()` has regrouped the output by dropping the last grouping variable.
 #> Summaries were computed grouped by cyl, gear.
 #> Output is grouped by cyl.

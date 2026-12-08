@@ -17,7 +17,7 @@ or by hand in test-window-native.R."><meta property="og:image" content="https://
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -25,11 +25,13 @@ or by hand in test-window-native.R."><meta property="og:image" content="https://
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -66,7 +68,8 @@ or by hand in <code>test-window-native.R</code>.</p>
 <span>  <span class="va">specs</span>,</span>
 <span>  group_cols <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/character.html" class="external-link">character</a></span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  on_sum_overflow <span class="op">=</span> <span class="st">"error"</span>,</span>
-<span>  minmax_warn <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  minmax_warn <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  narm_warn <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -107,6 +110,13 @@ a later stage consumes).</p></dd>
 (<code>minmax_win_lazy_prep()</code>): lowering signals it when the node's input has no
 rows, or every time it runs when it is <code>always</code> (a parquet plan whose empty
 groups a facts query found at the verb).</p></dd>
+
+
+<dt id="arg-narm-warn">narm_warn<a class="anchor" aria-label="anchor" href="#arg-narm-warn"></a></dt>
+<dd><p><code>NULL</code>, or what lowering needs to signal dplyr's warning for
+a <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code>/<code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max()</a></code> call with <code>na.rm = TRUE</code> over a group with no value left
+(<code>narm_warn_plan()</code>, R/minmax-warn.R): the call head, whether groups are in
+first-appearance order, and the calls in evaluation order.</p></dd>
 
 </dl></div>
     <div class="section level2">

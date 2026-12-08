@@ -1,10 +1,10 @@
 # The shared "Each row in X must match at most 1 row in Y" error
 
-Mirrors `dplyr:::stop_join_matches_multiple()` exactly – the single
-message-template function backing all three relationship-cardinality
-violations below (one-to-one's two directions, one-to-many, many-to-one)
-plus the (unreachable from any join verb this package implements –
-dplyr's own `multiple=` never resolves to
+Mirrors dplyr's internal `stop_join_matches_multiple()` exactly – the
+single message-template function backing all three
+relationship-cardinality violations below (one-to-one's two directions,
+one-to-many, many-to-one) plus the (unreachable from any join verb this
+package implements – dplyr's own `multiple=` never resolves to
 [`vctrs::vec_locate_matches()`](https://vctrs.r-lib.org/reference/vec_locate_matches.html)'s
 "error"/"warning" values from any join verb; confirmed empirically by
 grepping dplyr's whole namespace source for a literal

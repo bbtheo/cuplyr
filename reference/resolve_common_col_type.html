@@ -19,7 +19,7 @@ below."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -27,11 +27,13 @@ below."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -113,7 +115,8 @@ that INT64 (integer64) and FLOAT64 have no common type) or
 both in the timestamp ladder (<code>TIMESTAMP_DAYS &lt; ... &lt; TIMESTAMP_NANOSECONDS</code>): promotes to the wider member. The timestamp
 cast (Date &lt;-&gt; POSIXct, etc.) is native (<code>gpu_cast_column()</code>,
 <code>src/ops_bind.cpp</code>, handles the TIMESTAMP_* targets), so this ladder
-is native for both callers.</p></li>
+is native for both callers. As in vctrs, a <code>Date</code> outside
+0000-01-01..9999-12-31 becomes <code>NA</code> in the <code>POSIXct</code>, with no warning.</p></li>
 <li><p>Anything else (e.g. numeric vs. character, factor vs. numeric,
 numeric vs. timestamp): <code>$ok = FALSE</code> – the caller reports its own
 verb-specific incompatibility error (sets.R's <code>"</code>x<code>and</code>y<code> are not compatible."</code> bulleted form vs. bind.R's <code>vctrs</code>-style <code>"Can't combine ...</code>"<code>form, see</code>abort_bind_rows_incompatible()`).</p></li>

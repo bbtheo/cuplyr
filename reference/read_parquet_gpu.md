@@ -125,8 +125,9 @@ file and the difference. If only the data changed (same columns, other
 rows), the new data is read: a lazy scan sees the file as it is when the
 plan runs, not as it was when the table was made. The row count
 [`nrow()`](https://rdrr.io/r/base/nrow.html) of a bare scan comes from
-the footer at the time you ask. Reading one lazy table twice reads the
-file twice.
+the footer at the time you ask. Collecting one lazy table twice reads
+the file twice; a table used twice in one plan (joined with itself) is
+read once.
 
 A window [`min()`](https://rdrr.io/r/base/Extremes.html) or
 [`max()`](https://rdrr.io/r/base/Extremes.html) in
@@ -163,7 +164,10 @@ emptied after a
 typed a plan from its footer), `_write` and `_compression`. Several
 files are read by one libcudf call that doesn't say which file a problem
 is in, so those messages say "one of the parquet files". Running out of
-GPU memory is `cuplyr_error_gpu_oom`, with the file in the message.
+GPU memory is `cuplyr_error_gpu_oom`, with the file in the message; a
+sticky CUDA error (restart R; see
+[`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)) is
+`cuplyr_error_gpu_fatal`.
 
 ### Writing
 
@@ -171,6 +175,20 @@ GPU memory is `cuplyr_error_gpu_oom`, with the file in the message.
 renames it into place, so a failed write leaves an existing file as it
 was. It needs write permission on the directory, not only on an existing
 file.
+
+The table is written in slices of whole row groups, so the GPU memory a
+write needs beyond the table itself is a multiple of one slice (a few
+hundred megabytes of table data), not of the whole table: about twice
+the slice with snappy and, at the default slice size, four to five times
+with zstd, whose workspace grows with the slice but is at least about
+170 MB per write call. One row group is the smallest slice: a table with
+no more rows than one row group (`row_group_size`, 1e6 rows by default)
+is written in one slice, and a very large `row_group_size` saves
+nothing. Factor columns are decoded to strings for the whole table
+before the write, so their strings take GPU memory on top of the table,
+not per slice. The row groups, row counts, statistics, schema and
+key-value metadata are those of a single write; the page boundaries of a
+string column can differ, so the file's bytes can too.
 
 ### Pushdown
 
@@ -204,16 +222,39 @@ changes its column, or after a
 [`slice()`](https://dplyr.tidyverse.org/reference/slice.html),
 [`distinct()`](https://dplyr.tidyverse.org/reference/distinct.html) or
 [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html))
-is applied after the read, as without pushdown, and a filter with
-anything left to apply is applied whole. The answer is the same either
-way. `options(cuplyr.parquet_pushdown = FALSE)` turns both pushdowns
-off.
+is applied after the read, as without pushdown. A condition given to the
+reader is not checked again after the read, unless a remaining condition
+holds a missing value (`NA`), reads no column or is not logical on its
+own: then the whole filter is applied after the read too. The answer is
+the same either way. `options(cuplyr.parquet_pushdown = FALSE)` turns
+both pushdowns off. A scan that one plan uses more than once (a table
+joined with itself) is read once for all its uses, so a
+[`filter()`](https://dplyr.tidyverse.org/reference/filter.html) that
+only one use applies is applied after the read; when every use filters
+with conditions the reader can apply and no column read is a DECIMAL or
+nanosecond timestamp, each use reads the file with its own filter
+instead.
 
-A file whose footer statistics are malformed (for example a fixed-width
-statistic of the wrong length; an invalid file that no common writer
-produces) can crash the R session when a filter is pushed into the scan.
-For files you don't trust, `options(cuplyr.parquet_pushdown = FALSE)`
-avoids it.
+Before a filter is pushed, the statistics in each file's footer are
+checked. A column whose statistics are malformed (a minimum or maximum
+of the wrong width for its type, a minimum above its maximum, or a null
+count that is negative, larger than the row group's number of values, or
+says "all missing" for a row group that has a minimum or maximum;
+invalid files that no common writer produces) is not used to skip row
+groups: a filter on it is applied after the read and returns the rows
+the file holds, while the other columns of the same file are still
+pushed. A column whose type annotation doesn't fit the way its values
+are stored (a 32-bit integer or a date stored in 64 bits, for example)
+is treated the same way, and so is a column that has bad statistics in
+only one of several files. A file whose footer can't be read at all,
+gives a field twice, or whose column chunks don't match its schema, has
+no column pushed. If a file's statistics turn bad between
+`read_parquet_gpu(lazy = TRUE)` and the read for a column whose
+condition was pushed, the read stops with an error of class
+`cuplyr_error_parquet_schema_changed`, like any other change of the
+file. Statistics that are consistent but false (bounds that aren't the
+real ones, or "all missing" with no bounds for a row group that holds
+values) can't be detected from the footer.
 
 ### Previews
 
@@ -263,12 +304,19 @@ its stream pool once, so unsetting the variable later has no effect.
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  path <- tempfile(fileext = ".parquet")
-  write_parquet_gpu(tbl_gpu(mtcars), path)
-  read_parquet_gpu(path) |>
-    filter(mpg > 25) |>
-    collect()
-  unlink(path)
-}
+path <- tempfile(fileext = ".parquet")
+write_parquet_gpu(tbl_gpu(mtcars), path)
+read_parquet_gpu(path) |>
+  filter(mpg > 25) |>
+  collect()
+#> # A tibble: 6 × 11
+#>     mpg   cyl  disp    hp  drat    wt  qsec    vs    am  gear  carb
+#>   <dbl> <dbl> <dbl> <dbl> <dbl> <dbl> <dbl> <dbl> <dbl> <dbl> <dbl>
+#> 1  32.4     4  78.7    66  4.08  2.2   19.5     1     1     4     1
+#> 2  30.4     4  75.7    52  4.93  1.62  18.5     1     1     4     2
+#> 3  33.9     4  71.1    65  4.22  1.84  19.9     1     1     4     1
+#> 4  27.3     4  79      66  4.08  1.94  18.9     1     1     4     1
+#> 5  26       4 120.     91  4.43  2.14  16.7     0     1     5     2
+#> 6  30.4     4  95.1   113  3.77  1.51  16.9     1     1     5     2
+unlink(path)
 ```

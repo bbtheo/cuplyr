@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -15,11 +15,13 @@
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -155,17 +157,31 @@
 
         <dt>
 
-          <code><a href="detect_environment.html">detect_environment()</a></code>
+          <code><a href="cuplyr_backend_info.html">cuplyr_backend_info()</a></code> <code><a href="cuplyr_backend_info.html">cuplyr_runtime_audit()</a></code> <code><a href="cuplyr_backend_info.html">cuplyr_cache_clean()</a></code>
 
         </dt>
-        <dd>Detect the runtime environment</dd>
+        <dd>What the managed runtime is and what is installed</dd>
+
+        <dt>
+
+          <code><a href="cuplyr_install.html">cuplyr_install()</a></code>
+
+        </dt>
+        <dd>Install the GPU runtime and binding</dd>
+
+        <dt>
+
+          <code><a href="detect_environment.html">detect_environment()</a></code>
+          <span class="badge lifecycle lifecycle-deprecated">deprecated</span>
+        </dt>
+        <dd>Detect the runtime environment (deprecated)</dd>
 
         <dt>
 
           <code><a href="diagnose_loader.html">diagnose_loader()</a></code>
-
+          <span class="badge lifecycle lifecycle-deprecated">deprecated</span>
         </dt>
-        <dd>Diagnose dynamic linker configuration for cuplyr</dd>
+        <dd>Diagnose dynamic linker configuration for cuplyr (deprecated)</dd>
 
         <dt>
 
@@ -337,17 +353,10 @@
 
         <dt>
 
-          <code><a href="infer_schema.html">infer_schema()</a></code>
-
-        </dt>
-        <dd>Infer output schema from an AST node</dd>
-
-        <dt>
-
           <code><a href="install_cuplyr.html">install_cuplyr()</a></code>
-
+          <span class="badge lifecycle lifecycle-deprecated">deprecated</span>
         </dt>
-        <dd>Install cuplyr from source</dd>
+        <dd>Install cuplyr from source (deprecated)</dd>
 
         <dt>
 
@@ -404,6 +413,13 @@
 
         </dt>
         <dd>Pull a single column from a GPU table</dd>
+
+        <dt>
+
+          <code><a href="read_csv_gpu.html">read_csv_gpu()</a></code>
+
+        </dt>
+        <dd>Read a CSV file straight onto the GPU</dd>
 
         <dt>
 

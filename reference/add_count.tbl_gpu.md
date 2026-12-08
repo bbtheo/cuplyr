@@ -77,10 +77,8 @@ library(dplyr)
 #> The following objects are masked from ‘package:base’:
 #> 
 #>     intersect, setdiff, setequal, union
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
-  gpu_mtcars |> add_count(cyl) |> collect()
-}
+gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars |> add_count(cyl) |> collect()
 #>     mpg cyl  disp  hp drat    wt  qsec vs am gear carb  n
 #> 1  21.0   6 160.0 110 3.90 2.620 16.46  0  1    4    4  7
 #> 2  21.0   6 160.0 110 3.90 2.875 17.02  0  1    4    4  7

@@ -2,10 +2,12 @@
 
 Fully desugars at parse time into dplyr's own
 [`ntile()`](https://dplyr.tidyverse.org/reference/ntile.html) algorithm
-(verified against `dplyr:::ntile`'s actual body, not just its docs;
-cross-checked numerically against a battery of cases including ties, a
-non-multiple group size, all-`NA`, and a zero-row input) expressed in
-plain IR plus two nested window calls – `row_number(x)` (or bare
+(verified against the body of
+[`dplyr::ntile()`](https://dplyr.tidyverse.org/reference/ntile.html),
+not just its docs; cross-checked numerically against a battery of cases
+including ties, a non-multiple group size, all-`NA`, and a zero-row
+input) expressed in plain IR plus two nested window calls –
+`row_number(x)` (or bare
 [`row_number()`](https://dplyr.tidyverse.org/reference/row_number.html)
 when `x` is omitted) and, only when `x` is supplied,
 `sum(if_else(is.na(x), 0L, 1L))` (the non-missing count; when `x` is

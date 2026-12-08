@@ -72,7 +72,9 @@ Four cases, all pinned via oracle-verified `dplyr`/`vctrs` behavior:
   timestamp ladder (`TIMESTAMP_DAYS < ... < TIMESTAMP_NANOSECONDS`):
   promotes to the wider member. The timestamp cast (Date \<-\> POSIXct,
   etc.) is native (`gpu_cast_column()`, `src/ops_bind.cpp`, handles the
-  TIMESTAMP\_\* targets), so this ladder is native for both callers.
+  TIMESTAMP\_\* targets), so this ladder is native for both callers. As
+  in vctrs, a `Date` outside 0000-01-01..9999-12-31 becomes `NA` in the
+  `POSIXct`, with no warning.
 
 - Anything else (e.g. numeric vs. character, factor vs. numeric, numeric
   vs. timestamp): `$ok = FALSE` – the caller reports its own

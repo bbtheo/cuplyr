@@ -15,7 +15,7 @@ from."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.p
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -23,11 +23,13 @@ from."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.p
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -107,6 +109,9 @@ Parquet files without projection and predicate pushdown. See
 <code><a href="read_parquet_gpu.html">read_parquet_gpu()</a></code>.</p></li>
 <li><p><code>cuplyr.roll_median</code> (<code>CUPLYR_ROLL_MEDIAN</code>): <code>"exact"</code> (the default) or
 <code>"frollmedian"</code>, the engine of <code><a href="roll.html">roll_median()</a></code>.</p></li>
+<li><p><code>cuplyr.install_lock_timeout</code>: the number of seconds <code><a href="cuplyr_install.html">cuplyr_install()</a></code>
+and <code><a href="cuplyr_backend_info.html">cuplyr_cache_clean()</a></code> wait for another install's lock before giving
+up, one positive number. The default is 3600.</p></li>
 </ul><p>The memory options are read once, when cuplyr is loaded: changing them
 later has no effect until the next R session.</p>
     </div>
@@ -165,17 +170,19 @@ did: <code>c("pool", "async")</code> means <code>"pool"</code>.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> cuplyr.plan_break = silent  (default)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     What a plan break does: stay silent or warn.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> cuplyr.memory_resource = async  (default, CUPLYR_MEMORY_RESOURCE)</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>     GPU memory resource: async (default), pool, or cuda (none). Read at load.</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     GPU memory resource: async (default), pool, or cuda (none). Read at the first GPU call.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> cuplyr.memory_pool = TRUE  (default, CUPLYR_MEMORY_POOL)</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>     Set FALSE (or 0, no, off) to use no memory resource. Read at load.</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     Set FALSE (or 0, no, off) to use no memory resource. Read at the first GPU call.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> cuplyr.pool_initial = &lt;unset&gt;  (default, CUPLYR_POOL_INITIAL)</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>     Initial pool size in bytes (default: a quarter of free GPU memory, at most 1 GiB). Read at load.</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     Initial pool size in bytes (default: a quarter of free GPU memory, at most 1 GiB). Read at the first GPU call.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> cuplyr.release_threshold = &lt;unset&gt;  (default, CUPLYR_RELEASE_THRESHOLD)</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>     Bytes the async resource keeps before returning memory to the driver (unset: never). Read at load.</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     Bytes the async resource keeps before returning memory to the driver (unset: never). Read at the first GPU call.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> cuplyr.parquet_pushdown = TRUE  (default)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     Set FALSE to read Parquet files without projection and predicate pushdown.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> cuplyr.roll_median = exact  (default, CUPLYR_ROLL_MEDIAN)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     Engine of roll_median(): exact (default) or frollmedian (data.table).</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> cuplyr.install_lock_timeout = 3600  (default)</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     Seconds cuplyr_install() and cuplyr_cache_clean() wait for another install's lock (default 3600).</span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="co"># Scope an option to a block</span></span></span>
 <span class="r-in"><span><span class="fu">withr</span><span class="fu">::</span><span class="fu"><a href="https://withr.r-lib.org/reference/with_options.html" class="external-link">with_options</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>cuplyr.fallback <span class="op">=</span> <span class="st">"warn"</span><span class="op">)</span>, <span class="op">{</span></span></span>

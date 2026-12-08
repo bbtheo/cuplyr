@@ -1,7 +1,7 @@
 # Split a validated `unmatched=` value into its x-side/y-side components
 
-Mirrors `dplyr:::check_unmatched()`'s own splitting (validation itself
-already happened in
+Mirrors dplyr's internal `check_unmatched()`'s own splitting (validation
+itself already happened in
 [`validate_join_unmatched()`](https://bbtheo.github.io/cuplyr/reference/validate_join_unmatched.md)):
 length 1 applies identically to both sides (even though, per join type,
 only one side may ever actually be consulted – see

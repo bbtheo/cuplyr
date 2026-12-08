@@ -29,7 +29,8 @@ ir_resolve_value_nas(nodes, schema)
 
 `nodes`, with every isolated bare-NA node's `type` field filled in from
 the first non-isolated sibling's inferred type (returned unchanged if
-none, or all, of `nodes` are isolated)
+none of `nodes` is isolated; when all of them are, each is typed BOOL8,
+vctrs' type for an all-NA vector, \#215)
 
 ## Details
 

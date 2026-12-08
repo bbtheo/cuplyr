@@ -88,11 +88,13 @@ as in dplyr (not one level less, as after
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
-  gpu_mtcars |> count(cyl) |> collect()
-  gpu_mtcars |> count(cyl, sort = TRUE) |> collect()
-}
+gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars |> count(cyl) |> collect()
+#>   cyl  n
+#> 1   4 11
+#> 2   6  7
+#> 3   8 14
+gpu_mtcars |> count(cyl, sort = TRUE) |> collect()
 #>   cyl  n
 #> 1   8 14
 #> 2   4 11

@@ -1,6 +1,6 @@
 # Output `names`/`types` of a node from its input's schema
 
-The body of every `infer_schema.ast_*()` method, with the input schema
+The body of every `node_schema.ast_*()` method, with the input schema
 passed in:
 [`push_op()`](https://bbtheo.github.io/cuplyr/reference/push_op.md)
 calls it with the schema it already has, so recording a verb never walks

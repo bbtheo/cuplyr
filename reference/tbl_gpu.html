@@ -15,7 +15,7 @@ collect()."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/l
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -23,11 +23,13 @@ collect()."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/l
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -132,9 +134,10 @@ cuplyr optimizes it: columns no later step
 reads are dropped early, consecutive <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate()</a></code> calls are combined,
 <code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code> conditions move closer to the data (below a <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate()</a></code> they
 don't depend on, or into an input of a join when that can't change the
-join's result, errors or warnings, for example below a cross join or a
-join with <code>relationship = "many-to-many"</code>), and of several <code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code>
-calls in a row the cheaper conditions run first.</p>
+join's result, errors or warnings: dplyr's <code>relationship</code> and <code>unmatched</code>
+checks of the join keys are still made on the inputs as they were before
+the move), and of several <code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code> calls in a row the cheaper conditions
+run first.</p>
 <p>Errors in a verb's arguments (a missing column, a type error) are still
 raised when the verb is called. Printing a lazy table with pending
 operations (or calling <code><a href="https://pillar.r-lib.org/reference/glimpse.html" class="external-link">glimpse()</a></code> on it) runs the plan to show its first
@@ -224,23 +227,9 @@ the plan,
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="has_gpu.html">has_gpu</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span></span>
-<span class="r-in"><span>  <span class="co"># Transfer mtcars to GPU (lazy by default)</span></span></span>
-<span class="r-in"><span>  <span class="va">gpu_mtcars</span> <span class="op">&lt;-</span> <span class="fu">tbl_gpu</span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span></span></span>
-<span class="r-in"><span>  <span class="fu"><a href="https://rdrr.io/r/base/print.html" class="external-link">print</a></span><span class="op">(</span><span class="va">gpu_mtcars</span><span class="op">)</span></span></span>
-<span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Operations are deferred until collect()</span></span></span>
-<span class="r-in"><span>  <span class="va">result</span> <span class="op">&lt;-</span> <span class="fu">tbl_gpu</span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">mpg</span> <span class="op">&gt;</span> <span class="fl">20</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>kpl <span class="op">=</span> <span class="va">mpg</span> <span class="op">*</span> <span class="fl">0.425</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
-<span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Eager mode: each verb runs at once</span></span></span>
-<span class="r-in"><span>  <span class="va">eager_tbl</span> <span class="op">&lt;-</span> <span class="fu">tbl_gpu</span><span class="op">(</span><span class="va">mtcars</span>, lazy <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></span>
-<span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Or make every new table eager:</span></span></span>
-<span class="r-in"><span>  <span class="co"># options(cuplyr.exec_mode = "eager")</span></span></span>
-<span class="r-in"><span><span class="op">}</span></span></span>
+<span class="r-in"><span><span class="co"># Transfer mtcars to GPU (lazy by default)</span></span></span>
+<span class="r-in"><span><span class="va">gpu_mtcars</span> <span class="op">&lt;-</span> <span class="fu">tbl_gpu</span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="fu"><a href="https://rdrr.io/r/base/print.html" class="external-link">print</a></span><span class="op">(</span><span class="va">gpu_mtcars</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tbl_gpu: 32 × 11</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> $ mpg  &lt;dbl&gt; 21, 21, 22.8, 21.4, 18.7, 18.1, 14.3, 24.4, 22.8, 19.2</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> $ cyl  &lt;dbl&gt; 6, 6, 4, 6, 8, 6, 8, 4, 4, 6</span>
@@ -253,6 +242,18 @@ the plan,
 <span class="r-out co"><span class="r-pr">#&gt;</span> $ am   &lt;dbl&gt; 1, 1, 1, 0, 0, 0, 0, 0, 0, 0</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> $ gear &lt;dbl&gt; 4, 4, 4, 3, 3, 3, 3, 4, 4, 4</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> $ carb &lt;dbl&gt; 4, 4, 1, 1, 2, 1, 4, 2, 2, 4</span>
+<span class="r-in"><span></span></span>
+<span class="r-in"><span><span class="co"># Operations are deferred until collect()</span></span></span>
+<span class="r-in"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu">tbl_gpu</span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">mpg</span> <span class="op">&gt;</span> <span class="fl">20</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>kpl <span class="op">=</span> <span class="va">mpg</span> <span class="op">*</span> <span class="fl">0.425</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-in"><span></span></span>
+<span class="r-in"><span><span class="co"># Eager mode: each verb runs at once</span></span></span>
+<span class="r-in"><span><span class="va">eager_tbl</span> <span class="op">&lt;-</span> <span class="fu">tbl_gpu</span><span class="op">(</span><span class="va">mtcars</span>, lazy <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></span>
+<span class="r-in"><span></span></span>
+<span class="r-in"><span><span class="co"># Or make every new table eager:</span></span></span>
+<span class="r-in"><span><span class="co"># options(cuplyr.exec_mode = "eager")</span></span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

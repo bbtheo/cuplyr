@@ -8,7 +8,14 @@ cond ~ value clauses, plus an optional .default = value named
 argument. Returns NULL (unsupported, caller falls back per the normal
 contract) for anything else, which isn't supported:
 .ptype=, .size=, .unmatched=, one-sided formulas, non-formula dots,
-or zero clauses."><meta property="og:description" content="case_when(cond1 ~ val1, cond2 ~ val2, ..., .default = val) dots are
+or zero clauses. Two more shapes return NULL so dplyr gives its own
+result: a literal condition that isn't logical (dplyr's &quot;must be a logical
+vector&quot; error), and the size rule – every condition has one value
+(ir_is_group_scalar()) while some value or the .default has another size
+(dplyr's size-1 deprecation warning, or its .default recycling error),
+except on a rowwise table, whose groups are single rows. A bare NA
+condition is dplyr's logical NA: it is typed BOOL8 here, since the type
+inference can't borrow a sibling value's type for it."><meta property="og:description" content="case_when(cond1 ~ val1, cond2 ~ val2, ..., .default = val) dots are
 two-sided formulas (~ calls), not ordinary expressions – so unlike
 every other ir_call_registry entry, this is invoked directly from
 ir_parse_expr()'s call-handling branch (see the identical(fn_name, &quot;case_when&quot;) check there) rather than going through the registry's
@@ -17,7 +24,14 @@ cond ~ value clauses, plus an optional .default = value named
 argument. Returns NULL (unsupported, caller falls back per the normal
 contract) for anything else, which isn't supported:
 .ptype=, .size=, .unmatched=, one-sided formulas, non-formula dots,
-or zero clauses."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.png"></head><body>
+or zero clauses. Two more shapes return NULL so dplyr gives its own
+result: a literal condition that isn't logical (dplyr's &quot;must be a logical
+vector&quot; error), and the size rule – every condition has one value
+(ir_is_group_scalar()) while some value or the .default has another size
+(dplyr's size-1 deprecation warning, or its .default recycling error),
+except on a rowwise table, whose groups are single rows. A bare NA
+condition is dplyr's logical NA: it is typed BOOL8 here, since the type
+inference can't borrow a sibling value's type for it."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -25,7 +39,7 @@ or zero clauses."><meta property="og:image" content="https://bbtheo.github.io/cu
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -33,11 +47,13 @@ or zero clauses."><meta property="og:image" content="https://bbtheo.github.io/cu
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -68,7 +84,14 @@ generic per-arg parse loop. Recognizes exactly: any number of two-sided
 argument. Returns <code>NULL</code> (unsupported, caller falls back per the normal
 contract) for anything else, which isn't supported:
 <code>.ptype=</code>, <code>.size=</code>, <code>.unmatched=</code>, one-sided formulas, non-formula dots,
-or zero clauses.</p>
+or zero clauses. Two more shapes return <code>NULL</code> so dplyr gives its own
+result: a literal condition that isn't logical (dplyr's "must be a logical
+vector" error), and the size rule – every condition has one value
+(<code><a href="ir_is_group_scalar.html">ir_is_group_scalar()</a></code>) while some value or the <code>.default</code> has another size
+(dplyr's size-1 deprecation warning, or its <code>.default</code> recycling error),
+except on a rowwise table, whose groups are single rows. A bare <code>NA</code>
+condition is dplyr's logical NA: it is typed BOOL8 here, since the type
+inference can't borrow a sibling value's type for it.</p>
     </div>
 
     <div class="section level2">
@@ -95,7 +118,8 @@ against this, exactly like any other IR subtree)</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>An <code>ir_call("case_when", ...)</code> node, or <code>NULL</code> if unsupported</p>
+    <p>An <code>ir_call("case_when", ...)</code> node, or <code>NULL</code> if unsupported or if
+dplyr's result, warning or error is wanted (see above)</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>

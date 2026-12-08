@@ -59,10 +59,12 @@ on a `tbl_gpu`, `roll_mean()`/`roll_sum()`/
 run on the GPU, and per group on a grouped table; on an integer or
 double column they take time that does not depend on the window width.
 Called on an ordinary R vector, these functions run in R and give the
-same values. The result types differ in one place: `roll_min()` and
-`roll_max()` of an integer, logical, `Date` or `POSIXct` column keep
-that type on the GPU, while the R functions return a double, and so do
-dplyr on a data frame and a
+same values, except that `roll_sum()` and `roll_mean()` of values near
+the double limit (about 1e308) can overflow to `Inf` on the GPU where
+R's long double arithmetic gives a finite result. The result types
+differ in one place: `roll_min()` and `roll_max()` of an integer,
+logical, `Date` or `POSIXct` column keep that type on the GPU, while the
+R functions return a double, and so do dplyr on a data frame and a
 [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) on a
 `tbl_gpu` that runs on the CPU. The GPU library has no rolling median,
 so a [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) or

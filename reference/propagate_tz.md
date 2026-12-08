@@ -28,8 +28,7 @@ propagate_tz(node, input_schema, new_schema)
 
 - new_schema:
 
-  The node's output `names`/`types` (from
-  [`infer_schema()`](https://bbtheo.github.io/cuplyr/reference/infer_schema.md))
+  The node's output `names`/`types` (from `node_schema()`)
 
 ## Value
 

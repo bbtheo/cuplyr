@@ -5,10 +5,12 @@
 <url><loc>https://bbtheo.github.io/cuplyr/CONTRIBUTING.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/LICENSE.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/PULL_REQUEST_TEMPLATE.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/RELEASING.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/SUPPORT.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/articles/complex-analysis.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/articles/getting-started.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/articles/index.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/articles/installation.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/articles/memory.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/articles/performance.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/articles/query-optimization.html</loc></url>
@@ -82,7 +84,9 @@
 <url><loc>https://bbtheo.github.io/cuplyr/reference/cross_join.tbl_gpu.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/cuplyr-fallback.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/cuplyr-options.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/cuplyr_fallback_notify.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/reference/cuplyr_install.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/cuplyr_plan_break_notify.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/current_schema.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/describe_join_conditions.html</loc></url>
@@ -237,6 +241,9 @@
 <url><loc>https://bbtheo.github.io/cuplyr/reference/lower_distinct.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/lower_filter.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/lower_join.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/reference/lower_join_check.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/reference/lower_join_checked.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/reference/lower_join_sides.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/lower_mutate.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/lower_reframe.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/lower_rename.html</loc></url>
@@ -262,6 +269,9 @@
 <url><loc>https://bbtheo.github.io/cuplyr/reference/optimize_with_barriers.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/parse_join_by.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/patch_makevars_for_cloud.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/reference/plan_share.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/reference/plan_share_optimize.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/reference/plan_share_plan.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/plan_window_stages.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/propagate_factor_levels.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/propagate_groups.html</loc></url>
@@ -273,6 +283,7 @@
 <url><loc>https://bbtheo.github.io/cuplyr/reference/push_down_projections.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/push_join.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/push_op.html</loc></url>
+<url><loc>https://bbtheo.github.io/cuplyr/reference/read_csv_gpu.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/reexports.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/reframe.tbl_gpu.html</loc></url>
@@ -304,7 +315,6 @@
 <url><loc>https://bbtheo.github.io/cuplyr/reference/select.tbl_gpu.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/semi-anti-joins.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/set-ops.html</loc></url>
-<url><loc>https://bbtheo.github.io/cuplyr/reference/set_ast_source_ptr.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/set_op_is_factor.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/set_op_type_label.html</loc></url>
 <url><loc>https://bbtheo.github.io/cuplyr/reference/settled_chain.html</loc></url>

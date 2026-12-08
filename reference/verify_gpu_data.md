@@ -43,14 +43,13 @@ creating GPU tables
 ## Examples
 
 ``` r
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars <- tbl_gpu(mtcars)
 
-  # Should return TRUE
-  verify_gpu_data(gpu_mtcars)
+# Should return TRUE
+verify_gpu_data(gpu_mtcars)
+#> [1] TRUE
 
-  # Regular data frames return FALSE
-  verify_gpu_data(mtcars)
-}
+# Regular data frames return FALSE
+verify_gpu_data(mtcars)
 #> [1] FALSE
 ```

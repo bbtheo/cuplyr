@@ -1,6 +1,6 @@
 # Resolve `keep`'s `NULL` default against a join spec
 
-Ported directly from `dplyr:::join_cols()` (checked via
+Ported directly from dplyr's internal `join_cols()` (checked via
 [`body()`](https://rdrr.io/r/base/body.html) against dplyr 1.2.1):
 `keep = NULL`'s real resolution is not a single whole-join TRUE/FALSE
 decision – it is per condition. `join_cols()`'s own `is_null(keep)`
@@ -42,9 +42,9 @@ Both `NULL` and a *legal* explicit `FALSE` resolve to the same `FALSE`
 return value here:
 [`build_join_output_info()`](https://bbtheo.github.io/cuplyr/reference/build_join_output_info.md)'s
 own `keep != TRUE` branch always applies the per-condition
-(`join_spec$op == "=="`) logic, which – per `dplyr:::join_cols()`'s own
-`is_null`/`is_false` branches – are byte-identical whenever
-`is_false(keep)` is even legal (i.e. an all-equi spec, where
+(`join_spec$op == "=="`) logic, which – per dplyr's internal
+`join_cols()`'s own `is_null`/`is_false` branches – are byte-identical
+whenever `is_false(keep)` is even legal (i.e. an all-equi spec, where
 `by$x[equi] == by$x` and `by$y[equi] == by$y` make the two branches'
 cross-sets identical); explicit `keep = FALSE` on any spec with a
 genuinely non-equi condition is a hard error with dplyr's own text.

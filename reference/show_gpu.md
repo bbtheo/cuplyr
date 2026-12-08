@@ -42,7 +42,7 @@ show_gpu()
 #> Device:       NVIDIA GeForce RTX 5070 
 #> Compute:      12.0 
 #> Memory:       12.4 GB total
-#>               11.4 GB free
-#>               1 GB used
+#>               11.5 GB free
+#>               0.9 GB used
 #> SMs:          48 
 ```

@@ -187,10 +187,10 @@ as in dplyr:
   `filter(FALSE)` and `filter(NA)` both return zero rows
 
 A floating `NaN` (e.g. a computed `0/0`) stays a value on the GPU, but
-[`is.na()`](https://rdrr.io/r/base/NA.html), the six comparisons and
-[`coalesce()`](https://dplyr.tidyverse.org/reference/coalesce.html) read
-it as missing, as in R: `NaN > 1` is `NA` (the row is dropped) and
-`is.na(NaN)` is `TRUE`.
+[`is.na()`](https://rdrr.io/r/base/NA.html), the six comparisons,
+[`coalesce()`](https://dplyr.tidyverse.org/reference/coalesce.html) and
+the logical operators `!`, `&` and `|` read it as missing, as in R:
+`NaN > 1` is `NA` (the row is dropped) and `is.na(NaN)` is `TRUE`.
 [`is.nan()`](https://rdrr.io/r/base/is.finite.html) runs on the GPU too.
 
 ### Conditions that run on the CPU
@@ -253,23 +253,21 @@ for retrieving results
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars <- tbl_gpu(mtcars)
 
-  # Filter with single condition
-  efficient_cars <- gpu_mtcars |>
-    filter(mpg > 25)
+# Filter with single condition
+efficient_cars <- gpu_mtcars |>
+  filter(mpg > 25)
 
-  # Multiple conditions (combined with AND)
-  result <- gpu_mtcars |>
-    filter(mpg > 20) |>
-    filter(cyl == 4) |>
-    collect()
+# Multiple conditions (combined with AND)
+result <- gpu_mtcars |>
+  filter(mpg > 20) |>
+  filter(cyl == 4) |>
+  collect()
 
-  # Compare two columns
-  gpu_cars <- tbl_gpu(cars)
-  fast_stops <- gpu_cars |>
-    filter(dist < speed) |>
-    collect()
-}
+# Compare two columns
+gpu_cars <- tbl_gpu(cars)
+fast_stops <- gpu_cars |>
+  filter(dist < speed) |>
+  collect()
 ```

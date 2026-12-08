@@ -26,12 +26,10 @@ this is for timing code that leaves its result on the GPU.
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  g <- tbl_gpu(data.frame(x = runif(1e6)), lazy = FALSE)
-  t0 <- Sys.time()
-  r <- dplyr::mutate(g, y = cumsum(x))
-  gpu_sync()
-  Sys.time() - t0
-}
-#> Time difference of 0.1315472 secs
+g <- tbl_gpu(data.frame(x = runif(1e6)), lazy = FALSE)
+t0 <- Sys.time()
+r <- dplyr::mutate(g, y = cumsum(x))
+gpu_sync()
+Sys.time() - t0
+#> Time difference of 0.2100716 secs
 ```

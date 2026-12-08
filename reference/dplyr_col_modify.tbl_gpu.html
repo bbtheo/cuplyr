@@ -4,7 +4,7 @@ tbl_gpu. Unlike mutate(), cols here is a named list
 of already-computed R VALUES (not expressions) – a NULL entry removes
 that column, a non-NULL entry adds or replaces it (recycled to
 nrow(data) via vctrs::vec_recycle_common(), matching
-dplyr:::dplyr_col_modify.data.frame()'s own recycling contract,
+dplyr's internal dplyr_col_modify.data.frame()'s own recycling contract,
 including its error class on a size mismatch). Existing columns being
 replaced stay at their original position; genuinely new columns are
 appended at the end – matching dplyr's own contract exactly."><meta property="og:description" content="Implements dplyr's dplyr_col_modify() extension-contract generic for
@@ -12,7 +12,7 @@ tbl_gpu. Unlike mutate(), cols here is a named list
 of already-computed R VALUES (not expressions) – a NULL entry removes
 that column, a non-NULL entry adds or replaces it (recycled to
 nrow(data) via vctrs::vec_recycle_common(), matching
-dplyr:::dplyr_col_modify.data.frame()'s own recycling contract,
+dplyr's internal dplyr_col_modify.data.frame()'s own recycling contract,
 including its error class on a size mismatch). Existing columns being
 replaced stay at their original position; genuinely new columns are
 appended at the end – matching dplyr's own contract exactly."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.png"></head><body>
@@ -23,7 +23,7 @@ appended at the end – matching dplyr's own contract exactly."><meta property="
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -31,11 +31,13 @@ appended at the end – matching dplyr's own contract exactly."><meta property="
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -62,7 +64,7 @@ appended at the end – matching dplyr's own contract exactly."><meta property="
 of already-computed R VALUES (not expressions) – a <code>NULL</code> entry removes
 that column, a non-<code>NULL</code> entry adds or replaces it (recycled to
 <code>nrow(data)</code> via <code><a href="https://vctrs.r-lib.org/reference/vec_recycle.html" class="external-link">vctrs::vec_recycle_common()</a></code>, matching
-<code>dplyr:::dplyr_col_modify.data.frame()</code>'s own recycling contract,
+dplyr's internal <code>dplyr_col_modify.data.frame()</code>'s own recycling contract,
 including its error class on a size mismatch). Existing columns being
 replaced stay at their original position; genuinely new columns are
 appended at the end – matching dplyr's own contract exactly.</p>

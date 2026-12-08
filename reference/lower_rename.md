@@ -8,8 +8,7 @@ to make here at all – this simply lowers `ast$input` and returns its
 pointer unchanged.
 [`push_op()`](https://bbtheo.github.io/cuplyr/reference/push_op.md)
 (`R/execute.R`) is what actually applies the new (renamed) schema to the
-resulting `tbl_gpu`, via
-[`infer_schema()`](https://bbtheo.github.io/cuplyr/reference/infer_schema.md).
+resulting `tbl_gpu`, via `node_schema()`.
 
 ## Usage
 

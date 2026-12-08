@@ -112,8 +112,9 @@ are combined,
 conditions move closer to the data (below a
 [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) they
 don't depend on, or into an input of a join when that can't change the
-join's result, errors or warnings, for example below a cross join or a
-join with `relationship = "many-to-many"`), and of several
+join's result, errors or warnings: dplyr's `relationship` and
+`unmatched` checks of the join keys are still made on the inputs as they
+were before the move), and of several
 [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) calls in
 a row the cheaper conditions run first.
 
@@ -249,23 +250,9 @@ for data manipulation
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  # Transfer mtcars to GPU (lazy by default)
-  gpu_mtcars <- tbl_gpu(mtcars)
-  print(gpu_mtcars)
-
-  # Operations are deferred until collect()
-  result <- tbl_gpu(mtcars) |>
-    filter(mpg > 20) |>
-    mutate(kpl = mpg * 0.425) |>
-    collect()
-
-  # Eager mode: each verb runs at once
-  eager_tbl <- tbl_gpu(mtcars, lazy = FALSE)
-
-  # Or make every new table eager:
-  # options(cuplyr.exec_mode = "eager")
-}
+# Transfer mtcars to GPU (lazy by default)
+gpu_mtcars <- tbl_gpu(mtcars)
+print(gpu_mtcars)
 #> # A tbl_gpu: 32 × 11
 #> $ mpg  <dbl> 21, 21, 22.8, 21.4, 18.7, 18.1, 14.3, 24.4, 22.8, 19.2
 #> $ cyl  <dbl> 6, 6, 4, 6, 8, 6, 8, 4, 4, 6
@@ -278,4 +265,16 @@ if (has_gpu()) {
 #> $ am   <dbl> 1, 1, 1, 0, 0, 0, 0, 0, 0, 0
 #> $ gear <dbl> 4, 4, 4, 3, 3, 3, 3, 4, 4, 4
 #> $ carb <dbl> 4, 4, 1, 1, 2, 1, 4, 2, 2, 4
+
+# Operations are deferred until collect()
+result <- tbl_gpu(mtcars) |>
+  filter(mpg > 20) |>
+  mutate(kpl = mpg * 0.425) |>
+  collect()
+
+# Eager mode: each verb runs at once
+eager_tbl <- tbl_gpu(mtcars, lazy = FALSE)
+
+# Or make every new table eager:
+# options(cuplyr.exec_mode = "eager")
 ```

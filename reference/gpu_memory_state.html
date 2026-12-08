@@ -11,7 +11,7 @@ usage during operations."><meta property="og:image" content="https://bbtheo.gith
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -19,11 +19,13 @@ usage during operations."><meta property="og:image" content="https://bbtheo.gith
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -85,8 +87,8 @@ below). Use <code>pool_used_bytes</code> for what cuplyr's tables occupy.</p></d
 
 <dt>resource</dt>
 <dd><p><code>"async"</code> (the default), <code>"pool"</code> or <code>"cuda"</code>: the RMM
-memory resource cuplyr installed at load time (see below). <code>"cuda"</code> means
-none: every allocation is a plain <code>cudaMalloc</code>.</p></dd>
+memory resource cuplyr installed when its GPU backend loaded (see
+below). <code>"cuda"</code> means none: every allocation is a plain <code>cudaMalloc</code>.</p></dd>
 
 <dt>pool_bytes</dt>
 <dd><p>Bytes the resource currently holds from the device. Under
@@ -107,16 +109,18 @@ garbage collected. Exact under both resources. <code>NA</code> when <code>resour
     <h2 id="the-memory-resource">The memory resource<a class="anchor" aria-label="anchor" href="#the-memory-resource"></a></h2>
 
 
-<p>Loading cuplyr installs an RMM memory resource as the current device
-resource, so the many short-lived columns a pipeline allocates are carved out
-of memory reserved once instead of going through <code>cudaMalloc</code>/<code>cudaFree</code>
-each time. There are three resources:</p><dl><dt><code>"async"</code> (default)</dt>
+<p>The first GPU call of a session loads cuplyr's GPU backend (see
+<code><a href="cuplyr_backend_info.html">cuplyr_backend_info()</a></code>), which installs an RMM memory resource as the
+current device resource, so the many short-lived columns a pipeline
+allocates are carved out of memory reserved once instead of going through
+<code>cudaMalloc</code>/<code>cudaFree</code> each time. There are three resources:</p><dl><dt><code>"async"</code> (default)</dt>
 <dd><p>RMM's <code>cuda_async_memory_resource</code>, CUDA's
 stream-ordered allocator (<code>cudaMallocAsync</code>). By default it keeps freed
-memory cached for reuse, as the pool does, and runs at the same speed
-(measured, see the vignette). Unlike the pool it can give the memory back:
-<code><a href="gpu_gc.html">gpu_gc()</a></code> synchronises the device and returns everything the pool holds
-unused, so other processes on the card can use it. With the opt-in
+memory cached for reuse, as the pool does. On tables of real size it runs
+within 1-3% of the pool; on very small tables (1,000 rows) a call takes
+up to 8% longer, 0.007 to 0.1 ms (measured, see the vignette). Unlike
+the pool it can give the memory back: <code><a href="gpu_gc.html">gpu_gc()</a></code> synchronises the device
+and returns everything the pool holds unused, so other processes on the card can use it. With the opt-in
 <code>cuplyr.release_threshold</code> (below) CUDA also returns unused memory by
 itself, at the next synchronisation, while the pool's whole reservation
 is above that threshold. The reservation counts tables in use, so a
@@ -124,11 +128,12 @@ session that holds more than the threshold keeps nothing cached and
 allocates from the driver again, at about plain <code>cudaMalloc</code> speed.</p></dd>
 
 <dt><code>"pool"</code></dt>
-<dd><p>RMM's <code>pool_memory_resource</code>. Same speed as async by
-default, but it keeps the high-water mark of its size until the R session
-ends, so the card's free memory (<code>free_bytes</code>) stays lower than the data
-you hold; use <code>pool_used_bytes</code> for the latter. <code><a href="gpu_gc.html">gpu_gc()</a></code> cannot shrink
-it (<code>released_bytes</code> is 0).</p></dd>
+<dd><p>RMM's <code>pool_memory_resource</code>. A few per cent faster than
+async on very small tables and level with it on real ones, but it keeps
+the high-water mark of its size until the R session ends, so the card's
+free memory (<code>free_bytes</code>) stays lower than the data you hold; use
+<code>pool_used_bytes</code> for the latter. <code><a href="gpu_gc.html">gpu_gc()</a></code> cannot shrink it
+(<code>released_bytes</code> is 0).</p></dd>
 
 <dt><code>"cuda"</code></dt>
 <dd><p>No resource (<code>cuplyr.memory_pool = FALSE</code>, or
@@ -142,11 +147,14 @@ inside many libcudf calls (for example whenever one copies a size or count
 back to the host), so an automatic release can happen in the middle of a
 pipeline. See <code><a href="../articles/memory.html">vignette("memory", package = "cuplyr")</a></code> for measurements and
 advice on choosing.</p>
-<p>The resource is chosen when the package loads, from options (which win) or
-environment variables. There is one resource per R process: the switches are
-read by the first load that creates it, and loading the package again in the
-same session (<code><a href="https://pkgload.r-lib.org/reference/load_all.html" class="external-link">pkgload::load_all()</a></code>, or a reload after unloading) reuses that
-resource, whatever the switches say then, and reports it; such a load does
+<p>The resource is chosen when the GPU backend loads, at the first GPU call of
+the session (<code><a href="https://github.com/bbtheo/cuplyr" class="external-link">library(cuplyr)</a></code> is one; <code><a href="https://rdrr.io/r/base/ns-load.html" class="external-link">loadNamespace()</a></code> is not), from
+options (which win) or environment variables: options set after the package
+is loaded and before that first call take effect. There is one resource per
+R process: the switches are read by the first backend load that creates it,
+and loading the package again in the same session (<code><a href="https://pkgload.r-lib.org/reference/load_all.html" class="external-link">pkgload::load_all()</a></code>,
+or a reload after unloading) reuses that resource, whatever the switches say
+then, and reports it; such a load does
 not read the switches, so it does not warn about them either. Restart R to
 change them.</p>
 <p>Where the GPU or driver does not support <code>cudaMallocAsync</code>, the async
@@ -171,7 +179,7 @@ says the value is ignored and no resource (<code>"cuda"</code>) is used.</p></dd
 
 <dt><code>cuplyr.pool_initial</code> / <code>CUPLYR_POOL_INITIAL</code></dt>
 <dd><p>How much the resource
-reserves at load, in bytes, so the first calls need no driver
+reserves when it is created, in bytes, so the first calls need no driver
 allocation. Default: a quarter of the free device memory, at most 1 GiB.
 A larger request is clamped to 90 percent of the free memory. <code>0</code>
 reserves nothing up front. Both <code>"pool"</code> and <code>"async"</code> grow by
@@ -203,21 +211,19 @@ option or variable, and means unset. Ignored under <code>"pool"</code> and
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="has_gpu.html">has_gpu</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span></span>
-<span class="r-in"><span>  <span class="co"># Check memory before allocation</span></span></span>
-<span class="r-in"><span>  <span class="va">before</span> <span class="op">&lt;-</span> <span class="fu">gpu_memory_state</span><span class="op">(</span><span class="op">)</span></span></span>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="co"># Check memory before allocation</span></span></span>
+<span class="r-in"><span><span class="va">before</span> <span class="op">&lt;-</span> <span class="fu">gpu_memory_state</span><span class="op">(</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Allocate some GPU data</span></span></span>
-<span class="r-in"><span>  <span class="va">gpu_df</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span>x <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fl">1000000</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="co"># Allocate some GPU data</span></span></span>
+<span class="r-in"><span><span class="va">gpu_df</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span>x <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/stats/Uniform.html" class="external-link">runif</a></span><span class="op">(</span><span class="fl">1000000</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Check memory after allocation</span></span></span>
-<span class="r-in"><span>  <span class="va">after</span> <span class="op">&lt;-</span> <span class="fu">gpu_memory_state</span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="co"># Check memory after allocation</span></span></span>
+<span class="r-in"><span><span class="va">after</span> <span class="op">&lt;-</span> <span class="fu">gpu_memory_state</span><span class="op">(</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="fu"><a href="https://rdrr.io/r/base/cat.html" class="external-link">cat</a></span><span class="op">(</span><span class="st">"Memory used:"</span>, <span class="va">after</span><span class="op">$</span><span class="va">used_gb</span> <span class="op">-</span> <span class="va">before</span><span class="op">$</span><span class="va">used_gb</span>, <span class="st">"GB\n"</span><span class="op">)</span></span></span>
-<span class="r-in"><span>  <span class="fu"><a href="https://rdrr.io/r/base/cat.html" class="external-link">cat</a></span><span class="op">(</span><span class="st">"Allocated from the resource:"</span>,</span></span>
-<span class="r-in"><span>      <span class="va">after</span><span class="op">$</span><span class="va">pool_used_bytes</span> <span class="op">-</span> <span class="va">before</span><span class="op">$</span><span class="va">pool_used_bytes</span>, <span class="st">"bytes\n"</span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="op">}</span></span></span>
+<span class="r-in"><span><span class="fu"><a href="https://rdrr.io/r/base/cat.html" class="external-link">cat</a></span><span class="op">(</span><span class="st">"Memory used:"</span>, <span class="va">after</span><span class="op">$</span><span class="va">used_gb</span> <span class="op">-</span> <span class="va">before</span><span class="op">$</span><span class="va">used_gb</span>, <span class="st">"GB\n"</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Memory used: 0 GB</span>
+<span class="r-in"><span><span class="fu"><a href="https://rdrr.io/r/base/cat.html" class="external-link">cat</a></span><span class="op">(</span><span class="st">"Allocated from the resource:"</span>,</span></span>
+<span class="r-in"><span>    <span class="va">after</span><span class="op">$</span><span class="va">pool_used_bytes</span> <span class="op">-</span> <span class="va">before</span><span class="op">$</span><span class="va">pool_used_bytes</span>, <span class="st">"bytes\n"</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> Allocated from the resource: 8e+06 bytes</span>
 </code></pre></div>
     </div>

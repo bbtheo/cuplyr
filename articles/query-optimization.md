@@ -14,7 +14,18 @@ For timings, see
 
 \
 [`library`](https://rdrr.io/r/base/library.html)`(`[`cuplyr`](https://github.com/bbtheo/cuplyr)`)`\
-[`library`](https://rdrr.io/r/base/library.html)`(`[`dplyr`](https://dplyr.tidyverse.org)`)`
+[`library`](https://rdrr.io/r/base/library.html)`(`[`dplyr`](https://dplyr.tidyverse.org)`)`\
+`#> `\
+`#> Attaching package: 'dplyr'`\
+`#> The following objects are masked from 'package:cuplyr':`\
+`#> `\
+`#>     bind_cols, bind_rows`\
+`#> The following objects are masked from 'package:stats':`\
+`#> `\
+`#>     filter, lag`\
+`#> The following objects are masked from 'package:base':`\
+`#> `\
+`#>     intersect, setdiff, setequal, union`
 
 ## Reading the plan
 
@@ -156,18 +167,18 @@ so `c` below uses the original `a` and `b`, as in dplyr:
 `  `[`mutate`](https://dplyr.tidyverse.org/reference/mutate.html)`(``c ``=`` ``a`` ``+`` ``b``)`` ``|>`\
 `  `[`mutate`](https://dplyr.tidyverse.org/reference/mutate.html)`(``a ``=`` ``hp`` ``+`` ``10``, b ``=`` ``wt`` ``*`` ``2``)`` ``|>`\
 `  `[`collect`](https://dplyr.tidyverse.org/reference/compute.html)`(``)`\
-`#> ``# A tibble: 1 × 5`\
+`#> # A tibble: 1 × 5`\
 `#>       a     b    hp    wt     c`\
-`#>   ``<dbl>`` ``<dbl>`` ``<dbl>`` ``<dbl>`` ``<dbl>`\
-`#> ``1``    13     8     3     4     3`\
+`#>   <dbl> <dbl> <dbl> <dbl> <dbl>`\
+`#> 1    13     8     3     4     3`\
 \
 `df`` ``|>`\
 `  `[`mutate`](https://dplyr.tidyverse.org/reference/mutate.html)`(``c ``=`` ``a`` ``+`` ``b``)`` ``|>`\
 `  `[`mutate`](https://dplyr.tidyverse.org/reference/mutate.html)`(``a ``=`` ``hp`` ``+`` ``10``, b ``=`` ``wt`` ``*`` ``2``)`\
-`#> ``# A tibble: 1 × 5`\
+`#> # A tibble: 1 × 5`\
 `#>       a     b    hp    wt     c`\
-`#>   ``<dbl>`` ``<dbl>`` ``<dbl>`` ``<dbl>`` ``<dbl>`\
-`#> ``1``    13     8     3     4     3`
+`#>   <dbl> <dbl> <dbl> <dbl> <dbl>`\
+`#> 1    13     8     3     4     3`
 
 Two mutates don’t fuse when they hold more than 8 expressions together,
 or when the upper one reads more than 4 columns the lower one writes.
@@ -404,22 +415,29 @@ For
 [`left_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html)
 and
 [`right_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html),
-the default `relationship` blocks pushdown. dplyr checks for
-many-to-many matches over the full inputs, and a filter below the join
-could change that check. dplyr runs the check only for joins whose
-conditions are all `==`, called from your own code. So with
-`relationship` and `multiple` left at their defaults, nothing moves:
+dplyr checks the join before any later
+[`filter()`](https://dplyr.tidyverse.org/reference/filter.html) runs:
+the default `relationship` warns about many-to-many matches, and a
+stated `relationship` or `unmatched = "error"` can raise an error. All
+of these look at the join keys of the full inputs, so cuplyr runs the
+check on the keys of the inputs as they were before the filter moved,
+and the join itself on the filtered inputs. The warning or error is the
+one dplyr gives, naming the same rows. dplyr runs the default check only
+for joins whose conditions are all `==`, called from your own code.
+[`explain()`](https://dplyr.tidyverse.org/reference/explain.html) shows
+the filters at the inputs and a `check:` line under the join:
 
 \
 `x`` ``|>`` `[`inner_join`](https://dplyr.tidyverse.org/reference/mutate-joins.html)`(``y``, by ``=`` ``"k"``)`` ``|>`` `[`filter`](https://dplyr.tidyverse.org/reference/filter.html)`(``a`` ``>`` ``10``)`` ``|>`` `[`explain`](https://dplyr.tidyverse.org/reference/explain.html)`(``)`\
 `#> <cuplyr plan: optimized>`\
 `#> table on the GPU`\
 `#>   columns read: all 2`\
+`#> filter(a > 10)`\
 `#> inner_join(y, by = join_by(k))`\
+`#>   check: relationship on the join keys of the unfiltered inputs`\
 `#>   y:`\
 `#>     table on the GPU`\
-`#>       columns read: all 2`\
-`#> filter(a > 10)`
+`#>       columns read: all 2`
 
 Joins dplyr doesn’t check are recorded as
 `relationship = "many-to-many"`. That covers inequality, `closest()`,
@@ -441,10 +459,24 @@ package. This filter moves although no argument is set:
 `#>     table on the GPU`\
 `#>       columns read: all 2`
 
-Nothing moves with `unmatched = "error"` or a `relationship` of
-`"one-to-one"`, `"one-to-many"` or `"many-to-one"`. Otherwise, for
-example with `relationship = "many-to-many"`, the filter is split by
-predicate:
+A stated `relationship` or `unmatched = "error"` is checked the same
+way, and the join stays in the plan (its error comes at
+[`collect()`](https://dplyr.tidyverse.org/reference/compute.html)). With
+`relationship = "many-to-many"` nothing is checked. A join with a check
+reads each input it receives conditions for twice, so a condition moves
+only into an input that is a plain table or parquet read followed by
+[`select()`](https://dplyr.tidyverse.org/reference/select.html),
+[`rename()`](https://dplyr.tidyverse.org/reference/rename.html),
+[`filter()`](https://dplyr.tidyverse.org/reference/filter.html) and
+[`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) steps;
+below an
+[`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html),
+[`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html),
+[`distinct()`](https://dplyr.tidyverse.org/reference/distinct.html),
+[`slice()`](https://dplyr.tidyverse.org/reference/slice.html), a window
+step or another join it stays above the join. With a `by = character()`
+join and a stated check nothing moves, and the check runs when you call
+the join. In every case the filter is split by predicate:
 
 - A predicate on left columns only moves into the left input of an inner
   or left join.
@@ -638,6 +670,14 @@ above it. See
 [`?read_parquet_gpu`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
 for the full rules.
 
+A lazy table from
+[`read_csv_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_csv_gpu.md)
+is the same kind of scan (`csv scan:`) with projection pruning only:
+libcudf’s CSV reader has no filter, so a
+[`filter()`](https://dplyr.tidyverse.org/reference/filter.html) stays a
+step that runs on the GPU after the read. See
+[`?read_csv_gpu`](https://bbtheo.github.io/cuplyr/reference/read_csv_gpu.md).
+
 ## Steps that run on the CPU
 
 A call cuplyr can’t run on the GPU, such as
@@ -828,11 +868,11 @@ there. Here the two filters aren’t merged and neither crosses it:
 `#> arrange(desc(avg_score))`\
 \
 [`collect`](https://dplyr.tidyverse.org/reference/compute.html)`(``pipeline``)`\
-`#> ``# A tibble: 2 × 3`\
+`#> # A tibble: 2 × 3`\
 `#>     cyl avg_score count`\
-`#>   ``<dbl>``     ``<dbl>`` ``<int>`\
-`#> ``1``     4      255.    11`\
-`#> ``2``     6      136.     6`
+`#>   <dbl>     <dbl> <int>`\
+`#> 1     4      255.    11`\
+`#> 2     6      136.     6`
 
 The filter moved below the first mutate, so the three new columns are
 computed only for rows that pass it. `is_powerful` is still computed

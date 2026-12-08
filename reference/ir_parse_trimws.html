@@ -5,13 +5,17 @@ behavior) is implemented – an explicit whitespace= argument at all
 falls back. which= maps to cudf::strings::side_type
 (&quot;both&quot;/&quot;left&quot;/&quot;right&quot;), matched via pmatch() against the 3 full
 names (real trimws() uses match.arg() internally, which also accepts
-an unambiguous partial match like &quot;l&quot;)."><meta property="og:description" content="Only the default whitespace= (space/tab/CR/LF – cuDF strip()'s
+an unambiguous partial match like &quot;l&quot;). which= must be one string, or
+the whole c(&quot;both&quot;, &quot;left&quot;, &quot;right&quot;) (match.arg()'s default, &quot;both&quot;);
+any other vector is match.arg()'s error, so it falls back."><meta property="og:description" content="Only the default whitespace= (space/tab/CR/LF – cuDF strip()'s
 (strings/strip.hpp) own &quot;empty to_strip means strip whitespace&quot;
 behavior) is implemented – an explicit whitespace= argument at all
 falls back. which= maps to cudf::strings::side_type
 (&quot;both&quot;/&quot;left&quot;/&quot;right&quot;), matched via pmatch() against the 3 full
 names (real trimws() uses match.arg() internally, which also accepts
-an unambiguous partial match like &quot;l&quot;)."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.png"></head><body>
+an unambiguous partial match like &quot;l&quot;). which= must be one string, or
+the whole c(&quot;both&quot;, &quot;left&quot;, &quot;right&quot;) (match.arg()'s default, &quot;both&quot;);
+any other vector is match.arg()'s error, so it falls back."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.png"></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -19,7 +23,7 @@ an unambiguous partial match like &quot;l&quot;)."><meta property="og:image" con
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -27,11 +31,13 @@ an unambiguous partial match like &quot;l&quot;)."><meta property="og:image" con
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -59,7 +65,9 @@ behavior) is implemented – an explicit <code>whitespace=</code> argument at al
 falls back. <code>which=</code> maps to <code>cudf::strings::side_type</code>
 (<code>"both"</code>/<code>"left"</code>/<code>"right"</code>), matched via <code><a href="https://rdrr.io/r/base/pmatch.html" class="external-link">pmatch()</a></code> against the 3 full
 names (real <code><a href="https://rdrr.io/r/base/trimws.html" class="external-link">trimws()</a></code> uses <code><a href="https://rdrr.io/r/base/match.arg.html" class="external-link">match.arg()</a></code> internally, which also accepts
-an unambiguous partial match like <code>"l"</code>).</p>
+an unambiguous partial match like <code>"l"</code>). <code>which=</code> must be one string, or
+the whole <code>c("both", "left", "right")</code> (<code><a href="https://rdrr.io/r/base/match.arg.html" class="external-link">match.arg()</a></code>'s default, "both");
+any other vector is <code><a href="https://rdrr.io/r/base/match.arg.html" class="external-link">match.arg()</a></code>'s error, so it falls back.</p>
     </div>
 
     <div class="section level2">

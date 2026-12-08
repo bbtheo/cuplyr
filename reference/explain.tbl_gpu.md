@@ -4,7 +4,7 @@
 [`dplyr::explain()`](https://dplyr.tidyverse.org/reference/explain.html)
 generic. cuplyr has no query language apart from the plan, so it prints
 the same text as
-[`show_query()`](https://dplyr.tidyverse.org/reference/explain.html);
+[`show_query()`](https://bbtheo.github.io/cuplyr/reference/show_query.tbl_gpu.md);
 see there for the format. Nothing is executed.
 
 ## Usage

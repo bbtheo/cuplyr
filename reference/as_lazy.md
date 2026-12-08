@@ -25,14 +25,12 @@ A `tbl_gpu` in lazy execution mode.
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  # Create in eager mode, switch to lazy
-  gpu_data <- tbl_gpu(mtcars, lazy = FALSE) |>
-    as_lazy() |>
-    filter(mpg > 20) |>
-    mutate(kpl = mpg * 0.425)  # not yet executed
+# Create in eager mode, switch to lazy
+gpu_data <- tbl_gpu(mtcars, lazy = FALSE) |>
+  as_lazy() |>
+  filter(mpg > 20) |>
+  mutate(kpl = mpg * 0.425)  # not yet executed
 
-  # Execute with collect
-  result <- gpu_data |> collect()
-}
+# Execute with collect
+result <- gpu_data |> collect()
 ```

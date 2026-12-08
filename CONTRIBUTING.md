@@ -134,14 +134,14 @@ on the issue before you start so two people don’t do the same work (see
 
 ### The merge gate
 
-Every test needs a CUDA GPU, and GitHub’s free runners have none. A
+Most tests need a CUDA GPU, and GitHub’s free runners have none. A
 maintainer runs the gate on a workstation GPU instead, against your
-branch merged into the current default branch. All three parts must
-pass:
+branch merged into the current default branch. All four parts must pass:
 
 | Part | What it checks | Run it yourself |
 |----|----|----|
-| Test suite | Every testthat file, no failures or errors | `pixi run test` |
+| Deprecations | The C++ compiles with deprecated declarations as errors (no GPU needed) | `tools/check-deprecations` |
+| Test suite | Every testthat file, no failures or errors. It runs in parallel shards (see below) | `pixi run test` |
 | Performance | No benchmark is more than 1.5x slower than the recorded baseline | `pixi run perf` |
 | dplyr conformance | dplyr’s own test suite, run against GPU tables. A test that passes today must still pass | `pixi run conformance` |
 
@@ -149,20 +149,112 @@ The performance baseline comes from the maintainer’s GPU, so your own
 `pixi run perf` numbers are only a rough guide. If the gate fails, the
 maintainer posts the failing tests or benchmarks on the pull request.
 
+Every pull request, drafts included, also runs `R CMD check --as-cran`
+on GitHub Actions: Linux with R release and R devel, and macOS. These
+runs have no GPU and nothing native installed, and the package is built
+and checked with the network cut off (the dependencies are installed
+first, with the network on). They must finish with no errors, no
+warnings and no notes beyond the two the package is known to have; a
+script reads the check log to enforce that.
+
+They differ from the check CRAN runs. They skip the PDF manual
+(`--no-manual`), so the Rd files are not validated as HTML, and they
+switch off the remote part of CRAN’s incoming check (URL validity, what
+CRAN already holds under this name), because that part needs the
+network. Run
+[`urlchecker::url_check()`](https://urlchecker.r-lib.org/reference/url_check.html)
+before a release; it finds the links that have moved.
+
+`tools/check --no-gpu --as-cran` is the closest local equivalent, not
+the same check. It differs in four ways:
+
+- the network is on, where CI cuts it;
+- no script reads the log, so a warning or a new note doesn’t fail the
+  run (to judge a log yourself, run
+  `Rscript .github/scripts/check-log.R <dir>/cuplyr.Rcheck/00check.log`);
+- Suggests packages are not forced (`_R_CHECK_FORCE_SUGGESTS_=false`),
+  where CI insists on them on R release;
+- `NOT_CRAN` is unset, so the tests that call `skip_on_cran()` are
+  skipped locally and run in CI.
+
 You can contribute without a GPU. Say so in the pull request and a
 maintainer runs the tests for you. This takes longer.
+
+### How the suite runs
+
+The full suite takes about 42 minutes in one R process, so
+`pixi run test` splits it over several R processes that run at once
+under the same GPU lock. It still takes 25 to 30 minutes, most of it the
+serial phase below: run it in the background.
+
+- The test files are dealt out to the shards by how long they took last
+  time (`tools/test-durations.tsv`, longest first, each to the least
+  loaded shard), so the same commit always gets the same split.
+- Files listed in `tools/test-serial.txt` run afterwards, alone, one
+  after another, each in a fresh R process (so what a timing-sensitive
+  file runs after does not depend on which other files are on the list).
+  A file goes on that list when its result depends on what else is
+  running: it asserts a wall-clock time (`timing_medians()`, a bound on
+  elapsed time), asserts GPU memory amounts or needs gigabytes free (a
+  test that skips for lack of memory would skip silently beside the
+  shards), or reads the memory-resource configuration of its own
+  process. Add new files of that kind to the list, with a comment saying
+  why. The list is not for a file that only passes in a particular
+  order; fix that file.
+- The parallel shards use a smaller memory pool than a normal session
+  (no initial reservation, and unused memory goes back to the driver
+  above 512 MiB), so several of them fit on one card. Only the serial
+  files run under the default memory configuration that users get. A
+  test in a parallel shard that skips for lack of GPU memory
+  (`skip_if_insufficient_gpu_memory()`) is reported as an error, because
+  the card is fuller next to other shards: move that file to the serial
+  list or free the GPU.
+- The library is compiled once, before anything starts; the shards and
+  the runs that tests start themselves only load it. If
+  `inst/binding/cuplyr.so` changes while the suite runs, the run reports
+  an error.
+- The run prints `[k] started <file>` as each shard begins a file, then
+  each process’s output, then the slowest files, a `PEAK:` line with the
+  GPU and host memory in use before the first child starts and at the
+  busiest moment of each phase (the GPU is not sampled during the serial
+  phase), and the usual `RESULT:` line. A shard that crashes or stops
+  early fails the run: the file it was running and the files it had not
+  started get an `error` row, and its output is kept. A process still
+  running after an hour is stopped and reported the same way, so a hung
+  test can’t hold the GPU indefinitely;
+  `CUPLYR_TEST_CHILD_TIMEOUT=<seconds>` changes the limit.
+- Measured with the default 3 shards on a 12 GB card: at the busiest
+  moment of the parallel phase the GPU had about 2.2 to 2.5 GiB in use,
+  and the suite added about 4.5 GiB of host memory to what the machine
+  was already using. More shards would save little time, because the
+  serial phase takes most of it.
+
+Set the number of shards with `CUPLYR_TEST_SHARDS=N` or `--shards N`
+(`pixi run test --shards 2`). The default is 3, or a third of the cores
+when that is fewer; an explicit count is used as given. `--shards 1`
+runs everything in one process in byte order of the file names, whatever
+the locale (the order may differ from earlier runs, which sorted in the
+session’s locale): use it to check whether a failure comes from running
+in parallel. Every file’s wall time, and every test’s, is in the `--out`
+table (`seconds`, `file_seconds` and `shard` columns).
+
+`tools/test-durations.tsv` only steers the split; a file missing from it
+gets the median duration. To refresh it after the suite has changed a
+lot, run
+`pixi run test --shards 1 --record-durations tools/test-durations.tsv`
+on a quiet machine and commit the result.
 
 ## Developer setup
 
 You need Linux, an NVIDIA GPU with compute capability 7.5 (Turing) or
-newer, a system CUDA toolkit (`./configure` accepts 12.2 or newer, but
-RAPIDS 26.x is tested with CUDA 13, which pixi and the installers use;
-it finds the toolkit through `CUDA_HOME` or `/usr/local/cuda`), and
-[pixi](https://pixi.sh). pixi installs R, RAPIDS libcudf and every R
-package into the project directory. The default pixi environment is
-RAPIDS 26.10, the series cuplyr is developed, tested and gated on. It
-carries no CUDA compiler: `nvcc` and the CUDA headers come from the
-system toolkit.
+newer, a system CUDA toolkit (`inst/binding/configure` accepts 12.2 or
+newer, but RAPIDS 26.x is tested with CUDA 13, which pixi and the
+installers use; it finds the toolkit through `CUDA_HOME` or
+`/usr/local/cuda`), and [pixi](https://pixi.prefix.dev/). pixi installs
+R, RAPIDS libcudf and every R package into the project directory. The
+default pixi environment is RAPIDS 26.10, the series cuplyr is
+developed, tested and gated on. It carries no CUDA compiler: `nvcc` and
+the CUDA headers come from the system toolkit.
 
 ``` bash
 curl -fsSL https://pixi.sh/install.sh | bash   # once
@@ -178,7 +270,7 @@ Daily commands:
 |----|----|
 | Compile after a C++ change | `pixi run build-dll` |
 | Run one or more test files | `pixi run test-file tests/testthat/test-filter.R` |
-| Run the full suite | `pixi run test` |
+| Run the full suite, in parallel shards | `pixi run test` (`--shards N` or `CUPLYR_TEST_SHARDS=N` sets the count) |
 | Regenerate `NAMESPACE`, `man/` and the Rcpp exports | `pixi run document` |
 | Start R with the package environment | `pixi run r`, then [`pkgload::load_all()`](https://pkgload.r-lib.org/reference/load_all.html) |
 | Build the pkgdown site into `docs/` | `pixi run pkgdown` |
@@ -203,31 +295,92 @@ activated; a worktree’s untracked `.cuplyr-env` file (`KEY=VALUE`
 lines); the main checkout’s `pixi.toml` and its default environment. So
 `pixi run -e rapids2602 ...` wins over a `.cuplyr-env` that pins another
 series. The tools rebuild the C++ when the active RAPIDS changes (they
-record what `src/` was built against in `src/.cuplyr-build-env`), so you
-can switch back and forth in one checkout. The release check runs the
-dplyr conformance suite on 26.02 as well as 26.10; see the release
-checklist.
+record what `inst/binding/src/` was built against in
+`inst/binding/src/.cuplyr-build-env`), so you can switch back and forth
+in one checkout. The release check runs the dplyr conformance suite on
+26.02 as well as 26.10; see the release checklist.
 
 The test commands load the package from the source tree with
 [`pkgload::load_all()`](https://pkgload.r-lib.org/reference/load_all.html),
 so you don’t need to install it. They also take a file lock so two runs
 never share the GPU. The memory tests need that to stay stable.
 
-`pixi run install` installs the package into the pixi environment. Use
-it to try cuplyr as a user would.
+cuplyr itself is pure R. Its C++ is the *binding*, a separate library
+built from `inst/binding/` (`tools/build`, or `make -C inst/binding`) as
+`inst/binding/cuplyr.so`, which the package loads with
+[`dyn.load()`](https://rdrr.io/r/base/dynload.html). The `tools/`
+scripts point the package at your worktree’s own build
+(`CUPLYR_BINDING`, set in `tools/lib.sh`); to load the source tree by
+hand with
+[`devtools::load_all()`](https://devtools.r-lib.org/reference/load_all.html)
+the package also finds `inst/binding/cuplyr.so` without the variable.
+
+`pixi run install` builds the binding and installs the package into the
+pixi environment; the install carries the built library as
+`binding/cuplyr.so`. Use it to try cuplyr as a user would.
 
 `.claude/reference/architecture.md` explains how the code works: the AST
 and optimizer, joins, factors and the libcudf calls to be careful with.
 Read it before a larger change.
 
+### Deprecated libcudf and RMM calls
+
+RAPIDS deprecates APIs a release or two before it removes them. Setting
+`CUPLYR_WERROR_DEPRECATED=1` (also `true`, `yes`, `on`) when
+`inst/binding/configure` runs adds `-Werror=deprecated-declarations` to
+the compile flags, so a call to a deprecated declaration fails the build
+with its file and line. It is off by default, so a new RAPIDS release
+never breaks an ordinary build. cuplyr’s sources never silence a
+deprecation (no `#pragma GCC diagnostic ignored`, no `-Wno-deprecated`);
+a test fails on either. Port the call instead, with a wrapper in
+`inst/binding/src/cuplyr_compat.hpp` when 26.02 lacks the replacement.
+
+`tools/check-deprecations` compiles a fresh copy of the sources with the
+switch on, with no GPU, no lock and nothing installed or written into
+your checkout. It builds with `make -k`, so one run lists every call
+site, and it ends with a summary of the compiler’s deprecation warnings
+and errors. Run it on either series:
+
+``` bash
+tools/check-deprecations
+CUPLYR_PIXI_ENV=rapids2602 tools/check-deprecations
+```
+
+Three things to know about what it reports:
+
+- It fails on any deprecated declaration reached from a non-system
+  header, not only libcudf and RMM ones: an R, Rcpp or CUDA header
+  deprecating something cuplyr calls turns it red as well. The fix is
+  the same, move to the replacement (or, if only one RAPIDS series has
+  it, a wrapper in `inst/binding/src/cuplyr_compat.hpp`).
+- A deprecated *header* (a `#pragma GCC warning`, such as CCCL’s
+  `<cuda/stream_ref>` that RMM’s headers include on RAPIDS 26.02) is
+  listed in the summary but never fails the check, even when cuplyr
+  includes that header directly. So whoever moves cuplyr to a new RAPIDS
+  release should read the list and replace any header cuplyr includes
+  itself before it is removed.
+- A pass means the check really ran: it fails if a compile command lacks
+  `-Werror=deprecated-declarations`, if a later flag cancels it (`-w`,
+  `-Wno-deprecated-declarations`, `-Wno-error=deprecated-declarations`
+  and the like, say from `~/.R/Makevars`), or if `configure` found a
+  libcudf other than the active environment’s (a valid `CUDF_HOME` takes
+  precedence over `CONDA_PREFIX`).
+
+The pre-merge gate runs it first. `tools/check` compiles nothing (the
+tarball has no `src/`), so it has no such switch.
+
 ## Code guidelines
 
 ### Exports
 
-Never edit `NAMESPACE` or the Rcpp export files by hand. Add roxygen
-tags (`@export`, `@importFrom`) and run `pixi run document`. Commit the
-regenerated `src/RcppExports.cpp` and `R/RcppExports.R` with your C++
-change. A source install from a clone uses them as they are.
+Never edit `NAMESPACE` or the generated binding files by hand. Add
+roxygen tags (`@export`, `@importFrom`) and run `pixi run document`. It
+also regenerates `inst/binding/src/RcppExports.cpp`, `R/native.R` (the R
+wrappers), `inst/native-symbols.tsv` (the list of routines the package
+expects from the binding) and `inst/binding-source.sha256` (a hash of
+`inst/binding/`). Run it after every C++ change and commit the
+regenerated files with it: a test compares the recorded hash with the
+sources, so a C++ change can’t be published without the record changing.
 
 ### Tests
 
@@ -315,11 +468,13 @@ conduct](https://bbtheo.github.io/cuplyr/CODE_OF_CONDUCT.md).
 
     cuplyr/
     ├── R/               # R code (dplyr verbs, AST, optimizer)
-    ├── src/             # C++ code (Rcpp bindings to libcudf)
+    ├── inst/binding/    # The C++ binding (Rcpp bindings to libcudf), built separately
+    │   ├── src/         #   its sources
+    │   ├── configure    #   detects CUDA and libcudf, writes src/Makevars
+    │   └── Makefile     #   builds cuplyr.so
     ├── tests/testthat/  # Test suite, including the oracle helpers
     ├── tools/           # Wrappers for builds, tests, the perf and conformance gates
     ├── vignettes/       # Long-form documentation
     ├── man/             # Generated docs (don't edit directly)
-    ├── configure        # Detects CUDA and libcudf, writes src/Makevars
     ├── pixi.toml        # Dependencies and tasks
     └── DESCRIPTION      # R package metadata

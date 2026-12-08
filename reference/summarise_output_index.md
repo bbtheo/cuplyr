@@ -5,7 +5,7 @@ an aggregate named like a grouping column replace that key in place
 (same position, the aggregate's type); every other aggregate follows the
 keys in call order. This returns the 1-based permutation of
 `c(keys, aggregates)` that yields dplyr's layout, shared by
-`infer_schema.ast_summarise()` and
+`node_schema.ast_summarise()` and
 [`lower_summarise()`](https://bbtheo.github.io/cuplyr/reference/lower_summarise.md)
 so the schema and the table cannot disagree. It is the identity when no
 aggregate collides with a key. Duplicate aggregate names never reach a

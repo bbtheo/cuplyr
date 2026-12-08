@@ -52,8 +52,8 @@ A list with:
 - resource:
 
   `"async"` (the default), `"pool"` or `"cuda"`: the RMM memory resource
-  cuplyr installed at load time (see below). `"cuda"` means none: every
-  allocation is a plain `cudaMalloc`.
+  cuplyr installed when its GPU backend loaded (see below). `"cuda"`
+  means none: every allocation is a plain `cudaMalloc`.
 
 - pool_bytes:
 
@@ -72,17 +72,21 @@ A list with:
 
 ## The memory resource
 
-Loading cuplyr installs an RMM memory resource as the current device
-resource, so the many short-lived columns a pipeline allocates are
-carved out of memory reserved once instead of going through
-`cudaMalloc`/`cudaFree` each time. There are three resources:
+The first GPU call of a session loads cuplyr's GPU backend (see
+[`cuplyr_backend_info()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)),
+which installs an RMM memory resource as the current device resource, so
+the many short-lived columns a pipeline allocates are carved out of
+memory reserved once instead of going through `cudaMalloc`/`cudaFree`
+each time. There are three resources:
 
 - `"async"` (default):
 
   RMM's `cuda_async_memory_resource`, CUDA's stream-ordered allocator
   (`cudaMallocAsync`). By default it keeps freed memory cached for
-  reuse, as the pool does, and runs at the same speed (measured, see the
-  vignette). Unlike the pool it can give the memory back:
+  reuse, as the pool does. On tables of real size it runs within 1-3% of
+  the pool; on very small tables (1,000 rows) a call takes up to 8%
+  longer, 0.007 to 0.1 ms (measured, see the vignette). Unlike the pool
+  it can give the memory back:
   [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)
   synchronises the device and returns everything the pool holds unused,
   so other processes on the card can use it. With the opt-in
@@ -95,10 +99,11 @@ carved out of memory reserved once instead of going through
 
 - `"pool"`:
 
-  RMM's `pool_memory_resource`. Same speed as async by default, but it
-  keeps the high-water mark of its size until the R session ends, so the
-  card's free memory (`free_bytes`) stays lower than the data you hold;
-  use `pool_used_bytes` for the latter.
+  RMM's `pool_memory_resource`. A few per cent faster than async on very
+  small tables and level with it on real ones, but it keeps the
+  high-water mark of its size until the R session ends, so the card's
+  free memory (`free_bytes`) stays lower than the data you hold; use
+  `pool_used_bytes` for the latter.
   [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)
   cannot shrink it (`released_bytes` is 0).
 
@@ -119,10 +124,13 @@ the middle of a pipeline. See
 [`vignette("memory", package = "cuplyr")`](https://bbtheo.github.io/cuplyr/articles/memory.md)
 for measurements and advice on choosing.
 
-The resource is chosen when the package loads, from options (which win)
-or environment variables. There is one resource per R process: the
-switches are read by the first load that creates it, and loading the
-package again in the same session
+The resource is chosen when the GPU backend loads, at the first GPU call
+of the session ([`library(cuplyr)`](https://github.com/bbtheo/cuplyr) is
+one; [`loadNamespace()`](https://rdrr.io/r/base/ns-load.html) is not),
+from options (which win) or environment variables: options set after the
+package is loaded and before that first call take effect. There is one
+resource per R process: the switches are read by the first backend load
+that creates it, and loading the package again in the same session
 ([`pkgload::load_all()`](https://pkgload.r-lib.org/reference/load_all.html),
 or a reload after unloading) reuses that resource, whatever the switches
 say then, and reports it; such a load does not read the switches, so it
@@ -154,12 +162,12 @@ resource could not be installed and nothing is (`resource` is `"cuda"`).
 
 - `cuplyr.pool_initial` / `CUPLYR_POOL_INITIAL`:
 
-  How much the resource reserves at load, in bytes, so the first calls
-  need no driver allocation. Default: a quarter of the free device
-  memory, at most 1 GiB. A larger request is clamped to 90 percent of
-  the free memory. `0` reserves nothing up front. Both `"pool"` and
-  `"async"` grow by themselves when needed; this is not a limit and not
-  a release threshold.
+  How much the resource reserves when it is created, in bytes, so the
+  first calls need no driver allocation. Default: a quarter of the free
+  device memory, at most 1 GiB. A larger request is clamped to 90
+  percent of the free memory. `0` reserves nothing up front. Both
+  `"pool"` and `"async"` grow by themselves when needed; this is not a
+  limit and not a release threshold.
 
 - `cuplyr.release_threshold` / `CUPLYR_RELEASE_THRESHOLD`:
 
@@ -189,20 +197,18 @@ for the options
 ## Examples
 
 ``` r
-if (has_gpu()) {
-  # Check memory before allocation
-  before <- gpu_memory_state()
+# Check memory before allocation
+before <- gpu_memory_state()
 
-  # Allocate some GPU data
-  gpu_df <- tbl_gpu(data.frame(x = runif(1000000)))
+# Allocate some GPU data
+gpu_df <- tbl_gpu(data.frame(x = runif(1000000)))
 
-  # Check memory after allocation
-  after <- gpu_memory_state()
+# Check memory after allocation
+after <- gpu_memory_state()
 
-  cat("Memory used:", after$used_gb - before$used_gb, "GB\n")
-  cat("Allocated from the resource:",
-      after$pool_used_bytes - before$pool_used_bytes, "bytes\n")
-}
+cat("Memory used:", after$used_gb - before$used_gb, "GB\n")
 #> Memory used: 0 GB
+cat("Allocated from the resource:",
+    after$pool_used_bytes - before$pool_used_bytes, "bytes\n")
 #> Allocated from the resource: 8e+06 bytes
 ```

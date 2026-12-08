@@ -11,7 +11,7 @@ R version, and required R packages."><meta property="og:image" content="https://
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -19,11 +19,13 @@ R version, and required R packages."><meta property="og:image" content="https://
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -88,8 +90,12 @@ and, failing that, from the <code>Driver Version:</code> or <code>KMD Version:</
 the environment of the libcudf that cuplyr has loaded, the pixi
 environment (<code>PIXI_PROJECT_ROOT</code>, or <code>.pixi</code> in the working
 directory), the system CUDA directories and <code>PATH</code>, in that order.
-Validates CUDA &gt;= 12.2 and reports the CUDA version</p></li>
-<li><p><strong>libcudf</strong>: Reports the libcudf that cuplyr has loaded, if any.
+Validates CUDA &gt;= 12.2 and reports the CUDA version. Not evaluated
+when the binding is the managed runtime's (<code><a href="cuplyr_install.html">cuplyr_install()</a></code>), which
+brings its own CUDA libraries: a toolkit only builds from source.</p></li>
+<li><p><strong>libcudf</strong>: Reports the libcudf that cuplyr has loaded, if any
+(for the managed runtime, which ships no headers, with the version its
+lock pins).
 Otherwise looks for cudf headers and <code>libcudf.so</code> under <code>CUDF_HOME</code>,
 <code>CONDA_PREFIX</code>, the pixi environment (<code>PIXI_PROJECT_ROOT</code>, or <code>.pixi</code>
 in the working directory) and standard paths. A <code>CUDF_HOME</code> or
@@ -99,6 +105,10 @@ libcudf version it finds (from <code>cudf/version_config.hpp</code>) and fails f
 a libcudf older than 26.02; a version it can't read is not a failure.</p></li>
 <li><p><strong>R Version</strong>: Checks R &gt;= 4.3.0</p></li>
 <li><p><strong>R Packages</strong>: Verifies required R packages are installed</p></li>
+<li><p><strong>GPU Binding</strong>: Loads the GPU binding if nothing has yet (before
+the other checks, so they see the libcudf it loaded) and reports where
+it comes from (see <code><a href="cuplyr_backend_info.html">cuplyr_backend_info()</a></code>) and its file, or why there
+is none and what to do</p></li>
 <li><p><strong>GPU Access</strong>: Tests if a GPU device is accessible (if cuplyr
 is already installed)</p></li>
 </ol></div>
@@ -119,10 +129,10 @@ is already installed)</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> libcudf: libcudf loaded by cuplyr from /home/theo/cuplr/.pixi/envs/default/lib/libcudf.so (libcudf 26.10.2). Note: CUDF_HOME is set to '/home/theo/cuplr/rapids-dev/lib/python3.12/site-packages/libcudf', which does not exist.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> R Version: R 4.6.1</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> R Packages: All 7 required packages installed</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> GPU Binding: /home/theo/cuplr/inst/binding/cuplyr.so (source: CUPLYR_BINDING)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> GPU Access: GPU accessible: NVIDIA GeForce RTX 5070</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> -------------------------------------------------- </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">All checks passed.</span> </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> Next step: ./configure &amp;&amp; R CMD INSTALL .</span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="co"># Machine-readable JSON</span></span></span>
 <span class="r-in"><span><span class="fu">check_deps</span><span class="op">(</span>format <span class="op">=</span> <span class="st">"json"</span><span class="op">)</span></span></span>
@@ -134,6 +144,7 @@ is already installed)</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     "libcudf": {"ok": true, "value": "/home/theo/cuplr/.pixi/envs/default", "message": "libcudf loaded by cuplyr from /home/theo/cuplr/.pixi/envs/default/lib/libcudf.so (libcudf 26.10.2). Note: CUDF_HOME is set to '/home/theo/cuplr/rapids-dev/lib/python3.12/site-packages/libcudf', which does not exist."},</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     "r_version": {"ok": true, "value": "4.6.1", "message": "R 4.6.1"},</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     "r_packages": {"ok": true, "value": "Rcpp, dplyr, rlang, vctrs, cli, tidyselect, tibble", "message": "All 7 required packages installed"},</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     "gpu_binding": {"ok": true, "value": "/home/theo/cuplr/inst/binding/cuplyr.so", "message": "/home/theo/cuplr/inst/binding/cuplyr.so (source: CUPLYR_BINDING)"},</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     "gpu_access": {"ok": true, "value": "NVIDIA GeForce RTX 5070", "message": "GPU accessible: NVIDIA GeForce RTX 5070"}</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   }</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> } </span>
@@ -147,10 +158,10 @@ is already installed)</p></li>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> libcudf: libcudf loaded by cuplyr from /home/theo/cuplr/.pixi/envs/default/lib/libcudf.so (libcudf 26.10.2). Note: CUDF_HOME is set to '/home/theo/cuplr/rapids-dev/lib/python3.12/site-packages/libcudf', which does not exist.</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> R Version: R 4.6.1</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> R Packages: All 7 required packages installed</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> GPU Binding: /home/theo/cuplr/inst/binding/cuplyr.so (source: CUPLYR_BINDING)</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">✔</span> GPU Access: GPU accessible: NVIDIA GeForce RTX 5070</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> -------------------------------------------------- </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">All checks passed.</span> </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> Next step: ./configure &amp;&amp; R CMD INSTALL .</span>
 <span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="op">!</span><span class="va">result</span><span class="op">$</span><span class="va">ok</span><span class="op">)</span> <span class="op">{</span></span></span>
 <span class="r-in"><span>  <span class="fu"><a href="https://rdrr.io/r/base/message.html" class="external-link">message</a></span><span class="op">(</span><span class="st">"Some checks failed. See result$checks for details."</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">}</span></span></span>

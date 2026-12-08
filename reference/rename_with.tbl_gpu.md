@@ -44,11 +44,9 @@ order, data, and types are unchanged.
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars <- tbl_gpu(mtcars)
 
-  result <- gpu_mtcars |>
-    rename_with(toupper) |>
-    collect()
-}
+result <- gpu_mtcars |>
+  rename_with(toupper) |>
+  collect()
 ```

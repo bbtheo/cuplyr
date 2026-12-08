@@ -19,7 +19,7 @@ write_parquet_gpu() writes a GPU table with libcudf's writer."><meta property="o
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -27,11 +27,13 @@ write_parquet_gpu() writes a GPU table with libcudf's writer."><meta property="o
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -181,8 +183,8 @@ error of class <code>cuplyr_error_parquet_schema_changed</code> naming the file 
 difference. If only the data changed (same columns, other rows), the new data
 is read: a lazy scan sees the file as it is when the plan runs, not as it was
 when the table was made. The row count <code><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow()</a></code> of a bare scan comes from the
-footer at the time you ask. Reading one lazy table twice reads the file
-twice.</p>
+footer at the time you ask. Collecting one lazy table twice reads the file
+twice; a table used twice in one plan (joined with itself) is read once.</p>
 <p>A window <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code> or <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max()</a></code> in <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate()</a></code> or <code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code> over a lazy table can
 also look at the files at the verb, before <code><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect()</a></code>: it may read the footers (the row count of a plan that
 keeps its rows, one footer per file, so a missing file is an error at the
@@ -213,7 +215,8 @@ after a <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-lin
 <code>_compression</code>.
 Several files are read by one libcudf call that doesn't say which file a
 problem is in, so those messages say "one of the parquet files". Running out
-of GPU memory is <code>cuplyr_error_gpu_oom</code>, with the file in the message.</p>
+of GPU memory is <code>cuplyr_error_gpu_oom</code>, with the file in the message; a sticky
+CUDA error (restart R; see <code><a href="gpu_gc.html">gpu_gc()</a></code>) is <code>cuplyr_error_gpu_fatal</code>.</p>
 </div>
 
 <div class="section">
@@ -223,6 +226,19 @@ of GPU memory is <code>cuplyr_error_gpu_oom</code>, with the file in the message
 <p><code>write_parquet_gpu()</code> writes to a temporary file beside <code>path</code> and renames it
 into place, so a failed write leaves an existing file as it was. It needs
 write permission on the directory, not only on an existing file.</p>
+<p>The table is written in slices of whole row groups, so the GPU memory a
+write needs beyond the table itself is a multiple of one slice (a few hundred
+megabytes of table data), not of the whole table: about twice the slice with
+snappy and, at the default slice size, four to five times with zstd, whose
+workspace grows with the slice but is at least about 170 MB per write call.
+One row group is the smallest slice:
+a table with no more rows than one row group (<code>row_group_size</code>, 1e6 rows by
+default) is written in one slice, and a very large <code>row_group_size</code> saves
+nothing. Factor columns are decoded to strings for the whole table before the
+write, so their strings take GPU memory on top of the table, not per slice.
+The row groups, row counts, statistics, schema and key-value metadata are
+those of a single write; the page boundaries of a string column can differ,
+so the file's bytes can too.</p>
 </div>
 
 <div class="section">
@@ -251,13 +267,36 @@ literal against an <code>integer64</code> column, a column that was converted on
 reading such as a factor, a filter on a grouped table, with <code>.by</code>, or on a
 rowwise table, a filter that comes after a <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate()</a></code> that changes its column,
 or after a <code><a href="https://dplyr.tidyverse.org/reference/slice.html" class="external-link">slice()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/distinct.html" class="external-link">distinct()</a></code> or <code><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise()</a></code>) is applied after the read,
-as without pushdown, and a filter with anything left to apply is applied whole.
+as without pushdown. A condition given to the reader is not checked again
+after the read, unless a remaining condition holds a missing value (<code>NA</code>),
+reads no column or is not logical on its own: then the whole filter is
+applied after the read too.
 The answer is the same either way.
-<code>options(cuplyr.parquet_pushdown = FALSE)</code> turns both pushdowns off.</p>
-<p>A file whose footer statistics are malformed (for example a fixed-width
-statistic of the wrong length; an invalid file that no common writer
-produces) can crash the R session when a filter is pushed into the scan. For
-files you don't trust, <code>options(cuplyr.parquet_pushdown = FALSE)</code> avoids it.</p>
+<code>options(cuplyr.parquet_pushdown = FALSE)</code> turns both pushdowns off.
+A scan that one plan uses more than once (a table joined with itself) is
+read once for all its uses, so a <code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code> that only one use applies is
+applied after the read; when every use filters with conditions the reader
+can apply and no column read is a DECIMAL or nanosecond timestamp, each use
+reads the file with its own filter instead.</p>
+<p>Before a filter is pushed, the statistics in each file's footer are checked.
+A column whose statistics are malformed (a minimum or maximum of the wrong
+width for its type, a minimum above its maximum, or a null count that is
+negative, larger than the row group's number of values, or says "all
+missing" for a row group that has a minimum or maximum; invalid files that
+no common writer produces) is not used to skip row groups: a filter on it is
+applied after the read and returns the rows the file holds, while the other
+columns of the same file are still pushed. A column whose type annotation
+doesn't fit the way its values are stored (a 32-bit integer or a date stored
+in 64 bits, for example) is treated the same way, and so is a column that
+has bad statistics in only one of several files. A file whose footer can't
+be read at all, gives a field twice, or whose column chunks don't match its
+schema, has no column pushed. If a file's statistics turn bad between
+<code>read_parquet_gpu(lazy = TRUE)</code> and the read for a column whose condition was
+pushed, the read stops with an error of class
+<code>cuplyr_error_parquet_schema_changed</code>, like any other change of the file.
+Statistics that are consistent but false (bounds that aren't the real ones,
+or "all missing" with no bounds for a row group that holds values) can't be
+detected from the footer.</p>
 </div>
 
 <div class="section">
@@ -305,14 +344,21 @@ unsetting the variable later has no effect.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="has_gpu.html">has_gpu</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span></span>
-<span class="r-in"><span>  <span class="va">path</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempfile</a></span><span class="op">(</span>fileext <span class="op">=</span> <span class="st">".parquet"</span><span class="op">)</span></span></span>
-<span class="r-in"><span>  <span class="fu">write_parquet_gpu</span><span class="op">(</span><span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span>, <span class="va">path</span><span class="op">)</span></span></span>
-<span class="r-in"><span>  <span class="fu">read_parquet_gpu</span><span class="op">(</span><span class="va">path</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">mpg</span> <span class="op">&gt;</span> <span class="fl">25</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
-<span class="r-in"><span>  <span class="fu"><a href="https://rdrr.io/r/base/unlink.html" class="external-link">unlink</a></span><span class="op">(</span><span class="va">path</span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="op">}</span></span></span>
+<span class="r-in"><span><span class="va">path</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempfile</a></span><span class="op">(</span>fileext <span class="op">=</span> <span class="st">".parquet"</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="fu">write_parquet_gpu</span><span class="op">(</span><span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span>, <span class="va">path</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="fu">read_parquet_gpu</span><span class="op">(</span><span class="va">path</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">mpg</span> <span class="op">&gt;</span> <span class="fl">25</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 6 × 11</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     mpg   cyl  disp    hp  drat    wt  qsec    vs    am  gear  carb</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  32.4     4  78.7    66  4.08  2.2   19.5     1     1     4     1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  30.4     4  75.7    52  4.93  1.62  18.5     1     1     4     2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  33.9     4  71.1    65  4.22  1.84  19.9     1     1     4     1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  27.3     4  79      66  4.08  1.94  18.9     1     1     4     1</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span>  26       4 120.     91  4.43  2.14  16.7     0     1     5     2</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">6</span>  30.4     4  95.1   113  3.77  1.51  16.9     1     1     5     2</span>
+<span class="r-in"><span><span class="fu"><a href="https://rdrr.io/r/base/unlink.html" class="external-link">unlink</a></span><span class="op">(</span><span class="va">path</span><span class="op">)</span></span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

@@ -8,7 +8,7 @@ as-is because it is built around a single `.data` input: it reads
 exactly one `exec_mode`/`ptr`/`schema` to decide the schedule. A join
 has two independent inputs (`x`/`y`) whose *either* side being lazy
 forces the whole join lazy (mirroring the pre-unification behavior), and
-whose eager execution needs both sides' pointers anchored – see
+whose eager execution needs both sides' pointers recorded – see
 [`join_input_node()`](https://bbtheo.github.io/cuplyr/reference/join_input_node.md).
 
 ## Usage

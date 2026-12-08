@@ -36,12 +36,6 @@ away from its own default, this remap would be wrong, so `wday()`
 additionally checks the CURRENT option value at parse time and falls
 back if it isn't the default 7.
 
-KNOWN, DOCUMENTED DIVERGENCE (see `test-dplyr-datetime.R`):
-[`lubridate::second()`](https://lubridate.tidyverse.org/reference/second.html)
-returns a FRACTIONAL value for a POSIXct with sub-second precision (e.g.
-`second(x)` where `x` is `13:45:30.75` is `30.75`, not `30`) – cuDF's
-`SECOND` component is always a whole integer, so `second()` on a
-genuinely sub-second- precision column silently truncates natively
-instead of falling back. Whole-second POSIXct values (the overwhelming
-majority of real usage, and every `Date`/whole-second `POSIXct`) are
-unaffected.
+`second()` is a double that keeps the fractional seconds, as lubridate's
+(`as.POSIXlt(x)$sec`): a POSIXct goes through the internal `second_dbl`
+op, a Date gives a double 0 (#197).

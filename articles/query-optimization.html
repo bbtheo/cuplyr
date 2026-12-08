@@ -24,7 +24,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -33,12 +33,14 @@
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
       <ul class="navbar-nav me-auto">
+<li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
 <li class="nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="active nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -72,6 +74,7 @@
 
     
     
+<!-- Generated from query-optimization.Rmd.orig by tools/vignettes-knit; edit that file instead. -->
 <p>cuplyr tables are lazy by default. A verb on a lazy table doesn’t
 run. It adds a step to a plan that describes the query. When
 <code><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">compute()</a></code> or <code><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect()</a></code> runs the plan, an
@@ -83,7 +86,18 @@ For timings, see
 <code><a href="../articles/performance.html">vignette("performance", package = "cuplyr")</a></code>.</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://github.com/bbtheo/cuplyr" class="external-link">cuplyr</a></span><span class="op">)</span></span>
-<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span></code></pre></div>
+<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; Attaching package: 'dplyr'</span></span>
+<span><span class="co">#&gt; The following objects are masked from 'package:cuplyr':</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt;     bind_cols, bind_rows</span></span>
+<span><span class="co">#&gt; The following objects are masked from 'package:stats':</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt;     filter, lag</span></span>
+<span><span class="co">#&gt; The following objects are masked from 'package:base':</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt;     intersect, setdiff, setequal, union</span></span></code></pre></div>
 <div class="section level2">
 <h2 id="reading-the-plan">Reading the plan<a class="anchor" aria-label="anchor" href="#reading-the-plan"></a>
 </h2>
@@ -242,18 +256,18 @@ so <code>c</code> below uses the original <code>a</code> and
 <span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>c <span class="op">=</span> <span class="va">a</span> <span class="op">+</span> <span class="va">b</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>a <span class="op">=</span> <span class="va">hp</span> <span class="op">+</span> <span class="fl">10</span>, b <span class="op">=</span> <span class="va">wt</span> <span class="op">*</span> <span class="fl">2</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 1 × 5</span></span></span>
+<span><span class="co">#&gt; # A tibble: 1 × 5</span></span>
 <span><span class="co">#&gt;       a     b    hp    wt     c</span></span>
-<span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>    13     8     3     4     3</span></span>
+<span><span class="co">#&gt;   &lt;dbl&gt; &lt;dbl&gt; &lt;dbl&gt; &lt;dbl&gt; &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt; 1    13     8     3     4     3</span></span>
 <span></span>
 <span><span class="va">df</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>c <span class="op">=</span> <span class="va">a</span> <span class="op">+</span> <span class="va">b</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>a <span class="op">=</span> <span class="va">hp</span> <span class="op">+</span> <span class="fl">10</span>, b <span class="op">=</span> <span class="va">wt</span> <span class="op">*</span> <span class="fl">2</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 1 × 5</span></span></span>
+<span><span class="co">#&gt; # A tibble: 1 × 5</span></span>
 <span><span class="co">#&gt;       a     b    hp    wt     c</span></span>
-<span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>    13     8     3     4     3</span></span></code></pre></div>
+<span><span class="co">#&gt;   &lt;dbl&gt; &lt;dbl&gt; &lt;dbl&gt; &lt;dbl&gt; &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt; 1    13     8     3     4     3</span></span></code></pre></div>
 <p>Two mutates don’t fuse when they hold more than 8 expressions
 together, or when the upper one reads more than 4 columns the lower one
 writes. Overwritten columns count as written. Here 5 + 4 expressions
@@ -458,22 +472,28 @@ the key:</p>
 <span><span class="co">#&gt;     table on the GPU</span></span>
 <span><span class="co">#&gt;       columns read: 1 of 2 (k)</span></span></code></pre></div>
 <p>For <code><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">inner_join()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">left_join()</a></code> and
-<code><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">right_join()</a></code>, the default <code>relationship</code> blocks
-pushdown. dplyr checks for many-to-many matches over the full inputs,
-and a filter below the join could change that check. dplyr runs the
-check only for joins whose conditions are all <code>==</code>, called
-from your own code. So with <code>relationship</code> and
-<code>multiple</code> left at their defaults, nothing moves:</p>
+<code><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">right_join()</a></code>, dplyr checks the join before any later
+<code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code> runs: the default <code>relationship</code> warns
+about many-to-many matches, and a stated <code>relationship</code> or
+<code>unmatched = "error"</code> can raise an error. All of these look
+at the join keys of the full inputs, so cuplyr runs the check on the
+keys of the inputs as they were before the filter moved, and the join
+itself on the filtered inputs. The warning or error is the one dplyr
+gives, naming the same rows. dplyr runs the default check only for joins
+whose conditions are all <code>==</code>, called from your own code.
+<code><a href="https://dplyr.tidyverse.org/reference/explain.html" class="external-link">explain()</a></code> shows the filters at the inputs and a
+<code>check:</code> line under the join:</p>
 <div class="sourceCode" id="cb18"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">x</span> <span class="op">|&gt;</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">inner_join</a></span><span class="op">(</span><span class="va">y</span>, by <span class="op">=</span> <span class="st">"k"</span><span class="op">)</span> <span class="op">|&gt;</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter</a></span><span class="op">(</span><span class="va">a</span> <span class="op">&gt;</span> <span class="fl">10</span><span class="op">)</span> <span class="op">|&gt;</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/explain.html" class="external-link">explain</a></span><span class="op">(</span><span class="op">)</span></span>
 <span><span class="co">#&gt; &lt;cuplyr plan: optimized&gt;</span></span>
 <span><span class="co">#&gt; table on the GPU</span></span>
 <span><span class="co">#&gt;   columns read: all 2</span></span>
+<span><span class="co">#&gt; filter(a &gt; 10)</span></span>
 <span><span class="co">#&gt; inner_join(y, by = join_by(k))</span></span>
+<span><span class="co">#&gt;   check: relationship on the join keys of the unfiltered inputs</span></span>
 <span><span class="co">#&gt;   y:</span></span>
 <span><span class="co">#&gt;     table on the GPU</span></span>
-<span><span class="co">#&gt;       columns read: all 2</span></span>
-<span><span class="co">#&gt; filter(a &gt; 10)</span></span></code></pre></div>
+<span><span class="co">#&gt;       columns read: all 2</span></span></code></pre></div>
 <p>Joins dplyr doesn’t check are recorded as
 <code>relationship = "many-to-many"</code>. That covers inequality,
 <code>closest()</code>, <code><a href="https://dplyr.tidyverse.org/reference/between.html" class="external-link">between()</a></code>, <code>overlaps()</code>
@@ -492,11 +512,19 @@ although no argument is set:</p>
 <span><span class="co">#&gt;   y:</span></span>
 <span><span class="co">#&gt;     table on the GPU</span></span>
 <span><span class="co">#&gt;       columns read: all 2</span></span></code></pre></div>
-<p>Nothing moves with <code>unmatched = "error"</code> or a
-<code>relationship</code> of <code>"one-to-one"</code>,
-<code>"one-to-many"</code> or <code>"many-to-one"</code>. Otherwise, for
-example with <code>relationship = "many-to-many"</code>, the filter is
-split by predicate:</p>
+<p>A stated <code>relationship</code> or
+<code>unmatched = "error"</code> is checked the same way, and the join
+stays in the plan (its error comes at <code><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect()</a></code>). With
+<code>relationship = "many-to-many"</code> nothing is checked. A join
+with a check reads each input it receives conditions for twice, so a
+condition moves only into an input that is a plain table or parquet read
+followed by <code><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/rename.html" class="external-link">rename()</a></code>,
+<code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code> and <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate()</a></code> steps; below an
+<code><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise()</a></code>,
+<code><a href="https://dplyr.tidyverse.org/reference/distinct.html" class="external-link">distinct()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/slice.html" class="external-link">slice()</a></code>, a window step or another
+join it stays above the join. With a <code>by = character()</code> join
+and a stated check nothing moves, and the check runs when you call the
+join. In every case the filter is split by predicate:</p>
 <ul>
 <li>A predicate on left columns only moves into the left input of an
 inner or left join.</li>
@@ -670,6 +698,10 @@ Projection pruning also tells the reader which columns to read.
 Then the scan says <code>columns read: all 41</code>, and any pruning
 shows as a <code><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select()</a></code> step above it. See
 <code><a href="../reference/read_parquet_gpu.html">?read_parquet_gpu</a></code> for the full rules.</p>
+<p>A lazy table from <code><a href="../reference/read_csv_gpu.html">read_csv_gpu()</a></code> is the same kind of
+scan (<code>csv scan:</code>) with projection pruning only: libcudf’s
+CSV reader has no filter, so a <code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code> stays a step that
+runs on the GPU after the read. See <code><a href="../reference/read_csv_gpu.html">?read_csv_gpu</a></code>.</p>
 </div>
 <div class="section level2">
 <h2 id="steps-that-run-on-the-cpu">Steps that run on the CPU<a class="anchor" aria-label="anchor" href="#steps-that-run-on-the-cpu"></a>
@@ -892,11 +924,11 @@ neither crosses it:</p>
 <span><span class="co">#&gt; arrange(desc(avg_score))</span></span>
 <span></span>
 <span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="va">pipeline</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 2 × 3</span></span></span>
+<span><span class="co">#&gt; # A tibble: 2 × 3</span></span>
 <span><span class="co">#&gt;     cyl avg_score count</span></span>
-<span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>     4      255.    11</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>     6      136.     6</span></span></code></pre></div>
+<span><span class="co">#&gt;   &lt;dbl&gt;     &lt;dbl&gt; &lt;int&gt;</span></span>
+<span><span class="co">#&gt; 1     4      255.    11</span></span>
+<span><span class="co">#&gt; 2     6      136.     6</span></span></code></pre></div>
 <p>The filter moved below the first mutate, so the three new columns are
 computed only for rows that pass it. <code>is_powerful</code> is still
 computed although nothing reads it, because it sits below the

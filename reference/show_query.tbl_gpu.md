@@ -50,11 +50,12 @@ show_query(x, ..., optimized = TRUE)
     filter(z > 0.5)
     select(carrier, z)
 
-- A table on the GPU, a parquet file (`parquet scan:`) or the result of
-  a step that ran on the CPU starts the plan, with the columns the plan
-  reads from it: `columns read: 5 of 41 (...)` is a scan reading 5 of
-  the file's 41 columns. A parquet scan also shows the comparisons the
-  reader applies (`reader filter:`), written as code.
+- A table on the GPU, a parquet or CSV file (`parquet scan:`,
+  `csv scan:`) or the result of a step that ran on the CPU starts the
+  plan, with the columns the plan reads from it:
+  `columns read: 5 of 41 (...)` is a scan reading 5 of the file's 41
+  columns. A parquet scan also shows the comparisons the reader applies
+  (`reader filter:`), written as code.
 
 - A step that fell back to the CPU shows the verb, the expression, why
   it could not run on the GPU (the reason of the
@@ -68,7 +69,21 @@ show_query(x, ..., optimized = TRUE)
 - A step that does not fit in 80 characters prints one argument per
   line.
 
-- A join prints its right-hand plan under `y:`.
+- A join prints its right-hand plan under `y:`. A join with a
+  `relationship` or `unmatched = "error"` check (the default
+  `relationship` included, for a join called from your own code) whose
+  inputs received filters prints
+  `check: ... on the join keys of the unfiltered inputs`: dplyr checks
+  those on the inputs as they were before the filters moved, and cuplyr
+  does too. The join step shows the `relationship` and `unmatched` you
+  wrote.
+
+- A table the plan uses more than once (a table joined with itself)
+  prints at each use, each as the optimizer would treat that use alone,
+  but runs once when the plan runs. A parquet scan that every use
+  filters on columns the reader can filter by, and whose read can't
+  round a value, is the exception: each use reads the file with its own
+  filter.
 
 With `optimized = TRUE` the plan is what the optimizer made of the
 steps: the columns nothing reads are left out, consecutive
@@ -81,14 +96,11 @@ them. An eager table has no plan: it runs each verb when it is called.
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  q <- tbl_gpu(mtcars) |>
-    mutate(kpl = mpg * 0.425, hp2 = hp * 2) |>
-    filter(cyl == 4) |>
-    select(mpg, kpl)
-  show_query(q)
-  show_query(q, optimized = FALSE)
-}
+q <- tbl_gpu(mtcars) |>
+  mutate(kpl = mpg * 0.425, hp2 = hp * 2) |>
+  filter(cyl == 4) |>
+  select(mpg, kpl)
+show_query(q)
 #> <cuplyr plan: optimized>
 #> table on the GPU
 #>   columns read: 2 of 11 (mpg, cyl)
@@ -96,6 +108,7 @@ if (has_gpu()) {
 #> mutate(kpl = mpg * 0.425)
 #> select(mpg, kpl)
 #> select(mpg, kpl)
+show_query(q, optimized = FALSE)
 #> <cuplyr plan: as written>
 #> table on the GPU
 #>   columns read: all 11

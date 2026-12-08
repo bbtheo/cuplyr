@@ -4,7 +4,7 @@
 clamp, and slice()'s index-vector validation/negative-index handling)
 happens entirely in C++, since the input's actual row count is only
 available once ast$input has actually been lowered/executed – it
-can't be computed from infer_schema() (which only tracks
+can't be computed from node_schema() (which only tracks
 names/types, not row counts) at R-side parse time, and a lazy AST may
 not even have a concrete row count until this point in the pipeline
 runs. See src/ops_common.hpp::compute_slice_size()."><meta property="og:description" content="Dispatches on ast$mode to the matching C++ entry point
@@ -12,7 +12,7 @@ runs. See src/ops_common.hpp::compute_slice_size()."><meta property="og:descript
 clamp, and slice()'s index-vector validation/negative-index handling)
 happens entirely in C++, since the input's actual row count is only
 available once ast$input has actually been lowered/executed – it
-can't be computed from infer_schema() (which only tracks
+can't be computed from node_schema() (which only tracks
 names/types, not row counts) at R-side parse time, and a lazy AST may
 not even have a concrete row count until this point in the pipeline
 runs. See src/ops_common.hpp::compute_slice_size()."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.png"></head><body>
@@ -23,7 +23,7 @@ runs. See src/ops_common.hpp::compute_slice_size()."><meta property="og:image" c
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -31,11 +31,13 @@ runs. See src/ops_common.hpp::compute_slice_size()."><meta property="og:image" c
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -62,7 +64,7 @@ runs. See src/ops_common.hpp::compute_slice_size()."><meta property="og:image" c
 clamp, and <code><a href="https://dplyr.tidyverse.org/reference/slice.html" class="external-link">slice()</a></code>'s index-vector validation/negative-index handling)
 happens entirely in C++, since the input's actual row count is only
 available once <code>ast$input</code> has actually been lowered/executed – it
-can't be computed from <code><a href="infer_schema.html">infer_schema()</a></code> (which only tracks
+can't be computed from <code>node_schema()</code> (which only tracks
 names/types, not row counts) at R-side parse time, and a lazy AST may
 not even have a concrete row count until this point in the pipeline
 runs. See <code>src/ops_common.hpp::compute_slice_size()</code>.</p>

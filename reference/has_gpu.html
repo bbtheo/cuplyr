@@ -11,7 +11,7 @@ run when GPU acceleration is possible."><meta property="og:image" content="https
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -19,11 +19,13 @@ run when GPU acceleration is possible."><meta property="og:image" content="https
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -58,15 +60,46 @@ run when GPU acceleration is possible.</p>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p><code>TRUE</code> if a GPU is available and CUDA is properly configured,
-<code>FALSE</code> otherwise. Returns <code>FALSE</code> (not an error) if CUDA libraries
+<code>FALSE</code> otherwise (also when a device is found but its memory can't be
+queried: a GPU you can't use counts as no GPU, and <code><a href="gpu_details.html">gpu_details()</a></code> says
+why). Returns <code>FALSE</code> (not an error) if CUDA libraries
 are not found.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
     <p>This function checks:</p><ol><li><p>CUDA driver is loaded</p></li>
 <li><p>At least one CUDA device is present</p></li>
-<li><p>Device is accessible (not in exclusive mode by another process)</p></li>
-</ol></div>
+<li><p>Device is accessible: its memory can be queried (this fails when
+another process has it in exclusive mode, or it is busy or out of memory)</p></li>
+</ol><div class="section">
+<h3 id="testing-switch">Testing switch<a class="anchor" aria-label="anchor" href="#testing-switch"></a></h3>
+
+
+<p>Setting the environment variable <code>CUPLYR_DISABLE_GPU</code> to <code>"true"</code> or <code>"1"</code>
+(case-insensitive) makes <code>has_gpu()</code> return <code>FALSE</code> without asking the
+device or loading the GPU backend, makes <code><a href="gpu_details.html">gpu_details()</a></code> and <code><a href="show_gpu.html">show_gpu()</a></code>
+report no GPU, and makes the backend, when something else loads it, skip the
+device query and the memory resource set-up. Any other value, or leaving it
+unset, leaves the check on. The variable is read on every call. It exists to
+test code, examples and vignettes as they run where no GPU is present. It
+changes what cuplyr reports and skips the set-up; it does not stop GPU code
+that you call directly.</p>
+</div>
+
+<div class="section">
+<h3 id="the-gpu-backend">The GPU backend<a class="anchor" aria-label="anchor" href="#the-gpu-backend"></a></h3>
+
+
+<p>Loading cuplyr loads no native code. The first call that needs the GPU
+(<code>has_gpu()</code> is one, unless the switch above is on) loads the backend; see
+<code><a href="cuplyr_backend_info.html">cuplyr_backend_info()</a></code> for which binding it uses and what each failure
+says. When the backend is not installed or can't be loaded, <code>has_gpu()</code>
+returns <code>FALSE</code> and raises no error and prints nothing; it loads nothing when
+nothing is installed. After a runtime is installed with <code><a href="cuplyr_install.html">cuplyr_install()</a></code>
+the next call finds it, without restarting R.</p>
+</div>
+
+    </div>
     <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
     <div class="dont-index"><p><code><a href="gpu_details.html">gpu_details</a></code> for detailed GPU information,

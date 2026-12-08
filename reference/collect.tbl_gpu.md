@@ -114,20 +114,19 @@ for reducing data
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars <- tbl_gpu(mtcars)
 
-  # Process on GPU, then collect
-  result <- gpu_mtcars |>
-    filter(mpg > 20) |>
-    mutate(kpl = mpg * 0.425) |>
-    select(mpg, kpl, hp) |>
-    collect()
+# Process on GPU, then collect
+result <- gpu_mtcars |>
+  filter(mpg > 20) |>
+  mutate(kpl = mpg * 0.425) |>
+  select(mpg, kpl, hp) |>
+  collect()
 
-  # Result is a regular tibble
-  class(result)
-  print(result)
-}
+# Result is a regular tibble
+class(result)
+#> [1] "data.frame"
+print(result)
 #>     mpg     kpl  hp
 #> 1  21.0  8.9250 110
 #> 2  21.0  8.9250 110

@@ -24,7 +24,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -33,12 +33,14 @@
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
       <ul class="navbar-nav me-auto">
+<li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
 <li class="nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="active nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -72,6 +74,7 @@
 
     
     
+<!-- Generated from memory.Rmd.orig by tools/vignettes-knit; edit that file instead. -->
 <div class="section level2">
 <h2 id="introduction">Introduction<a class="anchor" aria-label="anchor" href="#introduction"></a>
 </h2>
@@ -86,7 +89,18 @@ between them, how to read what cuplyr holds, when memory is freed, and
 how to choose. It ends with numbers from one machine.</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://github.com/bbtheo/cuplyr" class="external-link">cuplyr</a></span><span class="op">)</span></span>
-<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span></code></pre></div>
+<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; Attaching package: 'dplyr'</span></span>
+<span><span class="co">#&gt; The following objects are masked from 'package:cuplyr':</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt;     bind_cols, bind_rows</span></span>
+<span><span class="co">#&gt; The following objects are masked from 'package:stats':</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt;     filter, lag</span></span>
+<span><span class="co">#&gt; The following objects are masked from 'package:base':</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt;     intersect, setdiff, setequal, union</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="the-three-resources">The three resources<a class="anchor" aria-label="anchor" href="#the-three-resources"></a>
@@ -113,7 +127,8 @@ allocation in the R process goes through it.</p>
 <td>
 <code>"async"</code> (default)</td>
 <td>CUDA’s stream-ordered allocator (<code>cudaMallocAsync</code>)</td>
-<td>Fast, same as the pool</td>
+<td>Fast. Within 1-3% of the pool on real tables; a few per cent slower
+on very small ones (1,000 rows), 0.01-0.1 ms per call</td>
 <td>Cached for reuse until <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code> returns it, or returned
 by CUDA with the opt-in <code>cuplyr.release_threshold</code>
 </td>
@@ -137,14 +152,15 @@ per column</td>
 </tbody>
 </table>
 <p>With <code>async</code>, cuplyr reserves
-<code>cuplyr.pool_initial</code> bytes at load so the first calls need
-no driver allocation. The default is a quarter of free device memory, at
-most 1 GiB. The async pool then grows when a pipeline needs more and
-keeps what it grew to for the next call, which is why it is as fast as
-the pool. Unlike the pool it can give memory back. <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code>
-synchronises the device and returns everything the async pool holds
-unused, so a pipeline that briefly needed 6 GB doesn’t hold 6 GB for the
-rest of the session.</p>
+<code>cuplyr.pool_initial</code> bytes at the first GPU call so the
+first calls need no driver allocation. The default is a quarter of free
+device memory, at most 1 GiB. The async pool then grows when a pipeline
+needs more and keeps what it grew to for the next call, so on tables of
+real size it runs within a few per cent of the pool (the measurements at
+the end give the numbers). Unlike the pool it can give memory back.
+<code><a href="../reference/gpu_gc.html">gpu_gc()</a></code> synchronises the device and returns everything the
+async pool holds unused, so a pipeline that briefly needed 6 GB doesn’t
+hold 6 GB for the rest of the session.</p>
 <div class="section level3">
 <h3 id="automatic-release">Automatic release<a class="anchor" aria-label="anchor" href="#automatic-release"></a>
 </h3>
@@ -159,15 +175,15 @@ every allocation goes to the driver at about the speed of plain
 libcudf synchronises inside many calls, not only in
 <code><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect()</a></code>, <code><a href="https://rdrr.io/r/base/print.html" class="external-link">print()</a></code> and
 <code><a href="../reference/gpu_sync.html">gpu_sync()</a></code>, so a release can happen in the middle of a
-pipeline. The table at the end shows the cost.</p>
+pipeline. The older measurement at the end shows the cost.</p>
 </div>
 </div>
 <div class="section level2">
 <h2 id="switching-resources">Switching resources<a class="anchor" aria-label="anchor" href="#switching-resources"></a>
 </h2>
-<p>cuplyr picks the resource when the package loads, one per R process.
-Set the option before <code><a href="https://github.com/bbtheo/cuplyr" class="external-link">library(cuplyr)</a></code>, and restart R to
-change it.</p>
+<p>cuplyr picks the resource at the first GPU call
+(<code><a href="https://github.com/bbtheo/cuplyr" class="external-link">library(cuplyr)</a></code> is one), one per R process. Set the option
+before <code><a href="https://github.com/bbtheo/cuplyr" class="external-link">library(cuplyr)</a></code>, and restart R to change it.</p>
 <table class="table">
 <colgroup>
 <col width="33%">
@@ -196,7 +212,8 @@ resource</td>
 <td><code>CUPLYR_MEMORY_POOL</code></td>
 </tr>
 <tr class="odd">
-<td>How much the resource reserves at load, in bytes (not a limit)</td>
+<td>How much the resource reserves at the first GPU call, in bytes (not
+a limit)</td>
 <td><code>cuplyr.pool_initial</code></td>
 <td><code>CUPLYR_POOL_INITIAL</code></td>
 </tr>
@@ -237,8 +254,8 @@ you asked for <code>"async"</code> by name, it installs no resource
 <span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://github.com/bbtheo/cuplyr" class="external-link">cuplyr</a></span><span class="op">)</span></span></code></pre></div>
 <p>From a shell,
 <code>CUPLYR_MEMORY_RESOURCE=pool Rscript script.R</code> does the same.
-<code>cuplyr.pool_initial = 0</code> only skips the reservation at load.
-The pool still grows and caches as it needs.</p>
+<code>cuplyr.pool_initial = 0</code> only skips the reservation at the
+first GPU call. The pool still grows and caches as it needs.</p>
 </div>
 <div class="section level2">
 <h2 id="reading-the-numbers">Reading the numbers<a class="anchor" aria-label="anchor" href="#reading-the-numbers"></a>
@@ -251,7 +268,7 @@ resource holds.</p>
 <span><span class="co">#&gt; [1] "async"</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span>free <span class="op">=</span> <span class="va">st</span><span class="op">$</span><span class="va">free_bytes</span>, pool <span class="op">=</span> <span class="va">st</span><span class="op">$</span><span class="va">pool_bytes</span>, in_use <span class="op">=</span> <span class="va">st</span><span class="op">$</span><span class="va">pool_used_bytes</span><span class="op">)</span></span>
 <span><span class="co">#&gt;        free        pool      in_use </span></span>
-<span><span class="co">#&gt; 11469848576    33554432     1135562</span></span></code></pre></div>
+<span><span class="co">#&gt; 10527637504  1073741824           0</span></span></code></pre></div>
 <ul>
 <li>
 <code>free_bytes</code>, <code>used_bytes</code> and
@@ -280,7 +297,7 @@ see how much of the card you take from others, read
 <span><span class="fu"><a href="../reference/gpu_memory_usage.html">gpu_memory_usage</a></span><span class="op">(</span><span class="va">gpu_df</span><span class="op">)</span>  <span class="co"># estimate from dimensions and types</span></span>
 <span><span class="co">#&gt; [1] 8125000</span></span>
 <span><span class="fu"><a href="../reference/gpu_memory_state.html">gpu_memory_state</a></span><span class="op">(</span><span class="op">)</span><span class="op">$</span><span class="va">pool_used_bytes</span></span>
-<span><span class="co">#&gt; [1] 9135562</span></span></code></pre></div>
+<span><span class="co">#&gt; [1] 8e+06</span></span></code></pre></div>
 <p><code><a href="../reference/gpu_memory_usage.html">gpu_memory_usage()</a></code> estimates a table’s size from its row
 count and column types without touching the device. Tables that share
 columns, such as a <code><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select()</a></code> of another table, overlap in
@@ -310,22 +327,32 @@ error state, <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code> warns 
 <li>When a GPU step runs out of device memory, cuplyr runs
 <code><a href="https://rdrr.io/r/base/gc.html" class="external-link">gc()</a></code> and <code>gpu_gc(aggressive = FALSE)</code> and
 retries the step once. A second failure raises an error of class
-<code>cuplyr_error_gpu_oom</code>.</li>
+<code>cuplyr_error_gpu_oom</code>. A sticky CUDA error (an illegal
+memory access, a kernel launch failure, or another error CUDA says the
+process must restart after, found by the error’s name or CUDA’s
+description of it in the message) is not retried: it raises
+<code>cuplyr_error_gpu_fatal</code> at once, and the GPU can’t be used
+until R restarts.</li>
 </ol>
 <div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/base/rm.html" class="external-link">rm</a></span><span class="op">(</span><span class="va">gpu_df</span><span class="op">)</span></span>
 <span><span class="va">res</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/gpu_gc.html">gpu_gc</a></span><span class="op">(</span><span class="op">)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span>freed <span class="op">=</span> <span class="va">res</span><span class="op">$</span><span class="va">freed_bytes</span>, released <span class="op">=</span> <span class="va">res</span><span class="op">$</span><span class="va">released_bytes</span><span class="op">)</span></span>
-<span><span class="co">#&gt;    freed released </span></span>
-<span><span class="co">#&gt;    8e+06    0e+00</span></span></code></pre></div>
+<span><span class="co">#&gt;      freed   released </span></span>
+<span><span class="co">#&gt;    8000000 1073741824</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="how-to-choose">How to choose<a class="anchor" aria-label="anchor" href="#how-to-choose"></a>
 </h2>
 <ul>
 <li>Keep the default, <code>async</code>, unless you have a reason not
-to. It is as fast as the pool and <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code> hands its memory
-back.</li>
+to. On tables of real size it runs within 1-3% of the pool, and
+<code><a href="../reference/gpu_gc.html">gpu_gc()</a></code> hands its memory back. What it costs is on very
+small tables: with 1,000 rows a call takes 0.007 to 0.03 ms (3-6%)
+longer than under the pool, and a join 0.11 ms (8%), while a call takes
+0.1 to 1.7 ms to begin with. A loop of many thousands of calls on small
+tables, on a card only cuplyr uses, is the one case where
+<code>"pool"</code> is worth trying.</li>
 <li>Use <code>"pool"</code> only when cuplyr is the card’s only user. It
 never gives memory back, not even after <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code>. Released
 cuplyr versions up to 0.1.1 used no resource, which is
@@ -345,9 +372,334 @@ much is held on the side.</li>
 <div class="section level2">
 <h2 id="measured-on-this-machine">Measured on this machine<a class="anchor" aria-label="anchor" href="#measured-on-this-machine"></a>
 </h2>
-<p>Measured on 2026-10-23 with cuplyr 0.1.1.9000 on an RTX 5070 (12 GB).
-Each number is the median of 3 fresh R processes per configuration. The
-table is static and nothing is timed when this vignette builds.</p>
+<p>Both measurements are static: nothing is timed when this vignette
+builds.</p>
+<div class="section level3">
+<h3 id="async-and-pool-2026-11-29">async and pool (2026-11-29)<a class="anchor" aria-label="anchor" href="#async-and-pool-2026-11-29"></a>
+</h3>
+<p>Measured on 2026-11-29 with cuplyr 0.2.0.9000 and RAPIDS 26.10, on an
+RTX 5070 (12 GB). Every configuration ran in its own fresh R process,
+because cuplyr picks its memory resource once per process. The two
+resources alternated in order from pair to pair (async first, then pool
+first, and so on), so a drift of the machine over the run doesn’t favour
+either one. Timings come from 6 processes per resource, memory from 2.
+Each process’s number is the median over 15 timed batches after a
+warm-up, with <code><a href="https://rdrr.io/r/base/gc.html" class="external-link">gc()</a></code> before and a GPU synchronisation after
+each batch. The tables give the median over processes with the range
+(<code>[min-max]</code>), and the async/pool ratio is computed within
+each pair, then summarised the same way. The 1,000-row verbs were timed
+in turns, one batch of each verb after another, so that drift is spread
+over all of them.</p>
+<p>To repeat it, start from a checkout of the cuplyr source (the
+<code>bench/</code> folder isn’t part of the installed package), with
+cuplyr loaded by <code>pkgload</code>. A full run takes about 15 minutes
+and starts one R process at a time. The header of
+<code>bench/memory-resource.R</code> lists the settings, for example
+<code>steps</code> to run only the small verbs, <code>"cuda"</code>
+among the <code>configs</code>, or <code>io = "suite"</code> for the
+heavier parquet step used below.</p>
+<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu">pkgload</span><span class="fu">::</span><span class="fu"><a href="https://pkgload.r-lib.org/reference/load_all.html" class="external-link">load_all</a></span><span class="op">(</span><span class="op">)</span>                      <span class="co"># the checkout, not an installed copy</span></span>
+<span><span class="va">MR</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>out_dir <span class="op">=</span> <span class="st">"memory-resource-out"</span><span class="op">)</span></span>
+<span><span class="kw"><a href="https://rdrr.io/r/base/source.html" class="external-link">source</a></span><span class="op">(</span><span class="st">"bench/memory-resource.R"</span><span class="op">)</span>        <span class="co"># runs every step, then prints the tables</span></span></code></pre></div>
+<p><strong>Small tables.</strong> Eager verbs on a 1,000-row table with
+three columns, in milliseconds per call (ratio is async/pool: above 1
+means the pool is faster):</p>
+<table class="table">
+<colgroup>
+<col width="25%">
+<col width="25%">
+<col width="25%">
+<col width="25%">
+</colgroup>
+<thead><tr class="header">
+<th>Verb</th>
+<th><code>async</code></th>
+<th><code>pool</code></th>
+<th>async / pool</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td><code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code></td>
+<td>0.406 [0.403-0.408]</td>
+<td>0.388 [0.385-0.419]</td>
+<td>1.05 [0.96-1.06]</td>
+</tr>
+<tr class="even">
+<td><code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate()</a></code></td>
+<td>0.444 [0.443-0.446]</td>
+<td>0.433 [0.430-0.475]</td>
+<td>1.03 [0.93-1.04]</td>
+</tr>
+<tr class="odd">
+<td><code><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange()</a></code></td>
+<td>0.134 [0.133-0.135]</td>
+<td>0.127 [0.126-0.143]</td>
+<td>1.05 [0.93-1.07]</td>
+</tr>
+<tr class="even">
+<td>grouped <code><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise()</a></code>
+</td>
+<td>0.447 [0.441-0.449]</td>
+<td>0.420 [0.416-0.456]</td>
+<td>1.06 [0.97-1.08]</td>
+</tr>
+<tr class="odd">
+<td><code><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select()</a></code></td>
+<td>0.109 [0.107-0.111]</td>
+<td>0.110 [0.108-0.114]</td>
+<td>1.00 [0.94-1.01]</td>
+</tr>
+<tr class="even">
+<td>
+<code><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">left_join()</a></code> to a 10-row table</td>
+<td>1.66 [1.66-1.68]</td>
+<td>1.55 [1.54-1.69]</td>
+<td>1.08 [0.98-1.08]</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Real sizes.</strong> Lazy pipelines and eager verbs on tables
+of 1e6 to 2.5e7 rows, in milliseconds per call:</p>
+<table class="table">
+<colgroup>
+<col width="25%">
+<col width="25%">
+<col width="25%">
+<col width="25%">
+</colgroup>
+<thead><tr class="header">
+<th>Workload</th>
+<th><code>async</code></th>
+<th><code>pool</code></th>
+<th>async / pool</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td>1e6-row lazy pipeline (<code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate()</a></code>,
+<code><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise()</a></code>,
+<code><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect()</a></code>)</td>
+<td>1.78 [1.76-2.25]</td>
+<td>1.74 [1.71-1.83]</td>
+<td>1.03 [1.00-1.23]</td>
+</tr>
+<tr class="even">
+<td>
+<code><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">inner_join()</a></code>, 1e7 rows by 1e6 keys</td>
+<td>37.2 [37.2-38.0]</td>
+<td>37.0 [36.9-37.0]</td>
+<td>1.01 [1.01-1.03]</td>
+</tr>
+<tr class="odd">
+<td>
+<code><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by()</a></code> and <code><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise()</a></code>, 1e7 rows into
+1e5 groups</td>
+<td>3.07 [3.06-3.53]</td>
+<td>3.03 [3.02-3.04]</td>
+<td>1.01 [1.01-1.16]</td>
+</tr>
+<tr class="even">
+<td>
+<code><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange()</a></code>, 1e7 rows</td>
+<td>21.6 [21.6-21.7]</td>
+<td>21.6 [21.6-21.7]</td>
+<td>1.00 [1.00-1.00]</td>
+</tr>
+<tr class="odd">
+<td>README workflow, 25M rows by 6 columns</td>
+<td>12.9 [12.8-14.0]</td>
+<td>12.8 [12.8-12.8]</td>
+<td>1.01 [1.00-1.09]</td>
+</tr>
+<tr class="even">
+<td>
+<code><a href="../reference/read_parquet_gpu.html">write_parquet_gpu()</a></code>, 1e7 rows by 3 columns</td>
+<td>101 [99.6-112]</td>
+<td>101 [99.8-102]</td>
+<td>1.00 [0.99-1.11]</td>
+</tr>
+<tr class="odd">
+<td>
+<code><a href="../reference/read_parquet_gpu.html">read_parquet_gpu()</a></code>, a file of the same shape, page
+cache warm</td>
+<td>24.2 [24.1-25.3]</td>
+<td>24.1 [24.0-24.2]</td>
+<td>1.01 [1.00-1.05]</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Memory.</strong> In megabytes, for one run of each workload
+(two processes per resource gave the same numbers to the megabyte).
+“Reserved” is what the resource holds from the device after the run,
+with the tables still held. “After <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code>” is the
+reservation once the tables are dropped and <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code> has
+run.</p>
+<table style="width:99%;" class="table">
+<colgroup>
+<col width="16%">
+<col width="16%">
+<col width="16%">
+<col width="16%">
+<col width="16%">
+<col width="16%">
+</colgroup>
+<thead><tr class="header">
+<th>Workload</th>
+<th>Peak in use</th>
+<th>Reserved, <code>async</code>
+</th>
+<th>Reserved, <code>pool</code>
+</th>
+<th>After <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code>, <code>async</code>
+</th>
+<th>After <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code>, <code>pool</code>
+</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td>1e6-row lazy pipeline</td>
+<td>63</td>
+<td>67</td>
+<td>1,074</td>
+<td>0</td>
+<td>1,074</td>
+</tr>
+<tr class="even">
+<td>
+<code><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by()</a></code> and <code><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise()</a></code>, 1e7 rows</td>
+<td>480</td>
+<td>503</td>
+<td>1,074</td>
+<td>0</td>
+<td>1,074</td>
+</tr>
+<tr class="odd">
+<td>
+<code><a href="https://dplyr.tidyverse.org/reference/mutate-joins.html" class="external-link">inner_join()</a></code>, 1e7 by 1e6</td>
+<td>792</td>
+<td>839</td>
+<td>1,074</td>
+<td>0</td>
+<td>1,074</td>
+</tr>
+<tr class="even">
+<td>
+<code><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange()</a></code>, 1e7 rows</td>
+<td>804</td>
+<td>805</td>
+<td>1,074</td>
+<td>0</td>
+<td>1,074</td>
+</tr>
+<tr class="odd">
+<td>
+<code><a href="../reference/read_parquet_gpu.html">read_parquet_gpu()</a></code>, 1e7 rows</td>
+<td>633</td>
+<td>705</td>
+<td>1,074</td>
+<td>0</td>
+<td>1,074</td>
+</tr>
+<tr class="even">
+<td>
+<code><a href="../reference/read_parquet_gpu.html">write_parquet_gpu()</a></code>, 1e7 rows</td>
+<td>633</td>
+<td>705</td>
+<td>1,074</td>
+<td>0</td>
+<td>1,074</td>
+</tr>
+<tr class="odd">
+<td>README workflow, 25M rows</td>
+<td>2,500</td>
+<td>2,550</td>
+<td>4,295</td>
+<td>0</td>
+<td>4,295</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Fragmentation.</strong> Twelve tables of alternating size
+(six of 64 MB, six of 192 MB) are allocated, then enough filler that
+less than the request is left never handed out (7.5 MB under
+<code>async</code>, 163 MB under <code>pool</code>). The six 64 MB
+tables are dropped. That leaves 384 MB free, in the pool as six holes of
+64 MB, each between live tables (where CUDA places them under
+<code>async</code> can’t be seen). Then one 192 MB table is allocated.
+Under <code>async</code> the reservation was 1,544 MB before the request
+and 1,544 MB after: the free memory was reused. Under <code>pool</code>
+it was 2,147 MB before and 4,295 MB after: no hole could take 192 MB, so
+the pool doubled, although 547 MB inside it were free.</p>
+<p>What the tables say:</p>
+<ul>
+<li>
+<strong>Small tables.</strong> <code>async</code> takes 0.007 to
+0.03 ms more per call than the pool on <code><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange()</a></code>,
+<code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/filter.html" class="external-link">filter()</a></code> and grouped
+<code><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise()</a></code>, which is 3-6% of a call of 0.13 to 0.45 ms,
+and 0.11 ms (8%) more on the join. <code><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select()</a></code> copies no data
+and ties. The ratios in the table are medians over six pairs; a range
+that reaches below 1 comes from a single pair in which the pool’s
+process was slower than its other five. The same ratios hold with
+libcudf’s stream-pool switch on or off (last bullet).</li>
+<li>
+<strong>Real sizes.</strong> From 1e6 rows up <code>async</code> was
+slower than the pool in all six pairs on five of the seven workloads, by
+0.5-3% in the median pair (the pipeline 3%, group-by 1.5%, the join, the
+README workflow and the parquet read under 1%); <code><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange()</a></code>
+and the parquet write tied. The gap is consistent but far below the 5%
+that would have made the pool the better default. A call takes 1.8 to
+100 ms here, so 0.01 to 0.1 ms of allocation cost hardly shows.</li>
+<li>
+<strong>Reservation.</strong> Both resources start with a
+reservation of 1 GiB (<code>cuplyr.pool_initial</code>). The
+<code>async</code> numbers are after <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code> trimmed that
+initial reservation, so they show what a workload needed: its peak plus
+up to about 70 MB. The pool keeps its first 1 GiB for the whole session
+and grows by doubling when a workload needs more: the README workflow,
+with a peak of 2.5 GB, took it to 4.3 GB. <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code> gave
+back everything <code>async</code> held and nothing of the pool.</li>
+<li>
+<strong>Fragmentation.</strong> In this one deliberate pattern the
+pool took 2.1 GB more from the device to place a 192 MB table and
+<code>async</code> took nothing. It shows that the pool can grow while
+memory is free, not how often that happens.</li>
+<li>
+<strong>Streams.</strong> cuplyr sets
+<code>LIBCUDF_USE_DEBUG_STREAM_POOL</code> when it loads, so that
+libcudf runs parquet IO on the default stream instead of forking
+streams. On RAPIDS 25.12, which cuplyr no longer supports, a probe
+without the switch had found <code>async</code> verbs 1-8% slower after
+cuplyr’s main parquet test file (<code>test-io-parquet.R</code>) than
+before it. With RAPIDS 26.10 the six verbs were timed fresh and again
+after parquet IO in each process, with the switch on (the default) and
+off, in the same pairs of processes. After one write and one read of 1e6
+rows no verb’s median moved by more than about 1%, under either
+resource, switch on or off. The heavier step was cuplyr’s parquet test
+files, run in the process (106 tests, which take it from 6 to 16 threads
+whichever way the switch is set; 4 pairs). With the switch off, as in
+the older probe, <code>async</code> verbs were then 4-5% slower than
+fresh (<code><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select()</a></code> 2%). With it on they were 2-4% slower
+(<code><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select()</a></code> 1%), and the pool’s verbs 2-3%
+(<code><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select()</a></code> 0%), so most of that rise doesn’t come from
+forked streams. Whether it is new in 26.10 or comes from the heavier
+step (the older probe ran only <code>test-io-parquet.R</code>) this
+measurement can’t tell. What the switch itself is worth is the quotient
+of the two settings’ slowdowns within a pair: turning it off cost
+<code>async</code> a further 0.5-1.5% in the median pair (single pairs
+from 3% faster to 3% slower) and the pool 0-1%. In every pair the
+processes with the switch on ran before those with it off, so this small
+difference is also tied to run order. cuplyr keeps setting the
+switch.</li>
+</ul>
+</div>
+<div class="section level3">
+<h3 id="async-pool-and-cuda-2026-10-23">async, pool and cuda (2026-10-23)<a class="anchor" aria-label="anchor" href="#async-pool-and-cuda-2026-10-23"></a>
+</h3>
+<p>The first measurement, taken on 2026-10-23 with cuplyr 0.1.1.9000 on
+the same card and RAPIDS 25.12, which cuplyr no longer supports. It also
+covers <code>cuda</code> and a release threshold of 0. Each number is
+the median of 3 fresh R processes per configuration.</p>
 <p>The columns are <code>async</code> as shipped, <code>async</code>
 with <code>cuplyr.release_threshold = 0</code>, <code>pool</code>, and
 <code>cuda</code>. Per-call time is the median over batches of calls
@@ -445,9 +797,12 @@ point taken after <code><a href="../reference/gpu_gc.html">gpu_gc()</a></code> a
 </tbody>
 </table>
 <ul>
-<li>Default <code>async</code> and <code>pool</code> run at the same
-speed. Plain <code>cuda</code> is slower at 1e6 rows (4.1 ms) and about
-25% slower on the 25M-row workflow (18.0 ms).</li>
+<li>Default <code>async</code> and <code>pool</code> were within 1% of
+each other on the small mutate (0.85 and 0.84 ms) and tied on the two
+larger workloads; three processes can’t resolve the 3-6% (8% on the
+join, <code><a href="https://dplyr.tidyverse.org/reference/select.html" class="external-link">select()</a></code> tying) that the newer measurement above
+finds on small tables. Plain <code>cuda</code> is slower at 1e6 rows
+(4.1 ms) and about 25% slower on the 25M-row workflow (18.0 ms).</li>
 <li>
 <code>async</code> with <code>release_threshold = 0</code> keeps
 nothing after a synchronisation, but every call allocates from the
@@ -472,7 +827,7 @@ each in a fresh session started with
 <code>CUPLYR_MEMORY_RESOURCE=pool</code>, or
 <code>CUPLYR_MEMORY_POOL=0</code>, and take the median of a few
 runs.</p>
-<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://github.com/bbtheo/cuplyr" class="external-link">cuplyr</a></span><span class="op">)</span></span>
 <span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span>
 <span></span>
@@ -540,6 +895,7 @@ runs.</p>
 <span><span class="op">}</span></span>
 <span><span class="fu">held</span><span class="op">(</span><span class="fl">1.25e8</span><span class="op">)</span></span>
 <span><span class="fu">held</span><span class="op">(</span><span class="fl">3.75e8</span><span class="op">)</span></span></code></pre></div>
+</div>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

@@ -8,10 +8,11 @@ extension-contract generic for `tbl_gpu`. Unlike
 expressions) – a `NULL` entry removes that column, a non-`NULL` entry
 adds or replaces it (recycled to `nrow(data)` via
 [`vctrs::vec_recycle_common()`](https://vctrs.r-lib.org/reference/vec_recycle.html),
-matching `dplyr:::dplyr_col_modify.data.frame()`'s own recycling
-contract, including its error class on a size mismatch). Existing
-columns being replaced stay at their original position; genuinely new
-columns are appended at the end – matching dplyr's own contract exactly.
+matching dplyr's internal `dplyr_col_modify.data.frame()`'s own
+recycling contract, including its error class on a size mismatch).
+Existing columns being replaced stay at their original position;
+genuinely new columns are appended at the end – matching dplyr's own
+contract exactly.
 
 ## Usage
 

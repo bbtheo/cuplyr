@@ -8,7 +8,12 @@ falls back. `which=` maps to `cudf::strings::side_type`
 [`pmatch()`](https://rdrr.io/r/base/pmatch.html) against the 3 full
 names (real [`trimws()`](https://rdrr.io/r/base/trimws.html) uses
 [`match.arg()`](https://rdrr.io/r/base/match.arg.html) internally, which
-also accepts an unambiguous partial match like `"l"`).
+also accepts an unambiguous partial match like `"l"`). `which=` must be
+one string, or the whole `c("both", "left", "right")`
+([`match.arg()`](https://rdrr.io/r/base/match.arg.html)'s default,
+"both"); any other vector is
+[`match.arg()`](https://rdrr.io/r/base/match.arg.html)'s error, so it
+falls back.
 
 ## Usage
 

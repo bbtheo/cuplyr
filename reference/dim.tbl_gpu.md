@@ -33,8 +33,6 @@ zero-column table whose row count was never recorded.
 ## Examples
 
 ``` r
-if (has_gpu()) {
-  dim(tbl_gpu(mtcars))
-}
+dim(tbl_gpu(mtcars))
 #> [1] 32 11
 ```

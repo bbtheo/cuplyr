@@ -31,8 +31,7 @@ propagate_groups(node, groups, schema)
 
 - schema:
 
-  The node's output schema (post-op), as from
-  [`infer_schema()`](https://bbtheo.github.io/cuplyr/reference/infer_schema.md)
+  The node's output schema (post-op), as from `node_schema()`
 
 ## Value
 

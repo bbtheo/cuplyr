@@ -1,5 +1,626 @@
 # Changelog
 
+## cuplyr (development version)
+
+- [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html),
+  grouped
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html)
+  and [`count()`](https://dplyr.tidyverse.org/reference/count.html),
+  window functions in
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) and
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html),
+  [`distinct()`](https://dplyr.tidyverse.org/reference/distinct.html)
+  and
+  [`n_distinct()`](https://dplyr.tidyverse.org/reference/n_distinct.html)
+  in an ungrouped
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html)
+  skip work when the rows are already in the order they need, for
+  example right after
+  [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html) or
+  on data that arrives sorted. At 1e7 rows with integer keys:
+  [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html) 6x,
+  [`n_distinct()`](https://dplyr.tidyverse.org/reference/n_distinct.html)
+  13x,
+  [`distinct()`](https://dplyr.tidyverse.org/reference/distinct.html)
+  2x, window functions 1.9x and grouped
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html)
+  1.6x faster, and
+  [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html) on a
+  sorted string key about 100x. The check runs on the GPU each time, so
+  nothing depends on a stored “sorted” flag, and only for tables above a
+  size set per operation (10,000 to 4 million rows); on unsorted data it
+  adds about 0.05 ms. Joins and
+  [`distinct()`](https://dplyr.tidyverse.org/reference/distinct.html) on
+  string keys keep their current route, which measured faster
+  ([\#16](https://github.com/bbtheo/cuplyr/issues/16)).
+
+- [`install_cuplyr()`](https://bbtheo.github.io/cuplyr/reference/install_cuplyr.md)
+  is deprecated and will be removed in 0.4.0. Use
+  `install.packages("cuplyr")` and then
+  [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md).
+  [`install_cuplyr()`](https://bbtheo.github.io/cuplyr/reference/install_cuplyr.md)’s
+  `method` and `configure_args` arguments are replaced by
+  `cuplyr_install(source = TRUE, prefix = ...)`. `repo` and `ref` have
+  no counterpart: install the version of the package you want and run
+  [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md).
+  A call warns once, naming the argument when it is one of those four
+  ([\#184](https://github.com/bbtheo/cuplyr/issues/184)).
+
+- [`detect_environment()`](https://bbtheo.github.io/cuplyr/reference/detect_environment.md)
+  and
+  [`diagnose_loader()`](https://bbtheo.github.io/cuplyr/reference/diagnose_loader.md)
+  are deprecated and will be removed in 0.4.0.
+  [`diagnose_loader()`](https://bbtheo.github.io/cuplyr/reference/diagnose_loader.md)
+  is replaced by
+  [`cuplyr_backend_info()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  (it did not see a source build, the downloaded runtime or
+  `CUPLYR_BINDING`);
+  [`detect_environment()`](https://bbtheo.github.io/cuplyr/reference/detect_environment.md)
+  has no replacement
+  ([\#184](https://github.com/bbtheo/cuplyr/issues/184)).
+
+- `install.sh` prints a deprecation notice on stderr and will be removed
+  in 0.4.0.
+  [`verify_installation()`](https://bbtheo.github.io/cuplyr/reference/verify_installation.md)
+  no longer sets `LD_LIBRARY_PATH` on Colab and cloud GPUs, which had no
+  effect after the process started, and
+  [`check_deps()`](https://bbtheo.github.io/cuplyr/reference/check_deps.md)
+  and
+  [`verify_installation()`](https://bbtheo.github.io/cuplyr/reference/verify_installation.md)
+  point to
+  [`?cuplyr_install`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+  ([\#184](https://github.com/bbtheo/cuplyr/issues/184)).
+
+- New article
+  [`vignette("installation")`](https://bbtheo.github.io/cuplyr/articles/installation.md):
+  the requirements,
+  [`install.packages()`](https://rdrr.io/r/utils/install.packages.html)
+  followed by
+  [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md),
+  the cache and mirror settings, managing the runtime, the conda and
+  source-build alternatives, and what each loader error means. The
+  README and the getting-started vignette now lead with the same route
+  ([\#184](https://github.com/bbtheo/cuplyr/issues/184)).
+
+- A verb,
+  [`compute()`](https://dplyr.tidyverse.org/reference/compute.html),
+  [`collect()`](https://dplyr.tidyverse.org/reference/compute.html) or
+  [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
+  that hits a CUDA error leaving the GPU unusable for the rest of the R
+  session (an illegal memory access, a kernel launch failure) now raises
+  `cuplyr_error_gpu_fatal` at once, with a message that names the CUDA
+  error and says to restart R. Before, that error and every later GPU
+  step were reported as running out of memory: cuplyr ran
+  [`gc()`](https://rdrr.io/r/base/gc.html) and
+  [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md),
+  retried, and advised freeing tables, and
+  [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
+  called the file invalid
+  ([\#245](https://github.com/bbtheo/cuplyr/issues/245)).
+
+- `cuplyr_install(source = TRUE, prefix = )` builds the GPU binding on
+  your machine from the sources that ship with cuplyr, against the
+  RAPIDS headers and libraries of a conda or pixi environment (`prefix`,
+  by default the active conda environment). It needs a compiler and
+  `make` and downloads nothing, so it is the way to use cuplyr with an R
+  version or Linux platform that has no prebuilt binding. The build is
+  checked like a download (a test load in a separate R process and the
+  routines against what cuplyr expects), kept in the cache, and loaded
+  after a binding shipped in the package and before the managed runtime
+  (`cuplyr_backend_info()$binding_source` is `"source"`;
+  `source_build_path` and `source_build_prefix` say where it is and what
+  it was built against).
+  [`cuplyr_cache_clean()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  removes builds for sources no installed cuplyr has, also on a platform
+  with no managed runtime. On Colab and cloud GPUs, the check after
+  [`install_cuplyr()`](https://bbtheo.github.io/cuplyr/reference/install_cuplyr.md)
+  looks at the binding the install just wrote. The conda package’s test
+  now checks that the package loads its own binding.
+  `install_cuplyr(method = "conda")`,
+  `install_cuplyr(method = "system")` and `install.sh` build the binding
+  in `inst/binding` again, which they stopped doing when the C++ moved
+  there ([\#183](https://github.com/bbtheo/cuplyr/issues/183)).
+
+- [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+  is the installer for the runtime that cuplyr will run on without conda
+  or a compiler. It downloads the RAPIDS and CUDA libraries (the PyPI
+  wheels pinned in the package’s lockfiles) and a prebuilt binding,
+  checks every file against its pinned size and sha256, relinks the
+  libraries with patchelf and test-loads them in a separate R process
+  before they count as installed. An interrupted or failed install
+  leaves nothing behind that does, and two installs at once wait for
+  each other. It installs into `CUPLYR_CACHE_DIR` (default
+  `tools::R_user_dir("cuplyr", "cache")`), can fetch from a `https://`
+  or `file://` mirror (`CUPLYR_BACKEND_MIRROR`), and downloads only when
+  you call it, never when cuplyr is loaded, installed or checked.
+  [`cuplyr_backend_info()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  shows what is pinned and installed,
+  [`cuplyr_runtime_audit()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  re-checks the installed files against the inventory written at install
+  time, and
+  [`cuplyr_cache_clean()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  removes what no cuplyr installation uses. No prebuilt binding is
+  published yet ([\#181](https://github.com/bbtheo/cuplyr/issues/181)),
+  so for now
+  [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+  stops at “no prebuilt cuplyr binding is published”
+  ([\#179](https://github.com/bbtheo/cuplyr/issues/179)).
+
+- [`cuplyr_backend_info()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  and
+  [`has_gpu()`](https://bbtheo.github.io/cuplyr/reference/has_gpu.md):
+  cuplyr now loads its GPU backend on first use, not when the package
+  loads. The first call that needs the GPU
+  ([`library(cuplyr)`](https://github.com/bbtheo/cuplyr) is one) loads
+  the first complete binding of `CUPLYR_BINDING`, the one shipped in the
+  package, or the managed runtime that
+  [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+  installed; loading the package itself loads no native code and creates
+  nothing. Each way it can fail is an error that names the fix: the
+  runtime is not installed (run
+  [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md),
+  with the download size), no binding for this R version or platform, no
+  NVIDIA driver or one too old for CUDA 13 (with the CUDA version it
+  supports), a damaged file
+  ([`cuplyr_runtime_audit()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md),
+  then `cuplyr_install(reinstall = TRUE)`), a system library older than
+  the binding needs, or another libcudf in the process.
+  [`has_gpu()`](https://bbtheo.github.io/cuplyr/reference/has_gpu.md) is
+  `FALSE` without a message in each case, and a runtime installed during
+  the session is found by the next call.
+  [`cuplyr_backend_info()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_backend_info.md)
+  reports `binding_source` and `binding_error`, and
+  [`check_deps()`](https://bbtheo.github.io/cuplyr/reference/check_deps.md),
+  [`verify_installation()`](https://bbtheo.github.io/cuplyr/reference/verify_installation.md)
+  and
+  [`diagnostics()`](https://bbtheo.github.io/cuplyr/reference/diagnostics.md)
+  say which binding was chosen and why; on the managed runtime they give
+  its libcudf version, and
+  [`check_deps()`](https://bbtheo.github.io/cuplyr/reference/check_deps.md)
+  no longer asks for a CUDA toolkit. Without a backend,
+  [`show_gpu()`](https://bbtheo.github.io/cuplyr/reference/show_gpu.md)
+  and
+  [`gpu_details()`](https://bbtheo.github.io/cuplyr/reference/gpu_details.md)
+  (`backend_error`) give the loader’s reason
+  ([\#180](https://github.com/bbtheo/cuplyr/issues/180)).
+
+- [`read_csv_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_csv_gpu.md)
+  is new: it reads a CSV file on the GPU, eagerly or as a lazy scan that
+  a later
+  [`select()`](https://dplyr.tidyverse.org/reference/select.html) or
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html)
+  prunes to the columns it uses
+  ([`explain()`](https://dplyr.tidyverse.org/reference/explain.html)
+  shows `csv scan:`). For most well-formed files it gives the columns
+  and values of
+  [`readr::read_csv()`](https://readr.tidyverse.org/reference/read_delim.html):
+  the column types are guessed from the rows readr samples,
+  `col_types =` declares types by R type name, and `col_names`, `skip`,
+  `n_max`, `delim`, `quote`, `na` and `decimal_mark` work as in readr,
+  with doubles that have readr’s bits. A value that is not of its
+  column’s type is `NA` with a `cuplyr_warning_csv_parse` warning. A
+  lazy table has no reader filter, one file is read per call, and a
+  column readr guesses as `number` or `time` is `character`. How a file
+  that is not well-formed reads, the few well-formed values that read
+  differently (such as `"Yes"`, a quoted word followed by a space, which
+  reads as `Yes`), and the other differences from readr are in
+  [`?read_csv_gpu`](https://bbtheo.github.io/cuplyr/reference/read_csv_gpu.md)
+  ([\#226](https://github.com/bbtheo/cuplyr/issues/226)).
+
+- The C++ is no longer compiled when the package is installed. The
+  package is pure R (`NeedsCompilation: no`, so it installs without a
+  compiler, CUDA or libcudf), and the GPU code is a separate library,
+  `cuplyr.so`, built from `inst/binding/` and loaded at the first GPU
+  call ([\#180](https://github.com/bbtheo/cuplyr/issues/180)). Without
+  it the package still loads and
+  [`has_gpu()`](https://bbtheo.github.io/cuplyr/reference/has_gpu.md) is
+  `FALSE`, and a call that needs the GPU says that the binding is
+  missing and what to do. For development, `CUPLYR_BINDING` names the
+  library to load, and a library whose routines don’t match the
+  package’s list of them is refused with the differing routines named.
+  `install_cuplyr(method = "conda")`,
+  `install_cuplyr(method = "system")` and
+  `install.sh --method=conda|system` run `./configure` at the top of the
+  source tree, which no longer exists, so they fail until the new
+  installers arrive
+  ([\#183](https://github.com/bbtheo/cuplyr/issues/183),
+  [\#184](https://github.com/bbtheo/cuplyr/issues/184)). The pixi route
+  of `install.sh` and `pixi run install` still work
+  ([\#178](https://github.com/bbtheo/cuplyr/issues/178)).
+
+- [`grepl()`](https://rdrr.io/r/base/grep.html),
+  [`sub()`](https://rdrr.io/r/base/grep.html),
+  [`gsub()`](https://rdrr.io/r/base/grep.html),
+  [`trimws()`](https://rdrr.io/r/base/trimws.html),
+  [`substr()`](https://rdrr.io/r/base/substr.html),
+  [`nchar()`](https://rdrr.io/r/base/nchar.html),
+  [`startsWith()`](https://rdrr.io/r/base/startsWith.html),
+  [`endsWith()`](https://rdrr.io/r/base/startsWith.html),
+  [`lag()`](https://dplyr.tidyverse.org/reference/lead-lag.html),
+  [`lead()`](https://dplyr.tidyverse.org/reference/lead-lag.html),
+  [`nth()`](https://dplyr.tidyverse.org/reference/nth.html),
+  [`ntile()`](https://dplyr.tidyverse.org/reference/ntile.html), the
+  rolling-window functions and
+  [`slice()`](https://dplyr.tidyverse.org/reference/slice.html) give
+  dplyr’s result when an argument that sets how they work (`pattern`,
+  `replacement`, `which`, `start`, `n`, `default`, …) reads a column
+  named like an environment variable: such a call now runs through
+  dplyr, which reads the column, instead of using the variable.
+  `.env$name` in these arguments now stays on the GPU and reads the
+  variable. `trimws(which = )` with a vector that is not one string or
+  `c("both", "left", "right")` raises dplyr’s error instead of using its
+  first element ([\#223](https://github.com/bbtheo/cuplyr/issues/223)).
+
+- `second()` from lubridate on a POSIXct column gives lubridate’s value:
+  a double that keeps the fractional seconds (`59.25`, not `59L`), also
+  before 1970; on a Date it is a double `0`
+  ([\#197](https://github.com/bbtheo/cuplyr/issues/197)).
+
+- [`inner_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html),
+  [`left_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html)
+  and
+  [`right_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html)
+  of lazy tables now move the conditions of a
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) after
+  them into the join’s inputs with the default `relationship`, a stated
+  `relationship` and `unmatched = "error"`, where before only
+  `relationship = "many-to-many"` did, so
+  [`explain()`](https://dplyr.tidyverse.org/reference/explain.html)
+  shows them at the inputs and a parquet input skips the rows dropped by
+  the conditions its reader can apply. dplyr’s many-to-many warning and
+  its `relationship` and `unmatched` errors are unchanged (same text,
+  row numbers and class): they are checked on the join keys of the
+  unfiltered inputs, as dplyr does, and
+  [`explain()`](https://dplyr.tidyverse.org/reference/explain.html)
+  marks the join with a `check:` line. A join with a stated
+  `relationship` or `unmatched = "error"` stays in the lazy plan and
+  raises its error at
+  [`collect()`](https://dplyr.tidyverse.org/reference/compute.html) or
+  [`compute()`](https://dplyr.tidyverse.org/reference/compute.html).
+  Conditions stay above the join when the input they would move into is
+  not a plain table or parquet read with
+  [`select()`](https://dplyr.tidyverse.org/reference/select.html),
+  [`rename()`](https://dplyr.tidyverse.org/reference/rename.html),
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) and
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) steps
+  (an [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html),
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html),
+  [`distinct()`](https://dplyr.tidyverse.org/reference/distinct.html),
+  [`slice()`](https://dplyr.tidyverse.org/reference/slice.html), a
+  window step or another join). Nothing moves below a `by = character()`
+  join with a stated check, which still raises at the verb
+  ([\#112](https://github.com/bbtheo/cuplyr/issues/112)).
+
+- [`bind_rows()`](https://bbtheo.github.io/cuplyr/reference/bind_rows.md),
+  the set operations
+  ([`union_all()`](https://dplyr.tidyverse.org/reference/setops.html),
+  [`union()`](https://generics.r-lib.org/reference/setops.html),
+  [`intersect()`](https://generics.r-lib.org/reference/setops.html),
+  [`setdiff()`](https://generics.r-lib.org/reference/setops.html),
+  [`symdiff()`](https://dplyr.tidyverse.org/reference/setops.html),
+  [`setequal()`](https://generics.r-lib.org/reference/setops.html)) and
+  the joins that combine a `Date` with a `POSIXct` give `NA` for a
+  `Date` before the year 0 or after 9999, as dplyr does, instead of a
+  wrapped or out-of-range date-time
+  ([\#133](https://github.com/bbtheo/cuplyr/issues/133)).
+
+- [`inner_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html)
+  and the other joins with a non-equi condition (`>=`, `<=`,
+  [`between()`](https://dplyr.tidyverse.org/reference/between.html),
+  [`within()`](https://rdrr.io/r/base/with.html), `overlaps()`) match a
+  `NaN` key to a `NaN` key under `na_matches = "na"`, as dplyr does;
+  they never matched a `NaN` key
+  ([\#67](https://github.com/bbtheo/cuplyr/issues/67)).
+
+- `!`, `&` and `|` on a double read `NaN` as `NA`, as base R does
+  (`!NaN` is `NA`, `NaN & TRUE` is `NA`), for a column and for a `NaN`
+  computed in the expression
+  ([\#67](https://github.com/bbtheo/cuplyr/issues/67)).
+
+- [`sum()`](https://rdrr.io/r/base/sum.html) and
+  [`mean()`](https://rdrr.io/r/base/mean.html) of doubles in
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html)
+  and in [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html)
+  no longer give `Inf` (or `NaN`) when a partial sum overflows but the
+  result fits, as in `mean(c(1e308, 1e308))`. A double
+  [`sum()`](https://rdrr.io/r/base/sum.html) or
+  [`mean()`](https://rdrr.io/r/base/mean.html) can still differ from
+  base R in the last bits of the largest values added, and the sign of a
+  zero from [`min()`](https://rdrr.io/r/base/Extremes.html),
+  [`max()`](https://rdrr.io/r/base/Extremes.html) or
+  [`median()`](https://rdrr.io/r/stats/median.html) can differ;
+  [`sd()`](https://rdrr.io/r/stats/sd.html),
+  [`var()`](https://rdrr.io/r/stats/cor.html),
+  [`cumsum()`](https://rdrr.io/r/base/cumsum.html),
+  [`cummean()`](https://dplyr.tidyverse.org/reference/cumall.html),
+  [`roll_sum()`](https://bbtheo.github.io/cuplyr/reference/roll.md),
+  [`roll_mean()`](https://bbtheo.github.io/cuplyr/reference/roll.md) and
+  rowwise sums near the double limit can still overflow
+  ([\#67](https://github.com/bbtheo/cuplyr/issues/67)).
+
+- `^` in
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html),
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) and
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html)
+  now follows R’s rules for its special values: `x^0` and `1^y` are 1
+  for any `x` and `y` (`NA` and `NaN` included), `x^2` is `x * x`, a
+  `-0` base is a `0` base, and a negative base with an infinite exponent
+  or a `-Inf` base with a fractional exponent is `NaN`. A power around a
+  reducer (`summarise(m = mean(x)^0.5)`) runs on the GPU instead of
+  falling back to dplyr. The last bit of a finite power can differ from
+  R’s, which computes it in extended precision: `x^0.5` and `x^-1` are
+  `sqrt(x)` and `1 / x`, correctly rounded
+  ([\#123](https://github.com/bbtheo/cuplyr/issues/123)).
+
+- [`inner_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html)
+  and the other joins of a lazy table with itself (or of a table joined
+  again further up the plan) run the shared steps once at
+  [`collect()`](https://dplyr.tidyverse.org/reference/compute.html) or
+  [`compute()`](https://dplyr.tidyverse.org/reference/compute.html), as
+  dplyr evaluates a table once, so a warning of such a step, like an
+  integer overflow in
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html), comes
+  once. A lazy
+  [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
+  table joined with itself is read once; if every use filters it with a
+  condition the reader can apply and none reads a DECIMAL or nanosecond
+  timestamp column, each use reads the file with its own filter instead.
+  Pipelines written separately stay two evaluations, as in dplyr. Steps
+  that cuplyr runs when a verb is called, before
+  [`collect()`](https://dplyr.tidyverse.org/reference/compute.html), can
+  still run twice: for example the input of a step that runs on the CPU,
+  of
+  [`nest_join()`](https://dplyr.tidyverse.org/reference/nest_join.html)
+  when `y` is built from `x`, or of
+  [`semi_join()`](https://dplyr.tidyverse.org/reference/filter-joins.html)
+  on a grouped table with `.drop = FALSE`, and a table given twice to a
+  set operation, `rows_*()`,
+  [`bind_rows()`](https://bbtheo.github.io/cuplyr/reference/bind_rows.md)
+  or
+  [`bind_cols()`](https://bbtheo.github.io/cuplyr/reference/bind_cols.md).
+  Results are unchanged
+  ([\#110](https://github.com/bbtheo/cuplyr/issues/110)).
+
+- [`case_when()`](https://dplyr.tidyverse.org/reference/case-and-replace-when.html)
+  with a bare `NA` or other one-value condition (`NA ~ x`, `TRUE ~ x`)
+  now gives dplyr’s result and its size-1 deprecation warning, and a
+  condition that isn’t logical gives dplyr’s error.
+  [`if_else()`](https://dplyr.tidyverse.org/reference/if_else.html),
+  [`case_when()`](https://dplyr.tidyverse.org/reference/case-and-replace-when.html)
+  and
+  [`coalesce()`](https://dplyr.tidyverse.org/reference/coalesce.html)
+  values that can’t be combined (a character with a number, …) give
+  vctrs’ own error (same class, message and call), eager and lazy.
+  Before, a bare `NA` condition, a non-logical condition and values that
+  can’t be combined gave cuplyr’s own errors, and other one-value
+  conditions ran without dplyr’s warning. A
+  [`case_when()`](https://dplyr.tidyverse.org/reference/case-and-replace-when.html)
+  whose conditions all have one value and whose `.default` is
+  column-sized (a grouped
+  `case_when(n() == 1 ~ "single", .default = a)`) gives dplyr’s
+  recycling error where it used to return a value
+  ([\#140](https://github.com/bbtheo/cuplyr/issues/140)).
+
+- `if_else(l, NA, NA)` and `case_when(l ~ NA)` are logical, as in dplyr,
+  so [`filter()`](https://dplyr.tidyverse.org/reference/filter.html)
+  accepts them and keeps no row
+  ([\#215](https://github.com/bbtheo/cuplyr/issues/215)).
+
+- [`write_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
+  writes the table in slices of whole row groups instead of encoding it
+  all at once, so the GPU memory a write needs beyond the table is a
+  multiple of one slice (a few hundred megabytes of table data) rather
+  than of the whole table: about twice the slice with snappy, four to
+  five times with zstd at the default slice size. One row group is the
+  smallest slice, so only a table with more rows than one row group (1e6
+  by default) saves memory; factor columns are still decoded to strings
+  for the whole table first. A wide table that ran the card out of
+  memory when written with zstd now writes. The row groups, row counts,
+  statistics, schema and footer metadata are those of a single write;
+  the page boundaries of a string column can differ
+  ([\#34](https://github.com/bbtheo/cuplyr/issues/34)).
+
+- [`write_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
+  refuses a `row_group_size` above the largest integer
+  (`.Machine$integer.max`) with a `cuplyr_error_parquet` instead of
+  writing row groups of the default size after a coercion warning
+  ([\#34](https://github.com/bbtheo/cuplyr/issues/34)).
+
+- [`filter()`](https://dplyr.tidyverse.org/reference/filter.html),
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html),
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html),
+  [`count()`](https://dplyr.tidyverse.org/reference/count.html) and
+  other verbs spend less time in R on each call. On a 1,000-row table,
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) takes
+  about 11% less time,
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) 19%
+  and a grouped
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html)
+  8%; a lazy chain of
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html),
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html),
+  [`group_by()`](https://dplyr.tidyverse.org/reference/group_by.html),
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html),
+  [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html) and
+  [`collect()`](https://dplyr.tidyverse.org/reference/compute.html)
+  takes 16% less, part of it from the faster
+  [`collect()`](https://dplyr.tidyverse.org/reference/compute.html)
+  ([\#8](https://github.com/bbtheo/cuplyr/issues/8)). `+`, `-`, `*`, `/`
+  and comparisons of integer and double columns and numbers are parsed
+  in one pass,
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html)
+  takes a shorter path for
+  [`n()`](https://dplyr.tidyverse.org/reference/context.html) and
+  summaries like `mean(x)`, and each verb finds more cheaply the call
+  whose return frees its temporary GPU memory. Results, warnings and
+  errors are unchanged
+  ([\#126](https://github.com/bbtheo/cuplyr/issues/126)).
+
+- A [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) on a
+  lazy
+  [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
+  table no longer repeats on the GPU the conditions it gave to the
+  parquet reader: `filter(x > 1000L, y == 3.5)` checks `x > 1000L` only
+  while reading, and
+  [`explain()`](https://dplyr.tidyverse.org/reference/explain.html)
+  shows each condition once
+  ([\#109](https://github.com/bbtheo/cuplyr/issues/109)).
+
+- [`paste0()`](https://rdrr.io/r/base/paste.html) on a GPU table pastes
+  a named `sep =` as one more value, as R does, instead of using it as a
+  separator. [`paste()`](https://rdrr.io/r/base/paste.html) and
+  [`paste0()`](https://rdrr.io/r/base/paste.html) of a single value no
+  longer fail. [`paste()`](https://rdrr.io/r/base/paste.html) reads a
+  `sep` column before an environment variable of the same name, and a
+  `recycle0` given as a string is left to R instead of being pasted as a
+  value. `recycle0 = FALSE`, written or held in a variable, now stays on
+  the GPU ([\#139](https://github.com/bbtheo/cuplyr/issues/139)).
+
+- [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
+  checks the statistics in a file’s footer before it uses them to skip
+  row groups for a filter. A column whose statistics are malformed (a
+  minimum or maximum of the wrong width, a minimum above its maximum, or
+  a null count below zero, above the row group’s number of values, or
+  saying “all missing” next to a minimum or maximum), or whose type
+  annotation doesn’t fit the way its values are stored, is filtered
+  after the read instead, so the rows are the file’s rows and the
+  session no longer crashes, fails the read or loses them; the other
+  columns of the same file still skip row groups. Doubles and strings
+  still never skip row groups
+  ([\#33](https://github.com/bbtheo/cuplyr/issues/33)).
+
+- [`infer_schema()`](https://bbtheo.github.io/cuplyr/reference/infer_schema.md)
+  is deprecated. It reads a table’s internal query plan and was not
+  meant to be exported; it still works, with a deprecation warning, and
+  will be removed in a later release. To see a table’s columns and types
+  use [`names()`](https://rdrr.io/r/base/names.html) or
+  [`glimpse()`](https://pillar.r-lib.org/reference/glimpse.html)
+  ([\#172](https://github.com/bbtheo/cuplyr/issues/172)).
+
+- [`sqrt()`](https://rdrr.io/r/base/MathFun.html),
+  [`log()`](https://rdrr.io/r/base/Log.html) (and
+  [`log2()`](https://rdrr.io/r/base/Log.html),
+  [`log10()`](https://rdrr.io/r/base/Log.html)),
+  [`exp()`](https://rdrr.io/r/base/Log.html),
+  [`abs()`](https://rdrr.io/r/base/MathFun.html),
+  [`floor()`](https://rdrr.io/r/base/Round.html),
+  [`ceiling()`](https://rdrr.io/r/base/Round.html),
+  [`sin()`](https://rdrr.io/r/base/Trig.html),
+  [`cos()`](https://rdrr.io/r/base/Trig.html),
+  [`tan()`](https://rdrr.io/r/base/Trig.html) and the arithmetic
+  operators `+ - * / ^ %% %/%` (and unary `-`) of a character value (a
+  column, a character literal such as `mpg + "a"`, or any expression
+  that gives text) now raise dplyr’s own error at the verb, eager and
+  lazy, in
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html),
+  [`transmute()`](https://dplyr.tidyverse.org/reference/transmute.html),
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html),
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html)
+  and the computed keys of
+  [`group_by()`](https://dplyr.tidyverse.org/reference/group_by.html),
+  [`count()`](https://dplyr.tidyverse.org/reference/count.html) and
+  [`distinct()`](https://dplyr.tidyverse.org/reference/distinct.html).
+  Before, they gave a libcudf error or cuplyr’s own “does not support
+  arithmetic on STRING columns” message
+  ([\#115](https://github.com/bbtheo/cuplyr/issues/115),
+  [\#194](https://github.com/bbtheo/cuplyr/issues/194)).
+
+- [`vignette("memory")`](https://bbtheo.github.io/cuplyr/articles/memory.md)
+  has new measurements of the default `"async"` memory resource against
+  `"pool"`, on RAPIDS 26.10. On tables of real size (1e6 to 2.5e7 rows)
+  `"async"` runs within 1-3% of the pool, reserves less, and
+  [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)
+  returns all of it, while the pool grows by doubling and never gives
+  memory back. On very small tables (1,000 rows) the pool is 3-8% faster
+  per call (0.007 to 0.11 ms;
+  [`select()`](https://dplyr.tidyverse.org/reference/select.html) ties),
+  and the vignette now says so, with advice for loops of many small
+  calls. The default stays `"async"`
+  ([\#32](https://github.com/bbtheo/cuplyr/issues/32)).
+
+- cuplyr now requires dplyr 1.2.0 or later, the release that added
+  [`filter_out()`](https://dplyr.tidyverse.org/reference/filter.html)
+  ([\#76](https://github.com/bbtheo/cuplyr/issues/76)).
+
+- [`has_gpu()`](https://bbtheo.github.io/cuplyr/reference/has_gpu.md) is
+  `FALSE` when a device is found but its memory can’t be queried
+  (exclusive mode, a busy or full device), and
+  [`gpu_details()`](https://bbtheo.github.io/cuplyr/reference/gpu_details.md)
+  and
+  [`show_gpu()`](https://bbtheo.github.io/cuplyr/reference/show_gpu.md)
+  report the CUDA error instead of a GPU with 0 bytes. The start-up
+  message and the out-of-memory error name the failed query too, and the
+  out-of-memory error no longer advises freeing tables when the device
+  itself can’t be queried
+  ([\#76](https://github.com/bbtheo/cuplyr/issues/76)).
+
+- Reading `cuplyr.memory_pool` or `cuplyr.memory_resource` never fails:
+  a value that can’t be read (a function, a symbol, a call) is reported
+  as an invalid option and the default is used, instead of loading
+  cuplyr without a memory resource
+  ([\#76](https://github.com/bbtheo/cuplyr/issues/76)).
+
+- The vignettes installed with cuplyr now show real output, from a run
+  on a GPU, and building or reading them needs no GPU. Help-page
+  examples that need a GPU are skipped on a machine without one
+  ([\#138](https://github.com/bbtheo/cuplyr/issues/138)).
+
+- [`has_gpu()`](https://bbtheo.github.io/cuplyr/reference/has_gpu.md)
+  follows a new testing switch: with the environment variable
+  `CUPLYR_DISABLE_GPU` set to `"true"` or `"1"`,
+  [`has_gpu()`](https://bbtheo.github.io/cuplyr/reference/has_gpu.md)
+  and
+  [`gpu_details()`](https://bbtheo.github.io/cuplyr/reference/gpu_details.md)
+  report no GPU, and loading cuplyr does not query the device or set up
+  GPU memory ([\#138](https://github.com/bbtheo/cuplyr/issues/138)).
+
+- `mean(x, na.rm = TRUE)` of a logical, integer or double in
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) and
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html),
+  [`min()`](https://rdrr.io/r/base/Extremes.html)/`max(x, na.rm = TRUE)`
+  of a double in
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html)
+  ([`filter()`](https://dplyr.tidyverse.org/reference/filter.html)
+  leaves that one to dplyr), `row_number(x)` and `ntile(x, n)` inside
+  [`order_by()`](https://dplyr.tidyverse.org/reference/order_by.html)/[`with_order()`](https://dplyr.tidyverse.org/reference/with_order.html),
+  integer64 `%in%`,
+  [`first()`](https://dplyr.tidyverse.org/reference/nth.html)/[`last()`](https://dplyr.tidyverse.org/reference/nth.html)/
+  [`nth()`](https://dplyr.tidyverse.org/reference/nth.html),
+  [`n_distinct()`](https://dplyr.tidyverse.org/reference/n_distinct.html),
+  [`percent_rank()`](https://dplyr.tidyverse.org/reference/percent_rank.html),
+  [`cume_dist()`](https://dplyr.tidyverse.org/reference/percent_rank.html)
+  and
+  [`lag()`](https://dplyr.tidyverse.org/reference/lead-lag.html)/[`lead()`](https://dplyr.tidyverse.org/reference/lead-lag.html)
+  with an integer64 or integer `default` (a double `default` stays on
+  the CPU), and a type-based `across(where(...))` after
+  [`n()`](https://dplyr.tidyverse.org/reference/context.html),
+  [`row_number()`](https://dplyr.tidyverse.org/reference/row_number.html),
+  [`ntile()`](https://dplyr.tidyverse.org/reference/ntile.html),
+  `year()` or `roll_*()` in the same
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) now
+  run on the GPU instead of the CPU.
+  [`min()`](https://rdrr.io/r/base/Extremes.html)/`max(x, na.rm = TRUE)`
+  of an all-`NA` group gives `Inf`/`-Inf` with dplyr’s warning, as in
+  dplyr ([\#74](https://github.com/bbtheo/cuplyr/issues/74)).
+
+- lubridate’s `year()`, `month()`, `yday()` and `wday()` on a `tbl_gpu`
+  now return doubles, as lubridate does, instead of integers
+  ([\#74](https://github.com/bbtheo/cuplyr/issues/74)).
+
+- [`tbl_gpu()`](https://bbtheo.github.io/cuplyr/reference/tbl_gpu.md)
+  and [`collect()`](https://dplyr.tidyverse.org/reference/compute.html)
+  move data between R and the GPU about twice as fast: a 1e7-row data
+  frame with integer, double, logical, Date, POSIXct, factor and
+  character columns uploads in about a third of the time and collects in
+  under half, with every value unchanged. Copies go through a small,
+  bounded pool of pinned host buffers with asynchronous copies, so
+  converting one chunk overlaps the transfer of the previous one. After
+  its first large transfer the R process keeps up to 16 MiB of
+  page-locked host memory (4 MiB buffers, up to four) for the next one;
+  a system that can’t provide page-locked memory still transfers,
+  through ordinary memory and more slowly
+  ([\#8](https://github.com/bbtheo/cuplyr/issues/8)).
+
 ## cuplyr 0.2.0
 
 cuplyr 0.2.0 brings most of dplyr to the GPU. Nearly every dplyr verb

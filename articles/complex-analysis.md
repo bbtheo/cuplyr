@@ -6,7 +6,18 @@ base, dates, joins, and reusable functions.
 
 \
 [`library`](https://rdrr.io/r/base/library.html)`(`[`cuplyr`](https://github.com/bbtheo/cuplyr)`)`\
-[`library`](https://rdrr.io/r/base/library.html)`(`[`dplyr`](https://dplyr.tidyverse.org)`)`
+[`library`](https://rdrr.io/r/base/library.html)`(`[`dplyr`](https://dplyr.tidyverse.org)`)`\
+`#> `\
+`#> Attaching package: 'dplyr'`\
+`#> The following objects are masked from 'package:cuplyr':`\
+`#> `\
+`#>     bind_cols, bind_rows`\
+`#> The following objects are masked from 'package:stats':`\
+`#> `\
+`#>     filter, lag`\
+`#> The following objects are masked from 'package:base':`\
+`#> `\
+`#>     intersect, setdiff, setequal, union`
 
 ## The data
 
@@ -60,21 +71,21 @@ region. Nothing runs until
 `` #> Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level. ``\
 \
 [`head`](https://rdrr.io/r/utils/head.html)`(``revenue_analysis``, ``10``)`\
-`#> ``# A tibble: 10 × 6`\
-`#> ``# Groups:   product_category [5]`\
+`#> # A tibble: 10 × 6`\
+`#> # Groups:   product_category [5]`\
 `#>    product_category region total_revenue total_transactions avg_transaction`\
-`#>    ``<chr>``            ``<chr>``          ``<dbl>``              ``<int>``           ``<dbl>`\
-`#> `` 1`` Sports           West         ``720``716.                531           ``1``357.`\
-`#> `` 2`` Food             West         ``711``706.                517           ``1``377.`\
-`#> `` 3`` Clothing         South        ``706``586.                509           ``1``388.`\
-`#> `` 4`` Food             East         ``701``067.                514           ``1``364.`\
-`#> `` 5`` Sports           East         ``698``596.                501           ``1``394.`\
-`#> `` 6`` Sports           South        ``691``472.                507           ``1``364.`\
-`#> `` 7`` Electronics      South        ``683``388.                528           ``1``294.`\
-`#> `` 8`` Clothing         North        ``664``092.                487           ``1``364.`\
-`#> `` 9`` Electronics      North        ``663``955.                504           ``1``317.`\
-`#> ``10`` Home             East         ``663``267.                504           ``1``316.`\
-`#> ``# ℹ 1 more variable: total_quantity <int>`
+`#>    <chr>            <chr>          <dbl>              <int>           <dbl>`\
+`#>  1 Sports           West         720716.                531           1357.`\
+`#>  2 Food             West         711706.                517           1377.`\
+`#>  3 Clothing         South        706586.                509           1388.`\
+`#>  4 Food             East         701067.                514           1364.`\
+`#>  5 Sports           East         698596.                501           1394.`\
+`#>  6 Sports           South        691472.                507           1364.`\
+`#>  7 Electronics      South        683388.                528           1294.`\
+`#>  8 Clothing         North        664092.                487           1364.`\
+`#>  9 Electronics      North        663955.                504           1317.`\
+`#> 10 Home             East         663267.                504           1316.`\
+`#> # ℹ 1 more variable: total_quantity <int>`
 
 ## Branching from a shared base
 
@@ -110,13 +121,13 @@ Regional performance:
 ` ``)`` ``|>`\
 ` `[`arrange`](https://dplyr.tidyverse.org/reference/arrange.html)`(`[`desc`](https://dplyr.tidyverse.org/reference/desc.html)`(``revenue``)``)`` ``|>`\
 ` `[`collect`](https://dplyr.tidyverse.org/reference/compute.html)`(``)`\
-`#> ``# A tibble: 4 × 7`\
+`#> # A tibble: 4 × 7`\
 `#>   region  revenue orders high_value_orders bulk_orders high_value_pct bulk_pct`\
-`#>   ``<chr>``     ``<dbl>``  ``<int>``             ``<int>``       ``<int>``          ``<dbl>``    ``<dbl>`\
-`#> ``1`` South  3``394``025.   ``2``538              ``1``547        ``1``551           61.0     61.1`\
-`#> ``2`` East   3``296``018.   ``2``515              ``1``533        ``1``475           61.0     58.6`\
-`#> ``3`` North  3``268``140.   ``2``505              ``1``536        ``1``448           61.3     57.8`\
-`#> ``4`` West   3``234``758.   ``2``442              ``1``499        ``1``484           61.4     60.8`
+`#>   <chr>     <dbl>  <int>             <int>       <int>          <dbl>    <dbl>`\
+`#> 1 South  3394025.   2538              1547        1551           61.0     61.1`\
+`#> 2 East   3296018.   2515              1533        1475           61.0     58.6`\
+`#> 3 North  3268140.   2505              1536        1448           61.3     57.8`\
+`#> 4 West   3234758.   2442              1499        1484           61.4     60.8`
 
 Revenue per order by category:
 
@@ -132,14 +143,14 @@ Revenue per order by category:
 ` `[`mutate`](https://dplyr.tidyverse.org/reference/mutate.html)`(``revenue_per_order ``=`` ``revenue`` ``/`` ``orders``)`` ``|>`\
 ` `[`arrange`](https://dplyr.tidyverse.org/reference/arrange.html)`(`[`desc`](https://dplyr.tidyverse.org/reference/desc.html)`(``revenue_per_order``)``)`` ``|>`\
 ` `[`collect`](https://dplyr.tidyverse.org/reference/compute.html)`(``)`\
-`#> ``# A tibble: 5 × 6`\
+`#> # A tibble: 5 × 6`\
 `#>   product_category  revenue avg_price avg_quantity orders revenue_per_order`\
-`#>   ``<chr>``               ``<dbl>``     ``<dbl>``        ``<dbl>``  ``<int>``             ``<dbl>`\
-`#> ``1`` Food             2``700``522.      252.         5.51   ``2``021             ``1``336.`\
-`#> ``2`` Home             2``588``937.      254.         5.51   ``1``954             ``1``325.`\
-`#> ``3`` Sports           2``772``454.      253.         5.53   ``2``098             ``1``321.`\
-`#> ``4`` Electronics      2``591``229.      253.         5.42   ``1``982             ``1``307.`\
-`#> ``5`` Clothing         2``539``799.      254.         5.43   ``1``945             ``1``306.`
+`#>   <chr>               <dbl>     <dbl>        <dbl>  <int>             <dbl>`\
+`#> 1 Food             2700522.      252.         5.51   2021             1336.`\
+`#> 2 Home             2588937.      254.         5.51   1954             1325.`\
+`#> 3 Sports           2772454.      253.         5.53   2098             1321.`\
+`#> 4 Electronics      2591229.      253.         5.42   1982             1307.`\
+`#> 5 Clothing         2539799.      254.         5.43   1945             1306.`
 
 Share of revenue at each discount level:
 
@@ -154,14 +165,14 @@ Share of revenue at each discount level:
 ` `[`mutate`](https://dplyr.tidyverse.org/reference/mutate.html)`(``revenue_share ``=`` ``total_revenue`` ``*`` ``100`` ``/`` `[`sum`](https://rdrr.io/r/base/sum.html)`(``total_revenue``)``)`` ``|>`\
 ` `[`arrange`](https://dplyr.tidyverse.org/reference/arrange.html)`(``discount_pct``)`` ``|>`\
 ` `[`collect`](https://dplyr.tidyverse.org/reference/compute.html)`(``)`\
-`#> ``# A tibble: 5 × 5`\
+`#> # A tibble: 5 × 5`\
 `#>   discount_pct orders total_revenue avg_quantity revenue_share`\
-`#>          ``<dbl>``  ``<int>``         ``<dbl>``        ``<dbl>``         ``<dbl>`\
-`#> ``1``            0   ``5``022      6``962``233.         5.48         52.8 `\
-`#> ``2``            5   ``1``973      2``557``858.         5.40         19.4 `\
-`#> ``3``           10   ``1``505      1``903``060.         5.54         14.4 `\
-`#> ``4``           15   ``1``020      1``213``285.         5.55          9.20`\
-`#> ``5``           20    480       ``556``506.         5.47          4.22`
+`#>          <dbl>  <int>         <dbl>        <dbl>         <dbl>`\
+`#> 1            0   5022      6962233.         5.48         52.8 `\
+`#> 2            5   1973      2557858.         5.40         19.4 `\
+`#> 3           10   1505      1903060.         5.54         14.4 `\
+`#> 4           15   1020      1213285.         5.55          9.20`\
+`#> 5           20    480       556506.         5.47          4.22`
 
 ## Dates
 
@@ -192,26 +203,26 @@ with the `lubridate::` prefix or with lubridate attached.
 `#> Summaries were computed grouped by quarter, region.`\
 `#> Output is grouped by quarter.`\
 `` #> Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level. ``\
-`#> ``# A tibble: 16 × 4`\
-`#> ``# Groups:   quarter [4]`\
+`#> # A tibble: 16 × 4`\
+`#> # Groups:   quarter [4]`\
 `#>    quarter region revenue orders`\
-`#>      ``<int>`` ``<chr>``    ``<dbl>``  ``<int>`\
-`#> `` 1``       1 South  ``830``856.    620`\
-`#> `` 2``       1 West   ``823``113.    622`\
-`#> `` 3``       1 North  ``803``029.    623`\
-`#> `` 4``       1 East   ``742``242.    593`\
-`#> `` 5``       2 South  ``891``756.    667`\
-`#> `` 6``       2 North  ``805``111.    609`\
-`#> `` 7``       2 East   ``803``270.    619`\
-`#> `` 8``       2 West   ``776``899.    600`\
-`#> `` 9``       3 East   ``867``393.    645`\
-`#> ``10``       3 South  ``856``960.    639`\
-`#> ``11``       3 North  ``812``817.    625`\
-`#> ``12``       3 West   ``812``114.    631`\
-`#> ``13``       4 East   ``883``113.    658`\
-`#> ``14``       4 North  ``847``184.    648`\
-`#> ``15``       4 West   ``822``632.    589`\
-`#> ``16``       4 South  ``814``453.    612`
+`#>      <int> <chr>    <dbl>  <int>`\
+`#>  1       1 South  830856.    620`\
+`#>  2       1 West   823113.    622`\
+`#>  3       1 North  803029.    623`\
+`#>  4       1 East   742242.    593`\
+`#>  5       2 South  891756.    667`\
+`#>  6       2 North  805111.    609`\
+`#>  7       2 East   803270.    619`\
+`#>  8       2 West   776899.    600`\
+`#>  9       3 East   867393.    645`\
+`#> 10       3 South  856960.    639`\
+`#> 11       3 North  812817.    625`\
+`#> 12       3 West   812114.    631`\
+`#> 13       4 East   883113.    658`\
+`#> 14       4 North  847184.    648`\
+`#> 15       4 West   822632.    589`\
+`#> 16       4 South  814453.    612`
 
 A half-year comparison uses
 [`if_else()`](https://dplyr.tidyverse.org/reference/if_else.html) to
@@ -235,20 +246,20 @@ label each row:
 `#> Summaries were computed grouped by period, product_category.`\
 `#> Output is grouped by period.`\
 `` #> Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level. ``\
-`#> ``# A tibble: 10 × 5`\
-`#> ``# Groups:   period [2]`\
+`#> # A tibble: 10 × 5`\
+`#> # Groups:   period [2]`\
 `#>    period product_category avg_order  revenue orders`\
-`#>    ``<chr>``  ``<chr>``                ``<dbl>``    ``<dbl>``  ``<int>`\
-`#> `` 1`` H1     Clothing             ``1``296. 1``188``439.    917`\
-`#> `` 2`` H2     Clothing             ``1``315. 1``351``360.   ``1``028`\
-`#> `` 3`` H1     Electronics          ``1``269. 1``251``712.    986`\
-`#> `` 4`` H2     Electronics          ``1``345. 1``339``517.    996`\
-`#> `` 5`` H1     Food                 ``1``370. 1``380``907.   ``1``008`\
-`#> `` 6`` H2     Food                 ``1``303. 1``319``615.   ``1``013`\
-`#> `` 7`` H1     Home                 ``1``301. 1``289``023.    991`\
-`#> `` 8`` H2     Home                 ``1``350. 1``299``914.    963`\
-`#> `` 9`` H1     Sports               ``1``300. 1``366``195.   ``1``051`\
-`#> ``10`` H2     Sports               ``1``343. 1``406``259.   ``1``047`
+`#>    <chr>  <chr>                <dbl>    <dbl>  <int>`\
+`#>  1 H1     Clothing             1296. 1188439.    917`\
+`#>  2 H2     Clothing             1315. 1351360.   1028`\
+`#>  3 H1     Electronics          1269. 1251712.    986`\
+`#>  4 H2     Electronics          1345. 1339517.    996`\
+`#>  5 H1     Food                 1370. 1380907.   1008`\
+`#>  6 H2     Food                 1303. 1319615.   1013`\
+`#>  7 H1     Home                 1301. 1289023.    991`\
+`#>  8 H2     Home                 1350. 1299914.    963`\
+`#>  9 H1     Sports               1300. 1366195.   1051`\
+`#> 10 H2     Sports               1343. 1406259.   1047`
 
 `avg_order` comes before `revenue` because, as in dplyr, a later
 expression in
@@ -313,30 +324,30 @@ on the GPU too.
 `#> Summaries were computed grouped by product_category, region.`\
 `#> Output is grouped by product_category.`\
 `` #> Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level. ``\
-`#> ``# A tibble: 20 × 5`\
-`#> ``# Groups:   product_category [5]`\
+`#> # A tibble: 20 × 5`\
+`#> # Groups:   product_category [5]`\
 `#>    product_category region region_revenue category_total region_share`\
-`#>    ``<chr>``            ``<chr>``           ``<dbl>``          ``<dbl>``        ``<dbl>`\
-`#> `` 1`` Clothing         South         ``706``925.       2``539``799.         27.8`\
-`#> `` 2`` Clothing         North         ``664``283.       2``539``799.         26.2`\
-`#> `` 3`` Clothing         East          ``649``561.       2``539``799.         25.6`\
-`#> `` 4`` Clothing         West          ``519``030.       2``539``799.         20.4`\
-`#> `` 5`` Electronics      South         ``683``738.       2``591``229.         26.4`\
-`#> `` 6`` Electronics      North         ``664``510.       2``591``229.         25.6`\
-`#> `` 7`` Electronics      West          ``660``805.       2``591``229.         25.5`\
-`#> `` 8`` Electronics      East          ``582``175.       2``591``229.         22.5`\
-`#> `` 9`` Food             West          ``712``050.       2``700``522.         26.4`\
-`#> ``10`` Food             East          ``701``645.       2``700``522.         26.0`\
-`#> ``11`` Food             South         ``659``368.       2``700``522.         24.4`\
-`#> ``12`` Food             North         ``627``458.       2``700``522.         23.2`\
-`#> ``13`` Home             East          ``663``610.       2``588``937.         25.6`\
-`#> ``14`` Home             South         ``652``333.       2``588``937.         25.2`\
-`#> ``15`` Home             North         ``651``189.       2``588``937.         25.2`\
-`#> ``16`` Home             West          ``621``806.       2``588``937.         24.0`\
-`#> ``17`` Sports           West          ``721``067.       2``772``454.         26.0`\
-`#> ``18`` Sports           East          ``699``027.       2``772``454.         25.2`\
-`#> ``19`` Sports           South         ``691``661.       2``772``454.         24.9`\
-`#> ``20`` Sports           North         ``660``699.       2``772``454.         23.8`
+`#>    <chr>            <chr>           <dbl>          <dbl>        <dbl>`\
+`#>  1 Clothing         South         706925.       2539799.         27.8`\
+`#>  2 Clothing         North         664283.       2539799.         26.2`\
+`#>  3 Clothing         East          649561.       2539799.         25.6`\
+`#>  4 Clothing         West          519030.       2539799.         20.4`\
+`#>  5 Electronics      South         683738.       2591229.         26.4`\
+`#>  6 Electronics      North         664510.       2591229.         25.6`\
+`#>  7 Electronics      West          660805.       2591229.         25.5`\
+`#>  8 Electronics      East          582175.       2591229.         22.5`\
+`#>  9 Food             West          712050.       2700522.         26.4`\
+`#> 10 Food             East          701645.       2700522.         26.0`\
+`#> 11 Food             South         659368.       2700522.         24.4`\
+`#> 12 Food             North         627458.       2700522.         23.2`\
+`#> 13 Home             East          663610.       2588937.         25.6`\
+`#> 14 Home             South         652333.       2588937.         25.2`\
+`#> 15 Home             North         651189.       2588937.         25.2`\
+`#> 16 Home             West          621806.       2588937.         24.0`\
+`#> 17 Sports           West          721067.       2772454.         26.0`\
+`#> 18 Sports           East          699027.       2772454.         25.2`\
+`#> 19 Sports           South         691661.       2772454.         24.9`\
+`#> 20 Sports           North         660699.       2772454.         23.8`
 
 ## Reusable functions
 
@@ -364,42 +375,42 @@ grouping columns through `...`.
 `}`\
 \
 `revenue_metrics``(``gpu_sales``, ``region``)`\
-`#> ``# A tibble: 4 × 6`\
+`#> # A tibble: 4 × 6`\
 `#>   region gross_revenue net_revenue order_count avg_order discount_rate`\
-`#>   ``<chr>``          ``<dbl>``       ``<dbl>``       ``<int>``     ``<dbl>``         ``<dbl>`\
-`#> ``1`` South       3``570``728.    3``394``025.        ``2``538     ``1``337.          4.95`\
-`#> ``2`` East        3``468``555.    3``296``018.        ``2``515     ``1``311.          4.97`\
-`#> ``3`` North       3``438``415.    3``268``140.        ``2``505     ``1``305.          4.95`\
-`#> ``4`` West        3``414``554.    3``234``758.        ``2``442     ``1``325.          5.27`\
+`#>   <chr>          <dbl>       <dbl>       <int>     <dbl>         <dbl>`\
+`#> 1 South       3570728.    3394025.        2538     1337.          4.95`\
+`#> 2 East        3468555.    3296018.        2515     1311.          4.97`\
+`#> 3 North       3438415.    3268140.        2505     1305.          4.95`\
+`#> 4 West        3414554.    3234758.        2442     1325.          5.27`\
 `revenue_metrics``(``gpu_sales``, ``product_category``, min_value ``=`` ``500``)`\
-`#> ``# A tibble: 5 × 6`\
+`#> # A tibble: 5 × 6`\
 `#>   product_category gross_revenue net_revenue order_count avg_order discount_rate`\
-`#>   ``<chr>``                    ``<dbl>``       ``<dbl>``       ``<int>``     ``<dbl>``         ``<dbl>`\
-`#> ``1`` Sports                2``752``146.    2``613``453.        ``1``459     ``1``791.          5.04`\
-`#> ``2`` Food                  2``668``530.    2``542``690.        ``1``398     ``1``819.          4.72`\
-`#> ``3`` Electronics           2``567``281.    2``444``307.        ``1``379     ``1``773.          4.79`\
-`#> ``4`` Home                  2``576``501.    2``442``535.        ``1``387     ``1``761.          5.20`\
-`#> ``5`` Clothing              2``529``950.    2``395``459.        ``1``362     ``1``759.          5.32`\
+`#>   <chr>                    <dbl>       <dbl>       <int>     <dbl>         <dbl>`\
+`#> 1 Sports                2752146.    2613453.        1459     1791.          5.04`\
+`#> 2 Food                  2668530.    2542690.        1398     1819.          4.72`\
+`#> 3 Electronics           2567281.    2444307.        1379     1773.          4.79`\
+`#> 4 Home                  2576501.    2442535.        1387     1761.          5.20`\
+`#> 5 Clothing              2529950.    2395459.        1362     1759.          5.32`\
 [`head`](https://rdrr.io/r/utils/head.html)`(``revenue_metrics``(``gpu_sales``, ``product_category``, ``region``)``, ``10``)`\
 `` #> `summarise()` has regrouped the output by dropping the last grouping variable. ``\
 `#> Summaries were computed grouped by product_category, region.`\
 `#> Output is grouped by product_category.`\
 `` #> Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level. ``\
-`#> ``# A tibble: 10 × 7`\
-`#> ``# Groups:   product_category [5]`\
+`#> # A tibble: 10 × 7`\
+`#> # Groups:   product_category [5]`\
 `#>    product_category region gross_revenue net_revenue order_count avg_order`\
-`#>    ``<chr>``            ``<chr>``          ``<dbl>``       ``<dbl>``       ``<int>``     ``<dbl>`\
-`#> `` 1`` Sports           West         ``761``348.     ``721``067.         543     ``1``328.`\
-`#> `` 2`` Food             West         ``749``524.     ``712``050.         530     ``1``343.`\
-`#> `` 3`` Clothing         South        ``746``336.     ``706``925.         518     ``1``365.`\
-`#> `` 4`` Food             East         ``734``231.     ``701``645.         533     ``1``316.`\
-`#> `` 5`` Sports           East         ``734``639.     ``699``027.         517     ``1``352.`\
-`#> `` 6`` Sports           South        ``728``101.     ``691``661.         516     ``1``340.`\
-`#> `` 7`` Electronics      South        ``718``194.     ``683``738.         540     ``1``266.`\
-`#> `` 8`` Electronics      North        ``695``830.     ``664``510.         521     ``1``275.`\
-`#> `` 9`` Clothing         North        ``701``002.     ``664``283.         493     ``1``347.`\
-`#> ``10`` Home             East         ``700``863.     ``663``610.         515     ``1``289.`\
-`#> ``# ℹ 1 more variable: discount_rate <dbl>`
+`#>    <chr>            <chr>          <dbl>       <dbl>       <int>     <dbl>`\
+`#>  1 Sports           West         761348.     721067.         543     1328.`\
+`#>  2 Food             West         749524.     712050.         530     1343.`\
+`#>  3 Clothing         South        746336.     706925.         518     1365.`\
+`#>  4 Food             East         734231.     701645.         533     1316.`\
+`#>  5 Sports           East         734639.     699027.         517     1352.`\
+`#>  6 Sports           South        728101.     691661.         516     1340.`\
+`#>  7 Electronics      South        718194.     683738.         540     1266.`\
+`#>  8 Electronics      North        695830.     664510.         521     1275.`\
+`#>  9 Clothing         North        701002.     664283.         493     1347.`\
+`#> 10 Home             East         700863.     663610.         515     1289.`\
+`#> # ℹ 1 more variable: discount_rate <dbl>`
 
 ## Finishing in R
 
@@ -433,13 +444,13 @@ revenue.
 `   ``)`\
 ` ``)`` ``|>`\
 ` `[`count`](https://dplyr.tidyverse.org/reference/count.html)`(``performance``)`\
-`#> ``# A tibble: 4 × 2`\
+`#> # A tibble: 4 × 2`\
 `#>   performance      n`\
-`#>   ``<chr>``        ``<int>`\
-`#> ``1`` Above median    40`\
-`#> ``2`` Below median    25`\
-`#> ``3`` Bottom 25%      25`\
-`#> ``4`` Top 10%         10`
+`#>   <chr>        <int>`\
+`#> 1 Above median    40`\
+`#> 2 Below median    25`\
+`#> 3 Bottom 25%      25`\
+`#> 4 Top 10%         10`
 
 ## Large data
 
@@ -456,31 +467,31 @@ and release unused memory with
 `#> [1] TRUE`\
 `#> `\
 `#> $total_bytes`\
-`#> [1] 12441747456`\
+`#> [1] 12433162240`\
 `#> `\
 `#> $free_bytes`\
-`#> [1] 11436294144`\
+`#> [1] 10515054592`\
 `#> `\
 `#> $used_bytes`\
-`#> [1] 1005453312`\
+`#> [1] 1918107648`\
 `#> `\
 `#> $total_gb`\
-`#> [1] 12.44175`\
+`#> [1] 12.43316`\
 `#> `\
 `#> $free_gb`\
-`#> [1] 11.43629`\
+`#> [1] 10.51505`\
 `#> `\
 `#> $used_gb`\
-`#> [1] 1.005453`\
+`#> [1] 1.918108`\
 `#> `\
 `#> $resource`\
 `#> [1] "async"`\
 `#> `\
 `#> $pool_bytes`\
-`#> [1] 67108864`\
+`#> [1] 1073741824`\
 `#> `\
 `#> $pool_used_bytes`\
-`#> [1] 1124618`\
+`#> [1] 1121802`\
 [`gpu_gc`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)`(``)`
 
 On a table this small, plain dplyr is often faster because the data has

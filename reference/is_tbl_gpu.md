@@ -21,10 +21,9 @@ is_tbl_gpu(x)
 ## Examples
 
 ``` r
-if (has_gpu()) {
-  gpu_df <- tbl_gpu(mtcars)
-  is_tbl_gpu(gpu_df)
-  is_tbl_gpu(mtcars)
-}
+gpu_df <- tbl_gpu(mtcars)
+is_tbl_gpu(gpu_df)
+#> [1] TRUE
+is_tbl_gpu(mtcars)
 #> [1] FALSE
 ```

@@ -15,7 +15,7 @@ see cuplyr-fallback)."><meta property="og:image" content="https://bbtheo.github.
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -23,11 +23,13 @@ see cuplyr-fallback)."><meta property="og:image" content="https://bbtheo.github.
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -170,9 +172,19 @@ own distinct value by default</p></li>
 in the group's current row order</p></li>
 <li><p><code>any(x)</code> / <code>all(x)</code> - Logical reductions with R's three-valued
 logic</p></li>
-</ul><p>On the GPU, <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> and <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> of a <code>Date</code> are floored to whole days
-with a <code>cuplyr_warning_fractional_date</code> warning, where dplyr keeps the
-fractional <code>Date</code>.</p>
+</ul><p>On the GPU, <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> and <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> of a <code>POSIXct</code> give a <code>POSIXct</code> in the
+column's time zone, rounded to a whole microsecond, where dplyr keeps an
+unrounded double of seconds. <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> is the exact median rounded half
+away from zero; for dates after 2112 or before 1827 a half-microsecond tie
+can round to even. <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> is computed in double precision on the
+column's microseconds since 1970, then rounded the same way. A double holds
+a present-day microsecond count only to a quarter of a microsecond, so
+<code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> can be a microsecond off even over a few rows, a few microseconds
+off over about a million rows or more, and tens of microseconds at about
+ten million rows. <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> and <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> of a <code>Date</code> give a <code>Date</code>
+floored to a whole day, where dplyr keeps the fractional <code>Date</code>; when a
+result had a fraction, a <code>cuplyr_warning_fractional_date</code> warning names
+the output columns.</p>
 <p>Some argument types run in dplyr on the CPU: a factor column under any
 aggregation but <code><a href="https://dplyr.tidyverse.org/reference/n_distinct.html" class="external-link">n_distinct()</a></code>; an integer64 column under <code><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum()</a></code>,
 <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code>, <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code>, <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max()</a></code>, <code><a href="https://rdrr.io/r/stats/sd.html" class="external-link">sd()</a></code>, <code><a href="https://rdrr.io/r/stats/cor.html" class="external-link">var()</a></code>, <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code>, <code><a href="https://rdrr.io/r/stats/quantile.html" class="external-link">quantile()</a></code>,
@@ -203,7 +215,9 @@ group first (over each group's own row order, with the same window
 functions <code><a href="mutate.tbl_gpu.html">mutate.tbl_gpu()</a></code> runs on the GPU), and the aggregation then
 reduces that per-row result, as dplyr does. This applies to the argument
 of one aggregation; several aggregation calls in one expression are
-combined as described in the next section.</p>
+combined as described in the next section. One exception: an argument
+holding <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code>/<code>max(x, na.rm = TRUE)</code> (<code>mean(v / max(v, na.rm = TRUE))</code>)
+is left to dplyr, which warns for a group with no value left.</p>
 </div>
 
 <div class="section">
@@ -219,22 +233,20 @@ repeated call once), and the rest is computed on the one-row-per-group
 result with <code><a href="mutate.tbl_gpu.html">mutate.tbl_gpu()</a></code>'s expressions, so the result has dplyr's
 types and <code>NA</code> values, with three exceptions. Math with no real value
 (<code>sqrt(mean(x))</code> of a negative mean) is <code>NaN</code> without R's "NaNs produced"
-warning. A power can differ from R's in the last bit (<code>var(x)^0.5</code> of 9
-is 2.9999999999999996, where R computes 3 in extended precision), as in
-<code><a href="mutate.tbl_gpu.html">mutate.tbl_gpu()</a></code>.
+warning. A power has R's special values (<code>mean(x)^0</code>, <code>1^mean(x)</code> and
+<code>n()^0.5</code> too). As in <code><a href="mutate.tbl_gpu.html">mutate.tbl_gpu()</a></code>, its finite values equal R's
+only for a literal exponent of 0, 1 or 2. <code>^0.5</code> and <code>^-1</code> are <code><a href="https://rdrr.io/r/base/MathFun.html" class="external-link">sqrt()</a></code>
+and <code>1 /</code>, correctly rounded, where R's extended-precision result can
+differ in the last bit; any other exponent, and a computed one
+(<code>mean(x)^(n() - 1L)</code>), uses the GPU's <code>pow()</code>, which can differ from R's
+in the last bit.
 An integer <code><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum()</a></code> that leaves the integer range in some group is a double
 in every group, so <code>sum(x) + 1L</code> gives a value in a group whose sum still
 is an integer where dplyr warns about the overflow and gives <code>NA</code>.</p>
 <p>These stay with dplyr (the fallback notice names the reason, see
 <a href="cuplyr-fallback.html">cuplyr-fallback</a>): a
 function of the group's rows around a reducer (<code>lag(mean(x))</code>,
-<code>cumsum(sum(x))</code>); <code>^</code> whose exponent is not a constant other than 0, <code>NA</code>
-and an infinity (R's <code>NA^0</code> and <code>1^NA</code> are 1, the GPU's are <code>NA</code>); <code>^</code> with
-an odd or non-integer exponent (<code>mean(x)^3</code>, <code>max(x)^0.5</code>, <code>(-mean(x))^-1</code>)
-unless its base is <code><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/n_distinct.html" class="external-link">n_distinct()</a></code>, <code><a href="https://rdrr.io/r/stats/sd.html" class="external-link">sd()</a></code> or <code><a href="https://rdrr.io/r/stats/cor.html" class="external-link">var()</a></code> (R's power of a
-<code>-Inf</code> or <code>-0</code>, which <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max()</a></code> of an empty group or <code>-mean(x)</code> of a zero
-mean gives, is not the GPU's: <code>(-Inf)^0.5</code> is <code>NaN</code> in R, <code>Inf</code> on the
-GPU); <code>&amp;</code>, <code>|</code> or <code>!</code> of anything but a logical or an integer (R reads a
+<code>cumsum(sum(x))</code>); <code>&amp;</code>, <code>|</code> or <code>!</code> of anything but a logical or an integer (R reads a
 double's <code>NaN</code> there as <code>NA</code>, and a string is R's error); <code><a href="https://dplyr.tidyverse.org/reference/if_else.html" class="external-link">if_else()</a></code> or
 <code><a href="https://dplyr.tidyverse.org/reference/case-and-replace-when.html" class="external-link">case_when()</a></code> with a condition that is not a logical expression; a column
 of the input outside a reducer (<code>mean(x) + x</code>, dplyr's "must be size 1"
@@ -377,6 +389,23 @@ of a character column runs the whole call on the CPU when a group is empty.</p>
 </div>
 
 <div class="section">
+<h3 id="floating-point-results">Floating-point results<a class="anchor" aria-label="anchor" href="#floating-point-results"></a></h3>
+
+
+<p>The GPU adds doubles in parallel, in no fixed order and without base R's
+long double accumulator, so a double <code><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum()</a></code> or <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> can differ from
+base R in the last bits of the largest values added (a small result of
+large values that cancel can differ by more), and between two identical
+calls. A sum that overflows on the way is recomputed (from the input
+scaled by a power of two), so <code>sum(c(1e308, 1e308, -1e308))</code> and
+<code>mean(c(1e308, 1e308))</code> are finite, as in base R; <code><a href="https://rdrr.io/r/stats/sd.html" class="external-link">sd()</a></code>, <code><a href="https://rdrr.io/r/stats/cor.html" class="external-link">var()</a></code>, <code><a href="https://rdrr.io/r/base/cumsum.html" class="external-link">cumsum()</a></code>, <code><a href="https://dplyr.tidyverse.org/reference/cumall.html" class="external-link">cummean()</a></code>,
+<code><a href="roll.html">roll_sum()</a></code>, <code><a href="roll.html">roll_mean()</a></code> (and <code><a href="https://rdrr.io/pkg/data.table/man/froll.html" class="external-link">data.table::frollsum()</a></code>/<code>frollmean()</code>) and
+a rowwise <code><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum()</a></code> or <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code> near the double limit can still overflow to
+<code>Inf</code> or <code>NaN</code>. The sign of a zero from <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min()</a></code>, <code><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max()</a></code> or <code><a href="https://rdrr.io/r/stats/median.html" class="external-link">median()</a></code> can differ
+from base R (<code>min(c(0, -0))</code> is <code>0</code> there).</p>
+</div>
+
+<div class="section">
 <h3 id="-by-group-order"><code>.by</code> group order<a class="anchor" aria-label="anchor" href="#-by-group-order"></a></h3>
 
 
@@ -398,33 +427,31 @@ peak GPU memory is that of the <code><a href="https://dplyr.tidyverse.org/refere
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="has_gpu.html">has_gpu</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span></span>
-<span class="r-in"><span>  <span class="va">gpu_mtcars</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="va">gpu_mtcars</span> <span class="op">&lt;-</span> <span class="fu"><a href="tbl_gpu.html">tbl_gpu</a></span><span class="op">(</span><span class="va">mtcars</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Simple aggregation over all rows</span></span></span>
-<span class="r-in"><span>  <span class="va">total</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span>avg_mpg <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">mpg</span><span class="op">)</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="co"># Simple aggregation over all rows</span></span></span>
+<span class="r-in"><span><span class="va">total</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span>avg_mpg <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">mpg</span><span class="op">)</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Grouped aggregation</span></span></span>
-<span class="r-in"><span>  <span class="va">by_cyl</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by</a></span><span class="op">(</span><span class="va">cyl</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>      avg_mpg <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">mpg</span><span class="op">)</span>,</span></span>
-<span class="r-in"><span>      max_hp <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max</a></span><span class="op">(</span><span class="va">hp</span><span class="op">)</span>,</span></span>
-<span class="r-in"><span>      count <span class="op">=</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span></span></span>
-<span class="r-in"><span>    <span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-in"><span><span class="co"># Grouped aggregation</span></span></span>
+<span class="r-in"><span><span class="va">by_cyl</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by</a></span><span class="op">(</span><span class="va">cyl</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span></span></span>
+<span class="r-in"><span>    avg_mpg <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">mpg</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>    max_hp <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max</a></span><span class="op">(</span><span class="va">hp</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>    count <span class="op">=</span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/context.html" class="external-link">n</a></span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-in"><span>  <span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
-<span class="r-in"><span>  <span class="co"># Multiple grouping columns</span></span></span>
-<span class="r-in"><span>  <span class="va">by_cyl_gear</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by</a></span><span class="op">(</span><span class="va">cyl</span>, <span class="va">gear</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>      mean_mpg <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">mpg</span><span class="op">)</span>,</span></span>
-<span class="r-in"><span>      min_wt <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min</a></span><span class="op">(</span><span class="va">wt</span><span class="op">)</span></span></span>
-<span class="r-in"><span>    <span class="op">)</span> <span class="op">|&gt;</span></span></span>
-<span class="r-in"><span>    <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
-<span class="r-in"><span><span class="op">}</span></span></span>
+<span class="r-in"><span><span class="co"># Multiple grouping columns</span></span></span>
+<span class="r-in"><span><span class="va">by_cyl_gear</span> <span class="op">&lt;-</span> <span class="va">gpu_mtcars</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by</a></span><span class="op">(</span><span class="va">cyl</span>, <span class="va">gear</span><span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise</a></span><span class="op">(</span></span></span>
+<span class="r-in"><span>    mean_mpg <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean</a></span><span class="op">(</span><span class="va">mpg</span><span class="op">)</span>,</span></span>
+<span class="r-in"><span>    min_wt <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">min</a></span><span class="op">(</span><span class="va">wt</span><span class="op">)</span></span></span>
+<span class="r-in"><span>  <span class="op">)</span> <span class="op">|&gt;</span></span></span>
+<span class="r-in"><span>  <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span></span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> `summarise()` has regrouped the output by dropping the last grouping variable.</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Summaries were computed grouped by cyl, gear.</span>
 <span class="r-msg co"><span class="r-pr">#&gt;</span> Output is grouped by cyl.</span>

@@ -13,7 +13,7 @@ basic operations work."><meta property="og:image" content="https://bbtheo.github
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -21,11 +21,13 @@ basic operations work."><meta property="og:image" content="https://bbtheo.github
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -72,6 +74,11 @@ basic operations work.</p>
 <dt>gpu_name</dt>
 <dd><p>Character: GPU model name, or <code>NA</code></p></dd>
 
+<dt>binding_source</dt>
+<dd><p>Character: where the GPU binding was loaded from
+(<code>"CUPLYR_BINDING"</code>, <code>"package"</code>, <code>"source"</code> (a source build) or
+<code>"managed"</code>, see <code><a href="cuplyr_backend_info.html">cuplyr_backend_info()</a></code>), or <code>NA</code></p></dd>
+
 <dt>libcudf_version</dt>
 <dd><p>Character: the libcudf version cuplyr was built
 against (such as <code>"26.10.2"</code>), or <code>NA</code> when it is unknown</p></dd>
@@ -86,7 +93,9 @@ against (such as <code>"26.10.2"</code>), or <code>NA</code> when it is unknown<
 </dl></div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
-    <p>This function runs four checks in sequence:</p><ol><li><p><strong>Package load</strong>: <code><a href="https://github.com/bbtheo/cuplyr" class="external-link">library(cuplyr)</a></code> succeeds</p></li>
+    <p>This function runs five checks in sequence:</p><ol><li><p><strong>Package load</strong>: <code><a href="https://github.com/bbtheo/cuplyr" class="external-link">library(cuplyr)</a></code> succeeds</p></li>
+<li><p><strong>GPU binding</strong>: the GPU binding loads (when it can't, the message
+says what to do, such as running <code><a href="cuplyr_install.html">cuplyr_install()</a></code>)</p></li>
 <li><p><strong>libcudf version</strong>: the libcudf cuplyr was built against is
 26.02 or newer (an unknown version passes)</p></li>
 <li><p><strong>GPU detection</strong>: <code><a href="gpu_details.html">gpu_details()</a></code> shows an available GPU</p></li>
@@ -101,12 +110,19 @@ returns correct results</p></li>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="cn">FALSE</span><span class="op">)</span> <span class="op">{</span> <span class="co"># \dontrun{</span></span></span>
-<span class="r-in"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu">verify_installation</span><span class="op">(</span><span class="op">)</span></span></span>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu">verify_installation</span><span class="op">(</span><span class="op">)</span></span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> Checking package load... <span style="color: #00BB00;">OK</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> Checking GPU binding... <span style="color: #00BB00;">OK</span> (CUPLYR_BINDING: /home/theo/cuplr/inst/binding/cuplyr.so)</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> Checking libcudf version... <span style="color: #00BB00;">OK</span> (26.10.2)</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> Checking GPU access... <span style="color: #00BB00;">OK</span> (NVIDIA GeForce RTX 5070)</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> Running round-trip test... <span style="color: #00BB00;">OK</span> (0.01s)</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> -------------------------------------------------- </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #00BB00;">cuplyr is working correctly!</span> </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> GPU: NVIDIA GeForce RTX 5070</span>
 <span class="r-in"><span><span class="kw">if</span> <span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">ok</span><span class="op">)</span> <span class="op">{</span></span></span>
 <span class="r-in"><span>  <span class="fu"><a href="https://rdrr.io/r/base/message.html" class="external-link">message</a></span><span class="op">(</span><span class="st">"cuplyr is working!"</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">}</span></span></span>
-<span class="r-in"><span><span class="op">}</span> <span class="co"># }</span></span></span>
+<span class="r-msg co"><span class="r-pr">#&gt;</span> cuplyr is working!</span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

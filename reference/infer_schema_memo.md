@@ -1,9 +1,8 @@
-# `infer_schema()` through the schema memo
+# `node_schema()` through the schema memo
 
 What the methods, the optimizer and the lowering call to get a node's
 schema. Outside a memo scope (see `schema_memo_open()`) it is plain
-[`infer_schema()`](https://bbtheo.github.io/cuplyr/reference/infer_schema.md).
-Inside one (an outermost
+`node_schema()`. Inside one (an outermost
 [`compute()`](https://dplyr.tidyverse.org/reference/compute.html), an
 eager chain's lowering,
 [`show_query()`](https://dplyr.tidyverse.org/reference/explain.html))
@@ -24,6 +23,4 @@ infer_schema_memo(node)
 
 ## Value
 
-List with `names`, `types` (plus whatever
-[`infer_schema()`](https://bbtheo.github.io/cuplyr/reference/infer_schema.md)
-gives)
+List with `names`, `types` (plus whatever `node_schema()` gives)

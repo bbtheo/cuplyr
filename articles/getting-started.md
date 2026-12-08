@@ -5,7 +5,18 @@ library. You write the same dplyr code. Only the table type changes.
 
 \
 [`library`](https://rdrr.io/r/base/library.html)`(`[`cuplyr`](https://github.com/bbtheo/cuplyr)`)`\
-[`library`](https://rdrr.io/r/base/library.html)`(`[`dplyr`](https://dplyr.tidyverse.org)`)`
+[`library`](https://rdrr.io/r/base/library.html)`(`[`dplyr`](https://dplyr.tidyverse.org)`)`\
+`#> `\
+`#> Attaching package: 'dplyr'`\
+`#> The following objects are masked from 'package:cuplyr':`\
+`#> `\
+`#>     bind_cols, bind_rows`\
+`#> The following objects are masked from 'package:stats':`\
+`#> `\
+`#>     filter, lag`\
+`#> The following objects are masked from 'package:base':`\
+`#> `\
+`#>     intersect, setdiff, setequal, union`
 
 The GPU pays off on large data, usually above 10 million rows. Below
 about 100,000 rows, copying the data to the GPU costs more than it
@@ -22,7 +33,7 @@ original data frame is not changed.
 \
 `gpu_cars`` ``<-`` `[`tbl_gpu`](https://bbtheo.github.io/cuplyr/reference/tbl_gpu.md)`(``mtcars``)`\
 `gpu_cars`\
-`#> ``# A tbl_gpu: 32 × 11`\
+`#> # A tbl_gpu: 32 × 11`\
 `#> $ mpg  <dbl> 21, 21, 22.8, 21.4, 18.7, 18.1, 14.3, 24.4, 22.8, 19.2`\
 `#> $ cyl  <dbl> 6, 6, 4, 6, 8, 6, 8, 4, 4, 6`\
 `#> $ disp <dbl> 160, 160, 108, 258, 360, 225, 360, 146.7, 140.8, 167.6`\
@@ -48,12 +59,12 @@ original data frame is not changed.
 `  ``)`` ``|>`\
 `  `[`arrange`](https://dplyr.tidyverse.org/reference/arrange.html)`(`[`desc`](https://dplyr.tidyverse.org/reference/desc.html)`(``avg_mpg``)``)`` ``|>`\
 `  `[`collect`](https://dplyr.tidyverse.org/reference/compute.html)`(``)`\
-`#> ``# A tibble: 3 × 5`\
+`#> # A tibble: 3 × 5`\
 `#>     cyl n_cars avg_mpg avg_power_ratio best_mpg`\
-`#>   ``<dbl>``  ``<int>``   ``<dbl>``           ``<dbl>``    ``<dbl>`\
-`#> ``1``     4     11    26.7            37.9     33.9`\
-`#> ``2``     6      7    19.7            39.9     21.4`\
-`#> ``3``     8      8    16.7            50.8     19.2`
+`#>   <dbl>  <int>   <dbl>           <dbl>    <dbl>`\
+`#> 1     4     11    26.7            37.9     33.9`\
+`#> 2     6      7    19.7            39.9     21.4`\
+`#> 3     8      8    16.7            50.8     19.2`
 
 ## Common verbs
 
@@ -119,34 +130,20 @@ earlier and fusing steps.
 `#> filter(cyl == 4, mpg > 20)`\
 `#> mutate(x = hp * 2)`
 
-Errors such as a missing column or a type mismatch still appear at the
-verb that causes them, not at
+Errors such as a missing column still appear at the verb that causes
+them, not at
 [`collect()`](https://dplyr.tidyverse.org/reference/compute.html):
 
 \
 [`try`](https://rdrr.io/r/base/try.html)`(`[`tbl_gpu`](https://bbtheo.github.io/cuplyr/reference/tbl_gpu.md)`(``mtcars``)`` ``|>`` `[`filter`](https://dplyr.tidyverse.org/reference/filter.html)`(``nonexistent_column`` ``>`` ``5``)``)`\
 `#> Error in filter(tbl_gpu(mtcars), nonexistent_column > 5) : `\
-`#>   ``ℹ```  In argument: `nonexistent_column > ``\
-`` #>   5`. ``\
-`#> ``Caused by error:`\
-`#> ``!`` object 'nonexistent_column' not found`\
-[`try`](https://rdrr.io/r/base/try.html)`(`[`tbl_gpu`](https://bbtheo.github.io/cuplyr/reference/tbl_gpu.md)`(``mtcars``)`` ``|>`` `[`filter`](https://dplyr.tidyverse.org/reference/filter.html)`(``mpg`` ``>`` ``"not a number"``)``)`\
-`#> ``# A tbl_gpu: 0 × 11`\
-`#> $ mpg  <dbl> `\
-`#> $ cyl  <dbl> `\
-`#> $ disp <dbl> `\
-`#> $ hp   <dbl> `\
-`#> $ drat <dbl> `\
-`#> $ wt   <dbl> `\
-`#> $ qsec <dbl> `\
-`#> $ vs   <dbl> `\
-`#> $ am   <dbl> `\
-`#> $ gear <dbl> `\
-`#> $ carb <dbl>`
+`` #>   ℹ In argument: `nonexistent_column > 5`. ``\
+`#> Caused by error:`\
+`#> ! object 'nonexistent_column' not found`
 
-Printing a lazy table runs the plan and shows the first rows under a
-`# A tbl_gpu [lazy]:` header. It keeps no result, so printing twice runs
-the plan twice.
+Printing a lazy table runs the plan and shows the first rows. A lazy
+table with pending steps has a `# A tbl_gpu [lazy]:` header. Printing
+keeps no result, so printing twice runs the plan twice.
 
 In eager mode each verb runs right away, which helps when you step
 through a pipeline:
@@ -195,31 +192,31 @@ unreferenced tables right away.
 `#> [1] TRUE`\
 `#> `\
 `#> $total_bytes`\
-`#> [1] 12441747456`\
+`#> [1] 12433162240`\
 `#> `\
 `#> $free_bytes`\
-`#> [1] 11469848576`\
+`#> [1] 10521346048`\
 `#> `\
 `#> $used_bytes`\
-`#> [1] 971898880`\
+`#> [1] 1911816192`\
 `#> `\
 `#> $total_gb`\
-`#> [1] 12.44175`\
+`#> [1] 12.43316`\
 `#> `\
 `#> $free_gb`\
-`#> [1] 11.46985`\
+`#> [1] 10.52135`\
 `#> `\
 `#> $used_gb`\
-`#> [1] 0.9718989`\
+`#> [1] 1.911816`\
 `#> `\
 `#> $resource`\
 `#> [1] "async"`\
 `#> `\
 `#> $pool_bytes`\
-`#> [1] 33554432`\
+`#> [1] 1073741824`\
 `#> `\
 `#> $pool_used_bytes`\
-`#> [1] 1144010`
+`#> [1] 19392`
 
 \
 [`gpu_gc`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)`(``)`
@@ -247,29 +244,42 @@ at the end, so only the final result is copied back to R.
 
 ## Installation
 
-The conda package `r-cuplyr` on the `bbtheo` channel is a binary for
-RAPIDS 26.10 and CUDA 13. It needs an NVIDIA driver that supports CUDA
-13, but no CUDA toolkit or compiler:
+cuplyr needs Linux on x86_64 and an NVIDIA driver that supports CUDA 13.
+The download and the conda package need no CUDA toolkit; unless you
+build the binding from source, cuplyr itself compiles nothing. A source
+build needs a C++ compiler and the CUDA compiler and headers (the conda
+packages `cuda-nvcc` and `cuda-cudart-dev` in the environment you build
+against, or a system CUDA toolkit).
 
-``` bash
-conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr
-```
+Until cuplyr 0.3.0 is on CRAN, use the conda package `r-cuplyr`, or
+install the R package from GitHub with `pak::pak("bbtheo/cuplyr")` and
+build the binding from source;
+[`vignette("installation")`](https://bbtheo.github.io/cuplyr/articles/installation.md)
+has both. Once it is on CRAN, install the package, then download the GPU
+runtime once from R:
 
-With pixi, run `pixi add r-cuplyr` in a project with the same channels.
-To build from source, use the install script; the
-[README](https://github.com/bbtheo/cuplyr#installation) has both routes.
-Then check the installation from R:
+\
+[`install.packages`](https://rdrr.io/r/utils/install.packages.html)`(``"cuplyr"``)`\
+`cuplyr``::`[`cuplyr_install`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)`(``)``   ``# downloads about 435 MB, once`
+
+Then check that the GPU works:
 
 \
 [`library`](https://rdrr.io/r/base/library.html)`(`[`cuplyr`](https://github.com/bbtheo/cuplyr)`)`\
-[`verify_installation`](https://bbtheo.github.io/cuplyr/reference/verify_installation.md)`(``)``  ``# runs a small GPU round trip`\
-[`check_deps`](https://bbtheo.github.io/cuplyr/reference/check_deps.md)`(``)``           ``# lists anything missing`\
-[`diagnostics`](https://bbtheo.github.io/cuplyr/reference/diagnostics.md)`(``)``          ``# system details for a bug report`
+[`verify_installation`](https://bbtheo.github.io/cuplyr/reference/verify_installation.md)`(``)``  ``# runs a small GPU round trip`
 
-## System requirements
+System requirements:
 
-- NVIDIA GPU with compute capability 7.5 (Turing) or newer
-- CUDA Toolkit 12.2 or later (RAPIDS 26.x is tested with CUDA 13, which
-  the installers and pixi use)
-- RAPIDS libcudf 26.02 or newer (developed and tested on 26.10)
-- R 4.3.0 or later
+- Linux on x86_64 (Windows through WSL2)
+- NVIDIA GPU with compute capability 7.5 (Turing) or newer; Volta is not
+  supported
+- NVIDIA driver that supports CUDA 13 (580.65.06 or newer)
+- RAPIDS libcudf 26.02 or newer, only when you build the binding
+  yourself
+- R 4.3.0 or later; on 4.3 and 4.4 also the digest package, which
+  [`cuplyr_install()`](https://bbtheo.github.io/cuplyr/reference/cuplyr_install.md)
+  offers to install
+
+[`vignette("installation")`](https://bbtheo.github.io/cuplyr/articles/installation.md)
+has the requirements, the conda and source-build alternatives, and what
+each error message means.

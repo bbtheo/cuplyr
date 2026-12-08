@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -15,11 +15,13 @@
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="articles/installation.html">Installation</a></li>
+<li class="nav-item"><a class="nav-link" href="reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -120,12 +122,15 @@
 <li>Fix review comments with new commits. Don’t force-push once a review has started.</li>
 </ul><div class="section level3">
 <h3 id="the-merge-gate">The merge gate<a class="anchor" aria-label="anchor" href="#the-merge-gate"></a></h3>
-<p>Every test needs a CUDA GPU, and GitHub’s free runners have none. A maintainer runs the gate on a workstation GPU instead, against your branch merged into the current default branch. All three parts must pass:</p>
+<p>Most tests need a CUDA GPU, and GitHub’s free runners have none. A maintainer runs the gate on a workstation GPU instead, against your branch merged into the current default branch. All four parts must pass:</p>
 <table class="table"><colgroup><col width="33%"><col width="33%"><col width="33%"></colgroup><thead><tr><th>Part</th>
 <th>What it checks</th>
 <th>Run it yourself</th>
-</tr></thead><tbody><tr><td>Test suite</td>
-<td>Every testthat file, no failures or errors</td>
+</tr></thead><tbody><tr><td>Deprecations</td>
+<td>The C++ compiles with deprecated declarations as errors (no GPU needed)</td>
+<td><code>tools/check-deprecations</code></td>
+</tr><tr><td>Test suite</td>
+<td>Every testthat file, no failures or errors. It runs in parallel shards (see below)</td>
 <td><code>pixi run test</code></td>
 </tr><tr><td>Performance</td>
 <td>No benchmark is more than 1.5x slower than the recorded baseline</td>
@@ -134,12 +139,32 @@
 <td>dplyr’s own test suite, run against GPU tables. A test that passes today must still pass</td>
 <td><code>pixi run conformance</code></td>
 </tr></tbody></table><p>The performance baseline comes from the maintainer’s GPU, so your own <code>pixi run perf</code> numbers are only a rough guide. If the gate fails, the maintainer posts the failing tests or benchmarks on the pull request.</p>
-<p>You can contribute without a GPU. Say so in the pull request and a maintainer runs the tests for you. This takes longer.</p>
+<p>Every pull request, drafts included, also runs <code>R CMD check --as-cran</code> on GitHub Actions: Linux with R release and R devel, and macOS. These runs have no GPU and nothing native installed, and the package is built and checked with the network cut off (the dependencies are installed first, with the network on). They must finish with no errors, no warnings and no notes beyond the two the package is known to have; a script reads the check log to enforce that.</p>
+<p>They differ from the check CRAN runs. They skip the PDF manual (<code>--no-manual</code>), so the Rd files are not validated as HTML, and they switch off the remote part of CRAN’s incoming check (URL validity, what CRAN already holds under this name), because that part needs the network. Run <code><a href="https://urlchecker.r-lib.org/reference/url_check.html" class="external-link">urlchecker::url_check()</a></code> before a release; it finds the links that have moved.</p>
+<p><code>tools/check --no-gpu --as-cran</code> is the closest local equivalent, not the same check. It differs in four ways:</p>
+<ul><li>the network is on, where CI cuts it;</li>
+<li>no script reads the log, so a warning or a new note doesn’t fail the run (to judge a log yourself, run <code>Rscript .github/scripts/check-log.R &lt;dir&gt;/cuplyr.Rcheck/00check.log</code>);</li>
+<li>Suggests packages are not forced (<code>_R_CHECK_FORCE_SUGGESTS_=false</code>), where CI insists on them on R release;</li>
+<li>
+<code>NOT_CRAN</code> is unset, so the tests that call <code>skip_on_cran()</code> are skipped locally and run in CI.</li>
+</ul><p>You can contribute without a GPU. Say so in the pull request and a maintainer runs the tests for you. This takes longer.</p>
+</div>
+<div class="section level3">
+<h3 id="how-the-suite-runs">How the suite runs<a class="anchor" aria-label="anchor" href="#how-the-suite-runs"></a></h3>
+<p>The full suite takes about 42 minutes in one R process, so <code>pixi run test</code> splits it over several R processes that run at once under the same GPU lock. It still takes 25 to 30 minutes, most of it the serial phase below: run it in the background.</p>
+<ul><li>The test files are dealt out to the shards by how long they took last time (<code>tools/test-durations.tsv</code>, longest first, each to the least loaded shard), so the same commit always gets the same split.</li>
+<li>Files listed in <code>tools/test-serial.txt</code> run afterwards, alone, one after another, each in a fresh R process (so what a timing-sensitive file runs after does not depend on which other files are on the list). A file goes on that list when its result depends on what else is running: it asserts a wall-clock time (<code>timing_medians()</code>, a bound on elapsed time), asserts GPU memory amounts or needs gigabytes free (a test that skips for lack of memory would skip silently beside the shards), or reads the memory-resource configuration of its own process. Add new files of that kind to the list, with a comment saying why. The list is not for a file that only passes in a particular order; fix that file.</li>
+<li>The parallel shards use a smaller memory pool than a normal session (no initial reservation, and unused memory goes back to the driver above 512 MiB), so several of them fit on one card. Only the serial files run under the default memory configuration that users get. A test in a parallel shard that skips for lack of GPU memory (<code>skip_if_insufficient_gpu_memory()</code>) is reported as an error, because the card is fuller next to other shards: move that file to the serial list or free the GPU.</li>
+<li>The library is compiled once, before anything starts; the shards and the runs that tests start themselves only load it. If <code>inst/binding/cuplyr.so</code> changes while the suite runs, the run reports an error.</li>
+<li>The run prints <code>[k] started &lt;file&gt;</code> as each shard begins a file, then each process’s output, then the slowest files, a <code>PEAK:</code> line with the GPU and host memory in use before the first child starts and at the busiest moment of each phase (the GPU is not sampled during the serial phase), and the usual <code>RESULT:</code> line. A shard that crashes or stops early fails the run: the file it was running and the files it had not started get an <code>error</code> row, and its output is kept. A process still running after an hour is stopped and reported the same way, so a hung test can’t hold the GPU indefinitely; <code>CUPLYR_TEST_CHILD_TIMEOUT=&lt;seconds&gt;</code> changes the limit.</li>
+<li>Measured with the default 3 shards on a 12 GB card: at the busiest moment of the parallel phase the GPU had about 2.2 to 2.5 GiB in use, and the suite added about 4.5 GiB of host memory to what the machine was already using. More shards would save little time, because the serial phase takes most of it.</li>
+</ul><p>Set the number of shards with <code>CUPLYR_TEST_SHARDS=N</code> or <code>--shards N</code> (<code>pixi run test --shards 2</code>). The default is 3, or a third of the cores when that is fewer; an explicit count is used as given. <code>--shards 1</code> runs everything in one process in byte order of the file names, whatever the locale (the order may differ from earlier runs, which sorted in the session’s locale): use it to check whether a failure comes from running in parallel. Every file’s wall time, and every test’s, is in the <code>--out</code> table (<code>seconds</code>, <code>file_seconds</code> and <code>shard</code> columns).</p>
+<p><code>tools/test-durations.tsv</code> only steers the split; a file missing from it gets the median duration. To refresh it after the suite has changed a lot, run <code>pixi run test --shards 1 --record-durations tools/test-durations.tsv</code> on a quiet machine and commit the result.</p>
 </div>
 </div>
 <div class="section level2">
 <h2 id="developer-setup">Developer setup<a class="anchor" aria-label="anchor" href="#developer-setup"></a></h2>
-<p>You need Linux, an NVIDIA GPU with compute capability 7.5 (Turing) or newer, a system CUDA toolkit (<code>./configure</code> accepts 12.2 or newer, but RAPIDS 26.x is tested with CUDA 13, which pixi and the installers use; it finds the toolkit through <code>CUDA_HOME</code> or <code>/usr/local/cuda</code>), and <a href="https://pixi.sh" class="external-link">pixi</a>. pixi installs R, RAPIDS libcudf and every R package into the project directory. The default pixi environment is RAPIDS 26.10, the series cuplyr is developed, tested and gated on. It carries no CUDA compiler: <code>nvcc</code> and the CUDA headers come from the system toolkit.</p>
+<p>You need Linux, an NVIDIA GPU with compute capability 7.5 (Turing) or newer, a system CUDA toolkit (<code>inst/binding/configure</code> accepts 12.2 or newer, but RAPIDS 26.x is tested with CUDA 13, which pixi and the installers use; it finds the toolkit through <code>CUDA_HOME</code> or <code>/usr/local/cuda</code>), and <a href="https://pixi.prefix.dev/" class="external-link">pixi</a>. pixi installs R, RAPIDS libcudf and every R package into the project directory. The default pixi environment is RAPIDS 26.10, the series cuplyr is developed, tested and gated on. It carries no CUDA compiler: <code>nvcc</code> and the CUDA headers come from the system toolkit.</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="ex">curl</span> <span class="at">-fsSL</span> https://pixi.sh/install.sh <span class="kw">|</span> <span class="fu">bash</span>   <span class="co"># once</span></span>
 <span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="fu">git</span> clone https://github.com/<span class="op">&lt;</span>you<span class="op">&gt;</span>/cuplyr.git</span>
 <span id="cb1-3"><a href="#cb1-3" tabindex="-1"></a><span class="bu">cd</span> cuplyr</span>
@@ -152,8 +177,9 @@
 <td><code>pixi run build-dll</code></td>
 </tr><tr><td>Run one or more test files</td>
 <td><code>pixi run test-file tests/testthat/test-filter.R</code></td>
-</tr><tr><td>Run the full suite</td>
-<td><code>pixi run test</code></td>
+</tr><tr><td>Run the full suite, in parallel shards</td>
+<td>
+<code>pixi run test</code> (<code>--shards N</code> or <code>CUPLYR_TEST_SHARDS=N</code> sets the count)</td>
 </tr><tr><td>Regenerate <code>NAMESPACE</code>, <code>man/</code> and the Rcpp exports</td>
 <td><code>pixi run document</code></td>
 </tr><tr><td>Start R with the package environment</td>
@@ -168,17 +194,30 @@
 <p>cuplyr supports RAPIDS 26.02 and later, with 26.02 as the minimum. A second pixi environment, <code>rapids2602</code>, pins that series. Run any task in it by name:</p>
 <div class="sourceCode" id="cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a><span class="ex">pixi</span> run <span class="at">-e</span> rapids2602 test-file tests/testthat/test-filter.R</span>
 <span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a><span class="ex">pixi</span> run <span class="at">-e</span> rapids2602 conformance</span></code></pre></div>
-<p>or select it for one command with <code>CUPLYR_PIXI_ENV=rapids2602 tools/conformance</code>. The <code>tools/</code> scripts pick their environment (<code>CUPLYR_PIXI_MANIFEST</code> and <code>CUPLYR_PIXI_ENV</code>) from the first of these that sets it: the <code>CUPLYR_PIXI_*</code> variable itself; the environment <code>pixi run -e &lt;env&gt;</code> or <code>pixi shell -e &lt;env&gt;</code> activated; a worktree’s untracked <code>.cuplyr-env</code> file (<code>KEY=VALUE</code> lines); the main checkout’s <code>pixi.toml</code> and its default environment. So <code>pixi run -e rapids2602 ...</code> wins over a <code>.cuplyr-env</code> that pins another series. The tools rebuild the C++ when the active RAPIDS changes (they record what <code>src/</code> was built against in <code>src/.cuplyr-build-env</code>), so you can switch back and forth in one checkout. The release check runs the dplyr conformance suite on 26.02 as well as 26.10; see the release checklist.</p>
+<p>or select it for one command with <code>CUPLYR_PIXI_ENV=rapids2602 tools/conformance</code>. The <code>tools/</code> scripts pick their environment (<code>CUPLYR_PIXI_MANIFEST</code> and <code>CUPLYR_PIXI_ENV</code>) from the first of these that sets it: the <code>CUPLYR_PIXI_*</code> variable itself; the environment <code>pixi run -e &lt;env&gt;</code> or <code>pixi shell -e &lt;env&gt;</code> activated; a worktree’s untracked <code>.cuplyr-env</code> file (<code>KEY=VALUE</code> lines); the main checkout’s <code>pixi.toml</code> and its default environment. So <code>pixi run -e rapids2602 ...</code> wins over a <code>.cuplyr-env</code> that pins another series. The tools rebuild the C++ when the active RAPIDS changes (they record what <code>inst/binding/src/</code> was built against in <code>inst/binding/src/.cuplyr-build-env</code>), so you can switch back and forth in one checkout. The release check runs the dplyr conformance suite on 26.02 as well as 26.10; see the release checklist.</p>
 <p>The test commands load the package from the source tree with <code><a href="https://pkgload.r-lib.org/reference/load_all.html" class="external-link">pkgload::load_all()</a></code>, so you don’t need to install it. They also take a file lock so two runs never share the GPU. The memory tests need that to stay stable.</p>
-<p><code>pixi run install</code> installs the package into the pixi environment. Use it to try cuplyr as a user would.</p>
+<p>cuplyr itself is pure R. Its C++ is the <em>binding</em>, a separate library built from <code>inst/binding/</code> (<code>tools/build</code>, or <code>make -C inst/binding</code>) as <code>inst/binding/cuplyr.so</code>, which the package loads with <code><a href="https://rdrr.io/r/base/dynload.html" class="external-link">dyn.load()</a></code>. The <code>tools/</code> scripts point the package at your worktree’s own build (<code>CUPLYR_BINDING</code>, set in <code>tools/lib.sh</code>); to load the source tree by hand with <code><a href="https://devtools.r-lib.org/reference/load_all.html" class="external-link">devtools::load_all()</a></code> the package also finds <code>inst/binding/cuplyr.so</code> without the variable.</p>
+<p><code>pixi run install</code> builds the binding and installs the package into the pixi environment; the install carries the built library as <code>binding/cuplyr.so</code>. Use it to try cuplyr as a user would.</p>
 <p><code>.claude/reference/architecture.md</code> explains how the code works: the AST and optimizer, joins, factors and the libcudf calls to be careful with. Read it before a larger change.</p>
+</div>
+<div class="section level3">
+<h3 id="deprecated-libcudf-and-rmm-calls">Deprecated libcudf and RMM calls<a class="anchor" aria-label="anchor" href="#deprecated-libcudf-and-rmm-calls"></a></h3>
+<p>RAPIDS deprecates APIs a release or two before it removes them. Setting <code>CUPLYR_WERROR_DEPRECATED=1</code> (also <code>true</code>, <code>yes</code>, <code>on</code>) when <code>inst/binding/configure</code> runs adds <code>-Werror=deprecated-declarations</code> to the compile flags, so a call to a deprecated declaration fails the build with its file and line. It is off by default, so a new RAPIDS release never breaks an ordinary build. cuplyr’s sources never silence a deprecation (no <code>#pragma GCC diagnostic ignored</code>, no <code>-Wno-deprecated</code>); a test fails on either. Port the call instead, with a wrapper in <code>inst/binding/src/cuplyr_compat.hpp</code> when 26.02 lacks the replacement.</p>
+<p><code>tools/check-deprecations</code> compiles a fresh copy of the sources with the switch on, with no GPU, no lock and nothing installed or written into your checkout. It builds with <code>make -k</code>, so one run lists every call site, and it ends with a summary of the compiler’s deprecation warnings and errors. Run it on either series:</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a><span class="ex">tools/check-deprecations</span></span>
+<span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a><span class="va">CUPLYR_PIXI_ENV</span><span class="op">=</span>rapids2602 <span class="ex">tools/check-deprecations</span></span></code></pre></div>
+<p>Three things to know about what it reports:</p>
+<ul><li>It fails on any deprecated declaration reached from a non-system header, not only libcudf and RMM ones: an R, Rcpp or CUDA header deprecating something cuplyr calls turns it red as well. The fix is the same, move to the replacement (or, if only one RAPIDS series has it, a wrapper in <code>inst/binding/src/cuplyr_compat.hpp</code>).</li>
+<li>A deprecated <em>header</em> (a <code>#pragma GCC warning</code>, such as CCCL’s <code>&lt;cuda/stream_ref&gt;</code> that RMM’s headers include on RAPIDS 26.02) is listed in the summary but never fails the check, even when cuplyr includes that header directly. So whoever moves cuplyr to a new RAPIDS release should read the list and replace any header cuplyr includes itself before it is removed.</li>
+<li>A pass means the check really ran: it fails if a compile command lacks <code>-Werror=deprecated-declarations</code>, if a later flag cancels it (<code>-w</code>, <code>-Wno-deprecated-declarations</code>, <code>-Wno-error=deprecated-declarations</code> and the like, say from <code>~/.R/Makevars</code>), or if <code>configure</code> found a libcudf other than the active environment’s (a valid <code>CUDF_HOME</code> takes precedence over <code>CONDA_PREFIX</code>).</li>
+</ul><p>The pre-merge gate runs it first. <code>tools/check</code> compiles nothing (the tarball has no <code>src/</code>), so it has no such switch.</p>
 </div>
 </div>
 <div class="section level2">
 <h2 id="code-guidelines">Code guidelines<a class="anchor" aria-label="anchor" href="#code-guidelines"></a></h2>
 <div class="section level3">
 <h3 id="exports">Exports<a class="anchor" aria-label="anchor" href="#exports"></a></h3>
-<p>Never edit <code>NAMESPACE</code> or the Rcpp export files by hand. Add roxygen tags (<code>@export</code>, <code>@importFrom</code>) and run <code>pixi run document</code>. Commit the regenerated <code>src/RcppExports.cpp</code> and <code>R/RcppExports.R</code> with your C++ change. A source install from a clone uses them as they are.</p>
+<p>Never edit <code>NAMESPACE</code> or the generated binding files by hand. Add roxygen tags (<code>@export</code>, <code>@importFrom</code>) and run <code>pixi run document</code>. It also regenerates <code>inst/binding/src/RcppExports.cpp</code>, <code>R/native.R</code> (the R wrappers), <code>inst/native-symbols.tsv</code> (the list of routines the package expects from the binding) and <code>inst/binding-source.sha256</code> (a hash of <code>inst/binding/</code>). Run it after every C++ change and commit the regenerated files with it: a test compares the recorded hash with the sources, so a C++ change can’t be published without the record changing.</p>
 </div>
 <div class="section level3">
 <h3 id="tests">Tests<a class="anchor" aria-label="anchor" href="#tests"></a></h3>
@@ -186,7 +225,7 @@
 <li>Compare against real dplyr with <code>expect_same_as_dplyr()</code> and <code>expect_same_as_dplyr_lazy()</code> from <code>tests/testthat/helper-oracle.R</code>. Cover eager and lazy tables.</li>
 <li>Pass <code>arrange_by =</code> only where dplyr itself leaves the row order undefined.</li>
 <li>A bug fix starts with a test that fails. If the test passes before the fix, the bug isn’t understood yet.</li>
-</ul><div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+</ul><div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu">test_that</span><span class="op">(</span><span class="st">"filter() keeps rows where the condition is TRUE"</span>, <span class="op">{</span></span>
 <span>  <span class="fu">skip_if_no_gpu</span><span class="op">(</span><span class="op">)</span></span>
 <span>  <span class="va">df</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span>x <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="cn">NA</span>, <span class="fl">3</span><span class="op">)</span>, g <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"a"</span>, <span class="st">"b"</span>, <span class="st">"a"</span><span class="op">)</span><span class="op">)</span></span>
@@ -235,12 +274,14 @@
 <h2 id="project-structure">Project structure<a class="anchor" aria-label="anchor" href="#project-structure"></a></h2>
 <pre><code>cuplyr/
 ├── R/               # R code (dplyr verbs, AST, optimizer)
-├── src/             # C++ code (Rcpp bindings to libcudf)
+├── inst/binding/    # The C++ binding (Rcpp bindings to libcudf), built separately
+│   ├── src/         #   its sources
+│   ├── configure    #   detects CUDA and libcudf, writes src/Makevars
+│   └── Makefile     #   builds cuplyr.so
 ├── tests/testthat/  # Test suite, including the oracle helpers
 ├── tools/           # Wrappers for builds, tests, the perf and conformance gates
 ├── vignettes/       # Long-form documentation
 ├── man/             # Generated docs (don't edit directly)
-├── configure        # Detects CUDA and libcudf, writes src/Makevars
 ├── pixi.toml        # Dependencies and tasks
 └── DESCRIPTION      # R package metadata</code></pre>
 </div>

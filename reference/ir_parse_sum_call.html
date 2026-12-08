@@ -5,7 +5,7 @@ shape, and the one this window-agg family's na.rm = FALSE default (see
 src/ops_window.cpp's &quot;sticky-NA&quot;-style whole-group-NA-propagation
 rule, matching R's own sum() default) is built for. But real,
 unmodified dplyr::add_tally(wt = ) (a plain, non-generic dplyr
-function we don't control – dplyr:::tally_n()) UNCONDITIONALLY emits
+function we don't control – dplyr's internal tally_n()) UNCONDITIONALLY emits
 base::sum(&amp;lt;wt&amp;gt;, na.rm = TRUE) as its internal mutate() dot,
 regardless of whether the weight column actually has any NAs – so this
 2-arg shape must parse too, or add_tally(wt = ) hard-errors."><meta property="og:description" content="sum()'s ordinary registry entry (arity = 1L, agg-family window kind)
@@ -14,7 +14,7 @@ shape, and the one this window-agg family's na.rm = FALSE default (see
 src/ops_window.cpp's &quot;sticky-NA&quot;-style whole-group-NA-propagation
 rule, matching R's own sum() default) is built for. But real,
 unmodified dplyr::add_tally(wt = ) (a plain, non-generic dplyr
-function we don't control – dplyr:::tally_n()) UNCONDITIONALLY emits
+function we don't control – dplyr's internal tally_n()) UNCONDITIONALLY emits
 base::sum(&amp;lt;wt&amp;gt;, na.rm = TRUE) as its internal mutate() dot,
 regardless of whether the weight column actually has any NAs – so this
 2-arg shape must parse too, or add_tally(wt = ) hard-errors."><meta property="og:image" content="https://bbtheo.github.io/cuplyr/logo.png"></head><body>
@@ -25,7 +25,7 @@ regardless of whether the weight column actually has any NAs – so this
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -33,11 +33,13 @@ regardless of whether the weight column actually has any NAs – so this
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -65,7 +67,7 @@ shape, and the one this window-agg family's <code>na.rm = FALSE</code> default (
 <code>src/ops_window.cpp</code>'s "sticky-NA"-style whole-group-NA-propagation
 rule, matching R's own <code><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum()</a></code> default) is built for. But real,
 unmodified <code>dplyr::add_tally(wt = )</code> (a plain, non-generic dplyr
-function we don't control – <code>dplyr:::tally_n()</code>) UNCONDITIONALLY emits
+function we don't control – dplyr's internal <code>tally_n()</code>) UNCONDITIONALLY emits
 <code>base::sum(&lt;wt&gt;, na.rm = TRUE)</code> as its internal <code><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate()</a></code> dot,
 regardless of whether the weight column actually has any NAs – so this
 2-arg shape must parse too, or <code>add_tally(wt = )</code> hard-errors.</p>

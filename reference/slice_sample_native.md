@@ -55,12 +55,12 @@ A new (always eager) `tbl_gpu`, or `fallback()`'s result
 
 ## Details
 
-Semantics checked against dplyr 1.2.1
-(`dplyr:::slice_sample.data.frame`, `dplyr:::sample_int`,
-`dplyr:::get_slice_size`, `dplyr:::compute_by_groups`):
+Semantics checked against dplyr 1.2.1 (dplyr's internal
+`slice_sample.data.frame`, dplyr's internal `sample_int`, dplyr's
+internal `get_slice_size`, dplyr's internal `compute_by_groups`):
 
 - Ungrouped: exactly one `sample.int(nrow, size, replace = replace)`
-  call (`dplyr:::sample_int`'s own body:
+  call (dplyr's internal `sample_int`'s own body:
   `if (size == 0L) integer(0) else sample.int(n, size, prob = wt, replace = replace)`,
   `wt` always `NULL` here since `weight_by=` never reaches this function
   – see below).
@@ -95,7 +95,7 @@ Semantics checked against dplyr 1.2.1
 
 - `n=`/`prop=` resolution: see `compute_slice_sample_size()`'s own docs
   for the exact (and slightly asymmetric) `replace=`-dependent clamp
-  rule, checked against `dplyr:::get_slice_size()`'s source.
+  rule, checked against dplyr's internal `get_slice_size()`'s source.
   Oversampling `n` without `replace` does not error – it silently clamps
   to the table's (or group's) own row count, same as
   [`slice_head()`](https://dplyr.tidyverse.org/reference/slice.html)/[`slice_tail()`](https://dplyr.tidyverse.org/reference/slice.html).

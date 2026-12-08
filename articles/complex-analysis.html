@@ -24,7 +24,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -33,12 +33,14 @@
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
       <ul class="navbar-nav me-auto">
+<li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
 <li class="nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="active nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -72,12 +74,24 @@
 
     
     
+<!-- Generated from complex-analysis.Rmd.orig by tools/vignettes-knit; edit that file instead. -->
 <p>This article works through longer pipelines on one synthetic sales
 table: multi-step aggregations, several analyses branching off a shared
 base, dates, joins, and reusable functions.</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://github.com/bbtheo/cuplyr" class="external-link">cuplyr</a></span><span class="op">)</span></span>
-<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span></code></pre></div>
+<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt; Attaching package: 'dplyr'</span></span>
+<span><span class="co">#&gt; The following objects are masked from 'package:cuplyr':</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt;     bind_cols, bind_rows</span></span>
+<span><span class="co">#&gt; The following objects are masked from 'package:stats':</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt;     filter, lag</span></span>
+<span><span class="co">#&gt; The following objects are masked from 'package:base':</span></span>
+<span><span class="co">#&gt; </span></span>
+<span><span class="co">#&gt;     intersect, setdiff, setequal, union</span></span></code></pre></div>
 <div class="section level2">
 <h2 id="the-data">The data<a class="anchor" aria-label="anchor" href="#the-data"></a>
 </h2>
@@ -129,21 +143,21 @@ and region. Nothing runs until <code><a href="https://dplyr.tidyverse.org/refere
 <span><span class="co">#&gt; Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level.</span></span>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="va">revenue_analysis</span>, <span class="fl">10</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 10 × 6</span></span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># Groups:   product_category [5]</span></span></span>
+<span><span class="co">#&gt; # A tibble: 10 × 6</span></span>
+<span><span class="co">#&gt; # Groups:   product_category [5]</span></span>
 <span><span class="co">#&gt;    product_category region total_revenue total_transactions avg_transaction</span></span>
-<span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>              <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span> Sports           West         <span style="text-decoration: underline;">720</span>716.                531           <span style="text-decoration: underline;">1</span>357.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span> Food             West         <span style="text-decoration: underline;">711</span>706.                517           <span style="text-decoration: underline;">1</span>377.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span> Clothing         South        <span style="text-decoration: underline;">706</span>586.                509           <span style="text-decoration: underline;">1</span>388.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span> Food             East         <span style="text-decoration: underline;">701</span>067.                514           <span style="text-decoration: underline;">1</span>364.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span> Sports           East         <span style="text-decoration: underline;">698</span>596.                501           <span style="text-decoration: underline;">1</span>394.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span> Sports           South        <span style="text-decoration: underline;">691</span>472.                507           <span style="text-decoration: underline;">1</span>364.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span> Electronics      South        <span style="text-decoration: underline;">683</span>388.                528           <span style="text-decoration: underline;">1</span>294.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span> Clothing         North        <span style="text-decoration: underline;">664</span>092.                487           <span style="text-decoration: underline;">1</span>364.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span> Electronics      North        <span style="text-decoration: underline;">663</span>955.                504           <span style="text-decoration: underline;">1</span>317.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span> Home             East         <span style="text-decoration: underline;">663</span>267.                504           <span style="text-decoration: underline;">1</span>316.</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 1 more variable: total_quantity &lt;int&gt;</span></span></span></code></pre></div>
+<span><span class="co">#&gt;    &lt;chr&gt;            &lt;chr&gt;          &lt;dbl&gt;              &lt;int&gt;           &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt;  1 Sports           West         720716.                531           1357.</span></span>
+<span><span class="co">#&gt;  2 Food             West         711706.                517           1377.</span></span>
+<span><span class="co">#&gt;  3 Clothing         South        706586.                509           1388.</span></span>
+<span><span class="co">#&gt;  4 Food             East         701067.                514           1364.</span></span>
+<span><span class="co">#&gt;  5 Sports           East         698596.                501           1394.</span></span>
+<span><span class="co">#&gt;  6 Sports           South        691472.                507           1364.</span></span>
+<span><span class="co">#&gt;  7 Electronics      South        683388.                528           1294.</span></span>
+<span><span class="co">#&gt;  8 Clothing         North        664092.                487           1364.</span></span>
+<span><span class="co">#&gt;  9 Electronics      North        663955.                504           1317.</span></span>
+<span><span class="co">#&gt; 10 Home             East         663267.                504           1316.</span></span>
+<span><span class="co">#&gt; # ℹ 1 more variable: total_quantity &lt;int&gt;</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="branching-from-a-shared-base">Branching from a shared base<a class="anchor" aria-label="anchor" href="#branching-from-a-shared-base"></a>
@@ -177,13 +191,13 @@ instead of repeating the work.</p>
 <span> <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange</a></span><span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/desc.html" class="external-link">desc</a></span><span class="op">(</span><span class="va">revenue</span><span class="op">)</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 4 × 7</span></span></span>
+<span><span class="co">#&gt; # A tibble: 4 × 7</span></span>
 <span><span class="co">#&gt;   region  revenue orders high_value_orders bulk_orders high_value_pct bulk_pct</span></span>
-<span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>             <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span> South  3<span style="text-decoration: underline;">394</span>025.   <span style="text-decoration: underline;">2</span>538              <span style="text-decoration: underline;">1</span>547        <span style="text-decoration: underline;">1</span>551           61.0     61.1</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span> East   3<span style="text-decoration: underline;">296</span>018.   <span style="text-decoration: underline;">2</span>515              <span style="text-decoration: underline;">1</span>533        <span style="text-decoration: underline;">1</span>475           61.0     58.6</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span> North  3<span style="text-decoration: underline;">268</span>140.   <span style="text-decoration: underline;">2</span>505              <span style="text-decoration: underline;">1</span>536        <span style="text-decoration: underline;">1</span>448           61.3     57.8</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span> West   3<span style="text-decoration: underline;">234</span>758.   <span style="text-decoration: underline;">2</span>442              <span style="text-decoration: underline;">1</span>499        <span style="text-decoration: underline;">1</span>484           61.4     60.8</span></span></code></pre></div>
+<span><span class="co">#&gt;   &lt;chr&gt;     &lt;dbl&gt;  &lt;int&gt;             &lt;int&gt;       &lt;int&gt;          &lt;dbl&gt;    &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt; 1 South  3394025.   2538              1547        1551           61.0     61.1</span></span>
+<span><span class="co">#&gt; 2 East   3296018.   2515              1533        1475           61.0     58.6</span></span>
+<span><span class="co">#&gt; 3 North  3268140.   2505              1536        1448           61.3     57.8</span></span>
+<span><span class="co">#&gt; 4 West   3234758.   2442              1499        1484           61.4     60.8</span></span></code></pre></div>
 <p>Revenue per order by category:</p>
 <div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">base_analysis</span> <span class="op">|&gt;</span></span>
@@ -197,14 +211,14 @@ instead of repeating the work.</p>
 <span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>revenue_per_order <span class="op">=</span> <span class="va">revenue</span> <span class="op">/</span> <span class="va">orders</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange</a></span><span class="op">(</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/desc.html" class="external-link">desc</a></span><span class="op">(</span><span class="va">revenue_per_order</span><span class="op">)</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 5 × 6</span></span></span>
+<span><span class="co">#&gt; # A tibble: 5 × 6</span></span>
 <span><span class="co">#&gt;   product_category  revenue avg_price avg_quantity orders revenue_per_order</span></span>
-<span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>               <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>             <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span> Food             2<span style="text-decoration: underline;">700</span>522.      252.         5.51   <span style="text-decoration: underline;">2</span>021             <span style="text-decoration: underline;">1</span>336.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span> Home             2<span style="text-decoration: underline;">588</span>937.      254.         5.51   <span style="text-decoration: underline;">1</span>954             <span style="text-decoration: underline;">1</span>325.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span> Sports           2<span style="text-decoration: underline;">772</span>454.      253.         5.53   <span style="text-decoration: underline;">2</span>098             <span style="text-decoration: underline;">1</span>321.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span> Electronics      2<span style="text-decoration: underline;">591</span>229.      253.         5.42   <span style="text-decoration: underline;">1</span>982             <span style="text-decoration: underline;">1</span>307.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span> Clothing         2<span style="text-decoration: underline;">539</span>799.      254.         5.43   <span style="text-decoration: underline;">1</span>945             <span style="text-decoration: underline;">1</span>306.</span></span></code></pre></div>
+<span><span class="co">#&gt;   &lt;chr&gt;               &lt;dbl&gt;     &lt;dbl&gt;        &lt;dbl&gt;  &lt;int&gt;             &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt; 1 Food             2700522.      252.         5.51   2021             1336.</span></span>
+<span><span class="co">#&gt; 2 Home             2588937.      254.         5.51   1954             1325.</span></span>
+<span><span class="co">#&gt; 3 Sports           2772454.      253.         5.53   2098             1321.</span></span>
+<span><span class="co">#&gt; 4 Electronics      2591229.      253.         5.42   1982             1307.</span></span>
+<span><span class="co">#&gt; 5 Clothing         2539799.      254.         5.43   1945             1306.</span></span></code></pre></div>
 <p>Share of revenue at each discount level:</p>
 <div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">base_analysis</span> <span class="op">|&gt;</span></span>
@@ -217,14 +231,14 @@ instead of repeating the work.</p>
 <span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>revenue_share <span class="op">=</span> <span class="va">total_revenue</span> <span class="op">*</span> <span class="fl">100</span> <span class="op">/</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">total_revenue</span><span class="op">)</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/arrange.html" class="external-link">arrange</a></span><span class="op">(</span><span class="va">discount_pct</span><span class="op">)</span> <span class="op">|&gt;</span></span>
 <span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/compute.html" class="external-link">collect</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 5 × 5</span></span></span>
+<span><span class="co">#&gt; # A tibble: 5 × 5</span></span>
 <span><span class="co">#&gt;   discount_pct orders total_revenue avg_quantity revenue_share</span></span>
-<span><span class="co">#&gt;          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span>            0   <span style="text-decoration: underline;">5</span>022      6<span style="text-decoration: underline;">962</span>233.         5.48         52.8 </span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span>            5   <span style="text-decoration: underline;">1</span>973      2<span style="text-decoration: underline;">557</span>858.         5.40         19.4 </span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span>           10   <span style="text-decoration: underline;">1</span>505      1<span style="text-decoration: underline;">903</span>060.         5.54         14.4 </span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span>           15   <span style="text-decoration: underline;">1</span>020      1<span style="text-decoration: underline;">213</span>285.         5.55          9.20</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span>           20    480       <span style="text-decoration: underline;">556</span>506.         5.47          4.22</span></span></code></pre></div>
+<span><span class="co">#&gt;          &lt;dbl&gt;  &lt;int&gt;         &lt;dbl&gt;        &lt;dbl&gt;         &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt; 1            0   5022      6962233.         5.48         52.8 </span></span>
+<span><span class="co">#&gt; 2            5   1973      2557858.         5.40         19.4 </span></span>
+<span><span class="co">#&gt; 3           10   1505      1903060.         5.54         14.4 </span></span>
+<span><span class="co">#&gt; 4           15   1020      1213285.         5.55          9.20</span></span>
+<span><span class="co">#&gt; 5           20    480       556506.         5.47          4.22</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="dates">Dates<a class="anchor" aria-label="anchor" href="#dates"></a>
@@ -255,26 +269,26 @@ lubridate attached.</p>
 <span><span class="co">#&gt; Summaries were computed grouped by quarter, region.</span></span>
 <span><span class="co">#&gt; Output is grouped by quarter.</span></span>
 <span><span class="co">#&gt; Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level.</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 16 × 4</span></span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># Groups:   quarter [4]</span></span></span>
+<span><span class="co">#&gt; # A tibble: 16 × 4</span></span>
+<span><span class="co">#&gt; # Groups:   quarter [4]</span></span>
 <span><span class="co">#&gt;    quarter region revenue orders</span></span>
-<span><span class="co">#&gt;      <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span>       1 South  <span style="text-decoration: underline;">830</span>856.    620</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span>       1 West   <span style="text-decoration: underline;">823</span>113.    622</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span>       1 North  <span style="text-decoration: underline;">803</span>029.    623</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span>       1 East   <span style="text-decoration: underline;">742</span>242.    593</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span>       2 South  <span style="text-decoration: underline;">891</span>756.    667</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span>       2 North  <span style="text-decoration: underline;">805</span>111.    609</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span>       2 East   <span style="text-decoration: underline;">803</span>270.    619</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span>       2 West   <span style="text-decoration: underline;">776</span>899.    600</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span>       3 East   <span style="text-decoration: underline;">867</span>393.    645</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span>       3 South  <span style="text-decoration: underline;">856</span>960.    639</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">11</span>       3 North  <span style="text-decoration: underline;">812</span>817.    625</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">12</span>       3 West   <span style="text-decoration: underline;">812</span>114.    631</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">13</span>       4 East   <span style="text-decoration: underline;">883</span>113.    658</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">14</span>       4 North  <span style="text-decoration: underline;">847</span>184.    648</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">15</span>       4 West   <span style="text-decoration: underline;">822</span>632.    589</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">16</span>       4 South  <span style="text-decoration: underline;">814</span>453.    612</span></span></code></pre></div>
+<span><span class="co">#&gt;      &lt;int&gt; &lt;chr&gt;    &lt;dbl&gt;  &lt;int&gt;</span></span>
+<span><span class="co">#&gt;  1       1 South  830856.    620</span></span>
+<span><span class="co">#&gt;  2       1 West   823113.    622</span></span>
+<span><span class="co">#&gt;  3       1 North  803029.    623</span></span>
+<span><span class="co">#&gt;  4       1 East   742242.    593</span></span>
+<span><span class="co">#&gt;  5       2 South  891756.    667</span></span>
+<span><span class="co">#&gt;  6       2 North  805111.    609</span></span>
+<span><span class="co">#&gt;  7       2 East   803270.    619</span></span>
+<span><span class="co">#&gt;  8       2 West   776899.    600</span></span>
+<span><span class="co">#&gt;  9       3 East   867393.    645</span></span>
+<span><span class="co">#&gt; 10       3 South  856960.    639</span></span>
+<span><span class="co">#&gt; 11       3 North  812817.    625</span></span>
+<span><span class="co">#&gt; 12       3 West   812114.    631</span></span>
+<span><span class="co">#&gt; 13       4 East   883113.    658</span></span>
+<span><span class="co">#&gt; 14       4 North  847184.    648</span></span>
+<span><span class="co">#&gt; 15       4 West   822632.    589</span></span>
+<span><span class="co">#&gt; 16       4 South  814453.    612</span></span></code></pre></div>
 <p>A half-year comparison uses <code><a href="https://dplyr.tidyverse.org/reference/if_else.html" class="external-link">if_else()</a></code> to label each
 row:</p>
 <div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
@@ -295,20 +309,20 @@ row:</p>
 <span><span class="co">#&gt; Summaries were computed grouped by period, product_category.</span></span>
 <span><span class="co">#&gt; Output is grouped by period.</span></span>
 <span><span class="co">#&gt; Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level.</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 10 × 5</span></span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># Groups:   period [2]</span></span></span>
+<span><span class="co">#&gt; # A tibble: 10 × 5</span></span>
+<span><span class="co">#&gt; # Groups:   period [2]</span></span>
 <span><span class="co">#&gt;    period product_category avg_order  revenue orders</span></span>
-<span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>  <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span> H1     Clothing             <span style="text-decoration: underline;">1</span>296. 1<span style="text-decoration: underline;">188</span>439.    917</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span> H2     Clothing             <span style="text-decoration: underline;">1</span>315. 1<span style="text-decoration: underline;">351</span>360.   <span style="text-decoration: underline;">1</span>028</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span> H1     Electronics          <span style="text-decoration: underline;">1</span>269. 1<span style="text-decoration: underline;">251</span>712.    986</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span> H2     Electronics          <span style="text-decoration: underline;">1</span>345. 1<span style="text-decoration: underline;">339</span>517.    996</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span> H1     Food                 <span style="text-decoration: underline;">1</span>370. 1<span style="text-decoration: underline;">380</span>907.   <span style="text-decoration: underline;">1</span>008</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span> H2     Food                 <span style="text-decoration: underline;">1</span>303. 1<span style="text-decoration: underline;">319</span>615.   <span style="text-decoration: underline;">1</span>013</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span> H1     Home                 <span style="text-decoration: underline;">1</span>301. 1<span style="text-decoration: underline;">289</span>023.    991</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span> H2     Home                 <span style="text-decoration: underline;">1</span>350. 1<span style="text-decoration: underline;">299</span>914.    963</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span> H1     Sports               <span style="text-decoration: underline;">1</span>300. 1<span style="text-decoration: underline;">366</span>195.   <span style="text-decoration: underline;">1</span>051</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span> H2     Sports               <span style="text-decoration: underline;">1</span>343. 1<span style="text-decoration: underline;">406</span>259.   <span style="text-decoration: underline;">1</span>047</span></span></code></pre></div>
+<span><span class="co">#&gt;    &lt;chr&gt;  &lt;chr&gt;                &lt;dbl&gt;    &lt;dbl&gt;  &lt;int&gt;</span></span>
+<span><span class="co">#&gt;  1 H1     Clothing             1296. 1188439.    917</span></span>
+<span><span class="co">#&gt;  2 H2     Clothing             1315. 1351360.   1028</span></span>
+<span><span class="co">#&gt;  3 H1     Electronics          1269. 1251712.    986</span></span>
+<span><span class="co">#&gt;  4 H2     Electronics          1345. 1339517.    996</span></span>
+<span><span class="co">#&gt;  5 H1     Food                 1370. 1380907.   1008</span></span>
+<span><span class="co">#&gt;  6 H2     Food                 1303. 1319615.   1013</span></span>
+<span><span class="co">#&gt;  7 H1     Home                 1301. 1289023.    991</span></span>
+<span><span class="co">#&gt;  8 H2     Home                 1350. 1299914.    963</span></span>
+<span><span class="co">#&gt;  9 H1     Sports               1300. 1366195.   1051</span></span>
+<span><span class="co">#&gt; 10 H2     Sports               1343. 1406259.   1047</span></span></code></pre></div>
 <p><code>avg_order</code> comes before <code>revenue</code> because, as
 in dplyr, a later expression in <code><a href="https://dplyr.tidyverse.org/reference/summarise.html" class="external-link">summarise()</a></code> sees the
 summarised value of an earlier one.</p>
@@ -370,30 +384,30 @@ so the join runs on the GPU too.</p>
 <span><span class="co">#&gt; Summaries were computed grouped by product_category, region.</span></span>
 <span><span class="co">#&gt; Output is grouped by product_category.</span></span>
 <span><span class="co">#&gt; Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level.</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 20 × 5</span></span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># Groups:   product_category [5]</span></span></span>
+<span><span class="co">#&gt; # A tibble: 20 × 5</span></span>
+<span><span class="co">#&gt; # Groups:   product_category [5]</span></span>
 <span><span class="co">#&gt;    product_category region region_revenue category_total region_share</span></span>
-<span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>           <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span> Clothing         South         <span style="text-decoration: underline;">706</span>925.       2<span style="text-decoration: underline;">539</span>799.         27.8</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span> Clothing         North         <span style="text-decoration: underline;">664</span>283.       2<span style="text-decoration: underline;">539</span>799.         26.2</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span> Clothing         East          <span style="text-decoration: underline;">649</span>561.       2<span style="text-decoration: underline;">539</span>799.         25.6</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span> Clothing         West          <span style="text-decoration: underline;">519</span>030.       2<span style="text-decoration: underline;">539</span>799.         20.4</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span> Electronics      South         <span style="text-decoration: underline;">683</span>738.       2<span style="text-decoration: underline;">591</span>229.         26.4</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span> Electronics      North         <span style="text-decoration: underline;">664</span>510.       2<span style="text-decoration: underline;">591</span>229.         25.6</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span> Electronics      West          <span style="text-decoration: underline;">660</span>805.       2<span style="text-decoration: underline;">591</span>229.         25.5</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span> Electronics      East          <span style="text-decoration: underline;">582</span>175.       2<span style="text-decoration: underline;">591</span>229.         22.5</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span> Food             West          <span style="text-decoration: underline;">712</span>050.       2<span style="text-decoration: underline;">700</span>522.         26.4</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span> Food             East          <span style="text-decoration: underline;">701</span>645.       2<span style="text-decoration: underline;">700</span>522.         26.0</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">11</span> Food             South         <span style="text-decoration: underline;">659</span>368.       2<span style="text-decoration: underline;">700</span>522.         24.4</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">12</span> Food             North         <span style="text-decoration: underline;">627</span>458.       2<span style="text-decoration: underline;">700</span>522.         23.2</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">13</span> Home             East          <span style="text-decoration: underline;">663</span>610.       2<span style="text-decoration: underline;">588</span>937.         25.6</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">14</span> Home             South         <span style="text-decoration: underline;">652</span>333.       2<span style="text-decoration: underline;">588</span>937.         25.2</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">15</span> Home             North         <span style="text-decoration: underline;">651</span>189.       2<span style="text-decoration: underline;">588</span>937.         25.2</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">16</span> Home             West          <span style="text-decoration: underline;">621</span>806.       2<span style="text-decoration: underline;">588</span>937.         24.0</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">17</span> Sports           West          <span style="text-decoration: underline;">721</span>067.       2<span style="text-decoration: underline;">772</span>454.         26.0</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">18</span> Sports           East          <span style="text-decoration: underline;">699</span>027.       2<span style="text-decoration: underline;">772</span>454.         25.2</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">19</span> Sports           South         <span style="text-decoration: underline;">691</span>661.       2<span style="text-decoration: underline;">772</span>454.         24.9</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">20</span> Sports           North         <span style="text-decoration: underline;">660</span>699.       2<span style="text-decoration: underline;">772</span>454.         23.8</span></span></code></pre></div>
+<span><span class="co">#&gt;    &lt;chr&gt;            &lt;chr&gt;           &lt;dbl&gt;          &lt;dbl&gt;        &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt;  1 Clothing         South         706925.       2539799.         27.8</span></span>
+<span><span class="co">#&gt;  2 Clothing         North         664283.       2539799.         26.2</span></span>
+<span><span class="co">#&gt;  3 Clothing         East          649561.       2539799.         25.6</span></span>
+<span><span class="co">#&gt;  4 Clothing         West          519030.       2539799.         20.4</span></span>
+<span><span class="co">#&gt;  5 Electronics      South         683738.       2591229.         26.4</span></span>
+<span><span class="co">#&gt;  6 Electronics      North         664510.       2591229.         25.6</span></span>
+<span><span class="co">#&gt;  7 Electronics      West          660805.       2591229.         25.5</span></span>
+<span><span class="co">#&gt;  8 Electronics      East          582175.       2591229.         22.5</span></span>
+<span><span class="co">#&gt;  9 Food             West          712050.       2700522.         26.4</span></span>
+<span><span class="co">#&gt; 10 Food             East          701645.       2700522.         26.0</span></span>
+<span><span class="co">#&gt; 11 Food             South         659368.       2700522.         24.4</span></span>
+<span><span class="co">#&gt; 12 Food             North         627458.       2700522.         23.2</span></span>
+<span><span class="co">#&gt; 13 Home             East          663610.       2588937.         25.6</span></span>
+<span><span class="co">#&gt; 14 Home             South         652333.       2588937.         25.2</span></span>
+<span><span class="co">#&gt; 15 Home             North         651189.       2588937.         25.2</span></span>
+<span><span class="co">#&gt; 16 Home             West          621806.       2588937.         24.0</span></span>
+<span><span class="co">#&gt; 17 Sports           West          721067.       2772454.         26.0</span></span>
+<span><span class="co">#&gt; 18 Sports           East          699027.       2772454.         25.2</span></span>
+<span><span class="co">#&gt; 19 Sports           South         691661.       2772454.         24.9</span></span>
+<span><span class="co">#&gt; 20 Sports           North         660699.       2772454.         23.8</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="reusable-functions">Reusable functions<a class="anchor" aria-label="anchor" href="#reusable-functions"></a>
@@ -421,42 +435,42 @@ frame. Pass grouping columns through <code>...</code>.</p>
 <span><span class="op">}</span></span>
 <span></span>
 <span><span class="fu">revenue_metrics</span><span class="op">(</span><span class="va">gpu_sales</span>, <span class="va">region</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 4 × 6</span></span></span>
+<span><span class="co">#&gt; # A tibble: 4 × 6</span></span>
 <span><span class="co">#&gt;   region gross_revenue net_revenue order_count avg_order discount_rate</span></span>
-<span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span> South       3<span style="text-decoration: underline;">570</span>728.    3<span style="text-decoration: underline;">394</span>025.        <span style="text-decoration: underline;">2</span>538     <span style="text-decoration: underline;">1</span>337.          4.95</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span> East        3<span style="text-decoration: underline;">468</span>555.    3<span style="text-decoration: underline;">296</span>018.        <span style="text-decoration: underline;">2</span>515     <span style="text-decoration: underline;">1</span>311.          4.97</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span> North       3<span style="text-decoration: underline;">438</span>415.    3<span style="text-decoration: underline;">268</span>140.        <span style="text-decoration: underline;">2</span>505     <span style="text-decoration: underline;">1</span>305.          4.95</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span> West        3<span style="text-decoration: underline;">414</span>554.    3<span style="text-decoration: underline;">234</span>758.        <span style="text-decoration: underline;">2</span>442     <span style="text-decoration: underline;">1</span>325.          5.27</span></span>
+<span><span class="co">#&gt;   &lt;chr&gt;          &lt;dbl&gt;       &lt;dbl&gt;       &lt;int&gt;     &lt;dbl&gt;         &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt; 1 South       3570728.    3394025.        2538     1337.          4.95</span></span>
+<span><span class="co">#&gt; 2 East        3468555.    3296018.        2515     1311.          4.97</span></span>
+<span><span class="co">#&gt; 3 North       3438415.    3268140.        2505     1305.          4.95</span></span>
+<span><span class="co">#&gt; 4 West        3414554.    3234758.        2442     1325.          5.27</span></span>
 <span><span class="fu">revenue_metrics</span><span class="op">(</span><span class="va">gpu_sales</span>, <span class="va">product_category</span>, min_value <span class="op">=</span> <span class="fl">500</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 5 × 6</span></span></span>
+<span><span class="co">#&gt; # A tibble: 5 × 6</span></span>
 <span><span class="co">#&gt;   product_category gross_revenue net_revenue order_count avg_order discount_rate</span></span>
-<span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                    <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span> Sports                2<span style="text-decoration: underline;">752</span>146.    2<span style="text-decoration: underline;">613</span>453.        <span style="text-decoration: underline;">1</span>459     <span style="text-decoration: underline;">1</span>791.          5.04</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span> Food                  2<span style="text-decoration: underline;">668</span>530.    2<span style="text-decoration: underline;">542</span>690.        <span style="text-decoration: underline;">1</span>398     <span style="text-decoration: underline;">1</span>819.          4.72</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span> Electronics           2<span style="text-decoration: underline;">567</span>281.    2<span style="text-decoration: underline;">444</span>307.        <span style="text-decoration: underline;">1</span>379     <span style="text-decoration: underline;">1</span>773.          4.79</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span> Home                  2<span style="text-decoration: underline;">576</span>501.    2<span style="text-decoration: underline;">442</span>535.        <span style="text-decoration: underline;">1</span>387     <span style="text-decoration: underline;">1</span>761.          5.20</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">5</span> Clothing              2<span style="text-decoration: underline;">529</span>950.    2<span style="text-decoration: underline;">395</span>459.        <span style="text-decoration: underline;">1</span>362     <span style="text-decoration: underline;">1</span>759.          5.32</span></span>
+<span><span class="co">#&gt;   &lt;chr&gt;                    &lt;dbl&gt;       &lt;dbl&gt;       &lt;int&gt;     &lt;dbl&gt;         &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt; 1 Sports                2752146.    2613453.        1459     1791.          5.04</span></span>
+<span><span class="co">#&gt; 2 Food                  2668530.    2542690.        1398     1819.          4.72</span></span>
+<span><span class="co">#&gt; 3 Electronics           2567281.    2444307.        1379     1773.          4.79</span></span>
+<span><span class="co">#&gt; 4 Home                  2576501.    2442535.        1387     1761.          5.20</span></span>
+<span><span class="co">#&gt; 5 Clothing              2529950.    2395459.        1362     1759.          5.32</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="fu">revenue_metrics</span><span class="op">(</span><span class="va">gpu_sales</span>, <span class="va">product_category</span>, <span class="va">region</span><span class="op">)</span>, <span class="fl">10</span><span class="op">)</span></span>
 <span><span class="co">#&gt; `summarise()` has regrouped the output by dropping the last grouping variable.</span></span>
 <span><span class="co">#&gt; Summaries were computed grouped by product_category, region.</span></span>
 <span><span class="co">#&gt; Output is grouped by product_category.</span></span>
 <span><span class="co">#&gt; Use `summarise(.groups = "drop_last")` to silence this message, or `.groups = "keep"`/`"drop"` to retain/drop every grouping level.</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 10 × 7</span></span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># Groups:   product_category [5]</span></span></span>
+<span><span class="co">#&gt; # A tibble: 10 × 7</span></span>
+<span><span class="co">#&gt; # Groups:   product_category [5]</span></span>
 <span><span class="co">#&gt;    product_category region gross_revenue net_revenue order_count avg_order</span></span>
-<span><span class="co">#&gt;    <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>       <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 1</span> Sports           West         <span style="text-decoration: underline;">761</span>348.     <span style="text-decoration: underline;">721</span>067.         543     <span style="text-decoration: underline;">1</span>328.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 2</span> Food             West         <span style="text-decoration: underline;">749</span>524.     <span style="text-decoration: underline;">712</span>050.         530     <span style="text-decoration: underline;">1</span>343.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 3</span> Clothing         South        <span style="text-decoration: underline;">746</span>336.     <span style="text-decoration: underline;">706</span>925.         518     <span style="text-decoration: underline;">1</span>365.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 4</span> Food             East         <span style="text-decoration: underline;">734</span>231.     <span style="text-decoration: underline;">701</span>645.         533     <span style="text-decoration: underline;">1</span>316.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 5</span> Sports           East         <span style="text-decoration: underline;">734</span>639.     <span style="text-decoration: underline;">699</span>027.         517     <span style="text-decoration: underline;">1</span>352.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 6</span> Sports           South        <span style="text-decoration: underline;">728</span>101.     <span style="text-decoration: underline;">691</span>661.         516     <span style="text-decoration: underline;">1</span>340.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 7</span> Electronics      South        <span style="text-decoration: underline;">718</span>194.     <span style="text-decoration: underline;">683</span>738.         540     <span style="text-decoration: underline;">1</span>266.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 8</span> Electronics      North        <span style="text-decoration: underline;">695</span>830.     <span style="text-decoration: underline;">664</span>510.         521     <span style="text-decoration: underline;">1</span>275.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;"> 9</span> Clothing         North        <span style="text-decoration: underline;">701</span>002.     <span style="text-decoration: underline;">664</span>283.         493     <span style="text-decoration: underline;">1</span>347.</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">10</span> Home             East         <span style="text-decoration: underline;">700</span>863.     <span style="text-decoration: underline;">663</span>610.         515     <span style="text-decoration: underline;">1</span>289.</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># ℹ 1 more variable: discount_rate &lt;dbl&gt;</span></span></span></code></pre></div>
+<span><span class="co">#&gt;    &lt;chr&gt;            &lt;chr&gt;          &lt;dbl&gt;       &lt;dbl&gt;       &lt;int&gt;     &lt;dbl&gt;</span></span>
+<span><span class="co">#&gt;  1 Sports           West         761348.     721067.         543     1328.</span></span>
+<span><span class="co">#&gt;  2 Food             West         749524.     712050.         530     1343.</span></span>
+<span><span class="co">#&gt;  3 Clothing         South        746336.     706925.         518     1365.</span></span>
+<span><span class="co">#&gt;  4 Food             East         734231.     701645.         533     1316.</span></span>
+<span><span class="co">#&gt;  5 Sports           East         734639.     699027.         517     1352.</span></span>
+<span><span class="co">#&gt;  6 Sports           South        728101.     691661.         516     1340.</span></span>
+<span><span class="co">#&gt;  7 Electronics      South        718194.     683738.         540     1266.</span></span>
+<span><span class="co">#&gt;  8 Electronics      North        695830.     664510.         521     1275.</span></span>
+<span><span class="co">#&gt;  9 Clothing         North        701002.     664283.         493     1347.</span></span>
+<span><span class="co">#&gt; 10 Home             East         700863.     663610.         515     1289.</span></span>
+<span><span class="co">#&gt; # ℹ 1 more variable: discount_rate &lt;dbl&gt;</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="finishing-in-r">Finishing in R<a class="anchor" aria-label="anchor" href="#finishing-in-r"></a>
@@ -489,13 +503,13 @@ use quantiles of the aggregated revenue.</p>
 <span>   <span class="op">)</span></span>
 <span> <span class="op">)</span> <span class="op">|&gt;</span></span>
 <span> <span class="fu"><a href="https://dplyr.tidyverse.org/reference/count.html" class="external-link">count</a></span><span class="op">(</span><span class="va">performance</span><span class="op">)</span></span>
-<span><span class="co">#&gt; <span style="color: #949494;"># A tibble: 4 × 2</span></span></span>
+<span><span class="co">#&gt; # A tibble: 4 × 2</span></span>
 <span><span class="co">#&gt;   performance      n</span></span>
-<span><span class="co">#&gt;   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;int&gt;</span></span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">1</span> Above median    40</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">2</span> Below median    25</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">3</span> Bottom 25%      25</span></span>
-<span><span class="co">#&gt; <span style="color: #BCBCBC;">4</span> Top 10%         10</span></span></code></pre></div>
+<span><span class="co">#&gt;   &lt;chr&gt;        &lt;int&gt;</span></span>
+<span><span class="co">#&gt; 1 Above median    40</span></span>
+<span><span class="co">#&gt; 2 Below median    25</span></span>
+<span><span class="co">#&gt; 3 Bottom 25%      25</span></span>
+<span><span class="co">#&gt; 4 Top 10%         10</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="large-data">Large data<a class="anchor" aria-label="anchor" href="#large-data"></a>
@@ -510,31 +524,31 @@ and columns reach the later steps. Check GPU memory with
 <span><span class="co">#&gt; [1] TRUE</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $total_bytes</span></span>
-<span><span class="co">#&gt; [1] 12441747456</span></span>
+<span><span class="co">#&gt; [1] 12433162240</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $free_bytes</span></span>
-<span><span class="co">#&gt; [1] 11436294144</span></span>
+<span><span class="co">#&gt; [1] 10515054592</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $used_bytes</span></span>
-<span><span class="co">#&gt; [1] 1005453312</span></span>
+<span><span class="co">#&gt; [1] 1918107648</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $total_gb</span></span>
-<span><span class="co">#&gt; [1] 12.44175</span></span>
+<span><span class="co">#&gt; [1] 12.43316</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $free_gb</span></span>
-<span><span class="co">#&gt; [1] 11.43629</span></span>
+<span><span class="co">#&gt; [1] 10.51505</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $used_gb</span></span>
-<span><span class="co">#&gt; [1] 1.005453</span></span>
+<span><span class="co">#&gt; [1] 1.918108</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $resource</span></span>
 <span><span class="co">#&gt; [1] "async"</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $pool_bytes</span></span>
-<span><span class="co">#&gt; [1] 67108864</span></span>
+<span><span class="co">#&gt; [1] 1073741824</span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; $pool_used_bytes</span></span>
-<span><span class="co">#&gt; [1] 1124618</span></span>
+<span><span class="co">#&gt; [1] 1121802</span></span>
 <span><span class="fu"><a href="../reference/gpu_gc.html">gpu_gc</a></span><span class="op">(</span><span class="op">)</span></span></code></pre></div>
 <p>On a table this small, plain dplyr is often faster because the data
 has to reach the GPU first. The GPU pays off at millions of rows.</p>

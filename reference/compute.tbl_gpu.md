@@ -65,17 +65,15 @@ to add optimization barrier without executing
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  # Lazy pipeline
-  lazy_result <- tbl_gpu(mtcars) |>  # lazy by default
-    filter(mpg > 20) |>
-    mutate(kpl = mpg * 0.425)
+# Lazy pipeline
+lazy_result <- tbl_gpu(mtcars) |>  # lazy by default
+  filter(mpg > 20) |>
+  mutate(kpl = mpg * 0.425)
 
-  # Force execution, keep on GPU
-  gpu_result <- lazy_result |> compute()
+# Force execution, keep on GPU
+gpu_result <- lazy_result |> compute()
 
-  # Now branch into two different analyses
-  analysis1 <- gpu_result |> filter(cyl == 4) |> collect()
-  analysis2 <- gpu_result |> filter(cyl == 6) |> collect()
-}
+# Now branch into two different analyses
+analysis1 <- gpu_result |> filter(cyl == 4) |> collect()
+analysis2 <- gpu_result |> filter(cyl == 6) |> collect()
 ```

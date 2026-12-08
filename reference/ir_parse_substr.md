@@ -3,7 +3,7 @@
 `start`/`stop` must be constant (non-column) whole numbers – resolved
 via
 [`ir_eval_constant()`](https://bbtheo.github.io/cuplyr/reference/ir_eval_constant.md)
-with no data mask, exactly like
+(an empty data mask), exactly like
 [`lag()`](https://dplyr.tidyverse.org/reference/lead-lag.html)'s `n=`.
 Converts R's inclusive 1-based `[start, stop]` into cuDF
 `slice_strings()`'s (`strings/slice.hpp`) exclusive 0-based

@@ -21,7 +21,7 @@ nothing left for a lazy AST/optimizer to defer."><meta property="og:image" conte
 
     <a class="navbar-brand me-2" href="../index.html">cuplyr</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -29,11 +29,13 @@ nothing left for a lazy AST/optimizer to defer."><meta property="og:image" conte
     </button>
 
     <div id="navbar" class="collapse navbar-collapse ms-3">
-      <ul class="navbar-nav me-auto"><li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
+      <ul class="navbar-nav me-auto"><li class="nav-item"><a class="nav-link" href="../articles/installation.html">Installation</a></li>
+<li class="active nav-item"><a class="nav-link" href="../reference/index.html">Reference</a></li>
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/complex-analysis.html">Complex data analysis with cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/getting-started.html">Getting started with cuplyr</a></li>
+    <li><a class="dropdown-item" href="../articles/installation.html">Installing cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/memory.html">GPU memory in cuplyr</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">Performance: eager and lazy pipelines</a></li>
     <li><a class="dropdown-item" href="../articles/query-optimization.html">Query optimization in cuplyr</a></li>
@@ -105,10 +107,10 @@ from slice(), after drawing the groups before it, so dplyr runs it.</p></dd>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
-    <p>Semantics checked against dplyr 1.2.1 (<code>dplyr:::slice_sample.data.frame</code>,
-<code>dplyr:::sample_int</code>, <code>dplyr:::get_slice_size</code>,
-<code>dplyr:::compute_by_groups</code>):</p><ul><li><p>Ungrouped: exactly one <code>sample.int(nrow, size, replace = replace)</code>
-call (<code>dplyr:::sample_int</code>'s own body: <code>if (size == 0L) integer(0) else sample.int(n, size, prob = wt, replace = replace)</code>, <code>wt</code> always
+    <p>Semantics checked against dplyr 1.2.1 (dplyr's internal <code>slice_sample.data.frame</code>,
+dplyr's internal <code>sample_int</code>, dplyr's internal <code>get_slice_size</code>,
+dplyr's internal <code>compute_by_groups</code>):</p><ul><li><p>Ungrouped: exactly one <code>sample.int(nrow, size, replace = replace)</code>
+call (dplyr's internal <code>sample_int</code>'s own body: <code>if (size == 0L) integer(0) else sample.int(n, size, prob = wt, replace = replace)</code>, <code>wt</code> always
 <code>NULL</code> here since <code>weight_by=</code> never reaches this function – see
 below).</p></li>
 <li><p><code><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by()</a></code>-grouped: dplyr iterates groups in ascending group-key
@@ -131,7 +133,7 @@ Implemented with <code><a href="https://vctrs.r-lib.org/reference/vec_group.html
 diverge. Output is always ungrouped, as <code>by=</code> always is.</p></li>
 <li><p><code>n=</code>/<code>prop=</code> resolution: see <code>compute_slice_sample_size()</code>'s own
 docs for the exact (and slightly asymmetric) <code>replace=</code>-dependent
-clamp rule, checked against <code>dplyr:::get_slice_size()</code>'s source.
+clamp rule, checked against dplyr's internal <code>get_slice_size()</code>'s source.
 Oversampling <code>n</code> without <code>replace</code> does not error – it silently
 clamps to the table's (or group's) own row count, same as
 <code><a href="https://dplyr.tidyverse.org/reference/slice.html" class="external-link">slice_head()</a></code>/<code><a href="https://dplyr.tidyverse.org/reference/slice.html" class="external-link">slice_tail()</a></code>.</p></li>

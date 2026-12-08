@@ -14,7 +14,18 @@ how to choose. It ends with numbers from one machine.
 
 \
 [`library`](https://rdrr.io/r/base/library.html)`(`[`cuplyr`](https://github.com/bbtheo/cuplyr)`)`\
-[`library`](https://rdrr.io/r/base/library.html)`(`[`dplyr`](https://dplyr.tidyverse.org)`)`
+[`library`](https://rdrr.io/r/base/library.html)`(`[`dplyr`](https://dplyr.tidyverse.org)`)`\
+`#> `\
+`#> Attaching package: 'dplyr'`\
+`#> The following objects are masked from 'package:cuplyr':`\
+`#> `\
+`#>     bind_cols, bind_rows`\
+`#> The following objects are masked from 'package:stats':`\
+`#> `\
+`#>     filter, lag`\
+`#> The following objects are masked from 'package:base':`\
+`#> `\
+`#>     intersect, setdiff, setequal, union`
 
 ## The three resources
 
@@ -23,15 +34,17 @@ allocation in the R process goes through it.
 
 | Resource | What it is | Speed per allocation | Memory after you drop a table | Sharing the card |
 |----|----|----|----|----|
-| `"async"` (default) | CUDA’s stream-ordered allocator (`cudaMallocAsync`) | Fast, same as the pool | Cached for reuse until [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md) returns it, or returned by CUDA with the opt-in `cuplyr.release_threshold` | Good, [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md) hands back what you dropped |
+| `"async"` (default) | CUDA’s stream-ordered allocator (`cudaMallocAsync`) | Fast. Within 1-3% of the pool on real tables; a few per cent slower on very small ones (1,000 rows), 0.01-0.1 ms per call | Cached for reuse until [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md) returns it, or returned by CUDA with the opt-in `cuplyr.release_threshold` | Good, [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md) hands back what you dropped |
 | `"pool"` | RMM’s pool, one big reservation split into columns | Fast | Kept until the R session ends, the pool never shrinks | Poor, the card stays as full as your peak |
 | `"cuda"` | No resource, a plain `cudaMalloc`/`cudaFree` per column | Slowest | Returned to the device when R collects the table | Good, but every allocation pays the driver |
 
-With `async`, cuplyr reserves `cuplyr.pool_initial` bytes at load so the
-first calls need no driver allocation. The default is a quarter of free
-device memory, at most 1 GiB. The async pool then grows when a pipeline
-needs more and keeps what it grew to for the next call, which is why it
-is as fast as the pool. Unlike the pool it can give memory back.
+With `async`, cuplyr reserves `cuplyr.pool_initial` bytes at the first
+GPU call so the first calls need no driver allocation. The default is a
+quarter of free device memory, at most 1 GiB. The async pool then grows
+when a pipeline needs more and keeps what it grew to for the next call,
+so on tables of real size it runs within a few per cent of the pool (the
+measurements at the end give the numbers). Unlike the pool it can give
+memory back.
 [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)
 synchronises the device and returns everything the async pool holds
 unused, so a pipeline that briefly needed 6 GB doesn’t hold 6 GB for the
@@ -51,20 +64,22 @@ keeps nothing. libcudf synchronises inside many calls, not only in
 [`collect()`](https://dplyr.tidyverse.org/reference/compute.html),
 [`print()`](https://rdrr.io/r/base/print.html) and
 [`gpu_sync()`](https://bbtheo.github.io/cuplyr/reference/gpu_sync.md),
-so a release can happen in the middle of a pipeline. The table at the
-end shows the cost.
+so a release can happen in the middle of a pipeline. The older
+measurement at the end shows the cost.
 
 ## Switching resources
 
-cuplyr picks the resource when the package loads, one per R process. Set
-the option before [`library(cuplyr)`](https://github.com/bbtheo/cuplyr),
-and restart R to change it.
+cuplyr picks the resource at the first GPU call
+([`library(cuplyr)`](https://github.com/bbtheo/cuplyr) is one), one per
+R process. Set the option before
+[`library(cuplyr)`](https://github.com/bbtheo/cuplyr), and restart R to
+change it.
 
 | What | Option | Environment variable |
 |----|----|----|
 | Kind of resource: `"async"` (default), `"pool"`, or `"cuda"`/`"none"` for no resource | `cuplyr.memory_resource` | `CUPLYR_MEMORY_RESOURCE` |
 | Turn the resource off (`"cuda"`): `FALSE`, `"0"`, `"false"`, `"no"`, `"off"` | `cuplyr.memory_pool` | `CUPLYR_MEMORY_POOL` |
-| How much the resource reserves at load, in bytes (not a limit) | `cuplyr.pool_initial` | `CUPLYR_POOL_INITIAL` |
+| How much the resource reserves at the first GPU call, in bytes (not a limit) | `cuplyr.pool_initial` | `CUPLYR_POOL_INITIAL` |
 | Async only: release unused memory automatically while the whole reservation is above this many bytes | `cuplyr.release_threshold` | `CUPLYR_RELEASE_THRESHOLD` |
 
 An option wins over its environment variable. Case and surrounding
@@ -97,8 +112,8 @@ cuplyr warns about invalid values and falls back:
 [`library`](https://rdrr.io/r/base/library.html)`(`[`cuplyr`](https://github.com/bbtheo/cuplyr)`)`
 
 From a shell, `CUPLYR_MEMORY_RESOURCE=pool Rscript script.R` does the
-same. `cuplyr.pool_initial = 0` only skips the reservation at load. The
-pool still grows and caches as it needs.
+same. `cuplyr.pool_initial = 0` only skips the reservation at the first
+GPU call. The pool still grows and caches as it needs.
 
 ## Reading the numbers
 
@@ -111,7 +126,7 @@ reports the device and what cuplyr’s resource holds.
 `#> [1] "async"`\
 [`c`](https://rdrr.io/r/base/c.html)`(``free ``=`` ``st``$``free_bytes``, pool ``=`` ``st``$``pool_bytes``, in_use ``=`` ``st``$``pool_used_bytes``)`\
 `#>        free        pool      in_use `\
-`#> 11469848576    33554432     1135562`
+`#> 10527637504  1073741824           0`
 
 - `free_bytes`, `used_bytes` and `total_bytes` cover the whole device,
   every process, as `nvidia-smi` shows. `used_bytes` includes memory the
@@ -134,7 +149,7 @@ of the card you take from others, read `pool_bytes` or `free_bytes`.
 [`gpu_memory_usage`](https://bbtheo.github.io/cuplyr/reference/gpu_memory_usage.md)`(``gpu_df``)``  ``# estimate from dimensions and types`\
 `#> [1] 8125000`\
 [`gpu_memory_state`](https://bbtheo.github.io/cuplyr/reference/gpu_memory_state.md)`(``)``$``pool_used_bytes`\
-`#> [1] 9135562`
+`#> [1] 8e+06`
 
 [`gpu_memory_usage()`](https://bbtheo.github.io/cuplyr/reference/gpu_memory_usage.md)
 estimates a table’s size from its row count and column types without
@@ -166,21 +181,30 @@ another table, overlap in this estimate.
 4.  When a GPU step runs out of device memory, cuplyr runs
     [`gc()`](https://rdrr.io/r/base/gc.html) and
     `gpu_gc(aggressive = FALSE)` and retries the step once. A second
-    failure raises an error of class `cuplyr_error_gpu_oom`.
+    failure raises an error of class `cuplyr_error_gpu_oom`. A sticky
+    CUDA error (an illegal memory access, a kernel launch failure, or
+    another error CUDA says the process must restart after, found by the
+    error’s name or CUDA’s description of it in the message) is not
+    retried: it raises `cuplyr_error_gpu_fatal` at once, and the GPU
+    can’t be used until R restarts.
 
 \
 [`rm`](https://rdrr.io/r/base/rm.html)`(``gpu_df``)`\
 `res`` ``<-`` `[`gpu_gc`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)`(``)`\
 [`c`](https://rdrr.io/r/base/c.html)`(``freed ``=`` ``res``$``freed_bytes``, released ``=`` ``res``$``released_bytes``)`\
-`#>    freed released `\
-`#>    8e+06    0e+00`
+`#>      freed   released `\
+`#>    8000000 1073741824`
 
 ## How to choose
 
-- Keep the default, `async`, unless you have a reason not to. It is as
-  fast as the pool and
+- Keep the default, `async`, unless you have a reason not to. On tables
+  of real size it runs within 1-3% of the pool, and
   [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)
-  hands its memory back.
+  hands its memory back. What it costs is on very small tables: with
+  1,000 rows a call takes 0.007 to 0.03 ms (3-6%) longer than under the
+  pool, and a join 0.11 ms (8%), while a call takes 0.1 to 1.7 ms to
+  begin with. A loop of many thousands of calls on small tables, on a
+  card only cuplyr uses, is the one case where `"pool"` is worth trying.
 - Use `"pool"` only when cuplyr is the card’s only user. It never gives
   memory back, not even after
   [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md).
@@ -199,9 +223,164 @@ another table, overlap in this estimate.
 
 ## Measured on this machine
 
-Measured on 2026-10-23 with cuplyr 0.1.1.9000 on an RTX 5070 (12 GB).
-Each number is the median of 3 fresh R processes per configuration. The
-table is static and nothing is timed when this vignette builds.
+Both measurements are static: nothing is timed when this vignette
+builds.
+
+### async and pool (2026-11-29)
+
+Measured on 2026-11-29 with cuplyr 0.2.0.9000 and RAPIDS 26.10, on an
+RTX 5070 (12 GB). Every configuration ran in its own fresh R process,
+because cuplyr picks its memory resource once per process. The two
+resources alternated in order from pair to pair (async first, then pool
+first, and so on), so a drift of the machine over the run doesn’t favour
+either one. Timings come from 6 processes per resource, memory from 2.
+Each process’s number is the median over 15 timed batches after a
+warm-up, with [`gc()`](https://rdrr.io/r/base/gc.html) before and a GPU
+synchronisation after each batch. The tables give the median over
+processes with the range (`[min-max]`), and the async/pool ratio is
+computed within each pair, then summarised the same way. The 1,000-row
+verbs were timed in turns, one batch of each verb after another, so that
+drift is spread over all of them.
+
+To repeat it, start from a checkout of the cuplyr source (the `bench/`
+folder isn’t part of the installed package), with cuplyr loaded by
+`pkgload`. A full run takes about 15 minutes and starts one R process at
+a time. The header of `bench/memory-resource.R` lists the settings, for
+example `steps` to run only the small verbs, `"cuda"` among the
+`configs`, or `io = "suite"` for the heavier parquet step used below.
+
+\
+`pkgload``::`[`load_all`](https://pkgload.r-lib.org/reference/load_all.html)`(``)``                      ``# the checkout, not an installed copy`\
+`MR`` ``<-`` `[`list`](https://rdrr.io/r/base/list.html)`(``out_dir ``=`` ``"memory-resource-out"``)`\
+[`source`](https://rdrr.io/r/base/source.html)`(``"bench/memory-resource.R"``)``        ``# runs every step, then prints the tables`
+
+**Small tables.** Eager verbs on a 1,000-row table with three columns,
+in milliseconds per call (ratio is async/pool: above 1 means the pool is
+faster):
+
+| Verb | `async` | `pool` | async / pool |
+|----|----|----|----|
+| [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) | 0.406 \[0.403-0.408\] | 0.388 \[0.385-0.419\] | 1.05 \[0.96-1.06\] |
+| [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html) | 0.444 \[0.443-0.446\] | 0.433 \[0.430-0.475\] | 1.03 \[0.93-1.04\] |
+| [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html) | 0.134 \[0.133-0.135\] | 0.127 \[0.126-0.143\] | 1.05 \[0.93-1.07\] |
+| grouped [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html) | 0.447 \[0.441-0.449\] | 0.420 \[0.416-0.456\] | 1.06 \[0.97-1.08\] |
+| [`select()`](https://dplyr.tidyverse.org/reference/select.html) | 0.109 \[0.107-0.111\] | 0.110 \[0.108-0.114\] | 1.00 \[0.94-1.01\] |
+| [`left_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html) to a 10-row table | 1.66 \[1.66-1.68\] | 1.55 \[1.54-1.69\] | 1.08 \[0.98-1.08\] |
+
+**Real sizes.** Lazy pipelines and eager verbs on tables of 1e6 to 2.5e7
+rows, in milliseconds per call:
+
+| Workload | `async` | `pool` | async / pool |
+|----|----|----|----|
+| 1e6-row lazy pipeline ([`filter()`](https://dplyr.tidyverse.org/reference/filter.html), [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html), [`group_by()`](https://dplyr.tidyverse.org/reference/group_by.html), [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html), [`collect()`](https://dplyr.tidyverse.org/reference/compute.html)) | 1.78 \[1.76-2.25\] | 1.74 \[1.71-1.83\] | 1.03 \[1.00-1.23\] |
+| [`inner_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html), 1e7 rows by 1e6 keys | 37.2 \[37.2-38.0\] | 37.0 \[36.9-37.0\] | 1.01 \[1.01-1.03\] |
+| [`group_by()`](https://dplyr.tidyverse.org/reference/group_by.html) and [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html), 1e7 rows into 1e5 groups | 3.07 \[3.06-3.53\] | 3.03 \[3.02-3.04\] | 1.01 \[1.01-1.16\] |
+| [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html), 1e7 rows | 21.6 \[21.6-21.7\] | 21.6 \[21.6-21.7\] | 1.00 \[1.00-1.00\] |
+| README workflow, 25M rows by 6 columns | 12.9 \[12.8-14.0\] | 12.8 \[12.8-12.8\] | 1.01 \[1.00-1.09\] |
+| [`write_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md), 1e7 rows by 3 columns | 101 \[99.6-112\] | 101 \[99.8-102\] | 1.00 \[0.99-1.11\] |
+| [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md), a file of the same shape, page cache warm | 24.2 \[24.1-25.3\] | 24.1 \[24.0-24.2\] | 1.01 \[1.00-1.05\] |
+
+**Memory.** In megabytes, for one run of each workload (two processes
+per resource gave the same numbers to the megabyte). “Reserved” is what
+the resource holds from the device after the run, with the tables still
+held. “After
+[`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)” is
+the reservation once the tables are dropped and
+[`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md) has
+run.
+
+| Workload | Peak in use | Reserved, `async` | Reserved, `pool` | After [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md), `async` | After [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md), `pool` |
+|----|----|----|----|----|----|
+| 1e6-row lazy pipeline | 63 | 67 | 1,074 | 0 | 1,074 |
+| [`group_by()`](https://dplyr.tidyverse.org/reference/group_by.html) and [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html), 1e7 rows | 480 | 503 | 1,074 | 0 | 1,074 |
+| [`inner_join()`](https://dplyr.tidyverse.org/reference/mutate-joins.html), 1e7 by 1e6 | 792 | 839 | 1,074 | 0 | 1,074 |
+| [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html), 1e7 rows | 804 | 805 | 1,074 | 0 | 1,074 |
+| [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md), 1e7 rows | 633 | 705 | 1,074 | 0 | 1,074 |
+| [`write_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md), 1e7 rows | 633 | 705 | 1,074 | 0 | 1,074 |
+| README workflow, 25M rows | 2,500 | 2,550 | 4,295 | 0 | 4,295 |
+
+**Fragmentation.** Twelve tables of alternating size (six of 64 MB, six
+of 192 MB) are allocated, then enough filler that less than the request
+is left never handed out (7.5 MB under `async`, 163 MB under `pool`).
+The six 64 MB tables are dropped. That leaves 384 MB free, in the pool
+as six holes of 64 MB, each between live tables (where CUDA places them
+under `async` can’t be seen). Then one 192 MB table is allocated. Under
+`async` the reservation was 1,544 MB before the request and 1,544 MB
+after: the free memory was reused. Under `pool` it was 2,147 MB before
+and 4,295 MB after: no hole could take 192 MB, so the pool doubled,
+although 547 MB inside it were free.
+
+What the tables say:
+
+- **Small tables.** `async` takes 0.007 to 0.03 ms more per call than
+  the pool on
+  [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html),
+  [`mutate()`](https://dplyr.tidyverse.org/reference/mutate.html),
+  [`filter()`](https://dplyr.tidyverse.org/reference/filter.html) and
+  grouped
+  [`summarise()`](https://dplyr.tidyverse.org/reference/summarise.html),
+  which is 3-6% of a call of 0.13 to 0.45 ms, and 0.11 ms (8%) more on
+  the join.
+  [`select()`](https://dplyr.tidyverse.org/reference/select.html) copies
+  no data and ties. The ratios in the table are medians over six pairs;
+  a range that reaches below 1 comes from a single pair in which the
+  pool’s process was slower than its other five. The same ratios hold
+  with libcudf’s stream-pool switch on or off (last bullet).
+- **Real sizes.** From 1e6 rows up `async` was slower than the pool in
+  all six pairs on five of the seven workloads, by 0.5-3% in the median
+  pair (the pipeline 3%, group-by 1.5%, the join, the README workflow
+  and the parquet read under 1%);
+  [`arrange()`](https://dplyr.tidyverse.org/reference/arrange.html) and
+  the parquet write tied. The gap is consistent but far below the 5%
+  that would have made the pool the better default. A call takes 1.8 to
+  100 ms here, so 0.01 to 0.1 ms of allocation cost hardly shows.
+- **Reservation.** Both resources start with a reservation of 1 GiB
+  (`cuplyr.pool_initial`). The `async` numbers are after
+  [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md)
+  trimmed that initial reservation, so they show what a workload needed:
+  its peak plus up to about 70 MB. The pool keeps its first 1 GiB for
+  the whole session and grows by doubling when a workload needs more:
+  the README workflow, with a peak of 2.5 GB, took it to 4.3 GB.
+  [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md) gave
+  back everything `async` held and nothing of the pool.
+- **Fragmentation.** In this one deliberate pattern the pool took 2.1 GB
+  more from the device to place a 192 MB table and `async` took nothing.
+  It shows that the pool can grow while memory is free, not how often
+  that happens.
+- **Streams.** cuplyr sets `LIBCUDF_USE_DEBUG_STREAM_POOL` when it
+  loads, so that libcudf runs parquet IO on the default stream instead
+  of forking streams. On RAPIDS 25.12, which cuplyr no longer supports,
+  a probe without the switch had found `async` verbs 1-8% slower after
+  cuplyr’s main parquet test file (`test-io-parquet.R`) than before it.
+  With RAPIDS 26.10 the six verbs were timed fresh and again after
+  parquet IO in each process, with the switch on (the default) and off,
+  in the same pairs of processes. After one write and one read of 1e6
+  rows no verb’s median moved by more than about 1%, under either
+  resource, switch on or off. The heavier step was cuplyr’s parquet test
+  files, run in the process (106 tests, which take it from 6 to 16
+  threads whichever way the switch is set; 4 pairs). With the switch
+  off, as in the older probe, `async` verbs were then 4-5% slower than
+  fresh ([`select()`](https://dplyr.tidyverse.org/reference/select.html)
+  2%). With it on they were 2-4% slower
+  ([`select()`](https://dplyr.tidyverse.org/reference/select.html) 1%),
+  and the pool’s verbs 2-3%
+  ([`select()`](https://dplyr.tidyverse.org/reference/select.html) 0%),
+  so most of that rise doesn’t come from forked streams. Whether it is
+  new in 26.10 or comes from the heavier step (the older probe ran only
+  `test-io-parquet.R`) this measurement can’t tell. What the switch
+  itself is worth is the quotient of the two settings’ slowdowns within
+  a pair: turning it off cost `async` a further 0.5-1.5% in the median
+  pair (single pairs from 3% faster to 3% slower) and the pool 0-1%. In
+  every pair the processes with the switch on ran before those with it
+  off, so this small difference is also tied to run order. cuplyr keeps
+  setting the switch.
+
+### async, pool and cuda (2026-10-23)
+
+The first measurement, taken on 2026-10-23 with cuplyr 0.1.1.9000 on the
+same card and RAPIDS 25.12, which cuplyr no longer supports. It also
+covers `cuda` and a release threshold of 0. Each number is the median of
+3 fresh R processes per configuration.
 
 The columns are `async` as shipped, `async` with
 `cuplyr.release_threshold = 0`, `pool`, and `cuda`. Per-call time is the
@@ -244,8 +423,12 @@ synchronising. The last row is `pool_bytes` after the 1 GB run’s
 | 3 GB table, after [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md) (GB) | 0.00 | 0.00 | 4.29 | 0.00 |
 | Held by the resource after [`gpu_gc()`](https://bbtheo.github.io/cuplyr/reference/gpu_gc.md), 1 GB run (GB) | 0.00 | 0.00 | 4.29 | n/a (no resource) |
 
-- Default `async` and `pool` run at the same speed. Plain `cuda` is
-  slower at 1e6 rows (4.1 ms) and about 25% slower on the 25M-row
+- Default `async` and `pool` were within 1% of each other on the small
+  mutate (0.85 and 0.84 ms) and tied on the two larger workloads; three
+  processes can’t resolve the 3-6% (8% on the join,
+  [`select()`](https://dplyr.tidyverse.org/reference/select.html) tying)
+  that the newer measurement above finds on small tables. Plain `cuda`
+  is slower at 1e6 rows (4.1 ms) and about 25% slower on the 25M-row
   workflow (18.0 ms).
 - `async` with `release_threshold = 0` keeps nothing after a
   synchronisation, but every call allocates from the driver again. The

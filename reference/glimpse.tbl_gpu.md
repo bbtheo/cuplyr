@@ -62,9 +62,7 @@ types) are guaranteed to match.
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  tbl_gpu(mtcars) |> glimpse()
-}
+tbl_gpu(mtcars) |> glimpse()
 #> Rows: 32
 #> Columns: 11
 #> $ mpg  <dbl> 21, 21, 22.8, 21.4, 18.7, 18.1, 14.3, 24.4, 22.8, 19.2, 17.8, 16.…

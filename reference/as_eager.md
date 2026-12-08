@@ -23,12 +23,10 @@ A `tbl_gpu` in eager execution mode.
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  # Tables are lazy by default; switch to eager mid-pipeline
-  result <- tbl_gpu(mtcars) |>
-    filter(mpg > 20) |>
-    as_eager() |>
-    mutate(x = hp * 2) |>  # executes immediately
-    collect()
-}
+# Tables are lazy by default; switch to eager mid-pipeline
+result <- tbl_gpu(mtcars) |>
+  filter(mpg > 20) |>
+  as_eager() |>
+  mutate(x = hp * 2) |>  # executes immediately
+  collect()
 ```

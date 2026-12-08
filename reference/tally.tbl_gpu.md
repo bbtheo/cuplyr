@@ -58,10 +58,8 @@ which keeps `x`'s grouping in full.
 
 ``` r
 library(dplyr)
-if (has_gpu()) {
-  gpu_mtcars <- tbl_gpu(mtcars)
-  gpu_mtcars |> group_by(cyl) |> tally() |> collect()
-}
+gpu_mtcars <- tbl_gpu(mtcars)
+gpu_mtcars |> group_by(cyl) |> tally() |> collect()
 #> # A tibble: 3 × 2
 #>     cyl     n
 #>   <dbl> <int>

@@ -16,7 +16,9 @@ ast_join(
   multiple = "all",
   unmatched = "drop",
   relationship = NULL,
-  cross_by = FALSE
+  cross_by = FALSE,
+  left_ptr = NULL,
+  right_ptr = NULL
 )
 ```
 
@@ -71,6 +73,16 @@ ast_join(
   `TRUE` for dplyr's deprecated `by = character()` cross spelling (`by`
   is then the empty spec; see
   [`lower_cross_by_join()`](https://bbtheo.github.io/cuplyr/reference/lower_cross_by_join.md))
+
+- left_ptr, right_ptr:
+
+  The GPU table each side's plan starts from
+  ([`push_join()`](https://bbtheo.github.io/cuplyr/reference/push_join.md)
+  gives each side table's `$ptr`), or `NULL` for a side without one: a
+  lazy join result (its own join node holds its pointers) or a lazy
+  [`read_parquet_gpu()`](https://bbtheo.github.io/cuplyr/reference/read_parquet_gpu.md)
+  table (its scan reads the file). The lowering fallback for that side's
+  plan; the fields exist only when non-`NULL`.
 
 ## Value
 
