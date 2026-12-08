@@ -196,6 +196,8 @@ test_that("cuplyr_backend_info() has no binding for this R when the only row is 
   dir <- p251_lock_dir()
   rid <- p251_lock(dir)$runtime_id
   p179_use_lock(dir)
+  # the rows are for linux-x86_64: the loader looks them up for that platform on any machine
+  local_mocked_bindings(cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"))
 
   p251_write_rows(dir, p251_row(minor, p251_other_id(rid), src))
   info <- cuplyr:::cuplyr_backend_info()
