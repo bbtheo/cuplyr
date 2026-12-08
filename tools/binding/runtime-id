@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# runtime-id LOCK.tsv
+#
+# Prints the runtime id of a wheel lock (inst/runtime/<platform>.tsv): the first
+# 16 hex digits of the sha256 of the package, version, filename, size, sha256 and
+# members fields of its runtime and tool rows (not the URLs, not the build rows),
+# each row as one tab-separated line, the lines sorted bytewise and joined with
+# newlines, no final newline. It is byte for byte what cuplyr_runtime_id() in
+# R/runtime.R makes, which names the runtime's directory in the cache; this
+# script is for the places without R (the publish runners). The id is what a row
+# of inst/runtime/binding.tsv records as the runtime its binding was built
+# against. Needs awk, sort and sha256sum.
+set -euo pipefail
+
+die() { echo "runtime-id: error: $*" >&2; exit 1; }
+
+case "${1:-}" in -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; exit 0 ;; esac
+[ $# -eq 1 ] || die "usage: runtime-id LOCK.tsv"
+lock="$1"
+[ -f "$lock" ] || die "no such lock file: $lock"
+for tool in awk sort sha256sum; do command -v "$tool" >/dev/null || die "$tool is required"; done
+
+header="$(printf 'role\tcomponent\tpackage\tversion\tfilename\turl\tsize\tsha256\tmembers')"
+first=""
+IFS= read -r first < "$lock" || true
+first="${first%$'\r'}"
+[ "$first" = "$header" ] || die "$lock must start with the header line: ${header//$'\t'/ } (tab-separated)"
+
+lines="$(awk 'BEGIN { FS = "\t" }
+    { sub(/\r$/, "") }
+    FNR == 1 || $0 == "" { next }
+    NF != 9 { print "runtime-id: error: " FILENAME ":" FNR ": expected 9 tab-separated fields, found " NF > "/dev/stderr"; bad = 1; exit 1 }
+    $1 == "runtime" || $1 == "tool" { print $3 "\t" $4 "\t" $5 "\t" $7 "\t" $8 "\t" $9 }
+    END { if (bad) exit 1 }' "$lock" | LC_ALL=C sort)"
+[ -n "$lines" ] || die "$lock has no runtime or tool rows"
+# $(...) dropped the last newline; printf '%s' adds none
+printf '%s' "$lines" | sha256sum | cut -c1-16

@@ -67,7 +67,11 @@ options:
                        inst/runtime/ of origin's branch feat/lock-TAG (the lockfile
                        pull request the publish job opens), its mirror is DIR/mirror,
                        filled by `gh release download TAG` plus the wheels. Fetches
-                       the tag and the branch from origin first.
+                       the tag and the branch from origin first. Before anything is
+                       installed it runs tools/binding/check-provenance: every zip must
+                       pass `gh attestation verify` (built by the binding workflow of
+                       this repository from the tag's commit) and the zips must be
+                       exactly those the branch's binding.tsv rows describe.
   --lock DIR           a candidate lock instead: a directory with runtime.dcf,
                        linux-x86_64.tsv and binding.tsv. The tree is exported from
                        --ref and its inst/runtime/ replaced by these files.
@@ -191,6 +195,19 @@ R
 
   # A fresh session on the tree uses the managed binding, from the cache.
   cat > "$out/r/managed.R" <<'R'
+# The paths of the runtime's libraries that `maps` (lines of /proc/self/maps) shows
+# mapped from outside `cache`. A path is a runtime library when its file name has
+# the stem (the name up to ".so") of a file in `libs`, so a conda environment's
+# libcudf.so or an unversioned libnvrtc.so.12 count, and libc and libR do not. The
+# path is field 6 onward of a line, so a directory with a space in it survives.
+# Self-contained (base R only): the test of this check evaluates it alone.
+mapped_outside_cache <- function(maps, cache, libs) {
+  stem <- function(x) sub("[.]so([.].*)?$", "", basename(x))
+  paths <- unique(sub("^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +", "", maps[grepl("^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +/", maps)]))
+  paths <- sub(" [(]deleted[)]$", "", paths)
+  paths <- paths[stem(paths) %in% stem(libs) & grepl("[.]so([.]|$)", basename(paths))]
+  paths[!startsWith(paths, paste0(sub("/+$", "", cache), "/"))]
+}
 args <- commandArgs(TRUE)
 tree <- args[[1L]]; report <- args[[2L]]
 fail <- function(...) { message("FAIL: ", ...); quit(status = 1L) }
@@ -209,9 +226,17 @@ if (is.na(info$loaded_binding) || !under(info$loaded_binding)) {
   fail("the loaded binding ", info$loaded_binding, " is not under the cache ", cache)
 }
 maps <- readLines("/proc/self/maps")
-cudf <- unique(sub("^.* ", "", grep("libcudf[^/]*[.]so", maps, value = TRUE)))
+cudf <- unique(sub("^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +", "", grep("/libcudf[^/]*[.]so", maps, value = TRUE)))
 if (length(cudf) == 0L) fail("no libcudf is mapped")
 if (!all(vapply(cudf, under, NA))) fail("libcudf is mapped from outside the cache: ", paste(cudf, collapse = ", "))
+# every runtime library, not only libcudf: none may come from elsewhere (a conda
+# environment on LD_LIBRARY_PATH, say)
+libs <- c(list.files(file.path(info$runtime_path, "lib")), list.files(file.path(info$binding_path, "lib")))
+if (length(libs) == 0L) fail("the runtime and the binding have no libraries in ", info$runtime_path, " and ", info$binding_path)
+outside <- mapped_outside_cache(maps, cache, libs)
+if (length(outside) > 0L) {
+  fail("runtime libraries are mapped from outside the cache ", cache, ": ", paste(outside, collapse = ", "))
+}
 library(dplyr, warn.conflicts = FALSE)
 got <- ns$tbl_gpu(mtcars) |> group_by(cyl) |> summarise(n = n(), m = mean(mpg)) |> collect() |>
   ungroup() |> arrange(cyl) |> as.data.frame()
@@ -246,7 +271,7 @@ if (!is.finite(tracked$allocated_bytes) || tracked$allocated_bytes < table_bytes
   fail("an allocation made inside libcudf (a parquet write of a ", table_bytes, " byte table) reached the binding's ",
        "memory resource as ", tracked$allocated_bytes, " bytes: the binding and libcudf do not share RMM's current ",
        "device resource (RMM's per-device map should be a unique symbol, type `u` in `nm -D` of the binding, ",
-       "as it is in libcudf.so)")
+       "as it is in libcudf.so; tools/binding/check-elf checks that when the binding is built)")
 }
 writeLines(c(paste0("binding_source=", info$binding_source), paste0("runtime_id=", info$runtime_id),
              paste0("binding=", normalizePath(info$loaded_binding)), paste0("libcudf=", cudf[[1L]]),
@@ -602,6 +627,7 @@ print_plan() {
     echo "tree $release"
     echo "lock origin/feat/lock-$release:inst/runtime"
     echo "mirror $out_abs/mirror (gh release download $release, then the wheels: ${wheels_abs:-from the lock URLs})"
+    echo "provenance gh attestation verify for every zip of $release, and the zips against the rows of origin/feat/lock-$release (tools/binding/check-provenance), before anything is installed"
   else
     echo "tree $ref ($(git -C "$WT" rev-parse --short=12 "$ref^{commit}"))"
     echo "lock $lock_abs"
@@ -711,6 +737,13 @@ if [[ -n $release ]]; then
   say "downloading the assets of $release"
   gh release download "$release" -R "$gh_repo" --dir "$out/mirror" --pattern 'cuplyr-binding-*.zip' \
     || die "could not download the assets of $release (is the draft visible to you?)"
+  # Before anything is installed: every zip was built by this repository's binding
+  # workflow from the tag's commit, and the zips are the ones the rows pin.
+  say "checking the attestation of every zip, and the zips against the rows of feat/lock-$release"
+  tag_commit="$(git -C "$WT" rev-parse "$tmp_refs/tag-$release^{commit}")" || die "could not resolve the tag $release"
+  "$WT/tools/binding/check-provenance" --repo "$gh_repo" --tag "$release" --commit "$tag_commit" \
+      --rows "$lock_abs/binding.tsv" "$out/mirror" \
+    || die "the zips of $release failed the provenance check (see above); nothing was installed"
   if [[ -n $wheels_abs ]]; then
     for f in "$wheels_abs"/*.whl; do ln -sf "$f" "$out/mirror/$(basename "$f")"; done
   else

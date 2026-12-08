@@ -15,6 +15,15 @@
 #            statically)
 #   stack    PT_GNU_STACK must not ask for an executable stack (glibc 2.41 and
 #            newer refuse to load such a library)
+#   RMM map  RMM's per-device resource map (a static local of
+#            rmm::mr::detail::get_ref_map(), and its guard variable) must be a
+#            GNU-unique symbol (`nm` type `u`) when FILE defines it, so that FILE
+#            and libcudf, each in a library group of its own under the managed
+#            loader, share one current device resource; an ordinary global (`B`)
+#            or weak symbol gives FILE a map libcudf never reads, and everything
+#            libcudf allocates then bypasses FILE's memory resource. A reference
+#            to librmm's map (undefined) is fine; a FILE with neither fails, so
+#            a renamed symbol can't make the check pass without looking
 #
 # A GLIBC_ version need that is not a number (GLIBC_ABI_DT_RELR, GLIBC_PRIVATE)
 # is refused by name: it cannot be compared with the floor, and the glibc of
@@ -94,6 +103,21 @@ if [ -z "$stack" ]; then
 elif [[ "$stack" == *E* ]]; then
     problems+=("asks for an executable stack (PT_GNU_STACK $stack); link with -z noexecstack")
 fi
+
+# RMM's per-device resource map and its guard, in any inline namespace of RMM
+rmm_re='^_Z(GV)?ZN3rmm.*2mr6detail11get_ref_mapEvE21device_id_to_resource$'
+rmm_seen=0
+while read -r _ _ _ _ bind _ ndx name _; do
+    [ -n "${name:-}" ] || continue
+    name="${name%%@*}"
+    [[ "$name" =~ $rmm_re ]] || continue
+    [[ "$name" == _ZGV* ]] || rmm_seen=1
+    [ "$ndx" != UND ] || continue
+    [ "$bind" = UNIQUE ] \
+        || problems+=("defines RMM's per-device resource map symbol $name as $bind, not GNU-unique (nm type u); the binding and libcudf would each get their own current device resource")
+done < <(readelf --dyn-syms -W "$file")
+[ "$rmm_seen" = 1 ] \
+    || problems+=("has no RMM per-device resource map symbol (..._ZZN3rmm...2mr6detail11get_ref_mapEvE21device_id_to_resource); it must be defined as GNU-unique (nm type u) or referenced, so check that RMM did not rename it")
 
 if [ "${#problems[@]}" -gt 0 ]; then
     for p in "${problems[@]}"; do echo "check-elf: $file $p" >&2; done

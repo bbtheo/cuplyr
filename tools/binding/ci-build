@@ -133,6 +133,9 @@ phase_pack() {
     image="$(sed -n 's/^ *container: *\(quay\.io\/[^ ]*@sha256:[0-9a-f]\{64\}\) *$/\1/p' .github/workflows/binding.yaml | head -n 1)"
     [ -n "$image" ] || die "no 'container: <image>@sha256:<digest>' line in .github/workflows/binding.yaml"
 
+    # the runtime lock the binding is compiled against: its id goes in the row
+    runtime_id="$(tools/binding/runtime-id inst/runtime/linux-x86_64.tsv)"
+
     # the sha256 of the Rcpp file Package Manager served (the binding is compiled
     # against its headers), from the list install-r-packages.R wrote
     [ -f "$RPKGS/SHA256SUMS" ] || die "no $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
@@ -149,6 +152,7 @@ phase_pack() {
         echo "R-Version: $r_full"
         echo "R-Minor: $r_minor"
         echo "Source-SHA256: $src"
+        echo "Runtime-ID: $runtime_id"
         echo "Rcpp-Version: $(Rscript -e 'cat(as.character(packageVersion("Rcpp")))')"
         echo "Rcpp-SHA256: $rcpp_sha"
         echo "Package-Snapshot: ${P3M_DATE:-unknown}"
@@ -163,7 +167,7 @@ phase_pack() {
     zip="$art/cuplyr-binding-$version-r$r_minor-linux-x86_64.zip"
     SOURCE_DATE_EPOCH="$epoch" tools/binding/pack-binding "$zip" "$pack"
     tools/binding/binding-row --zip "$zip" --r-version "$r_minor" --cuplyr-version "$version" \
-        --source-sha256 "$src" --url-base "$URL_BASE" > "$art/binding.tsv"
+        --source-sha256 "$src" --runtime-id "$runtime_id" --url-base "$URL_BASE" > "$art/binding.tsv"
     cp "$pack/binding.dcf" "$art/binding.dcf"
     cat "$art/binding.tsv"
     ls -l "$art"

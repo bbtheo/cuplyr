@@ -25,9 +25,14 @@ For R 4.3, 4.4, 4.5 and 4.6 (one job each, `fail-fast` off) it runs in the
    `tools/binding/check-elf`: no glibc symbol version above the runtime's
    `Minimum-glibc` (and no non-numbered one such as `GLIBC_ABI_DT_RELR`), no
    executable stack, only the libraries the runtime ships or the system
-   allowlist, never `libcudart.so`;
+   allowlist, never `libcudart.so`, and RMM's per-device resource map is a
+   GNU-unique symbol (`nm` type `u`), so that the binding and libcudf share one
+   memory resource;
 5. packs a deterministic zip (`binding.dcf` with the build's provenance, and
-   `cuplyr.so`) and prints its `binding.tsv` row;
+   `cuplyr.so`) and prints its `binding.tsv` row, which records the runtime id
+   of the wheel lock the binding was built against (`runtime_id`, made by
+   `tools/binding/runtime-id`; it names the runtime's directory in the user's
+   cache too);
 6. smoke-tests it with no GPU: installs the package with that row, runs
    `cuplyr_install()` from a `file://` mirror (no warning, with no
    `libcuda.so.1` and with a stand-in one: the libraries load without a
@@ -51,8 +56,9 @@ permission, and prints the result.
 On a dispatch on a `binding-*` tag, the `publish` job runs instead once all four
 builds passed. It checks that the tag holds `main`'s binding source and `main`'s
 runtime lock (the bindings were built against the tag's wheels), that the four
-rows are right (`check-rows`: one per R minor, one source hash, one cuplyr
-version, each row's name, size and sha256 those of its zip) and that they merge
+rows are right (`check-rows`: one per R minor, one source hash, one runtime id
+(the tag's lock's), one cuplyr version, each row's name, size and sha256 those
+of its zip) and that they merge
 into a copy of `main`'s `inst/runtime/binding.tsv` (`merge-rows`, which also
 checks every field, the URL and the members among them), attests the
 provenance of the zips, creates a **draft** release (not marked "latest") with
@@ -112,10 +118,16 @@ them and opens a pull request that adds the rows to
 
    The check reads the tag and the branch `feat/lock-binding-0.3.0` from
    `origin`, downloads the draft's zips with `gh` (you need access to the
-   draft) and the wheels the lock names, verified against the lock's sizes and
-   sha256, and takes the GPU lock once. It first checks that a fresh R session
-   uses the managed binding from the new cache (the test runners refuse to run
-   a single test against any other), and ends with a table of what passed,
+   draft) and, before it installs anything, verifies every zip's attestation
+   with `gh attestation verify` (built by this repository's binding workflow,
+   from the commit the tag points at) and that the zips are exactly the ones
+   the branch's rows describe (`tools/binding/check-provenance`); it stops if
+   one is not. It then downloads the wheels the lock names, verified against
+   the lock's sizes and sha256, and takes the GPU lock once. It first checks
+   that a fresh R session uses the managed binding from the new cache (the test
+   runners refuse to run a single test against any other) and that every
+   runtime library mapped in it comes from that cache, not from, say, a conda
+   environment on `LD_LIBRARY_PATH`, and ends with a table of what passed,
    failed or was skipped in `summary.tsv` in the directory, next to the logs.
    It exits 0 when no step failed. What it checks:
 
@@ -187,13 +199,11 @@ them and opens a pull request that adds the rows to
      && echo "runtime lock unchanged" || echo "LOCK CHANGED: cut a new release"
    ```
 
-   The lockfile pull request merges like any other pull request, through the
-   maintainers' GPU merge gate, which posts the `gpu-gate` status the `main`
-   branch requires; the merge button alone is refused. The GitHub Actions
-   checks are informational: the gate does not read them, and the pull request
-   starts none (see the note on `GITHUB_TOKEN` below). Because the branch's only
-   commit is by `github-actions[bot]`, the repository may ask for an approval
-   before it merges.
+   The rows record the runtime id (`runtime_id`) of the lock they were built
+   against, and an install picks only a row of the lock it ships, so rows of a
+   lock that has since changed on `main` would never be used. How the lockfile
+   pull request is merged is described in
+   [Gating the lockfile pull request](#gating-the-lockfile-pull-request).
 
 ### Re-running
 
@@ -207,6 +217,36 @@ them and opens a pull request that adds the rows to
   `inst/runtime/binding.tsv` holds them and opens no pull request, instead of
   failing at the commit. The release step before it still fails while a release
   for the tag exists.
+
+## Gating the lockfile pull request
+
+*This is the proposed procedure; the maintainers have not decided it yet.*
+
+The pull request that adds the rows is opened by `github-actions[bot]` from the
+branch `feat/lock-binding-0.3.0` with the workflow's `GITHUB_TOKEN`. The `main`
+branch requires the `gpu-gate` status that only the GPU merge gate posts, so
+the merge button alone is refused; the gate does not read the GitHub Actions
+checks, and the bot's pull request starts none (see the note on `GITHUB_TOKEN`
+below). Proposed, so that the rows go through the gate like every other change
+and the commit has a maintainer as its author: once the release check above
+has passed and the draft is published, a maintainer takes the bot's rows onto
+a branch of their own, cut from `origin/main`:
+
+```sh
+git fetch origin
+git checkout -b feat/binding-rows-0.3.0 origin/main
+git checkout origin/feat/lock-binding-0.3.0 -- inst/runtime/binding.tsv
+git commit -m "feat: binding rows for cuplyr 0.3.0"
+git push origin feat/binding-rows-0.3.0
+```
+
+Then open a pull request from `feat/binding-rows-0.3.0` (its description names
+the release and says that it replaces the bot's pull request), let it go
+through the GPU merge gate, and close the bot's pull request, deleting its
+branch. The checkout takes the bot's `inst/runtime/binding.tsv` as it is, so
+run the checks of step 6 first: the rows must still be current for
+`origin/main`, and the file must be the one the release check read (the zips it
+describes are the ones whose attestations were verified there).
 
 ## When cuplyr 0.3.0 is on CRAN
 
@@ -299,6 +339,11 @@ third deletes the tag in your clone. If the job could not open the pull request
   the build installs Rcpp and the imports from.
 - **RAPIDS and CUDA wheels**: `tools/binding/lock-wheels` writes
   `inst/runtime/linux-x86_64.tsv`; the bindings are compiled against the
-  locked headers, so a new lock needs a new binding release.
-  `tools/binding/merge-rows` drops the rows of an older binding source when it
-  adds new ones.
+  locked headers, so a new lock needs a new binding release. A row records the
+  runtime id of the lock it was built against (`runtime_id`, the id that names
+  the runtime's cache directory, from `tools/binding/runtime-id`): an install
+  picks only a row of the lock it ships, a test fails while
+  `inst/runtime/binding.tsv` holds a row of another lock, and
+  `tools/binding/merge-rows` drops the rows of an older binding source or of
+  another runtime id when it adds new ones. Remove the old rows in the pull
+  request that changes the lock.

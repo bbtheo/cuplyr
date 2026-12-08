@@ -80,8 +80,8 @@ test_that("diagnostics() takes the libcudf version of a managed runtime from the
   )
   utils::write.table(rows, file.path(lock_dir, "linux-x86_64.tsv"), sep = "\t", quote = FALSE,
                      row.names = FALSE)
-  writeLines(paste(c("platform", "r_version", "cuplyr_version", "source_sha256", "filename",
-                     "url", "size", "sha256", "members"), collapse = "\t"),
+  writeLines(paste(c("platform", "r_version", "cuplyr_version", "source_sha256", "runtime_id",
+                     "filename", "url", "size", "sha256", "members"), collapse = "\t"),
              file.path(lock_dir, "binding.tsv"))
   cache <- file.path(dir, "cache")
   withr::local_envvar(CUPLYR_CACHE_DIR = cache)

@@ -69,6 +69,17 @@ p179_cc <- function(path, soname, code = NULL, needed = NULL, libdir = NULL,
   path
 }
 
+# C source of RMM's per-device resource map and its guard as GNU-unique symbols
+# (nm type `u`, as in librmm.so and the CI build): what tools/binding/check-elf
+# wants in a binding, so a fixture that is meant to pass or fail on something else
+# (glibc, RPATH, NEEDED, stack) has them.
+p179_rmm_map_code <- function() {
+  map <- "_ZZN3rmm10_RMM_26_102mr6detail11get_ref_mapEvE21device_id_to_resource"
+  guard <- "_ZGVZN3rmm10_RMM_26_102mr6detail11get_ref_mapEvE21device_id_to_resource"
+  c(sprintf("char %s[64] = {0};", c(map, guard)),
+    sprintf("__asm__(\".type %s, @gnu_unique_object\");", c(map, guard)))
+}
+
 # C source of a fake binding: R_init_cuplyr registers one .Call routine per
 # manifest row (same name, same arity), minus `drop`.
 p179_binding_code <- function(drop = character()) {
@@ -134,12 +145,21 @@ p179_row <- function(role, component, package, version, whl, files, members) {
   )
 }
 
+# The runtime id of a wheel lock's rows (what a binding row records as the runtime
+# it was built against).
+p179_runtime_id <- function(rows) {
+  cuplyr_runtime_id(rows[rows$role %in% c("runtime", "tool"), , drop = FALSE])
+}
+
+# A binding row. Its runtime_id is a placeholder until the row goes into a lock:
+# p179_fixture() and p179_lock_dir() set it to the id of the lock's own rows.
 p179_binding_row <- function(whl, so, r_version = p179_r_minor(),
-                             source_sha256 = p179_source_hash()) {
+                             source_sha256 = p179_source_hash(),
+                             runtime_id = strrep("0", 16L)) {
   data.frame(
     platform = "linux-x86_64", r_version = r_version,
     cuplyr_version = as.character(utils::packageVersion("cuplyr")),
-    source_sha256 = source_sha256, filename = basename(whl),
+    source_sha256 = source_sha256, runtime_id = runtime_id, filename = basename(whl),
     url = paste0("file://", whl), size = as.character(file.size(whl)),
     sha256 = p179_sha256(whl), members = paste0("cuplyr.so=", p179_sha256(so)),
     stringsAsFactors = FALSE
@@ -193,7 +213,7 @@ p179_fixture <- function(env = parent.frame()) {
     p179_row("tool", "patchelf", "patchelf", "0.17.2.4", w_pe, f_pe, pe_inside)
   )
   list(root = root, build = build, srv = srv, rows = rows,
-       binding_rows = p179_binding_row(w_so, so),
+       binding_rows = p179_binding_row(w_so, so, runtime_id = p179_runtime_id(rows)),
        libs = list(foo = foo, bar = bar, so = so, patchelf = patchelf),
        files = list(bar = f_bar, foo = f_foo, pe = f_pe, so = f_so))
 }
@@ -207,6 +227,8 @@ p179_dcf <- function() {
 p179_lock_dir <- function(fx, rows = fx$rows, binding_rows = fx$binding_rows,
                           dcf = p179_dcf(), env = parent.frame()) {
   dir <- withr::local_tempdir("p179-lock-", .local_envir = env)
+  # the binding rows were built against the lock written next to them
+  binding_rows$runtime_id <- p179_runtime_id(rows)
   writeLines(dcf, file.path(dir, "runtime.dcf"))
   utils::write.table(rows, file.path(dir, "linux-x86_64.tsv"), sep = "\t",
                      quote = FALSE, row.names = FALSE)

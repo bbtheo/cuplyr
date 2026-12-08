@@ -15,16 +15,16 @@ p180s_lock <- function(env = parent.frame()) {
   writeLines(c("Schema: 1", "RAPIDS: 26.10.2", "CUDA: 13.3", "Minimum-Driver: 580.65.06",
                "Minimum-glibc: 2.28", "Platforms: linux-x86_64"),
              file.path(dir, "runtime.dcf"))
-  utils::write.table(
-    data.frame(role = "runtime", component = "libcudf", package = "libcudf-cu13",
-               version = "26.10.2", filename = "libcudf.whl", url = "file:///nonexistent/a.whl",
-               size = "400000000", sha256 = hex("a"),
-               members = paste0("libcudf/lib64/libcudf.so=", hex("b")), stringsAsFactors = FALSE),
-    file.path(dir, "linux-x86_64.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
+  rows <- data.frame(role = "runtime", component = "libcudf", package = "libcudf-cu13",
+                     version = "26.10.2", filename = "libcudf.whl", url = "file:///nonexistent/a.whl",
+                     size = "400000000", sha256 = hex("a"),
+                     members = paste0("libcudf/lib64/libcudf.so=", hex("b")), stringsAsFactors = FALSE)
+  utils::write.table(rows, file.path(dir, "linux-x86_64.tsv"), sep = "\t", quote = FALSE,
+                     row.names = FALSE)
   utils::write.table(
     data.frame(platform = "linux-x86_64", r_version = p180s_minor(),
                cuplyr_version = "0.0.0", source_sha256 = cuplyr_source_hash(),
-               filename = "b.zip", url = "file:///nonexistent/b.zip", size = "35000000",
+               runtime_id = p179_runtime_id(rows), filename = "b.zip", url = "file:///nonexistent/b.zip", size = "35000000",
                sha256 = hex("c"), members = paste0("cuplyr.so=", hex("d")),
                stringsAsFactors = FALSE),
     file.path(dir, "binding.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check-rows --minors "4.3 4.4 4.5 4.6" --source-sha256 H --artifacts DIR [--out FILE] [--platform P]
+# check-rows --minors "4.3 4.4 4.5 4.6" --source-sha256 H --runtime-id ID --artifacts DIR [--out FILE] [--platform P]
 #
 # Checks the four builds of a binding release before anything is published: DIR
 # holds the downloaded workflow artifacts, one directory per R minor, each with
@@ -10,7 +10,8 @@
 #     extra is an error)
 #   - all for the platform P (default linux-x86_64), for the one source sha256 H
 #     (the hash of inst/binding/ the lockfile pull request will have to match)
-#     and for one cuplyr version
+#     and for one cuplyr version, all built against the runtime lock whose id
+#     (tools/binding/runtime-id) is ID
 #   - each described by the zip in its own artifact: the row's file name, size
 #     and sha256 are the zip's; and DIR holds no zip that no row describes
 #
@@ -21,14 +22,15 @@ set -euo pipefail
 
 die() { echo "check-rows: error: $*" >&2; exit 1; }
 
-minors=""; src=""; dir=""; out=""; platform="linux-x86_64"
+minors=""; src=""; rid=""; dir=""; out=""; platform="linux-x86_64"
 while [ $# -gt 0 ]; do
     case "$1" in
-        --minors|--source-sha256|--artifacts|--out|--platform)
+        --minors|--source-sha256|--runtime-id|--artifacts|--out|--platform)
             [ $# -ge 2 ] || die "$1 needs a value"
             case "$1" in
                 --minors) minors="$2" ;;
                 --source-sha256) src="$2" ;;
+                --runtime-id) rid="$2" ;;
                 --artifacts) dir="$2" ;;
                 --out) out="$2" ;;
                 --platform) platform="$2" ;;
@@ -42,6 +44,7 @@ done
 [ -n "$minors" ] || die "--minors is required"
 for m in $minors; do [[ "$m" =~ ^[0-9]+\.[0-9]+$ ]] || die "--minors must list R minors such as 4.6, not '$m'"; done
 [[ "$src" =~ ^[0-9a-f]{64}$ ]] || die "--source-sha256 must be 64 lower-case hex digits"
+[[ "$rid" =~ ^[0-9a-f]{16}$ ]] || die "--runtime-id must be 16 lower-case hex digits (tools/binding/runtime-id)"
 [ -n "$dir" ] && [ -d "$dir" ] || die "--artifacts must name a directory"
 command -v sha256sum >/dev/null || die "sha256sum is required"
 
@@ -78,8 +81,8 @@ for rowfile in "${rowfiles[@]}"; do
         rest="${rest#*$'\t'}"
     done
     fields+=("$rest")
-    if [ "${#fields[@]}" -ne 9 ]; then
-        problems+=("$name/binding.tsv: the row does not have nine tab-separated fields (it has ${#fields[@]})")
+    if [ "${#fields[@]}" -ne 10 ]; then
+        problems+=("$name/binding.tsv: the row does not have ten tab-separated fields (it has ${#fields[@]})")
         continue
     fi
     empty=""
@@ -90,8 +93,8 @@ for rowfile in "${rowfiles[@]}"; do
         problems+=("$name/binding.tsv: field(s)$empty of the row are empty")
         continue
     fi
-    f_platform="${fields[0]}"; f_minor="${fields[1]}"; f_version="${fields[2]}"; f_src="${fields[3]}"
-    f_file="${fields[4]}"; f_size="${fields[6]}"; f_sha="${fields[7]}"
+    f_platform="${fields[0]}"; f_minor="${fields[1]}"; f_version="${fields[2]}"; f_src="${fields[3]}"; f_rid="${fields[4]}"
+    f_file="${fields[5]}"; f_size="${fields[7]}"; f_sha="${fields[8]}"
     rows+="$row"$'\n'
     nrows=$((nrows + 1))
 
@@ -101,6 +104,7 @@ for rowfile in "${rowfiles[@]}"; do
     fi
     seen_minor[$f_minor]="$name"
     [ "$f_src" = "$src" ] || problems+=("$name: the row is for binding source $f_src, not $src")
+    [ "$f_rid" = "$rid" ] || problems+=("$name: the row was built against runtime $f_rid, not $rid")
     case " $versions " in *" $f_version "*) ;; *) versions+="$f_version " ;; esac
 
     # the zip of the row, in the row's own artifact
