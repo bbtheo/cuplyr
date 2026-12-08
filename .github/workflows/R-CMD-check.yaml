@@ -367,6 +367,21 @@ jobs:
           if [ ! -f "$log" ]; then echo "no check log: the check did not run"; exit 1; fi
           Rscript .github/scripts/check-log.R "$log"
 
+      # A green job prints only "checking tests ... OK", so which tests skipped on
+      # which runner can't be read from it; print the summary and the skip list.
+      - name: Show the test summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          d="$RUNNER_TEMP/check/cuplyr.Rcheck/tests"
+          out="$d/testthat.Rout"
+          [ -f "$out" ] || out="$d/testthat.Rout.fail"
+          if [ -f "$out" ]; then
+            grep -E '\[ FAIL ' "$out" || true
+            sed -n '/══ Skipped tests/,$p' "$out" || true
+          fi
+          exit 0
+
       - name: Show the check output
         if: failure()
         shell: bash
