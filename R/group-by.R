@@ -646,8 +646,11 @@ group_trim.tbl_gpu <- function(.tbl, .drop = dplyr::group_by_drop_default(.tbl))
       schema = list(names = "k", types = "INT32"), exec_mode = "eager"
     )
     codes <- collect_frame(one)[[1L]]
-    used <- sort(unique(codes[!is.na(codes)]))
-    if (length(used) == length(old)) {
+    # a code outside 1..length(old) is not a level: it becomes NA (the gather is
+    # bounds-checked), and must not enter the level map
+    ok <- !is.na(codes) & codes >= 1L & codes <= length(old)
+    used <- sort(unique(codes[ok]))
+    if (length(used) == length(old) && all(ok | is.na(codes))) {
       next
     }
     new <- old[used]

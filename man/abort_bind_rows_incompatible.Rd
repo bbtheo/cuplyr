@@ -11,6 +11,8 @@ abort_bind_rows_incompatible(
   type2,
   is_factor1 = FALSE,
   is_factor2 = FALSE,
+  lvls1 = NULL,
+  lvls2 = NULL,
   call = rlang::caller_env()
 )
 }
@@ -24,6 +26,8 @@ table whose column conflicted with the running accumulated type}
 \code{other_idx}'s own type for this column}
 
 \item{is_factor1, is_factor2}{Logical: is each side \code{DICTIONARY32}?}
+
+\item{lvls1, lvls2}{Level vectors of a factor side (\code{NULL} otherwise)}
 
 \item{call}{The user's call; the error has vctrs' classes}
 }

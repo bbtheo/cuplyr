@@ -5,14 +5,16 @@
 \title{Friendly, \code{vctrs}-bracket-style type label for a \code{bind_rows()}
 incompatible-type error}
 \usage{
-bind_rows_type_label(type, is_factor = FALSE)
+bind_rows_type_label(type, is_factor = FALSE, lvls = NULL)
+}
+\arguments{
+\item{lvls}{The factor's level vector (used for an ordered factor's label)}
 }
 \description{
 Mirrors real dplyr/vctrs' own \verb{<double>}/\verb{<character>}/\verb{<date>}/
-\verb{<datetime<UTC>>} labels (verified empirically: \code{bind_rows(data.frame(x = 1), data.frame(x = as.Date("2020-01-01")))} -> \verb{Can't combine `..1$x` <double> and `..2$x` <date>.}). The one label that can't be
-byte-matched is a factor's: real \code{vctrs::vec_ptype_full()} embeds a
-levels-derived hash (\verb{<factor<4d52a>>}) this package has no equivalent
-for -- \code{set_op_type_label()} (R/sets.R) documents the identical
-limitation for its own, differently-formatted set-op error text.
+\verb{<datetime<UTC>>} labels (verified empirically: \code{bind_rows(data.frame(x = 1), data.frame(x = as.Date("2020-01-01")))} -> \verb{Can't combine `..1$x` <double> and `..2$x` <date>.}). An ordered factor gets vctrs' exact label
+(\verb{<ordered<4d52a>>}, built from its levels by \code{join_key_type_label()},
+R/join.R). A plain factor's label stays \verb{factor<...>}: existing tests pin
+that text, and \code{set_op_type_label()} (R/sets.R) does the same.
 }
 \keyword{internal}

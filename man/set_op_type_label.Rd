@@ -4,13 +4,17 @@
 \alias{set_op_type_label}
 \title{Friendly type label for set-op incompatible-type error messages}
 \usage{
-set_op_type_label(type, is_factor = FALSE)
+set_op_type_label(type, is_factor = FALSE, lvls = NULL)
+}
+\arguments{
+\item{lvls}{The factor's level vector}
 }
 \description{
 cuplyr's GPU type strings (\code{INT32}, \code{FLOAT64}, ...) don't correspond
 1:1 to R's/vctrs' own type vocabulary (\code{vec_ptype_full()}), so this is a
-hand-picked "close enough" label used only in error text -- not an
-attempt to byte-match \code{vec_ptype_full()}'s output (which for factors
-includes a levels-derived hash we have no equivalent for).
+hand-picked "close enough" label used only in error text. A plain factor
+is labelled \code{factor} (existing tests pin that); an ordered factor gets
+vctrs' exact \verb{ordered<hash>} label from \code{join_key_type_label()} (R/join.R),
+so two ordered factors don't read as "factor vs factor".
 }
 \keyword{internal}
