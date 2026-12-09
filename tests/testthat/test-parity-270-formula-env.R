@@ -595,3 +595,65 @@ test_that("the fallback notice says why a spliced formula left the GPU", {
   ))
   expect_true(any(grepl("outside the call", reasons, fixed = TRUE)), info = paste(reasons, collapse = " / "))
 })
+
+test_that("a lambda argument inside a spliced formula in if_any()/if_all() in mutate() is dplyr's", {
+  skip_if_no_gpu()
+  # dplyr's mutate() and transmute() call if_any()/if_all() as functions: the
+  # lambda's argument inside a spliced formula is not replaced, and the
+  # formula's sides are evaluated in the helper's environment as they are
+  x <- c("b", "a", "c")
+  df2 <- data.frame(x = x)
+  rule_for <- function(.x) list(.x ~ "hit")
+  p270_same(df2, function(d) mutate(d, y = if_any(x, ~ recode_values(.x, !!!rule_for("c"), default = "miss") == "hit")),
+            error = FALSE)
+  df <- data.frame(s = c("a", "b", "c"), v = c("b", "b", "a"))
+  hx2 <- function() {
+    s <- "b"
+    v <- "a"
+    list(.x ~ "hit")
+  }
+  p270_same(df, function(d) mutate(d, y = if_any(c(s, v), ~ recode_values(.x, !!!hx2(), default = "miss") == "hit")),
+            error = TRUE)
+  p270_same(df, function(d) transmute(d, y = if_all(c(s, v), ~ recode_values(.x, !!!hx2(), default = "miss") == "hit")),
+            error = TRUE)
+  hcol <- function() {
+    s <- "b"
+    v <- "b"
+    list(col ~ "hit")
+  }
+  p270_same(df, function(d) {
+    transmute(d, y = if_all(c(s, v), function(col) recode_values(col, !!!hcol(), default = "miss") == "hit"))
+  }, error = TRUE)
+  # cur_column() inside a spliced formula: dplyr evaluates it in the helper's
+  # environment, which (in this file) can't find dplyr's cur_column()
+  rule_cc <- function() list(cur_column() ~ "hit")
+  p270_same(df, function(d) mutate(d, across(c(s, v), ~ recode_values(.x, !!!rule_cc(), default = "miss"))),
+            error = TRUE)
+})
+
+test_that("inlined vectors, factors and dates from a spliced formula give dplyr's result", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  # a vector inlined as the left-hand side (not a call, not a symbol)
+  nf_vec <- rlang::new_formula(c("a", "b"), "hit", env = emptyenv())
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!nf_vec, default = "miss")),
+            error = FALSE, native = TRUE)
+  # a factor and a Date from a helper's variables
+  rule_fac <- function() {
+    k <- factor("b")
+    list(k ~ "hit")
+  }
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!rule_fac(), default = "miss")), error = FALSE)
+  rule_date <- function() {
+    k <- as.Date("2020-01-01")
+    list("b" ~ k)
+  }
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!rule_date(), default = "miss")), error = TRUE)
+  dd <- data.frame(d = as.Date(c("2020-01-01", "2020-01-02")))
+  rule_d2 <- function() {
+    k <- as.Date("2020-01-02")
+    v <- as.Date("1999-12-31")
+    list(k ~ v)
+  }
+  p270_same(dd, function(d) mutate(d, y = replace_values(d, !!!rule_d2())), error = FALSE)
+})
