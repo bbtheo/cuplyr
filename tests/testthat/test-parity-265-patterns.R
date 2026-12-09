@@ -177,12 +177,20 @@ test_that("plain patterns stay on the GPU with R's results", {
   }
 })
 
-test_that("escapes R reads as literals but the GPU would not run on the CPU", {
+test_that("escapes R reads as literals but the GPU would not, and {,m}, run on the CPU", {
   skip_if_no_gpu()
   for (p in c("\\A", "\\Z", "b\\Z", "\\y", "\\v")) {
     p265p_case(p, where_grepl = "cpu", where_sub = "cpu")
   }
-  p265p_case("a{,2}b", where_grepl = "gpu", where_sub = "gpu")
+  # an interval with no lower bound: TRE reads a{,1} as exactly one and a{,2}
+  # as a{0,3}, so it runs on the CPU
+  p265p_case("a{,2}b", where_grepl = "cpu", where_sub = "cpu")
+  v <- data.frame(s = c("b", "ba", "baa", "baaa", "baaaa", NA))
+  for (p in c("^ba{,1}$", "^ba{,2}$", "^b(a){,2}$")) {
+    p265p_same(df = v, function(t) mutate(t, y = grepl(!!p, s), z = sub(!!gsub("[$^]", "", p), "<>", s)),
+               info = p)
+    p265p_expect_ran(df = v, function(t) mutate(t, y = grepl(!!p, s)), "cpu", info = p)
+  }
 })
 
 test_that("counted repetitions of negated classes run on the CPU (R's result depends on other rows)", {

@@ -67,7 +67,7 @@ test_that("escapes and bracket expressions are read as R reads them", {
 test_that("plain patterns are ok in every function", {
   skip_if_no_gpu()
   for (fn in c("grepl", "sub", "gsub")) {
-    for (p in c("abc", "\\d+", "\\s+$", "^\\s+", "\\w+", "[0-9]{2,}", "a{,2}b", "end\\.$",
+    for (p in c("abc", "\\d+", "\\s+$", "^\\s+", "\\w+", "[0-9]{2,}", "end\\.$",
                 "[[:digit:]]+", "[[:space:]]", "\\.", "x\\+", "\u00e9+", "a.b", "[^x]")) {
       p265s_expect_ok(p, fn)
     }
@@ -119,6 +119,14 @@ test_that("patterns that would break cuDF never reach it", {
   p265s_expect_ok("a{255}")
 })
 
+test_that("an interval with no lower bound runs on the CPU", {
+  skip_if_no_gpu()
+  # TRE reads a{,1} as exactly one and a{,2} as a{0,3}
+  for (fn in c("grepl", "sub", "gsub")) {
+    for (p in c("a{,2}b", "^ba{,1}$", "b(a){,2}", "[ab]{,3}c")) p265s_expect_cpu(p, fn)
+  }
+})
+
 test_that("counted repetitions of negated classes run on the CPU", {
   skip_if_no_gpu()
   # R's TRE gives a row a different answer when another element of the vector
@@ -137,7 +145,8 @@ test_that("counted repetitions of negated classes run on the CPU", {
 # --- seeded differential tests ------------------------------------------------
 
 p265s_strings <- function() {
-  chars <- c("a", "b", " ", "1", "\n")
+  # "\u00e9" switches TRE to its wide-character mode for the whole vector
+  chars <- c("a", "b", " ", "1", "\n", "\u00e9")
   out <- ""
   for (n in 1:4) {
     out <- c(out, apply(expand.grid(rep(list(chars), n), stringsAsFactors = FALSE), 1, paste,
