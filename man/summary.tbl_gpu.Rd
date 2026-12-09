@@ -16,6 +16,7 @@ What \code{summary()} returns for a data frame: a \code{table}.
 }
 \description{
 \code{summary()} collects the whole table (running any pending lazy operations)
-once and returns \code{summary()} of the collected tibble. Like \code{\link[=as.data.frame]{as.data.frame()}},
-it hands back a host object, so it is not reported as a CPU fallback.
+once and returns \code{summary()} of the collected table. Like
+\link[=tbl_gpu-coerce]{as.data.frame()}, it hands back a host object, so it is not
+reported as a CPU fallback.
 }

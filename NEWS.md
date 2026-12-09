@@ -1,17 +1,19 @@
 # cuplyr (development version)
 
 * tidyr verbs (`pivot_longer()`, `pivot_wider()`, `drop_na()`, `fill()`,
-  `unite()`, `separate()`, `complete()`, `expand()`, `nest()`, `unnest()`,
-  `uncount()`, `gather()`, `spread()` and the others that dispatch on the data)
-  on a `tbl_gpu` now stop with a `cuplyr_error_unsupported_tidyr` error that
-  says to `collect()` first and names the dplyr verb that does the same job
-  where there is one. Before, they failed with "no applicable method", and
-  `tidyr::replace_na()` returned the table unchanged. tidyr is a suggested
-  package (#305).
+  `unite()`, `separate()`, `complete()`, `expand()`, `nest()`, `uncount()`,
+  `gather()`, `spread()`, `unnest()` with `cols`, and the others that dispatch
+  on the data) on a `tbl_gpu` now stop with a `cuplyr_error_unsupported_tidyr`
+  error that says to `collect()` first. Where a dplyr verb does the same job
+  on the GPU, the message names it. Before, they failed with "no applicable
+  method", and `tidyr::replace_na()` returned the table unchanged. tidyr is a
+  suggested package (#305).
 * `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a `tbl_gpu` now
   stop with a `cuplyr_error_unsupported_base` error and a hint, where they ran
   on the table's internal fields and answered wrongly. `summary()` collects the
-  table once and returns the summary of the result (#284).
+  table once and returns the summary of the result (#284). Both kinds of error
+  also inherit from `cuplyr_error_unsupported_generic`, so one class catches
+  them all.
 * `mutate()` with a window function after a reassigned group column (for
   example `group_by(g) |> mutate(g = 5L, y = x, m = mean(y))`, or with `.by`)
   now computes the window per group of the input, as dplyr does, not per group

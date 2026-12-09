@@ -7,6 +7,14 @@
 # Running tidyr on collected data and uploading the result is a possible
 # follow-up.
 
+# Hints shared by a verb and its underscore twin. Every other verb uses the
+# default hint of unsupported_tidyr().
+tidyr_hints <- list(
+  drop_na = "use `filter(!is.na(x), ...)` to drop rows with missing values on the GPU (`na.omit()` for every column), or `collect()` first.",
+  unite = "use `mutate()` with `paste()` on the GPU, or `collect()` first.",
+  nest = "use `nest_by()` or `group_nest()` (they run on the CPU), or `collect()` first."
+)
+
 unsupported_tidyr <- function(fn, hint = "use `collect()` first.",
                               call = rlang::caller_env()) {
   rlang::abort(
@@ -18,140 +26,140 @@ unsupported_tidyr <- function(fn, hint = "use `collect()` first.",
 
 #' @exportS3Method tidyr::pivot_longer
 pivot_longer.tbl_gpu <- function(data, cols, ...) {
-  unsupported_tidyr("pivot_longer", "use `collect()` first.")
+  unsupported_tidyr("pivot_longer")
 }
 
 #' @exportS3Method tidyr::pivot_wider
 pivot_wider.tbl_gpu <- function(data, ...) {
-  unsupported_tidyr("pivot_wider", "use `collect()` first.")
+  unsupported_tidyr("pivot_wider")
 }
 
 #' @exportS3Method tidyr::drop_na
 drop_na.tbl_gpu <- function(data, ...) {
-  unsupported_tidyr("drop_na", "use `filter(!is.na(x), ...)` to drop rows with missing values on the GPU (`na.omit()` for every column), or `collect()` first.")
+  unsupported_tidyr("drop_na", tidyr_hints$drop_na)
 }
 
 #' @exportS3Method tidyr::drop_na_
 drop_na_.tbl_gpu <- function(data, vars) {
-  unsupported_tidyr("drop_na_", "use `filter(!is.na(x), ...)` to drop rows with missing values on the GPU (`na.omit()` for every column), or `collect()` first.")
+  unsupported_tidyr("drop_na_", tidyr_hints$drop_na)
 }
 
 #' @exportS3Method tidyr::replace_na
 replace_na.tbl_gpu <- function(data, replace, ...) {
-  unsupported_tidyr("replace_na", "use `mutate()` with `coalesce()` on the GPU (or `tidyr::replace_na()` on a column inside `mutate()`), or `collect()` first.")
+  unsupported_tidyr("replace_na", "use `mutate()` with `coalesce()` on the GPU, or `collect()` first.")
 }
 
 #' @exportS3Method tidyr::fill
 fill.tbl_gpu <- function(data, ...) {
-  unsupported_tidyr("fill", "use `collect()` first.")
+  unsupported_tidyr("fill")
 }
 
 #' @exportS3Method tidyr::fill_
 fill_.tbl_gpu <- function(data, fill_cols, .direction = c("down", "up")) {
-  unsupported_tidyr("fill_", "use `collect()` first.")
+  unsupported_tidyr("fill_")
 }
 
 #' @exportS3Method tidyr::unite
 unite.tbl_gpu <- function(data, col, ...) {
-  unsupported_tidyr("unite", "use `mutate()` with `paste()` on the GPU, or `collect()` first.")
+  unsupported_tidyr("unite", tidyr_hints$unite)
 }
 
 #' @exportS3Method tidyr::unite_
 unite_.tbl_gpu <- function(data, col, from, sep = "_", remove = TRUE) {
-  unsupported_tidyr("unite_", "use `mutate()` with `paste()` on the GPU, or `collect()` first.")
+  unsupported_tidyr("unite_", tidyr_hints$unite)
 }
 
 #' @exportS3Method tidyr::separate
 separate.tbl_gpu <- function(data, col, into, sep = "[^[:alnum:]]+", remove = TRUE, convert = FALSE, extra = "warn", fill = "warn", ...) {
-  unsupported_tidyr("separate", "use `collect()` first.")
+  unsupported_tidyr("separate")
 }
 
 #' @exportS3Method tidyr::separate_
 separate_.tbl_gpu <- function(data, col, into, sep = "[^[:alnum:]]+", remove = TRUE, convert = FALSE, extra = "warn", fill = "warn", ...) {
-  unsupported_tidyr("separate_", "use `collect()` first.")
+  unsupported_tidyr("separate_")
 }
 
 #' @exportS3Method tidyr::extract
 extract.tbl_gpu <- function(data, col, into, regex = "([[:alnum:]]+)", remove = TRUE, convert = FALSE, ...) {
-  unsupported_tidyr("extract", "use `collect()` first.")
+  unsupported_tidyr("extract")
 }
 
 #' @exportS3Method tidyr::extract_
 extract_.tbl_gpu <- function(data, col, into, regex = "([[:alnum:]]+)", remove = TRUE, convert = FALSE, ...) {
-  unsupported_tidyr("extract_", "use `collect()` first.")
+  unsupported_tidyr("extract_")
 }
 
 #' @exportS3Method tidyr::separate_rows
 separate_rows.tbl_gpu <- function(data, ...) {
-  unsupported_tidyr("separate_rows", "use `collect()` first.")
+  unsupported_tidyr("separate_rows")
 }
 
 #' @exportS3Method tidyr::separate_rows_
 separate_rows_.tbl_gpu <- function(data, cols, sep = "[^[:alnum:].]+", convert = FALSE) {
-  unsupported_tidyr("separate_rows_", "use `collect()` first.")
+  unsupported_tidyr("separate_rows_")
 }
 
 #' @exportS3Method tidyr::complete
 complete.tbl_gpu <- function(data, ...) {
-  unsupported_tidyr("complete", "use `collect()` first.")
+  unsupported_tidyr("complete")
 }
 
 #' @exportS3Method tidyr::complete_
 complete_.tbl_gpu <- function(data, cols, fill = list(), ...) {
-  unsupported_tidyr("complete_", "use `collect()` first.")
+  unsupported_tidyr("complete_")
 }
 
 #' @exportS3Method tidyr::expand
 expand.tbl_gpu <- function(data, ...) {
-  unsupported_tidyr("expand", "use `collect()` first.")
+  unsupported_tidyr("expand")
 }
 
 #' @exportS3Method tidyr::expand_
 expand_.tbl_gpu <- function(data, dots, ...) {
-  unsupported_tidyr("expand_", "use `collect()` first.")
+  unsupported_tidyr("expand_")
 }
 
 #' @exportS3Method tidyr::nest
 nest.tbl_gpu <- function(.data, ...) {
-  unsupported_tidyr("nest", "use `nest_by()` or `group_nest()`, or `collect()` first.")
+  unsupported_tidyr("nest", tidyr_hints$nest)
 }
 
 #' @exportS3Method tidyr::nest_legacy
 nest_legacy.tbl_gpu <- function(data, ...) {
-  unsupported_tidyr("nest_legacy", "use `nest_by()` or `group_nest()`, or `collect()` first.")
+  unsupported_tidyr("nest_legacy", tidyr_hints$nest)
 }
 
 #' @exportS3Method tidyr::unnest
 unnest.tbl_gpu <- function(data, cols, ...) {
-  unsupported_tidyr("unnest", "use `collect()` first.")
+  unsupported_tidyr("unnest")
 }
 
 #' @exportS3Method tidyr::unnest_legacy
 unnest_legacy.tbl_gpu <- function(data, ...) {
-  unsupported_tidyr("unnest_legacy", "use `collect()` first.")
+  unsupported_tidyr("unnest_legacy")
 }
 
 #' @exportS3Method tidyr::uncount
 uncount.tbl_gpu <- function(data, weights, ...) {
-  unsupported_tidyr("uncount", "use `collect()` first.")
+  unsupported_tidyr("uncount")
 }
 
 #' @exportS3Method tidyr::gather
 gather.tbl_gpu <- function(data, key = "key", value = "value", ...) {
-  unsupported_tidyr("gather", "use `collect()` first.")
+  unsupported_tidyr("gather")
 }
 
 #' @exportS3Method tidyr::gather_
 gather_.tbl_gpu <- function(data, key_col, value_col, gather_cols, na.rm = FALSE, convert = FALSE, factor_key = FALSE) {
-  unsupported_tidyr("gather_", "use `collect()` first.")
+  unsupported_tidyr("gather_")
 }
 
 #' @exportS3Method tidyr::spread
 spread.tbl_gpu <- function(data, key, value, fill = NA, convert = FALSE, drop = TRUE, sep = NULL) {
-  unsupported_tidyr("spread", "use `collect()` first.")
+  unsupported_tidyr("spread")
 }
 
 #' @exportS3Method tidyr::spread_
 spread_.tbl_gpu <- function(data, key_col, value_col, fill = NA, convert = FALSE, drop = TRUE, sep = NULL) {
-  unsupported_tidyr("spread_", "use `collect()` first.")
+  unsupported_tidyr("spread_")
 }

@@ -64,7 +64,9 @@ These run on the GPU:
 
 Anything else falls back to the CPU. cuplyr collects the data, runs dplyr and uploads the result. Your code still works, but the data makes a round trip. The fallback is silent by default. Set `options(cuplyr.fallback = "warn")` to see each fallback with its expression and reason, or `"error"` to forbid them.
 
-Some base and tidyr calls have no GPU route and no CPU fallback. tidyr verbs (`pivot_longer()`, `drop_na()`, `unite()`, `nest()` and the rest) stop with an error that says to `collect()` first, and names the dplyr verb that does the same job on the GPU where there is one. tidyr's functions that are not generics, such as `separate_wider_delim()`, give tidyr's own "must be a data frame" error. `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` stop with an error and a hint (`distinct()`, `pull()`, `glimpse()`). `summary()` collects the whole table and summarises the result.
+Some base and tidyr calls have no GPU route and no CPU fallback. tidyr verbs (`pivot_longer()`, `drop_na()`, `unite()`, `nest()` and the rest) stop with an error that says to `collect()` first. For some, such as `drop_na()` and `unite()`, it also names the dplyr verb that does the same job on the GPU. tidyr's functions that are not generics, such as `separate_wider_delim()`, give tidyr's own "must be a data frame" error. `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` stop with an error and a hint (`distinct()`, `pull()`, `glimpse()`). The errors for the tidyr verbs and for these four base functions all inherit from `cuplyr_error_unsupported_generic`.
+
+`summary()` is different: it collects the whole table and summarises the result.
 
 Column types:
 

@@ -47,14 +47,18 @@
 #'     and the first rows.
 #' }
 #'
-#' Some calls have no GPU route and no CPU fallback. tidyr verbs such as
-#' `pivot_longer()`, `drop_na()` and `unite()` stop with an error that says to
-#' `collect()` first and names the dplyr verb that does the same job on the
-#' GPU, where there is one. tidyr's functions that are not generics, such as
-#' `separate_wider_delim()`, give tidyr's own "must be a data frame" error.
-#' `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` stop with an error
-#' and a hint (`distinct()`, `pull()`, `glimpse()`). `summary()` collects the
-#' whole table and summarises the result.
+#' Some base and tidyr calls have no GPU route and no CPU fallback. tidyr verbs
+#' such as `pivot_longer()`, `drop_na()` and `unite()` stop with an error that
+#' says to `collect()` first. For some, such as `drop_na()` and `unite()`, it
+#' also names the dplyr verb that does the same job on the GPU. tidyr's
+#' functions that are not generics, such as `separate_wider_delim()`, give
+#' tidyr's own "must be a data frame" error. `duplicated()`, `anyDuplicated()`,
+#' `unlist()` and `str()` stop with an error and a hint (`distinct()`,
+#' `pull()`, `glimpse()`). The errors for the tidyr verbs and for these four
+#' base functions all inherit from `cuplyr_error_unsupported_generic`.
+#'
+#' [summary()][summary.tbl_gpu] is different: it collects the whole table and
+#' summarises the result.
 #'
 #' ## Lazy and eager execution
 #' A `tbl_gpu` is lazy by default: each verb adds a step to a plan, and the
