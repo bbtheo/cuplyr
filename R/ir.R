@@ -2909,7 +2909,8 @@ ir_spliced_clause_values <- function(f) {
     return(FALSE)
   }
   if (isTRUE(attr(f, "cuplyr_rewritten", exact = TRUE))) {
-    fallback_cause("a formula built outside the call that holds a placeholder (`.x`, the lambda's argument or `cur_column()`): whether dplyr substitutes it depends on the verb, so dplyr evaluates it.")
+    # (a backstop: the across()/if_any()/if_all() expansions decline it first)
+    fallback_cause(spliced_rewritten_reason)
     return(FALSE)
   }
   read_side <- function(side) {

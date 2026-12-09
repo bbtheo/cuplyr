@@ -6,15 +6,13 @@
   environment, so a helper's variables are found and a same-named variable where
   `mutate()` is called is no longer used. Such a formula stays on the GPU when
   each side is a constant or a variable of its own environment holding a
-  vector; any other (a call such as `toupper("a")` or `c("a", "b")`, a column,
-  a variable it does not have) runs in dplyr on the CPU with the usual
-  fallback notice, which gives dplyr's result or error. The same holds inside
-  `across()`, `if_any()`, `if_all()` and beside `cur_group_id()`; a formula
-  built outside the call that holds the lambda's argument (`.x`) or
-  `cur_column()` inside `across()`, `if_any()` or `if_all()` also runs in
-  dplyr, which decides whether it substitutes them. A formula
-  built outside the call in `case_when()` or `replace_when()` also runs in
-  dplyr (#270).
+  vector; any other (a call such as `toupper("a")` or `c("a", "b")`, or a
+  variable its environment does not have) runs in dplyr on the CPU with the
+  usual fallback notice, which gives dplyr's result or error. The same holds
+  inside `across()`, `if_any()`, `if_all()` and beside `cur_group_id()`; such
+  a formula that holds the lambda's argument (`.x`) or `cur_column()` there
+  runs in dplyr. A formula built outside the call in `case_when()` or
+  `replace_when()` also runs in dplyr (#270).
 * `lag()`, `lead()`, `na_if()`, `replace_when()` and `replace_values()` raise
   dplyr's error, when the verb is called, for a constant `default`, `y` or
   replacement value that vctrs can't cast to the type of `x`: a lossy cast
