@@ -15,16 +15,16 @@ p180s_lock <- function(env = parent.frame()) {
   writeLines(c("Schema: 1", "RAPIDS: 26.10.2", "CUDA: 13.3", "Minimum-Driver: 580.65.06",
                "Minimum-glibc: 2.28", "Platforms: linux-x86_64"),
              file.path(dir, "runtime.dcf"))
-  utils::write.table(
-    data.frame(role = "runtime", component = "libcudf", package = "libcudf-cu13",
-               version = "26.10.2", filename = "libcudf.whl", url = "file:///nonexistent/a.whl",
-               size = "400000000", sha256 = hex("a"),
-               members = paste0("libcudf/lib64/libcudf.so=", hex("b")), stringsAsFactors = FALSE),
-    file.path(dir, "linux-x86_64.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
+  rows <- data.frame(role = "runtime", component = "libcudf", package = "libcudf-cu13",
+                     version = "26.10.2", filename = "libcudf.whl", url = "file:///nonexistent/a.whl",
+                     size = "400000000", sha256 = hex("a"),
+                     members = paste0("libcudf/lib64/libcudf.so=", hex("b")), stringsAsFactors = FALSE)
+  utils::write.table(rows, file.path(dir, "linux-x86_64.tsv"), sep = "\t", quote = FALSE,
+                     row.names = FALSE)
   utils::write.table(
     data.frame(platform = "linux-x86_64", r_version = p180s_minor(),
                cuplyr_version = "0.0.0", source_sha256 = cuplyr_source_hash(),
-               filename = "b.zip", url = "file:///nonexistent/b.zip", size = "35000000",
+               runtime_id = p179_runtime_id(rows), filename = "b.zip", url = "file:///nonexistent/b.zip", size = "35000000",
                sha256 = hex("c"), members = paste0("cuplyr.so=", hex("d")),
                stringsAsFactors = FALSE),
     file.path(dir, "binding.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
@@ -220,6 +220,38 @@ test_that("without a way to hash in memory, a lock with no binding for this R sa
   expect_identical(res$problem$class, "cuplyr_error_backend_r_version")
   expect_match(res$problem$message, "none is published for this version of cuplyr yet", fixed = TRUE)
   expect_no_match(res$problem$message, "digest", fixed = TRUE)
+})
+
+test_that("with the lock's id available, the published-for-R list leaves out the rows of another runtime", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180s_local_managed()
+  local_mocked_bindings(cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"))
+  binding_tsv <- file.path(cuplyr_runtime_lock_dir(), "binding.tsv")
+  rows <- utils::read.delim(binding_tsv, colClasses = "character")
+  expect_false(isTRUE(cuplyr_runtime_lock(quiet = TRUE)$id_unavailable))
+
+  # R 3.9 built against this lock; R 3.8 against another runtime, R 3.7 for another
+  # platform and R 3.6 for another binding source
+  mine <- rows
+  mine$r_version <- "3.9"
+  other_runtime <- rows
+  other_runtime$r_version <- "3.8"
+  other_runtime$runtime_id <- strrep("0", 16L)
+  other_platform <- rows
+  other_platform$r_version <- "3.7"
+  other_platform$platform <- "linux-aarch64"
+  other_source <- rows
+  other_source$r_version <- "3.6"
+  other_source$source_sha256 <- strrep("0", 64L)
+  utils::write.table(rbind(mine, other_runtime, other_platform, other_source), binding_tsv,
+                     sep = "\t", quote = FALSE, row.names = FALSE)
+
+  res <- cuplyr_resolve_binding()
+  expect_identical(res$problem$class, "cuplyr_error_backend_r_version")
+  expect_match(res$problem$message, "published for R 3.9)", fixed = TRUE)
+  for (left_out in c("3.8", "3.7", "3.6")) {
+    expect_no_match(res$problem$message, left_out, fixed = TRUE)
+  }
 })
 
 test_that("the load path never asks for a package, with or without tools::sha256sum", {
