@@ -20,10 +20,25 @@ regex_posix_cps <- list(
   xdigit = c(0x30:0x39, 0x41:0x46, 0x61:0x66),
   digit = 0x30:0x39
 )
+# The sets whose members come from glibc's UTF-8 tables: under another LC_CTYPE
+# R's classes are ASCII-only, so their translation would be wrong there.
+regex_unicode_classes <- c("space", "blank", "cntrl")
 
 # Characters cuDF reads as syntax outside a bracket expression, and inside one.
 regex_meta <- c(".", "[", "]", "{", "}", "(", ")", "*", "+", "?", "|", "^", "$", "\\")
 regex_class_meta <- c("\\", "]", "[", "^", "-")
+# Punctuation that both engines read as itself after a backslash.
+regex_literal_escapes <- c("&", ",", "#", "%", "'", "\"", "!", ";", ":", "=", "@", "~")
+
+# Limits that keep the compiled program well below the size (about 8,000
+# instructions) at which libcudf reads out of bounds and the GPU becomes
+# unusable; 4,096 was measured to run. `regex_max_cost` bounds the estimate of
+# the instructions the emitted pattern compiles to.
+regex_max_cost <- 2000
+regex_max_depth <- 50L
+# Above this estimate R's own compile is not tried to find out why a pattern is
+# declined (the CPU run compiles it anyway).
+regex_check_limit <- 1e5
 
 # The members of a bracket expression for a set of code points, as runs
 # (`a-z`), every character written out literally.
@@ -38,15 +53,36 @@ regex_cps_body <- function(cps) {
   paste(runs, collapse = "")
 }
 
+# The class bodies, built once.
+regex_posix_body <- lapply(regex_posix_cps, regex_cps_body)
+regex_space_body <- regex_posix_body[["space"]]
+
+# TRUE when R's LC_CTYPE is UTF-8; a function so a test can stand in for it.
+regex_utf8_locale <- function() isTRUE(l10n_info()[["UTF-8"]])
+
 # A parse error the scanner turns into "not ok" with this reason.
 regex_stop <- function(reason) {
   stop(structure(class = c("cuplyr_regex_decline", "condition"),
                  list(message = reason, call = NULL)))
 }
 
+# The estimated instruction count of `lo` to `hi` repeats of a piece costing
+# `cost` (cuDF unrolls a counted repetition and adds a split for each optional
+# copy); `hi` may be Inf.
+regex_repeat_cost <- function(cost, lo, hi) {
+  if (is.finite(hi)) {
+    lo * cost + (hi - lo) * (cost + 1)
+  } else if (lo >= 1) {
+    lo * cost + 2
+  } else {
+    cost + 2
+  }
+}
+
 # Parse `pattern` (a TRE extended regular expression) into the cuDF pattern.
-# Returns list(s = <cuDF pattern>, null = <can match ""?>, size = <expanded
-# size>, alt/group/lazy/wordb = <what the pattern contains>); calls
+# Returns list(s = <cuDF pattern>, null = <can match ""?>, cost = <estimated
+# instructions of the emitted program>, poison = <a negated class under a
+# count>, alt/group/lazy/wordb/unicode = <what the pattern contains>); calls
 # regex_stop() on anything outside the whitelist.
 regex_parse <- function(pattern) {
   ch <- strsplit(pattern, "", fixed = TRUE)[[1L]]
@@ -58,30 +94,39 @@ regex_parse <- function(pattern) {
   seen$group <- FALSE
   seen$lazy <- FALSE
   seen$wordb <- FALSE
+  seen$unicode <- FALSE
   peek <- function(k = 0L) if (pos + k <= n) ch[pos + k] else NA_character_
-  class_esc <- function(c) ifelse(c %in% regex_class_meta, paste0("\\", c), c)
-  node <- function(s, null, size, kind = "char", word = FALSE, bneg = FALSE) {
-    list(s = s, null = null, size = size, kind = kind, word = word, bneg = bneg)
+  class_esc <- function(x) if (x %in% regex_class_meta) paste0("\\", x) else x
+  # `cost`: the instructions the emitted `s` compiles to (about). `poison`:
+  # holds a negated class made of a POSIX class (`\S`, `\W`, `\D`,
+  # `[^[:digit:]]`...), which TRE reads differently under a count.
+  node <- function(s, null, cost, kind = "char", word = FALSE, bneg = FALSE, poison = FALSE) {
+    list(s = s, null = null, cost = cost, kind = kind, word = word, bneg = bneg, poison = poison)
   }
-  space_set <- regex_cps_body(regex_space_cps)
 
   parse_escape <- function() {
     # the backslash is at `pos`
     if (pos >= n) regex_stop("the pattern ends in a lone backslash")
-    c <- ch[pos + 1L]
+    esc <- ch[pos + 1L]
     pos <<- pos + 2L
-    switch(c,
+    switch(esc,
       d = node("[0-9]", FALSE, 1),
-      D = node("[^0-9]", FALSE, 1),
-      s = node(paste0("[", space_set, "]"), FALSE, 1),
-      S = node(paste0("[^", space_set, "]"), FALSE, 1),
+      D = node("[^0-9]", FALSE, 1, poison = TRUE),
+      s = {
+        seen$unicode <- TRUE
+        node(paste0("[", regex_space_body, "]"), FALSE, 1)
+      },
+      S = {
+        seen$unicode <- TRUE
+        node(paste0("[^", regex_space_body, "]"), FALSE, 1, poison = TRUE)
+      },
       w = node("\\w", FALSE, 1, word = TRUE),
       # cuDF's `\W` misses a newline, and `[^\w]` is wrong there
-      W = node("(?:\\W|\\n)", FALSE, 1),
+      W = node("(?:\\W|\\n)", FALSE, 3, poison = TRUE),
       # TRE's `\b` also holds at both ends of the string, next to anything
       b = {
         seen$wordb <- TRUE
-        node("(?:\\b|^|\\Z)", TRUE, 1, kind = "anchor")
+        node("(?:\\b|^|\\Z)", TRUE, 5, kind = "anchor")
       },
       # TRE's `\B` never holds at an end of the string; cuDF's does next to a
       # non-word character. They agree when a word character is the neighbour
@@ -97,14 +142,16 @@ regex_parse <- function(pattern) {
       "/" = node("/", FALSE, 1),
       "-" = node("-", FALSE, 1),
       {
-        if (c %in% regex_meta) {
-          node(paste0("\\", c), FALSE, 1)
-        } else if (grepl("^[1-9]$", c)) {
+        if (esc %in% regex_meta) {
+          node(paste0("\\", esc), FALSE, 1)
+        } else if (esc %in% regex_literal_escapes) {
+          node(esc, FALSE, 1)
+        } else if (grepl("^[1-9]$", esc)) {
           regex_stop("a back-reference in the pattern, which the GPU engine does not match as R does")
-        } else if (c %in% c("<", ">")) {
-          regex_stop(sprintf("`\\%s` (a word edge), which the GPU engine does not have", c))
+        } else if (esc %in% c("<", ">")) {
+          regex_stop(sprintf("`\\%s` (a word edge), which the GPU engine does not have", esc))
         } else {
-          regex_stop(sprintf("`\\%s`, which R and the GPU engine read differently", c))
+          regex_stop(sprintf("`\\%s`, which R and the GPU engine read differently", esc))
         }
       }
     )
@@ -116,16 +163,17 @@ regex_parse <- function(pattern) {
     neg <- identical(peek(), "^")
     if (neg) pos <<- pos + 1L
     parts <- character(0)
+    has_class <- FALSE
     first <- TRUE
     repeat {
       if (pos > n) regex_stop("a bracket expression with no closing bracket")
-      c <- ch[pos]
-      if (c == "]" && !first) {
+      cur <- ch[pos]
+      if (cur == "]" && !first) {
         pos <<- pos + 1L
         break
       }
       first <- FALSE
-      if (c == "[" && !is.na(peek(1L)) && peek(1L) %in% c(":", ".", "=")) {
+      if (cur == "[" && !is.na(peek(1L)) && peek(1L) %in% c(":", ".", "=")) {
         if (peek(1L) != ":") {
           regex_stop("a collating element or equivalence class in a bracket expression")
         }
@@ -140,11 +188,13 @@ regex_parse <- function(pattern) {
         }
         if (is.na(close) || close == pos + 2L) regex_stop("a bracket expression with an unterminated `[:` class")
         name <- paste(ch[seq(pos + 2L, close - 1L)], collapse = "")
-        cps <- regex_posix_cps[[name]]
-        if (is.null(cps)) {
+        body <- regex_posix_body[[name]]
+        if (is.null(body)) {
           regex_stop(sprintf("the POSIX class `[:%s:]`, whose non-ASCII members the GPU engine can't reproduce", name))
         }
-        parts <- c(parts, regex_cps_body(cps))
+        if (name %in% regex_unicode_classes) seen$unicode <- TRUE
+        parts <- c(parts, body)
+        has_class <- TRUE
         pos <<- close + 2L
         if (identical(peek(), "-") && !identical(peek(1L), "]")) {
           regex_stop("a range that starts at a POSIX class")
@@ -152,7 +202,7 @@ regex_parse <- function(pattern) {
         next
       }
       # one character, maybe the start of a range
-      lo <- c
+      lo <- cur
       pos <<- pos + 1L
       if (identical(peek(), "-") && !is.na(peek(1L)) && peek(1L) != "]") {
         hi <- peek(1L)
@@ -169,7 +219,8 @@ regex_parse <- function(pattern) {
         parts <- c(parts, class_esc(lo))
       }
     }
-    node(paste0("[", if (neg) "^", paste(parts, collapse = ""), "]"), FALSE, 1)
+    node(paste0("[", if (neg) "^", paste(parts, collapse = ""), "]"), FALSE, 1,
+         poison = neg && has_class)
   }
 
   # {n}, {n,}, {n,m}, {,m} at `pos`; NULL when not a well-formed interval
@@ -181,14 +232,17 @@ regex_parse <- function(pattern) {
     has_comma <- nzchar(m[3L])
     hi <- m[4L]
     if (!nzchar(lo) && (!has_comma || !nzchar(hi))) return(NULL)
-    list(len = nchar(m[1L]), lo = if (nzchar(lo)) as.numeric(lo) else 0,
+    list(len = nchar(m[1L]), open_lo = !nzchar(lo), lo = if (nzchar(lo)) as.numeric(lo) else 0,
          hi = if (!has_comma) as.numeric(lo) else if (nzchar(hi)) as.numeric(hi) else Inf)
   }
 
   parse_atom <- function() {
-    c <- ch[pos]
-    if (c == "(") {
+    cur <- ch[pos]
+    if (cur == "(") {
       if (identical(peek(1L), "?")) regex_stop("`(?` syntax, which R does not read as the GPU engine does")
+      if (depth >= regex_max_depth) {
+        regex_stop(sprintf("groups nested more than %d deep", regex_max_depth))
+      }
       pos <<- pos + 1L
       depth <<- depth + 1L
       body <- parse_alt()
@@ -196,51 +250,68 @@ regex_parse <- function(pattern) {
       pos <<- pos + 1L
       depth <<- depth - 1L
       seen$group <- TRUE
-      return(node(paste0("(", body$s, ")"), body$null, body$size, kind = "group"))
+      # the capture group's two marker instructions
+      return(node(paste0("(", body$s, ")"), body$null, body$cost + 2, kind = "group",
+                  poison = body$poison))
     }
-    if (c == "[") {
+    if (cur == "[") {
       parse_bracket()
-    } else if (c == "\\") {
+    } else if (cur == "\\") {
       parse_escape()
-    } else if (c == ".") {
+    } else if (cur == ".") {
       pos <<- pos + 1L
       node(".", FALSE, 1)
-    } else if (c == "^") {
+    } else if (cur == "^") {
       pos <<- pos + 1L
       node("^", TRUE, 1, kind = "anchor")
-    } else if (c == "$") {
+    } else if (cur == "$") {
       # cuDF's `$` also matches before a final newline; `\Z` is the end only
       pos <<- pos + 1L
       node("\\Z", TRUE, 1, kind = "anchor")
-    } else if (c %in% c("*", "+", "?", "{")) {
+    } else if (cur %in% c("*", "+", "?", "{")) {
       regex_stop("a quantifier with nothing to repeat")
     } else {
       pos <<- pos + 1L
-      node(if (c %in% regex_meta) paste0("\\", c) else c, FALSE, 1, word = grepl("^[A-Za-z0-9_]$", c))
+      node(if (cur %in% regex_meta) paste0("\\", cur) else cur, FALSE, 1,
+           word = grepl("^[A-Za-z0-9_]$", cur))
     }
   }
 
   parse_piece <- function() {
     atom <- parse_atom()
-    c <- peek()
+    nxt <- peek()
     q <- NULL
     lo <- hi <- NA_real_
-    if (!is.na(c) && c %in% c("*", "+", "?")) {
-      q <- c
+    counted <- FALSE
+    if (!is.na(nxt) && nxt %in% c("*", "+", "?")) {
+      q <- nxt
       pos <<- pos + 1L
-      lo <- if (c == "+") 1 else 0
-      hi <- if (c == "?") 1 else Inf
-    } else if (identical(c, "{")) {
+      lo <- if (nxt == "+") 1 else 0
+      hi <- if (nxt == "?") 1 else Inf
+    } else if (identical(nxt, "{")) {
       iv <- parse_interval()
       if (is.null(iv)) regex_stop("a `{` that is not a well-formed interval")
+      if (iv$open_lo) {
+        # TRE reads {,1} as exactly one and {,m} as {0,m+1}
+        regex_stop("an interval with no lower bound (`{,m}`), which R reads differently from `{0,m}`")
+      }
       if (iv$lo > iv$hi) regex_stop("an interval whose lower bound exceeds its upper bound")
       if (iv$hi == 0) regex_stop("an interval of zero repetitions")
-      q <- paste0("{", format(iv$lo, scientific = FALSE), if (iv$hi != iv$lo) paste0(",", if (is.finite(iv$hi)) format(iv$hi, scientific = FALSE)), "}")
+      q <- paste0("{", format(iv$lo, scientific = FALSE),
+                  if (iv$hi != iv$lo) paste0(",", if (is.finite(iv$hi)) format(iv$hi, scientific = FALSE)),
+                  "}")
       pos <<- pos + iv$len
       lo <- iv$lo
       hi <- iv$hi
+      counted <- TRUE
     }
     if (is.null(q)) return(atom)
+    if (counted && atom$poison) {
+      # TRE, on text with a non-ASCII character anywhere in the vector, repeats a
+      # negated POSIX class by a count as "any character": R's own result then
+      # depends on the other rows
+      regex_stop("a counted repetition of a negated class (`\\S`, `\\W`, `\\D`, `[^[:digit:]]`...), which R matches differently when any text has a non-ASCII character")
+    }
     if (identical(atom$kind, "anchor")) regex_stop("a quantifier on an anchor")
     if (identical(atom$kind, "group") && atom$null) {
       regex_stop("a repeated group that can match the empty string, which the GPU engine rejects or mis-compiles")
@@ -254,9 +325,8 @@ regex_parse <- function(pattern) {
     if (!is.na(nxt) && (nxt %in% c("*", "+", "?") || (nxt == "{" && !is.null(parse_interval())))) {
       regex_stop("two quantifiers in a row")
     }
-    mult <- if (is.finite(hi)) hi else lo + 1
-    node(paste0(atom$s, q, if (lazy) "?"), atom$null || lo == 0, atom$size * max(mult, 1),
-         word = atom$word && lo >= 1)
+    node(paste0(atom$s, q, if (lazy) "?"), atom$null || lo == 0,
+         regex_repeat_cost(atom$cost, lo, hi), word = atom$word && lo >= 1, poison = atom$poison)
   }
 
   parse_seq <- function() {
@@ -291,16 +361,20 @@ regex_parse <- function(pattern) {
     parts <- lapply(branches, function(items) {
       list(s = paste(vapply(items, `[[`, "", "s"), collapse = ""),
            null = all(vapply(items, `[[`, NA, "null")),
-           size = sum(vapply(items, `[[`, 0, "size")))
+           cost = sum(vapply(items, `[[`, 0, "cost")),
+           poison = any(vapply(items, `[[`, NA, "poison")))
     })
     list(s = paste(vapply(parts, `[[`, "", "s"), collapse = "|"),
          null = any(vapply(parts, `[[`, NA, "null")),
-         size = sum(vapply(parts, `[[`, 0, "size")))
+         # one split instruction between neighbouring alternatives
+         cost = sum(vapply(parts, `[[`, 0, "cost")) + length(parts) - 1L,
+         poison = any(vapply(parts, `[[`, NA, "poison")))
   }
 
   out <- parse_alt()
   if (pos <= n) regex_stop("an unbalanced parenthesis")
-  c(out, list(alt = seen$alt, group = seen$group, lazy = seen$lazy, wordb = seen$wordb))
+  c(out, list(alt = seen$alt, group = seen$group, lazy = seen$lazy, wordb = seen$wordb,
+              unicode = seen$unicode))
 }
 
 # A replacement string with R's escapes resolved: `\c` is `c`, a lone trailing
@@ -335,10 +409,14 @@ regex_replacement <- function(replacement) {
 regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
   no <- function(reason) list(ok = FALSE, reason = reason)
   call_text <- sprintf("`%s()`", fn)
-  if (!is.character(pattern) || length(pattern) != 1L || is.na(pattern) ||
-        Encoding(pattern) %in% c("bytes", "latin1") || !validUTF8(pattern)) {
+  if (!is.character(pattern) || length(pattern) != 1L || is.na(pattern)) {
+    return(no(sprintf("%s with a pattern that is not one string.", call_text)))
+  }
+  if (identical(Encoding(pattern), "latin1")) pattern <- enc2utf8(pattern)
+  if (identical(Encoding(pattern), "bytes") || !validUTF8(pattern)) {
     return(no(sprintf("%s with a pattern that is not valid UTF-8 text.", call_text)))
   }
+  # R's own verdict on the pattern: an error here is what the CPU run raises
   invalid <- function() {
     tryCatch({
       suppressWarnings(grepl(pattern, ""))
@@ -349,15 +427,20 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
   }
   parsed <- tryCatch(regex_parse(pattern), cuplyr_regex_decline = function(e) e)
   if (inherits(parsed, "cuplyr_regex_decline")) {
-    # an invalid pattern gets R's own error, from the CPU run
     return(no(invalid() %||% sprintf("%s with %s: not on the GPU.", call_text, conditionMessage(parsed))))
   }
-  if (parsed$size > 1000) {
-    return(no(sprintf("%s with a pattern whose repetitions expand past 1000 states: the GPU engine fails on those.", call_text)))
+  # R's verdict comes before the size rule (a{1001} is an R error, not "too big"),
+  # unless the pattern is so large that compiling it here is itself the cost
+  if (parsed$cost <= regex_check_limit) {
+    bad <- invalid()
+    if (!is.null(bad)) return(no(bad))
   }
-  bad <- invalid()
-  if (!is.null(bad)) {
-    return(no(bad))
+  if (parsed$cost > regex_max_cost) {
+    return(no(sprintf("%s with a pattern whose repetitions compile to more than %d GPU regex instructions: the GPU engine fails on very large ones.",
+                      call_text, as.integer(regex_max_cost))))
+  }
+  if (parsed$unicode && !regex_utf8_locale()) {
+    return(no(sprintf("%s with `\\s`, `[:space:]`, `[:blank:]` or `[:cntrl:]` while R's locale is not UTF-8: R's classes are ASCII-only there.", call_text)))
   }
   if (fn != "grepl") {
     if (parsed$alt) {

@@ -9,17 +9,27 @@
   `[[:digit:]]`, `[[:xdigit:]]`, `[[:space:]]`, `[[:blank:]]` and `[[:cntrl:]]`
   now match (they never did), `.` matches a newline, `$` matches only at the end
   of the string, `\\d` is `0-9` only and `\\s` is R's whitespace set (not
-  U+00A0), a backslash inside `[...]` is a literal and `{,n}` means `{0,n}`.
-  On the CPU: the other POSIX classes (`[[:alpha:]]`, `[[:punct:]]`, ...), `\\<`
-  and `\\>`, back-references in the pattern, and in `sub()`/`gsub()` patterns
-  with `|` (R takes the longest alternative, the GPU the first), groups, lazy
-  quantifiers or an empty match (an empty pattern included), and `\\b` in
-  `gsub()`. A pattern R rejects now raises R's error when the verb is called,
-  on a lazy table too (the GPU raised libcudf's text at `collect()`). Patterns
-  libcudf cannot compile (a repeated group that can match the empty string, very
-  large repetition counts) no longer error or crash. `\\w`, `\\W`, `\\b` and `\\B`
-  keep the GPU's Unicode word set, which differs from R's on some non-ASCII
-  characters such as superscript digits; a follow-up issue tracks it. An empty
+  U+00A0), and a backslash inside `[...]` is a literal. On the CPU: the other
+  POSIX classes (`[[:alpha:]]`, `[[:punct:]]`, ...), `\\<` and `\\>`,
+  back-references in the pattern, an interval with no lower bound (`a{,2}`: R
+  reads `{,1}` as exactly one and `{,m}` as `{0,m+1}`), a counted repetition of
+  `\\S`, `\\D`, `\\W` or a negated class holding a POSIX class (`\\S{2}`: R's
+  answer for a row depends on whether any other text in the column is
+  non-ASCII), and in `sub()`/`gsub()` patterns with `|` (R takes the longest
+  alternative, the GPU the first), groups, lazy quantifiers or an empty match
+  (an empty pattern included), and `\\b` or `\\B` in `gsub()`. A pattern R
+  rejects now raises R's error when the verb is called, on a lazy table too (the
+  GPU raised libcudf's text at `collect()`). Patterns libcudf cannot compile (a
+  repeated group that can match the empty string), whose compiled program would
+  be very large (the estimate counts the instructions each piece becomes,
+  groups and the `\\W` and `\\b` expansions included) or whose groups nest more
+  than 50 deep no longer error or crash; they run on the CPU. When R's locale is
+  not UTF-8, `\\s`, `[[:space:]]`, `[[:blank:]]` and `[[:cntrl:]]` run on the
+  CPU too, since R's classes are ASCII-only there. `\\w`, `\\W`, `\\b` and `\\B`
+  keep the GPU's Unicode word set, which differs from R's on about 99,000 code
+  points, mostly above U+FFFF (CJK Extension B, mathematical letters) and some
+  others such as superscript digits: text holding those characters can match
+  differently. Maintainers will track that in a follow-up issue. An empty
   `fixed = TRUE` pattern in `sub()`/`gsub()` raises R's error (#266).
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
