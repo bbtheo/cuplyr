@@ -16,7 +16,7 @@ test_that("cuplyr_backend_info() names where the loaded binding came from", {
   b <- binding_under_test()
   info <- cuplyr_backend_info()
   expect_identical(info$binding_source, b$source)
-  expect_identical(normalizePath(info$loaded_binding), b$path)
+  expect_identical(info$loaded_binding, b$path)
   expect_true(is.na(info$binding_error))
   out <- paste(utils::capture.output(print(info)), collapse = "\n")
   expect_match(out, b$source, fixed = TRUE)

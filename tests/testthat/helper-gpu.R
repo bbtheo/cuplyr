@@ -91,18 +91,20 @@ skip_if_managed_binding <- function() {
 binding_under_test <- function(info = cuplyr_backend_info()) {
   loaded <- info$loaded_binding
   has_loaded <- length(loaded) == 1L && !is.na(loaded) && file.exists(loaded)
-  path <- if (has_loaded) normalizePath(loaded) else NA_character_
   source <- info$binding_source
   if (length(source) != 1L) source <- NA_character_
 
   if (identical(source, "managed")) {
-    cache <- normalizePath(cuplyr_cache_dir(), mustWork = FALSE)
-    inside <- !is.na(path) && startsWith(path, paste0(sub("/+$", "", cache), "/"))
+    # The loader builds the path from cuplyr_cache_dir() and the report functions
+    # print it as it was loaded, so containment is checked on that raw path (a
+    # symlink below the cache root must not matter) and returned unchanged.
+    cache <- sub("/+$", "", cuplyr_cache_dir())
+    inside <- has_loaded && startsWith(loaded, paste0(cache, "/"))
     if (!inside) {
       stop("the managed binding is not inside the cache (", cache, "): loaded ",
-           if (is.na(loaded)) "none" else if (is.na(path)) loaded else path, call. = FALSE)
+           if (length(loaded) != 1L || is.na(loaded)) "none" else loaded, call. = FALSE)
     }
-    return(list(source = "managed", path = path))
+    return(list(source = "managed", path = loaded))
   }
   if (identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")) {
     stop("CUPLYR_TEST_MANAGED=1, but this session's binding source is ",
@@ -110,8 +112,9 @@ binding_under_test <- function(info = cuplyr_backend_info()) {
          ", not \"managed\"", call. = FALSE)
   }
   named <- Sys.getenv("CUPLYR_BINDING")
-  if (nzchar(named) && !is.na(path) && identical(path, normalizePath(named, mustWork = FALSE))) {
-    return(list(source = "CUPLYR_BINDING", path = path))
+  if (nzchar(named) && has_loaded &&
+      identical(normalizePath(loaded), normalizePath(named, mustWork = FALSE))) {
+    return(list(source = "CUPLYR_BINDING", path = loaded))
   }
   testthat::skip("this session runs on neither the CUPLYR_BINDING build nor the managed binding")
 }

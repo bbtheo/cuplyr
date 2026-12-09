@@ -356,8 +356,9 @@ Some of these sentences are in the vignettes, which ship precomputed. Edit
 `vignettes/<name>.Rmd.orig`, never the generated `vignettes/<name>.Rmd`. Then
 re-knit with `tools/vignettes-knit <name>` (on a GPU machine) and commit both
 files. Check that the shipped files match a fresh knit with
-`tools/vignettes-knit --check`. Until the re-knit, the `git grep` above finds
-a sentence in both the `.Rmd.orig` and the `.Rmd`.
+`tools/vignettes-knit --check`. `git grep` lists each of these sentences
+twice, in the `.Rmd.orig` and in the generated `.Rmd`. The `.Rmd` copy goes
+away only with the re-knit.
 
 ## One-time repository settings
 
