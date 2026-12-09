@@ -7,18 +7,23 @@
 # vignettes/<name>.Rmd ships precomputed (the output of the code is in the
 # file), so run this and commit the .Rmd files whenever a source changes or the
 # output they show is out of date. Each vignette is knitted in its own fresh
-# `Rscript --vanilla` session (no .Rprofile, no .Renviron: nothing of the
-# contributor's changes the shipped text; R's own Renviron still sets the
-# library paths), and written only if its own knit succeeds (the ones before a
-# failure are already rewritten, the rest are left as they were). A session that
-# ends without finishing its knit, or a warning that would reach the text (unless
-# the chunk sets `cuplyr.expect_warning = TRUE`), fails the knit.
+# `Rscript --vanilla` session (no .Rprofile, no .Renviron; R's own Renviron
+# still sets the library paths) in which every CUPLYR_* environment variable of
+# the caller's shell is unset, except CUPLYR_BINDING (the binding the tools
+# export) and CUPLYR_DISABLE_GPU (a no-GPU switch, which makes the knit refuse):
+# so no setting of the contributor's cuplyr changes the shipped text. A vignette
+# is written only if its own knit succeeds (the ones before a failure are
+# already rewritten, the rest are left as they were). A session that ends
+# without finishing its knit, or a warning that would reach the text (unless the
+# chunk sets `cuplyr.expect_warning = TRUE`, or its output is not shown,
+# `include = FALSE`), fails the knit.
 #
 # --check writes nothing: it knits fresh copies into a temporary directory and
 # fails, naming the vignette and the first differing lines, when one differs
 # from the shipped file. The output of a chunk marked `cuplyr.volatile = TRUE`
-# (timings, memory figures) is skipped. Run it before shipping vignettes; the
-# no-GPU half of the check, cuplyr_vignettes_stale(), is part of the test suite.
+# (timings, memory figures) is skipped. Run it before shipping vignettes; it is
+# a manual step. Only its no-GPU half, cuplyr_vignettes_stale() (checksums and
+# prose), is part of the test suite.
 #
 # Building the binding (cuplyr_ensure_optimized_dll) runs `configure`, which reads
 # CUDA_HOME (on this machine from ~/.Renviron), so that step is a plain Rscript;

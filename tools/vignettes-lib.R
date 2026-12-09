@@ -12,7 +12,8 @@
 # Chunk options this file gives meaning to:
 #   cuplyr.expect_warning = TRUE  the chunk's warning is meant to be shown; any
 #                                 other warning that would reach the text fails
-#                                 the knit
+#                                 the knit (a chunk whose output is not shown,
+#                                 `include = FALSE`, is never checked)
 #   cuplyr.volatile = TRUE        the chunk's output differs between runs
 #                                 (timings, memory figures); --check skips it
 
@@ -21,13 +22,11 @@
 # In --check mode the output of a volatile chunk gets this comment prefix.
 .cuplyr_volatile_prefix <- "#~>"
 
-# Split a source into the code that decides the output (R chunks, header and
-# body, and inline `r ...` code) and the prose (every other line, except the
-# lines holding inline code, which the knit rewrites).
-.cuplyr_split_source <- function(lines) {
+# The code of a source that decides the output: R chunks (header and body) and
+# inline `r ...` code. Everything else is prose or static code.
+.cuplyr_source_code <- function(lines) {
   pat <- knitr::all_patterns$md
   code <- character()
-  prose <- character()
   in_chunk <- FALSE
   for (line in lines) {
     if (in_chunk) {
@@ -38,23 +37,24 @@
       code <- c(code, line)
     } else if (grepl(pat$inline.code, line, perl = TRUE)) {
       code <- c(code, regmatches(line, gregexpr(pat$inline.code, line, perl = TRUE))[[1]])
-    } else {
-      prose <- c(prose, line)
     }
   }
-  list(code = code, prose = prose)
+  code
 }
 
 # md5 of the R chunks (header with its options, and body) and the inline R code
 # of `input`: what, besides the machine, decides the knitted output. Prose, the
 # front matter and static code blocks don't count, so a prose fix can be made in
-# the source and the shipped file by hand. md5 of a file's bytes, so it is the
-# same on every R version and platform.
+# the source and the shipped file by hand. md5 of the bytes of a file written
+# with "\n" line endings (a binary connection, so Windows writes no CRLF), so it
+# is the same on every platform; it does depend on knitr's Markdown patterns.
 cuplyr_vignette_checksum <- function(input) {
-  code <- .cuplyr_split_source(readLines(input, warn = FALSE, encoding = "UTF-8"))$code
+  code <- .cuplyr_source_code(readLines(input, warn = FALSE, encoding = "UTF-8"))
   tmp <- tempfile("checksum-")
   on.exit(unlink(tmp), add = TRUE)
-  writeLines(enc2utf8(code), tmp, useBytes = TRUE)
+  con <- file(tmp, "wb")
+  writeLines(enc2utf8(code), con, useBytes = TRUE)
+  close(con)
   unname(tools::md5sum(tmp))
 }
 
@@ -75,24 +75,65 @@ cuplyr_vignette_checksum <- function(input) {
   list(stems = stems, sources = sources)
 }
 
-# Is `needle` an in-order subsequence of `haystack`?
-.cuplyr_is_subsequence <- function(needle, haystack) {
-  j <- 1L
-  n <- length(haystack)
-  for (line in needle) {
-    while (j <= n && !identical(haystack[[j]], line)) j <- j + 1L
-    if (j > n) return(FALSE)
-    j <- j + 1L
+# The prose of a document as lines to compare: fenced blocks (R chunks and
+# their knitted echo and output, static code) and the checksum line dropped, runs
+# of blank lines collapsed, blank edges trimmed. The front matter stays.
+.cuplyr_prose_lines <- function(lines) {
+  keep <- character()
+  close_fence <- NULL
+  for (line in lines) {
+    if (!is.null(close_fence)) {
+      if (grepl(close_fence, line, perl = TRUE)) close_fence <- NULL
+      next
+    }
+    open <- regmatches(line, regexec("^[\t >]*(`{3,}|~{3,})", line, perl = TRUE))[[1]]
+    if (length(open)) {
+      close_fence <- paste0("^[\t >]*", substr(open[[2]], 1L, 1L), "{",
+                            nchar(open[[2]]), ",}\\s*$")
+      next
+    }
+    keep <- c(keep, line)
   }
-  TRUE
+  keep <- keep[!grepl(.cuplyr_checksum_pattern, keep)]
+  blank <- !nzchar(trimws(keep))
+  keep <- keep[!(blank & c(TRUE, utils::head(blank, -1L)))]
+  if (length(keep) && !nzchar(trimws(keep[[length(keep)]]))) keep <- keep[-length(keep)]
+  keep
+}
+
+# The first place where the prose of a source and of its shipped file differ, as
+# a message; NULL when they are the same. A source line holding inline code
+# stands for whatever the knit made of it.
+.cuplyr_first_prose_difference <- function(source, shipped) {
+  inline <- knitr::all_patterns$md$inline.code
+  quote_re <- function(x) gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", x)
+  same_line <- function(s, t) {
+    if (identical(s, t)) return(TRUE)
+    if (!grepl(inline, s, perl = TRUE)) return(FALSE)
+    pieces <- regmatches(s, gregexpr(inline, s, perl = TRUE), invert = TRUE)[[1]]
+    grepl(paste0("^", paste(quote_re(pieces), collapse = ".*"), "$"), t, perl = TRUE)
+  }
+  show <- function(x) if (is.na(x)) "<end of the prose>" else paste0("\"", x, "\"")
+  n <- max(length(source), length(shipped))
+  for (i in seq_len(n)) {
+    s <- if (i <= length(source)) source[[i]] else NA_character_
+    t <- if (i <= length(shipped)) shipped[[i]] else NA_character_
+    if (is.na(s) || is.na(t) || !same_line(s, t)) {
+      return(paste0("prose line ", i, " is ", show(s), " in the source and ",
+                    show(t), " in the shipped file"))
+    }
+  }
+  NULL
 }
 
 # Shipped vignettes that no longer match their sources, without a GPU: a named
 # character vector (vignette stem -> what is wrong), empty when all is well. A
 # vignette is stale when it has no shipped .Rmd, the .Rmd records no checksum,
 # the recorded checksum is not the source's (the code changed since the knit),
-# or the source's prose is not in the shipped file (an edit made on one side
-# only).
+# or the prose of the source and of the shipped file differ (an edit made on one
+# side only: a changed, deleted or added line; see .cuplyr_prose_lines()). Not
+# covered: static code blocks, and figures or `results = "asis"` output, which
+# the prose comparison would see as added lines (no vignette has any).
 cuplyr_vignettes_stale <- function(dir = "vignettes", names = NULL) {
   dir <- normalizePath(dir, mustWork = TRUE)
   found <- .cuplyr_vignette_sources(dir, names)
@@ -114,9 +155,14 @@ cuplyr_vignettes_stale <- function(dir = "vignettes", names = NULL) {
                             cuplyr_vignette_checksum(found$sources[i]))) {
         problem <- paste0(stem, ".Rmd was knitted from other code than ",
                           stem, ".Rmd.orig holds now; run tools/vignettes-knit ", stem)
-      } else if (!.cuplyr_is_subsequence(.cuplyr_split_source(source_lines)$prose, shipped)) {
-        problem <- paste0("the prose of ", stem, ".Rmd.orig is not in ", stem,
-                          ".Rmd; make the same edit in both, or run tools/vignettes-knit ", stem)
+      } else {
+        diff <- .cuplyr_first_prose_difference(.cuplyr_prose_lines(source_lines),
+                                               .cuplyr_prose_lines(shipped))
+        if (!is.null(diff)) {
+          problem <- paste0("the prose of ", stem, ".Rmd.orig and ", stem, ".Rmd differ (",
+                            diff, "); make the same edit in both, or run tools/vignettes-knit ",
+                            stem)
+        }
       }
     }
     if (!is.null(problem)) stale[[stem]] <- problem
@@ -177,10 +223,12 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
   knitr::opts_chunk$set(error = FALSE)
 
   # A warning that reaches the text is a new thing the reader sees: fail unless
-  # the chunk says it expects one. (`warning = FALSE` chunks never get here.)
+  # the chunk says it expects one. (`warning = FALSE` chunks never get here, and
+  # knitr calls this hook for a chunk with `include = FALSE` before it drops the
+  # output, so that one is skipped here.)
   write_warning <- knitr::knit_hooks$get("warning")
   knitr::knit_hooks$set(warning = function(x, options) {
-    if (!isTRUE(options[["cuplyr.expect_warning"]])) {
+    if (!isTRUE(options[["cuplyr.expect_warning"]]) && !isFALSE(options$include)) {
       stop(
         "Chunk '", options$label, "' of ", basename(input), " raised a warning ",
         "that would be written into the vignette:\n", paste(x, collapse = "\n"),
@@ -209,7 +257,9 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
     lines,
     sprintf("<!-- cuplyr-vignette-checksum: %s -->", cuplyr_vignette_checksum(input))
   )
-  writeLines(enc2utf8(lines), tmp, useBytes = TRUE)
+  con <- file(tmp, "wb")
+  writeLines(enc2utf8(lines), con, useBytes = TRUE)
+  close(con)
 
   # Copy next to the target and rename, so `output` is never half written.
   staged <- tempfile("knit-", tmpdir = dirname(output), fileext = ".md")
@@ -225,7 +275,13 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
 # what the vignettes knitted before it left behind (options, the GPU memory
 # pool, attached packages, global objects), nor anything from the contributor's
 # .Rprofile or .Renviron (--vanilla reads neither; the R libraries come from
-# R's own Renviron). The session loads the checkout `pkg` the way the site does
+# R's own Renviron), nor the package's settings in the caller's shell: the
+# script unsets every CUPLYR_* variable (CUPLYR_EXEC_MODE, CUPLYR_MEMORY_RESOURCE,
+# CUPLYR_POOL_INITIAL, ...) before it loads the package, except CUPLYR_BINDING
+# (the binding the tools export) and CUPLYR_DISABLE_GPU (an explicit no-GPU
+# switch, which makes the knit refuse). What else a shell exports (CUDA_HOME, the
+# pixi activation, the library paths) still reaches the session; those don't
+# change what cuplyr prints. The session loads the checkout `pkg` the way the site does
 # (no internals exported, no test helpers). Its script runs inside local() and
 # keeps the knit functions in a private environment, so the vignette's global
 # environment is empty. The session writes a done marker after the knit
@@ -244,6 +300,8 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
   writeLines(c(
     "local({",
     "  args <- commandArgs(trailingOnly = TRUE)",
+    "  vars <- grep(\"^CUPLYR_\", names(Sys.getenv()), value = TRUE)",
+    "  Sys.unsetenv(setdiff(vars, c(\"CUPLYR_BINDING\", \"CUPLYR_DISABLE_GPU\")))",
     "  pkgload::load_all(args[[1]], quiet = TRUE, debug = FALSE, compile = FALSE,",
     "                    export_all = FALSE, helpers = FALSE)",
     "  lib <- new.env(parent = globalenv())",

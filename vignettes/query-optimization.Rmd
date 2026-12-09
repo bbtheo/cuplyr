@@ -87,7 +87,7 @@ Most verbs print as the call you wrote. The exceptions:
 | `group_by(x = a + 1)` | a `mutate()` step |
 | window functions such as `row_number()` | a `mutate(..win1.. = row_number(), .by = g)` step, plus other steps |
 
-Some calls show several steps. A grouped `slice_head()` shows an `arrange()`, window
+Some calls show several steps. A grouped `slice_head()` shows an `arrange()`,
 `mutate()` steps, a `filter()` and `select()` steps.
 
 A step that is longer than 80 characters prints one argument per line. A join

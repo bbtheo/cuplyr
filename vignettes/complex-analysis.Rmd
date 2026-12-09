@@ -444,9 +444,9 @@ head(revenue_metrics(gpu_sales, product_category, region), 10)
 
 ## Finishing in R
 
-Once the GPU has reduced the data to a small table (100 rows here), `collect()` it and
-carry on with any R code. Here the tiers use quantiles of the aggregated
-revenue.
+Once the GPU has reduced the data to a small table (100 rows here),
+`collect()` it and carry on with any R code. Here the tiers use quantiles of
+the aggregated revenue.
 
 
 ``` r

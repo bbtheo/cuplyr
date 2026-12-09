@@ -165,7 +165,7 @@ types without touching the device. Tables that share columns, such as a
    description of it in the message) is not retried: it raises
    `cuplyr_error_gpu_fatal` at once, and the GPU can't be used until R restarts.
 
-```{r gc}
+```{r gc, cuplyr.volatile = TRUE}
 rm(gpu_df)
 res <- gpu_gc()
 c(freed = res$freed_bytes, released = res$released_bytes)
