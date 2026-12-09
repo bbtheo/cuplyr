@@ -287,10 +287,12 @@ test_that("log10() inside summarise(), arrange(), grouped mutate() and windows m
     mutate(group_by(d, g), l = log10(x), hit = l == e, fl = floor(log10(x)))
   })
   p271_both(tens, function(d) {
-    mutate(group_by(d, g), prev_hit = lag(log10(x)) == lag(e),
+    mutate(group_by(d, g), prev_hit = dplyr::lag(log10(x)) == dplyr::lag(e),
            cs = cumsum(floor(log10(x))), rk = dplyr::min_rank(floor(log10(x))))
   })
-  p271_both(tens, function(d) mutate(d, cs = cumsum(floor(log10(x))), nxt = lead(log10(x)) == lead(e)))
+  p271_both(tens, function(d) {
+    mutate(d, cs = cumsum(floor(log10(x))), nxt = dplyr::lead(log10(x)) == dplyr::lead(e))
+  })
 })
 
 test_that("log10() and log2() nested in larger expressions stay exact", {
