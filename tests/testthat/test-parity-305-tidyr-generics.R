@@ -246,7 +246,8 @@ test_that("tidyr stays a suggested package", {
 
 test_that("tidyr functions that are not generics give tidyr's own error, not a result", {
   skip_if_no_gpu()
-  skip_if_not_installed("tidyr")
+  # separate_wider_delim() and separate_longer_delim() are tidyr 1.3.0's
+  skip_if_not_installed("tidyr", "1.3.0")
   gt <- tbl_gpu(p305t_df())
   # These check is.data.frame() before anything else, so no method can reach
   # them; tidyr's message names the tbl_gpu.

@@ -11,9 +11,11 @@
 * `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a `tbl_gpu` now
   stop with a `cuplyr_error_unsupported_base` error and a hint, where they ran
   on the table's internal fields and answered wrongly. `summary()` collects the
-  table once and returns the summary of the result (#284). Both kinds of error
-  also inherit from `cuplyr_error_unsupported_generic`, so one class catches
-  them all.
+  table once and returns the summary of the result (#284).
+* The errors for tidyr verbs and for base functions with no `tbl_gpu` method
+  (`cuplyr_error_unsupported_tidyr`, `cuplyr_error_unsupported_base`) both
+  inherit from `cuplyr_error_unsupported_generic`, so one class catches them
+  all (#305, #284).
 * `mutate()` with a window function after a reassigned group column (for
   example `group_by(g) |> mutate(g = 5L, y = x, m = mean(y))`, or with `.by`)
   now computes the window per group of the input, as dplyr does, not per group

@@ -43,6 +43,8 @@ p305b_expect_guard <- function(expr, fn, hints, label) {
   if (is.null(err)) {
     return(invisible(NULL))
   }
+  # the parent class the tidyr errors share, so one handler catches both
+  expect_s3_class(err, "cuplyr_error_unsupported_generic")
   msg <- conditionMessage(err)
   expect_match(msg, paste0("`", fn, "()`"), fixed = TRUE, label = label)
   expect_match(msg, "tbl_gpu", fixed = TRUE, label = label)
