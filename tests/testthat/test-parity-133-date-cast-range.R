@@ -154,14 +154,14 @@ test_that("non-equi and rolling joins on a Date key and a POSIXct key", {
   skip_if_no_gpu()
   x <- p133_x()
   y <- p133_y()
-  p133_check(x, y, function(x, y) inner_join(x, y, by = join_by(k >= k)), arrange_by = c("a", "b"))
-  p133_check(x, y, function(x, y) left_join(x, y, by = join_by(k < k)), arrange_by = c("a", "b"))
-  p133_check(x, y, function(x, y) left_join(x, y, by = join_by(k >= k), na_matches = "never"),
+  p133_check(x, y, function(x, y) inner_join(x, y, by = dplyr::join_by(k >= k)), arrange_by = c("a", "b"))
+  p133_check(x, y, function(x, y) left_join(x, y, by = dplyr::join_by(k < k)), arrange_by = c("a", "b"))
+  p133_check(x, y, function(x, y) left_join(x, y, by = dplyr::join_by(k >= k), na_matches = "never"),
              arrange_by = c("a", "b"))
   # a closest() on a Date and a POSIXct key runs in dplyr (not the native rolling shape)
-  p133_check(x, y, function(x, y) left_join(x, y, by = join_by(closest(k >= k))), arrange_by = c("a", "b"),
+  p133_check(x, y, function(x, y) left_join(x, y, by = dplyr::join_by(closest(k >= k))), arrange_by = c("a", "b"),
              native = FALSE)
-  p133_check(x, y, function(x, y) semi_join(x, y, by = join_by(k <= k)))
+  p133_check(x, y, function(x, y) semi_join(x, y, by = dplyr::join_by(k <= k)))
 })
 
 test_that("joins with zero rows and an all-NA Date key", {

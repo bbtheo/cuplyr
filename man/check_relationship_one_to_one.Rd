@@ -4,16 +4,22 @@
 \alias{check_relationship_one_to_one}
 \title{\code{relationship = "one-to-one"} violation}
 \usage{
-check_relationship_one_to_one(left_multi, right_multi)
+check_relationship_one_to_one(left_multi, right_multi_at, right_multi_first)
 }
 \description{
 Checks BOTH directions (unlike one-to-many/many-to-one, which each check
-only one). When both \code{left_multi}/\code{right_multi} indicate a violation, the
-SMALLER 0-based index wins (ties go to \code{left}/x) -- empirically verified
-against dplyr 1.2.1 via \code{vctrs::vec_locate_matches()} directly (the
-underlying engine dplyr delegates to): the reported offender is always
-whichever side's first duplicate appears earliest in the (left_map,
-right_map)-sorted match sequence, not a fixed x-then-y or y-then-x
-priority.
+only one), in the order \code{vctrs::vec_locate_matches()} meets them (#263): it
+visits the x rows in increasing order, and at x row i the x check comes
+first (i has more than one match: the "x" error at i); only then are i's
+matches taken in y's key order, and the first y row an earlier x row already
+matched is the "y" error. So the "x" error wins when the first x row with
+several matches (\code{left_multi}) is not after the x row at which a y row is
+first seen matched twice (\code{right_multi_at}); otherwise the "y" error names
+the y row met there (\code{right_multi_first}). All 0-based, -1 for none.
+This is vctrs' order when y's keys fall into one nesting container. For a
+join they can split into several (\code{join_by_may_split()}),
+\code{check_nonequi_cardinality()} has dplyr raise the error first; such a join
+gets here with a violation only when dplyr raises none
+(\code{join_relationship_recheck()}), and then names the GPU's row.
 }
 \keyword{internal}

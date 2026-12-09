@@ -444,9 +444,9 @@ head(revenue_metrics(gpu_sales, product_category, region), 10)
 
 ## Finishing in R
 
-Once the GPU has reduced the data to a few dozen rows, `collect()` it and
-carry on with any R code. Here the tiers use quantiles of the aggregated
-revenue.
+Once the GPU has reduced the data to a small table (100 rows here),
+`collect()` it and carry on with any R code. Here the tiers use quantiles of
+the aggregated revenue.
 
 
 ``` r
@@ -496,22 +496,22 @@ gpu_memory_state()
 #> [1] TRUE
 #> 
 #> $total_bytes
-#> [1] 12418416640
+#> [1] 12433162240
 #> 
 #> $free_bytes
-#> [1] 10589372416
+#> [1] 10514857984
 #> 
 #> $used_bytes
-#> [1] 1829044224
+#> [1] 1918304256
 #> 
 #> $total_gb
-#> [1] 12.41842
+#> [1] 12.43316
 #> 
 #> $free_gb
-#> [1] 10.58937
+#> [1] 10.51486
 #> 
 #> $used_gb
-#> [1] 1.829044
+#> [1] 1.918304
 #> 
 #> $resource
 #> [1] "async"
@@ -520,7 +520,7 @@ gpu_memory_state()
 #> [1] 1073741824
 #> 
 #> $pool_used_bytes
-#> [1] 1122672
+#> [1] 1121802
 gpu_gc()
 ```
 
@@ -533,3 +533,4 @@ reach the GPU first. The GPU pays off at millions of rows.
 - `vignette("query-optimization")` for what `compute()` and the optimizer do.
 - `vignette("memory")` and `vignette("performance")` for memory use and
   benchmarks.
+<!-- cuplyr-vignette-checksum: 2fa219c9f8e68cd10a2c855f88c1c536 -->
