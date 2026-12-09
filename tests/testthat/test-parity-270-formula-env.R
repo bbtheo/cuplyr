@@ -20,7 +20,7 @@
 
 for (p270_fn in c("mutate", "filter", "group_by", "recode_values", "case_match",
                   "replace_values", "case_when", "replace_when", "across", "if_any",
-                  "cur_group_id")) {
+                  "cur_group_id", "summarise", "transmute", "if_all")) {
   assign(p270_fn, getExportedValue("dplyr", p270_fn))
 }
 rm(p270_fn)
@@ -357,4 +357,38 @@ test_that("a spliced formula keeps its environment inside across(), if_any() and
   # a clause written in the lambda still sees `.x` and the columns
   p270_same(df, function(d) mutate(d, across(c(s, v), ~ recode_values(.x, "b" ~ u, default = .x))),
             error = FALSE, native = TRUE)
+})
+
+test_that("spliced formulas in summarise(across()), transmute(across()) and if_all()", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  df$v <- c("b", "b", "a")
+  key <- "c"
+  p270_same(df, function(d) {
+    summarise(d, across(c(s, v), ~ sum(recode_values(.x, !!!p270_rule("b"), default = "miss") == "hit")))
+  }, error = FALSE)
+  p270_same(df, function(d) {
+    transmute(d, across(c(s, v), ~ recode_values(.x, !!!p270_rule("b"), default = "miss")))
+  }, error = FALSE)
+  p270_same(df, function(d) {
+    filter(d, if_all(c(s, v), ~ recode_values(.x, !!!p270_rule("b"), default = "miss") == "hit"))
+  }, error = FALSE)
+})
+
+test_that("a quosure injected into an across()/if_any() lambda keeps dplyr's meaning", {
+  skip_if_no_gpu()
+  df <- data.frame(x = c(10, 20, 30), a = c(1, 2, 3), b = c(4, 5, 6))
+  # `{{ k }}` is the column `x`, which the lambda's own `x` must not replace
+  scale_by <- function(d, k) mutate(d, across(c(a, b), function(x) x * {{ k }}))
+  below <- function(d, k) filter(d, if_any(c(a, b), function(x) x < {{ k }}))
+  scale_by_v <- function(d, k) mutate(d, across(c(a, b), function(v) v * {{ k }}))
+  p270_same(df, function(d) scale_by(d, x), error = FALSE)
+  p270_same(df, function(d) below(d, x), error = FALSE)
+  p270_same(df, function(d) scale_by_v(d, x), error = FALSE)
+  # a quosure that names `.x` is evaluated in its own environment: dplyr's error
+  q <- rlang::quo(.x * 2)
+  p270_same(df, function(d) mutate(d, across(c(a, b), ~ !!q + 1)), error = TRUE)
+  # a quosure that names no lambda argument
+  k2 <- rlang::quo(x)
+  p270_same(df, function(d) mutate(d, across(c(a, b), ~ .x * !!k2)), error = FALSE)
 })
