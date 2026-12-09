@@ -7,9 +7,11 @@
 #   - every new row has ten tab-separated fields, a platform, an R minor X.Y,
 #     one cuplyr version, one source sha256 and one runtime id (16 hex digits;
 #     the same in all new rows), an https:// URL and 64-digit hashes, and no (platform, R minor) appears twice
-#   - a row of LOCK is dropped when its source sha256 or its runtime id is not
-#     the new one (the binding it describes is stale) or when a new row has its platform and R
-#     minor; the other rows are kept
+#   - a row of LOCK is dropped when its source sha256 is not the new one, when
+#     its platform is one of the new rows' platforms and its runtime id is not
+#     the new one (the binding it describes is stale; runtime ids are per
+#     platform, so another platform's rows are not judged by this one's id), or
+#     when a new row has its platform and R minor; the other rows are kept
 #   - the result is sorted by platform, then by R minor as a number (4.9 before
 #     4.10), written with LF line endings and a final newline
 #
@@ -72,6 +74,7 @@ trap 'rm -f "$out"' EXIT
             key = $1 SUBSEP $2
             if (key in seen) fail(FILENAME ":" FNR ": a second row for " $1 " R " $2)
             seen[key] = 1
+            plat[$1] = 1
             if (nnew == 0) { version = $3; source = $4; runtime = $5 }
             if ($3 != version) fail(FILENAME ":" FNR ": cuplyr version " $3 " differs from " version)
             if ($4 != source) fail(FILENAME ":" FNR ": source sha256 differs from the first row")
@@ -86,7 +89,7 @@ trap 'rm -f "$out"' EXIT
             if (FNR == 1 || $0 == "") next
             check(lock, FNR)
             if (nnew == 0) fail("no new rows given")
-            if ($4 != source || $5 != runtime) next
+            if ($4 != source || ($1 in plat && $5 != runtime)) next
             if (($1 SUBSEP $2) in seen) next
             split($2, v, ".")
             rows[++n] = $1 "\t" v[1] "\t" v[2] "\t" $0

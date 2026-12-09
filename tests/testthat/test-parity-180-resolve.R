@@ -222,6 +222,38 @@ test_that("without a way to hash in memory, a lock with no binding for this R sa
   expect_no_match(res$problem$message, "digest", fixed = TRUE)
 })
 
+test_that("with the lock's id available, the published-for-R list leaves out the rows of another runtime", {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180s_local_managed()
+  local_mocked_bindings(cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"))
+  binding_tsv <- file.path(cuplyr_runtime_lock_dir(), "binding.tsv")
+  rows <- utils::read.delim(binding_tsv, colClasses = "character")
+  expect_false(isTRUE(cuplyr_runtime_lock(quiet = TRUE)$id_unavailable))
+
+  # R 3.9 built against this lock; R 3.8 against another runtime, R 3.7 for another
+  # platform and R 3.6 for another binding source
+  mine <- rows
+  mine$r_version <- "3.9"
+  other_runtime <- rows
+  other_runtime$r_version <- "3.8"
+  other_runtime$runtime_id <- strrep("0", 16L)
+  other_platform <- rows
+  other_platform$r_version <- "3.7"
+  other_platform$platform <- "linux-aarch64"
+  other_source <- rows
+  other_source$r_version <- "3.6"
+  other_source$source_sha256 <- strrep("0", 64L)
+  utils::write.table(rbind(mine, other_runtime, other_platform, other_source), binding_tsv,
+                     sep = "\t", quote = FALSE, row.names = FALSE)
+
+  res <- cuplyr_resolve_binding()
+  expect_identical(res$problem$class, "cuplyr_error_backend_r_version")
+  expect_match(res$problem$message, "published for R 3.9)", fixed = TRUE)
+  for (left_out in c("3.8", "3.7", "3.6")) {
+    expect_no_match(res$problem$message, left_out, fixed = TRUE)
+  }
+})
+
 test_that("the load path never asks for a package, with or without tools::sha256sum", {
   skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
   m <- p180s_local_managed()

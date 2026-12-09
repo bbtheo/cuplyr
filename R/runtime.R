@@ -386,6 +386,13 @@ cuplyr_runtime_lock <- function(dir = cuplyr_runtime_lock_dir(), platform = cupl
        runtime_id = runtime_id, id_unavailable = id_unavailable)
 }
 
+# Which of the binding rows `b` are for this lock's runtime: the rows whose
+# `runtime_id` is the lock's, or all of them when this R can't make the id
+# (`id_unavailable`; see cuplyr_binding_row()).
+cuplyr_rows_same_runtime <- function(b, lock) {
+  if (isTRUE(lock$id_unavailable)) rep(TRUE, nrow(b)) else b$runtime_id %in% lock$runtime_id
+}
+
 # The binding row for this platform, R minor, binding source and runtime, as a
 # list, or NULL. A row records the runtime id of the lock its binding was built
 # against (`runtime_id`), and only a row of this lock's id is a match. One
@@ -398,9 +405,8 @@ cuplyr_binding_row <- function(lock, minor = cuplyr_r_minor(), source = cuplyr_s
   if (is.null(b) || nrow(b) == 0L || is.na(source)) {
     return(NULL)
   }
-  same_runtime <- if (isTRUE(lock$id_unavailable)) rep(TRUE, nrow(b)) else b$runtime_id %in% lock$runtime_id
   hit <- b[b$platform == lock$platform & b$r_version == minor & b$source_sha256 == source &
-             same_runtime, , drop = FALSE]
+             cuplyr_rows_same_runtime(b, lock), , drop = FALSE]
   if (nrow(hit) == 0L) NULL else as.list(hit[1L, , drop = FALSE])
 }
 

@@ -409,6 +409,24 @@ test_that("merge-rows replaces the rows of the same minor, drops stale sources a
   expect_identical(x$sha256[x$r_version == "4.6"], b181_hash("f"))
 })
 
+test_that("merge-rows drops another runtime's rows only for the platforms it adds rows for", {
+  src <- b181_hash("1")
+  old_rid <- "fedcba9876543210"
+  new_rid <- "0123456789abcdef"
+  other_rid <- "aaaabbbbccccdddd"
+  lock <- b181_lock(c(b181_row("4.5", src = src, rid = old_rid, platform = "linux-x86_64"),
+                      b181_row("4.5", src = src, rid = other_rid, platform = "linux-aarch64"),
+                      # its own source is stale: dropped whatever the platform
+                      b181_row("4.4", src = b181_hash("0"), rid = other_rid, platform = "linux-aarch64")))
+  res <- b181_run("merge-rows", c(lock, b181_rowfile(b181_row("4.6", src = src, rid = new_rid))))
+  expect_identical(res$status, 0L, info = res$stderr)
+  x <- b181_rows_of(lock)
+  # sorted by platform: aarch64 first
+  expect_identical(x$platform, c("linux-aarch64", "linux-x86_64"))
+  expect_identical(x$r_version, c("4.5", "4.6"))
+  expect_identical(x$runtime_id, c(other_rid, new_rid))
+})
+
 test_that("merge-rows refuses bad input and leaves the lock as it was", {
   keep <- b181_row("4.6")
   cases <- list(

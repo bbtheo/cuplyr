@@ -71,7 +71,9 @@ options:
                        installed it runs tools/binding/check-provenance: every zip must
                        pass `gh attestation verify` (built by the binding workflow of
                        this repository from the tag's commit) and the zips must be
-                       exactly those the branch's binding.tsv rows describe.
+                       exactly those the branch's binding.tsv rows describe. The
+                       commit of the branch that was read is printed and recorded
+                       in summary.tsv (step provenance).
   --lock DIR           a candidate lock instead: a directory with runtime.dcf,
                        linux-x86_64.tsv and binding.tsv. The tree is exported from
                        --ref and its inst/runtime/ replaced by these files.
@@ -744,6 +746,11 @@ if [[ -n $release ]]; then
   "$WT/tools/binding/check-provenance" --repo "$gh_repo" --tag "$release" --commit "$tag_commit" \
       --rows "$lock_abs/binding.tsv" "$out/mirror" \
     || die "the zips of $release failed the provenance check (see above); nothing was installed"
+  # The commit of the lock branch the rows were read from: the file to commit is the one
+  # of this commit (RELEASING.md, "Gating the lockfile pull request").
+  lock_commit="$(git -C "$WT" rev-parse "$tmp_refs/lock-$release^{commit}")" || die "could not resolve the branch feat/lock-$release"
+  say "provenance: every zip of $release was attested, and matches the rows of feat/lock-$release at $lock_commit"
+  record provenance PASS "attestations and rows verified against feat/lock-$release at commit $lock_commit (tag $release at $tag_commit)"
   if [[ -n $wheels_abs ]]; then
     for f in "$wheels_abs"/*.whl; do ln -sf "$f" "$out/mirror/$(basename "$f")"; done
   else

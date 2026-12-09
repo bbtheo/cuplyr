@@ -14,9 +14,9 @@
 #                inst/runtime/binding.tsv) whose URL is under /releases/download/TAG/
 #                and the zips of DIR are the same set: each such row names a zip in
 #                DIR with the row's size and sha256, each zip has such a row, and
-#                there is at least one; so the lock the pull request would merge
-#                pins exactly the bytes that were attested. Rows of other releases
-#                are not looked at
+#                there is at least one; so the rows of this release that the pull
+#                request would merge pin exactly the bytes that were attested.
+#                Rows of other releases are not looked at (and so not vouched for)
 #
 # Every problem is printed on stderr, and the exit status is 1. Needs gh,
 # sha256sum and awk.

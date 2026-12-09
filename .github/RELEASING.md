@@ -200,8 +200,9 @@ them and opens a pull request that adds the rows to
    ```
 
    The rows record the runtime id (`runtime_id`) of the lock they were built
-   against, and an install picks only a row of the lock it ships, so rows of a
-   lock that has since changed on `main` would never be used. How the lockfile
+   against, and an install picks only a row of the lock it ships, so rows built
+   against runtime or tool rows that have since changed on `main` would never
+   be used. How the lockfile
    pull request is merged is described in
    [Gating the lockfile pull request](#gating-the-lockfile-pull-request).
 
@@ -230,12 +231,27 @@ checks, and the bot's pull request starts none (see the note on `GITHUB_TOKEN`
 below). Proposed, so that the rows go through the gate like every other change
 and the commit has a maintainer as its author: once the release check above
 has passed and the draft is published, a maintainer takes the bot's rows onto
-a branch of their own, cut from `origin/main`:
+a branch of their own, cut from `origin/main`. The release check prints the
+commit of `feat/lock-binding-0.3.0` it read (the line that starts
+"provenance:") and records it in the `provenance` row of its `summary.tsv`.
+Take the file from that commit, not from the branch's tip (the workflow can
+push the branch again), after looking at what taking it would change on
+`main`:
 
 ```sh
+rows=<the commit the release check printed>
 git fetch origin
+git diff origin/main "$rows" -- inst/runtime/binding.tsv
+```
+
+Only the release's rows should show as added (and rows of an older binding as
+removed). Anything else means `main` changed `binding.tsv` since the publish
+job ran, and the checkout below would silently revert it: cut a new release
+instead of re-committing. Otherwise:
+
+```sh
 git checkout -b feat/binding-rows-0.3.0 origin/main
-git checkout origin/feat/lock-binding-0.3.0 -- inst/runtime/binding.tsv
+git checkout "$rows" -- inst/runtime/binding.tsv
 git commit -m "feat: binding rows for cuplyr 0.3.0"
 git push origin feat/binding-rows-0.3.0
 ```
@@ -243,10 +259,14 @@ git push origin feat/binding-rows-0.3.0
 Then open a pull request from `feat/binding-rows-0.3.0` (its description names
 the release and says that it replaces the bot's pull request), let it go
 through the GPU merge gate, and close the bot's pull request, deleting its
-branch. The checkout takes the bot's `inst/runtime/binding.tsv` as it is, so
-run the checks of step 6 first: the rows must still be current for
-`origin/main`, and the file must be the one the release check read (the zips it
-describes are the ones whose attestations were verified there).
+branch. The checkout takes the file as it is, so run the checks of step 6
+first: the rows must still be current for `origin/main`. The file is the one
+the release check read (the zips it describes are the ones whose attestations
+were verified there) because it comes from the commit the check recorded.
+
+A second reason to commit the rows again: the bot's pull request has one
+commit, by `github-actions[bot]`, and the repository's ruleset may ask for an
+approval before a pull request with such a commit merges.
 
 ## When cuplyr 0.3.0 is on CRAN
 
@@ -341,9 +361,15 @@ third deletes the tag in your clone. If the job could not open the pull request
   `inst/runtime/linux-x86_64.tsv`; the bindings are compiled against the
   locked headers, so a new lock needs a new binding release. A row records the
   runtime id of the lock it was built against (`runtime_id`, the id that names
-  the runtime's cache directory, from `tools/binding/runtime-id`): an install
-  picks only a row of the lock it ships, a test fails while
-  `inst/runtime/binding.tsv` holds a row of another lock, and
-  `tools/binding/merge-rows` drops the rows of an older binding source or of
-  another runtime id when it adds new ones. Remove the old rows in the pull
-  request that changes the lock.
+  the runtime's cache directory, from `tools/binding/runtime-id`). The id
+  covers the lock's runtime and tool rows, not its build rows or
+  `runtime.dcf`. An install picks only a row of the lock it ships, so a change
+  to a runtime or tool row of the lock leaves every row of `binding.tsv` for
+  that platform unused, a test fails while `inst/runtime/binding.tsv` holds
+  such a row, and `tools/binding/merge-rows` drops the rows of an older binding
+  source, and those of the platform it adds rows for that have another runtime
+  id, when it adds new ones. Remove the old rows in the pull request that
+  changes the lock.
+- **patchelf**: its pin in `tools/binding/lock-wheels` is a tool row of the
+  lock, so bumping it changes the runtime id and takes a new release of all
+  four bindings, like a new RAPIDS or CUDA wheel.

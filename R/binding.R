@@ -272,9 +272,8 @@ cuplyr_resolve_managed <- function() {
   if (is.null(row)) {
     b <- lock$binding_rows
     published <- if (is.null(b)) character() else {
-      same_runtime <- if (isTRUE(lock$id_unavailable)) rep(TRUE, nrow(b)) else b$runtime_id %in% lock$runtime_id
       sort(unique(b$r_version[b$platform == lock$platform & b$source_sha256 == cuplyr_source_hash() &
-                                same_runtime]))
+                                cuplyr_rows_same_runtime(b, lock)]))
     }
     return(none("cuplyr_error_backend_r_version", paste0(
       "cuplyr has no GPU binding for R ", minor, " on ", lock$platform, " (",
