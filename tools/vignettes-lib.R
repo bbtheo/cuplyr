@@ -26,7 +26,9 @@ cuplyr_knit_vignette <- function(input, output) {
   on.exit(unlink(tmp), add = TRUE)
 
   # The knit must not leak into the caller: options a vignette sets (and the
-  # ones it adds), the working directory and knitr's own settings are put back.
+  # ones it adds), the working directory, knitr's own settings and the packages
+  # it attaches with library() are put back.
+  old_search <- search()
   old_options <- options()
   old_wd <- setwd(dirname(input))
   old_chunk <- knitr::opts_chunk$get()
@@ -42,6 +44,12 @@ cuplyr_knit_vignette <- function(input, output) {
     knitr::opts_knit$restore(old_knit)
     knitr::knit_patterns$restore(old_patterns)
     knitr::knit_hooks$restore(old_hooks)
+    # newest first, so a package attached on top of another goes first
+    for (pkg in setdiff(search(), old_search)) {
+      if (startsWith(pkg, "package:")) {
+        try(detach(pkg, character.only = TRUE, unload = FALSE), silent = TRUE)
+      }
+    }
   }, add = TRUE)
 
   # ".Rmd.orig" has no extension knitr knows, so say it is Markdown.

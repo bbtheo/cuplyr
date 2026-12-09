@@ -246,20 +246,20 @@ gpu_distinct_key_count <- function(xptr, group_col_indices) {
     .Call(.cuplyr_native$`_cuplyr_gpu_distinct_key_count`, xptr, group_col_indices)
 }
 
-gpu_left_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal = TRUE, multiple = "all") {
-    .Call(.cuplyr_native$`_cuplyr_gpu_left_join`, xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple)
+gpu_left_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal = TRUE, multiple = "all", relationship = "") {
+    .Call(.cuplyr_native$`_cuplyr_gpu_left_join`, xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple, relationship)
 }
 
-gpu_inner_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal = TRUE, multiple = "all") {
-    .Call(.cuplyr_native$`_cuplyr_gpu_inner_join`, xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple)
+gpu_inner_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal = TRUE, multiple = "all", relationship = "") {
+    .Call(.cuplyr_native$`_cuplyr_gpu_inner_join`, xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple, relationship)
 }
 
-gpu_full_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal = TRUE, multiple = "all") {
-    .Call(.cuplyr_native$`_cuplyr_gpu_full_join`, xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple)
+gpu_full_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal = TRUE, multiple = "all", relationship = "") {
+    .Call(.cuplyr_native$`_cuplyr_gpu_full_join`, xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple, relationship)
 }
 
-gpu_right_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal = TRUE, multiple = "all") {
-    .Call(.cuplyr_native$`_cuplyr_gpu_right_join`, xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple)
+gpu_right_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal = TRUE, multiple = "all", relationship = "") {
+    .Call(.cuplyr_native$`_cuplyr_gpu_right_join`, xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple, relationship)
 }
 
 gpu_semi_anti_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, is_anti, nulls_equal = TRUE) {
@@ -270,12 +270,12 @@ gpu_cross_join <- function(xptr_left, xptr_right) {
     .Call(.cuplyr_native$`_cuplyr_gpu_cross_join`, xptr_left, xptr_right)
 }
 
-gpu_cond_join <- function(xptr_left, xptr_right, equi_left_keys, equi_right_keys, right_drop_cols, cond_ir, join_kind, nulls_equal = TRUE, multiple = "all") {
-    .Call(.cuplyr_native$`_cuplyr_gpu_cond_join`, xptr_left, xptr_right, equi_left_keys, equi_right_keys, right_drop_cols, cond_ir, join_kind, nulls_equal, multiple)
+gpu_cond_join <- function(xptr_left, xptr_right, equi_left_keys, equi_right_keys, right_drop_cols, cond_ir, join_kind, nulls_equal, multiple, relationship, y_order_cols) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_cond_join`, xptr_left, xptr_right, equi_left_keys, equi_right_keys, right_drop_cols, cond_ir, join_kind, nulls_equal, multiple, relationship, y_order_cols)
 }
 
-gpu_rolling_join <- function(xptr_left, xptr_right, equi_left_keys, equi_right_keys, roll_left, roll_right, op, right_drop_cols, join_kind, nulls_equal = TRUE, multiple = "all") {
-    .Call(.cuplyr_native$`_cuplyr_gpu_rolling_join`, xptr_left, xptr_right, equi_left_keys, equi_right_keys, roll_left, roll_right, op, right_drop_cols, join_kind, nulls_equal, multiple)
+gpu_rolling_join <- function(xptr_left, xptr_right, equi_left_keys, equi_right_keys, roll_left, roll_right, op, right_drop_cols, join_kind, nulls_equal = TRUE, multiple = "all", relationship = "") {
+    .Call(.cuplyr_native$`_cuplyr_gpu_rolling_join`, xptr_left, xptr_right, equi_left_keys, equi_right_keys, roll_left, roll_right, op, right_drop_cols, join_kind, nulls_equal, multiple, relationship)
 }
 
 gpu_string_codes <- function(xptr_left, left_idx, xptr_right, right_idx) {

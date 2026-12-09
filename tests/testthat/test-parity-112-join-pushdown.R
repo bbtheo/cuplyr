@@ -47,6 +47,14 @@ p112_join_class <- function(cnd) {
 p112_expect_same_conditions <- function(tables, fn, modes = c("lazy", "mixed", "eager"),
                                         arrange_by = NULL) {
   want <- p112_conditions(do.call(fn, unname(f35_inputs(tables, "dplyr"))))
+  # an error of dplyr's that is not a join condition (a function the test run
+  # can't see, a typo) would be matched by the identical error on the GPU side
+  # and pass without comparing anything
+  if (!is.null(want$error)) {
+    expect_false(is.na(p112_join_class(want$error)),
+                 info = paste("dplyr's error is not a join condition:",
+                              conditionMessage(want$error)))
+  }
   for (m in modes) {
     got <- p112_conditions(collect(do.call(fn, unname(f35_inputs(tables, m)))))
     if (is.null(want$error)) {
@@ -359,17 +367,17 @@ test_that("key casts, non-equi and rolling joins keep dplyr's checks", {
   # (x rows 2-3 match y rows 2-3 too; the filters keep x row 1 and y row 1)
   for (rel in list(NULL, "many-to-one", "one-to-one")) {
     p112_expect_same_conditions(list(xn, yn), function(x, y) {
-      inner_join(x, y, by = join_by(k >= lo), relationship = rel) |> filter(a < 2, b == "p")
+      inner_join(x, y, by = dplyr::join_by(k >= lo), relationship = rel) |> filter(a < 2, b == "p")
     })
   }
   # rolling: only x-side conditions may move
   p112_expect_same_conditions(list(xn, yn), function(x, y) {
-    inner_join(x, y, by = join_by(closest(k >= lo)), relationship = "one-to-one") |>
+    inner_join(x, y, by = dplyr::join_by(closest(k >= lo)), relationship = "one-to-one") |>
       filter(a < 2)
   })
   # every y row is matched by the full x, not by x row 1 alone
   p112_expect_same_conditions(list(xn, yn), function(x, y) {
-    left_join(x, y, by = join_by(closest(k >= lo)), unmatched = "error") |> filter(a < 2)
+    left_join(x, y, by = dplyr::join_by(closest(k >= lo)), unmatched = "error") |> filter(a < 2)
   })
 })
 

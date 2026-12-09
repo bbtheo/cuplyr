@@ -1229,9 +1229,11 @@ validate_join_suffix <- function(suffix) {
 # (src/ops_join.cpp) already computes are needed to reconstruct dplyr's
 # exact observable behavior (message text, class, offending row number).
 #
-# `diag` (`list(left_multi_first, right_multi_first, left_unmatched_first,
-# right_unmatched_first)`, all 0-based C++ row indices with -1 meaning "no
-# such row") is computed by `join_map_stats()` on the sanitized join maps
+# `diag` (`list(left_multi_first, right_multi_at, right_multi_first,
+# left_unmatched_first, right_unmatched_first)`, all 0-based C++ row indices
+# with -1 meaning "no such row"; the y row `right_multi_first` and the x row
+# `right_multi_at` where it is met are only worked out when the relationship
+# or the many-to-many warning will read them) is computed by `join_map_stats()` on the sanitized join maps
 # AFTER the `multiple=` filter (vctrs resolves `multiple` first, so
 # `relationship=` and the "remaining y rows" of `unmatched = "error"` see
 # only the matches `multiple` kept; empirically verified: with y = (1, 1) and
@@ -1309,37 +1311,40 @@ stop_join_matches_multiple <- function(i, x_name, y_name, class) {
 #' `relationship = "one-to-one"` violation
 #'
 #' Checks BOTH directions (unlike one-to-many/many-to-one, which each check
-#' only one). When both `left_multi`/`right_multi` indicate a violation, the
-#' SMALLER 0-based index wins (ties go to `left`/x) -- empirically verified
-#' against dplyr 1.2.1 via `vctrs::vec_locate_matches()` directly (the
-#' underlying engine dplyr delegates to): the reported offender is always
-#' whichever side's first duplicate appears earliest in the (left_map,
-#' right_map)-sorted match sequence, not a fixed x-then-y or y-then-x
-#' priority.
+#' only one), in the order `vctrs::vec_locate_matches()` meets them (#263): it
+#' visits the x rows in increasing order, and at x row i the x check comes
+#' first (i has more than one match: the "x" error at i); only then are i's
+#' matches taken in y's key order, and the first y row an earlier x row already
+#' matched is the "y" error. So the "x" error wins when the first x row with
+#' several matches (`left_multi`) is not after the x row at which a y row is
+#' first seen matched twice (`right_multi_at`); otherwise the "y" error names
+#' the y row met there (`right_multi_first`). All 0-based, -1 for none.
 #' @keywords internal
-check_relationship_one_to_one <- function(left_multi, right_multi) {
-  if (left_multi < 0 && right_multi < 0) {
+check_relationship_one_to_one <- function(left_multi, right_multi_at, right_multi_first) {
+  if (left_multi < 0 && right_multi_first < 0) {
     return(invisible(NULL))
   }
-  left_wins <- right_multi < 0 || (left_multi >= 0 && left_multi <= right_multi)
+  left_wins <- right_multi_first < 0 ||
+    (left_multi >= 0 && left_multi <= right_multi_at)
   if (left_wins) {
     stop_join_matches_multiple(left_multi + 1L, "x", "y",
                                "dplyr_error_join_relationship_one_to_one")
   } else {
-    stop_join_matches_multiple(right_multi + 1L, "y", "x",
+    stop_join_matches_multiple(right_multi_first + 1L, "y", "x",
                                "dplyr_error_join_relationship_one_to_one")
   }
 }
 
 #' `relationship = "one-to-many"` violation: forbids a `y` row matching
-#' multiple `x` rows (i.e. `right_multi_first`) -- ALWAYS reported as
+#' multiple `x` rows -- the y row vctrs meets again (`right_multi_first`, see
+#' `check_relationship_one_to_one()`) -- ALWAYS reported as
 #' "y matches multiple in x", regardless of any `x`-side duplication that
 #' may also exist (dplyr's own `rethrow_error_join_relationship_one_to_many()`
 #' hardcodes this direction, no `which`-based branch, unlike one-to-one).
 #' @keywords internal
-check_relationship_one_to_many <- function(right_multi) {
-  if (right_multi < 0) return(invisible(NULL))
-  stop_join_matches_multiple(right_multi + 1L, "y", "x",
+check_relationship_one_to_many <- function(right_multi_first) {
+  if (right_multi_first < 0) return(invisible(NULL))
+  stop_join_matches_multiple(right_multi_first + 1L, "y", "x",
                              "dplyr_error_join_relationship_one_to_many")
 }
 
@@ -1363,13 +1368,13 @@ check_relationship_many_to_one <- function(left_multi) {
 #' dplyr's internal `rethrow_warning_join_relationship_many_to_many()`'s exact
 #' message (3 `i` bullets) and class.
 #' @keywords internal
-warn_relationship_many_to_many <- function(left_multi, right_multi) {
-  if (left_multi < 0 || right_multi < 0) return(invisible(NULL))
+warn_relationship_many_to_many <- function(left_multi, right_multi_first) {
+  if (left_multi < 0 || right_multi_first < 0) return(invisible(NULL))
   warn_join(
     c(
       "Detected an unexpected many-to-many relationship between `x` and `y`.",
       i = sprintf("Row %d of `x` matches multiple rows in `y`.", left_multi + 1L),
-      i = sprintf("Row %d of `y` matches multiple rows in `x`.", right_multi + 1L),
+      i = sprintf("Row %d of `y` matches multiple rows in `x`.", right_multi_first + 1L),
       i = paste0("If a many-to-many relationship is expected, set `relationship = ",
                 '"many-to-many"` to silence this warning.')
     ),
@@ -1455,7 +1460,7 @@ resolve_unmatched_sides <- function(unmatched) {
 #' suppresses the auto-warning entirely (an explicit `relationship=` runs
 #' its own check instead, which may itself pass silently, e.g.
 #' `relationship = "many-to-many"`).
-#' @param diag `list(left_multi_first, right_multi_first,
+#' @param diag `list(left_multi_first, right_multi_at, right_multi_first,
 #'   left_unmatched_first, right_unmatched_first)` from `join_map_stats()`
 #' @param join_type One of `"left"`, `"inner"`, `"full"`, `"right"`
 #' @param multiple,relationship,unmatched As validated by
@@ -1465,7 +1470,8 @@ resolve_unmatched_sides <- function(unmatched) {
 #' @keywords internal
 check_join_cardinality <- function(diag, join_type, multiple, relationship, unmatched) {
   left_multi <- diag$left_multi_first
-  right_multi <- diag$right_multi_first
+  right_multi_at <- diag$right_multi_at
+  right_multi_first <- diag$right_multi_first
   left_unmatched <- diag$left_unmatched_first
   right_unmatched <- diag$right_unmatched_first
 
@@ -1474,13 +1480,13 @@ check_join_cardinality <- function(diag, join_type, multiple, relationship, unma
   # ahead of any unmatched= check below.
   if (!is.null(relationship)) {
     switch(relationship,
-      "one-to-one" = check_relationship_one_to_one(left_multi, right_multi),
-      "one-to-many" = check_relationship_one_to_many(right_multi),
+      "one-to-one" = check_relationship_one_to_one(left_multi, right_multi_at, right_multi_first),
+      "one-to-many" = check_relationship_one_to_many(right_multi_first),
       "many-to-one" = check_relationship_many_to_one(left_multi),
       "many-to-many" = invisible(NULL)
     )
   } else if (identical(multiple, "all")) {
-    warn_relationship_many_to_many(left_multi, right_multi)
+    warn_relationship_many_to_many(left_multi, right_multi_first)
   }
 
   # ---- 2. unmatched= (x-side before y-side, applicability per join type).

@@ -1,5 +1,11 @@
 # cuplyr (development version)
 
+* The row a join's `relationship` error or many-to-many warning names for `y`
+  is the one dplyr names: x rows are visited in order, and the `y` row is the
+  first one an earlier `x` row already matched, in `y`'s key order. A
+  `relationship = "one-to-one"` error names the `x` row when it comes at or
+  before that point. This covers equi, non-equi and rolling joins, and the
+  extra work runs only when a relationship or the warning needs the row (#263).
 * `sum()` and `mean()` of doubles in `summarise()` and `mutate()` give base R's
   value for a group whose values overflow a double on the way. A group whose
   parallel sum came out `Inf` or `NaN` is now added again on the host, row by
