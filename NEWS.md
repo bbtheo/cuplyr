@@ -4,35 +4,34 @@
   strings: the call runs on the CPU with the usual fallback notice (the GPU
   inserted the text `\1`). `\\\\` and the other escapes in the replacement follow
   R on the GPU too (#265).
-* `grepl()`, `sub()` and `gsub()` give R's results for regular expressions, or
-  run on the CPU with the fallback notice. On the GPU: the POSIX classes
-  `[[:digit:]]`, `[[:xdigit:]]`, `[[:space:]]`, `[[:blank:]]` and `[[:cntrl:]]`
-  now match (they never did), `.` matches a newline, `$` matches only at the end
-  of the string, `\\d` is `0-9` only and `\\s` is R's whitespace set (not
-  U+00A0), and a backslash inside `[...]` is a literal. On the CPU: the other
-  POSIX classes (`[[:alpha:]]`, `[[:punct:]]`, ...), `\\<` and `\\>`,
-  back-references in the pattern, an interval with no lower bound (`a{,2}`: R
-  reads `{,1}` as exactly one and `{,m}` as `{0,m+1}`), a counted repetition of
-  `\\S`, `\\D`, `\\W` or a negated class holding a POSIX class (`\\S{2}`: R's
-  answer for a row depends on whether any other text in the column is
-  non-ASCII), and in `sub()`/`gsub()` patterns with `|` (R takes the longest
-  alternative, the GPU the first), groups, lazy quantifiers or an empty match
-  (an empty pattern included), and `\\b` or `\\B` in `gsub()`. A pattern R
-  rejects now raises R's error when the verb is called, on a lazy table too (the
-  GPU raised libcudf's text at `collect()`). Patterns libcudf cannot compile (a
-  repeated group that can match the empty string), whose compiled program would
-  be very large (the estimate counts the instructions each piece becomes,
-  groups and the `\\W` and `\\b` expansions included) or whose groups nest more
-  than 50 deep no longer error or crash, and neither do patterns whose optional
-  parts and alternatives chain into so many empty paths that libcudf's compile
-  hangs (`(a?|b?)` repeated 40 times); they run on the CPU. When R's locale is
-  not UTF-8, every regular expression runs on the CPU (`fixed = TRUE` stays on
-  the GPU), since R then reads classes, `\\w`, `\\b` and `.` by that locale.
-  `\\w`, `\\W`, `\\b` and `\\B` keep the GPU's Unicode word set, which differs
-  from R's on about 99,000 code points, mostly above U+FFFF (CJK Extension B,
-  mathematical letters) and some others such as superscript digits: text
-  holding those characters can match differently. Maintainers will track that in a follow-up issue. An empty
-  `fixed = TRUE` pattern in `sub()`/`gsub()` raises R's error (#266).
+* `grepl()`, `sub()` and `gsub()` give R's rows and strings for regular
+  expressions, or run on the CPU with the fallback notice (#266):
+  * On the GPU, the POSIX classes `[[:digit:]]`, `[[:xdigit:]]`, `[[:space:]]`,
+    `[[:blank:]]` and `[[:cntrl:]]` now match (they never did), `.` matches a
+    newline, `$` matches only at the end of the string, `\\d` is `0-9` only,
+    `\\s` is R's whitespace set (not U+00A0), and a backslash inside `[...]` is
+    a literal.
+  * On the CPU: the other POSIX classes (`[[:alpha:]]`, `[[:punct:]]`, ...),
+    `\\<` and `\\>`, back-references in the pattern, an interval with no lower
+    bound (`a{,2}`: R reads `{,1}` as exactly one and `{,m}` as `{0,m+1}`), a
+    counted repetition of `\\S`, `\\D`, `\\W` or a negated class holding a POSIX
+    class (`\\S{2}`: R's answer for a row depends on whether other text in the
+    column is non-ASCII), and in `sub()`/`gsub()` patterns with `|` (R takes the
+    longest alternative, the GPU the first), groups, lazy quantifiers or an
+    empty match (an empty pattern included), and `\\b` or `\\B` in `gsub()`.
+  * A pattern R rejects raises R's error when the verb is called, on a lazy
+    table too (the GPU raised libcudf's text at `collect()`), and so does an
+    empty `fixed = TRUE` pattern in `sub()`/`gsub()`.
+  * Patterns libcudf cannot compile, whose compiled program would be very
+    large, whose groups nest more than 50 deep, or whose optional parts chain
+    into so many empty paths that libcudf's compiler hangs (`(a?|b?)` repeated
+    40 times) run on the CPU instead of failing or crashing the GPU session.
+  * When R's locale is not UTF-8, every regular expression runs on the CPU
+    (`fixed = TRUE` stays on the GPU).
+  * Still different: `\\w`, `\\W`, `\\b` and `\\B` use the GPU's Unicode word
+    set, which differs from R's on about 99,000 code points, mostly above
+    U+FFFF (CJK Extension B, mathematical letters) plus a few others such as
+    superscript digits.
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
   `summarise()` skip work when the rows are already in the order they need, for
