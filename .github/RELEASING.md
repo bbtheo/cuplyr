@@ -195,7 +195,7 @@ them and opens a pull request that adds the rows to
    [ "$(git show "origin/feat/lock-$tag:inst/runtime/binding.tsv" | tail -n +2 | cut -f4 | sort -u)" \
      = "$(git show origin/main:inst/binding-source.sha256)" ] && echo "rows current" || echo "STALE: cut a new release"
    # main's runtime lock is the one the bindings were built against
-   git diff --quiet "$tag" origin/main -- inst/runtime/linux-x86_64.tsv inst/runtime/runtime.dcf \
+   git diff --quiet "$tag" origin/main -- :/inst/runtime/linux-x86_64.tsv :/inst/runtime/runtime.dcf \
      && echo "runtime lock unchanged" || echo "LOCK CHANGED: cut a new release"
    ```
 
@@ -242,8 +242,9 @@ of `feat/lock-binding-0.3.0` it read them from, on the line
 
 and records the same commit in the `provenance` row of its `summary.tsv`, as
 the first of the two commits in that row's detail (the second is the tag's).
-Take the rows from that commit, not from the branch's tip. First check that the
-branch still points at it, and run the checks of step 6 on that commit:
+Take the rows from that commit, not from the branch's tip. Run the commands
+below from the top of a clone with no uncommitted changes. First check that the
+branch still points at that commit:
 
 ```sh
 tag=binding-0.3.0
@@ -251,7 +252,18 @@ rows=<the commit the release check printed>
 git fetch origin
 # the branch still points at the commit the release check read
 [ "$(git rev-parse "origin/feat/lock-$tag")" = "$(git rev-parse "$rows^{commit}")" ] \
-  && echo "branch unchanged" || echo "BRANCH MOVED: run the release check again"
+  && echo "branch unchanged" || echo "BRANCH MOVED: stop here"
+```
+
+If it prints BRANCH MOVED, stop here. The branch moves when the publish job runs
+again (it pushes the branch only after it has created the draft release, so the
+draft and its zips are new too), or when someone pushes to the bot's pull
+request, for instance a commit to start its checks (see the note on
+`GITHUB_TOKEN` below). Either way the branch's tip is not what the release check
+read: run the release check again and start over with the commit it prints.
+Otherwise run the checks of step 6 on that commit:
+
+```sh
 # the release's rows: those whose URL is under the release's download path,
 # the rows whose zips the release check verified
 release_rows="$(mktemp)"
@@ -262,37 +274,49 @@ echo "$(wc -l < "$release_rows") row(s) of $tag"
 [ "$(cut -f4 "$release_rows" | sort -u)" = "$(git show origin/main:inst/binding-source.sha256)" ] \
   && echo "source current" || echo "STALE: cut a new release"
 # main's runtime lock is the one they were built against
-git diff --quiet "$tag" origin/main -- inst/runtime/linux-x86_64.tsv inst/runtime/runtime.dcf \
+git diff --quiet "$tag" origin/main -- :/inst/runtime/linux-x86_64.tsv :/inst/runtime/runtime.dcf \
   && echo "runtime lock unchanged" || echo "LOCK CHANGED: cut a new release"
 ```
 
-If the branch moved, the publish job ran again. It pushes the branch only after
-it has created the draft release, so the draft and its zips are new too: run
-the release check again and use the commit it prints. If the rows are stale or
-the lock changed, close the bot's pull request and cut a new release.
-Otherwise add the rows to `main`'s file, and look at what that changes:
+If the rows are stale or the lock changed, close the bot's pull request and cut
+a new release. Otherwise add the rows to `main`'s file, and look at what that
+changes:
 
 ```sh
-git checkout -b feat/binding-rows-0.3.0 origin/main
-tools/binding/merge-rows inst/runtime/binding.tsv "$release_rows"
+git checkout -B feat/binding-rows-0.3.0 origin/main \
+  && tools/binding/merge-rows inst/runtime/binding.tsv "$release_rows"
 rm -f "$release_rows"
 # what the commit will change on main
-git diff origin/main -- inst/runtime/binding.tsv
-# what main changed in the file since the publish job ran: usually nothing
-git diff "$rows" -- inst/runtime/binding.tsv
+git diff origin/main -- :/inst/runtime/binding.tsv
+# what main changed in the file since the publish job cut the bot's branch from it
+git diff "$rows...origin/main" -- :/inst/runtime/binding.tsv
+# the file keeps those changes: no row main added since is dropped, and no row
+# it removed since comes back
+git diff "$rows...origin/main" -- :/inst/runtime/binding.tsv | awk '
+  NR == FNR { now[$0]; next }
+  /^(\+\+\+|---) / { next }
+  /^\+/ && !(substr($0, 2) in now) { print "UNDOES MAIN: drops " substr($0, 2); n++ }
+  /^-/ && (substr($0, 2) in now) { print "UNDOES MAIN: brings back " substr($0, 2); n++ }
+  END { if (!n) print "keeps what main changed" }' inst/runtime/binding.tsv -
 ```
 
 The first diff adds the release's rows, and removes only the rows that
 `merge-rows` drops: a row of another binding source, a row of the release's
 platform with another runtime id (with the checks above passed, neither
 describes a binding an install of `main` would select), and a row of the
-release's platform and R minor version, which the release's row replaces. Every
-other row of `main`'s file stays, so nothing `main` changed after the publish
-job ran is undone. The second diff shows those changes: a row `main` gained
-since (another platform's row for the same source, say) with a `+`, one it
-removed with a `-`. If the first diff shows nothing, `main` holds the rows
-already: close the bot's pull request. If `merge-rows` fails, it leaves the
-file as it was; fix the file on `main` first. Otherwise commit:
+release's platform and R minor version, which the release's row replaces. The
+second diff shows what `main` changed in the file after the publish job cut the
+bot's branch from it, usually nothing: a row `main` gained since (another
+platform's row for the same source, say) with a `+`, one it removed with a `-`.
+The last command prints UNDOES MAIN if the merge would drop a row `main` gained
+since or bring back one it removed; then stop. The usual cause is a `+` row of
+the second diff for the release's platform and one of its R minor versions: a
+newer release has landed (say, `binding-0.3.1` built from the same source), and
+the release's row would replace it. Close the bot's pull request. When the last
+command prints "keeps what main changed", nothing `main` changed in the file
+after the publish job ran is undone. If the first diff shows nothing, `main`
+holds the rows already: close the bot's pull request. If `merge-rows` fails, it
+leaves the file as it was; fix the file on `main` first. Otherwise commit:
 
 ```sh
 git add inst/runtime/binding.tsv

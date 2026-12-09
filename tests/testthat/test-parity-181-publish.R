@@ -48,7 +48,7 @@ b181p_hash <- function(ch) strrep(ch, 64L)
 b181p_sh <- function(cmd, env = character(), dir = NULL, umask = "022") {
   out <- tempfile("b181p-out-")
   err <- tempfile("b181p-err-")
-  full <- paste(c(if (!is.null(dir)) paste("cd", shQuote(dir), "&&"),
+  full <- paste(c("unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE;", if (!is.null(dir)) paste("cd", shQuote(dir), "|| exit 1;"),
                   sprintf("umask %s;", umask), env, cmd), collapse = " ")
   status <- suppressWarnings(system2("bash", c("-c", shQuote(full)), stdout = out, stderr = err))
   list(status = as.integer(status),
