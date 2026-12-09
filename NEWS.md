@@ -2,13 +2,15 @@
 
 * `inner_join()`, `left_join()`, `right_join()` and `full_join()`: a
   `relationship` error and the many-to-many warning name the same `x` or `y`
-  row as dplyr. For `between()`, `within()`, `overlaps()`, or an inequality or
-  `closest()` written before an equality, the GPU finds the error and dplyr,
-  run on the key columns of both inputs, names the row (#263).
+  row as dplyr. For a `join_by()` with more than one condition from its first
+  inequality or `closest()` on (`between()`, `within()`, `overlaps()`, two
+  inequalities, an inequality before an equality), the GPU finds the error and
+  dplyr, run on the key columns of both inputs, names the row (#263).
 * `summarise()` and `mutate()`: `sum()` and `mean()` of doubles give base R's
-  value for a group whose sum overflows a double on the way. `1e308` 2000 times
-  then `-1e308` 2000 times sums to `0`, and a group holding `Inf`, `-Inf` or
-  `NaN` gets base R's `Inf`, `-Inf` or `NaN` (#263).
+  value for a group whose parallel GPU sum overflows to `Inf` or `NaN`: `1e308`
+  2000 times then `-1e308` 2000 times sums to `0` (it gave `7.66e294`), and a
+  group holding `Inf`, `-Inf` or `NaN` gets base R's `Inf`, `-Inf` or `NaN`
+  (#263).
 * `bind_rows()` and the set operations (`union()`, `union_all()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) on a factor with no levels, such as
   `factor(NA)`, next to a factor with levels no longer fail with a CUDA
