@@ -168,3 +168,50 @@ test_that("a 0-row input and ordinary sums are unchanged", {
   ord <- data.frame(g = c(1L, 1L, 2L), v = c(1.5, -2.25, 1e10))
   p263_expect(ord, function(t) dplyr::summarise(dplyr::group_by(t, g), s = sum(v), m = mean(v)))
 })
+
+test_that("groups holding Inf or NaN are settled on the GPU, without a host replay", {
+  skip_if_no_gpu()
+  # R's long double sum of finite values can't overflow, so a group holding a
+  # NaN, or both infinities, is NaN, and one holding one infinity is that
+  # infinity; only groups of finite values that overflowed need base R's
+  # replay. cuplyr:::sum_replay_groups() counts the groups replayed so far.
+  G <- 5000L
+  df <- data.frame(
+    g = rep(seq_len(G), each = 3L),
+    v = rep(c(-Inf, 1, 1e308), G)
+  )
+  df$v[3L * (1:10)] <- NaN
+  df$v[3L * (11:20) - 1L] <- Inf
+  df$v[3L * (21:30)] <- 1.7e308
+  before <- sum_replay_groups()
+  p263_expect(df, function(t) {
+    dplyr::summarise(dplyr::group_by(t, g), s = sum(v), m = mean(v),
+                     s_rm = sum(v, na.rm = TRUE), m_rm = mean(v, na.rm = TRUE))
+  })
+  p263_expect(df, function(t) dplyr::mutate(t, s = sum(v), m = mean(v), .by = g))
+  expect_identical(sum_replay_groups() - before, 0)
+  # +Inf next to negative values whose plain sum overflows to -Inf: R gives Inf
+  inf_big <- data.frame(g = 1L, v = c(rep(-1e308, p263_n), Inf))
+  p263_expect(inf_big, function(t) dplyr::summarise(dplyr::group_by(t, g), s = sum(v), m = mean(v)))
+  # the issue's case is replayed: one group each time it is computed
+  before <- sum_replay_groups()
+  res <- tbl_gpu(data.frame(g = 1L, v = p263_cancel), lazy = FALSE) |>
+    dplyr::group_by(g) |> dplyr::summarise(s = sum(v)) |> collect()
+  expect_identical(res$s, 0)
+  expect_identical(sum_replay_groups() - before, 1)
+})
+
+test_that("a group longer than one host transfer and an NA group key are replayed in order", {
+  skip_if_no_gpu()
+  m <- 600000L
+  long <- data.frame(g = 1L, v = c(rep(p263_big, m), 1, rep(-p263_big, m), -2.5))
+  p263_expect(long, function(t) dplyr::summarise(t, s = sum(v), m = mean(v)), exact = c("s", "m"))
+  # an NA key, next to an overflowing group, on the hash route (keys unsorted)
+  df <- data.frame(
+    g = rep(c(2L, NA, 1L), times = 2L * p263_n),
+    v = as.vector(rbind(p263_cancel, rev(p263_cancel), c(rep(1.7e308, p263_n), rep(1, p263_n))))
+  )
+  p263_expect(df, function(t) {
+    dplyr::summarise(dplyr::group_by(t, g), s = sum(v), m = mean(v))
+  }, exact = c("s", "m"))
+})

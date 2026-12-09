@@ -208,3 +208,33 @@ test_that("no test calls join_by() without dplyr::, which a test run can't see",
   }
   expect_identical(bare, character())
 })
+
+test_that("non-equi joins whose y keys vctrs splits into several containers name dplyr's row", {
+  skip_if_no_gpu()
+  # between(): two inequalities on y's lo and hi
+  x <- p263_T(v = c(5, 2.5))
+  y <- p263_T(lo = c(1, 2), hi = c(10, 3))
+  p263_expect_same_join_condition(x, y, function(x, y) {
+    inner_join(x, y, by = dplyr::join_by(between(v, lo, hi)), relationship = "one-to-one")
+  }, info = "between")
+  # an inequality written before an equality, and the same with the equality first
+  x2 <- p263_T(k = c(1.5, 5), g = c(1L, 1L))
+  y2 <- p263_T(lo = c(1, 2, 3), g2 = c(1L, 2L, 1L))
+  p263_expect_same_join_condition(x2, y2, function(x, y) {
+    inner_join(x, y, by = dplyr::join_by(k >= lo, g == g2), relationship = "one-to-one")
+  }, info = "inequality first")
+  p263_expect_same_join_condition(x2, y2, function(x, y) {
+    inner_join(x, y, by = dplyr::join_by(g == g2, k >= lo), relationship = "one-to-one")
+  }, info = "equality first")
+  # overlaps()
+  x3 <- p263_T(xl = c(10.5, 10.5), xh = c(10.6, 10.6))
+  y3 <- p263_T(yl = c(5, 1, 6), yh = c(10, 11, 12))
+  p263_expect_same_join_condition(x3, y3, function(x, y) {
+    inner_join(x, y, by = dplyr::join_by(overlaps(xl, xh, yl, yh)), relationship = "one-to-many")
+  }, info = "overlaps")
+  for (verb in list(left_join, right_join, full_join)) {
+    p263_expect_same_join_condition(x, y, function(x, y) {
+      verb(x, y, by = dplyr::join_by(between(v, lo, hi)), relationship = "one-to-one")
+    }, info = "between, other verbs")
+  }
+})
