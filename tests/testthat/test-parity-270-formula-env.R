@@ -1,0 +1,300 @@
+# Acceptance tests for #270: a formula object spliced into recode_values(),
+# case_match(), replace_values(), case_when() or replace_when() keeps its own
+# environment.
+#
+# Contract (dplyr 1.2.1, R/case-when.R validate_and_split_formula()): each
+# side of a formula is evaluated in `f_env(dot) %||% user_env`. A formula
+# written inside the call is an unevaluated `~` call: R evaluates it in the
+# data mask, so its sides see the columns and then the caller's variables. A
+# formula object built elsewhere (a helper's `list(key ~ "hit")`, spliced with
+# `!!!` or `!!`, or `rlang::new_formula()`) keeps the environment it was made
+# in: its sides see that environment, never the columns, and never a variable
+# of the same name where mutate() is called.
+# - recode_values()/case_match()/replace_values(): constant sides from the
+#   formula's environment give dplyr's result, on the GPU.
+# - A side that names a column: dplyr reads the formula's environment
+#   (an error when the name is not there, the helper's value when it is).
+# - case_when()/replace_when(): a condition that names a column fails in
+#   dplyr ("Failed to evaluate the left-hand side of formula 1."); a
+#   column-free one gives dplyr's result (and its warnings).
+
+for (p270_fn in c("mutate", "filter", "group_by", "recode_values", "case_match",
+                  "replace_values", "case_when", "replace_when")) {
+  assign(p270_fn, getExportedValue("dplyr", p270_fn))
+}
+rm(p270_fn)
+
+p270_df <- function() {
+  data.frame(g = c(1, 1, 2), s = c("a", "b", "c"), u = c("A", "B", "C"), n = 1:3,
+             stringsAsFactors = FALSE)
+}
+
+# Runs `pipeline(x)`; a tbl_gpu result is collected afterwards. Returns the
+# value or the error, where the error was raised ("verb" or "collect"), and
+# every warning, in order.
+p270_run <- function(x, pipeline) {
+  warns <- list()
+  stage <- "verb"
+  value <- tryCatch(
+    withCallingHandlers(
+      {
+        out <- pipeline(x)
+        if (inherits(out, "tbl_gpu")) {
+          stage <- "collect"
+          out <- collect(out)
+        }
+        out
+      },
+      warning = function(w) {
+        warns[[length(warns) + 1L]] <<- w
+        invokeRestart("muffleWarning")
+      }
+    ),
+    error = function(e) e
+  )
+  list(value = value, stage = stage, warnings = warns)
+}
+
+p270_call <- function(e) {
+  if (is.null(e$call)) NA_character_ else rlang::format_error_call(e$call)
+}
+
+p270_warning_text <- function(ws) {
+  vapply(ws, function(w) paste(c(class(w), conditionMessage(w)), collapse = " | "), "")
+}
+
+# dplyr on a tibble and cuplyr (eager and lazy) give the same value (types and
+# groups included) or the same error (class, message, call, and the parent's
+# class and message), raised at the verb, and the same warnings. `error` says
+# whether dplyr itself errors, so a test can't compare two errors by accident.
+# `native = TRUE` runs the GPU side under `cuplyr.fallback = "error"`: the
+# call must not leave the GPU.
+p270_same <- function(df, pipeline, error, native = FALSE) {
+  withr::local_options(lifecycle_verbosity = "quiet")
+  cpu <- p270_run(tibble::as_tibble(df), pipeline)
+  expect_identical(inherits(cpu$value, "error"), error,
+                   info = if (inherits(cpu$value, "error")) conditionMessage(cpu$value) else "dplyr gave a value")
+  for (lazy in c(FALSE, TRUE)) {
+    mode <- if (lazy) "lazy" else "eager"
+    gpu <- withr::with_options(
+      list(cuplyr.fallback = if (native) "error" else "silent"),
+      p270_run(tbl_gpu(df, lazy = lazy), pipeline)
+    )
+    if (error) {
+      e <- gpu$value
+      expect_true(inherits(e, "error"), info = sprintf("GPU side errors (%s)", mode))
+      if (!inherits(e, "error")) next
+      c0 <- cpu$value
+      expect_identical(gpu$stage, "verb", info = sprintf("error raised at the verb (%s)", mode))
+      expect_identical(class(e), class(c0), info = sprintf("error class (%s): %s", mode, conditionMessage(e)))
+      expect_identical(conditionMessage(e), conditionMessage(c0), info = sprintf("error message (%s)", mode))
+      expect_identical(p270_call(e), p270_call(c0), info = sprintf("error call (%s)", mode))
+      expect_identical(class(e$parent), class(c0$parent), info = sprintf("parent class (%s)", mode))
+      if (!is.null(c0$parent) && !is.null(e$parent)) {
+        expect_identical(conditionMessage(e$parent), conditionMessage(c0$parent),
+                         info = sprintf("parent message (%s)", mode))
+      }
+    } else {
+      expect_false(inherits(gpu$value, "error"),
+                   info = sprintf("GPU side (%s) errors: %s", mode,
+                                  if (inherits(gpu$value, "error")) conditionMessage(gpu$value) else ""))
+      if (inherits(gpu$value, "error")) next
+      expect_identical(dplyr::group_vars(gpu$value), dplyr::group_vars(cpu$value),
+                       info = sprintf("group vars (%s)", mode))
+      expect_equal(dplyr::ungroup(tibble::as_tibble(gpu$value)),
+                   dplyr::ungroup(tibble::as_tibble(cpu$value)),
+                   info = sprintf("value (%s)", mode))
+      expect_identical(lapply(gpu$value, class), lapply(cpu$value, class),
+                       info = sprintf("column classes (%s)", mode))
+    }
+    expect_identical(p270_warning_text(gpu$warnings), p270_warning_text(cpu$warnings),
+                     info = sprintf("warnings (%s)", mode))
+  }
+  invisible(cpu)
+}
+
+# Helpers that build formulas in their own environment.
+p270_rule <- function(key) list(key ~ "hit")
+p270_rule1 <- function(key) key ~ "hit"
+p270_both <- function(key, val) list(key ~ val)
+
+test_that("recode_values() with a spliced formula reads the helper's variables", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  # no `key` where mutate() is called: dplyr finds the helper's
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!p270_rule("b"), default = "miss")),
+            error = FALSE, native = TRUE)
+  # a `key` of the caller must not be used
+  key <- "c"
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!p270_rule("b"), default = "miss")),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!p270_rule("b"))),
+            error = FALSE, native = TRUE)
+})
+
+test_that("case_match() with a spliced formula reads the helper's variables", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  p270_same(df, function(d) mutate(d, y = case_match(s, !!!p270_rule("b"), .default = "miss")),
+            error = FALSE, native = TRUE)
+  key <- "c"
+  p270_same(df, function(d) mutate(d, y = case_match(s, !!!p270_rule("b"), .default = "miss")),
+            error = FALSE, native = TRUE)
+})
+
+test_that("replace_values() with a spliced formula reads the helper's variables", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!!p270_rule("b"))),
+            error = FALSE, native = TRUE)
+  key <- "c"
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!!p270_rule("b"))),
+            error = FALSE, native = TRUE)
+})
+
+test_that("a single formula spliced with !! keeps its environment", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  key <- "a"
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!p270_rule1("b"), default = "miss")),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!p270_rule1("c"))),
+            error = FALSE, native = TRUE)
+})
+
+test_that("both sides of a spliced formula read the helper's variables", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!p270_both("b", "VAL"), default = "miss")),
+            error = FALSE, native = TRUE)
+  key <- "c"
+  val <- "WRONG"
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!p270_both("b", "VAL"), default = "miss")),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = case_match(s, !!!p270_both("b", "VAL"), .default = "miss")),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!!p270_both("b", "VAL"))),
+            error = FALSE, native = TRUE)
+  # several formulas, from several helper calls
+  p270_same(df, function(d) {
+    mutate(d, y = recode_values(s, !!!p270_both("a", "one"), !!!p270_both("c", "three"), default = "-"))
+  }, error = FALSE, native = TRUE)
+})
+
+test_that("a formula made in the global environment reads it, not the caller's", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  f_glob <- eval(quote(LETTERS[2] ~ "hit"), globalenv())
+  expect_identical(rlang::f_env(f_glob), globalenv())
+  # a LETTERS of the caller's must not be used: the formula's is base's
+  LETTERS <- c("Z", "C")
+  p270_same(df, function(d) mutate(d, y = recode_values(u, !!f_glob, default = "miss")),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_values(u, !!f_glob)),
+            error = FALSE, native = TRUE)
+})
+
+test_that("a formula built with rlang::new_formula() reads its environment", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  e <- new.env(parent = emptyenv())
+  e$key <- "c"
+  e$val <- "NEW"
+  nf <- rlang::new_formula(quote(key), quote(val), env = e)
+  key <- "a"
+  val <- "WRONG"
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!nf, default = "miss")),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!nf)),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = case_match(s, !!nf, .default = "miss")),
+            error = FALSE, native = TRUE)
+})
+
+test_that("a formula written in the call, or spliced unevaluated, still reads the caller", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  key <- "b"
+  p270_same(df, function(d) mutate(d, y = recode_values(s, key ~ "hit", default = "miss")),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!quote(key ~ "hit"), default = "miss")),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!!rlang::exprs(key ~ "hit"))),
+            error = FALSE, native = TRUE)
+  # an unevaluated right-hand side that names a column reads the column
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!quote(key ~ u), default = "miss")),
+            error = FALSE, native = TRUE)
+})
+
+test_that("a spliced formula whose side names a column reads the helper's environment", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  rhs_col <- function(key) list(key ~ toupper(s))
+  rhs_col_helper <- function(key) {
+    s <- "HELPER"
+    list(key ~ s)
+  }
+  lhs_col <- function() list(s ~ "hit")
+  # `s` is a column, not in the helper: dplyr's "object not found" error
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!rhs_col("b"), default = "miss")),
+            error = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!!rhs_col("b"))),
+            error = TRUE)
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!lhs_col(), default = "miss")),
+            error = TRUE)
+  # the helper's own `s` wins over the column
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!rhs_col_helper("b"), default = "miss")),
+            error = FALSE)
+  p270_same(df, function(d) mutate(d, y = case_match(s, !!!rhs_col_helper("b"), .default = "miss")),
+            error = FALSE)
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!!rhs_col_helper("b"))),
+            error = FALSE)
+})
+
+test_that("spliced formulas in grouped mutate(), .by and filter()", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  key <- "c"
+  p270_same(df, function(d) {
+    d |> group_by(g) |> mutate(y = recode_values(s, !!!p270_rule("b"), default = "miss"))
+  }, error = FALSE, native = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!!p270_rule("b")), .by = g),
+            error = FALSE, native = TRUE)
+  p270_same(df, function(d) filter(d, recode_values(s, !!!p270_rule("b"), default = "miss") == "hit"),
+            error = FALSE, native = TRUE)
+})
+
+test_that("case_when() with a spliced formula gives dplyr's error or result", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  above <- function(k) list(n > k ~ "hi")
+  # the condition names a column, which the helper's environment lacks
+  p270_same(df, function(d) mutate(d, y = case_when(!!!above(2), .default = "lo")), error = TRUE)
+  k <- 0
+  p270_same(df, function(d) mutate(d, y = case_when(!!!above(2), .default = "lo")), error = TRUE)
+  p270_same(df, function(d) mutate(d, y = case_when(!!above(2)[[1]], .default = "lo")), error = TRUE)
+  # a column-free condition from the helper: dplyr's result
+  const_cond <- function(k) list(k > 1 ~ "hi")
+  p270_same(df, function(d) mutate(d, y = case_when(!!!const_cond(2), .default = "lo")), error = FALSE)
+  p270_same(df, function(d) mutate(d, y = case_when(!!!const_cond(0), .default = "lo")), error = FALSE)
+  p270_same(df, function(d) mutate(d, y = case_when(!!!const_cond(2))), error = FALSE)
+  # a formula written in the call is unchanged (and stays on the GPU)
+  p270_same(df, function(d) mutate(d, y = case_when(n > k ~ "hi", .default = "lo")),
+            error = FALSE, native = TRUE)
+})
+
+test_that("replace_when() with a spliced formula gives dplyr's error or result", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  above <- function(k) list(n > k ~ 0L)
+  p270_same(df, function(d) mutate(d, y = replace_when(n, !!!above(2))), error = TRUE)
+  k <- 0
+  p270_same(df, function(d) mutate(d, y = replace_when(n, !!!above(2))), error = TRUE)
+  # a column-free condition from the helper has size 1, which replace_when()
+  # rejects ("`..1 (left)` must have size 3, not size 1.")
+  const_cond <- function(k) list(k > 1 ~ 0L)
+  p270_same(df, function(d) mutate(d, y = replace_when(n, !!!const_cond(2))), error = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_when(n, !!!const_cond(0))), error = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_when(n, n > k ~ 0L)),
+            error = FALSE, native = TRUE)
+})
