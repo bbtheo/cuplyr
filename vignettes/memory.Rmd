@@ -127,7 +127,7 @@ st$resource
 #> [1] "async"
 c(free = st$free_bytes, pool = st$pool_bytes, in_use = st$pool_used_bytes)
 #>        free        pool      in_use 
-#> 10354098176  1073741824           0
+#> 10527440896  1073741824           0
 ```
 
 * `free_bytes`, `used_bytes` and `total_bytes` cover the whole device, every
@@ -467,3 +467,4 @@ held <- function(n) {
 held(1.25e8)
 held(3.75e8)
 ```
+<!-- cuplyr-vignette-checksum: f0bfb08ab5465cbc29de566be319796c -->

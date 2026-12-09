@@ -7,7 +7,7 @@
 check_join_cardinality(diag, join_type, multiple, relationship, unmatched)
 }
 \arguments{
-\item{diag}{\code{list(left_multi_first, right_multi_first, left_unmatched_first, right_unmatched_first)} from \code{join_map_stats()}}
+\item{diag}{\code{list(left_multi_first, right_multi_at, right_multi_first, left_unmatched_first, right_unmatched_first)} from \code{join_map_stats()}}
 
 \item{join_type}{One of \code{"left"}, \code{"inner"}, \code{"full"}, \code{"right"}}
 

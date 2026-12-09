@@ -95,9 +95,9 @@ test_that("between() and two STRING conditions on the same columns", {
                   hi = c("azz", "c", "cherry", "z", "b"),
                   yv = 1:5, stringsAsFactors = FALSE)
   bys <- list(
-    join_by(between(s, lo, hi)),
-    join_by(s > lo, s < hi),
-    join_by(within(s, s, lo, hi))
+    dplyr::join_by(between(s, lo, hi)),
+    dplyr::join_by(s > lo, s < hi),
+    dplyr::join_by(within(s, s, lo, hi))
   )
   for (by in bys) {
     for (join in c(f24s_mutating, f24s_filtering)) {
@@ -111,17 +111,17 @@ test_that("same-named STRING columns on both sides are suffixed", {
   x <- data.frame(id = c(1, 1, 2), s = c("m", "a", "q"), stringsAsFactors = FALSE)
   y <- data.frame(id = c(1, 1, 2), s = c("b", "n", "p"), stringsAsFactors = FALSE)
   for (join in f24s_mutating) {
-    f24s_native(x, function(d) join(d, f24s_like(d, y), by = join_by(id, s >= s)))
-    f24s_native(x, function(d) join(d, f24s_like(d, y), by = join_by(id, closest(s >= s))))
+    f24s_native(x, function(d) join(d, f24s_like(d, y), by = dplyr::join_by(id, s >= s)))
+    f24s_native(x, function(d) join(d, f24s_like(d, y), by = dplyr::join_by(id, closest(s >= s))))
     f24s_native(x, function(d) {
-      join(d, f24s_like(d, y), by = join_by(id, closest(s < s)), keep = TRUE)
+      join(d, f24s_like(d, y), by = dplyr::join_by(id, closest(s < s)), keep = TRUE)
     })
   }
 })
 
 test_that("multiple= and lazy filters on top of a STRING inequality join", {
   skip_if_no_gpu()
-  by <- join_by(g, s >= r)
+  by <- dplyr::join_by(g, s >= r)
   for (m in c("first", "last")) {
     for (join in f24s_mutating) {
       f24s_native(f24s_x, function(d) {
@@ -135,7 +135,7 @@ test_that("multiple= and lazy filters on top of a STRING inequality join", {
       dplyr::select(xv, s, r, yv)
   })
   f24s_native(f24s_x, function(d) {
-    dplyr::left_join(d, f24s_like(d, f24s_y), by = join_by(g, closest(s >= r))) |>
+    dplyr::left_join(d, f24s_like(d, f24s_y), by = dplyr::join_by(g, closest(s >= r))) |>
       dplyr::filter(is.na(r) | r != "a")
   })
 })
@@ -143,10 +143,10 @@ test_that("multiple= and lazy filters on top of a STRING inequality join", {
 test_that("0-row inputs with STRING conditions", {
   skip_if_no_gpu()
   for (join in c(f24s_mutating, f24s_filtering)) {
-    f24s_native(f24s_x[0, ], function(d) join(d, f24s_like(d, f24s_y), by = join_by(s >= r)))
-    f24s_native(f24s_x, function(d) join(d, f24s_like(d, f24s_y[0, ]), by = join_by(g, s < r)))
+    f24s_native(f24s_x[0, ], function(d) join(d, f24s_like(d, f24s_y), by = dplyr::join_by(s >= r)))
+    f24s_native(f24s_x, function(d) join(d, f24s_like(d, f24s_y[0, ]), by = dplyr::join_by(g, s < r)))
     f24s_native(f24s_x, function(d) {
-      join(d, f24s_like(d, f24s_y[0, ]), by = join_by(g, closest(s < r)))
+      join(d, f24s_like(d, f24s_y[0, ]), by = dplyr::join_by(g, closest(s < r)))
     })
   }
 })
@@ -156,7 +156,7 @@ test_that("factor against STRING in an inequality stays correct", {
   x <- data.frame(f = factor(c("b", "a", "c"), levels = c("c", "b", "a")), xv = 1:3)
   y <- data.frame(r = c("a", "b", "bb"), yv = 1:3, stringsAsFactors = FALSE)
   for (join in list(dplyr::left_join, dplyr::inner_join)) {
-    f24s_both(x, function(d) join(d, f24s_like(d, y), by = join_by(f >= r)))
-    f24s_both(x, function(d) join(d, f24s_like(d, y), by = join_by(closest(f >= r))))
+    f24s_both(x, function(d) join(d, f24s_like(d, y), by = dplyr::join_by(f >= r)))
+    f24s_both(x, function(d) join(d, f24s_like(d, y), by = dplyr::join_by(closest(f >= r))))
   }
 })

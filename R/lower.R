@@ -670,6 +670,8 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
   # changes) when all key types already match.
   left_pair_idx <- match(ast$by$left, left_schema$names) - 1L
   right_pair_idx <- match(ast$by$right, right_schema$names) - 1L
+  # the inputs as given: a relationship error dplyr has to name reads their keys
+  input_ptrs <- list(left = left_ptr, right = right_ptr)
   temps <- NULL
   cond_by <- ast$by
   cond_left_schema <- left_schema
@@ -707,6 +709,8 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
   # `equi_spec`'s columns, mirroring gpu_full_join()'s/gpu_right_join()'s
   # own `right_drop`-gated coalescing exactly.
   is_non_equi <- length(ast$by$op) > 0 && any(ast$by$op != "==")
+  # the relationship the C++ may need to name a y row for (#263); "" is none
+  rel_arg <- ast$relationship %||% ""
 
   if (is_non_equi) {
     equi_spec <- join_equi_spec(ast$by)
@@ -731,10 +735,9 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
       result <- gpu_rolling_join(left_ptr, right_ptr, equi_left_idx, equi_right_idx,
                                  left_pair_idx[rolling], right_pair_idx[rolling],
                                  ast$by$op[rolling], right_drop_idx, ast$join_type,
-                                 nulls_equal, ast$multiple)
+                                 nulls_equal, ast$multiple, rel_arg)
       if (ast$join_type %in% mutating_join_types) {
-        check_join_cardinality(result$diag, ast$join_type, ast$multiple,
-                               ast$relationship, ast$unmatched)
+        check_nonequi_cardinality(ast, result$diag, input_ptrs)
         return(finish(result$ptr))
       }
       return(finish(result))
@@ -746,10 +749,9 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
     if (ast$join_type %in% mutating_join_types) {
       result <- gpu_cond_join(left_ptr, right_ptr, equi_left_idx, equi_right_idx,
                               right_drop_idx, cond_ir, ast$join_type, nulls_equal,
-                              ast$multiple)
+                              ast$multiple, rel_arg, right_pair_idx[!is_eq])
 
-      check_join_cardinality(result$diag, ast$join_type, ast$multiple,
-                             ast$relationship, ast$unmatched)
+      check_nonequi_cardinality(ast, result$diag, input_ptrs)
 
       return(finish(result$ptr))
     }
@@ -761,7 +763,8 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
     # right_drop_idx is computed uniformly above but never consulted by
     # gpu_cond_join()'s semi/anti branch).
     return(finish(gpu_cond_join(left_ptr, right_ptr, equi_left_idx, equi_right_idx,
-                                right_drop_idx, cond_ir, ast$join_type, nulls_equal, "all")))
+                                right_drop_idx, cond_ir, ast$join_type, nulls_equal, "all",
+                                "", integer(0))))
   }
 
   left_key_idx <- left_pair_idx
@@ -784,11 +787,11 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
     # (R/join.R) for the full precedence rules.
     result <- switch(ast$join_type,
       "left" = gpu_left_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                             right_drop_idx, nulls_equal, ast$multiple),
+                             right_drop_idx, nulls_equal, ast$multiple, rel_arg),
       "inner" = gpu_inner_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                               right_drop_idx, nulls_equal, ast$multiple),
+                               right_drop_idx, nulls_equal, ast$multiple, rel_arg),
       "full" = gpu_full_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                             right_drop_idx, nulls_equal, ast$multiple),
+                             right_drop_idx, nulls_equal, ast$multiple, rel_arg),
       # right (Phase 7 J4): native via cudf::inner_join() for matched pairs
       # plus a filtered_join anti-join for unmatched-y rows, assembled and
       # fed through the same stable-sort/gather/coalesce pipeline every
@@ -796,7 +799,7 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
       # (src/ops_join.cpp) for the sentinel/sort-order argument that
       # reproduces dplyr's x-matched-order-then-unmatched-y-tail contract.
       "right" = gpu_right_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                               right_drop_idx, nulls_equal, ast$multiple)
+                               right_drop_idx, nulls_equal, ast$multiple, rel_arg)
     )
 
     check_join_cardinality(result$diag, ast$join_type, ast$multiple,
@@ -827,6 +830,27 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
     "cross" = gpu_cross_join(left_ptr, right_ptr),
     stop("Unknown join type: ", ast$join_type, call. = FALSE)
   )
+}
+
+#' check_join_cardinality() for a non-equi or rolling join
+#'
+#' The GPU's first offenders (`join_map_stats()`) are vctrs' for a join whose y
+#' keys fall into one nesting container. When they can fall into several
+#' (`join_by_may_split()`), vctrs meets a row's matches container by container,
+#' each with its own size, which the GPU rule doesn't reproduce. Then, once the
+#' GPU has found that a `relationship` is violated, dplyr itself is run on the
+#' key columns of the two inputs the join ran on (same rows, so the row numbers
+#' agree) and its relationship error is raised (`join_relationship_recheck()`).
+#' When dplyr raises none, check_join_cardinality() raises the GPU's own.
+#' @param input_ptrs `list(left, right)`: the join's input tables, before any
+#'   key cast.
+#' @keywords internal
+check_nonequi_cardinality <- function(ast, diag, input_ptrs) {
+  relationship <- .subset2(ast, "relationship")
+  if (join_by_may_split(ast$by) && join_relationship_violated(diag, relationship)) {
+    join_relationship_recheck(ast, input_ptrs, relationship)
+  }
+  check_join_cardinality(diag, ast$join_type, ast$multiple, relationship, ast$unmatched)
 }
 
 #' Lower a join whose filters were pushed into its inputs (#112)
@@ -1328,6 +1352,7 @@ lower_cross_by_join <- function(ast, left_ptr, right_ptr, left_schema, right_sch
 
   diag <- list(
     left_multi_first = if (nx > 0 && ny > 1) 0L else -1L,
+    right_multi_at = if (ny > 0 && nx > 1) 1L else -1L,
     right_multi_first = if (ny > 0 && nx > 1) 0L else -1L,
     left_unmatched_first = if (nx > 0 && ny == 0) 0L else -1L,
     right_unmatched_first = if (ny > 0 && nx == 0) 0L else -1L

@@ -287,9 +287,14 @@
 #' long double accumulator, so a double `sum()` or `mean()` can differ from
 #' base R in the last bits of the largest values added (a small result of
 #' large values that cancel can differ by more), and between two identical
-#' calls. A sum that overflows on the way is recomputed (from the input
-#' scaled by a power of two), so `sum(c(1e308, 1e308, -1e308))` and
-#' `mean(c(1e308, 1e308))` are finite, as in base R; `sd()`, `var()`, `cumsum()`, `cummean()`,
+#' calls. A group whose parallel sum overflows to `Inf` or `NaN` gets base R's
+#' value: when it holds an `Inf` or a `NaN`, that is `Inf`, `-Inf` or `NaN`, set
+#' on the GPU; otherwise its values are added again on the host the way base R
+#' adds them (from the first row to the last, in a long double), so
+#' `sum(c(1e308, 1e308, -1e308))` and
+#' `mean(c(1e308, 1e308))` are finite, and large values that overflow on the
+#' way and then cancel give base R's result exactly, in `summarise()` and in a
+#' `mutate()` window `sum()` or `mean()`; `sd()`, `var()`, `cumsum()`, `cummean()`,
 #' `roll_sum()`, `roll_mean()` (and `data.table::frollsum()`/`frollmean()`) and
 #' a rowwise `sum()` or `mean()` near the double limit can still overflow to
 #' `Inf` or `NaN`. The sign of a zero from `min()`, `max()` or `median()` can differ
@@ -3139,4 +3144,13 @@ summarise_with_group_id <- function(.data, dots, split, .groups, by_quo, by_cols
   flat <- dplyr::select(flat, dplyr::all_of(c(split$keys, nms)))
   flat <- set_tbl_gpu_field(flat, "groups", out_groups)
   set_tbl_gpu_field(flat, "group_drop", out_drop)
+}
+
+# The number of groups whose double sum() or mean() has been added again on the
+# host since the session started, as a double: the replay of a group of finite
+# values whose plain GPU sum came out +-Inf or NaN (zero_sign.hpp). A group that
+# holds an Inf or NaN is settled on the device and is not counted. Tests read it.
+# @keywords internal
+sum_replay_groups <- function() {
+  gpu_sum_replay_groups()
 }

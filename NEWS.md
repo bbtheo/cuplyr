@@ -1,18 +1,16 @@
 # cuplyr (development version)
 
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
-  when a formula built outside the call (spliced with `!!!` or `!!`, or made
-  with `rlang::new_formula()`) is used: the sides are read in the formula's own
-  environment, so a helper's variables are found and a same-named variable where
-  `mutate()` is called is no longer used. Such a formula stays on the GPU when
-  each side is a constant or a variable of its own environment holding a
-  vector; any other (a call such as `toupper("a")` or `c("a", "b")`, or a
-  variable its environment does not have) runs in dplyr on the CPU with the
-  usual fallback notice, which gives dplyr's result or error. The same holds
-  inside `across()`, `if_any()`, `if_all()` and beside `cur_group_id()`; such
-  a formula that holds the lambda's argument (`.x`) or `cur_column()` there
-  runs in dplyr. A formula built outside the call in `case_when()` or
-  `replace_when()` also runs in dplyr (#270).
+  for a formula built outside the call (spliced with `!!!` or `!!`, or made
+  with `rlang::new_formula()`): its sides are read in the formula's own
+  environment, so a helper's variables are found and a variable of the same
+  name where `mutate()` is called is no longer used. Such a formula stays on
+  the GPU when each side is a constant or a variable of its environment holding
+  a vector. Any other (a call such as `toupper("a")` or `c("a", "b")`, a
+  variable its environment does not have, or one that holds `.x`, a lambda's
+  argument or `cur_column()` inside `across()`, `if_any()` or `if_all()`), and
+  any such formula in `case_when()` or `replace_when()`, runs in dplyr with the
+  usual fallback notice (#270).
 * `lag()`, `lead()`, `na_if()`, `replace_when()` and `replace_values()` raise
   dplyr's error, when the verb is called, for a constant `default`, `y` or
   replacement value that vctrs can't cast to the type of `x`: a lossy cast
@@ -23,7 +21,17 @@
   depends on the data. Casts without loss
   (`lag(i, default = 2)`, `na_if(x, 2L)`, `lag(i, default = TRUE)`) stay on the
   GPU (#272).
-
+* `inner_join()`, `left_join()`, `right_join()` and `full_join()`: a
+  `relationship` error and the many-to-many warning name the same `x` or `y`
+  row as dplyr. For a `join_by()` with more than one condition from its first
+  inequality or `closest()` on (`between()`, `within()`, `overlaps()`, two
+  inequalities, an inequality before an equality), the GPU finds the error and
+  dplyr, run on the key columns of both inputs, names the row (#263).
+* `summarise()` and `mutate()`: `sum()` and `mean()` of doubles give base R's
+  value for a group whose parallel GPU sum overflows to `Inf` or `NaN`: `1e308`
+  2000 times then `-1e308` 2000 times sums to `0` (it gave `7.66e294`), and a
+  group holding `Inf`, `-Inf` or `NaN` gets base R's `Inf`, `-Inf` or `NaN`
+  (#263).
 * `bind_rows()` and the set operations (`union()`, `union_all()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) on a factor with no levels, such as
   `factor(NA)`, next to a factor with levels no longer fail with a CUDA

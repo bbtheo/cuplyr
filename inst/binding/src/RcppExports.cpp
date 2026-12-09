@@ -746,9 +746,19 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_sum_replay_groups
+double gpu_sum_replay_groups();
+RcppExport SEXP _cuplyr_gpu_sum_replay_groups() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_sum_replay_groups());
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_left_join
-SEXP gpu_left_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector left_key_cols, Rcpp::IntegerVector right_key_cols, Rcpp::IntegerVector right_drop_cols, bool nulls_equal, std::string multiple);
-RcppExport SEXP _cuplyr_gpu_left_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP left_key_colsSEXP, SEXP right_key_colsSEXP, SEXP right_drop_colsSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP) {
+SEXP gpu_left_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector left_key_cols, Rcpp::IntegerVector right_key_cols, Rcpp::IntegerVector right_drop_cols, bool nulls_equal, std::string multiple, std::string relationship);
+RcppExport SEXP _cuplyr_gpu_left_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP left_key_colsSEXP, SEXP right_key_colsSEXP, SEXP right_drop_colsSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP, SEXP relationshipSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -759,13 +769,14 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type right_drop_cols(right_drop_colsSEXP);
     Rcpp::traits::input_parameter< bool >::type nulls_equal(nulls_equalSEXP);
     Rcpp::traits::input_parameter< std::string >::type multiple(multipleSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_left_join(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple));
+    Rcpp::traits::input_parameter< std::string >::type relationship(relationshipSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_left_join(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple, relationship));
     return rcpp_result_gen;
 END_RCPP
 }
 // gpu_inner_join
-SEXP gpu_inner_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector left_key_cols, Rcpp::IntegerVector right_key_cols, Rcpp::IntegerVector right_drop_cols, bool nulls_equal, std::string multiple);
-RcppExport SEXP _cuplyr_gpu_inner_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP left_key_colsSEXP, SEXP right_key_colsSEXP, SEXP right_drop_colsSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP) {
+SEXP gpu_inner_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector left_key_cols, Rcpp::IntegerVector right_key_cols, Rcpp::IntegerVector right_drop_cols, bool nulls_equal, std::string multiple, std::string relationship);
+RcppExport SEXP _cuplyr_gpu_inner_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP left_key_colsSEXP, SEXP right_key_colsSEXP, SEXP right_drop_colsSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP, SEXP relationshipSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -776,13 +787,14 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type right_drop_cols(right_drop_colsSEXP);
     Rcpp::traits::input_parameter< bool >::type nulls_equal(nulls_equalSEXP);
     Rcpp::traits::input_parameter< std::string >::type multiple(multipleSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_inner_join(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple));
+    Rcpp::traits::input_parameter< std::string >::type relationship(relationshipSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_inner_join(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple, relationship));
     return rcpp_result_gen;
 END_RCPP
 }
 // gpu_full_join
-SEXP gpu_full_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector left_key_cols, Rcpp::IntegerVector right_key_cols, Rcpp::IntegerVector right_drop_cols, bool nulls_equal, std::string multiple);
-RcppExport SEXP _cuplyr_gpu_full_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP left_key_colsSEXP, SEXP right_key_colsSEXP, SEXP right_drop_colsSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP) {
+SEXP gpu_full_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector left_key_cols, Rcpp::IntegerVector right_key_cols, Rcpp::IntegerVector right_drop_cols, bool nulls_equal, std::string multiple, std::string relationship);
+RcppExport SEXP _cuplyr_gpu_full_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP left_key_colsSEXP, SEXP right_key_colsSEXP, SEXP right_drop_colsSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP, SEXP relationshipSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -793,13 +805,14 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type right_drop_cols(right_drop_colsSEXP);
     Rcpp::traits::input_parameter< bool >::type nulls_equal(nulls_equalSEXP);
     Rcpp::traits::input_parameter< std::string >::type multiple(multipleSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_full_join(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple));
+    Rcpp::traits::input_parameter< std::string >::type relationship(relationshipSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_full_join(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple, relationship));
     return rcpp_result_gen;
 END_RCPP
 }
 // gpu_right_join
-SEXP gpu_right_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector left_key_cols, Rcpp::IntegerVector right_key_cols, Rcpp::IntegerVector right_drop_cols, bool nulls_equal, std::string multiple);
-RcppExport SEXP _cuplyr_gpu_right_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP left_key_colsSEXP, SEXP right_key_colsSEXP, SEXP right_drop_colsSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP) {
+SEXP gpu_right_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector left_key_cols, Rcpp::IntegerVector right_key_cols, Rcpp::IntegerVector right_drop_cols, bool nulls_equal, std::string multiple, std::string relationship);
+RcppExport SEXP _cuplyr_gpu_right_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP left_key_colsSEXP, SEXP right_key_colsSEXP, SEXP right_drop_colsSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP, SEXP relationshipSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -810,7 +823,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type right_drop_cols(right_drop_colsSEXP);
     Rcpp::traits::input_parameter< bool >::type nulls_equal(nulls_equalSEXP);
     Rcpp::traits::input_parameter< std::string >::type multiple(multipleSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_right_join(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple));
+    Rcpp::traits::input_parameter< std::string >::type relationship(relationshipSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_right_join(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple, relationship));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -843,8 +857,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_cond_join
-SEXP gpu_cond_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector equi_left_keys, Rcpp::IntegerVector equi_right_keys, Rcpp::IntegerVector right_drop_cols, Rcpp::List cond_ir, std::string join_kind, bool nulls_equal, std::string multiple);
-RcppExport SEXP _cuplyr_gpu_cond_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP equi_left_keysSEXP, SEXP equi_right_keysSEXP, SEXP right_drop_colsSEXP, SEXP cond_irSEXP, SEXP join_kindSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP) {
+SEXP gpu_cond_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector equi_left_keys, Rcpp::IntegerVector equi_right_keys, Rcpp::IntegerVector right_drop_cols, Rcpp::List cond_ir, std::string join_kind, bool nulls_equal, std::string multiple, std::string relationship, Rcpp::IntegerVector y_order_cols);
+RcppExport SEXP _cuplyr_gpu_cond_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP equi_left_keysSEXP, SEXP equi_right_keysSEXP, SEXP right_drop_colsSEXP, SEXP cond_irSEXP, SEXP join_kindSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP, SEXP relationshipSEXP, SEXP y_order_colsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -857,13 +871,15 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< std::string >::type join_kind(join_kindSEXP);
     Rcpp::traits::input_parameter< bool >::type nulls_equal(nulls_equalSEXP);
     Rcpp::traits::input_parameter< std::string >::type multiple(multipleSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_cond_join(xptr_left, xptr_right, equi_left_keys, equi_right_keys, right_drop_cols, cond_ir, join_kind, nulls_equal, multiple));
+    Rcpp::traits::input_parameter< std::string >::type relationship(relationshipSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type y_order_cols(y_order_colsSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_cond_join(xptr_left, xptr_right, equi_left_keys, equi_right_keys, right_drop_cols, cond_ir, join_kind, nulls_equal, multiple, relationship, y_order_cols));
     return rcpp_result_gen;
 END_RCPP
 }
 // gpu_rolling_join
-SEXP gpu_rolling_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector equi_left_keys, Rcpp::IntegerVector equi_right_keys, int roll_left, int roll_right, std::string op, Rcpp::IntegerVector right_drop_cols, std::string join_kind, bool nulls_equal, std::string multiple);
-RcppExport SEXP _cuplyr_gpu_rolling_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP equi_left_keysSEXP, SEXP equi_right_keysSEXP, SEXP roll_leftSEXP, SEXP roll_rightSEXP, SEXP opSEXP, SEXP right_drop_colsSEXP, SEXP join_kindSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP) {
+SEXP gpu_rolling_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector equi_left_keys, Rcpp::IntegerVector equi_right_keys, int roll_left, int roll_right, std::string op, Rcpp::IntegerVector right_drop_cols, std::string join_kind, bool nulls_equal, std::string multiple, std::string relationship);
+RcppExport SEXP _cuplyr_gpu_rolling_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP equi_left_keysSEXP, SEXP equi_right_keysSEXP, SEXP roll_leftSEXP, SEXP roll_rightSEXP, SEXP opSEXP, SEXP right_drop_colsSEXP, SEXP join_kindSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP, SEXP relationshipSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -878,7 +894,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< std::string >::type join_kind(join_kindSEXP);
     Rcpp::traits::input_parameter< bool >::type nulls_equal(nulls_equalSEXP);
     Rcpp::traits::input_parameter< std::string >::type multiple(multipleSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_rolling_join(xptr_left, xptr_right, equi_left_keys, equi_right_keys, roll_left, roll_right, op, right_drop_cols, join_kind, nulls_equal, multiple));
+    Rcpp::traits::input_parameter< std::string >::type relationship(relationshipSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_rolling_join(xptr_left, xptr_right, equi_left_keys, equi_right_keys, roll_left, roll_right, op, right_drop_cols, join_kind, nulls_equal, multiple, relationship));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1360,14 +1377,15 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_group_keys", (DL_FUNC) &_cuplyr_gpu_group_keys, 2},
     {"_cuplyr_gpu_null_counts", (DL_FUNC) &_cuplyr_gpu_null_counts, 2},
     {"_cuplyr_gpu_distinct_key_count", (DL_FUNC) &_cuplyr_gpu_distinct_key_count, 2},
-    {"_cuplyr_gpu_left_join", (DL_FUNC) &_cuplyr_gpu_left_join, 7},
-    {"_cuplyr_gpu_inner_join", (DL_FUNC) &_cuplyr_gpu_inner_join, 7},
-    {"_cuplyr_gpu_full_join", (DL_FUNC) &_cuplyr_gpu_full_join, 7},
-    {"_cuplyr_gpu_right_join", (DL_FUNC) &_cuplyr_gpu_right_join, 7},
+    {"_cuplyr_gpu_sum_replay_groups", (DL_FUNC) &_cuplyr_gpu_sum_replay_groups, 0},
+    {"_cuplyr_gpu_left_join", (DL_FUNC) &_cuplyr_gpu_left_join, 8},
+    {"_cuplyr_gpu_inner_join", (DL_FUNC) &_cuplyr_gpu_inner_join, 8},
+    {"_cuplyr_gpu_full_join", (DL_FUNC) &_cuplyr_gpu_full_join, 8},
+    {"_cuplyr_gpu_right_join", (DL_FUNC) &_cuplyr_gpu_right_join, 8},
     {"_cuplyr_gpu_semi_anti_join", (DL_FUNC) &_cuplyr_gpu_semi_anti_join, 6},
     {"_cuplyr_gpu_cross_join", (DL_FUNC) &_cuplyr_gpu_cross_join, 2},
-    {"_cuplyr_gpu_cond_join", (DL_FUNC) &_cuplyr_gpu_cond_join, 9},
-    {"_cuplyr_gpu_rolling_join", (DL_FUNC) &_cuplyr_gpu_rolling_join, 11},
+    {"_cuplyr_gpu_cond_join", (DL_FUNC) &_cuplyr_gpu_cond_join, 11},
+    {"_cuplyr_gpu_rolling_join", (DL_FUNC) &_cuplyr_gpu_rolling_join, 12},
     {"_cuplyr_gpu_string_codes", (DL_FUNC) &_cuplyr_gpu_string_codes, 4},
     {"_cuplyr_gpu_reframe_expand", (DL_FUNC) &_cuplyr_gpu_reframe_expand, 5},
     {"_cuplyr_gpu_select", (DL_FUNC) &_cuplyr_gpu_select, 2},
