@@ -2,62 +2,57 @@
 # check_deps(), verify_installation() and diagnostics() say which binding was
 # chosen and why, and diagnostics() reads the libcudf version of a managed
 # runtime (which ships no headers) from the lock. The loading cases themselves
-# are in test-parity-180-load.R.
+# are in test-parity-180-load.R. The four report tests run on the development
+# build (CUPLYR_BINDING) and, under tools/runtime-check, assert the managed
+# binding in the cache instead of skipping (binding_under_test()).
 
 p180r_minor <- function() {
   v <- getRversion()
   paste(v$major, v$minor, sep = ".")
 }
 
-# Skip unless this session runs on the binding CUPLYR_BINDING names (the tools
-# set it to the worktree's build); returns its path.
-p180r_skip_unless_env_binding <- function() {
-  skip_if_no_gpu()
-  b <- Sys.getenv("CUPLYR_BINDING")
-  skip_if(!nzchar(b), "CUPLYR_BINDING is unset")
-  loaded <- cuplyr_backend_info()$loaded_binding
-  skip_if(is.na(loaded) || normalizePath(loaded) != normalizePath(b),
-          "this session's binding is not the one CUPLYR_BINDING names")
-  normalizePath(b)
-}
-
 test_that("cuplyr_backend_info() names where the loaded binding came from", {
-  b <- p180r_skip_unless_env_binding()
+  skip_if_no_gpu()
+  b <- binding_under_test()
   info <- cuplyr_backend_info()
-  expect_identical(info$binding_source, "CUPLYR_BINDING")
-  expect_identical(normalizePath(info$loaded_binding), b)
+  expect_identical(info$binding_source, b$source)
+  expect_identical(normalizePath(info$loaded_binding), b$path)
   expect_true(is.na(info$binding_error))
   out <- paste(utils::capture.output(print(info)), collapse = "\n")
-  expect_match(out, "CUPLYR_BINDING", fixed = TRUE)
+  expect_match(out, b$source, fixed = TRUE)
+  expect_match(out, b$path, fixed = TRUE)
 })
 
 test_that("check_deps() has a GPU binding check that names the source and the file", {
-  b <- p180r_skip_unless_env_binding()
+  skip_if_no_gpu()
+  b <- binding_under_test()
   out <- utils::capture.output(res <- check_deps())
   binding <- Filter(function(ch) grepl("binding", ch$name, ignore.case = TRUE), res$checks)
   expect_length(binding, 1L)
   if (length(binding) == 1L) {
     expect_true(isTRUE(binding[[1]]$ok))
-    expect_match(binding[[1]]$message, "CUPLYR_BINDING", fixed = TRUE)
-    expect_match(binding[[1]]$message, b, fixed = TRUE)
+    expect_match(binding[[1]]$message, b$source, fixed = TRUE)
+    expect_match(binding[[1]]$message, b$path, fixed = TRUE)
   }
-  expect_match(paste(out, collapse = "\n"), "CUPLYR_BINDING", fixed = TRUE)
+  expect_match(paste(out, collapse = "\n"), b$source, fixed = TRUE)
 })
 
 test_that("verify_installation() reports the binding it checked", {
-  b <- p180r_skip_unless_env_binding()
+  skip_if_no_gpu()
+  b <- binding_under_test()
   out <- utils::capture.output(res <- verify_installation())
-  expect_identical(res$binding_source, "CUPLYR_BINDING")
-  expect_match(paste(out, collapse = "\n"), "CUPLYR_BINDING", fixed = TRUE)
+  expect_identical(res$binding_source, b$source)
+  expect_match(paste(out, collapse = "\n"), b$source, fixed = TRUE)
 })
 
 test_that("diagnostics() shows which binding is loaded and why", {
-  b <- p180r_skip_unless_env_binding()
+  skip_if_no_gpu()
+  b <- binding_under_test()
   out <- utils::capture.output(info <- diagnostics(redact = FALSE))
   text <- paste(out, collapse = "\n")
-  expect_match(text, "CUPLYR_BINDING", fixed = TRUE)
-  expect_match(text, b, fixed = TRUE)
-  expect_identical(info$binding_source, "CUPLYR_BINDING")
+  expect_match(text, b$source, fixed = TRUE)
+  expect_match(text, b$path, fixed = TRUE)
+  expect_identical(info$binding_source, b$source)
 })
 
 test_that("diagnostics() takes the libcudf version of a managed runtime from the lock", {

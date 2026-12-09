@@ -79,6 +79,43 @@ skip_if_managed_binding <- function() {
   }
 }
 
+#' Which binding this session runs on, for tests that report it
+#'
+#' Returns `list(source, path)`: the development build CUPLYR_BINDING names
+#' (`source` "CUPLYR_BINDING"), or the managed runtime's binding in the cache
+#' (`source` "managed"; a tools/runtime-check run). A managed binding outside
+#' the cache is an error, and so is any other binding under
+#' CUPLYR_TEST_MANAGED=1: a managed run must never skip these tests. In every
+#' other session the test skips. `info` is cuplyr_backend_info(); it is not
+#' called when `info` is given.
+binding_under_test <- function(info = cuplyr_backend_info()) {
+  loaded <- info$loaded_binding
+  has_loaded <- length(loaded) == 1L && !is.na(loaded) && file.exists(loaded)
+  path <- if (has_loaded) normalizePath(loaded) else NA_character_
+  source <- info$binding_source
+  if (length(source) != 1L) source <- NA_character_
+
+  if (identical(source, "managed")) {
+    cache <- normalizePath(cuplyr_cache_dir(), mustWork = FALSE)
+    inside <- !is.na(path) && startsWith(path, paste0(sub("/+$", "", cache), "/"))
+    if (!inside) {
+      stop("the managed binding is not inside the cache (", cache, "): loaded ",
+           if (is.na(loaded)) "none" else if (is.na(path)) loaded else path, call. = FALSE)
+    }
+    return(list(source = "managed", path = path))
+  }
+  if (identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")) {
+    stop("CUPLYR_TEST_MANAGED=1, but this session's binding source is ",
+         if (is.na(source)) "none" else paste0('"', source, '"'),
+         ", not \"managed\"", call. = FALSE)
+  }
+  named <- Sys.getenv("CUPLYR_BINDING")
+  if (nzchar(named) && !is.na(path) && identical(path, normalizePath(named, mustWork = FALSE))) {
+    return(list(source = "CUPLYR_BINDING", path = path))
+  }
+  testthat::skip("this session runs on neither the CUPLYR_BINDING build nor the managed binding")
+}
+
 #' Skip test unless `root` is a git checkout
 #'
 #' For a test that runs a tools/ bash wrapper: they all source tools/lib.sh, which
