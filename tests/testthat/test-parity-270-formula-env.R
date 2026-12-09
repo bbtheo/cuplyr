@@ -20,7 +20,8 @@
 
 for (p270_fn in c("mutate", "filter", "group_by", "recode_values", "case_match",
                   "replace_values", "case_when", "replace_when", "across", "if_any",
-                  "cur_group_id", "summarise", "transmute", "if_all")) {
+                  "cur_group_id", "summarise", "transmute", "if_all", "mutate_at",
+                  "filter_at", "vars")) {
   assign(p270_fn, getExportedValue("dplyr", p270_fn))
 }
 rm(p270_fn)
@@ -391,4 +392,25 @@ test_that("a quosure injected into an across()/if_any() lambda keeps dplyr's mea
   # a quosure that names no lambda argument
   k2 <- rlang::quo(x)
   p270_same(df, function(d) mutate(d, across(c(a, b), ~ .x * !!k2)), error = FALSE)
+})
+
+test_that("a quosure inside a function or formula given as a value is inert, as in dplyr", {
+  skip_if_no_gpu()
+  df <- data.frame(x = c(10, 20, 30), a = c(1, 2, 3), b = c(4, 5, 6))
+  k <- 2
+  # dplyr calls these values; the embedded quosure is an object there, and
+  # arithmetic on it is rlang's error
+  f_val <- rlang::new_function(rlang::exprs(v = ), rlang::expr(v * !!rlang::quo(k)))
+  g_val <- rlang::new_formula(NULL, rlang::expr(.x * !!rlang::quo(k)))
+  p_val <- rlang::new_function(rlang::exprs(v = ), rlang::expr(v > !!rlang::quo(k)))
+  h_val <- rlang::inject(~ .x > !!rlang::quo(k))
+  p270_same(df, function(d) mutate(d, across(c(a, b), f_val)), error = TRUE)
+  p270_same(df, function(d) mutate(d, across(c(a, b), g_val)), error = TRUE)
+  p270_same(df, function(d) mutate_at(d, vars(a, b), f_val), error = TRUE)
+  p270_same(df, function(d) filter(d, if_any(c(a, b), p_val)), error = TRUE)
+  p270_same(df, function(d) filter_at(d, vars(a, b), h_val), error = TRUE)
+  # a scoped verb's lambda whose quosure names `.x`
+  p270_same(df, function(d) mutate_at(d, vars(a, b), ~ .x * !!rlang::quo(.x)), error = TRUE)
+  # the same body written in the call: dplyr evaluates the quosure
+  p270_same(df, function(d) mutate(d, across(c(a, b), function(v) v * !!rlang::quo(k))), error = FALSE)
 })
