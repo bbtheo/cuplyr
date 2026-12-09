@@ -235,16 +235,21 @@ A failure that happened after a library was loaded is kept for the session:
 restart R once the cause is fixed. Failures before that are checked again on
 the next call, so installing the runtime and retrying works without a restart.
 
-## Deprecated install helpers
+## Defunct install helpers
 
-These are deprecated as of cuplyr 0.3.0 and will be removed in 0.4.0:
+These are defunct as of cuplyr 0.3.0. The three functions stay exported with
+their old arguments and stop with an error that names the replacement, before
+they do anything, whatever the arguments; `install.sh` no longer installs
+anything:
 
-| Deprecated | Use instead |
+| Defunct | Use instead |
 |---|---|
 | `install_cuplyr()` | `install.packages("cuplyr")` and `cuplyr_install()`. Its `method` and `configure_args` arguments are replaced by `cuplyr_install(source = TRUE, prefix = ...)`, which builds the binding against your own RAPIDS. `repo` and `ref` have no counterpart: to get another version of cuplyr, install that version of the package (for example `pak::pak("bbtheo/cuplyr@<ref>")`) and run `cuplyr_install()`. For a version with no published binding, such as a development version, build the binding from source instead (see "Building the binding from source"). |
-| `install.sh` | The same: `install.packages("cuplyr")` then `cuplyr_install()` in R. The script prints a notice and still works until 0.4.0. |
+| `install.sh` | The same: `install.packages("cuplyr")` then `cuplyr_install()` in R. The script prints a notice on stderr and exits with status 1, so an old `curl ... | bash` line explains itself. |
 | `detect_environment()` | Nothing: `cuplyr_install()` and the loader need no environment-specific setup. |
 | `diagnose_loader()` | `cuplyr_backend_info()`, and `cuplyr_runtime_audit()` for the downloaded runtime. `diagnose_loader()` does not see a source build, the downloaded runtime or `CUPLYR_BINDING`. |
 
 The Colab-specific setup that `install_cuplyr()` did (disabling CUDA stubs,
-registering library paths) is not needed with `cuplyr_install()`.
+registering library paths) is not needed with `cuplyr_install()`, and no
+function of cuplyr does it any more: on Colab and cloud GPUs, run
+`install.packages("cuplyr")` and then `cuplyr_install()` as anywhere else.

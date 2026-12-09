@@ -250,6 +250,7 @@ if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
         -e "s|@RMM_INCLUDE@|$WHEEL_PREFIX/include|g" \
         -e "s|@CCCL_INCLUDE@|$WHEEL_CCCL_INCLUDE|g" \
         -e "s|@RAPIDS_RPATHS@|$WHEEL_PREFIX/lib|g" \
+        -e "s|@RAPIDS_DEP_LIBS@||g" \
         -e "s|@WERROR_DEPRECATED_FLAG@|$WHEEL_WERROR_FLAG|g" \
         -e "s|@RCPP_INCLUDE@|$RCPP_INCLUDE|g" \
         -e "s|^PKG_LIBS=.*|PKG_LIBS=$WHEEL_PKG_LIBS|" \
@@ -362,51 +363,59 @@ fi
 CUDA_INCLUDE="${CUDA_INCLUDE:-$CUDA_HOME/include}"
 
 if [ ! -f "$CUDA_INCLUDE/cuda.h" ]; then
-    echo "ERROR: CUDA toolkit not found."
-    echo ""
-    echo "Searched: CUDA_HOME=$CUDA_HOME, CONDA_PREFIX=${CONDA_PREFIX:-(unset)} and common paths"
-    echo "  (/usr/local/cuda, /opt/cuda, /opt/conda/targets/x86_64-linux, /usr/lib/cuda)"
-    echo ""
-    echo "To fix, install the CUDA toolkit:"
-    case "$DISTRO" in
-        ubuntu|debian)
-            echo "  sudo apt-get install nvidia-cuda-toolkit"
-            echo "  # or install from NVIDIA: https://developer.nvidia.com/cuda-downloads" ;;
-        fedora|rhel|centos|rocky|alma)
-            echo "  sudo dnf install cuda-toolkit"
-            echo "  # or install from NVIDIA: https://developer.nvidia.com/cuda-downloads" ;;
-        arch|manjaro)
-            echo "  sudo pacman -S cuda" ;;
-        *)
-            echo "  Visit: https://developer.nvidia.com/cuda-downloads" ;;
-    esac
-    echo ""
-    echo "Or set CUDA_HOME manually:"
-    echo "  export CUDA_HOME=/path/to/cuda"
-    echo ""
-    echo "Using pixi? Run: pixi run configure"
+    {
+        echo "ERROR: CUDA toolkit not found."
+        echo ""
+        echo "Searched: CUDA_HOME=$CUDA_HOME, CONDA_PREFIX=${CONDA_PREFIX:-(unset)} and common paths"
+        echo "  (/usr/local/cuda, /opt/cuda, /opt/conda/targets/x86_64-linux, /usr/lib/cuda)"
+        echo ""
+        echo "To fix, install the CUDA toolkit:"
+        case "$DISTRO" in
+            ubuntu|debian)
+                echo "  sudo apt-get install nvidia-cuda-toolkit"
+                echo "  # or install from NVIDIA: https://developer.nvidia.com/cuda-downloads" ;;
+            fedora|rhel|centos|rocky|alma)
+                echo "  sudo dnf install cuda-toolkit"
+                echo "  # or install from NVIDIA: https://developer.nvidia.com/cuda-downloads" ;;
+            arch|manjaro)
+                echo "  sudo pacman -S cuda" ;;
+            *)
+                echo "  Visit: https://developer.nvidia.com/cuda-downloads" ;;
+        esac
+        echo ""
+        echo "Or set CUDA_HOME manually:"
+        echo "  export CUDA_HOME=/path/to/cuda"
+        echo ""
+        echo "Using pixi? Run: pixi run configure"
+    } >&2
     exit 1
 fi
 
 if [ ! -x "$CUDA_HOME/bin/nvcc" ]; then
-    echo "ERROR: nvcc not found at $CUDA_HOME/bin/nvcc."
-    echo ""
-    echo "This usually means the CUDA toolkit is incomplete."
-    echo "Install a full toolkit (including nvcc) and retry."
+    {
+        echo "ERROR: nvcc not found at $CUDA_HOME/bin/nvcc."
+        echo ""
+        echo "This usually means the CUDA toolkit is incomplete."
+        echo "Install a full toolkit (including nvcc) and retry."
+    } >&2
     exit 1
 fi
 
 CUDA_VERSION=$("$CUDA_HOME/bin/nvcc" --version | sed -n 's/.*release \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1)
 if [ -z "$CUDA_VERSION" ]; then
-    echo "ERROR: Could not parse CUDA version from nvcc output."
-    echo "Expected a 'release X.Y' entry from: $CUDA_HOME/bin/nvcc --version"
+    {
+        echo "ERROR: Could not parse CUDA version from nvcc output."
+        echo "Expected a 'release X.Y' entry from: $CUDA_HOME/bin/nvcc --version"
+    } >&2
     exit 1
 fi
 
 if ! version_at_least "$CUDA_VERSION" "$CUDA_MIN_VERSION"; then
-    echo "ERROR: CUDA $CUDA_VERSION found, but cuplyr requires CUDA >= $CUDA_MIN_VERSION"
-    echo "       with RAPIDS libcudf >=$CUDF_MIN_VERSION."
-    echo "       (RAPIDS 26.x is tested with CUDA 13.)"
+    {
+        echo "ERROR: CUDA $CUDA_VERSION found, but cuplyr requires CUDA >= $CUDA_MIN_VERSION"
+        echo "       with RAPIDS libcudf >=$CUDF_MIN_VERSION."
+        echo "       (RAPIDS 26.x is tested with CUDA 13.)"
+    } >&2
     exit 1
 fi
 
@@ -511,13 +520,15 @@ if force_cuda_stubs; then
     CUDA_DRIVER_LIB=$(find_cuda_stub_lib)
     CUDA_DRIVER_RPATH=""
     if [ -z "$CUDA_DRIVER_LIB" ]; then
-        echo "ERROR: CUPLYR_FORCE_CUDA_STUBS is set, but no CUDA stub libcuda.so was found."
-        echo ""
-        echo "Searched the stubs directories under CUDA_HOME=$CUDA_HOME"
-        echo "and CONDA_PREFIX=${CONDA_PREFIX:-(unset)}."
-        echo "The stub comes with the CUDA toolkit. In a conda environment, install"
-        echo "the cuda-driver-dev package (cuda-version 13 or later)."
-        echo "Unset CUPLYR_FORCE_CUDA_STUBS to link the installed NVIDIA driver instead."
+        {
+            echo "ERROR: CUPLYR_FORCE_CUDA_STUBS is set, but no CUDA stub libcuda.so was found."
+            echo ""
+            echo "Searched the stubs directories under CUDA_HOME=$CUDA_HOME"
+            echo "and CONDA_PREFIX=${CONDA_PREFIX:-(unset)}."
+            echo "The stub comes with the CUDA toolkit. In a conda environment, install"
+            echo "the cuda-driver-dev package (cuda-version 13 or later)."
+            echo "Unset CUPLYR_FORCE_CUDA_STUBS to link the installed NVIDIA driver instead."
+        } >&2
         exit 1
     fi
     echo "CUPLYR_FORCE_CUDA_STUBS is set: linking the CUDA stub libcuda, as needed only."
@@ -536,45 +547,49 @@ if [ -z "$CUDA_DRIVER_LIB" ]; then
     fi
 
     if [ -z "$CUDA_DRIVER_LIB" ]; then
-        echo "ERROR: libcuda.so.1 not found (NVIDIA driver library)."
-        echo ""
-        echo "This means the NVIDIA GPU driver is not installed or not visible."
-        echo ""
-        echo "To fix:"
-        case "$DISTRO" in
-            ubuntu|debian)
-                echo "  sudo apt-get install nvidia-driver-535"
-                echo "  # or use: sudo ubuntu-drivers autoinstall" ;;
-            fedora|rhel|centos|rocky|alma)
-                echo "  sudo dnf install nvidia-driver" ;;
-            arch|manjaro)
-                echo "  sudo pacman -S nvidia" ;;
-            *)
-                echo "  Install NVIDIA driver from: https://www.nvidia.com/Download/index.aspx" ;;
-        esac
-        echo ""
-        echo "After installing, verify with: nvidia-smi"
-        echo ""
-        echo "If driver IS installed but not found, check:"
-        echo "  ldconfig -p | grep libcuda"
-        echo "  ls /usr/lib/x86_64-linux-gnu/libcuda.so* /usr/lib64/libcuda.so*"
-        echo ""
-        echo "If this is a non-GPU CI/binary builder, allow stub linking:"
-        echo "  CUPLYR_ALLOW_CUDA_STUBS=1 ./configure"
+        {
+            echo "ERROR: libcuda.so.1 not found (NVIDIA driver library)."
+            echo ""
+            echo "This means the NVIDIA GPU driver is not installed or not visible."
+            echo ""
+            echo "To fix:"
+            case "$DISTRO" in
+                ubuntu|debian)
+                    echo "  sudo apt-get install nvidia-driver-535"
+                    echo "  # or use: sudo ubuntu-drivers autoinstall" ;;
+                fedora|rhel|centos|rocky|alma)
+                    echo "  sudo dnf install nvidia-driver" ;;
+                arch|manjaro)
+                    echo "  sudo pacman -S nvidia" ;;
+                *)
+                    echo "  Install NVIDIA driver from: https://www.nvidia.com/Download/index.aspx" ;;
+            esac
+            echo ""
+            echo "After installing, verify with: nvidia-smi"
+            echo ""
+            echo "If driver IS installed but not found, check:"
+            echo "  ldconfig -p | grep libcuda"
+            echo "  ls /usr/lib/x86_64-linux-gnu/libcuda.so* /usr/lib64/libcuda.so*"
+            echo ""
+            echo "If this is a non-GPU CI/binary builder, allow stub linking:"
+            echo "  CUPLYR_ALLOW_CUDA_STUBS=1 ./configure"
+        } >&2
         exit 1
     fi
 fi
 
 CUDA_RUNTIME_LIB=$(find_cuda_runtime_lib)
 if [ -z "$CUDA_RUNTIME_LIB" ]; then
-    echo "ERROR: libcudart.so not found (CUDA runtime library)."
-    echo ""
-    echo "Searched: CUDA_HOME=$CUDA_HOME/lib64, CONDA_PREFIX=$CONDA_PREFIX/lib"
-    echo ""
-    echo "This usually means the CUDA toolkit is incomplete."
-    echo "Reinstall the CUDA toolkit or set CUDA_HOME to the correct path."
-    echo ""
-    echo "Using pixi? Run: pixi run configure"
+    {
+        echo "ERROR: libcudart.so not found (CUDA runtime library)."
+        echo ""
+        echo "Searched: CUDA_HOME=$CUDA_HOME/lib64, CONDA_PREFIX=$CONDA_PREFIX/lib"
+        echo ""
+        echo "This usually means the CUDA toolkit is incomplete."
+        echo "Reinstall the CUDA toolkit or set CUDA_HOME to the correct path."
+        echo ""
+        echo "Using pixi? Run: pixi run configure"
+    } >&2
     exit 1
 fi
 
@@ -592,27 +607,29 @@ echo "Using CUDA runtime lib path: $CUDA_RUNTIME_LIB"
 # Detect libcudf
 CUDF_PREFIX=$(find_cudf)
 if [ -z "$CUDF_PREFIX" ]; then
-    echo "ERROR: libcudf not found (RAPIDS cuDF C++ library)."
-    echo ""
-    echo "Searched:"
-    echo "  CUDF_HOME=$CUDF_HOME"
-    echo "  CONDA_PREFIX=$CONDA_PREFIX"
-    echo "  /usr/local, /opt/rapids, /opt/conda, /usr"
-    echo ""
-    echo "Install options (pick one):"
-    echo ""
-    echo "  1. Recommended (pixi - handles everything):"
-    echo "     pixi run install"
-    echo ""
-    echo "  2. Conda/Mamba:"
-    echo "     $CONDA_INSTALL_CMD"
-    echo "     # Then re-run: ./configure"
-    echo ""
-    echo "  3. Manual (set path to existing install):"
-    echo "     export CUDF_HOME=/path/to/cudf"
-    echo "     ./configure"
-    echo ""
-    echo "For more details: https://github.com/bbtheo/cuplyr#installation"
+    {
+        echo "ERROR: libcudf not found (RAPIDS cuDF C++ library)."
+        echo ""
+        echo "Searched:"
+        echo "  CUDF_HOME=$CUDF_HOME"
+        echo "  CONDA_PREFIX=$CONDA_PREFIX"
+        echo "  /usr/local, /opt/rapids, /opt/conda, /usr"
+        echo ""
+        echo "Install options (pick one):"
+        echo ""
+        echo "  1. Recommended (pixi - handles everything):"
+        echo "     pixi run install"
+        echo ""
+        echo "  2. Conda/Mamba:"
+        echo "     $CONDA_INSTALL_CMD"
+        echo "     # Then re-run: ./configure"
+        echo ""
+        echo "  3. Manual (set path to existing install):"
+        echo "     export CUDF_HOME=/path/to/cudf"
+        echo "     ./configure"
+        echo ""
+        echo "For more details: https://github.com/bbtheo/cuplyr#installation"
+    } >&2
     exit 1
 fi
 
@@ -635,7 +652,7 @@ if CUDF_VERSION=$(read_cudf_version "$CUDF_VERSION_HEADER"); then
     if [ "$(series_key "$CUDF_SERIES")" -ge "$(series_key "$CUDF_MIN_VERSION")" ]; then
         echo "Found libcudf version: $CUDF_VERSION"
     else
-        # On stderr: install.sh hides a step's stdout unless --verbose
+        # On stderr, so every caller shows it (cuplyr_install() hides a build's stdout)
         {
             echo "ERROR: libcudf $CUDF_VERSION found at $CUDF_PREFIX, but cuplyr needs"
             echo "       RAPIDS libcudf >=$CUDF_MIN_VERSION."
@@ -770,17 +787,35 @@ if [ ! -f "$CUDF_LIB/libcudf.so" ]; then
     echo "         Package may fail to load at runtime."
 fi
 
-# Create symlinks in CUDF_LIB for transitive dependencies (needed because libcudf uses $ORIGIN rpath)
-echo "Creating symlinks for transitive dependencies..."
+# libcudf's own runpath is $ORIGIN, which finds librmm, libkvikio and
+# librapids_logger only when they sit next to it (a conda prefix). In a pip-style
+# layout they are in sibling package directories. Instead of linking them into
+# the prefix (which a source build must not write to), the binding names them on
+# its own link line: it then has its own NEEDED entries for them, found through
+# the directories on its RUNPATH above, and the loader has them mapped by the
+# time it looks for libcudf's. --no-as-needed keeps the entries when the
+# toolchain links --as-needed by default (the binding calls no symbol of theirs).
+RAPIDS_DEP_LIBS=""
 for lib in librmm.so libkvikio.so librapids_logger.so; do
+    [ -e "$CUDF_LIB/$lib" ] && continue
     for pkg in librmm libkvikio rapids_logger; do
+        found=""
         for libdir in "$RAPIDS_BASE/$pkg/lib64" "$RAPIDS_BASE/$pkg/lib"; do
-            if [ -f "$libdir/$lib" ] && [ ! -e "$CUDF_LIB/$lib" ]; then
-                ln -sf "$libdir/$lib" "$CUDF_LIB/$lib" 2>/dev/null && echo "  Linked $lib -> $libdir/$lib"
+            if [ -f "$libdir/$lib" ]; then
+                found="$libdir/$lib"
+                break
             fi
         done
+        if [ -n "$found" ]; then
+            RAPIDS_DEP_LIBS="$RAPIDS_DEP_LIBS $found"
+            echo "Linking $lib from: $found"
+            break
+        fi
     done
 done
+if [ -n "$RAPIDS_DEP_LIBS" ]; then
+    RAPIDS_DEP_LIBS=" -Wl,--push-state,--no-as-needed$RAPIDS_DEP_LIBS -Wl,--pop-state"
+fi
 
 CUDA_DRIVER_RPATH_FLAG=""
 if [ -n "$CUDA_DRIVER_RPATH" ]; then
@@ -817,6 +852,7 @@ sed "${LINK_CUDA_EXPR[@]}" \
     -e "s|@RMM_INCLUDE@|$RMM_INCLUDE|g" \
     -e "s|@CCCL_INCLUDE@|$CCCL_INCLUDE|g" \
     -e "s|@RAPIDS_RPATHS@|$RAPIDS_RPATHS|g" \
+    -e "s|@RAPIDS_DEP_LIBS@|$RAPIDS_DEP_LIBS|g" \
     -e "s|@WERROR_DEPRECATED_FLAG@|$WERROR_DEPRECATED_FLAG|g" \
     -e "s|@RCPP_INCLUDE@|$RCPP_INCLUDE|g" \
     src/Makevars.in > src/Makevars.new
@@ -826,8 +862,10 @@ sed "${LINK_CUDA_EXPR[@]}" \
 # normally, so fail rather than build a package that needs a driver to load.
 if force_cuda_stubs && ! grep -q -- '--as-needed -lcuda' src/Makevars.new; then
     rm -f src/Makevars src/Makevars.new
-    echo "ERROR: CUPLYR_FORCE_CUDA_STUBS is set, but src/Makevars.in has no ' -lcuda ' to link --as-needed."
-    echo "       Update the substitution in configure to match the template."
+    {
+        echo "ERROR: CUPLYR_FORCE_CUDA_STUBS is set, but src/Makevars.in has no ' -lcuda ' to link --as-needed."
+        echo "       Update the substitution in configure to match the template."
+    } >&2
     exit 1
 fi
 install_makevars src/Makevars.new

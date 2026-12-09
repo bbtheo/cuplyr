@@ -2,31 +2,21 @@
 % Please edit documentation in R/install.R
 \name{diagnose_loader}
 \alias{diagnose_loader}
-\title{Diagnose dynamic linker configuration for cuplyr (deprecated)}
+\title{Diagnose dynamic linker configuration for cuplyr (defunct)}
 \usage{
 diagnose_loader(verbose = FALSE)
 }
 \arguments{
-\item{verbose}{If TRUE, print full ldd output.}
+\item{verbose}{Ignored.}
 }
 \value{
-Invisibly returns a list with diagnostic results.
+Does not return; always an error.
 }
 \description{
-\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}}
+\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#defunct}{\figure{lifecycle-defunct.svg}{options: alt='[Defunct]'}}}{\strong{[Defunct]}}
 
-\code{diagnose_loader()} is deprecated as of cuplyr 0.3.0 and will be removed in
-0.4.0. Use \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} to see which GPU binding is loaded and why
-one is not, and \code{\link[=cuplyr_runtime_audit]{cuplyr_runtime_audit()}} to check the managed runtime.
-}
-\details{
-It prints how the cuplyr shared library will resolve its dependencies
-(libstdc++, libcudf, libcuda), but it only looks at a binding inside an
-installed package. It does not see a source build, the managed runtime that
-\code{\link[=cuplyr_install]{cuplyr_install()}} downloads, or a binding named by \code{CUPLYR_BINDING}.
-}
-\examples{
-\dontrun{
-diagnose_loader()
-}
+\code{diagnose_loader()} is defunct as of cuplyr 0.3.0: it stops with an error
+whatever its arguments. Use \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} to see which GPU binding
+is loaded and why one is not, and \code{\link[=cuplyr_runtime_audit]{cuplyr_runtime_audit()}} to check the
+managed runtime.
 }
