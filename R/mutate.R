@@ -307,8 +307,9 @@
 #'     exponent, and a computed one, uses the GPU's `pow()`, whose last bit
 #'     can differ from R's.
 #'   \item `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` give R's result
-#'     for exact powers of the base (`log10(1000)` is 3, `log2(8)` is 3, so
-#'     `floor(log10(x))` counts digits). For other values they are
+#'     for exact powers of the base, typed (`1e23`) or computed (`10^23`,
+#'     `1 / 10^5`): `log10(1000)` is 3 and `log2(2^29)` is 29, so
+#'     `floor(log10(x))` counts digits. For other values they are
 #'     `log(x) / log(base)` on the GPU, whose last bit can differ from R's.
 #'   \item `+`, `-`, `*`, `%%`, `%/%` keep integers: the result is an
 #'     integer when every input column and R literal involved is integer

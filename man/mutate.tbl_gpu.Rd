@@ -332,8 +332,9 @@ extended-precision result can differ in the last bit. Any other
 exponent, and a computed one, uses the GPU's \code{pow()}, whose last bit
 can differ from R's.
 \item \code{log10()}, \code{log2()}, \code{log(x, 10)} and \code{log(x, 2)} give R's result
-for exact powers of the base (\code{log10(1000)} is 3, \code{log2(8)} is 3, so
-\code{floor(log10(x))} counts digits). For other values they are
+for exact powers of the base, typed (\code{1e23}) or computed (\code{10^23},
+\code{1 / 10^5}): \code{log10(1000)} is 3 and \code{log2(2^29)} is 29, so
+\code{floor(log10(x))} counts digits. For other values they are
 \code{log(x) / log(base)} on the GPU, whose last bit can differ from R's.
 \item \code{+}, \code{-}, \code{*}, \code{\%\%}, \code{\%/\%} keep integers: the result is an
 integer when every input column and R literal involved is integer

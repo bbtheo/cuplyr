@@ -1,11 +1,13 @@
 # cuplyr (development version)
 
 * `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` now give base R's result for
-  every exact power of the base, in `mutate()`, `filter()` and the other verbs,
-  so `log10(1000)` is 3 and `floor(log10(x))` counts digits (the GPU gave
-  2.9999999999999996 for 8 of the powers `10^(0:22)` and 8 of `2^(0:60)`). Other
-  values are `log(x) / log(base)` as before, whose last bit can differ from R's
-  (#271).
+  every exact power of the base, whether typed (`1e23`) or computed (`10^23`,
+  `1 / 10^5`, `2^59`), in `mutate()`, `filter()` and the other verbs, so
+  `log10(1000)` is 3 and `floor(log10(x))` counts digits. The GPU was one bit
+  off for eight of the powers `10^(0:22)` (`log10(1000)` was
+  2.9999999999999996) and for `2^29`, `2^31`, `2^39`, `2^47`, `2^51`, `2^55`,
+  `2^58` and `2^59`. Other values are `log(x) / log(base)` as before, whose
+  last bit can differ from R's (#271).
 * `inner_join()`, `left_join()`, `right_join()` and `full_join()`: a
   `relationship` error and the many-to-many warning name the same `x` or `y`
   row as dplyr. For a `join_by()` with more than one condition from its first

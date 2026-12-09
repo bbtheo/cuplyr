@@ -7884,7 +7884,8 @@ ir_call_registry <- list(
         # or 2 (a plain double or integer literal), which are exact for the
         # powers of the base; any other constant base is log(x) / log(base)
         bv <- base_node$value
-        if (is.numeric(bv) && is.null(attributes(bv)) && !is.na(bv) &&
+        # (a name or a dim on the base changes nothing in R, only a class does)
+        if (is.numeric(bv) && !is.object(bv) && !is.na(bv) &&
               base_node$type %in% c("FLOAT64", "INT32") && (bv == 10 || bv == 2)) {
           return(ir_call(if (bv == 10) "log10" else "log2", list(args[[1]])))
         }

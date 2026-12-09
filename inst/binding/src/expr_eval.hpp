@@ -1125,6 +1125,10 @@ inline bool ast_expressible(Rcpp::List node, const eval_ctx& ctx) {
 
     // kind == "call"
     std::string op = Rcpp::as<std::string>(node["op"]);
+    // #271: log10()/log2() are their own kernels (apply_log_exact()), which
+    // build_ast() materializes and references like a column, so they never stop
+    // their ancestors from fusing.
+    if (op == "log10" || op == "log2") return true;
     cudf::ast::ast_operator dummy;
     if (!ast_op_from_name(op, dummy)) return false;
     // F42: a checked integer op is its own kernel (apply_checked_int()), which
@@ -2817,77 +2821,127 @@ inline cudf::strings::regex_flags r_regex_flags(bool dotall) {
 // powers of the base; log(x) / log(base) is often a bit off there (log10(1000)
 // is 2.9999999999999996), and the device's log2() is not exact either. So q =
 // log(x) / log(base) is kept (as before) and replaced by R's own answer where x
-// is exactly one of the doubles base^k: a table (v_k, r_k) with r_k = log10(v_k)
-// computed on the host by the same libm R uses, looked up by k = rint(q). A row
-// takes the table's value only when x == v_k, so a wrong index never gives a
-// wrong result; every other row is q. Base 10: v_k is what R parses from
-// "1e<k>" (R_strtod, which is not always the
-// correctly rounded value; k = -323..308); base 2: ldexp(1, k) (k = -1074..1023).
+// equals one of a table of candidate powers: v sorted ascending, r = log10(v) /
+// log2(v) computed on the host by the same libm R uses, so a row that takes r is
+// R's answer by construction, whichever candidate set is in v. x is looked up
+// with lower_bound(); a row takes r only when x EQUALS the gathered v exactly, so
+// an index that is out of range, NULLified or just the wrong neighbour (NaN, null
+// and huge needles included) can only mean "no hit" and the row keeps q.
+// Candidates, base 10, for each k: what R parses from "1e<k>" (R_strtod, not
+// always the correctly rounded value), R's own `10^k` (R_pow(10, k) and
+// R_pow_di(10, k): a double or an integer exponent) and `1 / 10^-k` for k < 0;
+// base 2: ldexp(1, k), k = -1074..1023 (exact, subnormals included). Only
+// positive finite values are kept. An INT32 x looks up an INT32 table of the
+// whole-number candidates, so no column is cast; a BOOL8 x is exact as q.
 // All libcudf calls; the table's device columns live for one call only.
+struct log_power_table {
+    // Each is the candidates ascending followed by R's log of each, so a table
+    // is one host-to-device copy: `pack` for a FLOAT64 x, `ipack` (the whole
+    // numbers in 1..INT_MAX among them) for an INT32 x.
+    std::vector<double> pack, ipack;
+};
+
+inline log_power_table build_log_power_table(bool base10) {
+    std::vector<double> cand;
+    if (base10) {
+        for (int k = -323; k <= 308; ++k) {
+            cand.push_back(R_strtod(("1e" + std::to_string(k)).c_str(), nullptr));
+            cand.push_back(R_pow(10.0, k));
+            cand.push_back(R_pow_di(10.0, k));
+            if (k < 0) {
+                cand.push_back(1.0 / R_pow(10.0, -k));
+                cand.push_back(1.0 / R_pow_di(10.0, -k));
+            }
+        }
+    } else {
+        for (int k = -1074; k <= 1023; ++k) cand.push_back(std::ldexp(1.0, k));
+    }
+    cand.erase(std::remove_if(cand.begin(), cand.end(),
+                              [](double d) { return !(d > 0.0 && std::isfinite(d)); }),
+               cand.end());
+    std::sort(cand.begin(), cand.end());
+    cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
+
+    std::vector<double> r, iv, ir;
+    for (double d : cand) r.push_back(base10 ? std::log10(d) : std::log2(d));
+    for (size_t i = 0; i < cand.size(); ++i) {
+        if (cand[i] >= 1.0 && cand[i] <= 2147483647.0 && cand[i] == std::floor(cand[i])) {
+            iv.push_back(cand[i]);
+            ir.push_back(r[i]);
+        }
+    }
+    log_power_table t;
+    t.pack = cand;
+    t.pack.insert(t.pack.end(), r.begin(), r.end());
+    t.ipack = iv;
+    t.ipack.insert(t.ipack.end(), ir.begin(), ir.end());
+    return t;
+}
+
 inline std::unique_ptr<cudf::column> apply_log_exact(bool base10, cudf::size_type x_idx,
                                                      eval_ctx& ctx) {
-    struct power_table {
-        std::vector<double> v, r;
-        int kmin;
-    };
-    auto build = [](bool b10) {
-        power_table t;
-        t.kmin = b10 ? -323 : -1074;
-        const int kmax = b10 ? 308 : 1023;
-        for (int k = t.kmin; k <= kmax; ++k) {
-            double v = b10 ? R_strtod(("1e" + std::to_string(k)).c_str(), nullptr)
-                           : std::ldexp(1.0, k);
-            t.v.push_back(v);
-            t.r.push_back(b10 ? std::log10(v) : std::log2(v));
-        }
-        return t;
-    };
-    static const power_table t10 = build(true);
-    static const power_table t2 = build(false);
-    const power_table& t = base10 ? t10 : t2;
-
-    cudf::column_view x_in = ctx.cols[x_idx];
-    // an INT32 or BOOL8 column is promoted to double, as in R
-    std::unique_ptr<cudf::column> x_cast;
-    if (x_in.type().id() != cudf::type_id::FLOAT64) {
-        x_cast = cudf::cast(x_in, cudf::data_type{cudf::type_id::FLOAT64});
-    }
-    cudf::column_view x = x_cast ? x_cast->view() : x_in;
-    if (x.size() == 0) return std::make_unique<cudf::column>(x);
-
+    static const log_power_table t10 = build_log_power_table(true);
+    static const log_power_table t2 = build_log_power_table(false);
+    const log_power_table& t = base10 ? t10 : t2;
     using AO = cudf::ast::ast_operator;
-    const cudf::table_view xtab({x});
     const double ln_b = std::log(base10 ? 10.0 : 2.0);  // R's log(10) / log(2)
-    auto q = [&] {
-        f64_ast a;
-        return cudf::compute_column(xtab, a.op2(AO::TRUE_DIV, a.op1(AO::LOG, a.col(0)), a.lit(ln_b)));
-    }();
 
-    // index of the nearest power; NaN, Inf and out-of-range values are NULLified
-    auto idx = [&] {
-        f64_ast a;
-        return cudf::compute_column(
-            cudf::table_view({q->view()}),
-            a.op1(AO::CAST_TO_INT64, a.op2(AO::SUB, a.op1(AO::RINT, a.col(0)), a.lit(t.kmin))));
-    }();
-    // a null x gives a null index: out of range, so no hit
-    std::unique_ptr<cudf::column> idx_filled;
-    if (idx->null_count() > 0) {
-        idx_filled = cudf::replace_nulls(idx->view(), cudf::numeric_scalar<int64_t>(-1));
+    cudf::column_view x = ctx.cols[x_idx];
+    if (x.size() == 0) return cudf::make_empty_column(cudf::data_type{cudf::type_id::FLOAT64});
+
+    // any type but FLOAT64, INT32 and BOOL8 is cast (nothing else reaches here)
+    std::unique_ptr<cudf::column> x_cast;
+    const cudf::type_id xt = x.type().id();
+    if (xt != cudf::type_id::FLOAT64 && xt != cudf::type_id::INT32 && xt != cudf::type_id::BOOL8) {
+        x_cast = cudf::cast(x, cudf::data_type{cudf::type_id::FLOAT64});
+        x = x_cast->view();
     }
-    cudf::column_view idx_v = idx_filled ? idx_filled->view() : idx->view();
-    auto vcol = numeric_to_gpu(Rcpp::NumericVector(t.v.begin(), t.v.end()));
-    auto rcol = numeric_to_gpu(Rcpp::NumericVector(t.r.begin(), t.r.end()));
-    auto g = cudf::gather(cudf::table_view({vcol->view(), rcol->view()}), idx_v,
-                          cudf::out_of_bounds_policy::NULLIFY);
-    auto gcols = g->release();
-    auto hit = [&] {
+    const bool x_is_f64 = x.type().id() == cudf::type_id::FLOAT64;
+    const bool x_is_i32 = x.type().id() == cudf::type_id::INT32;
+
+    // q = log(x) / log(base); an INT32 or BOOL8 x is promoted inside the tree
+    auto quotient = [&] {
         f64_ast a;
-        return cudf::compute_column(cudf::table_view({x, gcols[0]->view()}),
-                                    a.op2(AO::EQUAL, a.col(0), a.col(1)));
-    }();
-    // a null hit (null x, or no table row) takes q
-    return cudf::copy_if_else(gcols[1]->view(), q->view(), hit->view());
+        const auto& xd = x_is_f64 ? a.col(0) : a.op1(AO::CAST_TO_FLOAT64, a.col(0));
+        return cudf::compute_column(cudf::table_view({x}),
+                                    a.op2(AO::TRUE_DIV, a.op1(AO::LOG, xd), a.lit(ln_b)));
+    };
+    // log(1) = 0 and log(0) = -Inf: for a BOOL8 x the quotient is R's answer
+    if (!x_is_f64 && !x_is_i32) return quotient();
+
+    // one upload: the candidates, then R's answer for each
+    const auto& pack = x_is_f64 ? t.pack : t.ipack;
+    const cudf::size_type m = static_cast<cudf::size_type>(pack.size() / 2);
+    auto packed = numeric_to_gpu(Rcpp::NumericVector(pack.begin(), pack.end()));
+    auto halves = cudf::slice(packed->view(), std::vector<cudf::size_type>{0, m, m, 2 * m});
+    std::unique_ptr<cudf::column> v_int;
+    cudf::column_view v_col = halves[0];
+    if (x_is_i32) {
+        v_int = cudf::cast(halves[0], cudf::data_type{cudf::type_id::INT32});
+        v_col = v_int->view();
+    }
+    const cudf::column_view r_col = halves[1];
+
+    // idx in 0..m: the first candidate not below x (m: none, which NULLIFY nulls).
+    // Column by column the live set is idx (4 bytes a row), g_v (8, with a
+    // null mask) and hit; then g_r, hit and q; then the output: about 25 bytes
+    // a row besides x.
+    auto idx = cudf::lower_bound(cudf::table_view({v_col}), cudf::table_view({x}),
+                                 {cudf::order::ASCENDING}, {cudf::null_order::AFTER});
+    std::unique_ptr<cudf::column> hit;
+    {
+        auto g_v = cudf::gather(cudf::table_view({v_col}), idx->view(),
+                                cudf::out_of_bounds_policy::NULLIFY)->release();
+        f64_ast a;
+        // (x or g_v null: a null hit, and the row keeps q)
+        hit = cudf::compute_column(cudf::table_view({x, g_v[0]->view()}),
+                                   a.op2(AO::EQUAL, a.col(0), a.col(1)));
+    }
+    auto g_r = cudf::gather(cudf::table_view({r_col}), idx->view(),
+                            cudf::out_of_bounds_policy::NULLIFY)->release();
+    idx.reset();
+    auto q = quotient();
+    return cudf::copy_if_else(g_r[0]->view(), q->view(), hit->view());
 }
 
 inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ctx) {
