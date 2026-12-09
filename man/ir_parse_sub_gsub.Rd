@@ -7,7 +7,12 @@
 ir_parse_sub_gsub(expr, env, schema, fn_name)
 }
 \description{
-Same restrictions as \code{\link[=ir_parse_grepl]{ir_parse_grepl()}}: \code{pattern}/\code{replacement} must be
+Same restrictions as \code{\link[=ir_parse_grepl]{ir_parse_grepl()}}, with the sub()/gsub() rules of
+\code{\link[=regex_gpu_plan]{regex_gpu_plan()}} (\code{|}, groups, lazy quantifiers, patterns that match the
+empty string, \verb{\\\\b} in \code{gsub()} and back-references in the replacement
+go to the CPU; an empty \code{fixed = TRUE} pattern too, where dplyr raises
+an error). The node's arguments are \verb{(x, pattern, replacement, fixed, run_pattern, run_replacement)}: the first three as written, the last two
+what the GPU runs. \code{pattern}/\code{replacement} must be
 constant strings, \verb{ignore.case=}/\verb{perl=}/\verb{useBytes=} present at all
 falls back, \code{fixed=TRUE} routes to literal \code{replace()}
 (\code{strings/replace.hpp}) instead of \code{replace_re()}

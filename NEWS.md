@@ -1,5 +1,26 @@
 # cuplyr (development version)
 
+* `sub()` and `gsub()` with `\\1` to `\\9` in the replacement now return R's
+  strings: the call runs on the CPU with the usual fallback notice (the GPU
+  inserted the text `\1`). `\\\\` and the other escapes in the replacement follow
+  R on the GPU too (#265).
+* `grepl()`, `sub()` and `gsub()` give R's results for regular expressions, or
+  run on the CPU with the fallback notice. On the GPU: the POSIX classes
+  `[[:digit:]]`, `[[:xdigit:]]`, `[[:space:]]`, `[[:blank:]]` and `[[:cntrl:]]`
+  now match (they never did), `.` matches a newline, `$` matches only at the end
+  of the string, `\\d` is `0-9` only and `\\s` is R's whitespace set (not
+  U+00A0), a backslash inside `[...]` is a literal and `{,n}` means `{0,n}`.
+  On the CPU: the other POSIX classes (`[[:alpha:]]`, `[[:punct:]]`, ...), `\\<`
+  and `\\>`, back-references in the pattern, and in `sub()`/`gsub()` patterns
+  with `|` (R takes the longest alternative, the GPU the first), groups, lazy
+  quantifiers or an empty match (an empty pattern included), and `\\b` in
+  `gsub()`. A pattern R rejects now raises R's error when the verb is called,
+  on a lazy table too (the GPU raised libcudf's text at `collect()`). Patterns
+  libcudf cannot compile (a repeated group that can match the empty string, very
+  large repetition counts) no longer error or crash. `\\w`, `\\W`, `\\b` and `\\B`
+  keep the GPU's Unicode word set, which differs from R's on some non-ASCII
+  characters such as superscript digits; a follow-up issue tracks it. An empty
+  `fixed = TRUE` pattern in `sub()`/`gsub()` raises R's error (#266).
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
   `summarise()` skip work when the rows are already in the order they need, for

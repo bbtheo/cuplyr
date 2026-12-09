@@ -15,8 +15,11 @@ case-insensitive flag to map \code{ignore.case=TRUE} onto, and PCRE
 only simple ASCII patterns are expected to match R's regex results).
 \code{fixed=TRUE} routes to a literal substring search
 (\code{contains()}, \code{strings/find.hpp}) instead of regex (\code{contains_re()},
-\code{strings/contains.hpp}). The lowered node's 3rd argument is always a
-BOOL8 literal carrying \code{fixed}. Result is always non-NA: R's \code{grepl()}
+\code{strings/contains.hpp}). A regex is read by \code{\link[=regex_gpu_plan]{regex_gpu_plan()}} (R's TRE
+syntax, not cuDF's): a pattern it declines goes to the CPU with its
+reason (\code{fallback_cause()}). The node's arguments are \verb{(x, pattern, fixed, run_pattern)}: the pattern as written (what \code{explain()} prints), a BOOL8
+literal carrying \code{fixed}, and the pattern the GPU runs (the translation,
+or the pattern itself when \code{fixed}). Result is always non-NA: R's \code{grepl()}
 treats a \code{NA} element of \code{x} as \code{FALSE} (verified empirically), enforced
 by the C++ handler via \code{replace_nulls()} after the (null-propagating)
 cuDF call.
