@@ -134,6 +134,43 @@ test_that("exact powers across the whole double range equal base R", {
   }
 })
 
+test_that("a named base of 10 or 2 is exact too (base R ignores the name)", {
+  skip_if_no_gpu()
+  d <- p271_tens()
+  ten <- c(ten = 10)
+  cfg <- c(base = 10, other = 3)
+  two <- c(two = 2L)
+  twos <- p271_twos()
+  for (mode in names(p271_modes)) {
+    lazy <- p271_modes[[mode]]
+    got <- p271_native(collect(mutate(tbl_gpu(d, lazy = lazy),
+                                      a = log(x, ten), b = log(x, cfg["base"]))))
+    expect_identical(got$a, log10(d$x), info = mode)
+    expect_identical(got$b, log10(d$x), info = mode)
+    got2 <- p271_native(collect(mutate(tbl_gpu(twos, lazy = lazy), a = log(x, base = two))))
+    expect_identical(got2$a, log2(twos$x), info = mode)
+  }
+})
+
+test_that("powers computed with ^ or 1 / 10^k are exact too, not only parsed ones", {
+  skip_if_no_gpu()
+  k <- -30:30
+  x <- c(10^k, 10^as.double(k), 1 / 10^(1:30), 10^(23:308), 10^-(23:307), 2^(-60:60))
+  d <- data.frame(x = x)
+  want10 <- log10(x)
+  want2 <- log2(x)
+  for (mode in names(p271_modes)) {
+    got <- p271_native(collect(mutate(tbl_gpu(d, lazy = p271_modes[[mode]]),
+                                      a = log10(x), b = log(x, 10), f = log2(x),
+                                      digits = floor(log10(x)) + 1)))
+    expect_identical(got$a, want10, info = mode)
+    expect_identical(got$b, want10, info = mode)
+    expect_identical(got$digits, floor(want10) + 1, info = mode)
+    pow2 <- x %in% 2^(-60:60)
+    expect_identical(got$f[pow2], want2[pow2], info = mode)
+  }
+})
+
 test_that("0, negatives, NA, NaN, Inf and subnormal powers give base R's values", {
   skip_if_no_gpu()
   d <- data.frame(x = c(0, -0, -1, -Inf, Inf, NA, NaN, 1e-310, 2^-1074, 2^-1022,
@@ -266,11 +303,14 @@ test_that("log10() and log2() through across() and mutate_at() are exact", {
 test_that("log10() inside summarise(), arrange(), grouped mutate() and windows matches dplyr", {
   skip_if_no_gpu()
   tens <- p271_tens()
-  p271_both(tens, function(d) {
+  # every check here but arrange() of a computed key runs on the GPU
+  p271_native(p271_both(tens, function(d) {
     summarise(group_by(d, g), all_e = all(log10(x) == e), digits = sum(floor(log10(x))),
               top = max(log10(x)), n2 = sum(floor(log2(x))))
-  })
-  p271_both(tens, function(d) summarise(d, digits = sum(floor(log10(x))), hits = sum(log10(x) == e)))
+  }))
+  p271_native(p271_both(tens, function(d) {
+    summarise(d, digits = sum(floor(log10(x))), hits = sum(log10(x) == e))
+  }))
   near <- data.frame(x = c(999, 1000, 1001, 1e6, 999999, 1e9, 999999999, 100, 99))
   p271_both(near, function(d) arrange(d, floor(log10(x)), desc(x)))
   p271_both(near, function(d) arrange(d, desc(floor(log2(x))), x))
@@ -283,16 +323,16 @@ test_that("log10() inside summarise(), arrange(), grouped mutate() and windows m
     )))
     expect_identical(got$x, want, info = mode)
   }
-  p271_both(tens, function(d) {
+  p271_native(p271_both(tens, function(d) {
     mutate(group_by(d, g), l = log10(x), hit = l == e, fl = floor(log10(x)))
-  })
-  p271_both(tens, function(d) {
+  }))
+  p271_native(p271_both(tens, function(d) {
     mutate(group_by(d, g), prev_hit = dplyr::lag(log10(x)) == dplyr::lag(e),
            cs = cumsum(floor(log10(x))), rk = dplyr::min_rank(floor(log10(x))))
-  })
-  p271_both(tens, function(d) {
+  }))
+  p271_native(p271_both(tens, function(d) {
     mutate(d, cs = cumsum(floor(log10(x))), nxt = dplyr::lead(log10(x)) == dplyr::lead(e))
-  })
+  }))
 })
 
 test_that("log10() and log2() nested in larger expressions stay exact", {
@@ -363,6 +403,47 @@ test_that("a character or factor argument raises dplyr's error", {
       expect_identical(class(gpu), class(cpu), info = mode)
       expect_identical(conditionMessage(gpu$parent %||% gpu), conditionMessage(cpu$parent %||% cpu),
                        info = mode)
+    }
+  }
+})
+
+test_that("log10() and log2() hold at most four double columns of GPU memory", {
+  skip_if_no_gpu()
+  # The quotient alone allocated one output column. The exact route needs a few
+  # temporaries, but not one live column per step: at most four FLOAT64 columns
+  # of x's size at once (round()'s budget), whatever x's type and NAs.
+  n <- 1e6
+  slack <- 1024^2  # the power table, null masks and cudf's small scratch
+  set.seed(2711)
+  x_na <- runif(n, 0, 1e6)
+  x_na[sample.int(n, n / 10)] <- NA
+  inputs <- list(
+    double = data.frame(x = runif(n, 0, 1e6)),
+    double_na = data.frame(x = x_na),
+    integer = data.frame(x = sample.int(1e6L, n, replace = TRUE))
+  )
+  measure <- function(g, pipeline) {
+    run <- function() {
+      res <- pipeline(g)
+      if (identical(.subset2(g, "exec_mode"), "lazy")) res <- compute(res)
+      gpu_sync()
+      res
+    }
+    invisible(run())  # first-use state is not counted
+    gc(verbose = FALSE)
+    tr <- gpu_alloc_tracking(run())
+    tr$peak_bytes
+  }
+  for (nm in names(inputs)) {
+    for (lazy in c(FALSE, TRUE)) {
+      g <- tbl_gpu(inputs[[nm]], lazy = lazy)
+      for (fn in c("log10", "log2")) {
+        e <- rlang::call2(fn, rlang::sym("x"))
+        peak <- measure(g, function(t) mutate(t, y = !!e))
+        expect_gt(peak, 0)  # the measurement saw the work
+        expect_lte(peak, 4 * 8 * n + slack,
+                   label = sprintf("peak bytes of %s(x), %s x, lazy = %s", fn, nm, lazy))
+      }
     }
   }
 })
