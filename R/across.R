@@ -83,63 +83,19 @@ is_lambda_expr <- function(expr) {
   is.call(expr) && identical(expr[[1]], as.name("function"))
 }
 
-# `as.call(list)` rebuilds a call without its attributes. A formula object
-# spliced into a call (`!!!helper()`) is a `~` call with a `class` and an
-# `.Environment`: losing them turns it into a formula "written in the call",
-# which the parser then reads in the wrong environment (#270). The walkers
-# below rebuild every call they pass through, so each puts the original's
-# attributes back. Like dplyr's expr_substitute(), the `.x`/`.`/formal
-# substitutions enter a two-sided formula but not a closed call (see
-# is_closed_lambda_call()), so a quosure there keeps its own meaning.
+# `as.call(list)` rebuilds a call without its attributes. A two-sided formula
+# object spliced into a call (`!!!helper()`) is a `~` call with a `class` and
+# an `.Environment`: losing them turns it into a formula "written in the
+# call", which the parser then reads in the wrong environment (#270). The
+# walkers below rebuild every call they pass through, so they put such a
+# formula's attributes back. Any other call, a quosure included, is rebuilt
+# bare as before.
 # @keywords internal
 call_with_attrs_of <- function(new, old) {
-  attrs <- attributes(old)
-  if (!is.null(attrs)) {
-    attributes(new) <- attrs
+  if (inherits(old, "formula") && !inherits(old, "quosure") && length(old) == 3L) {
+    attributes(new) <- attributes(old)
   }
   new
-}
-
-# TRUE for a call dplyr's node_walk_replace() (R/utils.R) does not enter when
-# it substitutes a lambda's argument: a `function` call or a `~` call that is
-# not a two-sided formula, i.e. a one-sided formula or a quosure (an injected
-# `{{ k }}` / `!!q`). Their symbols keep their own meaning: a quosure's are
-# looked up from its environment, a nested lambda's `.x` is its own.
-# @keywords internal
-is_closed_lambda_call <- function(expr) {
-  is.call(expr) && (identical(expr[[1]], as.name("function")) ||
-                      (identical(expr[[1]], as.name("~")) && length(expr) != 3L))
-}
-
-# TRUE iff a closed call (is_closed_lambda_call()) anywhere in `expr` names
-# one of `syms`, the arguments an inlined lambda binds. dplyr leaves those
-# names unsubstituted there, so the inlined body would mean something other
-# than the lambda's argument (a quosure's `.x` is dplyr's "object not found"
-# error; a nested `function(y) x` reads a column or the caller's `x`): the
-# expansion hands the whole call to dplyr instead, and this records why.
-# @keywords internal
-lambda_arg_in_closed_call <- function(expr, syms) {
-  if (!any(syms %in% all.names(expr))) {
-    return(FALSE)
-  }
-  walk <- function(e) {
-    if (rlang::is_missing(e) || !is.call(e)) {
-      return(FALSE)
-    }
-    if (is_closed_lambda_call(e)) {
-      return(any(syms %in% all.names(e)))
-    }
-    for (part in as.list(e)) {
-      if (!rlang::is_missing(part) && walk(part)) return(TRUE)
-    }
-    FALSE
-  }
-  hit <- walk(expr)
-  if (hit) {
-    fallback_cause(paste0("the lambda's argument is named inside a quosure or a nested lambda, ",
-                          "where dplyr does not replace it with the column: dplyr evaluates the call."))
-  }
-  hit
 }
 
 # Recursively substitute every bare `.x`/`.` symbol in `expr` with
@@ -153,11 +109,7 @@ lambda_arg_in_closed_call <- function(expr, syms) {
 # handle silently) -- but since that invariant is enforced by the caller,
 # this function just recurses uniformly; there is nothing further to guard.
 #
-# `.x`/`.` are not replaced inside a closed call (is_closed_lambda_call(): a
-# quosure, a one-sided `~`, a `function`), as in dplyr; `cur_column()` is.
-#
-# @param expr A language object (already quote()/expr()'d); quosures nested
-#   in it are walked for `cur_column()` only
+# @param expr A language object (already quote()/expr()'d, never a quosure)
 # @param replacement A symbol (or literal) to substitute `.x`/`.` with
 # @param col_name Character scalar, this column's name (for `cur_column()`)
 # @return `expr` with every substitution applied
@@ -184,9 +136,6 @@ substitute_across_placeholders <- function(expr, replacement, col_name, subst_do
   if (is.call(expr)) {
     if (identical(call_head_name(expr), "cur_column") && length(expr) == 1) {
       return(col_name)
-    }
-    if (is_closed_lambda_call(expr)) {
-      subst_dot <- FALSE
     }
     parts <- as.list(expr)
     parts <- lapply(parts, substitute_across_placeholders,
@@ -1088,8 +1037,7 @@ across_value_spec <- function(value, fn_expr, env, scope, extra_args) {
       return(NULL)
     }
     rhs <- value[[2]]
-    if (across_free_vars_hit_data(set_diff(all.vars(rhs), c(".x", ".")), scope) ||
-        lambda_arg_in_closed_call(rhs, c(".x", "."))) {
+    if (across_free_vars_hit_data(set_diff(all.vars(rhs), c(".x", ".")), scope)) {
       return(NULL)
     }
     # (a head in the value's own environment can be a function of the user's
@@ -1135,8 +1083,7 @@ across_value_spec <- function(value, fn_expr, env, scope, extra_args) {
     return(NULL)
   }
   formal <- names(fmls)[1]
-  if (across_free_vars_hit_data(set_diff(all.vars(body_expr), formal), scope) ||
-      lambda_arg_in_closed_call(body_expr, formal)) {
+  if (across_free_vars_hit_data(set_diff(all.vars(body_expr), formal), scope)) {
     return(NULL)
   }
   if (ir_shadow_hit(body_expr, environment(value))) {
@@ -1160,8 +1107,7 @@ parse_single_fn <- function(fn_expr, env, scope, extra_args = list()) {
   }
   if (!inherits(fn_expr, "formula")) {
     if (is_formula_expr(fn_expr)) {
-      if (length(extra_args) > 0 || !across_formula_inlinable(fn_expr) ||
-          lambda_arg_in_closed_call(fn_expr[[2]], c(".x", "."))) {
+      if (length(extra_args) > 0 || !across_formula_inlinable(fn_expr)) {
         return(NULL)
       }
       return(make_fn_spec(NULL, across_formula_build(fn_expr[[2]]), env = env))
@@ -1170,8 +1116,7 @@ parse_single_fn <- function(fn_expr, env, scope, extra_args = list()) {
       formals_pairlist <- fn_expr[[2]]
       body_expr <- fn_expr[[3]]
       if (length(extra_args) > 0 || length(formals_pairlist) != 1 ||
-          "return" %in% all.names(body_expr) ||
-          lambda_arg_in_closed_call(body_expr, names(formals_pairlist)[1])) {
+          "return" %in% all.names(body_expr)) {
         return(NULL)
       }
       return(make_fn_spec(NULL, across_lambda_build(names(formals_pairlist)[1], body_expr), env = env))
@@ -1311,8 +1256,7 @@ across_extra_args <- function(args, env, scope) {
 # Recursively substitute every bare occurrence of symbol named `sym_name`
 # with `replacement` -- used for a lambda's own (arbitrarily-named) formal
 # parameter, distinct from substitute_across_placeholders()'s fixed `.x`/
-# `.`/`cur_column()` handling. Like dplyr, it does not enter a closed call
-# (is_closed_lambda_call()).
+# `.`/`cur_column()` handling.
 # @keywords internal
 substitute_symbol <- function(expr, sym_name, replacement) {
   if (rlang::is_missing(expr)) {
@@ -1322,9 +1266,6 @@ substitute_symbol <- function(expr, sym_name, replacement) {
     if (identical(as.character(expr), sym_name)) {
       return(replacement)
     }
-    return(expr)
-  }
-  if (is_closed_lambda_call(expr)) {
     return(expr)
   }
   if (is.call(expr)) {
