@@ -47,12 +47,40 @@ test_that("a zero-level ordered factor against an ordered factor with levels", {
   p269b_native(none, function(t) bind_rows(t, p269b_y(t, none)))
 })
 
+test_that("ordered factors: same levels in another order, and factor next to ordered", {
+  skip_if_no_gpu()
+  ab <- tibble::tibble(f = factor(c("a", "b"), levels = c("a", "b"), ordered = TRUE))
+  ba <- tibble::tibble(f = factor("a", levels = c("b", "a"), ordered = TRUE))
+  plain <- tibble::tibble(f = factor("a"))
+  plain_none <- tibble::tibble(f = factor(NA))
+  ord_a <- tibble::tibble(f = factor("a", ordered = TRUE))
+  pairs <- list(list(ab, ba), list(plain, ord_a), list(ord_a, plain), list(plain_none, ord_a))
+  for (k in seq_along(pairs)) {
+    x <- pairs[[k]][[1]]
+    y <- pairs[[k]][[2]]
+    expect_error(dplyr::bind_rows(x, y), class = "vctrs_error_incompatible_type")
+    for (lazy in c(FALSE, TRUE)) {
+      expect_error(
+        bind_rows(tbl_gpu(x, lazy = lazy), tbl_gpu(y, lazy = lazy)),
+        class = "vctrs_error_incompatible_type",
+        info = sprintf("pair %d, lazy = %s", k, lazy)
+      )
+    }
+  }
+  # same ordered levels: one common type
+  p269b_native(ab, function(t) bind_rows(t, p269b_y(t, ab)))
+})
+
 test_that("a zero-row zero-level factor", {
   skip_if_no_gpu()
   empty <- tibble::tibble(f = factor(), x = integer())
   p269b_native(empty, function(t) bind_rows(t, p269b_y(t, p269b_a())))
   p269b_native(p269b_a(), function(t) bind_rows(t, p269b_y(t, empty)))
   p269b_native(empty, function(t) bind_rows(t, p269b_y(t, p269b_none())))
+  # a zero-row factor with levels is remapped too (an empty code column)
+  empty_xy <- tibble::tibble(f = factor(character(), levels = c("x", "y")), x = integer())
+  p269b_native(empty_xy, function(t) bind_rows(t, p269b_y(t, p269b_a())))
+  p269b_native(p269b_a(), function(t) bind_rows(t, p269b_y(t, empty_xy)))
 })
 
 test_that("a zero-level factor column next to a missing column", {

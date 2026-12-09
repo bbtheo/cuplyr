@@ -76,6 +76,33 @@ test_that("bind_rows() and union_all() map a code past the levels to NA", {
   }
 })
 
+test_that("group_trim() maps a code outside the levels to NA and keeps the valid ones", {
+  skip_if_no_gpu()
+  # group_trim() builds its own map from the codes it sees (R/group-by.R); a
+  # code outside the levels must neither relabel valid rows nor add a level.
+  cases <- list(
+    list(codes = c(0L, 1L, 2L, 7L, -3L, NA), levels = c("a", "b"),
+         f = factor(c(NA, "a", "b", NA, NA, NA), levels = c("a", "b")), groups = 3L),
+    list(codes = c(1L, 7L, NA, 2L), levels = c("a", "b"),
+         f = factor(c("a", NA, NA, "b"), levels = c("a", "b")), groups = 3L),
+    list(codes = c(3L, 9L, NA, 3L), levels = c("a", "b", "c"),
+         f = factor(c("c", NA, NA, "c"), levels = "c"), groups = 2L)
+  )
+  for (k in seq_along(cases)) {
+    cs <- cases[[k]]
+    df <- tibble::tibble(f = structure(cs$codes, levels = cs$levels, class = "factor"),
+                         x = seq_along(cs$codes))
+    for (lazy in c(FALSE, TRUE)) {
+      for (drop in c(TRUE, FALSE)) {
+        res <- group_trim(group_by(tbl_gpu(df, lazy = lazy), f, .drop = drop))
+        info <- sprintf("case %d, lazy = %s, .drop = %s", k, lazy, drop)
+        expect_identical(collect(ungroup(res))$f, cs$f, info = info)
+        expect_identical(dplyr::n_groups(res), cs$groups, info = info)
+      }
+    }
+  }
+})
+
 test_that("the GPU session still works after the remaps above", {
   skip_if_no_gpu()
   expect_equal(collect(tbl_gpu(data.frame(x = 1:3)))$x, 1:3)

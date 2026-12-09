@@ -57,6 +57,26 @@ test_that("a zero-level ordered factor against an ordered factor with levels", {
   }
 })
 
+test_that("ordered factors: same levels in another order, and factor next to ordered", {
+  skip_if_no_gpu()
+  ab <- tibble::tibble(f = factor(c("a", "b"), levels = c("a", "b"), ordered = TRUE))
+  ba <- tibble::tibble(f = factor("a", levels = c("b", "a"), ordered = TRUE))
+  plain <- tibble::tibble(f = factor("a"))
+  ord_a <- tibble::tibble(f = factor("a", ordered = TRUE))
+  pairs <- list(list(ab, ba), list(plain, ord_a), list(ord_a, plain))
+  for (k in seq_along(pairs)) {
+    x <- pairs[[k]][[1]]
+    y <- pairs[[k]][[2]]
+    for (fn in c(p269s_ops, setequal = dplyr::setequal)) {
+      expect_error(fn(x, y), "not compatible")
+      for (lazy in c(FALSE, TRUE)) {
+        expect_error(fn(tbl_gpu(x, lazy = lazy), tbl_gpu(y, lazy = lazy)), "not compatible",
+                     info = sprintf("pair %d, lazy = %s", k, lazy))
+      }
+    }
+  }
+})
+
 for (op in names(p269s_ops)) {
   local({
     op_name <- op
