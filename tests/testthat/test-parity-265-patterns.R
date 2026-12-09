@@ -185,6 +185,21 @@ test_that("escapes R reads as literals but the GPU would not run on the CPU", {
   p265p_case("a{,2}b", where_grepl = "gpu", where_sub = "gpu")
 })
 
+test_that("counted repetitions of negated classes run on the CPU (R's result depends on other rows)", {
+  skip_if_no_gpu()
+  # TRE switches to its wide-character matcher when any element is non-ASCII,
+  # and that matcher answers "\\S{2}" differently: the result for "a b" depends
+  # on whether the column (or the group) holds an accented letter
+  dw <- data.frame(s = c("a b", "a\n", "ab", " 1", "\u00e9", "x y"), g = c(1L, 1L, 1L, 2L, 2L, 2L))
+  for (p in c("\\S{2}", "\\D{2}", "\\W{2}", "[^[:space:]]{2}", "(\\S){2}")) {
+    info <- encodeString(p, quote = '"')
+    p265p_same(df = dw, function(t) mutate(t, y = grepl(!!p, s), z = sub(!!p, "<>", s)), info = info)
+    p265p_same(df = dw, function(t) t |> group_by(g) |> mutate(y = grepl(!!p, s)), info = info)
+    p265p_same(df = dw, function(t) filter(t, grepl(!!p, s)), info = info)
+    p265p_expect_ran(df = dw, function(t) mutate(t, y = grepl(!!p, s)), "cpu", info = info)
+  }
+})
+
 test_that("\\<, \\> and back-references in the pattern run on the CPU", {
   skip_if_no_gpu()
   for (p in c("\\<cat", "the\\>", "\\<c", "(a)\\1", "([a-z])\\1", "(.)(.)\\2\\1")) {

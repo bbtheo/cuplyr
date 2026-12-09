@@ -119,6 +119,21 @@ test_that("patterns that would break cuDF never reach it", {
   p265s_expect_ok("a{255}")
 })
 
+test_that("counted repetitions of negated classes run on the CPU", {
+  skip_if_no_gpu()
+  # R's TRE gives a row a different answer when another element of the vector
+  # is non-ASCII: grepl("\\S{2}", c("a b", "\u00e9"))[1] is TRUE, alone FALSE
+  for (fn in c("grepl", "sub", "gsub")) {
+    for (p in c("\\S{2}", "\\S{2,}", "x\\S{1,3}", "\\D{2}", "\\W{2}", "[^[:space:]]{2}",
+                "[^[:digit:]x]{2}", "(\\S){2}", "(a\\S){1,2}b")) {
+      p265s_expect_cpu(p, fn)
+    }
+    for (p in c("\\S+", "[^ ]{2}", "\\w{2}", "\\s{2}", "[^ab]{2,}")) {
+      p265s_expect_ok(p, fn)
+    }
+  }
+})
+
 # --- seeded differential tests ------------------------------------------------
 
 p265s_strings <- function() {
@@ -134,6 +149,10 @@ p265s_strings <- function() {
 p265s_atoms <- c("a", "b", ".", "[ab]", "[^a]", "\\w", "\\s", "\\d", "[[:digit:]]",
                  "[[:space:]]", " ", "\\S", "\\D")
 p265s_quants <- c("", "?", "*", "+", "{1,2}", "{2}", "{2,}")
+# A counted repetition of these depends on the other rows in R (see "counted
+# repetitions of negated classes" above), so it runs on the CPU: the generators
+# leave it out.
+p265s_counted_cpu <- function(atoms, quants) any(atoms %in% c("\\S", "\\D") & startsWith(quants, "{"))
 
 # Greedy single-character sequences with anchors: the sub()/gsub() class that
 # must stay on the GPU. At least one atom is required, so none matches "".
@@ -143,7 +162,9 @@ p265s_gen_sub <- function(n) {
     k <- sample(1:4, 1)
     q <- sample(p265s_quants, k, replace = TRUE)
     if (all(q %in% c("?", "*"))) next
-    p <- paste0(sample(p265s_atoms, k, replace = TRUE), q, collapse = "")
+    a <- sample(p265s_atoms, k, replace = TRUE)
+    if (p265s_counted_cpu(a, q)) next
+    p <- paste0(a, q, collapse = "")
     if (runif(1) < 0.25) p <- paste0("^", p)
     if (runif(1) < 0.25) p <- paste0(p, "$")
     out <- unique(c(out, p))
@@ -155,18 +176,24 @@ p265s_gen_sub <- function(n) {
 # body and every alternative needs at least one character.
 p265s_gen_grepl <- function(n) {
   seq1 <- function() {
-    k <- sample(1:3, 1)
-    q <- sample(p265s_quants, k, replace = TRUE)
-    q[sample(k, 1)] <- sample(c("", "+", "{1,2}"), 1)
+    repeat {
+      k <- sample(1:3, 1)
+      q <- sample(p265s_quants, k, replace = TRUE)
+      q[sample(k, 1)] <- sample(c("", "+", "{1,2}"), 1)
+      a <- sample(p265s_atoms, k, replace = TRUE)
+      if (!p265s_counted_cpu(a, q)) break
+    }
     lazy <- q != "" & runif(k) < 0.3
     q[lazy] <- paste0(q[lazy], "?")
-    paste0(sample(p265s_atoms, k, replace = TRUE), q, collapse = "")
+    paste0(a, q, collapse = "")
   }
   out <- character(0)
   while (length(out) < n) {
     body <- seq1()
     if (runif(1) < 0.4) body <- paste0(body, "|", seq1())
-    p <- if (runif(1) < 0.5) paste0("(", body, ")", sample(c("", "?", "*", "+", "{1,2}"), 1)) else body
+    gq <- sample(c("", "?", "*", "+", "{1,2}"), 1)
+    if (gq == "{1,2}" && grepl("\\\\[SD]", body)) gq <- "+"
+    p <- if (runif(1) < 0.5) paste0("(", body, ")", gq) else body
     if (runif(1) < 0.5) p <- paste0(seq1(), p)
     if (runif(1) < 0.2) p <- paste0("^", p)
     if (runif(1) < 0.2) p <- paste0(p, "$")
