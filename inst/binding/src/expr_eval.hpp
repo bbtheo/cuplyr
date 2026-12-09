@@ -677,7 +677,7 @@ inline cudf::data_type resolve_static_type(Rcpp::List node, const eval_ctx& ctx)
     if (bool_ops.count(op)) return cudf::data_type{cudf::type_id::BOOL8};
 
     static const std::set<std::string> float_ops = {
-        "/", "^", "sqrt", "log", "exp", "floor", "ceil", "sin", "cos", "tan"
+        "/", "^", "sqrt", "log", "log2", "log10", "exp", "floor", "ceil", "sin", "cos", "tan"
     };
     if (float_ops.count(op)) return cudf::data_type{cudf::type_id::FLOAT64};
 
@@ -2813,6 +2813,83 @@ inline cudf::strings::regex_flags r_regex_flags(bool dotall) {
     return dotall ? cudf::strings::regex_flags::DOTALL : cudf::strings::regex_flags::DEFAULT;
 }
 
+// #271: log10() / log2(). R calls the C library's log10()/log2(), exact at the
+// powers of the base; log(x) / log(base) is often a bit off there (log10(1000)
+// is 2.9999999999999996), and the device's log2() is not exact either. So q =
+// log(x) / log(base) is kept (as before) and replaced by R's own answer where x
+// is exactly one of the doubles base^k: a table (v_k, r_k) with r_k = log10(v_k)
+// computed on the host by the same libm R uses, looked up by k = rint(q). A row
+// takes the table's value only when x == v_k, so a wrong index never gives a
+// wrong result; every other row is q. Base 10: v_k is what R parses from
+// "1e<k>" (R_strtod, which is not always the
+// correctly rounded value; k = -323..308); base 2: ldexp(1, k) (k = -1074..1023).
+// All libcudf calls; the table's device columns live for one call only.
+inline std::unique_ptr<cudf::column> apply_log_exact(bool base10, cudf::size_type x_idx,
+                                                     eval_ctx& ctx) {
+    struct power_table {
+        std::vector<double> v, r;
+        int kmin;
+    };
+    auto build = [](bool b10) {
+        power_table t;
+        t.kmin = b10 ? -323 : -1074;
+        const int kmax = b10 ? 308 : 1023;
+        for (int k = t.kmin; k <= kmax; ++k) {
+            double v = b10 ? R_strtod(("1e" + std::to_string(k)).c_str(), nullptr)
+                           : std::ldexp(1.0, k);
+            t.v.push_back(v);
+            t.r.push_back(b10 ? std::log10(v) : std::log2(v));
+        }
+        return t;
+    };
+    static const power_table t10 = build(true);
+    static const power_table t2 = build(false);
+    const power_table& t = base10 ? t10 : t2;
+
+    cudf::column_view x_in = ctx.cols[x_idx];
+    // an INT32 or BOOL8 column is promoted to double, as in R
+    std::unique_ptr<cudf::column> x_cast;
+    if (x_in.type().id() != cudf::type_id::FLOAT64) {
+        x_cast = cudf::cast(x_in, cudf::data_type{cudf::type_id::FLOAT64});
+    }
+    cudf::column_view x = x_cast ? x_cast->view() : x_in;
+    if (x.size() == 0) return std::make_unique<cudf::column>(x);
+
+    using AO = cudf::ast::ast_operator;
+    const cudf::table_view xtab({x});
+    const double ln_b = std::log(base10 ? 10.0 : 2.0);  // R's log(10) / log(2)
+    auto q = [&] {
+        f64_ast a;
+        return cudf::compute_column(xtab, a.op2(AO::TRUE_DIV, a.op1(AO::LOG, a.col(0)), a.lit(ln_b)));
+    }();
+
+    // index of the nearest power; NaN, Inf and out-of-range values are NULLified
+    auto idx = [&] {
+        f64_ast a;
+        return cudf::compute_column(
+            cudf::table_view({q->view()}),
+            a.op1(AO::CAST_TO_INT64, a.op2(AO::SUB, a.op1(AO::RINT, a.col(0)), a.lit(t.kmin))));
+    }();
+    // a null x gives a null index: out of range, so no hit
+    std::unique_ptr<cudf::column> idx_filled;
+    if (idx->null_count() > 0) {
+        idx_filled = cudf::replace_nulls(idx->view(), cudf::numeric_scalar<int64_t>(-1));
+    }
+    cudf::column_view idx_v = idx_filled ? idx_filled->view() : idx->view();
+    auto vcol = numeric_to_gpu(Rcpp::NumericVector(t.v.begin(), t.v.end()));
+    auto rcol = numeric_to_gpu(Rcpp::NumericVector(t.r.begin(), t.r.end()));
+    auto g = cudf::gather(cudf::table_view({vcol->view(), rcol->view()}), idx_v,
+                          cudf::out_of_bounds_policy::NULLIFY);
+    auto gcols = g->release();
+    auto hit = [&] {
+        f64_ast a;
+        return cudf::compute_column(cudf::table_view({x, gcols[0]->view()}),
+                                    a.op2(AO::EQUAL, a.col(0), a.col(1)));
+    }();
+    // a null hit (null x, or no table row) takes q
+    return cudf::copy_if_else(gcols[1]->view(), q->view(), hit->view());
+}
+
 inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ctx) {
     std::string op = Rcpp::as<std::string>(node["op"]);
     Rcpp::List args = node["args"];
@@ -3086,6 +3163,12 @@ inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ct
             result = cudf::copy_if_else(*s, result->view(), missing->view());
         }
         return result;
+    }
+
+    // ---- log10(x) / log2(x) (#271): log(x) / log(base), R's own answer at the
+    // exact powers of the base ----
+    if (op == "log10" || op == "log2") {
+        return apply_log_exact(op == "log10", materialize(args[0], ctx), ctx);
     }
 
     // ---- round(x) / round(x, digits): R's fround() (F67) ----

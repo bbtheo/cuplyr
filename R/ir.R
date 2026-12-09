@@ -5766,8 +5766,8 @@ ir_check_tz_rules <- function(ir, schema) {
 #     `lower` spec: list(ast_op = "<ENUM>") for an AST-native op (T2 looks
 #     the enum name up directly), or list(handler = "<name>") for a
 #     non-AST cuDF call (T2 adds one case in apply_handler()). `lower` is
-#     NULL for ops that are always fully desugared at parse time (between,
-#     log2, log10) and therefore never survive to reach lowering under
+#     NULL for ops that are always fully desugared at parse time (between)
+#     and therefore never survive to reach lowering under
 #     their own op name.
 #   C++ side: nothing for ast_op entries; one apply_handler() case for
 #     handler entries.
@@ -6547,7 +6547,7 @@ ir_native_arg_types <- local({
 # argument is a STRING.
 ir_native_arg_op_names <- names(ir_native_arg_types)
 ir_string_math_ops <- c("sqrt", "log", "exp", "abs", "floor", "ceil", "sin", "cos", "tan",
-                        "+", "-", "*", "/", "^", "%%", "%/%")
+                        "+", "-", "*", "/", "^", "%%", "%/%", "log2", "log10")
 ir_string_checked_ops <- c("==", "!=", "<", "<=", ">", ">=", "%in%", ir_string_math_ops)
 
 # Ops whose STRING argument is native only under a byte-order collation: the
@@ -7880,6 +7880,14 @@ ir_call_registry <- list(
             is.null(base_node$value) || length(base_node$value) != 1) {
           return(NULL)  # non-constant base: unsupported, fall back
         }
+        # R's logbase() calls the C library's log10()/log2() for a base of 10
+        # or 2 (a plain double or integer literal), which are exact for the
+        # powers of the base; any other constant base is log(x) / log(base)
+        bv <- base_node$value
+        if (is.numeric(bv) && is.null(attributes(bv)) && !is.na(bv) &&
+              base_node$type %in% c("FLOAT64", "INT32") && (bv == 10 || bv == 2)) {
+          return(ir_call(if (bv == 10) "log10" else "log2", list(args[[1]])))
+        }
         return(ir_call("/", list(
           ir_call("log", list(args[[1]])),
           ir_lit_from_r(log(base_node$value))
@@ -7890,22 +7898,10 @@ ir_call_registry <- list(
     type = type_float64,
     lower = list(ast_op = "LOG")
   ),
-  "log2" = list(
-    arity = 1L,
-    parse = function(args, schema) {
-      ir_call("/", list(ir_call("log", args), ir_lit_from_r(log(2))))
-    },
-    type = type_float64,
-    lower = NULL  # always desugared at parse time
-  ),
-  "log10" = list(
-    arity = 1L,
-    parse = function(args, schema) {
-      ir_call("/", list(ir_call("log", args), ir_lit_from_r(log(10))))
-    },
-    type = type_float64,
-    lower = NULL  # always desugared at parse time
-  ),
+  # log2()/log10(): log(x) / log(base), replaced by R's own answer where x is
+  # an exact power of the base (apply_log_exact())
+  "log2" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(handler = "log2")),
+  "log10" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(handler = "log10")),
 
   "exp" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(ast_op = "EXP")),
   "abs" = list(arity = 1L, parse = ir_parse_bool8_cast("abs", "cast_int32"), type = type_abs,
@@ -8051,7 +8047,7 @@ ir_call_registry <- list(
 
   # `near(x, y, tol = .Machine$double.eps^0.5)`: verified against dplyr's
   # own source (`dplyr::near()`) -- `abs(x - y) < tol`, nothing more. Always
-  # desugared at parse time (like `between`/`log2`/`log10` above), so "near"
+  # desugared at parse time (like `between` above), so "near"
   # never reaches lowering under its own op name.
   "near" = list(
     arity = NA_integer_,
@@ -8210,7 +8206,7 @@ ir_call_registry <- list(
                 lower = NULL, window = list(kind = "agg")),
 
   # --- Phase 5: pure parse-time desugars that happen to produce window IR
-  # (window = NULL / lower = NULL, exactly like "between"/"log2"/"near"
+  # (window = NULL / lower = NULL, exactly like "between"/"near"
   # above -- these op names never survive to appear in a finished tree
   # under their own name, only the window-class calls their `parse` hooks
   # build do) ---

@@ -331,6 +331,10 @@ value of a literal exponent of 0, 1 or 2 equals R's. \code{x^0.5} is
 extended-precision result can differ in the last bit. Any other
 exponent, and a computed one, uses the GPU's \code{pow()}, whose last bit
 can differ from R's.
+\item \code{log10()}, \code{log2()}, \code{log(x, 10)} and \code{log(x, 2)} give R's result
+for exact powers of the base (\code{log10(1000)} is 3, \code{log2(8)} is 3, so
+\code{floor(log10(x))} counts digits). For other values they are
+\code{log(x) / log(base)} on the GPU, whose last bit can differ from R's.
 \item \code{+}, \code{-}, \code{*}, \code{\%\%}, \code{\%/\%} keep integers: the result is an
 integer when every input column and R literal involved is integer
 or logical (\code{TRUE + TRUE} is \code{2L}, as in R). Like R, an

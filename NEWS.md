@@ -1,5 +1,11 @@
 # cuplyr (development version)
 
+* `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` now give base R's result for
+  every exact power of the base, in `mutate()`, `filter()` and the other verbs,
+  so `log10(1000)` is 3 and `floor(log10(x))` counts digits (the GPU gave
+  2.9999999999999996 for 8 of the powers `10^(0:22)` and 8 of `2^(0:60)`). Other
+  values are `log(x) / log(base)` as before, whose last bit can differ from R's
+  (#271).
 * `bind_rows()` and the set operations (`union()`, `union_all()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) on a factor with no levels, such as
   `factor(NA)`, next to a factor with levels no longer fail with a CUDA
