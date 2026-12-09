@@ -4,13 +4,21 @@
   is the one dplyr names: x rows are visited in order, and the `y` row is the
   first one an earlier `x` row already matched, in `y`'s key order. A
   `relationship = "one-to-one"` error names the `x` row when it comes at or
-  before that point. This covers equi, non-equi and rolling joins, and the
-  extra work runs only when a relationship or the warning needs the row (#263).
+  before that point. This holds for equi joins, rolling joins and non-equi
+  joins with one inequality next to equalities written before it. For a
+  `join_by()` that dplyr orders in several nesting containers (`between()`,
+  `overlaps()`, an inequality written before an equality), the GPU finds the
+  violation and dplyr itself names the row, from the key columns of both
+  inputs. The extra work runs only when a relationship or the warning needs
+  the row (#263).
 * `sum()` and `mean()` of doubles in `summarise()` and `mutate()` give base R's
   value for a group whose values overflow a double on the way. A group whose
-  parallel sum came out `Inf` or `NaN` is now added again on the host, row by
-  row in a long double as base R does, so `1e308` repeated 2000 times followed
-  by `-1e308` repeated 2000 times sums to exactly `0`, not `7.66e294` (#263).
+  parallel sum came out `Inf` or `NaN` is now settled as base R does: a group
+  holding a `NaN`, or both infinities, is `NaN`, and one holding one infinity
+  is that infinity, on the device; a group of finite values is added again on
+  the host, row by row in a long double, so `1e308` repeated 2000 times
+  followed by `-1e308` repeated 2000 times sums to exactly `0`, not `7.66e294`
+  (#263).
 * `bind_rows()` and the set operations (`union()`, `union_all()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) on a factor with no levels, such as
   `factor(NA)`, next to a factor with levels no longer fail with a CUDA

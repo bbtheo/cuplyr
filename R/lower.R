@@ -670,6 +670,8 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
   # changes) when all key types already match.
   left_pair_idx <- match(ast$by$left, left_schema$names) - 1L
   right_pair_idx <- match(ast$by$right, right_schema$names) - 1L
+  # the inputs as given: a relationship error dplyr has to name reads their keys
+  input_ptrs <- list(left = left_ptr, right = right_ptr)
   temps <- NULL
   cond_by <- ast$by
   cond_left_schema <- left_schema
@@ -735,8 +737,7 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
                                  ast$by$op[rolling], right_drop_idx, ast$join_type,
                                  nulls_equal, ast$multiple, rel_arg)
       if (ast$join_type %in% mutating_join_types) {
-        check_join_cardinality(result$diag, ast$join_type, ast$multiple,
-                               ast$relationship, ast$unmatched)
+        check_nonequi_cardinality(ast, result$diag, input_ptrs)
         return(finish(result$ptr))
       }
       return(finish(result))
@@ -750,8 +751,7 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
                               right_drop_idx, cond_ir, ast$join_type, nulls_equal,
                               ast$multiple, rel_arg, right_pair_idx[!is_eq])
 
-      check_join_cardinality(result$diag, ast$join_type, ast$multiple,
-                             ast$relationship, ast$unmatched)
+      check_nonequi_cardinality(ast, result$diag, input_ptrs)
 
       return(finish(result$ptr))
     }
@@ -830,6 +830,26 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
     "cross" = gpu_cross_join(left_ptr, right_ptr),
     stop("Unknown join type: ", ast$join_type, call. = FALSE)
   )
+}
+
+#' check_join_cardinality() for a non-equi or rolling join
+#'
+#' The GPU's first offenders (`join_map_stats()`) are vctrs' for a join whose y
+#' keys fall into one nesting container. When they can fall into several
+#' (`join_by_may_split()`), vctrs meets a row's matches container by container,
+#' each with its own size, which the GPU rule doesn't reproduce. Then, once the
+#' GPU has found that a `relationship` is violated, dplyr itself is run on the
+#' key columns of the two inputs the join ran on (same rows, so the row numbers
+#' agree) and raises its own condition (`join_relationship_recheck()`).
+#' @param input_ptrs `list(left, right)`: the join's input tables, before any
+#'   key cast.
+#' @keywords internal
+check_nonequi_cardinality <- function(ast, diag, input_ptrs) {
+  relationship <- .subset2(ast, "relationship")
+  if (join_by_may_split(ast$by) && join_relationship_violated(diag, relationship)) {
+    join_relationship_recheck(ast, input_ptrs, relationship)
+  }
+  check_join_cardinality(diag, ast$join_type, ast$multiple, relationship, ast$unmatched)
 }
 
 #' Lower a join whose filters were pushed into its inputs (#112)

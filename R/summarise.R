@@ -3143,3 +3143,12 @@ summarise_with_group_id <- function(.data, dots, split, .groups, by_quo, by_cols
   flat <- set_tbl_gpu_field(flat, "groups", out_groups)
   set_tbl_gpu_field(flat, "group_drop", out_drop)
 }
+
+# The number of groups whose double sum() or mean() has been added again on the
+# host since the session started, as a double: the replay of a group of finite
+# values whose plain GPU sum came out +-Inf or NaN (zero_sign.hpp). A group that
+# holds an Inf or NaN is settled on the device and is not counted. Tests read it.
+# @keywords internal
+sum_replay_groups <- function() {
+  gpu_sum_replay_groups()
+}

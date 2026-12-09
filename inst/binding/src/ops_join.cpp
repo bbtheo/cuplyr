@@ -159,7 +159,7 @@ std::unique_ptr<cudf::column> sanitize_join_map(
 // `relationship` (empty: none stated) and `multiple` it validated: only
 // check_join_cardinality() reads them. `left`: x rows with several matches;
 // `right`: the y row vctrs names for a y row matched by several x rows (it
-// costs a sort of the matched pairs); `right_if_left`: the many-to-many
+// costs a hash of the matched pairs); `right_if_left`: the many-to-many
 // warning, which needs the y row only when an x row has several matches too.
 // A default left_join() of facts onto a dimension table (y rows matched many
 // times, no x row matched twice) therefore pays for the y row not at all.
@@ -204,6 +204,14 @@ JoinMultiNeed join_multi_need(const std::string& relationship, const std::string
 //     the smallest row for an equi or rolling join (one x row's matches share
 //     a key), or ordered by `y_order` (the y condition columns, in `by`
 //     order) for a non-equi join. -1 / -1 if no y row is matched twice.
+//     This is vctrs' rule when y's keys fall into ONE nesting container
+//     (equi, rolling, one inequality next to equalities written before it).
+//     vctrs splits them into several when more than one key column remains
+//     from the first non-equi condition onward (between(), overlaps(), an
+//     inequality before an ==), and then meets an x row's matches container
+//     by container, each with its own size and order: for such a join only
+//     the existence of a violation is read from here, and R/join.R
+//     (join_relationship_recheck()) has dplyr name the row.
 //   - left_unmatched_first / right_unmatched_first: the smallest left/right
 //     row index in [0, n_left)/[0, n_right) that never appears among that
 //     map's matched entries at all -- the first row with no match on the
@@ -332,41 +340,24 @@ Rcpp::List join_map_stats(
         cudf::table_view pairs({left_map, right_map});
         auto kept = cuplyr::apply_retention_mask(pairs, ok->view(), stream, mr);
         if (kept->num_rows() < 2) return;
-        // (l, r) arrive sorted by (l, r); a stable sort on r alone leaves each
-        // y row's matching x rows ascending
+        // (l, r) arrive sorted by (l, r), so the first row of each y row r is
+        // its smallest matching x row and every later row of r is a repeat:
+        // the second matcher of r is the smallest l among r's repeats, and the
+        // x row `at` where vctrs first meets a repeat is the smallest l over
+        // all repeat rows. No sort: the first rows come from a hash.
         cudf::table_view kept_view = kept->view();
-        auto by_r = cudf::stable_sorted_order(cudf::table_view({kept_view.column(1)}),
-                                              {cudf::order::ASCENDING}, {}, stream, mr);
-        auto sorted = cudf::gather(kept_view, by_r->view(), cudf::out_of_bounds_policy::DONT_CHECK,
-                                   stream, mr);
-        auto lv = sorted->view().column(0);
-        auto rv = sorted->view().column(1);
-        const cudf::size_type n = rv.size();
-        // position j (1 <= j < n) is a y row's second matcher: it equals the
-        // row before it, and that one differs from the one before it
-        auto r_tail = cudf::slice(rv, {1, n}, stream)[0];
-        auto r_head = cudf::slice(rv, {0, n - 1}, stream)[0];
-        auto same_prev = cudf::binary_operation(r_tail, r_head, cudf::binary_operator::EQUAL,
-                                                cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-        std::unique_ptr<cudf::column> second;
-        if (n == 2) {
-            second = std::move(same_prev);
-        } else {
-            auto r_a = cudf::slice(rv, {0, n - 2}, stream)[0];
-            auto r_b = cudf::slice(rv, {1, n - 1}, stream)[0];
-            auto diff = cudf::binary_operation(r_a, r_b, cudf::binary_operator::NOT_EQUAL,
-                                               cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-            auto one = cudf::make_column_from_scalar(cudf::numeric_scalar<bool>(true, true, stream), 1,
-                                                     stream, mr);
-            auto diff_full = cudf::concatenate(
-                std::vector<cudf::column_view>{one->view(), diff->view()}, stream, mr);
-            second = cudf::binary_operation(same_prev->view(), diff_full->view(),
-                                            cudf::binary_operator::NULL_LOGICAL_AND,
-                                            cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-        }
-        auto l_tail = cudf::slice(lv, {1, n}, stream)[0];
-        cudf::table_view cand_in({l_tail, r_tail});
-        auto cand = cuplyr::apply_retention_mask(cand_in, second->view(), stream, mr);
+        auto firsts = cudf::distinct_indices(cudf::table_view({kept_view.column(1)}),
+                                             cudf::duplicate_keep_option::KEEP_FIRST,
+                                             cudf::null_equality::EQUAL,
+                                             cudf::nan_equality::ALL_EQUAL, stream, mr);
+        if (firsts->size() == kept_view.num_rows()) return;  // no y row twice
+        auto is_repeat = cudf::make_column_from_scalar(
+            cudf::numeric_scalar<bool>(true, true, stream), kept_view.num_rows(), stream, mr);
+        cudf::numeric_scalar<bool> not_repeat(false, true, stream);
+        auto marked = cudf::scatter(
+            std::vector<std::reference_wrapper<cudf::scalar const>>{not_repeat}, firsts->view(),
+            cudf::table_view({is_repeat->view()}), stream, mr);
+        auto cand = cuplyr::apply_retention_mask(kept_view, marked->view().column(0), stream, mr);
         if (cand->num_rows() == 0) return;
         auto cl = cand->view().column(0);
         auto cr = cand->view().column(1);
@@ -405,8 +396,8 @@ Rcpp::List join_map_stats(
     int right_multi_first = -1;
     if (need.left || need.right_if_left) left_multi_first = first_multi(left_map, n_left);
     if (need.right || (need.right_if_left && left_multi_first >= 0)) {
-        // a y row matched twice at all? one count over the right map; the
-        // sort in right_repeat() is for the joins that have one
+        // a y row matched twice at all? one count over the right map;
+        // right_repeat() is for the joins that have one
         if (first_multi(right_map, n_right) >= 0) right_repeat(right_multi_at, right_multi_first);
     }
     int left_unmatched_first = first_unmatched(left_map, n_left, n_left);
@@ -793,7 +784,7 @@ SEXP gpu_inner_join(SEXP xptr_left,
                     Rcpp::IntegerVector right_drop_cols,
                     bool nulls_equal = true,
                     std::string multiple = "all",
-                   std::string relationship = "") {
+                    std::string relationship = "") {
     using namespace cuplyr;
 
     Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
@@ -892,7 +883,7 @@ SEXP gpu_right_join(SEXP xptr_left,
                     Rcpp::IntegerVector right_drop_cols,
                     bool nulls_equal = true,
                     std::string multiple = "all",
-                   std::string relationship = "") {
+                    std::string relationship = "") {
     using namespace cuplyr;
 
     // Native right_join (Phase 7 J4 -- see scratchpad/phase7_joins_design.md
@@ -1472,7 +1463,7 @@ SEXP gpu_rolling_join(SEXP xptr_left,
                       std::string join_kind,
                       bool nulls_equal = true,
                       std::string multiple = "all",
-                   std::string relationship = "") {
+                      std::string relationship = "") {
     using namespace cuplyr;
 
     Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);

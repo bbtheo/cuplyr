@@ -917,13 +917,14 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
     // with a +-Inf or NaN in some group is replayed on the host as base R adds
     // it (see overflowed_sum_rows(), replay in zero_sign.hpp); `keys` are the
     // result keys of the call that made `r`, `same_order` whether get_groups()
-    // on `gb` returns groups in the same order. rescan_sum() needs `gb`, so it
-    // runs first; the division and the patch (finish_mean(),
+    // on `gb` returns groups in the same order (`ordered`: and each group's rows
+    // in input order; both hold for a sorted::YES `gb`). rescan_sum() needs
+    // `gb`, so it runs first; the division and the patch (finish_mean(),
     // finish_sum_patch()) can wait until `gb` is freed.
     auto rescan_sum = [](cudf::groupby::aggregation_result& r, cudf::column_view values,
-                         cudf::groupby::groupby& gb, cudf::table_view keys, bool same_order,
+                         cudf::groupby::groupby& gb, cudf::table_view keys, bool sorted,
                          bool mean) {
-        return rescan_overflowed_sum(r.results[0]->view(), gb, values, keys, same_order, mean);
+        return rescan_overflowed_sum(r.results[0]->view(), gb, values, keys, sorted, mean, sorted);
     };
     auto finish_sum_patch = [](cudf::groupby::aggregation_result& r, SumRescan const& fix) {
         patch_overflowed_sums(r.results[0], fix);
@@ -1472,7 +1473,7 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
                 continue;
             }
             sum_rescans[i] = rescan_sum(result_aggs[main_request_idx[i]], eff[i], gb,
-                                        result_keys->view(), false, is_dbl_sum[i] == 2);
+                                        result_keys->view(), sorted_route, is_dbl_sum[i] == 2);
         }
         // (#75) the groupby keeps the keys' sort and the sorted values alive: not needed
         // from here, and the type-7 arithmetic of a wide quantile() holds several
@@ -1939,4 +1940,13 @@ int gpu_distinct_key_count(SEXP xptr, IntegerVector group_col_indices) {
         return 0;
     }
     return static_cast<int>(cudf::distinct_count(keys_table, cudf::null_equality::EQUAL));
+}
+
+// #263: the number of groups whose double sum() or mean() has been added again
+// on the host since the session started (zero_sign.hpp, rescan_overflowed_sum()),
+// as a double. A group that holds +-Inf or NaN is settled on the device and not
+// counted. Read by tests only.
+// [[Rcpp::export]]
+double gpu_sum_replay_groups() {
+    return static_cast<double>(cuplyr::sum_replay_counter().load());
 }

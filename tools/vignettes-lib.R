@@ -26,8 +26,8 @@ cuplyr_knit_vignette <- function(input, output) {
   on.exit(unlink(tmp), add = TRUE)
 
   # The knit must not leak into the caller: options a vignette sets (and the
-  # ones it adds), the working directory, knitr's own settings and the packages
-  # it attaches with library() are put back.
+  # ones it adds), the working directory, knitr's own settings and what
+  # it attaches (library(), attach()) are put back.
   old_search <- search()
   old_options <- options()
   old_wd <- setwd(dirname(input))
@@ -44,11 +44,21 @@ cuplyr_knit_vignette <- function(input, output) {
     knitr::opts_knit$restore(old_knit)
     knitr::knit_patterns$restore(old_patterns)
     knitr::knit_hooks$restore(old_hooks)
-    # newest first, so a package attached on top of another goes first
-    for (pkg in setdiff(search(), old_search)) {
-      if (startsWith(pkg, "package:")) {
-        try(detach(pkg, character.only = TRUE, unload = FALSE), silent = TRUE)
-      }
+    # everything the knit put on the search path (packages, attach()ed data
+    # frames and environments), newest first so one attached on top of another
+    # goes first; a failed detach is a warning, not hidden
+    for (entry in setdiff(search(), old_search)) {
+      tryCatch(
+        detach(entry, character.only = TRUE, unload = FALSE),
+        error = function(e) {
+          warning("could not detach `", entry, "` after the knit: ", conditionMessage(e),
+                  call. = FALSE)
+        },
+        warning = function(w) {
+          warning("could not detach `", entry, "` after the knit: ", conditionMessage(w),
+                  call. = FALSE)
+        }
+      )
     }
   }, add = TRUE)
 

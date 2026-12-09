@@ -1017,7 +1017,7 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
                     if (perm) perm_view = perm->view();
                     return cuplyr::rescan_overflowed_sum(
                         res[0]->view(), gb, requests[static_cast<size_t>(j.request_idx)].values,
-                        cudf::table_view{}, true, mean, perm ? &perm_view : nullptr);
+                        cudf::table_view{}, true, mean, !perm, perm ? &perm_view : nullptr);
                 };
                 if (job.split_mean) {
                     auto fix = rescan(job, true);

@@ -250,6 +250,10 @@ gpu_distinct_key_count <- function(xptr, group_col_indices) {
     .Call(.cuplyr_native$`_cuplyr_gpu_distinct_key_count`, xptr, group_col_indices)
 }
 
+gpu_sum_replay_groups <- function() {
+    .Call(.cuplyr_native$`_cuplyr_gpu_sum_replay_groups`)
+}
+
 gpu_left_join <- function(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal = TRUE, multiple = "all", relationship = "") {
     .Call(.cuplyr_native$`_cuplyr_gpu_left_join`, xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols, nulls_equal, multiple, relationship)
 }

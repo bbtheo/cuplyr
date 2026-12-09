@@ -28,6 +28,7 @@
 #include <cudf/table/table.hpp>
 #include <cudf/table/table_view.hpp>
 #include <cudf/unary.hpp>
+#include <cudf/utilities/span.hpp>
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/search.hpp>
 #include <cudf/types.hpp>
@@ -41,6 +42,7 @@
 #include "cuplyr_compat.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -91,14 +93,16 @@ inline void unsign_zero_sum(std::unique_ptr<cudf::column>& col) {
 // and 2000 values of 1e308 followed by 2000 of -1e308 give exactly 0), and a
 // mean() of finite values is always finite. cudf adds in double, in no fixed
 // order, and gives +-Inf or NaN. The rule: a SUM result with a +-Inf or NaN in
-// some group (overflowed_sum_rows()) is replayed on the host for those groups
-// only, as R's rsum() / real_mean() (src/main/summary.c) do it: the group's
-// non-null values in input row order, the same long double arithmetic. Such a
-// group gets base R's sum() or mean() bit for bit; a group whose plain sum is
-// finite keeps the parallel sum. Normal-path cost: a host read of the k-row
-// result up to kSumHostCheckRows rows, else one SUM reduction of it; the replay
-// (a get_groups() of the values, and a host copy of the flagged groups'
-// values) happens only after an overflow.
+// some group (overflowed_sum_rows()) is settled for those groups only, as R's
+// rsum() / real_mean() (src/main/summary.c) do it. A group holding a NaN or an
+// infinity is NaN or that infinity, counted on the device; a group of finite
+// values is replayed on the host: its non-null values in input row order, the
+// same long double arithmetic. Such a group gets base R's sum() or mean() bit
+// for bit; a group whose plain sum is finite keeps the parallel sum. Normal-path
+// cost: a host read of the k-row result up to kSumHostCheckRows rows, else one
+// SUM reduction of it; the rest (get_groups(), three segmented counts, batched
+// host copies of the finite flagged groups' values) happens only after an
+// overflow.
 // Results up to this many rows are checked on the host (overflowed_sum_rows()): a
 // 32 KB pageable copy. Not measured above that size, where the reduce stays.
 constexpr cudf::size_type kSumHostCheckRows = 4096;
@@ -150,24 +154,37 @@ inline std::unique_ptr<cudf::column> overflowed_sum_rows(cudf::column_view const
     return mask;
 }
 
-// R's rsum() over the non-null values `visit` feeds, left to right.
+// The groups replayed on the host since the process started (sum_replay_groups()
+// in R): tests read it to tell a group settled on the device from a replayed one.
+inline std::atomic<int64_t>& sum_replay_counter() {
+    static std::atomic<int64_t> n{0};
+    return n;
+}
+
+// R's rsum() over the non-null values `visit` feeds, left to right. `n` gets how
+// many there were.
 template <class Visit>
-inline double r_sum_replay(Visit&& visit) {
+inline double r_sum_replay(Visit&& visit, int64_t* n) {
     long double s = 0.0L;
-    visit([&](double x) { s += x; });
+    int64_t count = 0;
+    visit([&](double x) { s += x; ++count; });
+    *n = count;
     if (s > DBL_MAX) return std::numeric_limits<double>::infinity();
     if (s < -DBL_MAX) return -std::numeric_limits<double>::infinity();
     return static_cast<double>(s);
 }
 
-// R's real_mean() over the `n` non-null values `visit` feeds (it may be called
-// up to three times, each pass in the same order). Every type is R's: `x / n`
-// is a double division added to a long double, `x - s` and the divisions of the
-// correction are long double.
+// R's real_mean() over the non-null values `visit` feeds (it may be called up
+// to three times, each pass in the same order; the first one counts them, `n`).
+// Every type is R's: `x / n` is a double division added to a long double,
+// `x - s` and the divisions of the correction are long double.
 template <class Visit>
-inline double r_mean_replay(Visit&& visit, int64_t n) {
+inline double r_mean_replay(Visit&& visit, int64_t* n_out) {
     long double s = 0.0L;
-    visit([&](double x) { s += x; });
+    int64_t n = 0;
+    visit([&](double x) { s += x; ++n; });
+    *n_out = n;
+    if (n == 0) return std::numeric_limits<double>::quiet_NaN();
     const bool finite_s = std::isfinite(static_cast<double>(s));
     if (finite_s) {
         s /= static_cast<long double>(n);
@@ -208,105 +225,60 @@ inline std::unique_ptr<cudf::column> column_from_host(cudf::type_id id, void con
     return col;
 }
 
-// The rows [begin, end) of one group of a FLOAT64 column, in input row order,
-// as a source of its non-null values for r_sum_replay() / r_mean_replay().
-// `rows` holds each row's position in the input. When it is ascending over the
-// segment (the usual case: the grouping keeps rows in input order) the values
-// stream through the host in chunks of kReplayChunk rows, once per pass; if it
-// isn't, nothing depends on cudf's sort being stable: the segment is copied
-// whole and ordered by `rows` on the host.
-class ReplaySegment {
-public:
-    static constexpr cudf::size_type kReplayChunk = 1 << 20;
-
-    ReplaySegment(cudf::column_view const& values, cudf::column_view const& rows,
-                  cudf::size_type begin, cudf::size_type end)
-        : values_(values), begin_(begin), end_(end) {
-        std::vector<int32_t> buf;
-        int32_t prev = std::numeric_limits<int32_t>::min();
-        bool ascending = true;
-        for (cudf::size_type b = begin; b < end && ascending; b += kReplayChunk) {
-            const cudf::size_type m = std::min(kReplayChunk, end - b);
-            buf.resize(static_cast<size_t>(m));
-            copy_to_host(buf.data(), rows.data<int32_t>() + b, buf.size() * sizeof(int32_t),
-                         "overflow replay row copy");
-            for (int32_t r : buf) {
-                if (r < prev) { ascending = false; break; }
-                prev = r;
-            }
-        }
-        if (ascending) return;
-        // out of order: copy the whole segment, order it, drop the nulls
-        const cudf::size_type m = end - begin;
-        std::vector<int32_t> all_rows(static_cast<size_t>(m));
-        copy_to_host(all_rows.data(), rows.data<int32_t>() + begin, all_rows.size() * sizeof(int32_t),
-                     "overflow replay row copy");
-        std::vector<cudf::size_type> pos(static_cast<size_t>(m));
-        for (cudf::size_type i = 0; i < m; ++i) pos[static_cast<size_t>(i)] = i;
-        std::sort(pos.begin(), pos.end(), [&](cudf::size_type a, cudf::size_type b) {
-            return all_rows[static_cast<size_t>(a)] < all_rows[static_cast<size_t>(b)];
-        });
-        std::vector<double> raw(static_cast<size_t>(m));
-        std::vector<char> valid(static_cast<size_t>(m), 1);
-        read_chunk(0, m, raw.data(), valid.data());
-        whole_.reserve(static_cast<size_t>(m));
-        for (cudf::size_type i : pos) {
-            if (valid[static_cast<size_t>(i)]) whole_.push_back(raw[static_cast<size_t>(i)]);
-        }
-        loaded_ = true;
+// `m` values of a FLOAT64 column from its row `from`, with their validity (1
+// for every row when the column has no null mask): two transfers.
+inline void read_values(cudf::column_view const& col, cudf::size_type from, cudf::size_type m,
+                        double* out, char* valid) {
+    copy_to_host(out, col.data<double>() + from, static_cast<size_t>(m) * sizeof(double),
+                 "overflow replay value copy");
+    std::fill(valid, valid + m, static_cast<char>(1));
+    if (!col.nullable() || m == 0) return;
+    const int64_t bit0 = static_cast<int64_t>(col.offset()) + from;
+    const int64_t w0 = bit0 / 32;
+    const int64_t w1 = (bit0 + m - 1) / 32;
+    std::vector<cudf::bitmask_type> words(static_cast<size_t>(w1 - w0 + 1));
+    copy_to_host(words.data(), col.null_mask() + w0, words.size() * sizeof(cudf::bitmask_type),
+                 "overflow replay validity copy");
+    for (cudf::size_type i = 0; i < m; ++i) {
+        const int64_t bit = bit0 + i - w0 * 32;
+        valid[i] = (words[static_cast<size_t>(bit / 32)] >> (bit % 32)) & 1u;
     }
+}
 
-    // f(x) for every non-null value, in input row order.
+// A group's values on the host, in input row order: what r_sum_replay() and
+// r_mean_replay() visit (the non-null ones).
+struct HostRun {
+    const double* raw;
+    const char* valid;
+    cudf::size_type m;
     template <class F>
     void visit(F&& f) const {
-        if (loaded_) {
-            for (double x : whole_) f(x);
-            return;
+        for (cudf::size_type i = 0; i < m; ++i) {
+            if (valid[i]) f(raw[i]);
         }
+    }
+};
+
+// A group too long for one transfer batch: its values, in input row order, stay
+// on the device and stream through the host in kReplayBatchRows chunks, once
+// per pass.
+constexpr cudf::size_type kReplayBatchRows = 1 << 22;
+
+struct DeviceRun {
+    cudf::column_view col;  // the group's values from row 0 on
+    cudf::size_type m;
+    template <class F>
+    void visit(F&& f) const {
         std::vector<double> raw;
         std::vector<char> valid;
-        for (cudf::size_type b = 0; b < end_ - begin_; b += kReplayChunk) {
-            const cudf::size_type m = std::min(kReplayChunk, end_ - begin_ - b);
-            raw.resize(static_cast<size_t>(m));
-            valid.assign(static_cast<size_t>(m), 1);
-            read_chunk(b, m, raw.data(), valid.data());
-            for (cudf::size_type i = 0; i < m; ++i) {
-                if (valid[static_cast<size_t>(i)]) f(raw[static_cast<size_t>(i)]);
-            }
+        for (cudf::size_type b = 0; b < m; b += kReplayBatchRows) {
+            const cudf::size_type c = std::min(kReplayBatchRows, m - b);
+            raw.resize(static_cast<size_t>(c));
+            valid.resize(static_cast<size_t>(c));
+            read_values(col, b, c, raw.data(), valid.data());
+            HostRun{raw.data(), valid.data(), c}.visit(f);
         }
     }
-
-    // The number of non-null values.
-    int64_t count() const {
-        int64_t n = 0;
-        visit([&](double) { ++n; });
-        return n;
-    }
-
-private:
-    // `m` values from the segment's row `from`, and their validity (left at 1
-    // when the column has no null mask).
-    void read_chunk(cudf::size_type from, cudf::size_type m, double* out, char* valid) const {
-        const cudf::size_type first = begin_ + from;
-        copy_to_host(out, values_.data<double>() + first, static_cast<size_t>(m) * sizeof(double),
-                     "overflow replay value copy");
-        if (!values_.nullable()) return;
-        const int64_t bit0 = static_cast<int64_t>(values_.offset()) + first;
-        const int64_t w0 = bit0 / 32;
-        const int64_t w1 = (bit0 + m - 1) / 32;
-        std::vector<cudf::bitmask_type> words(static_cast<size_t>(w1 - w0 + 1));
-        copy_to_host(words.data(), values_.null_mask() + w0, words.size() * sizeof(cudf::bitmask_type),
-                     "overflow replay validity copy");
-        for (cudf::size_type i = 0; i < m; ++i) {
-            const int64_t bit = bit0 + i - w0 * 32;
-            valid[static_cast<size_t>(i)] = (words[static_cast<size_t>(bit / 32)] >> (bit % 32)) & 1u;
-        }
-    }
-
-    cudf::column_view values_;
-    cudf::size_type begin_, end_;
-    bool loaded_ = false;
-    std::vector<double> whole_;
 };
 
 // The replay of one overflowed double SUM or mean(), split from applying it so
@@ -320,19 +292,55 @@ struct SumRescan {
     std::unique_ptr<cudf::column> replace;
 };
 
+// Per group (in get_groups() order) the number of rows `ind` (a BOOL8 mask over
+// the grouped values) is true for.
+inline std::vector<int32_t> segment_counts(std::unique_ptr<cudf::column> ind,
+                                           cudf::device_span<cudf::size_type const> offsets,
+                                           cudf::size_type groups) {
+    if (ind->nullable()) {
+        ind = cudf::replace_nulls(ind->view(), cudf::numeric_scalar<bool>(false, true));
+    }
+    auto as_int = cudf::cast(ind->view(), cudf::data_type{cudf::type_id::INT32});
+    ind.reset();
+    auto total = cudf::segmented_reduce(
+        as_int->view(), offsets, *cudf::make_sum_aggregation<cudf::segmented_reduce_aggregation>(),
+        cudf::data_type{cudf::type_id::INT32}, cudf::null_policy::EXCLUDE);
+    if (total->nullable()) {
+        total = cudf::replace_nulls(total->view(), cudf::numeric_scalar<int32_t>(0, true));
+    }
+    std::vector<int32_t> out(static_cast<size_t>(groups));
+    copy_to_host(out.data(), total->view().data<int32_t>(), out.size() * sizeof(int32_t),
+                 "overflow replay count copy");
+    return out;
+}
+
 // `sum` is the SUM column of a groupby result, `mean` whether the aggregation
 // is a mean() (the replay then gives the mean), `values` the column the request
 // read. `first_keys` are the result keys of the call that produced `sum`,
 // `same_order`: gb is sorted::YES, so get_groups() returns its groups in the
 // result's order (or there is one group); otherwise the groups are aligned by
 // sorting both key tables (their rows are the same unique set, so equal ranks
-// pair up). `row_order`: the input position of each row of `values` when those
-// are not the rows in input order (the window path gathers them by group and
-// order columns); nullptr when they are.
+// pair up). `ordered`: a group's rows in get_groups() are in input row order
+// (a sorted::YES gb; not the window path's gathered table). Otherwise they are
+// ordered by `row_order`, the input position of each row of `values` (the
+// window path), or, with none given, by their position in `values`; on the
+// device, for the rows of the groups that need replaying only.
+//
+// A flagged group (its plain sum is +-Inf or NaN) is settled in one of two ways.
+// R's long double sum of finite doubles can't overflow, so a group that holds a
+// NaN, or both infinities, is NaN, and one holding one infinity is that
+// infinity, for sum() and mean() alike (cudf's own value can be wrong: +Inf
+// next to negatives that overflow gives NaN): three counts per group on the
+// device settle those with no host copy of their values. Only a group of finite
+// values is replayed, and their rows are gathered into device buffers of up to
+// kReplayBatchRows rows and copied to the host one buffer at a time (a longer
+// group streams through the host), so the number of transfers does not depend
+// on the number of flagged groups.
 inline SumRescan rescan_overflowed_sum(cudf::column_view const& sum, cudf::groupby::groupby& gb,
                                        cudf::column_view const& values,
                                        cudf::table_view const& first_keys, bool same_order,
-                                       bool mean, cudf::column_view const* row_order = nullptr) {
+                                       bool mean, bool ordered,
+                                       cudf::column_view const* row_order = nullptr) {
     SumRescan out;
     auto mask = overflowed_sum_rows(sum);
     if (!mask) return out;
@@ -351,19 +359,20 @@ inline SumRescan rescan_overflowed_sum(cudf::column_view const& sum, cudf::group
                      "overflow replay mask copy");
     }
 
-    // the rows of each group in input order
+    // each group's rows (and their input positions, for the rows to order)
     std::unique_ptr<cudf::column> seq;
-    if (!row_order) {
+    if (!ordered && !row_order) {
         seq = cudf::sequence(values.size(), cudf::numeric_scalar<int32_t>(0, true),
                              cudf::numeric_scalar<int32_t>(1, true));
     }
-    cudf::column_view rows = row_order ? *row_order : seq->view();
-    auto groups = gb.get_groups(cudf::table_view({values, rows}));
+    cudf::column_view rows = row_order ? *row_order : (seq ? seq->view() : values);
+    auto groups = gb.get_groups(ordered ? cudf::table_view({values})
+                                        : cudf::table_view({values, rows}));
     const auto& offsets = groups.offsets;
     const cudf::size_type G = offsets.empty() ? 0 : static_cast<cudf::size_type>(offsets.size()) - 1;
     if (G != k) Rcpp::stop("overflow replay: %d groups for %d result rows", G, k);
     cudf::column_view gvalues = groups.values->view().column(0);
-    cudf::column_view grows = groups.values->view().column(1);
+    cudf::column_view grows = ordered ? gvalues : groups.values->view().column(1);
 
     // result row -> group of get_groups(): identity, or by the sorted keys
     std::vector<int32_t> group_of(static_cast<size_t>(k));
@@ -386,19 +395,118 @@ inline SumRescan rescan_overflowed_sum(cudf::column_view const& sum, cudf::group
         }
     }
 
+    // +Inf, -Inf and NaN per group
+    auto offs_col = column_from_host(cudf::type_id::INT32, offsets.data(), G + 1, sizeof(int32_t));
+    cudf::device_span<cudf::size_type const> offs_span(offs_col->view().data<int32_t>(),
+                                                       static_cast<size_t>(G) + 1);
+    const double inf = std::numeric_limits<double>::infinity();
+    const auto n_pinf = segment_counts(
+        cudf::binary_operation(gvalues, cudf::numeric_scalar<double>(inf, true),
+                               cudf::binary_operator::EQUAL, cudf::data_type{cudf::type_id::BOOL8}),
+        offs_span, G);
+    const auto n_ninf = segment_counts(
+        cudf::binary_operation(gvalues, cudf::numeric_scalar<double>(-inf, true),
+                               cudf::binary_operator::EQUAL, cudf::data_type{cudf::type_id::BOOL8}),
+        offs_span, G);
+    const auto n_nan = segment_counts(cudf::is_nan(gvalues), offs_span, G);
+    offs_col.reset();
+
     std::vector<double> value(static_cast<size_t>(k), 0.0);
     std::vector<int8_t> replace(static_cast<size_t>(k), 0);
+    // the flagged groups of finite values, by group (get_groups() position)
+    std::vector<std::pair<int32_t, int32_t>> finite;  // (group, result row)
     for (cudf::size_type r = 0; r < k; ++r) {
         if (!flagged[static_cast<size_t>(r)]) continue;
-        const cudf::size_type g = group_of[static_cast<size_t>(r)];
-        ReplaySegment seg(gvalues, grows, offsets[static_cast<size_t>(g)],
-                          offsets[static_cast<size_t>(g) + 1]);
-        const int64_t n = seg.count();
-        if (n == 0) continue;  // all null: the caller's own rule for an empty group stays
-        value[static_cast<size_t>(r)] =
-            mean ? r_mean_replay([&](auto&& f) { seg.visit(f); }, n)
-                 : r_sum_replay([&](auto&& f) { seg.visit(f); });
+        const size_t g = static_cast<size_t>(group_of[static_cast<size_t>(r)]);
+        if (n_nan[g] > 0 || (n_pinf[g] > 0 && n_ninf[g] > 0)) {
+            value[static_cast<size_t>(r)] = std::numeric_limits<double>::quiet_NaN();
+            replace[static_cast<size_t>(r)] = 1;
+        } else if (n_pinf[g] > 0 || n_ninf[g] > 0) {
+            value[static_cast<size_t>(r)] = n_pinf[g] > 0 ? inf : -inf;
+            replace[static_cast<size_t>(r)] = 1;
+        } else {
+            finite.emplace_back(static_cast<int32_t>(g), r);
+        }
+    }
+    std::sort(finite.begin(), finite.end());
+
+    auto replay = [&](cudf::size_type r, auto const& run) {
+        int64_t n = 0;
+        const double v = mean ? r_mean_replay([&](auto&& f) { run.visit(f); }, &n)
+                              : r_sum_replay([&](auto&& f) { run.visit(f); }, &n);
+        sum_replay_counter().fetch_add(1);
+        if (n == 0) return;  // all null: the caller's own rule for an empty group stays
+        value[static_cast<size_t>(r)] = v;
         replace[static_cast<size_t>(r)] = 1;
+    };
+    auto length = [&](size_t i) {
+        const size_t g = static_cast<size_t>(finite[i].first);
+        return static_cast<int64_t>(offsets[g + 1]) - offsets[g];
+    };
+    size_t i = 0;
+    while (i < finite.size()) {
+        const size_t g = static_cast<size_t>(finite[i].first);
+        if (length(i) > kReplayBatchRows) {
+            // a group longer than one batch: streamed from the device
+            const cudf::size_type begin = offsets[g], end = offsets[g + 1];
+            std::unique_ptr<cudf::column> own;
+            cudf::column_view col = cudf::slice(gvalues, {begin, end})[0];
+            if (!ordered) {
+                auto at = cudf::stable_sorted_order(
+                    cudf::table_view({cudf::slice(grows, {begin, end})[0]}));
+                own = std::move(cudf::gather(cudf::table_view({col}), at->view(),
+                                             cudf::out_of_bounds_policy::DONT_CHECK)->release()[0]);
+                col = own->view();
+            }
+            replay(finite[i].second, DeviceRun{col, end - begin});
+            ++i;
+            continue;
+        }
+        // the groups that fit one batch, from here
+        size_t j = i;
+        int64_t m = 0;
+        while (j < finite.size() && length(j) <= kReplayBatchRows && m + length(j) <= kReplayBatchRows) {
+            m += length(j);
+            ++j;
+        }
+        std::vector<int32_t> map, seg;
+        map.reserve(static_cast<size_t>(m));
+        if (!ordered) seg.reserve(static_cast<size_t>(m));
+        std::vector<cudf::size_type> start(j - i + 1, 0);
+        for (size_t t = i; t < j; ++t) {
+            const size_t gt = static_cast<size_t>(finite[t].first);
+            for (int32_t p = offsets[gt]; p < offsets[gt + 1]; ++p) {
+                map.push_back(p);
+                if (!ordered) seg.push_back(static_cast<int32_t>(t - i));
+            }
+            start[t - i + 1] = static_cast<cudf::size_type>(map.size());
+        }
+        auto map_col = column_from_host(cudf::type_id::INT32, map.data(),
+                                        static_cast<cudf::size_type>(m), sizeof(int32_t));
+        std::unique_ptr<cudf::column> batch;
+        if (ordered) {
+            batch = std::move(cudf::gather(cudf::table_view({gvalues}), map_col->view(),
+                                           cudf::out_of_bounds_policy::DONT_CHECK)->release()[0]);
+        } else {
+            auto picked = cudf::gather(cudf::table_view({gvalues, grows}), map_col->view(),
+                                       cudf::out_of_bounds_policy::DONT_CHECK);
+            auto seg_col = column_from_host(cudf::type_id::INT32, seg.data(),
+                                            static_cast<cudf::size_type>(m), sizeof(int32_t));
+            auto at = cudf::stable_sorted_order(
+                cudf::table_view({seg_col->view(), picked->view().column(1)}));
+            batch = std::move(cudf::gather(cudf::table_view({picked->view().column(0)}), at->view(),
+                                           cudf::out_of_bounds_policy::DONT_CHECK)->release()[0]);
+        }
+        map_col.reset();
+        std::vector<double> raw(static_cast<size_t>(m));
+        std::vector<char> valid(static_cast<size_t>(m));
+        read_values(batch->view(), 0, static_cast<cudf::size_type>(m), raw.data(), valid.data());
+        batch.reset();
+        for (size_t t = i; t < j; ++t) {
+            const cudf::size_type b = start[t - i];
+            replay(finite[t].second, HostRun{raw.data() + b, valid.data() + b, start[t - i + 1] - b});
+        }
+        i = j;
     }
     out.value = column_from_host(cudf::type_id::FLOAT64, value.data(), k, sizeof(double));
     out.replace = column_from_host(cudf::type_id::BOOL8, replace.data(), k, sizeof(int8_t));

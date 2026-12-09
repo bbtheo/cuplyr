@@ -1308,6 +1308,92 @@ stop_join_matches_multiple <- function(i, x_name, y_name, class) {
   )
 }
 
+#' May vctrs split a join's y keys into several nesting containers? (#263)
+#'
+#' `vctrs::vec_locate_matches()` (compute_nesting_container_info(), `src/match.c`)
+#' orders y's keys into containers of nested ranges whenever more than one key
+#' column remains from the first condition that is not `==` onward: two
+#' inequalities (`between()`, `within()`, `overlaps()`), an inequality written
+#' before an equality, `closest()` next to one. A row's matches are then visited
+#' container by container, which the first-offender rule of `join_map_stats()`
+#' (one ordering of y's keys) doesn't follow. `TRUE` is the conservative answer.
+#' @param by A join spec as returned by [parse_join_by()]
+#' @keywords internal
+join_by_may_split <- function(by) {
+  first <- which(by$op != "==" | by$filter != "none")
+  length(first) > 0L && length(by$op) - first[[1L]] >= 1L
+}
+
+#' Does the GPU's diag say a `relationship` is violated?
+#'
+#' Only the existence of a violation, which doesn't depend on the order vctrs
+#' visits the rows in: `many-to-one` is exact on any shape (the first x row with
+#' more than one match in total) and `many-to-many` raises nothing, so neither
+#' needs a second opinion.
+#' @param diag The diag of `join_map_stats()`
+#' @param relationship The validated `relationship`, or `NULL`
+#' @keywords internal
+join_relationship_violated <- function(diag, relationship) {
+  switch(relationship %||% "",
+    "one-to-one" = diag$left_multi_first >= 0 || diag$right_multi_first >= 0,
+    "one-to-many" = diag$right_multi_first >= 0,
+    FALSE
+  )
+}
+
+#' The `join_by()` of a join spec
+#'
+#' Rebuilt from its conditions: `between()` and the like expand to the same
+#' `>=`/`<=` pairs in dplyr, so vctrs sees what the user's call gave it.
+#' @param by A join spec as returned by [parse_join_by()]
+#' @keywords internal
+join_by_from_spec <- function(by) {
+  conds <- lapply(seq_along(by$op), function(i) {
+    cond <- rlang::call2(by$op[[i]],
+                         rlang::call2("$", quote(x), rlang::sym(by$left[[i]])),
+                         rlang::call2("$", quote(y), rlang::sym(by$right[[i]])))
+    if (by$filter[[i]] != "none") cond <- rlang::call2("closest", cond)
+    cond
+  })
+  rlang::inject(dplyr::join_by(!!!conds))
+}
+
+#' Raise dplyr's own relationship error for a join the GPU found one in
+#'
+#' Collects the key columns of the two input tables the join ran on and joins
+#' them with the real dplyr verb, the user's `by`, `multiple`, `na_matches` and
+#' `relationship` and `unmatched = "drop"`: dplyr stops at the first violation,
+#' in vctrs' order, and its condition (class, message) is raised again here
+#' without a call, as the GPU's own are. Nothing is raised when dplyr finds no
+#' violation (the caller's GPU checks go on).
+#' @param ast The join node
+#' @param input_ptrs `list(left, right)`: the input tables
+#' @param relationship The validated `relationship`
+#' @keywords internal
+join_relationship_recheck <- function(ast, input_ptrs, relationship) {
+  by <- ast$by
+  keys <- function(side) {
+    plan <- .subset2(ast, side)
+    cols <- unique.default(by[[side]])
+    schema <- infer_schema_memo(plan)
+    ptr <- gpu_select(input_ptrs[[side]], match(cols, schema$names) - 1L)
+    collect_frame(new_tbl_gpu(ptr, schema = infer_schema_memo(ast_select(plan, cols))))
+  }
+  x <- keys("left")
+  y <- keys("right")
+  verb <- getExportedValue("dplyr", paste0(ast$join_type, "_join"))
+  args <- list(x, y, by = join_by_from_spec(by), multiple = ast$multiple,
+               na_matches = ast$na_matches, relationship = relationship)
+  if (ast$join_type != "full") args$unmatched <- "drop"
+  tryCatch(
+    suppressWarnings(rlang::exec(verb, !!!args)),
+    dplyr_error_join = function(e) {
+      abort_join(c(rlang::cnd_header(e), rlang::cnd_body(e)), class = class(e)[[1L]])
+    }
+  )
+  invisible(NULL)
+}
+
 #' `relationship = "one-to-one"` violation
 #'
 #' Checks BOTH directions (unlike one-to-many/many-to-one, which each check
@@ -1319,6 +1405,9 @@ stop_join_matches_multiple <- function(i, x_name, y_name, class) {
 #' several matches (`left_multi`) is not after the x row at which a y row is
 #' first seen matched twice (`right_multi_at`); otherwise the "y" error names
 #' the y row met there (`right_multi_first`). All 0-based, -1 for none.
+#' This is vctrs' order when y's keys fall into one nesting container; a join
+#' they can split into several (`join_by_may_split()`) never gets here with a
+#' violation, `check_nonequi_cardinality()` has dplyr raise it.
 #' @keywords internal
 check_relationship_one_to_one <- function(left_multi, right_multi_at, right_multi_first) {
   if (left_multi < 0 && right_multi_first < 0) {

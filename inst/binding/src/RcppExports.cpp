@@ -746,6 +746,16 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_sum_replay_groups
+double gpu_sum_replay_groups();
+RcppExport SEXP _cuplyr_gpu_sum_replay_groups() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_sum_replay_groups());
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_left_join
 SEXP gpu_left_join(SEXP xptr_left, SEXP xptr_right, Rcpp::IntegerVector left_key_cols, Rcpp::IntegerVector right_key_cols, Rcpp::IntegerVector right_drop_cols, bool nulls_equal, std::string multiple, std::string relationship);
 RcppExport SEXP _cuplyr_gpu_left_join(SEXP xptr_leftSEXP, SEXP xptr_rightSEXP, SEXP left_key_colsSEXP, SEXP right_key_colsSEXP, SEXP right_drop_colsSEXP, SEXP nulls_equalSEXP, SEXP multipleSEXP, SEXP relationshipSEXP) {
@@ -1367,6 +1377,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_group_keys", (DL_FUNC) &_cuplyr_gpu_group_keys, 2},
     {"_cuplyr_gpu_null_counts", (DL_FUNC) &_cuplyr_gpu_null_counts, 2},
     {"_cuplyr_gpu_distinct_key_count", (DL_FUNC) &_cuplyr_gpu_distinct_key_count, 2},
+    {"_cuplyr_gpu_sum_replay_groups", (DL_FUNC) &_cuplyr_gpu_sum_replay_groups, 0},
     {"_cuplyr_gpu_left_join", (DL_FUNC) &_cuplyr_gpu_left_join, 8},
     {"_cuplyr_gpu_inner_join", (DL_FUNC) &_cuplyr_gpu_inner_join, 8},
     {"_cuplyr_gpu_full_join", (DL_FUNC) &_cuplyr_gpu_full_join, 8},

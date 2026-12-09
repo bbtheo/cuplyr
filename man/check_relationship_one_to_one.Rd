@@ -16,5 +16,8 @@ matched is the "y" error. So the "x" error wins when the first x row with
 several matches (\code{left_multi}) is not after the x row at which a y row is
 first seen matched twice (\code{right_multi_at}); otherwise the "y" error names
 the y row met there (\code{right_multi_first}). All 0-based, -1 for none.
+This is vctrs' order when y's keys fall into one nesting container; a join
+they can split into several (\code{join_by_may_split()}) never gets here with a
+violation, \code{check_nonequi_cardinality()} has dplyr raise it.
 }
 \keyword{internal}
