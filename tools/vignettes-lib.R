@@ -22,9 +22,10 @@
 # In --check mode the output of a volatile chunk gets this comment prefix.
 .cuplyr_volatile_prefix <- "#~>"
 
-# What each line of a source is to knitr: "begin" (an R chunk's header, knitr's
-# Markdown chunk.begin pattern, with braces), "body", "end" (its closing fence)
-# or "text" (everything knitr passes through, static code blocks included).
+# What each line of a source is to knitr: "begin" (a chunk's header, knitr's
+# Markdown chunk.begin pattern: a fence with braces, ```{r} or any other engine
+# such as ```{bash}, as for knitr), "body", "end" (its closing fence) or "text"
+# (everything knitr passes through, static code blocks included).
 .cuplyr_source_roles <- function(lines) {
   pat <- knitr::all_patterns$md
   roles <- character(length(lines))
@@ -43,7 +44,7 @@
   roles
 }
 
-# The code of a source that decides the output: R chunks (header and body) and
+# The code of a source that decides the output: chunks (header and body) and
 # inline `r ...` code. Everything else is prose or static code.
 .cuplyr_source_code <- function(lines) {
   inline <- knitr::all_patterns$md$inline.code
@@ -59,7 +60,7 @@
   code
 }
 
-# md5 of the R chunks (header with its options, and body) and the inline R code
+# md5 of the chunks (header with its options, and body) and the inline R code
 # of `input`: what, besides the machine, decides the knitted output. Prose, the
 # front matter and static code blocks don't count, so a prose fix can be made in
 # the source and the shipped file by hand. md5 of the bytes of a file written
@@ -67,7 +68,9 @@
 # is the same on every platform; it does depend on knitr's Markdown patterns.
 # Not covered, so not seen when they change: child documents, read_chunk() and
 # chunks with `file =` or `code =` (their code is in other files), data files
-# the chunks read, and inline code split over two lines.
+# the chunks read, and inline code split over two lines (the text check never
+# matches such a line to its knitted form either, so that vignette is always
+# reported stale).
 cuplyr_vignette_checksum <- function(input) {
   code <- .cuplyr_source_code(readLines(input, warn = FALSE, encoding = "UTF-8"))
   tmp <- tempfile("checksum-")
@@ -105,7 +108,7 @@ cuplyr_vignette_checksum <- function(input) {
 }
 
 # The text knitr passes through from a source, as segments: the lines before the
-# first R chunk, between two chunks, and after the last (n chunks, n + 1
+# first chunk, between two chunks, and after the last (n chunks, n + 1
 # segments, some maybe empty), each squeezed and without blank lines at its edges.
 .cuplyr_source_segments <- function(lines) {
   roles <- .cuplyr_source_roles(lines)
@@ -123,11 +126,18 @@ cuplyr_vignette_checksum <- function(input) {
 # NULL when they agree. The shipped file must read as the source's segments P0,
 # P1, ..., Pn in order, each line for line, with what the knit made of chunk i
 # between P(i-1) and Pi: blank lines and fenced blocks (its echo and output),
-# nothing else. So a line changed, deleted or added on one side only, static code
-# blocks and their `#>` sample lines included, is found, and the blank lines
-# around a chunk don't matter. A source line holding inline code stands for
-# whatever the knit made of it. Every way to split the shipped file is tried, so
-# a static block next to a chunk can't be taken for its output.
+# nothing else. So a prose line changed, added or deleted on one side only, or a
+# line changed inside a static block (its `#>` sample lines included), is found,
+# and the blank lines around a chunk don't matter. A source line holding inline
+# code stands for whatever the knit made of it. Every way to split the shipped
+# file is tried, so a static block in both files right after a chunk is matched
+# as text and not skipped as the chunk's output. Not found: a whole fenced block
+# that only the shipped file has (added there, or deleted from the source), with
+# only blank lines between it and a chunk, which reads as that chunk's output (a
+# bare fenced block looks exactly like knitr's `collapse = FALSE` output).
+# test-parity-138-no-gpu.R, which compares the non-`#>` lines with an in-process
+# knit (GPU), finds such a block (its fence lines are not `#>` lines), and so
+# does `tools/vignettes-knit --check`.
 .cuplyr_first_text_difference <- function(source, shipped, source_name, shipped_name) {
   inline <- knitr::all_patterns$md$inline.code
   quote_re <- function(x) gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", x)
@@ -213,11 +223,12 @@ cuplyr_vignette_checksum <- function(input) {
 # character vector (vignette stem -> what is wrong), empty when all is well. A
 # vignette is stale when it has no shipped .Rmd, the .Rmd records no checksum,
 # the recorded checksum is not the source's (the code changed since the knit),
-# or the text outside the R chunks differs between the source and the shipped
-# file (an edit made on one side only: a changed, deleted or added line, prose or
-# static code; see .cuplyr_first_text_difference()). Not supported: figures and
-# `results = "asis"` output, which are not fenced blocks, so they would read as
-# lines added to the shipped file (no vignette has any).
+# or the text outside the chunks differs between the source and the shipped
+# file (an edit made on one side only; what is and isn't found: see
+# .cuplyr_first_text_difference()). Not supported: output that is not a fenced
+# block, which reads as lines added to the shipped file, so such a vignette is
+# stale right after a fresh knit: figures, `results = "asis"`, knitr::kable()
+# tables, htmlwidgets, and asis, css or js engine chunks (no vignette has any).
 cuplyr_vignettes_stale <- function(dir = "vignettes", names = NULL) {
   dir <- normalizePath(dir, mustWork = TRUE)
   found <- .cuplyr_vignette_sources(dir, names)
