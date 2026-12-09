@@ -83,6 +83,67 @@ is_lambda_expr <- function(expr) {
   is.call(expr) && identical(expr[[1]], as.name("function"))
 }
 
+# `as.call(list)` rebuilds a call without its attributes. A two-sided formula
+# object spliced into a call (`!!!helper()`) is a `~` call with a `class` and
+# an `.Environment`: losing them turns it into a formula "written in the
+# call", which the parser then reads in the wrong environment (#270). The
+# walkers below rebuild every call they pass through, so they put such a
+# formula's attributes back. Any other call, a quosure included, is rebuilt
+# bare as before.
+#
+# A walker may also rewrite such a formula (`.x`, the lambda's argument,
+# `cur_column()` or `cur_group_id()` inside it). dplyr substitutes `.x` and the
+# argument only where it expands the call itself (an unnamed `across()`, a
+# top-level `if_any()`/`if_all()` of filter()), not where mutate() calls
+# `if_any()` as a function, and it never substitutes `cur_column()`: that is
+# looked up from the formula's own environment and answered by dplyr's column
+# context. So a rewritten formula can mean something else than the user's. It
+# is tagged `cuplyr_rewritten` and never evaluated here: the expansions send
+# the call to dplyr (expr_has_rewritten_formula()), and
+# ir_spliced_clause_values() declines it as a backstop.
+# @keywords internal
+call_with_attrs_of <- function(new, old) {
+  if (inherits(old, "formula") && !inherits(old, "quosure") && length(old) == 3L) {
+    bare_old <- old
+    attributes(bare_old) <- NULL
+    changed <- !identical(new, bare_old)
+    attributes(new) <- attributes(old)
+    if (changed) {
+      attr(new, "cuplyr_rewritten") <- TRUE
+    }
+  }
+  new
+}
+
+# Why a call holding a rewritten spliced formula goes to dplyr (#270).
+spliced_rewritten_reason <- paste0(
+  "a formula built outside the call holds a placeholder (`.x`, the lambda's argument, ",
+  "`cur_column()` or `cur_group_id()`) that the GPU would have to rewrite; dplyr evaluates ",
+  "the formula as written."
+)
+
+# TRUE iff `expr` holds a formula that call_with_attrs_of() tagged
+# `cuplyr_rewritten`. all.names() (C) rules out a call without `~` first, so
+# an ordinary expansion pays no R-level walk.
+# @keywords internal
+expr_has_rewritten_formula <- function(expr, .scan = TRUE) {
+  if (rlang::is_missing(expr) || !is.call(expr)) {
+    return(FALSE)
+  }
+  if (.scan && !"~" %in% all.names(expr)) {
+    return(FALSE)
+  }
+  if (isTRUE(attr(expr, "cuplyr_rewritten", exact = TRUE))) {
+    return(TRUE)
+  }
+  for (part in as.list(expr)) {
+    if (expr_has_rewritten_formula(part, .scan = FALSE)) {
+      return(TRUE)
+    }
+  }
+  FALSE
+}
+
 # Recursively substitute every bare `.x`/`.` symbol in `expr` with
 # `replacement` (a column symbol), and every `cur_column()` call (arity 0)
 # with the literal string `col_name` -- the two textual substitutions
@@ -126,7 +187,7 @@ substitute_across_placeholders <- function(expr, replacement, col_name, subst_do
     parts <- lapply(parts, substitute_across_placeholders,
                      replacement = replacement, col_name = col_name,
                      subst_dot = subst_dot)
-    return(as.call(parts))
+    return(call_with_attrs_of(as.call(parts), expr))
   }
   expr
 }
@@ -147,7 +208,7 @@ substitute_zero_arg_call <- function(expr, fn_name, replacement) {
     }
     parts <- as.list(expr)
     parts <- lapply(parts, substitute_zero_arg_call, fn_name = fn_name, replacement = replacement)
-    return(as.call(parts))
+    return(call_with_attrs_of(as.call(parts), expr))
   }
   expr
 }
@@ -1256,7 +1317,7 @@ substitute_symbol <- function(expr, sym_name, replacement) {
   if (is.call(expr)) {
     parts <- as.list(expr)
     parts <- lapply(parts, substitute_symbol, sym_name = sym_name, replacement = replacement)
-    return(as.call(parts))
+    return(call_with_attrs_of(as.call(parts), expr))
   }
   expr
 }
@@ -1383,6 +1444,11 @@ expand_one_across <- function(expr, env, schema, group_cols, scope = schema$name
     col_sym <- as.name(col)
     for (spec in specs) {
       built_expr <- spec$build(col_sym, col)
+      # (#270) a spliced formula the build rewrote is dplyr's, before anything
+      # here or in the verb folds, probes or types the piece
+      if (expr_has_rewritten_formula(built_expr)) {
+        return(fallback(spliced_rewritten_reason))
+      }
       # get()/get0()/mget() look a column up by string behind the IR's back
       # (it would fail to resolve the name): dplyr runs those.
       if (any(c("get", "get0", "mget") %in% all.names(built_expr))) {
@@ -1704,6 +1770,12 @@ expand_if_any_all <- function(expr, env, schema, group_cols, mode, verb = "filte
   for (col in cols) {
     for (spec in parsed$specs) {
       piece <- spec$build(as.name(col), col)
+      # (#270, as in expand_one_across(): before the type probe and the NULL
+      # check below evaluate the piece)
+      if (expr_has_rewritten_formula(piece)) {
+        fallback_cause(spliced_rewritten_reason)
+        return(fallback())
+      }
       if (check_across_predicate_piece(piece, col, piece_env, schema)) {
         return(fallback())
       }

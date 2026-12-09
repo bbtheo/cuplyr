@@ -1,5 +1,26 @@
 # cuplyr (development version)
 
+* `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
+  for a formula built outside the call (spliced with `!!!` or `!!`, or made
+  with `rlang::new_formula()`): its sides are read in the formula's own
+  environment, so a helper's variables are found and a variable of the same
+  name where `mutate()` is called is no longer used. Such a formula stays on
+  the GPU when each side is a constant or a variable of its environment holding
+  a vector. Any other (a call such as `toupper("a")` or `c("a", "b")`, a
+  variable its environment does not have, or one that holds `.x`, a lambda's
+  argument or `cur_column()` inside `across()`, `if_any()` or `if_all()`), and
+  any such formula in `case_when()` or `replace_when()`, runs in dplyr with the
+  usual fallback notice (#270).
+* `lag()`, `lead()`, `na_if()`, `replace_when()` and `replace_values()` raise
+  dplyr's error, when the verb is called, for a constant `default`, `y` or
+  replacement value that vctrs can't cast to the type of `x`: a lossy cast
+  (`lag(i, default = 0.5)` on an integer, `na_if(l, 2)` on a logical) is no
+  longer truncated, and an incompatible type (a string default for a number)
+  gets the same treatment. A double column into an integer or logical `x`,
+  and an integer column into a logical one, run on the CPU, where the cast
+  depends on the data. Casts without loss
+  (`lag(i, default = 2)`, `na_if(x, 2L)`, `lag(i, default = TRUE)`) stay on the
+  GPU (#272).
 * `inner_join()`, `left_join()`, `right_join()` and `full_join()`: a
   `relationship` error and the many-to-many warning name the same `x` or `y`
   row as dplyr. For a `join_by()` with more than one condition from its first
