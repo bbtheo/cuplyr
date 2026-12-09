@@ -130,7 +130,7 @@ mamba activate cuplyr-test
 (`file://` needs one); rattler-build writes the channel index there.
 
 `--no-channel-priority` is for configurations that set strict channel priority,
-where the solve would otherwise fail (as `install.sh` does).
+where the solve would otherwise fail.
 
 ## Smoke test (needs a GPU)
 

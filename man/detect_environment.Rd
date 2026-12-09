@@ -2,25 +2,21 @@
 % Please edit documentation in R/install.R
 \name{detect_environment}
 \alias{detect_environment}
-\title{Detect the runtime environment (deprecated)}
+\title{Detect the runtime environment (defunct)}
 \usage{
 detect_environment(override = Sys.getenv("CUPLYR_ENV"))
 }
 \arguments{
-\item{override}{Explicit override, e.g. from \code{CUPLYR_ENV} env var.}
+\item{override}{Ignored.}
 }
 \value{
-One of \code{"local"}, \code{"colab"}, \code{"container"}, \code{"cloud_gpu"}.
+Does not return; always an error.
 }
 \description{
-\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}}
+\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#defunct}{\figure{lifecycle-defunct.svg}{options: alt='[Defunct]'}}}{\strong{[Defunct]}}
 
-\code{detect_environment()} is deprecated as of cuplyr 0.3.0 and will be removed
-in 0.4.0. It has no replacement: \code{\link[=cuplyr_install]{cuplyr_install()}} and the binding loader
-need no environment-specific setup, and \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} reports what
-is installed.
-}
-\details{
-It identifies whether we're running on Colab, in a container, on a cloud GPU
-instance, or locally, for the deprecated \code{\link[=install_cuplyr]{install_cuplyr()}}.
+\code{detect_environment()} is defunct as of cuplyr 0.3.0: it stops with an error
+whatever its arguments. It has no replacement: \code{\link[=cuplyr_install]{cuplyr_install()}} and the
+binding loader need no environment-specific setup, and
+\code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} reports what is installed.
 }

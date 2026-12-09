@@ -38,3 +38,21 @@ This is a new submission.
   the binding it stops with an error that says how to get it. The package
   itself loads without it (`has_gpu()` is `FALSE`), and the examples, tests
   and vignettes skip what needs a GPU.
+
+## What the package downloads and where it writes
+
+Nothing is downloaded or written when the package is installed, loaded or
+checked. `cuplyr_install()` is the one function that downloads, and only when
+the user calls it: the pinned GPU runtime and binding archives, each checked
+against a pinned size and sha256 before it counts as installed. It writes in
+the R user cache, `tools::R_user_dir("cuplyr", "cache")` (or the directory in
+`CUPLYR_CACHE_DIR`), and uses the session's temporary directory for scratch
+files. `cuplyr_cache_clean()` removes what no installed cuplyr uses.
+`cuplyr_install(source = TRUE, prefix = )` builds the binding from the sources
+in the package into the same cache and leaves the RAPIDS prefix it builds
+against untouched. Apart from the file the user names in `write_parquet_gpu()`, no other
+function writes outside the cache and the temporary directory, installs software or changes a system file. The
+older helpers `install_cuplyr()`, `detect_environment()` and `diagnose_loader()`
+did (they renamed CUDA stub libraries, wrote the loader configuration under
+`/etc` and built and installed the package); they were never on CRAN and are
+defunct in this version: they stop with an error.

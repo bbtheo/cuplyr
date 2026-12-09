@@ -76,21 +76,34 @@
   operation (10,000 to 4 million rows); on unsorted data it adds about 0.05 ms.
   Joins and `distinct()` on string keys keep their current route, which measured
   faster (#16).
-* `install_cuplyr()` is deprecated and will be removed in 0.4.0. Use
-  `install.packages("cuplyr")` and then `cuplyr_install()`.
-  `install_cuplyr()`'s `method` and `configure_args` arguments are replaced by
-  `cuplyr_install(source = TRUE, prefix = ...)`. `repo` and `ref` have no
+* `install_cuplyr()` is defunct in 0.3.0: it stays exported with its arguments
+  and stops at once with an error, whatever they are (`dry_run = TRUE`
+  included), instead of installing packages, renaming CUDA stub libraries in
+  a conda environment, writing the loader configuration under `/etc` or
+  running `R CMD INSTALL`. Use `install.packages("cuplyr")` and then
+  `cuplyr_install()`. The `method` and `configure_args` arguments are replaced
+  by `cuplyr_install(source = TRUE, prefix = ...)`; `repo` and `ref` have no
   counterpart: install the version of the package you want and run
-  `cuplyr_install()`. A call warns once, naming the argument when it is one of
-  those four (#184).
-* `detect_environment()` and `diagnose_loader()` are deprecated and will be
-  removed in 0.4.0. `diagnose_loader()` is replaced by `cuplyr_backend_info()`
-  (it did not see a source build, the downloaded runtime or `CUPLYR_BINDING`);
-  `detect_environment()` has no replacement (#184).
-* `install.sh` prints a deprecation notice on stderr and will be removed in
-  0.4.0. `verify_installation()` no longer sets `LD_LIBRARY_PATH` on Colab and
-  cloud GPUs, which had no effect after the process started, and `check_deps()`
-  and `verify_installation()` point to `?cuplyr_install` (#184).
+  `cuplyr_install()` (#184, #280).
+* `detect_environment()` and `diagnose_loader()` are defunct in 0.3.0: they
+  stay exported and stop with an error. `diagnose_loader()` is replaced by
+  `cuplyr_backend_info()` (it did not see a source build, the downloaded
+  runtime or `CUPLYR_BINDING`); `detect_environment()` has no replacement
+  (#184, #280).
+* `install.sh` no longer installs anything: it prints a notice on stderr that
+  names `install.packages("cuplyr")` and `cuplyr_install()`, and exits with
+  status 1, whatever its arguments and also when piped into `bash`. It is not
+  part of the built package. `verify_installation()` no longer sets
+  `LD_LIBRARY_PATH` on Colab and cloud GPUs, which had no effect after the
+  process started, and `check_deps()` and `verify_installation()` point to
+  `?cuplyr_install` (#184, #280).
+* A source build (`cuplyr_install(source = TRUE, prefix = )`) no longer writes
+  into the RAPIDS prefix it builds against: the binding's `configure` used to
+  link `librmm.so`, `libkvikio.so` and `librapids_logger.so` into the prefix's
+  library directory so that libcudf's `$ORIGIN` runtime path found them in a
+  pip-style layout; the binding now links those libraries itself and finds them
+  through its own runtime path. Every error `configure` prints now goes to
+  stderr (#280).
 * New article `vignette("installation")`: the requirements, `install.packages()`
   followed by `cuplyr_install()`, the cache and mirror settings, managing the
   runtime, the conda and source-build alternatives, and what each loader error
@@ -117,11 +130,7 @@
   `"source"`; `source_build_path` and `source_build_prefix` say where it is
   and what it was built against). `cuplyr_cache_clean()` removes builds for
   sources no installed cuplyr has, also on a platform with no managed runtime.
-  On Colab and cloud GPUs, the check after `install_cuplyr()` looks at the
-  binding the install just wrote. The conda package's test now checks that
-  the package loads its own binding. `install_cuplyr(method = "conda")`,
-  `install_cuplyr(method = "system")` and `install.sh` build the binding in
-  `inst/binding` again, which they stopped doing when the C++ moved there
+  The conda package's test now checks that the package loads its own binding
   (#183).
 
 * `cuplyr_install()` is the installer for the runtime that cuplyr will run on
@@ -182,12 +191,8 @@
   still loads and `has_gpu()` is `FALSE`, and a call that needs the GPU says
   that the binding is missing and what to do. For development, `CUPLYR_BINDING`
   names the library to load, and a library whose routines don't match the
-  package's list of them is refused with the differing routines named.
-  `install_cuplyr(method = "conda")`, `install_cuplyr(method = "system")` and
-  `install.sh --method=conda|system` run `./configure` at the top of the
-  source tree, which no longer exists, so they fail until the new installers
-  arrive (#183, #184). The pixi route of `install.sh` and `pixi run install`
-  still work (#178).
+  package's list of them is refused with the differing routines named. `pixi
+  run install` still works (#178).
 
 * `grepl()`, `sub()`, `gsub()`, `trimws()`, `substr()`, `nchar()`, `startsWith()`,
   `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()`, the rolling-window

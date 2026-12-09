@@ -386,7 +386,7 @@ perf_path_is_absolute <- function(path) {
 #' Defaults to scratchpad/perf_baseline.json relative to the package root
 #' (tests run with a working directory of tests/testthat/, so the default is
 #' resolved via testthat::test_path("../.."), the same pattern used in
-#' test-install-script.R for locating install.sh). CUPLYR_PERF_BASELINE can
+#' test-parity-280-install-sh.R for locating install.sh). CUPLYR_PERF_BASELINE can
 #' override the location entirely; if it is itself absolute (or "~..."), it
 #' is used as-is rather than re-anchored to the package root.
 #' @keywords internal

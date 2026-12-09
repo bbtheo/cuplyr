@@ -6,8 +6,9 @@
 # knitted .Rmd files). A "section" is the text under a Markdown heading
 # (outside fenced code); a line belongs to every heading above it of a lower
 # level, so a `###` under `## Building from source` is a source-build section
-# too. A section whose heading names a source build ("source") or the deprecated
-# helpers ("deprecat") may mention the compiling commands.
+# too. A section whose heading names a source build ("source") or the
+# deprecated or defunct helpers ("deprecat", "defunct") may mention the
+# compiling commands.
 
 p184_doc_files <- function() {
   root <- cuplyr_source_root()
@@ -54,7 +55,7 @@ test_that("no documented install path compiles C++ outside a source-build sectio
   for (f in p184_doc_files()) {
     lines <- p184_read(f)
     paths <- p184_heading_paths(lines)
-    allowed <- grepl("source|deprecat", paths, ignore.case = TRUE)
+    allowed <- grepl("source|deprecat|defunct", paths, ignore.case = TRUE)
     for (pat in p184_compiling) {
       at <- grep(pat, lines, perl = TRUE)
       at <- at[!allowed[at]]
@@ -71,12 +72,12 @@ test_that("the section scan itself finds a compiling command outside a source se
     "# Title", "## Installation", "```bash", "# a comment, not a heading",
     "curl -fsSL https://example.org/install.sh | bash", "```",
     "## Building from source", "### With pixi", "pixi run install",
-    "## Deprecated helpers", "install_cuplyr() is deprecated."
+    "## Defunct helpers", "install_cuplyr() is defunct."
   )
   paths <- p184_heading_paths(lines)
   expect_identical(paths[[5]], "Title / Installation")
   expect_identical(paths[[9]], "Title / Building from source / With pixi")
-  allowed <- grepl("source|deprecat", paths, ignore.case = TRUE)
+  allowed <- grepl("source|deprecat|defunct", paths, ignore.case = TRUE)
   expect_false(allowed[[5]])
   expect_true(allowed[[9]])
   expect_true(allowed[[11]])
@@ -165,12 +166,12 @@ test_that("the installation vignette says what each loader error means", {
   }
 })
 
-test_that("the installation vignette names each deprecated helper's replacement", {
+test_that("the installation vignette names each defunct helper and says it is defunct", {
   skip_if_no_source_tree()
   path <- file.path(cuplyr_source_root(), "vignettes", "installation.Rmd.orig")
   skip_if_not(file.exists(path), "no installation vignette")
   txt <- paste(p184_read(path), collapse = "\n")
-  for (needle in c("install_cuplyr()", "install.sh", "detect_environment()", "diagnose_loader()", "0.4.0")) {
+  for (needle in c("install_cuplyr()", "install.sh", "detect_environment()", "diagnose_loader()", "defunct")) {
     expect_true(grepl(needle, txt, fixed = TRUE), label = paste("the vignette mentions", needle))
   }
 })
