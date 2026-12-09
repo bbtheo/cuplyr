@@ -322,9 +322,11 @@ The GPU adds doubles in parallel, in no fixed order and without base R's
 long double accumulator, so a double \code{sum()} or \code{mean()} can differ from
 base R in the last bits of the largest values added (a small result of
 large values that cancel can differ by more), and between two identical
-calls. A group whose parallel sum overflows to \code{Inf} or \code{NaN} is recomputed
-on the host the way base R adds it (the group's values from the first row to
-the last, in a long double), so \code{sum(c(1e308, 1e308, -1e308))} and
+calls. A group whose parallel sum overflows to \code{Inf} or \code{NaN} gets base R's
+value: when it holds an \code{Inf} or a \code{NaN}, that is \code{Inf}, \code{-Inf} or \code{NaN}, set
+on the GPU; otherwise its values are added again on the host the way base R
+adds them (from the first row to the last, in a long double), so
+\code{sum(c(1e308, 1e308, -1e308))} and
 \code{mean(c(1e308, 1e308))} are finite, and large values that overflow on the
 way and then cancel give base R's result exactly, in \code{summarise()} and in a
 \code{mutate()} window \code{sum()} or \code{mean()}; \code{sd()}, \code{var()}, \code{cumsum()}, \code{cummean()},

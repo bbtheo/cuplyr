@@ -914,13 +914,14 @@ SEXP gpu_summarise(SEXP xptr, IntegerVector group_indices,
     };
     // #67, #263: `r` holds a double SUM (results[0]) and, for a mean, its
     // COUNT_VALID (results[1]); `values` is the column the request read. A SUM
-    // with a +-Inf or NaN in some group is replayed on the host as base R adds
-    // it (see overflowed_sum_rows(), replay in zero_sign.hpp); `keys` are the
-    // result keys of the call that made `r`, `same_order` whether get_groups()
-    // on `gb` returns groups in the same order (`ordered`: and each group's rows
-    // in input order; both hold for a sorted::YES `gb`). rescan_sum() needs
-    // `gb`, so it runs first; the division and the patch (finish_mean(),
-    // finish_sum_patch()) can wait until `gb` is freed.
+    // with a +-Inf or NaN in some group is settled as base R adds it (see
+    // overflowed_sum_rows() and rescan_overflowed_sum() in zero_sign.hpp); `keys`
+    // are the result keys of the call that made `r`, `same_order` whether another
+    // aggregate() or get_groups() on `gb` returns groups in the same order
+    // (`ordered`: and each group's rows in input order; both hold for a
+    // sorted::YES `gb`). rescan_sum() needs `gb`, so it runs first; the division
+    // and the patch (finish_mean(), finish_sum_patch()) can wait until `gb` is
+    // freed.
     auto rescan_sum = [](cudf::groupby::aggregation_result& r, cudf::column_view values,
                          cudf::groupby::groupby& gb, cudf::table_view keys, bool sorted,
                          bool mean) {

@@ -17,8 +17,19 @@ join_relationship_recheck(ast, input_ptrs, relationship)
 Collects the key columns of the two input tables the join ran on and joins
 them with the real dplyr verb, the user's \code{by}, \code{multiple}, \code{na_matches} and
 \code{relationship} and \code{unmatched = "drop"}: dplyr stops at the first violation,
-in vctrs' order, and its condition (class, message) is raised again here
-without a call, as the GPU's own are. Nothing is raised when dplyr finds no
-violation (the caller's GPU checks go on).
+in vctrs' order, and its relationship error (class, message) is raised again
+here without a call, as the GPU's own are.
+}
+\details{
+Nothing is raised when dplyr raises no relationship error: it finds no
+violation (the GPU kept other matches than vctrs would, e.g. with
+\code{multiple = "any"}, whose pick dplyr leaves unspecified), or it fails for
+another reason. The caller's GPU check then raises the GPU's own error,
+naming the GPU's row.
+
+Cost, on this error path only: both inputs' full key columns are copied to
+the host, and vctrs computes and allocates all the matches of the join
+before it raises (when it finds no violation, dplyr builds the whole joined
+key table, which is then dropped).
 }
 \keyword{internal}

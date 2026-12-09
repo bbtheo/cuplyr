@@ -1314,7 +1314,7 @@ stop_join_matches_multiple <- function(i, x_name, y_name, class) {
 #' orders y's keys into containers of nested ranges whenever more than one key
 #' column remains from the first condition that is not `==` onward: two
 #' inequalities (`between()`, `within()`, `overlaps()`), an inequality written
-#' before an equality, `closest()` next to one. A row's matches are then visited
+#' before an equality, `closest()` written before one. A row's matches are then visited
 #' container by container, which the first-offender rule of `join_map_stats()`
 #' (one ordering of y's keys) doesn't follow. `TRUE` is the conservative answer.
 #' @param by A join spec as returned by [parse_join_by()]
@@ -1363,9 +1363,19 @@ join_by_from_spec <- function(by) {
 #' Collects the key columns of the two input tables the join ran on and joins
 #' them with the real dplyr verb, the user's `by`, `multiple`, `na_matches` and
 #' `relationship` and `unmatched = "drop"`: dplyr stops at the first violation,
-#' in vctrs' order, and its condition (class, message) is raised again here
-#' without a call, as the GPU's own are. Nothing is raised when dplyr finds no
-#' violation (the caller's GPU checks go on).
+#' in vctrs' order, and its relationship error (class, message) is raised again
+#' here without a call, as the GPU's own are.
+#'
+#' Nothing is raised when dplyr raises no relationship error: it finds no
+#' violation (the GPU kept other matches than vctrs would, e.g. with
+#' `multiple = "any"`, whose pick dplyr leaves unspecified), or it fails for
+#' another reason. The caller's GPU check then raises the GPU's own error,
+#' naming the GPU's row.
+#'
+#' Cost, on this error path only: both inputs' full key columns are copied to
+#' the host, and vctrs computes and allocates all the matches of the join
+#' before it raises (when it finds no violation, dplyr builds the whole joined
+#' key table, which is then dropped).
 #' @param ast The join node
 #' @param input_ptrs `list(left, right)`: the input tables
 #' @param relationship The validated `relationship`
@@ -1385,12 +1395,17 @@ join_relationship_recheck <- function(ast, input_ptrs, relationship) {
   args <- list(x, y, by = join_by_from_spec(by), multiple = ast$multiple,
                na_matches = ast$na_matches, relationship = relationship)
   if (ast$join_type != "full") args$unmatched <- "drop"
-  tryCatch(
-    suppressWarnings(rlang::exec(verb, !!!args)),
-    dplyr_error_join = function(e) {
-      abort_join(c(rlang::cnd_header(e), rlang::cnd_body(e)), class = class(e)[[1L]])
-    }
-  )
+  # raised outside tryCatch(), whose `error` handler would catch it again
+  e <- tryCatch({
+    suppressWarnings(rlang::exec(verb, !!!args))
+    NULL
+  }, error = function(e) e)
+  relationship_classes <- paste0("dplyr_error_join_relationship_",
+                                 c("one_to_one", "one_to_many", "many_to_one"))
+  # any other failure: the GPU's own error stands
+  if (inherits(e, relationship_classes)) {
+    abort_join(c(rlang::cnd_header(e), rlang::cnd_body(e)), class = class(e)[[1L]])
+  }
   invisible(NULL)
 }
 
@@ -1405,9 +1420,11 @@ join_relationship_recheck <- function(ast, input_ptrs, relationship) {
 #' several matches (`left_multi`) is not after the x row at which a y row is
 #' first seen matched twice (`right_multi_at`); otherwise the "y" error names
 #' the y row met there (`right_multi_first`). All 0-based, -1 for none.
-#' This is vctrs' order when y's keys fall into one nesting container; a join
-#' they can split into several (`join_by_may_split()`) never gets here with a
-#' violation, `check_nonequi_cardinality()` has dplyr raise it.
+#' This is vctrs' order when y's keys fall into one nesting container. For a
+#' join they can split into several (`join_by_may_split()`),
+#' `check_nonequi_cardinality()` has dplyr raise the error first; such a join
+#' gets here with a violation only when dplyr raises none
+#' (`join_relationship_recheck()`), and then names the GPU's row.
 #' @keywords internal
 check_relationship_one_to_one <- function(left_multi, right_multi_at, right_multi_first) {
   if (left_multi < 0 && right_multi_first < 0) {

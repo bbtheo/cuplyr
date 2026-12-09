@@ -840,7 +840,8 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
 #' each with its own size, which the GPU rule doesn't reproduce. Then, once the
 #' GPU has found that a `relationship` is violated, dplyr itself is run on the
 #' key columns of the two inputs the join ran on (same rows, so the row numbers
-#' agree) and raises its own condition (`join_relationship_recheck()`).
+#' agree) and its relationship error is raised (`join_relationship_recheck()`).
+#' When dplyr raises none, check_join_cardinality() raises the GPU's own.
 #' @param input_ptrs `list(left, right)`: the join's input tables, before any
 #'   key cast.
 #' @keywords internal

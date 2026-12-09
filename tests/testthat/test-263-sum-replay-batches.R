@@ -17,7 +17,7 @@ test_that("many flagged groups, rows of the groups interleaved: every group is b
   # each group's rows overflow in any order the GPU adds them (200 same-sign
   # values in a row), and arrive in rounds: round i holds row i of every group
   one <- c(rep(1.5e308, 200L), rep(-1.5e308, 200L), 7)
-  set.seed(263)
+  withr::local_seed(263)
   df <- data.frame(g = rep(sample(G), times = length(one)), v = rep(one, each = G))
   want <- r263_per_group(df)
   before <- sum_replay_groups()
@@ -52,6 +52,53 @@ test_that("flagged groups of finite and non-finite values mixed settle each its 
   expect_identical(res$s, unname(want[, "s"]))
   expect_identical(res$m, unname(want[, "m"]))
   expect_identical(is.nan(res$s), is.nan(unname(want[, "s"])))
+})
+
+test_that("mixed flagged groups on the hash route: string keys in no order, an NA key", {
+  skip_if_no_gpu()
+  withr::local_seed(2631)
+  big <- 1.5e308
+  b8 <- rep(big, 8L)
+  # each kind's plain sum is +-Inf or NaN in whatever order the GPU adds the
+  # rows, except `plain`'s
+  kinds <- list(
+    fin = c(b8, 1),                 # finite values: replayed (sum Inf, mean finite)
+    pinf = c(b8, Inf, -b8),         # Inf
+    ninf = c(-b8, -Inf, b8),        # -Inf
+    both = c(Inf, b8, -Inf, -b8),   # NaN
+    nan = c(b8, NaN, -b8),          # NaN
+    nanonly = c(NaN, 1),            # NaN, nothing overflows
+    plain = c(1, 2)                 # not flagged
+  )
+  # 40 groups of each kind, keys in no order, rows shuffled; the NA key is a
+  # finite group
+  G <- 40L
+  parts <- list()
+  for (kind in names(kinds)) {
+    for (j in seq_len(G)) {
+      key <- if (kind == "fin" && j == 1L) NA_character_ else sprintf("%s_%03d", kind, j)
+      parts[[length(parts) + 1L]] <- data.frame(g = key, v = kinds[[kind]])
+    }
+  }
+  df <- do.call(rbind, parts)
+  df <- df[sample(nrow(df)), , drop = FALSE]
+  rownames(df) <- NULL
+  want <- df |> dplyr::group_by(g) |> dplyr::summarise(s = sum(v), m = mean(v))
+  before <- sum_replay_groups()
+  res <- tbl_gpu(df, lazy = FALSE) |> dplyr::group_by(g) |>
+    dplyr::summarise(s = sum(v), m = mean(v)) |> dplyr::arrange(g) |> collect()
+  expect_identical(res$g, want$g)
+  expect_identical(res$s, want$s)
+  expect_identical(res$m, want$m)
+  expect_identical(is.nan(res$s), is.nan(want$s))
+  # only the groups of finite values are replayed, once for sum() and once
+  # for mean()
+  expect_identical(sum_replay_groups() - before, 2 * G)
+  win <- tbl_gpu(df, lazy = FALSE) |> dplyr::mutate(s = sum(v), m = mean(v), .by = g) |>
+    collect()
+  ww <- dplyr::mutate(df, s = sum(v), m = mean(v), .by = g)
+  expect_identical(win$s, ww$s)
+  expect_identical(win$m, ww$m)
 })
 
 test_that("a group longer than a transfer batch streams, ordered or not", {

@@ -14,7 +14,7 @@ join_by_may_split(by)
 orders y's keys into containers of nested ranges whenever more than one key
 column remains from the first condition that is not \code{==} onward: two
 inequalities (\code{between()}, \code{within()}, \code{overlaps()}), an inequality written
-before an equality, \code{closest()} next to one. A row's matches are then visited
+before an equality, \code{closest()} written before one. A row's matches are then visited
 container by container, which the first-offender rule of \code{join_map_stats()}
 (one ordering of y's keys) doesn't follow. \code{TRUE} is the conservative answer.
 }

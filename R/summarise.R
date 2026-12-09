@@ -287,9 +287,11 @@
 #' long double accumulator, so a double `sum()` or `mean()` can differ from
 #' base R in the last bits of the largest values added (a small result of
 #' large values that cancel can differ by more), and between two identical
-#' calls. A group whose parallel sum overflows to `Inf` or `NaN` is recomputed
-#' on the host the way base R adds it (the group's values from the first row to
-#' the last, in a long double), so `sum(c(1e308, 1e308, -1e308))` and
+#' calls. A group whose parallel sum overflows to `Inf` or `NaN` gets base R's
+#' value: when it holds an `Inf` or a `NaN`, that is `Inf`, `-Inf` or `NaN`, set
+#' on the GPU; otherwise its values are added again on the host the way base R
+#' adds them (from the first row to the last, in a long double), so
+#' `sum(c(1e308, 1e308, -1e308))` and
 #' `mean(c(1e308, 1e308))` are finite, and large values that overflow on the
 #' way and then cancel give base R's result exactly, in `summarise()` and in a
 #' `mutate()` window `sum()` or `mean()`; `sd()`, `var()`, `cumsum()`, `cummean()`,

@@ -17,6 +17,7 @@ keys fall into one nesting container. When they can fall into several
 each with its own size, which the GPU rule doesn't reproduce. Then, once the
 GPU has found that a \code{relationship} is violated, dplyr itself is run on the
 key columns of the two inputs the join ran on (same rows, so the row numbers
-agree) and raises its own condition (\code{join_relationship_recheck()}).
+agree) and its relationship error is raised (\code{join_relationship_recheck()}).
+When dplyr raises none, check_join_cardinality() raises the GPU's own.
 }
 \keyword{internal}

@@ -1,24 +1,14 @@
 # cuplyr (development version)
 
-* The row a join's `relationship` error or many-to-many warning names for `y`
-  is the one dplyr names: x rows are visited in order, and the `y` row is the
-  first one an earlier `x` row already matched, in `y`'s key order. A
-  `relationship = "one-to-one"` error names the `x` row when it comes at or
-  before that point. This holds for equi joins, rolling joins and non-equi
-  joins with one inequality next to equalities written before it. For a
-  `join_by()` that dplyr orders in several nesting containers (`between()`,
-  `overlaps()`, an inequality written before an equality), the GPU finds the
-  violation and dplyr itself names the row, from the key columns of both
-  inputs. The extra work runs only when a relationship or the warning needs
-  the row (#263).
-* `sum()` and `mean()` of doubles in `summarise()` and `mutate()` give base R's
-  value for a group whose values overflow a double on the way. A group whose
-  parallel sum came out `Inf` or `NaN` is now settled as base R does: a group
-  holding a `NaN`, or both infinities, is `NaN`, and one holding one infinity
-  is that infinity, on the device; a group of finite values is added again on
-  the host, row by row in a long double, so `1e308` repeated 2000 times
-  followed by `-1e308` repeated 2000 times sums to exactly `0`, not `7.66e294`
-  (#263).
+* `inner_join()`, `left_join()`, `right_join()` and `full_join()`: a
+  `relationship` error and the many-to-many warning name the same `x` or `y`
+  row as dplyr. For `between()`, `within()`, `overlaps()`, or an inequality or
+  `closest()` written before an equality, the GPU finds the error and dplyr,
+  run on the key columns of both inputs, names the row (#263).
+* `summarise()` and `mutate()`: `sum()` and `mean()` of doubles give base R's
+  value for a group whose sum overflows a double on the way. `1e308` 2000 times
+  then `-1e308` 2000 times sums to `0`, and a group holding `Inf`, `-Inf` or
+  `NaN` gets base R's `Inf`, `-Inf` or `NaN` (#263).
 * `bind_rows()` and the set operations (`union()`, `union_all()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) on a factor with no levels, such as
   `factor(NA)`, next to a factor with levels no longer fail with a CUDA

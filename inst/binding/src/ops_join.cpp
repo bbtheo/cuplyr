@@ -184,7 +184,7 @@ JoinMultiNeed join_multi_need(const std::string& relationship, const std::string
 }
 
 // -----------------------------------------------------------------------
-// join_map_stats(): four "first offender" diagnostics over an already-
+// join_map_stats(): the "first offender" diagnostics over an already-
 // sanitized pair of join maps (see sanitize_join_map() above -- both maps
 // use exactly one canonical sentinel value, `n_left`/`n_right`
 // respectively, for "no match").
@@ -217,14 +217,11 @@ JoinMultiNeed join_multi_need(const std::string& relationship, const std::string
 //     map's matched entries at all -- the first row with no match on the
 //     other side. -1 if every row matched at least once.
 //
-// These are dormant in Phase 7 J4 (nothing consumes `diag` yet --
-// check_join_cardinality()'s multiple=/unmatched=/relationship= semantics
-// land in J5), but the computation itself is real: every reduction below
-// only ever transfers a single scalar to the host (`scalar::value()`), so
-// this stays cheap and never round-trips a full map to host memory --
-// consistent with the "single conditional D2H" restructure goal (the
-// removed host round-trip was sanitize_join_map()'s old job, not this
-// function's; see the block comment above).
+// check_join_cardinality() (R/join.R) reads them for `relationship=`, the
+// many-to-many warning and `unmatched = "error"`. Each one reaches the host
+// as a single scalar (`scalar::value()`); no map is copied to host memory.
+// The multiplicity ones run only when `need` (join_multi_need()) asks for
+// them, and the y row pair only when some y row is matched twice.
 Rcpp::List join_map_stats(
     const cudf::column_view& left_map,
     const cudf::column_view& right_map,
@@ -320,9 +317,9 @@ Rcpp::List join_map_stats(
     };
 
     // The x row at which vctrs first meets a y row an earlier x row matched,
-    // and that y row (see the header comment). Only called when some y row has
-    // at least two kept matches (`right_multi_pre`), so it never runs for a
-    // join whose y rows are matched once.
+    // and that y row (see the header comment). Only called when first_multi()
+    // finds a y row twice in the right map, so it never runs for a join whose
+    // y rows are matched once.
     auto right_repeat = [&](int& at, int& first) {
         at = -1;
         first = -1;

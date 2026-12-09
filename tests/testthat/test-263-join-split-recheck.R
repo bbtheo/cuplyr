@@ -61,7 +61,7 @@ test_that("join_by_from_spec() rebuilds the conditions dplyr sees", {
 
 test_that("random small joins of the split shapes raise dplyr's relationship error", {
   skip_if_no_gpu()
-  set.seed(263)
+  withr::local_seed(263)
   shapes <- list(
     function(x, y, rel, ...) inner_join(x, y, dplyr::join_by(between(v, lo, hi)),
                                         relationship = rel, ...),
@@ -155,4 +155,25 @@ test_that("many-to-one on a split shape is the GPU's rule: the first x row with 
   r263_expect_same(x, y, function(x, y) {
     inner_join(x, y, dplyr::join_by(between(v, lo, hi)), relationship = "many-to-one")
   })
+})
+
+test_that("the recheck re-raises only a relationship error; any other failure leaves the GPU's", {
+  skip_if_no_gpu()
+  x <- tibble::tibble(v = c(5, 2.5, 7))
+  y <- tibble::tibble(lo = c(1, 2, 6), hi = c(10, 3, 8))
+  join <- function(x, y) {
+    inner_join(x, y, dplyr::join_by(between(v, lo, hi)), relationship = "one-to-one")
+  }
+  want <- r263_cnd(join(x, y))
+  expect_s3_class(want, "dplyr_error_join_relationship_one_to_one")
+  # the recheck's y keys come back as strings: dplyr fails on the key types
+  real <- collect_frame
+  local_mocked_bindings(collect_frame = function(...) {
+    out <- real(...)
+    if ("lo" %in% names(out)) out[] <- lapply(out, as.character)
+    out
+  })
+  got <- r263_cnd(collect(join(tbl_gpu(x), tbl_gpu(y))))
+  expect_s3_class(got, "dplyr_error_join_relationship_one_to_one")
+  expect_false(inherits(got, "dplyr_error_join_incompatible_type"))
 })

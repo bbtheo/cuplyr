@@ -1008,10 +1008,11 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
             // per-group results, before the broadcast.
             for (const auto& job : agg_jobs) {
                 auto& res = agg_results[static_cast<size_t>(job.request_idx)].results;
-                // #67, #263: a double sum with a +-Inf group is replayed on the
-                // host as base R adds it (overflowed_sum_rows()); gb is
-                // sorted::YES, so get_groups() keeps the group order. `perm`
-                // gives the rows' input positions when the table was gathered.
+                // #67, #263: a double sum with a +-Inf or NaN group is settled
+                // as base R adds it (rescan_overflowed_sum()); gb is sorted::YES,
+                // so another aggregate() and get_groups() keep the group order.
+                // `perm` gives the rows' input positions when the table was
+                // gathered.
                 auto rescan = [&](const AggJob& j, bool mean) {
                     cudf::column_view perm_view;
                     if (perm) perm_view = perm->view();

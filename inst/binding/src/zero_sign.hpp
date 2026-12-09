@@ -95,14 +95,14 @@ inline void unsign_zero_sum(std::unique_ptr<cudf::column>& col) {
 // order, and gives +-Inf or NaN. The rule: a SUM result with a +-Inf or NaN in
 // some group (overflowed_sum_rows()) is settled for those groups only, as R's
 // rsum() / real_mean() (src/main/summary.c) do it. A group holding a NaN or an
-// infinity is NaN or that infinity, counted on the device; a group of finite
+// infinity is NaN or that infinity, found on the device; a group of finite
 // values is replayed on the host: its non-null values in input row order, the
 // same long double arithmetic. Such a group gets base R's sum() or mean() bit
 // for bit; a group whose plain sum is finite keeps the parallel sum. Normal-path
 // cost: a host read of the k-row result up to kSumHostCheckRows rows, else one
-// SUM reduction of it; the rest (get_groups(), three segmented counts, batched
-// host copies of the finite flagged groups' values) happens only after an
-// overflow.
+// SUM reduction of it. After an overflow: one more aggregate() on the groupby
+// (rescan_overflowed_sum()), and only when a flagged group holds finite values
+// only, get_groups() and batched host copies of those groups' values.
 // Results up to this many rows are checked on the host (overflowed_sum_rows()): a
 // 32 KB pageable copy. Not measured above that size, where the reduce stays.
 constexpr cudf::size_type kSumHostCheckRows = 4096;
@@ -292,36 +292,30 @@ struct SumRescan {
     std::unique_ptr<cudf::column> replace;
 };
 
-// Per group (in get_groups() order) the number of rows `ind` (a BOOL8 mask over
-// the grouped values) is true for.
-inline std::vector<int32_t> segment_counts(std::unique_ptr<cudf::column> ind,
-                                           cudf::device_span<cudf::size_type const> offsets,
-                                           cudf::size_type groups) {
-    if (ind->nullable()) {
-        ind = cudf::replace_nulls(ind->view(), cudf::numeric_scalar<bool>(false, true));
-    }
-    auto as_int = cudf::cast(ind->view(), cudf::data_type{cudf::type_id::INT32});
-    ind.reset();
-    auto total = cudf::segmented_reduce(
-        as_int->view(), offsets, *cudf::make_sum_aggregation<cudf::segmented_reduce_aggregation>(),
-        cudf::data_type{cudf::type_id::INT32}, cudf::null_policy::EXCLUDE);
-    if (total->nullable()) {
-        total = cudf::replace_nulls(total->view(), cudf::numeric_scalar<int32_t>(0, true));
-    }
-    std::vector<int32_t> out(static_cast<size_t>(groups));
-    copy_to_host(out.data(), total->view().data<int32_t>(), out.size() * sizeof(int32_t),
-                 "overflow replay count copy");
+// For result rows `a` and `b`, the same set of distinct keys in two orders, the
+// row of `b` holding each row's key of `a`: both tables sorted, equal ranks
+// pair up. Two k-row sorts and two k-row copies to the host.
+inline std::vector<int32_t> align_key_rows(cudf::table_view const& a, cudf::table_view const& b) {
+    const size_t k = static_cast<size_t>(a.num_rows());
+    auto perm1 = cudf::sorted_order(a);
+    auto perm2 = cudf::sorted_order(b);
+    std::vector<int32_t> p1(k), p2(k), out(k);
+    copy_to_host(p1.data(), perm1->view().data<int32_t>(), k * sizeof(int32_t),
+                 "overflow replay order copy");
+    copy_to_host(p2.data(), perm2->view().data<int32_t>(), k * sizeof(int32_t),
+                 "overflow replay order copy");
+    for (size_t i = 0; i < k; ++i) out[static_cast<size_t>(p1[i])] = p2[i];
     return out;
 }
 
 // `sum` is the SUM column of a groupby result, `mean` whether the aggregation
 // is a mean() (the replay then gives the mean), `values` the column the request
 // read. `first_keys` are the result keys of the call that produced `sum`,
-// `same_order`: gb is sorted::YES, so get_groups() returns its groups in the
-// result's order (or there is one group); otherwise the groups are aligned by
-// sorting both key tables (their rows are the same unique set, so equal ranks
-// pair up). `ordered`: a group's rows in get_groups() are in input row order
-// (a sorted::YES gb; not the window path's gathered table). Otherwise they are
+// `same_order`: gb is sorted::YES, so another aggregate() and get_groups()
+// return its groups in the result's order (or there is one group); otherwise
+// the groups are aligned by sorting both key tables (align_key_rows()).
+// `ordered`: a group's rows in get_groups() are in input row order (a
+// sorted::YES gb; not the window path's gathered table). Otherwise they are
 // ordered by `row_order`, the input position of each row of `values` (the
 // window path), or, with none given, by their position in `values`; on the
 // device, for the rows of the groups that need replaying only.
@@ -330,10 +324,14 @@ inline std::vector<int32_t> segment_counts(std::unique_ptr<cudf::column> ind,
 // R's long double sum of finite doubles can't overflow, so a group that holds a
 // NaN, or both infinities, is NaN, and one holding one infinity is that
 // infinity, for sum() and mean() alike (cudf's own value can be wrong: +Inf
-// next to negatives that overflow gives NaN): three counts per group on the
-// device settle those with no host copy of their values. Only a group of finite
-// values is replayed, and their rows are gathered into device buffers of up to
-// kReplayBatchRows rows and copied to the host one buffer at a time (a longer
+// next to negatives that overflow gives NaN). One more aggregate() on `gb`
+// settles those with no host copy of their values: the MIN and MAX of the
+// values' non-finite rows, NaN read as 0 and finite rows as null, are both +Inf
+// (or both -Inf) exactly when the group's only non-finite values are that
+// infinity, and null when it has none. Only a group of finite values is
+// replayed: get_groups() (on a sorted::NO gb a stable sort of every key column)
+// runs only then, and those groups' rows are gathered into device buffers of up
+// to kReplayBatchRows rows and copied to the host one buffer at a time (a longer
 // group streams through the host), so the number of transfers does not depend
 // on the number of flagged groups.
 inline SumRescan rescan_overflowed_sum(cudf::column_view const& sum, cudf::groupby::groupby& gb,
@@ -359,6 +357,67 @@ inline SumRescan rescan_overflowed_sum(cudf::column_view const& sum, cudf::group
                      "overflow replay mask copy");
     }
 
+    // The non-finite values per group: each row's value if it is +-Inf, 0 for a
+    // NaN, null otherwise, and its MIN and MAX per group.
+    const double inf = std::numeric_limits<double>::infinity();
+    std::vector<double> lo(static_cast<size_t>(k)), hi(static_cast<size_t>(k));
+    std::vector<char> any_nonfinite(static_cast<size_t>(k));
+    std::vector<int32_t> stat_row(static_cast<size_t>(k));
+    {
+        std::unique_ptr<cudf::column> nonfinite;
+        {
+            auto mag = cudf::unary_operation(values, cudf::unary_operator::ABS);
+            auto is_finite = cudf::binary_operation(
+                mag->view(), cudf::numeric_scalar<double>(inf, true), cudf::binary_operator::LESS,
+                cudf::data_type{cudf::type_id::BOOL8});
+            mag.reset();
+            // a null mask row (a null value) takes `values`, which is null there
+            auto kept = cudf::copy_if_else(cudf::numeric_scalar<double>(0.0, false), values,
+                                           is_finite->view());
+            nonfinite = cudf::replace_nans(kept->view(), cudf::numeric_scalar<double>(0.0, true));
+        }
+        std::vector<cudf::groupby::aggregation_request> req(1);
+        req[0].values = nonfinite->view();
+        req[0].aggregations.push_back(cudf::make_min_aggregation<cudf::groupby_aggregation>());
+        req[0].aggregations.push_back(cudf::make_max_aggregation<cudf::groupby_aggregation>());
+        auto [keys2, stats] = gb.aggregate(req);
+        if (keys2->num_rows() != k) {
+            Rcpp::stop("overflow replay: %d groups for %d result rows", keys2->num_rows(), k);
+        }
+        std::vector<char> lo_valid(static_cast<size_t>(k)), hi_valid(static_cast<size_t>(k));
+        read_values(stats[0].results[0]->view(), 0, k, lo.data(), lo_valid.data());
+        read_values(stats[0].results[1]->view(), 0, k, hi.data(), hi_valid.data());
+        for (size_t r = 0; r < static_cast<size_t>(k); ++r) any_nonfinite[r] = lo_valid[r];
+        if (!same_order && k > 1) {
+            stat_row = align_key_rows(first_keys, keys2->view());
+        } else {
+            for (cudf::size_type r = 0; r < k; ++r) stat_row[static_cast<size_t>(r)] = r;
+        }
+    }
+
+    std::vector<double> value(static_cast<size_t>(k), 0.0);
+    std::vector<int8_t> replace(static_cast<size_t>(k), 0);
+    // the flagged result rows of a group of finite values
+    std::vector<int32_t> finite_rows;
+    for (cudf::size_type r = 0; r < k; ++r) {
+        if (!flagged[static_cast<size_t>(r)]) continue;
+        const size_t s = static_cast<size_t>(stat_row[static_cast<size_t>(r)]);
+        if (!any_nonfinite[s]) {
+            finite_rows.push_back(r);
+        } else if (lo[s] == hi[s] && std::isinf(lo[s])) {
+            value[static_cast<size_t>(r)] = lo[s];
+            replace[static_cast<size_t>(r)] = 1;
+        } else {
+            value[static_cast<size_t>(r)] = std::numeric_limits<double>::quiet_NaN();
+            replace[static_cast<size_t>(r)] = 1;
+        }
+    }
+    if (finite_rows.empty()) {
+        out.value = column_from_host(cudf::type_id::FLOAT64, value.data(), k, sizeof(double));
+        out.replace = column_from_host(cudf::type_id::BOOL8, replace.data(), k, sizeof(int8_t));
+        return out;
+    }
+
     // each group's rows (and their input positions, for the rows to order)
     std::unique_ptr<cudf::column> seq;
     if (!ordered && !row_order) {
@@ -375,58 +434,21 @@ inline SumRescan rescan_overflowed_sum(cudf::column_view const& sum, cudf::group
     cudf::column_view grows = ordered ? gvalues : groups.values->view().column(1);
 
     // result row -> group of get_groups(): identity, or by the sorted keys
-    std::vector<int32_t> group_of(static_cast<size_t>(k));
-    for (cudf::size_type r = 0; r < k; ++r) group_of[static_cast<size_t>(r)] = r;
+    std::vector<int32_t> group_of;
     if (!same_order && k > 1) {
         std::vector<int32_t> firsts(static_cast<size_t>(G));
         for (cudf::size_type g = 0; g < G; ++g) firsts[static_cast<size_t>(g)] = offsets[static_cast<size_t>(g)];
         auto first_col = column_from_host(cudf::type_id::INT32, firsts.data(), G, sizeof(int32_t));
         auto distinct = cudf::gather(groups.keys->view(), first_col->view(),
                                      cudf::out_of_bounds_policy::DONT_CHECK);
-        auto perm1 = cudf::sorted_order(first_keys);
-        auto perm2 = cudf::sorted_order(distinct->view());
-        std::vector<int32_t> p1(static_cast<size_t>(k)), p2(static_cast<size_t>(k));
-        copy_to_host(p1.data(), perm1->view().data<int32_t>(), p1.size() * sizeof(int32_t),
-                     "overflow replay order copy");
-        copy_to_host(p2.data(), perm2->view().data<int32_t>(), p2.size() * sizeof(int32_t),
-                     "overflow replay order copy");
-        for (cudf::size_type i = 0; i < k; ++i) {
-            group_of[static_cast<size_t>(p1[static_cast<size_t>(i)])] = p2[static_cast<size_t>(i)];
-        }
+        group_of = align_key_rows(first_keys, distinct->view());
     }
 
-    // +Inf, -Inf and NaN per group
-    auto offs_col = column_from_host(cudf::type_id::INT32, offsets.data(), G + 1, sizeof(int32_t));
-    cudf::device_span<cudf::size_type const> offs_span(offs_col->view().data<int32_t>(),
-                                                       static_cast<size_t>(G) + 1);
-    const double inf = std::numeric_limits<double>::infinity();
-    const auto n_pinf = segment_counts(
-        cudf::binary_operation(gvalues, cudf::numeric_scalar<double>(inf, true),
-                               cudf::binary_operator::EQUAL, cudf::data_type{cudf::type_id::BOOL8}),
-        offs_span, G);
-    const auto n_ninf = segment_counts(
-        cudf::binary_operation(gvalues, cudf::numeric_scalar<double>(-inf, true),
-                               cudf::binary_operator::EQUAL, cudf::data_type{cudf::type_id::BOOL8}),
-        offs_span, G);
-    const auto n_nan = segment_counts(cudf::is_nan(gvalues), offs_span, G);
-    offs_col.reset();
-
-    std::vector<double> value(static_cast<size_t>(k), 0.0);
-    std::vector<int8_t> replace(static_cast<size_t>(k), 0);
     // the flagged groups of finite values, by group (get_groups() position)
     std::vector<std::pair<int32_t, int32_t>> finite;  // (group, result row)
-    for (cudf::size_type r = 0; r < k; ++r) {
-        if (!flagged[static_cast<size_t>(r)]) continue;
-        const size_t g = static_cast<size_t>(group_of[static_cast<size_t>(r)]);
-        if (n_nan[g] > 0 || (n_pinf[g] > 0 && n_ninf[g] > 0)) {
-            value[static_cast<size_t>(r)] = std::numeric_limits<double>::quiet_NaN();
-            replace[static_cast<size_t>(r)] = 1;
-        } else if (n_pinf[g] > 0 || n_ninf[g] > 0) {
-            value[static_cast<size_t>(r)] = n_pinf[g] > 0 ? inf : -inf;
-            replace[static_cast<size_t>(r)] = 1;
-        } else {
-            finite.emplace_back(static_cast<int32_t>(g), r);
-        }
+    finite.reserve(finite_rows.size());
+    for (int32_t r : finite_rows) {
+        finite.emplace_back(group_of.empty() ? r : group_of[static_cast<size_t>(r)], r);
     }
     std::sort(finite.begin(), finite.end());
 
