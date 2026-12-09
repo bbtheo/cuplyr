@@ -1089,10 +1089,13 @@ lower_window_narm_warn <- function(narm, input_ptr, input_schema, groups) {
   hits <- attr(res, "identity_rows")
   grouped <- length(groups) > 0L
   key_at <- function(row) {
-    group_keys_frame(
+    keys <- group_keys_frame(
       gpu_gather_rows(list(gpu_select(res, seq_along(groups) - 1L)), as.numeric(row - 1L)),
       group_keys_schema(list(schema = input_schema, groups = groups))
     )
+    # (#267) groups held in temporary copies show the user's column names
+    if (!is.null(narm$group_labels)) names(keys) <- narm$group_labels
+    keys
   }
   records <- list()
   for (i in seq_along(calls)) {

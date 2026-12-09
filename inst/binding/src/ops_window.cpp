@@ -670,6 +670,15 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
                         }
                         job.int_cumsum = true;
                     }
+                    // #268: libcudf's product scan of an INT32/BOOL8 source
+                    // accumulates in int64 and wraps past 2^63; dplyr returns a
+                    // double, so scan in FLOAT64 (the declared type already is).
+                    if (sp.fn == "cumprod" && (value_view.type().id() == cudf::type_id::INT32 ||
+                                               value_view.type().id() == cudf::type_id::BOOL8)) {
+                        auto wide = cudf::cast(value_view, cudf::data_type{cudf::type_id::FLOAT64});
+                        req.values = wide->view();
+                        widened_keepalive.push_back(std::move(wide));
+                    }
                     req.aggregations.push_back(make_cum_scan_agg(sp.fn));
                     job.primary_request_idx = static_cast<int>(requests.size());
                     requests.push_back(std::move(req));
