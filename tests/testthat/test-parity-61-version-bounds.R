@@ -455,7 +455,8 @@ test_that("the rejection does not send the user to install.sh, which no longer i
 
 test_that("configure prints the rejection on stderr", {
   skip_if_no_configure()
-  # a caller that hides configure's stdout (cuplyr_install() does) still shows stderr
+  # a caller that separates the streams (a terminal, a CI log, a script) shows
+  # errors from stderr
   prefix <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
 
   res <- run_configure_with(prefix, stderr_only = TRUE)

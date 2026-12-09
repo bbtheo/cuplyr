@@ -250,7 +250,6 @@ if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
         -e "s|@RMM_INCLUDE@|$WHEEL_PREFIX/include|g" \
         -e "s|@CCCL_INCLUDE@|$WHEEL_CCCL_INCLUDE|g" \
         -e "s|@RAPIDS_RPATHS@|$WHEEL_PREFIX/lib|g" \
-        -e "s|@RAPIDS_DEP_LIBS@||g" \
         -e "s|@WERROR_DEPRECATED_FLAG@|$WHEEL_WERROR_FLAG|g" \
         -e "s|@RCPP_INCLUDE@|$RCPP_INCLUDE|g" \
         -e "s|^PKG_LIBS=.*|PKG_LIBS=$WHEEL_PKG_LIBS|" \
@@ -652,7 +651,8 @@ if CUDF_VERSION=$(read_cudf_version "$CUDF_VERSION_HEADER"); then
     if [ "$(series_key "$CUDF_SERIES")" -ge "$(series_key "$CUDF_MIN_VERSION")" ]; then
         echo "Found libcudf version: $CUDF_VERSION"
     else
-        # On stderr, so every caller shows it (cuplyr_install() hides a build's stdout)
+        # On stderr, where a terminal, a CI log or any script that separates the
+        # streams shows errors
         {
             echo "ERROR: libcudf $CUDF_VERSION found at $CUDF_PREFIX, but cuplyr needs"
             echo "       RAPIDS libcudf >=$CUDF_MIN_VERSION."
@@ -779,8 +779,6 @@ for pkg in librmm libkvikio rapids_logger; do
     done
 done
 
-echo "Final RAPIDS RUNPATH directories: $RAPIDS_RPATHS"
-
 # Verify libcudf shared library exists
 if [ ! -f "$CUDF_LIB/libcudf.so" ]; then
     echo "WARNING: libcudf.so not found in $CUDF_LIB"
@@ -792,9 +790,12 @@ fi
 # layout they are in sibling package directories. Instead of linking them into
 # the prefix (which a source build must not write to), the binding names them on
 # its own link line: it then has its own NEEDED entries for them, found through
-# the directories on its RUNPATH above, and the loader has them mapped by the
-# time it looks for libcudf's. --no-as-needed keeps the entries when the
-# toolchain links --as-needed by default (the binding calls no symbol of theirs).
+# the directories on its RUNPATH (each library's own directory is added to it
+# here), and the loader has them mapped by the time it looks for libcudf's.
+# --no-as-needed keeps the entries when the toolchain links --as-needed by
+# default (the binding calls no symbol of theirs). The group goes into the link
+# line after -lcudf by a sed below, so the template is not touched: the default
+# Makevars is unchanged, and so is the template's modification time.
 RAPIDS_DEP_LIBS=""
 for lib in librmm.so libkvikio.so librapids_logger.so; do
     [ -e "$CUDF_LIB/$lib" ] && continue
@@ -808,6 +809,7 @@ for lib in librmm.so libkvikio.so librapids_logger.so; do
         done
         if [ -n "$found" ]; then
             RAPIDS_DEP_LIBS="$RAPIDS_DEP_LIBS $found"
+            append_rapids_rpath "$(dirname "$found")" || true
             echo "Linking $lib from: $found"
             break
         fi
@@ -816,6 +818,8 @@ done
 if [ -n "$RAPIDS_DEP_LIBS" ]; then
     RAPIDS_DEP_LIBS=" -Wl,--push-state,--no-as-needed$RAPIDS_DEP_LIBS -Wl,--pop-state"
 fi
+
+echo "Final RAPIDS RUNPATH directories: $RAPIDS_RPATHS"
 
 CUDA_DRIVER_RPATH_FLAG=""
 if [ -n "$CUDA_DRIVER_RPATH" ]; then
@@ -833,6 +837,13 @@ if force_cuda_stubs; then
     LINK_CUDA_EXPR=(-e "s| -lcuda | -Wl,--push-state,--as-needed -lcuda -Wl,--pop-state |")
 fi
 
+# The group of sibling libraries goes in after -lcudf (nothing in the sed's
+# replacement may be taken as sed syntax, so & \\ and | are escaped).
+LINK_DEPS_EXPR=()
+if [ -n "$RAPIDS_DEP_LIBS" ]; then
+    LINK_DEPS_EXPR=(-e "s| -lcudf | -lcudf$(printf '%s' "$RAPIDS_DEP_LIBS" | sed -e 's/[&\\|]/\\&/g') |")
+fi
+
 WERROR_DEPRECATED_FLAG=""
 if werror_deprecated; then
     WERROR_DEPRECATED_FLAG="-Werror=deprecated-declarations"
@@ -841,7 +852,7 @@ fi
 
 # Generate Makevars from template
 resolve_rcpp_include
-sed "${LINK_CUDA_EXPR[@]}" \
+sed "${LINK_CUDA_EXPR[@]}" "${LINK_DEPS_EXPR[@]}" \
     -e "s|@CUDA_HOME@|$CUDA_HOME|g" \
     -e "s|@CUDA_INCLUDE@|$CUDA_INCLUDE|g" \
     -e "s|@CUDA_DRIVER_LIB@|$CUDA_DRIVER_LIB|g" \
@@ -852,7 +863,6 @@ sed "${LINK_CUDA_EXPR[@]}" \
     -e "s|@RMM_INCLUDE@|$RMM_INCLUDE|g" \
     -e "s|@CCCL_INCLUDE@|$CCCL_INCLUDE|g" \
     -e "s|@RAPIDS_RPATHS@|$RAPIDS_RPATHS|g" \
-    -e "s|@RAPIDS_DEP_LIBS@|$RAPIDS_DEP_LIBS|g" \
     -e "s|@WERROR_DEPRECATED_FLAG@|$WERROR_DEPRECATED_FLAG|g" \
     -e "s|@RCPP_INCLUDE@|$RCPP_INCLUDE|g" \
     src/Makevars.in > src/Makevars.new
@@ -864,6 +874,17 @@ if force_cuda_stubs && ! grep -q -- '--as-needed -lcuda' src/Makevars.new; then
     rm -f src/Makevars src/Makevars.new
     {
         echo "ERROR: CUPLYR_FORCE_CUDA_STUBS is set, but src/Makevars.in has no ' -lcuda ' to link --as-needed."
+        echo "       Update the substitution in configure to match the template."
+    } >&2
+    exit 1
+fi
+
+# Likewise for the sibling libraries: no ' -lcudf ' in the template to anchor on
+# would silently build a binding that cannot load, so fail instead.
+if [ -n "$RAPIDS_DEP_LIBS" ] && ! grep -qF -- "-lcudf$RAPIDS_DEP_LIBS " src/Makevars.new; then
+    rm -f src/Makevars src/Makevars.new
+    {
+        echo "ERROR: librmm, libkvikio or librapids_logger are not next to libcudf, but src/Makevars.in has no ' -lcudf ' to put them after."
         echo "       Update the substitution in configure to match the template."
     } >&2
     exit 1

@@ -22,7 +22,7 @@ PKG_CPPFLAGS=-DLIBCUDACXX_ENABLE_EXPERIMENTAL_MEMORY_RESOURCE -I@RCPP_INCLUDE@ $
 # CUPLYR_WERROR_DEPRECATED=1, then -Werror=deprecated-declarations: a call to a
 # deprecated declaration fails the compile. Deprecations are never silenced.
 PKG_CXXFLAGS=@WERROR_DEPRECATED_FLAG@
-PKG_LIBS=-L$(CUDF_LIB) -Wl,--enable-new-dtags -Wl,-rpath,$(RAPIDS_RPATHS) -lcudf@RAPIDS_DEP_LIBS@ -L$(CUDA_DRIVER_LIB) $(CUDA_DRIVER_RPATH_FLAG) -lcuda -L$(CUDA_RUNTIME_LIB) -Wl,-rpath,$(CUDA_RUNTIME_LIB) -lcudart
+PKG_LIBS=-L$(CUDF_LIB) -Wl,--enable-new-dtags -Wl,-rpath,$(RAPIDS_RPATHS) -lcudf -L$(CUDA_DRIVER_LIB) $(CUDA_DRIVER_RPATH_FLAG) -lcuda -L$(CUDA_RUNTIME_LIB) -Wl,-rpath,$(CUDA_RUNTIME_LIB) -lcudart
 
 # C++ standard (libcudf 26.x requires C++20)
 CXX_STD=CXX20
