@@ -90,10 +90,23 @@ is_lambda_expr <- function(expr) {
 # walkers below rebuild every call they pass through, so they put such a
 # formula's attributes back. Any other call, a quosure included, is rebuilt
 # bare as before.
+#
+# A walker may also rewrite such a formula (`.x`, the lambda's argument or
+# `cur_column()` inside it). dplyr substitutes those only where it expands the
+# call itself (an unnamed `across()`), never inside `if_any()`/`if_all()`, so
+# the rewritten formula, evaluated in its own environment, can resolve a
+# column's name to something else. It is tagged `cuplyr_rewritten` and
+# ir_spliced_clause_values() sends it to dplyr, which decides on the original.
 # @keywords internal
 call_with_attrs_of <- function(new, old) {
   if (inherits(old, "formula") && !inherits(old, "quosure") && length(old) == 3L) {
+    bare_old <- old
+    attributes(bare_old) <- NULL
+    changed <- !identical(new, bare_old)
     attributes(new) <- attributes(old)
+    if (changed) {
+      attr(new, "cuplyr_rewritten") <- TRUE
+    }
   }
   new
 }

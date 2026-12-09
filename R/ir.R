@@ -2904,6 +2904,14 @@ ir_spliced_clause_values <- function(f) {
   if (is.null(fenv)) {
     return(NULL)
   }
+  if (!is.environment(fenv)) {
+    fallback_cause("a formula whose environment is not an environment: dplyr reports it.")
+    return(FALSE)
+  }
+  if (isTRUE(attr(f, "cuplyr_rewritten", exact = TRUE))) {
+    fallback_cause("a formula built outside the call that holds a placeholder (`.x`, the lambda's argument or `cur_column()`): whether dplyr substitutes it depends on the verb, so dplyr evaluates it.")
+    return(FALSE)
+  }
   read_side <- function(side) {
     if (is.symbol(side)) {
       tryCatch(eval(side, fenv), error = function(e) NULL)
