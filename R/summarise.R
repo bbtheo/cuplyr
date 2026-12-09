@@ -287,9 +287,12 @@
 #' long double accumulator, so a double `sum()` or `mean()` can differ from
 #' base R in the last bits of the largest values added (a small result of
 #' large values that cancel can differ by more), and between two identical
-#' calls. A sum that overflows on the way is recomputed (from the input
-#' scaled by a power of two), so `sum(c(1e308, 1e308, -1e308))` and
-#' `mean(c(1e308, 1e308))` are finite, as in base R; `sd()`, `var()`, `cumsum()`, `cummean()`,
+#' calls. A group whose parallel sum overflows to `Inf` or `NaN` is recomputed
+#' on the host the way base R adds it (the group's values from the first row to
+#' the last, in a long double), so `sum(c(1e308, 1e308, -1e308))` and
+#' `mean(c(1e308, 1e308))` are finite, and large values that overflow on the
+#' way and then cancel give base R's result exactly, in `summarise()` and in a
+#' `mutate()` window `sum()` or `mean()`; `sd()`, `var()`, `cumsum()`, `cummean()`,
 #' `roll_sum()`, `roll_mean()` (and `data.table::frollsum()`/`frollmean()`) and
 #' a rowwise `sum()` or `mean()` near the double limit can still overflow to
 #' `Inf` or `NaN`. The sign of a zero from `min()`, `max()` or `median()` can differ

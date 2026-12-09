@@ -1008,26 +1008,28 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
             // per-group results, before the broadcast.
             for (const auto& job : agg_jobs) {
                 auto& res = agg_results[static_cast<size_t>(job.request_idx)].results;
-                // #67: a double sum with a +-Inf group is recomputed from the
-                // input scaled by 2^-31 (overflowed_sum_rows()); gb is
-                // sorted::YES, so the second call keeps the group order.
-                auto rescan = [&](const AggJob& j) {
+                // #67, #263: a double sum with a +-Inf group is replayed on the
+                // host as base R adds it (overflowed_sum_rows()); gb is
+                // sorted::YES, so get_groups() keeps the group order. `perm`
+                // gives the rows' input positions when the table was gathered.
+                auto rescan = [&](const AggJob& j, bool mean) {
+                    cudf::column_view perm_view;
+                    if (perm) perm_view = perm->view();
                     return cuplyr::rescan_overflowed_sum(
                         res[0]->view(), gb, requests[static_cast<size_t>(j.request_idx)].values,
-                        cudf::table_view{}, true);
+                        cudf::table_view{}, true, mean, perm ? &perm_view : nullptr);
                 };
                 if (job.split_mean) {
-                    auto fix = rescan(job);
+                    auto fix = rescan(job, true);
                     cuplyr::unsign_zero_sum(res[0]);
                     res[0] = cudf::binary_operation(res[0]->view(), res[1]->view(),
                                                     cudf::binary_operator::DIV,
                                                     cudf::data_type{cudf::type_id::FLOAT64});
-                    cudf::column_view counts = res[1]->view();
-                    cuplyr::patch_overflowed_sums(res[0], fix, &counts);
+                    cuplyr::patch_overflowed_sums(res[0], fix);
                 } else if (specs[static_cast<size_t>(job.spec_index)].fn == "sum") {
-                    auto fix = rescan(job);
+                    auto fix = rescan(job, false);
                     cuplyr::unsign_zero_sum(res[0]);
-                    cuplyr::patch_overflowed_sums(res[0], fix, nullptr);
+                    cuplyr::patch_overflowed_sums(res[0], fix);
                 }
             }
 

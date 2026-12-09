@@ -1,5 +1,10 @@
 # cuplyr (development version)
 
+* `sum()` and `mean()` of doubles in `summarise()` and `mutate()` give base R's
+  value for a group whose values overflow a double on the way. A group whose
+  parallel sum came out `Inf` or `NaN` is now added again on the host, row by
+  row in a long double as base R does, so `1e308` repeated 2000 times followed
+  by `-1e308` repeated 2000 times sums to exactly `0`, not `7.66e294` (#263).
 * `mutate()` with a window function after a reassigned group column (for
   example `group_by(g) |> mutate(g = 5L, y = x, m = mean(y))`, or with `.by`)
   now computes the window per group of the input, as dplyr does, not per group
