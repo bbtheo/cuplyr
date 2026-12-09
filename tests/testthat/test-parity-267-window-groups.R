@@ -56,7 +56,7 @@ test_that("a window over the reassigned group column keeps the input's groups (#
   skip_if_no_gpu()
   df <- h267_df()
   h267_both(df, function(d) d |> group_by(g) |> mutate(g = 1L, s = cumsum(g)))
-  h267_both(df, function(d) d |> group_by(g) |> mutate(g = g * 2L, s = cumsum(g), l = lag(g)))
+  h267_both(df, function(d) d |> group_by(g) |> mutate(g = g * 2L, s = cumsum(g), l = dplyr::lag(g)))
   h267_both(df, function(d) mutate(d, g = 1L, s = cumsum(g), .by = g))
   # the reassignment is itself a window call
   h267_both(df, function(d) d |> group_by(g) |> mutate(g = row_number(), s = cumsum(g)))
@@ -72,7 +72,7 @@ test_that("several group columns with one reassigned (#267)", {
 test_that("a group column reassigned twice (#267)", {
   skip_if_no_gpu()
   df <- h267_df()
-  h267_both(df, function(d) d |> group_by(g) |> mutate(g = g * 10L, y = x, g = 0L, s = cumsum(y), l = lag(y)))
+  h267_both(df, function(d) d |> group_by(g) |> mutate(g = g * 10L, y = x, g = 0L, s = cumsum(y), l = dplyr::lag(y)))
   h267_both(df, function(d) d |> group_by(g) |> mutate(g = 0L, y = x, s = cumsum(y), g = 5L, t = cumsum(s)))
 })
 
@@ -87,8 +87,8 @@ test_that("window functions under order_by keep the input's groups (#267)", {
   skip_if_no_gpu()
   df <- h267_df()
   h267_both(df, function(d) {
-    d |> group_by(g) |> mutate(g = 0L, y = -x, o = order_by(y, cumsum(x)), f = first(x, order_by = y),
-                               l = lag(x, order_by = y))
+    d |> group_by(g) |> mutate(g = 0L, y = -x, o = dplyr::order_by(y, cumsum(x)), f = dplyr::first(x, order_by = y),
+                               l = dplyr::lag(x, order_by = y))
   })
 })
 
@@ -96,8 +96,8 @@ test_that("rank functions keep the input's groups (#267)", {
   skip_if_no_gpu()
   df <- h267_df()
   h267_both(df, function(d) {
-    d |> group_by(g) |> mutate(g = 0L, y = x, rk = min_rank(y), dr = dense_rank(desc(y)),
-                               pr = percent_rank(y), cd = cume_dist(y), rn = row_number(y))
+    d |> group_by(g) |> mutate(g = 0L, y = x, rk = dplyr::min_rank(y), dr = dplyr::dense_rank(desc(y)),
+                               pr = dplyr::percent_rank(y), cd = dplyr::cume_dist(y), rn = row_number(y))
   })
 })
 
@@ -105,12 +105,12 @@ test_that("shift and cumulative functions keep the input's groups (#267)", {
   skip_if_no_gpu()
   df <- h267_df()
   h267_both(df, function(d) {
-    d |> group_by(g) |> mutate(g = 0L, y = x, l = lag(y, default = 0), ld = lead(y), cx = cummax(y),
+    d |> group_by(g) |> mutate(g = 0L, y = x, l = dplyr::lag(y, default = 0), ld = dplyr::lead(y), cx = cummax(y),
                                cn = cummin(y), cp = cumprod(y))
   })
   h267_both(df, function(d) {
-    d |> group_by(g) |> mutate(g = 0L, y = x, cm = cummean(y), ca = cumany(y > 2), cl = cumall(y < 4),
-                               ci = consecutive_id(y))
+    d |> group_by(g) |> mutate(g = 0L, y = x, cm = dplyr::cummean(y), ca = dplyr::cumany(y > 2), cl = dplyr::cumall(y < 4),
+                               ci = dplyr::consecutive_id(y))
   })
 })
 
@@ -119,7 +119,7 @@ test_that("aggregates later in the call keep the input's groups (#267)", {
   df <- h267_df()
   h267_both(df, function(d) {
     d |> group_by(g) |> mutate(g = 0L, y = x, m = mean(y), mx = max(y), mn = min(y), sm = sum(y),
-                               n = n(), nd = n_distinct(y), fi = first(y), la = last(y))
+                               n = n(), nd = n_distinct(y), fi = dplyr::first(y), la = dplyr::last(y))
   })
   # an aggregate of an input column next to a reassignment
   h267_both(df, function(d) d |> group_by(g) |> mutate(g = 0L, y = x, m = mean(x), s = cumsum(y)))
@@ -185,7 +185,7 @@ test_that("factor, Date and character group columns (#267)", {
 test_that("cur_group_id() and a window after a reassignment (#267)", {
   skip_if_no_gpu()
   df <- h267_df()
-  h267_both(df, function(d) d |> group_by(g) |> mutate(g = 0L, y = x, id = cur_group_id(), s = cumsum(y)))
+  h267_both(df, function(d) d |> group_by(g) |> mutate(g = 0L, y = x, id = dplyr::cur_group_id(), s = cumsum(y)))
 })
 
 test_that("min()/max(na.rm = TRUE) after a reassignment: values and dplyr's warning (#267)", {
