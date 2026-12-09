@@ -5,7 +5,7 @@
 unsupported_base <- function(fn, hint, call = rlang::caller_env()) {
   rlang::abort(
     paste0("`", fn, "()` is not supported on a tbl_gpu; ", hint),
-    class = "cuplyr_error_unsupported_base",
+    class = c("cuplyr_error_unsupported_base", "cuplyr_error_unsupported_generic"),
     call = call
   )
 }
@@ -54,4 +54,34 @@ anyNA.tbl_gpu <- function(x, recursive = FALSE) {
     "anyNA",
     "use `summarise(across(everything(), ~ any(is.na(.x))))`, or `collect()` first."
   )
+}
+
+# Without these, duplicated()/anyDuplicated() run on the internal field list
+# and answer about ptr, schema, ... (a silently wrong `x[!duplicated(x), ]`).
+
+#' @export
+duplicated.tbl_gpu <- function(x, incomparables = FALSE, ...) {
+  unsupported_base(
+    "duplicated",
+    "use `distinct()` to drop duplicate rows on the GPU, or `collect()` first."
+  )
+}
+
+#' @export
+anyDuplicated.tbl_gpu <- function(x, incomparables = FALSE, ...) {
+  unsupported_base(
+    "anyDuplicated",
+    "use `distinct()` to drop duplicate rows on the GPU, or `collect()` first."
+  )
+}
+
+#' @method unlist tbl_gpu
+#' @export
+unlist.tbl_gpu <- function(x, recursive = TRUE, use.names = TRUE) {
+  unsupported_base("unlist", "use `pull()` for one column, or `collect()` first.")
+}
+
+#' @exportS3Method utils::str
+str.tbl_gpu <- function(object, ...) {
+  unsupported_base("str", "use `glimpse()`, or `collect()` first.")
 }
