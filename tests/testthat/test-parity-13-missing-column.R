@@ -72,6 +72,10 @@ p13_call <- function(e) {
 p13_same_error <- function(df, pipeline, gpu_opts = list()) {
   cpu <- p13_err(tibble::as_tibble(df), pipeline)
   expect_true(inherits(cpu, "error"), info = "dplyr itself errors")
+  # not a function the test run can't see: both sides would fail alike
+  if (inherits(cpu, "error")) {
+    expect_no_match(conditionMessage(cpu), "could not find function", info = "dplyr's own error")
+  }
   if (!inherits(cpu, "error")) {
     return(invisible())
   }
@@ -239,13 +243,13 @@ test_that("joins report a missing join column as dplyr does", {
   expect_identical(p13_call(cpu), "`left_join()`")
   p13_same_error(df, function(d) left_join(d, p13_like(d, p13_df2()), by = c(x = "zz")))
   p13_same_error(df, function(d) left_join(d, p13_like(d, p13_df2()), by = c("xx", "yy")))
-  p13_same_error(df, function(d) inner_join(d, p13_like(d, p13_df2()), by = join_by(xx == x)))
+  p13_same_error(df, function(d) inner_join(d, p13_like(d, p13_df2()), by = dplyr::join_by(xx == x)))
   p13_same_error(df, function(d) right_join(d, p13_like(d, p13_df2()), by = "xx"))
-  p13_same_error(df, function(d) full_join(d, p13_like(d, p13_df2()), by = join_by(x == zz)))
+  p13_same_error(df, function(d) full_join(d, p13_like(d, p13_df2()), by = dplyr::join_by(x == zz)))
   p13_same_error(df, function(d) semi_join(d, p13_like(d, p13_df2()), by = "xx"))
   p13_same_error(df, function(d) anti_join(d, p13_like(d, p13_df2()), by = c(x = "zz")))
-  p13_same_error(df, function(d) inner_join(d, p13_like(d, p13_df2()), by = join_by(x >= zz)))
-  p13_same_error(df, function(d) inner_join(d, p13_like(d, p13_df2()), by = join_by(xx >= z)))
+  p13_same_error(df, function(d) inner_join(d, p13_like(d, p13_df2()), by = dplyr::join_by(x >= zz)))
+  p13_same_error(df, function(d) inner_join(d, p13_like(d, p13_df2()), by = dplyr::join_by(xx >= z)))
   p13_same_error(df, function(d) nest_join(d, p13_like(d, p13_df2()), by = "xx"))
 })
 

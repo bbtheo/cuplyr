@@ -4,7 +4,7 @@
 \alias{warn_relationship_many_to_many}
 \title{The many-to-many auto-warning (\code{relationship = NULL}, the default)}
 \usage{
-warn_relationship_many_to_many(left_multi, right_multi)
+warn_relationship_many_to_many(left_multi, right_multi_first)
 }
 \description{
 Fires only when BOTH directions have a genuine duplicate (an x row

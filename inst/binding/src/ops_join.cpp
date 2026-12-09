@@ -155,36 +155,82 @@ std::unique_ptr<cudf::column> sanitize_join_map(
     return cudf::copy_if_else(nrows_scalar, map_col, mask->view(), stream, mr);
 }
 
+// Which of join_map_stats()'s multiplicity rows the R side will read, from the
+// `relationship` (empty: none stated) and `multiple` it validated: only
+// check_join_cardinality() reads them. `left`: x rows with several matches;
+// `right`: the y row vctrs names for a y row matched by several x rows (it
+// costs a hash of the matched pairs); `right_if_left`: the many-to-many
+// warning, which needs the y row only when an x row has several matches too.
+// A default left_join() of facts onto a dimension table (y rows matched many
+// times, no x row matched twice) therefore pays for the y row not at all.
+struct JoinMultiNeed {
+    bool left = false;
+    bool right = false;
+    bool right_if_left = false;
+};
+
+JoinMultiNeed join_multi_need(const std::string& relationship, const std::string& multiple) {
+    JoinMultiNeed need;
+    if (relationship == "one-to-one") {
+        need.left = need.right = true;
+    } else if (relationship == "one-to-many") {
+        need.right = true;
+    } else if (relationship == "many-to-one") {
+        need.left = true;
+    } else if (relationship.empty() && multiple == "all") {
+        need.right_if_left = true;
+    }
+    return need;
+}
+
 // -----------------------------------------------------------------------
-// join_map_stats(): four "first offender" diagnostics over an already-
+// join_map_stats(): the "first offender" diagnostics over an already-
 // sanitized pair of join maps (see sanitize_join_map() above -- both maps
 // use exactly one canonical sentinel value, `n_left`/`n_right`
 // respectively, for "no match").
 //
-//   - left_multi_first / right_multi_first: the smallest left/right row
-//     index that appears more than once among that map's MATCHED (i.e.
-//     non-sentinel) entries -- the first row whose join key had more than
-//     one match on the other side. -1 if no such row exists.
+//   - left_multi_first: the smallest left row index that appears more than
+//     once among the MATCHED (non-sentinel) entries -- the first x row whose
+//     key had more than one match in y. -1 if no such row exists.
+//   - right_multi_at / right_multi_first (#263): where vctrs reports a y row
+//     that more than one x row matches. vctrs visits the x rows in increasing
+//     order, and at each one its (kept) matches in y's key order; the first y
+//     row it meets that an EARLIER x row already matched is the one named
+//     (the "y" error of one-to-one / one-to-many, and the y row of the
+//     many-to-many warning). So right_multi_at is the minimum, over the y
+//     rows with at least two kept matchers, of their second-smallest
+//     matching x row, and right_multi_first is, among the y rows whose second
+//     matcher is that x row, the first in y's key order then row index:
+//     the smallest row for an equi or rolling join (one x row's matches share
+//     a key), or ordered by `y_order` (the y condition columns, in `by`
+//     order) for a non-equi join. -1 / -1 if no y row is matched twice.
+//     This is vctrs' rule when y's keys fall into ONE nesting container
+//     (equi, rolling, one inequality next to equalities written before it).
+//     vctrs splits them into several when more than one key column remains
+//     from the first non-equi condition onward (between(), overlaps(), an
+//     inequality before an ==), and then meets an x row's matches container
+//     by container, each with its own size and order: for such a join only
+//     the existence of a violation is read from here, and R/join.R
+//     (join_relationship_recheck()) has dplyr name the row.
 //   - left_unmatched_first / right_unmatched_first: the smallest left/right
 //     row index in [0, n_left)/[0, n_right) that never appears among that
 //     map's matched entries at all -- the first row with no match on the
 //     other side. -1 if every row matched at least once.
 //
-// These are dormant in Phase 7 J4 (nothing consumes `diag` yet --
-// check_join_cardinality()'s multiple=/unmatched=/relationship= semantics
-// land in J5), but the computation itself is real: every reduction below
-// only ever transfers a single scalar to the host (`scalar::value()`), so
-// this stays cheap and never round-trips a full map to host memory --
-// consistent with the "single conditional D2H" restructure goal (the
-// removed host round-trip was sanitize_join_map()'s old job, not this
-// function's; see the block comment above).
+// check_join_cardinality() (R/join.R) reads them for `relationship=`, the
+// many-to-many warning and `unmatched = "error"`. Each one reaches the host
+// as a single scalar (`scalar::value()`); no map is copied to host memory.
+// The multiplicity ones run only when `need` (join_multi_need()) asks for
+// them, and the y row pair only when some y row is matched twice.
 Rcpp::List join_map_stats(
     const cudf::column_view& left_map,
     const cudf::column_view& right_map,
     cudf::size_type n_left,
     cudf::size_type n_right,
     cuda::stream_ref stream,
-    rmm::device_async_resource_ref mr) {
+    rmm::device_async_resource_ref mr,
+    JoinMultiNeed need,
+    cudf::table_view const& y_order) {
 
     // Smallest value that appears more than once in `map_col`'s entries
     // that are NOT equal to `sentinel` (i.e. among real matches only).
@@ -265,13 +311,98 @@ Rcpp::List join_map_stats(
             .value(stream);
     };
 
-    int left_multi_first = first_multi(left_map, n_left);
-    int right_multi_first = first_multi(right_map, n_right);
+    auto host_int = [&](std::unique_ptr<cudf::scalar> const& sc) -> int {
+        if (!sc->is_valid(stream)) return -1;
+        return static_cast<cudf::numeric_scalar<cudf::size_type> const&>(*sc).value(stream);
+    };
+
+    // The x row at which vctrs first meets a y row an earlier x row matched,
+    // and that y row (see the header comment). Only called when first_multi()
+    // finds a y row twice in the right map, so it never runs for a join whose
+    // y rows are matched once.
+    auto right_repeat = [&](int& at, int& first) {
+        at = -1;
+        first = -1;
+        auto i32 = cudf::data_type(cudf::type_id::INT32);
+        // the kept pairs: neither side is a sentinel (right_join / full_join
+        // tail rows carry the left sentinel, unmatched x rows the right one)
+        cudf::numeric_scalar<cudf::size_type> ls(n_left, true, stream);
+        cudf::numeric_scalar<cudf::size_type> rs(n_right, true, stream);
+        auto l_ok = cudf::binary_operation(left_map, ls, cudf::binary_operator::NOT_EQUAL,
+                                           cudf::data_type(cudf::type_id::BOOL8), stream, mr);
+        auto r_ok = cudf::binary_operation(right_map, rs, cudf::binary_operator::NOT_EQUAL,
+                                           cudf::data_type(cudf::type_id::BOOL8), stream, mr);
+        auto ok = cudf::binary_operation(l_ok->view(), r_ok->view(), cudf::binary_operator::NULL_LOGICAL_AND,
+                                         cudf::data_type(cudf::type_id::BOOL8), stream, mr);
+        cudf::table_view pairs({left_map, right_map});
+        auto kept = cuplyr::apply_retention_mask(pairs, ok->view(), stream, mr);
+        if (kept->num_rows() < 2) return;
+        // (l, r) arrive sorted by (l, r), so the first row of each y row r is
+        // its smallest matching x row and every later row of r is a repeat:
+        // the second matcher of r is the smallest l among r's repeats, and the
+        // x row `at` where vctrs first meets a repeat is the smallest l over
+        // all repeat rows. No sort: the first rows come from a hash.
+        cudf::table_view kept_view = kept->view();
+        auto firsts = cudf::distinct_indices(cudf::table_view({kept_view.column(1)}),
+                                             cudf::duplicate_keep_option::KEEP_FIRST,
+                                             cudf::null_equality::EQUAL,
+                                             cudf::nan_equality::ALL_EQUAL, stream, mr);
+        if (firsts->size() == kept_view.num_rows()) return;  // no y row twice
+        auto is_repeat = cudf::make_column_from_scalar(
+            cudf::numeric_scalar<bool>(true, true, stream), kept_view.num_rows(), stream, mr);
+        cudf::numeric_scalar<bool> not_repeat(false, true, stream);
+        auto marked = cudf::scatter(
+            std::vector<std::reference_wrapper<cudf::scalar const>>{not_repeat}, firsts->view(),
+            cudf::table_view({is_repeat->view()}), stream, mr);
+        auto cand = cuplyr::apply_retention_mask(kept_view, marked->view().column(0), stream, mr);
+        if (cand->num_rows() == 0) return;
+        auto cl = cand->view().column(0);
+        auto cr = cand->view().column(1);
+        auto min_l = cudf::reduce(cl, *cudf::make_min_aggregation<cudf::reduce_aggregation>(), i32,
+                                  stream, mr);
+        at = host_int(min_l);
+        if (at < 0) return;
+        cudf::numeric_scalar<cudf::size_type> at_scalar(at, true, stream);
+        auto at_mask = cudf::binary_operation(cl, at_scalar, cudf::binary_operator::EQUAL,
+                                              cudf::data_type(cudf::type_id::BOOL8), stream, mr);
+        auto at_rows = cuplyr::apply_retention_mask(cudf::table_view({cr}), at_mask->view(), stream, mr);
+        auto rows = at_rows->view().column(0);
+        if (y_order.num_columns() == 0 || rows.size() == 1) {
+            first = host_int(cudf::reduce(
+                rows, *cudf::make_min_aggregation<cudf::reduce_aggregation>(), i32, stream, mr));
+            return;
+        }
+        // non-equi: the first of those y rows in the order of its condition
+        // columns (nulls last), then row
+        auto ycols = cudf::gather(y_order, rows, cudf::out_of_bounds_policy::DONT_CHECK, stream, mr);
+        std::vector<cudf::column_view> key_cols;
+        for (cudf::size_type c = 0; c < ycols->num_columns(); ++c) key_cols.push_back(ycols->view().column(c));
+        key_cols.push_back(rows);
+        auto ord = cudf::stable_sorted_order(
+            cudf::table_view(key_cols),
+            std::vector<cudf::order>(key_cols.size(), cudf::order::ASCENDING),
+            std::vector<cudf::null_order>(key_cols.size(), cudf::null_order::AFTER), stream, mr);
+        auto top = cudf::get_element(ord->view(), 0, stream, mr);
+        auto pick = cudf::get_element(rows, static_cast<cudf::numeric_scalar<cudf::size_type>&>(*top).value(stream),
+                                      stream, mr);
+        first = host_int(pick);
+    };
+
+    int left_multi_first = -1;
+    int right_multi_at = -1;
+    int right_multi_first = -1;
+    if (need.left || need.right_if_left) left_multi_first = first_multi(left_map, n_left);
+    if (need.right || (need.right_if_left && left_multi_first >= 0)) {
+        // a y row matched twice at all? one count over the right map;
+        // right_repeat() is for the joins that have one
+        if (first_multi(right_map, n_right) >= 0) right_repeat(right_multi_at, right_multi_first);
+    }
     int left_unmatched_first = first_unmatched(left_map, n_left, n_left);
     int right_unmatched_first = first_unmatched(right_map, n_right, n_right);
 
     return Rcpp::List::create(
         Rcpp::Named("left_multi_first") = left_multi_first,
+        Rcpp::Named("right_multi_at") = right_multi_at,
         Rcpp::Named("right_multi_first") = right_multi_first,
         Rcpp::Named("left_unmatched_first") = left_unmatched_first,
         Rcpp::Named("right_unmatched_first") = right_unmatched_first
@@ -436,7 +567,9 @@ JoinBuildResult build_join_result(
     const std::vector<cudf::size_type>& left_key_cols = {},
     const std::vector<cudf::size_type>& right_key_cols = {},
     const std::string& multiple = "all",
-    bool reclassify_excess = false) {
+    bool reclassify_excess = false,
+    const std::string& relationship = "",
+    const std::vector<cudf::size_type>& y_order_cols = {}) {
 
     auto stream = cudf::get_default_stream();
     auto mr = rmm::mr::get_current_device_resource_ref();
@@ -497,9 +630,12 @@ JoinBuildResult build_join_result(
     // Only individual scalars are transferred to the host (see
     // join_map_stats()'s own comment), never the full map. For right/full
     // joins the capped-out y rows are the reclassified unmatched-y tail.
+    // (#263) The y row of a relationship check or of the many-to-many warning
+    // is only worked out when the R side will read it (join_multi_need()).
     Rcpp::List diag = join_map_stats(left_map_view, right_map_view,
                                      left_view.num_rows(), right_view.num_rows(),
-                                     stream, mr);
+                                     stream, mr, join_multi_need(relationship, multiple),
+                                     select_table_view(right_view, y_order_cols));
 
     auto right_subview = select_table_view(right_view, right_keep_cols);
 
@@ -601,7 +737,8 @@ SEXP gpu_left_join(SEXP xptr_left,
                    Rcpp::IntegerVector right_key_cols,
                    Rcpp::IntegerVector right_drop_cols,
                    bool nulls_equal = true,
-                   std::string multiple = "all") {
+                   std::string multiple = "all",
+                   std::string relationship = "") {
     using namespace cuplyr;
 
     Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
@@ -631,7 +768,7 @@ SEXP gpu_left_join(SEXP xptr_left,
     auto build = build_join_result(left_view, right_view,
                                    map_as_column_view(*left_map),
                                    map_as_column_view(*right_map),
-                                   right_keep, {}, {}, multiple, false);
+                                   right_keep, {}, {}, multiple, false, relationship);
 
     return wrap_join_build_result(std::move(build));
 }
@@ -643,7 +780,8 @@ SEXP gpu_inner_join(SEXP xptr_left,
                     Rcpp::IntegerVector right_key_cols,
                     Rcpp::IntegerVector right_drop_cols,
                     bool nulls_equal = true,
-                    std::string multiple = "all") {
+                    std::string multiple = "all",
+                    std::string relationship = "") {
     using namespace cuplyr;
 
     Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
@@ -672,7 +810,7 @@ SEXP gpu_inner_join(SEXP xptr_left,
     auto build = build_join_result(left_view, right_view,
                                    map_as_column_view(*left_map),
                                    map_as_column_view(*right_map),
-                                   right_keep, {}, {}, multiple, false);
+                                   right_keep, {}, {}, multiple, false, relationship);
 
     return wrap_join_build_result(std::move(build));
 }
@@ -684,7 +822,8 @@ SEXP gpu_full_join(SEXP xptr_left,
                    Rcpp::IntegerVector right_key_cols,
                    Rcpp::IntegerVector right_drop_cols,
                    bool nulls_equal = true,
-                   std::string multiple = "all") {
+                   std::string multiple = "all",
+                   std::string relationship = "") {
     using namespace cuplyr;
 
     Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
@@ -728,7 +867,7 @@ SEXP gpu_full_join(SEXP xptr_left,
                                    map_as_column_view(*left_map),
                                    map_as_column_view(*right_map),
                                    right_keep, coalesce_left_keys, coalesce_right_keys,
-                                   multiple, true);
+                                   multiple, true, relationship);
 
     return wrap_join_build_result(std::move(build));
 }
@@ -740,7 +879,8 @@ SEXP gpu_right_join(SEXP xptr_left,
                     Rcpp::IntegerVector right_key_cols,
                     Rcpp::IntegerVector right_drop_cols,
                     bool nulls_equal = true,
-                    std::string multiple = "all") {
+                    std::string multiple = "all",
+                    std::string relationship = "") {
     using namespace cuplyr;
 
     // Native right_join (Phase 7 J4 -- see scratchpad/phase7_joins_design.md
@@ -868,7 +1008,7 @@ SEXP gpu_right_join(SEXP xptr_left,
     auto build = build_join_result(left_view, right_view,
                                    full_left_map->view(), full_right_map->view(),
                                    right_keep, coalesce_left_keys, coalesce_right_keys,
-                                   multiple, true);
+                                   multiple, true, relationship);
 
     return wrap_join_build_result(std::move(build));
 }
@@ -1002,8 +1142,10 @@ SEXP gpu_cond_join(SEXP xptr_left,
                    Rcpp::IntegerVector right_drop_cols,
                    Rcpp::List cond_ir,
                    std::string join_kind,
-                   bool nulls_equal = true,
-                   std::string multiple = "all") {
+                   bool nulls_equal,
+                   std::string multiple,
+                   std::string relationship,
+                   Rcpp::IntegerVector y_order_cols) {
     using namespace cuplyr;
 
     Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
@@ -1015,6 +1157,9 @@ SEXP gpu_cond_join(SEXP xptr_left,
     auto equi_left = to_index_vec(equi_left_keys);
     auto equi_right = to_index_vec(equi_right_keys);
     bool has_equi = !equi_left.empty();
+    // (#263) y's condition columns, in `by` order: the order in which vctrs
+    // visits the y rows one x row matched
+    auto order_cols_vec = to_index_vec(y_order_cols);
     // F55: the equi keys read a NaN as null under na_matches = "never"
     // (select_join_keys()); the copies must outlive the join calls below.
     std::vector<std::unique_ptr<cudf::column>> nan_nulled_keys;
@@ -1093,7 +1238,7 @@ SEXP gpu_cond_join(SEXP xptr_left,
                                        map_as_column_view(*y_map),
                                        right_keep,
                                        coalesce_left_keys, coalesce_right_keys,
-                                       multiple, true);
+                                       multiple, true, relationship, order_cols_vec);
         return wrap_join_build_result(std::move(build));
     }
 
@@ -1195,7 +1340,7 @@ SEXP gpu_cond_join(SEXP xptr_left,
                                    map_as_column_view(*right_map),
                                    right_keep,
                                    coalesce_left_keys, coalesce_right_keys,
-                                   multiple, reclassify_excess);
+                                   multiple, reclassify_excess, relationship, order_cols_vec);
 
     return wrap_join_build_result(std::move(build));
 }
@@ -1314,7 +1459,8 @@ SEXP gpu_rolling_join(SEXP xptr_left,
                       Rcpp::IntegerVector right_drop_cols,
                       std::string join_kind,
                       bool nulls_equal = true,
-                      std::string multiple = "all") {
+                      std::string multiple = "all",
+                      std::string relationship = "") {
     using namespace cuplyr;
 
     Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
@@ -1572,7 +1718,7 @@ SEXP gpu_rolling_join(SEXP xptr_left,
 
     auto build = build_join_result(left_view, right_view, left_map->view(), right_map->view(),
                                    right_keep, coalesce_left_keys, coalesce_right_keys,
-                                   multiple, keep_y);
+                                   multiple, keep_y, relationship);
     return wrap_join_build_result(std::move(build));
 }
 

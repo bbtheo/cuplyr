@@ -160,10 +160,10 @@ test_that("several equi keys of mixed types, in any condition order", {
     stringsAsFactors = FALSE
   )
   bys <- list(
-    join_by(g, closest(t >= ty), f == f2, k),
-    join_by(closest(t > ty), g, k, f == f2),
-    join_by(g, f == f2, k, closest(t <= ty)),
-    join_by(k, closest(y$ty > x$t), g, f == f2)
+    dplyr::join_by(g, closest(t >= ty), f == f2, k),
+    dplyr::join_by(closest(t > ty), g, k, f == f2),
+    dplyr::join_by(g, f == f2, k, closest(t <= ty)),
+    dplyr::join_by(k, closest(y$ty > x$t), g, f == f2)
   )
   for (by in bys) {
     for (join in c(f24_mutating, f24_filtering)) {
@@ -220,12 +220,12 @@ test_that("column naming: shared rolling name, keep = TRUE, custom suffix", {
   x <- data.frame(id = c(1, 1, 2), t = c(1, 5, 2), v = 1:3)
   y <- data.frame(id = c(1, 1, 2), t = c(0, 3, 5), v = 4:6)
   for (join in f24_mutating) {
-    f24_native(x, function(d) join(d, f24_like(d, y), by = join_by(id, closest(t >= t))))
+    f24_native(x, function(d) join(d, f24_like(d, y), by = dplyr::join_by(id, closest(t >= t))))
     f24_native(x, function(d) {
-      join(d, f24_like(d, y), by = join_by(id, closest(t >= t)), keep = TRUE)
+      join(d, f24_like(d, y), by = dplyr::join_by(id, closest(t >= t)), keep = TRUE)
     })
     f24_native(x, function(d) {
-      join(d, f24_like(d, y), by = join_by(id, closest(t <= t)), suffix = c("_x", "_y"))
+      join(d, f24_like(d, y), by = dplyr::join_by(id, closest(t <= t)), suffix = c("_x", "_y"))
     })
   }
 })
@@ -335,7 +335,7 @@ test_that("multiple = 'error'/'warning' match dplyr (CPU fallback allowed)", {
     })
     for (join in f24_mutating) {
       f24_both(xa, function(d) {
-        join(d, f24_like(d, ya), by = join_by(a >= b), multiple = "warning")
+        join(d, f24_like(d, ya), by = dplyr::join_by(a >= b), multiple = "warning")
       })
     }
   })
@@ -360,7 +360,7 @@ test_that("unmatched = 'error' counts y rows that multiple = 'first'/'last' capp
   # Round-1 review B2: vctrs decides the remaining y rows after `multiple`.
   x <- data.frame(t = 5, xv = 1L)
   y <- data.frame(ty = c(4, 4), yv = 1:2)
-  by <- join_by(closest(t >= ty))
+  by <- dplyr::join_by(closest(t >= ty))
   f24_same_condition(x, y, function(x, y) {
     dplyr::left_join(x, y, by = by, multiple = "first", unmatched = "error")
   })
@@ -553,7 +553,7 @@ test_that("a rolling join with no equi key scales without materialising the ineq
   n <- 100000L
   x <- data.frame(t = runif(n, 0, 1e6), xv = seq_len(n))
   y <- data.frame(ty = round(runif(n, 0, 1e6)), yv = seq_len(n))
-  by <- join_by(closest(t >= ty))
+  by <- dplyr::join_by(closest(t >= ty))
   withr::local_options(cuplyr.fallback = "error")
   expect_same_as_dplyr(x, function(d) dplyr::left_join(d, f24_like(d, y), by = by))
 })
@@ -567,8 +567,8 @@ test_that("two closest() conditions, or closest() with another inequality, fall 
   x <- data.frame(id = c(1, 1, 2), a = c(5, 2, 7), b = c(5, 1, 3), lo = c(3, 0, 1))
   y <- data.frame(id = c(1, 1, 2, 2), c = c(4, 6, 2, 7), d = c(6, 4, 3, 9), v = 1:4)
   bys <- list(
-    join_by(closest(a >= c), closest(b <= d)),
-    join_by(id, closest(a >= c), lo <= c)
+    dplyr::join_by(closest(a >= c), closest(b <= d)),
+    dplyr::join_by(id, closest(a >= c), lo <= c)
   )
   for (by in bys) {
     expect_true(f24_fell_back(collect(dplyr::left_join(tbl_gpu(x), tbl_gpu(y), by = by))))

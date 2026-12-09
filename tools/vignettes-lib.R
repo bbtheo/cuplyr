@@ -293,7 +293,9 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
   on.exit(unlink(tmp), add = TRUE)
 
   # The knit must not leak into the caller: options a vignette sets (and the
-  # ones it adds), the working directory and knitr's own settings are put back.
+  # ones it adds), the working directory, knitr's own settings and what it
+  # attaches (library(), attach()) are put back.
+  old_search <- search()
   old_options <- options()
   old_wd <- setwd(dirname(input))
   old_chunk <- knitr::opts_chunk$get()
@@ -311,6 +313,22 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
     knitr::opts_hooks$restore(old_opts_hooks)
     knitr::knit_patterns$restore(old_patterns)
     knitr::knit_hooks$restore(old_hooks)
+    # everything the knit put on the search path (packages, attach()ed data
+    # frames and environments), newest first so one attached on top of another
+    # goes first; a failed detach is a warning, not hidden
+    for (entry in setdiff(search(), old_search)) {
+      tryCatch(
+        detach(entry, character.only = TRUE, unload = FALSE),
+        error = function(e) {
+          warning("could not detach `", entry, "` after the knit: ", conditionMessage(e),
+                  call. = FALSE)
+        },
+        warning = function(w) {
+          warning("could not detach `", entry, "` after the knit: ", conditionMessage(w),
+                  call. = FALSE)
+        }
+      )
+    }
   }, add = TRUE)
 
   # ".Rmd.orig" has no extension knitr knows, so say it is Markdown.
