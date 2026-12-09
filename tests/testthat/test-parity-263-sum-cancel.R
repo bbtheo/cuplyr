@@ -203,7 +203,8 @@ test_that("groups holding Inf or NaN are settled on the GPU, without a host repl
 
 test_that("a group longer than one host transfer and an NA group key are replayed in order", {
   skip_if_no_gpu()
-  m <- 600000L
+  # each side alone is longer than one 2^22-row host transfer
+  m <- as.integer(2^22) + 5L
   long <- data.frame(g = 1L, v = c(rep(p263_big, m), 1, rep(-p263_big, m), -2.5))
   p263_expect(long, function(t) dplyr::summarise(t, s = sum(v), m = mean(v)), exact = c("s", "m"))
   # an NA key, next to an overflowing group, on the hash route (keys unsorted)
