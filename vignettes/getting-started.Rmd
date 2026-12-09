@@ -208,19 +208,19 @@ gpu_memory_state()
 #> [1] 12433162240
 #> 
 #> $free_bytes
-#> [1] 10644226048
+#> [1] 10521149440
 #> 
 #> $used_bytes
-#> [1] 1788936192
+#> [1] 1912012800
 #> 
 #> $total_gb
 #> [1] 12.43316
 #> 
 #> $free_gb
-#> [1] 10.64423
+#> [1] 10.52115
 #> 
 #> $used_gb
-#> [1] 1.788936
+#> [1] 1.912013
 #> 
 #> $resource
 #> [1] "async"
@@ -288,3 +288,4 @@ System requirements:
 
 `vignette("installation")` has the requirements, the conda and source-build
 alternatives, and what each error message means.
+<!-- cuplyr-vignette-checksum: 6aedadae298267bff5a52723b721b73b -->

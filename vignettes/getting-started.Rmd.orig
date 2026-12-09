@@ -154,7 +154,7 @@ R's garbage collector frees a table's GPU memory once nothing refers to it.
 `gpu_memory_state()` shows current use, and `gpu_gc()` frees unreferenced
 tables right away.
 
-```{r memory}
+```{r memory, cuplyr.volatile = TRUE}
 gpu_memory_state()
 ```
 

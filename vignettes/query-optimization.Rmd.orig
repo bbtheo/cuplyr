@@ -65,8 +65,8 @@ Most verbs print as the call you wrote. The exceptions:
 | `group_by(x = a + 1)` | a `mutate()` step |
 | window functions such as `row_number()` | a `mutate(..win1.. = row_number(), .by = g)` step, plus other steps |
 
-Some calls show several steps. A grouped `slice_head()` shows an `arrange()`, a
-window `mutate()`, a `filter()` and a `select()`.
+Some calls show several steps. A grouped `slice_head()` shows an `arrange()`,
+`mutate()` steps, a `filter()` and `select()` steps.
 
 A step that is longer than 80 characters prints one argument per line. A join
 prints its right-hand plan under `y:`.
@@ -180,8 +180,8 @@ tbl_gpu(data.frame(a = 1:4, b = 4:1, x = 1)) |>
   explain()
 ```
 
-The pass also narrows `select()` steps. Here the first `select()` ends up
-keeping only `a`, like the second:
+The pass also removes `select()` steps that have nothing left to do. Here the
+source reads only `a`, so neither `select()` is left in the plan:
 
 ```{r dead-select}
 tbl_gpu(data.frame(a = 1:3, b = 1, c = 2)) |>

@@ -344,3 +344,4 @@ c(eager = per_call(function() collect(pipeline(eg))),
 c(eager = held_mb(function() collect(pipeline(eg))),
   lazy  = held_mb(function() collect(pipeline(lz))))
 ```
+<!-- cuplyr-vignette-checksum: a0ac3a463dce5aaabe68a41a124c9071 -->
