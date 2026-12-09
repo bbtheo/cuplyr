@@ -4,12 +4,14 @@
 # Merges the rows binding-row printed (one per R minor, no header) into the
 # binding lock LOCK (inst/runtime/binding.tsv), in place and atomically:
 #
-#   - every new row has nine tab-separated fields, a platform, an R minor X.Y,
-#     one cuplyr version and one source sha256 (the same in all new rows), an
-#     https:// URL and 64-digit hashes, and no (platform, R minor) appears twice
-#   - a row of LOCK is dropped when its source sha256 is not the new one (the
-#     binding it describes is stale) or when a new row has its platform and R
-#     minor; the other rows are kept
+#   - every new row has ten tab-separated fields, a platform, an R minor X.Y,
+#     one cuplyr version, one source sha256 and one runtime id (16 hex digits;
+#     the same in all new rows), an https:// URL and 64-digit hashes, and no (platform, R minor) appears twice
+#   - a row of LOCK is dropped when its source sha256 is not the new one, when
+#     its platform is one of the new rows' platforms and its runtime id is not
+#     the new one (the binding it describes is stale; runtime ids are per
+#     platform, so another platform's rows are not judged by this one's id), or
+#     when a new row has its platform and R minor; the other rows are kept
 #   - the result is sorted by platform, then by R minor as a number (4.9 before
 #     4.10), written with LF line endings and a final newline
 #
@@ -25,7 +27,7 @@ lock="$1"; shift
 [ -f "$lock" ] || die "no such lock file: $lock"
 for f in "$@"; do [ -f "$f" ] || die "no such row file: $f"; done
 
-header="$(printf 'platform\tr_version\tcuplyr_version\tsource_sha256\tfilename\turl\tsize\tsha256\tmembers')"
+header="$(printf 'platform\tr_version\tcuplyr_version\tsource_sha256\truntime_id\tfilename\turl\tsize\tsha256\tmembers')"
 first=""
 IFS= read -r first < "$lock" || true
 first="${first%$'\r'}"
@@ -43,6 +45,7 @@ trap 'rm -f "$out"' EXIT
         function fail(msg) { print "merge-rows: error: " msg > "/dev/stderr"; failed = 1; exit 1 }
         # no interval expressions (x{64}) here: older mawk releases have none
         function hex64(x) { return length(x) == 64 && x !~ /[^0-9a-f]/ }
+        function rid_ok(x) { return length(x) == 16 && x !~ /[^0-9a-f]/ }
         function members_ok(x,    k, i, parts, eq) {
             k = split(x, parts, ",")
             for (i = 1; i <= k; i++) {
@@ -52,16 +55,17 @@ trap 'rm -f "$out"' EXIT
             return k > 0
         }
         function check(file, n) {
-            if (NF != 9) fail(file ":" n ": expected 9 tab-separated fields, found " NF)
+            if (NF != 10) fail(file ":" n ": expected 10 tab-separated fields, found " NF)
             if ($1 !~ /^[a-z0-9_-]+$/) fail(file ":" n ": bad platform \"" $1 "\"")
             if ($2 !~ /^[0-9]+\.[0-9]+$/) fail(file ":" n ": bad R version \"" $2 "\" (want X.Y)")
             if ($3 !~ /^[A-Za-z0-9._+-]+$/) fail(file ":" n ": bad cuplyr version \"" $3 "\"")
             if (!hex64($4)) fail(file ":" n ": source_sha256 is not 64 hex digits")
-            if ($5 !~ /^[A-Za-z0-9._+-]+$/) fail(file ":" n ": bad file name \"" $5 "\"")
-            if ($6 !~ /^https:\/\/[^ ]+$/) fail(file ":" n ": the URL must start with https://")
-            if ($7 !~ /^[0-9]+$/) fail(file ":" n ": bad size \"" $7 "\"")
-            if (!hex64($8)) fail(file ":" n ": sha256 is not 64 hex digits")
-            if (!members_ok($9)) fail(file ":" n ": bad members \"" $9 "\"")
+            if (!rid_ok($5)) fail(file ":" n ": runtime_id is not 16 lower-case hex digits")
+            if ($6 !~ /^[A-Za-z0-9._+-]+$/) fail(file ":" n ": bad file name \"" $6 "\"")
+            if ($7 !~ /^https:\/\/[^ ]+$/) fail(file ":" n ": the URL must start with https://")
+            if ($8 !~ /^[0-9]+$/) fail(file ":" n ": bad size \"" $8 "\"")
+            if (!hex64($9)) fail(file ":" n ": sha256 is not 64 hex digits")
+            if (!members_ok($10)) fail(file ":" n ": bad members \"" $10 "\"")
         }
         FILENAME != lock {
             sub(/\r$/, "")
@@ -70,9 +74,11 @@ trap 'rm -f "$out"' EXIT
             key = $1 SUBSEP $2
             if (key in seen) fail(FILENAME ":" FNR ": a second row for " $1 " R " $2)
             seen[key] = 1
-            if (nnew == 0) { version = $3; source = $4 }
+            plat[$1] = 1
+            if (nnew == 0) { version = $3; source = $4; runtime = $5 }
             if ($3 != version) fail(FILENAME ":" FNR ": cuplyr version " $3 " differs from " version)
             if ($4 != source) fail(FILENAME ":" FNR ": source sha256 differs from the first row")
+            if ($5 != runtime) fail(FILENAME ":" FNR ": runtime id differs from the first row")
             nnew++
             split($2, v, ".")
             rows[++n] = $1 "\t" v[1] "\t" v[2] "\t" $0
@@ -83,7 +89,7 @@ trap 'rm -f "$out"' EXIT
             if (FNR == 1 || $0 == "") next
             check(lock, FNR)
             if (nnew == 0) fail("no new rows given")
-            if ($4 != source) next
+            if ($4 != source || ($1 in plat && $5 != runtime)) next
             if (($1 SUBSEP $2) in seen) next
             split($2, v, ".")
             rows[++n] = $1 "\t" v[1] "\t" v[2] "\t" $0

@@ -101,7 +101,8 @@ test_that("a source build downloads nothing and needs no published binding or ru
                "Minimum-glibc: 2.28", "Platforms: linux-x86_64"), file.path(lock, "runtime.dcf"))
   utils::write.table(
     data.frame(platform = "linux-x86_64", r_version = "0.1", cuplyr_version = "0.0.1",
-               source_sha256 = strrep("e", 64), filename = "b.zip",
+               source_sha256 = strrep("e", 64), runtime_id = strrep("0", 16),
+               filename = "b.zip",
                url = "file:///nonexistent/b.zip", size = "1", sha256 = strrep("f", 64),
                members = paste0("cuplyr.so=", strrep("a", 64)), stringsAsFactors = FALSE),
     file.path(lock, "binding.tsv"), sep = "\t", quote = FALSE, row.names = FALSE

@@ -60,7 +60,7 @@ test_that("binding.tsv exists with the documented columns", {
   path <- p179_inst("runtime", "binding.tsv")
   expect_true(file.exists(path))
   expect_identical(readLines(path, n = 1L),
-                   "platform\tr_version\tcuplyr_version\tsource_sha256\tfilename\turl\tsize\tsha256\tmembers")
+                   "platform\tr_version\tcuplyr_version\tsource_sha256\truntime_id\tfilename\turl\tsize\tsha256\tmembers")
   lock <- p179_read_lock(path)
   if (nrow(lock) > 0L) {
     expect_true(all(lock$platform == "linux-x86_64"))
