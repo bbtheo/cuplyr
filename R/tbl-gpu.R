@@ -47,6 +47,15 @@
 #'     and the first rows.
 #' }
 #'
+#' Some calls have no GPU route and no CPU fallback. tidyr verbs such as
+#' `pivot_longer()`, `drop_na()` and `unite()` stop with an error that says to
+#' `collect()` first and names the dplyr verb that does the same job on the
+#' GPU, where there is one. tidyr's functions that are not generics, such as
+#' `separate_wider_delim()`, give tidyr's own "must be a data frame" error.
+#' `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` stop with an error
+#' and a hint (`distinct()`, `pull()`, `glimpse()`). `summary()` collects the
+#' whole table and summarises the result.
+#'
 #' ## Lazy and eager execution
 #' A `tbl_gpu` is lazy by default: each verb adds a step to a plan, and the
 #' GPU does the work when a result is needed: `collect()`, `compute()`,

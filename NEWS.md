@@ -1,5 +1,17 @@
 # cuplyr (development version)
 
+* tidyr verbs (`pivot_longer()`, `pivot_wider()`, `drop_na()`, `fill()`,
+  `unite()`, `separate()`, `complete()`, `expand()`, `nest()`, `unnest()`,
+  `uncount()`, `gather()`, `spread()` and the others that dispatch on the data)
+  on a `tbl_gpu` now stop with a `cuplyr_error_unsupported_tidyr` error that
+  says to `collect()` first and names the dplyr verb that does the same job
+  where there is one. Before, they failed with "no applicable method", and
+  `tidyr::replace_na()` returned the table unchanged. tidyr is a suggested
+  package (#305).
+* `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a `tbl_gpu` now
+  stop with a `cuplyr_error_unsupported_base` error and a hint, where they ran
+  on the table's internal fields and answered wrongly. `summary()` collects the
+  table once and returns the summary of the result (#284).
 * The `?cuplyr-options` example runs its withr part only when withr is
   installed (#195).
 * `arrange()`, grouped `summarise()` and `count()`, window functions in

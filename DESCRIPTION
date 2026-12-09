@@ -63,6 +63,7 @@ Suggests:
     purrr,
     slider,
     stringr,
+    tidyr,
     yaml
 VignetteBuilder: knitr
 Config/testthat/edition: 3

@@ -63,6 +63,15 @@ print the pending plan, one dplyr call per step, without running it.
 \item \code{print()} and \code{glimpse()} show the dimensions, the column types
 and the first rows.
 }
+
+Some calls have no GPU route and no CPU fallback. tidyr verbs such as
+\code{pivot_longer()}, \code{drop_na()} and \code{unite()} stop with an error that says to
+\code{collect()} first and names the dplyr verb that does the same job on the
+GPU, where there is one. tidyr's functions that are not generics, such as
+\code{separate_wider_delim()}, give tidyr's own "must be a data frame" error.
+\code{duplicated()}, \code{anyDuplicated()}, \code{unlist()} and \code{str()} stop with an error
+and a hint (\code{distinct()}, \code{pull()}, \code{glimpse()}). \code{summary()} collects the
+whole table and summarises the result.
 }
 
 \subsection{Lazy and eager execution}{
