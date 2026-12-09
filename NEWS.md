@@ -1,5 +1,22 @@
 # cuplyr (development version)
 
+* `recode_values()`, `case_match()`, `replace_values()`, `case_when()` and
+  `replace_when()` give dplyr's result when a formula built outside the call
+  (spliced with `!!!` or `!!`, or made with `rlang::new_formula()`) is used:
+  its sides are read in the formula's own environment, so a helper's variables
+  are found and a variable of the same name where `mutate()` is called is no
+  longer used. A spliced formula that names a column, and any such formula in
+  `case_when()` or `replace_when()`, runs on the CPU with the usual fallback
+  notice, so dplyr gives its result or error (#270).
+* `lag()`, `lead()`, `na_if()`, `replace_when()` and `replace_values()` raise
+  dplyr's error, when the verb is called, for a `default`, `y` or replacement
+  value that can't be cast to the type of `x` without loss (`lag(i, default =
+  0.5)` on an integer, `na_if(l, 2)` on a logical, a string default for a number)
+  instead of truncating it. A double column into an integer or logical `x`, and
+  an integer column into a logical one, run on the CPU too. Casts without loss
+  (`lag(i, default = 2)`, `na_if(x, 2L)`, `lag(i, default = TRUE)`) stay on the
+  GPU (#272).
+
 * `sub()` and `gsub()` with `\\1` to `\\9` in the replacement now return R's
   strings: the call runs on the CPU with the usual fallback notice (the GPU
   inserted the text `\1`). `\\\\` and the other escapes in the replacement follow

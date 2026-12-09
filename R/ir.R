@@ -2732,6 +2732,10 @@ ir_parse_case_when <- function(expr, env, schema) {
     if (!rlang::is_call(f, "~") || length(f) != 3) {
       return(NULL)  # not a two-sided formula: unsupported shape
     }
+    if (!is.null(attr(f, ".Environment", exact = TRUE))) {
+      fallback_cause("a formula built outside the call keeps its own environment: dplyr evaluates its sides there, without the columns, and gives its result or error.")
+      return(NULL)
+    }
     cond_ir <- ir_parse_expr(f[[2]], env, schema)
     if (is.null(cond_ir)) {
       return(NULL)
@@ -2882,6 +2886,76 @@ ir_value_match_lossy <- function(x_type, lhs_ir) {
   inherits(tryCatch(vctrs::vec_cast(lhs_ir$value, proto), error = identity), "error")
 }
 
+# The environment a value-match clause's sides are parsed in (#270). dplyr
+# evaluates each side in `f_env(dot) %||% user_env`: a formula written in the
+# call has no environment of its own (NULL, the call's `env`), a formula object
+# spliced in (`!!!helper()`, `rlang::new_formula()`) keeps the one it was made
+# in, with no columns in reach. A spliced formula that names a column is dplyr's
+# to evaluate (its error, or the helper's variable of that name): NULL, run on
+# the CPU.
+ir_clause_env <- function(f, env, schema) {
+  fenv <- attr(f, ".Environment", exact = TRUE)
+  if (is.null(fenv)) {
+    return(env)
+  }
+  if (expr_has_column_ref(f[[2]], schema) || expr_has_column_ref(f[[3]], schema)) {
+    fallback_cause("a formula built outside the call names a column: dplyr evaluates its sides in the formula's own environment, where the column is not in reach.")
+    return(NULL)
+  }
+  fenv
+}
+
+#' Must a value cast into `x` go to dplyr on the CPU?
+#'
+#' `lag()`/`lead()`'s `default`, `na_if()`'s `y` and the replacement values of
+#' `replace_when()`/`replace_values()` are `vec_cast()` to `x`'s type by dplyr,
+#' which stops on a lossy or incompatible cast; the GPU cast truncates. A
+#' constant (a literal, or a unary minus of one) is checked here with vctrs
+#' itself, skipping the pairs that never fail (the same type, BOOL8 -> INT32 /
+#' FLOAT64, INT32 -> FLOAT64). A non-constant is data-dependent: a column of a
+#' narrower-in-range type (FLOAT64 into INT32 / BOOL8, INT32 into BOOL8) goes to
+#' the CPU, the rest stays. Only logical / integer / double / string values and
+#' `x` are looked at (INT64, factors and timestamps have their own checks).
+#' @return `TRUE` when dplyr raises, or may raise, on the cast
+#' @keywords internal
+ir_value_cast_needs_cpu <- function(x_type, val_ir, schema) {
+  protos <- list(BOOL8 = logical(), INT32 = integer(), FLOAT64 = double(), STRING = character())
+  if (is.null(x_type) || !x_type %in% names(protos)) {
+    return(FALSE)
+  }
+  # unary minus of a literal is the constant it negates (its type, its sign)
+  lit <- val_ir
+  if (identical(lit$kind, "call") && identical(lit$op, "-") && length(lit$args) == 1L &&
+      identical(lit$args[[1]]$kind, "lit") && lit$args[[1]]$type %in% c("INT32", "FLOAT64")) {
+    lit <- lit$args[[1]]
+  }
+  if (identical(lit$kind, "lit")) {
+    if (is.null(lit$value) || !is.atomic(lit$value) || length(lit$value) != 1L) {
+      return(FALSE)  # an untyped NA, or a vector: nothing to cast
+    }
+    v_type <- unname(lit$type)
+  } else {
+    v_type <- unname(tryCatch(ir_infer_type(val_ir, schema), error = function(e) NA_character_))
+  }
+  if (is.na(v_type) || !v_type %in% names(protos) || identical(v_type, x_type)) {
+    return(FALSE)
+  }
+  if (identical(lit$kind, "lit")) {
+    if ((v_type == "BOOL8" && x_type %in% c("INT32", "FLOAT64")) ||
+        (v_type == "INT32" && x_type == "FLOAT64")) {
+      return(FALSE)  # widening: never fails
+    }
+    value <- lit$value
+    if (identical(val_ir$kind, "call")) {
+      value <- -value
+    }
+    return(inherits(tryCatch(vctrs::vec_cast(value, protos[[x_type]]), error = identity), "error"))
+  }
+  # a column: only the pairs that can lose a value (STRING mixes are not ours)
+  (v_type == "INT32" && x_type == "BOOL8") ||
+    (v_type == "FLOAT64" && x_type %in% c("BOOL8", "INT32"))
+}
+
 #' Shared clause-parsing helper for case_match()/recode_values()
 #'
 #' Both functions share an identical clause shape once "match by value" is
@@ -2961,7 +3035,11 @@ ir_parse_value_match_clauses <- function(expr, env, schema, default_key) {
     if (!rlang::is_call(f, "~") || length(f) != 3) {
       return(NULL)  # not a two-sided formula: unsupported shape
     }
-    lhs_ir <- ir_parse_expr(f[[2]], env, schema, allow_vector = TRUE)
+    clause_env <- ir_clause_env(f, env, schema)
+    if (is.null(clause_env)) {
+      return(NULL)
+    }
+    lhs_ir <- ir_parse_expr(f[[2]], clause_env, schema, allow_vector = TRUE)
     if (is.null(lhs_ir) || !identical(lhs_ir$kind, "lit")) {
       return(NULL)  # non-literal (e.g. column-referencing) LHS: unsupported
     }
@@ -2978,7 +3056,7 @@ ir_parse_value_match_clauses <- function(expr, env, schema, default_key) {
         return(NULL)  # vctrs' lossy-cast error: let dplyr raise it
       }
     }
-    val_ir <- ir_parse_expr(f[[3]], env, schema)
+    val_ir <- ir_parse_expr(f[[3]], clause_env, schema)
     if (is.null(val_ir)) {
       return(NULL)
     }
@@ -3248,7 +3326,11 @@ ir_parse_replace_values <- function(expr, env, schema) {
     if (!rlang::is_call(f, "~") || length(f) != 3) {
       return(NULL)
     }
-    lhs_ir <- ir_parse_expr(f[[2]], env, schema, allow_vector = TRUE)
+    clause_env <- ir_clause_env(f, env, schema)
+    if (is.null(clause_env)) {
+      return(NULL)
+    }
+    lhs_ir <- ir_parse_expr(f[[2]], clause_env, schema, allow_vector = TRUE)
     if (is.null(lhs_ir) || !identical(lhs_ir$kind, "lit")) {
       return(NULL)
     }
@@ -3265,7 +3347,7 @@ ir_parse_replace_values <- function(expr, env, schema) {
         return(NULL)  # vctrs' lossy-cast error: let dplyr raise it
       }
     }
-    val_ir <- ir_parse_expr(f[[3]], env, schema)
+    val_ir <- ir_parse_expr(f[[3]], clause_env, schema)
     if (is.null(val_ir)) {
       return(NULL)
     }
@@ -3277,6 +3359,10 @@ ir_parse_replace_values <- function(expr, env, schema) {
       if (identical(x_type, "STRING") != identical(val_type, "STRING")) {
         stop("replace_values(): can't convert a replacement value (", val_type,
              ") to match the type of `x` (", x_type, ").", call. = FALSE)
+      }
+      if (ir_value_cast_needs_cpu(x_type, val_ir, schema)) {
+        fallback_cause("a replacement value can't be cast to the type of `x` without loss (vctrs): dplyr raises the error.")
+        return(NULL)
       }
     }
     interleaved[[2 * i - 1]] <- ir_call("%in%", list(x_ir, lhs_ir))
@@ -3331,6 +3417,10 @@ ir_parse_replace_when <- function(expr, env, schema) {
     if (!rlang::is_call(f, "~") || length(f) != 3) {
       return(NULL)
     }
+    if (!is.null(attr(f, ".Environment", exact = TRUE))) {
+      fallback_cause("a formula built outside the call keeps its own environment: dplyr evaluates its sides there, without the columns, and gives its result or error.")
+      return(NULL)
+    }
     cond_ir <- ir_parse_expr(f[[2]], env, schema)
     if (is.null(cond_ir)) {
       return(NULL)
@@ -3347,6 +3437,10 @@ ir_parse_replace_when <- function(expr, env, schema) {
       if (identical(x_type, "STRING") != identical(val_type, "STRING")) {
         stop("replace_when(): can't convert a replacement value (", val_type,
              ") to match the type of `x` (", x_type, ").", call. = FALSE)
+      }
+      if (ir_value_cast_needs_cpu(x_type, val_ir, schema)) {
+        fallback_cause("a replacement value can't be cast to the type of `x` without loss (vctrs): dplyr raises the error.")
+        return(NULL)
       }
     }
     interleaved[[2 * i - 1]] <- cond_ir
@@ -3605,6 +3699,10 @@ ir_parse_shift_call <- function(expr, env, schema, fn_name) {
       def_type <- unname(default_ir$type)
       if (!isTRUE(default_ir$na) && !identical(x_type, def_type) &&
           any(c(x_type, def_type) %in% cuplyr_timestamp_types)) {
+        return(NULL)
+      }
+      if (ir_value_cast_needs_cpu(x_type, default_ir, schema)) {
+        fallback_cause("`default` can't be cast to the type of `x` without loss (vctrs): dplyr raises the error.")
         return(NULL)
       }
     }
@@ -8036,6 +8134,10 @@ ir_call_registry <- list(
       if (identical(x_type, "STRING") != identical(y_type, "STRING")) {
         stop("na_if(): can't convert `y` (", y_type, ") to match the type of ",
              "`x` (", x_type, ").", call. = FALSE)
+      }
+      if (ir_value_cast_needs_cpu(x_type, y, schema)) {
+        fallback_cause("`y` can't be cast to the type of `x` without loss (vctrs): dplyr raises the error.")
+        return(NULL)
       }
       ir_call("na_if", list(x, y))
     },
