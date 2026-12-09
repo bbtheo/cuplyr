@@ -2804,6 +2804,15 @@ inline std::unique_ptr<cudf::column> fold_clauses(
     return owned_acc;
 }
 
+// The flags an R regex translated by R/regex.R runs with. DOTALL (R's `.`
+// matches a newline) only when the pattern has a `.` outside brackets: libcudf
+// gives a literal, `^literal` or `literal\Z` its literal fast path (contains(),
+// starts_with(), ends_with(), replace()) only under DEFAULT flags, and DOTALL
+// changes nothing but `.`.
+inline cudf::strings::regex_flags r_regex_flags(bool dotall) {
+    return dotall ? cudf::strings::regex_flags::DOTALL : cudf::strings::regex_flags::DEFAULT;
+}
+
 inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ctx) {
     std::string op = Rcpp::as<std::string>(node["op"]);
     Rcpp::List args = node["args"];
@@ -3794,15 +3803,17 @@ inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ct
         return cudf::strings::concatenate(str_table, sep_scalar, narep_scalar);
     }
 
-    // ---- grepl(x, pattern, fixed): contains()/contains_re(), NA -> FALSE
-    // (Phase 11 L5) ----
+    // ---- grepl(x, pattern, fixed, run_pattern, dotall): contains()/
+    // contains_re(), NA -> FALSE (Phase 11 L5) ----
     if (op == "grepl") {
         Rcpp::List x_node = args[0];
         Rcpp::List pattern_node = args[1];
         Rcpp::List fixed_node = args[2];
         // args[1] is the pattern as the user wrote it (kept for explain());
-        // the one to run is args[3]: R's regex translated to cuDF's (R/regex.R)
+        // the one to run is args[3]: R's regex translated to cuDF's (R/regex.R),
+        // with args[4] saying whether it needs DOTALL
         Rcpp::List run_pattern_node = args[3];
+        Rcpp::List dotall_node = args[4];
 
         cudf::size_type x_idx = materialize(x_node, ctx);
         cudf::strings_column_view sv(ctx.cols[x_idx]);
@@ -3815,9 +3826,8 @@ inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ct
             result = cudf::strings::contains(sv, target);
         } else {
             std::string run_pattern = r_scalar_utf8(Rcpp::as<SEXP>(run_pattern_node["value"]));
-            // DOTALL: R's `.` matches a newline
             auto prog = cudf::strings::regex_program::create(
-                run_pattern, cudf::strings::regex_flags::DOTALL);
+                run_pattern, r_regex_flags(Rcpp::as<bool>(dotall_node["value"])));
             result = cudf::strings::contains_re(sv, *prog);
         }
 
@@ -3829,9 +3839,9 @@ inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ct
         return cudf::replace_nulls(result->view(), false_scalar);
     }
 
-    // ---- sub(x, pattern, replacement, fixed) / gsub(...): replace_re()/
-    // replace(); sub() replaces only the first match per string, gsub()
-    // every match (Phase 11 L5) ----
+    // ---- sub(x, pattern, replacement, fixed, run_pattern, run_replacement,
+    // dotall) / gsub(...): replace_re()/replace(); sub() replaces only the
+    // first match per string, gsub() every match (Phase 11 L5) ----
     if (op == "sub" || op == "gsub") {
         Rcpp::List x_node = args[0];
         Rcpp::List pattern_node = args[1];
@@ -3839,9 +3849,11 @@ inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ct
         Rcpp::List fixed_node = args[3];
         // args[1]/args[2] are the pattern and replacement as written (for
         // explain()); args[4]/args[5] are what runs: the translated pattern and
-        // the replacement with its escapes resolved (R/regex.R)
+        // the replacement with its escapes resolved (R/regex.R); args[6] says
+        // whether the pattern needs DOTALL
         Rcpp::List run_pattern_node = args[4];
         Rcpp::List run_repl_node = args[5];
+        Rcpp::List dotall_node = args[6];
 
         cudf::size_type x_idx = materialize(x_node, ctx);
         cudf::strings_column_view sv(ctx.cols[x_idx]);
@@ -3859,7 +3871,7 @@ inline std::unique_ptr<cudf::column> apply_handler(Rcpp::List node, eval_ctx& ct
         std::string run_pattern = r_scalar_utf8(Rcpp::as<SEXP>(run_pattern_node["value"]));
         std::string run_repl = r_scalar_utf8(Rcpp::as<SEXP>(run_repl_node["value"]));
         auto prog = cudf::strings::regex_program::create(
-            run_pattern, cudf::strings::regex_flags::DOTALL);
+            run_pattern, r_regex_flags(Rcpp::as<bool>(dotall_node["value"])));
         cudf::string_scalar repl_scalar(run_repl, true);
         std::optional<cudf::size_type> max_count =
             (op == "sub") ? std::optional<cudf::size_type>(1) : std::nullopt;

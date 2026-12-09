@@ -8,8 +8,10 @@ regex_gpu_plan(pattern, fn, replacement = NULL)
 }
 \description{
 \code{fn} is \code{"grepl"}, \code{"sub"} or \code{"gsub"}; \code{fixed = FALSE} only. Returns
-\code{list(ok = TRUE, pattern = , replacement = )} (the cuDF pattern, and for
-\code{sub()}/\code{gsub()} the replacement with its escapes resolved), or
+\code{list(ok = TRUE, pattern = , replacement = , dotall = )} (the cuDF
+pattern, for \code{sub()}/\code{gsub()} the replacement with its escapes resolved,
+and whether the pattern needs \code{regex_flags::DOTALL}: only one with a \code{.}
+does, since any flag turns off libcudf's literal fast path), or
 \code{list(ok = FALSE, reason = )} with one sentence for the fallback notice.
 The rules are in the architecture notes ("Regular expressions").
 }

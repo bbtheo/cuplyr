@@ -13,6 +13,8 @@
 regex_space_cps <- c(0x09:0x0D, 0x20, 0x1680, 0x2000:0x2006, 0x2008:0x200A, 0x2028, 0x2029,
                      0x205F, 0x3000)
 # `[:blank:]`, `[:cntrl:]`, `[:xdigit:]`, `[:digit:]`: exact code point sets
+# (glibc's UTF-8 tables; under another LC_CTYPE nothing here holds, see
+# regex_utf8_locale())
 regex_posix_cps <- list(
   space = regex_space_cps,
   blank = c(0x09, 0x20, 0x1680, 0x2000:0x2006, 0x2008:0x200A, 0x205F, 0x3000),
@@ -20,9 +22,6 @@ regex_posix_cps <- list(
   xdigit = c(0x30:0x39, 0x41:0x46, 0x61:0x66),
   digit = 0x30:0x39
 )
-# The sets whose members come from glibc's UTF-8 tables: under another LC_CTYPE
-# R's classes are ASCII-only, so their translation would be wrong there.
-regex_unicode_classes <- c("space", "blank", "cntrl")
 
 # Characters cuDF reads as syntax outside a bracket expression, and inside one.
 regex_meta <- c(".", "[", "]", "{", "}", "(", ")", "*", "+", "?", "|", "^", "$", "\\")
@@ -36,6 +35,11 @@ regex_literal_escapes <- c("&", ",", "#", "%", "'", "\"", "!", ";", ":", "=", "@
 # the instructions the emitted pattern compiles to.
 regex_max_cost <- 2000
 regex_max_depth <- 50L
+# libcudf's compile walks every path that reads no character from each OR
+# instruction (reprog::check_for_errors(), no memo): a run of optional
+# alternatives such as `(a?|b?)(a?|b?)...` doubles the walk per group and hangs
+# the verb. `regex_max_paths` bounds those paths from any one OR.
+regex_max_paths <- 1000
 # Above this estimate R's own compile is not tried to find out why a pattern is
 # declined (the CPU run compiles it anyway).
 regex_check_limit <- 1e5
@@ -60,10 +64,60 @@ regex_space_body <- regex_posix_body[["space"]]
 # TRUE when R's LC_CTYPE is UTF-8; a function so a test can stand in for it.
 regex_utf8_locale <- function() isTRUE(l10n_info()[["UTF-8"]])
 
-# A parse error the scanner turns into "not ok" with this reason.
-regex_stop <- function(reason) {
-  stop(structure(class = c("cuplyr_regex_decline", "condition"),
-                 list(message = reason, call = NULL)))
+# Empty paths, for regex_max_paths. Every parsed piece carries `ep` (paths
+# from its start to its end that read nothing), `es` (paths from its start that
+# stop at an instruction reading a character inside it), and for the OR
+# instructions inside it `oa`/`ob` (the most paths from one of them that stop
+# inside the piece / that leave it). libcudf stops its walk at an anchor; one
+# counts here as a path through it, which can only overstate.
+regex_eps_cap <- function(x) min(x, 1e15)
+
+regex_eps_seq <- function(items) {
+  # right to left: `stop`/`pass` count the paths from the start of what follows
+  stop <- 0
+  pass <- 1
+  oa <- 0
+  ob <- 0
+  for (it in rev(items)) {
+    oa <- max(oa, regex_eps_cap(it$oa + it$ob * stop))
+    ob <- max(ob, regex_eps_cap(it$ob * pass))
+    stop <- regex_eps_cap(it$es + it$ep * stop)
+    pass <- regex_eps_cap(it$ep * pass)
+  }
+  list(ep = pass, es = stop, oa = oa, ob = ob)
+}
+
+regex_eps_alt <- function(branches) {
+  if (length(branches) == 1L) return(branches[[1L]])
+  ep <- regex_eps_cap(sum(vapply(branches, `[[`, 0, "ep")))
+  es <- regex_eps_cap(sum(vapply(branches, `[[`, 0, "es")))
+  # the first OR of the alternation reaches every branch
+  list(ep = ep, es = es,
+       oa = max(es, vapply(branches, `[[`, 0, "oa")),
+       ob = max(ep, vapply(branches, `[[`, 0, "ob")))
+}
+
+# `lo` to `hi` repeats of piece `x`: libcudf unrolls a count into copies, each
+# optional one behind an OR (counted here as a flat run, the larger walk), and
+# loops `*`/`+` through an OR. Counts above 256 are R errors or over the size
+# cap, so the copies stop there.
+regex_eps_repeat <- function(x, lo, hi) {
+  if (x$ep > 0) {
+    # a loop over a body that can read nothing: never admitted
+    return(list(ep = 1e15, es = 1e15, oa = 1e15, ob = 1e15))
+  }
+  opt <- list(ep = 1, es = x$es, oa = max(x$es, x$oa), ob = max(1, x$ob))
+  lo <- min(lo, 256)
+  items <- rep(list(x), lo)
+  if (is.finite(hi)) {
+    items <- c(items, rep(list(opt), min(hi, 256) - lo))
+  } else {
+    # the loop OR after the body leads back into it or on
+    star <- list(ep = 1, es = x$es, oa = max(x$es, regex_eps_cap(x$oa + x$ob * x$es)),
+                 ob = max(1, x$ob))
+    items <- c(items, list(star))
+  }
+  regex_eps_seq(items)
 }
 
 # The estimated instruction count of `lo` to `hi` repeats of a piece costing
@@ -82,8 +136,9 @@ regex_repeat_cost <- function(cost, lo, hi) {
 # Parse `pattern` (a TRE extended regular expression) into the cuDF pattern.
 # Returns list(s = <cuDF pattern>, null = <can match ""?>, cost = <estimated
 # instructions of the emitted program>, poison = <a negated class under a
-# count>, alt/group/lazy/wordb/unicode = <what the pattern contains>); calls
-# regex_stop() on anything outside the whitelist.
+# count>, paths = <most empty paths from one OR>, alt/group/lazy/wordb/dot =
+# <what the pattern contains>); calls regex_stop() on anything outside the
+# whitelist, with the largest piece cost seen so far as its `cost`.
 regex_parse <- function(pattern) {
   ch <- strsplit(pattern, "", fixed = TRUE)[[1L]]
   n <- length(ch)
@@ -94,14 +149,27 @@ regex_parse <- function(pattern) {
   seen$group <- FALSE
   seen$lazy <- FALSE
   seen$wordb <- FALSE
-  seen$unicode <- FALSE
+  seen$dot <- FALSE
+  seen$cost <- 0
   peek <- function(k = 0L) if (pos + k <= n) ch[pos + k] else NA_character_
   class_esc <- function(x) if (x %in% regex_class_meta) paste0("\\", x) else x
   # `cost`: the instructions the emitted `s` compiles to (about). `poison`:
   # holds a negated class made of a POSIX class (`\S`, `\W`, `\D`,
-  # `[^[:digit:]]`...), which TRE reads differently under a count.
-  node <- function(s, null, cost, kind = "char", word = FALSE, bneg = FALSE, poison = FALSE) {
-    list(s = s, null = null, cost = cost, kind = kind, word = word, bneg = bneg, poison = poison)
+  # `[^[:digit:]]`...), which TRE reads differently under a count. `eps`: the
+  # empty-path counts (regex_eps_seq()); by default one character, or for a
+  # zero-width piece one path through it.
+  node <- function(s, null, cost, kind = "char", word = FALSE, bneg = FALSE, poison = FALSE,
+                   eps = if (null) list(ep = 1, es = 0, oa = 0, ob = 0) else list(ep = 0, es = 1, oa = 0, ob = 0)) {
+    seen$cost <- max(seen$cost, cost)
+    c(list(s = s, null = null, cost = cost, kind = kind, word = word, bneg = bneg, poison = poison),
+      eps)
+  }
+  # A parse error regex_gpu_plan() turns into "not ok" with this reason; `cost`
+  # tells it whether R's own compile of the pattern is cheap enough to ask for
+  # its verdict.
+  regex_stop <- function(reason) {
+    stop(structure(class = c("cuplyr_regex_decline", "condition"),
+                   list(message = reason, call = NULL, cost = seen$cost)))
   }
 
   parse_escape <- function() {
@@ -112,21 +180,17 @@ regex_parse <- function(pattern) {
     switch(esc,
       d = node("[0-9]", FALSE, 1),
       D = node("[^0-9]", FALSE, 1, poison = TRUE),
-      s = {
-        seen$unicode <- TRUE
-        node(paste0("[", regex_space_body, "]"), FALSE, 1)
-      },
-      S = {
-        seen$unicode <- TRUE
-        node(paste0("[^", regex_space_body, "]"), FALSE, 1, poison = TRUE)
-      },
+      s = node(paste0("[", regex_space_body, "]"), FALSE, 1),
+      S = node(paste0("[^", regex_space_body, "]"), FALSE, 1, poison = TRUE),
       w = node("\\w", FALSE, 1, word = TRUE),
       # cuDF's `\W` misses a newline, and `[^\w]` is wrong there
-      W = node("(?:\\W|\\n)", FALSE, 3, poison = TRUE),
+      W = node("(?:\\W|\\n)", FALSE, 3, poison = TRUE,
+               eps = list(ep = 0, es = 2, oa = 2, ob = 0)),
       # TRE's `\b` also holds at both ends of the string, next to anything
       b = {
         seen$wordb <- TRUE
-        node("(?:\\b|^|\\Z)", TRUE, 5, kind = "anchor")
+        node("(?:\\b|^|\\Z)", TRUE, 5, kind = "anchor",
+             eps = list(ep = 3, es = 0, oa = 0, ob = 3))
       },
       # TRE's `\B` never holds at an end of the string; cuDF's does next to a
       # non-word character. They agree when a word character is the neighbour
@@ -192,7 +256,6 @@ regex_parse <- function(pattern) {
         if (is.null(body)) {
           regex_stop(sprintf("the POSIX class `[:%s:]`, whose non-ASCII members the GPU engine can't reproduce", name))
         }
-        if (name %in% regex_unicode_classes) seen$unicode <- TRUE
         parts <- c(parts, body)
         has_class <- TRUE
         pos <<- close + 2L
@@ -252,14 +315,16 @@ regex_parse <- function(pattern) {
       seen$group <- TRUE
       # the capture group's two marker instructions
       return(node(paste0("(", body$s, ")"), body$null, body$cost + 2, kind = "group",
-                  poison = body$poison))
+                  poison = body$poison, eps = body[c("ep", "es", "oa", "ob")]))
     }
     if (cur == "[") {
       parse_bracket()
     } else if (cur == "\\") {
       parse_escape()
     } else if (cur == ".") {
+      # R's `.` matches a newline: the program runs with DOTALL
       pos <<- pos + 1L
+      seen$dot <- TRUE
       node(".", FALSE, 1)
     } else if (cur == "^") {
       pos <<- pos + 1L
@@ -326,7 +391,8 @@ regex_parse <- function(pattern) {
       regex_stop("two quantifiers in a row")
     }
     node(paste0(atom$s, q, if (lazy) "?"), atom$null || lo == 0,
-         regex_repeat_cost(atom$cost, lo, hi), word = atom$word && lo >= 1, poison = atom$poison)
+         regex_repeat_cost(atom$cost, lo, hi), word = atom$word && lo >= 1, poison = atom$poison,
+         eps = regex_eps_repeat(atom, lo, hi))
   }
 
   parse_seq <- function() {
@@ -359,22 +425,27 @@ regex_parse <- function(pattern) {
       regex_stop("an empty group")
     }
     parts <- lapply(branches, function(items) {
-      list(s = paste(vapply(items, `[[`, "", "s"), collapse = ""),
-           null = all(vapply(items, `[[`, NA, "null")),
-           cost = sum(vapply(items, `[[`, 0, "cost")),
-           poison = any(vapply(items, `[[`, NA, "poison")))
+      c(list(s = paste(vapply(items, `[[`, "", "s"), collapse = ""),
+             null = all(vapply(items, `[[`, NA, "null")),
+             cost = sum(vapply(items, `[[`, 0, "cost")),
+             poison = any(vapply(items, `[[`, NA, "poison"))),
+        regex_eps_seq(items))
     })
-    list(s = paste(vapply(parts, `[[`, "", "s"), collapse = "|"),
-         null = any(vapply(parts, `[[`, NA, "null")),
-         # one split instruction between neighbouring alternatives
-         cost = sum(vapply(parts, `[[`, 0, "cost")) + length(parts) - 1L,
-         poison = any(vapply(parts, `[[`, NA, "poison")))
+    out <- c(list(s = paste(vapply(parts, `[[`, "", "s"), collapse = "|"),
+                  null = any(vapply(parts, `[[`, NA, "null")),
+                  # one split instruction between neighbouring alternatives
+                  cost = sum(vapply(parts, `[[`, 0, "cost")) + length(parts) - 1L,
+                  poison = any(vapply(parts, `[[`, NA, "poison"))),
+             regex_eps_alt(parts))
+    seen$cost <- max(seen$cost, out$cost)
+    out
   }
 
   out <- parse_alt()
   if (pos <= n) regex_stop("an unbalanced parenthesis")
-  c(out, list(alt = seen$alt, group = seen$group, lazy = seen$lazy, wordb = seen$wordb,
-              unicode = seen$unicode))
+  # from an OR, the walk ends at END after the pattern: one more path
+  c(out, list(paths = out$oa + out$ob, alt = seen$alt, group = seen$group, lazy = seen$lazy,
+              wordb = seen$wordb, dot = seen$dot))
 }
 
 # A replacement string with R's escapes resolved: `\c` is `c`, a lone trailing
@@ -401,8 +472,10 @@ regex_replacement <- function(replacement) {
 #' Can this regular expression run on the GPU with R's result?
 #'
 #' `fn` is `"grepl"`, `"sub"` or `"gsub"`; `fixed = FALSE` only. Returns
-#' `list(ok = TRUE, pattern = , replacement = )` (the cuDF pattern, and for
-#' `sub()`/`gsub()` the replacement with its escapes resolved), or
+#' `list(ok = TRUE, pattern = , replacement = , dotall = )` (the cuDF
+#' pattern, for `sub()`/`gsub()` the replacement with its escapes resolved,
+#' and whether the pattern needs `regex_flags::DOTALL`: only one with a `.`
+#' does, since any flag turns off libcudf's literal fast path), or
 #' `list(ok = FALSE, reason = )` with one sentence for the fallback notice.
 #' The rules are in the architecture notes ("Regular expressions").
 #' @keywords internal
@@ -411,6 +484,11 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
   call_text <- sprintf("`%s()`", fn)
   if (!is.character(pattern) || length(pattern) != 1L || is.na(pattern)) {
     return(no(sprintf("%s with a pattern that is not one string.", call_text)))
+  }
+  if (!regex_utf8_locale()) {
+    # glibc's class tables, `\w`, `\b` and even `.` (one byte or one
+    # character) follow LC_CTYPE in R; the GPU always reads UTF-8
+    return(no(sprintf("%s with a regular expression while R's locale (LC_CTYPE) is not UTF-8: R reads classes, `\\w`, `\\b` and `.` by that locale, the GPU by UTF-8.", call_text)))
   }
   if (identical(Encoding(pattern), "latin1")) pattern <- enc2utf8(pattern)
   if (identical(Encoding(pattern), "bytes") || !validUTF8(pattern)) {
@@ -427,7 +505,9 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
   }
   parsed <- tryCatch(regex_parse(pattern), cuplyr_regex_decline = function(e) e)
   if (inherits(parsed, "cuplyr_regex_decline")) {
-    return(no(invalid() %||% sprintf("%s with %s: not on the GPU.", call_text, conditionMessage(parsed))))
+    # past a huge repetition, R's compile is itself the cost: the reason stays ours
+    bad <- if (parsed$cost <= regex_check_limit) invalid()
+    return(no(bad %||% sprintf("%s with %s: not on the GPU.", call_text, conditionMessage(parsed))))
   }
   # R's verdict comes before the size rule (a{1001} is an R error, not "too big"),
   # unless the pattern is so large that compiling it here is itself the cost
@@ -436,11 +516,12 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
     if (!is.null(bad)) return(no(bad))
   }
   if (parsed$cost > regex_max_cost) {
-    return(no(sprintf("%s with a pattern whose repetitions compile to more than %d GPU regex instructions: the GPU engine fails on very large ones.",
+    return(no(sprintf("%s with a pattern whose compiled program would exceed %d GPU regex instructions: the GPU engine fails on very large ones.",
                       call_text, as.integer(regex_max_cost))))
   }
-  if (parsed$unicode && !regex_utf8_locale()) {
-    return(no(sprintf("%s with `\\s`, `[:space:]`, `[:blank:]` or `[:cntrl:]` while R's locale is not UTF-8: R's classes are ASCII-only there.", call_text)))
+  if (parsed$paths > regex_max_paths) {
+    return(no(sprintf("%s with a pattern whose optional parts and alternatives chain into more than %d paths that match nothing: the GPU engine's compiler walks each one.",
+                      call_text, as.integer(regex_max_paths))))
   }
   if (fn != "grepl") {
     if (parsed$alt) {
@@ -462,7 +543,7 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
     if (is.null(repl)) {
       return(no(sprintf("%s with a back-reference (`\\1` to `\\9`) in the replacement: the GPU has no group substitution here.", call_text)))
     }
-    return(list(ok = TRUE, pattern = parsed$s, replacement = repl))
+    return(list(ok = TRUE, pattern = parsed$s, replacement = repl, dotall = parsed$dot))
   }
-  list(ok = TRUE, pattern = parsed$s, replacement = NULL)
+  list(ok = TRUE, pattern = parsed$s, replacement = NULL, dotall = parsed$dot)
 }

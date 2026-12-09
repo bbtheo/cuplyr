@@ -135,6 +135,31 @@ bool gpu_cse_enable(bool on) {
     return previous;
 }
 
+// #265 test hook: compile a translated R regex on the host with the flags the
+// grepl/sub/gsub handlers use (r_regex_flags()) and report libcudf's literal
+// fast path for it. No kernel runs; libcudf's compile does, so only call it
+// with patterns R/regex.R admits.
+// [[Rcpp::export]]
+Rcpp::List gpu_regex_fast_path(SEXP pattern, bool dotall) {
+    auto prog = cudf::strings::regex_program::create(cuplyr::r_scalar_utf8(pattern),
+                                                     cuplyr::r_regex_flags(dotall));
+    auto [kind, literal] = prog->get_literal_fast_path();
+    std::string kind_name = "NONE";
+    switch (kind) {
+        case cudf::strings::literal_fast_path::LITERAL_ONLY: kind_name = "LITERAL_ONLY"; break;
+        case cudf::strings::literal_fast_path::STARTS_WITH: kind_name = "STARTS_WITH"; break;
+        case cudf::strings::literal_fast_path::ENDS_WITH: kind_name = "ENDS_WITH"; break;
+        default: break;
+    }
+    Rcpp::CharacterVector lit(1);
+    lit[0] = Rf_mkCharCE(literal.c_str(), CE_UTF8);
+    return Rcpp::List::create(
+        Rcpp::Named("kind") = kind_name,
+        Rcpp::Named("literal") = lit,
+        Rcpp::Named("dotall") = prog->flags() == cudf::strings::regex_flags::DOTALL,
+        Rcpp::Named("instructions") = prog->instructions_count());
+}
+
 // [[Rcpp::export]]
 SEXP gpu_compute_column(SEXP xptr, Rcpp::List ir) {
     using namespace cuplyr;

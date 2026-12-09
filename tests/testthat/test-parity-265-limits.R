@@ -106,20 +106,28 @@ test_that("deeply nested groups are declined, not an 'evaluation nested too deep
   expect_match(regex_gpu_plan(strrep("(", 100000), "grepl")$reason, "not a valid regular expression")
 })
 
-test_that("with a non-UTF-8 locale the translated Unicode classes go to the CPU", {
+test_that("with a non-UTF-8 locale every regular expression goes to the CPU", {
   skip_if_no_gpu()
   testthat::local_mocked_bindings(regex_utf8_locale = function() FALSE)
-  for (p in c("\\s", "\\S+", "a[[:space:]]", "[[:blank:]]x", "[[:cntrl:]]", "[^[:space:]x]")) {
+  # the translated Unicode classes, and also `\w`, `\b`, `.` and plain text:
+  # R reads them by the locale there
+  for (p in c("\\s", "\\S+", "a[[:space:]]", "[[:blank:]]x", "[[:cntrl:]]", "[^[:space:]x]",
+              "\\d+", "[[:digit:]]", "[[:xdigit:]]", "a\\W", "[a-z]+", "\\w", "\\bx", "a.c",
+              "abc", "")) {
     for (fn in c("grepl", "sub", "gsub")) {
       plan <- regex_gpu_plan(p, fn, "-")
       expect_false(plan$ok, info = paste(fn, p))
       expect_match(plan$reason, "locale", info = paste(fn, p))
     }
   }
-  # ASCII-only sets and the rest are unaffected
-  for (p in c("\\d+", "[[:digit:]]", "[[:xdigit:]]", "a\\W", "[a-z]+", "\\w")) {
-    expect_true(regex_gpu_plan(p, "grepl")$ok, info = p)
-  }
+  # end to end: the CPU gives R's rows; fixed = TRUE stays on the GPU
+  x <- c("abc", "aéc", "x", NA)
+  r <- p265l_ran(function(t) mutate(t, y = grepl("a.c", s), z = gsub("\\w", "-", s)), x)
+  expect_true(r$fell)
+  expect_identical(r$got$y, grepl("a.c", x))
+  expect_identical(r$got$z, gsub("\\w", "-", x))
+  r <- p265l_ran(function(t) mutate(t, y = grepl("a.c", s, fixed = TRUE)), x)
+  expect_false(r$fell)
 })
 
 test_that("in a UTF-8 locale those classes stay on the GPU", {

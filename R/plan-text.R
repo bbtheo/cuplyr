@@ -282,11 +282,11 @@ plan_user_call <- function(op, args, texts, meta) {
     if (isTRUE(.subset2(arg, "value"))) paste0(name, " = TRUE")
   }
   switch(op,
-    # (x, pattern, fixed[, run_pattern]): the pattern comes first, `fixed` only
-    # when set; the translated pattern the GPU runs is not shown
-    grepl = if (n %in% 3:4) call_text("grepl", texts[2L], texts[1L], flag(args[[3L]], "fixed")),
-    # (x, pattern, replacement, fixed[, run_pattern, run_replacement])
-    sub = , gsub = if (n %in% c(4L, 6L)) {
+    # (x, pattern, fixed[, run_pattern, dotall]): the pattern comes first,
+    # `fixed` only when set; the translated pattern the GPU runs is not shown
+    grepl = if (n %in% c(3L, 5L)) call_text("grepl", texts[2L], texts[1L], flag(args[[3L]], "fixed")),
+    # (x, pattern, replacement, fixed[, run_pattern, run_replacement, dotall])
+    sub = , gsub = if (n %in% c(4L, 7L)) {
       call_text(op, texts[2L], texts[3L], texts[1L], flag(args[[4L]], "fixed"))
     },
     starts_with = if (n == 2L) call_text("startsWith", texts),

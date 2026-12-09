@@ -23,13 +23,15 @@
   repeated group that can match the empty string), whose compiled program would
   be very large (the estimate counts the instructions each piece becomes,
   groups and the `\\W` and `\\b` expansions included) or whose groups nest more
-  than 50 deep no longer error or crash; they run on the CPU. When R's locale is
-  not UTF-8, `\\s`, `[[:space:]]`, `[[:blank:]]` and `[[:cntrl:]]` run on the
-  CPU too, since R's classes are ASCII-only there. `\\w`, `\\W`, `\\b` and `\\B`
-  keep the GPU's Unicode word set, which differs from R's on about 99,000 code
-  points, mostly above U+FFFF (CJK Extension B, mathematical letters) and some
-  others such as superscript digits: text holding those characters can match
-  differently. Maintainers will track that in a follow-up issue. An empty
+  than 50 deep no longer error or crash, and neither do patterns whose optional
+  parts and alternatives chain into so many empty paths that libcudf's compile
+  hangs (`(a?|b?)` repeated 40 times); they run on the CPU. When R's locale is
+  not UTF-8, every regular expression runs on the CPU (`fixed = TRUE` stays on
+  the GPU), since R then reads classes, `\\w`, `\\b` and `.` by that locale.
+  `\\w`, `\\W`, `\\b` and `\\B` keep the GPU's Unicode word set, which differs
+  from R's on about 99,000 code points, mostly above U+FFFF (CJK Extension B,
+  mathematical letters) and some others such as superscript digits: text
+  holding those characters can match differently. Maintainers will track that in a follow-up issue. An empty
   `fixed = TRUE` pattern in `sub()`/`gsub()` raises R's error (#266).
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
