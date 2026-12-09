@@ -296,6 +296,22 @@ int64_columns_to_r <- function(result, schema) {
   result
 }
 
+#' Summarise a GPU table
+#'
+#' `summary()` collects the whole table (running any pending lazy operations)
+#' once and returns `summary()` of the collected table. Like
+#' [as.data.frame()][tbl_gpu-coerce], it hands back a host object, so it is not
+#' reported as a CPU fallback.
+#'
+#' @param object A `tbl_gpu` object.
+#' @param ... Passed on to `summary()` of the collected table.
+#' @return What `summary()` returns for a data frame: a `table`.
+#' @name summary.tbl_gpu
+#' @export
+summary.tbl_gpu <- function(object, ...) {
+  summary(dplyr::collect(object), ...)
+}
+
 #' Coerce a GPU table to a base data frame, tibble, list or matrix
 #'
 #' These collect the table (running any pending lazy operations) and coerce

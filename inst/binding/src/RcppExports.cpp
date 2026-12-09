@@ -568,6 +568,18 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_regex_fast_path
+Rcpp::List gpu_regex_fast_path(SEXP pattern, bool dotall);
+RcppExport SEXP _cuplyr_gpu_regex_fast_path(SEXP patternSEXP, SEXP dotallSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type pattern(patternSEXP);
+    Rcpp::traits::input_parameter< bool >::type dotall(dotallSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_regex_fast_path(pattern, dotall));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_compute_column
 SEXP gpu_compute_column(SEXP xptr, Rcpp::List ir);
 RcppExport SEXP _cuplyr_gpu_compute_column(SEXP xptrSEXP, SEXP irSEXP) {
@@ -1341,6 +1353,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_distinct", (DL_FUNC) &_cuplyr_gpu_distinct, 2},
     {"_cuplyr_gpu_cse_reuse_count", (DL_FUNC) &_cuplyr_gpu_cse_reuse_count, 0},
     {"_cuplyr_gpu_cse_enable", (DL_FUNC) &_cuplyr_gpu_cse_enable, 1},
+    {"_cuplyr_gpu_regex_fast_path", (DL_FUNC) &_cuplyr_gpu_regex_fast_path, 2},
     {"_cuplyr_gpu_compute_column", (DL_FUNC) &_cuplyr_gpu_compute_column, 2},
     {"_cuplyr_gpu_filter_expr", (DL_FUNC) &_cuplyr_gpu_filter_expr, 2},
     {"_cuplyr_gpu_mutate_expr", (DL_FUNC) &_cuplyr_gpu_mutate_expr, 5},

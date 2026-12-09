@@ -11,6 +11,63 @@
   parallel sum came out `Inf` or `NaN` is now added again on the host, row by
   row in a long double as base R does, so `1e308` repeated 2000 times followed
   by `-1e308` repeated 2000 times sums to exactly `0`, not `7.66e294` (#263).
+* `bind_rows()` and the set operations (`union()`, `union_all()`, `intersect()`,
+  `setdiff()`, `symdiff()`, `setequal()`) on a factor with no levels, such as
+  `factor(NA)`, next to a factor with levels no longer fail with a CUDA
+  illegal-address error that leaves the GPU unusable for the session; the
+  factor's rows come back `NA`, as in dplyr. Remapping factor codes onto a new
+  level set (including in `group_trim()`) is bounds-checked, so a code outside
+  the levels gives `NA`. Two ordered factors with different levels, and a plain
+  factor next to an ordered one, now raise dplyr's incompatible-type error
+  instead of being combined (#269).
+* `sub()` and `gsub()` with `\\1` to `\\9` in the replacement now return R's
+  strings: the call runs on the CPU with the usual fallback notice (the GPU
+  inserted the text `\1`). `\\\\` and the other escapes in the replacement follow
+  R on the GPU too (#265).
+* `grepl()`, `sub()` and `gsub()` give R's rows and strings for regular
+  expressions, or run on the CPU with the fallback notice (#266):
+  * On the GPU, the POSIX classes `[[:digit:]]`, `[[:xdigit:]]`, `[[:space:]]`,
+    `[[:blank:]]` and `[[:cntrl:]]` now match (they never did), `.` matches a
+    newline, `$` matches only at the end of the string, `\\d` is `0-9` only,
+    `\\s` is R's whitespace set (not U+00A0), and a backslash inside `[...]` is
+    a literal.
+  * On the CPU: the other POSIX classes (`[[:alpha:]]`, `[[:punct:]]`, ...),
+    `\\<` and `\\>`, back-references in the pattern, an interval with no lower
+    bound (`a{,2}`: R reads `{,1}` as exactly one and `{,m}` as `{0,m+1}`), a
+    counted repetition of `\\S`, `\\D`, `\\W` or a negated class holding a POSIX
+    class (`\\S{2}`: R's answer for a row depends on whether other text in the
+    column is non-ASCII), and in `sub()`/`gsub()` patterns with `|` (R takes the
+    longest alternative, the GPU the first), groups, lazy quantifiers or an
+    empty match (an empty pattern included), and `\\b` or `\\B` in `gsub()`.
+  * A pattern R rejects raises R's error when the verb is called, on a lazy
+    table too (the GPU raised libcudf's text at `collect()`), and so does an
+    empty `fixed = TRUE` pattern in `sub()`/`gsub()`.
+  * Patterns libcudf cannot compile, whose compiled program would be very
+    large, whose groups nest more than 50 deep, or whose optional parts chain
+    into so many empty paths that libcudf's compiler hangs (`(a?|b?)` repeated
+    40 times) run on the CPU instead of failing or crashing the GPU session.
+  * When R's locale is not UTF-8, every regular expression runs on the CPU
+    (`fixed = TRUE` stays on the GPU).
+  * Still different: `\\w`, `\\W`, `\\b` and `\\B` use the GPU's Unicode word
+    set, which differs from R's on about 99,000 code points, mostly above
+    U+FFFF (CJK Extension B, mathematical letters) plus a few others such as
+    superscript digits.
+* tidyr verbs (`pivot_longer()`, `pivot_wider()`, `drop_na()`, `fill()`,
+  `unite()`, `separate()`, `complete()`, `expand()`, `nest()`, `uncount()`,
+  `gather()`, `spread()`, `unnest()` with `cols`, and the others that dispatch
+  on the data) on a `tbl_gpu` now stop with a `cuplyr_error_unsupported_tidyr`
+  error that says to `collect()` first. Where a dplyr verb does the same job
+  on the GPU, the message names it. Before, they failed with "no applicable
+  method", and `tidyr::replace_na()` returned the table unchanged. tidyr is a
+  suggested package (#305).
+* `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a `tbl_gpu` now
+  stop with a `cuplyr_error_unsupported_base` error and a hint, where they ran
+  on the table's internal fields and answered wrongly. `summary()` collects the
+  table once and returns the summary of the result (#284).
+* The errors for tidyr verbs and for base functions with no `tbl_gpu` method
+  (`cuplyr_error_unsupported_tidyr`, `cuplyr_error_unsupported_base`) both
+  inherit from `cuplyr_error_unsupported_generic`, so one class catches them
+  all (#305, #284).
 * `mutate()` with a window function after a reassigned group column (for
   example `group_by(g) |> mutate(g = 5L, y = x, m = mean(y))`, or with `.by`)
   now computes the window per group of the input, as dplyr does, not per group
