@@ -112,7 +112,7 @@ grows and caches as it needs.
 
 `gpu_memory_state()` reports the device and what cuplyr's resource holds.
 
-```{r state}
+```{r state, cuplyr.volatile = TRUE}
 st <- gpu_memory_state()
 st$resource
 c(free = st$free_bytes, pool = st$pool_bytes, in_use = st$pool_used_bytes)
