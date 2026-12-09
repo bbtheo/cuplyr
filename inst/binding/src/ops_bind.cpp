@@ -348,16 +348,10 @@ SEXP gpu_cast_column(SEXP xptr, int col_idx, std::string target_type) {
 //
 // Both primitives below share one shape: gather a small per-level lookup
 // table (one row per OLD level) using the column's own codes as the
-// index. cudf::gather() requires a NON-NULLABLE gather map and 0-based
-// indices, so the 1-based codes are first shifted down by one (nulls
-// propagate through the subtraction unchanged) and then null-sanitized
-// (replaced with 0, an always-in-bounds placeholder) before gathering;
-// the ORIGINAL null mask is reapplied to the result afterward so NA rows
-// stay NA regardless of what the placeholder happened to look up.
+// index. The 1-based codes become a bounds-safe 0-based gather map
+// (codes_to_safe_gather_map(), factor_gather.hpp): a null code or a code
+// outside the lookup gives a null row (NULLIFY), never a read past it.
 // =============================================================================
-
-// (sanitize_codes_for_gather()/reapply_null_mask() live in factor_gather.hpp,
-// shared with the F50 `factor_labels` expression handler.)
 
 // Remap a factor column's physical codes onto a different level ordering.
 //
@@ -366,8 +360,9 @@ SEXP gpu_cast_column(SEXP xptr, int col_idx, std::string target_type) {
 // the new code for old level 1, `map[1]` for old level 2, ...). R builds
 // this via `match(current_levels, target_levels)` (R/bind.R's
 // `remap_factor_column()`), which is already exactly this 0-based-vector/
-// 1-based-value shape. NA codes (null) are left null -- the map is never
-// consulted for them.
+// 1-based-value shape. NA codes (null), codes outside [1, length(map)] and
+// NA map entries all give null. An empty map (a zero-level factor) gives an
+// all-null column without gathering.
 // [[Rcpp::export]]
 SEXP gpu_remap_codes(SEXP xptr, int col_idx, IntegerVector map) {
     using namespace cuplyr;
@@ -385,17 +380,23 @@ SEXP gpu_remap_codes(SEXP xptr, int col_idx, IntegerVector map) {
                    "column", col_idx);
     }
 
-    auto map_col = integer_to_gpu(map);
-    auto sanitized = sanitize_codes_for_gather(codes_col);
+    std::unique_ptr<cudf::column> new_codes;
+    if (map.size() == 0) {
+        cudf::numeric_scalar<int32_t> null_code(0, false);
+        new_codes = cudf::make_column_from_scalar(null_code, codes_col.size());
+    } else {
+        auto map_col = integer_to_gpu(map);
+        auto gather_map = codes_to_safe_gather_map(
+            codes_col, static_cast<cudf::size_type>(map.size()));
 
-    std::vector<cudf::column_view> lookup_cols{map_col->view()};
-    cudf::table_view lookup_table(lookup_cols);
+        std::vector<cudf::column_view> lookup_cols{map_col->view()};
+        cudf::table_view lookup_table(lookup_cols);
 
-    auto gathered = cudf::gather(lookup_table, sanitized->view(),
-                                  cudf::out_of_bounds_policy::DONT_CHECK);
-    auto gathered_cols = gathered->release();
-    std::unique_ptr<cudf::column> new_codes = std::move(gathered_cols[0]);
-    reapply_null_mask(new_codes, codes_col);
+        auto gathered = cudf::gather(lookup_table, gather_map->view(),
+                                     cudf::out_of_bounds_policy::NULLIFY);
+        auto gathered_cols = gathered->release();
+        new_codes = std::move(gathered_cols[0]);
+    }
 
     std::vector<SharedColumn> columns;
     for (cudf::size_type i = 0; i < view.num_columns(); ++i) {

@@ -791,6 +791,8 @@ bind_rows_gpu_run <- function(dots, .id, call) {
 #' \itemize{
 #'   \item Both factor (`DICTIONARY32`): union of both level sets (or a
 #'     no-op if identical) -- `vctrs::vec_c(factor, factor)`'s contract.
+#'     Two ordered factors with different levels have no common type
+#'     (`$ok = FALSE`).
 #'   \item Exactly one factor, the other `STRING`: decodes to `STRING`
 #'     (dplyr's factor + character -> character contract). Exactly one
 #'     factor, the other anything else (numeric, timestamp, ...): a hard
@@ -829,6 +831,12 @@ resolve_common_col_type <- function(tx, ty, fx = FALSE, fy = FALSE,
                          "TIMESTAMP_NANOSECONDS")
 
   if (fx && fy) {
+    # vctrs has no common type for two ordered factors with different levels
+    # (orderedness rides on the level vector, tbl_gpu())
+    if (isTRUE(attr(lvls_x, "ordered")) && isTRUE(attr(lvls_y, "ordered")) &&
+        !identical(lvls_x, lvls_y)) {
+      return(list(ok = FALSE))
+    }
     lvls <- if (identical(lvls_x, lvls_y)) lvls_x else union(lvls_x, lvls_y)
     return(list(ok = TRUE, type = "DICTIONARY32", factor_levels = lvls))
   }

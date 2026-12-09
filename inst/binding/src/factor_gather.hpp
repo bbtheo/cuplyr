@@ -1,8 +1,8 @@
 // src/factor_gather.hpp
 //
 // Shared helpers for gathering a small per-level lookup table with a factor
-// column's codes (1-based, nulls for NA) as the index. Used by
-// gpu_remap_codes()/gpu_decode_factor() (ops_bind.cpp) and by the
+// column's codes (1-based, nulls for NA) as the index, always bounds-checked.
+// Used by gpu_remap_codes()/gpu_decode_factor() (ops_bind.cpp) and by the
 // `factor_labels` expression handler (expr_eval.hpp, F50).
 #ifndef CUPLYR_FACTOR_GATHER_HPP
 #define CUPLYR_FACTOR_GATHER_HPP
@@ -26,41 +26,30 @@
 
 namespace cuplyr {
 
-// Convert a column of 1-based (possibly null) codes into a non-nullable,
-// 0-based gather map suitable for cudf::gather(). cudf::gather() requires a
-// non-nullable map, so null codes become 0 (an always-in-bounds placeholder);
-// the caller reapplies the original null mask to the gathered result.
-inline std::unique_ptr<cudf::column> sanitize_codes_for_gather(cudf::column_view const& codes_col) {
+// Turn a column of 1-based (possibly null) factor codes into a bounds-safe,
+// non-nullable, 0-based gather map for a lookup of `n_rows` rows: shift by one,
+// clamp every value outside [0, n_rows - 1] (and every null) to n_rows, which
+// cudf::gather(..., NULLIFY) turns into a null row. No code can read past the
+// lookup column (a negative index would otherwise wrap to i + n). There is
+// deliberately no unchecked variant: always gather with NULLIFY.
+inline std::unique_ptr<cudf::column> codes_to_safe_gather_map(cudf::column_view const& codes_col,
+                                                              cudf::size_type n_rows) {
     cudf::numeric_scalar<int32_t> one(1, true);
     auto shifted = cudf::binary_operation(
         codes_col, one, cudf::binary_operator::SUB,
         cudf::data_type{cudf::type_id::INT32});
-
-    if (!codes_col.has_nulls()) {
-        return shifted;
-    }
-
-    cudf::numeric_scalar<int32_t> zero(0, true);
-    return cudf::replace_nulls(shifted->view(), zero);
-}
-
-// Reapply `source`'s null mask onto `target` in place (used after gathering
-// through a sanitized, non-nullable index column).
-inline void reapply_null_mask(std::unique_ptr<cudf::column>& target,
-                              cudf::column_view const& source) {
-    if (!source.has_nulls()) {
-        return;
-    }
-    rmm::device_buffer mask = cudf::copy_bitmask(source);
-    target->set_null_mask(std::move(mask), source.null_count());
+    cudf::numeric_scalar<int32_t> lo(0, true);
+    cudf::numeric_scalar<int32_t> hi(n_rows - 1, true);
+    cudf::numeric_scalar<int32_t> oob(n_rows, true);
+    auto clamped = cudf::clamp(shifted->view(), lo, oob, hi, oob);
+    return clamped->has_nulls() ? cudf::replace_nulls(clamped->view(), oob)
+                                : std::move(clamped);
 }
 
 // Decode a column of 1-based factor codes to the label strings in `levels`
 // (`levels[code - 1]`); null codes stay null. A zero-level factor has only NA
-// codes, so there is nothing to gather from. Bounds-safe: every code outside
-// [1, n_levels] (and every null) is clamped to the index n_levels, which
-// NULLIFY turns into a null row, so no code can read past the levels column
-// (a negative index would otherwise wrap to i + n).
+// codes, so there is nothing to gather from. Bounds-safe through
+// codes_to_safe_gather_map().
 inline std::unique_ptr<cudf::column> decode_codes_to_labels(cudf::column_view const& codes_col,
                                                             Rcpp::CharacterVector levels) {
     if (levels.size() == 0) {
@@ -71,16 +60,7 @@ inline std::unique_ptr<cudf::column> decode_codes_to_labels(cudf::column_view co
     auto levels_col = character_to_gpu(levels);
     auto const n_levels = static_cast<int32_t>(levels.size());
 
-    cudf::numeric_scalar<int32_t> one(1, true);
-    auto shifted = cudf::binary_operation(
-        codes_col, one, cudf::binary_operator::SUB,
-        cudf::data_type{cudf::type_id::INT32});
-    cudf::numeric_scalar<int32_t> lo(0, true);
-    cudf::numeric_scalar<int32_t> hi(n_levels - 1, true);
-    cudf::numeric_scalar<int32_t> oob(n_levels, true);
-    auto clamped = cudf::clamp(shifted->view(), lo, oob, hi, oob);
-    auto map = clamped->has_nulls() ? cudf::replace_nulls(clamped->view(), oob)
-                                    : std::move(clamped);
+    auto map = codes_to_safe_gather_map(codes_col, n_levels);
 
     std::vector<cudf::column_view> lookup_cols{levels_col->view()};
     cudf::table_view lookup_table(lookup_cols);
