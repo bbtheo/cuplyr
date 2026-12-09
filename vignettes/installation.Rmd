@@ -256,3 +256,4 @@ The Colab-specific setup that `install_cuplyr()` did (disabling CUDA stubs,
 registering library paths) is not needed with `cuplyr_install()`, and no
 function of cuplyr does it any more: on Colab and cloud GPUs, run
 `install.packages("cuplyr")` and then `cuplyr_install()` as anywhere else.
+<!-- cuplyr-vignette-checksum: d41d8cd98f00b204e9800998ecf8427e -->
