@@ -72,7 +72,8 @@ test_that("every tidyr verb on a tbl_gpu raises a classed error that says to col
         if (is.null(err)) next
         expect_s3_class(err, "cuplyr_error_unsupported_generic")
         msg <- conditionMessage(err)
-        expect_match(msg, paste0(verb, "()"), fixed = TRUE, label = label)
+        # the message opens with the verb itself (not `unnest()` for nest())
+        expect_true(startsWith(msg, paste0("`", verb, "()`")), label = label)
         expect_match(msg, "tbl_gpu", fixed = TRUE, label = label)
         expect_match(msg, "collect()", fixed = TRUE, label = label)
         # not R's dispatch error, and no internal class vector
@@ -114,6 +115,40 @@ test_that("the error names the dplyr verb that does the same job on the GPU", {
     expect_match(msg, "mutate()", fixed = TRUE)
     expect_match(msg, "paste()", fixed = TRUE)
   }
+})
+
+test_that("the tidyr methods evaluate no argument and run no plan", {
+  skip_if_no_gpu()
+  skip_if_not_installed("tidyr")
+  gt <- p305t_tables()$lazy_pending
+  runs <- 0L
+  orig <- compute_plan
+  local_mocked_bindings(compute_plan = function(...) {
+    runs <<- runs + 1L
+    orig(...)
+  })
+  calls <- p305t_calls()
+  for (verb in names(calls)) {
+    for (call in calls[[verb]]) {
+      expect_error(p305t_eval(call, gt), class = "cuplyr_error_unsupported_tidyr")
+    }
+  }
+  # an argument that errors when forced: the method never forces it
+  boom <- list(
+    quote(tidyr::pivot_longer(.t, stop("evaluated"))),
+    quote(tidyr::pivot_wider(.t, names_from = stop("evaluated"))),
+    quote(tidyr::replace_na(.t, stop("evaluated"))),
+    quote(tidyr::separate(.t, stop("evaluated"), into = stop("evaluated"))),
+    quote(tidyr::unite(.t, stop("evaluated"))),
+    quote(tidyr::uncount(.t, stop("evaluated"))),
+    quote(tidyr::spread(.t, stop("evaluated"), stop("evaluated"))),
+    quote(tidyr::fill(.t, a, .direction = stop("evaluated")))
+  )
+  for (call in boom) {
+    expect_error(p305t_eval(call, gt), class = "cuplyr_error_unsupported_tidyr",
+                 label = deparse(call))
+  }
+  expect_identical(runs, 0L)
 })
 
 test_that("tidyr::replace_na() on a tbl_gpu no longer returns the table unchanged", {
