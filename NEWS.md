@@ -5,9 +5,11 @@
   (spliced with `!!!` or `!!`, or made with `rlang::new_formula()`) is used:
   its sides are read in the formula's own environment, so a helper's variables
   are found and a variable of the same name where `mutate()` is called is no
-  longer used. A spliced formula that names a column, and any such formula in
-  `case_when()` or `replace_when()`, runs on the CPU with the usual fallback
-  notice, so dplyr gives its result or error (#270).
+  longer used, also inside `across()`, `if_any()`, `if_all()` and beside
+  `cur_group_id()`. A spliced formula that names a column or a variable its own
+  environment does not have, and any such formula in `case_when()` or
+  `replace_when()`, runs on the CPU with the usual fallback notice, so dplyr
+  gives its result or error (#270).
 * `lag()`, `lead()`, `na_if()`, `replace_when()` and `replace_values()` raise
   dplyr's error, when the verb is called, for a `default`, `y` or replacement
   value that can't be cast to the type of `x` without loss (`lag(i, default =

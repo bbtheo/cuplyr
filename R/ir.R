@@ -2890,7 +2890,8 @@ ir_value_match_lossy <- function(x_type, lhs_ir) {
 # evaluates each side in `f_env(dot) %||% user_env`: a formula written in the
 # call has no environment of its own (NULL, the call's `env`), a formula object
 # spliced in (`!!!helper()`, `rlang::new_formula()`) keeps the one it was made
-# in, with no columns in reach. A spliced formula that names a column is dplyr's
+# in, with no columns in reach. A spliced formula that names a column, or a
+# variable bound nowhere from its environment up (the caller's own), is dplyr's
 # to evaluate (its error, or the helper's variable of that name): NULL, run on
 # the CPU.
 ir_clause_env <- function(f, env, schema) {
@@ -2902,58 +2903,73 @@ ir_clause_env <- function(f, env, schema) {
     fallback_cause("a formula built outside the call names a column: dplyr evaluates its sides in the formula's own environment, where the column is not in reach.")
     return(NULL)
   }
+  if (expr_has_unbound_symbol(f[[2]], fenv, schema) || expr_has_unbound_symbol(f[[3]], fenv, schema)) {
+    fallback_cause("a formula built outside the call names a variable its own environment does not have: dplyr evaluates its sides there and raises the error.")
+    return(NULL)
+  }
   fenv
 }
 
-#' Must a value cast into `x` go to dplyr on the CPU?
-#'
-#' `lag()`/`lead()`'s `default`, `na_if()`'s `y` and the replacement values of
-#' `replace_when()`/`replace_values()` are `vec_cast()` to `x`'s type by dplyr,
-#' which stops on a lossy or incompatible cast; the GPU cast truncates. A
-#' constant (a literal, or a unary minus of one) is checked here with vctrs
-#' itself, skipping the pairs that never fail (the same type, BOOL8 -> INT32 /
-#' FLOAT64, INT32 -> FLOAT64). A non-constant is data-dependent: a column of a
-#' narrower-in-range type (FLOAT64 into INT32 / BOOL8, INT32 into BOOL8) goes to
-#' the CPU, the rest stays. Only logical / integer / double / string values and
-#' `x` are looked at (INT64, factors and timestamps have their own checks).
-#' @return `TRUE` when dplyr raises, or may raise, on the cast
-#' @keywords internal
-ir_value_cast_needs_cpu <- function(x_type, val_ir, schema) {
+# Must a value cast into `x` go to dplyr on the CPU, and why?
+#
+# `lag()`/`lead()`'s `default`, `na_if()`'s `y` and the replacement values of
+# `replace_when()`/`replace_values()` are `vec_cast()` to `x`'s type by dplyr,
+# which stops on a lossy or incompatible cast; the GPU cast truncates. A
+# constant (a literal, or a unary minus of a non-NaN one) is checked here with
+# vctrs itself, skipping the pairs that never fail (the same type, BOOL8 ->
+# INT32 / FLOAT64, INT32 -> FLOAT64). Every other value (a column, a call, a
+# negated NaN, which the GPU casts as a column and does not turn into NA) is
+# data-dependent: FLOAT64 into INT32 / BOOL8 and INT32 into BOOL8 go to the
+# CPU, the rest stays. Only logical / integer / double / string values and `x`
+# are looked at (INT64, factors and timestamps have their own checks).
+# @param what How the value is named in the reason ("`default`", "`y`", ...).
+# @return `NULL` when the value stays on the GPU, else the fallback reason
+# @keywords internal
+ir_value_cast_cpu_reason <- function(what, x_type, val_ir, schema) {
   protos <- list(BOOL8 = logical(), INT32 = integer(), FLOAT64 = double(), STRING = character())
   if (is.null(x_type) || !x_type %in% names(protos)) {
-    return(FALSE)
+    return(NULL)
   }
-  # unary minus of a literal is the constant it negates (its type, its sign)
+  # unary minus of a literal is the constant it negates (its type, its sign);
+  # a negated NaN is not (the GPU gives a non-null value, vctrs an NA)
   lit <- val_ir
   if (identical(lit$kind, "call") && identical(lit$op, "-") && length(lit$args) == 1L &&
-      identical(lit$args[[1]]$kind, "lit") && lit$args[[1]]$type %in% c("INT32", "FLOAT64")) {
+      identical(lit$args[[1]]$kind, "lit") && lit$args[[1]]$type %in% c("INT32", "FLOAT64") &&
+      !isTRUE(is.nan(lit$args[[1]]$value))) {
     lit <- lit$args[[1]]
   }
   if (identical(lit$kind, "lit")) {
     if (is.null(lit$value) || !is.atomic(lit$value) || length(lit$value) != 1L) {
-      return(FALSE)  # an untyped NA, or a vector: nothing to cast
+      return(NULL)  # an untyped NA, or a vector: nothing to cast
     }
     v_type <- unname(lit$type)
   } else {
     v_type <- unname(tryCatch(ir_infer_type(val_ir, schema), error = function(e) NA_character_))
   }
   if (is.na(v_type) || !v_type %in% names(protos) || identical(v_type, x_type)) {
-    return(FALSE)
+    return(NULL)
   }
   if (identical(lit$kind, "lit")) {
     if ((v_type == "BOOL8" && x_type %in% c("INT32", "FLOAT64")) ||
         (v_type == "INT32" && x_type == "FLOAT64")) {
-      return(FALSE)  # widening: never fails
+      return(NULL)  # widening: never fails
     }
     value <- lit$value
     if (identical(val_ir$kind, "call")) {
       value <- -value
     }
-    return(inherits(tryCatch(vctrs::vec_cast(value, protos[[x_type]]), error = identity), "error"))
+    if (inherits(tryCatch(vctrs::vec_cast(value, protos[[x_type]]), error = identity), "error")) {
+      return(paste0(what, " can't be cast to the type of `x` without loss (vctrs): dplyr raises the error."))
+    }
+    return(NULL)
   }
-  # a column: only the pairs that can lose a value (STRING mixes are not ours)
-  (v_type == "INT32" && x_type == "BOOL8") ||
-    (v_type == "FLOAT64" && x_type %in% c("BOOL8", "INT32"))
+  # any other value: only the pairs that can lose one (STRING mixes are not ours)
+  if ((v_type == "INT32" && x_type == "BOOL8") ||
+      (v_type == "FLOAT64" && x_type %in% c("BOOL8", "INT32"))) {
+    return(paste0(what, " is a ", v_type, " value and `x` is ", x_type,
+                  ": vctrs casts it only when no value is lost, so dplyr checks the data on the CPU."))
+  }
+  NULL
 }
 
 #' Shared clause-parsing helper for case_match()/recode_values()
@@ -3360,8 +3376,9 @@ ir_parse_replace_values <- function(expr, env, schema) {
         stop("replace_values(): can't convert a replacement value (", val_type,
              ") to match the type of `x` (", x_type, ").", call. = FALSE)
       }
-      if (ir_value_cast_needs_cpu(x_type, val_ir, schema)) {
-        fallback_cause("a replacement value can't be cast to the type of `x` without loss (vctrs): dplyr raises the error.")
+      cast_why <- ir_value_cast_cpu_reason("a replacement value", x_type, val_ir, schema)
+      if (!is.null(cast_why)) {
+        fallback_cause(cast_why)
         return(NULL)
       }
     }
@@ -3438,8 +3455,9 @@ ir_parse_replace_when <- function(expr, env, schema) {
         stop("replace_when(): can't convert a replacement value (", val_type,
              ") to match the type of `x` (", x_type, ").", call. = FALSE)
       }
-      if (ir_value_cast_needs_cpu(x_type, val_ir, schema)) {
-        fallback_cause("a replacement value can't be cast to the type of `x` without loss (vctrs): dplyr raises the error.")
+      cast_why <- ir_value_cast_cpu_reason("a replacement value", x_type, val_ir, schema)
+      if (!is.null(cast_why)) {
+        fallback_cause(cast_why)
         return(NULL)
       }
     }
@@ -3701,8 +3719,9 @@ ir_parse_shift_call <- function(expr, env, schema, fn_name) {
           any(c(x_type, def_type) %in% cuplyr_timestamp_types)) {
         return(NULL)
       }
-      if (ir_value_cast_needs_cpu(x_type, default_ir, schema)) {
-        fallback_cause("`default` can't be cast to the type of `x` without loss (vctrs): dplyr raises the error.")
+      cast_why <- ir_value_cast_cpu_reason("`default`", x_type, default_ir, schema)
+      if (!is.null(cast_why)) {
+        fallback_cause(cast_why)
         return(NULL)
       }
     }
@@ -8135,8 +8154,9 @@ ir_call_registry <- list(
         stop("na_if(): can't convert `y` (", y_type, ") to match the type of ",
              "`x` (", x_type, ").", call. = FALSE)
       }
-      if (ir_value_cast_needs_cpu(x_type, y, schema)) {
-        fallback_cause("`y` can't be cast to the type of `x` without loss (vctrs): dplyr raises the error.")
+      cast_why <- ir_value_cast_cpu_reason("`y`", x_type, y, schema)
+      if (!is.null(cast_why)) {
+        fallback_cause(cast_why)
         return(NULL)
       }
       ir_call("na_if", list(x, y))
