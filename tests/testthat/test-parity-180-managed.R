@@ -15,6 +15,13 @@
 #   - .onUnload frees the staging buffers whenever the routines are plain, and
 #     loads nothing when they are not
 
+# The managed runtime supports Linux on x86_64 only; the fixtures compile fake ELF libraries.
+p180m_skip_unless_supported <- function() {
+  p <- cuplyr_platform()
+  testthat::skip_if_not(identical(p$os, "Linux") && p$arch %in% c("x86_64", "amd64"),
+                        "the managed runtime supports Linux x86_64 only")
+}
+
 p180m_root <- function() {
   root <- normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
   skip_if(!(file.exists(file.path(root, "DESCRIPTION")) && dir.exists(file.path(root, "R")) &&
@@ -58,6 +65,7 @@ p180m_lock <- function(env = parent.frame()) {
 # reports `versions` (`cuda` is its CUDA runtime), gpu_driver_version() `driver`.
 p180m_fake_binding <- function(libcudf = "26.10.2", r = as.character(getRversion()),
                                driver = 13000L, cuda = "13.3", env = parent.frame()) {
+  p180m_skip_unless_supported()
   dir <- withr::local_tempdir("p180m-fake-", .local_envir = env)
   versions <- c(libcudf = libcudf, rmm = "26.10.0", cuda_runtime = cuda, r = r)
   m <- p179_manifest()
@@ -152,6 +160,7 @@ p180m_run <- function(func, lock, cache, args = list()) {
 # Libraries for runtime/lib: libaaa_top.so needs libzzz_dep.so, so a load in file
 # name order would fail.
 p180m_libs <- function(env = parent.frame()) {
+  p180m_skip_unless_supported()
   dir <- withr::local_tempdir("p180m-libs-", .local_envir = env)
   p179_cc(file.path(dir, "libzzz_dep.so"), "libzzz_dep.so", code = "int zzz_dep(void) { return 1; }")
   p179_cc(file.path(dir, "libaaa_top.so"), "libaaa_top.so",
@@ -387,6 +396,7 @@ test_that("unloading frees the staging buffers whenever the routines are plain, 
 # A runtime whose lib/ holds a libcudf.so (a small library named so), which the
 # loader maps into the process as it would the real one.
 p180m_cudf_libs <- function(env = parent.frame()) {
+  p180m_skip_unless_supported()
   dir <- withr::local_tempdir("p180m-cudf-", .local_envir = env)
   list(libcudf.so = p179_cc(file.path(dir, "libcudf.so"), "libcudf.so",
                             code = "int cudf_fake(void) { return 1; }"))

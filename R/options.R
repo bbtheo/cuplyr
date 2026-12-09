@@ -569,6 +569,7 @@ opt_render <- function(x) {
 #' @examples
 #' cuplyr_options()
 #'
+#' @examplesIf requireNamespace("withr", quietly = TRUE)
 #' # Scope an option to a block
 #' withr::with_options(list(cuplyr.fallback = "warn"), {
 #'   # ... a pipeline that should say when it leaves the GPU

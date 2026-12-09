@@ -42,11 +42,19 @@ p179_manifest <- function() {
   m
 }
 
+# A fake ELF library needs GNU ld's -soname / --disable-new-dtags: Linux with cc.
+p179_skip_unless_linux_cc <- function() {
+  testthat::skip_if_not(identical(cuplyr_platform()$os, "Linux"),
+                        "a fake ELF library is built on Linux only")
+  testthat::skip_if_not(nzchar(Sys.which("cc")), "no C compiler (cc) on the PATH (Linux needed)")
+}
+
 # cc a shared library. `needed`: file names in `libdir` to link to (recorded by
 # their SONAME). `rpath`/`runpath`: the search path to record, as DT_RPATH
 # (--disable-new-dtags) or DT_RUNPATH (--enable-new-dtags). `code`: C source.
 p179_cc <- function(path, soname, code = NULL, needed = NULL, libdir = NULL,
                     rpath = "$ORIGIN", runpath = NULL, extra = character()) {
+  p179_skip_unless_linux_cc()
   src <- tempfile(fileext = ".c")
   if (is.null(code)) {
     code <- sprintf("int %s_fn(void) { return 1; }", gsub("[^a-z]", "", soname))

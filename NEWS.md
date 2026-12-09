@@ -1,5 +1,7 @@
 # cuplyr (development version)
 
+* The `?cuplyr-options` example runs its withr part only when withr is
+  installed (#195).
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
   `summarise()` skip work when the rows are already in the order they need, for
