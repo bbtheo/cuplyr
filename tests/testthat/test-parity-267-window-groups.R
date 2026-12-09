@@ -180,6 +180,11 @@ test_that("factor, Date and character group columns (#267)", {
   h267_both(df, function(d) d |> group_by(h) |> mutate(h = "z", y = x, s = cumsum(y), r = row_number()))
   # a factor key that stays, beside a reassigned one
   h267_both(df, function(d) d |> group_by(f, g) |> mutate(g = 0L, y = x, s = cumsum(y), m = mean(y)))
+  # a factor key reassigned on the GPU: to a string, to another factor, by `.by`
+  df$f2 <- factor(c("u", "v", "u", "v", "v", "u"))
+  h267_both(df, function(d) d |> group_by(f) |> mutate(f = "z", y = x, s = cumsum(y), m = mean(y), r = row_number()))
+  h267_both(df, function(d) d |> group_by(f) |> mutate(f = f2, y = x, s = cumsum(y), r = row_number()))
+  h267_both(df, function(d) mutate(d, f = "z", y = x, s = cumsum(y), n = n(), .by = f))
 })
 
 test_that("cur_group_id() and a window after a reassignment (#267)", {
@@ -201,4 +206,21 @@ test_that("min()/max(na.rm = TRUE) after a reassignment: values and dplyr's warn
     expect_equal(got$m, want$m)
     expect_identical(names(got), names(want))
   }
+})
+
+test_that("only a call that needs the original keys copies them (#267)", {
+  skip_if_no_gpu()
+  df <- h267_df()
+  plan_text <- function(q) paste(utils::capture.output(explain(q)), collapse = "\n")
+  # the copy is the internal `..wingrp<k>..` column
+  copies <- function(q) grepl("..wingrp", plan_text(q), fixed = TRUE)
+  lz <- tbl_gpu(df, lazy = TRUE) |> group_by(g)
+  # no group column reassigned, two window steps
+  expect_false(copies(lz |> mutate(y = x, s = cumsum(y))))
+  # reassigned, but one window step that runs before the assignment
+  expect_false(copies(lz |> mutate(g = 0L, s = cumsum(x))))
+  # reassigned, and a window step after it
+  expect_true(copies(lz |> mutate(g = 0L, y = x, s = cumsum(y))))
+  h267_both(df, function(d) d |> group_by(g) |> mutate(y = x, s = cumsum(y)))
+  h267_both(df, function(d) d |> group_by(g) |> mutate(g = 0L, y = x, s = cumsum(y)))
 })

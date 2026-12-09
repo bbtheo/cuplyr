@@ -4,8 +4,8 @@
   example `group_by(g) |> mutate(g = 5L, y = x, m = mean(y))`, or with `.by`)
   now computes the window per group of the input, as dplyr does, not per group
   of the new values (#267).
-* `mutate()` with `cumprod()` of an integer column no longer wraps past 2^63;
-  the product is a double, as in dplyr (#268).
+* `cumprod()` of an integer column in `mutate()` and `filter()` no longer wraps
+  past 2^63; the product is a double, as in dplyr (#268).
 
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
