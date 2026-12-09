@@ -1,6 +1,12 @@
-# #251 follow-ups: mapped_outside_cache() (tools/runtime-check's managed step) on a
-# library whose file was deleted after it was mapped, which /proc/self/maps
-# marks with a trailing " (deleted)". No GPU, no network; source checkout only.
+# #251 follow-ups. No GPU, no network; source checkout only.
+#   - mapped_outside_cache() (tools/runtime-check's managed step) on a library
+#     whose file was deleted after it was mapped, which /proc/self/maps marks
+#     with a trailing " (deleted)";
+#   - tools/runtime-check records the commit of the lock branch whose rows it
+#     checked;
+#   - the commands of RELEASING.md's "Gating the lockfile pull request", run
+#     against a local origin: main unchanged, main changed binding.tsv after the
+#     publish job, stale rows, a moved branch.
 
 p251f_runtime_check <- function() {
   path <- file.path(testthat::test_path("..", ".."), "tools", "runtime-check")
@@ -44,4 +50,238 @@ test_that("mapped_outside_cache() reports a deleted library outside the cache, w
   expect_length(f(p251f_map_line(paste(inside, "(deleted)")), cache, libs), 0L)
   # and the marker changes nothing for a live mapping
   expect_identical(f(p251f_map_line(outside), cache, libs), outside)
+})
+
+# --- tools/runtime-check: the commit of the lock branch it read ---------------------
+
+test_that("tools/runtime-check records the lock-branch commit whose rows check-provenance read", {
+  lines <- readLines(p251f_runtime_check(), warn = FALSE)
+  code <- !grepl("^\\s*#", lines)
+  at <- function(pattern) which(code & grepl(pattern, lines, fixed = TRUE))
+  # the rows come from the per-run ref of the lock branch ...
+  archive <- at('archive --format=tar "$tmp_refs/lock-$release" inst/runtime')
+  provenance <- at('"$WT/tools/binding/check-provenance"')
+  # ... and the commit recorded is resolved from that same ref
+  resolve <- at('lock_commit="$(git -C "$WT" rev-parse "$tmp_refs/lock-$release^{commit}")"')
+  printed <- at('say "provenance: ')
+  recorded <- at("record provenance PASS ")
+  for (x in list(archive, provenance, resolve, printed, recorded)) expect_length(x, 1L)
+  expect_true(archive < provenance && provenance < resolve && resolve < printed && printed < recorded)
+  expect_match(lines[printed], "$lock_commit", fixed = TRUE)
+  # the first commit in summary.tsv's detail is the lock branch's, the second the tag's
+  detail <- lines[recorded]
+  at_lock <- regexpr("$lock_commit", detail, fixed = TRUE)
+  expect_true(at_lock > 0L && at_lock < regexpr("$tag_commit", detail, fixed = TRUE))
+})
+
+# --- RELEASING.md: the gating commands, run against a local origin -------------------
+
+p251f_root <- function() {
+  root <- testthat::test_path("..", "..")
+  if (!file.exists(file.path(root, ".github", "RELEASING.md")) ||
+      !file.exists(file.path(root, "tools", "binding", "merge-rows"))) {
+    testthat::skip("not in a source checkout; .github/ and tools/ are not shipped")
+  }
+  normalizePath(root)
+}
+
+p251f_skip_unless <- function(tools) {
+  skip_if_not(identical(Sys.info()[["sysname"]], "Linux"), "Linux only")
+  for (tool in tools) skip_if(!nzchar(Sys.which(tool)), paste(tool, "not available"))
+}
+
+# Run a bash script text in `dir`, with a git identity and no user git config:
+# list(status, out), stdout and stderr together.
+p251f_bash <- function(script, dir) {
+  file <- tempfile("p251f-", fileext = ".sh")
+  writeLines(c("exec 2>&1", "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1",
+               "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org",
+               "export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org",
+               paste("cd", shQuote(dir)), script), file)
+  out <- tempfile("p251f-out-")
+  status <- suppressWarnings(system2("bash", shQuote(file), stdout = out))
+  list(status = as.integer(status), out = readLines(out, warn = FALSE))
+}
+
+p251f_ok <- function(script, dir) {
+  res <- p251f_bash(script, dir)
+  if (!identical(res$status, 0L)) stop(paste(c(script, res$out), collapse = "\n"))
+  invisible(res$out)
+}
+
+p251f_header <- "platform\tr_version\tcuplyr_version\tsource_sha256\truntime_id\tfilename\turl\tsize\tsha256\tmembers"
+p251f_src <- strrep("a", 64L)
+p251f_rid <- "0123456789abcdef"
+
+# Rows of binding.tsv: the zips of `platform` for the R `minor`s, released under `tag`.
+p251f_row <- function(platform, minor, tag = "binding-0.3.0", src = p251f_src, rid = p251f_rid) {
+  file <- sprintf("cuplyr-binding-0.3.0-%s-r%s.zip", platform, minor)
+  paste(platform, minor, "0.3.0", src, rid, file,
+        sprintf("https://github.com/o/r/releases/download/%s/%s", tag, file),
+        "10", strrep("c", 64L), paste0("cuplyr.so=", strrep("d", 64L)), sep = "\t")
+}
+
+# Append `rows` to the file at `path` in a script.
+p251f_append <- function(rows, path = "inst/runtime/binding.tsv") {
+  sprintf("printf '%%s\\n' %s >> %s", paste(shQuote(rows), collapse = " "), path)
+}
+
+# A bare origin whose main holds the binding source, the runtime lock, an empty
+# binding.tsv and merge-rows, the tag binding-0.3.0 on it, and the branch
+# feat/lock-binding-0.3.0 made the way the publish job makes it (merge-rows of the
+# release's rows into main's file). `rows`: the branch's commit, the one the
+# release check prints.
+p251f_origin <- function(env = parent.frame()) {
+  base <- withr::local_tempdir("p251f-git-", .local_envir = env)
+  seed <- file.path(base, "seed")
+  dir.create(file.path(seed, "inst", "runtime"), recursive = TRUE)
+  dir.create(file.path(seed, "tools", "binding"), recursive = TRUE)
+  file.copy(file.path(p251f_root(), "tools", "binding", "merge-rows"), file.path(seed, "tools", "binding"))
+  Sys.chmod(file.path(seed, "tools", "binding", "merge-rows"), "755")
+  writeLines(p251f_src, file.path(seed, "inst", "binding-source.sha256"))
+  writeLines("a lock row", file.path(seed, "inst", "runtime", "linux-x86_64.tsv"))
+  writeLines("Minimum-glibc: 2.28", file.path(seed, "inst", "runtime", "runtime.dcf"))
+  writeLines(p251f_header, file.path(seed, "inst", "runtime", "binding.tsv"))
+  writeLines(p251f_row("linux-x86_64", c("4.4", "4.5")), file.path(base, "rows.tsv"))
+  p251f_ok(paste(sep = "\n",
+    "git init -q -b main && git add -A && git commit -q -m init && git tag binding-0.3.0",
+    "git init -q --bare -b main ../origin.git && git remote add origin ../origin.git",
+    "git push -q origin main binding-0.3.0",
+    "git checkout -q -b feat/lock-binding-0.3.0",
+    "tools/binding/merge-rows inst/runtime/binding.tsv ../rows.tsv > /dev/null",
+    "git commit -q -am rows && git push -q origin feat/lock-binding-0.3.0",
+    "git checkout -q main"), seed)
+  rows <- p251f_ok("git rev-parse feat/lock-binding-0.3.0", seed)
+  list(base = base, seed = seed, origin = file.path(base, "origin.git"), rows = rows)
+}
+
+# A commit on origin's main (made in the seed, which tracks it); `script` edits the files.
+p251f_on_main <- function(o, script) {
+  p251f_ok(paste(script, "git add -A && git commit -q -m change && git push -q origin main", sep = "\n"), o$seed)
+}
+
+# The fenced sh blocks of the gating section, in order.
+p251f_gating_blocks <- function() {
+  lines <- readLines(file.path(p251f_root(), ".github", "RELEASING.md"), warn = FALSE)
+  at <- which(lines == "## Gating the lockfile pull request")
+  expect_length(at, 1L)
+  rest <- lines[-seq_len(at)]
+  sec <- rest[seq_len(c(grep("^## ", rest), length(rest) + 1L)[[1L]] - 1L)]
+  open <- which(sec == "```sh")
+  close <- which(sec == "```")
+  lapply(open, function(o) sec[(o + 1L):(min(close[close > o]) - 1L)])
+}
+
+# The maintainer's steps in a fresh clone of the origin: the checks and the merge
+# (the first two blocks, with the commit the release check printed), then, when
+# `commit` is TRUE, the commit block, stopping at the first failing command as a
+# maintainer would. Returns the output of the first two blocks (`merge`) and the
+# result of the third (`commit`).
+p251f_gate <- function(o, commit = TRUE) {
+  blocks <- p251f_gating_blocks()
+  expect_length(blocks, 3L)
+  placeholder <- grepl("^rows=<.*>$", blocks[[1L]])
+  expect_identical(sum(placeholder), 1L)
+  blocks[[1L]][placeholder] <- paste0("rows=", o$rows)
+  clone <- tempfile("clone-", tmpdir = o$base)
+  p251f_ok(paste("git clone -q", shQuote(o$origin), shQuote(clone)), o$base)
+  merge <- p251f_bash(paste(c(blocks[[1L]], blocks[[2L]]), collapse = "\n"), clone)
+  done <- if (commit) p251f_bash(paste(c("set -e", blocks[[3L]]), collapse = "\n"), clone)
+  list(merge = merge$out, commit = done)
+}
+
+# inst/runtime/binding.tsv of `ref` in the origin (NULL when there is no such ref).
+p251f_lock_of <- function(o, ref) {
+  res <- p251f_bash(paste0("git --git-dir=", shQuote(o$origin), " show ", ref, ":inst/runtime/binding.tsv"), o$base)
+  if (res$status == 0L) res$out
+}
+
+p251f_info <- function(res) paste(c(res$merge, res$commit$out), collapse = "\n")
+
+test_that("the gating commands commit the release's rows when main is unchanged since the publish job", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  o <- p251f_origin()
+  res <- p251f_gate(o)
+  for (msg in c("branch unchanged", "2 row(s) of binding-0.3.0", "source current", "runtime lock unchanged")) {
+    expect_true(msg %in% res$merge, info = p251f_info(res))
+  }
+  expect_false(any(grepl("STALE|CHANGED|MOVED|error", res$merge)), info = p251f_info(res))
+  expect_identical(res$commit$status, 0L, info = p251f_info(res))
+  # the file committed is the one the release check read ...
+  pushed <- p251f_lock_of(o, "feat/binding-rows-0.3.0")
+  expect_identical(pushed, p251f_lock_of(o, o$rows))
+  expect_identical(pushed, c(p251f_header, p251f_row("linux-x86_64", c("4.4", "4.5"))))
+  # ... so only the first diff (against main) shows anything
+  expect_length(grep("^diff --git", res$merge), 1L)
+})
+
+test_that("the gating commands keep a row main gained after the publish job", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  o <- p251f_origin()
+  mac <- p251f_row("macos-arm64", "4.4", tag = "binding-0.3.0-macos", rid = "fedcba9876543210")
+  p251f_on_main(o, p251f_append(mac))
+  res <- p251f_gate(o)
+  expect_identical(res$commit$status, 0L, info = p251f_info(res))
+  expect_identical(p251f_lock_of(o, "feat/binding-rows-0.3.0"),
+                   c(p251f_header, p251f_row("linux-x86_64", c("4.4", "4.5")), mac))
+  # the bot's file lacks it: taking that file whole would have dropped the row
+  expect_false(mac %in% p251f_lock_of(o, o$rows))
+  # the second diff (against the commit the check read) shows it as a row main gained
+  expect_true(paste0("+", mac) %in% res$merge, info = p251f_info(res))
+})
+
+test_that("the gating commands drop only the rows merge-rows drops when main's rows conflict", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  o <- p251f_origin()
+  old <- c(p251f_row("linux-x86_64", "4.4", tag = "binding-0.2.9"),                           # the release's replaces it
+           p251f_row("linux-x86_64", "4.3", tag = "binding-0.2.9", rid = "1111111111111111"),  # another runtime id
+           p251f_row("linux-x86_64", "4.2", tag = "binding-0.2.9", src = strrep("b", 64L)))    # another source
+  p251f_on_main(o, p251f_append(old))
+  res <- p251f_gate(o)
+  expect_identical(res$commit$status, 0L, info = p251f_info(res))
+  expect_identical(p251f_lock_of(o, "feat/binding-rows-0.3.0"),
+                   c(p251f_header, p251f_row("linux-x86_64", c("4.4", "4.5"))))
+  # the first diff shows them removed
+  expect_true(all(paste0("-", old) %in% res$merge), info = p251f_info(res))
+})
+
+test_that("the gating commands commit nothing when main's binding.tsv is malformed or holds the rows already", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  o <- p251f_origin()
+  p251f_on_main(o, "echo junk >> inst/runtime/binding.tsv")
+  res <- p251f_gate(o)
+  expect_true(any(startsWith(res$merge, "merge-rows: error:")), info = p251f_info(res))
+  expect_false(res$commit$status == 0L)
+  expect_null(p251f_lock_of(o, "feat/binding-rows-0.3.0"))
+
+  o <- p251f_origin()
+  p251f_on_main(o, paste("git checkout", o$rows, "-- inst/runtime/binding.tsv"))
+  res <- p251f_gate(o)
+  # neither diff shows anything, and there is nothing to commit
+  expect_length(grep("^diff --git", res$merge), 0L)
+  expect_false(res$commit$status == 0L)
+  expect_null(p251f_lock_of(o, "feat/binding-rows-0.3.0"))
+})
+
+test_that("the gating checks report stale rows, a changed lock and a moved branch", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  o <- p251f_origin()
+  p251f_on_main(o, sprintf("echo %s > inst/binding-source.sha256", strrep("e", 64L)))
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true("STALE: cut a new release" %in% res$merge, info = p251f_info(res))
+  expect_true("runtime lock unchanged" %in% res$merge)
+
+  o <- p251f_origin()
+  p251f_on_main(o, "echo 'another lock row' > inst/runtime/linux-x86_64.tsv")
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true("source current" %in% res$merge, info = p251f_info(res))
+  expect_true("LOCK CHANGED: cut a new release" %in% res$merge)
+
+  # the publish job ran again: the branch's tip is no longer the commit the check read
+  o <- p251f_origin()
+  p251f_ok(paste("git checkout -q feat/lock-binding-0.3.0 && git commit -q --allow-empty -m again &&",
+                 "git push -q origin feat/lock-binding-0.3.0 && git checkout -q main"), o$seed)
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true("BRANCH MOVED: run the release check again" %in% res$merge, info = p251f_info(res))
+  expect_false("branch unchanged" %in% res$merge)
 })
