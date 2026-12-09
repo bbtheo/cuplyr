@@ -228,7 +228,7 @@ run_configure_with <- function(prefix, cudf_home = NULL, stderr_only = FALSE,
 shell_error <- "syntax error|value too great for base|integer expression expected|unbound variable|command not found"
 
 # Any conda/mamba command configure prints must install the tested series
-# with the recipe install.sh and install_cuplyr() use: pinned to 26.10, CUDA 13
+# with the recipe the install docs use: pinned to 26.10, CUDA 13
 # builds, and no channel priority (the pinned solve fails under strict channel
 # priority, see #47). The cuda-version spec must be quoted for the shell.
 expect_pinned_install_hint <- function(output) {
@@ -439,19 +439,14 @@ test_that("CUDF_HOME equal to the active env gets no CUDF_HOME note", {
   expect_cudf_home_note(res, env, present = FALSE)
 })
 
-test_that("the rejection never sends the user to an install.sh run that would skip RAPIDS", {
+test_that("the rejection does not send the user to install.sh, which no longer installs anything", {
   skip_if_no_configure()
-  # install.sh reuses an active env that already has libcudf, so it only helps
-  # with a fresh --conda-prefix
   env <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
 
   res <- run_configure_with(env)
 
   expect_rejected(res, "25\\.12")
-  lines <- strsplit(res$output, "\n", fixed = TRUE)[[1]]
-  for (l in grep("install\\.sh", lines, value = TRUE)) {
-    expect_match(l, "--conda-prefix", fixed = TRUE, info = l)
-  }
+  expect_false(grepl("install.sh", res$output, fixed = TRUE), info = res$output)
 })
 
 # ---------------------------------------------------------------------------
@@ -460,71 +455,14 @@ test_that("the rejection never sends the user to an install.sh run that would sk
 
 test_that("configure prints the rejection on stderr", {
   skip_if_no_configure()
-  # install.sh without --verbose discards configure's stdout and keeps stderr
+  # a caller that separates the streams (a terminal, a CI log, a script) shows
+  # errors from stderr
   prefix <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
 
   res <- run_configure_with(prefix, stderr_only = TRUE)
 
   expect_rejected(res, "25\\.12")
   expect_match(res$output, "ERROR", info = res$output)
-})
-
-test_that("install.sh without --verbose shows why configure rejected libcudf", {
-  skip_if_no_configure()
-  skip_if_no_pkg_file("install.sh")
-
-  # an active conda env that resolved an older RAPIDS
-  env_dir <- fake_prefix(withr::local_tempdir("user-env-"), c("25", "12", "0"))
-  dir.create(file.path(env_dir, "conda-meta"))
-
-  # fake mamba records calls; fake R passes install.sh's dependency check
-  bin <- withr::local_tempdir("fake-bin-")
-  mamba_log <- file.path(bin, "mamba.log")
-  writeLines(
-    c("#!/usr/bin/env bash", sprintf("echo \"$*\" >> %s", shQuote(mamba_log)), "exit 0"),
-    file.path(bin, "mamba")
-  )
-  writeLines(
-    c(
-      "#!/usr/bin/env bash",
-      "if [ \"$1\" = CMD ]; then echo 'FAKE-BUILD-RAN' >&2; exit 1; fi",
-      "exit 0"
-    ),
-    file.path(bin, "R")
-  )
-  Sys.chmod(file.path(bin, c("mamba", "R")), "0755")
-
-  # a scratch source tree holding this configure
-  src <- withr::local_tempdir("cuplyr-src-")
-  dir.create(file.path(src, "src"))
-  file.copy(pkg_file("inst", "binding", "configure"), src)
-  file.copy(pkg_file("inst", "binding", "src", "Makevars.in"), file.path(src, "src"))
-  file.create(file.path(src, "DESCRIPTION"))
-
-  args <- c(
-    "-u", "CUDA_HOME", "-u", "CUDF_HOME", "-u", "CUPLYR_WHEEL_PREFIX",
-    paste0("HOME=", withr::local_tempdir("fake-home-")),
-    paste0("PATH=", paste(c(bin, "/usr/bin", "/bin"), collapse = ":")),
-    paste0("CONDA_PREFIX=", env_dir),
-    "CONDA_DEFAULT_ENV=myenv",
-    "CUPLYR_ALLOW_CUDA_STUBS=1",
-    "bash", pkg_file("install.sh")
-  )
-  output <- withr::with_dir(src, suppressWarnings(
-    system2("env", args, stdout = TRUE, stderr = TRUE)
-  ))
-  status <- attr(output, "status")
-  output <- paste(output, collapse = "\n")
-
-  skip_if_not(
-    grepl("Configuring cuplyr", output, fixed = TRUE),
-    message = "install.sh did not reach configure with this fake setup"
-  )
-  expect_false(is.null(status) || status == 0L, info = output)
-  expect_no_match(output, "FAKE-BUILD-RAN", fixed = TRUE)
-  expect_match(output, "libcudf[^\n]*25\\.12", info = output)
-  expect_match(output, "26\\.02", info = output)
-  expect_pinned_install_hint(output)
 })
 
 # ---------------------------------------------------------------------------

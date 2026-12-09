@@ -1,7 +1,7 @@
 # #150: the minimum GPU is stated the same way everywhere.
 #
-# Every supported route (install.sh, install_cuplyr(), the pixi environments
-# and the conda package) installs a RAPIDS built for CUDA 13, and CUDA 13 has
+# Every supported route (cuplyr_install(), the pixi environments and the conda
+# package) installs a RAPIDS built for CUDA 13, and CUDA 13 has
 # no code for Volta: the CUDA 13 libcudf ships machine code for sm_75 and
 # newer only. So the floor is compute capability 7.5 (Turing).
 #
