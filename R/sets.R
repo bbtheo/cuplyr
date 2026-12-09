@@ -59,12 +59,17 @@
 #'
 #' cuplyr's GPU type strings (`INT32`, `FLOAT64`, ...) don't correspond
 #' 1:1 to R's/vctrs' own type vocabulary (`vec_ptype_full()`), so this is a
-#' hand-picked "close enough" label used only in error text -- not an
-#' attempt to byte-match `vec_ptype_full()`'s output (which for factors
-#' includes a levels-derived hash we have no equivalent for).
+#' hand-picked "close enough" label used only in error text. A plain factor
+#' is labelled `factor` (existing tests pin that); an ordered factor gets
+#' vctrs' exact `ordered<hash>` label from `join_key_type_label()` (R/join.R),
+#' so two ordered factors don't read as "factor vs factor".
+#' @param lvls The factor's level vector
 #' @keywords internal
-set_op_type_label <- function(type, is_factor = FALSE) {
+set_op_type_label <- function(type, is_factor = FALSE, lvls = NULL) {
   if (isTRUE(is_factor)) {
+    if (isTRUE(attr(lvls, "ordered"))) {
+      return(join_key_type_label("DICTIONARY32", lvls))
+    }
     return("factor")
   }
   switch(type,
@@ -218,7 +223,7 @@ check_set_op_compatible <- function(x_schema, y_schema) {
     if (!isTRUE(res$ok)) {
       abort_set_op_incompatible(sprintf(
         "\u2716 Incompatible types for column `%s`: %s vs %s.",
-        nm, set_op_type_label(tx, fx), set_op_type_label(ty, fy)
+        nm, set_op_type_label(tx, fx, lvls_x), set_op_type_label(ty, fy, lvls_y)
       ))
     }
     promoted_types[i] <- res$type

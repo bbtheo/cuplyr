@@ -2,11 +2,13 @@
 
 * `bind_rows()` and the set operations (`union()`, `union_all()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) on a factor with no levels, such as
-  `factor(NA)`, next to a factor with levels no longer lose the GPU session; the
+  `factor(NA)`, next to a factor with levels no longer fail with a CUDA
+  illegal-address error that leaves the GPU unusable for the session; the
   factor's rows come back `NA`, as in dplyr. Remapping factor codes onto a new
-  level set is bounds-checked, so a code outside the levels gives `NA`. Two
-  ordered factors with different levels now raise dplyr's incompatible-type
-  error instead of being combined (#269).
+  level set (including in `group_trim()`) is bounds-checked, so a code outside
+  the levels gives `NA`. Two ordered factors with different levels, and a plain
+  factor next to an ordered one, now raise dplyr's incompatible-type error
+  instead of being combined (#269).
 * The `?cuplyr-options` example runs its withr part only when withr is
   installed (#195).
 * `arrange()`, grouped `summarise()` and `count()`, window functions in

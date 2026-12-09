@@ -831,10 +831,12 @@ resolve_common_col_type <- function(tx, ty, fx = FALSE, fy = FALSE,
                          "TIMESTAMP_NANOSECONDS")
 
   if (fx && fy) {
-    # vctrs has no common type for two ordered factors with different levels
-    # (orderedness rides on the level vector, tbl_gpu())
-    if (isTRUE(attr(lvls_x, "ordered")) && isTRUE(attr(lvls_y, "ordered")) &&
-        !identical(lvls_x, lvls_y)) {
+    # vctrs has no common type for a plain factor next to an ordered one, nor
+    # for two ordered factors with different levels (orderedness rides on the
+    # level vector, tbl_gpu())
+    ord_x <- isTRUE(attr(lvls_x, "ordered"))
+    ord_y <- isTRUE(attr(lvls_y, "ordered"))
+    if (xor(ord_x, ord_y) || (ord_x && !identical(lvls_x, lvls_y))) {
       return(list(ok = FALSE))
     }
     lvls <- if (identical(lvls_x, lvls_y)) lvls_x else union(lvls_x, lvls_y)
@@ -878,14 +880,17 @@ resolve_common_col_type <- function(tx, ty, fx = FALSE, fy = FALSE,
 #' Mirrors real dplyr/vctrs' own `<double>`/`<character>`/`<date>`/
 #' `<datetime<UTC>>` labels (verified empirically: `bind_rows(data.frame(x =
 #' 1), data.frame(x = as.Date("2020-01-01")))` -> `` Can't combine `..1$x`
-#' <double> and `..2$x` <date>. ``). The one label that can't be
-#' byte-matched is a factor's: real `vctrs::vec_ptype_full()` embeds a
-#' levels-derived hash (`<factor<4d52a>>`) this package has no equivalent
-#' for -- `set_op_type_label()` (R/sets.R) documents the identical
-#' limitation for its own, differently-formatted set-op error text.
+#' <double> and `..2$x` <date>. ``). An ordered factor gets vctrs' exact label
+#' (`<ordered<4d52a>>`, built from its levels by `join_key_type_label()`,
+#' R/join.R). A plain factor's label stays `factor<...>`: existing tests pin
+#' that text, and `set_op_type_label()` (R/sets.R) does the same.
+#' @param lvls The factor's level vector (used for an ordered factor's label)
 #' @keywords internal
-bind_rows_type_label <- function(type, is_factor = FALSE) {
+bind_rows_type_label <- function(type, is_factor = FALSE, lvls = NULL) {
   if (isTRUE(is_factor)) {
+    if (isTRUE(attr(lvls, "ordered"))) {
+      return(join_key_type_label("DICTIONARY32", lvls))
+    }
     return("factor<...>")
   }
   switch(type,
@@ -927,13 +932,15 @@ bind_rows_type_label <- function(type, is_factor = FALSE) {
 #' @param type1,type2 GPU type strings: the accumulated type so far, and
 #'   `other_idx`'s own type for this column
 #' @param is_factor1,is_factor2 Logical: is each side `DICTIONARY32`?
+#' @param lvls1,lvls2 Level vectors of a factor side (`NULL` otherwise)
 #' @param call The user's call; the error has vctrs' classes
 #' @keywords internal
 abort_bind_rows_incompatible <- function(other_idx, col_name, type1, type2,
                                           is_factor1 = FALSE, is_factor2 = FALSE,
+                                          lvls1 = NULL, lvls2 = NULL,
                                           call = rlang::caller_env()) {
-  label1 <- bind_rows_type_label(type1, is_factor1)
-  label2 <- bind_rows_type_label(type2, is_factor2)
+  label1 <- bind_rows_type_label(type1, is_factor1, lvls1)
+  label2 <- bind_rows_type_label(type2, is_factor2, lvls2)
   rlang::abort(
     sprintf("Can't combine `..1$%s` <%s> and `..%d$%s` <%s>.",
             col_name, label1, other_idx, col_name, label2),
@@ -1013,7 +1020,8 @@ compute_unified_schema <- function(tables, positions = seq_along(tables),
                                       existing_lvls, lvls)
       if (!isTRUE(res$ok)) {
         abort_bind_rows_incompatible(positions[[t]], nm, existing_type, ty,
-                                     existing_is_factor, is_factor, call = call)
+                                     existing_is_factor, is_factor,
+                                     existing_lvls, lvls, call = call)
       }
       name_types[[nm]] <- res$type
       name_factor_levels[[nm]] <- res$factor_levels
