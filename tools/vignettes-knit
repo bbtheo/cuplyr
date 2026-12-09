@@ -22,8 +22,9 @@
 # fails, naming the vignette and the first differing lines, when one differs
 # from the shipped file. The output of a chunk marked `cuplyr.volatile = TRUE`
 # (timings, memory figures) is skipped. Run it before shipping vignettes; it is
-# a manual step. Only its no-GPU half, cuplyr_vignettes_stale() (checksums and
-# prose), is part of the test suite.
+# a manual step. Only its no-GPU half, cuplyr_vignettes_stale() (checksums, and
+# the text outside the R chunks: prose and static code blocks), is part of the
+# test suite.
 #
 # Building the binding (cuplyr_ensure_optimized_dll) runs `configure`, which reads
 # CUDA_HOME (on this machine from ~/.Renviron), so that step is a plain Rscript;

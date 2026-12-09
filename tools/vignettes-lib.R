@@ -22,21 +22,38 @@
 # In --check mode the output of a volatile chunk gets this comment prefix.
 .cuplyr_volatile_prefix <- "#~>"
 
+# What each line of a source is to knitr: "begin" (an R chunk's header, knitr's
+# Markdown chunk.begin pattern, with braces), "body", "end" (its closing fence)
+# or "text" (everything knitr passes through, static code blocks included).
+.cuplyr_source_roles <- function(lines) {
+  pat <- knitr::all_patterns$md
+  roles <- character(length(lines))
+  in_chunk <- FALSE
+  for (i in seq_along(lines)) {
+    if (in_chunk) {
+      in_chunk <- !grepl(pat$chunk.end, lines[[i]], perl = TRUE)
+      roles[[i]] <- if (in_chunk) "body" else "end"
+    } else if (grepl(pat$chunk.begin, lines[[i]], perl = TRUE)) {
+      in_chunk <- TRUE
+      roles[[i]] <- "begin"
+    } else {
+      roles[[i]] <- "text"
+    }
+  }
+  roles
+}
+
 # The code of a source that decides the output: R chunks (header and body) and
 # inline `r ...` code. Everything else is prose or static code.
 .cuplyr_source_code <- function(lines) {
-  pat <- knitr::all_patterns$md
+  inline <- knitr::all_patterns$md$inline.code
+  roles <- .cuplyr_source_roles(lines)
   code <- character()
-  in_chunk <- FALSE
-  for (line in lines) {
-    if (in_chunk) {
-      if (grepl(pat$chunk.end, line, perl = TRUE)) in_chunk <- FALSE
-      else code <- c(code, line)
-    } else if (grepl(pat$chunk.begin, line, perl = TRUE)) {
-      in_chunk <- TRUE
-      code <- c(code, line)
-    } else if (grepl(pat$inline.code, line, perl = TRUE)) {
-      code <- c(code, regmatches(line, gregexpr(pat$inline.code, line, perl = TRUE))[[1]])
+  for (i in seq_along(lines)) {
+    if (roles[[i]] %in% c("begin", "body")) {
+      code <- c(code, lines[[i]])
+    } else if (roles[[i]] == "text" && grepl(inline, lines[[i]], perl = TRUE)) {
+      code <- c(code, regmatches(lines[[i]], gregexpr(inline, lines[[i]], perl = TRUE))[[1]])
     }
   }
   code
@@ -48,6 +65,9 @@
 # the source and the shipped file by hand. md5 of the bytes of a file written
 # with "\n" line endings (a binary connection, so Windows writes no CRLF), so it
 # is the same on every platform; it does depend on knitr's Markdown patterns.
+# Not covered, so not seen when they change: child documents, read_chunk() and
+# chunks with `file =` or `code =` (their code is in other files), data files
+# the chunks read, and inline code split over two lines.
 cuplyr_vignette_checksum <- function(input) {
   code <- .cuplyr_source_code(readLines(input, warn = FALSE, encoding = "UTF-8"))
   tmp <- tempfile("checksum-")
@@ -75,36 +95,40 @@ cuplyr_vignette_checksum <- function(input) {
   list(stems = stems, sources = sources)
 }
 
-# The prose of a document as lines to compare: fenced blocks (R chunks and
-# their knitted echo and output, static code) and the checksum line dropped, runs
-# of blank lines collapsed, blank edges trimmed. The front matter stays.
-.cuplyr_prose_lines <- function(lines) {
-  keep <- character()
-  close_fence <- NULL
-  for (line in lines) {
-    if (!is.null(close_fence)) {
-      if (grepl(close_fence, line, perl = TRUE)) close_fence <- NULL
-      next
-    }
-    open <- regmatches(line, regexec("^[\t >]*(`{3,}|~{3,})", line, perl = TRUE))[[1]]
-    if (length(open)) {
-      close_fence <- paste0("^[\t >]*", substr(open[[2]], 1L, 1L), "{",
-                            nchar(open[[2]]), ",}\\s*$")
-      next
-    }
-    keep <- c(keep, line)
-  }
-  keep <- keep[!grepl(.cuplyr_checksum_pattern, keep)]
-  blank <- !nzchar(trimws(keep))
-  keep <- keep[!(blank & c(TRUE, utils::head(blank, -1L)))]
-  if (length(keep) && !nzchar(trimws(keep[[length(keep)]]))) keep <- keep[-length(keep)]
-  keep
+# Lines with their line numbers in the file (`at`), whitespace-only lines made
+# "" and each run of blank lines collapsed to one.
+.cuplyr_squeeze <- function(text, at = seq_along(text)) {
+  text[!nzchar(trimws(text))] <- ""
+  blank <- !nzchar(text)
+  keep <- !(blank & c(FALSE, utils::head(blank, -1L)))
+  list(text = text[keep], at = at[keep])
 }
 
-# The first place where the prose of a source and of its shipped file differ, as
-# a message; NULL when they are the same. A source line holding inline code
-# stands for whatever the knit made of it.
-.cuplyr_first_prose_difference <- function(source, shipped) {
+# The text knitr passes through from a source, as segments: the lines before the
+# first R chunk, between two chunks, and after the last (n chunks, n + 1
+# segments, some maybe empty), each squeezed and without blank lines at its edges.
+.cuplyr_source_segments <- function(lines) {
+  roles <- .cuplyr_source_roles(lines)
+  segment <- cumsum(roles == "begin")
+  lapply(seq(0L, max(c(0L, segment))), function(k) {
+    at <- which(segment == k & roles == "text")
+    s <- .cuplyr_squeeze(lines[at], at)
+    filled <- which(nzchar(s$text))
+    keep <- if (length(filled)) seq(filled[[1]], filled[[length(filled)]]) else integer()
+    list(text = s$text[keep], at = s$at[keep])
+  })
+}
+
+# Where the text of a source and of its shipped file disagree, as a message;
+# NULL when they agree. The shipped file must read as the source's segments P0,
+# P1, ..., Pn in order, each line for line, with what the knit made of chunk i
+# between P(i-1) and Pi: blank lines and fenced blocks (its echo and output),
+# nothing else. So a line changed, deleted or added on one side only, static code
+# blocks and their `#>` sample lines included, is found, and the blank lines
+# around a chunk don't matter. A source line holding inline code stands for
+# whatever the knit made of it. Every way to split the shipped file is tried, so
+# a static block next to a chunk can't be taken for its output.
+.cuplyr_first_text_difference <- function(source, shipped, source_name, shipped_name) {
   inline <- knitr::all_patterns$md$inline.code
   quote_re <- function(x) gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", x)
   same_line <- function(s, t) {
@@ -113,27 +137,87 @@ cuplyr_vignette_checksum <- function(input) {
     pieces <- regmatches(s, gregexpr(inline, s, perl = TRUE), invert = TRUE)[[1]]
     grepl(paste0("^", paste(quote_re(pieces), collapse = ".*"), "$"), t, perl = TRUE)
   }
-  show <- function(x) if (is.na(x)) "<end of the prose>" else paste0("\"", x, "\"")
-  n <- max(length(source), length(shipped))
-  for (i in seq_len(n)) {
-    s <- if (i <= length(source)) source[[i]] else NA_character_
-    t <- if (i <= length(shipped)) shipped[[i]] else NA_character_
-    if (is.na(s) || is.na(t) || !same_line(s, t)) {
-      return(paste0("prose line ", i, " is ", show(s), " in the source and ",
-                    show(t), " in the shipped file"))
-    }
+  segments <- .cuplyr_source_segments(source)
+  keep <- which(!grepl(.cuplyr_checksum_pattern, shipped))
+  ship <- .cuplyr_squeeze(shipped[keep], keep)
+  n <- length(ship$text)
+
+  # Where a fenced block opening at shipped line p ends (the line after its
+  # closing fence); NA when line p opens none or the block never closes.
+  after_block <- function(p) {
+    open <- regmatches(ship$text[[p]], regexec("^[\t >]*(`{3,}|~{3,})", ship$text[[p]],
+                                                perl = TRUE))[[1]]
+    if (!length(open)) return(NA_integer_)
+    close <- paste0("^[\t >]*", substr(open[[2]], 1L, 1L), "{", nchar(open[[2]]), ",}\\s*$")
+    for (q in seq_len(n - p) + p) if (grepl(close, ship$text[[q]], perl = TRUE)) return(q + 1L)
+    NA_integer_
   }
-  NULL
+  # The places a segment may start from position j: past blank lines and, after
+  # a chunk, past the fenced blocks of its output too.
+  starts_from <- function(j, chunk_output) {
+    out <- integer()
+    while (TRUE) {
+      out <- c(out, j)
+      if (j > n) break
+      if (!nzchar(ship$text[[j]])) {
+        j <- j + 1L
+      } else if (chunk_output && !is.na(next_j <- after_block(j))) {
+        j <- next_j
+      } else {
+        break
+      }
+    }
+    out
+  }
+  matched <- function(seg, k) {
+    m <- 0L
+    while (m < length(seg$text) && k + m <= n && same_line(seg$text[[m + 1L]], ship$text[[k + m]])) {
+      m <- m + 1L
+    }
+    m
+  }
+  show_shipped <- function(p) {
+    if (p > n) return(paste0("the end of ", shipped_name))
+    paste0("line ", ship$at[[p]], " of ", shipped_name, " (\"", ship$text[[p]], "\")")
+  }
+
+  ends <- 1L
+  for (i in seq_along(segments)) {
+    seg <- segments[[i]]
+    tries <- unique(unlist(lapply(ends, starts_from, chunk_output = i > 1L)))
+    reached <- vapply(tries, function(k) matched(seg, k), integer(1))
+    whole <- reached == length(seg$text)
+    if (!any(whole)) {
+      # Report the try that matched the most lines, then the one furthest into
+      # the shipped file; a blank line is passed for the next line on its side.
+      best <- which.max(reached * (n + 2) + tries)
+      s <- reached[[best]] + 1L
+      p <- tries[[best]] + reached[[best]]
+      if (!nzchar(seg$text[[s]]) && s < length(seg$text)) s <- s + 1L
+      if (p <= n && !nzchar(ship$text[[p]])) p <- p + 1L
+      return(paste0("line ", seg$at[[s]], " of ", source_name, " (\"", seg$text[[s]],
+                    "\") and ", show_shipped(p)))
+    }
+    ends <- unique(tries[whole] + reached[whole])
+  }
+  # Only blank lines may follow the last segment.
+  rest <- vapply(ends, function(j) {
+    while (j <= n && !nzchar(ship$text[[j]])) j <- j + 1L
+    j
+  }, integer(1))
+  if (any(rest > n)) return(NULL)
+  paste0("the end of ", source_name, " and ", show_shipped(max(rest)))
 }
 
 # Shipped vignettes that no longer match their sources, without a GPU: a named
 # character vector (vignette stem -> what is wrong), empty when all is well. A
 # vignette is stale when it has no shipped .Rmd, the .Rmd records no checksum,
 # the recorded checksum is not the source's (the code changed since the knit),
-# or the prose of the source and of the shipped file differ (an edit made on one
-# side only: a changed, deleted or added line; see .cuplyr_prose_lines()). Not
-# covered: static code blocks, and figures or `results = "asis"` output, which
-# the prose comparison would see as added lines (no vignette has any).
+# or the text outside the R chunks differs between the source and the shipped
+# file (an edit made on one side only: a changed, deleted or added line, prose or
+# static code; see .cuplyr_first_text_difference()). Not supported: figures and
+# `results = "asis"` output, which are not fenced blocks, so they would read as
+# lines added to the shipped file (no vignette has any).
 cuplyr_vignettes_stale <- function(dir = "vignettes", names = NULL) {
   dir <- normalizePath(dir, mustWork = TRUE)
   found <- .cuplyr_vignette_sources(dir, names)
@@ -156,12 +240,12 @@ cuplyr_vignettes_stale <- function(dir = "vignettes", names = NULL) {
         problem <- paste0(stem, ".Rmd was knitted from other code than ",
                           stem, ".Rmd.orig holds now; run tools/vignettes-knit ", stem)
       } else {
-        diff <- .cuplyr_first_prose_difference(.cuplyr_prose_lines(source_lines),
-                                               .cuplyr_prose_lines(shipped))
+        diff <- .cuplyr_first_text_difference(source_lines, shipped,
+                                              paste0(stem, ".Rmd.orig"), paste0(stem, ".Rmd"))
         if (!is.null(diff)) {
-          problem <- paste0("the prose of ", stem, ".Rmd.orig and ", stem, ".Rmd differ (",
-                            diff, "); make the same edit in both, or run tools/vignettes-knit ",
-                            stem)
+          problem <- paste0("the text outside the R chunks differs between ", stem,
+                            ".Rmd.orig and ", stem, ".Rmd, first at ", diff,
+                            "; make the same edit in both, or run tools/vignettes-knit ", stem)
         }
       }
     }
@@ -280,8 +364,10 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
 # CUPLYR_POOL_INITIAL, ...) before it loads the package, except CUPLYR_BINDING
 # (the binding the tools export) and CUPLYR_DISABLE_GPU (an explicit no-GPU
 # switch, which makes the knit refuse). What else a shell exports (CUDA_HOME, the
-# pixi activation, the library paths) still reaches the session; those don't
-# change what cuplyr prints. The session loads the checkout `pkg` the way the site does
+# pixi activation, the library paths) still reaches the session, and some of it
+# can change the text: TZ how a POSIXct prints; LANG, LC_* and LANGUAGE the
+# characters tibble prints and the language of R's messages. The session loads
+# the checkout `pkg` the way the site does
 # (no internals exported, no test helpers). Its script runs inside local() and
 # keeps the knit functions in a private environment, so the vignette's global
 # environment is empty. The session writes a done marker after the knit
