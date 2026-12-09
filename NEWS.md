@@ -1,5 +1,28 @@
 # cuplyr (development version)
 
+* `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
+  when a formula built outside the call (spliced with `!!!` or `!!`, or made
+  with `rlang::new_formula()`) is used: the sides are read in the formula's own
+  environment, so a helper's variables are found and a same-named variable where
+  `mutate()` is called is no longer used. Such a formula stays on the GPU when
+  each side is a constant or a variable of its own environment holding a
+  vector; any other (a call such as `toupper("a")` or `c("a", "b")`, a column,
+  a variable it does not have) runs in dplyr on the CPU with the usual
+  fallback notice, which gives dplyr's result or error. The same holds inside
+  `across()`, `if_any()`, `if_all()` and beside `cur_group_id()`. A formula
+  built outside the call in `case_when()` or `replace_when()` also runs in
+  dplyr (#270).
+* `lag()`, `lead()`, `na_if()`, `replace_when()` and `replace_values()` raise
+  dplyr's error, when the verb is called, for a constant `default`, `y` or
+  replacement value that vctrs can't cast to the type of `x`: a lossy cast
+  (`lag(i, default = 0.5)` on an integer, `na_if(l, 2)` on a logical) is no
+  longer truncated, and an incompatible type (a string default for a number)
+  gets the same treatment. A double column into an integer or logical `x`,
+  and an integer column into a logical one, run on the CPU, where the cast
+  depends on the data. Casts without loss
+  (`lag(i, default = 2)`, `na_if(x, 2L)`, `lag(i, default = TRUE)`) stay on the
+  GPU (#272).
+
 * `bind_rows()` and the set operations (`union()`, `union_all()`, `intersect()`,
   `setdiff()`, `symdiff()`, `setequal()`) on a factor with no levels, such as
   `factor(NA)`, next to a factor with levels no longer fail with a CUDA

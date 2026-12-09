@@ -83,6 +83,21 @@ is_lambda_expr <- function(expr) {
   is.call(expr) && identical(expr[[1]], as.name("function"))
 }
 
+# `as.call(list)` rebuilds a call without its attributes. A two-sided formula
+# object spliced into a call (`!!!helper()`) is a `~` call with a `class` and
+# an `.Environment`: losing them turns it into a formula "written in the
+# call", which the parser then reads in the wrong environment (#270). The
+# walkers below rebuild every call they pass through, so they put such a
+# formula's attributes back. Any other call, a quosure included, is rebuilt
+# bare as before.
+# @keywords internal
+call_with_attrs_of <- function(new, old) {
+  if (inherits(old, "formula") && !inherits(old, "quosure") && length(old) == 3L) {
+    attributes(new) <- attributes(old)
+  }
+  new
+}
+
 # Recursively substitute every bare `.x`/`.` symbol in `expr` with
 # `replacement` (a column symbol), and every `cur_column()` call (arity 0)
 # with the literal string `col_name` -- the two textual substitutions
@@ -126,7 +141,7 @@ substitute_across_placeholders <- function(expr, replacement, col_name, subst_do
     parts <- lapply(parts, substitute_across_placeholders,
                      replacement = replacement, col_name = col_name,
                      subst_dot = subst_dot)
-    return(as.call(parts))
+    return(call_with_attrs_of(as.call(parts), expr))
   }
   expr
 }
@@ -147,7 +162,7 @@ substitute_zero_arg_call <- function(expr, fn_name, replacement) {
     }
     parts <- as.list(expr)
     parts <- lapply(parts, substitute_zero_arg_call, fn_name = fn_name, replacement = replacement)
-    return(as.call(parts))
+    return(call_with_attrs_of(as.call(parts), expr))
   }
   expr
 }
@@ -1256,7 +1271,7 @@ substitute_symbol <- function(expr, sym_name, replacement) {
   if (is.call(expr)) {
     parts <- as.list(expr)
     parts <- lapply(parts, substitute_symbol, sym_name = sym_name, replacement = replacement)
-    return(as.call(parts))
+    return(call_with_attrs_of(as.call(parts), expr))
   }
   expr
 }
