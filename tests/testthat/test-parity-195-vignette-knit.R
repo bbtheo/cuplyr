@@ -92,7 +92,10 @@ test_that("tools/vignettes-knit knits under Rscript --vanilla and has a --check 
   rscript <- grep("\\bRscript\\b", code, value = TRUE)
   vanilla <- grepl("Rscript --vanilla", rscript, fixed = TRUE)
   expect_true(any(vanilla))
-  expect_true(all(vanilla[grepl("vignettes-lib", rscript, fixed = TRUE)]))
+  # at most one plain Rscript, and only for the binding check
+  expect_lte(sum(!vanilla), 1L)
+  expect_true(sum(!vanilla) == 0L ||
+                any(grepl("cuplyr_ensure_optimized_dll", code, fixed = TRUE)))
   expect_true(any(grepl("--check", code, fixed = TRUE)))
   expect_true(any(grepl("cuplyr_check_vignettes", code, fixed = TRUE)))
   # the header documents the new mode
@@ -200,6 +203,36 @@ test_that("a knit records its source's checksum; code or prose edits make it sta
   expect_length(lib$cuplyr_vignettes_stale(dir), 0L)
 })
 
+test_that("a sentence removed or added on one side only makes a vignette stale", {
+  skip_if_no_gpu()
+  p195_skip_if_no_source_tree()
+  lib <- p195_lib()
+  dir <- withr::local_tempdir("p195-")
+  body <- c("Second sentence.", "", "```{r}", "1 + 1", "```", "", "Last line.")
+  src <- p195_write_orig(dir, body, prose = "First sentence.")
+  out <- file.path(dir, "p195.Rmd")
+  lib$cuplyr_knit_vignette(src, out)
+  expect_length(lib$cuplyr_vignettes_stale(dir), 0L)
+  shipped <- readLines(out)
+  orig <- readLines(src)
+
+  # deleted from the source only
+  writeLines(orig[orig != "Second sentence."], src)
+  expect_true("p195" %in% names(lib$cuplyr_vignettes_stale(dir)))
+  # deleted from both: fine again
+  writeLines(shipped[shipped != "Second sentence."], out)
+  expect_length(lib$cuplyr_vignettes_stale(dir), 0L)
+
+  # added to the shipped file only
+  writeLines(orig, src)
+  writeLines(append(shipped, c("", "Added only here."), after = match("Last line.", shipped)), out)
+  expect_true("p195" %in% names(lib$cuplyr_vignettes_stale(dir)))
+  # added to the source only
+  writeLines(shipped, out)
+  writeLines(append(orig, c("", "Added only here."), after = match("Last line.", orig)), src)
+  expect_true("p195" %in% names(lib$cuplyr_vignettes_stale(dir)))
+})
+
 # ---------------------------------------------------------------------------
 # Warnings
 # ---------------------------------------------------------------------------
@@ -235,6 +268,27 @@ test_that("a chunk that expects its warning keeps it; a suppressed one is fine",
   lines <- readLines(out)
   expect_true(any(grepl("^#> Warning.*shown195", lines)))
   expect_false(any(grepl("hidden195", lines[grepl("^#>", lines)])))
+})
+
+test_that("a warning in a chunk whose output is not shown doesn't fail the knit", {
+  skip_if_no_gpu()
+  p195_skip_if_no_source_tree()
+  lib <- p195_lib()
+  dir <- withr::local_tempdir("p195-")
+  src <- p195_write_orig(dir, c(
+    "```{r, include = FALSE}",
+    "warning(\"notshown195\")",
+    "```",
+    "",
+    "```{r}",
+    "1 + 1",
+    "```"
+  ))
+  out <- file.path(dir, "p195.Rmd")
+  lib$cuplyr_knit_vignette(src, out)
+  lines <- readLines(out)
+  expect_false(any(grepl("notshown195", lines)))
+  expect_true(any(lines == "#> [1] 2"))
 })
 
 # ---------------------------------------------------------------------------
@@ -279,6 +333,37 @@ test_that("a contributor's .Rprofile or .Renviron doesn't reach a knit session",
   p195_knit_sessions(lib, dir, pkg = root)
   lines <- readLines(file.path(dir, "p195.Rmd"))
   expect_identical(p195_after(lines, "getOption(\"p195.cwd_profile\")"), "#> NULL")
+})
+
+test_that("cuplyr's environment variables in the caller's shell don't reach a session", {
+  # They change what the package does (lazy or eager plans, the memory pool),
+  # so a contributor's settings would change the shipped text. The binding the
+  # tools export still does.
+  skip_if_no_gpu()
+  p195_skip_if_no_source_tree()
+  lib <- p195_lib()
+  dir <- withr::local_tempdir("p195-")
+  p195_write_orig(dir, c(
+    "```{r}",
+    "Sys.getenv(\"CUPLYR_EXEC_MODE\")",
+    "Sys.getenv(\"CUPLYR_P195_SETTING\")",
+    "nzchar(Sys.getenv(\"CUPLYR_BINDING\"))",
+    "cuplyr::has_gpu()",
+    "```"
+  ))
+  withr::local_envvar(CUPLYR_EXEC_MODE = "eager", CUPLYR_P195_SETTING = "set")
+  had_binding <- nzchar(Sys.getenv("CUPLYR_BINDING"))
+  p195_knit_sessions(lib, dir)
+  lines <- readLines(file.path(dir, "p195.Rmd"))
+  expect_identical(p195_after(lines, "Sys.getenv(\"CUPLYR_EXEC_MODE\")"), "#> [1] \"\"")
+  expect_identical(p195_after(lines, "Sys.getenv(\"CUPLYR_P195_SETTING\")"), "#> [1] \"\"")
+  if (had_binding) {
+    expect_identical(
+      p195_after(lines, "nzchar(Sys.getenv(\"CUPLYR_BINDING\"))"),
+      "#> [1] TRUE"
+    )
+  }
+  expect_identical(p195_after(lines, "cuplyr::has_gpu()"), "#> [1] TRUE")
 })
 
 test_that("the session script leaves nothing in the vignette's global environment", {
