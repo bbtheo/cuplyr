@@ -2893,7 +2893,9 @@ ir_value_match_lossy <- function(x_type, lhs_ir) {
 # in, with no columns in reach. A spliced formula that names a column, or a
 # variable bound nowhere from its environment up (the caller's own), is dplyr's
 # to evaluate (its error, or the helper's variable of that name): NULL, run on
-# the CPU.
+# the CPU. The unbound check is syntactic (expr_has_unbound_symbol()), so it
+# also sends a side that binds the name itself (`{ v <- 1; v }`) to dplyr,
+# which then gives its value: the reason says only where dplyr looks.
 ir_clause_env <- function(f, env, schema) {
   fenv <- attr(f, ".Environment", exact = TRUE)
   if (is.null(fenv)) {
@@ -2904,7 +2906,7 @@ ir_clause_env <- function(f, env, schema) {
     return(NULL)
   }
   if (expr_has_unbound_symbol(f[[2]], fenv, schema) || expr_has_unbound_symbol(f[[3]], fenv, schema)) {
-    fallback_cause("a formula built outside the call names a variable its own environment does not have: dplyr evaluates its sides there and raises the error.")
+    fallback_cause("a formula built outside the call reads a variable its own environment may not have: dplyr evaluates its sides there.")
     return(NULL)
   }
   fenv
@@ -2958,15 +2960,20 @@ ir_value_cast_cpu_reason <- function(what, x_type, val_ir, schema) {
     if (identical(val_ir$kind, "call")) {
       value <- -value
     }
-    if (inherits(tryCatch(vctrs::vec_cast(value, protos[[x_type]]), error = identity), "error")) {
+    err <- tryCatch(vctrs::vec_cast(value, protos[[x_type]]), error = identity)
+    if (inherits(err, "vctrs_error_cast_lossy")) {
       return(paste0(what, " can't be cast to the type of `x` without loss (vctrs): dplyr raises the error."))
+    }
+    if (inherits(err, "error")) {
+      return(paste0(what, " has a type vctrs can't cast to the type of `x`: dplyr raises the error."))
     }
     return(NULL)
   }
   # any other value: only the pairs that can lose one (STRING mixes are not ours)
   if ((v_type == "INT32" && x_type == "BOOL8") ||
       (v_type == "FLOAT64" && x_type %in% c("BOOL8", "INT32"))) {
-    return(paste0(what, " is a ", v_type, " value and `x` is ", x_type,
+    r_names <- c(BOOL8 = "logical", INT32 = "integer", FLOAT64 = "double")
+    return(paste0(what, " is ", r_names[[v_type]], " and `x` is ", r_names[[x_type]],
                   ": vctrs casts it only when no value is lost, so dplyr checks the data on the CPU."))
   }
   NULL

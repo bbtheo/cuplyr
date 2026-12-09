@@ -221,7 +221,7 @@ colwise_fn_resolve <- function(fn, env, extra, scope) {
     fml <- attr(fn, "formula")
     if (length(extra) > 0L || !rlang::is_formula(fml, lhs = FALSE) || !across_formula_inlinable(fml) ||
         colwise_calls_cur(fml) || "..." %in% all.names(fml) ||
-        any(placeholders %in% scope)) {
+        any(placeholders %in% scope) || lambda_arg_in_closed_call(fml[[2L]], placeholders)) {
       colwise_giveup()
     }
     rhs <- fml[[2L]]
@@ -232,7 +232,8 @@ colwise_fn_resolve <- function(fn, env, extra, scope) {
     body <- body(fn)
     if (length(extra) > 0L || !across_formula_inlinable(body) || colwise_calls_cur(body) ||
         "..." %in% all.names(body) || any(placeholders %in% scope) ||
-        across_free_vars_hit_data(set_diff(all.vars(body), placeholders), scope)) {
+        across_free_vars_hit_data(set_diff(all.vars(body), placeholders), scope) ||
+        lambda_arg_in_closed_call(body, placeholders)) {
       colwise_giveup()
     }
     return(colwise_body_plan(function(col) substitute_across_placeholders(body, col, ""), environment(fn)))
