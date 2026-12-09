@@ -311,7 +311,7 @@ cuplyr_read_tsv <- function(path, columns) {
 
 cuplyr_lock_columns <- c("role", "component", "package", "version", "filename", "url",
                          "size", "sha256", "members")
-cuplyr_binding_columns <- c("platform", "r_version", "cuplyr_version", "source_sha256",
+cuplyr_binding_columns <- c("platform", "r_version", "cuplyr_version", "source_sha256", "runtime_id",
                             "filename", "url", "size", "sha256", "members")
 
 cuplyr_platform_id <- function(p = cuplyr_platform()) {
@@ -386,14 +386,27 @@ cuplyr_runtime_lock <- function(dir = cuplyr_runtime_lock_dir(), platform = cupl
        runtime_id = runtime_id, id_unavailable = id_unavailable)
 }
 
-# The binding row for this platform, R minor and binding source, as a list, or NULL.
+# Which of the binding rows `b` are for this lock's runtime: the rows whose
+# `runtime_id` is the lock's, or all of them when this R can't make the id
+# (`id_unavailable`; see cuplyr_binding_row()).
+cuplyr_rows_same_runtime <- function(b, lock) {
+  if (isTRUE(lock$id_unavailable)) rep(TRUE, nrow(b)) else b$runtime_id %in% lock$runtime_id
+}
+
+# The binding row for this platform, R minor, binding source and runtime, as a
+# list, or NULL. A row records the runtime id of the lock its binding was built
+# against (`runtime_id`), and only a row of this lock's id is a match. One
+# exception: when this R can't make the lock's id (`id_unavailable`) a row of any
+# runtime matches, only so that cuplyr_backend_info() can tell "install digest"
+# from "no binding for this R"; nothing is installed or loaded from such a row
+# (the cache paths need the id).
 cuplyr_binding_row <- function(lock, minor = cuplyr_r_minor(), source = cuplyr_source_hash()) {
   b <- lock$binding_rows
   if (is.null(b) || nrow(b) == 0L || is.na(source)) {
     return(NULL)
   }
-  hit <- b[b$platform == lock$platform & b$r_version == minor & b$source_sha256 == source, ,
-           drop = FALSE]
+  hit <- b[b$platform == lock$platform & b$r_version == minor & b$source_sha256 == source &
+             cuplyr_rows_same_runtime(b, lock), , drop = FALSE]
   if (nrow(hit) == 0L) NULL else as.list(hit[1L, , drop = FALSE])
 }
 
@@ -1836,7 +1849,8 @@ cuplyr_cache_unused <- function(root, locks, platform, minor) {
   used_pairs <- unlist(lapply(locks, function(l) {
     b <- l$binding_rows
     if (is.null(b)) return(character())
-    paste(substr(b$sha256[b$platform == platform & b$r_version == minor], 1L, 16L), l$runtime_id)
+    on <- b$platform == platform & b$r_version == minor & b$runtime_id == l$runtime_id
+    paste(substr(b$sha256[on], 1L, 16L), l$runtime_id)
   }))
   rt_root <- file.path(root, "runtime-v1", platform)
   bd_root <- file.path(root, "bindings-v1", platform)

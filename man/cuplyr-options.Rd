@@ -124,9 +124,11 @@ did: \code{c("pool", "async")} means \code{"pool"}.
 \examples{
 cuplyr_options()
 
+\dontshow{if (requireNamespace("withr", quietly = TRUE)) withAutoprint(\{ # examplesIf}
 # Scope an option to a block
 withr::with_options(list(cuplyr.fallback = "warn"), {
   # ... a pipeline that should say when it leaves the GPU
 })
 withr::with_envvar(c(CUPLYR_EXEC_MODE = "eager"), cuplyr_options()[1, ])
+\dontshow{\}) # examplesIf}
 }
