@@ -702,3 +702,26 @@ test_that("a placeholder inside a spliced formula in a computed if_any() of grou
     dplyr::arrange(d, if_any(x, ~ recode_values(.x, !!!rule_for("c"), default = "miss") == "hit"), n)
   }, error = FALSE)
 })
+
+test_that("cur_group_id() inside a spliced formula gives dplyr's result", {
+  skip_if_no_gpu()
+  df <- data.frame(g = c(1, 1, 2, 3), n = c(1L, 2L, 2L, 3L))
+  hd <- function() list(cur_group_id() ~ "hit")
+  hg <- function() {
+    cur_group_id <- function() 2L
+    list(cur_group_id() ~ "hit")
+  }
+  p270_same(df, function(d) {
+    mutate(group_by(d, g), y = recode_values(n, !!!hd(), default = "miss"),
+           z = recode_values(n, !!!hg(), default = "miss"))
+  }, error = FALSE)
+  # nothing in the dot reads a column
+  p270_same(df, function(d) {
+    mutate(group_by(d, g), y = recode_values(2L, !!!hd(), default = "miss"),
+           z = recode_values(2L, !!!hg(), default = "miss"))
+  }, error = FALSE)
+  p270_same(df, function(d) filter(group_by(d, g), recode_values(2L, !!!hg(), default = "miss") == "hit"),
+            error = FALSE)
+  p270_same(df, function(d) mutate(group_by(d, g), across(n, ~ recode_values(2L, !!!hg(), default = "miss"))),
+            error = FALSE)
+})
