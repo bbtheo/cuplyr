@@ -86,6 +86,7 @@ test_that("diagnostics() takes the libcudf version of a managed runtime from the
   cache <- file.path(dir, "cache")
   withr::local_envvar(CUPLYR_CACHE_DIR = cache)
   local_mocked_bindings(cuplyr_runtime_lock_dir = function() lock_dir)
+  local_mocked_bindings(cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.28"))
   lock <- cuplyr_runtime_lock(lock_dir, "linux-x86_64")
   lib <- file.path(cuplyr_runtime_dir(cuplyr_cache_dir(), lock), "lib")
   dir.create(lib, recursive = TRUE)
