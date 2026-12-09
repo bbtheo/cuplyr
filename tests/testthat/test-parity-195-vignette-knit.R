@@ -246,7 +246,12 @@ test_that("a fresh knit is not stale whatever the blank lines around its chunks"
     list = c("1. Make a vector:", "```{r}", "x <- 1:3", "```", "2. Then sum it:"),
     heading = c("## Setup", "```{r}", "y <- 2", "```", "The value is ready."),
     spaces = c("Text before.", "", "```{r}", "1 + 1", "```", "   ", "Text after."),
-    one_side = c("Text before.", "", "```{r}", "1 + 1", "```", "Text after.")
+    one_side = c("Text before.", "", "```{r}", "1 + 1", "```", "Text after."),
+    # a static block right after a chunk is not that chunk's output
+    static_tight = c("Run:", "", "```{r}", "1 + 1", "```", "```", "static output", "```",
+                     "", "Text after."),
+    static_after = c("Run:", "", "```{r}", "1 + 1", "```", "", "```r", "static_call()",
+                     "#> static sample", "```", "", "Text after.")
   )
   for (name in names(layouts)) {
     dir <- withr::local_tempdir("p195-")
@@ -305,6 +310,29 @@ test_that("a one-sided edit inside a static code block makes a vignette stale", 
     writeLines(replace(orig, orig == e[1], e[2]), src)
     expect_length(lib$cuplyr_vignettes_stale(dir), 0L)
   }
+})
+
+test_that("a one-sided edit in a static block right after a chunk makes a vignette stale", {
+  # The static block starts the text after the chunk, so it must not be taken
+  # for the chunk's output.
+  skip_if_no_gpu()
+  p195_skip_if_no_source_tree()
+  lib <- p195_lib()
+  dir <- withr::local_tempdir("p195-")
+  src <- p195_write_orig(dir, c(
+    "Run:", "", "```{r}", "1 + 1", "```", "",
+    "```r", "static_call()", "#> static sample", "```", "", "Text after."
+  ))
+  out <- file.path(dir, "p195.Rmd")
+  lib$cuplyr_knit_vignette(src, out)
+  expect_length(lib$cuplyr_vignettes_stale(dir), 0L)
+  orig <- readLines(src)
+  shipped <- readLines(out)
+  writeLines(replace(shipped, shipped == "#> static sample", "#> edited sample"), out)
+  expect_true("p195" %in% names(lib$cuplyr_vignettes_stale(dir)))
+  writeLines(shipped, out)
+  writeLines(replace(orig, orig == "#> static sample", "#> edited sample"), src)
+  expect_true("p195" %in% names(lib$cuplyr_vignettes_stale(dir)))
 })
 
 # ---------------------------------------------------------------------------
