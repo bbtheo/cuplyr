@@ -56,10 +56,12 @@ p280s_run <- function(args = character(), piped = FALSE) {
   err <- withr::local_tempfile(fileext = ".err")
   bin <- p280s_fake_bin(log)
   env <- c(paste0("PATH=", bin, ":", Sys.getenv("PATH")), "HOME=", "CONDA_PREFIX=", "CUPLYR_ENV=colab")
-  cmd <- if (piped) c("bash", "-s", "--", args) else c("bash", p280s_script(), args)
+  # the script's path is found from the test directory, so before with_dir()
+  script <- p280s_script()
+  cmd <- if (piped) c("bash", "-s", "--", args) else c("bash", script, args)
+  stdin <- if (piped) script else ""
   status <- withr::with_dir(dir, suppressWarnings(system2(
-    "env", shQuote(c(env, cmd)), stdout = out, stderr = err,
-    stdin = if (piped) p280s_script() else ""
+    "env", shQuote(c(env, cmd)), stdout = out, stderr = err, stdin = stdin
   )))
   read <- function(f) if (file.exists(f)) readLines(f, warn = FALSE) else character()
   list(
