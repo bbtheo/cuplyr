@@ -48,7 +48,7 @@ b181p_hash <- function(ch) strrep(ch, 64L)
 b181p_sh <- function(cmd, env = character(), dir = NULL, umask = "022") {
   out <- tempfile("b181p-out-")
   err <- tempfile("b181p-err-")
-  full <- paste(c(if (!is.null(dir)) paste("cd", shQuote(dir), "&&"),
+  full <- paste(c("unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE;", if (!is.null(dir)) paste("cd", shQuote(dir), "|| exit 1;"),
                   sprintf("umask %s;", umask), env, cmd), collapse = " ")
   status <- suppressWarnings(system2("bash", c("-c", shQuote(full)), stdout = out, stderr = err))
   list(status = as.integer(status),
@@ -84,8 +84,17 @@ b181p_job_runs <- function(job) {
 
 # --- the artifacts of a run, made with the real scripts ------------------------------
 
-b181p_header <- c("platform", "r_version", "cuplyr_version", "source_sha256", "filename", "url",
-                  "size", "sha256", "members")
+b181p_header <- c("platform", "r_version", "cuplyr_version", "source_sha256", "runtime_id",
+                  "filename", "url", "size", "sha256", "members")
+
+# The runtime lock of the fixtures (a copy of the shipped one) and its id, which
+# the rows' runtime_id and check-rows' --runtime-id are.
+b181p_lock_file <- function() file.path(b181p_root(), "inst", "runtime", "linux-x86_64.tsv")
+b181p_rid <- function() {
+  res <- b181p_run("runtime-id", b181p_lock_file())
+  stopifnot(identical(res$status, 0L))
+  res$stdout
+}
 
 .b181p_cache <- new.env()
 
@@ -110,8 +119,8 @@ b181p_artifacts <- function(minors = c("4.3", "4.4", "4.5", "4.6"), src = b181p_
       packed <- b181p_run("pack-binding", c(zip, pack), env = "SOURCE_DATE_EPOCH=1764547200")
       stopifnot(identical(packed$status, 0L))
       row <- b181p_run("binding-row", c("--zip", zip, "--r-version", m, "--cuplyr-version", version,
-                                        "--source-sha256", src, "--url-base",
-                                        paste0("https://example.org/releases/download/binding-", version)))
+                                        "--source-sha256", src, "--runtime-id", b181p_rid(),
+                                        "--url-base", paste0("https://example.org/releases/download/binding-", version)))
       stopifnot(identical(row$status, 0L))
       writeLines(row$stdout, file.path(art, "binding.tsv"))
       file.copy(file.path(pack, "binding.dcf"), file.path(art, "binding.dcf"))
@@ -134,8 +143,8 @@ b181p_minors <- "4.3 4.4 4.5 4.6"
 
 b181p_check_rows <- function(dir, src = b181p_hash("a"), minors = b181p_minors, extra = character()) {
   out <- tempfile("b181p-rows-", fileext = ".tsv")
-  res <- b181p_run("check-rows", c("--minors", minors, "--source-sha256", src, "--artifacts", dir,
-                                   "--out", out, extra))
+  res <- b181p_run("check-rows", c("--minors", minors, "--source-sha256", src,
+                                   "--runtime-id", b181p_rid(), "--artifacts", dir, "--out", out, extra))
   res$out <- out
   res
 }
@@ -150,11 +159,11 @@ test_that("check-rows accepts four good artifacts and writes their rows sorted b
   expect_setequal(readLines(res$out), b181p_rows_in(art))
   got <- strsplit(readLines(res$out), "\t", fixed = TRUE)
   expect_identical(vapply(got, `[[`, "", 2L), c("4.3", "4.4", "4.5", "4.6"))
-  expect_true(all(lengths(got) == 9L))
+  expect_true(all(lengths(got) == 10L))
 
   # to stdout when there is no --out
   res2 <- b181p_run("check-rows", c("--minors", b181p_minors, "--source-sha256", b181p_hash("a"),
-                                    "--artifacts", art))
+                                    "--runtime-id", b181p_rid(), "--artifacts", art))
   expect_identical(res2$status, 0L, info = res2$stderr)
   expect_identical(res2$stdout, readLines(res$out))
 })
@@ -286,7 +295,7 @@ test_that("check-rows refuses an artifact whose row file is not exactly one row"
   writeLines(sub("\t[^\t]*$", "", readLines(f)), f)
   res <- b181p_check_rows(d)
   expect_false(res$status == 0L)
-  expect_match(res$stderr, "nine tab-separated fields", fixed = TRUE)
+  expect_match(res$stderr, "ten tab-separated fields", fixed = TRUE)
   # nothing to look at
   empty <- tempfile("b181p-empty-")
   dir.create(empty)
@@ -304,18 +313,18 @@ test_that("check-rows refuses an empty field, and does not take a run of tabs fo
   }
   # the good rows pass as they are
   expect_identical(edit_row(identity)$status, 0L)
-  # nine fields, the URL empty
-  res <- edit_row(function(x) replace(x, 6L, ""))
+  # ten fields, the URL empty
+  res <- edit_row(function(x) replace(x, 7L, ""))
   expect_false(res$status == 0L)
-  expect_match(res$stderr, "field(s) 6 of the row are empty", fixed = TRUE)
-  # ten fields, one of them empty: split at runs of tabs, that is nine good ones
-  res <- edit_row(function(x) append(x, "", after = 5L))
+  expect_match(res$stderr, "field(s) 7 of the row are empty", fixed = TRUE)
+  # eleven fields, one of them empty: split at runs of tabs, that is ten good ones
+  res <- edit_row(function(x) append(x, "", after = 6L))
   expect_false(res$status == 0L)
-  expect_match(res$stderr, "nine tab-separated fields (it has 10)", fixed = TRUE)
-  # a trailing tab is an empty tenth field
+  expect_match(res$stderr, "ten tab-separated fields (it has 11)", fixed = TRUE)
+  # a trailing tab is an empty eleventh field
   res <- edit_row(function(x) c(x, ""))
   expect_false(res$status == 0L)
-  expect_match(res$stderr, "(it has 10)", fixed = TRUE)
+  expect_match(res$stderr, "(it has 11)", fixed = TRUE)
   expect_false(file.exists(res$out))
 })
 
@@ -350,7 +359,7 @@ b181p_awk_shim <- function() {
 b181p_row <- function(r, src = b181p_hash("a"), sha = NULL) {
   file <- sprintf("cuplyr-binding-0.3.0-r%s-linux-x86_64.zip", r)
   sha <- if (is.null(sha)) substr(strrep(gsub("\\.", "", r), 64L), 1L, 64L) else sha
-  paste("linux-x86_64", r, "0.3.0", src, file,
+  paste("linux-x86_64", r, "0.3.0", src, "0123456789abcdef", file,
         paste0("https://example.org/releases/download/binding-0.3.0/", file),
         "123456", sha, paste0("cuplyr.so=", b181p_hash("c")), sep = "\t")
 }
@@ -418,8 +427,9 @@ b181p_origin <- function(src = b181p_hash("a")) {
   dir.create(file.path(seed, "tools", "binding"), recursive = TRUE)
   file.copy(b181p_script(c("check-rows")), file.path(seed, "tools", "binding"))
   file.copy(b181p_script("merge-rows"), file.path(seed, "tools", "binding"))
+  file.copy(b181p_script("runtime-id"), file.path(seed, "tools", "binding"))
   writeLines(src, file.path(seed, "inst", "binding-source.sha256"))
-  writeLines("lock", file.path(seed, "inst", "runtime", "linux-x86_64.tsv"))
+  file.copy(b181p_lock_file(), file.path(seed, "inst", "runtime", "linux-x86_64.tsv"))
   writeLines("Minimum-glibc: 2.28", file.path(seed, "inst", "runtime", "runtime.dcf"))
   writeLines(paste(b181p_header, collapse = "\t"), file.path(seed, "inst", "runtime", "binding.tsv"))
   res <- b181p_sh(paste(
@@ -679,7 +689,7 @@ test_that("check-elf refuses a GLIBC_ need that is not a number, by name", {
   b181p_skip_unless(c("cc", "readelf"))
   d <- tempfile("b181p-elf-")
   dir.create(d)
-  lib <- tryCatch(p179_cc(file.path(d, "librelr.so"), "librelr.so",
+  lib <- tryCatch(p179_cc(file.path(d, "librelr.so"), "librelr.so", code = p179_rmm_map_code(),
                           extra = "-Wl,-z,pack-relative-relocs"),
                   error = function(e) NULL)
   skip_if(is.null(lib), "this toolchain has no -z pack-relative-relocs")
@@ -696,9 +706,11 @@ test_that("check-elf refuses an executable stack and accepts a non-executable on
   b181p_skip_unless(c("cc", "readelf"))
   d <- tempfile("b181p-elf-")
   dir.create(d)
-  good <- p179_cc(file.path(d, "libnoexec.so"), "libnoexec.so", extra = "-Wl,-z,noexecstack")
+  good <- p179_cc(file.path(d, "libnoexec.so"), "libnoexec.so", code = p179_rmm_map_code(),
+                  extra = "-Wl,-z,noexecstack")
   expect_identical(b181p_run("check-elf", c("--max-glibc", "2.28", "--libs", d, good))$status, 0L)
-  rwe <- p179_cc(file.path(d, "librwe.so"), "librwe.so", extra = "-Wl,-z,execstack")
+  rwe <- p179_cc(file.path(d, "librwe.so"), "librwe.so", code = p179_rmm_map_code(),
+                 extra = "-Wl,-z,execstack")
   stack <- grep("GNU_STACK", system2("readelf", c("-lW", shQuote(rwe)), stdout = TRUE), value = TRUE)
   skip_if_not(any(grepl("RWE", stack)), "this linker does not honour -z execstack")
   res <- b181p_run("check-elf", c("--max-glibc", "2.28", "--libs", d, rwe))
@@ -792,7 +804,7 @@ test_that("every binding script parses, and --help prints only its header commen
     expect_identical(b181p_sh(paste("bash -n", shQuote(f)))$status, 0L, info = basename(f))
   }
   for (name in c("binding-row", "check-elf", "check-rows", "ci-build", "merge-rows", "pack-binding",
-                 "stub-libcuda")) {
+                 "stub-libcuda", "runtime-id", "check-provenance")) {
     res <- b181p_run(name, "--help")
     expect_identical(res$status, 0L, info = name)
     expect_gt(length(res$stdout), 5L)

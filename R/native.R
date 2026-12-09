@@ -194,6 +194,10 @@ gpu_cse_enable <- function(on) {
     .Call(.cuplyr_native$`_cuplyr_gpu_cse_enable`, on)
 }
 
+gpu_regex_fast_path <- function(pattern, dotall) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_regex_fast_path`, pattern, dotall)
+}
+
 gpu_compute_column <- function(xptr, ir) {
     .Call(.cuplyr_native$`_cuplyr_gpu_compute_column`, xptr, ir)
 }

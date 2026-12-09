@@ -187,6 +187,7 @@ jobs:
           find artifacts -type f | sort
           tools/binding/check-rows --minors "$MINORS" \
             --source-sha256 "$(tr -d '[:space:]' < inst/binding-source.sha256)" \
+            --runtime-id "$(tools/binding/runtime-id inst/runtime/linux-x86_64.tsv)" \
             --artifacts artifacts --out rows.tsv
           cat rows.tsv
 
@@ -242,6 +243,7 @@ jobs:
           fi
           find artifacts -type f | sort
           if ! tools/binding/check-rows --minors "$MINORS" --source-sha256 "$tag_hash" \
+                 --runtime-id "$(tools/binding/runtime-id inst/runtime/linux-x86_64.tsv)" \
                  --artifacts artifacts --out rows.tsv; then
             echo "::error::the rows of the four builds do not check out; see the lines above"
             exit 1

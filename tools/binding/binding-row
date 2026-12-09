@@ -1,31 +1,34 @@
 #!/usr/bin/env bash
 # binding-row --zip Z --r-version X.Y --cuplyr-version V --source-sha256 H \
-#             --url-base https://.../releases/download/<tag> [--platform P]
+#             --runtime-id ID --url-base https://.../releases/download/<tag> [--platform P]
 #
 # Prints the one row of inst/runtime/binding.tsv that describes the binding zip
-# Z (no header line): nine tab-separated fields,
+# Z (no header line): ten tab-separated fields,
 #
-#   platform  r_version  cuplyr_version  source_sha256  filename  url  size  sha256  members
+#   platform  r_version  cuplyr_version  source_sha256  runtime_id  filename  url  size  sha256  members
 #
-# filename is the zip's name, url is <url-base>/<filename>, size and sha256 are
+# runtime_id is the id of the runtime lock the binding was compiled against
+# (tools/binding/runtime-id), 16 lower-case hex digits; the loader picks only a
+# row of the lock the package ships. filename is the zip's name, url is <url-base>/<filename>, size and sha256 are
 # the zip's, members is `cuplyr.so=<sha256 of the member>`, which is what
 # cuplyr_install() checks after it unpacks the zip. Refuses a zip that holds no
 # cuplyr.so, an R version that is not X.Y, a source hash that is not 64 hex
-# digits and a URL base that is not https://. Needs unzip and sha256sum.
+# digits, a runtime id that is not 16 and a URL base that is not https://. Needs unzip and sha256sum.
 set -euo pipefail
 
 die() { echo "binding-row: error: $*" >&2; exit 1; }
 
-zip=""; rver=""; cver=""; src=""; base=""; platform="linux-x86_64"
+zip=""; rver=""; cver=""; src=""; rid=""; base=""; platform="linux-x86_64"
 while [ $# -gt 0 ]; do
     case "$1" in
-        --zip|--r-version|--cuplyr-version|--source-sha256|--url-base|--platform)
+        --zip|--r-version|--cuplyr-version|--source-sha256|--runtime-id|--url-base|--platform)
             [ $# -ge 2 ] || die "$1 needs a value"
             case "$1" in
                 --zip) zip="$2" ;;
                 --r-version) rver="$2" ;;
                 --cuplyr-version) cver="$2" ;;
                 --source-sha256) src="$2" ;;
+                --runtime-id) rid="$2" ;;
                 --url-base) base="$2" ;;
                 --platform) platform="$2" ;;
             esac
@@ -39,6 +42,7 @@ done
 [[ "$rver" =~ ^[0-9]+\.[0-9]+$ ]] || die "--r-version must be an R minor version such as 4.6, not '$rver'"
 [[ "$cver" =~ ^[A-Za-z0-9._+-]+$ ]] || die "--cuplyr-version must be a version such as 0.3.0, not '$cver'"
 [[ "$src" =~ ^[0-9a-f]{64}$ ]] || die "--source-sha256 must be 64 lower-case hex digits"
+[[ "$rid" =~ ^[0-9a-f]{16}$ ]] || die "--runtime-id must be 16 lower-case hex digits (tools/binding/runtime-id)"
 [[ "$base" =~ ^https://[^[:space:]]+$ ]] || die "--url-base must start with https://, not '$base'"
 [[ "$platform" =~ ^[a-z0-9_-]+$ ]] || die "--platform must be like linux-x86_64, not '$platform'"
 base="${base%/}"
@@ -51,5 +55,5 @@ size="$(stat -c %s "$zip")"
 sha="$(sha256sum "$zip" | cut -d' ' -f1)"
 member="$(unzip -p "$zip" cuplyr.so | sha256sum | cut -d' ' -f1)"
 
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$platform" "$rver" "$cver" "$src" "$filename" "$base/$filename" "$size" "$sha" "cuplyr.so=$member"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$platform" "$rver" "$cver" "$src" "$rid" "$filename" "$base/$filename" "$size" "$sha" "cuplyr.so=$member"

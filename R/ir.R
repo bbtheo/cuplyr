@@ -7347,8 +7347,14 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
 #' only simple ASCII patterns are expected to match R's regex results).
 #' `fixed=TRUE` routes to a literal substring search
 #' (`contains()`, `strings/find.hpp`) instead of regex (`contains_re()`,
-#' `strings/contains.hpp`). The lowered node's 3rd argument is always a
-#' BOOL8 literal carrying `fixed`. Result is always non-NA: R's `grepl()`
+#' `strings/contains.hpp`). A regex is read by [regex_gpu_plan()] (R's TRE
+#' syntax, not cuDF's): a pattern it declines goes to the CPU with its
+#' reason (`fallback_cause()`). The node's arguments are `(x, pattern, fixed,
+#' run_pattern, dotall)`: the pattern as written (what `explain()` prints), a
+#' BOOL8 literal carrying `fixed`, the pattern the GPU runs (the translation,
+#' or the pattern itself when `fixed`) and a BOOL8 literal: compile it with
+#' `regex_flags::DOTALL` (only a pattern with `.` needs it; any flag turns off
+#' libcudf's literal fast path). Result is always non-NA: R's `grepl()`
 #' treats a `NA` element of `x` as `FALSE` (verified empirically), enforced
 #' by the C++ handler via `replace_nulls()` after the (null-propagating)
 #' cuDF call.
@@ -7390,13 +7396,32 @@ ir_parse_grepl <- function(expr, env, schema) {
     return(NULL)
   }
 
-  ir_call("grepl", list(x_ir, ir_lit_from_r(pattern_eval$value), ir_lit_from_r(fixed_val)))
+  run_pattern <- pattern_eval$value
+  dotall <- FALSE
+  if (!fixed_val) {
+    plan <- regex_gpu_plan(pattern_eval$value, "grepl")
+    if (!plan$ok) {
+      fallback_cause(plan$reason)
+      return(NULL)
+    }
+    run_pattern <- plan$pattern
+    dotall <- plan$dotall
+  }
+
+  ir_call("grepl", list(x_ir, ir_lit_from_r(pattern_eval$value), ir_lit_from_r(fixed_val),
+                        ir_lit_from_r(run_pattern), ir_lit_from_r(dotall)))
 }
 
 #' Parse `sub(pattern, replacement, x, ignore.case=, perl=, fixed=,
 #' useBytes=)` / `gsub(...)`
 #'
-#' Same restrictions as [ir_parse_grepl()]: `pattern`/`replacement` must be
+#' Same restrictions as [ir_parse_grepl()], with the sub()/gsub() rules of
+#' [regex_gpu_plan()] (`|`, groups, lazy quantifiers, patterns that match the
+#' empty string, `\\b` in `gsub()` and back-references in the replacement
+#' go to the CPU; an empty `fixed = TRUE` pattern too, where dplyr raises
+#' an error). The node's arguments are `(x, pattern, replacement, fixed,
+#' run_pattern, run_replacement, dotall)`: the first three as written, the
+#' next two what the GPU runs, and the DOTALL flag as for [ir_parse_grepl()]. `pattern`/`replacement` must be
 #' constant strings, `ignore.case=`/`perl=`/`useBytes=` present at all
 #' falls back, `fixed=TRUE` routes to literal `replace()`
 #' (`strings/replace.hpp`) instead of `replace_re()`
@@ -7450,8 +7475,30 @@ ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
     return(NULL)
   }
 
+  run_pattern <- pattern_eval$value
+  run_repl <- repl_eval$value
+  dotall <- FALSE
+  if (fixed_val) {
+    if (!nzchar(run_pattern)) {
+      # dplyr raises "zero-length pattern"
+      fallback_cause(sprintf("`%s()` with an empty `fixed = TRUE` pattern: R raises an error.", fn_name))
+      return(NULL)
+    }
+  } else {
+    plan <- regex_gpu_plan(pattern_eval$value, fn_name, repl_eval$value)
+    if (!plan$ok) {
+      fallback_cause(plan$reason)
+      return(NULL)
+    }
+    run_pattern <- plan$pattern
+    run_repl <- plan$replacement
+    dotall <- plan$dotall
+  }
+
   ir_call(fn_name, list(x_ir, ir_lit_from_r(pattern_eval$value),
-                        ir_lit_from_r(repl_eval$value), ir_lit_from_r(fixed_val)))
+                        ir_lit_from_r(repl_eval$value), ir_lit_from_r(fixed_val),
+                        ir_lit_from_r(run_pattern), ir_lit_from_r(run_repl),
+                        ir_lit_from_r(dotall)))
 }
 
 #' Parse `startsWith(x, prefix)` / `endsWith(x, suffix)`
@@ -8391,10 +8438,10 @@ ir_call_registry <- list(
                    lower = list(handler = "trimws")),
   "paste_cols" = list(arity = NA_integer_, parse = NULL, type = function(arg_types) "STRING",
                        lower = list(handler = "paste_cols")),
-  "grepl" = list(arity = 3L, parse = NULL, type = type_bool8, lower = list(handler = "grepl")),
-  "sub" = list(arity = 4L, parse = NULL, type = function(arg_types) "STRING",
+  "grepl" = list(arity = 5L, parse = NULL, type = type_bool8, lower = list(handler = "grepl")),
+  "sub" = list(arity = 7L, parse = NULL, type = function(arg_types) "STRING",
                lower = list(handler = "sub")),
-  "gsub" = list(arity = 4L, parse = NULL, type = function(arg_types) "STRING",
+  "gsub" = list(arity = 7L, parse = NULL, type = function(arg_types) "STRING",
                 lower = list(handler = "gsub")),
   "starts_with" = list(arity = 2L, parse = NULL, type = type_bool8,
                         lower = list(handler = "starts_with")),

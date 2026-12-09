@@ -5,7 +5,7 @@
 # (binding-row's output) are installed and loaded the way a user gets them.
 #
 #   --tarball    the pure-R package, as `R CMD build` made it
-#   --row        the inst/runtime/binding.tsv row (9 tab-separated fields) of Z
+#   --row        the inst/runtime/binding.tsv row (10 tab-separated fields) of Z
 #   --zip        the binding zip
 #   --wheels     a directory holding the lock's wheels by file name
 #   --lock       the wheel lock (inst/runtime/linux-x86_64.tsv)
@@ -75,8 +75,8 @@ check(length(list.files(work, all.files = TRUE, no.. = TRUE)) == 0L, work, " is 
 # --- 1. the package, with this build's row ---------------------------------------
 
 step("installing the package with this build's binding.tsv row")
-columns <- c("platform", "r_version", "cuplyr_version", "source_sha256", "filename", "url",
-             "size", "sha256", "members")
+columns <- c("platform", "r_version", "cuplyr_version", "source_sha256", "runtime_id",
+             "filename", "url", "size", "sha256", "members")
 row_line <- readLines(row_file, warn = FALSE)
 check(length(row_line) == 1L, row_file, " must hold exactly one row")
 row <- stats::setNames(as.list(strsplit(row_line, "\t", fixed = TRUE)[[1L]]), columns)
@@ -95,6 +95,14 @@ check(length(pkg) == 1L && file.exists(file.path(pkg, "DESCRIPTION")), "the tarb
 source_hash <- trimws(readLines(file.path(pkg, "inst", "binding-source.sha256"), n = 1L, warn = FALSE))
 check(identical(source_hash, row$source_sha256),
       "the row's source hash ", row$source_sha256, " is not the package's ", source_hash)
+# the runtime the binding was built against must be the one the package pins:
+# the loader picks only a row of its own lock's runtime id
+script_dir <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)[[1L]])))
+lock_id <- system2("bash", c(shQuote(file.path(script_dir, "runtime-id")),
+                             shQuote(file.path(pkg, "inst", "runtime", "linux-x86_64.tsv"))), stdout = TRUE)
+check(identical(attr(lock_id, "status"), NULL) && length(lock_id) == 1L, "tools/binding/runtime-id failed")
+check(identical(row$runtime_id, lock_id),
+      "the row was built against runtime ", row$runtime_id, ", the package's lock is ", lock_id)
 writeLines(c(paste(columns, collapse = "\t"), row_line), file.path(pkg, "inst", "runtime", "binding.tsv"))
 
 lib <- file.path(work, "lib")

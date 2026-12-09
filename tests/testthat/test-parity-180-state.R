@@ -57,7 +57,8 @@ p180t_lock <- function(dir, r_versions = p180t_minor()) {
   brows <- data.frame(
     platform = "linux-x86_64", r_version = r_versions,
     cuplyr_version = as.character(utils::packageVersion("cuplyr")),
-    source_sha256 = cuplyr_source_hash(), filename = "cuplyr-binding.zip",
+    source_sha256 = cuplyr_source_hash(), runtime_id = p179_runtime_id(rows),
+    filename = "cuplyr-binding.zip",
     url = "file:///nonexistent/cuplyr-binding.zip", size = "35000000",
     sha256 = p180t_hex("e"), members = paste0("cuplyr.so=", p180t_hex("f")),
     stringsAsFactors = FALSE

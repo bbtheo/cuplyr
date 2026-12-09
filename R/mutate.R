@@ -997,6 +997,30 @@ mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, ori
     ))
   }
 
+  # (#267) dplyr keeps the input's groups for the whole call and regroups only
+  # at the end. The window stages after a batch that reassigned a group column
+  # would find the groups by name and see the new values, so such a call (more
+  # than one batch) copies each reassigned key to a temporary column first,
+  # groups every window stage by the copies and drops them in the final select.
+  # (one batch: its stages all run before its assignments, nothing to do)
+  reassigned <- orig_groups[orig_groups %in% names(exprs_raw)]
+  win_groups <- orig_groups
+  group_copies <- NULL
+  if (length(reassigned) > 0L && length(plan$batch_plans) > 1L) {
+    taken <- c(orig_schema$names, names(exprs_raw), mutate_window_plan_names(plan))
+    group_copies <- character(length(reassigned))
+    for (k in seq_along(reassigned)) {
+      group_copies[[k]] <- unique_temp_name(paste0("..wingrp", k, ".."), taken)
+      taken <- c(taken, group_copies[[k]])
+    }
+    names(group_copies) <- reassigned
+    win_groups[match(reassigned, orig_groups)] <- group_copies
+    # the min()/max(na.rm = TRUE) warning names its groups: with the user's names
+    if (!is.null(narm)) {
+      narm$group_labels <- orig_groups
+    }
+  }
+
   # F124: a lazy plan that cannot know its row count carries the warning of an
   # empty input in its first window node (it fires when that node runs on none)
   minmax_prep <- minmax_win_lazy_prep(minmax)
@@ -1011,6 +1035,14 @@ mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, ori
   }
   emit <- function(result) {
     sch <- orig_schema
+    if (!is.null(group_copies)) {
+      copy_exprs <- lapply(names(group_copies), function(g) {
+        make_mutate_expr(group_copies[[g]], ir_col(g), orig_schema)
+      })
+      result <- push_op(result, ast_mutate(input_node(result), copy_exprs),
+                        input_schema = sch, carry = FALSE)
+      sch <- .subset2(result, "schema")
+    }
     for (batch_plan in plan$batch_plans) {
       for (stage in batch_plan$stages) {
         if (length(stage$pre) > 0) {
@@ -1019,7 +1051,7 @@ mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, ori
           sch <- .subset2(result, "schema")
         }
         stage_narm <- if (!is.null(narm) && any(vapply(stage$specs, narm_minmax_spec, logical(1)))) narm
-        result <- push_op(result, ast_window(input_node(result), stage$specs, orig_groups,
+        result <- push_op(result, ast_window(input_node(result), stage$specs, win_groups,
                                              minmax_warn = minmax_prep, narm_warn = stage_narm),
                           input_schema = sch, carry = FALSE)
         minmax_prep <<- NULL
@@ -1071,6 +1103,18 @@ mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, ori
   warn_fractional_dates(fractional)
   minmax_win_emit(minmax)
   result
+}
+
+# Every column name a window plan introduces (the temporaries of its stages and
+# the outputs of its mutates), for choosing a name that collides with none.
+# @keywords internal
+mutate_window_plan_names <- function(plan) {
+  unlist(lapply(plan$batch_plans, function(bp) {
+    c(unlist(lapply(bp$stages, function(st) {
+      c(vapply(st$specs, function(sp) sp$output_col, character(1)),
+        unlist(lapply(st$pre, `[[`, "output_col")))
+    })), vapply(bp$expressions, `[[`, character(1), "output_col"))
+  }), use.names = FALSE) %||% character()
 }
 
 # Internal: pure planning pass for mutate_window() -- no push_op()/GPU work

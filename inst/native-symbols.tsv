@@ -47,6 +47,7 @@ _cuplyr_gpu_column_type	2
 _cuplyr_gpu_distinct	2
 _cuplyr_gpu_cse_reuse_count	0
 _cuplyr_gpu_cse_enable	1
+_cuplyr_gpu_regex_fast_path	2
 _cuplyr_gpu_compute_column	2
 _cuplyr_gpu_filter_expr	2
 _cuplyr_gpu_mutate_expr	5
