@@ -657,3 +657,48 @@ test_that("inlined vectors, factors and dates from a spliced formula give dplyr'
   }
   p270_same(dd, function(d) mutate(d, y = replace_values(d, !!!rule_d2())), error = FALSE)
 })
+
+test_that("cur_column() inside a spliced formula is dplyr's, also where nothing reads a column", {
+  skip_if_no_gpu()
+  # dplyr never replaces cur_column(): it calls the function found from the
+  # formula's own environment (here the helper's), in its column context
+  df <- data.frame(s = c("s", "v"), v = c("v", "s"))
+  h <- function() {
+    cur_column <- function() "v"
+    list(cur_column() ~ "hit")
+  }
+  p270_same(df, function(d) mutate(d, across(c(s, v), ~ recode_values("v", !!!h(), default = "miss"))),
+            error = FALSE)
+  p270_same(df, function(d) transmute(d, across(c(s, v), ~ recode_values("v", !!!h(), default = "miss"))),
+            error = FALSE)
+  p270_same(df, function(d) filter(d, if_all(c(s, v), ~ recode_values("v", !!!h(), default = "miss") == "hit")),
+            error = FALSE)
+  p270_same(df, function(d) mutate(d, y = if_all(c(s, v), ~ recode_values("v", !!!h(), default = "miss") == "hit")),
+            error = FALSE)
+  hcw <- function() {
+    cur_column <- function() "v"
+    list(cur_column() == "v" ~ "hit")
+  }
+  p270_same(df, function(d) mutate(d, across(c(s, v), ~ case_when(!!!hcw(), .default = "miss"))),
+            error = FALSE)
+  # an environment where cur_column() can't be found: dplyr's error
+  f <- rlang::new_formula(quote(cur_column()), "hit", env = emptyenv())
+  p270_same(df, function(d) mutate(d, across(c(s, v), ~ recode_values("s", !!f, default = "miss"))),
+            error = TRUE)
+  rule_cc <- function() list(cur_column() ~ "hit")
+  p270_same(df, function(d) mutate(d, across(c(s, v), ~ recode_values("s", !!!rule_cc(), default = "miss"))),
+            error = TRUE)
+})
+
+test_that("a placeholder inside a spliced formula in a computed if_any() of group_by() and arrange()", {
+  skip_if_no_gpu()
+  x <- c("b", "a", "c")
+  df2 <- data.frame(x = x, n = c(2, 1, 3))
+  rule_for <- function(.x) list(.x ~ "hit")
+  p270_same(df2, function(d) {
+    group_by(d, y = if_any(x, ~ recode_values(.x, !!!rule_for("c"), default = "miss") == "hit"))
+  }, error = FALSE)
+  p270_same(df2, function(d) {
+    dplyr::arrange(d, if_any(x, ~ recode_values(.x, !!!rule_for("c"), default = "miss") == "hit"), n)
+  }, error = FALSE)
+})
