@@ -146,7 +146,8 @@ test_that("the source checksum follows the code, not the prose", {
 })
 
 test_that("the shipped vignettes are knitted from their current sources", {
-  # Runs without a GPU (and on CI): every shipped .Rmd carries the checksum of
+  # Runs without a GPU, in the suite (the built package has no sources, so the
+  # package check skips it): every shipped .Rmd carries the checksum of
   # the source code it was knitted from, and the source's prose.
   p195_skip_if_no_source_tree()
   lib <- p195_lib()
@@ -231,6 +232,79 @@ test_that("a sentence removed or added on one side only makes a vignette stale",
   writeLines(shipped, out)
   writeLines(append(orig, c("", "Added only here."), after = match("Last line.", orig)), src)
   expect_true("p195" %in% names(lib$cuplyr_vignettes_stale(dir)))
+})
+
+test_that("a fresh knit is not stale whatever the blank lines around its chunks", {
+  # knitr puts a blank line before each chunk's output and leaves an empty line
+  # for an include = FALSE chunk; prose right above and below a chunk is valid.
+  skip_if_no_gpu()
+  p195_skip_if_no_source_tree()
+  lib <- p195_lib()
+  layouts <- list(
+    tight = c("Text before.", "```{r}", "1 + 1", "```", "Text after."),
+    hidden = c("Text before.", "```{r, include = FALSE}", "x <- 1", "```", "Text after."),
+    list = c("1. Make a vector:", "```{r}", "x <- 1:3", "```", "2. Then sum it:"),
+    heading = c("## Setup", "```{r}", "y <- 2", "```", "The value is ready."),
+    spaces = c("Text before.", "", "```{r}", "1 + 1", "```", "   ", "Text after."),
+    one_side = c("Text before.", "", "```{r}", "1 + 1", "```", "Text after.")
+  )
+  for (name in names(layouts)) {
+    dir <- withr::local_tempdir("p195-")
+    src <- file.path(dir, "p195.Rmd.orig")
+    writeLines(c("---", "title: \"p195\"", "---", "", p195_setup_chunk, layouts[[name]]), src)
+    lib$cuplyr_knit_vignette(src, file.path(dir, "p195.Rmd"))
+    expect_identical(names(lib$cuplyr_vignettes_stale(dir)) %||% character(), character(),
+                     info = name)
+  }
+})
+
+test_that("a one-sided edit inside a static code block makes a vignette stale", {
+  # Blocks knitr doesn't run (```r, ```bash, sample output written by hand)
+  # pass into the shipped file unchanged, so they must match too.
+  skip_if_no_gpu()
+  p195_skip_if_no_source_tree()
+  lib <- p195_lib()
+  dir <- withr::local_tempdir("p195-")
+  src <- p195_write_orig(dir, c(
+    "Install it:",
+    "",
+    "```bash",
+    "conda install -c somewhere r-p195",
+    "```",
+    "",
+    "It prints:",
+    "",
+    "```r",
+    "check_p195()",
+    "#> Checking p195... OK (1.0.0)",
+    "```",
+    "",
+    "```{r}",
+    "1 + 1",
+    "```"
+  ))
+  out <- file.path(dir, "p195.Rmd")
+  lib$cuplyr_knit_vignette(src, out)
+  expect_length(lib$cuplyr_vignettes_stale(dir), 0L)
+  orig <- readLines(src)
+  shipped <- readLines(out)
+  edits <- list(
+    c("conda install -c somewhere r-p195", "conda install -c elsewhere r-p195"),
+    c("#> Checking p195... OK (1.0.0)", "#> Checking p195... OK (2.0.0)")
+  )
+  for (e in edits) {
+    # source only
+    writeLines(replace(orig, orig == e[1], e[2]), src)
+    writeLines(shipped, out)
+    expect_true("p195" %in% names(lib$cuplyr_vignettes_stale(dir)), info = e[2])
+    # shipped only
+    writeLines(orig, src)
+    writeLines(replace(shipped, shipped == e[1], e[2]), out)
+    expect_true("p195" %in% names(lib$cuplyr_vignettes_stale(dir)), info = e[2])
+    # both
+    writeLines(replace(orig, orig == e[1], e[2]), src)
+    expect_length(lib$cuplyr_vignettes_stale(dir), 0L)
+  }
 })
 
 # ---------------------------------------------------------------------------
