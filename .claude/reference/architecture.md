@@ -2289,7 +2289,6 @@ The vignettes ship precomputed. `vignettes/<name>.Rmd.orig` is the source; `vign
 Before merging dev to main, verify:
 - [ ] **Branch references**: Update Colab links back to `main` branch:
   - `README.md`: Change `blob/dev` to `blob/main` in Colab badge URLs
-  - `notebooks/install_cuplyr.ipynb`: Change git clone from `-b dev` to remove the flag (or use `-b main`)
 - [ ] **Type alignment**: `R/utils.R` and `inst/binding/src/transfer_io.cpp` agree on type mapping
 - [ ] **Head/collect parity**: If a type is supported in `gpu_collect()`, ensure `gpu_head()` uses the same conversion path
 - [ ] **Arrange semantics**: Stable sort support, NA ordering, group-prepend behavior

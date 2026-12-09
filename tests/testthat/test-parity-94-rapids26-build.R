@@ -9,9 +9,8 @@
 # - Development and the gates run on RAPIDS 26.10: pixi.toml's default
 #   environment pins the 26.10 series (CUDA 13), and a second environment,
 #   `rapids2602`, pins the declared minimum 26.02.
-# - The conda installers (install.sh, install_cuplyr()) and every install hint
-#   configure prints install the tested series, 26.10 on CUDA 13, with no
-#   channel priority.
+# - Every install hint configure prints installs the tested series, 26.10 on
+#   CUDA 13, with no channel priority (test-parity-61-version-bounds.R).
 # - The C++ uses RMM's resource_ref model only: no legacy MR interface
 #   (-DRMM_ENABLE_LEGACY_MR_INTERFACE), no rmm::mr::device_memory_resource, no
 #   pointer-returning get_current_device_resource().
@@ -315,26 +314,6 @@ test_that("configure rejects libcudf 25.12 and older with a message naming 26.02
 
   res <- p94_run_configure(p94_fake_prefix(withr::local_tempdir("conda-env-"), c("25", "8", "0")))
   p94_expect_rejected(res, "25\\.0?8")
-})
-
-# ---------------------------------------------------------------------------
-# The conda installers install the tested series
-# ---------------------------------------------------------------------------
-
-test_that("install.sh installs RAPIDS 26.10 on CUDA 13", {
-  p94_skip_if_no_file("install.sh")
-  txt <- paste(readLines(p94_file("install.sh"), warn = FALSE), collapse = "\n")
-  expect_match(txt, "libcudf=26.10", fixed = TRUE)
-  expect_match(txt, "cuda-version>=13,<14", fixed = TRUE)
-  expect_no_match(txt, "libcudf=25\\.12")
-  expect_no_match(txt, "cuda-version>=12\\.2,<13")
-})
-
-test_that("install_cuplyr()'s conda route installs RAPIDS 26.10 on CUDA 13", {
-  body <- paste(deparse(install_via_conda), collapse = "\n")
-  expect_match(body, "libcudf=26.10", fixed = TRUE)
-  expect_match(body, "cuda-version>=13,<14", fixed = TRUE)
-  expect_no_match(body, "25\\.12")
 })
 
 # ---------------------------------------------------------------------------

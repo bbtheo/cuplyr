@@ -2,7 +2,7 @@
 % Please edit documentation in R/install.R
 \name{install_cuplyr}
 \alias{install_cuplyr}
-\title{Install cuplyr from source (deprecated)}
+\title{Install cuplyr from source (defunct)}
 \usage{
 install_cuplyr(
   method = c("auto", "pixi", "conda", "system"),
@@ -15,98 +15,22 @@ install_cuplyr(
 )
 }
 \arguments{
-\item{method}{How to obtain build dependencies:
-\describe{
-\item{\code{"auto"}}{Try methods in order: pixi, conda, system}
-\item{\code{"pixi"}}{Use pixi to manage a reproducible environment}
-\item{\code{"conda"}}{Use conda/mamba to install RAPIDS into a prefix}
-\item{\code{"system"}}{Assume CUDA and cuDF are already installed on the system}
-}}
-
-\item{repo}{GitHub repository URL or local path to cuplyr source.
-If \code{NULL}, assumes current directory is the cuplyr source tree.}
-
-\item{ref}{Git branch or tag to install. Only used when \code{repo} is a URL.}
-
-\item{conda_prefix}{Path for the conda environment when \code{method = "conda"}.
-Defaults to the active conda environment (unless it is \code{base}), then
-\code{"/opt/rapids"} on Colab and cloud GPUs, then
-\verb{~/.local/share/cuplyr/rapids} (or under \code{XDG_DATA_HOME}). An existing
-environment is added to, never replaced.}
-
-\item{configure_args}{Extra arguments passed to the binding's \code{./configure}
-(\code{inst/binding/configure}).}
-
-\item{dry_run}{If \code{TRUE}, print what would be done without executing.}
-
-\item{verbose}{If \code{TRUE}, print detailed progress.}
+\item{method, repo, ref, conda_prefix, configure_args, dry_run, verbose}{Ignored.}
 }
 \value{
-Invisibly returns \code{TRUE} on success.
+Does not return; always an error.
 }
 \description{
-\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}}
+\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#defunct}{\figure{lifecycle-defunct.svg}{options: alt='[Defunct]'}}}{\strong{[Defunct]}}
 
-\code{install_cuplyr()} is deprecated as of cuplyr 0.3.0 and will be removed in
-0.4.0. Install the package with \code{install.packages("cuplyr")} and then run
-\code{\link[=cuplyr_install]{cuplyr_install()}}, which downloads the GPU runtime and needs no compiler.
-To build the binding against your own RAPIDS, use
-\code{cuplyr_install(source = TRUE, prefix = ...)}; it replaces \code{method} and
-\code{configure_args} here. \code{repo} and \code{ref} have no counterpart: to get another
-version of cuplyr, install that version of the package (from GitHub, say)
-and run \code{cuplyr_install()}.
-}
-\details{
-It installs cuplyr by setting up build dependencies (if needed), building the
-GPU binding (\code{inst/binding}: \code{./configure} and \code{make}) and installing the
-package, which carries the binding as \code{binding/cuplyr.so}. Supports
-multiple methods for providing CUDA/cuDF dependencies.
-
-\subsection{Method details}{
-
-\strong{auto} (default): Tries methods in order of preference:
-\enumerate{
-\item If \code{pixi} is on PATH and the source tree has \code{pixi.toml}, use pixi
-\item If \code{mamba} or \code{conda} is on PATH, use conda
-\item If CUDA and cuDF are already available, use system
-}
-
-\strong{pixi}: Runs \verb{pixi run install} which handles everything.
-Requires \href{https://pixi.prefix.dev/}{pixi} to be installed.
-
-\strong{conda}: Installs RAPIDS 26.10 for CUDA 13, with the CUDA compiler and
-headers, into a conda environment, then configures and builds cuplyr
-against it. Requires \code{mamba} or \code{conda}.
-
-\strong{system}: Assumes \code{CUDA_HOME} and \code{CONDA_PREFIX}/\code{CUDF_HOME} are
-already set. Builds the binding in \code{inst/binding} (\code{./configure}, then
-\code{make}) and runs \verb{R CMD INSTALL .} directly.
-}
-
-\subsection{Pre-flight}{
-
-Before building, \code{install_cuplyr()} runs \code{\link[=check_deps]{check_deps()}} and reports
-any missing dependencies. With \code{method = "conda"}, missing RAPIDS
-packages are installed automatically.
-}
-}
-\examples{
-\dontrun{
-# Auto-detect best method
-install_cuplyr()
-
-# Use conda explicitly
-install_cuplyr(method = "conda")
-
-# System install (CUDA/cuDF already available)
-install_cuplyr(method = "system")
-
-# Preview what would happen
-install_cuplyr(dry_run = TRUE)
-
-# Install from GitHub
-install_cuplyr(repo = "https://github.com/bbtheo/cuplyr.git")
-}
+\code{install_cuplyr()} is defunct as of cuplyr 0.3.0: it stops with an error
+whatever its arguments, before it does anything. Install the package with
+\code{install.packages("cuplyr")} and then run \code{\link[=cuplyr_install]{cuplyr_install()}}, which
+downloads the GPU runtime and needs no compiler. To build the binding
+against your own RAPIDS, use \code{cuplyr_install(source = TRUE, prefix = ...)};
+it replaces \code{method} and \code{configure_args} here. \code{repo} and \code{ref} have no
+counterpart: to get another version of cuplyr, install that version of the
+package (from GitHub, say) and run \code{cuplyr_install()}.
 }
 \seealso{
 \code{\link[=cuplyr_install]{cuplyr_install()}} (the replacement), \code{\link[=check_deps]{check_deps()}} for dependency
