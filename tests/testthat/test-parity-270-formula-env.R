@@ -19,7 +19,8 @@
 #   column-free one gives dplyr's result (and its warnings).
 
 for (p270_fn in c("mutate", "filter", "group_by", "recode_values", "case_match",
-                  "replace_values", "case_when", "replace_when")) {
+                  "replace_values", "case_when", "replace_when", "across", "if_any",
+                  "cur_group_id")) {
   assign(p270_fn, getExportedValue("dplyr", p270_fn))
 }
 rm(p270_fn)
@@ -117,6 +118,8 @@ p270_same <- function(df, pipeline, error, native = FALSE) {
 p270_rule <- function(key) list(key ~ "hit")
 p270_rule1 <- function(key) key ~ "hit"
 p270_both <- function(key, val) list(key ~ val)
+p270_rule_free <- function() list(zz ~ "hit")
+p270_rule_free_rhs <- function(key) list(key ~ zz)
 
 test_that("recode_values() with a spliced formula reads the helper's variables", {
   skip_if_no_gpu()
@@ -296,5 +299,62 @@ test_that("replace_when() with a spliced formula gives dplyr's error or result",
   p270_same(df, function(d) mutate(d, y = replace_when(n, !!!const_cond(2))), error = TRUE)
   p270_same(df, function(d) mutate(d, y = replace_when(n, !!!const_cond(0))), error = TRUE)
   p270_same(df, function(d) mutate(d, y = replace_when(n, n > k ~ 0L)),
+            error = FALSE, native = TRUE)
+})
+
+test_that("a spliced formula naming a variable only the caller has is dplyr's error", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  rule_free <- p270_rule_free
+  rule_free_rhs <- p270_rule_free_rhs
+  # dplyr evaluates the sides in the helpers' environments (made at the top of
+  # this file), which have no `zz`
+  zz <- "b"
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!rule_free(), default = "miss")), error = TRUE)
+  p270_same(df, function(d) mutate(d, y = case_match(s, !!!rule_free(), .default = "miss")), error = TRUE)
+  p270_same(df, function(d) mutate(d, y = replace_values(s, !!!rule_free())), error = TRUE)
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!rule_free_rhs("b"), default = "miss")),
+            error = TRUE)
+})
+
+test_that("a spliced formula reading a column through .data is dplyr's", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  data_rhs <- function(key) list(key ~ .data$u)
+  p270_same(df, function(d) mutate(d, y = recode_values(s, !!!data_rhs("b"), default = "miss")),
+            error = TRUE)
+})
+
+test_that("a spliced formula keeps its environment inside across(), if_any() and beside cur_group_id()", {
+  skip_if_no_gpu()
+  df <- p270_df()
+  df$v <- c("b", "b", "a")
+  key <- "c"
+  p270_same(df, function(d) {
+    mutate(d, across(c(s, v), ~ recode_values(.x, !!!p270_rule("b"), default = "miss")))
+  }, error = FALSE, native = TRUE)
+  p270_same(df, function(d) {
+    mutate(d, across(c(s, v), function(col) replace_values(col, !!!p270_rule("b"))))
+  }, error = FALSE, native = TRUE)
+  p270_same(df, function(d) {
+    filter(d, if_any(c(s, v), ~ recode_values(.x, !!!p270_rule("b"), default = "miss") == "hit"))
+  }, error = FALSE, native = TRUE)
+  p270_same(df, function(d) {
+    mutate(d, id = cur_group_id(), y = recode_values(s, !!!p270_rule("b"), default = "miss"))
+  }, error = FALSE, native = TRUE)
+  p270_same(df, function(d) {
+    d |> group_by(g) |> mutate(id = cur_group_id(), y = replace_values(s, !!!p270_rule("b")))
+  }, error = FALSE, native = TRUE)
+  p270_same(df, function(d) {
+    d |> group_by(g) |> filter(cur_group_id() == 1L, recode_values(s, !!!p270_rule("b"), default = "miss") == "hit")
+  }, error = FALSE)
+  # case_when(): the helper's condition names a column, dplyr's error
+  above <- function(k) list(n > k ~ "hi")
+  k <- 0
+  p270_same(df, function(d) mutate(d, id = cur_group_id(), y = case_when(!!!above(2), .default = "lo")),
+            error = TRUE)
+  p270_same(df, function(d) mutate(d, across(s, ~ case_when(!!!above(2), .default = .x))), error = TRUE)
+  # a clause written in the lambda still sees `.x` and the columns
+  p270_same(df, function(d) mutate(d, across(c(s, v), ~ recode_values(.x, "b" ~ u, default = .x))),
             error = FALSE, native = TRUE)
 })

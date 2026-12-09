@@ -16,7 +16,8 @@
 # (a double column into an integer `x`) gives dplyr's value or error.
 
 for (p272_fn in c("mutate", "filter", "group_by", "lag", "lead", "na_if",
-                  "replace_when", "replace_values", "if_else")) {
+                  "replace_when", "replace_values", "if_else", "summarise", "transmute",
+                  "rowwise", "first")) {
   assign(p272_fn, getExportedValue("dplyr", p272_fn))
 }
 rm(p272_fn)
@@ -265,4 +266,26 @@ test_that("under cuplyr.fallback = 'error' a lossy cast reports like the other d
       expect_error(run(), class = "cuplyr_error_fallback")
     }
   }
+})
+
+test_that("a NaN constant (also negated) is cast as vctrs casts it", {
+  skip_if_no_gpu()
+  df <- data.frame(i = c(0L, 1L, 2L), l = c(TRUE, FALSE, TRUE))
+  # vctrs casts NaN into an integer or logical `x` as NA
+  p272_same(df, function(d) mutate(d, y = replace_values(l, TRUE ~ -NaN), z = is.na(y)), error = FALSE)
+  p272_same(df, function(d) mutate(d, y = replace_when(i, i > 0L ~ -NaN), z = is.na(y)), error = FALSE)
+  p272_same(df, function(d) mutate(d, y = na_if(l, -NaN)), error = FALSE)
+  p272_same(df, function(d) mutate(d, y = lag(i, default = -NaN), z = is.na(y)), error = FALSE)
+  p272_same(df, function(d) mutate(d, y = replace_values(l, TRUE ~ NaN), z = is.na(y)), error = FALSE)
+})
+
+test_that("a lossy cast is dplyr's error in transmute(), summarise() and on a rowwise table", {
+  skip_if_no_gpu()
+  df <- p272_df()
+  p272_same(df, function(d) transmute(d, y = lag(i, default = 0.5)), error = TRUE)
+  p272_same(df, function(d) transmute(d, y = na_if(i, 2.5)), error = TRUE)
+  p272_same(df, function(d) d |> group_by(g) |> summarise(y = na_if(first(i), 2.5)), error = TRUE)
+  p272_same(df, function(d) summarise(d, y = sum(replace_when(i, i > 1L ~ 2.5))), error = TRUE)
+  p272_same(df, function(d) d |> rowwise() |> mutate(y = na_if(i, 2.5)), error = TRUE)
+  p272_same(df, function(d) d |> rowwise() |> mutate(y = replace_values(l, TRUE ~ 5)), error = TRUE)
 })
