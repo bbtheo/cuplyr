@@ -23,8 +23,8 @@
 .cuplyr_volatile_prefix <- "#~>"
 
 # What each line of a source is to knitr: "begin" (a chunk's header, knitr's
-# Markdown chunk.begin pattern: a fence with braces, ```{r} or any other engine
-# such as ```{bash}, as for knitr), "body", "end" (its closing fence) or "text"
+# Markdown chunk.begin pattern: braces around an engine name, ```{r} or another
+# engine such as ```{bash}, as for knitr), "body", "end" (its closing fence) or "text"
 # (everything knitr passes through, static code blocks included).
 .cuplyr_source_roles <- function(lines) {
   pat <- knitr::all_patterns$md
@@ -129,7 +129,8 @@ cuplyr_vignette_checksum <- function(input) {
 # nothing else. So a prose line changed, added or deleted on one side only, or a
 # line changed inside a static block (its `#>` sample lines included), is found,
 # and the blank lines around a chunk don't matter. A source line holding inline
-# code stands for whatever the knit made of it. Every way to split the shipped
+# code stands for whatever the knit made of it: each inline expression matches
+# any text, so an edit right next to an inline value is not found. Every way to split the shipped
 # file is tried, so a static block in both files right after a chunk is matched
 # as text and not skipped as the chunk's output. Not found: a whole fenced block
 # that only the shipped file has (added there, or deleted from the source), with
@@ -228,7 +229,9 @@ cuplyr_vignette_checksum <- function(input) {
 # .cuplyr_first_text_difference()). Not supported: output that is not a fenced
 # block, which reads as lines added to the shipped file, so such a vignette is
 # stale right after a fresh knit: figures, `results = "asis"`, knitr::kable()
-# tables, htmlwidgets, and asis, css or js engine chunks (no vignette has any).
+# tables, and asis, css or js engine chunks; htmlwidgets fail the knit unless
+# webshot is installed, and are then a screenshot, a figure (no vignette has
+# any of these).
 cuplyr_vignettes_stale <- function(dir = "vignettes", names = NULL) {
   dir <- normalizePath(dir, mustWork = TRUE)
   found <- .cuplyr_vignette_sources(dir, names)
