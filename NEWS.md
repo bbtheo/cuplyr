@@ -103,8 +103,7 @@
   library directory so that libcudf's `$ORIGIN` runtime path found them in a
   pip-style layout; the binding now links those libraries itself and finds them
   through its own runtime path. Every error `configure` prints now goes to
-  stderr, where a terminal, a CI log or a script that separates the streams
-  shows errors (#280).
+  stderr (#280).
 * New article `vignette("installation")`: the requirements, `install.packages()`
   followed by `cuplyr_install()`, the cache and mirror settings, managing the
   runtime, the conda and source-build alternatives, and what each loader error

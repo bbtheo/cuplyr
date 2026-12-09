@@ -69,13 +69,14 @@ p280l_pip_prefix <- function(root, libdirs = c(librmm = "lib64", libkvikio = "li
 # Runs configure on a scratch copy of the binding's configure and template
 # (`edit` changes the template's lines) against `prefix`. Returns the status,
 # the standard error, and the generated Makevars' lines (NULL when none).
-p280l_configure <- function(prefix, tools, edit = identity) {
+p280l_configure <- function(prefix, tools, edit = identity, seed = NULL) {
   pkg <- withr::local_tempdir("p280l-pkg-", .local_envir = parent.frame())
   dir.create(file.path(pkg, "src"))
   bdir <- file.path(cuplyr_source_root(), "inst", "binding")
   file.copy(file.path(bdir, "configure"), pkg)
   template <- readLines(file.path(bdir, "src", "Makevars.in"), warn = FALSE)
   writeLines(edit(template), file.path(pkg, "src", "Makevars.in"))
+  if (!is.null(seed)) writeLines(seed, file.path(pkg, "src", "Makevars"))
   out <- withr::local_tempfile(fileext = ".out", .local_envir = parent.frame())
   err <- withr::local_tempfile(fileext = ".err", .local_envir = parent.frame())
   unset <- c("CUPLYR_WHEEL_PREFIX", "CUDF_HOME", "CUDA_HOME", "CONDA_PREFIX", "CUPLYR_FORCE_CUDA_STUBS",
@@ -132,7 +133,9 @@ test_that("a conda-style prefix is not affected by a template that has no ' -lcu
   prefix <- p280l_conda_prefix(root)
 
   # nothing needs adding, so nothing needs the anchor (tab: not ' -lcudf ')
-  res <- p280l_configure(prefix, p280l_toolchain(root), edit = function(x) sub(" -lcudf ", " -lcudf\t", x, fixed = TRUE))
+  # a Makevars left by an earlier configure run must be removed, not reused
+  res <- p280l_configure(prefix, p280l_toolchain(root), edit = function(x) sub(" -lcudf ", " -lcudf\t", x, fixed = TRUE),
+                         seed = "PKG_LIBS=stale")
   expect_identical(res$status, 0L, info = p280l_info(res))
 })
 
@@ -180,7 +183,9 @@ test_that("a template with no ' -lcudf ' fails on stderr, and leaves no Makevars
   root <- withr::local_tempdir("p280l-")
   prefix <- p280l_pip_prefix(root)
 
-  res <- p280l_configure(prefix, p280l_toolchain(root), edit = function(x) sub(" -lcudf ", " -lcudf\t", x, fixed = TRUE))
+  # a Makevars left by an earlier configure run must be removed, not reused
+  res <- p280l_configure(prefix, p280l_toolchain(root), edit = function(x) sub(" -lcudf ", " -lcudf\t", x, fixed = TRUE),
+                         seed = "PKG_LIBS=stale")
 
   expect_false(res$status == 0L, info = p280l_info(res))
   expect_true(any(grepl("^ERROR: .*-lcudf", res$stderr)), info = p280l_info(res))

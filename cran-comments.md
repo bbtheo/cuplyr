@@ -50,9 +50,8 @@ the R user cache, `tools::R_user_dir("cuplyr", "cache")` (or the directory in
 files. `cuplyr_cache_clean()` removes what no installed cuplyr uses.
 `cuplyr_install(source = TRUE, prefix = )` builds the binding from the sources
 in the package into the same cache and leaves the RAPIDS prefix it builds
-against untouched. Apart from files the user names (`write_parquet_gpu()`,
-`write_csv_gpu()` and the like), no other function writes outside the cache
-and the temporary directory, installs software or changes a system file. The
+against untouched. Apart from the file the user names in `write_parquet_gpu()`, no other
+function writes outside the cache and the temporary directory, installs software or changes a system file. The
 older helpers `install_cuplyr()`, `detect_environment()` and `diagnose_loader()`
 did (they renamed CUDA stub libraries, wrote the loader configuration under
 `/etc` and built and installed the package); they were never on CRAN and are
