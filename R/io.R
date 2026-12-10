@@ -997,9 +997,8 @@ scan_preview_table <- function(x, n) {
 
 # "5,000 x 2" the way pillar::dim_desc() writes a table's dimensions.
 dim_desc_n <- function(nrow, ncol) {
-  mark <- if (identical(getOption("OutDec"), ",")) "." else ","
-  paste0(if (is.na(nrow)) "??" else formatC(nrow, big.mark = mark, format = "d"),
-         if (cli::is_utf8_output()) " \u00d7 " else " x ", formatC(ncol, big.mark = mark, format = "d"))
+  paste0(if (is.na(nrow)) "??" else count_label(nrow),
+         if (cli::is_utf8_output()) " \u00d7 " else " x ", count_label(ncol))
 }
 
 # "parquet[a.parquet; cols=x,y]" for print.ast_node()/ast_to_string() (debugging
