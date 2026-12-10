@@ -175,6 +175,73 @@ test_that("rowwise, zero-row, zero-column, wide and lazy tables glimpse like the
                    p77g_glimpse(dplyr::group_by(dplyr::mutate(df, z = d * 2), f), width = 50))
 })
 
+test_that("NA, empty and duplicated column names glimpse as collect() names them", {
+  skip_if_no_gpu()
+  na <- data.frame(a = c(1.5, 2), b = 1:2)
+  names(na) <- c(NA, "b")
+  empty <- data.frame(a = c(1.5, 2), b = 1:2)
+  names(empty) <- c("", "b")
+  dup <- tibble::as_tibble(data.frame(a = c(1.5, 2), a = 1:2, check.names = FALSE),
+                           .name_repair = "minimal")
+  for (df in list(na, empty, dup)) {
+    x <- tbl_gpu(df, lazy = FALSE)
+    expect_identical(p77g_glimpse(x), p77g_glimpse(collect(x)), info = paste(names(df), collapse = "|"))
+  }
+})
+
+test_that("the Rows and Columns counts use pillar's big mark", {
+  skip_if_no_gpu()
+  many <- tibble::as_tibble(stats::setNames(as.list(seq_len(1001)), paste0("v", seq_len(1001))))
+  p77g_expect_same(tbl_gpu(many, lazy = FALSE), many, label = "1001 columns")
+  rows <- tibble::tibble(a = as.double(seq_len(12345)) + 0.5, g = rep(1:5, length.out = 12345))
+  p77g_expect_same(tbl_gpu(rows, lazy = FALSE), rows, label = "12345 rows")
+  p77g_expect_same(dplyr::group_by(tbl_gpu(rows, lazy = FALSE), a),
+                   dplyr::group_by(rows, a), label = "12345 groups")
+  local({
+    withr::local_options(OutDec = ",")
+    p77g_expect_same(tbl_gpu(rows, lazy = FALSE), rows, label = "OutDec")
+    p77g_expect_same(dplyr::group_by(tbl_gpu(rows, lazy = FALSE), a),
+                     dplyr::group_by(rows, a), label = "OutDec groups")
+  })
+})
+
+test_that("glimpse() of a .drop = FALSE table grouped by a factor transfers no row indices", {
+  skip_if_no_gpu()
+  n <- 20000L
+  big <- tibble::tibble(
+    f = factor(rep(c("a", "b"), n / 2), levels = c("a", "b", "c")),
+    x = as.double(seq_len(n))
+  )
+  x <- dplyr::group_by(tbl_gpu(big, lazy = FALSE), f, .drop = FALSE)
+  rows <- integer()
+  rows_of <- function(res) if (length(res) == 0L) 0L else max(lengths(res), 0L)
+  real_head <- cuplyr:::gpu_head
+  real_collect <- cuplyr:::gpu_collect
+  real_group_info <- cuplyr:::gpu_group_info
+  testthat::local_mocked_bindings(
+    gpu_head = function(...) {
+      res <- real_head(...)
+      rows <<- c(rows, rows_of(res))
+      res
+    },
+    gpu_collect = function(...) {
+      res <- real_collect(...)
+      rows <<- c(rows, rows_of(res))
+      res
+    },
+    gpu_group_info = function(...) {
+      res <- real_group_info(...)
+      rows <<- c(rows, rows_of(res[c("offsets", "perm")]))
+      res
+    },
+    .package = "cuplyr"
+  )
+  out <- p77g_glimpse(x, width = 60)
+  expect_true("Groups: f [3]" %in% out)
+  # the 20 preview rows and the (3) group keys at most
+  expect_lte(sum(rows), 23L)
+})
+
 test_that("integer64 columns glimpse like pillar's", {
   skip_if_no_gpu()
   skip_if_not_installed("bit64")

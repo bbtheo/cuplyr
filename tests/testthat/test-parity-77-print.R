@@ -50,7 +50,8 @@ p77_header <- function(tib, ...) {
 
 # pillar's glimpse body ("$ ..." lines) of `tib`, ungrouped.
 p77_glimpse_body <- function(tib, ...) {
-  out <- utils::capture.output(pillar::glimpse(tibble::as_tibble(dplyr::ungroup(tib)), ...))
+  tib <- tibble::as_tibble(dplyr::ungroup(tib), .name_repair = "minimal")
+  out <- utils::capture.output(pillar::glimpse(tib, ...))
   out[-(1:2)]
 }
 
@@ -106,6 +107,7 @@ p77_local_transfer_log <- function(env = parent.frame()) {
   real_head <- cuplyr:::gpu_head
   real_collect <- cuplyr:::gpu_collect
   real_slice <- cuplyr:::gpu_collect_slice
+  real_group_info <- cuplyr:::gpu_group_info
   testthat::local_mocked_bindings(
     gpu_head = function(...) {
       res <- real_head(...)
@@ -120,6 +122,12 @@ p77_local_transfer_log <- function(env = parent.frame()) {
     gpu_collect_slice = function(...) {
       res <- real_slice(...)
       log$rows <- c(log$rows, rows_of(res))
+      res
+    },
+    # the group data (keys pointer, offsets, row permutation)
+    gpu_group_info = function(...) {
+      res <- real_group_info(...)
+      log$rows <- c(log$rows, rows_of(res[c("offsets", "perm")]))
       res
     },
     .package = "cuplyr",
@@ -167,6 +175,46 @@ test_that("format() and print() transfer only the preview rows", {
   log$rows <- integer()
   format(dplyr::mutate(tbl_gpu(big, lazy = TRUE), c = a + 1))
   expect_lte(sum(log$rows), 10L)
+})
+
+test_that("printing a .drop = FALSE table grouped by a factor transfers no row indices", {
+  skip_if_no_gpu()
+  n <- 20000L
+  big <- tibble::tibble(
+    f = factor(rep(c("a", "b"), n / 2), levels = c("a", "b", "c")),
+    x = as.double(seq_len(n))
+  )
+  x <- dplyr::group_by(tbl_gpu(big, lazy = FALSE), f, .drop = FALSE)
+  log <- p77_local_transfer_log()
+  out <- p77_print(x)
+  expect_true(any(grepl("^# Groups:\\s+f \\[3\\]$", out)))
+  # the 10 preview rows and the (3) group keys at most
+  expect_lte(sum(log$rows), 13L)
+  log$rows <- integer()
+  out <- format(x)
+  expect_lte(sum(log$rows), 13L)
+})
+
+# NA and empty names come back from collect() as "" (#21): the preview shows
+# what collect() returns.
+p77_odd_names <- function() {
+  na <- data.frame(a = c(1.5, 2), b = 1:2)
+  names(na) <- c(NA, "b")
+  empty <- data.frame(a = c(1.5, 2), b = 1:2)
+  names(empty) <- c("", "b")
+  dup <- tibble::as_tibble(data.frame(a = c(1.5, 2), a = 1:2, check.names = FALSE),
+                           .name_repair = "minimal")
+  list(na = na, empty = empty, dup = dup)
+}
+
+test_that("NA, empty and duplicated column names print as collect() names them", {
+  skip_if_no_gpu()
+  for (nm in names(p77_odd_names())) {
+    df <- p77_odd_names()[[nm]]
+    x <- tbl_gpu(df, lazy = FALSE)
+    got <- tibble::as_tibble(collect(x), .name_repair = "minimal")
+    p77_expect_print(x, got, label = nm)
+  }
 })
 
 test_that("format() of a lazy table runs its plan once, as print() does, and keeps nothing", {
