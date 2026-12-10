@@ -138,6 +138,11 @@ test_that("an ungrouped literal fold that warns gives dplyr's warning, on the GP
   w72_check(df, function(s) mutate(s, y = x * sqrt(-1)), 1L, native = TRUE, at_verb = TRUE)
   w72_check(df, function(s) mutate(s, y = x * sqrt(qnorm(0.1))), 1L, native = TRUE, at_verb = TRUE)
   w72_check(df, function(s) filter(s, x > sqrt(-sign(1))), 1L, native = TRUE, at_verb = TRUE)
+  # an integer overflow between R values: one condition, naming the call as written
+  big <- .Machine$integer.max
+  w72_check(df, function(s) mutate(s, y = k + (big + 1L)), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) filter(s, k + (big + 1L) > 0L | k > 1L), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) mutate(s, y = k + (-big - 2L)), 1L, native = TRUE, at_verb = TRUE)
 })
 
 test_that("a literal fold that does not warn stays silent and native", {
@@ -225,6 +230,16 @@ test_that("group_by() and count() computed keys name their own verb", {
   w72_check(df, function(s) count(s, kk = x * qnorm(2)), 1L, at_verb = TRUE)
 })
 
+test_that("count(), add_count() and distinct() keys and weights name their own verb", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) count(s, kk = cumsum(x) * qnorm(2)), 1L, at_verb = TRUE)
+  w72_check(df, function(s) count(s, cumsum(x) * qnorm(2)), 1L, at_verb = TRUE)
+  w72_check(df, function(s) add_count(s, wt = x * qnorm(2)), 1L, at_verb = TRUE)
+  w72_check(df, function(s) distinct(s, kk = cumsum(x) * qnorm(2)), 1L, at_verb = TRUE)
+  w72_check(df, function(s) distinct(s, kk = x * qnorm(2)), 1L, at_verb = TRUE)
+})
+
 # -----------------------------------------------------------------------------
 # 3b, 3e. summarise() and reframe() warnings (re-checked: pinned)
 # -----------------------------------------------------------------------------
@@ -259,24 +274,16 @@ test_that("summarise()'s regrouping message is dplyr's", {
   expect_length(want$messages, 1L)
 })
 
-test_that("the regrouping message is said once when a lazy plan reruns or is printed", {
+test_that("the regrouping message is said once when a lazy plan is printed and collected", {
   skip_if_no_gpu()
   withr::local_options(dplyr.summarise.inform = TRUE)
-  big <- .Machine$integer.max
-  df <- tibble::tibble(g1 = c(1, 1, 2), g2 = c(1, 1, 2), v = c(big, 1L, 1L))
-  pipeline <- function(s) group_by(s, g1, g2) |> summarise(m = max(cumsum(v)))
-  stray <- utils::capture.output(
-    # (the cumsum overflow warning is a documented difference: messages only)
-    w72_check(df, pipeline, warnings = FALSE),
-    type = "message"
-  )
-  expect_identical(stray, character())
-
+  df <- tibble::tibble(g1 = c(1, 1, 2), g2 = c(1, 1, 2), x = c(1, 2, 3))
+  pipeline <- function(s) group_by(s, g1, g2) |> summarise(m = max(x))
   want <- w72_run(function() pipeline(df))
-  lz <- tbl_gpu(df, lazy = TRUE)
+  expect_length(want$messages, 1L)
   stray <- utils::capture.output({
     got <- w72_run(function() {
-      p <- pipeline(lz)
+      p <- pipeline(tbl_gpu(df, lazy = TRUE))
       utils::capture.output(print(p))
       collect(p)
       collect(p)
@@ -284,6 +291,21 @@ test_that("the regrouping message is said once when a lazy plan reruns or is pri
   }, type = "message")
   expect_identical(stray, character())
   expect_identical(w72_msgs(got$messages), w72_msgs(want$messages))
+})
+
+test_that("the regrouping message is said once when summarise() reruns on the CPU", {
+  skip_if_no_gpu()
+  withr::local_options(dplyr.summarise.inform = TRUE)
+  big <- .Machine$integer.max
+  # sum(i) leaves the integer range in group (1, 1): R gives a double there,
+  # which the GPU attempt can't, so dplyr reruns the call (F42)
+  df <- tibble::tibble(g1 = c(1L, 1L, 2L), g2 = c(1L, 1L, 2L), i = c(big, 1L, 1L))
+  stray <- utils::capture.output(
+    want <- w72_check(df, function(s) group_by(s, g1, g2) |> summarise(a = mean(i * sum(i))), 0L),
+    type = "message"
+  )
+  expect_identical(stray, character())
+  expect_length(want$messages, 1L)
 })
 
 # -----------------------------------------------------------------------------
@@ -326,6 +348,41 @@ test_that("a lazy plan built again is a new plan and warns again", {
     collect(tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L))
   })
   expect_identical(w72_msgs(got$warnings), rep("NAs produced by integer overflow", 2L))
+})
+
+test_that("a lazy step's warning survives a summarise() that reruns on the CPU", {
+  skip_if_no_gpu()
+  big <- .Machine$integer.max
+  df <- tibble::tibble(g = c(1L, 1L, 2L), a = c(big, 1L, 1L), i = c(big, 1L, 1L))
+  pipeline <- function(s) mutate(s, b = a + 1L) |> group_by(g) |> summarise(m = mean(i * sum(i)), s = sum(b))
+  # (sum(i) leaves the integer range in group 1: R gives a double, which the
+  # GPU attempt can't, so the summarise() reruns in dplyr, F42)
+  want <- w72_run(function() pipeline(df))
+  expect_length(want$warnings, 1L)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- w72_run(function() pipeline(tbl_gpu(df, lazy = lazy)))
+    # the overflow of the mutate() step: base R's plain warning (documented),
+    # once
+    expect_identical(w72_msgs(got$warnings), "NAs produced by integer overflow")
+    expect_equal(w72_values(got$value), w72_values(want$value))
+  }
+})
+
+test_that("a lazy join that warned does not keep its GPU tables alive", {
+  skip_if_no_gpu()
+  big <- .Machine$integer.max
+  run <- function() {
+    x <- tbl_gpu(tibble::tibble(k = 1:3, a = c(big, 1L, 1L)), lazy = TRUE)
+    y <- tbl_gpu(tibble::tibble(k = 1:3, b = 4:6), lazy = TRUE)
+    refs <- list(rlang::new_weakref(x$ptr), rlang::new_weakref(y$ptr))
+    out <- suppressWarnings(collect(mutate(left_join(x, y, by = "k"), c = a + 1L)))
+    expect_identical(out$c, c(NA, 2L, 2L))
+    refs
+  }
+  refs <- run()
+  invisible(gc())
+  expect_null(rlang::wref_key(refs[[1L]]))
+  expect_null(rlang::wref_key(refs[[2L]]))
 })
 
 test_that("integer overflow on the GPU: base R's warning once per call (documented)", {
