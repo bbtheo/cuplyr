@@ -306,6 +306,20 @@
 #'     extended-precision result can differ in the last bit. Any other
 #'     exponent, and a computed one, uses the GPU's `pow()`, whose last bit
 #'     can differ from R's.
+#'   \item `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` are computed as
+#'     `log(x) / log(base)`, a deliberate choice for speed over the last bit.
+#'     The result can differ from base R's by a few units in the last place
+#'     (a relative difference below 1e-15). R calls the C library's `log10()`
+#'     and `log2()`, which are exact at exact powers, so on the GPU
+#'     `log10(1000) == 3` can be `FALSE`, and `floor()` or `ceiling()` of the
+#'     result can be one off at an exact power, in either direction:
+#'     `floor(log10(x))` is one too low at 1000 and `ceiling(log10(x))` one
+#'     too high at 0.1, and likewise `floor(log2(x))` and `ceiling(log2(x))`
+#'     at some powers of two. Where `x` is known to be an exact power, write
+#'     `round(log10(x))` or `round(log2(x))`. Write `dplyr::near(log10(x), 3)`
+#'     instead of `log10(x) == 3`. To count the digits of a positive whole
+#'     number of up to 11 digits, write `floor(log10(x) + 1e-12) + 1` (it is
+#'     right for every power of ten too).
 #'   \item `+`, `-`, `*`, `%%`, `%/%` keep integers: the result is an
 #'     integer when every input column and R literal involved is integer
 #'     or logical (`TRUE + TRUE` is `2L`, as in R). Like R, an

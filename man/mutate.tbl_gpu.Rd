@@ -331,6 +331,20 @@ value of a literal exponent of 0, 1 or 2 equals R's. \code{x^0.5} is
 extended-precision result can differ in the last bit. Any other
 exponent, and a computed one, uses the GPU's \code{pow()}, whose last bit
 can differ from R's.
+\item \code{log10()}, \code{log2()}, \code{log(x, 10)} and \code{log(x, 2)} are computed as
+\code{log(x) / log(base)}, a deliberate choice for speed over the last bit.
+The result can differ from base R's by a few units in the last place
+(a relative difference below 1e-15). R calls the C library's \code{log10()}
+and \code{log2()}, which are exact at exact powers, so on the GPU
+\code{log10(1000) == 3} can be \code{FALSE}, and \code{floor()} or \code{ceiling()} of the
+result can be one off at an exact power, in either direction:
+\code{floor(log10(x))} is one too low at 1000 and \code{ceiling(log10(x))} one
+too high at 0.1, and likewise \code{floor(log2(x))} and \code{ceiling(log2(x))}
+at some powers of two. Where \code{x} is known to be an exact power, write
+\code{round(log10(x))} or \code{round(log2(x))}. Write \code{dplyr::near(log10(x), 3)}
+instead of \code{log10(x) == 3}. To count the digits of a positive whole
+number of up to 11 digits, write \code{floor(log10(x) + 1e-12) + 1} (it is
+right for every power of ten too).
 \item \code{+}, \code{-}, \code{*}, \code{\%\%}, \code{\%/\%} keep integers: the result is an
 integer when every input column and R literal involved is integer
 or logical (\code{TRUE + TRUE} is \code{2L}, as in R). Like R, an
