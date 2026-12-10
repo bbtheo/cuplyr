@@ -543,3 +543,37 @@ test_that("eager tables are unchanged: each verb runs where it is written", {
     expect_same_as_dplyr(df15, pipe)
   }
 })
+
+# -----------------------------------------------------------------------------
+# Guards (review of round 1): every predicate of one filter() sees the same rows
+# -----------------------------------------------------------------------------
+
+test_that("a key predicate stays with a sibling that warns by its rows (summarise)", {
+  skip_if_no_gpu()
+  a <- tibble::tibble(g = c(1L, 1L, 2L), x = c(1, 2, 3))
+  pipe <- function(d) d |> group_by(g) |> summarise(n = n()) |> filter(g > 1L, n * 1500000000L > 0L)
+  want <- warnings_of(pipe(a))
+  got <- warnings_of(collect(pipe(tbl_gpu(a, lazy = TRUE))))
+  expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
+  expect_true(any(grepl("integer overflow", want$warnings)))
+  expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
+})
+
+test_that("a filter split over a mutate keeps a sibling that warns by its rows", {
+  skip_if_no_gpu()
+  b <- tibble::tibble(x = c(1, 2), y = c(2000000000L, 1L))
+  pipe <- function(d) d |> mutate(z = abs(y)) |> filter(x > 1, z * 2L > 0L)
+  want <- warnings_of(pipe(b))
+  got <- warnings_of(collect(pipe(tbl_gpu(b, lazy = TRUE))))
+  expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
+  expect_true(any(grepl("integer overflow", want$warnings)))
+  expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
+})
+
+test_that("quantile() over a group with NA errors even when the filter drops that group", {
+  skip_if_no_gpu()
+  q <- tibble::tibble(g = c(1L, 2L, 2L), x = c(1, NA, 3))
+  pipe <- function(d) d |> group_by(g) |> summarise(q = quantile(x, 0.5)) |> filter(g != 2L)
+  expect_error(pipe(q), "missing values")
+  expect_error(collect(pipe(tbl_gpu(q, lazy = TRUE))), "missing values")
+})
