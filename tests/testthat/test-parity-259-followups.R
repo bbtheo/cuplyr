@@ -198,17 +198,24 @@ test_that("binding_under_test() in this session names the binding it runs on", {
 # --- item 1: the upload loop without LTO ---------------------------------------------------
 
 test_that("UploadSink::append() and put() are forced inline, for builds without LTO", {
-  # The development build links with LTO, which inlines them into the per-string
-  # upload loop. The downloaded binding can't use LTO (it would lose the RMM
-  # symbol the managed loader shares with libcudf), and at -O2 GCC leaves them as
-  # calls: about 6% of an upload. The perf gate runs the LTO build, so it can't
-  # see this; the source has to say it.
+  # The development build links with LTO, which inlines append() into the
+  # per-string upload loop. The downloaded binding can't use LTO (it would lose
+  # the RMM symbol the managed loader shares with libcudf), and at -O2 GCC 14 and
+  # 16 leave append() out of line, a call for every string: about 5% of a
+  # 1e7-row upload. put() is inlined today and is forced too, so that stays true.
+  # The perf gate runs the LTO build, so it can't see this; the source has to say it.
   lines <- p259_read("inst", "binding", "src", "transfer_staging.hpp")
   for (fn in c("void append(const void* p, size_t len)", "void put(T v)")) {
     at <- grep(fn, lines, fixed = TRUE)
     expect_length(at, 1L)
     if (length(at) != 1L) next
     expect_match(lines[[at]], "always_inline", ignore.case = TRUE, info = fn)
+  }
+  # a macro on those lines must expand to the attribute (under GCC and clang),
+  # not only to a plain `inline`
+  macro <- grep("^\\s*#\\s*define\\s+\\w*ALWAYS_INLINE", lines, ignore.case = TRUE, value = TRUE)
+  if (length(macro) > 0L) {
+    expect_true(any(grepl("__attribute__((always_inline))", macro, fixed = TRUE)), info = macro)
   }
 })
 
