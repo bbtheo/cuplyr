@@ -479,7 +479,8 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   evaluated_free <- !rowwise
   errored <- NA_integer_
   # (#72: a fold of the loops below that warns is recorded for the verb's one
-  # condition, R/fold-warn.R: `i` indexes `dots`, `origin` the user's)
+  # condition, R/fold-warn.R, which reads `i` (the dot of `dots`) and `origin`
+  # (the user's dot of each) by name from this frame; no `provenance` here)
   fold_warn_arm(environment())
   for (i in seq_along(dots)) {
     if (evaluated_free && filter_dot_is_column_free(dots[[i]], schema)) {
@@ -1012,7 +1013,7 @@ filter_cpu_fallback <- function(.data, dots, by_quo, .preserve = FALSE, compleme
   verb <- if (complement) "filter_out" else "filter"
   fn <- if (complement) dplyr::filter_out else dplyr::filter
   # (#72: the fold warnings of the dots whose value is inlined below stay)
-  fold_warn_keep(Filter(function(r) is.logical(r$value), .subset2(inline, "consts")))
+  fold_warn_keep(Filter(function(r) filter_inlinable_value(r$value), .subset2(inline, "consts")))
   gpu_fallback(verb, .data, function(tbl) {
     # Inlined here, where the row count is known
     dots <- filter_inline_evaluated(dots, inline, nrow(tbl))
@@ -1164,7 +1165,7 @@ filter_inline_evaluated <- function(dots, inline, n) {
     }
     value <- inline$consts[[as.character(idx)]]$value
     size <- NA_integer_
-    if (is.logical(value) && is.null(dim(value))) {
+    if (filter_inlinable_value(value)) {
       size <- tryCatch(vctrs::vec_size(value), error = function(e) NA_integer_)
     }
     if (!size %in% c(1L, n)) {
@@ -1173,6 +1174,14 @@ filter_inline_evaluated <- function(dots, inline, n) {
     dots[[d]] <- rlang::new_quosure(value, rlang::quo_get_env(dots[[d]]))
   }
   dots
+}
+
+# Internal: TRUE iff a recorded value is one filter_inline_evaluated() may inline
+# (a logical without dim; its size is judged against the row count there). The
+# warnings of a fold whose value is inlined stay (fold_warn_keep()).
+# @keywords internal
+filter_inlinable_value <- function(value) {
+  is.logical(value) && is.null(dim(value))
 }
 
 # Internal: TRUE iff a (non-window, non-constant) dot's IR is not a logical

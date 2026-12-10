@@ -646,8 +646,14 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   # (`tbl`: the table to run on; the empty-group path hands over the pending
   # ops it has already computed. A post step that failed on the real result
   # left its own reason, #22.)
+  # (#72: every call of it comes after the verb's regrouping message, which
+  # resolve_summarise_groups() gives before the GPU attempt, or has none to
+  # give (`.by`): dplyr's own run with the same grouping would say it a second
+  # time, so it is silent)
   cpu <- function(tbl = .data, reason = .subset2(.subset2(post, "why"), "reason") %||%
                     "an integer sum() inside an aggregation overflowed in some group; dplyr widens only those.") {
+    old <- options(dplyr.summarise.inform = FALSE)
+    on.exit(options(old), add = TRUE)
     gpu_fallback("summarise", tbl, function(tbl) {
       # (the bare name: dplyr's warnings name the call as written, F124)
       summarise(.data = tbl, !!!orig_dots, .groups = .groups, .by = !!by_quo)
@@ -660,15 +666,8 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   # groups, see summarise_wants_empty_groups(), is computed first and takes the
   # eager route), each as the condition `cuplyr_summarise_rerun`. The GPU
   # attempt's warnings are dropped then: dplyr raises its own.
-  # (#72: the verb gave its regrouping message before the attempt, and dplyr's
-  # own rerun, with the same grouping, would give it a second time: silent)
-  cpu_rerun <- function() {
-    old <- options(dplyr.summarise.inform = FALSE)
-    on.exit(options(old), add = TRUE)
-    cpu()
-  }
   gpu_or_cpu <- function(attempt) {
-    retry_on_sum_overflow(attempt, cpu_rerun, class = "cuplyr_summarise_rerun")
+    retry_on_sum_overflow(attempt, function() cpu(), class = "cuplyr_summarise_rerun")
   }
 
   if (by_given) {
@@ -696,7 +695,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   retry_on_sum_overflow(function() {
     res <- summarise_core(.data, dots, retained_groups, simple_aggs = simple_aggs, ir_cache = ir_cache)
     if (is.null(post)) res else summarise_post_apply(res, post)
-  }, cpu_rerun, class = "cuplyr_summarise_rerun")
+  }, function() cpu(), class = "cuplyr_summarise_rerun")
 }
 
 # Internal (F53): TRUE iff some dot is a reducer call (`sum(1L)`, `max(th)`)
@@ -1223,8 +1222,40 @@ summarise_should_inform <- function(caller_env) {
 # R/utils.R there: cli::format_inline() of each bullet, then rlang::inform()), so
 # the text, the line wrapping and the class (`rlang_message`) are dplyr's. The
 # names `old` and `new` are what its bullets read.
+#
+# Formatting it takes cli and rlang about 15 ms, ten times a grouped summarise()
+# of a small table, and it is said on the default console path of every
+# summarise() over two or more groups. So the text is built once per
+# (old groups, new groups) and per state of cli that shapes it (console width,
+# colours, UTF-8, hyperlinks), and said by rlang::inform() as a ready string
+# (`use_cli_format = FALSE`: the same class and conditionMessage(), the same
+# file and verbosity rules, none of the formatting).
 # @keywords internal
 inform_regrouped_output <- function(old_groups, new_groups) {
+  key <- paste(c(length(old_groups), old_groups, new_groups, cli::console_width(),
+                 cli::num_ansi_colors(), cli::is_utf8_output(),
+                 unlist(cli::ansi_hyperlink_types())), collapse = "\r")
+  text <- .regroup_text[[key]]
+  if (is.null(text)) {
+    text <- regroup_message_text(old_groups, new_groups)
+    if (is.null(text)) {
+      return(invisible(NULL))
+    }
+    # (a handful of groupings a session summarises by; the few more are rebuilt)
+    if (length(.regroup_text) >= 64L) {
+      rm(list = ls(.regroup_text, all.names = TRUE), envir = .regroup_text)
+    }
+    .regroup_text[[key]] <- text
+  }
+  rlang::inform(text, use_cli_format = FALSE)
+}
+
+.regroup_text <- new.env(parent = emptyenv())
+
+# The text rlang::inform() of dplyr's message gives (conditionMessage()), or NULL
+# when rlang is not saying messages (`rlib_message_verbosity = "quiet"`).
+# @keywords internal
+regroup_message_text <- function(old_groups, new_groups) {
   old <- old_groups
   new <- new_groups
   # Only shown for more than one grouping variable (resolve_summarise_groups()).
@@ -1236,9 +1267,13 @@ inform_regrouped_output <- function(old_groups, new_groups) {
     i = "Use {.code summarise(.groups = \"drop_last\")} to silence this message.",
     i = "Use {.code summarise(.by = {by})} for {.topic [per-operation grouping](dplyr::dplyr_by)} instead."
   )
-  rlang::inform(vapply(bullets, function(x) {
-    cli::format_inline(x, .envir = environment(), collapse = TRUE, keep_whitespace = TRUE)
-  }, character(1)))
+  cnd <- tryCatch(
+    rlang::inform(vapply(bullets, function(x) {
+      cli::format_inline(x, .envir = environment(), collapse = TRUE, keep_whitespace = TRUE)
+    }, character(1))),
+    message = function(m) m
+  )
+  if (inherits(cnd, "condition")) conditionMessage(cnd)
 }
 
 # Internal: L1 pre-pass (Phase 11) -- TRUE iff every dot in `dots` (already

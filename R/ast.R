@@ -16,11 +16,13 @@
 #' @return An ast_node object
 #' @keywords internal
 ast_node <- function(type, ..., input = NULL) {
-  node <- list(
-    type = type,
-    input = input,
-    ...
-  )
+  # (#72: a node that can be the root of a plan carries the cell its warnings are
+  # counted in, plan_warnings_once(); a bare table's source never is)
+  node <- if (identical(type, "source")) {
+    list(type = type, input = input, ...)
+  } else {
+    list(type = type, input = input, ..., warned = new.env(parent = emptyenv()))
+  }
   # (the class vectors of the node types the verbs build on every call are
   # kept ready; any other type builds its own)
   class(node) <- ast_node_classes[[type]] %||% c(paste0("ast_", type), "ast_node")
@@ -60,7 +62,11 @@ ast_source <- function(schema, source_ptr = NULL, scan = NULL, origin = NULL, sh
   # (R/io.R); the field exists only on such a node. So does `origin` (#10), on a
   # source that is the result of a CPU step.
   node <- ast_node("source", schema = schema, source_ptr = source_ptr, input = NULL)
-  if (!is.null(scan)) node$scan <- scan
+  if (!is.null(scan)) {
+    node$scan <- scan
+    # (a scan is a plan of its own: a lazy table that is only a scan, #72)
+    node$warned <- new.env(parent = emptyenv())
+  }
   if (!is.null(origin)) node$origin <- origin
   if (!is.null(shared)) node$shared <- shared
   node

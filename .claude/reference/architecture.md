@@ -1347,6 +1347,35 @@ eager path has nothing to share. A plan with no join node pays one walk of its
   operations and `rows_*()` with the same table on both sides run it twice.
   NEWS says so.
 
+### Warnings: folded values and lazy plans (#72)
+dplyr signals ONE condition per verb call ("There was 1 warning in `mutate()`.",
+"In argument:", "Caused by warning in `f()`:"). Two mechanisms give that here:
+- **Folds in R** (`R/fold-warn.R`). The parser evaluates a column-free call once
+  at parse time (`ir_fold_eval()`, `ir_eval_pure_op()`); in an ungrouped call
+  that is dplyr's own evaluation, so a plain warning it raises is recorded with
+  the dot it came from (`fold_warn_record()`: it reads `i`, and `provenance` or
+  `origin`, by name from the frame of the loop armed with `fold_warn_arm()`) and
+  muffled, and the verb signals dplyr's condition when its native route
+  succeeded (`fold_warn_signal()`, the text built by `dplyr_warning_signal()`
+  in `R/minmax-warn.R`). A call that goes to the CPU drops what it collected
+  (`gpu_fallback()`), except the dots whose value the rerun inlines. A screened
+  call (grouped, `.by`, rowwise, `summarise()`) never records: the fold gives
+  the call up for dplyr's per-group warning. A verb that computes its keys or
+  weight with an inner `mutate()` gives that call a sink of its own and signals
+  under its own name (`group_by()`, `count()`, `add_count()`, `distinct()`).
+- **A plan that runs more than once** warns once. Every non-source AST node
+  carries `$warned`, an environment (a scan's source too): the cell of the plan
+  that node is the root of. `compute_plan()` counts the warnings a run raises in
+  the root's cell and mutes those an earlier run of the same root already raised
+  (`plan_warnings_once()`, R/compute.R). The cell lives and dies with the plan
+  (no registry), and a copy of the root that rewrites its input keeps it. A plan
+  built on top (a new step) is a new root and warns again. An attempt whose
+  warnings are dropped (`retry_on_sum_overflow()`) takes back what it wrote to
+  the cells (`plan_journal_*()`), so the CPU rerun can raise them.
+- **Not covered**: GPU-detected warnings (integer overflow, `cumsum()`) are
+  base R's plain warning without dplyr's argument/group lines; GPU math gives
+  NaN with no "NaNs produced" (the maintainers' decision: no scan of the data).
+
 ### Schemas of lazy plans (F68a)
 Recording a lazy verb and running a plan are linear in the plan's depth, so a
 pipeline of any length costs the same per verb:

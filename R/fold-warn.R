@@ -27,7 +27,14 @@
 #
 # group_by() builds its computed keys with an inner mutate() call: it hands the
 # inner call its own sink (fold_warn_delegate()), signals from there, and names
-# itself.
+# itself. count(), add_count() and distinct() do the same for the keys a window
+# or aggregate makes it compute that way, and add_count() for the weight's
+# mutate() (fold_warn_inner_begin()/_end()).
+#
+# What the collector reads from the frame a loop arms it with (fold_warn_arm()):
+# `i`, the index of the dot the loop is on, and either `provenance` (mutate()'s
+# and transmute()'s parse: `$origin` maps an across()-expanded dot to the user's)
+# or `origin` (filter()), or neither (count(), distinct(): `i` is the user's dot).
 #
 # Nothing here runs when nothing warns but the open/arm/signal calls of a verb.
 
@@ -71,6 +78,42 @@ fold_warn_new_sink <- function() {
 # @keywords internal
 fold_warn_delegate <- function(sink) {
   fold_state$delegate <- sink
+  invisible(NULL)
+}
+
+# A verb that computes its keys (or a weight) with an inner mutate() takes that
+# call's folds as its own: the inner call reports into a sink of its own
+# (fold_warn_inner_begin()), and the verb moves what it collected into its sink
+# (fold_warn_inner_end()), where each is the user's dot it came from, so the verb
+# signals one condition under its own name with the user's labels. Returns the
+# inner sink, NULL when this call reports no folds. The caller ends it with
+# `on.exit(fold_warn_delegate(NULL))`: the inner call that never opens a collector
+# leaves the hand-over pending.
+# @keywords internal
+fold_warn_inner_begin <- function() {
+  if (is.null(fallback_reasons$cur$fold)) {
+    return(NULL)
+  }
+  sink <- fold_warn_new_sink()
+  fold_warn_delegate(sink)
+  sink
+}
+
+# `at` maps the inner call's dot index to the verb's (`which(computed)` for the
+# computed keys among the verb's dots), or is NULL when the verb signals from the
+# inner sink itself (add_count()'s weight): the sink is returned then.
+# @keywords internal
+fold_warn_inner_end <- function(inner, at = NULL) {
+  fold_warn_delegate(NULL)
+  if (is.null(inner) || is.null(at)) {
+    return(inner)
+  }
+  sink <- fallback_reasons$cur$fold
+  for (it in inner$items) {
+    it$dot <- if (is.na(it$dot) || it$dot > length(at)) NA_integer_ else at[[it$dot]]
+    it$i <- NA_integer_
+    sink$items[[length(sink$items) + 1L]] <- it
+  }
   invisible(NULL)
 }
 

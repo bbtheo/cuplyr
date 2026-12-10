@@ -1274,13 +1274,18 @@ resolve_by <- function(.data, by_quo, arg_name = ".by", call = rlang::caller_env
 # if one does. The attempt's warnings are held back: they're re-raised when the
 # attempt succeeds and dropped when it overflows, since the rerun raises its
 # own (`mutate(s = sum(x + 1L))` would otherwise warn twice), except a notice
-# about an invalid option, which is only said once. `class` names the
-# condition to catch (summarise() uses its own, see
+# about an invalid option, which is only said once; what a lazy plan's count of
+# warnings took from the attempt (plan_warnings_once()) is taken back with them.
+# `class` names the condition to catch (summarise() uses its own, see
 # resolve_deferred_agg_windows() and resolve_agg_window_arg()).
 # @keywords internal
 retry_on_sum_overflow <- function(attempt, on_overflow, class = "cuplyr_error_sum_overflow") {
   held <- list()
   on.exit(if (length(held)) opt_reraise(held), add = TRUE)
+  # (#72: a lazy plan the attempt ran has told its warnings to its count cell;
+  # if they are dropped, the rerun must be able to raise them: the journal)
+  mark <- plan_journal_open()
+  on.exit(plan_journal_close(), add = TRUE)
   overflowed <- FALSE
   on_class <- function(e) {
     overflowed <<- TRUE
@@ -1316,6 +1321,7 @@ retry_on_sum_overflow <- function(attempt, on_overflow, class = "cuplyr_error_su
     ))
   }
   if (overflowed) {
+    plan_journal_undo(mark)
     # (an invalid-option warning is said once per session: not one to lose)
     held <- Filter(function(w) inherits(w, "cuplyr_warning_invalid_option"), held)
     return(on_overflow())

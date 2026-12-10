@@ -139,9 +139,12 @@ resolve_grouping_dots <- function(.data, dots, call = rlang::caller_env(),
   any_window <- FALSE
 
   # (#72: a key's fold that warns is recorded for the verb's one condition,
-  # R/fold-warn.R; a key the user did not name is shown without a name)
+  # R/fold-warn.R; a key the user did not name is shown without a name. The
+  # collector reads `i` (and no `provenance` or `origin`) from this frame, and is
+  # disarmed on every way out)
   fold_warn_dots(dots, labels = user_names)
   fold_warn_arm(environment())
+  on.exit(fold_warn_disarm(), add = TRUE)
   for (i in seq_along(dots)) {
     new_name <- names(dots)[i]
     expr <- dots[[i]]
@@ -183,9 +186,10 @@ resolve_grouping_dots <- function(.data, dots, call = rlang::caller_env(),
   if (any_window) {
     # As distinct(): a window or aggregate key is computed by mutate() over
     # the whole table, grouped or not (#29)
-    # (#72: that mutate() folds the keys again and reports its own)
+    # (#72: that mutate() folds the keys again: its folds replace this loop's,
+    # and are the verb's, named by the user's labels)
     fold_warn_drop()
-    result <- mutate_keys_ungrouped(.data, dots[computed], notice_verb)
+    result <- mutate_keys_ungrouped(.data, dots[computed], notice_verb, at = which(computed))
     if (is.null(result)) {
       fallback_dot_failed(NA_integer_, "the computed grouping columns could not be built on the GPU.")
       return(NULL)
@@ -325,14 +329,20 @@ expr_has_minmax_na_rm <- function(x) {
 # Same pattern as group_by()'s computed dots. A CPU fallback of the inner
 # mutate() reports as `verb`.
 #
+# (#72: the warnings its folds raise are the verb's, not mutate()'s: the keys'
+# folds go to the verb's collector as the dots `at` of the verb's, R/fold-warn.R)
+# @param at the verb's dot index of each of `comp_dots`
 # @return The table with the key columns, or `NULL` when mutate() did not
 #   return a tbl_gpu (the caller falls back whole)
 # @keywords internal
-mutate_keys_ungrouped <- function(.data, comp_dots, verb) {
+mutate_keys_ungrouped <- function(.data, comp_dots, verb, at = seq_along(comp_dots)) {
   prev_as <- fallback_notice_as(verb, paste(vapply(comp_dots, notice_expr_text, character(1)),
                                             collapse = ", "))
   on.exit(fallback_notice_restore(prev_as), add = TRUE)
+  inner <- fold_warn_inner_begin()
+  on.exit(fold_warn_delegate(NULL), add = TRUE)
   out <- dplyr::mutate(dplyr::ungroup(.data), !!!comp_dots)
+  fold_warn_inner_end(inner, at)
   if (!is_tbl_gpu(out)) {
     return(NULL)
   }
@@ -751,7 +761,16 @@ add_count.tbl_gpu <- function(x, ..., wt = NULL, sort = FALSE, name = NULL, .dro
     on.exit(fallback_notice_restore(prev_as), add = TRUE)
   }
 
+  # (#72: dplyr's add_tally() evaluates `wt` in this mutate() and the warning it
+  # raises names add_count(): the mutate() reports into a sink of its own, which
+  # is signalled here, named add_count())
+  inner <- fold_warn_inner_begin()
+  on.exit(fold_warn_delegate(NULL), add = TRUE)
   result <- dplyr::mutate(grouped, !!agg_name := !!agg_call)
+  inner <- fold_warn_inner_end(inner)
+  if (!is.null(inner)) {
+    fold_warn_signal_sink(inner, "add_count", sys.nframe())
+  }
 
   if (isTRUE(sort)) {
     result <- dplyr::arrange(result, dplyr::desc(!!rlang::sym(agg_name)))

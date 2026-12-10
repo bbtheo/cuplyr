@@ -2091,7 +2091,7 @@ ir_parse_expr <- function(expr, env, schema, allow_vector = FALSE) {
       # reaches the evaluator. (ir_fold_literal_call() declines a call with a
       # non-literal argument, so only an all-literal call asks.)
       if (all_lit) {
-        folded <- ir_fold_literal_call(canonical, parsed_args)
+        folded <- ir_fold_literal_call(canonical, parsed_args, expr)
         if (inherits(folded, "cuplyr_fold_declined")) {
           fallback_cause(ir_fold_declined_text)
           return(NULL)
@@ -2197,11 +2197,14 @@ ir_lit_r_value <- function(node) {
 # warning declines (`declined = TRUE`: dplyr evaluates it per group and reports
 # the warning). In an ungrouped call of a verb that reports its folds
 # (`collect`: only the parser's own fold, not a read of a constant) the warning
-# goes to its collector as a warning of `op(<values>)`, the call dplyr would
-# name (`sqrt()`), and the op is not folded: the GPU computes it. Elsewhere a
-# warning is swallowed here and the op is not folded.
+# goes to its collector as a warning of the call as written (`expr`; else
+# `op(<values>)`), the call dplyr would name (`sqrt()`, `big + 1L`). A value that
+# is not NaN is folded then (`NA` of an integer overflow: the GPU would say it
+# again, and a NA literal is not checked there); a NaN is left to the GPU, which
+# computes it silently. Elsewhere a warning is swallowed here and the op is not
+# folded.
 # @keywords internal
-ir_eval_pure_op <- function(op, vals, collect = FALSE) {
+ir_eval_pure_op <- function(op, vals, collect = FALSE, expr = NULL) {
   no <- list(ok = FALSE)
   name <- if (identical(op, "ceil")) "ceiling" else op
   fn <- get0(name, envir = baseenv(), mode = "function", inherits = FALSE)
@@ -2210,7 +2213,8 @@ ir_eval_pure_op <- function(op, vals, collect = FALSE) {
   }
   warned <- FALSE
   got <- withCallingHandlers(
-    ir_fold_eval(do.call(fn, vals), call = rlang::call2(name, !!!vals), collect = collect),
+    ir_fold_eval(do.call(fn, vals), call = if (is.null(expr)) rlang::call2(name, !!!vals) else expr,
+                 collect = collect),
     warning = function(w) {
       warned <<- TRUE
       invokeRestart("muffleWarning")
@@ -2220,7 +2224,11 @@ ir_eval_pure_op <- function(op, vals, collect = FALSE) {
     return(list(ok = FALSE, declined = TRUE))
   }
   value <- got$value
-  if (warned || isTRUE(got$warned) || !is.atomic(value) || length(value) != 1L || is.object(value)) {
+  if (warned || !is.atomic(value) || length(value) != 1L || is.object(value)) {
+    return(no)
+  }
+  # (a warning the verb's collector took: its value stands unless it is a NaN)
+  if (isTRUE(got$warned) && is.double(value) && is.nan(value)) {
     return(no)
   }
   list(ok = TRUE, value = value)
@@ -2251,8 +2259,9 @@ ir_signed_lit_value <- function(node) {
 # error in R, a result that isn't a plain scalar): the call then parses as before.
 # A fold that raised a plain warning in a screened verb call returns
 # `ir_fold_declined` instead: the caller gives the call up to the CPU.
+# @param expr the call as the user wrote it, which a warning of the fold names
 # @keywords internal
-ir_fold_literal_call <- function(op, args) {
+ir_fold_literal_call <- function(op, args, expr = NULL) {
   if (!op %in% ir_foldable_pure_ops || length(args) == 0L) {
     return(NULL)
   }
@@ -2278,7 +2287,7 @@ ir_fold_literal_call <- function(op, args) {
     }
     vals[i] <- list(got$value)
   }
-  got <- ir_eval_pure_op(op, vals, collect = TRUE)
+  got <- ir_eval_pure_op(op, vals, collect = TRUE, expr = expr)
   if (isTRUE(got$declined)) {
     return(ir_fold_declined)
   }

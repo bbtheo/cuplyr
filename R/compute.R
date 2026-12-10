@@ -172,28 +172,37 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
 # #72: dplyr warns once, at the verb; a lazy plan warns when it runs, and a table
 # that is printed, computed and collected runs it each time. The warnings a plan
 # raised on an earlier run are not raised again by a run of the SAME plan (the
-# object `ops`: a plan built again is another object and warns again, as a
-# table built on this one, which runs these steps again, does too). Per message
-# the plan has raised it as many times as its richest run so far; a run raises
-# only what exceeds that.
+# plan root `ops`: a plan built again is another root and warns again, as a table
+# built on this one, which runs these steps again, does too). Per message the
+# plan has raised it as many times as its richest run so far; a run raises only
+# what exceeds that.
 #
-# The registry is consulted only when a warning fires, so a plan that does not
-# warn pays for one calling handler. It keeps the plans it knows by identity
-# (an address alone could be reused by a plan built after this one was freed),
-# so the plan stays alive with its entry: the newest `plan_warned_max` entries
-# are kept, and an older one is forgotten (that plan would warn again).
+# The counts live in a cell (an environment) the plan's root node carries as
+# `$warned`, made with the node (ast_node(), and a scan's source), so they live
+# exactly as long as the plan: nothing here keeps a table or a plan alive. A copy
+# of the root that rewrites its input (`node$input <- ...`: the optimizer, a scan
+# preview, a marked min()/max() plan) keeps the cell, so those runs count as the
+# plan's. A root without a cell (a bare table's source) is not deduplicated. The
+# cell is consulted only when a warning fires, so a plan that does not warn pays
+# for one calling handler.
+#
+# A caller that drops the warnings of an attempt and runs again (the F42 CPU
+# rerun of summarise(), retry_on_sum_overflow()) also takes back what the
+# attempt told the cell, so the run that follows can raise them: the journal.
 # @param ops the plan root, an AST node
 # @param expr the plan's execution (forced inside the handler)
 # @keywords internal
 plan_warnings_once <- function(ops, expr) {
+  cell <- .subset2(ops, "warned")
+  if (is.null(cell)) {
+    return(expr)
+  }
   seen <- NULL
   before <- NULL
-  entry <- NULL
-  on.exit(if (!is.null(seen)) plan_warned_store(entry, ops, seen), add = TRUE)
+  on.exit(if (!is.null(seen)) plan_warned_store(cell, seen), add = TRUE)
   withCallingHandlers(expr, warning = function(w) {
     if (is.null(seen)) {
-      entry <<- plan_warned_find(ops)
-      before <<- entry$count %||% integer()
+      before <<- cell$count %||% integer()
       seen <<- integer()
     }
     msg <- conditionMessage(w)
@@ -205,41 +214,59 @@ plan_warnings_once <- function(ops, expr) {
   })
 }
 
-plan_warned_max <- 8L
-.plan_warned <- new.env(parent = emptyenv())
-.plan_warned$entries <- list()
-
-# The registry entry of the plan `ops` (NULL: none yet).
+# Record that the run of the plan whose cell is `cell` raised the messages
+# counted in `seen`.
 # @keywords internal
-plan_warned_find <- function(ops) {
-  key <- rlang::obj_address(ops)
-  for (e in .plan_warned$entries) {
-    if (identical(e$key, key)) {
-      return(e)
+plan_warned_store <- function(cell, seen) {
+  old <- cell$count
+  count <- old %||% integer()
+  for (msg in names(seen)) {
+    if (is.na(count[msg]) || count[[msg]] < seen[[msg]]) {
+      count[[msg]] <- seen[[msg]]
     }
   }
-  NULL
+  if (.plan_journal$depth > 0L) {
+    .plan_journal$log[[length(.plan_journal$log) + 1L]] <- list(cell, old)
+  }
+  cell$count <- count
+  invisible(NULL)
 }
 
-# Record that the run of `ops` raised the messages counted in `seen`.
+# The journal of what plan_warned_store() wrote while an attempt that may be
+# dropped runs: `log` holds `list(cell, counts before)` per write, `depth` how
+# many such attempts are open (the log is cleared when the outermost closes).
+.plan_journal <- new.env(parent = emptyenv())
+.plan_journal$depth <- 0L
+.plan_journal$log <- list()
+
+# Open an attempt; the mark to hand to plan_journal_undo(). Pair with
+# plan_journal_close() in an on.exit().
 # @keywords internal
-plan_warned_store <- function(entry, ops, seen) {
-  entries <- .plan_warned$entries
-  if (is.null(entry)) {
-    entry <- list(key = rlang::obj_address(ops), ops = ops, count = integer())
-  } else {
-    entries <- entries[!vapply(entries, function(e) identical(e$key, entry$key), logical(1))]
+plan_journal_open <- function() {
+  .plan_journal$depth <- .plan_journal$depth + 1L
+  length(.plan_journal$log)
+}
+
+# @keywords internal
+plan_journal_close <- function() {
+  depth <- .plan_journal$depth - 1L
+  .plan_journal$depth <- depth
+  if (depth <= 0L) {
+    .plan_journal$depth <- 0L
+    .plan_journal$log <- list()
   }
-  for (msg in names(seen)) {
-    if (is.na(entry$count[msg]) || entry$count[[msg]] < seen[[msg]]) {
-      entry$count[[msg]] <- seen[[msg]]
-    }
+  invisible(NULL)
+}
+
+# The attempt opened at `mark` dropped its warnings: give the cells the counts
+# they had before it.
+# @keywords internal
+plan_journal_undo <- function(mark) {
+  log <- .plan_journal$log
+  for (k in rev(seq_len(length(log) - mark) + mark)) {
+    log[[k]][[1L]]$count <- log[[k]][[2L]]
   }
-  entries <- c(entries, list(entry))
-  if (length(entries) > plan_warned_max) {
-    entries <- entries[-1L]
-  }
-  .plan_warned$entries <- entries
+  .plan_journal$log <- log[seq_len(mark)]
   invisible(NULL)
 }
 

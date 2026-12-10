@@ -337,12 +337,14 @@ or logical (\code{TRUE + TRUE} is \code{2L}, as in R). Like R, an
 integer \code{+}, \code{-} or \code{*} whose result leaves
 \code{.Machine$integer.max} is \code{NA} with the warning "NAs produced by
 integer overflow" (once per call; at \code{collect()} for a lazy table: a
-lazy table warns when its plan runs, once per table, so printing and
-then collecting it warns once, and a table built on it runs those
-steps again and warns again). The warning is found on the GPU, so it is
-base R's plain one: dplyr's "In argument:" and "In group" lines, and its
-count per expression and group, are not given, and
-\code{\link[dplyr:last_dplyr_warnings]{dplyr::last_dplyr_warnings()}} does not list it,
+lazy table warns when its plan runs, once per plan, so printing and
+then collecting the same table warns once, and a table built on it runs
+those steps again and warns again). The warning is found on the GPU, so
+it is base R's plain one: dplyr's "In argument:" and "In group" lines,
+and its count per expression and group, are not given, and
+\code{\link[dplyr:last_dplyr_warnings]{dplyr::last_dplyr_warnings()}} does not list it. An overflow between
+two R values (\code{big + 1L}, not a column) is computed in R and warns as
+dplyr does,
 and \code{\%/\%}/\code{\%\%} by \code{0L} are \code{NA}. If any input is a double, the result
 is a double; otherwise, if any input is an integer64, the result is an
 integer64. A bare R numeric literal (e.g. the \code{1} in
@@ -353,8 +355,10 @@ a logical column.
 \item \code{sqrt()}, \code{log()}, \code{exp()}, \code{floor()}, \code{ceiling()}, \code{sin()},
 \code{cos()}, \code{tan()} always give a double, as in R (\code{floor(1L)} is a
 double), and so does \code{round()} (\code{typeof(round(1L))} is also a double
-in R, unlike \code{abs()} below). \code{sqrt()} and \code{log()} of a negative number
-give \code{NaN} without base R's "NaNs produced" warning: finding the \code{NaN}
+in R, unlike \code{abs()} below). A math function of a column that gives
+\code{NaN} (\code{sqrt()}, \code{log()}, \code{log2()} or \code{log10()} of a negative number,
+\code{sin()}, \code{cos()} or \code{tan()} of an infinite one, ...) does so without
+base R's "NaNs produced" warning: finding the \code{NaN}
 values would take another pass over the data, which costs more than the
 math. To check for them, count them with
 \code{summarise(n_nan = sum(is.nan(y)))} or list the rows with

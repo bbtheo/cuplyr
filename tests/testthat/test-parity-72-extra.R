@@ -131,3 +131,135 @@ test_that("summarise()'s regrouping message has dplyr's class and a single line 
   expect_identical(got$messages[[1L]]$class, c("rlang_message", "message", "condition"))
   expect_match(got$messages[[1L]]$msg, "^`summarise\\(\\)` has regrouped the output\\.")
 })
+
+# -----------------------------------------------------------------------------
+# Round 2: count cells, the rollback journal, keys of count()/distinct(), the
+# regroup message on every CPU route, and its cache
+# -----------------------------------------------------------------------------
+
+test_that("a plan's warning count lives in a cell its root node carries, shared by copies", {
+  skip_if_no_gpu()
+  src <- ast_source(list(names = "a", types = "INT32"), source_ptr = NULL)
+  expect_null(src$warned)
+  node <- ast_filter(src, list())
+  expect_true(is.environment(node$warned))
+  # two plans built the same way are two plans
+  expect_false(identical(node$warned, ast_filter(src, list())$warned))
+  # a copy that rewrites the input (the optimizer, a marked plan) is the same plan
+  copy <- node
+  copy$input <- ast_source(list(names = "b", types = "INT32"), source_ptr = NULL)
+  expect_identical(copy$warned, node$warned)
+  # so is a scan preview of a plan over a scan
+  scan <- ast_source(list(names = "a", types = "INT32"), scan = list(format = "parquet"))
+  expect_true(is.environment(scan$warned))
+  expect_identical(with_scan_limit(scan, 5L)$warned, scan$warned)
+  sel <- ast_select(scan, "a")
+  expect_identical(with_scan_limit(sel, 5L)$warned, sel$warned)
+  # the plan built on a plan has a cell of its own
+  expect_false(identical(ast_select(sel, "a")$warned, sel$warned))
+})
+
+test_that("the journal gives a cell back the counts a dropped attempt wrote", {
+  skip_if_no_gpu()
+  cell <- new.env(parent = emptyenv())
+  cell$count <- c(a = 1L)
+  mark <- plan_journal_open()
+  withr::defer(plan_journal_close())
+  plan_warned_store(cell, c(a = 2L, b = 1L))
+  expect_identical(cell$count, c(a = 2L, b = 1L))
+  inner <- plan_journal_open()
+  plan_warned_store(cell, c(a = 3L))
+  plan_journal_undo(inner)
+  plan_journal_close()
+  expect_identical(cell$count, c(a = 2L, b = 1L))
+  plan_journal_undo(mark)
+  expect_identical(cell$count, c(a = 1L))
+  # a cell that had no count goes back to none
+  fresh <- new.env(parent = emptyenv())
+  plan_warned_store(fresh, c(a = 1L))
+  plan_journal_undo(mark)
+  expect_null(fresh$count)
+})
+
+test_that("a plan that is printed before a summarise() that reruns still warns at the verb", {
+  skip_if_no_gpu()
+  big <- .Machine$integer.max
+  df <- tibble::tibble(g = c(1L, 1L, 2L), a = c(big, 1L, 1L), i = c(big, 1L, 1L))
+  base <- mutate(tbl_gpu(df, lazy = TRUE), b = a + 1L)
+  invisible(utils::capture.output(suppressWarnings(print(base))))
+  # (the plan told its warning when it was printed: a later run of it is silent)
+  got <- x72_run(function() collect(base))
+  expect_length(got$warnings, 0L)
+  got <- x72_run(function() group_by(base, g) |> summarise(m = mean(i * sum(i))))
+  expect_length(got$warnings, 0L)
+  # a table built on it runs its steps again and warns again
+  fresh <- mutate(tbl_gpu(df, lazy = TRUE), b = a + 1L)
+  got <- x72_run(function() group_by(fresh, g) |> summarise(m = mean(i * sum(i))))
+  expect_length(got$warnings, 1L)
+  expect_identical(got$warnings[[1L]]$msg, "NAs produced by integer overflow")
+})
+
+test_that("an integer overflow between R values is dplyr's one condition and a NA", {
+  skip_if_no_gpu()
+  big <- .Machine$integer.max
+  df <- tibble::tibble(k = 1:3)
+  x72_same(df, function(s) mutate(s, y = k + (big + 1L), z = k * (big * 2L)), 1L)
+  x72_same(df, function(s) filter(s, k + (big + 1L) > 0L | k > 1L), 1L)
+  x72_same(df, function(s) mutate(s, y = k + (-big - 2L)), 1L)
+})
+
+test_that("keys of count(), add_count() and distinct() are named by their own verb", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, 2), g = c(1, 2, 2))
+  x72_same(df, function(s) count(s, g, kk = x * qnorm(2)), 1L)
+  x72_same(df, function(s) count(s, kk = cumsum(x) * qnorm(2), g), 1L)
+  x72_same(df, function(s) add_count(s, kk = cumsum(x) * qnorm(2)), 1L)
+  x72_same(df, function(s) add_count(s, g, kk = x * qnorm(2)), 1L)
+  x72_same(df, function(s) distinct(s, x * qnorm(2)), 1L)
+  x72_same(df, function(s) distinct(s, cumsum(x) * qnorm(2)), 1L)
+  x72_same(df, function(s) distinct(group_by(s, g), kk = x * qnorm(2)), 1L)
+  x72_same(df, function(s) distinct(s, g, kk = x * qnorm(2), .keep_all = TRUE), 1L)
+  # a call that folds nothing that warns stays silent
+  x72_same(df, function(s) distinct(s, kk = cumsum(x) * qnorm(0.3)), 0L)
+})
+
+test_that("the regrouping message is said once on every CPU route of summarise()", {
+  skip_if_no_gpu()
+  withr::local_options(dplyr.summarise.inform = TRUE)
+  df <- tibble::tibble(f1 = factor(c("a", "a", "b")), f2 = factor(c("x", "y", "x"), levels = c("x", "y", "z")),
+                       s = c("p", "q", "r"), x = c(1, 2, 3))
+  # an empty group with a string min() (the empty-group fallback), an output
+  # column named like a group column, and the plain empty-group route
+  x72_same(df, function(s) group_by(s, f1, f2, .drop = FALSE) |> summarise(m = min(s)), 1L)
+  x72_same(df, function(s) group_by(s, f1, f2, .drop = FALSE) |> summarise(f2 = n()), 0L)
+  x72_same(df, function(s) group_by(s, f1, f2, .drop = FALSE) |> summarise(m = sum(x)), 0L)
+})
+
+test_that("the regrouping message follows the console width, colours and a second grouping", {
+  skip_if_no_gpu()
+  withr::local_options(dplyr.summarise.inform = TRUE)
+  df <- tibble::tibble(g1 = c(1, 1, 2), g2 = c(1, 1, 2), g3 = c(1, 2, 2), x = c(1, 2, 3))
+  say <- function(s, ...) {
+    msgs <- character()
+    withCallingHandlers(
+      {
+        group_by(s, ...) |> summarise(m = mean(x))
+        invisible()
+      },
+      message = function(m) {
+        msgs <<- c(msgs, conditionMessage(m))
+        invokeRestart("muffleMessage")
+      }
+    )
+    msgs
+  }
+  gpu <- tbl_gpu(df, lazy = FALSE)
+  for (state in list(list(width = 80L, colors = 1L), list(width = 40L, colors = 1L),
+                     list(width = 80L, colors = 256L), list(width = 120L, colors = 1L))) {
+    withr::local_options(width = state$width, cli.width = state$width, cli.num_colors = state$colors)
+    for (rep in 1:2) {
+      expect_identical(say(gpu, g1, g2), say(df, g1, g2), info = paste(state, collapse = "/"))
+      expect_identical(say(gpu, g1, g2, g3), say(df, g1, g2, g3), info = paste(state, collapse = "/"))
+    }
+  }
+})

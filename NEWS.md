@@ -29,19 +29,27 @@
   table grouped with `.drop = NA` keep the groups of unused factor levels, as
   dplyr does, so `group_keys()`, `n_groups()`, `summarise()` and `count()`
   include them (#77).
-* `mutate()`, `transmute()`, `filter()`, `filter_out()`, `group_by()` and
-  `count()` give dplyr's warning for a value computed in R from constants:
-  one condition for the call ("There was 1 warning in `mutate()`.", with the
-  "In argument:" line and the cause), also for `x * sqrt(-qnorm(0.9))` and
-  `x * sqrt(-1)`, which warned nothing. Such a call stays on the GPU. A grouped,
-  `.by` or rowwise call, and `summarise()`, run it in dplyr for its per-group
-  warning. `summarise()` says "has regrouped the output" in dplyr's wording and
-  class, and not twice when it reruns in dplyr. A lazy table warns once when
-  it is printed, computed and collected, and a lazy `min()` or `max()` warning
-  names a factor group by its level and a POSIXct group in its time zone.
-  GPU math (`sqrt()`, `log()`) still gives `NaN` without "NaNs produced", and
-  an integer overflow found on the GPU is base R's plain warning: both are
-  documented in `?mutate.tbl_gpu` (#72).
+* `mutate()`, `transmute()`, `filter()`, `filter_out()`, `group_by()`,
+  `count()`, `add_count()` and `distinct()` give dplyr's warning for a value
+  computed from constants: one condition for the call, named by the verb you
+  called ("There was 1 warning in `count()`.", with the "In argument:" line as
+  you wrote the key and the cause), also for `x * sqrt(-qnorm(0.9))` and
+  `x * sqrt(-1)`, which warned nothing, and for an integer overflow between two
+  values that are not columns (`k + (big + 1L)`). Such a call stays on the GPU.
+  A grouped, `.by` or rowwise call, and `summarise()`, run it in dplyr for its
+  per-group warning. `summarise()` says "has regrouped the output" in dplyr's
+  wording and class (formatted once per grouping, not on every call), and once
+  when it reruns in dplyr. A lazy table warns once per plan: printing,
+  computing and collecting it raises each warning once (a table built on it, or
+  the pipeline written again, warns again), and a step's warning is not lost
+  when a later `summarise()` reruns in dplyr. A lazy `min()` or `max()` warning
+  names a factor group by its level and a POSIXct group in its time zone. GPU
+  math (`sqrt()`, `log()`, `sin()`, ...) still gives `NaN` without "NaNs
+  produced", and an integer overflow found on the GPU is base R's plain
+  warning: both are documented in `?mutate.tbl_gpu`. Known differences: the
+  weight or key of a grouped `add_count()` that runs in dplyr names
+  `dplyr::mutate()`, and the warning of a folded constant that stays when the
+  call runs in dplyr can come as a second condition next to dplyr's (#72).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own

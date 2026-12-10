@@ -119,6 +119,9 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
   # (F88: the reasons the key parses record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
+  # (#72: the warnings the computed keys' folds raise leave as dplyr's one
+  # condition, below)
+  fold_warn_begin()
 
   # dplyr's two branches (distinct_prepare() -> add_computed_columns()): when
   # every dot is an unnamed variable reference (`x`, `.data$x`,
@@ -167,6 +170,12 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
   any_window <- FALSE
   frame <- environment()
 
+  # (#72: a key's fold that warns is recorded for the verb's one condition,
+  # R/fold-warn.R; a key the user did not name is shown without a name. The
+  # collector reads `i` (and no `provenance` or `origin`) from this frame)
+  fold_warn_dots(dots, labels = user_names)
+  fold_warn_arm(frame)
+  on.exit(fold_warn_disarm(), add = TRUE)
   for (i in seq_along(dots)) {
     new_name <- dot_names[i]
     expr <- dots[[i]]
@@ -208,11 +217,14 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
     }
   }
 
+  fold_warn_disarm()
   if (any_window) {
     # A window or aggregate key needs mutate()'s window planning, which a
     # hand-built ast_mutate lacks. dplyr evaluates the keys over the whole
     # table even when it is grouped (#29).
-    keyed <- mutate_keys_ungrouped(.data, dots[computed], "distinct")
+    # (#72: that mutate() folds the keys again: its folds replace this loop's)
+    fold_warn_drop()
+    keyed <- mutate_keys_ungrouped(.data, dots[computed], "distinct", at = which(computed))
     if (is.null(keyed)) {
       return(distinct_fallback(
         .data, orig_dots, .keep_all,
@@ -227,6 +239,7 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
     .data <- push_op(.data, ast_mutate(input_node(.data), expressions))
   }
   .data <- regroup_for_keys(.data, dot_names)
+  fold_warn_signal("distinct", sys.nframe())
 
   # Group columns are always part of the key and the result; any group
   # column already named in `...` keeps its given position instead of being

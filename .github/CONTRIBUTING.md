@@ -83,9 +83,10 @@ These differences are deliberate, not bugs:
 - Duplicated column names are allowed only on ungrouped tables.
 - `integer64` columns are stored as doubles and lose precision above 2^53,
   with a warning.
-- GPU math (`sqrt()`, `log()`, ...) gives `NaN` for an invalid input without
-  base R's "NaNs produced" warning: finding the values would take another pass
-  over the data, which costs more than the math. To check, count them with
+- GPU math (`sqrt()`, `log()`, `log2()`, `log10()` of a negative number,
+  `sin()`, `cos()`, `tan()` of an infinite one, ...) gives `NaN` without base
+  R's "NaNs produced" warning: finding the values would take another pass over
+  the data, which costs more than the math. To check, count them with
   `summarise(n_nan = sum(is.nan(y)))` or list the rows with
   `filter(is.nan(y))`. A constant computed in R (`x * sqrt(-1)`) does warn, like dplyr.
 - An integer overflow found on the GPU (`+`, `-`, `*`, or a `cumsum()`) gives
@@ -93,9 +94,15 @@ These differences are deliberate, not bugs:
   "In argument:" and "In group" lines or its count per expression and group.
 - `dplyr::last_dplyr_warnings()` does not list the warnings a GPU verb raised:
   dplyr keeps them in an internal store.
-- A lazy table warns when its plan runs, once per table: printing it and then
-  collecting it warns once. A table built on it runs those steps again and
-  warns again.
+- A lazy table warns when its plan runs, once per plan: printing it and then
+  collecting it warns once. A table built on it (a new step) runs those steps
+  again and warns again, and so does the same pipeline written again.
+- A call that runs on the CPU after a constant it folded has warned (the value
+  is handed to dplyr instead of being computed again) can raise that warning
+  and dplyr's own warning for another expression as two conditions, where
+  dplyr raises one.
+- The warning of a computed key or weight that `add_count()` computes on a
+  grouped table names `dplyr::mutate()`, not `add_count()`.
 
 ## Reporting a bug
 

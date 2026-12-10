@@ -312,12 +312,14 @@
 #'     integer `+`, `-` or `*` whose result leaves
 #'     `.Machine$integer.max` is `NA` with the warning "NAs produced by
 #'     integer overflow" (once per call; at `collect()` for a lazy table: a
-#'     lazy table warns when its plan runs, once per table, so printing and
-#'     then collecting it warns once, and a table built on it runs those
-#'     steps again and warns again). The warning is found on the GPU, so it is
-#'     base R's plain one: dplyr's "In argument:" and "In group" lines, and its
-#'     count per expression and group, are not given, and
-#'     [dplyr::last_dplyr_warnings()] does not list it,
+#'     lazy table warns when its plan runs, once per plan, so printing and
+#'     then collecting the same table warns once, and a table built on it runs
+#'     those steps again and warns again). The warning is found on the GPU, so
+#'     it is base R's plain one: dplyr's "In argument:" and "In group" lines,
+#'     and its count per expression and group, are not given, and
+#'     [dplyr::last_dplyr_warnings()] does not list it. An overflow between
+#'     two R values (`big + 1L`, not a column) is computed in R and warns as
+#'     dplyr does,
 #'     and `%/%`/`%%` by `0L` are `NA`. If any input is a double, the result
 #'     is a double; otherwise, if any input is an integer64, the result is an
 #'     integer64. A bare R numeric literal (e.g. the `1` in
@@ -328,8 +330,10 @@
 #'   \item `sqrt()`, `log()`, `exp()`, `floor()`, `ceiling()`, `sin()`,
 #'     `cos()`, `tan()` always give a double, as in R (`floor(1L)` is a
 #'     double), and so does `round()` (`typeof(round(1L))` is also a double
-#'     in R, unlike `abs()` below). `sqrt()` and `log()` of a negative number
-#'     give `NaN` without base R's "NaNs produced" warning: finding the `NaN`
+#'     in R, unlike `abs()` below). A math function of a column that gives
+#'     `NaN` (`sqrt()`, `log()`, `log2()` or `log10()` of a negative number,
+#'     `sin()`, `cos()` or `tan()` of an infinite one, ...) does so without
+#'     base R's "NaNs produced" warning: finding the `NaN`
 #'     values would take another pass over the data, which costs more than the
 #'     math. To check for them, count them with
 #'     `summarise(n_nan = sum(is.nan(y)))` or list the rows with
@@ -1389,7 +1393,9 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
                                ungrouped = FALSE, evaluated = NULL, provenance = NULL,
                                minmax = NULL, collect_folds = TRUE) {
   # (#72: a fold of this loop that warns is recorded for the verb's one
-  # condition, R/fold-warn.R; a parse that only repeats a first one does not)
+  # condition, R/fold-warn.R, which reads `i` (the dot) and `provenance` (the
+  # user's dot of each) by name from this frame; a parse that only repeats a
+  # first one does not)
   if (collect_folds) {
     fold_warn_arm(environment())
     on.exit(fold_warn_disarm(), add = TRUE)
