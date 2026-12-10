@@ -1338,13 +1338,17 @@ sink_filter <- function(node) {
 #' `arrange`, `rename`, `summarise`, `window` and `distinct` are barriers
 #' (`is_barrier()`, R/ast.R): `optimize_with_barriers()` cuts a plan at each,
 #' so a filter above one is in a segment of its own and never reaches it here.
-#' The predicates that commute with the barrier are moved below it there
-#' (`cross_barrier_filters()`): all of them for `arrange`, renamed for `rename`,
-#' and for `summarise`, `window` and `distinct` the ones that read only the
-#' key columns. A predicate that is constant on every key group keeps or drops
-#' whole groups, so it selects the same rows before and after the step; a
-#' predicate on another column of `distinct(.keep_all = TRUE)` would change
-#' which row represents a group, and stays above.
+#' The predicates that commute with an `arrange`, `rename`, `summarise` or
+#' `window` are moved below it there (`cross_barrier_filters()`): all of them
+#' for `arrange`, renamed for `rename`, and for `summarise` and `window` the
+#' ones that read only the key columns. A predicate that is constant on every
+#' key group keeps or drops whole groups, so it selects the same rows before
+#' and after the step.
+#'
+#' A filter is not moved before `distinct()`, not even one that reads only the
+#' distinct columns (which would select the same rows): measured at 1e6 rows
+#' the move gained nothing, and it was a loss when the filter keeps every row
+#' (a filter pass over the whole input instead of over the distinct rows).
 #'
 #' @param ast Root AST node
 #' @return AST with filters pushed down across mutates where safe
@@ -1660,8 +1664,10 @@ ir_has_op <- function(ir, op) {
 # Pass 4b: Filter crossing a barrier (#15)
 # -----------------------------------------------------------------------------
 
-# The barriers a filter can cross (`cross_barrier_filters()`)
-barrier_crossing_types <- c("arrange", "rename", "summarise", "window", "distinct")
+# The barriers a filter can cross (`cross_barrier_filters()`); a filter stays
+# above every other one. Not distinct(): a move there gained nothing at 1e6
+# rows and lost when the filter keeps every row (`push_down_filters()`).
+barrier_crossing_types <- c("arrange", "rename", "summarise", "window")
 
 # Types whose equality is exact: a key of one of them is constant on its group
 # (a double is not: 0 and -0 share a group but `1/k` tells them apart)
@@ -1682,7 +1688,7 @@ ir_is_plain <- function(ir) {
   )
 }
 
-# Does a key predicate cross a summarise, window or distinct? It reads at least
+# Does a key predicate cross a summarise or window? It reads at least
 # one column, every one a key (`keys`) the node does not recompute (`recomputed`),
 # of an exact type in `schema`, and its lowering signals nothing by its rows.
 # @keywords internal
@@ -1725,7 +1731,8 @@ barrier_crossing_mask <- function(filter, barrier) {
         return(none)
       }
       recomputed <- vapply(aggs, function(a) .subset2(a, "output_col"), character(1))
-    } else if (type == "window") {
+    } else {
+      # window
       keys <- .subset2(barrier, "group_cols")
       specs <- .subset2(barrier, "specs")
       if (length(keys) == 0L || !is.null(.subset2(barrier, "minmax_warn")) ||
@@ -1746,11 +1753,6 @@ barrier_crossing_mask <- function(filter, barrier) {
         }
       }
       recomputed <- vapply(specs, function(s) .subset2(s, "output_col"), character(1))
-    } else {
-      # distinct
-      keys <- .subset2(barrier, "key_cols")
-      if (!is.null(.subset2(barrier, "key_positions")) || length(keys) == 0L) return(none)
-      recomputed <- character()
     }
     ok <- vapply(preds, key_predicate_crosses, logical(1),
                  keys = keys, recomputed = recomputed, schema = schema)
@@ -1784,9 +1786,9 @@ rename_predicate_below <- function(pred, barrier) {
 # The barriers whose own work shrinks enough with the rows to pay for a filter
 # split in two over a mutate (`cross_barrier_filters()`): a sort and a grouped
 # window (1.25x at 1e6 rows with a 10% predicate). Not the others (measured at
-# 1e6 rows): a rename costs nothing, a distinct() gained nothing from a filter
-# below it, and a summarise() of mean() and n() lost (0.96x at 10%) since its
-# grouped aggregation costs less than the second filter pass.
+# 1e6 rows): a rename costs nothing, and a summarise() of mean() and n() lost
+# (0.96x at 10%) since its grouped aggregation costs less than the second
+# filter pass.
 barrier_split_types <- c("arrange", "window")
 
 # Is `node` the select projection pushdown put on a stub (by name)?
@@ -1862,6 +1864,10 @@ narrow_stub_select <- function(chain, stub) {
 #' removed from it and returned to go on the barrier's input, renamed for a
 #' rename barrier. This is repeated while the new bottom is a filter that moved
 #' completely, so a stack of filters keeps its order (the lowest first).
+#'
+#' Only an `arrange`, `rename`, `summarise` or `window` barrier is crossed
+#' (`barrier_crossing_types`). A filter stays after `distinct()`: the move
+#' gained nothing at 1e6 rows, and lost when the filter keeps every row.
 #'
 #' A filter that stayed on a mutate because some of its predicates read the
 #' mutate's outputs (a grouped window mutate is `window -> mutate(c = ..win1..)

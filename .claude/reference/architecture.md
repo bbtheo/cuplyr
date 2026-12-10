@@ -1464,9 +1464,8 @@ The optimizer transforms the AST before execution. Pass order matters:
    - #15 split, the only one: when the bottom is a mutate with a filter on it (the
      filter stayed because some predicate reads the mutate's outputs; a grouped
      window mutate is `window -> mutate(c = ..win1..) -> select`) and the barrier
-     is an `arrange` or a `window` (`barrier_split_types`: a rename is free, a
-     distinct gained nothing and a cheap summarise lost at 1e6 rows, so a split
-     there only adds a pass), the
+     is an `arrange` or a `window` (`barrier_split_types`: a rename is free and a
+     cheap summarise lost at 1e6 rows, so a split there only adds a pass), the
      predicates that read none of its outputs and cross the barrier go below it,
      the rest stay (`split_crossing_mask()`: the mutate's own guards, vector
      literal / rowwise flag aggregate / checked integer, block it, and so does C2
@@ -1489,9 +1488,13 @@ The optimizer transforms the AST before execution. Pass order matters:
      | `rename` | `positions` NULL and the IR is plain (`ir_is_plain()`: col/call/lit, no `reads`, no list in a call's `meta`); names mapped new -> old in one lookup; the `checked_int` cell is untouched (it keeps the IR and schema under the names above the rename) |
      | `summarise` | grouped; every column read (>= 1) is a group key the node does not recompute, of an exact type (`barrier_exact_types`: no FLOAT64, 0 and -0 share a group); the predicate itself does not warn by its rows (`join_pred_row_signals()`: below, it would run on every input row instead of once per group); no min/max/quantile/identity aggregation |
      | `window` | grouped; same key rule on `group_cols` (no signalling key predicate either); no `minmax_warn`/`narm_warn`, no min/max/quantile spec, no cumsum over INT32/BOOL8/unknown |
-     | `distinct` | `key_positions` NULL; every column read (>= 1) is in `key_cols`, exact type, no signalling key predicate (a predicate on another column of `.keep_all` stays) |
 
      A key predicate is constant per group, so it keeps or drops whole groups.
+     No other barrier is crossed (`barrier_crossing_types`). A filter stays after
+     `distinct()`, even one that reads only the distinct columns (exact, but
+     measured at 1e6 rows the move gained nothing, and it lost when the filter
+     keeps every row: the filter then runs over the whole input instead of the
+     distinct rows).
      `barrier_filter_pushdown(FALSE)` (internal switch, not an option) turns off
      the sinking, the crossing, the split and the narrowing: plans are those before #15
    - F70: not below a mutate holding a `checked_int` expression (vector-literal

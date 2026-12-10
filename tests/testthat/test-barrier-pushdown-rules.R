@@ -79,7 +79,7 @@ test_that("a filter over a mutate is not split when no barrier below pays for it
     function(t, y) t |> dplyr::mutate(w = x * 2) |> dplyr::filter(id <= 4L, w > 1),
     # a window whose max() keeps the key predicate above it
     function(t, y) t |> dplyr::group_by(g) |> dplyr::mutate(m = max(x)) |> dplyr::filter(g > 1L, m > 0.5),
-    # a distinct below the mutate (a split there gains nothing)
+    # a distinct below the mutate (no filter crosses a distinct)
     function(t, y) t |> dplyr::distinct(id, g, x) |> dplyr::mutate(w = x * 2) |> dplyr::filter(g > 1L, w > 1),
     # a join below the mutate
     function(t, y) t |> dplyr::inner_join(y, by = "id") |> dplyr::mutate(w = x * v) |> dplyr::filter(id > 2L, w > 1)

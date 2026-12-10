@@ -25,6 +25,10 @@ rename barrier. This is repeated while the new bottom is a filter that moved
 completely, so a stack of filters keeps its order (the lowest first).
 }
 \details{
+Only an \code{arrange}, \code{rename}, \code{summarise} or \code{window} barrier is crossed
+(\code{barrier_crossing_types}). A filter stays after \code{distinct()}: the move
+gained nothing at 1e6 rows, and lost when the filter keeps every row.
+
 A filter that stayed on a mutate because some of its predicates read the
 mutate's outputs (a grouped window mutate is \code{window -> mutate(c = ..win1..) -> select}) is looked through once that mutate is the bottom: for an
 \code{arrange} or a \code{window} (\code{barrier_split_types}) the predicates

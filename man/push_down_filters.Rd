@@ -24,12 +24,16 @@ It stops at a join: the join rules only run for a filter directly above it.
 \code{arrange}, \code{rename}, \code{summarise}, \code{window} and \code{distinct} are barriers
 (\code{is_barrier()}, R/ast.R): \code{optimize_with_barriers()} cuts a plan at each,
 so a filter above one is in a segment of its own and never reaches it here.
-The predicates that commute with the barrier are moved below it there
-(\code{cross_barrier_filters()}): all of them for \code{arrange}, renamed for \code{rename},
-and for \code{summarise}, \code{window} and \code{distinct} the ones that read only the
-key columns. A predicate that is constant on every key group keeps or drops
-whole groups, so it selects the same rows before and after the step; a
-predicate on another column of \code{distinct(.keep_all = TRUE)} would change
-which row represents a group, and stays above.
+The predicates that commute with an \code{arrange}, \code{rename}, \code{summarise} or
+\code{window} are moved below it there (\code{cross_barrier_filters()}): all of them
+for \code{arrange}, renamed for \code{rename}, and for \code{summarise} and \code{window} the
+ones that read only the key columns. A predicate that is constant on every
+key group keeps or drops whole groups, so it selects the same rows before
+and after the step.
+
+A filter is not moved before \code{distinct()}, not even one that reads only the
+distinct columns (which would select the same rows): measured at 1e6 rows
+the move gained nothing, and it was a loss when the filter keeps every row
+(a filter pass over the whole input instead of over the distinct rows).
 }
 \keyword{internal}
