@@ -1470,7 +1470,7 @@ The optimizer transforms the AST before execution. Pass order matters:
      the rest stay (`split_crossing_mask()`: the mutate's own guards, vector
      literal / rowwise flag aggregate / checked integer, block it, and so does C2
      over everything that stays). Summarise is left out on a single measurement,
-     `mean()` + `n()` (0.96x at a 10% predicate, 0.87x keeping every row), so a
+     `mean()` + `n()` (0.96x at a 10% predicate), so a
      summary with sort-based aggregations (`median()`, `n_distinct()`) might gain
      from the split: a follow-up candidate
    - #15 after a crossing, `narrow_stub_select()` makes the pruning select on the
