@@ -120,6 +120,7 @@ test_that("a filter after arrange() runs before the sort and keeps dplyr's rows 
     function(d) d |> arrange(x, dt) |> filter(!is.na(g), y %% 2L == 0L),
     function(d) d |> arrange(f) |> filter(f %in% c("u", "w")),
     function(d) d |> arrange(x) |> mutate(z = y * 2L) |> filter(y > 3L),
+    function(d) d |> arrange(x) |> mutate(z = y * 2) |> filter(y > 3L),
     function(d) d |> arrange(desc(x)) |> filter(y > 2L) |> head(3L),
     function(d) d |> filter(y > 1L) |> arrange(x) |> filter(g != 2L) |> select(g, x)
   )
@@ -127,7 +128,10 @@ test_that("a filter after arrange() runs before the sort and keeps dplyr's rows 
     expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("arrange case", i))
   }
   expect_filter_below(lazy15() |> arrange(x) |> filter(y > 2L), "filter(", "arrange(")
-  expect_filter_below(lazy15() |> arrange(x) |> mutate(z = y * 2L) |> filter(y > 3L), "filter(", "arrange(")
+  expect_filter_below(lazy15() |> arrange(x) |> mutate(z = y * 2) |> filter(y > 3L), "filter(", "arrange(")
+  # (an integer product is checked for overflow on every row dplyr's mutate()
+  # sees, F70: the filter stays above that mutate, so it never reaches the sort)
+  expect_filter_above(lazy15() |> arrange(x) |> mutate(z = y * 2L) |> filter(y > 3L), "filter(", "mutate(z")
   expect_filter_below(lazy15() |> arrange(desc(h), x) |> filter(h != "a" | is.na(x)), "filter(", "arrange(")
 })
 
