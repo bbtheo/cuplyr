@@ -18,9 +18,9 @@
   `group_by(g) |> mutate(c = cumsum(x)) |> filter(g > 1, c > 3)`, or of a
   `mutate()` straight after an `arrange()`, is split: the predicates that can move below that
   step do, the rest stay. Anywhere else a filter that one of its predicates
-  keeps after a `mutate()` stays whole, as before. A column that only a moved
-  predicate reads is no longer carried through the step. Results are unchanged
-  (#15).
+  keeps after a `mutate()` stays whole, as before. When a `select()` follows,
+  a column that only a moved predicate reads is no longer carried through the
+  step. Results are unchanged (#15).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own
