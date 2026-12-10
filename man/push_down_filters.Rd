@@ -2,7 +2,7 @@
 % Please edit documentation in R/optimizer.R
 \name{push_down_filters}
 \alias{push_down_filters}
-\title{Push filters below mutates when predicates do not depend on mutate outputs}
+\title{Push filters below mutates, selects and joins}
 \usage{
 push_down_filters(ast)
 }
@@ -13,32 +13,27 @@ push_down_filters(ast)
 AST with filters pushed down across mutates where safe
 }
 \description{
-Pushing a filter across \code{distinct()} is deliberately not implemented.
-\code{filter(distinct(df, k), k > 1)} COULD safely push the filter below
-\code{distinct()} when the predicate only references surviving key columns (or,
-when \code{.keep_all = TRUE}, any column at all) -- a predicate that's a pure
-function of the dedup key is constant within each dedup group, so
-filtering before or after the group-representative pick selects the same
-groups either way. A predicate touching a NON-key column (only reachable
-with \code{.keep_all = TRUE}) is NOT safe to push, though: it could remove the
-very row \code{distinct()} would have picked as a group's representative,
-changing which row (not just which groups) survives.
+A filter moves below a \code{mutate} whose outputs its predicates do not read,
+below a \code{select} that keeps the columns they read, and into the inputs of a
+join (rules in the body). A filter that has moved is not revisited by the
+walk, so \code{sink_filter()} takes it on through further mutates and selects by
+the same rules (#15; a grouped window mutate is window -> mutate -> select).
+It stops at a join: the join rules only run for a filter directly above it.
 }
 \details{
-Deliberately NOT implemented here. \code{distinct} is a barrier
-(\code{is_barrier()}, R/ast.R), so under the current \code{optimize_with_barriers()}
-architecture a \code{filter} immediately above a \code{distinct} is split into two
-INDEPENDENT segments before any pass runs (see \code{optimize_with_barriers()}'s
-own comments) -- the filter's segment ends in a stub source in place
-of the \code{distinct}, so \code{distinct} is never actually present as \code{ast$input} in
-the same \code{push_down_filters()} call for the ordinary linear-chain case.
-Reaching across deliberately would require a barrier-aware special case in
-\code{optimize_with_barriers()} itself (matching on "is the barrier specifically
-a distinct node, and is the segment's bottom node specifically a single
-filter with only-key-column predicates"), not a \code{push_down_filters()}
-switch case -- meaningfully more invasive than the analogous mutate/
-select pushdown cases below, and with a real correctness footgun if the
-key-vs-non-key-column safety check is ever gotten wrong. That risk is why
-it isn't attempted.
+\code{arrange}, \code{rename}, \code{summarise}, \code{window} and \code{distinct} are barriers
+(\code{is_barrier()}, R/ast.R): \code{optimize_with_barriers()} cuts a plan at each,
+so a filter above one is in a segment of its own and never reaches it here.
+The predicates that commute with an \code{arrange}, \code{rename}, \code{summarise} or
+\code{window} are moved below it there (\code{cross_barrier_filters()}): all of them
+for \code{arrange}, renamed for \code{rename}, and for \code{summarise} and \code{window} the
+ones that read only the key columns. A predicate that is constant on every
+key group keeps or drops whole groups, so it selects the same rows before
+and after the step.
+
+A filter is not moved before \code{distinct()}, not even one that reads only the
+distinct columns (which would select the same rows): measured at 1e6 rows
+the move gained nothing, and it was a loss when the filter keeps every row
+(a filter pass over the whole input instead of over the distinct rows).
 }
 \keyword{internal}

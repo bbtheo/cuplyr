@@ -13,15 +13,19 @@ is_barrier(node)
 TRUE if node is a barrier
 }
 \description{
-\code{distinct} is treated as a barrier like \code{summarise}/\code{arrange}: the
-simplest safe choice, since a filter above a \code{distinct} node may reference
-columns the \code{distinct} projected away (\code{.keep_all = FALSE}), and pushing
-it below would change which columns are visible to it. Optimization
-opportunity for later: a filter referencing only surviving key columns
-(or any column when \code{.keep_all = TRUE}) could safely push below distinct,
-the same way filter pushdown already works across \code{select}.
+Every barrier cuts the plan: \code{optimize_with_barriers()} optimizes each side
+as a plan of its own. A filter directly above an \code{arrange}, \code{rename}, a
+grouped \code{summarise} or a grouped \code{window} can still cross it, through
+\code{cross_barrier_filters()} (R/optimizer.R, \code{barrier_crossing_types}), under the
+rules of \code{barrier_crossing_mask()}.
 }
 \details{
+\code{distinct} is a barrier a filter does not cross. A filter on the distinct
+columns alone would select the same rows below it, but the optimizer leaves
+it above: no gain was measured at 1e6 rows, and a loss when the filter keeps
+every row. A predicate on another column of a \code{.keep_all = TRUE} distinct
+would change which row represents a group, so it could never move.
+
 \code{slice} (the whole family: \code{slice()}/\code{slice_head()}/\code{slice_tail()}/
 \code{slice_min()}/\code{slice_max()}) is a barrier for the same reason \code{arrange}
 is: it's a row-selection op whose result depends on the current row
@@ -29,16 +33,18 @@ order/content, so reordering or pushing other ops across it (e.g. a
 filter that would change which rows \code{slice_head()} sees) would change
 the result.
 
-\code{rename} is a barrier for the reasons documented on \code{ast_rename()}
-above: the simplest safe choice for a schema-only rename, avoiding the
-need to translate column references through its name map for anything
-pushed across it.
+\code{rename} is a barrier (see \code{ast_rename()} above); a filter directly above a
+rename by name crosses it, with its columns renamed through the name map,
+when its predicates are plain column/call/literal expressions.
 
-\code{window} is a barrier:
-every window spec's result depends on the FULL row set (which rows exist)
-and the current row order (frames are built from a stable sort of
-group+order columns) -- nothing may be pushed across it, the same
-reasoning as \code{arrange}/\code{slice}.
+\code{window} is a barrier: every window spec's result depends on the FULL row
+set and the current row order (frames are built from a stable sort of
+group+order columns), so nothing else is pushed across it, like \code{arrange}
+and \code{slice}. The one exception is a filter directly above a grouped window:
+its predicates on the group keys alone (exact types, no recomputed column)
+cross, since they keep or drop whole groups. For an ungrouped window, or a
+predicate that reads its outputs, nothing moves. \code{summarise} is the same:
+only key predicates of a grouped summary cross.
 
 Barrier classification only matters for node TYPES
 that actually appear in an AST at all. \code{do()}/\code{rows_insert()}/

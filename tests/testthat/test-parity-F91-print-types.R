@@ -342,14 +342,17 @@ test_that("comma levels are quoted, strings escaped and unspecified columns labe
   expect_identical(body$type[body$name == "u"], "???")
 })
 
-test_that("a NaN previews as NaN, a missing double as NA", {
+# (#77: the preview is pillar's glimpse of the rows, so the values are the ones
+# pillar 1.11.1 writes for this column of a tibble, not a text of its own.)
+test_that("a NaN and a missing double preview as pillar's glimpse writes them", {
   skip_if_no_gpu()
   df <- tibble::tibble(n = c(NaN, 1, NA))
+  want <- f91_body(utils::capture.output(dplyr::glimpse(df)))$vals
   for (lazy in c(FALSE, TRUE)) {
     x <- dplyr::mutate(tbl_gpu(df, lazy = lazy), m = n)
     for (fun in c("print", "glimpse")) {
       body <- f91_body(if (fun == "print") f91_print(x) else f91_glimpse(x))
-      expect_identical(body$vals[body$name == "m"], "NaN, 1, NA", info = paste(lazy, fun))
+      expect_identical(body$vals[body$name == "m"], want, info = paste(lazy, fun))
     }
   }
 })

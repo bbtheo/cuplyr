@@ -256,6 +256,62 @@ test_that("perf: summarise_grouped_lazy", {
   }, calibration = "kernel")
 })
 
+# #15: a selective filter after arrange(), a key-only summarise() or a grouped
+# window mutate() runs before the step. Each keeps few enough rows that losing
+# the move costs more than the gate's 1.5x (measured 1.7-1.8x at 1e6 rows).
+test_that("perf: filter_past_arrange_lazy", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_big_df, lazy = TRUE)
+
+  expect_no_perf_regression("filter_past_arrange_lazy", function() {
+    gpu_df |>
+      dplyr::arrange(x) |>
+      dplyr::filter(id <= 50L) |>
+      collect()
+  }, calibration = "kernel")
+})
+
+test_that("perf: filter_past_summarise_lazy", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_big_df, lazy = TRUE)
+
+  expect_no_perf_regression("filter_past_summarise_lazy", function() {
+    gpu_df |>
+      dplyr::group_by(id) |>
+      dplyr::summarise(m = mean(x), s = sd(y), md = median(z)) |>
+      dplyr::filter(id <= 50L) |>
+      collect()
+  }, calibration = "kernel")
+})
+
+test_that("perf: filter_past_window_lazy", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_big_df, lazy = TRUE)
+
+  expect_no_perf_regression("filter_past_window_lazy", function() {
+    gpu_df |>
+      dplyr::group_by(grp) |>
+      dplyr::mutate(c = cumsum(x)) |>
+      dplyr::filter(grp == "g1") |>
+      collect()
+  }, calibration = "kernel")
+})
+
+# #15: a filter over a plain mutate, with one predicate on its new column and
+# one that is not, stays whole: split in two it costs a second mask and gather
+# (+11% at 1e6 rows), and only a barrier below pays for that.
+test_that("perf: filter_mutate_split_lazy", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_big_df, lazy = TRUE)
+
+  expect_no_perf_regression("filter_mutate_split_lazy", function() {
+    gpu_df |>
+      dplyr::mutate(w = x * 2) |>
+      dplyr::filter(id <= 500L, w > 1) |>
+      collect()
+  }, calibration = "kernel")
+})
+
 # #22: arithmetic around reducers (the issue's three examples). The reducers are
 # aggregated and the arithmetic is one mutate on the 20-row result; before #22
 # these dots ran on the CPU.

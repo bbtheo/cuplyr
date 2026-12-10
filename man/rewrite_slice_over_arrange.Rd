@@ -20,9 +20,13 @@ first \code{compute_slice_size()} rows. The rank-mode slice node runs
 table when the cut is selective. Only a head slice sitting directly on an
 ungrouped one-key arrange of a numeric, Date or POSIXct column is rewritten;
 strings (collation), factors and logicals, several keys, \code{.by_group} and
-anything between the two nodes keep the sort. The new node is a slice, so it
-stays a barrier: no filter crosses it, and \code{barrier_input_required()} reports
-its key. Called on a barrier node only, and only slices are tested at the
-call sites.
+a mutate or select between the two nodes keep the sort. The new node is a
+slice, so it stays a barrier: no filter crosses it, and
+\code{barrier_input_required()} reports its key. Called on a barrier node only,
+and only slices are tested at the call sites: once before the slice's input
+is optimized, and (with \code{barrier_filter_pushdown()} on) again after it, when
+the input came back changed. A filter between the two that crossed the
+arrange (#15) leaves the slice directly on it then, so
+\code{arrange(x) |> filter(p) |> head(n)} becomes \verb{filter(p) |> top-k}.
 }
 \keyword{internal}
