@@ -706,3 +706,64 @@ test_that("options(warn = 2) turns a promise's or a probe's warning into an erro
     expect_error(run(f, tbl_gpu(df, lazy = TRUE)), "NAs")
   }
 })
+
+test_that("options(warn = 2): a warning while reading a variable errors with its own message", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  bad_names <- function() {
+    warning("nm warned")
+    "{.col}_n"
+  }
+  pipes <- list(
+    function(d) (function(s, v) mutate(s, y = x * v))(d, as.integer("a")),
+    function(d) (function(s, v) filter(s, x > v))(d, as.integer("a")),
+    function(d) (function(s, v) mutate(s, y = x * .env$v))(d, as.integer("a")),
+    function(d) (function(s, v) slice(s, v))(d, as.integer(c("1", "a"))[1]),
+    function(d) (function(s, nm) mutate(s, across(c(x, k), ~ .x + 1, .names = nm)))(d, bad_names())
+  )
+  run <- function(f, d) {
+    withr::with_options(list(warn = 2), {
+      r <- f(d)
+      if (is_tbl_gpu(r)) r <- collect(r)
+      r
+    })
+  }
+  msg_of <- function(f, d) tryCatch({
+    run(f, d)
+    "no error"
+  }, error = function(e) cli::ansi_strip(conditionMessage(e)))
+  for (f in pipes) {
+    want <- msg_of(f, df)
+    expect_match(want, "NAs introduced by coercion|nm warned")
+    for (lazy in c(FALSE, TRUE)) {
+      got <- msg_of(f, tbl_gpu(df, lazy = lazy))
+      expect_match(got, "NAs introduced by coercion|nm warned")
+      expect_false(grepl("restarting interrupted promise", got, fixed = TRUE))
+    }
+  }
+})
+
+test_that("a classed warning raised while a probe reads a variable is not lost", {
+  skip_if_no_gpu()
+  if_any <- dplyr::if_any
+  df <- w72_df()
+  thr_value <- function() {
+    rlang::warn("thr warned")
+    1
+  }
+  pipes <- list(
+    function(d) (function(s, thr) filter(s, if_any(c(x, k), ~ .x > thr)))(d, thr_value()),
+    function(d) (function(s, thr) mutate(s, y = x * thr, across(c(x, k), ~ .x + 1)))(d, thr_value())
+  )
+  for (f in pipes) {
+    want <- w72_run(function() f(df))
+    expect_length(want$warnings, 1L)
+    for (lazy in c(FALSE, TRUE)) {
+      got <- w72_run(function() f(tbl_gpu(df, lazy = lazy)))
+      msgs <- w72_msgs(got$warnings)
+      expect_length(msgs, 1L)
+      expect_true(all(endsWith(msgs, "thr warned")))
+      expect_equal(w72_values(got$value), w72_values(want$value))
+    }
+  }
+})
