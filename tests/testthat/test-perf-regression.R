@@ -229,6 +229,40 @@ test_that("perf: mutate_repeated_handler_eager", {
 })
 
 # =============================================================================
+# mutate() with a logarithm (#271)
+#
+# The perf gate had no benchmark that calls a logarithm. log10(), log2(),
+# log(x, 10) and log(x, 2) are computed as log(x) / log(base), which can differ
+# from base R in the last bit; that is kept for speed, so a slowdown here must
+# be seen. Both time the mutate itself (gpu_sync(), no collect) and fail on the
+# CPU fallback; the lazy one runs the plan with compute().
+# =============================================================================
+
+test_that("perf: log10_mutate_eager", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  gpu_df <- tbl_gpu(perf_big_df, lazy = FALSE)
+
+  expect_no_perf_regression("log10_mutate_eager", function() {
+    out <- dplyr::mutate(gpu_df, l = log10(x))
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: log10_expr_lazy", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  gpu_df <- tbl_gpu(perf_big_df, lazy = TRUE)
+
+  expect_no_perf_regression("log10_expr_lazy", function() {
+    out <- compute(dplyr::mutate(gpu_df, l = y + log10(x) * z))
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# =============================================================================
 # group_by() |> summarise()
 # =============================================================================
 
