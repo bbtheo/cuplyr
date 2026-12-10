@@ -187,8 +187,8 @@ test_that("a fold that warns is raised once in top_n() and reframe()", {
   df <- w72_df()
   f2 <- function() 2
   big <- .Machine$integer.max
-  w72_check(df, function(s) top_n(s, f2(), x * sqrt(-1)), 1L)
-  w72_check(df, function(s) top_n(s, 2, x * sqrt(-1)), 1L)
+  w72_check(df, function(s) dplyr::top_n(s, f2(), x * sqrt(-1)), 1L)
+  w72_check(df, function(s) dplyr::top_n(s, 2, x * sqrt(-1)), 1L)
   w72_check(tibble::tibble(k = 1:3), function(s) reframe(s, s = sum(k + (big + 1L))), 1L)
   w72_check(tibble::tibble(k = 1:3), function(s) reframe(s, s = sum(k + (2147483647L + 1L))), 1L)
   w72_check(df, function(s) reframe(s, r = range(x) * sqrt(-1)), 1L)
