@@ -165,7 +165,8 @@ test_that("values near 1, where the quotient is furthest from R, are within 3 ul
   x <- c(1.0692393868584531, 1.1486337839398164, 0.75492759962803191,
          1.0719285026439525, 0.76903519400778408, 0.70990770951685012,
          0.97879678805163495, 4.2878953418694435e+297,
-         10^stats::runif(50000, -1, 1), 1 + (1:2000) * 2^-40, 1 - (1:2000) * 2^-40)
+         10^stats::runif(50000, -1, 1), 1 + (1:2000) * 2^-40, 1 - (1:2000) * 2^-40,
+         1 + (1:500) * 2^-52, 1 - (1:500) * 2^-53)
   d <- data.frame(x = x)
   for (mode in names(p271_modes)) {
     got <- p271_native(collect(mutate(
@@ -512,8 +513,10 @@ test_that("?mutate.tbl_gpu documents the last-bit difference and the workarounds
     expect_true(grepl(s, rd, fixed = TRUE), label = paste("help page mentions", s))
   }
   # text only the new item has: how they are computed, why, the bound, and
-  # ceiling(), which is one too high at some exact powers (2^29, 0.1)
-  for (s in c("log(x) / log(base)", "deliberate choice for speed", "1e-15", "ceiling(log2(x))")) {
+  # that floor() and ceiling() can be one off in either direction (floor() low
+  # at 1000 and 2^-29, ceiling() high at 0.1 and 2^29)
+  for (s in c("log(x) / log(base)", "deliberate choice for speed", "1e-15",
+              "ceiling(log10(x))", "floor(log2(x))")) {
     expect_true(grepl(s, rd, fixed = TRUE), label = paste("help page says", s))
   }
   # the workarounds pinned by the tests above, and the digit count's limit
