@@ -85,9 +85,10 @@ private:
 // UploadSink::append() and put() run once per string in the upload loops, so
 // they are forced inline. The development build links with LTO, which inlines
 // them; the downloaded binding can't (LTO would turn the RMM map symbol, which
-// the managed loader shares with libcudf, into a plain global), and at -O2
-// without LTO GCC calls them through the PLT for every string, about 6% of an
-// upload.
+// the managed loader shares with libcudf, into a plain global). At -O2 without
+// LTO, GCC 14 and 16 leave append() out of line, a call for every string,
+// about 5% of a 1e7-row upload. put() is inlined today and is forced too, so
+// that stays true.
 #if defined(__GNUC__) || defined(__clang__)
 #define CUPLYR_ALWAYS_INLINE inline __attribute__((always_inline))
 #else
