@@ -336,9 +336,11 @@ can differ from R's.
 The result can differ from base R's by a few units in the last place
 (a relative difference below 1e-15). R calls the C library's \code{log10()}
 and \code{log2()}, which are exact at exact powers, so on the GPU
-\code{log10(1000) == 3} can be \code{FALSE}, \code{floor(log10(x))} can be one too low
-at an exact power of ten, and \code{ceiling(log2(x))} one too high at an
-exact power of two. Where \code{x} is known to be an exact power, write
+\code{log10(1000) == 3} can be \code{FALSE}, and \code{floor()} or \code{ceiling()} of the
+result can be one off at an exact power, in either direction:
+\code{floor(log10(x))} is one too low at 1000 and \code{ceiling(log10(x))} one
+too high at 0.1, and likewise \code{floor(log2(x))} and \code{ceiling(log2(x))}
+at some powers of two. Where \code{x} is known to be an exact power, write
 \code{round(log10(x))} or \code{round(log2(x))}. Write \code{dplyr::near(log10(x), 3)}
 instead of \code{log10(x) == 3}. To count the digits of a positive whole
 number of up to 11 digits, write \code{floor(log10(x) + 1e-12) + 1} (it is
