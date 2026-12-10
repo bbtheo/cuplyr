@@ -1,9 +1,10 @@
 # #15: a lazy plan's filter() moves below arrange() and rename(), and below a
-# grouped summarise(), a grouped window mutate() and distinct() when it reads
-# only their key columns. The results must stay dplyr's; the plan text shows
-# the filter below the step; the traps where the two orders differ keep the
-# filter above. `barrier_filter_pushdown(FALSE)` (internal) gives the plans
-# without the change.
+# grouped summarise() and a grouped window mutate() when it reads only their
+# key columns. It stays after distinct() (by decision: no gain measured, a loss
+# when the filter keeps everything). The results must stay dplyr's; the plan
+# text shows the filter below the step; the traps where the two orders differ
+# keep the filter above. `barrier_filter_pushdown(FALSE)` (internal) gives the
+# plans without the change.
 
 # (dplyr is not attached under load_all(): the helpers the pipelines call)
 first <- dplyr::first
@@ -450,7 +451,9 @@ test_that("an integer cumsum() that overflows in a dropped group still warns", {
 # distinct()
 # -----------------------------------------------------------------------------
 
-test_that("a filter on the distinct columns runs before distinct()", {
+# A filter is not moved before distinct(), not even one on the distinct
+# columns: measured, it gained nothing and cost time when it kept every row.
+test_that("a filter on the distinct columns stays after distinct()", {
   skip_if_no_gpu()
   pipes <- list(
     function(d) d |> distinct(g, h) |> filter(g > 1L),
@@ -465,11 +468,11 @@ test_that("a filter on the distinct columns runs before distinct()", {
   for (i in seq_along(pipes)) {
     expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("distinct case", i))
   }
-  expect_filter_below(pipes[[1]](lazy15()), "filter(", "distinct(")
-  expect_filter_below(pipes[[3]](lazy15()), "filter(", "distinct(")
-  expect_filter_below(pipes[[5]](lazy15()), "filter(", "distinct(")
-  expect_filter_below(pipes[[6]](lazy15()), "filter(", "distinct(")
-  expect_filter_below(pipes[[8]](lazy15()), "filter(", "distinct(")
+  # a key predicate, with and without .keep_all = TRUE, a grouped distinct()
+  # (on the group key and on the distinct column) and distinct() of every column
+  for (i in c(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L)) {
+    expect_filter_above(pipes[[i]](lazy15()), "filter(", "distinct(")
+  }
 })
 
 test_that("distinct(.keep_all = TRUE): a predicate on another column stays after it", {

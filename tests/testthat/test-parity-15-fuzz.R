@@ -1,8 +1,9 @@
 # #15: a seeded fuzz of the filter pushdown past arrange(), rename(),
-# summarise(), window mutate() and distinct(). Random short lazy pipelines that
-# end in (or hold) a filter must give dplyr's rows, groups and order, with the
-# pushdown on and off (barrier_filter_pushdown(), internal), and the fuzz must
-# actually move filters.
+# summarise() and window mutate(). Random short lazy pipelines that end in (or
+# hold) a filter must give dplyr's rows, groups and order, with the pushdown on
+# and off (barrier_filter_pushdown(), internal), and the fuzz must actually
+# move filters. Its distinct() steps check that a filter after a distinct()
+# stays there and the results still agree.
 
 # (dplyr is not attached under load_all())
 desc <- dplyr::desc
@@ -125,7 +126,7 @@ fz15_run <- function(code, d) eval(parse(text = code)[[1L]], list(d = d))
 
 fz15_plan <- function(p) paste(utils::capture.output(show_query(p)), collapse = "\n")
 
-test_that("random pipelines with filters past arrange/rename/summarise/window/distinct keep dplyr's result", {
+test_that("random pipelines with filters past arrange/rename/summarise/window (and distinct) keep dplyr's result", {
   skip_if_no_gpu()
   df <- fz15_frame()
   lazy <- tbl_gpu(df, lazy = TRUE)
