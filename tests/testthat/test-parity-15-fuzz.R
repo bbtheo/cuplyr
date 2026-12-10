@@ -2,8 +2,9 @@
 # summarise() and window mutate(). Random short lazy pipelines that end in (or
 # hold) a filter must give dplyr's rows, groups and order, with the pushdown on
 # and off (barrier_filter_pushdown(), internal), and the fuzz must actually
-# move filters. Its distinct() steps check that a filter after a distinct()
-# stays there and the results still agree.
+# move filters. A filter after one of its distinct() steps no longer moves
+# (the acceptance file pins that in the plan); here those results must still
+# agree.
 
 # (dplyr is not attached under load_all())
 desc <- dplyr::desc
