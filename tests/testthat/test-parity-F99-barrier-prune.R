@@ -178,8 +178,14 @@ test_that("the filter is not pushed back below the pruning select", {
 test_that("a filter above a barrier keeps its predicate column when no column is spare", {
   skip_if_no_gpu()
   df <- tibble::tibble(a = c(3, 1, 2), b = c(1, -1, 2))
-  plan <- f99_plan(tbl_gpu(df, lazy = TRUE) |> arrange(a) |> filter(b > 0) |> select(a))
+  # (a filter above the arrange, as before #15: since #15 it crosses the
+  # arrange, reads b below it, and the sort carries `a` alone)
+  old <- barrier_filter_pushdown(FALSE)
+  plan <- tryCatch(f99_plan(tbl_gpu(df, lazy = TRUE) |> arrange(a) |> filter(b > 0) |> select(a)),
+                   finally = barrier_filter_pushdown(old))
   expect_setequal(f99_reach(plan, "arrange"), c("a", "b"))
+  plan <- f99_plan(tbl_gpu(df, lazy = TRUE) |> arrange(a) |> filter(b > 0) |> select(a))
+  expect_setequal(f99_reach(plan, "arrange"), "a")
   f99_expect_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> select(a))
   f99_expect_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> summarise(m = mean(a)))
 

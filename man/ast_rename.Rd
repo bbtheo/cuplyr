@@ -40,11 +40,12 @@ on top of an \code{ast_select()} node by \code{select()} (the \code{new = old} r
 fix, \code{R/select.R}) and \code{relocate()} (\code{R/relocate.R}) whenever their
 tidyselect resolution renames a column.
 
-Treated as an optimizer barrier (see \code{is_barrier()} below): the simplest
-safe choice, since letting a filter/projection above a rename push below
-it would need to translate column references through \code{old_names}/
-\code{new_names} -- correct but not worth the complexity for a schema-only
-verb. Optimization opportunity for later: translate \code{required_cols}/
-\code{pred$cols} through the name map instead of blocking pushdown entirely.
+Treated as an optimizer barrier (see \code{is_barrier()} below): the optimizer
+cuts a plan at it and optimizes each side as a plan of its own, so
+projection and filter pushdown never see across it by themselves. A filter
+directly above it is moved below it by \code{cross_barrier_filters()}
+(R/optimizer.R), which reads the predicate through \code{old_names}/\code{new_names}
+(one simultaneous lookup, so a swap works) and the barrier's input requirement
+(\code{barrier_input_required()}) translates the columns the same way.
 }
 \keyword{internal}

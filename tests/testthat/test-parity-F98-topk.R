@@ -286,6 +286,8 @@ test_that("the rewrite fires on a single numeric, Date or POSIXct key", {
   expect_true("slice" %in% chain)
 })
 
+# (head(filter(arrange(d, x), p), 3) is no longer here: the filter crosses the
+# arrange, #15, and the head is rewritten then; see test-barrier-pushdown-rules.R)
 test_that("the rewrite declines strings, factors, logicals, multi-key and a step in between", {
   skip_if_no_gpu()
   declines <- list(
@@ -296,7 +298,6 @@ test_that("the rewrite declines strings, factors, logicals, multi-key and a step
     function(d) head(dplyr::arrange(dplyr::group_by(d, g), x, .by_group = TRUE), 3),
     function(d) head(dplyr::mutate(dplyr::arrange(d, x), z = x + 1), 3),
     function(d) head(dplyr::select(dplyr::arrange(d, x), id, x), 3),
-    function(d) head(dplyr::filter(dplyr::arrange(d, x), id > 3L), 3),
     function(d) dplyr::slice_tail(dplyr::arrange(d, x), n = 3),
     function(d) dplyr::slice_head(dplyr::arrange(d, x), n = 1, by = g),
     function(d) dplyr::slice_head(dplyr::arrange(dplyr::group_by(d, g), x), n = 1)

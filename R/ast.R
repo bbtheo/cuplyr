@@ -352,12 +352,13 @@ ast_window <- function(input, specs, group_cols = character(),
 #' fix, `R/select.R`) and `relocate()` (`R/relocate.R`) whenever their
 #' tidyselect resolution renames a column.
 #'
-#' Treated as an optimizer barrier (see `is_barrier()` below): the simplest
-#' safe choice, since letting a filter/projection above a rename push below
-#' it would need to translate column references through `old_names`/
-#' `new_names` -- correct but not worth the complexity for a schema-only
-#' verb. Optimization opportunity for later: translate `required_cols`/
-#' `pred$cols` through the name map instead of blocking pushdown entirely.
+#' Treated as an optimizer barrier (see `is_barrier()` below): the optimizer
+#' cuts a plan at it and optimizes each side as a plan of its own, so
+#' projection and filter pushdown never see across it by themselves. A filter
+#' directly above it is moved below it by `cross_barrier_filters()`
+#' (R/optimizer.R), which reads the predicate through `old_names`/`new_names`
+#' (one simultaneous lookup, so a swap works) and the barrier's input requirement
+#' (`barrier_input_required()`) translates the columns the same way.
 #'
 #' @param input Input AST node
 #' @param old_names Character vector of column names (in `input`'s output
@@ -1099,13 +1100,17 @@ is_opaque_expression <- function(expr_text) {
 
 #' Check if an AST node is an optimization barrier
 #'
-#' `distinct` is treated as a barrier like `summarise`/`arrange`: the
-#' simplest safe choice, since a filter above a `distinct` node may reference
-#' columns the `distinct` projected away (`.keep_all = FALSE`), and pushing
-#' it below would change which columns are visible to it. Optimization
-#' opportunity for later: a filter referencing only surviving key columns
-#' (or any column when `.keep_all = TRUE`) could safely push below distinct,
-#' the same way filter pushdown already works across `select`.
+#' Every barrier cuts the plan: `optimize_with_barriers()` optimizes each side
+#' as a plan of its own. A filter directly above an `arrange`, `rename`, a
+#' grouped `summarise` or a grouped `window` can still cross it, through
+#' `cross_barrier_filters()` (R/optimizer.R, `barrier_crossing_types`), under the
+#' rules of `barrier_crossing_mask()`.
+#'
+#' `distinct` is a barrier a filter does not cross. A filter on the distinct
+#' columns alone would select the same rows below it, but the optimizer leaves
+#' it above: no gain was measured at 1e6 rows, and a loss when the filter keeps
+#' every row. A predicate on another column of a `.keep_all = TRUE` distinct
+#' would change which row represents a group, so it could never move.
 #'
 #' `slice` (the whole family: `slice()`/`slice_head()`/`slice_tail()`/
 #' `slice_min()`/`slice_max()`) is a barrier for the same reason `arrange`
@@ -1114,16 +1119,18 @@ is_opaque_expression <- function(expr_text) {
 #' filter that would change which rows `slice_head()` sees) would change
 #' the result.
 #'
-#' `rename` is a barrier for the reasons documented on `ast_rename()`
-#' above: the simplest safe choice for a schema-only rename, avoiding the
-#' need to translate column references through its name map for anything
-#' pushed across it.
+#' `rename` is a barrier (see `ast_rename()` above); a filter directly above a
+#' rename by name crosses it, with its columns renamed through the name map,
+#' when its predicates are plain column/call/literal expressions.
 #'
-#' `window` is a barrier:
-#' every window spec's result depends on the FULL row set (which rows exist)
-#' and the current row order (frames are built from a stable sort of
-#' group+order columns) -- nothing may be pushed across it, the same
-#' reasoning as `arrange`/`slice`.
+#' `window` is a barrier: every window spec's result depends on the FULL row
+#' set and the current row order (frames are built from a stable sort of
+#' group+order columns), so nothing else is pushed across it, like `arrange`
+#' and `slice`. The one exception is a filter directly above a grouped window:
+#' its predicates on the group keys alone (exact types, no recomputed column)
+#' cross, since they keep or drop whole groups. For an ungrouped window, or a
+#' predicate that reads its outputs, nothing moves. `summarise` is the same:
+#' only key predicates of a grouped summary cross.
 #'
 #' Barrier classification only matters for node TYPES
 #' that actually appear in an AST at all. `do()`/`rows_insert()`/

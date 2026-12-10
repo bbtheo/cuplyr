@@ -1,5 +1,12 @@
 # cuplyr (development version)
 
+* `filter()` in a lazy plan now runs before `arrange()` and `rename()`, and
+  before a grouped `summarise()` or a grouped window `mutate()` when it reads
+  only their grouping columns, so those steps work on fewer rows and the filter
+  can reach the parquet reader (`explain()` shows the new order). A filter stays
+  after the step wherever moving it could change the result, its warnings or
+  its errors: on a `double` key, after an ungrouped step, and after a step with
+  `min()`, `max()`, `quantile()` or an integer `cumsum()` (#15).
 * `print()`, `format()` and `glimpse()` of a `tbl_gpu` show the rows the way
   pillar shows a tibble's: the `$ name <type> values` lines are pillar's
   `glimpse()` lines for the first rows (doubles as `1.5, 2.0`, quoted strings,
