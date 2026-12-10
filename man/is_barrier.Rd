@@ -33,8 +33,9 @@ order/content, so reordering or pushing other ops across it (e.g. a
 filter that would change which rows \code{slice_head()} sees) would change
 the result.
 
-\code{rename} is a barrier (see \code{ast_rename()} above); a filter directly above it
-crosses, with its columns renamed through the name map.
+\code{rename} is a barrier (see \code{ast_rename()} above); a filter directly above a
+rename by name crosses it, with its columns renamed through the name map,
+when its predicates are plain column/call/literal expressions.
 
 \code{window} is a barrier: every window spec's result depends on the FULL row
 set and the current row order (frames are built from a stable sort of
