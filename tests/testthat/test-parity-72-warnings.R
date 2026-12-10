@@ -500,3 +500,139 @@ test_that("NA, Date and two-key groups are named like dplyr", {
   w72_check(two, function(s) group_by(s, f, t) |> summarise(m = max(x, na.rm = TRUE), .groups = "drop"),
             1L, native = TRUE)
 })
+
+# -----------------------------------------------------------------------------
+# Attempt 2: every place that evaluates R code while a verb is prepared
+# -----------------------------------------------------------------------------
+
+test_that("top_n() and top_frac() raise a fold's warning once (non-registry functions)", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  f2 <- function() 2
+  w72_check(df, function(s) dplyr::top_n(s, f2(), x * log1p(-2)), 1L)
+  w72_check(df, function(s) dplyr::top_n(s, f2(), x + as.integer("a")), 1L)
+  w72_check(df, function(s) dplyr::top_n(s, 2, x * log1p(-2)), 1L)
+  w72_check(df, function(s) dplyr::top_frac(s, 0.5, x * log1p(-2)), 1L)
+  w72_check(df, function(s) dplyr::top_n(s, -1, x + as.integer("a")), 1L)
+})
+
+test_that("reframe() constant outputs that warn give dplyr's one condition", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) reframe(s, r = 2147483647L + 1L, m = max(x)), 1L)
+  w72_check(df, function(s) reframe(s, r = 2147483647L + 1L), 1L)
+  w72_check(df, function(s) reframe(group_by(s, g), r = as.integer("a"), m = max(x)), 1L)
+  w72_check(df, function(s) reframe(s, r = as.integer(c("1", "a")), .by = g), 1L)
+  w72_check(df, function(s) reframe(s, q = quantile(x, probs = as.numeric(c("0.5", "a"))[1])), 1L)
+})
+
+test_that("a column-free if_any()/if_all() piece that warns gives dplyr's one condition", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  # (dplyr's own functions: the runner does not attach dplyr)
+  if_any <- dplyr::if_any
+  if_all <- dplyr::if_all
+  w72_check(df, function(s) filter(s, if_any(c(x, g), ~ sqrt(-1) > 0)), 1L)
+  w72_check(df, function(s) filter(s, if_all(c(x, g), ~ is.na(as.integer("a")))), 1L)
+  w72_check(df, function(s) mutate(s, y = if_any(c(x, g), ~ sqrt(-1) > 0)), 1L)
+  w72_check(df, function(s) filter(group_by(s, g), if_any(c(x, k), ~ sqrt(-1) > 0)), 1L)
+})
+
+test_that("summarise()'s regrouping message has dplyr's text at any width and for any names", {
+  skip_if_no_gpu()
+  withr::local_options(dplyr.summarise.inform = TRUE)
+  df <- tibble::tibble(
+    g1 = c(1, 1, 2), g2 = c(1, 1, 2), g3 = c(1, 2, 3),
+    a_rather_long_grouping_column_name = c(1, 1, 2),
+    another_quite_long_grouping_column = c(1, 2, 2),
+    `my group` = c(1, 1, 2), x = c(1, 2, 3)
+  )
+  pipes <- list(
+    function(s) group_by(s, g1, g2) |> summarise(m = max(x)),
+    function(s) group_by(s, g1, g2, g3) |> summarise(m = max(x)),
+    function(s) group_by(s, g1, g2, g3, `my group`) |> summarise(m = max(x)),
+    function(s) {
+      group_by(s, a_rather_long_grouping_column_name, another_quite_long_grouping_column, g1) |>
+        summarise(m = max(x))
+    }
+  )
+  for (w in c(30L, 50L, 80L, 120L, 200L)) {
+    for (u in c(TRUE, FALSE)) {
+      withr::local_options(width = w, cli.width = w, cli.unicode = u)
+      for (p in pipes) {
+        want <- w72_check(df, p, 0L)
+        expect_length(want$messages, 1L)
+      }
+    }
+  }
+})
+
+# Documented differences: pinned so that a change is noticed (and the text the
+# documentation gives is checked below).
+
+test_that("documented: a grouped slice() index that warns warns once", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  pipe <- function(s) slice(group_by(s, g), as.integer(c("1", "x"))[1])
+  want <- w72_run(function() pipe(df))
+  expect_length(want$warnings, 2L)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- w72_run(function() pipe(tbl_gpu(df, lazy = lazy)))
+    expect_identical(w72_msgs(got$warnings), "NAs introduced by coercion")
+    expect_equal(w72_values(got$value), w72_values(want$value))
+  }
+})
+
+test_that("documented: a value computed while the call is planned warns bare", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  times <- function(s, v) mutate(s, y = x * v)
+  mk_names <- function() {
+    warning("names made")
+    "{.col}_n"
+  }
+  cases <- list(
+    list(pipe = function(s) times(s, as.integer("a")), msg = "NAs introduced by coercion"),
+    list(pipe = function(s) mutate(s, across(c(x, k), ~ .x + 1, .names = mk_names())), msg = "names made")
+  )
+  for (cs in cases) {
+    want <- w72_run(function() cs$pipe(df))
+    expect_length(want$warnings, 1L)
+    expect_identical(want$warnings[[1L]]$class[[1L]], "rlang_warning")
+    for (lazy in c(FALSE, TRUE)) {
+      got <- w72_run(function() cs$pipe(tbl_gpu(df, lazy = lazy)))
+      expect_identical(w72_msgs(got$warnings), cs$msg)
+      expect_identical(w72_classes(got$warnings), list(c("simpleWarning", "warning", "condition")))
+      expect_equal(w72_values(got$value), w72_values(want$value))
+    }
+  }
+})
+
+test_that("documented: the cause line of a folded argument can name another call", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  pipe <- function(s) mutate(s, y = dplyr::lag(x, n = as.integer(c("1", "a"))[1]))
+  want <- w72_run(function() pipe(df))
+  expect_length(want$warnings, 1L)
+  drop_cause <- function(m) sub("\nCaused by warning[^\n]*:\n", "\n", m)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- w72_run(function() pipe(tbl_gpu(df, lazy = lazy)))
+    expect_identical(w72_classes(got$warnings), w72_classes(want$warnings))
+    expect_identical(drop_cause(w72_msgs(got$warnings)), drop_cause(w72_msgs(want$warnings)))
+    expect_equal(w72_values(got$value), w72_values(want$value))
+  }
+})
+
+test_that("the known differences of warnings are documented", {
+  contrib <- testthat::test_path("..", "..", ".github", "CONTRIBUTING.md")
+  rd <- testthat::test_path("..", "..", "man", "mutate.tbl_gpu.Rd")
+  skip_if_not(file.exists(contrib) && file.exists(rd))
+  txt <- paste(readLines(contrib, warn = FALSE), collapse = " ")
+  for (k in c("Caused by warning", "`.fns`", "`.names`", "`slice()`", "regrouping message")) {
+    expect_true(grepl(k, txt, fixed = TRUE), label = sprintf("CONTRIBUTING.md mentions %s", k))
+  }
+  man <- paste(readLines(rd, warn = FALSE), collapse = " ")
+  for (k in c("Caused by warning", ".fns", ".names")) {
+    expect_true(grepl(k, man, fixed = TRUE), label = sprintf("?mutate.tbl_gpu mentions %s", k))
+  }
+})
