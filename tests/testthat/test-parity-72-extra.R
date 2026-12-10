@@ -341,7 +341,7 @@ test_that("a summarise() whose held warning is made an error counts nothing for 
   })
 })
 
-test_that("a fold outside a verb that collects warns bare, and stops under warn = 2", {
+test_that("slice_min()'s fold warning stops the call under warn = 2", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = c(-1, 4, 2))
   withr::with_options(list(warn = 2), {
@@ -356,4 +356,45 @@ test_that("a summarise() that runs in dplyr names summarise() in its warning", {
   x72_same(df, function(s) summarise(s, y = sum(x * sqrt(-1))), 1L)
   x72_same(df, function(s) summarise(rowwise(s), y = x * sqrt(-1)), 1L)
   x72_same(df, function(s) summarise(group_by(s, g), y = stats::weighted.mean(x, x) * qnorm(2)), 1L)
+})
+
+test_that("a grouped slice_min()/slice_max() with a call not known to be pure runs in dplyr", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
+  f2 <- function() 2
+  df <- tibble::tibble(x = c(-1, 4, 2), g = c(1, 2, 2))
+  for (lazy in c(FALSE, TRUE)) {
+    got <- list()
+    withCallingHandlers(
+      collect(slice_min(group_by(tbl_gpu(df, lazy = lazy), g), x * f2(), n = 1)),
+      cuplyr_cpu_fallback = function(c) got[[length(got) + 1L]] <<- c
+    )
+    expect_length(got, 1L)
+    expect_identical(got[[1L]]$reason,
+                     "`f2()` is not known to be pure, and dplyr evaluates it once per group.")
+  }
+  # (it is evaluated per group, as dplyr does)
+  calls <- 0L
+  f3 <- function() {
+    calls <<- calls + 1L
+    2
+  }
+  out <- collect(slice_max(tbl_gpu(df), x * f3(), n = 1, by = g))
+  expect_identical(calls, 2L)
+  expect_equal(out, slice_max(df, x * 2, n = 1, by = g))
+  # ungrouped: one evaluation, on the GPU, and dplyr's one bare warning
+  x72_same(df, function(s) slice_max(s, x * sqrt(-1) + 0 * f2(), n = 1), 1L)
+})
+
+test_that("a pure-op fold warns once: bare outside a verb, through the verb's call inside one", {
+  skip_if_no_gpu()
+  schema <- list(names = "k", types = "INT32")
+  expect_warning(ir_parse_quo(rlang::quo(k + (2147483647L + 1L)), schema), "integer overflow")
+  df <- tibble::tibble(x = c(-1, 4, 2), g = c(1, 2, 2))
+  f2 <- function() 2
+  # (top_n()'s rewrite and reframe()'s type probes parse before the dot's own parse)
+  x72_same(df, function(s) dplyr::top_n(s, f2(), x * sqrt(-1)), 1L)
+  x72_same(df, function(s) dplyr::top_n(s, f2(), x + (2147483647L + 1L)), 1L)
+  x72_same(tibble::tibble(k = 1:3), function(s) reframe(s, s = sum(k + (2147483647L + 1L))), 1L)
+  x72_same(tibble::tibble(k = 1:3), function(s) reframe(s, s = range(k) * sqrt(-1)), 1L)
 })

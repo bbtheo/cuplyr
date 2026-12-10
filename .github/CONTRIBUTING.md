@@ -104,12 +104,11 @@ These differences are deliberate, not bugs:
   is handed to dplyr instead of being computed again) can raise that warning
   and dplyr's own warning for another expression as two conditions, where
   dplyr raises one.
-- A key or weight that cuplyr computes with an internal `mutate()` or
-  `summarise()` and that then runs in dplyr names that call in its warning
-  (`dplyr::mutate()`, `dplyr::summarise()`), not the verb you called, on grouped
-  and ungrouped tables alike: a computed `group_by()` key, the weight of
-  `add_count()`, `count()` or `tally()`, and a computed `add_count()` key on a
-  grouped table. On the GPU these warnings name your verb.
+- A key or weight that cuplyr computes with an internal `mutate()` and that
+  then runs in dplyr names that call in its warning (`dplyr::mutate()`), not
+  the verb you called, on grouped and ungrouped tables alike: a computed
+  `group_by()` key, the weight of `add_count()`, and a computed `add_count()`
+  key on a grouped table. On the GPU these warnings name your verb.
 
 ## Reporting a bug
 

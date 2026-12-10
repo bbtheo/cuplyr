@@ -1365,14 +1365,19 @@ dplyr signals ONE condition per verb call ("There was 1 warning in `mutate()`.",
   under its own name (`group_by()`, `count()`, `add_count()`, `distinct()`).
   `slice_min()`/`slice_max()` open the collector with no dots to name, so their
   folds' warnings go out bare (dplyr's `slice()` does not wrap) once the native
-  route stands, and are dropped on a CPU route; a grouped one with only pure
-  column-free calls is screened (`slice_order_screen()`). A rowwise call is
-  screened before its rewrite parses anything (`rowwise_exact_sums()`,
-  `rowwise_rewrite_dots()`). Where no collector takes it, the parser's own fold
-  of a pure op (`ir_eval_pure_op(collect = TRUE)`) raises the warning bare,
-  outside `ir_fold_eval()`'s `tryCatch()` (so `options(warn = 2)` stops the
-  verb), as `ir_fold_eval()` lets its own through; a non-NaN value (an
-  overflow's `NA`) is folded either way so the GPU does not warn again.
+  route stands, and are dropped on a CPU route; a grouped or `by` one goes to
+  dplyr whole when `order_by` has a column-free call not known to be pure
+  (F75's rule) and is screened otherwise (`slice_order_screen()`). A rowwise
+  call is screened before its rewrite parses anything (`rowwise_exact_sums()`,
+  `rowwise_rewrite_dots()`). Inside a verb call, a plain warning of the
+  parser's own fold of a pure op (`ir_eval_pure_op(collect = TRUE)`) that no
+  armed collector takes (a probe or pre-parse: `top_n()`'s rewrite,
+  `reframe()`'s type probes) is swallowed and the op not folded: the dot's
+  armed parse records it, or the call goes to dplyr, which raises its own.
+  Outside any verb call (no reason collector open) that fold raises it bare,
+  outside `ir_fold_eval()`'s `tryCatch()`, as `ir_fold_eval()` lets its own
+  through, and folds a non-NaN value (an overflow's `NA`) so the GPU does not
+  warn again.
 - **A plan that runs more than once** warns once. Every non-source AST node
   carries `$warned`, an environment (a scan's source too): the cell of the plan
   that node is the root of. `compute_plan()` counts the warnings a run raises in

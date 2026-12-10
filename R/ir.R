@@ -2198,16 +2198,18 @@ ir_lit_r_value <- function(node) {
 # the warning). In an ungrouped call of a verb that reports its folds
 # (`collect`: only the parser's own fold, not a read of a constant) the warning
 # goes to its collector as a warning of the call as written (`expr`; else
-# `op(<values>)`), the call dplyr would name (`sqrt()`, `big + 1L`). Where no
-# collector takes it (a verb that reports no folds: slice_min(); a fold outside
-# a verb call), the parser's own fold raises it as it is, named so, as
-# ir_fold_eval() does for its folds: dplyr's evaluation raises it there too. It
-# is raised once the evaluation is over, outside ir_fold_eval()'s tryCatch(), so
-# a warning made an error (`options(warn = 2)`) stops the parse rather than
-# reading as a failed fold. Either way a value that is not NaN is folded (`NA`
-# of an integer overflow: the GPU would say it again, and a NA literal is not
-# checked there); a NaN is left to the GPU, which computes it silently. A read
-# of a constant (`collect = FALSE`) swallows a warning and does not fold.
+# `op(<values>)`), the call dplyr would name (`sqrt()`, `big + 1L`). A fold
+# outside any verb call (no reason collector open) raises it as it is, named so,
+# as ir_fold_eval() does for its folds; it is raised once the evaluation is over,
+# outside ir_fold_eval()'s tryCatch(), so a warning made an error
+# (`options(warn = 2)`) stops the parse rather than reading as a failed fold.
+# Either way a value that is not NaN is folded (`NA` of an integer overflow: the
+# GPU would say it again, and a NA literal is not checked there); a NaN is left
+# to the GPU, which computes it silently. Inside a verb call a plain warning no
+# armed collector takes (a probe or pre-parse: top_n()'s rewrite, reframe()'s
+# type probes) is swallowed and the op is not folded: the dot's armed parse
+# records it, or the call goes to dplyr, which raises its own. A read of a
+# constant (`collect = FALSE`) swallows a warning and does not fold.
 # @keywords internal
 ir_eval_pure_op <- function(op, vals, collect = FALSE, expr = NULL) {
   no <- list(ok = FALSE)
@@ -2223,7 +2225,9 @@ ir_eval_pure_op <- function(op, vals, collect = FALSE, expr = NULL) {
                  collect = collect),
     warning = function(w) {
       warned <<- TRUE
-      if (collect && identical(class(w), ir_plain_warning_class)) {
+      # (#72: bare only outside a verb call, see above)
+      if (collect && identical(class(w), ir_plain_warning_class) &&
+          is.null(fallback_reasons$cur)) {
         passed[[length(passed) + 1L]] <<- w
       }
       invokeRestart("muffleWarning")
