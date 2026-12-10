@@ -896,7 +896,8 @@ slice_group_keys <- function(.data) {
 
 # The group_data() keys of an eager, grouped, non-rowwise `tbl_gpu` with no
 # fixed keys, without row indices: the observed keys (one GPU groupby, k rows
-# downloaded), then compute_group_data()'s `.drop = FALSE` level expansion.
+# downloaded), then compute_group_data()'s level expansion, under its test
+# (`.drop` not TRUE: dplyr's compute_groups() expands for `.drop = NA` too).
 # Returns list(keys = <plain tibble>, n_observed = <the number of observed
 # groups, i.e. of non-empty ones>).
 # @keywords internal
@@ -907,7 +908,7 @@ group_keys_expanded <- function(x) {
     keys_schema
   )
   n_observed <- nrow(gd)
-  if (isFALSE(x$group_drop)) {
+  if (!isTRUE(x$group_drop %||% TRUE)) {
     gd$.rows <- vctrs::new_list_of(rep(list(integer()), n_observed), ptype = integer())
     gd <- expand_dropped_groups(gd, x$groups, keys_schema$factor_levels)
   }
