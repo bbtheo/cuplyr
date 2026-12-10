@@ -1,5 +1,17 @@
 # cuplyr (development version)
 
+* `filter()` after `arrange()`, `rename()`, a grouped `summarise()`, a grouped
+  window `mutate()` or `distinct()` runs before that step in a lazy plan, so
+  the step works on fewer rows (`explain()` shows the new order). After
+  `arrange()` and `rename()` every predicate moves (a renamed column is read
+  under its old name); after the others, the predicates that read only the key
+  columns (the `group_by()` or `distinct()` columns, of an integer, logical,
+  string, Date, date-time or factor type) move, as they keep or drop whole
+  groups. A predicate on an aggregate, on a window output, on a `double` key, or
+  on a column other than the key of `distinct(.keep_all = TRUE)` stays after the
+  step, and so does any filter after an ungrouped step or one that holds
+  `min()`, `max()` or `quantile()`, whose warnings come from the groups the
+  filter would drop. Results are unchanged (#15).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own

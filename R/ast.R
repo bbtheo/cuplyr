@@ -352,12 +352,13 @@ ast_window <- function(input, specs, group_cols = character(),
 #' fix, `R/select.R`) and `relocate()` (`R/relocate.R`) whenever their
 #' tidyselect resolution renames a column.
 #'
-#' Treated as an optimizer barrier (see `is_barrier()` below): the simplest
-#' safe choice, since letting a filter/projection above a rename push below
-#' it would need to translate column references through `old_names`/
-#' `new_names` -- correct but not worth the complexity for a schema-only
-#' verb. Optimization opportunity for later: translate `required_cols`/
-#' `pred$cols` through the name map instead of blocking pushdown entirely.
+#' Treated as an optimizer barrier (see `is_barrier()` below): the optimizer
+#' cuts a plan at it and optimizes each side as a plan of its own, so
+#' projection and filter pushdown never see across it by themselves. A filter
+#' directly above it is moved below it by `cross_barrier_filters()`
+#' (R/optimizer.R), which reads the predicate through `old_names`/`new_names`
+#' (one simultaneous lookup, so a swap works) and the barrier's input requirement
+#' (`barrier_input_required()`) translates the columns the same way.
 #'
 #' @param input Input AST node
 #' @param old_names Character vector of column names (in `input`'s output

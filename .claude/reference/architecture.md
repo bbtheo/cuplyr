@@ -1444,6 +1444,35 @@ The optimizer transforms the AST before execution. Pass order matters:
 
 4. **Filter Pushdown** (`push_down_filters`): Moves filters closer to data sources
    - Pushes across mutate when predicates don't depend on outputs
+   - #15 sinking: a moved filter is not revisited by the bottom-up walk, so
+     `sink_filter()` keeps it going through further mutate/select nodes by the
+     same per-step rules (`filter_swap_below()`), linear in the distance moved;
+     it never enters a join (a filter that reaches one stays above it). It also
+     splits a filter over a mutate that only some predicates read (the others go
+     below; not when the node is rowwise or a staying predicate warns by its
+     rows). A window mutate is `window -> mutate(c = ..win1..) -> select`, which is
+     why this matters
+   - #15 barrier crossing (`cross_barrier_filters()`, called from
+     `optimize_with_barriers()` after the segment above a barrier is optimized):
+     the filter at the segment's bottom (on the stub, or on the `pruned = TRUE`
+     select on it) gives the predicates that commute with the barrier to the
+     barrier's input as a filter of their own (`ast_filter_like()`), repeated while
+     a filter moves completely (order kept). The pruned select stays, so the
+     requirement below still delivers their columns. Rules (`barrier_crossing_mask()`):
+     C1 a rowwise filter stays; C2 a vector literal anywhere keeps the node; C3 if a
+     staying predicate warns by its rows (`join_pred_row_signals()`) nothing moves.
+
+     | Barrier | A predicate crosses iff |
+     |---|---|
+     | `arrange` | always (stable sort, row-local predicate) |
+     | `rename` | `positions` NULL and the IR is plain (`ir_is_plain()`: col/call/lit, no `reads`, no list in a call's `meta`); names mapped new -> old in one lookup, `checked_int` settled first |
+     | `summarise` | grouped; every column read (>= 1) is a group key the node does not recompute, of an exact type (`barrier_exact_types`: no FLOAT64, 0 and -0 share a group); no min/max/quantile/identity aggregation |
+     | `window` | grouped; same key rule on `group_cols`; no `minmax_warn`/`narm_warn`, no min/max/quantile spec, no cumsum over INT32/BOOL8/unknown |
+     | `distinct` | `key_positions` NULL; every column read (>= 1) is in `key_cols`, exact type (a predicate on another column of `.keep_all` stays) |
+
+     A key predicate is constant per group, so it keeps or drops whole groups.
+     `barrier_filter_pushdown(FALSE)` (internal switch, not an option) turns off
+     both the sinking and the crossing: plans are those before #15
    - F70: not below a mutate holding a `checked_int` expression (vector-literal
      and F49 rowwise-flag guards sit next to it)
    - F70: a `checked_int` predicate goes into a join input only for the left input of a

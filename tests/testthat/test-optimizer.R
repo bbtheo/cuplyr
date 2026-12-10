@@ -421,15 +421,16 @@ test_that("optimize_ast does not reorder across barriers", {
   pred1 <- make_predicate(ir_call(">", list(ir_col("a"), ir_lit(1, "FLOAT64"))), schema)
   pred2 <- make_predicate(ir_call("<", list(ir_col("b"), ir_lit(5, "FLOAT64"))), schema)
 
+  # (a head slice blocks a filter: arrange() no longer does, #15)
   filter1 <- ast_filter(source, list(pred1))
-  arrange_node <- ast_arrange(filter1, list(list(col_name = "a", descending = FALSE)))
-  filter2 <- ast_filter(arrange_node, list(pred2))
+  slice_node <- ast_slice(filter1, mode = "head", amount = 3, is_prop = FALSE)
+  filter2 <- ast_filter(slice_node, list(pred2))
 
   optimized <- optimize_ast(filter2)
 
-  # Verify barrier keeps arrange between the two filters (allow selects)
+  # Verify barrier keeps the slice between the two filters (allow selects)
   ast_str <- ast_to_string(optimized)
-  expect_true(grepl("arrange\\[", ast_str))
+  expect_true(grepl("slice\\[", ast_str))
   expect_equal(length(gregexpr("filter\\[", ast_str, fixed = FALSE)[[1]]), 2)
-  expect_true(grepl("filter\\[.*arrange\\[.*filter\\[", ast_str))
+  expect_true(grepl("filter\\[.*slice\\[.*filter\\[", ast_str))
 })

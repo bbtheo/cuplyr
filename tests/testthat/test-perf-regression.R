@@ -256,6 +256,58 @@ test_that("perf: summarise_grouped_lazy", {
   }, calibration = "kernel")
 })
 
+# #15: a filter after arrange(), a key-only summarise(), a grouped window
+# mutate() or distinct() runs before the step
+test_that("perf: filter_past_arrange_lazy", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_big_df, lazy = TRUE)
+
+  expect_no_perf_regression("filter_past_arrange_lazy", function() {
+    gpu_df |>
+      dplyr::arrange(x) |>
+      dplyr::filter(id <= 500L) |>
+      collect()
+  }, calibration = "kernel")
+})
+
+test_that("perf: filter_past_summarise_lazy", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_big_df, lazy = TRUE)
+
+  expect_no_perf_regression("filter_past_summarise_lazy", function() {
+    gpu_df |>
+      dplyr::group_by(id) |>
+      dplyr::summarise(m = mean(x), n = n()) |>
+      dplyr::filter(id <= 500L) |>
+      collect()
+  }, calibration = "kernel")
+})
+
+test_that("perf: filter_past_window_lazy", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_big_df, lazy = TRUE)
+
+  expect_no_perf_regression("filter_past_window_lazy", function() {
+    gpu_df |>
+      dplyr::group_by(grp) |>
+      dplyr::mutate(c = cumsum(x)) |>
+      dplyr::filter(grp %in% c("g1", "g2")) |>
+      collect()
+  }, calibration = "kernel")
+})
+
+test_that("perf: filter_past_distinct_lazy", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_big_df, lazy = TRUE)
+
+  expect_no_perf_regression("filter_past_distinct_lazy", function() {
+    gpu_df |>
+      dplyr::distinct(id, grp) |>
+      dplyr::filter(id <= 500L) |>
+      collect()
+  }, calibration = "kernel")
+})
+
 # #22: arithmetic around reducers (the issue's three examples). The reducers are
 # aggregated and the arithmetic is one mutate on the 20-row result; before #22
 # these dots ran on the CPU.
