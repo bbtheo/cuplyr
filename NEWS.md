@@ -1,26 +1,13 @@
 # cuplyr (development version)
 
-* `filter()` in a lazy plan runs earlier, so the steps before it work on fewer
-  rows (`explain()` shows the new order). It moves below `arrange()` and below
-  `rename()` (a renamed column is read under its old name), except a rowwise
-  filter and a predicate that cannot be mapped back by name. Below a grouped
-  `summarise()`, a grouped window `mutate()` or `distinct()` it moves when it
-  reads only the key columns (of an integer, logical, string, Date, date-time or
-  factor type), which keep or drop whole groups. A predicate on an aggregate or
-  window output, a `double` key, or a non-key column of
-  `distinct(.keep_all = TRUE)` stays after the step, and so does any filter
-  after an ungrouped step or a step with `min()`, `max()`, `quantile()` (which
-  raises an error) or an integer `cumsum()`, whose warnings or errors come from
-  groups the filter would drop.
-  A filter now also moves through several `mutate()` and `select()` steps in a
-  row. A filter whose predicates partly read the new columns of a grouped
-  window `mutate()`, as in
-  `group_by(g) |> mutate(c = cumsum(x)) |> filter(g > 1, c > 3)`, or of a
-  `mutate()` straight after an `arrange()`, is split: the predicates that can move below that
-  step do, the rest stay. Anywhere else a filter that one of its predicates
-  keeps after a `mutate()` stays whole, as before. When a `select()` follows,
-  a column that only a moved predicate reads is no longer carried through the
-  step. Results are unchanged (#15).
+* `filter()` in a lazy plan now runs before `arrange()` and `rename()`, and
+  before a grouped `summarise()`, a grouped window `mutate()` or `distinct()`
+  when it reads only their grouping or distinct columns, so those steps work on
+  fewer rows and the filter can reach the parquet reader (`explain()` shows the
+  new order). A filter stays after the step wherever moving it could change the
+  result, its warnings or its errors: on a `double` key, on a non-key column of
+  `distinct(.keep_all = TRUE)`, after an ungrouped step, and after a step with
+  `min()`, `max()`, `quantile()` or an integer `cumsum()` (#15).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own
