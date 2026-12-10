@@ -31,6 +31,10 @@
 # or aggregate makes it compute that way, and add_count() for the weight's
 # mutate() (fold_warn_inner_begin()/_end()).
 #
+# slice_min() and slice_max() open a collector too but register no dots: dplyr's
+# slice() passes its warnings on as they are, so fold_warn_signal_sink() raises
+# what they collected as it was (slice_order_screen(), R/slice.R).
+#
 # What the collector reads from the frame a loop arms it with (fold_warn_arm()):
 # `i`, the index of the dot the loop is on, and either `provenance` (mutate()'s
 # and transmute()'s parse: `$origin` maps an across()-expanded dot to the user's)

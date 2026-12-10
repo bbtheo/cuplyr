@@ -265,6 +265,9 @@ filter_rowwise <- function(.data, dots, by_quo, .preserve, complement, call) {
   if (!is.null(shadowed)) {
     return(cpu(shadowed))
   }
+  # (#72: dplyr evaluates a predicate once per row; as mutate_rowwise(), a fold
+  # that warns is given up for dplyr's, from the rewrite's own parse on)
+  fallback_mark_screened()
   exact <- rowwise_exact_sums(.data, dots, FALSE, "filter")
   if (!is.null(exact$now)) {
     return(plan_back_to_lazy(filter_rowwise(exact$now, dots, by_quo, .preserve, complement, call)))
@@ -273,9 +276,6 @@ filter_rowwise <- function(.data, dots, by_quo, .preserve, complement, call) {
   if (is.null(rw)) {
     return(rowwise_rerun(cpu, dots))
   }
-  # (#72: dplyr evaluates a predicate once per row; as mutate_rowwise(), a fold
-  # that warns is given up for dplyr's)
-  fallback_mark_screened()
   res <- rowwise_attempt(function() {
     filter_run(.data, rw, by_quo, .preserve, complement, call)
   })

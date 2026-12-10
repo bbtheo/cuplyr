@@ -88,7 +88,8 @@ These differences are deliberate, not bugs:
   R's "NaNs produced" warning: finding the values would take another pass over
   the data, which costs more than the math. To check, count them with
   `summarise(n_nan = sum(is.nan(y)))` or list the rows with
-  `filter(is.nan(y))`. A constant computed in R (`x * sqrt(-1)`) does warn, like dplyr.
+  `filter(is.nan(y))`. A constant computed in R (`x * sqrt(-1)`) does warn, like
+  dplyr (in `slice_min()` and `slice_max()` with dplyr's bare warning).
 - An integer overflow found on the GPU (`+`, `-`, `*`, or a `cumsum()`) gives
   base R's plain warning, once per call or executed step, without dplyr's
   "In argument:" and "In group" lines or its count per expression and group.
@@ -96,13 +97,19 @@ These differences are deliberate, not bugs:
   dplyr keeps them in an internal store.
 - A lazy table warns when its plan runs, once per plan: printing it and then
   collecting it warns once. A table built on it (a new step) runs those steps
-  again and warns again, and so does the same pipeline written again.
+  again and warns again, and so does the same pipeline written again. A run
+  whose warning was made an error (`options(warn = 2)`) or cut short by an
+  exiting handler (`tryCatch(warning = )`) does not count: the next run warns.
 - A call that runs on the CPU after a constant it folded has warned (the value
   is handed to dplyr instead of being computed again) can raise that warning
   and dplyr's own warning for another expression as two conditions, where
   dplyr raises one.
-- The warning of a computed key or weight that `add_count()` computes on a
-  grouped table names `dplyr::mutate()`, not `add_count()`.
+- A key or weight that cuplyr computes with an internal `mutate()` or
+  `summarise()` and that then runs in dplyr names that call in its warning
+  (`dplyr::mutate()`, `dplyr::summarise()`), not the verb you called, on grouped
+  and ungrouped tables alike: a computed `group_by()` key, the weight of
+  `add_count()`, `count()` or `tally()`, and a computed `add_count()` key on a
+  grouped table. On the GPU these warnings name your verb.
 
 ## Reporting a bug
 

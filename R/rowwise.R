@@ -740,7 +740,8 @@ rowwise_with_row_ids <- function(.data, helper) {
 summarise_rowwise <- function(.data, dots, .groups, by_quo, caller_env) {
   cpu <- function(reason = NULL) {
     gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
+      # (#72: its message as the user's call would get it, summarise_dplyr())
+      summarise_dplyr(tbl, dots, .groups, by_quo, caller_env)
     }, reason = reason)
   }
   # F77: a function of the user's with a native op's name runs in dplyr
@@ -757,6 +758,9 @@ summarise_rowwise <- function(.data, dots, .groups, by_quo, caller_env) {
       !all(nzchar(nms)) || anyDuplicated(nms) > 0L || any(nms %in% vars)) {
     return(cpu())
   }
+  # (#72: dplyr evaluates a dot once per row; as mutate_rowwise(), a fold that
+  # warns is given up for dplyr's, from the rewrite's own parse on)
+  fallback_mark_screened()
   exact <- rowwise_exact_sums(.data, dots, TRUE, "summarise")
   if (!is.null(exact$now)) {
     return(plan_back_to_lazy(summarise_rowwise(exact$now, dots, .groups, by_quo, caller_env)))

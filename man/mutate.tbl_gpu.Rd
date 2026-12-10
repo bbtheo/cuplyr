@@ -339,7 +339,9 @@ integer \code{+}, \code{-} or \code{*} whose result leaves
 integer overflow" (once per call; at \code{collect()} for a lazy table: a
 lazy table warns when its plan runs, once per plan, so printing and
 then collecting the same table warns once, and a table built on it runs
-those steps again and warns again). The warning is found on the GPU, so
+those steps again and warns again; a run whose warning was made an error,
+with \code{options(warn = 2)}, or cut short by an exiting handler such as
+\code{tryCatch(warning = )} does not count). The warning is found on the GPU, so
 it is base R's plain one: dplyr's "In argument:" and "In group" lines,
 and its count per expression and group, are not given, and
 \code{\link[dplyr:last_dplyr_warnings]{dplyr::last_dplyr_warnings()}} does not list it. An overflow between

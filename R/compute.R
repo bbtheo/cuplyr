@@ -186,6 +186,12 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
 # cell is consulted only when a warning fires, so a plan that does not warn pays
 # for one calling handler.
 #
+# A run's warnings are counted only once the run has returned, as cuplyr's
+# once-only option warning is (cuplyr_opt_warn()): a warning whose signal did not
+# return (made an error by `options(warn = 2)`, taken by an exiting handler such
+# as tryCatch(warning = )) was not given, and the next run raises it again. A
+# warning a calling handler muffled (suppressWarnings()) was given.
+#
 # A caller that drops the warnings of an attempt and runs again (the F42 CPU
 # rerun of summarise(), retry_on_sum_overflow()) also takes back what the
 # attempt told the cell, so the run that follows can raise them: the journal.
@@ -199,8 +205,7 @@ plan_warnings_once <- function(ops, expr) {
   }
   seen <- NULL
   before <- NULL
-  on.exit(if (!is.null(seen)) plan_warned_store(cell, seen), add = TRUE)
-  withCallingHandlers(expr, warning = function(w) {
+  value <- withCallingHandlers(expr, warning = function(w) {
     if (is.null(seen)) {
       before <<- cell$count %||% integer()
       seen <<- integer()
@@ -212,6 +217,10 @@ plan_warnings_once <- function(ops, expr) {
       invokeRestart("muffleWarning")
     }
   })
+  if (!is.null(seen)) {
+    plan_warned_store(cell, seen)
+  }
+  value
 }
 
 # Record that the run of the plan whose cell is `cell` raised the messages

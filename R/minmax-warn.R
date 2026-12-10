@@ -973,8 +973,9 @@ minmax_scan_facts <- function(.data, wants_empty) {
 # Answer the facts of the verb state `w` (a plan over a parquet scan) with a
 # pruned query, instead of running the plan (minmax_scan_facts()). The plan stays
 # lazy and carries the warning, so it comes when the plan runs, after the
-# warnings of the steps below (which the query does not show), every run: for
-# an empty input, as an in-memory plan's; for a grouping that keeps empty
+# warnings of the steps below (which the query does not show), once per plan
+# (plan_warnings_once()): for an empty input, as an in-memory plan's; for a
+# grouping that keeps empty
 # groups, the verb's own warning, as the query found them (`fixed`: the type
 # was decided from them too).
 # @keywords internal

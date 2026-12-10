@@ -298,6 +298,24 @@ unique_slice_order_name <- function(existing_names) {
   unique_temp_name("..slice_order_by..", existing_names)
 }
 
+# (#72) The warnings of slice_min()/slice_max()'s folds. dplyr's slice()
+# evaluates `order_by` once per group and passes its warnings on as they are.
+# The verb opens the fold collector (fold_warn_begin(), R/fold-warn.R) and
+# resolve_slice_order() arms it, so a fold that warns is held, raised as it was
+# once the native route stands (fold_warn_signal(): no dots are registered, so
+# nothing is wrapped) and dropped when the call runs in dplyr, which raises its
+# own (gpu_fallback()). A grouped or `by` call whose column-free calls are all
+# pure (impure_const_call_text()) is screened (fallback_mark_screened()): a fold
+# that warns gives the call up for dplyr's warning per group. A grouped call with
+# a call not known to be pure keeps the one fold and its one warning.
+# @keywords internal
+slice_order_screen <- function(order_quo, .data, grouped) {
+  if (grouped && is.null(impure_const_call_text(list(order_quo), current_schema(.data), grouped = TRUE))) {
+    fallback_mark_screened()
+  }
+  invisible(NULL)
+}
+
 # Resolve slice_min()/slice_max()'s `order_by` quosure against the IR
 # (the same expression IR mutate()/distinct() use, see R/ir.R). A bare
 # column reference is used directly (no extra mutate node); anything else
@@ -312,6 +330,9 @@ unique_slice_order_name <- function(existing_names) {
 #   expression (caller falls back to the CPU path)
 # @keywords internal
 resolve_slice_order <- function(order_quo, schema) {
+  # (#72: a fold's warning goes to the verb's collector, slice_order_screen())
+  fold_warn_arm(environment())
+  on.exit(fold_warn_disarm(), add = TRUE)
   ir <- ir_parse_quo(order_quo, schema)
   # A factor outside the places F18's rule allows needs dplyr's labels
   if (is.null(ir)) {
@@ -1095,6 +1116,7 @@ slice_min.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
   # (F88: the reason the `order_by` parse records for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
+  fold_warn_begin()
 
   # F77: an `order_by` whose call head resolves to a function of the user's
   # rather than the native op (a local `abs()`) is dplyr's to run, and so (#74)
@@ -1104,6 +1126,7 @@ slice_min.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
     narm_screen(list(order_quo), current_schema(.data),
                 grouped = !identical(gm$mode, "none"))
   if (length(dots) == 0 && is.null(shadowed)) {
+    slice_order_screen(order_quo, .data, grouped = !identical(gm$mode, "none"))
     result <- if (identical(gm$mode, "none")) {
       slice_rank_native(.data, order_quo, amt, descending = FALSE,
                         with_ties = with_ties, na_rm = na_rm)
@@ -1111,7 +1134,11 @@ slice_min.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
       slice_rank_grouped(.data, gm, order_quo, amt, descending = FALSE,
                          with_ties = with_ties, na_rm = na_rm)
     }
-    if (!is.null(result)) return(with_keys(result))
+    if (!is.null(result)) {
+      out <- with_keys(result)
+      fold_warn_signal("slice_min")
+      return(out)
+    }
   }
 
   with_keys(gpu_fallback("slice_min", .data, function(tbl) {
@@ -1163,6 +1190,7 @@ slice_max.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
   # (F88: the reason the `order_by` parse records for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
+  fold_warn_begin()
 
   # F77: an `order_by` whose call head resolves to a function of the user's
   # rather than the native op (a local `abs()`) is dplyr's to run, and so (#74)
@@ -1172,6 +1200,7 @@ slice_max.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
     narm_screen(list(order_quo), current_schema(.data),
                 grouped = !identical(gm$mode, "none"))
   if (length(dots) == 0 && is.null(shadowed)) {
+    slice_order_screen(order_quo, .data, grouped = !identical(gm$mode, "none"))
     result <- if (identical(gm$mode, "none")) {
       slice_rank_native(.data, order_quo, amt, descending = TRUE,
                         with_ties = with_ties, na_rm = na_rm)
@@ -1179,7 +1208,11 @@ slice_max.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
       slice_rank_grouped(.data, gm, order_quo, amt, descending = TRUE,
                          with_ties = with_ties, na_rm = na_rm)
     }
-    if (!is.null(result)) return(with_keys(result))
+    if (!is.null(result)) {
+      out <- with_keys(result)
+      fold_warn_signal("slice_max")
+      return(out)
+    }
   }
 
   with_keys(gpu_fallback("slice_max", .data, function(tbl) {

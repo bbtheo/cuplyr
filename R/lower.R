@@ -1482,10 +1482,10 @@ lower_window <- function(ast, source_ptr) {
   result <- gpu_window(input_ptr, frames, group_indices)
 
   # F124: a lazy mutate()/filter() with a min()/max() call that could not know
-  # its row count at the verb: dplyr's warning for an empty input, every run.
-  # One whose empty groups a facts query found at the verb (a parquet plan,
-  # `always`) fires every run whatever the input: its count and group are the
-  # verb's.
+  # its row count at the verb: dplyr's warning for an empty input, when the plan
+  # runs. One whose empty groups a facts query found at the verb (a parquet
+  # plan, `always`) fires whatever the input: its count and group are the
+  # verb's. (A plan that runs again raises it once: plan_warnings_once().)
   mm_warn <- .subset2(ast, "minmax_warn")
   if (!is.null(mm_warn) && (isTRUE(mm_warn$always) || gpu_dim(input_ptr)[[1L]] == 0L)) {
     minmax_signal_prepared(mm_warn)

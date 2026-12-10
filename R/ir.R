@@ -2198,11 +2198,16 @@ ir_lit_r_value <- function(node) {
 # the warning). In an ungrouped call of a verb that reports its folds
 # (`collect`: only the parser's own fold, not a read of a constant) the warning
 # goes to its collector as a warning of the call as written (`expr`; else
-# `op(<values>)`), the call dplyr would name (`sqrt()`, `big + 1L`). A value that
-# is not NaN is folded then (`NA` of an integer overflow: the GPU would say it
-# again, and a NA literal is not checked there); a NaN is left to the GPU, which
-# computes it silently. Elsewhere a warning is swallowed here and the op is not
-# folded.
+# `op(<values>)`), the call dplyr would name (`sqrt()`, `big + 1L`). Where no
+# collector takes it (a verb that reports no folds: slice_min(); a fold outside
+# a verb call), the parser's own fold raises it as it is, named so, as
+# ir_fold_eval() does for its folds: dplyr's evaluation raises it there too. It
+# is raised once the evaluation is over, outside ir_fold_eval()'s tryCatch(), so
+# a warning made an error (`options(warn = 2)`) stops the parse rather than
+# reading as a failed fold. Either way a value that is not NaN is folded (`NA`
+# of an integer overflow: the GPU would say it again, and a NA literal is not
+# checked there); a NaN is left to the GPU, which computes it silently. A read
+# of a constant (`collect = FALSE`) swallows a warning and does not fold.
 # @keywords internal
 ir_eval_pure_op <- function(op, vals, collect = FALSE, expr = NULL) {
   no <- list(ok = FALSE)
@@ -2212,23 +2217,35 @@ ir_eval_pure_op <- function(op, vals, collect = FALSE, expr = NULL) {
     return(no)
   }
   warned <- FALSE
+  passed <- list()
   got <- withCallingHandlers(
     ir_fold_eval(do.call(fn, vals), call = if (is.null(expr)) rlang::call2(name, !!!vals) else expr,
                  collect = collect),
     warning = function(w) {
       warned <<- TRUE
+      if (collect && identical(class(w), ir_plain_warning_class)) {
+        passed[[length(passed) + 1L]] <<- w
+      }
       invokeRestart("muffleWarning")
     }
   )
   if (isTRUE(got$declined)) {
     return(list(ok = FALSE, declined = TRUE))
   }
+  if (length(passed) > 0L) {
+    call <- if (is.null(expr)) rlang::call2(name, !!!vals) else expr
+    for (w in passed) {
+      w$call <- call
+      warning(w)
+    }
+  }
   value <- got$value
-  if (warned || !is.atomic(value) || length(value) != 1L || is.object(value)) {
+  if ((warned && length(passed) == 0L) || !is.atomic(value) || length(value) != 1L || is.object(value)) {
     return(no)
   }
-  # (a warning the verb's collector took: its value stands unless it is a NaN)
-  if (isTRUE(got$warned) && is.double(value) && is.nan(value)) {
+  # (a warning the verb's collector took or that was raised: the value stands
+  # unless it is a NaN)
+  if ((isTRUE(got$warned) || length(passed) > 0L) && is.double(value) && is.nan(value)) {
     return(no)
   }
   list(ok = TRUE, value = value)

@@ -1275,18 +1275,18 @@ resolve_by <- function(.data, by_quo, arg_name = ".by", call = rlang::caller_env
 # attempt succeeds and dropped when it overflows, since the rerun raises its
 # own (`mutate(s = sum(x + 1L))` would otherwise warn twice), except a notice
 # about an invalid option, which is only said once; what a lazy plan's count of
-# warnings took from the attempt (plan_warnings_once()) is taken back with them.
+# warnings took from the attempt (plan_warnings_once()) is taken back with them,
+# and so it is when the held warnings are raised and one does not return.
 # `class` names the condition to catch (summarise() uses its own, see
 # resolve_deferred_agg_windows() and resolve_agg_window_arg()).
 # @keywords internal
 retry_on_sum_overflow <- function(attempt, on_overflow, class = "cuplyr_error_sum_overflow") {
   held <- list()
-  on.exit(if (length(held)) opt_reraise(held), add = TRUE)
+  overflowed <- FALSE
   # (#72: a lazy plan the attempt ran has told its warnings to its count cell;
   # if they are dropped, the rerun must be able to raise them: the journal)
   mark <- plan_journal_open()
-  on.exit(plan_journal_close(), add = TRUE)
-  overflowed <- FALSE
+  on.exit(retry_release(held, if (!overflowed) mark), add = TRUE)
   on_class <- function(e) {
     overflowed <<- TRUE
     NULL
@@ -1327,6 +1327,27 @@ retry_on_sum_overflow <- function(attempt, on_overflow, class = "cuplyr_error_su
     return(on_overflow())
   }
   result
+}
+
+# The end of retry_on_sum_overflow(): raise the warnings it held and close its
+# journal. `mark` is the journal's mark when the held warnings are the attempt's
+# (NULL after a rerun, which raised its own): if one of them does not return
+# (warnings are errors, `options(warn = 2)`; an exiting handler), the counts the
+# attempt's plans wrote are taken back, since those warnings were never given
+# (plan_warnings_once()).
+# @keywords internal
+retry_release <- function(held, mark) {
+  on.exit(plan_journal_close(), add = TRUE)
+  if (length(held) == 0L) {
+    return(invisible(NULL))
+  }
+  done <- FALSE
+  if (!is.null(mark)) {
+    on.exit(if (!done) plan_journal_undo(mark), add = TRUE, after = FALSE)
+  }
+  opt_reraise(held)
+  done <- TRUE
+  invisible(NULL)
 }
 
 #' CPU fallbacks and plan breaks: what cuplyr tells you, and how to hear it

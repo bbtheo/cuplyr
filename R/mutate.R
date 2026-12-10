@@ -314,7 +314,9 @@
 #'     integer overflow" (once per call; at `collect()` for a lazy table: a
 #'     lazy table warns when its plan runs, once per plan, so printing and
 #'     then collecting the same table warns once, and a table built on it runs
-#'     those steps again and warns again). The warning is found on the GPU, so
+#'     those steps again and warns again; a run whose warning was made an error,
+#'     with `options(warn = 2)`, or cut short by an exiting handler such as
+#'     `tryCatch(warning = )` does not count). The warning is found on the GPU, so
 #'     it is base R's plain one: dplyr's "In argument:" and "In group" lines,
 #'     and its count per expression and group, are not given, and
 #'     [dplyr::last_dplyr_warnings()] does not list it. An overflow between
@@ -493,6 +495,10 @@ mutate_rowwise <- function(.data, dots, by_quo, keep, before_quo, after_quo) {
   if (!is.null(shadowed)) {
     return(cpu(shadowed))
   }
+  # (#72: dplyr evaluates a dot once per row, and the rewrite sends every call
+  # that is not known to be pure to dplyr: a fold that warns is given up for
+  # dplyr's per-row warning, from the rewrite's own parse on)
+  fallback_mark_screened()
   exact <- rowwise_exact_sums(.data, dots, TRUE, "mutate")
   if (!is.null(exact$now)) {
     return(plan_back_to_lazy(mutate_rowwise(exact$now, dots, by_quo, keep, before_quo, after_quo)))
@@ -501,10 +507,6 @@ mutate_rowwise <- function(.data, dots, by_quo, keep, before_quo, after_quo) {
   if (is.null(rw)) {
     return(rowwise_rerun(cpu, dots))
   }
-  # (#72: dplyr evaluates a dot once per row, and the rewrite sent every call
-  # that is not known to be pure to dplyr: a fold that warns is given up for
-  # dplyr's per-row warning)
-  fallback_mark_screened()
   res <- rowwise_attempt(function() {
     mutate_run(.data, rw, by_quo, keep, before_quo, after_quo, rowwise = TRUE)
   })
@@ -2360,6 +2362,8 @@ transmute.tbl_gpu <- function(.data, ...) {
     if (!is.null(shadowed)) {
       return(cpu(shadowed))
     }
+    # (#72: as mutate_rowwise(), a fold that warns is given up for dplyr's)
+    fallback_mark_screened()
     exact <- rowwise_exact_sums(.data, dots, TRUE, "transmute")
     if (!is.null(exact$now)) {
       return(plan_back_to_lazy(transmute.tbl_gpu(exact$now, !!!dots)))
@@ -2372,8 +2376,6 @@ transmute.tbl_gpu <- function(.data, ...) {
     if (is.null(rw)) {
       return(rowwise_rerun(cpu, dots))
     }
-    # (#72: as mutate_rowwise(), a fold that warns is given up for dplyr's)
-    fallback_mark_screened()
     res <- rowwise_attempt(function() transmute_run(.data, rw, rowwise = TRUE))
     return(if (is.null(res)) rowwise_rerun(cpu, dots) else rowwise_column_order(res))
   }

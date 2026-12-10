@@ -1363,6 +1363,16 @@ dplyr signals ONE condition per verb call ("There was 1 warning in `mutate()`.",
   the call up for dplyr's per-group warning. A verb that computes its keys or
   weight with an inner `mutate()` gives that call a sink of its own and signals
   under its own name (`group_by()`, `count()`, `add_count()`, `distinct()`).
+  `slice_min()`/`slice_max()` open the collector with no dots to name, so their
+  folds' warnings go out bare (dplyr's `slice()` does not wrap) once the native
+  route stands, and are dropped on a CPU route; a grouped one with only pure
+  column-free calls is screened (`slice_order_screen()`). A rowwise call is
+  screened before its rewrite parses anything (`rowwise_exact_sums()`,
+  `rowwise_rewrite_dots()`). Where no collector takes it, the parser's own fold
+  of a pure op (`ir_eval_pure_op(collect = TRUE)`) raises the warning bare,
+  outside `ir_fold_eval()`'s `tryCatch()` (so `options(warn = 2)` stops the
+  verb), as `ir_fold_eval()` lets its own through; a non-NaN value (an
+  overflow's `NA`) is folded either way so the GPU does not warn again.
 - **A plan that runs more than once** warns once. Every non-source AST node
   carries `$warned`, an environment (a scan's source too): the cell of the plan
   that node is the root of. `compute_plan()` counts the warnings a run raises in
@@ -1371,7 +1381,11 @@ dplyr signals ONE condition per verb call ("There was 1 warning in `mutate()`.",
   (no registry), and a copy of the root that rewrites its input keeps it. A plan
   built on top (a new step) is a new root and warns again. An attempt whose
   warnings are dropped (`retry_on_sum_overflow()`) takes back what it wrote to
-  the cells (`plan_journal_*()`), so the CPU rerun can raise them.
+  the cells (`plan_journal_*()`), so the CPU rerun can raise them, and so does
+  one whose held warnings are raised and one does not return (`retry_release()`).
+  A run's counts are stored only once it returned: a warning made an error
+  (`options(warn = 2)`) or taken by an exiting handler was not given, and the
+  next run raises it; one a calling handler muffled counts.
 - **Not covered**: GPU-detected warnings (integer overflow, `cumsum()`) are
   base R's plain warning without dplyr's argument/group lines; GPU math gives
   NaN with no "NaNs produced" (the maintainers' decision: no scan of the data).

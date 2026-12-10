@@ -433,7 +433,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   in_schema <- current_schema(.data)
   if (length(in_schema$names) == 0L) {
     return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
+      summarise_dplyr(tbl, dots, .groups, by_quo, caller_env)
     }, reason = "the table has no columns but has rows, so even n() has nothing to count on the GPU."))
   }
 
@@ -445,7 +445,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   shadowed <- if (!isTRUE(reframe_state$wide)) shadow_screen_text(dots)
   if (!is.null(shadowed)) {
     return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
+      summarise_dplyr(tbl, dots, .groups, by_quo, caller_env)
     }, reason = shadowed))
   }
 
@@ -471,7 +471,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   }
   if (!is.null(impure)) {
     return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
+      summarise_dplyr(tbl, dots, .groups, by_quo, caller_env)
     }, reason = impure))
   }
   fallback_mark_screened()
@@ -506,7 +506,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
     reduced <- summarise_group_id_split(.data, dots, by_cols, by_given)
     if (inherits(reduced, "summarise_group_id_decline")) {
       return(gpu_fallback("summarise", .data, function(tbl) {
-        dplyr::summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
+        summarise_dplyr(tbl, user_dots, .groups, by_quo, caller_env)
       }, reason = structure(reduced$reason, expr = notice_expr_text(user_dots[[reduced$dot]]))))
     }
     if (!is.null(reduced)) {
@@ -525,7 +525,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
 
   if (!plain && dots_need_fallback(dots, treat_cur_group_id_as_deferred = TRUE)) {
     return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
+      summarise_dplyr(tbl, user_dots, .groups, by_quo, caller_env)
     }, reason = fallback_failed_reason(user_dots, across_fallback_default)))
   }
 
@@ -538,7 +538,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   expanded <- if (plain) expand_plain_dots(dots) else expand_across_dots(dots, in_schema, summarise_groups, "summarise")
   if (isTRUE(attr(expanded, "needs_fallback"))) {
     return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
+      summarise_dplyr(tbl, user_dots, .groups, by_quo, caller_env)
     }, reason = fallback_failed_reason(user_dots, across_fallback_default)))
   }
   # Named silently here: the "will use expression as column name" warning is
@@ -562,7 +562,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   }
   if (!is.null(quantile_reason)) {
     return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!orig_dots, .groups = .groups, .by = !!by_quo)
+      summarise_dplyr(tbl, orig_dots, .groups, by_quo, caller_env)
     }, reason = quantile_reason))
   }
   # #22: a dot with arithmetic around reducers (`mean(x) + 1`, `sum(x) / n()`, a later
@@ -580,7 +580,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   simple_aggs <- .subset2(simple_plan, "aggregations")
   if (is.null(simple_aggs) && summarise_has_constant_agg(dots, in_schema)) {
     return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
+      summarise_dplyr(tbl, user_dots, .groups, by_quo, caller_env)
     }, reason = "a reducer whose arguments read no column is evaluated once per group by dplyr, and that is observable."))
   }
 
@@ -619,7 +619,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
       fallback_failed_remap(attr(if (is.null(post)) expanded else dots, "provenance")$origin)
     }
     return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!orig_dots, .groups = .groups, .by = !!by_quo)
+      summarise_dplyr(tbl, orig_dots, .groups, by_quo, caller_env)
     }, reason = if (sequential) {
       "a later expression reads or redefines the name an earlier one assigns; dplyr evaluates them in sequence."
     } else {
@@ -634,7 +634,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
     post <- summarise_post_screen(post, in_schema, ir_cache, simple_aggs)
     if (is.null(post)) {
       return(gpu_fallback("summarise", .data, function(tbl) {
-        dplyr::summarise(.data = tbl, !!!orig_dots, .groups = .groups, .by = !!by_quo)
+        summarise_dplyr(tbl, orig_dots, .groups, by_quo, caller_env)
       }, reason = fallback_failed_reason(orig_dots, "an aggregation has a form the GPU engine does not support.")))
     }
   }
@@ -1217,6 +1217,21 @@ summarise_should_inform <- function(caller_env) {
   identical(topenv(caller_env), globalenv())
 }
 
+# Internal (#72): dplyr's summarise() of `tbl` on a CPU route that comes before
+# the GPU route's regrouping message (resolve_summarise_groups()). dplyr decides
+# the message from the environment that calls it, which is cuplyr's namespace
+# here, so at the console it would say nothing: the option is set to the rule
+# of the user's call (`caller_env`, summarise_should_inform()) for the run.
+# @keywords internal
+summarise_dplyr <- function(tbl, dots, .groups, by_quo, caller_env) {
+  # (dplyr names its warnings and errors by the call its caller's frame holds,
+  # which gpu_fallback() bound in the route's function: fallback_error_call())
+  .__dplyr_error_call__. <- get0(".__dplyr_error_call__.", parent.frame(), inherits = FALSE)
+  old <- options(dplyr.summarise.inform = summarise_should_inform(caller_env))
+  on.exit(options(old), add = TRUE)
+  dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
+}
+
 # Internal: dplyr 1.2.1's "has regrouped the output" message, built as its
 # inform_implicit_drop_last_for_grouped_df() builds it (cli_format_each_inline(),
 # R/utils.R there: cli::format_inline() of each bullet, then rlang::inform()), so
@@ -1227,14 +1242,18 @@ summarise_should_inform <- function(caller_env) {
 # of a small table, and it is said on the default console path of every
 # summarise() over two or more groups. So the text is built once per
 # (old groups, new groups) and per state of cli that shapes it (console width,
-# colours, UTF-8, hyperlinks), and said by rlang::inform() as a ready string
+# colours, UTF-8, hyperlinks, the `cli.condition_width` and
+# `cli.condition_unicode_bullets` options), and said by rlang::inform() as a ready string
 # (`use_cli_format = FALSE`: the same class and conditionMessage(), the same
 # file and verbosity rules, none of the formatting).
 # @keywords internal
 inform_regrouped_output <- function(old_groups, new_groups) {
   key <- paste(c(length(old_groups), old_groups, new_groups, cli::console_width(),
                  cli::num_ansi_colors(), cli::is_utf8_output(),
-                 unlist(cli::ansi_hyperlink_types())), collapse = "\r")
+                 unlist(cli::ansi_hyperlink_types()),
+                 # (rlang's bullets read these two when it formats the message)
+                 format(getOption("cli.condition_width") %||% NA),
+                 format(getOption("cli.condition_unicode_bullets") %||% NA)), collapse = "\r")
   text <- .regroup_text[[key]]
   if (is.null(text)) {
     text <- regroup_message_text(old_groups, new_groups)

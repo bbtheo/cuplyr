@@ -263,3 +263,97 @@ test_that("the regrouping message follows the console width, colours and a secon
     }
   }
 })
+
+test_that("the regrouping message follows rlang's condition width and bullet options", {
+  skip_if_no_gpu()
+  withr::local_options(dplyr.summarise.inform = TRUE)
+  df <- tibble::tibble(g1 = c(1, 1, 2), g2 = c(1, 1, 2), x = c(1, 2, 3))
+  say <- function(s) {
+    msgs <- character()
+    withCallingHandlers(
+      {
+        group_by(s, g1, g2) |> summarise(m = mean(x))
+        invisible()
+      },
+      message = function(m) {
+        msgs <<- c(msgs, conditionMessage(m))
+        invokeRestart("muffleMessage")
+      }
+    )
+    msgs
+  }
+  gpu <- tbl_gpu(df, lazy = FALSE)
+  for (state in list(list(width = 40L, bullets = FALSE), list(width = 40L, bullets = TRUE),
+                     list(width = 120L, bullets = FALSE))) {
+    withr::local_options(cli.condition_width = state$width,
+                         cli.condition_unicode_bullets = state$bullets)
+    for (rep in 1:2) {
+      expect_identical(say(gpu), say(df), info = paste(state, collapse = "/"))
+    }
+  }
+})
+
+test_that("a summarise() that runs in dplyr before the GPU route says the message as dplyr would", {
+  skip_if_no_gpu()
+  withr::local_options(dplyr.summarise.inform = NULL)
+  df <- tibble::tibble(g1 = c(1, 1, 2), g2 = c(1, 2, 2), x = c(1, 2, 3))
+  # (a function of the global environment: dplyr's rule for the message reads
+  # the environment that calls summarise())
+  at_console <- function(f) {
+    environment(f) <- globalenv()
+    f
+  }
+  routes <- list(
+    at_console(function(s) dplyr::summarise(dplyr::group_by(s, g1, g2), m = sum(1L))),
+    at_console(function(s) dplyr::summarise(dplyr::group_by(s, g1, g2), m = stats::weighted.mean(x, x))),
+    at_console(function(s) dplyr::summarise(dplyr::group_by(s, g1, g2), m = mean(x)))
+  )
+  for (f in routes) {
+    want <- x72_same(df, f, 0L)
+    expect_length(want$messages, 1L)
+  }
+  # called from elsewhere (the tests' environment): as dplyr decides
+  x72_same(df, function(s) dplyr::summarise(dplyr::group_by(s, g1, g2), m = sum(1L)), 0L)
+})
+
+test_that("slice_min() with a fold that warns and a CPU route warns once", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, 2), g = c(1, 2, 2))
+  x72_same(df, function(s) slice_min(s, lag(x) * sqrt(-1), n = 1), 1L)
+  x72_same(df, function(s) slice_max(s, lag(x) * qnorm(2), n = 1), 1L)
+  # grouped: dplyr evaluates `order_by` per group, one bare warning each
+  x72_same(df, function(s) slice_min(s, x * sqrt(-1), n = 1, by = g), 2L)
+  x72_same(df, function(s) group_by(s, g) |> slice_max(x * qnorm(2), n = 1), 2L)
+  # an overflow folded to NA: one warning, not one more from the GPU
+  big <- .Machine$integer.max
+  x72_same(tibble::tibble(k = 1:3), function(s) slice_min(s, k + is.na(big + 1L), n = 1), 1L)
+})
+
+test_that("a summarise() whose held warning is made an error counts nothing for the plan", {
+  skip_if_no_gpu()
+  big <- .Machine$integer.max
+  df <- tibble::tibble(g = c(1L, 1L, 2L), a = c(big, 1L, 1L), i = c(1L, 1L, 1L))
+  base <- mutate(tbl_gpu(df, lazy = TRUE), b = a + 1L)
+  withr::with_options(list(warn = 2), {
+    expect_error(group_by(base, g) |> summarise(m = mean(i * sum(i))), "integer overflow")
+    expect_error(group_by(base, g) |> summarise(m = mean(i * sum(i))), "integer overflow")
+    expect_error(collect(base), "integer overflow")
+  })
+})
+
+test_that("a fold outside a verb that collects warns bare, and stops under warn = 2", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, 2))
+  withr::with_options(list(warn = 2), {
+    expect_error(slice_min(tbl_gpu(df), x * sqrt(-1), n = 1), "NaNs produced")
+    expect_error(slice_min(tbl_gpu(df, lazy = TRUE), x * sqrt(-1), n = 1), "NaNs produced")
+  })
+})
+
+test_that("a summarise() that runs in dplyr names summarise() in its warning", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, 2), g = c(1, 2, 2))
+  x72_same(df, function(s) summarise(s, y = sum(x * sqrt(-1))), 1L)
+  x72_same(df, function(s) summarise(rowwise(s), y = x * sqrt(-1)), 1L)
+  x72_same(df, function(s) summarise(group_by(s, g), y = stats::weighted.mean(x, x) * qnorm(2)), 1L)
+})
