@@ -1459,13 +1459,18 @@ The optimizer transforms the AST before execution. Pass order matters:
      barrier's input as a filter of their own (`ast_filter_like()`), repeated while
      a filter moves completely (order kept). The pruned select stays, so the
      requirement below still delivers their columns. Rules (`barrier_crossing_mask()`):
-     C1 a rowwise filter stays; C2 a vector literal anywhere keeps the node; C3 if a
-     staying predicate warns by its rows (`join_pred_row_signals()`) nothing moves.
+     C1 a rowwise filter stays; C2 if a staying predicate warns by its rows
+     (`join_pred_row_signals()`) nothing moves. (There is no rule for a vector
+     literal: a vector `filter()` becomes a `..filtermask..` vec mutate plus a column
+     predicate, so no predicate holds one, and that mutate stops the sinking.)
+     A `slice(head)` whose input comes back from the optimizer as an arrange (a filter
+     crossed it) is rewritten to the top-k slice then (`rewrite_slice_over_arrange()`
+     runs again after the input is optimized, only for slices and only with the switch on)
 
      | Barrier | A predicate crosses iff |
      |---|---|
      | `arrange` | always (stable sort, row-local predicate) |
-     | `rename` | `positions` NULL and the IR is plain (`ir_is_plain()`: col/call/lit, no `reads`, no list in a call's `meta`); names mapped new -> old in one lookup, `checked_int` settled first |
+     | `rename` | `positions` NULL and the IR is plain (`ir_is_plain()`: col/call/lit, no `reads`, no list in a call's `meta`); names mapped new -> old in one lookup; the `checked_int` cell is untouched (it keeps the IR and schema under the names above the rename) |
      | `summarise` | grouped; every column read (>= 1) is a group key the node does not recompute, of an exact type (`barrier_exact_types`: no FLOAT64, 0 and -0 share a group); no min/max/quantile/identity aggregation |
      | `window` | grouped; same key rule on `group_cols`; no `minmax_warn`/`narm_warn`, no min/max/quantile spec, no cumsum over INT32/BOOL8/unknown |
      | `distinct` | `key_positions` NULL; every column read (>= 1) is in `key_cols`, exact type (a predicate on another column of `.keep_all` stays) |

@@ -135,13 +135,18 @@ optimize_with_barriers <- function(ast, required = NULL) {
   }
 
   if (is_barrier(ast)) {
-    if (identical(.subset2(ast, "type"), "slice")) ast <- rewrite_slice_over_arrange(ast)
+    is_slice <- identical(.subset2(ast, "type"), "slice")
+    if (is_slice) ast <- rewrite_slice_over_arrange(ast)
     # Optimize below the barrier, not across (an input that comes back as it
     # was is not assigned again: the node stays the same object)
     input <- .subset2(ast, "input")
     if (!is.null(input)) {
       optimized <- optimize_with_barriers(input, barrier_input_required(ast, required))
-      if (!is_reference(optimized, input)) ast$input <- optimized
+      if (!is_reference(optimized, input)) {
+        ast$input <- optimized
+        # A filter that crossed an arrange (#15) leaves the slice on it
+        if (is_slice && barrier_filter_pushdown()) ast <- rewrite_slice_over_arrange(ast)
+      }
     }
     return(ast)
   }
@@ -198,7 +203,13 @@ optimize_with_barriers <- function(ast, required = NULL) {
       input,
       barrier_input_required(barrier_node, segment_stub_requirement(optimized_segment))
     )
-    if (!is_reference(optimized, .subset2(barrier_node, "input"))) barrier_node$input <- optimized
+    if (!is_reference(optimized, .subset2(barrier_node, "input"))) {
+      barrier_node$input <- optimized
+      # (the same as above: `head(n)` straight on an arrange after a filter crossed it)
+      if (identical(.subset2(barrier_node, "type"), "slice") && barrier_filter_pushdown()) {
+        barrier_node <- rewrite_slice_over_arrange(barrier_node)
+      }
+    }
 
     replace_segment_stub(optimized_segment, barrier_node)
   }
@@ -1660,16 +1671,6 @@ barrier_crossing_types <- c("arrange", "rename", "summarise", "window", "distinc
 barrier_exact_types <- c("INT32", "INT64", "BOOL8", "STRING", "TIMESTAMP_DAYS",
                          "TIMESTAMP_MICROSECONDS", "DICTIONARY32")
 
-# Does an IR hold a vector literal (rows tied to positions) anywhere?
-# @keywords internal
-ir_has_vec <- function(ir) {
-  switch(.subset2(ir, "kind"),
-    vec = TRUE,
-    call = any(vapply(.subset2(ir, "args"), ir_has_vec, logical(1))),
-    FALSE
-  )
-}
-
 # Does an IR read only what `ir_cols()` reports: columns, literals without
 # `reads`, and calls whose `meta` is plain values (no IR or list that could name
 # a column, as a window call's `order_by` does)?
@@ -1697,15 +1698,16 @@ key_predicate_crosses <- function(pred, keys, recomputed, schema) {
 
 # Which predicates of `filter` cross `barrier` (a logical per predicate)? See
 # the table in `.claude/reference/architecture.md`, "Optimizer Passes".
-# C1: a rowwise filter stays. C2: a vector literal anywhere keeps the node.
-# C3: dplyr evaluates every predicate of one filter() on the same rows, so if a
+# C1: a rowwise filter stays. (A vector literal never sits in a predicate: a
+# vector filter() becomes a `..filtermask..` vec mutate plus a column predicate,
+# R/filter.R, and that mutate is a node the filter cannot sink through.)
+# C2: dplyr evaluates every predicate of one filter() on the same rows, so if a
 # predicate that stays above warns by its rows, nothing moves.
 # @keywords internal
 barrier_crossing_mask <- function(filter, barrier) {
   preds <- .subset2(filter, "predicates")
   none <- rep(FALSE, length(preds))
   if (isTRUE(.subset2(filter, "rowwise"))) return(none)
-  if (any(vapply(preds, function(p) ir_has_vec(.subset2(p, "ir")), logical(1)))) return(none)
 
   type <- .subset2(barrier, "type")
   if (type == "arrange") {
@@ -1761,8 +1763,9 @@ barrier_crossing_mask <- function(filter, barrier) {
 }
 
 # The predicate as it reads below a rename: every column name mapped new -> old
-# in one lookup (a swap works), `cols` recomputed, and the checked-integer flag
-# settled first (its cell holds the names above the rename)
+# in one lookup (a swap works) and `cols` recomputed. The checked-integer cell
+# is left alone: it keeps its own copy of the IR and schema under the names above
+# the rename, so record_checked_int() answers the same later.
 # @keywords internal
 rename_predicate_below <- function(pred, barrier) {
   new_names <- .subset2(barrier, "new_names")
@@ -1776,7 +1779,6 @@ rename_predicate_below <- function(pred, barrier) {
     }
     ir
   }
-  pred$checked_int <- record_checked_int(pred)
   pred$ir <- back(pred$ir)
   pred$cols <- ir_cols(pred$ir)
   pred

@@ -30,3 +30,26 @@ test_that("a filter over a window's temp column splits: key predicates go below,
   l_off <- plan_lines(p)
   expect_true(any(grepl("filter(g > 1L, c > 3)", l_off, fixed = TRUE)))
 })
+
+test_that("a filter that crossed an arrange leaves head() on it as a top-k slice", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(5, 3, 9, 1, 7, 2, 8, 4), y = c(1L, 5L, 2L, 6L, 3L, 4L, 7L, 8L))
+  p <- tbl_gpu(df, lazy = TRUE) |>
+    dplyr::arrange(x) |> dplyr::filter(y > 2L) |> utils::head(3L)
+  node <- optimize_ast(.subset2(p, "lazy_ops"))
+  # (as test-parity-F98-topk.R recognises it: a rank slice straight on the filter)
+  expect_identical(node$type, "slice")
+  expect_identical(node$mode, "rank")
+  expect_true(isTRUE(node$top_k))
+  expect_identical(node$order_col, "x")
+  expect_identical(node$input$type, "filter")
+  expect_equal(tibble::as_tibble(dplyr::collect(p)),
+               df |> dplyr::arrange(x) |> dplyr::filter(y > 2L) |> utils::head(3L))
+
+  # with the switch off the plan is the old one: sort, then filter, then slice
+  old <- barrier_filter_pushdown(FALSE)
+  on.exit(barrier_filter_pushdown(old), add = TRUE)
+  off <- optimize_ast(.subset2(p, "lazy_ops"))
+  expect_false(identical(off$mode, "rank"))
+  expect_identical(off$input$type, "filter")
+})
