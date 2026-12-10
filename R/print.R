@@ -21,11 +21,18 @@ tbl_sum.tbl_gpu <- function(x, ...) {
     # dplyr's tbl_sum.rowwise_df(): the rowwise vars, "" when there are none
     out <- c(out, Rowwise = paste(groups, collapse = ", "))
   } else if (length(groups) > 0L) {
-    mark <- if (identical(getOption("OutDec"), ",")) "." else ","
-    n <- formatC(count_groups(x), big.mark = mark, format = "d")
-    out <- c(out, Groups = paste0(paste(groups, collapse = ", "), " [", n, "]"))
+    out <- c(out, Groups = paste0(paste(groups, collapse = ", "), " [",
+                                  count_label(count_groups(x)), "]"))
   }
   out
+}
+
+# A count as pillar writes one in a header (dim_desc(), the group count): the
+# thousands mark is "." when OutDec is ",", else ",", and a double (a parquet
+# footer's row count) is formatted as an integer, not as `1e+05`.
+count_label <- function(n) {
+  mark <- if (identical(getOption("OutDec"), ",")) "." else ","
+  formatC(n, big.mark = mark, format = "d")
 }
 
 # pillar caches the number of colours, and only tibble's print()/format()
@@ -281,7 +288,8 @@ format_glimpse.cuplyr_unholdable <- function(x, ...) {
 # saying the preview is unavailable.
 preview_frame <- function(x, n) {
   schema <- .subset2(x, "schema")
-  col_names <- display_names(schema$names)
+  # the names collect() uses (an NA name comes back as ""), not display_names()
+  col_names <- schema$names
   raw <- tryCatch(gpu_head(.subset2(x, "ptr"), as.integer(n), col_names),
                    error = function(e) NULL)
   nrows <- function() {
@@ -319,8 +327,7 @@ lazy_grouping_sum <- function(x) {
   } else if (length(groups) > 0L) {
     keys <- fixed_keys_of(x)
     n <- if (!is.null(keys)) {
-      mark <- if (identical(getOption("OutDec"), ",")) "." else ","
-      paste0(" [", formatC(nrow(keys), big.mark = mark, format = "d"), "]")
+      paste0(" [", count_label(nrow(keys)), "]")
     } else {
       ""
     }

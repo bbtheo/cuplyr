@@ -10,8 +10,8 @@
 \item{x}{A \code{tbl_gpu} object created by \code{\link[=tbl_gpu]{tbl_gpu()}}.}
 
 \item{width}{Output width, which must be finite. By default the option
-\code{pillar.width} or \code{tibble.width} when finite, else \code{getOption("width")},
-as for a tibble.}
+\code{pillar.width}, \code{tibble.width} or \code{dplyr.width} when finite, else
+\code{getOption("width")}, as for a tibble.}
 
 \item{...}{Ignored (present for generic compatibility with
 \code{dplyr::glimpse()}).}

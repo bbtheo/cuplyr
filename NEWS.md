@@ -10,7 +10,12 @@
   the lines `print()` writes, with the `A tbl_gpu` header, and reads no more
   rows than the preview shows. The footer of a lazy table wraps at the width
   like pillar's footers, and every line of the lazy-only views is styled and
-  wrapped (#77).
+  wrapped. `Rows:`, `Columns:` and the group count use pillar's thousands mark
+  (`100,000`, or `.` when `OutDec` is `","`), a column with an `NA` or empty
+  name shows as `collect()` names it, and `print(x, width = Inf)` caps the
+  body at the console width, as tibble does. Counting the groups of a
+  `.drop = FALSE` table grouped by a factor no longer downloads every row's
+  index (#77).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own

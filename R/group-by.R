@@ -671,11 +671,10 @@ group_trim.tbl_gpu <- function(.tbl, .drop = dplyr::group_by_drop_default(.tbl))
 # All but n_groups() share one C++ primitive (`gpu_group_info()`,
 # src/ops_groupby.cpp) via `compute_group_data()` below; n_groups() (and the
 # printed group count) goes through `count_groups()`, which needs no row
-# indices (it falls back to `compute_group_data()` only for a `.drop = FALSE`
-# factor key). `group_rows()` needs no method of its own:
-# `dplyr::group_rows()` is a plain (non-generic) function defined as
-# `group_data(.data)[[".rows"]]`, so it already works transparently once
-# `group_data.tbl_gpu()` exists. Previously (Phase 2) all six were CPU
+# indices (a `.drop = FALSE` factor key expands the observed keys only).
+# `group_rows()` needs no method of its own: `dplyr::group_rows()` is a plain
+# (non-generic) function defined as `group_data(.data)[[".rows"]]`, so it
+# already works transparently once `group_data.tbl_gpu()` exists. Previously (Phase 2) all six were CPU
 # fallbacks (see R/fallback.R's now-removed registrations); the iteration
 # family (group_map()/group_modify()/group_nest()/nest_by(); group_split()
 # is native, R/fallback.R; group_trim() is native, above)
@@ -829,8 +828,9 @@ distinct_group_count <- function(x) {
 # - fixed keys (filter()/slice() with `.preserve = TRUE`, filter() of a
 #   `.drop = FALSE` table): compute_group_data() returns exactly the fixed keys
 #   (fixed_group_rows()), so the count is their row count, with no GPU work;
-# - `.drop = FALSE` with a factor key: unused level combinations are groups,
-#   so the count needs the expanded group data;
+# - `.drop = FALSE` with a factor key: unused level combinations are groups, so
+#   the observed keys (one GPU groupby, group-count-sized, no row indices) are
+#   expanded as compute_group_data() does (group_keys_expanded());
 # - otherwise the number of observed key combinations from one GPU groupby
 #   (`gpu_group_count()`), with no row-index upload, n-row permutation
 #   download or per-group R vectors.
@@ -860,7 +860,7 @@ count_groups <- function(.data) {
     !isTRUE(.subset2(materialized, "group_drop") %||% TRUE) &&
     any(group_names %in% names(schema$factor_levels))
   if (keeps_unused_levels) {
-    return(nrow(compute_group_data(materialized)))
+    return(nrow(group_keys_expanded(materialized)$keys))
   }
 
   observed_group_count(materialized)

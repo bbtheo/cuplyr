@@ -2,8 +2,9 @@
 #
 # No AST node (glimpse() is a terminal, side-effecting print method, not a
 # transformation): reuses the same bounded-preview approach as
-# print.tbl_gpu() (R/print.R) -- gpu_head() for a small, capped row sample
-# and gpu_dim() plus the schema (schema_type_abbr()) for the counts and types --
+# print.tbl_gpu() (R/print.R) -- preview_frame()'s one gpu_head() call for the
+# first rows (at most width / 3) and gpu_dim() plus the schema
+# (schema_type_abbr()) for the counts and types --
 # rather than dplyr::glimpse()'s own approach of collect()-ing the entire
 # table first. This keeps glimpse() cheap even on a huge (or huge
 # pending-lazy) tbl_gpu: only pending lazy ops need to run (via compute(),
@@ -21,8 +22,8 @@
 #'
 #' @param x A `tbl_gpu` object created by [tbl_gpu()].
 #' @param width Output width, which must be finite. By default the option
-#'   `pillar.width` or `tibble.width` when finite, else `getOption("width")`,
-#'   as for a tibble.
+#'   `pillar.width`, `tibble.width` or `dplyr.width` when finite, else
+#'   `getOption("width")`, as for a tibble.
 #' @param ... Ignored (present for generic compatibility with
 #'   `dplyr::glimpse()`).
 #'
@@ -108,8 +109,8 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
   dims <- dim(materialized)
   if (!is.null(scan_rows)) dims[1L] <- scan_rows
 
-  cat("Rows: ", if (is.na(dims[1])) "??" else format(dims[1], big.mark = ","), "\n", sep = "")
-  cat("Columns: ", dims[2], "\n", sep = "")
+  cat("Rows: ", if (is.na(dims[1])) "??" else count_label(dims[1]), "\n", sep = "")
+  cat("Columns: ", count_label(dims[2]), "\n", sep = "")
   cat(lazy_line)
 
   # Groups: / Rowwise: as the header of a printed table has them
@@ -129,7 +130,7 @@ glimpse_lazy_failure <- function(x, err, lazy_line) {
   schema <- .subset2(x, "schema")
   col_names <- display_names(schema$names)
   cat("Rows: ??\n")
-  cat("Columns: ", length(col_names), "\n", sep = "")
+  cat("Columns: ", count_label(length(col_names)), "\n", sep = "")
   cat(lazy_line)
   if (!is.null(err)) {
     msg <- strsplit(conditionMessage(err), "\n", fixed = TRUE)[[1L]]
