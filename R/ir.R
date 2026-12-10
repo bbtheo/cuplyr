@@ -1140,73 +1140,179 @@ impure_const_call_text <- function(dots, schema, grouped = TRUE) {
 # FALSE` is a fold that only reads a value and reports nothing. The handler asks
 # only when a warning fires, so the no-warning path pays for nothing.
 # `$value` of the result is the folded value or NULL, whichever way it ended.
+#
+# Rule P. Nothing here unwinds out of the evaluation: the handler notes the
+# warning, muffles it and lets the evaluation finish (an exiting handler would
+# interrupt a promise being forced inside it, and R then adds "restarting
+# interrupted promise evaluation" to the next force). A warning R raises while it
+# forces a promise (a variable bound to an argument nothing has evaluated yet)
+# is raised once: neither the armed parse nor dplyr's rerun would raise it again.
+# So when the call is pure (the verb screened it, or `pure`: a promise, forced only
+# here, that says the expression is made of calls known to be pure) it is
+# evaluated once more, and a warning that does not come again is one-shot: the
+# value stands, the fold does not decline, and the warning is queued on the verb
+# call's collector to be raised bare when the call ends (fallback_queue_warning()).
+# A call that is not known to be pure is never run twice: its warning is
+# recorded or declined as above.
+# @param pure TRUE when the expression is known to be pure (ir_const_pure())
 # @keywords internal
-ir_fold_eval <- function(value, keep_error = FALSE, call = NULL, collect = TRUE, decline = TRUE) {
-  warned <- FALSE
-  got <- tryCatch(
-    withCallingHandlers(
-      list(value = value),
-      warning = function(w) {
-        if (identical(class(w), ir_plain_warning_class)) {
-          col <- fallback_reasons$cur
-          if (!is.null(col)) {
-            if (isTRUE(col$screened)) {
-              stop(ir_fold_declined)
-            }
-            # #72: an ungrouped call hands the warning to the verb's collector
-            # (R/fold-warn.R), which signals dplyr's one condition; `call` is
-            # the call the value stands for, built only when a warning fires
-            sink <- col$fold
-            if (collect && !is.null(sink) && !is.null(sink$loop)) {
-              fold_warn_record(sink, w, call)
-              warned <<- TRUE
-              invokeRestart("muffleWarning")
-            }
-            if (decline) {
-              stop(ir_fold_declined)
-            }
-          }
+ir_fold_eval <- function(value, keep_error = FALSE, call = NULL, collect = TRUE, decline = TRUE,
+                         pure = FALSE) {
+  seen <- list()
+  taken <- function(w) {
+    if (identical(class(w), ir_plain_warning_class)) {
+      col <- fallback_reasons$cur
+      if (!is.null(col)) {
+        sink <- col$fold
+        # (#72: an ungrouped call hands the warning to the verb's collector,
+        # R/fold-warn.R, which signals dplyr's one condition; every other plain
+        # warning inside a verb call declines the fold, see above)
+        if (isTRUE(col$screened) || decline || (collect && !is.null(sink) && !is.null(sink$loop))) {
+          seen[[length(seen) + 1L]] <<- w
+          invokeRestart("muffleWarning")
         }
       }
-    ),
-    cuplyr_fold_declined = function(cnd) list(declined = TRUE),
+    }
+  }
+  got <- tryCatch(
+    withCallingHandlers(list(value = value), warning = taken),
     error = function(e) if (keep_error) list(error = e)
   )
-  if (warned && !is.null(got)) {
+  if (length(seen) == 0L) {
+    return(got)
+  }
+  ir_fold_warned(got, seen, substitute(value), parent.frame(), keep_error, call, collect, decline, pure)
+}
+
+# What ir_fold_eval() does once its evaluation noted the plain warnings `seen`
+# (the evaluation is over; `expr`/`env` is the promise it forced, evaluated again
+# here when the call is pure).
+# @keywords internal
+ir_fold_warned <- function(got, seen, expr, env, keep_error, call, collect, decline, pure) {
+  col <- fallback_reasons$cur
+  sink <- col$fold
+  screened <- isTRUE(col$screened)
+  armed <- collect && !is.null(sink) && !is.null(sink$loop)
+  if (decline && (screened || pure)) {
+    again <- ir_fold_again(expr, env, keep_error)
+    split <- fold_warn_split(seen, again$warnings)
+    # (what does not come again came from a promise R forced: raised once, bare,
+    # when the verb call ends; the rest is the call's own warning)
+    for (w in split$once) {
+      fallback_queue_warning(w)
+    }
+    seen <- split$repeated
+    if (length(seen) == 0L) {
+      return(again$got)
+    }
+  }
+  if (screened || !armed) {
+    return(list(declined = TRUE))
+  }
+  for (w in seen) {
+    fold_warn_record(sink, w, call)
+  }
+  if (!is.null(got)) {
     got$warned <- TRUE
   }
   got
 }
-# A probe: evaluate `fun()` (a call whose value the caller only reads to decide
-# what a column-free piece is) and say whether it raised a plain warning that
-# comes again. A warning is muffled. If the call warns the same way a second time
-# it is a call dplyr or the dot's armed parse evaluates again and warns for
-# (`warned = TRUE`, the value is not to be used). If it does not, the first
-# warning came from a value R computes once (a promise it forced: a variable
-# bound to an argument not yet evaluated) and nothing will raise it again, so it
-# is raised as it was, bare, and the value of the second run stands (E4's
-# documented difference). Only on the path where something warns.
+
+# The expression a fold evaluated, evaluated once more with every warning noted
+# and muffled: `list(got = , warnings = )`, `got` as ir_fold_eval() gives it.
 # @keywords internal
-ir_probe_eval <- function(fun) {
-  run <- function() {
-    seen <- NULL
-    value <- withCallingHandlers(fun(), warning = function(w) {
+ir_fold_again <- function(expr, env, keep_error) {
+  noted <- list()
+  got <- tryCatch(
+    withCallingHandlers(list(value = eval(expr, env)), warning = function(w) {
       if (identical(class(w), ir_plain_warning_class)) {
-        if (is.null(seen)) seen <<- w
+        noted[[length(noted) + 1L]] <<- w
+      }
+      invokeRestart("muffleWarning")
+    }),
+    error = function(e) if (keep_error) list(error = e)
+  )
+  list(got = got, warnings = noted)
+}
+
+# TRUE when `expr` (in `env`) is made of calls known to be pure, so that running
+# it a second time changes nothing: ir_impure_walk() with no column. Asked only
+# when a fold warned (ir_fold_eval()'s `pure` is a promise).
+# @keywords internal
+ir_const_pure <- function(expr, env = NULL) {
+  st <- new.env(parent = emptyenv())
+  st$impure <- FALSE
+  tryCatch({
+    ir_impure_walk(expr, env, character(), st)
+    !st$impure
+  }, error = function(e) FALSE)
+}
+
+# One run of a probe, `fun()`: a call or parse made only to learn something
+# (a type, whether a piece is NULL). A plain warning is noted and muffled; with
+# `all` any other warning is muffled too, except an invalid-option warning, which
+# someone must see (suppress_probe_warnings()). An error gives `on_error`.
+# `list(value = , held = <the plain warnings>)`.
+# @keywords internal
+ir_probe_pass <- function(fun, all, on_error) {
+  held <- list()
+  value <- tryCatch(
+    withCallingHandlers(fun(), warning = function(w) {
+      if (identical(class(w), ir_plain_warning_class)) {
+        held[[length(held) + 1L]] <<- w
         invokeRestart("muffleWarning")
       }
-    })
-    list(value = value, warning = seen)
+      if (all && !inherits(w, "cuplyr_warning_invalid_option")) {
+        tryInvokeRestart("muffleWarning")
+      }
+    }),
+    error = function(e) on_error
+  )
+  list(value = value, held = held)
+}
+
+# A probe: `fun()` with the warnings of ir_probe_pass() muffled (an error gives
+# `on_error`), for a call that is pure (the caller has checked). A plain warning
+# that comes again on a second run is a call's own: the verb's armed parse or
+# dplyr raises it. One that does not came from a promise R forced (a variable
+# bound to an argument nothing has evaluated yet), which nothing will force
+# again: it is queued on the verb call (fallback_queue_warning()), raised bare
+# when the call ends. The second run happens only when something warned, and only
+# inside a verb call (outside one nothing evaluates the value again, the warning
+# is muffled as it was). Returns the value of the first run.
+# @keywords internal
+ir_probe_run <- function(fun, on_error = NULL, all = TRUE) {
+  got <- ir_probe_pass(fun, all, on_error)
+  if (length(got$held) > 0L && !is.null(fallback_reasons$cur)) {
+    again <- ir_probe_pass(fun, all, on_error)
+    for (w in fold_warn_split(got$held, again$held)$once) {
+      fallback_queue_warning(w)
+    }
   }
-  got <- run()
-  if (is.null(got$warning)) {
+  got$value
+}
+
+# A probe that reads a value to decide what a column-free piece is (E1, E2:
+# whether it is a constant, whether it is NULL), as ir_probe_run(): `list(value =
+# , warned = )`. `warned` is TRUE when the call raised a plain warning again on the
+# second run (a call's own: the value is not to be used, the piece is evaluated
+# again where its warning is recorded or dplyr raises it); a warning that does not
+# come again came from a promise (queued, the value of the second run stands). An
+# error gives `on_error` as the value.
+# @keywords internal
+ir_probe_eval <- function(fun, on_error = NULL) {
+  got <- ir_probe_pass(fun, FALSE, on_error)
+  if (length(got$held) == 0L) {
     return(list(value = got$value, warned = FALSE))
   }
-  again <- run()
-  if (!is.null(again$warning)) {
+  again <- ir_probe_pass(fun, FALSE, on_error)
+  split <- fold_warn_split(got$held, again$held)
+  for (w in split$once) {
+    fallback_queue_warning(w)
+  }
+  if (length(split$repeated) > 0L) {
     return(list(value = NULL, warned = TRUE))
   }
-  warning(got$warning)
   list(value = again$value, warned = FALSE)
 }
 ir_plain_warning_class <- c("simpleWarning", "warning", "condition")
@@ -1704,7 +1810,8 @@ ir_parse_pre_registry <- function(expr, env, schema, allow_vector, fn_name, head
     if (ir_fold_reaches_mask(expr, schema)) {
       return(NULL)
     }
-    folded <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(expr, env), data = list()))
+    folded <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(expr, env), data = list()),
+                           pure = ir_const_pure(expr, env))
     if (!is.null(folded$declined)) {
       fallback_cause(ir_fold_declined_text)
       return(NULL)
@@ -1870,7 +1977,7 @@ ir_parse_pre_registry <- function(expr, env, schema, allow_vector, fn_name, head
     if (ir_fold_reaches_mask(expr, schema)) {
       return(NULL)
     }
-    folded <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(expr, env)))
+    folded <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(expr, env)), pure = ir_const_pure(expr, env))
     if (is.null(folded) || !is.null(folded$declined)) {
       if (!is.null(folded)) fallback_cause(ir_fold_declined_text)
       return(NULL)
@@ -2169,7 +2276,7 @@ ir_parse_expr <- function(expr, env, schema, allow_vector = FALSE) {
       # caller's CPU fallback reruns it through dplyr (which raises its own
       # error if the call really is broken).
       # (F83: a pure call that warns is dplyr's too, see ir_fold_eval())
-      folded <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(expr, env)))
+      folded <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(expr, env)), pure = ir_const_pure(expr, env))
       if (is.null(folded) || !is.null(folded$declined)) {
         if (!is.null(folded)) fallback_cause(ir_fold_declined_text)
         return(NULL)
@@ -3757,7 +3864,8 @@ ir_eval_constant <- function(raw_expr, env, schema, allow_int64 = FALSE) {
   }
   # (F83: a pure call that warns is dplyr's, see ir_fold_eval())
   # An empty mask, so `.env$x` resolves to the environment.
-  got <- ir_fold_eval(rlang::eval_tidy(raw_expr, data = list(), env = env))
+  got <- ir_fold_eval(rlang::eval_tidy(raw_expr, data = list(), env = env),
+                      pure = ir_const_pure(raw_expr, env))
   if (is.null(got) || !is.null(got$declined)) {
     return(list(ok = FALSE, value = NULL))
   }
@@ -4301,7 +4409,8 @@ ir_parse_with_order <- function(order_ref, head, a1, rest, env, schema) {
   # The others, each evaluated once; the call is parsed with the VALUE in its
   # place. `.env$k` resolves: the mask is empty, as no column is read.
   for (i in seq_along(rest)) {
-    got <- ir_fold_eval(rlang::eval_tidy(rest[[i]], data = list(), env = env))
+    got <- ir_fold_eval(rlang::eval_tidy(rest[[i]], data = list(), env = env),
+                        pure = ir_const_pure(rest[[i]], env))
     value <- if (is.null(got) || !is.null(got$declined)) list(ok = FALSE, value = NULL) else
       list(ok = TRUE, value = got$value)
     if (!value$ok || !is.atomic(value$value) || length(value$value) != 1L) {

@@ -1385,13 +1385,46 @@ dplyr signals ONE condition per verb call ("There was 1 warning in `mutate()`.",
   folded (the armed parse records it); outside a verb call that handler raises
   it bare, outside `ir_fold_eval()`'s `tryCatch()`, and folds a non-NaN value
   (an overflow's `NA`) so the GPU does not warn again.
+  **Rule P** (promises; the same handler, on the warning path only). No handler
+  of ours unwinds out of an evaluation: R1's decline is a flag (note the
+  warning, `muffleWarning`, let the evaluation finish), because an exiting
+  handler interrupts a promise being forced inside the evaluation and R then
+  adds "restarting interrupted promise evaluation" to the next force. R forces
+  a promise once, so a warning raised while it is forced (a variable bound to
+  an argument of the user's function nothing has evaluated yet) is raised once:
+  neither the armed parse nor dplyr's rerun would raise it again. So a fold of a
+  call known to be pure (the verb screened its dots, or `ir_const_pure()`: every
+  call head in it is pure, a promise the caller passes as `pure`, forced only
+  here) is evaluated once more (`ir_fold_warned()`, `ir_fold_again()`), and
+  `fold_warn_split()` matches the two runs' warnings by message. What comes
+  again is the call's own (declined or recorded, as R1 says); what does not came
+  from a promise: the fold keeps its value and does not decline, and the warning
+  is queued on the verb call's collector (`fallback_queue_warning()`), raised as
+  base R's bare warning by `fallback_reasons_close()` when the verb call ends,
+  whatever its route, outside every `tryCatch()` of ours (so `options(warn = 2)`
+  converts it). Outside a verb call the warning is bare at once. A call not
+  known to be pure is never run twice (dplyr runs it once): its warning is
+  recorded (armed) or declined as under R1. The probes get the same test:
+  `ir_probe_run()` replaces `suppress_probe_warnings()` and the caller's
+  `tryCatch(error = )` at the type probes of `if_any()`/`across()`
+  (`check_across_predicate_piece()`, `across_infer_parsed()`) and at
+  `narm_minmax_dot()` (the callers have checked purity); `ir_probe_eval()`
+  (reframe's constants, `across_piece_is_null()`) returns `warned = TRUE` for a
+  warning that comes again, queues one that does not, and returns its error
+  case as `on_error`. A literal reframe output is not probed. Sites checked for
+  an exiting handler (a `stop()` in a calling handler, `tryCatch(warning = )`)
+  around user code: only `ir_fold_eval()` had them; the two left are
+  `quantile()`'s label in `extract_quantile_probs()` (values already evaluated,
+  no user code runs) and `tryCatch(as.double(rep_names), warning = )` in
+  `R/ir.R` (names, no user code).
   Two direct evaluations outside the chokepoint have a handler of their own,
   on rare paths only: `reframe_constant_value()` (a column-free reframe
   output) and `across_piece_is_null()` (a column-free `if_any()`/`if_all()`
-  piece). A plain warning there means "not a constant" / "not NULL" (muffled,
-  calling handler: an exiting one could interrupt a promise), and the value is
-  evaluated again by the parse or by dplyr. Every other `eval()` of user code
-  while a call is parsed is listed under "Not covered".
+  piece), both through `ir_probe_eval()`. A plain warning there that comes
+  again means "not a constant" / "not NULL" (muffled, calling handler: an
+  exiting one could interrupt a promise), and the value is evaluated again by
+  the parse or by dplyr. Every other `eval()` of user code while a call is
+  parsed is listed under "Not covered".
 - **A plan that runs more than once** warns once. Every non-source AST node
   carries `$warned`, an environment (a scan's source too): the cell of the plan
   that node is the root of. `compute_plan()` counts the warnings a run raises in
@@ -1411,17 +1444,30 @@ dplyr signals ONE condition per verb call ("There was 1 warning in `mutate()`.",
   NaN with no "NaNs produced" (the maintainers' decision: no scan of the data).
   A value computed while the call is *planned*, not while the expression is
   evaluated, warns bare: a symbol bound to an unforced argument (a promise),
-  read in `ir_parse_expr()` or `read_side()`, and `across()`'s `.fns`, `.names`
-  and `...` arguments (`R/across.R`); a handler on each would cost every call
-  (E4, E5). `slice()` evaluates its index in `resolve_slice_dots()` with no
+  read in `ir_parse_expr()` or `read_side()` (raised once, bare, by R where
+  nothing of ours muffles it, else when the verb call ends under rule P), and
+  `across()`'s `.fns`, `.names` and `...` arguments (`R/across.R`); a handler on
+  each would cost every call (E4, E5). Rule P loses such a warning in one case:
+  the argument is passed to a function not known to be pure (`my_f(v)`) in a
+  call that is folded once and then runs in dplyr, whose rerun finds the
+  promise forced (the fold's record is dropped; the call is not run twice).
+  `slice()` evaluates its index in `resolve_slice_dots()` with no
   handler (an exiting one on the caller's `tryCatch()` would interrupt a
   promise): a grouped or `.by` `slice()` warns once where dplyr warns once per
   group (E3). The "Caused by warning in" line of a folded argument can name
   another call than dplyr's, which names where its own code forced the
   argument (C1). The regrouping message of `summarise()` is dplyr's text built
-  by hand (`regroup_text()`, cached as a condition per key; cli builds it for
-  more than 20 names or an unusual name), uncoloured, with the help link written
-  out (M1); a console with colours or hyperlinks gets the same words unstyled.
+  by hand (`regroup_text()`; `regroup_condition()` makes the `rlang_message`
+  object once per key, the key being the options the layout follows, not cli's
+  terminal and locale probes; cli builds the text for more than 20 names or an
+  unusual name, with colours and hyperlinks off), uncoloured, with the help link
+  written out (M1); a console with colours or hyperlinks gets the same words
+  unstyled. Signalling a condition of class `rlang_message` costs about 0.02 ms
+  alone and 0.06 ms inside a verb call (R's `signalCondition()` calls
+  `conditionMessage()`, which rlang implements with `cnd_message()`): the one
+  cost the cached condition cannot avoid. The text goes to rlang's message
+  file as `regroup_message_file()` decides (stdout in an interactive session
+  with no sink, else stderr).
 
 ### Schemas of lazy plans (F68a)
 Recording a lazy verb and running a plan are linear in the plan's depth, so a

@@ -1124,7 +1124,7 @@ filter_dot_is_column_free <- function(quo, schema) {
 # screened (grouped) filter: dplyr evaluates it and raises its own warning
 # (ir_fold_eval()).
 filter_free_eval <- function(dot) {
-  got <- ir_fold_eval(rlang::eval_tidy(dot, data = list()), keep_error = TRUE)
+  got <- ir_fold_eval(rlang::eval_tidy(dot, data = list()), keep_error = TRUE, pure = ir_const_pure(dot))
   if (!is.null(got$declined)) {
     return(list(error = simpleError("a call warned"), declined = TRUE))
   }
@@ -1321,7 +1321,7 @@ top_n_const <- function(x, env, schema) {
   }
   q <- if (rlang::is_quosure(x)) x else rlang::new_quosure(x, env)
   # (F83: a value that warns is dplyr's, ir_fold_eval(): NULL, so the CPU)
-  res <- top_n_rng_guard(function() ir_fold_eval(rlang::eval_tidy(q))$value)
+  res <- top_n_rng_guard(function() ir_fold_eval(rlang::eval_tidy(q), pure = ir_const_pure(q))$value)
   if (res$rng) return(NULL)
   val <- res$value
   if (is.numeric(val) && !is.object(val) && length(val) == 1L && is.finite(val)) val else NULL

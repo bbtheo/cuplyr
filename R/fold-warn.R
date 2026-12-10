@@ -182,6 +182,29 @@ fold_warn_record <- function(sink, w, call = NULL) {
   invisible(NULL)
 }
 
+# Split the plain warnings `first` an evaluation raised by the ones a second run of
+# the same evaluation raised again (`second`, matched by message, each used once):
+# `repeated` are the call's own, which whoever evaluates the call next raises
+# again; `once` did not come again, so they came from a value R computes once (a
+# promise it forced) and nothing will raise them but us (rule P, see
+# ir_fold_eval()). Runs only when something warned.
+# @keywords internal
+fold_warn_split <- function(first, second) {
+  msgs <- vapply(second, conditionMessage, character(1))
+  repeated <- list()
+  once <- list()
+  for (w in first) {
+    k <- match(conditionMessage(w), msgs)
+    if (is.na(k)) {
+      once[[length(once) + 1L]] <- w
+    } else {
+      repeated[[length(repeated) + 1L]] <- w
+      msgs[[k]] <- NA_character_
+    }
+  }
+  list(repeated = repeated, once = once)
+}
+
 # The call goes to the CPU: dplyr evaluates the dots again and raises its own
 # warnings, so what this call collected is dropped, except the dots whose value
 # the rerun gets inlined (fold_warn_keep(): keys of the loop's `i`).

@@ -221,7 +221,9 @@ narm_key_reason <- "dplyr's warning for a min()/max(na.rm = TRUE) over a group w
 # and the verb has screened the call then (narm_screen()): every column-free
 # call is pure, so parsing it here and again in the verb's own parse is the
 # same. A pure fold that warns gives the dot up (the screen's mark), and any
-# other plain warning is muffled: the verb's own parse, or dplyr, raises it.
+# other plain warning is muffled: the verb's own parse, or dplyr, raises it (one
+# that a second run does not raise again, a promise's, is queued for the end of
+# the call).
 # @keywords internal
 narm_minmax_dot <- function(dots, schema) {
   # (all.names() first: a call that names neither min nor max, nearly every
@@ -231,15 +233,9 @@ narm_minmax_dot <- function(dots, schema) {
   }
   nms <- rlang::names2(dots)
   for (i in seq_along(dots)) {
-    ir <- tryCatch(
-      withCallingHandlers(
-        ir_parse_quo(dots[[i]], schema),
-        warning = function(w) {
-          if (identical(class(w), ir_plain_warning_class)) invokeRestart("muffleWarning")
-        }
-      ),
-      error = function(e) NULL
-    )
+    # (#72: a plain warning is muffled; one of a promise the dot forces is raised
+    # when the call ends, ir_probe_run())
+    ir <- ir_probe_run(function() ir_parse_quo(dots[[i]], schema), all = FALSE)
     if (is.null(ir)) {
       later <- which(vapply(dots[i:length(dots)], expr_has_minmax_na_rm, logical(1)))
       return(if (length(later) > 0L) i - 1L + later[[1L]] else 0L)

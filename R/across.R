@@ -1653,10 +1653,11 @@ check_across_predicate_piece <- function(piece, col, env, schema) {
     return(TRUE)
   }
   # (F88: a probe; the dot's own parse later records any cause)
-  type <- fallback_probe(tryCatch(suppress_probe_warnings({
+  # (#72: ir_probe_run(): a warning of a promise the piece forces is not lost)
+  type <- fallback_probe(ir_probe_run(function() {
     ir <- ir_parse_quo(rlang::new_quosure(piece, env), schema)
     if (is.null(ir)) NULL else ir_infer_type(ir, schema)
-  }), error = function(e) NULL))
+  }))
   if (is.null(type) || identical(unname(type), "BOOL8")) {
     return(invisible(FALSE))
   }
@@ -1683,7 +1684,7 @@ across_piece_is_null <- function(piece, env, schema) {
   if (any(all.vars(piece) %in% schema$names) || expr_contains_zero_arg_call(piece, "cur_group_id")) {
     return(FALSE)
   }
-  got <- tryCatch(ir_probe_eval(function() eval(piece, env)), error = function(e) list(value = 0L, warned = FALSE))
+  got <- ir_probe_eval(function() eval(piece, env), on_error = 0L)
   !got$warned && is.null(got$value)
 }
 
@@ -2279,7 +2280,8 @@ across_is_row_count_call <- function(expr) {
 # @keywords internal
 across_infer_parsed <- function(quo, run, unknown) {
   expr <- rlang::quo_get_expr(quo)
-  tryCatch(suppress_probe_warnings({
+  # (#72: ir_probe_run(): a warning of a promise the dot forces is not lost)
+  ir_probe_run(function() {
     ir <- ir_parse_quo(quo, run)
     if (is.null(ir) || identical(ir_factor_rule(ir, run), "cpu")) {
       return(unknown)
@@ -2305,7 +2307,7 @@ across_infer_parsed <- function(quo, run, unknown) {
     }
     zone <- if (identical(type, "TIMESTAMP_MICROSECONDS")) ir_infer_tz(ir, run) else "UTC"
     list(type = type, levels = levels, zone = zone)
-  }), error = function(e) unknown)
+  }, on_error = unknown)
 }
 
 # Functions whose native type is the type R gives their result, for every

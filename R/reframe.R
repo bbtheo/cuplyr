@@ -246,10 +246,12 @@ reframe_constant_value <- function(expr, env, col_names) {
   }
   # (#72: a call that warns is not a constant: the dot is parsed next, where its
   # fold declines and dplyr raises the one condition; see ir_probe_eval())
-  got <- tryCatch(
-    ir_probe_eval(function() rlang::eval_tidy(rlang::new_quosure(expr, env))),
-    error = function(e) list(value = NULL, warned = FALSE)
-  )
+  got <- if (is.call(expr) || is.symbol(expr)) {
+    ir_probe_eval(function() rlang::eval_tidy(rlang::new_quosure(expr, env)))
+  } else {
+    # (a literal cannot warn)
+    list(value = expr, warned = FALSE)
+  }
   if (got$warned) {
     return(NULL)
   }

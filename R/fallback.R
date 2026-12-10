@@ -291,9 +291,36 @@ fallback_reasons_open <- function() {
   prev
 }
 
+# A warning queued on the call (fallback_queue_warning()) is raised here, once the
+# call is over and its collector gone, as the bare warning R itself raised: out of
+# every handler of ours, so options(warn = 2) turns it into an error as it would
+# in dplyr.
 # @keywords internal
 fallback_reasons_close <- function(prev) {
+  queued <- fallback_reasons$cur$queued
   fallback_reasons$cur <- prev
+  if (!is.null(queued)) {
+    for (w in queued) {
+      warning(w)
+    }
+  }
+  invisible(NULL)
+}
+
+# A plain warning R raised while it forced a promise inside an evaluation of ours,
+# which no later evaluation (our parse, dplyr's rerun) will raise again (rule P,
+# ir_fold_eval()): kept on the verb call's collector, raised bare when the call
+# ends (fallback_reasons_close()). Outside a verb call, raised at once.
+# @keywords internal
+fallback_queue_warning <- function(w) {
+  col <- fallback_reasons$cur
+  if (is.null(col)) {
+    warning(w)
+  } else {
+    queued <- col$queued %||% list()
+    queued[[length(queued) + 1L]] <- w
+    col$queued <- queued
+  }
   invisible(NULL)
 }
 

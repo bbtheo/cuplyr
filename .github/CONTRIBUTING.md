@@ -102,7 +102,14 @@ These differences are deliberate, not bugs:
   expression, warns with base R's bare warning, without dplyr's "In argument:"
   lines: a variable bound to a function argument that nothing has evaluated
   yet (R forces it once, when the call is planned), and the `.fns`, `.names`
-  and `...` arguments of `across()`, `if_any()` and `if_all()`.
+  and `...` arguments of `across()`, `if_any()` and `if_all()`. The warning of
+  such an argument is raised once, when the verb call ends (the fold, probe or
+  read that forced it runs again, when the call is pure, to tell the
+  argument's warning from the call's own; `options(warn = 2)` makes it an
+  error, as in dplyr). It is lost only when the argument is passed to a
+  function that is not known to be pure (`my_f(v)`) in a call that is
+  evaluated once here and then runs in dplyr: dplyr finds the argument
+  already evaluated. Such a call is never evaluated twice.
 - A grouped or `.by` `slice()` whose index warns (`slice(g, as.integer("a"))`)
   warns once; dplyr warns once per group. An ungrouped `slice()` warns as dplyr
   does.

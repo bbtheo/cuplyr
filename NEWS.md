@@ -55,8 +55,9 @@
   `min()` or `max()` warning names a factor group by its level and a POSIXct
   group in its time zone. `summarise()` says "has regrouped the output" in
   dplyr's words, class and line wrapping, without colour and with the help link
-  written out; it is built once per grouping, so a repeat call costs about as
-  much as a plain message, and it is said once when the call reruns in dplyr.
+  written out; it is built once per grouping (a repeat call costs about
+  0.04 ms, where the old paraphrase took 0.02 ms), and it is said once when
+  the call reruns in dplyr.
   That includes a `summarise()` that runs in dplyr before its GPU route, except
   a call with `cur_group_id()` whose reduced call then goes to dplyr, and one
   whose group key column has element names. Known differences, listed in the
@@ -64,7 +65,9 @@
   `NaN` without "NaNs produced", and an integer overflow found on the GPU is
   base R's plain warning (both in `?mutate.tbl_gpu`); a value cuplyr computes
   while it plans the call (a function argument nothing has evaluated yet,
-  `across()`'s `.fns`, `.names` and `...`) warns with base R's bare warning;
+  `across()`'s `.fns`, `.names` and `...`) warns with base R's bare warning,
+  raised once when the verb call ends (an argument passed to a function not
+  known to be pure, in a call that then runs in dplyr, can lose it);
   the "Caused by warning in" line of a constant argument can name another call
   than dplyr's; a computed `group_by()` key, the weight of `add_count()` and a
   computed key of a grouped `add_count()` that run in dplyr name

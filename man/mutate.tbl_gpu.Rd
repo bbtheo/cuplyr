@@ -388,8 +388,13 @@ none ("Caused by warning:"). And a value cuplyr computes while it plans
 the call, not while it evaluates the expression, warns with base R's
 bare warning, without the "In argument:" lines: a variable bound to a
 function argument that nothing has evaluated yet (a helper
-\code{function(s, v) mutate(s, y = x * v)} called with \code{v = as.integer("a")}),
-and the \code{.fns}, \code{.names} and \code{...} arguments of \code{across()}.
+\code{function(s, v) mutate(s, y = x * v)} called with \code{v = as.integer("a")}:
+the argument is evaluated once, and its warning is raised once, when the
+verb call ends, so \code{options(warn = 2)} makes it an error), and the
+\code{.fns}, \code{.names} and \code{...} arguments of \code{across()}. Such a warning is
+lost in one case: the argument is passed to a function that is not
+known to be pure (your own \code{my_f(v)}) in a call that cuplyr evaluates
+once and then runs in dplyr, which finds the argument already evaluated.
 \item \code{abs()} preserves the argument's type, except a logical column,
 which becomes an integer (as in R: \code{typeof(abs(TRUE))} is
 \code{"integer"}, not \code{"logical"}).

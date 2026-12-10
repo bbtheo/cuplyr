@@ -535,10 +535,30 @@ test_that("the regrouping message is a rlang_message, said as rlang says it, and
   withr::local_options(rlib_message_verbosity = "quiet")
   expect_silent(cuplyr:::inform_regrouped_output(old, "g1"))
   withr::local_options(rlib_message_verbosity = NULL)
-  file <- withr::local_tempfile()
-  withr::local_options("rlang:::message_file" = file)
-  cuplyr:::inform_regrouped_output(old, "g1")
-  expect_identical(paste0(readLines(file), collapse = "\n"), narrow)
+  # (not interactive here: rlang's message file is stderr())
+  out <- utils::capture.output(cuplyr:::inform_regrouped_output(old, "g1"), type = "message")
+  expect_identical(paste0(out, collapse = "\n"), narrow)
+})
+
+test_that("the regrouping condition has the fields of the one rlang::inform() makes", {
+  skip_if_no_gpu()
+  withr::local_options(cli.width = 80L, cli.unicode = FALSE, cli.condition_width = NULL)
+  old <- c("g1", "g2")
+  got <- say_regroup(old, "g1")[[1L]]
+  want <- tryCatch(rlang::inform(conditionMessage(got), use_cli_format = FALSE), message = function(m) m)
+  expect_identical(got, want)
+})
+
+test_that("the text cli builds for the regrouping message has no colour or hyperlink", {
+  skip_if_no_gpu()
+  withr::local_options(cli.num_colors = 256L, cli.hyperlink = TRUE, cli.hyperlink_help = TRUE)
+  many <- paste0("c", 1:21)
+  text <- cuplyr:::regroup_message_text(many, many[-21L])
+  expect_identical(text, cli::ansi_strip(text))
+  expect_false(grepl("\033", text, fixed = TRUE))
+  # (a name the hand layout does not take goes to cli, and says the same words)
+  got <- say_regroup(c("g1", "a`b"), "g1")
+  expect_identical(conditionMessage(got[[1L]]), cli::ansi_strip(conditionMessage(got[[1L]])))
 })
 
 test_that("a summarise() that says nothing builds nothing", {
@@ -550,4 +570,85 @@ test_that("a summarise() that says nothing builds nothing", {
   expect_length(ls(cuplyr:::.regroup_cnd, all.names = TRUE), 0L)
   out <- group_by(tbl_gpu(df), g1, g2) |> summarise(m = mean(x), .groups = "drop")
   expect_length(ls(cuplyr:::.regroup_cnd, all.names = TRUE), 0L)
+})
+
+# -----------------------------------------------------------------------------
+# Rule P (a promise forced while the call is planned), beyond the acceptance file
+# -----------------------------------------------------------------------------
+
+test_that("a pure fold that warns twice is evaluated once more, an impure one never", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, 2))
+  runs <- 0L
+  bump <- function() {
+    runs <<- runs + 1L
+    warning("bumped")
+    1
+  }
+  # (dplyr evaluates the dot once; so does the GPU route, whose fold is recorded)
+  want <- x72_run(function() mutate(df, y = x * bump()))
+  expect_identical(runs, 1L)
+  expect_length(want$warnings, 1L)
+  for (lazy in c(FALSE, TRUE)) {
+    runs <- 0L
+    got <- x72_run(function() mutate(tbl_gpu(df, lazy = lazy), y = x * bump()))
+    expect_identical(runs, 1L, label = paste("runs, lazy =", lazy))
+    expect_identical(got$warnings, want$warnings)
+  }
+})
+
+test_that("a promise's warning in a call that stays on the GPU, in a count() key, and in a type probe is raised once", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, 2), g = c(1, 2, 2), k = 1:3)
+  msgs <- function(ws) vapply(ws, `[[`, "", "msg")
+  cases <- list(
+    function(d, v) mutate(d, y = x * log1p(v)),
+    function(d, v) count(d, y = x + log1p(v)),
+    function(d, v) distinct(d, y = x * log1p(v)),
+    function(d, v) filter(d, dplyr::if_all(c(x, k), ~ .x > log1p(v))),
+    function(d, v) mutate(d, dplyr::across(c(x, k), ~ .x * log1p(v)))
+  )
+  for (f in cases) {
+    want <- x72_run(function() f(df, as.integer("a")))
+    expect_length(want$warnings, 1L)
+    for (lazy in c(FALSE, TRUE)) {
+      got <- x72_run(function() f(tbl_gpu(df, lazy = lazy), as.integer("a")))
+      expect_length(got$warnings, 1L)
+      expect_true(endsWith(msgs(got$warnings), "NAs introduced by coercion"))
+      expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
+    }
+  }
+})
+
+test_that("documented: a promise's warning is lost when a function not known to be pure forces it on a CPU route", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, 2))
+  f <- function(d, v) {
+    my_f <- function(a) log1p(a)
+    mutate(d, y = my_f(v) + x, z = sapply(x, identity))
+  }
+  want <- x72_run(function() f(df, as.integer("a")))
+  expect_length(want$warnings, 1L)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- x72_run(function() f(tbl_gpu(df, lazy = lazy), as.integer("a")))
+    # (the call is not run twice, so the warning is not told from the call's own)
+    expect_length(got$warnings, 0L)
+    expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
+  }
+})
+
+test_that("a queued warning is raised after the verb call, outside its handlers", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, 2), g = c(1, 2, 2))
+  f <- function(d, v) mutate(group_by(d, g), y = x * log1p(v))
+  # a warning that becomes an error stops the call (once), as in dplyr
+  for (lazy in c(FALSE, TRUE)) {
+    got <- tryCatch(
+      withr::with_options(list(warn = 2), f(tbl_gpu(df, lazy = lazy), as.integer("a"))),
+      error = function(e) conditionMessage(e)
+    )
+    expect_match(got, "NAs introduced by coercion")
+  }
+  # no collector left open afterwards
+  expect_null(cuplyr:::fallback_reasons$cur)
 })

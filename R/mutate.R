@@ -363,8 +363,13 @@
 #'     the call, not while it evaluates the expression, warns with base R's
 #'     bare warning, without the "In argument:" lines: a variable bound to a
 #'     function argument that nothing has evaluated yet (a helper
-#'     `function(s, v) mutate(s, y = x * v)` called with `v = as.integer("a")`),
-#'     and the `.fns`, `.names` and `...` arguments of `across()`.
+#'     `function(s, v) mutate(s, y = x * v)` called with `v = as.integer("a")`:
+#'     the argument is evaluated once, and its warning is raised once, when the
+#'     verb call ends, so `options(warn = 2)` makes it an error), and the
+#'     `.fns`, `.names` and `...` arguments of `across()`. Such a warning is
+#'     lost in one case: the argument is passed to a function that is not
+#'     known to be pure (your own `my_f(v)`) in a call that cuplyr evaluates
+#'     once and then runs in dplyr, which finds the argument already evaluated.
 #'   \item `abs()` preserves the argument's type, except a logical column,
 #'     which becomes an integer (as in R: `typeof(abs(TRUE))` is
 #'     `"integer"`, not `"logical"`).
@@ -1811,7 +1816,7 @@ mutate_constant_value <- function(quo, schema) {
           expr_reaches_mask(expr, schema)) {
       return(none)
     }
-    got <- ir_fold_eval(rlang::eval_tidy(quo, data = list()))
+    got <- ir_fold_eval(rlang::eval_tidy(quo, data = list()), pure = ir_const_pure(quo))
     # (F83: a call that warned, with the dots screened, is dplyr's, as a failed fold is)
     if (!is.null(got$declined)) {
       return(list(kind = "failed", declined = TRUE))

@@ -1241,14 +1241,15 @@ summarise_dplyr <- function(tbl, dots, .groups, by_quo, caller_env) {
 # dplyr formats it on every call, which takes cli and rlang about 15 ms, and it
 # is said on the default console path of every summarise() over two or more
 # groups. The words are fixed apart from the group names, so the text is written
-# by hand (regroup_text()), once per (old groups, new groups, width, glyph), and
-# the condition kept: a repeat call is a lookup and a signal. The key reads two
-# cheap settings (the width cli wraps a condition at, and whether the bullet is
-# the unicode glyph), not the colour and hyperlink state, so the text is plain:
-# the group names carry no colour and the help link is written out, which is
-# dplyr's text on any console without colours or hyperlinks (a script, a test,
-# knitr). A bullet list of more than 20 names, or a width or name the hand
-# wrapping does not cover (regroup_text()), is built by cli itself, once.
+# by hand (regroup_text()), once per (old groups, new groups, width, bullet), and
+# the condition kept: a repeat call is a lookup and a signal. The key reads the
+# options the layout follows (`cli.condition_width`, else `cli.width`, else
+# `width`; `cli.condition_unicode_bullets`, else `cli.unicode`) and asks neither
+# the terminal nor the locale; the first build asks cli. The text is plain: the
+# group names carry no colour and the help link is written out, which is dplyr's
+# text on any console without colours or hyperlinks (a script, a test, knitr). A
+# bullet list of more than 20 names, or a width or name the hand wrapping does
+# not cover (regroup_text()), is built by cli itself, once, without colour.
 # Signalled as rlang::inform() does (muffleMessage restart, rlang's message file,
 # silent under `rlib_message_verbosity = "quiet"`).
 # @keywords internal
@@ -1256,26 +1257,18 @@ inform_regrouped_output <- function(old_groups, new_groups) {
   if (identical(getOption("rlib_message_verbosity"), "quiet")) {
     return(invisible(NULL))
   }
-  width <- getOption("cli.condition_width") %||% cli::console_width()
-  glyph <- regroup_glyph()
-  key <- paste(c(width, glyph, length(old_groups), old_groups, new_groups), collapse = "\r")
+  key <- paste(c(getOption("cli.condition_width") %||% getOption("cli.width") %||% getOption("width"),
+                 getOption("cli.condition_unicode_bullets") %||% getOption("cli.unicode") %||% "",
+                 length(old_groups), old_groups, new_groups), collapse = "\r")
   cnd <- .regroup_cnd[[key]]
   if (is.null(cnd)) {
-    text <- regroup_text(old_groups, new_groups, width, glyph) %||%
-      regroup_message_text(old_groups, new_groups)
-    if (is.null(text)) {
+    cnd <- regroup_condition(old_groups, new_groups)
+    if (is.null(cnd)) {
       return(invisible(NULL))
     }
-    # (the condition rlang::inform() makes of a plain text, made once, with this one's text)
-    cnd <- .regroup_cnd[["\001template"]]
-    if (is.null(cnd)) {
-      cnd <- tryCatch(rlang::inform("", use_cli_format = FALSE), message = function(m) m)
-      .regroup_cnd[["\001template"]] <- cnd
-    }
-    cnd$message <- text
     # (a handful of groupings a session summarises by; the few more are rebuilt)
-    if (length(.regroup_cnd) >= 65L) {
-      rm(list = setdiff(ls(.regroup_cnd, all.names = TRUE), "\001template"), envir = .regroup_cnd)
+    if (length(.regroup_cnd) >= 64L) {
+      rm(list = ls(.regroup_cnd, all.names = TRUE), envir = .regroup_cnd)
     }
     .regroup_cnd[[key]] <- cnd
   }
@@ -1291,6 +1284,20 @@ inform_regrouped_output <- function(old_groups, new_groups) {
 
 .regroup_cnd <- new.env(parent = emptyenv())
 
+# The message as the condition rlang::inform() makes of a plain text (the fields
+# rlang::message_cnd() gives, in its order), or NULL when there is no text.
+# @keywords internal
+regroup_condition <- function(old_groups, new_groups) {
+  width <- getOption("cli.condition_width") %||% cli::console_width()
+  text <- regroup_text(old_groups, new_groups, width, regroup_glyph()) %||%
+    regroup_message_text(old_groups, new_groups)
+  if (is.null(text)) {
+    return(NULL)
+  }
+  structure(list(message = text, parent = NULL, call = NULL, footer = character()),
+            class = c("rlang_message", "message", "condition"))
+}
+
 # The bullet glyph of a condition message: cli's `info` symbol, which rlang's
 # theme takes from `cli.condition_unicode_bullets`, else from the UTF-8 state.
 # @keywords internal
@@ -1302,22 +1309,20 @@ regroup_glyph <- function() {
   if (opt) "\u2139" else "i"
 }
 
-# Where rlang::inform() writes: rlang's default_message_file() (which also takes
-# an RStudio session's child process, not looked for here).
+# Where rlang::inform() writes: rlang's default_message_file(), which is stdout()
+# in an interactive session (rlang::is_interactive(), so as the installed rlang
+# decides) or an RStudio session's own R process with no sink on either stream,
+# else stderr(). (Not looked for: an RStudio session's child process.)
 # @keywords internal
 regroup_message_file <- function() {
-  opt <- getOption("rlang:::message_file")
-  if (!is.null(opt)) {
-    return(opt)
+  # (a session that is not interactive and has no `rlang_interactive` option is
+  # not interactive to rlang either: the common case asks nothing more)
+  inter <- if (is.null(getOption("rlang_interactive")) && !interactive()) FALSE else rlang::is_interactive()
+  if (!inter) {
+    rs <- Sys.getenv("RSTUDIO_SESSION_PID")
+    inter <- nzchar(rs) && identical(rs, as.character(Sys.getpid()))
   }
-  # (rlang::is_interactive(), with the cheap test first)
-  inter <- getOption("rlang_interactive")
-  if (is.null(inter)) {
-    inter <- interactive() && !isTRUE(getOption("knitr.in.progress")) &&
-      !identical(Sys.getenv("TESTTHAT"), "true")
-  }
-  if ((inter || identical(Sys.getenv("RSTUDIO_SESSION_PID"), as.character(Sys.getpid()))) &&
-      sink.number("output") == 0L && sink.number("message") == 2L) {
+  if (inter && sink.number("output") == 0L && sink.number("message") == 2L) {
     stdout()
   } else {
     stderr()
@@ -1376,6 +1381,9 @@ regroup_text <- function(old, new, width, glyph) {
 regroup_message_text <- function(old_groups, new_groups) {
   old <- old_groups
   new <- new_groups
+  # (plain, as the hand-built text is: no colour on the names, no hyperlink)
+  opts <- options(cli.num_colors = 1L, cli.hyperlink = FALSE, cli.hyperlink_help = FALSE)
+  on.exit(options(opts), add = TRUE)
   # Only shown for more than one grouping variable (resolve_summarise_groups()).
   by <- paste0("c(", paste0(old, collapse = ", "), ")")
   bullets <- c(
