@@ -1,9 +1,9 @@
 # cuplyr (development version)
 
-* `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` on a `tbl_gpu` stay as fast
-  as before and can differ from base R in the last bit; `?mutate.tbl_gpu` says
-  so and shows how to compare, round and count digits without depending on it
-  (#271).
+* `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` on a `tbl_gpu` can differ
+  from base R in the last bit, because they are computed as `log(x) / log(base)`
+  for speed, so `log10(1000) == 3` can be `FALSE`. `?mutate.tbl_gpu` shows what
+  to write instead (#271).
 * `filter()` in a lazy plan now runs before `arrange()` and `rename()`, and
   before a grouped `summarise()` or a grouped window `mutate()` when it reads
   only their grouping columns, so those steps work on fewer rows and the filter

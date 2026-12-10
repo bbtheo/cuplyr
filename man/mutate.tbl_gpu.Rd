@@ -332,15 +332,17 @@ extended-precision result can differ in the last bit. Any other
 exponent, and a computed one, uses the GPU's \code{pow()}, whose last bit
 can differ from R's.
 \item \code{log10()}, \code{log2()}, \code{log(x, 10)} and \code{log(x, 2)} are computed as
-\code{log(x) / log(base)}, within two units in the last place of base R's
-result. R calls the C library's \code{log10()} and \code{log2()}, which are exact
-at exact powers, so on the GPU \code{log10(1000) == 3} can be \code{FALSE} and
-\code{floor(log10(x))} can be one too low at an exact power of ten. This is
-a deliberate choice for speed over the last bit. Instead of relying on
-it, write \code{round(log10(x))} where \code{x} is known to be an exact power,
-\code{dplyr::near(log10(x), 3)} instead of \code{log10(x) == 3}, and
-\code{floor(log10(x) + 1e-12) + 1} to count the digits of a whole number
-below 10^12 (it is right for every power of ten too).
+\code{log(x) / log(base)}, a deliberate choice for speed over the last bit.
+The result can differ from base R's by a few units in the last place
+(a relative difference below 1e-15). R calls the C library's \code{log10()}
+and \code{log2()}, which are exact at exact powers, so on the GPU
+\code{log10(1000) == 3} can be \code{FALSE}, \code{floor(log10(x))} can be one too low
+at an exact power of ten, and \code{ceiling(log2(x))} one too high at an
+exact power of two. Where \code{x} is known to be an exact power, write
+\code{round(log10(x))} or \code{round(log2(x))}. Write \code{dplyr::near(log10(x), 3)}
+instead of \code{log10(x) == 3}. To count the digits of a positive whole
+number of up to 11 digits, write \code{floor(log10(x) + 1e-12) + 1} (it is
+right for every power of ten too).
 \item \code{+}, \code{-}, \code{*}, \code{\%\%}, \code{\%/\%} keep integers: the result is an
 integer when every input column and R literal involved is integer
 or logical (\code{TRUE + TRUE} is \code{2L}, as in R). Like R, an

@@ -307,15 +307,17 @@
 #'     exponent, and a computed one, uses the GPU's `pow()`, whose last bit
 #'     can differ from R's.
 #'   \item `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` are computed as
-#'     `log(x) / log(base)`, within two units in the last place of base R's
-#'     result. R calls the C library's `log10()` and `log2()`, which are exact
-#'     at exact powers, so on the GPU `log10(1000) == 3` can be `FALSE` and
-#'     `floor(log10(x))` can be one too low at an exact power of ten. This is
-#'     a deliberate choice for speed over the last bit. Instead of relying on
-#'     it, write `round(log10(x))` where `x` is known to be an exact power,
-#'     `dplyr::near(log10(x), 3)` instead of `log10(x) == 3`, and
-#'     `floor(log10(x) + 1e-12) + 1` to count the digits of a whole number
-#'     below 10^12 (it is right for every power of ten too).
+#'     `log(x) / log(base)`, a deliberate choice for speed over the last bit.
+#'     The result can differ from base R's by a few units in the last place
+#'     (a relative difference below 1e-15). R calls the C library's `log10()`
+#'     and `log2()`, which are exact at exact powers, so on the GPU
+#'     `log10(1000) == 3` can be `FALSE`, `floor(log10(x))` can be one too low
+#'     at an exact power of ten, and `ceiling(log2(x))` one too high at an
+#'     exact power of two. Where `x` is known to be an exact power, write
+#'     `round(log10(x))` or `round(log2(x))`. Write `dplyr::near(log10(x), 3)`
+#'     instead of `log10(x) == 3`. To count the digits of a positive whole
+#'     number of up to 11 digits, write `floor(log10(x) + 1e-12) + 1` (it is
+#'     right for every power of ten too).
 #'   \item `+`, `-`, `*`, `%%`, `%/%` keep integers: the result is an
 #'     integer when every input column and R literal involved is integer
 #'     or logical (`TRUE + TRUE` is `2L`, as in R). Like R, an
