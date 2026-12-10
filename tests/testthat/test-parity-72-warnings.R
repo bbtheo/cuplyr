@@ -159,6 +159,18 @@ test_that("a grouped, .by or rowwise literal fold that warns gives dplyr's per-g
   w72_check(df, function(s) mutate(s, y = x * sqrt(-1), .by = g), 1L)
   w72_check(df, function(s) group_by(s, g) |> filter(x > sqrt(-1)), 1L)
   w72_check(df, function(s) rowwise(s) |> mutate(y = x * sqrt(-1)), 1L)
+  # a pure call the rowwise rewrite folds while it parses the dots
+  w72_check(df, function(s) rowwise(s) |> mutate(y = x + as.integer("a")), 1L)
+  w72_check(df, function(s) rowwise(s) |> transmute(y = x + as.integer("a")), 1L)
+  w72_check(df, function(s) rowwise(s) |> summarise(y = x + as.integer("a")), 1L)
+})
+
+test_that("slice_min() and slice_max() keep the warning of a literal fold (dplyr's is bare)", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) slice_max(s, x * sqrt(-qnorm(0.9)), n = 1), 1L)
+  w72_check(df, function(s) slice_min(s, x * sqrt(-1), n = 1), 1L)
+  w72_check(df, function(s) slice_min(s, x * qnorm(2), n = 1), 1L)
 })
 
 test_that("a summarise() literal fold that warns gives dplyr's warning", {
@@ -337,6 +349,30 @@ test_that("printing, computing and collecting one lazy table warns once", {
   })
   expect_identical(w72_msgs(got2$warnings), w72_msgs(want$warnings))
   expect_identical(w72_classes(got2$warnings), w72_classes(want$warnings))
+})
+
+test_that("a lazy run whose warning did not return counts nothing", {
+  skip_if_no_gpu()
+  big <- .Machine$integer.max
+  df <- tibble::tibble(a = c(big, 1L))
+  # warnings are errors: every run raises it
+  lz <- tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L)
+  withr::with_options(list(warn = 2), {
+    expect_error(collect(lz), "integer overflow")
+    expect_error(collect(lz), "integer overflow")
+    utils::capture.output(print(lz))
+    expect_error(collect(lz), "integer overflow")
+  })
+  # an exiting handler cut the run short: the next run warns
+  lz2 <- tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L)
+  expect_null(tryCatch(collect(lz2), warning = function(w) NULL))
+  got <- w72_run(function() collect(lz2))
+  expect_identical(w72_msgs(got$warnings), "NAs produced by integer overflow")
+  # a muffled warning was given: the next run is silent
+  lz3 <- tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L)
+  suppressWarnings(collect(lz3))
+  got3 <- w72_run(function() collect(lz3))
+  expect_length(got3$warnings, 0L)
 })
 
 test_that("a lazy plan built again is a new plan and warns again", {
