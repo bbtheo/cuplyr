@@ -1,0 +1,388 @@
+# #72: warnings that are missing or worded differently from dplyr's.
+#
+# dplyr 1.2.1 collects every warning raised while a verb evaluates its
+# arguments and signals ONE condition at the end of the call ("There was 1
+# warning in `mutate()`." / "There were N warnings in ...", "In argument:",
+# "In group ...", "Caused by warning in `f()`:", and a pointer to
+# `last_dplyr_warnings()` for N > 1; R/conditions.R, signal_warnings()).
+# Every check here runs the pipeline on a tibble (dplyr, the oracle) and on a
+# tbl_gpu, eager and lazy, and compares every warning and message (ANSI-stripped
+# conditionMessage(), class, count, order) and the values.
+#
+# Known differences pinned here as documented (the maintainers' speed rule: no
+# pass over the data for a warning):
+# - GPU math (`sqrt()`, `log()`, ...) gives NaN without base R's "NaNs
+#   produced" warning;
+# - an integer overflow found on the GPU is base R's plain warning, once per
+#   call, without dplyr's argument/group lines.
+
+w72_run <- function(f) {
+  ws <- list()
+  ms <- list()
+  fb <- 0L
+  phase <- "verb"
+  rec <- function(c) {
+    list(phase = phase, class = class(c), msg = cli::ansi_strip(conditionMessage(c)))
+  }
+  val <- withCallingHandlers(
+    {
+      r <- f()
+      phase <- "collect"
+      if (is_tbl_gpu(r)) r <- collect(r)
+      r
+    },
+    warning = function(w) {
+      ws[[length(ws) + 1L]] <<- rec(w)
+      invokeRestart("muffleWarning")
+    },
+    message = function(m) {
+      if (!any(startsWith(class(m), "cuplyr_"))) ms[[length(ms) + 1L]] <<- rec(m)
+      invokeRestart("muffleMessage")
+    },
+    cuplyr_cpu_fallback = function(c) fb <<- fb + 1L
+  )
+  list(value = val, warnings = ws, messages = ms, fallbacks = fb)
+}
+
+w72_msgs <- function(conds) vapply(conds, function(c) c$msg, character(1))
+w72_classes <- function(conds) lapply(conds, function(c) c$class)
+w72_phases <- function(conds) vapply(conds, function(c) c$phase, character(1))
+w72_values <- function(v) dplyr::ungroup(tibble::as_tibble(v))
+
+# `n_warnings`: how many conditions dplyr raises (test premise).
+# `native`: no CPU fallback in either mode.
+# `at_verb`: every warning comes at the verb call (lazy too), as in dplyr.
+# `warnings = FALSE` compares the messages and values only.
+w72_check <- function(df, pipeline, n_warnings = NULL, native = FALSE,
+                      at_verb = FALSE, warnings = TRUE) {
+  want <- w72_run(function() pipeline(tibble::as_tibble(df)))
+  if (!is.null(n_warnings)) {
+    expect_length(want$warnings, n_warnings)
+  }
+  for (mode in c("eager", "lazy")) {
+    got <- w72_run(function() pipeline(tbl_gpu(df, lazy = identical(mode, "lazy"))))
+    lab <- function(what) sprintf("%s cuplyr %s", mode, what)
+    if (warnings) {
+      expect_identical(w72_msgs(got$warnings), w72_msgs(want$warnings), label = lab("warning messages"))
+      expect_identical(w72_classes(got$warnings), w72_classes(want$warnings), label = lab("warning classes"))
+      if (at_verb) {
+        expect_identical(w72_phases(got$warnings), rep("verb", length(got$warnings)),
+                         label = lab("warning phases"))
+      }
+    }
+    expect_identical(w72_msgs(got$messages), w72_msgs(want$messages), label = lab("messages"))
+    expect_identical(w72_classes(got$messages), w72_classes(want$messages), label = lab("message classes"))
+    expect_equal(w72_values(got$value), w72_values(want$value), label = lab("values"))
+    if (native) {
+      expect_identical(got$fallbacks, 0L, label = lab("CPU fallbacks"))
+    }
+  }
+  invisible(want)
+}
+
+w72_df <- function() tibble::tibble(x = c(-1, 4, 2), g = c(1, 2, 2), k = 1:3)
+
+# -----------------------------------------------------------------------------
+# 1. NaN-producing math: documented, no scan
+# -----------------------------------------------------------------------------
+
+test_that("GPU math gives dplyr's NaN values without the 'NaNs produced' warning", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, NA))
+  want <- w72_run(function() mutate(df, y = sqrt(x), z = log(x)))
+  expect_length(want$warnings, 1L)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- w72_run(function() mutate(tbl_gpu(df, lazy = lazy), y = sqrt(x), z = log(x)))
+    expect_length(got$warnings, 0L)
+    expect_identical(got$fallbacks, 0L)
+    expect_equal(w72_values(got$value), w72_values(want$value))
+    expect_identical(is.nan(got$value$y), is.nan(want$value$y))
+  }
+})
+
+test_that("the documented NaN check finds the NaN rows (eager and lazy)", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, NA, -9))
+  count_nan <- function(s) mutate(s, y = sqrt(x)) |> summarise(n_nan = sum(is.nan(y)))
+  rows_nan <- function(s) mutate(s, y = sqrt(x)) |> filter(is.nan(y))
+  want_n <- suppressWarnings(count_nan(df))
+  want_rows <- suppressWarnings(rows_nan(df))
+  expect_identical(want_n$n_nan, 2L)
+  for (lazy in c(FALSE, TRUE)) {
+    got_n <- w72_run(function() count_nan(tbl_gpu(df, lazy = lazy)))
+    expect_length(got_n$warnings, 0L)
+    expect_equal(w72_values(got_n$value), w72_values(want_n))
+    got_rows <- w72_run(function() rows_nan(tbl_gpu(df, lazy = lazy)))
+    expect_length(got_rows$warnings, 0L)
+    expect_equal(w72_values(got_rows$value), w72_values(want_rows))
+  }
+})
+
+test_that("?mutate.tbl_gpu says GPU math does not warn about NaN and shows the check", {
+  rd <- testthat::test_path("..", "..", "man", "mutate.tbl_gpu.Rd")
+  skip_if_not(file.exists(rd))
+  txt <- paste(readLines(rd, warn = FALSE), collapse = " ")
+  expect_match(txt, "NaNs\\s+produced")
+  expect_match(txt, "is.nan(", fixed = TRUE)
+})
+
+# -----------------------------------------------------------------------------
+# 2. A constant folded in R keeps its warning (a unary minus included)
+# -----------------------------------------------------------------------------
+
+test_that("an ungrouped literal fold that warns gives dplyr's warning, on the GPU", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) mutate(s, y = x * sqrt(-qnorm(0.9))), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) mutate(s, y = x * log(-gamma(3))), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) mutate(s, y = x * sqrt(-1)), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) mutate(s, y = x * sqrt(qnorm(0.1))), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) filter(s, x > sqrt(-sign(1))), 1L, native = TRUE, at_verb = TRUE)
+})
+
+test_that("a literal fold that does not warn stays silent and native", {
+  skip_if_no_gpu()
+  w72_check(w72_df(), function(s) mutate(s, y = x * sqrt(-qnorm(0.1)), z = abs(-3L) + k, w = -2 * x),
+            0L, native = TRUE)
+})
+
+test_that("a grouped, .by or rowwise literal fold that warns gives dplyr's per-group warning", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) group_by(s, g) |> mutate(y = x * sqrt(-qnorm(0.9))), 1L)
+  w72_check(df, function(s) group_by(s, g) |> mutate(y = x * sqrt(-1)), 1L)
+  w72_check(df, function(s) mutate(s, y = x * sqrt(-1), .by = g), 1L)
+  w72_check(df, function(s) group_by(s, g) |> filter(x > sqrt(-1)), 1L)
+  w72_check(df, function(s) rowwise(s) |> mutate(y = x * sqrt(-1)), 1L)
+})
+
+test_that("a summarise() literal fold that warns gives dplyr's warning", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) summarise(s, y = sum(x) * sqrt(-1)), 1L)
+  w72_check(df, function(s) group_by(s, g) |> summarise(y = sum(x) * sqrt(-qnorm(0.9))), 1L)
+})
+
+# -----------------------------------------------------------------------------
+# 3a. Warnings of values folded in R carry dplyr's header, one per verb call
+# -----------------------------------------------------------------------------
+
+test_that("ungrouped mutate()/transmute() fold warnings are dplyr's one condition", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) mutate(s, y = x * qnorm(2)), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) transmute(s, y = x * qnorm(2)), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) mutate(s, y = qnorm(2)), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) mutate(s, y = x + as.integer("a")), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) mutate(s, across(x, ~ .x * qnorm(2))), 1L, native = TRUE, at_verb = TRUE)
+})
+
+test_that("several fold warnings in one call are counted in one condition", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) mutate(s, y = x * qnorm(2), z = x * qnorm(3)), 1L,
+            native = TRUE, at_verb = TRUE)
+  # more than five: dplyr's footer counts the remaining ones
+  w72_check(df, function(s) {
+    mutate(s, a1 = x * qnorm(2), a2 = x * qnorm(3), a3 = x * qnorm(4),
+           a4 = x * qnorm(5), a5 = x * qnorm(6), a6 = x * qnorm(7))
+  }, 1L, native = TRUE, at_verb = TRUE)
+  # one condition per verb call
+  w72_check(df, function(s) mutate(s, y = x * qnorm(2)) |> mutate(z = x * qnorm(3)), 2L,
+            native = TRUE, at_verb = TRUE)
+})
+
+test_that("an impure sibling dot keeps the call on the GPU with dplyr's warning", {
+  skip_if_no_gpu()
+  calls <- 0L
+  bump <- function() {
+    calls <<- calls + 1L
+    0
+  }
+  w72_check(w72_df(), function(s) mutate(s, y = x * qnorm(2), z = bump()), 1L, native = TRUE)
+  # dplyr once, eager once, lazy once
+  expect_identical(calls, 3L)
+})
+
+test_that("a fold warning is not repeated when the call then runs on the CPU", {
+  skip_if_no_gpu()
+  plus_one <- function(v) v + 1
+  w72_check(w72_df(), function(s) mutate(s, y = x * qnorm(2), z = plus_one(x)), 1L, at_verb = TRUE)
+})
+
+test_that("ungrouped filter()/filter_out() fold warnings are dplyr's one condition", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) filter(s, x > qnorm(2) | k > 1L), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) filter_out(s, x > qnorm(2)), 1L, native = TRUE, at_verb = TRUE)
+  w72_check(df, function(s) filter(s, is.nan(qnorm(2))), 1L, at_verb = TRUE)
+})
+
+test_that("group_by() and count() computed keys name their own verb", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) group_by(s, kk = x * qnorm(2)), 1L, at_verb = TRUE)
+  w72_check(df, function(s) count(s, kk = x * qnorm(2)), 1L, at_verb = TRUE)
+})
+
+# -----------------------------------------------------------------------------
+# 3b, 3e. summarise() and reframe() warnings (re-checked: pinned)
+# -----------------------------------------------------------------------------
+
+test_that("summarise() warnings are wrapped like dplyr's", {
+  skip_if_no_gpu()
+  df <- w72_df()
+  w72_check(df, function(s) summarise(s, y = sum(x) * qnorm(2)), 1L)
+  w72_check(df, function(s) summarise(s, y = sum(x + as.integer("a"))), 1L)
+  w72_check(df, function(s) group_by(s, g) |> summarise(y = sum(x) * qnorm(2)), 1L)
+})
+
+test_that("reframe() warnings name reframe()", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1, 2), x = c(NA, 1))
+  w72_check(df, function(s) reframe(s, y = range(x) * qnorm(2)), 1L)
+  w72_check(df, function(s) group_by(s, g) |> reframe(m = max(x, na.rm = TRUE)), 1L)
+  w72_check(df, function(s) group_by(s, g) |> reframe(m = range(x, na.rm = TRUE)), 1L)
+})
+
+# -----------------------------------------------------------------------------
+# 3c. summarise()'s regrouping message
+# -----------------------------------------------------------------------------
+
+test_that("summarise()'s regrouping message is dplyr's", {
+  skip_if_no_gpu()
+  withr::local_options(dplyr.summarise.inform = TRUE)
+  df <- tibble::tibble(g1 = c(1, 1, 2), g2 = c(1, 1, 2), g3 = c(1, 2, 3), x = c(1, 2, 3))
+  want <- w72_check(df, function(s) group_by(s, g1, g2) |> summarise(n = n(), m = mean(x)), 0L)
+  expect_length(want$messages, 1L)
+  want <- w72_check(df, function(s) group_by(s, g1, g2, g3) |> summarise(m = max(x)), 0L)
+  expect_length(want$messages, 1L)
+})
+
+test_that("the regrouping message is said once when a lazy plan reruns or is printed", {
+  skip_if_no_gpu()
+  withr::local_options(dplyr.summarise.inform = TRUE)
+  big <- .Machine$integer.max
+  df <- tibble::tibble(g1 = c(1, 1, 2), g2 = c(1, 1, 2), v = c(big, 1L, 1L))
+  pipeline <- function(s) group_by(s, g1, g2) |> summarise(m = max(cumsum(v)))
+  stray <- utils::capture.output(
+    # (the cumsum overflow warning is a documented difference: messages only)
+    w72_check(df, pipeline, warnings = FALSE),
+    type = "message"
+  )
+  expect_identical(stray, character())
+
+  want <- w72_run(function() pipeline(df))
+  lz <- tbl_gpu(df, lazy = TRUE)
+  stray <- utils::capture.output({
+    got <- w72_run(function() {
+      p <- pipeline(lz)
+      utils::capture.output(print(p))
+      collect(p)
+      collect(p)
+    })
+  }, type = "message")
+  expect_identical(stray, character())
+  expect_identical(w72_msgs(got$messages), w72_msgs(want$messages))
+})
+
+# -----------------------------------------------------------------------------
+# 3d. A lazy plan that runs more than once warns once
+# -----------------------------------------------------------------------------
+
+test_that("printing, computing and collecting one lazy table warns once", {
+  skip_if_no_gpu()
+  big <- .Machine$integer.max
+  df <- tibble::tibble(a = c(big, 1L), x = c(NA, 1), f = factor(c("a", "b")), y = 1:2)
+
+  lz <- tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L)
+  got <- w72_run(function() {
+    utils::capture.output(print(lz))
+    collect(lz)
+    compute(lz)
+    collect(lz)
+  })
+  expect_identical(w72_msgs(got$warnings), "NAs produced by integer overflow")
+
+  pipeline <- function(s) group_by(s, f) |> summarise(m = max(x, na.rm = TRUE))
+  want <- w72_run(function() pipeline(df))
+  expect_length(want$warnings, 1L)
+  lz2 <- pipeline(tbl_gpu(df, lazy = TRUE))
+  got2 <- w72_run(function() {
+    utils::capture.output(print(lz2))
+    collect(lz2)
+    collect(lz2)
+  })
+  expect_identical(w72_msgs(got2$warnings), w72_msgs(want$warnings))
+  expect_identical(w72_classes(got2$warnings), w72_classes(want$warnings))
+})
+
+test_that("a lazy plan built again is a new plan and warns again", {
+  skip_if_no_gpu()
+  big <- .Machine$integer.max
+  df <- tibble::tibble(a = c(big, 1L))
+  got <- w72_run(function() {
+    collect(tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L))
+    collect(tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L))
+  })
+  expect_identical(w72_msgs(got$warnings), rep("NAs produced by integer overflow", 2L))
+})
+
+test_that("integer overflow on the GPU: base R's warning once per call (documented)", {
+  skip_if_no_gpu()
+  big <- .Machine$integer.max
+  df <- tibble::tibble(a = c(big, 1L), b = 1:2)
+  want <- w72_run(function() mutate(df, y = a + 1L, z = a + 2L))
+  expect_length(want$warnings, 1L)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- w72_run(function() mutate(tbl_gpu(df, lazy = lazy), y = a + 1L, z = a + 2L))
+    expect_identical(w72_msgs(got$warnings), "NAs produced by integer overflow")
+    expect_identical(got$fallbacks, 0L)
+    expect_equal(w72_values(got$value), w72_values(want$value))
+  }
+})
+
+# -----------------------------------------------------------------------------
+# 4. Lazy min()/max() warnings name a factor group by its level and a POSIXct
+#    group in its own time zone (the unread column `y` makes column pruning put
+#    a select() under the summarise())
+# -----------------------------------------------------------------------------
+
+test_that("a factor group is named by its level (group_by() and .by)", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(f = factor(c("a", "b")), x = c(NA, 1), y = 1:2)
+  w72_check(df, function(s) group_by(s, f) |> summarise(m = max(x, na.rm = TRUE)), 1L, native = TRUE)
+  w72_check(df, function(s) summarise(s, m = max(x, na.rm = TRUE), .by = f), 1L, native = TRUE)
+  w72_check(df, function(s) group_by(s, f) |> summarise(m = min(x, na.rm = TRUE)), 1L, native = TRUE)
+})
+
+test_that("a factor group with .drop = FALSE is named by its level", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(f = factor(c("a", "b"), levels = c("a", "b", "c")), x = c(NA, 1), y = 1:2)
+  w72_check(df, function(s) group_by(s, f, .drop = FALSE) |> summarise(m = max(x, na.rm = TRUE)), 1L)
+})
+
+test_that("a POSIXct group is named in its own time zone", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(
+    t = as.POSIXct(c("2024-01-01 12:00:00", "2024-06-01 08:30:00"), tz = "America/New_York"),
+    x = c(NA, 1), y = 1:2
+  )
+  w72_check(df, function(s) group_by(s, t) |> summarise(m = min(x, na.rm = TRUE)), 1L, native = TRUE)
+  w72_check(df, function(s) summarise(s, m = min(x, na.rm = TRUE), .by = t), 1L, native = TRUE)
+})
+
+test_that("NA, Date and two-key groups are named like dplyr", {
+  skip_if_no_gpu()
+  na_key <- tibble::tibble(k = c(NA, "b"), x = c(NA, 1), y = 1:2)
+  w72_check(na_key, function(s) group_by(s, k) |> summarise(m = max(x, na.rm = TRUE)), 1L, native = TRUE)
+  date_key <- tibble::tibble(k = as.Date(c("2024-01-01", "2024-02-01")), x = c(NA, 1), y = 1:2)
+  w72_check(date_key, function(s) group_by(s, k) |> summarise(m = max(x, na.rm = TRUE)), 1L, native = TRUE)
+  two <- tibble::tibble(
+    f = factor(c("b", "a"), levels = c("b", "a")),
+    t = as.POSIXct(c("2024-01-01 12:00:00", "2024-01-01 12:00:00"), tz = "Asia/Tokyo"),
+    x = c(NA, 1), y = 1:2
+  )
+  w72_check(two, function(s) group_by(s, f, t) |> summarise(m = max(x, na.rm = TRUE), .groups = "drop"),
+            1L, native = TRUE)
+})
