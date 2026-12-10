@@ -380,7 +380,16 @@ math. To check for them, count them with
 \code{summarise(n_nan = sum(is.nan(y)))} or list the rows with
 \code{filter(is.nan(y))} (where \code{y} is the new column). A value computed in R
 from constants, such as \code{x * sqrt(-1)}, does give dplyr's warning, as
-one "In argument:" condition for the call.
+one "In argument:" condition for the call. Two differences remain for
+such a value. The "Caused by warning in" line of one that is the argument
+of a function dplyr evaluates itself (\code{lag(n = )}, \code{ntile(n = )},
+\code{nth(n = )}, \code{between()}, \code{\%in\%}) can name another call than dplyr's, or
+none ("Caused by warning:"). And a value cuplyr computes while it plans
+the call, not while it evaluates the expression, warns with base R's
+bare warning, without the "In argument:" lines: a variable bound to a
+function argument that nothing has evaluated yet (a helper
+\code{function(s, v) mutate(s, y = x * v)} called with \code{v = as.integer("a")}),
+and the \code{.fns}, \code{.names} and \code{...} arguments of \code{across()}.
 \item \code{abs()} preserves the argument's type, except a logical column,
 which becomes an integer (as in R: \code{typeof(abs(TRUE))} is
 \code{"integer"}, not \code{"logical"}).

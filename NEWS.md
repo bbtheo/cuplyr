@@ -40,27 +40,36 @@
   you wrote the key and the cause), also for `x * sqrt(-qnorm(0.9))` and
   `x * sqrt(-1)`, which warned nothing, and for an integer overflow between two
   values that are not columns (`k + (big + 1L)`). Such a call stays on the GPU.
-  A grouped, `.by` or rowwise call, and `summarise()`, run it in dplyr for its
-  per-group warning. `slice_min()` and `slice_max()` give dplyr's bare warning
-  for such a value, which they dropped for `x * sqrt(-1)`: once, and per group
-  when grouped or with `by` (that call runs in dplyr, as does one whose
-  `order_by` calls a function not known to be pure). `summarise()` says "has
-  regrouped the output" in dplyr's wording and class (formatted once per
-  grouping, not on every call), and once when it reruns in dplyr. A lazy table warns once per plan: printing,
-  computing and collecting it raises each warning once (a table built on it, or
-  the pipeline written again, warns again; a run whose warning was made an
-  error or cut short by `tryCatch()` does not count), and a step's warning is not lost
-  when a later `summarise()` reruns in dplyr. A lazy `min()` or `max()` warning
-  names a factor group by its level and a POSIXct group in its time zone. GPU
-  math (`sqrt()`, `log()`, `sin()`, ...) still gives `NaN` without "NaNs
-  produced", and an integer overflow found on the GPU is base R's plain
-  warning: both are documented in `?mutate.tbl_gpu`. A `summarise()` that runs
-  in dplyr before its GPU route says the regrouping message when dplyr would
-  (at the console), except one that calls `cur_group_id()` or one whose group
-  key column has element names. Known differences: a computed `group_by()` key,
-  the weight of `add_count()` and a computed key of a grouped `add_count()` that
-  run in dplyr name `dplyr::mutate()`, and the warning of a folded constant that stays when
-  the call runs in dplyr can come as a second condition next to dplyr's (#72).
+  A grouped, `.by` or rowwise call, `summarise()`, `reframe()`, `top_n()` and
+  `top_frac()` run in dplyr when such a value warns, so dplyr raises its own
+  warning (per group where it has groups). `slice_min()` and `slice_max()` give
+  dplyr's bare warning for such a value, which they dropped for `x * sqrt(-1)`:
+  once, and per group when grouped or with `by` (that call runs in dplyr, as
+  does a grouped one, or one with `by`, whose `order_by` calls a function not
+  known to be pure). `slice()` warns once for an index that warns, also on a
+  grouped table, where dplyr warns once per group. A lazy table warns once per
+  plan: printing, computing and collecting it raises each warning once (a table
+  built on it, or the pipeline written again, warns again; a run whose warning
+  was made an error or cut short by `tryCatch()` does not count), and a step's
+  warning is not lost when a later `summarise()` reruns in dplyr. A lazy
+  `min()` or `max()` warning names a factor group by its level and a POSIXct
+  group in its time zone. `summarise()` says "has regrouped the output" in
+  dplyr's words, class and line wrapping, without colour and with the help link
+  written out; it is built once per grouping, so a repeat call costs about as
+  much as a plain message, and it is said once when the call reruns in dplyr.
+  That includes a `summarise()` that runs in dplyr before its GPU route, except
+  a call with `cur_group_id()` whose reduced call then goes to dplyr, and one
+  whose group key column has element names. Known differences, listed in the
+  contributing guide: GPU math (`sqrt()`, `log()`, `sin()`, ...) still gives
+  `NaN` without "NaNs produced", and an integer overflow found on the GPU is
+  base R's plain warning (both in `?mutate.tbl_gpu`); a value cuplyr computes
+  while it plans the call (a function argument nothing has evaluated yet,
+  `across()`'s `.fns`, `.names` and `...`) warns with base R's bare warning;
+  the "Caused by warning in" line of a constant argument can name another call
+  than dplyr's; a computed `group_by()` key, the weight of `add_count()` and a
+  computed key of a grouped `add_count()` that run in dplyr name
+  `dplyr::mutate()`; and the warning of a folded constant that stays when the
+  call runs in dplyr can come as a second condition next to dplyr's (#72).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own

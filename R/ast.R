@@ -18,7 +18,7 @@
 ast_node <- function(type, ..., input = NULL) {
   # (#72: a node that can be the root of a plan carries the cell its warnings are
   # counted in, plan_warnings_once(); a bare table's source never is)
-  node <- if (identical(type, "source")) {
+  node <- if (type == "source") {
     list(type = type, input = input, ...)
   } else {
     list(type = type, input = input, ..., warned = new.env(parent = emptyenv()))

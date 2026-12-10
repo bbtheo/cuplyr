@@ -44,8 +44,9 @@ other than \code{"rowwise"} (a typo included) is ignored.
 \subsection{The regroup message}{
 
 When \code{.groups} is \code{NULL} and \code{.data} has more than one grouping
-variable, \code{summarise()} tells you how the result is grouped, in words
-close to dplyr's. \code{options(dplyr.summarise.inform = FALSE)} silences it
+variable, \code{summarise()} tells you how the result is grouped, in dplyr's
+words and class (without colour, and with the help link written out:
+"per-operation grouping (\code{?dplyr::dplyr_by})"). \code{options(dplyr.summarise.inform = FALSE)} silences it
 (an explicit \code{TRUE} or \code{FALSE} always wins). With the option unset,
 dplyr's rule applies: the message appears only when \code{summarise()} is
 called from the global environment (top-level or interactive use), not

@@ -1668,7 +1668,10 @@ check_across_predicate_piece <- function(piece, col, env, schema) {
 # TRUE iff an if_any()/if_all() piece is NULL: the literal, or a column-free
 # expression that evaluates to NULL. The caller has already run
 # check_across_predicate_piece(), so a call here is pure and reads no active
-# binding; an error while evaluating is not NULL.
+# binding; an error while evaluating is not NULL, and neither is a call that
+# raises a plain warning (#72: muffled here, the piece is evaluated again where
+# its warning is recorded or dplyr raises it; see ir_probe_eval(), a calling
+# handler, as an exiting one could interrupt a promise in the piece).
 # @keywords internal
 across_piece_is_null <- function(piece, env, schema) {
   if (is.null(piece)) {
@@ -1680,7 +1683,8 @@ across_piece_is_null <- function(piece, env, schema) {
   if (any(all.vars(piece) %in% schema$names) || expr_contains_zero_arg_call(piece, "cur_group_id")) {
     return(FALSE)
   }
-  is.null(tryCatch(eval(piece, env), error = function(e) 0L))
+  got <- tryCatch(ir_probe_eval(function() eval(piece, env)), error = function(e) list(value = 0L, warned = FALSE))
+  !got$warned && is.null(got$value)
 }
 
 # Expand a top-level `if_any(.cols, .fns, ..., .names=)` / `if_all(...)`

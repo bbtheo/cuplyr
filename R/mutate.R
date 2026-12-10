@@ -355,7 +355,16 @@
 #'     `summarise(n_nan = sum(is.nan(y)))` or list the rows with
 #'     `filter(is.nan(y))` (where `y` is the new column). A value computed in R
 #'     from constants, such as `x * sqrt(-1)`, does give dplyr's warning, as
-#'     one "In argument:" condition for the call.
+#'     one "In argument:" condition for the call. Two differences remain for
+#'     such a value. The "Caused by warning in" line of one that is the argument
+#'     of a function dplyr evaluates itself (`lag(n = )`, `ntile(n = )`,
+#'     `nth(n = )`, `between()`, `%in%`) can name another call than dplyr's, or
+#'     none ("Caused by warning:"). And a value cuplyr computes while it plans
+#'     the call, not while it evaluates the expression, warns with base R's
+#'     bare warning, without the "In argument:" lines: a variable bound to a
+#'     function argument that nothing has evaluated yet (a helper
+#'     `function(s, v) mutate(s, y = x * v)` called with `v = as.integer("a")`),
+#'     and the `.fns`, `.names` and `...` arguments of `across()`.
 #'   \item `abs()` preserves the argument's type, except a logical column,
 #'     which becomes an integer (as in R: `typeof(abs(TRUE))` is
 #'     `"integer"`, not `"logical"`).
@@ -1413,8 +1422,10 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
   # user's dot of each) by name from this frame; a parse that only repeats a
   # first one does not)
   if (collect_folds) {
-    fold_warn_arm(environment())
-    on.exit(fold_warn_disarm(), add = TRUE)
+    fold_sink <- fold_warn_arm(environment())
+    if (!is.null(fold_sink)) {
+      on.exit(fold_sink$loop <- NULL, add = TRUE)
+    }
   }
   # (the unnamed-expression warning waits until every dot ran: a dot that errors
   # is dplyr's error, with nothing said about its name first)

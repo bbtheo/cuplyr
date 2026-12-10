@@ -140,7 +140,7 @@ test_that("F83: string arithmetic: a column or a written string raises dplyr's o
   )
 })
 
-test_that("F83: ir_fold_eval() declines a plain warning only under the mark", {
+test_that("F83: ir_fold_eval() declines a plain warning inside a verb call, not outside one", {
   prev <- cuplyr:::fallback_reasons_open()
   on.exit(cuplyr:::fallback_reasons_close(prev), add = TRUE)
   plain <- function() {
@@ -151,8 +151,11 @@ test_that("F83: ir_fold_eval() declines a plain warning only under the mark", {
     rlang::warn("classed", class = "f83x_warning")
     1
   }
-  # not marked: the fold keeps its value, the warning goes on
-  expect_warning(got <- cuplyr:::ir_fold_eval(plain()), "plain")
+  # (#72) inside a verb call a plain warning that no armed collector takes
+  # declines, marked or not; outside one the fold keeps its value and the
+  # warning goes on
+  expect_identical(cuplyr:::ir_fold_eval(plain()), list(declined = TRUE))
+  expect_warning(got <- cuplyr:::ir_fold_eval(plain(), decline = FALSE), "plain")
   expect_identical(got$value, 1)
   cuplyr:::fallback_mark_screened()
   expect_true(cuplyr:::fallback_is_screened())
@@ -162,4 +165,7 @@ test_that("F83: ir_fold_eval() declines a plain warning only under the mark", {
   expect_identical(got$value, 1)
   expect_null(cuplyr:::ir_fold_eval(stop("boom")))
   expect_identical(names(cuplyr:::ir_fold_eval(stop("boom"), keep_error = TRUE)), "error")
+  cuplyr:::fallback_reasons_close(prev)
+  expect_warning(got <- cuplyr:::ir_fold_eval(plain()), "plain")
+  expect_identical(got$value, 1)
 })

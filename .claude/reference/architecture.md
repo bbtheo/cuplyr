@@ -1369,15 +1369,29 @@ dplyr signals ONE condition per verb call ("There was 1 warning in `mutate()`.",
   dplyr whole when `order_by` has a column-free call not known to be pure
   (F75's rule) and is screened otherwise (`slice_order_screen()`). A rowwise
   call is screened before its rewrite parses anything (`rowwise_exact_sums()`,
-  `rowwise_rewrite_dots()`). Inside a verb call, a plain warning of the
-  parser's own fold of a pure op (`ir_eval_pure_op(collect = TRUE)`) that no
-  armed collector takes (a probe or pre-parse: `top_n()`'s rewrite,
-  `reframe()`'s type probes) is swallowed and the op not folded: the dot's
-  armed parse records it, or the call goes to dplyr, which raises its own.
-  Outside any verb call (no reason collector open) that fold raises it bare,
-  outside `ir_fold_eval()`'s `tryCatch()`, as `ir_fold_eval()` lets its own
-  through, and folds a non-NaN value (an overflow's `NA`) so the GPU does not
-  warn again.
+  `rowwise_rewrite_dots()`).
+  **Rule R1** (`ir_fold_eval()`, the one place a fold's plain warning is
+  decided). Inside a verb call (a reason collector is open) it is taken only by
+  the armed collector of a verb that reports its folds (`$warned`: the value is
+  still the fold's). In every other case inside a verb call (a screened call, a
+  probe or pre-parse no loop has armed, a verb that reports no folds) the fold
+  *declines*: the warning is muffled and `list(declined = TRUE)` returned, which
+  every caller treats as a failed fold (never a default: `type_val` NULL is not
+  type 7), so the dot's armed parse evaluates the value again and records it, or
+  the call goes to dplyr, which raises its own. Outside a verb call it passes
+  through bare; a classed warning always passes through. The exception is
+  `ir_eval_pure_op()` (`decline = FALSE`): a pure op has a GPU op to stand in
+  for the fold, so its own handler swallows the warning and the op is not
+  folded (the armed parse records it); outside a verb call that handler raises
+  it bare, outside `ir_fold_eval()`'s `tryCatch()`, and folds a non-NaN value
+  (an overflow's `NA`) so the GPU does not warn again.
+  Two direct evaluations outside the chokepoint have a handler of their own,
+  on rare paths only: `reframe_constant_value()` (a column-free reframe
+  output) and `across_piece_is_null()` (a column-free `if_any()`/`if_all()`
+  piece). A plain warning there means "not a constant" / "not NULL" (muffled,
+  calling handler: an exiting one could interrupt a promise), and the value is
+  evaluated again by the parse or by dplyr. Every other `eval()` of user code
+  while a call is parsed is listed under "Not covered".
 - **A plan that runs more than once** warns once. Every non-source AST node
   carries `$warned`, an environment (a scan's source too): the cell of the plan
   that node is the root of. `compute_plan()` counts the warnings a run raises in
@@ -1391,9 +1405,23 @@ dplyr signals ONE condition per verb call ("There was 1 warning in `mutate()`.",
   A run's counts are stored only once it returned: a warning made an error
   (`options(warn = 2)`) or taken by an exiting handler was not given, and the
   next run raises it; one a calling handler muffled counts.
-- **Not covered**: GPU-detected warnings (integer overflow, `cumsum()`) are
+- **Not covered** (documented known differences, `?mutate.tbl_gpu` and
+  CONTRIBUTING): GPU-detected warnings (integer overflow, `cumsum()`) are
   base R's plain warning without dplyr's argument/group lines; GPU math gives
   NaN with no "NaNs produced" (the maintainers' decision: no scan of the data).
+  A value computed while the call is *planned*, not while the expression is
+  evaluated, warns bare: a symbol bound to an unforced argument (a promise),
+  read in `ir_parse_expr()` or `read_side()`, and `across()`'s `.fns`, `.names`
+  and `...` arguments (`R/across.R`); a handler on each would cost every call
+  (E4, E5). `slice()` evaluates its index in `resolve_slice_dots()` with no
+  handler (an exiting one on the caller's `tryCatch()` would interrupt a
+  promise): a grouped or `.by` `slice()` warns once where dplyr warns once per
+  group (E3). The "Caused by warning in" line of a folded argument can name
+  another call than dplyr's, which names where its own code forced the
+  argument (C1). The regrouping message of `summarise()` is dplyr's text built
+  by hand (`regroup_text()`, cached as a condition per key; cli builds it for
+  more than 20 names or an unusual name), uncoloured, with the help link written
+  out (M1); a console with colours or hyperlinks gets the same words unstyled.
 
 ### Schemas of lazy plans (F68a)
 Recording a lazy verb and running a plan are linear in the plan's depth, so a

@@ -93,6 +93,23 @@ These differences are deliberate, not bugs:
 - An integer overflow found on the GPU (`+`, `-`, `*`, or a `cumsum()`) gives
   base R's plain warning, once per call or executed step, without dplyr's
   "In argument:" and "In group" lines or its count per expression and group.
+- The "Caused by warning in" line of a constant that is the argument of a
+  function dplyr evaluates itself (`lag(n = )`, `ntile(n = )`, `nth(n = )`,
+  `between()`, `%in%`) can name another call than dplyr's, or none ("Caused by
+  warning:"): dplyr names where its own code forces the argument, which the
+  parser can't know. The header, the argument and the message are dplyr's.
+- A value cuplyr computes while it plans the call, not while it evaluates the
+  expression, warns with base R's bare warning, without dplyr's "In argument:"
+  lines: a variable bound to a function argument that nothing has evaluated
+  yet (R forces it once, when the call is planned), and the `.fns`, `.names`
+  and `...` arguments of `across()`, `if_any()` and `if_all()`.
+- A grouped or `.by` `slice()` whose index warns (`slice(g, as.integer("a"))`)
+  warns once; dplyr warns once per group. An ungrouped `slice()` warns as dplyr
+  does.
+- `summarise()`'s regrouping message has dplyr's words, class and line
+  wrapping, but no colour, and the help link is written out ("per-operation
+  grouping (`?dplyr::dplyr_by`)"), as dplyr prints it on a console without
+  colours or hyperlinks. It is built once per grouping, not on every call.
 - `dplyr::last_dplyr_warnings()` does not list the warnings a GPU verb raised:
   dplyr keeps them in an internal store.
 - A lazy table warns when its plan runs, once per plan: printing it and then

@@ -59,10 +59,12 @@ fold_warn_begin <- function() {
     sink <- new.env(parent = emptyenv())
     sink$items <- list()
     col$fold_owner <- TRUE
-  } else {
-    fold_state$delegate <- NULL
-    col$fold_owner <- FALSE
+    col$fold <- sink
+    # (a sink of its own holds nothing yet: `fold_from` reads as 0 where unset)
+    return(invisible(NULL))
   }
+  fold_state$delegate <- NULL
+  col$fold_owner <- FALSE
   col$fold <- sink
   # (what this call collected starts after what the sink held)
   col$fold_from <- length(sink$items)
@@ -223,7 +225,8 @@ fold_warn_keep <- function(consts) {
 fold_warn_signal <- function(default, frame = NA_integer_, labels = NULL) {
   col <- fallback_reasons$cur
   sink <- col$fold
-  if (is.null(sink) || !isTRUE(col$fold_owner)) {
+  # (nothing collected, the usual call: nothing more to look at)
+  if (is.null(sink) || length(sink$items) == 0L || !isTRUE(col$fold_owner)) {
     return(invisible(NULL))
   }
   fold_warn_signal_sink(sink, default, frame, labels)

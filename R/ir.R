@@ -1117,25 +1117,31 @@ impure_const_call_text <- function(dots, schema, grouped = TRUE) {
 # F83: evaluate a column-free expression to fold it. `value` is a promise (the
 # evaluation, forced inside the handlers). Returns `list(value = )`; NULL when it
 # raised (`list(error = )` with `keep_error`); or `list(declined = TRUE)` when it
-# raised a plain warning and the verb call has screened its dots
-# (fallback_is_screened(): every column-free call in them is pure, so none runs
-# twice). The caller then gives the fold up like a failed one, and dplyr evaluates
-# the call and raises its own warning (per group, naming the argument) where the
-# fold would raise one bare warning. Where the screen did not run (a call whose
-# dots do not need it: an ungrouped mutate() or filter() without a min()/max()
-# with `na.rm`, narm_screen(); a fold outside a verb call), the fold keeps its one
-# evaluation and its warning: a verb call that reports its folds (R/fold-warn.R)
-# takes the warning, with the dot it came from, for the one condition dplyr
-# raises at the end of the call (`$warned` is TRUE then: the value is still the
-# fold's); any other call lets it through bare. `call` is the call the value
-# stands for, for that condition (a promise: built only when a warning fires);
-# `collect = FALSE` is a fold that only reads a value and reports nothing. A classed warning
-# (cuplyr_opt_warn()'s once-only options warning) passes through: dplyr's rerun
-# would not repeat it the same way. The handler asks only when a warning fires,
-# so the no-warning path pays for nothing.
+# raised a plain warning that no collector took (rule below). The caller then
+# gives the fold up like a failed one: dplyr evaluates the call (per group, naming
+# the argument) and raises its own warning, or the dot's armed parse evaluates
+# the value again and records it.
+#
+# The one rule (#72). Inside a verb call (a reason collector is open), a plain
+# warning is taken only by the armed collector of a verb that reports its folds
+# (R/fold-warn.R): recorded with the dot it came from, `$warned` is TRUE and the
+# value is still the fold's, for the one condition dplyr raises at the end of the
+# call. Every other plain warning inside a verb call declines the fold: a screened
+# call (grouped, `.by`, rowwise, summarise(): every column-free call in its dots is
+# pure, so none runs twice), a probe or pre-parse no loop has armed, a verb that
+# reports no folds. Nothing folds on a warning that nobody records, and nothing is
+# recorded twice. Outside a verb call a warning passes through bare. A classed
+# warning (cuplyr_opt_warn()'s once-only options warning) passes through too:
+# dplyr's rerun would not repeat it the same way. The exception is the call from
+# ir_eval_pure_op() (`decline = FALSE`): a pure op has a GPU op to fall back on, so
+# its own handler swallows the warning and the op is not folded, unless the call is
+# screened (declined as above). `call` is the call the value stands for, for the
+# collected condition (a promise: built only when a warning fires); `collect =
+# FALSE` is a fold that only reads a value and reports nothing. The handler asks
+# only when a warning fires, so the no-warning path pays for nothing.
 # `$value` of the result is the folded value or NULL, whichever way it ended.
 # @keywords internal
-ir_fold_eval <- function(value, keep_error = FALSE, call = NULL, collect = TRUE) {
+ir_fold_eval <- function(value, keep_error = FALSE, call = NULL, collect = TRUE, decline = TRUE) {
   warned <- FALSE
   got <- tryCatch(
     withCallingHandlers(
@@ -1156,6 +1162,9 @@ ir_fold_eval <- function(value, keep_error = FALSE, call = NULL, collect = TRUE)
               warned <<- TRUE
               invokeRestart("muffleWarning")
             }
+            if (decline) {
+              stop(ir_fold_declined)
+            }
           }
         }
       }
@@ -1167,6 +1176,38 @@ ir_fold_eval <- function(value, keep_error = FALSE, call = NULL, collect = TRUE)
     got$warned <- TRUE
   }
   got
+}
+# A probe: evaluate `fun()` (a call whose value the caller only reads to decide
+# what a column-free piece is) and say whether it raised a plain warning that
+# comes again. A warning is muffled. If the call warns the same way a second time
+# it is a call dplyr or the dot's armed parse evaluates again and warns for
+# (`warned = TRUE`, the value is not to be used). If it does not, the first
+# warning came from a value R computes once (a promise it forced: a variable
+# bound to an argument not yet evaluated) and nothing will raise it again, so it
+# is raised as it was, bare, and the value of the second run stands (E4's
+# documented difference). Only on the path where something warns.
+# @keywords internal
+ir_probe_eval <- function(fun) {
+  run <- function() {
+    seen <- NULL
+    value <- withCallingHandlers(fun(), warning = function(w) {
+      if (identical(class(w), ir_plain_warning_class)) {
+        if (is.null(seen)) seen <<- w
+        invokeRestart("muffleWarning")
+      }
+    })
+    list(value = value, warning = seen)
+  }
+  got <- run()
+  if (is.null(got$warning)) {
+    return(list(value = got$value, warned = FALSE))
+  }
+  again <- run()
+  if (!is.null(again$warning)) {
+    return(list(value = NULL, warned = TRUE))
+  }
+  warning(got$warning)
+  list(value = again$value, warned = FALSE)
 }
 ir_plain_warning_class <- c("simpleWarning", "warning", "condition")
 ir_fold_declined <- structure(class = c("cuplyr_fold_declined", "condition"),
@@ -2208,7 +2249,10 @@ ir_lit_r_value <- function(node) {
 # to the GPU, which computes it silently. Inside a verb call a plain warning no
 # armed collector takes (a probe or pre-parse: top_n()'s rewrite, reframe()'s
 # type probes) is swallowed and the op is not folded: the dot's armed parse
-# records it, or the call goes to dplyr, which raises its own. A read of a
+# records it, or the call goes to dplyr, which raises its own. This is the one
+# place ir_fold_eval()'s rule is not applied as is (`decline = FALSE`): its
+# handler leaves the warning to the one here, because a pure op has a GPU op to
+# stand in for the fold and a non-registry call has none. A read of a
 # constant (`collect = FALSE`) swallows a warning and does not fold.
 # @keywords internal
 ir_eval_pure_op <- function(op, vals, collect = FALSE, expr = NULL) {
@@ -2222,7 +2266,7 @@ ir_eval_pure_op <- function(op, vals, collect = FALSE, expr = NULL) {
   passed <- list()
   got <- withCallingHandlers(
     ir_fold_eval(do.call(fn, vals), call = if (is.null(expr)) rlang::call2(name, !!!vals) else expr,
-                 collect = collect),
+                 collect = collect, decline = FALSE),
     warning = function(w) {
       warned <<- TRUE
       # (#72: bare only outside a verb call, see above)

@@ -257,9 +257,11 @@ test_that("the regrouping message follows the console width, colours and a secon
   for (state in list(list(width = 80L, colors = 1L), list(width = 40L, colors = 1L),
                      list(width = 80L, colors = 256L), list(width = 120L, colors = 1L))) {
     withr::local_options(width = state$width, cli.width = state$width, cli.num_colors = state$colors)
+    # (a colour console gets dplyr's words unstyled: documented, M1)
+    plain <- function(x) if (state$colors > 1L) cli::ansi_strip(x) else x
     for (rep in 1:2) {
-      expect_identical(say(gpu, g1, g2), say(df, g1, g2), info = paste(state, collapse = "/"))
-      expect_identical(say(gpu, g1, g2, g3), say(df, g1, g2, g3), info = paste(state, collapse = "/"))
+      expect_identical(say(gpu, g1, g2), plain(say(df, g1, g2)), info = paste(state, collapse = "/"))
+      expect_identical(say(gpu, g1, g2, g3), plain(say(df, g1, g2, g3)), info = paste(state, collapse = "/"))
     }
   }
 })
@@ -397,4 +399,155 @@ test_that("a pure-op fold warns once: bare outside a verb, through the verb's ca
   x72_same(df, function(s) dplyr::top_n(s, f2(), x + (2147483647L + 1L)), 1L)
   x72_same(tibble::tibble(k = 1:3), function(s) reframe(s, s = sum(k + (2147483647L + 1L))), 1L)
   x72_same(tibble::tibble(k = 1:3), function(s) reframe(s, s = range(k) * sqrt(-1)), 1L)
+})
+
+# Round 1 of attempt 2: rule R1 in ir_fold_eval(), the two direct evaluations,
+# and the hand-built regrouping message.
+
+test_that("R1: inside a verb call a plain warning no armed collector takes declines the fold", {
+  skip_if_no_gpu()
+  prev <- cuplyr:::fallback_reasons_open()
+  on.exit(cuplyr:::fallback_reasons_close(prev), add = TRUE)
+  warns <- function() {
+    warning("w")
+    1
+  }
+  # (a verb call with no collector of folds, or one not armed: a probe)
+  expect_identical(cuplyr:::ir_fold_eval(warns()), list(declined = TRUE))
+  cuplyr:::fold_warn_begin()
+  expect_identical(cuplyr:::ir_fold_eval(warns()), list(declined = TRUE))
+  # armed: taken, and the value is the fold's
+  frame <- environment()
+  i <- 1L
+  cuplyr:::fold_warn_arm(frame)
+  got <- cuplyr:::ir_fold_eval(warns())
+  expect_identical(got$value, 1)
+  expect_true(got$warned)
+  expect_length(fallback_reasons_sink_items <- cuplyr:::fallback_reasons$cur$fold$items, 1L)
+  # a read of a value (`collect = FALSE`) reports nothing: it declines
+  expect_identical(cuplyr:::ir_fold_eval(warns(), collect = FALSE), list(declined = TRUE))
+  # the pure-op fold keeps its own rule: swallowed, the op is not folded
+  cuplyr:::fold_warn_disarm()
+  expect_identical(cuplyr:::ir_eval_pure_op("sqrt", list(-1), collect = TRUE), list(ok = FALSE))
+  cuplyr:::fallback_reasons_close(prev)
+  # outside a verb call the warning goes on, bare
+  expect_warning(got <- cuplyr:::ir_fold_eval(warns()), "^w$")
+  expect_identical(got$value, 1)
+})
+
+test_that("R1: a value that warns in a probe is never folded as a default", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(1, 2, 3, 4), g = c(1, 1, 2, 2))
+  # quantile()'s `type`, `probs`, `names` and `digits`, and nth()'s `n`, that warn
+  x72_same(df, function(s) summarise(s, q = quantile(x, 0.5, type = as.integer(c("7", "x"))[1L])), 1L)
+  x72_same(df, function(s) summarise(s, q = quantile(x, probs = as.numeric(c("0.5", "x"))[1L])), 1L)
+  x72_same(df, function(s) summarise(s, q = quantile(x, 0.5, digits = as.integer(c("7", "x"))[1L])), 1L)
+  x72_same(df, function(s) summarise(s, q = dplyr::nth(x, as.integer(c("2", "x"))[1L])), 1L)
+})
+
+test_that("E1 and E2: a constant that warns in reframe() and in an if_any() piece is evaluated again", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(-1, 4, 2), g = c(1, 2, 2), k = 1:3)
+  x72_same(df, function(s) reframe(s, r = sqrt(-1)), 1L)
+  x72_same(df, function(s) reframe(s, r = 2147483647L + 1L, m = max(x)), 1L)
+  x72_same(df, function(s) reframe(group_by(s, g), r = 2147483647L + 1L), 1L)
+  x72_same(df, function(s) filter(s, dplyr::if_any(c(x, k), ~ sqrt(-1) > 0)), 1L)
+  x72_same(df, function(s) mutate(s, y = dplyr::if_all(c(x, k), ~ is.na(as.integer("a")))), 1L)
+  # a promise in the expression is forced once, by the probe: its warning is
+  # raised as R does (bare, the documented difference E4), not lost
+  f <- function(s, v) reframe(s, r = v)
+  want <- x72_run(function() f(df, as.integer("a")))
+  expect_length(want$warnings, 1L)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- x72_run(function() f(tbl_gpu(df, lazy = lazy), as.integer("a")))
+    expect_identical(vapply(got$warnings, `[[`, "", "msg"), "NAs introduced by coercion")
+    expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
+  }
+})
+
+# the regrouping message, as the hand-built text and as a condition
+say_regroup <- function(...) {
+  msgs <- list()
+  withCallingHandlers(
+    {
+      cuplyr:::inform_regrouped_output(...)
+      invisible()
+    },
+    message = function(m) {
+      msgs[[length(msgs) + 1L]] <<- m
+      invokeRestart("muffleMessage")
+    }
+  )
+  msgs
+}
+
+test_that("regroup_text() is cli's layout for any width and for names that are long or odd", {
+  skip_if_no_gpu()
+  sets <- list(
+    c("g1", "g2"), c("g1", "g2", "g3"), c("my group", "x"),
+    c(strrep("a_name_longer_than_the_width_", 4L), "b"),
+    c("a.b", "c-d", "e f g", "h,i"), paste0("col", 1:20), c("A'b", "c\"d", "e%f", "1st")
+  )
+  for (u in c(TRUE, FALSE)) {
+    for (w in c(1L, 7L, 20L, 29L, 30L, 31L, 45L, 60L, 80L, 99L, 100L, 140L, 300L)) {
+      withr::local_options(cli.width = w, cli.unicode = u, cli.condition_width = NULL)
+      for (old in sets) {
+        new <- old[-length(old)]
+        got <- cuplyr:::regroup_text(old, new, w, if (u) "ℹ" else "i")
+        if (!is.null(got)) {
+          expect_identical(got, cuplyr:::regroup_message_text(old, new),
+                           info = paste(w, u, paste(old, collapse = "|")))
+        }
+      }
+    }
+  }
+  # (what the hand layout does not take, cli builds: 21 names, a backtick, a
+  # brace, a double space, a non-ASCII name)
+  expect_null(cuplyr:::regroup_text(paste0("c", 1:21), paste0("c", 1:20), 80, "i"))
+  for (odd in list("a`b", "a{b}", "a  b", " a", "éè")) {
+    expect_null(cuplyr:::regroup_text(c("g", odd), "g", 80, "i"))
+  }
+})
+
+test_that("the regrouping message is a rlang_message, said as rlang says it, and cached", {
+  skip_if_no_gpu()
+  withr::local_options(cli.width = 80L, cli.unicode = FALSE, cli.condition_width = NULL)
+  old <- c("g1", "g2")
+  got <- say_regroup(old, "g1")
+  expect_length(got, 1L)
+  expect_identical(class(got[[1L]]), c("rlang_message", "message", "condition"))
+  expect_identical(conditionMessage(got[[1L]]), cuplyr:::regroup_message_text(old, "g1"))
+  # a repeat gives the same condition, a second grouping its own
+  expect_identical(say_regroup(old, "g1")[[1L]], got[[1L]])
+  expect_false(identical(conditionMessage(say_regroup(c("h1", "h2"), "h1")[[1L]]), conditionMessage(got[[1L]])))
+  # a width that changes gives text for that width
+  withr::local_options(cli.width = 30L)
+  narrow <- conditionMessage(say_regroup(old, "g1")[[1L]])
+  expect_identical(narrow, cuplyr:::regroup_message_text(old, "g1"))
+  expect_false(identical(narrow, conditionMessage(got[[1L]])))
+  # 21 groups: cli builds the text (it shortens the list)
+  many <- paste0("c", 1:21)
+  expect_identical(conditionMessage(say_regroup(many, many[-21L])[[1L]]),
+                   cuplyr:::regroup_message_text(many, many[-21L]))
+  # suppressMessages() and rlang's verbosity option silence it; the text goes to
+  # rlang's message file otherwise
+  expect_silent(suppressMessages(cuplyr:::inform_regrouped_output(old, "g1")))
+  withr::local_options(rlib_message_verbosity = "quiet")
+  expect_silent(cuplyr:::inform_regrouped_output(old, "g1"))
+  withr::local_options(rlib_message_verbosity = NULL)
+  file <- withr::local_tempfile()
+  withr::local_options("rlang:::message_file" = file)
+  cuplyr:::inform_regrouped_output(old, "g1")
+  expect_identical(paste0(readLines(file), collapse = "\n"), narrow)
+})
+
+test_that("a summarise() that says nothing builds nothing", {
+  skip_if_no_gpu()
+  withr::local_options(dplyr.summarise.inform = FALSE)
+  rm(list = ls(cuplyr:::.regroup_cnd, all.names = TRUE), envir = cuplyr:::.regroup_cnd)
+  df <- tibble::tibble(g1 = c(1, 1, 2), g2 = c(1, 2, 2), x = c(1, 2, 3))
+  out <- group_by(tbl_gpu(df), g1, g2) |> summarise(m = mean(x))
+  expect_length(ls(cuplyr:::.regroup_cnd, all.names = TRUE), 0L)
+  out <- group_by(tbl_gpu(df), g1, g2) |> summarise(m = mean(x), .groups = "drop")
+  expect_length(ls(cuplyr:::.regroup_cnd, all.names = TRUE), 0L)
 })

@@ -237,13 +237,23 @@ reframe_is_constant_expr <- function(expr, env, col_names) {
 
 # Internal: the value of a constant expression, or NULL when it can't be
 # evaluated or isn't a plain atomic logical/integer/double/character vector
-# (no class, names or dim, no NaN, at least one element).
+# (no class, names or dim, no NaN, at least one element). A call that raises a
+# plain warning is not a constant either.
 # @keywords internal
 reframe_constant_value <- function(expr, env, col_names) {
   if (!reframe_is_constant_expr(expr, env, col_names)) {
     return(NULL)
   }
-  value <- tryCatch(rlang::eval_tidy(rlang::new_quosure(expr, env)), error = function(e) NULL)
+  # (#72: a call that warns is not a constant: the dot is parsed next, where its
+  # fold declines and dplyr raises the one condition; see ir_probe_eval())
+  got <- tryCatch(
+    ir_probe_eval(function() rlang::eval_tidy(rlang::new_quosure(expr, env))),
+    error = function(e) list(value = NULL, warned = FALSE)
+  )
+  if (got$warned) {
+    return(NULL)
+  }
+  value <- got$value
   if (!is.atomic(value) || is.null(value) || is.object(value) || !is.null(names(value)) ||
       !is.null(dim(value)) ||
       !typeof(value) %in% c("logical", "integer", "double", "character") ||
