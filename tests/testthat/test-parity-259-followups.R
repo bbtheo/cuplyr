@@ -205,17 +205,27 @@ test_that("UploadSink::append() and put() are forced inline, for builds without 
   # 1e7-row upload. put() is inlined today and is forced too, so that stays true.
   # The perf gate runs the LTO build, so it can't see this; the source has to say it.
   lines <- p259_read("inst", "binding", "src", "transfer_staging.hpp")
+  attr <- "__attribute__((always_inline))"
   for (fn in c("void append(const void* p, size_t len)", "void put(T v)")) {
     at <- grep(fn, lines, fixed = TRUE)
     expect_length(at, 1L)
     if (length(at) != 1L) next
-    expect_match(lines[[at]], "always_inline", ignore.case = TRUE, info = fn)
-  }
-  # a macro on those lines must expand to the attribute (under GCC and clang),
-  # not only to a plain `inline`
-  macro <- grep("^\\s*#\\s*define\\s+\\w*ALWAYS_INLINE", lines, ignore.case = TRUE, value = TRUE)
-  if (length(macro) > 0L) {
-    expect_true(any(grepl("__attribute__((always_inline))", macro, fixed = TRUE)), info = macro)
+    decl <- lines[[at]]
+    expect_match(decl, "always_inline", ignore.case = TRUE, info = fn)
+    if (grepl(attr, decl, fixed = TRUE)) next
+    # a macro: defined in this header, and the definition GCC gets (the first one
+    # after the `#if` that names __GNUC__) carries the attribute, not only `inline`
+    name <- regmatches(decl, regexpr("\\b\\w*ALWAYS_INLINE\\w*\\b", decl, ignore.case = TRUE))
+    expect_length(name, 1L)
+    if (length(name) != 1L) next
+    defs <- grep(paste0("^\\s*#\\s*define\\s+", name, "\\b"), lines)
+    gnuc <- grep("^\\s*#\\s*(el)?if(n?def)?\\b.*__GNUC__", lines)
+    expect_true(length(defs) > 0L && length(gnuc) > 0L, info = fn)
+    if (length(defs) == 0L || length(gnuc) == 0L) next
+    for_gcc <- defs[defs > gnuc[[1L]]][1L]
+    expect_false(is.na(for_gcc), info = fn)
+    if (is.na(for_gcc)) next
+    expect_match(lines[[for_gcc]], attr, fixed = TRUE, info = fn)
   }
 })
 
