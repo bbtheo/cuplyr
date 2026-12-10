@@ -21,9 +21,18 @@ The segment above a barrier ends in a stub source. When the node on the stub
 (or the one on the pruning select that sits on it) is a filter, its
 predicates that commute with \code{barrier} (\code{barrier_crossing_mask()}) are
 removed from it and returned to go on the barrier's input, renamed for a
-rename barrier. The pruning select stays: it still names their columns, so
-the barrier's input is asked to deliver them. This is repeated while the new
-bottom is a filter that moved completely, so a stack of filters keeps its
-order (the lowest first).
+rename barrier. This is repeated while the new bottom is a filter that moved
+completely, so a stack of filters keeps its order (the lowest first).
+}
+\details{
+A filter that stayed on a mutate because some of its predicates read the
+mutate's outputs (a grouped window mutate is \code{window -> mutate(c = ..win1..) -> select}) is looked through once that mutate is the bottom: for an
+\code{arrange} or a \code{window} (\code{barrier_split_types}) the predicates
+that read none of its outputs go below the barrier
+(\code{split_crossing_mask()}), the rest stay. This is the only place a filter is
+split: elsewhere the second filter pass costs more than the mutate saves.
+
+Then the pruning select on the stub drops the columns only a moved predicate
+read (\code{narrow_stub_select()}), so the barrier does not carry them.
 }
 \keyword{internal}

@@ -13,9 +13,14 @@
   raises an error) or an integer `cumsum()`, whose warnings or errors come from
   groups the filter would drop.
   A filter now also moves through several `mutate()` and `select()` steps in a
-  row, and splits over a `mutate()`: the predicates that do not read its new
-  columns move below it, the rest stay, so plans with no such step change too.
-  Results are unchanged (#15).
+  row. A filter whose predicates partly read the new columns of a grouped
+  window `mutate()`, as in
+  `group_by(g) |> mutate(c = cumsum(x)) |> filter(g > 1, c > 3)`, or of a
+  `mutate()` straight after an `arrange()`, is split: the predicates that can move below that
+  step do, the rest stay. Anywhere else a filter that one of its predicates
+  keeps after a `mutate()` stays whole, as before. A column that only a moved
+  predicate reads is no longer carried through the step. Results are unchanged
+  (#15).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own

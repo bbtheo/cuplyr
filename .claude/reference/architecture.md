@@ -1447,37 +1447,50 @@ The optimizer transforms the AST before execution. Pass order matters:
    - #15 sinking: a moved filter is not revisited by the bottom-up walk, so
      `sink_filter()` keeps it going through further mutate/select nodes by the
      same per-step rules (`filter_swap_below()`), linear in the distance moved;
-     it never enters a join (a filter that reaches one stays above it). It also
-     splits a filter over a mutate that only some predicates read (the others go
-     below; not when the node is rowwise or a staying predicate warns by its
-     rows). A window mutate is `window -> mutate(c = ..win1..) -> select`, which is
-     why this matters
+     it never enters a join (a filter that reaches one stays above it). A filter
+     moves whole or not at all here: one that some predicate keeps above a mutate
+     stays there entirely, as before #15 (a second filter node costs a second mask
+     and a full-width gather, more than a cheap mutate saves on fewer rows)
    - #15 barrier crossing (`cross_barrier_filters()`, called from
      `optimize_with_barriers()` after the segment above a barrier is optimized):
      the filter at the segment's bottom (on the stub, or on the `pruned = TRUE`
      select on it) gives the predicates that commute with the barrier to the
      barrier's input as a filter of their own (`ast_filter_like()`), repeated while
-     a filter moves completely (order kept). The pruned select stays, so the
-     requirement below still delivers their columns. Rules (`barrier_crossing_mask()`):
+     a filter moves completely (order kept). Rules (`barrier_crossing_mask()`):
      C1 a rowwise filter stays; C2 if a staying predicate warns by its rows
      (`join_pred_row_signals()`) nothing moves. (There is no rule for a vector
      literal: a vector `filter()` becomes a `..filtermask..` vec mutate plus a column
      predicate, so no predicate holds one, and that mutate stops the sinking.)
-     A `slice(head)` whose input comes back from the optimizer as an arrange (a filter
+   - #15 split, the only one: when the bottom is a mutate with a filter on it (the
+     filter stayed because some predicate reads the mutate's outputs; a grouped
+     window mutate is `window -> mutate(c = ..win1..) -> select`) and the barrier
+     is an `arrange` or a `window` (`barrier_split_types`: a rename is free, a
+     distinct gained nothing and a cheap summarise lost at 1e6 rows, so a split
+     there only adds a pass), the
+     predicates that read none of its outputs and cross the barrier go below it,
+     the rest stay (`split_crossing_mask()`: the mutate's own guards, vector
+     literal / rowwise flag aggregate / checked integer, block it, and so does C2
+     over everything that stays)
+   - #15 after a crossing, `narrow_stub_select()` makes the pruning select on the
+     stub keep only what the segment still reads (the select above the bottom
+     filters, plus their predicate columns): a column only a moved predicate read
+     is read below the barrier, so `arrange(x) |> filter(y > 2L) |> select(x)`
+     sorts `x` alone. A select left on it with the same columns is dropped
+   - A `slice(head)` whose input comes back from the optimizer as an arrange (a filter
      crossed it) is rewritten to the top-k slice then (`rewrite_slice_over_arrange()`
      runs again after the input is optimized, only for slices and only with the switch on)
 
      | Barrier | A predicate crosses iff |
      |---|---|
-     | `arrange` | always (stable sort, row-local predicate) |
+     | `arrange` | always (stable sort, row-local predicate; a predicate that warns by its rows sees the same rows either way) |
      | `rename` | `positions` NULL and the IR is plain (`ir_is_plain()`: col/call/lit, no `reads`, no list in a call's `meta`); names mapped new -> old in one lookup; the `checked_int` cell is untouched (it keeps the IR and schema under the names above the rename) |
-     | `summarise` | grouped; every column read (>= 1) is a group key the node does not recompute, of an exact type (`barrier_exact_types`: no FLOAT64, 0 and -0 share a group); no min/max/quantile/identity aggregation |
-     | `window` | grouped; same key rule on `group_cols`; no `minmax_warn`/`narm_warn`, no min/max/quantile spec, no cumsum over INT32/BOOL8/unknown |
-     | `distinct` | `key_positions` NULL; every column read (>= 1) is in `key_cols`, exact type (a predicate on another column of `.keep_all` stays) |
+     | `summarise` | grouped; every column read (>= 1) is a group key the node does not recompute, of an exact type (`barrier_exact_types`: no FLOAT64, 0 and -0 share a group); the predicate itself does not warn by its rows (`join_pred_row_signals()`: below, it would run on every input row instead of once per group); no min/max/quantile/identity aggregation |
+     | `window` | grouped; same key rule on `group_cols` (no signalling key predicate either); no `minmax_warn`/`narm_warn`, no min/max/quantile spec, no cumsum over INT32/BOOL8/unknown |
+     | `distinct` | `key_positions` NULL; every column read (>= 1) is in `key_cols`, exact type, no signalling key predicate (a predicate on another column of `.keep_all` stays) |
 
      A key predicate is constant per group, so it keeps or drops whole groups.
      `barrier_filter_pushdown(FALSE)` (internal switch, not an option) turns off
-     both the sinking and the crossing: plans are those before #15
+     the sinking, the crossing, the split and the narrowing: plans are those before #15
    - F70: not below a mutate holding a `checked_int` expression (vector-literal
      and F49 rowwise-flag guards sit next to it)
    - F70: a `checked_int` predicate goes into a join input only for the left input of a
@@ -1515,7 +1528,7 @@ The optimizer transforms the AST before execution. Pass order matters:
      - A pushed predicate is rewritten from output names (`v.x`) to the side's
        source names (`join_source_predicate()`)
 
-**Top-k slice (F98)**: `gpu_slice_rank(xptr, col, desc, amount, is_prop, with_ties, na_rm, path = "auto")` (`inst/binding/src/ops_slice.cpp`) has two routes and sets `attr(result, "topk")` to the one that ran (`lower_slice()` strips it and passes `cuplyr_opt("topk_path")`: `"auto"`, `"topk"`, `"sort"`). Top-k needs a key of INT32/INT64/FLOAT32/FLOAT64/TIMESTAMP_DAYS/TIMESTAMP_MICROSECONDS, `1 <= size <= valid rows` (valid: non-null after NaN becomes null; a larger size puts NA rows in the result, so the sort route does it), `path != "sort"` and, under `"auto"`, `size <= kTopkFraction * nrow` (0.25, measured; no minimum table size). `cudf::top_k_order()` only takes its radix fast path for a non-null, non-float key (anything else is a full `stable_sorted_order`), so nulls are dropped first and a float is mapped to an INT64 with `bits ^ ((bits >> 63) & INT64_MAX)` (`sortable_int64()`). The cut value t is the max (asc) / min (desc) of the original-domain keys of those `size` rows (so -0 ties +0); rows `key <= t` / `>= t` (null and NaN compare to null and drop out) are boolean-masked together with a row-position sequence, stable-sorted, truncated to `size` when `!with_ties`, and the full table is gathered once (cost independent of the column count). Timestamps are compared as their integer ticks (`cudf::bit_cast`). `with_ties = FALSE` off the top-k route is `stable_sorted_order` + first `size` (+ NA drop for `na_rm`) + gather, not the two-pass rank. `rewrite_slice_over_arrange()` (`R/optimizer.R`) turns `slice(mode = "head")` directly over an ungrouped one-key `arrange()` of a column of those types into `ast_slice(arrange$input, mode = "rank", with_ties = FALSE, na_rm = FALSE, top_k = TRUE)` (`head(n)` over a stable NA-last sort is `slice_min(with_ties = FALSE)`, same `compute_slice_size()`); `optimize_with_barriers()` calls it at both barrier sites, behind a `type == "slice"` test so other plans pay nothing. Only lazy plans get it (an eager `arrange()` has sorted before `head()` runs); eager `slice_min()/slice_max()` use the route directly. Grouped slices never reach it.
+**Top-k slice (F98)**: `gpu_slice_rank(xptr, col, desc, amount, is_prop, with_ties, na_rm, path = "auto")` (`inst/binding/src/ops_slice.cpp`) has two routes and sets `attr(result, "topk")` to the one that ran (`lower_slice()` strips it and passes `cuplyr_opt("topk_path")`: `"auto"`, `"topk"`, `"sort"`). Top-k needs a key of INT32/INT64/FLOAT32/FLOAT64/TIMESTAMP_DAYS/TIMESTAMP_MICROSECONDS, `1 <= size <= valid rows` (valid: non-null after NaN becomes null; a larger size puts NA rows in the result, so the sort route does it), `path != "sort"` and, under `"auto"`, `size <= kTopkFraction * nrow` (0.25, measured; no minimum table size). `cudf::top_k_order()` only takes its radix fast path for a non-null, non-float key (anything else is a full `stable_sorted_order`), so nulls are dropped first and a float is mapped to an INT64 with `bits ^ ((bits >> 63) & INT64_MAX)` (`sortable_int64()`). The cut value t is the max (asc) / min (desc) of the original-domain keys of those `size` rows (so -0 ties +0); rows `key <= t` / `>= t` (null and NaN compare to null and drop out) are boolean-masked together with a row-position sequence, stable-sorted, truncated to `size` when `!with_ties`, and the full table is gathered once (cost independent of the column count). Timestamps are compared as their integer ticks (`cudf::bit_cast`). `with_ties = FALSE` off the top-k route is `stable_sorted_order` + first `size` (+ NA drop for `na_rm`) + gather, not the two-pass rank. `rewrite_slice_over_arrange()` (`R/optimizer.R`) turns `slice(mode = "head")` directly over an ungrouped one-key `arrange()` of a column of those types into `ast_slice(arrange$input, mode = "rank", with_ties = FALSE, na_rm = FALSE, top_k = TRUE)` (`head(n)` over a stable NA-last sort is `slice_min(with_ties = FALSE)`, same `compute_slice_size()`); `optimize_with_barriers()` calls it at both barrier sites before the slice's input is optimized and, with `barrier_filter_pushdown()` on, again after it when the input came back changed: a filter between the two that crossed the arrange (#15) leaves the head directly on it, so `arrange(x) |> filter(p) |> head(n)` becomes `filter(p)` under a top-k slice. Every call sits behind a `type == "slice"` test so other plans pay nothing. Only lazy plans get it (an eager `arrange()` has sorted before `head()` runs); eager `slice_min()/slice_max()` use the route directly. Grouped slices never reach it.
 
 **Grouped top-k slice (F115)**: `group_by()`/`by=` `slice_min()`/`slice_max()` on a key whose type is in `topk_key_types` (and `cuplyr_opt("topk_path") != "sort"`) is one `ast_slice(mode = "rank_grouped", group_cols, by_first, ...)` node built by `slice_rank_grouped()` (`R/slice.R`; a computed `order_by` sits under an `ast_mutate` and is dropped again by `order_is_temp`), lowered to `gpu_slice_rank_grouped(xptr, group_idx, order_col_idx, descending, amount, is_prop, with_ties, na_rm, by_first)` (`inst/binding/src/ops_slice.cpp`). Other keys, and the option value `"sort"`, take `slice_grouped_native()`'s window desugar unchanged. `barrier_input_required()` keeps `group_cols` as well as `order_col` for a slice. The C++: NaN in the key becomes null (`nan_nulled_copy()`); the key is filled with 0 where missing, a float is normalised with `+ 0.0` (so -0 ties 0) and mapped to INT64 (`sortable_int64()`); then LSD stable radix passes over row positions: key (direction), `is_null(key)` ascending (missing rows last, in row order, in either direction), group columns ascending/NA last (a comparator sort for several or non-integer group columns). The key and group columns are gathered once in that order; `cudf::groupby` with `null_policy::INCLUDE, sorted::YES` (as `gpu_window()`, so NaN and NA group keys partition the same) gives the 1-based in-group position through a COUNT_ALL scan. `with_ties = FALSE` ranks by that position; `with_ties = TRUE` subtracts the offset to the start of the run of equal keys (`NULL_EQUALS` of adjacent sorted keys, `seq * run_start_flag` MAX scan; all missing keys are one run). Size is dplyr's `get_slice_size()` in FLOAT64 (Inf works), kept where `rank0 < size` (no clamp needed); `n >= 0` is one INT32 scalar and skips the group sizes, `prop` and negative `n` repeat the per-group COUNT_ALL. `na_rm` ANDs key validity. Survivors are `apply_retention_mask()` of the position column; `by_first` also carries the per-group MIN of the original position (a sorted groupby aggregate, repeated to rows) and stable-sorts the survivors by it. One `gather` of the table. `cudf::segmented_top_k_order()` is not used (not stable, one k for all segments, no ties). Measured at 1e7 rows, 1e5 groups, `n = 1`: 18 ms vs 73 ms for the desugar.
 

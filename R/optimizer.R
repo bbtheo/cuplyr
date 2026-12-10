@@ -224,10 +224,14 @@ optimize_with_barriers <- function(ast, required = NULL) {
 #' table when the cut is selective. Only a head slice sitting directly on an
 #' ungrouped one-key arrange of a numeric, Date or POSIXct column is rewritten;
 #' strings (collation), factors and logicals, several keys, `.by_group` and
-#' anything between the two nodes keep the sort. The new node is a slice, so it
-#' stays a barrier: no filter crosses it, and `barrier_input_required()` reports
-#' its key. Called on a barrier node only, and only slices are tested at the
-#' call sites.
+#' a mutate or select between the two nodes keep the sort. The new node is a
+#' slice, so it stays a barrier: no filter crosses it, and
+#' `barrier_input_required()` reports its key. Called on a barrier node only,
+#' and only slices are tested at the call sites: once before the slice's input
+#' is optimized, and (with `barrier_filter_pushdown()` on) again after it, when
+#' the input came back changed. A filter between the two that crossed the
+#' arrange (#15) leaves the slice directly on it then, so
+#' `arrange(x) |> filter(p) |> head(n)` becomes `filter(p) |> top-k`.
 #'
 #' @param node A slice node
 #' @return The rewritten node, or `node` itself
@@ -1256,46 +1260,39 @@ join_source_predicate <- function(pred, info, side) {
   pred
 }
 
+# Can a filter move below this mutate at all? Not when it holds a vector
+# literal (tied to row positions, and its length to the row count), a rowwise
+# aggregate's flags (F49) or a checked integer expression (F70): each must see
+# dplyr's rows.
+# @keywords internal
+mutate_lets_filter_through <- function(node) {
+  !mutate_has_vector_literal(node) &&
+    !any(vapply(.subset2(node, "expressions"), function(e) ir_has_rw_flag_agg(e$ir), logical(1))) &&
+    !mutate_has_checked_int(node)
+}
+
+# Which predicates read an output of the mutate `node` (a replaced column
+# included)? A logical per predicate.
+# @keywords internal
+preds_read_mutate_outputs <- function(preds, node) {
+  outputs <- mutate_output_cols(.subset2(node, "expressions"))
+  vapply(preds, function(p) length(opt_intersect(.subset2(p, "cols"), outputs)) > 0L, logical(1))
+}
+
 # One step of the pushdown: the filter `filter` over the mutate or select
 # `input`, swapped (the mutate or select on top, the filter below it), or NULL
-# when a guard keeps the filter above. With `sink` the moved filter goes on
-# through the next steps (`sink_filter()`), and a filter over a mutate that only
-# some of its predicates read splits: the others go below, the rest stay above
-# (#15; without it the whole node stays, as it always did).
+# when a guard keeps the filter above. The filter moves whole or not at all: a
+# filter split in two costs a second mask and gather, which only pays when the
+# part that moves then crosses a barrier (`cross_barrier_filters()` splits for
+# that case). With `sink` the moved filter goes on through the next steps
+# (`sink_filter()`, #15).
 # @keywords internal
 filter_swap_below <- function(filter, input, sink = FALSE) {
   preds <- .subset2(filter, "predicates")
-  stay <- NULL
   if (input$type == "mutate") {
-    # A vector literal is tied to row positions (and its length to the row
-    # count): a filter must stay above it.
-    if (mutate_has_vector_literal(input)) {
+    # Do not push if a predicate reads mutate outputs (including replacements)
+    if (!mutate_lets_filter_through(input) || any(preds_read_mutate_outputs(preds, input))) {
       return(NULL)
-    }
-    # A rowwise aggregate's flags must see dplyr's rows (F49).
-    if (any(vapply(input$expressions, function(e) ir_has_rw_flag_agg(e$ir), logical(1)))) {
-      return(NULL)
-    }
-    # So must a checked integer expression's overflow warning (F70).
-    if (mutate_has_checked_int(input)) {
-      return(NULL)
-    }
-    mutate_outputs <- mutate_output_cols(.subset2(input, "expressions"))
-
-    # Do not push a predicate that reads mutate outputs (including replacements)
-    reads <- vapply(preds, function(p) length(opt_intersect(.subset2(p, "cols"), mutate_outputs)) > 0L,
-                    logical(1))
-    if (any(reads)) {
-      # (all of them read an output, or the node is a single predicate: stays)
-      # Splitting needs every predicate to see the same rows as in dplyr: a
-      # predicate that warns by its rows must not be left with fewer
-      # (`join_pred_row_signals()`), and a rowwise node moves whole or not at all.
-      if (!sink || all(reads) || isTRUE(.subset2(filter, "rowwise")) ||
-          any(vapply(preds[reads], join_pred_row_signals, logical(1)))) {
-        return(NULL)
-      }
-      stay <- preds[reads]
-      preds <- preds[!reads]
     }
   } else {
     # Only push if select keeps all predicate columns (a positional select
@@ -1310,7 +1307,7 @@ filter_swap_below <- function(filter, input, sink = FALSE) {
   }
   moved <- ast_filter_like(filter, input$input, preds)
   input$input <- if (sink) sink_filter(moved) else moved
-  if (is.null(stay)) input else ast_filter_like(filter, input, stay)
+  input
 }
 
 # Keep moving a filter down through mutate and select nodes by the same rules
@@ -1784,16 +1781,98 @@ rename_predicate_below <- function(pred, barrier) {
   pred
 }
 
+# The barriers whose own work shrinks enough with the rows to pay for a filter
+# split in two over a mutate (`cross_barrier_filters()`): a sort and a grouped
+# window (1.25x at 1e6 rows with a 10% predicate). Not the others (measured at
+# 1e6 rows): a rename costs nothing, a distinct() gained nothing from a filter
+# below it, and a summarise() of mean() and n() lost (0.96x at 10%) since its
+# grouped aggregation costs less than the second filter pass.
+barrier_split_types <- c("arrange", "window")
+
+# Is `node` the select projection pushdown put on a stub (by name)?
+# @keywords internal
+is_pruning_select <- function(node) {
+  identical(.subset2(node, "type"), "select") && isTRUE(.subset2(node, "pruned")) &&
+    is.null(.subset2(node, "positions"))
+}
+
+# Which predicates of `filter`, sitting on the mutate `node` that sits on the
+# stub, go below `barrier`? Those that read none of the mutate's outputs and
+# cross the barrier (`barrier_crossing_mask()`), when the mutate lets a filter
+# through at all (`mutate_lets_filter_through()`), and only when no predicate
+# that stays above warns by its rows (each predicate of one filter() sees the
+# same rows, C2). A logical per predicate.
+# @keywords internal
+split_crossing_mask <- function(filter, node, barrier) {
+  preds <- .subset2(filter, "predicates")
+  none <- rep(FALSE, length(preds))
+  if (!mutate_lets_filter_through(node)) return(none)
+  mask <- !preds_read_mutate_outputs(preds, node) & barrier_crossing_mask(filter, barrier)
+  if (any(mask) && !all(mask) && any(vapply(preds[!mask], join_pred_row_signals, logical(1)))) {
+    return(none)
+  }
+  mask
+}
+
+# After a crossing, what the barrier must deliver to the segment can be less: a
+# column only a moved predicate read is read below the barrier now (the moved
+# filter reads its input directly). When the filters left at the bottom sit
+# under a select by name, the segment reads from the stub what that select keeps
+# and what those filters read; the pruning select on the stub (made or narrowed
+# here) keeps just that, so `segment_stub_requirement()` asks the barrier for no
+# more. A select left directly on it with the same columns is dropped.
+# @param chain The segment's nodes, top first, without the stub
+# @param stub The stub source
+# @keywords internal
+narrow_stub_select <- function(chain, stub) {
+  n <- length(chain)
+  if (n == 0L) return(chain)
+  has_pruned <- is_pruning_select(chain[[n]])
+  i <- if (has_pruned) n - 1L else n
+  read <- character()
+  while (i >= 1L && identical(.subset2(chain[[i]], "type"), "filter")) {
+    read <- opt_union(read, node_field_union(.subset2(chain[[i]], "predicates"), "cols"))
+    i <- i - 1L
+  }
+  if (i < 1L) return(chain)
+  top <- chain[[i]]
+  if (!identical(.subset2(top, "type"), "select") || !is.null(.subset2(top, "positions"))) {
+    return(chain)
+  }
+  have <- if (has_pruned) .subset2(chain[[n]], "columns") else stub$schema$names
+  if (anyDuplicated(have) > 0L) return(chain)
+  keep <- opt_intersect(have, opt_union(.subset2(top, "columns"), read))
+  if (length(keep) == 0L || length(keep) == length(have)) return(chain)
+  if (has_pruned) {
+    chain[[n]]$columns <- keep
+  } else {
+    chain[[n + 1L]] <- ast_select(stub, keep, pruned = TRUE)
+    n <- n + 1L
+  }
+  # (the select straight on it now keeps the same columns in the same order)
+  if (i == n - 1L && identical(.subset2(top, "columns"), keep)) chain <- chain[-i]
+  chain
+}
+
 #' Take the filter at a segment's bottom below its barrier
 #'
 #' The segment above a barrier ends in a stub source. When the node on the stub
 #' (or the one on the pruning select that sits on it) is a filter, its
 #' predicates that commute with `barrier` (`barrier_crossing_mask()`) are
 #' removed from it and returned to go on the barrier's input, renamed for a
-#' rename barrier. The pruning select stays: it still names their columns, so
-#' the barrier's input is asked to deliver them. This is repeated while the new
-#' bottom is a filter that moved completely, so a stack of filters keeps its
-#' order (the lowest first).
+#' rename barrier. This is repeated while the new bottom is a filter that moved
+#' completely, so a stack of filters keeps its order (the lowest first).
+#'
+#' A filter that stayed on a mutate because some of its predicates read the
+#' mutate's outputs (a grouped window mutate is `window -> mutate(c = ..win1..)
+#' -> select`) is looked through once that mutate is the bottom: for an
+#' `arrange` or a `window` (`barrier_split_types`) the predicates
+#' that read none of its outputs go below the barrier
+#' (`split_crossing_mask()`), the rest stay. This is the only place a filter is
+#' split: elsewhere the second filter pass costs more than the mutate saves.
+#'
+#' Then the pruning select on the stub drops the columns only a moved predicate
+#' read (`narrow_stub_select()`), so the barrier does not carry them.
 #'
 #' @param segment An optimized segment ending in a stub source
 #' @param barrier The barrier node the stub stands for
@@ -1810,31 +1889,37 @@ cross_barrier_filters <- function(segment, barrier) {
     if (is.null(node)) return(NULL)
   }
   stub <- node
+  barrier_type <- .subset2(barrier, "type")
 
   filters <- list()
   repeat {
     n <- length(chain)
-    if (n == 0L) break
-    k <- n
-    if (!identical(.subset2(chain[[n]], "type"), "filter")) {
-      pruned <- chain[[n]]
-      if (n < 2L || !identical(.subset2(pruned, "type"), "select") ||
-          !isTRUE(.subset2(pruned, "pruned")) || !is.null(.subset2(pruned, "positions")) ||
-          !identical(.subset2(chain[[n - 1L]], "type"), "filter")) {
-        break
-      }
-      k <- n - 1L
+    # (the bottom node, above the pruning select if there is one)
+    k <- if (n >= 2L && is_pruning_select(chain[[n]])) n - 1L else n
+    if (k == 0L) break
+    bottom_type <- .subset2(chain[[k]], "type")
+    if (identical(bottom_type, "filter")) {
+      filter <- chain[[k]]
+      mask <- barrier_crossing_mask(filter, barrier)
+    } else if (identical(bottom_type, "mutate") && k >= 2L &&
+               identical(.subset2(chain[[k - 1L]], "type"), "filter") &&
+               barrier_type %in% barrier_split_types) {
+      k <- k - 1L
+      filter <- chain[[k]]
+      mask <- split_crossing_mask(filter, chain[[k + 1L]], barrier)
+    } else {
+      break
     }
-    filter <- chain[[k]]
-    mask <- barrier_crossing_mask(filter, barrier)
     if (!any(mask)) break
     preds <- .subset2(filter, "predicates")[mask]
-    if (identical(.subset2(barrier, "type"), "rename")) {
+    if (identical(barrier_type, "rename")) {
       preds <- lapply(preds, rename_predicate_below, barrier = barrier)
     }
     filters[[length(filters) + 1L]] <- list(like = filter, predicates = preds)
     if (all(mask)) {
       chain <- chain[-k]
+      # (a filter above a mutate is the last: what is above it is above the mutate too)
+      if (!identical(bottom_type, "filter")) break
     } else {
       filter$predicates <- .subset2(filter, "predicates")[!mask]
       chain[[k]] <- filter
@@ -1843,6 +1928,7 @@ cross_barrier_filters <- function(segment, barrier) {
   }
   if (length(filters) == 0L) return(NULL)
 
+  chain <- narrow_stub_select(chain, stub)
   below <- stub
   for (i in rev(seq_along(chain))) {
     node <- chain[[i]]
