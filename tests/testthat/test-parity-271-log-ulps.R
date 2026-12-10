@@ -12,8 +12,10 @@
 # What these tests pin:
 #   1. the distance from base R, in units in the last place (ulps), over the
 #      exact powers across the whole double range and over ordinary values:
-#      at most 2 (measured: 2 for log10(), 1 for log2()), eager and lazy, on
-#      the GPU (cuplyr.fallback = "error");
+#      at most 3 ulps and a relative difference below 1e-15 (measured: 3 for
+#      log10() on about 2 in 10^4 inputs placed where the quotient's error is
+#      largest, mostly near 1; 2 for log2()), eager and lazy, on the GPU
+#      (cuplyr.fallback = "error");
 #   2. every workaround the help page shows, run on the GPU against base R
 #      over 10^(0:22) and 2^(0:60) (and whole numbers for the digit count);
 #   3. the edge cases (0, negatives, NA, NaN, Inf, subnormals, integer and
@@ -33,8 +35,10 @@ p271_twos <- function() data.frame(e = 0:60, x = 2^(0:60), g = (0:60) %% 3)
 p271_all_tens <- function() as.numeric(paste0("1e", -323:308))
 p271_all_twos <- function() 2^(-1074:1023)
 
-# The largest distance from base R the GPU may have, in ulps.
-p271_max_ulps <- 2
+# The largest distance from base R the GPU may have: in ulps, and relative
+# (3 ulps is a relative difference of at most 6.7e-16).
+p271_max_ulps <- 3
+p271_max_rel <- 1e-15
 
 p271_native <- function(code) {
   withr::with_options(list(cuplyr.fallback = "error"), code)
@@ -54,18 +58,22 @@ p271_ulps <- function(got, want) {
   out
 }
 
-p271_expect_close <- function(got, want, info) {
+p271_expect_close <- function(got, want, info, max_ulps = p271_max_ulps) {
   expect_identical(typeof(got), "double", info = info)
   expect_identical(is.na(got), is.na(want), info = info)
   expect_identical(is.nan(got), is.nan(want), info = info)
   u <- p271_ulps(got, want)
   expect_true(all(!is.na(u)), info = info)
-  expect_lte(max(u, 0), p271_max_ulps, label = paste("max ulps,", info))
+  expect_lte(max(u, 0), max_ulps, label = paste("max ulps,", info))
+  diff <- !is.na(got) & !is.na(want) & got != want
+  rel <- abs(got[diff] - want[diff]) / abs(want[diff])
+  expect_true(all(is.finite(rel)), info = info)
+  expect_lte(max(rel, 0), p271_max_rel, label = paste("max relative difference,", info))
 }
 
 # --- 1. distance from base R -------------------------------------------------
 
-test_that("log10() and log(x, 10) of the powers of ten are within 2 ulps of base R", {
+test_that("log10() and log(x, 10) of the powers of ten are within 3 ulps of base R", {
   skip_if_no_gpu()
   d <- p271_tens()
   want <- log10(d$x)
@@ -90,7 +98,7 @@ test_that("log10() and log(x, 10) of the powers of ten are within 2 ulps of base
   }
 })
 
-test_that("log2() and log(x, 2) of the powers of two are within 2 ulps of base R", {
+test_that("log2() and log(x, 2) of the powers of two are within 3 ulps of base R", {
   skip_if_no_gpu()
   d <- p271_twos()
   want <- log2(d$x)
@@ -113,7 +121,7 @@ test_that("log2() and log(x, 2) of the powers of two are within 2 ulps of base R
   }
 })
 
-test_that("exact powers across the whole double range are within 2 ulps of base R", {
+test_that("exact powers across the whole double range are within 3 ulps of base R", {
   skip_if_no_gpu()
   tens <- data.frame(x = p271_all_tens())
   twos <- data.frame(x = p271_all_twos())
@@ -130,7 +138,7 @@ test_that("exact powers across the whole double range are within 2 ulps of base 
   }
 })
 
-test_that("ordinary values across magnitudes are within 2 ulps of base R", {
+test_that("ordinary values across magnitudes are within 3 ulps of base R", {
   skip_if_no_gpu()
   set.seed(271)
   x <- c(1:2000, stats::runif(4000, 1, 10) * 10^sample(-300:300, 4000, replace = TRUE),
@@ -148,7 +156,30 @@ test_that("ordinary values across magnitudes are within 2 ulps of base R", {
   }
 })
 
-test_that("powers computed with ^ or 1 / 10^k are within 2 ulps too", {
+test_that("values near 1, where the quotient is furthest from R, are within 3 ulps", {
+  skip_if_no_gpu()
+  # |log10(x)| is small there, so the quotient's relative error is the most
+  # ulps; the first eight are the worst inputs found in 10^6 placed at the top
+  # of each result binade (3 ulps for log10(), 2 for log2())
+  set.seed(2712)
+  x <- c(1.0692393868584531, 1.1486337839398164, 0.75492759962803191,
+         1.0719285026439525, 0.76903519400778408, 0.70990770951685012,
+         0.97879678805163495, 4.2878953418694435e+297,
+         10^stats::runif(50000, -1, 1), 1 + (1:2000) * 2^-40, 1 - (1:2000) * 2^-40)
+  d <- data.frame(x = x)
+  for (mode in names(p271_modes)) {
+    got <- p271_native(collect(mutate(
+      tbl_gpu(d, lazy = p271_modes[[mode]]),
+      a = log10(x), b = log(x, 10), c = log2(x), f = log(x, 2)
+    )))
+    p271_expect_close(got$a, log10(x), info = paste("log10", mode))
+    p271_expect_close(got$b, log10(x), info = paste("log(x, 10)", mode))
+    p271_expect_close(got$c, log2(x), info = paste("log2", mode), max_ulps = 2)
+    p271_expect_close(got$f, log2(x), info = paste("log(x, 2)", mode), max_ulps = 2)
+  }
+})
+
+test_that("powers computed with ^ or 1 / 10^k are within 3 ulps too", {
   skip_if_no_gpu()
   k <- -30:30
   x <- c(10^k, 10^as.double(k), 1 / 10^(1:30), 10^(23:308), 10^-(23:307), 2^(-60:60))
@@ -217,11 +248,15 @@ test_that("dplyr::near() compares log10() and log2() with base R's answer at eve
 
 test_that("floor(log10(x) + 1e-12) + 1 counts digits like base R", {
   skip_if_no_gpu()
-  # the powers of ten and of two (whole numbers of 1 to 23 digits), and the
-  # whole numbers beside every power of ten below 10^12
-  k <- 0:11
-  whole <- c(10^(0:22), 2^(0:60), 10^k - 1, 10^k + 1, 2 * 10^k - 1, 5 * 10^k,
-             .Machine$integer.max, 123456789, 99999)
+  # the powers of ten and of two (whole numbers of 1 to 23 digits), and whole
+  # numbers of up to 11 digits: those beside every power of ten up to 10^11
+  # and a sample across the magnitudes. (The margin of 1e-12 is too large from
+  # 12 digits on: 999999999999 would count 13.)
+  set.seed(2713)
+  k <- 0:10
+  whole <- c(10^(0:22), 2^(0:60), 10^(0:11) - 1, 10^k + 1, 2 * 10^k - 1, 5 * 10^k,
+             .Machine$integer.max, 123456789, 99999, 99999999998,
+             floor(10^stats::runif(5000, 0, 11)))
   whole <- whole[whole >= 1]
   d <- data.frame(x = whole)
   want <- floor(log10(whole)) + 1  # base R's digit count (exact below 10^15)
@@ -242,7 +277,7 @@ test_that("floor(log10(x) + 1e-12) + 1 counts digits like base R", {
 
 # --- 3. edge cases -----------------------------------------------------------
 
-test_that("0, negatives, NA, NaN and Inf give base R's values; subnormals within 2 ulps", {
+test_that("0, negatives, NA, NaN and Inf give base R's values; subnormals within 3 ulps", {
   skip_if_no_gpu()
   d <- data.frame(x = c(0, -0, -1, -Inf, Inf, NA, NaN, 1e-310, 2^-1074, 2^-1022, 1e-320,
                         .Machine$double.xmax, 1e-5, 0.001))
@@ -293,7 +328,7 @@ test_that("log10() and log2() of a negative value warn exactly as log() does on 
   }
 })
 
-test_that("integer and logical columns are promoted to double, within 2 ulps", {
+test_that("integer and logical columns are promoted to double, within 3 ulps", {
   skip_if_no_gpu()
   d <- data.frame(
     i = c(as.integer(10^(0:9)), NA, 0L),
@@ -476,10 +511,14 @@ test_that("?mutate.tbl_gpu documents the last-bit difference and the workarounds
               "floor(log10(x))")) {
     expect_true(grepl(s, rd, fixed = TRUE), label = paste("help page mentions", s))
   }
-  expect_match(rd, "last bit", fixed = TRUE)
-  expect_match(rd, "speed", fixed = TRUE)
-  # the workarounds pinned by the tests above
-  for (s in c("round(log10(x))", "near(log10(x)", "floor(log10(x) + 1e-12) + 1")) {
+  # text only the new item has: how they are computed, why, the bound, and
+  # ceiling(), which is one too high at some exact powers (2^29, 0.1)
+  for (s in c("log(x) / log(base)", "deliberate choice for speed", "1e-15", "ceiling(log2(x))")) {
+    expect_true(grepl(s, rd, fixed = TRUE), label = paste("help page says", s))
+  }
+  # the workarounds pinned by the tests above, and the digit count's limit
+  for (s in c("round(log10(x))", "round(log2(x))", "near(log10(x)",
+              "floor(log10(x) + 1e-12) + 1", "11 digits")) {
     expect_true(grepl(s, rd, fixed = TRUE), label = paste("help page shows", s))
   }
 })
