@@ -674,12 +674,12 @@ group_trim.tbl_gpu <- function(.tbl, .drop = dplyr::group_by_drop_default(.tbl))
 # indices (a `.drop = FALSE` factor key expands the observed keys only).
 # `group_rows()` needs no method of its own: `dplyr::group_rows()` is a plain
 # (non-generic) function defined as `group_data(.data)[[".rows"]]`, so it
-# already works transparently once `group_data.tbl_gpu()` exists. Previously (Phase 2) all six were CPU
-# fallbacks (see R/fallback.R's now-removed registrations); the iteration
-# family (group_map()/group_modify()/group_nest()/nest_by(); group_split()
-# is native, R/fallback.R; group_trim() is native, above)
-# inherently produces R-side objects
-# and stays on the CPU fallback (R/fallback.R).
+# already works transparently once `group_data.tbl_gpu()` exists. Previously
+# (Phase 2) all six were CPU fallbacks (see R/fallback.R's now-removed
+# registrations); the iteration family (group_map()/group_modify()/
+# group_nest()/nest_by(); group_split() is native, R/fallback.R; group_trim()
+# is native, above) inherently produces R-side objects and stays on the CPU
+# fallback (R/fallback.R).
 # =============================================================================
 
 #' Compute the grouping-metadata tibble shared by the whole query family
@@ -802,19 +802,11 @@ group_keys_frame <- function(keys_ptr, keys_schema) {
 }
 
 # The number of observed key combinations of `x` (eager, grouped, not
-# rowwise): one GPU groupby, with no row-index upload, permutation download or
-# `.drop = FALSE` level expansion (what count_groups() adds on top).
-# @keywords internal
-observed_group_count <- function(x) {
-  wrap_gpu_call(
-    "group_data",
-    gpu_group_count(.subset2(x, "ptr"), group_col_index0(x))
-  )
-}
-
-# The same number as observed_group_count(), counted with a hash set rather
-# than a sorted groupby (about 50x faster on 5e6 string keys): row_slice_keys()
-# only compares two counts.
+# rowwise), counted with a hash set (`gpu_distinct_key_count()`): no row-index
+# upload, permutation download or `.drop = FALSE` level expansion. It equals
+# the group count of the sorted groupby (`gpu_group_count()`; NA one key, NaN
+# another, -0 with 0) but needs no ordering: 1 ms against 14 ms on 1e6 rows of
+# 2e5 string keys. count_groups() and row_slice_keys() count with it.
 # @keywords internal
 distinct_group_count <- function(x) {
   wrap_gpu_call(
@@ -828,11 +820,12 @@ distinct_group_count <- function(x) {
 # - fixed keys (filter()/slice() with `.preserve = TRUE`, filter() of a
 #   `.drop = FALSE` table): compute_group_data() returns exactly the fixed keys
 #   (fixed_group_rows()), so the count is their row count, with no GPU work;
-# - `.drop = FALSE` with a factor key: unused level combinations are groups, so
-#   the observed keys (one GPU groupby, group-count-sized, no row indices) are
-#   expanded as compute_group_data() does (group_keys_expanded());
-# - otherwise the number of observed key combinations from one GPU groupby
-#   (`gpu_group_count()`), with no row-index upload, n-row permutation
+# - `.drop` not TRUE (FALSE, or NA as dplyr reads it) with a factor key: unused
+#   level combinations are groups, so the observed keys (one GPU groupby,
+#   group-count-sized, no row indices) are expanded as compute_group_data()
+#   does (group_keys_expanded());
+# - otherwise the number of observed key combinations, one GPU hash count
+#   (distinct_group_count()), with no row-index upload, n-row permutation
 #   download or per-group R vectors.
 # @keywords internal
 count_groups <- function(.data) {
@@ -863,7 +856,7 @@ count_groups <- function(.data) {
     return(nrow(group_keys_expanded(materialized)$keys))
   }
 
-  observed_group_count(materialized)
+  distinct_group_count(materialized)
 }
 
 # The group keys `slice(.preserve = TRUE)` fixed on `x`, or NULL. Only trusted

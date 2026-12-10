@@ -13,7 +13,9 @@
   wrapped. `Rows:`, `Columns:` and the group count use pillar's thousands mark
   (`100,000`, or `.` when `OutDec` is `","`), a column with an `NA` or empty
   name shows as `collect()` names it, and `print(x, width = Inf)` caps the
-  body at the console width, as tibble does. Counting the groups of a
+  body at the console width, as tibble does. The group count of the header,
+  `glimpse()` and `n_groups()` is a hash count of the keys (about 14 times
+  faster than before for a million string keys), and counting the groups of a
   `.drop = FALSE` table grouped by a factor no longer downloads every row's
   index (#77).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
