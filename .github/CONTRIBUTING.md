@@ -410,7 +410,9 @@ A release is a pull request that sets the version in `DESCRIPTION` and tidies
 Release notes name the RAPIDS version the release was built and tested
 against. Before a release, run the dplyr conformance suite on the minimum
 supported RAPIDS too (`pixi run -e rapids2602 conformance`, see
-[Checking against RAPIDS 26.02](#checking-against-rapids-2602)).
+[Checking against RAPIDS 26.02](#checking-against-rapids-2602)), and run
+`tools/vignettes-knit --check` on the GPU to see that the shipped vignettes
+match a fresh knit.
 
 ## Website
 

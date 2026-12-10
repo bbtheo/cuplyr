@@ -140,7 +140,7 @@ test_that("on macOS every managed-runtime test skips before it compiles or start
 
 test_that("on macOS the report tests that need no GPU run and pass", {
   report <- p255_load("test-parity-180-report.R")
-  needs_gpu <- function(t) any(c("skip_if_no_gpu", "p180r_skip_unless_env_binding") %in% all.names(t$code))
+  needs_gpu <- function(t) "skip_if_no_gpu" %in% all.names(t$code)
   free <- Filter(Negate(needs_gpu), report$tests)
   expect_gt(length(free), 0L)
   local_mocked_bindings(cuplyr_platform = p255_darwin)

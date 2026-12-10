@@ -153,10 +153,12 @@ them and opens a pull request that adds the rows to
    - A timing test of the suite (one that holds cuplyr's time to a bound, such
      as a ratio to dplyr's) can miss its bound by a few percent. Before holding
      the release for it, run that one test file on a development build of the
-     same tag (in a worktree at the tag). If it misses there too, the release
-     binding is not the cause: the test or its bound is a problem of `main`, to
-     track and fix there, and it does not by itself hold the release. If it
-     passes there, it is a failure of the release binding like any other.
+     same tag (in a worktree at the tag), and take more than one run of it:
+     timing tests vary from run to run. If it misses there by about as much
+     (say, in most of a few runs), the release binding is not the cause: the
+     test or its bound is a problem of `main`, to track and fix there, and it
+     does not by itself hold the release. If it passes there, it is a failure
+     of the release binding like any other.
    - The suite and the perf gate run on the tag's own tree, but the baselines
      are `main`'s, which can be newer than the tag: a benchmark or a dplyr test
      that `main` gained or sped up since can show as a regression that no commit
@@ -175,7 +177,7 @@ them and opens a pull request that adds the rows to
    refused before anything runs (it would otherwise build and test a
    development binding); `--steps upgrade` still works on one.
 
-   If it fails (other than a timing test that misses the same way on the
+   If it fails (other than a timing test that misses by about as much on the
    development build, above), leave the release a draft, fix the cause on
    `main` and cut a new release. Once it has passed, publish the release by
    hand, and keep it from becoming the repository's "latest" release
@@ -349,6 +351,14 @@ git grep -ni "until cuplyr 0.3.0"
 ```
 
 which, once all are gone, finds only this page.
+
+Some of these sentences are in the vignettes, which ship precomputed. Edit
+`vignettes/<name>.Rmd.orig`, never the generated `vignettes/<name>.Rmd`. Then
+re-knit with `tools/vignettes-knit <name>` (on a GPU machine) and commit both
+files. Check that the shipped files match a fresh knit with
+`tools/vignettes-knit --check`. `git grep` lists each of these sentences
+twice, in the `.Rmd.orig` and in the generated `.Rmd`. The `.Rmd` copy goes
+away only with the re-knit.
 
 ## One-time repository settings
 

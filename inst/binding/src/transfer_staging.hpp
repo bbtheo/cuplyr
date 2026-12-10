@@ -82,6 +82,19 @@ private:
     bool done_ = false;
 };
 
+// UploadSink::append() and put() run once per string in the upload loops, so
+// they are forced inline. The development build links with LTO, which inlines
+// them; the downloaded binding can't (LTO would turn the RMM map symbol, which
+// the managed loader shares with libcudf, into a plain global). At -O2 without
+// LTO, GCC 14 and 16 leave append() out of line, a call for every string,
+// about 5% of a 1e7-row upload. put() is inlined today and is forced too, so
+// that stays true.
+#if defined(__GNUC__) || defined(__clang__)
+#define CUPLYR_ALWAYS_INLINE inline __attribute__((always_inline))
+#else
+#define CUPLYR_ALWAYS_INLINE inline
+#endif
+
 // Streams host-produced bytes to a device destination in `chunk` pieces.
 // Fixed-width producers ask for a chunk (begin_chunk), fill it and end_chunk(n);
 // byte producers use append()/put(). Small totals take the bypass: an owned host
@@ -97,7 +110,7 @@ public:
     char* begin_chunk() { ensure(); used_ = 0; return cur_; }
     void end_chunk(size_t bytes) { used_ = bytes; flush(); }
 
-    void append(const void* p, size_t len) {
+    CUPLYR_ALWAYS_INLINE void append(const void* p, size_t len) {
         const char* s = static_cast<const char*>(p);
         while (len > 0) {
             if (!cur_) ensure();
@@ -109,7 +122,7 @@ public:
         }
     }
     template <typename T>
-    void put(T v) {
+    CUPLYR_ALWAYS_INLINE void put(T v) {
         if (!cur_) ensure();
         if (cap_ - used_ < sizeof(T)) flush(), ensure();
         std::memcpy(cur_ + used_, &v, sizeof(T));

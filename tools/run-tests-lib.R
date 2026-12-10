@@ -85,7 +85,10 @@ managed_mode <- function() identical(Sys.getenv("CUPLYR_TEST_MANAGED"), "1")
 
 # The reason a managed run must not start, from the environment and the tree
 # alone (`so` is the tree's own inst/binding/cuplyr.so), or NULL. The loader
-# prefers CUPLYR_BINDING, then the tree's own build, then the managed one.
+# prefers CUPLYR_BINDING, then the tree's own build, then a source build in the
+# cache (cuplyr_install(source = TRUE); binding_source "source"), then the
+# managed one. This check can't see a source build: managed_refusal_after_load()
+# refuses it.
 managed_refusal_before_load <- function(so, named = Sys.getenv("CUPLYR_BINDING")) {
   if (nzchar(named)) {
     return(paste0("CUPLYR_TEST_MANAGED=1 runs the tests against the managed runtime's binding, but ",
