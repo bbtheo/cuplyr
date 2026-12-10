@@ -10,19 +10,19 @@
 # same as any other verb materializing before doing GPU work), never a full
 # gpu_collect() of every row/column.
 #
-# Output format deliberately does not attempt to reproduce dplyr's own
-# glimpse() (which formats through pillar) byte-for-byte -- only the
-# structural facts (row count, column count, grouping, column names/types)
-# are guaranteed to match; see glimpse.tbl_gpu()'s roxygen "Details".
+# The output is pillar's own glimpse() of the preview rows (glimpse_body_lines()),
+# so a tbl_gpu glimpses exactly as the tibble collect() would give.
 
 #' Get a glimpse of a GPU table's structure
 #'
 #' Prints a compact summary of a `tbl_gpu`'s structure -- row/column counts,
 #' grouping (if any), and each column's type with a preview of its first
-#' few values -- similar to `dplyr::glimpse()`.
+#' few values -- as `dplyr::glimpse()` does.
 #'
 #' @param x A `tbl_gpu` object created by [tbl_gpu()].
-#' @param width Output width (defaults to `getOption("width")`).
+#' @param width Output width, which must be finite. By default the option
+#'   `pillar.width` or `tibble.width` when finite, else `getOption("width")`,
+#'   as for a tibble.
 #' @param ... Ignored (present for generic compatibility with
 #'   `dplyr::glimpse()`).
 #'
@@ -44,10 +44,10 @@
 #' over a parquet file that does more than select or rename columns is not
 #' run for the preview.
 #'
-#' Column value/type formatting does not attempt to reproduce dplyr's own
-#' `glimpse()` output (which is formatted via `pillar`) byte-for-byte --
-#' only the structural facts (row count, column count, grouping, column
-#' names, and column types) are guaranteed to match.
+#' The lines are those of `dplyr::glimpse()` on the collected tibble: type
+#' labels, number formatting, quoting and truncation are pillar's, computed from
+#' the first `width / 3` rows, and the `Groups:` line counts the groups as the
+#' header of a printed table does.
 #'
 #' @export
 #' @importFrom dplyr glimpse
@@ -56,7 +56,13 @@
 #' library(dplyr)
 #' tbl_gpu(mtcars) |> glimpse()
 glimpse.tbl_gpu <- function(x, width = NULL, ...) {
-  width <- width %||% getOption("width", 80)
+  if (!is.null(width) && !is.finite(width)) {
+    rlang::abort("`width` must be finite.")
+  }
+  # (a stale colour setting would style the lines of an earlier option)
+  refresh_pillar_colours()
+  width <- body_width(width)
+  rows <- as.integer(width / 3)
 
   # A lazy table with pending ops runs its plan once for the preview and keeps
   # nothing; if the plan fails, the failure is shown instead of raised.
@@ -76,7 +82,7 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
                         " ran for this preview; nothing is kept\n")
     res <- tryCatch(
       if (identical(kind, "projection")) {
-        preview <- scan_preview_table(x, 100L)
+        preview <- scan_preview_table(x, rows)
         if (!is.null(preview)) {
           scan_rows <- scan_footer_nrow(x)
         }
@@ -101,62 +107,18 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
 
   dims <- dim(materialized)
   if (!is.null(scan_rows)) dims[1L] <- scan_rows
-  col_names <- display_names(materialized$schema$names)
-  lvls <- levels_by_position(materialized$schema)
-  types <- schema_type_abbr(materialized$schema, materialized[["unspecified"]], lvls)
 
   cat("Rows: ", if (is.na(dims[1])) "??" else format(dims[1], big.mark = ","), "\n", sep = "")
   cat("Columns: ", dims[2], "\n", sep = "")
   cat(lazy_line)
 
-  if (is_rowwise_gpu(materialized)) {
-    # one group per row: the vars are the table's header, as pillar prints it
-    cat("Rowwise: ", paste(materialized$groups, collapse = ", "), "\n", sep = "")
-  } else if (length(materialized$groups) > 0) {
-    n_groups <- glimpse_n_groups(materialized)
-    cat("Groups: ", paste(materialized$groups, collapse = ", "),
-        " [", format(n_groups, big.mark = ","), "]\n", sep = "")
+  # Groups: / Rowwise: as the header of a printed table has them
+  grouping <- tbl_sum(materialized)[-1L]
+  if (length(grouping) > 0L) {
+    cat(names(grouping), ": ", grouping, "\n", sep = "")
   }
 
-  preview_n <- min(100L, dim(materialized)[1L])
-  # also at zero rows: the empty preview still tells a real dictionary from an int
-  preview <- tryCatch(gpu_head(materialized$ptr, preview_n, col_names), error = function(e) NULL)
-
-  types <- preview_type_abbr(types, preview, lvls)
-
-  max_name_width <- max(nchar(col_names), 1)
-  zones <- tz_by_position(materialized$schema)
-  stypes <- unname(materialized$schema$types)
-
-  type_strs <- paste0("<", types, ">")
-  val_strs <- character(length(col_names))
-  for (i in seq_along(col_names)) {
-    if (!is.null(preview) && is.null(preview[[i]])) {
-      val_strs[i] <- unholdable_placeholder
-    } else if (!is.null(preview) && length(preview[[i]]) > 0) {
-      vals <- preview_strings(preview[[i]], zones[[i]], lvls[[i]], stypes[[i]])
-      val_strs[i] <- paste(vals, collapse = ", ")
-    }
-  }
-
-  # pillar's rule (str_trunc()): column i's values get what its "$ name <type> "
-  # prefix leaves, less one column, and a longer line ends in one ellipsis
-  # character. pillar hands the widths of ALL columns to the lines that are too
-  # wide, in order (the first too-wide line gets the first column's width), so
-  # that is what is done here: the lines then equal a tibble's.
-  data_width <- width - (max_name_width + nchar(type_strs) + 4L) - 1L
-  too_wide <- which(nchar(val_strs) > data_width)
-  if (length(too_wide) > 0L) {
-    keep <- pmax(rep_len(data_width, length(too_wide)) - 1L, 0L)
-    val_strs[too_wide] <- paste0(substr(val_strs[too_wide], 1L, keep),
-                                 if (cli::is_utf8_output()) "\u2026" else "~")
-  }
-
-  for (i in seq_along(col_names)) {
-    name_pad <- format(col_names[i], width = max_name_width)
-    cat("$ ", name_pad, " ", type_strs[i], " ", val_strs[i], "\n", sep = "")
-  }
-
+  writeLines(glimpse_body_lines(preview_frame(materialized, rows), width))
   invisible(x)
 }
 
@@ -183,17 +145,4 @@ glimpse_lazy_failure <- function(x, err, lazy_line) {
     cat("$ ", format(col_names[i], width = max_name_width), " <",
         abbr[i], ">\n", sep = "")
   }
-}
-
-# Number of distinct group-key combinations in a materialized (non-lazy)
-# grouped tbl_gpu, for glimpse()'s "Groups: <cols> [<n>]" line. Computed
-# entirely on the GPU (select() + distinct(), both GPU-native, Phase 3) plus
-# a single gpu_dim() row-count read -- never a full gpu_collect().
-# @keywords internal
-glimpse_n_groups <- function(materialized) {
-  key_tbl <- dplyr::distinct(dplyr::select(materialized, dplyr::all_of(materialized$groups)))
-  if (has_pending_ops(key_tbl)) {
-    key_tbl <- compute(key_tbl)
-  }
-  gpu_dim(key_tbl$ptr)[1]
 }

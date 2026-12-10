@@ -1,5 +1,16 @@
 # cuplyr (development version)
 
+* `print()`, `format()` and `glimpse()` of a `tbl_gpu` show the rows the way
+  pillar shows a tibble's: the `$ name <type> values` lines are pillar's
+  `glimpse()` lines for the first rows (doubles as `1.5, 2.0`, quoted strings,
+  ticked names, pillar's ellipsis, its colours), and `glimpse()` follows
+  `pillar.width` and `tibble.width`, gives pillar's error for a `width` that is
+  not finite, and counts the groups as the header does (so `.drop = FALSE`
+  groups and keys kept by `slice(.preserve = TRUE)` count). `format()` returns
+  the lines `print()` writes, with the `A tbl_gpu` header, and reads no more
+  rows than the preview shows. The footer of a lazy table wraps at the width
+  like pillar's footers, and every line of the lazy-only views is styled and
+  wrapped (#77).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own

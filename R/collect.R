@@ -163,6 +163,16 @@ collect_frame <- function(x, call = rlang::caller_env()) {
 
   df <- wrap_gpu_call("collect", gpu_collect(ptr, final_schema$names))
   df <- raise_collect_issues(df, final_schema, call = call)
+  finish_collected_frame(df, final_schema, x[["unspecified"]], .subset2(x, "col_attrs"))
+}
+
+# What the C++ transfer hands back (gpu_collect() or gpu_head(): a list of R
+# vectors) as the tibble collect() returns: factor labels, POSIXct zones,
+# vctrs::unspecified() columns, integer64, element names and attributes. The one
+# place both collect() and the print/glimpse previews (preview_frame()) get
+# their R types from.
+# @keywords internal
+finish_collected_frame <- function(df, final_schema, unspecified = NULL, col_attrs = NULL) {
   # "minimal": a relocate()/rename() result may carry duplicated names
   result <- tibble::as_tibble(df, .name_repair = "minimal")
 
@@ -189,7 +199,7 @@ collect_frame <- function(x, call = rlang::caller_env()) {
 
   # Columns that were vctrs::unspecified() at upload and went through row-only
   # verbs / filtering joins only (tbl_gpu.data.frame()). All NA by construction.
-  for (nm in x[["unspecified"]]) {
+  for (nm in unspecified) {
     col <- result[[nm]]
     if (is.logical(col) && all(is.na(col))) {
       result[[nm]] <- vctrs::unspecified(length(col))
@@ -199,7 +209,6 @@ collect_frame <- function(x, call = rlang::caller_env()) {
   result <- int64_columns_to_r(result, final_schema)
 
   # element names, extra attributes and one-column matrices (#21)
-  col_attrs <- .subset2(x, "col_attrs")
   if (!is.null(col_attrs)) {
     result <- col_attrs_restore(result, col_attrs)
   }

@@ -9,7 +9,9 @@
 \arguments{
 \item{x}{A \code{tbl_gpu} object created by \code{\link[=tbl_gpu]{tbl_gpu()}}.}
 
-\item{width}{Output width (defaults to \code{getOption("width")}).}
+\item{width}{Output width, which must be finite. By default the option
+\code{pillar.width} or \code{tibble.width} when finite, else \code{getOption("width")},
+as for a tibble.}
 
 \item{...}{Ignored (present for generic compatibility with
 \code{dplyr::glimpse()}).}
@@ -22,7 +24,7 @@ nothing to re-upload.
 \description{
 Prints a compact summary of a \code{tbl_gpu}'s structure -- row/column counts,
 grouping (if any), and each column's type with a preview of its first
-few values -- similar to \code{dplyr::glimpse()}.
+few values -- as \code{dplyr::glimpse()} does.
 }
 \details{
 \code{glimpse()} never collects the whole table to R. The preview values come
@@ -38,10 +40,10 @@ plan fails (an error, out of GPU memory), \code{glimpse()} prints \verb{Rows: ??
 over a parquet file that does more than select or rename columns is not
 run for the preview.
 
-Column value/type formatting does not attempt to reproduce dplyr's own
-\code{glimpse()} output (which is formatted via \code{pillar}) byte-for-byte --
-only the structural facts (row count, column count, grouping, column
-names, and column types) are guaranteed to match.
+The lines are those of \code{dplyr::glimpse()} on the collected tibble: type
+labels, number formatting, quoting and truncation are pillar's, computed from
+the first \code{width / 3} rows, and the \verb{Groups:} line counts the groups as the
+header of a printed table does.
 }
 \examples{
 \dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}

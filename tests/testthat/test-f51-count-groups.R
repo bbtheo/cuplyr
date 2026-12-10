@@ -117,7 +117,7 @@ test_that("an infinite width option prints the header like tibble and keeps the 
       body <- out[startsWith(out, "$ ")]
       expect_length(body, 2L)
       expect_true(all(nchar(body) <= 80L), info = opt)
-      expect_true(endsWith(body[2], "..."), info = opt)
+      expect_match(body[2], "(\u2026|~)$", info = opt)  # pillar's ellipsis (#77)
     })
   }
   # a finite option narrows the body like glimpse() (50, not 40: with these
@@ -127,7 +127,7 @@ test_that("an infinite width option prints the header like tibble and keeps the 
     body <- utils::capture.output(print(gg))
     body <- body[startsWith(body, "$ ")]
     expect_true(all(nchar(body) <= 50L))
-    expect_true(endsWith(body[2], "..."))
+    expect_match(body[2], "(\u2026|~)$")  # pillar's ellipsis (#77)
     want <- utils::capture.output(dplyr::glimpse(tg))
     want <- want[startsWith(want, "$ ")]
     expect_true(all(nchar(want) <= 50L))
