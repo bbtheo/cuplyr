@@ -636,3 +636,73 @@ test_that("the known differences of warnings are documented", {
     expect_true(grepl(k, man, fixed = TRUE), label = sprintf("?mutate.tbl_gpu mentions %s", k))
   }
 })
+
+# -----------------------------------------------------------------------------
+# A variable bound to a promise (an argument of the user's function that nothing
+# has evaluated yet) whose evaluation warns, forced while the call is planned.
+# R forces a promise once: its warning must be raised once (documented as base
+# R's bare warning), never lost, never preceded by R's "restarting interrupted
+# promise evaluation".
+# -----------------------------------------------------------------------------
+
+w72_promise_check <- function(pipe) {
+  df <- w72_df()
+  want <- w72_run(function() pipe(df))
+  expect_length(want$warnings, 1L)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- w72_run(function() pipe(tbl_gpu(df, lazy = lazy)))
+    msgs <- w72_msgs(got$warnings)
+    lab <- if (lazy) "lazy" else "eager"
+    expect_length(msgs, 1L)
+    expect_true(all(endsWith(msgs, "NAs introduced by coercion")), label = paste(lab, "warning text"))
+    expect_false(any(grepl("restarting interrupted promise", msgs, fixed = TRUE)), label = paste(lab, "no restart"))
+    expect_equal(w72_values(got$value), w72_values(want$value), label = paste(lab, "values"))
+  }
+}
+
+test_that("a promise forced inside a fold warns once (GPU and CPU routes, probes)", {
+  skip_if_no_gpu()
+  if_any <- dplyr::if_any
+  # a fold on the GPU route, then a sibling dot that sends the call to dplyr
+  f_cpu <- function(d, v) mutate(d, y = log1p(v) + x, z = sapply(x, identity))
+  w72_promise_check(function(s) f_cpu(s, as.integer("a")))
+  # a screened (grouped) call, whose fold declines to dplyr
+  f_grp <- function(d, v) mutate(group_by(d, g), y = x * log1p(v))
+  w72_promise_check(function(s) f_grp(s, as.integer("a")))
+  # top_n()'s rewrite probe
+  f_top <- function(d, v) dplyr::top_n(d, 2, x * log1p(v))
+  w72_promise_check(function(s) f_top(s, as.integer("a")))
+  # the type probe of an if_any() lambda
+  f_any <- function(d, v) filter(d, if_any(c(x, k), ~ .x > v))
+  w72_promise_check(function(s) f_any(s, as.integer("a")))
+  f_any_fold <- function(d, v) filter(d, if_any(c(x, k), ~ is.na(log1p(v))))
+  w72_promise_check(function(s) f_any_fold(s, as.integer("a")))
+  # reframe()'s constant probe
+  f_ref <- function(d, v) reframe(d, r = v)
+  w72_promise_check(function(s) f_ref(s, as.integer("a")))
+})
+
+test_that("options(warn = 2) turns a promise's or a probe's warning into an error, as in dplyr", {
+  skip_if_no_gpu()
+  if_any <- dplyr::if_any
+  df <- w72_df()
+  pipes <- list(
+    function(d, v) reframe(d, r = v),
+    function(d, v) mutate(d, y = log1p(v) + x, z = sapply(x, identity)),
+    function(d, v) mutate(group_by(d, g), y = x * log1p(v)),
+    function(d, v) filter(d, if_any(c(x, k), ~ .x > v)),
+    function(s, v) reframe(s, r = 2147483647L + 1L, m = max(x))
+  )
+  run <- function(f, d) {
+    withr::with_options(list(warn = 2), {
+      r <- f(d, as.integer("a"))
+      if (is_tbl_gpu(r)) r <- collect(r)
+      r
+    })
+  }
+  for (f in pipes) {
+    expect_error(run(f, df), "NAs")
+    expect_error(run(f, tbl_gpu(df, lazy = FALSE)), "NAs")
+    expect_error(run(f, tbl_gpu(df, lazy = TRUE)), "NAs")
+  }
+})
