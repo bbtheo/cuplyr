@@ -336,7 +336,13 @@ integer when every input column and R literal involved is integer
 or logical (\code{TRUE + TRUE} is \code{2L}, as in R). Like R, an
 integer \code{+}, \code{-} or \code{*} whose result leaves
 \code{.Machine$integer.max} is \code{NA} with the warning "NAs produced by
-integer overflow" (once per call; at \code{collect()} for a lazy table),
+integer overflow" (once per call; at \code{collect()} for a lazy table: a
+lazy table warns when its plan runs, once per table, so printing and
+then collecting it warns once, and a table built on it runs those
+steps again and warns again). The warning is found on the GPU, so it is
+base R's plain one: dplyr's "In argument:" and "In group" lines, and its
+count per expression and group, are not given, and
+\code{\link[dplyr:last_dplyr_warnings]{dplyr::last_dplyr_warnings()}} does not list it,
 and \code{\%/\%}/\code{\%\%} by \code{0L} are \code{NA}. If any input is a double, the result
 is a double; otherwise, if any input is an integer64, the result is an
 integer64. A bare R numeric literal (e.g. the \code{1} in
@@ -347,7 +353,14 @@ a logical column.
 \item \code{sqrt()}, \code{log()}, \code{exp()}, \code{floor()}, \code{ceiling()}, \code{sin()},
 \code{cos()}, \code{tan()} always give a double, as in R (\code{floor(1L)} is a
 double), and so does \code{round()} (\code{typeof(round(1L))} is also a double
-in R, unlike \code{abs()} below).
+in R, unlike \code{abs()} below). \code{sqrt()} and \code{log()} of a negative number
+give \code{NaN} without base R's "NaNs produced" warning: finding the \code{NaN}
+values would take another pass over the data, which costs more than the
+math. To check for them, count them with
+\code{summarise(n_nan = sum(is.nan(y)))} or list the rows with
+\code{filter(is.nan(y))} (where \code{y} is the new column). A value computed in R
+from constants, such as \code{x * sqrt(-1)}, does give dplyr's warning, as
+one "In argument:" condition for the call.
 \item \code{abs()} preserves the argument's type, except a logical column,
 which becomes an integer (as in R: \code{typeof(abs(TRUE))} is
 \code{"integer"}, not \code{"logical"}).

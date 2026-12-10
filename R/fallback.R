@@ -82,6 +82,10 @@ gpu_fallback <- function(verb_name, .data, expr_fn, ..., as_is = FALSE, detail =
     rowwise_bail(if (is.null(reason)) "a CPU fallback was requested" else as.character(reason))
   }
 
+  # #72: dplyr evaluates the dots again and raises its own warnings; the ones
+  # this verb call's folds collected are not said twice
+  fold_warn_drop()
+
   was_lazy <- identical(.data$exec_mode, "lazy")
 
   # Materialize any pending lazy ops first, per Phase 2 design: the fallback

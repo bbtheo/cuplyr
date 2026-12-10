@@ -229,8 +229,12 @@ filter_impl <- function(.data, dots, by_quo, .preserve, complement, call) {
   # (F88: the reasons this call's dots record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
+  # (#72: the warnings its folds raise leave as dplyr's one condition, below)
+  fold_warn_begin()
   if (is_rowwise_gpu(.data)) {
-    return(filter_rowwise(.data, dots, by_quo, .preserve, complement, call))
+    out <- filter_rowwise(.data, dots, by_quo, .preserve, complement, call)
+    fold_warn_signal(if (complement) "filter_out" else "filter", sys.nframe())
+    return(out)
   }
   # dplyr keeps a `.drop = FALSE` table's whole group structure whatever
   # `.preserve` says, so those tables take the same route (row_slice_prepare()
@@ -240,6 +244,7 @@ filter_impl <- function(.data, dots, by_quo, .preserve, complement, call) {
   prep <- row_slice_prepare(.data, .preserve, eligible = quo_is_null_fast(by_quo), lazy_keys = TRUE)
   .data <- prep$data
   out <- filter_run(.data, dots, by_quo, .preserve, complement, call)
+  fold_warn_signal(if (complement) "filter_out" else "filter", sys.nframe())
   row_slice_finish(out, prep)
 }
 
@@ -268,6 +273,9 @@ filter_rowwise <- function(.data, dots, by_quo, .preserve, complement, call) {
   if (is.null(rw)) {
     return(rowwise_rerun(cpu, dots))
   }
+  # (#72: dplyr evaluates a predicate once per row; as mutate_rowwise(), a fold
+  # that warns is given up for dplyr's)
+  fallback_mark_screened()
   res <- rowwise_attempt(function() {
     filter_run(.data, rw, by_quo, .preserve, complement, call)
   })
@@ -377,6 +385,7 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   # cur_group()$key and length(cur_group_rows()) are plain expressions; the
   # CPU fallbacks keep the dots as the user wrote them.
   user_dots <- dots
+  fold_warn_dots(user_dots)
   dots <- colwise_rewrite_dots(dots, current_schema(.data))
   # (dots that mention none of the names the next screens look for pass them
   # all unchanged: dots_scan(), which also says whether one names min() or max(),
@@ -469,6 +478,9 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   standalone <- vector("list", length(dots))
   evaluated_free <- !rowwise
   errored <- NA_integer_
+  # (#72: a fold of the loops below that warns is recorded for the verb's one
+  # condition, R/fold-warn.R: `i` indexes `dots`, `origin` the user's)
+  fold_warn_arm(environment())
   for (i in seq_along(dots)) {
     if (evaluated_free && filter_dot_is_column_free(dots[[i]], schema)) {
       res <- filter_free_eval(dots[[i]])
@@ -515,6 +527,7 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     }
   }
 
+  fold_warn_disarm()
   # (grouped, `.by` and rowwise calls keep their dots as written)
   inline <- if (length(verb_groups) == 0L && !rowwise && length(inline_consts) > 0L) {
     list(consts = inline_consts, provenance = attr(dots, "provenance"))
@@ -998,6 +1011,8 @@ filter_cpu_fallback <- function(.data, dots, by_quo, .preserve = FALSE, compleme
                                 reason = detail, inline = NULL) {
   verb <- if (complement) "filter_out" else "filter"
   fn <- if (complement) dplyr::filter_out else dplyr::filter
+  # (#72: the fold warnings of the dots whose value is inlined below stay)
+  fold_warn_keep(Filter(function(r) is.logical(r$value), .subset2(inline, "consts")))
   gpu_fallback(verb, .data, function(tbl) {
     # Inlined here, where the row count is known
     dots <- filter_inline_evaluated(dots, inline, nrow(tbl))

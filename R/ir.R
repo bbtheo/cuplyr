@@ -1122,26 +1122,51 @@ impure_const_call_text <- function(dots, schema, grouped = TRUE) {
 # twice). The caller then gives the fold up like a failed one, and dplyr evaluates
 # the call and raises its own warning (per group, naming the argument) where the
 # fold would raise one bare warning. Where the screen did not run (a call whose
-# dots call no min()/max() with `na.rm`, narm_screen(): an ungrouped mutate() or
-# filter() without one; a fold outside a verb call), the fold keeps its one
-# evaluation and its warning. A classed warning (cuplyr_opt_warn()'s once-only options
-# warning) passes through: dplyr's rerun would not repeat it the same way. The
-# handler asks only when a warning fires, so the no-warning path pays for nothing.
+# dots do not need it: an ungrouped mutate() or filter() without a min()/max()
+# with `na.rm`, narm_screen(); a fold outside a verb call), the fold keeps its one
+# evaluation and its warning: a verb call that reports its folds (R/fold-warn.R)
+# takes the warning, with the dot it came from, for the one condition dplyr
+# raises at the end of the call (`$warned` is TRUE then: the value is still the
+# fold's); any other call lets it through bare. `call` is the call the value
+# stands for, for that condition (a promise: built only when a warning fires);
+# `collect = FALSE` is a fold that only reads a value and reports nothing. A classed warning
+# (cuplyr_opt_warn()'s once-only options warning) passes through: dplyr's rerun
+# would not repeat it the same way. The handler asks only when a warning fires,
+# so the no-warning path pays for nothing.
 # `$value` of the result is the folded value or NULL, whichever way it ended.
 # @keywords internal
-ir_fold_eval <- function(value, keep_error = FALSE) {
-  tryCatch(
+ir_fold_eval <- function(value, keep_error = FALSE, call = NULL, collect = TRUE) {
+  warned <- FALSE
+  got <- tryCatch(
     withCallingHandlers(
       list(value = value),
       warning = function(w) {
-        if (identical(class(w), ir_plain_warning_class) && fallback_is_screened()) {
-          stop(ir_fold_declined)
+        if (identical(class(w), ir_plain_warning_class)) {
+          col <- fallback_reasons$cur
+          if (!is.null(col)) {
+            if (isTRUE(col$screened)) {
+              stop(ir_fold_declined)
+            }
+            # #72: an ungrouped call hands the warning to the verb's collector
+            # (R/fold-warn.R), which signals dplyr's one condition; `call` is
+            # the call the value stands for, built only when a warning fires
+            sink <- col$fold
+            if (collect && !is.null(sink) && !is.null(sink$loop)) {
+              fold_warn_record(sink, w, call)
+              warned <<- TRUE
+              invokeRestart("muffleWarning")
+            }
+          }
         }
       }
     ),
     cuplyr_fold_declined = function(cnd) list(declined = TRUE),
     error = function(e) if (keep_error) list(error = e)
   )
+  if (warned && !is.null(got)) {
+    got$warned <- TRUE
+  }
+  got
 }
 ir_plain_warning_class <- c("simpleWarning", "warning", "condition")
 ir_fold_declined <- structure(class = c("cuplyr_fold_declined", "condition"),
@@ -2053,7 +2078,11 @@ ir_parse_expr <- function(expr, env, schema, allow_vector = FALSE) {
         }
         parsed_args[[i]] <- parsed
         if (!identical(.subset2(parsed, "kind"), "lit")) {
-          all_lit <- FALSE
+          # (a unary minus/plus of a literal has a value to fold with, #72)
+          if (!identical(.subset2(parsed, "kind"), "call") || length(.subset2(parsed, "args")) != 1L ||
+              !.subset2(parsed, "op") %in% c("-", "+")) {
+            all_lit <- FALSE
+          }
         }
       }
 
@@ -2166,18 +2195,22 @@ ir_lit_r_value <- function(node) {
 # `ok = FALSE` when R errors or warns, or the result isn't a plain scalar.
 # The call goes through ir_fold_eval(), so in a screened verb call a plain
 # warning declines (`declined = TRUE`: dplyr evaluates it per group and reports
-# the warning). Elsewhere a warning is swallowed here and the op is not folded.
+# the warning). In an ungrouped call of a verb that reports its folds
+# (`collect`: only the parser's own fold, not a read of a constant) the warning
+# goes to its collector as a warning of `op(<values>)`, the call dplyr would
+# name (`sqrt()`), and the op is not folded: the GPU computes it. Elsewhere a
+# warning is swallowed here and the op is not folded.
 # @keywords internal
-ir_eval_pure_op <- function(op, vals) {
+ir_eval_pure_op <- function(op, vals, collect = FALSE) {
   no <- list(ok = FALSE)
-  fn <- get0(if (identical(op, "ceil")) "ceiling" else op, envir = baseenv(),
-             mode = "function", inherits = FALSE)
+  name <- if (identical(op, "ceil")) "ceiling" else op
+  fn <- get0(name, envir = baseenv(), mode = "function", inherits = FALSE)
   if (is.null(fn)) {
     return(no)
   }
   warned <- FALSE
   got <- withCallingHandlers(
-    ir_fold_eval(do.call(fn, vals)),
+    ir_fold_eval(do.call(fn, vals), call = rlang::call2(name, !!!vals), collect = collect),
     warning = function(w) {
       warned <<- TRUE
       invokeRestart("muffleWarning")
@@ -2187,10 +2220,28 @@ ir_eval_pure_op <- function(op, vals) {
     return(list(ok = FALSE, declined = TRUE))
   }
   value <- got$value
-  if (warned || !is.atomic(value) || length(value) != 1L || is.object(value)) {
+  if (warned || isTRUE(got$warned) || !is.atomic(value) || length(value) != 1L || is.object(value)) {
     return(no)
   }
   list(ok = TRUE, value = value)
+}
+
+# The R value of a scalar literal node, or of a unary minus/plus of a numeric one
+# (`-qnorm(0.9)` folds to a literal, and its `-` is a call over it): the signed
+# value `sqrt(-1.28)` is evaluated with, so the fold of the enclosing op sees its
+# warning. `-3` itself stays a call (its IR shape is relied on): only the
+# enclosing op's fold reads the value.
+# @keywords internal
+ir_signed_lit_value <- function(node) {
+  got <- ir_lit_r_value(node)
+  if (got$ok || !identical(.subset2(node, "kind"), "call")) {
+    return(got)
+  }
+  inner <- ir_lit_r_value(.subset2(node, "args")[[1L]])
+  if (!inner$ok || !is.numeric(inner$value)) {
+    return(list(ok = FALSE))
+  }
+  list(ok = TRUE, value = if (identical(.subset2(node, "op"), "-")) -inner$value else inner$value)
 }
 
 # F53: constant-fold a pure op whose arguments are all scalar literals, with
@@ -2205,9 +2256,13 @@ ir_fold_literal_call <- function(op, args) {
   if (!op %in% ir_foldable_pure_ops || length(args) == 0L) {
     return(NULL)
   }
-  # (only literal arguments have a value to fold)
+  # (only literal arguments have a value to fold; a unary minus or plus of a
+  # numeric literal has its signed value, ir_signed_lit_value())
   for (i in seq_along(args)) {
-    if (!identical(.subset2(.subset2(args, i), "kind"), "lit")) {
+    arg <- .subset2(args, i)
+    if (!identical(.subset2(arg, "kind"), "lit") &&
+        !(identical(.subset2(arg, "kind"), "call") && length(.subset2(arg, "args")) == 1L &&
+          .subset2(arg, "op") %in% c("-", "+"))) {
       return(NULL)
     }
   }
@@ -2217,13 +2272,13 @@ ir_fold_literal_call <- function(op, args) {
   }
   vals <- vector("list", length(args))
   for (i in seq_along(args)) {
-    got <- ir_lit_r_value(args[[i]])
+    got <- ir_signed_lit_value(args[[i]])
     if (!got$ok) {
       return(NULL)
     }
     vals[i] <- list(got$value)
   }
-  got <- ir_eval_pure_op(op, vals)
+  got <- ir_eval_pure_op(op, vals, collect = TRUE)
   if (isTRUE(got$declined)) {
     return(ir_fold_declined)
   }

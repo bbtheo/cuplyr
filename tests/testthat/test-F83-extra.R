@@ -19,7 +19,7 @@ f83x_reasons <- function(expr) {
   vapply(got, function(c) c$reason, "")
 }
 
-test_that("F83: an ungrouped fold that warns keeps one bare warning, as on dev", {
+test_that("F83: an ungrouped fold that warns keeps its one evaluation: dplyr's one warning (#72)", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error")
   for (lazy in c(FALSE, TRUE)) {
@@ -27,7 +27,7 @@ test_that("F83: an ungrouped fold that warns keeps one bare warning, as on dev",
     expect_warning(
       out <- dplyr::collect(dplyr::mutate(t, v = x * qnorm(2))),
       "NaNs produced",
-      class = "simpleWarning"
+      class = "rlang_warning"
     )
     expect_equal(out$v, rep(NA_real_, 4L))
   }

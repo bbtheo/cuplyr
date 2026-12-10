@@ -438,10 +438,17 @@ lower_summarise_hits <- function(ast, aggs, hits, result, input_ptr, input_schem
   # are rows of `result`, already in dplyr's group order (sorted keys, or first
   # appearance for a `.by` call, #50).
   grouped <- length(groups) > 0L && n_in > 0L
+  # (#72: the keys are named by their levels and zones, which the schema the
+  # lowering memoized for a step under a pruning select() does not carry: the
+  # plan's own is read, here, once a warning is being raised)
+  key_schema <- NULL
   key_at <- function(row) {
+    if (is.null(key_schema)) {
+      key_schema <<- infer_schema_full(.subset2(ast, "input"))
+    }
     group_keys_frame(
       gpu_gather_rows(list(gpu_select(result, seq_along(groups) - 1L)), as.numeric(row - 1L)),
-      group_keys_schema(list(schema = input_schema, groups = groups))
+      group_keys_schema(list(schema = key_schema, groups = groups))
     )
   }
   minmax_emit(minmax_summarise_records(aggs, hits, key_at, grouped))

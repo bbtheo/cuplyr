@@ -314,13 +314,23 @@ minmax_cause <- function(op, type, expr = NULL) {
 # @keywords internal
 minmax_signal <- function(head, n, name, expr, op, type, id = NA_integer_, keys = NULL) {
   cause <- minmax_cause(op, type, expr)
+  dplyr_warning_signal(head, n, name, expr, simpleWarning(cause$msg, call = cause$call), id, keys)
+}
+
+# dplyr's one condition (signal_warnings(), R/conditions.R in dplyr 1.2.1) for
+# `n` warnings of the verb called as `head`, the first being `parent`, raised
+# while dot (`name`, `expr`) was evaluated, in group `id` with key values `keys`
+# (`id` NA: no group line). The text is built with the calls dplyr makes, so it
+# is dplyr's.
+# @keywords internal
+dplyr_warning_signal <- function(head, n, name, expr, parent, id = NA_integer_, keys = NULL) {
   bullets <- c(
     i = paste0("In argument: `", minmax_dot_label(name, expr), "`."),
     if (!is.na(id)) c(i = paste0("In ", minmax_group_label(id, keys), "."))
   )
   first <- rlang::warning_cnd(
     message = bullets,
-    parent = simpleWarning(cause$msg, call = cause$call),
+    parent = parent,
     call = NULL
   )
   call <- rlang::format_error_call(rlang::call2(head))

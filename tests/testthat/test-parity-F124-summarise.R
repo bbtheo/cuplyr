@@ -75,10 +75,13 @@ test_that("F124: a double or string summarise on a lazy table warns at collect()
              lazy_warns_at = "collect")
   f124_check(df, function(d) summarise(group_by(d, g), m = min(s, na.rm = TRUE), .groups = "drop"),
              lazy_warns_at = "collect")
-  # and on every run of the plan
+  # and once for the table, however often its plan runs (#72); a plan built
+  # again warns again
   lz <- summarise(group_by(tbl_gpu(df, lazy = TRUE), g), m = max(x, na.rm = TRUE), .groups = "drop")
   expect_warning(collect(lz), "no non-missing arguments to max")
-  expect_warning(collect(lz), "no non-missing arguments to max")
+  expect_no_warning(collect(lz))
+  lz2 <- summarise(group_by(tbl_gpu(df, lazy = TRUE), g), m = max(x, na.rm = TRUE), .groups = "drop")
+  expect_warning(collect(lz2), "no non-missing arguments to max")
 })
 
 test_that("F124: several aggregations: one warning for the verb, the count of all", {

@@ -311,7 +311,13 @@
 #'     or logical (`TRUE + TRUE` is `2L`, as in R). Like R, an
 #'     integer `+`, `-` or `*` whose result leaves
 #'     `.Machine$integer.max` is `NA` with the warning "NAs produced by
-#'     integer overflow" (once per call; at `collect()` for a lazy table),
+#'     integer overflow" (once per call; at `collect()` for a lazy table: a
+#'     lazy table warns when its plan runs, once per table, so printing and
+#'     then collecting it warns once, and a table built on it runs those
+#'     steps again and warns again). The warning is found on the GPU, so it is
+#'     base R's plain one: dplyr's "In argument:" and "In group" lines, and its
+#'     count per expression and group, are not given, and
+#'     [dplyr::last_dplyr_warnings()] does not list it,
 #'     and `%/%`/`%%` by `0L` are `NA`. If any input is a double, the result
 #'     is a double; otherwise, if any input is an integer64, the result is an
 #'     integer64. A bare R numeric literal (e.g. the `1` in
@@ -322,7 +328,14 @@
 #'   \item `sqrt()`, `log()`, `exp()`, `floor()`, `ceiling()`, `sin()`,
 #'     `cos()`, `tan()` always give a double, as in R (`floor(1L)` is a
 #'     double), and so does `round()` (`typeof(round(1L))` is also a double
-#'     in R, unlike `abs()` below).
+#'     in R, unlike `abs()` below). `sqrt()` and `log()` of a negative number
+#'     give `NaN` without base R's "NaNs produced" warning: finding the `NaN`
+#'     values would take another pass over the data, which costs more than the
+#'     math. To check for them, count them with
+#'     `summarise(n_nan = sum(is.nan(y)))` or list the rows with
+#'     `filter(is.nan(y))` (where `y` is the new column). A value computed in R
+#'     from constants, such as `x * sqrt(-1)`, does give dplyr's warning, as
+#'     one "In argument:" condition for the call.
 #'   \item `abs()` preserves the argument's type, except a logical column,
 #'     which becomes an integer (as in R: `typeof(abs(TRUE))` is
 #'     `"integer"`, not `"logical"`).
@@ -445,10 +458,15 @@ mutate.tbl_gpu <- function(.data, ..., .by = NULL,
   # (F88: the reasons this call's dots record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
-  if (is_rowwise_gpu(.data)) {
-    return(mutate_rowwise(.data, dots, by_quo, .keep, before_quo, after_quo))
+  # (#72: the warnings its folds raise leave as dplyr's one condition, below)
+  fold_warn_begin()
+  res <- if (is_rowwise_gpu(.data)) {
+    mutate_rowwise(.data, dots, by_quo, .keep, before_quo, after_quo)
+  } else {
+    mutate_run(.data, dots, by_quo, .keep, before_quo, after_quo)
   }
-  mutate_run(.data, dots, by_quo, .keep, before_quo, after_quo)
+  fold_warn_signal("mutate", sys.nframe())
+  res
 }
 
 # mutate() of a rowwise table (F49). Elementwise expressions are the
@@ -479,6 +497,10 @@ mutate_rowwise <- function(.data, dots, by_quo, keep, before_quo, after_quo) {
   if (is.null(rw)) {
     return(rowwise_rerun(cpu, dots))
   }
+  # (#72: dplyr evaluates a dot once per row, and the rewrite sent every call
+  # that is not known to be pure to dplyr: a fold that warns is given up for
+  # dplyr's per-row warning)
+  fallback_mark_screened()
   res <- rowwise_attempt(function() {
     mutate_run(.data, rw, by_quo, keep, before_quo, after_quo, rowwise = TRUE)
   })
@@ -567,6 +589,7 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
   # (#30: an error in a dot loop names `user_dots`, `.data`/`fallback_data`,
   # `verb_groups` and `by_given` of this frame, see R/mutate-errors.R)
   user_dots <- dots
+  fold_warn_dots(user_dots)
   dots <- colwise_rewrite_dots(dots, orig_schema)
   # (dots that mention none of the names the next screens look for pass them
   # all unchanged: dots_scan(), which also says whether one names min() or max(),
@@ -717,7 +740,8 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
         parse_mutate_dots(dots, orig_schema, "mutate", stop_on_unparseable = FALSE,
                           vector_literals = length(verb_groups) == 0 && !rowwise,
                           ungrouped = length(verb_groups) == 0 && !rowwise,
-                          evaluated = evaluated, provenance = provenance, minmax = mm),
+                          evaluated = evaluated, provenance = provenance, minmax = mm,
+                          collect_folds = FALSE),
         warning = function(w) tryInvokeRestart("muffleWarning"),
         message = function(m) tryInvokeRestart("muffleMessage")
       )
@@ -1258,6 +1282,8 @@ mutate_across_fallback <- function(.data, dots, keep, before_quo, after_quo, by_
 mutate_expr_fallback <- function(.data, dots, keep, before_quo, after_quo, by_quo,
                                 consts = NULL, provenance = NULL, detail = NULL,
                                 reason = detail) {
+  # (#72: the fold warnings of the dots whose value is inlined below stay)
+  fold_warn_keep(consts)
   gpu_fallback("mutate", .data, function(tbl) {
     # Inlined here, where the row count is known (see inline_evaluated_dots()).
     dots <- inline_evaluated_dots(dots, consts, provenance, nrow(tbl))
@@ -1317,6 +1343,8 @@ mutate_expr_fallback <- function(.data, dots, keep, before_quo, after_quo, by_qu
 #   (minmax_win_open(), R/minmax-warn.R): the parsed dots' min()/max() calls are
 #   recorded in it, and its `double` casts the root of a dot whose type depends
 #   on an empty group to a double.
+# @param collect_folds `FALSE` for a parse that repeats an earlier one of the same
+#   call (a warning its folds raise was recorded by the first, #72).
 #
 # Evaluate-once and fractional Dates (F37). dplyr evaluates each dot once. A
 # column-free dot is evaluated here (mutate_constant_value()) and becomes a
@@ -1359,7 +1387,13 @@ mutate_expr_fallback <- function(.data, dots, keep, before_quo, after_quo, by_qu
 parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
                                stop_on_unparseable = TRUE, vector_literals = FALSE,
                                ungrouped = FALSE, evaluated = NULL, provenance = NULL,
-                               minmax = NULL) {
+                               minmax = NULL, collect_folds = TRUE) {
+  # (#72: a fold of this loop that warns is recorded for the verb's one
+  # condition, R/fold-warn.R; a parse that only repeats a first one does not)
+  if (collect_folds) {
+    fold_warn_arm(environment())
+    on.exit(fold_warn_disarm(), add = TRUE)
+  }
   # (the unnamed-expression warning waits until every dot ran: a dot that errors
   # is dplyr's error, with nothing said about its name first)
   # (all named, the common case: nothing to name or warn about)
@@ -2306,6 +2340,7 @@ transmute.tbl_gpu <- function(.data, ...) {
   # (F88: the reasons this call's dots record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
+  fold_warn_begin()
   if (is_rowwise_gpu(.data)) {
     # as mutate_rowwise(): rewrite the row aggregates, attempt the native path,
     # else the whole call in dplyr
@@ -2331,10 +2366,14 @@ transmute.tbl_gpu <- function(.data, ...) {
     if (is.null(rw)) {
       return(rowwise_rerun(cpu, dots))
     }
+    # (#72: as mutate_rowwise(), a fold that warns is given up for dplyr's)
+    fallback_mark_screened()
     res <- rowwise_attempt(function() transmute_run(.data, rw, rowwise = TRUE))
     return(if (is.null(res)) rowwise_rerun(cpu, dots) else rowwise_column_order(res))
   }
-  transmute_run(.data, dots)
+  res <- transmute_run(.data, dots)
+  fold_warn_signal("transmute", sys.nframe())
+  res
 }
 
 # transmute.tbl_gpu()'s body on captured dots; `rowwise = TRUE` as in
@@ -2383,6 +2422,7 @@ transmute_run <- function(.data, dots, rowwise = FALSE) {
   # (#30: as in mutate_run(), an error in a dot loop reads `user_dots`,
   # `.data`/`fallback_data` and `eff_groups` of this frame)
   user_dots <- dots
+  fold_warn_dots(user_dots)
   dots <- colwise_rewrite_dots(dots, current_schema(.data))
   dots <- rewrite_context_dots(dots, eff_groups, sequential = TRUE, name_unnamed = TRUE)
   if (dots_need_fallback(dots)) {
@@ -2439,12 +2479,14 @@ transmute_run <- function(.data, dots, rowwise = FALSE) {
     col_attrs_read_reason(names(.subset2(.data, "col_attrs")), expressions)
   }
   if (!is.null(attrs_reason)) {
+    fold_warn_keep(evaluated$consts)
     return(gpu_fallback("transmute", fallback_data, function(tbl) {
       dots_cpu <- inline_evaluated_dots(fallback_dots, evaluated$consts, provenance, nrow(tbl))
       cpu_verb_call(dplyr::transmute(.data = tbl, !!!dots_cpu), "transmute")
     }, reason = attrs_reason))
   }
   if (is.null(expressions) || isTRUE(attr(expressions, "has_window"))) {
+    fold_warn_keep(evaluated$consts)
     return(gpu_fallback("transmute", fallback_data, function(tbl) {
       dots_cpu <- inline_evaluated_dots(fallback_dots, evaluated$consts, provenance, nrow(tbl))
       cpu_verb_call(dplyr::transmute(.data = tbl, !!!dots_cpu), "transmute")

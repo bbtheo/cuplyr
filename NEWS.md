@@ -1,5 +1,18 @@
 # cuplyr (development version)
 
+* `mutate()`, `transmute()`, `filter()`, `filter_out()`, `group_by()` and
+  `count()` give dplyr's warning for a value computed in R from constants:
+  one condition for the call ("There was 1 warning in `mutate()`.", with the
+  "In argument:" line and the cause), also for `x * sqrt(-qnorm(0.9))` and
+  `x * sqrt(-1)`, which warned nothing. Such a call stays on the GPU. A grouped,
+  `.by` or rowwise call, and `summarise()`, run it in dplyr for its per-group
+  warning. `summarise()` says "has regrouped the output" in dplyr's wording and
+  class, and not twice when it reruns in dplyr. A lazy table warns once when
+  it is printed, computed and collected, and a lazy `min()` or `max()` warning
+  names a factor group by its level and a POSIXct group in its time zone.
+  GPU math (`sqrt()`, `log()`) still gives `NaN` without "NaNs produced", and
+  an integer overflow found on the GPU is base R's plain warning: both are
+  documented in `?mutate.tbl_gpu` (#72).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own

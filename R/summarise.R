@@ -660,8 +660,15 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   # groups, see summarise_wants_empty_groups(), is computed first and takes the
   # eager route), each as the condition `cuplyr_summarise_rerun`. The GPU
   # attempt's warnings are dropped then: dplyr raises its own.
+  # (#72: the verb gave its regrouping message before the attempt, and dplyr's
+  # own rerun, with the same grouping, would give it a second time: silent)
+  cpu_rerun <- function() {
+    old <- options(dplyr.summarise.inform = FALSE)
+    on.exit(options(old), add = TRUE)
+    cpu()
+  }
   gpu_or_cpu <- function(attempt) {
-    retry_on_sum_overflow(attempt, function() cpu(), class = "cuplyr_summarise_rerun")
+    retry_on_sum_overflow(attempt, cpu_rerun, class = "cuplyr_summarise_rerun")
   }
 
   if (by_given) {
@@ -689,7 +696,7 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   retry_on_sum_overflow(function() {
     res <- summarise_core(.data, dots, retained_groups, simple_aggs = simple_aggs, ir_cache = ir_cache)
     if (is.null(post)) res else summarise_post_apply(res, post)
-  }, cpu, class = "cuplyr_summarise_rerun")
+  }, cpu_rerun, class = "cuplyr_summarise_rerun")
 }
 
 # Internal (F53): TRUE iff some dot is a reducer call (`sum(1L)`, `max(th)`)
@@ -1211,20 +1218,27 @@ summarise_should_inform <- function(caller_env) {
   identical(topenv(caller_env), globalenv())
 }
 
-# Internal: emit (a loose paraphrase of) dplyr's own "has regrouped the
-# output" message -- informational text, not a value under parity test
-# (scratchpad/todo.md Phase 6, task 3 asked to "match message text loosely").
+# Internal: dplyr 1.2.1's "has regrouped the output" message, built as its
+# inform_implicit_drop_last_for_grouped_df() builds it (cli_format_each_inline(),
+# R/utils.R there: cli::format_inline() of each bullet, then rlang::inform()), so
+# the text, the line wrapping and the class (`rlang_message`) are dplyr's. The
+# names `old` and `new` are what its bullets read.
 # @keywords internal
 inform_regrouped_output <- function(old_groups, new_groups) {
-  new_desc <- if (length(new_groups) == 0) "no groups (ungrouped)" else paste(new_groups, collapse = ", ")
-  message(
-    "`summarise()` has regrouped the output by dropping the last grouping ",
-    "variable.\n",
-    "Summaries were computed grouped by ", paste(old_groups, collapse = ", "), ".\n",
-    "Output is grouped by ", new_desc, ".\n",
-    "Use `summarise(.groups = \"drop_last\")` to silence this message, or ",
-    "`.groups = \"keep\"`/`\"drop\"` to retain/drop every grouping level."
+  old <- old_groups
+  new <- new_groups
+  # Only shown for more than one grouping variable (resolve_summarise_groups()).
+  by <- paste0("c(", paste0(old, collapse = ", "), ")")
+  bullets <- c(
+    "{.fn summarise} has regrouped the output.",
+    i = "Summaries were computed grouped by {cli::col_blue(old)}.",
+    i = "Output is grouped by {cli::col_blue(new)}.",
+    i = "Use {.code summarise(.groups = \"drop_last\")} to silence this message.",
+    i = "Use {.code summarise(.by = {by})} for {.topic [per-operation grouping](dplyr::dplyr_by)} instead."
   )
+  rlang::inform(vapply(bullets, function(x) {
+    cli::format_inline(x, .envir = environment(), collapse = TRUE, keep_whitespace = TRUE)
+  }, character(1)))
 }
 
 # Internal: L1 pre-pass (Phase 11) -- TRUE iff every dot in `dots` (already

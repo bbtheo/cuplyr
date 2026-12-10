@@ -83,6 +83,19 @@ These differences are deliberate, not bugs:
 - Duplicated column names are allowed only on ungrouped tables.
 - `integer64` columns are stored as doubles and lose precision above 2^53,
   with a warning.
+- GPU math (`sqrt()`, `log()`, ...) gives `NaN` for an invalid input without
+  base R's "NaNs produced" warning: finding the values would take another pass
+  over the data, which costs more than the math. To check, count them with
+  `summarise(n_nan = sum(is.nan(y)))` or list the rows with
+  `filter(is.nan(y))`. A constant computed in R (`x * sqrt(-1)`) does warn, like dplyr.
+- An integer overflow found on the GPU (`+`, `-`, `*`, or a `cumsum()`) gives
+  base R's plain warning, once per call or executed step, without dplyr's
+  "In argument:" and "In group" lines or its count per expression and group.
+- `dplyr::last_dplyr_warnings()` does not list the warnings a GPU verb raised:
+  dplyr keeps them in an internal store.
+- A lazy table warns when its plan runs, once per table: printing it and then
+  collecting it warns once. A table built on it runs those steps again and
+  warns again.
 
 ## Reporting a bug
 

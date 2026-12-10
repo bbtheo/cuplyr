@@ -55,7 +55,7 @@ test_that("F124: a .drop = FALSE min()/max() on a parquet plan warns at collect(
   }, "join, parquet on the right")
 })
 
-test_that("F124: each run of a parquet plan gives its min()/max() warnings again", {
+test_that("F124: a parquet plan gives its min()/max() warnings once, however often it runs (#72)", {
   skip_if_no_gpu()
   dD <- tibble::tibble(f = factor(c("a", "b"), levels = c("a", "b", "c")), a = 1:2, b = c(1, 2))
   path <- pq_write(dD)
@@ -66,8 +66,15 @@ test_that("F124: each run of a parquet plan gives its min()/max() warnings again
   expect_length(verb$warnings, 0L)
   for (run in 1:2) {
     col <- f124_capture(collect(verb$value))
-    expect_identical(f124_msgs(col$warnings), want, info = paste("run", run))
+    if (run == 1L) {
+      expect_identical(f124_msgs(col$warnings), want, info = paste("run", run))
+    } else {
+      expect_length(col$warnings, 0L)
+    }
   }
+  # a plan built again is another plan: it warns again
+  again <- f124_capture(collect(pl(read_parquet_gpu(path, lazy = TRUE))))
+  expect_identical(f124_msgs(again$warnings), want)
 })
 
 test_that("F124: the facts query lets an invalid-option warning through", {

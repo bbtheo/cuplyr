@@ -271,13 +271,21 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
     if (narm_dot > 0L) {
       return(group_by_fallback(narm_key_reason, notice_expr_text(comp_dots[[narm_dot]])))
     }
+    # (#72: the warnings the keys' folds raise are group_by()'s own one condition:
+    # the mutate() below reports into this sink and group_by() signals it)
+    fold_sink <- fold_warn_new_sink()
+    fold_warn_delegate(fold_sink)
+    on.exit(fold_warn_delegate(NULL), add = TRUE)
     working <- withCallingHandlers(
       dplyr::mutate(dplyr::ungroup(working), !!!comp_dots),
       `dplyr:::mutate_error` = function(cnd) group_by_mutate_error(cnd, comp_dots, unnamed, frame)
     )
+    fold_warn_delegate(NULL)
     if (!is_tbl_gpu(working)) {
       return(group_by_fallback("the computed grouping columns could not be built on the GPU."))
     }
+    fold_warn_signal_sink(fold_sink, "group_by", sys.nframe(),
+                          labels = ifelse(unnamed, "", names(comp_dots)))
   }
 
   working_schema <- current_schema(working)

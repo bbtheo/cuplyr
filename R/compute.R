@@ -156,16 +156,91 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
   # One GPU step (F58): an out-of-memory failure is retried once. Other
   # errors pass through as lowering raised them (`reword = FALSE`), as they
   # did before F58.
-  new_ptr <- wrap_gpu_call("compute", reword = FALSE, {
+  # (#72: a plan that runs again warns once, plan_warnings_once())
+  new_ptr <- plan_warnings_once(ops, wrap_gpu_call("compute", reword = FALSE, {
     # (fresh for each attempt: a retry must not read the first one's tables)
     .shared_run$defs <- defs
     .shared_run$fallbacks <- fallbacks
     .shared_run$ptrs <- if (!is.null(defs)) new.env(parent = emptyenv())
     ptr <- lower_and_execute(optimized, .subset2(x, "ptr"))
     if (is.null(reorder)) ptr else gpu_select(ptr, reorder)
-  })
+  }))
 
   list(ptr = new_ptr, schema = final_schema)
+}
+
+# #72: dplyr warns once, at the verb; a lazy plan warns when it runs, and a table
+# that is printed, computed and collected runs it each time. The warnings a plan
+# raised on an earlier run are not raised again by a run of the SAME plan (the
+# object `ops`: a plan built again is another object and warns again, as a
+# table built on this one, which runs these steps again, does too). Per message
+# the plan has raised it as many times as its richest run so far; a run raises
+# only what exceeds that.
+#
+# The registry is consulted only when a warning fires, so a plan that does not
+# warn pays for one calling handler. It keeps the plans it knows by identity
+# (an address alone could be reused by a plan built after this one was freed),
+# so the plan stays alive with its entry: the newest `plan_warned_max` entries
+# are kept, and an older one is forgotten (that plan would warn again).
+# @param ops the plan root, an AST node
+# @param expr the plan's execution (forced inside the handler)
+# @keywords internal
+plan_warnings_once <- function(ops, expr) {
+  seen <- NULL
+  before <- NULL
+  entry <- NULL
+  on.exit(if (!is.null(seen)) plan_warned_store(entry, ops, seen), add = TRUE)
+  withCallingHandlers(expr, warning = function(w) {
+    if (is.null(seen)) {
+      entry <<- plan_warned_find(ops)
+      before <<- entry$count %||% integer()
+      seen <<- integer()
+    }
+    msg <- conditionMessage(w)
+    n <- (if (is.na(seen[msg])) 0L else seen[[msg]]) + 1L
+    seen[[msg]] <<- n
+    if (!is.na(before[msg]) && n <= before[[msg]]) {
+      invokeRestart("muffleWarning")
+    }
+  })
+}
+
+plan_warned_max <- 8L
+.plan_warned <- new.env(parent = emptyenv())
+.plan_warned$entries <- list()
+
+# The registry entry of the plan `ops` (NULL: none yet).
+# @keywords internal
+plan_warned_find <- function(ops) {
+  key <- rlang::obj_address(ops)
+  for (e in .plan_warned$entries) {
+    if (identical(e$key, key)) {
+      return(e)
+    }
+  }
+  NULL
+}
+
+# Record that the run of `ops` raised the messages counted in `seen`.
+# @keywords internal
+plan_warned_store <- function(entry, ops, seen) {
+  entries <- .plan_warned$entries
+  if (is.null(entry)) {
+    entry <- list(key = rlang::obj_address(ops), ops = ops, count = integer())
+  } else {
+    entries <- entries[!vapply(entries, function(e) identical(e$key, entry$key), logical(1))]
+  }
+  for (msg in names(seen)) {
+    if (is.na(entry$count[msg]) || entry$count[[msg]] < seen[[msg]]) {
+      entry$count[[msg]] <- seen[[msg]]
+    }
+  }
+  entries <- c(entries, list(entry))
+  if (length(entries) > plan_warned_max) {
+    entries <- entries[-1L]
+  }
+  .plan_warned$entries <- entries
+  invisible(NULL)
 }
 
 #' Create a subquery barrier without executing

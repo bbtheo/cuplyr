@@ -138,6 +138,10 @@ resolve_grouping_dots <- function(.data, dots, call = rlang::caller_env(),
   computed <- logical(length(dots))
   any_window <- FALSE
 
+  # (#72: a key's fold that warns is recorded for the verb's one condition,
+  # R/fold-warn.R; a key the user did not name is shown without a name)
+  fold_warn_dots(dots, labels = user_names)
+  fold_warn_arm(environment())
   for (i in seq_along(dots)) {
     new_name <- names(dots)[i]
     expr <- dots[[i]]
@@ -174,10 +178,13 @@ resolve_grouping_dots <- function(.data, dots, call = rlang::caller_env(),
     names_out[i] <- new_name
   }
 
+  fold_warn_disarm()
   result <- .data
   if (any_window) {
     # As distinct(): a window or aggregate key is computed by mutate() over
     # the whole table, grouped or not (#29)
+    # (#72: that mutate() folds the keys again and reports its own)
+    fold_warn_drop()
     result <- mutate_keys_ungrouped(.data, dots[computed], notice_verb)
     if (is.null(result)) {
       fallback_dot_failed(NA_integer_, "the computed grouping columns could not be built on the GPU.")
@@ -498,6 +505,7 @@ count.tbl_gpu <- function(x, ..., wt = NULL, sort = FALSE, name = NULL,
   # (F88: the reasons the grouping parses record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
+  fold_warn_begin()
   resolved <- if (is.null(shadowed)) resolve_grouping_dots(x, dots)
   if (is.null(resolved)) {
     return(gpu_fallback("count", x, function(tbl) {
@@ -506,6 +514,8 @@ count.tbl_gpu <- function(x, ..., wt = NULL, sort = FALSE, name = NULL,
       dots, "a grouping expression has a form the GPU engine does not support."
     )))
   }
+  # (#72: dplyr's one condition for the warnings the keys' folds raised)
+  fold_warn_signal("count", sys.nframe())
   working <- resolved$data
   dot_names <- resolved$names
 
@@ -710,6 +720,7 @@ add_count.tbl_gpu <- function(x, ..., wt = NULL, sort = FALSE, name = NULL, .dro
                            notice_expr_text(if (narm_dot > length(keys)) wt_quo else keys[[narm_dot]])))
     }
   }
+  fold_warn_begin()
   resolved <- if (is.null(shadowed)) resolve_grouping_dots(x, dots, notice_verb = "add_count")
   if (is.null(resolved)) {
     return(gpu_fallback("add_count", x, function(tbl) {
@@ -718,6 +729,8 @@ add_count.tbl_gpu <- function(x, ..., wt = NULL, sort = FALSE, name = NULL, .dro
       dots, "a grouping expression has a form the GPU engine does not support."
     )))
   }
+  # (#72: as count())
+  fold_warn_signal("add_count", sys.nframe())
   working <- resolved$data
   dot_names <- resolved$names
 
