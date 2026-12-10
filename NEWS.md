@@ -13,11 +13,15 @@
   wrapped. `Rows:`, `Columns:` and the group count use pillar's thousands mark
   (`100,000`, or `.` when `OutDec` is `","`), a column with an `NA` or empty
   name shows as `collect()` names it, and `print(x, width = Inf)` caps the
-  body at the console width, as tibble does. The group count of the header,
-  `glimpse()` and `n_groups()` is a hash count of the keys (about 14 times
-  faster than before for a million string keys), and counting the groups of a
+  body at the console width, as tibble does. `n_groups()` and the group count
+  in the `print()` header count the keys with a hash set instead of sorting
+  them, which is faster with many string keys (about 1 ms instead of 14 ms for
+  1e6 rows holding 2e5 distinct strings), and counting the groups of a
   `.drop = FALSE` table grouped by a factor no longer downloads every row's
-  index (#77).
+  index. `filter()`, `filter_out()` and `slice()` with `.preserve = TRUE` on a
+  table grouped with `.drop = NA` keep the groups of unused factor levels, as
+  dplyr does, so `group_keys()`, `n_groups()`, `summarise()` and `count()`
+  include them (#77).
 * `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
   for a formula built outside the call (spliced with `!!!` or `!!`, or made
   with `rlang::new_formula()`): its sides are read in the formula's own

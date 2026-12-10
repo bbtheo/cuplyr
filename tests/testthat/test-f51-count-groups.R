@@ -62,6 +62,8 @@ test_that("the fixed-key count is read without a GPU groupby", {
   want <- dplyr::n_groups(dplyr::filter(dplyr::group_by(df, id), v > 0.5, .preserve = TRUE))
   testthat::local_mocked_bindings(
     gpu_group_count = function(...) stop("counted on the GPU"),
+    gpu_distinct_key_count = function(...) stop("counted on the GPU"),
+    gpu_group_keys = function(...) stop("read the group keys on the GPU"),
     gpu_group_info = function(...) stop("built group info on the GPU"),
     .package = "cuplyr"
   )
