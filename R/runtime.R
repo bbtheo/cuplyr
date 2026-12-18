@@ -1408,6 +1408,47 @@ cuplyr_source_build <- function(root = cuplyr_cache_dir(), platform = cuplyr_pla
   list(path = dir, so = so, prefix = prefix)
 }
 
+# The CUDA compiler and headers the build's configure will use, so a prefix
+# without them stops here and not inside configure. Mirrors configure's "Detect
+# CUDA": an explicit CUDA_HOME wins (nvcc in its bin, cuda.h in its include);
+# otherwise the prefix's own toolkit (nvcc in bin, cuda.h in the conda `targets`
+# directory or include), which matches the CUDA libcudf was built with.
+cuplyr_source_preflight_cuda <- function(prefix) {
+  home <- Sys.getenv("CUDA_HOME", "")
+  if (nzchar(home)) {
+    nvcc <- file.path(home, "bin", "nvcc")
+    headers <- file.path(home, "include", "cuda.h")
+    missing <- c(
+      if (!file.exists(nvcc) || file.access(nvcc, 1L) != 0L) paste0("the CUDA compiler (", nvcc, ")"),
+      if (!file.exists(headers)) paste0("the CUDA headers (", headers, ")")
+    )
+    if (length(missing) > 0L) {
+      cuplyr_install_abort(c(
+        paste0("CUDA_HOME is set to ", home, ", which the build uses, but it lacks ",
+               paste(missing, collapse = " and "), "."),
+        i = "Point CUDA_HOME at a complete CUDA toolkit, or unset it to build with the prefix's own."
+      ))
+    }
+    return(invisible())
+  }
+  nvcc <- file.path(prefix, "bin", "nvcc")
+  headers <- file.path(prefix, c("targets/x86_64-linux/include", "targets/sbsa-linux/include", "include"),
+                       "cuda.h")
+  missing <- c(
+    if (!file.exists(nvcc) || file.access(nvcc, 1L) != 0L) paste0("the CUDA compiler (", nvcc, ")"),
+    if (!any(file.exists(headers))) paste0("the CUDA headers (cuda.h, under ", prefix, "/targets or ",
+                                           prefix, "/include)")
+  )
+  if (length(missing) > 0L) {
+    cuplyr_install_abort(c(
+      paste0("the prefix ", prefix, " lacks ", paste(missing, collapse = " and "), "."),
+      i = paste0("Install them with `conda install -p ", prefix,
+                 " -c conda-forge cuda-nvcc cuda-cudart-dev`, or set CUDA_HOME to a CUDA toolkit to build with.")
+    ))
+  }
+  invisible()
+}
+
 # The checks of a source build, before anything is written: Linux, a prefix with
 # libcudf's headers, make, and binding sources that are the ones this package
 # records. Returns the normalized prefix.
@@ -1441,6 +1482,7 @@ cuplyr_source_preflight <- function(prefix, src) {
       i = "It must be an environment with libcudf, librmm and the CUDA compiler installed."
     ))
   }
+  cuplyr_source_preflight_cuda(prefix)
   if (!nzchar(Sys.which("make"))) {
     cuplyr_install_abort("a source build needs `make`, and it was not found on the PATH.")
   }

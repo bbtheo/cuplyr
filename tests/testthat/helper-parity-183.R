@@ -91,6 +91,12 @@ p183_fake_prefix <- function(env = parent.frame()) {
   dir.create(file.path(dir, "lib"))
   file.create(file.path(dir, "include", "cudf", "types.hpp"))
   file.create(file.path(dir, "lib", "libcudf.so"))
+  # the CUDA compiler and headers the source preflight looks for (#252)
+  dir.create(file.path(dir, "bin"))
+  writeLines(c("#!/bin/sh", "exit 0"), file.path(dir, "bin", "nvcc"))
+  Sys.chmod(file.path(dir, "bin", "nvcc"), "0755")
+  dir.create(file.path(dir, "targets", "x86_64-linux", "include"), recursive = TRUE)
+  file.create(file.path(dir, "targets", "x86_64-linux", "include", "cuda.h"))
   normalizePath(dir)
 }
 

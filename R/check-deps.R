@@ -7,6 +7,10 @@
 #' @param format Output format: `"text"` for human-readable console output,
 #'   `"json"` for machine-readable JSON string.
 #' @param verbose If `TRUE`, print additional details about each check.
+#' @param source If `TRUE`, also check what building the binding from source
+#'   (`cuplyr_install(source = TRUE)`) needs: the CUDA toolkit and libcudf.
+#'   They are otherwise checked only when no binding is loaded and the binding
+#'   cuplyr would use is a source build (a loaded binding needs no toolkit).
 #'
 #' @return Invisibly returns a list with:
 #' \describe{
@@ -25,9 +29,10 @@
 #'     the environment of the libcudf that cuplyr has loaded, the pixi
 #'     environment (`PIXI_PROJECT_ROOT`, or `.pixi` in the working
 #'     directory), the system CUDA directories and `PATH`, in that order.
-#'     Validates CUDA >= 12.2 and reports the CUDA version. Not evaluated
-#'     when the binding is the managed runtime's ([cuplyr_install()]), which
-#'     brings its own CUDA libraries: a toolkit only builds from source.
+#'     Validates CUDA >= 12.2 and reports the CUDA version. A toolkit only
+#'     builds the binding from source, so this is not evaluated (`ok` is `NA`)
+#'     when any binding is loaded, nor when none is and no source build is in
+#'     use, unless `source = TRUE`.
 #'   \item **libcudf**: Reports the libcudf that cuplyr has loaded, if any
 #'     (for the managed runtime, which ships no headers, with the version its
 #'     lock pins).
@@ -38,6 +43,9 @@
 #'     message but does not fail the check by itself. The check reports the
 #'     libcudf version it finds (from `cudf/version_config.hpp`) and fails for
 #'     a libcudf older than 26.02; a version it can't read is not a failure.
+#'     A loaded libcudf is always reported; the search for one is, like the
+#'     toolkit, not evaluated when no binding is loaded and no source build is
+#'     in use, unless `source = TRUE`.
 #'   \item **R Version**: Checks R >= 4.3.0
 #'   \item **R Packages**: Verifies required R packages are installed
 #'   \item **GPU Binding**: Loads the GPU binding if nothing has yet (before
@@ -45,7 +53,7 @@
 #'     it comes from (see [cuplyr_backend_info()]) and its file, or why there
 #'     is none and what to do
 #'   \item **GPU Access**: Tests if a GPU device is accessible (if cuplyr
-#'     is already installed)
+#'     is already installed); not evaluated when no GPU binding is loaded
 #' }
 #'
 #' @seealso [verify_installation()] for post-install verification,
@@ -65,8 +73,11 @@
 #' if (!result$ok) {
 #'   message("Some checks failed. See result$checks for details.")
 #' }
-check_deps <- function(format = c("text", "json"), verbose = FALSE) {
+check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FALSE) {
   format <- match.arg(format)
+  if (!(is.logical(source) && length(source) == 1L && !is.na(source))) {
+    cli::cli_abort("{.arg source} must be {.code TRUE} or {.code FALSE}.")
+  }
 
   # The GPU binding first (it loads the backend when nothing has): the toolkit
   # and libcudf checks report the libcudf cuplyr loaded and whether the binding
@@ -78,11 +89,30 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE) {
   # 1. NVIDIA Driver
   checks$driver <- check_nvidia_driver()
 
-  # 2. CUDA Toolkit
-  checks$cuda <- check_cuda_toolkit()
+  # The toolkit and libcudf search matter to a source build only: evaluated when
+  # asked for, or when the binding this session would use is a source build and
+  # none loaded. Read once, after the binding check loaded what it could.
+  state <- cuplyr_backend_state()
+  build_checks <- source || (!isTRUE(state$loaded) && identical(state$source, "source"))
+  not_checked <- function(name) list(
+    ok = NA, name = name, value = NA_character_,
+    message = paste0("not checked: only a build from source (cuplyr_install(source = TRUE)) ",
+                     "needs it; check_deps(source = TRUE) checks it")
+  )
 
-  # 3. libcudf
-  checks$cudf <- check_libcudf()
+  # 2. CUDA Toolkit
+  checks$cuda <- if (build_checks) {
+    check_cuda_toolkit()
+  } else if (isTRUE(state$loaded)) {
+    list(ok = NA, name = "CUDA Toolkit", value = NA_character_,
+         message = paste0("not needed: a GPU binding is loaded; a CUDA toolkit is only needed ",
+                          "to build the binding from source"))
+  } else {
+    not_checked("CUDA Toolkit")
+  }
+
+  # 3. libcudf (a loaded binding's libcudf is reported as it always was)
+  checks$cudf <- if (build_checks || isTRUE(state$loaded)) check_libcudf() else not_checked("libcudf")
 
   # 4. R version
   checks$r_version <- check_r_version()
@@ -94,7 +124,12 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE) {
   checks$binding <- binding
 
   # 7. GPU access (only if cuplyr is loaded)
-  checks$gpu <- check_gpu_access()
+  checks$gpu <- if (isTRUE(state$loaded)) {
+    check_gpu_access()
+  } else {
+    list(ok = NA, name = "GPU Access", value = NA_character_,
+         message = "not checked: no GPU binding is loaded")
+  }
 
   # Treat NA checks as "not evaluated" (non-fatal), but fail on explicit FALSE.
   all_ok <- !any(vapply(checks, function(c) identical(c$ok, FALSE), logical(1)))
