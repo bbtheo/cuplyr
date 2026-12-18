@@ -196,6 +196,20 @@ the background.
   shard that skips for lack of GPU memory (`skip_if_insufficient_gpu_memory()`)
   is reported as an error, because the card is fuller next to other shards:
   move that file to the serial list or free the GPU.
+- The files that compare with dplyr (`expect_same_as_dplyr()` and its lazy
+  twin) and the fuzzer's file also run a second time in one more process,
+  the `sorted0` shard, with the row threshold of every sorted fast path at 0
+  (the internal option `cuplyr.sorted_min_rows`, or the environment variable
+  `CUPLYR_SORTED_MIN_ROWS`, read once when the GPU binding loads). The routes
+  otherwise only run on large tables, so the parity tests would never reach
+  them. Its rows are named `<file>@sorted0`, and a failure there fails the
+  run. Files on `tools/test-serial.txt` are not repeated, and a file that
+  legitimately differs at 0 (it asserts that a route did not run or the
+  default thresholds, or measures time or memory) goes on
+  `tools/test-sorted0-exclude.txt` with a `# reason`; never use that list to
+  hide a wrong result. `tools/test-file --sorted0` runs the shard alone (or
+  the named files at 0). A test that fails only there has found a bug in a
+  sorted route.
 - The library is compiled once, before anything starts; the shards and the
   runs that tests start themselves only load it. If `inst/binding/cuplyr.so` changes
   while the suite runs, the run reports an error.
