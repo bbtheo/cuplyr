@@ -11,3 +11,5 @@
 # tools/test-serial.txt when they cannot share the machine). Never use this list
 # to hide a wrong result: a test that fails at 0 has found a bug in a route,
 # which gets a reproduction and a fix (or a report).
+
+test-parity-16-sorted-arrange-window.R   # two tests assert the built-in default thresholds and that a table below them never runs a check; at 0 both are false by construction (every other test in the file sets the thresholds itself)
