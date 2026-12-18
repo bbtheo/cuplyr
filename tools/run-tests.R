@@ -6,7 +6,9 @@
 #   Rscript tools/run-tests.R suite [--out results.tsv] [--shards N]
 #       [--dir tests/testthat] [--serial-list tools/test-serial.txt]
 #       [--durations tools/test-durations.tsv] [--record-durations f.tsv]
-#   Rscript tools/run-tests.R file <test-file>... [--out results.tsv]
+#       [--sorted0-exclude tools/test-sorted0-exclude.txt]
+#   Rscript tools/run-tests.R file [--sorted0] [<test-file>...] [--out results.tsv]
+#       [--dir tests/testthat] [--serial-list ...] [--sorted0-exclude ...]
 #   Rscript tools/run-tests.R perf [--out results.tsv]
 #
 # --out writes one row per test_that() block: file, test, status
@@ -29,6 +31,18 @@
 # --record-durations writes `file<TAB>seconds` for every file that ran:
 # refresh tools/test-durations.tsv from a `--shards 1` run.
 #
+# The zero shard (#317): the files that compare with dplyr
+# (expect_same_as_dplyr()/_lazy()) and the fuzzer's file also run with every
+# sorted fast path's row threshold at 0, minus the serial-listed files and the
+# declared exclusions (--sorted0-exclude, default tools/test-sorted0-exclude.txt;
+# `file  # reason`). A sharded suite runs them in one more child, labelled
+# "sorted0", beside the parallel shards, with the option cuplyr.sorted_min_rows
+# set to 0 before the package loads and kept; its rows and durations carry the
+# file name with "@sorted0" appended. --shards 1 runs the selection too, in the
+# same process, with the thresholds set to 0 and restored afterwards. `file`
+# mode runs once at the defaults; --sorted0 runs the named files at 0 (rows
+# "@sorted0"), or, naming none, the selection of --dir.
+#
 # The library is built once per top-level run, before anything is loaded: this
 # process exports CUPLYR_TEST_BUILT (the worktree path), and every runner that
 # sees it (shards, runs a test starts) skips the build and loads with
@@ -44,14 +58,16 @@
 # unset and cuplyr_backend_info()$binding_source is "managed". Shards and the
 # R processes tests start inherit the variable.
 #
-# `shard` is an internal mode: one child of a sharded suite run.
+# `shard` is an internal mode: one child of a sharded suite run (--sorted0:
+# the zero shard).
 
 args <- commandArgs(trailingOnly = TRUE)
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
 flags <- c("--out", "--shards", "--dir", "--serial-list", "--durations",
-           "--record-durations", "--label", "--events", "--rows-dir")
-switches <- c("--parallel")
+           "--record-durations", "--label", "--events", "--rows-dir",
+           "--sorted0-exclude")
+switches <- c("--parallel", "--sorted0")
 opt <- list()
 positional <- character()
 i <- 1L
@@ -75,6 +91,8 @@ if (length(positional) == 0L) stop("usage: Rscript tools/run-tests.R suite|file|
 mode <- positional[[1]]
 targets <- positional[-1]
 out <- opt[["--out"]]
+dir <- opt[["--dir"]] %||% "tests/testthat"
+zero_suffix <- "@sorted0"
 
 if (nzchar(Sys.getenv("CUPLYR_PERF_RECORD"))) {
   stop("CUPLYR_PERF_RECORD is set: re-baselining perf is Theo's decision, not a test run.")
@@ -180,7 +198,7 @@ so_changed_row <- function(before, phase) {
 # shards the card is fuller than it will be when the test runs alone, and a
 # skip would drop the test without a trace. Its name is kept; the reason is in
 # the log and in `notes`.
-run_file <- function(f, shard, memory_skip_error = FALSE) {
+run_file <- function(f, shard, memory_skip_error = FALSE, suffix = "") {
   t0 <- proc.time()[["elapsed"]]
   res <- testthat::test_file(f, reporter = "summary", stop_on_failure = FALSE)
   secs <- proc.time()[["elapsed"]] - t0
@@ -209,12 +227,12 @@ run_file <- function(f, shard, memory_skip_error = FALSE) {
       }
     }
     rows <- data.frame(
-      file = basename(f), test = df$test, status = status,
+      file = paste0(basename(f), suffix), test = df$test, status = status,
       seconds = round(df$real, 3), stringsAsFactors = FALSE
     )
   }
   if (length(notes) > 0L) cat(paste0("RUNNER: ", notes, "\n"), sep = "")
-  list(file = basename(f), rows = rows, seconds = round(secs, 3), shard = shard, notes = notes)
+  list(file = paste0(basename(f), suffix), rows = rows, seconds = round(secs, 3), shard = shard, notes = notes)
 }
 
 # --- the report ----------------------------------------------------------------
@@ -300,6 +318,7 @@ if (identical(mode, "shard")) {
   rows_dir <- opt[["--rows-dir"]]
   event <- function(...) cat(paste(..., sep = "\t"), "\n", sep = "", file = events, append = TRUE)
   parallel <- isTRUE(opt[["--parallel"]])
+  zero <- isTRUE(opt[["--sorted0"]])
 
   # The suite run that started us built and exported the marker: this only
   # checks the library is not older than inst/binding/src/.
@@ -317,16 +336,21 @@ if (identical(mode, "shard")) {
     if (!nzchar(Sys.getenv("CUPLYR_POOL_INITIAL"))) small$cuplyr.pool_initial <- 0
     if (!nzchar(Sys.getenv("CUPLYR_RELEASE_THRESHOLD"))) small$cuplyr.release_threshold <- 512 * 2^20
     before <- options(small)
+    # the zero shard: every sorted-route threshold at 0 for the whole process,
+    # set like the pool options (read when the binding loads) but kept
+    if (zero) options(cuplyr.sorted_min_rows = 0)
     load_package()
     options(before)
   } else {
+    if (zero) options(cuplyr.sorted_min_rows = 0)
     load_package()
   }
 
   bad <- FALSE
   for (f in targets) {
     event("started", basename(f))
-    e <- run_file(f, label, memory_skip_error = parallel)
+    e <- run_file(f, label, memory_skip_error = parallel,
+                  suffix = if (zero) zero_suffix else "")
     path <- file.path(rows_dir, paste0(basename(f), ".rds"))
     saveRDS(e, paste0(path, ".tmp"))
     file.rename(paste0(path, ".tmp"), path)
@@ -402,7 +426,9 @@ kill_child <- function(p, label) {
 
 # How a child is named in messages: "shard 2", or the serial phase's process.
 who <- function(label) {
-  if (identical(label, "serial")) "the serial-phase process" else sprintf("shard %s", label)
+  if (identical(label, "serial")) "the serial-phase process"
+  else if (identical(label, "sorted0")) "the zero-threshold process"
+  else sprintf("shard %s", label)
 }
 
 # Start one child per spec, wait for all of them, printing each child's
@@ -427,7 +453,8 @@ run_children <- function(specs, work, phase, peaks, timeout) {
     s$log <- file.path(work, paste0("shard-", s$id, ".log"))
     child_args <- c("tools/run-tests.R", "shard", "--label", s$label,
                     "--events", s$events, "--rows-dir", s$rows_dir,
-                    if (isTRUE(s$parallel)) "--parallel", s$paths)
+                    if (isTRUE(s$parallel)) "--parallel",
+                    if (isTRUE(s$zero)) "--sorted0", s$paths)
     procs[[k]] <- processx::process$new(rscript, child_args, stdout = s$log,
                                         stderr = "2>&1", supervise = TRUE)
     s$started <- Sys.time()
@@ -523,8 +550,9 @@ collect_child <- function(s) {
       } else {
         sprintf("not run: %s died (%s)", who(s$label), why)
       }
-      e <- list(file = f, shard = s$label, seconds = 0, placeholder = TRUE,
-                rows = data.frame(file = f, test = msg, status = "error", seconds = 0,
+      named <- paste0(f, s$suffix %||% "")
+      e <- list(file = named, shard = s$label, seconds = 0, placeholder = TRUE,
+                rows = data.frame(file = named, test = msg, status = "error", seconds = 0,
                                   stringsAsFactors = FALSE))
     }
     entries[[length(entries) + 1L]] <- e
@@ -545,10 +573,7 @@ collect_child <- function(s) {
 # --- main ----------------------------------------------------------------------------
 
 files <- switch(mode,
-  suite = {
-    dir <- opt[["--dir"]] %||% "tests/testthat"
-    sort_bytes(list.files(dir, pattern = "^test-.*\\.R$"))
-  },
+  suite = sort_bytes(list.files(dir, pattern = "^test-.*\\.R$")),
   file = targets,
   perf = {
     Sys.setenv(CUPLYR_PERF = "1")
@@ -567,21 +592,51 @@ if (identical(mode, "suite")) {
   timeout <- child_timeout()
 }
 
+# The zero shard's selection (#317): from the whole directory, whatever `file`
+# mode was asked to run. The lists are read before anything runs, so a bad
+# exclusion list stops the run before the first test.
+serial_list <- read_serial_list(opt[["--serial-list"]] %||% "tools/test-serial.txt")
+zero_run <- identical(mode, "suite") || (identical(mode, "file") && isTRUE(opt[["--sorted0"]]))
+zero_files <- character()
+if (zero_run && (identical(mode, "suite") || length(targets) == 0L)) {
+  exclude <- read_sorted0_exclude(opt[["--sorted0-exclude"]] %||% "tools/test-sorted0-exclude.txt")
+  all_files <- sort_bytes(list.files(dir, pattern = "^test-.*\\.R$"))
+  unknown <- setdiff(names(exclude), all_files)
+  if (length(unknown) > 0L) {
+    message("note: the zero-threshold exclusion list names files that are not in ", dir, ": ",
+            paste(unknown, collapse = ", "))
+  }
+  zero_files <- sorted0_files(dir, all_files, serial_list, exclude)
+}
+if (identical(mode, "file") && isTRUE(opt[["--sorted0"]]) && length(targets) == 0L) {
+  files <- file.path(dir, zero_files)
+}
+
 build_once()
 so_before <- so_state()
 
 if (shards == 1L) {
   # One process, every file in byte order of the name.
+  zero_all <- identical(mode, "file") && isTRUE(opt[["--sorted0"]])
+  if (zero_all) options(cuplyr.sorted_min_rows = 0)
   load_package()
   if (identical(mode, "suite")) files <- file.path(dir, files)
-  entries <- lapply(files, run_file, shard = "1")
+  entries <- lapply(files, run_file, shard = "1", suffix = if (zero_all) zero_suffix else "")
+  if (identical(mode, "suite") && length(zero_files) > 0L) {
+    # the same process, thresholds at 0 for the selection, restored after
+    old <- cuplyr:::gpu_sorted_min_rows(0L)
+    zero_entries <- tryCatch(
+      lapply(file.path(dir, zero_files), run_file, shard = "1", suffix = zero_suffix),
+      finally = cuplyr:::gpu_sorted_min_rows(old)
+    )
+    entries <- c(entries, zero_entries)
+  }
   results <- merge_entries(entries)
   results <- rbind(results, so_changed_row(so_before, "run"))
   finish(results, entries)
 }
 
 # Sharded: this process never loads the package, so it holds no GPU context.
-serial_list <- read_serial_list(opt[["--serial-list"]] %||% "tools/test-serial.txt")
 unknown <- setdiff(serial_list, files)
 if (length(unknown) > 0L) {
   message("note: the serial list names files that are not in ", dir, ": ",
@@ -599,7 +654,13 @@ shard_specs <- lapply(seq_along(plan$shards), function(k) {
   list(label = as.character(k), id = as.character(k), files = plan$shards[[k]],
        paths = file.path(dir, plan$shards[[k]]), parallel = TRUE)
 })
-cat(sprintf("suite: %d files in %d parallel shard(s)%s\n", length(files), length(shard_specs),
+if (length(zero_files) > 0L) {
+  shard_specs[[length(shard_specs) + 1L]] <- list(
+    label = "sorted0", id = "sorted0", files = zero_files, suffix = zero_suffix,
+    paths = file.path(dir, zero_files), parallel = TRUE, zero = TRUE)
+}
+cat(sprintf("suite: %d files in %d parallel shard(s)%s%s\n", length(files), length(plan$shards),
+            if (length(zero_files) > 0L) sprintf(" and %d at threshold 0 in a process of their own", length(zero_files)) else "",
             if (length(plan$serial) > 0L) sprintf(", then %d serial (one process each)", length(plan$serial)) else ""))
 
 # What the machine uses before the first child starts: the baseline the peaks

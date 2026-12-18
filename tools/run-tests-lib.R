@@ -132,6 +132,46 @@ read_serial_list <- function(path) {
   lines[nzchar(lines)]
 }
 
+# The zero shard's exclusion list (tools/test-sorted0-exclude.txt, #317): one
+# `file  # reason` per line, blank lines and lines that are only a comment
+# ignored. Returns the reasons named by file. A file with no reason is an
+# error naming every such entry (an exclusion is a decision, and says why); a
+# missing list is empty.
+read_sorted0_exclude <- function(path) {
+  empty <- stats::setNames(character(), character())
+  if (!file.exists(path)) return(empty)
+  lines <- trimws(readLines(path, warn = FALSE))
+  lines <- lines[nzchar(lines) & !startsWith(lines, "#")]
+  if (length(lines) == 0L) return(empty)
+  file <- trimws(sub("#.*$", "", lines))
+  reason <- ifelse(grepl("#", lines, fixed = TRUE), trimws(sub("^[^#]*#", "", lines)), "")
+  bad <- file[!nzchar(reason)]
+  if (length(bad) > 0L) {
+    stop(path, ": every exclusion needs a reason (`file  # reason`); none for ",
+         paste(bad, collapse = ", "), call. = FALSE)
+  }
+  stats::setNames(reason, file)
+}
+
+# The files that run a second time with every sorted-route threshold at 0
+# (#317): among `files` those whose text calls expect_same_as_dplyr() or its
+# lazy twin (found by the name, so the call may sit anywhere), plus the
+# fuzzer's file test-fuzz-dplyr.R when it is there; minus the serial-listed
+# files (they time or measure memory, which can't share the machine with the
+# shards) and the declared exclusions (`exclude`, names or a named vector).
+# In byte order of the name. Reads the files in `dir`.
+sorted0_files <- function(dir, files, serial, exclude) {
+  files <- unique(as.character(files))
+  oracle <- vapply(files, function(f) {
+    path <- file.path(dir, f)
+    file.exists(path) &&
+      any(grepl("expect_same_as_dplyr", readLines(path, warn = FALSE), fixed = TRUE))
+  }, NA)
+  pick <- files[oracle | files == "test-fuzz-dplyr.R"]
+  pick <- setdiff(pick, c(as.character(serial), if (is.null(names(exclude))) as.character(exclude) else names(exclude)))
+  sort_bytes(pick)
+}
+
 # `file<TAB>seconds` with a header row, as a named numeric vector; a missing
 # file is an empty one.
 read_durations <- function(path) {

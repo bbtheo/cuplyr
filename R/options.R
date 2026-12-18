@@ -151,6 +151,17 @@ opt_parse_flag <- function(x, env = FALSE) {
   if (isTRUE(x) || isFALSE(x)) x else cuplyr_invalid
 }
 
+# A whole number of rows, 0 or more, as a number or as the digits of an
+# environment variable (cuplyr.sorted_min_rows).
+opt_parse_rows <- function(x, env = FALSE) {
+  num <- if (is.atomic(x) && length(x) >= 1L) suppressWarnings(as.numeric(x[[1L]])) else NA_real_
+  if (is.na(num) || !is.finite(num) || num < 0 || num != floor(num) ||
+      num > .Machine$integer.max) {
+    return(cuplyr_invalid)
+  }
+  num
+}
+
 # Seconds: one positive finite number (cuplyr.install_lock_timeout).
 opt_parse_seconds <- function(x, env = FALSE) {
   if (is.numeric(x) && length(x) == 1L && is.finite(x) && x > 0) x else cuplyr_invalid
@@ -264,6 +275,13 @@ cuplyr_option_registry <- list(
     "Internal: force the slice_min()/slice_max() route (auto, topk or sort).",
     paste0("one of ", opt_quote(cuplyr_topk_paths)),
     internal = TRUE
+  ),
+  sorted_min_rows = opt_new(
+    "sorted_min_rows", NA_real_, "CUPLYR_SORTED_MIN_ROWS",
+    opt_parse_rows, opt_unset_na(blank = TRUE),
+    "Internal: row threshold of every sorted fast path (unset: each route's own; 0: every route runs). Read when the binding loads.",
+    "a whole number of rows, 0 or more",
+    internal = TRUE, default_label = "each route's own threshold"
   ),
   install_lock_timeout = opt_new(
     "install_lock_timeout", 3600, NA_character_,
@@ -533,6 +551,11 @@ opt_render <- function(x) {
 #' * `cuplyr.topk_path`: `"auto"` (the default), `"topk"` or `"sort"`; forces
 #'   the route of `slice_min()` and `slice_max()` (a top-k selection or a full
 #'   sort).
+#' * `cuplyr.sorted_min_rows` (`CUPLYR_SORTED_MIN_ROWS`): a whole number of
+#'   rows, 0 or more; sets the row threshold of every sorted fast path when the
+#'   GPU binding loads (0: each route runs whatever the size; the test suite
+#'   runs its parity tests this way). Unset (the default): each route keeps its
+#'   own threshold.
 #' * `cuplyr.check_schema_cache` (`CUPLYR_CHECK_SCHEMA_CACHE`): `TRUE` or
 #'   `FALSE` (the default); checks the cached schema of every lazy table on use
 #'   (the environment variable is `1`, `true` or `yes`).
@@ -581,12 +604,12 @@ opt_render <- function(x) {
 #' @aliases cuplyr.memory_resource cuplyr.memory_pool cuplyr.pool_initial
 #' @aliases cuplyr.release_threshold cuplyr.roll_median cuplyr.roll_path
 #' @aliases cuplyr.check_schema_cache cuplyr.parquet_pushdown cuplyr.topk_path
-#' @aliases cuplyr.install_lock_timeout
+#' @aliases cuplyr.install_lock_timeout cuplyr.sorted_min_rows
 NULL
 
 #' @rdname cuplyr-options
 #' @param internal Also list the internal switches (`cuplyr.roll_path`,
-#'   `cuplyr.topk_path`, `cuplyr.check_schema_cache`).
+#'   `cuplyr.topk_path`, `cuplyr.sorted_min_rows`, `cuplyr.check_schema_cache`).
 #' @return `cuplyr_options()` returns a data frame of class `cuplyr_options`
 #'   with one row per option and the character columns `option`, `value` (the
 #'   value cuplyr uses; `NA` for an unset one), `source` (`"option"`, `"env"`
