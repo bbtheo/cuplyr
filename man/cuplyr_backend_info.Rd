@@ -127,9 +127,12 @@ older copy on \code{LD_LIBRARY_PATH}).
 (\code{cuplyr_error_backend_cudart_conflict}): a \code{libcudart.so.13} mapped from
 outside the downloaded runtime, by another package or \code{LD_PRELOAD}.
 Restart R and load cuplyr first, or remove it from \code{LD_PRELOAD} and
-\code{LD_LIBRARY_PATH}. Only the downloaded runtime is checked: the
-conda package, a source build and a development build use the CUDA
-runtime of their own environment.
+\code{LD_LIBRARY_PATH}. When cuplyr's own load pulled the other copy in (the
+message says so), loading cuplyr first does not help: remove what leads
+the dynamic linker to it (\code{LD_PRELOAD}, \code{LD_LIBRARY_PATH} or another CUDA
+installation on the library path) and restart R. Only the downloaded
+runtime is checked: the conda package, a source build and a development
+build use the CUDA runtime of their own environment.
 }
 
 A failure that happened after a library was loaded is kept for the session,

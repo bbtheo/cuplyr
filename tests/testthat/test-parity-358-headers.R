@@ -1,20 +1,21 @@
-# Round 2 of #358/#359: the compiled-headers check of inst/COPYRIGHTS runs in the
-# release build (tools/binding/ci-build compile, then check-headers) instead of
-# being a block of commands in .github/RELEASING.md, and the loader keeps one
-# reading of the mapped files and one refusal across a namespace reload.
+# #358/#359: the compiled-headers check of inst/COPYRIGHTS runs in the release
+# build (tools/binding/ci-build compile, then check-headers) instead of being a
+# block of commands in .github/RELEASING.md, and the loader keeps one reading of
+# the mapped files and one refusal across a namespace reload.
 #
 #   - ci-build check-headers fails closed: it passes only when every .cpp has a
-#     non-empty .d file (written by the compile phase with -MD) and none lists a
-#     thrust/detail/complex/ or cudf/hashing/ header;
+#     non-empty, readable .d file (written by the compile phase with -MD) and
+#     none lists a thrust/detail/complex/ or cudf/hashing/ header;
 #   - the compile phase turns -MD on through the user Makevars R reads, whether
-#     or not R has a C++20 compiler of its own recorded;
+#     or not R has a C++20 compiler of its own recorded, and runs the make that
+#     MAKE names (here a stand-in that builds nothing);
 #   - the workflow runs the check right after compiling and before packing;
 #   - the maps of the process are parsed once (cuplyr_mapped_files()) for the
 #     libcudf and libcudart checks;
 #   - a libcudart the binding's own load pulled in stays refused when the
 #     namespace is loaded again in the same process, and a copy that another
 #     package maps after cuplyr loaded cleanly is no refusal;
-#   - the pin, RELEASING.md and check-rows messages named in the review.
+#   - the Rcpp pin and check-rows messages, and the RELEASING.md text about them.
 #
 # No GPU, no network; source checkout only for the tools/ and .github/ tests.
 # Everything is written under temporary directories.
@@ -174,6 +175,20 @@ test_that("check-headers fails closed: no .d file, a missing or empty one, no so
   expect_match(res$stderr, "nope", fixed = TRUE)
 })
 
+test_that("check-headers fails as not checked on a header list it cannot read", {
+  skip_if(identical(unname(Sys.info()[["effective_user"]]), "root"), "root reads any file")
+  dir <- p358h_src_dir(list(a = p358h_dep_text("a", p358h_ok_headers),
+                            locked = p358h_dep_text("locked", p358h_ok_headers)))
+  Sys.chmod(file.path(dir, "locked.d"), "000")
+  withr::defer(Sys.chmod(file.path(dir, "locked.d"), "644"))
+  skip_if(file.access(file.path(dir, "locked.d"), 4L) == 0L, "the file is still readable")
+  res <- p358h_check_headers(dir)
+  expect_false(res$status == 0L)
+  expect_match(res$stderr, "locked.d", fixed = TRUE)
+  expect_match(res$stderr, "not checked", ignore.case = TRUE)
+  expect_false(grepl("sources read no", res$stdout, fixed = TRUE))
+})
+
 test_that("ci-build knows the check-headers phase and lists it in its usage", {
   txt <- p358h_text("tools", "binding", "ci-build")
   expect_match(txt, "check-headers", fixed = TRUE)
@@ -185,27 +200,43 @@ test_that("ci-build knows the check-headers phase and lists it in its usage", {
 
 # --- the compile phase writes the dependency files -----------------------------------------------
 
-# Run the compile phase with stand-ins first on the PATH: `make` records the
-# R_MAKEVARS_USER it was given (and prints the file) and builds nothing; `R`
-# answers `R CMD config CXX20` with `cxx20` ("" = this R records no C++20
-# compiler). Returns the result, the user Makevars it made, and the OUT dir.
+# Run the compile phase with stand-ins: `make` (named by MAKE, not on the PATH)
+# records the R_MAKEVARS_USER it was given and builds nothing; `R`, first on the
+# PATH, answers `R CMD config CXX20` with `cxx20` ("" = this R records no C++20
+# compiler). Another `make` first on the PATH stands for the make of a
+# gcc-toolset the phase puts in front of the PATH: it builds nothing either and
+# only records that it ran. Returns the result, the user Makevars it made, what
+# the stand-in make was given, and whether the other make ran.
 p358h_compile <- function(cxx20, env = parent.frame()) {
   p358h_skip_unless(c("bash", "sed", "g++"))
   dir <- withr::local_tempdir("p358h-compile-", .local_envir = env)
   bin <- file.path(dir, "bin")
+  stub <- file.path(dir, "stub")
   out <- file.path(dir, "out")
   dir.create(bin)
+  dir.create(stub)
   writeLines(c("#!/bin/sh", sprintf("echo %s", shQuote(cxx20))), file.path(bin, "R"))
+  writeLines(c("#!/bin/sh", sprintf("touch %s", shQuote(file.path(dir, "path-make.ran"))), "exit 1"),
+             file.path(bin, "make"))
   writeLines(c("#!/bin/sh",
                sprintf("echo \"R_MAKEVARS_USER=$R_MAKEVARS_USER\" > %s", shQuote(file.path(dir, "make.env"))),
                "exit 0"),
-             file.path(bin, "make"))
-  Sys.chmod(file.path(bin, c("R", "make")), "755")
+             file.path(stub, "make"))
+  Sys.chmod(c(file.path(bin, c("R", "make")), file.path(stub, "make")), "755")
   res <- p358h_run("ci-build", "compile", path = bin,
-                   env = c(paste0("OUT=", shQuote(out)), paste0("DEPS=", shQuote(file.path(dir, "deps")))))
+                   env = c(paste0("OUT=", shQuote(out)), paste0("DEPS=", shQuote(file.path(dir, "deps"))),
+                           paste0("MAKE=", shQuote(file.path(stub, "make")))))
   list(res = res, makevars = file.path(out, "Makevars.user"),
-       made_with = if (file.exists(file.path(dir, "make.env"))) readLines(file.path(dir, "make.env")) else NA_character_)
+       made_with = if (file.exists(file.path(dir, "make.env"))) readLines(file.path(dir, "make.env")) else NA_character_,
+       path_make_ran = file.exists(file.path(dir, "path-make.ran")))
 }
+
+test_that("the compile phase runs the make MAKE names, not a make earlier on the PATH", {
+  got <- p358h_compile("g++ -std=gnu++20")
+  expect_false(got$path_make_ran)
+  expect_false(is.na(got$made_with[[1L]]))
+  expect_match(p358h_text("tools", "binding", "ci-build"), "MAKE", fixed = TRUE)
+})
 
 test_that("the compile phase adds -MD to C++20 compiles whether or not R records a C++20 compiler", {
   for (cxx20 in c("g++ -std=gnu++20", "")) {

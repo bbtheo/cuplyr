@@ -376,7 +376,8 @@ cuda_toolkit_result <- function(nvcc, required = "12.2") {
 # so once the package DLL is loaded this is the library cuplyr really uses).
 # NA_character_ when none is mapped or the maps file can't be read. `mapped`:
 # the mapped files when the caller has read them (cuplyr_mapped_files(), R/binding.R).
-loaded_libcudf_path <- function(maps_file = "/proc/self/maps", mapped = cuplyr_mapped_files(maps_file)) {
+loaded_libcudf_path <- function(maps_file = "/proc/self/maps",
+                                mapped = cuplyr_mapped_files(maps_file)) {
   hits <- mapped[grepl("/libcudf\\.so(\\.[0-9]+)*$", mapped, useBytes = TRUE)]
   if (length(hits) == 0) NA_character_ else hits[1]
 }

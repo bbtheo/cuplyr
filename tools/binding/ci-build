@@ -18,7 +18,8 @@
 #   check-headers the headers of that build (inst/binding/src/*.d) must include
 #                 no thrust/detail/complex/ and no cudf/hashing/ header: the
 #                 ones whose licences inst/COPYRIGHTS says the binding does not
-#                 compile. Stops when a source has no .d file (nothing checked).
+#                 compile. Stops when a source has no .d file, or one it cannot
+#                 read (nothing checked).
 #   pack          copy cuplyr.so to a scratch directory (inst/binding/ and its
 #                 hash stay as they were), strip debug info, set RPATH $ORIGIN,
 #                 check-elf (libcudart.so.13 must be among the NEEDED entries),
@@ -40,6 +41,8 @@
 #   URL_BASE     the release download URL the row's url starts with (pack)
 #   JOBS         parallel compiles           (default 4: the TUs that include
 #                libcudf headers take about 3 GB each)
+#   MAKE         the make the compile phase runs (default make, looked up on the
+#                PATH after the gcc-toolset directory was put in front of it)
 #
 # `pack` leaves in $OUT/artifact/ what the workflow uploads: the zip, binding.tsv
 # (the row, no header) and binding.dcf, and in $OUT/stub/ libcuda.so.1.
@@ -54,6 +57,7 @@ WHEELS="${WHEELS:-/opt/cuplyr/wheels}"
 OUT="${OUT:-/opt/cuplyr/out}"
 RPKGS="${RPKGS:-$OUT/rpkgs}"
 JOBS="${JOBS:-4}"
+MAKE="${MAKE:-make}"
 RCPP_PINS="${RCPP_PINS:-tools/binding/rcpp.sha256}"
 BINDING_SRC="${BINDING_SRC:-inst/binding/src}"
 
@@ -141,7 +145,7 @@ MK
     g++ --version | head -n 1
     export CUPLYR_WHEEL_PREFIX="$DEPS"
     export MAKEFLAGS="-j$JOBS"
-    make -C inst/binding
+    "$MAKE" -C inst/binding
     ls -l inst/binding/cuplyr.so
 }
 
@@ -149,16 +153,19 @@ MK
 # two sets of headers inst/COPYRIGHTS says the binding does not compile:
 # thrust::complex's (the FreeBSD and SunPro notices) and libcudf's hashing
 # headers (the xxHash and boost snippets). A source with no .d file means the
-# build did not run with -MD and nothing was checked: that stops the build too.
+# build did not run with -MD and nothing was checked: that stops the build too,
+# as does a .d file grep cannot read (exit 2; 1 is only "no hit").
 phase_check_headers() {
-    local cpp dep n=0 hits found=""
+    local cpp dep n=0 lines hits found=""
     [ -d "$BINDING_SRC" ] || die "check-headers: not checked: $BINDING_SRC is not a directory; run the compile phase first"
     for cpp in "$BINDING_SRC"/*.cpp; do
         [ -f "$cpp" ] || continue
         dep="${cpp%.cpp}.d"
         [ -s "$dep" ] || die "check-headers: not checked: $dep is missing or empty (the compile phase writes it, with -MD)"
         n=$((n + 1))
-        hits="$(grep -oE '[^[:space:]]*(thrust/detail/complex/|cudf/hashing/)[^[:space:]]*' "$dep" | sort -u || true)"
+        lines="$(grep -oE '[^[:space:]]*(thrust/detail/complex/|cudf/hashing/)[^[:space:]]*' "$dep")" \
+            || [ $? -eq 1 ] || die "check-headers: not checked: $dep could not be read"
+        hits="$(printf '%s' "$lines" | sort -u)"
         [ -z "$hits" ] || found="$found$(printf '%s\n' "$hits" | sed "s|^|  $(basename "$cpp") reads |")"$'\n'
     done
     [ "$n" -gt 0 ] || die "check-headers: not checked: no .cpp file in $BINDING_SRC"

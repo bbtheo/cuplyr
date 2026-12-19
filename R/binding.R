@@ -440,38 +440,35 @@ cuplyr_cudart_conflict <- function(res, mapped = cuplyr_mapped_files(), after_lo
   }
   if (after_load) {
     return(paste0(
-      "loading cuplyr's GPU binding mapped another CUDA runtime into this R process (", other[[1L]],
-      "); the binding needs its own, ", own, ". Two copies of libcudart in a process are not ",
-      "supported. cuplyr's own load pulled it in, so loading cuplyr first does not help: find what ",
-      "leads the dynamic linker to it (LD_PRELOAD, LD_LIBRARY_PATH, or the directory of another ",
-      "CUDA installation on the library path) and remove that."
+      "loading cuplyr's GPU binding mapped another CUDA runtime into this R process (",
+      other[[1L]], "); the binding needs its own, ", own, ". Two copies of libcudart in a ",
+      "process are not supported. cuplyr's own load pulled it in, so loading cuplyr first does ",
+      "not help: find what leads the dynamic linker to it (LD_PRELOAD, LD_LIBRARY_PATH, or the ",
+      "directory of another CUDA installation on the library path) and remove that."
     ))
   }
   paste0(
-    "another CUDA runtime is already loaded in this R process (", other[[1L]], "), and cuplyr's GPU ",
-    "binding needs its own, ", own, ". Two copies of libcudart in a process are not ",
-    "supported. Restart R and load cuplyr (any GPU call, or has_gpu()) before the package ",
-    "that loads the other CUDA runtime, or remove it from LD_PRELOAD and LD_LIBRARY_PATH."
+    "another CUDA runtime is already loaded in this R process (", other[[1L]],
+    "), and cuplyr's GPU binding needs its own, ", own, ". Two copies of libcudart in a ",
+    "process are not supported. Restart R and load cuplyr (any GPU call, or has_gpu()) before ",
+    "the package that loads the other CUDA runtime, or remove it from LD_PRELOAD and ",
+    "LD_LIBRARY_PATH."
   )
 }
 
 # The refusal of a binding bound to another libcudart outlives the namespace (see
-# the top of this file): the option holds the DLL's path and the error. Like
-# cuplyr.gpu_available it is load state that has to outlive the namespace, not
-# an option a user sets, so it is not in the option registry (and is read by a
-# variable name, which the scan for registered options in the tests skips).
-cuplyr_refusal_option <- "cuplyr.binding_refusal"
-
+# the top of this file): the option cuplyr.binding_refusal holds the DLL's path
+# and the error. Like cuplyr.gpu_available it is load state that has to outlive
+# the namespace, not an option a user sets, so it is not in the option registry
+# (the diagnostics test's scan of option reads excludes both by name).
 cuplyr_record_refusal <- function(path, class, message) {
   rec <- list(path = normalizePath(path, mustWork = FALSE), class = class, message = message)
-  opt <- list(rec)
-  names(opt) <- cuplyr_refusal_option
-  do.call(options, opt)
+  options(cuplyr.binding_refusal = rec)
 }
 
 # The recorded refusal when `path` is the DLL it was recorded for, else NULL.
 cuplyr_recorded_refusal <- function(path) {
-  rec <- getOption(cuplyr_refusal_option)
+  rec <- getOption("cuplyr.binding_refusal")
   if (is.list(rec) && identical(rec$path, normalizePath(path, mustWork = FALSE))) rec else NULL
 }
 

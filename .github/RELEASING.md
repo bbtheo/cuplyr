@@ -374,9 +374,8 @@ commits, so they still show what `main` changed after the publish job). (2)
 (it prints what) and left the file as it was, so the first diff is empty (the
 second diff and the log still show what `main` changed after the publish job):
 fix the file on `main` first, then start again from the top. When nothing
-printed MERGE FAILED, the commands show what
-the merge changes and what `main` did to the file after the publish job cut the
-bot's branch from it.
+printed MERGE FAILED, the commands show what the merge changes and what `main`
+did to the file after the publish job cut the bot's branch from it.
 
 The first diff adds the release's rows, and removes only the rows that
 `merge-rows` drops: a row of another binding source, a row of the release's
@@ -533,11 +532,14 @@ third deletes the tag in your clone. If the job could not open the pull request
   source leaves a `src/*.d` list of the headers it read, and the next step,
   "Check the headers the binding compiled" (`tools/binding/ci-build
   check-headers`), stops the build when a source has no list or a list holds a
-  `thrust/detail/complex/` or `cudf/hashing/` header. It names the sources and
-  headers. When it fails, the claim no longer holds (the wheel lock or the
-  binding sources moved): add the licences of those headers to the licence
-  list of `inst/COPYRIGHTS` and change that paragraph, add their texts to
-  `tools/binding/licenses/` (what `pack-binding` copies into the zip's
+  `thrust/detail/complex/` or `cudf/hashing/` header. Its message says which.
+  When it says "not checked" (a source has no list, or a list could not be
+  read), nothing was checked and the build needs fixing: the compile step
+  must pass `-MD` to every compile and leave the lists in `inst/binding/src/`.
+  When it names sources and headers, the claim no longer holds (the wheel lock
+  or the binding sources moved): add the licences of those headers to the
+  licence list of `inst/COPYRIGHTS` and change that paragraph, add their texts
+  to `tools/binding/licenses/` (what `pack-binding` copies into the zip's
   `THIRD-PARTY-LICENSES.txt`) if they are not there, and run the build again.
 - **RAPIDS and CUDA wheels**: `tools/binding/lock-wheels` writes
   `inst/runtime/linux-x86_64.tsv`; the bindings are compiled against the
