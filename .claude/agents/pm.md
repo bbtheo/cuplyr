@@ -267,9 +267,16 @@ Never weaken a test just to let the implementation pass.
    `tools/suite-known-skips.tsv` with a reason (`file<TAB>test<TAB>reason`), which
    the pull request's diff shows. Renaming or deleting tests in the file you
    changed needs nothing: the gate reclassifies them and lists them in its
-   summary. A `perf: FAIL` naming a baseline id that your change renamed or
-   removed needs nothing either when you changed `test-perf-regression.R`: the
-   gate retires the id.
+   summary. A benchmark your change renamed or removed from
+   `test-perf-regression.R` needs nothing either: the gate prints
+   `perf: PASS (N baseline id(s) retired: ...)` and the entries leave the
+   baseline after the merge. Check that the retired list is exactly what the
+   diff removed. A baseline id whose benchmark is still in the file but did
+   not run (an `if` around it, a skip) fails as `perf: FAIL (... still defined
+   in tests/testthat/test-perf-regression.R but did not run ...)`: make it run.
+   `tools/perf` on a branch behind `origin/main` lists the benchmarks `main`
+   added since as "added on main after this branch"; merging `origin/main`
+   runs them.
 
 Your final message:
 
