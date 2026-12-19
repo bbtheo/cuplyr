@@ -74,7 +74,12 @@ them and opens a pull request that adds the rows to
    (`inst/binding-source.sha256`) and the zips are built against the wheels
    the tagged commit locks, so the tagged commit must hold the same binding
    source and the same runtime lock as `main` does when the rows are merged;
-   the publish job stops otherwise.
+   the publish job stops otherwise. The sources of the zip's
+   `THIRD-PARTY-LICENSES.txt` (`LICENSE.md`, `inst/COPYRIGHTS`,
+   `tools/binding/licenses/`) are outside `inst/binding/`: a change to them
+   alone moves neither the source hash nor the rows' STALE check of step 6,
+   and the published zips keep the old notices. A fix to a notice reaches the
+   zips only through a binding release cut for it.
 2. Tag the commit and push the tag (a plain `git tag` from a clone of the
    repository; the workflow runs on the tag's commit):
 
