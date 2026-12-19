@@ -51,6 +51,7 @@ for m in $minors; do [[ "$m" =~ ^[0-9]+\.[0-9]+$ ]] || die "--minors must list R
 [[ "$src" =~ ^[0-9a-f]{64}$ ]] || die "--source-sha256 must be 64 lower-case hex digits"
 [[ "$rid" =~ ^[0-9a-f]{16}$ ]] || die "--runtime-id must be 16 lower-case hex digits (tools/binding/runtime-id)"
 [ -n "$dir" ] && [ -d "$dir" ] || die "--artifacts must name a directory"
+[ -r "$dir" ] && [ -x "$dir" ] || die "cannot read --artifacts $dir (the directory itself)"
 for tool in sha256sum unzip; do command -v "$tool" >/dev/null || die "$tool is required"; done
 
 problems=()

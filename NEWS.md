@@ -3,9 +3,8 @@
 * Loading the downloaded GPU binding in an R process that already holds another
   `libcudart.so.13` (loaded by reticulate and a CUDA Python library, a conda
   runtime or `LD_PRELOAD`) now stops with the error
-  `cuplyr_error_backend_cudart_conflict`, which names the file and says to load
-  cuplyr first. Before, the binding silently used that copy instead of the one
-  `cuplyr_install()` downloaded (#358).
+  `cuplyr_error_backend_cudart_conflict`, which names the file and says what
+  to do (#358).
 
 * `cuplyr_options()` lists a new internal switch, `cuplyr.sorted_min_rows`
   (`CUPLYR_SORTED_MIN_ROWS`), the row threshold of every sorted fast path, read

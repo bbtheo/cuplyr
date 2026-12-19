@@ -135,6 +135,11 @@ jobs:
       - name: Compile the binding
         run: tools/binding/ci-build compile
 
+      # inst/COPYRIGHTS says which headers the binding does not compile; the
+      # compile step's dependency files show it
+      - name: Check the headers the binding compiled
+        run: tools/binding/ci-build check-headers
+
       - name: Check, pack and describe the binding
         env:
           URL_BASE: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_type == 'tag' && github.ref_name || 'binding-unreleased' }}
