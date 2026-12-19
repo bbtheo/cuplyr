@@ -500,14 +500,23 @@ warn_join_cross_by <- function(user_env) {
 #' Built from `vctrs::vec_ptype_full()` on a zero-length prototype so labels
 #' (including the levels hash in `<factor<4d52a>>`) match dplyr's exactly.
 #' `tz` is a POSIXct key's zone (`""` is local time, as vctrs labels it).
+#'
+#' The hash covers the levels as stored: `tbl_gpu()` converts them to UTF-8
+#' (R/tbl-gpu.R), so levels marked "unknown" or latin1 in the source factor
+#' hash differently from dplyr's label of the original column.
 #' @keywords internal
 join_key_type_label <- function(type, levels = NULL, tz = "UTC") {
   if (identical(type, "INT64")) {
     return("integer64")  # vctrs' label for bit64::integer64()
   }
+  ordered <- isTRUE(attr(levels, "ordered"))
   proto <- switch(type,
-    DICTIONARY32 = factor(character(), levels = levels,
-                          ordered = isTRUE(attr(levels, "ordered"))),
+    # not factor(): it drops an NA level and stops on duplicated levels, which
+    # vctrs keeps (and hashes) in the label
+    DICTIONARY32 = structure(
+      integer(), levels = as.character(levels),
+      class = if (ordered) c("ordered", "factor") else "factor"
+    ),
     BOOL8 = logical(),
     INT32 = integer(),
     FLOAT64 = double(),

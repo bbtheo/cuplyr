@@ -4,7 +4,10 @@
 \alias{resolve_set_op_other_side}
 \title{Resolve \code{y} for a set operation: must be a \code{tbl_gpu} or a \code{data.frame}}
 \usage{
-resolve_set_op_other_side(y)
+resolve_set_op_other_side(y, call = rlang::caller_env())
+}
+\arguments{
+\item{call}{The frame of the set-operation method (its caller by default)}
 }
 \description{
 Unlike the join verbs, dplyr's own set-op generics have no \verb{copy=}

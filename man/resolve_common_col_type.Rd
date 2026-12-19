@@ -41,8 +41,7 @@ Four cases, all pinned via oracle-verified \code{dplyr}/\code{vctrs} behavior:
 \itemize{
 \item Both factor (\code{DICTIONARY32}): union of both level sets (or a
 no-op if identical) -- \code{vctrs::vec_c(factor, factor)}'s contract.
-Two ordered factors with different levels have no common type
-(\verb{$ok = FALSE}).
+A plain factor next to an ordered one has no common type (\verb{$ok = FALSE}), and two ordered factors need identical levels.
 \item Exactly one factor, the other \code{STRING}: decodes to \code{STRING}
 (dplyr's factor + character -> character contract). Exactly one
 factor, the other anything else (numeric, timestamp, ...): a hard
@@ -53,7 +52,7 @@ this too.
 that INT64 (integer64) and FLOAT64 have no common type) or
 both in the timestamp ladder (\verb{TIMESTAMP_DAYS < ... < TIMESTAMP_NANOSECONDS}): promotes to the wider member. The timestamp
 cast (Date <-> POSIXct, etc.) is native (\code{gpu_cast_column()},
-\code{src/ops_bind.cpp}, handles the TIMESTAMP_* targets), so this ladder
+\code{inst/binding/src/ops_bind.cpp}, handles the TIMESTAMP_* targets), so this ladder
 is native for both callers. As in vctrs, a \code{Date} outside
 0000-01-01..9999-12-31 becomes \code{NA} in the \code{POSIXct}, with no warning.
 \item Anything else (e.g. numeric vs. character, factor vs. numeric,

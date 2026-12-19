@@ -853,6 +853,64 @@ fi
 
 # Generate Makevars from template
 resolve_rcpp_include
+
+# Every path below goes unquoted into the sed replacements and into
+# src/Makevars, where & | \ newline (sed), # $ (make), a space (word splitting)
+# and , : (linker -Wl, and rpath lists) mean something else. So refuse, before
+# anything is written, a path with an ASCII character outside a safe set. Bytes
+# >= 0x80 are fine (a home directory with accented letters works with make, sh
+# and the linker), so tr runs in the C locale and lets them through.
+makevars_bad_chars() {
+    local rest c i bad=""
+    rest="$(printf '%s' "$1" | LC_ALL=C tr -d 'A-Za-z0-9._/+@~\200-\377-'; printf x)"
+    rest="${rest%x}"
+    for ((i = 0; i < ${#rest}; i++)); do
+        c="${rest:i:1}"
+        case "$c" in
+            ' ') c="space" ;;
+            $'\t') c="tab" ;;
+            $'\n') c="newline" ;;
+        esac
+        case " $bad " in *" $c "*) ;; *) bad="${bad:+$bad }$c" ;; esac
+    done
+    printf '%s' "$bad"
+}
+# makevars_check WHAT VALUE [PATH]: stops, naming WHAT, when VALUE has such a
+# character; PATH (default VALUE) is what the message shows.
+makevars_check() {
+    local bad
+    bad="$(makevars_bad_chars "$2")"
+    [ -z "$bad" ] && return 0
+    {
+        echo "ERROR: $1 has characters configure cannot write into src/Makevars: $bad"
+        echo "       Path: $(printf '%q' "${3:-$2}")"
+        echo "       Use a path with only letters, digits and . _ / + - @ ~ (a symlink to it will do"
+        echo "       for a direct configure run), or move the installation to such a path."
+    } >&2
+    exit 1
+}
+libcudf_what="the libcudf prefix (CUDF_HOME / CONDA_PREFIX)"
+makevars_check "$libcudf_what" "$CUDF_INCLUDE" "$CUDF_PREFIX"
+makevars_check "$libcudf_what" "$CUDF_LIB"
+makevars_check "$libcudf_what" "$RMM_INCLUDE"
+makevars_check "$libcudf_what" "$CCCL_INCLUDE"
+# RAPIDS_DEP_LIBS is link flags around the library paths: check the paths
+for dep_lib in $RAPIDS_DEP_LIBS; do
+    case "$dep_lib" in -*) ;; *) makevars_check "$libcudf_what" "$dep_lib" ;; esac
+done
+if [ -n "$CONDA_PREFIX" ] && [ -d "$CONDA_PREFIX/lib" ]; then
+    makevars_check "CONDA_PREFIX (its lib/ goes on the runtime path)" "$CONDA_PREFIX/lib"
+fi
+makevars_check "$libcudf_what" "${RAPIDS_RPATHS//:/}" "$RAPIDS_RPATHS"
+for cuda_value in "$CUDA_HOME" "$CUDA_INCLUDE"; do
+    makevars_check "the CUDA toolkit (CUDA_HOME)" "$cuda_value"
+done
+# found by ldconfig or in the toolkit, not named by the user
+makevars_check "the CUDA driver library directory" "$CUDA_DRIVER_LIB"
+makevars_check "the CUDA driver library directory" "$CUDA_DRIVER_RPATH"
+makevars_check "the CUDA runtime library directory (libcudart)" "$CUDA_RUNTIME_LIB"
+makevars_check "Rcpp's include directory (RCPP_INCLUDE)" "$RCPP_INCLUDE"
+
 sed "${LINK_CUDA_EXPR[@]}" "${LINK_DEPS_EXPR[@]}" \
     -e "s|@CUDA_HOME@|$CUDA_HOME|g" \
     -e "s|@CUDA_INCLUDE@|$CUDA_INCLUDE|g" \

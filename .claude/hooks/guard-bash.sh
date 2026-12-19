@@ -34,12 +34,12 @@ if grep -q 'perf-ratchet' <<<"$cmd" && grep -q 'perf_baseline\.json' <<<"$cmd"; 
 fi
 # Reading a baseline is fine (cat, awk 'NR>1', diff ...); writing it is not:
 # a redirect into it, or a file-writing command on the same line.
-bl='(perf_baseline\.json|conformance_baseline\.tsv)'
+bl='(perf_baseline\.json|conformance_baseline\.tsv|suite_baseline\.(tsv|commit))'
 if grep -Eq "$bl" <<<"$cmd" &&
    { grep -Eq ">>?[[:space:]]*[^[:space:]&|;]*$bl" <<<"$cmd" ||
      grep -Eq 'sed[[:space:]]+-i|(^|[[:space:];&|(])(cp|mv|rm|tee|truncate|dd|ln)[[:space:]]' <<<"$cmd" ||
      grep -Eq "(write|saveRDS|writeLines|write_tsv|fwrite|open\([^)]*['\"][wa])" <<<"$cmd"; }; then
-  deny "the perf and conformance baselines are not writable by agents. tools/merge-queue ratchets both after a passing gate; raising a perf entry is Theo's (tools/perf-baseline-set)."
+  deny "the perf and conformance baselines and the suite record are not writable by agents. tools/merge-queue ratchets them after a passing gate; raising a perf entry is Theo's (tools/perf-baseline-set)."
 fi
 # Pushing: only a feature branch, by name, to origin, and never forced:
 #   git [-C <dir>] push [-u|--set-upstream|-q|--quiet] origin feat/<name>
