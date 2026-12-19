@@ -7,10 +7,17 @@
 # Passes only if ALL of:
 #   0. tools/check-deprecations: a fresh build with calls to any deprecated
 #      declaration as errors compiles (CPU-only, runs first)
-#   1. the testthat suite has no fail/error
+#   1. the testthat suite has no fail/error, and no test that passed in the
+#      suite record (scratchpad/parity/suite_baseline.tsv, written by
+#      tools/merge-queue after a merged gate) has started to skip or vanished
+#      (tools/suite-gate.R; its first recording is CUPLYR_SUITE_RECORD_INIT=1,
+#      see tools/merge-queue). The `sorted0 route hits:` line of the suite log
+#      is copied into the summary.
 #   2. the perf gate passes against the main checkout's perf_baseline.json
 #      (each benchmark's calibrated median goes to $out/perf_observations.tsv,
-#      which tools/merge-queue hands to tools/perf-ratchet after the merge)
+#      which tools/merge-queue hands to tools/perf-ratchet after the merge), and
+#      every id the baseline holds has a `pass` row `perf: <id>` in perf.tsv
+#      (tools/perf-gate.R): no baseline, or a benchmark that skipped, is a FAIL
 #   3. no dplyr conformance test that passes in conformance_baseline.tsv
 #      regresses (strict per-test check, tools/conformance-gate.R; the rules
 #      are conformance_gate_check() in tools/conformance-lib.R):
@@ -57,11 +64,37 @@ else
   echo "suite: FAIL" >> "$summary"; ok=0
 fi
 grep -E '^RESULT:' "$out/suite.log" >> "$summary" || true
+# The zero shard's route hits (#317): a route it no longer reaches shows here.
+grep -E '^sorted0 route hits:' "$out/suite.log" >> "$summary" || true
 
-if CUPLYR_PERF_BASELINE="$CUPLYR_MAIN/scratchpad/perf_baseline.json" \
+# The suite record: a test that passed on main must still pass (or be accounted
+# for). Exit 0 = PASS, 3 = FAIL (its lines say why), anything else = script error.
+rc=0
+Rscript tools/suite-gate.R --record "$CUPLYR_PARITY_DIR/suite_baseline.tsv" --new "$out/suite.tsv" \
+  --out "$out" --base-ref "$CUPLYR_TRUNK" --known tools/suite-known-skips.tsv \
+  > "$out/suite_gate.log" 2>&1 || rc=$?
+grep -E '^suite record: ' "$out/suite_gate.log" >> "$summary" || true
+if [[ $rc -eq 3 ]]; then
+  ok=0
+elif [[ $rc -ne 0 ]]; then
+  echo "suite record: FAIL (gate script error, exit $rc; see suite_gate.log)" >> "$summary"; ok=0
+fi
+
+perf_baseline="$CUPLYR_MAIN/scratchpad/perf_baseline.json"
+if CUPLYR_PERF_BASELINE="$perf_baseline" \
    CUPLYR_PERF_OBSERVATIONS="$out/perf_observations.tsv" \
    Rscript tools/run-tests.R perf --out "$out/perf.tsv" > "$out/perf.log" 2>&1; then
-  echo "perf: PASS" >> "$summary"
+  # The run passing is not enough: every id the baseline holds needs a `pass`
+  # row (a usable baseline, no skipped or vanished benchmark). Exit 0 = PASS.
+  rc=0
+  Rscript tools/perf-gate.R --baseline "$perf_baseline" --perf "$out/perf.tsv" \
+    > "$out/perf_gate.log" 2>&1 || rc=$?
+  grep -E '^perf: ' "$out/perf_gate.log" >> "$summary" || true
+  if [[ $rc -ne 0 ]]; then
+    ok=0
+    grep -qE '^perf: FAIL' "$out/perf_gate.log" ||
+      echo "perf: FAIL (gate script error, exit $rc; see perf_gate.log)" >> "$summary"
+  fi
 else
   echo "perf: FAIL" >> "$summary"; ok=0
 fi

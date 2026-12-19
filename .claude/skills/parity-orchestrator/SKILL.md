@@ -41,6 +41,7 @@ dead for three hours after a reply turn.
 - `P/features/<NAME>.protected`, `<NAME>.commit.txt`: written by the PM, read by `tools/merge-queue`
 - `P/gates/<NAME>-<ts>/`: merge gate artifacts (`summary.txt` first)
 - `P/conformance_baseline.tsv`: the ratcheted per-test baseline
+- `P/suite_baseline.tsv`: the per-test record of the testthat suite (file, test, status), written by `tools/merge-queue` after a merged gate; `tools/suite-gate.R` fails a gate where a test that passed in it now skips or is gone (accepted by `tools/suite-known-skips.tsv`, or reclassified when the pull request changes that test file). **First recording**: until the record exists a gate fails on "no suite record", so export `CUPLYR_SUITE_RECORD_INIT=1` for the queue run of the pull request that introduced `tools/suite-gate.R` (merged by the old queue script, which writes no record) AND for the next one; that second merge creates the record. Don't set it afterwards. Never write the file by hand.
 - `/home/theo/cuplr/scratchpad/perf_baseline.json` (the main checkout's `scratchpad/`, not `P/`): the perf baseline; `tools/merge-queue` ratchets it after a passing gate (gate dir: `perf_observations.tsv`, `perf_ratchet.txt`)
 - `.git/cuplyr-locks/stats.tsv`: GPU lock log (start, label, worktree, wait_s, hold_s, exit)
 
@@ -218,8 +219,9 @@ squash-merges the pull request and fast-forwards the local `main`. On exit:
 | 1 | gate failed | Read `summary.txt`. If **only perf** failed: run `WAITING`, issue `tbd` with the ratios, push-notify (perf decisions are Theo's). Otherwise SendMessage the PM with the summary and the paths of the failing logs; run `RUNNING`, issue back to In progress. Not a review round. |
 | 3 | merge conflict | SendMessage the PM to merge `origin/main` into its branch, re-verify and push; run `RUNNING`, issue back to In progress. |
 | 4 | protected tests changed | SendMessage the PM: the acceptance tests changed after its recorded SHA; it must re-commit and update `.protected` or revert. |
-| 6 | merged, perf ratchet failed | Main is merged and the perf baseline is unchanged. Treat the feature as merged (as in exit 0), read the error in the merge output, and push-notify Theo. Don't re-run the merge. |
+| 6 | merged, a ratchet failed | Main is merged and the perf baseline or the suite record (`P/suite_baseline.tsv`) is unchanged. Treat the feature as merged (as in exit 0), read the error in the merge output, and push-notify Theo. Don't re-run the merge. |
 | 7 | gate passed, GitHub refused the merge | Main is unchanged. Read the error (a ruleset, a conflict that appeared on GitHub, the head moved). If the head moved or there is a conflict, treat it as exit 3. Otherwise push-notify Theo. Don't retry in a loop. |
+| 9 | gate passed, a check on the head failed or is pending | Main is unchanged and the `gpu-gate` status is `failure` or `pending`, never `success`. `tools/ci-checks` (its names are in the output and in the pull request comment) looks at the head commit's other checks (R-CMD-check ...) and waits for pending ones, `CUPLYR_CI_WAIT_SECONDS` (default 1800). A failed check: SendMessage the PM to fix it (not a review round), run `RUNNING`, issue back to In progress. Still pending: re-run the queue once it is done. An accepted known failure goes in `tools/ci-known-failures.tsv` with a reason, by a pull request, never by hand. |
 | 8 | merged, tree differs from the gated candidate | The pull request is merged, but `main` got something the gate didn't test (another merge landed in between, or the local `main` couldn't fast-forward). Treat the feature as merged (as in exit 0), don't ratchet anything by hand, and push-notify Theo with both SHAs. |
 | 2, 5 | setup / empty | Investigate yourself; fix `P/state.md` or the feature files; don't bother the PM unless it's theirs. `no open pull request` or `is a draft` means the PM skipped its last step (open the pull request, or `gh pr ready`): SendMessage it. |
 
@@ -287,7 +289,7 @@ To dispatch:
 
 Push-notify Theo (load the PushNotification tool via ToolSearch) only for:
 a feature failing its second attempt, a perf decision, preconditions
-failing, perf ratchet failed (merge-queue exit 6), merge-queue exits 7 and 8,
+failing, a ratchet failed (merge-queue exit 6), merge-queue exits 7 and 8,
 new issues from other people, and the final summary. Everything else goes in
 `P/log.md` only.
 

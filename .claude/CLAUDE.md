@@ -76,9 +76,10 @@ work around a block; if a rule stops legitimate work, say so in your report.
 5. **Test-first bugfixes.** Add a failing test that reproduces the bug before
    the fix. If it passes unexpectedly, the bug isn't understood yet.
 6. **Baselines move only through the merge queue or Theo.** Agents never
-   write `scratchpad/perf_baseline.json` or `conformance_baseline.tsv`, or
-   set `CUPLYR_PERF_RECORD`. After a fully passing gate, `tools/merge-queue`
-   ratchets both: the conformance baseline takes new passes, and the perf
+   write `scratchpad/perf_baseline.json`, `conformance_baseline.tsv` or
+   `suite_baseline.tsv`, or set `CUPLYR_PERF_RECORD`. After a fully passing
+   gate, `tools/merge-queue` ratchets them: the conformance baseline takes new
+   passes, the suite record takes the gate's per-test results, and the perf
    baseline is lowered to the slower of an entry's last two observations
    (new ids are added). Raising a perf entry (`tools/perf-baseline-set`) and a
    full re-record are Theo's. A manual re-record takes no `merge.lock`:
@@ -105,6 +106,7 @@ work around a block; if a rule stops legitimate work, say so in your report.
 | `tools/test-file <file>... [--out f.tsv]` | yes | Run specific test files. `--sorted0` runs them with every sorted-route threshold at 0 (rows `<file>@sorted0`); naming none runs the whole zero shard (the oracle tests and the fuzzer, minus `tools/test-sorted0-exclude.txt`). |
 | `tools/r '<R expr>'` | yes | Ad-hoc R with the package loaded and dplyr attached. |
 | `tools/document` | yes | Regenerate the binding's generated files (`R/native.R`, `inst/native-symbols.tsv`, `inst/binding-source.sha256`, `inst/binding/src/RcppExports.cpp`), build the binding, then NAMESPACE and man/. Two runs in a row change nothing. |
+| `tools/ci-checks [--known f] <sha>` | no | Is every check run and commit status on a commit (apart from `gpu-gate`) done and green? Exit 0, 1 failed, 2 pending after the wait, 3 can't tell. The merge queue runs it before merging (its exit 9). Known failures: `tools/ci-known-failures.tsv`. |
 | `tools/test [--out f.tsv] [--shards N] [--record-durations f.tsv]` | yes | Full testthat suite: parallel shards inside the one lock hold (default 3, or `CUPLYR_TEST_SHARDS` / `--shards`), plus one `sorted0` process that reruns the oracle tests with the sorted-route thresholds at 0, then each file in `tools/test-serial.txt` alone in its own process; 25 to 30 min, so run it in the background. Prints `[k] started <file>` lines while it runs, then the slowest files and a `PEAK:` line (GPU and host memory, per phase). `--shards 1` is the one-process run (about 52 min: 42 for the files, 9 to 10 for the zero-threshold reruns); `tools/test-durations.tsv` steers the split, refresh it with `--shards 1 --record-durations`. Tester agents only. |
 | `tools/perf [--out f.tsv]` | yes | Perf gate (`CUPLYR_PERF=1`, max ratio 1.5 vs the main checkout's baseline). Tester agents only. |
 | `tools/perf-baseline-set [--baseline f] <id>=<s>...` | merge.lock | Raise (or lower) perf baseline entries by hand. Theo only; `tools/merge-queue` runs `tools/perf-ratchet` itself. |
@@ -112,7 +114,7 @@ work around a block; if a rule stops legitimate work, say so in your report.
 | `tools/site` | yes | Build the pkgdown site into `docs/` (vignettes and examples run on the GPU). |
 | `tools/site-publish [--no-push]` | yes | Build the site from `origin/main` and push it to `gh-pages`. Theo only. |
 | `tools/wt-new <id> [attempt]` | no | Create feature worktree `../cuplr-wt/<id>` on branch `feat/<id>` off `origin/main`. PM only. |
-| `tools/merge-queue [--no-merge] <name>` | gate | Run the full gate on `main` + the squashed `feat/<name>`, post the result on its pull request (comment and `gpu-gate` commit status), then squash-merge the pull request. `--no-merge` stops after the report. Orchestrator only. |
+| `tools/merge-queue [--no-merge] <name>` | gate | Run the full gate on `main` + the squashed `feat/<name>`, post the result on its pull request (comment and `gpu-gate` commit status), then, once the pull request's other checks are green (`tools/ci-checks`), squash-merge it. The `gpu-gate` status names the gated main (`main@<sha>`); `--no-merge` posts `pending`, never `success`. A merged gate ratchets the conformance baseline, the per-test suite record (`scratchpad/parity/suite_baseline.tsv`) and the perf baseline. Orchestrator only. |
 | `tools/board list\|next\|show\|add\|status ...` | no | Read the roadmap board and set an issue's status. Orchestrator only; moving an item to Approved or reordering is a maintainer's. |
 
 `tools/gpu-run` is the lock itself; the wrappers above call it. A gate run
