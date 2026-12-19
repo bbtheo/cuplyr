@@ -13,6 +13,8 @@ abort_bind_rows_incompatible(
   is_factor2 = FALSE,
   lvls1 = NULL,
   lvls2 = NULL,
+  tz1 = "UTC",
+  tz2 = "UTC",
   call = rlang::caller_env()
 )
 }
@@ -28,6 +30,8 @@ table whose column conflicted with the running accumulated type}
 \item{is_factor1, is_factor2}{Logical: is each side \code{DICTIONARY32}?}
 
 \item{lvls1, lvls2}{Level vectors of a factor side (\code{NULL} otherwise)}
+
+\item{tz1, tz2}{Time zones of a POSIXct side (the accumulated zone for side 1)}
 
 \item{call}{The user's call; the error has vctrs' classes}
 }
@@ -47,5 +51,10 @@ produces this: it only ever calls this function the first time some
 table's column doesn't fit the running \code{name_types[[nm]]}, and never
 updates a "which table established this" tracker -- so the constant \code{1L}
 below isn't a simplification, it's the literal, verified rule.
+}
+\details{
+The message is raised with \code{use_cli_format = FALSE}: vctrs does not opt
+into cli formatting, so dplyr's one-line message is never wrapped at the
+console width, and R/zzz.R's opt-in for this namespace would wrap it.
 }
 \keyword{internal}

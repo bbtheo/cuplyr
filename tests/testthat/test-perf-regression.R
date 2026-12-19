@@ -1023,6 +1023,40 @@ test_that("perf: roll_sd_w1001_eager", {
   }, calibration = "kernel")
 })
 
+# #332: bind_rows() of two eager tables whose factor columns have different
+# level sets: the level union is built and the codes of both sides are remapped
+# on the GPU (bind_rows() of eager inputs runs at once). The tables are built
+# once at file level. Calibration "kernel". Like the F61 bodies above, the call
+# is fenced with gpu_sync() and not collected: downloading the 1e6-row result
+# would time the device->host copy instead of the remap, and dozens of such
+# downloads early in the file shifted the later download-heavy benchmarks
+# (join_left, transfer_download_1e7).
+perf_bind_factor_pair <- local({
+  set.seed(332)
+  n <- 5e5
+  lv_a <- sprintf("f%04d", 1:1000)
+  lv_b <- sprintf("f%04d", 501:1500)  # half of the levels shared
+  list(
+    a = data.frame(f = factor(sample(lv_a, n, replace = TRUE), levels = lv_a),
+                   x = runif(n)),
+    b = data.frame(f = factor(sample(lv_b, n, replace = TRUE), levels = lv_b),
+                   x = runif(n))
+  )
+})
+
+test_that("perf: bind_rows_factor_levels_eager", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  gpu_a <- tbl_gpu(perf_bind_factor_pair$a, lazy = FALSE)
+  gpu_b <- tbl_gpu(perf_bind_factor_pair$b, lazy = FALSE)
+
+  expect_no_perf_regression("bind_rows_factor_levels_eager", function() {
+    out <- dplyr::bind_rows(gpu_a, gpu_b)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
 # F68a: R-side cost of a lazy verb pipeline. F62's 5-verb pipeline on a 1e3-row
 # lazy table, with the plan RECORDED inside the timed call (the verbs' parsing,
 # the optimizer, the lowering, collect()): at this size the GPU work is a few

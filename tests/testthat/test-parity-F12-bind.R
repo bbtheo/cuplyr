@@ -320,12 +320,13 @@ test_that("bind_rows() incompatible column types raise vctrs' error class", {
     "vctrs_error_incompatible_type"
   )
   expect_identical(g$call, quote(bind_rows(gt, tibble::tibble(x = "a"))))
-  # The factor label carries a hash in vctrs, so only the class is compared.
+  # The factor label carries vctrs' hash of the levels (`<factor<4d52a>>`),
+  # which the GPU error builds the same way, so the message is compared too.
   gf <- tbl_gpu(tibble::tibble(a = factor("a")))
   f12_expect_same_error(
     bind_rows(gf, tibble::tibble(a = 1L)),
     dplyr::bind_rows(tibble::tibble(a = factor("a")), tibble::tibble(a = 1L)),
-    "vctrs_error_incompatible_type", same_message = FALSE
+    "vctrs_error_incompatible_type"
   )
 })
 
