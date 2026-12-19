@@ -2,19 +2,19 @@
 % Please edit documentation in R/sets.R
 \name{set_op_type_label}
 \alias{set_op_type_label}
-\title{Friendly type label for set-op incompatible-type error messages}
+\title{Type label for set-op incompatible-type error messages}
 \usage{
-set_op_type_label(type, is_factor = FALSE, lvls = NULL)
+set_op_type_label(type, is_factor = FALSE, lvls = NULL, tz = "UTC")
 }
 \arguments{
 \item{lvls}{The factor's level vector}
+
+\item{tz}{The column's time zone (a POSIXct column)}
 }
 \description{
-cuplyr's GPU type strings (\code{INT32}, \code{FLOAT64}, ...) don't correspond
-1:1 to R's/vctrs' own type vocabulary (\code{vec_ptype_full()}), so this is a
-hand-picked "close enough" label used only in error text. A plain factor
-is labelled \code{factor} (existing tests pin that); an ordered factor gets
-vctrs' exact \verb{ordered<hash>} label from \code{join_key_type_label()} (R/join.R),
-so two ordered factors don't read as "factor vs factor".
+The text dplyr prints: \code{vctrs::vec_ptype_full()} of a zero-length prototype
+of the column, built by \code{join_key_type_label()} (R/join.R). A plain factor
+is \verb{factor<hash>}, an ordered one \verb{ordered<hash>} (the hash of the level
+vector), a POSIXct \verb{datetime<zone>}.
 }
 \keyword{internal}

@@ -13,6 +13,8 @@ abort_bind_rows_incompatible(
   is_factor2 = FALSE,
   lvls1 = NULL,
   lvls2 = NULL,
+  tz1 = "UTC",
+  tz2 = "UTC",
   call = rlang::caller_env()
 )
 }
@@ -28,6 +30,8 @@ table whose column conflicted with the running accumulated type}
 \item{is_factor1, is_factor2}{Logical: is each side \code{DICTIONARY32}?}
 
 \item{lvls1, lvls2}{Level vectors of a factor side (\code{NULL} otherwise)}
+
+\item{tz1, tz2}{Time zones of a POSIXct side (the accumulated zone for side 1)}
 
 \item{call}{The user's call; the error has vctrs' classes}
 }

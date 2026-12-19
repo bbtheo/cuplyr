@@ -505,9 +505,14 @@ join_key_type_label <- function(type, levels = NULL, tz = "UTC") {
   if (identical(type, "INT64")) {
     return("integer64")  # vctrs' label for bit64::integer64()
   }
+  ordered <- isTRUE(attr(levels, "ordered"))
   proto <- switch(type,
-    DICTIONARY32 = factor(character(), levels = levels,
-                          ordered = isTRUE(attr(levels, "ordered"))),
+    # not factor(): it drops an NA level and stops on duplicated levels, which
+    # vctrs keeps (and hashes) in the label
+    DICTIONARY32 = structure(
+      integer(), levels = as.character(levels),
+      class = if (ordered) c("ordered", "factor") else "factor"
+    ),
     BOOL8 = logical(),
     INT32 = integer(),
     FLOAT64 = double(),

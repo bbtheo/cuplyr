@@ -25,7 +25,10 @@ one (\code{vec_ptype2(1L, "a")} errors), so neither verb coerces such a pair
 to a string.
 }
 \details{
-Factor columns get a four-way split (as \code{vec_ptype2()} treats factors,
+Factor columns follow vctrs: a plain factor next to an ordered one has no
+common type; two ordered factors need identical levels; two plain factors
+combine to the level union; a factor next to a character column gives
+character. They get a four-way split (as \code{vec_ptype2()} treats factors,
 see inline comments): both-factor with identical levels runs on the GPU
 as is (same underlying INT32 codes, safe to compare/concatenate
 directly); both-factor with differing levels runs on the GPU through

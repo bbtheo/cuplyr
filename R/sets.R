@@ -55,36 +55,17 @@
 # first statement in every one) -- `rlang::check_dots_empty()` produces a
 # byte-identical error (same function dplyr itself calls).
 
-#' Friendly type label for set-op incompatible-type error messages
+#' Type label for set-op incompatible-type error messages
 #'
-#' cuplyr's GPU type strings (`INT32`, `FLOAT64`, ...) don't correspond
-#' 1:1 to R's/vctrs' own type vocabulary (`vec_ptype_full()`), so this is a
-#' hand-picked "close enough" label used only in error text. A plain factor
-#' is labelled `factor` (existing tests pin that); an ordered factor gets
-#' vctrs' exact `ordered<hash>` label from `join_key_type_label()` (R/join.R),
-#' so two ordered factors don't read as "factor vs factor".
+#' The text dplyr prints: `vctrs::vec_ptype_full()` of a zero-length prototype
+#' of the column, built by `join_key_type_label()` (R/join.R). A plain factor
+#' is `factor<hash>`, an ordered one `ordered<hash>` (the hash of the level
+#' vector), a POSIXct `datetime<zone>`.
 #' @param lvls The factor's level vector
+#' @param tz The column's time zone (a POSIXct column)
 #' @keywords internal
-set_op_type_label <- function(type, is_factor = FALSE, lvls = NULL) {
-  if (isTRUE(is_factor)) {
-    if (isTRUE(attr(lvls, "ordered"))) {
-      return(join_key_type_label("DICTIONARY32", lvls))
-    }
-    return("factor")
-  }
-  switch(type,
-    BOOL8 = "logical",
-    INT32 = "integer",
-    INT64 = "integer64",
-    FLOAT64 = "double",
-    STRING = "character",
-    TIMESTAMP_DAYS = "date",
-    TIMESTAMP_SECONDS = ,
-    TIMESTAMP_MILLISECONDS = ,
-    TIMESTAMP_MICROSECONDS = ,
-    TIMESTAMP_NANOSECONDS = "datetime",
-    type
-  )
+set_op_type_label <- function(type, is_factor = FALSE, lvls = NULL, tz = "UTC") {
+  join_key_type_label(if (isTRUE(is_factor)) "DICTIONARY32" else type, lvls, tz)
 }
 
 #' Is `name` a factor column in this schema?
@@ -95,20 +76,14 @@ set_op_is_factor <- function(schema, name) {
 
 #' Raise dplyr's own "`x` and `y` are not compatible." error
 #'
-#' `bullets` is pre-formatted, final display text (already `"✖ "`-
-#' prefixed where dplyr itself would show a bullet, plain otherwise -- see
-#' the "`y` must be a data frame." case, which dplyr renders with NO
-#' bullet marker at all). Joined into a single pre-formatted string rather
-#' than handed to `rlang::abort()` as a named (`x = ...`) character vector:
-#' verified empirically that `rlang::abort()`'s automatic cli bullet
-#' decoration for an UNNAMED continuation line depends on the calling
-#' package/frame context in ways this package can't reliably control, so
-#' bullets are embedded literally instead of relying on that formatting --
-#' this reproduces dplyr's exact `conditionMessage()` byte-for-byte
-#' regardless of context.
+#' Built as dplyr builds it (`abort(c(msg, bullets))`), so rlang/cli lay out
+#' the bullets and pick their symbol the way they do for dplyr's own error in
+#' the same session. `bullets` is a character vector; the elements dplyr
+#' shows as bullets are named `x`, the "`y` must be a data frame." line is
+#' unnamed.
 #' @keywords internal
 abort_set_op_incompatible <- function(bullets) {
-  rlang::abort(paste(c("`x` and `y` are not compatible.", bullets), collapse = "\n"))
+  rlang::abort(c("`x` and `y` are not compatible.", bullets))
 }
 
 #' Resolve `y` for a set operation: must be a `tbl_gpu` or a `data.frame`
@@ -142,7 +117,10 @@ resolve_set_op_other_side <- function(y) {
 #' one (`vec_ptype2(1L, "a")` errors), so neither verb coerces such a pair
 #' to a string.
 #'
-#' Factor columns get a four-way split (as `vec_ptype2()` treats factors,
+#' Factor columns follow vctrs: a plain factor next to an ordered one has no
+#' common type; two ordered factors need identical levels; two plain factors
+#' combine to the level union; a factor next to a character column gives
+#' character. They get a four-way split (as `vec_ptype2()` treats factors,
 #' see inline comments): both-factor with identical levels runs on the GPU
 #' as is (same underlying INT32 codes, safe to compare/concatenate
 #' directly); both-factor with differing levels runs on the GPU through
@@ -176,9 +154,9 @@ check_set_op_compatible <- function(x_schema, y_schema) {
   nx <- length(x_schema$names)
   ny <- length(y_schema$names)
   if (nx != ny) {
-    abort_set_op_incompatible(sprintf(
-      "\u2716 Different number of columns: %d vs %d.", nx, ny
-    ))
+    abort_set_op_incompatible(c(x = sprintf(
+      "Different number of columns: %d vs %d.", nx, ny
+    )))
   }
 
   names_x <- x_schema$names
@@ -188,14 +166,14 @@ check_set_op_compatible <- function(x_schema, y_schema) {
   if (length(y_not_in_x) > 0 || length(x_not_in_y) > 0) {
     bullets <- character()
     if (length(y_not_in_x) > 0) {
-      bullets <- c(bullets, sprintf(
-        "\u2716 Cols in `y` but not `x`: %s.",
+      bullets <- c(bullets, x = sprintf(
+        "Cols in `y` but not `x`: %s.",
         paste(sprintf("`%s`", y_not_in_x), collapse = ", ")
       ))
     }
     if (length(x_not_in_y) > 0) {
-      bullets <- c(bullets, sprintf(
-        "\u2716 Cols in `x` but not `y`: %s.",
+      bullets <- c(bullets, x = sprintf(
+        "Cols in `x` but not `y`: %s.",
         paste(sprintf("`%s`", x_not_in_y), collapse = ", ")
       ))
     }
@@ -209,6 +187,7 @@ check_set_op_compatible <- function(x_schema, y_schema) {
   tz_y <- tz_by_position(y_schema)
   needs_fallback <- FALSE
   fallback_reason <- NULL
+  incompatible <- character()  # one bullet per column, as dplyr collects them
 
   for (i in seq_len(nx)) {
     nm <- names_x[i]
@@ -221,10 +200,12 @@ check_set_op_compatible <- function(x_schema, y_schema) {
 
     res <- resolve_common_col_type(tx, ty, fx, fy, lvls_x, lvls_y)
     if (!isTRUE(res$ok)) {
-      abort_set_op_incompatible(sprintf(
-        "\u2716 Incompatible types for column `%s`: %s vs %s.",
-        nm, set_op_type_label(tx, fx, lvls_x), set_op_type_label(ty, fy, lvls_y)
+      incompatible <- c(incompatible, x = sprintf(
+        "Incompatible types for column `%s`: %s vs %s.", nm,
+        set_op_type_label(tx, fx, lvls_x, tz_x[[i]]),
+        set_op_type_label(ty, fy, lvls_y, tz_y[[match(nm, y_schema$names)]])
       ))
+      next
     }
     promoted_types[i] <- res$type
     if (identical(res$type, "TIMESTAMP_MICROSECONDS")) {
@@ -243,6 +224,10 @@ check_set_op_compatible <- function(x_schema, y_schema) {
     if (!is.null(res$factor_levels)) {
       factor_levels[[nm]] <- res$factor_levels
     }
+  }
+
+  if (length(incompatible) > 0L) {
+    abort_set_op_incompatible(incompatible)
   }
 
   list(

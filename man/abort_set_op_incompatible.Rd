@@ -7,16 +7,10 @@
 abort_set_op_incompatible(bullets)
 }
 \description{
-\code{bullets} is pre-formatted, final display text (already \code{"✖ "}-
-prefixed where dplyr itself would show a bullet, plain otherwise -- see
-the "\code{y} must be a data frame." case, which dplyr renders with NO
-bullet marker at all). Joined into a single pre-formatted string rather
-than handed to \code{rlang::abort()} as a named (\code{x = ...}) character vector:
-verified empirically that \code{rlang::abort()}'s automatic cli bullet
-decoration for an UNNAMED continuation line depends on the calling
-package/frame context in ways this package can't reliably control, so
-bullets are embedded literally instead of relying on that formatting --
-this reproduces dplyr's exact \code{conditionMessage()} byte-for-byte
-regardless of context.
+Built as dplyr builds it (\code{abort(c(msg, bullets))}), so rlang/cli lay out
+the bullets and pick their symbol the way they do for dplyr's own error in
+the same session. \code{bullets} is a character vector; the elements dplyr
+shows as bullets are named \code{x}, the "\code{y} must be a data frame." line is
+unnamed.
 }
 \keyword{internal}

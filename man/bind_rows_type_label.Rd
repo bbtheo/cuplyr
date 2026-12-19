@@ -2,19 +2,20 @@
 % Please edit documentation in R/bind.R
 \name{bind_rows_type_label}
 \alias{bind_rows_type_label}
-\title{Friendly, \code{vctrs}-bracket-style type label for a \code{bind_rows()}
-incompatible-type error}
+\title{Type label for a \code{bind_rows()} incompatible-type error}
 \usage{
-bind_rows_type_label(type, is_factor = FALSE, lvls = NULL)
+bind_rows_type_label(type, is_factor = FALSE, lvls = NULL, tz = "UTC")
 }
 \arguments{
-\item{lvls}{The factor's level vector (used for an ordered factor's label)}
+\item{lvls}{The factor's level vector}
+
+\item{tz}{The column's time zone (a POSIXct column)}
 }
 \description{
-Mirrors real dplyr/vctrs' own \verb{<double>}/\verb{<character>}/\verb{<date>}/
-\verb{<datetime<UTC>>} labels (verified empirically: \code{bind_rows(data.frame(x = 1), data.frame(x = as.Date("2020-01-01")))} -> \verb{Can't combine `..1$x` <double> and `..2$x` <date>.}). An ordered factor gets vctrs' exact label
-(\verb{<ordered<4d52a>>}, built from its levels by \code{join_key_type_label()},
-R/join.R). A plain factor's label stays \verb{factor<...>}: existing tests pin
-that text, and \code{set_op_type_label()} (R/sets.R) does the same.
+The text vctrs prints: \code{vctrs::vec_ptype_full()} of a zero-length prototype
+(\verb{<double>}, \verb{<date>}, \verb{<datetime<UTC>>}, \verb{<factor<4d52a>>},
+\verb{<ordered<4d52a>>}, ...), built by \code{join_key_type_label()} (R/join.R). The
+hash of a factor label covers its level vector; \code{set_op_type_label()}
+(R/sets.R) gives the same text.
 }
 \keyword{internal}

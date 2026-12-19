@@ -41,8 +41,9 @@ Four cases, all pinned via oracle-verified \code{dplyr}/\code{vctrs} behavior:
 \itemize{
 \item Both factor (\code{DICTIONARY32}): union of both level sets (or a
 no-op if identical) -- \code{vctrs::vec_c(factor, factor)}'s contract.
-Two ordered factors with different levels have no common type
-(\verb{$ok = FALSE}).
+A plain factor next to an ordered one has no common type, and neither
+have two ordered factors with different levels (\verb{$ok = FALSE}); two
+ordered factors need identical levels.
 \item Exactly one factor, the other \code{STRING}: decodes to \code{STRING}
 (dplyr's factor + character -> character contract). Exactly one
 factor, the other anything else (numeric, timestamp, ...): a hard
