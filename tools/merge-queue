@@ -15,8 +15,7 @@
 # request as a comment and as the commit status `gpu-gate` on the branch head.
 #
 # Exit codes: 0 merged (or, with --no-merge, gate passed) | 1 gate failed
-#             2 setup error (also: this copy of the queue is not origin/main's,
-#               see below) | 3 merge conflict
+#             2 setup error, or a stale queue (below) | 3 merge conflict
 #             4 protected tests modified after the PM's commit | 5 nothing to merge
 #             6 merged, but a ratchet failed (suite record or perf baseline unchanged)
 #             7 gate passed, but GitHub refused the merge (main unchanged)
