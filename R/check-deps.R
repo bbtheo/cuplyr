@@ -7,6 +7,12 @@
 #' @param format Output format: `"text"` for human-readable console output,
 #'   `"json"` for machine-readable JSON string.
 #' @param verbose If `TRUE`, print additional details about each check.
+#' @param source If `TRUE`, also check what building the binding from source
+#'   (`cuplyr_install(source = TRUE)`) needs: the CUDA toolkit, and a libcudf
+#'   with headers to build against. Without it, the toolkit is checked only
+#'   when no binding is loaded and the binding cuplyr would use is a source
+#'   build (a loaded binding needs none), and libcudf is reported whenever a
+#'   binding is loaded and searched for in the same case.
 #'
 #' @return Invisibly returns a list with:
 #' \describe{
@@ -25,9 +31,16 @@
 #'     the environment of the libcudf that cuplyr has loaded, the pixi
 #'     environment (`PIXI_PROJECT_ROOT`, or `.pixi` in the working
 #'     directory), the system CUDA directories and `PATH`, in that order.
-#'     Validates CUDA >= 12.2 and reports the CUDA version. Not evaluated
-#'     when the binding is the managed runtime's ([cuplyr_install()]), which
-#'     brings its own CUDA libraries: a toolkit only builds from source.
+#'     Validates CUDA >= 12.2 and reports the CUDA version. A toolkit only
+#'     builds the binding from source, so this is not evaluated (`ok` is `NA`)
+#'     when any binding is loaded, nor when none is and no source build is in
+#'     use, unless `source = TRUE`. When it is evaluated and `CONDA_PREFIX`
+#'     names a directory (the prefix a source build uses by default), the
+#'     check is the one `cuplyr_install(source = TRUE)` makes before building:
+#'     the toolkit the build's `configure` picks (`CUDA_HOME` when it is set
+#'     to a directory; when `CUDA_HOME` is not set, the prefix's own if it has
+#'     both `bin/nvcc` and `cuda.h`; else a system toolkit) must have both, and
+#'     the message says how to fix it.
 #'   \item **libcudf**: Reports the libcudf that cuplyr has loaded, if any
 #'     (for the managed runtime, which ships no headers, with the version its
 #'     lock pins).
@@ -38,6 +51,12 @@
 #'     message but does not fail the check by itself. The check reports the
 #'     libcudf version it finds (from `cudf/version_config.hpp`) and fails for
 #'     a libcudf older than 26.02; a version it can't read is not a failure.
+#'     A loaded libcudf is always reported (every binding needs one at run
+#'     time); the search for one with headers is, like the toolkit, for a
+#'     source build, and not evaluated when no binding is loaded and no source
+#'     build is in use, unless `source = TRUE`. With `source = TRUE` a loaded
+#'     libcudf without headers (such as the managed runtime's) is not what is
+#'     reported: a prefix with headers to build against is searched for.
 #'   \item **R Version**: Checks R >= 4.3.0
 #'   \item **R Packages**: Verifies required R packages are installed
 #'   \item **GPU Binding**: Loads the GPU binding if nothing has yet (before
@@ -45,7 +64,7 @@
 #'     it comes from (see [cuplyr_backend_info()]) and its file, or why there
 #'     is none and what to do
 #'   \item **GPU Access**: Tests if a GPU device is accessible (if cuplyr
-#'     is already installed)
+#'     is already installed); not evaluated when no GPU binding is loaded
 #' }
 #'
 #' @seealso [verify_installation()] for post-install verification,
@@ -65,8 +84,11 @@
 #' if (!result$ok) {
 #'   message("Some checks failed. See result$checks for details.")
 #' }
-check_deps <- function(format = c("text", "json"), verbose = FALSE) {
+check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FALSE) {
   format <- match.arg(format)
+  if (!(is.logical(source) && length(source) == 1L && !is.na(source))) {
+    cli::cli_abort("{.arg source} must be {.code TRUE} or {.code FALSE}.")
+  }
 
   # The GPU binding first (it loads the backend when nothing has): the toolkit
   # and libcudf checks report the libcudf cuplyr loaded and whether the binding
@@ -78,11 +100,38 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE) {
   # 1. NVIDIA Driver
   checks$driver <- check_nvidia_driver()
 
-  # 2. CUDA Toolkit
-  checks$cuda <- check_cuda_toolkit()
+  # The toolkit and libcudf search matter to a source build only: evaluated when
+  # asked for, or when the binding this session would use is a source build and
+  # none loaded. Read once, after the binding check loaded what it could.
+  state <- cuplyr_backend_state()
+  loaded <- isTRUE(state$loaded)
+  build_checks <- source || (!loaded && identical(state$source, "source"))
+  not_checked <- function(name, why) list(
+    ok = NA, name = name, value = NA_character_,
+    message = paste0("not checked: ", why, "; check_deps(source = TRUE) checks it")
+  )
 
-  # 3. libcudf
-  checks$cudf <- check_libcudf()
+  # 2. CUDA Toolkit (a build asked for checks it even for the managed runtime)
+  checks$cuda <- if (build_checks) {
+    check_build_toolkit()
+  } else if (loaded) {
+    list(ok = NA, name = "CUDA Toolkit", value = NA_character_,
+         message = paste0("not needed: a GPU binding is loaded; a CUDA toolkit is only needed ",
+                          "to build the binding from source"))
+  } else {
+    not_checked("CUDA Toolkit", paste0("only a build from source (cuplyr_install(source = TRUE)) ",
+                                       "needs a CUDA toolkit"))
+  }
+
+  # 3. libcudf (a loaded binding's libcudf is reported as it always was; a build
+  # asked for needs headers, which the managed runtime's lacks, so it may search)
+  checks$cudf <- if (build_checks || loaded) {
+    check_libcudf(build = build_checks)
+  } else {
+    not_checked("libcudf", paste0("no GPU binding is loaded to say which libcudf it uses, and only a ",
+                                  "build from source (cuplyr_install(source = TRUE)) needs the search ",
+                                  "for a libcudf with headers"))
+  }
 
   # 4. R version
   checks$r_version <- check_r_version()
@@ -94,7 +143,12 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE) {
   checks$binding <- binding
 
   # 7. GPU access (only if cuplyr is loaded)
-  checks$gpu <- check_gpu_access()
+  checks$gpu <- if (loaded) {
+    check_gpu_access()
+  } else {
+    list(ok = NA, name = "GPU Access", value = NA_character_,
+         message = "not checked: no GPU binding is loaded")
+  }
 
   # Treat NA checks as "not evaluated" (non-fatal), but fail on explicit FALSE.
   all_ok <- !any(vapply(checks, function(c) identical(c$ok, FALSE), logical(1)))
@@ -200,10 +254,8 @@ is_cuda_version_supported <- function(version, required = "12.2") {
 }
 
 check_cuda_toolkit <- function() {
-  required <- "12.2"
-
   # The managed runtime brings its CUDA libraries: a toolkit only builds the
-  # binding from source.
+  # binding from source. (check_deps(source = TRUE) searches anyway.)
   if (identical(cuplyr_backend_state()$source, "managed")) {
     return(list(
       ok = NA,
@@ -213,7 +265,33 @@ check_cuda_toolkit <- function() {
                        "CUDA libraries; a toolkit is only needed to build the binding from source")
     ))
   }
+  find_cuda_toolkit()
+}
 
+# The toolkit check of check_deps(source = TRUE). With CONDA_PREFIX set (the
+# build's prefix when none is given) it is the toolkit the build's configure
+# would use for that prefix, judged as the source preflight judges it
+# (cuplyr_source_toolkit()); otherwise the search for nvcc.
+check_build_toolkit <- function() {
+  prefix <- Sys.getenv("CONDA_PREFIX", "")
+  if (!nzchar(prefix) || !dir.exists(prefix)) {
+    return(find_cuda_toolkit())
+  }
+  toolkit <- cuplyr_source_toolkit(path.expand(prefix))
+  if (!is.null(toolkit$problem)) {
+    problem <- paste0(toupper(substr(toolkit$problem, 1L, 1L)), substring(toolkit$problem, 2L))
+    return(list(
+      ok = FALSE,
+      name = "CUDA Toolkit",
+      value = NA_character_,
+      message = paste(problem, toolkit$fix)
+    ))
+  }
+  cuda_toolkit_result(toolkit$nvcc)
+}
+
+# The search for a CUDA toolkit that builds the binding, whatever binding is loaded.
+find_cuda_toolkit <- function() {
   # An explicit CUDA_HOME, the active conda/pixi environment, the environment
   # whose libcudf cuplyr has loaded (a pixi install used outside `pixi run`),
   # the guessed pixi environments, the system toolkit paths, then PATH.
@@ -236,7 +314,12 @@ check_cuda_toolkit <- function() {
       message = "nvcc not found. Install CUDA toolkit or set CUDA_HOME."
     ))
   }
+  cuda_toolkit_result(nvcc)
+}
 
+# The toolkit check's result for the compiler `nvcc`: its CUDA version, which
+# must be at least `required`.
+cuda_toolkit_result <- function(nvcc, required = "12.2") {
   version_out <- tryCatch(
     system2(nvcc, "--version", stdout = TRUE, stderr = TRUE),
     error = function(e) NULL
@@ -350,7 +433,10 @@ with_libcudf_version <- function(res, prefix, version = libcudf_version_in(prefi
   res
 }
 
-check_libcudf <- function(search_paths = NULL) {
+# `build`: the check is for a source build, which needs headers: a loaded
+# libcudf without them (the managed runtime's ships none) is not reported as
+# the one to build against, and one with headers is searched for instead.
+check_libcudf <- function(search_paths = NULL, build = FALSE) {
   if (!is.null(search_paths)) {
     return(find_libcudf_in(search_paths))
   }
@@ -364,9 +450,12 @@ check_libcudf <- function(search_paths = NULL) {
   }
 
   lib <- loaded_libcudf_path()
-  res <- if (!is.na(lib)) {
-    # the managed runtime ships no headers: its libcudf has the lock's version
-    managed <- tryCatch(cuplyr_managed_libcudf_version(lib), error = function(e) NA_character_)
+  # the managed runtime ships no headers: its libcudf has the lock's version
+  managed <- if (is.na(lib)) NA_character_ else
+    tryCatch(cuplyr_managed_libcudf_version(lib), error = function(e) NA_character_)
+  headerless <- !is.na(lib) &&
+    (!is.na(managed) || !file.exists(file.path(dirname(dirname(lib)), "include", "cudf", "types.hpp")))
+  res <- if (!is.na(lib) && !(build && headerless)) {
     prefix <- dirname(dirname(lib))
     with_libcudf_version(list(
       ok = TRUE,
