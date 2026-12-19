@@ -103,6 +103,12 @@ if (nzchar(Sys.getenv("CUPLYR_PERF_RECORD"))) {
   stop("CUPLYR_PERF_RECORD is set: re-baselining perf is Theo's decision, not a test run.")
 }
 
+# Every mode (suite and its shard children, file, perf) runs with a GPU
+# required: a device that is gone fails skip_if_no_gpu() instead of turning
+# the tests into skips (#315). Children and the R processes tests start
+# inherit it; a test of the no-GPU path unsets it locally.
+Sys.setenv(CUPLYR_REQUIRE_GPU = "1")
+
 # cwd is the worktree root: every caller (tools/test, tools/test-file,
 # tools/perf and the merge gate script) cd's to it before running this.
 source("tools/run-tests-lib.R")

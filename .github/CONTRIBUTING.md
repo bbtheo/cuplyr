@@ -133,13 +133,22 @@ merged into the current default branch. All four parts must pass:
 | Part | What it checks | Run it yourself |
 |---|---|---|
 | Deprecations | The C++ compiles with deprecated declarations as errors (no GPU needed) | `tools/check-deprecations` |
-| Test suite | Every testthat file, no failures or errors. It runs in parallel shards (see below) | `pixi run test` |
-| Performance | No benchmark is more than 1.5x slower than the recorded baseline | `pixi run perf` |
+| Test suite | Every testthat file, no failures or errors, and no test that passed on the default branch now skipped or gone (a per-test record of the suite). It runs in parallel shards (see below) | `pixi run test` |
+| Performance | No benchmark is more than 1.5x slower than the recorded baseline, and every benchmark in the baseline ran (a skipped one fails) | `pixi run perf` |
 | dplyr conformance | dplyr's own test suite, run against GPU tables. A test that passes today must still pass | `pixi run conformance` |
 
-The performance baseline comes from the maintainer's GPU, so your own
-`pixi run perf` numbers are only a rough guide. If the gate fails, the
-maintainer posts the failing tests or benchmarks on the pull request.
+The gate also needs the pull request's other checks (the `R-CMD-check` runs
+below) to be done and green before the maintainer merges; a check that is still
+running is waited for.
+
+The performance baseline comes from the maintainer's GPU and is not in the
+repository. `pixi run perf` reads it from `scratchpad/perf_baseline.json` in
+your checkout and, without it, fails every benchmark. If you have none, say
+so in the pull request and a maintainer runs perf for you. A benchmark you
+rename or remove in `tests/testthat/test-perf-regression.R` needs nothing
+more: the gate lists it as retired and its baseline entry is dropped after the
+merge. If the gate fails, the maintainer posts the failing tests or benchmarks
+on the pull request.
 
 Every pull request, drafts included, also runs `R CMD check --as-cran` on
 GitHub Actions: Linux with R release and R devel, and macOS. These runs have no

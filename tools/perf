@@ -5,16 +5,54 @@
 # Observations are recorded like the merge gate does (CUPLYR_PERF_OBSERVATIONS),
 # so a benchmark with no baseline entry yet is timed here too, and a broken new
 # benchmark fails in the rounds rather than first at the gate. Unless the caller
-# passes a path, they go to a temp file that is removed on exit; the exit status
-# is the test run's.
+# passes a path, they go to a temp file that is removed on exit.
+#
+# After the run passed, tools/perf-gate.R (the merge gate's own check, #315)
+# looks at the results the way the gate does: every id the baseline holds needs
+# a `pass` row, so a benchmark that skipped, or one a change renamed or removed,
+# shows here and not first at the gate. An id with no row at all is retired (and
+# listed) when this branch removed its benchmark from
+# tests/testthat/test-perf-regression.R; "this branch" is measured against the
+# merge base with origin/main, so a benchmark main added after the branch point
+# is listed as such ("merge origin/main to run it"), neither retired nor a
+# failure. The exit status is the test run's, or the check's when the run passed.
 source "$(dirname "$0")/lib.sh"
 cd "$CUPLYR_WT_ROOT"
 export CUPLYR_PERF_BASELINE="$CUPLYR_MAIN/scratchpad/perf_baseline.json"
+tmp_files=()
+cleanup() { [[ ${#tmp_files[@]} -eq 0 ]] || rm -f "${tmp_files[@]}"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [[ -z "${CUPLYR_PERF_OBSERVATIONS:-}" ]]; then
   CUPLYR_PERF_OBSERVATIONS="$(mktemp "${TMPDIR:-/tmp}/cuplyr-perf-obs.XXXXXX")"
   export CUPLYR_PERF_OBSERVATIONS
-  trap 'rm -f "$CUPLYR_PERF_OBSERVATIONS"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  tmp_files+=("$CUPLYR_PERF_OBSERVATIONS")
 fi
-"$(dirname "$0")/gpu-run" --label perf -- Rscript tools/run-tests.R perf "$@"
+
+# The run's results file: the caller's --out, else a temp file of ours.
+args=("$@")
+results=""
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [[ "${args[$i]}" == --out ]] && results="${args[$((i + 1))]:-}"
+done
+if [[ -z "$results" ]]; then
+  results="$(mktemp "${TMPDIR:-/tmp}/cuplyr-perf-res.XXXXXX")"
+  tmp_files+=("$results")
+  args+=(--out "$results")
+fi
+
+rc=0
+"$(dirname "$0")/gpu-run" --label perf -- Rscript tools/run-tests.R perf "${args[@]}" || rc=$?
+[[ $rc -eq 0 ]] || exit $rc
+
+# What this branch did to the benchmarks is measured against its merge base
+# with origin's main when the worktree has it, else with the local main: what
+# main changed after the branch point is not this branch's change.
+main_ref="$CUPLYR_TRUNK"
+git rev-parse --verify -q "origin/$CUPLYR_TRUNK^{commit}" >/dev/null && main_ref="origin/$CUPLYR_TRUNK"
+base_ref="$(git merge-base HEAD "$main_ref" 2>/dev/null)" || base_ref="$main_ref"
+cuplyr_activate_env
+Rscript tools/perf-gate.R --baseline "$CUPLYR_PERF_BASELINE" --perf "$results" \
+  --base-ref "$base_ref" --main-ref "$main_ref" || rc=$?
+exit $rc

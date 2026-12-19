@@ -3,8 +3,10 @@
 # Called by tools/merge-queue after a successful merge; no GPU.
 #
 #   tools/perf-ratchet --observations <tsv> --summary <txt> --out <dir>
-#                      [--commit <sha>] [--baseline <json>]
+#                      [--commit <sha>] [--baseline <json>] [--retired <txt>]
 #
+# --retired: the gate's perf_retired.txt (ids of benchmarks the pull request
+# renamed or removed, tools/perf-gate.R); those entries leave the baseline.
 # Baseline: --baseline, else $CUPLYR_PERF_BASELINE, else an error. Does not
 # take merge.lock: merge-queue already holds it when it calls this.
 # Rules: tools/perf-ratchet-lib.R. Agents never run this on the real baseline.

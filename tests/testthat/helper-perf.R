@@ -30,7 +30,10 @@
 #        appends one row per benchmark: id, calibration, current_s, raw_scale,
 #        scale, observed_s (= current_s / scale, the calibrated median the
 #        1.5x check compares), iterations, reps. A benchmark with no baseline
-#        entry is timed and recorded in that mode, then still skipped.
+#        entry is timed and recorded in that mode, then still skipped. In that
+#        mode a missing, unreadable, unparsable or empty baseline, or one without
+#        the probe's calibration entry, is an error of class
+#        `cuplyr_perf_baseline_error` (perf_require_baseline()), never a skip.
 #
 #    The baseline is adaptive: after a fully passing gate, tools/merge-queue
 #    runs tools/perf-ratchet (rules in tools/perf-ratchet-lib.R), which lowers
@@ -438,6 +441,45 @@ perf_read_baseline <- function(path) {
     return(list())
   }
 
+  parsed
+}
+
+#' The strict twin of perf_read_baseline(), for runs that must not pass blind
+#'
+#' Errors with class `cuplyr_perf_baseline_error` when the file is missing,
+#' unreadable, unparsable, not a JSON object, holds no entries, or lacks the
+#' `calib_key` entry (with a `median_s`) the benchmark `id` is scaled by.
+#' Returns the baseline otherwise. perf_read_baseline() stays lenient.
+#' @keywords internal
+perf_require_baseline <- function(path, calib_key, id) {
+  fail <- function(why) {
+    rlang::abort(
+      sprintf("perf baseline unusable for '%s' (%s): %s", id, path, why),
+      class = "cuplyr_perf_baseline_error"
+    )
+  }
+  if (!nzchar(path) || !file.exists(path)) fail("the file does not exist")
+  txt <- tryCatch(paste(readLines(path, warn = FALSE), collapse = "\n"), error = function(e) NULL)
+  if (is.null(txt)) fail("the file can't be read")
+  if (!nzchar(trimws(txt))) fail("the file is empty")
+  parsed <- tryCatch(
+    if (requireNamespace("jsonlite", quietly = TRUE)) {
+      jsonlite::fromJSON(txt, simplifyVector = FALSE)
+    } else {
+      perf_json_decode(txt)
+    },
+    error = function(e) NULL
+  )
+  if (is.null(parsed) || !is.list(parsed)) fail("the file is not valid JSON")
+  if (length(parsed) == 0L || is.null(names(parsed)) || !all(nzchar(names(parsed)))) {
+    fail("the file is not a JSON object with entries")
+  }
+  entry <- parsed[[calib_key]]
+  if (is.null(entry) || is.null(entry$median_s)) {
+    fail(sprintf(
+      "no '%s' entry; re-record with CUPLYR_PERF=1 CUPLYR_PERF_RECORD=1 (Theo's call)", calib_key
+    ))
+  }
   parsed
 }
 
@@ -916,9 +958,16 @@ expect_no_perf_regression <- function(id, fn, max_ratio = 1.5, iterations = 5,
     ))
   }
 
+  obs_path <- perf_observations_path()
+  # The gate and tools/perf (they set CUPLYR_PERF_OBSERVATIONS) must not pass
+  # on a baseline they could not use: that is an error, before anything is timed.
+  if (!is.null(obs_path)) {
+    perf_require_baseline(
+      baseline_path, if (calibration == "transfer") "_calibration_transfer" else "_calibration", id
+    )
+  }
   baseline <- perf_read_baseline(baseline_path)
   entry <- baseline[[id]]
-  obs_path <- perf_observations_path()
 
   # No baseline entry: skipped, as before. Only when the merge gate records
   # observations is the benchmark also timed (below), so the ratchet can add it.

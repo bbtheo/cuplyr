@@ -133,8 +133,13 @@ perf_ratchet_format_changes <- function(changes) {
 # Otherwise: apply, write out_dir/perf_ratchet.txt, write the baseline
 # atomically, then append the changes to the gate summary. The rename is the
 # last step that can fail, so an error anywhere leaves the baseline untouched.
+#
+# `retired` (#315): ids the gate found renamed or removed in the pull request
+# (tools/perf-gate.R writes them to perf_retired.txt) leave the baseline, or the
+# next pull request would fail on an id nothing runs. An id this gate observed,
+# and the `_calibration*` entries, never leave.
 perf_ratchet_run <- function(baseline_path, observations_path, summary_path, out_dir, commit,
-                             recorded_at = perf_ratchet_now()) {
+                             recorded_at = perf_ratchet_now(), retired = character()) {
   summary_lines <- readLines(summary_path, warn = FALSE)
   if (!perf_ratchet_gate_passed(summary_lines)) return(NULL)
 
@@ -142,7 +147,13 @@ perf_ratchet_run <- function(baseline_path, observations_path, summary_path, out
   obs <- perf_ratchet_read_observations(observations_path)
   res <- perf_ratchet_apply(baseline, obs, commit, recorded_at)
 
-  lines <- if (nrow(res$changes) > 0) perf_ratchet_format_changes(res$changes) else "unchanged"
+  drop <- setdiff(intersect(as.character(retired), names(res$baseline)),
+                  c(perf_ratchet_reserved, as.character(obs$id)))
+  for (id in drop) res$baseline[[id]] <- NULL
+
+  lines <- if (nrow(res$changes) > 0) perf_ratchet_format_changes(res$changes) else character()
+  if (length(drop) > 0) lines <- c(lines, paste(drop, "retired"))
+  if (length(lines) == 0) lines <- "unchanged"
   if (!dir.exists(out_dir)) stop("directory does not exist: ", out_dir, call. = FALSE)
   writeLines(lines, file.path(out_dir, "perf_ratchet.txt"))
   perf_ratchet_write_baseline(baseline_path, res$baseline)
