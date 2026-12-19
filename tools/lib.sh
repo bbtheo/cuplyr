@@ -73,6 +73,11 @@ export MAKEFLAGS="${MAKEFLAGS:--j8}"
 # every compile path that goes through a tool.
 export PKG_BUILD_EXTRA_FLAGS=false
 
+# A GPU switched off in the caller's shell (CUPLYR_DISABLE_GPU) must not turn
+# a test run into skips: the tools run with the GPU on (#315). `tools/check
+# --no-gpu` exports it again after sourcing this file.
+unset CUPLYR_DISABLE_GPU
+
 # The C++ binding this worktree built (tools/build). The package is pure R and
 # loads the binding from CUPLYR_BINDING, so every tool and every child R process
 # runs on this worktree's own build. Unconditional: a value inherited from
