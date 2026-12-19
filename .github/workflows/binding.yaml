@@ -312,7 +312,7 @@ jobs:
             echo "Built and smoke-tested by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
             echo "Merge it only after the draft release has been published: until then the URLs in the rows do not resolve."
             echo
-            echo "A pull request opened with the workflow token starts no workflows. Close and reopen it, or push to it, to run the checks."
+            echo "A pull request opened with the workflow token starts no workflows. Close and reopen it to run the checks (a push would move the branch the release check read)."
           } > pr-body.md
           if ! gh pr create --base main --head "$branch" \
                 --title "chore: lock the cuplyr binding $TAG" --body-file pr-body.md; then

@@ -394,7 +394,7 @@ test_that("a NEEDED entry that is neither bundled nor a system library is an err
   expect_false(dir.exists(fx$dest))
 })
 
-test_that("a bundled shared CUDA runtime is refused", {
+test_that("a bundled libcudart.so.13 is laid out (#313), the driver and cuFile are refused", {
   p177_skip_unless_tools()
   fx <- p177_fixture()
   cudart <- p177_cc_lib(file.path(fx$build, "libcudart.so.13"), "libcudart.so.13")
@@ -411,9 +411,24 @@ test_that("a bundled shared CUDA runtime is refused", {
 
   res <- p177_fetch(fx, lock = rbind(fx$lock, row))
 
-  expect_false(res$status == 0L, info = res$output)
-  expect_match(res$output, "libcudart.so.13", fixed = TRUE)
-  expect_false(dir.exists(fx$dest))
+  expect_equal(res$status, 0L, info = res$output)
+  expect_true(file.exists(file.path(fx$dest, "lib", "libcudart.so.13")))
+
+  for (name in c("libcuda.so.1", "libcufile.so.0")) {
+    lib <- p177_cc_lib(file.path(fx$build, name), name)
+    w <- p177_make_wheel(file.path(fx$srv, paste0("drv-", name, "-1.0-py3-none-manylinux_2_28_x86_64.whl")),
+                         stats::setNames(lib, paste0("nvidia/lib/", name)))
+    r <- row
+    r$package <- paste0("nvidia-", name)
+    r$filename <- basename(w)
+    r$url <- paste0("file://", w)
+    r$size <- as.character(file.size(w))
+    r$sha256 <- p177_sha256(w)
+    r$members <- paste0("nvidia/lib/", name, "=", p177_sha256(lib))
+    bad <- p177_fetch(fx, lock = rbind(fx$lock, r), dest = file.path(fx$root, paste0("dest-", name)))
+    expect_false(bad$status == 0L, info = bad$output)
+    expect_match(bad$output, name, fixed = TRUE)
+  }
 })
 
 # --- patchelf ---------------------------------------------------------------------
@@ -507,10 +522,11 @@ test_that("the shipped lock pins the RAPIDS 26.10 / CUDA 13 runtime and nothing 
   lock <- p177_real_lock()
   pkg <- function(role) sort(lock$package[lock$role == role])
 
+  # the CUDA runtime is a runtime wheel since #313 (libcudart.so.13, linked dynamically)
   expect_identical(pkg("runtime"), sort(c(
     "libcudf-cu13", "librmm-cu13", "libkvikio-cu13", "rapids-logger",
-    "nvidia-libnvcomp-cu13", "nvidia-cuda-nvrtc", "nvidia-nvjitlink")))
-  expect_identical(pkg("build"), sort(c("nvidia-cuda-runtime", "nvidia-cuda-crt")))
+    "nvidia-libnvcomp-cu13", "nvidia-cuda-nvrtc", "nvidia-nvjitlink", "nvidia-cuda-runtime")))
+  expect_identical(pkg("build"), "nvidia-cuda-crt")
   expect_identical(pkg("tool"), "patchelf")
 
   v <- stats::setNames(lock$version, lock$package)
@@ -536,18 +552,19 @@ test_that("the shipped lock's runtime members are the library closure, no more",
   libs <- basename(sub("=.*$", "", runtime))
 
   for (lib in c("libcudf.so", "librmm.so", "libkvikio.so", "librapids_logger.so",
-                "libnvcomp.so.5", "libnvrtc.so.13", "libnvJitLink.so.13")) {
+                "libnvcomp.so.5", "libnvrtc.so.13", "libnvJitLink.so.13", "libcudart.so.13")) {
     expect_true(lib %in% libs, info = lib)
   }
   expect_true(any(grepl("^libnvrtc-builtins\\.so\\.13\\.3$", libs)), info = libs)
   expect_true(any(grepl("^libzstd-[0-9a-f]+\\.so", libs)), info = libs)
-  # Never bundled: the driver, a shared CUDA runtime, cuFile (kvikio runs in
-  # compatibility mode).
-  expect_false(any(grepl("^libcuda\\.so|^libcudart\\.so|^libcufile", libs)), info = libs)
+  # Never bundled: the driver and cuFile (kvikio runs in compatibility mode).
+  expect_false(any(grepl("^libcuda\\.so|^libcufile", libs)), info = libs)
   expect_false(any(duplicated(libs)), info = libs)
 
   build <- unlist(strsplit(lock$members[lock$role == "build"], ",", fixed = TRUE))
-  expect_true("libcudart_static.a" %in% basename(sub("=.*$", "", build)))
+  # no static CUDA runtime any more: the build wheel is the crt headers
+  expect_false("libcudart_static.a" %in% basename(sub("=.*$", "", build)))
+  expect_true("host_config.h" %in% basename(sub("=.*$", "", build)))
   tool <- unlist(strsplit(lock$members[lock$role == "tool"], ",", fixed = TRUE))
   expect_identical(basename(sub("=.*$", "", tool)), "patchelf")
 })

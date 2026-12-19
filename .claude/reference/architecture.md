@@ -1964,7 +1964,7 @@ To check a verb, measure what a full `gc()` releases with the result still refer
 
 ### Sorted fast paths (#16)
 Tables carry **no sortedness metadata** (dropped with numbers in the #16 design: every verb that filters, reorders, joins or falls back to the CPU would have to keep, update or clear a flag, a wrong flag is a wrong result, and the flag would only save the check below). Instead each site runs `cudf::is_sorted()` at run time on the exact keys it would sort or group by, and takes a cheaper route when they are already in order. `inst/binding/src/sorted_path.hpp/.cpp` hold the helpers: `check(route, keys, orders, nulls)` (rows >= the route's threshold and `is_sorted`), `check_arrange()` (the arrange route, or `arrange_string` when a key is a string), `check_ascending(route, keys)` (every column on the allowlist, ascending, nulls AFTER), `hit(site)`.
-- **Hooks (tests)**: `gpu_sorted_min_rows(n)` takes and returns a named integer vector, one entry per route (`arrange, arrange_string, window, summarise, distinct, n_distinct`): `NA_integer_` reads, one number sets every entry, a named vector sets the entries it names (an unknown name is an error); the return value is the vector as it was, so passing it back restores everything. `gpu_sorted_hits()` gives named counts `arrange, window, summarise, distinct, n_distinct` of fast paths taken in this process. A table with fewer rows than its route's threshold (and a 0-row table) never runs a check. Tests that want the paths on small tables set the thresholds to 0.
+- **Hooks (tests)**: `gpu_sorted_min_rows(n)` takes and returns a named integer vector, one entry per route (`arrange, arrange_string, window, summarise, distinct, n_distinct`): `NA_integer_` reads, one number sets every entry, a named vector sets the entries it names (an unknown name is an error); the return value is the vector as it was, so passing it back restores everything. `gpu_sorted_hits()` gives named counts `arrange, window, summarise, distinct, n_distinct` of fast paths taken in this process. A table with fewer rows than its route's threshold (and a 0-row table) never runs a check. Tests that want the paths on small tables set the thresholds to 0. The internal option `cuplyr.sorted_min_rows` (`CUPLYR_SORTED_MIN_ROWS`) does the same for a whole process: `cuplyr_backend_setup()` reads it once when the binding loads and calls the hook (unset: nothing is called, so no per-verb cost). The suite's `sorted0` shard (`tools/run-tests.R`, rows `<file>@sorted0`) reruns the oracle tests and the fuzzer's file with it at 0, minus `tools/test-sorted0-exclude.txt`.
 - **Thresholds, from measurement** (`scratchpad` grid: eager tables, `gpu_sync()` before the clock, median of 11, OFF/ON/OFF/ON, int key with 1e4 distinct values and the same as strings): the check is one launch + comparator setup + a host sync, about 0.045 ms end to end whatever the size (random data fails at the first inversion; sorted data scans it all, +0.03 ms at 1e6 to +0.12 ms at 1e7 for one int key). A default is the size from which that is <= ~5% of the op on unsorted input. Unsorted int key, ON vs OFF: arrange 0.22 ms -> +19% at 1e5, +15% at 1e6, +8.6% at 3e6, +4.6% at 4e6, +1.3% at 1e7, so **arrange 4,000,000**; distinct +13% at 1e6, +5.1% at 2e6, +3.7% at 3e6, so **distinct 3,000,000**; arrange of a string key (1+ ms from 1e4 rows) +4.3% at 1e4, +2% at 1e5, so **arrange_string 10,000**; summarise +3.9% at 1e5, +4.7% at 3e5 (strings +3.7%), **summarise 100,000**; window +2-3% from 1e4 up, **window 100,000**; n_distinct +2% at 1e4 (the op is 1.5 ms), **n_distinct 10,000**. Sorted input at the defaults: arrange 1e7 1.96 -> 0.32 ms (6x), 4e6 0.73 -> 0.26; arrange string 1e6 6.1 -> 0.26 (23x), 1e7 57 -> 0.56; summarise 1e7 2.6 -> 1.7 ms, strings 4.1 -> 2.1, 1e6 0.8 -> 0.6; window 1e7 4.8 -> 2.5, string 1e6 7.2 -> 1.3; distinct 1e7 1.5 -> 0.73, 3e6 0.63 -> 0.44; n_distinct 1e7 17.1 -> 1.3 (13x), 1e6 2.8 -> 0.62, strings 1e7 59 -> 1.6. Worst case for the check is data that is sorted except at the very end (the scan runs, then the sort runs): arrange +7.6% at 1e7, +8.7% at 4e6; distinct +9% at 3e6-1e7; summarise +4-6%; window +2-5%; n_distinct +1-2%. The hook is internal (not exported; `cuplyr:::gpu_sorted_min_rows()` outside the package); the defaults were measured on one GPU (RTX 5070) and one key shape, not tuned per GPU. String-key summarise sorted except at the end: +1.6% at 1e6, +8.6% at 1e7 (review 2). The arrange default was tuned on one non-null INT32 key, which libcudf sorts with its radix path; a multi-key, string or nullable sort is a comparator sort, several times dearer (two keys, 3e6 rows: 5.04 ms sorted below the threshold vs 0.31 ms with the check, 9.95 ms unsorted), so a lower threshold there would pay: not done.
 - **Each check is a host sync**: `is_sorted()` returns a bool, so every guarded op at or above its threshold blocks the stream once, and the n_distinct route also round-trips a scalar to the host and back. That is part of the 0.045 ms, and why nothing below 1e4 rows is checked (F110's per-call bound is sensitive to ~25 us; `eager_verb_floor_1e3` was 1.04x with the checks in).
 - **Exact class** (any key type, floats included): `gpu_arrange()` (keys after `nan_nulled_copy()`, the sort's own orders and null precedence; sorted -> returns the input columns shared, no copy) and the window sort in `gpu_window()` (group + order columns, so ungrouped windows with an order such as `min_rank(x)` too; sorted -> `work_view = needed_view`, no perm, gather or scatter). The identity argument: `cudf::is_sorted()` uses the same `self_comparator::less` (physical element comparator) as `stable_sorted_order()`, on the SAME views, orders and null precedence, so for a table it calls sorted the stable permutation is the identity (ties keep input order either way, so NaN/NA ties, -0/0 ties, strings and factor codes are all covered), and skipping it gives the identical result.
@@ -2312,6 +2312,34 @@ a message starting "Insufficient GPU memory" (`skip_if_insufficient_gpu_memory()
 `is_memory_skip()`, tied to the real helper by a test) is reported as `error` (its name unchanged; the reason is in the `RUNNER:` log
 line and a `NOTE:` before `RESULT:`); in the serial phase and with `--shards 1`
 it stays a skip. `perf` and `file` mode stay in one process.
+
+Zero thresholds (#317): the files that compare with dplyr also run a second
+time with every sorted fast path's row threshold at 0, so the sorted routes
+answer at the small sizes the tests use. `sorted0_files()` picks them:
+`oracle_names()` reads the files testthat sources before a test
+(`^helper.*\.[rR]$`, `^setup.*\.[rR]$`) and collects every top-level
+`name <- function(...)` whose body uses `expect_same_as_dplyr()`, its lazy twin,
+`oracle_expect_exact()` or a name already collected, to a fixed point (a
+wrapper of a wrapper counts, whatever the file order; `f124_check()`,
+`p74_native()`); `calls_oracle()` keeps a test file that uses one of those
+names in its code (a call, backquoted or not, or a bare name; not a comment
+or a string; a file that does not parse is kept); `test-fuzz-dplyr.R` is
+added; the serial-listed files and those in `tools/test-sorted0-exclude.txt`
+(`file  # reason`, a reason required, `read_sorted0_exclude()`) are dropped.
+A sharded suite runs the selection in one more child beside the shards,
+labelled `sorted0` ("the zero-threshold process" in messages), which sets
+`options(cuplyr.sorted_min_rows = 0)` before `load_all()` and keeps it;
+`R/binding.R` reads the option once, when the binding loads, and passes it to
+`gpu_sorted_min_rows()`. Its rows and durations carry the file name with
+`@sorted0` appended, and it ends with one line,
+`sorted0 route hits: arrange=.. window=.. ..` (`sorted0_hits_line()`): the
+routes' `gpu_sorted_hits()` deltas around each file, summed, so a change that
+cuts a route off from the zero run shows in the log. `--shards 1` runs the
+selection once after all the files, in the same process, with the thresholds set to 0
+through `gpu_sorted_min_rows()` and restored afterwards. `tools/test-file`
+runs at the defaults; `tools/test-file --sorted0 <files>` runs the named
+files at 0 (rows `@sorted0`, and the hits line), and `--sorted0` naming no
+file runs the selection of `--dir`.
 
 ### Test Pattern
 ```r

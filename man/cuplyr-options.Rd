@@ -15,6 +15,7 @@
 \alias{cuplyr.parquet_pushdown}
 \alias{cuplyr.topk_path}
 \alias{cuplyr.install_lock_timeout}
+\alias{cuplyr.sorted_min_rows}
 \alias{cuplyr_options}
 \title{cuplyr options}
 \usage{
@@ -22,7 +23,7 @@ cuplyr_options(internal = FALSE)
 }
 \arguments{
 \item{internal}{Also list the internal switches (\code{cuplyr.roll_path},
-\code{cuplyr.topk_path}, \code{cuplyr.check_schema_cache}).}
+\code{cuplyr.topk_path}, \code{cuplyr.sorted_min_rows}, \code{cuplyr.check_schema_cache}).}
 }
 \value{
 \code{cuplyr_options()} returns a data frame of class \code{cuplyr_options}
@@ -84,6 +85,11 @@ Listed by \code{cuplyr_options(internal = TRUE)}; not for normal use.
 \item \code{cuplyr.topk_path}: \code{"auto"} (the default), \code{"topk"} or \code{"sort"}; forces
 the route of \code{slice_min()} and \code{slice_max()} (a top-k selection or a full
 sort).
+\item \code{cuplyr.sorted_min_rows} (\code{CUPLYR_SORTED_MIN_ROWS}): a whole number of
+rows, 0 or more; sets the row threshold of every sorted fast path when the
+GPU binding loads (0: each route runs whatever the size; the test suite
+runs its parity tests this way). Unset (the default): each route keeps its
+own threshold.
 \item \code{cuplyr.check_schema_cache} (\code{CUPLYR_CHECK_SCHEMA_CACHE}): \code{TRUE} or
 \code{FALSE} (the default); checks the cached schema of every lazy table on use
 (the environment variable is \code{1}, \code{true} or \code{yes}).

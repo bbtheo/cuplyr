@@ -102,10 +102,10 @@ work around a block; if a rule stops legitimate work, say so in your report.
 |---|---|---|
 | `tools/build` | no | Compile this worktree's C++ binding, `inst/binding/cuplyr.so` (`make -C inst/binding`, which runs `configure` first if needed; nothing is recompiled when nothing changed). Do this after C++ edits so locked runs don't compile. |
 | `tools/check-deprecations [--src DIR] [--log f]` | no | Compile a fresh copy of the binding sources with `CUPLYR_WERROR_DEPRECATED=1` (a call to a deprecated declaration is an error; the summary lists them). The merge gate runs it. |
-| `tools/test-file <file>... [--out f.tsv]` | yes | Run specific test files. |
+| `tools/test-file <file>... [--out f.tsv]` | yes | Run specific test files. `--sorted0` runs them with every sorted-route threshold at 0 (rows `<file>@sorted0`); naming none runs the whole zero shard (the oracle tests and the fuzzer, minus `tools/test-sorted0-exclude.txt`). |
 | `tools/r '<R expr>'` | yes | Ad-hoc R with the package loaded and dplyr attached. |
 | `tools/document` | yes | Regenerate the binding's generated files (`R/native.R`, `inst/native-symbols.tsv`, `inst/binding-source.sha256`, `inst/binding/src/RcppExports.cpp`), build the binding, then NAMESPACE and man/. Two runs in a row change nothing. |
-| `tools/test [--out f.tsv] [--shards N] [--record-durations f.tsv]` | yes | Full testthat suite: parallel shards inside the one lock hold (default 3, or `CUPLYR_TEST_SHARDS` / `--shards`), then each file in `tools/test-serial.txt` alone in its own process; 25 to 30 min, so run it in the background. Prints `[k] started <file>` lines while it runs, then the slowest files and a `PEAK:` line (GPU and host memory, per phase). `--shards 1` is the one-process run (about 42 min); `tools/test-durations.tsv` steers the split, refresh it with `--shards 1 --record-durations`. Tester agents only. |
+| `tools/test [--out f.tsv] [--shards N] [--record-durations f.tsv]` | yes | Full testthat suite: parallel shards inside the one lock hold (default 3, or `CUPLYR_TEST_SHARDS` / `--shards`), plus one `sorted0` process that reruns the oracle tests with the sorted-route thresholds at 0, then each file in `tools/test-serial.txt` alone in its own process; 25 to 30 min, so run it in the background. Prints `[k] started <file>` lines while it runs, then the slowest files and a `PEAK:` line (GPU and host memory, per phase). `--shards 1` is the one-process run (about 52 min: 42 for the files, 9 to 10 for the zero-threshold reruns); `tools/test-durations.tsv` steers the split, refresh it with `--shards 1 --record-durations`. Tester agents only. |
 | `tools/perf [--out f.tsv]` | yes | Perf gate (`CUPLYR_PERF=1`, max ratio 1.5 vs the main checkout's baseline). Tester agents only. |
 | `tools/perf-baseline-set [--baseline f] <id>=<s>...` | merge.lock | Raise (or lower) perf baseline entries by hand. Theo only; `tools/merge-queue` runs `tools/perf-ratchet` itself. |
 | `tools/conformance [files] [--ids f.tsv] [--report f.md]` | yes | dplyr's own vendored test suite run against `tbl_gpu`. Tester agents only. |
@@ -135,6 +135,11 @@ terminal in the main checkout.
   beside the shards), or reads the process's memory-resource configuration goes
   on `tools/test-serial.txt` with a `# reason`. Never use the list to hide a file
   that only passes alone or in a particular order: report that as a bug.
+- Oracle tests (`expect_same_as_dplyr()`, directly or through a helper) also run with every sorted-route
+  threshold at 0 (the suite's `sorted0` shard). A test that legitimately
+  differs there (asserts a route did not run or the default thresholds,
+  measures time or memory) goes on `tools/test-sorted0-exclude.txt` with a
+  `# reason`; a wrong result at 0 is a bug in a route, never an exclusion.
 - `test-memory-regression.R` measures GPU memory deltas and is sensitive to
   other GPU activity; that is one reason everything runs under the lock.
 

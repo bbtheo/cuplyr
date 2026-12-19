@@ -72,7 +72,7 @@ b181_all_text <- function() {
   root <- b181_root()
   files <- c(file.path(root, ".github", "workflows", "binding.yaml"),
              list.files(file.path(root, "tools", "binding"), full.names = TRUE))
-  files <- files[file.exists(files)]
+  files <- files[file.exists(files) & !dir.exists(files)]  # not tools/binding/licenses/
   gsub("\\\\\n[[:space:]]*", " ", paste(vapply(files, b181_text, ""), collapse = "\n"))
 }
 
@@ -224,8 +224,9 @@ test_that("pack-binding writes the same zip for the same bytes, whatever the mti
   expect_identical(r2$status, 0L, info = r2$stderr)
   expect_identical(b181_sha(z1), b181_sha(z2))
 
+  # the licence file is the third member (#313; test-parity-313-licences.R checks it)
   expect_identical(system2("unzip", c("-Z1", shQuote(z1)), stdout = TRUE),
-                   c("binding.dcf", "cuplyr.so"))
+                   c("binding.dcf", "cuplyr.so", "THIRD-PARTY-LICENSES.txt"))
   info <- system2("unzip", c("-Z", "-T", shQuote(z1)), stdout = TRUE)
   so_line <- grep(" cuplyr\\.so$", info, value = TRUE)
   dcf_line <- grep(" binding\\.dcf$", info, value = TRUE)
@@ -296,15 +297,20 @@ test_that("binding-row writes the row cuplyr_install() reads, and the zip round-
   expect_identical(row$url, paste0(base, "/", basename(zip)))
   expect_identical(row$size, sprintf("%.0f", file.size(zip)))
   expect_identical(row$sha256, b181_sha(zip))
-  expect_identical(row$members, paste0("cuplyr.so=", b181_sha(so)))
+  lic <- tempfile("b181-lic-")
+  dir.create(lic)
+  utils::unzip(zip, files = "THIRD-PARTY-LICENSES.txt", exdir = lic)
+  lic_sha <- b181_sha(file.path(lic, "THIRD-PARTY-LICENSES.txt"))
+  expect_identical(row$members, paste0("cuplyr.so=", b181_sha(so), ",THIRD-PARTY-LICENSES.txt=", lic_sha))
 
-  # #179's download check and unpacking accept it, and extract only cuplyr.so
+  # #179's download check and unpacking accept it, and extract the row's two members
+  # (cuplyr_install_binding() puts the licence file beside lib/ instead)
   expect_null(cuplyr:::cuplyr_file_problem(zip, row$size, row$sha256))
   dest <- tempfile("b181-unpack-")
   dir.create(dest)
   got <- cuplyr:::cuplyr_unpack(zip, row, dest, "lib")
-  expect_identical(got, c("lib/cuplyr.so" = b181_sha(so)))
-  expect_identical(list.files(dest), "cuplyr.so")
+  expect_identical(got, c("lib/cuplyr.so" = b181_sha(so), "lib/THIRD-PARTY-LICENSES.txt" = lic_sha))
+  expect_setequal(list.files(dest), c("cuplyr.so", "THIRD-PARTY-LICENSES.txt"))
 
   # and a lock directory holding the row gives it to this R minor and source
   lockdir <- tempfile("b181-lock-")
@@ -319,7 +325,7 @@ test_that("binding-row writes the row cuplyr_install() reads, and the zip round-
   expect_null(cuplyr:::cuplyr_binding_row(lock, minor = "4.5", source = src))
 })
 
-test_that("binding-row refuses a bad R minor, source hash, URL base or a zip without cuplyr.so", {
+test_that("binding-row refuses a bad R minor, source hash, URL base or a zip without cuplyr.so or its licence file", {
   b181_skip_unless(c("zip", "unzip", "sha256sum"))
   d <- b181_pack_dir(as.POSIXct("2021-03-04 05:06:08", tz = "UTC"))
   zip <- tempfile(fileext = ".zip")
@@ -461,11 +467,14 @@ test_that("check-elf compares GLIBC versions as numbers and reports the highest"
   b181_skip_unless(c("cc", "readelf"))
   d <- tempfile("b181-elf-")
   dir.create(d)
+  # the runtime's libraries: libcudart.so.13, which every binding needs (#313)
   empty <- tempfile("b181-empty-")
   dir.create(empty)
+  p179_cc(file.path(empty, "libcudart.so.13"), "libcudart.so.13")
   lib <- p179_cc(file.path(d, "libcp.so"), "libcp.so",
                  code = c(p179_rmm_map_code(), "#include <string.h>",
                           "void cp(char *d, const char *s, unsigned long n) { memcpy(d, s, n); }"),
+                 needed = "libcudart.so.13", libdir = empty,
                  extra = c("-O0", "-fno-builtin"))
   skip_if_not(grepl("GLIBC_2.14", b181_versions(lib), fixed = TRUE),
               "this toolchain's memcpy is not versioned GLIBC_2.14")
@@ -482,8 +491,10 @@ test_that("check-elf refuses a library that needs a glibc newer than the floor",
   b181_skip_unless(c("cc", "readelf"))
   d <- tempfile("b181-elf-")
   dir.create(d)
+  p179_cc(file.path(d, "libcudart.so.13"), "libcudart.so.13")
   lib <- p179_cc(file.path(d, "librand.so"), "librand.so",
-                 code = c(p179_rmm_map_code(), "#include <stdlib.h>", "unsigned int r(void) { return arc4random(); }"))
+                 code = c(p179_rmm_map_code(), "#include <stdlib.h>", "unsigned int r(void) { return arc4random(); }"),
+                 needed = "libcudart.so.13", libdir = d)
   skip_if_not(grepl("GLIBC_2.36", b181_versions(lib), fixed = TRUE), "glibc older than 2.36 here")
   res <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", d, lib))
   expect_false(res$status == 0L)
@@ -495,12 +506,16 @@ test_that("check-elf wants exactly RPATH $ORIGIN and no RUNPATH", {
   d <- tempfile("b181-elf-")
   dir.create(d)
   rmm <- p179_rmm_map_code()
-  good <- p179_cc(file.path(d, "libgood.so"), "libgood.so", code = rmm)
+  p179_cc(file.path(d, "libcudart.so.13"), "libcudart.so.13")  # NEEDED by every binding (#313)
+  cu <- list(needed = "libcudart.so.13", libdir = d)
+  good <- do.call(p179_cc, c(list(file.path(d, "libgood.so"), "libgood.so", code = rmm), cu))
   expect_identical(b181_run("check-elf", c("--max-glibc", "2.28", "--libs", d, good))$status, 0L)
   bad <- list(
-    runpath = p179_cc(file.path(d, "librun.so"), "librun.so", code = rmm, rpath = NULL, runpath = "$ORIGIN"),
-    absolute = p179_cc(file.path(d, "libabs.so"), "libabs.so", code = rmm, rpath = "/opt/somewhere/lib"),
-    none = p179_cc(file.path(d, "libnone.so"), "libnone.so", code = rmm, rpath = NULL)
+    runpath = do.call(p179_cc, c(list(file.path(d, "librun.so"), "librun.so", code = rmm, rpath = NULL,
+                                      runpath = "$ORIGIN"), cu)),
+    absolute = do.call(p179_cc, c(list(file.path(d, "libabs.so"), "libabs.so", code = rmm,
+                                       rpath = "/opt/somewhere/lib"), cu)),
+    none = do.call(p179_cc, c(list(file.path(d, "libnone.so"), "libnone.so", code = rmm, rpath = NULL), cu))
   )
   for (case in names(bad)) {
     res <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", d, bad[[case]]))
@@ -508,7 +523,7 @@ test_that("check-elf wants exactly RPATH $ORIGIN and no RUNPATH", {
   }
 })
 
-test_that("check-elf wants every NEEDED library in the runtime or on the system allowlist, and never libcudart.so", {
+test_that("check-elf wants every NEEDED library in the runtime or on the system allowlist, and libcudart.so.N among them", {
   b181_skip_unless(c("cc", "readelf"))
   libs <- tempfile("b181-libs-")
   dir.create(libs)
@@ -519,7 +534,7 @@ test_that("check-elf wants every NEEDED library in the runtime or on the system 
   d <- tempfile("b181-elf-")
   dir.create(d)
   foo <- p179_cc(file.path(d, "libusefoo.so"), "libusefoo.so", code = p179_rmm_map_code(),
-                 needed = "libfoo.so", libdir = libs)
+                 needed = c("libfoo.so", "libcudart.so.13"), libdir = libs)
   ok <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", libs, foo))
   expect_identical(ok$status, 0L, info = ok$stderr)
   missing <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", empty, foo))
@@ -528,12 +543,12 @@ test_that("check-elf wants every NEEDED library in the runtime or on the system 
 
   m <- p179_cc(file.path(d, "libusem.so"), "libusem.so",
                code = c(p179_rmm_map_code(), "#include <math.h>", "double f(double x) { return cos(x); }"),
-               extra = c("-Wl,--no-as-needed", "-lm"))
-  expect_identical(b181_run("check-elf", c("--max-glibc", "2.28", "--libs", empty, m))$status, 0L)
+               needed = "libcudart.so.13", libdir = libs, extra = c("-Wl,--no-as-needed", "-lm"))
+  expect_identical(b181_run("check-elf", c("--max-glibc", "2.28", "--libs", libs, m))$status, 0L)
 
-  cudart <- p179_cc(file.path(d, "libusecudart.so"), "libusecudart.so", code = p179_rmm_map_code(),
-                    needed = "libcudart.so.13", libdir = libs)
-  res <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", libs, cudart))
+  # a binding with no libcudart.so.N has a static CUDA runtime (or none): refused
+  static <- p179_cc(file.path(d, "libusestatic.so"), "libusestatic.so", code = p179_rmm_map_code())
+  res <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", libs, static))
   expect_false(res$status == 0L)
   expect_match(res$stderr, "libcudart", fixed = TRUE)
 })

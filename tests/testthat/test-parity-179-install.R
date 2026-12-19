@@ -252,6 +252,27 @@ test_that("a binding archive that fails its sha256 leaves the runtime but no bin
   expect_false(any(grepl("^\\.cuplyr-(staging|trash)-", list.files(ev$cache, all.files = TRUE))))
 })
 
+test_that("a THIRD-PARTY-LICENSES.txt whose sha256 differs from the row's pin is refused and nothing of the binding is kept", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  brows <- fx$binding_rows
+  pinned <- strrep("e", 64L)
+  expect_match(brows$members, "THIRD-PARTY-LICENSES.txt=", fixed = TRUE)
+  brows$members <- sub("(THIRD-PARTY-LICENSES\\.txt=)[0-9a-f]{64}", paste0("\\1", pinned), brows$members)
+  expect_match(brows$members, pinned, fixed = TRUE)
+  p179_use_lock(p179_lock_dir(fx, binding_rows = brows))
+
+  expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error",
+               regexp = paste0("THIRD-PARTY-LICENSES.txt.*the lock says ", pinned))
+  info <- cuplyr_backend_info()
+  expect_true(info$runtime_installed)
+  expect_false(info$binding_installed)
+  expect_false(any(grepl("^\\.cuplyr-(staging|trash)-", list.files(ev$cache, all.files = TRUE))))
+  # no binding directory, so no licence file of it either
+  expect_length(list.files(file.path(ev$cache, "bindings-v1"), recursive = TRUE, all.files = TRUE), 0L)
+})
+
 test_that("plain http URLs in the lock are refused before anything is downloaded", {
   p179_skip_unless_tools()
   fx <- p179_fixture()
@@ -381,9 +402,9 @@ test_that("a library whose RPATH is not exactly $ORIGIN is refused", {
   p179_expect_nothing_installed(ev$cache)
 })
 
-test_that("a bundled CUDA driver or shared CUDA runtime is refused", {
+test_that("a bundled CUDA driver or cuFile is refused (the CUDA runtime is bundled since #313)", {
   p179_skip_unless_tools()
-  for (name in c("libcuda.so.1", "libcudart.so.13")) {
+  for (name in c("libcuda.so.1", "libcufile.so.0")) {
     fx <- p179_fixture()
     ev <- p179_local_env()
     lib <- p179_cc(file.path(fx$build, name), name)
@@ -407,8 +428,10 @@ test_that("a binding whose routines differ from the manifest is refused, naming 
   so <- p179_cc(file.path(fx$build, "short", "cuplyr.so"), "cuplyr.so",
                 code = p179_binding_code(drop = drop), needed = "libbar.so", libdir = fx$build,
                 extra = shQuote(paste0("-I", R.home("include"))))
-  whl <- p179_make_zip(file.path(fx$srv, "cuplyr-binding-short.zip"), c("cuplyr.so" = so))
-  p179_use_lock(p179_lock_dir(fx, binding_rows = p179_binding_row(whl, so)))
+  licence <- p179_licence_file()
+  whl <- p179_make_zip(file.path(fx$srv, "cuplyr-binding-short.zip"),
+                       c("cuplyr.so" = so, "THIRD-PARTY-LICENSES.txt" = licence))
+  p179_use_lock(p179_lock_dir(fx, binding_rows = p179_binding_row(whl, so, licence = licence)))
 
   expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error", regexp = drop, fixed = TRUE)
   expect_false(cuplyr_backend_info()$binding_installed)

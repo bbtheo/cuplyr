@@ -631,7 +631,7 @@ cuplyr_check_loaded <- function(dll, res, path) {
   }
   if (!is.na(driver) && !is.na(needs)) {
     if (driver == 0L) {
-      # The CUDA runtime is linked statically and opens libcuda.so.1 on first use,
+      # The CUDA runtime (libcudart.so.13) opens libcuda.so.1 on first use,
       # so the binding loads without a driver and the version comes back 0. The
       # library may be absent, a stub, or a driver the kernel module doesn't serve.
       found <- cuplyr_nvidia_driver_version()
@@ -771,6 +771,12 @@ cuplyr_backend_setup <- function() {
       error = function(e) warning("cuplyr could not set up its GPU memory resource: ",
                                   conditionMessage(e), call. = FALSE)
     )
+  }
+  # The sorted fast paths' row thresholds (#317, internal): once per session,
+  # nothing called when the switch is unset. The suite's zero shard sets 0.
+  rows <- cuplyr_opt("sorted_min_rows")
+  if (!is.na(rows)) {
+    gpu_sorted_min_rows(as.integer(rows))
   }
   invisible()
 }
