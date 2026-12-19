@@ -2313,6 +2313,34 @@ a message starting "Insufficient GPU memory" (`skip_if_insufficient_gpu_memory()
 line and a `NOTE:` before `RESULT:`); in the serial phase and with `--shards 1`
 it stays a skip. `perf` and `file` mode stay in one process.
 
+Zero thresholds (#317): the files that compare with dplyr also run a second
+time with every sorted fast path's row threshold at 0, so the sorted routes
+answer at the small sizes the tests use. `sorted0_files()` picks them:
+`oracle_names()` reads the files testthat sources before a test
+(`^helper.*\.[rR]$`, `^setup.*\.[rR]$`) and collects every top-level
+`name <- function(...)` whose body uses `expect_same_as_dplyr()`, its lazy twin,
+`oracle_expect_exact()` or a name already collected, to a fixed point (a
+wrapper of a wrapper counts, whatever the file order; `f124_check()`,
+`p74_native()`); `calls_oracle()` keeps a test file that uses one of those
+names in its code (a call, backquoted or not, or a bare name; not a comment
+or a string; a file that does not parse is kept); `test-fuzz-dplyr.R` is
+added; the serial-listed files and those in `tools/test-sorted0-exclude.txt`
+(`file  # reason`, a reason required, `read_sorted0_exclude()`) are dropped.
+A sharded suite runs the selection in one more child beside the shards,
+labelled `sorted0` ("the zero-threshold process" in messages), which sets
+`options(cuplyr.sorted_min_rows = 0)` before `load_all()` and keeps it;
+`R/binding.R` reads the option once, when the binding loads, and passes it to
+`gpu_sorted_min_rows()`. Its rows and durations carry the file name with
+`@sorted0` appended, and it ends with one line,
+`sorted0 route hits: arrange=.. window=.. ..` (`sorted0_hits_line()`): the
+routes' `gpu_sorted_hits()` deltas around each file, summed, so a change that
+cuts a route off from the zero run shows in the log. `--shards 1` runs the
+selection after every file, in the same process, with the thresholds set to 0
+through `gpu_sorted_min_rows()` and restored afterwards. `tools/test-file`
+runs at the defaults; `tools/test-file --sorted0 <files>` runs the named
+files at 0 (rows `@sorted0`, and the hits line), and `--sorted0` naming no
+file runs the selection of `--dir`.
+
 ### Test Pattern
 ```r
 test_that("operation handles edge case", {
