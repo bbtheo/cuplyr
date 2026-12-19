@@ -1,5 +1,11 @@
 # cuplyr (development version)
 
+* `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
+  `symdiff()`, `setequal()` and the joins on a `tbl_gpu` label factor and
+  date-time columns in their incompatible-type errors as dplyr does, the set
+  operations list every incompatible column in one error and report the verb
+  as the call, and `bind_rows()`'s message is no longer wrapped (#332).
+
 * `cuplyr_options()` lists a new internal switch, `cuplyr.sorted_min_rows`
   (`CUPLYR_SORTED_MIN_ROWS`), the row threshold of every sorted fast path, read
   once when the GPU binding loads. The test suite now runs its dplyr parity

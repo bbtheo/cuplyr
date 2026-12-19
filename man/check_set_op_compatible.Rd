@@ -4,10 +4,13 @@
 \alias{check_set_op_compatible}
 \title{Check column-set/type compatibility for a set operation, dplyr-style}
 \usage{
-check_set_op_compatible(x_schema, y_schema)
+check_set_op_compatible(x_schema, y_schema, call = rlang::caller_env())
 }
 \arguments{
 \item{x_schema, y_schema}{Schemas (\code{current_schema()}) of \code{x}/\code{y}.}
+
+\item{call}{The frame of the set-operation method (its caller by default),
+which the errors report as their call.}
 }
 \value{
 A list with \verb{$target_schema} (unified schema, x's names/order),
@@ -25,11 +28,14 @@ one (\code{vec_ptype2(1L, "a")} errors), so neither verb coerces such a pair
 to a string.
 }
 \details{
-Factor columns get a four-way split (as \code{vec_ptype2()} treats factors,
+Factor columns follow vctrs: a plain factor next to an ordered one has no
+common type; two ordered factors need identical levels; two plain factors
+combine to the level union; a factor next to a character column gives
+character. They get a four-way split (as \code{vec_ptype2()} treats factors,
 see inline comments): both-factor with identical levels runs on the GPU
 as is (same underlying INT32 codes, safe to compare/concatenate
 directly); both-factor with differing levels runs on the GPU through
-\code{gpu_remap_codes()} (\code{src/ops_bind.cpp}), which remaps each side's codes
+\code{gpu_remap_codes()} (\code{inst/binding/src/ops_bind.cpp}), which remaps each side's codes
 onto the level union, as \code{bind_rows()} does; factor-vs-character runs on
 the GPU through \code{gpu_decode_factor()}, which decodes the factor side to
 its labels, as \code{bind_rows()} does. Factor vs. anything else (numeric,
