@@ -171,7 +171,8 @@ runs the tests for you. This takes longer.
 
 ### How the suite runs
 
-The full suite takes about 42 minutes in one R process, so `pixi run test`
+The full suite takes about 52 minutes in one R process (about 42 for the
+files themselves and 9 to 10 for the zero-threshold reruns below), so `pixi run test`
 splits it over several R processes that run at once under the same GPU lock.
 It still takes 25 to 30 minutes, most of it the serial phase below: run it in
 the background.
@@ -222,11 +223,13 @@ the background.
   output is kept. A process still running after an hour is stopped and
   reported the same way, so a hung test can't hold the GPU indefinitely;
   `CUPLYR_TEST_CHILD_TIMEOUT=<seconds>` changes the limit.
-- Measured with the default 3 shards on a 12 GB card: at the busiest moment
-  of the parallel phase the GPU had about 2.2 to 2.5 GiB in use, and the
-  suite added about 4.5 GiB of host memory to what the machine was already
-  using. More shards would save little time, because the serial phase takes
-  most of it.
+- Measured with the default 3 shards on a 12 GB card (before the `sorted0`
+  process joined them): at the busiest moment of the parallel phase the GPU had
+  3.9 GiB in use (0.5 GiB before the first child) and the machine 11.7 GiB of
+  host memory (5.0 GiB before). The `sorted0` process is a fourth process in
+  that phase, so expect a little more; the `PEAK:` line of the first full runs
+  with it will say how much. More shards would save little time, because the
+  serial phase and the longest shard take most of it.
 
 Set the number of shards with `CUPLYR_TEST_SHARDS=N` or `--shards N`
 (`pixi run test --shards 2`). The default is 3, or a third of the cores when
