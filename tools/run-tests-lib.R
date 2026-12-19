@@ -9,8 +9,9 @@ cuplyr_default_test_shards <- 3L
 
 # Seconds a child process of a sharded run may run before it is killed and
 # reported like a crashed shard, unless CUPLYR_TEST_CHILD_TIMEOUT says
-# otherwise. The busiest child takes about 6 minutes; the limit only keeps a
-# hang from holding the GPU lock (and, during a gate, every GPU job) forever.
+# otherwise. The busiest child, the zero-threshold one (#317), takes about 10
+# minutes alone; the limit only keeps a hang from holding the GPU lock (and,
+# during a gate, every GPU job) forever.
 cuplyr_default_child_timeout <- 3600L
 
 # A shard count from user input: a positive whole number written in digits.
@@ -153,23 +154,50 @@ read_sorted0_exclude <- function(path) {
   stats::setNames(reason, file)
 }
 
+# Whether the test file at `path` calls expect_same_as_dplyr() or its lazy twin,
+# found in the parse data: the name as a function call, or as a bare symbol
+# (`run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr`), so
+# the call may sit anywhere in the code, but a mention in a comment or in a
+# string is not one. A file that does not parse counts as a yes: it stays
+# selected, so its parse error shows up in the zero run too.
+calls_oracle <- function(path) {
+  pd <- tryCatch(utils::getParseData(parse(path, keep.source = TRUE)),
+                 error = function(e) TRUE)
+  if (isTRUE(pd)) return(TRUE)
+  !is.null(pd) &&
+    any(pd$token %in% c("SYMBOL_FUNCTION_CALL", "SYMBOL") &
+          pd$text %in% c("expect_same_as_dplyr", "expect_same_as_dplyr_lazy"))
+}
+
 # The files that run a second time with every sorted-route threshold at 0
-# (#317): among `files` those whose text calls expect_same_as_dplyr() or its
-# lazy twin (found by the name, so the call may sit anywhere), plus the
-# fuzzer's file test-fuzz-dplyr.R when it is there; minus the serial-listed
-# files (they time or measure memory, which can't share the machine with the
-# shards) and the declared exclusions (`exclude`, names or a named vector).
-# In byte order of the name. Reads the files in `dir`.
+# (#317): among `files` those that call expect_same_as_dplyr() or its lazy twin
+# (calls_oracle(): real code, wherever it sits), plus the fuzzer's file
+# test-fuzz-dplyr.R when it is there; minus the serial-listed files (they time
+# or measure memory, which can't share the machine with the shards) and the
+# declared exclusions (`exclude`, names or a named vector). In byte order of
+# the name. Reads the files in `dir`.
 sorted0_files <- function(dir, files, serial, exclude) {
   files <- unique(as.character(files))
   oracle <- vapply(files, function(f) {
     path <- file.path(dir, f)
-    file.exists(path) &&
-      any(grepl("expect_same_as_dplyr", readLines(path, warn = FALSE), fixed = TRUE))
+    file.exists(path) && calls_oracle(path)
   }, NA)
   pick <- files[oracle | files == "test-fuzz-dplyr.R"]
   pick <- setdiff(pick, c(as.character(serial), if (is.null(names(exclude))) as.character(exclude) else names(exclude)))
   sort_bytes(pick)
+}
+
+# The line a zero-threshold process prints at its end: how often each sorted
+# route ran there (gpu_sorted_hits(), summed over the files it ran), so a change
+# that cuts a route off from the zero run shows. `hits` is a list of named
+# numeric vectors, one per file (NULL entries, files whose counters could not
+# be read, are skipped).
+sorted0_hits_line <- function(hits) {
+  hits <- Filter(Negate(is.null), hits)
+  if (length(hits) == 0L) return("sorted0 route hits: not available")
+  nms <- unique(unlist(lapply(hits, names)))
+  total <- vapply(nms, function(n) sum(vapply(hits, function(h) if (n %in% names(h)) h[[n]] else 0, 0)), 0)
+  paste0("sorted0 route hits: ", paste0(nms, "=", format(total, scientific = FALSE, trim = TRUE), collapse = " "))
 }
 
 # `file<TAB>seconds` with a header row, as a named numeric vector; a missing

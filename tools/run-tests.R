@@ -41,7 +41,10 @@
 # file name with "@sorted0" appended. --shards 1 runs the selection too, in the
 # same process, with the thresholds set to 0 and restored afterwards. `file`
 # mode runs once at the defaults; --sorted0 runs the named files at 0 (rows
-# "@sorted0"), or, naming none, the selection of --dir.
+# "@sorted0"), or, naming none, the selection of --dir. A zero-threshold run
+# ends with one line, "sorted0 route hits: arrange=.. window=.. ..", the
+# routes' gpu_sorted_hits() summed over its files, so a route the zero run no
+# longer reaches shows in the log.
 #
 # The library is built once per top-level run, before anything is loaded: this
 # process exports CUPLYR_TEST_BUILT (the worktree path), and every runner that
@@ -199,9 +202,17 @@ so_changed_row <- function(before, phase) {
 # skip would drop the test without a trace. Its name is kept; the reason is in
 # the log and in `notes`.
 run_file <- function(f, shard, memory_skip_error = FALSE, suffix = "") {
+  # A zero-threshold run (suffix "@sorted0") reads the sorted routes' hit
+  # counters around the file: they only grow, but the --shards 1 run goes on
+  # at the defaults after it, so each file's own share is what counts.
+  hits0 <- if (nzchar(suffix)) sorted_hits()
   t0 <- proc.time()[["elapsed"]]
   res <- testthat::test_file(f, reporter = "summary", stop_on_failure = FALSE)
   secs <- proc.time()[["elapsed"]] - t0
+  hits <- if (!is.null(hits0)) {
+    hits1 <- sorted_hits()
+    if (!is.null(hits1)) hits1 - hits0[names(hits1)]
+  }
   df <- as.data.frame(res)
   rows <- NULL
   notes <- character()
@@ -232,7 +243,19 @@ run_file <- function(f, shard, memory_skip_error = FALSE, suffix = "") {
     )
   }
   if (length(notes) > 0L) cat(paste0("RUNNER: ", notes, "\n"), sep = "")
-  list(file = paste0(basename(f), suffix), rows = rows, seconds = round(secs, 3), shard = shard, notes = notes)
+  list(file = paste0(basename(f), suffix), rows = rows, seconds = round(secs, 3), shard = shard,
+       notes = notes, hits = hits)
+}
+
+# How often each sorted fast path ran in this process (the binding's
+# gpu_sorted_hits()); NULL where it can't be read, which must not stop a file.
+sorted_hits <- function() {
+  tryCatch(cuplyr:::gpu_sorted_hits(), error = function(e) NULL)
+}
+
+# The zero-threshold process's route totals, over the entries it ran.
+print_sorted0_hits <- function(entries) {
+  cat(sorted0_hits_line(lapply(entries, `[[`, "hits")), "\n", sep = "")
 }
 
 # --- the report ----------------------------------------------------------------
@@ -347,16 +370,19 @@ if (identical(mode, "shard")) {
   }
 
   bad <- FALSE
+  ran <- list()
   for (f in targets) {
     event("started", basename(f))
     e <- run_file(f, label, memory_skip_error = parallel,
                   suffix = if (zero) zero_suffix else "")
+    ran[[length(ran) + 1L]] <- e
     path <- file.path(rows_dir, paste0(basename(f), ".rds"))
     saveRDS(e, paste0(path, ".tmp"))
     file.rename(paste0(path, ".tmp"), path)
     event("finished", basename(f), e$seconds)
     if (!is.null(e$rows) && any(e$rows$status %in% c("fail", "error"))) bad <- TRUE
   }
+  if (zero) print_sorted0_hits(ran)
   quit(status = if (bad) 1L else 0L)
 }
 
@@ -622,6 +648,7 @@ if (shards == 1L) {
   load_package()
   if (identical(mode, "suite")) files <- file.path(dir, files)
   entries <- lapply(files, run_file, shard = "1", suffix = if (zero_all) zero_suffix else "")
+  if (zero_all) print_sorted0_hits(entries)
   if (identical(mode, "suite") && length(zero_files) > 0L) {
     # the same process, thresholds at 0 for the selection, restored after
     old <- cuplyr:::gpu_sorted_min_rows(0L)
@@ -629,6 +656,7 @@ if (shards == 1L) {
       lapply(file.path(dir, zero_files), run_file, shard = "1", suffix = zero_suffix),
       finally = cuplyr:::gpu_sorted_min_rows(old)
     )
+    print_sorted0_hits(zero_entries)
     entries <- c(entries, zero_entries)
   }
   results <- merge_entries(entries)
