@@ -155,7 +155,7 @@ opt_parse_flag <- function(x, env = FALSE) {
 # environment variable (cuplyr.sorted_min_rows). A logical, a factor or a vector
 # is invalid, not read as its first element.
 opt_parse_rows <- function(x, env = FALSE) {
-  num <- if ((is.numeric(x) || is.character(x)) && !is.factor(x) && length(x) == 1L) {
+  num <- if ((is.numeric(x) || is.character(x)) && length(x) == 1L) {
     suppressWarnings(as.numeric(x))
   } else {
     NA_real_

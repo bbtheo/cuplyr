@@ -214,7 +214,6 @@ test-dplyr-order-by.R	0.344
 test-dplyr-order-by.R@sorted0	0.463
 test-dplyr-pick.R	0.172
 test-dplyr-pull.R	0.077
-test-dplyr-pull.R@sorted0	0.089
 test-dplyr-rank.R	0.266
 test-dplyr-rank.R@sorted0	0.36
 test-dplyr-recode-values.R	0.283
@@ -224,10 +223,8 @@ test-dplyr-relocate.R@sorted0	0.287
 test-dplyr-rename.R	0.265
 test-dplyr-rename.R@sorted0	0.372
 test-dplyr-rolling.R	0.769
-test-dplyr-rolling.R@sorted0	0.776
 test-dplyr-sets.R	0.633
 test-dplyr-slice-sample.R	0.239
-test-dplyr-slice-sample.R@sorted0	0.252
 test-dplyr-slice.R	1.126
 test-dplyr-slice.R@sorted0	1.479
 test-dplyr-strings.R	0.367
@@ -379,7 +376,6 @@ test-parity-30-error-classes.R@sorted0	6.553
 test-parity-30-signalling.R	0.108
 test-parity-305-tidyr-generics.R@sorted0	2.366
 test-parity-317-sorted-cases.R@sorted0	1.651
-test-parity-317-sorted-zero-shard.R@sorted0	25.443
 test-parity-49-check-deps.R	0.549
 test-parity-50-by-large.R	24.253
 test-parity-50-by-large.R@sorted0	22.742
