@@ -1423,10 +1423,12 @@ cuplyr_configure_cuda_dirs <- function() {
 # that leaves it none stops here and not inside configure. Mirrors configure's
 # "Detect CUDA" (it runs with CONDA_PREFIX = the prefix): a CUDA_HOME set by the
 # user wins while it is a directory; otherwise the prefix's own toolkit when it
-# has cuda.h (in the conda `targets` directory or include; the CUDA libcudf was
-# built with), else CUDA_HOME's default /usr/local/cuda when that is a
-# directory, else the first system directory with include/cuda.h. The chosen
-# toolkit needs include/cuda.h and an executable bin/nvcc.
+# has both an executable bin/nvcc and cuda.h (in the conda `targets` directory
+# or include; the CUDA libcudf was built with), else CUDA_HOME's default
+# /usr/local/cuda when that is a directory, else the first system directory with
+# include/cuda.h. A prefix with only one of the two falls through to the system
+# toolkit, as in configure. The chosen toolkit needs include/cuda.h and an
+# executable bin/nvcc.
 cuplyr_source_preflight_cuda <- function(prefix) {
   dirs <- cuplyr_configure_cuda_dirs()
   home <- Sys.getenv("CUDA_HOME", "")
@@ -1434,34 +1436,39 @@ cuplyr_source_preflight_cuda <- function(prefix) {
   executable <- function(f) file.exists(f) && file.access(f, 1L) == 0L
   prefix_headers <- file.path(prefix, c("targets/x86_64-linux/include", "targets/sbsa-linux/include", "include"),
                               "cuda.h")
+  prefix_nvcc <- file.path(prefix, "bin", "nvcc")
   fix <- paste0("Install the compiler and headers into the prefix with `conda install -p ", prefix,
                 " -c conda-forge cuda-nvcc cuda-cudart-dev`, or set CUDA_HOME to a complete CUDA toolkit.")
 
   # which toolkit configure ends up with: where, its headers, and what it is called
-  if (!from_user && any(file.exists(prefix_headers))) {
+  if (!from_user && executable(prefix_nvcc) && any(file.exists(prefix_headers))) {
     root <- prefix
     headers <- prefix_headers[file.exists(prefix_headers)][[1L]]
     what <- paste0("the prefix ", prefix)
   } else {
+    # what the prefix lacks of a toolkit, for the messages below
+    prefix_lacks <- paste0(prefix, " lacks ", paste(c(
+      if (!executable(prefix_nvcc)) paste0("the CUDA compiler (", prefix_nvcc, ")"),
+      if (!any(file.exists(prefix_headers))) "the CUDA headers (cuda.h)"
+    ), collapse = " and "))
     root <- if (from_user) home else dirs[[1L]]
     what <- if (from_user) paste0("CUDA_HOME is set to ", home, ", which the build uses, but it")
-            else paste0("the prefix ", prefix, " has no CUDA headers, so the build uses the system toolkit at ",
-                        root, ", which")
+            else paste0("the prefix ", prefix_lacks, ", so the build uses the system toolkit at ", root, ", which")
     if (!dir.exists(root)) {
       # configure looks through its list for one with headers, and fails when none has
       found <- dirs[dir.exists(dirs) & file.exists(file.path(dirs, "include", "cuda.h"))]
       if (length(found) == 0L) {
         cuplyr_install_abort(c(
           paste0(if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, and the ")
-                 else paste0("the prefix ", prefix, " has no CUDA headers and the "),
+                 else paste0("the prefix ", prefix_lacks, ", and the "),
                  "system CUDA directories (", paste(dirs, collapse = ", "), ") have no include/cuda.h: ",
-                 "the build finds no CUDA compiler (bin/nvcc) or headers (cuda.h)."),
+                 "the build finds no complete CUDA toolkit (bin/nvcc and cuda.h)."),
           i = fix
         ))
       }
       root <- found[[1L]]
       what <- paste0(if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, so ")
-                     else paste0("the prefix ", prefix, " has no CUDA headers, so "),
+                     else paste0("the prefix ", prefix_lacks, ", so "),
                      "the build uses the system toolkit at ", root, ", which")
     }
     headers <- file.path(root, "include", "cuda.h")
