@@ -146,6 +146,39 @@ test_that("the README says how to tell whether a binding is published for the in
   expect_match(sec, "cuplyr_backend_info()", fixed = TRUE)
 })
 
+test_that("the docs' commands that install RAPIDS use configure's pinned recipe", {
+  skip_if_no_source_tree()
+  files <- list(c("README.md"), c("vignettes", "installation.Rmd.orig"), c("vignettes", "installation.Rmd"),
+                c("vignettes", "getting-started.Rmd.orig"), c("vignettes", "getting-started.Rmd"))
+  n <- 0L
+  for (f in files) {
+    lines <- do.call(p306_read, as.list(f))
+    # one command per line: join shell continuation lines
+    cmds <- unlist(lapply(p306_code_blocks(lines), function(b) {
+      strsplit(gsub("\\\\\n\\s*", " ", paste(b, collapse = "\n")), "\n", fixed = TRUE)[[1]]
+    }))
+    hint <- grep("(mamba|conda)\\s+(create|install)\\b.*libcudf", cmds, value = TRUE)
+    n <- n + length(hint)
+    for (h in hint) {
+      info <- paste(paste(f, collapse = "/"), ":", h)
+      # as configure's CONDA_INSTALL_CMD: the pinned solve fails under strict
+      # channel priority (#47)
+      expect_match(h, "libcudf=26\\.10", info = info)
+      expect_match(h, "librmm=26\\.10", info = info)
+      expect_match(h, "libkvikio=26\\.10", info = info)
+      expect_match(h, "--no-channel-priority", fixed = TRUE, info = info)
+      expect_match(h, "-c rapidsai", fixed = TRUE, info = info)
+      expect_match(h, "-c conda-forge", fixed = TRUE, info = info)
+      expect_match(h, "-c nvidia", fixed = TRUE, info = info)
+      expect_match(h, "[\"']cuda-version>=13,<14[\"']", info = info)
+      expect_match(h, "cuda-nvcc", fixed = TRUE, info = info)
+      expect_match(h, "cuda-cudart-dev", fixed = TRUE, info = info)
+    }
+  }
+  # the README and the installation vignette both show one
+  expect_gte(n, 3L)
+})
+
 # --- the floors of a source build -------------------------------------------------------
 
 test_that("configure's floors are readable", {

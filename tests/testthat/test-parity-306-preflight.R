@@ -82,6 +82,42 @@ test_that("a libcudf at or above the floor builds", {
   }
 })
 
+test_that("versions compare as numbers, not as strings", {
+  p183_skip_unless_tools()
+  # "26.10" < "9.04" as strings; 26.10 is newer
+  src <- p306_sources("9.04")
+  b <- p183_local_build(src)
+  prefix <- p306_set_version(p183_fake_prefix(), 26, 10, 2)
+  expect_s3_class(p183_install(prefix), "cuplyr_backend_info")
+  # "26.10.2" < "26.2" as strings; 26.10 is newer than 26.2
+  src2 <- p306_sources("26.2")
+  b2 <- p183_local_build(src2)
+  prefix2 <- p306_set_version(p183_fake_prefix(), 26, 10, 2)
+  expect_s3_class(p183_install(prefix2), "cuplyr_backend_info")
+  # and 26.01 is older than 26.2
+  src3 <- p306_sources("26.2")
+  b3 <- p183_local_build(src3)
+  prefix3 <- p306_set_version(p183_fake_prefix(), 26, 1, 0)
+  expect_error(p183_install(prefix3), class = "cuplyr_install_error")
+  expect_identical(p183_configure_runs(b3$log), 0L)
+})
+
+test_that("a cuplyr without binding sources gets its own error and no warning", {
+  p183_skip_unless_tools()
+  src <- p306_sources("26.02")
+  b <- p183_local_build(src)
+  prefix <- p306_set_version(p183_fake_prefix(), 25, 12, 0)
+  catch <- function(expr) tryCatch(expr, cuplyr_install_error = function(e) e)
+  # no sources at all
+  expect_no_warning(err <- catch(cuplyr_source_preflight(prefix, "")))
+  expect_s3_class(err, "cuplyr_install_error")
+  expect_match(conditionMessage(err), "no binding sources", fixed = TRUE)
+  # a sources directory without a configure
+  empty <- withr::local_tempdir("p306-nosrc-")
+  expect_no_warning(err2 <- catch(cuplyr_source_preflight(prefix, empty)))
+  expect_s3_class(err2, "cuplyr_install_error")
+})
+
 test_that("an unreadable libcudf version, or a configure with no floor, is left to configure", {
   p183_skip_unless_tools()
   # no version_config.hpp in the prefix: configure warns and goes on, so the
