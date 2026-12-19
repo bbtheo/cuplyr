@@ -3,7 +3,7 @@
 # and tools/perf-baseline-set (Theo). Pure R: no package load, no GPU.
 #
 #   Rscript tools/perf-ratchet.R ratchet --observations <tsv> --summary <txt> --out <dir>
-#                                        [--commit <sha>] [--baseline <json>]
+#                                        [--commit <sha>] [--baseline <json>] [--retired <txt>]
 #   Rscript tools/perf-ratchet.R set [--baseline <json>] <id>=<seconds> ...
 #
 # ratchet: baseline = --baseline, else $CUPLYR_PERF_BASELINE, else an error
@@ -51,12 +51,20 @@ env_baseline <- function() {
 }
 
 if (identical(cmd, "ratchet")) {
-  a <- parse_args(rest, c("--baseline", "--observations", "--summary", "--out", "--commit"))
+  a <- parse_args(rest, c("--baseline", "--observations", "--summary", "--out", "--commit", "--retired"))
   o <- a$opts
   for (req in c("observations", "summary", "out")) if (is.null(o[[req]])) die("missing --", req)
   baseline <- o$baseline %||% env_baseline() %||% die("no baseline: pass --baseline or set CUPLYR_PERF_BASELINE")
+  # ids the gate found retired (tools/perf-gate.R): one per line; no file, none
+  retired <- if (!is.null(o$retired) && file.exists(o$retired)) {
+    r <- trimws(readLines(o$retired, warn = FALSE))
+    r[nzchar(r)]
+  } else {
+    character()
+  }
   changes <- tryCatch(
-    perf_ratchet_run(baseline, o$observations, o$summary, o$out, commit = o$commit %||% "unknown"),
+    perf_ratchet_run(baseline, o$observations, o$summary, o$out, commit = o$commit %||% "unknown",
+                     retired = retired),
     error = function(e) die(conditionMessage(e))
   )
   if (is.null(changes)) {

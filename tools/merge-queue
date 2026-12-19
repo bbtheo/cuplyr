@@ -17,9 +17,48 @@
 # Exit codes: 0 merged (or, with --no-merge, gate passed) | 1 gate failed
 #             2 setup error | 3 merge conflict
 #             4 protected tests modified after the PM's commit | 5 nothing to merge
-#             6 merged, but the perf ratchet failed (perf baseline unchanged)
+#             6 merged, but a ratchet failed (suite record or perf baseline unchanged)
 #             7 gate passed, but GitHub refused the merge (main unchanged)
 #             8 merged, but main's tree differs from the gated candidate
+#             9 gate passed, but a check on the pull request's head failed or is
+#               still pending (tools/ci-checks); main unchanged
+#
+# Every status description names the gated main commit (`main@<sha>`). Only a
+# gate that passed on a merging run, with the pull request's other checks done
+# and green (tools/ci-checks), posts `success`; `--no-merge` posts `pending`
+# ("not cleared to merge"), and a merge GitHub refuses resets the status to
+# `pending`, so a success never outlives the main it was gated on. So does an
+# exit by signal (INT, TERM, HUP) or by error between the success and the merge:
+# a trap resets the status to `pending`. (A SIGKILL can't be caught: look at the
+# status of a pull request whose queue run was killed that way.)
+#
+# After a passing gate, and before posting success, tools/ci-checks looks at
+# the head commit's other checks (R-CMD-check ...): a failed one, or one still
+# pending after its wait, stops the merge (exit 9). Known failures are listed,
+# with a reason, in tools/ci-known-failures.tsv (main's copy).
+#
+# After a merge that left main's tree equal to the gated candidate, the
+# baselines are ratcheted: the conformance baseline, the suite record
+# (scratchpad/parity/suite_baseline.tsv: file, test, status of every test in
+# the gate's suite.tsv; beside it suite_baseline.commit, the main commit the
+# record was taken at, which tools/suite-gate.R measures a pull request's
+# changes against so a merge the record missed does not fail the next one;
+# both written atomically) and the perf baseline (tools/perf-ratchet, which
+# also drops the ids the gate retired, perf_retired.txt). Never otherwise.
+#
+# First recording of the suite record (#315): the merge that introduced
+# tools/suite-gate.R is gated, under the queue script of the main checkout, by
+# the script this one replaced, which has no suite record step and writes none.
+# Until scratchpad/parity/suite_baseline.tsv exists, tools/merge-gate fails on
+# "no suite record" unless CUPLYR_SUITE_RECORD_INIT=1 is exported to the queue
+# (it passes through the gate). So keep it exported on EVERY gate until that
+# file exists, however many that takes, and drop it once it does. The record is
+# first written by a queue script that has this ratchet, so the main checkout
+# must run it: after the pull request carrying this script merged, move the
+# main checkout to origin/main (detached; see the parity-orchestrator skill),
+# or the next merges run the old script, write no record, and the gate after
+# them fails.
+#
 # Gate artifacts land in scratchpad/parity/gates/<name>-<timestamp>/.
 source "$(dirname "$0")/lib.sh"
 do_merge=1
@@ -87,12 +126,20 @@ grep -q '^Co-Authored-By: Claude' "$msg" || body="$body"$'\n\n'"$trailer"
 printf '%s\n\n%s\n' "$subject" "$body" | git commit -q -F -
 candidate="$(git rev-parse HEAD)"
 
+# The main commit this run is gated on: every status description names it, so a
+# success can't be mistaken for one on a later main.
+gated="$trunk@$(git rev-parse --short=7 "$trunk")"
+
 # Tell the pull request what happened. A failed report never changes the verdict.
-report() {  # report <success|failure> <description>
-  local state="$1" desc="$2"
+post_status() {  # post_status <success|failure|pending> <description>
+  local state="$1" desc="${2:0:140}"
   gh api -X POST "repos/{owner}/{repo}/statuses/$head_sha" \
     -f state="$state" -f context=gpu-gate -f description="$desc" >/dev/null ||
     echo "warning: could not set the gpu-gate status on $head_sha" >&2
+}
+report() {  # report <success|failure|pending> <description>
+  local desc="$2"
+  post_status "$1" "$desc"
   {
     printf 'GPU merge gate: **%s**\n\n' "$desc"
     printf 'Ran on `%s` squashed onto `%s` at `%s`.\n\n```\n' \
@@ -103,14 +150,68 @@ report() {  # report <success|failure> <description>
     echo "warning: could not comment on pull request #$pr" >&2
 }
 
+# A success must not stand for a merge that did not happen. From the moment it
+# is posted until the merge went through (or was refused, which resets it
+# itself), an exit by signal or by error resets gpu-gate to pending.
+success_standing=0
+reset_standing_success() {
+  local rc=$?
+  trap - EXIT
+  if [[ $success_standing == 1 ]]; then
+    success_standing=0
+    post_status pending "interrupted after passing on $gated; the merge was not made; not cleared"
+    echo "merge-queue: interrupted between the gpu-gate success and the merge; gpu-gate reset to pending" >&2
+  fi
+  exit $rc
+}
+trap reset_standing_success EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
 out="$CUPLYR_PARITY_DIR/gates/$name-$(date +%Y%m%dT%H%M%S)"
 if tools/gpu-run --gate --label "gate:$name" -- tools/merge-gate "$out"; then
   git checkout -q "$trunk"
-  report success "passed (deprecations, suite, perf, conformance)"
   if [[ $do_merge == 0 ]]; then
+    report pending "passed on $gated; --no-merge run, not cleared to merge"
     echo "GATE PASSED for $branch (pull request #$pr), not merged (--no-merge); artifacts: $out"
     exit 0
   fi
+  # The pull request's other checks, by main's copy of the script and of its
+  # list of known failures: the candidate's must not vouch for itself.
+  ci_rc=0
+  ci_out="$(tools/ci-checks "$head_sha" 2>&1)" || ci_rc=$?
+  if [[ $ci_rc -ne 0 ]]; then
+    case $ci_rc in
+      1) ci_word="FAIL (a check failed)" ;;
+      2) ci_word="PENDING (a check is still running)" ;;
+      *) ci_word="UNDECIDED (could not read the checks)" ;;
+    esac
+    # A long wait writes a "looking again" line per poll: the comment gets how
+    # many, not every one (the terminal output below has them all).
+    n_again="$(printf '%s\n' "$ci_out" | grep -c 'looking again' || true)"
+    {
+      echo "ci checks: $ci_word"
+      printf '%s\n' "$ci_out" | grep -v 'looking again' || true
+      [[ "${n_again:-0}" == 0 ]] || echo "ci-checks: looked again $n_again time(s) while waiting"
+    } >> "$out/summary.txt"
+    if [[ $ci_rc -eq 1 ]]; then
+      ci_names="$(printf '%s\n' "$ci_out" | grep -E '^  ' | sed 's/^ *//' | paste -sd, - || true)"
+      report failure "gate passed on $gated, but a check on the head failed: $ci_names"
+    else
+      report pending "gate passed on $gated, but a check on the head is not done (ci-checks exit $ci_rc); not cleared"
+    fi
+    printf '%s\n' "$ci_out" >&2
+    echo "GATE PASSED for $branch but pull request #$pr has a check that failed or is pending (ci-checks exit $ci_rc); $trunk unchanged; artifacts: $out" >&2
+    exit 9
+  fi
+  # Known failures that were accepted go into the summary, and so into the comment.
+  {
+    echo "ci checks: PASS"
+    printf '%s\n' "$ci_out" | grep -E '^ci-checks: accepted ' || true
+  } >> "$out/summary.txt"
+  success_standing=1
+  report success "passed on $gated (deprecations, suite, perf, conformance, ci checks)"
   # GitHub takes a moment to register the gpu-gate status just posted (#90):
   # wait while the required check is unseen (BLOCKED/UNKNOWN) on the gated
   # head, then retry a refused merge a few times. A moved head fails each try.
@@ -128,9 +229,14 @@ if tools/gpu-run --gate --label "gate:$name" -- tools/merge-gate "$out"; then
     [[ $try == 3 ]] || sleep 20
   done
   if [[ $merged == 0 ]]; then
+    # Don't leave the success standing: GitHub may take the merge later.
+    success_standing=0
+    post_status pending "passed on $gated, but GitHub refused the merge; not cleared"
     echo "GATE PASSED for $branch but GitHub refused to merge pull request #$pr; $trunk unchanged; artifacts: $out" >&2
     exit 7
   fi
+  success_standing=0
+  ratchet_failed=0
   synced=1
   git fetch -q origin "$trunk" || synced=0
   git merge -q --ff-only "origin/$trunk" || synced=0
@@ -140,18 +246,44 @@ if tools/gpu-run --gate --label "gate:$name" -- tools/merge-gate "$out"; then
   fi
   # Ratchet the conformance baseline: new passes become required passes.
   cp "$out/conformance.tsv" "$CUPLYR_PARITY_DIR/conformance_baseline.tsv"
+  # Ratchet the suite record: file, test and status of every test in the gate's
+  # suite run (tools/suite-gate.R compares the next gate with it). Written
+  # beside its target and moved over it, so a reader never sees half a file.
+  # Beside it, the main commit it was taken at (the merged commit, whose tree is
+  # the candidate's): tools/suite-gate.R measures changes against it.
+  record="$CUPLYR_PARITY_DIR/suite_baseline.tsv"
+  record_at="$CUPLYR_PARITY_DIR/suite_baseline.commit"
+  record_tmp="$record.tmp.$$"
+  record_at_tmp="$record_at.tmp.$$"
+  if ! { awk -F'\t' -v OFS='\t' '
+       NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i
+                 if (!(("file" in col) && ("test" in col) && ("status" in col))) exit 2
+                 print "file", "test", "status"; next }
+       { print $col["file"], $col["test"], $col["status"]; n++ }
+       END { if (n == 0) exit 3 }' "$out/suite.tsv" > "$record_tmp" &&
+         git rev-parse HEAD > "$record_at_tmp" &&
+         mv -f "$record_tmp" "$record" &&
+         mv -f "$record_at_tmp" "$record_at"; }; then
+    rm -f "$record_tmp" "$record_at_tmp"
+    echo "MERGED $branch as $(git rev-parse --short HEAD) (#$pr) but the suite record could not be written from $out/suite.tsv; $trunk is merged, record unchanged; artifacts: $out" >&2
+    ratchet_failed=1
+  fi
   # Ratchet the perf baseline: lower entries confirmed by two passing gates,
-  # add new ids (rules in tools/perf-ratchet-lib.R). Runs the just-merged main's copy.
+  # add new ids, drop the ids the gate retired (rules in tools/perf-ratchet-lib.R).
+  # Runs the just-merged main's copy.
+  retired_args=()
+  [[ ! -s "$out/perf_retired.txt" ]] || retired_args=(--retired "$out/perf_retired.txt")
   if ! tools/perf-ratchet --baseline "$CUPLYR_MAIN/scratchpad/perf_baseline.json" \
        --observations "$out/perf_observations.tsv" --summary "$out/summary.txt" \
-       --out "$out" --commit "$(git rev-parse --short HEAD)"; then
+       --out "$out" --commit "$(git rev-parse --short HEAD)" ${retired_args[@]+"${retired_args[@]}"}; then
     echo "MERGED $branch as $(git rev-parse --short HEAD) (#$pr) but the perf ratchet failed; $trunk is merged, perf baseline unchanged; artifacts: $out" >&2
-    exit 6
+    ratchet_failed=1
   fi
+  [[ $ratchet_failed == 0 ]] || exit 6
   echo "MERGED $branch as $(git rev-parse --short HEAD) (pull request #$pr); gate artifacts: $out"
 else
   git checkout -q "$trunk"
-  report failure "failed"
+  report failure "failed on $gated"
   echo "GATE FAILED for $branch (pull request #$pr); $trunk unchanged; artifacts: $out" >&2
   exit 1
 fi

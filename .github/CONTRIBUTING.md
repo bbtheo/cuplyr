@@ -133,9 +133,13 @@ merged into the current default branch. All four parts must pass:
 | Part | What it checks | Run it yourself |
 |---|---|---|
 | Deprecations | The C++ compiles with deprecated declarations as errors (no GPU needed) | `tools/check-deprecations` |
-| Test suite | Every testthat file, no failures or errors. It runs in parallel shards (see below) | `pixi run test` |
-| Performance | No benchmark is more than 1.5x slower than the recorded baseline | `pixi run perf` |
+| Test suite | Every testthat file, no failures or errors, and no test that passed on the default branch now skipped or gone (a per-test record of the suite). It runs in parallel shards (see below) | `pixi run test` |
+| Performance | No benchmark is more than 1.5x slower than the recorded baseline, and every benchmark in the baseline ran (a skipped one fails) | `pixi run perf` |
 | dplyr conformance | dplyr's own test suite, run against GPU tables. A test that passes today must still pass | `pixi run conformance` |
+
+The gate also needs the pull request's other checks (the `R-CMD-check` runs
+below) to be done and green before the maintainer merges; a check that is still
+running is waited for.
 
 The performance baseline comes from the maintainer's GPU, so your own
 `pixi run perf` numbers are only a rough guide. If the gate fails, the

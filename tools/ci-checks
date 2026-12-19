@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# The other checks on a pull request's head commit, for tools/merge-queue
+# (#315): the GPU gate says nothing about R-CMD-check and friends, so the queue
+# asks before it merges.
+#
+#   tools/ci-checks [--known <tsv>] <sha>
+#
+# Reads the commit's check runs and commit statuses through the REST API
+# (gh api repos/{owner}/{repo}/commits/<sha>/check-runs and .../status; the
+# {owner}/{repo} come from the repository gh runs in) and ignores our own
+# `gpu-gate` context. A completed check run is
+#   fine     success, neutral, skipped
+#   failed   anything else (failure, cancelled, timed_out, action_required,
+#            startup_failure, stale ...); a status failure/error likewise
+# and anything not completed (queued, in_progress, a pending status) is
+# pending. No check run at all is pending too: R-CMD-check runs on every pull
+# request, so none means Actions has not registered the commit yet (or the jobs
+# behind `needs:` do not exist yet), not that all is well. A failed check named in the known list (default
+# tools/ci-known-failures.tsv: `name<TAB>reason`, header `name<TAB>reason`, a
+# row without a reason is an error) is accepted and said so. The known list is
+# empty today: R-CMD-check is green on main.
+#
+# Pending checks are waited for: the commit is looked at again every
+# CUPLYR_CI_POLL_SECONDS (default 60) for at most CUPLYR_CI_WAIT_SECONDS
+# (default 1800), that is wait/poll + 1 looks in all. The wait is counted in
+# looks, never by the clock. A failure ends it at once. A failed gh call is
+# tried again, CUPLYR_CI_RETRIES times (default 2) after CUPLYR_CI_RETRY_SECONDS
+# (default 5) each, before it makes the verdict "can't decide": one 502 from
+# GitHub must not refuse a merge after an hour of gate.
+#
+# Exit codes: 0 every check is done and none failed (known failures aside)
+#             1 a check failed (the names are listed)
+#             2 a check is still pending after the wait
+#             3 can't decide: gh failed, unreadable JSON, bad known list
+set -uo pipefail
+
+known="$(dirname "$0")/ci-known-failures.tsv"
+sha=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --known) [[ $# -ge 2 ]] || { echo "ci-checks: --known needs a value" >&2; exit 3; }
+             known="$2"; shift 2 ;;
+    -*) echo "ci-checks: unknown option $1" >&2; exit 3 ;;
+    *) [[ -z "$sha" ]] || { echo "ci-checks: one commit only" >&2; exit 3; }
+       sha="$1"; shift ;;
+  esac
+done
+[[ -n "$sha" ]] || { echo "usage: tools/ci-checks [--known <tsv>] <sha>" >&2; exit 3; }
+
+wait_s="${CUPLYR_CI_WAIT_SECONDS:-1800}"
+poll_s="${CUPLYR_CI_POLL_SECONDS:-60}"
+retries="${CUPLYR_CI_RETRIES:-2}"
+retry_s="${CUPLYR_CI_RETRY_SECONDS:-5}"
+[[ "$wait_s" =~ ^[0-9]+$ && "$poll_s" =~ ^[0-9]+$ && "$retries" =~ ^[0-9]+$ && "$retry_s" =~ ^[0-9]+$ ]] ||
+  { echo "ci-checks: CUPLYR_CI_WAIT_SECONDS, CUPLYR_CI_POLL_SECONDS, CUPLYR_CI_RETRIES and CUPLYR_CI_RETRY_SECONDS must be whole numbers" >&2; exit 3; }
+command -v jq >/dev/null || { echo "ci-checks: jq not found" >&2; exit 3; }
+# looks after the first: ceil(wait / poll); none when there is no wait
+extra=0
+if (( wait_s > 0 )); then
+  (( poll_s > 0 )) || { echo "ci-checks: CUPLYR_CI_POLL_SECONDS must be positive when there is a wait" >&2; exit 3; }
+  extra=$(( (wait_s + poll_s - 1) / poll_s ))
+fi
+
+# --- the known list: names (and reasons, for the report) ---------------------
+[[ -f "$known" ]] || { echo "ci-checks: known-failures list $known not found" >&2; exit 3; }
+known_names=()
+known_reasons=()
+lineno=0
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="${line%$'\r'}"
+  lineno=$((lineno + 1))
+  if (( lineno == 1 )); then
+    [[ "$line" == $'name\treason'* ]] ||
+      { echo "ci-checks: $known: the header must be name<TAB>reason" >&2; exit 3; }
+    continue
+  fi
+  [[ -n "${line//[[:space:]]/}" && "$line" != \#* ]] || continue
+  kname="${line%%$'\t'*}"
+  kreason=""
+  [[ "$line" == *$'\t'* ]] && kreason="${line#*$'\t'}"
+  if [[ -z "${kreason//[[:space:]]/}" || -z "${kname//[[:space:]]/}" ]]; then
+    echo "ci-checks: $known line $lineno: a known failure needs a name and a reason" >&2
+    exit 3
+  fi
+  known_names+=("$kname")
+  known_reasons+=("$kreason")
+done < "$known"
+
+is_known() {  # is_known <name>; sets $known_reason
+  local i
+  for i in "${!known_names[@]}"; do
+    if [[ "${known_names[$i]}" == "$1" ]]; then known_reason="${known_reasons[$i]}"; return 0; fi
+  done
+  return 1
+}
+
+# --- one look at the commit ---------------------------------------------------
+# Prints "failed<TAB>name<TAB>why" and "pending<TAB>name<TAB>why" lines; returns
+# 3 when it can't tell.
+gh_api() {  # gh_api <path>: the response, after up to $retries more tries
+  local n resp
+  for (( n = 0; n <= retries; n++ )); do
+    if resp="$(gh api "$1")"; then printf '%s\n' "$resp"; return 0; fi
+    if (( n < retries )); then
+      echo "ci-checks: gh failed on $1; trying again in ${retry_s}s" >&2
+      sleep "$retry_s"
+    fi
+  done
+  return 1
+}
+
+look() {
+  local runs statuses
+  runs="$(gh_api "repos/{owner}/{repo}/commits/$sha/check-runs?per_page=100")" ||
+    { echo "ci-checks: can't read the check runs of $sha (gh failed)" >&2; return 3; }
+  statuses="$(gh_api "repos/{owner}/{repo}/commits/$sha/status?per_page=100")" ||
+    { echo "ci-checks: can't read the commit statuses of $sha (gh failed)" >&2; return 3; }
+  jq -e '(.check_runs | type) == "array" and ((.total_count // 0) <= (.check_runs | length))' <<<"$runs" >/dev/null 2>&1 ||
+    { echo "ci-checks: unreadable or truncated check runs for $sha" >&2; return 3; }
+  jq -e '(.statuses | type) == "array" and ((.total_count // 0) <= (.statuses | length))' <<<"$statuses" >/dev/null 2>&1 ||
+    { echo "ci-checks: unreadable or truncated commit statuses for $sha" >&2; return 3; }
+  {
+    # Not one check run (our own gpu-gate is a status, not a run): not registered yet.
+    jq -r 'if ([.check_runs[] | select(.name != "gpu-gate")] | length) == 0
+           then "pending\t(no check runs)\tnone registered on the commit yet" else empty end' <<<"$runs"
+    jq -r '.check_runs[] | select(.name != "gpu-gate") |
+      if .status != "completed" then "pending\t\(.name)\t\(.status)"
+      elif (.conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped") then empty
+      else "failed\t\(.name)\t\(.conclusion // "no conclusion")" end' <<<"$runs"
+    jq -r '.statuses[] | select(.context != "gpu-gate") |
+      if .state == "success" then empty
+      elif .state == "pending" then "pending\t\(.context)\tstatus pending"
+      else "failed\t\(.context)\tstatus \(.state)" end' <<<"$statuses"
+  }
+}
+
+for (( n = 0; n <= extra; n++ )); do
+  found="$(look)" || exit 3
+  failed=()
+  pending=()
+  accepted=()
+  while IFS=$'\t' read -r kind name why; do
+    [[ -n "$kind" ]] || continue
+    if [[ "$kind" == failed ]]; then
+      if is_known "$name"; then
+        accepted+=("$name ($why; known failure: $known_reason)")
+      else
+        failed+=("$name ($why)")
+      fi
+    else
+      pending+=("$name ($why)")
+    fi
+  done <<<"$found"
+
+  if (( ${#failed[@]} > 0 )); then
+    echo "ci-checks: FAILED on $sha:" >&2
+    printf '  %s\n' "${failed[@]}" >&2
+    exit 1
+  fi
+  if (( ${#pending[@]} == 0 )); then
+    for a in "${accepted[@]+"${accepted[@]}"}"; do echo "ci-checks: accepted $a"; done
+    echo "ci-checks: PASS (every check on $sha is done and none failed)"
+    exit 0
+  fi
+  if (( n < extra )); then
+    echo "ci-checks: ${#pending[@]} check(s) pending on $sha; looking again in ${poll_s}s" >&2
+    sleep "$poll_s"
+  fi
+done
+echo "ci-checks: still pending after the wait (${wait_s}s) on $sha:" >&2
+printf '  %s\n' "${pending[@]}" >&2
+exit 2

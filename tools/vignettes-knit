@@ -10,7 +10,9 @@
 # `Rscript --vanilla` session (no .Rprofile, no .Renviron; R's own Renviron
 # still sets the library paths) in which every CUPLYR_* environment variable of
 # the caller's shell is unset, except CUPLYR_BINDING (the binding the tools
-# export) and CUPLYR_DISABLE_GPU (a no-GPU switch, which makes the knit refuse):
+# export) and CUPLYR_DISABLE_GPU (a no-GPU switch, which makes the knit refuse;
+# tools/lib.sh clears it from the caller's shell, as for every tool, so it only
+# reaches the session of a direct caller of cuplyr_knit_vignettes()):
 # so no setting of the contributor's cuplyr changes the shipped text. A vignette
 # is written only if its own knit succeeds (the ones before a failure are
 # already rewritten, the rest are left as they were). A session that ends

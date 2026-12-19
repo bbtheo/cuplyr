@@ -126,8 +126,19 @@ test_that("F64 observe: a failing benchmark is still recorded", {
   expect_true(o$observed_s > 1e-9)
 })
 
-test_that("F64 observe: a new id without a calibration entry is skipped and not recorded", {
+test_that("F64 observe: a new id without a calibration entry is an error when observing, and is not recorded", {
+  # The gate and tools/perf set CUPLYR_PERF_OBSERVATIONS: a baseline they can't
+  # use must not pass as a skip (#315).
   ws <- f64o_setup(calibration = FALSE)
+  expect_error(
+    suppressMessages(expect_no_perf_regression("f64_brand_new", f64o_fn())),
+    class = "cuplyr_perf_baseline_error"
+  )
+  expect_false(file.exists(ws$obs))
+})
+
+test_that("F64 observe: without observations a new id with no calibration entry is still skipped", {
+  ws <- f64o_setup(observations = FALSE, calibration = FALSE)
   res <- tryCatch(
     suppressMessages(expect_no_perf_regression("f64_brand_new", f64o_fn())),
     skip = function(e) e
