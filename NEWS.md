@@ -1,5 +1,17 @@
 # cuplyr (development version)
 
+* `cuplyr_install(source = TRUE)` reads the libcudf version in `prefix` and
+  stops before building when it is older than the build accepts (26.02), naming
+  the version found and the floor. The installation docs start with the route
+  that works for the development version, as commands (a RAPIDS environment,
+  then `pak::pak("bbtheo/cuplyr")` and `cuplyr_install(source = TRUE, prefix = )`),
+  and state the libcudf and CUDA toolkit floors of a source build, the disk
+  the runtime takes and how to remove it, that an R upgrade needs
+  `cuplyr_install()` again, and that downloads follow R's proxy settings.
+  `?verify_installation` describes the round trip it runs, and `?cuplyr_backend_info`
+  and `?has_gpu` tell attaching cuplyr from loading its namespace. The site's
+  "Get started" link has a target (#306).
+
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda
