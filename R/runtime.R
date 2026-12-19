@@ -1568,7 +1568,8 @@ cuplyr_source_toolkit <- function(prefix = NULL) {
   unset <- paste0("unset CUDA_HOME (Sys.unsetenv(\"CUDA_HOME\") in this session, and remove it from ",
                   "the .Renviron or shell profile that sets it)")
   fix <- if (!has_prefix) {
-    paste0("Point CUDA_HOME at ", toolkit, if (from_user) ", or unset it to use a system toolkit", ".")
+    paste0("Point CUDA_HOME at ", toolkit,
+           if (from_user) ", or unset it so that configure picks a toolkit itself", ".")
   } else if (!from_user) {
     paste0("Install the compiler and headers into the prefix with ", conda, ", or set CUDA_HOME to ",
            toolkit, ".")
@@ -1638,19 +1639,22 @@ cuplyr_source_preflight_cuda <- function(prefix) {
 
 # Whether `prefix` is a libcudf installed with pip, which a source build cannot
 # use: the libcudf wheel's directory (its parent is a Python `site-packages` or
-# `dist-packages` directory, or holds the wheel's libcudf*.dist-info, as after
-# `pip install --target`), or the root of a virtual environment that has none of
-# its own headers but a pip libcudf below it. A conda environment has neither
-# (also one that holds Python packages: its own headers decide). Only reads.
+# `dist-packages` directory, or holds the wheel's libcudf*.dist-info beside a
+# directory called libcudf, as after `pip install --target`), or the root of a
+# virtual environment that has none of its own headers but a pip libcudf below
+# it. A conda environment has neither (also one that holds Python packages: its
+# own headers decide). Only reads.
 cuplyr_pip_libcudf <- function(prefix) {
   prefix <- normalizePath(prefix, mustWork = FALSE)
   parent <- dirname(prefix)
   if (basename(parent) %in% c("site-packages", "dist-packages")) {
     return(TRUE)
   }
-  info <- list.files(parent, pattern = "^libcudf.*\\.dist-info$", full.names = TRUE)
-  if (any(dir.exists(info))) {
-    return(TRUE)
+  if (identical(basename(prefix), "libcudf")) {
+    info <- list.files(parent, pattern = "^libcudf.*\\.dist-info$", full.names = TRUE)
+    if (any(dir.exists(info))) {
+      return(TRUE)
+    }
   }
   if (!file.exists(file.path(prefix, "include", "cudf", "types.hpp"))) {
     below <- Sys.glob(file.path(prefix, "lib", "python*", "site-packages", "libcudf", "include", "cudf",
@@ -1678,9 +1682,11 @@ cuplyr_pip_libcudf_refusal <- function(prefix) {
 # The characters of `path` that configure cannot write into src/Makevars (it
 # goes unquoted into sed, make, the shell and the linker's lists), named for a
 # message: any ASCII character outside letters, digits and . _ / + @ ~ -. Bytes
-# >= 0x80 (accented letters) work and pass.
+# >= 0x80 (accented letters) work and pass, so the bytes are read as they are
+# (no re-encoding, which in a non-UTF-8 session would turn each of them into
+# "<c3>" and refuse a path configure accepts).
 cuplyr_makevars_bad_chars <- function(path) {
-  b <- as.integer(charToRaw(enc2utf8(path)))
+  b <- as.integer(charToRaw(path))
   safe <- (b >= 48L & b <= 57L) | (b >= 65L & b <= 90L) | (b >= 97L & b <= 122L) |
     b %in% utf8ToInt("._/+@~-") | b >= 128L
   bad <- unique(b[!safe])
@@ -1689,9 +1695,31 @@ cuplyr_makevars_bad_chars <- function(path) {
   }, character(1))
 }
 
-# The checks of a source build, before anything is written: Linux, a prefix with
-# libcudf's headers, make, and binding sources that are the ones this package
-# records. Returns the normalized prefix.
+# The reason a source build refuses the prefix `prefix` before looking at its
+# contents, as a message (a character vector for cuplyr_install_abort()), or NULL:
+# a pip-installed libcudf, or a path configure cannot write into src/Makevars.
+# One text for the source preflight and check_deps(source = TRUE).
+cuplyr_source_prefix_refusal <- function(prefix) {
+  if (cuplyr_pip_libcudf(prefix)) {
+    return(cuplyr_pip_libcudf_refusal(normalizePath(prefix)))
+  }
+  path <- normalizePath(prefix, mustWork = FALSE)
+  bad <- cuplyr_makevars_bad_chars(path)
+  if (length(bad) == 0L) {
+    return(NULL)
+  }
+  c(
+    paste0("the prefix ", path, " has characters the build cannot write into ",
+           "src/Makevars: ", paste(bad, collapse = " "), "."),
+    i = paste0("Use an environment at a path of only letters, digits and . _ / + - @ ~ (create the ",
+               "environment at such a path; a symlink does not help, since the path is resolved first).")
+  )
+}
+
+# The checks of a source build, before anything is written: Linux, a prefix that
+# is not a pip libcudf and has a path the build can use, with libcudf's headers
+# and a complete CUDA toolkit, make, and binding sources that are the ones this
+# package records. Returns the normalized prefix.
 cuplyr_source_preflight <- function(prefix, src) {
   p <- cuplyr_platform()
   if (!identical(p$os, "Linux")) {
@@ -1715,17 +1743,9 @@ cuplyr_source_preflight <- function(prefix, src) {
   if (!dir.exists(prefix)) {
     cuplyr_install_abort(paste0("the prefix ", prefix, " is not a directory."))
   }
-  if (cuplyr_pip_libcudf(prefix)) {
-    cuplyr_install_abort(cuplyr_pip_libcudf_refusal(normalizePath(prefix)))
-  }
-  bad <- cuplyr_makevars_bad_chars(normalizePath(prefix))
-  if (length(bad) > 0L) {
-    cuplyr_install_abort(c(
-      paste0("the prefix ", normalizePath(prefix), " has characters the build cannot write into ",
-             "src/Makevars: ", paste(bad, collapse = " "), "."),
-      i = paste0("Use an environment at a path of only letters, digits and . _ / + - @ ~ (move it or create ",
-                 "it there; a symlink does not help, since the path is resolved first).")
-    ))
+  refusal <- cuplyr_source_prefix_refusal(prefix)
+  if (!is.null(refusal)) {
+    cuplyr_install_abort(refusal)
   }
   header <- file.path(prefix, "include", "cudf", "types.hpp")
   if (!file.exists(header)) {

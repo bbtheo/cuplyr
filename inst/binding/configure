@@ -902,9 +902,13 @@ if [ -n "$CONDA_PREFIX" ] && [ -d "$CONDA_PREFIX/lib" ]; then
     makevars_check "CONDA_PREFIX (its lib/ goes on the runtime path)" "$CONDA_PREFIX/lib"
 fi
 makevars_check "$libcudf_what" "${RAPIDS_RPATHS//:/}" "$RAPIDS_RPATHS"
-for cuda_value in "$CUDA_HOME" "$CUDA_INCLUDE" "$CUDA_DRIVER_LIB" "$CUDA_DRIVER_RPATH" "$CUDA_RUNTIME_LIB"; do
+for cuda_value in "$CUDA_HOME" "$CUDA_INCLUDE"; do
     makevars_check "the CUDA toolkit (CUDA_HOME)" "$cuda_value"
 done
+# found by ldconfig or in the toolkit, not named by the user
+makevars_check "the CUDA driver library directory" "$CUDA_DRIVER_LIB"
+makevars_check "the CUDA driver library directory" "$CUDA_DRIVER_RPATH"
+makevars_check "the CUDA runtime library directory (libcudart)" "$CUDA_RUNTIME_LIB"
 makevars_check "Rcpp's include directory (RCPP_INCLUDE)" "$RCPP_INCLUDE"
 
 sed "${LINK_CUDA_EXPR[@]}" "${LINK_DEPS_EXPR[@]}" \

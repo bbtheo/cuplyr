@@ -60,12 +60,15 @@
 #'     build is in use, unless `source = TRUE`. With `source = TRUE` a loaded
 #'     libcudf without headers (such as the managed runtime's) is not what is
 #'     reported: a prefix with headers to build against is searched for. When
-#'     `CONDA_PREFIX` names a directory, `source = TRUE` judges that prefix as
-#'     `cuplyr_install(source = TRUE)` would (it builds with `CUDF_HOME` set to
-#'     the prefix, so a `CUDF_HOME` elsewhere is not used): it needs the
-#'     headers, a `libcudf.so` in `lib64/` or `lib/`, and libcudf 26.02 or
-#'     newer, and a libcudf installed with pip fails the check, as the build
-#'     refuses it.
+#'     `CONDA_PREFIX` names a directory, `source = TRUE` (and the check when
+#'     the binding to load is an unloaded source build, see above) judges that
+#'     prefix as `cuplyr_install(source = TRUE)` would (it builds with
+#'     `CUDF_HOME` set to the prefix, so a `CUDF_HOME` elsewhere is not used):
+#'     it needs the headers, a `libcudf.so` in `lib64/` or `lib/`, and libcudf
+#'     26.02 or newer. A libcudf installed with pip fails the check, and so
+#'     does a prefix whose path has a character the build cannot write into
+#'     its `Makevars` (a space, for one: only letters, digits and `. _ / + - @
+#'     ~` are accepted), as the build refuses both.
 #'   \item **R Version**: Checks R >= 4.3.0
 #'   \item **R Packages**: Verifies required R packages are installed
 #'   \item **GPU Binding**: Loads the GPU binding if nothing has yet (before
@@ -453,7 +456,10 @@ with_libcudf_version <- function(res, prefix, version = libcudf_version_in(prefi
 
 # `build`: the check is for a source build, which needs headers: a loaded
 # libcudf without them (the managed runtime's ships none) is not reported as
-# the one to build against, and one with headers is searched for instead.
+# the one to build against, and one with headers is searched for instead. With
+# CONDA_PREFIX set to a directory, the prefix a source build uses by default is
+# judged as the build would (check_build_libcudf()); a libcudf found by the
+# search is refused as the build refuses a pip install or an unusable path.
 check_libcudf <- function(search_paths = NULL, build = FALSE) {
   if (!is.null(search_paths)) {
     return(find_libcudf_in(search_paths))
@@ -471,16 +477,31 @@ check_libcudf <- function(search_paths = NULL, build = FALSE) {
   # CUDF_HOME overridden by it: judge that prefix as the build would.
   conda <- Sys.getenv("CONDA_PREFIX", "")
   if (build && nzchar(conda) && dir.exists(conda)) {
-    return(check_build_libcudf(path.expand(conda)))
+    res <- check_build_libcudf(path.expand(conda))
+  } else {
+    res <- check_found_libcudf(build)
+    if (build && isTRUE(res$ok) && !is.na(res$value)) {
+      res <- refused_libcudf_result(res$value) %||% res
+    }
   }
 
+  if (length(notes) > 0) {
+    base <- sub("\\.$", "", res$message)
+    res$message <- paste0(base, ". Note: ", paste(notes, collapse = "; "), ".")
+  }
+  res
+}
+
+# The libcudf that cuplyr has loaded, else one found by searching (see
+# check_libcudf() for `build`).
+check_found_libcudf <- function(build) {
   lib <- loaded_libcudf_path()
   # the managed runtime ships no headers: its libcudf has the lock's version
   managed <- if (is.na(lib)) NA_character_ else
     tryCatch(cuplyr_managed_libcudf_version(lib), error = function(e) NA_character_)
   headerless <- !is.na(lib) &&
     (!is.na(managed) || !file.exists(file.path(dirname(dirname(lib)), "include", "cudf", "types.hpp")))
-  res <- if (!is.na(lib) && !(build && headerless)) {
+  if (!is.na(lib) && !(build && headerless)) {
     prefix <- dirname(dirname(lib))
     with_libcudf_version(list(
       ok = TRUE,
@@ -492,15 +513,6 @@ check_libcudf <- function(search_paths = NULL, build = FALSE) {
   } else {
     find_libcudf_in(default_cudf_search_paths())
   }
-  if (build && isTRUE(res$ok) && !is.na(res$value) && cuplyr_pip_libcudf(res$value)) {
-    res <- pip_libcudf_result(res$value)
-  }
-
-  if (length(notes) > 0) {
-    base <- sub("\\.$", "", res$message)
-    res$message <- paste0(base, ". Note: ", paste(notes, collapse = "; "), ".")
-  }
-  res
 }
 
 # The libcudf check of a source build against the prefix `prefix`, as
@@ -509,8 +521,9 @@ check_libcudf <- function(search_paths = NULL, build = FALSE) {
 # user's CUDF_HOME play no part.
 check_build_libcudf <- function(prefix) {
   fail <- function(message) list(ok = FALSE, name = "libcudf", value = prefix, message = message)
-  if (cuplyr_pip_libcudf(prefix)) {
-    return(pip_libcudf_result(prefix))
+  refused <- refused_libcudf_result(prefix)
+  if (!is.null(refused)) {
+    return(refused)
   }
   hint <- "Build against an environment with libcudf: cuplyr_install(source = TRUE, prefix = ...)."
   if (!file.exists(file.path(prefix, "include", "cudf", "types.hpp"))) {
@@ -536,10 +549,14 @@ check_build_libcudf <- function(prefix) {
   res
 }
 
-# A failed libcudf check for a pip-installed libcudf, with the source
-# preflight's refusal text.
-pip_libcudf_result <- function(prefix) {
-  text <- cuplyr_pip_libcudf_refusal(normalizePath(prefix))
+# The failed libcudf check for a prefix a source build refuses (a pip-installed
+# libcudf, or a path configure cannot write into src/Makevars), with the source
+# preflight's text; NULL for any other prefix.
+refused_libcudf_result <- function(prefix) {
+  text <- cuplyr_source_prefix_refusal(prefix)
+  if (is.null(text)) {
+    return(NULL)
+  }
   list(ok = FALSE, name = "libcudf", value = prefix, message = paste(text, collapse = " "))
 }
 

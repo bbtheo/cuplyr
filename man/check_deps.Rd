@@ -71,12 +71,14 @@ source build, and not evaluated when no binding is loaded and no source
 build is in use, unless \code{source = TRUE}. With \code{source = TRUE} a loaded
 libcudf without headers (such as the managed runtime's) is not what is
 reported: a prefix with headers to build against is searched for. When
-\code{CONDA_PREFIX} names a directory, \code{source = TRUE} judges that prefix as
-\code{cuplyr_install(source = TRUE)} would (it builds with \code{CUDF_HOME} set to
-the prefix, so a \code{CUDF_HOME} elsewhere is not used): it needs the
-headers, a \code{libcudf.so} in \verb{lib64/} or \verb{lib/}, and libcudf 26.02 or
-newer, and a libcudf installed with pip fails the check, as the build
-refuses it.
+\code{CONDA_PREFIX} names a directory, \code{source = TRUE} (and the check when
+the binding to load is an unloaded source build, see above) judges that
+prefix as \code{cuplyr_install(source = TRUE)} would (it builds with
+\code{CUDF_HOME} set to the prefix, so a \code{CUDF_HOME} elsewhere is not used):
+it needs the headers, a \code{libcudf.so} in \verb{lib64/} or \verb{lib/}, and libcudf
+26.02 or newer. A libcudf installed with pip fails the check, and so
+does a prefix whose path has a character the build cannot write into
+its \code{Makevars} (a space, for one: only letters, digits and \verb{. _ / + - @ ~} are accepted), as the build refuses both.
 \item \strong{R Version}: Checks R >= 4.3.0
 \item \strong{R Packages}: Verifies required R packages are installed
 \item \strong{GPU Binding}: Loads the GPU binding if nothing has yet (before
