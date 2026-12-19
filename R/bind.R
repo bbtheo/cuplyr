@@ -791,9 +791,8 @@ bind_rows_gpu_run <- function(dots, .id, call) {
 #' \itemize{
 #'   \item Both factor (`DICTIONARY32`): union of both level sets (or a
 #'     no-op if identical) -- `vctrs::vec_c(factor, factor)`'s contract.
-#'     A plain factor next to an ordered one has no common type, and neither
-#'     have two ordered factors with different levels (`$ok = FALSE`); two
-#'     ordered factors need identical levels.
+#'     A plain factor next to an ordered one has no common type (`$ok =
+#'     FALSE`), and two ordered factors need identical levels.
 #'   \item Exactly one factor, the other `STRING`: decodes to `STRING`
 #'     (dplyr's factor + character -> character contract). Exactly one
 #'     factor, the other anything else (numeric, timestamp, ...): a hard
@@ -805,7 +804,7 @@ bind_rows_gpu_run <- function(dots, .id, call) {
 #'     both in the timestamp ladder (`TIMESTAMP_DAYS < ... <
 #'     TIMESTAMP_NANOSECONDS`): promotes to the wider member. The timestamp
 #'     cast (Date <-> POSIXct, etc.) is native (`gpu_cast_column()`,
-#'     `src/ops_bind.cpp`, handles the TIMESTAMP_* targets), so this ladder
+#'     `inst/binding/src/ops_bind.cpp`, handles the TIMESTAMP_* targets), so this ladder
 #'     is native for both callers. As in vctrs, a `Date` outside
 #'     0000-01-01..9999-12-31 becomes `NA` in the `POSIXct`, with no warning.
 #'   \item Anything else (e.g. numeric vs. character, factor vs. numeric,
@@ -875,17 +874,19 @@ resolve_common_col_type <- function(tx, ty, fx = FALSE, fy = FALSE,
   list(ok = FALSE)
 }
 
-#' Type label for a `bind_rows()` incompatible-type error
+#' Type label for an incompatible-type error of `bind_rows()` or a set operation
 #'
-#' The text vctrs prints: `vctrs::vec_ptype_full()` of a zero-length prototype
-#' (`<double>`, `<date>`, `<datetime<UTC>>`, `<factor<4d52a>>`,
+#' The text vctrs and dplyr print: `vctrs::vec_ptype_full()` of a zero-length
+#' prototype (`<double>`, `<date>`, `<datetime<UTC>>`, `<factor<4d52a>>`,
 #' `<ordered<4d52a>>`, ...), built by `join_key_type_label()` (R/join.R). The
-#' hash of a factor label covers its level vector; `set_op_type_label()`
-#' (R/sets.R) gives the same text.
+#' hash of a factor label covers its level vector. A factor column's schema
+#' type is its physical `INT32`, so `is_factor` selects the factor label.
+#' @param type The column's GPU type string
+#' @param is_factor Is the column a factor (`DICTIONARY32`)?
 #' @param lvls The factor's level vector
 #' @param tz The column's time zone (a POSIXct column)
 #' @keywords internal
-bind_rows_type_label <- function(type, is_factor = FALSE, lvls = NULL, tz = "UTC") {
+column_type_label <- function(type, is_factor = FALSE, lvls = NULL, tz = "UTC") {
   join_key_type_label(if (isTRUE(is_factor)) "DICTIONARY32" else type, lvls, tz)
 }
 
@@ -916,20 +917,25 @@ bind_rows_type_label <- function(type, is_factor = FALSE, lvls = NULL, tz = "UTC
 #' @param lvls1,lvls2 Level vectors of a factor side (`NULL` otherwise)
 #' @param tz1,tz2 Time zones of a POSIXct side (the accumulated zone for side 1)
 #' @param call The user's call; the error has vctrs' classes
+#'
+#' The message is raised with `use_cli_format = FALSE`: vctrs does not opt
+#' into cli formatting, so dplyr's one-line message is never wrapped at the
+#' console width, and R/zzz.R's opt-in for this namespace would wrap it.
 #' @keywords internal
 abort_bind_rows_incompatible <- function(other_idx, col_name, type1, type2,
                                           is_factor1 = FALSE, is_factor2 = FALSE,
                                           lvls1 = NULL, lvls2 = NULL,
                                           tz1 = "UTC", tz2 = "UTC",
                                           call = rlang::caller_env()) {
-  label1 <- bind_rows_type_label(type1, is_factor1, lvls1, tz1)
-  label2 <- bind_rows_type_label(type2, is_factor2, lvls2, tz2)
+  label1 <- column_type_label(type1, is_factor1, lvls1, tz1)
+  label2 <- column_type_label(type2, is_factor2, lvls2, tz2)
   rlang::abort(
     sprintf("Can't combine `..1$%s` <%s> and `..%d$%s` <%s>.",
             col_name, label1, other_idx, col_name, label2),
     class = c("vctrs_error_ptype2", "vctrs_error_incompatible_type",
               "vctrs_error_incompatible", "vctrs_error"),
-    call = call
+    call = call,
+    use_cli_format = FALSE
   )
 }
 

@@ -1,11 +1,10 @@
 # cuplyr (development version)
 
-* `bind_rows()`, `union()`, `intersect()`, `setdiff()`, `symdiff()`, `setequal()`
-  and `union_all()` on a `tbl_gpu` label a factor in their incompatible-type
-  error the way dplyr does (`factor<4d52a>`, `ordered<4d52a>`, `datetime<zone>`),
-  the set operations list every incompatible column in one error with dplyr's
-  layout, and joins label a factor with an `NA` level or duplicated levels
-  correctly (#332).
+* `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
+  `symdiff()`, `setequal()` and the joins on a `tbl_gpu` label factor and
+  date-time columns in their incompatible-type errors as dplyr does, the set
+  operations list every incompatible column in one error and report the verb
+  as the call, and `bind_rows()`'s message is no longer wrapped (#332).
 * `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` on a `tbl_gpu` can differ
   from base R by a few units in the last place, because they are computed as
   `log(x) / log(base)` for speed, so `log10(1000) == 3` can be `FALSE`.

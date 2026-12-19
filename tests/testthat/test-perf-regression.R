@@ -463,7 +463,8 @@ test_that("perf: summarise_factor_drop_false_lazy", {
 # bind_rows() of two eager tables whose factor columns have different level
 # sets: the level union is built and the codes of both sides are remapped on
 # the GPU. The tables are built once at file level; the timed call is
-# bind_rows() plus collect(), which forces the remap and the final copy.
+# bind_rows() plus collect(): with eager inputs bind_rows() does the remap,
+# and collect() downloads the result.
 # Calibration "kernel".
 perf_bind_factor_pair <- local({
   set.seed(332)

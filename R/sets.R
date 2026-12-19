@@ -55,19 +55,6 @@
 # first statement in every one) -- `rlang::check_dots_empty()` produces a
 # byte-identical error (same function dplyr itself calls).
 
-#' Type label for set-op incompatible-type error messages
-#'
-#' The text dplyr prints: `vctrs::vec_ptype_full()` of a zero-length prototype
-#' of the column, built by `join_key_type_label()` (R/join.R). A plain factor
-#' is `factor<hash>`, an ordered one `ordered<hash>` (the hash of the level
-#' vector), a POSIXct `datetime<zone>`.
-#' @param lvls The factor's level vector
-#' @param tz The column's time zone (a POSIXct column)
-#' @keywords internal
-set_op_type_label <- function(type, is_factor = FALSE, lvls = NULL, tz = "UTC") {
-  join_key_type_label(if (isTRUE(is_factor)) "DICTIONARY32" else type, lvls, tz)
-}
-
 #' Is `name` a factor column in this schema?
 #' @keywords internal
 set_op_is_factor <- function(schema, name) {
@@ -78,12 +65,16 @@ set_op_is_factor <- function(schema, name) {
 #'
 #' Built as dplyr builds it (`abort(c(msg, bullets))`), so rlang/cli lay out
 #' the bullets and pick their symbol the way they do for dplyr's own error in
-#' the same session. `bullets` is a character vector; the elements dplyr
-#' shows as bullets are named `x`, the "`y` must be a data frame." line is
-#' unnamed.
+#' the same session. That holds because R/zzz.R opts this namespace into cli
+#' formatting (`.__rlang_use_cli__.`), as dplyr does; `bind_rows()`'s error
+#' opts out instead, as vctrs does (`abort_bind_rows_incompatible()`).
+#' `bullets` is a character vector; the elements dplyr shows as bullets are
+#' named `x`, the "`y` must be a data frame." line is unnamed.
+#' @param call The frame of the set-operation method, so the error names the
+#'   verb as dplyr's does
 #' @keywords internal
-abort_set_op_incompatible <- function(bullets) {
-  rlang::abort(c("`x` and `y` are not compatible.", bullets))
+abort_set_op_incompatible <- function(bullets, call = rlang::caller_env()) {
+  rlang::abort(c("`x` and `y` are not compatible.", bullets), call = call)
 }
 
 #' Resolve `y` for a set operation: must be a `tbl_gpu` or a `data.frame`
@@ -95,15 +86,16 @@ abort_set_op_incompatible <- function(bullets) {
 #' (e.g. a bare vector) gets dplyr's own exact error text (verified
 #' empirically: `union(tibble(a = 1), 1:3)` errors with "`y` must be a
 #' data frame.", no bullet marker).
+#' @param call The frame of the set-operation method (its caller by default)
 #' @keywords internal
-resolve_set_op_other_side <- function(y) {
+resolve_set_op_other_side <- function(y, call = rlang::caller_env()) {
   if (is_tbl_gpu(y)) {
     return(y)
   }
   if (is.data.frame(y)) {
     return(upload_other_side(y, lazy = FALSE))
   }
-  abort_set_op_incompatible("`y` must be a data frame.")
+  abort_set_op_incompatible("`y` must be a data frame.", call = call)
 }
 
 #' Check column-set/type compatibility for a set operation, dplyr-style
@@ -124,7 +116,7 @@ resolve_set_op_other_side <- function(y) {
 #' see inline comments): both-factor with identical levels runs on the GPU
 #' as is (same underlying INT32 codes, safe to compare/concatenate
 #' directly); both-factor with differing levels runs on the GPU through
-#' `gpu_remap_codes()` (`src/ops_bind.cpp`), which remaps each side's codes
+#' `gpu_remap_codes()` (`inst/binding/src/ops_bind.cpp`), which remaps each side's codes
 #' onto the level union, as `bind_rows()` does; factor-vs-character runs on
 #' the GPU through `gpu_decode_factor()`, which decodes the factor side to
 #' its labels, as `bind_rows()` does. Factor vs. anything else (numeric,
@@ -140,11 +132,13 @@ resolve_set_op_other_side <- function(y) {
 #' names.
 #'
 #' @param x_schema,y_schema Schemas (`current_schema()`) of `x`/`y`.
+#' @param call The frame of the set-operation method (its caller by default),
+#'   which the errors report as their call.
 #' @return A list with `$target_schema` (unified schema, x's names/order),
 #'   `$needs_fallback` (logical: `TRUE` for duplicated column names, or a
 #'   `Date` next to a non-UTC `POSIXct`) and `$fallback_reason`.
 #' @keywords internal
-check_set_op_compatible <- function(x_schema, y_schema) {
+check_set_op_compatible <- function(x_schema, y_schema, call = rlang::caller_env()) {
   # Duplicated names: the GPU paths match columns by name, so dplyr runs the
   # whole call (union_all() repairs the names, the others keep them).
   if (anyDuplicated(x_schema$names) > 0L || anyDuplicated(y_schema$names) > 0L) {
@@ -156,7 +150,7 @@ check_set_op_compatible <- function(x_schema, y_schema) {
   if (nx != ny) {
     abort_set_op_incompatible(c(x = sprintf(
       "Different number of columns: %d vs %d.", nx, ny
-    )))
+    )), call = call)
   }
 
   names_x <- x_schema$names
@@ -177,7 +171,7 @@ check_set_op_compatible <- function(x_schema, y_schema) {
         paste(sprintf("`%s`", x_not_in_y), collapse = ", ")
       ))
     }
-    abort_set_op_incompatible(bullets)
+    abort_set_op_incompatible(bullets, call = call)
   }
 
   promoted_types <- character(nx)
@@ -202,8 +196,8 @@ check_set_op_compatible <- function(x_schema, y_schema) {
     if (!isTRUE(res$ok)) {
       incompatible <- c(incompatible, x = sprintf(
         "Incompatible types for column `%s`: %s vs %s.", nm,
-        set_op_type_label(tx, fx, lvls_x, tz_x[[i]]),
-        set_op_type_label(ty, fy, lvls_y, tz_y[[match(nm, y_schema$names)]])
+        column_type_label(tx, fx, lvls_x, tz_x[[i]]),
+        column_type_label(ty, fy, lvls_y, tz_y[[match(nm, y_schema$names)]])
       ))
       next
     }
@@ -227,7 +221,7 @@ check_set_op_compatible <- function(x_schema, y_schema) {
   }
 
   if (length(incompatible) > 0L) {
-    abort_set_op_incompatible(incompatible)
+    abort_set_op_incompatible(incompatible, call = call)
   }
 
   list(
