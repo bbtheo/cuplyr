@@ -382,7 +382,7 @@ test_that("bind_rows factor + factor with identical levels is a no-op union (nat
 test_that("bind_rows factor + integer errors in dplyr's own message shape (Phase 11 L4)", {
   skip_if_no_gpu()
 
-  # Real dplyr: `` Can't combine `..1$x` <factor<4d52a>> and `..2$x`
+  # Real dplyr: `` Can't combine `..1$x` <factor<38051>> and `..2$x`
   # <integer>. `` -- the factor's label carries vctrs' hash of its levels,
   # which the GPU error builds the same way (#332).
   df1 <- data.frame(x = factor(c("a", "b")))

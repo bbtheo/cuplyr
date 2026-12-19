@@ -228,3 +228,74 @@ test_that("factors with different level sets still bind and combine natively", {
   expect_same_as_dplyr(o, pipe_ord)
   expect_same_as_dplyr_lazy(o, pipe_ord)
 })
+
+# -----------------------------------------------------------------------------
+# Added after the first review: layout at a narrow console, the other set-op
+# messages, the call the set-op error names, more zones
+# -----------------------------------------------------------------------------
+
+test_that("bind_rows() keeps vctrs' one-line message at a narrow console", {
+  skip_if_no_gpu()
+  # vctrs raises dplyr's error without cli formatting, so it never wraps;
+  # testthat itself sets cli.condition_width = Inf, hence the options here
+  withr::local_options(width = 40, cli.condition_width = 40)
+  long <- tibble::tibble(customer_lifetime_value = factor(c("a", "b")))
+  p332_same_error(list(long, tibble::tibble(customer_lifetime_value = 1:2)), p332_bind,
+                  info = "long factor label")
+  p <- tibble::tibble(x = as.POSIXct("2020-01-01 10:00:00", tz = "America/Argentina/Buenos_Aires"))
+  p332_same_error(list(p, int_col()), p332_bind, info = "long zone")
+  # the set operations raise through rlang/cli in dplyr too: same layout
+  p332_same_error(list(long, tibble::tibble(customer_lifetime_value = 1:2)), dplyr::union,
+                  info = "set operation at a narrow console")
+})
+
+test_that("the other set-operation messages are dplyr's", {
+  skip_if_no_gpu()
+  for (op in c("union", "union_all", "setdiff", "setequal")) {
+    fn <- p332_set_ops[[op]]
+    p332_same_error(list(tibble::tibble(a = 1L), tibble::tibble(a = 1L, b = 2L)), fn,
+                    info = paste(op, "column count"))
+    p332_same_error(list(tibble::tibble(a = 1L), tibble::tibble(b = 1L)), fn,
+                    info = paste(op, "column names"))
+    p332_same_error(list(tibble::tibble(a = 1L, c = 2L), tibble::tibble(b = 1L, c = 2L)), fn,
+                    info = paste(op, "one name each side"))
+  }
+  want <- p332_catch(dplyr::union(tibble::tibble(a = 1L), 1:3))
+  for (lazy in c(FALSE, TRUE)) {
+    got <- p332_catch(dplyr::union(tbl_gpu(tibble::tibble(a = 1L), lazy = lazy), 1:3))
+    expect_identical(conditionMessage(got), conditionMessage(want), info = paste("y not a data frame, lazy =", lazy))
+  }
+})
+
+test_that("set-operation errors name the verb, as dplyr's do", {
+  skip_if_no_gpu()
+  x <- tibble::tibble(a = factor("a"))
+  y <- tibble::tibble(a = 1L)
+  calls <- list(
+    union = function(x, y) dplyr::union(x, y),
+    union_all = function(x, y) dplyr::union_all(x, y),
+    intersect = function(x, y) dplyr::intersect(x, y),
+    setdiff = function(x, y) dplyr::setdiff(x, y),
+    symdiff = function(x, y) dplyr::symdiff(x, y),
+    setequal = function(x, y) dplyr::setequal(x, y)
+  )
+  for (op in names(calls)) {
+    want <- p332_catch(calls[[op]](x, y))
+    for (lazy in c(FALSE, TRUE)) {
+      got <- p332_catch(calls[[op]](tbl_gpu(x, lazy = lazy), tbl_gpu(y, lazy = lazy)))
+      expect_identical(rlang::call_name(conditionCall(got)), rlang::call_name(conditionCall(want)),
+                       info = paste(op, "lazy =", lazy))
+    }
+  }
+})
+
+test_that("datetime labels: local time, and the zone of the accumulated side", {
+  skip_if_no_gpu()
+  local_t <- tibble::tibble(x = as.POSIXct("2020-01-01 10:00:00", tz = ""))
+  p332_same_error(list(local_t, int_col()), p332_bind, info = "local time, bind_rows")
+  p332_same_error(list(local_t, int_col()), dplyr::union, info = "local time, union")
+  ny <- tibble::tibble(x = as.POSIXct("2020-01-01 10:00:00", tz = "America/New_York"))
+  utc <- tibble::tibble(x = as.POSIXct("2020-01-01 10:00:00", tz = "UTC"))
+  p332_same_error(list(ny, utc, int_col()), p332_bind, info = "New York, UTC, integer")
+  p332_same_error(list(local_t, ny, int_col()), p332_bind, info = "local, New York, integer")
+})
