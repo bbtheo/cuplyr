@@ -880,7 +880,9 @@ resolve_common_col_type <- function(tx, ty, fx = FALSE, fy = FALSE,
 #' prototype (`<double>`, `<date>`, `<datetime<UTC>>`, `<factor<4d52a>>`,
 #' `<ordered<4d52a>>`, ...), built by `join_key_type_label()` (R/join.R). The
 #' hash of a factor label covers its level vector. A factor column's schema
-#' type is its physical `INT32`, so `is_factor` selects the factor label.
+#' type is the logical `DICTIONARY32`; `is_factor` carries the caller's own
+#' factor test (the set operations test for a `factor_levels` entry,
+#' `set_op_is_factor()`), and `TRUE` selects the factor label.
 #' @param type The column's GPU type string
 #' @param is_factor Is the column a factor (`DICTIONARY32`)?
 #' @param lvls The factor's level vector
@@ -908,6 +910,10 @@ column_type_label <- function(type, is_factor = FALSE, lvls = NULL, tz = "UTC") 
 #' updates a "which table established this" tracker -- so the constant `1L`
 #' below isn't a simplification, it's the literal, verified rule.
 #'
+#' The message is raised with `use_cli_format = FALSE`: vctrs does not opt
+#' into cli formatting, so dplyr's one-line message is never wrapped at the
+#' console width, and R/zzz.R's opt-in for this namespace would wrap it.
+#'
 #' @param other_idx 1-based index (in the original bind_rows() dots) of the
 #'   table whose column conflicted with the running accumulated type
 #' @param col_name The conflicting column's name
@@ -917,10 +923,6 @@ column_type_label <- function(type, is_factor = FALSE, lvls = NULL, tz = "UTC") 
 #' @param lvls1,lvls2 Level vectors of a factor side (`NULL` otherwise)
 #' @param tz1,tz2 Time zones of a POSIXct side (the accumulated zone for side 1)
 #' @param call The user's call; the error has vctrs' classes
-#'
-#' The message is raised with `use_cli_format = FALSE`: vctrs does not opt
-#' into cli formatting, so dplyr's one-line message is never wrapped at the
-#' console width, and R/zzz.R's opt-in for this namespace would wrap it.
 #' @keywords internal
 abort_bind_rows_incompatible <- function(other_idx, col_name, type1, type2,
                                           is_factor1 = FALSE, is_factor2 = FALSE,

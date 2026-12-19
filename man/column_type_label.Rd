@@ -20,6 +20,8 @@ The text vctrs and dplyr print: \code{vctrs::vec_ptype_full()} of a zero-length
 prototype (\verb{<double>}, \verb{<date>}, \verb{<datetime<UTC>>}, \verb{<factor<4d52a>>},
 \verb{<ordered<4d52a>>}, ...), built by \code{join_key_type_label()} (R/join.R). The
 hash of a factor label covers its level vector. A factor column's schema
-type is its physical \code{INT32}, so \code{is_factor} selects the factor label.
+type is the logical \code{DICTIONARY32}; \code{is_factor} carries the caller's own
+factor test (the set operations test for a \code{factor_levels} entry,
+\code{set_op_is_factor()}), and \code{TRUE} selects the factor label.
 }
 \keyword{internal}

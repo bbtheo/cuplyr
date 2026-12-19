@@ -33,11 +33,7 @@ table whose column conflicted with the running accumulated type}
 
 \item{tz1, tz2}{Time zones of a POSIXct side (the accumulated zone for side 1)}
 
-\item{call}{The user's call; the error has vctrs' classes
-
-The message is raised with \code{use_cli_format = FALSE}: vctrs does not opt
-into cli formatting, so dplyr's one-line message is never wrapped at the
-console width, and R/zzz.R's opt-in for this namespace would wrap it.}
+\item{call}{The user's call; the error has vctrs' classes}
 }
 \description{
 Reproduces \code{vctrs}' exact message shape, verified empirically against
@@ -55,5 +51,10 @@ produces this: it only ever calls this function the first time some
 table's column doesn't fit the running \code{name_types[[nm]]}, and never
 updates a "which table established this" tracker -- so the constant \code{1L}
 below isn't a simplification, it's the literal, verified rule.
+}
+\details{
+The message is raised with \code{use_cli_format = FALSE}: vctrs does not opt
+into cli formatting, so dplyr's one-line message is never wrapped at the
+console width, and R/zzz.R's opt-in for this namespace would wrap it.
 }
 \keyword{internal}
