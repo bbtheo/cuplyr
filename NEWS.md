@@ -1,5 +1,24 @@
 # cuplyr (development version)
 
+* The downloaded binding zip now holds a third file, `THIRD-PARTY-LICENSES.txt`:
+  cuplyr's licence, `inst/COPYRIGHTS` and the licence texts of what `cuplyr.so`
+  is compiled against (libcudf, RMM, CCCL, NVTX, rapids-logger, the CUDA
+  runtime headers and Rcpp). `cuplyr_install()` refuses a binding zip whose
+  copy is missing, empty or a symlink, and keeps it in the cache next to the
+  binding (`cuplyr_runtime_audit()` checks it). `DESCRIPTION` has a `Copyright:`
+  field pointing at the new `inst/COPYRIGHTS`, which says the package holds no
+  compiled code and no runtime library and names the components of the binding
+  with their versions and licences; the "RAPIDS Team" copyright-holder entry is
+  gone, since no libcudf code is part of the package (#313).
+* The downloaded binding links the CUDA runtime dynamically: `cuplyr_install()`
+  now also downloads `libcudart.so.13` (the `nvidia-cuda-runtime` wheel, about
+  2 MB) with the other NVIDIA wheels and keeps the wheel's licence in
+  `licenses/`, so `cuplyr.so` itself holds no NVIDIA code. The download is still
+  about 435 MB (#313).
+* `?cuplyr_install` and the README say that the download includes RAPIDS and
+  NVIDIA software under their own licences, and where the licence files are
+  (#313).
+
 * `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` on a `tbl_gpu` can differ
   from base R by a few units in the last place, because they are computed as
   `log(x) / log(base)` for speed, so `log10(1000) == 3` can be `FALSE`.

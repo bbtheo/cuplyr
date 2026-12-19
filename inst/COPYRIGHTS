@@ -1,0 +1,80 @@
+cuplyr: copyrights and third-party components
+=============================================
+
+The cuplyr R package (this package, as published on CRAN) holds no compiled
+code and no runtime library. Its R code is cuplyr's own, under the licence in
+LICENSE.md (Apache License, version 2.0; see the License field of DESCRIPTION).
+It contains no code from libcudf or from any component listed below. The C++
+sources of the GPU binding, in inst/binding/src, are cuplyr's own too and are
+not compiled when the package is installed.
+
+The GPU code is a separate binding, cuplyr.so, built from those sources and
+downloaded by cuplyr_install() from the package's GitHub releases. Each binding
+zip carries a THIRD-PARTY-LICENSES.txt with cuplyr's licence, this file and the
+licence texts of the components below, and cuplyr_install() keeps it next to the
+binding in the cache.
+
+Components the binding is compiled against
+------------------------------------------
+
+The binding is compiled against the headers of these components, so inlined
+code from them (templates, macros, inline functions) is part of cuplyr.so. It
+links none of them statically.
+
+  libcudf 26.10.2        RAPIDS libcudf (C++ library of the cuDF project)
+                         Copyright (c) NVIDIA CORPORATION & AFFILIATES
+                         Apache-2.0
+
+  RMM 26.10.0            RAPIDS Memory Manager
+                         Copyright (c) NVIDIA CORPORATION & AFFILIATES
+                         Apache-2.0
+
+  rapids-logger 0.3.0    Logging library of the RAPIDS projects
+                         Copyright (c) NVIDIA CORPORATION & AFFILIATES
+                         Apache-2.0
+
+  CCCL 3.5.0             CUDA C++ Core Libraries: Thrust, CUB and libcu++, as
+                         shipped under include/rapids/ of the libcudf package
+                         Copyright (c) NVIDIA CORPORATION & AFFILIATES
+                         Apache-2.0 WITH LLVM-exception for libcu++ and
+                         Apache-2.0 for Thrust and CUB; some files are
+                         BSD-3-Clause or BSL-1.0 (Boost Software
+                         License); see CCCL's LICENSE
+
+  NVTX 3                 NVIDIA Tools Extension headers (nvtx3), as shipped by
+                         the RMM package
+                         Copyright (c) NVIDIA CORPORATION & AFFILIATES
+                         Apache-2.0 WITH LLVM-exception
+
+  CUDA runtime 13.3.29   Headers of the CUDA runtime (nvidia-cuda-runtime and
+                         nvidia-cuda-crt packages)
+                         Copyright (c) NVIDIA CORPORATION & AFFILIATES
+                         NVIDIA CUDA Toolkit End User License Agreement
+
+  Rcpp                   Seamless R and C++ integration (headers)
+                         Copyright (c) Dirk Eddelbuettel and Romain Francois,
+                         and others
+                         GPL (>= 2)
+
+The libcudf, RMM and CUDA runtime versions above are the ones in
+inst/runtime/linux-x86_64.tsv, the runtime lock the binding is built against.
+
+What the binding needs at run time
+----------------------------------
+
+cuplyr.so links these libraries dynamically and none of them is part of it:
+libcudf, RMM, rapids-logger, nvCOMP, NVRTC, nvJitLink and the CUDA runtime
+(libcudart.so.13). cuplyr_install() downloads them as wheels from PyPI, from the
+runtime lock, into the runtime directory of the cache, and copies each wheel's
+own licence files to licenses/<package>/ there. They stay under their own
+licences (for the CUDA runtime, the NVIDIA CUDA Toolkit End User License
+Agreement). The NVIDIA driver (libcuda.so.1) and cuFile are never downloaded
+or bundled: they are the user's.
+
+Copyright holders
+-----------------
+
+Theo Blauberg is the author and copyright holder of cuplyr. The RAPIDS project
+is not listed in the copyright holders of DESCRIPTION: no libcudf code is part
+of the package, and the holder of the RAPIDS components is the one named
+above, NVIDIA CORPORATION & AFFILIATES.

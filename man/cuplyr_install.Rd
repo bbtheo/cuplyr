@@ -72,6 +72,15 @@ installed. Two installs at once wait for each other (up to
 \link{cuplyr-options}).
 }
 
+\section{Licences of the download}{
+
+The download includes RAPIDS and NVIDIA software, which stay under their own
+licences. The licence files of the wheels are in \verb{licenses/} in the runtime
+directory of the cache, and the binding's own notices (cuplyr's licence and
+the licences of what it is compiled against) are in
+\code{THIRD-PARTY-LICENSES.txt} next to it. The NVIDIA driver is never downloaded.
+}
+
 \section{Mirrors}{
 
 Set \code{CUPLYR_BACKEND_MIRROR} (or pass \code{mirror}) to a \verb{https://} or \verb{file://}

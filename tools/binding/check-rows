@@ -14,10 +14,13 @@
 #     (tools/binding/runtime-id) is ID
 #   - each described by the zip in its own artifact: the row's file name, size
 #     and sha256 are the zip's; and DIR holds no zip that no row describes
+#   - each zip holds exactly binding.dcf, cuplyr.so and THIRD-PARTY-LICENSES.txt,
+#     and the row's members (field 10) are the sha256 of its cuplyr.so and of
+#     its THIRD-PARTY-LICENSES.txt
 #
 # On success the rows, sorted by R minor, go to FILE (or stdout) as one file
 # merge-rows takes. On a failure every reason is printed on stderr, nothing is
-# written, and the exit status is 1. Needs sha256sum.
+# written, and the exit status is 1. Needs sha256sum and unzip.
 set -euo pipefail
 
 die() { echo "check-rows: error: $*" >&2; exit 1; }
@@ -46,7 +49,7 @@ for m in $minors; do [[ "$m" =~ ^[0-9]+\.[0-9]+$ ]] || die "--minors must list R
 [[ "$src" =~ ^[0-9a-f]{64}$ ]] || die "--source-sha256 must be 64 lower-case hex digits"
 [[ "$rid" =~ ^[0-9a-f]{16}$ ]] || die "--runtime-id must be 16 lower-case hex digits (tools/binding/runtime-id)"
 [ -n "$dir" ] && [ -d "$dir" ] || die "--artifacts must name a directory"
-command -v sha256sum >/dev/null || die "sha256sum is required"
+for tool in sha256sum unzip; do command -v "$tool" >/dev/null || die "$tool is required"; done
 
 problems=()
 rows=""           # the rows, one per line
@@ -94,7 +97,7 @@ for rowfile in "${rowfiles[@]}"; do
         continue
     fi
     f_platform="${fields[0]}"; f_minor="${fields[1]}"; f_version="${fields[2]}"; f_src="${fields[3]}"; f_rid="${fields[4]}"
-    f_file="${fields[5]}"; f_size="${fields[7]}"; f_sha="${fields[8]}"
+    f_file="${fields[5]}"; f_size="${fields[7]}"; f_sha="${fields[8]}"; f_members="${fields[9]}"
     rows+="$row"$'\n'
     nrows=$((nrows + 1))
 
@@ -118,6 +121,17 @@ for rowfile in "${rowfiles[@]}"; do
     actual_sha="$(sha256sum "$zip" | cut -d' ' -f1)"
     [ "$actual_size" = "$f_size" ] || problems+=("$name: the row says $f_file is $f_size bytes, it is $actual_size")
     [ "$actual_sha" = "$f_sha" ] || problems+=("$name: the row says $f_file has sha256 $f_sha, it has $actual_sha")
+
+    # exactly the three members, and the row pins the two that are installed
+    entries="$(unzip -Z1 "$zip" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')"
+    want_entries="THIRD-PARTY-LICENSES.txt binding.dcf cuplyr.so "
+    if [ "$entries" != "$want_entries" ]; then
+        problems+=("$name: $f_file must hold exactly binding.dcf, cuplyr.so and THIRD-PARTY-LICENSES.txt (it holds: ${entries% })")
+    else
+        want_members="cuplyr.so=$(unzip -p "$zip" cuplyr.so | sha256sum | cut -d' ' -f1),THIRD-PARTY-LICENSES.txt=$(unzip -p "$zip" THIRD-PARTY-LICENSES.txt | sha256sum | cut -d' ' -f1)"
+        [ "$f_members" = "$want_members" ] \
+            || problems+=("$name: the row's members '$f_members' are not those of $f_file (cuplyr.so and THIRD-PARTY-LICENSES.txt: $want_members)")
+    fi
 done
 
 # exactly the minors asked for

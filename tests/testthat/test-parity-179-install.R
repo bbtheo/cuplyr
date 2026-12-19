@@ -381,9 +381,9 @@ test_that("a library whose RPATH is not exactly $ORIGIN is refused", {
   p179_expect_nothing_installed(ev$cache)
 })
 
-test_that("a bundled CUDA driver or shared CUDA runtime is refused", {
+test_that("a bundled CUDA driver or cuFile is refused (the CUDA runtime is bundled since #313)", {
   p179_skip_unless_tools()
-  for (name in c("libcuda.so.1", "libcudart.so.13")) {
+  for (name in c("libcuda.so.1", "libcufile.so.0")) {
     fx <- p179_fixture()
     ev <- p179_local_env()
     lib <- p179_cc(file.path(fx$build, name), name)
@@ -407,8 +407,10 @@ test_that("a binding whose routines differ from the manifest is refused, naming 
   so <- p179_cc(file.path(fx$build, "short", "cuplyr.so"), "cuplyr.so",
                 code = p179_binding_code(drop = drop), needed = "libbar.so", libdir = fx$build,
                 extra = shQuote(paste0("-I", R.home("include"))))
-  whl <- p179_make_zip(file.path(fx$srv, "cuplyr-binding-short.zip"), c("cuplyr.so" = so))
-  p179_use_lock(p179_lock_dir(fx, binding_rows = p179_binding_row(whl, so)))
+  licence <- p179_licence_file()
+  whl <- p179_make_zip(file.path(fx$srv, "cuplyr-binding-short.zip"),
+                       c("cuplyr.so" = so, "THIRD-PARTY-LICENSES.txt" = licence))
+  p179_use_lock(p179_lock_dir(fx, binding_rows = p179_binding_row(whl, so, licence = licence)))
 
   expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error", regexp = drop, fixed = TRUE)
   expect_false(cuplyr_backend_info()$binding_installed)
