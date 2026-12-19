@@ -23,7 +23,8 @@ links none of them statically.
 
   libcudf 26.10.2        RAPIDS libcudf (C++ library of the cuDF project)
                          Copyright (c) NVIDIA CORPORATION & AFFILIATES
-                         Apache-2.0
+                         Apache-2.0 (two snippets of its hashing headers:
+                         MIT and BSL-1.0)
 
   RMM 26.10.0            RAPIDS Memory Manager
                          Copyright (c) NVIDIA CORPORATION & AFFILIATES
@@ -39,10 +40,12 @@ links none of them statically.
                          libcu++: Apache-2.0 WITH LLVM-exception
                          Thrust: Apache-2.0 (some files Apache-2.0 WITH
                          LLVM-exception, BSD-3-Clause or BSL-1.0, the Boost
-                         Software License)
+                         Software License; BSD-2-Clause for thrust::complex,
+                         from FreeBSD, with Sun Microsystems' SunPro notice)
                          CUB: BSD-3-Clause (newer files Apache-2.0 WITH
                          LLVM-exception)
-                         CCCL's LICENSE covers all three
+                         CCCL's LICENSE covers all three, but for the
+                         SunPro notice, which only its header holds
 
   NVTX 3                 NVIDIA Tools Extension headers (nvtx3), as shipped by
                          the RMM package
@@ -59,9 +62,11 @@ links none of them statically.
                          and others
                          GPL (>= 2)
 
-The libcudf, RMM, rapids-logger, CUDA runtime and CUDA crt versions above are
-the ones in inst/runtime/linux-x86_64.tsv, the runtime lock the binding is
-built against.
+The licences above are those of each component's headers, also of headers the
+binding does not include: it includes neither the thrust::complex headers nor
+libcudf's hashing headers. The libcudf, RMM, rapids-logger, CUDA runtime and
+CUDA crt versions above are the ones in inst/runtime/linux-x86_64.tsv, the
+runtime lock the binding is built against.
 
 What the binding needs at run time
 ----------------------------------
