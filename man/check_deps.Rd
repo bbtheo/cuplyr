@@ -4,13 +4,20 @@
 \alias{check_deps}
 \title{Check cuplyr dependencies}
 \usage{
-check_deps(format = c("text", "json"), verbose = FALSE)
+check_deps(format = c("text", "json"), verbose = FALSE, source = FALSE)
 }
 \arguments{
 \item{format}{Output format: \code{"text"} for human-readable console output,
 \code{"json"} for machine-readable JSON string.}
 
 \item{verbose}{If \code{TRUE}, print additional details about each check.}
+
+\item{source}{If \code{TRUE}, also check what building the binding from source
+(\code{cuplyr_install(source = TRUE)}) needs: the CUDA toolkit, and a libcudf
+with headers to build against. Without it, the toolkit is checked only
+when no binding is loaded and the binding cuplyr would use is a source
+build (a loaded binding needs none), and libcudf is reported whenever a
+binding is loaded and searched for in the same case.}
 }
 \value{
 Invisibly returns a list with:
@@ -35,9 +42,16 @@ and, failing that, from the \verb{Driver Version:} or \verb{KMD Version:} header
 the environment of the libcudf that cuplyr has loaded, the pixi
 environment (\code{PIXI_PROJECT_ROOT}, or \code{.pixi} in the working
 directory), the system CUDA directories and \code{PATH}, in that order.
-Validates CUDA >= 12.2 and reports the CUDA version. Not evaluated
-when the binding is the managed runtime's (\code{\link[=cuplyr_install]{cuplyr_install()}}), which
-brings its own CUDA libraries: a toolkit only builds from source.
+Validates CUDA >= 12.2 and reports the CUDA version. A toolkit only
+builds the binding from source, so this is not evaluated (\code{ok} is \code{NA})
+when any binding is loaded, nor when none is and no source build is in
+use, unless \code{source = TRUE}. When it is evaluated and \code{CONDA_PREFIX}
+names a directory (the prefix a source build uses by default), the
+check is the one \code{cuplyr_install(source = TRUE)} makes before building:
+the toolkit the build's \code{configure} picks (\code{CUDA_HOME} when it is set
+to a directory; when \code{CUDA_HOME} is not set, the prefix's own if it has
+both \code{bin/nvcc} and \code{cuda.h}; else a system toolkit) must have both, and
+the message says how to fix it.
 \item \strong{libcudf}: Reports the libcudf that cuplyr has loaded, if any
 (for the managed runtime, which ships no headers, with the version its
 lock pins).
@@ -48,6 +62,12 @@ in the working directory) and standard paths. A \code{CUDF_HOME} or
 message but does not fail the check by itself. The check reports the
 libcudf version it finds (from \code{cudf/version_config.hpp}) and fails for
 a libcudf older than 26.02; a version it can't read is not a failure.
+A loaded libcudf is always reported (every binding needs one at run
+time); the search for one with headers is, like the toolkit, for a
+source build, and not evaluated when no binding is loaded and no source
+build is in use, unless \code{source = TRUE}. With \code{source = TRUE} a loaded
+libcudf without headers (such as the managed runtime's) is not what is
+reported: a prefix with headers to build against is searched for.
 \item \strong{R Version}: Checks R >= 4.3.0
 \item \strong{R Packages}: Verifies required R packages are installed
 \item \strong{GPU Binding}: Loads the GPU binding if nothing has yet (before
@@ -55,7 +75,7 @@ the other checks, so they see the libcudf it loaded) and reports where
 it comes from (see \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}}) and its file, or why there
 is none and what to do
 \item \strong{GPU Access}: Tests if a GPU device is accessible (if cuplyr
-is already installed)
+is already installed); not evaluated when no GPU binding is loaded
 }
 }
 \examples{

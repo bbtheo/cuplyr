@@ -91,6 +91,12 @@ p183_fake_prefix <- function(env = parent.frame()) {
   dir.create(file.path(dir, "lib"))
   file.create(file.path(dir, "include", "cudf", "types.hpp"))
   file.create(file.path(dir, "lib", "libcudf.so"))
+  # the CUDA compiler and headers the source preflight looks for (#252)
+  dir.create(file.path(dir, "bin"))
+  writeLines(c("#!/bin/sh", "exit 0"), file.path(dir, "bin", "nvcc"))
+  Sys.chmod(file.path(dir, "bin", "nvcc"), "0755")
+  dir.create(file.path(dir, "targets", "x86_64-linux", "include"), recursive = TRUE)
+  file.create(file.path(dir, "targets", "x86_64-linux", "include", "cuda.h"))
   normalizePath(dir)
 }
 
@@ -101,8 +107,9 @@ p183_local_build <- function(src, env = parent.frame()) {
   log <- file.path(e$base, "log")
   dir.create(log)
   hash <- p183_source_hash(src)
+  # CUDA_HOME unset: the fake prefix's toolkit is the build's, whatever the host's (#252)
   withr::local_envvar(P183_LOG = log, CUPLYR_BINDING = "", P183_FAIL_CONFIGURE = NA,
-                      P183_FAIL_MAKE = NA, .local_envir = env)
+                      P183_FAIL_MAKE = NA, CUDA_HOME = NA, .local_envir = env)
   testthat::local_mocked_bindings(
     cuplyr_binding_source_dir = function() src,
     cuplyr_source_hash = function() hash,
