@@ -157,14 +157,17 @@ read_sorted0_exclude <- function(path) {
 # The names that reach the oracle in the test directory `dir`:
 # expect_same_as_dplyr(), its lazy twin and oracle_expect_exact() (the exact
 # comparison every oracle helper ends in), plus every top-level
-# `name <- function(...)` (or `name = function(...)`) in a helper-*.R of `dir`
-# whose definition uses a name already in the set, repeated until nothing more
-# is added (a wrapper of a wrapper counts). A helper that does not parse adds
-# nothing (testthat fails to load it anyway).
+# `name <- function(...)` (or `name = function(...)`) in a helper or setup file
+# of `dir` whose definition uses a name already in the set, repeated until
+# nothing more is added (a wrapper of a wrapper counts, in any file order). The
+# files are those testthat's test_file() sources before a test file:
+# `^helper.*\.[rR]$` (source_test_helpers()) and `^setup.*\.[rR]$`
+# (source_test_setup()). A file that does not parse adds nothing (testthat
+# fails to load it anyway).
 oracle_names <- function(dir) {
   known <- c("expect_same_as_dplyr", "expect_same_as_dplyr_lazy", "oracle_expect_exact")
   uses <- list()
-  for (h in sort_bytes(list.files(dir, pattern = "^helper-.*\\.R$", full.names = TRUE))) {
+  for (h in sort_bytes(list.files(dir, pattern = "^(helper|setup).*\\.[rR]$", full.names = TRUE))) {
     exprs <- tryCatch(parse(h, keep.source = FALSE), error = function(e) expression())
     for (e in exprs) {
       if (is.call(e) && (identical(e[[1L]], as.name("<-")) || identical(e[[1L]], as.name("="))) &&

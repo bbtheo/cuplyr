@@ -1,7 +1,8 @@
 # #317, round 3: the zero shard selects a test file that reaches the oracle
 # through a helper, not only one that names it.
 #
-#  - sorted0_files() reads the helper-*.R files of the test directory: a
+#  - sorted0_files() reads the files testthat sources before a test file
+#    (helper*.R and setup*.R, .R or .r) of the test directory: a
 #    top-level `name <- function(...)` whose body uses expect_same_as_dplyr(),
 #    expect_same_as_dplyr_lazy(), oracle_expect_exact() or a function that
 #    already reaches one of them is an oracle wrapper too (to a fixed point), and
@@ -82,6 +83,24 @@ test_that("#317: a helper that does not parse adds no wrappers and does not stop
              file.path(dir, "test-direct.R"))
   files <- lib$sort_bytes(list.files(dir, pattern = "^test-.*\\.R$"))
   expect_identical(lib$sorted0_files(dir, files, character(), character()), "test-direct.R")
+})
+
+test_that("#317: helpers are found by testthat's own file patterns", {
+  lib <- p317h_lib()
+  dir <- withr::local_tempdir("cuplyr317p-")
+  w <- function(name, lines) writeLines(lines, file.path(dir, name))
+  # testthat sources ^helper.*\.[rR]$ and ^setup.*\.[rR]$, not only helper-*.R
+  w("helper_x.r", "underscore_lower <- function(df) expect_same_as_dplyr(df, identity)")
+  w("helper.R", "bare <- function(df) expect_same_as_dplyr(df, identity)")
+  w("setup-y.R", "from_setup <- function(df) expect_same_as_dplyr(df, identity)")
+  # neither a helper nor a setup file: testthat never sources it
+  w("utils-z.R", "not_sourced <- function(df) expect_same_as_dplyr(df, identity)")
+  for (nm in c("underscore_lower", "bare", "from_setup", "not_sourced")) {
+    w(paste0("test-", nm, ".R"), sprintf('test_that("a", { %s(data.frame(x = 1)) })', nm))
+  }
+  files <- lib$sort_bytes(list.files(dir, pattern = "^test-.*\\.R$"))
+  expect_identical(lib$sorted0_files(dir, files, character(), character()),
+                   lib$sort_bytes(paste0("test-", c("bare", "from_setup", "underscore_lower"), ".R")))
 })
 
 test_that("#317: the real test directory's helper wrappers select their users", {
