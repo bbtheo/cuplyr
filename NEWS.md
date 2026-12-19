@@ -9,7 +9,8 @@
   `libcuda.so.1` on `LD_LIBRARY_PATH`, a `CUPLYR_BINDING` file that does not load
   or match says how to fix it, and `cuplyr_install(source = TRUE)` checks
   before building that the CUDA compiler and headers `configure` will pick
-  (`CUDA_HOME`'s when it is set, else the prefix's, else a system toolkit's)
+  (`CUDA_HOME`'s when it is set to a directory, the prefix's when `CUDA_HOME`
+  is not set, else a system toolkit's)
   exist, and names the conda packages `cuda-nvcc` and `cuda-cudart-dev` when
   they don't, or says to unset a `CUDA_HOME` that hides the prefix's toolkit.
   `check_deps(source = TRUE)` judges the toolkit of the active conda

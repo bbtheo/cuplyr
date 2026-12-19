@@ -37,9 +37,10 @@
 #'     use, unless `source = TRUE`. When it is evaluated and `CONDA_PREFIX`
 #'     names a directory (the prefix a source build uses by default), the
 #'     check is the one `cuplyr_install(source = TRUE)` makes before building:
-#'     the toolkit the build's `configure` picks (`CUDA_HOME` when set, else
-#'     the prefix's own when it has both `bin/nvcc` and `cuda.h`, else a system
-#'     toolkit) must have both, and the message says how to fix it.
+#'     the toolkit the build's `configure` picks (`CUDA_HOME` when it is set
+#'     to a directory; when `CUDA_HOME` is not set, the prefix's own if it has
+#'     both `bin/nvcc` and `cuda.h`; else a system toolkit) must have both, and
+#'     the message says how to fix it.
 #'   \item **libcudf**: Reports the libcudf that cuplyr has loaded, if any
 #'     (for the managed runtime, which ships no headers, with the version its
 #'     lock pins).

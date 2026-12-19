@@ -107,8 +107,9 @@ p183_local_build <- function(src, env = parent.frame()) {
   log <- file.path(e$base, "log")
   dir.create(log)
   hash <- p183_source_hash(src)
+  # CUDA_HOME unset: the fake prefix's toolkit is the build's, whatever the host's (#252)
   withr::local_envvar(P183_LOG = log, CUPLYR_BINDING = "", P183_FAIL_CONFIGURE = NA,
-                      P183_FAIL_MAKE = NA, .local_envir = env)
+                      P183_FAIL_MAKE = NA, CUDA_HOME = NA, .local_envir = env)
   testthat::local_mocked_bindings(
     cuplyr_binding_source_dir = function() src,
     cuplyr_source_hash = function() hash,

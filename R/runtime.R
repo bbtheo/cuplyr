@@ -1237,10 +1237,11 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' binding and no runtime lock row, so it is the way out for an R version or
 #' platform that has no prebuilt binding. The compile takes several minutes.
 #' The CUDA compiler and headers come, as the build's `configure` picks them,
-#' from `CUDA_HOME` when it is set (to a toolkit with `bin/nvcc` and
-#' `include/cuda.h`), else from the prefix (conda packages `cuda-nvcc` and
-#' `cuda-cudart-dev`), else from a system toolkit such as `/usr/local/cuda`; a
-#' `CUDA_HOME` that is set hides the prefix's toolkit. The call checks that they
+#' from `CUDA_HOME` when it is set to a directory (a toolkit with `bin/nvcc`
+#' and `include/cuda.h`); when `CUDA_HOME` is not set, from the prefix (conda
+#' packages `cuda-nvcc` and `cuda-cudart-dev`); otherwise from a system toolkit
+#' such as `/usr/local/cuda`. A `CUDA_HOME` that is set, even to a directory
+#' that doesn't exist, hides the prefix's toolkit. The call checks that they
 #' exist before compiling.
 #'
 #' The build is made in a scratch directory in the cache and its log is kept
@@ -1453,8 +1454,8 @@ cuplyr_source_toolkit <- function(prefix) {
     paste0("Install the compiler and headers into the prefix with ", conda, ", or set CUDA_HOME to ",
            toolkit, ".")
   } else if (prefix_complete) {
-    paste0("The prefix has a complete toolkit of its own (bin/nvcc and cuda.h), which the build uses ",
-           "when CUDA_HOME is not set: ", unset, ", or point CUDA_HOME at ", toolkit, ".")
+    paste0("The prefix ", prefix, " has a complete toolkit of its own (bin/nvcc and cuda.h), which the ",
+           "build uses when CUDA_HOME is not set: ", unset, ", or point CUDA_HOME at ", toolkit, ".")
   } else {
     paste0("To build with the prefix's own toolkit, install it there with ", conda, " and ", unset,
            "; or point CUDA_HOME at ", toolkit, ".")
