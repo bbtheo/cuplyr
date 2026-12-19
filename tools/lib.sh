@@ -74,9 +74,12 @@ export MAKEFLAGS="${MAKEFLAGS:--j8}"
 export PKG_BUILD_EXTRA_FLAGS=false
 
 # A GPU switched off in the caller's shell (CUPLYR_DISABLE_GPU) must not turn
-# a test run into skips: the tools run with the GPU on (#315). `tools/check
-# --no-gpu` exports it again after sourcing this file.
-unset CUPLYR_DISABLE_GPU
+# a test run into skips: every tool runs with the GPU on (#315), tools/r and
+# tools/site included. The one exception is `tools/check --no-gpu`, which
+# exports the switch together with CUPLYR_CHECK_NO_BINDING=1 and then runs R
+# CMD check through tools/gpu-run, which sources this file a second time: while
+# that marker is set the switch stays.
+[[ -n "${CUPLYR_CHECK_NO_BINDING:-}" ]] || unset CUPLYR_DISABLE_GPU
 
 # The C++ binding this worktree built (tools/build). The package is pure R and
 # loads the binding from CUPLYR_BINDING, so every tool and every child R process
