@@ -149,8 +149,8 @@ test_that("the installation vignette shows the source-build route before the dow
     rel <- grep("install.packages(\"cuplyr\")", sec, fixed = TRUE)
     expect_true(length(dev) >= 1L && length(src) >= 1L && length(rel) >= 1L, info = f)
     if (length(dev) && length(src) && length(rel)) {
-      expect_lt(dev[[1]], rel[[1]])
-      expect_lt(src[[1]], rel[[1]])
+      expect_lt(dev[[1]], rel[[1]], label = paste(f, "pak command line"))
+      expect_lt(src[[1]], rel[[1]], label = paste(f, "source-build line"))
     }
   }
 })
@@ -171,14 +171,24 @@ test_that("the getting-started vignette shows the development-version commands b
 # The source-build-first order is for the time before the first CRAN release.
 # .github/RELEASING.md ("When cuplyr 0.3.0 is on CRAN") finds what to reword
 # then with `git grep -ni "until cuplyr 0.3.0"`, so each install page marks the
-# order with such a sentence. The CRAN release pull request rewords them and
-# changes this test and the order test above.
+# order with such a sentence in its install section. The CRAN release pull
+# request rewords them, deletes this test with this comment and changes the
+# three order tests above (README, installation and getting-started).
 test_that("each install page marks the source-first order for RELEASING.md's CRAN step", {
   skip_if_no_source_tree()
-  for (f in list(c("README.md"), c("vignettes", "installation.Rmd.orig"), c("vignettes", "installation.Rmd"),
-                 c("vignettes", "getting-started.Rmd.orig"), c("vignettes", "getting-started.Rmd"))) {
-    txt <- paste(do.call(p306_read, as.list(f)), collapse = "\n")
-    expect_match(txt, "until cuplyr 0.3.0 is on CRAN", ignore.case = TRUE, info = paste(f, collapse = "/"))
+  pages <- list(
+    list(c("README.md"), "## Installation"),
+    list(c("vignettes", "installation.Rmd.orig"), "## Install the package and the GPU runtime"),
+    list(c("vignettes", "installation.Rmd"), "## Install the package and the GPU runtime"),
+    list(c("vignettes", "getting-started.Rmd.orig"), "## Installation"),
+    list(c("vignettes", "getting-started.Rmd"), "## Installation")
+  )
+  for (pg in pages) {
+    f <- paste(pg[[1]], collapse = "/")
+    sec <- p306_section(do.call(p306_read, as.list(pg[[1]])), pg[[2]])
+    expect_false(is.null(sec), info = f)
+    txt <- gsub("\\s+", " ", paste(sec, collapse = " "))
+    expect_match(txt, "until cuplyr 0.3.0 is on CRAN", ignore.case = TRUE, info = f)
   }
 })
 
@@ -187,8 +197,10 @@ test_that("every section the install docs point to with see \"...\" exists", {
   for (f in list(c("README.md"), c("vignettes", "installation.Rmd.orig"), c("vignettes", "installation.Rmd"),
                  c("vignettes", "getting-started.Rmd.orig"), c("vignettes", "getting-started.Rmd"))) {
     lines <- do.call(p306_read, as.list(f))
-    headings <- tolower(trimws(sub("^#+\\s*", "", grep("^#{1,6}\\s", lines, value = TRUE))))
-    txt <- paste(lines, collapse = " ")
+    fence <- cumsum(grepl("^\\s*(```|~~~)", lines)) %% 2L == 1L # inside a code block
+    prose <- lines[!fence]
+    headings <- tolower(trimws(sub("^#+\\s*", "", grep("^#{1,6}\\s", prose, value = TRUE))))
+    txt <- gsub("\\s+", " ", paste(lines, collapse = " "))
     # `see "X"`, `under "X"`, and `"X" below|above|shows`
     before <- regmatches(txt, gregexpr("\\b([Ss]ee|under) \"[^\"]+\"", txt))[[1]]
     after <- regmatches(txt, gregexpr("\"[^\"]+\" (below|above|shows)\\b", txt))[[1]]
