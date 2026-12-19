@@ -12,4 +12,4 @@
 # to hide a wrong result: a test that fails at 0 has found a bug in a route,
 # which gets a reproduction and a fix (or a report).
 
-test-parity-16-sorted-arrange-window.R   # two tests assert the built-in default thresholds and that a table below them never runs a check; at 0 both are false by construction (every other test in the file sets the thresholds itself)
+test-parity-16-sorted-arrange-window.R   # two tests assert the built-in default thresholds (above 1000 rows; a table below them never runs a check), which are false by construction with every threshold at 0; the large-table test runs at the defaults and would pass at 0, but the other tests set the thresholds themselves, so a second run adds nothing
