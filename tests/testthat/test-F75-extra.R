@@ -140,10 +140,15 @@ test_that("F75: the allowlist holds the pre-registry natives and common determin
 })
 
 test_that("F75: the canonical lookup does not load a namespace or cache its absence", {
-  skip_if(isNamespaceLoaded("lubridate"), "lubridate is already loaded in this session")
-  fns <- ir_canonical_fns("ymd")
-  expect_false(isNamespaceLoaded("lubridate"))
-  expect_true("lubridate" %in% ir_canonical_memo[["ymd"]]$unloaded)
+  # A namespace no test (or anything else) loads, so the answer doesn't depend on
+  # which tests ran before in this process (lubridate, data.table, ... may be
+  # loaded already; a skip on that made this test flip between gates).
+  never <- "f75.never.loaded.namespace"
+  local_mocked_bindings(ir_canonical_namespaces = c("dplyr", never))
+  withr::defer(rm(list = intersect("f75_lookup_probe", ls(ir_canonical_memo)), envir = ir_canonical_memo))
+  fns <- ir_canonical_fns("f75_lookup_probe")
+  expect_false(isNamespaceLoaded(never))
+  expect_true(never %in% ir_canonical_memo[["f75_lookup_probe"]]$unloaded)
   expect_length(fns, 0L)
 })
 
