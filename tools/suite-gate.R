@@ -4,6 +4,7 @@
 #
 #   Rscript tools/suite-gate.R --record <tsv> --new <suite.tsv> --out <gate dir>
 #                              [--base-ref main] [--known tools/suite-known-skips.tsv]
+#                              [--record-commit <sha>]
 #
 # A test that passed on main and now skips (or is gone) costs nothing in the
 # suite's own verdict, so the gate keeps a per-test record of the suite the way
@@ -13,14 +14,21 @@
 # <suite.tsv> is this gate's run (tools/run-tests.R --out).
 #
 # Run from the gate's worktree, HEAD at the candidate (main + the squashed
-# feature); <base-ref> is still the pre-merge main. Rules, per (file, test):
+# feature); <base-ref> is still the pre-merge main. The record is taken at a
+# main commit that tools/merge-queue stores beside it (suite_baseline.commit,
+# one line; or --record-commit): "changes that test file" below is measured
+# against that commit when it is a commit of <base-ref>'s history, so a merge
+# the record missed (a failed write, an interrupted queue) does not turn its
+# renames and deletions into regressions of the next pull request. With no such
+# commit, or one that is not in that history, it is measured against <base-ref>;
+# the output says which. Rules, per (file, test):
 # the number of `pass` rows in the record (duplicate names are counted) must be
 # met by the new run. A shortfall (the test now skips, fails, errors or is
 # gone) is
 #   accepted      the known list names it (file, test, reason: `file<TAB>test<TAB>reason`,
 #                 the reason is required; the candidate's working copy is read,
 #                 so the change shows in the pull request's diff),
-#   reclassified  the candidate changes that test file against the base ref
+#   reclassified  the candidate changes that test file against that reference
 #                 (a rename, a deletion, an edited skip: visible in the diff);
 #                 for a `<file>@sorted0` row (the zero-threshold run, #317) also
 #                 when it changes that run's selection inputs
@@ -31,13 +39,15 @@
 # New tests and skip -> pass changes are fine.
 #
 # A missing record fails, unless CUPLYR_SUITE_RECORD_INIT=1 (the first
-# recording: this gate's results become the record, see tools/merge-queue). A
-# record that is there but empty or unreadable, an empty new run and a known
-# list row without a reason are errors, never a pass.
+# recording, see tools/merge-queue: a queue script that has the ratchet writes
+# the record after the merge; this script never does). A record that is there
+# but empty or unreadable, an empty new run and a known list row without a
+# reason are errors, never a pass.
 #
 # Writes into <gate dir>: suite_regressions.txt, suite_reclassified.txt,
 # suite_known_skips_accepted.txt (one "file :: test" per line), and prints
-# `suite record: ...` lines. Exit 0 = PASS, 3 = FAIL; anything else is a
+# `suite record: ...` lines, the reclassified tests and the accepted known
+# skips among them (the first 20 of each; the files hold all). Exit 0 = PASS, 3 = FAIL; anything else is a
 # script error (also a FAIL).
 
 args <- commandArgs(trailingOnly = TRUE)
@@ -55,6 +65,7 @@ new_path <- opt("--new")
 out <- opt("--out")
 base_ref <- opt("--base-ref", "main")
 known_path <- opt("--known", "tools/suite-known-skips.tsv")
+record_commit_arg <- opt("--record-commit", "")
 first_recording <- identical(Sys.getenv("CUPLYR_SUITE_RECORD_INIT"), "1")
 zero_suffix <- "@sorted0"
 
@@ -93,8 +104,8 @@ if (!file.exists(record_path)) {
   write_list("suite_reclassified.txt", character())
   write_list("suite_known_skips_accepted.txt", character())
   if (first_recording) {
-    cat(sprintf(paste0("suite record: PASS (first recording: no record at %s yet; the results of this ",
-                       "gate (%d tests) become it once tools/merge-queue merges)\n"),
+    cat(sprintf(paste0("suite record: PASS (first recording: no record at %s yet; a queue script that has ",
+                       "the ratchet writes this gate's %d results as the record after the merge)\n"),
                 record_path, nrow(new)))
     quit(status = 0L)
   }
@@ -113,11 +124,36 @@ if (file.exists(known_path)) {
   }
 }
 
-# Does the candidate change any of `paths` against the base ref?
+# What "the candidate changes a file" is measured against: the main commit the
+# record was taken at (--record-commit, else the line of the sidecar next to
+# the record) when that is a commit of the base ref's history, else the base ref.
+sidecar <- sub("\\.tsv$", ".commit", record_path)
+if (identical(sidecar, record_path)) sidecar <- paste0(record_path, ".commit")
+record_commit <- trimws(record_commit_arg)
+if (!nzchar(record_commit) && file.exists(sidecar)) {
+  record_commit <- trimws(paste(utils::head(readLines(sidecar, warn = FALSE), 1L), collapse = ""))
+}
+diff_ref <- base_ref
+ref_note <- sprintf("changes measured against %s (the record has no commit stored)", base_ref)
+if (nzchar(record_commit)) {
+  full <- git("rev-parse", "--verify", "-q", shQuote(paste0(record_commit, "^{commit}")))
+  usable <- git_status(full) == 0L && length(full) == 1L &&
+    git_status(git("merge-base", "--is-ancestor", full, base_ref)) == 0L
+  if (usable) {
+    diff_ref <- full
+    ref_note <- sprintf("changes measured against %s, the commit the record was taken at",
+                        substr(full, 1L, 7L))
+  } else {
+    ref_note <- sprintf("the record's commit %s is not a commit of %s's history: changes measured against %s",
+                        record_commit, base_ref, base_ref)
+  }
+}
+
+# Does the candidate change any of `paths` against that reference?
 changed <- function(paths) {
-  d <- git("diff", "--quiet", base_ref, "HEAD", "--", shQuote(paths))
+  d <- git("diff", "--quiet", diff_ref, "HEAD", "--", shQuote(paths))
   switch(as.character(git_status(d)), "0" = FALSE, "1" = TRUE,
-         stop("git diff against ", base_ref, " failed: ", paste(d, collapse = "\n"), call. = FALSE))
+         stop("git diff against ", diff_ref, " failed: ", paste(d, collapse = "\n"), call. = FALSE))
 }
 selection_inputs <- c("tools/test-sorted0-exclude.txt", "tools/test-serial.txt",
                       "tools/run-tests.R", "tools/run-tests-lib.R",
@@ -160,19 +196,30 @@ write_list("suite_regressions.txt", regressions)
 write_list("suite_reclassified.txt", reclassified)
 write_list("suite_known_skips_accepted.txt", accepted)
 
+# `suite record: <what>: file :: test` lines, the first 20 (the files hold all)
+show_list <- function(what, k) {
+  shown <- utils::head(k, 20L)
+  cat(sprintf("suite record: %s: %s\n", what, label(shown)), sep = "")
+  if (length(k) > length(shown)) {
+    cat(sprintf("suite record: ... and %d more %s (see the gate directory)\n",
+                length(k) - length(shown), what))
+  }
+}
+
 n_passed <- length(rec_pass)
 detail <- sprintf("%d test(s) in the record, %d reclassified, %d known skip(s) accepted",
                   n_passed, length(reclassified), length(accepted))
 if (length(regressions) > 0L) {
   cat(sprintf("suite record: FAIL (%d test(s) that passed in the record no longer pass; %s)\n",
               length(regressions), detail))
-  shown <- utils::head(regressions, 20L)
-  cat(sprintf("suite record: regression: %s\n", label(shown)), sep = "")
-  if (length(regressions) > length(shown)) {
-    cat(sprintf("suite record: ... and %d more (suite_regressions.txt)\n",
-                length(regressions) - length(shown)))
-  }
+  show_list("regression", regressions)
+  show_list("reclassified", reclassified)
+  show_list("accepted known skip", accepted)
+  cat(sprintf("suite record: %s\n", ref_note))
   quit(status = 3L)
 }
 cat(sprintf("suite record: PASS (%s)\n", detail))
+show_list("reclassified", reclassified)
+show_list("accepted known skip", accepted)
+cat(sprintf("suite record: %s\n", ref_note))
 quit(status = 0L)

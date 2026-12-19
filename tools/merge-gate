@@ -12,12 +12,16 @@
 #      tools/merge-queue after a merged gate) has started to skip or vanished
 #      (tools/suite-gate.R; its first recording is CUPLYR_SUITE_RECORD_INIT=1,
 #      see tools/merge-queue). The `sorted0 route hits:` line of the suite log
-#      is copied into the summary.
+#      is copied into the summary, and so are the reclassified tests and the
+#      accepted known skips (the first 20 of each).
 #   2. the perf gate passes against the main checkout's perf_baseline.json
 #      (each benchmark's calibrated median goes to $out/perf_observations.tsv,
 #      which tools/merge-queue hands to tools/perf-ratchet after the merge), and
 #      every id the baseline holds has a `pass` row `perf: <id>` in perf.tsv
-#      (tools/perf-gate.R): no baseline, or a benchmark that skipped, is a FAIL
+#      (tools/perf-gate.R): no baseline, or a benchmark that skipped, is a FAIL;
+#      an id with no row at all is retired (listed, and dropped from the
+#      baseline after the merge) when the candidate changes
+#      tests/testthat/test-perf-regression.R against main
 #   3. no dplyr conformance test that passes in conformance_baseline.tsv
 #      regresses (strict per-test check, tools/conformance-gate.R; the rules
 #      are conformance_gate_check() in tools/conformance-lib.R):
@@ -87,8 +91,10 @@ if CUPLYR_PERF_BASELINE="$perf_baseline" \
   # The run passing is not enough: every id the baseline holds needs a `pass`
   # row (a usable baseline, no skipped or vanished benchmark). Exit 0 = PASS.
   rc=0
+  # A benchmark the candidate renamed or removed (tests/testthat/test-perf-regression.R
+  # changes against main) is retired, not missing: its id goes to perf_retired.txt.
   Rscript tools/perf-gate.R --baseline "$perf_baseline" --perf "$out/perf.tsv" \
-    > "$out/perf_gate.log" 2>&1 || rc=$?
+    --base-ref "$CUPLYR_TRUNK" --out "$out" > "$out/perf_gate.log" 2>&1 || rc=$?
   grep -E '^perf: ' "$out/perf_gate.log" >> "$summary" || true
   if [[ $rc -ne 0 ]]; then
     ok=0
