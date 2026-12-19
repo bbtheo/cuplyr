@@ -1,5 +1,15 @@
 # cuplyr (development version)
 
+* `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
+  with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
+  binding could not load) and says to use `cuplyr_install()` or a conda
+  environment, and a prefix whose path has characters the build cannot write
+  into its makefile (a space, `$`, `#` ...). `configure` stops with an error
+  naming the path and where it came from instead of writing a broken
+  `src/Makevars`. `check_deps(source = TRUE)` judges the toolkit `configure`
+  would pick with a `CUDA_HOME` and no `CONDA_PREFIX`, and the libcudf of
+  `CONDA_PREFIX` as the build would, not a loaded one or `CUDF_HOME` (#334).
+
 * `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
   `symdiff()`, `setequal()` and the joins on a `tbl_gpu` label factor and
   date-time columns in their incompatible-type errors as dplyr does, the set
