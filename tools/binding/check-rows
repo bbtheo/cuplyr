@@ -123,7 +123,10 @@ for rowfile in "${rowfiles[@]}"; do
     [ "$actual_sha" = "$f_sha" ] || problems+=("$name: the row says $f_file has sha256 $f_sha, it has $actual_sha")
 
     # exactly the three members, and the row pins the two that are installed
-    entries="$(unzip -Z1 "$zip" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')"
+    if ! entries="$(unzip -Z1 "$zip" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')"; then
+        problems+=("$name: cannot list $f_file")
+        continue
+    fi
     want_entries="THIRD-PARTY-LICENSES.txt binding.dcf cuplyr.so "
     if [ "$entries" != "$want_entries" ]; then
         problems+=("$name: $f_file must hold exactly binding.dcf, cuplyr.so and THIRD-PARTY-LICENSES.txt (it holds: ${entries% })")

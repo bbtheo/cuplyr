@@ -267,6 +267,17 @@ test_that("check-rows refuses a zip that is not the one its row describes", {
   expect_match(res$stderr, "has sha256", fixed = TRUE)
   expect_false(grepl("bytes, it is", res$stderr, fixed = TRUE))
 
+  # a file that is no zip at all, of the zip's size: the sha256 differs and the
+  # members cannot be listed; both are reasons on stderr, and the exit status is 1
+  d <- b181p_artifacts()
+  z <- zip_of(d, "4.5")
+  writeBin(as.raw(rep(c(0x68L, 0x65L), length.out = file.size(z))), z)
+  res <- b181p_check_rows(d)
+  expect_identical(res$status, 1L)
+  expect_match(res$stderr, "has sha256", fixed = TRUE)
+  expect_match(res$stderr, "binding-r4.5: cannot list cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip", fixed = TRUE)
+  expect_false(file.exists(res$out))
+
   # the zip is missing, or has another name
   d <- b181p_artifacts()
   file.rename(zip_of(d, "4.3"), file.path(d, "binding-r4.3", "other.zip"))
