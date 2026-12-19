@@ -26,14 +26,19 @@ test_that("#317: a test file that calls the oracle only through helper wrappers 
   lib <- p317h_lib()
   dir <- withr::local_tempdir("cuplyr317w-")
   w <- function(name, lines) writeLines(lines, file.path(dir, name))
+  # helper-a.R sorts before helper-wrap.R, so outermost() is read before the
+  # outer() it calls is known to reach the oracle: one pass over the helpers
+  # in file order would miss it
+  w("helper-a.R", c(
+    "# a wrapper of a wrapper of a wrapper, in a file before the one it calls",
+    "outermost <- function(df) outer(df)"
+  ))
   w("helper-wrap.R", c(
     "# inner() is the oracle with a fixed pipeline; outer() wraps inner()",
     "inner <- function(df) expect_same_as_dplyr(df, function(d) d)",
     "outer <- function(df) {",
     "  for (lazy in c(FALSE, TRUE)) inner(df)",
     "}",
-    "# a wrapper of a wrapper of a wrapper, defined before the one it calls",
-    "outermost <- function(df) outer(df)",
     "# the lazy twin as a value, and the exact comparison",
     "pick <- function(lazy) if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr",
     "exact = function(a, b) oracle_expect_exact(a, b)"
@@ -83,11 +88,15 @@ test_that("#317: the real test directory's helper wrappers select their users", 
   lib <- p317h_lib()
   dir <- file.path(p317h_root(), "tests", "testthat")
   nms <- lib$oracle_names(dir)
+  # p74_native() (helper-parity-74.R) calls f124_check(), defined in a helper
+  # that sorts after it
   expect_true(all(c("f48_check", "f67_check", "f124_check", "f26_check", "f35_expect_parity",
-                    "expect_parquet_same_as_dplyr") %in% nms), info = paste(nms, collapse = ", "))
+                    "expect_parquet_same_as_dplyr", "p74_native") %in% nms),
+              info = paste(nms, collapse = ", "))
   files <- lib$sort_bytes(list.files(dir, pattern = "^test-.*\\.R$"))
   got <- lib$sorted0_files(dir, files, serial = character(), exclude = character())
-  for (f in c("test-parity-F48-types.R", "test-parity-F67-negzero.R", "test-parity-F124-window.R")) {
+  for (f in c("test-parity-F48-types.R", "test-parity-F67-negzero.R", "test-parity-F124-window.R",
+              "test-parity-74-narm.R")) {
     expect_true(f %in% got, info = f)
   }
 })
