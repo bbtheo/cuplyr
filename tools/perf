@@ -10,9 +10,12 @@
 # After the run passed, tools/perf-gate.R (the merge gate's own check, #315)
 # looks at the results the way the gate does: every id the baseline holds needs
 # a `pass` row, so a benchmark that skipped, or one a change renamed or removed,
-# shows here and not first at the gate. An id with no row at all is accepted (and
-# listed) when tests/testthat/test-perf-regression.R differs from origin/main's.
-# The exit status is the test run's, or the check's when the run passed.
+# shows here and not first at the gate. An id with no row at all is retired (and
+# listed) when this branch removed its benchmark from
+# tests/testthat/test-perf-regression.R; "this branch" is measured against the
+# merge base with origin/main, so a benchmark main added after the branch point
+# is listed as such ("merge origin/main to run it"), neither retired nor a
+# failure. The exit status is the test run's, or the check's when the run passed.
 source "$(dirname "$0")/lib.sh"
 cd "$CUPLYR_WT_ROOT"
 export CUPLYR_PERF_BASELINE="$CUPLYR_MAIN/scratchpad/perf_baseline.json"
@@ -43,10 +46,13 @@ rc=0
 "$(dirname "$0")/gpu-run" --label perf -- Rscript tools/run-tests.R perf "${args[@]}" || rc=$?
 [[ $rc -eq 0 ]] || exit $rc
 
-# What this change did to the benchmarks is measured against origin's main when
-# the worktree has it (the branch point of a round), else the local main.
-base_ref="$CUPLYR_TRUNK"
-git rev-parse --verify -q "origin/$CUPLYR_TRUNK^{commit}" >/dev/null && base_ref="origin/$CUPLYR_TRUNK"
+# What this branch did to the benchmarks is measured against its merge base
+# with origin's main when the worktree has it, else with the local main: what
+# main changed after the branch point is not this branch's change.
+main_ref="$CUPLYR_TRUNK"
+git rev-parse --verify -q "origin/$CUPLYR_TRUNK^{commit}" >/dev/null && main_ref="origin/$CUPLYR_TRUNK"
+base_ref="$(git merge-base HEAD "$main_ref" 2>/dev/null)" || base_ref="$main_ref"
 cuplyr_activate_env
-Rscript tools/perf-gate.R --baseline "$CUPLYR_PERF_BASELINE" --perf "$results" --base-ref "$base_ref" || rc=$?
+Rscript tools/perf-gate.R --baseline "$CUPLYR_PERF_BASELINE" --perf "$results" \
+  --base-ref "$base_ref" --main-ref "$main_ref" || rc=$?
 exit $rc

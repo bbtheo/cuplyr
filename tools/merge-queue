@@ -15,7 +15,8 @@
 # request as a comment and as the commit status `gpu-gate` on the branch head.
 #
 # Exit codes: 0 merged (or, with --no-merge, gate passed) | 1 gate failed
-#             2 setup error | 3 merge conflict
+#             2 setup error (also: this copy of the queue is not origin/main's,
+#               see below) | 3 merge conflict
 #             4 protected tests modified after the PM's commit | 5 nothing to merge
 #             6 merged, but a ratchet failed (suite record or perf baseline unchanged)
 #             7 gate passed, but GitHub refused the merge (main unchanged)
@@ -30,7 +31,17 @@
 # `pending`, so a success never outlives the main it was gated on. So does an
 # exit by signal (INT, TERM, HUP) or by error between the success and the merge:
 # a trap resets the status to `pending`. (A SIGKILL can't be caught: look at the
-# status of a pull request whose queue run was killed that way.)
+# status of a pull request whose queue run was killed that way.) When the signal
+# came while the merge went through, the pull request is MERGED: the trap asks
+# GitHub, leaves the success standing and says on stderr that nothing was
+# ratcheted (handle it like exit 8).
+#
+# The queue refuses to run (exit 2, before it posts anything) when its own
+# script or tools/lib.sh differs from origin/main's: an old queue around a new
+# gate drops the steps the old one lacks. After a merge that changed tools/,
+# move the main checkout to origin/main (`git -C <main checkout> checkout
+# --detach origin/main`). CUPLYR_QUEUE_ANY_VERSION=1 skips the check (a
+# maintainer's call).
 #
 # After a passing gate, and before posting success, tools/ci-checks looks at
 # the head commit's other checks (R-CMD-check ...): a failed one, or one still
@@ -61,6 +72,7 @@
 #
 # Gate artifacts land in scratchpad/parity/gates/<name>-<timestamp>/.
 source "$(dirname "$0")/lib.sh"
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 do_merge=1
 if [[ "${1:-}" == "--no-merge" ]]; then do_merge=0; shift; fi
 name="$1"
@@ -84,6 +96,26 @@ cd "$integ"
 
 # Local main follows GitHub's: pick up anything merged there since the last run.
 git pull -q --ff-only origin "$trunk" || { echo "local $trunk can't fast-forward to origin/$trunk" >&2; exit 2; }
+
+# The queue that runs must be origin/main's (#315): an older copy runs the
+# candidate's gate scripts with its own steps around them (one that hands the
+# ratchet no retired perf ids, writes no suite record ...). This script and
+# lib.sh are the files it runs from its own directory (the main checkout's
+# tools/); everything else runs from the integration worktree, which is main.
+# CUPLYR_QUEUE_ANY_VERSION=1 runs this copy anyway: a maintainer's call.
+if [[ "${CUPLYR_QUEUE_ANY_VERSION:-}" != 1 ]]; then
+  stale=()
+  for f in "$self" "$(dirname "$self")/lib.sh"; do
+    want="$(git rev-parse -q --verify "origin/$trunk:tools/$(basename "$f")" 2>/dev/null)" || want=""
+    [[ -n "$want" && "$(git hash-object "$f")" == "$want" ]] || stale+=("tools/$(basename "$f")")
+  done
+  if [[ ${#stale[@]} -gt 0 ]]; then
+    echo "this queue is not origin/$trunk's: ${stale[*]} in $CUPLYR_WT_ROOT differ from origin/$trunk's." >&2
+    echo "A merge changed tools/; move that checkout to it: git -C $CUPLYR_WT_ROOT checkout --detach origin/$trunk" >&2
+    echo "(CUPLYR_QUEUE_ANY_VERSION=1 runs this copy anyway; a maintainer's call.)" >&2
+    exit 2
+  fi
+fi
 
 # The pull request must show exactly what is gated. A plain push: it fails if
 # the remote branch has commits the local one lacks.
@@ -155,12 +187,22 @@ report() {  # report <success|failure|pending> <description>
 # itself), an exit by signal or by error resets gpu-gate to pending.
 success_standing=0
 reset_standing_success() {
-  local rc=$?
+  local rc=$? pr_state
   trap - EXIT
   if [[ $success_standing == 1 ]]; then
     success_standing=0
-    post_status pending "interrupted after passing on $gated; the merge was not made; not cleared"
-    echo "merge-queue: interrupted between the gpu-gate success and the merge; gpu-gate reset to pending" >&2
+    # A signal during `gh pr merge` lands after it returned: the merge may
+    # have gone through. Then the success stands for the merge it led to.
+    pr_state="$(gh pr view "$pr" --json state --jq .state 2>/dev/null)" || pr_state=""
+    if [[ "$pr_state" == MERGED ]]; then
+      echo "merge-queue: interrupted, but pull request #$pr is merged; gpu-gate left at success; $trunk not synced and nothing ratcheted (handle like exit 8)" >&2
+    elif [[ -n "$pr_state" ]]; then
+      post_status pending "interrupted after passing on $gated; the merge was not made; not cleared"
+      echo "merge-queue: interrupted between the gpu-gate success and the merge; gpu-gate reset to pending" >&2
+    else
+      post_status pending "interrupted after passing on $gated; merge not confirmed; not cleared"
+      echo "merge-queue: interrupted after the gpu-gate success; could not read pull request #$pr's state; gpu-gate reset to pending, check whether it merged" >&2
+    fi
   fi
   exit $rc
 }

@@ -4,6 +4,10 @@
 # renamed or removed benchmark (tools/perf-gate.R, tools/perf, the ratchet),
 # zero check runs, gh retries, the trap that resets a standing success, the
 # comment that keeps its size, and the hooks that guard the suite record.
+# Round 3: only an id removed from the benchmarks file is retired, tools/perf
+# measures a stale branch against its merge base, the queue refuses a copy of
+# itself that isn't origin/main's, the trap leaves a merged success alone,
+# stale known-skips rows are named, and tools/check --no-gpu's exports.
 #
 # Everything runs on throwaway copies of tools/ in temporary git repositories,
 # with a fake `gh`, `sleep` and `Rscript` first on PATH and a gpu-run that only
@@ -44,10 +48,11 @@ e315_git <- function(dir, ...) {
 
 # --- the fakes -----------------------------------------------------------------
 
-# The fake gh of the sandbox test, with two additions: <t>/gh/fail-first holds
-# a count of gh api calls that fail (HTTP 502) before the answers come, and
+# The fake gh of the sandbox test, with these additions: <t>/gh/fail-first
+# holds a count of gh api calls that fail (HTTP 502) before the answers come;
 # <t>/gh/kill-on-merge makes `gh pr merge` send SIGTERM to its parent (the
-# queue) and fail.
+# queue) and fail; <t>/gh/kill-after-merge makes it merge, then send SIGTERM;
+# `gh pr view` says MERGED once a merge went through.
 e315_fake_gh <- c(
   "#!/usr/bin/env bash",
   "# Fake gh for test-parity-315-extra.R. Never reaches GitHub.",
@@ -77,8 +82,8 @@ e315_fake_gh <- c(
   'case "${1:-} ${2:-}" in',
   '  "pr list") answer \'[{"number": 42}]\' ;;',
   '  "pr view")',
-  '    head="$(git -C "$S315_MAIN" rev-parse feat/demo)"',
-  '    answer "{\\"number\\": 42, \\"isDraft\\": false, \\"state\\": \\"OPEN\\", \\"headRefName\\": \\"feat/demo\\", \\"baseRefName\\": \\"main\\", \\"headRefOid\\": \\"$head\\", \\"mergeStateStatus\\": \\"CLEAN\\"}" ;;',
+  '    head="$(git -C "$S315_MAIN" rev-parse feat/demo)"; state=OPEN; [[ ! -f "$d/merges.log" ]] || state=MERGED',
+  '    answer "{\\"number\\": 42, \\"isDraft\\": false, \\"state\\": \\"$state\\", \\"headRefName\\": \\"feat/demo\\", \\"baseRefName\\": \\"main\\", \\"headRefOid\\": \\"$head\\", \\"mergeStateStatus\\": \\"CLEAN\\"}" ;;',
   '  "pr comment")',
   '    n=$(( $(ls "$d"/comment-*.md 2>/dev/null | wc -l) + 1 ))',
   '    if [[ "$body_file" == "-" ]]; then cat > "$d/comment-$n.md"',
@@ -92,7 +97,8 @@ e315_fake_gh <- c(
   '      git -C "$c" -c user.name=s315 -c user.email=s315@example.invalid merge -q --squash origin/feat/demo &&',
   '      git -C "$c" -c user.name=s315 -c user.email=s315@example.invalid commit -q -m "squash (#42)" &&',
   '      git -C "$c" push -q origin HEAD:main || exit 1',
-  '    echo merged >> "$d/merges.log" ;;',
+  '    echo merged >> "$d/merges.log"',
+  '    if [[ -f "$d/kill-after-merge" ]]; then kill -TERM "$PPID"; fi ;;',
   '  api\\ *)',
   '    [[ -f "$d/api-fail" ]] && { echo "HTTP 502: Bad Gateway (fake)" >&2; exit 1; }',
   '    if [[ -f "$d/fail-first" ]]; then',
@@ -282,7 +288,7 @@ e315_sandbox <- function(gate = c("stub", "real"), frame = parent.frame()) {
     GIT_TERMINAL_PROMPT = "0", CUPLYR_ENV_ACTIVE = "1",
     CUPLYR_CI_WAIT_SECONDS = "60", CUPLYR_CI_POLL_SECONDS = "30",
     CUPLYR_CI_RETRIES = NA, CUPLYR_CI_RETRY_SECONDS = "1",
-    CUPLYR_GPU_LOCK_HELD = NA, CUPLYR_SUITE_RECORD_INIT = NA,
+    CUPLYR_GPU_LOCK_HELD = NA, CUPLYR_SUITE_RECORD_INIT = NA, CUPLYR_QUEUE_ANY_VERSION = NA,
     CUPLYR_PERF_BASELINE = NA, CUPLYR_PERF_OBSERVATIONS = NA, CUPLYR_PERF_RECORD = NA
   )
   list(t = t, main = main, integ = integ, origin = origin, gh = gh, fix = fix,
@@ -537,6 +543,82 @@ test_that("#315 extra, queue: a refused merge posts one pending, not two", {
   expect_identical(e315_statuses(sb)$state, c("success", "pending"))
 })
 
+test_that("#315 extra, queue: a signal while the merge goes through leaves the merged success alone", {
+  e315_skip()
+  sb <- e315_sandbox()
+  e315_set_checks(sb, e315_green())
+  file.create(file.path(sb$gh, "kill-after-merge"))
+  main_before <- e315_main_sha(sb)
+  r <- e315_queue(sb)
+  expect_identical(r$status, 143L, info = e315_info(r))
+  expect_true(e315_merged(sb))
+  expect_false(identical(e315_main_sha(sb), main_before))
+  # GitHub says MERGED: no pending over the merged pull request
+  expect_identical(e315_statuses(sb)$state, "success")
+  expect_true(any(grepl("is merged", r$output, fixed = TRUE)), info = e315_info(r))
+  expect_true(any(grepl("nothing ratcheted", r$output, fixed = TRUE)), info = e315_info(r))
+  # and nothing was ratcheted
+  expect_false(file.exists(e315_record(sb)))
+  expect_false(file.exists(file.path(sb$fix, "ratchet.log")))
+})
+
+# The queue's own copy against origin/main's (the main checkout stays behind
+# after a merge that changed tools/).
+e315_change_tools_on_main <- function(sb, file) {
+  path <- file.path(sb$integ, "tools", file)
+  cat("# a later version\n", file = path, append = TRUE)
+  e315_git(sb$integ, "add", file.path("tools", file))
+  e315_git(sb$integ, "commit", "-q", "-m", shQuote(paste("change", file)))
+  e315_git(sb$integ, "push", "-q", "origin", "main")
+}
+
+test_that("#315 extra, queue: a queue script or lib.sh that isn't origin/main's refuses with exit 2 before posting", {
+  e315_skip()
+  # main moved on with a new queue script; the main checkout still has the old
+  sb <- e315_sandbox()
+  e315_set_checks(sb, e315_green())
+  e315_change_tools_on_main(sb, "merge-queue")
+  main_before <- e315_main_sha(sb)
+  r <- e315_queue(sb)
+  expect_identical(r$status, 2L, info = e315_info(r))
+  expect_true(any(grepl("tools/merge-queue", r$output, fixed = TRUE)), info = e315_info(r))
+  expect_true(any(grepl("checkout --detach origin/main", r$output, fixed = TRUE)), info = e315_info(r))
+  expect_false(any(grepl("tools/lib.sh", r$output, fixed = TRUE)), info = e315_info(r))
+  # before the gate and before anything reached the pull request
+  expect_length(e315_calls(sb), 0L)
+  expect_false(dir.exists(file.path(sb$parity, "gates")))
+  expect_false(e315_merged(sb))
+  expect_identical(e315_main_sha(sb), main_before)
+
+  # a local edit of lib.sh in the main checkout is caught the same way
+  sb2 <- e315_sandbox()
+  e315_set_checks(sb2, e315_green())
+  cat("# a local edit\n", file = file.path(sb2$main, "tools", "lib.sh"), append = TRUE)
+  r2 <- e315_queue(sb2)
+  expect_identical(r2$status, 2L, info = e315_info(r2))
+  expect_true(any(grepl("tools/lib.sh", r2$output, fixed = TRUE)), info = e315_info(r2))
+  expect_length(e315_calls(sb2), 0L)
+
+  # main changing another tools/ file (the integration worktree runs main's) is fine
+  sb3 <- e315_sandbox()
+  e315_set_checks(sb3, e315_green())
+  e315_change_tools_on_main(sb3, "ci-checks")
+  r3 <- e315_queue(sb3)
+  expect_identical(r3$status, 0L, info = e315_info(r3))
+  expect_true(e315_merged(sb3))
+})
+
+test_that("#315 extra, queue: CUPLYR_QUEUE_ANY_VERSION=1 runs a copy that isn't origin/main's", {
+  e315_skip()
+  sb <- e315_sandbox()
+  e315_set_checks(sb, e315_green())
+  e315_change_tools_on_main(sb, "merge-queue")
+  r <- e315_queue(sb, env = c(CUPLYR_QUEUE_ANY_VERSION = "1"))
+  expect_identical(r$status, 0L, info = e315_info(r))
+  expect_true(e315_merged(sb))
+  expect_identical(e315_statuses(sb)$state, "success")
+})
+
 test_that("#315 extra, queue: a long wait puts a count in the comment, not every 'looking again' line", {
   e315_skip()
   sb <- e315_sandbox()
@@ -702,6 +784,36 @@ test_that("#315 extra, suite-gate: the output lists the reclassified tests and t
   expect_true(any(grepl("and 5 more reclassified", r$output, fixed = TRUE)), info = paste(r$output, collapse = "\n"))
   expect_true(any(grepl("suite record: accepted known skip: test-b.R :: b1", r$output, fixed = TRUE)),
               info = paste(r$output, collapse = "\n"))
+})
+
+test_that("#315 extra, suite-gate: a known-skips row nobody needs is named, without failing the gate", {
+  e315_skip()
+  repo <- e315_repo()
+  e315_git(repo, "checkout", "-q", "--detach")
+  record <- e315_rows(c("test-a.R", "a1", "pass"), c("test-b.R", "b1", "pass"), c("test-a.R", "a9", "skip"))
+  new <- e315_rows(c("test-a.R", "a1", "pass"), c("test-b.R", "b1", "skip"), c("test-a.R", "a9", "skip"))
+  known <- data.frame(file = c("test-a.R", "test-b.R", "test-c.R", "test-a.R"),
+                      test = c("a1", "b1", "c1", "a9"), reason = "a reason")
+  e315_write_tsv(known, file.path(repo, "tools", "suite-known-skips.tsv"))
+  r <- e315_suite_gate(repo, record, new)
+  out <- paste(r$output, collapse = "\n")
+  expect_identical(r$status, 0L, info = out)
+  # b1 is what the row is for
+  expect_identical(r$accepted, "test-b.R :: b1")
+  # a1 passes again; c1 is not in this run
+  expect_true("suite record: known skip passes again, remove the row: test-a.R :: a1" %in% r$output, info = out)
+  expect_true("suite record: known skip is not in this run, remove the row: test-c.R :: c1" %in% r$output, info = out)
+  # a9 still skips (as in the record): its row is left alone, and so is b1's
+  expect_false(any(grepl("remove the row: test-a.R :: a9", r$output, fixed = TRUE)), info = out)
+  expect_false(any(grepl("remove the row: test-b.R :: b1", r$output, fixed = TRUE)), info = out)
+
+  # the same lines on a failing gate
+  new2 <- e315_rows(c("test-a.R", "a1", "pass"), c("test-b.R", "b1", "pass"))
+  record2 <- rbind(record, e315_rows(c("test-b.R", "b2", "pass")))
+  r2 <- e315_suite_gate(repo, record2, new2)
+  expect_identical(r2$status, 3L, info = paste(r2$output, collapse = "\n"))
+  expect_true("suite record: known skip passes again, remove the row: test-b.R :: b1" %in% r2$output,
+              info = paste(r2$output, collapse = "\n"))
 })
 
 test_that("#315 extra, suite-gate: the first-recording message doesn't claim the gate writes the record", {
@@ -883,6 +995,118 @@ test_that("#315 extra, tools/perf: runs the gate's perf check after the run, and
   expect_true(file.exists(res))
 })
 
+e315_perf_file <- function(dir, ids, wrap = character()) {
+  lines <- vapply(ids, function(id) {
+    t <- sprintf('test_that("perf: %s", { expect_no_perf_regression("%s", function() NULL) })', id, id)
+    if (id %in% wrap) sprintf("if (FALSE) {\n%s\n}", t) else t
+  }, "")
+  writeLines(lines, file.path(dir, "tests", "testthat", "test-perf-regression.R"))
+}
+
+test_that("#315 extra, perf-gate: only an id the change removed from the benchmarks file is retired", {
+  e315_skip()
+  repo <- e315_perf_repo()
+  e315_perf_file(repo, c("a", "b", "gone"))
+  e315_git(repo, "add", "-A")
+  e315_git(repo, "commit", "-q", "-m", shQuote("three benchmarks"))
+  ids <- c("a", "b", "gone")
+
+  # removed by the candidate: retired
+  e315_perf_file(repo, c("a", "b"))
+  r1 <- e315_perf_gate(repo, ids, e315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r1$status, 0L, info = paste(r1$output, collapse = "\n"))
+  expect_identical(r1$retired, "gone")
+
+  # still defined, but behind an `if` that is false: the file changed, the
+  # benchmark did not run, and it is not retired
+  e315_perf_file(repo, c("a", "b", "gone"), wrap = "gone")
+  r2 <- e315_perf_gate(repo, ids, e315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r2$status, 3L, info = paste(r2$output, collapse = "\n"))
+  expect_identical(r2$retired, character())
+  expect_true(any(grepl("^perf: FAIL \\(1 baseline id\\(s\\) without a pass row: gone;.*still defined.*did not run.*: gone\\)",
+                        r2$output)), info = paste(r2$output, collapse = "\n"))
+
+  # the test renamed away but the call left behind: still defined
+  writeLines(c('test_that("perf: a", { })', 'test_that("perf: b", { })',
+               'test_that("perf: other", { expect_no_perf_regression("gone", function() NULL) })'),
+             file.path(repo, "tests", "testthat", "test-perf-regression.R"))
+  r3 <- e315_perf_gate(repo, ids, e315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r3$status, 3L, info = paste(r3$output, collapse = "\n"))
+  expect_identical(r3$retired, character())
+
+  # an id that is a prefix of a defined one is not "defined" by it
+  e315_perf_file(repo, c("a", "b", "gone_too"))
+  r4 <- e315_perf_gate(repo, ids, e315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r4$status, 0L, info = paste(r4$output, collapse = "\n"))
+  expect_identical(r4$retired, "gone")
+})
+
+test_that("#315 extra, perf-gate: --main-ref lists a benchmark main added after the merge base, neither retired nor failed", {
+  e315_skip()
+  repo <- e315_perf_repo()
+  e315_perf_file(repo, c("a", "b"))
+  e315_git(repo, "add", "-A")
+  e315_git(repo, "commit", "-q", "-m", shQuote("the branch point"))
+  base <- e315_git(repo, "rev-parse", "HEAD")
+  e315_perf_file(repo, c("a", "b", "on_main"))
+  e315_git(repo, "add", "-A")
+  e315_git(repo, "commit", "-q", "-m", shQuote("main adds a benchmark"))
+  e315_git(repo, "checkout", "-q", "--detach", base)
+  ids <- c("a", "b", "on_main")
+
+  r <- e315_perf_gate(repo, ids, e315_perf_rows, c("--base-ref", base, "--main-ref", "main"))
+  expect_identical(r$status, 0L, info = paste(r$output, collapse = "\n"))
+  expect_identical(r$retired, character())
+  expect_true(any(grepl("^perf: 1 baseline id\\(s\\) added on main after this branch.*merge origin/main.*: on_main$",
+                        r$output)), info = paste(r$output, collapse = "\n"))
+  expect_true("perf: PASS" %in% r$output, info = paste(r$output, collapse = "\n"))
+
+  # the branch edits the file too: still not retired
+  e315_perf_file(repo, c("a", "b", "c"))
+  r2 <- e315_perf_gate(repo, ids, e315_perf_rows, c("--base-ref", base, "--main-ref", "main"))
+  expect_identical(r2$status, 0L, info = paste(r2$output, collapse = "\n"))
+  expect_identical(r2$retired, character())
+
+  # without --main-ref (the gate's call) the same run retires it, as an id
+  # defined nowhere in a changed file
+  r3 <- e315_perf_gate(repo, ids, e315_perf_rows, c("--base-ref", base))
+  expect_identical(r3$retired, "on_main")
+})
+
+test_that("#315 extra, tools/perf: a stale branch measures its own changes against the merge base", {
+  e315_skip()
+  sb <- e315_sandbox()
+  main <- sb$main
+  # the branch point defines bench_a and bench_x ...
+  e315_perf_file(main, c("bench_a", "bench_x"))
+  e315_git(main, "add", "-A")
+  e315_git(main, "commit", "-q", "-m", shQuote("branch point"))
+  at_branch <- e315_git(main, "rev-parse", "HEAD")
+  # ... and main then added bench_c
+  e315_perf_file(main, c("bench_a", "bench_x", "bench_c"))
+  e315_git(main, "add", "-A")
+  e315_git(main, "commit", "-q", "-m", shQuote("main adds bench_c"))
+  e315_git(main, "push", "-q", "origin", "HEAD:main")
+  e315_git(main, "checkout", "-q", "--detach", at_branch)
+  e315_write_perf_baseline(file.path(main, "scratchpad", "perf_baseline.json"),
+                           c("bench_a", "bench_b", "bench_x", "bench_c"))
+
+  # the branch has not touched the file: bench_x is still defined and did not
+  # run (a failure); bench_c is main's, listed, not a failure
+  r <- e315_run(sb, "tools/perf")
+  expect_identical(r$status, 3L, info = e315_info(r))
+  expect_true(any(grepl("^perf: FAIL.*without a pass row: bench_x;", r$output)), info = e315_info(r))
+  expect_true(any(grepl("added on main after this branch.*: bench_c$", r$output)), info = e315_info(r))
+
+  # the branch removes bench_x: retired; bench_c still only listed
+  e315_perf_file(main, "bench_a")
+  r2 <- e315_run(sb, "tools/perf")
+  expect_identical(r2$status, 0L, info = e315_info(r2))
+  expect_true(any(grepl("^perf: PASS \\(1 baseline id\\(s\\) retired: bench_x;", r2$output)), info = e315_info(r2))
+  expect_true(any(grepl("added on main after this branch.*: bench_c$", r2$output)), info = e315_info(r2))
+  expect_false(any(grepl("retired: .*bench_c", r2$output)), info = e315_info(r2))
+})
+
 # =============================================================================
 # tools/lib.sh and the hooks
 # =============================================================================
@@ -900,6 +1124,42 @@ test_that("#315 extra, lib.sh: CUPLYR_CHECK_NO_BINDING keeps the switch through 
   expect_identical(kept$out, "true", info = paste(kept$out, collapse = "\n"))
   cleared <- read(c(CUPLYR_DISABLE_GPU = "true", CUPLYR_CHECK_NO_BINDING = NA))
   expect_identical(cleared$out, "<unset>", info = paste(cleared$out, collapse = "\n"))
+})
+
+test_that("#315 extra, tools/check: --no-gpu exports the switch with CUPLYR_CHECK_NO_BINDING, the GPU run neither", {
+  e315_skip()
+  path <- file.path(e315_root(), "tools", "check")
+  skip_if_not(file.exists(path), "tools/check not available")
+  src <- readLines(path, warn = FALSE)
+  # the first branch that `--no-gpu` takes (the settings), up to its `else`
+  start <- grep("^if \\$no_gpu; then$", src)
+  expect_gte(length(start), 1L)
+  rest <- src[(start[[1]] + 1L):length(src)]
+  stop_at <- grep("^(else|fi)$", rest)[[1]]
+  no_gpu <- rest[seq_len(stop_at - 1L)]
+  expect_true("  export CUPLYR_DISABLE_GPU=true" %in% no_gpu, info = paste(no_gpu, collapse = "\n"))
+  expect_true("  export CUPLYR_CHECK_NO_BINDING=1" %in% no_gpu, info = paste(no_gpu, collapse = "\n"))
+  # nowhere else does the script export them
+  others <- src[-((start[[1]] + 1L):(start[[1]] + stop_at))]
+  expect_false(any(grepl("^\\s*export (CUPLYR_CHECK_NO_BINDING|CUPLYR_DISABLE_GPU)\\b", others)))
+
+  # and what the GPU-lock wrapper is handed, on a copy with stubs
+  t <- normalizePath(withr::local_tempdir("cuplyr315c-"))
+  e315_git(t, "init", "-q", "-b", "main")
+  dir.create(file.path(t, "tools"))
+  stopifnot(all(file.copy(file.path(e315_root(), "tools", c("check", "lib.sh")), file.path(t, "tools"),
+                          copy.mode = TRUE)))
+  e315_exec(file.path(t, "tools", "gpu-run"), c(
+    "#!/usr/bin/env bash",
+    'printf "DISABLE=%s NOBINDING=%s\\n" "${CUPLYR_DISABLE_GPU-<unset>}" "${CUPLYR_CHECK_NO_BINDING-<unset>}"'))
+  e315_exec(file.path(t, "bin", "Rscript"), c("#!/usr/bin/env bash", "exit 0"))
+  out <- withr::with_envvar(
+    c(PATH = paste(file.path(t, "bin"), Sys.getenv("PATH"), sep = .Platform$path.sep),
+      CUPLYR_ENV_ACTIVE = "1", CUPLYR_DISABLE_GPU = NA, CUPLYR_CHECK_NO_BINDING = NA),
+    suppressWarnings(system2("bash", c(shQuote(file.path(t, "tools", "check")), "--out", shQuote(file.path(t, "out")),
+                                       "--no-gpu"), stdout = TRUE, stderr = TRUE, timeout = 120)))
+  expect_null(attr(out, "status"))
+  expect_true("DISABLE=true NOBINDING=1" %in% out, info = paste(out, collapse = "\n"))
 })
 
 e315_hook <- function(hook, input) {

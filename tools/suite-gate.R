@@ -45,10 +45,12 @@
 # reason are errors, never a pass.
 #
 # Writes into <gate dir>: suite_regressions.txt, suite_reclassified.txt,
-# suite_known_skips_accepted.txt (one "file :: test" per line), and prints
-# `suite record: ...` lines, the reclassified tests and the accepted known
-# skips among them (the first 20 of each; the files hold all). Exit 0 = PASS, 3 = FAIL; anything else is a
-# script error (also a FAIL).
+# suite_known_skips_accepted.txt, suite_known_skips_stale.txt (one "file ::
+# test" per line), and prints `suite record: ...` lines, the reclassified
+# tests, the accepted known skips among them and the known-skips rows nobody
+# needs any more (the test passes again, or this run has no such test: never a
+# failure, a reminder to remove the row) (the first 20 of each; the files hold
+# all). Exit 0 = PASS, 3 = FAIL; anything else is a script error (also a FAIL).
 
 args <- commandArgs(trailingOnly = TRUE)
 opt <- function(name, default = NULL) {
@@ -206,20 +208,34 @@ show_list <- function(what, k) {
   }
 }
 
+# Known-skips rows nobody needs any more, like the conformance gate's warning
+# for a known failure that passes now: the test passes again, or this run has
+# no such test. Never a failure; the rows stay until someone removes them.
+known_stale <- setdiff(known_keys, accepted)
+known_passing <- known_stale[known_stale %in% names(new_pass)]
+known_absent <- known_stale[!(known_stale %in% keys(new))]
+write_list("suite_known_skips_stale.txt", c(known_passing, known_absent))
+
 n_passed <- length(rec_pass)
 detail <- sprintf("%d test(s) in the record, %d reclassified, %d known skip(s) accepted",
                   n_passed, length(reclassified), length(accepted))
+show_known_stale <- function() {
+  show_list("known skip passes again, remove the row", known_passing)
+  show_list("known skip is not in this run, remove the row", known_absent)
+}
 if (length(regressions) > 0L) {
   cat(sprintf("suite record: FAIL (%d test(s) that passed in the record no longer pass; %s)\n",
               length(regressions), detail))
   show_list("regression", regressions)
   show_list("reclassified", reclassified)
   show_list("accepted known skip", accepted)
+  show_known_stale()
   cat(sprintf("suite record: %s\n", ref_note))
   quit(status = 3L)
 }
 cat(sprintf("suite record: PASS (%s)\n", detail))
 show_list("reclassified", reclassified)
 show_list("accepted known skip", accepted)
+show_known_stale()
 cat(sprintf("suite record: %s\n", ref_note))
 quit(status = 0L)
