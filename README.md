@@ -141,7 +141,7 @@ cuplyr needs Linux on x86_64 (Windows works through WSL2). The download and the 
 
 Volta GPUs are not supported: the CUDA 13 libraries have no code for them.
 
-`cuplyr_install()` downloads a binding only when one is published for your cuplyr and R. After installing cuplyr, `cuplyr::cuplyr_backend_info()$binding_available` says whether one is. Until cuplyr 0.3.0 is on CRAN, most users install the development version from GitHub, which usually has no published binding, so the commands below start with a source build. When `binding_available` is `TRUE`, `cuplyr::cuplyr_install()` downloads the binding instead (see "When a binding is published: download it").
+`cuplyr_install()` downloads a binding only when one is published for your cuplyr and R. After installing cuplyr, `cuplyr::cuplyr_backend_info()$binding_available` says whether one is. Until cuplyr 0.3.0 is on CRAN, install the development version from GitHub. It usually has no published binding, so the commands below build one from source. When `binding_available` is `TRUE`, `cuplyr::cuplyr_install()` downloads the binding instead (see "When a binding is published: download it").
 
 ### The development version: build the binding from source
 
@@ -157,6 +157,7 @@ conda create -y -p ~/cuplyr-rapids --no-channel-priority \
 Then, in R, install cuplyr from GitHub and build the binding against that environment (it takes several minutes):
 
 ```r
+# install.packages("pak")
 pak::pak("bbtheo/cuplyr")
 cuplyr::cuplyr_install(source = TRUE, prefix = "~/cuplyr-rapids")
 ```

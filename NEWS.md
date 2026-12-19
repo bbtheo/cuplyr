@@ -6,10 +6,10 @@
 
 * The installation docs start with the route that works for the development
   version, as commands (a RAPIDS environment, then `pak::pak("bbtheo/cuplyr")`
-  and `cuplyr_install(source = TRUE, prefix = )`), and say how to tell whether
-  a binding is published (`cuplyr_backend_info()$binding_available`). They
-  state the libcudf and CUDA toolkit floors of a source build, the disk the
-  runtime takes and how to remove it, that an R upgrade needs
+  and `cuplyr_install(source = TRUE, prefix = ...)`), and say how to tell
+  whether a binding is published (`cuplyr_backend_info()$binding_available`).
+  They state the libcudf and CUDA toolkit floors of a source build, the disk
+  the runtime takes and how to remove it, that an R upgrade needs
   `cuplyr_install()` again, and that downloads follow R's proxy settings.
   `?verify_installation` describes the round trip it runs, and
   `?cuplyr_backend_info` and `?has_gpu` tell attaching cuplyr from loading its

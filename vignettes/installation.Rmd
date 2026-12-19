@@ -44,11 +44,10 @@ such as dplyr, when your repository has no binary packages of them.
 `cuplyr_install()` downloads a binding only when one is published for your
 cuplyr and R. After installing the package,
 `cuplyr_backend_info()$binding_available` says whether one is.
-Until cuplyr 0.3.0 is on CRAN, most users install the development version
-from GitHub, which usually has no published binding, so this section starts
-with a source build. When `binding_available` is `TRUE`, `cuplyr_install()`
-downloads the binding instead
-(see "When a binding is published: download it").
+Until cuplyr 0.3.0 is on CRAN, install the development version from GitHub.
+It usually has no published binding, so the commands below build one from
+source. When `binding_available` is `TRUE`, `cuplyr_install()` downloads the
+binding instead (see "When a binding is published: download it").
 
 ### The development version: build the binding from source
 
@@ -68,6 +67,7 @@ Then install cuplyr from GitHub and build the binding against that environment
 (it takes several minutes):
 
 ```r
+# install.packages("pak")
 pak::pak("bbtheo/cuplyr")
 cuplyr::cuplyr_install(source = TRUE, prefix = "~/cuplyr-rapids")
 ```
@@ -225,8 +225,8 @@ Then start R in the project with `pixi run R` (or `pixi shell`, then `R`).
 
 To compile the binding on your machine against a RAPIDS you already have, for
 the development version, or an R version or Linux platform that has no
-downloadable binding, install the R package (the development version from
-GitHub with `pak::pak("bbtheo/cuplyr")`), then run:
+downloadable binding, install the R package (for the development version,
+from GitHub with `pak::pak("bbtheo/cuplyr")`), then run:
 
 ```r
 cuplyr_install(source = TRUE, prefix = "/path/to/rapids")
@@ -247,10 +247,9 @@ packages `cuda-nvcc` and `cuda-cudart-dev` in `prefix` or from a system CUDA
 toolkit. It takes several minutes, and downloads nothing. The finished
 binding is test-loaded in a separate R process and kept in the cache. It links
 to the libraries in `prefix`, which must stay where they are. A source build
-is loaded after a
-binding shipped in the package and before the downloaded runtime;
-`cuplyr_backend_info()$binding_source` is then `"source"`. Calling it again with
-the same `prefix` builds nothing unless you pass `reinstall = TRUE`.
+is loaded after a binding shipped in the package and before the downloaded
+runtime; `cuplyr_backend_info()$binding_source` is then `"source"`. Calling it
+again with the same `prefix` builds nothing unless you pass `reinstall = TRUE`.
 
 ## Troubleshooting
 
@@ -326,6 +325,6 @@ notice and stops with the same exit status.
 
 The Colab-specific setup that `install_cuplyr()` did (disabling CUDA stubs,
 registering library paths) is not needed with `cuplyr_install()`, and no
-function of cuplyr does it any more: on Colab and cloud GPUs, run
-`install.packages("cuplyr")` and then `cuplyr_install()` as anywhere else.
+function of cuplyr does it any more: on Colab and cloud GPUs, install cuplyr
+as anywhere else (see "Install the package and the GPU runtime").
 <!-- cuplyr-vignette-checksum: d41d8cd98f00b204e9800998ecf8427e -->
