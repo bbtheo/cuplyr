@@ -106,6 +106,9 @@ jobs:
       - name: Install the R packages
         run: Rscript tools/binding/install-r-packages.R "$P3M_DATE" "$OUT/rpkgs"
 
+      - name: Check the Rcpp file against its pin
+        run: tools/binding/ci-build check-rcpp
+
       - name: Check the binding source record
         run: tools/binding/ci-build check-source
 

@@ -358,14 +358,19 @@ fi
 rm -f "$changes" "$current"
 ```
 
-If it prints MERGE FAILED, `merge-rows` found something wrong in `main`'s file
-or in the rows (it prints what) and left the file as it was, or the checkout
-of the branch failed: the first diff is empty for that reason too (the second
-diff and the log still show what `main` changed after the publish job), and
-the last command prints NOT CHECKED. Do not close the bot's pull request on
-that account: fix the file on `main` first, then start again from the top.
-Otherwise the commands show what the merge changes and what `main` did to the
-file after the publish job cut the bot's branch from it.
+If it prints MERGE FAILED, one of two things failed, and the fix differs; the
+last command prints NOT CHECKED either way. Do not close the bot's pull request
+on either account. (1) The checkout failed: `git checkout -B` printed why, for
+example local changes it would overwrite. Nothing was merged and the branch is
+not `origin/main`, so the diffs compare whatever is checked out: ignore them,
+fix the clone (commit, stash or discard what git names) and start again from
+the top; `main` needs nothing. (2) `merge-rows` failed: it found something
+wrong in `main`'s file or in the rows (it prints what) and left the file as it
+was, so the first diff is empty (the second diff and the log still show what
+`main` changed after the publish job): fix the file on `main` first, then start
+again from the top. When nothing printed MERGE FAILED, the commands show what
+the merge changes and what `main` did to the file after the publish job cut the
+bot's branch from it.
 
 The first diff adds the release's rows, and removes only the rows that
 `merge-rows` drops: a row of another binding source, a row of the release's
@@ -503,7 +508,28 @@ third deletes the tag in your clone. If the job could not open the pull request
   `sha256sum -c` format; download it once and record it) and the `Depends`
   floor of `DESCRIPTION` move together.
 - **R packages**: `P3M_DATE` in `binding.yaml` is the Package Manager snapshot
-  the build installs Rcpp and the imports from.
+  the build installs Rcpp and the imports from. The Rcpp file it serves is
+  pinned in `tools/binding/rcpp.sha256` (`sha256sum` format, the R minor as
+  directory: `<sha256>  4.6/Rcpp_1.1.2.tar.gz`, one line per minor of the
+  matrix), and `tools/binding/ci-build check-rcpp` stops the build when the
+  file differs; `pack` checks it again. When `P3M_DATE` moves, run the
+  workflow on a test tag: the check of each R minor fails and names the new
+  file and its hash. Put those four lines in the pin file (the hash is also
+  the `Rcpp-SHA256` of a `binding.dcf`). Only Rcpp is pinned: the binding is
+  compiled against Rcpp's headers alone, and the other imports are installed
+  for the smoke test, so their bytes never reach a zip.
+- **Compiled headers and `inst/COPYRIGHTS`**: its last paragraph says the
+  binding compiles neither the `thrust::complex` headers nor libcudf's hashing
+  headers. When the wheel lock or the binding sources change, check that it
+  still holds, with a dependency listing of a fresh build (it takes as long as
+  a build; `-O0` keeps it shorter):
+  ```sh
+  mk="$(mktemp)"; echo 'CXX20FLAGS = -O0 -MD' > "$mk"
+  R_MAKEVARS_USER="$mk" make -C inst/binding clean all
+  cat inst/binding/src/*.d | grep -E 'thrust/detail/complex/|cudf/hashing/' \
+    && echo "COMPILED: update inst/COPYRIGHTS" || echo "not compiled: it holds"
+  rm -f "$mk"; make -C inst/binding clean
+  ```
 - **RAPIDS and CUDA wheels**: `tools/binding/lock-wheels` writes
   `inst/runtime/linux-x86_64.tsv`; the bindings are compiled against the
   locked headers, so a new lock needs a new binding release. A row records the

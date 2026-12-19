@@ -9,6 +9,9 @@
 #                 as checked out (the source record a binding row is tied to)
 #   prefix        lay out the wheel prefix: fetch-wheels --build, from the wheels
 #                 in $WHEELS (tools/binding/fetch-deps.R put them there)
+#   check-rcpp    the Rcpp file the R packages were installed from ($RPKGS/SHA256SUMS)
+#                 must be the one tools/binding/rcpp.sha256 pins for this R minor
+#                 (the binding is compiled against Rcpp's headers; pack checks it too)
 #   compile       build inst/binding/cuplyr.so against the prefix (the
 #                 CUPLYR_WHEEL_PREFIX mode of inst/binding/configure)
 #   pack          copy cuplyr.so to a scratch directory (inst/binding/ and its
@@ -25,6 +28,8 @@
 #   OUT          where the results go        (default /opt/cuplyr/out)
 #   RPKGS        the R package files, and their SHA256SUMS, that
 #                tools/binding/install-r-packages.R kept (default $OUT/rpkgs)
+#   RCPP_PINS    the file pinning the Rcpp file of each R minor
+#                (default tools/binding/rcpp.sha256)
 #   URL_BASE     the release download URL the row's url starts with (pack)
 #   JOBS         parallel compiles           (default 4: the TUs that include
 #                libcudf headers take about 3 GB each)
@@ -42,6 +47,7 @@ WHEELS="${WHEELS:-/opt/cuplyr/wheels}"
 OUT="${OUT:-/opt/cuplyr/out}"
 RPKGS="${RPKGS:-$OUT/rpkgs}"
 JOBS="${JOBS:-4}"
+RCPP_PINS="${RCPP_PINS:-tools/binding/rcpp.sha256}"
 
 die() { echo "::error::ci-build: $*" >&2; exit 1; }
 group() { echo "::group::$*"; }
@@ -63,6 +69,31 @@ phase_check_source() {
     echo "inst/binding/ as checked out: $actual"
     [ "$recorded" = "$actual" ] \
         || die "inst/binding-source.sha256 is not the hash of inst/binding/; run tools/document and commit the result"
+}
+
+# The sha256 of the Rcpp file Package Manager served (the binding is compiled
+# against its headers), from the list install-r-packages.R wrote, once it is the
+# file the pin file names for this R minor (a snapshot serves a different binary
+# per R minor). Prints the hash; stops otherwise.
+rcpp_pinned_sha() {
+    local rcpp_sha rcpp_file pin pin_sha pin_file
+    [ -f "$RPKGS/SHA256SUMS" ] || die "no $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
+    rcpp_sha="$(sed -n 's/^\([0-9a-f]\{64\}\)  Rcpp_.*\.tar\.gz$/\1/p' "$RPKGS/SHA256SUMS" | head -n 1)"
+    [ -n "$rcpp_sha" ] || die "no Rcpp file in $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
+    rcpp_file="$(sed -n 's/^[0-9a-f]\{64\}  \(Rcpp_.*\.tar\.gz\)$/\1/p' "$RPKGS/SHA256SUMS" | head -n 1)"
+    [ -f "$RCPP_PINS" ] || die "no pin file $RCPP_PINS for the Rcpp file of R $r_minor"
+    pin="$(sed -n "s|^\([0-9a-f]\{64\}\)  $r_minor/\(Rcpp_.*\.tar\.gz\)\$|\1 \2|p" "$RCPP_PINS" | head -n 1)"
+    [ -n "$pin" ] || die "$RCPP_PINS has no line for R $r_minor; add one for $rcpp_file ($rcpp_sha), see .github/RELEASING.md"
+    pin_sha="${pin%% *}"; pin_file="${pin#* }"
+    [ "$pin_file" = "$rcpp_file" ] && [ "$pin_sha" = "$rcpp_sha" ] \
+        || die "the Rcpp file of R $r_minor is $rcpp_file ($rcpp_sha) but $RCPP_PINS pins $pin_file ($pin_sha); if the Package Manager date moved on purpose, update the pin (.github/RELEASING.md)"
+    echo "$rcpp_sha"
+}
+
+phase_check_rcpp() {
+    local sha
+    sha="$(rcpp_pinned_sha)"
+    echo "Rcpp file of R $r_minor matches $RCPP_PINS ($sha)"
 }
 
 phase_prefix() {
@@ -138,11 +169,8 @@ phase_pack() {
     # the runtime lock the binding is compiled against: its id goes in the row
     runtime_id="$(tools/binding/runtime-id inst/runtime/linux-x86_64.tsv)"
 
-    # the sha256 of the Rcpp file Package Manager served (the binding is compiled
-    # against its headers), from the list install-r-packages.R wrote
-    [ -f "$RPKGS/SHA256SUMS" ] || die "no $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
-    rcpp_sha="$(sed -n 's/^\([0-9a-f]\{64\}\)  Rcpp_.*\.tar\.gz$/\1/p' "$RPKGS/SHA256SUMS" | head -n 1)"
-    [ -n "$rcpp_sha" ] || die "no Rcpp file in $RPKGS/SHA256SUMS; run install-r-packages.R with that directory"
+    # the sha256 of the Rcpp file Package Manager served, checked against the pin
+    rcpp_sha="$(rcpp_pinned_sha)"
 
     cxx="$(R CMD config CXX20 2>/dev/null || true)"
     cxx="${cxx%% *}"
@@ -180,9 +208,10 @@ phase_pack() {
 
 case "${1:-}" in
     check-source) phase_check_source ;;
+    check-rcpp) phase_check_rcpp ;;
     prefix) phase_prefix ;;
     compile) phase_compile ;;
     pack) phase_pack ;;
     -h|--help) sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}" ;;
-    *) die "usage: ci-build check-source|prefix|compile|pack" ;;
+    *) die "usage: ci-build check-source|check-rcpp|prefix|compile|pack" ;;
 esac

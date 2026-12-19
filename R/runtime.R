@@ -1892,6 +1892,13 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
 #'   older copy on `LD_LIBRARY_PATH`).
 #' * Another libcudf already in the process
 #'   (`cuplyr_error_backend_libcudf_conflict`): restart R.
+#' * Another CUDA runtime already in the process
+#'   (`cuplyr_error_backend_cudart_conflict`): a `libcudart.so.13` mapped from
+#'   outside the downloaded runtime, by another package or `LD_PRELOAD`.
+#'   Restart R and load cuplyr first, or remove it from `LD_PRELOAD` and
+#'   `LD_LIBRARY_PATH`. Only the downloaded runtime is checked: the
+#'   conda package, a source build and a development build use the CUDA
+#'   runtime of their own environment.
 #'
 #' A failure that happened after a library was loaded is kept for the session,
 #' which has to be restarted once the cause is fixed. Failures before that are
