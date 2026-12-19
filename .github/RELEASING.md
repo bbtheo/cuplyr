@@ -286,11 +286,13 @@ If the rows are stale or the lock changed, close the bot's pull request and cut
 a new release. Otherwise add the rows to `main`'s file:
 
 ```sh
-git checkout -B feat/binding-rows-0.3.0 origin/main
-if tools/binding/merge-rows inst/runtime/binding.tsv "$release_rows"; then
+merged=
+if git checkout -B feat/binding-rows-0.3.0 origin/main \
+  && tools/binding/merge-rows inst/runtime/binding.tsv "$release_rows"; then
+  merged=yes
   echo "rows merged"
 else
-  echo "MERGE FAILED: the file is as main has it; do not commit"
+  echo "MERGE FAILED: nothing was merged, do not commit"
 fi
 rm -f "$release_rows"
 # what the commit will change on main
@@ -299,28 +301,59 @@ git diff --no-color --no-ext-diff origin/main -- :/inst/runtime/binding.tsv
 git diff --no-color --no-ext-diff "$rows...origin/main" -- :/inst/runtime/binding.tsv
 # main's commits to the file since the publish job, also ones that cancel out
 git log --oneline "$rows..origin/main" -- :/inst/runtime/binding.tsv
-# the merged file against the one main has now (not only main's net change since
-# the publish job): a row of a newer release than this one must not be dropped,
-# whether main gained it before the publish job or after
-git show origin/main:inst/runtime/binding.tsv | awk -F'\t' -v tag="$tag" '
-  function newer(t,    cmd, top) {
-    if (t == tag) return 0
-    cmd = "printf \"%s\\n%s\\n\" \"" t "\" \"" tag "\" | sort -V | tail -n 1"
-    cmd | getline top; close(cmd)
-    return top == t
-  }
-  NR == FNR { now[$0]; next }
-  FNR == 1 { next }
-  !($0 in now) {
-    t = $7; sub(/^.*\/releases\/download\//, "", t); sub(/\/.*$/, "", t)
-    if (newer(t)) { print "UNDOES MAIN: drops " $0; n++ }
-  }
-  END { if (!n) print "keeps what main changed" }' inst/runtime/binding.tsv -
+# the merged file against main's: it drops no row main gained since the publish
+# job, brings back no row main removed since, and drops no row of a newer
+# release than this one, whenever main gained it (the last is read from main's
+# current file, the others from main's changes since the publish job)
+changes="$(mktemp)"; current="$(mktemp)"
+if [ -z "$merged" ]; then
+  echo "NOT CHECKED: the rows were not merged"
+elif git diff --no-color --no-ext-diff "$rows...origin/main" -- :/inst/runtime/binding.tsv > "$changes" \
+  && git show origin/main:inst/runtime/binding.tsv > "$current"; then
+  awk -F'\t' -v tag="$tag" '
+    # true when release t is a higher version than the release tag; a name this
+    # cannot read counts as higher, so that the row is flagged
+    function newer(t,    a, b, na, nb, i, x, y) {
+      if (t == tag) return 0
+      if (t !~ /^[A-Za-z0-9._+-]+$/) return 1
+      na = split(t, a, /[.-]/); nb = split(tag, b, /[.-]/)
+      for (i = 1; i <= na && i <= nb; i++) {
+        x = a[i]; y = b[i]
+        if (x == y) continue
+        if (x ~ /^[0-9]+$/ && y ~ /^[0-9]+$/) return ((x + 0) > (y + 0))
+        return ((x "") > (y ""))
+      }
+      return na > nb
+    }
+    function release(url,    t) {
+      t = url
+      if (!sub(/^.*\/releases\/download\//, "", t)) return ""
+      sub(/\/.*$/, "", t)
+      return t
+    }
+    function flag(what, row,    msg) {
+      msg = "UNDOES MAIN: " what " " row
+      if (!(msg in seen)) { seen[msg]; print msg; n++ }
+    }
+    FILENAME == ARGV[1] { merged[$0]; next }
+    FILENAME == ARGV[2] {
+      if ($0 ~ /^(\+\+\+|---) /) next
+      if ($0 ~ /^\+/ && !(substr($0, 2) in merged)) flag("drops", substr($0, 2))
+      if ($0 ~ /^-/ && (substr($0, 2) in merged)) flag("brings back", substr($0, 2))
+      next
+    }
+    FNR > 1 && !($0 in merged) && newer(release($7)) { flag("drops", $0) }
+    END { if (!n) print "keeps what main changed" }' inst/runtime/binding.tsv "$changes" "$current"
+else
+  echo "NOT CHECKED: git could not read main's file"
+fi
+rm -f "$changes" "$current"
 ```
 
 If it prints MERGE FAILED, `merge-rows` found something wrong in `main`'s file
-or in the rows (it prints what) and left the file as it was, so the diffs
-show nothing for that reason too. Do not close the bot's pull request on that
+or in the rows (it prints what) and left the file as it was, or the checkout
+of the branch failed, so the diffs show nothing for that reason too and the
+last command prints NOT CHECKED. Do not close the bot's pull request on that
 account: fix the file on `main` first, then start again from the top.
 Otherwise the commands show what the merge changes and what `main` did to the
 file after the publish job cut the bot's branch from it.
@@ -333,15 +366,18 @@ release's platform and R minor version, which the release's row replaces. The
 second diff and the log show what `main` changed in the file after the
 publish job cut the bot's branch from it, usually nothing: a row `main` gained
 since (another platform's row for the same source, say) with a `+`, one it
-removed with a `-`. The last command compares the file `main` has now with the
-merged one, not only `main`'s net change since the publish job, and prints
-UNDOES MAIN for every row of a newer release (a higher tag than the release's)
-that the merge would drop, wherever the row came from; then stop. The usual
-cause is a `binding-0.3.1` row for the release's platform and one of its R
-minor versions, which the release's row would replace. Close the bot's pull
-request. When the last command prints "keeps what main changed", the merge
-drops nothing newer than this release. If the first diff shows nothing, `main`
-holds the rows already: close the bot's pull request. Otherwise commit:
+removed with a `-`. The last command prints UNDOES MAIN for a row `main`
+gained since that the merge would drop, for a row `main` removed since that it
+would bring back, and for every row of a newer release (a higher tag than the
+release's, or one whose tag it cannot read) that it would drop, wherever the
+row came from, also when `main` already held it before the publish job cut
+its branch; then stop. The usual cause is a `binding-0.3.1` row for the
+release's platform and one of its R minor versions, which the release's row
+would replace. Close the bot's pull request. Only "keeps what main changed",
+printed after "rows merged", means the merge undoes nothing `main` changed and
+drops nothing newer than this release; NOT CHECKED means the check did not run.
+If the first diff shows nothing, `main` holds the rows already: close the bot's
+pull request. Otherwise commit:
 
 ```sh
 git add inst/runtime/binding.tsv

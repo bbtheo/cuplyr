@@ -353,3 +353,47 @@ test_that("the gating commands stop at a moved branch, and take the rows from th
   expect_identical(p251f_lock_of(o, "feat/binding-rows-0.3.0"), p251f_lock_of(o, o$rows))
   expect_false(tip[[1L]] %in% p251f_lock_of(o, "feat/binding-rows-0.3.0"))
 })
+
+test_that("the gating check never runs text from a row of main, and flags a row whose release it cannot read", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  o <- p251f_origin()
+  # a row of main for the release's platform and R minor 4.4 whose release name would
+  # run a command if it were put into a shell command (merge-rows takes no space in a URL,
+  # hence ${IFS}), and one for 4.5 whose URL has no release
+  evil <- p251f_row("linux-x86_64", "4.4", tag = "binding-0.3.1$(touch${IFS}p251f_marker)", sha = strrep("e", 64L))
+  odd <- sub("/releases/download/[^/]+/", "/", p251f_row("linux-x86_64", "4.5", sha = strrep("e", 64L)))
+  expect_false(identical(odd, p251f_row("linux-x86_64", "4.5", sha = strrep("e", 64L))))
+  p251f_on_main(o, p251f_append(c(evil, odd)))
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true(paste0("UNDOES MAIN: drops ", evil) %in% res$merge, info = p251f_info(res))
+  expect_true(paste0("UNDOES MAIN: drops ", odd) %in% res$merge, info = p251f_info(res))
+  expect_false(p251f_keeps %in% res$merge)
+  expect_length(list.files(o$base, pattern = "p251f_marker", recursive = TRUE, all.files = TRUE), 0L)
+})
+
+test_that("the gating check prints the all-clear only after a merge, and says when it did not run", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  o <- p251f_origin()
+  p251f_on_main(o, "echo junk >> inst/runtime/binding.tsv")
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true(any(startsWith(res$merge, "MERGE FAILED")), info = p251f_info(res))
+  expect_true(any(startsWith(res$merge, "NOT CHECKED")), info = p251f_info(res))
+  expect_false(p251f_keeps %in% res$merge, info = p251f_info(res))
+  expect_false("rows merged" %in% res$merge, info = p251f_info(res))
+
+  o <- p251f_origin()
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true(all(c("rows merged", p251f_keeps) %in% res$merge), info = p251f_info(res))
+  expect_false(any(startsWith(res$merge, "NOT CHECKED") | startsWith(res$merge, "MERGE FAILED")))
+})
+
+test_that("the gating check flags a row main removed after the publish job that the merge brings back", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  mine <- p251f_row("linux-x86_64", c("4.4", "4.5"))
+  # main already holds the release's rows when the publish job cuts its branch, then removes the 4.4 row
+  o <- p251f_origin(main_rows = mine)
+  p251f_on_main(o, "awk -F'\\t' '$2 != \"4.4\"' inst/runtime/binding.tsv > x && mv x inst/runtime/binding.tsv")
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true(paste0("UNDOES MAIN: brings back ", mine[[1L]]) %in% res$merge, info = p251f_info(res))
+  expect_false(p251f_keeps %in% res$merge)
+})
