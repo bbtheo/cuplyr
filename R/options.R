@@ -151,10 +151,15 @@ opt_parse_flag <- function(x, env = FALSE) {
   if (isTRUE(x) || isFALSE(x)) x else cuplyr_invalid
 }
 
-# A whole number of rows, 0 or more, as a number or as the digits of an
-# environment variable (cuplyr.sorted_min_rows).
+# A whole number of rows, 0 or more, as one number or as the digits of an
+# environment variable (cuplyr.sorted_min_rows). A logical, a factor or a vector
+# is invalid, not read as its first element.
 opt_parse_rows <- function(x, env = FALSE) {
-  num <- if (is.atomic(x) && length(x) >= 1L) suppressWarnings(as.numeric(x[[1L]])) else NA_real_
+  num <- if ((is.numeric(x) || is.character(x)) && !is.factor(x) && length(x) == 1L) {
+    suppressWarnings(as.numeric(x))
+  } else {
+    NA_real_
+  }
   if (is.na(num) || !is.finite(num) || num < 0 || num != floor(num) ||
       num > .Machine$integer.max) {
     return(cuplyr_invalid)
