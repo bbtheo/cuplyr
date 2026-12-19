@@ -252,6 +252,27 @@ test_that("a binding archive that fails its sha256 leaves the runtime but no bin
   expect_false(any(grepl("^\\.cuplyr-(staging|trash)-", list.files(ev$cache, all.files = TRUE))))
 })
 
+test_that("a THIRD-PARTY-LICENSES.txt whose sha256 differs from the row's pin is refused and nothing of the binding is kept", {
+  p179_skip_unless_tools()
+  fx <- p179_fixture()
+  ev <- p179_local_env()
+  brows <- fx$binding_rows
+  pinned <- strrep("e", 64L)
+  expect_match(brows$members, "THIRD-PARTY-LICENSES.txt=", fixed = TRUE)
+  brows$members <- sub("(THIRD-PARTY-LICENSES\\.txt=)[0-9a-f]{64}", paste0("\\1", pinned), brows$members)
+  expect_match(brows$members, pinned, fixed = TRUE)
+  p179_use_lock(p179_lock_dir(fx, binding_rows = brows))
+
+  expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error",
+               regexp = paste0("THIRD-PARTY-LICENSES.txt.*the lock says ", pinned))
+  info <- cuplyr_backend_info()
+  expect_true(info$runtime_installed)
+  expect_false(info$binding_installed)
+  expect_false(any(grepl("^\\.cuplyr-(staging|trash)-", list.files(ev$cache, all.files = TRUE))))
+  # no binding directory, so no licence file of it either
+  expect_length(list.files(file.path(ev$cache, "bindings-v1"), recursive = TRUE, all.files = TRUE), 0L)
+})
+
 test_that("plain http URLs in the lock are refused before anything is downloaded", {
   p179_skip_unless_tools()
   fx <- p179_fixture()
