@@ -772,6 +772,12 @@ cuplyr_backend_setup <- function() {
                                   conditionMessage(e), call. = FALSE)
     )
   }
+  # The sorted fast paths' row thresholds (#317, internal): once per session,
+  # nothing called when the switch is unset. The suite's zero shard sets 0.
+  rows <- cuplyr_opt("sorted_min_rows")
+  if (!is.na(rows)) {
+    gpu_sorted_min_rows(as.integer(rows))
+  }
   invisible()
 }
 
