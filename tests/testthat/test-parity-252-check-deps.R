@@ -189,6 +189,50 @@ test_that("check_deps(source = TRUE) checks the toolkit also when a binding is l
   expect_true(isTRUE(res$checks$cuda$ok), info = res$checks$cuda$message)
 })
 
+test_that("check_deps(source = TRUE) with the managed runtime checks the toolkit and a libcudf to build against", {
+  e <- p252_local_env()
+  # the managed runtime's libcudf: a library with no headers to build against
+  runtime_lib <- file.path(e$base, "runtime", "lib", "libcudf.so")
+  local_mocked_bindings(
+    cuplyr_managed_libcudf_version = function(...) "26.10.02",
+    check_gpu_access = function(...) list(ok = TRUE, name = "GPU Access", value = "Fake GPU",
+                                          message = "GPU accessible: Fake GPU")
+  )
+  # loaded, and installed but failed to load
+  for (loaded in c(TRUE, FALSE)) {
+    lib <- if (loaded) runtime_lib else NA_character_
+    local_mocked_bindings(loaded_libcudf_path = function(...) lib)
+    local_mocked_bindings(cuplyr_backend_state = p252_state(
+      loaded = loaded, source = "managed", path = file.path(e$base, "runtime", "cuplyr.so"),
+      problem = if (loaded) NA_character_ else "the managed runtime could not be loaded",
+      class = if (loaded) NA_character_ else "cuplyr_error_backend_corrupt"
+    ))
+    r <- p252_run(source = TRUE)
+    res <- r$res
+    lbl <- paste0("managed, loaded = ", loaded)
+    # the toolkit is searched (the stub in CUDA_HOME is found), not "not needed"
+    expect_identical(res$checks$cuda$value, "12.9", label = lbl)
+    expect_true(isTRUE(res$checks$cuda$ok), label = lbl)
+    expect_no_match(res$checks$cuda$message, "not needed", fixed = TRUE)
+    # the runtime's libcudf is no prefix to build against: one with headers is
+    # searched for, and there is none here
+    expect_false(isTRUE(res$checks$cudf$ok), label = lbl)
+    expect_no_match(res$checks$cudf$message, "managed runtime", fixed = TRUE)
+    expect_false(res$ok, label = lbl)
+    expect_no_match(r$out, "All checks passed", fixed = TRUE)
+  }
+
+  # without source = TRUE the managed runtime still needs no toolkit
+  local_mocked_bindings(loaded_libcudf_path = function(...) runtime_lib)
+  local_mocked_bindings(cuplyr_backend_state = p252_state(
+    loaded = TRUE, source = "managed", path = file.path(e$base, "runtime", "cuplyr.so")
+  ))
+  res <- p252_run()$res
+  expect_true(is.na(res$checks$cuda$ok))
+  expect_match(res$checks$cuda$message, "not needed", fixed = TRUE)
+  expect_true(res$ok)
+})
+
 test_that("check_deps() takes `source` as TRUE or FALSE only", {
   p252_local_env()
   local_mocked_bindings(cuplyr_backend_state = p252_state(

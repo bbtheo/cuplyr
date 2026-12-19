@@ -114,8 +114,10 @@ test_that("a CUPLYR_BINDING file that loads but does not match this cuplyr gets 
 # A RAPIDS prefix with libcudf's header and library, and optionally the CUDA
 # compiler (bin/nvcc) and headers (cuda.h, in the conda layout `targets` or in
 # include/). The binding sources are an empty directory whose hash is mocked to
-# match, the platform is Linux x86_64 and CUDA_HOME/CUDA_INCLUDE are unset, so
-# every other preflight check passes.
+# match, the platform is Linux x86_64, CUDA_HOME/CUDA_INCLUDE are unset and the
+# system toolkit directories configure falls back to (/usr/local/cuda, ...) are
+# directories that don't exist, so every other preflight check passes and no
+# toolkit on this machine is seen.
 p252_prefix <- function(nvcc = FALSE, cuda_h = c("none", "targets", "include"), env = parent.frame()) {
   cuda_h <- match.arg(cuda_h)
   dir <- withr::local_tempdir("p252-prefix-", .local_envir = env)
@@ -141,8 +143,10 @@ p252_prefix <- function(nvcc = FALSE, cuda_h = c("none", "targets", "include"), 
 p252_local_preflight <- function(env = parent.frame()) {
   skip_if(!nzchar(Sys.which("make")), "make not available")
   src <- withr::local_tempdir("p252-src-", .local_envir = env)
+  nowhere <- file.path(withr::local_tempdir("p252-sys-", .local_envir = env), c("usr-local-cuda", "opt-cuda"))
   withr::local_envvar(CUDA_HOME = NA, CUDA_INCLUDE = NA, CONDA_PREFIX = NA, .local_envir = env)
   testthat::local_mocked_bindings(
+    cuplyr_configure_cuda_dirs = function() nowhere,
     cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"),
     cuplyr_source_hash = function() "p252hash",
     cuplyr_binding_tree_hash = function(...) "p252hash",
@@ -212,6 +216,82 @@ test_that("the source preflight checks the toolkit CUDA_HOME names, as configure
   expect_match(msg, "CUDA_HOME", fixed = TRUE)
   expect_match(msg, bare, fixed = TRUE)
   expect_match(msg, "nvcc", fixed = TRUE)
+})
+
+# A complete system CUDA toolkit (bin/nvcc, include/cuda.h) at `dir`.
+p252_system_toolkit <- function(dir, nvcc = TRUE) {
+  dir.create(file.path(dir, "include"), recursive = TRUE)
+  file.create(file.path(dir, "include", "cuda.h"))
+  if (nvcc) {
+    dir.create(file.path(dir, "bin"))
+    writeLines(c("#!/bin/sh", "echo 'Cuda compilation tools, release 13.0, V13.0.88'"),
+               file.path(dir, "bin", "nvcc"))
+    Sys.chmod(file.path(dir, "bin", "nvcc"), "0755")
+  }
+  normalizePath(dir)
+}
+
+test_that("the source preflight accepts a prefix without a toolkit when configure falls back to a system one", {
+  src <- p252_local_preflight()
+  sys <- withr::local_tempdir("p252-systk-")
+  # configure: CUDA_HOME defaults to the first directory; when that is not a
+  # directory, the first of the list with include/cuda.h is used
+  missing_default <- file.path(sys, "usr-local-cuda")
+  toolkit <- p252_system_toolkit(file.path(sys, "opt-cuda"))
+  local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(missing_default, toolkit))
+
+  for (nvcc in c(FALSE, TRUE)) {
+    # no cuda.h in the prefix: configure builds with the system toolkit
+    prefix <- p252_prefix(nvcc = nvcc, cuda_h = "none")
+    expect_identical(cuplyr_source_preflight(prefix, src), prefix, label = paste("prefix nvcc", nvcc))
+  }
+
+  # the default directory itself, when it holds the toolkit
+  local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(toolkit, missing_default))
+  prefix <- p252_prefix(nvcc = FALSE, cuda_h = "none")
+  expect_identical(cuplyr_source_preflight(prefix, src), prefix)
+})
+
+test_that("the source preflight refuses what configure would refuse, with or without a system toolkit", {
+  src <- p252_local_preflight()
+  sys <- withr::local_tempdir("p252-systk-")
+  toolkit <- p252_system_toolkit(file.path(sys, "opt-cuda"))
+  local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(file.path(sys, "usr-local-cuda"), toolkit))
+
+  # cuda.h in the prefix: configure builds with the prefix's toolkit, so its
+  # missing nvcc fails the build even though a system toolkit exists
+  prefix <- p252_prefix(nvcc = FALSE, cuda_h = "targets")
+  msg <- p252_preflight_error(prefix, src)
+  expect_match(msg, prefix, fixed = TRUE)
+  expect_match(msg, "nvcc", fixed = TRUE)
+  expect_match(msg, "cuda-nvcc", fixed = TRUE)
+
+  # a system toolkit with headers but no nvcc, and none in the prefix: named,
+  # with the conda packages as the way out
+  bare <- p252_system_toolkit(file.path(withr::local_tempdir("p252-systk2-"), "opt-cuda"), nvcc = FALSE)
+  local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(file.path(sys, "usr-local-cuda"), bare))
+  prefix <- p252_prefix(nvcc = FALSE, cuda_h = "none")
+  msg <- p252_preflight_error(prefix, src)
+  expect_match(msg, bare, fixed = TRUE)
+  expect_match(msg, "nvcc", fixed = TRUE)
+  expect_match(msg, "cuda-nvcc", fixed = TRUE)
+  expect_match(msg, "cuda-cudart-dev", fixed = TRUE)
+  expect_no_match(msg, "apt-get", fixed = TRUE)
+})
+
+test_that("the system toolkit directories of the preflight are the ones configure falls back to", {
+  skip_if_no_source_tree()
+  conf <- readLines(file.path(cuplyr_source_root(), "inst", "binding", "configure"), warn = FALSE)
+  # CUDA_HOME's default, then the fallback loop
+  default <- sub('^CUDA_HOME="\\$\\{CUDA_HOME:-(.*)\\}"$', "\\1",
+                 grep('^CUDA_HOME="\\$\\{CUDA_HOME:-', conf, value = TRUE))
+  loop <- grep("^\\s*for cuda_path in ", conf, value = TRUE)
+  expect_length(default, 1L)
+  expect_length(loop, 1L)
+  fallbacks <- strsplit(trimws(sub("^\\s*for cuda_path in (.*); do\\s*$", "\\1", loop)), "\\s+")[[1]]
+  dirs <- cuplyr_configure_cuda_dirs()
+  expect_identical(dirs[[1]], default)
+  expect_identical(dirs, unique(c(default, fallbacks)))
 })
 
 # --- NEWS --------------------------------------------------------------------------------------
