@@ -36,16 +36,16 @@
 # function in a helper-*.R that reaches one of them, e.g. f124_check()) and the
 # fuzzer's file also run with every sorted fast path's row threshold at 0,
 # minus the serial-listed files and the declared exclusions (--sorted0-exclude,
-# default tools/test-sorted0-exclude.txt; `file  # reason`). A sharded suite runs them in one more child, labelled
-# "sorted0", beside the parallel shards, with the option cuplyr.sorted_min_rows
-# set to 0 before the package loads and kept; its rows and durations carry the
-# file name with "@sorted0" appended. --shards 1 runs the selection too, in the
-# same process, with the thresholds set to 0 and restored afterwards. `file`
-# mode runs once at the defaults; --sorted0 runs the named files at 0 (rows
-# "@sorted0"), or, naming none, the selection of --dir. A zero-threshold run
-# ends with one line, "sorted0 route hits: arrange=.. window=.. ..", the
-# routes' gpu_sorted_hits() summed over its files, so a route the zero run no
-# longer reaches shows in the log.
+# default tools/test-sorted0-exclude.txt; `file  # reason`). A sharded suite
+# runs them in one more child, labelled "sorted0", beside the parallel shards,
+# with the option cuplyr.sorted_min_rows set to 0 before the package loads and
+# kept; its rows and durations carry the file name with "@sorted0" appended.
+# --shards 1 runs the selection too, in the same process, with the thresholds
+# set to 0 and restored afterwards. `file` mode runs once at the defaults;
+# --sorted0 runs the named files at 0 (rows "@sorted0"), or, naming none, the
+# selection of --dir. A zero-threshold run ends with one line, "sorted0 route
+# hits: arrange=.. window=.. ..", the routes' gpu_sorted_hits() summed over its
+# files, so a route the zero run no longer reaches shows in the log.
 #
 # The library is built once per top-level run, before anything is loaded: this
 # process exports CUPLYR_TEST_BUILT (the worktree path), and every runner that
