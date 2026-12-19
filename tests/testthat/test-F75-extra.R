@@ -140,10 +140,23 @@ test_that("F75: the allowlist holds the pre-registry natives and common determin
 })
 
 test_that("F75: the canonical lookup does not load a namespace or cache its absence", {
-  skip_if(isNamespaceLoaded("lubridate"), "lubridate is already loaded in this session")
-  fns <- ir_canonical_fns("ymd")
-  expect_false(isNamespaceLoaded("lubridate"))
-  expect_true("lubridate" %in% ir_canonical_memo[["ymd"]]$unloaded)
+  # A REAL installed namespace that is not loaded right now, so a lookup that
+  # loaded it (requireNamespace(), loadNamespace(), getExportedValue() on an
+  # unloaded namespace) would make this fail. It is picked among base R's
+  # little-used packages, at run time, so the answer doesn't depend on which
+  # tests ran before in this process (a skip on lubridate or data.table being
+  # loaded made the earlier form of this test flip between gates); one of them
+  # is unloaded in any session this suite runs.
+  candidates <- c("stats4", "tcltk", "splines", "parallel", "compiler", "grid")
+  candidates <- candidates[vapply(candidates, function(p) nzchar(system.file(package = p)), logical(1))]
+  unloaded <- candidates[!vapply(candidates, isNamespaceLoaded, logical(1))]
+  skip_if(length(unloaded) == 0L, "every candidate namespace is already loaded in this session")
+  real <- unloaded[[1L]]
+  local_mocked_bindings(ir_canonical_namespaces = c("dplyr", real))
+  withr::defer(rm(list = intersect("f75_lookup_probe", ls(ir_canonical_memo)), envir = ir_canonical_memo))
+  fns <- ir_canonical_fns("f75_lookup_probe")
+  expect_false(isNamespaceLoaded(real))
+  expect_true(real %in% ir_canonical_memo[["f75_lookup_probe"]]$unloaded)
   expect_length(fns, 0L)
 })
 

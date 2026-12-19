@@ -260,6 +260,23 @@ Never weaken a test just to let the implementation pass.
    logs. Say what changed for a user and link related issues by number.
 5. If the branch changes after the pull request is open (a merge-queue
    failure, a conflict), push again with the same command. Never force-push.
+   A gate that says `suite record: FAIL ... regression: <file> :: <test>`
+   means a test that passed on `main` now skips, fails or is gone. Fix the
+   test (a skip you introduced, a vanished block); if the change is on purpose
+   and the test file is not part of your diff, list it in
+   `tools/suite-known-skips.tsv` with a reason (`file<TAB>test<TAB>reason`), which
+   the pull request's diff shows. Renaming or deleting tests in the file you
+   changed needs nothing: the gate reclassifies them and lists them in its
+   summary. A benchmark your change renamed or removed from
+   `test-perf-regression.R` needs nothing either: the gate prints
+   `perf: PASS (N baseline id(s) retired: ...)` and the entries leave the
+   baseline after the merge. Check that the retired list is exactly what the
+   diff removed. A baseline id whose benchmark is still in the file but did
+   not run (an `if` around it, a skip) fails as `perf: FAIL (... still defined
+   in tests/testthat/test-perf-regression.R but did not run ...)`: make it run.
+   `tools/perf` on a branch behind `origin/main` lists the benchmarks `main`
+   added since as "added on main after this branch"; merging `origin/main`
+   runs them.
 
 Your final message:
 
