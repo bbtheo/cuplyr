@@ -240,11 +240,15 @@ test_that("the source preflight accepts a prefix without a toolkit when configur
   toolkit <- p252_system_toolkit(file.path(sys, "opt-cuda"))
   local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(missing_default, toolkit))
 
+  # configure takes the prefix's toolkit only when it has both an executable
+  # bin/nvcc and cuda.h (find_conda_cuda_include()); with either missing it
+  # builds with the system toolkit
   for (nvcc in c(FALSE, TRUE)) {
-    # no cuda.h in the prefix: configure builds with the system toolkit
     prefix <- p252_prefix(nvcc = nvcc, cuda_h = "none")
     expect_identical(cuplyr_source_preflight(prefix, src), prefix, label = paste("prefix nvcc", nvcc))
   }
+  prefix <- p252_prefix(nvcc = FALSE, cuda_h = "targets")
+  expect_identical(cuplyr_source_preflight(prefix, src), prefix, label = "prefix cuda.h, no nvcc")
 
   # the default directory itself, when it holds the toolkit
   local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(toolkit, missing_default))
@@ -257,14 +261,6 @@ test_that("the source preflight refuses what configure would refuse, with or wit
   sys <- withr::local_tempdir("p252-systk-")
   toolkit <- p252_system_toolkit(file.path(sys, "opt-cuda"))
   local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(file.path(sys, "usr-local-cuda"), toolkit))
-
-  # cuda.h in the prefix: configure builds with the prefix's toolkit, so its
-  # missing nvcc fails the build even though a system toolkit exists
-  prefix <- p252_prefix(nvcc = FALSE, cuda_h = "targets")
-  msg <- p252_preflight_error(prefix, src)
-  expect_match(msg, prefix, fixed = TRUE)
-  expect_match(msg, "nvcc", fixed = TRUE)
-  expect_match(msg, "cuda-nvcc", fixed = TRUE)
 
   # a system toolkit with headers but no nvcc, and none in the prefix: named,
   # with the conda packages as the way out
