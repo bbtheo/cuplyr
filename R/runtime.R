@@ -9,7 +9,7 @@
 # Layout under the cache root (CUPLYR_CACHE_DIR, else the user cache):
 #
 #   runtime-v1/<platform>/<runtime id>/{lib/, tools/, licenses/, inventory.tsv, COMPLETE}
-#   bindings-v1/<platform>/r-<minor>/<binding id>/<runtime id>/{lib/, inventory.tsv, COMPLETE}
+#   bindings-v1/<platform>/r-<minor>/<binding id>/<runtime id>/{lib/, THIRD-PARTY-LICENSES.txt, inventory.tsv, COMPLETE}
 #   source-builds-v1/<platform>/r-<minor>/<source hash>/{lib/, build.dcf, build.log, COMPLETE}
 #
 # The last is what cuplyr_install(source = TRUE, prefix = ) builds from the
@@ -1317,7 +1317,8 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' licences. The licence files of the wheels are in `licenses/` in the runtime
 #' directory of the cache, and the binding's own notices (cuplyr's licence and
 #' the licences of what it is compiled against) are in
-#' `THIRD-PARTY-LICENSES.txt` next to it. The NVIDIA driver is never downloaded.
+#' `THIRD-PARTY-LICENSES.txt` in the binding's directory of the cache, beside
+#' its `lib/`. The NVIDIA driver is never downloaded.
 #'
 #' @section Mirrors:
 #' Set `CUPLYR_BACKEND_MIRROR` (or pass `mirror`) to a `https://` or `file://`

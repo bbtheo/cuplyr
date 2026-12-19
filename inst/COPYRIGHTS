@@ -2,9 +2,9 @@ cuplyr: copyrights and third-party components
 =============================================
 
 The cuplyr R package (this package, as published on CRAN) holds no compiled
-code and no runtime library. Its R code is cuplyr's own, under the licence in
-LICENSE.md (Apache License, version 2.0; see the License field of DESCRIPTION).
-It contains no code from libcudf or from any component listed below. The C++
+code and no runtime library. Its R code is cuplyr's own, under the licence
+named by the License field of DESCRIPTION (Apache License (>= 2)). It
+contains no code from libcudf or from any component listed below. The C++
 sources of the GPU binding, in inst/binding/src, are cuplyr's own too and are
 not compiled when the package is installed.
 
@@ -36,18 +36,21 @@ links none of them statically.
   CCCL 3.5.0             CUDA C++ Core Libraries: Thrust, CUB and libcu++, as
                          shipped under include/rapids/ of the libcudf package
                          Copyright (c) NVIDIA CORPORATION & AFFILIATES
-                         Apache-2.0 WITH LLVM-exception for libcu++ and
-                         Apache-2.0 for Thrust and CUB; some files are
-                         BSD-3-Clause or BSL-1.0 (Boost Software
-                         License); see CCCL's LICENSE
+                         libcu++: Apache-2.0 WITH LLVM-exception
+                         Thrust: Apache-2.0 (some files Apache-2.0 WITH
+                         LLVM-exception, BSD-3-Clause or BSL-1.0, the Boost
+                         Software License)
+                         CUB: BSD-3-Clause (newer files Apache-2.0 WITH
+                         LLVM-exception)
+                         CCCL's LICENSE covers all three
 
   NVTX 3                 NVIDIA Tools Extension headers (nvtx3), as shipped by
                          the RMM package
                          Copyright (c) NVIDIA CORPORATION & AFFILIATES
                          Apache-2.0 WITH LLVM-exception
 
-  CUDA runtime 13.3.29   Headers of the CUDA runtime (nvidia-cuda-runtime and
-                         nvidia-cuda-crt packages)
+  CUDA runtime 13.3.29   Headers of the CUDA runtime (nvidia-cuda-runtime
+                         13.3.29 and nvidia-cuda-crt 13.3.73 packages)
                          Copyright (c) NVIDIA CORPORATION & AFFILIATES
                          NVIDIA CUDA Toolkit End User License Agreement
 
@@ -56,20 +59,26 @@ links none of them statically.
                          and others
                          GPL (>= 2)
 
-The libcudf, RMM and CUDA runtime versions above are the ones in
-inst/runtime/linux-x86_64.tsv, the runtime lock the binding is built against.
+The libcudf, RMM, rapids-logger, CUDA runtime and CUDA crt versions above are
+the ones in inst/runtime/linux-x86_64.tsv, the runtime lock the binding is
+built against.
 
 What the binding needs at run time
 ----------------------------------
 
-cuplyr.so links these libraries dynamically and none of them is part of it:
-libcudf, RMM, rapids-logger, nvCOMP, NVRTC, nvJitLink and the CUDA runtime
-(libcudart.so.13). cuplyr_install() downloads them as wheels from PyPI, from the
+cuplyr.so needs three libraries directly, libcudf, RMM and the CUDA runtime
+(libcudart.so.13), and links them dynamically: none of them is part of it. The
+rest of the RAPIDS and NVIDIA stack comes with them, as the libraries these
+three load: rapids-logger 0.3.0, KvikIO 26.10.0 (with the zstd library its
+wheel ships), nvCOMP 5.3.0.16, NVRTC 13.3.33 and nvJitLink 13.3.33. The
+versions are those of the runtime lock.
+
+cuplyr_install() downloads all of them as wheels from PyPI, as pinned by the
 runtime lock, into the runtime directory of the cache, and copies each wheel's
 own licence files to licenses/<package>/ there. They stay under their own
-licences (for the CUDA runtime, the NVIDIA CUDA Toolkit End User License
-Agreement). The NVIDIA driver (libcuda.so.1) and cuFile are never downloaded
-or bundled: they are the user's.
+licences (for the CUDA runtime, NVRTC and nvJitLink, the NVIDIA CUDA Toolkit
+End User License Agreement). The NVIDIA driver (libcuda.so.1) and cuFile are
+never downloaded or bundled: they are the user's.
 
 Copyright holders
 -----------------
