@@ -215,7 +215,7 @@ cuplyr_resolve_binding <- function() {
     if (!identical(basename(named), "cuplyr.so")) {
       return(none("cuplyr_error_backend_corrupt", paste0(
         "the GPU binding ", named, " (named by CUPLYR_BINDING) is not called cuplyr.so, ",
-        "which the library's init routine (R_init_cuplyr) needs"
+        "which the library's init routine (R_init_cuplyr) needs.", cuplyr_binding_env_fix
       )))
     }
     return(list(source = "CUPLYR_BINDING", path = named, problem = NULL))
@@ -636,17 +636,30 @@ cuplyr_check_loaded <- function(dll, res, path) {
       # library may be absent, a stub, or a driver the kernel module doesn't serve.
       found <- cuplyr_nvidia_driver_version()
       stub <- cuplyr_stub_libcuda_dir()
-      install <- paste0("Install the NVIDIA driver", cuplyr_driver_need(min_driver(), runtime))
+      need_driver <- cuplyr_driver_need(min_driver(), runtime)
       cuplyr_backend_fail("cuplyr_error_backend_no_driver", paste0(
         if (is.na(found)) {
-          paste0("cuplyr found no working NVIDIA driver. ", install, " on this machine")
+          paste0("cuplyr found no working NVIDIA driver. ",
+                 if (!is.na(stub)) {
+                   paste0("A stub libcuda.so.1 in ", stub, " is on LD_LIBRARY_PATH and may hide it: ",
+                          "remove that directory from LD_LIBRARY_PATH. Otherwise install")
+                 } else {
+                   "Install"
+                 },
+                 " the NVIDIA driver", need_driver, " on this machine")
         } else {
           paste0("an NVIDIA driver (", found, ") is installed, but cuplyr cannot use it: the CUDA ",
-                 "runtime got no CUDA version from libcuda.so.1. Check that the NVIDIA kernel ",
-                 "module is loaded and that nvidia-smi works. A stub libcuda.so.1 (from a CUDA toolkit's ",
-                 "`stubs` directory) earlier on LD_LIBRARY_PATH causes this too, and is common in containers",
-                 if (!is.na(stub)) paste0(": ", stub, " is on LD_LIBRARY_PATH"),
-                 ". ", install, " again if it does not")
+                 "runtime got no CUDA version from libcuda.so.1. ",
+                 if (!is.na(stub)) {
+                   paste0("The stub libcuda.so.1 in ", stub, " is on LD_LIBRARY_PATH and hides the real ",
+                          "one: remove that directory from LD_LIBRARY_PATH. ")
+                 } else {
+                   paste0("A stub libcuda.so.1 (from a CUDA toolkit's stubs directory, common in ",
+                          "containers) earlier on LD_LIBRARY_PATH causes this: remove that directory ",
+                          "from LD_LIBRARY_PATH. ")
+                 },
+                 "Otherwise check that the NVIDIA kernel module is loaded and that nvidia-smi works. ",
+                 "Install the NVIDIA driver", need_driver, " again if nvidia-smi fails")
         },
         "; a container needs the GPU passed in (--gpus all).", cuplyr_restart_note
       ), sticky = TRUE)

@@ -1236,6 +1236,10 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' compiler, `make` and Linux (any CPU, any glibc); it needs no published
 #' binding and no runtime lock row, so it is the way out for an R version or
 #' platform that has no prebuilt binding. The compile takes several minutes.
+#' The CUDA compiler and headers come, as the build's `configure` picks them,
+#' from the prefix (conda packages `cuda-nvcc` and `cuda-cudart-dev`), from
+#' `CUDA_HOME`, or from a system toolkit; the call checks that they exist before
+#' compiling.
 #'
 #' The build is made in a scratch directory in the cache and its log is kept
 #' in the result; when it fails the error shows the end of the log and where
@@ -1408,42 +1412,69 @@ cuplyr_source_build <- function(root = cuplyr_cache_dir(), platform = cuplyr_pla
   list(path = dir, so = so, prefix = prefix)
 }
 
+# The system CUDA directories configure looks at: the first is CUDA_HOME's default
+# and the toolkit when it is a directory, else the first of them with
+# include/cuda.h. A function so that tests can point it at temporary directories.
+cuplyr_configure_cuda_dirs <- function() {
+  c("/usr/local/cuda", "/opt/cuda", "/opt/conda/targets/x86_64-linux", "/usr/lib/cuda")
+}
+
 # The CUDA compiler and headers the build's configure will use, so a prefix
-# without them stops here and not inside configure. Mirrors configure's "Detect
-# CUDA": an explicit CUDA_HOME wins (nvcc in its bin, cuda.h in its include);
-# otherwise the prefix's own toolkit (nvcc in bin, cuda.h in the conda `targets`
-# directory or include), which matches the CUDA libcudf was built with.
+# that leaves it none stops here and not inside configure. Mirrors configure's
+# "Detect CUDA" (it runs with CONDA_PREFIX = the prefix): a CUDA_HOME set by the
+# user wins while it is a directory; otherwise the prefix's own toolkit when it
+# has cuda.h (in the conda `targets` directory or include; the CUDA libcudf was
+# built with), else CUDA_HOME's default /usr/local/cuda when that is a
+# directory, else the first system directory with include/cuda.h. The chosen
+# toolkit needs include/cuda.h and an executable bin/nvcc.
 cuplyr_source_preflight_cuda <- function(prefix) {
+  dirs <- cuplyr_configure_cuda_dirs()
   home <- Sys.getenv("CUDA_HOME", "")
-  if (nzchar(home)) {
-    nvcc <- file.path(home, "bin", "nvcc")
-    headers <- file.path(home, "include", "cuda.h")
-    missing <- c(
-      if (!file.exists(nvcc) || file.access(nvcc, 1L) != 0L) paste0("the CUDA compiler (", nvcc, ")"),
-      if (!file.exists(headers)) paste0("the CUDA headers (", headers, ")")
-    )
-    if (length(missing) > 0L) {
-      cuplyr_install_abort(c(
-        paste0("CUDA_HOME is set to ", home, ", which the build uses, but it lacks ",
-               paste(missing, collapse = " and "), "."),
-        i = "Point CUDA_HOME at a complete CUDA toolkit, or unset it to build with the prefix's own."
-      ))
+  from_user <- nzchar(home)
+  executable <- function(f) file.exists(f) && file.access(f, 1L) == 0L
+  prefix_headers <- file.path(prefix, c("targets/x86_64-linux/include", "targets/sbsa-linux/include", "include"),
+                              "cuda.h")
+  fix <- paste0("Install the compiler and headers into the prefix with `conda install -p ", prefix,
+                " -c conda-forge cuda-nvcc cuda-cudart-dev`, or set CUDA_HOME to a complete CUDA toolkit.")
+
+  # which toolkit configure ends up with: where, its headers, and what it is called
+  if (!from_user && any(file.exists(prefix_headers))) {
+    root <- prefix
+    headers <- prefix_headers[file.exists(prefix_headers)][[1L]]
+    what <- paste0("the prefix ", prefix)
+  } else {
+    root <- if (from_user) home else dirs[[1L]]
+    what <- if (from_user) paste0("CUDA_HOME is set to ", home, ", which the build uses, but it")
+            else paste0("the prefix ", prefix, " has no CUDA headers, so the build uses the system toolkit at ",
+                        root, ", which")
+    if (!dir.exists(root)) {
+      # configure looks through its list for one with headers, and fails when none has
+      found <- dirs[dir.exists(dirs) & file.exists(file.path(dirs, "include", "cuda.h"))]
+      if (length(found) == 0L) {
+        cuplyr_install_abort(c(
+          paste0(if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, and the ")
+                 else paste0("the prefix ", prefix, " has no CUDA headers and the "),
+                 "system CUDA directories (", paste(dirs, collapse = ", "), ") have no include/cuda.h: ",
+                 "the build finds no CUDA compiler (bin/nvcc) or headers (cuda.h)."),
+          i = fix
+        ))
+      }
+      root <- found[[1L]]
+      what <- paste0(if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, so ")
+                     else paste0("the prefix ", prefix, " has no CUDA headers, so "),
+                     "the build uses the system toolkit at ", root, ", which")
     }
-    return(invisible())
+    headers <- file.path(root, "include", "cuda.h")
   }
-  nvcc <- file.path(prefix, "bin", "nvcc")
-  headers <- file.path(prefix, c("targets/x86_64-linux/include", "targets/sbsa-linux/include", "include"),
-                       "cuda.h")
+  nvcc <- file.path(root, "bin", "nvcc")
   missing <- c(
-    if (!file.exists(nvcc) || file.access(nvcc, 1L) != 0L) paste0("the CUDA compiler (", nvcc, ")"),
-    if (!any(file.exists(headers))) paste0("the CUDA headers (cuda.h, under ", prefix, "/targets or ",
-                                           prefix, "/include)")
+    if (!executable(nvcc)) paste0("the CUDA compiler (", nvcc, ")"),
+    if (!file.exists(headers)) paste0("the CUDA headers (", headers, ")")
   )
   if (length(missing) > 0L) {
     cuplyr_install_abort(c(
-      paste0("the prefix ", prefix, " lacks ", paste(missing, collapse = " and "), "."),
-      i = paste0("Install them with `conda install -p ", prefix,
-                 " -c conda-forge cuda-nvcc cuda-cudart-dev`, or set CUDA_HOME to a CUDA toolkit to build with.")
+      paste0(what, " lacks ", paste(missing, collapse = " and "), "."),
+      i = fix
     ))
   }
   invisible()

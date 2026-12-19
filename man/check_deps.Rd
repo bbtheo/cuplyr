@@ -13,9 +13,11 @@ check_deps(format = c("text", "json"), verbose = FALSE, source = FALSE)
 \item{verbose}{If \code{TRUE}, print additional details about each check.}
 
 \item{source}{If \code{TRUE}, also check what building the binding from source
-(\code{cuplyr_install(source = TRUE)}) needs: the CUDA toolkit and libcudf.
-They are otherwise checked only when no binding is loaded and the binding
-cuplyr would use is a source build (a loaded binding needs no toolkit).}
+(\code{cuplyr_install(source = TRUE)}) needs: the CUDA toolkit, and a libcudf
+with headers to build against. Without it, the toolkit is searched only
+when no binding is loaded and the binding cuplyr would use is a source
+build (a loaded binding needs none), and libcudf is reported whenever a
+binding is loaded and searched for in the same case.}
 }
 \value{
 Invisibly returns a list with:
@@ -56,7 +58,9 @@ libcudf version it finds (from \code{cudf/version_config.hpp}) and fails for
 a libcudf older than 26.02; a version it can't read is not a failure.
 A loaded libcudf is always reported; the search for one is, like the
 toolkit, not evaluated when no binding is loaded and no source build is
-in use, unless \code{source = TRUE}.
+in use, unless \code{source = TRUE}. With \code{source = TRUE} the managed
+runtime's libcudf, which ships no headers, is not what is reported: a
+prefix with headers to build against is searched for.
 \item \strong{R Version}: Checks R >= 4.3.0
 \item \strong{R Packages}: Verifies required R packages are installed
 \item \strong{GPU Binding}: Loads the GPU binding if nothing has yet (before

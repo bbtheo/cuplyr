@@ -90,6 +90,10 @@ defaults to the active conda environment (\code{CONDA_PREFIX}). It needs a C++
 compiler, \code{make} and Linux (any CPU, any glibc); it needs no published
 binding and no runtime lock row, so it is the way out for an R version or
 platform that has no prebuilt binding. The compile takes several minutes.
+The CUDA compiler and headers come, as the build's \code{configure} picks them,
+from the prefix (conda packages \code{cuda-nvcc} and \code{cuda-cudart-dev}), from
+\code{CUDA_HOME}, or from a system toolkit; the call checks that they exist before
+compiling.
 
 The build is made in a scratch directory in the cache and its log is kept
 in the result; when it fails the error shows the end of the log and where

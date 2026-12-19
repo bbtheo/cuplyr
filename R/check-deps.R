@@ -8,9 +8,11 @@
 #'   `"json"` for machine-readable JSON string.
 #' @param verbose If `TRUE`, print additional details about each check.
 #' @param source If `TRUE`, also check what building the binding from source
-#'   (`cuplyr_install(source = TRUE)`) needs: the CUDA toolkit and libcudf.
-#'   They are otherwise checked only when no binding is loaded and the binding
-#'   cuplyr would use is a source build (a loaded binding needs no toolkit).
+#'   (`cuplyr_install(source = TRUE)`) needs: the CUDA toolkit, and a libcudf
+#'   with headers to build against. Without it, the toolkit is searched only
+#'   when no binding is loaded and the binding cuplyr would use is a source
+#'   build (a loaded binding needs none), and libcudf is reported whenever a
+#'   binding is loaded and searched for in the same case.
 #'
 #' @return Invisibly returns a list with:
 #' \describe{
@@ -45,7 +47,9 @@
 #'     a libcudf older than 26.02; a version it can't read is not a failure.
 #'     A loaded libcudf is always reported; the search for one is, like the
 #'     toolkit, not evaluated when no binding is loaded and no source build is
-#'     in use, unless `source = TRUE`.
+#'     in use, unless `source = TRUE`. With `source = TRUE` the managed
+#'     runtime's libcudf, which ships no headers, is not what is reported: a
+#'     prefix with headers to build against is searched for.
 #'   \item **R Version**: Checks R >= 4.3.0
 #'   \item **R Packages**: Verifies required R packages are installed
 #'   \item **GPU Binding**: Loads the GPU binding if nothing has yet (before
@@ -93,17 +97,18 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FAL
   # asked for, or when the binding this session would use is a source build and
   # none loaded. Read once, after the binding check loaded what it could.
   state <- cuplyr_backend_state()
-  build_checks <- source || (!isTRUE(state$loaded) && identical(state$source, "source"))
+  loaded <- isTRUE(state$loaded)
+  build_checks <- source || (!loaded && identical(state$source, "source"))
   not_checked <- function(name) list(
     ok = NA, name = name, value = NA_character_,
     message = paste0("not checked: only a build from source (cuplyr_install(source = TRUE)) ",
                      "needs it; check_deps(source = TRUE) checks it")
   )
 
-  # 2. CUDA Toolkit
+  # 2. CUDA Toolkit (a build asked for searches it even for the managed runtime)
   checks$cuda <- if (build_checks) {
-    check_cuda_toolkit()
-  } else if (isTRUE(state$loaded)) {
+    find_cuda_toolkit()
+  } else if (loaded) {
     list(ok = NA, name = "CUDA Toolkit", value = NA_character_,
          message = paste0("not needed: a GPU binding is loaded; a CUDA toolkit is only needed ",
                           "to build the binding from source"))
@@ -111,8 +116,15 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FAL
     not_checked("CUDA Toolkit")
   }
 
-  # 3. libcudf (a loaded binding's libcudf is reported as it always was)
-  checks$cudf <- if (build_checks || isTRUE(state$loaded)) check_libcudf() else not_checked("libcudf")
+  # 3. libcudf (a loaded binding's libcudf is reported as it always was; the
+  # managed runtime's has no headers, so a build asked for looks for a prefix)
+  checks$cudf <- if (build_checks && identical(state$source, "managed")) {
+    check_libcudf(build = TRUE)
+  } else if (build_checks || loaded) {
+    check_libcudf()
+  } else {
+    not_checked("libcudf")
+  }
 
   # 4. R version
   checks$r_version <- check_r_version()
@@ -124,7 +136,7 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FAL
   checks$binding <- binding
 
   # 7. GPU access (only if cuplyr is loaded)
-  checks$gpu <- if (isTRUE(state$loaded)) {
+  checks$gpu <- if (loaded) {
     check_gpu_access()
   } else {
     list(ok = NA, name = "GPU Access", value = NA_character_,
@@ -235,10 +247,8 @@ is_cuda_version_supported <- function(version, required = "12.2") {
 }
 
 check_cuda_toolkit <- function() {
-  required <- "12.2"
-
   # The managed runtime brings its CUDA libraries: a toolkit only builds the
-  # binding from source.
+  # binding from source. (check_deps(source = TRUE) searches anyway.)
   if (identical(cuplyr_backend_state()$source, "managed")) {
     return(list(
       ok = NA,
@@ -248,6 +258,12 @@ check_cuda_toolkit <- function() {
                        "CUDA libraries; a toolkit is only needed to build the binding from source")
     ))
   }
+  find_cuda_toolkit()
+}
+
+# The search for a CUDA toolkit that builds the binding, whatever binding is loaded.
+find_cuda_toolkit <- function() {
+  required <- "12.2"
 
   # An explicit CUDA_HOME, the active conda/pixi environment, the environment
   # whose libcudf cuplyr has loaded (a pixi install used outside `pixi run`),
@@ -385,7 +401,9 @@ with_libcudf_version <- function(res, prefix, version = libcudf_version_in(prefi
   res
 }
 
-check_libcudf <- function(search_paths = NULL) {
+# `build`: the check is for a source build, which needs headers: the managed
+# runtime's libcudf (no headers) is not reported as the one to build against.
+check_libcudf <- function(search_paths = NULL, build = FALSE) {
   if (!is.null(search_paths)) {
     return(find_libcudf_in(search_paths))
   }
@@ -399,9 +417,10 @@ check_libcudf <- function(search_paths = NULL) {
   }
 
   lib <- loaded_libcudf_path()
-  res <- if (!is.na(lib)) {
-    # the managed runtime ships no headers: its libcudf has the lock's version
-    managed <- tryCatch(cuplyr_managed_libcudf_version(lib), error = function(e) NA_character_)
+  # the managed runtime ships no headers: its libcudf has the lock's version
+  managed <- if (is.na(lib)) NA_character_ else
+    tryCatch(cuplyr_managed_libcudf_version(lib), error = function(e) NA_character_)
+  res <- if (!is.na(lib) && !(build && !is.na(managed))) {
     prefix <- dirname(dirname(lib))
     with_libcudf_version(list(
       ok = TRUE,

@@ -7,9 +7,12 @@
   loaded or none is and no source build is in use; `check_deps(source = TRUE)`
   asks for them. The "driver installed but unusable" message names a stub
   `libcuda.so.1` on `LD_LIBRARY_PATH`, a `CUPLYR_BINDING` file that does not load
-  or match says how to fix it, and `cuplyr_install(source = TRUE)` checks for
-  `nvcc` and `cuda.h` before building and names the conda packages to install
-  (#252).
+  or match says how to fix it, and `cuplyr_install(source = TRUE)` checks
+  before building that the CUDA compiler and headers `configure` will pick (the
+  prefix's, `CUDA_HOME`'s or a system toolkit's) exist, and names the conda
+  packages `cuda-nvcc` and `cuda-cudart-dev` when they don't. `check_deps(source
+  = TRUE)` also checks the toolkit, and a libcudf with headers, for the managed
+  runtime (#252).
 
 * `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` on a `tbl_gpu` can differ
   from base R by a few units in the last place, because they are computed as
@@ -222,8 +225,8 @@
   checked. `cuplyr_backend_info()` shows what is pinned and installed,
   `cuplyr_runtime_audit()` re-checks the installed files against the
   inventory written at install time, and `cuplyr_cache_clean()` removes what
-  no cuplyr installation uses. The release workflow builds and publishes
-  the bindings (#181); none has been published yet, so until one is,
+  no cuplyr installation uses. The release workflow builds the bindings and
+  drafts their release (#181), but nothing is published yet, so until it is,
   `cuplyr_install()` stops at "no prebuilt cuplyr binding is published" and
   points to `cuplyr_install(source = TRUE)` (#179).
 
