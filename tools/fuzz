@@ -25,6 +25,9 @@
 # Columns: seed mode kind category signature detail code shrunk. The code
 # columns keep line breaks as the two characters \n (fuzz_decode() in
 # tests/testthat/helper-fuzz.R puts them back).
+#
+# CUPLYR_SORTED_MIN_ROWS=0 tools/fuzz ... fuzzes with every sorted fast path's
+# row threshold at 0, so the routes run on the fuzzer's small tables (#317).
 source "$(dirname "$0")/lib.sh"
 cd "$CUPLYR_WT_ROOT"
 

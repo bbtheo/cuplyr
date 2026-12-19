@@ -34,7 +34,7 @@ f93_user_opts <- c(
   "cuplyr.install_lock_timeout"
 )
 f93_internal_opts <- c("cuplyr.roll_path", "cuplyr.topk_path",
-                       "cuplyr.check_schema_cache")
+                       "cuplyr.sorted_min_rows", "cuplyr.check_schema_cache")
 
 f93_env_vars <- c(
   cuplyr.exec_mode = "CUPLYR_EXEC_MODE",
@@ -49,6 +49,7 @@ f93_env_vars <- c(
   cuplyr.install_lock_timeout = NA,
   cuplyr.roll_path = "CUPLYR_ROLL_PATH",
   cuplyr.topk_path = NA,
+  cuplyr.sorted_min_rows = "CUPLYR_SORTED_MIN_ROWS",
   cuplyr.check_schema_cache = "CUPLYR_CHECK_SCHEMA_CACHE"
 )
 

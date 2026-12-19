@@ -1,5 +1,12 @@
 # cuplyr (development version)
 
+* `cuplyr_options()` lists a new internal switch, `cuplyr.sorted_min_rows`
+  (`CUPLYR_SORTED_MIN_ROWS`), the row threshold of every sorted fast path, read
+  once when the GPU binding loads. The test suite now runs its dplyr parity
+  tests a second time with it at 0, so the fast paths of `arrange()`,
+  `summarise()`, `distinct()`, `n_distinct()` and window functions are checked
+  against dplyr on small tables too (#317).
+
 * `check_deps()` reports only what applies: a machine with no GPU runtime now
   fails one check, the GPU binding, whose fix is `cuplyr_install()`, instead of
   also failing the CUDA toolkit, libcudf and GPU access. The toolkit and libcudf
