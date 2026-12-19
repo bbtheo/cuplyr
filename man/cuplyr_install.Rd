@@ -30,7 +30,8 @@ instead of downloading one. \code{FALSE} by default.}
 \item{prefix}{With \code{source = TRUE}, the directory holding the RAPIDS
 headers and libraries to build against (it must have
 \code{include/cudf/types.hpp}, and libcudf 26.02 or newer). \code{NULL} means the
-active conda environment, the environment variable \code{CONDA_PREFIX}. An error without \code{source = TRUE}.
+active conda environment, the environment variable \code{CONDA_PREFIX}. An
+error without \code{source = TRUE}.
 A libcudf installed with pip is not a source-build prefix (use
 \code{cuplyr_install()} or a conda environment), and the path may hold only
 letters, digits and \verb{. _ / + - @ ~}.}

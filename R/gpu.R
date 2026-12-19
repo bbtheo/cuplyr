@@ -31,8 +31,8 @@
 #' that you call directly.
 #'
 #' ## The GPU backend
-#' Attaching cuplyr (`library(cuplyr)`) loads the GPU backend, unless
-#' `CUPLYR_DISABLE_GPU` is set. Loading only its namespace (`cuplyr::`,
+#' Attaching cuplyr (`library(cuplyr)`) loads the GPU backend, unless the
+#' switch above is on. Loading only its namespace (`cuplyr::`,
 #' `loadNamespace()`) loads no native code; then the first call that needs the
 #' GPU (`has_gpu()` is one, unless the switch above is on) loads the backend.
 #' See [cuplyr_backend_info()] for which binding it uses and what each failure

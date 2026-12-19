@@ -11,15 +11,11 @@ vignette: >
 
 cuplyr is two pieces: the R package, and a GPU binding (a compiled library
 built on RAPIDS cuDF) that the package loads the first time you use the GPU.
-`install.packages("cuplyr")` installs the first. Then
-`cuplyr_install()` downloads the second, already built, so cuplyr itself
-compiles nothing.
-
-`cuplyr_install()` downloads a binding only when one is published for your
-cuplyr and R; "Install the package and the GPU runtime" shows how to tell. The
-development version from GitHub usually has none, so for it you build the
-binding from source against a RAPIDS environment; the first part of that
-section shows how. The conda package carries its own binding.
+When a binding is published for your version of cuplyr and R,
+`cuplyr_install()` downloads it already built, and cuplyr itself compiles
+nothing. Otherwise you build the binding from source against a RAPIDS
+environment. The conda package carries its own binding. "Install the package
+and the GPU runtime" shows how to tell which case you are in.
 
 ## Requirements
 
@@ -47,9 +43,11 @@ such as dplyr, when your repository has no binary packages of them.
 
 `cuplyr_install()` downloads a binding only when one is published for your
 cuplyr and R. After installing the package,
-`cuplyr_backend_info()$binding_available` says whether one is. The development
-version from GitHub usually has none, so the commands below build it from
-source; when it is `TRUE`, `cuplyr_install()` downloads the binding instead
+`cuplyr_backend_info()$binding_available` says whether one is.
+Until cuplyr 0.3.0 is on CRAN, most users install the development version
+from GitHub, which usually has no published binding, so this section starts
+with a source build. When `binding_available` is `TRUE`, `cuplyr_install()`
+downloads the binding instead
 (see "When a binding is published: download it").
 
 ### The development version: build the binding from source
@@ -79,21 +77,24 @@ cuplyr::cuplyr_install(source = TRUE, prefix = "~/cuplyr-rapids")
 ### When a binding is published: download it
 
 When a binding is published for your cuplyr and R (`binding_available` is
-`TRUE`; a CRAN release is the usual case), install the package and download the
-GPU runtime once:
+`TRUE`; a CRAN release is the usual case), install the package if you haven't
+yet (for a CRAN release, `install.packages("cuplyr")`), then download the GPU
+runtime once:
 
 ```r
-install.packages("cuplyr")
+install.packages("cuplyr")   # a CRAN release; skip if cuplyr is installed
 cuplyr::cuplyr_install()
 ```
 
 `cuplyr_install()` downloads the CUDA and RAPIDS libraries and the binding
 for your R version, checks each file against the size and checksum cuplyr
 pins, and installs them. It asks for no confirmation before it downloads:
-calling it is the consent. The download is about 435 MB and takes a few
-minutes; it happens once per version of cuplyr and of R (its minor version,
-such as 4.5). Nothing is downloaded when the package is installed or loaded,
-and nothing is compiled.
+calling it is the consent. The first download is about 435 MB and takes a few
+minutes. The libraries, which are most of it, are shared by every version of
+R and of cuplyr that pins the same ones; the binding is for one minor version
+of R (such as 4.5). After an upgrade, `cuplyr_install()` downloads only what
+changed, often just the binding. Nothing is downloaded when the package is
+installed or loaded, and nothing is compiled.
 
 The files go into your user cache directory, `tools::R_user_dir("cuplyr",
 "cache")`. The loader looks there in every session, not only when you install,
@@ -186,7 +187,7 @@ cache directory. `remove.packages("cuplyr")` leaves the cache in place, so
 remove the runtime first:
 
 ```r
-cuplyr_cache_clean(all = TRUE)   # the runtime, the bindings and the source builds
+cuplyr_cache_clean(all = TRUE)   # runtime, bindings and source builds
 remove.packages("cuplyr")
 ```
 
@@ -243,9 +244,10 @@ the build can use (the NVIDIA libraries it needs live in other wheels): run
 path of only letters, digits and `. _ / + - @ ~`. The build needs a C++
 compiler, `make`, and the CUDA compiler and headers, which come from the conda
 packages `cuda-nvcc` and `cuda-cudart-dev` in `prefix` or from a system CUDA
-toolkit. It takes several minutes, and downloads nothing. The finished binding is test-loaded in
-a separate R process and kept in the cache. It links to the libraries in
-`prefix`, which must stay where they are. A source build is loaded after a
+toolkit. It takes several minutes, and downloads nothing. The finished
+binding is test-loaded in a separate R process and kept in the cache. It links
+to the libraries in `prefix`, which must stay where they are. A source build
+is loaded after a
 binding shipped in the package and before the downloaded runtime;
 `cuplyr_backend_info()$binding_source` is then `"source"`. Calling it again with
 the same `prefix` builds nothing unless you pass `reinstall = TRUE`.

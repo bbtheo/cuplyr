@@ -41,8 +41,8 @@ that you call directly.
 
 \subsection{The GPU backend}{
 
-Attaching cuplyr (\code{library(cuplyr)}) loads the GPU backend, unless
-\code{CUPLYR_DISABLE_GPU} is set. Loading only its namespace (\verb{cuplyr::},
+Attaching cuplyr (\code{library(cuplyr)}) loads the GPU backend, unless the
+switch above is on. Loading only its namespace (\verb{cuplyr::},
 \code{loadNamespace()}) loads no native code; then the first call that needs the
 GPU (\code{has_gpu()} is one, unless the switch above is on) loads the backend.
 See \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} for which binding it uses and what each failure

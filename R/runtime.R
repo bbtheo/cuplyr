@@ -1386,7 +1386,8 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' @param prefix With `source = TRUE`, the directory holding the RAPIDS
 #'   headers and libraries to build against (it must have
 #'   `include/cudf/types.hpp`, and libcudf 26.02 or newer). `NULL` means the
-#'   active conda environment, the environment variable `CONDA_PREFIX`. An error without `source = TRUE`.
+#'   active conda environment, the environment variable `CONDA_PREFIX`. An
+#'   error without `source = TRUE`.
 #'   A libcudf installed with pip is not a source-build prefix (use
 #'   `cuplyr_install()` or a conda environment), and the path may hold only
 #'   letters, digits and `. _ / + - @ ~`.
@@ -1989,10 +1990,10 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
 #'
 #' @section Which binding is used:
 #' Attaching cuplyr (`library(cuplyr)`) loads the GPU binding, unless
-#' `CUPLYR_DISABLE_GPU` is set. Loading only its namespace (`cuplyr::`,
-#' `loadNamespace()`) loads no native code; then the first call that needs the
-#' GPU (any verb, or [has_gpu()] unless `CUPLYR_DISABLE_GPU` is set) loads the
-#' GPU binding. The binding is the first of:
+#' `CUPLYR_DISABLE_GPU` is `"true"` or `"1"` (see [has_gpu()]). Loading only
+#' its namespace (`cuplyr::`, `loadNamespace()`) loads no native code; then the
+#' first call that needs the GPU (any verb, or [has_gpu()] unless that switch
+#' is on) loads the GPU binding. The binding is the first of:
 #' 1. the file named by the environment variable `CUPLYR_BINDING` (a missing
 #'    file is an error naming it; there is no fallback),
 #' 2. the binding shipped in the package (`binding/cuplyr.so`: a conda
