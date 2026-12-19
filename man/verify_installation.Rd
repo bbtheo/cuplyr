@@ -31,7 +31,7 @@ basic operations work.
 \details{
 This function runs five checks in sequence:
 \enumerate{
-\item \strong{Package load}: \code{library(cuplyr)} succeeds
+\item \strong{Package load}: the cuplyr namespace loads
 \item \strong{GPU binding}: the GPU binding loads (when it can't, the message
 says what to do, such as running \code{\link[=cuplyr_install]{cuplyr_install()}})
 \item \strong{libcudf version}: the libcudf cuplyr was built against is

@@ -1344,9 +1344,9 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' exist before compiling.
 #'
 #' A source build needs RAPIDS libcudf 26.02 or newer in `prefix` and a
-#' toolkit of CUDA 12.2 or newer (cuplyr is tested with RAPIDS 26.10). The call reads
-#' the version of the libcudf in `prefix` and stops before compiling when it is
-#' older than the build accepts.
+#' toolkit of CUDA 12.2 or newer (cuplyr is tested with RAPIDS 26.10). The call
+#' reads the version of the libcudf in `prefix` and stops before compiling when
+#' it is older than the build accepts.
 #'
 #' A libcudf installed with pip (a `libcudf` directory in a Python
 #' `site-packages`, or a virtual environment holding one) is not a source-build
@@ -1385,8 +1385,8 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #'   instead of downloading one. `FALSE` by default.
 #' @param prefix With `source = TRUE`, the directory holding the RAPIDS
 #'   headers and libraries to build against (it must have
-#'   `include/cudf/types.hpp`, and libcudf 26.02 or newer). `NULL` means the active conda environment,
-#'   the environment variable `CONDA_PREFIX`. An error without `source = TRUE`.
+#'   `include/cudf/types.hpp`, and libcudf 26.02 or newer). `NULL` means the
+#'   active conda environment, the environment variable `CONDA_PREFIX`. An error without `source = TRUE`.
 #'   A libcudf installed with pip is not a source-build prefix (use
 #'   `cuplyr_install()` or a conda environment), and the path may hold only
 #'   letters, digits and `. _ / + - @ ~`.
@@ -1724,6 +1724,9 @@ cuplyr_source_prefix_refusal <- function(prefix) {
 # The value of the shell assignment `name="value"` in the configure under `src`
 # (the one a source build is about to run), or `default` when there is none.
 cuplyr_configure_var <- function(src, name, default = NA_character_) {
+  if (!nzchar(src) || !file.exists(file.path(src, "configure"))) {
+    return(default)
+  }
   lines <- tryCatch(readLines(file.path(src, "configure"), warn = FALSE),
                     error = function(e) character())
   hit <- Filter(length, regmatches(lines, regexec(paste0("^", name, "=\"([0-9.]+)\""), lines)))
@@ -1985,10 +1988,11 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
 #' `cuplyr_cache_clean()` returns the removed paths, invisibly.
 #'
 #' @section Which binding is used:
-#' Attaching cuplyr (`library(cuplyr)`) loads the GPU binding; loading its
-#' namespace (`cuplyr::` or `loadNamespace()`) does not, and loads no native
-#' code. After that the first call that needs the GPU (any verb, or [has_gpu()]
-#' unless `CUPLYR_DISABLE_GPU` is set) loads the GPU binding, the first of:
+#' Attaching cuplyr (`library(cuplyr)`) loads the GPU binding, unless
+#' `CUPLYR_DISABLE_GPU` is set. Loading only its namespace (`cuplyr::`,
+#' `loadNamespace()`) loads no native code; then the first call that needs the
+#' GPU (any verb, or [has_gpu()] unless `CUPLYR_DISABLE_GPU` is set) loads the
+#' GPU binding. The binding is the first of:
 #' 1. the file named by the environment variable `CUPLYR_BINDING` (a missing
 #'    file is an error naming it; there is no fallback),
 #' 2. the binding shipped in the package (`binding/cuplyr.so`: a conda

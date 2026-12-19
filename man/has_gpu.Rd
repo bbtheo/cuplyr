@@ -41,11 +41,11 @@ that you call directly.
 
 \subsection{The GPU backend}{
 
-Attaching cuplyr (\code{library(cuplyr)}) loads the GPU backend; loading its
-namespace (\verb{cuplyr::} or \code{loadNamespace()}) does not. Then the first call
-that needs the GPU (\code{has_gpu()} is one, unless the switch above is on)
-loads the backend; see
-\code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} for which binding it uses and what each failure
+Attaching cuplyr (\code{library(cuplyr)}) loads the GPU backend, unless
+\code{CUPLYR_DISABLE_GPU} is set. Loading only its namespace (\verb{cuplyr::},
+\code{loadNamespace()}) loads no native code; then the first call that needs the
+GPU (\code{has_gpu()} is one, unless the switch above is on) loads the backend.
+See \code{\link[=cuplyr_backend_info]{cuplyr_backend_info()}} for which binding it uses and what each failure
 says. When the backend is not installed or can't be loaded, \code{has_gpu()}
 returns \code{FALSE} and raises no error and prints nothing; it loads nothing when
 nothing is installed. After a runtime is installed with \code{\link[=cuplyr_install]{cuplyr_install()}}

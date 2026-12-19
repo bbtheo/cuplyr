@@ -141,14 +141,15 @@ cuplyr needs Linux on x86_64 (Windows works through WSL2). The download and the 
 
 Volta GPUs are not supported: the CUDA 13 libraries have no code for them.
 
-`cuplyr_install()` downloads a binding only for a version of cuplyr that has one published for your R version: a CRAN release, or a GitHub release. The development version from GitHub has none, so build the binding from source against a RAPIDS environment. After installing cuplyr, `cuplyr::cuplyr_backend_info()$binding_available` says whether a binding is published for the cuplyr and R you have.
+`cuplyr_install()` downloads a binding only when one is published for your cuplyr and R. After installing cuplyr, `cuplyr::cuplyr_backend_info()$binding_available` says whether one is. The development version from GitHub usually has none, so the commands below build it from source; when it is `TRUE`, `cuplyr::cuplyr_install()` downloads the binding instead (see "A release: download the binding").
 
 ### The development version: build the binding from source
 
-Create a conda (or mamba) environment with RAPIDS and the CUDA compiler. The set below is the one cuplyr is tested with. The build also needs a C++ compiler and `make` on your system.
+Create a conda (or mamba) environment with RAPIDS 26.10, the series cuplyr is tested with, and the CUDA compiler (the conda package `cuda-nvcc`) and CUDA headers (`cuda-cudart-dev`). The build also needs a C++ compiler and `make` on your system.
 
 ```bash
-conda create -y -p ~/cuplyr-rapids -c rapidsai -c conda-forge -c nvidia \
+conda create -y -p ~/cuplyr-rapids --no-channel-priority \
+  -c rapidsai -c conda-forge -c nvidia \
   libcudf=26.10 librmm=26.10 libkvikio=26.10 "cuda-version>=13,<14" \
   cuda-nvcc cuda-cudart-dev
 ```
@@ -160,18 +161,22 @@ pak::pak("bbtheo/cuplyr")
 cuplyr::cuplyr_install(source = TRUE, prefix = "~/cuplyr-rapids")
 ```
 
-The built binding links to the libraries in the environment, so keep it where it is. There is one build per R version and per version of cuplyr: after upgrading either, build again. `cuplyr_install()` checks the libcudf version in `prefix` before it compiles.
+The built binding links to the libraries in the environment, so keep the environment where it is. A build is for one R minor version and one version of cuplyr's binding sources: after upgrading R to a new minor version, or cuplyr, build again. `cuplyr_install()` checks the libcudf version in `prefix` before it compiles.
 
-### A release: download the binding
+### When a binding is published: download it
 
-For a version of cuplyr with a published binding, install the package and download the GPU runtime once:
+When a binding is published for your cuplyr and R (`binding_available` is `TRUE`; a CRAN release is the usual case), install the package and download the GPU runtime once:
 
 ```r
 install.packages("cuplyr")
 cuplyr::cuplyr_install()
 ```
 
-`cuplyr_install()` asks for no confirmation before it downloads about 435 MB into your user cache directory (`CUPLYR_CACHE_DIR` moves it, and `CUPLYR_BACKEND_MIRROR` points it at your own mirror). On R 4.3 and 4.4 it first offers to install digest if that is missing. Nothing is downloaded or compiled when the package is installed or loaded. The download includes RAPIDS and NVIDIA software, which stay under their own licences: the licence files are in `licenses/` in the runtime directory of the cache, and the binding's own notices are in `THIRD-PARTY-LICENSES.txt` in the binding's directory of the cache, beside its `lib/`. Check the result from R:
+`cuplyr_install()` asks for no confirmation before it downloads about 435 MB into your user cache directory (`CUPLYR_CACHE_DIR` moves it, and `CUPLYR_BACKEND_MIRROR` points it at your own mirror). On R 4.3 and 4.4 it first offers to install digest if that is missing. Nothing is downloaded or compiled when the package is installed or loaded. The download includes RAPIDS and NVIDIA software, which stay under their own licences: the licence files are in `licenses/` in the runtime directory of the cache, and the binding's own notices are in `THIRD-PARTY-LICENSES.txt` in the binding's directory of the cache, beside its `lib/`.
+
+### Check the installation
+
+After either route, check the result from R:
 
 ```r
 library(cuplyr)
@@ -180,7 +185,7 @@ verify_installation()
 
 ### conda
 
-If you use conda or pixi, the `r-cuplyr` package from the `bbtheo` channel is a released version of cuplyr (currently 0.2.0). It carries its own binding and needs no `cuplyr_install()`. Install it into an active conda environment (for a new one, run `conda create -n cuplyr` and `conda activate cuplyr` first):
+If you use conda or pixi, the `r-cuplyr` package from the `bbtheo` channel is a release of cuplyr, which can be older than the development version these pages describe. It carries its own binding and needs no `cuplyr_install()`. Install it into an active conda environment (for a new one, run `conda create -n cuplyr` and `conda activate cuplyr` first):
 
 ```bash
 conda install -c bbtheo -c rapidsai -c conda-forge -c nvidia r-cuplyr

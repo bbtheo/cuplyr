@@ -72,10 +72,11 @@ every installed file against the inventory written at install time.
 }
 \section{Which binding is used}{
 
-Attaching cuplyr (\code{library(cuplyr)}) loads the GPU binding; loading its
-namespace (\verb{cuplyr::} or \code{loadNamespace()}) does not, and loads no native
-code. After that the first call that needs the GPU (any verb, or \code{\link[=has_gpu]{has_gpu()}}
-unless \code{CUPLYR_DISABLE_GPU} is set) loads the GPU binding, the first of:
+Attaching cuplyr (\code{library(cuplyr)}) loads the GPU binding, unless
+\code{CUPLYR_DISABLE_GPU} is set. Loading only its namespace (\verb{cuplyr::},
+\code{loadNamespace()}) loads no native code; then the first call that needs the
+GPU (any verb, or \code{\link[=has_gpu]{has_gpu()}} unless \code{CUPLYR_DISABLE_GPU} is set) loads the
+GPU binding. The binding is the first of:
 \enumerate{
 \item the file named by the environment variable \code{CUPLYR_BINDING} (a missing
 file is an error naming it; there is no fallback),

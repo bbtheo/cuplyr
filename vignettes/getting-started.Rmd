@@ -262,18 +262,20 @@ C++ compiler and the CUDA compiler and headers (the conda packages `cuda-nvcc`
 and `cuda-cudart-dev` in the environment you build against, or a system CUDA
 toolkit).
 
-A binding is published only for a release of cuplyr. The development version
-from GitHub (`pak::pak("bbtheo/cuplyr")`) has none, so you build the binding
-from source against a RAPIDS environment; `vignette("installation")` has the
-commands. For a release, install the package, then download the GPU runtime
-once from R:
+`cuplyr_install()` downloads a binding only when one is published for your
+cuplyr and R; `cuplyr::cuplyr_backend_info()$binding_available` says whether
+one is. The development version from GitHub (`pak::pak("bbtheo/cuplyr")`)
+usually has none, so you build the binding from source against a RAPIDS
+environment; `vignette("installation")` has the commands. When a binding is
+published (a CRAN release, for example), install the package, then download
+the GPU runtime once from R:
 
 ```r
 install.packages("cuplyr")
 cuplyr::cuplyr_install()   # downloads about 435 MB, once
 ```
 
-The conda package `r-cuplyr` is a release that carries its own binding.
+The conda package `r-cuplyr` is a release of cuplyr that carries its own binding.
 
 Then check that the GPU works:
 

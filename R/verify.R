@@ -23,7 +23,7 @@
 #' @details
 #' This function runs five checks in sequence:
 #' \enumerate{
-#'   \item **Package load**: `library(cuplyr)` succeeds
+#'   \item **Package load**: the cuplyr namespace loads
 #'   \item **GPU binding**: the GPU binding loads (when it can't, the message
 #'     says what to do, such as running [cuplyr_install()])
 #'   \item **libcudf version**: the libcudf cuplyr was built against is

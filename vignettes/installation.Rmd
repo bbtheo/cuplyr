@@ -15,11 +15,11 @@ built on RAPIDS cuDF) that the package loads the first time you use the GPU.
 `cuplyr_install()` downloads the second, already built, so cuplyr itself
 compiles nothing.
 
-A binding is published only for a release of cuplyr (a CRAN release, or a
-GitHub release). The development version from GitHub has none, so for it you
-build the binding from source against a RAPIDS environment; the first part of
-"Install the package and the GPU runtime" shows how. The conda package carries
-its own binding.
+`cuplyr_install()` downloads a binding only when one is published for your
+cuplyr and R; "Install the package and the GPU runtime" shows how to tell. The
+development version from GitHub usually has none, so for it you build the
+binding from source against a RAPIDS environment; the first part of that
+section shows how. The conda package carries its own binding.
 
 ## Requirements
 
@@ -45,18 +45,23 @@ such as dplyr, when your repository has no binary packages of them.
 
 ## Install the package and the GPU runtime
 
-`cuplyr_install()` downloads a binding only for a version of cuplyr that has
-one published for your R version. After installing the package,
-`cuplyr_backend_info()$binding_available` says whether one is published for the
-cuplyr and R you have.
+`cuplyr_install()` downloads a binding only when one is published for your
+cuplyr and R. After installing the package,
+`cuplyr_backend_info()$binding_available` says whether one is. The development
+version from GitHub usually has none, so the commands below build it from
+source; when it is `TRUE`, `cuplyr_install()` downloads the binding instead
+(see "When a binding is published: download it").
 
 ### The development version: build the binding from source
 
-Create a conda (or mamba) environment with RAPIDS and the CUDA compiler, the set
-cuplyr is tested with:
+Create a conda (or mamba) environment with RAPIDS 26.10, the series cuplyr is
+tested with, and the CUDA compiler (the conda package `cuda-nvcc`) and CUDA
+headers (`cuda-cudart-dev`). The build also needs a C++ compiler and `make` on
+your system.
 
 ```bash
-conda create -y -p ~/cuplyr-rapids -c rapidsai -c conda-forge -c nvidia \
+conda create -y -p ~/cuplyr-rapids --no-channel-priority \
+  -c rapidsai -c conda-forge -c nvidia \
   libcudf=26.10 librmm=26.10 libkvikio=26.10 "cuda-version>=13,<14" \
   cuda-nvcc cuda-cudart-dev
 ```
@@ -71,10 +76,11 @@ cuplyr::cuplyr_install(source = TRUE, prefix = "~/cuplyr-rapids")
 
 "Building the binding from source" below has the details and the floors.
 
-### A release: download the binding
+### When a binding is published: download it
 
-For a version of cuplyr with a published binding, install the package and
-download the GPU runtime once:
+When a binding is published for your cuplyr and R (`binding_available` is
+`TRUE`; a CRAN release is the usual case), install the package and download the
+GPU runtime once:
 
 ```r
 install.packages("cuplyr")
@@ -85,8 +91,9 @@ cuplyr::cuplyr_install()
 for your R version, checks each file against the size and checksum cuplyr
 pins, and installs them. It asks for no confirmation before it downloads:
 calling it is the consent. The download is about 435 MB and takes a few
-minutes; it happens once per version of cuplyr and of R (its minor version, such as 4.5). Nothing is downloaded when the
-package is installed or loaded, and nothing is compiled.
+minutes; it happens once per version of cuplyr and of R (its minor version,
+such as 4.5). Nothing is downloaded when the package is installed or loaded,
+and nothing is compiled.
 
 The files go into your user cache directory, `tools::R_user_dir("cuplyr",
 "cache")`. The loader looks there in every session, not only when you install,
@@ -233,10 +240,10 @@ compiler and headers (it must contain `include/cudf/types.hpp`); it defaults to
 the active conda environment. A libcudf installed with pip is not a prefix
 the build can use (the NVIDIA libraries it needs live in other wheels): run
 `cuplyr_install()` for the downloaded runtime, or use a conda environment, at a
-path of only letters, digits and `. _ / + - @ ~`. The build needs a C++ compiler, `make`, and the CUDA compiler and headers, which
-come from the conda packages `cuda-nvcc` and `cuda-cudart-dev` in `prefix` or
-from a system CUDA toolkit. It takes
-several minutes, and downloads nothing. The finished binding is test-loaded in
+path of only letters, digits and `. _ / + - @ ~`. The build needs a C++
+compiler, `make`, and the CUDA compiler and headers, which come from the conda
+packages `cuda-nvcc` and `cuda-cudart-dev` in `prefix` or from a system CUDA
+toolkit. It takes several minutes, and downloads nothing. The finished binding is test-loaded in
 a separate R process and kept in the cache. It links to the libraries in
 `prefix`, which must stay where they are. A source build is loaded after a
 binding shipped in the package and before the downloaded runtime;

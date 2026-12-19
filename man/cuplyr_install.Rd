@@ -29,8 +29,8 @@ instead of downloading one. \code{FALSE} by default.}
 
 \item{prefix}{With \code{source = TRUE}, the directory holding the RAPIDS
 headers and libraries to build against (it must have
-\code{include/cudf/types.hpp}, and libcudf 26.02 or newer). \code{NULL} means the active conda environment,
-the environment variable \code{CONDA_PREFIX}. An error without \code{source = TRUE}.
+\code{include/cudf/types.hpp}, and libcudf 26.02 or newer). \code{NULL} means the
+active conda environment, the environment variable \code{CONDA_PREFIX}. An error without \code{source = TRUE}.
 A libcudf installed with pip is not a source-build prefix (use
 \code{cuplyr_install()} or a conda environment), and the path may hold only
 letters, digits and \verb{. _ / + - @ ~}.}
@@ -112,9 +112,9 @@ that doesn't exist, hides the prefix's toolkit. The call checks that they
 exist before compiling.
 
 A source build needs RAPIDS libcudf 26.02 or newer in \code{prefix} and a
-toolkit of CUDA 12.2 or newer (cuplyr is tested with RAPIDS 26.10). The call reads
-the version of the libcudf in \code{prefix} and stops before compiling when it is
-older than the build accepts.
+toolkit of CUDA 12.2 or newer (cuplyr is tested with RAPIDS 26.10). The call
+reads the version of the libcudf in \code{prefix} and stops before compiling when
+it is older than the build accepts.
 
 A libcudf installed with pip (a \code{libcudf} directory in a Python
 \code{site-packages}, or a virtual environment holding one) is not a source-build
