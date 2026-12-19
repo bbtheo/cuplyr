@@ -11,4 +11,9 @@ Built from \code{vctrs::vec_ptype_full()} on a zero-length prototype so labels
 (including the levels hash in \verb{<factor<4d52a>>}) match dplyr's exactly.
 \code{tz} is a POSIXct key's zone (\code{""} is local time, as vctrs labels it).
 }
+\details{
+The hash covers the levels as stored: \code{tbl_gpu()} converts them to UTF-8
+(R/tbl-gpu.R), so levels marked "unknown" or latin1 in the source factor
+hash differently from dplyr's label of the original column.
+}
 \keyword{internal}

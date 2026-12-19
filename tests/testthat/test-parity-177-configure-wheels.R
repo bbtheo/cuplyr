@@ -1,7 +1,8 @@
 # configure's opt-in wheel mode (#177): with CUPLYR_WHEEL_PREFIX set, src/ is
 # built against a prefix laid out by tools/binding/fetch-wheels --build from the
 # PyPI wheels (headers in <prefix>/include, libraries in <prefix>/lib), with the
-# CUDA runtime linked statically and nothing taken from a conda environment,
+# CUDA runtime linked dynamically (lib/libcudart.so.13, #313) and nothing taken
+# from a conda environment,
 # CUDF_HOME or CUDA_HOME. Without the variable configure behaves as before.
 #
 # configure runs against fake prefixes in a scratch copy of the package that
@@ -33,7 +34,7 @@ p177_fake_wheel_prefix <- function(root, version = c(26L, 10L, 2L), omit = chara
     "include/cuda_runtime_api.h",
     "lib/libcudf.so",
     "lib/librmm.so",
-    "lib/libcudart_static.a"
+    "lib/libcudart.so.13"
   )
   for (f in setdiff(files, omit)) p177_touch(file.path(root, f))
   if (!"include/cudf/version_config.hpp" %in% omit) {
@@ -137,7 +138,7 @@ test_that("CUPLYR_WHEEL_PREFIX builds against the wheel prefix and nothing else"
   expect_false(grepl(normalizePath(conda), res$makevars, fixed = TRUE), info = res$makevars)
 })
 
-test_that("wheel mode links libcudf from the prefix and the CUDA runtime statically", {
+test_that("wheel mode links libcudf and the CUDA runtime (libcudart.so.13) from the prefix", {
   p177_skip_if_no_configure()
   wheel <- p177_fake_wheel_prefix(withr::local_tempdir("wheel-prefix-"))
 
@@ -146,11 +147,12 @@ test_that("wheel mode links libcudf from the prefix and the CUDA runtime statica
   expect_equal(res$status, 0L, info = res$output)
   libs <- res$vars[["PKG_LIBS"]]
   expect_match(libs, "(^| )-lcudf( |$)", info = libs)
-  expect_match(libs, "cudart_static", fixed = TRUE, info = libs)
-  # No shared CUDA runtime and no driver library at link time: the static
-  # runtime finds libcuda.so.1 when it starts.
+  # The shared CUDA runtime of the prefix, by absolute path (NEEDED libcudart.so.13),
+  # no static one, and no driver library at link time: the runtime finds
+  # libcuda.so.1 when it starts.
+  expect_true(grepl(file.path(wheel, "lib", "libcudart.so.13"), libs, fixed = TRUE), info = libs)
+  expect_false(grepl("cudart_static", libs, fixed = TRUE), info = libs)
   expect_false(grepl("(^| )-lcudart( |$)", libs), info = libs)
-  expect_false(grepl("libcudart\\.so", libs), info = libs)
   expect_false(grepl("(^| )-lcuda( |$)", libs), info = libs)
 
   # Every -L and rpath directory is the prefix's lib/.
@@ -198,15 +200,15 @@ test_that("a relative CUPLYR_WHEEL_PREFIX becomes an absolute path", {
   expect_true(startsWith(res$vars[["CUDF_INCLUDE"]], "/"), info = res$vars[["CUDF_INCLUDE"]])
 })
 
-test_that("wheel mode names a missing static CUDA runtime and how to get it", {
+test_that("wheel mode names a missing libcudart.so.13 and how to get it", {
   p177_skip_if_no_configure()
   wheel <- p177_fake_wheel_prefix(withr::local_tempdir("wheel-prefix-"),
-                                  omit = "lib/libcudart_static.a")
+                                  omit = "lib/libcudart.so.13")
 
   res <- p177_run_configure(c(CUPLYR_WHEEL_PREFIX = wheel))
 
   expect_false(res$status == 0L, info = res$output)
-  expect_match(res$output, "libcudart_static.a", fixed = TRUE)
+  expect_match(res$output, "libcudart.so.13", fixed = TRUE)
   expect_match(res$output, "fetch-wheels", fixed = TRUE)
   expect_match(res$output, "--build", fixed = TRUE)
 })

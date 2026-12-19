@@ -791,8 +791,8 @@ bind_rows_gpu_run <- function(dots, .id, call) {
 #' \itemize{
 #'   \item Both factor (`DICTIONARY32`): union of both level sets (or a
 #'     no-op if identical) -- `vctrs::vec_c(factor, factor)`'s contract.
-#'     Two ordered factors with different levels have no common type
-#'     (`$ok = FALSE`).
+#'     A plain factor next to an ordered one has no common type (`$ok =
+#'     FALSE`), and two ordered factors need identical levels.
 #'   \item Exactly one factor, the other `STRING`: decodes to `STRING`
 #'     (dplyr's factor + character -> character contract). Exactly one
 #'     factor, the other anything else (numeric, timestamp, ...): a hard
@@ -804,7 +804,7 @@ bind_rows_gpu_run <- function(dots, .id, call) {
 #'     both in the timestamp ladder (`TIMESTAMP_DAYS < ... <
 #'     TIMESTAMP_NANOSECONDS`): promotes to the wider member. The timestamp
 #'     cast (Date <-> POSIXct, etc.) is native (`gpu_cast_column()`,
-#'     `src/ops_bind.cpp`, handles the TIMESTAMP_* targets), so this ladder
+#'     `inst/binding/src/ops_bind.cpp`, handles the TIMESTAMP_* targets), so this ladder
 #'     is native for both callers. As in vctrs, a `Date` outside
 #'     0000-01-01..9999-12-31 becomes `NA` in the `POSIXct`, with no warning.
 #'   \item Anything else (e.g. numeric vs. character, factor vs. numeric,
@@ -874,38 +874,22 @@ resolve_common_col_type <- function(tx, ty, fx = FALSE, fy = FALSE,
   list(ok = FALSE)
 }
 
-#' Friendly, `vctrs`-bracket-style type label for a `bind_rows()`
-#' incompatible-type error
+#' Type label for an incompatible-type error of `bind_rows()` or a set operation
 #'
-#' Mirrors real dplyr/vctrs' own `<double>`/`<character>`/`<date>`/
-#' `<datetime<UTC>>` labels (verified empirically: `bind_rows(data.frame(x =
-#' 1), data.frame(x = as.Date("2020-01-01")))` -> `` Can't combine `..1$x`
-#' <double> and `..2$x` <date>. ``). An ordered factor gets vctrs' exact label
-#' (`<ordered<4d52a>>`, built from its levels by `join_key_type_label()`,
-#' R/join.R). A plain factor's label stays `factor<...>`: existing tests pin
-#' that text, and `set_op_type_label()` (R/sets.R) does the same.
-#' @param lvls The factor's level vector (used for an ordered factor's label)
+#' The text vctrs and dplyr print: `vctrs::vec_ptype_full()` of a zero-length
+#' prototype (`<double>`, `<date>`, `<datetime<UTC>>`, `<factor<4d52a>>`,
+#' `<ordered<4d52a>>`, ...), built by `join_key_type_label()` (R/join.R). The
+#' hash of a factor label covers its level vector. A factor column's schema
+#' type is the logical `DICTIONARY32`; `is_factor` carries the caller's own
+#' factor test (the set operations test for a `factor_levels` entry,
+#' `set_op_is_factor()`), and `TRUE` selects the factor label.
+#' @param type The column's GPU type string
+#' @param is_factor Is the column a factor (`DICTIONARY32`)?
+#' @param lvls The factor's level vector
+#' @param tz The column's time zone (a POSIXct column)
 #' @keywords internal
-bind_rows_type_label <- function(type, is_factor = FALSE, lvls = NULL) {
-  if (isTRUE(is_factor)) {
-    if (isTRUE(attr(lvls, "ordered"))) {
-      return(join_key_type_label("DICTIONARY32", lvls))
-    }
-    return("factor<...>")
-  }
-  switch(type,
-    BOOL8 = "logical",
-    INT32 = "integer",
-    INT64 = "integer64",
-    FLOAT64 = "double",
-    STRING = "character",
-    TIMESTAMP_DAYS = "date",
-    TIMESTAMP_SECONDS = ,
-    TIMESTAMP_MILLISECONDS = ,
-    TIMESTAMP_MICROSECONDS = ,
-    TIMESTAMP_NANOSECONDS = "datetime<UTC>",
-    type
-  )
+column_type_label <- function(type, is_factor = FALSE, lvls = NULL, tz = "UTC") {
+  join_key_type_label(if (isTRUE(is_factor)) "DICTIONARY32" else type, lvls, tz)
 }
 
 #' Raise dplyr's own `bind_rows()` incompatible-type error
@@ -926,6 +910,10 @@ bind_rows_type_label <- function(type, is_factor = FALSE, lvls = NULL) {
 #' updates a "which table established this" tracker -- so the constant `1L`
 #' below isn't a simplification, it's the literal, verified rule.
 #'
+#' The message is raised with `use_cli_format = FALSE`: vctrs does not opt
+#' into cli formatting, so dplyr's one-line message is never wrapped at the
+#' console width, and R/zzz.R's opt-in for this namespace would wrap it.
+#'
 #' @param other_idx 1-based index (in the original bind_rows() dots) of the
 #'   table whose column conflicted with the running accumulated type
 #' @param col_name The conflicting column's name
@@ -933,20 +921,23 @@ bind_rows_type_label <- function(type, is_factor = FALSE, lvls = NULL) {
 #'   `other_idx`'s own type for this column
 #' @param is_factor1,is_factor2 Logical: is each side `DICTIONARY32`?
 #' @param lvls1,lvls2 Level vectors of a factor side (`NULL` otherwise)
+#' @param tz1,tz2 Time zones of a POSIXct side (the accumulated zone for side 1)
 #' @param call The user's call; the error has vctrs' classes
 #' @keywords internal
 abort_bind_rows_incompatible <- function(other_idx, col_name, type1, type2,
                                           is_factor1 = FALSE, is_factor2 = FALSE,
                                           lvls1 = NULL, lvls2 = NULL,
+                                          tz1 = "UTC", tz2 = "UTC",
                                           call = rlang::caller_env()) {
-  label1 <- bind_rows_type_label(type1, is_factor1, lvls1)
-  label2 <- bind_rows_type_label(type2, is_factor2, lvls2)
+  label1 <- column_type_label(type1, is_factor1, lvls1, tz1)
+  label2 <- column_type_label(type2, is_factor2, lvls2, tz2)
   rlang::abort(
     sprintf("Can't combine `..1$%s` <%s> and `..%d$%s` <%s>.",
             col_name, label1, other_idx, col_name, label2),
     class = c("vctrs_error_ptype2", "vctrs_error_incompatible_type",
               "vctrs_error_incompatible", "vctrs_error"),
-    call = call
+    call = call,
+    use_cli_format = FALSE
   )
 }
 
@@ -1010,7 +1001,8 @@ compute_unified_schema <- function(tables, positions = seq_along(tables),
         name_tz[nm] <- list(ty_tz)
         next
       }
-      name_tz[nm] <- list(tz_fold(name_tz[[nm]], ty_tz))
+      acc_tz <- name_tz[[nm]]  # the accumulated side's zone, for an error label
+      name_tz[nm] <- list(tz_fold(acc_tz, ty_tz))
 
       existing_type <- name_types[[nm]]
       existing_is_factor <- identical(existing_type, "DICTIONARY32")
@@ -1021,7 +1013,9 @@ compute_unified_schema <- function(tables, positions = seq_along(tables),
       if (!isTRUE(res$ok)) {
         abort_bind_rows_incompatible(positions[[t]], nm, existing_type, ty,
                                      existing_is_factor, is_factor,
-                                     existing_lvls, lvls, call = call)
+                                     existing_lvls, lvls,
+                                     tz1 = acc_tz %||% "UTC", tz2 = ty_tz %||% "UTC",
+                                     call = call)
       }
       name_types[[nm]] <- res$type
       name_factor_levels[[nm]] <- res$factor_levels

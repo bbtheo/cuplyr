@@ -147,7 +147,7 @@ install.packages("cuplyr")
 cuplyr::cuplyr_install()
 ```
 
-`cuplyr_install()` asks for no confirmation before it downloads about 435 MB into your user cache directory (`CUPLYR_CACHE_DIR` moves it, and `CUPLYR_BACKEND_MIRROR` points it at your own mirror). On R 4.3 and 4.4 it first offers to install digest if that is missing. Nothing is downloaded or compiled when the package is installed or loaded. Check the result from R:
+`cuplyr_install()` asks for no confirmation before it downloads about 435 MB into your user cache directory (`CUPLYR_CACHE_DIR` moves it, and `CUPLYR_BACKEND_MIRROR` points it at your own mirror). On R 4.3 and 4.4 it first offers to install digest if that is missing. Nothing is downloaded or compiled when the package is installed or loaded. The download includes RAPIDS and NVIDIA software, which stay under their own licences: the licence files are in `licenses/` in the runtime directory of the cache, and the binding's own notices are in `THIRD-PARTY-LICENSES.txt` in the binding's directory of the cache, beside its `lib/`. Check the result from R:
 
 ```r
 library(cuplyr)

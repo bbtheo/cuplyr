@@ -358,14 +358,14 @@ test_that("factor vs. character columns are GPU-native as of Phase 11 L2 (decode
 
 test_that("factor vs. numeric columns is a genuine incompatible-type error", {
   skip_if_no_gpu()
-  gx <- tbl_gpu(tibble::tibble(a = factor(c("a", "b"))))
-  gy <- tbl_gpu(tibble::tibble(a = 1:2))
+  x <- tibble::tibble(a = factor(c("a", "b")))
+  y <- tibble::tibble(a = 1:2)
 
-  expect_error(
-    dplyr::union(gx, gy),
-    "Incompatible types for column `a`: factor vs integer",
-    fixed = TRUE
-  )
+  # dplyr labels the factor `factor<hash>` (vctrs::vec_ptype_full(), #332)
+  oracle_err <- tryCatch(dplyr::union(x, y), error = identity)
+  gpu_err <- tryCatch(dplyr::union(tbl_gpu(x), tbl_gpu(y)), error = identity)
+  expect_match(conditionMessage(gpu_err), "Incompatible types for column `a`: factor<", fixed = TRUE)
+  expect_identical(conditionMessage(gpu_err), conditionMessage(oracle_err))
 })
 
 test_that("set ops are GPU-native and never trigger a fallback notification (happy path)", {

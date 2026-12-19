@@ -93,16 +93,18 @@ p251r_rmm_code <- function(map = "unique", guard = "unique", ns = "10_RMM_26_10"
     sprintf("int use_rmm_map(void) { return %s; }", use))
 }
 
+# Every binding needs libcudart.so.13 from the runtime (#313), so the library does,
+# and its directory holds one.
 p251r_elf <- function(name, ...) {
   d <- tempfile("p251r-elf-")
   dir.create(d)
-  p179_cc(file.path(d, paste0(name, ".so")), paste0(name, ".so"), code = p251r_rmm_code(...))
+  p179_cc(file.path(d, "libcudart.so.13"), "libcudart.so.13")
+  p179_cc(file.path(d, paste0(name, ".so")), paste0(name, ".so"), code = p251r_rmm_code(...),
+          needed = "libcudart.so.13", libdir = d)
 }
 
 p251r_check_elf <- function(lib) {
-  empty <- tempfile("p251r-empty-")
-  dir.create(empty)
-  p251r_run("check-elf", c("--max-glibc", "2.28", "--libs", empty, lib))
+  p251r_run("check-elf", c("--max-glibc", "2.28", "--libs", dirname(lib), lib))
 }
 
 p251r_dynsyms <- function(lib) {

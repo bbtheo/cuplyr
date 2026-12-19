@@ -20,16 +20,18 @@ For R 4.3, 4.4, 4.5 and 4.6 (one job each, `fail-fast` off) it runs in the
 3. downloads the wheels pinned in `inst/runtime/linux-x86_64.tsv` with
    cuplyr's own code (`R/runtime.R`), checking every size and sha256, and lays
    out a prefix from them;
-4. compiles `inst/binding/` against that prefix (CUDA runtime linked
-   statically), strips it, sets RPATH `$ORIGIN` and checks it with
+4. compiles `inst/binding/` against that prefix (the CUDA runtime linked
+   dynamically: `libcudart.so.13`), strips it, sets RPATH `$ORIGIN` and checks it with
    `tools/binding/check-elf`: no glibc symbol version above the runtime's
    `Minimum-glibc` (and no non-numbered one such as `GLIBC_ABI_DT_RELR`), no
    executable stack, only the libraries the runtime ships or the system
-   allowlist, never `libcudart.so`, and RMM's per-device resource map is a
+   allowlist, `libcudart.so.13` among them (a binding without it has a static
+   runtime in it), and RMM's per-device resource map is a
    GNU-unique symbol (`nm` type `u`), so that the binding and libcudf share one
    memory resource;
-5. packs a deterministic zip (`binding.dcf` with the build's provenance, and
-   `cuplyr.so`) and prints its `binding.tsv` row, which records the runtime id
+5. packs a deterministic zip (`binding.dcf` with the build's provenance,
+   `cuplyr.so`, and a `THIRD-PARTY-LICENSES.txt` that `pack-binding` writes from
+   `LICENSE.md`, `inst/COPYRIGHTS` and `tools/binding/licenses/`) and prints its `binding.tsv` row, which records the runtime id
    of the wheel lock the binding was built against (`runtime_id`, made by
    `tools/binding/runtime-id`; it names the runtime's directory in the user's
    cache too);
@@ -72,7 +74,12 @@ them and opens a pull request that adds the rows to
    (`inst/binding-source.sha256`) and the zips are built against the wheels
    the tagged commit locks, so the tagged commit must hold the same binding
    source and the same runtime lock as `main` does when the rows are merged;
-   the publish job stops otherwise.
+   the publish job stops otherwise. The sources of the zip's
+   `THIRD-PARTY-LICENSES.txt` (`LICENSE.md`, `inst/COPYRIGHTS`,
+   `tools/binding/licenses/`) are outside `inst/binding/`: a change to them
+   alone moves neither the source hash nor the rows' STALE check of step 6,
+   and the published zips keep the old notices. A fix to a notice reaches the
+   zips only through a binding release cut for it.
 2. Tag the commit and push the tag (a plain `git tag` from a clone of the
    repository; the workflow runs on the tag's commit):
 
@@ -260,7 +267,7 @@ git fetch origin
 If it prints BRANCH MOVED, stop here. The branch moves when the publish job runs
 again (it pushes the branch only after it has created the draft release, so the
 draft and its zips are new too), or when someone pushes to the bot's pull
-request, for instance a commit to start its checks (see the note on
+request (to start its checks, close and reopen it instead: see the note on
 `GITHUB_TOKEN` below). Either way the branch's tip is not what the release check
 read: run the release check again and start over with the commit it prints.
 Otherwise run the checks of step 6 on that commit:
@@ -281,44 +288,105 @@ git diff --quiet "$tag" origin/main -- :/inst/runtime/linux-x86_64.tsv :/inst/ru
 ```
 
 If the rows are stale or the lock changed, close the bot's pull request and cut
-a new release. Otherwise add the rows to `main`'s file, and look at what that
-changes:
+a new release. Otherwise add the rows to `main`'s file:
 
 ```sh
-git checkout -B feat/binding-rows-0.3.0 origin/main \
-  && tools/binding/merge-rows inst/runtime/binding.tsv "$release_rows"
+merged=
+if git checkout -B feat/binding-rows-0.3.0 origin/main \
+  && tools/binding/merge-rows inst/runtime/binding.tsv "$release_rows"; then
+  merged=yes
+  echo "rows merged"
+else
+  echo "MERGE FAILED: nothing was merged, do not commit"
+fi
 rm -f "$release_rows"
 # what the commit will change on main
-git diff origin/main -- :/inst/runtime/binding.tsv
+git diff --no-color --no-ext-diff origin/main -- :/inst/runtime/binding.tsv
 # what main changed in the file since the publish job cut the bot's branch from it
-git diff "$rows...origin/main" -- :/inst/runtime/binding.tsv
-# the file keeps those changes: no row main added since is dropped, and no row
-# it removed since comes back
-git diff "$rows...origin/main" -- :/inst/runtime/binding.tsv | awk '
-  NR == FNR { now[$0]; next }
-  /^(\+\+\+|---) / { next }
-  /^\+/ && !(substr($0, 2) in now) { print "UNDOES MAIN: drops " substr($0, 2); n++ }
-  /^-/ && (substr($0, 2) in now) { print "UNDOES MAIN: brings back " substr($0, 2); n++ }
-  END { if (!n) print "keeps what main changed" }' inst/runtime/binding.tsv -
+git diff --no-color --no-ext-diff "$rows...origin/main" -- :/inst/runtime/binding.tsv
+# main's commits to the file since the publish job, also ones that cancel out
+git log --oneline "$rows..origin/main" -- :/inst/runtime/binding.tsv
+# the merged file against main's: it drops no row main gained since the publish
+# job, brings back no row main removed since, and drops no row of a newer
+# release than this one, whenever main gained it (the last is read from main's
+# current file, the others from main's changes since the publish job)
+changes="$(mktemp)"; current="$(mktemp)"
+if [ -z "$merged" ]; then
+  echo "NOT CHECKED: the rows were not merged"
+elif git diff --no-color --no-ext-diff "$rows...origin/main" -- :/inst/runtime/binding.tsv > "$changes" \
+  && git show origin/main:inst/runtime/binding.tsv > "$current"; then
+  awk -F'\t' -v tag="$tag" '
+    # true when release t is a higher version than the release tag; a name this
+    # cannot read counts as higher, so that the row is flagged
+    function newer(t,    a, b, na, nb, i, x, y) {
+      if (t == tag) return 0
+      if (t !~ /^[A-Za-z0-9._+-]+$/) return 1
+      na = split(t, a, /[.-]/); nb = split(tag, b, /[.-]/)
+      for (i = 1; i <= na && i <= nb; i++) {
+        x = a[i]; y = b[i]
+        if (x == y) continue
+        if (x ~ /^[0-9]+$/ && y ~ /^[0-9]+$/) return ((x + 0) > (y + 0))
+        return ((x "") > (y ""))
+      }
+      return na > nb
+    }
+    function release(url,    t) {
+      t = url
+      if (!sub(/^.*\/releases\/download\//, "", t)) return ""
+      sub(/\/.*$/, "", t)
+      return t
+    }
+    function flag(what, row,    msg) {
+      msg = "UNDOES MAIN: " what " " row
+      if (!(msg in seen)) { seen[msg]; print msg; n++ }
+    }
+    # rows as merge-rows reads them: no trailing CR, no blank lines
+    { sub(/\r$/, "") }
+    FILENAME == ARGV[1] { if ($0 != "") merged[$0]; next }
+    FILENAME == ARGV[2] {
+      if ($0 ~ /^(\+\+\+|---) / || length($0) < 2) next
+      row = substr($0, 2)
+      if ($0 ~ /^\+/ && !(row in merged)) flag("drops", row)
+      if ($0 ~ /^-/ && (row in merged)) flag("brings back", row)
+      next
+    }
+    FNR > 1 && $0 != "" && !($0 in merged) && newer(release($7)) { flag("drops", $0) }
+    END { if (!n) print "keeps what main changed" }' inst/runtime/binding.tsv "$changes" "$current"
+else
+  echo "NOT CHECKED: git could not read main's file"
+fi
+rm -f "$changes" "$current"
 ```
+
+If it prints MERGE FAILED, `merge-rows` found something wrong in `main`'s file
+or in the rows (it prints what) and left the file as it was, or the checkout
+of the branch failed: the first diff is empty for that reason too (the second
+diff and the log still show what `main` changed after the publish job), and
+the last command prints NOT CHECKED. Do not close the bot's pull request on
+that account: fix the file on `main` first, then start again from the top.
+Otherwise the commands show what the merge changes and what `main` did to the
+file after the publish job cut the bot's branch from it.
 
 The first diff adds the release's rows, and removes only the rows that
 `merge-rows` drops: a row of another binding source, a row of the release's
 platform with another runtime id (with the checks above passed, neither
 describes a binding an install of `main` would select), and a row of the
 release's platform and R minor version, which the release's row replaces. The
-second diff shows what `main` changed in the file after the publish job cut the
-bot's branch from it, usually nothing: a row `main` gained since (another
-platform's row for the same source, say) with a `+`, one it removed with a `-`.
-The last command prints UNDOES MAIN if the merge would drop a row `main` gained
-since or bring back one it removed; then stop. The usual cause is a `+` row of
-the second diff for the release's platform and one of its R minor versions: a
-newer release has landed (say, `binding-0.3.1` built from the same source), and
-the release's row would replace it. Close the bot's pull request. When the last
-command prints "keeps what main changed", nothing `main` changed in the file
-after the publish job ran is undone. If the first diff shows nothing, `main`
-holds the rows already: close the bot's pull request. If `merge-rows` fails, it
-leaves the file as it was; fix the file on `main` first. Otherwise commit:
+second diff and the log show what `main` changed in the file after the
+publish job cut the bot's branch from it, usually nothing: a row `main` gained
+since (another platform's row for the same source, say) with a `+`, one it
+removed with a `-`. The last command prints UNDOES MAIN for a row `main`
+gained since that the merge would drop, for a row `main` removed since that it
+would bring back, and for every row of a newer release (a higher tag than the
+release's, or one whose tag it cannot read) that it would drop, wherever the
+row came from, also when `main` already held it before the publish job cut
+its branch; then stop. The usual cause is a `binding-0.3.1` row for the
+release's platform and one of its R minor versions, which the release's row
+would replace. Close the bot's pull request. Only "keeps what main changed",
+printed after "rows merged", means the merge undoes nothing `main` changed and
+drops nothing newer than this release; NOT CHECKED means the check did not run.
+If the first diff shows nothing, `main` holds the rows already: close the bot's
+pull request. Otherwise commit:
 
 ```sh
 git add inst/runtime/binding.tsv
@@ -382,7 +450,9 @@ Actions policy (GitHub-owned and verified creators, plus the ones listed in
 
 **A pull request opened by `GITHUB_TOKEN` starts no workflows**, a GitHub
 rule against workflow loops. The lockfile pull request therefore shows no
-checks until you close and reopen it or push a commit to it.
+checks until you close and reopen it. Starting them with a new commit on its
+branch would move the branch the release check read, and the gating procedure
+above would then need a new release check.
 
 ## Trying it before a real release
 

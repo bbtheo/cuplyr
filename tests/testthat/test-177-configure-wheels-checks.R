@@ -26,7 +26,7 @@ cw_touch <- function(path) {
 cw_fake_wheel_prefix <- function(root, omit = character()) {
   files <- c("include/cudf/types.hpp", "include/rmm/rmm.hpp",
              "include/rapids/cuda/stream_ref", "include/cuda_runtime_api.h",
-             "lib/libcudf.so", "lib/librmm.so", "lib/libcudart_static.a")
+             "lib/libcudf.so", "lib/librmm.so", "lib/libcudart.so.13")
   for (f in setdiff(files, omit)) cw_touch(file.path(root, f))
   writeLines(c("#define CUDF_VERSION_MAJOR 26", "#define CUDF_VERSION_MINOR 10",
                "#define CUDF_VERSION_PATCH 2"),
@@ -125,7 +125,7 @@ test_that("a PKG_LIBS line wheel mode cannot rewrite fails the run and leaves no
   res <- cw_run(pkg, wheel)
 
   expect_false(res$status == 0L, info = res$output)
-  expect_match(res$output, "static CUDA runtime", fixed = TRUE)
+  expect_match(res$output, "shared CUDA runtime (libcudart.so.13)", fixed = TRUE)
   expect_false(res$has_makevars)
 })
 

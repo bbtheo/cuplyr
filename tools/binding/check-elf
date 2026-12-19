@@ -11,8 +11,9 @@
 #            LD_LIBRARY_PATH must not be able to swap one)
 #   NEEDED   every entry is a file in DIR (the wheel prefix's lib/), or on the
 #            system allowlist of R/runtime.R (cuplyr_system_allowlist) plus
-#            libR.so; libcudart.so* is never allowed (the CUDA runtime is linked
-#            statically)
+#            libR.so; and one of them must be a libcudart.so.N in DIR (the CUDA
+#            runtime is linked dynamically and comes from its wheel; a FILE
+#            without it has a static runtime in it, or none)
 #   stack    PT_GNU_STACK must not ask for an executable stack (glibc 2.41 and
 #            newer refuse to load such a library)
 #   RMM map  RMM's per-device resource map (a static local of
@@ -86,15 +87,16 @@ if [ "$rpath" != '$ORIGIN' ] || grep -q '(RUNPATH)' <<<"$dyn"; then
     problems+=("has RPATH '${rpath:-<none>}' and RUNPATH '${runpath:-<none>}'; expected RPATH \$ORIGIN and no RUNPATH")
 fi
 
+cudart_seen=0
 while IFS= read -r dep; do
     [ -n "$dep" ] || continue
-    case "$dep" in
-        libcudart.so*) problems+=("needs $dep; the CUDA runtime must be linked statically"); continue ;;
-    esac
+    case "$dep" in libcudart.so.*) cudart_seen=1 ;; esac
     [ -e "$libs/$dep" ] && continue
     case "$allow" in *" $dep "*) continue ;; esac
     problems+=("needs $dep, which is neither in $libs nor an allowed system library")
 done < <(sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p' <<<"$dyn")
+[ "$cudart_seen" = 1 ] \
+    || problems+=("needs no libcudart.so.N; the CUDA runtime must be linked dynamically (libcudart.so.13 from the nvidia-cuda-runtime wheel), not statically")
 
 # a library that asks for an executable stack (RWE) is refused by glibc 2.41 on
 stack="$(readelf -l -W "$file" | sed -n -E 's/^ *GNU_STACK( +0x[0-9a-f]+){5} +([RWE ]*[RWE]) +0x[0-9a-f]+ *$/\2/p')"

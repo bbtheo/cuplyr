@@ -24,9 +24,10 @@ while [ $# -gt 0 ]; do
 done
 
 # role|component|package|version|members (comma-separated paths inside the wheel)
-# Runtime members are exactly the library closure of libcudf (libnvcomp_cpu,
-# libcudart.so, libcuda and libcufile are deliberately left out). The build
-# rows are only needed to compile the binding; headers come in whole.
+# Runtime members are exactly the library closure of libcudf plus the shared
+# CUDA runtime (libcudart.so.13) that the binding links dynamically (libnvcomp_cpu,
+# libcuda and libcufile are deliberately left out: the driver and cuFile are never
+# bundled). The build row is only needed to compile the binding; headers come in whole.
 PINS='
 runtime|libcudf|libcudf-cu13|26.10.2|libcudf/lib64/libcudf.so
 runtime|librmm|librmm-cu13|26.10.0|librmm/lib64/librmm.so
@@ -35,7 +36,7 @@ runtime|rapids-logger|rapids-logger|0.3.0|rapids_logger/lib64/librapids_logger.s
 runtime|nvcomp|nvidia-libnvcomp-cu13|5.3.0.16|nvidia/libnvcomp/lib64/libnvcomp.so.5
 runtime|nvrtc|nvidia-cuda-nvrtc|13.3.33|nvidia/cu13/lib/libnvrtc.so.13,nvidia/cu13/lib/libnvrtc-builtins.so.13.3
 runtime|nvjitlink|nvidia-nvjitlink|13.3.33|nvidia/cu13/lib/libnvJitLink.so.13
-build|cuda-runtime|nvidia-cuda-runtime|13.3.29|nvidia/cu13/lib/libcudart_static.a
+runtime|cuda-runtime|nvidia-cuda-runtime|13.3.29|nvidia/cu13/lib/libcudart.so.13
 build|cuda-crt|nvidia-cuda-crt|13.3.73|nvidia/cu13/include/crt/host_config.h
 tool|patchelf|patchelf|0.17.2.4|patchelf-0.17.2.4.data/scripts/patchelf
 '
