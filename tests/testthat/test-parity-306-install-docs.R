@@ -139,6 +139,35 @@ test_that("the README shows the development-version route as its first install c
   expect_true(any(grepl("cuplyr_install()", after, fixed = TRUE)))
 })
 
+test_that("the installation vignette shows the source-build route before the download route", {
+  skip_if_no_source_tree()
+  for (f in c("installation.Rmd.orig", "installation.Rmd")) {
+    sec <- p306_section(p306_read("vignettes", f), "## Install the package and the GPU runtime")
+    expect_false(is.null(sec), info = f)
+    dev <- grep("pak::pak(\"bbtheo/cuplyr\")", sec, fixed = TRUE)
+    src <- grep("cuplyr_install(source = TRUE, prefix =", sec, fixed = TRUE)
+    rel <- grep("install.packages(\"cuplyr\")", sec, fixed = TRUE)
+    expect_true(length(dev) >= 1L && length(src) >= 1L && length(rel) >= 1L, info = f)
+    if (length(dev) && length(src) && length(rel)) {
+      expect_lt(dev[[1]], rel[[1]])
+      expect_lt(src[[1]], rel[[1]])
+    }
+  }
+})
+
+test_that("the getting-started vignette shows the development-version commands before the CRAN one", {
+  skip_if_no_source_tree()
+  for (f in c("getting-started.Rmd.orig", "getting-started.Rmd")) {
+    sec <- p306_section(p306_read("vignettes", f), "## Installation")
+    expect_false(is.null(sec), info = f)
+    code <- unlist(p306_code_blocks(sec))
+    dev <- grep("pak::pak(\"bbtheo/cuplyr\")", code, fixed = TRUE)
+    rel <- grep("install.packages(\"cuplyr\")", code, fixed = TRUE)
+    expect_true(length(dev) >= 1L, info = paste(f, "has the pak command in a code block"))
+    if (length(dev) && length(rel)) expect_lt(dev[[1]], rel[[1]])
+  }
+})
+
 # The source-build-first order is for the time before the first CRAN release.
 # .github/RELEASING.md ("When cuplyr 0.3.0 is on CRAN") finds what to reword
 # then with `git grep -ni "until cuplyr 0.3.0"`, so each install page marks the
@@ -160,8 +189,10 @@ test_that("every section the install docs point to with see \"...\" exists", {
     lines <- do.call(p306_read, as.list(f))
     headings <- tolower(trimws(sub("^#+\\s*", "", grep("^#{1,6}\\s", lines, value = TRUE))))
     txt <- paste(lines, collapse = " ")
-    refs <- regmatches(txt, gregexpr("[Ss]ee \"[^\"]+\"", txt))[[1]]
-    refs <- tolower(sub("^[Ss]ee \"([^\"]+)\"$", "\\1", refs))
+    # `see "X"`, `under "X"`, and `"X" below|above|shows`
+    before <- regmatches(txt, gregexpr("\\b([Ss]ee|under) \"[^\"]+\"", txt))[[1]]
+    after <- regmatches(txt, gregexpr("\"[^\"]+\" (below|above|shows)\\b", txt))[[1]]
+    refs <- tolower(c(sub("^\\S+ \"([^\"]+)\"$", "\\1", before), sub("^\"([^\"]+)\" \\S+$", "\\1", after)))
     for (r in refs) {
       expect_true(r %in% headings, label = paste0(paste(f, collapse = "/"), ': see "', r, '" is a heading'))
     }
