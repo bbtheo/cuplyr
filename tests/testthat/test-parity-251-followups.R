@@ -6,8 +6,9 @@
 #     checked;
 #   - the commands of RELEASING.md's "Gating the lockfile pull request", run
 #     against a local origin: main unchanged, main changed binding.tsv after the
-#     publish job (another platform's row, a newer release's row, a row removed),
-#     stale rows, a changed lock (also from a subdirectory), a moved branch.
+#     publish job (another platform's row, a newer release's row, a row removed,
+#     a blank line and a CRLF row), stale rows, a changed lock (also from a
+#     subdirectory), a moved branch.
 
 p251f_runtime_check <- function() {
   path <- file.path(testthat::test_path("..", ".."), "tools", "runtime-check")
@@ -402,4 +403,23 @@ test_that("the gating check flags a row main removed after the publish job that 
   expect_true("branch unchanged" %in% res$merge, info = p251f_info(res))
   expect_true(paste0("UNDOES MAIN: brings back ", mine[[1L]]) %in% res$merge, info = p251f_info(res))
   expect_false(p251f_keeps %in% res$merge)
+})
+
+test_that("the gating check reads main's file as merge-rows does: a blank line and a CRLF row are not rows it drops", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  mac <- p251f_row("macos-arm64", "4.4", tag = "binding-0.3.0-macos", rid = "fedcba9876543210")
+  o <- p251f_origin()
+  # after the publish job, main gains a blank line and another platform's row
+  # with a CRLF line ending; merge-rows skips the one and keeps the other
+  p251f_on_main(o, sprintf("printf '\\n%%s\\r\\n' %s >> inst/runtime/binding.tsv", shQuote(mac)))
+  # (readLines() takes CRLF for a line end: count the CRs in the bytes)
+  crlf <- p251f_bash(paste0("git --git-dir=", shQuote(o$origin),
+                            " show main:inst/runtime/binding.tsv | grep -c $'\\r$'"), o$base)
+  expect_identical(crlf$out, "1")
+  res <- p251f_gate(o)
+  expect_true(all(c("rows merged", p251f_keeps) %in% res$merge), info = p251f_info(res))
+  expect_false(any(startsWith(res$merge, "UNDOES MAIN")), info = p251f_info(res))
+  expect_identical(res$commit$status, 0L, info = p251f_info(res))
+  expect_identical(p251f_lock_of(o, "feat/binding-rows-0.3.0"),
+                   c(p251f_header, p251f_row("linux-x86_64", c("4.4", "4.5")), mac))
 })

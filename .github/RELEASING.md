@@ -335,14 +335,17 @@ elif git diff --no-color --no-ext-diff "$rows...origin/main" -- :/inst/runtime/b
       msg = "UNDOES MAIN: " what " " row
       if (!(msg in seen)) { seen[msg]; print msg; n++ }
     }
-    FILENAME == ARGV[1] { merged[$0]; next }
+    # rows as merge-rows reads them: no trailing CR, no blank lines
+    { sub(/\r$/, "") }
+    FILENAME == ARGV[1] { if ($0 != "") merged[$0]; next }
     FILENAME == ARGV[2] {
-      if ($0 ~ /^(\+\+\+|---) /) next
-      if ($0 ~ /^\+/ && !(substr($0, 2) in merged)) flag("drops", substr($0, 2))
-      if ($0 ~ /^-/ && (substr($0, 2) in merged)) flag("brings back", substr($0, 2))
+      if ($0 ~ /^(\+\+\+|---) / || length($0) < 2) next
+      row = substr($0, 2)
+      if ($0 ~ /^\+/ && !(row in merged)) flag("drops", row)
+      if ($0 ~ /^-/ && (row in merged)) flag("brings back", row)
       next
     }
-    FNR > 1 && !($0 in merged) && newer(release($7)) { flag("drops", $0) }
+    FNR > 1 && $0 != "" && !($0 in merged) && newer(release($7)) { flag("drops", $0) }
     END { if (!n) print "keeps what main changed" }' inst/runtime/binding.tsv "$changes" "$current"
 else
   echo "NOT CHECKED: git could not read main's file"
@@ -352,9 +355,10 @@ rm -f "$changes" "$current"
 
 If it prints MERGE FAILED, `merge-rows` found something wrong in `main`'s file
 or in the rows (it prints what) and left the file as it was, or the checkout
-of the branch failed, so the diffs show nothing for that reason too and the
-last command prints NOT CHECKED. Do not close the bot's pull request on that
-account: fix the file on `main` first, then start again from the top.
+of the branch failed: the first diff is empty for that reason too (the second
+diff and the log still show what `main` changed after the publish job), and
+the last command prints NOT CHECKED. Do not close the bot's pull request on
+that account: fix the file on `main` first, then start again from the top.
 Otherwise the commands show what the merge changes and what `main` did to the
 file after the publish job cut the bot's branch from it.
 
