@@ -154,35 +154,61 @@ read_sorted0_exclude <- function(path) {
   stats::setNames(reason, file)
 }
 
-# Whether the test file at `path` calls expect_same_as_dplyr() or its lazy twin,
-# found in the parse data: the name as a function call, or as a bare symbol
+# The names that reach the oracle in the test directory `dir`:
+# expect_same_as_dplyr(), its lazy twin and oracle_expect_exact() (the exact
+# comparison every oracle helper ends in), plus every top-level
+# `name <- function(...)` (or `name = function(...)`) in a helper-*.R of `dir`
+# whose definition uses a name already in the set, repeated until nothing more
+# is added (a wrapper of a wrapper counts). A helper that does not parse adds
+# nothing (testthat fails to load it anyway).
+oracle_names <- function(dir) {
+  known <- c("expect_same_as_dplyr", "expect_same_as_dplyr_lazy", "oracle_expect_exact")
+  uses <- list()
+  for (h in sort_bytes(list.files(dir, pattern = "^helper-.*\\.R$", full.names = TRUE))) {
+    exprs <- tryCatch(parse(h, keep.source = FALSE), error = function(e) expression())
+    for (e in exprs) {
+      if (is.call(e) && (identical(e[[1L]], as.name("<-")) || identical(e[[1L]], as.name("="))) &&
+          is.name(e[[2L]]) && is.call(e[[3L]]) && identical(e[[3L]][[1L]], as.name("function"))) {
+        nm <- as.character(e[[2L]])
+        uses[[nm]] <- unique(c(uses[[nm]], all.names(e[[3L]])))
+      }
+    }
+  }
+  repeat {
+    more <- setdiff(names(uses)[vapply(uses, function(u) any(u %in% known), NA)], known)
+    if (length(more) == 0L) break
+    known <- c(known, sort_bytes(more))
+  }
+  known
+}
+
+# Whether the test file at `path` uses one of `oracle` (oracle_names()) in its
+# code: as a call, backquoted or not, or as a bare name
 # (`run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr`), so
-# the call may sit anywhere in the code, but a mention in a comment or in a
+# the use may sit anywhere in the code, but a mention in a comment or in a
 # string is not one. A file that does not parse counts as a yes: it stays
 # selected, so its parse error shows up in the zero run too.
-calls_oracle <- function(path) {
-  pd <- tryCatch(utils::getParseData(parse(path, keep.source = TRUE)),
-                 error = function(e) TRUE)
-  if (isTRUE(pd)) return(TRUE)
-  !is.null(pd) &&
-    any(pd$token %in% c("SYMBOL_FUNCTION_CALL", "SYMBOL") &
-          pd$text %in% c("expect_same_as_dplyr", "expect_same_as_dplyr_lazy"))
+calls_oracle <- function(path, oracle) {
+  exprs <- tryCatch(parse(path, keep.source = FALSE), error = function(e) NULL)
+  if (is.null(exprs)) return(TRUE)
+  any(all.names(exprs) %in% oracle)
 }
 
 # The files that run a second time with every sorted-route threshold at 0
-# (#317): among `files` those that call expect_same_as_dplyr() or its lazy twin
-# (calls_oracle(): real code, wherever it sits), plus the fuzzer's file
-# test-fuzz-dplyr.R when it is there; minus the serial-listed files (they time
-# or measure memory, which can't share the machine with the shards) and the
-# declared exclusions (`exclude`, names or a named vector). In byte order of
-# the name. Reads the files in `dir`.
+# (#317): among `files` those that use the oracle directly or through a helper
+# (calls_oracle() with the names of oracle_names(dir): real code, wherever it
+# sits), plus the fuzzer's file test-fuzz-dplyr.R when it is there; minus the
+# serial-listed files (they time or measure memory, which can't share the
+# machine with the shards) and the declared exclusions (`exclude`, names or a
+# named vector). In byte order of the name. Reads the files in `dir`.
 sorted0_files <- function(dir, files, serial, exclude) {
   files <- unique(as.character(files))
-  oracle <- vapply(files, function(f) {
+  oracle <- oracle_names(dir)
+  uses <- vapply(files, function(f) {
     path <- file.path(dir, f)
-    file.exists(path) && calls_oracle(path)
+    file.exists(path) && calls_oracle(path, oracle)
   }, NA)
-  pick <- files[oracle | files == "test-fuzz-dplyr.R"]
+  pick <- files[uses | files == "test-fuzz-dplyr.R"]
   pick <- setdiff(pick, c(as.character(serial), if (is.null(names(exclude))) as.character(exclude) else names(exclude)))
   sort_bytes(pick)
 }

@@ -31,11 +31,12 @@
 # --record-durations writes `file<TAB>seconds` for every file that ran:
 # refresh tools/test-durations.tsv from a `--shards 1` run.
 #
-# The zero shard (#317): the files that compare with dplyr
-# (expect_same_as_dplyr()/_lazy()) and the fuzzer's file also run with every
-# sorted fast path's row threshold at 0, minus the serial-listed files and the
-# declared exclusions (--sorted0-exclude, default tools/test-sorted0-exclude.txt;
-# `file  # reason`). A sharded suite runs them in one more child, labelled
+# The zero shard (#317): the files that compare with dplyr, directly or through
+# a helper (expect_same_as_dplyr()/_lazy(), oracle_expect_exact(), or a
+# function in a helper-*.R that reaches one of them, e.g. f124_check()) and the
+# fuzzer's file also run with every sorted fast path's row threshold at 0,
+# minus the serial-listed files and the declared exclusions (--sorted0-exclude,
+# default tools/test-sorted0-exclude.txt; `file  # reason`). A sharded suite runs them in one more child, labelled
 # "sorted0", beside the parallel shards, with the option cuplyr.sorted_min_rows
 # set to 0 before the package loads and kept; its rows and durations carry the
 # file name with "@sorted0" appended. --shards 1 runs the selection too, in the

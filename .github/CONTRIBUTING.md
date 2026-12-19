@@ -197,8 +197,10 @@ the background.
   shard that skips for lack of GPU memory (`skip_if_insufficient_gpu_memory()`)
   is reported as an error, because the card is fuller next to other shards:
   move that file to the serial list or free the GPU.
-- The files that compare with dplyr (`expect_same_as_dplyr()` and its lazy
-  twin) and the fuzzer's file also run a second time in one more process,
+- The files that compare with dplyr, directly or through a helper
+  (`expect_same_as_dplyr()`, its lazy twin, `oracle_expect_exact()`, or a
+  function in a `helper-*.R` that calls one of them, such as `f124_check()`),
+  and the fuzzer's file also run a second time in one more process,
   the `sorted0` shard, with the row threshold of every sorted fast path at 0
   (the internal option `cuplyr.sorted_min_rows`, or the environment variable
   `CUPLYR_SORTED_MIN_ROWS`, read once when the GPU binding loads). The routes

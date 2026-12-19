@@ -3,13 +3,15 @@
 # `tools/test-file --sorted0`). One `file  # reason` per line; '#' starts the
 # reason, and an entry without one is an error.
 #
-# By default every file that compares with dplyr (expect_same_as_dplyr() or
-# its lazy twin) and test-fuzz-dplyr.R run again at 0, so the routes' answers
-# are checked at the sizes the tests use. A file belongs here only when it
-# legitimately differs at threshold 0: it asserts that a route did NOT run, it
-# asserts the default thresholds, or it measures time or memory (those go on
-# tools/test-serial.txt when they cannot share the machine). Never use this list
-# to hide a wrong result: a test that fails at 0 has found a bug in a route,
-# which gets a reproduction and a fix (or a report).
+# By default every file that compares with dplyr, directly or through a helper
+# (expect_same_as_dplyr(), its lazy twin, oracle_expect_exact() or a helper-*.R
+# function that calls one of them), and test-fuzz-dplyr.R run again at 0, so
+# the routes' answers are checked at the sizes the tests use. A file belongs
+# here only when it legitimately differs at threshold 0: it asserts that a
+# route did NOT run, it asserts the default thresholds, or it measures time or
+# memory (those go on tools/test-serial.txt when they cannot share the
+# machine). Never use this list to hide a wrong result: a test that fails at 0
+# has found a bug in a route, which gets a reproduction and a fix (or a
+# report).
 
 test-parity-16-sorted-arrange-window.R   # two tests assert the built-in default thresholds (above 1000 rows; a table below them never runs a check), which are false by construction with every threshold at 0; the large-table test runs at the defaults and would pass at 0, but the other tests set the thresholds themselves, so a second run adds nothing

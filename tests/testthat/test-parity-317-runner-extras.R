@@ -5,9 +5,11 @@
 #    use of expect_same_as_dplyr() / expect_same_as_dplyr_lazy() (a call, or the
 #    name as a value), not for a comment or a string that names it; a file that
 #    does not parse stays selected so the parse error shows in the zero run.
+#    (Uses through a helper: test-parity-317-sorted0-helpers.R.)
 #  - A zero-threshold run ends with one "sorted0 route hits: ..." line, the
 #    routes' gpu_sorted_hits() summed over the files it ran, in every way to run
-#    the zero shard (a sharded suite, --shards 1, file --sorted0).
+#    the zero shard (a sharded suite, --shards 1, file --sorted0); in --shards 1
+#    the hits that files take at the defaults in the same process do not count.
 #  - A child that dies in the zero run fails the run: the run still ends with a
 #    RESULT line, the file is an error row with the "@sorted0" suffix, and the
 #    exit status is not 0.
@@ -70,6 +72,7 @@ test_that("#317: sorted0_files() selects a file for a real use of the oracle, no
   w("value", c('run <- if (TRUE) expect_same_as_dplyr_lazy else expect_same_as_dplyr',
                'test_that("a", { run(data.frame(x = 1), function(d) d) })'))
   w("pkg", 'test_that("a", { cuplyr:::expect_same_as_dplyr(data.frame(x = 1), identity) })')
+  w("backquoted", 'test_that("a", { `expect_same_as_dplyr`(data.frame(x = 1), identity) })')
   # a file that does not parse stays selected, whether or not it names the oracle
   w("broken", c('test_that("a", {', '  expect_true(TRUE'))
   w("broken-plain", 'x <- (')
@@ -84,7 +87,7 @@ test_that("#317: sorted0_files() selects a file for a real use of the oracle, no
   w("only-comments", c("# nothing", "# here"))
   files <- lib$sort_bytes(list.files(dir, pattern = "^test-.*\\.R$"))
   got <- lib$sorted0_files(dir, files, serial = character(), exclude = character())
-  expect_identical(got, paste0("test-", c("broken-plain", "broken", "call", "dead", "lazy", "pkg", "value"), ".R") |>
+  expect_identical(got, paste0("test-", c("backquoted", "broken-plain", "broken", "call", "dead", "lazy", "pkg", "value"), ".R") |>
                      lib$sort_bytes())
   # the serial list and the exclusions still apply
   got2 <- lib$sorted0_files(dir, files, serial = "test-call.R", exclude = c("test-dead.R" = "why"))
@@ -92,18 +95,12 @@ test_that("#317: sorted0_files() selects a file for a real use of the oracle, no
   expect_true("test-broken.R" %in% got2)
 })
 
-test_that("#317: the selection of the real test directory leaves out files that only mention the oracle", {
+test_that("#317: the selection of the real test directory takes the files that use the oracle", {
   p317r_skip(gpu = FALSE)
   lib <- p317r_lib()
   dir <- file.path(p317r_root(), "tests", "testthat")
   files <- lib$sort_bytes(list.files(dir, pattern = "^test-.*\\.R$"))
   got <- lib$sorted0_files(dir, files, serial = character(), exclude = character())
-  # these name the oracle in comments or strings only
-  for (f in c("test-dplyr-pull.R", "test-dplyr-rolling.R", "test-dplyr-slice-sample.R",
-              "test-parity-317-sorted-zero-shard.R")) {
-    if (f %in% files) expect_false(f %in% got, info = f)
-  }
-  # and these use it
   for (f in c("test-dplyr-count.R", "test-dplyr-window-mutate.R", "test-fuzz-dplyr.R",
               "test-parity-317-sorted-cases.R")) {
     if (f %in% files) expect_true(f %in% got, info = f)
@@ -132,7 +129,11 @@ test_that("#317: sorted0_hits_line() sums the routes over the files and says whe
 
 # A fixture file that runs one route (arrange on rows already in order: one
 # "arrange" hit when the threshold is 0, none at the defaults, 10 rows) and
-# names the oracle so the zero shard selects it.
+# names the oracle so the zero shard selects it. test-self0.R does not name the
+# oracle (it never runs at 0 by the runner's hand) but sets the thresholds to 0
+# itself and takes the same route once: the zero line must not count it, which
+# is what tells the zero phase's own hits from the process's totals in a
+# --shards 1 run (totals would say arrange=2).
 p317r_hits_fixture <- function(base) {
   fix <- file.path(base, "tests")
   dir.create(fix)
@@ -144,6 +145,16 @@ p317r_hits_fixture <- function(base) {
     '})',
     'if (FALSE) expect_same_as_dplyr(data.frame(x = 1), function(d) d)'
   ), file.path(fix, "test-route.R"))
+  writeLines(c(
+    'test_that("a route taken at thresholds the file sets itself", {',
+    '  old <- cuplyr:::gpu_sorted_min_rows(0L)',
+    '  withr::defer(cuplyr:::gpu_sorted_min_rows(old))',
+    '  before <- cuplyr:::gpu_sorted_hits()[["arrange"]]',
+    '  g <- cuplyr::tbl_gpu(data.frame(x = 1:10), lazy = FALSE)',
+    '  r <- dplyr::collect(dplyr::arrange(g, x))',
+    '  expect_equal(cuplyr:::gpu_sorted_hits()[["arrange"]] - before, 1)',
+    '})'
+  ), file.path(fix, "test-self0.R"))
   writeLines('test_that("plain", { expect_true(TRUE) })', file.path(fix, "test-plain.R"))
   writeLines(character(), file.path(base, "serial.txt"))
   writeLines(character(), file.path(base, "exclude.txt"))
@@ -168,10 +179,15 @@ test_that("#317: every way to run the zero shard ends with its route totals", {
   expect_identical(r$status, 0L, info = paste(r$output, collapse = "\n"))
   expect_identical(p317r_hits_lines(r$output), want, info = paste(r$output, collapse = "\n"))
 
-  # the one-process suite: only the zero phase counts, the run at the defaults does not
-  r <- p317r_run(c("suite", p317r_dirs(base, fix), "--shards", "1"))
+  # the one-process suite: only the zero phase counts, not the hit test-self0.R
+  # takes in the same process at the defaults (it passed, so the hit happened)
+  out <- file.path(base, "one.tsv")
+  r <- p317r_run(c("suite", p317r_dirs(base, fix), "--shards", "1", "--out", out))
   expect_identical(r$status, 0L, info = paste(r$output, collapse = "\n"))
   expect_identical(p317r_hits_lines(r$output), want, info = paste(r$output, collapse = "\n"))
+  res <- p317r_read_tsv(out)
+  expect_identical(res$status[res$file == "test-self0.R"], "pass")
+  expect_false("test-self0.R@sorted0" %in% res$file)
 
   # file mode with --sorted0
   r <- p317r_run(c("file", "--sorted0", file.path(fix, "test-route.R"), file.path(fix, "test-plain.R")))
