@@ -9,8 +9,9 @@ cuplyr_default_test_shards <- 3L
 
 # Seconds a child process of a sharded run may run before it is killed and
 # reported like a crashed shard, unless CUPLYR_TEST_CHILD_TIMEOUT says
-# otherwise. The busiest child takes about 6 minutes; the limit only keeps a
-# hang from holding the GPU lock (and, during a gate, every GPU job) forever.
+# otherwise. The busiest child, the zero-threshold one (#317), takes about 10
+# minutes alone; the limit only keeps a hang from holding the GPU lock (and,
+# during a gate, every GPU job) forever.
 cuplyr_default_child_timeout <- 3600L
 
 # A shard count from user input: a positive whole number written in digits.
@@ -130,6 +131,102 @@ read_serial_list <- function(path) {
   if (!file.exists(path)) return(character())
   lines <- trimws(sub("#.*$", "", readLines(path, warn = FALSE)))
   lines[nzchar(lines)]
+}
+
+# The zero shard's exclusion list (tools/test-sorted0-exclude.txt, #317): one
+# `file  # reason` per line, blank lines and lines that are only a comment
+# ignored. Returns the reasons named by file. A file with no reason is an
+# error naming every such entry (an exclusion is a decision, and says why); a
+# missing list is empty.
+read_sorted0_exclude <- function(path) {
+  empty <- stats::setNames(character(), character())
+  if (!file.exists(path)) return(empty)
+  lines <- trimws(readLines(path, warn = FALSE))
+  lines <- lines[nzchar(lines) & !startsWith(lines, "#")]
+  if (length(lines) == 0L) return(empty)
+  file <- trimws(sub("#.*$", "", lines))
+  reason <- ifelse(grepl("#", lines, fixed = TRUE), trimws(sub("^[^#]*#", "", lines)), "")
+  bad <- file[!nzchar(reason)]
+  if (length(bad) > 0L) {
+    stop(path, ": every exclusion needs a reason (`file  # reason`); none for ",
+         paste(bad, collapse = ", "), call. = FALSE)
+  }
+  stats::setNames(reason, file)
+}
+
+# The names that reach the oracle in the test directory `dir`:
+# expect_same_as_dplyr(), its lazy twin and oracle_expect_exact() (the exact
+# comparison every oracle helper ends in), plus every top-level
+# `name <- function(...)` (or `name = function(...)`) in a helper or setup file
+# of `dir` whose definition uses a name already in the set, repeated until
+# nothing more is added (a wrapper of a wrapper counts, in any file order). The
+# files are those testthat's test_file() sources before a test file:
+# `^helper.*\.[rR]$` (source_test_helpers()) and `^setup.*\.[rR]$`
+# (source_test_setup()). A file that does not parse adds nothing (testthat
+# fails to load it anyway).
+oracle_names <- function(dir) {
+  known <- c("expect_same_as_dplyr", "expect_same_as_dplyr_lazy", "oracle_expect_exact")
+  uses <- list()
+  for (h in sort_bytes(list.files(dir, pattern = "^(helper|setup).*\\.[rR]$", full.names = TRUE))) {
+    exprs <- tryCatch(parse(h, keep.source = FALSE), error = function(e) expression())
+    for (e in exprs) {
+      if (is.call(e) && (identical(e[[1L]], as.name("<-")) || identical(e[[1L]], as.name("="))) &&
+          is.name(e[[2L]]) && is.call(e[[3L]]) && identical(e[[3L]][[1L]], as.name("function"))) {
+        nm <- as.character(e[[2L]])
+        uses[[nm]] <- unique(c(uses[[nm]], all.names(e[[3L]])))
+      }
+    }
+  }
+  repeat {
+    more <- setdiff(names(uses)[vapply(uses, function(u) any(u %in% known), NA)], known)
+    if (length(more) == 0L) break
+    known <- c(known, sort_bytes(more))
+  }
+  known
+}
+
+# Whether the test file at `path` uses one of `oracle` (oracle_names()) in its
+# code: as a call, backquoted or not, or as a bare name
+# (`run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr`), so
+# the use may sit anywhere in the code, but a mention in a comment or in a
+# string is not one. A file that does not parse counts as a yes: it stays
+# selected, so its parse error shows up in the zero run too.
+calls_oracle <- function(path, oracle) {
+  exprs <- tryCatch(parse(path, keep.source = FALSE), error = function(e) NULL)
+  if (is.null(exprs)) return(TRUE)
+  any(all.names(exprs) %in% oracle)
+}
+
+# The files that run a second time with every sorted-route threshold at 0
+# (#317): among `files` those that use the oracle directly or through a helper
+# (calls_oracle() with the names of oracle_names(dir): real code, wherever it
+# sits), plus the fuzzer's file test-fuzz-dplyr.R when it is there; minus the
+# serial-listed files (they time or measure memory, which can't share the
+# machine with the shards) and the declared exclusions (`exclude`, names or a
+# named vector). In byte order of the name. Reads the files in `dir`.
+sorted0_files <- function(dir, files, serial, exclude) {
+  files <- unique(as.character(files))
+  oracle <- oracle_names(dir)
+  uses <- vapply(files, function(f) {
+    path <- file.path(dir, f)
+    file.exists(path) && calls_oracle(path, oracle)
+  }, NA)
+  pick <- files[uses | files == "test-fuzz-dplyr.R"]
+  pick <- setdiff(pick, c(as.character(serial), if (is.null(names(exclude))) as.character(exclude) else names(exclude)))
+  sort_bytes(pick)
+}
+
+# The line a zero-threshold process prints at its end: how often each sorted
+# route ran there (gpu_sorted_hits(), summed over the files it ran), so a change
+# that cuts a route off from the zero run shows. `hits` is a list of named
+# numeric vectors, one per file (NULL entries, files whose counters could not
+# be read, are skipped).
+sorted0_hits_line <- function(hits) {
+  hits <- Filter(Negate(is.null), hits)
+  if (length(hits) == 0L) return("sorted0 route hits: not available")
+  nms <- unique(unlist(lapply(hits, names)))
+  total <- vapply(nms, function(n) sum(vapply(hits, function(h) if (n %in% names(h)) h[[n]] else 0, 0)), 0)
+  paste0("sorted0 route hits: ", paste0(nms, "=", format(total, scientific = FALSE, trim = TRUE), collapse = " "))
 }
 
 # `file<TAB>seconds` with a header row, as a named numeric vector; a missing

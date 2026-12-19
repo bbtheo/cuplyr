@@ -3,13 +3,18 @@
 #
 # Packs a binding into the zip that a row of inst/runtime/binding.tsv describes
 # and cuplyr_install() unpacks (R/runtime.R). DIR holds exactly two files,
-# binding.dcf and cuplyr.so. The zip is deterministic: the same bytes in give
-# the same zip out, whatever the files' mtimes and modes, the umask or the time
-# zone, and whatever ZIPOPT or ZIP the environment holds (zip reads both as
+# binding.dcf and cuplyr.so; a THIRD-PARTY-LICENSES.txt there is refused, because
+# this script writes it: cuplyr's licence (LICENSE.md), then inst/COPYRIGHTS, then
+# each file of tools/binding/licenses/ in C-locale order, every one under a line
+# that names it. They are read from the repository this script lives in, so the
+# file depends on the commit only. The zip is deterministic: the same bytes in
+# give the same zip out, whatever the files' mtimes and modes, the umask or the
+# time zone, and whatever ZIPOPT or ZIP the environment holds (zip reads both as
 # extra options; they are dropped, and the compression level is passed).
 #
-#   entries     binding.dcf, then cuplyr.so (that order), no directory entries
-#   modes       cuplyr.so 0755, binding.dcf 0644
+#   entries     binding.dcf, cuplyr.so, THIRD-PARTY-LICENSES.txt (that order),
+#               no directory entries
+#   modes       cuplyr.so 0755, binding.dcf and THIRD-PARTY-LICENSES.txt 0644
 #   mtimes      SOURCE_DATE_EPOCH (required: the commit time), stored as UTC
 #   extra data  none (zip -X: no timestamps in extra fields, no uid/gid)
 #   compression deflate, level 6 (-6), stated rather than left to the default
@@ -37,10 +42,21 @@ command -v zip >/dev/null || die "zip is required"
 unset ZIPOPT ZIP
 [ -d "$dir" ] || die "$dir is not a directory"
 
-# exactly binding.dcf and cuplyr.so, as plain files
+# the sources of the licence file: this repository's
+root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+lic=THIRD-PARTY-LICENSES.txt
+for f in LICENSE.md inst/COPYRIGHTS; do
+    [ -s "$root/$f" ] || die "$root/$f is missing or empty (it goes into $lic)"
+done
+texts=()
+while IFS= read -r f; do texts+=("$f"); done \
+    < <(find "$root/tools/binding/licenses" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | LC_ALL=C sort)
+[ "${#texts[@]}" -gt 0 ] || die "$root/tools/binding/licenses holds no licence texts"
+
+# exactly binding.dcf and cuplyr.so, as plain files (the licence file is made here)
 listing="$(find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)"
 want="$(printf 'binding.dcf\ncuplyr.so')"
-[ "$listing" = "$want" ] || die "$dir must hold exactly binding.dcf and cuplyr.so (found: $(echo $listing))"
+[ "$listing" = "$want" ] || die "$dir must hold exactly binding.dcf and cuplyr.so (this script writes THIRD-PARTY-LICENSES.txt; found: $(echo $listing))"
 for f in binding.dcf cuplyr.so; do
     [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ] || die "$dir/$f is not a regular file"
 done
@@ -50,11 +66,27 @@ tmp="$(dirname "$out")/.$(basename "$out").part.$$"
 trap 'rm -rf "$work"; rm -f "$tmp"' EXIT
 
 cp "$dir/binding.dcf" "$dir/cuplyr.so" "$work/"
-chmod 0644 "$work/binding.dcf"
+
+# a separator line that names the part, then the part (a newline is added where
+# a file does not end in one, so the next separator starts a line)
+part() {
+    local name="$1" file="$2"
+    printf '\n%s\n%s\n%s\n\n' "================================================================================" "$name" "================================================================================"
+    cat -- "$file"
+    [ -z "$(tail -c1 -- "$file")" ] || echo
+}
+{
+    printf '%s\n' "Third-party licences of the cuplyr binding (cuplyr.so)."
+    part "cuplyr: LICENSE.md" "$root/LICENSE.md"
+    part "inst/COPYRIGHTS" "$root/inst/COPYRIGHTS"
+    for f in "${texts[@]}"; do part "tools/binding/licenses/$f" "$root/tools/binding/licenses/$f"; done
+} > "$work/$lic"
+
+chmod 0644 "$work/binding.dcf" "$work/$lic"
 chmod 0755 "$work/cuplyr.so"
-touch -d "@$SOURCE_DATE_EPOCH" "$work/binding.dcf" "$work/cuplyr.so"
+touch -d "@$SOURCE_DATE_EPOCH" "$work/binding.dcf" "$work/cuplyr.so" "$work/$lic"
 
 # zip writes the mtime as local time: UTC makes it the same everywhere
-(cd "$work" && TZ=UTC zip -6 -X -D -q "$tmp" binding.dcf cuplyr.so)
+(cd "$work" && TZ=UTC zip -6 -X -D -q "$tmp" binding.dcf cuplyr.so "$lic")
 mv -f "$tmp" "$out"
 echo "pack-binding: wrote $out"

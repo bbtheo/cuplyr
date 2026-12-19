@@ -4,9 +4,11 @@
 # otherwise they skip, so the default build is unaffected.
 #
 # They check that the binding and every RAPIDS/CUDA library in the process
-# come from that prefix, that the CUDA runtime is static (no libcudart.so is
-# loaded), that cuFile is never loaded, and that real pipelines and Parquet
-# I/O run on this GPU with the wheel's kernels.
+# come from that prefix, that the CUDA runtime is the wheel's shared
+# libcudart.so.13 (a NEEDED entry of the binding, mapped from the prefix and
+# from nowhere else), that the driver and cuFile are never bundled or loaded
+# from the prefix, and that real pipelines and Parquet I/O run on this GPU
+# with the wheel's kernels.
 
 p177_wheel_prefix <- function() {
   prefix <- Sys.getenv("CUPLYR_WHEEL_PREFIX")
@@ -35,7 +37,7 @@ p177_mapped_files <- function() {
 # Libraries the wheels provide, by file name.
 p177_runtime_pattern <- paste0(
   "^lib(cudf|rmm|kvikio|rapids_logger|nvcomp|nvcomp_cpu|nvrtc|nvrtc-builtins|",
-  "nvJitLink|zstd-[0-9a-f]+)\\.so"
+  "nvJitLink|cudart|zstd-[0-9a-f]+)\\.so"
 )
 
 p177_system_libs <- c(
@@ -76,8 +78,9 @@ test_that("the loaded cuplyr library was linked against the wheel prefix only", 
 
   needed <- p177_dyn_field(dyn, "NEEDED")
   expect_true("libcudf.so" %in% needed, info = needed)
-  # The CUDA runtime is linked statically and finds the driver at run time.
-  expect_false(any(grepl("^libcudart\\.so", needed)), info = needed)
+  # The CUDA runtime is the wheel's shared libcudart.so.13; it finds the
+  # driver at run time, so libcuda is never NEEDED.
+  expect_true("libcudart.so.13" %in% needed, info = needed)
   expect_false("libcuda.so.1" %in% needed, info = needed)
 })
 
@@ -93,13 +96,16 @@ test_that("every RAPIDS and CUDA library in the process comes from the wheel pre
     expect_identical(normalizePath(dirname(f)), file.path(prefix, "lib"), info = f)
   }
   for (lib in c("libcudf.so", "librmm.so", "libkvikio.so", "librapids_logger.so",
-                "libnvcomp.so.5", "libnvrtc.so.13", "libnvJitLink.so.13")) {
+                "libnvcomp.so.5", "libnvrtc.so.13", "libnvJitLink.so.13",
+                "libcudart.so.13")) {
     expect_true(file.path(prefix, "lib", lib) %in% normalizePath(ours), info = lib)
   }
-  # No shared CUDA runtime from anywhere (the conda env and the system CUDA
-  # toolkit both have one), and nothing from a conda environment's lib/.
-  expect_false(any(grepl("^libcudart\\.so", basename(mapped))),
-               info = paste(mapped, collapse = "\n"))
+  # The only CUDA runtime is the prefix's (the conda env and the system CUDA
+  # toolkit both have one: the loop above refuses theirs), and nothing comes
+  # from a conda environment's lib/.
+  cudart <- mapped[grepl("^libcudart\\.so", basename(mapped))]
+  expect_gt(length(cudart), 0L)
+  expect_setequal(normalizePath(cudart), file.path(prefix, "lib", "libcudart.so.13"))
   conda <- Sys.getenv("CONDA_PREFIX")
   if (nzchar(conda)) {
     from_conda <- mapped[startsWith(mapped, paste0(normalizePath(conda), "/"))]
@@ -125,7 +131,9 @@ test_that("the wheel prefix's libraries are patched, closed and audited", {
   sos <- files[grepl("\\.so(\\.|$)", files)]
   expect_gt(length(sos), 0L)
 
-  expect_false(any(grepl("^libcuda\\.so|^libcudart\\.so|^libcufile", files)), info = files)
+  # The driver and cuFile are never bundled; the CUDA runtime is.
+  expect_false(any(grepl("^libcuda\\.so|^libcufile", files)), info = files)
+  expect_true("libcudart.so.13" %in% files, info = files)
   for (so in sos) {
     dyn <- p177_dynamic(file.path(lib, so))
     expect_identical(p177_dyn_field(dyn, "RPATH"), "$ORIGIN", info = so)

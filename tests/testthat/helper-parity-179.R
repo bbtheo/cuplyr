@@ -159,17 +159,27 @@ p179_runtime_id <- function(rows) {
   cuplyr_runtime_id(rows[rows$role %in% c("runtime", "tool"), , drop = FALSE])
 }
 
-# A binding row. Its runtime_id is a placeholder until the row goes into a lock:
+# A THIRD-PARTY-LICENSES.txt for a fake binding zip (#313: the installer requires
+# one beside cuplyr.so).
+p179_licence_file <- function(path = tempfile("p179-licence-")) {
+  writeLines(c("cuplyr: Apache License 2.0", "A fake notice for the tests."), path)
+  path
+}
+
+# A binding row. `licence`: the THIRD-PARTY-LICENSES.txt the zip holds, whose
+# sha256 the row's members list after cuplyr.so's. Its runtime_id is a placeholder until the row goes into a lock:
 # p179_fixture() and p179_lock_dir() set it to the id of the lock's own rows.
 p179_binding_row <- function(whl, so, r_version = p179_r_minor(),
                              source_sha256 = p179_source_hash(),
-                             runtime_id = strrep("0", 16L)) {
+                             runtime_id = strrep("0", 16L), licence = NULL) {
   data.frame(
     platform = "linux-x86_64", r_version = r_version,
     cuplyr_version = as.character(utils::packageVersion("cuplyr")),
     source_sha256 = source_sha256, runtime_id = runtime_id, filename = basename(whl),
     url = paste0("file://", whl), size = as.character(file.size(whl)),
-    sha256 = p179_sha256(whl), members = paste0("cuplyr.so=", p179_sha256(so)),
+    sha256 = p179_sha256(whl),
+    members = paste0("cuplyr.so=", p179_sha256(so),
+                     if (!is.null(licence)) paste0(",THIRD-PARTY-LICENSES.txt=", p179_sha256(licence))),
     stringsAsFactors = FALSE
   )
 }
@@ -177,7 +187,7 @@ p179_binding_row <- function(whl, so, r_version = p179_r_minor(),
 # The fake runtime: wheel libbar (libbar.so, NEEDED libfoo.so.1), wheel
 # nvidia-foo (libfoo.so.1.0 whose SONAME is libfoo.so.1, so the installer must
 # create the libfoo.so.1 link), a build-only wheel and the patchelf tool wheel;
-# a binding zip with cuplyr.so (NEEDED libbar.so). Every library has RPATH
+# a binding zip with cuplyr.so (NEEDED libbar.so) and its THIRD-PARTY-LICENSES.txt. Every library has RPATH
 # $ORIGIN already, so a patchelf that does nothing leaves them valid.
 # Returns paths and the lock rows; `srv` is the directory the URLs point into.
 p179_fixture <- function(env = parent.frame()) {
@@ -210,7 +220,8 @@ p179_fixture <- function(env = parent.frame()) {
   f_pe <- stats::setNames(patchelf, pe_inside)
   w_pe <- p179_make_zip(file.path(srv, "patchelf-0.17.2.4-py3-none-manylinux_2_5_x86_64.whl"),
                         f_pe, "patchelf-0.17.2.4.dist-info", "fake licence for patchelf")
-  f_so <- c("cuplyr.so" = so)
+  licence <- p179_licence_file(file.path(build, "THIRD-PARTY-LICENSES.txt"))
+  f_so <- c("cuplyr.so" = so, "THIRD-PARTY-LICENSES.txt" = licence)
   w_so <- p179_make_zip(file.path(srv, "cuplyr-binding-r-linux-x86_64.zip"), f_so)
 
   rows <- rbind(
@@ -221,7 +232,7 @@ p179_fixture <- function(env = parent.frame()) {
     p179_row("tool", "patchelf", "patchelf", "0.17.2.4", w_pe, f_pe, pe_inside)
   )
   list(root = root, build = build, srv = srv, rows = rows,
-       binding_rows = p179_binding_row(w_so, so, runtime_id = p179_runtime_id(rows)),
+       binding_rows = p179_binding_row(w_so, so, runtime_id = p179_runtime_id(rows), licence = licence),
        libs = list(foo = foo, bar = bar, so = so, patchelf = patchelf),
        files = list(bar = f_bar, foo = f_foo, pe = f_pe, so = f_so))
 }

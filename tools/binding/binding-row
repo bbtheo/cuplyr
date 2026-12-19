@@ -10,9 +10,10 @@
 # runtime_id is the id of the runtime lock the binding was compiled against
 # (tools/binding/runtime-id), 16 lower-case hex digits; the loader picks only a
 # row of the lock the package ships. filename is the zip's name, url is <url-base>/<filename>, size and sha256 are
-# the zip's, members is `cuplyr.so=<sha256 of the member>`, which is what
-# cuplyr_install() checks after it unpacks the zip. Refuses a zip that holds no
-# cuplyr.so, an R version that is not X.Y, a source hash that is not 64 hex
+# the zip's, members is `cuplyr.so=<sha256>,THIRD-PARTY-LICENSES.txt=<sha256>`
+# (the members' own hashes), which is what cuplyr_install() checks after it
+# unpacks the zip. Refuses a zip that holds no cuplyr.so or no
+# THIRD-PARTY-LICENSES.txt, an R version that is not X.Y, a source hash that is not 64 hex
 # digits, a runtime id that is not 16 and a URL base that is not https://. Needs unzip and sha256sum.
 set -euo pipefail
 
@@ -48,12 +49,18 @@ done
 base="${base%/}"
 for tool in unzip sha256sum; do command -v "$tool" >/dev/null || die "$tool is required"; done
 
-unzip -Z1 "$zip" | grep -Fxq cuplyr.so || die "$zip holds no cuplyr.so"
+entries="$(unzip -Z1 "$zip")"
+for m in cuplyr.so THIRD-PARTY-LICENSES.txt; do
+    grep -Fxq "$m" <<<"$entries" || die "$zip holds no $m"
+done
 filename="$(basename "$zip")"
 [[ "$filename" =~ ^[A-Za-z0-9._+-]+$ ]] || die "the zip's name '$filename' has characters a URL needs escaped"
 size="$(stat -c %s "$zip")"
 sha="$(sha256sum "$zip" | cut -d' ' -f1)"
-member="$(unzip -p "$zip" cuplyr.so | sha256sum | cut -d' ' -f1)"
+members=""
+for m in cuplyr.so THIRD-PARTY-LICENSES.txt; do
+    members+="${members:+,}$m=$(unzip -p "$zip" "$m" | sha256sum | cut -d' ' -f1)"
+done
 
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$platform" "$rver" "$cver" "$src" "$rid" "$filename" "$base/$filename" "$size" "$sha" "cuplyr.so=$member"
+    "$platform" "$rver" "$cver" "$src" "$rid" "$filename" "$base/$filename" "$size" "$sha" "$members"

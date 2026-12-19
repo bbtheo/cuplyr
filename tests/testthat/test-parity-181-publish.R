@@ -267,6 +267,17 @@ test_that("check-rows refuses a zip that is not the one its row describes", {
   expect_match(res$stderr, "has sha256", fixed = TRUE)
   expect_false(grepl("bytes, it is", res$stderr, fixed = TRUE))
 
+  # a file that is no zip at all, of the zip's size: the sha256 differs and the
+  # members cannot be listed; both are reasons on stderr, and the exit status is 1
+  d <- b181p_artifacts()
+  z <- zip_of(d, "4.5")
+  writeBin(as.raw(rep(c(0x68L, 0x65L), length.out = file.size(z))), z)
+  res <- b181p_check_rows(d)
+  expect_identical(res$status, 1L)
+  expect_match(res$stderr, "has sha256", fixed = TRUE)
+  expect_match(res$stderr, "binding-r4.5: cannot list cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip", fixed = TRUE)
+  expect_false(file.exists(res$out))
+
   # the zip is missing, or has another name
   d <- b181p_artifacts()
   file.rename(zip_of(d, "4.3"), file.path(d, "binding-r4.3", "other.zip"))
@@ -280,6 +291,40 @@ test_that("check-rows refuses a zip that is not the one its row describes", {
   res <- b181p_check_rows(d)
   expect_false(res$status == 0L)
   expect_match(res$stderr, "5 zips for 4 rows", fixed = TRUE)
+})
+
+test_that("check-rows records a member it cannot extract beside the earlier reasons, and writes nothing", {
+  b181p_skip_unless(c("zip", "unzip", "sha256sum"))
+  d <- b181p_artifacts()
+  z <- file.path(d, "binding-r4.5", "cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip")
+  bytes <- readBin(z, "raw", file.size(z))
+  # the licence member's local header; its data follows the 30 bytes of the
+  # header, the name and the extra field
+  name <- charToRaw("THIRD-PARTY-LICENSES.txt")
+  at <- Filter(function(i) {
+    identical(bytes[i + 0:3], as.raw(c(0x50, 0x4b, 0x03, 0x04))) &&
+      identical(bytes[i + 30L + seq_along(name) - 1L], name)
+  }, seq_len(length(bytes) - 30L - length(name)))
+  expect_length(at, 1L)
+  u16 <- function(o) as.integer(bytes[[o]]) + 256L * as.integer(bytes[[o + 1L]])
+  data <- at + 30L + u16(at + 26L) + u16(at + 28L)
+  bytes[[data + 10L]] <- as.raw(bitwXor(as.integer(bytes[[data + 10L]]), 0xff))
+  writeBin(bytes, z)
+  # the central directory still lists the three members; the licence's data is corrupt
+  expect_setequal(system2("unzip", c("-Z1", shQuote(z)), stdout = TRUE),
+                  c("binding.dcf", "cuplyr.so", "THIRD-PARTY-LICENSES.txt"))
+  expect_false(suppressWarnings(system2("unzip", c("-p", shQuote(z), "THIRD-PARTY-LICENSES.txt"),
+                                        stdout = FALSE, stderr = FALSE)) == 0L)
+  res <- b181p_check_rows(d)
+  expect_identical(res$status, 1L)
+  # the reason recorded before the members are read (the zip's sha256 is no
+  # longer the row's), and the member it cannot extract
+  expect_match(res$stderr, "binding-r4.5: the row says cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip has sha256",
+               fixed = TRUE)
+  expect_match(res$stderr,
+               "binding-r4.5: cannot extract THIRD-PARTY-LICENSES.txt from cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip",
+               fixed = TRUE)
+  expect_false(file.exists(res$out))
 })
 
 test_that("check-rows refuses an artifact whose row file is not exactly one row", {
@@ -546,7 +591,7 @@ test_that("the publish job stops, before a release, on a row merge-rows refuses 
   b181p_skip_unless(c("git", "zip", "unzip", "sha256sum"))
   cases <- list(
     url = function(row) sub("\thttps://", "\thttp://", row, fixed = TRUE),
-    members = function(row) sub("\tcuplyr.so=[0-9a-f]+$", "\tcuplyr.so=xyz", row)
+    members = function(row) sub("\tcuplyr.so=[0-9a-f]+,", "\tcuplyr.so=xyz,", row)
   )
   for (case in names(cases)) {
     o <- b181p_origin()
@@ -557,14 +602,19 @@ test_that("the publish job stops, before a release, on a row merge-rows refuses 
     bad <- cases[[case]](row)
     expect_false(identical(bad, row), info = case)
     writeLines(bad, f)
-    # check-rows alone does not look at these fields
-    expect_identical(b181p_check_rows(art)$status, 0L, info = case)
+    # check-rows alone does not look at the URL; it compares the members with the zip's since #313
+    expect_identical(b181p_check_rows(art)$status == 0L, case == "url", info = case)
     b181p_put_artifacts(dir, art)
     res <- b181p_run_step(b181p_step_run("publish", "Check the tag against main"), dir, b181p_publish_env(dir))
     out <- paste(c(res$stdout, res$stderr), collapse = "\n")
     expect_false(res$status == 0L, info = case)
-    expect_match(out, "merge-rows: error:", fixed = TRUE, info = case)
-    expect_match(out, "do not merge into main's inst/runtime/binding.tsv", fixed = TRUE, info = case)
+    if (identical(case, "url")) {
+      expect_match(out, "merge-rows: error:", fixed = TRUE, info = case)
+      expect_match(out, "do not merge into main's inst/runtime/binding.tsv", fixed = TRUE, info = case)
+    } else {
+      # since #313 check-rows compares the members with the zip's, so the step stops there
+      expect_match(out, "check-rows: binding-r4.5: the row's members", fixed = TRUE, info = case)
+    }
   }
 })
 
@@ -689,8 +739,9 @@ test_that("check-elf refuses a GLIBC_ need that is not a number, by name", {
   b181p_skip_unless(c("cc", "readelf"))
   d <- tempfile("b181p-elf-")
   dir.create(d)
+  p179_cc(file.path(d, "libcudart.so.13"), "libcudart.so.13")  # NEEDED by every binding (#313)
   lib <- tryCatch(p179_cc(file.path(d, "librelr.so"), "librelr.so", code = p179_rmm_map_code(),
-                          extra = "-Wl,-z,pack-relative-relocs"),
+                          needed = "libcudart.so.13", libdir = d, extra = "-Wl,-z,pack-relative-relocs"),
                   error = function(e) NULL)
   skip_if(is.null(lib), "this toolchain has no -z pack-relative-relocs")
   skip_if_not(grepl("GLIBC_ABI_DT_RELR", b181p_versions(lib), fixed = TRUE),
@@ -706,11 +757,12 @@ test_that("check-elf refuses an executable stack and accepts a non-executable on
   b181p_skip_unless(c("cc", "readelf"))
   d <- tempfile("b181p-elf-")
   dir.create(d)
+  p179_cc(file.path(d, "libcudart.so.13"), "libcudart.so.13")  # NEEDED by every binding (#313)
   good <- p179_cc(file.path(d, "libnoexec.so"), "libnoexec.so", code = p179_rmm_map_code(),
-                  extra = "-Wl,-z,noexecstack")
+                  needed = "libcudart.so.13", libdir = d, extra = "-Wl,-z,noexecstack")
   expect_identical(b181p_run("check-elf", c("--max-glibc", "2.28", "--libs", d, good))$status, 0L)
   rwe <- p179_cc(file.path(d, "librwe.so"), "librwe.so", code = p179_rmm_map_code(),
-                 extra = "-Wl,-z,execstack")
+                 needed = "libcudart.so.13", libdir = d, extra = "-Wl,-z,execstack")
   stack <- grep("GNU_STACK", system2("readelf", c("-lW", shQuote(rwe)), stdout = TRUE), value = TRUE)
   skip_if_not(any(grepl("RWE", stack)), "this linker does not honour -z execstack")
   res <- b181p_run("check-elf", c("--max-glibc", "2.28", "--libs", d, rwe))
@@ -736,9 +788,9 @@ test_that("pack-binding ignores ZIPOPT and ZIP in the environment", {
   expect_identical(b181p_run("pack-binding", c(both, d), env = c(epoch, "ZIPOPT='-0 -j'", "ZIP=-9"))$status, 0L)
   expect_identical(b181p_sha(opts), b181p_sha(plain))
   expect_identical(b181p_sha(both), b181p_sha(plain))
-  # and the level is stated: both entries say "normal" (defN, -6), not "maximum" (defX, -9)
+  # and the level is stated: every entry says "normal" (defN, -6), not "maximum" (defX, -9)
   info <- grep("^-r", system2("unzip", c("-Z", shQuote(plain)), stdout = TRUE), value = TRUE)
-  expect_length(info, 2L)
+  expect_length(info, 3L)
   expect_true(all(grepl(" defN ", info)), info = paste(info, collapse = "\n"))
 })
 
@@ -795,6 +847,7 @@ test_that("pack-binding writes a relative output path where it names, whatever C
 
 b181p_bash_scripts <- function() {
   files <- list.files(file.path(b181p_root(), "tools", "binding"), full.names = TRUE)
+  files <- files[!dir.exists(files)]  # not tools/binding/licenses/
   files[vapply(files, function(f) grepl("^#!.*bash", readLines(f, n = 1L, warn = FALSE)), logical(1))]
 }
 

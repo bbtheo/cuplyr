@@ -160,7 +160,7 @@ It does not run the full suite: that is one run at the end (5.1). Add
 `tools/test` to a round when the change touches code many files depend on
 (`R/lower.R`, `R/execute.R`, `inst/binding/src/`, the helpers in `tests/testthat/helper-*.R`),
 or when a reviewer suspects a regression outside the named files. Why: the
-full suite takes 25 to 30 minutes even in parallel shards (about 42 minutes
+full suite takes 25 to 30 minutes even in parallel shards (about 52 minutes
 in one process), and its floor is the serial phase, the timing and memory
 files that must run alone one after another (about 20 minutes of it). Four
 rounds of it would hold the GPU for well over an hour. The targeted files in
