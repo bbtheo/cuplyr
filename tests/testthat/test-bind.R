@@ -383,21 +383,15 @@ test_that("bind_rows factor + integer errors in dplyr's own message shape (Phase
   skip_if_no_gpu()
 
   # Real dplyr: `` Can't combine `..1$x` <factor<4d52a>> and `..2$x`
-  # <integer>. `` -- the level-derived hash in the factor label can't be
-  # byte-matched (bind_rows_type_label()'s own doc comment, R/bind.R;
-  # mirrors set_op_type_label()'s identical, pre-existing limitation), so
-  # this checks the message SHAPE (prefix/suffix around the un-matchable
-  # hash) rather than full equality.
+  # <integer>. `` -- the factor's label carries vctrs' hash of its levels,
+  # which the GPU error builds the same way (#332).
   df1 <- data.frame(x = factor(c("a", "b")))
   df2 <- data.frame(x = 1:2)
 
   oracle_err <- tryCatch(dplyr::bind_rows(df1, df2), error = function(e) e)
-  expect_match(conditionMessage(oracle_err), "^Can't combine `\\.\\.1\\$x` <factor<.*>> and `\\.\\.2\\$x` <integer>\\.$")
-
-  expect_error(
-    bind_rows(tbl_gpu(df1), tbl_gpu(df2)),
-    "Can't combine `\\.\\.1\\$x` <factor<\\.\\.\\.>> and `\\.\\.2\\$x` <integer>\\."
-  )
+  gpu_err <- tryCatch(bind_rows(tbl_gpu(df1), tbl_gpu(df2)), error = function(e) e)
+  expect_s3_class(gpu_err, "vctrs_error_incompatible_type")
+  expect_identical(conditionMessage(gpu_err), conditionMessage(oracle_err))
 })
 
 # =============================================================================
