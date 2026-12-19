@@ -158,6 +158,33 @@ test_that("#315: tools/check --no-gpu still switches the GPU off after sourcing 
   expect_true(all(off > src))
 })
 
+test_that("#315: the switch tools/check --no-gpu exports survives its gpu-run step", {
+  # tools/check --no-gpu exports CUPLYR_DISABLE_GPU=true and
+  # CUPLYR_CHECK_NO_BINDING=1, then runs R CMD check through tools/gpu-run,
+  # which sources lib.sh again: the switch must still reach the command.
+  # gpu-run runs as a pass-through here (the lock is already held, the
+  # environment already active), as it does inside a locked run.
+  p315r_skip()
+  skip_if(!nzchar(Sys.which("bash")), "bash not found")
+  gpu_run <- file.path(p315r_root(), "tools", "gpu-run")
+  run <- function(env) {
+    out <- withr::with_envvar(
+      c(CUPLYR_GPU_LOCK_HELD = "1", CUPLYR_ENV_ACTIVE = "1", env),
+      suppressWarnings(system2("bash", c(shQuote(gpu_run), "--label", "s315", "--",
+                                         "bash", "-c", shQuote('printf "%s" "${CUPLYR_DISABLE_GPU-<unset>}"')),
+                               stdout = TRUE, stderr = TRUE))
+    )
+    list(status = as.integer(attr(out, "status") %||% 0L), out = as.character(out))
+  }
+  no_gpu <- run(c(CUPLYR_DISABLE_GPU = "true", CUPLYR_CHECK_NO_BINDING = "1"))
+  expect_identical(no_gpu$status, 0L, info = paste(no_gpu$out, collapse = "\n"))
+  expect_identical(no_gpu$out, "true")
+  # any other run through the tools: an inherited switch is cleared
+  other <- run(c(CUPLYR_DISABLE_GPU = "true", CUPLYR_CHECK_NO_BINDING = NA))
+  expect_identical(other$status, 0L, info = paste(other$out, collapse = "\n"))
+  expect_identical(other$out, "<unset>")
+})
+
 test_that("#315: GitHub's workflows run no tools/ test wrapper and don't require a GPU", {
   p315r_skip()
   wf <- list.files(file.path(p315r_root(), ".github", "workflows"), pattern = "[.]ya?ml$",
