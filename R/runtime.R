@@ -1244,6 +1244,16 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' that doesn't exist, hides the prefix's toolkit. The call checks that they
 #' exist before compiling.
 #'
+#' A libcudf installed with pip (a `libcudf` directory in a Python
+#' `site-packages`, or a virtual environment holding one) is not a source-build
+#' prefix: the NVIDIA libraries it needs (libnvcomp, libnvrtc, libnvJitLink) are
+#' in other wheels, on no library search path outside Python, so the built
+#' binding could not load. The call refuses it and names the two ways out:
+#' `cuplyr_install()` (the downloaded runtime, built from the same wheels), or a
+#' conda environment with libcudf. The path of `prefix` may hold only letters,
+#' digits and `. _ / + - @ ~` (and non-ASCII letters): the build writes it into
+#' its makefile, and the call stops before building for any other character.
+#'
 #' The build is made in a scratch directory in the cache and its log is kept
 #' in the result; when it fails the error shows the end of the log and where
 #' the whole log was saved, and nothing is installed. The finished binding is
@@ -1273,6 +1283,9 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #'   headers and libraries to build against (it must have
 #'   `include/cudf/types.hpp`). `NULL` means the active conda environment,
 #'   the environment variable `CONDA_PREFIX`. An error without `source = TRUE`.
+#'   A libcudf installed with pip is not a source-build prefix (use
+#'   `cuplyr_install()` or a conda environment), and the path may hold only
+#'   letters, digits and `. _ / + - @ ~`.
 #'
 #' @return `cuplyr_backend_info()`, invisibly. Errors have class
 #'   `cuplyr_install_error`.
@@ -1432,25 +1445,32 @@ cuplyr_configure_cuda_dirs <- function() {
 # when that is a directory, else the first system directory with
 # include/cuda.h. A prefix with only one of the two falls through to the system
 # toolkit, as in configure. The chosen toolkit needs include/cuda.h and an
-# executable bin/nvcc. Only reads; check_deps(source = TRUE) reports it too.
-cuplyr_source_toolkit <- function(prefix) {
+# executable bin/nvcc. With `prefix = NULL` (check_deps(source = TRUE) with a
+# CUDA_HOME and no prefix yet) there is no prefix toolkit: configure's choice is
+# CUDA_HOME, else the system directories, and the messages name no prefix. Only
+# reads; check_deps(source = TRUE) reports it too.
+cuplyr_source_toolkit <- function(prefix = NULL) {
   dirs <- cuplyr_configure_cuda_dirs()
   home <- Sys.getenv("CUDA_HOME", "")
   from_user <- nzchar(home)
   executable <- function(f) file.exists(f) && file.access(f, 1L) == 0L
-  prefix_headers <- file.path(prefix, c("targets/x86_64-linux/include", "targets/sbsa-linux/include", "include"),
-                              "cuda.h")
-  prefix_nvcc <- file.path(prefix, "bin", "nvcc")
-  prefix_complete <- executable(prefix_nvcc) && any(file.exists(prefix_headers))
+  has_prefix <- !is.null(prefix)
+  prefix_headers <- if (has_prefix) {
+    file.path(prefix, c("targets/x86_64-linux/include", "targets/sbsa-linux/include", "include"), "cuda.h")
+  }
+  prefix_nvcc <- if (has_prefix) file.path(prefix, "bin", "nvcc")
+  prefix_complete <- has_prefix && executable(prefix_nvcc) && any(file.exists(prefix_headers))
 
   # The way out. configure ignores the prefix's toolkit whenever CUDA_HOME is
   # set (even to a directory that does not exist), so then the fix is to unset
   # it, or to point it at a toolkit laid out as configure reads one.
-  conda <- paste0("`conda install -p ", prefix, " -c conda-forge cuda-nvcc cuda-cudart-dev`")
+  conda <- if (has_prefix) paste0("`conda install -p ", prefix, " -c conda-forge cuda-nvcc cuda-cudart-dev`")
   toolkit <- "a complete CUDA toolkit (bin/nvcc and include/cuda.h)"
   unset <- paste0("unset CUDA_HOME (Sys.unsetenv(\"CUDA_HOME\") in this session, and remove it from ",
                   "the .Renviron or shell profile that sets it)")
-  fix <- if (!from_user) {
+  fix <- if (!has_prefix) {
+    paste0("Point CUDA_HOME at ", toolkit, if (from_user) ", or unset it to use a system toolkit", ".")
+  } else if (!from_user) {
     paste0("Install the compiler and headers into the prefix with ", conda, ", or set CUDA_HOME to ",
            toolkit, ".")
   } else if (prefix_complete) {
@@ -1468,28 +1488,30 @@ cuplyr_source_toolkit <- function(prefix) {
     headers <- prefix_headers[file.exists(prefix_headers)][[1L]]
     what <- paste0("the prefix ", prefix)
   } else {
-    # what the prefix lacks of a toolkit, for the messages below
-    prefix_lacks <- paste0(prefix, " lacks ", paste(c(
+    # what the prefix lacks of a toolkit, for the messages below (the clause
+    # that leads each message; none without a prefix)
+    prefix_lacks <- if (has_prefix) paste0("the prefix ", prefix, " lacks ", paste(c(
       if (!executable(prefix_nvcc)) paste0("the CUDA compiler (", prefix_nvcc, ")"),
       if (!any(file.exists(prefix_headers))) "the CUDA headers (cuda.h)"
     ), collapse = " and "))
+    lead <- function(joint) if (has_prefix) paste0(prefix_lacks, joint) else ""
     root <- if (from_user) home else dirs[[1L]]
     what <- if (from_user) paste0("CUDA_HOME is set to ", home, ", which the build uses, but it")
-            else paste0("the prefix ", prefix_lacks, ", so the build uses the system toolkit at ", root, ", which")
+            else paste0(lead(", so "), "the build uses the system toolkit at ", root, ", which")
     if (!dir.exists(root)) {
       # configure looks through its list for one with headers, and fails when none has
       found <- dirs[dir.exists(dirs) & file.exists(file.path(dirs, "include", "cuda.h"))]
       if (length(found) == 0L) {
         return(fail(paste0(
           if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, and the ")
-          else paste0("the prefix ", prefix_lacks, ", and the "),
+          else lead(", and the "),
           "system CUDA directories (", paste(dirs, collapse = ", "), ") have no include/cuda.h: ",
           "the build finds no complete CUDA toolkit (bin/nvcc and cuda.h)."
         )))
       }
       root <- found[[1L]]
       what <- paste0(if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, so ")
-                     else paste0("the prefix ", prefix_lacks, ", so "),
+                     else lead(", so "),
                      "the build uses the system toolkit at ", root, ", which")
     }
     headers <- file.path(root, "include", "cuda.h")
@@ -1513,6 +1535,59 @@ cuplyr_source_preflight_cuda <- function(prefix) {
     cuplyr_install_abort(c(toolkit$problem, i = toolkit$fix))
   }
   invisible(toolkit$nvcc)
+}
+
+# Whether `prefix` is a libcudf installed with pip, which a source build cannot
+# use: the libcudf wheel's directory (its parent is a Python `site-packages` or
+# `dist-packages` directory, or holds the wheel's libcudf*.dist-info, as after
+# `pip install --target`), or the root of a virtual environment that has none of
+# its own headers but a pip libcudf below it. A conda environment has neither
+# (also one that holds Python packages: its own headers decide). Only reads.
+cuplyr_pip_libcudf <- function(prefix) {
+  prefix <- normalizePath(prefix, mustWork = FALSE)
+  parent <- dirname(prefix)
+  if (basename(parent) %in% c("site-packages", "dist-packages")) {
+    return(TRUE)
+  }
+  info <- list.files(parent, pattern = "^libcudf.*\\.dist-info$", full.names = TRUE)
+  if (any(dir.exists(info))) {
+    return(TRUE)
+  }
+  if (!file.exists(file.path(prefix, "include", "cudf", "types.hpp"))) {
+    below <- Sys.glob(file.path(prefix, "lib", "python*", "site-packages", "libcudf", "include", "cudf",
+                                "types.hpp"))
+    return(length(below) > 0L)
+  }
+  FALSE
+}
+
+# The refusal of a pip-installed libcudf: what it is, why the binding built on
+# it could not load, and both ways out. One text for the source preflight and
+# check_deps(source = TRUE).
+cuplyr_pip_libcudf_refusal <- function(prefix) {
+  c(
+    paste0("the prefix ", prefix, " is a libcudf installed with pip, which a source build cannot use."),
+    x = paste0("Its libraries libnvcomp, libnvrtc and libnvJitLink live in other NVIDIA wheels, on no ",
+               "library search path outside Python, so a binding built against it could not load."),
+    i = paste0("Use cuplyr_install() instead: the downloaded runtime is built from the same wheels, linked so ",
+               "that they find each other."),
+    i = paste0("Or build from source against a conda environment with libcudf: ",
+               "cuplyr_install(source = TRUE, prefix = \"/path/to/conda/env\").")
+  )
+}
+
+# The characters of `path` that configure cannot write into src/Makevars (it
+# goes unquoted into sed, make, the shell and the linker's lists), named for a
+# message: any ASCII character outside letters, digits and . _ / + @ ~ -. Bytes
+# >= 0x80 (accented letters) work and pass.
+cuplyr_makevars_bad_chars <- function(path) {
+  b <- as.integer(charToRaw(enc2utf8(path)))
+  safe <- (b >= 48L & b <= 57L) | (b >= 65L & b <= 90L) | (b >= 97L & b <= 122L) |
+    b %in% utf8ToInt("._/+@~-") | b >= 128L
+  bad <- unique(b[!safe])
+  vapply(bad, function(x) {
+    if (x == 32L) "space" else if (x == 9L) "tab" else if (x == 10L) "newline" else rawToChar(as.raw(x))
+  }, character(1))
 }
 
 # The checks of a source build, before anything is written: Linux, a prefix with
@@ -1540,6 +1615,18 @@ cuplyr_source_preflight <- function(prefix, src) {
   prefix <- path.expand(prefix)
   if (!dir.exists(prefix)) {
     cuplyr_install_abort(paste0("the prefix ", prefix, " is not a directory."))
+  }
+  if (cuplyr_pip_libcudf(prefix)) {
+    cuplyr_install_abort(cuplyr_pip_libcudf_refusal(normalizePath(prefix)))
+  }
+  bad <- cuplyr_makevars_bad_chars(normalizePath(prefix))
+  if (length(bad) > 0L) {
+    cuplyr_install_abort(c(
+      paste0("the prefix ", normalizePath(prefix), " has characters the build cannot write into ",
+             "src/Makevars: ", paste(bad, collapse = " "), "."),
+      i = paste0("Use an environment at a path of only letters, digits and . _ / + - @ ~ (move it or create ",
+                 "it there; a symlink does not help, since the path is resolved first).")
+    ))
   }
   header <- file.path(prefix, "include", "cudf", "types.hpp")
   if (!file.exists(header)) {

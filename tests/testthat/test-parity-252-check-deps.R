@@ -41,6 +41,9 @@ p252_nvcc_stub <- function(prefix, release = "12.9") {
 p252_local_env <- function(env = parent.frame()) {
   base <- withr::local_tempdir("p252-", .local_envir = env)
   home <- p252_nvcc_stub(file.path(base, "cuda"))
+  # configure also needs include/cuda.h in a CUDA_HOME toolkit (#334)
+  dir.create(file.path(home, "include"))
+  file.create(file.path(home, "include", "cuda.h"))
   empty <- file.path(base, "empty")
   dir.create(empty)
   withr::local_envvar(

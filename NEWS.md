@@ -1,5 +1,15 @@
 # cuplyr (development version)
 
+* `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
+  with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
+  binding could not load) and says to use `cuplyr_install()` or a conda
+  environment, and a prefix whose path has characters the build cannot write
+  into its makefile (a space, `$`, `#` ...). `configure` stops with an error
+  naming the path and where it came from instead of writing a broken
+  `src/Makevars`. `check_deps(source = TRUE)` judges the toolkit `configure`
+  would pick with a `CUDA_HOME` and no `CONDA_PREFIX`, and the libcudf of
+  `CONDA_PREFIX` as the build would, not a loaded one or `CUDF_HOME` (#334).
+
 * `check_deps()` reports only what applies: a machine with no GPU runtime now
   fails one check, the GPU binding, whose fix is `cuplyr_install()`, instead of
   also failing the CUDA toolkit, libcudf and GPU access. The toolkit and libcudf

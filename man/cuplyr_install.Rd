@@ -30,7 +30,10 @@ instead of downloading one. \code{FALSE} by default.}
 \item{prefix}{With \code{source = TRUE}, the directory holding the RAPIDS
 headers and libraries to build against (it must have
 \code{include/cudf/types.hpp}). \code{NULL} means the active conda environment,
-the environment variable \code{CONDA_PREFIX}. An error without \code{source = TRUE}.}
+the environment variable \code{CONDA_PREFIX}. An error without \code{source = TRUE}.
+A libcudf installed with pip is not a source-build prefix (use
+\code{cuplyr_install()} or a conda environment), and the path may hold only
+letters, digits and \verb{. _ / + - @ ~}.}
 }
 \value{
 \code{cuplyr_backend_info()}, invisibly. Errors have class
@@ -97,6 +100,16 @@ packages \code{cuda-nvcc} and \code{cuda-cudart-dev}); otherwise from a system t
 such as \verb{/usr/local/cuda}. A \code{CUDA_HOME} that is set, even to a directory
 that doesn't exist, hides the prefix's toolkit. The call checks that they
 exist before compiling.
+
+A libcudf installed with pip (a \code{libcudf} directory in a Python
+\code{site-packages}, or a virtual environment holding one) is not a source-build
+prefix: the NVIDIA libraries it needs (libnvcomp, libnvrtc, libnvJitLink) are
+in other wheels, on no library search path outside Python, so the built
+binding could not load. The call refuses it and names the two ways out:
+\code{cuplyr_install()} (the downloaded runtime, built from the same wheels), or a
+conda environment with libcudf. The path of \code{prefix} may hold only letters,
+digits and \verb{. _ / + - @ ~} (and non-ASCII letters): the build writes it into
+its makefile, and the call stops before building for any other character.
 
 The build is made in a scratch directory in the cache and its log is kept
 in the result; when it fails the error shows the end of the log and where

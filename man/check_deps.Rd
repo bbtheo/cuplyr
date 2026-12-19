@@ -51,7 +51,10 @@ check is the one \code{cuplyr_install(source = TRUE)} makes before building:
 the toolkit the build's \code{configure} picks (\code{CUDA_HOME} when it is set
 to a directory; when \code{CUDA_HOME} is not set, the prefix's own if it has
 both \code{bin/nvcc} and \code{cuda.h}; else a system toolkit) must have both, and
-the message says how to fix it.
+the message says how to fix it. With \code{source = TRUE}, no usable
+\code{CONDA_PREFIX} and \code{CUDA_HOME} set, the toolkit judged is the one
+\code{configure} picks then (\code{CUDA_HOME} when it is a directory, else the
+first system directory with \code{include/cuda.h}).
 \item \strong{libcudf}: Reports the libcudf that cuplyr has loaded, if any
 (for the managed runtime, which ships no headers, with the version its
 lock pins).
@@ -67,7 +70,13 @@ time); the search for one with headers is, like the toolkit, for a
 source build, and not evaluated when no binding is loaded and no source
 build is in use, unless \code{source = TRUE}. With \code{source = TRUE} a loaded
 libcudf without headers (such as the managed runtime's) is not what is
-reported: a prefix with headers to build against is searched for.
+reported: a prefix with headers to build against is searched for. When
+\code{CONDA_PREFIX} names a directory, \code{source = TRUE} judges that prefix as
+\code{cuplyr_install(source = TRUE)} would (it builds with \code{CUDF_HOME} set to
+the prefix, so a \code{CUDF_HOME} elsewhere is not used): it needs the
+headers, a \code{libcudf.so} in \verb{lib64/} or \verb{lib/}, and libcudf 26.02 or
+newer, and a libcudf installed with pip fails the check, as the build
+refuses it.
 \item \strong{R Version}: Checks R >= 4.3.0
 \item \strong{R Packages}: Verifies required R packages are installed
 \item \strong{GPU Binding}: Loads the GPU binding if nothing has yet (before
