@@ -15,6 +15,12 @@ built on RAPIDS cuDF) that the package loads the first time you use the GPU.
 `cuplyr_install()` downloads the second, already built, so cuplyr itself
 compiles nothing.
 
+A binding is published only for a release of cuplyr (a CRAN release, or a
+GitHub release). The development version from GitHub has none, so for it you
+build the binding from source against a RAPIDS environment; the first part of
+"Install the package and the GPU runtime" shows how. The conda package carries
+its own binding.
+
 ## Requirements
 
 - Linux on x86_64, with glibc 2.28 or newer. Windows works through WSL2: use
@@ -30,17 +36,45 @@ compiles nothing.
 - R 4.3 or newer. On R 4.3 and 4.4, also the digest package;
   `cuplyr_install()` offers to install it (in a session that cannot ask, run
   `install.packages("digest")` first).
+- For a source build only: RAPIDS libcudf 26.02 or newer (cuplyr is tested with
+  RAPIDS 26.10), a CUDA toolkit 12.2 or newer, a C++ compiler and `make`.
 
-The route below needs no CUDA toolkit, and cuplyr compiles none of its own
+The download needs no CUDA toolkit, and cuplyr compiles none of its own
 code. On Linux, `install.packages()` may still compile cuplyr's dependencies,
 such as dplyr, when your repository has no binary packages of them.
 
 ## Install the package and the GPU runtime
 
-Until cuplyr 0.3.0 is on CRAN, use the conda package (see "conda and pixi"
-below), or install the R package from GitHub with `pak::pak("bbtheo/cuplyr")`
-and build the binding from source (see "Building the binding from source"
-below). Once it is on CRAN:
+`cuplyr_install()` downloads a binding only for a version of cuplyr that has
+one published for your R version. After installing the package,
+`cuplyr_backend_info()$binding_available` says whether one is published for the
+cuplyr and R you have.
+
+### The development version: build the binding from source
+
+Create a conda (or mamba) environment with RAPIDS and the CUDA compiler, the set
+cuplyr is tested with:
+
+```bash
+conda create -y -p ~/cuplyr-rapids -c rapidsai -c conda-forge -c nvidia \
+  libcudf=26.10 librmm=26.10 libkvikio=26.10 "cuda-version>=13,<14" \
+  cuda-nvcc cuda-cudart-dev
+```
+
+Then install cuplyr from GitHub and build the binding against that environment
+(it takes several minutes):
+
+```r
+pak::pak("bbtheo/cuplyr")
+cuplyr::cuplyr_install(source = TRUE, prefix = "~/cuplyr-rapids")
+```
+
+"Building the binding from source" below has the details and the floors.
+
+### A release: download the binding
+
+For a version of cuplyr with a published binding, install the package and
+download the GPU runtime once:
 
 ```r
 install.packages("cuplyr")
@@ -51,7 +85,7 @@ cuplyr::cuplyr_install()
 for your R version, checks each file against the size and checksum cuplyr
 pins, and installs them. It asks for no confirmation before it downloads:
 calling it is the consent. The download is about 435 MB and takes a few
-minutes; it happens once per version of cuplyr. Nothing is downloaded when the
+minutes; it happens once per version of cuplyr and of R (its minor version, such as 4.5). Nothing is downloaded when the
 package is installed or loaded, and nothing is compiled.
 
 The files go into your user cache directory, `tools::R_user_dir("cuplyr",
@@ -73,6 +107,10 @@ Copy the files cuplyr needs to a directory or web server you control, and set
 location. `cuplyr_install()` then fetches every file from
 `<mirror>/<file name>` instead of the public sites. The same size and checksum
 checks apply, so a mirror cannot change what is installed.
+
+Downloads, from the mirror or not, go through `utils::download.file()`, so R's
+download settings and the proxy environment variables (`http_proxy`,
+`https_proxy`) apply; see `?download.file`.
 
 The files to copy are named in the lock files that ship with the package, in
 `system.file("runtime", package = "cuplyr")`. In `linux-x86_64.tsv`, take the
@@ -129,7 +167,25 @@ cuplyr_cache_clean()                # remove runtimes no installed cuplyr uses
 `cuplyr_runtime_audit()` returns a table of files with a status of `"ok"`,
 `"missing"`, `"modified"` or `"unexpected"`. After upgrading cuplyr, run
 `cuplyr_install()` again; `cuplyr_cache_clean()` then frees the space the old
-runtime used.
+runtime used. The binding is also built for one minor version of R, so after
+you upgrade R to a new minor version (4.4 to 4.5, say), the next GPU call
+fails until you run `cuplyr_install()` again (a source build: build it again, as
+under "Building the binding from source").
+
+### Disk use and uninstalling
+
+The runtime is a download of about 435 MB and about 650 MB unpacked, in the
+cache directory. `remove.packages("cuplyr")` leaves the cache in place, so
+remove the runtime first:
+
+```r
+cuplyr_cache_clean(all = TRUE)   # the runtime, the bindings and the source builds
+remove.packages("cuplyr")
+```
+
+`all = TRUE` removes everything cuplyr keeps in the cache, source builds
+included, and the cache directory itself when that leaves it empty. It does not
+touch the RAPIDS environment a source build was made against.
 
 ## Alternatives
 
@@ -160,13 +216,17 @@ Then start R in the project with `pixi run R` (or `pixi shell`, then `R`).
 ### Building the binding from source
 
 To compile the binding on your machine against a RAPIDS you already have, for
-an R version or Linux platform that has no downloadable binding, install the R
-package (until cuplyr 0.3.0 is on CRAN, from GitHub with
-`pak::pak("bbtheo/cuplyr")`), then run:
+the development version, or an R version or Linux platform that has no
+downloadable binding, install the R package (the development version from
+GitHub with `pak::pak("bbtheo/cuplyr")`), then run:
 
 ```r
 cuplyr_install(source = TRUE, prefix = "/path/to/rapids")
 ```
+
+A source build needs RAPIDS libcudf 26.02 or newer (cuplyr is tested with 26.10)
+and a CUDA toolkit 12.2 or newer. The call reads the libcudf version in `prefix`
+first and stops before compiling when it is older.
 
 `prefix` is a conda or pixi environment that holds libcudf, librmm and the CUDA
 compiler and headers (it must contain `include/cudf/types.hpp`); it defaults to
