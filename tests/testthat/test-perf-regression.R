@@ -481,8 +481,8 @@ perf_bind_factor_pair <- local({
 test_that("perf: bind_rows_factor_levels_eager", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error")
-  gpu_a <- tbl_gpu(perf_bind_factor_pair$a)
-  gpu_b <- tbl_gpu(perf_bind_factor_pair$b)
+  gpu_a <- tbl_gpu(perf_bind_factor_pair$a, lazy = FALSE)
+  gpu_b <- tbl_gpu(perf_bind_factor_pair$b, lazy = FALSE)
 
   expect_no_perf_regression("bind_rows_factor_levels_eager", function() {
     dplyr::bind_rows(gpu_a, gpu_b) |> collect()
