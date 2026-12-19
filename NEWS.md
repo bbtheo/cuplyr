@@ -8,11 +8,13 @@
   asks for them. The "driver installed but unusable" message names a stub
   `libcuda.so.1` on `LD_LIBRARY_PATH`, a `CUPLYR_BINDING` file that does not load
   or match says how to fix it, and `cuplyr_install(source = TRUE)` checks
-  before building that the CUDA compiler and headers `configure` will pick (the
-  prefix's, `CUDA_HOME`'s or a system toolkit's) exist, and names the conda
-  packages `cuda-nvcc` and `cuda-cudart-dev` when they don't. `check_deps(source
-  = TRUE)` also checks the toolkit, and a libcudf with headers, for the managed
-  runtime (#252).
+  before building that the CUDA compiler and headers `configure` will pick
+  (`CUDA_HOME`'s when it is set, else the prefix's, else a system toolkit's)
+  exist, and names the conda packages `cuda-nvcc` and `cuda-cudart-dev` when
+  they don't, or says to unset a `CUDA_HOME` that hides the prefix's toolkit.
+  `check_deps(source = TRUE)` judges the toolkit of the active conda
+  environment the way the build would, and with the managed runtime loaded it
+  still checks the toolkit and looks for a libcudf with headers (#252).
 
 * `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` on a `tbl_gpu` can differ
   from base R by a few units in the last place, because they are computed as

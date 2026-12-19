@@ -642,11 +642,10 @@ cuplyr_check_loaded <- function(dll, res, path) {
           paste0("cuplyr found no working NVIDIA driver. ",
                  if (!is.na(stub)) {
                    paste0("A stub libcuda.so.1 in ", stub, " is on LD_LIBRARY_PATH and may hide it: ",
-                          "remove that directory from LD_LIBRARY_PATH. Otherwise install")
-                 } else {
-                   "Install"
+                          "remove that directory from LD_LIBRARY_PATH. ")
                  },
-                 " the NVIDIA driver", need_driver, " on this machine")
+                 "Install the NVIDIA driver", need_driver, " on this machine",
+                 if (!is.na(stub)) " if it has none")
         } else {
           paste0("an NVIDIA driver (", found, ") is installed, but cuplyr cannot use it: the CUDA ",
                  "runtime got no CUDA version from libcuda.so.1. ",
@@ -655,7 +654,7 @@ cuplyr_check_loaded <- function(dll, res, path) {
                           "one: remove that directory from LD_LIBRARY_PATH. ")
                  } else {
                    paste0("A stub libcuda.so.1 (from a CUDA toolkit's stubs directory, common in ",
-                          "containers) earlier on LD_LIBRARY_PATH causes this: remove that directory ",
+                          "containers) earlier on LD_LIBRARY_PATH can cause this: remove that directory ",
                           "from LD_LIBRARY_PATH. ")
                  },
                  "Otherwise check that the NVIDIA kernel module is loaded and that nvidia-smi works. ",

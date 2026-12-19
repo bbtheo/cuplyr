@@ -1237,9 +1237,11 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' binding and no runtime lock row, so it is the way out for an R version or
 #' platform that has no prebuilt binding. The compile takes several minutes.
 #' The CUDA compiler and headers come, as the build's `configure` picks them,
-#' from the prefix (conda packages `cuda-nvcc` and `cuda-cudart-dev`), from
-#' `CUDA_HOME`, or from a system toolkit; the call checks that they exist before
-#' compiling.
+#' from `CUDA_HOME` when it is set (to a toolkit with `bin/nvcc` and
+#' `include/cuda.h`), else from the prefix (conda packages `cuda-nvcc` and
+#' `cuda-cudart-dev`), else from a system toolkit such as `/usr/local/cuda`; a
+#' `CUDA_HOME` that is set hides the prefix's toolkit. The call checks that they
+#' exist before compiling.
 #'
 #' The build is made in a scratch directory in the cache and its log is kept
 #' in the result; when it fails the error shows the end of the log and where
@@ -1419,17 +1421,18 @@ cuplyr_configure_cuda_dirs <- function() {
   c("/usr/local/cuda", "/opt/cuda", "/opt/conda/targets/x86_64-linux", "/usr/lib/cuda")
 }
 
-# The CUDA compiler and headers the build's configure will use, so a prefix
-# that leaves it none stops here and not inside configure. Mirrors configure's
-# "Detect CUDA" (it runs with CONDA_PREFIX = the prefix): a CUDA_HOME set by the
-# user wins while it is a directory; otherwise the prefix's own toolkit when it
-# has both an executable bin/nvcc and cuda.h (in the conda `targets` directory
-# or include; the CUDA libcudf was built with), else CUDA_HOME's default
-# /usr/local/cuda when that is a directory, else the first system directory with
+# The CUDA toolkit the build's configure will use for `prefix`, as list(nvcc,
+# problem, fix): the chosen toolkit's compiler, or (nvcc NULL) why configure
+# finds no complete one and the way out. Mirrors configure's "Detect CUDA" (it
+# runs with CONDA_PREFIX = the prefix): a CUDA_HOME set by the user wins while
+# it is a directory; otherwise the prefix's own toolkit when it has both an
+# executable bin/nvcc and cuda.h (in the conda `targets` directory or include;
+# the CUDA libcudf was built with), else CUDA_HOME's default /usr/local/cuda
+# when that is a directory, else the first system directory with
 # include/cuda.h. A prefix with only one of the two falls through to the system
 # toolkit, as in configure. The chosen toolkit needs include/cuda.h and an
-# executable bin/nvcc.
-cuplyr_source_preflight_cuda <- function(prefix) {
+# executable bin/nvcc. Only reads; check_deps(source = TRUE) reports it too.
+cuplyr_source_toolkit <- function(prefix) {
   dirs <- cuplyr_configure_cuda_dirs()
   home <- Sys.getenv("CUDA_HOME", "")
   from_user <- nzchar(home)
@@ -1437,11 +1440,29 @@ cuplyr_source_preflight_cuda <- function(prefix) {
   prefix_headers <- file.path(prefix, c("targets/x86_64-linux/include", "targets/sbsa-linux/include", "include"),
                               "cuda.h")
   prefix_nvcc <- file.path(prefix, "bin", "nvcc")
-  fix <- paste0("Install the compiler and headers into the prefix with `conda install -p ", prefix,
-                " -c conda-forge cuda-nvcc cuda-cudart-dev`, or set CUDA_HOME to a complete CUDA toolkit.")
+  prefix_complete <- executable(prefix_nvcc) && any(file.exists(prefix_headers))
+
+  # The way out. configure ignores the prefix's toolkit whenever CUDA_HOME is
+  # set (even to a directory that does not exist), so then the fix is to unset
+  # it, or to point it at a toolkit laid out as configure reads one.
+  conda <- paste0("`conda install -p ", prefix, " -c conda-forge cuda-nvcc cuda-cudart-dev`")
+  toolkit <- "a complete CUDA toolkit (bin/nvcc and include/cuda.h)"
+  unset <- paste0("unset CUDA_HOME (Sys.unsetenv(\"CUDA_HOME\") in this session, and remove it from ",
+                  "the .Renviron or shell profile that sets it)")
+  fix <- if (!from_user) {
+    paste0("Install the compiler and headers into the prefix with ", conda, ", or set CUDA_HOME to ",
+           toolkit, ".")
+  } else if (prefix_complete) {
+    paste0("The prefix has a complete toolkit of its own (bin/nvcc and cuda.h), which the build uses ",
+           "when CUDA_HOME is not set: ", unset, ", or point CUDA_HOME at ", toolkit, ".")
+  } else {
+    paste0("To build with the prefix's own toolkit, install it there with ", conda, " and ", unset,
+           "; or point CUDA_HOME at ", toolkit, ".")
+  }
+  fail <- function(problem) list(nvcc = NULL, problem = problem, fix = fix)
 
   # which toolkit configure ends up with: where, its headers, and what it is called
-  if (!from_user && executable(prefix_nvcc) && any(file.exists(prefix_headers))) {
+  if (!from_user && prefix_complete) {
     root <- prefix
     headers <- prefix_headers[file.exists(prefix_headers)][[1L]]
     what <- paste0("the prefix ", prefix)
@@ -1458,13 +1479,12 @@ cuplyr_source_preflight_cuda <- function(prefix) {
       # configure looks through its list for one with headers, and fails when none has
       found <- dirs[dir.exists(dirs) & file.exists(file.path(dirs, "include", "cuda.h"))]
       if (length(found) == 0L) {
-        cuplyr_install_abort(c(
-          paste0(if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, and the ")
-                 else paste0("the prefix ", prefix_lacks, ", and the "),
-                 "system CUDA directories (", paste(dirs, collapse = ", "), ") have no include/cuda.h: ",
-                 "the build finds no complete CUDA toolkit (bin/nvcc and cuda.h)."),
-          i = fix
-        ))
+        return(fail(paste0(
+          if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, and the ")
+          else paste0("the prefix ", prefix_lacks, ", and the "),
+          "system CUDA directories (", paste(dirs, collapse = ", "), ") have no include/cuda.h: ",
+          "the build finds no complete CUDA toolkit (bin/nvcc and cuda.h)."
+        )))
       }
       root <- found[[1L]]
       what <- paste0(if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, so ")
@@ -1479,12 +1499,19 @@ cuplyr_source_preflight_cuda <- function(prefix) {
     if (!file.exists(headers)) paste0("the CUDA headers (", headers, ")")
   )
   if (length(missing) > 0L) {
-    cuplyr_install_abort(c(
-      paste0(what, " lacks ", paste(missing, collapse = " and "), "."),
-      i = fix
-    ))
+    return(fail(paste0(what, " lacks ", paste(missing, collapse = " and "), ".")))
   }
-  invisible()
+  list(nvcc = nvcc, problem = NULL, fix = NULL)
+}
+
+# The source preflight's toolkit check: stops, with the way out, where the
+# build's configure would find no complete CUDA toolkit.
+cuplyr_source_preflight_cuda <- function(prefix) {
+  toolkit <- cuplyr_source_toolkit(prefix)
+  if (!is.null(toolkit$problem)) {
+    cuplyr_install_abort(c(toolkit$problem, i = toolkit$fix))
+  }
+  invisible(toolkit$nvcc)
 }
 
 # The checks of a source build, before anything is written: Linux, a prefix with

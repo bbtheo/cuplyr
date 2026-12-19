@@ -60,10 +60,12 @@ test_that("check_deps() treats skipped GPU check as non-fatal", {
     list(ok = ok, name = name, value = "test", message = message)
   }
 
+  # a loaded binding (so the GPU access check runs and needs no toolkit), and a
+  # GPU access check that reports itself skipped
   testthat::local_mocked_bindings(
+    cuplyr_backend_state = function(load = FALSE) list(loaded = TRUE, source = "package"),
     check_nvidia_driver = function() make_check(TRUE, "NVIDIA Driver"),
-    check_cuda_toolkit = function() make_check(TRUE, "CUDA Toolkit"),
-    check_libcudf = function() make_check(TRUE, "libcudf"),
+    check_libcudf = function(...) make_check(TRUE, "libcudf"),
     check_r_version = function() make_check(TRUE, "R Version"),
     check_r_packages = function() make_check(TRUE, "R Packages"),
     check_gpu_binding = function() make_check(TRUE, "GPU binding"),
@@ -72,6 +74,13 @@ test_that("check_deps() treats skipped GPU check as non-fatal", {
 
   result <- suppressMessages(check_deps(verbose = FALSE))
   expect_true(result$ok)
+  expect_true(is.na(result$checks$gpu$ok))
+  expect_identical(result$checks$gpu$message, "cuplyr not yet installed (skipped)")
+  # with the source-build checks asked for, a toolkit found still leaves it ok
+  testthat::local_mocked_bindings(check_build_toolkit = function() make_check(TRUE, "CUDA Toolkit"))
+  result <- suppressMessages(check_deps(verbose = FALSE, source = TRUE))
+  expect_true(result$ok)
+  expect_true(isTRUE(result$checks$cuda$ok))
   expect_true(is.na(result$checks$gpu$ok))
 })
 
