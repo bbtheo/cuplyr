@@ -194,6 +194,19 @@ test_that("the source preflight refuses a prefix without nvcc or cuda.h and name
   expect_match(msg, "cuda-cudart-dev", fixed = TRUE)
 })
 
+# A complete system CUDA toolkit (bin/nvcc, include/cuda.h) at `dir`.
+p252_system_toolkit <- function(dir, nvcc = TRUE) {
+  dir.create(file.path(dir, "include"), recursive = TRUE)
+  file.create(file.path(dir, "include", "cuda.h"))
+  if (nvcc) {
+    dir.create(file.path(dir, "bin"))
+    writeLines(c("#!/bin/sh", "echo 'Cuda compilation tools, release 13.0, V13.0.88'"),
+               file.path(dir, "bin", "nvcc"))
+    Sys.chmod(file.path(dir, "bin", "nvcc"), "0755")
+  }
+  normalizePath(dir)
+}
+
 test_that("the source preflight checks the toolkit CUDA_HOME names, as configure uses it", {
   src <- p252_local_preflight()
   prefix <- p252_prefix(nvcc = FALSE, cuda_h = "none")
@@ -216,20 +229,43 @@ test_that("the source preflight checks the toolkit CUDA_HOME names, as configure
   expect_match(msg, "CUDA_HOME", fixed = TRUE)
   expect_match(msg, bare, fixed = TRUE)
   expect_match(msg, "nvcc", fixed = TRUE)
+  # configure ignores the prefix's toolkit while CUDA_HOME is set: the way out is
+  # to unset it (the prefix's toolkit is complete, so nothing is to be installed
+  # into it) or to point it at a complete toolkit
+  expect_match(msg, "unset", ignore.case = TRUE)
+  expect_no_match(msg, "into the prefix", fixed = TRUE)
+  expect_no_match(msg, "conda install", fixed = TRUE)
+
+  # ... and with an incomplete prefix too, unsetting CUDA_HOME is named beside
+  # the conda packages
+  msg <- p252_preflight_error(p252_prefix(nvcc = FALSE, cuda_h = "none"), src)
+  expect_match(msg, "unset", ignore.case = TRUE)
+  expect_match(msg, "cuda-nvcc", fixed = TRUE)
+  expect_match(msg, "cuda-cudart-dev", fixed = TRUE)
 })
 
-# A complete system CUDA toolkit (bin/nvcc, include/cuda.h) at `dir`.
-p252_system_toolkit <- function(dir, nvcc = TRUE) {
-  dir.create(file.path(dir, "include"), recursive = TRUE)
-  file.create(file.path(dir, "include", "cuda.h"))
-  if (nvcc) {
-    dir.create(file.path(dir, "bin"))
-    writeLines(c("#!/bin/sh", "echo 'Cuda compilation tools, release 13.0, V13.0.88'"),
-               file.path(dir, "bin", "nvcc"))
-    Sys.chmod(file.path(dir, "bin", "nvcc"), "0755")
-  }
-  normalizePath(dir)
-}
+test_that("the source preflight follows configure when CUDA_HOME names a directory that does not exist", {
+  src <- p252_local_preflight()
+  sys <- withr::local_tempdir("p252-systk-")
+  gone <- file.path(sys, "no-such-cuda")
+  withr::local_envvar(CUDA_HOME = gone)
+
+  # configure falls back to the system list, not to the prefix: a system
+  # toolkit is used ...
+  toolkit <- p252_system_toolkit(file.path(sys, "opt-cuda"))
+  local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(file.path(sys, "usr-local-cuda"), toolkit))
+  prefix <- p252_prefix(nvcc = FALSE, cuda_h = "none")
+  expect_identical(cuplyr_source_preflight(prefix, src), prefix)
+
+  # ... and with none, even a complete prefix is not used: refused, naming the
+  # CUDA_HOME that does not exist and the way out (unset it)
+  local_mocked_bindings(cuplyr_configure_cuda_dirs = function() file.path(sys, c("usr-local-cuda", "none")))
+  prefix <- p252_prefix(nvcc = TRUE, cuda_h = "targets")
+  msg <- p252_preflight_error(prefix, src)
+  expect_match(msg, gone, fixed = TRUE)
+  expect_match(msg, "unset", ignore.case = TRUE)
+  expect_no_match(msg, "into the prefix", fixed = TRUE)
+})
 
 test_that("the source preflight accepts a prefix without a toolkit when configure falls back to a system one", {
   src <- p252_local_preflight()

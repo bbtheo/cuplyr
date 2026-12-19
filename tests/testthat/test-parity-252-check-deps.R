@@ -233,6 +233,37 @@ test_that("check_deps(source = TRUE) with the managed runtime checks the toolkit
   expect_true(res$ok)
 })
 
+test_that("check_deps(source = TRUE) judges the toolkit of an active conda prefix as the build would", {
+  e <- p252_local_env()
+  # the build uses CONDA_PREFIX as its prefix; no CUDA_HOME, no system toolkit
+  withr::local_envvar(CUDA_HOME = NA)
+  local_mocked_bindings(
+    cuplyr_configure_cuda_dirs = function() file.path(e$base, c("usr-local-cuda", "opt-cuda")),
+    cuplyr_backend_state = p252_state(
+      loaded = FALSE, problem = p252_no_runtime_problem, class = "cuplyr_error_backend_not_installed"
+    )
+  )
+
+  # cuda-nvcc but no cuda-cudart-dev: nvcc is there, cuda.h is not, so the
+  # build would fail; the toolkit check fails and names what is missing
+  prefix <- p252_nvcc_stub(file.path(e$base, "env-nvcc-only"), release = "13.0")
+  withr::local_envvar(CONDA_PREFIX = prefix)
+  res <- p252_run(source = TRUE)$res
+  expect_false(isTRUE(res$checks$cuda$ok), info = res$checks$cuda$message)
+  expect_true("cuda" %in% p252_failed(res))
+  expect_match(res$checks$cuda$message, "cuda.h", fixed = TRUE)
+  expect_match(res$checks$cuda$message, "cuda-cudart-dev", fixed = TRUE)
+
+  # both packages: the toolkit is fine
+  prefix <- p252_nvcc_stub(file.path(e$base, "env-full"), release = "13.0")
+  dir.create(file.path(prefix, "targets", "x86_64-linux", "include"), recursive = TRUE)
+  file.create(file.path(prefix, "targets", "x86_64-linux", "include", "cuda.h"))
+  withr::local_envvar(CONDA_PREFIX = prefix)
+  res <- p252_run(source = TRUE)$res
+  expect_true(isTRUE(res$checks$cuda$ok), info = res$checks$cuda$message)
+  expect_identical(res$checks$cuda$value, "13.0")
+})
+
 test_that("check_deps() takes `source` as TRUE or FALSE only", {
   p252_local_env()
   local_mocked_bindings(cuplyr_backend_state = p252_state(
