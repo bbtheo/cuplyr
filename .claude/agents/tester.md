@@ -41,7 +41,7 @@ than half an hour if another feature's gate is running, so even a short run
 can pass a foreground call's 10-minute limit.
 
 `WT/tools/test` runs the suite in parallel shards, then the timing and memory
-files one at a time; it takes 25 to 30 minutes (about 42 in one process), more
+files one at a time; it takes 25 to 30 minutes (about 52 in one process), more
 than a foreground call's 10-minute limit. Start it with `run_in_background`,
 then wait for it (poll the log for the `RESULT:` line with an `until` loop, or
 wait for the background task to finish).
@@ -49,7 +49,7 @@ Its log streams `[k] started <file>` lines while it runs, then has one section
 per process, a `SLOWEST` block and a `PEAK:` line. When the prompt asks for a
 serial reference or fresh durations, run
 `WT/tools/test --shards 1 --record-durations RUN_DIR/durations.tsv --out RUN_DIR/serial.tsv`
-(about 42 minutes, also in the background); when it asks for several sharded
+(about 52 minutes, also in the background); when it asks for several sharded
 runs, give each its own `--out RUN_DIR/sharded-<k>.tsv`.
 
 If `test-memory-regression.R` is the only failure, rerun just that file once

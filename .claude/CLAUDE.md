@@ -135,7 +135,7 @@ terminal in the main checkout.
   beside the shards), or reads the process's memory-resource configuration goes
   on `tools/test-serial.txt` with a `# reason`. Never use the list to hide a file
   that only passes alone or in a particular order: report that as a bug.
-- Oracle tests (`expect_same_as_dplyr()`) also run with every sorted-route
+- Oracle tests (`expect_same_as_dplyr()`, directly or through a helper) also run with every sorted-route
   threshold at 0 (the suite's `sorted0` shard). A test that legitimately
   differs there (asserts a route did not run or the default thresholds,
   measures time or memory) goes on `tools/test-sorted0-exclude.txt` with a
