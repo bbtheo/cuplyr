@@ -387,6 +387,8 @@ test_that("check_libcudf(search_paths =) searches only the given paths", {
   expect_true(same_path(res$value, home))
 })
 
+# (source = TRUE: the libcudf search is a source-build check, #252; without a
+# loaded binding it would otherwise not be evaluated)
 test_that("check_deps() JSON output carries the stale CUDF_HOME note", {
   local_no_cudf_env()
   stale <- file.path(withr::local_tempdir(), "old-env")
@@ -396,7 +398,7 @@ test_that("check_deps() JSON output carries the stale CUDF_HOME note", {
     default_cudf_search_paths = function() stale,
     run_nvidia_smi = function(args = character()) "615.78.08"
   )
-  out <- paste(capture.output(res <- check_deps(format = "json")), collapse = "\n")
+  out <- paste(capture.output(res <- check_deps(format = "json", source = TRUE)), collapse = "\n")
   expect_false(res$checks$cudf$ok)
   expect_identical(res$checks$driver$value, "615.78.08")
   expect_match(out, stale, fixed = TRUE)
