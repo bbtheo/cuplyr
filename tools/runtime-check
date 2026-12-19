@@ -239,6 +239,18 @@ outside <- mapped_outside_cache(maps, cache, libs)
 if (length(outside) > 0L) {
   fail("runtime libraries are mapped from outside the cache ", cache, ": ", paste(outside, collapse = ", "))
 }
+# the CUDA runtime is the shared libcudart.so.13 from the runtime directory (the binding
+# links it dynamically): it must be mapped, and only from the cache
+cudart <- unique(sub("^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +", "", grep("/libcudart[^/]*[.]so", maps, value = TRUE)))
+cudart <- sub(" [(]deleted[)]$", "", cudart)
+if (length(cudart) == 0L) fail("no libcudart is mapped: the binding should link the CUDA runtime dynamically")
+if (!all(vapply(cudart, under, NA))) fail("libcudart is mapped from outside the cache: ", paste(cudart, collapse = ", "))
+cat("libcudart mapped from:", paste(cudart, collapse = ", "), "\n")
+# the binding's licence file sits beside lib/ and is not empty
+licence <- file.path(info$binding_path, "THIRD-PARTY-LICENSES.txt")
+if (!file.exists(licence) || is.na(file.size(licence)) || file.size(licence) == 0L) {
+  fail("the binding directory has no non-empty THIRD-PARTY-LICENSES.txt: ", licence)
+}
 library(dplyr, warn.conflicts = FALSE)
 got <- ns$tbl_gpu(mtcars) |> group_by(cyl) |> summarise(n = n(), m = mean(mpg)) |> collect() |>
   ungroup() |> arrange(cyl) |> as.data.frame()
@@ -277,6 +289,7 @@ if (!is.finite(tracked$allocated_bytes) || tracked$allocated_bytes < table_bytes
 }
 writeLines(c(paste0("binding_source=", info$binding_source), paste0("runtime_id=", info$runtime_id),
              paste0("binding=", normalizePath(info$loaded_binding)), paste0("libcudf=", cudf[[1L]]),
+             paste0("libcudart=", cudart[[1L]]), paste0("licence_bytes=", file.size(licence)),
              paste0("libcudf_write_tracked_bytes=", tracked$allocated_bytes)), report)
 cat("managed binding ok:", normalizePath(info$loaded_binding), "\n")
 R
@@ -386,7 +399,7 @@ gpu_phase() {
     record managed FAIL "$(last_line "$out/managed.log")"
     return 1
   fi
-  record managed PASS "binding_source managed, $(grep '^binding=' "$out/managed.txt")"
+  record managed PASS "binding_source managed, $(grep '^binding=' "$out/managed.txt"), $(grep '^libcudart=' "$out/managed.txt")"
 
   local s failed=0
   for s in $steps; do

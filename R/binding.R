@@ -613,7 +613,7 @@ cuplyr_check_loaded <- function(dll, res, path) {
   }
   if (!is.na(driver) && !is.na(needs)) {
     if (driver == 0L) {
-      # The CUDA runtime is linked statically and opens libcuda.so.1 on first use,
+      # The CUDA runtime (libcudart.so.13) opens libcuda.so.1 on first use,
       # so the binding loads without a driver and the version comes back 0. The
       # library may be absent, a stub, or a driver the kernel module doesn't serve.
       found <- cuplyr_nvidia_driver_version()

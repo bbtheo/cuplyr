@@ -13,7 +13,9 @@
 #                 CUPLYR_WHEEL_PREFIX mode of inst/binding/configure)
 #   pack          copy cuplyr.so to a scratch directory (inst/binding/ and its
 #                 hash stay as they were), strip debug info, set RPATH $ORIGIN,
-#                 check-elf, write binding.dcf, pack the zip, write the
+#                 check-elf (libcudart.so.13 must be among the NEEDED entries),
+#                 write binding.dcf, pack the zip (pack-binding adds
+#                 THIRD-PARTY-LICENSES.txt from the repository), write the
 #                 binding.tsv row, build the stub libcuda for the smoke test
 #
 # Settings, from the environment (the workflow sets URL_BASE; the container image

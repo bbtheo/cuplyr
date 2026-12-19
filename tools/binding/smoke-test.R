@@ -146,7 +146,7 @@ install_collecting <- function(...) {
 
 # --- 2. without a driver ------------------------------------------------------------
 
-# None of the runtime's libraries links libcuda.so.1 (the CUDA runtime is static,
+# None of the runtime's libraries links libcuda.so.1 (libcudart.so.13 opens it lazily,
 # the driver is looked up at run time), so the child test-load succeeds without a
 # driver and the install gives no warning.
 step("cuplyr_install() with no libcuda.so.1: no warning")

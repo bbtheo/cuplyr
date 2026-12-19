@@ -21,9 +21,10 @@
 # cannot override) from the lock's patchelf, and the script then checks that
 # each one has exactly that RPATH and no RUNPATH. With --no-patchelf an RPATH or
 # RUNPATH entry that does not start with $ORIGIN only draws a warning. Every
-# NEEDED entry must be in lib/ or on a short system allowlist, and no libcuda,
-# libcudart.so or libcufile is ever bundled. A symlink among the members or in an
-# include/ tree is refused, and two wheels that ship the same include/ path must
+# NEEDED entry must be in lib/ or on a short system allowlist, and neither
+# libcuda nor libcufile is ever bundled (the CUDA runtime, libcudart.so.13, is:
+# the binding links it). A symlink among the members or in an include/ tree is
+# refused, and two wheels that ship the same include/ path must
 # ship the same bytes. DEST is built in a staging directory beside it and renamed
 # into place only when everything passed; an existing DEST is replaced only if
 # it holds the .fetch-wheels marker and an inventory.tsv written by this script
@@ -134,15 +135,15 @@ done < <(tail -n +2 "$lock" | tr -d '\r')
 # rows to use: runtime and tool always, build only with --build
 use() { [ "${r_role[$1]}" != build ] || [ "$build" = 1 ]; }
 
-# never bundle the driver, a shared CUDA runtime or cuFile
+# never bundle the driver or cuFile (they are the user's)
 for ((i = 0; i < n; i++)); do
     use "$i" || continue
     IFS=',' read -r -a ms <<<"${r_members[$i]}"
     for m in "${ms[@]}"; do
         b="$(basename "${m%=*}")"
         case "$b" in
-            libcuda.so*|libcudart.so*|libcufile*)
-                die "${r_pkg[$i]}: refusing to bundle $b (the driver, the shared CUDA runtime and cuFile are never bundled)" ;;
+            libcuda.so*|libcufile*)
+                die "${r_pkg[$i]}: refusing to bundle $b (the driver and cuFile are never bundled)" ;;
         esac
     done
 done
