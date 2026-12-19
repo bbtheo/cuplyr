@@ -293,6 +293,40 @@ test_that("check-rows refuses a zip that is not the one its row describes", {
   expect_match(res$stderr, "5 zips for 4 rows", fixed = TRUE)
 })
 
+test_that("check-rows records a member it cannot extract beside the earlier reasons, and writes nothing", {
+  b181p_skip_unless(c("zip", "unzip", "sha256sum"))
+  d <- b181p_artifacts()
+  z <- file.path(d, "binding-r4.5", "cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip")
+  bytes <- readBin(z, "raw", file.size(z))
+  # the licence member's local header; its data follows the 30 bytes of the
+  # header, the name and the extra field
+  name <- charToRaw("THIRD-PARTY-LICENSES.txt")
+  at <- Filter(function(i) {
+    identical(bytes[i + 0:3], as.raw(c(0x50, 0x4b, 0x03, 0x04))) &&
+      identical(bytes[i + 30L + seq_along(name) - 1L], name)
+  }, seq_len(length(bytes) - 30L - length(name)))
+  expect_length(at, 1L)
+  u16 <- function(o) as.integer(bytes[[o]]) + 256L * as.integer(bytes[[o + 1L]])
+  data <- at + 30L + u16(at + 26L) + u16(at + 28L)
+  bytes[[data + 10L]] <- as.raw(bitwXor(as.integer(bytes[[data + 10L]]), 0xff))
+  writeBin(bytes, z)
+  # the central directory still lists the three members; the licence's data is corrupt
+  expect_setequal(system2("unzip", c("-Z1", shQuote(z)), stdout = TRUE),
+                  c("binding.dcf", "cuplyr.so", "THIRD-PARTY-LICENSES.txt"))
+  expect_false(suppressWarnings(system2("unzip", c("-p", shQuote(z), "THIRD-PARTY-LICENSES.txt"),
+                                        stdout = FALSE, stderr = FALSE)) == 0L)
+  res <- b181p_check_rows(d)
+  expect_identical(res$status, 1L)
+  # the reason recorded before the members are read (the zip's sha256 is no
+  # longer the row's), and the member it cannot extract
+  expect_match(res$stderr, "binding-r4.5: the row says cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip has sha256",
+               fixed = TRUE)
+  expect_match(res$stderr,
+               "binding-r4.5: cannot extract THIRD-PARTY-LICENSES.txt from cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip",
+               fixed = TRUE)
+  expect_false(file.exists(res$out))
+})
+
 test_that("check-rows refuses an artifact whose row file is not exactly one row", {
   b181p_skip_unless(c("zip", "unzip", "sha256sum"))
   d <- b181p_artifacts()

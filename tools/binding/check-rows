@@ -131,8 +131,18 @@ for rowfile in "${rowfiles[@]}"; do
     if [ "$entries" != "$want_entries" ]; then
         problems+=("$name: $f_file must hold exactly binding.dcf, cuplyr.so and THIRD-PARTY-LICENSES.txt (it holds: ${entries% })")
     else
-        want_members="cuplyr.so=$(unzip -p "$zip" cuplyr.so | sha256sum | cut -d' ' -f1),THIRD-PARTY-LICENSES.txt=$(unzip -p "$zip" THIRD-PARTY-LICENSES.txt | sha256sum | cut -d' ' -f1)"
-        [ "$f_members" = "$want_members" ] \
+        # a member unzip cannot extract (bad CRC, corrupt data) is a reason too,
+        # not an exit under set -e that loses the reasons recorded so far
+        want_members=""; extracted=yes
+        for member in cuplyr.so THIRD-PARTY-LICENSES.txt; do
+            if ! s="$(unzip -p "$zip" "$member" 2>/dev/null | sha256sum | cut -d' ' -f1)"; then
+                problems+=("$name: cannot extract $member from $f_file")
+                extracted=""
+                continue
+            fi
+            want_members+="${want_members:+,}$member=$s"
+        done
+        [ -z "$extracted" ] || [ "$f_members" = "$want_members" ] \
             || problems+=("$name: the row's members '$f_members' are not those of $f_file (cuplyr.so and THIRD-PARTY-LICENSES.txt: $want_members)")
     fi
 done
