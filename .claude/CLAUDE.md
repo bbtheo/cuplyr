@@ -108,7 +108,7 @@ work around a block; if a rule stops legitimate work, say so in your report.
 | `tools/document` | yes | Regenerate the binding's generated files (`R/native.R`, `inst/native-symbols.tsv`, `inst/binding-source.sha256`, `inst/binding/src/RcppExports.cpp`), build the binding, then NAMESPACE and man/. Two runs in a row change nothing. |
 | `tools/ci-checks [--known f] <sha>` | no | Is every check run and commit status on a commit (apart from `gpu-gate`) done and green? Exit 0, 1 failed, 2 pending after the wait, 3 can't tell. The merge queue runs it before merging (its exit 9). Known failures: `tools/ci-known-failures.tsv`. |
 | `tools/test [--out f.tsv] [--shards N] [--record-durations f.tsv]` | yes | Full testthat suite: parallel shards inside the one lock hold (default 3, or `CUPLYR_TEST_SHARDS` / `--shards`), plus one `sorted0` process that reruns the oracle tests with the sorted-route thresholds at 0, then each file in `tools/test-serial.txt` alone in its own process; 25 to 30 min, so run it in the background. Prints `[k] started <file>` lines while it runs, then the slowest files and a `PEAK:` line (GPU and host memory, per phase). `--shards 1` is the one-process run (about 52 min: 42 for the files, 9 to 10 for the zero-threshold reruns); `tools/test-durations.tsv` steers the split, refresh it with `--shards 1 --record-durations`. Tester agents only. |
-| `tools/perf [--out f.tsv]` | yes | Perf gate (`CUPLYR_PERF=1`, max ratio 1.5 vs the main checkout's baseline). Tester agents only. |
+| `tools/perf [--out f.tsv]` | yes | Perf gate (`CUPLYR_PERF=1`, max ratio 1.5 vs the main checkout's baseline); after the run it applies the merge gate's own check (every baseline id has a `pass` row, `tools/perf-gate.R`). Tester agents only. |
 | `tools/perf-baseline-set [--baseline f] <id>=<s>...` | merge.lock | Raise (or lower) perf baseline entries by hand. Theo only; `tools/merge-queue` runs `tools/perf-ratchet` itself. |
 | `tools/conformance [files] [--ids f.tsv] [--report f.md]` | yes | dplyr's own vendored test suite run against `tbl_gpu`. Tester agents only. |
 | `tools/site` | yes | Build the pkgdown site into `docs/` (vignettes and examples run on the GPU). |
@@ -198,7 +198,9 @@ Local state lives in `scratchpad/parity/` in the main checkout:
 design, round history),
 `features/<name>/` (test runs, reviews),
 `features/<name>.protected` and `.commit.txt` (read by `tools/merge-queue`),
-`gates/` (merge gate artifacts), `conformance_baseline.tsv`.
+`gates/` (merge gate artifacts), `conformance_baseline.tsv`,
+`suite_baseline.tsv` and `suite_baseline.commit` (the per-test suite record and
+the main commit it was taken at; written only by `tools/merge-queue`).
 
 The gap analysis the backlog is built from is
 `scratchpad/dplyr_feature_gaps.md`. `scratchpad/workflow_state.md` is the

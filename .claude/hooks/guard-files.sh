@@ -6,5 +6,6 @@ case "$f" in
   */NAMESPACE) deny "NAMESPACE is generated. Use roxygen tags and run tools/document." ;;
   */perf_baseline*.json) deny "tools/merge-queue ratchets the perf baseline after a passing gate; raising an entry or re-recording is Theo's (tools/perf-baseline-set)." ;;
   */conformance_baseline.tsv) deny "the conformance baseline only moves via tools/merge-queue." ;;
+  */suite_baseline.tsv|*/suite_baseline.commit) deny "the suite record (and the commit stored beside it) only moves via tools/merge-queue." ;;
 esac
 exit 0
