@@ -199,7 +199,8 @@ the background.
   move that file to the serial list or free the GPU.
 - The files that compare with dplyr, directly or through a helper
   (`expect_same_as_dplyr()`, its lazy twin, `oracle_expect_exact()`, or a
-  function in a `helper-*.R` that calls one of them, such as `f124_check()`),
+  function in a helper or setup file that reaches one of them, such as
+  `f124_check()`),
   and the fuzzer's file also run a second time in one more process,
   the `sorted0` shard, with the row threshold of every sorted fast path at 0
   (the internal option `cuplyr.sorted_min_rows`, or the environment variable
@@ -226,9 +227,10 @@ the background.
   reported the same way, so a hung test can't hold the GPU indefinitely;
   `CUPLYR_TEST_CHILD_TIMEOUT=<seconds>` changes the limit.
 - Measured with the default 3 shards and the `sorted0` process on a 12 GB
-  card: at the busiest moment of the parallel phase the GPU had 4.6 GiB in use
-  (589 MiB before the first child) and the machine 13.9 GiB of host memory
-  (6.1 GiB before); the serial phase peaked at 8.8 GiB of host memory. More
+  card: at the busiest moment of the parallel phase the GPU had about 4.7 GiB
+  in use (0.6 GiB before the first child), and the suite added about 8 GiB of
+  host memory to what the machine was already using; the serial phase peaked
+  lower (about 9 GiB of host memory in use). More
   shards would save little time, because the serial phase and the longest
   shard take most of it.
 

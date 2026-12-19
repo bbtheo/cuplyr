@@ -2335,7 +2335,7 @@ labelled `sorted0` ("the zero-threshold process" in messages), which sets
 `sorted0 route hits: arrange=.. window=.. ..` (`sorted0_hits_line()`): the
 routes' `gpu_sorted_hits()` deltas around each file, summed, so a change that
 cuts a route off from the zero run shows in the log. `--shards 1` runs the
-selection after every file, in the same process, with the thresholds set to 0
+selection once after all the files, in the same process, with the thresholds set to 0
 through `gpu_sorted_min_rows()` and restored afterwards. `tools/test-file`
 runs at the defaults; `tools/test-file --sorted0 <files>` runs the named
 files at 0 (rows `@sorted0`, and the hits line), and `--sorted0` naming no
