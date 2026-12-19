@@ -139,6 +139,35 @@ test_that("the README shows the development-version route as its first install c
   expect_true(any(grepl("cuplyr_install()", after, fixed = TRUE)))
 })
 
+# The source-build-first order is for the time before the first CRAN release.
+# .github/RELEASING.md ("When cuplyr 0.3.0 is on CRAN") finds what to reword
+# then with `git grep -ni "until cuplyr 0.3.0"`, so each install page marks the
+# order with such a sentence. The CRAN release pull request rewords them and
+# changes this test and the order test above.
+test_that("each install page marks the source-first order for RELEASING.md's CRAN step", {
+  skip_if_no_source_tree()
+  for (f in list(c("README.md"), c("vignettes", "installation.Rmd.orig"), c("vignettes", "installation.Rmd"),
+                 c("vignettes", "getting-started.Rmd.orig"), c("vignettes", "getting-started.Rmd"))) {
+    txt <- paste(do.call(p306_read, as.list(f)), collapse = "\n")
+    expect_match(txt, "until cuplyr 0.3.0 is on CRAN", ignore.case = TRUE, info = paste(f, collapse = "/"))
+  }
+})
+
+test_that("every section the install docs point to with see \"...\" exists", {
+  skip_if_no_source_tree()
+  for (f in list(c("README.md"), c("vignettes", "installation.Rmd.orig"), c("vignettes", "installation.Rmd"),
+                 c("vignettes", "getting-started.Rmd.orig"), c("vignettes", "getting-started.Rmd"))) {
+    lines <- do.call(p306_read, as.list(f))
+    headings <- tolower(trimws(sub("^#+\\s*", "", grep("^#{1,6}\\s", lines, value = TRUE))))
+    txt <- paste(lines, collapse = " ")
+    refs <- regmatches(txt, gregexpr("[Ss]ee \"[^\"]+\"", txt))[[1]]
+    refs <- tolower(sub("^[Ss]ee \"([^\"]+)\"$", "\\1", refs))
+    for (r in refs) {
+      expect_true(r %in% headings, label = paste0(paste(f, collapse = "/"), ': see "', r, '" is a heading'))
+    }
+  }
+})
+
 test_that("the README says how to tell whether a binding is published for the installed cuplyr", {
   skip_if_no_source_tree()
   sec <- paste(p306_section(p306_read("README.md"), "## Installation"), collapse = "\n")
@@ -151,6 +180,9 @@ test_that("the docs' commands that install RAPIDS use configure's pinned recipe"
   files <- list(c("README.md"), c("vignettes", "installation.Rmd.orig"), c("vignettes", "installation.Rmd"),
                 c("vignettes", "getting-started.Rmd.orig"), c("vignettes", "getting-started.Rmd"))
   n <- 0L
+  # the series configure's own install hint names
+  tested <- p306_configure_var("CUDF_INSTALL_VERSION")
+  expect_match(tested, "^[0-9]+\\.[0-9]+$")
   for (f in files) {
     lines <- do.call(p306_read, as.list(f))
     # one command per line: join shell continuation lines
@@ -163,9 +195,9 @@ test_that("the docs' commands that install RAPIDS use configure's pinned recipe"
       info <- paste(paste(f, collapse = "/"), ":", h)
       # as configure's CONDA_INSTALL_CMD: the pinned solve fails under strict
       # channel priority (#47)
-      expect_match(h, "libcudf=26\\.10", info = info)
-      expect_match(h, "librmm=26\\.10", info = info)
-      expect_match(h, "libkvikio=26\\.10", info = info)
+      for (pkg in c("libcudf", "librmm", "libkvikio")) {
+        expect_match(h, paste0(pkg, "=", tested), fixed = TRUE, info = info)
+      }
       expect_match(h, "--no-channel-priority", fixed = TRUE, info = info)
       expect_match(h, "-c rapidsai", fixed = TRUE, info = info)
       expect_match(h, "-c conda-forge", fixed = TRUE, info = info)
