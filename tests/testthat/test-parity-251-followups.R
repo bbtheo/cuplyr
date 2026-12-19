@@ -6,8 +6,9 @@
 #     checked;
 #   - the commands of RELEASING.md's "Gating the lockfile pull request", run
 #     against a local origin: main unchanged, main changed binding.tsv after the
-#     publish job (another platform's row, a newer release's row, a row removed),
-#     stale rows, a changed lock (also from a subdirectory), a moved branch.
+#     publish job (another platform's row, a newer release's row, a row removed,
+#     a blank line and a CRLF row), stale rows, a changed lock (also from a
+#     subdirectory), a moved branch.
 
 p251f_runtime_check <- function() {
   path <- file.path(testthat::test_path("..", ".."), "tools", "runtime-check")
@@ -146,7 +147,7 @@ p251f_origin <- function(main_rows = character(), env = parent.frame()) {
   writeLines("Minimum-glibc: 2.28", file.path(seed, "inst", "runtime", "runtime.dcf"))
   writeLines(c(p251f_header, main_rows), file.path(seed, "inst", "runtime", "binding.tsv"))
   writeLines(p251f_row("linux-x86_64", c("4.4", "4.5")), file.path(base, "rows.tsv"))
-  p251f_ok(paste(sep = "\n",
+  p251f_ok(paste(sep = "\n", "set -e",
     "git init -q -b main && git add -A && git commit -q -m init && git tag binding-0.3.0",
     "git init -q --bare -b main ../origin.git && git remote add origin ../origin.git",
     "git push -q origin main binding-0.3.0",
@@ -352,4 +353,73 @@ test_that("the gating commands stop at a moved branch, and take the rows from th
   expect_identical(res$commit$status, 0L, info = p251f_info(res))
   expect_identical(p251f_lock_of(o, "feat/binding-rows-0.3.0"), p251f_lock_of(o, o$rows))
   expect_false(tip[[1L]] %in% p251f_lock_of(o, "feat/binding-rows-0.3.0"))
+})
+
+test_that("the gating check never runs text from a row of main, and flags a row whose release it cannot read", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  # a row of main for the release's platform and R minor 4.4 whose release name would
+  # run a command if it were put into a shell command (merge-rows takes no space in a URL,
+  # hence ${IFS}), and one for 4.5 whose URL has no release
+  evil <- p251f_row("linux-x86_64", "4.4", tag = "binding-0.3.1$(touch${IFS}p251f_marker)", sha = strrep("e", 64L))
+  odd <- sub("/releases/download/[^/]+/", "/", p251f_row("linux-x86_64", "4.5", sha = strrep("e", 64L)))
+  expect_false(identical(odd, p251f_row("linux-x86_64", "4.5", sha = strrep("e", 64L))))
+  # on main already when the publish job cut its branch, which replaced both:
+  # main changed nothing since, so only the check of main's current file for a
+  # newer release's row can flag them
+  o <- p251f_origin(main_rows = c(evil, odd))
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true("branch unchanged" %in% res$merge, info = p251f_info(res))
+  expect_length(grep("^diff --git", res$merge), 1L)
+  expect_true(paste0("UNDOES MAIN: drops ", evil) %in% res$merge, info = p251f_info(res))
+  expect_true(paste0("UNDOES MAIN: drops ", odd) %in% res$merge, info = p251f_info(res))
+  expect_false(p251f_keeps %in% res$merge)
+  expect_length(list.files(o$base, pattern = "p251f_marker", recursive = TRUE, all.files = TRUE), 0L)
+})
+
+test_that("the gating check prints the all-clear only after a merge, and says when it did not run", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  o <- p251f_origin()
+  p251f_on_main(o, "echo junk >> inst/runtime/binding.tsv")
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true(any(startsWith(res$merge, "MERGE FAILED")), info = p251f_info(res))
+  expect_true(any(startsWith(res$merge, "NOT CHECKED")), info = p251f_info(res))
+  expect_false(p251f_keeps %in% res$merge, info = p251f_info(res))
+  expect_false("rows merged" %in% res$merge, info = p251f_info(res))
+
+  o <- p251f_origin()
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true(all(c("rows merged", p251f_keeps) %in% res$merge), info = p251f_info(res))
+  expect_false(any(startsWith(res$merge, "NOT CHECKED") | startsWith(res$merge, "MERGE FAILED")))
+})
+
+test_that("the gating check flags a row main removed after the publish job that the merge brings back", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  mine <- p251f_row("linux-x86_64", c("4.4", "4.5"))
+  # main already holds the release's 4.4 row when the publish job cuts its branch
+  # (which adds the 4.5 row), then removes it
+  o <- p251f_origin(main_rows = mine[[1L]])
+  p251f_on_main(o, "awk -F'\\t' '$2 != \"4.4\"' inst/runtime/binding.tsv > x && mv x inst/runtime/binding.tsv")
+  res <- p251f_gate(o, commit = FALSE)
+  expect_true("branch unchanged" %in% res$merge, info = p251f_info(res))
+  expect_true(paste0("UNDOES MAIN: brings back ", mine[[1L]]) %in% res$merge, info = p251f_info(res))
+  expect_false(p251f_keeps %in% res$merge)
+})
+
+test_that("the gating check reads main's file as merge-rows does: a blank line and a CRLF row are not rows it drops", {
+  p251f_skip_unless(c("bash", "git", "awk"))
+  mac <- p251f_row("macos-arm64", "4.4", tag = "binding-0.3.0-macos", rid = "fedcba9876543210")
+  o <- p251f_origin()
+  # after the publish job, main gains a blank line and another platform's row
+  # with a CRLF line ending; merge-rows skips the one and keeps the other
+  p251f_on_main(o, sprintf("printf '\\n%%s\\r\\n' %s >> inst/runtime/binding.tsv", shQuote(mac)))
+  # (readLines() takes CRLF for a line end: count the CRs in the bytes)
+  crlf <- p251f_bash(paste0("git --git-dir=", shQuote(o$origin),
+                            " show main:inst/runtime/binding.tsv | grep -c $'\\r$'"), o$base)
+  expect_identical(crlf$out, "1")
+  res <- p251f_gate(o)
+  expect_true(all(c("rows merged", p251f_keeps) %in% res$merge), info = p251f_info(res))
+  expect_false(any(startsWith(res$merge, "UNDOES MAIN")), info = p251f_info(res))
+  expect_identical(res$commit$status, 0L, info = p251f_info(res))
+  expect_identical(p251f_lock_of(o, "feat/binding-rows-0.3.0"),
+                   c(p251f_header, p251f_row("linux-x86_64", c("4.4", "4.5")), mac))
 })

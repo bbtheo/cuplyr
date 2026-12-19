@@ -9,7 +9,7 @@
 # Layout under the cache root (CUPLYR_CACHE_DIR, else the user cache):
 #
 #   runtime-v1/<platform>/<runtime id>/{lib/, tools/, licenses/, inventory.tsv, COMPLETE}
-#   bindings-v1/<platform>/r-<minor>/<binding id>/<runtime id>/{lib/, inventory.tsv, COMPLETE}
+#   bindings-v1/<platform>/r-<minor>/<binding id>/<runtime id>/{lib/, THIRD-PARTY-LICENSES.txt, inventory.tsv, COMPLETE}
 #   source-builds-v1/<platform>/r-<minor>/<source hash>/{lib/, build.dcf, build.log, COMPLETE}
 #
 # The last is what cuplyr_install(source = TRUE, prefix = ) builds from the
@@ -657,6 +657,86 @@ cuplyr_unpack <- function(zip, row, dest, prefix, license_dir = NULL, scratch = 
   out
 }
 
+# The Unix file mode of each entry of a zip, named by entry name, read from the
+# central directory (the high 16 bits of the external attributes when the entry
+# was made on Unix; NA for an entry made elsewhere). utils::unzip() does not
+# make symlinks: it writes an entry that is one as a regular file holding the
+# link's target, so a symlink can only be seen here, before extraction.
+cuplyr_zip_modes <- function(zip) {
+  fail <- function(why) {
+    cuplyr_install_abort(paste0("could not read the entries of ", basename(zip), ": ", why))
+  }
+  con <- file(zip, "rb")
+  on.exit(close(con), add = TRUE)
+  size <- file.size(zip)
+  tail_len <- as.integer(min(size, 65557))
+  seek(con, size - tail_len, origin = "start")
+  tail <- readBin(con, "raw", tail_len)
+  le <- function(bytes, at, n) {
+    sum(as.numeric(as.integer(bytes[at + seq_len(n)])) * 256^(seq_len(n) - 1L))
+  }
+  sig <- as.raw(c(0x50, 0x4b, 0x05, 0x06))
+  hits <- which(tail[seq_len(max(length(tail) - 3L, 0L))] == sig[[1L]])
+  hits <- hits[vapply(hits, function(i) identical(tail[i + 0:3], sig), NA)]
+  if (length(hits) == 0L) fail("no end-of-central-directory record")
+  eocd <- hits[[length(hits)]] - 1L
+  n <- le(tail, eocd + 10L, 2L)
+  cd_size <- le(tail, eocd + 12L, 4L)
+  cd_at <- le(tail, eocd + 16L, 4L)
+  if (n == 65535 || cd_size == 4294967295 || cd_at == 4294967295) fail("a zip64 archive")
+  seek(con, cd_at, origin = "start")
+  cd <- readBin(con, "raw", cd_size)
+  if (length(cd) != cd_size) fail("the central directory is cut short")
+  modes <- rep(NA_real_, n)
+  names <- character(n)
+  at <- 0
+  for (i in seq_len(n)) {
+    if (at + 46 > length(cd) || !identical(cd[at + 1:4], as.raw(c(0x50, 0x4b, 0x01, 0x02)))) {
+      fail("a bad central directory entry")
+    }
+    made_by_unix <- as.integer(cd[at + 6L]) == 3L
+    name_len <- le(cd, at + 28L, 2L)
+    extra_len <- le(cd, at + 30L, 2L)
+    comment_len <- le(cd, at + 32L, 2L)
+    attrs <- le(cd, at + 38L, 4L)
+    names[[i]] <- rawToChar(cd[at + 46L + seq_len(name_len)])
+    if (made_by_unix) modes[[i]] <- floor(attrs / 65536)
+    at <- at + 46 + name_len + extra_len + comment_len
+  }
+  stats::setNames(modes, names)
+}
+
+# Check the licence file of a binding zip and put it at `to`: the zip must hold
+# THIRD-PARTY-LICENSES.txt as a regular, non-empty file (the notices of what the
+# binding is built from travel with it), and it must be what the row pins when the
+# row lists it. Returns the file's sha256.
+cuplyr_unpack_licence <- function(zip, row, to) {
+  name <- cuplyr_licence_name
+  refuse <- function(why) {
+    cuplyr_install_abort(paste0(row$filename, ": its ", name, " ", why, "; the binding is not installed"))
+  }
+  if (!(name %in% utils::unzip(zip, list = TRUE)$Name)) refuse("is missing")
+  mode <- cuplyr_zip_modes(zip)[[name]]
+  if (!is.na(mode) && bitwAnd(as.integer(mode), 61440L) == 40960L) refuse("is a symlink")
+  tmp <- tempfile("licence-")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  utils::unzip(zip, files = name, exdir = tmp)
+  got <- file.path(tmp, name)
+  if (nzchar(cuplyr_readlink(got))) refuse("is a symlink")
+  if (!file.exists(got)) refuse("could not be extracted")
+  if (is.na(file.size(got)) || file.size(got) == 0L) refuse("is empty")
+  sha <- cuplyr_sha256(got)
+  pinned <- cuplyr_members(row$members)
+  pinned <- pinned$sha256[pinned$path == name]
+  if (length(pinned) > 0L && !identical(pinned[[1L]], sha)) {
+    refuse(paste0("has sha256 ", sha, ", the lock says ", pinned[[1L]]))
+  }
+  if (!file.copy(got, to)) refuse("could not be copied into the install")
+  Sys.chmod(to, "644")
+  sha
+}
+
 # --- patchelf, links, validation ---------------------------------------------------
 
 cuplyr_patchelf <- function(patchelf, file) {
@@ -692,8 +772,12 @@ cuplyr_soname_links <- function(dir, dyn) {
   invisible()
 }
 
-# Names that are never bundled: the driver, the shared CUDA runtime, cuFile.
-cuplyr_never_bundled <- "^(libcuda\\.so|libcudart\\.so|libcufile)"
+# The notices a binding zip carries, installed beside the binding.
+cuplyr_licence_name <- "THIRD-PARTY-LICENSES.txt"
+
+# Names that are never bundled: the driver and cuFile (the CUDA runtime,
+# libcudart.so.13, is: the binding links it).
+cuplyr_never_bundled <- "^(libcuda\\.so|libcufile)"
 
 # Refuse such a name among the files and links of `dir`: a SONAME link can give
 # a library one that its file name doesn't have.
@@ -703,7 +787,7 @@ cuplyr_refuse_never_bundled <- function(dir) {
   if (length(refused) > 0L) {
     cuplyr_install_abort(paste0(
       "the runtime would hold ", paste(refused, collapse = ", "),
-      "; the driver, the shared CUDA runtime and cuFile are never bundled"
+      "; the driver and cuFile are never bundled"
     ))
   }
   invisible()
@@ -1074,7 +1158,7 @@ cuplyr_install_preflight <- function(p, lock, row, mirror, minor) {
     if (length(refused) > 0L) {
       cuplyr_install_abort(paste0(
         "the lock lists ", paste(refused, collapse = ", "), " (", rows$filename[[i]], "); ",
-        "the driver, the shared CUDA runtime and cuFile are never bundled"
+        "the driver and cuFile are never bundled"
       ))
     }
   }
@@ -1143,7 +1227,14 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
   for (d in c(lib, dl)) dir.create(d, recursive = TRUE, showWarnings = FALSE)
   zip <- file.path(dl, row$filename)
   cuplyr_fetch(row, mirror, zip, quiet)
-  lock_hashes <- cuplyr_unpack(zip, row, dest = lib, prefix = "lib", scratch = dl)
+  # the licence file is required whatever the row lists; it goes beside lib/, not into it
+  licence_sha <- cuplyr_unpack_licence(zip, row, file.path(work, cuplyr_licence_name))
+  lib_row <- row
+  lib_members <- cuplyr_members(row$members)
+  lib_row$members <- paste(paste0(lib_members$path, "=", lib_members$sha256)[lib_members$path != cuplyr_licence_name],
+                           collapse = ",")
+  lock_hashes <- cuplyr_unpack(zip, lib_row, dest = lib, prefix = "lib", scratch = dl)
+  lock_hashes[[cuplyr_licence_name]] <- licence_sha
   unlink(zip)
   so <- file.path(lib, "cuplyr.so")
   if (!file.exists(so)) {
@@ -1220,6 +1311,14 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' installed. Two installs at once wait for each other (up to
 #' `cuplyr.install_lock_timeout` seconds, 3600 by default; see
 #' [cuplyr-options]).
+#'
+#' @section Licences of the download:
+#' The download includes RAPIDS and NVIDIA software, which stay under their own
+#' licences. The licence files of the wheels are in `licenses/` in the runtime
+#' directory of the cache, and the binding's own notices (cuplyr's licence and
+#' the licences of what it is compiled against) are in
+#' `THIRD-PARTY-LICENSES.txt` in the binding's directory of the cache, beside
+#' its `lib/`. The NVIDIA driver is never downloaded.
 #'
 #' @section Mirrors:
 #' Set `CUPLYR_BACKEND_MIRROR` (or pass `mirror`) to a `https://` or `file://`

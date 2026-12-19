@@ -37,7 +37,7 @@ test_that("the wheel lock moved to inst/runtime/ with the #177 columns and pins"
   runtime <- lock[lock$role == "runtime", ]
   expect_setequal(runtime$package, c("libcudf-cu13", "librmm-cu13", "libkvikio-cu13",
                                      "rapids-logger", "nvidia-libnvcomp-cu13",
-                                     "nvidia-cuda-nvrtc", "nvidia-nvjitlink"))
+                                     "nvidia-cuda-nvrtc", "nvidia-nvjitlink", "nvidia-cuda-runtime"))
   expect_identical(runtime$version[runtime$package == "libcudf-cu13"], "26.10.2")
   expect_identical(lock$package[lock$role == "tool"], "patchelf")
   expect_true(all(lock$role %in% c("runtime", "build", "tool")))
@@ -47,13 +47,13 @@ test_that("the wheel lock moved to inst/runtime/ with the #177 columns and pins"
   members <- unlist(strsplit(lock$members, ",", fixed = TRUE))
   expect_true(all(grepl("^[^=]+=[0-9a-f]{64}$", members)))
   libs <- basename(sub("=.*$", "", members))
-  expect_false(any(grepl("^(libcuda\\.so|libcudart\\.so|libcufile)", libs)))
+  expect_false(any(grepl("^(libcuda\\.so|libcufile)", libs)))
   # the runtime members #177 found are needed, and only those
   rt_libs <- basename(sub("=.*$", "", unlist(strsplit(runtime$members, ",", fixed = TRUE))))
   expect_setequal(rt_libs, c("libcudf.so", "librmm.so", "libkvikio.so",
                              "libzstd-0d65387f.so.1.5.7", "librapids_logger.so",
                              "libnvcomp.so.5", "libnvrtc.so.13", "libnvrtc-builtins.so.13.3",
-                             "libnvJitLink.so.13"))
+                             "libnvJitLink.so.13", "libcudart.so.13"))
 })
 
 test_that("binding.tsv exists with the documented columns", {
@@ -67,7 +67,7 @@ test_that("binding.tsv exists with the documented columns", {
     expect_true(all(grepl("^[0-9]+\\.[0-9]+$", lock$r_version)))
     expect_true(all(startsWith(lock$url, "https://")))
     expect_true(all(grepl("^[0-9a-f]{64}$", c(lock$sha256, lock$source_sha256))))
-    expect_true(all(grepl("^cuplyr\\.so=[0-9a-f]{64}$", lock$members)))
+    expect_true(all(grepl("^cuplyr\\.so=[0-9a-f]{64},THIRD-PARTY-LICENSES\\.txt=[0-9a-f]{64}$", lock$members)))
   }
 })
 

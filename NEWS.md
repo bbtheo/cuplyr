@@ -7,6 +7,28 @@
   `summarise()`, `distinct()`, `n_distinct()` and window functions are checked
   against dplyr on small tables too (#317).
 
+* `cuplyr_install()` stops when the binding zip it downloaded has no
+  `THIRD-PARTY-LICENSES.txt`, or one that is empty or a symlink, and keeps the
+  file in the cache beside the binding (`cuplyr_runtime_audit()` checks it).
+  Each binding zip now carries it: cuplyr's licence, `inst/COPYRIGHTS` and the
+  licence texts of what `cuplyr.so` is compiled against (#313).
+
+* `cuplyr_install()` also downloads the CUDA runtime, `libcudart.so.13` from
+  the `nvidia-cuda-runtime` wheel (about 2 MB), keeps the wheel's licence in
+  `licenses/`, and the downloaded `cuplyr.so` links it dynamically, so
+  `cuplyr.so` no longer contains the CUDA runtime (it linked
+  `libcudart_static.a` before). The download is still about 435 MB (#313).
+
+* `?cuplyr_install` and the README now say that the download includes
+  RAPIDS and NVIDIA software under their own licences, and where the licence
+  files are (#313).
+
+* The package has a `Copyright:` field in `DESCRIPTION` and a new
+  `inst/COPYRIGHTS`, which says the package holds no compiled code and no
+  runtime library and names the components of the binding with their versions
+  and licences. The "RAPIDS Team" copyright-holder entry is gone, since no
+  libcudf code is part of the package (#313).
+
 * `check_deps()` reports only what applies: a machine with no GPU runtime now
   fails one check, the GPU binding, whose fix is `cuplyr_install()`, instead of
   also failing the CUDA toolkit, libcudf and GPU access. The toolkit and libcudf
@@ -23,7 +45,6 @@
   `check_deps(source = TRUE)` judges the toolkit of the active conda
   environment the way the build would, and with the managed runtime loaded it
   still checks the toolkit and looks for a libcudf with headers (#252).
-
 * `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` on a `tbl_gpu` can differ
   from base R by a few units in the last place, because they are computed as
   `log(x) / log(base)` for speed, so `log10(1000) == 3` can be `FALSE`.
