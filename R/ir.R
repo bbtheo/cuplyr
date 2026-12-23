@@ -5452,7 +5452,9 @@ ir_resolve_value_nas <- function(nodes, schema) {
 # -----------------------------------------------------------------------------
 # Hooks that rewrite a call into plain ops over window ops. R/window.R
 # (ir_extract_windows(), plan_window_stages()) takes those out later, nested
-# ones included. The formulas were checked against dplyr 1.2.1.
+# ones included. The formulas were checked against dplyr 1.2.1. A hook tests
+# ir_is_group_scalar() on its argument BEFORE it builds window calls, or the
+# row_number() or n() it adds would be split from the call it belongs to.
 # -----------------------------------------------------------------------------
 
 # cummean(x) is `cumsum(x) / row_number()`: cumsum() already gives NA from the

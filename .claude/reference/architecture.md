@@ -383,16 +383,19 @@ In order, on one segment (`optimize_segment()`):
    the ones below.
 6. **Pushdown into a file** (`push_into_scan()`), see "File scans".
 
-`segment_features()` skips the passes that have nothing to act on, and `settled_chain()` skips
-them all for a plain chain of filters and mutates. Both must give the plan that running every pass
+`segment_features()` skips the passes that have nothing to act on. For a plain chain of filters
+and mutates `settled_chain()` skips projection and dead columns, and every pass when each filter
+sits on the source and no mutate sits on another. Both must give the plan that running every pass
 gives; tests compare them on random chains. A filter node is always one kernel: `lower_filter()`
 joins its predicates with `&`.
 
 **Rows that warn.** dplyr evaluates every predicate of one `filter()`, and every expression of a
 `mutate()`, on the same rows, and an integer overflow, an out-of-range `as.POSIXct()` or a rowwise
-`min()`/`max()` warns by the rows it sees. So a filter never moves below a mutate that holds such
-an expression, such an expression is never pruned, and a node with such a predicate moves whole or
-not at all. The integer flag is worked out on demand: read it only through `record_checked_int()`.
+`min()`/`max()` warns by the rows it sees. So a mutate with a checked integer or a rowwise
+`min()`/`max()` keeps every filter above it, and that expression is never pruned. A predicate with
+one of those, or with `as.POSIXct()` of a Date, moves only where it still sees dplyr's rows: below
+an arrange or rename, or into the preserved side of a left or right join. When it stays above, its
+whole filter stays. The integer flag is worked out on demand: read it only through `record_checked_int()`.
 
 **Below mutates and selects** a filter keeps sinking while its predicates don't read the outputs.
 It moves whole or stays: a second filter costs a second mask and a full gather.
@@ -406,9 +409,9 @@ It moves whole or stays: a second filter costs a second mask and a full gather.
 | `summarise` | it reads only group keys of an exact type that the node doesn't recompute, it doesn't warn by its rows, and there is no `min`/`max`/`quantile` |
 | `window` | the same rule on the window's group columns, and no `min`/`max`/`quantile`, no planned warning, and no `cumsum()` over an integer |
 
-"Exact" excludes doubles: 0 and -0 share a group. A rowwise filter never crosses. A filter is
-split only at the bottom of a segment over an `arrange` or `window`, where the measured gain pays
-for the second filter. It stays above `distinct()`: moving it gained nothing and lost when the
+"Exact" excludes doubles: 0 and -0 share a group. A rowwise filter never crosses. The
+bottom filter of a segment can end up in two parts. When that filter sits on a mutate it is split
+only over an `arrange` or `window`, where the measured gain pays for the second filter. It stays above `distinct()`: moving it gained nothing and lost when the
 filter keeps every row.
 
 **Into a join** a predicate must read one side only. Inner: either side. Left: left only. Right:
@@ -502,10 +505,12 @@ gave a wrong answer or evaluated user code a different number of times than dply
 ### Numbers as R computes them
 
 - **NaN is a value on the device.** Only R's `NA` becomes null at upload, and arithmetic,
-  `is.nan()`, group keys and join keys keep NaN. A fixed list of consumers reads it as null,
-  through `nan_nulled_copy()` or `eval_ctx::nan_as_null()`: `is.na()`, the six comparisons,
-  `coalesce()`, `arrange()` keys, `cummax()`/`cummin()`, and join keys under
-  `na_matches = "never"`. Don't add a NaN guard inside the AST: it forces the nullable kernel,
+  `is.nan()`, group keys and join keys keep NaN. What R treats as missing, each consumer reads as
+  null through `nan_nulled_copy()` or `eval_ctx::nan_as_null()`: `is.na()`, the six comparisons,
+  `coalesce()`, `recode()` keys, the sort keys of `arrange()`, windows and `slice_min()`/
+  `slice_max()`, `cummax()`/`cummin()`, rowwise `min()`/`max()`, join keys under
+  `na_matches = "never"`, every reducer under `na.rm = TRUE`, and `min`, `max`, `median`,
+  `quantile`, `sd` and `var` always (`agg_reads_nan_as_null()`). Don't add a NaN guard inside the AST: it forces the nullable kernel,
   which made comparisons 50 to 90% slower. A null literal, or a null mask on any operand, does the
   same to the whole AST.
 - **Integer `+ - *` are checked.** A result outside the integer range is `NA` with R's warning,
@@ -648,7 +653,8 @@ and gives either the cuDF pattern or a reason for the CPU.
 - A right join is an inner join plus the unmatched y rows, not a swapped left join.
 - **Cardinality checks run after `multiple =`**, as in vctrs, so `relationship =` and
   `unmatched =` see only the kept matches. The row an error names follows vctrs' visiting order.
-  For `between()`, `within()` and `overlaps()` dplyr is rerun on the keys to raise its own error.
+  Where vctrs may split the keys (`join_by_may_split()`: `between()`, `within()`, `overlaps()`, an
+  inequality or `closest()` before an `==`) dplyr is rerun on the keys to raise its own error.
 - dplyr gives the advisory many-to-many warning only when the user calls the join directly
   (`join_is_direct()`).
 - **`keep = NULL` resolves per condition**: an `==` pair drops y's key, an inequality pair keeps
@@ -746,16 +752,16 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
 - kvikio is put in compatibility mode unless `KVIKIO_COMPAT_MODE` is set. Its default writes a
   `cufile.log` into the working directory.
 - `.onLoad` sets `LIBCUDF_USE_DEBUG_STREAM_POOL=1` unless the variable exists. Otherwise the
-  reader forks streams, and later verbs ran 1 to 8% slower under the async memory resource.
+  reader forks streams, and later verbs run a few percent slower under the async memory resource.
   libcudf tests for the variable's presence, not its value, and only before the first read.
 
 **Predicate pushdown** (`R/pushdown.R`, `cuplyr.parquet_pushdown`). The reader applies a pushed
 conjunct to every row and also skips row groups by their statistics.
-- A conjunct is pushed only as `col <cmp> literal` or `!is.na(col)`, on an INT32, INT64, Date or
-  POSIXct column whose file type is the schema type, with a literal that converts exactly.
-- **Never strings or doubles.** libcudf used a string column's deprecated statistics, which have
-  another byte order, and it still skips a row group whose bounds are NaN. Both lose rows. The
-  filter runs above the scan instead, and only the row-group skipping is lost.
+- A conjunct is pushed only as `col <cmp> literal` on an INT32, INT64, Date or POSIXct column whose
+  file type is the schema type, with a literal that converts exactly (whole seconds for a POSIXct,
+  within 2^53 for INT64), or as `!is.na(col)` on an INT32 or INT64 column.
+- **Never strings or doubles.** libcudf skips a row group whose double bounds are NaN, which loses
+  rows, and it reads a string column's deprecated statistics, whose byte order differs. The filter runs above the scan instead, and only the row-group skipping is lost.
 - The reader sees R's integer `NA` as a number, so `<`, `<=` and `!=` carry an extra `col > MIN`.
   `is.na()` is never pushed.
 - Nothing is pushed from a grouped or rowwise filter, or from one that holds a checked integer.
@@ -824,8 +830,8 @@ Intermediate tables are freed when the user's call returns, not at the next garb
 
 `memory_resource.cpp` and `R/gpu-memory.R` install one RMM resource per process at the first GPU
 call: `async` by default, or `pool`, or `cuda` for none. `async` gives freed memory back to the
-device at `gpu_gc()`. `pool` keeps its high-water mark. The documentation of `cuplyr_options` has
-the switches, which are read only by the load that creates the resource.
+device at `gpu_gc()`. `pool` keeps its high-water mark. `?gpu_memory_state` documents the
+switches, which are read only by the load that creates the resource.
 
 - **It is never freed.** Columns and libcudf's own map point into it, also from a second copy of
   the library, and every copy stays mapped (`RTLD_NODELETE`).
@@ -951,6 +957,9 @@ both.
   by itself.
 - A warning fails the knit unless the chunk sets `cuplyr.expect_warning = TRUE`. Mark output that
   depends on the machine with `cuplyr.volatile = TRUE`.
+- The knit attaches cuplyr before the vignette runs, which loads the backend and creates the memory
+  resource. So the vignette's own `library(cuplyr)` prints nothing, and an option meant to come
+  before it (`cuplyr.memory_resource`) has no effect.
 - Figures, `kable()` tables and `results = "asis"` read as out of date, so no vignette uses them.
 
 ## Checklist for a change

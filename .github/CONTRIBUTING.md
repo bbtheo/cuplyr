@@ -65,8 +65,9 @@ In scope:
 Out of scope for now:
 
 - General lubridate parity. The date parts (`year()`, `month()`, `hour()` and
-  so on) and fixed-unit `floor_date()`, `ceiling_date()` and `round_date()` run
-  on the GPU, the rest through the CPU fallback.
+  so on; those of a POSIXct in zones equivalent to UTC) and fixed-unit
+  `floor_date()`, `ceiling_date()` and `round_date()` run on the GPU, the rest
+  through the CPU fallback.
 - Multi-GPU execution.
 - A GPU version of `do()`. `do()` works on a GPU table through the CPU
   fallback and stays there: it is superseded in dplyr, and it runs arbitrary

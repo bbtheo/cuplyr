@@ -97,7 +97,9 @@ gpu_wrap_state$depth <- 0L
 
 # What runs in frame `p`: 1L cuplyr code, 2L a base closure (looked through),
 # 0L anything else (user code, another package, an eval() context). `ns` is
-# cuplyr's namespace.
+# cuplyr's namespace. The function comes from environment(sys.function(p)), never
+# from the parent of the frame's environment: an eval() context is a frame whose
+# function is a builtin and whose environment can be any running closure's.
 gpu_frame_kind <- function(p, ns, frames = sys.frames(), env = environment(sys.function(p))) {
   repeat {
     # (cuplyr code, a base closure and a closure of the global environment, which

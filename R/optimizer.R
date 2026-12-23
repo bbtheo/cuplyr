@@ -1330,7 +1330,7 @@ narrow_stub_select <- function(chain, stub) {
 # bottom is a filter that moved completely, so a stack of filters keeps its
 # order. A filter on a mutate whose outputs some of its predicates read (a
 # grouped window mutate is window -> mutate -> select) is split for the
-# `barrier_split_types`: the only place a filter is split.
+# `barrier_split_types` only.
 # Returns NULL when nothing moves, else `list(segment, filters)`: the segment
 # without what moved, and the filters for the barrier's input, lowest first,
 # each `list(like, predicates)` for ast_filter_like().
