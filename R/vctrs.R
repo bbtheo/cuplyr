@@ -1,72 +1,64 @@
-# vctrs contract for tbl_gpu (F02)
+# vctrs contract for tbl_gpu
 #
-# vctrs treats an S3 list with no `vec_proxy()` method as a scalar, so every
-# vctrs-based helper (vec_size(), vec_slice(), vec_c(), dplyr::coalesce(),
-# n_distinct(), consecutive_id(), if_else(), ...) used to fail on a whole
-# tbl_gpu. This file gives tbl_gpu a proper contract.
+# vctrs treats an S3 list with no vec_proxy() method as a scalar, so without this
+# file every vctrs-based helper (vec_slice(), vec_c(), dplyr::coalesce(),
+# n_distinct(), ...) fails on a whole tbl_gpu.
 #
-# The proxy is a ROW-HANDLE frame, not the data: a two-column data frame with
-# one row per table row, `.src` (integer id of the source table) and `.row`
-# (1-based row in that table). `.row` is R's compact `seq_len(n)` and `.src` is
-# a constant ALTREP vector (`gpu_handle_src()`, src/ops_gather.cpp), so
-# vec_size() is O(1) host work and touches the GPU only for `gpu_dim()`
-# metadata. vctrs slices / combines / assigns handle frames with its ordinary
-# data-frame machinery; `vec_restore.tbl_gpu()` then decodes the handles and
-# materializes the result with ONE GPU gather (`gpu_gather_rows()`),
-# concatenating the referenced source tables first if the handles name several
-# of them (this is how `vec_c(a, b)`, `vec_assign(a, i, b)`, `coalesce(a, b)`
-# ... work). NA handles become all-null rows.
+# The proxy is a ROW-HANDLE frame, not the data: one row per table row, `.src`
+# (integer id of the source table) and `.row` (1-based row in it). `.row` is R's
+# compact seq_len(n) and `.src` a constant ALTREP vector (gpu_handle_src(),
+# ops_gather.cpp), so vec_size() is O(1) host work. vctrs slices, combines and
+# assigns handle frames with its ordinary data-frame machinery;
+# vec_restore.tbl_gpu() decodes the handles and materializes the result with ONE
+# GPU gather (gpu_gather_rows()), concatenating the source tables first if the
+# handles name several (vec_c(a, b), vec_assign(a, i, b), ...). NA handles become
+# all-null rows.
 #
 # Lifetime of sources. The registry maps id -> source table through WEAK
 # references, so by itself it never keeps GPU memory alive, and ids are never
-# reused within a session: a handle can only ever resolve to the table it was
-# made from, or fail loudly (`cuplyr_error_vctrs_dead_source`). That alone is
-# not enough, because vctrs copies the handle values out of the proxy and
-# often drops the table they came from before it restores (casts and NA fills
-# inside `vec_c()`, a lazy table's computed result). So `vec_proxy()` also PINS
-# the source strongly until the vctrs entry point that is running it returns
-# (`vctrs_entry_frame()`: the innermost non-generic vctrs closure on the call
-# stack, e.g. `vec_c`, `vec_slice`, `vec_assign`, `list_unchop`). After that
-# only the weak reference is left. What is NOT guaranteed: handles that are
-# kept past the vctrs call that made them (a bare `vec_proxy(x)` result kept
-# around) stay valid only while the caller keeps the source table (or, for a
-# lazy table, the proxy vector itself, which holds its computed table) alive.
+# reused within a session: a handle resolves to the table it was made from, or
+# fails loudly (`cuplyr_error_vctrs_dead_source`). That alone is not enough:
+# vctrs copies the handle values out of the proxy and often drops the table they
+# came from before it restores (casts and NA fills inside vec_c(), a lazy
+# table's computed result). So vec_proxy() also PINS the source strongly until
+# the vctrs entry point running it returns (vctrs_entry_frame()). Handles kept
+# past that call stay valid only while the caller keeps the source table (or,
+# for a lazy table, the proxy vector itself, which holds its computed table)
+# alive.
 #
-# Value-based generics (equality / ordering) collect: they are per-element
-# over the whole table, so a CPU result is the right answer there.
+# Equality and ordering proxies collect: they are per-element over the whole
+# table.
 #
-# A lazy table with pending ops is executed (`compute()`) by vec_proxy(); the
-# caller's object is not modified. Within one vctrs entry call the computed
-# table is reused (`vctrs_computed()`); a later vctrs call recomputes.
+# A lazy table with pending ops is executed by vec_proxy(); within one vctrs entry
+# call the computed table is reused (vctrs_computed()), a later call recomputes.
 #
-# Binding (F47). vctrs::vec_rbind() / vec_cbind() treat a non-data-frame as one
-# row/column and can't be intercepted by S3 dispatch, so the proxy/restore pair
-# can't implement them: called directly on a tbl_gpu they raise
-# `cuplyr_error_vctrs_bind_unsupported`. `dplyr::bind_rows()` / `bind_cols()`
-# (and purrr::map_dfr()) are different: vec_proxy.tbl_gpu() recognises that it
-# runs inside one of them (`vctrs_dplyr_binder()`) and hands the whole call to
-# cuplyr's own bind on dplyr's already-flattened inputs, returning the result
-# from the dplyr frame. purrr::list_rbind() / list_cbind() reject a tbl_gpu
-# (is.data.frame() is FALSE) before any cuplyr code runs and stay unsupported.
+# Binding. vctrs::vec_rbind() / vec_cbind() treat a non-data-frame as one
+# row/column and can't be intercepted by S3 dispatch: called directly on a tbl_gpu
+# they raise `cuplyr_error_vctrs_bind_unsupported`. Inside dplyr::bind_rows() /
+# bind_cols() (and purrr::map_dfr()), vec_proxy.tbl_gpu() recognises the binder
+# (vctrs_dplyr_binder()), hands the whole call to cuplyr's own bind on dplyr's
+# already-flattened inputs and returns the result from the dplyr frame.
+# purrr::list_rbind() / list_cbind() reject a tbl_gpu (is.data.frame() is FALSE)
+# before any cuplyr code runs and stay unsupported.
 
 vctrs_max_source_id <- .Machine$integer.max
 
-vctrs_state <- new.env(parent = emptyenv())
+vctrs_state <- list2env(
+  list(
+    refs = new.env(parent = emptyenv()),        # id -> entry
+    by_addr = new.env(parent = emptyenv()),     # pointer address -> id
+    pins = new.env(parent = emptyenv()),        # id -> list(tbl, n)
+    memo = new.env(parent = emptyenv()),        # vctrs_computed()'s results
+    delegating = new.env(parent = emptyenv()),  # binder frames being delegated
+    next_id = 1,
+    n_entries = 0L,
+    sweep_at = 256L
+  ),
+  parent = emptyenv()
+)
 
-vctrs_state_init <- function() {
-  if (is.null(vctrs_state$refs)) {
-    vctrs_state$refs <- new.env(parent = emptyenv())      # id -> entry
-    vctrs_state$by_addr <- new.env(parent = emptyenv())   # pointer address -> id
-    vctrs_state$pins <- new.env(parent = emptyenv())      # id -> list(tbl, n)
-    vctrs_state$next_id <- 1
-    vctrs_state$n_entries <- 0L
-    vctrs_state$sweep_at <- 256L
-  }
-  invisible(vctrs_state)
-}
-
-# Structural identity of a schema for gather purposes: column types and
-# factor levels by position (names are irrelevant to the physical gather).
+# Structural identity of a schema for gather purposes: column types and factor
+# levels by position (names are irrelevant to the physical gather).
 vctrs_schema_sig <- function(schema) {
   list(
     types = unname(as.character(schema$types)),
@@ -74,10 +66,9 @@ vctrs_schema_sig <- function(schema) {
   )
 }
 
-# Drop registry entries whose source table has been garbage collected. Ids are
-# NOT recycled: a stale handle must never resolve to a different table.
+# Drop registry entries whose source table has been garbage collected.
 vctrs_sweep <- function() {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   for (key in ls(st$refs, all.names = TRUE)) {
     entry <- st$refs[[key]]
     if (is.null(rlang::wref_key(entry$wref)) && is.null(st$pins[[key]])) {
@@ -93,7 +84,7 @@ vctrs_sweep <- function() {
 }
 
 vctrs_new_id <- function() {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   if (st$n_entries >= st$sweep_at) {
     vctrs_sweep()
   }
@@ -110,7 +101,7 @@ vctrs_new_id <- function() {
 
 # Register a materialized table (non-NULL `ptr`) and return its source id.
 vctrs_register_source <- function(tbl) {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   ptr <- tbl$ptr
   addr <- rlang::obj_address(ptr)
   sig <- vctrs_schema_sig(tbl$schema)
@@ -137,11 +128,11 @@ vctrs_register_source <- function(tbl) {
 
 # id -> list(ptr, sig, n) with `ptr` a STRONG reference that is verified to
 # still hold a GPU table; aborts if the source is gone. A weak reference can
-# still return a key whose finalizer has already released the GPU table (the
-# key is cleared one collection later), so liveness is checked on the pointer
+# still return a key whose finalizer has already released the GPU table (the key
+# is cleared one collection later), so liveness is checked on the pointer
 # itself, and callers use the returned reference, never the weak one again.
 vctrs_lookup_source <- function(id) {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   entry <- st$refs[[as.character(id)]]
   ptr <- if (is.null(entry)) NULL else rlang::wref_key(entry$wref)
   dims <- if (is.null(ptr)) NULL else tryCatch(gpu_dim(ptr), error = function(e) NULL)
@@ -159,9 +150,8 @@ vctrs_lookup_source <- function(id) {
 
 # --- strong pins scoped to a vctrs call ------------------------------------
 
-# vctrs generics (UseMethod dispatchers). Their frames end as soon as the
-# method returns, so they are never the scope a pin should live in. All are
-# vctrs exports, read with getExportedValue().
+# vctrs generics (UseMethod dispatchers). Their frames end as soon as the method
+# returns, so they are never the scope a pin should live in.
 vctrs_generic_names <- c(
   "vec_proxy", "vec_restore", "vec_cast", "vec_ptype2", "vec_proxy_equal",
   "vec_proxy_compare", "vec_proxy_order", "vec_ptype_abbr", "vec_ptype_full",
@@ -169,10 +159,10 @@ vctrs_generic_names <- c(
 )
 
 # Index (into sys.frames()) of the innermost non-generic vctrs closure on the
-# stack below frame `from`, or 0L if there is none. vctrs' C code calls S3
-# methods through a throwaway zero-argument closure (`function() vec_proxy(x =
-# x)`) and `vec_*_dispatch()` helpers; those frames end with the method call,
-# so they are skipped like the generics.
+# stack below frame `from` (e.g. `vec_c`, `vec_slice`, `list_unchop`), or 0L.
+# vctrs' C code calls S3 methods through a throwaway zero-argument closure and
+# `vec_*_dispatch()` helpers; those frames end with the method call, so they are
+# skipped too.
 vctrs_entry_frame <- function(from) {
   if (from <= 1L) {
     return(0L)
@@ -204,7 +194,7 @@ vctrs_entry_frame <- function(from) {
 }
 
 vctrs_unpin <- function(id) {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   key <- as.character(id)
   pin <- st$pins[[key]]
   if (is.null(pin)) {
@@ -219,10 +209,9 @@ vctrs_unpin <- function(id) {
   invisible(NULL)
 }
 
-# Hold `tbl` strongly until frame `frame` (an environment from sys.frame())
-# returns, on any exit path.
+# Hold `tbl` strongly until frame `frame` returns, on any exit path.
 vctrs_pin_until_exit <- function(id, tbl, frame) {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   key <- as.character(id)
   pin <- st$pins[[key]]
   st$pins[[key]] <- list(tbl = tbl, n = if (is.null(pin)) 1L else pin$n + 1L)
@@ -231,11 +220,11 @@ vctrs_pin_until_exit <- function(id, tbl, frame) {
   invisible(NULL)
 }
 
-# A column-less all-null table of `n` rows with `schema`'s physical layout.
+# An all-null table of `n` rows with `schema`'s physical layout.
 vctrs_null_table_ptr <- function(schema, n) {
   types <- gpu_physical_type(unname(schema$types))
   if (n == 0L) {
-    # a real dictionary (no schema levels) keeps its factor class in the ptype (F105)
+    # a real dictionary (no schema levels) keeps its factor class in the ptype
     real <- unname(schema$types) == "DICTIONARY32" & vapply(levels_by_position(schema), is.null, NA)
     types[real] <- "DICTIONARY32"
   }
@@ -257,13 +246,12 @@ gpu_proto <- function(x) {
   }
   ptr <- vctrs_null_table_ptr(schema, 0L)
   out <- collect_frame(new_tbl_gpu(ptr = ptr, schema = schema))
-  # a table from a plain data.frame has a data.frame ptype (F31)
+  # a table from a plain data.frame has a data.frame ptype
   if (isTRUE(.subset2(x, "bare_df"))) class(out) <- "data.frame"
   out
 }
 
-# ---------------------------------------------------------------------------
-# proxy / restore
+# --- proxy / restore --------------------------------------------------------
 
 #' @exportS3Method vctrs::vec_proxy
 vec_proxy.tbl_gpu <- function(x, ...) {
@@ -285,10 +273,9 @@ vec_proxy.tbl_gpu <- function(x, ...) {
 
   m <- if (has_pending_ops(x)) vctrs_computed(x, entry) else x
   if (length(m$schema$names) == 0L) {
-    # cudf's row count of a zero-column table is 0 whatever its R-side `$nrow`
-    # says: the proxy is sized by `$nrow`, and holds no source (a restore of a
-    # zero-column table gathers nothing, vec_restore.tbl_gpu()). A table of
-    # unknown height still errors.
+    # cudf's row count of a zero-column table is 0 whatever `$nrow` says: the
+    # proxy is sized by `$nrow`, and holds no source (a restore gathers
+    # nothing).
     n <- .subset2(m, "nrow")
     if (is.null(n)) {
       stop("`vctrs::vec_proxy()` is not supported on a tbl_gpu with no columns ",
@@ -313,20 +300,16 @@ vec_proxy.tbl_gpu <- function(x, ...) {
 }
 
 # compute() a lazy table for vec_proxy(), once per vctrs entry call: vctrs
-# proxies the same input many times within one call (list_sizes(rep(list(lz),
-# 40)), vec_c(lz, lz)), and every pinned recompute would hold its own copy of
-# the result until the call returns. The memo lives exactly as long as the
-# pins (it is dropped when frame `entry` exits) and holds `x$ptr` and
-# `x$lazy_ops`, so their addresses can't be reused by other objects while it
-# exists: the same key means the same source and the same pending ops.
+# proxies the same input many times within one call, and every pinned recompute
+# would hold its own copy of the result until the call returns. The memo lives
+# exactly as long as the pins and holds `x$ptr` and `x$lazy_ops`, so their
+# addresses can't be reused by other objects while it exists: the same key means
+# the same source and the same pending ops.
 vctrs_computed <- function(x, entry) {
   if (entry <= 0L) {
     return(compute(x))
   }
-  st <- vctrs_state_init()
-  if (is.null(st$memo)) {
-    st$memo <- new.env(parent = emptyenv())
-  }
+  st <- vctrs_state
   frame <- sys.frame(entry)
   key <- paste(
     rlang::obj_address(frame), rlang::obj_address(x$ptr),
@@ -345,7 +328,7 @@ vctrs_computed <- function(x, entry) {
 
 vctrs_memo_drop <- function(key) {
   memo <- vctrs_state$memo
-  if (!is.null(memo) && exists(key, envir = memo, inherits = FALSE)) {
+  if (exists(key, envir = memo, inherits = FALSE)) {
     rm(list = key, envir = memo)
   }
   invisible(NULL)
@@ -356,31 +339,26 @@ is_vctrs_bind_entry <- function(fn) {
   identical(fn, ns$vec_rbind) || identical(fn, ns$vec_cbind)
 }
 
-# --- dplyr::bind_rows() / bind_cols() over tbl_gpu (F47) --------------------
+# --- dplyr::bind_rows() / bind_cols() over tbl_gpu --------------------------
 
-# If this vec_proxy() runs inside dplyr::bind_rows() / bind_cols() (vctrs entry
-# frame `entry`), compute the bind with cuplyr and return it from the dplyr
-# frame (a non-local return; on.exit handlers of the frames in between run).
-# Otherwise return normally and the caller carries on.
+# If this vec_proxy() runs inside dplyr::bind_rows() / bind_cols(), compute the
+# bind with cuplyr and return it from the dplyr frame (a non-local return;
+# on.exit handlers of the frames in between run). Otherwise return normally.
 #
-# The frame rule (`vctrs_dplyr_binder()`): bind_rows() reaches vctrs first in
-# dataframe_ish() -> vec_is(), bind_cols() in vec_cbind(); both after dplyr has
-# flattened `dots` into a local, which is read here (re-evaluating `...` would
-# evaluate the arguments twice, and dplyr's flattening isn't idempotent, so
-# cuplyr's post-flatten path is used). Anything unexpected falls through.
+# bind_rows() reaches vctrs first in dataframe_ish() -> vec_is(), bind_cols() in
+# vec_cbind(); both after dplyr has flattened `dots` into a local, which is read
+# here (re-evaluating `...` would evaluate the arguments twice, and dplyr's
+# flattening isn't idempotent).
 vctrs_delegate_dplyr_binder <- function(x, entry) {
   found <- vctrs_dplyr_binder(x, entry)
   if (is.null(found)) {
     return(invisible(NULL))
   }
-  st <- vctrs_state_init()
+  st <- vctrs_state
   key <- rlang::obj_address(found$env)
   # recursion guard: a proxy taken inside the delegated bind is a normal one
   if (!is.null(st$delegating[[key]])) {
     return(invisible(NULL))
-  }
-  if (is.null(st$delegating)) {
-    st$delegating <- new.env(parent = emptyenv())
   }
   st$delegating[[key]] <- TRUE
   on.exit(rm(list = key, envir = st$delegating), add = TRUE)
@@ -407,28 +385,26 @@ vctrs_delegate_dplyr_binder <- function(x, entry) {
     }
     bind_cols_flat(dots, dots, repair, env)
   }
-  # The frames up to dplyr's unwind without a return value, so the release
-  # scope of this call (F58, wrap_gpu_call()) is closed here, keeping `out`.
+  # The frames up to dplyr's unwind without a return value, so the release scope
+  # of this call (wrap_gpu_call()) is closed here, keeping `out`.
   gpu_call_scope_settle(sys.nframe(), out)
   rlang::return_from(env, out)
 }
 
 # list(verb, env, dots) for the dplyr binder frame that is evaluating `x`, or
-# NULL. The binder is the frame whose function is identical to dplyr::bind_rows
-# / bind_cols, reached from vctrs entry frame `entry` through its callers
+# NULL. The binder is reached from vctrs entry frame `entry` through its callers
 # (sys.parents(), i.e. lexical callers, so a vctrs call in dplyr's arguments
-# does not qualify) that are vctrs wrappers (vec_is -> obj_is_vector), dplyr
-# closures or base apply loops only, and whose local `dots` holds `x` as a
-# top-level element.
+# does not qualify) that are vctrs wrappers, dplyr closures or base apply loops
+# only, and its local `dots` holds `x` as a top-level element.
 vctrs_dplyr_binder <- function(x, entry) {
   vns <- asNamespace("vctrs")
   entry_fn <- sys.function(entry)
-  direct <- identical(entry_fn, vns$vec_rbind) || identical(entry_fn, vns$vec_cbind)
+  direct <- is_vctrs_bind_entry(entry_fn)
   rows_entry <- identical(entry_fn, vns$vec_is) || identical(entry_fn, vns$obj_is_vector) ||
     identical(entry_fn, vns$vec_rbind)
   cols_entry <- identical(entry_fn, vns$vec_cbind)
-  # the usual case (vec_slice(), vec_c(), ...) stops here, before the
-  # namespace and call-stack lookups below
+  # the usual case (vec_slice(), vec_c(), ...) stops here, before the namespace
+  # and call-stack lookups below
   if (!rows_entry && !cols_entry) {
     return(NULL)
   }
@@ -440,8 +416,6 @@ vctrs_dplyr_binder <- function(x, entry) {
   #   unnamed: dataframe_ish(.x) -> bind_rows
   #   named:   FUN (= dataframe_ish) -> vapply -> map_lgl's mold ->
   #            map_lgl(dots, dataframe_ish) -> bind_rows
-  # The cap only bounds the walk: every frame on it must be a vctrs, dplyr or
-  # vapply frame.
   for (hop in seq_len(16L)) {
     p <- parents[[p]]
     if (p < 1L) {
@@ -454,7 +428,7 @@ vctrs_dplyr_binder <- function(x, entry) {
         return(NULL)
       }
       # rows via vec_is need dataframe_ish() on the way: before it dots isn't
-      # flattened yet; rows/cols via vec_rbind/vec_cbind are called by the binder
+      # flattened yet
       if (!direct && !through_ish) {
         return(NULL)
       }
@@ -470,13 +444,10 @@ vctrs_dplyr_binder <- function(x, entry) {
     }
     in_dplyr <- is.function(fn) && !is.null(environment(fn)) &&
       identical(topenv(environment(fn)), dns)
-    # dplyr runs dataframe_ish() from two places (bind-rows.R), and the frame
-    # running it is `dataframe_ish(.x)` in one and `FUN(X[[i]], ...)` (under
-    # map_lgl() -> vapply()) in the other, so the call head alone can't tell.
-    # What is exact is that, in dplyr's own code, the symbol `dataframe_ish`
-    # names it: as the head of the frame's call, or as an argument of the
-    # frame that hands it to map_lgl(). That flags both without reading a
-    # dplyr object, and without taking any other dplyr frame for the check.
+    # The frame running dataframe_ish() is `dataframe_ish(.x)` in one chain and
+    # `FUN(X[[i]], ...)` in the other, so its call head alone can't tell. In
+    # both, the symbol `dataframe_ish` is the head or an argument of a dplyr
+    # frame's call, and of no other dplyr frame's.
     if (in_dplyr && call_names_symbol(sys.call(p), ir_sym_dataframe_ish)) {
       through_ish <- TRUE
     } else if (!(identical(fn, vns$vec_is) || identical(fn, base::vapply) || in_dplyr)) {
@@ -488,12 +459,9 @@ vctrs_dplyr_binder <- function(x, entry) {
 
 ir_sym_dataframe_ish <- as.name("dataframe_ish")
 
-# TRUE iff the symbol `sym` is the head of `call` or one of its arguments.
+# Is the symbol `sym` the head of `call` or one of its arguments?
 call_names_symbol <- function(call, sym) {
-  if (identical(call[[1L]], sym)) {
-    return(TRUE)
-  }
-  for (i in seq_along(call)[-1L]) {
+  for (i in seq_along(call)) {
     if (identical(call[[i]], sym)) {
       return(TRUE)
     }
@@ -510,7 +478,7 @@ restore_from_data <- function(x, to) {
   out <- tbl_gpu(tibble::as_tibble(x), lazy = identical(to$exec_mode, "lazy"))
   out$groups <- intersect(to$groups, out$schema$names)
   out$group_drop <- if (length(out$groups) > 0L) to$group_drop %||% TRUE else TRUE
-  # a rowwise `to` stays rowwise (F49): its vars are never real groups
+  # a rowwise `to` stays rowwise: its vars are never real groups
   if (is_rowwise_gpu(to)) out <- set_tbl_gpu_field(out, "rowwise", TRUE)
   copy_frame_meta(out, to)
 }
@@ -545,8 +513,8 @@ vec_restore.tbl_gpu <- function(x, to, ...) {
     ptr <- vctrs_null_table_ptr(schema, n)
   } else {
     ids <- unique(src[valid])
-    # Strong references for the rest of this function: they, not the weak
-    # registry entries, are what the gather below uses.
+    # Strong references for the rest of this function: they, not the weak registry
+    # entries, are what the gather below uses.
     sources <- lapply(ids, vctrs_lookup_source)
 
     want <- vctrs_schema_sig(schema)
@@ -581,8 +549,7 @@ vec_restore.tbl_gpu <- function(x, to, ...) {
   ), to)
 }
 
-# ---------------------------------------------------------------------------
-# value-based proxies: per-element over the whole table, so they collect
+# --- value-based proxies: per-element over the whole table, so they collect --
 
 collected_frame <- function(x, what) {
   x <- fallback_materialize(x)
@@ -604,9 +571,9 @@ vec_proxy_compare.tbl_gpu <- function(x, ...) collected_frame(x, "vec_proxy_comp
 #' @exportS3Method vctrs::vec_proxy_order
 vec_proxy_order.tbl_gpu <- function(x, ...) collected_frame(x, "vec_proxy_order() of a tbl_gpu")
 
-# ---------------------------------------------------------------------------
-# common type: tbl_gpu plays the role grouped_df plays for tibbles. The
-# result is a 0-row tbl_gpu so combining with a GPU table stays on the GPU.
+# --- common type ------------------------------------------------------------
+# tbl_gpu plays the role grouped_df plays for tibbles. The result is a 0-row
+# tbl_gpu, so combining with a GPU table stays on the GPU.
 
 proto_of <- function(x) {
   if (is_tbl_gpu(x)) {
@@ -628,22 +595,17 @@ groups_of <- function(x) {
   }
 }
 
-mode_of <- function(x) {
-  if (is_tbl_gpu(x) && identical(x$exec_mode, "lazy")) "lazy" else "eager"
-}
-
 ptype2_tbl_gpu <- function(x, y, ..., x_arg = "", y_arg = "", call = rlang::caller_env()) {
   proto <- vctrs::vec_ptype2(
     proto_of(x), proto_of(y), x_arg = x_arg, y_arg = y_arg, call = call
   )
-  lazy <- identical(mode_of(x), "lazy") || identical(mode_of(y), "lazy")
-  out <- tbl_gpu(tibble::as_tibble(proto), lazy = lazy)
+  out <- tbl_gpu(tibble::as_tibble(proto), lazy = is_lazy(x) || is_lazy(y))
   out$groups <- intersect(union(groups_of(x), groups_of(y)), out$schema$names)
-  # a rowwise side keeps the result rowwise (F49): its vars are never real groups
+  # a rowwise side keeps the result rowwise: its vars are never real groups
   if (is_rowwise_gpu(x) || is_rowwise_gpu(y)) {
     out <- set_tbl_gpu_field(out, "rowwise", TRUE)
   }
-  # vctrs' rule: two plain data.frames stay a data.frame (F31)
+  # vctrs' rule: two plain data.frames stay a data.frame
   if (identical(class(proto), "data.frame") && length(out$groups) == 0L && !is_rowwise_gpu(out)) {
     out <- set_tbl_gpu_field(out, "bare_df", TRUE)
   }
@@ -665,8 +627,7 @@ vec_ptype2.data.frame.tbl_gpu <- ptype2_tbl_gpu
 #' @exportS3Method vctrs::vec_ptype2 grouped_df.tbl_gpu
 vec_ptype2.grouped_df.tbl_gpu <- ptype2_tbl_gpu
 
-# ---------------------------------------------------------------------------
-# casting
+# --- casting ----------------------------------------------------------------
 
 cast_gpu_to_gpu <- function(x, to, ..., x_arg = "", to_arg = "", call = rlang::caller_env()) {
   sx <- current_schema(x)
@@ -680,7 +641,7 @@ cast_gpu_to_gpu <- function(x, to, ..., x_arg = "", to_arg = "", call = rlang::c
     # A column is unspecified in the result only if `to` says so too.
     keep_unspec <- intersect(x[["unspecified"]], to[["unspecified"]])
     x[["unspecified"]] <- if (length(keep_unspec) > 0L) keep_unspec
-    # vctrs restores to `to`: its class and attributes replace x's (F31)
+    # vctrs restores to `to`: its class and attributes replace x's
     x <- set_tbl_gpu_field(strip_frame_attrs(x), "bare_df", NULL)
     return(copy_frame_meta(x, to))
   }
@@ -729,8 +690,7 @@ vec_cast.data.frame.tbl_gpu <- cast_gpu_to_df
 #' @exportS3Method vctrs::vec_cast grouped_df.tbl_gpu
 vec_cast.grouped_df.tbl_gpu <- cast_gpu_to_df
 
-# ---------------------------------------------------------------------------
-# length
+# --- length, comparison -----------------------------------------------------
 
 #' @export
 length.tbl_gpu <- function(x) {
@@ -738,9 +698,8 @@ length.tbl_gpu <- function(x) {
 }
 
 # waldo (testthat 3e) compares external pointers by address, so two equal
-# tbl_gpu tables, or a list_of whose ptype is a tbl_gpu, never compare equal.
-# Compare a tbl_gpu as its collected frame instead (groups and frame
-# attributes included), the equivalence the oracle helpers already use.
+# tbl_gpu tables never compare equal. Compare a tbl_gpu as its collected frame
+# instead (groups and frame attributes included).
 #' @exportS3Method waldo::compare_proxy
 compare_proxy.tbl_gpu <- function(x, path = "x") {
   collected <- tryCatch(dplyr::collect(x), error = function(e) NULL)

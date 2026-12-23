@@ -1,22 +1,18 @@
-# Regular expressions for grepl()/sub()/gsub() on the GPU (#265, #266).
+# Regular expressions for grepl()/sub()/gsub() on the GPU.
 #
 # R's default engine is TRE (POSIX extended syntax, leftmost-longest); cuDF's is
 # a leftmost-first, Perl-like engine with its own classes. regex_gpu_plan()
 # decides, from the pattern text alone, whether the GPU gives R's result for
 # every input, and if so returns the cuDF pattern and the replacement to run.
-# Anything it does not recognise is "not ok": the call runs on the CPU, which
-# costs speed, never a wrong value. The differences it works around were all
-# measured against R on this machine (see "Regular expressions" in
-# .claude/reference/architecture.md).
+# Anything it does not recognise runs on the CPU, which costs speed, never a
+# wrong value. The differences were all measured against R (see "Regular
+# expressions" in .claude/reference/architecture.md).
 
-# R's own whitespace set (`\s` and `[:space:]`; U+00A0 is not in it)
-regex_space_cps <- c(0x09:0x0D, 0x20, 0x1680, 0x2000:0x2006, 0x2008:0x200A, 0x2028, 0x2029,
-                     0x205F, 0x3000)
-# `[:blank:]`, `[:cntrl:]`, `[:xdigit:]`, `[:digit:]`: exact code point sets
-# (glibc's UTF-8 tables; under another LC_CTYPE nothing here holds, see
-# regex_utf8_locale())
+# The POSIX classes as exact code point sets (glibc's UTF-8 tables; under
+# another LC_CTYPE nothing here holds, see regex_utf8_locale()). `space` is
+# also R's `\s`; U+00A0 is not in it.
 regex_posix_cps <- list(
-  space = regex_space_cps,
+  space = c(0x09:0x0D, 0x20, 0x1680, 0x2000:0x2006, 0x2008:0x200A, 0x2028, 0x2029, 0x205F, 0x3000),
   blank = c(0x09, 0x20, 0x1680, 0x2000:0x2006, 0x2008:0x200A, 0x205F, 0x3000),
   cntrl = c(0x01:0x1F, 0x7F:0x9F, 0x2028, 0x2029),
   xdigit = c(0x30:0x39, 0x41:0x46, 0x61:0x66),
@@ -41,11 +37,10 @@ regex_max_depth <- 50L
 # the verb. `regex_max_paths` bounds those paths from any one OR.
 regex_max_paths <- 1000
 # Above this estimate R's own compile is not tried to find out why a pattern is
-# declined (the CPU run compiles it anyway).
+# declined.
 regex_check_limit <- 1e5
 
-# The members of a bracket expression for a set of code points, as runs
-# (`a-z`), every character written out literally.
+# The members of a bracket expression for a set of code points, as runs (`a-z`).
 regex_cps_body <- function(cps) {
   cps <- sort(unique(cps))
   breaks <- c(0L, which(diff(cps) != 1L), length(cps))
@@ -57,11 +52,10 @@ regex_cps_body <- function(cps) {
   paste(runs, collapse = "")
 }
 
-# The class bodies, built once.
 regex_posix_body <- lapply(regex_posix_cps, regex_cps_body)
 regex_space_body <- regex_posix_body[["space"]]
 
-# TRUE when R's LC_CTYPE is UTF-8; a function so a test can stand in for it.
+# A function so a test can stand in for it.
 regex_utf8_locale <- function() isTRUE(l10n_info()[["UTF-8"]])
 
 # Empty paths, for regex_max_paths. Every parsed piece carries `ep` (paths
@@ -469,16 +463,13 @@ regex_replacement <- function(replacement) {
   paste(out, collapse = "")
 }
 
-#' Can this regular expression run on the GPU with R's result?
-#'
-#' `fn` is `"grepl"`, `"sub"` or `"gsub"`; `fixed = FALSE` only. Returns
-#' `list(ok = TRUE, pattern = , replacement = , dotall = )` (the cuDF
-#' pattern, for `sub()`/`gsub()` the replacement with its escapes resolved,
-#' and whether the pattern needs `regex_flags::DOTALL`: only one with a `.`
-#' does, since any flag turns off libcudf's literal fast path), or
-#' `list(ok = FALSE, reason = )` with one sentence for the fallback notice.
-#' The rules are in the architecture notes ("Regular expressions").
-#' @keywords internal
+# Can this regular expression (`fixed = FALSE`) run on the GPU with R's result?
+# `fn` is "grepl", "sub" or "gsub". Returns `list(ok = TRUE, pattern = ,
+# replacement = , dotall = )` (the cuDF pattern, for sub()/gsub() the
+# replacement with its escapes resolved, and whether the pattern needs
+# `regex_flags::DOTALL`: only one with a `.` does, since any flag turns off
+# libcudf's literal fast path), or `list(ok = FALSE, reason = )` with one
+# sentence for the fallback notice.
 regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
   no <- function(reason) list(ok = FALSE, reason = reason)
   call_text <- sprintf("`%s()`", fn)
@@ -505,7 +496,8 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
   }
   parsed <- tryCatch(regex_parse(pattern), cuplyr_regex_decline = function(e) e)
   if (inherits(parsed, "cuplyr_regex_decline")) {
-    # past a huge repetition, R's compile is itself the cost: the reason stays ours
+    # past a huge repetition, R's compile is itself the cost: the reason stays
+    # ours
     bad <- if (parsed$cost <= regex_check_limit) invalid()
     return(no(bad %||% sprintf("%s with %s: not on the GPU.", call_text, conditionMessage(parsed))))
   }

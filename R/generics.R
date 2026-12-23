@@ -1,21 +1,7 @@
-# dplyr's backend "extension contract" (Phase 9, task 1)
-#
-# dplyr documents three low-level generics (`dplyr_row_slice()`,
-# `dplyr_col_modify()`, `dplyr_reconstruct()`) that a backend can implement
-# so that dplyr's own internals -- and third-party packages built on top of
-# dplyr's data-frame abstraction -- can manipulate a custom table class
-# generically, without knowing about any of its specific verb methods.
-# `tbl_gpu` implements every verb it supports directly (filter.tbl_gpu(),
-# mutate.tbl_gpu(), etc.), so these three generics are never on the path
-# for cuplyr's OWN verb dispatch -- they exist purely so code that calls
-# them directly (or indirectly, via some other package's dplyr-backend
-# support) doesn't hit "no applicable method" on a tbl_gpu.
-#
-# Also here: `[.tbl_gpu`, tibble's `[` for both the 1-d (column) and the 2-d
-# (`x[i, j]`, `drop =`) forms -- before this method existed, `tbl_gpu` (a
-# plain classed `list`) fell through to base R's *list* `[` method, silently
-# returning `list(ptr = <pointer>)` for `gt[1]` instead of a 1-column
-# tbl_gpu. `names<-.tbl_gpu` already existed (R/tbl-gpu.R).
+# dplyr's three backend generics (dplyr_row_slice(), dplyr_col_modify(),
+# dplyr_reconstruct()) and the base-R object contract (`[`, `$`, `[[` and their
+# assignment forms). cuplyr's own verbs never go through the dplyr generics: the
+# methods are for code that calls them directly.
 
 #' Modify rows of a GPU table by position (dplyr backend generic)
 #'
@@ -78,10 +64,8 @@ dplyr_row_slice.tbl_gpu <- function(data, i, ..., preserve = FALSE) {
 
   new_ptr <- wrap_gpu_call("dplyr_row_slice", gpu_slice_indices(materialized$ptr, as.double(i)))
 
-  # NOT routed through `dplyr::dplyr_reconstruct()` -- see
-  # `dplyr_reconstruct.tbl_gpu()`'s own docs below for why the top-level
-  # generic is unsafe to call with a tbl_gpu `data` argument; this result
-  # is already a fully-formed tbl_gpu, so there is nothing to reconstruct.
+  # NOT routed through `dplyr::dplyr_reconstruct()`, whose top-level generic is
+  # unsafe on a tbl_gpu (see dplyr_reconstruct.tbl_gpu()'s docs).
   row_slice_finish(carry_frame_meta(new_tbl_gpu(
     ptr = new_ptr,
     schema = materialized$schema,
@@ -134,8 +118,6 @@ dplyr_col_modify.tbl_gpu <- function(data, cols) {
   cols <- cols[!is_removed]
 
   schema_names <- materialized$schema$names
-  existing_replaced <- set_intersect(names(cols), schema_names)
-  drop_names <- set_union(removed_names, existing_replaced)
 
   # Existing columns being replaced stay in place, new ones are appended.
   final_order <- c(
@@ -146,13 +128,9 @@ dplyr_col_modify.tbl_gpu <- function(data, cols) {
 }
 
 # Build the table with columns `final_names`, where the columns named in
-# `new_cols` (a named list of already-recycled R vectors) are uploaded and
-# every other one is carried over from `m`, the materialized (no pending ops)
-# table of `x`. Shared by `dplyr_col_modify()` and `$<-`/`[[<-`.
-#
-# Uploads the new columns as a small `tbl_gpu`, drops the replaced columns from
-# `m`, and `bind_cols()`s the two back together. `x`'s groups (those that
-# survive) and `.drop`, and its exec_mode, are kept: a lazy table stays lazy.
+# `new_cols` (a named list of already-recycled R vectors) are uploaded and every
+# other one is carried over from `m`, the materialized (no pending ops) table of
+# `x`. `x`'s groups (those that survive), `.drop` and exec_mode are kept.
 apply_col_changes <- function(x, m, final_names, new_cols) {
   if (length(final_names) == 0L) {
     stop("A tbl_gpu cannot have zero columns.", call. = FALSE)
@@ -170,17 +148,16 @@ apply_col_changes <- function(x, m, final_names, new_cols) {
   }
 
   if (length(new_cols) > 0L) {
-    # `bind_cols()` unqualified (NOT `dplyr::bind_cols()`): this package's own
-    # (R/bind.R) binds a tbl_gpu on the GPU; dplyr's would try (and fail) to
-    # treat a `tbl_gpu` as a plain vctrs-compatible value.
+    # This package's own bind_cols() (R/bind.R), not dplyr's: that one would
+    # treat a tbl_gpu as a plain vctrs value.
     upload <- tbl_gpu(tibble::as_tibble(new_cols, .name_repair = "minimal"), lazy = FALSE)
-    # "minimal": the names were validated by tibble (or by the caller) already,
-    # and "unique" would rewrite a legal `...N` name.
+    # "minimal": the names are validated already, and "unique" would rewrite a
+    # legal `...N` name.
     combined <- if (is.null(combined)) upload else bind_cols(combined, upload, .name_repair = "minimal")
   }
 
-  # An index bug here would surface from the GPU layer as an "out of memory"
-  # hint, so say what happened.
+  # An index bug here would surface from the GPU layer as an "out of memory" hint,
+  # so say what happened.
   if (!all(final_names %in% .subset2(combined, "schema")$names)) {
     stop("Internal error: columns ", paste0("`", set_diff(final_names, .subset2(combined, "schema")$names), "`", collapse = ", "),
          " were lost while modifying a tbl_gpu.", call. = FALSE)
@@ -239,13 +216,12 @@ dplyr_reconstruct.tbl_gpu <- function(data, template) {
     return(data)
   }
 
-  # (`nrow` is only present on a zero-column table, `fixed_keys` on a table
-  # whose group keys were fixed, `bare_df` on a table from a plain data.frame)
+  # (the fields that are only present when set, see tbl_gpu_fields)
   optional <- c("nrow", "fixed_keys", "unspecified", "bare_df", "rowwise", "origin", "col_attrs")
   if (is.data.frame(data) &&
       identical(set_diff(names(data), optional), set_diff(tbl_gpu_fields, optional))) {
-    # dplyr_reconstruct.grouped_df()/.data.frame(): the template's groups
-    # (those that survive), `.drop`, attributes and class win over `data`'s.
+    # dplyr_reconstruct.grouped_df()/.data.frame(): the template's groups (those
+    # that survive), `.drop`, attributes and class win over `data`'s.
     groups <- set_intersect(template$groups, data$schema$names)
     out <- new_tbl_gpu(
       ptr = data$ptr, schema = data$schema, lazy_ops = data$lazy_ops,
@@ -259,9 +235,8 @@ dplyr_reconstruct.tbl_gpu <- function(data, template) {
     return(carry_frame_meta(out, template))
   }
 
-  # `data` is a genuine, different data frame (e.g. from generic code that
-  # produced a real transformed dataset upstream, not a mangled tbl_gpu) --
-  # re-upload it and restore template's grouping/exec_mode.
+  # A genuine data frame (not a mangled tbl_gpu): upload it and restore template's
+  # grouping/exec_mode.
   out <- tbl_gpu(data, lazy = identical(template$exec_mode, "lazy"))
 
   template_groups <- template$groups
@@ -361,8 +336,8 @@ dplyr_reconstruct.tbl_gpu <- function(data, template) {
     }
   }
 
-  # Row count, when known without executing anything (a zero-column table's
-  # lives on the R side, base_dim() reads it).
+  # Row count, when known without executing anything (base_dim() reads a
+  # zero-column table's from the R side).
   n_known <- if (has_pending_ops(x)) NA_integer_ else base_dim(x)[1]
 
   # A zero-column input keeps zero columns, whatever `j` is.
@@ -416,8 +391,7 @@ dplyr_reconstruct.tbl_gpu <- function(data, template) {
     x$group_drop <- drop_flag
   }
 
-  # Zero columns: the rows above were selected on the full table, the result
-  # keeps only their count.
+  # The rows above were selected on the full table: the result keeps their count.
   if (zero_cols) {
     return(zero_column_result(x, "["))
   }
@@ -431,8 +405,8 @@ dplyr_reconstruct.tbl_gpu <- function(data, template) {
   rowwise_column_order(x)
 }
 
-# Column subscript -> integer positions, with tibble's error classes, labels
-# and call (`vectbl_as_col_location()` + `subclass_col_index_errors()`).
+# Column subscript -> integer positions, with tibble's error classes, labels and
+# call (`vectbl_as_col_location()` + `subclass_col_index_errors()`).
 bracket_col_location <- function(j, names, j_arg, call) {
   withCallingHandlers(
     vctrs::vec_as_location(j, length(names), names, missing = "error", call = call),
@@ -444,10 +418,10 @@ bracket_col_location <- function(j, names, j_arg, call) {
   )
 }
 
-# Row subscript -> 1-based positions against `n` rows (NA = all-NA row).
-# Mirrors `vectbl_as_row_index()`: out-of-range positives become NA,
-# out-of-range negatives are ignored, everything else goes to vctrs, with
-# the errors relabelled as `subclass_row_index_errors()` does.
+# Row subscript -> 1-based positions against `n` rows (NA = all-NA row), as
+# `vectbl_as_row_index()`: out-of-range positives become NA, out-of-range
+# negatives are ignored, everything else goes to vctrs, with the errors
+# relabelled as `subclass_row_index_errors()` does.
 bracket_row_positions <- function(i, n, i_arg, call) {
   if (is.character(i)) {
     # Tibble coerces character subscripts by its own rules, so ask it on a
@@ -472,46 +446,38 @@ bracket_row_positions <- function(i, n, i_arg, call) {
   )
 }
 
-# =============================================================================
-# `$`, `[[`, `$<-`, `[[<-`, `[<-`: the base-R object contract (F04)
+# ---- `$`, `[[`, `$<-`, `[[<-`, `[<-` -----------------------------------------
 #
-# A tbl_gpu is a classed list whose six elements are internal fields, but to
-# users it is a table, so `gt$x` / `gt[["x"]]` return COLUMN x (tibble's
-# semantics, warnings and errors), and assignment is a column modification on
-# the GPU.
+# A tbl_gpu is a classed list of internal fields, but to users it is a table, so
+# `gt$x` / `gt[["x"]]` return COLUMN x (tibble's semantics, warnings and errors),
+# and assignment is a column modification on the GPU.
 #
-# The package itself reads and writes the fields with `x$ptr`, `x$groups <- `,
-# ... hundreds of times, through these same methods. The rule that keeps those
-# working: a field name (`tbl_gpu_fields`) accessed from code whose top-level
+# The package reads and writes the fields (`x$ptr`, `x$groups <- `) through these
+# same methods: a field name (`tbl_gpu_fields`) accessed from code whose top-level
 # environment is the cuplyr namespace is the raw list element; everything else
-# (user code, other packages, even for a column that happens to be named
-# `groups`) is a column. testthat evaluates test files in a child of the
-# global environment, not of the namespace, so the package's own tests keep
-# internal access through a marker binding (`.cuplyr_internal_access`, defined
-# in the test helpers). The check is `switch()` on the name first, so the
-# common internal access costs one extra `topenv()`.
+# (user code, other packages, even for a column named `groups`) is a column. The
+# check is a `switch()` on the name first, so the common internal access costs one
+# extra `topenv()`.
 #
 # Subscript validation, recycling and error messages are tibble's own: each
-# method runs the same operation on a "stub" tibble (the right names and
-# row count, placeholder columns) and acts on the outcome. The user's
-# subscripts reach tibble as the ORIGINAL promises, forwarded through `...`
-# (`[[` takes `(x, ...)`, `[[<-` `(x, ..., value)`): each is evaluated once, in
-# its own environment, and tibble's `substitute()` labels (`Can't extract
-# column with `nm``) show the user's expressions. Rebuilding a call from
-# `substitute(i)` and evaluating it somewhere else would evaluate the
-# expression twice and in the wrong frame (`lapply(tbls, `[[`, nm)`). The
-# assigned value is passed on as `value` (replacement methods must end in a
-# `value` argument), so tibble's messages about it name `value`.
-# =============================================================================
+# method runs the same operation on a "stub" tibble (the right names and row
+# count, placeholder columns) and acts on the outcome. The user's subscripts
+# reach tibble as the ORIGINAL promises, forwarded through `...`: each is
+# evaluated once, in its own environment, and tibble's `substitute()` labels
+# show the user's expressions. Rebuilding a call from `substitute(i)` would
+# evaluate the expression twice and in the wrong frame (`lapply(tbls, `[[`,
+# nm)`). The assigned value is passed on as `value`, so tibble's messages about
+# it name `value`.
 
-# `nrow` is the row count of a zero-column table (new_tbl_gpu()); `fixed_keys`
-# the group keys `slice(.preserve = TRUE)` fixed, `unspecified` the names of
-# vctrs::unspecified() columns, `bare_df` that the table came from a plain
-# data.frame (F31), `rowwise` that it is a rowwise table (F49); all four only
-# present when set. `origin` (#10) is the plain-text history of the CPU step
-# that produced a lazy table (`plan_origin()`, R/plan-text.R), also only when set.
-# `col_attrs` (#21) holds the names and extra attributes of columns (R/col-attrs.R),
-# present only when some column has any.
+# From `nrow` on, a field is only present when set:
+#   nrow         row count of a zero-column table (new_tbl_gpu())
+#   fixed_keys   the group keys slice(.preserve = TRUE) fixed
+#   unspecified  names of vctrs::unspecified() columns
+#   bare_df      the table came from a plain data.frame
+#   rowwise      it is a rowwise table
+#   origin       plain-text history of the CPU step that produced a lazy table
+#                (plan_origin(), R/plan-text.R)
+#   col_attrs    names and extra attributes of columns (R/col-attrs.R)
 tbl_gpu_fields <- c("ptr", "schema", "lazy_ops", "groups", "exec_mode", "group_drop", "nrow",
                     "fixed_keys", "unspecified", "bare_df", "rowwise", "origin", "col_attrs")
 
@@ -519,12 +485,12 @@ tbl_gpu_fields <- c("ptr", "schema", "lazy_ops", "groups", "exec_mode", "group_d
 cuplyr_ns <- environment()
 
 # Is `env` (a caller's environment) package-internal code? True inside the
-# namespace, and in the package's own tests: testthat evaluates them in
-# environments below the global environment, where the test helpers
-# (tests/testthat/helper-gpu.R) define the marker `.cuplyr_internal_access`.
-# The search stops at the global environment, so user code, other packages and
-# functions re-homed to `globalenv()` never count (the marker can also be
-# visible from there, since pkgload loads the helpers into the namespace).
+# namespace, and in the package's own tests: testthat evaluates them below the
+# global environment, where the test helpers (tests/testthat/helper-gpu.R)
+# define the marker `.cuplyr_internal_access`. The search stops at the global
+# environment, so user code, other packages and functions re-homed to
+# `globalenv()` never count (pkgload loads the helpers into the namespace, so
+# the marker can be visible from there too).
 internal_caller <- function(env) {
   if (identical(parent.env(env), cuplyr_ns) || identical(topenv(env), cuplyr_ns)) {
     return(TRUE)
@@ -573,17 +539,16 @@ is_tbl_gpu_field <- function(name) {
   this_call[[1L]] <- quote(`[[`)
 
   if (n_sub <= 1L) {
-    # tibble resolves the column subscript against columns whose value is
-    # their own position, so its errors, warnings and messages are reproduced
-    # as is.
+    # tibble resolves the column subscript against columns whose value is their
+    # own position, so its errors, warnings and messages are reproduced as is.
     pos_stub <- tibble::new_tibble(stats::setNames(as.list(seq_along(nms)), nms), nrow = 1L)
     pos <- with_user_call(`[[`(pos_stub, ...), this_call)
     return(if (is.null(pos)) NULL else fetch_column(x, pos))
   }
 
   # x[[i, j]]: tibble validates the row and column on a stub whose every column
-  # is the row numbers (a compact sequence, shared by all columns), then one
-  # row of the column is gathered on the GPU.
+  # is the row numbers (one compact sequence), then one row of the column is
+  # gathered on the GPU.
   m <- if (has_pending_ops(x)) compute(x) else x
   n <- gpu_dim(.subset2(m, "ptr"))[[1L]]
   rows <- seq_len(n)
@@ -593,19 +558,18 @@ is_tbl_gpu_field <- function(name) {
     return(NULL)
   }
   # The column position, from the column subscript alone: `col_of()` has
-  # tibble's formals, so `j` matches by name or position like it does there.
-  # Its promise was forced by the call above, so it is not evaluated again,
-  # and the warnings that call raised are muffled.
+  # tibble's formals, so `j` matches by name or position like it does there. Its
+  # promise was forced by the call above, so it is not evaluated again, and the
+  # warnings that call raised are muffled.
   pos_stub <- tibble::new_tibble(stats::setNames(as.list(seq_along(nms)), nms), nrow = 1L)
   col_of <- function(i, j, ..., exact = TRUE) `[[`(pos_stub, j)
   pos <- suppressWarnings(col_of(...))
   fetch_cell(m, pos, row)
 }
 
-# Errors tibble raises against a subscript stub name the stub's call
-# (`pos_stub[[...]]`); they are re-signalled with the user's call, class and
-# message unchanged. Errors from evaluating the user's own subscript name some
-# other call and pass through as they are.
+# Errors tibble raises against a subscript stub name the stub's call; they are
+# re-signalled with the user's call, class and message unchanged. Errors from
+# evaluating the user's own subscript pass through as they are.
 with_user_call <- function(expr, call) {
   tryCatch(expr, error = function(e) {
     stub_call <- conditionCall(e)
@@ -616,13 +580,13 @@ with_user_call <- function(expr, call) {
   })
 }
 
-# One column of `x` as an R vector: ungroup, select it, collect that
-# one-column table. Lazy tables only append a node to the plan (so the
-# optimizer prunes everything else), eager ones gather one column on the GPU.
+# One column of `x` as an R vector: select it, collect that one-column table. Lazy
+# tables only append a node to the plan (so the optimizer prunes everything else),
+# eager ones gather one column on the GPU.
 fetch_column <- function(x, col, call = rlang::caller_env()) {
   values <- .subset2(collect_frame(select_one_column(x, col), call = call), 1L)
-  # a vctrs::unspecified() column keeps its class (collect_frame() restores the
-  # marker by name, and the one-column table no longer carries it)
+  # a vctrs::unspecified() column keeps its class (the one-column table no longer
+  # carries the marker)
   if (current_schema(x)$names[[col]] %in% .subset2(x, "unspecified") &&
       is.logical(values) && all(is.na(values))) {
     values <- vctrs::unspecified(length(values))
@@ -677,10 +641,9 @@ select_one_column <- function(x, col) {
 #' @export
 `[<-.tbl_gpu` <- function(x, i, j, value) {
   # Whole columns only: `x[j] <- v` and `x[, j] <- v`, through the same
-  # validated stub assignment as `$<-` / `[[<-` (so recycling, new columns,
-  # `NULL` drops and a grouped table's vars behave like the tibble). Every cell
-  # form errors: a row subscript, an empty `x[] <-` / `x[, ] <-`, and a matrix
-  # subscript (tibble's `x[is.na(x)] <- 0`).
+  # validated stub assignment as `$<-` / `[[<-`. Every cell form errors: a row
+  # subscript, an empty `x[] <-` / `x[, ] <-`, and a matrix subscript (tibble's
+  # `x[is.na(x)] <- 0`).
   nsub <- nargs() - 2L  # the subscripts, empty ones included
   if (nsub == 2L && !missing(i)) {
     stop_cell_assign("with a row subscript (`x[i, j] <- value`)")
@@ -722,18 +685,17 @@ set_tbl_gpu_field <- function(x, name, value) {
   x
 }
 
-# Stub tibble for validating an assignment: the table's column names, `n`
-# rows, and a placeholder column that no assigned value can be identical to.
+# Stub tibble for validating an assignment, with a placeholder column that no
+# assigned value can be identical to.
 assign_marker <- structure(0L, class = "cuplyr_assign_marker")
 
 assign_stub <- function(nms, n) {
   tibble::new_tibble(stats::setNames(rep(list(assign_marker), length(nms)), nms), nrow = n)
 }
 
-# A plain, non-missing, finite length-one logical/integer/double/character: a
-# value that mutate() takes as a literal and types like tibble would (no
-# attributes: not a factor, Date, ...; no NA/NaN/Inf, whose literals are not
-# typed or kept the same way).
+# A length-one logical/integer/double/character that mutate() takes as a literal
+# and types like tibble would (no attributes: not a factor, Date, ...; no
+# NA/NaN/Inf, whose literals are not typed or kept the same way).
 is_plain_scalar <- function(v) {
   length(v) == 1L && is.atomic(v) && is.null(attributes(v)) &&
     (is.logical(v) || is.numeric(v) || is.character(v)) &&
@@ -761,8 +723,8 @@ gpu_assign_column <- function(x, value, assign_fn) {
   if (is_plain_scalar(value) && length(nms) > 0L) {
     # A length-one value recycles to any row count, so tibble's check does not
     # need the real one, and the column is a literal in a mutate(): a lazy plan
-    # is extended, not run, and nothing is built on the host. (Not on a
-    # zero-column table: mutate() can't know its row count there.)
+    # is extended, not run. (Not on a zero-column table: mutate() can't know its
+    # row count there.)
     res <- assign_fn(assign_stub(nms, 1L))
     changed <- changed_columns(res)
     # (Not over a factor column: mutate() would keep the old column's levels.)
@@ -801,24 +763,21 @@ gpu_assign_column <- function(x, value, assign_fn) {
   apply_col_changes(x, m, final_names, new_cols)
 }
 
-# Names of the columns of a stub-assignment result that were assigned (they no
-# longer hold the placeholder).
+# Names of the columns of a stub-assignment result that were assigned.
 changed_columns <- function(res) {
   nms <- names(res)
   nms[!vapply(nms, function(nm) identical(.subset2(res, nm), assign_marker), logical(1))]
 }
 
-# `x` without its groups (what the one-column helpers and the assignment work on).
-# A rowwise table loses its rowwise-ness too: with_surviving_groups() and
-# set_groups_by_position() put it back from the table they are given.
+# `x` without its groups or rowwise-ness; with_surviving_groups() and
+# set_groups_by_position() put both back from the table they are given.
 ungrouped <- function(x) {
   set_tbl_gpu_field(set_tbl_gpu_field(x, "groups", character()), "rowwise", NULL)
 }
 
-# `out`, a table derived from the ungrouped `x`, regrouped by the group
-# columns of `x` that it still has, keeping `x`'s `.drop` while any survive.
-# Like dplyr_col_modify() + dplyr_reconstruct(out, x), `x` also decides the
-# attributes and class (F31).
+# `out`, a table derived from the ungrouped `x`, regrouped by the group columns
+# of `x` that it still has, keeping `x`'s `.drop` while any survive. Like
+# dplyr_reconstruct(out, x), `x` also decides the attributes and class.
 with_surviving_groups <- function(x, out) {
   keep <- set_intersect(.subset2(x, "groups"), current_schema(out)$names)
   out <- reset_frame_meta(out, x)

@@ -82,10 +82,6 @@
 select.tbl_gpu <- function(.data, ...) {
   schema <- current_schema(.data)
 
-  # tidyselect resolves against a frame of the schema's column types, so
-  # type-test where() predicates see types (and a duplicated name stays
-  # addressable by position); any other predicate is resolved on the real
-  # data (see resolve_selection()).
   quos <- rlang::enquos(...)
   call <- rlang::current_env()
   sel <- resolve_selection(.data, schema, quos, "select", function(data) {
@@ -103,16 +99,6 @@ select.tbl_gpu <- function(.data, ...) {
     return(zero_column_result(.data, "select"))
   }
 
-  # `names(vars)` are the OUTPUT names tidyselect resolved -- for a plain
-  # selection these are identical to the selected columns' own names, but
-  # for `select(new = old)` they carry the rename. Uniqueness of the
-  # renamed set is already validated by eval_select() itself (unlike
-  # rename()'s partial-touch case, select()'s output IS the full result,
-  # so there's no separate untouched-column collision to check -- see
-  # R/rename.R's check_rename_unique() doc comment for the contrast).
-  selected_cols <- schema$names[vars]
-  output_names <- names(vars)
-
   out <- push_select_rename(.data, schema$names, vars)
 
   if (length(groups) > 0L) {
@@ -124,30 +110,20 @@ select.tbl_gpu <- function(.data, ...) {
   rowwise_column_order(out)
 }
 
-# =============================================================================
-# Shared tidyselect resolution for select(), relocate(), rename(),
-# rename_with()
+# ---- shared tidyselect resolution of select(), relocate(), rename*() ---------
 #
-# tidyselect runs where() predicates on the data it is given. The GPU table
-# has no R-side data, so a one-row frame of PROXY columns stands in: per
-# schema column, a value of the class collect() gives it (a factor with the
-# column's levels and `ordered`). That answers a predicate exactly only when
-# the answer depends on the class alone, so the proxy is used only when a
-# static walk (selection_is_type_only()) proves every predicate is a base
-# type test: `is.numeric`, `is.double`, `is.integer`, `is.character`,
-# `is.logical`, `is.factor`, `is.ordered`, or `inherits(x, "<constant>")`,
-# bare or in a lambda/closure combining them with `!`, `&&`, `||`. Names,
-# positions, ranges and the name-pattern helpers need no predicate at all.
-# Anything else (a predicate that reads values, a type test the walk can't
-# see through such as `lubridate::is.Date`, a user function, an unknown call)
-# resolves the selection on the real data: a notified CPU fallback that
-# computes a lazy plan once and builds the verb's result on the computed
-# table.
-# =============================================================================
+# tidyselect runs where() predicates on the data it is given. The GPU table has
+# no R-side data, so a one-row frame of PROXY columns stands in: per schema
+# column, a value of the class collect() gives it. That answers a predicate
+# exactly only when the answer depends on the class alone, so the proxy is used
+# only when a static walk (selection_is_type_only()) proves every predicate is a
+# base type test, bare or in a lambda/closure combining them with `!`, `&&`,
+# `||`. Anything else (a predicate that reads values, `lubridate::is.Date`, a
+# user function, an unknown call) resolves the selection on the real data: a
+# notified CPU fallback that computes a lazy plan once and builds the verb's
+# result on the computed table.
 
-# One proxy value per GPU type, built once (the POSIXct constructor is not
-# free): what collect() returns for that type. Types collect() has no
-# conversion for come back as doubles.
+# One proxy value per GPU type, built once (the POSIXct constructor is not free).
 proxy_cache <- new.env(parent = emptyenv())
 
 tidyselect_proxy_value <- function(type, levels = NULL) {
@@ -162,9 +138,9 @@ tidyselect_proxy_value <- function(type, levels = NULL) {
     return(hit)
   }
   if (identical(type, "INT64")) {
-    # F96: collect() gives integer64 (the bits of 1L) when bit64 is installed,
-    # else a double; a predicate such as bit64::is.integer64 must see which.
-    # Not cached: the answer follows bit64_available()
+    # collect() gives integer64 (the bits of 1L) when bit64 is installed, else a
+    # double; a predicate such as bit64::is.integer64 must see which. Not
+    # cached: the answer follows bit64_available()
     return(if (bit64_available()) {
       structure(readBin(as.raw(c(1L, rep(0L, 7L))), "double", endian = "little"),
                 class = "integer64")
@@ -172,8 +148,8 @@ tidyselect_proxy_value <- function(type, levels = NULL) {
       1
     })
   }
-  # a scan can carry types collect() can't hold (F85): what R's class
-  # predicates (is.numeric, is.list, inherits(, "difftime")) would see
+  # a scan can carry types collect() can't hold: what R's class predicates
+  # (is.numeric, is.list, inherits(, "difftime")) would see
   v <- switch(type,
     LIST = list(NULL),
     STRUCT = vctrs::new_data_frame(list(), n = 1L),
@@ -193,9 +169,8 @@ tidyselect_proxy_value <- function(type, levels = NULL) {
 }
 
 # One-row frame of `schema`'s column classes for tidyselect, grouped like the
-# table so group_cols() works. Built with new_data_frame() so duplicated
-# column names are allowed.
-# @keywords internal
+# table so group_cols() works. Built with new_data_frame(), which allows
+# duplicated names.
 tidyselect_proxy <- function(schema, groups = character()) {
   cols <- Map(tidyselect_proxy_value, unname(schema$types), levels_by_position(schema))
   names(cols) <- schema$names
@@ -212,15 +187,10 @@ tidyselect_proxy <- function(schema, groups = character()) {
 }
 
 # Is every predicate in this selection (a quosure, a list of them, or an
-# expression walked inside one) answered by the column classes alone?
-# Symbols that name a column, constants and the name/pattern helpers carry no
-# predicate. A where() needs where_predicate_is_type_only(); a function
-# standing for a predicate (a bare function symbol, a spliced function) is
-# checked the same way. Any other call may expand to a value predicate.
-# @param x Quosure, list of quosures, or expression
-# @param env Environment for the symbols of a bare expression
-# @param cols Column names of the schema the selection resolves against
-# @keywords internal
+# expression in `env`) answered by the column classes alone? Symbols that name a
+# column of `cols`, constants and the name/pattern helpers carry no predicate; a
+# where() or a function standing for one needs where_predicate_is_type_only().
+# Any other call may expand to a value predicate.
 selection_is_type_only <- function(x, env, cols) {
   if (rlang::is_missing(x)) {
     return(TRUE)
@@ -266,20 +236,17 @@ selection_is_type_only <- function(x, env, cols) {
   name_builder_is_safe(x, env)
 }
 
-# Base functions that build names or positions out of their arguments and
-# can't return a predicate; `selection_is_type_only()` accepts a call to one
-# only when every argument is itself safe (name_builder_is_safe()). (F75's
-# purity allowlist, ir_pure_names(), takes these names too.)
+# Base functions that build names or positions out of their arguments and can't
+# return a predicate. (ir_pure_names(), the purity allowlist, takes these names
+# and base_type_test_names too.)
 name_builder_fns <- c(
   "names", "colnames", "sort", "rev", "unique", "setdiff", "union", "intersect",
   "paste", "paste0", "sprintf", "toupper", "tolower", "seq_len", "seq", "head",
   "tail", "[", "c", ":"
 )
 
-# The functions a name builder `name` may legitimately be: the base one, plus
-# the generic dplyr attaches over setdiff/union/intersect (it falls back to
-# base on vectors), and utils' head/tail.
-# @keywords internal
+# The functions a name builder `name` may legitimately be: the base one, the
+# generic dplyr attaches over setdiff/union/intersect, and utils' head/tail.
 name_builder_originals <- function(name) {
   home <- if (name %in% c("head", "tail")) asNamespace("utils") else baseenv()
   out <- list(base::get0(name, home))
@@ -291,10 +258,8 @@ name_builder_originals <- function(name) {
 
 # Is `x` a name-building expression: a constant, a symbol that is not a
 # function, `.data$x` / `.data[["x"]]`, or a call to a base name builder
-# (looked up in `env` and compared by identity, so a user function named
-# `sort` doesn't pass) whose arguments are all safe in turn? Anything else
-# (a user helper, `c(helper(), ...)` inside a builder) may hide a predicate.
-# @keywords internal
+# (compared by identity, so a user function named `sort` doesn't pass) whose
+# arguments are all safe in turn?
 name_builder_is_safe <- function(x, env) {
   if (rlang::is_quosure(x)) {
     return(name_builder_is_safe(rlang::quo_get_expr(x), rlang::quo_get_env(x)))
@@ -327,13 +292,9 @@ name_builder_is_safe <- function(x, env) {
   all(vapply(as.list(x)[-1L], name_builder_is_safe, logical(1), env = env))
 }
 
-# A where() argument whose answer depends only on the column's class: a base
-# type test (bare, `base::` or as a value), or a lambda (`~ body`, a formula
-# value, `function(x) body`, a closure value) whose body only applies type
-# tests to its own argument (type_only_body()).
-# @param pred The where() argument: expression, quosure or evaluated value
-# @param env Environment `pred`'s symbols are looked up in
-# @keywords internal
+# Does this where() argument (expression, quosure or value) depend only on the
+# column's class: a base type test, or a lambda or closure whose body only applies
+# type tests to its own argument (type_only_body())?
 where_predicate_is_type_only <- function(pred, env) {
   if (rlang::is_quosure(pred)) {
     return(where_predicate_is_type_only(rlang::quo_get_expr(pred), rlang::quo_get_env(pred)))
@@ -367,12 +328,10 @@ where_predicate_is_type_only <- function(pred, env) {
   !anyNA(arg) && !identical(arg, "...") && type_only_body(body(pred), arg, environment(pred))
 }
 
-# Base R's class tests a proxy of the right class answers exactly. (F75's
-# purity allowlist, ir_pure_names(), takes these names too.)
+# Base R's class tests a proxy of the right class answers exactly.
 base_type_test_names <- c("is.numeric", "is.double", "is.integer", "is.character", "is.logical",
                           "is.factor", "is.ordered")
 
-# @keywords internal
 is_base_type_test <- function(fn) {
   for (test in base_type_test_names) {
     if (identical(fn, get(test, envir = baseenv()))) return(TRUE)
@@ -381,10 +340,9 @@ is_base_type_test <- function(fn) {
 }
 
 # Is `expr` built only from base type tests and `inherits(<arg>, "<constant>")`
-# applied to the predicate's own argument (one of `args`), joined by `!`,
-# `&&`, `||`, `&`, `|`, `(` or a one-expression `{`? Call heads are looked up
-# in `env`, so a user function named like a type test doesn't pass.
-# @keywords internal
+# applied to the predicate's own argument (one of `args`), joined by `!`, `&&`,
+# `||`, `&`, `|`, `(` or a one-expression `{`? Call heads are looked up in
+# `env`, so a user function named like a type test doesn't pass.
 type_only_body <- function(expr, args, env) {
   if (rlang::is_call(expr, "(", n = 1L) || rlang::is_call(expr, "{", n = 1L) ||
         rlang::is_call(expr, "!", n = 1L)) {
@@ -412,15 +370,10 @@ type_only_body <- function(expr, args, env) {
 }
 
 # `eval_select(c(!!!quos), data)` for the commonest selection, without
-# tidyselect: every dot unnamed and a bare symbol (or an unnamed length-1 string
-# with no attributes) that names a column, no column repeated, on a table with
-# unique column names. A column wins over an environment variable of the same
-# name, so the result is just the positions named by the columns. Returns NULL for anything else
-# (named dots, calls, numbers, `-x`, helpers, an empty selection, a name that is
-# no column, `.data`/`.env`, duplicated schema names, a repeated column), which
-# keeps tidyselect's errors, warnings and messages. Reads nothing but the
-# quosures' expressions and the schema, so nothing is cached across calls.
-# @keywords internal
+# tidyselect: every dot unnamed and a bare symbol (or an unnamed string) that
+# names a column, no column repeated, unique column names. (A column wins over
+# an environment variable of the same name.) NULL for anything else, which keeps
+# tidyselect's errors, warnings and messages.
 plain_selection_loc <- function(quos, names) {
   n <- length(quos)
   if (n == 0L) {
@@ -432,8 +385,8 @@ plain_selection_loc <- function(quos, names) {
   cols <- character(n)
   for (i in seq_len(n)) {
     q <- .subset2(quos, i)
-    # .subset2(): `[[.quosure` is deprecated and signals. No variable may hold
-    # the expression: an empty argument is the missing arg
+    # .subset2(): `[[.quosure` is deprecated and signals. No variable may hold the
+    # expression: an empty argument is the missing arg
     if (is.symbol(.subset2(q, 2L))) {
       cols[[i]] <- as.character(.subset2(q, 2L))
     } else if (is.character(.subset2(q, 2L)) && length(.subset2(q, 2L)) == 1L &&
@@ -457,27 +410,20 @@ plain_selection_loc <- function(quos, names) {
   loc
 }
 
-# The reason of the CPU fallback of a selection that reads values (F88).
 selection_fallback_reason <- paste0(
   "a selection that reads column values (a `where()` predicate that is not a base type test, ",
   "or a function call) is evaluated on the data."
 )
 
-# Resolve a selection to positions, for select()/relocate()/rename()/
-# rename_with(): on the proxy when selection_is_type_only(), otherwise on the
-# real data with a notified CPU fallback.
-#
-# @param .data The input tbl_gpu
-# @param schema `current_schema(.data)`
+# Resolve a selection to positions: on the proxy when selection_is_type_only(),
+# otherwise on the real data with a notified CPU fallback.
 # @param quos The quosures of the selection (all slots that take one)
-# @param verb Verb name, for the fallback notification
 # @param resolve `function(data)` running tidyselect on a data frame
-# @param plain Whether `plain_selection_loc()` may answer the selection without
-#   tidyselect (only for `eval_select()`'s own contract: select())
-# @return list(loc = positions as `resolve()` returns them, data = the input
-#   to build the result on: `.data`, or its computed table when the real data
-#   had to be read, so the plan does not run twice)
-# @keywords internal
+# @param plain Whether plain_selection_loc() may answer it (only for
+#   `eval_select()`'s own contract: select())
+# @return list(loc = positions as `resolve()` returns them, data = the input to
+#   build the result on: `.data`, or its computed table when the real data had
+#   to be read, so the plan does not run twice)
 resolve_selection <- function(.data, schema, quos, verb, resolve, plain = FALSE) {
   if (plain && !is.null(loc <- plain_selection_loc(quos, schema$names))) {
     return(list(loc = loc, data = .data))
@@ -504,24 +450,20 @@ resolve_selection <- function(.data, schema, quos, verb, resolve, plain = FALSE)
   list(loc = resolve(frame), data = data)
 }
 
-# A select node keeping the columns at positions `loc` of a table named
-# `names`: by name, or by position when the names are duplicated (where a name
-# is ambiguous, and push_op() refuses a by-name select).
-# @keywords internal
+# A select node keeping the columns at positions `loc` of a table named `names`:
+# by name, or by position when the names are duplicated (push_op() refuses a
+# by-name select then).
 ast_select_at <- function(input, names, loc) {
   ast_select(input, names[loc], positions = if (anyDuplicated(names) > 0L) unname(loc))
 }
 
-# The select node for `loc` (named positions into `names`: the kept columns
-# in order, named by their output names), plus a rename on top when
-# tidyselect renamed a column. A table with duplicated names, or a selection
-# repeating a source column (`select(d, a = x, b = x)`), is addressed by
-# position end to end: the select by `loc`, the rename by the output slots.
-# The intermediate select of a repeated source column carries duplicated names,
-# which a grouped table must not; it is built on the ungrouped table, and the
-# caller puts the groups (and the fixed keys of `slice(.preserve = TRUE)`) back
-# by position (set_groups_by_position()).
-# @keywords internal
+# The select node for `loc` (named positions into `names`: the kept columns in
+# order, named by their output names), plus a rename on top when tidyselect
+# renamed a column. With duplicated names, or a selection repeating a source
+# column (`select(d, a = x, b = x)`), both are addressed by position. The
+# intermediate select then carries duplicated names, which a grouped table must
+# not: it is built on the ungrouped table, and the caller puts the groups back
+# (set_groups_by_position()).
 push_select_rename <- function(.data, names, loc) {
   selected_cols <- names[loc]
   output_names <- names(loc)
@@ -538,9 +480,8 @@ push_select_rename <- function(.data, names, loc) {
   if (dup || length(current_schema(.data)$factor_levels) > 0L ||
       length(current_schema(.data)$tz) > 0L) {
     # two steps, so the rename's factor levels (and POSIXct zones) are read off
-    # the select's result (by position) rather than the original table's: a
-    # combined node would give `select(x = y)` the levels of the dropped
-    # factor `x`
+    # the select's result rather than the original table's: a combined node
+    # would give `select(x = y)` the levels of the dropped factor `x`
     selected <- push_op(.data, select_node)
     return(push_op(selected, ast_rename(input_node(selected), selected_cols[changed],
                                         output_names[changed],
@@ -550,11 +491,9 @@ push_select_rename <- function(.data, names, loc) {
   push_op(.data, node)
 }
 
-# dplyr's ensure_group_vars(): grouping columns the selection leaves out are
-# put in front, with a message, unless an output name already uses theirs.
-# @param vars Named integer positions from eval_select()
-# @return `vars` with the added grouping columns prepended
-# @keywords internal
+# dplyr's ensure_group_vars(): grouping columns the selection leaves out are put
+# in front, with a message, unless an output name already uses theirs. `vars`:
+# named positions from eval_select().
 select_ensure_group_vars <- function(vars, names, groups) {
   group_loc <- match(groups, names)
   missing <- set_diff(group_loc, vars)
@@ -572,15 +511,14 @@ select_ensure_group_vars <- function(vars, names, groups) {
   c(added, vars)
 }
 
-# Groups follow their column by position (dplyr regroups by position): each
-# original group column keeps its group under the name it now has, and a
-# column renamed onto a group's name does not inherit the group. The fixed
-# keys of `slice(.preserve = TRUE)` (see fixed_keys_of()) follow the same
-# mapping, and are kept only when every group column survives.
+# Groups follow their column by position, as in dplyr: each original group
+# column keeps its group under the name it now has, and a column renamed onto a
+# group's name does not inherit the group. The fixed keys of `slice(.preserve =
+# TRUE)` follow the same mapping, and are kept only when every group column
+# survives.
 # @param out The pushed select/relocate result
 # @param before The input table
 # @param loc Named positions (into `names`) of the output columns, in order
-# @keywords internal
 set_groups_by_position <- function(out, before, loc, names) {
   pos <- match(match(before$groups, names), loc)
   groups <- names(loc)[pos[!is.na(pos)]]
@@ -593,7 +531,6 @@ set_groups_by_position <- function(out, before, loc, names) {
   }
   out$groups <- groups
   out$group_drop <- if (length(groups) > 0L) before$group_drop %||% TRUE else TRUE
-  # a rowwise table stays rowwise (F49)
   if (is_rowwise_gpu(before)) out$rowwise <- TRUE
   out
 }

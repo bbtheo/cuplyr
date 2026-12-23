@@ -1,25 +1,6 @@
-# pull() (Phase 3, task 3)
-#
-# Terminal verb: no AST node, since there is nothing further to build a
-# pipeline on top of. Pending lazy ops are materialized via compute()
-# first, then the whole table is collected (reusing collect.tbl_gpu()'s
-# existing factor/INT64 handling rather than duplicating it for a single
-# column) and the requested column is picked out in R.
-#
-# Semantics verified empirically against dplyr 1.2.1 before implementation
-# (dplyr::pull.data.frame() is, verbatim: `tidyselect::vars_pull(names(.data),
-# !!enquo(var))`, then the same for `name` when supplied -- reused here
-# unchanged):
-#   - var: by name (bare symbol/string), by position (including negative,
-#     counting from the end), default `-1` (last column). Note `var`'s
-#     data mask maps each name to its POSITION, not its value, so e.g.
-#     `pull(df, x + 1)` means "one past x's position", not "x's values
-#     plus 1".
-#   - name=: another column (by the same var-resolution rules) whose
-#     values become the result's names.
-#   - Grouping is ignored entirely (`pull(group_by(df, g), x)` returns the
-#     same plain vector as the ungrouped table, in original row order --
-#     confirmed empirically, matches dplyr).
+# pull(): a terminal verb, so it has no AST node. As in dplyr, `var` and `name` go
+# through tidyselect::vars_pull(), whose data mask maps each name to its POSITION
+# (`pull(df, x + 1)` is the column after x), and grouping is ignored.
 
 #' Pull a single column from a GPU table
 #'
@@ -50,8 +31,8 @@ pull.tbl_gpu <- function(.data, var = -1, name = NULL, ...) {
   var_quo <- rlang::enquo(var)
   name_quo <- rlang::enquo(name)
   if (anyDuplicated(.data$schema$names) > 0L) {
-    # dplyr: tidyselect's vars_pull() refuses them (`[[` by name would take
-    # the first of the same-named columns)
+    # dplyr: tidyselect's vars_pull() refuses them (`[[` by name would take the
+    # first of the same-named columns)
     rlang::abort("`data` must be uniquely named but has duplicate columns.")
   }
 
@@ -61,7 +42,7 @@ pull.tbl_gpu <- function(.data, var = -1, name = NULL, ...) {
   var_name <- rlang::inject(tidyselect::vars_pull(schema$names, !!var_quo))
 
   # Only the pulled column(s) are collected: another column that R cannot hold
-  # (F105) must not make pull() fail.
+  # must not make pull() fail.
   values <- fetch_column(materialized, match(var_name, schema$names))
 
   if (rlang::quo_is_null(name_quo)) {
