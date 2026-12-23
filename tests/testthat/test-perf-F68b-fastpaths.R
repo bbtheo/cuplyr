@@ -6,9 +6,10 @@
 internal_fn_strings <- function(fn, head_fn) {
   # string constants a function compares `head_fn` against, via
   # `identical(head_fn, "<s>")`, `head_fn == "<s>"` or `head_fn %in% c("<s>", ...)`
-  # (or `%in% <variable of the package namespace>`). `other` holds every
-  # call that reads `head_fn` some other way that decides a branch (a `switch()`,
-  # `startsWith()`, `match()`, `grepl()`, ...): such a test would escape the set
+  # (or `%in% <variable of the package namespace>`), or names as a branch of
+  # `switch(head_fn, <s> = ...)`. `other` holds every call that reads `head_fn`
+  # some other way that decides a branch (`startsWith()`, `match()`, `grepl()`,
+  # ...): such a test would escape the set
   out <- character()
   other <- character()
   decides <- c("switch", "match", "match.arg", "pmatch", "charmatch", "startsWith", "endsWith",
@@ -37,6 +38,8 @@ internal_fn_strings <- function(fn, head_fn) {
       } else {
         other <<- c(other, "%in% <expression>")
       }
+    } else if (reads && identical(fname, "switch") && is_head(e[[2]])) {
+      out <<- c(out, Filter(nzchar, names(e)))
     } else if (reads && fname %in% decides) {
       other <<- c(other, fname)
     }
@@ -49,7 +52,7 @@ internal_fn_strings <- function(fn, head_fn) {
 test_that("ir_pre_registry_fns holds every head ir_parse_pre_registry() compares", {
   tested <- internal_fn_strings(ir_parse_pre_registry, "fn_name")
   expect_true(length(tested$strings) > 20L)
-  # no other kind of test on the head (a switch(), a pattern match, ...) escapes the set
+  # no other kind of test on the head (a pattern match, ...) escapes the set
   expect_identical(tested$other, character())
   expect_setequal(setdiff(tested$strings, ir_pre_registry_fns), character())
   # the names it tests through a vector constant
@@ -57,12 +60,13 @@ test_that("ir_pre_registry_fns holds every head ir_parse_pre_registry() compares
   # the checker itself sees the other ways of testing a name
   probe <- function(fn_name) {
     if (switch(fn_name, a = TRUE, FALSE)) 1
+    if (nchar(fn_name) > 3) 4
     if (startsWith(fn_name, "x")) 2
     if (fn_name == "b") 3
   }
   seen <- internal_fn_strings(probe, "fn_name")
-  expect_identical(seen$strings, "b")
-  expect_setequal(seen$other, c("switch", "startsWith"))
+  expect_setequal(seen$strings, c("a", "b"))
+  expect_setequal(seen$other, c("nchar", "startsWith"))
 })
 
 test_that("plain_selection_loc() is eval_select() for plain names and declines otherwise", {
