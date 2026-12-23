@@ -1,8 +1,7 @@
-# F85 round 3: what a pushed filter leaves above the scan. A conjunct on its own
-# is not the same expression as next to its siblings (a bare NA takes the type
-# of the operand beside it), so the conditions that stay above the scan are
-# only those not pushed, and the user's whole filter stays when one of them
-# could not stand alone (#109).
+# What a pushed filter leaves above the scan. A conjunct on its own is not the same
+# expression as next to its siblings (a bare NA takes the type of the operand
+# beside it), so only the conditions not pushed stay above the scan, and the
+# user's whole filter stays when one of them could not stand alone (#109).
 
 residual_df <- function() {
   tibble::tibble(

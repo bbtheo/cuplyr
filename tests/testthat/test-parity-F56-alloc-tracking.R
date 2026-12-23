@@ -1,21 +1,16 @@
-# F56: measure GPU allocations at the RMM allocator.
+# F56: gpu_alloc_tracking(expr) measures GPU allocations at the RMM allocator.
+# Device usage can't see an allocation the CUDA driver serves from pages the
+# process already holds: up to 1 MiB they are packed into 2 MiB pages, and the
+# hole a freed one leaves is reused without any change in usage.
 #
-# Device-level free memory (cudaMemGetInfo) cannot see allocations the CUDA
-# driver serves from pages the process already holds: allocations of up to
-# 1 MiB are packed into 2 MiB pages, and a freed one leaves a hole that the
-# next small allocation reuses without any change in device usage. That made
-# "tbl_gpu() allocates GPU memory" (test-gpu-memory.R) measure 0 B whenever
-# earlier tests left enough holes behind.
-#
-# Contract of the internal `gpu_alloc_tracking(expr)`: evaluate `expr` with an
-# RMM statistics adaptor as the current device resource, restore the previous
-# resource on exit (also on error), and return
-#   list(value, allocated_bytes, held_bytes, peak_bytes)
-# where `allocated_bytes` is every byte allocated through RMM while `expr` ran,
-# `held_bytes` the part of it not yet freed when `expr` returned, and
-# `peak_bytes` the maximum of the held amount during `expr`. Windows nest; an
-# outer window also counts the inner window's allocations.
-# `gpu_alloc_tracking_active()` is the number of open windows.
+# It returns list(value, allocated_bytes, held_bytes, peak_bytes): every byte
+# allocated through RMM while `expr` ran, the part not yet freed at its end, and
+# the maximum held. Windows nest: an outer one counts the inner one's too.
+# gpu_alloc_tracking_active() is the number of open windows.
+
+# create_large_test_data() of 5 double columns, and its size on the GPU.
+f56_df <- function() create_large_test_data(nrow = 100000, ncol = 5)
+f56_bytes <- 100000 * 5 * 8
 
 # Leave the driver's 2 MiB pages half used: 781 KiB tables, two per page,
 # every other one freed. The survivors are returned and must be kept alive.
@@ -35,17 +30,15 @@ test_that("tracking sees the upload when driver pages hide it from device usage"
   skip_if_no_gpu()
   survivors <- f56_fragment_pages()
 
-  df <- create_large_test_data(nrow = 100000, ncol = 5)
+  df <- f56_df()
   before <- f56_used()
   tracked <- gpu_alloc_tracking(tbl_gpu(df))
   device_diff <- f56_used() - before
-
-  expected <- 100000 * 5 * 8
-  expect_true(tracked$held_bytes >= expected,
+  expect_true(tracked$held_bytes >= f56_bytes,
               info = sprintf("held %s, device-level diff %s",
                              format_bytes(tracked$held_bytes),
                              format_bytes(device_diff)))
-  expect_true(tracked$held_bytes < 2 * expected)
+  expect_true(tracked$held_bytes < 2 * f56_bytes)
   expect_true(tracked$allocated_bytes >= tracked$held_bytes)
   expect_true(tracked$peak_bytes >= tracked$held_bytes)
   expect_equal(as.data.frame(collect(tracked$value)), df)
@@ -82,20 +75,17 @@ test_that("gpu_alloc_tracking() returns the value and zero counts for host-only 
   skip_if_no_gpu()
   tracked <- gpu_alloc_tracking(1 + 1)
   expect_identical(tracked$value, 2)
-  expect_identical(tracked$allocated_bytes, 0)
-  expect_identical(tracked$held_bytes, 0)
-  expect_identical(tracked$peak_bytes, 0)
-  expect_type(tracked$allocated_bytes, "double")
+  sizes <- c("allocated_bytes", "held_bytes", "peak_bytes")
+  for (size in sizes) expect_identical(tracked[[size]], 0, info = size)
 
   tracked_null <- gpu_alloc_tracking(NULL)
   expect_null(tracked_null$value)
-  expect_named(tracked_null, c("value", "allocated_bytes", "held_bytes", "peak_bytes"),
-               ignore.order = TRUE)
+  expect_named(tracked_null, c("value", sizes), ignore.order = TRUE)
 })
 
 test_that("memory freed inside the window counts as allocated but not held", {
   skip_if_no_gpu()
-  df <- create_large_test_data(nrow = 100000, ncol = 5)
+  df <- f56_df()
   gc_gpu()
   tracked <- gpu_alloc_tracking({
     g <- tbl_gpu(df)
@@ -104,17 +94,17 @@ test_that("memory freed inside the window counts as allocated but not held", {
     gc(full = TRUE)
     NULL
   })
-  expect_true(tracked$allocated_bytes >= 100000 * 5 * 8)
-  expect_true(tracked$peak_bytes >= 100000 * 5 * 8)
+  expect_true(tracked$allocated_bytes >= f56_bytes)
+  expect_true(tracked$peak_bytes >= f56_bytes)
   expect_identical(tracked$held_bytes, 0)
 })
 
 test_that("frees of memory allocated before the window are not counted", {
   skip_if_no_gpu()
-  df <- create_large_test_data(nrow = 100000, ncol = 5)
+  df <- f56_df()
   gc_gpu()
   first <- gpu_alloc_tracking(tbl_gpu(df))
-  expect_true(first$held_bytes >= 100000 * 5 * 8)
+  expect_true(first$held_bytes >= f56_bytes)
 
   g <- first$value
   first$value <- NULL
@@ -130,7 +120,7 @@ test_that("frees of memory allocated before the window are not counted", {
   # The buffers allocated in `first`'s window were freed after it closed;
   # the process must still allocate and free normally.
   third <- gpu_alloc_tracking(tbl_gpu(df))
-  expect_true(third$held_bytes >= 100000 * 5 * 8)
+  expect_true(third$held_bytes >= f56_bytes)
 })
 
 test_that("tracking covers cudf-internal allocations of verbs, eager and lazy", {
@@ -155,7 +145,7 @@ test_that("tracking covers cudf-internal allocations of verbs, eager and lazy", 
 
 test_that("windows nest and the outer window counts the inner one", {
   skip_if_no_gpu()
-  df <- create_large_test_data(nrow = 100000, ncol = 5)
+  df <- f56_df()
   expect_identical(gpu_alloc_tracking_active(), 0L)
 
   depth_inside <- NULL
@@ -171,14 +161,14 @@ test_that("windows nest and the outer window counts the inner one", {
 
   expect_identical(depth_inside, 2L)
   expect_identical(gpu_alloc_tracking_active(), 0L)
-  expect_true(inner$held_bytes >= 100000 * 5 * 8)
-  expect_true(outer$held_bytes >= inner$held_bytes + 100000 * 5 * 8)
+  expect_true(inner$held_bytes >= f56_bytes)
+  expect_true(outer$held_bytes >= inner$held_bytes + f56_bytes)
   expect_true(outer$allocated_bytes >= inner$allocated_bytes)
 })
 
 test_that("an error inside the window propagates and closes the window", {
   skip_if_no_gpu()
-  df <- create_large_test_data(nrow = 100000, ncol = 5)
+  df <- f56_df()
 
   expect_error(
     gpu_alloc_tracking(rlang::abort("boom", class = "f56_test_error")),
@@ -205,7 +195,7 @@ test_that("an error inside the window propagates and closes the window", {
     list(d = d, t = tbl_gpu(df))
   })
   expect_identical(outer$value$d, 1L)
-  expect_true(outer$held_bytes >= 100000 * 5 * 8)
+  expect_true(outer$held_bytes >= f56_bytes)
   expect_identical(gpu_alloc_tracking_active(), 0L)
 })
 

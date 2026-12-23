@@ -1,16 +1,9 @@
-# Faster transfers between R and the GPU (#8): the pinned staging pool.
-#
-# Uploads and downloads go through a small, bounded pool of pinned host
-# buffers. Internal hooks (not exported):
-#   gpu_transfer_staging_info()      list(chunk_bytes, buffers, pinned_bytes):
-#                                    the chunk size in use and the pinned host
-#                                    memory the transfer layer holds right now
-#   gpu_transfer_set_chunk_bytes(b)  set the chunk size (bytes) for later
-#                                    transfers; returns the previous size
-#   gpu_transfer_release_staging()   free every pinned buffer now; returns the
-#                                    bytes freed (invisibly)
-# The pool never pins a whole column or data frame: whatever the table size,
-# the pinned memory held stays under a fixed bound.
+# #8: transfers go through a small pool of pinned host buffers. It never pins a
+# whole column or data frame: whatever the table size, the pinned memory held
+# stays under a fixed bound. Internal hooks:
+#   gpu_transfer_staging_info()      list(chunk_bytes, buffers, pinned_bytes) now
+#   gpu_transfer_set_chunk_bytes(b)  set the chunk size; returns the previous one
+#   gpu_transfer_release_staging()   free every pinned buffer; returns the bytes freed
 
 p8s_bound <- 256 * 2^20
 
@@ -34,8 +27,7 @@ test_that("the staging hooks report and set the chunk size", {
   expect_true(is.numeric(info$chunk_bytes) && info$chunk_bytes >= 4096)
   expect_true(info$pinned_bytes >= 0 && info$pinned_bytes <= p8s_bound)
 
-  old <- gpu_transfer_set_chunk_bytes(8192)
-  on.exit(gpu_transfer_set_chunk_bytes(old), add = TRUE)
+  old <- local_chunk_bytes(8192)
   expect_equal(old, info$chunk_bytes)
   expect_equal(gpu_transfer_staging_info()$chunk_bytes, 8192)
   expect_equal(gpu_transfer_set_chunk_bytes(old), 8192)
@@ -62,8 +54,7 @@ test_that("pinned staging memory stays bounded for a large table", {
 
   # With a small chunk, a few chunks' worth is all that is ever pinned, never a
   # whole column (the double column alone is 16 MB).
-  old <- gpu_transfer_set_chunk_bytes(65536)
-  on.exit(gpu_transfer_set_chunk_bytes(old), add = TRUE)
+  local_chunk_bytes(65536)
   gt <- tbl_gpu(df, lazy = FALSE)
   info <- gpu_transfer_staging_info()
   expect_gt(info$buffers, 0)
@@ -107,13 +98,12 @@ test_that("releasing the staging pool frees it and later transfers rebuild it", 
 test_that("changing the chunk size between transfers keeps results exact", {
   skip_if_no_gpu()
   df <- p8s_df(100001L, seed = 4L)
-  old <- gpu_transfer_staging_info()$chunk_bytes
-  on.exit(gpu_transfer_set_chunk_bytes(old), add = TRUE)
-  gt <- NULL
-  for (b in c(4096, 1e6, 12288, old)) {
+  old <- local_chunk_bytes(4096)
+  gt <- tbl_gpu(df, lazy = FALSE)
+  for (b in c(1e6, 12288, old)) {
     gpu_transfer_set_chunk_bytes(b)
     # upload with one size, collect with the next
-    if (!is.null(gt)) expect_identical(as.data.frame(collect(gt)), df)
+    expect_identical(as.data.frame(collect(gt)), df)
     gt <- tbl_gpu(df, lazy = FALSE)
   }
   expect_identical(as.data.frame(collect(gt)), df)
@@ -126,8 +116,7 @@ test_that("an upload that fails part-way leaves the transfer layer usable", {
   bad <- "\xff\xfe"
   Encoding(bad) <- "bytes"
   df$s[n] <- bad
-  old <- gpu_transfer_set_chunk_bytes(4096)
-  on.exit(gpu_transfer_set_chunk_bytes(old), add = TRUE)
+  local_chunk_bytes(4096)
   expect_error(tbl_gpu(df, lazy = FALSE), "bytes")
   expect_lte(gpu_transfer_staging_info()$pinned_bytes, p8s_bound)
 
@@ -178,9 +167,7 @@ test_that("transfers are exact under the pool and plain cuda memory resources", 
       env = c(CUPLYR_MEMORY_RESOURCE = res)
     )
     for (g in got) {
-      expect_true(g$same, info = res)
-      expect_true(g$sum_ok, info = res)
-      expect_true(g$mut_ok, info = res)
+      for (check in c("same", "sum_ok", "mut_ok")) expect_true(g[[check]], info = paste(res, check))
       expect_lte(g$pinned, p8s_bound)
     }
   }

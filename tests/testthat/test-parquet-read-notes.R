@@ -1,17 +1,14 @@
-# F85 round 3: the review's non-blocking notes that change behaviour.
+# Read errors of lazy Parquet scans and the size limit of a preview.
 
 test_that("a read that fails with a pushed filter names the filter", {
   skip_if_no_gpu()
   path <- pq_write(tibble::tibble(i = 1:3, s = c("a", "b", "c")))
   q <- filter(read_parquet_gpu(path, lazy = TRUE), i > 1L, s == "b")
   local_mocked_bindings(gpu_parquet_read = function(...) stop("reader says no"))
-  err <- tryCatch(collect(q), error = function(e) e)
-  expect_s3_class(err, "cuplyr_error_parquet_invalid")
-  msg <- conditionMessage(err)
-  expect_match(msg, basename(path), fixed = TRUE)
-  expect_match(msg, "reader says no", fixed = TRUE)
-  expect_match(msg, "i > 1", fixed = TRUE)
-  expect_match(msg, "cuplyr.parquet_pushdown", fixed = TRUE)
+  err <- expect_error(collect(q), class = "cuplyr_error_parquet_invalid")
+  for (part in c(basename(path), "reader says no", "i > 1", "cuplyr.parquet_pushdown")) {
+    expect_match(conditionMessage(err), part, fixed = TRUE)
+  }
 })
 
 test_that("a read that fails without a pushed filter doesn't mention one", {
@@ -19,8 +16,7 @@ test_that("a read that fails without a pushed filter doesn't mention one", {
   path <- pq_write(tibble::tibble(i = 1:3))
   q <- read_parquet_gpu(path, lazy = TRUE)
   local_mocked_bindings(gpu_parquet_read = function(...) stop("reader says no"))
-  err <- tryCatch(collect(q), error = function(e) e)
-  expect_s3_class(err, "cuplyr_error_parquet_invalid")
+  err <- expect_error(collect(q), class = "cuplyr_error_parquet_invalid")
   expect_false(grepl("cuplyr.parquet_pushdown", conditionMessage(err), fixed = TRUE))
 })
 
@@ -50,8 +46,8 @@ test_that("files libcudf won't read together raise the mismatch error, naming th
   duck <- pq_fixture("duckdb_zero_bloom.parquet")
   ours <- pq_write(collect(read_parquet_gpu(duck, lazy = FALSE)))
   for (lazy in c(TRUE, FALSE)) {
-    err <- tryCatch(collect(read_parquet_gpu(c(duck, ours), lazy = lazy)), error = function(e) e)
-    expect_s3_class(err, "cuplyr_error_parquet_schema_mismatch")
+    err <- expect_error(collect(read_parquet_gpu(c(duck, ours), lazy = lazy)),
+                        class = "cuplyr_error_parquet_schema_mismatch")
     expect_s3_class(err, "cuplyr_error_parquet")
     expect_match(conditionMessage(err), basename(duck), fixed = TRUE)
     expect_match(conditionMessage(err), basename(ours), fixed = TRUE)

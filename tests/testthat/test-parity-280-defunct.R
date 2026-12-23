@@ -1,12 +1,7 @@
-# #280: install_cuplyr(), detect_environment() and diagnose_loader() are
-# defunct in 0.3.0 (the version that goes to CRAN). They stay exported, keep
-# their signatures, and stop at once with lifecycle's defunct error naming the
-# replacement, whatever the arguments. The helpers they used (the CUDA stub
-# rename, the loader-configuration write under /etc with ldconfig, the
-# LD_LIBRARY_PATH change, the Makevars patch, R CMD INSTALL) are gone, so no
-# package code writes outside the cache and the session's temporary directory.
-#
-# None of these tests need a GPU.
+# #280: install_cuplyr(), detect_environment() and diagnose_loader() are defunct.
+# They stay exported, keep their signatures, and stop at once with lifecycle's
+# defunct error naming the replacement, whatever the arguments. No package code
+# writes outside the cache and the session's temporary directory. No GPU needed.
 
 # The message of a condition as plain text: no ANSI styling, straight quotes.
 p280_msg <- function(cnd) {
@@ -15,39 +10,12 @@ p280_msg <- function(cnd) {
   gsub("[“”]", "\"", gsub("[‘’]", "'", msg))
 }
 
-# The old installer's internals, which these functions called. While any of
-# them is in the package, calling the three functions would run it (install
-# packages, rename files in a conda environment, ...), so the tests fail
-# without calling them.
-p280_old_installer <- c(
-  "disable_cuda_stubs", "register_library_paths", "configure_cloud_library_paths",
-  "patch_makevars_for_cloud", "find_real_driver_lib", "validate_cloud_loader_resolution",
-  "install_via_pixi", "install_via_conda", "install_via_system", "get_source_dir",
-  "build_and_install_package", "install_environment", "detect_install_method"
-)
-
-p280_old_installer_present <- function() {
-  ns <- asNamespace("cuplyr")
-  p280_old_installer[vapply(p280_old_installer, exists, logical(1), envir = ns, inherits = FALSE)]
-}
-
-# Evaluates `expr`, expects lifecycle's defunct error and every one of
-# `needles` (fixed strings) in its message. Does not evaluate `expr` while the
-# old installer is still in the package.
+# `expr` is lifecycle's defunct error, with each of `needles` in its message.
 p280_expect_defunct <- function(expr, needles) {
-  present <- p280_old_installer_present()
-  if (length(present) > 0L) {
-    fail(paste("not called: the old installer is still in the package:", paste(present, collapse = ", ")))
-    return(invisible(NULL))
+  msg <- p280_msg(expect_error(expr, class = "defunctError"))
+  for (n in needles) {
+    expect_true(grepl(n, msg, fixed = TRUE), label = sprintf("the message names %s\n%s", n, msg))
   }
-  cnd <- expect_error(expr, class = "defunctError")
-  if (inherits(cnd, "defunctError")) {
-    msg <- p280_msg(cnd)
-    for (n in needles) {
-      expect_true(grepl(n, msg, fixed = TRUE), label = sprintf("the message names %s\n%s", n, msg))
-    }
-  }
-  invisible(cnd)
 }
 
 p280_install_needles <- c("install_cuplyr()", "cuplyr_install()", "install.packages(\"cuplyr\")",
@@ -57,14 +25,12 @@ p280_install_needles <- c("install_cuplyr()", "cuplyr_install()", "install.packa
 
 test_that("install_cuplyr() is defunct and names install.packages() and cuplyr_install()", {
   p280_expect_defunct(install_cuplyr(), p280_install_needles)
-})
-
-test_that("install_cuplyr(dry_run = TRUE) stops too, also on Colab", {
   p280_expect_defunct(install_cuplyr(dry_run = TRUE), p280_install_needles)
   withr::local_envvar(CUPLYR_ENV = "colab")
   p280_expect_defunct(install_cuplyr(dry_run = TRUE), p280_install_needles)
   p280_expect_defunct(install_cuplyr(method = "system", dry_run = TRUE), p280_install_needles)
-  p280_expect_defunct(install_cuplyr(method = "conda", dry_run = TRUE, verbose = TRUE), p280_install_needles)
+  p280_expect_defunct(install_cuplyr(method = "conda", dry_run = TRUE, verbose = TRUE),
+                      p280_install_needles)
 })
 
 test_that("install_cuplyr() stops before it looks at any argument", {
@@ -77,25 +43,26 @@ test_that("install_cuplyr() stops before it looks at any argument", {
     p280_install_needles
   )
   p280_expect_defunct(install_cuplyr(repo = stop("repo was evaluated")), p280_install_needles)
-  p280_expect_defunct(install_cuplyr(conda_prefix = stop("conda_prefix was evaluated")), p280_install_needles)
+  p280_expect_defunct(install_cuplyr(conda_prefix = stop("conda_prefix was evaluated")),
+                      p280_install_needles)
   expect_false(dir.exists(file.path(tempdir(), "p280-prefix")))
 })
 
 test_that("detect_environment() is defunct, also with an override or CUPLYR_ENV", {
   p280_expect_defunct(detect_environment(), "detect_environment()")
   p280_expect_defunct(detect_environment("colab"), "detect_environment()")
-  p280_expect_defunct(detect_environment(override = stop("override was evaluated")), "detect_environment()")
+  p280_expect_defunct(detect_environment(override = stop("override was evaluated")),
+                      "detect_environment()")
   withr::local_envvar(CUPLYR_ENV = "colab")
   p280_expect_defunct(detect_environment(), "detect_environment()")
 })
 
 test_that("diagnose_loader() is defunct and names cuplyr_backend_info()", {
-  p280_expect_defunct(diagnose_loader(), c("diagnose_loader()", "cuplyr_backend_info()"))
-  p280_expect_defunct(diagnose_loader(verbose = TRUE), c("diagnose_loader()", "cuplyr_backend_info()"))
+  needles <- c("diagnose_loader()", "cuplyr_backend_info()")
+  p280_expect_defunct(diagnose_loader(), needles)
+  p280_expect_defunct(diagnose_loader(verbose = TRUE), needles)
   withr::local_envvar(CUPLYR_ENV = "colab")
-  out <- utils::capture.output(
-    p280_expect_defunct(diagnose_loader(), c("diagnose_loader()", "cuplyr_backend_info()"))
-  )
+  out <- utils::capture.output(p280_expect_defunct(diagnose_loader(), needles))
   expect_identical(out, character())
 })
 
@@ -103,11 +70,6 @@ test_that("a defunct call changes no environment variable", {
   withr::local_envvar(CUPLYR_ENV = "colab")
   vars <- c("LD_LIBRARY_PATH", "R_LD_LIBRARY_PATH", "CONDA_PREFIX", "CUDF_HOME", "CUDA_HOME", "PATH")
   before <- Sys.getenv(vars, unset = NA)
-  present <- p280_old_installer_present()
-  if (length(present) > 0L) {
-    fail(paste("not called: the old installer is still in the package:", paste(present, collapse = ", ")))
-    return(invisible())
-  }
   try(install_cuplyr(dry_run = TRUE), silent = TRUE)
   try(install_cuplyr(method = "system"), silent = TRUE)
   try(detect_environment(), silent = TRUE)
@@ -128,7 +90,13 @@ test_that("the three functions stay exported with their old signatures", {
 # --- the helpers are gone ------------------------------------------------------------
 
 test_that("the installer's system-changing helpers are no longer in the package", {
-  expect_identical(p280_old_installer_present(), character())
+  helpers <- c(
+    "disable_cuda_stubs", "register_library_paths", "configure_cloud_library_paths",
+    "patch_makevars_for_cloud", "find_real_driver_lib", "validate_cloud_loader_resolution",
+    "install_via_pixi", "install_via_conda", "install_via_system", "get_source_dir",
+    "build_and_install_package", "install_environment", "detect_install_method"
+  )
+  expect_identical(intersect(helpers, ls(asNamespace("cuplyr"), all.names = TRUE)), character())
 })
 
 # The string constants and argument names of R code, comments (roxygen
@@ -141,7 +109,8 @@ p280_code_tokens <- function(files) {
     pd$file <- basename(f)
     pd$value <- pd$text
     str <- pd$token == "STR_CONST"
-    pd$value[str] <- vapply(pd$text[str], function(t) eval(parse(text = t)), character(1), USE.NAMES = FALSE)
+    pd$value[str] <- vapply(pd$text[str], function(t) eval(parse(text = t)), character(1),
+                            USE.NAMES = FALSE)
     pd
   })
   do.call(rbind, rows)
@@ -210,7 +179,8 @@ test_that("the help pages say the functions are defunct and name the replacement
     rd <- p280_read("man", paste0(fn, ".Rd"))
     expect_true(grepl("defunct", rd, ignore.case = TRUE), label = paste0("?", fn, " says defunct"))
     expect_false(grepl("0.4.0", rd, fixed = TRUE), label = paste0("?", fn, " no longer names 0.4.0"))
-    expect_false(grepl("lifecycle-deprecated", rd, fixed = TRUE), label = paste0("?", fn, " has no deprecated badge"))
+    expect_false(grepl("lifecycle-deprecated", rd, fixed = TRUE),
+                 label = paste0("?", fn, " has no deprecated badge"))
     for (n in pages[[fn]]) {
       expect_true(grepl(n, rd, fixed = TRUE), label = paste0("?", fn, " names ", n))
     }

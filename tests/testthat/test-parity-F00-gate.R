@@ -182,7 +182,7 @@ local_fake_perf <- function(calib_s, transfer_s = calib_s, optimized = TRUE,
     perf_build_is_optimized = function(...) optimized,
     # these tests are about the flag check of a development build: a session on the
     # managed binding (tools/runtime-check) would skip it (the managed branch is
-    # pinned in test-parity-185-runtime-check-r2.R)
+    # pinned in test-parity-185-runtime-check.R)
     perf_binding_is_managed = function() FALSE,
     .env = environment(expect_no_perf_regression),
     .frame = frame

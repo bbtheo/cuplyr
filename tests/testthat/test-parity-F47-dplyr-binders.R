@@ -1,9 +1,11 @@
-# F47 acceptance tests: dplyr::bind_rows() / dplyr::bind_cols() /
-# purrr::map_dfr() over tbl_gpu inputs (e.g. group_split() pieces) bind on the
-# GPU and give exactly what cuplyr::bind_rows() / cuplyr::bind_cols() give.
-# purrr::list_rbind() rejects a non-data.frame element before any cuplyr code
-# runs (is.data.frame() does not dispatch), so it stays unsupported, as do
-# direct vctrs::vec_rbind() / vec_cbind() calls.
+# dplyr::bind_rows() / dplyr::bind_cols() / purrr::map_dfr() over tbl_gpu inputs
+# (e.g. group_split() pieces) bind on the GPU and give exactly what
+# cuplyr::bind_rows() / cuplyr::bind_cols() give. purrr::list_rbind() rejects a
+# non-data.frame element before any cuplyr code runs (is.data.frame() does not
+# dispatch), so it stays unsupported, as do direct vctrs::vec_rbind() /
+# vec_cbind() calls.
+
+use_dplyr("mutate", "filter", "select", "group_by", "group_split")
 
 f47_df <- function() {
   tibble::tibble(
@@ -30,6 +32,13 @@ f47_expect_same_as_cuplyr <- function(via, ref) {
   expect_identical(collect(via), collect(ref))
 }
 
+# dplyr::bind_rows(...) gives the tbl_gpu of cuplyr::bind_rows(...); returns it.
+f47_same_rows <- function(...) {
+  via <- dplyr::bind_rows(...)
+  f47_expect_same_as_cuplyr(via, cuplyr::bind_rows(...))
+  invisible(via)
+}
+
 # Both must fail with the same class and message (the call may differ).
 f47_expect_same_error_as_cuplyr <- function(via, ref, class) {
   v <- rlang::catch_cnd(via, "error")
@@ -42,6 +51,12 @@ f47_expect_same_error_as_cuplyr <- function(via, ref, class) {
   invisible(v)
 }
 
+f47_same_rows_error <- function(..., class) {
+  f47_expect_same_error_as_cuplyr(dplyr::bind_rows(...), cuplyr::bind_rows(...), class)
+}
+
+f47_call_text <- function(e) paste(deparse(e$call), collapse = " ")
+
 # Run `expr` with every host download path disabled.
 f47_no_download <- function(expr) {
   testthat::local_mocked_bindings(
@@ -52,76 +67,54 @@ f47_no_download <- function(expr) {
   force(expr)
 }
 
-# ---------------------------------------------------------------------------
-# group_split() -> bind round trip against real dplyr
-# ---------------------------------------------------------------------------
+# --- group_split() -> bind round trip against real dplyr ------------------------
 
 test_that("dplyr::bind_rows(group_split()) matches dplyr (eager and lazy)", {
   skip_if_no_gpu()
-  pipe <- function(d) dplyr::bind_rows(dplyr::group_split(dplyr::group_by(d, g)))
-  expect_same_as_dplyr(f47_df(), pipe)
-  expect_same_as_dplyr_lazy(f47_df(), pipe)
+  expect_dplyr_both(f47_df(), function(d) dplyr::bind_rows(group_split(group_by(d, g))))
 })
 
 test_that("dplyr::bind_rows(group_split(), .id =) matches dplyr", {
   skip_if_no_gpu()
-  pipe <- function(d) dplyr::bind_rows(dplyr::group_split(d, g), .id = "piece")
-  expect_same_as_dplyr(f47_df(), pipe)
-  expect_same_as_dplyr_lazy(f47_df(), pipe)
-  named <- function(d) {
-    p <- dplyr::group_split(d, g)
-    dplyr::bind_rows(stats::setNames(as.list(p), c("one", "two", "three")), .id = "k")
-  }
-  expect_same_as_dplyr(f47_df(), named)
+  expect_dplyr_both(f47_df(), function(d) dplyr::bind_rows(group_split(d, g), .id = "piece"))
+  expect_same_as_dplyr(f47_df(), function(d) {
+    pieces <- stats::setNames(as.list(group_split(d, g)), c("one", "two", "three"))
+    dplyr::bind_rows(pieces, .id = "k")
+  })
 })
 
 test_that("purrr::map_dfr() over group_split() pieces matches dplyr", {
   skip_if_no_gpu()
   skip_if_not_installed("purrr")
-  pipe <- function(d) {
-    purrr::map_dfr(dplyr::group_split(d, g), function(p) dplyr::mutate(p, y = x * 2))
-  }
-  expect_same_as_dplyr(f47_df(), pipe)
-  expect_same_as_dplyr_lazy(f47_df(), pipe)
-  with_id <- function(d) {
-    p <- dplyr::group_split(d, g)
-    purrr::map_dfr(stats::setNames(as.list(p), c("a", "b", "c")),
-                   function(q) dplyr::select(q, g, x), .id = "src")
-  }
-  expect_same_as_dplyr(f47_df(), with_id)
-  expect_same_as_dplyr_lazy(f47_df(), with_id)
+  expect_dplyr_both(f47_df(), function(d) {
+    purrr::map_dfr(group_split(d, g), function(p) mutate(p, y = x * 2))
+  })
+  expect_dplyr_both(f47_df(), function(d) {
+    pieces <- stats::setNames(as.list(group_split(d, g)), c("a", "b", "c"))
+    purrr::map_dfr(pieces, function(p) select(p, g, x), .id = "src")
+  })
 })
 
 test_that("dplyr::bind_rows(a, b) of two tables matches dplyr and keeps the first's groups", {
   skip_if_no_gpu()
-  pipe <- function(d) {
-    dplyr::bind_rows(dplyr::group_by(dplyr::filter(d, g < 3), g), dplyr::filter(d, g == 3))
-  }
-  expect_same_as_dplyr(f47_df(), pipe)
-  expect_same_as_dplyr_lazy(f47_df(), pipe)
+  expect_dplyr_both(f47_df(), function(d) {
+    dplyr::bind_rows(group_by(filter(d, g < 3), g), filter(d, g == 3))
+  })
   # different column sets: union of columns, NA padding, first's column order
-  pad <- function(d) dplyr::bind_rows(dplyr::select(d, x, s), dplyr::select(d, b, x))
-  expect_same_as_dplyr(f47_df(), pad)
-  expect_same_as_dplyr_lazy(f47_df(), pad)
+  expect_dplyr_both(f47_df(), function(d) dplyr::bind_rows(select(d, x, s), select(d, b, x)))
 })
 
-# ---------------------------------------------------------------------------
-# Same result as cuplyr::bind_rows(): classes, types, groups, mode
-# ---------------------------------------------------------------------------
+# --- Same result as cuplyr::bind_rows(): classes, types, groups, mode -----------
 
 test_that("dplyr::bind_rows() returns what cuplyr::bind_rows() returns (eager and lazy pieces)", {
   skip_if_no_gpu()
   for (lazy in c(FALSE, TRUE)) {
-    pieces <- dplyr::group_split(tbl_gpu(f47_df(), lazy = lazy), g)
-    f47_expect_same_as_cuplyr(dplyr::bind_rows(pieces), cuplyr::bind_rows(pieces))
-    f47_expect_same_as_cuplyr(
-      dplyr::bind_rows(pieces, .id = "id"), cuplyr::bind_rows(pieces, .id = "id")
-    )
-    f47_expect_same_as_cuplyr(
-      dplyr::bind_rows(pieces[[3]], pieces[[1]]), cuplyr::bind_rows(pieces[[3]], pieces[[1]])
-    )
-    gb <- dplyr::group_by(tbl_gpu(f47_df(), lazy = lazy), g, .drop = FALSE)
-    f47_expect_same_as_cuplyr(dplyr::bind_rows(gb, gb), cuplyr::bind_rows(gb, gb))
+    pieces <- group_split(tbl_gpu(f47_df(), lazy = lazy), g)
+    f47_same_rows(pieces)
+    f47_same_rows(pieces, .id = "id")
+    f47_same_rows(pieces[[3]], pieces[[1]])
+    gb <- group_by(tbl_gpu(f47_df(), lazy = lazy), g, .drop = FALSE)
+    f47_same_rows(gb, gb)
   }
 })
 
@@ -141,39 +134,29 @@ test_that("dplyr::bind_rows() unifies types exactly like cuplyr::bind_rows() and
   )
   ga <- tbl_gpu(a)
   gb <- tbl_gpu(b)
-  out <- dplyr::bind_rows(ga, gb)
-  f47_expect_same_as_cuplyr(out, cuplyr::bind_rows(ga, gb))
-  expect_identical(collect(out), dplyr::bind_rows(a, b))
-  out2 <- dplyr::bind_rows(list(gb, ga), .id = "src")
-  f47_expect_same_as_cuplyr(out2, cuplyr::bind_rows(list(gb, ga), .id = "src"))
-  expect_identical(collect(out2), dplyr::bind_rows(list(b, a), .id = "src"))
+  expect_identical(collect(f47_same_rows(ga, gb)), dplyr::bind_rows(a, b))
+  out <- f47_same_rows(list(gb, ga), .id = "src")
+  expect_identical(collect(out), dplyr::bind_rows(list(b, a), .id = "src"))
 })
 
 test_that("zero-row pieces and a single piece bind like cuplyr::bind_rows()", {
   skip_if_no_gpu()
   g <- tbl_gpu(f47_df())
-  empty <- dplyr::filter(g, g > 100)
-  f47_expect_same_as_cuplyr(dplyr::bind_rows(empty, g), cuplyr::bind_rows(empty, g))
-  f47_expect_same_as_cuplyr(dplyr::bind_rows(empty, empty), cuplyr::bind_rows(empty, empty))
-  f47_expect_same_as_cuplyr(dplyr::bind_rows(g), cuplyr::bind_rows(g))
-  f47_expect_same_as_cuplyr(dplyr::bind_rows(list(g)), cuplyr::bind_rows(list(g)))
-  expect_identical(collect(dplyr::bind_rows(empty, g)), dplyr::bind_rows(f47_df()[0, ], f47_df()))
+  empty <- filter(g, g > 100)
+  out <- f47_same_rows(empty, g)
+  expect_identical(collect(out), dplyr::bind_rows(f47_df()[0, ], f47_df()))
+  f47_same_rows(empty, empty)
+  f47_same_rows(g)
+  f47_same_rows(list(g))
 })
 
 test_that("dplyr::bind_rows() flattens and drops NULLs exactly like cuplyr::bind_rows()", {
   skip_if_no_gpu()
   g1 <- tbl_gpu(f47_df()[1:2, ])
   g2 <- tbl_gpu(f47_df()[3:6, ])
-  f47_expect_same_as_cuplyr(
-    dplyr::bind_rows(list(g1, NULL), NULL, list(g2)),
-    cuplyr::bind_rows(list(g1, NULL), NULL, list(g2))
-  )
+  f47_same_rows(list(g1, NULL), NULL, list(g2))
   # a nested unnamed list is flattened only one level by dplyr: still an error
-  f47_expect_same_error_as_cuplyr(
-    dplyr::bind_rows(g1, list(list(g2))),
-    cuplyr::bind_rows(g1, list(list(g2))),
-    "rlang_error"
-  )
+  f47_same_rows_error(g1, list(list(g2)), class = "rlang_error")
   # a spliced argument is evaluated once
   n <- 0L
   mk <- function() { n <<- n + 1L; list(g1, g2) }
@@ -185,19 +168,16 @@ test_that("dplyr::bind_rows() flattens and drops NULLs exactly like cuplyr::bind
 test_that("a vctrs call on a tbl_gpu inside dplyr::bind_rows()'s arguments still works", {
   skip_if_no_gpu()
   g <- tbl_gpu(f47_df())
-  out <- dplyr::bind_rows(vctrs::vec_slice(g, c(2L, 1L)), g)
-  f47_expect_same_as_cuplyr(out, cuplyr::bind_rows(vctrs::vec_slice(g, c(2L, 1L)), g))
+  out <- f47_same_rows(vctrs::vec_slice(g, c(2L, 1L)), g)
   expect_identical(collect(out), dplyr::bind_rows(f47_df()[c(2, 1), ], f47_df()))
   # nested binders: the inner map_dfr() result feeds the outer bind
   skip_if_not_installed("purrr")
-  pieces <- dplyr::group_split(g, g)
+  pieces <- group_split(g, g)
   nested <- dplyr::bind_rows(purrr::map_dfr(pieces, identity), pieces[[1]])
   f47_expect_same_as_cuplyr(nested, cuplyr::bind_rows(cuplyr::bind_rows(pieces), pieces[[1]]))
 })
 
-# ---------------------------------------------------------------------------
-# Mixed inputs: the tibble is uploaded, the tbl_gpu is never downloaded
-# ---------------------------------------------------------------------------
+# --- Mixed inputs: the tibble is uploaded, the tbl_gpu is never downloaded ------
 
 test_that("dplyr::bind_rows() of a tbl_gpu and a tibble returns cuplyr's tbl_gpu without downloading", {
   skip_if_no_gpu()
@@ -218,7 +198,7 @@ test_that("binding 100 lazy and eager pieces through dplyr and purrr never downl
   n <- 20000L
   big <- tibble::tibble(k = rep_len(1:100, n), v = as.double(seq_len(n)), w = rep_len(c("p", "q", NA), n))
   for (lazy in c(FALSE, TRUE)) {
-    pieces <- dplyr::group_split(tbl_gpu(big, lazy = lazy), k)
+    pieces <- group_split(tbl_gpu(big, lazy = lazy), k)
     expect_length(pieces, 100L)
     out <- f47_no_download(dplyr::bind_rows(pieces))
     expect_true(is_tbl_gpu(out))
@@ -230,28 +210,16 @@ test_that("binding 100 lazy and eager pieces through dplyr and purrr never downl
   }
 })
 
-# ---------------------------------------------------------------------------
-# Errors: the same class and message as cuplyr::bind_rows()
-# ---------------------------------------------------------------------------
+# --- Errors: the same class and message as cuplyr::bind_rows() ------------------
 
 test_that("dplyr::bind_rows() errors like cuplyr::bind_rows()", {
   skip_if_no_gpu()
   gx <- tbl_gpu(tibble::tibble(x = c(1, 2)))
   gs <- tbl_gpu(tibble::tibble(x = c("a", "b")))
-  f47_expect_same_error_as_cuplyr(
-    dplyr::bind_rows(gx, gs), cuplyr::bind_rows(gx, gs), "vctrs_error_incompatible_type"
-  )
-  f47_expect_same_error_as_cuplyr(
-    dplyr::bind_rows(gx, tibble::tibble(x = "a")),
-    cuplyr::bind_rows(gx, tibble::tibble(x = "a")),
-    "vctrs_error_incompatible_type"
-  )
-  f47_expect_same_error_as_cuplyr(
-    dplyr::bind_rows(gx, 1:3), cuplyr::bind_rows(gx, 1:3), "rlang_error"
-  )
-  f47_expect_same_error_as_cuplyr(
-    dplyr::bind_rows(gx, gx, .id = 5), cuplyr::bind_rows(gx, gx, .id = 5), "rlang_error"
-  )
+  f47_same_rows_error(gx, gs, class = "vctrs_error_incompatible_type")
+  f47_same_rows_error(gx, tibble::tibble(x = "a"), class = "vctrs_error_incompatible_type")
+  f47_same_rows_error(gx, 1:3, class = "rlang_error")
+  f47_same_rows_error(gx, gx, .id = 5, class = "rlang_error")
   skip_if_not_installed("purrr")
   f47_expect_same_error_as_cuplyr(
     purrr::map_dfr(list(gx, gs), identity), cuplyr::bind_rows(gx, gs),
@@ -259,18 +227,43 @@ test_that("dplyr::bind_rows() errors like cuplyr::bind_rows()", {
   )
 })
 
-# ---------------------------------------------------------------------------
-# bind_cols(): the same hook
-# ---------------------------------------------------------------------------
+test_that("a named list of tables before the first tbl_gpu gets the clear bind error on both paths", {
+  skip_if_no_gpu()
+  g <- tbl_gpu(data.frame(x = 1:3))
+  g2 <- tbl_gpu(data.frame(x = 4:6))
+  for (f in list(dplyr::bind_rows, cuplyr::bind_rows)) {
+    e <- rlang::catch_cnd(f(list(a = g2), g), "error")
+    expect_s3_class(e, "cuplyr_error_bind_unsupported")
+    expect_match(conditionMessage(e), "named list of tbl_gpu")
+    expect_false(grepl("bind_row_as_df|dots\\[\\[", f47_call_text(e)))
+  }
+  # a data frame that already holds a tbl_gpu column
+  df <- vctrs::new_data_frame(list(a = g2), n = 3L)
+  expect_error(cuplyr::bind_rows(df, g), class = "cuplyr_error_bind_unsupported")
+})
+
+test_that("a named list of tables after the first tbl_gpu errors with the call of the binder", {
+  skip_if_no_gpu()
+  g <- tbl_gpu(data.frame(x = 1:3))
+  g2 <- tbl_gpu(data.frame(x = 4:6))
+  # spelled out, not looped over the functions: the error's call is checked
+  errors <- list(rlang::catch_cnd(dplyr::bind_rows(g, list(a = g2)), "error"),
+                 rlang::catch_cnd(cuplyr::bind_rows(g, list(a = g2)), "error"))
+  for (e in errors) {
+    expect_s3_class(e, "cuplyr_error_bind_unsupported")
+    expect_match(f47_call_text(e), "bind_rows", fixed = TRUE)
+    expect_false(grepl("bind_row_as_df", f47_call_text(e)))
+  }
+})
+
+# --- bind_cols(): the same hook -------------------------------------------------
 
 test_that("dplyr::bind_cols() over tbl_gpu inputs matches dplyr and cuplyr::bind_cols()", {
   skip_if_no_gpu()
-  pipe <- function(d) dplyr::bind_cols(dplyr::select(d, g, x), dplyr::select(d, s, f))
-  expect_same_as_dplyr(f47_df(), pipe)
-  expect_same_as_dplyr_lazy(f47_df(), pipe)
+  expect_dplyr_both(f47_df(), function(d) dplyr::bind_cols(select(d, g, x), select(d, s, f)))
   g <- tbl_gpu(f47_df())
-  a <- dplyr::select(g, g, x)
-  b <- dplyr::select(g, x, s)
+  a <- select(g, g, x)
+  b <- select(g, x, s)
   f47_expect_same_as_cuplyr(
     suppressMessages(dplyr::bind_cols(a, b)), suppressMessages(cuplyr::bind_cols(a, b))
   )
@@ -289,26 +282,46 @@ test_that("dplyr::bind_cols() over tbl_gpu inputs matches dplyr and cuplyr::bind
   )
 })
 
-# ---------------------------------------------------------------------------
-# What stays unsupported, loudly
-# ---------------------------------------------------------------------------
+test_that("dplyr::bind_cols() with a .name_repair cuplyr doesn't take is a clear error", {
+  skip_if_no_gpu()
+  a <- tbl_gpu(data.frame(x = 1:3))
+  b <- tbl_gpu(data.frame(x = 4:6))
+  for (rep in list("unique_quiet", toupper, ~ toupper(.x))) {
+    e <- rlang::catch_cnd(dplyr::bind_cols(a, b, .name_repair = rep), "error")
+    expect_s3_class(e, "cuplyr_error_bind_unsupported")
+    expect_false(inherits(e, "cuplyr_error_vctrs_bind_unsupported"))
+    msg <- conditionMessage(e)
+    expect_match(msg, ".name_repair", fixed = TRUE)
+    for (v in c("unique", "universal", "check_unique", "minimal")) {
+      expect_match(msg, v, fixed = TRUE)
+    }
+    expect_match(f47_call_text(e), "bind_cols", fixed = TRUE)
+  }
+  # the supported strings still work
+  out <- collect(dplyr::bind_cols(a, b, .name_repair = "minimal"))
+  expect_identical(names(out), c("x", "x"))
+  expect_identical(names(collect(dplyr::bind_cols(a, b))), c("x...1", "x...2"))
+})
+
+# --- What stays unsupported, loudly ---------------------------------------------
 
 test_that("direct vctrs::vec_rbind()/vec_cbind() on a tbl_gpu is still a clear error naming the alternatives", {
   skip_if_no_gpu()
   g1 <- tbl_gpu(tibble::tibble(x = 1:3))
   g2 <- tbl_gpu(tibble::tibble(x = 4:6))
-  e <- rlang::catch_cnd(vctrs::vec_rbind(g1, g2), "error")
-  expect_s3_class(e, "cuplyr_error_vctrs_bind_unsupported")
-  msg <- conditionMessage(e)
-  expect_match(msg, "cuplyr::bind_rows()", fixed = TRUE)
-  expect_match(msg, "dplyr::bind_rows()", fixed = TRUE)
-  expect_match(msg, "list_rbind()", fixed = TRUE)
-  expect_error(vctrs::vec_cbind(g1, g2), class = "cuplyr_error_vctrs_bind_unsupported")
+  for (f in list(vctrs::vec_rbind, vctrs::vec_cbind)) {
+    e <- rlang::catch_cnd(f(g1, g2), "error")
+    expect_s3_class(e, "cuplyr_error_vctrs_bind_unsupported")
+    for (alternative in c("cuplyr::bind_rows()", "dplyr::bind_rows()", "list_rbind()",
+                          "list_cbind()", "dplyr::bind_cols(list)")) {
+      expect_match(conditionMessage(e), alternative, fixed = TRUE)
+    }
+  }
 })
 
 test_that("purrr::list_rbind() of tbl_gpu pieces errors (purrr rejects them before dispatch)", {
   skip_if_no_gpu()
   skip_if_not_installed("purrr")
-  pieces <- dplyr::group_split(tbl_gpu(f47_df()), g)
+  pieces <- group_split(tbl_gpu(f47_df()), g)
   expect_error(purrr::list_rbind(pieces), "data frame")
 })

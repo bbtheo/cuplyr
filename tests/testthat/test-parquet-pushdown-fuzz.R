@@ -1,7 +1,7 @@
-# F85 (cuplyr's own checks): a seeded fuzz of the predicate pushdown. Random
-# filters over every column type (doubles too, which stay above the scan), with
-# literals on the edges of what converts exactly, must keep the rows dplyr keeps
-# -- with the pushdown on (several row groups, so statistics prune) and off.
+# A seeded fuzz of the predicate pushdown: random filters over every column type
+# (doubles and strings too, which stay above the scan), with literals on the edges
+# of what converts exactly, keep the rows dplyr keeps, with the pushdown on
+# (several row groups, so statistics prune) and off.
 
 fuzz_frame <- function(n = 2000L) {
   set.seed(85)
