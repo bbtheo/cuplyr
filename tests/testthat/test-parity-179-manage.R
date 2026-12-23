@@ -5,16 +5,13 @@
 # --- cuplyr_backend_info() ------------------------------------------------------
 
 test_that("backend info on an empty cache reports nothing installed and writes nothing", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
 
   info <- cuplyr_backend_info()
 
   expect_s3_class(info, "cuplyr_backend_info")
   expect_identical(normalizePath(info$cache_dir, mustWork = FALSE),
-                   normalizePath(ev$cache, mustWork = FALSE))
+                   normalizePath(fx$cache, mustWork = FALSE))
   expect_identical(info$platform, "linux-x86_64")
   expect_identical(info$r_version, p179_r_minor())
   expect_identical(info$rapids, "0.0.1")
@@ -24,16 +21,13 @@ test_that("backend info on an empty cache reports nothing installed and writes n
   expect_true(info$binding_available)
   expect_false(info$binding_installed)
   expect_true("loaded_binding" %in% names(info))
-  expect_false(dir.exists(ev$cache))
-  expect_length(p179_tree(ev$user), 0L)
+  expect_false(dir.exists(fx$cache))
+  expect_length(p179_tree(fx$user), 0L)
   expect_output(print(info), "runtime", ignore.case = TRUE)
 })
 
 test_that("the cache defaults to tools::R_user_dir('cuplyr', 'cache')", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
   withr::local_envvar(CUPLYR_CACHE_DIR = NA)
 
   info <- cuplyr_backend_info()
@@ -41,15 +35,12 @@ test_that("the cache defaults to tools::R_user_dir('cuplyr', 'cache')", {
   expect_identical(normalizePath(info$cache_dir, mustWork = FALSE),
                    normalizePath(tools::R_user_dir("cuplyr", "cache"), mustWork = FALSE))
   expect_true(startsWith(normalizePath(info$cache_dir, mustWork = FALSE),
-                         normalizePath(ev$user)))
+                         normalizePath(fx$user)))
   expect_false(dir.exists(info$cache_dir))
 })
 
 test_that("backend info reports the binding the session has loaded", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
 
   info <- cuplyr_backend_info()
 
@@ -62,10 +53,7 @@ test_that("backend info reports the binding the session has loaded", {
 })
 
 test_that("backend info after an install points at the runtime and binding", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
   cuplyr_install(quiet = TRUE)
 
   info <- cuplyr_backend_info()
@@ -79,10 +67,7 @@ test_that("backend info after an install points at the runtime and binding", {
 # --- cuplyr_runtime_audit() ---------------------------------------------------------
 
 test_that("the audit of a fresh install is all ok", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
   info <- cuplyr_install(quiet = TRUE)
 
   res <- cuplyr_runtime_audit()
@@ -96,10 +81,7 @@ test_that("the audit of a fresh install is all ok", {
 })
 
 test_that("the audit finds modified, missing and unexpected files", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
   info <- cuplyr_install(quiet = TRUE)
   lib <- file.path(info$runtime_path, "lib")
   con <- file(file.path(lib, "libbar.so"), "r+b")
@@ -120,39 +102,33 @@ test_that("the audit finds modified, missing and unexpected files", {
 })
 
 test_that("the audit with nothing installed returns no rows", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
 
   res <- suppressMessages(cuplyr_runtime_audit())
 
   expect_s3_class(res, "data.frame")
   expect_identical(nrow(res), 0L)
-  expect_false(dir.exists(ev$cache))
+  expect_false(dir.exists(fx$cache))
 })
 
 # --- cuplyr_cache_clean() -----------------------------------------------------------
 
 test_that("cleaning removes runtimes and bindings of another lock and keeps the current ones", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  old_rows <- fx$rows
-  old_rows$version[old_rows$package == "libbar-cu13"] <- "0.9.0"
+  fx <- p179_start(lock = FALSE)
+  old_rows <- p179_old_rows(fx)
   old_lock <- p179_lock_dir(fx, rows = old_rows)
   new_lock <- p179_lock_dir(fx)
   old <- local({ p179_use_lock(old_lock); cuplyr_install(quiet = TRUE) })
   p179_use_lock(new_lock)
   new <- cuplyr_install(quiet = TRUE)
   expect_false(identical(old$runtime_id, new$runtime_id))
-  dir.create(file.path(ev$cache, ".cuplyr-trash-0123abcd"))
+  dir.create(file.path(fx$cache, ".cuplyr-trash-0123abcd"))
 
   removed <- cuplyr_cache_clean()
 
   expect_false(dir.exists(old$runtime_path))
   expect_false(dir.exists(old$binding_path))
-  expect_false(dir.exists(file.path(ev$cache, ".cuplyr-trash-0123abcd")))
+  expect_false(dir.exists(file.path(fx$cache, ".cuplyr-trash-0123abcd")))
   expect_true(dir.exists(new$runtime_path))
   expect_true(dir.exists(new$binding_path))
   expect_true(cuplyr_backend_info()$runtime_installed)
@@ -163,11 +139,8 @@ test_that("cleaning removes runtimes and bindings of another lock and keeps the 
 })
 
 test_that("cleaning leaves bindings of other R versions and the runtime they use", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  old_rows <- fx$rows
-  old_rows$version[old_rows$package == "libbar-cu13"] <- "0.9.0"
+  fx <- p179_start(lock = FALSE)
+  old_rows <- p179_old_rows(fx)
   old <- local({ p179_use_lock(p179_lock_dir(fx, rows = old_rows)); cuplyr_install(quiet = TRUE) })
   # pretend the old binding belongs to another R minor
   minor_dir <- dirname(dirname(old$binding_path))
@@ -183,33 +156,27 @@ test_that("cleaning leaves bindings of other R versions and the runtime they use
 })
 
 test_that("cleaning with all = TRUE removes what it installed and nothing else", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
   cuplyr_install(quiet = TRUE)
-  keep <- file.path(ev$cache, "notes.txt")
+  keep <- file.path(fx$cache, "notes.txt")
   writeLines("not cuplyr's", keep)
 
   cuplyr_cache_clean(all = TRUE)
 
-  expect_identical(list.files(ev$cache, all.files = TRUE, no.. = TRUE), "notes.txt")
+  expect_identical(list.files(fx$cache, all.files = TRUE, no.. = TRUE), "notes.txt")
   expect_identical(readLines(keep), "not cuplyr's")
   expect_false(cuplyr_backend_info()$runtime_installed)
 
   unlink(keep)
   cuplyr_cache_clean(all = TRUE)
-  expect_false(dir.exists(ev$cache))
+  expect_false(dir.exists(fx$cache))
 })
 
 test_that("cleaning an empty or missing cache is a no-op", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
 
   expect_length(cuplyr_cache_clean(), 0L)
-  expect_false(dir.exists(ev$cache))
+  expect_false(dir.exists(fx$cache))
 })
 
 # --- the ELF reader -----------------------------------------------------------------
@@ -261,18 +228,15 @@ test_that("cuplyr_elf_dynamic() reads the real libcudf when one is given", {
 })
 
 test_that("cleaning an existing empty cache, or one holding only a runtime, works", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  dir.create(ev$cache)
+  fx <- p179_start(lock = FALSE)
+  dir.create(fx$cache)
   p179_use_lock(p179_lock_dir(fx))
 
   expect_length(cuplyr_cache_clean(), 0L)
-  expect_true(dir.exists(ev$cache))
+  expect_true(dir.exists(fx$cache))
 
   # a failed binding download leaves the runtime alone in the cache
-  old_rows <- fx$rows
-  old_rows$version[old_rows$package == "libbar-cu13"] <- "0.9.0"
+  old_rows <- p179_old_rows(fx)
   bad_binding <- fx$binding_rows
   bad_binding$sha256 <- strrep("c", 64)
   old <- local({
@@ -291,41 +255,33 @@ test_that("cleaning an existing empty cache, or one holding only a runtime, work
 })
 
 test_that("cleaning never removes the user's own files, even with all = TRUE", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
   cuplyr_install(quiet = TRUE)
-  dir.create(file.path(ev$cache, "staging-photos"))
-  dir.create(file.path(ev$cache, "trash-20240115"))
-  writeLines("mine", file.path(ev$cache, "staging-photos", "a.txt"))
-  writeLines("mine", file.path(ev$cache, "trash-20240115", "b.txt"))
+  dir.create(file.path(fx$cache, "staging-photos"))
+  dir.create(file.path(fx$cache, "trash-20240115"))
+  writeLines("mine", file.path(fx$cache, "staging-photos", "a.txt"))
+  writeLines("mine", file.path(fx$cache, "trash-20240115", "b.txt"))
 
   cuplyr_cache_clean()
-  expect_identical(readLines(file.path(ev$cache, "staging-photos", "a.txt")), "mine")
-  expect_identical(readLines(file.path(ev$cache, "trash-20240115", "b.txt")), "mine")
+  expect_identical(readLines(file.path(fx$cache, "staging-photos", "a.txt")), "mine")
+  expect_identical(readLines(file.path(fx$cache, "trash-20240115", "b.txt")), "mine")
 
   cuplyr_cache_clean(all = TRUE)
-  expect_setequal(list.files(ev$cache, all.files = TRUE, no.. = TRUE),
+  expect_setequal(list.files(fx$cache, all.files = TRUE, no.. = TRUE),
                   c("staging-photos", "trash-20240115"))
-  expect_identical(readLines(file.path(ev$cache, "staging-photos", "a.txt")), "mine")
+  expect_identical(readLines(file.path(fx$cache, "staging-photos", "a.txt")), "mine")
   expect_false(cuplyr_backend_info()$runtime_installed)
 })
 
 test_that("cleaning a cache that can't be written fails at once, not as a busy lock", {
-  p179_skip_unless_tools()
-  fx <- p179_fixture()
-  ev <- p179_local_env()
-  p179_use_lock(p179_lock_dir(fx))
+  fx <- p179_start()
   cuplyr_install(quiet = TRUE)
-  Sys.chmod(ev$cache, "555")
-  withr::defer(Sys.chmod(ev$cache, "755"))
-  skip_if(file.access(ev$cache, 2L) == 0L, "the directory is writable anyway (running as root?)")
+  p179_read_only(fx$cache)
   withr::local_options(cuplyr.install_lock_timeout = 1)
 
   err <- expect_error(cuplyr_cache_clean(all = TRUE), class = "cuplyr_install_error")
 
   msg <- conditionMessage(err)
-  expect_true(grepl(ev$cache, msg, fixed = TRUE) || grepl(normalizePath(ev$cache), msg, fixed = TRUE), info = msg)
+  expect_true(grepl(fx$cache, msg, fixed = TRUE) || grepl(normalizePath(fx$cache), msg, fixed = TRUE), info = msg)
   expect_no_match(msg, "another", ignore.case = TRUE)
 })

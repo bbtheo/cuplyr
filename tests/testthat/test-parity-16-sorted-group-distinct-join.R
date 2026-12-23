@@ -1,72 +1,18 @@
-# Acceptance tests for #16 (part 2 of 2): grouped summarise(), distinct(),
-# n_distinct() and joins on sorted input take a faster route, and the result
-# is still exactly dplyr's.
-#
-# The hooks gpu_sorted_min_rows() and gpu_sorted_hits() are described in
-# test-parity-16-sorted-arrange-window.R. The routes:
-#   summarise  group keys already ascending with NA last: a sort-based
-#              groupby (cudf::sorted::YES) whose groups come out in dplyr's
-#              order, instead of a hash groupby and a sort of its result.
-#              That order is also first appearance, so summarise(.by = ) uses
-#              it too.
-#   distinct   the key rows already sorted (equal keys adjacent):
-#              cudf::unique() keeps the first row of each run, which is
-#              dplyr's first occurrence in input order. Not for string keys:
-#              measured slower than the hash route there.
-#   n_distinct ungrouped n_distinct() of a sorted column: cudf::unique_count().
-# Joins: round 1 tried a sort-merge join when x's keys are sorted; it was
-# measured slower than the hash join on realistic shapes (low match rates, two
-# keys, string keys, a y larger than x) and dropped. The join tests below stay
-# as result checks on sorted keys.
-# dplyr references: group_by() orders groups by vec_order() of the keys, NA
-# last (R/grouped-df.R, compute_groups()); `.by` keeps first appearance
-# (vec_group_loc()); distinct() keeps the first occurrence in input order
-# (vec_unique_loc()); n_distinct() is vec_unique_count() (NA and NaN are
-# separate values); joins keep x's row order, y's matches in y order.
-# Double keys need care: dplyr groups NaN apart from NA but -0 with 0, while
-# arrange() ties NaN with NA, so "sorted" double keys can interleave NaN and
-# NA rows. Those cases are checked for results here, whichever route runs.
+# Grouped summarise(), distinct(), n_distinct() and joins on sorted input (#16),
+# checked by route (the hooks of test-parity-16-sorted-arrange-window.R) and result:
+#   summarise  ascending keys, NA last: a sort-based groupby (cudf::sorted::YES).
+#              Its group order is dplyr's and also first appearance, so .by uses it.
+#   distinct   equal keys adjacent: cudf::unique() keeps each run's first row. Not
+#              for string keys, where it measured slower than the hash route.
+#   n_distinct ungrouped, a sorted column: cudf::unique_count().
+#   joins      no sorted route (a sort-merge join measured slower than the hash
+#              join); these tests check results on sorted keys.
+# Sorted double keys can interleave NaN and NA rows: arrange() ties them, while
+# grouping keeps NaN apart from NA (and -0 with 0).
 
-# The test process does not attach dplyr: bind the window helpers the
-# pipelines use (`lag` would otherwise be stats::lag()).
-for (.p16f in c("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")) {
-  assign(.p16f, getExportedValue("dplyr", .p16f))
-}
-rm(.p16f)
+bind_dplyr("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")
 
-p16_sorted_on <- function(env = parent.frame()) {
-  old <- gpu_sorted_min_rows(0L)
-  withr::defer(gpu_sorted_min_rows(old), envir = env)
-  invisible(old)
-}
-
-p16_hits <- function(site, code) {
-  before <- gpu_sorted_hits()[[site]]
-  force(code)
-  gpu_sorted_hits()[[site]] - before
-}
-
-p16_both <- function(df, pipeline, site, ...) {
-  c(
-    eager = p16_hits(site, expect_same_as_dplyr(df, pipeline, ...)),
-    lazy = p16_hits(site, expect_same_as_dplyr_lazy(df, pipeline, ...))
-  )
-}
-
-p16_sorted_df <- function(n = 40L) {
-  set.seed(16)
-  data.frame(
-    k = rep(1:8, each = n / 8L),
-    v = round(runif(n) * 100, 2),
-    w = sample.int(1000L, n),
-    s = sprintf("s%03d", sample.int(999L, n)),
-    stringsAsFactors = FALSE
-  )
-}
-
-# ---------------------------------------------------------------------------
-# grouped summarise()
-# ---------------------------------------------------------------------------
+# --- grouped summarise() ---------------------------------------------------------
 
 test_that("summarise() by keys already in order takes the sorted route", {
   skip_if_no_gpu()
@@ -170,8 +116,7 @@ test_that("summarise(), distinct() and n_distinct() on an all-NA key", {
     expect_same_as_dplyr(df, function(d) distinct(d, !!k, .keep_all = TRUE), info = key)
     expect_same_as_dplyr_lazy(df, function(d) distinct(d, !!k), info = key)
     pipe_n <- function(d) summarise(d, a = n_distinct(!!k), b = n_distinct(!!k, na.rm = TRUE), n = n())
-    expect_same_as_dplyr(df, pipe_n, info = key)
-    expect_same_as_dplyr_lazy(df, pipe_n, info = key)
+    expect_dplyr_both(df, pipe_n, info = key)
   }
 })
 
@@ -182,11 +127,8 @@ test_that("summarise(.by = ) on sorted keys: first appearance is key order", {
   pipe <- function(d) summarise(d, sv = sum(v), n = n(), .by = k)
   expect_true(all(p16_both(df, pipe, "summarise") >= 1))
   # keys descending: first appearance is not key order, and must be kept
-  pipe2 <- function(d) summarise(d, sv = sum(v), n = n(), .by = c(k, s))
-  expect_same_as_dplyr(df[40:1, ], pipe2)
-  expect_same_as_dplyr_lazy(df[40:1, ], pipe2)
-  expect_same_as_dplyr(df[40:1, ], pipe)
-  expect_same_as_dplyr_lazy(df[40:1, ], pipe)
+  expect_dplyr_both(df[40:1, ], function(d) summarise(d, sv = sum(v), n = n(), .by = c(k, s)))
+  expect_dplyr_both(df[40:1, ], pipe)
 })
 
 test_that("count() and tally() on sorted keys", {
@@ -194,10 +136,8 @@ test_that("count() and tally() on sorted keys", {
   p16_sorted_on()
   df <- p16_sorted_df()
   expect_true(all(p16_both(df, function(d) count(d, k), "summarise") >= 1))
-  expect_same_as_dplyr(df, function(d) count(d, k, wt = w, sort = TRUE))
-  expect_same_as_dplyr_lazy(df, function(d) count(d, k, wt = w, sort = TRUE))
-  expect_same_as_dplyr(df, function(d) tally(group_by(d, k)))
-  expect_same_as_dplyr_lazy(df, function(d) tally(group_by(d, k)))
+  expect_dplyr_both(df, function(d) count(d, k, wt = w, sort = TRUE))
+  expect_dplyr_both(df, function(d) tally(group_by(d, k)))
 })
 
 test_that("summarise() by sorted double keys with NaN, NA and -0", {
@@ -206,15 +146,11 @@ test_that("summarise() by sorted double keys with NaN, NA and -0", {
   # arrange() order: NaN and NA tie (interleaved); -0 and 0 tie
   df <- data.frame(k = c(-0, 0, -0, 1, 1, NA, NaN, NA, NaN), x = 1:9)
   pipe <- function(d) summarise(group_by(d, k), s = sum(x), n = n())
-  expect_same_as_dplyr(df, pipe)
-  expect_same_as_dplyr_lazy(df, pipe)
-  pipe2 <- function(d) summarise(d, s = sum(x), n = n(), .by = k)
-  expect_same_as_dplyr(df, pipe2)
-  expect_same_as_dplyr_lazy(df, pipe2)
+  expect_dplyr_both(df, pipe)
+  expect_dplyr_both(df, function(d) summarise(d, s = sum(x), n = n(), .by = k))
   # cudf order (NaN, then NA) as well
   df2 <- data.frame(k = c(1, 2, 2, NaN, NaN, NA, NA), x = 1:7)
-  expect_same_as_dplyr(df2, pipe)
-  expect_same_as_dplyr_lazy(df2, pipe)
+  expect_dplyr_both(df2, pipe)
 })
 
 test_that("min()/max() of an all-NA group on sorted keys warns and gives Inf", {
@@ -237,23 +173,17 @@ test_that("summarise() on 0 rows, one group and .drop = FALSE", {
   p16_sorted_on()
   df0 <- data.frame(k = integer(), x = double())
   pipe <- function(d) summarise(group_by(d, k), s = sum(x), n = n())
-  expect_same_as_dplyr(df0, pipe)
-  expect_same_as_dplyr_lazy(df0, pipe)
+  expect_dplyr_both(df0, pipe)
   one <- data.frame(k = rep(3L, 5), x = c(1, 2, 3, NA, 5))
-  expect_same_as_dplyr(one, pipe)
-  expect_same_as_dplyr_lazy(one, pipe)
+  expect_dplyr_both(one, pipe)
   f <- data.frame(
     k = factor(c("a", "a", "c", "c"), levels = c("a", "b", "c")),
     x = c(1, 2, 3, 4)
   )
-  pipe_drop <- function(d) summarise(group_by(d, k, .drop = FALSE), s = sum(x), n = n())
-  expect_same_as_dplyr(f, pipe_drop)
-  expect_same_as_dplyr_lazy(f, pipe_drop)
+  expect_dplyr_both(f, function(d) summarise(group_by(d, k, .drop = FALSE), s = sum(x), n = n()))
 })
 
-# ---------------------------------------------------------------------------
-# distinct()
-# ---------------------------------------------------------------------------
+# --- distinct() ------------------------------------------------------------------
 
 test_that("distinct() of sorted keys keeps dplyr's first rows", {
   skip_if_no_gpu()
@@ -283,8 +213,7 @@ test_that("distinct() of a key the rows are not sorted by is still right", {
   df <- data.frame(a = c(1L, 1L, 2L, 2L, 3L), b = c(1L, 2L, 1L, 2L, 1L), x = 1:5)
   expect_true(all(p16_both(df, function(d) distinct(d, b), "distinct") == 0))
   expect_true(all(p16_both(df, function(d) distinct(d, b, .keep_all = TRUE), "distinct") == 0))
-  expect_same_as_dplyr(df, function(d) distinct(d, b, a))
-  expect_same_as_dplyr_lazy(df, function(d) distinct(d, b, a))
+  expect_dplyr_both(df, function(d) distinct(d, b, a))
 })
 
 test_that("distinct() with NA keys last keeps one NA row", {
@@ -294,8 +223,7 @@ test_that("distinct() with NA keys last keeps one NA row", {
   expect_true(all(p16_both(ints, function(d) distinct(d, k, .keep_all = TRUE), "distinct") >= 1))
   # string keys keep the hash route (measured slower sorted), still right
   strs <- data.frame(k = c("A", "a", "a", NA, NA), x = 1:5)
-  expect_same_as_dplyr(strs, function(d) distinct(d, k, .keep_all = TRUE))
-  expect_same_as_dplyr_lazy(strs, function(d) distinct(d, k, .keep_all = TRUE))
+  expect_dplyr_both(strs, function(d) distinct(d, k, .keep_all = TRUE))
   # NA in the middle: not sorted, still right
   mid <- data.frame(k = c(1L, NA, 1L, NA, 2L), x = 1:5)
   expect_true(all(p16_both(mid, function(d) distinct(d, k, .keep_all = TRUE), "distinct") == 0))
@@ -309,8 +237,7 @@ test_that("distinct() of sorted double keys with NaN, NA and -0", {
   expect_same_as_dplyr(df, function(d) distinct(d, k))
   expect_same_as_dplyr_lazy(df, function(d) distinct(d, k, .keep_all = TRUE))
   z <- data.frame(k = c(-1, -0, 0, -0, 1), x = 1:5)
-  expect_same_as_dplyr(z, function(d) distinct(d, k, .keep_all = TRUE))
-  expect_same_as_dplyr_lazy(z, function(d) distinct(d, k, .keep_all = TRUE))
+  expect_dplyr_both(z, function(d) distinct(d, k, .keep_all = TRUE))
 })
 
 test_that("grouped distinct() and distinct() of every column", {
@@ -332,9 +259,7 @@ test_that("grouped distinct() and distinct() of every column", {
   expect_same_as_dplyr_lazy(df0, function(d) distinct(d))
 })
 
-# ---------------------------------------------------------------------------
-# n_distinct() (ungrouped)
-# ---------------------------------------------------------------------------
+# --- n_distinct() (ungrouped) ----------------------------------------------------
 
 test_that("n_distinct() of a sorted column takes the sorted route", {
   skip_if_no_gpu()
@@ -359,25 +284,20 @@ test_that("n_distinct() of sorted doubles with NaN, NA and -0", {
   p16_sorted_on()
   df <- data.frame(x = c(-0, 0, 1, 1, NA, NaN, NA, NaN))
   pipe <- function(d) summarise(d, a = n_distinct(x), b = n_distinct(x, na.rm = TRUE))
-  expect_same_as_dplyr(df, pipe)
-  expect_same_as_dplyr_lazy(df, pipe)
+  expect_dplyr_both(df, pipe)
 })
 
 test_that("n_distinct() on 0 rows and grouped n_distinct() on sorted keys", {
   skip_if_no_gpu()
   p16_sorted_on()
   df0 <- data.frame(x = integer())
-  expect_same_as_dplyr(df0, function(d) summarise(d, a = n_distinct(x)))
-  expect_same_as_dplyr_lazy(df0, function(d) summarise(d, a = n_distinct(x)))
+  expect_dplyr_both(df0, function(d) summarise(d, a = n_distinct(x)))
   df <- p16_sorted_df()
   pipe <- function(d) summarise(group_by(d, k), a = n_distinct(w %% 5L), b = n_distinct(s))
-  expect_same_as_dplyr(df, pipe)
-  expect_same_as_dplyr_lazy(df, pipe)
+  expect_dplyr_both(df, pipe)
 })
 
-# ---------------------------------------------------------------------------
-# joins
-# ---------------------------------------------------------------------------
+# --- joins -----------------------------------------------------------------------
 
 p16_join_x <- function() {
   data.frame(k = c(1L, 1L, 2L, 3L, 3L, 3L, 5L, 8L), x = 1:8)
@@ -391,14 +311,8 @@ test_that("inner_join() and left_join() with sorted x keys", {
   p16_sorted_on()
   x <- p16_join_x()
   y <- p16_join_y()
-  for (lazy in c(FALSE, TRUE)) {
-    yt <- tbl_gpu(y, lazy = lazy)
-    inner <- function(d) inner_join(d, if (inherits(d, "tbl_gpu")) yt else y, by = "k")
-    left <- function(d) left_join(d, if (inherits(d, "tbl_gpu")) yt else y, by = "k")
-    run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr
-    run(x, inner)
-    run(x, left)
-  }
+  expect_dplyr_both(x, function(d) inner_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(x, function(d) left_join(d, table_like(d, y), by = "k"))
 })
 
 test_that("sorted x joined to y with repeated keys keeps dplyr's row order", {
@@ -406,16 +320,11 @@ test_that("sorted x joined to y with repeated keys keeps dplyr's row order", {
   p16_sorted_on()
   x <- p16_join_x()
   y <- data.frame(k = c(3L, 1L, 3L, 2L, 1L, 3L), y = 1:6)
-  for (lazy in c(FALSE, TRUE)) {
-    yt <- tbl_gpu(y, lazy = lazy)
-    run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr
-    pick <- function(d) if (inherits(d, "tbl_gpu")) yt else y
-    run(x, function(d) inner_join(d, pick(d), by = "k", relationship = "many-to-many"))
-    run(x, function(d) left_join(d, pick(d), by = "k", relationship = "many-to-many"))
-    run(x, function(d) left_join(d, pick(d), by = "k", multiple = "first"))
-    run(x, function(d) left_join(d, pick(d), by = "k", multiple = "last"))
-    run(x, function(d) inner_join(d, pick(d), by = "k", multiple = "any") |> select(k, x))
-  }
+  expect_dplyr_both(x, function(d) inner_join(d, table_like(d, y), by = "k", relationship = "many-to-many"))
+  expect_dplyr_both(x, function(d) left_join(d, table_like(d, y), by = "k", relationship = "many-to-many"))
+  expect_dplyr_both(x, function(d) left_join(d, table_like(d, y), by = "k", multiple = "first"))
+  expect_dplyr_both(x, function(d) left_join(d, table_like(d, y), by = "k", multiple = "last"))
+  expect_dplyr_both(x, function(d) inner_join(d, table_like(d, y), by = "k", multiple = "any") |> select(k, x))
 })
 
 test_that("sorted string and two-column join keys", {
@@ -423,13 +332,8 @@ test_that("sorted string and two-column join keys", {
   p16_sorted_on()
   x <- data.frame(a = c("A", "a", "a", "b", "b"), b = c(1L, 1L, 2L, 1L, 1L), x = 1:5)
   y <- data.frame(a = c("b", "a", "A", "a"), b = c(1L, 2L, 1L, 1L), y = c(10, 20, 30, 40))
-  for (lazy in c(FALSE, TRUE)) {
-    yt <- tbl_gpu(y, lazy = lazy)
-    run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr
-    pick <- function(d) if (inherits(d, "tbl_gpu")) yt else y
-    run(x, function(d) inner_join(d, pick(d), by = "a", relationship = "many-to-many"))
-    run(x, function(d) left_join(d, pick(d), by = c("a", "b")))
-  }
+  expect_dplyr_both(x, function(d) inner_join(d, table_like(d, y), by = "a", relationship = "many-to-many"))
+  expect_dplyr_both(x, function(d) left_join(d, table_like(d, y), by = c("a", "b")))
 })
 
 test_that("sorted join keys with NA: na_matches = 'na' and 'never'", {
@@ -437,15 +341,10 @@ test_that("sorted join keys with NA: na_matches = 'na' and 'never'", {
   p16_sorted_on()
   x <- data.frame(k = c(1L, 2L, 2L, NA, NA), x = 1:5)
   y <- data.frame(k = c(NA, 2L, 1L), y = c("na", "two", "one"))
-  for (lazy in c(FALSE, TRUE)) {
-    yt <- tbl_gpu(y, lazy = lazy)
-    run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr
-    pick <- function(d) if (inherits(d, "tbl_gpu")) yt else y
-    run(x, function(d) inner_join(d, pick(d), by = "k"))
-    run(x, function(d) left_join(d, pick(d), by = "k"))
-    run(x, function(d) inner_join(d, pick(d), by = "k", na_matches = "never"))
-    run(x, function(d) left_join(d, pick(d), by = "k", na_matches = "never"))
-  }
+  expect_dplyr_both(x, function(d) inner_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(x, function(d) left_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(x, function(d) inner_join(d, table_like(d, y), by = "k", na_matches = "never"))
+  expect_dplyr_both(x, function(d) left_join(d, table_like(d, y), by = "k", na_matches = "never"))
 })
 
 test_that("other joins and unsorted x on the same data stay right", {
@@ -454,17 +353,12 @@ test_that("other joins and unsorted x on the same data stay right", {
   x <- p16_join_x()
   y <- p16_join_y()
   xu <- x[c(5, 1, 8, 3, 2, 7, 4, 6), ]
-  for (lazy in c(FALSE, TRUE)) {
-    yt <- tbl_gpu(y, lazy = lazy)
-    run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr
-    pick <- function(d) if (inherits(d, "tbl_gpu")) yt else y
-    run(xu, function(d) inner_join(d, pick(d), by = "k"))
-    run(xu, function(d) left_join(d, pick(d), by = "k"))
-    run(x, function(d) right_join(d, pick(d), by = "k"))
-    run(x, function(d) full_join(d, pick(d), by = "k"))
-    run(x, function(d) semi_join(d, pick(d), by = "k"))
-    run(x, function(d) anti_join(d, pick(d), by = "k"))
-  }
+  expect_dplyr_both(xu, function(d) inner_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(xu, function(d) left_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(x, function(d) right_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(x, function(d) full_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(x, function(d) semi_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(x, function(d) anti_join(d, table_like(d, y), by = "k"))
 })
 
 test_that("sorted double join keys and empty inputs", {
@@ -472,17 +366,10 @@ test_that("sorted double join keys and empty inputs", {
   p16_sorted_on()
   x <- data.frame(k = c(-0, 0, 1.5, 1.5, NA, NaN), x = 1:6)
   y <- data.frame(k = c(NaN, 0, 1.5, NA), y = 1:4)
-  for (lazy in c(FALSE, TRUE)) {
-    yt <- tbl_gpu(y, lazy = lazy)
-    y0 <- tbl_gpu(y[0, ], lazy = lazy)
-    run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr
-    pick <- function(d) if (inherits(d, "tbl_gpu")) yt else y
-    pick0 <- function(d) if (inherits(d, "tbl_gpu")) y0 else y[0, ]
-    run(x, function(d) inner_join(d, pick(d), by = "k"))
-    run(x, function(d) left_join(d, pick(d), by = "k"))
-    run(x, function(d) left_join(d, pick0(d), by = "k"))
-    run(x[0, ], function(d) inner_join(d, pick(d), by = "k"))
-  }
+  expect_dplyr_both(x, function(d) inner_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(x, function(d) left_join(d, table_like(d, y), by = "k"))
+  expect_dplyr_both(x, function(d) left_join(d, table_like(d, y[0, ]), by = "k"))
+  expect_dplyr_both(x[0, ], function(d) inner_join(d, table_like(d, y), by = "k"))
 })
 
 test_that("arrange() then join then summarise, eager and lazy", {
@@ -491,17 +378,12 @@ test_that("arrange() then join then summarise, eager and lazy", {
   set.seed(163)
   x <- data.frame(k = sample.int(20L, 200L, TRUE), v = runif(200L))
   y <- data.frame(k = 1:20, lab = sprintf("L%02d", 20:1))
-  for (lazy in c(FALSE, TRUE)) {
-    yt <- tbl_gpu(y, lazy = lazy)
-    run <- if (lazy) expect_same_as_dplyr_lazy else expect_same_as_dplyr
-    pick <- function(d) if (inherits(d, "tbl_gpu")) yt else y
-    run(x, function(d) {
-      d |>
-        arrange(k) |>
-        inner_join(pick(d), by = "k") |>
-        group_by(k, lab) |>
-        summarise(s = sum(v), n = n(), .groups = "drop") |>
-        distinct(lab, .keep_all = TRUE)
-    })
-  }
+  expect_dplyr_both(x, function(d) {
+    d |>
+      arrange(k) |>
+      inner_join(table_like(d, y), by = "k") |>
+      group_by(k, lab) |>
+      summarise(s = sum(v), n = n(), .groups = "drop") |>
+      distinct(lab, .keep_all = TRUE)
+  })
 })

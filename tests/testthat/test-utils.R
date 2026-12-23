@@ -1,10 +1,4 @@
-# Tests for utility functions
-#
-# These tests verify internal utility functions
-
-# =============================================================================
-# gpu_type_from_r() Tests
-# =============================================================================
+# --- gpu_type_from_r() ---
 
 test_that("gpu_type_from_r() handles logical", {
   expect_equal(gpu_type_from_r(c(TRUE, FALSE)), "BOOL8")

@@ -1,7 +1,6 @@
-# F38 acceptance tests, part 1: lazy mutate fusion keeps dplyr's sequential
-# semantics. Every expression reads each column as it was at its position in
-# the original sequence of mutate() calls, so a fused node must run the
-# expressions in their original order (lower node first, then upper node).
+# Lazy mutate fusion keeps dplyr's sequential semantics: every expression reads each column
+# as it was at its position in the original sequence of mutate() calls, so a fused node must
+# run the expressions in their original order (lower node first, then upper node).
 
 f38_df <- function() {
   tibble::tibble(
@@ -26,8 +25,7 @@ test_that("F38: the brief's repro, overwrite after read across two mutates", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = 1:3, y = 4:6)
   p <- function(d) d |> mutate(h = y) |> mutate(k = h, y = x)
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
+  expect_dplyr_both(df, p)
   out <- collect(p(tbl_gpu(df, lazy = TRUE)))
   expect_identical(out$h, 4:6)
   expect_identical(out$k, 4:6)
@@ -45,8 +43,7 @@ test_that("F38: chains of three or more mutates with overwrites", {
     function(d) d |> mutate(a = x + 1L) |> mutate(b = a, a = y) |> mutate(c = a + b, b = z)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -60,8 +57,7 @@ test_that("F38: overwrites that change the column type", {
     function(d) d |> mutate(y = 1L, y = y + x) |> mutate(y = y / 2)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -76,8 +72,7 @@ test_that("F38: a filter reading a column before or after it is overwritten", {
     function(d) d |> mutate(h = y) |> filter(!is.na(x)) |> mutate(k = h, y = x) |> filter(k > 10L)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -93,8 +88,7 @@ test_that("F38: .keep / .before / .after with fused overwrites", {
     function(d) d |> mutate(h = y, .keep = "unused") |> mutate(y = x) |> mutate(k = h + y)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -107,8 +101,7 @@ test_that("F38: grouped and .by pipelines with fused overwrites", {
     function(d) d |> mutate(h = y, .by = g) |> mutate(k = h, y = x, .by = g)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -121,8 +114,7 @@ test_that("F38: dead-column pruning keeps the read-before-overwrite value", {
     function(d) d |> mutate(h = y) |> mutate(y = x) |> mutate(k = h) |> select(g, k)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -131,24 +123,20 @@ test_that("F38: zero-row and all-NA inputs", {
   empty <- f38_df()[0, ]
   all_na <- tibble::tibble(x = c(NA_integer_, NA_integer_), y = c(NA_integer_, NA_integer_))
   p <- function(d) d |> mutate(h = y) |> mutate(k = h, y = x) |> mutate(m = k + y)
-  expect_same_as_dplyr(empty, p)
-  expect_same_as_dplyr_lazy(empty, p)
-  expect_same_as_dplyr(all_na, p)
-  expect_same_as_dplyr_lazy(all_na, p)
+  expect_dplyr_both(empty, p)
+  expect_dplyr_both(all_na, p)
 })
 
 test_that("F38: long chains past the fusion guards stay correct", {
   skip_if_no_gpu()
   df <- f38_df()
-  p <- function(d) {
+  expect_dplyr_both(df, function(d) {
     d |>
       mutate(a = x, b = y, c = z) |>
       mutate(y = a + 1L, d = b, e = c) |>
       mutate(x = y, f = d, a = b) |>
       mutate(s = a + x + f, y = 0L)
-  }
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
+  })
 })
 
 test_that("F38: a fused node runs its expressions in the original order", {
@@ -193,7 +181,7 @@ test_that("F38: chains without an overwrite dependency keep fusing", {
   expect_length(f38_mutate_nodes(f38_optimized(raw_dep)), 1L)
 })
 
-# Round-1 review B1: dead-column pruning drops the expression that created a
+# Dead-column pruning drops the expression that created a
 # column when a later expression overwrites it, so the column's position
 # moves while compute() still names the result by the unoptimized schema.
 # No trailing select() here: select() picks by name and would hide it.
@@ -212,8 +200,7 @@ test_that("F38: overwriting a column created earlier in the chain keeps names an
     function(d) d |> mutate(a = x) |> mutate(b = y) |> mutate(a = b + 1L, .before = 1)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -231,9 +218,8 @@ test_that("F38: a computed lazy table with a pruned overwrite feeds later verbs 
   expect_identical(res$s, rep(1L, 3))
 })
 
-# Round-2 review N4/N5: pin the pruning rule itself (the compute() safety net
-# would otherwise hide a reorder), and cover joins and select/relocate between
-# the creating mutate and the overwrite.
+# The pruning rule itself (compute() would otherwise hide a reorder), with joins and
+# select/relocate between the creating mutate and the overwrite.
 test_that("F38: the optimized plan keeps the unoptimized column order", {
   skip_if_no_gpu()
   df <- f38_df()
@@ -261,7 +247,94 @@ test_that("F38: the optimized plan keeps the unoptimized column order", {
     function(d) d |> inner_join(y_of(d) |> mutate(v = w) |> mutate(u = w) |> mutate(v = u * 2L), by = "g")
   )
   for (p in join_pipes) {
-    expect_same_as_dplyr_lazy(df, p, arrange_by = c("g", "x"))
-    expect_same_as_dplyr(df, p, arrange_by = c("g", "x"))
+    expect_dplyr_both(df, p, arrange_by = c("g", "x"))
+  }
+})
+
+# --- filter() with cur_group_id() on the CPU route ---
+
+# A filter() that uses cur_group_id() and falls back to the CPU must not leak the hidden
+# `..cur_group_id..` helper column, and must work on lazy grouped / .by tables.
+
+f38_cg_num <- function() tibble::tibble(g = c(1, 1, 2, 3), x = c(1, 2, 3, 4))
+f38_cg_chr <- function() tibble::tibble(g = c("a", "a", "b", "c"), x = c(1, 2, 3, 4))
+
+# identity() is not in the IR, so a dot using it sends the whole filter()
+# call to the CPU fallback.
+f38_cg_pipes <- list(
+  grouped = function(d) d |> group_by(g) |> filter(dplyr::cur_group_id() == 1, identity(x) > 0),
+  grouped_and = function(d) d |> group_by(g) |> filter(dplyr::cur_group_id() <= 2 & identity(x) > 1),
+  ungrouped = function(d) d |> filter(dplyr::cur_group_id() == 1, identity(x) > 1),
+  by = function(d) d |> filter(dplyr::cur_group_id() == 1, identity(x) > 0, .by = g),
+  if_any = function(d) {
+    d |> group_by(g) |> filter(dplyr::if_any(.cols = x, .fns = ~ identity(.x) > 1), dplyr::cur_group_id() >= 1)
+  },
+  prior_mutate = function(d) {
+    d |> mutate(x2 = x * 2) |> group_by(g) |> filter(dplyr::cur_group_id() <= 2, identity(x2) > 2)
+  },
+  prior_mutate_by = function(d) {
+    d |> mutate(x2 = x * 2) |> filter(dplyr::cur_group_id() >= 2, identity(x2) > 0, .by = g)
+  }
+)
+
+test_that("F38: filter() CPU fallback with cur_group_id() matches dplyr (eager)", {
+  skip_if_no_gpu()
+  for (nm in names(f38_cg_pipes)) {
+    p <- f38_cg_pipes[[nm]]
+    expect_same_as_dplyr(f38_cg_num(), p, info = nm)
+    expect_same_as_dplyr(f38_cg_chr(), p, info = nm)
+  }
+})
+
+test_that("F38: filter() CPU fallback with cur_group_id() matches dplyr (lazy)", {
+  skip_if_no_gpu()
+  for (nm in names(f38_cg_pipes)) {
+    p <- f38_cg_pipes[[nm]]
+    expect_same_as_dplyr_lazy(f38_cg_num(), p, info = nm)
+    expect_same_as_dplyr_lazy(f38_cg_chr(), p, info = nm)
+  }
+})
+
+test_that("F38: the helper column never appears in a fallback filter() result", {
+  skip_if_no_gpu()
+  for (lazy in c(FALSE, TRUE)) {
+    for (nm in names(f38_cg_pipes)) {
+      out <- collect(f38_cg_pipes[[nm]](tbl_gpu(f38_cg_num(), lazy = lazy)))
+      expect_false("..cur_group_id.." %in% names(out), label = paste(nm, lazy))
+    }
+  }
+})
+
+test_that("F38: fallback filter() with cur_group_id() keeps groups and continues", {
+  skip_if_no_gpu()
+  expect_dplyr_both(f38_cg_num(), function(d) {
+    d |>
+      group_by(g) |>
+      filter(dplyr::cur_group_id() <= 2, identity(x) > 0) |>
+      mutate(n = x + 1)
+  })
+})
+
+test_that("F38: fallback filter() with cur_group_id() on zero rows and NA keys", {
+  skip_if_no_gpu()
+  empty <- f38_cg_num()[0, ]
+  na_key <- tibble::tibble(g = c(1, NA, 2, NA), x = c(1, 2, 3, 4))
+  p <- function(d) d |> group_by(g) |> filter(dplyr::cur_group_id() >= 1, identity(x) > 0)
+  q <- function(d) d |> filter(dplyr::cur_group_id() == 2, identity(x) > 0, .by = g)
+  for (df in list(empty, na_key)) {
+    expect_dplyr_both(df, p)
+    expect_dplyr_both(df, q)
+  }
+})
+
+test_that("F38: GPU-native cur_group_id() filter (no fallback) still matches", {
+  skip_if_no_gpu()
+  pipes <- list(
+    function(d) d |> group_by(g) |> filter(dplyr::cur_group_id() == 2),
+    function(d) d |> filter(dplyr::cur_group_id() == 1, x > 1, .by = g),
+    function(d) d |> group_by(g) |> filter(dplyr::cur_group_id() <= 2, x > mean(x))
+  )
+  for (p in pipes) {
+    expect_dplyr_both(f38_cg_num(), p)
   }
 })

@@ -1,16 +1,6 @@
-# Oracle parity tests for pick() (Phase 10).
-#
-# pick() returns a genuine data-frame-of-columns value for use INSIDE
-# another expression (`rowSums(pick(...))`, `arrange(pick(...))`, ...) --
-# there is no GPU (cuDF/IR) representation for "a handful of columns as
-# one value" in this package, so every pick()-bearing dot is routed
-# through the whole-call CPU fallback (R/across.R's dots_need_fallback()/
-# verb_across_fallback()), which simply re-runs the real dplyr call.
-# These tests exist to pin that the fallback produces EXACTLY dplyr's own
-# results across the shapes dplyr's own test-pick.R (~/R/*/dplyr/tests/
-# testthat/, read directly) exercises most: plain tidyselect, tidyselect
-# helpers, and pick()'s own group-column-exclusion rule (identical to
-# across()'s, verified empirically -- see R/across.R's module docs).
+# pick() inside a larger expression (`rowSums(pick(...))`) is a data frame of columns, which
+# has no GPU representation: the whole call runs in dplyr (dots_need_fallback() in
+# R/across.R). In group_by() and arrange() a pick() of columns is native.
 
 test_that("pick() with an explicit column list, inside rowSums()", {
   skip_if_no_gpu()
@@ -100,4 +90,80 @@ test_that("pick() used in summarise()", {
     dplyr::arrange(result, g),
     dplyr::arrange(tibble::as_tibble(dplyr::ungroup(pipeline(df))), g)
   )
+})
+
+# --- native pick() in group_by()/arrange(), and the `.by_group` arrange node ---
+
+pne_df <- function() {
+  tibble::tibble(
+    g = c(1, NA, 2, 2),
+    a = c(3L, 1L, 2L, 4L),
+    b = c("x", "y", NA, "z")
+  )
+}
+
+test_that("pick() symbols that aren't columns are resolved by dplyr", {
+  skip_if_no_gpu()
+  withr::local_options(lifecycle_verbosity = "quiet")
+  is_complete <- function(x) !anyNA(x)
+  cols <- c("b", "a")
+  # predicate symbol nested in a helper call
+  expect_dplyr_both(pne_df(), function(d) dplyr::arrange(d, pick(c(is_complete, g))))
+  expect_dplyr_both(pne_df(), function(d) dplyr::group_by(d, pick(-is_complete)))
+  # external character vector (deprecated tidyselect usage)
+  expect_dplyr_both(pne_df(), function(d) dplyr::arrange(d, pick(cols)))
+  expect_dplyr_both(pne_df(), function(d) dplyr::group_by(d, pick(cols)))
+})
+
+test_that("pick() through a {{ }} wrapper checks the embedded expression", {
+  skip_if_no_gpu()
+  withr::local_options(lifecycle_verbosity = "quiet")
+  is_complete <- function(x) !anyNA(x)
+  sort_by <- function(data, sel) dplyr::arrange(data, pick({{ sel }}))
+  group_on <- function(data, sel) dplyr::group_by(data, pick({{ sel }}))
+  expect_dplyr_both(pne_df(), function(d) sort_by(d, is_complete))
+  expect_dplyr_both(pne_df(), function(d) group_on(d, is_complete))
+  expect_dplyr_native(pne_df(), function(d) sort_by(d, c(b, a)))
+  expect_dplyr_native(pne_df(), function(d) group_on(d, NULL))
+})
+
+test_that("constant pick() selections stay native", {
+  skip_if_no_gpu()
+  cols <- c("b", "a")
+  expect_dplyr_native(pne_df(), function(d) dplyr::arrange(d, pick(!!cols)))
+  expect_dplyr_native(pne_df(), function(d) dplyr::group_by(d, pick("a", 1)))
+  expect_dplyr_native(pne_df(), function(d) dplyr::arrange(d, pick(g:a)))
+})
+
+test_that("arrange(pick(NULL), .by_group = TRUE) sorts by the groups natively", {
+  skip_if_no_gpu()
+  expect_dplyr_native(pne_df(), function(d) {
+    dplyr::arrange(dplyr::group_by(d, b), pick(NULL), .by_group = TRUE)
+  })
+})
+
+test_that("lazy .by_group arrange keeps the group column under a join and select", {
+  skip_if_no_gpu()
+  x <- tibble::tibble(g = c(2, 1, 2, 1), k = 1:4, v = c(10, 20, 30, 40))
+  y <- tibble::tibble(k = 1:4, w = c("a", "b", "c", "d"))
+  pipes <- list(
+    # right side of the join
+    function(x, y) {
+      y |> dplyr::left_join(
+        x |> dplyr::group_by(g) |> dplyr::arrange(.by_group = TRUE) |> dplyr::ungroup(),
+        by = "k"
+      ) |> dplyr::select(k, w, v)
+    },
+    # pick(NULL) node, inner join
+    function(x, y) {
+      x |> dplyr::group_by(g) |> dplyr::arrange(pick(NULL), .by_group = TRUE) |>
+        dplyr::ungroup() |> dplyr::inner_join(y, by = "k") |> dplyr::select(w)
+    }
+  )
+  for (f in pipes) {
+    expected <- f(x, y)
+    lazy <- f(tbl_gpu(x, lazy = TRUE), tbl_gpu(y, lazy = TRUE))
+    expect_equal(tibble::as_tibble(dplyr::collect(lazy)), expected)
+    expect_equal(tibble::as_tibble(dplyr::collect(dplyr::compute(lazy))), expected)
+  }
 })

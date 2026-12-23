@@ -74,7 +74,7 @@ p255_run <- function(code, env, catch_errors = TRUE) {
   tryCatch(p255_outcome(f()), error = function(e) paste("error:", conditionMessage(e)))
 }
 
-# --- the Linux-only fixtures ------------------------------------------------------
+# --- the Linux-only fixtures ---
 
 test_that("p179_cc() skips on macOS before it compiles anything", {
   out <- file.path(withr::local_tempdir("p255-"), "libp255.so")
@@ -149,7 +149,7 @@ test_that("on macOS the report tests that need no GPU run and pass", {
   }
 })
 
-# --- the platform message, on the macOS job itself ---------------------------------
+# --- the platform message, on the macOS job itself ---
 
 test_that("on a machine that is not Linux the loader and the installer say so, naming it", {
   p <- cuplyr_platform()
@@ -173,7 +173,7 @@ test_that("on a machine that is not Linux the loader and the installer say so, n
                fixed = TRUE)
 })
 
-# --- examples and declared packages (#195) ------------------------------------------
+# --- examples and declared packages (#195) ---
 
 p255_desc_field <- function(name) {
   desc <- read.dcf(system.file("DESCRIPTION", package = "cuplyr"))

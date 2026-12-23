@@ -1,4 +1,4 @@
-# F39: loud, classed errors for base generics that would otherwise see the
+# Loud, classed errors for base generics that would otherwise see the
 # tbl_gpu's internal field list, and dplyr's own error for a non-logical
 # filter() condition (instead of a "device memory" message).
 
@@ -15,57 +15,45 @@ f39_tables <- function() {
   )
 }
 
-# ---------------------------------------------------------------------------
-# Base generics: split(), with(), subset(), t(), as.environment()
-# ---------------------------------------------------------------------------
+# --- Base generics: split(), with(), subset(), t(), as.environment() ---
+
+# `call(gt)` raises the classed error, whose message has every text in `...`, on each table.
+f39_expect_unsupported <- function(call, ...) {
+  for (gt in f39_tables()) {
+    err <- expect_error(call(gt), class = "cuplyr_error_unsupported_base")
+    for (text in c(...)) expect_match(conditionMessage(err), text, fixed = TRUE)
+    expect_no_match(conditionMessage(err), "not found", fixed = TRUE)
+  }
+}
 
 test_that("split() on a tbl_gpu raises a classed error pointing at group_split()", {
   skip_if_no_gpu()
-  for (gt in f39_tables()) {
-    err <- expect_error(split(gt, c(1, 1, 2, 2)), class = "cuplyr_error_unsupported_base")
-    expect_match(conditionMessage(err), "split()", fixed = TRUE)
-    expect_match(conditionMessage(err), "tbl_gpu", fixed = TRUE)
-    expect_match(conditionMessage(err), "group_split()", fixed = TRUE)
-    expect_match(conditionMessage(err), "collect()", fixed = TRUE)
-  }
+  f39_expect_unsupported(
+    function(gt) split(gt, c(1, 1, 2, 2)),
+    "split()", "tbl_gpu", "group_split()", "collect()"
+  )
   # No warning about "data length is not a multiple of split variable".
   expect_no_warning(try(split(tbl_gpu(f39_df()), f39_df()$g), silent = TRUE))
 })
 
 test_that("with() on a tbl_gpu raises a classed error instead of 'object not found'", {
   skip_if_no_gpu()
-  for (gt in f39_tables()) {
-    err <- expect_error(with(gt, x + 1), class = "cuplyr_error_unsupported_base")
-    expect_match(conditionMessage(err), "with()", fixed = TRUE)
-    expect_match(conditionMessage(err), "collect()", fixed = TRUE)
-    expect_no_match(conditionMessage(err), "not found", fixed = TRUE)
-  }
+  f39_expect_unsupported(function(gt) with(gt, x + 1), "with()", "collect()")
 })
 
 test_that("subset() on a tbl_gpu raises a classed error pointing at filter()/select()", {
   skip_if_no_gpu()
-  for (gt in f39_tables()) {
-    err <- expect_error(subset(gt, x > 1), class = "cuplyr_error_unsupported_base")
-    expect_match(conditionMessage(err), "subset()", fixed = TRUE)
-    expect_match(conditionMessage(err), "filter()", fixed = TRUE)
-  }
+  f39_expect_unsupported(function(gt) subset(gt, x > 1), "subset()", "filter()")
 })
 
 test_that("t() on a tbl_gpu raises a classed error instead of transposing the field list", {
   skip_if_no_gpu()
-  for (gt in f39_tables()) {
-    err <- expect_error(t(gt), class = "cuplyr_error_unsupported_base")
-    expect_match(conditionMessage(err), "t()", fixed = TRUE)
-    expect_match(conditionMessage(err), "collect()", fixed = TRUE)
-  }
+  f39_expect_unsupported(function(gt) t(gt), "t()", "collect()")
 })
 
 test_that("as.environment() on a tbl_gpu raises a classed error instead of exposing internals", {
   skip_if_no_gpu()
-  for (gt in f39_tables()) {
-    err <- expect_error(as.environment(gt), class = "cuplyr_error_unsupported_base")
-    expect_match(conditionMessage(err), "as.environment()", fixed = TRUE)
-  }
+  f39_expect_unsupported(function(gt) as.environment(gt), "as.environment()")
 })
 
 test_that("the guarded generics do not touch base behaviour on plain data frames", {
@@ -78,51 +66,44 @@ test_that("the guarded generics do not touch base behaviour on plain data frames
   expect_setequal(ls(as.environment(df)), c("x", "g"))
 })
 
-# ---------------------------------------------------------------------------
-# filter() with a non-logical condition: dplyr's own error
-# ---------------------------------------------------------------------------
+# --- filter() with a non-logical condition: dplyr's own error ---
 
-# Compare the error a pipeline raises on a tbl_gpu with dplyr's on a tibble:
+# Compare the error a pipeline raises on a tbl_gpu, eager and lazy, with dplyr's on a tibble:
 # same class (rlang_error), same message (header bullets included, e.g.
 # "In argument: `x + 1`." / "In group 1: ..."), same parent message.
-f39_expect_same_filter_error <- function(df, pipeline, lazy = FALSE) {
+f39_expect_same_filter_error <- function(df, pipeline) {
   ref <- tryCatch(pipeline(df), error = identity)
   expect_s3_class(ref, "error")
-  gpu_in <- tbl_gpu(df, lazy = lazy)
-  got <- tryCatch(dplyr::collect(pipeline(gpu_in)), error = identity)
-  expect_s3_class(got, "rlang_error")
-  expect_identical(rlang::cnd_message(got), rlang::cnd_message(ref))
-  expect_false(is.null(got$parent))
-  expect_identical(conditionMessage(got$parent), conditionMessage(ref$parent))
-  expect_no_match(rlang::cnd_message(got), "device memory", fixed = TRUE)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- tryCatch(dplyr::collect(pipeline(tbl_gpu(df, lazy = lazy))), error = identity)
+    expect_s3_class(got, "rlang_error")
+    expect_identical(rlang::cnd_message(got), rlang::cnd_message(ref))
+    expect_false(is.null(got$parent))
+    expect_identical(conditionMessage(got$parent), conditionMessage(ref$parent))
+    expect_no_match(rlang::cnd_message(got), "device memory", fixed = TRUE)
+  }
   invisible(got)
 }
 
 test_that("filter() with a double condition raises dplyr's logical-vector error (eager and lazy)", {
   skip_if_no_gpu()
   df <- f39_df()
-  pipe <- function(d) dplyr::filter(d, x + 1)
-  got <- f39_expect_same_filter_error(df, pipe)
+  got <- f39_expect_same_filter_error(df, function(d) dplyr::filter(d, x + 1))
   expect_match(conditionMessage(got$parent), "`..1` must be a logical vector, not a double vector.",
                fixed = TRUE)
-  f39_expect_same_filter_error(df, pipe, lazy = TRUE)
 })
 
 test_that("filter() with a character column condition raises dplyr's error", {
   skip_if_no_gpu()
   df <- f39_df()
-  pipe <- function(d) dplyr::filter(d, g)
-  f39_expect_same_filter_error(df, pipe)
-  f39_expect_same_filter_error(df, pipe, lazy = TRUE)
+  f39_expect_same_filter_error(df, function(d) dplyr::filter(d, g))
 })
 
 test_that("filter() reports the right dot index for a later non-logical condition", {
   skip_if_no_gpu()
   df <- f39_df()
-  pipe <- function(d) dplyr::filter(d, x > 1, x * 2)
-  got <- f39_expect_same_filter_error(df, pipe)
+  got <- f39_expect_same_filter_error(df, function(d) dplyr::filter(d, x > 1, x * 2))
   expect_match(conditionMessage(got$parent), "`..2`", fixed = TRUE)
-  f39_expect_same_filter_error(df, pipe, lazy = TRUE)
 })
 
 test_that("grouped filter() and .by with a non-logical condition match dplyr's error", {
@@ -130,8 +111,6 @@ test_that("grouped filter() and .by with a non-logical condition match dplyr's e
   df <- f39_df()
   f39_expect_same_filter_error(df, function(d) dplyr::filter(dplyr::group_by(d, g), x + 1))
   f39_expect_same_filter_error(df, function(d) dplyr::filter(d, x + 1, .by = g))
-  f39_expect_same_filter_error(df, function(d) dplyr::filter(dplyr::group_by(d, g), x + 1),
-                               lazy = TRUE)
 })
 
 test_that("filter() with an integer column expression and a numeric constant match dplyr", {
@@ -157,9 +136,7 @@ test_that("valid filter() calls are unaffected", {
   expect_same_as_dplyr(df, function(d) dplyr::filter(d, c(TRUE, FALSE, TRUE, FALSE)))
 })
 
-# ---------------------------------------------------------------------------
-# wrap_gpu_call(): only claim "device memory" for memory errors
-# ---------------------------------------------------------------------------
+# --- wrap_gpu_call(): only claim "device memory" for memory errors ---
 
 test_that("wrap_gpu_call() does not blame device memory for a non-memory error", {
   skip_if_no_gpu()

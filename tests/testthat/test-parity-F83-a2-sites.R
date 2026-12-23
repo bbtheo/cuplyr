@@ -1,9 +1,5 @@
-# F83 attempt 2, acceptance: the three single-site fixes.
-#  1. `%in%` whose set is not a literal runs in dplyr (it crashed the evaluator).
-#  2. xor() of a non-logical operand runs in dplyr (a raw cudf error or a bitwise
-#     result).
-#  3. A literal-only op that warns in a screened verb call goes to dplyr, which
-#     raises its own warning (ir_eval_pure_op() dropped it).
+# Three expression shapes that run in dplyr: `%in%` whose set is not a literal, xor() of
+# a non-logical operand, and a literal-only op that warns (dplyr raises the warning).
 
 f83a2_df <- function() {
   tibble::tibble(
@@ -13,16 +9,6 @@ f83a2_df <- function() {
     b = c(TRUE, FALSE, NA, TRUE, FALSE, TRUE),
     s = c("a", "b", "c", "a", NA, "b")
   )
-}
-
-f83a2_both <- function(df, p) {
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
-}
-
-f83a2_native <- function(df, p) {
-  withr::local_options(cuplyr.fallback = "error")
-  f83a2_both(df, p)
 }
 
 # --- 1. %in% ------------------------------------------------------------------
@@ -42,7 +28,7 @@ test_that("F83-a2: a number folded by a new name, left of %in% a column", {
     function(d) dplyr::filter(d, gamma(3) %in% x, .by = g)
   )
   for (p in pipes) {
-    f83a2_both(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -72,7 +58,7 @@ test_that("F83-a2: a column set in the shapes that crash on dev", {
     function(d) dplyr::mutate(d, v = s %in% i)
   )
   for (p in pipes) {
-    f83a2_both(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -92,7 +78,7 @@ test_that("F83-a2: a factor column on either side of a column set", {
     function(d) dplyr::filter(dplyr::group_by(d, g), f %in% h)
   )
   for (p in pipes) {
-    f83a2_both(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -110,22 +96,21 @@ test_that("F83-a2: a column set on NA and zero-row inputs", {
     function(d) dplyr::summarise(dplyr::group_by(d, g), v = sum(x %in% i))
   )
   for (p in pipes) {
-    f83a2_both(all_na, p)
-    f83a2_both(empty, p)
+    expect_dplyr_both(all_na, p)
+    expect_dplyr_both(empty, p)
   }
-  f83a2_both(df, function(d) dplyr::mutate(d, v = NA %in% i))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, v = NA %in% i))
 })
 
 test_that("F83-a2: a column set inside a longer pipeline", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "silent")
   df <- f83a2_df()
-  p <- function(d) {
+  expect_dplyr_both(df, function(d) {
     d <- dplyr::mutate(d, y = x + 1)
     d <- dplyr::filter(d, !(y %in% i))
     dplyr::arrange(dplyr::mutate(d, w = i * 2L), g, i)
-  }
-  f83a2_both(df, p)
+  })
 })
 
 test_that("F83-a2: a literal set stays native (guard)", {
@@ -144,10 +129,10 @@ test_that("F83-a2: a literal set stays native (guard)", {
     function(d) dplyr::mutate(dplyr::group_by(d, g), v = gamma(3) %in% c(2, 3))
   )
   for (p in pipes) {
-    f83a2_native(df, p)
+    expect_dplyr_native(df, p)
   }
   fdf <- tibble::tibble(f = factor(c("a", "b", NA, "a")))
-  f83a2_native(fdf, function(d) dplyr::mutate(d, v = f %in% c("a", "z")))
+  expect_dplyr_native(fdf, function(d) dplyr::mutate(d, v = f %in% c("a", "z")))
 })
 
 test_that("F83-a2: a column set records a reason for the fallback", {
@@ -166,12 +151,11 @@ test_that("F83-a2: xor() with a non-logical operand equals dplyr", {
   withr::local_options(cuplyr.fallback = "silent")
   df <- f83a2_df()
   pipes <- list(
-    # the review's crash
     function(d) dplyr::mutate(dplyr::group_by(d, g), v = xor(x > 0, sign(1))),
     function(d) dplyr::mutate(dplyr::group_by(d, g), v = xor(sign(0), x > 0)),
     function(d) dplyr::filter(dplyr::group_by(d, g), xor(x > 2, sign(1))),
     function(d) dplyr::mutate(d, v = xor(x > 0, sign(1)), .by = g),
-    # columns: bitwise on dev
+    # columns
     function(d) dplyr::mutate(d, v = xor(i, b)),
     function(d) dplyr::mutate(d, v = xor(b, i)),
     function(d) dplyr::mutate(d, v = xor(i, i)),
@@ -187,7 +171,7 @@ test_that("F83-a2: xor() with a non-logical operand equals dplyr", {
     function(d) dplyr::mutate(d, v = xor(i - i, b))
   )
   for (p in pipes) {
-    f83a2_both(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -200,8 +184,8 @@ test_that("F83-a2: xor() on NA and zero-row inputs", {
     function(d) dplyr::mutate(dplyr::group_by(d, g), v = xor(b, sign(1)))
   )
   for (p in pipes) {
-    f83a2_both(all_na, p)
-    f83a2_both(all_na[0L, ], p)
+    expect_dplyr_both(all_na, p)
+    expect_dplyr_both(all_na[0L, ], p)
   }
 })
 
@@ -232,7 +216,7 @@ test_that("F83-a2: xor() of logicals stays native (guard)", {
     function(d) dplyr::summarise(dplyr::group_by(d, g), v = sum(xor(x > 2, b), na.rm = TRUE))
   )
   for (p in pipes) {
-    f83a2_native(df, p)
+    expect_dplyr_native(df, p)
   }
 })
 
@@ -288,7 +272,7 @@ test_that("F83-a2: a clean fold into a registry op stays native (guard)", {
     function(d) dplyr::mutate(d, v = x * sqrt(4), .by = g)
   )
   for (p in pipes) {
-    f83a2_native(df, p)
+    expect_dplyr_native(df, p)
   }
 })
 

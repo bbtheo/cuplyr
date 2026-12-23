@@ -1,4 +1,4 @@
-# F12 acceptance tests: bind_rows()/bind_cols() contract (dplyr 1.2.1).
+# bind_rows()/bind_cols() contract (dplyr 1.2.1).
 # Splicing with !!!, zero-column inputs, the first input's grouping, vctrs
 # size rules in bind_cols(), and dplyr's error classes and calls.
 
@@ -16,8 +16,7 @@ f12_typed <- function() {
 }
 
 # A zero-column input of the same kind and height as `d` (a tibble for the
-# dplyr oracle, an eager or lazy tbl_gpu otherwise). select() of no columns
-# is not part of this feature, so the table is built directly.
+# dplyr oracle, an eager or lazy tbl_gpu otherwise).
 f12_zero_cols <- function(d) {
   if (!is_tbl_gpu(d)) {
     return(tibble::tibble(.rows = nrow(d)))
@@ -39,22 +38,16 @@ f12_expect_same_error <- function(gpu, cpu, class, same_message = TRUE) {
   invisible(g)
 }
 
-# ---------------------------------------------------------------------------
-# !!! splicing (gap A9): the generic must not force `!!!list` for dispatch
-# ---------------------------------------------------------------------------
+# --- !!! splicing: the generic must not force `!!!list` for dispatch ---
 
 test_that("bind_rows(!!!list) splices tables (eager and lazy)", {
   skip_if_no_gpu()
-  pipe <- function(d) bind_rows(!!!list(d, d))
-  expect_same_as_dplyr(f12_df(), pipe)
-  expect_same_as_dplyr_lazy(f12_df(), pipe)
+  expect_dplyr_both(f12_df(), function(d) bind_rows(!!!list(d, d)))
 })
 
 test_that("bind_rows(!!!named list, .id =) names the sources", {
   skip_if_no_gpu()
-  pipe <- function(d) bind_rows(!!!list(a = d, b = d), .id = "src")
-  expect_same_as_dplyr(f12_df(), pipe)
-  expect_same_as_dplyr_lazy(f12_df(), pipe)
+  expect_dplyr_both(f12_df(), function(d) bind_rows(!!!list(a = d, b = d), .id = "src"))
 })
 
 test_that("bind_rows(!!!list) with a tibble first still returns a tbl_gpu", {
@@ -68,10 +61,8 @@ test_that("bind_rows(!!!list) with a tibble first still returns a tbl_gpu", {
 test_that("bind_cols(!!!list) splices tables and vectors", {
   skip_if_no_gpu()
   pipe <- function(d) bind_cols(!!!list(d, tibble::tibble(z = c(1.5, 2.5, NA))))
-  expect_same_as_dplyr(f12_df(), pipe)
-  expect_same_as_dplyr_lazy(f12_df(), pipe)
-  pipe2 <- function(d) bind_cols(!!!list(d, w = 7:9))
-  expect_same_as_dplyr(f12_df(), pipe2)
+  expect_dplyr_both(f12_df(), pipe)
+  expect_same_as_dplyr(f12_df(), function(d) bind_cols(!!!list(d, w = 7:9)))
 })
 
 test_that("bind_rows(!!!list) of plain tibbles still goes to dplyr", {
@@ -80,84 +71,59 @@ test_that("bind_rows(!!!list) of plain tibbles still goes to dplyr", {
   expect_identical(out, dplyr::bind_rows(f12_df(), f12_df()))
 })
 
-# ---------------------------------------------------------------------------
-# Zero-column inputs in bind_rows(): their rows are NA-padded
-# ---------------------------------------------------------------------------
+# --- Zero-column inputs in bind_rows(): their rows are NA-padded ---
 
 test_that("bind_rows() pads a zero-column tibble's rows with NA", {
   skip_if_no_gpu()
   before <- function(d) bind_rows(tibble::tibble(.rows = 2), d)
   after <- function(d) bind_rows(d, tibble::tibble(.rows = 2))
-  expect_same_as_dplyr(f12_df(), before)
-  expect_same_as_dplyr_lazy(f12_df(), before)
-  expect_same_as_dplyr(f12_df(), after)
-  expect_same_as_dplyr_lazy(f12_df(), after)
+  expect_dplyr_both(f12_df(), before)
+  expect_dplyr_both(f12_df(), after)
 })
 
 test_that("bind_rows() pads a zero-column tbl_gpu's rows with NA", {
   skip_if_no_gpu()
-  pipe <- function(d) bind_rows(f12_zero_cols(d), d)
-  expect_same_as_dplyr(f12_df(), pipe)
-  expect_same_as_dplyr_lazy(f12_df(), pipe)
+  expect_dplyr_both(f12_df(), function(d) bind_rows(f12_zero_cols(d), d))
 })
 
 test_that("zero-column padding keeps factor levels, dates, logicals, doubles", {
   skip_if_no_gpu()
   pipe <- function(d) bind_rows(tibble::tibble(.rows = 1), d, tibble::tibble(.rows = 2))
-  expect_same_as_dplyr(f12_typed(), pipe)
-  expect_same_as_dplyr_lazy(f12_typed(), pipe)
+  expect_dplyr_both(f12_typed(), pipe)
 })
 
 test_that("zero-column inputs with .id", {
   skip_if_no_gpu()
   mixed <- function(d) bind_rows(a = tibble::tibble(.rows = 2), b = d, .id = "id")
-  expect_same_as_dplyr(f12_df(), mixed)
-  expect_same_as_dplyr_lazy(f12_df(), mixed)
-  only <- function(d) {
-    bind_rows(f12_zero_cols(d), tibble::tibble(.rows = 1),
-              .id = "id")
-  }
-  expect_same_as_dplyr(f12_df(), only)
-  expect_same_as_dplyr_lazy(f12_df(), only)
+  expect_dplyr_both(f12_df(), mixed)
+  expect_dplyr_both(f12_df(), function(d) {
+    bind_rows(f12_zero_cols(d), tibble::tibble(.rows = 1), .id = "id")
+  })
 })
 
 test_that("zero-column, zero-row inputs and empty tables", {
   skip_if_no_gpu()
-  pipe <- function(d) bind_rows(tibble::tibble(.rows = 0), d)
-  expect_same_as_dplyr(f12_df(), pipe)
-  pad_empty <- function(d) bind_rows(tibble::tibble(.rows = 2), d)
-  expect_same_as_dplyr(f12_df()[0, ], pad_empty)
-  expect_same_as_dplyr_lazy(f12_df()[0, ], pad_empty)
+  expect_same_as_dplyr(f12_df(), function(d) bind_rows(tibble::tibble(.rows = 0), d))
+  expect_dplyr_both(f12_df()[0, ], function(d) bind_rows(tibble::tibble(.rows = 2), d))
 })
 
-# ---------------------------------------------------------------------------
-# Grouping: the result keeps the FIRST input's groups (and .drop)
-# ---------------------------------------------------------------------------
+# --- Grouping: the result keeps the FIRST input's groups (and .drop) ---
 
 test_that("bind_rows() keeps the first input's groups", {
   skip_if_no_gpu()
-  pipe <- function(d) bind_rows(dplyr::group_by(d, y), d)
-  expect_same_as_dplyr(f12_df(), pipe)
-  expect_same_as_dplyr_lazy(f12_df(), pipe)
-  single <- function(d) bind_rows(dplyr::group_by(d, y))
-  expect_same_as_dplyr(f12_df(), single)
-  expect_same_as_dplyr_lazy(f12_df(), single)
-  in_list <- function(d) bind_rows(list(dplyr::group_by(d, y), d))
-  expect_same_as_dplyr(f12_df(), in_list)
+  expect_dplyr_both(f12_df(), function(d) bind_rows(dplyr::group_by(d, y), d))
+  expect_dplyr_both(f12_df(), function(d) bind_rows(dplyr::group_by(d, y)))
+  expect_same_as_dplyr(f12_df(), function(d) bind_rows(list(dplyr::group_by(d, y), d)))
 })
 
 test_that("bind_rows() is ungrouped when only a later input is grouped", {
   skip_if_no_gpu()
-  pipe <- function(d) bind_rows(d, dplyr::group_by(d, y))
-  expect_same_as_dplyr(f12_df(), pipe)
-  expect_same_as_dplyr_lazy(f12_df(), pipe)
+  expect_dplyr_both(f12_df(), function(d) bind_rows(d, dplyr::group_by(d, y)))
 })
 
 test_that("bind_rows() keeps groups with .id and with zero-column inputs", {
   skip_if_no_gpu()
-  with_id <- function(d) bind_rows(dplyr::group_by(d, y), d, .id = "src")
-  expect_same_as_dplyr(f12_df(), with_id)
-  expect_same_as_dplyr_lazy(f12_df(), with_id)
+  expect_dplyr_both(f12_df(), function(d) bind_rows(dplyr::group_by(d, y), d, .id = "src"))
   pad <- function(d) bind_rows(dplyr::group_by(d, x, y), tibble::tibble(.rows = 1))
   expect_same_as_dplyr(f12_df(), pad)
 })
@@ -165,9 +131,7 @@ test_that("bind_rows() keeps groups with .id and with zero-column inputs", {
 test_that("bind_rows() keeps a grouped tibble's groups when a tbl_gpu follows", {
   skip_if_no_gpu()
   gd <- dplyr::group_by(f12_df(), y)
-  pipe <- function(d) bind_rows(gd, d)
-  expect_same_as_dplyr(f12_df(), pipe)
-  expect_same_as_dplyr_lazy(f12_df(), pipe)
+  expect_dplyr_both(f12_df(), function(d) bind_rows(gd, d))
   out <- bind_rows(gd, tbl_gpu(f12_df()))
   expect_true(is_tbl_gpu(out))
 })
@@ -196,40 +160,27 @@ test_that("bind_rows() keeps .drop = FALSE of the first input", {
   expect_identical(dplyr::group_vars(out_lazy), c("e", "f", "g"))
 })
 
-# ---------------------------------------------------------------------------
-# bind_cols(): vctrs size rules (size-1 inputs recycle, others must match)
-# ---------------------------------------------------------------------------
+# --- bind_cols(): vctrs size rules (size-1 inputs recycle, others must match) ---
 
 test_that("bind_cols() recycles size-1 data frames and tables", {
   skip_if_no_gpu()
-  df1_after <- function(d) bind_cols(d, tibble::tibble(z = 1))
-  expect_same_as_dplyr(f12_df(), df1_after)
-  expect_same_as_dplyr_lazy(f12_df(), df1_after)
-  gpu1_first <- function(d) {
+  expect_dplyr_both(f12_df(), function(d) bind_cols(d, tibble::tibble(z = 1)))
+  expect_dplyr_both(f12_df(), function(d) {
     bind_cols(dplyr::select(dplyr::slice_head(d, n = 1), z = x), d)
-  }
-  expect_same_as_dplyr(f12_df(), gpu1_first)
-  expect_same_as_dplyr_lazy(f12_df(), gpu1_first)
-  typed1 <- function(d) bind_cols(dplyr::slice_head(d, n = 1), w = 1:4)
-  expect_same_as_dplyr(f12_typed(), typed1)
+  })
+  expect_same_as_dplyr(f12_typed(), function(d) bind_cols(dplyr::slice_head(d, n = 1), w = 1:4))
 })
 
 test_that("bind_cols() takes the size of a zero-column input", {
   skip_if_no_gpu()
-  tib0 <- function(d) bind_cols(tibble::tibble(.rows = 3), d)
-  expect_same_as_dplyr(f12_df(), tib0)
-  expect_same_as_dplyr_lazy(f12_df(), tib0)
-  gpu0 <- function(d) bind_cols(f12_zero_cols(d), d)
-  expect_same_as_dplyr(f12_df(), gpu0)
-  vec0 <- function(d) bind_cols(f12_zero_cols(d), z = 4:6)
-  expect_same_as_dplyr(f12_df(), vec0)
+  expect_dplyr_both(f12_df(), function(d) bind_cols(tibble::tibble(.rows = 3), d))
+  expect_same_as_dplyr(f12_df(), function(d) bind_cols(f12_zero_cols(d), d))
+  expect_same_as_dplyr(f12_df(), function(d) bind_cols(f12_zero_cols(d), z = 4:6))
 })
 
 test_that("bind_cols() recycles a length-1 vector to zero rows", {
   skip_if_no_gpu()
-  pipe <- function(d) bind_cols(d, z = 1)
-  expect_same_as_dplyr(f12_df()[0, ], pipe)
-  expect_same_as_dplyr_lazy(f12_df()[0, ], pipe)
+  expect_dplyr_both(f12_df()[0, ], function(d) bind_cols(d, z = 1))
 })
 
 test_that("bind_cols() size mismatches raise vctrs' error", {
@@ -281,9 +232,7 @@ test_that("bind_cols() size check uses a lazy table's post-op row count", {
   expect_identical(collect(out), dplyr::bind_cols(cpu, tibble::tibble(z = 1:2)))
 })
 
-# ---------------------------------------------------------------------------
-# Errors: dplyr's classes, and the user's call (not an internal helper)
-# ---------------------------------------------------------------------------
+# --- Errors: dplyr's classes, and the user's call (not an internal helper) ---
 
 test_that("bind_rows(.id = 5) errors like dplyr, citing bind_rows()", {
   skip_if_no_gpu()

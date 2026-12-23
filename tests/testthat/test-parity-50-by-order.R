@@ -28,33 +28,25 @@ by50_df <- function(n = 240L, seed = 50L) {
   )
 }
 
-expect_by_parity <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
-# -----------------------------------------------------------------------------
-# Group order and key types
-# -----------------------------------------------------------------------------
+# --- Group order and key types ---
 
 test_that("summarise(.by) keeps first-appearance order for every key type", {
   skip_if_no_gpu()
   df <- by50_df()
   for (key in c("g", "k", "d", "f", "dt", "ts", "b")) {
-    pipeline <- function(d) {
+    expect_dplyr_both(df, function(d) {
       dplyr::summarise(d, n = dplyr::n(), s = sum(y), m = mean(x, na.rm = TRUE),
                        .by = dplyr::all_of(key))
-    }
-    expect_by_parity(df, pipeline)
+    })
   }
 })
 
 test_that("summarise(.by) with several key columns keeps first-appearance order", {
   skip_if_no_gpu()
   df <- by50_df()
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), w = sum(w), .by = c(g, b)))
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(f, k, d)))
-  expect_by_parity(df, function(d) dplyr::summarise(d, m = max(w), .by = dplyr::starts_with("d")))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), w = sum(w), .by = c(g, b)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(f, k, d)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, m = max(w), .by = dplyr::starts_with("d")))
 })
 
 test_that("summarise(.by) puts NA, NaN and the first -0/0 group where they first appear", {
@@ -64,12 +56,12 @@ test_that("summarise(.by) puts NA, NaN and the first -0/0 group where they first
     s = c("q", NA, "q", "a", NA, "z", "a", "q", NA),
     x = 1:9
   )
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = d))
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = s))
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(s, d)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = d))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = s))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(s, d)))
   # NaN payloads and signs are one group (dplyr: vctrs), as are -0 and 0
   df2 <- data.frame(d = c(NaN, -NaN, 1, NA, -0, 0, Inf, -NaN, -Inf), x = 1:9)
-  expect_by_parity(df2, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = d))
+  expect_dplyr_both(df2, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = d))
 })
 
 test_that("summarise(.by) on a factor follows first appearance, not level order", {
@@ -78,7 +70,7 @@ test_that("summarise(.by) on a factor follows first appearance, not level order"
     f = factor(c("b", "a", "b", NA, "c", "a"), levels = c("c", "b", "a", "z")),
     x = c(1, 2, 3, 4, 5, 6)
   )
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = f))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = f))
 })
 
 test_that("summarise(.by) matches dplyr on many shuffled groups", {
@@ -91,8 +83,8 @@ test_that("summarise(.by) matches dplyr on many shuffled groups", {
     x = rnorm(n),
     y = sample.int(100L, n, replace = TRUE)
   )
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = k))
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(y), .by = c(s, k)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = k))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(y), .by = c(s, k)))
 })
 
 test_that("summarise(.by) finds groups that first appear late", {
@@ -107,25 +99,23 @@ test_that("summarise(.by) finds groups that first appear late", {
   # one group only in the last row, one only in the middle
   df$g[n] <- "last"
   df$k[n %/% 2L] <- 999L
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = g))
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(k, g)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = g))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(k, g)))
   # input sorted by the key: every group starts after the previous one ends
   srt <- df[order(df$k, df$g), ]
-  expect_by_parity(srt, function(d) dplyr::summarise(d, n = dplyr::n(), m = max(x), .by = k))
+  expect_dplyr_both(srt, function(d) dplyr::summarise(d, n = dplyr::n(), m = max(x), .by = k))
   # every row its own group
   uniq <- data.frame(k = sample.int(n), x = runif(n))
-  expect_by_parity(uniq, function(d) dplyr::summarise(d, m = sum(x), .by = k))
+  expect_dplyr_both(uniq, function(d) dplyr::summarise(d, m = sum(x), .by = k))
 })
 
-# -----------------------------------------------------------------------------
-# Reducers, across(), n(), key redefinition, CPU fallback
-# -----------------------------------------------------------------------------
+# --- Reducers, across(), n(), key redefinition, CPU fallback ---
 
 test_that("summarise(.by) with the GPU reducers keeps first-appearance order", {
   skip_if_no_gpu()
   df <- by50_df()
   df$x2 <- ifelse(is.na(df$x), 0, df$x)
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(
       d,
       n = dplyr::n(),
@@ -143,19 +133,19 @@ test_that("summarise(.by) with integer min()/max()/sum() keeps first-appearance 
   skip_if_no_gpu()
   df <- by50_df()
   # (an INT32 min()/max(), and a lazy INT32 sum(), run at the verb: F07/F80)
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(d, lo = min(y), hi = max(y), s = sum(y), .by = k)
   })
-  expect_by_parity(df, function(d) dplyr::summarise(d, s = sum(y), .by = c(f, b)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, s = sum(y), .by = c(f, b)))
 })
 
 test_that("summarise(.by) with across() keeps first-appearance order", {
   skip_if_no_gpu()
   df <- by50_df()
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(d, dplyr::across(c(w, y), list(mean = mean, sd = sd)), .by = g)
   })
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(d, dplyr::across(c(x, w), ~ sum(.x, na.rm = TRUE)), n = dplyr::n(), .by = c(dt, b))
   })
 })
@@ -163,14 +153,14 @@ test_that("summarise(.by) with across() keeps first-appearance order", {
 test_that("summarise(.by) with n() only, expressions and a redefined key", {
   skip_if_no_gpu()
   df <- by50_df()
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = f))
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = f))
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(d, pos = sum(w > 0.5), m = mean(w * 2), .by = g)
   })
   # an aggregate named like the key replaces it
-  expect_by_parity(df, function(d) dplyr::summarise(d, g = dplyr::n(), m = mean(w), .by = g))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, g = dplyr::n(), m = mean(w), .by = g))
   # zero dots: the distinct keys, first appearance
-  expect_by_parity(df, function(d) dplyr::summarise(d, .by = c(g, k)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, .by = c(g, k)))
 })
 
 test_that("summarise(.by) with reducers that run in dplyr keeps dplyr's order", {
@@ -179,26 +169,24 @@ test_that("summarise(.by) with reducers that run in dplyr keeps dplyr's order", 
   pipeline <- function(d) {
     dplyr::summarise(d, r = stats::cor(w, y), rng = max(w) - min(w), n = dplyr::n(), .by = g)
   }
-  suppressMessages(expect_by_parity(df, pipeline))
+  suppressMessages(expect_dplyr_both(df, pipeline))
 })
 
-# -----------------------------------------------------------------------------
-# Zero rows, lazy pipelines, result grouping
-# -----------------------------------------------------------------------------
+# --- Zero rows, lazy pipelines, result grouping ---
 
 test_that("summarise(.by) on zero rows returns a typed zero-row result", {
   skip_if_no_gpu()
   df <- by50_df()[0, ]
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(d, n = dplyr::n(), m = mean(w), s = sum(y), .by = g)
   })
-  expect_by_parity(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(f, dt)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(f, dt)))
 })
 
 test_that("summarise(.by) after pending steps and before later verbs keeps the order", {
   skip_if_no_gpu()
   df <- by50_df()
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |>
       dplyr::filter(w > 0.2) |>
       dplyr::mutate(z = w * 10) |>
@@ -207,14 +195,14 @@ test_that("summarise(.by) after pending steps and before later verbs keeps the o
       dplyr::filter(n > 1L)
   })
   # arrange() is stable: ties keep the first-appearance order
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |>
       dplyr::summarise(n = dplyr::n(), .by = k) |>
       dplyr::mutate(big = n > 40L) |>
       dplyr::arrange(big)
   })
   # head() of the summary
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::summarise(m = mean(w), .by = d) |> head(3)
   })
 })
@@ -253,23 +241,21 @@ test_that("summarise(.by) errors like dplyr", {
   }
 })
 
-# -----------------------------------------------------------------------------
-# Ungrouped row_number()
-# -----------------------------------------------------------------------------
+# --- Ungrouped row_number() ---
 
 test_that("ungrouped row_number() matches dplyr, alone and next to other window calls", {
   skip_if_no_gpu()
   df <- by50_df()
-  expect_by_parity(df, function(d) dplyr::mutate(d, r = dplyr::row_number()))
-  expect_by_parity(df, function(d) dplyr::mutate(d, r = dplyr::row_number(), r2 = dplyr::row_number() * 2L))
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::row_number()))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::row_number(), r2 = dplyr::row_number() * 2L))
+  expect_dplyr_both(df, function(d) {
     dplyr::mutate(d, r = dplyr::row_number(), cs = cumsum(y), l = dplyr::lag(w), m = mean(w))
   })
-  expect_by_parity(df, function(d) dplyr::transmute(d, g, r = dplyr::row_number()))
+  expect_dplyr_both(df, function(d) dplyr::transmute(d, g, r = dplyr::row_number()))
   # ranked and grouped forms are unchanged
-  expect_by_parity(df, function(d) dplyr::mutate(d, r = dplyr::row_number(w), q = dplyr::row_number()))
-  expect_by_parity(df, function(d) dplyr::mutate(d, r = dplyr::row_number(), .by = g))
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::row_number(w), q = dplyr::row_number()))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::row_number(), .by = g))
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(b) |> dplyr::mutate(r = dplyr::row_number()) |> dplyr::ungroup()
   })
 })
@@ -277,12 +263,12 @@ test_that("ungrouped row_number() matches dplyr, alone and next to other window 
 test_that("ungrouped row_number() numbers the rows that reach it", {
   skip_if_no_gpu()
   df <- by50_df()
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::filter(y > 20L) |> dplyr::mutate(r = dplyr::row_number()) |> dplyr::filter(r %% 3L == 0L)
   })
-  expect_by_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::arrange(w) |> dplyr::mutate(r = dplyr::row_number()) |> dplyr::select(r, w)
   })
-  expect_by_parity(df[0, ], function(d) dplyr::mutate(d, r = dplyr::row_number()))
-  expect_by_parity(df[1, ], function(d) dplyr::mutate(d, r = dplyr::row_number()))
+  expect_dplyr_both(df[0, ], function(d) dplyr::mutate(d, r = dplyr::row_number()))
+  expect_dplyr_both(df[1, ], function(d) dplyr::mutate(d, r = dplyr::row_number()))
 })

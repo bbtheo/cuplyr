@@ -1,66 +1,44 @@
-# F65: the async memory resource (cudaMallocAsync) is the default, and it gives
-# memory back to the device.
+# The async memory resource (cudaMallocAsync) is the default, and it gives memory back
+# to the device.
 #
-# Contract (scratchpad/parity/features/F65.md, Design):
-# - With nothing set, the resource is "async". "pool" and the off switch
-#   ("cuda") still work; option > env var. An unknown kind warns, naming the
-#   option or env var it came from, and falls back to async. A zero-length
-#   cuplyr.memory_pool option counts as unset instead of breaking the load.
-# - Design revision 1 (after round 1): cuplyr.pool_initial only primes the
-#   pool (both kinds). By default the async pool keeps freed memory cached like
-#   the pool does (no automatic release, so it is as fast as the pool), and
-#   gpu_gc() gives back all unused memory it holds. An opt-in
-#   cuplyr.release_threshold / CUPLYR_RELEASE_THRESHOLD (bytes) sets CUDA's
-#   release threshold: while the async pool's whole reservation is above it,
-#   unused memory goes back at the next synchronisation (0 = keep nothing).
-#   gpu_gc() reports what went back as `released_bytes` (0 under "pool", which
-#   keeps its pages; NA under "cuda"), next to the allocator-level
-#   `freed_bytes`. cuplyr.memory_resource = "cuda"/"none" means no resource.
-# - gpu_memory_state(), gpu_allocatable_bytes(), gpu_alloc_tracking() and the
-#   OOM retry (cuplyr_error_gpu_oom) stay meaningful under async.
-# - vignettes/memory.Rmd documents the resources; ?gpu_memory_state links it;
-#   NEWS says the default changed and how to get the pool back.
+# - With nothing set the resource is "async"; "pool" and the off switch ("cuda") are
+#   the alternatives. The option wins over the environment variable.
+# - cuplyr.pool_initial only primes the pool (both kinds). The async pool keeps freed
+#   memory cached until gpu_gc() gives it back.
+# - cuplyr.release_threshold / CUPLYR_RELEASE_THRESHOLD (bytes) sets CUDA's release
+#   threshold: while the async pool's whole reservation is above it, unused memory goes
+#   back at the next synchronisation (0 = keep nothing).
+# - gpu_gc() reports what went back as `released_bytes` (0 under "pool", which keeps
+#   its pages; NA under "cuda"), next to the allocator-level `freed_bytes`.
 #
-# Anything that depends on the process's resource runs in a callr child that
-# loads this worktree (pkgload::load_all(compile = FALSE)) with the three
-# switches set explicitly ("" = unset), so it depends neither on the test
-# process's own resource nor on the caller's environment.
+# What depends on the process's resource runs in a child that loads this worktree with
+# the switches set explicitly ("" = unset), so it depends neither on the test process's
+# own resource nor on the caller's environment.
 
 f65_root <- function() {
   normalizePath(testthat::test_path("..", ".."), mustWork = TRUE)
 }
 
+# (`initial` and `threshold` in bytes)
 f65_env <- function(pool = "", kind = "", initial = "", threshold = "") {
   c(CUPLYR_MEMORY_POOL = pool, CUPLYR_MEMORY_RESOURCE = kind,
-    CUPLYR_POOL_INITIAL = initial, CUPLYR_RELEASE_THRESHOLD = threshold)
+    CUPLYR_POOL_INITIAL = format(initial, scientific = FALSE),
+    CUPLYR_RELEASE_THRESHOLD = format(threshold, scientific = FALSE))
 }
 
-# Clear every switch in the test process (options and env vars).
-f65_local_clean <- function(env = parent.frame()) {
-  withr::local_options(cuplyr.memory_resource = NULL, cuplyr.memory_pool = NULL,
-                       cuplyr.pool_initial = NULL, cuplyr.release_threshold = NULL,
-                       .local_envir = env)
-  withr::local_envvar(CUPLYR_MEMORY_RESOURCE = NA, CUPLYR_MEMORY_POOL = NA,
-                      CUPLYR_POOL_INITIAL = NA, CUPLYR_RELEASE_THRESHOLD = NA,
-                      .local_envir = env)
+# memory_resource_config() with the options `opts` and environment variables `env` set.
+f65_config <- function(env = character(), opts = list()) {
+  withr::local_envvar(env)
+  withr::local_options(opts)
+  memory_resource_config()
 }
-
 
 # Run `fn()` in a fresh R process that loads this worktree with env `env` and
-# options `opts`. `fn` is an argument of the child's function, so its defining
-# environment travels only as a serialized copy: it uses package functions and
-# gpu_own_device_used_bytes() / gpu_own_delta() (gpu_child_r() puts them in the
-# child's global environment); the load's warnings are in `.f65_load_warnings`
-# in the child's global environment.
-#
-# The child needs device memory of its own (a CUDA context, its resource), but
-# this test process caches what earlier tests freed: under async (or a pool)
-# that can be nearly the whole card after a test that ran out of memory, and
-# then the child can't even create its context (merge gate 2026-10-23: the
-# child reported total memory 0 and resource "cuda"). So gpu_child_r() hands
-# the cache back first (once, in gpu_child_r(), which trims an async resource
-# and records the free bytes it saw). What the child saw is kept for f65_info(),
-# so a failing expectation explains itself.
+# options `opts`. `fn` reaches the child as a serialized copy: it can use package
+# functions, gpu_own_device_used_bytes() and gpu_own_delta(), and the load's warnings,
+# in `.f65_load_warnings`. gpu_child_r() first hands back the device memory this process
+# caches: without it the child may be unable to create even its CUDA context. What the
+# child saw is kept for f65_info(), so a failing expectation explains itself.
 f65_state <- new.env(parent = emptyenv())
 
 f65_child <- function(fn, env = f65_env(), opts = list()) {
@@ -98,11 +76,9 @@ f65_info <- function() {
           if (length(d$warnings)) paste(d$warnings, collapse = " | ") else "none")
 }
 
-# The children allocate from the device, not from this process's memory
-# resource: memory this process's resource holds (it caches what earlier tests
-# freed) counts in gpu_allocatable_bytes() here but is not available to a
-# child. So give it back first (gpu_gc() trims an async resource; a pool can't
-# shrink) and check the device's free memory.
+# A child allocates from the device, so what this process's resource caches is not
+# available to it, although gpu_allocatable_bytes() counts it here. Give it back first
+# (a pool can't shrink) and check the device's free memory.
 f65_skip_unless_device_free <- function(bytes) {
   skip_if_no_gpu()
   gpu_gc(aggressive = FALSE)
@@ -112,12 +88,7 @@ f65_skip_unless_device_free <- function(bytes) {
   }
 }
 
-f65_mib <- 2^20
-f65_tol <- 64 * f65_mib
-
-# ---------------------------------------------------------------------------
-# Choosing the resource
-# ---------------------------------------------------------------------------
+# --- choosing the resource ---
 
 test_that("with nothing set the async resource is installed", {
   skip_if_no_gpu()
@@ -135,62 +106,46 @@ test_that("with nothing set the async resource is installed", {
 })
 
 test_that("memory_resource_config() defaults to async and keeps option > env", {
-  f65_local_clean()
+  local_memory_switches_unset()
   expect_identical(memory_resource_config()$kind, "async")
   expect_true(memory_resource_config()$enabled)
 
-  withr::with_envvar(c(CUPLYR_MEMORY_RESOURCE = ""), {
-    expect_no_warning(cfg <- memory_resource_config())
-    expect_identical(cfg$kind, "async")
-  })
-  withr::with_envvar(c(CUPLYR_MEMORY_RESOURCE = "pool"),
-                     expect_identical(memory_resource_config()$kind, "pool"))
-  withr::with_envvar(c(CUPLYR_MEMORY_RESOURCE = " Pool "),
-                     expect_identical(memory_resource_config()$kind, "pool"))
-  withr::with_envvar(c(CUPLYR_MEMORY_RESOURCE = "ASYNC"),
-                     expect_identical(memory_resource_config()$kind, "async"))
-  withr::with_options(list(cuplyr.memory_resource = "pool"),
-                      expect_identical(memory_resource_config()$kind, "pool"))
+  expect_no_warning(cfg <- f65_config(c(CUPLYR_MEMORY_RESOURCE = "")))
+  expect_identical(cfg$kind, "async")
+  expect_identical(f65_config(c(CUPLYR_MEMORY_RESOURCE = "pool"))$kind, "pool")
+  expect_identical(f65_config(c(CUPLYR_MEMORY_RESOURCE = " Pool "))$kind, "pool")
+  expect_identical(f65_config(c(CUPLYR_MEMORY_RESOURCE = "ASYNC"))$kind, "async")
+  expect_identical(f65_config(opts = list(cuplyr.memory_resource = "pool"))$kind, "pool")
   # The option wins over the env var, both ways.
-  withr::with_envvar(c(CUPLYR_MEMORY_RESOURCE = "async"),
-    withr::with_options(list(cuplyr.memory_resource = "pool"),
-                        expect_identical(memory_resource_config()$kind, "pool")))
-  withr::with_envvar(c(CUPLYR_MEMORY_RESOURCE = "pool"),
-    withr::with_options(list(cuplyr.memory_resource = "async"),
-                        expect_identical(memory_resource_config()$kind, "async")))
+  expect_identical(f65_config(c(CUPLYR_MEMORY_RESOURCE = "async"),
+                              list(cuplyr.memory_resource = "pool"))$kind, "pool")
+  expect_identical(f65_config(c(CUPLYR_MEMORY_RESOURCE = "pool"),
+                              list(cuplyr.memory_resource = "async"))$kind, "async")
 })
 
 test_that("an unknown resource kind warns, names its source, and means async", {
-  f65_local_clean()
+  local_memory_switches_unset()
 
-  withr::with_options(list(cuplyr.memory_resource = "bogus"), {
-    expect_warning(cfg <- memory_resource_config(), "cuplyr.memory_resource")
-    expect_identical(cfg$kind, "async")
-  })
-  withr::with_options(list(cuplyr.memory_resource = "bogus2"),
-    expect_warning(memory_resource_config(), "bogus2"))
+  expect_warning(cfg <- f65_config(opts = list(cuplyr.memory_resource = "bogus")),
+                 "cuplyr.memory_resource")
+  expect_identical(cfg$kind, "async")
+  expect_warning(f65_config(opts = list(cuplyr.memory_resource = "bogus2")), "bogus2")
 
-  withr::with_envvar(c(CUPLYR_MEMORY_RESOURCE = "managed"), {
-    expect_warning(cfg <- memory_resource_config(), "CUPLYR_MEMORY_RESOURCE")
-    expect_identical(cfg$kind, "async")
-  })
+  expect_warning(cfg <- f65_config(c(CUPLYR_MEMORY_RESOURCE = "managed")),
+                 "CUPLYR_MEMORY_RESOURCE")
+  expect_identical(cfg$kind, "async")
   # The warning quotes the value as the user typed it.
-  withr::with_options(list(cuplyr.memory_resource = "Managed"),
-    expect_warning(memory_resource_config(), "Managed", fixed = TRUE))
+  expect_warning(f65_config(opts = list(cuplyr.memory_resource = "Managed")), "Managed",
+                 fixed = TRUE)
 })
 
 test_that("cuplyr.memory_resource = \"cuda\" or \"none\" means no resource, without a warning", {
-  f65_local_clean()
-  withr::with_options(list(cuplyr.memory_resource = "cuda"), {
-    expect_no_warning(cfg <- memory_resource_config())
-    expect_false(cfg$enabled)
-  })
-  withr::with_envvar(c(CUPLYR_MEMORY_RESOURCE = "none"), {
-    expect_no_warning(cfg <- memory_resource_config())
-    expect_false(cfg$enabled)
-  })
-  withr::with_envvar(c(CUPLYR_MEMORY_RESOURCE = "CUDA"),
-                     expect_false(memory_resource_config()$enabled))
+  local_memory_switches_unset()
+  expect_no_warning(cfg <- f65_config(opts = list(cuplyr.memory_resource = "cuda")))
+  expect_false(cfg$enabled)
+  expect_no_warning(cfg <- f65_config(c(CUPLYR_MEMORY_RESOURCE = "none")))
+  expect_false(cfg$enabled)
+  expect_false(f65_config(c(CUPLYR_MEMORY_RESOURCE = "CUDA"))$enabled)
 
   skip_if_no_gpu()
   out <- f65_child(function() gpu_memory_state()$resource, env = f65_env(kind = "cuda"))
@@ -198,33 +153,26 @@ test_that("cuplyr.memory_resource = \"cuda\" or \"none\" means no resource, with
 })
 
 test_that("cuplyr.release_threshold: unset by default, option > env, bad values warn", {
-  f65_local_clean()
+  local_memory_switches_unset()
   cfg <- memory_resource_config()
   expect_true(is.na(cfg$release_threshold))
   # pool_initial is not the threshold.
-  withr::with_options(list(cuplyr.pool_initial = 2^28),
-                      expect_true(is.na(memory_resource_config()$release_threshold)))
+  threshold <- function(...) f65_config(...)$release_threshold
+  expect_true(is.na(threshold(opts = list(cuplyr.pool_initial = 2^28))))
 
-  withr::with_envvar(c(CUPLYR_RELEASE_THRESHOLD = ""),
-                     expect_true(is.na(memory_resource_config()$release_threshold)))
-  withr::with_envvar(c(CUPLYR_RELEASE_THRESHOLD = "0"),
-                     expect_identical(memory_resource_config()$release_threshold, 0))
-  withr::with_envvar(c(CUPLYR_RELEASE_THRESHOLD = "268435456"),
-                     expect_identical(memory_resource_config()$release_threshold, 268435456))
-  withr::with_options(list(cuplyr.release_threshold = 1e9),
-                      expect_identical(memory_resource_config()$release_threshold, 1e9))
-  withr::with_envvar(c(CUPLYR_RELEASE_THRESHOLD = "0"),
-    withr::with_options(list(cuplyr.release_threshold = 1e9),
-                        expect_identical(memory_resource_config()$release_threshold, 1e9)))
+  expect_true(is.na(threshold(c(CUPLYR_RELEASE_THRESHOLD = ""))))
+  expect_identical(threshold(c(CUPLYR_RELEASE_THRESHOLD = "0")), 0)
+  expect_identical(threshold(c(CUPLYR_RELEASE_THRESHOLD = "268435456")), 268435456)
+  expect_identical(threshold(opts = list(cuplyr.release_threshold = 1e9)), 1e9)
+  expect_identical(threshold(c(CUPLYR_RELEASE_THRESHOLD = "0"),
+                             list(cuplyr.release_threshold = 1e9)), 1e9)
 
-  withr::with_options(list(cuplyr.release_threshold = "1GB"), {
-    expect_warning(cfg <- memory_resource_config(), "cuplyr.release_threshold", fixed = TRUE)
-    expect_true(is.na(cfg$release_threshold))
-  })
-  withr::with_envvar(c(CUPLYR_RELEASE_THRESHOLD = "-5"), {
-    expect_warning(cfg <- memory_resource_config(), "CUPLYR_RELEASE_THRESHOLD", fixed = TRUE)
-    expect_true(is.na(cfg$release_threshold))
-  })
+  expect_warning(bytes <- threshold(opts = list(cuplyr.release_threshold = "1GB")),
+                 "cuplyr.release_threshold", fixed = TRUE)
+  expect_true(is.na(bytes))
+  expect_warning(bytes <- threshold(c(CUPLYR_RELEASE_THRESHOLD = "-5")),
+                 "CUPLYR_RELEASE_THRESHOLD", fixed = TRUE)
+  expect_true(is.na(bytes))
 })
 
 test_that("an unknown kind at load warns and installs async", {
@@ -252,20 +200,15 @@ test_that("an unknown kind at load warns and installs async", {
 })
 
 test_that("a zero-length or NA cuplyr.memory_pool option counts as unset", {
-  f65_local_clean()
-  withr::with_options(list(cuplyr.memory_pool = logical(0)), {
-    expect_no_error(cfg <- memory_resource_config())
-    expect_true(cfg$enabled)
-    expect_identical(cfg$kind, "async")
-  })
-  withr::with_options(list(cuplyr.memory_pool = character(0)),
-                      expect_true(memory_resource_config()$enabled))
-  withr::with_options(list(cuplyr.memory_pool = NA),
-                      expect_true(memory_resource_config()$enabled))
+  local_memory_switches_unset()
+  expect_no_error(cfg <- f65_config(opts = list(cuplyr.memory_pool = logical(0))))
+  expect_true(cfg$enabled)
+  expect_identical(cfg$kind, "async")
+  expect_true(f65_config(opts = list(cuplyr.memory_pool = character(0)))$enabled)
+  expect_true(f65_config(opts = list(cuplyr.memory_pool = NA))$enabled)
   # Unset means the env var decides.
-  withr::with_envvar(c(CUPLYR_MEMORY_POOL = "0"),
-    withr::with_options(list(cuplyr.memory_pool = logical(0)),
-                        expect_false(memory_resource_config()$enabled)))
+  expect_false(f65_config(c(CUPLYR_MEMORY_POOL = "0"),
+                          list(cuplyr.memory_pool = logical(0)))$enabled)
 
   skip_if_no_gpu()
   out <- f65_child(function() gpu_memory_state()$resource,
@@ -290,9 +233,7 @@ test_that("the pool and the off switch are still available", {
   expect_true(is.na(off$released))
 })
 
-# ---------------------------------------------------------------------------
-# Async gives memory back
-# ---------------------------------------------------------------------------
+# --- async gives memory back ---
 
 test_that("under async, a dropped 1 GB table goes back to the device after gpu_gc()", {
   f65_skip_unless_device_free(3e9)
@@ -386,7 +327,7 @@ test_that("with cuplyr.release_threshold set, async gives memory back at the nex
     own2 <- gpu_own_device_used_bytes()
     list(resource = s0$resource, up = gpu_own_delta(own0, own1),
          back = gpu_own_delta(own0, own2), pool1 = s1$pool_bytes, pool2 = s2$pool_bytes)
-  }, env = f65_env(threshold = format(256 * 2^20, scientific = FALSE)))
+  }, env = f65_env(threshold = 256 * 2^20))
   expect_identical(out$resource, "async", info = f65_info())
   # The table came from the device: this process's own device memory, which
   # other GPU users don't move.
@@ -407,7 +348,7 @@ test_that("with cuplyr.release_threshold set, async gives memory back at the nex
     gpu_sync()
     s <- gpu_memory_state()
     list(cached = s$pool_bytes - s$pool_used_bytes, n = nrow(big))
-  }, env = f65_env(threshold = format(256 * 2^20, scientific = FALSE)))
+  }, env = f65_env(threshold = 256 * 2^20))
   expect_lte(held$cached, 64 * 2^20)
 })
 
@@ -423,7 +364,7 @@ test_that("cuplyr.pool_initial primes the async pool and is not a release thresh
     gpu_sync()
     s1 <- gpu_memory_state()
     list(resource = s0$resource, pool0 = s0$pool_bytes, pool1 = s1$pool_bytes)
-  }, env = f65_env(initial = format(512 * 2^20, scientific = FALSE)))
+  }, env = f65_env(initial = 512 * 2^20))
   expect_identical(out$resource, "async", info = f65_info())
   expect_gte(out$pool0, 512 * 2^20)
   # The dropped 1 GB stays cached: 512 MiB is not a threshold.
@@ -474,7 +415,7 @@ test_that("under pool, gpu_gc() frees at the allocator but the pool keeps its pa
     list(resource = s1$resource, own_moved = gpu_own_delta(own1, own2),
          pool1 = s1$pool_bytes, pool2 = s2$pool_bytes,
          freed = res$freed_bytes, released = res$released_bytes, msgs = msgs)
-  }, env = f65_env(kind = "pool", initial = format(256 * 2^20, scientific = FALSE)))
+  }, env = f65_env(kind = "pool", initial = 256 * 2^20))
   expect_identical(out$resource, "pool", info = f65_info())
   expect_gte(out$pool1, 1e9)
   expect_identical(out$pool2, out$pool1)
@@ -486,9 +427,7 @@ test_that("under pool, gpu_gc() frees at the allocator but the pool keeps its pa
               info = paste(out$msgs, collapse = " | "))
 })
 
-# ---------------------------------------------------------------------------
-# State readings, tracking and OOM under async
-# ---------------------------------------------------------------------------
+# --- state readings, tracking and OOM under async ---
 
 test_that("state readings, allocation tracking and gpu_gc() are meaningful under async", {
   skip_if_no_gpu()
@@ -522,7 +461,7 @@ test_that("state readings, allocation tracking and gpu_gc() are meaningful under
   # Allocatable = device free + the async pool's unused reservation.
   expect_equal(out$a0, s0$free_bytes + max(s0$pool_bytes - s0$pool_used_bytes, 0))
   expect_gte(out$a0, s0$free_bytes)
-  # F56 tracking counts what the window allocated and still holds.
+  # Tracking counts what the window allocated and still holds.
   expect_true(is.numeric(out$tracked), info = paste(out$tracked))
   expect_gte(out$tracked[[1]], 8e6)
   expect_gte(out$tracked[[2]], 8e6)
@@ -563,10 +502,6 @@ test_that("an injected OOM under async is retried once and succeeds", {
   expect_identical(out$y, (1:20) * 2L)
 })
 
-# ---------------------------------------------------------------------------
-# Round 3 additions (round-2 review N3, N5, N7)
-# ---------------------------------------------------------------------------
-
 test_that("the async pool's release threshold is the device total by default and the configured value otherwise", {
   skip_if_no_gpu()
   thr <- function() list(resource = gpu_memory_state()$resource,
@@ -577,7 +512,7 @@ test_that("the async pool's release threshold is the device total by default and
   # No automatic release: the threshold is the whole card (RMM's default).
   expect_gte(def$thr, 0.9 * def$total)
 
-  set <- f65_child(thr, env = f65_env(threshold = format(256 * 2^20, scientific = FALSE)))
+  set <- f65_child(thr, env = f65_env(threshold = 256 * 2^20))
   expect_identical(set$thr, 256 * 2^20)
   zero <- f65_child(thr, opts = list(cuplyr.release_threshold = 0))
   expect_identical(zero$thr, 0)
@@ -602,7 +537,7 @@ test_that("under pool, cuplyr.release_threshold is ignored: the pool keeps its p
     s <- gpu_memory_state()
     list(resource = s$resource, pool = s$pool_bytes)
   }, env = f65_env(kind = "pool", threshold = "0",
-                   initial = format(256 * 2^20, scientific = FALSE)))
+                   initial = 256 * 2^20))
   expect_identical(out$resource, "pool", info = f65_info())
   expect_gte(out$pool, 1e9)
 })
@@ -664,24 +599,17 @@ test_that("a reload that reuses the existing resource does not validate the swit
 })
 
 test_that("an NA or empty cuplyr.release_threshold option counts as unset", {
-  f65_local_clean()
-  withr::with_options(list(cuplyr.release_threshold = NA), {
-    expect_no_warning(cfg <- memory_resource_config())
+  local_memory_switches_unset()
+  for (blank in list(NA, "")) {
+    expect_no_warning(cfg <- f65_config(opts = list(cuplyr.release_threshold = blank)))
     expect_true(is.na(cfg$release_threshold))
-  })
-  withr::with_options(list(cuplyr.release_threshold = ""), {
-    expect_no_warning(cfg <- memory_resource_config())
-    expect_true(is.na(cfg$release_threshold))
-  })
+  }
   # Unset means the env var decides.
-  withr::with_envvar(c(CUPLYR_RELEASE_THRESHOLD = "0"),
-    withr::with_options(list(cuplyr.release_threshold = NA),
-                        expect_identical(memory_resource_config()$release_threshold, 0)))
+  cfg <- f65_config(c(CUPLYR_RELEASE_THRESHOLD = "0"), list(cuplyr.release_threshold = NA))
+  expect_identical(cfg$release_threshold, 0)
 })
 
-# ---------------------------------------------------------------------------
-# Documentation
-# ---------------------------------------------------------------------------
+# --- documentation ---
 
 test_that("the memory vignette exists and covers the resources", {
   skip_if_no_source_tree()

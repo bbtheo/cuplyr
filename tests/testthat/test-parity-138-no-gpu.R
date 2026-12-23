@@ -1,4 +1,4 @@
-# #138: examples and vignettes run without a GPU.
+# Examples and vignettes run without a GPU (#138).
 #
 # - CUPLYR_DISABLE_GPU ("true" or "1") is a testing switch: has_gpu() and
 #   gpu_details() report no GPU without asking the device, and loading the
@@ -108,12 +108,6 @@ p138_rd_examples <- function(file) {
   )
 }
 
-p138_lib <- function() {
-  env <- new.env(parent = globalenv())
-  sys.source(file.path(p138_root(), "tools", "vignettes-lib.R"), envir = env)
-  env
-}
-
 p138_write_orig <- function(chunks, dir) {
   path <- file.path(dir, "p138.Rmd.orig")
   writeLines(c(
@@ -128,9 +122,7 @@ p138_write_orig <- function(chunks, dir) {
   path
 }
 
-# ---------------------------------------------------------------------------
-# The switch
-# ---------------------------------------------------------------------------
+# --- The switch ---
 
 test_that("CUPLYR_DISABLE_GPU makes has_gpu() FALSE without asking the device", {
   called <- FALSE
@@ -259,9 +251,7 @@ test_that("with the GPU switched off and no visible device, GPU code fails", {
   )
 })
 
-# ---------------------------------------------------------------------------
-# Examples
-# ---------------------------------------------------------------------------
+# --- Examples ---
 
 test_that("every help-page example runs with the GPU switched off", {
   p138_skip_if_no_source_tree()
@@ -335,9 +325,7 @@ test_that("help pages guard GPU examples with @examplesIf, out of sight", {
   expect_true(guarded[["tbl_gpu.Rd"]])
 })
 
-# ---------------------------------------------------------------------------
-# Precomputed vignettes
-# ---------------------------------------------------------------------------
+# --- Precomputed vignettes ---
 
 test_that("every vignette has a .Rmd.orig source and a precomputed .Rmd", {
   p138_skip_if_no_source_tree()
@@ -409,7 +397,7 @@ test_that("the sources stay out of the package and nothing sets the old eval swi
 
 test_that("knitting a vignette needs a GPU and writes nothing without one", {
   p138_skip_if_no_source_tree()
-  lib <- p138_lib()
+  lib <- repo_tool_lib("vignettes-lib.R")
   dir <- withr::local_tempdir("p138-")
   src <- p138_write_orig(c("```{r}", "1 + 1", "```"), dir)
   out <- file.path(dir, "p138.Rmd")
@@ -421,7 +409,7 @@ test_that("knitting a vignette needs a GPU and writes nothing without one", {
 test_that("a knitted vignette is plain Markdown with the output", {
   skip_if_no_gpu()
   p138_skip_if_no_source_tree()
-  lib <- p138_lib()
+  lib <- repo_tool_lib("vignettes-lib.R")
   dir <- withr::local_tempdir("p138-")
   src <- p138_write_orig(c(
     "```{r, include = FALSE}",
@@ -460,7 +448,7 @@ test_that("a knitted vignette is plain Markdown with the output", {
 test_that("an unexpected chunk error stops the knit and writes nothing", {
   skip_if_no_gpu()
   p138_skip_if_no_source_tree()
-  lib <- p138_lib()
+  lib <- repo_tool_lib("vignettes-lib.R")
   dir <- withr::local_tempdir("p138-")
   src <- p138_write_orig(c("```{r}", "stop(\"boom138\")", "```"), dir)
   out <- file.path(dir, "p138.Rmd")
@@ -471,7 +459,7 @@ test_that("an unexpected chunk error stops the knit and writes nothing", {
 test_that("options a vignette sets don't outlive its knit", {
   skip_if_no_gpu()
   p138_skip_if_no_source_tree()
-  lib <- p138_lib()
+  lib <- repo_tool_lib("vignettes-lib.R")
   dir <- withr::local_tempdir("p138-")
   src <- p138_write_orig(c(
     "```{r}",
@@ -489,7 +477,7 @@ test_that("cuplyr_knit_vignettes() knits each source in its own R session", {
   # over from the vignette knitted before it.
   skip_if_no_gpu()
   p138_skip_if_no_source_tree()
-  lib <- p138_lib()
+  lib <- repo_tool_lib("vignettes-lib.R")
   dir <- withr::local_tempdir("p138-")
   setup <- c(
     "```{r, include = FALSE}",
@@ -531,7 +519,7 @@ test_that("the shipped vignettes are up to date with their sources", {
   # lines (memory and timings differ between runs) with the shipped file.
   skip_if_no_gpu()
   p138_skip_if_no_source_tree()
-  lib <- p138_lib()
+  lib <- repo_tool_lib("vignettes-lib.R")
   dir <- file.path(p138_root(), "vignettes")
   tmp <- withr::local_tempdir("p138-")
   strip <- function(lines) lines[!grepl("^#>", lines)]

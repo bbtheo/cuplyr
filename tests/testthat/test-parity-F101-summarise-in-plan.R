@@ -1,14 +1,8 @@
-# F101: a lazy summarise() with expression arguments stays in the plan. The temp
-# column is a plan node below the summarise node, so the filters and the
-# pruning apply and no plan break fires; the reasons to run at the verb
-# (a result type that depends on the data) stay.
+# A lazy summarise() with expression arguments stays in the plan. The temp column is a plan
+# node below the summarise node, so the filters and the pruning apply and no plan break
+# fires, except where the result type depends on the data: those run at the verb.
 
-# (dplyr is not attached in the test environment)
-lag <- dplyr::lag
-first <- dplyr::first
-last <- dplyr::last
-nth <- dplyr::nth
-if_else <- dplyr::if_else
+bind_dplyr("lag", "first", "last", "nth", "if_else")
 
 f101_df <- function() {
   tibble::tibble(
@@ -83,8 +77,7 @@ f101_source_cols <- function(x) {
   cols
 }
 
-# ---------------------------------------------------------------------------
-# The expression case: one plan, no early compute
+# --- The expression case: one plan, no early compute ---
 
 test_that("lazy filter |> summarise(mean(x * y)) is one plan (ungrouped)", {
   skip_if_no_gpu()
@@ -199,7 +192,7 @@ test_that(".by, count(wt =) and reframe() with an expression stay in the plan", 
                         reframe(q = quantile(x * y, c(0.25, 0.75), na.rm = TRUE)))
   expect_length(got$breaks, 0L)
   expect_true(has_pending_ops(got$value))
-  # (dplyr's column keeps quantile()'s names, the GPU column has none on dev too)
+  # (dplyr's column keeps quantile()'s names, the GPU column has none)
   oracle <- df |> filter(x > 0) |> group_by(g) |> reframe(q = quantile(x * y, c(0.25, 0.75), na.rm = TRUE))
   r <- collect(got$value)
   expect_identical(names(r), names(oracle))
@@ -207,8 +200,7 @@ test_that(".by, count(wt =) and reframe() with an expression stay in the plan", 
   expect_equal(unname(r$q), unname(oracle$q))
 })
 
-# ---------------------------------------------------------------------------
-# Window arguments
+# --- Window arguments ---
 
 test_that("a window argument stays in the plan (grouped and ungrouped)", {
   skip_if_no_gpu()
@@ -275,8 +267,7 @@ test_that("an integer window sum in the argument still runs at the verb (F42)", 
   expect_equal(as.numeric(r$a), as.numeric(o$a))
 })
 
-# ---------------------------------------------------------------------------
-# Reasons to run at the verb that stay
+# --- Reasons to run at the verb that stay ---
 
 test_that("an integer sum() of an expression still takes the verb-time route (F80)", {
   skip_if_no_gpu()
@@ -351,8 +342,7 @@ test_that("reducers of one expression share one temp column in the plan (F22)", 
   })
 })
 
-# ---------------------------------------------------------------------------
-# Warnings follow the rows the op sees
+# --- Warnings follow the rows the op sees ---
 
 test_that("a temp column's integer overflow warns at collect() and after the filter's rows", {
   skip_if_no_gpu()
@@ -379,8 +369,7 @@ test_that("a temp column's integer overflow on the verb-time route warns at the 
   expect_false(has_pending_ops(got$value))
 })
 
-# ---------------------------------------------------------------------------
-# Regressions
+# --- Regressions ---
 
 test_that("factor keys go through plan temp columns (F34)", {
   skip_if_no_gpu()
@@ -466,8 +455,7 @@ test_that("eager mode is unchanged: no plan, no notice, warning at the verb", {
   expect_false(has_pending_ops(q$value))
 })
 
-# ---------------------------------------------------------------------------
-# Notice counts, joins and collisions (round 1 review)
+# --- Notice counts, joins and collisions ---
 
 test_that("one summarise() with several verb-time reasons fires one notice for the user's steps", {
   skip_if_no_gpu()
@@ -562,4 +550,143 @@ test_that("`.by` with several verb-time reasons fires one notice too", {
   expect_equal(got$breaks[[1L]]$steps, 1)
   oracle <- summarise(filter(df, i > 0L), a = mean(i * sum(i)), b = sum(j + 1L), .by = g)
   expect_equal(tibble::as_tibble(collect(got$value)), oracle)
+})
+
+# --- temp columns and window arguments are added in one batch ---
+
+f101b_nodes <- function(x, type) {
+  node <- .subset2(x, "lazy_ops")
+  out <- list()
+  while (!is.null(node)) {
+    if (identical(.subset2(node, "type"), type)) out <- c(out, list(node))
+    node <- .subset2(node, "input")
+  }
+  out
+}
+
+# f101_df() with no missing `i`
+f101b_df <- function() mutate(f101_df(), i = 1:8)
+
+test_that("dots sharing a window argument share one column in the batch", {
+  skip_if_no_gpu()
+  df <- f101b_df()
+  q <- tbl_gpu(df, lazy = TRUE) |> group_by(g) |>
+    summarise(a = sum(lag(x) * 2, na.rm = TRUE), b = mean(lag(x) * 2, na.rm = TRUE))
+  win <- f101b_nodes(q, "window")
+  expect_length(win, 1L)
+  expect_length(win[[1L]]$specs, 1L)
+  temps <- unlist(lapply(f101b_nodes(q, "mutate"), function(n) {
+    vapply(n$expressions, `[[`, character(1), "output_col")
+  }))
+  expect_length(grep("temp_agg", temps), 1L)
+  oracle <- df |> group_by(g) |>
+    summarise(a = sum(lag(x) * 2, na.rm = TRUE), b = mean(lag(x) * 2, na.rm = TRUE))
+  expect_equal(tibble::as_tibble(collect(q)), tibble::as_tibble(oracle))
+})
+
+test_that("a bare window output is shared across keep_bool, with no temp", {
+  skip_if_no_gpu()
+  df <- f101b_df()
+  q <- tbl_gpu(df, lazy = TRUE) |> group_by(g) |>
+    summarise(a = sum(lag(b), na.rm = TRUE), f = first(lag(b)), l = last(lag(b)))
+  win <- f101b_nodes(q, "window")
+  expect_length(win, 1L)
+  expect_length(win[[1L]]$specs, 1L)
+  expect_length(f101b_nodes(q, "mutate"), 0L)
+  oracle <- df |> group_by(g) |>
+    summarise(a = sum(lag(b), na.rm = TRUE), f = first(lag(b)), l = last(lag(b)))
+  expect_equal(tibble::as_tibble(collect(q)), tibble::as_tibble(oracle))
+})
+
+test_that("a non-bare window argument keeps its keep_bool per dot", {
+  skip_if_no_gpu()
+  df <- f101b_df()
+  q <- tbl_gpu(df, lazy = TRUE) |> group_by(g) |>
+    summarise(a = sum(!lag(b), na.rm = TRUE), f = first(!lag(b)))
+  oracle <- df |> group_by(g) |>
+    summarise(a = sum(!lag(b), na.rm = TRUE), f = first(!lag(b)))
+  got <- tibble::as_tibble(collect(q))
+  expect_type(got$f, "logical")
+  expect_equal(got, tibble::as_tibble(oracle))
+})
+
+test_that("a user column taking a temp name does not collide across the batch", {
+  skip_if_no_gpu()
+  df <- f101b_df()
+  df$.temp_agg_1 <- 100
+  df$.temp_agg_win_2 <- 200
+  df$`..agg_arg..2` <- 300
+  # dot 1 becomes `.temp_agg_11`, which dot 11 asks for too
+  build <- function(t) {
+    t |> summarise(
+      d1 = mean(x + 1, na.rm = TRUE), d2 = mean(lag(x) * 2, na.rm = TRUE),
+      d3 = mean(x + 3, na.rm = TRUE), d4 = mean(x + 4, na.rm = TRUE),
+      d5 = mean(x + 5, na.rm = TRUE), d6 = mean(x + 6, na.rm = TRUE),
+      d7 = mean(x + 7, na.rm = TRUE), d8 = mean(x + 8, na.rm = TRUE),
+      d9 = mean(x + 9, na.rm = TRUE), d10 = mean(x + 10, na.rm = TRUE),
+      d11 = mean(x + 11, na.rm = TRUE),
+      u1 = sum(.temp_agg_1), u2 = sum(.temp_agg_win_2), u3 = sum(`..agg_arg..2`)
+    )
+  }
+  q <- build(tbl_gpu(df, lazy = TRUE))
+  temps <- unlist(lapply(f101b_nodes(q, "mutate"), function(n) {
+    vapply(n$expressions, `[[`, character(1), "output_col")
+  }))
+  expect_false(anyDuplicated(temps) > 0L)
+  expect_equal(tibble::as_tibble(collect(q)), tibble::as_tibble(build(df)))
+})
+
+test_that("an integer window sum() computes once, with the first such dot's expression", {
+  skip_if_no_gpu()
+  df <- f101b_df()
+  breaks <- list()
+  q <- withCallingHandlers(
+    tbl_gpu(df, lazy = TRUE) |> filter(i > 0L) |> group_by(g) |>
+      summarise(p = mean(x * 2, na.rm = TRUE),
+                w = mean(lag(x), na.rm = TRUE),
+                a = mean(i * sum(i)),
+                c = mean(i + sum(i))),
+    cuplyr_plan_break = function(e) {
+      breaks[[length(breaks) + 1L]] <<- e
+      rlang::cnd_muffle(e)
+    }
+  )
+  expect_length(breaks, 1L)
+  expect_equal(breaks[[1L]]$steps, 1)
+  expect_match(conditionMessage(breaks[[1L]]), "i * sum(i)", fixed = TRUE)
+  expect_false("filter" %in% f101_plan(q))
+  oracle <- df |> filter(i > 0L) |> group_by(g) |>
+    summarise(p = mean(x * 2, na.rm = TRUE), w = mean(lag(x), na.rm = TRUE),
+              a = mean(i * sum(i)), c = mean(i + sum(i)))
+  expect_equal(tibble::as_tibble(collect(q)), tibble::as_tibble(oracle))
+})
+
+test_that("an integer window sum() overflow in a batch still reruns on the CPU", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1L, 1L, 2L, 2L), i = c(.Machine$integer.max, 1L, 2L, 3L),
+                       x = c(1, 2, 3, 4))
+  q <- suppressWarnings(
+    tbl_gpu(df, lazy = TRUE) |> group_by(g) |>
+      summarise(p = mean(x * 2), a = mean(i + sum(i)), w = mean(lag(x), na.rm = TRUE))
+  )
+  oracle <- suppressWarnings(
+    df |> group_by(g) |>
+      summarise(p = mean(x * 2), a = mean(i + sum(i)), w = mean(lag(x), na.rm = TRUE))
+  )
+  expect_equal(tibble::as_tibble(suppressWarnings(collect(q))), tibble::as_tibble(oracle))
+})
+
+test_that("stages of different nesting depth run together", {
+  skip_if_no_gpu()
+  df <- f101b_df()
+  build <- function(t) {
+    t |> group_by(g) |>
+      summarise(a = mean(lag(x), na.rm = TRUE),
+                b = sum(lag(cumsum(x)), na.rm = TRUE),
+                c = mean(lag(x) + lag(y, 2), na.rm = TRUE),
+                d = mean(x * 2, na.rm = TRUE))
+  }
+  q <- build(tbl_gpu(df, lazy = TRUE))
+  expect_length(f101b_nodes(q, "window"), 2L)
+  expect_equal(tibble::as_tibble(collect(q)), tibble::as_tibble(build(df)))
 })

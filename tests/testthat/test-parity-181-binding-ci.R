@@ -1,70 +1,7 @@
-# #181: the binding is built per R minor version by a GitHub Actions workflow
-# (.github/workflows/binding.yaml) inside manylinux_2_28, packed into a
-# deterministic zip, described by one inst/runtime/binding.tsv row, smoke-tested
-# without a GPU, and published as a draft release plus a lockfile pull request.
-#
-# These tests check the workflow's shape and the helper scripts in
-# tools/binding/ with small local fixtures (cc-built ELF libraries, fake
-# wheels served from file:// URLs). No GPU, no network, no container: the real
-# builds are the workflow's own runs. Everything here needs a source checkout
-# (.github/ and tools/ are not in the built package), so it skips elsewhere.
-
-b181_root <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, "DESCRIPTION")) ||
-      !dir.exists(file.path(root, ".github")) ||
-      !dir.exists(file.path(root, "tools", "binding"))) {
-    testthat::skip("not in a source checkout; .github/ and tools/ are not shipped")
-  }
-  normalizePath(root)
-}
-
-b181_skip_unless <- function(tools) {
-  skip_if_not(identical(Sys.info()[["sysname"]], "Linux"), "Linux only")
-  for (tool in tools) {
-    skip_if(!nzchar(Sys.which(tool)), paste(tool, "not available"))
-  }
-}
-
-b181_script <- function(name) {
-  path <- file.path(b181_root(), "tools", "binding", name)
-  if (!file.exists(path)) {
-    stop("tools/binding/", name, " does not exist", call. = FALSE)
-  }
-  path
-}
-
-# Run a tools/binding/ bash script: list(status, stdout, stderr). `env`:
-# "NAME=value" strings; `umask`: the umask the script starts with.
-b181_run <- function(name, args = character(), env = character(), umask = "022") {
-  path <- b181_script(name)
-  out <- tempfile("b181-out-")
-  err <- tempfile("b181-err-")
-  cmd <- paste(c(sprintf("umask %s;", umask), env, "exec bash", shQuote(path),
-                 vapply(args, shQuote, "")), collapse = " ")
-  status <- suppressWarnings(system2("bash", c("-c", shQuote(cmd)), stdout = out, stderr = err))
-  list(status = as.integer(status),
-       stdout = readLines(out, warn = FALSE),
-       stderr = paste(readLines(err, warn = FALSE), collapse = "\n"))
-}
-
-b181_sha <- function(path) {
-  sub(" .*$", "", system2("sha256sum", shQuote(path), stdout = TRUE)[[1L]])
-}
-
-b181_text <- function(path) paste(readLines(path, warn = FALSE), collapse = "\n")
-
-# The workflow, parsed. YAML 1.1 reads the key `on` as TRUE; it is renamed back.
-b181_workflow <- function() {
-  path <- file.path(b181_root(), ".github", "workflows", "binding.yaml")
-  if (!file.exists(path)) {
-    stop(".github/workflows/binding.yaml does not exist", call. = FALSE)
-  }
-  skip_if_not_installed("yaml")
-  wf <- yaml::read_yaml(path)
-  names(wf)[names(wf) == "TRUE"] <- "on"
-  wf
-}
+# The build side of the binding workflow (#181, .github/workflows/binding.yaml): its
+# shape, and the scripts in tools/binding/ on small local fixtures (cc-built ELF
+# libraries, fake wheels at file:// URLs). No GPU, network or container. The
+# b181_*() helpers are in helper-cleanup-t5.R; outside a source checkout they skip.
 
 # The workflow's text plus every script in tools/binding/, with shell line
 # continuations joined, so a command split over lines reads as one.
@@ -74,10 +11,6 @@ b181_all_text <- function() {
              list.files(file.path(root, "tools", "binding"), full.names = TRUE))
   files <- files[file.exists(files) & !dir.exists(files)]  # not tools/binding/licenses/
   gsub("\\\\\n[[:space:]]*", " ", paste(vapply(files, b181_text, ""), collapse = "\n"))
-}
-
-b181_job_runs <- function(job) {
-  paste(unlist(lapply(job$steps, function(s) s$run)), collapse = "\n")
 }
 
 # --- the workflow ------------------------------------------------------------------
@@ -200,8 +133,7 @@ test_that("RELEASING.md tells maintainers how to run a binding release", {
 # --- pack-binding ------------------------------------------------------------------
 
 b181_pack_dir <- function(mtime, mode_so = "755", mode_dcf = "644") {
-  d <- tempfile("b181-pack-")
-  dir.create(d)
+  d <- new_tempdir()
   writeBin(as.raw(c(0x7f, 0x45, 0x4c, 0x46, rep(0:255, 4L))), file.path(d, "cuplyr.so"))
   writeLines(c("Package: cuplyr", "Version: 0.3.0", "R-Minor: 4.6"), file.path(d, "binding.dcf"))
   Sys.chmod(file.path(d, "cuplyr.so"), mode_so, use_umask = FALSE)
@@ -222,7 +154,7 @@ test_that("pack-binding writes the same zip for the same bytes, whatever the mti
                  umask = "077")
   expect_identical(r1$status, 0L, info = r1$stderr)
   expect_identical(r2$status, 0L, info = r2$stderr)
-  expect_identical(b181_sha(z1), b181_sha(z2))
+  expect_identical(p179_sha256(z1), p179_sha256(z2))
 
   # the licence file is the third member (#313; test-parity-313-licences.R checks it)
   expect_identical(system2("unzip", c("-Z1", shQuote(z1)), stdout = TRUE),
@@ -240,7 +172,7 @@ test_that("pack-binding writes the same zip for the same bytes, whatever the mti
   # the content goes in unchanged
   out <- tempfile("b181-unz-")
   utils::unzip(z1, exdir = out)
-  expect_identical(b181_sha(file.path(out, "cuplyr.so")), b181_sha(file.path(d1, "cuplyr.so")))
+  expect_identical(p179_sha256(file.path(out, "cuplyr.so")), p179_sha256(file.path(d1, "cuplyr.so")))
 })
 
 test_that("pack-binding refuses a missing SOURCE_DATE_EPOCH, a missing cuplyr.so and extra files", {
@@ -264,12 +196,9 @@ test_that("pack-binding refuses a missing SOURCE_DATE_EPOCH, a missing cuplyr.so
 
 # --- binding-row -------------------------------------------------------------------
 
-b181_hash <- function(ch) strrep(ch, 64L)
-
 test_that("binding-row writes the row cuplyr_install() reads, and the zip round-trips through #179's code", {
   b181_skip_unless(c("cc", "zip", "unzip", "sha256sum"))
-  d <- tempfile("b181-row-")
-  dir.create(d)
+  d <- withr::local_tempdir()
   so <- p179_cc(file.path(d, "cuplyr.so"), "cuplyr.so")
   writeLines(c("Package: cuplyr", "Version: 0.3.0"), file.path(d, "binding.dcf"))
   zip <- file.path(tempfile("b181-zipdir-"), "cuplyr-binding-0.3.0-r4.6-linux-x86_64.zip")
@@ -296,25 +225,22 @@ test_that("binding-row writes the row cuplyr_install() reads, and the zip round-
   expect_identical(row$filename, basename(zip))
   expect_identical(row$url, paste0(base, "/", basename(zip)))
   expect_identical(row$size, sprintf("%.0f", file.size(zip)))
-  expect_identical(row$sha256, b181_sha(zip))
-  lic <- tempfile("b181-lic-")
-  dir.create(lic)
+  expect_identical(row$sha256, p179_sha256(zip))
+  lic <- withr::local_tempdir()
   utils::unzip(zip, files = "THIRD-PARTY-LICENSES.txt", exdir = lic)
-  lic_sha <- b181_sha(file.path(lic, "THIRD-PARTY-LICENSES.txt"))
-  expect_identical(row$members, paste0("cuplyr.so=", b181_sha(so), ",THIRD-PARTY-LICENSES.txt=", lic_sha))
+  lic_sha <- p179_sha256(file.path(lic, "THIRD-PARTY-LICENSES.txt"))
+  expect_identical(row$members, paste0("cuplyr.so=", p179_sha256(so), ",THIRD-PARTY-LICENSES.txt=", lic_sha))
 
   # #179's download check and unpacking accept it, and extract the row's two members
   # (cuplyr_install_binding() puts the licence file beside lib/ instead)
   expect_null(cuplyr:::cuplyr_file_problem(zip, row$size, row$sha256))
-  dest <- tempfile("b181-unpack-")
-  dir.create(dest)
+  dest <- withr::local_tempdir()
   got <- cuplyr:::cuplyr_unpack(zip, row, dest, "lib")
-  expect_identical(got, c("lib/cuplyr.so" = b181_sha(so), "lib/THIRD-PARTY-LICENSES.txt" = lic_sha))
+  expect_identical(got, c("lib/cuplyr.so" = p179_sha256(so), "lib/THIRD-PARTY-LICENSES.txt" = lic_sha))
   expect_setequal(list.files(dest), c("cuplyr.so", "THIRD-PARTY-LICENSES.txt"))
 
   # and a lock directory holding the row gives it to this R minor and source
-  lockdir <- tempfile("b181-lock-")
-  dir.create(lockdir)
+  lockdir <- withr::local_tempdir()
   file.copy(file.path(inst, c("runtime.dcf", "linux-x86_64.tsv")), lockdir)
   writeLines(c(paste(cuplyr:::cuplyr_binding_columns, collapse = "\t"), res$stdout),
              file.path(lockdir, "binding.tsv"))
@@ -347,24 +273,6 @@ test_that("binding-row refuses a bad R minor, source hash, URL base or a zip wit
 
 # --- merge-rows --------------------------------------------------------------------
 
-b181_header <- function() paste(cuplyr:::cuplyr_binding_columns, collapse = "\t")
-
-b181_row <- function(r, src = b181_hash("a"), version = "0.3.0", sha = NULL,
-                     platform = "linux-x86_64", rid = "0123456789abcdef") {
-  file <- sprintf("cuplyr-binding-%s-r%s-%s.zip", version, r, platform)
-  sha <- sha %||% substr(strrep(gsub("\\.", "", r), 64L), 1L, 64L)
-  paste(platform, r, version, src, rid, file,
-        paste0("https://github.com/bbtheo/cuplyr/releases/download/binding-", version, "/", file),
-        "123456", sha, paste0("cuplyr.so=", b181_hash("c")), sep = "\t")
-}
-
-b181_lock <- function(rows = character()) {
-  path <- file.path(tempfile("b181-merge-"), "binding.tsv")
-  dir.create(dirname(path))
-  writeLines(c(b181_header(), rows), path)
-  path
-}
-
 b181_rowfile <- function(rows) {
   path <- tempfile("b181-rows-", fileext = ".tsv")
   writeLines(rows, path)
@@ -374,8 +282,7 @@ b181_rowfile <- function(rows) {
 b181_rows_of <- function(lock) {
   lines <- readLines(lock, warn = FALSE)
   expect_identical(lines[[1L]], b181_header())
-  x <- utils::read.delim(lock, colClasses = "character", quote = "", comment.char = "")
-  x
+  utils::read.delim(lock, colClasses = "character", quote = "", comment.char = "")
 }
 
 test_that("merge-rows adds a run's rows, sorted by platform and R minor", {
@@ -444,72 +351,56 @@ test_that("merge-rows refuses bad input and leaves the lock as it was", {
   )
   for (case in names(cases)) {
     lock <- b181_lock(keep)
-    before <- b181_sha(lock)
+    before <- p179_sha256(lock)
     res <- b181_run("merge-rows", c(lock, b181_rowfile(cases[[case]])))
     expect_false(res$status == 0L, info = case)
-    expect_identical(b181_sha(lock), before, info = case)
+    expect_identical(p179_sha256(lock), before, info = case)
   }
   # a lock with another header
   lock <- b181_lock()
   writeLines(c("platform\tr_version", keep), lock)
-  before <- b181_sha(lock)
+  before <- p179_sha256(lock)
   expect_false(b181_run("merge-rows", c(lock, b181_rowfile(b181_row("4.5"))))$status == 0L)
-  expect_identical(b181_sha(lock), before)
+  expect_identical(p179_sha256(lock), before)
 })
 
 # --- check-elf ---------------------------------------------------------------------
 
-b181_versions <- function(lib) {
-  paste(system2("readelf", c("-V", "-W", shQuote(lib)), stdout = TRUE), collapse = "\n")
-}
-
 test_that("check-elf compares GLIBC versions as numbers and reports the highest", {
   b181_skip_unless(c("cc", "readelf"))
-  d <- tempfile("b181-elf-")
-  dir.create(d)
-  # the runtime's libraries: libcudart.so.13, which every binding needs (#313)
-  empty <- tempfile("b181-empty-")
-  dir.create(empty)
-  p179_cc(file.path(empty, "libcudart.so.13"), "libcudart.so.13")
+  d <- withr::local_tempdir()
+  runtime <- b181_cudart_dir()
   lib <- p179_cc(file.path(d, "libcp.so"), "libcp.so",
                  code = c(p179_rmm_map_code(), "#include <string.h>",
                           "void cp(char *d, const char *s, unsigned long n) { memcpy(d, s, n); }"),
-                 needed = "libcudart.so.13", libdir = empty,
+                 needed = "libcudart.so.13", libdir = runtime,
                  extra = c("-O0", "-fno-builtin"))
   skip_if_not(grepl("GLIBC_2.14", b181_versions(lib), fixed = TRUE),
               "this toolchain's memcpy is not versioned GLIBC_2.14")
-  ok <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", empty, lib))
+  ok <- b181_check_elf(lib, runtime)
   expect_identical(ok$status, 0L, info = ok$stderr)
   expect_true("GLIBC_MAX=2.14" %in% ok$stdout, info = paste(ok$stdout, collapse = "\n"))
   # 2.14 is newer than 2.3 (as text it would sort before it)
-  low <- b181_run("check-elf", c("--max-glibc", "2.3", "--libs", empty, lib))
-  expect_false(low$status == 0L)
-  expect_match(low$stderr, "2.14", fixed = TRUE)
+  b181_expect_refused(b181_check_elf(lib, runtime, "2.3"), "2.14")
 })
 
 test_that("check-elf refuses a library that needs a glibc newer than the floor", {
   b181_skip_unless(c("cc", "readelf"))
-  d <- tempfile("b181-elf-")
-  dir.create(d)
-  p179_cc(file.path(d, "libcudart.so.13"), "libcudart.so.13")
+  d <- b181_cudart_dir()
   lib <- p179_cc(file.path(d, "librand.so"), "librand.so",
                  code = c(p179_rmm_map_code(), "#include <stdlib.h>", "unsigned int r(void) { return arc4random(); }"),
                  needed = "libcudart.so.13", libdir = d)
   skip_if_not(grepl("GLIBC_2.36", b181_versions(lib), fixed = TRUE), "glibc older than 2.36 here")
-  res <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", d, lib))
-  expect_false(res$status == 0L)
-  expect_match(res$stderr, "2.36", fixed = TRUE)
+  b181_expect_refused(b181_check_elf(lib, d), "2.36")
 })
 
 test_that("check-elf wants exactly RPATH $ORIGIN and no RUNPATH", {
   b181_skip_unless(c("cc", "readelf"))
-  d <- tempfile("b181-elf-")
-  dir.create(d)
+  d <- b181_cudart_dir()
   rmm <- p179_rmm_map_code()
-  p179_cc(file.path(d, "libcudart.so.13"), "libcudart.so.13")  # NEEDED by every binding (#313)
   cu <- list(needed = "libcudart.so.13", libdir = d)
   good <- do.call(p179_cc, c(list(file.path(d, "libgood.so"), "libgood.so", code = rmm), cu))
-  expect_identical(b181_run("check-elf", c("--max-glibc", "2.28", "--libs", d, good))$status, 0L)
+  expect_identical(b181_check_elf(good, d)$status, 0L)
   bad <- list(
     runpath = do.call(p179_cc, c(list(file.path(d, "librun.so"), "librun.so", code = rmm, rpath = NULL,
                                       runpath = "$ORIGIN"), cu)),
@@ -518,55 +409,45 @@ test_that("check-elf wants exactly RPATH $ORIGIN and no RUNPATH", {
     none = do.call(p179_cc, c(list(file.path(d, "libnone.so"), "libnone.so", code = rmm, rpath = NULL), cu))
   )
   for (case in names(bad)) {
-    res <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", d, bad[[case]]))
+    res <- b181_check_elf(bad[[case]], d)
     expect_false(res$status == 0L, info = case)
   }
 })
 
 test_that("check-elf wants every NEEDED library in the runtime or on the system allowlist, and libcudart.so.N among them", {
   b181_skip_unless(c("cc", "readelf"))
-  libs <- tempfile("b181-libs-")
-  dir.create(libs)
-  empty <- tempfile("b181-empty-")
-  dir.create(empty)
+  libs <- b181_cudart_dir()
+  empty <- withr::local_tempdir()
   p179_cc(file.path(libs, "libfoo.so"), "libfoo.so")
-  p179_cc(file.path(libs, "libcudart.so.13"), "libcudart.so.13")
-  d <- tempfile("b181-elf-")
-  dir.create(d)
+  d <- withr::local_tempdir()
   foo <- p179_cc(file.path(d, "libusefoo.so"), "libusefoo.so", code = p179_rmm_map_code(),
                  needed = c("libfoo.so", "libcudart.so.13"), libdir = libs)
-  ok <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", libs, foo))
+  ok <- b181_check_elf(foo, libs)
   expect_identical(ok$status, 0L, info = ok$stderr)
-  missing <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", empty, foo))
-  expect_false(missing$status == 0L)
-  expect_match(missing$stderr, "libfoo.so", fixed = TRUE)
+  b181_expect_refused(b181_check_elf(foo, empty), "libfoo.so")
 
   m <- p179_cc(file.path(d, "libusem.so"), "libusem.so",
                code = c(p179_rmm_map_code(), "#include <math.h>", "double f(double x) { return cos(x); }"),
                needed = "libcudart.so.13", libdir = libs, extra = c("-Wl,--no-as-needed", "-lm"))
-  expect_identical(b181_run("check-elf", c("--max-glibc", "2.28", "--libs", libs, m))$status, 0L)
+  expect_identical(b181_check_elf(m, libs)$status, 0L)
 
   # a binding with no libcudart.so.N has a static CUDA runtime (or none): refused
   static <- p179_cc(file.path(d, "libusestatic.so"), "libusestatic.so", code = p179_rmm_map_code())
-  res <- b181_run("check-elf", c("--max-glibc", "2.28", "--libs", libs, static))
-  expect_false(res$status == 0L)
-  expect_match(res$stderr, "libcudart", fixed = TRUE)
+  b181_expect_refused(b181_check_elf(static, libs), "libcudart")
 })
 
 # --- stub-libcuda ------------------------------------------------------------------
 
 test_that("stub-libcuda exports the driver symbols the libraries import, under the SONAME libcuda.so.1", {
   b181_skip_unless(c("cc", "readelf", "nm"))
-  d <- tempfile("b181-stub-")
-  dir.create(d)
+  d <- withr::local_tempdir()
   user <- p179_cc(file.path(d, "libuser.so"), "libuser.so", code = c(
     "extern int cuMemAlloc_v2(void *, unsigned long);",
     "extern int cuStreamCreate(void *, unsigned int);",
     "extern int foo_external(void);",
     "int use(void) { return cuMemAlloc_v2(0, 0) + cuStreamCreate(0, 0) + foo_external(); }"
   ))
-  out <- tempfile("b181-stubout-")
-  dir.create(out)
+  out <- withr::local_tempdir()
   res <- b181_run("stub-libcuda", c(out, user))
   expect_identical(res$status, 0L, info = res$stderr)
   stub <- file.path(out, "libcuda.so.1")
@@ -588,8 +469,7 @@ test_that("stub-libcuda exports the driver symbols the libraries import, under t
 # A lock of three fake wheels (one per role) whose URLs point nowhere, and a
 # mirror directory holding them.
 b181_fake_lock <- function() {
-  mirror <- tempfile("b181-mirror-")
-  dir.create(mirror)
+  mirror <- new_tempdir()
   rows <- list()
   for (role in c("runtime", "build", "tool")) {
     file <- sprintf("fake_%s-1.0-py3-none-manylinux_2_28_x86_64.whl", role)
@@ -598,7 +478,7 @@ b181_fake_lock <- function() {
       role = role, component = role, package = paste0("fake-", role), version = "1.0",
       filename = file, url = paste0("https://example.invalid/", file),
       size = sprintf("%.0f", file.size(file.path(mirror, file))),
-      sha256 = b181_sha(file.path(mirror, file)),
+      sha256 = p179_sha256(file.path(mirror, file)),
       members = paste0("lib/", role, ".so=", b181_hash("9")), stringsAsFactors = FALSE)
   }
   lock <- file.path(tempfile("b181-flock-"), "linux-x86_64.tsv")
@@ -629,7 +509,7 @@ test_that("fetch_deps() fetches every wheel of the lock with cuplyr's own downlo
   expect_setequal(list.files(dest), unname(fx$files))
   expect_setequal(calls, paste0("file://", fx$mirror, "/", fx$files))
   for (f in fx$files) {
-    expect_identical(b181_sha(file.path(dest, f)), b181_sha(file.path(fx$mirror, f)), info = f)
+    expect_identical(p179_sha256(file.path(dest, f)), p179_sha256(file.path(fx$mirror, f)), info = f)
   }
 
   # a verified file in DEST is used as it is
@@ -641,8 +521,8 @@ test_that("fetch_deps() fetches every wheel of the lock with cuplyr's own downlo
   writeLines("tampered", file.path(dest, fx$files[["build"]]))
   env$fetch_deps(fx$lock, dest, mirror = paste0("file://", fx$mirror), quiet = TRUE)
   expect_identical(calls, paste0("file://", fx$mirror, "/", fx$files[["build"]]))
-  expect_identical(b181_sha(file.path(dest, fx$files[["build"]])),
-                   b181_sha(file.path(fx$mirror, fx$files[["build"]])))
+  expect_identical(p179_sha256(file.path(dest, fx$files[["build"]])),
+                   p179_sha256(file.path(fx$mirror, fx$files[["build"]])))
 })
 
 test_that("fetch_deps() refuses a wheel whose hash is not the lock's", {
@@ -652,7 +532,6 @@ test_that("fetch_deps() refuses a wheel whose hash is not the lock's", {
   env <- b181_fetch_env()
   local_mocked_bindings(cuplyr_download_file = function(url, destfile, ...) {
     file.copy(sub("^file://", "", url), destfile, overwrite = TRUE)
-    invisible(destfile)
   }, .package = "cuplyr")
   dest <- tempfile("b181-dest-")
   expect_error(env$fetch_deps(fx$lock, dest, mirror = paste0("file://", fx$mirror), quiet = TRUE),

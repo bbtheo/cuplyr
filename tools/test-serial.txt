@@ -27,8 +27,7 @@ test-parity-50-memory.R         # skips below 1 GB free; memory-bound timings
 test-F58-scope.R                # skips below 1 GB free; bounds a call at 1 s
 
 # --- reads the memory-resource configuration of its own process -------------------
-test-parity-F93-options.R       # option parsing at load, the computed pool_initial default
-test-F93-options-extra.R        # the same, plus timing_medians()
+test-parity-F93-options.R       # option parsing at load, the computed pool_initial default; timing_medians()
 
 # --- asserts wall-clock time -------------------------------------------------------
 test-74-a2-cost.R               # timing_medians()

@@ -1,8 +1,7 @@
-# #15: the cases where a filter must stay after a barrier, where a filter over a
-# mutate is split (only over a window's temp column or a mutate on an arrange)
-# and where it is not, the columns a crossed barrier no longer carries, and the
-# top-k after a crossing. (The acceptance tests are
-# test-parity-15-barrier-pushdown.R.)
+# The cases where a filter must stay after a barrier, where a filter over a mutate is split
+# (only over a window's temp column or a mutate on an arrange) and where it is not, the
+# columns a crossed barrier no longer carries, and the top-k after a crossing. The parity
+# tests are in test-parity-15-barrier-pushdown.R.
 
 plan_lines <- function(p) trimws(utils::capture.output(show_query(p)))
 
@@ -164,16 +163,6 @@ test_that("a rename by positions (duplicated names) keeps the filter above it", 
   expect_null(cross_barrier_filters(ast_filter(ast_source(out_schema), list(pred)), renamed))
 })
 
-# Collect `expr`, recording its warnings' messages.
-rules_warnings_of <- function(expr) {
-  msgs <- character()
-  value <- withCallingHandlers(expr, warning = function(w) {
-    msgs <<- c(msgs, conditionMessage(w))
-    invokeRestart("muffleWarning")
-  })
-  list(value = value, warnings = msgs)
-}
-
 # The types of the nodes above the first node of type `type` in `node`, top first
 types_above <- function(node, type) {
   out <- character()
@@ -225,8 +214,8 @@ test_that("a staying predicate that warns keeps the whole filter over a mutate o
   # (z * 2L overflows on the row x > 1 drops: split, the warning would go)
   df <- tibble::tibble(x = c(2, 1), y = c(1L, .Machine$integer.max))
   pipe <- function(t) t |> dplyr::arrange(x) |> dplyr::mutate(z = y) |> dplyr::filter(x > 1, z * 2L > 0L)
-  want <- rules_warnings_of(pipe(df))
-  got <- rules_warnings_of(dplyr::collect(pipe(tbl_gpu(df, lazy = TRUE))))
+  want <- value_and_warnings(pipe(df))
+  got <- value_and_warnings(dplyr::collect(pipe(tbl_gpu(df, lazy = TRUE))))
   expect_equal(tibble::as_tibble(got$value), want$value)
   expect_true(any(grepl("integer overflow", want$warnings)))
   expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
@@ -246,8 +235,8 @@ test_that("a staying predicate that warns keeps the whole filter over a grouped 
   df <- tibble::tibble(g = c(1L, 2L), v = c(1, 2), y = c(.Machine$integer.max, 1L))
   pipe <- function(t) t |> dplyr::group_by(g) |> dplyr::mutate(c = cumsum(v), z = y) |>
     dplyr::filter(g > 1L, z * 2L > 0L, c > 0)
-  want <- rules_warnings_of(pipe(df))
-  got <- rules_warnings_of(dplyr::collect(pipe(tbl_gpu(df, lazy = TRUE))))
+  want <- value_and_warnings(pipe(df))
+  got <- value_and_warnings(dplyr::collect(pipe(tbl_gpu(df, lazy = TRUE))))
   expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
   expect_identical(dplyr::group_vars(got$value), dplyr::group_vars(want$value))
   expect_true(any(grepl("integer overflow", want$warnings)))
@@ -268,8 +257,8 @@ test_that("a predicate that warns crosses a rename whole and still warns", {
   skip_if_no_gpu()
   df <- tibble::tibble(b = c(1L, 2L, .Machine$integer.max, 3L), s = c("p", "q", "x", "r"), w = c(0.5, 1.5, 2.5, 3.5))
   pipe <- function(t) t |> dplyr::rename(k = b) |> dplyr::filter(k * 2L > 0L) |> dplyr::select(s)
-  want <- rules_warnings_of(pipe(df))
-  got <- rules_warnings_of(dplyr::collect(pipe(tbl_gpu(df, lazy = TRUE))))
+  want <- value_and_warnings(pipe(df))
+  got <- value_and_warnings(dplyr::collect(pipe(tbl_gpu(df, lazy = TRUE))))
   expect_equal(tibble::as_tibble(got$value), want$value)
   expect_true(any(grepl("integer overflow", want$warnings)))
   expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))

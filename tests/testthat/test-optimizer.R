@@ -1,5 +1,13 @@
 # Tests for AST optimizer passes
 
+# The two sides of a join by "k", and the schema of its result.
+opt_left <- list(names = c("k", "a"), types = c("INT32", "FLOAT64"))
+opt_right <- list(names = c("k", "b"), types = c("INT32", "FLOAT64"))
+opt_joined <- list(names = c("k", "a", "b"), types = c("INT32", "FLOAT64", "FLOAT64"))
+opt_join <- function(type, ...) {
+  ast_join(type, ast_source(opt_left), ast_source(opt_right), by = list(left = "k", right = "k"), ...)
+}
+
 test_that("push_down_projections inserts select nodes for required columns", {
   schema <- list(names = c("a", "b", "c"), types = c("FLOAT64", "FLOAT64", "FLOAT64"))
   source <- ast_source(schema)
@@ -106,16 +114,9 @@ test_that("push_down_filters does not move filter below select if column dropped
 })
 
 test_that("push_down_filters moves side-only filters below inner join", {
-  left_schema <- list(names = c("k", "a"), types = c("INT32", "FLOAT64"))
-  right_schema <- list(names = c("k", "b"), types = c("INT32", "FLOAT64"))
-  left <- ast_source(left_schema)
-  right <- ast_source(right_schema)
-  join <- ast_join("inner", left, right, by = list(left = "k", right = "k"),
-                   relationship = "many-to-many")
-
-  join_schema <- list(names = c("k", "a", "b"), types = c("INT32", "FLOAT64", "FLOAT64"))
-  pred_left <- make_predicate(ir_call(">", list(ir_col("a"), ir_lit(1, "FLOAT64"))), join_schema)
-  pred_right <- make_predicate(ir_call("<", list(ir_col("b"), ir_lit(5, "FLOAT64"))), join_schema)
+  join <- opt_join("inner", relationship = "many-to-many")
+  pred_left <- make_predicate(ir_call(">", list(ir_col("a"), ir_lit(1, "FLOAT64"))), opt_joined)
+  pred_right <- make_predicate(ir_call("<", list(ir_col("b"), ir_lit(5, "FLOAT64"))), opt_joined)
   filter_node <- ast_filter(join, list(pred_left, pred_right))
 
   pushed <- push_down_filters(filter_node)
@@ -126,14 +127,8 @@ test_that("push_down_filters moves side-only filters below inner join", {
 })
 
 test_that("push_down_filters does not move right-only filters below left join", {
-  left_schema <- list(names = c("k", "a"), types = c("INT32", "FLOAT64"))
-  right_schema <- list(names = c("k", "b"), types = c("INT32", "FLOAT64"))
-  left <- ast_source(left_schema)
-  right <- ast_source(right_schema)
-  join <- ast_join("left", left, right, by = list(left = "k", right = "k"))
-
-  join_schema <- list(names = c("k", "a", "b"), types = c("INT32", "FLOAT64", "FLOAT64"))
-  pred_right <- make_predicate(ir_call("<", list(ir_col("b"), ir_lit(5, "FLOAT64"))), join_schema)
+  join <- opt_join("left")
+  pred_right <- make_predicate(ir_call("<", list(ir_col("b"), ir_lit(5, "FLOAT64"))), opt_joined)
   filter_node <- ast_filter(join, list(pred_right))
 
   pushed <- push_down_filters(filter_node)
@@ -143,19 +138,10 @@ test_that("push_down_filters does not move right-only filters below left join", 
 })
 
 test_that("push_down_filters pushes ALL predicates below a semi/anti join, never to the right", {
-  # Phase 7 J2: semi/anti's output schema is x's (left's) schema verbatim,
-  # so every predicate is necessarily left-only -- unlike a mutating join,
-  # there's no "stay" case and no right-side pushdown target at all.
-  left_schema <- list(names = c("k", "a"), types = c("INT32", "FLOAT64"))
-  right_schema <- list(names = c("k", "b"), types = c("INT32", "FLOAT64"))
-  left <- ast_source(left_schema)
-  right <- ast_source(right_schema)
-
+  # the output schema is x's verbatim, so every predicate is left-only
   for (jt in c("semi", "anti")) {
-    join <- ast_join(jt, left, right, by = list(left = "k", right = "k"))
-
-    pred <- make_predicate(ir_call(">", list(ir_col("a"), ir_lit(1, "FLOAT64"))), left_schema)
-    filter_node <- ast_filter(join, list(pred))
+    pred <- make_predicate(ir_call(">", list(ir_col("a"), ir_lit(1, "FLOAT64"))), opt_left)
+    filter_node <- ast_filter(opt_join(jt), list(pred))
 
     pushed <- push_down_filters(filter_node)
 
@@ -184,10 +170,7 @@ test_that("push_down_projections only needs by$right from a semi/anti join's rig
 })
 
 test_that("prune_dead_columns drops an unused mutate output feeding a semi/anti join's left side", {
-  # Same rationale as the push_down_projections test above, but exercised
-  # through prune_dead_columns' own "join" branch, which needs a mutate
-  # (not a bare source -- prune_dead_columns' "source" case is a no-op,
-  # unlike push_down_projections') to observe anything actually get pruned.
+  # (needs a mutate: prune_dead_columns() does nothing to a bare source)
   left_schema <- list(names = c("k", "a"), types = c("INT32", "FLOAT64"))
   right_schema <- list(names = c("k"), types = c("INT32"))
   left_source <- ast_source(left_schema)
@@ -200,10 +183,7 @@ test_that("prune_dead_columns drops an unused mutate output feeding a semi/anti 
     select_node <- ast_select(join, c("k", "a"))
 
     pruned <- prune_dead_columns(select_node, c("k", "a"))
-    # "waste" isn't required anywhere downstream of the join (the join's
-    # own output is x's schema verbatim, and the outer select only asks
-    # for k/a) -- the mutate node producing it should be pruned away
-    # entirely, leaving the join's left input as the bare source.
+    # nothing downstream reads "waste", so its mutate node goes
     expect_s3_class(pruned$input$left, "ast_source")
   }
 })
@@ -245,12 +225,8 @@ test_that("push_down_filters respects renamed join keys", {
 })
 
 test_that("consecutive filters merge into one predicate list", {
-  # Phase 1 expression-engine cutover (task T3): fuse_filters()/ast$fused
-  # are gone -- lower_filter() always folds every predicate in a single
-  # filter node into one `&`-combined expression, so a filter node with N
-  # predicates is already exactly one fused GPU kernel. reorder_filters()
-  # is what merges *consecutive* filter nodes (from separate filter() dots
-  # or calls) into that single node.
+  # lower_filter() folds the predicates of one filter node into one kernel;
+  # reorder_filters() is what merges consecutive filter nodes into that node
   schema <- list(names = c("a", "b"), types = c("FLOAT64", "FLOAT64"))
   source <- ast_source(schema)
 
@@ -266,22 +242,11 @@ test_that("consecutive filters merge into one predicate list", {
   expect_s3_class(merged$input, "ast_source")
 })
 
-# -----------------------------------------------------------------------------
-# Phase 12 audit: barrier-type nodes (rename/distinct/slice) reached via a
-# join's left/right side
+# --- barrier-type nodes (rename/distinct/slice) on a join's left/right side ---
 #
-# `rename`/`distinct`/`slice` are optimizer barriers (`is_barrier()`,
-# R/ast.R), so `push_down_projections()`/`prune_dead_columns()` never see
-# them as the `ast$type` they're invoked on via the normal barrier-splitting
-# entry point (`optimize_with_barriers()`). They ARE reached this way,
-# though, when one of them sits directly on a join's `left`/`right` side
-# (`x |> rename(...) |> left_join(y, ...)` is a completely ordinary lazy
-# pipeline) -- the "join" case in both passes recurses into `ast$left`/
-# `ast$right` with a *direct* `push_down_projections()`/`prune_dead_columns()`
-# call, bypassing `optimize_with_barriers()` entirely. Before these three
-# cases existed, that direct recursion silently corrupted the join side's
-# required columns (see each test below for the specific mechanism).
-# -----------------------------------------------------------------------------
+# The passes normally never see these node types: optimize_with_barriers() splits the plan
+# at them. The "join" case recurses into both sides directly, so each pass must map its
+# required columns through them.
 
 test_that("push_down_projections preserves a renamed column feeding a join", {
   left_schema <- list(names = c("x", "y"), types = c("FLOAT64", "FLOAT64"))
@@ -292,9 +257,7 @@ test_that("push_down_projections preserves a renamed column feeding a join", {
   optimized <- push_down_projections(join)
 
   expect_s3_class(optimized$left, "ast_rename")
-  # Without translating required_cols through old_names/new_names, this
-  # used to insert ast_select(source, "y") below the rename -- dropping
-  # "x" (the rename's own input column) entirely.
+  # "x", the rename's own input column, must not be dropped below it
   expect_s3_class(optimized$left$input, "ast_source")
   expect_equal(sort(node_schema(optimized$left$input)$names), c("x", "y"))
 })
@@ -309,9 +272,7 @@ test_that("prune_dead_columns preserves a mutate output consumed by a rename fee
 
   pruned <- prune_dead_columns(join, c("new_x", "z"))
 
-  # Without translating required_cols, the mutate producing "x" looked
-  # unrequired (required_cols only ever held "new_x") and was dropped
-  # entirely, leaving the rename node with no "x" to rename.
+  # the required "new_x" is the mutate's "x"
   expect_s3_class(pruned$left, "ast_rename")
   expect_s3_class(pruned$left$input, "ast_mutate")
   expect_equal(length(pruned$left$input$expressions), 1)
@@ -349,15 +310,7 @@ test_that("push_down_projections preserves slice(mode='rank')'s order_col feedin
   expect_equal(sort(node_schema(slice_node$input)$names), c("k", "rank_by"))
 })
 
-# -----------------------------------------------------------------------------
-# Phase 12 audit: fuse_mutates()/reorder_filters()/push_down_filters() used
-# to skip a join's left/right subtrees entirely (a "join" node has no
-# `$input` field, only `$left`/`$right`, and none of these three passes had
-# a "join" case). Not a correctness bug -- unfused mutates/unreordered
-# filters still execute correctly, just as more/costlier kernels -- but a
-# real missed-optimization gap, closed the same way push_down_projections()/
-# prune_dead_columns() already recurse into both join sides.
-# -----------------------------------------------------------------------------
+# --- fuse_mutates(), reorder_filters() and push_down_filters() in a join's subtrees ---
 
 test_that("fuse_mutates fuses a mutate chain feeding a join's left side", {
   schema <- list(names = c("a", "b"), types = c("FLOAT64", "FLOAT64"))
@@ -393,11 +346,7 @@ test_that("reorder_filters merges a filter chain feeding a join's right side", {
 })
 
 test_that("push_down_filters pushes a filter below a mutate entirely within a join's left side", {
-  # Unlike the pre-existing "moves side-only filters below inner join" test
-  # (which wraps a filter ABOVE the whole join), this filter sits WITHIN
-  # the join's own left subtree, with no filter node directly wrapping the
-  # join at all -- exercising the new join-recursion path, not the
-  # existing one-level filter-above-join swap.
+  # (the filter sits within the join's left subtree, not above the join)
   schema <- list(names = c("a", "b"), types = c("FLOAT64", "FLOAT64"))
   source <- ast_source(schema)
   expr <- make_mutate_expr("c", ir_call("+", list(ir_col("a"), ir_lit_from_r(1))), schema)
@@ -421,7 +370,7 @@ test_that("optimize_ast does not reorder across barriers", {
   pred1 <- make_predicate(ir_call(">", list(ir_col("a"), ir_lit(1, "FLOAT64"))), schema)
   pred2 <- make_predicate(ir_call("<", list(ir_col("b"), ir_lit(5, "FLOAT64"))), schema)
 
-  # (a head slice blocks a filter: arrange() no longer does, #15)
+  # (a head slice blocks a filter, arrange() does not: #15)
   filter1 <- ast_filter(source, list(pred1))
   slice_node <- ast_slice(filter1, mode = "head", amount = 3, is_prop = FALSE)
   filter2 <- ast_filter(slice_node, list(pred2))

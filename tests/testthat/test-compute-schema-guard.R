@@ -1,7 +1,6 @@
 # compute() names the result with the unoptimized schema; it must never put
-# values under the wrong names if an optimizer pass changes the column order
-# (F38 round-1 B1 was this failure mode), and must fail loudly on a bug that
-# changes the column set.
+# values under the wrong names if an optimizer pass changes the column order, and
+# must fail loudly on a bug that changes the column set.
 
 test_that("compute() realigns a reordered optimized plan by name", {
   skip_if_no_gpu()
