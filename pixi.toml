@@ -54,7 +54,6 @@ build-dll = { cmd = "tools/build", description = "Compile the C++ binding, inst/
 check = { cmd = "_R_CHECK_FORCE_SUGGESTS_=false R CMD check --no-manual --ignore-vignettes cuplyr_*.tar.gz", depends-on = ["build"], description = "R CMD check (tarball)" }
 clean = { cmd = "make -C inst/binding clean", description = "Clean the binding's build artifacts" }
 dev = { cmd = "make -C inst/binding && R CMD INSTALL .", depends-on = ["clean"], description = "Clean rebuild of the binding and install" }
-bench = { cmd = "Rscript inst/benchmarks/run_benchmarks.R", description = "Run benchmarks" }
 r = { cmd = "R", description = "Start R with pixi environment" }
 load-dev = { cmd = "tools/r 'invisible(NULL)'", description = "Load package in dev mode (GPU lock)" }
 check-deps = { cmd = "R -e 'devtools::load_all(); check_deps()'", description = "Check dependencies for cuplyr" }

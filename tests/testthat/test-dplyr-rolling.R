@@ -7,8 +7,7 @@
 # tibble-side "oracle" would just re-invoke cuplyr's OWN R/roll.R
 # implementation -- not an independent check. These tests instead compare
 # the GPU result directly against data.table::froll*(), a battle-tested,
-# independently-implemented reference (same idiom as
-# benchmark/benchmark_rolling.R's CPU reference section).
+# independently-implemented reference.
 #
 # Scope covered:
 #   - roll_mean()/roll_sum()/roll_min()/roll_max()/roll_sd() are GPU-native

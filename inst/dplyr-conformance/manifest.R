@@ -1,34 +1,14 @@
-# Per-file classification for the dplyr conformance harness (Phase 13).
+# Per-file classification for the dplyr conformance harness.
 #
-# `runnable_files()` / `out_of_scope_files()` below classify every file
-# vendored into inst/dplyr-conformance/tests/ (test-*.R only; helper-*.R are
-# always sourced by `load_helpers = TRUE`, never run as a test file
-# themselves). `tools/run-dplyr-conformance.R` processes only the runnable
-# ("CORE") set unless explicitly asked to also attempt the out-of-scope set.
+# `runnable_files()` / `out_of_scope_files()` classify every vendored test-*.R
+# file. `tools/run-dplyr-conformance.R` runs the runnable set unless asked for the
+# out-of-scope files too.
 #
-# Classification policy (scratchpad/todo.md Phase 13's own out-of-scope
-# bullet, verbatim categories: "db/SQL plumbing", "defunct/deprecation-warning
-# files", "locale legacy" -- extended here with one more category, INTERNAL,
-# per this task's own instructions, for files whose tests are ENTIRELY about
-# dplyr's internal S3/generic contract for `grouped_df`/its own condition
-# system rather than about verb *behavior* a GPU backend could ever satisfy
-# or fail meaningfully -- e.g. `new_grouped_df()`, `dplyr_row_slice()`
-# defaults, exact internal error-call plumbing). A file is only placed in
-# INTERNAL if essentially ALL of its tests are of this shape; a file that
-# mixes a few `dplyr:::`-internal assertions among otherwise-ordinary verb
-# tests stays RUNNABLE, and any such individual failures are categorized in
-# the generated report instead (that's what the report's "genuine gap vs.
-# shim artifact vs. dplyr-internal usage" breakdown is for -- the MANIFEST
-# is a coarser, file-level cut).
-#
-# NOTE ON THE "~55 CORE FILES" FIGURE: no enumerated 55-file list was found
-# anywhere under scratchpad/ at the time this manifest was written (searched
-# both todo.md and workflow_state.md for an explicit list) -- despite being
-# referenced from workflow_state.md's Phase 13 kickoff notes as coming from
-# "Phase-0 research", no such artifact exists in the repo. This manifest was
-# instead built from scratch by applying the documented out-of-scope
-# criteria to the full 81-file vendored corpus, which yields 65 runnable
-# files, not ~55. Recorded here rather than silently reconciled.
+# Out of scope: db/SQL plumbing, defunct and deprecated functions, locale-dependent
+# sorting, and INTERNAL files, whose tests are essentially all about dplyr's own
+# grouped_df/condition internals rather than verb behaviour. A file that mixes a
+# few `dplyr:::` assertions with ordinary verb tests stays runnable; single tests
+# are excluded in tools/conformance-exclusions.tsv.
 
 out_of_scope <- list(
   # -- db/SQL plumbing --------------------------------------------------
@@ -56,7 +36,6 @@ out_of_scope <- list(
   "test-data-mask.R" = "INTERNAL: single test of dplyr's internal data-mask coercion for a degenerate 0x0 matrix-to-data.frame edge case; about dplyr's internal data-mask construction, not verb semantics."
 )
 
-# Everything else vendored is treated as CORE / runnable.
 all_test_files <- function(tests_dir) {
   sort(basename(Sys.glob(file.path(tests_dir, "test-*.R"))))
 }

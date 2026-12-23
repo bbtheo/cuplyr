@@ -44,7 +44,7 @@ requirements:
     - make
   host:
     # R and the packages cuplyr imports (DESCRIPTION Imports), with the same
-    # minimum versions. Rcpp is also in LinkingTo.
+    # minimum versions.
     - r-base >=4.3.0
     - r-rcpp >=1.0.12
     - r-dplyr >=1.2.0

@@ -1,4 +1,4 @@
-# Helpers of the parquet-to-summary pipeline benchmark (F121): the seeded data
+# Helpers of the parquet-to-summary pipeline benchmark: the seeded data
 # and its files, each engine's pipelines, the checks that compare their results,
 # page-cache control, the CPU-load measurement, and the timing loop. The
 # driver is bench/parquet-pipeline.R, the report bench/parquet-pipeline.qmd.
@@ -205,7 +205,7 @@ pp_read_nano <- function(path, cols) {
 # cuplyr: a lazy read_parquet_gpu() (projection and the Date/integer filter go
 # into the scan) and the dplyr verbs, as a lazy plan; pp_cuplyr() runs it with
 # collect(). Not every verb stays in the plan: for p1 and p2, summarise() runs
-# the plan when it is called (F07: max() of an INT32 column cannot be planned,
+# the plan when it is called (max() of an INT32 column cannot be planned,
 # because the result type depends on the data), so by the time collect() runs
 # only the transfer to R is left; p3's plan is run by collect().
 pp_cuplyr_plan <- function(variant, fact, dim) {
@@ -404,7 +404,7 @@ pp_run <- function(engine, variant, fact, dim, ctx = NULL) {
     stop("unknown engine: ", engine))
 }
 
-# ---- the rowwise pipeline (Theo's addition) ----------------------------------------
+# ---- the rowwise pipeline ----------------------------------------
 
 # A per-row maximum and sum over four numeric columns of the wide table, then a
 # summary by category, so the result is small. Five forms, each engine's natural
@@ -505,7 +505,7 @@ pp_rowwise_ref <- function(fact) {
     stringsAsFactors = FALSE))
 }
 
-# Run `fn()` once, untimed, and say whether cuplyr kept it on the GPU, from F88's
+# Run `fn()` once, untimed, and say whether cuplyr kept it on the GPU, from its
 # `cuplyr_cpu_fallback` condition (signalled before any CPU work, whatever
 # cuplyr.fallback says). Returns list(native, reason): native is TRUE when the
 # condition was not signalled, FALSE when it was (reason: its reasons, joined),
@@ -529,7 +529,7 @@ pp_fallback_reason <- function(cnd) {
   paste0(if (!is.null(cnd$verb)) paste0(cnd$verb, "(): "), r)
 }
 
-# Watch every call of the zero-argument function `fn` for F88's
+# Watch every call of the zero-argument function `fn` for the
 # cuplyr_cpu_fallback condition, without changing what the call does (a calling
 # handler only records). Returns list(fn, calls): `fn` is the watched function,
 # to be timed in its place; `calls()` gives one string per call made so far, in
@@ -608,7 +608,7 @@ pp_compare <- function(x, y, tol = 1e-9) {
 # ---- the page cache ------------------------------------------------------------
 
 # Drop files from the page cache: fsync (dirty pages cannot be dropped), then
-# posix_fadvise(DONTNEED), as F85-a2 did. python3 is used because R has no
+# posix_fadvise(DONTNEED). python3 is used because R has no
 # posix_fadvise.
 pp_evict <- function(paths) {
   paths <- paths[file.exists(paths)]
@@ -653,8 +653,7 @@ pp_cpu <- function() {
 # to `total` (clock-tick rounding aside):
 #   own      this process (user + system time);
 #   foreign  other processes' user time (user + nice, minus this process's user
-#            time): the load a second job puts on the CPUs, and what F110's 15%
-#            rule is about;
+#            time): the load a second job puts on the CPUs;
 #   kernel   system + irq + softirq time minus this process's system time. A fast
 #            cold read makes kernel threads (dm-crypt, the page cache) busy on the
 #            reader's behalf, so this is not another job's load: recorded, not
