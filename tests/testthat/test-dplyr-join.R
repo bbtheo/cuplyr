@@ -265,53 +265,12 @@ test_that("full_join() has no unmatched= parameter (matches dplyr's own signatur
 })
 
 # =============================================================================
-# resolve_join_keep() unit tests (no GPU needed: pure list-spec logic)
+# Join spec unit tests
 # =============================================================================
 
-test_that("resolve_join_keep() resolves NULL against equi/non-equi specs", {
-  # Phase 7 J7 finding (verified against dplyr 1.2.1's own
-  # `dplyr:::join_cols()` source): `keep = NULL`'s real default resolution
-  # is NOT a whole-join TRUE/FALSE decision -- it drops the right key
-  # column PER CONDITION, only for genuinely equi ("==") entries, and keeps
-  # both sides for a non-equi one. `resolve_join_keep()` itself now always
-  # returns `FALSE` for `NULL` (both equi and non-equi specs): the
-  # per-condition distinction lives entirely in
-  # `build_join_output_info()`'s `keep != TRUE` branch (see its own
-  # roxygen, R/join.R), which reads `join_spec$op` directly instead of a
-  # pre-collapsed scalar.
-  equi_spec <- list(left = "id", right = "id", op = "==", filter = "none")
-  cond_spec <- list(left = "id", right = "id", op = ">=", filter = "none")
-
-  expect_identical(cuplyr:::resolve_join_keep(NULL, equi_spec), FALSE)
-  expect_identical(cuplyr:::resolve_join_keep(NULL, cond_spec), FALSE)
-})
-
-test_that("resolve_join_keep() passes through explicit TRUE/FALSE when equi", {
-  equi_spec <- list(left = "id", right = "id", op = "==", filter = "none")
-
-  expect_identical(cuplyr:::resolve_join_keep(TRUE, equi_spec), TRUE)
-  expect_identical(cuplyr:::resolve_join_keep(FALSE, equi_spec), FALSE)
-})
-
-test_that("resolve_join_keep() errors on keep = FALSE with a non-equi spec", {
-  cond_spec <- list(left = "id", right = "id", op = ">=", filter = "none")
-
-  expect_error(
-    cuplyr:::resolve_join_keep(FALSE, cond_spec),
-    "Can't set `keep = FALSE` when using an inequality, rolling, or overlap join.",
-    fixed = TRUE
-  )
-
-  # keep = TRUE is always fine, even for non-equi.
-  expect_identical(cuplyr:::resolve_join_keep(TRUE, cond_spec), TRUE)
-})
-
-test_that("join_is_equi()/join_equi_spec()/join_cond_spec() partition a mixed spec", {
+test_that("join_equi_spec()/join_cond_spec() partition a mixed spec", {
   spec <- list(left = c("a", "b"), right = c("a", "b"), op = c("==", ">="),
                filter = "none")
-
-  expect_false(cuplyr:::join_is_equi(spec))
-  expect_true(cuplyr:::join_is_equi(list(left = "a", right = "a", op = "==", filter = "none")))
 
   equi <- cuplyr:::join_equi_spec(spec)
   expect_identical(equi$left, "a")

@@ -670,7 +670,7 @@ nest_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE, keep = NULL,
   # discarded): nest_join() pieces keep y's own class, so a host `y` is not
   # round-tripped through the GPU.
   if (!is_tbl_gpu(y) && !isTRUE(copy)) {
-    join_coerce_y(x, y, copy)
+    dplyr::auto_copy(x, y, copy = copy)
   }
   # dplyr nests pieces of y's own class (dplyr_reconstruct(template = y)): a
   # grouped or rowwise tbl_gpu y is collected with its grouping (F49).
