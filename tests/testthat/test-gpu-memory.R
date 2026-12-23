@@ -252,12 +252,6 @@ test_that("estimate_gpu_table_size() accounts for column types", {
               info = sprintf("Expected ratio ~2, got %.2f", ratio))
 })
 
-test_that("measure_gpu_object_size() works", {
-  skip_if_no_gpu()
-
-  expect_gt(measure_gpu_object_size(tbl_gpu(mtcars)), 0)
-})
-
 test_that("compare_r_vs_gpu_size() provides useful comparison", {
   skip_if_no_gpu()
 

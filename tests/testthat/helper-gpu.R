@@ -360,21 +360,6 @@ verify_no_r_copy <- function(x) {
 # =============================================================================
 # GPU Object Size Helpers
 # =============================================================================
-#' Calculate the actual GPU memory footprint of a table
-#'
-#' Measures memory by creating a snapshot before and after garbage collection
-#'
-#' @param x A tbl_gpu object
-#' @return Measured memory in bytes (approximate)
-measure_gpu_object_size <- function(x) {
-  if (!is_tbl_gpu(x) || is.null(x$ptr)) {
-    return(NA_real_)
-  }
-
-  # Get reference measurement by estimating from schema
-  estimate_gpu_table_size(x)
-}
-
 #' Compare R object size vs GPU data size
 #'
 #' The R object should be much smaller than the actual GPU data
@@ -397,53 +382,6 @@ compare_r_vs_gpu_size <- function(x) {
 # =============================================================================
 # Test Data Generators
 # =============================================================================
-
-#' Create a test data frame with various column types
-#'
-#' @param nrow Number of rows
-#' @param include_na Whether to include NA values
-#' @return A data frame for testing
-create_test_data <- function(nrow = 100, include_na = FALSE) {
-  set.seed(42)
-
-  df <- data.frame(
-    int_col = sample(1:1000, nrow, replace = TRUE),
-    dbl_col = runif(nrow, 0, 100),
-    chr_col = sample(letters[1:10], nrow, replace = TRUE),
-    lgl_col = sample(c(TRUE, FALSE), nrow, replace = TRUE),
-    stringsAsFactors = FALSE
-  )
-
-  if (include_na) {
-    # Add some NA values
-    na_indices <- sample(nrow, nrow %/% 10)
-    df$int_col[na_indices[1:3]] <- NA_integer_
-    df$dbl_col[na_indices[4:6]] <- NA_real_
-    df$chr_col[na_indices[7:9]] <- NA_character_
-    df$lgl_col[na_indices[10:min(length(na_indices), 12)]] <- NA
-  }
-
-  df
-}
-
-# =============================================================================
-# Exec Mode Helpers
-# =============================================================================
-
-#' Run a function in both eager and lazy execution modes
-#'
-#' @param data Data frame to load to GPU
-#' @param fn Function that receives (tbl, mode) and returns a result
-#' @return Named list with results for "eager" and "lazy"
-with_exec_modes <- function(data, fn) {
-  results <- list()
-  for (mode in c("eager", "lazy")) {
-    tbl <- tbl_gpu(data, lazy = identical(mode, "lazy"))
-    results[[mode]] <- fn(tbl, mode)
-  }
-  results
-}
-
 
 #' Create a large test data frame for memory testing
 #'
