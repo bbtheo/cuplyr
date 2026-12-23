@@ -38,13 +38,13 @@ p255_load <- function(name) {
 }
 
 # Names of the functions defined in `env` that call `p179_cc()`, directly or
-# through another function defined there.
+# through `p180_fake_binding()` or another function defined there.
 p255_compilers <- function(env) {
   fns <- Filter(function(n) is.function(env[[n]]), ls(env, all.names = TRUE))
   reach <- character()
   repeat {
     hit <- fns[vapply(fns, function(n) {
-      any(c("p179_cc", reach) %in% all.names(body(env[[n]])))
+      any(c("p179_cc", "p180_fake_binding", reach) %in% all.names(body(env[[n]])))
     }, NA)]
     hit <- setdiff(hit, reach)
     if (!length(hit)) break

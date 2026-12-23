@@ -1,11 +1,11 @@
-# Issue 137: cuplyr's code reaches no unexported object of another package.
+# cuplyr's code reaches no unexported object of another package.
 #
 # CRAN doesn't accept `:::` into other packages, and treats
 # getFromNamespace() / get(<name>, envir = asNamespace(<pkg>)) the same way.
 # Each such read can also break without notice when the other package changes
 # an internal. The static checks below parse every file in R/ (they need the
-# source tree), the behaviour checks pin the code paths that used to read
-# dplyr internals against dplyr itself.
+# source tree); the behaviour checks compare with dplyr where dplyr itself uses
+# such internals.
 #
 # What may still spell `:::` in R/:
 #   * the string "dplyr:::mutate_error", which is the condition class dplyr
@@ -187,7 +187,7 @@ test_that("the class and option names kept with `:::` are dplyr's and rlang's ow
 })
 
 # ---------------------------------------------------------------------------
-# The code paths that used to read dplyr internals, against dplyr
+# Where dplyr uses its internals, against dplyr
 # ---------------------------------------------------------------------------
 
 p137_df <- function() {
@@ -195,8 +195,7 @@ p137_df <- function() {
     g = c(1L, 1L, 2L, 2L, 2L, 3L),
     x = c(5, 3, NA, 3, 1, 2),
     y = c("a", "b", "c", "d", "e", "f"),
-    z = c(10L, 20L, 30L, NA, 50L, 60L),
-    stringsAsFactors = FALSE
+    z = c(10L, 20L, 30L, NA, 50L, 60L)
   )
 }
 
@@ -213,21 +212,14 @@ test_that("top_n() and top_frac() match dplyr, eager and lazy, grouped and not",
     function(d) dplyr::top_n(d, 0, x),
     function(d) dplyr::top_n(filter(d, x > 100), 2, x)
   )
-  for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
-  }
+  for (p in pipes) oracle_both(df, p)
 })
 
 test_that("filter() with dplyr's top_n_rank() named with `:::` matches dplyr", {
   skip_if_no_gpu()
   df <- p137_df()
-  p <- function(d) filter(d, dplyr:::top_n_rank(2, x))
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
-  p <- function(d) filter(group_by(d, g), dplyr:::top_n_rank(-1, x))
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
+  oracle_both(df, function(d) filter(d, dplyr:::top_n_rank(2, x)))
+  oracle_both(df, function(d) filter(group_by(d, g), dplyr:::top_n_rank(-1, x)))
 })
 
 test_that("a user's own top_n_rank() is not taken for dplyr's", {
@@ -235,12 +227,8 @@ test_that("a user's own top_n_rank() is not taken for dplyr's", {
   df <- p137_df()
   # not what dplyr's top_n_rank(2, x) keeps (the two largest x)
   top_n_rank <- function(n, wt) wt < n
-  p <- function(d) filter(d, top_n_rank(2, x))
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
-  p <- function(d) filter(group_by(d, g), top_n_rank(35L, z))
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
+  oracle_both(df, function(d) filter(d, top_n_rank(2, x)))
+  oracle_both(df, function(d) filter(group_by(d, g), top_n_rank(35L, z)))
 })
 
 test_that("the _if() colwise verbs match dplyr, eager and lazy", {
@@ -256,10 +244,7 @@ test_that("the _if() colwise verbs match dplyr, eager and lazy", {
     function(d) dplyr::transmute_if(d, ~ is.numeric(.x) && mean(.x, na.rm = TRUE) > 5, ~ .x / 2),
     function(d) dplyr::mutate_if(filter(d, x > 100), is.numeric, ~ .x * 2)
   )
-  for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
-  }
+  for (p in pipes) oracle_both(df, p)
 })
 
 test_that("tbl_ptype() outside dplyr's colwise helper returns the table unchanged", {
@@ -306,10 +291,7 @@ test_that("joins, including the ones dplyr runs for cuplyr, match dplyr", {
     function(d) left_join(d, y, by = "k", copy = TRUE, suffix = c(".x", ".y")),
     function(d) full_join(d, y, by = "k", copy = TRUE, na_matches = "never")
   )
-  for (p in pipes) {
-    expect_same_as_dplyr(x, p, arrange_by = c("k", "a.x"))
-    expect_same_as_dplyr_lazy(x, p, arrange_by = c("k", "a.x"))
-  }
+  for (p in pipes) oracle_both(x, p, arrange_by = c("k", "a.x"))
   expect_equal(
     tibble::as_tibble(collect(inner_join(tbl_gpu(x), ys, by = "k"))) |> dplyr::arrange(k, a.x),
     tibble::as_tibble(inner_join(x, y, by = "k")) |> dplyr::arrange(k, a.x)
@@ -377,10 +359,6 @@ test_that("only dplyr's own top_n_rank() is rewritten, not another dplyr functio
 test_that("with_groups(), dplyr's other caller of tbl_ptype(), matches dplyr", {
   skip_if_no_gpu()
   df <- p137_df()
-  p <- function(d) dplyr::with_groups(d, g, dplyr::mutate, m = mean(z, na.rm = TRUE))
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
-  p <- function(d) dplyr::with_groups(dplyr::group_by(d, g), NULL, dplyr::summarise, n = dplyr::n())
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
+  oracle_both(df, function(d) dplyr::with_groups(d, g, dplyr::mutate, m = mean(z, na.rm = TRUE)))
+  oracle_both(df, function(d) dplyr::with_groups(dplyr::group_by(d, g), NULL, dplyr::summarise, n = dplyr::n()))
 })

@@ -17,8 +17,7 @@ p94a_df <- function() {
 }
 
 p94a_both <- function(pipeline) {
-  expect_same_as_dplyr(p94a_df(), pipeline)
-  expect_same_as_dplyr_lazy(p94a_df(), pipeline)
+  oracle_both(p94a_df(), pipeline)
 }
 
 test_that("floating-point math functions of an integer or logical column match dplyr", {

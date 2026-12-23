@@ -1,8 +1,8 @@
-# F115: native route for grouped slice_min()/slice_max().
+# The native route for grouped slice_min()/slice_max().
 #
-# `cuplyr.topk_path` picks the route as for F98: "auto" takes the native route
-# when the shape is supported, "sort" keeps the window desugar, so each parity
-# case below runs through both.
+# `cuplyr.topk_path` picks the route: "auto" takes the native route when the
+# shape is supported, "sort" keeps the window desugar, so each parity case
+# below runs through both.
 
 f115_df <- function(n = 120L, seed = 115L) {
   set.seed(seed)
@@ -37,13 +37,8 @@ f115_df <- function(n = 120L, seed = 115L) {
 
 f115_paths <- c("auto", "sort")
 
-# One pipeline, eager and lazy, through both routes.
 f115_expect <- function(df, pipeline) {
-  for (p in f115_paths) {
-    withr::local_options(cuplyr.topk_path = p)
-    expect_same_as_dplyr(df, pipeline)
-    expect_same_as_dplyr_lazy(df, pipeline)
-  }
+  oracle_topk(df, pipeline, f115_paths)
 }
 
 # Modes of every slice node in a lazy plan.
@@ -81,7 +76,7 @@ test_that("group_by(): n, direction, ties and missing keys match dplyr", {
     function(d) dplyr::slice_min(dplyr::group_by(d, g), xnn, n = 2),
     function(d) dplyr::slice_max(dplyr::group_by(d, g), xnn, n = 2, with_ties = FALSE)
   )
-  for (pipeline in cases) f115_expect(df, pipeline)
+  f115_expect(df, cases)
 })
 
 test_that("prop sizes match dplyr", {
@@ -241,7 +236,7 @@ test_that("large random tables match dplyr through the native route", {
     x = replace(sample(seq(-50, 50), n, replace = TRUE) * 1.0, sample.int(n, n %/% 20L), NA),
     i = sample.int(500L, n, replace = TRUE)
   )
-  for (p in c("auto", "sort")) {
+  for (p in f115_paths) {
     withr::local_options(cuplyr.topk_path = p)
     expect_same_as_dplyr(df, function(d) dplyr::slice_min(dplyr::group_by(d, g), x, n = 3))
     expect_same_as_dplyr(df, function(d) dplyr::slice_max(dplyr::group_by(d, g), i, n = 1, with_ties = FALSE))
@@ -269,7 +264,7 @@ test_that("the native route is chosen for supported keys", {
   }
 })
 
-test_that("the native route runs on an eager table too", {
+test_that("on an eager table the route runs for supported shapes and stays off for the others", {
   skip_if_no_gpu()
   df <- f115_df()
   calls <- 0L
@@ -282,6 +277,14 @@ test_that("the native route runs on an eager table too", {
   expect_equal(calls, 1L)
   invisible(dplyr::collect(dplyr::slice_max(tbl_gpu(df, lazy = FALSE), i, n = 1, by = g)))
   expect_equal(calls, 2L)
+  invisible(dplyr::collect(dplyr::slice_min(dplyr::group_by(tbl_gpu(df, lazy = FALSE), g, s), d, n = 1)))
+  expect_equal(calls, 3L)
+  # a string key, and the route switched off
+  invisible(dplyr::collect(dplyr::slice_min(dplyr::group_by(tbl_gpu(df, lazy = FALSE), g), s, n = 1)))
+  expect_equal(calls, 3L)
+  withr::local_options(cuplyr.topk_path = "sort")
+  invisible(dplyr::collect(dplyr::slice_min(dplyr::group_by(tbl_gpu(df, lazy = FALSE), g), x, n = 1)))
+  expect_equal(calls, 3L)
 })
 
 test_that("unsupported keys and the sort option decline the route", {
@@ -302,12 +305,68 @@ test_that("unsupported keys and the sort option decline the route", {
     function(d) dplyr::slice_max(dplyr::group_by(d, g), b, n = 2),
     function(d) dplyr::slice_min(dplyr::group_by(d, g), f, n = 2)
   )) {
-    expect_same_as_dplyr(df, pipeline)
-    expect_same_as_dplyr_lazy(df, pipeline)
+    oracle_both(df, pipeline)
   }
 
   withr::local_options(cuplyr.topk_path = "sort")
   plan <- f115_plan(.subset2(dplyr::slice_min(lz, x, n = 2), "lazy_ops"))
   expect_false("rank_grouped" %in% plan$mode)
   expect_true("window" %in% plan$type)
+})
+
+# --- gpu_slice_rank_grouped(): random shapes, and the pieces of the route --------
+
+f115x_df <- function(n, ngroups, seed) {
+  set.seed(seed)
+  tibble::tibble(
+    id = seq_len(n),
+    g = sample.int(ngroups, n, replace = TRUE),
+    s = sample(c("a", "b", "c", NA), n, replace = TRUE),
+    x = replace(sample(c(-2, -0, 0, 1, 1, 3, Inf, -Inf, NaN), n, replace = TRUE),
+                sample.int(n, n %/% 7L), NA),
+    i = replace(sample(1:6, n, replace = TRUE), sample.int(n, n %/% 7L), NA),
+    d = as.Date("2024-01-01") + sample(c(0:4, NA), n, replace = TRUE),
+    t = as.POSIXct("2024-01-01", tz = "UTC") + sample(c(0:4, NA), n, replace = TRUE)
+  )
+}
+
+test_that("random shapes match dplyr, eager and lazy", {
+  skip_if_no_gpu()
+  for (spec in list(c(2000L, 7L, 1L), c(5000L, 900L, 2L), c(300L, 1L, 3L), c(1L, 1L, 4L), c(70000L, 40L, 5L))) {
+    df <- f115x_df(spec[[1]], spec[[2]], spec[[3]])
+    for (key in c("x", "i", "d", "t")) {
+      k <- rlang::sym(key)
+      for (ties in c(TRUE, FALSE)) {
+        expect_same_as_dplyr(df, function(d) dplyr::slice_min(dplyr::group_by(d, g), !!k, n = 2, with_ties = ties))
+        expect_same_as_dplyr_lazy(df, function(d) dplyr::slice_max(d, !!k, prop = 0.3, with_ties = ties, na_rm = TRUE, by = s))
+      }
+    }
+    expect_same_as_dplyr(df, function(d) dplyr::slice_max(dplyr::group_by(d, g, s), x, n = -1))
+  }
+})
+
+test_that("the primitive returns survivors in (group, rank) order", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(2L, 1L, 2L, 1L, 2L, 1L), x = c(5, 5, 1, 9, 1, -0))
+  tb <- tbl_gpu(df, lazy = FALSE)
+  # group 1: x = 5, 9, -0 ; group 2: x = 5, 1, 1
+  out <- gpu_slice_rank_grouped(tb$ptr, 0L, 1L, FALSE, 2, FALSE, TRUE, FALSE, FALSE)
+  expect_equal(gpu_dim(out)[1], 4L)
+  out <- gpu_slice_rank_grouped(tb$ptr, 0L, 1L, TRUE, 1, FALSE, TRUE, FALSE, TRUE)
+  expect_equal(gpu_dim(out)[1], 2L)
+})
+
+test_that("NaN and NA group keys, string groups and pruned lazy plans match dplyr", {
+  skip_if_no_gpu()
+  df <- f115x_df(900L, 4L, 11L)
+  expect_same_as_dplyr(df, function(d) dplyr::slice_min(dplyr::group_by(d, x), i, n = 2))
+  expect_same_as_dplyr(df, function(d) dplyr::slice_max(d, i, n = 1, by = x, with_ties = FALSE))
+  expect_same_as_dplyr(df, function(d) dplyr::slice_max(dplyr::group_by(d, s, x), d, n = 2))
+  expect_same_as_dplyr_lazy(df, function(d) {
+    d |>
+      dplyr::group_by(s) |>
+      dplyr::slice_min(x * 2, n = 2) |>
+      dplyr::ungroup() |>
+      dplyr::select(id)
+  })
 })

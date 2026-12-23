@@ -1,4 +1,4 @@
-# #75: a mutate() of MUTATE_HASH_MIN (24) or more dots looks names and types up
+# A mutate() of MUTATE_HASH_MIN (24) or more dots looks names and types up
 # in hashes (schema_hash_new()). Every case below is run on the hashed path and
 # against dplyr, eager and lazy; the 24 filler dots make the call hashed.
 
@@ -8,8 +8,7 @@ p75d_fill <- function(n = 24L) {
 
 p75d_same <- function(.df, ...) {
   dots <- c(p75d_fill(), rlang::enexprs(..., .named = FALSE))
-  expect_same_as_dplyr(.df, function(d) mutate(d, !!!dots))
-  expect_same_as_dplyr_lazy(.df, function(d) mutate(d, !!!dots))
+  oracle_both(.df, function(d) mutate(d, !!!dots))
 }
 
 p75d_df <- function() {
@@ -60,8 +59,7 @@ test_that("across() that expands to many dots is dplyr's", {
   skip_if_no_gpu()
   set.seed(7507)
   df <- as.data.frame(matrix(round(rnorm(30 * 6), 2), ncol = 30, dimnames = list(NULL, paste0("c", 1:30))))
-  expect_same_as_dplyr(df, function(d) mutate(d, across(everything(), ~ .x * 2)))
-  expect_same_as_dplyr_lazy(df, function(d) mutate(d, across(everything(), ~ .x * 2)))
+  oracle_both(df, function(d) mutate(d, across(everything(), ~ .x * 2)))
   expect_same_as_dplyr(df, function(d) mutate(d, across(everything(), list(a = ~ .x + 1, b = abs))))
   expect_same_as_dplyr_lazy(df, function(d) mutate(d, across(c1:c26, ~ .x - c30), tot = c1 + c2))
 })
@@ -75,13 +73,9 @@ test_that("an empty call argument in a many-dot mutate() is dplyr's", {
   expect_same_as_dplyr(df, function(d) mutate(d, z = dplyr::coalesce(x, 0, )))
   # a missing argument is dplyr's error, whatever the number of dots
   dots <- c(p75d_fill(), list(z = rlang::expr(dplyr::if_else(x > 1, , 0))))
-  msg <- function(f) tryCatch(f(), error = conditionMessage)
-  want <- msg(function() dplyr::mutate(df, !!!dots))
-  expect_match(want, "missing")
-  expect_identical(msg(function() collect(mutate(tbl_gpu(df, lazy = FALSE), !!!dots))), want)
-  expect_identical(msg(function() collect(mutate(tbl_gpu(df, lazy = TRUE), !!!dots))), want)
-  expect_identical(msg(function() collect(mutate(tbl_gpu(df, lazy = FALSE), !!!dots[c(1, 25)]))),
-                   msg(function() dplyr::mutate(df, !!!dots[c(1, 25)])))
+  oracle_both_error(df, function(d) mutate(d, !!!dots), "missing")
+  oracle_same_error(df, function(d) mutate(d, !!!dots))
+  oracle_same_error(df, function(d) mutate(d, !!!dots[c(1, 25)]))
 })
 
 test_that("order_by() and with_order() over a computed argument in a many-dot mutate() are dplyr's", {
@@ -161,8 +155,7 @@ test_that("many NULL dots on a wide table are dplyr's, and mixed with other dots
   skip_if_no_gpu()
   df <- as.data.frame(matrix(c(1, 2, NA, 4), nrow = 4L, ncol = 60L, dimnames = list(NULL, paste0("c", 1:60))))
   nulls <- rlang::rep_named(paste0("c", 1:40), list(NULL))
-  expect_same_as_dplyr(df, function(d) mutate(d, !!!nulls))
-  expect_same_as_dplyr_lazy(df, function(d) mutate(d, !!!nulls))
+  oracle_both(df, function(d) mutate(d, !!!nulls))
   # NULL, a new column, an overwrite and a reader of an earlier dot, in turn;
   # a NULL dot of a name the table has never had; a dropped name made again
   mix <- list()
@@ -174,13 +167,12 @@ test_that("many NULL dots on a wide table are dplyr's, and mixed with other dots
   }
   mix <- c(mix, list(zz = NULL, c3 = rlang::expr(m2 + c51), m4 = NULL, r = rlang::expr(c3 * 2)))
   expect_gte(length(mix), MUTATE_HASH_MIN)
-  expect_same_as_dplyr(df, function(d) mutate(d, !!!mix))
-  expect_same_as_dplyr_lazy(df, function(d) mutate(d, !!!mix))
+  oracle_both(df, function(d) mutate(d, !!!mix))
 })
 
-# A NULL dot moves the positions after the dropped column. Rebuilding the name
-# hash on each one made 800 NULL dots on 1200 columns ~17x main's time. The
-# reference is a call of 23 NULL dots, which is read with match() as before
+# A NULL dot moves the positions after the dropped column; rebuilding the name
+# hash on each one would make 800 NULL dots on 1200 columns ~17x slower. The
+# reference is a call of 23 NULL dots, which is read with match()
 # (MUTATE_HASH_MIN): per dot, the hashed call must cost no more than 1.5x it.
 test_that("many NULL dots on a wide table cost per dot what a few do", {
   skip_timing_under_check()

@@ -1,4 +1,4 @@
-# F98: top-k for lazy arrange() |> head() and slice_min()/slice_max().
+# Top-k for lazy arrange() |> head() and slice_min()/slice_max().
 #
 # `cuplyr.topk_path` ("auto", "topk", "sort") picks gpu_slice_rank()'s route, so
 # every parity case below runs through the top-k route AND the sort route.
@@ -33,17 +33,6 @@ f98_nan_df <- function() {
     a = c(0, 1, -1, 0, 2, NA, 0, 3, 1, -5),
     b = c(0, 0, 0, 0, 1, 1, 0, 1, 1, 1)
   )
-}
-
-f98_paths <- c("auto", "topk", "sort")
-
-# Run one pipeline eager and lazy, on every route.
-f98_expect <- function(df, pipeline) {
-  for (p in f98_paths) {
-    withr::local_options(cuplyr.topk_path = p)
-    expect_same_as_dplyr(df, pipeline)
-    expect_same_as_dplyr_lazy(df, pipeline)
-  }
 }
 
 # The node types of a plan, top first (no joins here)
@@ -81,7 +70,7 @@ test_that("arrange |> head matches dplyr: keys, direction, ties, NA", {
     function(d) dplyr::slice_head(dplyr::arrange(d, x), n = 5),
     function(d) dplyr::slice_head(dplyr::arrange(d, dplyr::desc(ina)), n = 5)
   )
-  for (p in pipes) f98_expect(df, p)
+  oracle_topk(df, pipes)
 })
 
 test_that("arrange |> head size rules match dplyr: n, prop, negative, oversized, zero", {
@@ -102,7 +91,7 @@ test_that("arrange |> head size rules match dplyr: n, prop, negative, oversized,
     function(d) dplyr::slice_head(dplyr::arrange(d, xna), n = -3),
     function(d) dplyr::slice_head(dplyr::arrange(d, xna), prop = 2)
   )
-  for (p in pipes) f98_expect(df, p)
+  oracle_topk(df, pipes)
 })
 
 test_that("arrange |> head matches dplyr on NaN, infinities and signed zero", {
@@ -119,14 +108,14 @@ test_that("arrange |> head matches dplyr on NaN, infinities and signed zero", {
     function(d) head(dplyr::arrange(dplyr::mutate(d, r = a / b), r), 8),
     function(d) head(dplyr::arrange(dplyr::mutate(d, r = a / b), dplyr::desc(r)), 8)
   )
-  for (p in pipes_nan) f98_expect(nan, p)
+  oracle_topk(nan, pipes_nan)
   pipes_z <- list(
     function(d) head(dplyr::arrange(d, x), 4),
     function(d) head(dplyr::arrange(d, x), 6),
     function(d) head(dplyr::arrange(d, dplyr::desc(x)), 4),
     function(d) head(dplyr::arrange(d, dplyr::desc(x)), 6)
   )
-  for (p in pipes_z) f98_expect(zinf, p)
+  oracle_topk(zinf, pipes_z)
 })
 
 test_that("arrange |> head matches dplyr on empty, all-NA and groups", {
@@ -134,14 +123,14 @@ test_that("arrange |> head matches dplyr on empty, all-NA and groups", {
   df <- f98_df()
   empty <- df[0, ]
   all_na <- tibble::tibble(id = 1:6, x = rep(NA_real_, 6), i = rep(NA_integer_, 6))
-  f98_expect(empty, function(d) head(dplyr::arrange(d, x), 3))
-  f98_expect(all_na, function(d) head(dplyr::arrange(d, x), 3))
-  f98_expect(all_na, function(d) head(dplyr::arrange(d, dplyr::desc(i)), 3))
+  oracle_topk(empty, function(d) head(dplyr::arrange(d, x), 3))
+  oracle_topk(all_na, function(d) head(dplyr::arrange(d, x), 3))
+  oracle_topk(all_na, function(d) head(dplyr::arrange(d, dplyr::desc(i)), 3))
   # head() ignores groups and keeps them; slice_head() is per group
-  f98_expect(df, function(d) head(dplyr::arrange(dplyr::group_by(d, g), x), 3))
-  f98_expect(df, function(d) dplyr::slice_head(dplyr::arrange(dplyr::group_by(d, g), x), n = 1))
-  f98_expect(df, function(d) head(dplyr::arrange(dplyr::group_by(d, g), x, .by_group = TRUE), 5))
-  f98_expect(df, function(d) dplyr::slice_head(dplyr::arrange(d, x), n = 2, by = g))
+  oracle_topk(df, function(d) head(dplyr::arrange(dplyr::group_by(d, g), x), 3))
+  oracle_topk(df, function(d) dplyr::slice_head(dplyr::arrange(dplyr::group_by(d, g), x), n = 1))
+  oracle_topk(df, function(d) head(dplyr::arrange(dplyr::group_by(d, g), x, .by_group = TRUE), 5))
+  oracle_topk(df, function(d) dplyr::slice_head(dplyr::arrange(d, x), n = 2, by = g))
 })
 
 test_that("verbs around the top-k node see the same rows", {
@@ -157,7 +146,7 @@ test_that("verbs around the top-k node see the same rows", {
     function(d) dplyr::summarise(head(dplyr::arrange(d, x), 5), m = sum(x)),
     function(d) head(dplyr::arrange(dplyr::select(d, id, x), x), 5)
   )
-  for (p in pipes) f98_expect(df, p)
+  oracle_topk(df, pipes)
 })
 
 # ---- slice_min() / slice_max() -------------------------------------------------
@@ -175,7 +164,7 @@ test_that("slice_min/max match dplyr: keys, ties, with_ties, na_rm", {
       function(d) dplyr::slice_min(d, !!k, n = 2, na_rm = TRUE),
       function(d) dplyr::slice_max(d, !!k, n = 3, na_rm = TRUE, with_ties = FALSE)
     )
-    for (p in pipes) f98_expect(df, p)
+    oracle_topk(df, pipes)
   }
 })
 
@@ -197,7 +186,7 @@ test_that("slice_min/max size rules match dplyr", {
     function(d) dplyr::slice_min(d, xna, n = 500, na_rm = TRUE),
     function(d) dplyr::slice_max(d, xna, n = 35, na_rm = TRUE, with_ties = FALSE)
   )
-  for (p in pipes) f98_expect(df, p)
+  oracle_topk(df, pipes)
 })
 
 test_that("slice_min/max match dplyr on NaN, infinities, signed zero and expressions", {
@@ -212,15 +201,15 @@ test_that("slice_min/max match dplyr on NaN, infinities, signed zero and express
     function(d) dplyr::slice_min(dplyr::mutate(d, r = a / b), r, n = 9, with_ties = FALSE),
     function(d) dplyr::slice_max(dplyr::mutate(d, r = a / b), r, n = 2, na_rm = TRUE)
   )
-  for (p in pipes_nan) f98_expect(nan, p)
-  for (p in list(
+  oracle_topk(nan, pipes_nan)
+  oracle_topk(zinf, list(
     function(d) dplyr::slice_min(d, x, n = 2),
     function(d) dplyr::slice_min(d, x, n = 4, with_ties = FALSE),
     function(d) dplyr::slice_max(d, x, n = 5),
     function(d) dplyr::slice_max(d, x, n = 5, with_ties = FALSE)
-  )) f98_expect(zinf, p)
-  f98_expect(df, function(d) dplyr::slice_min(d, x * 2 + i, n = 3))
-  f98_expect(df, function(d) dplyr::slice_max(d, x + i, n = 3, with_ties = FALSE))
+  ))
+  oracle_topk(df, function(d) dplyr::slice_min(d, x * 2 + i, n = 3))
+  oracle_topk(df, function(d) dplyr::slice_max(d, x + i, n = 3, with_ties = FALSE))
 })
 
 test_that("slice_min/max match dplyr on empty, all-NA, grouped and non-numeric keys", {
@@ -228,15 +217,15 @@ test_that("slice_min/max match dplyr on empty, all-NA, grouped and non-numeric k
   df <- f98_df()
   empty <- df[0, ]
   all_na <- tibble::tibble(id = 1:6, x = rep(NA_real_, 6))
-  f98_expect(empty, function(d) dplyr::slice_min(d, x, n = 2))
-  f98_expect(all_na, function(d) dplyr::slice_min(d, x, n = 2))
-  f98_expect(all_na, function(d) dplyr::slice_max(d, x, n = 2, with_ties = FALSE))
-  f98_expect(all_na, function(d) dplyr::slice_max(d, x, n = 2, na_rm = TRUE))
-  f98_expect(df, function(d) dplyr::slice_min(dplyr::group_by(d, g), x, n = 1))
-  f98_expect(df, function(d) dplyr::slice_max(d, xna, n = 2, by = g, with_ties = FALSE))
-  f98_expect(df, function(d) dplyr::slice_min(d, l, n = 2))
-  f98_expect(df, function(d) dplyr::slice_max(d, f, n = 2, with_ties = FALSE))
-  f98_expect(df, function(d) dplyr::slice_min(dplyr::mutate(d, ss = s), ss, n = 2))
+  oracle_topk(empty, function(d) dplyr::slice_min(d, x, n = 2))
+  oracle_topk(all_na, function(d) dplyr::slice_min(d, x, n = 2))
+  oracle_topk(all_na, function(d) dplyr::slice_max(d, x, n = 2, with_ties = FALSE))
+  oracle_topk(all_na, function(d) dplyr::slice_max(d, x, n = 2, na_rm = TRUE))
+  oracle_topk(df, function(d) dplyr::slice_min(dplyr::group_by(d, g), x, n = 1))
+  oracle_topk(df, function(d) dplyr::slice_max(d, xna, n = 2, by = g, with_ties = FALSE))
+  oracle_topk(df, function(d) dplyr::slice_min(d, l, n = 2))
+  oracle_topk(df, function(d) dplyr::slice_max(d, f, n = 2, with_ties = FALSE))
+  oracle_topk(df, function(d) dplyr::slice_min(dplyr::mutate(d, ss = s), ss, n = 2))
 })
 
 test_that("slice_min/max errors match dplyr", {
@@ -279,15 +268,15 @@ test_that("the rewrite fires on a single numeric, Date or POSIXct key", {
   under <- f98_opt(function(d) head(dplyr::arrange(dplyr::filter(d, id > 3L), x), 3))
   f98_expect_topk(under, "x")
   expect_identical(under$input$type, "filter")
-  # the slice node reports its key, even when nothing above reads it (F99)
+  # the slice node reports its key, even when nothing above reads it
   sel <- f98_opt(function(d) dplyr::select(head(dplyr::arrange(d, x), 3), id))
   chain <- f98_chain(sel)
   expect_false("arrange" %in% chain)
   expect_true("slice" %in% chain)
 })
 
-# (head(filter(arrange(d, x), p), 3) is no longer here: the filter crosses the
-# arrange, #15, and the head is rewritten then; see test-barrier-pushdown-rules.R)
+# (not head(filter(arrange(d, x), p), 3): the filter crosses the arrange, and the
+# head is rewritten then; see test-barrier-pushdown-rules.R)
 test_that("the rewrite declines strings, factors, logicals, multi-key and a step in between", {
   skip_if_no_gpu()
   declines <- list(

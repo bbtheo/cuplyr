@@ -1,9 +1,8 @@
-# #252, the small points: the "driver installed but unusable" message names a
-# stub libcuda.so.1 on LD_LIBRARY_PATH; a CUPLYR_BINDING file that exists but
-# won't load gets a fix; cuplyr_source_preflight() checks the CUDA compiler and
-# headers the build will use and names the conda packages; the NEWS bullet of
-# #179 no longer says no binding is published by anything. No GPU, no network;
-# the preflight only reads, and nothing here builds or installs anything.
+# The "driver installed but unusable" message names a stub libcuda.so.1 on
+# LD_LIBRARY_PATH; a CUPLYR_BINDING file that exists but won't load gets a fix;
+# cuplyr_source_preflight() checks the CUDA compiler and headers the build will
+# use and names the conda packages. No GPU, no network; the preflight only
+# reads, and nothing here builds or installs anything.
 
 # Keep this session's binding error and failure as they were: a load failure is
 # sticky, and a fake one left behind would break every later GPU test.
@@ -46,17 +45,11 @@ p252_managed <- list(source = "managed", runtime = "/runtime", problem = NULL,
 test_that("an installed driver the runtime can't use: the message names a stub libcuda.so.1 on LD_LIBRARY_PATH", {
   withr::local_envvar(LD_LIBRARY_PATH = "")
   err <- p252_check_loaded(p252_managed, driver = 0L, proc = "580.65.06")
-  expect_s3_class(err, "cuplyr_error_backend_no_driver")
-  msg <- conditionMessage(err)
-  # what it said before stays
-  expect_match(msg, "an NVIDIA driver (580.65.06) is installed, but cuplyr cannot use it", fixed = TRUE)
-  expect_match(msg, "nvidia-smi", fixed = TRUE)
-  expect_match(msg, "--gpus all", fixed = TRUE)
-  expect_match(msg, "restart R", fixed = TRUE)
-  # and the stub is named as a cause
-  expect_match(msg, "stub", fixed = TRUE)
-  expect_match(msg, "libcuda.so.1", fixed = TRUE)
-  expect_match(msg, "LD_LIBRARY_PATH", fixed = TRUE)
+  p180_expect_problem(
+    err, "cuplyr_error_backend_no_driver",
+    "an NVIDIA driver (580.65.06) is installed, but cuplyr cannot use it",
+    "nvidia-smi", "--gpus all", "restart R", "stub", "libcuda.so.1", "LD_LIBRARY_PATH"
+  )
 })
 
 test_that("a stubs directory with libcuda.so.1 on LD_LIBRARY_PATH is named in the message", {
@@ -68,15 +61,12 @@ test_that("a stubs directory with libcuda.so.1 on LD_LIBRARY_PATH is named in th
   file.create(file.path(stubs, "libcuda.so.1"))
   withr::local_envvar(LD_LIBRARY_PATH = paste(other, stubs, sep = ":"))
   err <- p252_check_loaded(p252_managed, driver = 0L, proc = "580.65.06")
-  expect_s3_class(err, "cuplyr_error_backend_no_driver")
-  msg <- conditionMessage(err)
-  expect_match(msg, stubs, fixed = TRUE)
-  expect_no_match(msg, other, fixed = TRUE)
+  p180_expect_problem(err, "cuplyr_error_backend_no_driver", stubs, not = other)
 
   # a stubs directory without libcuda.so.1 is not named
   unlink(file.path(stubs, "libcuda.so.1"))
   err <- p252_check_loaded(p252_managed, driver = 0L, proc = "580.65.06")
-  expect_no_match(conditionMessage(err), stubs, fixed = TRUE)
+  p180_expect_problem(err, "cuplyr_error_backend_no_driver", not = stubs)
 })
 
 # --- CUPLYR_BINDING that exists but won't load ---------------------------------------------------
@@ -88,28 +78,37 @@ test_that("a CUPLYR_BINDING file that fails to load gets a fix", {
     cuplyr_load_failure(res, res$path, "/work/build/cuplyr.so: invalid ELF header"),
     error = function(e) e
   )
-  expect_s3_class(err, "cuplyr_error_backend_corrupt")
-  msg <- conditionMessage(err)
-  expect_match(msg, "/work/build/cuplyr.so", fixed = TRUE)
-  expect_match(msg, "invalid ELF header", fixed = TRUE)
+  p180_expect_problem(err, "cuplyr_error_backend_corrupt", "/work/build/cuplyr.so", "invalid ELF header",
+                      "cuplyr_install()", "restart R")
   # the fix: point CUPLYR_BINDING at a working build, or unset it for the other bindings
-  expect_match(msg, "CUPLYR_BINDING.*CUPLYR_BINDING")
-  expect_match(msg, "unset", ignore.case = TRUE)
-  expect_match(msg, "cuplyr_install()", fixed = TRUE)
-  expect_match(msg, "restart R", fixed = TRUE)
+  expect_match(conditionMessage(err), "CUPLYR_BINDING.*CUPLYR_BINDING")
+  expect_match(conditionMessage(err), "unset", ignore.case = TRUE)
 })
 
 test_that("a CUPLYR_BINDING file that loads but does not match this cuplyr gets the same fix", {
   res <- list(source = "CUPLYR_BINDING", path = "/bindings/cuplyr.so", problem = NULL)
   err <- p252_check_loaded(res, differences = "missing routines: _cuplyr_fake_routine")
-  expect_s3_class(err, "cuplyr_error_backend_corrupt")
-  msg <- conditionMessage(err)
-  expect_match(msg, "_cuplyr_fake_routine", fixed = TRUE)
-  expect_match(msg, "unset", ignore.case = TRUE)
-  expect_match(msg, "cuplyr_install()", fixed = TRUE)
+  p180_expect_problem(err, "cuplyr_error_backend_corrupt", "_cuplyr_fake_routine", "cuplyr_install()")
+  expect_match(conditionMessage(err), "unset", ignore.case = TRUE)
 })
 
 # --- cuplyr_source_preflight(): nvcc and cuda.h ---------------------------------------------------
+
+# An executable bin/nvcc in `dir` that prints a release line.
+p252_fake_nvcc <- function(dir) {
+  dir.create(file.path(dir, "bin"), recursive = TRUE)
+  nvcc <- file.path(dir, "bin", "nvcc")
+  writeLines(c("#!/bin/sh", "echo 'Cuda compilation tools, release 13.0, V13.0.88'"), nvcc)
+  Sys.chmod(nvcc, "0755")
+}
+
+# A system CUDA toolkit (include/cuda.h, bin/nvcc) at `dir`.
+p252_system_toolkit <- function(dir, nvcc = TRUE) {
+  dir.create(file.path(dir, "include"), recursive = TRUE)
+  file.create(file.path(dir, "include", "cuda.h"))
+  if (nvcc) p252_fake_nvcc(dir)
+  normalizePath(dir)
+}
 
 # A RAPIDS prefix with libcudf's header and library, and optionally the CUDA
 # compiler (bin/nvcc) and headers (cuda.h, in the conda layout `targets` or in
@@ -125,12 +124,7 @@ p252_prefix <- function(nvcc = FALSE, cuda_h = c("none", "targets", "include"), 
   dir.create(file.path(dir, "lib"))
   file.create(file.path(dir, "include", "cudf", "types.hpp"))
   file.create(file.path(dir, "lib", "libcudf.so"))
-  if (nvcc) {
-    dir.create(file.path(dir, "bin"))
-    writeLines(c("#!/bin/sh", "echo 'Cuda compilation tools, release 13.0, V13.0.88'"),
-               file.path(dir, "bin", "nvcc"))
-    Sys.chmod(file.path(dir, "bin", "nvcc"), "0755")
-  }
+  if (nvcc) p252_fake_nvcc(dir)
   if (cuda_h == "targets") {
     dir.create(file.path(dir, "targets", "x86_64-linux", "include"), recursive = TRUE)
     file.create(file.path(dir, "targets", "x86_64-linux", "include", "cuda.h"))
@@ -155,10 +149,12 @@ p252_local_preflight <- function(env = parent.frame()) {
   src
 }
 
-p252_preflight_error <- function(prefix, src) {
+# The preflight refuses `prefix` with a message that has every text of `...` and
+# none of `not`, and that says to unset CUDA_HOME if `unset`.
+p252_expect_refused <- function(prefix, src, ..., not = character(), unset = FALSE) {
   err <- tryCatch(cuplyr_source_preflight(prefix, src), error = function(e) e)
-  expect_s3_class(err, "cuplyr_install_error")
-  if (inherits(err, "error")) conditionMessage(err) else ""
+  p180_expect_problem(err, "cuplyr_install_error", ..., not = not)
+  if (unset) expect_match(conditionMessage(err), "unset", ignore.case = TRUE)
 }
 
 test_that("the source preflight accepts a prefix with the CUDA compiler and headers", {
@@ -173,75 +169,35 @@ test_that("the source preflight refuses a prefix without nvcc or cuda.h and name
   src <- p252_local_preflight()
 
   prefix <- p252_prefix(nvcc = FALSE, cuda_h = "none")
-  msg <- p252_preflight_error(prefix, src)
-  expect_match(msg, prefix, fixed = TRUE)
-  expect_match(msg, "nvcc", fixed = TRUE)
-  expect_match(msg, "cuda.h", fixed = TRUE)
-  expect_match(msg, "cuda-nvcc", fixed = TRUE)
-  expect_match(msg, "cuda-cudart-dev", fixed = TRUE)
   # not the system-toolkit advice of configure
-  expect_no_match(msg, "apt-get", fixed = TRUE)
-  expect_no_match(msg, "pixi run", fixed = TRUE)
-
+  p252_expect_refused(prefix, src, prefix, "nvcc", "cuda.h", "cuda-nvcc", "cuda-cudart-dev",
+                      not = c("apt-get", "pixi run"))
   # only the compiler missing
-  msg <- p252_preflight_error(p252_prefix(nvcc = FALSE, cuda_h = "targets"), src)
-  expect_match(msg, "nvcc", fixed = TRUE)
-  expect_match(msg, "cuda-nvcc", fixed = TRUE)
-
+  p252_expect_refused(p252_prefix(nvcc = FALSE, cuda_h = "targets"), src, "nvcc", "cuda-nvcc")
   # only the headers missing
-  msg <- p252_preflight_error(p252_prefix(nvcc = TRUE, cuda_h = "none"), src)
-  expect_match(msg, "cuda.h", fixed = TRUE)
-  expect_match(msg, "cuda-cudart-dev", fixed = TRUE)
+  p252_expect_refused(p252_prefix(nvcc = TRUE, cuda_h = "none"), src, "cuda.h", "cuda-cudart-dev")
 })
-
-# A complete system CUDA toolkit (bin/nvcc, include/cuda.h) at `dir`.
-p252_system_toolkit <- function(dir, nvcc = TRUE) {
-  dir.create(file.path(dir, "include"), recursive = TRUE)
-  file.create(file.path(dir, "include", "cuda.h"))
-  if (nvcc) {
-    dir.create(file.path(dir, "bin"))
-    writeLines(c("#!/bin/sh", "echo 'Cuda compilation tools, release 13.0, V13.0.88'"),
-               file.path(dir, "bin", "nvcc"))
-    Sys.chmod(file.path(dir, "bin", "nvcc"), "0755")
-  }
-  normalizePath(dir)
-}
 
 test_that("the source preflight checks the toolkit CUDA_HOME names, as configure uses it", {
   src <- p252_local_preflight()
   prefix <- p252_prefix(nvcc = FALSE, cuda_h = "none")
 
   # a complete toolkit in CUDA_HOME: the prefix needs none of its own
-  home <- withr::local_tempdir("p252-cuda-")
-  dir.create(file.path(home, "bin"))
-  dir.create(file.path(home, "include"))
-  writeLines(c("#!/bin/sh", "echo 'Cuda compilation tools, release 13.0, V13.0.88'"),
-             file.path(home, "bin", "nvcc"))
-  Sys.chmod(file.path(home, "bin", "nvcc"), "0755")
-  file.create(file.path(home, "include", "cuda.h"))
-  withr::local_envvar(CUDA_HOME = home)
+  withr::local_envvar(CUDA_HOME = p252_system_toolkit(file.path(withr::local_tempdir("p252-cuda-"), "cuda")))
   expect_identical(cuplyr_source_preflight(prefix, src), prefix)
 
-  # a CUDA_HOME without nvcc is named, even with a complete toolkit in the prefix
-  bare <- withr::local_tempdir("p252-bare-")
-  withr::local_envvar(CUDA_HOME = bare)
-  msg <- p252_preflight_error(p252_prefix(nvcc = TRUE, cuda_h = "targets"), src)
-  expect_match(msg, "CUDA_HOME", fixed = TRUE)
-  expect_match(msg, bare, fixed = TRUE)
-  expect_match(msg, "nvcc", fixed = TRUE)
+  # a CUDA_HOME without nvcc is named, even with a complete toolkit in the prefix.
   # configure ignores the prefix's toolkit while CUDA_HOME is set: the way out is
   # to unset it (the prefix's toolkit is complete, so nothing is to be installed
   # into it) or to point it at a complete toolkit
-  expect_match(msg, "unset", ignore.case = TRUE)
-  expect_no_match(msg, "into the prefix", fixed = TRUE)
-  expect_no_match(msg, "conda install", fixed = TRUE)
-
+  bare <- withr::local_tempdir("p252-bare-")
+  withr::local_envvar(CUDA_HOME = bare)
+  p252_expect_refused(p252_prefix(nvcc = TRUE, cuda_h = "targets"), src, "CUDA_HOME", bare, "nvcc",
+                      not = c("into the prefix", "conda install"), unset = TRUE)
   # ... and with an incomplete prefix too, unsetting CUDA_HOME is named beside
   # the conda packages
-  msg <- p252_preflight_error(p252_prefix(nvcc = FALSE, cuda_h = "none"), src)
-  expect_match(msg, "unset", ignore.case = TRUE)
-  expect_match(msg, "cuda-nvcc", fixed = TRUE)
-  expect_match(msg, "cuda-cudart-dev", fixed = TRUE)
+  p252_expect_refused(p252_prefix(nvcc = FALSE, cuda_h = "none"), src, "cuda-nvcc", "cuda-cudart-dev",
+                      unset = TRUE)
 })
 
 test_that("the source preflight follows configure when CUDA_HOME names a directory that does not exist", {
@@ -260,11 +216,8 @@ test_that("the source preflight follows configure when CUDA_HOME names a directo
   # ... and with none, even a complete prefix is not used: refused, naming the
   # CUDA_HOME that does not exist and the way out (unset it)
   local_mocked_bindings(cuplyr_configure_cuda_dirs = function() file.path(sys, c("usr-local-cuda", "none")))
-  prefix <- p252_prefix(nvcc = TRUE, cuda_h = "targets")
-  msg <- p252_preflight_error(prefix, src)
-  expect_match(msg, gone, fixed = TRUE)
-  expect_match(msg, "unset", ignore.case = TRUE)
-  expect_no_match(msg, "into the prefix", fixed = TRUE)
+  p252_expect_refused(p252_prefix(nvcc = TRUE, cuda_h = "targets"), src, gone,
+                      not = "into the prefix", unset = TRUE)
 })
 
 test_that("the source preflight accepts a prefix without a toolkit when configure falls back to a system one", {
@@ -292,23 +245,15 @@ test_that("the source preflight accepts a prefix without a toolkit when configur
   expect_identical(cuplyr_source_preflight(prefix, src), prefix)
 })
 
-test_that("the source preflight refuses what configure would refuse, with or without a system toolkit", {
+test_that("the source preflight refuses a system toolkit without nvcc, as configure does", {
   src <- p252_local_preflight()
-  sys <- withr::local_tempdir("p252-systk-")
-  toolkit <- p252_system_toolkit(file.path(sys, "opt-cuda"))
-  local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(file.path(sys, "usr-local-cuda"), toolkit))
-
   # a system toolkit with headers but no nvcc, and none in the prefix: named,
   # with the conda packages as the way out
-  bare <- p252_system_toolkit(file.path(withr::local_tempdir("p252-systk2-"), "opt-cuda"), nvcc = FALSE)
+  sys <- withr::local_tempdir("p252-systk-")
+  bare <- p252_system_toolkit(file.path(sys, "opt-cuda"), nvcc = FALSE)
   local_mocked_bindings(cuplyr_configure_cuda_dirs = function() c(file.path(sys, "usr-local-cuda"), bare))
-  prefix <- p252_prefix(nvcc = FALSE, cuda_h = "none")
-  msg <- p252_preflight_error(prefix, src)
-  expect_match(msg, bare, fixed = TRUE)
-  expect_match(msg, "nvcc", fixed = TRUE)
-  expect_match(msg, "cuda-nvcc", fixed = TRUE)
-  expect_match(msg, "cuda-cudart-dev", fixed = TRUE)
-  expect_no_match(msg, "apt-get", fixed = TRUE)
+  p252_expect_refused(p252_prefix(nvcc = FALSE, cuda_h = "none"), src, bare, "nvcc", "cuda-nvcc",
+                      "cuda-cudart-dev", not = "apt-get")
 })
 
 test_that("the system toolkit directories of the preflight are the ones configure falls back to", {

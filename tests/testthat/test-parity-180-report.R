@@ -1,15 +1,10 @@
-# Acceptance tests for #180, in this session: cuplyr_backend_info(),
-# check_deps(), verify_installation() and diagnostics() say which binding was
-# chosen and why, and diagnostics() reads the libcudf version of a managed
-# runtime (which ships no headers) from the lock. The loading cases themselves
-# are in test-parity-180-load.R. The four report tests run on the development
-# build (CUPLYR_BINDING) and, under tools/runtime-check, assert the managed
-# binding in the cache instead of skipping (binding_under_test()).
-
-p180r_minor <- function() {
-  v <- getRversion()
-  paste(v$major, v$minor, sep = ".")
-}
+# In this session, cuplyr_backend_info(), check_deps(), verify_installation()
+# and diagnostics() say which binding was chosen and why, and diagnostics()
+# reads the libcudf version of a managed runtime (which ships no headers) from
+# the lock. The loading cases are in test-parity-180-load.R. The first four
+# tests run on the development build (CUPLYR_BINDING) and, under
+# tools/runtime-check, assert the managed binding in the cache
+# (binding_under_test()).
 
 test_that("cuplyr_backend_info() names where the loaded binding came from", {
   skip_if_no_gpu()
@@ -56,41 +51,39 @@ test_that("diagnostics() shows which binding is loaded and why", {
 })
 
 test_that("diagnostics() takes the libcudf version of a managed runtime from the lock", {
-  dir <- withr::local_tempdir("p180r-")
-  lock_dir <- file.path(dir, "lock")
-  dir.create(lock_dir)
-  writeLines(c("Schema: 1", "RAPIDS: 26.10.2", "CUDA: 13.3", "Minimum-Driver: 580.65.06",
-               "Minimum-glibc: 2.28", "Platforms: linux-x86_64"),
-             file.path(lock_dir, "runtime.dcf"))
-  hex <- function(ch) strrep(ch, 64L)
-  rows <- data.frame(
-    role = c("runtime", "runtime"), component = c("libcudf", "librmm"),
-    package = c("libcudf-cu13", "librmm-cu13"), version = c("26.10.2", "26.10.0"),
-    filename = c("libcudf.whl", "librmm.whl"),
-    url = c("file:///nonexistent/libcudf.whl", "file:///nonexistent/librmm.whl"),
-    size = c("1", "1"), sha256 = c(hex("a"), hex("b")),
-    members = c(paste0("libcudf/lib64/libcudf.so=", hex("c")),
-                paste0("librmm/lib64/librmm.so=", hex("d"))),
-    stringsAsFactors = FALSE
+  m <- p180_managed(empty_libs = "libcudf.so")
+  withr::local_envvar(CUPLYR_CACHE_DIR = m$cache)
+  local_mocked_bindings(
+    cuplyr_runtime_lock_dir = function() m$lock_dir,
+    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.28"),
+    loaded_libcudf_path = function(...) file.path(m$runtime, "lib", "libcudf.so")
   )
-  utils::write.table(rows, file.path(lock_dir, "linux-x86_64.tsv"), sep = "\t", quote = FALSE,
-                     row.names = FALSE)
-  writeLines(paste(c("platform", "r_version", "cuplyr_version", "source_sha256", "runtime_id",
-                     "filename", "url", "size", "sha256", "members"), collapse = "\t"),
-             file.path(lock_dir, "binding.tsv"))
-  cache <- file.path(dir, "cache")
-  withr::local_envvar(CUPLYR_CACHE_DIR = cache)
-  local_mocked_bindings(cuplyr_runtime_lock_dir = function() lock_dir)
-  local_mocked_bindings(cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.28"))
-  lock <- cuplyr_runtime_lock(lock_dir, "linux-x86_64")
-  lib <- file.path(cuplyr_runtime_dir(cuplyr_cache_dir(), lock), "lib")
-  dir.create(lib, recursive = TRUE)
-  writeLines("cuplyr runtime", file.path(dirname(lib), "COMPLETE"))
-  so <- file.path(lib, "libcudf.so")
-  writeLines("", so)
-  local_mocked_bindings(loaded_libcudf_path = function(...) so)
 
   utils::capture.output(info <- diagnostics(redact = FALSE))
 
   expect_identical(info$libcudf_loaded_version, "26.10.2")
+})
+
+test_that("diagnostics()$binding_source is the binding in use, else the one the next load would use, else NA", {
+  skip_if_no_gpu()
+  state <- function(source) {
+    function(load = FALSE) {
+      list(loaded = FALSE, source = source, path = NA_character_, problem = NA_character_,
+           class = NA_character_)
+    }
+  }
+  run <- function() {
+    out <- NULL
+    utils::capture.output(suppressWarnings(out <- diagnostics(redact = FALSE)))
+    out
+  }
+  local_mocked_bindings(cuplyr_backend_state = state("managed"))
+  expect_identical(run()$binding_source, "managed")
+  local_mocked_bindings(cuplyr_backend_state = state(NA_character_))
+  expect_true(is.na(run()$binding_source))
+  # the roxygen source exists only in a source checkout (not under R CMD check)
+  src <- test_path("..", "..", "R", "diagnostics.R")
+  skip_if_not(file.exists(src), "package source not available")
+  doc <- paste(readLines(src), collapse = "\n")
+  expect_match(doc, "the one the next load would use", fixed = TRUE)
 })

@@ -1,13 +1,11 @@
-# Acceptance tests for #178: the C++ sources move out of the package into
-# inst/binding/ and are built separately as cuplyr.so (the "binding"). The
-# package itself is pure R (NeedsCompilation: no). It loads the binding with
-# dyn.load() from CUPLYR_BINDING (the tools/ wrappers point it at this
-# worktree's build), checks its registered routines against the shipped
-# manifest inst/native-symbols.tsv, and calls it through the generated
-# wrappers in R/native.R, which read cached NativeSymbolInfo objects from the
-# environment `.cuplyr_native`. inst/binding-source.sha256 records the hash of
-# the binding sources, so a C++ change can't ship without the record (and,
-# later, the published binding) changing with it.
+# The C++ sources live in inst/binding/ and are built separately as cuplyr.so
+# (the "binding"); the package itself is pure R (NeedsCompilation: no). It loads
+# the binding with dyn.load() from CUPLYR_BINDING (the tools/ wrappers point it
+# at this worktree's build), checks its registered routines against the shipped
+# manifest inst/native-symbols.tsv, and calls it through the generated wrappers
+# in R/native.R, which read cached NativeSymbolInfo objects from the environment
+# `.cuplyr_native`. inst/binding-source.sha256 records the hash of the binding
+# sources, so a C++ change can't ship without the record changing with it.
 #
 # This file covers the source tree and a loaded session;
 # test-parity-178-tarball.R covers the built and installed package.
@@ -42,12 +40,6 @@ p178_inst <- function(...) {
   }
 }
 
-p178_read_manifest <- function(path) {
-  m <- utils::read.delim(path, colClasses = "character", quote = "", comment.char = "")
-  m$nargs <- as.integer(m$nargs)
-  m
-}
-
 # The `{"_cuplyr_x", (DL_FUNC) &_cuplyr_x, n}` rows of RcppExports.cpp.
 p178_call_entries <- function(path) {
   txt <- readLines(path, warn = FALSE)
@@ -59,48 +51,29 @@ p178_call_entries <- function(path) {
              stringsAsFactors = FALSE)
 }
 
-# The source hash of a binding directory (the algorithm in the issue's design):
-# every non-hidden file except build outputs (*.o, *.so, *.d, src/Makevars),
-# relative paths in C-locale order, "<sha256>  <path>\n" per file, and the
-# sha256 of that text.
-p178_source_hash <- function(dir) {
-  files <- list.files(dir, recursive = TRUE)
-  files <- files[!grepl("\\.(o|so|d)$", files) & files != "src/Makevars"]
-  files <- files[order(files, method = "radix")]
-  sums <- unname(tools::sha256sum(file.path(dir, files)))
-  txt <- paste0(sums, "  ", files, "\n", collapse = "")
-  tmp <- tempfile("p178-hash-")
-  on.exit(unlink(tmp), add = TRUE)
-  writeBin(charToRaw(txt), tmp)
-  unname(tools::sha256sum(tmp))
-}
-
-p178_skip_if_no_sha256 <- function() {
-  skip_if_not(exists("sha256sum", envir = asNamespace("tools"), inherits = FALSE),
-              "tools::sha256sum() needs R >= 4.5")
-}
-
 # The loaded DLLs named cuplyr (the binding), as a plain list.
 p178_cuplyr_dlls <- function() {
   dlls <- unclass(getLoadedDLLs())
   dlls[names(dlls) == "cuplyr"]
 }
 
-# The binding this worktree built (what the tools export as CUPLYR_BINDING).
-p178_dev_binding <- function() {
-  b <- Sys.getenv("CUPLYR_BINDING")
-  if (!nzchar(b)) {
-    root <- p178_root()
-    if (!is.null(root)) b <- file.path(root, "inst", "binding", "cuplyr.so")
-  }
-  skip_if(!nzchar(b) || !file.exists(b), "no built binding (run tools/build)")
-  normalizePath(b)
-}
-
-# The child's loader: this source tree, with no compile.
-p178_load_source <- function(root) {
-  suppressMessages(pkgload::load_all(root, quiet = TRUE, compile = FALSE, export_all = TRUE,
-                                     helpers = FALSE, attach_testthat = FALSE))
+# Run `func(load, ...)` in a fresh R process with CUPLYR_BINDING = `binding`;
+# `load()` loads this source tree with no compile. `paths` is added to the
+# result: the loaded DLLs named cuplyr.
+p178_session <- function(func, binding, ...) {
+  root <- p178_skip_if_no_source()
+  environment(func) <- globalenv()
+  gpu_child_r(function(root, func, args) {
+    load <- function(quiet = TRUE) {
+      muffle <- if (quiet) suppressMessages else identity
+      muffle(pkgload::load_all(root, quiet = quiet, compile = FALSE, export_all = TRUE,
+                               helpers = FALSE, attach_testthat = FALSE))
+    }
+    res <- do.call(func, c(list(load), args))
+    dlls <- unclass(getLoadedDLLs())
+    dlls <- dlls[names(dlls) == "cuplyr"]
+    c(res, list(paths = unname(vapply(dlls, function(d) unclass(d)[["path"]], ""))))
+  }, args = list(root = root, func = func, args = list(...)), env = c(CUPLYR_BINDING = binding))
 }
 
 # --- layout and metadata -----------------------------------------------------------
@@ -147,7 +120,7 @@ test_that("the manifest lists exactly the routines RcppExports.cpp registers, wi
   root <- p178_skip_if_no_source()
   path <- file.path(root, "inst", "native-symbols.tsv")
   expect_identical(readLines(path, n = 1L, warn = FALSE), "symbol\tnargs")
-  m <- p178_read_manifest(path)
+  m <- read_native_manifest(path)
   entries <- p178_call_entries(file.path(root, "inst", "binding", "src", "RcppExports.cpp"))
 
   expect_gt(nrow(entries), 50L)
@@ -166,7 +139,7 @@ test_that("R/native.R calls each routine through its cached symbol in .cuplyr_na
   expect_true(any(grepl("do not edit by hand", head, fixed = TRUE)), label = "the generated-file header")
   expect_true(any(grepl("tools/document", head, fixed = TRUE)), label = "the header naming tools/document")
 
-  m <- p178_read_manifest(file.path(root, "inst", "native-symbols.tsv"))
+  m <- read_native_manifest(file.path(root, "inst", "native-symbols.tsv"))
   exprs <- parse(path, keep.source = FALSE)
 
   # Every .Call() inside an expression.
@@ -206,7 +179,6 @@ test_that("R/native.R calls each routine through its cached symbol in .cuplyr_na
 })
 
 test_that("inst/binding-source.sha256 records the hash of the binding sources", {
-  p178_skip_if_no_sha256()
   rec_path <- p178_inst("binding-source.sha256")
   dir <- p178_inst("binding")
   expect_true(nzchar(rec_path) && file.exists(rec_path), label = "inst/binding-source.sha256 exists")
@@ -216,7 +188,7 @@ test_that("inst/binding-source.sha256 records the hash of the binding sources", 
   recorded <- trimws(readLines(rec_path, n = 1L, warn = FALSE))
   expect_match(recorded, "^[0-9a-f]{64}$")
   expect_identical(
-    recorded, p178_source_hash(dir),
+    recorded, binding_dir_hash(dir),
     info = "inst/binding/ changed since the hash was recorded: run tools/document"
   )
 })
@@ -254,7 +226,7 @@ test_that("the loaded binding registers exactly the manifest's routines, cached 
   tryCatch(cuplyr_require_backend(), error = function(e) NULL)
   dlls <- p178_cuplyr_dlls()
   skip_if(length(dlls) == 0L, "no cuplyr binding is loaded")
-  m <- p178_read_manifest(p178_inst("native-symbols.tsv"))
+  m <- read_native_manifest(p178_inst("native-symbols.tsv"))
   routines <- getDLLRegisteredRoutines(dlls[[length(dlls)]])$.Call
   got <- data.frame(symbol = names(routines),
                     nargs = vapply(routines, function(r) as.integer(r$numParameters), 1L),
@@ -275,8 +247,7 @@ test_that("the loaded binding registers exactly the manifest's routines, cached 
 
 test_that("CUPLYR_BINDING chooses the binding a fresh session loads", {
   skip_if_no_gpu()
-  root <- p178_skip_if_no_source()
-  dev <- p178_dev_binding()
+  dev <- built_binding()
   dir <- withr::local_tempdir("p178-binding-")
   copy <- file.path(dir, "cuplyr.so")
   expect_true(file.copy(dev, copy))
@@ -285,74 +256,59 @@ test_that("CUPLYR_BINDING chooses the binding a fresh session loads", {
   beside <- setdiff(list.files(dirname(dev), all.files = TRUE, no.. = TRUE), "cuplyr.so")
   for (f in beside) file.symlink(file.path(dirname(dev), f), file.path(dir, f))
 
-  res <- gpu_child_r(function(root, loader) {
-    loader(root)
-    dlls <- unclass(getLoadedDLLs())
-    dlls <- dlls[names(dlls) == "cuplyr"]
-    list(paths = vapply(dlls, function(d) unclass(d)[["path"]], ""),
-         gpu = has_gpu(),
-         n = nrow(dplyr::collect(tbl_gpu(mtcars))))
-  }, args = list(root = root, loader = p178_load_source), env = c(CUPLYR_BINDING = copy))
+  res <- p178_session(function(load) {
+    load()
+    list(gpu = has_gpu(), n = nrow(dplyr::collect(tbl_gpu(mtcars))))
+  }, copy)
 
-  expect_identical(normalizePath(unname(res$paths)), normalizePath(copy))
+  expect_identical(normalizePath(res$paths), normalizePath(copy))
   expect_true(res$gpu)
   expect_identical(res$n, 32L)
 })
 
 test_that("a CUPLYR_BINDING that names no file leaves the package loadable and says why", {
-  root <- p178_skip_if_no_source()
   missing <- file.path(withr::local_tempdir("p178-none-"), "cuplyr.so")
 
-  res <- gpu_child_r(function(root, loader) {
-    loaded <- tryCatch({
-      loader(root)
-      NA_character_
-    }, error = function(e) conditionMessage(e))
-    err <- tryCatch({
-      cuplyr_build_versions()
-      NA_character_
-    }, error = function(e) conditionMessage(e))
-    list(loaded = loaded,
-         gpu = has_gpu(),
-         dll = "cuplyr" %in% names(getLoadedDLLs()),
-         err = err)
-  }, args = list(root = root, loader = p178_load_source), env = c(CUPLYR_BINDING = missing))
+  res <- p178_session(function(load) {
+    message_of <- function(expr) {
+      tryCatch({
+        expr
+        NA_character_
+      }, error = function(e) conditionMessage(e))
+    }
+    list(loaded = message_of(load()), err = message_of(cuplyr_build_versions()), gpu = has_gpu())
+  }, missing)
 
   expect_identical(res$loaded, NA_character_)
   expect_false(res$gpu)
-  expect_false(res$dll)
+  expect_length(res$paths, 0L)
   expect_match(res$err, "binding", ignore.case = TRUE)
   expect_match(res$err, missing, fixed = TRUE)
 })
 
 test_that("reloading or unloading the package reuses the one binding already loaded", {
   skip_if_no_gpu()
-  root <- p178_skip_if_no_source()
-  dev <- p178_dev_binding()
+  dev <- built_binding()
 
-  res <- gpu_child_r(function(root, loader) {
+  res <- p178_session(function(load) {
     handle <- function() unclass(getLoadedDLLs()[["cuplyr"]])[["handle"]]
-    loader(root)
+    load()
     h1 <- handle()
     g <- tbl_gpu(mtcars, lazy = FALSE)
-    loader(root)
+    load()
     pkgload::unload("cuplyr")
     still_loaded <- "cuplyr" %in% names(getLoadedDLLs())
-    loader(root)
+    load()
     h2 <- handle()
     n_old <- nrow(dplyr::collect(g))
     n_new <- nrow(dplyr::collect(tbl_gpu(mtcars)))
     rm(g)
     invisible(gc())
-    dlls <- unclass(getLoadedDLLs())
-    dlls <- dlls[names(dlls) == "cuplyr"]
-    list(paths = vapply(dlls, function(d) unclass(d)[["path"]], ""),
-         still_loaded = still_loaded, same_handle = identical(h1, h2),
+    list(still_loaded = still_loaded, same_handle = identical(h1, h2),
          n_old = n_old, n_new = n_new, gpu = has_gpu())
-  }, args = list(root = root, loader = p178_load_source), env = c(CUPLYR_BINDING = dev))
+  }, dev)
 
-  expect_length(res$paths, 1L)
-  expect_identical(normalizePath(unname(res$paths)), dev)
+  expect_identical(normalizePath(res$paths), dev)
   expect_true(res$still_loaded, label = "the binding is still loaded after pkgload::unload()")
   expect_true(res$same_handle, label = "the reloaded package uses the same DLL handle")
   expect_identical(res$n_old, 32L)
@@ -362,37 +318,32 @@ test_that("reloading or unloading the package reuses the one binding already loa
 
 test_that("with CUPLYR_BINDING unset, load_all() uses the tree's own build in inst/binding/", {
   skip_if_no_gpu()
-  root <- p178_skip_if_no_source()
-  built <- file.path(root, "inst", "binding", "cuplyr.so")
+  built <- file.path(p178_skip_if_no_source(), "inst", "binding", "cuplyr.so")
   skip_if(!file.exists(built), "no built binding (run tools/build)")
 
-  res <- gpu_child_r(function(root, loader) {
-    loader(root)
-    dlls <- unclass(getLoadedDLLs())
-    dlls <- dlls[names(dlls) == "cuplyr"]
-    list(paths = vapply(dlls, function(d) unclass(d)[["path"]], ""), gpu = has_gpu())
-  }, args = list(root = root, loader = p178_load_source), env = c(CUPLYR_BINDING = ""))
+  res <- p178_session(function(load) {
+    load()
+    list(gpu = has_gpu())
+  }, "")
 
-  expect_identical(normalizePath(unname(res$paths)), normalizePath(built))
+  expect_identical(normalizePath(res$paths), normalizePath(built))
   expect_true(res$gpu)
 })
 
 test_that("a session keeps the binding it loaded when CUPLYR_BINDING changes, and says so", {
   skip_if_no_gpu()
-  root <- p178_skip_if_no_source()
-  dev <- p178_dev_binding()
+  dev <- built_binding()
   other <- file.path(withr::local_tempdir("p178-switch-"), "cuplyr.so")
   expect_true(file.copy(dev, other))
 
-  res <- gpu_child_r(function(root, loader, other) {
-    loader(root)
+  res <- p178_session(function(load, other) {
+    load()
     # the backend loads on first use: this is the binding the session keeps
     invisible(has_gpu())
     Sys.setenv(CUPLYR_BINDING = other)
     msgs <- character()
     n <- withCallingHandlers({
-      pkgload::load_all(root, quiet = FALSE, compile = FALSE, export_all = TRUE,
-                        helpers = FALSE, attach_testthat = FALSE)
+      load(quiet = FALSE)
       # the reloaded package reaches its binding at the first GPU call
       nrow(dplyr::collect(tbl_gpu(mtcars)))
     },
@@ -400,14 +351,10 @@ test_that("a session keeps the binding it loaded when CUPLYR_BINDING changes, an
       msgs <<- c(msgs, conditionMessage(m))
       invokeRestart("muffleMessage")
     })
-    dlls <- unclass(getLoadedDLLs())
-    dlls <- dlls[names(dlls) == "cuplyr"]
-    list(paths = vapply(dlls, function(d) unclass(d)[["path"]], ""),
-         msgs = msgs, n = n)
-  }, args = list(root = root, loader = p178_load_source, other = other),
-  env = c(CUPLYR_BINDING = dev))
+    list(msgs = msgs, n = n)
+  }, dev, other = other)
 
-  expect_identical(normalizePath(unname(res$paths)), dev)
+  expect_identical(normalizePath(res$paths), dev)
   expect_identical(res$n, 32L)
   said <- paste(res$msgs, collapse = "\n")
   expect_match(said, dev, fixed = TRUE)

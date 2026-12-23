@@ -1,7 +1,6 @@
-# #284: base generics that had no tbl_gpu method and ran their default method
-# on the object's internal field list (ptr, schema, lazy_ops, ...).
-# duplicated(), anyDuplicated(), unlist() and str() now raise
-# cuplyr_error_unsupported_base with a hint; summary() collects once and
+# Base generics whose default method would run on a tbl_gpu's internal field list
+# (ptr, schema, lazy_ops, ...): duplicated(), anyDuplicated(), unlist() and str()
+# raise cuplyr_error_unsupported_base with a hint; summary() collects once and
 # returns summary() of the collected table.
 
 p305b_df <- function() {
@@ -16,41 +15,33 @@ p305b_df <- function() {
   )
 }
 
-# Every shape: eager and lazy, plain, grouped and rowwise, and a lazy table
-# with pending steps. `oracle` is the same pipeline on the tibble.
+# Every shape: eager and lazy, plain, grouped and rowwise, and a lazy table with
+# pending steps. `oracle` is the same pipeline on the tibble.
 p305b_cases <- function() {
-  df <- p305b_df()
-  list(
-    eager = list(gt = tbl_gpu(df, lazy = FALSE), oracle = df),
-    lazy = list(gt = tbl_gpu(df, lazy = TRUE), oracle = df),
-    lazy_pending = list(
-      gt = dplyr::mutate(dplyr::filter(tbl_gpu(df, lazy = TRUE), k == "p"), a2 = a * 2),
-      oracle = dplyr::mutate(dplyr::filter(df, k == "p"), a2 = a * 2)
-    ),
-    grouped_eager = list(gt = dplyr::group_by(tbl_gpu(df, lazy = FALSE), k),
-                         oracle = dplyr::group_by(df, k)),
-    grouped_lazy = list(gt = dplyr::group_by(tbl_gpu(df, lazy = TRUE), k),
-                        oracle = dplyr::group_by(df, k)),
-    rowwise_eager = list(gt = dplyr::rowwise(tbl_gpu(df, lazy = FALSE), k),
-                         oracle = dplyr::rowwise(df, k)),
-    rowwise_lazy = list(gt = dplyr::rowwise(tbl_gpu(df, lazy = TRUE), k),
-                        oracle = dplyr::rowwise(df, k))
+  shapes <- list(
+    plain = identity,
+    pending = function(d) dplyr::mutate(dplyr::filter(d, k == "p"), a2 = a * 2),
+    grouped = function(d) dplyr::group_by(d, k),
+    rowwise = function(d) dplyr::rowwise(d, k)
   )
+  df <- p305b_df()
+  cases <- list()
+  for (shape in names(shapes)) {
+    for (lazy in c(FALSE, TRUE)) {
+      cases[[paste(shape, "lazy =", lazy)]] <- list(gt = shapes[[shape]](tbl_gpu(df, lazy = lazy)),
+                                                    oracle = shapes[[shape]](df))
+    }
+  }
+  cases
 }
 
 p305b_expect_guard <- function(expr, fn, hints, label) {
   err <- expect_error(expr, class = "cuplyr_error_unsupported_base", label = label)
-  if (is.null(err)) {
-    return(invisible(NULL))
-  }
   # the parent class the tidyr errors share, so one handler catches both
   expect_s3_class(err, "cuplyr_error_unsupported_generic")
   msg <- conditionMessage(err)
-  expect_match(msg, paste0("`", fn, "()`"), fixed = TRUE, label = label)
-  expect_match(msg, "tbl_gpu", fixed = TRUE, label = label)
-  expect_match(msg, "collect()", fixed = TRUE, label = label)
-  for (h in hints) {
-    expect_match(msg, h, fixed = TRUE, label = label)
+  for (text in c(paste0("`", fn, "()`"), "tbl_gpu", "collect()", hints)) {
+    expect_match(msg, text, fixed = TRUE, label = label)
   }
   invisible(err)
 }
@@ -61,8 +52,9 @@ p305b_expect_guard <- function(expr, fn, hints, label) {
 
 test_that("duplicated() on a tbl_gpu raises a classed error pointing at distinct()", {
   skip_if_no_gpu()
-  for (nm in names(p305b_cases())) {
-    gt <- p305b_cases()[[nm]]$gt
+  cases <- p305b_cases()
+  for (nm in names(cases)) {
+    gt <- cases[[nm]]$gt
     p305b_expect_guard(duplicated(gt), "duplicated", "distinct()", nm)
     p305b_expect_guard(duplicated(gt, fromLast = TRUE), "duplicated", "distinct()", nm)
   }
@@ -70,13 +62,14 @@ test_that("duplicated() on a tbl_gpu raises a classed error pointing at distinct
 
 test_that("anyDuplicated() on a tbl_gpu raises a classed error pointing at distinct()", {
   skip_if_no_gpu()
-  for (nm in names(p305b_cases())) {
-    gt <- p305b_cases()[[nm]]$gt
+  cases <- p305b_cases()
+  for (nm in names(cases)) {
+    gt <- cases[[nm]]$gt
     p305b_expect_guard(anyDuplicated(gt), "anyDuplicated", "distinct()", nm)
   }
 })
 
-test_that("x[!duplicated(x), ] no longer drops the wrong row of a tbl_gpu", {
+test_that("x[!duplicated(x), ] on a tbl_gpu is an error, not the wrong rows", {
   skip_if_no_gpu()
   d7 <- data.frame(a = c(1, 1, 2, 3, 4, 5, 6))
   for (lazy in c(FALSE, TRUE)) {
@@ -93,8 +86,9 @@ test_that("x[!duplicated(x), ] no longer drops the wrong row of a tbl_gpu", {
 
 test_that("unlist() on a tbl_gpu raises a classed error instead of flattening the fields", {
   skip_if_no_gpu()
-  for (nm in names(p305b_cases())) {
-    gt <- p305b_cases()[[nm]]$gt
+  cases <- p305b_cases()
+  for (nm in names(cases)) {
+    gt <- cases[[nm]]$gt
     p305b_expect_guard(unlist(gt), "unlist", "pull()", nm)
     p305b_expect_guard(unlist(gt, use.names = FALSE), "unlist", "pull()", nm)
   }
@@ -106,13 +100,12 @@ test_that("unlist() on a tbl_gpu raises a classed error instead of flattening th
 
 test_that("str() on a tbl_gpu raises a classed error pointing at glimpse()", {
   skip_if_no_gpu()
-  for (nm in names(p305b_cases())) {
-    gt <- p305b_cases()[[nm]]$gt
+  cases <- p305b_cases()
+  for (nm in names(cases)) {
+    gt <- cases[[nm]]$gt
     err <- p305b_expect_guard(utils::str(gt), "str", "glimpse()", nm)
     # the message shows no internals
-    if (!is.null(err)) {
-      expect_no_match(conditionMessage(err), "pointer", fixed = TRUE)
-    }
+    expect_no_match(conditionMessage(err), "pointer", fixed = TRUE)
   }
 })
 
@@ -122,8 +115,9 @@ test_that("str() on a tbl_gpu raises a classed error pointing at glimpse()", {
 
 test_that("summary() of a tbl_gpu is summary() of the collected table", {
   skip_if_no_gpu()
-  for (nm in names(p305b_cases())) {
-    case <- p305b_cases()[[nm]]
+  cases <- p305b_cases()
+  for (nm in names(cases)) {
+    case <- cases[[nm]]
     got <- summary(case$gt)
     expect_identical(got, summary(collect(case$gt)), label = nm)
     expect_identical(got, summary(case$oracle), label = nm)
@@ -184,8 +178,9 @@ test_that("summary() of a tbl_gpu is not reported as a CPU fallback", {
 
 test_that("printing, glimpse() and comparing tbl_gpus still work", {
   skip_if_no_gpu()
-  for (nm in names(p305b_cases())) {
-    gt <- p305b_cases()[[nm]]$gt
+  cases <- p305b_cases()
+  for (nm in names(cases)) {
+    gt <- cases[[nm]]$gt
     expect_no_error(utils::capture.output(print(gt)))
     expect_no_error(utils::capture.output(dplyr::glimpse(gt)))
     expect_equal(gt, gt)

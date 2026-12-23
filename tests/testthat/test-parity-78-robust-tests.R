@@ -204,11 +204,11 @@ test_that("the timing tests with little headroom time through timing_medians()",
 # Device-wide readings that stay, with why. helper-memory.R holds the readers
 # themselves and isn't scanned.
 p78_device_allow <- c(
-  "test-F57-round2.R :: gpu_allocatable_bytes() adds the unused part of the memory resource" =
+  "test-parity-F57-pool.R :: gpu_allocatable_bytes() adds the unused part of the memory resource" =
     "the real state is compared with itself",
-  "test-F57-round2.R :: a join does not warn about free memory the pool holds (real pool)" =
+  "test-parity-F57-pool.R :: a join does not warn about free memory the pool holds (real pool)" =
     "device free memory sizes the set-up, which is skipped when it isn't the bug's",
-  "test-F57-round2.R :: CUPLYR_MEMORY_RESOURCE=async runs a pipeline and reports its allocations" =
+  "test-parity-F57-pool.R :: CUPLYR_MEMORY_RESOURCE=async runs a pipeline and reports its allocations" =
     "allocatable vs free of one reading",
   "test-gpu-helpers.R :: gpu_memory_state() returns expected structure with GPU" =
     "tests the device-level fields themselves",
@@ -255,9 +255,8 @@ p78_alloc_converted <- list(
 p78_own_converted <- list(
   c("test-gpu-memory.R", "tbl_gpu() raises device-level GPU memory use"),
   c("test-parity-F56-alloc-tracking.R", "large columns raise device usage even with half-used pages"),
-  c("test-F57-round2.R", "reloading with live tables reuses the memory resource instead of orphaning a pool"),
-  c("test-F57-round2.R", "f57r3_probe"),
-  c("test-F57-round2.R", "no value of the old hand-over option crashes a load or adds a resource"),
+  c("test-parity-F57-pool.R", "reloading with live tables reuses the memory resource instead of orphaning a pool"),
+  c("test-parity-F57-pool.R", "f57_probe"),
   c("test-parity-F65-async.R", "under async, a dropped 1 GB table goes back to the device after gpu_gc()"),
   c("test-parity-F65-async.R", "with cuplyr.release_threshold set, async gives memory back at the next sync without gpu_gc()"),
   c("test-parity-F65-async.R", "under pool, gpu_gc() frees at the allocator but the pool keeps its pages")

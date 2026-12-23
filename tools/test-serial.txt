@@ -18,8 +18,7 @@
 test-memory-regression.R        # GPU memory deltas of verbs; the regression gate for leaks
 test-gpu-memory.R               # GPU memory deltas and device-level reads; needs 2 GB free
 test-parity-F65-async.R         # GB-sized tables, bytes returned to the device, pool and release threshold
-test-F57-round2.R               # the real pool against the card's free memory; reloads the resource
-test-parity-F57-pool.R          # pool sizes: the initial reservation and device-level used >= pool
+test-parity-F57-pool.R          # pool sizes against the card's free memory, device-level used >= pool; reloads the resource
 test-parity-78-robust-tests.R   # a 1 GB table and "needs 3 GB free"; scans every test file
 test-parity-F58-free.R          # skips below 2 GB free: a skip next to the shards would hide a result
 test-parity-F61-group-split-memory.R  # skips below 1.5 GB free

@@ -1,42 +1,21 @@
-# #259: follow-ups of the GPU release check (tools/runtime-check, #185).
-#   - binding_under_test() (helper-gpu.R): which binding this session runs on,
-#     for tests that report it. The development build named by CUPLYR_BINDING, or
-#     the managed runtime's binding in the cache (a tools/runtime-check run, where
-#     CUPLYR_TEST_MANAGED=1 and CUPLYR_BINDING is unset). Under
-#     CUPLYR_TEST_MANAGED=1 anything else is an error, never a skip.
-#   - test-parity-180-report.R's four report tests use it, so they assert under
-#     the managed binding instead of skipping there. Their managed branch only runs
-#     in a real tools/runtime-check run (the suite step).
-#   - .github/RELEASING.md: the timing-miss note ("misses there by about as much",
-#     more than one development run) and the CRAN section (edit the vignettes'
-#     .Rmd.orig sources and re-knit with tools/vignettes-knit, then --check);
-#     CONTRIBUTING.md lists tools/vignettes-knit --check with the checks before a
-#     release.
-#   - tools/run-tests-lib.R: the loader-order comment names the source build
-#     (cuplyr_install(source = TRUE)), the tier #254 added.
-#   - inst/binding/src/transfer_staging.hpp: UploadSink::append()/put() forced
-#     inline, so a build without LTO (the downloaded binding) uploads as fast as
-#     the development build.
+# binding_under_test() (helper-gpu.R): which binding this session runs on, for
+# tests that report it. The development build named by CUPLYR_BINDING, or the
+# managed runtime's binding in the cache (a tools/runtime-check run, where
+# CUPLYR_TEST_MANAGED=1 and CUPLYR_BINDING is unset); anything else is an error
+# under CUPLYR_TEST_MANAGED=1, never a skip. And what the release check needs
+# from the sources and the release documents.
 # No GPU except the last binding_under_test() case; source checkout only.
 
-p259_root <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, "DESCRIPTION")) ||
-      !dir.exists(file.path(root, ".github")) ||
-      !dir.exists(file.path(root, "tools"))) {
-    testthat::skip("not in a source checkout; .github/ and tools/ are not shipped")
-  }
-  normalizePath(root)
+p259_read <- function(...) {
+  skip_if_no_source_tree()
+  readLines(file.path(cuplyr_source_root(), ...), warn = FALSE)
 }
-
-p259_read <- function(...) readLines(file.path(p259_root(), ...), warn = FALSE)
 
 # The lines of the section under heading `heading` (exact line), up to the next
 # heading of the same or a higher level.
 p259_section <- function(lines, heading) {
   at <- which(lines == heading)
   expect_length(at, 1L)
-  if (length(at) != 1L) return(character())
   level <- nchar(sub("^(#+).*", "\\1", heading))
   rest <- lines[-seq_len(at)]
   stop_at <- grep(sprintf("^#{1,%d} ", level), rest)
@@ -65,12 +44,7 @@ p259_info <- function(source, loaded) {
 
 # --- binding_under_test() ---------------------------------------------------------------
 
-test_that("binding_under_test() exists in the test helpers", {
-  expect_true(exists("binding_under_test", mode = "function"))
-})
-
 test_that("binding_under_test(): the development build CUPLYR_BINDING names", {
-  skip_if_not(exists("binding_under_test", mode = "function"))
   dir <- withr::local_tempdir("p259-")
   so <- p259_file(file.path(dir, "dev", "inst", "binding", "cuplyr.so"))
   withr::local_envvar(CUPLYR_BINDING = so, CUPLYR_TEST_MANAGED = NA,
@@ -80,30 +54,19 @@ test_that("binding_under_test(): the development build CUPLYR_BINDING names", {
   expect_identical(res$path, so)
 })
 
-test_that("binding_under_test(): the managed binding in the cache, under a runtime-check run", {
-  skip_if_not(exists("binding_under_test", mode = "function"))
+test_that("binding_under_test(): the managed binding in the cache, in and outside a runtime-check run", {
   dir <- withr::local_tempdir("p259-")
   cache <- file.path(dir, "cache")
   so <- p259_file(file.path(cache, "bindings", "0.2.0.9000-r4.6-abc", "cuplyr.so"))
-  withr::local_envvar(CUPLYR_BINDING = NA, CUPLYR_TEST_MANAGED = "1", CUPLYR_CACHE_DIR = cache)
-  res <- binding_under_test(p259_info("managed", so))
-  expect_identical(res$source, "managed")
-  expect_identical(res$path, so)
-})
-
-test_that("binding_under_test(): a managed binding is taken without CUPLYR_TEST_MANAGED too", {
-  skip_if_not(exists("binding_under_test", mode = "function"))
-  dir <- withr::local_tempdir("p259-")
-  cache <- file.path(dir, "cache")
-  so <- p259_file(file.path(cache, "bindings", "x", "cuplyr.so"))
-  withr::local_envvar(CUPLYR_BINDING = NA, CUPLYR_TEST_MANAGED = NA, CUPLYR_CACHE_DIR = cache)
-  res <- binding_under_test(p259_info("managed", so))
-  expect_identical(res$source, "managed")
-  expect_identical(res$path, so)
+  for (managed in c("1", NA)) {
+    withr::local_envvar(CUPLYR_BINDING = NA, CUPLYR_TEST_MANAGED = managed, CUPLYR_CACHE_DIR = cache)
+    res <- binding_under_test(p259_info("managed", so))
+    expect_identical(res$source, "managed")
+    expect_identical(res$path, so)
+  }
 })
 
 test_that("binding_under_test(): a managed binding outside the cache is an error, not a skip", {
-  skip_if_not(exists("binding_under_test", mode = "function"))
   dir <- withr::local_tempdir("p259-")
   cache <- file.path(dir, "cache")
   dir.create(cache)
@@ -116,7 +79,6 @@ test_that("binding_under_test(): a managed binding outside the cache is an error
 })
 
 test_that("binding_under_test(): a managed source with no binding loaded is an error", {
-  skip_if_not(exists("binding_under_test", mode = "function"))
   dir <- withr::local_tempdir("p259-")
   withr::local_envvar(CUPLYR_BINDING = NA, CUPLYR_TEST_MANAGED = "1",
                       CUPLYR_CACHE_DIR = file.path(dir, "cache"))
@@ -128,7 +90,6 @@ test_that("binding_under_test(): a managed source with no binding loaded is an e
 })
 
 test_that("binding_under_test(): CUPLYR_TEST_MANAGED=1 on another binding is an error, not a skip", {
-  skip_if_not(exists("binding_under_test", mode = "function"))
   dir <- withr::local_tempdir("p259-")
   so <- p259_file(file.path(dir, "dev", "cuplyr.so"))
   withr::local_envvar(CUPLYR_BINDING = so, CUPLYR_TEST_MANAGED = "1",
@@ -139,7 +100,6 @@ test_that("binding_under_test(): CUPLYR_TEST_MANAGED=1 on another binding is an 
 })
 
 test_that("binding_under_test(): any other session skips", {
-  skip_if_not(exists("binding_under_test", mode = "function"))
   dir <- withr::local_tempdir("p259-")
   so <- p259_file(file.path(dir, "dev", "cuplyr.so"))
   other <- p259_file(file.path(dir, "other", "cuplyr.so"))
@@ -166,7 +126,6 @@ test_that("binding_under_test(): any other session skips", {
 })
 
 test_that("binding_under_test(): a managed binding under a symlinked directory of the cache", {
-  skip_if_not(exists("binding_under_test", mode = "function"))
   skip_on_os("windows")
   dir <- withr::local_tempdir("p259-")
   cache <- file.path(dir, "cache")
@@ -186,7 +145,6 @@ test_that("binding_under_test(): a managed binding under a symlinked directory o
 
 test_that("binding_under_test() in this session names the binding it runs on", {
   skip_if_no_gpu()
-  skip_if_not(exists("binding_under_test", mode = "function"))
   res <- binding_under_test()
   info <- cuplyr_backend_info()
   expect_true(res$source %in% c("CUPLYR_BINDING", "managed"))
@@ -195,7 +153,7 @@ test_that("binding_under_test() in this session names the binding it runs on", {
   expect_identical(res$path, info$loaded_binding)
 })
 
-# --- item 1: the upload loop without LTO ---------------------------------------------------
+# --- the upload loop without LTO ---------------------------------------------------
 
 test_that("UploadSink::append() and put() are forced inline, for builds without LTO", {
   # The development build links with LTO, which inlines append() into the
@@ -231,11 +189,8 @@ test_that("UploadSink::append() and put() are forced inline, for builds without 
 
 # --- test-parity-180-report.R ------------------------------------------------------------
 
-test_that("the four report tests of #180 run under the managed binding instead of skipping", {
+test_that("the four report tests run under the managed binding instead of skipping", {
   lines <- p259_read("tests", "testthat", "test-parity-180-report.R")
-  code <- paste(lines, collapse = "\n")
-  # the old skip-only guard is gone
-  expect_false(any(grepl("CUPLYR_BINDING is unset", lines, fixed = TRUE)))
   # every report test asks the helper which binding it is on
   for (name in c("cuplyr_backend_info() names where the loaded binding came from",
                  "check_deps() has a GPU binding check that names the source and the file",

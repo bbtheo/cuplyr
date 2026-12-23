@@ -1,4 +1,4 @@
-# #263: the host replay of an overflowed double sum() or mean() copies the rows
+# The host replay of an overflowed double sum() or mean() copies the rows
 # of many flagged groups in batches (a group longer than a batch streams), and
 # gives base R's value for each, whichever route the groupby took (rows in key
 # order or in input order, ordered by a window's perm).

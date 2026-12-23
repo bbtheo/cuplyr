@@ -1,4 +1,4 @@
-# F118 acceptance: the randomized differential harness itself.
+# The randomized differential harness itself.
 #
 # The comparator tests hand-build outcomes and need no GPU. They exist because
 # a comparator that is too lenient is worse than none: every kind of difference
@@ -40,88 +40,60 @@ test_that("row names are not a difference", {
 
 # ---- comparator: types -------------------------------------------------------
 
+i64 <- function(x) bit64::as.integer64(x)
+instant <- function(secs, tz = "UTC") as.POSIXct(secs, tz = tz, origin = "1970-01-01")
+
+# One-column results holding `oracle` and `gpu` differ by exactly `kind`.
+expect_kind <- function(kind, oracle, gpu) {
+  expect_equal(kind_of(ok(tb(x = oracle)), ok(tb(x = gpu))), kind,
+               info = paste(deparse1(substitute(oracle)), "|", deparse1(substitute(gpu))))
+}
+
 test_that("type differences are caught even where the values agree", {
-  expect_equal(kind_of(ok(tb(x = 1L)), ok(tb(x = 1))), "type")
-  expect_equal(kind_of(ok(tb(x = TRUE)), ok(tb(x = 1L))), "type")
-  expect_equal(kind_of(ok(tb(x = "a")), ok(tb(x = factor("a")))), "type")
-  expect_equal(
-    kind_of(ok(tb(x = bit64::as.integer64(1))), ok(tb(x = 1))),
-    "type"
-  )
-  expect_equal(
-    kind_of(ok(tb(x = as.Date("2020-01-01"))),
-            ok(tb(x = as.POSIXct("2020-01-01", tz = "UTC")))),
-    "type"
-  )
+  expect_kind("type", 1L, 1)
+  expect_kind("type", TRUE, 1L)
+  expect_kind("type", "a", factor("a"))
+  expect_kind("type", i64(1), 1)
+  expect_kind("type", as.Date("2020-01-01"), as.POSIXct("2020-01-01", tz = "UTC"))
 })
 
 test_that("type differences are caught on zero-row results", {
-  expect_equal(kind_of(ok(tb(x = integer())), ok(tb(x = double()))), "type")
+  expect_kind("type", integer(), double())
 })
 
 test_that("factor levels, ordered-ness and time zones are part of the type", {
-  expect_equal(
-    kind_of(ok(tb(f = factor("a", levels = c("a", "b")))),
-            ok(tb(f = factor("a", levels = c("b", "a"))))),
-    "type"
-  )
-  expect_equal(
-    kind_of(ok(tb(f = factor("a", ordered = TRUE))), ok(tb(f = factor("a")))),
-    "type"
-  )
-  expect_equal(
-    kind_of(ok(tb(t = as.POSIXct(0, tz = "UTC", origin = "1970-01-01"))),
-            ok(tb(t = as.POSIXct(0, tz = "Asia/Tokyo", origin = "1970-01-01")))),
-    "type"
-  )
+  expect_kind("type", factor("a", levels = c("a", "b")), factor("a", levels = c("b", "a")))
+  expect_kind("type", factor("a", ordered = TRUE), factor("a"))
+  expect_kind("type", instant(0), instant(0, tz = "Asia/Tokyo"))
 })
 
 # ---- comparator: values ------------------------------------------------------
 
 test_that("value differences waldo's tolerance hides are caught", {
-  expect_equal(kind_of(ok(tb(x = NA_real_)), ok(tb(x = NaN))), "value")
-  expect_equal(kind_of(ok(tb(x = NaN)), ok(tb(x = NA_real_))), "value")
-  # F96: expect_equal() compares integer64 loosely
-  expect_equal(
-    kind_of(ok(tb(x = bit64::as.integer64("9007199254740993"))),
-            ok(tb(x = bit64::as.integer64("9007199254740992")))),
-    "value"
-  )
-  expect_equal(
-    kind_of(ok(tb(x = bit64::as.integer64(c("1", NA)))),
-            ok(tb(x = bit64::as.integer64(c("1", "2"))))),
-    "value"
-  )
+  expect_kind("value", NA_real_, NaN)
+  expect_kind("value", NaN, NA_real_)
+  # expect_equal() compares integer64 loosely
+  expect_kind("value", i64("9007199254740993"), i64("9007199254740992"))
+  expect_kind("value", i64(c("1", NA)), i64(c("1", "2")))
 })
 
 test_that("plain value differences of every type are caught", {
-  expect_equal(kind_of(ok(tb(x = 1L)), ok(tb(x = 2L))), "value")
-  expect_equal(kind_of(ok(tb(x = c(1L, NA))), ok(tb(x = c(1L, 2L)))), "value")
-  expect_equal(kind_of(ok(tb(x = "a")), ok(tb(x = "b"))), "value")
-  expect_equal(kind_of(ok(tb(x = NA_character_)), ok(tb(x = "NA"))), "value")
-  expect_equal(kind_of(ok(tb(x = NA_character_)), ok(tb(x = ""))), "value")
-  expect_equal(kind_of(ok(tb(x = TRUE)), ok(tb(x = FALSE))), "value")
-  expect_equal(
-    kind_of(ok(tb(x = factor(c("a", "b"), levels = c("a", "b")))),
-            ok(tb(x = factor(c("b", "b"), levels = c("a", "b"))))),
-    "value"
-  )
-  expect_equal(
-    kind_of(ok(tb(x = as.Date("2020-01-01"))), ok(tb(x = as.Date("2020-01-02")))),
-    "value"
-  )
-  expect_equal(
-    kind_of(ok(tb(x = as.POSIXct(1000, tz = "UTC", origin = "1970-01-01"))),
-            ok(tb(x = as.POSIXct(1001, tz = "UTC", origin = "1970-01-01")))),
-    "value"
-  )
-  expect_equal(kind_of(ok(tb(x = Inf)), ok(tb(x = -Inf))), "value")
+  expect_kind("value", 1L, 2L)
+  expect_kind("value", c(1L, NA), c(1L, 2L))
+  expect_kind("value", "a", "b")
+  expect_kind("value", NA_character_, "NA")
+  expect_kind("value", NA_character_, "")
+  expect_kind("value", TRUE, FALSE)
+  expect_kind("value", factor(c("a", "b"), levels = c("a", "b")), factor(c("b", "b"), levels = c("a", "b")))
+  expect_kind("value", as.Date("2020-01-01"), as.Date("2020-01-02"))
+  expect_kind("value", instant(1000), instant(1001))
+  expect_kind("value", Inf, -Inf)
 })
 
 test_that("the float tolerance is tight", {
-  expect_null(fuzz_compare(ok(tb(x = 1)), ok(tb(x = 1 + 1e-13))))
-  expect_equal(kind_of(ok(tb(x = 1)), ok(tb(x = 1 + 1e-6))), "value")
-  expect_equal(kind_of(ok(tb(x = 1e12)), ok(tb(x = 1e12 + 10))), "value")
+  expect_kind("none", 1, 1 + 1e-13)
+  expect_kind("value", 1, 1 + 1e-6)
+  expect_kind("value", 1e12, 1e12 + 10)
 })
 
 test_that("column names, order and row counts are compared", {
@@ -240,19 +212,19 @@ test_that("dplyr's many-to-many join warning reaches the comparator", {
 })
 
 test_that("the timestamp masks are per element and need the matching value", {
-  d <- function(v) tb(d = structure(v, class = "Date"))
+  d <- function(v) structure(v, class = "Date")
   # +-Inf that the GPU holds as NA, and nothing else
-  expect_null(fuzz_compare(ok(d(Inf)), ok(d(NA_real_))))
-  expect_equal(kind_of(ok(d(Inf)), ok(d(5))), "value")
-  expect_equal(kind_of(ok(d(c(Inf, 1))), ok(d(c(NA, 2)))), "value")
-  expect_equal(kind_of(ok(d(1)), ok(d(NA_real_))), "value")
+  expect_kind("none", d(Inf), d(NA_real_))
+  expect_kind("value", d(Inf), d(5))
+  expect_kind("value", d(c(Inf, 1)), d(c(NA, 2)))
+  expect_kind("value", d(1), d(NA_real_))
   # a fractional Date floored on the GPU, and nothing else
-  expect_null(fuzz_compare(ok(d(18262.5)), ok(d(18262))))
-  expect_equal(kind_of(ok(d(18262.5)), ok(d(18263))), "value")
-  expect_equal(kind_of(ok(d(18262)), ok(d(18263))), "value")
-  # F81 documents mean() of an empty group: a NaN Date in dplyr, NA on the GPU
-  expect_null(fuzz_compare(ok(d(NaN)), ok(d(NA_real_))))
-  expect_equal(kind_of(ok(d(NaN)), ok(d(1))), "value")
+  expect_kind("none", d(18262.5), d(18262))
+  expect_kind("value", d(18262.5), d(18263))
+  expect_kind("value", d(18262), d(18263))
+  # mean() of an empty group: a NaN Date in dplyr, NA on the GPU
+  expect_kind("none", d(NaN), d(NA_real_))
+  expect_kind("value", d(NaN), d(1))
   expect_true("nan_timestamp" %in% vapply(fuzz_known_differences(), `[[`, "", "id"))
 })
 
@@ -342,7 +314,7 @@ test_that("the table generator covers every column type and shape", {
   expect_true(any(dup_key))
 })
 
-test_that("the grammar reaches every verb and expression family in the brief", {
+test_that("the grammar reaches every verb and expression family", {
   nm <- step_names(gen())
   verbs <- c("filter", "mutate", "select", "rename", "relocate", "arrange",
              "distinct", "group_by", "ungroup", "summarise", "count",
@@ -353,10 +325,8 @@ test_that("the grammar reaches every verb and expression family in the brief", {
              "min", "max", "lag", "lead", "cumsum", "row_number",
              "across", "if_any", ".env", ".data", "[[", "==", "&", "|", "!", "+")
   for (e in exprs) expect_true(e %in% nm, info = e)
-  any_by <- vapply(gen(), function(cc) any(vapply(cc$steps, function(s) ".by" %in% names(as.list(s)), NA)), NA)
-  expect_true(any(any_by))
-  any_drop <- vapply(gen(), function(cc) any(vapply(cc$steps, function(s) ".drop" %in% names(as.list(s)), NA)), NA)
-  expect_true(any(any_drop))
+  args <- unlist(lapply(gen(), function(cc) lapply(cc$steps, function(s) names(as.list(s)))))
+  for (arg in c(".by", ".drop")) expect_true(arg %in% args, info = arg)
 })
 
 test_that("steps after a summarise still use window and aggregate calls", {
@@ -464,42 +434,39 @@ test_that("a matching pipeline has no findings on either mode", {
   expect_equal(nrow(res), 0L)
 })
 
+flip_flag <- function(v) {
+  if ("flag" %in% names(v)) v$flag <- !v$flag
+  v
+}
+
 test_that("a planted corruption is found in eager and lazy and shrinks", {
   skip_if_no_gpu()
   cc <- fuzz_make_case(
     x = tb(a = 1:12, b = as.double(12:1), c = rep(c("u", "v"), 6L)),
     steps = list(quote(mutate(flag = a > 0L)), quote(mutate(z = b * 2)), quote(filter(a > 0L)))
   )
-  inject <- function(v) {
-    if ("flag" %in% names(v)) v$flag <- !v$flag
-    v
-  }
-  res <- fuzz_check(cc, inject = inject)
+  res <- fuzz_check(cc, inject = flip_flag)
   expect_setequal(res$mode, c("eager", "lazy"))
   expect_true(all(res$kind == "value"))
   expect_true(all(res$category == "silent_wrong"))
 
-  s <- fuzz_shrink(cc, fails = function(k) nrow(fuzz_check(k, inject = inject)) > 0L)
+  s <- fuzz_shrink(cc, fails = function(k) nrow(fuzz_check(k, inject = flip_flag)) > 0L)
   expect_lte(length(s$steps), 1L)
   expect_lte(nrow(s$x), 2L)
   expect_lte(ncol(s$x), 2L)
-  expect_gt(nrow(fuzz_check(s, inject = inject)), 0L)
+  expect_gt(nrow(fuzz_check(s, inject = flip_flag)), 0L)
   expect_match(fuzz_code(s), "flag", fixed = TRUE)
 })
 
 test_that("the default shrink predicate keeps the same finding", {
   skip_if_no_gpu()
-  inject <- function(v) {
-    if ("flag" %in% names(v)) v$flag <- !v$flag
-    v
-  }
   cc <- fuzz_make_case(
     x = tb(a = 1:6, b = 6:1),
     steps = list(quote(mutate(flag = a > 0L)), quote(filter(b > 0L)))
   )
-  s <- fuzz_shrink(cc, fails = NULL, inject = inject)
-  before <- fuzz_check(cc, inject = inject)
-  after <- fuzz_check(s, inject = inject)
+  s <- fuzz_shrink(cc, fails = NULL, inject = flip_flag)
+  before <- fuzz_check(cc, inject = flip_flag)
+  after <- fuzz_check(s, inject = flip_flag)
   expect_gt(nrow(after), 0L)
   expect_true(all(after$signature %in% before$signature))
 })
@@ -590,7 +557,7 @@ test_that("most generated pipelines reach the GPU without a CPU fallback", {
   expect_gte(stats$native_share, 0.30)
 })
 
-test_that("fallbacks are counted from F88's condition class", {
+test_that("fallbacks are counted from their condition class", {
   skip_if_no_gpu()
   native <- fuzz_make_case(plain, list(quote(filter(id > 1L))))
   expect_equal(fuzz_gpu(native, "eager")$fallbacks, 0L)
@@ -602,7 +569,7 @@ test_that("fallbacks are counted from F88's condition class", {
 
 test_that("a warning raised at collect() on a lazy plan counts as that side warning", {
   skip_if_no_gpu()
-  # F80's documented move: the lazy plan raises this at collect(), the eager
+  # the lazy plan raises this at collect(), the eager
   # verb and dplyr at the verb. Same verdict either way.
   x <- tb(a = c(1L, 2L))
   cc <- fuzz_make_case(x, list(quote(mutate(b = a + 2147483647L))))
@@ -635,4 +602,60 @@ test_that("the quick subset keeps error and empty-result seeds", {
   empty <- sum(vapply(outs, function(o) is.null(o$error) && nrow(o$value) == 0L, NA))
   expect_gte(errors, 2L)
   expect_gte(empty, 2L)
+})
+
+# ---- the session's options and search path, shrinking, signatures -----------
+
+test_that("generated calls resolve base functions whatever the session attached", {
+  # bit64 masks `%in%` on the search path; the lookup env must not see that
+  withr::local_package("bit64")
+  env <- fz_env(fuzz_make_case(tibble::tibble(a = 1L), list()))
+  expect_identical(get("%in%", envir = env), base::`%in%`)
+  expect_identical(get("lag", envir = env), dplyr::lag)
+  expect_identical(topenv(env), globalenv())
+})
+
+test_that("a session's dplyr.legacy_locale can't add a warning or change the result", {
+  cc <- fuzz_make_case(
+    tibble::tibble(k = c("b", "A"), a = 1:2),
+    list(quote(arrange(k)))
+  )
+  plain <- fuzz_oracle(cc)
+  withr::local_options(dplyr.legacy_locale = TRUE)
+  set <- fuzz_oracle(cc)
+  expect_length(set$warnings, 0L)
+  expect_identical(set$value, plain$value)
+  expect_true(getOption("dplyr.legacy_locale"))
+})
+
+test_that("the first shrink pass can't spend a later pass's budget", {
+  # every candidate "still fails", so the steps pass would drop steps forever
+  cc <- fuzz_make_case(
+    x = tibble::tibble(a = 1:16),
+    steps = rep(list(quote(filter(a > 0L))), 40L)
+  )
+  rows_tried <- FALSE
+  fails <- function(k) {
+    if (nrow(k$x) < 16L) rows_tried <<- TRUE
+    TRUE
+  }
+  s <- fuzz_shrink(cc, fails = fails, max_attempts = 20L)
+  expect_true(rows_tried)
+  expect_true("steps" %in% attr(s, "budget_exhausted"))
+})
+
+test_that("signatures don't split on how a name is quoted, and keep apostrophes", {
+  expect_identical(fz_norm_msg("no 'abc' here"), fz_norm_msg("no `xyz` here"))
+  expect_identical(fz_norm_msg("no \"abc\" here"), fz_norm_msg("no 'xyz' here"))
+  expect_identical(fz_norm_msg("no ‘abc’ here"), fz_norm_msg("no `xyz` here"))
+  expect_match(fz_norm_msg("can't find 'a'"), "can't find", fixed = TRUE)
+  expect_identical(
+    fz_norm_msg("GPU operation 'mutate' failed.\nOriginal error: internal: bad 'lag'"),
+    fz_norm_msg("internal: bad 'lead'")
+  )
+})
+
+test_that("a NaN and an NA timestamp are different the other way round", {
+  d <- function(v) fuzz_outcome(value = tibble::tibble(d = structure(v, class = "Date")))
+  expect_equal(fuzz_compare(d(NA_real_), d(NaN))$kind, "value")
 })
