@@ -112,24 +112,24 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FAL
   # 1. NVIDIA Driver
   checks$driver <- check_nvidia_driver()
 
-  # The toolkit and libcudf search matter to a source build only: evaluated when
+  # The toolkit and the libcudf search matter to a source build only: evaluated when
   # asked for, or when the binding this session would use is a source build and
-  # none loaded. Read once, after the binding check loaded what it could.
+  # none loaded.
   state <- cuplyr_backend_state()
   loaded <- isTRUE(state$loaded)
   build_checks <- source || (!loaded && identical(state$source, "source"))
-  not_checked <- function(name, why) list(
-    ok = NA, name = name, value = NA_character_,
-    message = paste0("not checked: ", why, "; check_deps(source = TRUE) checks it")
-  )
+  not_checked <- function(name, why) {
+    dep_check(name, NA, NA_character_,
+              paste0("not checked: ", why, "; check_deps(source = TRUE) checks it"))
+  }
 
   # 2. CUDA Toolkit (a build asked for checks it even for the managed runtime)
   checks$cuda <- if (build_checks) {
     check_build_toolkit()
   } else if (loaded) {
-    list(ok = NA, name = "CUDA Toolkit", value = NA_character_,
-         message = paste0("not needed: a GPU binding is loaded; a CUDA toolkit is only needed ",
-                          "to build the binding from source"))
+    dep_check("CUDA Toolkit", NA, NA_character_,
+              paste0("not needed: a GPU binding is loaded; a CUDA toolkit is only needed ",
+                     "to build the binding from source"))
   } else {
     not_checked("CUDA Toolkit", paste0("only a build from source (cuplyr_install(source = TRUE)) ",
                                        "needs a CUDA toolkit"))
@@ -158,8 +158,7 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FAL
   checks$gpu <- if (loaded) {
     check_gpu_access()
   } else {
-    list(ok = NA, name = "GPU Access", value = NA_character_,
-         message = "not checked: no GPU binding is loaded")
+    dep_check("GPU Access", NA, NA_character_, "not checked: no GPU binding is loaded")
   }
 
   # Treat NA checks as "not evaluated" (non-fatal), but fail on explicit FALSE.
@@ -178,6 +177,11 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FAL
 
 
 # --- Individual check functions ---
+
+# One check's result. `ok` is NA for a check that was not evaluated.
+dep_check <- function(name, ok, value, message) {
+  list(ok = ok, name = name, value = value, message = message)
+}
 
 # The one place that shells out to nvidia-smi (tests mock it). NULL when the
 # command is missing, errors, times out or exits non-zero.
@@ -228,20 +232,12 @@ check_nvidia_driver <- function() {
   }
 
   if (is.null(queried) && is.null(header)) {
-    return(list(
-      ok = FALSE,
-      name = "NVIDIA Driver",
-      value = NA_character_,
-      message = "nvidia-smi not found or failed. Install NVIDIA driver."
-    ))
+    return(dep_check("NVIDIA Driver", FALSE, NA_character_,
+                     "nvidia-smi not found or failed. Install NVIDIA driver."))
   }
 
-  list(
-    ok = TRUE,
-    name = "NVIDIA Driver",
-    value = version,
-    message = if (is.na(version)) "nvidia-smi found (version unknown)" else paste0("Driver version ", version)
-  )
+  dep_check("NVIDIA Driver", TRUE, version,
+            if (is.na(version)) "nvidia-smi found (version unknown)" else paste0("Driver version ", version))
 }
 
 parse_cuda_release_version <- function(version_out) {
@@ -282,12 +278,7 @@ check_build_toolkit <- function() {
   toolkit <- cuplyr_source_toolkit(prefix)
   if (!is.null(toolkit$problem)) {
     problem <- paste0(toupper(substr(toolkit$problem, 1L, 1L)), substring(toolkit$problem, 2L))
-    return(list(
-      ok = FALSE,
-      name = "CUDA Toolkit",
-      value = NA_character_,
-      message = paste(problem, toolkit$fix)
-    ))
+    return(dep_check("CUDA Toolkit", FALSE, NA_character_, paste(problem, toolkit$fix)))
   }
   cuda_toolkit_result(toolkit$nvcc)
 }
@@ -307,48 +298,27 @@ find_cuda_toolkit <- function() {
   nvcc <- c(candidates[file.exists(candidates)], unname(Sys.which("nvcc")))[1]
 
   if (!nzchar(nvcc) || !file.exists(nvcc)) {
-    return(list(
-      ok = FALSE,
-      name = "CUDA Toolkit",
-      value = NA_character_,
-      message = "nvcc not found. Install CUDA toolkit or set CUDA_HOME."
-    ))
+    return(dep_check("CUDA Toolkit", FALSE, NA_character_,
+                     "nvcc not found. Install CUDA toolkit or set CUDA_HOME."))
   }
   cuda_toolkit_result(nvcc)
 }
 
 # The toolkit check's result for the compiler `nvcc`: its CUDA version, which
-# must be at least `required`.
-cuda_toolkit_result <- function(nvcc, required = "12.2") {
+# must be at least 12.2.
+cuda_toolkit_result <- function(nvcc) {
   version_out <- tryCatch(
     system2(nvcc, "--version", stdout = TRUE, stderr = TRUE),
     error = function(e) NULL
   )
-
   version <- if (!is.null(version_out)) parse_cuda_release_version(version_out) else NA_character_
-
   if (is.na(version)) {
-    return(list(
-      ok = FALSE,
-      name = "CUDA Toolkit",
-      value = NA_character_,
-      message = paste0("Could not parse CUDA version from nvcc output (need >= ", required, ").")
-    ))
+    return(dep_check("CUDA Toolkit", FALSE, NA_character_,
+                     "Could not parse CUDA version from nvcc output (need >= 12.2)."))
   }
-
-  ok <- is_cuda_version_supported(version, required = required)
-
-  list(
-    ok = ok,
-    name = "CUDA Toolkit",
-    value = version,
-    message = if (ok) {
-      paste0("CUDA ", version, " at ", dirname(dirname(nvcc)))
-    } else {
-      paste0("CUDA ", version, " at ", dirname(dirname(nvcc)),
-             " (need >= ", required, ")")
-    }
-  )
+  ok <- is_cuda_version_supported(version, required = "12.2")
+  dep_check("CUDA Toolkit", ok, version,
+            paste0("CUDA ", version, " at ", dirname(dirname(nvcc)), if (!ok) " (need >= 12.2)"))
 }
 
 # The libcudf shared library mapped into this R process (cuplyr.so links it,
@@ -477,12 +447,9 @@ check_found_libcudf <- function(build) {
     (!is.na(managed) || !file.exists(file.path(dirname(dirname(lib)), "include", "cudf", "types.hpp")))
   if (!is.na(lib) && !(build && headerless)) {
     prefix <- dirname(dirname(lib))
-    with_libcudf_version(list(
-      ok = TRUE,
-      name = "libcudf",
-      value = prefix,
-      message = paste0("libcudf loaded by cuplyr from ",
-                       if (!is.na(managed)) "the managed runtime, ", lib)
+    with_libcudf_version(dep_check(
+      "libcudf", TRUE, prefix,
+      paste0("libcudf loaded by cuplyr from ", if (!is.na(managed)) "the managed runtime, ", lib)
     ), prefix, version = if (is.na(managed)) libcudf_version_in(prefix) else managed)
   } else {
     find_libcudf_in(default_cudf_search_paths())
@@ -494,7 +461,7 @@ check_found_libcudf <- function(build) {
 # and CUDF_HOME both set to the prefix, so a loaded libcudf elsewhere and the
 # user's CUDF_HOME play no part.
 check_build_libcudf <- function(prefix) {
-  fail <- function(message) list(ok = FALSE, name = "libcudf", value = prefix, message = message)
+  fail <- function(message) dep_check("libcudf", FALSE, prefix, message)
   refused <- refused_libcudf_result(prefix)
   if (!is.null(refused)) {
     return(refused)
@@ -509,11 +476,9 @@ check_build_libcudf <- function(prefix) {
     return(fail(paste0("CONDA_PREFIX (", prefix, "), the prefix a source build uses by default, has the ",
                        "libcudf headers but no libcudf.so in lib64/ or lib/. ", hint)))
   }
-  res <- with_libcudf_version(list(
-    ok = TRUE,
-    name = "libcudf",
-    value = prefix,
-    message = paste0("Found headers and libcudf.so at ", prefix, ", the prefix a source build uses by default")
+  res <- with_libcudf_version(dep_check(
+    "libcudf", TRUE, prefix,
+    paste0("Found headers and libcudf.so at ", prefix, ", the prefix a source build uses by default")
   ), prefix)
   home <- Sys.getenv("CUDF_HOME", "")
   if (nzchar(home) && dir.exists(home) && !identical(normalizePath(home), normalizePath(prefix))) {
@@ -531,7 +496,7 @@ refused_libcudf_result <- function(prefix) {
   if (is.null(text)) {
     return(NULL)
   }
-  list(ok = FALSE, name = "libcudf", value = prefix, message = paste(text, collapse = " "))
+  dep_check("libcudf", FALSE, prefix, paste(text, collapse = " "))
 }
 
 find_libcudf_in <- function(search_paths) {
@@ -539,142 +504,71 @@ find_libcudf_in <- function(search_paths) {
   header_only_paths <- character()
 
   for (path in search_paths) {
-    header <- file.path(path, "include", "cudf", "types.hpp")
-    libcudf <- c(
-      file.path(path, "lib", "libcudf.so"),
-      file.path(path, "lib64", "libcudf.so")
-    )
-
-    has_header <- file.exists(header)
-    has_library <- any(file.exists(libcudf))
+    has_header <- file.exists(file.path(path, "include", "cudf", "types.hpp"))
+    has_library <- any(file.exists(file.path(path, c("lib", "lib64"), "libcudf.so")))
 
     if (has_header && has_library) {
-      return(with_libcudf_version(list(
-        ok = TRUE,
-        name = "libcudf",
-        value = path,
-        message = paste0("Found headers and libcudf.so at ", path)
-      ), path))
+      return(with_libcudf_version(
+        dep_check("libcudf", TRUE, path, paste0("Found headers and libcudf.so at ", path)), path
+      ))
     }
-
-    if (has_header && !has_library) {
+    if (has_header) {
       header_only_paths <- c(header_only_paths, path)
     }
   }
 
   if (length(header_only_paths) > 0) {
-    return(list(
-      ok = FALSE,
-      name = "libcudf",
-      value = header_only_paths[1],
-      message = paste0(
-        "Found cuDF headers but libcudf.so is missing under: ",
-        paste(unique(header_only_paths), collapse = ", "),
-        ". Check RAPIDS runtime libraries and CONDA_PREFIX/CUDF_HOME."
-      )
+    return(dep_check(
+      "libcudf", FALSE, header_only_paths[1],
+      paste0("Found cuDF headers but libcudf.so is missing under: ",
+             paste(header_only_paths, collapse = ", "),
+             ". Check RAPIDS runtime libraries and CONDA_PREFIX/CUDF_HOME.")
     ))
   }
 
-  list(
-    ok = FALSE,
-    name = "libcudf",
-    value = NA_character_,
-    message = "libcudf headers/libraries not found. Install RAPIDS or set CUDF_HOME/CONDA_PREFIX."
-  )
+  dep_check("libcudf", FALSE, NA_character_,
+            "libcudf headers/libraries not found. Install RAPIDS or set CUDF_HOME/CONDA_PREFIX.")
 }
 
 check_r_version <- function() {
   version <- getRversion()
   ok <- version >= "4.3.0"
-
-  list(
-    ok = ok,
-    name = "R Version",
-    value = as.character(version),
-    message = if (ok) {
-      paste0("R ", version)
-    } else {
-      paste0("R ", version, " (need >= 4.3.0)")
-    }
-  )
+  dep_check("R Version", ok, as.character(version),
+            paste0("R ", version, if (!ok) " (need >= 4.3.0)"))
 }
 
 check_r_packages <- function() {
   required <- c("Rcpp", "dplyr", "rlang", "vctrs", "cli", "tidyselect", "tibble")
-
-  missing <- character()
-  for (pkg in required) {
-    if (!requireNamespace(pkg, quietly = TRUE)) {
-      missing <- c(missing, pkg)
-    }
-  }
-
+  missing <- required[!vapply(required, requireNamespace, logical(1), quietly = TRUE)]
   if (length(missing) > 0) {
-    return(list(
-      ok = FALSE,
-      name = "R Packages",
-      value = paste(missing, collapse = ", "),
-      message = paste0("Missing: ", paste(missing, collapse = ", "),
-                       ". Run: install.packages(c(",
-                       paste0('"', missing, '"', collapse = ", "), "))")
-    ))
+    return(dep_check("R Packages", FALSE, paste(missing, collapse = ", "),
+                     paste0("Missing: ", paste(missing, collapse = ", "),
+                            ". Run: install.packages(c(",
+                            paste0('"', missing, '"', collapse = ", "), "))")))
   }
-
-  list(
-    ok = TRUE,
-    name = "R Packages",
-    value = paste(required, collapse = ", "),
-    message = paste0("All ", length(required), " required packages installed")
-  )
+  dep_check("R Packages", TRUE, paste(required, collapse = ", "),
+            paste0("All ", length(required), " required packages installed"))
 }
 
 check_gpu_binding <- function() {
   state <- cuplyr_backend_state(load = TRUE)
   if (state$loaded) {
-    return(list(
-      ok = TRUE,
-      name = "GPU Binding",
-      value = state$path,
-      message = paste0(state$path, " (source: ", if (is.na(state$source)) "unknown" else state$source, ")")
+    return(dep_check(
+      "GPU Binding", TRUE, state$path,
+      paste0(state$path, " (source: ", if (is.na(state$source)) "unknown" else state$source, ")")
     ))
   }
-  list(
-    ok = FALSE,
-    name = "GPU Binding",
-    value = NA_character_,
-    message = if (is.na(state$problem)) "no GPU binding is loaded" else state$problem
-  )
+  dep_check("GPU Binding", FALSE, NA_character_,
+            if (is.na(state$problem)) "no GPU binding is loaded" else state$problem)
 }
 
 check_gpu_access <- function() {
-  if (!requireNamespace("cuplyr", quietly = TRUE)) {
-    return(list(
-      ok = NA,
-      name = "GPU Access",
-      value = NA_character_,
-      message = "cuplyr not yet installed (skipped)"
-    ))
-  }
-
-  available <- tryCatch(cuplyr::has_gpu(), error = function(e) FALSE)
-
-  if (available) {
-    info <- tryCatch(cuplyr::gpu_details(), error = function(e) list())
+  if (tryCatch(has_gpu(), error = function(e) FALSE)) {
+    info <- tryCatch(gpu_details(), error = function(e) list())
     gpu_name <- info$name %||% "unknown"
-    return(list(
-      ok = TRUE,
-      name = "GPU Access",
-      value = gpu_name,
-      message = paste0("GPU accessible: ", gpu_name)
-    ))
+    return(dep_check("GPU Access", TRUE, gpu_name, paste0("GPU accessible: ", gpu_name)))
   }
-
-  list(
-    ok = FALSE,
-    name = "GPU Access",
-    value = NA_character_,
-    message = "GPU not accessible. Check driver and library paths."
-  )
+  dep_check("GPU Access", FALSE, NA_character_, "GPU not accessible. Check driver and library paths.")
 }
 
 

@@ -52,17 +52,8 @@ gpu_memory_usage <- function(x) {
 
   nrow <- dims[1]
   types <- x$schema$types
-
-  # Bytes per element for each GPU type
-  bytes_per_type <- gpu_type_bytes(types)
-
-  # Data bytes
-  data_bytes <- sum(nrow * bytes_per_type)
-
-  # Validity mask overhead (1 bit per row per column, rounded up to bytes)
-  mask_bytes <- ceiling(nrow / 8) * length(types)
-
-  data_bytes + mask_bytes
+  # the data, plus the validity masks (1 bit per row per column, in whole bytes)
+  sum(nrow * gpu_type_bytes(types)) + ceiling(nrow / 8) * length(types)
 }
 
 #' Get detailed information about a GPU table object
@@ -179,18 +170,7 @@ gpu_object_info <- function(x) {
 #' # Regular data frames return FALSE
 #' verify_gpu_data(mtcars)
 verify_gpu_data <- function(x) {
-  # Check 1: Must be tbl_gpu
-  if (!is_tbl_gpu(x)) {
-    return(FALSE)
-  }
-
-  # Check 2: Must have a valid pointer
-  if (is.null(x$ptr)) {
-    return(FALSE)
-  }
-
-  # Check 3: Pointer must be external pointer
-  if (!inherits(x$ptr, "externalptr")) {
+  if (!is_tbl_gpu(x) || !inherits(x$ptr, "externalptr")) {
     return(FALSE)
   }
 
@@ -200,16 +180,8 @@ verify_gpu_data <- function(x) {
     return(FALSE)
   }
 
-  # Check 5: R object should be lightweight (no data copy)
-  r_size <- as.numeric(utils::object.size(x))
-  ncol <- length(x$schema$names)
-  max_expected <- 10000 + ncol * 200  # Base + per-column metadata
-
-  if (r_size > max_expected) {
-    return(FALSE)
-  }
-
-  TRUE
+  # The R object must be small (no data copy): a base plus per-column metadata
+  as.numeric(utils::object.size(x)) <= 10000 + length(x$schema$names) * 200
 }
 
 #' Compare R object size vs GPU data size
@@ -394,35 +366,21 @@ gpu_size_comparison <- function(x) {
 gpu_memory_state <- function() {
   # (only the memory figures: gpu_details() also reads the device properties,
   # which costs most of a millisecond, and a join calls this on every verb)
-  mem <- tryCatch(gpu_mem_info(), error = function(e) c(NA_real_, NA_real_))
-  info <- list(available = !anyNA(mem), free_memory = mem[[1]], total_memory = mem[[2]])
-
-  if (!isTRUE(info$available)) {
-    return(list(
-      available = FALSE,
-      total_bytes = NA_real_,
-      free_bytes = NA_real_,
-      used_bytes = NA_real_,
-      total_gb = NA_real_,
-      free_gb = NA_real_,
-      used_gb = NA_real_,
-      resource = "cuda",
-      pool_bytes = NA_real_,
-      pool_used_bytes = NA_real_
-    ))
-  }
-
-  mr <- gpu_mr_state()
+  mem <- tryCatch(gpu_mem_info(), error = function(e) NA_real_)
+  available <- !anyNA(mem)
+  free <- if (available) mem[[1]] else NA_real_
+  total <- if (available) mem[[2]] else NA_real_
+  mr <- if (available) gpu_mr_state() else c(NA_real_, NA_real_)
 
   list(
-    available = TRUE,
-    total_bytes = info$total_memory,
-    free_bytes = info$free_memory,
-    used_bytes = info$total_memory - info$free_memory,
-    total_gb = info$total_memory / 1e9,
-    free_gb = info$free_memory / 1e9,
-    used_gb = (info$total_memory - info$free_memory) / 1e9,
-    resource = gpu_mr_kind(),
+    available = available,
+    total_bytes = total,
+    free_bytes = free,
+    used_bytes = total - free,
+    total_gb = total / 1e9,
+    free_gb = free / 1e9,
+    used_gb = (total - free) / 1e9,
+    resource = if (available) gpu_mr_kind() else "cuda",
     pool_bytes = mr[[1]],
     pool_used_bytes = mr[[2]]
   )
@@ -551,14 +509,7 @@ memory_resource_install <- function() {
       })
     }
   }, error = fail)
-  # (when re-raising one does not return -- options(warn = 2) -- the invalid-
-  # option warnings from it on stay un-given: the next read reports them)
-  raised <- 0L
-  on.exit(opt_forget_warned(held[seq_along(held) > raised]))
-  for (w in held) {
-    warning(w)
-    raised <- raised + 1L
-  }
+  opt_reraise(held)
   invisible(kind)
 }
 

@@ -434,25 +434,19 @@ warn_unrepresentable_timestamps <- function(col_names, ptr) {
 # The warnings of warn_unrepresentable_timestamps() from the counts: `inf` and
 # `oor` are the (1-based) indices into `col_names` of the columns with +-Inf /
 # out-of-range values (`NULL` for none), `inf_n` and `oor_n` their counts.
-# @keywords internal
 warn_timestamp_counts <- function(col_names, inf, inf_n, oor, oor_n) {
   kinds <- list(
-    list(idx = inf, n = inf_n, attr = "infinite_timestamps", class = "cuplyr_warning_infinite_timestamp"),
-    list(idx = oor, n = oor_n, attr = "out_of_range_timestamps", class = "cuplyr_warning_timestamp_out_of_range")
+    list(idx = inf, n = inf_n, class = "cuplyr_warning_infinite_timestamp",
+         msg = "A GPU Date or POSIXct cannot hold +-Inf: replaced with NA in "),
+    list(idx = oor, n = oor_n, class = "cuplyr_warning_timestamp_out_of_range",
+         msg = "A GPU Date holds int32 days and a POSIXct int64 microseconds: values beyond that were replaced with NA in ")
   )
   for (k in kinds) {
-    idx <- k$idx
-    if (is.null(idx)) next
-    n <- k$n
-    listed <- paste0("`", col_names[as.integer(idx)], "` (", format(n, scientific = FALSE, trim = TRUE),
-                     ifelse(n == 1, " value)", " values)"), collapse = ", ")
-    msg <- if (identical(k$attr, "infinite_timestamps")) {
-      "A GPU Date or POSIXct cannot hold +-Inf: replaced with NA in "
-    } else {
-      "A GPU Date holds int32 days and a POSIXct int64 microseconds: values beyond that were replaced with NA in "
-    }
+    if (is.null(k$idx)) next
+    listed <- paste0("`", col_names[as.integer(k$idx)], "` (", format(k$n, scientific = FALSE, trim = TRUE),
+                     ifelse(k$n == 1, " value)", " values)"), collapse = ", ")
     rlang::warn(
-      paste0(msg, listed, "."),
+      paste0(k$msg, listed, "."),
       class = c(k$class, "cuplyr_warning_timestamp_unrepresentable")
     )
   }
@@ -637,15 +631,10 @@ unsupported_column_hint <- function(bad) {
 #' @rdname tbl_gpu
 #' @export
 tbl_gpu.tbl_gpu <- function(data, ..., lazy = NULL) {
-  # If lazy is specified, potentially change execution mode
-  if (!is.null(lazy)) {
-    exec_mode <- resolve_exec_mode(lazy)
-    if (identical(exec_mode, "eager")) {
-      return(as_eager(data))
-    }
-    return(as_lazy(data))
+  if (is.null(lazy)) {
+    return(data)
   }
-  data
+  if (identical(resolve_exec_mode(lazy), "eager")) as_eager(data) else as_lazy(data)
 }
 
 # Internal constructor for tbl_gpu objects

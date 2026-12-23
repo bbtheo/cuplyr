@@ -79,11 +79,11 @@ NULL
 }
 
 .onAttach <- function(libname, pkgname) {
+  banner <- function(...) {
+    packageStartupMessage("cuplyr: GPU-accelerated data manipulation\n", ...)
+  }
   if (gpu_disabled()) {
-    packageStartupMessage(
-      "cuplyr: GPU-accelerated data manipulation\n",
-      "The GPU is switched off by CUPLYR_DISABLE_GPU."
-    )
+    banner("The GPU is switched off by CUPLYR_DISABLE_GPU.")
     return(invisible())
   }
 
@@ -94,41 +94,25 @@ NULL
     NULL
   }, error = function(e) e)
   if (!is.null(failed)) {
-    packageStartupMessage(
-      "cuplyr: GPU-accelerated data manipulation\n",
-      "WARNING: ", conditionMessage(failed)
-    )
+    banner("WARNING: ", conditionMessage(failed))
     return(invisible())
   }
 
   info <- tryCatch(gpu_info(), error = function(e) list(available = FALSE))
 
   if (isTRUE(info$available)) {
-    # Format memory in GB
     total_gb <- round(info$total_memory / 1e9, 1)
     # What cuplyr can allocate (the free memory plus the pool's unused pages)
     free_gb <- round(tryCatch(
       gpu_allocatable_bytes(),
       error = function(e) info$free_memory
     ) / 1e9, 1)
-
-    msg <- paste0(
-      "cuplyr: GPU-accelerated data manipulation\n",
-      "GPU: ", info$name, " (", info$compute_capability, ")\n",
-      "Memory: ", free_gb, " GB free / ", total_gb, " GB total"
-    )
+    banner("GPU: ", info$name, " (", info$compute_capability, ")\n",
+           "Memory: ", free_gb, " GB free / ", total_gb, " GB total")
   } else if (is.character(info$error) && length(info$error) == 1L) {
-    msg <- paste0(
-      "cuplyr: GPU-accelerated data manipulation\n",
-      "WARNING: A GPU was found but its memory could not be queried (", info$error,
-      "). Package will not function correctly."
-    )
+    banner("WARNING: A GPU was found but its memory could not be queried (", info$error,
+           "). Package will not function correctly.")
   } else {
-    msg <- paste0(
-      "cuplyr: GPU-accelerated data manipulation\n",
-      "WARNING: No GPU detected. Package will not function correctly."
-    )
+    banner("WARNING: No GPU detected. Package will not function correctly.")
   }
-
-  packageStartupMessage(msg)
 }

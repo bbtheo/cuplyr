@@ -193,18 +193,13 @@ cuplyr_format_rapids <- function(version) {
 # "CUPLYR_BINDING", "package", "source" (a cuplyr_install(source = TRUE) build) or
 # "managed" (NA when there is none), `path` the file; for "source" also `prefix`
 # (the RAPIDS it was built against), for "managed" `runtime` (its directory) and
-# `lock`. `problem` is
-# NULL, or list(class, message) of why nothing can be loaded. Read-only: it
-# creates nothing and loads nothing.
+# `lock`. `problem` is NULL, or list(class, message) of why nothing can be loaded.
+# Read-only: it creates nothing and loads nothing.
 cuplyr_resolve_binding <- function() {
-  none <- function(class, message, ...) {
-    list(source = NA_character_, path = NA_character_,
-         problem = list(class = class, message = message), ...)
-  }
   named <- Sys.getenv("CUPLYR_BINDING", "")
   if (nzchar(named)) {
     if (!file.exists(named)) {
-      return(none("cuplyr_error_backend_corrupt", paste0(
+      return(cuplyr_resolve_none("cuplyr_error_backend_corrupt", paste0(
         "the GPU binding ", named, " (named by CUPLYR_BINDING) does not exist. ",
         "Point CUPLYR_BINDING at a built cuplyr.so, or unset it to use the package's ",
         "own binding, a source build or the managed runtime (cuplyr_install())."
@@ -213,7 +208,7 @@ cuplyr_resolve_binding <- function() {
     # The library's init routine is R_init_cuplyr, which R looks for by the file
     # name: under any other name it loads with no routines registered.
     if (!identical(basename(named), "cuplyr.so")) {
-      return(none("cuplyr_error_backend_corrupt", paste0(
+      return(cuplyr_resolve_none("cuplyr_error_backend_corrupt", paste0(
         "the GPU binding ", named, " (named by CUPLYR_BINDING) is not called cuplyr.so, ",
         "which the library's init routine (R_init_cuplyr) needs.", cuplyr_binding_env_fix
       )))
@@ -231,16 +226,16 @@ cuplyr_resolve_binding <- function() {
   cuplyr_resolve_managed()
 }
 
+cuplyr_resolve_none <- function(class, message) {
+  list(source = NA_character_, path = NA_character_, problem = list(class = class, message = message))
+}
+
 cuplyr_resolve_managed <- function() {
-  none <- function(class, message) {
-    list(source = NA_character_, path = NA_character_,
-         problem = list(class = class, message = message))
-  }
   p <- cuplyr_platform()
   lock <- tryCatch(cuplyr_runtime_lock(platform = cuplyr_platform_id(p), quiet = TRUE),
                    error = function(e) e)
   if (inherits(lock, "error")) {
-    return(none("cuplyr_error_backend_corrupt", paste0(
+    return(cuplyr_resolve_none("cuplyr_error_backend_corrupt", paste0(
       "cuplyr's runtime lock files could not be read (", conditionMessage(lock),
       "). Reinstall cuplyr."
     )))
@@ -251,7 +246,7 @@ cuplyr_resolve_managed <- function() {
     !is.na(p$glibc) && !is.na(lock$min_glibc) &&
     utils::compareVersion(p$glibc, lock$min_glibc) >= 0
   if (!platform_ok) {
-    return(none("cuplyr_error_backend_platform", paste0(
+    return(cuplyr_resolve_none("cuplyr_error_backend_platform", paste0(
       "cuplyr's GPU runtime needs Linux on x86_64 with glibc ", lock$min_glibc,
       " or newer; this machine is ", found, ". Use a supported machine, ",
       if (identical(p$os, "Linux")) {
@@ -262,7 +257,7 @@ cuplyr_resolve_managed <- function() {
   }
   # no wheel lock for this platform (a lock whose id this R can't hash has one)
   if (is.na(lock$runtime_id) && !isTRUE(lock$id_unavailable)) {
-    return(none("cuplyr_error_backend_platform", paste0(
+    return(cuplyr_resolve_none("cuplyr_error_backend_platform", paste0(
       "this version of cuplyr pins no GPU runtime for ", lock$platform, " (", found, ")"
     )))
   }
@@ -275,7 +270,7 @@ cuplyr_resolve_managed <- function() {
       sort(unique(b$r_version[b$platform == lock$platform & b$source_sha256 == cuplyr_source_hash() &
                                 cuplyr_rows_same_runtime(b, lock)]))
     }
-    return(none("cuplyr_error_backend_r_version", paste0(
+    return(cuplyr_resolve_none("cuplyr_error_backend_r_version", paste0(
       "cuplyr has no GPU binding for R ", minor, " on ", lock$platform, " (",
       if (length(published) > 0L) paste0("published for R ", paste(published, collapse = ", "))
       else "none is published for this version of cuplyr yet",
@@ -289,7 +284,7 @@ cuplyr_resolve_managed <- function() {
   # is told without it (above), so this message is only for a runtime
   # cuplyr_install() can install.
   if (isTRUE(lock$id_unavailable)) {
-    return(none("cuplyr_error_backend_not_installed", paste0(
+    return(cuplyr_resolve_none("cuplyr_error_backend_not_installed", paste0(
       "cuplyr's GPU runtime is not installed, and this R (", getRversion(), ") can't find where ",
       "it would be without the 'digest' package. Run install.packages(\"digest\"), then ",
       "cuplyr_install() to download the runtime once."
@@ -304,7 +299,7 @@ cuplyr_resolve_managed <- function() {
   if (need_runtime || need_binding) {
     bytes <- (if (need_runtime) sum(as.numeric(lock$runtime_rows$size)) else 0) +
       (if (need_binding) as.numeric(row$size) else 0)
-    return(none("cuplyr_error_backend_not_installed", paste0(
+    return(cuplyr_resolve_none("cuplyr_error_backend_not_installed", paste0(
       "cuplyr's GPU runtime is not installed (looked in ", root, "). ",
       "Run cuplyr_install() to download it once: about ", round(bytes / 1e6), " MB."
     )))
@@ -831,24 +826,17 @@ cuplyr_backend_state <- function(load = FALSE) {
                 path = .cuplyr_binding$path %||% NA_character_,
                 problem = NA_character_, class = NA_character_))
   }
-  plan <- tryCatch(cuplyr_backend_plan(), error = function(e) e)
-  source <- if (inherits(plan, "error")) NA_character_ else plan$res$source %||% NA_character_
-  path <- if (inherits(plan, "error")) NA_character_ else plan$res$path %||% NA_character_
+  plan <- tryCatch(cuplyr_backend_plan(), error = function(e) {
+    list(problem = list(class = NA_character_, message = conditionMessage(e)))
+  })
   failure <- .cuplyr_binding$failure
-  if (!is.null(failure)) {
-    problem <- conditionMessage(failure)
-    class <- class(failure)[[1L]]
-  } else if (inherits(plan, "error")) {
-    problem <- conditionMessage(plan)
-    class <- NA_character_
-  } else if (!is.null(plan$problem)) {
-    problem <- plan$problem$message
-    class <- plan$problem$class
+  problem <- if (is.null(failure)) {
+    plan$problem
   } else {
-    problem <- NA_character_
-    class <- NA_character_
+    list(class = class(failure)[[1L]], message = conditionMessage(failure))
   }
-  list(loaded = FALSE, source = source, path = path, problem = problem, class = class)
+  list(loaded = FALSE, source = plan$res$source %||% NA_character_, path = plan$res$path %||% NA_character_,
+       problem = problem$message %||% NA_character_, class = problem$class %||% NA_character_)
 }
 
 # The libcudf version the lock pins, when `path` is the libcudf in the managed

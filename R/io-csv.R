@@ -16,21 +16,27 @@ csv_state <- new.env(parent = emptyenv())
 
 # A classed CSV error. `kind` is one of not_found, unknown_column,
 # schema_changed, invalid; an argument check is the plain `cuplyr_error_csv`.
-abort_csv <- function(kind, msg, path = NULL, bullets = NULL, call = NULL) {
+abort_csv <- function(kind, msg, path = NULL, bullets = NULL) {
   rlang::abort(
     c(msg, bullets),
     class = c(if (!is.null(kind)) paste0("cuplyr_error_csv_", kind), "cuplyr_error_csv"),
-    path = path, call = call
+    path = path, call = NULL
   )
+}
+
+check_csv_exists <- function(path) {
+  if (!file.exists(path)) {
+    abort_csv("not_found", sprintf("CSV file '%s' does not exist.", path), path)
+  }
+  if (dir.exists(path)) {
+    abort_csv("invalid", sprintf("'%s' is a directory, not a CSV file.", path), path)
+  }
 }
 
 # Map an error out of libcudf to a classed one. A memory error keeps its class
 # for wrap_gpu_call() (retry, then `cuplyr_error_gpu_oom`), with the file added.
 csv_cpp_error <- function(e, path) {
-  if (inherits(e, "cuplyr_error_csv")) {
-    stop(e)
-  }
-  if (is_gpu_fatal_error(e)) {
+  if (inherits(e, "cuplyr_error_csv") || is_gpu_fatal_error(e)) {
     stop(e)
   }
   if (is_gpu_oom_error(e)) {
@@ -431,15 +437,6 @@ csv_nrows <- function(n_max, limit = NULL) {
   if (n > .Machine$integer.max) -1 else n
 }
 
-# One read of `cols` of the file, as the types `types` (GPU type names).
-csv_read_ptr <- function(path, opts, head, file_names, cols, types, nrows) {
-  tryCatch(
-    gpu_csv_read(path, file_names, cols, types, opts$header, head$skiprows, nrows, opts$delim, opts$quote,
-                 opts$na, opts$decimal_mark, head$crlf, head$open_end),
-    error = function(e) csv_cpp_error(e, path)
-  )
-}
-
 # The types of the columns `cols` that `col_types` doesn't declare, guessed from
 # the rows vroom samples (see gpu_csv_sample()): one parse of those columns as
 # text, the whole file (after `skip`, up to `n_max`) because the rows sampled
@@ -524,11 +521,7 @@ csv_make_scan <- function(path, columns, declared, col_names, opts, guess_max) {
 csv_lower_scan <- function(scan, schema) {
   path <- scan$paths
   opts <- scan$csv
-  if (!file.exists(path) || dir.exists(path)) {
-    abort_csv(if (dir.exists(path)) "invalid" else "not_found",
-              sprintf(if (dir.exists(path)) "'%s' is a directory, not a CSV file." else "CSV file '%s' does not exist.",
-                      path), path)
-  }
+  check_csv_exists(path)
   head <- csv_head(path, opts$skip, opts$delim, opts$quote)
   names_arg <- switch(opts$col_names, given = scan$file_names, header = TRUE, none = FALSE)
   now <- if (is.null(head)) NULL else csv_column_names(head$fields, names_arg, quiet = TRUE)
@@ -545,7 +538,12 @@ csv_lower_scan <- function(scan, schema) {
     rlang::abort("Internal error: the scan's columns differ from its schema.", class = "cuplyr_error_internal")
   }
   types <- scan$file_types[match(cols, scan$file_names)]
-  ptr <- csv_read_ptr(path, opts, head, scan$file_names, cols, types, csv_nrows(opts$n_max, scan$limit))
+  ptr <- tryCatch(
+    gpu_csv_read(path, scan$file_names, cols, types, opts$header, head$skiprows,
+                 csv_nrows(opts$n_max, scan$limit), opts$delim, opts$quote, opts$na,
+                 opts$decimal_mark, head$crlf, head$open_end),
+    error = function(e) csv_cpp_error(e, path)
+  )
   # (a preview shows what is there: it does not warn)
   if (!isTRUE(scan$preview)) {
     csv_raise_read_issues(ptr, cols, path)
@@ -815,12 +813,7 @@ read_csv_gpu <- function(path, columns = NULL, col_types = NULL, col_names = TRU
   }
   mode <- resolve_exec_mode(lazy)
   path <- normalizePath(path.expand(path), mustWork = FALSE)
-  if (!file.exists(path)) {
-    abort_csv("not_found", sprintf("CSV file '%s' does not exist.", path), path)
-  }
-  if (dir.exists(path)) {
-    abort_csv("invalid", sprintf("'%s' is a directory, not a CSV file.", path), path)
-  }
+  check_csv_exists(path)
   opts <- list(header = isTRUE(col_names), skip = skip, n_max = n_max, delim = delim, quote = quote,
                na = na, decimal_mark = decimal_mark)
 
@@ -832,14 +825,7 @@ read_csv_gpu <- function(path, columns = NULL, col_types = NULL, col_names = TRU
     if (!isTRUE(col_names) && !is.character(col_names) && n_max == 0) {
       tbl_gpu(tibble::tibble(), lazy = identical(mode, "lazy"))
     } else {
-      schema <- scan$schema
-      scan$schema <- NULL
-      if (identical(mode, "lazy")) {
-        new_tbl_gpu(ptr = NULL, schema = schema, lazy_ops = ast_source(schema, scan = scan),
-                    exec_mode = "lazy")
-      } else {
-        new_tbl_gpu(ptr = lower_scan(scan, schema), schema = schema, exec_mode = "eager")
-      }
+      new_scan_tbl(scan, mode)
     }
   })
 }

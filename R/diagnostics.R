@@ -76,23 +76,32 @@
 #' diagnostics(format = "json")
 diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   format <- match.arg(format)
+  info <- diag_collect()
+  if (redact) {
+    info <- diag_redact(info)
+  }
+  if (format == "json") {
+    cat(to_json(info), "\n", sep = "")
+  } else {
+    diag_print(info)
+  }
+  invisible(info)
+}
+
+# The list diagnostics() returns. It is for broken installs, so every lookup is
+# wrapped: none may fail.
+diag_collect <- function() {
   info <- list()
 
   # -- Package versions --
-  info$cuplyr_version <- tryCatch(
-    as.character(utils::packageVersion("cuplyr")),
-    error = function(e) "not installed"
-  )
+  version_of <- function(pkg) {
+    tryCatch(as.character(utils::packageVersion(pkg)), error = function(e) "not installed")
+  }
+  info$cuplyr_version <- version_of("cuplyr")
   info$r_version <- paste0(R.version$major, ".", R.version$minor)
   info$r_platform <- R.version$platform
-  info$rcpp_version <- tryCatch(
-    as.character(utils::packageVersion("Rcpp")),
-    error = function(e) "not installed"
-  )
-  info$dplyr_version <- tryCatch(
-    as.character(utils::packageVersion("dplyr")),
-    error = function(e) "not installed"
-  )
+  info$rcpp_version <- version_of("Rcpp")
+  info$dplyr_version <- version_of("dplyr")
 
   # -- OS info --
   info$os <- Sys.info()[["sysname"]]
@@ -113,12 +122,8 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
     nvcc <- file.path(info$cuda_home, "bin", "nvcc")
     if (!file.exists(nvcc)) nvcc <- Sys.which("nvcc")
     if (nzchar(nvcc)) {
-      out <- system2(nvcc, "--version", stdout = TRUE, stderr = TRUE)
-      line <- grep("release", out, value = TRUE)
-      if (length(line) > 0) {
-        m <- regmatches(line, regexpr("[0-9]+\\.[0-9]+", line))
-        if (length(m) > 0) m[1] else "unknown"
-      } else "unknown"
+      version <- parse_cuda_release_version(system2(nvcc, "--version", stdout = TRUE, stderr = TRUE))
+      if (is.na(version)) "unknown" else version
     } else "nvcc not found"
   }, error = function(e) "error")
 
@@ -151,20 +156,9 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   info$libcudf_path <- diag_chr(tryCatch(loaded_libcudf_path(), error = function(e) NULL))
   # (the managed runtime ships no headers: its libcudf takes the lock's version)
   info$libcudf_loaded_version <- tryCatch({
-    if (is.na(info$libcudf_path)) {
-      NA_character_
-    } else {
-      managed <- tryCatch(cuplyr_managed_libcudf_version(info$libcudf_path),
-                          error = function(e) NA_character_)
-      if (!is.na(managed)) {
-        managed
-      } else {
-        prefix <- dirname(dirname(info$libcudf_path))
-        read_cudf_version_header(
-          file.path(prefix, "include", "cudf", "version_config.hpp")
-        )
-      }
-    }
+    lib <- info$libcudf_path
+    managed <- tryCatch(cuplyr_managed_libcudf_version(lib), error = function(e) NA_character_)
+    if (is.na(lib) || !is.na(managed)) managed else libcudf_version_in(dirname(dirname(lib)))
   }, error = function(e) NA_character_)
 
   # -- GPU info --
@@ -179,10 +173,8 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   # -- Library paths --
   info$ld_library_path <- Sys.getenv("LD_LIBRARY_PATH", "")
 
-  # The binding in use (R/binding.R), not libs/cuplyr.so: the package has no
-  # libs/. Without one the loader's reason: not installed, no binding for this R,
-  # no driver, or a file whose routines differ from the manifest.
-  so_path <- if (isTRUE(state$loaded)) state$path else NULL
+  # The binding in use, or why there is none
+  so_path <- if (isTRUE(state$loaded)) state$path
   info$binding_source <- diag_chr(state$source)
   info$cuplyr_so_path <- if (!is.null(so_path)) {
     so_path
@@ -201,30 +193,26 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
     } else NA_character_
   }, error = function(e) "readelf not available")
 
-  # -- Redaction --
-  if (redact) {
-    redact_path <- cuplyr_redactor()
-    # every character value, however nested (a new field can't leak)
-    redact_all <- function(x) {
-      if (is.character(x)) {
-        x[] <- vapply(x, redact_path, "", USE.NAMES = FALSE)
-        x
-      } else if (is.list(x)) {
-        x[] <- lapply(x, redact_all)
-        x
-      } else {
-        x
-      }
+  info
+}
+
+# `info` with every character value redacted, however nested (a new field can't leak).
+diag_redact <- function(info) {
+  redact_path <- cuplyr_redactor()
+  redact_all <- function(x) {
+    if (is.character(x)) {
+      x[] <- vapply(x, redact_path, "", USE.NAMES = FALSE)
+    } else if (is.list(x)) {
+      x[] <- lapply(x, redact_all)
     }
-    info <- redact_all(info)
+    x
   }
+  redact_all(info)
+}
 
-  if (format == "json") {
-    cat(to_json(info), "\n", sep = "")
-    return(invisible(info))
-  }
-
-  # -- Print --
+# The text report.
+diag_print <- function(info) {
+  or_not_set <- function(x) if (nzchar(x)) x else "(not set)"
   cat("cuplyr diagnostics\n")
   cat(strrep("=", 50), "\n\n")
 
@@ -247,8 +235,8 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   cat("\n")
 
   cat("RAPIDS / libcudf\n")
-  cat("  CONDA_PREFIX: ", if (nzchar(info$conda_prefix)) info$conda_prefix else "(not set)", "\n")
-  cat("  CUDF_HOME:    ", if (nzchar(info$cudf_home)) info$cudf_home else "(not set)", "\n")
+  cat("  CONDA_PREFIX: ", or_not_set(info$conda_prefix), "\n")
+  cat("  CUDF_HOME:    ", or_not_set(info$cudf_home), "\n")
   cat("  libcudf (built against): ", diag_show(info$libcudf_version), "\n", sep = "")
   cat("  libcudf (loaded):        ", diag_show(info$libcudf_loaded_version),
       "  ", diag_show(info$libcudf_path, "(no libcudf loaded)"), "\n", sep = "")
@@ -308,7 +296,7 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   cat("\n")
 
   cat("Library Paths\n")
-  cat("  LD_LIBRARY_PATH: ", if (nzchar(info$ld_library_path)) info$ld_library_path else "(not set)", "\n")
+  cat("  LD_LIBRARY_PATH: ", or_not_set(info$ld_library_path), "\n")
   cat("  binding:         ", info$cuplyr_so_path, "\n")
   cat("  binding source:  ", diag_show(info$binding_source, "none"), "\n")
   if (!is.na(info$cuplyr_runpath)) {
@@ -317,8 +305,6 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   cat("\n")
   cat(strrep("=", 50), "\n")
   cat("Paste this output in bug reports: https://github.com/bbtheo/cuplyr/issues\n")
-
-  invisible(info)
 }
 
 # A character scalar from a lookup result: NA when the lookup gave nothing

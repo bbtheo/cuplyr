@@ -1213,6 +1213,23 @@ cuplyr_install_runtime <- function(lock, root, staging, mirror, reinstall, quiet
   invisible(final)
 }
 
+# Test-load the binding `so` after `libs` in a child R process and stop when it fails
+# or registers other routines than this package expects. `what` names the binding.
+cuplyr_test_binding <- function(libs, so, what, state, lock) {
+  res <- cuplyr_child_load(libs, binding = so)
+  if (!identical(cuplyr_check_load(res, "the binding", state, lock), "ok")) {
+    return(invisible())
+  }
+  routines <- stats::setNames(lapply(res$routines$nargs, function(n) list(numParameters = n)),
+                              res$routines$name)
+  differences <- cuplyr_binding_differences(routines, cuplyr_read_manifest())
+  if (length(differences) > 0L) {
+    cuplyr_install_abort(c(paste(what, "does not match this version of cuplyr:"),
+                           x = paste(differences, collapse = "; ")))
+  }
+  invisible()
+}
+
 cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, quiet, state,
                                    minor) {
   runtime <- cuplyr_runtime_dir(root, lock)
@@ -1252,16 +1269,7 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
   dyn <- list("cuplyr.so" = cuplyr_elf_dynamic(so))
   cuplyr_validate_libs(dyn, c("cuplyr.so", entries), c(cuplyr_system_allowlist, "libR.so"))
   cuplyr_say(quiet, "Test-loading the binding in a child R process")
-  res <- cuplyr_child_load(libs = file.path(rlib, cuplyr_load_order(rlib)), binding = so)
-  if (identical(cuplyr_check_load(res, "the binding", state, lock), "ok")) {
-    routines <- stats::setNames(lapply(res$routines$nargs, function(n) list(numParameters = n)),
-                                res$routines$name)
-    differences <- cuplyr_binding_differences(routines, cuplyr_read_manifest())
-    if (length(differences) > 0L) {
-      cuplyr_install_abort(c("the downloaded binding does not match this version of cuplyr:",
-                             x = paste(differences, collapse = "; ")))
-    }
-  }
+  cuplyr_test_binding(file.path(rlib, cuplyr_load_order(rlib)), so, "the downloaded binding", state, lock)
   final_lib <- file.path(final, "lib")
   rel <- vapply(entries, function(e) {
     cuplyr_relative_path(final_lib, file.path(rlib, e))
@@ -1883,17 +1891,8 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
   cuplyr_say(quiet, "Test-loading the binding in a child R process")
   # no driver floor is named: the managed runtime's is for its own CUDA, and this
   # build may be against another
-  no_lock <- list(min_driver = NA_character_)
-  res <- cuplyr_child_load(character(), binding = so)
-  if (identical(cuplyr_check_load(res, "the binding", new.env(parent = emptyenv()), no_lock), "ok")) {
-    routines <- stats::setNames(lapply(res$routines$nargs, function(n) list(numParameters = n)),
-                                res$routines$name)
-    differences <- cuplyr_binding_differences(routines, cuplyr_read_manifest())
-    if (length(differences) > 0L) {
-      cuplyr_install_abort(c("the binding that was built does not match this version of cuplyr:",
-                             x = paste(differences, collapse = "; ")))
-    }
-  }
+  cuplyr_test_binding(character(), so, "the binding that was built", new.env(parent = emptyenv()),
+                      list(min_driver = NA_character_))
 
   info <- matrix(c(prefix, hash, as.character(getRversion()),
                    as.character(utils::packageVersion("cuplyr")),
