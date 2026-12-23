@@ -17,6 +17,7 @@ test_that("every type round-trips through write and read, with NA", {
     got <- tibble::as_tibble(collect(read_parquet_gpu(path, lazy = lazy)))
     expect_identical(got, tibble::as_tibble(df))
   }
+  expect_identical(tibble::as_tibble(collect(tbl_gpu(df, lazy = FALSE))), tibble::as_tibble(df))
   expect_identical(
     unname(schema_of(read_parquet_gpu(path, lazy = TRUE))),
     c("INT32", "STRING", "STRING", "INT32", "FLOAT64", "BOOL8",
@@ -77,8 +78,7 @@ test_that("write_parquet_gpu() computes a lazy plan, drops groups, returns its i
   skip_if_no_gpu()
   df <- pq_sem_df()
   q <- tbl_gpu(df, lazy = TRUE) |> filter(i > 1L) |> select(id, i)
-  path <- tempfile(fileext = ".parquet")
-  withr::defer(unlink(path))
+  path <- withr::local_tempfile(fileext = ".parquet")
   ret <- withVisible(write_parquet_gpu(q, path))
   expect_false(ret$visible)
   expect_true(identical(ret$value, q) || is_lazy(ret$value))
@@ -87,8 +87,7 @@ test_that("write_parquet_gpu() computes a lazy plan, drops groups, returns its i
                    tibble::as_tibble(filter(df, i > 1L) |> select(id, i)))
 
   g <- group_by(tbl_gpu(df, lazy = FALSE), g)
-  path2 <- tempfile(fileext = ".parquet")
-  withr::defer(unlink(path2))
+  path2 <- withr::local_tempfile(fileext = ".parquet")
   write_parquet_gpu(g, path2)
   back <- read_parquet_gpu(path2, lazy = FALSE)
   expect_identical(dplyr::group_vars(back), character())
@@ -294,8 +293,7 @@ test_that("the schema is known from the footer without reading data", {
 
 test_that("a schema that changed after read_parquet_gpu() is a classed error at read", {
   skip_if_no_gpu()
-  path <- tempfile(fileext = ".parquet")
-  withr::defer(unlink(path))
+  path <- withr::local_tempfile(fileext = ".parquet")
   write_parquet_gpu(tbl_gpu(data.frame(a = 1:3, b = 4:6), lazy = FALSE), path)
   q <- read_parquet_gpu(path, lazy = TRUE)
   write_parquet_gpu(tbl_gpu(data.frame(a = c(1.5, 2.5)), lazy = FALSE), path)
@@ -308,21 +306,11 @@ test_that("a schema that changed after read_parquet_gpu() is a classed error at 
 
 test_that("new data with the same schema is read, as the docs say", {
   skip_if_no_gpu()
-  path <- tempfile(fileext = ".parquet")
-  withr::defer(unlink(path))
+  path <- withr::local_tempfile(fileext = ".parquet")
   write_parquet_gpu(tbl_gpu(data.frame(a = 1:3), lazy = FALSE), path)
   q <- read_parquet_gpu(path, lazy = TRUE)
   write_parquet_gpu(tbl_gpu(data.frame(a = 7:8), lazy = FALSE), path)
   expect_identical(collect(q)$a, 7:8)
-})
-
-test_that("lazy and eager reads agree, and tbl_gpu(df) is unchanged", {
-  skip_if_no_gpu()
-  df <- pq_sem_df()
-  path <- pq_write(df)
-  expect_identical(tibble::as_tibble(collect(read_parquet_gpu(path, lazy = TRUE))),
-                   tibble::as_tibble(collect(read_parquet_gpu(path, lazy = FALSE))))
-  expect_identical(tibble::as_tibble(collect(tbl_gpu(df, lazy = FALSE))), tibble::as_tibble(df))
 })
 
 # --- errors -------------------------------------------------------------------
@@ -337,8 +325,7 @@ test_that("a missing file is a classed error naming it", {
 
 test_that("a file that isn't parquet is a classed error naming it", {
   skip_if_no_gpu()
-  path <- tempfile(fileext = ".parquet")
-  withr::defer(unlink(path))
+  path <- withr::local_tempfile(fileext = ".parquet")
   writeLines("this is not parquet", path)
   expect_error(read_parquet_gpu(path), class = "cuplyr_error_parquet_invalid",
                regexp = basename(path), fixed = TRUE)
@@ -347,8 +334,7 @@ test_that("a file that isn't parquet is a classed error naming it", {
 test_that("a truncated file (corrupt footer) is a classed error naming it", {
   skip_if_no_gpu()
   src <- pq_write(pq_sem_df())
-  path <- tempfile(fileext = ".parquet")
-  withr::defer(unlink(path))
+  path <- withr::local_tempfile(fileext = ".parquet")
   bytes <- readBin(src, "raw", n = file.size(src))
   writeBin(bytes[seq_len(length(bytes) %/% 2L)], path)
   expect_error(read_parquet_gpu(path), class = "cuplyr_error_parquet_invalid",
@@ -400,8 +386,6 @@ test_that("print() and glimpse() of any other plan over a file don't read it", {
   expect_null(parquet_last_read())
   expect_true(any(grepl("id", out)))
 })
-
-# --- added after round 1's review (B1-B6, B8, B9, N3) --------------------------
 
 test_that("a pandas index column does not reorder or refuse columns =", {
   skip_if_no_gpu()
@@ -530,8 +514,7 @@ test_that("a NUL byte in the footer's arrow schema means no information, not an 
 test_that("a factor with an NA level warns at write, naming the column", {
   skip_if_no_gpu()
   df <- tibble::tibble(f = addNA(factor(c("a", NA, "b"))), n = 1:3)
-  path <- tempfile(fileext = ".parquet")
-  withr::defer(unlink(path))
+  path <- withr::local_tempfile(fileext = ".parquet")
   expect_warning(write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path),
                  class = "cuplyr_warning_parquet_factor_na_level", regexp = "\\bf\\b")
   res <- collect(read_parquet_gpu(path, lazy = FALSE))

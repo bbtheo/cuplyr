@@ -12,12 +12,6 @@
 
 recode <- dplyr::recode
 
-f61r_native <- function(df, pipeline, ...) {
-  withr::local_options(cuplyr.fallback = "error")
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
 f61r_K <- 3000L
 
 f61r_df <- function(n = 400L, seed = 61L) {
@@ -26,7 +20,7 @@ f61r_df <- function(n = 400L, seed = 61L) {
   s <- sample(c(paste0("k", seq_len(K + 50L)), NA, "", "NA"), n, replace = TRUE)
   i <- sample(c(seq_len(K + 50L), -3L, 0L, NA), n, replace = TRUE)
   d <- sample(c(as.double(seq_len(K + 50L)) / 4, -0, 0, NA, NaN, -2.5), n, replace = TRUE)
-  data.frame(s = s, i = i, d = d, g = rep_len(1:7, n), stringsAsFactors = FALSE)
+  data.frame(s = s, i = i, d = d, g = rep_len(1:7, n))
 }
 
 f61r_chr_lut <- function() {
@@ -38,16 +32,19 @@ f61r_chr_lut <- function() {
   stats::setNames(vals, keys)
 }
 
+f61r_int_lut <- function() stats::setNames(seq_len(f61r_K), paste0("k", seq_len(f61r_K)))
+f61r_dbl_lut <- function() stats::setNames(as.double(seq_len(f61r_K)), seq_len(f61r_K))
+
 test_that("many character keys: unmatched keep x, NA stays NA, NA values allowed", {
   skip_if_no_gpu()
   lut <- f61r_chr_lut()
-  f61r_native(f61r_df(), function(t) dplyr::mutate(t, y = recode(s, !!!lut)))
+  expect_dplyr_native(f61r_df(), function(t) dplyr::mutate(t, y = recode(s, !!!lut)))
 })
 
 test_that("many character keys with .default and .missing", {
   skip_if_no_gpu()
   lut <- f61r_chr_lut()
-  f61r_native(f61r_df(), function(t) {
+  expect_dplyr_native(f61r_df(), function(t) {
     dplyr::mutate(t,
       y1 = recode(s, !!!lut, .default = "other"),
       y2 = recode(s, !!!lut, .missing = "M"),
@@ -64,7 +61,7 @@ test_that("many character keys recoded to integer, double and logical", {
   ints <- stats::setNames(seq_len(K) * 3L, keys)
   dbls <- stats::setNames(seq_len(K) / 8, keys)
   lgls <- stats::setNames(rep(c(TRUE, FALSE, NA), length.out = K), keys)
-  f61r_native(f61r_df(), function(t) {
+  expect_dplyr_native(f61r_df(), function(t) {
     dplyr::mutate(t,
       a = recode(s, !!!ints, .default = -1L),
       b = recode(s, !!!ints, .default = 0L, .missing = -9L),
@@ -80,7 +77,7 @@ test_that("many integer keys: named (incl. negative and zero) and positional", {
   named <- stats::setNames(c(seq_len(K) * 2L, 777L, 555L), c(seq_len(K), -3L, 0L))
   pos <- seq_len(K) + 100000L
   to_chr <- stats::setNames(paste0("n", seq_len(K)), seq_len(K))
-  f61r_native(f61r_df(), function(t) {
+  expect_dplyr_native(f61r_df(), function(t) {
     dplyr::mutate(t,
       a = recode(i, !!!named),
       b = recode(i, !!!pos),
@@ -96,7 +93,7 @@ test_that("many double keys: -0 matches 0, NaN behaves like NA", {
   keys <- c(as.double(seq_len(K)) / 4, 0, -2.5)
   named <- stats::setNames(c(seq_len(K) + 0.5, 1000, 2000), as.character(keys))
   pos <- as.double(seq_len(K)) * -1
-  f61r_native(f61r_df(), function(t) {
+  expect_dplyr_native(f61r_df(), function(t) {
     dplyr::mutate(t,
       a = recode(d, !!!named),
       b = recode(d, !!!named, .default = 7),
@@ -112,17 +109,17 @@ test_that("many double keys: -0 matches 0, NaN behaves like NA", {
 test_that("many keys in grouped mutate, filter() and summarise()", {
   skip_if_no_gpu()
   lut <- f61r_chr_lut()
-  ints <- stats::setNames(seq_len(f61r_K), paste0("k", seq_len(f61r_K)))
-  f61r_native(f61r_df(), function(t) {
+  ints <- f61r_int_lut()
+  expect_dplyr_native(f61r_df(), function(t) {
     dplyr::mutate(dplyr::group_by(t, g),
       y = recode(s, !!!lut, .default = "other"),
       z = dplyr::n()
     )
   })
-  f61r_native(f61r_df(), function(t) {
+  expect_dplyr_native(f61r_df(), function(t) {
     dplyr::filter(t, recode(s, !!!lut, .default = "other") != "other")
   })
-  f61r_native(f61r_df(), function(t) {
+  expect_dplyr_native(f61r_df(), function(t) {
     dplyr::summarise(dplyr::group_by(t, g),
       tot = sum(recode(s, !!!ints, .default = 0L, .missing = 0L))
     )
@@ -132,10 +129,10 @@ test_that("many keys in grouped mutate, filter() and summarise()", {
 test_that("many keys on zero rows and one row keep the result type", {
   skip_if_no_gpu()
   lut <- f61r_chr_lut()
-  ints <- stats::setNames(seq_len(f61r_K), paste0("k", seq_len(f61r_K)))
-  dkeys <- stats::setNames(as.double(seq_len(f61r_K)), seq_len(f61r_K))
+  ints <- f61r_int_lut()
+  dkeys <- f61r_dbl_lut()
   for (df in list(f61r_df()[0, ], f61r_df()[1, ], f61r_df(n = 1L, seed = 3L))) {
-    f61r_native(df, function(t) {
+    expect_dplyr_native(df, function(t) {
       dplyr::mutate(t,
         a = recode(s, !!!lut),
         b = recode(s, !!!ints, .default = 0L),
@@ -148,10 +145,9 @@ test_that("many keys on zero rows and one row keep the result type", {
 test_that("many keys where every row is NA or unmatched", {
   skip_if_no_gpu()
   lut <- f61r_chr_lut()
-  df <- data.frame(s = c(NA, "zzz", NA, "k999999"), d = c(NA, NaN, 1e9, -1e9),
-                   stringsAsFactors = FALSE)
-  dkeys <- stats::setNames(as.double(seq_len(f61r_K)), seq_len(f61r_K))
-  f61r_native(df, function(t) {
+  df <- data.frame(s = c(NA, "zzz", NA, "k999999"), d = c(NA, NaN, 1e9, -1e9))
+  dkeys <- f61r_dbl_lut()
+  expect_dplyr_native(df, function(t) {
     dplyr::mutate(t,
       a = recode(s, !!!lut),
       b = recode(s, !!!lut, .default = "D"),
@@ -166,7 +162,7 @@ test_that("a lazy chain around a many-key recode()", {
   lut <- f61r_chr_lut()
   back <- stats::setNames(names(lut), lut)
   back <- back[!is.na(names(back))]
-  f61r_native(f61r_df(), function(t) {
+  expect_dplyr_native(f61r_df(), function(t) {
     t |>
       dplyr::filter(!is.na(i)) |>
       dplyr::mutate(y = recode(s, !!!lut, .default = "other")) |>
@@ -182,7 +178,7 @@ test_that("shapes F30 sends to the CPU stay on the CPU with many keys", {
   K <- f61r_K
   # Data-dependent "Unreplaced values treated as NA" warning: no .default and
   # a value type different from x.
-  ints <- stats::setNames(seq_len(K), paste0("k", seq_len(K)))
+  ints <- f61r_int_lut()
   df <- f61r_df()
   suppressWarnings(
     expect_same_as_dplyr(df, function(t) dplyr::mutate(t, y = recode(s, !!!ints)))
@@ -200,6 +196,17 @@ test_that("shapes F30 sends to the CPU stay on the CPU with many keys", {
 # a device fence around it. A reading within 1.25x of its bound is re-measured
 # (up to 3 times) and every attempt goes in the failure label.
 
+f61r_lut_s <- stats::setNames(paste0("v", 1:5000), paste0("k", 1:5000))
+f61r_lut_d <- stats::setNames(as.double(1:5000) / 2, 1:5000)
+
+f61r_timing_df <- function(n, seed) {
+  set.seed(seed)
+  tibble::tibble(
+    s = sample(c(paste0("k", 1:5010), NA), n, TRUE),
+    d = sample(c(1:5010, NA), n, TRUE) + 0
+  )
+}
+
 f61r_attempts <- function(runs, v) {
   paste(sprintf("%.3f", vapply(runs, function(r) r[[v]], numeric(1))), collapse = " / ")
 }
@@ -208,22 +215,14 @@ test_that("5000-key recode() on 1e3 rows is no slower than dplyr on a tibble", {
   skip_timing_under_check()
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error")
-  K <- 5000L
-  set.seed(615)
-  n <- 1000L
-  df <- data.frame(s = sample(c(paste0("k", seq_len(K + 10L)), NA), n, TRUE),
-                   d = sample(c(seq_len(K + 10L), NA), n, TRUE) + 0,
-                   stringsAsFactors = FALSE)
-  lut_s <- stats::setNames(paste0("v", seq_len(K)), paste0("k", seq_len(K)))
-  lut_d <- stats::setNames(as.double(seq_len(K)) / 2, seq_len(K))
-  gt <- tbl_gpu(df)
-  tb <- tibble::as_tibble(df)
+  tb <- f61r_timing_df(1000L, 615)
+  gt <- tbl_gpu(tb)
 
   fns <- list(
-    gpu_s = function() dplyr::mutate(gt, z = recode(s, !!!lut_s)),
-    cpu_s = function() dplyr::mutate(tb, z = recode(s, !!!lut_s)),
-    gpu_d = function() dplyr::mutate(gt, z = recode(d, !!!lut_d, .default = -1)),
-    cpu_d = function() dplyr::mutate(tb, z = recode(d, !!!lut_d, .default = -1))
+    gpu_s = function() dplyr::mutate(gt, z = recode(s, !!!f61r_lut_s)),
+    cpu_s = function() dplyr::mutate(tb, z = recode(s, !!!f61r_lut_s)),
+    gpu_d = function() dplyr::mutate(gt, z = recode(d, !!!f61r_lut_d, .default = -1)),
+    cpu_d = function() dplyr::mutate(tb, z = recode(d, !!!f61r_lut_d, .default = -1))
   )
   # worst ratio of gpu to its bound max(cpu, 0.05); <= 1 passes
   rel <- function(m) c(s = m[["gpu_s"]] / max(m[["cpu_s"]], 0.05),
@@ -252,18 +251,10 @@ test_that("5000-key recode() on 1e6 rows takes well under a second", {
   # absolute: dev took 2.1 s (STRING) and 4.6 s (FLOAT64 with .default).
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error")
-  K <- 5000L
-  set.seed(616)
-  n <- 1e6
-  df <- data.frame(s = sample(c(paste0("k", seq_len(K + 10L)), NA), n, TRUE),
-                   d = sample(c(seq_len(K + 10L), NA), n, TRUE) + 0,
-                   stringsAsFactors = FALSE)
-  lut_s <- stats::setNames(paste0("v", seq_len(K)), paste0("k", seq_len(K)))
-  lut_d <- stats::setNames(as.double(seq_len(K)) / 2, seq_len(K))
-  gt <- tbl_gpu(df)
+  gt <- tbl_gpu(f61r_timing_df(1e6, 616))
   fns <- list(
-    string = function() dplyr::mutate(gt, z = recode(s, !!!lut_s)),
-    double = function() dplyr::mutate(gt, z = recode(d, !!!lut_d, .default = -1))
+    string = function() dplyr::mutate(gt, z = recode(s, !!!f61r_lut_s)),
+    double = function() dplyr::mutate(gt, z = recode(d, !!!f61r_lut_d, .default = -1))
   )
   runs <- timing_retry(
     function() timing_medians(fns, samples = 5L, warmup = 1L, label = "F61 recode 5000 keys 1e6 rows"),

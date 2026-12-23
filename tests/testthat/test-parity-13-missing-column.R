@@ -25,34 +25,28 @@
 #   not a missing column: arrange() sorts by it (or ignores a NULL) as dplyr
 #   does (dplyr conformance: test-arrange.R "arrange ignores NULLs (#6193)").
 
-p13_df <- function() {
-  tibble::tibble(
-    x = c(2L, 1L, 3L),
-    y = c(1.5, NA, 3),
-    g = c("a", "a", "b")
-  )
-}
+p13_df <- tibble::tibble(x = c(2L, 1L, 3L), y = c(1.5, NA, 3), g = c("a", "a", "b"))
+p13_df2 <- tibble::tibble(x = c(1L, 2L, 4L), z = c(4L, 5L, 6L))
+p13_strict <- list(cuplyr.fallback = "error")
 
-p13_df2 <- function() {
-  tibble::tibble(x = c(1L, 2L, 4L), z = c(4L, 5L, 6L))
-}
-
-# `other` as a table of the same kind as `d` (tibble for dplyr, tbl_gpu of the
-# same mode for cuplyr), for the joins.
-p13_like <- function(d, other) {
-  if (inherits(d, "tbl_gpu")) tbl_gpu(other, lazy = identical(d$exec_mode, "lazy")) else other
-}
-
-# The condition `pipeline(x)` raises (collecting a tbl_gpu result), or NULL.
-p13_err <- function(x, pipeline) {
-  tryCatch(
-    suppressWarnings({
+# What `pipeline(x)` signals (collecting a tbl_gpu result): the error or NULL,
+# the number of CPU fallbacks and the warning messages.
+p13_signals <- function(x, pipeline) {
+  fallbacks <- 0L
+  warnings <- character()
+  error <- withCallingHandlers(
+    tryCatch({
       out <- pipeline(x)
-      if (inherits(out, "tbl_gpu")) out <- dplyr::collect(out)
+      if (inherits(out, "tbl_gpu")) dplyr::collect(out)
       NULL
-    }),
-    error = function(e) e
+    }, error = function(e) e),
+    cuplyr_cpu_fallback = function(c) fallbacks <<- fallbacks + 1L,
+    warning = function(w) {
+      warnings[[length(warnings) + 1L]] <<- conditionMessage(w)
+      invokeRestart("muffleWarning")
+    }
   )
+  list(error = error, fallbacks = fallbacks, warnings = warnings)
 }
 
 # The bullets of an rlang error's own message (no parent), as plain strings.
@@ -68,20 +62,20 @@ p13_call <- function(e) {
 
 # dplyr and cuplyr (eager and lazy) raise the same condition: same class, same
 # call, same bullets, same parent class and the same full message. `gpu_opts`
-# are options set for the cuplyr side only.
-p13_same_error <- function(df, pipeline, gpu_opts = list()) {
-  cpu <- p13_err(tibble::as_tibble(df), pipeline)
+# are options set for the cuplyr side only. "could not find function" from both
+# sides means the test run can't see it, unless that is the case (`no_fn`).
+p13_same_error <- function(pipeline, df = p13_df, gpu_opts = list(), no_fn = FALSE) {
+  cpu <- p13_signals(tibble::as_tibble(df), pipeline)$error
   expect_true(inherits(cpu, "error"), info = "dplyr itself errors")
-  # not a function the test run can't see: both sides would fail alike
-  if (inherits(cpu, "error")) {
-    expect_no_match(conditionMessage(cpu), "could not find function", info = "dplyr's own error")
-  }
   if (!inherits(cpu, "error")) {
     return(invisible())
   }
+  if (!no_fn) {
+    expect_no_match(conditionMessage(cpu), "could not find function", info = "dplyr's own error")
+  }
   for (lazy in c(FALSE, TRUE)) {
-    mode <- if (lazy) "lazy" else "eager"
-    gpu <- withr::with_options(gpu_opts, p13_err(tbl_gpu(df, lazy = lazy), pipeline))
+    mode <- paste(if (lazy) "lazy" else "eager", pipeline_text(pipeline))
+    gpu <- withr::with_options(gpu_opts, p13_signals(tbl_gpu(df, lazy = lazy), pipeline)$error)
     expect_true(inherits(gpu, "error"), info = sprintf("GPU side errors (%s)", mode))
     if (!inherits(gpu, "error")) next
     expect_identical(class(gpu), class(cpu),
@@ -96,55 +90,62 @@ p13_same_error <- function(df, pipeline, gpu_opts = list()) {
   invisible(cpu)
 }
 
+# The same error as dplyr's with and without CPU fallbacks allowed, and none signalled.
+p13_same_native_error <- function(pipeline, ...) {
+  p13_same_error(pipeline, ...)
+  p13_same_error(pipeline, gpu_opts = p13_strict, ...)
+  for (lazy in c(FALSE, TRUE)) {
+    expect_identical(p13_signals(tbl_gpu(p13_df, lazy = lazy), pipeline)$fallbacks, 0L,
+                     info = paste(if (lazy) "lazy" else "eager", pipeline_text(pipeline)))
+  }
+}
+
 test_that("filter() reports a missing column as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  cpu <- p13_same_error(df, function(d) filter(d, xx > 1))
+  cpu <- p13_same_error(function(d) filter(d, xx > 1))
   expect_identical(p13_call(cpu), "`filter()`")
-  p13_same_error(df, function(d) filter(group_by(d, g), xx > 1))
-  p13_same_error(df, function(d) filter(d, xx > 1, .by = g))
-  p13_same_error(df, function(d) filter(d, x > 1, xx > 1))
-  p13_same_error(df, function(d) filter(d, xx))
-  p13_same_error(df, function(d) filter(d, .data$xx > 1))
-  p13_same_error(df, function(d) filter(d, dplyr::if_else(xx > 1, TRUE, FALSE)))
-  p13_same_error(df, function(d) filter(d, is.na(xx)))
-  p13_same_error(df, function(d) filter(d, if_any(c(x, xx), ~ .x > 1)))
-  p13_same_error(df, function(d) filter(rowwise(d), xx > 1))
+  p13_same_error(function(d) filter(group_by(d, g), xx > 1))
+  p13_same_error(function(d) filter(d, xx > 1, .by = g))
+  p13_same_error(function(d) filter(d, x > 1, xx > 1))
+  p13_same_error(function(d) filter(d, xx))
+  p13_same_error(function(d) filter(d, .data$xx > 1))
+  p13_same_error(function(d) filter(d, dplyr::if_else(xx > 1, TRUE, FALSE)))
+  p13_same_error(function(d) filter(d, is.na(xx)))
+  p13_same_error(function(d) filter(d, if_any(c(x, xx), ~ .x > 1)))
+  p13_same_error(function(d) filter(rowwise(d), xx > 1))
 })
 
 test_that("filter() on a grouped table with no rows reports a missing column as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()[0, ]
-  p13_same_error(df, function(d) filter(d, xx > 1))
-  p13_same_error(df, function(d) filter(group_by(d, g), xx > 1))
+  empty <- p13_df[0, ]
+  p13_same_error(function(d) filter(d, xx > 1), df = empty)
+  p13_same_error(function(d) filter(group_by(d, g), xx > 1), df = empty)
 })
 
 test_that("arrange() reports a missing column as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  cpu <- p13_same_error(df, function(d) arrange(d, xx))
+  cpu <- p13_same_error(function(d) arrange(d, xx))
   expect_true(inherits(cpu, "dplyr:::mutate_error"))
-  p13_same_error(df, function(d) arrange(d, desc(xx)))
-  p13_same_error(df, function(d) arrange(d, x, xx))
-  p13_same_error(df, function(d) arrange(d, x, desc(xx)))
-  p13_same_error(df, function(d) arrange(group_by(d, g), xx))
-  p13_same_error(df, function(d) arrange(group_by(d, g), xx, .by_group = TRUE))
-  p13_same_error(df, function(d) arrange(d, .data$xx))
+  p13_same_error(function(d) arrange(d, desc(xx)))
+  p13_same_error(function(d) arrange(d, x, xx))
+  p13_same_error(function(d) arrange(d, x, desc(xx)))
+  p13_same_error(function(d) arrange(group_by(d, g), xx))
+  p13_same_error(function(d) arrange(group_by(d, g), xx, .by_group = TRUE))
+  p13_same_error(function(d) arrange(d, .data$xx))
 })
 
 test_that("arrange() sorts by (or ignores) a name bound outside the table, as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
   nul <- NULL
   v <- c(3, 1, 2)
   k <- 5
-  expect_same_as_dplyr(df, function(d) arrange(d, nul, desc(x)))
-  expect_same_as_dplyr(df, function(d) arrange(d, nul, desc(x), nul))
-  expect_same_as_dplyr(df, function(d) arrange(d, v))
-  expect_same_as_dplyr(df, function(d) arrange(d, desc(v)))
-  expect_same_as_dplyr(df, function(d) arrange(d, k, x))
-  expect_same_as_dplyr_lazy(df, function(d) arrange(d, nul, desc(x)))
-  expect_same_as_dplyr_lazy(df, function(d) arrange(d, v))
+  expect_same_as_dplyr(p13_df, function(d) arrange(d, nul, desc(x)))
+  expect_same_as_dplyr(p13_df, function(d) arrange(d, nul, desc(x), nul))
+  expect_same_as_dplyr(p13_df, function(d) arrange(d, v))
+  expect_same_as_dplyr(p13_df, function(d) arrange(d, desc(v)))
+  expect_same_as_dplyr(p13_df, function(d) arrange(d, k, x))
+  expect_same_as_dplyr_lazy(p13_df, function(d) arrange(d, nul, desc(x)))
+  expect_same_as_dplyr_lazy(p13_df, function(d) arrange(d, v))
   # the exact shape of dplyr's own test (a table with no column named `y`)
   one <- tibble::tibble(x = 1:2)
   y <- NULL
@@ -154,124 +155,115 @@ test_that("arrange() sorts by (or ignores) a name bound outside the table, as dp
 
 test_that("summarise() and the verbs built on it report a missing column with the user's call", {
   skip_if_no_gpu()
-  df <- p13_df()
-  cpu <- p13_same_error(df, function(d) summarise(d, m = mean(xx)))
+  cpu <- p13_same_error(function(d) summarise(d, m = mean(xx)))
   expect_identical(p13_call(cpu), "`summarise()`")
-  p13_same_error(df, function(d) summarise(group_by(d, g), m = mean(xx)))
-  p13_same_error(df, function(d) summarise(d, m = mean(xx), .by = g))
-  p13_same_error(df, function(d) summarise(d, m = xx))
-  p13_same_error(df, function(d) summarise(d, m = n_distinct(xx)))
-  p13_same_error(df, function(d) summarise(d, m = sum(.data$xx)))
-  p13_same_error(df, function(d) summarise(d, a = mean(x), b = a + xx))
-  p13_same_error(df, function(d) summarise(d, across(xx, mean)))
-  p13_same_error(df, function(d) summarise(group_by(d, g), across(c(x, xx), mean)))
-  p13_same_error(df, function(d) reframe(d, m = range(xx)))
-  p13_same_error(df, function(d) count(d, g, wt = xx))
-  p13_same_error(df, function(d) tally(d, wt = xx))
+  p13_same_error(function(d) summarise(group_by(d, g), m = mean(xx)))
+  p13_same_error(function(d) summarise(d, m = mean(xx), .by = g))
+  p13_same_error(function(d) summarise(d, m = xx))
+  p13_same_error(function(d) summarise(d, m = n_distinct(xx)))
+  p13_same_error(function(d) summarise(d, m = sum(.data$xx)))
+  p13_same_error(function(d) summarise(d, a = mean(x), b = a + xx))
+  p13_same_error(function(d) summarise(d, across(xx, mean)))
+  p13_same_error(function(d) summarise(group_by(d, g), across(c(x, xx), mean)))
+  p13_same_error(function(d) reframe(d, m = range(xx)))
+  p13_same_error(function(d) count(d, g, wt = xx))
+  p13_same_error(function(d) tally(d, wt = xx))
 })
 
 test_that("summarise() on a grouped table with no rows reports a missing column as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()[0, ]
-  p13_same_error(df, function(d) summarise(d, m = mean(xx)))
-  p13_same_error(df, function(d) summarise(group_by(d, g), m = mean(xx)))
+  empty <- p13_df[0, ]
+  p13_same_error(function(d) summarise(d, m = mean(xx)), df = empty)
+  p13_same_error(function(d) summarise(group_by(d, g), m = mean(xx)), df = empty)
 })
 
 test_that("slice_min()/slice_max() report a missing column with the user's call", {
   skip_if_no_gpu()
-  df <- p13_df()
-  cpu <- p13_same_error(df, function(d) slice_max(d, xx))
+  cpu <- p13_same_error(function(d) slice_max(d, xx))
   expect_identical(p13_call(cpu), "`slice_max()`")
-  p13_same_error(df, function(d) slice_min(d, xx, n = 1))
-  p13_same_error(df, function(d) slice_max(group_by(d, g), xx))
+  p13_same_error(function(d) slice_min(d, xx, n = 1))
+  p13_same_error(function(d) slice_max(group_by(d, g), xx))
 })
 
 test_that("mutate() reports a missing column as dplyr does, also from add_count()/add_tally()", {
   skip_if_no_gpu()
-  df <- p13_df()
-  p13_same_error(df, function(d) mutate(d, z = xx + 1))
-  p13_same_error(df, function(d) mutate(group_by(d, g), z = xx + 1))
-  p13_same_error(df, function(d) mutate(d, xx))
-  p13_same_error(df, function(d) transmute(d, z = xx))
-  p13_same_error(df, function(d) mutate(d, z = .data$xx))
-  p13_same_error(df, function(d) mutate(group_by(d, g), z = .data$xx))
-  p13_same_error(df, function(d) mutate(d, across(c(x, xx), ~ .x + 1)))
-  p13_same_error(df, function(d) mutate(rowwise(d), z = xx))
-  cpu <- p13_same_error(df, function(d) add_count(d, g, wt = xx))
+  p13_same_error(function(d) mutate(d, z = xx + 1))
+  p13_same_error(function(d) mutate(group_by(d, g), z = xx + 1))
+  p13_same_error(function(d) mutate(d, xx))
+  p13_same_error(function(d) transmute(d, z = xx))
+  p13_same_error(function(d) mutate(d, z = .data$xx))
+  p13_same_error(function(d) mutate(group_by(d, g), z = .data$xx))
+  p13_same_error(function(d) mutate(d, across(c(x, xx), ~ .x + 1)))
+  p13_same_error(function(d) mutate(rowwise(d), z = xx))
+  cpu <- p13_same_error(function(d) add_count(d, g, wt = xx))
   expect_identical(p13_call(cpu), "`add_count()`")
-  cpu <- p13_same_error(df, function(d) add_tally(d, wt = xx))
+  cpu <- p13_same_error(function(d) add_tally(d, wt = xx))
   expect_identical(p13_call(cpu), "`add_tally()`")
 })
 
 test_that("group_by(), count() and distinct() report missing columns as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  p13_same_error(df, function(d) group_by(d, xx))
-  p13_same_error(df, function(d) group_by(d, xx, yy))
-  p13_same_error(df, function(d) group_by(d, x, xx))
-  p13_same_error(df, function(d) group_by(d, xx, .add = TRUE))
-  p13_same_error(df, function(d) group_by(group_by(d, g), xx, .add = TRUE))
-  p13_same_error(df, function(d) count(d, xx))
-  p13_same_error(df, function(d) add_count(d, xx))
-  p13_same_error(df, function(d) distinct(d, xx))
-  p13_same_error(df, function(d) distinct(d, .data$xx))
+  p13_same_error(function(d) group_by(d, xx))
+  p13_same_error(function(d) group_by(d, xx, yy))
+  p13_same_error(function(d) group_by(d, x, xx))
+  p13_same_error(function(d) group_by(d, xx, .add = TRUE))
+  p13_same_error(function(d) group_by(group_by(d, g), xx, .add = TRUE))
+  p13_same_error(function(d) count(d, xx))
+  p13_same_error(function(d) add_count(d, xx))
+  p13_same_error(function(d) distinct(d, xx))
+  p13_same_error(function(d) distinct(d, .data$xx))
 })
 
 test_that("tidyselect verbs report a missing column as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  p13_same_error(df, function(d) select(d, xx))
-  p13_same_error(df, function(d) select(d, "xx"))
-  p13_same_error(df, function(d) select(d, -xx))
-  p13_same_error(df, function(d) select(d, x, xx, yy))
-  p13_same_error(df, function(d) rename(d, a = xx))
-  p13_same_error(df, function(d) rename_with(d, toupper, xx))
-  p13_same_error(df, function(d) relocate(d, xx))
-  p13_same_error(df, function(d) relocate(d, x, xx))
-  p13_same_error(df, function(d) relocate(d, x, .after = xx))
-  p13_same_error(df, function(d) pull(d, xx))
-  p13_same_error(df, function(d) pull(d, "xx"))
-  p13_same_error(df, function(d) d[, "xx"])
-  p13_same_error(df, function(d) summarise(d, n = n(), .by = xx))
-  p13_same_error(df, function(d) mutate(d, n = 1, .by = xx))
+  p13_same_error(function(d) select(d, xx))
+  p13_same_error(function(d) select(d, "xx"))
+  p13_same_error(function(d) select(d, -xx))
+  p13_same_error(function(d) select(d, x, xx, yy))
+  p13_same_error(function(d) rename(d, a = xx))
+  p13_same_error(function(d) rename_with(d, toupper, xx))
+  p13_same_error(function(d) relocate(d, xx))
+  p13_same_error(function(d) relocate(d, x, xx))
+  p13_same_error(function(d) relocate(d, x, .after = xx))
+  p13_same_error(function(d) pull(d, xx))
+  p13_same_error(function(d) pull(d, "xx"))
+  p13_same_error(function(d) d[, "xx"])
+  p13_same_error(function(d) summarise(d, n = n(), .by = xx))
+  p13_same_error(function(d) mutate(d, n = 1, .by = xx))
 })
 
 test_that("joins report a missing join column as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  cpu <- p13_same_error(df, function(d) left_join(d, p13_like(d, p13_df2()), by = "xx"))
+  cpu <- p13_same_error(function(d) left_join(d, upload_like(d, p13_df2), by = "xx"))
   expect_identical(p13_call(cpu), "`left_join()`")
-  p13_same_error(df, function(d) left_join(d, p13_like(d, p13_df2()), by = c(x = "zz")))
-  p13_same_error(df, function(d) left_join(d, p13_like(d, p13_df2()), by = c("xx", "yy")))
-  p13_same_error(df, function(d) inner_join(d, p13_like(d, p13_df2()), by = dplyr::join_by(xx == x)))
-  p13_same_error(df, function(d) right_join(d, p13_like(d, p13_df2()), by = "xx"))
-  p13_same_error(df, function(d) full_join(d, p13_like(d, p13_df2()), by = dplyr::join_by(x == zz)))
-  p13_same_error(df, function(d) semi_join(d, p13_like(d, p13_df2()), by = "xx"))
-  p13_same_error(df, function(d) anti_join(d, p13_like(d, p13_df2()), by = c(x = "zz")))
-  p13_same_error(df, function(d) inner_join(d, p13_like(d, p13_df2()), by = dplyr::join_by(x >= zz)))
-  p13_same_error(df, function(d) inner_join(d, p13_like(d, p13_df2()), by = dplyr::join_by(xx >= z)))
-  p13_same_error(df, function(d) nest_join(d, p13_like(d, p13_df2()), by = "xx"))
+  p13_same_error(function(d) left_join(d, upload_like(d, p13_df2), by = c(x = "zz")))
+  p13_same_error(function(d) left_join(d, upload_like(d, p13_df2), by = c("xx", "yy")))
+  p13_same_error(function(d) inner_join(d, upload_like(d, p13_df2), by = dplyr::join_by(xx == x)))
+  p13_same_error(function(d) right_join(d, upload_like(d, p13_df2), by = "xx"))
+  p13_same_error(function(d) full_join(d, upload_like(d, p13_df2), by = dplyr::join_by(x == zz)))
+  p13_same_error(function(d) semi_join(d, upload_like(d, p13_df2), by = "xx"))
+  p13_same_error(function(d) anti_join(d, upload_like(d, p13_df2), by = c(x = "zz")))
+  p13_same_error(function(d) inner_join(d, upload_like(d, p13_df2), by = dplyr::join_by(x >= zz)))
+  p13_same_error(function(d) inner_join(d, upload_like(d, p13_df2), by = dplyr::join_by(xx >= z)))
+  p13_same_error(function(d) nest_join(d, upload_like(d, p13_df2), by = "xx"))
 })
 
 test_that("a missing column is dplyr's error even when CPU fallbacks are errors", {
   skip_if_no_gpu()
-  df <- p13_df()
-  strict <- list(cuplyr.fallback = "error")
-  p13_same_error(df, function(d) filter(d, xx > 1), gpu_opts = strict)
-  p13_same_error(df, function(d) filter(group_by(d, g), xx > 1), gpu_opts = strict)
-  p13_same_error(df, function(d) arrange(d, xx), gpu_opts = strict)
-  p13_same_error(df, function(d) summarise(d, m = mean(xx)), gpu_opts = strict)
-  p13_same_error(df, function(d) summarise(group_by(d, g), m = mean(xx)), gpu_opts = strict)
-  p13_same_error(df, function(d) summarise(d, m = sum(.data$xx)), gpu_opts = strict)
-  p13_same_error(df, function(d) count(d, g, wt = xx), gpu_opts = strict)
-  p13_same_error(df, function(d) mutate(d, z = xx + 1), gpu_opts = strict)
-  p13_same_error(df, function(d) group_by(d, xx), gpu_opts = strict)
-  p13_same_error(df, function(d) left_join(d, p13_like(d, p13_df2()), by = "xx"), gpu_opts = strict)
+  p13_same_error(function(d) filter(d, xx > 1), gpu_opts = p13_strict)
+  p13_same_error(function(d) filter(group_by(d, g), xx > 1), gpu_opts = p13_strict)
+  p13_same_error(function(d) arrange(d, xx), gpu_opts = p13_strict)
+  p13_same_error(function(d) summarise(d, m = mean(xx)), gpu_opts = p13_strict)
+  p13_same_error(function(d) summarise(group_by(d, g), m = mean(xx)), gpu_opts = p13_strict)
+  p13_same_error(function(d) summarise(d, m = sum(.data$xx)), gpu_opts = p13_strict)
+  p13_same_error(function(d) count(d, g, wt = xx), gpu_opts = p13_strict)
+  p13_same_error(function(d) mutate(d, z = xx + 1), gpu_opts = p13_strict)
+  p13_same_error(function(d) group_by(d, xx), gpu_opts = p13_strict)
+  p13_same_error(function(d) left_join(d, upload_like(d, p13_df2), by = "xx"), gpu_opts = p13_strict)
 })
 
 test_that("a missing column signals no CPU fallback and no warning dplyr doesn't give", {
   skip_if_no_gpu()
-  df <- p13_df()
   cases <- list(
     filter = function(d) filter(d, xx > 1),
     arrange = function(d) arrange(d, xx),
@@ -283,46 +275,19 @@ test_that("a missing column signals no CPU fallback and no warning dplyr doesn't
     transmute_unnamed = function(d) transmute(d, xx + 1)
   )
   for (nm in names(cases)) {
-    cpu_warnings <- character()
-    withCallingHandlers(
-      tryCatch(cases[[nm]](df), error = function(e) NULL),
-      warning = function(w) {
-        cpu_warnings[[length(cpu_warnings) + 1L]] <<- conditionMessage(w)
-        invokeRestart("muffleWarning")
-      }
-    )
+    cpu_warnings <- p13_signals(p13_df, cases[[nm]])$warnings
     for (lazy in c(FALSE, TRUE)) {
-      d <- tbl_gpu(df, lazy = lazy)
-      fallbacks <- 0L
-      gpu_warnings <- character()
-      err <- withCallingHandlers(
-        tryCatch({
-          out <- cases[[nm]](d)
-          if (inherits(out, "tbl_gpu")) dplyr::collect(out)
-          NULL
-        }, error = function(e) e),
-        cuplyr_cpu_fallback = function(c) fallbacks <<- fallbacks + 1L,
-        warning = function(w) {
-          gpu_warnings[[length(gpu_warnings) + 1L]] <<- conditionMessage(w)
-          invokeRestart("muffleWarning")
-        }
-      )
+      gpu <- p13_signals(tbl_gpu(p13_df, lazy = lazy), cases[[nm]])
       info <- sprintf("%s (%s)", nm, if (lazy) "lazy" else "eager")
-      expect_true(inherits(err, "error"), info = info)
-      expect_identical(fallbacks, 0L, info = info)
-      expect_identical(gpu_warnings, cpu_warnings, info = info)
+      expect_true(inherits(gpu$error, "error"), info = info)
+      expect_identical(gpu$fallbacks, 0L, info = info)
+      expect_identical(gpu$warnings, cpu_warnings, info = info)
     }
   }
 })
 
-# Added after the first review: names dplyr never evaluates are not missing
-# columns, the names earlier dots create (named or not) are visible to later
-# ones, and group_by() with a computed dot reports a missing bare name the way
-# dplyr's mutate step does.
-
 test_that("summarise() keeps working on dots whose unknown names dplyr never evaluates", {
   skip_if_no_gpu()
-  df <- p13_df()
   has_wt <- FALSE
   kind <- "a"
   k <- 10
@@ -338,148 +303,281 @@ test_that("summarise() keeps working on dots whose unknown names dplyr never eva
     function(d) summarise(d, x = mean(x), m = x * 2)
   )
   for (p in pipelines) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(p13_df, p)
   }
 })
 
 test_that("summarise() reports a missing column after dots that create or reuse names", {
   skip_if_no_gpu()
-  df <- p13_df()
-  p13_same_error(df, function(d) summarise(d, x = mean(x), m = sum(.data$xx)))
-  p13_same_error(df, function(d) summarise(d, x = mean(x), m = mean(xx)))
-  p13_same_error(df, function(d) summarise(d, mean(x), b = `mean(x)` + xx))
-  p13_same_error(df, function(d) summarise(d, across(c(x, y), ~ mean(.x) + xx)))
+  p13_same_error(function(d) summarise(d, x = mean(x), m = sum(.data$xx)))
+  p13_same_error(function(d) summarise(d, x = mean(x), m = mean(xx)))
+  p13_same_error(function(d) summarise(d, mean(x), b = `mean(x)` + xx))
+  p13_same_error(function(d) summarise(d, across(c(x, y), ~ mean(.x) + xx)))
 })
 
 test_that("group_by() with a computed dot reports a missing column as dplyr's mutate step does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  cpu <- p13_same_error(df, function(d) group_by(d, a = x + 1, xx))
+  cpu <- p13_same_error(function(d) group_by(d, a = x + 1, xx))
   expect_true(inherits(cpu, "dplyr:::mutate_error"))
-  p13_same_error(df, function(d) group_by(d, xx, a = x + 1))
-  p13_same_error(df, function(d) group_by(d, x, a = xx + 1))
+  p13_same_error(function(d) group_by(d, xx, a = x + 1))
+  p13_same_error(function(d) group_by(d, x, a = xx + 1))
 })
 
 test_that("more filter()/arrange() shapes report a missing column as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  p13_same_error(df, function(d) filter(d, if_any(c(x, y), ~ .x > xx)))
-  p13_same_error(df, function(d) filter_out(d, xx > 1))
-  p13_same_error(df, function(d) arrange(d, -xx))
-  strict <- list(cuplyr.fallback = "error")
-  p13_same_error(df, function(d) filter(d, if_any(c(x, xx), ~ .x > 1)), gpu_opts = strict)
-  p13_same_error(df, function(d) filter(d, .data$xx > 1), gpu_opts = strict)
-  p13_same_error(df, function(d) arrange(d, desc(xx)), gpu_opts = strict)
-  p13_same_error(df, function(d) arrange(d, .data$xx), gpu_opts = strict)
-  p13_same_error(df, function(d) summarise(d, across(xx, mean)), gpu_opts = strict)
-  p13_same_error(df, function(d) summarise(d, x = mean(x), m = sum(.data$xx)), gpu_opts = strict)
-  p13_same_error(df, function(d) group_by(d, a = x + 1, xx), gpu_opts = strict)
+  p13_same_error(function(d) filter(d, if_any(c(x, y), ~ .x > xx)))
+  p13_same_error(function(d) filter_out(d, xx > 1))
+  p13_same_error(function(d) arrange(d, -xx))
+  p13_same_error(function(d) filter(d, if_any(c(x, xx), ~ .x > 1)), gpu_opts = p13_strict)
+  p13_same_error(function(d) filter(d, .data$xx > 1), gpu_opts = p13_strict)
+  p13_same_error(function(d) arrange(d, desc(xx)), gpu_opts = p13_strict)
+  p13_same_error(function(d) arrange(d, .data$xx), gpu_opts = p13_strict)
+  p13_same_error(function(d) summarise(d, across(xx, mean)), gpu_opts = p13_strict)
+  p13_same_error(function(d) summarise(d, x = mean(x), m = sum(.data$xx)), gpu_opts = p13_strict)
+  p13_same_error(function(d) group_by(d, a = x + 1, xx), gpu_opts = p13_strict)
 })
-
-# Added after the second review: group_by() with an unnamed computed or pick()
-# dot, computed keys of count()/add_count()/distinct(), summarise() dots whose
-# arguments R doesn't force (S3 `...`, `..N`) or that return a data frame, and
-# reducers wrapped in another call.
 
 test_that("group_by() with an unnamed computed or pick() dot reports a missing column as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  p13_same_error(df, function(d) group_by(d, x + 1, xx))
-  p13_same_error(df, function(d) group_by(d, pick(x), xx))
+  p13_same_error(function(d) group_by(d, x + 1, xx))
+  p13_same_error(function(d) group_by(d, pick(x), xx))
 })
 
 test_that("count(), add_count() and distinct() report a missing column in a computed key as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  cpu <- p13_same_error(df, function(d) count(d, a = x + xx))
+  cpu <- p13_same_error(function(d) count(d, a = x + xx))
   expect_true(inherits(cpu, "dplyr:::mutate_error"))
-  p13_same_error(df, function(d) count(d, x + xx))
-  p13_same_error(df, function(d) count(d, a = x + 1, xx))
-  p13_same_error(df, function(d) count(group_by(d, g), a = x + xx))
-  p13_same_error(df, function(d) add_count(d, a = x + xx))
-  p13_same_error(df, function(d) distinct(d, a = x + xx))
-  p13_same_error(df, function(d) distinct(d, a = x + 1, xx))
-})
-
-test_that("summarise() keeps working on arguments R doesn't force and on data-frame dots", {
-  skip_if_no_gpu()
-  df <- p13_df()
-  f <- function(d, ...) summarise(d, m = sum(x) + ..1)
-  pipelines <- list(
-    function(d) f(d, 5),
-    function(d) summarise(d, m = mean(x, foo = zz)),
-    function(d) summarise(d, dplyr::first(tibble::tibble(a = x)), b = mean(a)),
-    function(d) suppressWarnings(summarise(d, m = mean(g, na.rm = zz)))
-  )
-  for (p in pipelines) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
-  }
+  p13_same_error(function(d) count(d, x + xx))
+  p13_same_error(function(d) count(d, a = x + 1, xx))
+  p13_same_error(function(d) count(group_by(d, g), a = x + xx))
+  p13_same_error(function(d) add_count(d, a = x + xx))
+  p13_same_error(function(d) distinct(d, a = x + xx))
+  p13_same_error(function(d) distinct(d, a = x + 1, xx))
 })
 
 test_that("summarise() reports a missing column inside other calls and on rowwise or empty input", {
   skip_if_no_gpu()
-  df <- p13_df()
-  strict <- list(cuplyr.fallback = "error")
-  p13_same_error(df, function(d) summarise(d, m = round(mean(xx), 1)))
-  p13_same_error(df, function(d) summarise(d, m = quantile(xx, 0.5)))
-  p13_same_error(df, function(d) summarise(d, m = n() + xx))
-  p13_same_error(df, function(d) summarise(d, m = round(mean(xx), 1)), gpu_opts = strict)
-  p13_same_error(df, function(d) summarise(d, m = quantile(xx, 0.5)), gpu_opts = strict)
-  p13_same_error(df, function(d) summarise(d, m = n() + xx), gpu_opts = strict)
-  p13_same_error(df, function(d) summarise(rowwise(d), m = mean(xx)))
-  p13_same_error(df[0, ], function(d) summarise(d, m = mean(xx), .by = g))
+  p13_same_error(function(d) summarise(d, m = round(mean(xx), 1)))
+  p13_same_error(function(d) summarise(d, m = quantile(xx, 0.5)))
+  p13_same_error(function(d) summarise(d, m = n() + xx))
+  p13_same_error(function(d) summarise(d, m = round(mean(xx), 1)), gpu_opts = p13_strict)
+  p13_same_error(function(d) summarise(d, m = quantile(xx, 0.5)), gpu_opts = p13_strict)
+  p13_same_error(function(d) summarise(d, m = n() + xx), gpu_opts = p13_strict)
+  p13_same_error(function(d) summarise(rowwise(d), m = mean(xx)))
+  p13_same_error(function(d) summarise(d, m = mean(xx), .by = g), df = p13_df[0, ])
 })
-
-# Added after the third review: a missing function argument, a missing column
-# after common dots that cannot fail, and a vector from the environment in a
-# count()/distinct() key.
 
 test_that("a missing function argument in a dot is reported as dplyr does", {
   skip_if_no_gpu()
-  df <- p13_df()
-  strict <- list(cuplyr.fallback = "error")
   f_sum <- function(d, w) summarise(d, m = sum(x * w))
   f_arr <- function(d, w) arrange(d, x + w)
   f_flt <- function(d, w) filter(d, x > w)
   f_mut <- function(d, w) mutate(d, z = x + w)
-  for (f in list(f_sum, f_arr, f_flt, f_mut)) {
-    p13_same_error(df, function(d) f(d))
-  }
+  p13_same_error(function(d) f_sum(d))
+  p13_same_error(function(d) f_arr(d))
+  p13_same_error(function(d) f_flt(d))
+  p13_same_error(function(d) f_mut(d))
   # (summarise and arrange decide natively, so strict mode gives the same error)
-  p13_same_error(df, function(d) f_sum(d), gpu_opts = strict)
+  p13_same_error(function(d) f_sum(d), gpu_opts = p13_strict)
 })
 
 test_that("a missing column after dots that cannot fail is dplyr's error, with no CPU fallback", {
   skip_if_no_gpu()
-  df <- p13_df()
-  strict <- list(cuplyr.fallback = "error")
   pipelines <- list(
     function(d) summarise(d, a = mean(y, na.rm = TRUE), b = mean(xx)),
     function(d) summarise(group_by(d, g), n = n_distinct(x), s = sum(xx)),
     function(d) summarise(d, a = sd(y, na.rm = TRUE), b = median(y, na.rm = TRUE), c = dplyr::first(x), d = sum(xx))
   )
   for (p in pipelines) {
-    p13_same_error(df, p)
-    p13_same_error(df, p, gpu_opts = strict)
-    for (lazy in c(FALSE, TRUE)) {
-      fallbacks <- 0L
-      withCallingHandlers(
-        tryCatch(dplyr::collect(p(tbl_gpu(df, lazy = lazy))), error = function(e) NULL),
-        cuplyr_cpu_fallback = function(c) fallbacks <<- fallbacks + 1L
-      )
-      expect_identical(fallbacks, 0L, info = if (lazy) "lazy" else "eager")
-    }
+    p13_same_native_error(p)
   }
 })
 
 test_that("count() and distinct() keys that read a vector from the environment give dplyr's result", {
   skip_if_no_gpu()
-  df <- p13_df()
   v <- c(1, 2, 3)
-  expect_same_as_dplyr(df, function(d) count(d, a = x + v))
-  expect_same_as_dplyr(df, function(d) distinct(d, a = x + v))
-  expect_same_as_dplyr_lazy(df, function(d) count(d, a = x + v))
-  expect_same_as_dplyr_lazy(df, function(d) distinct(d, a = x + v))
+  expect_same_as_dplyr(p13_df, function(d) count(d, a = x + v))
+  expect_same_as_dplyr(p13_df, function(d) distinct(d, a = x + v))
+  expect_same_as_dplyr_lazy(p13_df, function(d) count(d, a = x + v))
+  expect_same_as_dplyr_lazy(p13_df, function(d) distinct(d, a = x + v))
+})
+
+test_that("summarise() keeps working where the unknown name is behind a call that may not run it", {
+  skip_if_no_gpu()
+  v <- 3
+  pipelines <- list(
+    function(d) summarise(d, m = mean(x) + if (FALSE) zz else 0),
+    function(d) summarise(d, m = TRUE || sum(zz)),
+    function(d) summarise(d, m = mean(x), k = (function(z) 1)(zz)),
+    function(d) summarise(d, m = mean(x) + .env$v),
+    function(d) summarise(d, m = local({ w <- 2; mean(x) * w })),
+    function(d) summarise(d, m = with(list(w = 2), mean(x) * w))
+  )
+  for (p in pipelines) {
+    expect_dplyr_both(p13_df, p)
+  }
+})
+
+test_that("summarise() names a missing column read through operators and reducers", {
+  skip_if_no_gpu()
+  p13_same_error(function(d) summarise(d, m = (mean(xx) + 1) * 2))
+  p13_same_error(function(d) summarise(d, m = sum(x, na.rm = TRUE) > mean(xx)))
+  p13_same_error(function(d) summarise(d, a = mean(x), b = -sum(.data$xx)))
+  p13_same_error(function(d) summarise(d, a = mean(x), a = sum(x), b = mean(xx)))
+})
+
+test_that("arrange() raises dplyr's error for a missing column inside an expression or a pronoun", {
+  skip_if_no_gpu()
+  p13_same_error(function(d) arrange(d, xx + 1), gpu_opts = p13_strict)
+  p13_same_error(function(d) arrange(d, x, desc(.data$xx)), gpu_opts = p13_strict)
+  p13_same_error(function(d) arrange(d, -.data$xx), gpu_opts = p13_strict)
+})
+
+test_that("arrange() still sorts by an expression of columns on the CPU route", {
+  skip_if_no_gpu()
+  p <- function(d) arrange(d, x + y, desc(.data$x))
+  expect_same_as_dplyr(p13_df, p)
+})
+
+test_that("group_by() with a computed dot raises dplyr's error for a missing .data pronoun or bare name", {
+  skip_if_no_gpu()
+  p13_same_error(function(d) group_by(d, a = x + 1, .data$xx))
+  p13_same_error(function(d) group_by(d, xx, yy, a = x + 1))
+  k <- 1
+  p <- function(d) group_by(d, a = x + 1, k)
+  expect_same_as_dplyr(p13_df, p, arrange_by = c("x"))
+})
+
+test_that("group_by() names an unnamed computed dot that reads a missing column as dplyr does", {
+  skip_if_no_gpu()
+  p13_same_error(function(d) group_by(d, x + yy))
+  p13_same_error(function(d) group_by(d, x, .data$yy + 1))
+  p13_same_error(function(d) group_by(d, a = x + 1, yy * 2))
+})
+
+test_that("summarise() keeps working on arguments R doesn't force and on data-frame dots", {
+  skip_if_no_gpu()
+  f <- function(d, ...) summarise(d, m = sum(x) + ..1)
+  pipelines <- list(
+    function(d) f(d, 5),
+    function(d) summarise(d, m = mean(x, foo = zz)),
+    function(d) summarise(d, dplyr::first(tibble::tibble(a = x)), b = mean(a)),
+    function(d) summarise(d, (tibble::tibble(a = sum(x))), b = mean(a)),
+    function(d) suppressWarnings(summarise(d, m = mean(g, na.rm = zz)))
+  )
+  for (p in pipelines) {
+    expect_dplyr_both(p13_df, p)
+  }
+})
+
+test_that("summarise() names a missing column read first by a reducer, also in strict mode", {
+  skip_if_no_gpu()
+  k <- 2
+  for (opts in list(list(), p13_strict)) {
+    p13_same_error(function(d) summarise(d, m = sd(xx)), gpu_opts = opts)
+    p13_same_error(function(d) summarise(d, m = var(xx, na.rm = TRUE)), gpu_opts = opts)
+    p13_same_error(function(d) summarise(d, m = mad(xx)), gpu_opts = opts)
+    p13_same_error(function(d) summarise(d, m = IQR(xx)), gpu_opts = opts)
+    p13_same_error(function(d) summarise(d, m = dplyr::first(xx)), gpu_opts = opts)
+    p13_same_error(function(d) summarise(d, m = n_distinct(x, xx)), gpu_opts = opts)
+    p13_same_error(function(d) summarise(d, m = mean(x) * k + xx), gpu_opts = opts)
+    p13_same_error(function(d) summarise(group_by(d, g), m = mean(x) + xx), gpu_opts = opts)
+  }
+})
+
+test_that("summarise() reports the first dot that fails, as dplyr does", {
+  skip_if_no_gpu()
+  # (dplyr reports `a`: it fails before `b` is evaluated)
+  p13_same_error(function(d) summarise(d, a = log(g), b = mean(xx)))
+  p13_same_error(function(d) summarise(d, a = sum(g), b = mean(xx)))
+  # (`na.rm` is read before `x`)
+  p13_same_error(function(d) summarise(d, m = var(x, na.rm = zz)))
+  # (the promise fails first)
+  f <- function(d, kk) summarise(d, m = kk + xx)
+  p13_same_error(function(d) f(d, stop("boom")))
+})
+
+test_that("count(), add_count() and distinct() report a missing column in more computed keys as dplyr does", {
+  skip_if_no_gpu()
+  p13_same_error(function(d) count(d, a = x + 1, b = xx + 1))
+  p13_same_error(function(d) count(d, a = x + .data$xx))
+  p13_same_error(function(d) count(d, a = x + xx), gpu_opts = p13_strict)
+  p13_same_error(function(d) distinct(d, x + xx))
+  p13_same_error(function(d) distinct(d, a = mean(xx)))
+  p13_same_error(function(d) add_count(d, x + xx))
+  p13_same_error(function(d) add_count(group_by(d, g), a = x + xx))
+})
+
+test_that("count() and distinct() leave a `&&` key to dplyr", {
+  skip_if_no_gpu()
+  p13_same_error(function(d) count(d, a = x > 1 && y > 1))
+  p13_same_error(function(d) distinct(d, a = x > 1 && y > 1))
+  # (one row: `&&` of two length-1 columns is fine)
+  p <- function(d) count(d, a = x > 1 && y > 1)
+  expect_same_as_dplyr(p13_df[1, ], p)
+  p <- function(d) distinct(d, a = x > 1 && y > 1)
+  expect_same_as_dplyr(p13_df[1, ], p)
+})
+
+test_that("a dot whose value is no vector stops the summarise() check (dplyr rejects it first)", {
+  skip_if_no_gpu()
+  f <- function(v) v
+  p13_same_error(function(d) summarise(d, a = f, b = sum(xx)))
+  p13_same_error(function(d) summarise(d, a = mean, b = sum(xx)))
+})
+
+test_that("a NULL dot creates no column the summarise() check could see", {
+  skip_if_no_gpu()
+  v <- NULL
+  p13_same_error(function(d) summarise(d, a = v, b = dplyr::first(a), c = sum(xx)))
+  p13_same_error(function(d) summarise(d, a = v, b = n_distinct(a), c = sum(xx)))
+  # (dplyr skips it, so the missing column after it is still the first error)
+  p13_same_error(function(d) summarise(d, a = NULL, c = sum(xx)))
+  p13_same_error(function(d) summarise(d, a = NULL, c = sum(xx)), gpu_opts = p13_strict)
+})
+
+test_that("arrange() by a bare missing function argument is dplyr's error", {
+  skip_if_no_gpu()
+  f <- function(d, w) arrange(d, w)
+  g <- function(d, w) arrange(d, desc(w))
+  p13_same_error(function(d) f(d))
+  p13_same_error(function(d) g(d))
+  p13_same_error(function(d) f(d), gpu_opts = p13_strict)
+})
+
+test_that("a call of a function that is not there is dplyr's error, with no CPU fallback", {
+  skip_if_no_gpu()
+  # (a dot that reads only columns is not checked, so a typo in a function name
+  # there goes the CPU route: dplyr's error, but not natively)
+  p13_same_error(function(d) summarise(d, a = mean(y, na.rm = TRUE), m = sum(no_such_fn(x))), no_fn = TRUE)
+  pipelines <- list(
+    function(d) summarise(d, m = no_such_fn(xx)),
+    function(d) summarise(d, a = mean(y, na.rm = TRUE), m = sum(no_such_fn(x) + k)),
+    function(d) arrange(d, no_such_fn(x))
+  )
+  k <- 1
+  for (p in pipelines) {
+    p13_same_native_error(p, no_fn = TRUE)
+  }
+})
+
+test_that("a missing column after first() is reported for the first() dplyr resolves", {
+  skip_if_no_gpu()
+  # (dplyr attached or not: dplyr::first() resolves either way)
+  p13_same_error(function(d) summarise(d, c = dplyr::first(x), l = dplyr::last(g), d = sum(xx)),
+                gpu_opts = p13_strict)
+})
+
+test_that("summarise() dots that cannot fail still compute dplyr's result", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(2L, 1L, 3L), y = c(1.5, NA, 3), b = c(TRUE, FALSE, NA), g = c("a", "a", "b"))
+  k <- 2
+  expect_same_as_dplyr(df, function(d) {
+    summarise(d, a = mean(y, na.rm = TRUE), n = n_distinct(g), f = dplyr::first(g), l = dplyr::last(y),
+              v = var(b, na.rm = TRUE), m = median(y, na.rm = TRUE), s = sd(x, na.rm = TRUE) + k)
+  })
+  expect_same_as_dplyr_lazy(df, function(d) {
+    summarise(group_by(d, g), a = mean(y, na.rm = TRUE), n = n_distinct(x, na.rm = TRUE), f = dplyr::first(x),
+              s = sum(a))
+  })
 })

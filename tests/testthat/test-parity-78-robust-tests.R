@@ -150,9 +150,9 @@ p78_timer_allow <- c(
   # not speed checks
   "helper-parity-F63.R :: f63_render" =
     "reports how long a render took; no bound",
-  "test-F75-extra.R :: F75: the classifier allows pure shapes and flags the rest" =
+  "test-parity-F75-eval-once.R :: F75: the classifier allows pure shapes and flags the rest" =
     "Sys.time() is an expression under test",
-  "test-F82-round4-extra.R :: F82: an if_any() lambda with a clock read stays native; a user today() goes to dplyr" =
+  "test-parity-F82-filter-once.R :: F82: an if_any() lambda with a clock read stays native; a user today() goes to dplyr" =
     "a clock read as data",
   "test-bench-F73-lib-extra.R :: rw_polars_child() does not busy-wait while the child has an unfinished output line" =
     "this process's CPU time while a child sleeps (spinning vs waiting)",

@@ -1,7 +1,6 @@
-# Acceptance tests for #266 (with #265): grepl(), sub() and gsub() patterns
-# give R's rows and strings on a tbl_gpu, or run on the CPU with the fallback
-# notice. Each case also pins where it runs, so a later change can't move it
-# silently.
+# #265/#266: grepl(), sub() and gsub() patterns give R's rows and strings on a
+# tbl_gpu, or run on the CPU with the fallback notice. Each case also pins where
+# it runs, so a later change can't move it silently.
 #
 # Contract (base R's default engine, TRE, POSIX extended syntax):
 # - `.` matches a newline; `$` matches only at the end of the string;
@@ -21,57 +20,28 @@ p265p_df <- data.frame(
   s = c("a1", "b", "x y", "end.", NA, "", "tab\there", "\u00e9 \u00fc", "nb\u00a0sp",
         "em\u2003sp", "\u0663", "a\nb", "ab\n", "the cat", "concat", "aa",
         "abcab", "back\\slash", "d", "AbC 12", "\u00c9t\u00e9!", "ctl\001x"),
-  g = rep(c(1L, 2L, 3L), length.out = 22L),
-  stringsAsFactors = FALSE
+  g = rep(c(1L, 2L, 3L), length.out = 22L)
 )
 
-p265p_where <- function(df, pipeline, lazy) {
-  reasons <- character(0)
-  withCallingHandlers(
-    collect(pipeline(tbl_gpu(df, lazy = lazy))),
-    cuplyr_cpu_fallback = function(cnd) {
-      reasons <<- c(reasons, if (is.null(cnd$reason)) NA_character_ else cnd$reason)
-    }
-  )
-  list(where = if (length(reasons)) "cpu" else "gpu", reasons = reasons)
-}
-
-p265p_expect_ran <- function(pipeline, where, info = NULL, df = p265p_df) {
-  for (lazy in c(FALSE, TRUE)) {
-    got <- p265p_where(df, pipeline, lazy)
-    label <- paste(c(info, if (lazy) "lazy" else "eager"), collapse = " / ")
-    expect_identical(got$where, where, info = label)
-    if (identical(where, "cpu") && length(got$reasons)) {
-      expect_false(any(grepl("not in this form here", got$reasons, fixed = TRUE)),
-                   info = paste(label, "/ reason:", paste(got$reasons, collapse = " | ")))
-    }
-  }
-}
-
 p265p_same <- function(pipeline, info = NULL, df = p265p_df) {
-  expect_same_as_dplyr(df, pipeline, info = info)
-  expect_same_as_dplyr_lazy(df, pipeline, info = info)
+  p265_check(df, pipeline, info = info)
 }
 
-# One check per pattern in mutate() (grepl, sub, gsub), filter() and grouped
-# mutate(): same values as dplyr, and run where `where` says.
-p265p_case <- function(pattern, where_grepl, where_sub, where_gsub = where_sub,
+# Each pattern in mutate() (grepl, sub, gsub), filter() and grouped mutate():
+# same values as dplyr, and run where `where_grepl`, `where_sub` and
+# `where_gsub` say.
+p265p_case <- function(patterns, where_grepl, where_sub, where_gsub = where_sub,
                        replacement = "<>") {
-  info <- encodeString(pattern, quote = '"')
-  p265p_same(function(t) mutate(t, y = grepl(!!pattern, s)), info = paste("grepl", info))
-  p265p_same(function(t) filter(t, grepl(!!pattern, s)), info = paste("filter grepl", info))
-  p265p_same(function(t) mutate(t, y = sub(!!pattern, !!replacement, s)), info = paste("sub", info))
-  p265p_same(function(t) mutate(t, y = gsub(!!pattern, !!replacement, s)), info = paste("gsub", info))
-  p265p_same(function(t) t |> group_by(g) |> mutate(y = gsub(!!pattern, !!replacement, s)),
-             info = paste("grouped gsub", info))
-  p265p_expect_ran(function(t) mutate(t, y = grepl(!!pattern, s)), where_grepl,
-                   info = paste("grepl", info))
-  p265p_expect_ran(function(t) filter(t, grepl(!!pattern, s)), where_grepl,
-                   info = paste("filter grepl", info))
-  p265p_expect_ran(function(t) mutate(t, y = sub(!!pattern, !!replacement, s)), where_sub,
-                   info = paste("sub", info))
-  p265p_expect_ran(function(t) mutate(t, y = gsub(!!pattern, !!replacement, s)), where_gsub,
-                   info = paste("gsub", info))
+  for (pattern in patterns) {
+    check <- function(call, pipeline, where) {
+      p265_check(p265p_df, pipeline, where, info = paste(call, encodeString(pattern, quote = '"')))
+    }
+    check("grepl", function(t) mutate(t, y = grepl(!!pattern, s)), where_grepl)
+    check("filter grepl", function(t) filter(t, grepl(!!pattern, s)), where_grepl)
+    check("sub", function(t) mutate(t, y = sub(!!pattern, !!replacement, s)), where_sub)
+    check("gsub", function(t) mutate(t, y = gsub(!!pattern, !!replacement, s)), where_gsub)
+    check("grouped gsub", function(t) t |> group_by(g) |> mutate(y = gsub(!!pattern, !!replacement, s)), NULL)
+  }
 }
 
 # --- the issue's examples --------------------------------------------------
@@ -101,42 +71,36 @@ test_that("the issue's examples give dplyr's results", {
 
 test_that("POSIX classes with an exact GPU form match R and stay on the GPU", {
   skip_if_no_gpu()
-  for (p in c("[[:digit:]]", "[[:xdigit:]]+", "[[:space:]]", "[[:blank:]]", "[[:cntrl:]]",
-              "[^[:digit:]]", "[^[:space:][:digit:]]+", "[[:digit:]x.-]", "^[[:space:]]*$",
-              "[[:digit:]][[:space:]]?")) {
-    # "^[[:space:]]*$" can match the empty string: sub()/gsub() run on the CPU
-    nullable <- grepl(p, "")
-    p265p_case(p, where_grepl = "gpu", where_sub = if (nullable) "cpu" else "gpu")
-  }
+  p265p_case(c("[[:digit:]]", "[[:xdigit:]]+", "[[:space:]]", "[[:blank:]]", "[[:cntrl:]]",
+               "[^[:digit:]]", "[^[:space:][:digit:]]+", "[[:digit:]x.-]",
+               "[[:digit:]][[:space:]]?"),
+             where_grepl = "gpu", where_sub = "gpu")
+  # can match the empty string: sub()/gsub() run on the CPU
+  p265p_case("^[[:space:]]*$", where_grepl = "gpu", where_sub = "cpu")
 })
 
 test_that("each translated class matches R on every one of its members and neighbours", {
   skip_if_no_gpu()
   cps <- c(0x01:0x7f, 0x80:0xa0, 0x1680, 0x1c, 0x85, 0x2000:0x200b, 0x2028, 0x2029, 0x202f,
            0x205f, 0x3000, 0x0660:0x0669, 0x00b2, 0x00b9, 0x00e9, 0xff10)
-  d <- data.frame(s = intToUtf8(cps, multiple = TRUE), stringsAsFactors = FALSE)
+  d <- data.frame(s = intToUtf8(cps, multiple = TRUE))
   for (k in c("digit", "xdigit", "space", "blank", "cntrl")) {
     pos <- sprintf("[[:%s:]]", k)
     neg <- sprintf("[^[:%s:]]", k)
-    p265p_same(df = d, function(t) mutate(t, y = grepl(!!pos, s), n = grepl(!!neg, s)), info = k)
-    p265p_expect_ran(df = d, function(t) mutate(t, y = grepl(!!pos, s), n = grepl(!!neg, s)), "gpu",
-                     info = k)
+    p265_check(d, function(t) mutate(t, y = grepl(!!pos, s), n = grepl(!!neg, s)), "gpu", info = k)
   }
 })
 
 test_that("POSIX classes with large non-ASCII sets run on the CPU", {
   skip_if_no_gpu()
-  for (p in c("[[:alpha:]]", "^[[:alpha:]]+$", "[[:alnum:]]", "[[:upper:]]", "[[:lower:]]",
-              "[[:punct:]]", "[[:print:]]", "[[:graph:]]", "[^[:alpha:]]", "[[:alpha:][:digit:]]")) {
-    p265p_case(p, where_grepl = "cpu", where_sub = "cpu")
-  }
+  p265p_case(c("[[:alpha:]]", "^[[:alpha:]]+$", "[[:alnum:]]", "[[:upper:]]", "[[:lower:]]",
+               "[[:punct:]]", "[[:print:]]", "[[:graph:]]", "[^[:alpha:]]", "[[:alpha:][:digit:]]"),
+             where_grepl = "cpu", where_sub = "cpu")
 })
 
 test_that("a backslash inside a bracket expression is a literal backslash", {
   skip_if_no_gpu()
-  for (p in c("[\\d]", "[\\w]", "[\\s,]", "[^\\]")) {
-    p265p_case(p, where_grepl = "gpu", where_sub = "gpu")
-  }
+  p265p_case(c("[\\d]", "[\\w]", "[\\s,]", "[^\\]"), where_grepl = "gpu", where_sub = "gpu")
 })
 
 # --- escapes, newlines, anchors ---------------------------------------------
@@ -148,48 +112,37 @@ test_that("\\d is 0-9 and \\s is R's whitespace set, on the GPU", {
   dd <- data.frame(s = c("x\u00b2", "\u00b9", "\u0663", "\uff13", "7", NA, "a\nb", "nb\u00a0sp",
                          "\u0085x", "\u2007", "\u202f", "\u001c"))
   for (p in c("\\d", "\\D", "[0-9]\\d*", "\\s", "\\S", "x\\D", "a\\Db")) {
-    info <- encodeString(p, quote = '"')
-    p265p_same(df = dd, function(t) mutate(t, y = grepl(!!p, s), z = gsub(!!p, "<>", s)), info = info)
-    p265p_expect_ran(df = dd, function(t) mutate(t, y = grepl(!!p, s), z = gsub(!!p, "<>", s)), "gpu",
-                     info = info)
+    p265_check(dd, function(t) mutate(t, y = grepl(!!p, s), z = gsub(!!p, "<>", s)), "gpu",
+               info = encodeString(p, quote = '"'))
   }
-  for (p in c("\\d", "\\d+", "\\D", "\\s", "\\s+", "\\S+", "^\\S+$")) {
-    p265p_case(p, where_grepl = "gpu", where_sub = "gpu")
-  }
+  p265p_case(c("\\d", "\\d+", "\\D", "\\s", "\\s+", "\\S+", "^\\S+$"), where_grepl = "gpu", where_sub = "gpu")
 })
 
 test_that("`.` matches a newline and `$` matches only at the end, on the GPU", {
   skip_if_no_gpu()
-  for (p in c("a.b", "b$", "^ab$", "a.", "\\W", "a\\Wb", "^$", "\\n", "b\\n$", "[^x]b$")) {
-    p265p_case(p, where_grepl = "gpu", where_sub = if (identical(p, "^$")) "cpu" else "gpu")
-  }
-  # `.*` over a newline, as in the issue
-  p265p_same(function(t) mutate(t, y = sub(".+", "X", s), z = gsub("b.", "X", s)))
-  p265p_expect_ran(function(t) mutate(t, y = sub(".+", "X", s), z = gsub("b.", "X", s)), "gpu")
+  p265p_case(c("a.b", "b$", "^ab$", "a.", "\\W", "a\\Wb", "\\n", "b\\n$", "[^x]b$"),
+             where_grepl = "gpu", where_sub = "gpu")
+  p265p_case("^$", where_grepl = "gpu", where_sub = "cpu")
+  p265_check(p265p_df, function(t) mutate(t, y = sub(".+", "X", s), z = gsub("b.", "X", s)), "gpu")
 })
 
 test_that("plain patterns stay on the GPU with R's results", {
   skip_if_no_gpu()
-  for (p in c("a", "cat", "\\w+", "\\bcat\\b", "a{2}", "a{1,2}", "[a-c]+", "[]a]", "[^]a]",
-              "\\.", "end\\.$", "^the", "[|]", "a\\|b", "\\{", "x\\+")) {
-    p265p_case(p, where_grepl = "gpu", where_sub = "gpu",
-               where_gsub = if (grepl("\\b", p, fixed = TRUE)) "cpu" else "gpu")
-  }
+  p265p_case(c("a", "cat", "\\w+", "a{2}", "a{1,2}", "[a-c]+", "[]a]", "[^]a]",
+               "\\.", "end\\.$", "^the", "[|]", "a\\|b", "\\{", "x\\+"),
+             where_grepl = "gpu", where_sub = "gpu")
 })
 
 test_that("escapes R reads as literals but the GPU would not, and {,m}, run on the CPU", {
   skip_if_no_gpu()
-  for (p in c("\\A", "\\Z", "b\\Z", "\\y", "\\v")) {
-    p265p_case(p, where_grepl = "cpu", where_sub = "cpu")
-  }
+  p265p_case(c("\\A", "\\Z", "b\\Z", "\\y", "\\v"), where_grepl = "cpu", where_sub = "cpu")
   # an interval with no lower bound: TRE reads a{,1} as exactly one and a{,2}
   # as a{0,3}, so it runs on the CPU
   p265p_case("a{,2}b", where_grepl = "cpu", where_sub = "cpu")
   v <- data.frame(s = c("b", "ba", "baa", "baaa", "baaaa", NA))
   for (p in c("^ba{,1}$", "^ba{,2}$", "^b(a){,2}$")) {
-    p265p_same(df = v, function(t) mutate(t, y = grepl(!!p, s), z = sub(!!gsub("[$^]", "", p), "<>", s)),
-               info = p)
-    p265p_expect_ran(df = v, function(t) mutate(t, y = grepl(!!p, s)), "cpu", info = p)
+    p265_check(v, function(t) mutate(t, y = grepl(!!p, s)), "cpu", info = p)
+    p265_check(v, function(t) mutate(t, z = sub(!!gsub("[$^]", "", p), "<>", s)), "cpu", info = p)
   }
 })
 
@@ -199,29 +152,25 @@ test_that("counted repetitions of negated classes run on the CPU (R's result dep
   # and that matcher answers "\\S{2}" differently: the result for "a b" depends
   # on whether the column (or the group) holds an accented letter
   dw <- data.frame(s = c("a b", "a\n", "ab", " 1", "\u00e9", "x y"), g = c(1L, 1L, 1L, 2L, 2L, 2L))
-  for (p in c("\\S{2}", "\\D{2}", "\\W{2}", "[^[:space:]]{2}", "(\\S){2}")) {
+  for (p in c("\\S{2}", "\\D{2}", "\\W{2}", "[^[:space:]]{2}", "(\\S){2}", "(a\\S){1,2}b")) {
     info <- encodeString(p, quote = '"')
-    p265p_same(df = dw, function(t) mutate(t, y = grepl(!!p, s), z = sub(!!p, "<>", s)), info = info)
+    p265_check(dw, function(t) mutate(t, y = grepl(!!p, s), z = sub(!!p, "<>", s)), "cpu", info = info)
     p265p_same(df = dw, function(t) t |> group_by(g) |> mutate(y = grepl(!!p, s)), info = info)
     p265p_same(df = dw, function(t) filter(t, grepl(!!p, s)), info = info)
-    p265p_expect_ran(df = dw, function(t) mutate(t, y = grepl(!!p, s)), "cpu", info = info)
   }
 })
 
 test_that("\\<, \\> and back-references in the pattern run on the CPU", {
   skip_if_no_gpu()
-  for (p in c("\\<cat", "the\\>", "\\<c", "(a)\\1", "([a-z])\\1", "(.)(.)\\2\\1")) {
-    p265p_case(p, where_grepl = "cpu", where_sub = "cpu")
-  }
+  p265p_case(c("\\<cat", "the\\>", "\\<c", "(a)\\1", "([a-z])\\1", "(.)(.)\\2\\1"),
+             where_grepl = "cpu", where_sub = "cpu")
 })
 
 # --- where the match is: sub()/gsub() ---------------------------------------
 
 test_that("alternation: grepl() on the GPU, sub()/gsub() on the CPU", {
   skip_if_no_gpu()
-  for (p in c("a|ab", "ab|a", "^\\s+|\\s+$", "cat|concat", "(a|b)c")) {
-    p265p_case(p, where_grepl = "gpu", where_sub = "cpu")
-  }
+  p265p_case(c("a|ab", "ab|a", "^\\s+|\\s+$", "cat|concat", "(a|b)c"), where_grepl = "gpu", where_sub = "cpu")
 })
 
 test_that("groups in sub()/gsub() run on the CPU; grepl() keeps them on the GPU", {
@@ -229,9 +178,7 @@ test_that("groups in sub()/gsub() run on the CPU; grepl() keeps them on the GPU"
   # TRE misses the leftmost match of this one: R gives "b<>", not "<>ba"
   b <- data.frame(s = c("bbba", "abbba", "bbbab", NA))
   p265p_same(df = b, function(t) mutate(t, y = sub("(b[ab]a?)a*", "<>", s)))
-  for (p in c("(ab)+", "(b[ab]a?)a*", "a?(ab)?b", "(\\w+)@")) {
-    p265p_case(p, where_grepl = "gpu", where_sub = "cpu")
-  }
+  p265p_case(c("(ab)+", "(b[ab]a?)a*", "a?(ab)?b", "(\\w+)@"), where_grepl = "gpu", where_sub = "cpu")
 })
 
 test_that("lazy quantifiers: grepl() on the GPU, sub()/gsub() on the CPU", {
@@ -243,24 +190,20 @@ test_that("lazy quantifiers: grepl() on the GPU, sub()/gsub() on the CPU", {
 
 test_that("patterns that can match the empty string run on the CPU in sub()/gsub()", {
   skip_if_no_gpu()
-  for (p in c("", "b*", "b?", "x*", "^", "$", "\\b", "a*b?")) {
-    p265p_case(p, where_grepl = "gpu", where_sub = "cpu", replacement = "-")
-  }
+  p265p_case(c("", "b*", "b?", "x*", "^", "$", "\\b", "a*b?"),
+             where_grepl = "gpu", where_sub = "cpu", replacement = "-")
 })
 
 test_that("gsub() with \\b or \\B runs on the CPU; sub() and grepl() stay on the GPU", {
   skip_if_no_gpu()
-  for (p in c("\\ba", "\\Ba", "\\b\\w", "a\\b", "\\bcat\\b")) {
-    p265p_case(p, where_grepl = "gpu", where_sub = "gpu", where_gsub = "cpu")
-  }
+  p265p_case(c("\\ba", "\\Ba", "\\b\\w", "a\\b", "\\bcat\\b"),
+             where_grepl = "gpu", where_sub = "gpu", where_gsub = "cpu")
 })
 
 test_that("a quantified group that can match the empty string runs on the CPU", {
   skip_if_no_gpu()
   # cuDF rejects "(b?)*b" (and a larger one overflows its compiler)
-  for (p in c("(b?)*b", "(a*)+c", "(x|)+a")) {
-    p265p_case(p, where_grepl = "cpu", where_sub = "cpu")
-  }
+  p265p_case(c("(b?)*b", "(a*)+c", "(x|)+a"), where_grepl = "cpu", where_sub = "cpu")
 })
 
 # --- errors -----------------------------------------------------------------

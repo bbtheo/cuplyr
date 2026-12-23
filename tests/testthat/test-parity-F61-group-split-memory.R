@@ -1,6 +1,6 @@
-# F61 round 2 (Theo, 2026-10-23): every group_split() chunk owns only its own
-# rows' device memory. A kept chunk must not keep the gathered table, the
-# input, or any other chunk's rows alive, whether or not it was ever used.
+# F61: every group_split() chunk owns only its own rows' device memory. A kept
+# chunk must not keep the gathered table, the input, or any other chunk's rows
+# alive, whether or not it was ever used.
 #
 # Measured at the allocator (`pool_used_bytes`, see helper-memory.R): bytes
 # currently allocated from cuplyr's memory resource to live objects. All

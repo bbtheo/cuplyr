@@ -1,4 +1,4 @@
-# F02 acceptance tests: the vctrs contract on tbl_gpu.
+# F02: the vctrs contract on tbl_gpu.
 #
 # Every case runs the same function on plain tibbles (the dplyr/vctrs oracle)
 # and on tbl_gpu inputs, eager and lazy. A data-frame result must come back as
@@ -6,53 +6,37 @@
 # the GPU) and match the oracle after collect(); a vector result must be
 # identical to the oracle's.
 
-f02_df <- function() {
-  data.frame(
-    g = c("a", "b", "a", "c"),
-    x = c(1L, NA, 3L, 1L),
-    y = c(1.5, 2, NA, 1.5),
-    f = factor(c("u", "v", "u", NA), levels = c("u", "v", "w")),
-    d = as.Date("2024-01-01") + c(0L, 1L, NA, 3L),
-    l = c(TRUE, NA, FALSE, TRUE),
-    n = c(10, 20, 30, 40),
-    stringsAsFactors = FALSE
-  )
-}
+f02_df <- data.frame(
+  g = c("a", "b", "a", "c"),
+  x = c(1L, NA, 3L, 1L),
+  y = c(1.5, 2, NA, 1.5),
+  f = factor(c("u", "v", "u", NA), levels = c("u", "v", "w")),
+  d = as.Date("2024-01-01") + c(0L, 1L, NA, 3L),
+  l = c(TRUE, NA, FALSE, TRUE),
+  n = c(10, 20, 30, 40)
+)
 
-f02_up <- function(df, lazy = FALSE) {
-  tbl_gpu(df, lazy = lazy)
-}
-
-# fn(...) on tibbles vs fn(...) on tbl_gpu. Data-frame arguments are uploaded;
-# anything else is passed through unchanged.
-f02_expect_same <- function(fn, ..., lazy = FALSE) {
+# fn(...) on tibbles vs fn(...) on tbl_gpu, eager and lazy. Data-frame arguments
+# are uploaded; anything else is passed through unchanged.
+f02_both <- function(fn, ...) {
   args <- list(...)
-  oracle_args <- lapply(args, function(a) if (is.data.frame(a)) tibble::as_tibble(a) else a)
-  gpu_args <- lapply(args, function(a) if (is.data.frame(a)) f02_up(a, lazy) else a)
-
-  oracle <- do.call(fn, oracle_args)
-  gpu <- do.call(fn, gpu_args)
-  label <- if (lazy) "lazy" else "eager"
-
-  if (is.data.frame(oracle)) {
-    expect_true(is_tbl_gpu(gpu), info = paste(label, ": result should stay a tbl_gpu"))
-    if (!is_tbl_gpu(gpu)) {
-      return(invisible())
+  oracle <- do.call(fn, lapply(args, function(a) if (is.data.frame(a)) tibble::as_tibble(a) else a))
+  for (lazy in c(FALSE, TRUE)) {
+    gpu <- do.call(fn, lapply(args, function(a) if (is.data.frame(a)) tbl_gpu(a, lazy = lazy) else a))
+    label <- if (lazy) "lazy" else "eager"
+    if (!is.data.frame(oracle)) {
+      expect_identical(gpu, oracle, info = label)
+      next
     }
+    expect_true(is_tbl_gpu(gpu), info = paste(label, ": result should stay a tbl_gpu"))
+    if (!is_tbl_gpu(gpu)) next
     expect_identical(dplyr::group_vars(gpu), dplyr::group_vars(oracle), info = label)
     expect_identical(
       tibble::as_tibble(collect(gpu)),
       tibble::as_tibble(dplyr::ungroup(oracle)),
       info = label
     )
-  } else {
-    expect_identical(gpu, oracle, info = label)
   }
-}
-
-f02_both <- function(fn, ...) {
-  f02_expect_same(fn, ..., lazy = FALSE)
-  f02_expect_same(fn, ..., lazy = TRUE)
 }
 
 # Run `expr` with the host<->device copy primitives disabled, so the test
@@ -72,13 +56,11 @@ f02_no_transfer <- function(expr) {
 
 test_that("vec_size() and obj_is_vector() treat a tbl_gpu as a data frame", {
   skip_if_no_gpu()
-  df <- f02_df()
-
   for (lazy in c(FALSE, TRUE)) {
-    g <- f02_up(df, lazy)
+    g <- tbl_gpu(f02_df, lazy = lazy)
     expect_true(vctrs::obj_is_vector(g))
     expect_identical(vctrs::vec_size(g), 4L)
-    expect_identical(vctrs::vec_size(f02_up(df[0, ], lazy)), 0L)
+    expect_identical(vctrs::vec_size(tbl_gpu(f02_df[0, ], lazy = lazy)), 0L)
     expect_identical(vctrs::vec_size_common(g, 1L), 4L)
     expect_error(vctrs::vec_size_common(g, 1:3), class = "vctrs_error_incompatible_size")
   }
@@ -86,7 +68,7 @@ test_that("vec_size() and obj_is_vector() treat a tbl_gpu as a data frame", {
 
 test_that("vec_size() of a lazy tbl_gpu counts rows after pending ops and leaves it lazy", {
   skip_if_no_gpu()
-  g <- f02_up(f02_df(), lazy = TRUE) |> dplyr::filter(x > 1L | is.na(x))
+  g <- tbl_gpu(f02_df, lazy = TRUE) |> dplyr::filter(x > 1L | is.na(x))
 
   expect_identical(vctrs::vec_size(g), 2L)
   expect_identical(g$exec_mode, "lazy")
@@ -95,28 +77,26 @@ test_that("vec_size() of a lazy tbl_gpu counts rows after pending ops and leaves
 
 test_that("vec_size() of an eager tbl_gpu is metadata-only", {
   skip_if_no_gpu()
-  g <- f02_up(f02_df())
+  g <- tbl_gpu(f02_df, lazy = FALSE)
   expect_identical(f02_no_transfer(vctrs::vec_size(g)), 4L)
 })
 
 test_that("length() is the number of columns, like a data frame", {
   skip_if_no_gpu()
-  df <- f02_df()
-  expect_identical(length(f02_up(df)), length(df))
-  lz <- f02_up(df, lazy = TRUE) |> dplyr::mutate(z = y * 2)
-  expect_identical(length(lz), length(df) + 1L)
+  expect_identical(length(tbl_gpu(f02_df, lazy = FALSE)), length(f02_df))
+  lz <- tbl_gpu(f02_df, lazy = TRUE) |> dplyr::mutate(z = y * 2)
+  expect_identical(length(lz), length(f02_df) + 1L)
 })
 
 test_that("rlang::set_names() renames a tbl_gpu like a data frame", {
   skip_if_no_gpu()
-  df <- f02_df()
   nm <- c("G", "X", "Y", "F", "D", "L", "N")
 
-  f02_both(function(x) rlang::set_names(x, nm), df)
-  f02_both(function(x) rlang::set_names(x, toupper), df)
-  f02_both(function(x) rlang::set_names(dplyr::group_by(x, g), toupper), df)
+  f02_both(function(x) rlang::set_names(x, nm), f02_df)
+  f02_both(function(x) rlang::set_names(x, toupper), f02_df)
+  f02_both(function(x) rlang::set_names(dplyr::group_by(x, g), toupper), f02_df)
 
-  g <- f02_up(df)
+  g <- tbl_gpu(f02_df, lazy = FALSE)
   out <- f02_no_transfer(rlang::set_names(g, nm))
   expect_identical(names(out), nm)
 
@@ -128,59 +108,52 @@ test_that("rlang::set_names() renames a tbl_gpu like a data frame", {
 
 test_that("vec_slice() matches vctrs on a data frame", {
   skip_if_no_gpu()
-  df <- f02_df()
-
-  f02_both(function(x) vctrs::vec_slice(x, c(3, 1, 1)), df)
-  f02_both(function(x) vctrs::vec_slice(x, 2L), df)
-  f02_both(function(x) vctrs::vec_slice(x, -2L), df)
-  f02_both(function(x) vctrs::vec_slice(x, c(TRUE, FALSE, TRUE, FALSE)), df)
-  f02_both(function(x) vctrs::vec_slice(x, integer()), df)
-  f02_both(function(x) vctrs::vec_slice(x, c(NA, 2L)), df)
-  f02_both(function(x) vctrs::vec_slice(x, integer()), df[0, ])
+  f02_both(function(x) vctrs::vec_slice(x, c(3, 1, 1)), f02_df)
+  f02_both(function(x) vctrs::vec_slice(x, 2L), f02_df)
+  f02_both(function(x) vctrs::vec_slice(x, -2L), f02_df)
+  f02_both(function(x) vctrs::vec_slice(x, c(TRUE, FALSE, TRUE, FALSE)), f02_df)
+  f02_both(function(x) vctrs::vec_slice(x, integer()), f02_df)
+  f02_both(function(x) vctrs::vec_slice(x, c(NA, 2L)), f02_df)
+  f02_both(function(x) vctrs::vec_slice(x, integer()), f02_df[0, ])
 })
 
 test_that("vec_slice() keeps grouping and the input's execution mode", {
   skip_if_no_gpu()
-  df <- f02_df()
+  f02_both(function(x) vctrs::vec_slice(dplyr::group_by(x, g), c(4, 1)), f02_df)
 
-  f02_both(function(x) vctrs::vec_slice(dplyr::group_by(x, g), c(4, 1)), df)
-
-  lz <- f02_up(df, lazy = TRUE)
+  lz <- tbl_gpu(f02_df, lazy = TRUE)
   expect_identical(vctrs::vec_slice(lz, 1:2)$exec_mode, "lazy")
-  expect_identical(vctrs::vec_slice(f02_up(df), 1:2)$exec_mode, "eager")
+  expect_identical(vctrs::vec_slice(tbl_gpu(f02_df, lazy = FALSE), 1:2)$exec_mode, "eager")
 
   pending <- lz |> dplyr::filter(!is.na(x)) |> dplyr::mutate(z = x + 1L)
-  f02_expect_same(
+  f02_both(
     function(t) vctrs::vec_slice(dplyr::mutate(dplyr::filter(t, !is.na(x)), z = x + 1L), c(3, 1)),
-    df, lazy = TRUE
+    f02_df
   )
-  expect_identical(names(vctrs::vec_slice(pending, 1)), c(names(df), "z"))
+  expect_identical(names(vctrs::vec_slice(pending, 1)), c(names(f02_df), "z"))
 })
 
 test_that("vec_slice() gathers on the GPU without collecting or re-uploading", {
   skip_if_no_gpu()
-  df <- f02_df()
-  g <- f02_up(df)
+  g <- tbl_gpu(f02_df, lazy = FALSE)
 
   out <- f02_no_transfer(vctrs::vec_slice(g, c(4, NA, 2)))
   expect_true(is_tbl_gpu(out))
-  expect_identical(collect(out), vctrs::vec_slice(df, c(4, NA, 2)))
+  expect_identical(collect(out), vctrs::vec_slice(f02_df, c(4, NA, 2)))
 })
 
 test_that("vec_slice() raises vctrs' subscript errors", {
   skip_if_no_gpu()
-  g <- f02_up(f02_df())
+  g <- tbl_gpu(f02_df, lazy = FALSE)
   expect_error(vctrs::vec_slice(g, 10), class = "vctrs_error_subscript_oob")
   expect_error(vctrs::vec_slice(g, "a"), "character names to index")
 })
 
 test_that("vec_init(), vec_rep() and vec_ptype() work on a tbl_gpu", {
   skip_if_no_gpu()
-  df <- f02_df()
-
-  f02_both(function(x) vctrs::vec_init(x, 2L), df)
-  f02_both(function(x) vctrs::vec_rep(x, 2L), df)
-  f02_both(function(x) vctrs::vec_ptype(x), df)
+  f02_both(function(x) vctrs::vec_init(x, 2L), f02_df)
+  f02_both(function(x) vctrs::vec_rep(x, 2L), f02_df)
+  f02_both(function(x) vctrs::vec_ptype(x), f02_df)
 })
 
 # ---------------------------------------------------------------------------
@@ -188,12 +161,12 @@ test_that("vec_init(), vec_rep() and vec_ptype() work on a tbl_gpu", {
 
 test_that("vec_ptype2() of tbl_gpu and data-frame-likes is a tbl_gpu", {
   skip_if_no_gpu()
-  a <- data.frame(x = 1L, s = "p", stringsAsFactors = FALSE)
+  a <- data.frame(x = 1L, s = "p")
   b <- data.frame(x = 2.5, z = TRUE)
 
   for (lazy in c(FALSE, TRUE)) {
-    ga <- f02_up(a, lazy)
-    gb <- f02_up(b, lazy)
+    ga <- tbl_gpu(a, lazy = lazy)
+    gb <- tbl_gpu(b, lazy = lazy)
     ta <- tibble::as_tibble(a)
     tb <- tibble::as_tibble(b)
 
@@ -212,16 +185,15 @@ test_that("vec_ptype2() of tbl_gpu and data-frame-likes is a tbl_gpu", {
   }
 
   expect_error(
-    vctrs::vec_ptype2(f02_up(a), tibble::tibble(x = "chr")),
+    vctrs::vec_ptype2(tbl_gpu(a, lazy = FALSE), tibble::tibble(x = "chr")),
     class = "vctrs_error_incompatible_type"
   )
 })
 
 test_that("vec_ptype2() of grouped tbl_gpus keeps the grouping, like grouped_df", {
   skip_if_no_gpu()
-  df <- f02_df()
-  f02_both(function(x) vctrs::vec_ptype2(dplyr::group_by(x, g), x), df)
-  f02_both(function(x) vctrs::vec_ptype2(x, dplyr::group_by(x, g)), df)
+  f02_both(function(x) vctrs::vec_ptype2(dplyr::group_by(x, g), x), f02_df)
+  f02_both(function(x) vctrs::vec_ptype2(x, dplyr::group_by(x, g)), f02_df)
 })
 
 test_that("vec_cast() moves between tbl_gpu and tibble with vctrs' rules", {
@@ -229,8 +201,8 @@ test_that("vec_cast() moves between tbl_gpu and tibble with vctrs' rules", {
   int_df <- data.frame(x = c(1L, 2L))
   dbl_df <- data.frame(x = c(1.5, 2))
 
-  g_int <- f02_up(int_df)
-  g_dbl <- f02_up(dbl_df)
+  g_int <- tbl_gpu(int_df, lazy = FALSE)
+  g_dbl <- tbl_gpu(dbl_df, lazy = FALSE)
 
   up <- vctrs::vec_cast(tibble::as_tibble(int_df), g_dbl)
   expect_true(is_tbl_gpu(up))
@@ -244,12 +216,12 @@ test_that("vec_cast() moves between tbl_gpu and tibble with vctrs' rules", {
   expect_true(is_tbl_gpu(widened))
   expect_identical(collect(widened), data.frame(x = c(1, 2)))
 
-  added <- vctrs::vec_cast(g_int, f02_up(data.frame(x = 1.5, z = "a")))
+  added <- vctrs::vec_cast(g_int, tbl_gpu(data.frame(x = 1.5, z = "a"), lazy = FALSE))
   expect_identical(collect(added), data.frame(x = c(1, 2), z = NA_character_))
 
   expect_error(vctrs::vec_cast(g_dbl, g_int), class = "vctrs_error_cast_lossy")
   expect_error(
-    vctrs::vec_cast(f02_up(data.frame(x = 1L, w = 2L)), g_int),
+    vctrs::vec_cast(tbl_gpu(data.frame(x = 1L, w = 2L), lazy = FALSE), g_int),
     class = "vctrs_error_cast_lossy_dropped"
   )
 })
@@ -259,21 +231,22 @@ test_that("vec_cast() moves between tbl_gpu and tibble with vctrs' rules", {
 
 test_that("vec_c(), list_unchop() and vec_assign() combine tbl_gpu rows", {
   skip_if_no_gpu()
-  df <- f02_df()
-  other <- f02_df()[c(2, 4), ]
+  other <- f02_df[c(2, 4), ]
   other$y <- c(10, 20)
 
-  f02_both(function(a, b) vctrs::vec_c(a, b), df, other)
-  f02_both(function(a, b) vctrs::list_unchop(list(b, a)), df, other)
-  f02_both(function(a, b) vctrs::vec_c(a, NA, b), df, other)
-  f02_both(function(a, b) vctrs::vec_c(vctrs::vec_slice(a, 3), vctrs::vec_slice(b, 2), vctrs::vec_slice(a, 1)), df, other)
-  f02_both(function(a) vctrs::vec_assign(a, c(1, 3), NA), df)
-  f02_both(function(a, b) vctrs::vec_assign(a, c(4, 1), b), df, other)
+  f02_both(function(a, b) vctrs::vec_c(a, b), f02_df, other)
+  f02_both(function(a, b) vctrs::list_unchop(list(b, a)), f02_df, other)
+  f02_both(function(a, b) vctrs::vec_c(a, NA, b), f02_df, other)
+  f02_both(function(a, b) {
+    vctrs::vec_c(vctrs::vec_slice(a, 3), vctrs::vec_slice(b, 2), vctrs::vec_slice(a, 1))
+  }, f02_df, other)
+  f02_both(function(a) vctrs::vec_assign(a, c(1, 3), NA), f02_df)
+  f02_both(function(a, b) vctrs::vec_assign(a, c(4, 1), b), f02_df, other)
 
   # a tbl_gpu with a tibble: the result stays on the GPU
-  out <- vctrs::vec_c(f02_up(df), tibble::as_tibble(other))
+  out <- vctrs::vec_c(tbl_gpu(f02_df, lazy = FALSE), tibble::as_tibble(other))
   expect_true(is_tbl_gpu(out))
-  expect_identical(collect(out), vctrs::vec_c(tibble::as_tibble(df), tibble::as_tibble(other)))
+  expect_identical(collect(out), vctrs::vec_c(tibble::as_tibble(f02_df), tibble::as_tibble(other)))
 })
 
 # ---------------------------------------------------------------------------
@@ -283,10 +256,9 @@ test_that("equality and ordering helpers compare tbl_gpu rows by value", {
   skip_if_no_gpu()
   df <- data.frame(
     a = c(1, 1, NA, 2, 1, NA),
-    b = c("x", "x", NA, "y", "z", "q"),
-    stringsAsFactors = FALSE
+    b = c("x", "x", NA, "y", "z", "q")
   )
-  key <- data.frame(a = 1, b = "x", stringsAsFactors = FALSE)
+  key <- data.frame(a = 1, b = "x")
 
   f02_both(function(x) vctrs::vec_equal(x, tibble::tibble(a = 1, b = "x")), df)
   f02_both(function(x, k) vctrs::vec_equal(x, k), df, key)
@@ -309,8 +281,8 @@ test_that("coalesce() fills entirely missing tbl_gpu rows", {
   y <- data.frame(x = c(2, NA), y = c(TRUE, TRUE))
   f02_both(function(a, b) dplyr::coalesce(a, b), x, y)
 
-  x2 <- data.frame(p = c(NA, 2L, NA), q = c(NA, "b", "c"), stringsAsFactors = FALSE)
-  y2 <- data.frame(p = c(9L, 9L, 9L), q = c("z", "z", "z"), stringsAsFactors = FALSE)
+  x2 <- data.frame(p = c(NA, 2L, NA), q = c(NA, "b", "c"))
+  y2 <- data.frame(p = c(9L, 9L, 9L), q = c("z", "z", "z"))
   f02_both(function(a, b) dplyr::coalesce(a, b), x2, y2)
 })
 
@@ -338,8 +310,8 @@ test_that("if_else(), lag(), lead() and nth() take tbl_gpu values", {
   false <- data.frame(x = 3, y = 4)
   f02_both(function(t, f) dplyr::if_else(c(TRUE, FALSE, NA, TRUE), t, f), true, false)
 
-  df <- data.frame(a = 1:3, b = letters[1:3], stringsAsFactors = FALSE)
-  default <- data.frame(a = 0L, b = "", stringsAsFactors = FALSE)
+  df <- data.frame(a = 1:3, b = letters[1:3])
+  default <- data.frame(a = 0L, b = "")
   f02_both(function(x) dplyr::lag(x), df)
   f02_both(function(x) dplyr::lead(x, n = 2L), df)
   f02_both(function(x, d) dplyr::lag(x, n = 2L, default = d), df, default)
@@ -379,7 +351,7 @@ test_that("ranking helpers and with_order() accept a tbl_gpu", {
 })
 
 # ---------------------------------------------------------------------------
-# Round-1 review additions (B1, B2)
+# garbage collection in the middle of a call, and binds of lists
 
 # Force a full GC on entry to the tbl_gpu proxy and restore methods, so any
 # GPU table that is referenced only through row handles inside a vctrs C loop
@@ -418,15 +390,13 @@ test_that("multi-table combines survive garbage collection in the middle of a vc
 
   ints <- data.frame(x = 1:5)
   dbls <- data.frame(x = c(1.5, 2.5))
-  df <- f02_df()
-
   f02_both(function(a, b) vctrs::vec_c(a, b), ints, dbls)
   f02_both(function(a) vctrs::vec_c(a, NA, a), dbls)
   f02_both(function(b) vctrs::vec_c(tibble::tibble(x = c(7L, 8L)), b), ints)
-  f02_both(function(a) vctrs::vec_c(vctrs::vec_slice(a, 2:1), vctrs::vec_slice(a, 4)), df)
+  f02_both(function(a) vctrs::vec_c(vctrs::vec_slice(a, 2:1), vctrs::vec_slice(a, 4)), f02_df)
 
-  x <- data.frame(p = c(NA, 2, NA, 4), q = c(NA, "b", NA, "d"), stringsAsFactors = FALSE)
-  y <- data.frame(p = c(9, 9, 9, 9), q = c("z", "z", "z", "z"), stringsAsFactors = FALSE)
+  x <- data.frame(p = c(NA, 2, NA, 4), q = c(NA, "b", NA, "d"))
+  y <- data.frame(p = c(9, 9, 9, 9), q = c("z", "z", "z", "z"))
   f02_both(function(a, b) dplyr::coalesce(dplyr::filter(a, !is.na(p) | is.na(p)), b), x, y)
   f02_both(function(a) dplyr::lag(dplyr::mutate(a, r = p * 2)), x)
   f02_both(function(a) vctrs::vec_assign(dplyr::filter(a, !is.na(p) | is.na(p)), c(1, 3), NA), x)
@@ -442,8 +412,8 @@ test_that("the GC-pressure helper put the original vctrs methods back", {
 
 test_that("bind_rows() and bind_cols() handle tbl_gpu inputs passed in lists or after NULL", {
   skip_if_no_gpu()
-  d1 <- data.frame(x = 1:3, s = c("a", "b", "c"), stringsAsFactors = FALSE)
-  d2 <- data.frame(x = 4:6, s = c("d", "e", "f"), stringsAsFactors = FALSE)
+  d1 <- data.frame(x = 1:3, s = c("a", "b", "c"))
+  d2 <- data.frame(x = 4:6, s = c("d", "e", "f"))
   d3 <- data.frame(y = 7:9)
 
   f02_both(function(a, b) cuplyr::bind_rows(list(a, b)), d1, d2)

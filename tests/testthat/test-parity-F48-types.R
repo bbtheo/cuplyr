@@ -1,15 +1,9 @@
-# F48 acceptance tests: result types of median()/ntile()/cum*() and numeric
-# reducers given a STRING/BOOL8/INT32 argument (items 1, 2, 5, 7).
+# F48: result types of median()/ntile()/cum*() and numeric reducers given a
+# STRING/BOOL8/INT32 argument.
 
-# dplyr is imported, not attached, in the test environment: bind the dplyr
-# functions these pipelines call unqualified (file-local).
-for (fn in c("if_else", "case_when", "between", "lag", "lead", "ntile",
-             "cumall", "cumany", "cummean", "across")) {
-  assign(fn, getExportedValue("dplyr", fn))
-}
-rm(fn)
+use_dplyr("ntile", "cumall", "cumany", "cummean", "across")
 
-# --- item 1: median() of an integer/logical ---------------------------------
+# --- median() of an integer/logical -----------------------------------------
 
 test_that("median() of an integer is an integer when the middle is one value", {
   skip_if_no_gpu()
@@ -67,7 +61,7 @@ test_that("median() of an integer as a window keeps dplyr's type", {
   f48_check(df, function(d) mutate(d, m = i - median(i)))
 })
 
-# --- item 7: ntile() is an integer -------------------------------------------
+# --- ntile() is an integer --------------------------------------------------
 
 test_that("ntile() returns an integer column", {
   skip_if_no_gpu()
@@ -80,7 +74,7 @@ test_that("ntile() returns an integer column", {
   f48_check(df[0, ], function(d) mutate(d, n = ntile(x, 2)))
 })
 
-# --- item 2: cumulative functions on STRING and BOOL8 -----------------------
+# --- cumulative functions on STRING and BOOL8 -------------------------------
 
 test_that("cummax()/cummin() of a string coerce to numeric like dplyr", {
   skip_if_no_gpu()
@@ -108,7 +102,7 @@ test_that("cumall()/cumany() of a non-logical match dplyr", {
   f48_check(df, function(d) mutate(d, a = cumall(s), b = cumany(s)))
 })
 
-# --- item 5: numeric reducers given a STRING --------------------------------
+# --- numeric reducers given a STRING ----------------------------------------
 
 test_that("mean()/sd()/var() of a string give NA with dplyr's warning", {
   skip_if_no_gpu()
@@ -161,7 +155,7 @@ test_that("across() routes a string column's mean() like the plain verb", {
                   "argument is not numeric or logical")
 })
 
-# --- native coverage of numeric columns must not shrink ----------------------
+# --- native coverage of numeric columns must not shrink ---------------------
 
 test_that("numeric reducers and windows stay native", {
   skip_if_no_gpu()

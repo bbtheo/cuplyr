@@ -5,34 +5,25 @@
 # operations they are about give dplyr's result on a native tbl_gpu, eager and
 # lazy, so the exclusions hide no cuplyr gap.
 
-p66_y_like <- function(d, y) {
-  if (inherits(d, "tbl_gpu")) tbl_gpu(y, lazy = identical(d$exec_mode, "lazy")) else y
-}
-
-p66_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
 # ---------------------------------------------------------------------------
 # compute_by(): `.by` group data, in order of appearance
 
 test_that("`.by` groups in order of first appearance, one and two keys", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = c(1, 1, 2, 2, 1), v = 1:5)
-  p66_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(v), .by = x))
-  p66_both(df, function(d) dplyr::mutate(d, n = dplyr::n(), .by = x))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(v), .by = x))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, n = dplyr::n(), .by = x))
 
   df2 <- tibble::tibble(x = c(5, 4, 5, 5), y = c(2, 3, 1, 2))
-  p66_both(df2, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(x, y)))
-  p66_both(df2, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c()))
+  expect_dplyr_both(df2, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(x, y)))
+  expect_dplyr_both(df2, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c()))
 })
 
 test_that("`.by` on zero rows and with NA keys", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = c(NA, 1, NA, 2), v = 1:4)
-  p66_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = x))
-  p66_both(df[0, ], function(d) dplyr::summarise(d, n = dplyr::n(), .by = x))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = x))
+  expect_dplyr_both(df[0, ], function(d) dplyr::summarise(d, n = dplyr::n(), .by = x))
 })
 
 test_that("group_data() of ungrouped, grouped and rowwise tables is dplyr's", {
@@ -70,10 +61,10 @@ test_that("NA keys match under ==, >= and <= and not under > or <", {
   y <- tibble::tibble(b = c(NA_real_, 2))
   for (cond in c("==", ">=", "<=", ">", "<")) {
     by <- eval(parse(text = sprintf("dplyr::join_by(a %s b)", cond)))
-    p <- function(d) dplyr::inner_join(d, p66_y_like(d, y), by = by, relationship = "many-to-many")
-    p66_both(x, p)
-    p <- function(d) dplyr::left_join(d, p66_y_like(d, y), by = by, relationship = "many-to-many")
-    p66_both(x, p)
+    p <- function(d) dplyr::inner_join(d, upload_like(d, y), by = by, relationship = "many-to-many")
+    expect_dplyr_both(x, p)
+    p <- function(d) dplyr::left_join(d, upload_like(d, y), by = by, relationship = "many-to-many")
+    expect_dplyr_both(x, p)
   }
 })
 
@@ -83,8 +74,8 @@ test_that("an equality key plus an inequality key with NA", {
   y <- tibble::tibble(x = c(1, 1), y = c(3, NA))
   for (by in list(dplyr::join_by(x == x, y <= y), dplyr::join_by(x == x, y < y),
                   dplyr::join_by(x == x, y >= y))) {
-    p <- function(d) dplyr::inner_join(d, p66_y_like(d, y), by = by)
-    p66_both(x, p)
+    p <- function(d) dplyr::inner_join(d, upload_like(d, y), by = by)
+    expect_dplyr_both(x, p)
   }
 })
 
@@ -94,8 +85,8 @@ test_that("na_matches = 'never' drops NA matches under every condition", {
   y <- tibble::tibble(b = c(NA, 1))
   for (cond in c("==", ">=", "<=")) {
     by <- eval(parse(text = sprintf("dplyr::join_by(a %s b)", cond)))
-    p <- function(d) dplyr::inner_join(d, p66_y_like(d, y), by = by, na_matches = "never")
-    p66_both(x, p)
+    p <- function(d) dplyr::inner_join(d, upload_like(d, y), by = by, na_matches = "never")
+    expect_dplyr_both(x, p)
   }
 })
 
@@ -108,10 +99,10 @@ test_that("full_join() with overlaps() matches dplyr for every `bounds`", {
   df2 <- tibble::tibble(y_lower = 2, y_upper = 4)
   for (b in c("[]", "[)", "(]", "()")) {
     by <- eval(bquote(dplyr::join_by(overlaps(x_lower, x_upper, y_lower, y_upper, bounds = .(b)))))
-    p <- function(d) dplyr::full_join(d, p66_y_like(d, df2), by = by)
-    p66_both(df1, p)
-    p <- function(d) dplyr::inner_join(d, p66_y_like(d, df2), by = by)
-    p66_both(df1, p)
+    p <- function(d) dplyr::full_join(d, upload_like(d, df2), by = by)
+    expect_dplyr_both(df1, p)
+    p <- function(d) dplyr::inner_join(d, upload_like(d, df2), by = by)
+    expect_dplyr_both(df1, p)
   }
 })
 
@@ -120,8 +111,8 @@ test_that("overlaps() with an NA bound and with zero rows", {
   df1 <- tibble::tibble(x_lower = c(1, NA, 3), x_upper = c(2, 3, NA))
   df2 <- tibble::tibble(y_lower = c(2, NA), y_upper = c(4, 5))
   by <- dplyr::join_by(overlaps(x_lower, x_upper, y_lower, y_upper))
-  p66_both(df1, function(d) dplyr::left_join(d, p66_y_like(d, df2), by = by))
-  p66_both(df1[0, ], function(d) dplyr::full_join(d, p66_y_like(d, df2), by = by))
+  expect_dplyr_both(df1, function(d) dplyr::left_join(d, upload_like(d, df2), by = by))
+  expect_dplyr_both(df1[0, ], function(d) dplyr::full_join(d, upload_like(d, df2), by = by))
 })
 
 # ---------------------------------------------------------------------------
@@ -132,9 +123,13 @@ test_that("recode_values() with NA in the lookup table matches dplyr", {
   df <- tibble::tibble(x = c("a", "b", "a", NA, "c"))
   from <- c("a", "b", "c", NA)
   to <- c("A", "B", "C", NA)
-  p66_both(df, function(d) dplyr::mutate(d, y = dplyr::recode_values(x, from = from, to = to, unmatched = "error")))
-  p66_both(df, function(d) dplyr::mutate(d, y = dplyr::recode_values(x, from = from, to = to)))
-  p66_both(df[0, ], function(d) dplyr::mutate(d, y = dplyr::recode_values(x, from = from, to = to, unmatched = "error")))
+  expect_dplyr_both(df, function(d) {
+    dplyr::mutate(d, y = dplyr::recode_values(x, from = from, to = to, unmatched = "error"))
+  })
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, y = dplyr::recode_values(x, from = from, to = to)))
+  expect_dplyr_both(df[0, ], function(d) {
+    dplyr::mutate(d, y = dplyr::recode_values(x, from = from, to = to, unmatched = "error"))
+  })
 })
 
 test_that("recode_values(unmatched = 'error') errors on an NA it doesn't handle", {
@@ -150,7 +145,7 @@ test_that("a lookup table on the GPU grows by a row with bind_rows()", {
   skip_if_no_gpu()
   table <- tibble::tribble(~from, ~to, "a", "A", "b", "B")
   extra <- tibble::tibble(from = NA_character_, to = NA_character_)
-  p66_both(table, function(d) dplyr::bind_rows(d, extra))
+  expect_dplyr_both(table, function(d) dplyr::bind_rows(d, extra))
 })
 
 # ---------------------------------------------------------------------------
