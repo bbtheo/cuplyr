@@ -48,7 +48,7 @@ fallback_expr_cases <- list(
 for (nm in names(fallback_expr_cases)) {
   test_that(nm, {
     skip_if_no_gpu()
-    expect_dplyr_fallback(fallback_expr_cases[[nm]][[1]], fallback_expr_cases[[nm]][[2]])
+    expect_dplyr_on_cpu(fallback_expr_cases[[nm]][[1]], fallback_expr_cases[[nm]][[2]])
   })
 }
 
@@ -63,8 +63,8 @@ test_that("filter()'s CPU fallback restores grouping metadata", {
   expect_equal(result$groups, "g")
 })
 
-# rep(TRUE, n) names no column, so filter() evaluates the mask itself
-# (dot_references_schema_col()), with the same notice
+# rep(TRUE, n) names no column, so filter() evaluates the mask itself, with the
+# same notice
 test_that("filter() with a constant/env-vector shape (rep(TRUE, n)) keeps every row", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "warn")

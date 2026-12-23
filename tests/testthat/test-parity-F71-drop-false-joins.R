@@ -46,7 +46,7 @@ f71_check_groups <- function(..., df = f71_df, lazies = c(FALSE, TRUE), check_dr
   for (pipeline in list(...)) {
     expected <- pipeline(tibble::as_tibble(df))
     for (lazy in lazies) {
-      label <- paste(paste(deparse(body(pipeline)), collapse = " "), if (lazy) "(lazy)" else "(eager)")
+      label <- paste(pipeline_text(pipeline), if (lazy) "(lazy)" else "(eager)")
       got <- pipeline(tbl_gpu(df, lazy = lazy))
       expect_true(is_tbl_gpu(got), info = label)
       expect_identical(group_vars(got), group_vars(expected), info = label)
@@ -369,15 +369,16 @@ test_that("an emptied NA factor group survives (factor keys with NA need the key
 
 # `pipeline` gives dplyr's result, with no CPU fallback
 f71_check_native <- function(pipeline, df, lazies = c(FALSE, TRUE)) {
-  if (FALSE %in% lazies) expect_same_as_dplyr(df, pipeline)
-  if (TRUE %in% lazies) expect_same_as_dplyr_lazy(df, pipeline)
+  info <- pipeline_text(pipeline)
+  if (FALSE %in% lazies) expect_same_as_dplyr(df, pipeline, info = info)
+  if (TRUE %in% lazies) expect_same_as_dplyr_lazy(df, pipeline, info = info)
   for (lazy in lazies) {
     fell <- FALSE
     withCallingHandlers(
       collect(pipeline(tbl_gpu(df, lazy = lazy))),
       cuplyr_cpu_fallback = function(cnd) fell <<- TRUE
     )
-    expect_false(fell, info = paste("lazy", lazy))
+    expect_false(fell, info = sprintf("lazy = %s: %s", lazy, info))
   }
 }
 

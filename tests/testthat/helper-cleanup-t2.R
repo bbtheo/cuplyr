@@ -6,10 +6,15 @@ use_dplyr <- function(..., .env = parent.frame()) {
   for (fn in c(...)) assign(fn, getExportedValue("dplyr", fn), envir = .env)
 }
 
+# The code of a function, for the `info` of a check in a loop over functions.
+pipeline_text <- function(f) {
+  substr(paste(trimws(deparse(body(f))), collapse = " "), 1L, 200L)
+}
+
 # `pipeline` eager and lazy against dplyr. Returns the eager pair of tables.
-expect_dplyr_both <- function(df, pipeline, ...) {
-  res <- expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
+expect_dplyr_both <- function(df, pipeline, ..., info = pipeline_text(pipeline)) {
+  res <- expect_same_as_dplyr(df, pipeline, ..., info = info)
+  expect_same_as_dplyr_lazy(df, pipeline, ..., info = info)
   invisible(res)
 }
 
@@ -43,7 +48,7 @@ upload_like <- function(d, other) {
 
 # `pipeline` falls back to the CPU, with the notice, and gives dplyr's result,
 # eager and lazy.
-expect_dplyr_fallback <- function(df, pipeline) {
+expect_dplyr_on_cpu <- function(df, pipeline) {
   withr::local_options(cuplyr.fallback = "warn")
   want <- oracle_normalize(suppressWarnings(pipeline(df)))
   for (lazy in c(FALSE, TRUE)) {
@@ -52,7 +57,7 @@ expect_dplyr_fallback <- function(df, pipeline) {
       got <- collect(pipeline(tbl_gpu(df, lazy = lazy))),
       "fell back to CPU evaluation"
     ))
-    expect_equal(oracle_normalize(got), want, info = sprintf("lazy = %s", lazy))
+    expect_equal(oracle_normalize(got), want, info = sprintf("lazy = %s: %s", lazy, pipeline_text(pipeline)))
   }
 }
 
@@ -65,16 +70,17 @@ expect_dplyr_error <- function(df, pipeline, full = FALSE) {
     e
   }
   want <- tryCatch(pipeline(df), error = identity)
-  expect_s3_class(want, "error")
+  expect_true(inherits(want, "error"), info = paste("dplyr errors:", pipeline_text(pipeline)))
   for (lazy in c(FALSE, TRUE)) {
+    label <- sprintf("lazy = %s: %s", lazy, pipeline_text(pipeline))
     got <- tryCatch(collect(pipeline(tbl_gpu(df, lazy = lazy))), error = identity)
-    expect_s3_class(got, "error")
+    expect_true(inherits(got, "error"), info = label)
     if (!inherits(got, "error")) next
-    mode <- sprintf("lazy = %s: %s", lazy, conditionMessage(got))
-    expect_identical(class(got), class(want), info = mode)
-    expect_identical(class(root(got)), class(root(want)), info = mode)
-    expect_identical(conditionMessage(root(got)), conditionMessage(root(want)), info = mode)
-    if (full) expect_identical(conditionMessage(got), conditionMessage(want), info = mode)
+    label <- paste(label, "/", conditionMessage(got))
+    expect_identical(class(got), class(want), info = label)
+    expect_identical(class(root(got)), class(root(want)), info = label)
+    expect_identical(conditionMessage(root(got)), conditionMessage(root(want)), info = label)
+    if (full) expect_identical(conditionMessage(got), conditionMessage(want), info = label)
   }
 }
 
@@ -111,10 +117,9 @@ expect_same_call_count <- function(df, verb, fns = function(tick) list(tick)) {
   }
   for (expect_same in list(expect_same_as_dplyr, expect_same_as_dplyr_lazy)) {
     counts <- integer()
-    expect_same(df, pipeline)
+    expect_same(df, pipeline, info = pipeline_text(verb))
     expect_length(counts, 2L)
-    expect_identical(counts[[2]], counts[[1]],
-                     info = sprintf("calls: dplyr %d, GPU %d", counts[[1]], counts[[2]]))
+    expect_identical(counts[[2]], counts[[1]], info = paste("calls:", pipeline_text(verb)))
   }
 }
 
@@ -130,8 +135,9 @@ expect_same_rng_use <- function(df, verb, seeds = 75) {
     }
     for (expect_same in list(expect_same_as_dplyr, expect_same_as_dplyr_lazy)) {
       after <- numeric()
-      expect_same(df, pipeline)
-      expect_identical(after[[2]], after[[1]], info = sprintf("seed %d", seed))
+      label <- sprintf("seed %d: %s", seed, pipeline_text(verb))
+      expect_same(df, pipeline, info = label)
+      expect_identical(after[[2]], after[[1]], info = label)
     }
   }
 }
@@ -199,7 +205,7 @@ f88_expect_blamed <- function(f, expr, reason, not = NULL, df = f88_xyg, verb = 
                               modes = c(FALSE, TRUE)) {
   want <- withr::with_seed(1, suppressWarnings(f(df)))
   for (lazy in modes) {
-    info <- paste(paste(deparse(body(f)), collapse = " "), if (lazy) "(lazy)" else "(eager)")
+    info <- paste(pipeline_text(f), if (lazy) "(lazy)" else "(eager)")
     got <- withr::with_seed(1, run_notices(f, df, lazy))
     expect_equal(f88_flat(got$value), f88_flat(want), info = info)
     expect_identical(length(got$cpu), 1L, info = info)
@@ -219,7 +225,7 @@ f88_no_qnorm <- "`qnorm()` has no GPU implementation."
 # `f` gives dplyr's value with no CPU fallback
 f88_expect_native <- function(f, df = f88_xyg, modes = c(FALSE, TRUE)) {
   for (lazy in modes) {
-    info <- paste(paste(deparse(body(f)), collapse = " "), if (lazy) "(lazy)" else "(eager)")
+    info <- paste(pipeline_text(f), if (lazy) "(lazy)" else "(eager)")
     got <- run_notices(f, df, lazy)
     expect_identical(length(got$cpu), 0L, info = info)
     expect_equal(f88_flat(got$value), f88_flat(f(df)), info = info)

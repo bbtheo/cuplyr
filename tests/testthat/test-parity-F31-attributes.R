@@ -29,22 +29,22 @@ f31_cols <- function(x) lapply(dplyr::ungroup(x), identity)
 
 # A tbl_gpu against the data frame dplyr gives: attributes on the tbl_gpu, then
 # class, attributes and data of the collected result, which is returned.
-f31_expect_meta <- function(got, want) {
-  expect_s3_class(got, "tbl_gpu")
-  expect_identical(f31_attrs(got), f31_attrs(want))
+f31_expect_meta <- function(got, want, info = NULL) {
+  expect_true(is_tbl_gpu(got), info = info)
+  expect_identical(f31_attrs(got), f31_attrs(want), info = info)
   out <- collect(got)
-  expect_identical(class(out), class(want))
-  expect_identical(f31_attrs(out), f31_attrs(want))
-  expect_identical(dplyr::group_vars(out), dplyr::group_vars(want))
-  expect_equal(f31_cols(out), f31_cols(want))
+  expect_identical(class(out), class(want), info = info)
+  expect_identical(f31_attrs(out), f31_attrs(want), info = info)
+  expect_identical(dplyr::group_vars(out), dplyr::group_vars(want), info = info)
+  expect_equal(f31_cols(out), f31_cols(want), info = info)
   invisible(out)
 }
 
 # `pipeline` on `df` with dplyr and on the GPU, eager and lazy.
-expect_meta_like_dplyr <- function(df, pipeline) {
+expect_meta_like_dplyr <- function(df, pipeline, info = pipeline_text(pipeline)) {
   want <- pipeline(df)
   for (lazy in c(FALSE, TRUE)) {
-    out <- f31_expect_meta(pipeline(tbl_gpu(df, lazy = lazy)), want)
+    out <- f31_expect_meta(pipeline(tbl_gpu(df, lazy = lazy)), want, sprintf("lazy = %s: %s", lazy, info))
   }
   invisible(out)
 }
@@ -177,9 +177,9 @@ test_that("mutating and filtering joins keep x's attributes and class", {
   )
   for (j in joins) {
     # x is a data.frame with attributes
-    expect_meta_like_dplyr(f31_df, function(d) j(d, upload_like(d, f31_y)))
+    expect_meta_like_dplyr(f31_df, function(d) j(d, upload_like(d, f31_y)), pipeline_text(j))
     # x is the data.frame y, the right side a tibble: y's attributes and class win
-    expect_meta_like_dplyr(f31_y, function(d) j(d, upload_like(d, f31_tbl)))
+    expect_meta_like_dplyr(f31_y, function(d) j(d, upload_like(d, f31_tbl)), pipeline_text(j))
   }
   # grouped x: dplyr drops the attributes
   expect_meta_like_dplyr(f31_df, function(d) {

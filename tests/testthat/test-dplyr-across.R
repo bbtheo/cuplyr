@@ -162,13 +162,13 @@ across_fallback_cases <- list(
 for (nm in names(across_fallback_cases)) {
   test_that(paste(nm, "falls back with correct results"), {
     skip_if_no_gpu()
-    expect_dplyr_fallback(across_gxy, across_fallback_cases[[nm]])
+    expect_dplyr_on_cpu(across_gxy, across_fallback_cases[[nm]])
   })
 }
 
 test_that("across(.unpack = TRUE) falls back rather than erroring or silently ignoring it", {
   skip_if_no_gpu()
-  expect_dplyr_fallback(tibble::tibble(x = c(1, 2), y = c(3, 4)), function(d) {
+  expect_dplyr_on_cpu(tibble::tibble(x = c(1, 2), y = c(3, 4)), function(d) {
     dplyr::mutate(d, dplyr::across(c(x, y), ~ list(lo = min(.x), hi = max(.x)), .unpack = TRUE))
   })
 })

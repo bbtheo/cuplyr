@@ -93,6 +93,6 @@ test_that("the collation is read when the verb runs", {
   skip_if_not(f48_collate_ok("en_US.UTF-8") && f48_collate_ok("C"), "collations not available")
   pipe <- function(d) summarise(d, m = min(s, na.rm = TRUE))
   for (collation in c("C", "en_US.UTF-8")) {
-    withr::with_collate(collation, expect_same_as_dplyr(f48_coll_df, pipe))
+    withr::with_collate(collation, expect_same_as_dplyr(f48_coll_df, pipe, info = collation))
   }
 })

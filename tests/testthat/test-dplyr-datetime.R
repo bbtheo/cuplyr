@@ -9,8 +9,9 @@ test_dplyr_both("filter() with a Date column vs. an as.Date() literal matches dp
 test_that("filter() with every comparison operator against a Date literal matches dplyr", {
   skip_if_no_gpu()
   df <- data.frame(d = as.Date(c("2010-01-01", "2010-01-05", "2010-01-10", NA)))
-  for (op in list(`<`, `<=`, `>`, `>=`, `==`, `!=`)) {
-    expect_dplyr_both(df, function(tbl) dplyr::filter(tbl, op(d, as.Date("2010-01-05"))))
+  for (name in c("<", "<=", ">", ">=", "==", "!=")) {
+    op <- get(name)
+    expect_dplyr_both(df, function(tbl) dplyr::filter(tbl, op(d, as.Date("2010-01-05"))), info = name)
   }
 })
 
@@ -55,8 +56,8 @@ test_dplyr_both("filter() POSIXct column vs. logical literal matches dplyr (CPU 
 # dplyr compares the raw numbers, with an "Incompatible methods" warning
 test_that("filter() Date column vs. a POSIXct literal, with and without tz=, matches dplyr (CPU route)", {
   skip_if_no_gpu()
-  expect_dplyr_fallback(dates_df, function(tbl) dplyr::filter(tbl, d < as.POSIXct("2010-01-05")))
-  expect_dplyr_fallback(dates_df, function(tbl) {
+  expect_dplyr_on_cpu(dates_df, function(tbl) dplyr::filter(tbl, d < as.POSIXct("2010-01-05")))
+  expect_dplyr_on_cpu(dates_df, function(tbl) {
     dplyr::filter(tbl, d < as.POSIXct("2020-01-02 00:00:00", tz = "UTC"))
   })
 })
@@ -86,7 +87,7 @@ test_dplyr_both("as.Date() on an already-Date column matches dplyr",
 
 test_that("as.Date() on a STRING column falls back to CPU", {
   skip_if_no_gpu()
-  expect_dplyr_fallback(tibble::tibble(s = c("2020-01-01", "2020-06-15")),
+  expect_dplyr_on_cpu(tibble::tibble(s = c("2020-01-01", "2020-06-15")),
                         function(tbl) dplyr::mutate(tbl, d = as.Date(s)))
 })
 
@@ -140,18 +141,18 @@ test_that("accessor calls with no GPU form fall back to CPU and match dplyr", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
   df <- tibble::tibble(d = as.Date(c("2024-01-15", "2024-06-15")), s = c("2024-01-01", "2024-06-15"))
-  expect_dplyr_fallback(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d, week_start = 1)))
-  expect_dplyr_fallback(df, function(tbl) dplyr::mutate(tbl, m = lubridate::month(d, label = TRUE)))
-  expect_dplyr_fallback(df, function(tbl) dplyr::mutate(tbl, q = lubridate::quarter(d, with_year = TRUE)))
+  expect_dplyr_on_cpu(df, function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d, week_start = 1)))
+  expect_dplyr_on_cpu(df, function(tbl) dplyr::mutate(tbl, m = lubridate::month(d, label = TRUE)))
+  expect_dplyr_on_cpu(df, function(tbl) dplyr::mutate(tbl, q = lubridate::quarter(d, with_year = TRUE)))
   # a STRING column
-  expect_dplyr_fallback(df, function(tbl) dplyr::mutate(tbl, y = lubridate::year(s)))
+  expect_dplyr_on_cpu(df, function(tbl) dplyr::mutate(tbl, y = lubridate::year(s)))
 })
 
 test_that("wday() falls back when the global lubridate.week.start option is non-default", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
   withr::local_options(lubridate.week.start = 1)
-  expect_dplyr_fallback(tibble::tibble(d = as.Date("2024-01-01") + 0:2),
+  expect_dplyr_on_cpu(tibble::tibble(d = as.Date("2024-01-01") + 0:2),
                         function(tbl) dplyr::mutate(tbl, w = lubridate::wday(d)))
 })
 

@@ -14,8 +14,8 @@ p70j_dates <- tibble::tibble(k = as.Date(c("2020-01-01", NA)), b = 1:2)
 p70j_ny <- tibble::tibble(k = as.POSIXct(c("2020-01-01 10:00", NA), tz = "America/New_York"), b = 1:2)
 p70j_fct <- tibble::tibble(k = factor(c("u", NA), levels = c("v", "u")), b = 1:2)
 
-p70j_same <- function(x, y, join, by = "k", ...) {
-  expect_dplyr_both(x, function(d) join(d, upload_like(d, y), by = by, ...))
+p70j_same <- function(x, y, join, by = "k", ..., info = NULL) {
+  expect_dplyr_both(x, function(d) join(d, upload_like(d, y), by = by, ...), info = info)
 }
 
 # `join` raises at the verb call, not at collect(), eager and lazy.
@@ -38,9 +38,10 @@ p70j_cast_error <- function(x, y, join, regexp = "Can't convert", by = "k", ...)
 
 test_that("an all-NA key joins a character key in every join type, on either side", {
   skip_if_no_gpu()
-  for (join in list(left_join, right_join, full_join, inner_join, semi_join, anti_join)) {
-    p70j_same(p70j_na, p70j_chr, join)
-    p70j_same(p70j_chr, p70j_na, join)
+  for (name in c("left_join", "right_join", "full_join", "inner_join", "semi_join", "anti_join")) {
+    join <- getExportedValue("dplyr", name)
+    p70j_same(p70j_na, p70j_chr, join, info = name)
+    p70j_same(p70j_chr, p70j_na, join, info = paste(name, "with the all-NA key in y"))
   }
   # several all-NA rows
   p70j_same(p70j_na2, p70j_chr, inner_join)

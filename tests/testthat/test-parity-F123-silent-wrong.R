@@ -36,7 +36,7 @@ f123_same_values <- function(df, p, exact = FALSE) {
   for (lazy in c(FALSE, TRUE)) {
     got <- dplyr::collect(p(tbl_gpu(df, lazy = lazy)))
     for (nm in names(want)[vapply(want, is.numeric, NA)]) {
-      info <- sprintf("%s, lazy = %s", nm, lazy)
+      info <- sprintf("%s, lazy = %s: %s", nm, lazy, pipeline_text(p))
       expect_identical(is.nan(got[[nm]]), is.nan(want[[nm]]), info = info)
       same(got[[nm]], want[[nm]], info = info)
       same(1 / got[[nm]], 1 / want[[nm]], info = info)
@@ -49,10 +49,11 @@ f123_same_error <- function(df, p) {
   oracle <- tryCatch(p(df), error = identity)
   expect_s3_class(oracle, "error")
   for (lazy in c(FALSE, TRUE)) {
+    info <- sprintf("lazy = %s: %s", lazy, pipeline_text(p))
     gpu <- tryCatch(dplyr::collect(p(tbl_gpu(df, lazy = lazy))), error = identity)
-    expect_s3_class(gpu, "error")
-    expect_identical(class(gpu), class(oracle))
-    expect_identical(conditionMessage(gpu$parent), conditionMessage(oracle$parent))
+    expect_true(inherits(gpu, "error"), info = info)
+    expect_identical(class(gpu), class(oracle), info = info)
+    expect_identical(conditionMessage(gpu$parent), conditionMessage(oracle$parent), info = info)
   }
 }
 

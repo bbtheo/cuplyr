@@ -159,7 +159,7 @@ test_that("data.table::froll*() with a non-default argument falls back and works
   df <- data.frame(x = c(1, 2, 3, 4, 5))
   for (args in list(list(align = "left"), list(align = "center"), list(fill = 0),
                     list(give.names = TRUE))) {
-    expect_dplyr_fallback(df, function(d) {
+    expect_dplyr_on_cpu(df, function(d) {
       dplyr::mutate(d, y = data.table::frollmean(x, 3, !!!args))
     })
   }

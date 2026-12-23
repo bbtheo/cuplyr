@@ -74,7 +74,7 @@ p13_same_error <- function(pipeline, df = p13_df, gpu_opts = list(), no_fn = FAL
     expect_no_match(conditionMessage(cpu), "could not find function", info = "dplyr's own error")
   }
   for (lazy in c(FALSE, TRUE)) {
-    mode <- if (lazy) "lazy" else "eager"
+    mode <- paste(if (lazy) "lazy" else "eager", pipeline_text(pipeline))
     gpu <- withr::with_options(gpu_opts, p13_signals(tbl_gpu(df, lazy = lazy), pipeline)$error)
     expect_true(inherits(gpu, "error"), info = sprintf("GPU side errors (%s)", mode))
     if (!inherits(gpu, "error")) next
@@ -96,7 +96,7 @@ p13_same_native_error <- function(pipeline, ...) {
   p13_same_error(pipeline, gpu_opts = p13_strict, ...)
   for (lazy in c(FALSE, TRUE)) {
     expect_identical(p13_signals(tbl_gpu(p13_df, lazy = lazy), pipeline)$fallbacks, 0L,
-                     info = if (lazy) "lazy" else "eager")
+                     info = paste(if (lazy) "lazy" else "eager", pipeline_text(pipeline)))
   }
 }
 
@@ -373,9 +373,10 @@ test_that("a missing function argument in a dot is reported as dplyr does", {
   f_arr <- function(d, w) arrange(d, x + w)
   f_flt <- function(d, w) filter(d, x > w)
   f_mut <- function(d, w) mutate(d, z = x + w)
-  for (f in list(f_sum, f_arr, f_flt, f_mut)) {
-    p13_same_error(function(d) f(d))
-  }
+  p13_same_error(function(d) f_sum(d))
+  p13_same_error(function(d) f_arr(d))
+  p13_same_error(function(d) f_flt(d))
+  p13_same_error(function(d) f_mut(d))
   # (summarise and arrange decide natively, so strict mode gives the same error)
   p13_same_error(function(d) f_sum(d), gpu_opts = p13_strict)
 })
