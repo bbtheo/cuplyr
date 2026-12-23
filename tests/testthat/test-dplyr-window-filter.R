@@ -100,7 +100,7 @@ test_that("a window spec gpu_window() can't lower falls back to CPU evaluation w
   bogus_win <- function(x) x
   registry <- ir_call_registry
   registry[["bogus_win"]] <- list(
-    arity = 1L, parse = NULL, type = type_arg1, lower = NULL,
+    arity = 1L, parse = NULL, type = type_arg1,
     window = list(kind = "unsupported_kind_for_test")
   )
   testthat::local_mocked_bindings(ir_call_registry = registry, .package = "cuplyr")

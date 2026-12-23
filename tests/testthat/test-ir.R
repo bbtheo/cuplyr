@@ -329,15 +329,13 @@ test_that("window-class registry entries have a window of the right kind and no 
     for (op in kinds[[kind]]) {
       entry <- ir_call_registry[[op]]
       expect_equal(entry$window$kind, kind, info = op)
-      expect_null(entry$lower, info = op)
     }
   }
-  # the desugar-only ones have neither
+  # the desugar-only ones have no window
   for (op in c("cummean", "cumall", "cumany", "consecutive_id")) {
     entry <- ir_call_registry[[op]]
     expect_false(is.null(entry), info = op)
     expect_null(entry$window, info = op)
-    expect_null(entry$lower, info = op)
   }
   # ntile() is dispatched from ir_parse_expr(), without the registry
   expect_null(ir_call_registry[["ntile"]])
