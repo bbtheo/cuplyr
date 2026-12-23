@@ -80,8 +80,6 @@ rsync -a --delete \
   --exclude '.pixi' \
   --exclude '.claude' \
   --exclude 'docs' \
-  --exclude 'benchmark' \
-  --exclude 'benchmark_data' \
   --exclude 'scratchpad' \
   --exclude '/inst/binding/cuplyr.so' \
   --exclude '/inst/binding/src/*.o' \
