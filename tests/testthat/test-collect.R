@@ -57,10 +57,10 @@ test_that("collect() and gpu_head() keep the NAs of INT64 and FLOAT32 columns", 
 
 test_that("collect() after a chain of verbs matches dplyr in eager and lazy modes", {
   skip_if_no_gpu()
-  oracle_both(mtcars, function(d) {
+  expect_dplyr_both(mtcars, function(d) {
     d |> dplyr::filter(mpg > 20) |> dplyr::mutate(kpl = mpg * 0.425) |> dplyr::select(mpg, kpl, hp)
   })
-  oracle_both(mtcars, function(d) {
+  expect_dplyr_both(mtcars, function(d) {
     d |> dplyr::filter(mpg > 15) |> dplyr::select(mpg, cyl, hp) |> dplyr::mutate(hp_per_cyl = hp / cyl)
   })
 })

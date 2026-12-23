@@ -21,7 +21,7 @@
 #   checkout's pixi.toml and its default environment.
 #
 # Only the diagnostics test needs a GPU. The configure tests run configure
-# against fake prefixes in a scratch copy (run_binding_configure(), helper-cleanup-t1.R).
+# against fake prefixes in a scratch copy (run_binding_configure(), helper-configure.R).
 
 p94_file <- function(...) {
   file.path(normalizePath(testthat::test_path("..", ".."), mustWork = FALSE), ...)

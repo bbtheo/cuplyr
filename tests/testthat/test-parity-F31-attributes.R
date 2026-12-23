@@ -177,13 +177,13 @@ test_that("mutating and filtering joins keep x's attributes and class", {
   )
   for (j in joins) {
     # x is a data.frame with attributes
-    expect_meta_like_dplyr(f31_df, function(d) j(d, upload_like(d, f31_y)), pipeline_text(j))
+    expect_meta_like_dplyr(f31_df, function(d) j(d, table_like(d, f31_y)), pipeline_text(j))
     # x is the data.frame y, the right side a tibble: y's attributes and class win
-    expect_meta_like_dplyr(f31_y, function(d) j(d, upload_like(d, f31_tbl)), pipeline_text(j))
+    expect_meta_like_dplyr(f31_y, function(d) j(d, table_like(d, f31_tbl)), pipeline_text(j))
   }
   # grouped x: dplyr drops the attributes
   expect_meta_like_dplyr(f31_df, function(d) {
-    dplyr::left_join(dplyr::group_by(d, g), upload_like(d, f31_y), by = "g")
+    dplyr::left_join(dplyr::group_by(d, g), table_like(d, f31_y), by = "g")
   })
 })
 
@@ -226,7 +226,7 @@ test_that("compute(), as_lazy() and as_eager() keep attributes and class", {
 
 test_that("CPU fallback verbs keep attributes and class as dplyr does", {
   skip_if_no_gpu()
-  expect_meta_like_dplyr(f31_df, function(d) dplyr::rows_append(d, upload_like(d, data.frame(g = 9, x = 9))))
+  expect_meta_like_dplyr(f31_df, function(d) dplyr::rows_append(d, table_like(d, data.frame(g = 9, x = 9))))
 })
 
 test_that("zero-row inputs keep attributes and class", {

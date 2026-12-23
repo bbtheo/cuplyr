@@ -10,7 +10,7 @@
 #
 # The binding state, the driver query and the system toolkit directories are
 # mocked; prefixes and toolkits are fake directories in temporary directories
-# (helper-cleanup-t1.R). Nothing is loaded, built, installed or downloaded, and no
+# (helper-configure.R). Nothing is loaded, built, installed or downloaded, and no
 # GPU is needed.
 
 # A binding state as cuplyr_backend_state() returns it.
@@ -22,7 +22,6 @@ p334d_state <- function(loaded, source = NA_character_, path = NA_character_,
   }
 }
 
-p334d_toolkit <- fake_toolkit
 
 # No binding installed, a working driver, no CUDA_HOME, CONDA_PREFIX or
 # CUDF_HOME, no pixi environment, no libcudf loaded, and system toolkit
@@ -62,7 +61,7 @@ test_that("check_deps(source = TRUE) with CUDA_HOME and no CONDA_PREFIX fails a 
   e <- p334d_local_env()
   # a conda-layout toolkit: nvcc, but cuda.h under targets/ where configure
   # does not look for it in CUDA_HOME
-  home <- p334d_toolkit(file.path(e$base, "conda-cuda"), layout = "conda")
+  home <- fake_toolkit(file.path(e$base, "conda-cuda"), layout = "conda")
   withr::local_envvar(CUDA_HOME = home)
 
   res <- p334d_run(source = TRUE)$res
@@ -75,7 +74,7 @@ test_that("check_deps(source = TRUE) with CUDA_HOME and no CONDA_PREFIX fails a 
 
 test_that("check_deps(source = TRUE) with a complete CUDA_HOME and no CONDA_PREFIX reports that toolkit", {
   e <- p334d_local_env()
-  home <- p334d_toolkit(file.path(e$base, "cuda"), release = "12.8")
+  home <- fake_toolkit(file.path(e$base, "cuda"), release = "12.8")
   withr::local_envvar(CUDA_HOME = home)
 
   res <- p334d_run(source = TRUE)$res
@@ -90,7 +89,7 @@ test_that("check_deps(source = TRUE) with a CUDA_HOME that does not exist report
   withr::local_envvar(CUDA_HOME = gone)
 
   # the second system directory holds a toolkit: configure uses it
-  sys_toolkit <- p334d_toolkit(e$sys[[2]], release = "12.6")
+  sys_toolkit <- fake_toolkit(e$sys[[2]], release = "12.6")
   res <- p334d_run(source = TRUE)$res
   expect_true(isTRUE(res$checks$cuda$ok), info = res$checks$cuda$message)
   expect_identical(res$checks$cuda$value, "12.6")
@@ -105,7 +104,7 @@ test_that("check_deps(source = TRUE) with a CUDA_HOME that does not exist report
 
 test_that("check_deps(source = TRUE) with CONDA_PREFIX and a stale CUDA_HOME says to unset it", {
   e <- p334d_local_env()
-  conda <- p334d_toolkit(file.path(e$base, "env"), layout = "conda")
+  conda <- fake_toolkit(file.path(e$base, "env"), layout = "conda")
   bare <- file.path(e$base, "bare-cuda")
   dir.create(bare)
   withr::local_envvar(CONDA_PREFIX = conda, CUDA_HOME = bare)

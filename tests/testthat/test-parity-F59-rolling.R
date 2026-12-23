@@ -1,5 +1,5 @@
 # roll_sum()/roll_mean()/roll_sd()/roll_min()/roll_max() against base R over each
-# window (roll_ref(), helper-cleanup-t3.R), against data.table's froll*() for
+# window (roll_ref(), helper-rolling.R), against data.table's froll*() for
 # accuracy, and the cost of a wide window against a narrow one.
 # test-F59-rolling-internals.R covers the scan path and the overflow cases.
 

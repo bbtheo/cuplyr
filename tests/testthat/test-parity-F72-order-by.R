@@ -11,7 +11,7 @@
 #   - an elementwise `f` with another row-sized argument gives dplyr's odd
 #     `f(a1, b[inverse perm])` value (`cumsum(x) + lag(x)`);
 #   - windows inside `a1` itself run in row order (`lag(cumsum(x))`).
-# `f72_native()` pins the shapes the GPU path must compute itself.
+# `expect_dplyr_native()` pins the shapes the GPU path must compute itself.
 
 f72_df <- function() {
   tibble::tibble(
@@ -40,8 +40,6 @@ f72_big <- function() {
   )
 }
 
-f72_same <- expect_same_both_modes
-f72_native <- expect_native_both_modes
 
 # dplyr raises an error for this pipeline; the GPU table must raise an error
 # of the same class (eager and lazy), not return a value.
@@ -57,16 +55,16 @@ f72_same_error <- function(df, pipeline) {
 test_that("order_by(o, cummean(x)) runs cummean in o order (native)", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(x))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(y))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::cummean(x))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(-o, dplyr::cummean(x))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(x))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(y))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::cummean(x))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(-o, dplyr::cummean(x))))
   # an integer argument (cummean accumulates in double)
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(i))))
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(i))))
+  expect_dplyr_native(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(r = dplyr::order_by(o, dplyr::cummean(x)))
   })
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) {
     dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(y)), .by = g)
   })
 })
@@ -74,9 +72,9 @@ test_that("order_by(o, cummean(x)) runs cummean in o order (native)", {
 test_that("with_order(o, cummean, x) runs cummean in o order (native)", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::cummean, x)))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::with_order(dplyr::desc(o), dplyr::cummean, y)))
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::cummean, x)))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::with_order(dplyr::desc(o), dplyr::cummean, y)))
+  expect_dplyr_native(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(r = dplyr::with_order(o, dplyr::cummean, x))
   })
 })
@@ -84,10 +82,10 @@ test_that("with_order(o, cummean, x) runs cummean in o order (native)", {
 test_that("order_by(o, cumall()/cumany()) run in o order (native)", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cumall(b))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cumany(!b))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::cumall(b))))
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cumall(b))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cumany(!b))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::cumall(b))))
+  expect_dplyr_native(df, function(d) {
     d |> dplyr::group_by(g) |>
       dplyr::mutate(r1 = dplyr::order_by(o, dplyr::cumall(b)), r2 = dplyr::order_by(o, dplyr::cumany(b)))
   })
@@ -96,10 +94,10 @@ test_that("order_by(o, cumall()/cumany()) run in o order (native)", {
 test_that("order_by(o, consecutive_id(x)) runs in o order (native)", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::consecutive_id(i))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::consecutive_id(b))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::consecutive_id(y))))
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::consecutive_id(i))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::consecutive_id(b))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::consecutive_id(y))))
+  expect_dplyr_native(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(r = dplyr::order_by(dplyr::desc(o), dplyr::consecutive_id(i)))
   })
 })
@@ -107,7 +105,7 @@ test_that("order_by(o, consecutive_id(x)) runs in o order (native)", {
 test_that("desugared windows match dplyr on a larger table with many ties and NAs", {
   skip_if_no_gpu()
   df <- f72_big()
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(
       m = dplyr::order_by(o, dplyr::cummean(x)),
       a = dplyr::order_by(o, dplyr::cumall(b)),
@@ -133,29 +131,29 @@ test_that("directly wrapped scan and shift windows stay native and ordered", {
         ld = dplyr::order_by(!!ord, dplyr::lead(y, 2, default = 0))
       ))
     }
-    f72_native(df, p)
-    f72_native(df, function(d) dplyr::group_by(d, g) |> p())
+    expect_dplyr_native(df, p)
+    expect_dplyr_native(df, function(d) dplyr::group_by(d, g) |> p())
   }
 })
 
 test_that("integer cumsum under order_by keeps its integer type", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(i))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(i))))
 })
 
 test_that("rank functions under order_by match dplyr", {
   skip_if_no_gpu()
   df <- f72_df()
   # ties in `i`: row_number()/ntile() break them by position in `o` order
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::row_number(i))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::row_number(i))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::ntile(i, 3))))
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::row_number(i))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::row_number(i))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::ntile(i, 3))))
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(r = dplyr::order_by(o, dplyr::ntile(i, 2)))
   })
   # value-only ranks: the order changes nothing, so these stay native
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) {
     dplyr::mutate(d,
       r1 = dplyr::order_by(o, dplyr::min_rank(i)),
       r2 = dplyr::order_by(o, dplyr::dense_rank(i)),
@@ -168,7 +166,7 @@ test_that("rank functions under order_by match dplyr", {
 test_that("roll_*() under order_by match dplyr", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::mutate(d,
       r1 = dplyr::order_by(o, roll_sum(x, 3)),
       r2 = dplyr::order_by(o, roll_mean(x, 2)),
@@ -177,8 +175,8 @@ test_that("roll_*() under order_by match dplyr", {
       r5 = dplyr::order_by(o, roll_sd(x, 3))
     )
   })
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, roll_median(x, 3))))
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, roll_median(x, 3))))
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(r = dplyr::order_by(o, roll_mean(x, 2)))
   })
 })
@@ -186,11 +184,11 @@ test_that("roll_*() under order_by match dplyr", {
 test_that("order_by(o, cumsum(x) + lag(x)) gives dplyr's value", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + dplyr::lag(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) - dplyr::lag(x, default = 0))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + y)))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::cummean(x) * y)))
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + dplyr::lag(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) - dplyr::lag(x, default = 0))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + y)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::cummean(x) * y)))
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(r = dplyr::order_by(o, cumsum(x) + dplyr::lag(x)))
   })
 })
@@ -198,15 +196,15 @@ test_that("order_by(o, cumsum(x) + lag(x)) gives dplyr's value", {
 test_that("an elementwise call with scalar arguments is the row-order value (native)", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) * 2)))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, abs(cumsum(y)))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, -cumsum(x))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, x + 1)))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, round(dplyr::cummean(x), 1))))
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) * 2)))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, abs(cumsum(y)))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, -cumsum(x))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, x + 1)))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, round(dplyr::cummean(x), 1))))
+  expect_dplyr_native(df, function(d) {
     dplyr::mutate(d, r = dplyr::order_by(o, dplyr::if_else(cumsum(x) > 10, 1, 0)))
   })
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(r = dplyr::order_by(o, cumsum(x) / 2))
   })
 })
@@ -214,34 +212,34 @@ test_that("an elementwise call with scalar arguments is the row-order value (nat
 test_that("windows inside the first argument run in row order", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(cumsum(x)))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(dplyr::lag(x)))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(dplyr::lead(y, default = 0)))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::consecutive_id(dplyr::lag(i)))))
-  f72_same(df, function(d) {
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(cumsum(x)))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(dplyr::lag(x)))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(dplyr::lead(y, default = 0)))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::consecutive_id(dplyr::lag(i)))))
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(r = dplyr::order_by(dplyr::desc(o), dplyr::cumall(dplyr::lag(b))))
   })
   # cumsum(x + 1): an elementwise first argument commutes with the order
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x + 1))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x + 1))))
 })
 
 test_that("nested order_by() and with_order() with extra arguments match dplyr", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::order_by(x, cumsum(y)))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::order_by(i, cumsum(x)) * 2)))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lag, x, 2)))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lead, x, default = -1)))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::cumall, b)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::order_by(x, cumsum(y)))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::order_by(i, cumsum(x)) * 2)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lag, x, 2)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lead, x, default = -1)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::cumall, b)))
 })
 
 test_that("order_by() inside filter() keeps its order", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_native(df, function(d) dplyr::filter(d, dplyr::order_by(o, dplyr::cummean(x)) > 5))
-  f72_native(df, function(d) dplyr::filter(d, dplyr::order_by(o, dplyr::cumany(!b))))
-  f72_same(df, function(d) dplyr::filter(d, dplyr::order_by(o, cumsum(x) + dplyr::lag(x)) > 10))
-  f72_same(df, function(d) {
+  expect_dplyr_native(df, function(d) dplyr::filter(d, dplyr::order_by(o, dplyr::cummean(x)) > 5))
+  expect_dplyr_native(df, function(d) dplyr::filter(d, dplyr::order_by(o, dplyr::cumany(!b))))
+  expect_dplyr_both(df, function(d) dplyr::filter(d, dplyr::order_by(o, cumsum(x) + dplyr::lag(x)) > 10))
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::filter(dplyr::order_by(dplyr::desc(o), dplyr::cummean(x)) > 5)
   })
 })
@@ -249,13 +247,13 @@ test_that("order_by() inside filter() keeps its order", {
 test_that("order_by() inside summarise() arguments keeps its order", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_same(df, function(d) dplyr::summarise(d, s = sum(dplyr::order_by(o, dplyr::cummean(x)))))
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, s = sum(dplyr::order_by(o, dplyr::cummean(x)))))
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |>
       dplyr::summarise(s = max(dplyr::order_by(o, dplyr::cummean(x))),
                        t = sum(dplyr::order_by(o, cumsum(x) + dplyr::lag(x)), na.rm = TRUE))
   }, arrange_by = "g")
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     # (last(cumall(b)) in summarise() is typed integer even without order_by():
     # a separate, pre-existing gap, so the logical goes through sum() here)
     d |> dplyr::group_by(g) |>
@@ -290,16 +288,16 @@ test_that("order keys of other types match dplyr", {
   skip_if_no_gpu()
   df <- f72_df()
   df$f <- factor(c("z", "y", "x", "z", "y", "x", "z", NA, "y", "x", "z", "y"), levels = c("z", "x", "y"))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dt, dplyr::cummean(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(dt), cumsum(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(f, dplyr::cummean(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(f), cumsum(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(b, dplyr::cummean(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(-b, cumsum(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(y, dplyr::cummean(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dt, dplyr::cummean(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(dt), cumsum(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(f, dplyr::cummean(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(f), cumsum(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(b, dplyr::cummean(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(-b, cumsum(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(y, dplyr::cummean(x))))
   # a general expression as the order key
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o * -1, dplyr::cummean(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(x %% 4, cumsum(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o * -1, dplyr::cummean(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(x %% 4, cumsum(x))))
 })
 
 test_that("string order keys follow dplyr under C and non-C collations", {
@@ -307,30 +305,30 @@ test_that("string order keys follow dplyr under C and non-C collations", {
   df <- f72_df()
   # ascending: vec_order_radix() orders strings in C order in every locale
   withr::with_collate("C", {
-    f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(s, dplyr::cummean(x))))
-    f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(s), cumsum(x))))
+    expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(s, dplyr::cummean(x))))
+    expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(s), cumsum(x))))
   })
   withr::local_collate("en_US.UTF-8")
   skip_if_not(identical(Sys.getlocale("LC_COLLATE"), "en_US.UTF-8"), "en_US.UTF-8 collation not available")
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(s, cumsum(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(s, cumsum(x))))
   # desc() is -xtfrm(): the session collation decides
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(s), cumsum(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(s), dplyr::cummean(x))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::lead(x, order_by = dplyr::desc(s))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::lag(x, order_by = dplyr::desc(s))))
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(s), cumsum(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(s), dplyr::cummean(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::lead(x, order_by = dplyr::desc(s))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::lag(x, order_by = dplyr::desc(s))))
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(r = dplyr::first(x, order_by = dplyr::desc(s)))
   })
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::summarise(r = dplyr::last(x, order_by = dplyr::desc(s)))
   }, arrange_by = "g")
-  f72_same(df, function(d) dplyr::filter(d, dplyr::lag(x, order_by = dplyr::desc(s)) > 3))
+  expect_dplyr_both(df, function(d) dplyr::filter(d, dplyr::lag(x, order_by = dplyr::desc(s)) > 3))
 })
 
 test_that("lag/lead/first/last/nth order_by= arguments keep their order", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_native(df, function(d) {
+  expect_dplyr_native(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(
       a = dplyr::lag(x, order_by = o),
       b2 = dplyr::lead(x, 2, order_by = dplyr::desc(o)),
@@ -339,30 +337,30 @@ test_that("lag/lead/first/last/nth order_by= arguments keep their order", {
       f = dplyr::nth(x, 2, order_by = o)
     )
   })
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::summarise(
       a = dplyr::first(x, order_by = o),
       e = dplyr::last(x, order_by = dplyr::desc(o)),
       f = dplyr::nth(y, 2, order_by = o)
     )
   }, arrange_by = "g")
-  f72_same(df, function(d) dplyr::slice_min(d, o, n = 3))
-  f72_same(df, function(d) dplyr::group_by(d, g) |> dplyr::slice_max(o, n = 2))
-  f72_same(df, function(d) dplyr::arrange(d, o) |> dplyr::mutate(r = cumsum(x), .by = g))
+  expect_dplyr_both(df, function(d) dplyr::slice_min(d, o, n = 3))
+  expect_dplyr_both(df, function(d) dplyr::group_by(d, g) |> dplyr::slice_max(o, n = 2))
+  expect_dplyr_both(df, function(d) dplyr::arrange(d, o) |> dplyr::mutate(r = cumsum(x), .by = g))
 })
 
 test_that("order_by() on 0-row and all-NA-order inputs matches dplyr", {
   skip_if_no_gpu()
   df <- f72_df()
   empty <- df[0, ]
-  f72_same(empty, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(x))))
-  f72_same(empty, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) * 2)))
-  f72_same(empty, function(d) dplyr::group_by(d, g) |> dplyr::mutate(r = dplyr::order_by(o, dplyr::cumall(b))))
+  expect_dplyr_both(empty, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(x))))
+  expect_dplyr_both(empty, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) * 2)))
+  expect_dplyr_both(empty, function(d) dplyr::group_by(d, g) |> dplyr::mutate(r = dplyr::order_by(o, dplyr::cumall(b))))
   all_na <- df
   all_na$o <- NA_integer_
-  f72_same(all_na, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(x))))
-  f72_same(all_na, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + dplyr::lag(x))))
-  f72_same(all_na, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::consecutive_id(i))))
+  expect_dplyr_both(all_na, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::cummean(x))))
+  expect_dplyr_both(all_na, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + dplyr::lag(x))))
+  expect_dplyr_both(all_na, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::consecutive_id(i))))
 })
 
 test_that("a lazy order_by() plan survives compute()", {
@@ -380,8 +378,8 @@ test_that("order_by() with scalar extra arguments given as expressions stays nat
   skip_if_no_gpu()
   df <- tibble::tibble(o = c(3L, 1L, NA, 2L, 1L), x = c(1, 2, 3, 4, 5))
   k <- 2L
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lead(x, default = -1))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, k))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lead(x, default = -1))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, k))))
 })
 
 test_that("an extra argument is evaluated once on the native path", {
@@ -400,7 +398,7 @@ test_that("an extra argument is evaluated once on the native path", {
 test_that("order_by() with a row-sized extra argument runs on the CPU, not unordered", {
   skip_if_no_gpu()
   df <- tibble::tibble(o = c(3L, 1L, NA, 2L, 1L), x = c(1, 2, 3, 4, 5))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) / sum(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) / sum(x))))
 })
 
 test_that("a NULL extra argument raises dplyr's error", {
@@ -415,14 +413,14 @@ test_that("a NULL extra argument raises dplyr's error", {
 test_that("a NULL lag() default under order_by() gives dplyr's value", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, default = NULL))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, default = NULL))))
 })
 
 test_that("order_by(o, rank(desc(x))) stays native", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error")
   df <- f72_df()
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::mutate(d,
       r1 = dplyr::order_by(o, dplyr::min_rank(dplyr::desc(x))),
       r2 = dplyr::order_by(o, dplyr::dense_rank(dplyr::desc(y))),
@@ -430,7 +428,7 @@ test_that("order_by(o, rank(desc(x))) stays native", {
       r4 = dplyr::order_by(o, dplyr::cume_dist(dplyr::desc(x)))
     )
   })
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::mutate(d, r = dplyr::with_order(o, dplyr::min_rank, dplyr::desc(x)), .by = g)
   })
   # and the value is the one without order_by()
@@ -442,13 +440,13 @@ test_that("order_by(o, rank(desc(x))) stays native", {
 test_that("select()/filter() after an order_by() window mutate keep the order column alive", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |>
       dplyr::mutate(r = dplyr::order_by(o, cumsum(x))) |>
       dplyr::select(g, r) |>
       dplyr::filter(r > 10)
   })
-  f72_same(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |>
       dplyr::select(o, x) |>
       dplyr::mutate(r = dplyr::order_by(o, dplyr::lag(x))) |>
@@ -459,8 +457,8 @@ test_that("select()/filter() after an order_by() window mutate keep the order co
 test_that("an order key created earlier in the same mutate() call is used", {
   skip_if_no_gpu()
   df <- f72_df()
-  f72_same(df, function(d) dplyr::mutate(d, k = o * 2L, r = dplyr::order_by(k, cumsum(x))))
-  f72_same(df, function(d) dplyr::mutate(d, o = -o, r = dplyr::order_by(o, cumsum(x)), .by = g))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, k = o * 2L, r = dplyr::order_by(k, cumsum(x))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, o = -o, r = dplyr::order_by(o, cumsum(x)), .by = g))
 })
 
 test_that("wide roll_*() windows run in the order_by() order", {
@@ -474,7 +472,7 @@ test_that("wide roll_*() windows run in the order_by() order", {
   )
   for (path in c("auto", "scans", "cudf")) {
     withr::local_options(cuplyr.roll_path = path)
-    f72_same(df, function(d) {
+    expect_dplyr_both(df, function(d) {
       dplyr::mutate(d,
         r1 = dplyr::order_by(o, roll_sum(x, 100)),
         r2 = dplyr::order_by(o, roll_mean(x, 300)),
@@ -597,10 +595,10 @@ test_that("a first argument of a classed type that is not a column stays native 
     d = as.Date(c("2020-01-01", NA, "2020-01-03", "2020-01-04", NA)),
     d2 = as.Date("2021-05-05") + 0:4
   )
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(t, u)))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(u, t)))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lead(dplyr::coalesce(d, d2)))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::lag(.data$t))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(t, u)))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(u, t)))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lead(dplyr::coalesce(d, d2)))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::lag(.data$t))))
   gpu <- collect(dplyr::mutate(tbl_gpu(df), r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(u, t)))))
   expect_identical(attr(gpu$r, "tzone"), "Asia/Tokyo")
 })
@@ -612,8 +610,8 @@ test_that("a factor first argument gives dplyr's value", {
     f = factor(c("a", "b", NA, "a", "c")),
     f2 = factor(c("b", "b", "a", "a", "c"))
   )
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(.data$f))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(f, f2)))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(.data$f))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(f, f2)))))
 })
 
 test_that("Date and POSIXct extras keep their class and zone, natively", {
@@ -627,9 +625,9 @@ test_that("Date and POSIXct extras keep their class and zone, natively", {
   )
   dflt_d <- as.Date("1999-12-31")
   dflt_t <- as.POSIXct("1999-12-31 23:00", tz = "Asia/Tokyo")
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(d, default = dflt_d))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lead(t, default = dflt_t))))
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lead, t, 1L, dflt_t)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(d, default = dflt_d))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lead(t, default = dflt_t))))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lead, t, 1L, dflt_t)))
   gpu <- collect(dplyr::mutate(tbl_gpu(df), r = dplyr::order_by(o, dplyr::lead(t, default = dflt_t))))
   expect_identical(attr(gpu$r, "tzone"), "America/New_York")
 })
@@ -638,7 +636,7 @@ test_that("an extra named like both a column and an environment variable reads t
   skip_if_no_gpu()
   df <- tibble::tibble(o = c(3L, 1L, NA, 2L, 1L), x = c(1, 2, 3, 4, 5), k = c(10L, 20L, 30L, 40L, 50L))
   k <- 1L
-  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + k)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + k)))
   f72_same_error(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, k))))
 })
 
@@ -646,7 +644,7 @@ test_that("`.env$k` extras stay native and read the environment", {
   skip_if_no_gpu()
   df <- tibble::tibble(o = c(3L, 1L, NA, 2L, 1L), x = c(1, 2, 3, 4, 5), k = c(10L, 20L, 30L, 40L, 50L))
   k <- 2L
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) * .env$k)))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, .env$k))))
-  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lag, x, .env[["k"]])))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) * .env$k)))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, .env$k))))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lag, x, .env[["k"]])))
 })

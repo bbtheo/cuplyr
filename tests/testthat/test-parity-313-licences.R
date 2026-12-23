@@ -53,7 +53,7 @@ p313_raw_zip <- function(zip, files = list(), links = character()) {
 p313_raw_sha <- function(bytes) {
   f <- tempfile("p313-bytes-")
   writeBin(bytes, f)
-  p179_sha256(f)
+  sha256_of(f)
 }
 
 # --- pack-binding -------------------------------------------------------------------
@@ -68,7 +68,7 @@ test_that("pack-binding writes binding.dcf, cuplyr.so and THIRD-PARTY-LICENSES.t
   r2 <- run_binding_script("pack-binding", c(z2, d2), env = c(p313_epoch, "TZ=Asia/Tokyo"), umask = "077")
   expect_identical(r1$status, 0L, info = r1$stderr)
   expect_identical(r2$status, 0L, info = r2$stderr)
-  expect_identical(p179_sha256(z1), p179_sha256(z2))
+  expect_identical(sha256_of(z1), sha256_of(z2))
   # exactly the three, in this order; the pack directory is left as it was
   expect_identical(p313_zip_names(z1), c("binding.dcf", "cuplyr.so", p313_lic))
   expect_setequal(list.files(d1, all.files = TRUE, no.. = TRUE), c("binding.dcf", "cuplyr.so"))
@@ -148,8 +148,8 @@ test_that("binding-row pins cuplyr.so and THIRD-PARTY-LICENSES.txt, and refuses 
   expect_length(fields, 10L)
   out <- tempfile("p313-unz-")
   utils::unzip(zip, exdir = out)
-  expect_identical(fields[[10L]], paste0("cuplyr.so=", p179_sha256(file.path(out, "cuplyr.so")), ",",
-                                         p313_lic, "=", p179_sha256(file.path(out, p313_lic))))
+  expect_identical(fields[[10L]], paste0("cuplyr.so=", sha256_of(file.path(out, "cuplyr.so")), ",",
+                                         p313_lic, "=", sha256_of(file.path(out, p313_lic))))
 
   two <- p313_raw_zip(file.path(dirname(zip), "cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip"),
                       list(binding.dcf = file.path(d, "binding.dcf"), cuplyr.so = file.path(d, "cuplyr.so")))
@@ -180,7 +180,7 @@ p313_check_rows <- function(dir) {
 p313_restamp <- function(row, zip, members) {
   f <- strsplit(row, "\t", fixed = TRUE)[[1L]]
   f[[8L]] <- sprintf("%.0f", file.size(zip))
-  f[[9L]] <- p179_sha256(zip)
+  f[[9L]] <- sha256_of(zip)
   f[[10L]] <- members
   paste(f, collapse = "\t")
 }
@@ -197,7 +197,7 @@ test_that("check-rows wants the three members in each zip, and the row's members
   utils::unzip(b$zip, exdir = stage)
   p313_raw_zip(b$zip, list(binding.dcf = file.path(stage, "binding.dcf"),
                            cuplyr.so = file.path(stage, "cuplyr.so")))
-  writeLines(p313_restamp(b$row, b$zip, paste0("cuplyr.so=", p179_sha256(file.path(stage, "cuplyr.so")))),
+  writeLines(p313_restamp(b$row, b$zip, paste0("cuplyr.so=", sha256_of(file.path(stage, "cuplyr.so")))),
              file.path(b$art, "binding.tsv"))
   res <- p313_check_rows(b$dir)
   expect_false(res$status == 0L)
@@ -229,7 +229,7 @@ p313_binding <- function(fx, licence = "ok") {
     lic <- tempfile("p313-lic-")
     writeLines(c("cuplyr: Apache License 2.0", "", "Third-party components: a fake notice for the test."), lic)
     files[[p313_lic]] <- lic
-    lic_sha <- p179_sha256(lic)
+    lic_sha <- sha256_of(lic)
   } else if (identical(licence, "empty")) {
     files[[p313_lic]] <- raw(0)
     lic_sha <- p313_raw_sha(raw(0))
@@ -240,7 +240,7 @@ p313_binding <- function(fx, licence = "ok") {
   }
   zip <- p313_raw_zip(file.path(fx$srv, paste0("cuplyr-binding-313-", licence, "-linux-x86_64.zip")),
                       files, links)
-  members <- paste0("cuplyr.so=", p179_sha256(fx$libs$so))
+  members <- paste0("cuplyr.so=", sha256_of(fx$libs$so))
   if (!is.null(lic_sha)) members <- paste0(members, ",", p313_lic, "=", lic_sha)
   row <- p179_binding_row(zip, fx$libs$so)
   row$members <- members
@@ -261,7 +261,7 @@ test_that("cuplyr_install() copies the binding's licence file into the cache bes
   copied <- file.path(bdir, p313_lic)
   expect_true(file.exists(copied))
   expect_identical(Sys.readlink(copied), "")
-  expect_identical(p179_sha256(copied), p179_sha256(b$licence))
+  expect_identical(sha256_of(copied), sha256_of(b$licence))
   # lib/ holds the binding and the runtime's libraries, not the notice
   expect_false(file.exists(file.path(bdir, "lib", p313_lic)))
   inv <- utils::read.delim(file.path(bdir, "inventory.tsv"), colClasses = "character")

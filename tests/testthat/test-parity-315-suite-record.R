@@ -27,7 +27,7 @@
 # recording). A record that is there but empty or unreadable is an error.
 #
 # Everything runs on fixture TSVs in a temporary git repository: no GPU, no
-# real record (helpers in helper-cleanup-t3.R).
+# real record (helpers in helper-gate-sandbox.R).
 
 # A repository with main at a base commit and HEAD detached on it, like the
 # gate's worktree before the candidate's changes.

@@ -305,7 +305,7 @@ test_that("unsupported keys and the sort option decline the route", {
     function(d) dplyr::slice_max(dplyr::group_by(d, g), b, n = 2),
     function(d) dplyr::slice_min(dplyr::group_by(d, g), f, n = 2)
   )) {
-    oracle_both(df, pipeline)
+    expect_dplyr_both(df, pipeline)
   }
 
   withr::local_options(cuplyr.topk_path = "sort")

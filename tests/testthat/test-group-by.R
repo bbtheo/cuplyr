@@ -22,7 +22,7 @@ test_that("group_by() sets, replaces and adds to the groups", {
 
 test_that("group_by() matches dplyr in eager and lazy modes", {
   skip_if_no_gpu()
-  oracle_both(mtcars, function(d) {
+  expect_dplyr_both(mtcars, function(d) {
     d |> dplyr::group_by(cyl) |> dplyr::summarise(avg_mpg = mean(mpg)) |> dplyr::arrange(cyl)
   })
 })

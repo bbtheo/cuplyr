@@ -10,7 +10,7 @@ f43_df <- function() {
   )
 }
 
-f43_y <- function(d) on_side_of(d, tibble::tibble(g = c("a", "b"), z = c(10, 20)))
+f43_y <- function(d) table_like(d, tibble::tibble(g = c("a", "b"), z = c(10, 20)))
 
 f43_select_nodes <- function(ast) {
   if (is.null(ast) || !is.list(ast)) return(list())
@@ -22,47 +22,47 @@ f43_select_nodes <- function(ast) {
 test_that("filter + constant mutate + select", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = c(1, 2, 3))
-  oracle_both(df, function(d) d |> filter(x > 1) |> mutate(b = 1) |> select(b))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1) |> mutate(b = 1) |> select(b))
 })
 
 test_that("transmute and .keep = 'none' with only constants after filter", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) d |> filter(x > 1) |> transmute(b = 1))
-  oracle_both(df, function(d) d |> filter(x > 1) |> transmute(b = 1L))
-  oracle_both(df, function(d) d |> filter(x > 1) |> mutate(b = 1, .keep = "none"))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1) |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1) |> transmute(b = 1L))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1) |> mutate(b = 1, .keep = "none"))
 })
 
 test_that("constants of every type, several of them, after filter", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> filter(x > 1) |> mutate(a = 1L, b = 2.5, c = "k", e = TRUE) |>
       select(a, b, c, e)
   })
-  oracle_both(df, function(d) d |> filter(s != "q") |> transmute(b = "k"))
+  expect_dplyr_both(df, function(d) d |> filter(s != "q") |> transmute(b = "k"))
 })
 
 test_that("chained and compound filters under a constant mutate", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) d |> filter(x > 1) |> filter(x < 5) |> transmute(b = 1))
-  oracle_both(df, function(d) d |> filter(x > 1, s != "t") |> transmute(b = 1))
-  oracle_both(df, function(d) d |> filter(x > 1 | g == "a") |> transmute(b = 1))
-  oracle_both(df, function(d) d |> filter(is.na(x)) |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1) |> filter(x < 5) |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1, s != "t") |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1 | g == "a") |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) d |> filter(is.na(x)) |> transmute(b = 1))
 })
 
 test_that("filter on a computed or renamed column, then only constants", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) d |> mutate(x2 = x * 2) |> filter(x2 > 2) |> transmute(b = 1))
-  oracle_both(df, function(d) d |> rename(w = x) |> filter(w > 1) |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) d |> mutate(x2 = x * 2) |> filter(x2 > 2) |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) d |> rename(w = x) |> filter(w > 1) |> transmute(b = 1))
 })
 
 test_that("repeated constant mutate + select stays at the filtered row count", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> filter(x > 1) |> mutate(b = 1) |> select(b) |> mutate(c = 2) |> select(c)
   })
 })
@@ -70,13 +70,13 @@ test_that("repeated constant mutate + select stays at the filtered row count", {
 test_that("joins around a filter, then only constants", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> left_join(f43_y(d), by = "g") |> filter(z > 10) |> mutate(b = 1) |> select(b)
   })
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> semi_join(f43_y(d), by = "g") |> filter(x > 1) |> transmute(b = 1)
   })
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> filter(x > 1) |> left_join(f43_y(d), by = "g") |> transmute(b = 1)
   })
 })
@@ -84,40 +84,40 @@ test_that("joins around a filter, then only constants", {
 test_that("constant mutate after arrange/slice/distinct/summarise", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) d |> arrange(x) |> mutate(b = 1) |> select(b))
-  oracle_both(df, function(d) d |> slice(1:3) |> transmute(b = 1))
-  oracle_both(df, function(d) d |> distinct(g) |> transmute(b = 1))
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) d |> arrange(x) |> mutate(b = 1) |> select(b))
+  expect_dplyr_both(df, function(d) d |> slice(1:3) |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) d |> distinct(g) |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) {
     d |> group_by(g) |> summarise(m = sum(x, na.rm = TRUE)) |> transmute(b = 1)
   })
-  oracle_both(df, function(d) d |> filter(x > 1) |> arrange(x) |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1) |> arrange(x) |> transmute(b = 1))
 })
 
 test_that("count() and n() after a constant mutate on a filtered table", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) d |> filter(x > 1) |> mutate(b = 1) |> count(b))
-  oracle_both(df, function(d) d |> filter(x > 1) |> mutate(b = 1) |> summarise(n = n()))
-  oracle_both(df, function(d) d |> filter(x > 1) |> mutate(b = n()) |> select(b))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1) |> mutate(b = 1) |> count(b))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1) |> mutate(b = 1) |> summarise(n = n()))
+  expect_dplyr_both(df, function(d) d |> filter(x > 1) |> mutate(b = n()) |> select(b))
 })
 
 test_that("zero-row inputs and filters that keep nothing", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) d |> filter(x > 100) |> transmute(b = 1))
-  oracle_both(df[0, ], function(d) d |> filter(x > 1) |> transmute(b = 1))
-  oracle_both(df[0, ], function(d) d |> filter(x > 1) |> mutate(b = 1) |> select(b))
+  expect_dplyr_both(df, function(d) d |> filter(x > 100) |> transmute(b = 1))
+  expect_dplyr_both(df[0, ], function(d) d |> filter(x > 1) |> transmute(b = 1))
+  expect_dplyr_both(df[0, ], function(d) d |> filter(x > 1) |> mutate(b = 1) |> select(b))
 })
 
 test_that("grouped input, a constant per group", {
   skip_if_no_gpu()
   df <- f43_df()
-  oracle_both(df, function(d) d |> group_by(g) |> filter(x > 1) |> mutate(b = 1) |> select(g, b))
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) d |> group_by(g) |> filter(x > 1) |> mutate(b = 1) |> select(g, b))
+  expect_dplyr_both(df, function(d) {
     d |> group_by(g) |> filter(x > 1) |> mutate(b = 1) |> ungroup() |> select(b)
   })
-  oracle_both(df, function(d) d |> group_by(g) |> filter(x > 1) |> transmute(b = 1))
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) d |> group_by(g) |> filter(x > 1) |> transmute(b = 1))
+  expect_dplyr_both(df, function(d) {
     d |> group_by(g) |> filter(x >= 1) |> mutate(b = n()) |> ungroup() |> select(b)
   })
 })

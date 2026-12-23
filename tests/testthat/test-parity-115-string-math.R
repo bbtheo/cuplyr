@@ -188,12 +188,12 @@ test_that("numeric results computed from character columns stay native and corre
     function(d) summarise(d, z = mean(exp(nchar(g)), na.rm = TRUE)),
     function(d) mutate(d, z = paste0(g, "!"), e = g == "4", s = if_else(is.na(g), "-", g))
   )
-  for (p in native) oracle_native(df, p)
+  for (p in native) expect_dplyr_native(df, p)
   # as.numeric() of a string: whatever route, dplyr's values
   for (p in list(
     function(d) mutate(d, z = as.numeric(g) * 2, w = -as.numeric(g)),
     function(d) summarise(d, z = mean(sqrt(as.numeric(g)), na.rm = TRUE))
-  )) oracle_both(df, p)
+  )) expect_dplyr_both(df, p)
 })
 
 test_that("across(), if_any() and colwise expansions of a character column", {

@@ -35,7 +35,7 @@ if_else_cases <- list(
 for (case in names(if_else_cases)) {
   test_that(paste0("if_else() matches dplyr: ", case), {
     skip_if_no_gpu()
-    expect_same_both_modes(if_else_df, if_else_cases[[case]])
+    expect_dplyr_both(if_else_df, if_else_cases[[case]])
   })
 }
 
@@ -78,7 +78,7 @@ near_cases <- list(
 for (case in names(near_cases)) {
   test_that(paste0("near() matches dplyr: ", case), {
     skip_if_no_gpu()
-    expect_same_both_modes(near_df, near_cases[[case]])
+    expect_dplyr_both(near_df, near_cases[[case]])
   })
 }
 

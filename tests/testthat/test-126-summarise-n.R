@@ -53,7 +53,7 @@ test_that("summarise() with n() matches dplyr, eager and lazy", {
       summarise(m = mean(z), n = n()) |> arrange(desc(m)),
     function(d) d |> group_by(h) |> summarise(n = dplyr::n(), m = mean(x))
   )
-  for (pipeline in pipelines) oracle_both(df, pipeline)
+  for (pipeline in pipelines) expect_dplyr_both(df, pipeline)
 })
 
 # ---- fn(<column>) dots -------------------------------------------------------
@@ -116,7 +116,7 @@ test_that("summarise() of fn(<column>) dots matches dplyr, and its errors are dp
     function(d) d |> summarise(m = mean(y), v = var(y), s = sd(y)),
     function(d) d |> summarise(mean(y), sum(k))
   )
-  for (pipeline in pipelines) oracle_both(df, pipeline)
+  for (pipeline in pipelines) expect_dplyr_both(df, pipeline)
   # a dot that reads a column the table lacks
   pipeline <- function(d) dplyr::summarise(d, m = mean(nope))
   oracle_same_error(df, pipeline)

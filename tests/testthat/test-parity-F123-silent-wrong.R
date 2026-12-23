@@ -69,14 +69,14 @@ test_that("F123 case 1: right_join on an exact aggregate key, then %in% NA_integ
   p <- function(t) {
     t |>
       summarise(s1 = var(b), s2 = dplyr::last(b), s3 = median(b)) |>
-      right_join(upload_like(t, y), by = "s1") |>
+      right_join(table_like(t, y), by = "s1") |>
       filter(.data[["s2"]] %in% NA_integer_)
   }
   expect_dplyr_both(x, p)
   p2 <- function(t) {
     t |>
       summarise(s1 = var(b), s2 = dplyr::last(b)) |>
-      right_join(upload_like(t, y), by = "s1") |>
+      right_join(table_like(t, y), by = "s1") |>
       filter(s2 %in% c(0L, NA_integer_) | s1 > 3)
   }
   expect_dplyr_both(x, p2, arrange_by = "s1")
@@ -183,7 +183,7 @@ test_that("F123 case 3: the seed-829 shape (sum(n()) through count(wt =) and a j
   skip_if_no_gpu()
   y <- tibble::tibble(n = numeric(0))
   p <- function(t) {
-    t |> mutate(m2 = sum(dplyr::n())) |> count(wt = m2) |> left_join(upload_like(t, y), by = "n")
+    t |> mutate(m2 = sum(dplyr::n())) |> count(wt = m2) |> left_join(table_like(t, y), by = "n")
   }
   expect_dplyr_native(tibble::tibble(k = 2:1), p)
   expect_dplyr_native(tibble::tibble(k = 2:1), function(t) mutate(t, m2 = sum(dplyr::n())) |> count(wt = m2))

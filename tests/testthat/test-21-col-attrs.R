@@ -106,11 +106,11 @@ test_that("a constant attribute survives where dplyr keeps it, and a named colum
   skip_if_no_gpu()
   df <- c21_df()
   # constants stay native through row verbs even next to a named column ... which routes it
-  oracle_both(df, function(x) arrange(select(x, g, lab), desc(lab)))
+  expect_dplyr_both(df, function(x) arrange(select(x, g, lab), desc(lab)))
   # a named column that a verb drops does not route
-  oracle_native(df, function(x) filter(select(x, g, lab), lab > 2))
+  expect_dplyr_native(df, function(x) filter(select(x, g, lab), lab > 2))
   # names are on the right rows after a chain that moves them twice
-  oracle_both(df, function(x) slice(arrange(filter(x, g > 1), b), 2:3))
+  expect_dplyr_both(df, function(x) slice(arrange(filter(x, g > 1), b), 2:3))
 })
 
 test_that("a CPU route reports the column whose names it moves", {
@@ -156,9 +156,9 @@ test_that("a rename or select(new = old) moves the metadata with its column", {
     b = structure(c("x", "y", "z"), label = "B"),
     k = 1:3
   )
-  oracle_both(df, function(d) select(d, a = b))
-  oracle_both(df, function(d) rename(d, b = a, a = b))
-  oracle_both(df, function(d) select(d, b, k, a = k))
+  expect_dplyr_both(df, function(d) select(d, a = b))
+  expect_dplyr_both(df, function(d) rename(d, b = a, a = b))
+  expect_dplyr_both(df, function(d) select(d, b, k, a = k))
   gt <- tbl_gpu(df)
   expect_identical(.subset2(select(gt, a = b), "col_attrs")$a$attrs, list(label = "B"))
   # the unspecified marker follows the same map
@@ -172,8 +172,8 @@ test_that("a verb called through a wrapper keeps the names", {
   df <- tibble::tibble(g = c(1, 1, 2), b = stats::setNames(c(3L, 1L, 2L), c("x", "y", "z")))
   f <- function(d, ...) filter(d, ...)
   a <- function(d, ...) arrange(d, ...)
-  oracle_both(df, function(t) f(t, b > 1L))
-  oracle_both(df, function(t) a(t, b))
+  expect_dplyr_both(df, function(t) f(t, b > 1L))
+  expect_dplyr_both(df, function(t) a(t, b))
 })
 
 test_that("the column-attribute helpers leave a host result and attribute-free joins alone", {
@@ -189,25 +189,25 @@ test_that("the column-attribute helpers leave a host result and attribute-free j
 
 test_that("mutate() constants with names or attributes keep them", {
   skip_if_no_gpu()
-  oracle_both(tibble::tibble(a = 1:3), function(x) mutate(x, z = structure(7, foo = "bar")))
+  expect_dplyr_both(tibble::tibble(a = 1:3), function(x) mutate(x, z = structure(7, foo = "bar")))
 })
 
 test_that("later dots see the names of a named constant", {
   skip_if_no_gpu()
   df <- tibble::tibble(a = 1:3)
-  oracle_both(df, function(x) mutate(x, v = c(p = 1), w = v + 1, u = v))
-  oracle_both(df, function(x) mutate(x, s = stats::setNames(1:3, c("q", "r", "t")), s2 = s * 2L))
-  oracle_both(df, function(x) mutate(x, s = stats::setNames(1:3, c("q", "r", "t")), s2 = s, a2 = a + 1L))
-  oracle_both(df, function(x) transmute(x, v = c(p = 1), u = v))
+  expect_dplyr_both(df, function(x) mutate(x, v = c(p = 1), w = v + 1, u = v))
+  expect_dplyr_both(df, function(x) mutate(x, s = stats::setNames(1:3, c("q", "r", "t")), s2 = s * 2L))
+  expect_dplyr_both(df, function(x) mutate(x, s = stats::setNames(1:3, c("q", "r", "t")), s2 = s, a2 = a + 1L))
+  expect_dplyr_both(df, function(x) transmute(x, v = c(p = 1), u = v))
 })
 
 test_that("an attribute R checks against the length never breaks collect()", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = c(1, 4, 9), y = 1:3)
-  oracle_both(df, function(t) mutate(t, across(x, stats::lag)))
-  oracle_both(df, function(t) filter(mutate(t, across(x, stats::lag)), y > 1L))
-  oracle_both(df, function(t) arrange(mutate(t, across(x, stats::lag)), desc(y)))
-  oracle_both(df, function(t) filter(mutate(t, across(x, stats::lag)), y > 5L))
+  expect_dplyr_both(df, function(t) mutate(t, across(x, stats::lag)))
+  expect_dplyr_both(df, function(t) filter(mutate(t, across(x, stats::lag)), y > 1L))
+  expect_dplyr_both(df, function(t) arrange(mutate(t, across(x, stats::lag)), desc(y)))
+  expect_dplyr_both(df, function(t) filter(mutate(t, across(x, stats::lag)), y > 5L))
 })
 
 test_that("collect() never fails on a column attribute R validates", {
@@ -359,13 +359,13 @@ test_that("a constant name stays on the GPU in right and cross joins where every
 test_that("quantile() names: names = FALSE, digits and probabilities", {
   skip_if_no_gpu()
   df <- tibble::tibble(g = c(1, 1, 2, 2, 3), x = c(1, 2, 3, 4, 5))
-  oracle_native(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.123456789)))
-  oracle_native(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.123456789, digits = 3)))
-  oracle_native(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.5, names = FALSE)))
-  oracle_native(df, function(t) summarise(t, q = quantile(x, 0.5), m = mean(x)))
+  expect_dplyr_native(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.123456789)))
+  expect_dplyr_native(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.123456789, digits = 3)))
+  expect_dplyr_native(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.5, names = FALSE)))
+  expect_dplyr_native(df, function(t) summarise(t, q = quantile(x, 0.5), m = mean(x)))
   # other shapes around it are dplyr's
-  oracle_both(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.5)[[1]]))
-  oracle_both(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.5), r = q + 1))
+  expect_dplyr_both(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.5)[[1]]))
+  expect_dplyr_both(df, function(t) summarise(group_by(t, g), q = quantile(x, 0.5), r = q + 1))
 })
 
 test_that("a column named quantile is no quantile() call", {
@@ -429,8 +429,8 @@ test_that("summarise(.groups = \"rowwise\") on a plain data.frame drops element 
 test_that("summarise(.groups = \"rowwise\") takes the key check of every summarise()", {
   skip_if_no_gpu()
   d <- tibble::tibble(b = stats::setNames(c(2L, 1L, 2L), c("x", "y", "z")), v = c(1, 2, 3))
-  oracle_both(d, function(t) summarise(group_by(t, b), n = n(), .groups = "rowwise"))
-  oracle_both(d, function(t) summarise(t, n = n(), .by = b, .groups = NULL))
+  expect_dplyr_both(d, function(t) summarise(group_by(t, b), n = n(), .groups = "rowwise"))
+  expect_dplyr_both(d, function(t) summarise(t, n = n(), .by = b, .groups = NULL))
   # a rowwise result of a plain data.frame: no names
   df <- data.frame(b = stats::setNames(c(2L, 1L, 2L), c("x", "y", "z")), v = c(1, 2, 3))
   c21_same_df(df, function(t) summarise(t, q = quantile(v, 0.5), .groups = "rowwise"))
@@ -459,10 +459,10 @@ test_that("reframe() and .drop = FALSE keys keep their attributes", {
     f = structure(factor(c("u", "u", "v"), levels = c("u", "v", "w")), label = "F"),
     x = c(1, 2, 3)
   )
-  oracle_both(df, function(t) reframe(t, m = range(x), .by = g))
-  oracle_both(df, function(t) reframe(group_by(t, g), m = mean(x)))
-  oracle_both(df, function(t) summarise(group_by(t, f, .drop = FALSE), n = n()))
-  oracle_both(df, function(t) count(t, f, .drop = FALSE))
+  expect_dplyr_both(df, function(t) reframe(t, m = range(x), .by = g))
+  expect_dplyr_both(df, function(t) reframe(group_by(t, g), m = mean(x)))
+  expect_dplyr_both(df, function(t) summarise(group_by(t, f, .drop = FALSE), n = n()))
+  expect_dplyr_both(df, function(t) count(t, f, .drop = FALSE))
 })
 
 test_that(".drop = FALSE keys follow dplyr's compute_groups()", {
@@ -477,15 +477,15 @@ test_that(".drop = FALSE keys follow dplyr's compute_groups()", {
   # a factor key next to a non-factor key
   mix <- tibble::add_column(c21_mix(), b = stats::setNames(c(1L, 2L, 1L), c("x", "y", "z")), .before = "v")
   for (d in list(df, df2)) {
-    oracle_both(d, function(t) summarise(group_by(t, f, .drop = FALSE), n = n()))
-    oracle_both(d, function(t) summarise(group_by(t, f, .drop = FALSE)))
-    oracle_both(d, function(t) count(t, f, .drop = FALSE))
+    expect_dplyr_both(d, function(t) summarise(group_by(t, f, .drop = FALSE), n = n()))
+    expect_dplyr_both(d, function(t) summarise(group_by(t, f, .drop = FALSE)))
+    expect_dplyr_both(d, function(t) count(t, f, .drop = FALSE))
     oracle_tables(function(t) group_keys(group_by(t, f, .drop = FALSE)), d)
   }
-  oracle_both(kn, function(t) summarise(group_by(t, b, .drop = FALSE), n = n()))
-  oracle_both(kn, function(t) summarise(group_by(t, s, .drop = FALSE), n = n()))
-  oracle_both(mix, function(t) summarise(group_by(t, f, s, .drop = FALSE), n = n(), .groups = "drop"))
-  oracle_both(mix, function(t) summarise(group_by(t, s, f, .drop = FALSE), n = n(), .groups = "drop"))
+  expect_dplyr_both(kn, function(t) summarise(group_by(t, b, .drop = FALSE), n = n()))
+  expect_dplyr_both(kn, function(t) summarise(group_by(t, s, .drop = FALSE), n = n()))
+  expect_dplyr_both(mix, function(t) summarise(group_by(t, f, s, .drop = FALSE), n = n(), .groups = "drop"))
+  expect_dplyr_both(mix, function(t) summarise(group_by(t, s, f, .drop = FALSE), n = n(), .groups = "drop"))
   oracle_tables(function(t) group_keys(group_by(t, b, .drop = FALSE)), kn)
   oracle_tables(function(t) group_data(group_by(t, b, .drop = FALSE))$b, kn)
   oracle_tables(function(t) group_keys(group_by(t, f, s, .drop = FALSE)), mix)
@@ -513,10 +513,10 @@ test_that("rows under an empty parent key never take a constant name", {
   d <- tibble::tibble(f = factor(c("u", "u"), levels = c("u", "v")),
                       b = stats::setNames(c(1L, 2L), c("k", "k")), x = c(1, 2))
   for (groups in c("rowwise", "drop", "keep")) {
-    oracle_both(d, function(t) summarise(group_by(t, f, b, .drop = FALSE), n = n(), .groups = groups))
+    expect_dplyr_both(d, function(t) summarise(group_by(t, f, b, .drop = FALSE), n = n(), .groups = groups))
   }
-  oracle_both(d, function(t) reframe(group_by(t, f, b, .drop = FALSE), n = n()))
-  oracle_both(d, function(t) count(t, f, b, .drop = FALSE))
+  expect_dplyr_both(d, function(t) reframe(group_by(t, f, b, .drop = FALSE), n = n()))
+  expect_dplyr_both(d, function(t) count(t, f, b, .drop = FALSE))
   oracle_tables(function(t) group_keys(group_by(t, f, b, .drop = FALSE)), d)
 })
 
@@ -527,8 +527,8 @@ test_that("an NA in a rebuilt key next to an ordered factor gets dplyr's names",
     b = structure(stats::setNames(c(2L, NA, NA), c("q", "r", "s")), label = "B"),
     x = c(1, 2, 3)
   )
-  oracle_both(d, function(t) summarise(group_by(t, f, b, .drop = FALSE), n = n(), .groups = "drop"))
-  oracle_both(d, function(t) count(t, f, b, .drop = FALSE))
+  expect_dplyr_both(d, function(t) summarise(group_by(t, f, b, .drop = FALSE), n = n(), .groups = "drop"))
+  expect_dplyr_both(d, function(t) count(t, f, b, .drop = FALSE))
   oracle_tables(function(t) group_keys(group_by(t, f, b, .drop = FALSE)), d)
 })
 
@@ -536,8 +536,8 @@ test_that("quantile() keeps its name over the empty groups of a .drop = FALSE su
   skip_if_no_gpu()
   d <- tibble::tibble(g = factor(c("a", "a", "b"), levels = c("a", "b", "c")),
                       s = structure(c("p", "q", "p"), label = "S"), x = c(1, 2, 3))
-  oracle_native(d, function(t) summarise(group_by(t, g, .drop = FALSE), q = quantile(x, 0.5)))
-  oracle_native(d, function(t) summarise(group_by(t, g, s, .drop = FALSE), n = n(), .groups = "drop"))
+  expect_dplyr_native(d, function(t) summarise(group_by(t, g, .drop = FALSE), q = quantile(x, 0.5)))
+  expect_dplyr_native(d, function(t) summarise(group_by(t, g, s, .drop = FALSE), n = n(), .groups = "drop"))
 })
 
 test_that("reframe() over rebuilt keys gives a constant key name dplyr's rows", {
@@ -545,10 +545,10 @@ test_that("reframe() over rebuilt keys gives a constant key name dplyr's rows", 
   d <- tibble::tibble(f = factor(c("u", "u", "v"), levels = c("u", "v", "w")),
                       b = structure(stats::setNames(c(1L, 2L, 1L), c("k", "k", "k")), label = "B"),
                       x = c(1, 2, 3))
-  oracle_both(d, function(t) reframe(group_by(t, f, b, .drop = FALSE), q = quantile(x, c(0.25, 0.75))))
-  oracle_both(d, function(t) reframe(group_by(t, b, f, .drop = FALSE), m = mean(x)))
+  expect_dplyr_both(d, function(t) reframe(group_by(t, f, b, .drop = FALSE), q = quantile(x, c(0.25, 0.75))))
+  expect_dplyr_both(d, function(t) reframe(group_by(t, b, f, .drop = FALSE), m = mean(x)))
   # no factor key: nothing is rebuilt, the name stays native
-  oracle_native(d, function(t) reframe(group_by(t, b, .drop = FALSE), m = mean(x)))
+  expect_dplyr_native(d, function(t) reframe(group_by(t, b, .drop = FALSE), m = mean(x)))
 })
 
 test_that("fixed keys of a .drop = FALSE table follow dplyr's rebuilt keys", {
@@ -563,19 +563,19 @@ test_that("fixed keys of a .drop = FALSE table follow dplyr's rebuilt keys", {
 test_that("a zero-dot summarise() over fixed keys keeps the keys' attributes", {
   skip_if_no_gpu()
   mix <- c21_mix()
-  oracle_both(mix, function(t) summarise(filter(group_by(t, f, s, .drop = FALSE), v == 2L), .groups = "drop"))
-  oracle_both(mix, function(t) summarise(group_by(t, f, s, .drop = FALSE), .groups = "drop"))
+  expect_dplyr_both(mix, function(t) summarise(filter(group_by(t, f, s, .drop = FALSE), v == 2L), .groups = "drop"))
+  expect_dplyr_both(mix, function(t) summarise(group_by(t, f, s, .drop = FALSE), .groups = "drop"))
   # slice(.preserve = TRUE) of a .drop = TRUE grouping: nothing is rebuilt
-  oracle_both(mix, function(t) summarise(slice(group_by(t, f, s), 0L, .preserve = TRUE), .groups = "drop"))
+  expect_dplyr_both(mix, function(t) summarise(slice(group_by(t, f, s), 0L, .preserve = TRUE), .groups = "drop"))
 })
 
 test_that("a CPU route over fixed keys gives the keys dplyr's attributes", {
   skip_if_no_gpu()
   # (paste(collapse =) has no native form: the whole call runs in dplyr)
-  oracle_both(c21_mix(), function(t) {
+  expect_dplyr_both(c21_mix(), function(t) {
     summarise(filter(group_by(t, f, s, .drop = FALSE), v == 2L), p = paste(v, collapse = "-"), .groups = "drop")
   })
-  oracle_both(c21_mix(), function(t) {
+  expect_dplyr_both(c21_mix(), function(t) {
     summarise(slice(group_by(t, f, s), 0L, .preserve = TRUE), p = paste(v, collapse = "-"), .groups = "drop")
   })
 })

@@ -8,45 +8,44 @@ f53c_df <- function() {
                  y = c(0.5, 1.5, -2, 4, NA), s = c("a", "", "b", "", "c"))
 }
 
-f53c_both <- expect_same_both_modes
 
 test_that("constant aggregate arguments, ungrouped, match dplyr", {
   skip_if_no_gpu()
   th <- 5
   d <- f53c_df()
-  f53c_both(d, function(t) summarise(t, a = sum(1L)))
-  f53c_both(d, function(t) summarise(t, a = sum(1L), b = sum(1), c = mean(c(2, 4)),
+  expect_dplyr_both(d, function(t) summarise(t, a = sum(1L)))
+  expect_dplyr_both(d, function(t) summarise(t, a = sum(1L), b = sum(1), c = mean(c(2, 4)),
                                      m = max(th), mn = min(th + 1), nd = dplyr::n_distinct(1)))
-  f53c_both(d, function(t) summarise(t, a = sum(1L) + sum(x, na.rm = TRUE)))
-  f53c_both(d, function(t) summarise(t, a = sum(NA), b = mean(NA), c = max(NA_real_),
+  expect_dplyr_both(d, function(t) summarise(t, a = sum(1L) + sum(x, na.rm = TRUE)))
+  expect_dplyr_both(d, function(t) summarise(t, a = sum(NA), b = mean(NA), c = max(NA_real_),
                                      e = sum(NA, na.rm = TRUE)))
-  f53c_both(d, function(t) summarise(t, an = any(TRUE), al = all(FALSE),
+  expect_dplyr_both(d, function(t) summarise(t, an = any(TRUE), al = all(FALSE),
                                      md = median(3), fi = dplyr::first(7L), la = dplyr::last(c(1L, 2L))))
-  f53c_both(d, function(t) summarise(t, m = max(.env$th), n = n()))
+  expect_dplyr_both(d, function(t) summarise(t, m = max(.env$th), n = n()))
 })
 
 test_that("constant aggregate arguments, grouped, broadcast to every group", {
   skip_if_no_gpu()
   th <- 5
   d <- f53c_df()
-  f53c_both(d, function(t) summarise(group_by(t, g), a = sum(1L)))
-  f53c_both(d, function(t) summarise(group_by(t, g), a = sum(1L), b = sum(1),
+  expect_dplyr_both(d, function(t) summarise(group_by(t, g), a = sum(1L)))
+  expect_dplyr_both(d, function(t) summarise(group_by(t, g), a = sum(1L), b = sum(1),
                                      c = mean(c(2, 4)), m = max(th), mn = min(th + 1),
                                      nd = dplyr::n_distinct(1)))
-  f53c_both(d, function(t) summarise(group_by(t, g), a = sum(1L) + sum(x, na.rm = TRUE),
+  expect_dplyr_both(d, function(t) summarise(group_by(t, g), a = sum(1L) + sum(x, na.rm = TRUE),
                                      n = n()))
-  f53c_both(d, function(t) summarise(group_by(t, g), v = var(c(1, 2)), s = sd(1),
+  expect_dplyr_both(d, function(t) summarise(group_by(t, g), v = var(c(1, 2)), s = sd(1),
                                      a = mean(NA)))
-  f53c_both(d, function(t) summarise(t, a = sum(1L), .by = g))
-  f53c_both(d, function(t) summarise(group_by(t, g, s), m = max(th), .groups = "drop"))
+  expect_dplyr_both(d, function(t) summarise(t, a = sum(1L), .by = g))
+  expect_dplyr_both(d, function(t) summarise(group_by(t, g, s), m = max(th), .groups = "drop"))
 })
 
 test_that("constant aggregate arguments on empty inputs match dplyr", {
   skip_if_no_gpu()
   th <- 5
   d0 <- f53c_df()[0, ]
-  f53c_both(d0, function(t) summarise(t, a = sum(1L), c = mean(c(2, 4)), m = max(th)))
-  f53c_both(d0, function(t) summarise(group_by(t, g), a = sum(1L), m = max(th)))
+  expect_dplyr_both(d0, function(t) summarise(t, a = sum(1L), c = mean(c(2, 4)), m = max(th)))
+  expect_dplyr_both(d0, function(t) summarise(group_by(t, g), a = sum(1L), m = max(th)))
 })
 
 test_that("a column name shadows an R variable inside a constant-looking aggregate", {
@@ -54,8 +53,8 @@ test_that("a column name shadows an R variable inside a constant-looking aggrega
   x <- 100L
   d <- f53c_df()
   # `x` is the column (data mask first), not the R value
-  f53c_both(d, function(t) summarise(group_by(t, g), m = max(x, na.rm = TRUE)))
-  f53c_both(d, function(t) summarise(t, m = sum(.env$x), n = sum(x, na.rm = TRUE)))
+  expect_dplyr_both(d, function(t) summarise(group_by(t, g), m = max(x, na.rm = TRUE)))
+  expect_dplyr_both(d, function(t) summarise(t, m = sum(.env$x), n = sum(x, na.rm = TRUE)))
 })
 
 test_that("a column-free aggregate argument is evaluated once per group, like dplyr", {
@@ -115,7 +114,7 @@ test_that("summarise()/mutate() of sum(m[, 1]) with m an R matrix match dplyr", 
     function(t) dplyr::mutate(t, y = sum(m[, 1]))
   )
   for (p in pipes) {
-    f53c_both(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
@@ -123,17 +122,17 @@ test_that("a literal-only string comparison inside a column expression is folded
   skip_if_no_gpu()
   k <- ""
   d <- f53c_df()
-  f53c_both(d, function(t) mutate(t, n = k == "" & x > 0))
-  f53c_both(d, function(t) mutate(t, n = k != "" | y > 0))
-  f53c_both(d, function(t) filter(t, k == "" & x > 1))
-  f53c_both(d, function(t) filter(t, k == "a" | s == ""))
-  f53c_both(d, function(t) mutate(t, i = dplyr::if_else(k == "" & x > 1L, x, 0L)))
-  f53c_both(d, function(t) mutate(t, i = dplyr::if_else(x > 1L & k == "", x, 0L)))
-  f53c_both(d, function(t) mutate(t, i = dplyr::if_else(x > 1L, x, if (k == "") 0L else 9L)))
-  f53c_both(d, function(t) mutate(t, w = dplyr::case_when(k != "" ~ 1L, x > 2L ~ 2L, .default = x)))
-  f53c_both(d, function(t) mutate(t, z = (k < "b") & (s == k)))
-  f53c_both(d, function(t) summarise(t, n = sum(k == ""), m = sum(x[k == ""], na.rm = TRUE)))
-  f53c_both(d, function(t) summarise(group_by(t, g), n = sum(x > 1L & k == "", na.rm = TRUE)))
+  expect_dplyr_both(d, function(t) mutate(t, n = k == "" & x > 0))
+  expect_dplyr_both(d, function(t) mutate(t, n = k != "" | y > 0))
+  expect_dplyr_both(d, function(t) filter(t, k == "" & x > 1))
+  expect_dplyr_both(d, function(t) filter(t, k == "a" | s == ""))
+  expect_dplyr_both(d, function(t) mutate(t, i = dplyr::if_else(k == "" & x > 1L, x, 0L)))
+  expect_dplyr_both(d, function(t) mutate(t, i = dplyr::if_else(x > 1L & k == "", x, 0L)))
+  expect_dplyr_both(d, function(t) mutate(t, i = dplyr::if_else(x > 1L, x, if (k == "") 0L else 9L)))
+  expect_dplyr_both(d, function(t) mutate(t, w = dplyr::case_when(k != "" ~ 1L, x > 2L ~ 2L, .default = x)))
+  expect_dplyr_both(d, function(t) mutate(t, z = (k < "b") & (s == k)))
+  expect_dplyr_both(d, function(t) summarise(t, n = sum(k == ""), m = sum(x[k == ""], na.rm = TRUE)))
+  expect_dplyr_both(d, function(t) summarise(group_by(t, g), n = sum(x > 1L & k == "", na.rm = TRUE)))
 })
 
 test_that("other literal-only sub-expressions fold with R's types", {
@@ -141,22 +140,22 @@ test_that("other literal-only sub-expressions fold with R's types", {
   k <- "abc"
   n0 <- 2L
   d <- f53c_df()
-  f53c_both(d, function(t) mutate(t, a = x + (n0 * 3L), b = y * (1 / 4), c = x > nchar(k)))
-  f53c_both(d, function(t) mutate(t, a = x + (5L %/% n0), b = is.na(NA_character_) & x > 1L))
-  f53c_both(d, function(t) mutate(t, p = paste0(s, toupper(k)), q = s == paste0(k, "")))
-  f53c_both(d, function(t) filter(t, x > n0 + 1L, !(k %in% c("zz"))))
-  f53c_both(d, function(t) mutate(t, na = (NA_character_ == k) | x > 2L))
+  expect_dplyr_both(d, function(t) mutate(t, a = x + (n0 * 3L), b = y * (1 / 4), c = x > nchar(k)))
+  expect_dplyr_both(d, function(t) mutate(t, a = x + (5L %/% n0), b = is.na(NA_character_) & x > 1L))
+  expect_dplyr_both(d, function(t) mutate(t, p = paste0(s, toupper(k)), q = s == paste0(k, "")))
+  expect_dplyr_both(d, function(t) filter(t, x > n0 + 1L, !(k %in% c("zz"))))
+  expect_dplyr_both(d, function(t) mutate(t, na = (NA_character_ == k) | x > 2L))
 })
 
 test_that("folded literals keep R's types and typed NAs", {
   skip_if_no_gpu()
   k <- "abc"
   d <- f53c_df()
-  f53c_both(d, function(t) mutate(t, a = 5L %/% 2L, b = 5L / 2L, c = 5L %% 2L,
+  expect_dplyr_both(d, function(t) mutate(t, a = 5L %/% 2L, b = 5L / 2L, c = 5L %% 2L,
                                   d = -3L, e = !TRUE, f = NA_character_ == k))
-  f53c_both(d, function(t) mutate(t, a = x + (2L * 3L), b = y + (NA_real_ + 1)))
-  f53c_both(d, function(t) filter(t, k == "abc", x > 1L))
-  f53c_both(d, function(t) filter(t, k == "zzz" | x > 3L))
+  expect_dplyr_both(d, function(t) mutate(t, a = x + (2L * 3L), b = y + (NA_real_ + 1)))
+  expect_dplyr_both(d, function(t) filter(t, k == "abc", x > 1L))
+  expect_dplyr_both(d, function(t) filter(t, k == "zzz" | x > 3L))
 })
 
 test_that("an integer overflow in a folded literal call is left to R's own warning", {

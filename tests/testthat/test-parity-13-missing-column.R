@@ -234,18 +234,18 @@ test_that("tidyselect verbs report a missing column as dplyr does", {
 
 test_that("joins report a missing join column as dplyr does", {
   skip_if_no_gpu()
-  cpu <- p13_same_error(function(d) left_join(d, upload_like(d, p13_df2), by = "xx"))
+  cpu <- p13_same_error(function(d) left_join(d, table_like(d, p13_df2), by = "xx"))
   expect_identical(p13_call(cpu), "`left_join()`")
-  p13_same_error(function(d) left_join(d, upload_like(d, p13_df2), by = c(x = "zz")))
-  p13_same_error(function(d) left_join(d, upload_like(d, p13_df2), by = c("xx", "yy")))
-  p13_same_error(function(d) inner_join(d, upload_like(d, p13_df2), by = dplyr::join_by(xx == x)))
-  p13_same_error(function(d) right_join(d, upload_like(d, p13_df2), by = "xx"))
-  p13_same_error(function(d) full_join(d, upload_like(d, p13_df2), by = dplyr::join_by(x == zz)))
-  p13_same_error(function(d) semi_join(d, upload_like(d, p13_df2), by = "xx"))
-  p13_same_error(function(d) anti_join(d, upload_like(d, p13_df2), by = c(x = "zz")))
-  p13_same_error(function(d) inner_join(d, upload_like(d, p13_df2), by = dplyr::join_by(x >= zz)))
-  p13_same_error(function(d) inner_join(d, upload_like(d, p13_df2), by = dplyr::join_by(xx >= z)))
-  p13_same_error(function(d) nest_join(d, upload_like(d, p13_df2), by = "xx"))
+  p13_same_error(function(d) left_join(d, table_like(d, p13_df2), by = c(x = "zz")))
+  p13_same_error(function(d) left_join(d, table_like(d, p13_df2), by = c("xx", "yy")))
+  p13_same_error(function(d) inner_join(d, table_like(d, p13_df2), by = dplyr::join_by(xx == x)))
+  p13_same_error(function(d) right_join(d, table_like(d, p13_df2), by = "xx"))
+  p13_same_error(function(d) full_join(d, table_like(d, p13_df2), by = dplyr::join_by(x == zz)))
+  p13_same_error(function(d) semi_join(d, table_like(d, p13_df2), by = "xx"))
+  p13_same_error(function(d) anti_join(d, table_like(d, p13_df2), by = c(x = "zz")))
+  p13_same_error(function(d) inner_join(d, table_like(d, p13_df2), by = dplyr::join_by(x >= zz)))
+  p13_same_error(function(d) inner_join(d, table_like(d, p13_df2), by = dplyr::join_by(xx >= z)))
+  p13_same_error(function(d) nest_join(d, table_like(d, p13_df2), by = "xx"))
 })
 
 test_that("a missing column is dplyr's error even when CPU fallbacks are errors", {
@@ -259,7 +259,7 @@ test_that("a missing column is dplyr's error even when CPU fallbacks are errors"
   p13_same_error(function(d) count(d, g, wt = xx), gpu_opts = p13_strict)
   p13_same_error(function(d) mutate(d, z = xx + 1), gpu_opts = p13_strict)
   p13_same_error(function(d) group_by(d, xx), gpu_opts = p13_strict)
-  p13_same_error(function(d) left_join(d, upload_like(d, p13_df2), by = "xx"), gpu_opts = p13_strict)
+  p13_same_error(function(d) left_join(d, table_like(d, p13_df2), by = "xx"), gpu_opts = p13_strict)
 })
 
 test_that("a missing column signals no CPU fallback and no warning dplyr doesn't give", {

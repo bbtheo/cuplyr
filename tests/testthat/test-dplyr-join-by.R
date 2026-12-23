@@ -311,9 +311,9 @@ test_that("a factor key keeps its levels through a lazy select + join", {
     function(d) {
       d |>
         select(id, v, f2) |>
-        left_join(like_table(d, sy), by = "id") |>
+        left_join(table_like(d, sy), by = "id") |>
         compute() |>
-        join_fn(like_table(d, lab), by = "f2")
+        join_fn(table_like(d, lab), by = "f2")
     }
   }
   expect_same_as_dplyr_lazy(sx, join_twice(left_join))

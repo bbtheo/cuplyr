@@ -5,7 +5,7 @@
 # Paths with non-ASCII letters work and keep working.
 #
 # Fake prefixes and a fake CUDA toolkit in temporary directories; configure runs
-# from a scratch copy (run_binding_configure(), helper-cleanup-t1.R). Nothing is compiled,
+# from a scratch copy (run_binding_configure(), helper-configure.R). Nothing is compiled,
 # built or installed, and no GPU is needed.
 
 # A conda-style prefix at `prefix`: libcudf 26.10's headers, RMM's, and the four

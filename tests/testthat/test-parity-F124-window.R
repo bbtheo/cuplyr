@@ -69,7 +69,7 @@ test_that("the fuzz case seed 2180 (a filter on a .drop = FALSE table keeps its 
   y <- tibble::tibble(k = 1, j1 = NA_integer_, j2 = 5L)
   v1 <- "j1"
   f124_check(tibble::tibble(k = 4L, b = TRUE), function(d) {
-    yy <- on_side_of(d, y)
+    yy <- table_like(d, y)
     mutate(filter(full_join(group_by(d, b, .drop = FALSE), yy, by = "k"), j2 <= .data[[v1]]),
            m1 = max(k))
   })

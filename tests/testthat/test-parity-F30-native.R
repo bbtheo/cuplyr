@@ -5,7 +5,7 @@
 #   - NA rows never match a key and never take .default, only .missing;
 #   - without .default, unmatched values keep .x when the types agree.
 
-bind_dplyr("recode")
+use_dplyr("recode")
 
 f30_df <- function() {
   data.frame(

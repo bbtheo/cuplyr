@@ -216,13 +216,13 @@ test_that("a rebuild that fails leaves the earlier build in place", {
   b <- p183_start()
   first <- p183_install(b$prefix)
   so <- file.path(first$source_build_path, "lib", "cuplyr.so")
-  sum_before <- p179_sha256(so)
+  sum_before <- sha256_of(so)
 
   withr::local_envvar(P183_FAIL_MAKE = "1")
   expect_error(p183_install(b$prefix, reinstall = TRUE), class = "cuplyr_install_error")
 
   expect_true(file.exists(file.path(first$source_build_path, "COMPLETE")))
-  expect_identical(p179_sha256(so), sum_before)
+  expect_identical(sha256_of(so), sum_before)
   expect_identical(cuplyr_backend_info()$source_build_path, first$source_build_path)
   expect_length(p183_staging_left(b$cache), 0L)
 })

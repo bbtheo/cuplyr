@@ -73,44 +73,44 @@ f37_mid <- function() seq(as.Date("2024-01-01"), as.Date("2024-01-04"), length.o
 test_that("Date +/- whole-number literal is native and matches dplyr", {
   skip_if_no_gpu()
   df <- f37_df()
-  oracle_native(df, function(t) mutate(t, y = d + 1L))
-  oracle_native(df, function(t) mutate(t, y = d + 7))
-  oracle_native(df, function(t) mutate(t, y = d - 30))
-  oracle_native(df, function(t) mutate(t, y = d - 1L))
-  oracle_native(df, function(t) mutate(t, y = 3L + d))
-  oracle_native(df, function(t) mutate(t, y = 365 + d))
-  oracle_native(df, function(t) transmute(t, y = d + 100))
+  expect_dplyr_native(df, function(t) mutate(t, y = d + 1L))
+  expect_dplyr_native(df, function(t) mutate(t, y = d + 7))
+  expect_dplyr_native(df, function(t) mutate(t, y = d - 30))
+  expect_dplyr_native(df, function(t) mutate(t, y = d - 1L))
+  expect_dplyr_native(df, function(t) mutate(t, y = 3L + d))
+  expect_dplyr_native(df, function(t) mutate(t, y = 365 + d))
+  expect_dplyr_native(df, function(t) transmute(t, y = d + 100))
 })
 
 test_that("Date +/- integer column is native, NAs propagate", {
   skip_if_no_gpu()
   df <- f37_df()
-  oracle_native(df, function(t) mutate(t, y = d + n))
-  oracle_native(df, function(t) mutate(t, y = n + d))
-  oracle_native(df, function(t) mutate(t, y = d - n))
-  oracle_native(df, function(t) mutate(t, y = d2 - n + 2L))
+  expect_dplyr_native(df, function(t) mutate(t, y = d + n))
+  expect_dplyr_native(df, function(t) mutate(t, y = n + d))
+  expect_dplyr_native(df, function(t) mutate(t, y = d - n))
+  expect_dplyr_native(df, function(t) mutate(t, y = d2 - n + 2L))
 })
 
 test_that("native Date shifts work grouped, chained lazily and on 0 rows", {
   skip_if_no_gpu()
   df <- f37_df()
-  oracle_native(df, function(t) t |> group_by(g) |> mutate(y = d + 1L))
-  oracle_native(df, function(t) {
+  expect_dplyr_native(df, function(t) t |> group_by(g) |> mutate(y = d + 1L))
+  expect_dplyr_native(df, function(t) {
     t |>
       mutate(y = d + 1L) |>
       filter(y > as.Date("2024-01-01")) |>
       mutate(z = y - 1, w = z == d)
   })
-  oracle_native(df[0, ], function(t) mutate(t, y = d + 1L, z = d - n))
+  expect_dplyr_native(df[0, ], function(t) mutate(t, y = d + 1L, z = d - n))
 })
 
 test_that("comparisons against shifted Dates are native in filter() and mutate()", {
   skip_if_no_gpu()
   df <- f37_df()
-  oracle_native(df, function(t) filter(t, d > d2 - 7))
-  oracle_native(df, function(t) filter(t, d + 1L <= d2))
-  oracle_native(df, function(t) filter(t, d + n >= as.Date("2024-01-01")))
-  oracle_native(df, function(t) mutate(t, y = d > d2 + 7))
+  expect_dplyr_native(df, function(t) filter(t, d > d2 - 7))
+  expect_dplyr_native(df, function(t) filter(t, d + 1L <= d2))
+  expect_dplyr_native(df, function(t) filter(t, d + n >= as.Date("2024-01-01")))
+  expect_dplyr_native(df, function(t) mutate(t, y = d > d2 + 7))
 })
 
 test_that("whole-day Date literals stay native in every slot", {
@@ -118,31 +118,31 @@ test_that("whole-day Date literals stay native in every slot", {
   withr::local_options(cuplyr.fallback = "error")
   df <- f37_na_df()
   lo <- as.Date("2024-01-01")
-  oracle_both(df, function(t) filter(t, d >= as.Date("2024-01-02")))
-  oracle_both(df, function(t) filter(t, d < Sys.Date() - 30))
-  oracle_both(df, function(t) filter(t, d + 1L >= lo, dplyr::between(d, lo, lo + 2)))
-  oracle_both(df, function(t) {
+  expect_dplyr_both(df, function(t) filter(t, d >= as.Date("2024-01-02")))
+  expect_dplyr_both(df, function(t) filter(t, d < Sys.Date() - 30))
+  expect_dplyr_both(df, function(t) filter(t, d + 1L >= lo, dplyr::between(d, lo, lo + 2)))
+  expect_dplyr_both(df, function(t) {
     mutate(t,
       a = dplyr::if_else(b, d, lo), c = dplyr::coalesce(d, as.Date(NA)),
       e = dplyr::lag(d, default = lo), f = lo + n, h = dplyr::na_if(d, lo), k = lo
     )
   })
-  oracle_both(df, function(t) filter(t, d == as.Date(NA)))
+  expect_dplyr_both(df, function(t) filter(t, d == as.Date(NA)))
 })
 
 test_that("ops that take a Date correctly stay native", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error")
   df <- f37_two_dates_df()
-  oracle_both(df, function(t) {
+  expect_dplyr_both(df, function(t) {
     mutate(t,
       a = d + 1L == d2, c = dplyr::if_else(b, d + 1L, d), e = dplyr::coalesce(d + 1L, d2),
       f = dplyr::lag(d + 1L), h = dplyr::min_rank(d + n), i = dplyr::n_distinct(d + 1L),
       j = is.na(d - 1L), k = d > NaN, l = d == NA_real_
     )
   })
-  oracle_both(df, function(t) filter(t, dplyr::between(d + 1L, d2 - 3L, d2)))
-  oracle_both(df, function(t) group_by(t, g) |> summarise(lo = min(d + n), k = dplyr::n_distinct(d - 1L)))
+  expect_dplyr_both(df, function(t) filter(t, dplyr::between(d + 1L, d2 - 3L, d2)))
+  expect_dplyr_both(df, function(t) group_by(t, g) |> summarise(lo = min(d + n), k = dplyr::n_distinct(d - 1L)))
 })
 
 # --- aggregates, comparisons and other shapes through the CPU route ------------
@@ -150,10 +150,10 @@ test_that("ops that take a Date correctly stay native", {
 test_that("Date comparisons, casts and aggregates of shifted Dates match dplyr", {
   skip_if_no_gpu()
   df <- f37_df()
-  oracle_both(df, function(t) filter(t, d == as.Date("2024-01-01")))
-  oracle_both(df, function(t) mutate(t, y = as.integer(d), z = as.numeric(d)))
-  oracle_both(df, function(t) mutate(t, y = as.integer(d + 1L)))
-  oracle_both(df, function(t) {
+  expect_dplyr_both(df, function(t) filter(t, d == as.Date("2024-01-01")))
+  expect_dplyr_both(df, function(t) mutate(t, y = as.integer(d), z = as.numeric(d)))
+  expect_dplyr_both(df, function(t) mutate(t, y = as.integer(d + 1L)))
+  expect_dplyr_both(df, function(t) {
     t |> group_by(g) |> summarise(y = max(d + 1L, na.rm = TRUE), z = min(d - 1, na.rm = TRUE))
   })
 })
@@ -167,23 +167,23 @@ test_that("mean/median/sd of a shifted Date match dplyr", {
     d2 = as.Date("2024-01-01") + c(1, NA, 3, 10, 20, 30),
     n = c(1L, 3L, 5L, 2L, NA, 4L)
   )
-  oracle_both(df, function(t) summarise(t, m = mean(d + 1L, na.rm = TRUE)))
-  oracle_both(df, function(t) {
+  expect_dplyr_both(df, function(t) summarise(t, m = mean(d + 1L, na.rm = TRUE)))
+  expect_dplyr_both(df, function(t) {
     t |> group_by(g) |> summarise(m = median(d + n, na.rm = TRUE), s = sd(d + 1L, na.rm = TRUE))
   })
-  oracle_both(df, function(t) t |> group_by(g) |> mutate(m = mean(d + 1L, na.rm = TRUE)))
-  oracle_both(df, function(t) filter(t, d + 1L > mean(d2 - 1L, na.rm = TRUE)))
+  expect_dplyr_both(df, function(t) t |> group_by(g) |> mutate(m = mean(d + 1L, na.rm = TRUE)))
+  expect_dplyr_both(df, function(t) filter(t, d + 1L > mean(d2 - 1L, na.rm = TRUE)))
 })
 
 test_that("mean/median/sd/var of a Date go to the CPU, bare or shifted", {
   skip_if_no_gpu()
   df <- f37_whole_df()
-  oracle_both(df, function(t) summarise(t, m = mean(d)))
-  oracle_both(df, function(t) summarise(t, m = mean(d + 1L), s = sd(d + 1L), v = var(d - n)))
-  oracle_both(df, function(t) t |> group_by(g) |> summarise(m = median(d + n)))
-  oracle_both(df, function(t) t |> group_by(g) |> mutate(m = mean(d + 1L), s = sd(d)))
-  oracle_both(df, function(t) filter(t, d + 1L > mean(d)))
-  oracle_both(df, function(t) summarise(t, lo = min(d + 1L), hi = max(d - n)))
+  expect_dplyr_both(df, function(t) summarise(t, m = mean(d)))
+  expect_dplyr_both(df, function(t) summarise(t, m = mean(d + 1L), s = sd(d + 1L), v = var(d - n)))
+  expect_dplyr_both(df, function(t) t |> group_by(g) |> summarise(m = median(d + n)))
+  expect_dplyr_both(df, function(t) t |> group_by(g) |> mutate(m = mean(d + 1L), s = sd(d)))
+  expect_dplyr_both(df, function(t) filter(t, d + 1L > mean(d)))
+  expect_dplyr_both(df, function(t) summarise(t, lo = min(d + 1L), hi = max(d - n)))
 })
 
 test_that("mean of a POSIXct goes to the CPU", {
@@ -191,75 +191,75 @@ test_that("mean of a POSIXct goes to the CPU", {
   df <- tibble::tibble(
     t = as.POSIXct(c("2024-01-01 00:00:00", "2024-01-01 02:00:00"), tz = "UTC")
   )
-  oracle_both(df, function(t) summarise(t, m = mean(t)))
+  expect_dplyr_both(df, function(t) summarise(t, m = mean(t)))
 })
 
 test_that("a shifted Date compared with a number or a date string matches dplyr", {
   skip_if_no_gpu()
   df <- f37_df()
-  oracle_both(df, function(t) filter(t, d + 1L >= 19724.5))
-  oracle_both(df, function(t) mutate(t, y = d + 1L >= 19724.5))
-  oracle_both(df, function(t) filter(t, 19724 < d + 1L))
-  oracle_both(df, function(t) filter(t, d + 1L == "2024-01-02"))
-  oracle_both(df, function(t) filter(t, d - 7 >= "2023-12-26"))
+  expect_dplyr_both(df, function(t) filter(t, d + 1L >= 19724.5))
+  expect_dplyr_both(df, function(t) mutate(t, y = d + 1L >= 19724.5))
+  expect_dplyr_both(df, function(t) filter(t, 19724 < d + 1L))
+  expect_dplyr_both(df, function(t) filter(t, d + 1L == "2024-01-02"))
+  expect_dplyr_both(df, function(t) filter(t, d - 7 >= "2023-12-26"))
 })
 
 test_that("a shifted Date against a number or string, every comparison operator", {
   skip_if_no_gpu()
   df <- f37_whole_df()
   for (op in c("==", "!=", "<", "<=", ">", ">=")) {
-    oracle_both(df, function(t) rlang::inject(filter(t, !!rlang::call2(op, quote(d + n), 19725))))
-    oracle_both(df, function(t) rlang::inject(filter(t, !!rlang::call2(op, 19725L, quote(d - 1L)))))
-    oracle_both(df, function(t) rlang::inject(mutate(t, y = !!rlang::call2(op, quote(d + 1L), "2024-01-04"))))
+    expect_dplyr_both(df, function(t) rlang::inject(filter(t, !!rlang::call2(op, quote(d + n), 19725))))
+    expect_dplyr_both(df, function(t) rlang::inject(filter(t, !!rlang::call2(op, 19725L, quote(d - 1L)))))
+    expect_dplyr_both(df, function(t) rlang::inject(mutate(t, y = !!rlang::call2(op, quote(d + 1L), "2024-01-04"))))
   }
   # a shifted Date against a Date stays native
   withr::local_options(cuplyr.fallback = "error")
-  oracle_both(df, function(t) filter(t, d + 1L > as.Date("2024-01-03")))
+  expect_dplyr_both(df, function(t) filter(t, d + 1L > as.Date("2024-01-03")))
 })
 
 test_that("a Date column, bare or shifted, against a number or string matches dplyr", {
   skip_if_no_gpu()
   df <- f37_two_dates_df()
-  oracle_both(df, function(t) filter(t, d < 5))
-  oracle_both(df, function(t) filter(t, d == "2024-01-03"))
-  oracle_both(df, function(t) mutate(t, y = d >= 19724.5, z = d2 < 19727L))
+  expect_dplyr_both(df, function(t) filter(t, d < 5))
+  expect_dplyr_both(df, function(t) filter(t, d == "2024-01-03"))
+  expect_dplyr_both(df, function(t) mutate(t, y = d >= 19724.5, z = d2 < 19727L))
   # the shifted Date reaches the comparison as a plain column of the same call
-  oracle_both(df, function(t) mutate(t, y = d + 1L, z = y >= 19724.5))
-  oracle_both(df, function(t) mutate(t, y = d + 1L, z = y > "2024-01-03"))
+  expect_dplyr_both(df, function(t) mutate(t, y = d + 1L, z = y >= 19724.5))
+  expect_dplyr_both(df, function(t) mutate(t, y = d + 1L, z = y > "2024-01-03"))
 })
 
 test_that("a Date shifted inside an expression is still compared like dplyr", {
   skip_if_no_gpu()
   # No Date column in the schema: the Date comes from a literal one level down.
   dn <- tibble::tibble(n = c(1L, 40L, 70L, NA))
-  oracle_both(dn, function(t) filter(t, as.Date("2024-01-01") + n >= 19763.5))
-  oracle_both(dn, function(t) mutate(t, y = as.Date("2024-01-01") + n >= 19763.5))
-  oracle_both(dn, function(t) filter(t, as.Date("2024-01-01") + n > "2024-02-01"))
+  expect_dplyr_both(dn, function(t) filter(t, as.Date("2024-01-01") + n >= 19763.5))
+  expect_dplyr_both(dn, function(t) mutate(t, y = as.Date("2024-01-01") + n >= 19763.5))
+  expect_dplyr_both(dn, function(t) filter(t, as.Date("2024-01-01") + n > "2024-02-01"))
 })
 
 test_that("%in% on a shifted Date matches dplyr", {
   skip_if_no_gpu()
   df <- f37_two_dates_df()
   hol <- as.Date(c("2024-01-02", "2024-02-06"))
-  oracle_both(df, function(t) filter(t, (d + 1L) %in% hol))
-  oracle_both(df, function(t) mutate(t, y = (d - 1L) %in% hol))
-  oracle_both(df, function(t) mutate(t, z = d + 1L, w = z %in% hol))
-  oracle_both(df, function(t) group_by(t, g) |> filter((d + n) %in% hol))
+  expect_dplyr_both(df, function(t) filter(t, (d + 1L) %in% hol))
+  expect_dplyr_both(df, function(t) mutate(t, y = (d - 1L) %in% hol))
+  expect_dplyr_both(df, function(t) mutate(t, z = d + 1L, w = z %in% hol))
+  expect_dplyr_both(df, function(t) group_by(t, g) |> filter((d + n) %in% hol))
 })
 
 test_that("%in% with a Date on either side matches dplyr, bare or shifted", {
   skip_if_no_gpu()
   df <- f37_two_dates_df()
   hol <- as.Date(c("2024-01-02", "2024-02-06", "2024-01-03"))
-  oracle_both(df, function(t) filter(t, d %in% hol))
-  oracle_both(df, function(t) mutate(t, y = d %in% "2024-01-03", z = n %in% hol))
-  oracle_both(df, function(t) mutate(t, y = dplyr::case_match(d + 1L, hol ~ 1L, .default = 0L)))
+  expect_dplyr_both(df, function(t) filter(t, d %in% hol))
+  expect_dplyr_both(df, function(t) mutate(t, y = d %in% "2024-01-03", z = n %in% hol))
+  expect_dplyr_both(df, function(t) mutate(t, y = dplyr::case_match(d + 1L, hol ~ 1L, .default = 0L)))
 })
 
 test_that("between() of a shifted Date matches dplyr (dplyr::between)", {
   skip_if_no_gpu()
   df <- f37_two_dates_df()
-  oracle_both(df, function(t) {
+  expect_dplyr_both(df, function(t) {
     filter(t, dplyr::between(d + 1L, as.Date("2024-01-02"), as.Date("2024-02-02")))
   })
   for (pipeline in list(
@@ -275,27 +275,27 @@ test_that("between() of a shifted Date matches dplyr (dplyr::between)", {
 test_that("Date + double column with whole values matches dplyr without a warning", {
   skip_if_no_gpu()
   df <- f37_df()
-  expect_no_warning(oracle_both(df, function(t) mutate(t, y = d + x)))
-  expect_no_warning(oracle_both(df, function(t) mutate(t, y = x + d, z = d - x)))
+  expect_no_warning(expect_dplyr_both(df, function(t) mutate(t, y = d + x)))
+  expect_no_warning(expect_dplyr_both(df, function(t) mutate(t, y = x + d, z = d - x)))
 })
 
 test_that("Date + NA gives an NA Date like dplyr", {
   skip_if_no_gpu()
   df <- f37_df()
-  oracle_both(df, function(t) mutate(t, y = d + NA))
+  expect_dplyr_both(df, function(t) mutate(t, y = d + NA))
 })
 
 test_that("a Date nested below + or - (no Date column) matches dplyr", {
   skip_if_no_gpu()
   dn <- tibble::tibble(n = c(1L, 40L, 70L, NA))
-  oracle_both(dn, function(t) mutate(t, y = (as.Date("2024-01-01") + n) + NA))
-  oracle_both(dn, function(t) mutate(t, y = NA + (as.Date("2024-01-01") + n)))
-  oracle_both(dn, function(t) mutate(t, y = (as.Date("2024-01-01") + n) - NA))
-  oracle_both(dn, function(t) mutate(t, y = (as.Date("2024-01-01") + n) + 1L, z = y + n))
-  oracle_both(dn, function(t) {
+  expect_dplyr_both(dn, function(t) mutate(t, y = (as.Date("2024-01-01") + n) + NA))
+  expect_dplyr_both(dn, function(t) mutate(t, y = NA + (as.Date("2024-01-01") + n)))
+  expect_dplyr_both(dn, function(t) mutate(t, y = (as.Date("2024-01-01") + n) - NA))
+  expect_dplyr_both(dn, function(t) mutate(t, y = (as.Date("2024-01-01") + n) + 1L, z = y + n))
+  expect_dplyr_both(dn, function(t) {
     mutate(t, y = as.numeric((as.Date("2024-01-01") + n) - (as.Date("2024-01-01") + 1L)))
   })
-  oracle_both(dn, function(t) filter(t, (as.Date("2024-01-01") + n) > 19800))
+  expect_dplyr_both(dn, function(t) filter(t, (as.Date("2024-01-01") + n) > 19800))
   oracle_both_error(dn, function(t) mutate(t, y = 1L - (as.Date("2024-01-01") + n)))
 })
 
@@ -374,27 +374,27 @@ test_that("a Date column, bare or shifted, compared with a fractional Date match
   neg <- as.Date(-0.5)
   hi <- as.Date("2024-01-03")
   for (op in c("==", "!=", "<", "<=", ">", ">=")) {
-    oracle_both(df, function(t) rlang::inject(filter(t, !!rlang::call2(op, quote(d), mid))))
-    oracle_both(df, function(t) rlang::inject(filter(t, !!rlang::call2(op, mid, quote(d + 1L)))))
-    oracle_both(df, function(t) rlang::inject(mutate(t, y = !!rlang::call2(op, quote(d - n), mid))))
+    expect_dplyr_both(df, function(t) rlang::inject(filter(t, !!rlang::call2(op, quote(d), mid))))
+    expect_dplyr_both(df, function(t) rlang::inject(filter(t, !!rlang::call2(op, mid, quote(d + 1L)))))
+    expect_dplyr_both(df, function(t) rlang::inject(mutate(t, y = !!rlang::call2(op, quote(d - n), mid))))
   }
-  oracle_both(df, function(t) filter(t, d > neg))
-  oracle_both(df, function(t) filter(t, d >= mid, n > 1L))
-  oracle_both(df, function(t) filter(t, d >= mid | n > 2L))
-  oracle_both(df, function(t) filter(t, d >= .env$mid))
-  oracle_both(df, function(t) filter(t, mid + n > d))
-  oracle_both(df, function(t) filter(t, dplyr::between(d, mid, hi)))
-  oracle_both(df, function(t) filter(t, dplyr::between(d + 1L, as.Date("2024-01-01"), mid)))
-  oracle_both(df, function(t) filter(t, d %in% c(mid, hi)))
-  oracle_both(df, function(t) mutate(t, dplyr::across(c(d, d2), ~ .x > mid)))
-  oracle_both(df, function(t) summarise(t, k = sum(d > mid, na.rm = TRUE)))
-  oracle_both(df, function(t) group_by(t, g) |> summarise(k = sum(d + 1L > mid, na.rm = TRUE)))
-  oracle_both(df, function(t) mutate(t, z = dplyr::na_if(d, mid)))
-  oracle_both(df, function(t) filter(t, d + 1L >= mid))
-  oracle_both(df, function(t) mutate(t, y = d + 1L == mid, z = dplyr::na_if(d + 1L, mid)))
-  oracle_both(df, function(t) filter(t, as.Date("2024-01-01") + n > mid))
+  expect_dplyr_both(df, function(t) filter(t, d > neg))
+  expect_dplyr_both(df, function(t) filter(t, d >= mid, n > 1L))
+  expect_dplyr_both(df, function(t) filter(t, d >= mid | n > 2L))
+  expect_dplyr_both(df, function(t) filter(t, d >= .env$mid))
+  expect_dplyr_both(df, function(t) filter(t, mid + n > d))
+  expect_dplyr_both(df, function(t) filter(t, dplyr::between(d, mid, hi)))
+  expect_dplyr_both(df, function(t) filter(t, dplyr::between(d + 1L, as.Date("2024-01-01"), mid)))
+  expect_dplyr_both(df, function(t) filter(t, d %in% c(mid, hi)))
+  expect_dplyr_both(df, function(t) mutate(t, dplyr::across(c(d, d2), ~ .x > mid)))
+  expect_dplyr_both(df, function(t) summarise(t, k = sum(d > mid, na.rm = TRUE)))
+  expect_dplyr_both(df, function(t) group_by(t, g) |> summarise(k = sum(d + 1L > mid, na.rm = TRUE)))
+  expect_dplyr_both(df, function(t) mutate(t, z = dplyr::na_if(d, mid)))
+  expect_dplyr_both(df, function(t) filter(t, d + 1L >= mid))
+  expect_dplyr_both(df, function(t) mutate(t, y = d + 1L == mid, z = dplyr::na_if(d + 1L, mid)))
+  expect_dplyr_both(df, function(t) filter(t, as.Date("2024-01-01") + n > mid))
   dn <- tibble::tibble(n = c(1L, 40L, 70L, NA))
-  oracle_both(dn, function(t) mutate(t, y = as.Date("2024-01-01") + n > as.Date(19763.5)))
+  expect_dplyr_both(dn, function(t) mutate(t, y = as.Date("2024-01-01") + n > as.Date(19763.5)))
 })
 
 test_that("a fractional Date value in a result is floored with the warning, eager and lazy", {
@@ -461,12 +461,12 @@ test_that("a difftime result column gives the classed error with an as.numeric()
 test_that("Date - Date matches dplyr when no difftime reaches the result", {
   skip_if_no_gpu()
   df <- f37_df()
-  oracle_both(df, function(t) mutate(t, y = as.numeric(d2 - d)))
-  oracle_both(df, function(t) mutate(t, y = d2 - d, y = as.numeric(y)))
-  oracle_both(df, function(t) mutate(t, big = d2 - d > 3))
-  oracle_both(df, function(t) filter(t, d2 - d > 3))
-  oracle_both(df, function(t) group_by(t, g) |> mutate(y = as.numeric(d2 - d)))
-  oracle_both(f37_pct(), function(t) mutate(t, y = as.numeric(t2 - t1, units = "mins")))
+  expect_dplyr_both(df, function(t) mutate(t, y = as.numeric(d2 - d)))
+  expect_dplyr_both(df, function(t) mutate(t, y = d2 - d, y = as.numeric(y)))
+  expect_dplyr_both(df, function(t) mutate(t, big = d2 - d > 3))
+  expect_dplyr_both(df, function(t) filter(t, d2 - d > 3))
+  expect_dplyr_both(df, function(t) group_by(t, g) |> mutate(y = as.numeric(d2 - d)))
+  expect_dplyr_both(f37_pct(), function(t) mutate(t, y = as.numeric(t2 - t1, units = "mins")))
 })
 
 # --- errors ----------------------------------------------------------------------
@@ -495,9 +495,9 @@ test_that("unary minus on a Date errors like dplyr and unary plus matches it, ba
   for (cs in minus) {
     oracle_both_error(cs[[1]], cs[[2]], "unary - is not defined")
   }
-  oracle_both(df, function(t) mutate(t, y = +d, z = +(d - n)))
-  oracle_both(dn, function(t) mutate(t, y = +(as.Date("2024-01-01") + n)))
-  oracle_both(dn, function(t) filter(t, +(as.Date("2024-01-01") + n) > as.Date("2024-02-01")))
+  expect_dplyr_both(df, function(t) mutate(t, y = +d, z = +(d - n)))
+  expect_dplyr_both(dn, function(t) mutate(t, y = +(as.Date("2024-01-01") + n)))
+  expect_dplyr_both(dn, function(t) filter(t, +(as.Date("2024-01-01") + n) > as.Date("2024-02-01")))
 })
 
 test_that("a Date mixed with a number in if_else()/coalesce()/na_if() errors like dplyr", {
@@ -527,5 +527,5 @@ test_that("ops R doesn't define (or defines differently) on a Date match dplyr",
   )) {
     oracle_both_error(df, pipeline, class = "rlang_error")
   }
-  oracle_both(df, function(t) mutate(t, y = round(d + 1L), z = dplyr::cumall(d)))
+  expect_dplyr_both(df, function(t) mutate(t, y = round(d + 1L), z = dplyr::cumall(d)))
 })

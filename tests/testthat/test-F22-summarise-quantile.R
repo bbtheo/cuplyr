@@ -17,13 +17,13 @@ test_that("summarise() quantile() gives R's value where the position is whole an
       q1 = stats::quantile(x, 1, names = FALSE)
     )
   }
-  expect_same_both_modes(df, q)
+  expect_dplyr_both(df, q)
   ung <- function(d) {
     dplyr::summarise(d, a = stats::quantile(x, 0, names = FALSE),
                      b = stats::quantile(x, 0.5, names = FALSE),
                      c = stats::quantile(x, 1, names = FALSE))
   }
-  expect_same_both_modes(df, ung)
+  expect_dplyr_both(df, ung)
 })
 
 test_that("several quantiles of one column, mixed with other aggregations and NAs", {
@@ -44,7 +44,7 @@ test_that("several quantiles of one column, mixed with other aggregations and NA
       e = stats::median(x, na.rm = TRUE)
     )
   }
-  expect_same_both_modes(df, f)
+  expect_dplyr_both(df, f)
   expect_error(
     collect(dplyr::summarise(tbl_gpu(df), a = stats::quantile(x, 0.5), b = stats::quantile(x, 0.1))),
     "missing values"
@@ -61,7 +61,7 @@ test_that("aggregations of the same expression share a temp column and keep thei
       anyb = any(x > 2), sumb = sum(x > 2), allb = all(x > 2)
     )
   }
-  expect_same_both_modes(df, f)
+  expect_dplyr_both(df, f)
 })
 
 test_that("summarise() median() of a float column at +-Inf matches R", {
@@ -70,26 +70,26 @@ test_that("summarise() median() of a float column at +-Inf matches R", {
     g = c(1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 5, 5),
     x = c(1, Inf, Inf, -Inf, -Inf, 3, 2, 5, 9, -Inf, Inf, Inf, NA)
   )
-  expect_same_both_modes(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> group_by(g) |> summarise(m = median(x))
   })
-  expect_same_both_modes(df[1:11, ], function(d) {
+  expect_dplyr_both(df[1:11, ], function(d) {
     d |> group_by(g) |> summarise(m = median(x), q = quantile(x, 0.5, names = FALSE))
   })
-  expect_same_both_modes(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> group_by(g) |> summarise(m = median(x, na.rm = TRUE), mn = mean(x, na.rm = TRUE))
   })
-  expect_same_both_modes(df[1:9, ], function(d) summarise(d, m = median(x)))
-  expect_same_both_modes(df[4:6, ], function(d) summarise(d, m = median(x), s = sum(x)))
-  expect_same_both_modes(df, function(d) summarise(d, m = median(x, na.rm = TRUE)))
-  expect_same_both_modes(df, function(d) summarise(d, m = median(x)))
+  expect_dplyr_both(df[1:9, ], function(d) summarise(d, m = median(x)))
+  expect_dplyr_both(df[4:6, ], function(d) summarise(d, m = median(x), s = sum(x)))
+  expect_dplyr_both(df, function(d) summarise(d, m = median(x, na.rm = TRUE)))
+  expect_dplyr_both(df, function(d) summarise(d, m = median(x)))
 })
 
 test_that("summarise() median() of an integer column is unchanged", {
   skip_if_no_gpu()
   df <- data.frame(g = c(1L, 1L, 2L, 2L, 2L, 3L), i = c(1L, 4L, 2L, NA, 8L, 5L))
-  expect_same_both_modes(df, function(d) d |> group_by(g) |> summarise(m = median(i), r = median(i, na.rm = TRUE)))
-  expect_same_both_modes(df, function(d) summarise(d, m = median(i, na.rm = TRUE)))
+  expect_dplyr_both(df, function(d) d |> group_by(g) |> summarise(m = median(i), r = median(i, na.rm = TRUE)))
+  expect_dplyr_both(df, function(d) summarise(d, m = median(i, na.rm = TRUE)))
 })
 
 # Row 1 of each group is 0 / 0 = NaN on the GPU; group 3 is NaN only; group 4
@@ -105,7 +105,7 @@ nan_df <- function() {
 test_that("summarise() with na.rm = TRUE drops NaN computed on the GPU", {
   skip_if_no_gpu()
   df <- nan_df()
-  expect_same_both_modes(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> mutate(z = x / y) |> group_by(g) |>
       summarise(s = sum(z, na.rm = TRUE), mn = mean(z, na.rm = TRUE),
                 md = median(z, na.rm = TRUE), sdv = sd(z, na.rm = TRUE),
@@ -115,15 +115,15 @@ test_that("summarise() with na.rm = TRUE drops NaN computed on the GPU", {
                 n = dplyr::n())
   })
   # min()/max() without the NaN-only group (its identity warns)
-  expect_same_both_modes(df[df$g != 3, ], function(d) {
+  expect_dplyr_both(df[df$g != 3, ], function(d) {
     d |> mutate(z = x / y) |> group_by(g) |>
       summarise(lo = min(z, na.rm = TRUE), hi = max(z, na.rm = TRUE))
   })
   # a computed argument inside the aggregation, grouped and ungrouped
-  expect_same_both_modes(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> group_by(g) |> summarise(mn = mean(x / y, na.rm = TRUE), md = median(x / y, na.rm = TRUE))
   })
-  expect_same_both_modes(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     summarise(d, mn = mean(x / y, na.rm = TRUE), lo = min(x / y, na.rm = TRUE),
               hi = max(x / y, na.rm = TRUE), md = median(x / y, na.rm = TRUE),
               q = quantile(x / y, 0.25, na.rm = TRUE, names = FALSE),
@@ -155,7 +155,7 @@ test_that("summarise() with na.rm = FALSE never returns a number that skipped a 
 test_that("summarise() with na.rm = FALSE keeps R's NaN for sum()/mean() of a GPU NaN", {
   skip_if_no_gpu()
   df <- nan_df()[1:6, ]
-  expect_same_both_modes(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> mutate(z = x / y) |> group_by(g) |> summarise(s = sum(z), mn = mean(z))
   })
 })

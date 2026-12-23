@@ -284,11 +284,11 @@ test_that("right/full joins with multiple= list each unused y row once", {
   b <- data.frame(b = c(1, 2, 2, 3), bv = 1:4)
   for (m in c("first", "last", "any")) {
     for (join_fn in list(dplyr::right_join, dplyr::full_join)) {
-      expect_same_both_modes(x, function(d) {
-        join_fn(d, like_table(d, y), by = "k", multiple = m)
+      expect_dplyr_both(x, function(d) {
+        join_fn(d, table_like(d, y), by = "k", multiple = m)
       }, info = m)
-      expect_same_both_modes(a, function(d) {
-        join_fn(d, like_table(d, b), by = dplyr::join_by(a <= b), multiple = m)
+      expect_dplyr_both(a, function(d) {
+        join_fn(d, table_like(d, b), by = dplyr::join_by(a <= b), multiple = m)
       }, info = m)
     }
   }

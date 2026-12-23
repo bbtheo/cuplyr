@@ -1,7 +1,7 @@
 # roll_median(): both engines (roll_median_sorted(), the default, and
 # data.table::frollmedian(), opt-in with cuplyr.roll_median = "frollmedian") are
 # identical() to stats::median() over each window (roll_ref(),
-# helper-cleanup-t3.R), and fast on the CPU.
+# helper-rolling.R), and fast on the CPU.
 
 # Random vectors over every special value, some integer, some logical.
 f59m_cases <- function() {

@@ -61,7 +61,7 @@ arrange_cases <- list(
 for (case in names(arrange_cases)) {
   test_that(paste0("arrange() matches dplyr: ", case), {
     skip_if_no_gpu()
-    expect_same_both_modes(arrange_cases[[case]][[1]], arrange_cases[[case]][[2]])
+    expect_dplyr_both(arrange_cases[[case]][[1]], arrange_cases[[case]][[2]])
   })
 }
 
@@ -69,14 +69,14 @@ for (case in names(arrange_cases)) {
 test_that("arrange() on a grouped table follows .by_group", {
   skip_if_no_gpu()
   df <- data.frame(g = c("b", "a", "b", "a"), x = c(2, 1, 1, 2))
-  expect_same_both_modes(df, function(d) group_by(d, g) |> arrange(x))
-  expect_same_both_modes(df, function(d) group_by(d, g) |> arrange(x, .by_group = FALSE))
-  expect_same_both_modes(df, function(d) group_by(d, g) |> arrange(x, .by_group = TRUE))
-  expect_same_both_modes(df, function(d) group_by(d, g) |> arrange(g, x, .by_group = TRUE))
-  expect_same_both_modes(df, function(d) group_by(d, g) |> arrange(.by_group = TRUE))
-  expect_same_both_modes(df, function(d) arrange(d, .by_group = TRUE))
+  expect_dplyr_both(df, function(d) group_by(d, g) |> arrange(x))
+  expect_dplyr_both(df, function(d) group_by(d, g) |> arrange(x, .by_group = FALSE))
+  expect_dplyr_both(df, function(d) group_by(d, g) |> arrange(x, .by_group = TRUE))
+  expect_dplyr_both(df, function(d) group_by(d, g) |> arrange(g, x, .by_group = TRUE))
+  expect_dplyr_both(df, function(d) group_by(d, g) |> arrange(.by_group = TRUE))
+  expect_dplyr_both(df, function(d) arrange(d, .by_group = TRUE))
   with_na <- data.frame(g = c(1, 1, 1, 2, 2, 2), x = c(2, NA, 1, NA, 3, 1))
-  expect_same_both_modes(with_na, function(d) group_by(d, g) |> arrange(desc(x), .by_group = TRUE))
+  expect_dplyr_both(with_na, function(d) group_by(d, g) |> arrange(desc(x), .by_group = TRUE))
 })
 
 test_that("arrange(desc(g), x, .by_group = TRUE) sorts groups ascending", {
@@ -84,7 +84,7 @@ test_that("arrange(desc(g), x, .by_group = TRUE) sorts groups ascending", {
   # dplyr puts the group keys first, ascending; the desc(g) after them is a
   # tiebreaker without effect
   df <- data.frame(g = c(2, 2, 1, 1), x = c(1, 2, 3, 4))
-  expect_same_both_modes(df, function(d) group_by(d, g) |> arrange(desc(g), x, .by_group = TRUE))
+  expect_dplyr_both(df, function(d) group_by(d, g) |> arrange(desc(g), x, .by_group = TRUE))
 })
 
 test_that("arrange() errors on non-existent column", {
@@ -105,7 +105,7 @@ test_that("arrange() handles larger datasets", {
   skip_if_no_gpu()
   n <- 10000
   df <- data.frame(x = sample(1:100, n, replace = TRUE), y = runif(n))
-  expect_same_both_modes(df, function(d) arrange(d, x, y))
+  expect_dplyr_both(df, function(d) arrange(d, x, y))
 })
 
 test_that("arrange() validates .locale even with no dots", {
@@ -121,6 +121,6 @@ test_that("dplyr.legacy_locale sorts strings in the system locale", {
   skip_if_no_gpu()
   df <- tibble::tibble(s = c("b", "B", "a", "A"), x = 1:4)
   withr::local_options(dplyr.legacy_locale = TRUE, lifecycle_verbosity = "quiet")
-  expect_same_both_modes(df, function(d) d |> arrange(s))
-  expect_same_both_modes(df, function(d) d |> arrange(s, .locale = "C"))
+  expect_dplyr_both(df, function(d) d |> arrange(s))
+  expect_dplyr_both(df, function(d) d |> arrange(s, .locale = "C"))
 })

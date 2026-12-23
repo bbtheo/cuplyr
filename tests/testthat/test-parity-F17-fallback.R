@@ -55,7 +55,6 @@ f17_groups_parity <- function(df, pipeline) {
   }
 }
 
-f17_parity <- expect_same_both_modes
 
 f17_keep_g <- function(d) filter(group_by(d, g), x > 3, .preserve = TRUE)
 
@@ -68,17 +67,17 @@ test_that("group_modify() forwards extra arguments to .f (#4509)", {
     .x
   }
   df <- tibble::tibble(A = rep(1:2, each = 3), x = 1:6)
-  f17_parity(df, function(d) group_modify(group_by(d, A), add_col, "bar"))
-  f17_parity(df, function(d) group_modify(group_by(d, A), add_col, foo = "bar"))
-  f17_parity(df, function(d) group_modify(.data = group_by(d, A), .f = add_col, foo = "bar"))
-  f17_parity(df, function(d) group_modify(d, add_col, foo = "bar"))
+  expect_dplyr_both(df, function(d) group_modify(group_by(d, A), add_col, "bar"))
+  expect_dplyr_both(df, function(d) group_modify(group_by(d, A), add_col, foo = "bar"))
+  expect_dplyr_both(df, function(d) group_modify(.data = group_by(d, A), .f = add_col, foo = "bar"))
+  expect_dplyr_both(df, function(d) group_modify(d, add_col, foo = "bar"))
   # extra arguments named like the wrapper's own internals still reach .f
   set_z <- function(.x, .y, tbl, expr_fn) {
     .x$z <- tbl + expr_fn
     .x
   }
-  f17_parity(df, function(d) group_modify(group_by(d, A), set_z, tbl = 1, expr_fn = 2))
-  f17_parity(df, function(d) group_modify(group_by(d, A), ~ head(.x, ..3), 1L))
+  expect_dplyr_both(df, function(d) group_modify(group_by(d, A), set_z, tbl = 1, expr_fn = 2))
+  expect_dplyr_both(df, function(d) group_modify(group_by(d, A), ~ head(.x, ..3), 1L))
 })
 
 test_that("group_map() and group_walk() forward extra arguments to .f", {
@@ -132,7 +131,7 @@ test_that("keys kept through a fallback flow into later verbs", {
   skip_if_no_gpu()
   df <- f17_df()
   # empty groups summarise to n() = 0
-  f17_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     mutate(f17_keep_g(d), y = f17_twice(x)) |> summarise(n = n(), s = sum(y))
   })
   # then a GPU-native column verb keeps them
@@ -191,5 +190,5 @@ test_that("fallbacks without preserved keys keep their grouping unchanged", {
 test_that("reframe() on a table with preserved keys sees the empty groups", {
   skip_if_no_gpu()
   df <- f17_df()
-  f17_parity(df, function(d) reframe(mutate(f17_keep_g(d), y = f17_twice(x)), n = n()))
+  expect_dplyr_both(df, function(d) reframe(mutate(f17_keep_g(d), y = f17_twice(x)), n = n()))
 })

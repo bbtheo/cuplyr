@@ -30,11 +30,11 @@ p183_source_hash <- function(dir) {
   files <- list.files(dir, recursive = TRUE)
   files <- files[!grepl("\\.(o|so|d)$", files) & files != "src/Makevars"]
   files <- files[order(files, method = "radix")]
-  sums <- vapply(file.path(dir, files), p179_sha256, "", USE.NAMES = FALSE)
+  sums <- vapply(file.path(dir, files), sha256_of, "", USE.NAMES = FALSE)
   txt <- tempfile()
   on.exit(unlink(txt), add = TRUE)
   writeBin(charToRaw(paste0(sums, "  ", files, "\n", collapse = "")), txt)
-  p179_sha256(txt)
+  sha256_of(txt)
 }
 
 # Fake binding sources in a new temporary directory. With P183_FAIL_CONFIGURE

@@ -61,9 +61,9 @@ test_that("NA keys match under ==, >= and <= and not under > or <", {
   y <- tibble::tibble(b = c(NA_real_, 2))
   for (cond in c("==", ">=", "<=", ">", "<")) {
     by <- eval(parse(text = sprintf("dplyr::join_by(a %s b)", cond)))
-    p <- function(d) dplyr::inner_join(d, upload_like(d, y), by = by, relationship = "many-to-many")
+    p <- function(d) dplyr::inner_join(d, table_like(d, y), by = by, relationship = "many-to-many")
     expect_dplyr_both(x, p)
-    p <- function(d) dplyr::left_join(d, upload_like(d, y), by = by, relationship = "many-to-many")
+    p <- function(d) dplyr::left_join(d, table_like(d, y), by = by, relationship = "many-to-many")
     expect_dplyr_both(x, p)
   }
 })
@@ -74,7 +74,7 @@ test_that("an equality key plus an inequality key with NA", {
   y <- tibble::tibble(x = c(1, 1), y = c(3, NA))
   for (by in list(dplyr::join_by(x == x, y <= y), dplyr::join_by(x == x, y < y),
                   dplyr::join_by(x == x, y >= y))) {
-    p <- function(d) dplyr::inner_join(d, upload_like(d, y), by = by)
+    p <- function(d) dplyr::inner_join(d, table_like(d, y), by = by)
     expect_dplyr_both(x, p)
   }
 })
@@ -85,7 +85,7 @@ test_that("na_matches = 'never' drops NA matches under every condition", {
   y <- tibble::tibble(b = c(NA, 1))
   for (cond in c("==", ">=", "<=")) {
     by <- eval(parse(text = sprintf("dplyr::join_by(a %s b)", cond)))
-    p <- function(d) dplyr::inner_join(d, upload_like(d, y), by = by, na_matches = "never")
+    p <- function(d) dplyr::inner_join(d, table_like(d, y), by = by, na_matches = "never")
     expect_dplyr_both(x, p)
   }
 })
@@ -99,9 +99,9 @@ test_that("full_join() with overlaps() matches dplyr for every `bounds`", {
   df2 <- tibble::tibble(y_lower = 2, y_upper = 4)
   for (b in c("[]", "[)", "(]", "()")) {
     by <- eval(bquote(dplyr::join_by(overlaps(x_lower, x_upper, y_lower, y_upper, bounds = .(b)))))
-    p <- function(d) dplyr::full_join(d, upload_like(d, df2), by = by)
+    p <- function(d) dplyr::full_join(d, table_like(d, df2), by = by)
     expect_dplyr_both(df1, p)
-    p <- function(d) dplyr::inner_join(d, upload_like(d, df2), by = by)
+    p <- function(d) dplyr::inner_join(d, table_like(d, df2), by = by)
     expect_dplyr_both(df1, p)
   }
 })
@@ -111,8 +111,8 @@ test_that("overlaps() with an NA bound and with zero rows", {
   df1 <- tibble::tibble(x_lower = c(1, NA, 3), x_upper = c(2, 3, NA))
   df2 <- tibble::tibble(y_lower = c(2, NA), y_upper = c(4, 5))
   by <- dplyr::join_by(overlaps(x_lower, x_upper, y_lower, y_upper))
-  expect_dplyr_both(df1, function(d) dplyr::left_join(d, upload_like(d, df2), by = by))
-  expect_dplyr_both(df1[0, ], function(d) dplyr::full_join(d, upload_like(d, df2), by = by))
+  expect_dplyr_both(df1, function(d) dplyr::left_join(d, table_like(d, df2), by = by))
+  expect_dplyr_both(df1[0, ], function(d) dplyr::full_join(d, table_like(d, df2), by = by))
 })
 
 # ---------------------------------------------------------------------------

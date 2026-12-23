@@ -154,10 +154,10 @@ test_that("summarise() quantile() digits past 50 warn as dplyr does", {
   d <- p75a_df()
   # (summarise() is dplyr's generic, so the header names it as cuplyr's does)
   pipeline <- function(t) summarise(group_by(t, y), q = quantile(x, 1 / 3, digits = 60))
-  want <- with_warnings(pipeline(d))
+  want <- value_and_warnings(pipeline(d))
   expect_length(want$warnings, 1L)
   for (lazy in c(FALSE, TRUE)) {
-    got <- with_warnings(collect(pipeline(tbl_gpu(d, lazy = lazy))))
+    got <- value_and_warnings(collect(pipeline(tbl_gpu(d, lazy = lazy))))
     expect_identical(got$warnings, want$warnings)
     expect_identical(names(got$value$q), names(want$value$q))
   }

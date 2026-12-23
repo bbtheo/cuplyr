@@ -1,5 +1,5 @@
 # #315: tools/ci-checks, tools/merge-queue, tools/merge-gate and tools/perf, end
-# to end in a sandbox (helper-cleanup-t3.R).
+# to end in a sandbox (helper-gate-sandbox.R).
 #
 # tools/ci-checks [--known <tsv>] <sha>: exit 0 = every check on the commit is
 # done and none failed (apart from the known list, `name<TAB>reason`), 1 = a

@@ -21,7 +21,7 @@
 # - An unnamed data-frame result is spliced into columns, and across()
 #   evaluates every column from the input (not sequentially).
 
-f34_parity <- function(df, pipeline, ...) suppressWarnings(oracle_both(df, pipeline, ...))
+f34_parity <- function(df, pipeline, ...) suppressWarnings(expect_dplyr_both(df, pipeline, ...))
 
 f34_df <- function() {
   data.frame(
@@ -153,7 +153,7 @@ test_that("length-n arguments with an inner aggregate still match dplyr, eager a
 
 test_that("length-n window arguments stay on the GPU", {
   skip_if_no_gpu()
-  oracle_native(f34_df(), function(d) {
+  expect_dplyr_native(f34_df(), function(d) {
     d |> group_by(g) |> summarise(s = sum(n - mean(n)), c = sum(cumsum(n)))
   })
 })
@@ -248,7 +248,7 @@ test_that("a reducer feeding another window inside the argument", {
 test_that("common window arguments match dplyr and stay on the GPU", {
   skip_if_no_gpu()
   df <- f34_nest_df()
-  oracle_native(df, function(d) {
+  expect_dplyr_native(df, function(d) {
     d |> group_by(g) |>
       summarise(a = sum(dplyr::cummean(n)), b = sum(dplyr::ntile(n, 2) == 1), c = mean(n == max(n)))
   })
@@ -304,7 +304,7 @@ test_that("backticked column names work in summarise aggregates", {
 
 test_that("backticked column names stay on the GPU", {
   skip_if_no_gpu()
-  oracle_native(f34b_df(), function(d) {
+  expect_dplyr_native(f34b_df(), function(d) {
     d |> group_by(g) |> summarise(s = sum(`my x`), m = mean(`my x` * 2))
   })
 })

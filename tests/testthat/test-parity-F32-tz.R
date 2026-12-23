@@ -51,11 +51,11 @@ f32_accessors <- function(d) {
 test_that("collect() keeps each POSIXct column's tzone", {
   skip_if_no_gpu()
   for (tz in c(f32_zones, "")) {
-    oracle_both(f32_df(tz), function(d) d)
+    expect_dplyr_both(f32_df(tz), function(d) d)
   }
   # two columns in different zones in one table
   df <- data.frame(a = f32_instants("America/New_York"), b = f32_instants("Asia/Kolkata"))
-  oracle_both(df, function(d) d)
+  expect_dplyr_both(df, function(d) d)
   out <- collect(tbl_gpu(df))
   expect_identical(attr(out$a, "tzone"), "America/New_York")
   expect_identical(attr(out$b, "tzone"), "Asia/Kolkata")
@@ -76,10 +76,10 @@ test_that("a POSIXct without a tzone attribute round-trips without one", {
 test_that("zero-row and all-NA POSIXct columns keep their tzone", {
   skip_if_no_gpu()
   df0 <- data.frame(t = f32_instants("America/New_York")[0], v = integer())
-  oracle_both(df0, function(d) d)
-  oracle_both(df0, function(d) dplyr::filter(d, v > 0L))
+  expect_dplyr_both(df0, function(d) d)
+  expect_dplyr_both(df0, function(d) dplyr::filter(d, v > 0L))
   dfna <- data.frame(t = f32_instants("Asia/Kolkata")[c(6, 6)], v = 1:2)
-  oracle_both(dfna, function(d) d)
+  expect_dplyr_both(dfna, function(d) d)
 })
 
 test_that("pull(), $, head() and print() see the column's zone", {
@@ -102,13 +102,13 @@ test_that("row and column verbs keep the tzone", {
   skip_if_no_gpu()
   for (tz in c("America/New_York", "Etc/GMT+5", "")) {
     df <- f32_df(tz)
-    oracle_both(df, function(d) dplyr::filter(d, v > 2L))
-    oracle_both(df, function(d) dplyr::arrange(d, dplyr::desc(t)))
-    oracle_both(df, function(d) dplyr::select(d, when = t, v))
-    oracle_both(df, function(d) dplyr::rename(d, when = t))
-    oracle_both(df, function(d) dplyr::slice(d, 2:4))
-    oracle_both(df, function(d) dplyr::distinct(d, t))
-    oracle_both(df, function(d) dplyr::relocate(d, v))
+    expect_dplyr_both(df, function(d) dplyr::filter(d, v > 2L))
+    expect_dplyr_both(df, function(d) dplyr::arrange(d, dplyr::desc(t)))
+    expect_dplyr_both(df, function(d) dplyr::select(d, when = t, v))
+    expect_dplyr_both(df, function(d) dplyr::rename(d, when = t))
+    expect_dplyr_both(df, function(d) dplyr::slice(d, 2:4))
+    expect_dplyr_both(df, function(d) dplyr::distinct(d, t))
+    expect_dplyr_both(df, function(d) dplyr::relocate(d, v))
   }
 })
 
@@ -116,10 +116,10 @@ test_that("mutate() copies and arithmetic keep the tzone", {
   skip_if_no_gpu()
   for (tz in c("America/New_York", "Asia/Kolkata", "")) {
     df <- f32_df(tz)
-    oracle_both(df, function(d) dplyr::mutate(d, t2 = t, t3 = t + 3600, t4 = t - 60))
-    oracle_both(df, function(d) dplyr::transmute(d, later = t + v))
-    oracle_both(df, function(d) dplyr::mutate(d, prev = dplyr::lag(t), nxt = dplyr::lead(t)))
-    oracle_both(df, function(d) {
+    expect_dplyr_both(df, function(d) dplyr::mutate(d, t2 = t, t3 = t + 3600, t4 = t - 60))
+    expect_dplyr_both(df, function(d) dplyr::transmute(d, later = t + v))
+    expect_dplyr_both(df, function(d) dplyr::mutate(d, prev = dplyr::lag(t), nxt = dplyr::lead(t)))
+    expect_dplyr_both(df, function(d) {
       d |> dplyr::group_by(g) |> dplyr::mutate(prev = dplyr::lag(t))
     })
   }
@@ -129,17 +129,17 @@ test_that("summarise() min/max/first/last keep the tzone", {
   skip_if_no_gpu()
   for (tz in c("America/New_York", "Etc/GMT+5", "")) {
     df <- f32_df(tz)
-    oracle_both(df, function(d) {
+    expect_dplyr_both(df, function(d) {
       dplyr::summarise(d, lo = min(t, na.rm = TRUE), hi = max(t, na.rm = TRUE),
                        f = dplyr::first(t), l = dplyr::last(t))
     })
-    oracle_both(df, function(d) {
+    expect_dplyr_both(df, function(d) {
       d |> dplyr::group_by(g) |>
         dplyr::summarise(lo = min(t, na.rm = TRUE), hi = max(t, na.rm = TRUE))
     })
     # grouping by the POSIXct column keeps its tzone on the key
-    oracle_both(df, function(d) d |> dplyr::group_by(t) |> dplyr::summarise(n = dplyr::n()))
-    oracle_both(df, function(d) dplyr::count(d, t))
+    expect_dplyr_both(df, function(d) d |> dplyr::group_by(t) |> dplyr::summarise(n = dplyr::n()))
+    expect_dplyr_both(df, function(d) dplyr::count(d, t))
   }
 })
 
@@ -147,8 +147,8 @@ test_that("a POSIXct literal compares as an instant", {
   skip_if_no_gpu()
   df <- f32_df("America/New_York")
   lit <- as.POSIXct("2024-03-10 03:00:00", tz = "America/New_York")
-  oracle_both(df, function(d) dplyr::filter(d, t >= lit))
-  oracle_both(df, function(d) dplyr::filter(d, t < as.POSIXct("2024-11-03 01:30:00", tz = "UTC")))
+  expect_dplyr_both(df, function(d) dplyr::filter(d, t >= lit))
+  expect_dplyr_both(df, function(d) dplyr::filter(d, t < as.POSIXct("2024-11-03 01:30:00", tz = "UTC")))
 })
 
 # -----------------------------------------------------------------------------
@@ -158,40 +158,40 @@ test_that("a POSIXct literal compares as an instant", {
 test_that("lubridate accessors give wall-clock values in the column's zone", {
   skip_if_no_gpu()
   for (tz in f32_zones) {
-    oracle_both(f32_df(tz), f32_accessors)
+    expect_dplyr_both(f32_df(tz), f32_accessors)
   }
 })
 
 test_that("accessors on a tz-less column use the session's local zone", {
   skip_if_no_gpu()
   withr::local_timezone("America/Chicago")
-  oracle_both(f32_df(""), f32_accessors)
+  expect_dplyr_both(f32_df(""), f32_accessors)
   withr::local_timezone("UTC")
-  oracle_both(f32_df(""), f32_accessors)
+  expect_dplyr_both(f32_df(""), f32_accessors)
 })
 
 test_that("accessors respect the zone in grouped mutate, filter and summarise", {
   skip_if_no_gpu()
   df <- f32_df("America/New_York")
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |> dplyr::mutate(h = lubridate::hour(t))
   })
-  oracle_both(df, function(d) dplyr::filter(d, lubridate::hour(t) == 1L))
-  oracle_both(df, function(d) dplyr::filter(d, lubridate::day(t) == 3L))
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::filter(d, lubridate::hour(t) == 1L))
+  expect_dplyr_both(df, function(d) dplyr::filter(d, lubridate::day(t) == 3L))
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(g) |>
       dplyr::summarise(hmax = max(lubridate::hour(t), na.rm = TRUE))
   })
   # accessor on a derived POSIXct keeps using the zone
-  oracle_both(df, function(d) dplyr::mutate(d, h = lubridate::hour(t + 3600)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, h = lubridate::hour(t + 3600)))
 })
 
 test_that("as_date() uses the column's zone, as.Date() uses UTC", {
   skip_if_no_gpu()
   for (tz in c("America/New_York", "Asia/Kolkata")) {
     df <- f32_df(tz)
-    oracle_both(df, function(d) dplyr::mutate(d, D = lubridate::as_date(t)))
-    oracle_both(df, function(d) dplyr::mutate(d, D = as.Date(t)))
+    expect_dplyr_both(df, function(d) dplyr::mutate(d, D = lubridate::as_date(t)))
+    expect_dplyr_both(df, function(d) dplyr::mutate(d, D = as.Date(t)))
   }
 })
 
@@ -204,12 +204,12 @@ test_that("if_else(), coalesce() and case_when() take vctrs' common tzone", {
   df <- f32_df("America/New_York")
   df$u <- f32_instants("UTC")[c(2, 1, 6, 4, 3, 5)]
   df$l <- f32_instants("")[c(3, 4, 5, 6, 1, 2)]
-  oracle_both(df, function(d) dplyr::mutate(d, z = dplyr::if_else(v > 3L, t, u)))
-  oracle_both(df, function(d) dplyr::mutate(d, z = dplyr::if_else(v > 3L, u, t)))
-  oracle_both(df, function(d) dplyr::mutate(d, z = dplyr::if_else(v > 3L, l, t)))
-  oracle_both(df, function(d) dplyr::mutate(d, z = dplyr::coalesce(t, u)))
-  oracle_both(df, function(d) dplyr::mutate(d, z = dplyr::coalesce(u, t)))
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, z = dplyr::if_else(v > 3L, t, u)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, z = dplyr::if_else(v > 3L, u, t)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, z = dplyr::if_else(v > 3L, l, t)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, z = dplyr::coalesce(t, u)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, z = dplyr::coalesce(u, t)))
+  expect_dplyr_both(df, function(d) {
     dplyr::mutate(d, z = dplyr::case_when(v > 4L ~ u, .default = t))
   })
 })
@@ -219,18 +219,18 @@ test_that("bind_rows() and union() take vctrs' common tzone", {
   ny <- data.frame(t = f32_instants("America/New_York"), v = 1:6)
   utc <- data.frame(t = f32_instants("UTC")[1:3], v = 7:9)
   loc <- data.frame(t = f32_instants("")[4:5], v = 10:11)
-  oracle_both(ny, function(d) cuplyr::bind_rows(d, on_side_of(d, utc)))
-  oracle_both(utc, function(d) cuplyr::bind_rows(d, on_side_of(d, ny)))
-  oracle_both(loc, function(d) cuplyr::bind_rows(d, on_side_of(d, ny)))
-  oracle_both(ny, function(d) dplyr::union(d, on_side_of(d, utc)), arrange_by = c("t", "v"))
+  expect_dplyr_both(ny, function(d) cuplyr::bind_rows(d, table_like(d, utc)))
+  expect_dplyr_both(utc, function(d) cuplyr::bind_rows(d, table_like(d, ny)))
+  expect_dplyr_both(loc, function(d) cuplyr::bind_rows(d, table_like(d, ny)))
+  expect_dplyr_both(ny, function(d) dplyr::union(d, table_like(d, utc)), arrange_by = c("t", "v"))
 })
 
 test_that("bind_rows() of a Date and a zoned POSIXct casts to local midnight", {
   skip_if_no_gpu()
   dates <- data.frame(t = as.Date(c("2024-03-10", "2024-11-03", "2024-06-01")), v = 1:3)
   ny <- data.frame(t = f32_instants("America/New_York")[1:2], v = 4:5)
-  oracle_both(dates, function(d) cuplyr::bind_rows(d, on_side_of(d, ny)))
-  oracle_both(ny, function(d) cuplyr::bind_rows(d, on_side_of(d, dates)))
+  expect_dplyr_both(dates, function(d) cuplyr::bind_rows(d, table_like(d, ny)))
+  expect_dplyr_both(ny, function(d) cuplyr::bind_rows(d, table_like(d, dates)))
 })
 
 # -----------------------------------------------------------------------------
@@ -251,14 +251,14 @@ f32_y_ny <- local({
 test_that("Date x zoned POSIXct keys cast the Date to midnight in that zone", {
   skip_if_no_gpu()
   for (join in list(dplyr::left_join, dplyr::inner_join, dplyr::full_join)) {
-    oracle_both(f32_x_date, function(d) join(d, on_side_of(d, f32_y_ny), by = "k"),
+    expect_dplyr_both(f32_x_date, function(d) join(d, table_like(d, f32_y_ny), by = "k"),
                 arrange_by = c("k", "a", "b"))
-    oracle_both(f32_y_ny, function(d) join(d, on_side_of(d, f32_x_date), by = "k"),
+    expect_dplyr_both(f32_y_ny, function(d) join(d, table_like(d, f32_x_date), by = "k"),
                 arrange_by = c("k", "a", "b"))
   }
-  oracle_both(f32_x_date, function(d) dplyr::semi_join(d, on_side_of(d, f32_y_ny), by = "k"))
-  oracle_both(f32_x_date, function(d) {
-    dplyr::left_join(d, on_side_of(d, f32_y_ny), by = "k", keep = TRUE)
+  expect_dplyr_both(f32_x_date, function(d) dplyr::semi_join(d, table_like(d, f32_y_ny), by = "k"))
+  expect_dplyr_both(f32_x_date, function(d) {
+    dplyr::left_join(d, table_like(d, f32_y_ny), by = "k", keep = TRUE)
   }, arrange_by = c("a", "b"))
 })
 
@@ -266,7 +266,7 @@ test_that("Date x tz-less POSIXct keys use local midnight", {
   skip_if_no_gpu()
   withr::local_timezone("America/Chicago")
   y <- data.frame(k = as.POSIXct(c("2024-03-10 00:00:00", "2024-03-10 06:00:00")), b = 1:2)
-  oracle_both(f32_x_date, function(d) dplyr::left_join(d, on_side_of(d, y), by = "k"),
+  expect_dplyr_both(f32_x_date, function(d) dplyr::left_join(d, table_like(d, y), by = "k"),
               arrange_by = c("a", "b"))
 })
 
@@ -277,12 +277,12 @@ test_that("POSIXct keys and columns keep their zones through joins", {
                       seen = f32_instants("Asia/Kolkata")[1:3])
   for (join in list(dplyr::left_join, dplyr::inner_join, dplyr::right_join, dplyr::full_join)) {
     # merged key takes x's zone; y's non-key POSIXct keeps its own
-    oracle_both(x, function(d) join(d, on_side_of(d, y_utc), by = "t"), arrange_by = c("a", "b"))
-    oracle_both(y_utc, function(d) join(d, on_side_of(d, x), by = "t"), arrange_by = c("a", "b"))
+    expect_dplyr_both(x, function(d) join(d, table_like(d, y_utc), by = "t"), arrange_by = c("a", "b"))
+    expect_dplyr_both(y_utc, function(d) join(d, table_like(d, x), by = "t"), arrange_by = c("a", "b"))
   }
   # keep = TRUE: each side's key keeps its own zone
-  oracle_both(x, function(d) {
-    dplyr::left_join(d, on_side_of(d, y_utc), by = "t", keep = TRUE)
+  expect_dplyr_both(x, function(d) {
+    dplyr::left_join(d, table_like(d, y_utc), by = "t", keep = TRUE)
   }, arrange_by = c("a", "b"))
 })
 
@@ -290,11 +290,11 @@ test_that("lazy pipelines keep zones through the optimizer", {
   skip_if_no_gpu()
   df <- f32_df("America/New_York")
   y <- data.frame(v = c(2L, 4L, 6L), seen = f32_instants("Asia/Kolkata")[1:3])
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |>
       dplyr::mutate(t2 = t + 60, h = lubridate::hour(t)) |>
       dplyr::filter(v > 1L) |>
-      dplyr::left_join(on_side_of(d, y), by = "v") |>
+      dplyr::left_join(table_like(d, y), by = "v") |>
       dplyr::select(t2, h, seen, v)
   })
   out <- tbl_gpu(df, lazy = TRUE) |> dplyr::mutate(t2 = t + 1) |> compute() |> collect()
@@ -418,7 +418,7 @@ test_that("non-equi Date x zoned POSIXct keys cast to local midnight", {
   d <- data.frame(k = as.Date(c("2024-03-10", "2024-11-03")), a = 1:2)
   y <- data.frame(k = f32_instants("America/New_York")[1:5], b = 1:5)
   expect_same_as_dplyr(d, function(x) {
-    dplyr::inner_join(x, on_side_of(x, y), by = dplyr::join_by(k <= k))
+    dplyr::inner_join(x, table_like(x, y), by = dplyr::join_by(k <= k))
   }, arrange_by = c("a", "b"))
 })
 
@@ -427,7 +427,7 @@ test_that("a Date set-op with a zoned POSIXct goes to the CPU and keeps the zone
   d <- data.frame(t = as.Date(c("2024-03-10", "2024-11-03")), a = 1:2)
   p <- data.frame(t = f32_instants("America/New_York")[1:2], a = 7:8)
   expect_same_as_dplyr(d, function(x) {
-    dplyr::union(x, on_side_of(x, p))
+    dplyr::union(x, table_like(x, p))
   }, arrange_by = c("t", "a"))
 })
 
@@ -507,7 +507,7 @@ test_that("summarise() over a window op on a POSIXct column keeps the value's zo
       function(d) dplyr::summarise(d, m = dplyr::first(dplyr::lead(t))),
       function(d) dplyr::summarise(dplyr::group_by(d, g), m = max(dplyr::lag(t), na.rm = TRUE))
     )
-    for (p in pipelines) oracle_both(df, p)
+    for (p in pipelines) expect_dplyr_both(df, p)
   }
 })
 
@@ -518,13 +518,13 @@ test_that("intersect()/setdiff() keep the common zone through a type promotion",
   y$v <- as.numeric(y$v)
   xl <- x
   attr(xl$t, "tzone") <- ""
-  oracle_both(x, function(d) dplyr::intersect(d, on_side_of(d, y)), arrange_by = "v")
-  oracle_both(x, function(d) dplyr::setdiff(d, on_side_of(d, y[1, ])), arrange_by = "v")
-  oracle_both(xl, function(d) dplyr::intersect(d, on_side_of(d, x)), arrange_by = "v")
-  oracle_both(x, function(d) dplyr::intersect(d, on_side_of(d, xl)), arrange_by = "v")
-  oracle_both(xl, function(d) dplyr::setdiff(d, on_side_of(d, x[1, ])), arrange_by = "v")
-  oracle_both(x, function(d) dplyr::semi_join(d, on_side_of(d, y), by = "v"), arrange_by = "v")
-  oracle_both(x, function(d) dplyr::anti_join(d, on_side_of(d, y[1, ]), by = "v"), arrange_by = "v")
+  expect_dplyr_both(x, function(d) dplyr::intersect(d, table_like(d, y)), arrange_by = "v")
+  expect_dplyr_both(x, function(d) dplyr::setdiff(d, table_like(d, y[1, ])), arrange_by = "v")
+  expect_dplyr_both(xl, function(d) dplyr::intersect(d, table_like(d, x)), arrange_by = "v")
+  expect_dplyr_both(x, function(d) dplyr::intersect(d, table_like(d, xl)), arrange_by = "v")
+  expect_dplyr_both(xl, function(d) dplyr::setdiff(d, table_like(d, x[1, ])), arrange_by = "v")
+  expect_dplyr_both(x, function(d) dplyr::semi_join(d, table_like(d, y), by = "v"), arrange_by = "v")
+  expect_dplyr_both(x, function(d) dplyr::anti_join(d, table_like(d, y[1, ]), by = "v"), arrange_by = "v")
 })
 
 test_that("an absent tzone becomes \"\" exactly where dplyr/vctrs make it so", {
@@ -554,17 +554,17 @@ test_that("an absent tzone becomes \"\" exactly where dplyr/vctrs make it so", {
     if_else = function(d) dplyr::mutate(d, l = dplyr::if_else(v > 1L, t, t)),
     coalesce = function(d) dplyr::mutate(d, l = dplyr::coalesce(t, t)),
     window_max = function(d) dplyr::mutate(d, m = max(t)),
-    left_join = function(d) dplyr::left_join(d, on_side_of(d, df), by = "g", relationship = "many-to-many"),
-    join_key = function(d) dplyr::inner_join(d, on_side_of(d, df), by = "t"),
+    left_join = function(d) dplyr::left_join(d, table_like(d, df), by = "g", relationship = "many-to-many"),
+    join_key = function(d) dplyr::inner_join(d, table_like(d, df), by = "t"),
     bind_rows = function(d) {
-      if (is_tbl_gpu(d)) cuplyr::bind_rows(d, on_side_of(d, df)) else dplyr::bind_rows(d, on_side_of(d, df))
+      if (is_tbl_gpu(d)) cuplyr::bind_rows(d, table_like(d, df)) else dplyr::bind_rows(d, table_like(d, df))
     },
-    union_all = function(d) dplyr::union_all(d, on_side_of(d, df)),
-    intersect = function(d) dplyr::intersect(d, on_side_of(d, df)),
-    semi_join = function(d) dplyr::semi_join(d, on_side_of(d, df), by = "v"),
-    anti_join = function(d) dplyr::anti_join(d, dplyr::filter(on_side_of(d, df), v > 1L), by = "v")
+    union_all = function(d) dplyr::union_all(d, table_like(d, df)),
+    intersect = function(d) dplyr::intersect(d, table_like(d, df)),
+    semi_join = function(d) dplyr::semi_join(d, table_like(d, df), by = "v"),
+    anti_join = function(d) dplyr::anti_join(d, dplyr::filter(table_like(d, df), v > 1L), by = "v")
   )
-  for (nm in names(pipelines)) oracle_both(df, pipelines[[nm]], info = nm)
+  for (nm in names(pipelines)) expect_dplyr_both(df, pipelines[[nm]], info = nm)
 })
 
 # Each POSIXct-valued op has an explicit zone rule (ir_tz_of()): ops whose
@@ -594,7 +594,7 @@ test_that("x-typed ops take x's zone, not the other operand's", {
     lead_ny_cond = function(d) dplyr::mutate(d, u = dplyr::lead(dplyr::na_if(t, ny0)))
   )
   for (nm in names(pipelines)) {
-    for (input in list(df, absent)) oracle_both(input, pipelines[[nm]], info = nm)
+    for (input in list(df, absent)) expect_dplyr_both(input, pipelines[[nm]], info = nm)
   }
 })
 
@@ -609,7 +609,7 @@ test_that("an accessor over an x-typed op on a local column uses the local wall 
     function(d) dplyr::mutate(d, h = lubridate::hour(dplyr::lag(t, default = u0))),
     function(d) dplyr::mutate(d, h = lubridate::hour(dplyr::coalesce(dplyr::na_if(t, u0), t)))
   )
-  for (p in pipelines) oracle_both(df, p)
+  for (p in pipelines) expect_dplyr_both(df, p)
   # and it is not computed natively (the native hour() is the UTC hour)
   withr::local_options(cuplyr.fallback = "error")
   expect_error(collect(pipelines[[1]](tbl_gpu(df))), "fell back to CPU")
@@ -632,7 +632,7 @@ test_that("vctrs-common ops fold the value operands in order", {
     function(d) dplyr::mutate(d, o = dplyr::coalesce(l, n, u)),
     function(d) dplyr::mutate(d, o = dplyr::coalesce(dplyr::na_if(l, u), u))
   )
-  for (p in pipelines) oracle_both(df, p)
+  for (p in pipelines) expect_dplyr_both(df, p)
 })
 
 test_that("POSIXct ops dplyr rejects (unary -, abs, cummax, cummin) go to the CPU", {
@@ -658,7 +658,7 @@ test_that("a Date mixed into an x-typed op on a POSIXct goes to the CPU", {
     function(d) dplyr::mutate(d, o = dplyr::lag(t, default = d0)),
     function(d) dplyr::mutate(d, o = dplyr::lead(t, default = d0))
   )
-  for (p in pipelines) oracle_both(df, p)
+  for (p in pipelines) expect_dplyr_both(df, p)
   # a Date x with a POSIXct replacement is a vctrs error in dplyr, not garbage
   dd <- data.frame(d = as.Date(c("2024-03-10", "2024-03-11", NA)), v = c(1, NA, 3))
   p0 <- .POSIXct(1710043200, tz = "America/New_York")

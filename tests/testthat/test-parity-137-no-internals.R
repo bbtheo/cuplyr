@@ -212,14 +212,14 @@ test_that("top_n() and top_frac() match dplyr, eager and lazy, grouped and not",
     function(d) dplyr::top_n(d, 0, x),
     function(d) dplyr::top_n(filter(d, x > 100), 2, x)
   )
-  for (p in pipes) oracle_both(df, p)
+  for (p in pipes) expect_dplyr_both(df, p)
 })
 
 test_that("filter() with dplyr's top_n_rank() named with `:::` matches dplyr", {
   skip_if_no_gpu()
   df <- p137_df()
-  oracle_both(df, function(d) filter(d, dplyr:::top_n_rank(2, x)))
-  oracle_both(df, function(d) filter(group_by(d, g), dplyr:::top_n_rank(-1, x)))
+  expect_dplyr_both(df, function(d) filter(d, dplyr:::top_n_rank(2, x)))
+  expect_dplyr_both(df, function(d) filter(group_by(d, g), dplyr:::top_n_rank(-1, x)))
 })
 
 test_that("a user's own top_n_rank() is not taken for dplyr's", {
@@ -227,8 +227,8 @@ test_that("a user's own top_n_rank() is not taken for dplyr's", {
   df <- p137_df()
   # not what dplyr's top_n_rank(2, x) keeps (the two largest x)
   top_n_rank <- function(n, wt) wt < n
-  oracle_both(df, function(d) filter(d, top_n_rank(2, x)))
-  oracle_both(df, function(d) filter(group_by(d, g), top_n_rank(35L, z)))
+  expect_dplyr_both(df, function(d) filter(d, top_n_rank(2, x)))
+  expect_dplyr_both(df, function(d) filter(group_by(d, g), top_n_rank(35L, z)))
 })
 
 test_that("the _if() colwise verbs match dplyr, eager and lazy", {
@@ -244,7 +244,7 @@ test_that("the _if() colwise verbs match dplyr, eager and lazy", {
     function(d) dplyr::transmute_if(d, ~ is.numeric(.x) && mean(.x, na.rm = TRUE) > 5, ~ .x / 2),
     function(d) dplyr::mutate_if(filter(d, x > 100), is.numeric, ~ .x * 2)
   )
-  for (p in pipes) oracle_both(df, p)
+  for (p in pipes) expect_dplyr_both(df, p)
 })
 
 test_that("tbl_ptype() outside dplyr's colwise helper returns the table unchanged", {
@@ -291,7 +291,7 @@ test_that("joins, including the ones dplyr runs for cuplyr, match dplyr", {
     function(d) left_join(d, y, by = "k", copy = TRUE, suffix = c(".x", ".y")),
     function(d) full_join(d, y, by = "k", copy = TRUE, na_matches = "never")
   )
-  for (p in pipes) oracle_both(x, p, arrange_by = c("k", "a.x"))
+  for (p in pipes) expect_dplyr_both(x, p, arrange_by = c("k", "a.x"))
   expect_equal(
     tibble::as_tibble(collect(inner_join(tbl_gpu(x), ys, by = "k"))) |> dplyr::arrange(k, a.x),
     tibble::as_tibble(inner_join(x, y, by = "k")) |> dplyr::arrange(k, a.x)
@@ -359,6 +359,6 @@ test_that("only dplyr's own top_n_rank() is rewritten, not another dplyr functio
 test_that("with_groups(), dplyr's other caller of tbl_ptype(), matches dplyr", {
   skip_if_no_gpu()
   df <- p137_df()
-  oracle_both(df, function(d) dplyr::with_groups(d, g, dplyr::mutate, m = mean(z, na.rm = TRUE)))
-  oracle_both(df, function(d) dplyr::with_groups(dplyr::group_by(d, g), NULL, dplyr::summarise, n = dplyr::n()))
+  expect_dplyr_both(df, function(d) dplyr::with_groups(d, g, dplyr::mutate, m = mean(z, na.rm = TRUE)))
+  expect_dplyr_both(df, function(d) dplyr::with_groups(dplyr::group_by(d, g), NULL, dplyr::summarise, n = dplyr::n()))
 })

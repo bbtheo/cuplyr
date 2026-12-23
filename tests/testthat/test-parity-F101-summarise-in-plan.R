@@ -2,7 +2,7 @@
 # node below the summarise node, so the filters and the pruning apply and no plan break
 # fires, except where the result type depends on the data: those run at the verb.
 
-bind_dplyr("lag", "first", "last", "nth", "if_else")
+use_dplyr("lag", "first", "last", "nth", "if_else")
 
 f101_df <- function() {
   tibble::tibble(

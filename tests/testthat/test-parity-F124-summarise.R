@@ -168,7 +168,7 @@ test_that("a summarise over zero groups of a fixed-keys table warns once (fuzz s
   f124_check(x0, function(d) summarise(filter(group_by(d, b, .drop = FALSE), b %in% "c"), s1 = max(c)))
   y0 <- tibble::tibble(c = numeric(0))
   f124_check(x0, function(d) {
-    yy <- on_side_of(d, y0)
+    yy <- table_like(d, y0)
     summarise(filter(inner_join(group_by(d, b, .drop = FALSE), yy, by = "c"), b %in% "c"), s1 = max(c))
   })
   g0 <- tibble::tibble(g = integer(0), x = numeric(0))

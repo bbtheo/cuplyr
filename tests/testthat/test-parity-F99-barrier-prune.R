@@ -53,7 +53,6 @@ f99_expect_pruned <- function(reach) {
   expect_length(intersect(reach, f99_wide_cols), 0L)
 }
 
-f99_expect_both <- expect_same_both_modes
 
 test_that("summarise: only its groups and aggregation inputs reach the filter", {
   skip_if_no_gpu()
@@ -69,11 +68,11 @@ test_that("summarise(n()) keeps one column to count rows on", {
   skip_if_no_gpu()
   plan <- f99_plan(f99_lazy() |> filter(x1 > 0) |> summarise(n = n()))
   expect_setequal(f99_reach(plan, "filter"), "x1")
-  f99_expect_both(f99_df(), function(t) t |> filter(x1 > 0) |> summarise(n = n()))
+  expect_dplyr_both(f99_df(), function(t) t |> filter(x1 > 0) |> summarise(n = n()))
 
   # no predicate column either: the row count still needs one column
-  f99_expect_both(f99_df(), function(t) t |> arrange(x1) |> summarise(n = n()))
-  f99_expect_both(f99_df(), function(t) t |> slice_head(n = 7) |> summarise(n = n()))
+  expect_dplyr_both(f99_df(), function(t) t |> arrange(x1) |> summarise(n = n()))
+  expect_dplyr_both(f99_df(), function(t) t |> slice_head(n = 7) |> summarise(n = n()))
 })
 
 test_that("arrange: the sort keys plus what is read above it", {
@@ -179,27 +178,27 @@ test_that("a filter above a barrier keeps its predicate column when no column is
   expect_setequal(f99_reach(plan, "arrange"), c("a", "b"))
   plan <- f99_plan(tbl_gpu(df, lazy = TRUE) |> arrange(a) |> filter(b > 0) |> select(a))
   expect_setequal(f99_reach(plan, "arrange"), "a")
-  f99_expect_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> select(a))
-  f99_expect_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> summarise(m = mean(a)))
+  expect_dplyr_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> select(a))
+  expect_dplyr_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> summarise(m = mean(a)))
 
   df2 <- tibble::tibble(a = c(1, -1, 2), b = c(10, 20, 30))
-  f99_expect_both(df2, function(t) t |> rename(c2 = b) |> filter(a > 0) |> select(c2))
-  f99_expect_both(df2, function(t) t |> slice_head(n = 3) |> filter(a > 0) |> select(b))
+  expect_dplyr_both(df2, function(t) t |> rename(c2 = b) |> filter(a > 0) |> select(c2))
+  expect_dplyr_both(df2, function(t) t |> slice_head(n = 3) |> filter(a > 0) |> select(b))
 
   df3 <- tibble::tibble(g = c(1L, 1L, 2L, 2L), x = c(1, 3, 2, 4), y = c(1, -1, 1, 1))
-  f99_expect_both(df3, function(t) t |> group_by(g) |> filter(x > mean(x), y > 0) |> select(g, x))
+  expect_dplyr_both(df3, function(t) t |> group_by(g) |> filter(x > mean(x), y > 0) |> select(g, x))
 })
 
 test_that("narrow plans: stacked barriers, two filters, a reordering select", {
   skip_if_no_gpu()
   df <- tibble::tibble(a = c(3, 1, 2, 4), b = c(1, -1, 2, 5), c = c(9, 8, 7, 6))
-  f99_expect_both(df, function(t) t |> arrange(a) |> slice_head(n = 3) |> filter(b > 0) |> select(a))
-  f99_expect_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> arrange(c) |> select(a))
-  f99_expect_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> filter(c > 6.5) |> select(a))
-  f99_expect_both(df, function(t) t |> arrange(a) |> filter(b > 0, c > 6.5) |> summarise(m = mean(a)))
-  f99_expect_both(df, function(t) t |> select(c, a, b) |> arrange(a) |> filter(b > 0) |> select(c))
-  f99_expect_both(df, function(t) t |> select(c, a) |> filter(a > 1) |> arrange(c) |> select(a))
-  f99_expect_both(df, function(t) t |> arrange(a) |> mutate(d = b * 2) |> filter(d > 0) |> select(a))
+  expect_dplyr_both(df, function(t) t |> arrange(a) |> slice_head(n = 3) |> filter(b > 0) |> select(a))
+  expect_dplyr_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> arrange(c) |> select(a))
+  expect_dplyr_both(df, function(t) t |> arrange(a) |> filter(b > 0) |> filter(c > 6.5) |> select(a))
+  expect_dplyr_both(df, function(t) t |> arrange(a) |> filter(b > 0, c > 6.5) |> summarise(m = mean(a)))
+  expect_dplyr_both(df, function(t) t |> select(c, a, b) |> arrange(a) |> filter(b > 0) |> select(c))
+  expect_dplyr_both(df, function(t) t |> select(c, a) |> filter(a > 1) |> arrange(c) |> select(a))
+  expect_dplyr_both(df, function(t) t |> arrange(a) |> mutate(d = b * 2) |> filter(d > 0) |> select(a))
 })
 
 # An expression below a barrier that nothing reads is still computed, because it
@@ -233,29 +232,29 @@ test_that("a rename under a join whose old names nothing reads", {
   skip_if_no_gpu()
   df <- tibble::tibble(k = 1:3, a = c(1.5, 2.5, 3.5), c = c(2, 3, 4), z = 7)
   y <- tibble::tibble(k = 1:3, v = 4:6)
-  f99_expect_both(df, function(t) {
-    t |> rename(b = a, d = c) |> left_join(like_table(t, y), by = "k") |> select(k, v)
+  expect_dplyr_both(df, function(t) {
+    t |> rename(b = a, d = c) |> left_join(table_like(t, y), by = "k") |> select(k, v)
   })
 })
 
 test_that("barrier pipelines on a wide table equal dplyr", {
   skip_if_no_gpu()
   df <- f99_df()
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> summarise(m = mean(x2, na.rm = TRUE)))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> group_by(g) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> summarise(m = mean(x2, na.rm = TRUE)))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> group_by(g) |>
                     summarise(m = mean(x2, na.rm = TRUE), s = sum(x3), .groups = "drop"))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |>
                     summarise(m = mean(x2, na.rm = TRUE), .by = g), arrange_by = "g")
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2, g) |> select(x3))
-  f99_expect_both(df, function(t) t |> group_by(g) |> arrange(x3, .by_group = TRUE) |> select(g, x4))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> distinct(g, h))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> group_by(g) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2, g) |> select(x3))
+  expect_dplyr_both(df, function(t) t |> group_by(g) |> arrange(x3, .by_group = TRUE) |> select(g, x4))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> distinct(g, h))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> group_by(g) |>
                     mutate(r = cumsum(x3)) |> ungroup() |> select(r, x4))
-  f99_expect_both(df, function(t) t |> rename(a = x2, b = x3) |> summarise(m = mean(a, na.rm = TRUE)))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> slice_head(n = 5) |> select(x3))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> slice_max(x3, n = 3) |> select(x4))
-  f99_expect_both(df, function(t) t |> slice_min(x1 + x3, n = 2) |> select(g))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2) |> filter(x3 > -1) |>
+  expect_dplyr_both(df, function(t) t |> rename(a = x2, b = x3) |> summarise(m = mean(a, na.rm = TRUE)))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> slice_head(n = 5) |> select(x3))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> slice_max(x3, n = 3) |> select(x4))
+  expect_dplyr_both(df, function(t) t |> slice_min(x1 + x3, n = 2) |> select(g))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2) |> filter(x3 > -1) |>
                     summarise(m = mean(x4), n = n()))
 })
 
@@ -263,69 +262,69 @@ test_that("a rename whose old name nothing reads keeps working", {
   skip_if_no_gpu()
   df <- f99_df()
   # (reading neither `aa` nor `bb` above the rename)
-  f99_expect_both(df, function(t) t |> rename(aa = x2, bb = x3) |> summarise(m = mean(x1)))
-  f99_expect_both(df, function(t) t |> rename(aa = x2, bb = x3) |> arrange(x1) |> select(g))
-  f99_expect_both(df, function(t) t |> rename(aa = x2) |> filter(x1 > 0) |> summarise(n = n()))
+  expect_dplyr_both(df, function(t) t |> rename(aa = x2, bb = x3) |> summarise(m = mean(x1)))
+  expect_dplyr_both(df, function(t) t |> rename(aa = x2, bb = x3) |> arrange(x1) |> select(g))
+  expect_dplyr_both(df, function(t) t |> rename(aa = x2) |> filter(x1 > 0) |> summarise(n = n()))
 })
 
 test_that("mutate above a barrier: intermediates, replacements and creation order", {
   skip_if_no_gpu()
   df <- f99_df()
   # z is an intermediate read by w within one mutate; neither exists below
-  f99_expect_both(df, function(t) t |> arrange(x1) |> filter(x2 > 0) |>
+  expect_dplyr_both(df, function(t) t |> arrange(x1) |> filter(x2 > 0) |>
                     mutate(z = x3 + 1, w = z * 2) |> select(w))
   # a replace-in-place above a barrier keeps its position
-  f99_expect_both(df, function(t) t |> arrange(x1) |> mutate(x2 = x2 * 2) |> select(x2, x3))
-  f99_expect_both(df, function(t) t |> arrange(x1) |> mutate(x2 = x2 * 2) |> relocate(x3, .before = 1))
-  f99_expect_both(df, function(t) t |> arrange(x1) |> filter(x3 > 0) |> mutate(z = 1L) |> select(z))
+  expect_dplyr_both(df, function(t) t |> arrange(x1) |> mutate(x2 = x2 * 2) |> select(x2, x3))
+  expect_dplyr_both(df, function(t) t |> arrange(x1) |> mutate(x2 = x2 * 2) |> relocate(x3, .before = 1))
+  expect_dplyr_both(df, function(t) t |> arrange(x1) |> filter(x3 > 0) |> mutate(z = 1L) |> select(z))
 })
 
 test_that("a join below a barrier equals dplyr, suffixes included", {
   skip_if_no_gpu()
   df <- f99_df()
   y <- tibble::tibble(g = 1:4, v = c(2.5, 3.5, 4.5, 5.5), x1 = c(9, 8, 7, 6), unused_y = letters[1:4])
-  f99_expect_both(df, function(t) {
-    t |> left_join(like_table(t, y), by = "g") |>
+  expect_dplyr_both(df, function(t) {
+    t |> left_join(table_like(t, y), by = "g") |>
       summarise(m = mean(x2 + v, na.rm = TRUE), s = sum(x1.y))
   })
-  f99_expect_both(df, function(t) {
-    t |> left_join(like_table(t, y), by = "g") |> arrange(v, x1.x) |> select(x1.x, g)
+  expect_dplyr_both(df, function(t) {
+    t |> left_join(table_like(t, y), by = "g") |> arrange(v, x1.x) |> select(x1.x, g)
   })
 })
 
 test_that("group_by, factor, Date, POSIXct and logical columns come through typed", {
   skip_if_no_gpu()
   df <- f99_df()
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> arrange(d) |> select(d, t, f, w4))
-  f99_expect_both(df, function(t) t |> group_by(f, .drop = FALSE) |> filter(x1 > 0) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> arrange(d) |> select(d, t, f, w4))
+  expect_dplyr_both(df, function(t) t |> group_by(f, .drop = FALSE) |> filter(x1 > 0) |>
                     summarise(n = n(), m = mean(x3)))
-  f99_expect_both(df, function(t) t |> filter(f == "a") |> summarise(n = n(), d0 = min(d)))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> mutate(s = as.character(f)) |>
+  expect_dplyr_both(df, function(t) t |> filter(f == "a") |> summarise(n = n(), d0 = min(d)))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> mutate(s = as.character(f)) |>
                     arrange(s, x3) |> select(s, t))
 })
 
 test_that("the group vars of the result survive the pruning", {
   skip_if_no_gpu()
   df <- f99_df()
-  f99_expect_both(df, function(t) t |> group_by(g, h) |> filter(x1 > 0) |> arrange(x2) |> select(g, x3))
-  f99_expect_both(df, function(t) t |> group_by(g, h) |> filter(x1 > 0) |>
+  expect_dplyr_both(df, function(t) t |> group_by(g, h) |> filter(x1 > 0) |> arrange(x2) |> select(g, x3))
+  expect_dplyr_both(df, function(t) t |> group_by(g, h) |> filter(x1 > 0) |>
                     summarise(m = mean(x3)))
-  f99_expect_both(df, function(t) t |> group_by(g) |> filter(x1 > 0) |>
+  expect_dplyr_both(df, function(t) t |> group_by(g) |> filter(x1 > 0) |>
                     slice_head(n = 10) |> select(g, x3) |> ungroup())
 })
 
 test_that("zero rows and all-NA columns", {
   skip_if_no_gpu()
   df <- f99_df()
-  f99_expect_both(df, function(t) t |> filter(x1 > 1e9) |> summarise(m = mean(x2), n = n()))
-  f99_expect_both(df, function(t) t |> group_by(g) |> filter(x1 > 1e9) |> summarise(m = mean(x2)))
-  f99_expect_both(df, function(t) t |> filter(x1 > 1e9) |> arrange(x2) |> select(x3))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 1e9) |> summarise(m = mean(x2), n = n()))
+  expect_dplyr_both(df, function(t) t |> group_by(g) |> filter(x1 > 1e9) |> summarise(m = mean(x2)))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 1e9) |> arrange(x2) |> select(x3))
   empty <- df[0L, ]
-  f99_expect_both(empty, function(t) t |> filter(x1 > 0) |> summarise(m = mean(x2), n = n()))
-  f99_expect_both(empty, function(t) t |> arrange(x2) |> select(x3))
+  expect_dplyr_both(empty, function(t) t |> filter(x1 > 0) |> summarise(m = mean(x2), n = n()))
+  expect_dplyr_both(empty, function(t) t |> arrange(x2) |> select(x3))
   na_df <- df
   na_df$x2 <- NA_real_
-  f99_expect_both(na_df, function(t) t |> filter(x1 > 0) |> summarise(m = mean(x2), n = n()))
+  expect_dplyr_both(na_df, function(t) t |> filter(x1 > 0) |> summarise(m = mean(x2), n = n()))
 })
 
 test_that("a column read by a dropped name is still dplyr's error", {
@@ -341,7 +340,7 @@ test_that("distinct(.keep_all = TRUE) keeps every column", {
   df <- f99_df()
   plan <- f99_plan(f99_lazy(df) |> filter(x1 > 0) |> distinct(g, .keep_all = TRUE) |> select(x3))
   expect_setequal(f99_reach(plan, "filter"), names(df))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> distinct(g, .keep_all = TRUE) |> select(x3))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> distinct(g, .keep_all = TRUE) |> select(x3))
 })
 
 test_that("collapse() is a fence: nothing is pruned below it", {
@@ -354,20 +353,20 @@ test_that("collapse() is a fence: nothing is pruned below it", {
 test_that("reframe keeps its wide input", {
   skip_if_no_gpu()
   df <- f99_df()
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |>
                     reframe(q = range(x3)))
 })
 
 test_that("across() and where() expansions read their columns after the barrier", {
   skip_if_no_gpu()
   df <- f99_df()
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2) |>
                     mutate(dplyr::across(dplyr::where(is.numeric), ~ .x * 2)) |> select(x3, w1, i))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2) |>
                     summarise(dplyr::across(dplyr::everything(), ~ n_distinct(.x))))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> arrange(x2) |>
                     mutate(k = rowSums(dplyr::across(c(x3, x4, w1)))) |> select(k))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |>
                     summarise(dplyr::across(dplyr::where(is.numeric), ~ sum(is.na(.x)))))
   plan <- f99_plan(f99_lazy(df) |> filter(x1 > 0) |> arrange(x2) |>
                      mutate(dplyr::across(dplyr::where(is.numeric), ~ .x * 2)) |> select(x3, w1))
@@ -381,43 +380,43 @@ test_that("a CPU-fallback step in the middle reads whole-table columns", {
   skip_if_no_gpu()
   df <- f99_df()
   f99_cpu <- function(x) x + 1
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> mutate(y = f99_cpu(x2)) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> mutate(y = f99_cpu(x2)) |>
                     arrange(y) |> summarise(m = mean(y, na.rm = TRUE), s = sum(x3)))
-  f99_expect_both(df, function(t) t |> arrange(x1) |> mutate(y = f99_cpu(w1)) |> select(y, x4))
+  expect_dplyr_both(df, function(t) t |> arrange(x1) |> mutate(y = f99_cpu(w1)) |> select(y, x4))
 })
 
 test_that("a plan-break in the middle keeps the columns later steps read", {
   skip_if_no_gpu()
   df <- f99_df()
   # (an integer sum() is computed at the verb on a lazy table)
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> group_by(g) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> group_by(g) |>
                     mutate(s = sum(i)) |> ungroup() |> select(w1, s, x3) |> arrange(w1))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> summarise(s = sum(i), m = mean(x3)))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> group_by(g) |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> summarise(s = sum(i), m = mean(x3)))
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> group_by(g) |>
                     summarise(s = sum(i), .groups = "drop") |> arrange(s))
 })
 
 test_that("rowwise tables keep their result", {
   skip_if_no_gpu()
   df <- f99_df()
-  f99_expect_both(df, function(t) t |> rowwise() |>
+  expect_dplyr_both(df, function(t) t |> rowwise() |>
                     mutate(s = sum(dplyr::c_across(c(x1, x3)))) |> ungroup() |>
                     filter(x4 > 0) |> summarise(m = mean(s)))
-  f99_expect_both(df, function(t) t |> rowwise(g) |> mutate(s = x1 + x3) |>
+  expect_dplyr_both(df, function(t) t |> rowwise(g) |> mutate(s = x1 + x3) |>
                     filter(x4 > 0) |> ungroup() |> arrange(s) |> select(g, s))
-  f99_expect_both(df, function(t) t |> filter(x1 > 0) |> rowwise() |>
+  expect_dplyr_both(df, function(t) t |> filter(x1 > 0) |> rowwise() |>
                     summarise(m = mean(dplyr::c_across(c(x3, x4)))))
 })
 
 test_that("set operations and n()/cur_group_id() over a barrier", {
   skip_if_no_gpu()
   df <- f99_df()
-  f99_expect_both(df, function(t) {
+  expect_dplyr_both(df, function(t) {
     a <- t |> filter(x1 > 0) |> select(g, h)
     b <- t |> filter(x1 < 0) |> select(g, h)
     union(a, b) |> arrange(g, h)
   })
-  f99_expect_both(df, function(t) t |> group_by(g) |> filter(x1 > 0) |>
+  expect_dplyr_both(df, function(t) t |> group_by(g) |> filter(x1 > 0) |>
                     mutate(k = n(), id = dplyr::cur_group_id()) |> ungroup() |>
                     arrange(x2, k) |> select(k, id))
 })

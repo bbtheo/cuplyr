@@ -25,7 +25,6 @@ f53_expect_utf8_equal <- function(got, want) {
   expect_true(all(Encoding(got[non_ascii]) == "UTF-8"))
 }
 
-f53_both <- expect_same_both_modes
 
 test_that("a latin1 character column round-trips as UTF-8 with the same values", {
   skip_if_no_gpu()
@@ -47,11 +46,11 @@ test_that("a latin1 character column round-trips as UTF-8 with the same values",
 test_that("a column mixing latin1 and UTF-8 spellings of one value is one value", {
   skip_if_no_gpu()
   d <- tibble::tibble(s = c(f53_u, f53_l, "x"), v = 1:3)
-  f53_both(d, function(t) count(t, s), arrange_by = "s")
-  f53_both(d, function(t) distinct(t, s), arrange_by = "s")
-  f53_both(d, function(t) summarise(group_by(t, s), v = sum(v)), arrange_by = "s")
-  f53_both(d, function(t) filter(t, s == f53_u))
-  f53_both(d, function(t) mutate(t, n = nchar(s), up = toupper(s)))
+  expect_dplyr_both(d, function(t) count(t, s), arrange_by = "s")
+  expect_dplyr_both(d, function(t) distinct(t, s), arrange_by = "s")
+  expect_dplyr_both(d, function(t) summarise(group_by(t, s), v = sum(v)), arrange_by = "s")
+  expect_dplyr_both(d, function(t) filter(t, s == f53_u))
+  expect_dplyr_both(d, function(t) mutate(t, n = nchar(s), up = toupper(s)))
   for (lazy in c(FALSE, TRUE)) {
     got <- collect(count(tbl_gpu(d, lazy = lazy), s))
     expect_equal(nrow(got), 2L)
@@ -68,24 +67,24 @@ test_that("factor levels in latin1 are uploaded as UTF-8", {
     expect_identical(as.integer(got), as.integer(f))
     f53_expect_utf8_equal(levels(got), levels(f))
   }
-  f53_both(d, function(t) filter(t, f == f53_u))
-  f53_both(d, function(t) filter(t, as.character(f) == f53_u))
-  f53_both(d, function(t) mutate(t, s = as.character(f), up = toupper(as.character(f))))
-  f53_both(d, function(t) count(t, f))
+  expect_dplyr_both(d, function(t) filter(t, f == f53_u))
+  expect_dplyr_both(d, function(t) filter(t, as.character(f) == f53_u))
+  expect_dplyr_both(d, function(t) mutate(t, s = as.character(f), up = toupper(as.character(f))))
+  expect_dplyr_both(d, function(t) count(t, f))
 })
 
 test_that("a UTF-8 column matches a latin1 literal / R value (filter, mutate, %in%)", {
   skip_if_no_gpu()
   d <- tibble::tibble(s = c(f53_u, "x", NA, f53_u2), v = 1:4)
   lat <- f53_l
-  f53_both(d, function(t) filter(t, s == lat))
-  f53_both(d, function(t) filter(t, s != lat))
-  f53_both(d, function(t) filter(t, s %in% c(lat, f53_l2)))
-  f53_both(d, function(t) filter(t, s == !!f53_l))
-  f53_both(d, function(t) filter(t, s == .env$lat))
-  f53_both(d, function(t) mutate(t, hit = s == lat, set = s %in% c(lat, "zz")))
-  f53_both(d, function(t) mutate(t, has = grepl(lat, s, fixed = TRUE)))
-  f53_both(d, function(t) summarise(t, n = sum(s == lat, na.rm = TRUE)))
+  expect_dplyr_both(d, function(t) filter(t, s == lat))
+  expect_dplyr_both(d, function(t) filter(t, s != lat))
+  expect_dplyr_both(d, function(t) filter(t, s %in% c(lat, f53_l2)))
+  expect_dplyr_both(d, function(t) filter(t, s == !!f53_l))
+  expect_dplyr_both(d, function(t) filter(t, s == .env$lat))
+  expect_dplyr_both(d, function(t) mutate(t, hit = s == lat, set = s %in% c(lat, "zz")))
+  expect_dplyr_both(d, function(t) mutate(t, has = grepl(lat, s, fixed = TRUE)))
+  expect_dplyr_both(d, function(t) summarise(t, n = sum(s == lat, na.rm = TRUE)))
   for (lazy in c(FALSE, TRUE)) {
     expect_equal(nrow(collect(filter(tbl_gpu(d, lazy = lazy), s == lat))), 1L)
   }
@@ -94,9 +93,9 @@ test_that("a UTF-8 column matches a latin1 literal / R value (filter, mutate, %i
 test_that("a latin1 column matches a UTF-8 literal", {
   skip_if_no_gpu()
   d <- tibble::tibble(s = c(f53_l, "x", NA, f53_l2), v = 1:4)
-  f53_both(d, function(t) filter(t, s == f53_u))
-  f53_both(d, function(t) filter(t, s %in% c(f53_u, f53_u2)))
-  f53_both(d, function(t) mutate(t, n = nchar(s), up = toupper(s),
+  expect_dplyr_both(d, function(t) filter(t, s == f53_u))
+  expect_dplyr_both(d, function(t) filter(t, s %in% c(f53_u, f53_u2)))
+  expect_dplyr_both(d, function(t) mutate(t, n = nchar(s), up = toupper(s),
                                   has = grepl(f53_u, s, fixed = TRUE)))
   for (lazy in c(FALSE, TRUE)) {
     expect_equal(nrow(collect(filter(tbl_gpu(d, lazy = lazy), s == f53_u))), 1L)
@@ -116,7 +115,7 @@ test_that("latin1 values produced by expressions come back as UTF-8", {
     function(t) mutate(t, c = dplyr::coalesce(dplyr::if_else(v == 3L, NA_character_, s), lat))
   )
   for (p in pipelines) {
-    f53_both(d, p)
+    expect_dplyr_both(d, p)
     for (lazy in c(FALSE, TRUE)) {
       got <- collect(p(tbl_gpu(d, lazy = lazy)))
       want <- p(d)

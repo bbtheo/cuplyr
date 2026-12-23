@@ -196,7 +196,7 @@ test_that("mutate_all/mutate_if/transmute_all/transmute_if inform about ignored 
       expect_match(conditionMessage(got$msg), "ignored the following grouping variables",
                    info = info)
     }
-    oracle_both(df, function(d) suppressMessages(f(d)))
+    expect_dplyr_both(df, function(d) suppressMessages(f(d)))
   }
 })
 
@@ -271,13 +271,13 @@ test_that("constant mutate() on a zero-column table with rows recycles to nrow",
     function(d) mutate(select(filter(d, a > 1), -a), b = "k"),
     function(d) filter(mutate(select(d, -a), b = 1), b > 0)
   )
-  for (p in pipes) oracle_both(df, p)
+  for (p in pipes) expect_dplyr_both(df, p)
 })
 
 test_that("constant mutate() on a zero-column, zero-row table", {
   skip_if_no_gpu()
   df <- data.frame(a = integer())
-  oracle_both(df, function(d) mutate(select(d, -a), b = 1))
+  expect_dplyr_both(df, function(d) mutate(select(d, -a), b = 1))
   expect_same_as_dplyr(df, function(d) transmute(select(d, -a), b = "x"))
 })
 

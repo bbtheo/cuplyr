@@ -17,7 +17,7 @@
 #   CUDA_HOME or CUDF_HOME set in ~/.Renviron.
 #
 # configure and build.sh run against fake prefixes (cfg_*() in
-# helper-cleanup-t6.R): no GPU, no CUDA install.
+# helper-configure.R): no GPU, no CUDA install.
 
 p135b_skip <- function() {
   cfg_skip()

@@ -11,9 +11,10 @@
 # parallel sum (last-bit differences, see ?summarise.tbl_gpu); they are
 # compared with the oracle's tolerance only.
 
-# oracle_both(), with the double columns `exact` identical to dplyr's.
+# Eager and lazy against dplyr, with the double columns `exact` identical to dplyr's.
 p263_expect <- function(df, pipeline, exact = character(), ...) {
-  results <- oracle_both(df, pipeline, ...)
+  results <- list(eager = expect_same_as_dplyr(df, pipeline, ...),
+                  lazy = expect_same_as_dplyr_lazy(df, pipeline, ...))
   for (mode in names(results)) {
     for (col in exact) {
       expect_identical(results[[mode]]$gpu[[col]], results[[mode]]$oracle[[col]], info = paste(mode, col))

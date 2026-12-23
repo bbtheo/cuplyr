@@ -1,7 +1,7 @@
 # The publish side of the binding workflow (#181): check-rows, the publish job's own
 # steps run against a local git origin and a stand-in `gh`, and the parts of the
 # workflow's and RELEASING.md's text that no run can check. The build side is in
-# test-parity-181-binding-ci.R, the b181_*() helpers in helper-cleanup-t5.R. No GPU,
+# test-parity-181-binding-ci.R, the b181_*() helpers in helper-release.R. No GPU,
 # network or container; source checkout only.
 
 # The `run:` text of the step of `job` whose name contains `pattern`.
@@ -20,9 +20,9 @@ b181_job_runs <- function(job) {
 
 # The runtime lock of the fixtures (a copy of the shipped one) and its id, which
 # the rows' runtime_id and check-rows' --runtime-id are.
-b181_lock_file <- function() file.path(b181_root(), "inst", "runtime", "linux-x86_64.tsv")
+b181_lock_file <- function() file.path(release_source_root(), "inst", "runtime", "linux-x86_64.tsv")
 b181_rid <- function() {
-  res <- b181_run("runtime-id", b181_lock_file())
+  res <- run_binding_script("runtime-id", b181_lock_file())
   stopifnot(identical(res$status, 0L))
   res$stdout
 }
@@ -32,7 +32,7 @@ b181_rid <- function() {
 # A directory of the downloaded artifacts: binding-r<minor>/{binding.tsv,
 # binding.dcf, the zip}, built by pack-binding and binding-row. Built once per
 # (minors, source) and copied, so a test can break its copy.
-b181_artifacts <- function(minors = c("4.3", "4.4", "4.5", "4.6"), src = b181_hash("a"),
+b181_artifacts <- function(minors = c("4.3", "4.4", "4.5", "4.6"), src = fake_sha256("a"),
                            version = "0.3.0") {
   key <- paste(c(minors, src, version), collapse = "|")
   if (is.null(.b181_cache[[key]])) {
@@ -46,9 +46,9 @@ b181_artifacts <- function(minors = c("4.3", "4.4", "4.5", "4.6"), src = b181_ha
       writeLines(c("Package: cuplyr", paste0("Version: ", version), paste0("R-Minor: ", m),
                    "GLIBC-Max: 2.26"), file.path(pack, "binding.dcf"))
       zip <- file.path(art, sprintf("cuplyr-binding-%s-r%s-linux-x86_64.zip", version, m))
-      packed <- b181_run("pack-binding", c(zip, pack), env = "SOURCE_DATE_EPOCH=1764547200")
+      packed <- run_binding_script("pack-binding", c(zip, pack), env = "SOURCE_DATE_EPOCH=1764547200")
       stopifnot(identical(packed$status, 0L))
-      row <- b181_run("binding-row", c("--zip", zip, "--r-version", m, "--cuplyr-version", version,
+      row <- run_binding_script("binding-row", c("--zip", zip, "--r-version", m, "--cuplyr-version", version,
                                        "--source-sha256", src, "--runtime-id", b181_rid(),
                                        "--url-base", paste0("https://example.org/releases/download/binding-", version)))
       stopifnot(identical(row$status, 0L))
@@ -70,9 +70,9 @@ b181_rows_in <- function(dir) {
 
 b181_minors <- "4.3 4.4 4.5 4.6"
 
-b181_check_rows <- function(dir, src = b181_hash("a"), minors = b181_minors, extra = character()) {
+b181_check_rows <- function(dir, src = fake_sha256("a"), minors = b181_minors, extra = character()) {
   out <- tempfile("b181-rows-", fileext = ".tsv")
-  res <- b181_run("check-rows", c("--minors", minors, "--source-sha256", src,
+  res <- run_binding_script("check-rows", c("--minors", minors, "--source-sha256", src,
                                   "--runtime-id", b181_rid(), "--artifacts", dir, "--out", out, extra))
   res$out <- out
   res
@@ -81,7 +81,7 @@ b181_check_rows <- function(dir, src = b181_hash("a"), minors = b181_minors, ext
 # --- check-rows ----------------------------------------------------------------------
 
 test_that("check-rows accepts four good artifacts and writes their rows sorted by R minor", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   art <- b181_artifacts()
   res <- b181_check_rows(art)
   expect_identical(res$status, 0L, info = res$stderr)
@@ -91,14 +91,14 @@ test_that("check-rows accepts four good artifacts and writes their rows sorted b
   expect_true(all(lengths(got) == 10L))
 
   # to stdout when there is no --out
-  res2 <- b181_run("check-rows", c("--minors", b181_minors, "--source-sha256", b181_hash("a"),
+  res2 <- run_binding_script("check-rows", c("--minors", b181_minors, "--source-sha256", fake_sha256("a"),
                                    "--runtime-id", b181_rid(), "--artifacts", art))
   expect_identical(res2$status, 0L, info = res2$stderr)
   expect_identical(res2$stdout, readLines(res$out))
 })
 
 test_that("check-rows orders R minors as numbers", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   art <- b181_artifacts(c("4.10", "4.9"))
   res <- b181_check_rows(art, minors = "4.9 4.10")
   expect_identical(res$status, 0L, info = res$stderr)
@@ -107,19 +107,19 @@ test_that("check-rows orders R minors as numbers", {
 })
 
 test_that("check-rows' rows go straight into merge-rows", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   art <- b181_artifacts()
   res <- b181_check_rows(art)
   expect_identical(res$status, 0L, info = res$stderr)
   lock <- tempfile("b181-lock-", fileext = ".tsv")
   writeLines(b181_header(), lock)
-  merged <- b181_run("merge-rows", c(lock, res$out))
+  merged <- run_binding_script("merge-rows", c(lock, res$out))
   expect_identical(merged$status, 0L, info = merged$stderr)
   expect_identical(readLines(lock)[-1L], readLines(res$out))
 })
 
 test_that("check-rows refuses a wrong set of R minors", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   art <- b181_artifacts()
   missing <- b181_artifacts()
   unlink(file.path(missing, "binding-r4.5"), recursive = TRUE)
@@ -133,7 +133,7 @@ test_that("check-rows refuses a wrong set of R minors", {
 
   # a minor twice (a second artifact for 4.6)
   twice <- b181_artifacts()
-  expect_identical(b181_sh(paste("cp -r", shQuote(file.path(twice, "binding-r4.6")),
+  expect_identical(run_bash(paste("cp -r", shQuote(file.path(twice, "binding-r4.6")),
                                  shQuote(file.path(twice, "binding-r4.6b"))))$status, 0L)
   b181_expect_refused(b181_check_rows(twice), "a second row for R 4.6")
 
@@ -141,9 +141,9 @@ test_that("check-rows refuses a wrong set of R minors", {
 })
 
 test_that("check-rows refuses rows for another source, platform or cuplyr version", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   art <- b181_artifacts()
-  b181_expect_refused(b181_check_rows(art, src = b181_hash("b")), "the row is for binding source")
+  b181_expect_refused(b181_check_rows(art, src = fake_sha256("b")), "the row is for binding source")
 
   edit_row <- function(minor, field, value) {
     d <- b181_artifacts()
@@ -155,12 +155,12 @@ test_that("check-rows refuses rows for another source, platform or cuplyr versio
   }
   b181_expect_refused(b181_check_rows(edit_row("4.4", 3L, "0.3.1")), "different cuplyr versions")
   b181_expect_refused(b181_check_rows(edit_row("4.4", 1L, "linux-aarch64")), "platform 'linux-aarch64'")
-  res <- b181_check_rows(edit_row("4.4", 4L, b181_hash("c")))
+  res <- b181_check_rows(edit_row("4.4", 4L, fake_sha256("c")))
   expect_false(res$status == 0L)
 })
 
 test_that("check-rows refuses a zip that is not the one its row describes", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   zip_of <- function(d, minor) {
     file.path(d, paste0("binding-r", minor), sprintf("cuplyr-binding-0.3.0-r%s-linux-x86_64.zip", minor))
   }
@@ -204,7 +204,7 @@ test_that("check-rows refuses a zip that is not the one its row describes", {
 })
 
 test_that("check-rows records a member it cannot extract beside the earlier reasons, and writes nothing", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   d <- b181_artifacts()
   z <- file.path(d, "binding-r4.5", "cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip")
   bytes <- readBin(z, "raw", file.size(z))
@@ -238,7 +238,7 @@ test_that("check-rows records a member it cannot extract beside the earlier reas
 })
 
 test_that("check-rows refuses an artifact whose row file is not exactly one row", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   d <- b181_artifacts()
   f <- file.path(d, "binding-r4.4", "binding.tsv")
   writeLines(c(readLines(f), readLines(f)), f)
@@ -253,7 +253,7 @@ test_that("check-rows refuses an artifact whose row file is not exactly one row"
 })
 
 test_that("check-rows refuses an empty field, and does not take a run of tabs for one tab", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   edit_row <- function(fun) {
     d <- b181_artifacts()
     f <- file.path(d, "binding-r4.4", "binding.tsv")
@@ -301,37 +301,37 @@ b181_awk_shim <- function() {
 }
 
 test_that("merge-rows works with an awk that has no interval expressions, and still checks the hashes", {
-  b181_skip_unless("sort")
+  skip_unless_linux_with("sort")
   shim <- b181_awk_shim()
   env <- paste0("PATH=", shQuote(shim), ":$PATH")
   # the shim is the awk merge-rows gets
-  expect_match(b181_sh("command -v awk", env = env)$stdout, shim, fixed = TRUE)
+  expect_match(run_bash("command -v awk", env = env)$stdout, shim, fixed = TRUE)
 
-  lock <- b181_lock(b181_row("4.2", src = b181_hash("a")))
+  lock <- b181_lock(b181_row("4.2", src = fake_sha256("a")))
   rows <- tempfile(fileext = ".tsv")
   writeLines(c(b181_row("4.6"), b181_row("4.4"), b181_row("4.5")), rows)
-  res <- b181_run("merge-rows", c(lock, rows), env = env)
+  res <- run_binding_script("merge-rows", c(lock, rows), env = env)
   expect_identical(res$status, 0L, info = res$stderr)
   got <- readLines(lock)
   expect_identical(vapply(strsplit(got[-1L], "\t", fixed = TRUE), `[[`, "", 2L),
                    c("4.2", "4.4", "4.5", "4.6"))
 
   bad <- list(
-    short = sub(b181_hash("a"), strrep("a", 63L), b181_row("4.3"), fixed = TRUE),
-    long = sub(b181_hash("a"), strrep("a", 65L), b181_row("4.3"), fixed = TRUE),
-    upper = sub(b181_hash("a"), strrep("A", 64L), b181_row("4.3"), fixed = TRUE),
-    members = sub(paste0("cuplyr.so=", b181_hash("c")), paste0("cuplyr.so=", strrep("c", 63L)),
+    short = sub(fake_sha256("a"), strrep("a", 63L), b181_row("4.3"), fixed = TRUE),
+    long = sub(fake_sha256("a"), strrep("a", 65L), b181_row("4.3"), fixed = TRUE),
+    upper = sub(fake_sha256("a"), strrep("A", 64L), b181_row("4.3"), fixed = TRUE),
+    members = sub(paste0("cuplyr.so=", fake_sha256("c")), paste0("cuplyr.so=", strrep("c", 63L)),
                   b181_row("4.3"), fixed = TRUE),
     nomember_name = sub("cuplyr.so=", "=", b181_row("4.3"), fixed = TRUE)
   )
   for (case in names(bad)) {
     lock <- b181_lock(b181_row("4.2"))
-    before <- p179_sha256(lock)
+    before <- sha256_of(lock)
     badrows <- tempfile(fileext = ".tsv")
     writeLines(bad[[case]], badrows)
-    res <- b181_run("merge-rows", c(lock, badrows), env = env)
+    res <- run_binding_script("merge-rows", c(lock, badrows), env = env)
     expect_false(res$status == 0L, info = case)
-    expect_identical(p179_sha256(lock), before, info = case)
+    expect_identical(sha256_of(lock), before, info = case)
   }
 })
 
@@ -346,7 +346,7 @@ b181_git_env <- function(extra = character()) {
 # A bare origin whose main holds what the publish job reads (the binding source,
 # the runtime lock, an empty binding.tsv and the two scripts it runs) and the tag
 # binding-0.3.0 on that commit.
-b181_origin <- function(src = b181_hash("a")) {
+b181_origin <- function(src = fake_sha256("a")) {
   base <- new_tempdir()
   origin <- file.path(base, "origin.git")
   seed <- file.path(base, "seed")
@@ -359,7 +359,7 @@ b181_origin <- function(src = b181_hash("a")) {
   file.copy(b181_lock_file(), file.path(seed, "inst", "runtime", "linux-x86_64.tsv"))
   writeLines("Minimum-glibc: 2.28", file.path(seed, "inst", "runtime", "runtime.dcf"))
   writeLines(b181_header(), file.path(seed, "inst", "runtime", "binding.tsv"))
-  res <- b181_sh(paste(
+  res <- run_bash(paste(
     "git init -q -b main &&", "git add -A &&", "git commit -q -m init &&", "git tag binding-0.3.0 &&",
     "git init -q --bare -b main", shQuote(origin), "&&",
     "git push -q", shQuote(origin), "main binding-0.3.0"),
@@ -371,7 +371,7 @@ b181_origin <- function(src = b181_hash("a")) {
 # A fresh clone of the origin on the tag's commit, like the publish job's checkout.
 b181_checkout <- function(o, tag = "binding-0.3.0") {
   dest <- tempfile("clone-", tmpdir = o$base)
-  res <- b181_sh(paste("git clone -q", shQuote(o$origin), shQuote(dest), "&&",
+  res <- run_bash(paste("git clone -q", shQuote(o$origin), shQuote(dest), "&&",
                        "git -C", shQuote(dest), "checkout -q --detach", shQuote(tag)),
                  env = b181_git_env())
   stopifnot(identical(res$status, 0L))
@@ -381,7 +381,7 @@ b181_checkout <- function(o, tag = "binding-0.3.0") {
 # A commit on main (from the seed repository, which tracks it).
 b181_commit_on_main <- function(o, file, text) {
   writeLines(text, file.path(o$seed, file))
-  res <- b181_sh(paste("git add -A &&", "git commit -q -m change &&",
+  res <- run_bash(paste("git add -A &&", "git commit -q -m change &&",
                        "git push -q", shQuote(o$origin), "main"),
                  env = b181_git_env(), dir = o$seed)
   stopifnot(identical(res$status, 0L))
@@ -399,7 +399,7 @@ b181_publish_env <- function(dir, extra = character()) {
 b181_run_step <- function(run, dir, env) {
   script <- tempfile("b181-step-", fileext = ".sh")
   writeLines(run, script)
-  b181_sh(paste("exec bash -e -o pipefail", shQuote(script)), env = env, dir = dir)
+  run_bash(paste("exec bash -e -o pipefail", shQuote(script)), env = env, dir = dir)
 }
 
 # The publish job's check step in a fresh checkout of the tag, with the artifacts
@@ -415,16 +415,16 @@ b181_check_step <- function(o, art = b181_artifacts()) {
 }
 
 test_that("the publish job's check step passes on a tag that matches main, and writes rows.tsv", {
-  b181_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("git", "zip", "unzip", "sha256sum"))
   res <- b181_check_step(b181_origin())
   expect_identical(res$status, 0L, info = res$output)
   expect_length(readLines(res$rows), 4L)
 })
 
 test_that("the publish job stops, before a release, when main's binding source is not the tag's", {
-  b181_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("git", "zip", "unzip", "sha256sum"))
   o <- b181_origin()
-  b181_commit_on_main(o, file.path("inst", "binding-source.sha256"), b181_hash("f"))
+  b181_commit_on_main(o, file.path("inst", "binding-source.sha256"), fake_sha256("f"))
   res <- b181_check_step(o)
   expect_false(res$status == 0L)
   expect_match(res$output, "main holds", fixed = TRUE)
@@ -432,7 +432,7 @@ test_that("the publish job stops, before a release, when main's binding source i
 })
 
 test_that("the publish job stops when main's runtime lock differs from the tag's", {
-  b181_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("git", "zip", "unzip", "sha256sum"))
   for (file in c("linux-x86_64.tsv", "runtime.dcf")) {
     o <- b181_origin()
     b181_commit_on_main(o, file.path("inst", "runtime", file), "a newer lock")
@@ -449,7 +449,7 @@ test_that("the publish job stops when main's runtime lock differs from the tag's
 })
 
 test_that("the publish job stops on bad rows, with the reason in the log", {
-  b181_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("git", "zip", "unzip", "sha256sum"))
   art <- b181_artifacts()
   unlink(file.path(art, "binding-r4.6"), recursive = TRUE)
   res <- b181_check_step(b181_origin(), art)
@@ -458,7 +458,7 @@ test_that("the publish job stops on bad rows, with the reason in the log", {
 })
 
 test_that("the publish job stops, before a release, on a row merge-rows refuses (URL, members)", {
-  b181_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("git", "zip", "unzip", "sha256sum"))
   cases <- list(
     url = function(row) sub("\thttps://", "\thttp://", row, fixed = TRUE),
     members = function(row) sub("\tcuplyr.so=[0-9a-f]+,", "\tcuplyr.so=xyz,", row)
@@ -500,13 +500,13 @@ b181_fake_gh <- function() {
 }
 
 b181_branch_head <- function(o, branch = "feat/lock-binding-0.3.0") {
-  res <- b181_sh(paste("git rev-parse --verify -q", shQuote(paste0("refs/heads/", branch))),
+  res <- run_bash(paste("git rev-parse --verify -q", shQuote(paste0("refs/heads/", branch))),
                  dir = o$origin, env = b181_git_env())
   if (res$status == 0L) res$stdout else NA_character_
 }
 
 b181_branch_file <- function(o, file, branch = "feat/lock-binding-0.3.0") {
-  b181_sh(paste("git show", shQuote(paste0(branch, ":", file))), dir = o$origin,
+  run_bash(paste("git show", shQuote(paste0(branch, ":", file))), dir = o$origin,
           env = b181_git_env())$stdout
 }
 
@@ -527,7 +527,7 @@ b181_open_pr <- function(o, gh, log, date, list = "", create_status = 0L) {
 }
 
 test_that("the lockfile pull request step opens the pull request, and a re-run neither fails nor opens another", {
-  b181_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("git", "zip", "unzip", "sha256sum"))
   gh <- b181_fake_gh()
   log <- tempfile("b181-ghlog-")
   o <- b181_origin()
@@ -560,7 +560,7 @@ test_that("the lockfile pull request step opens the pull request, and a re-run n
 })
 
 test_that("the lockfile pull request step does nothing when main already holds the rows", {
-  b181_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("git", "zip", "unzip", "sha256sum"))
   gh <- b181_fake_gh()
   log <- tempfile("b181-ghlog-")
   o <- b181_origin()
@@ -568,7 +568,7 @@ test_that("the lockfile pull request step does nothing when main already holds t
   expect_identical(first$status, 0L, info = first$output)
   head1 <- b181_branch_head(o)
   # the pull request is merged: main gets the branch
-  merged <- b181_sh(paste("git fetch -q", shQuote(o$origin), "feat/lock-binding-0.3.0 &&",
+  merged <- run_bash(paste("git fetch -q", shQuote(o$origin), "feat/lock-binding-0.3.0 &&",
                           "git merge -q --ff-only FETCH_HEAD &&", "git push -q", shQuote(o$origin), "main"),
                     dir = o$seed, env = b181_git_env())
   expect_identical(merged$status, 0L, info = merged$stderr)
@@ -581,7 +581,7 @@ test_that("the lockfile pull request step does nothing when main already holds t
 })
 
 test_that("the lockfile pull request step names the setting when the pull request is refused", {
-  b181_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("git", "zip", "unzip", "sha256sum"))
   gh <- b181_fake_gh()
   log <- tempfile("b181-ghlog-")
   o <- b181_origin()
@@ -596,7 +596,7 @@ test_that("the lockfile pull request step names the setting when the pull reques
 # --- check-elf: non-numbered glibc needs and executable stacks -----------------------
 
 test_that("check-elf refuses a GLIBC_ need that is not a number, by name", {
-  b181_skip_unless(c("cc", "readelf"))
+  skip_unless_linux_with(c("cc", "readelf"))
   d <- b181_cudart_dir()
   lib <- tryCatch(p179_cc(file.path(d, "librelr.so"), "librelr.so", code = p179_rmm_map_code(),
                           needed = "libcudart.so.13", libdir = d, extra = "-Wl,-z,pack-relative-relocs"),
@@ -610,7 +610,7 @@ test_that("check-elf refuses a GLIBC_ need that is not a number, by name", {
 })
 
 test_that("check-elf refuses an executable stack and accepts a non-executable one", {
-  b181_skip_unless(c("cc", "readelf"))
+  skip_unless_linux_with(c("cc", "readelf"))
   d <- b181_cudart_dir()
   good <- p179_cc(file.path(d, "libnoexec.so"), "libnoexec.so", code = p179_rmm_map_code(),
                   needed = "libcudart.so.13", libdir = d, extra = "-Wl,-z,noexecstack")
@@ -625,7 +625,7 @@ test_that("check-elf refuses an executable stack and accepts a non-executable on
 # --- pack-binding ----------------------------------------------------------------------
 
 test_that("pack-binding ignores ZIPOPT and ZIP in the environment", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   d <- withr::local_tempdir()
   # compressible, so that the level shows in the zip
   writeBin(as.raw(rep(c(0x7f, 0x45, 0x4c, 0x46, 0:60), 400L)), file.path(d, "cuplyr.so"))
@@ -634,11 +634,11 @@ test_that("pack-binding ignores ZIPOPT and ZIP in the environment", {
   plain <- tempfile(fileext = ".zip")
   opts <- tempfile(fileext = ".zip")
   both <- tempfile(fileext = ".zip")
-  expect_identical(b181_run("pack-binding", c(plain, d), env = epoch)$status, 0L)
-  expect_identical(b181_run("pack-binding", c(opts, d), env = c(epoch, "ZIPOPT=-9"))$status, 0L)
-  expect_identical(b181_run("pack-binding", c(both, d), env = c(epoch, "ZIPOPT='-0 -j'", "ZIP=-9"))$status, 0L)
-  expect_identical(p179_sha256(opts), p179_sha256(plain))
-  expect_identical(p179_sha256(both), p179_sha256(plain))
+  expect_identical(run_binding_script("pack-binding", c(plain, d), env = epoch)$status, 0L)
+  expect_identical(run_binding_script("pack-binding", c(opts, d), env = c(epoch, "ZIPOPT=-9"))$status, 0L)
+  expect_identical(run_binding_script("pack-binding", c(both, d), env = c(epoch, "ZIPOPT='-0 -j'", "ZIP=-9"))$status, 0L)
+  expect_identical(sha256_of(opts), sha256_of(plain))
+  expect_identical(sha256_of(both), sha256_of(plain))
   # and the level is stated: every entry says "normal" (defN, -6), not "maximum" (defX, -9)
   info <- grep("^-r", system2("unzip", c("-Z", shQuote(plain)), stdout = TRUE), value = TRUE)
   expect_length(info, 3L)
@@ -646,7 +646,7 @@ test_that("pack-binding ignores ZIPOPT and ZIP in the environment", {
 })
 
 test_that("pack-binding takes a relative output path, and refuses one whose directory is missing", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   base <- tempfile("b181-rel-")
   d <- file.path(base, "pack")
   dir.create(file.path(base, "out"), recursive = TRUE)
@@ -655,16 +655,16 @@ test_that("pack-binding takes a relative output path, and refuses one whose dire
   writeLines("Package: cuplyr", file.path(d, "binding.dcf"))
   epoch <- "SOURCE_DATE_EPOCH=1764547200"
   abs <- file.path(base, "abs.zip")
-  expect_identical(b181_run("pack-binding", c(abs, d), env = epoch)$status, 0L)
+  expect_identical(run_binding_script("pack-binding", c(abs, d), env = epoch)$status, 0L)
   pack <- function(out) {
-    b181_sh(paste("exec bash", shQuote(b181_script("pack-binding")), shQuote(out), "pack"),
+    run_bash(paste("exec bash", shQuote(b181_script("pack-binding")), shQuote(out), "pack"),
             env = epoch, dir = base)
   }
   for (out in c("rel.zip", "out/rel.zip", "./out/../rel2.zip")) {
     res <- pack(out)
     expect_identical(res$status, 0L, info = paste(out, res$stderr))
     expect_true(file.exists(file.path(base, out)), info = out)
-    expect_identical(p179_sha256(file.path(base, out)), p179_sha256(abs), info = out)
+    expect_identical(sha256_of(file.path(base, out)), sha256_of(abs), info = out)
   }
   # no .part file is left anywhere
   expect_length(list.files(base, pattern = "[.]part[.]", recursive = TRUE, all.files = TRUE), 0L)
@@ -674,7 +674,7 @@ test_that("pack-binding takes a relative output path, and refuses one whose dire
 # With CDPATH exported, a plain `cd out` goes to the first CDPATH entry holding
 # an out/ and prints it, which would send the zip elsewhere (or garble its path).
 test_that("pack-binding writes a relative output path where it names, whatever CDPATH holds", {
-  b181_skip_unless(c("zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("zip", "unzip", "sha256sum"))
   base <- tempfile("b181-cdpath-")
   decoy <- tempfile("b181-decoy-")
   d <- file.path(base, "pack")
@@ -683,7 +683,7 @@ test_that("pack-binding writes a relative output path where it names, whatever C
   dir.create(d)
   writeBin(as.raw(c(0x7f, 0x45, 0x4c, 0x46, 1:200)), file.path(d, "cuplyr.so"))
   writeLines("Package: cuplyr", file.path(d, "binding.dcf"))
-  res <- b181_sh(paste("exec bash", shQuote(b181_script("pack-binding")), "out/rel.zip pack"),
+  res <- run_bash(paste("exec bash", shQuote(b181_script("pack-binding")), "out/rel.zip pack"),
                  env = c("SOURCE_DATE_EPOCH=1764547200", paste0("CDPATH=", shQuote(decoy))),
                  dir = base)
   expect_identical(res$status, 0L, info = res$stderr)
@@ -695,19 +695,19 @@ test_that("pack-binding writes a relative output path where it names, whatever C
 # --- the scripts' own help and syntax ------------------------------------------------
 
 b181_bash_scripts <- function() {
-  files <- list.files(file.path(b181_root(), "tools", "binding"), full.names = TRUE)
+  files <- list.files(file.path(release_source_root(), "tools", "binding"), full.names = TRUE)
   files <- files[!dir.exists(files)]  # not tools/binding/licenses/
   files[vapply(files, function(f) grepl("^#!.*bash", readLines(f, n = 1L, warn = FALSE)), logical(1))]
 }
 
 test_that("every binding script parses, and --help prints only its header comment", {
-  b181_skip_unless("bash")
+  skip_unless_linux_with("bash")
   for (f in b181_bash_scripts()) {
-    expect_identical(b181_sh(paste("bash -n", shQuote(f)))$status, 0L, info = basename(f))
+    expect_identical(run_bash(paste("bash -n", shQuote(f)))$status, 0L, info = basename(f))
   }
   for (name in c("binding-row", "check-elf", "check-rows", "ci-build", "merge-rows", "pack-binding",
                  "stub-libcuda", "runtime-id", "check-provenance")) {
-    res <- b181_run(name, "--help")
+    res <- run_binding_script(name, "--help")
     expect_identical(res$status, 0L, info = name)
     expect_gt(length(res$stdout), 5L)
     expect_match(res$stdout[[1L]], name, fixed = TRUE)
@@ -747,13 +747,13 @@ test_that("the smoke test shows the stub driver was loaded (or no driver at all 
 })
 
 test_that("the stub driver logs its load, its unload and its calls to CUPLYR_STUB_LOG, and only then", {
-  b181_skip_unless(c("cc", "nm"))
+  skip_unless_linux_with(c("cc", "nm"))
   d <- withr::local_tempdir()
   writeLines(c("extern int cuMemAlloc_v2(void *, unsigned long);",
                "int use(void) { return cuMemAlloc_v2(0, 0); }"), file.path(d, "user.c"))
-  expect_identical(b181_sh(paste("cc -shared -fPIC -o", shQuote(file.path(d, "libuser.so")),
+  expect_identical(run_bash(paste("cc -shared -fPIC -o", shQuote(file.path(d, "libuser.so")),
                                  shQuote(file.path(d, "user.c"))))$status, 0L)
-  res <- b181_run("stub-libcuda", c(file.path(d, "stub"), file.path(d, "libuser.so")))
+  res <- run_binding_script("stub-libcuda", c(file.path(d, "stub"), file.path(d, "libuser.so")))
   expect_identical(res$status, 0L, info = res$stderr)
   # a driver client: dlopen the library by its SONAME through the search path, ask for
   # a symbol the way the CUDA runtime does, call another, and dlclose it
@@ -771,11 +771,11 @@ test_that("the stub driver logs its load, its unload and its calls to CUPLYR_STU
     "  printf(\"%d %d\\n\", a, b);",
     "  return dlclose(h);",
     "}"), file.path(d, "client.c"))
-  expect_identical(b181_sh(paste("cc -o", shQuote(file.path(d, "client")), shQuote(file.path(d, "client.c")),
+  expect_identical(run_bash(paste("cc -o", shQuote(file.path(d, "client")), shQuote(file.path(d, "client.c")),
                                  "-ldl"))$status, 0L)
   log <- file.path(d, "stub.log")
   run <- function(env) {
-    b181_sh(shQuote(file.path(d, "client")), env = c(paste0("LD_LIBRARY_PATH=", shQuote(file.path(d, "stub"))), env))
+    run_bash(shQuote(file.path(d, "client")), env = c(paste0("LD_LIBRARY_PATH=", shQuote(file.path(d, "stub"))), env))
   }
   # no log requested: the stub works and writes nothing
   res <- run(character())
@@ -869,7 +869,7 @@ test_that("the R RPMs are checked against recorded hashes before they are instal
   expect_false(grepl("dnf install -y \"https", runs, fixed = TRUE))
   expect_lt(regexpr("sha256sum --check", runs, fixed = TRUE)[[1L]],
             regexpr("dnf install -y \"/tmp/$rpm\"", runs, fixed = TRUE)[[1L]])
-  sums <- readLines(file.path(b181_root(), "tools", "binding", "r-rpms.sha256"), warn = FALSE)
+  sums <- readLines(file.path(release_source_root(), "tools", "binding", "r-rpms.sha256"), warn = FALSE)
   r <- unlist(wf$jobs$build$strategy$matrix$r)
   expect_identical(sums, sprintf("%s  R-%s-1-1.x86_64.rpm", substr(sums, 1L, 64L), r))
   expect_true(all(grepl("^[0-9a-f]{64}  ", sums)))
@@ -889,7 +889,7 @@ test_that("the binding's provenance records the Rcpp file's hash", {
 
 # --- RELEASING.md ----------------------------------------------------------------------
 
-b181_releasing <- function() b181_text(file.path(b181_root(), ".github", "RELEASING.md"))
+b181_releasing <- function() b181_text(file.path(release_source_root(), ".github", "RELEASING.md"))
 
 test_that("RELEASING.md says the lockfile pull request merges through the GPU gate, and keeps internal names out", {
   txt <- b181_releasing()
@@ -957,7 +957,7 @@ test_that("RELEASING.md covers the latest flag, the branch name, tagging origin/
 # The stale-rows check of step 6, run for real: the fenced block that prints
 # "rows current".
 b181_stale_snippet <- function() {
-  lines <- readLines(file.path(b181_root(), ".github", "RELEASING.md"), warn = FALSE)
+  lines <- readLines(file.path(release_source_root(), ".github", "RELEASING.md"), warn = FALSE)
   fences <- grep("^\\s*```", lines)
   at <- grep("rows current", lines, fixed = TRUE)
   expect_length(at, 1L)
@@ -967,13 +967,13 @@ b181_stale_snippet <- function() {
 }
 
 test_that("the stale-rows check in RELEASING.md tells current rows from stale ones", {
-  b181_skip_unless(c("git", "zip", "unzip", "sha256sum"))
+  skip_unless_linux_with(c("git", "zip", "unzip", "sha256sum"))
   snippet <- b181_stale_snippet()
   script <- tempfile(fileext = ".sh")
   writeLines(snippet, script)
   run_in <- function(o) {
     clone <- b181_checkout(o)
-    res <- b181_sh(paste("bash", shQuote(script)), dir = clone, env = b181_git_env())
+    res <- run_bash(paste("bash", shQuote(script)), dir = clone, env = b181_git_env())
     res$output
   }
   # a lockfile branch made the way the publish job makes it
@@ -982,7 +982,7 @@ test_that("the stale-rows check in RELEASING.md tells current rows from stale on
     art <- b181_artifacts()
     rows <- b181_check_rows(art)
     file.copy(rows$out, file.path(clone, "rows.tsv"))
-    res <- b181_sh(paste(
+    res <- run_bash(paste(
       "git checkout -q -b feat/lock-binding-0.3.0 origin/main &&",
       "bash tools/binding/merge-rows inst/runtime/binding.tsv rows.tsv >/dev/null &&",
       "git add inst/runtime/binding.tsv && git commit -q -m rows &&",
@@ -996,7 +996,7 @@ test_that("the stale-rows check in RELEASING.md tells current rows from stale on
   expect_match(out, "rows current", fixed = TRUE)
   expect_match(out, "runtime lock unchanged", fixed = TRUE)
 
-  b181_commit_on_main(o, file.path("inst", "binding-source.sha256"), b181_hash("e"))
+  b181_commit_on_main(o, file.path("inst", "binding-source.sha256"), fake_sha256("e"))
   out <- run_in(o)
   expect_match(out, "STALE", fixed = TRUE)
   expect_match(out, "runtime lock unchanged", fixed = TRUE)

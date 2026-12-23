@@ -198,7 +198,7 @@ test_that("a column copied to two names changes through one name only", {
       mutate(a = a + 1, s2 = paste0(s2, "!")) |>
       select(x, a, b, s, s2)
   }
-  oracle_both(df, pipeline)
+  expect_dplyr_both(df, pipeline)
 
   g <- tbl_gpu(df, lazy = FALSE)
   m <- mutate(g, a = x, b = x)
@@ -227,8 +227,8 @@ test_that("pass-through verbs match dplyr eager and lazy, with and without rows"
     function(t) mutate(t, b2 = !b, .keep = "none")
   )
   for (p in pipelines) {
-    oracle_both(df, p)
-    oracle_both(df[0, ], p)
+    expect_dplyr_both(df, p)
+    expect_dplyr_both(df[0, ], p)
   }
 })
 
@@ -323,7 +323,7 @@ test_that("bare copies in mutate() are shared slots that later dots read and ove
     function(t) transmute(t, a = x, b = a, y),
     function(t) mutate(t, a = x) |> mutate(a = a + 1) |> select(x, a)
   )
-  for (p in pipelines) oracle_both(df, p)
+  for (p in pipelines) expect_dplyr_both(df, p)
 })
 
 test_that("an eager chain keeps groups, attributes and schema metadata", {
@@ -371,9 +371,9 @@ test_that("a lazy plan around an eager chain gives the same result", {
   skip_if_no_gpu()
   df <- data.frame(g = c(1L, 2L, 1L, 2L, 1L), x = c(5, 3, 8, 1, 9))
   p <- function(t) t |> mutate(r = dplyr::lag(x), s = x * 2, .keep = "unused") |> filter(!is.na(r))
-  oracle_both(df, p)
+  expect_dplyr_both(df, p)
   q <- function(t) t |> group_by(g) |> mutate(r = cumsum(x), m = mean(x)) |> ungroup()
-  oracle_both(df, q)
+  expect_dplyr_both(df, q)
 })
 
 test_that("gpu_gc() reports a freed amount and a message under every resource", {

@@ -107,7 +107,7 @@ test_that("configure's wheel mode names a missing libcudart.so.13 and how to get
 
 p313c_lock_line <- function(role, component, package, version, whl, members) {
   paste(role, component, package, version, basename(whl), paste0("file://", whl),
-        sprintf("%.0f", file.size(whl)), p179_sha256(whl), members, sep = "\t")
+        sprintf("%.0f", file.size(whl)), sha256_of(whl), members, sep = "\t")
 }
 
 test_that("fetch-wheels lays out a bundled libcudart.so.13 but still refuses the driver", {
@@ -120,19 +120,19 @@ test_that("fetch-wheels lays out a bundled libcudart.so.13 but still refuses the
                   collapse = "\t")
   lock <- file.path(base, "lock.tsv")
   writeLines(c(header, p313c_lock_line("runtime", "cuda-runtime", "nvidia-cuda-runtime", "13.3.29", whl,
-                                        paste0("nvidia/cu13/lib/libcudart.so.13=", p179_sha256(cudart)))), lock)
+                                        paste0("nvidia/cu13/lib/libcudart.so.13=", sha256_of(cudart)))), lock)
   dest <- file.path(base, "prefix")
   args <- c("--lock", lock, "--cache", file.path(base, "cache"), "--no-patchelf")
   res <- run_binding_script("fetch-wheels", c(args, dest))
   expect_identical(res$status, 0L, info = paste(res$stdout, res$stderr, collapse = "\n"))
   expect_true(file.exists(file.path(dest, "lib", "libcudart.so.13")))
-  expect_identical(p179_sha256(file.path(dest, "lib", "libcudart.so.13")), p179_sha256(cudart))
+  expect_identical(sha256_of(file.path(dest, "lib", "libcudart.so.13")), sha256_of(cudart))
 
   driver <- p179_cc(file.path(base, "libcuda.so.1"), "libcuda.so.1")
   dwhl <- p179_make_zip(file.path(base, "nvidia_driver-1.0-py3-none-manylinux_2_28_x86_64.whl"),
                         c("nvidia/lib/libcuda.so.1" = driver))
   writeLines(c(header, p313c_lock_line("runtime", "drv", "nvidia-driver", "1.0", dwhl,
-                                        paste0("nvidia/lib/libcuda.so.1=", p179_sha256(driver)))), lock)
+                                        paste0("nvidia/lib/libcuda.so.1=", sha256_of(driver)))), lock)
   bad <- run_binding_script("fetch-wheels", c(args, file.path(base, "prefix2")))
   expect_false(bad$status == 0L)
   expect_match(bad$stderr, "libcuda.so.1", fixed = TRUE)
@@ -163,8 +163,8 @@ p313c_fixture <- function(env = parent.frame()) {
   withr::with_dir(stage, system2("zip", c("-q", "-X", shQuote(zip), "binding.dcf", "cuplyr.so",
                                           "THIRD-PARTY-LICENSES.txt"), stdout = FALSE, stderr = FALSE))
   brow <- p179_binding_row(zip, so)
-  brow$members <- paste0("cuplyr.so=", p179_sha256(so), ",THIRD-PARTY-LICENSES.txt=",
-                         p179_sha256(file.path(stage, "THIRD-PARTY-LICENSES.txt")))
+  brow$members <- paste0("cuplyr.so=", sha256_of(so), ",THIRD-PARTY-LICENSES.txt=",
+                         sha256_of(file.path(stage, "THIRD-PARTY-LICENSES.txt")))
   list(fx = fx, rows = rows, binding_rows = brow, cudart = cudart)
 }
 
@@ -180,7 +180,7 @@ test_that("cuplyr_install() bundles libcudart.so.13 with the runtime and links i
   expect_true(info$binding_installed)
   rt_lib <- file.path(info$runtime_path, "lib")
   expect_true("libcudart.so.13" %in% list.files(rt_lib))
-  expect_identical(p179_sha256(file.path(rt_lib, "libcudart.so.13")), p179_sha256(f$cudart))
+  expect_identical(sha256_of(file.path(rt_lib, "libcudart.so.13")), sha256_of(f$cudart))
   link <- file.path(info$binding_path, "lib", "libcudart.so.13")
   expect_true(nzchar(Sys.readlink(link)))
   expect_identical(normalizePath(link), normalizePath(file.path(rt_lib, "libcudart.so.13")))

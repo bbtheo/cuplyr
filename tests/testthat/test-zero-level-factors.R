@@ -52,7 +52,7 @@ test_that("bind_rows() of a zero-level factor and a factor with levels", {
   skip_if_no_gpu()
   bind_with <- function(...) {
     others <- list(...)
-    function(t) do.call(bind_rows, c(list(t), lapply(others, function(y) like_table(t, y))))
+    function(t) do.call(bind_rows, c(list(t), lapply(others, function(y) table_like(t, y))))
   }
   several <- tibble::tibble(f = as.factor(rep(NA_character_, 4)), x = 1:4)
   # zero-row factors, without and with levels: the code column is empty
@@ -60,31 +60,31 @@ test_that("bind_rows() of a zero-level factor and a factor with levels", {
   empty_xy <- tibble::tibble(f = factor(character(), levels = c("x", "y")), x = integer())
   only_x <- tibble::tibble(x = 9L)
 
-  expect_native_both_modes(no_levels, bind_with(no_levels))
-  expect_native_both_modes(no_levels, bind_with(level_a))
-  expect_native_both_modes(level_a, bind_with(no_levels))
-  expect_native_both_modes(several, bind_with(levels_cb))
-  expect_native_both_modes(levels_cb, bind_with(several))
-  expect_native_both_modes(empty, bind_with(level_a))
-  expect_native_both_modes(level_a, bind_with(empty))
-  expect_native_both_modes(empty, bind_with(no_levels))
-  expect_native_both_modes(empty_xy, bind_with(level_a))
-  expect_native_both_modes(level_a, bind_with(empty_xy))
+  expect_dplyr_native(no_levels, bind_with(no_levels))
+  expect_dplyr_native(no_levels, bind_with(level_a))
+  expect_dplyr_native(level_a, bind_with(no_levels))
+  expect_dplyr_native(several, bind_with(levels_cb))
+  expect_dplyr_native(levels_cb, bind_with(several))
+  expect_dplyr_native(empty, bind_with(level_a))
+  expect_dplyr_native(level_a, bind_with(empty))
+  expect_dplyr_native(empty, bind_with(no_levels))
+  expect_dplyr_native(empty_xy, bind_with(level_a))
+  expect_dplyr_native(level_a, bind_with(empty_xy))
   # more than two tables, one of them without the column
-  expect_native_both_modes(no_levels, bind_with(only_x, level_a))
-  expect_native_both_modes(level_a, bind_with(no_levels, levels_cb))
-  expect_native_both_modes(no_levels, bind_with(levels_cb, level_a, no_levels))
+  expect_dplyr_native(no_levels, bind_with(only_x, level_a))
+  expect_dplyr_native(level_a, bind_with(no_levels, levels_cb))
+  expect_dplyr_native(no_levels, bind_with(levels_cb, level_a, no_levels))
 })
 
 test_that("bind_rows(.id = ) and groups next to a zero-level factor", {
   skip_if_no_gpu()
-  expect_native_both_modes(no_levels, function(t) bind_rows(t, like_table(t, level_a), .id = "src"))
-  expect_native_both_modes(level_a, function(t) {
-    bind_rows(list(one = t, two = like_table(t, no_levels)), .id = "src")
+  expect_dplyr_native(no_levels, function(t) bind_rows(t, table_like(t, level_a), .id = "src"))
+  expect_dplyr_native(level_a, function(t) {
+    bind_rows(list(one = t, two = table_like(t, no_levels)), .id = "src")
   })
   two_rows <- tibble::tibble(f = factor(c(NA, NA)), x = c(1L, 2L))
-  expect_native_both_modes(two_rows, function(t) bind_rows(group_by(t, x), like_table(t, level_a)))
-  expect_native_both_modes(two_rows, function(t) bind_rows(group_by(t, f), like_table(t, levels_cb)))
+  expect_dplyr_native(two_rows, function(t) bind_rows(group_by(t, x), table_like(t, level_a)))
+  expect_dplyr_native(two_rows, function(t) bind_rows(group_by(t, f), table_like(t, levels_cb)))
 })
 
 test_that("bind_rows() of ordered factors: equal levels only", {
@@ -94,7 +94,7 @@ test_that("bind_rows() of ordered factors: equal levels only", {
   }
   expect_same_ordered_message(bind_rows, ordered_f("a"), ordered_f("b"))
   for (same in list(tibble::tibble(f = factor(NA, ordered = TRUE)), ordered_f(c("a", "b")))) {
-    expect_native_both_modes(same, function(t) bind_rows(t, like_table(t, same)))
+    expect_dplyr_native(same, function(t) bind_rows(t, table_like(t, same)))
   }
 })
 
@@ -114,7 +114,7 @@ for (op in names(set_ops)) {
   test_that(paste0(op, "() of a zero-level factor and a factor with levels"), {
     skip_if_no_gpu()
     fn <- set_ops[[op]]
-    check <- function(x, y) expect_native_both_modes(x, function(t) fn(t, like_table(t, y)))
+    check <- function(x, y) expect_dplyr_native(x, function(t) fn(t, table_like(t, y)))
     check(set_x, set_y)
     check(set_y, set_x)
     # one column
@@ -127,7 +127,7 @@ for (op in names(set_ops)) {
     check(set_y, empty)
     ordered_none <- tibble::tibble(f = factor(NA, ordered = TRUE))
     check(ordered_none, ordered_none)
-    expect_native_both_modes(set_x, function(t) fn(group_by(t, n), like_table(t, set_y)))
+    expect_dplyr_native(set_x, function(t) fn(group_by(t, n), table_like(t, set_y)))
   })
 }
 
@@ -185,7 +185,7 @@ test_that("grouping, counting and distinct on a zero-level factor", {
     function(t) group_trim(group_by(t, f, .drop = FALSE))
   )
   for (pipeline in pipelines) {
-    expect_same_both_modes(all_na, pipeline, info = deparse1(body(pipeline)))
+    expect_dplyr_both(all_na, pipeline, info = deparse1(body(pipeline)))
   }
 })
 
@@ -193,10 +193,10 @@ test_that("joins with a zero-level factor key against a factor key with levels",
   skip_if_no_gpu()
   for (nm in c("left_join", "inner_join", "right_join", "full_join", "semi_join", "anti_join")) {
     jn <- getExportedValue("dplyr", nm)
-    expect_same_both_modes(all_na, function(t) jn(t, like_table(t, keyed), by = "f"), info = nm)
-    expect_same_both_modes(keyed, function(t) jn(t, like_table(t, all_na), by = "f"), info = nm)
-    expect_same_both_modes(
-      all_na, function(t) jn(t, like_table(t, keyed), by = "f", na_matches = "never"),
+    expect_dplyr_both(all_na, function(t) jn(t, table_like(t, keyed), by = "f"), info = nm)
+    expect_dplyr_both(keyed, function(t) jn(t, table_like(t, all_na), by = "f"), info = nm)
+    expect_dplyr_both(
+      all_na, function(t) jn(t, table_like(t, keyed), by = "f", na_matches = "never"),
       info = paste(nm, "na_matches = 'never'")
     )
   }
@@ -204,17 +204,17 @@ test_that("joins with a zero-level factor key against a factor key with levels",
 
 test_that("rows_append() of a zero-level factor into a factor with levels", {
   skip_if_no_gpu()
-  expect_same_both_modes(keyed, function(t) rows_append(t, like_table(t, all_na["f"])))
-  expect_same_both_modes(all_na["f"], function(t) rows_append(t, like_table(t, keyed["f"])))
+  expect_dplyr_both(keyed, function(t) rows_append(t, table_like(t, all_na["f"])))
+  expect_dplyr_both(all_na["f"], function(t) rows_append(t, table_like(t, keyed["f"])))
 })
 
 test_that("coalesce(), if_else() and case_when() across a zero-level factor and one with levels", {
   skip_if_no_gpu()
   df <- tibble::tibble(f = factor(c(NA, NA, NA)), h = factor(c("a", NA, "b")))
-  expect_same_both_modes(df, function(t) mutate(t, g = dplyr::coalesce(f, h)))
-  expect_same_both_modes(df, function(t) mutate(t, g = dplyr::coalesce(h, f)))
-  expect_same_both_modes(df, function(t) mutate(t, g = dplyr::if_else(is.na(h), f, h)))
-  expect_same_both_modes(df, function(t) mutate(t, g = dplyr::case_when(is.na(h) ~ f, .default = h)))
+  expect_dplyr_both(df, function(t) mutate(t, g = dplyr::coalesce(f, h)))
+  expect_dplyr_both(df, function(t) mutate(t, g = dplyr::coalesce(h, f)))
+  expect_dplyr_both(df, function(t) mutate(t, g = dplyr::if_else(is.na(h), f, h)))
+  expect_dplyr_both(df, function(t) mutate(t, g = dplyr::case_when(is.na(h) ~ f, .default = h)))
 })
 
 # Malformed factors: codes outside the levels. R stops on them and dplyr has no

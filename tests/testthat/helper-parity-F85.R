@@ -78,3 +78,22 @@ pq_sem_df <- function() {
                levels = c("c", "b", "a", "unused"))
   )
 }
+
+# The frame behind the fixed-width audit fixtures: three row groups of three,
+# with nulls in the first and a third group that is all null but for `id`.
+pq33_k <- function(v) bit64::as.integer64("1099511627776") + bit64::as.integer64(v)
+
+pq33_dt <- function(v) as.Date("2020-01-01") + v
+
+pq33_ts <- function(v) as.POSIXct("2021-03-04 05:06:00", tz = "UTC") + v
+
+pq33_df <- function() {
+  offset <- c(0, NA, 2, 9, 10, 11, NA, NA, NA)
+  tibble::tibble(
+    id = 1:9,
+    i = as.integer(offset + 1),
+    k = pq33_k(offset + 1),
+    dt = pq33_dt(offset),
+    ts = pq33_ts(offset)
+  )
+}

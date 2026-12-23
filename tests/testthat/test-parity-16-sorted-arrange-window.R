@@ -9,7 +9,7 @@
 # every route, a named vector sets those) and returns the old ones;
 # gpu_sorted_hits() counts how often each fast path ran in this process.
 
-bind_dplyr("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")
+use_dplyr("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")
 
 # --- The hooks -------------------------------------------------------------------
 

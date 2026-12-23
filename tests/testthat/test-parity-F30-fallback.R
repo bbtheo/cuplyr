@@ -1,7 +1,7 @@
 # recode() shapes that may use the CPU route: dplyr's result, warnings and errors, eager
 # and lazy.
 
-bind_dplyr("recode", "recode_factor")
+use_dplyr("recode", "recode_factor")
 
 f30f_df <- function() {
   data.frame(

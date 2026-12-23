@@ -66,8 +66,8 @@ lazy15 <- function(df = df15) tbl_gpu(df, lazy = TRUE)
 
 # `pipe` gives dplyr's rows on a lazy table, and both sides warn with `text`.
 expect_same_warning <- function(df, pipe, text) {
-  want <- with_warnings(pipe(df))
-  got <- with_warnings(collect(pipe(lazy15(df))))
+  want <- value_and_warnings(pipe(df))
+  got <- value_and_warnings(collect(pipe(lazy15(df))))
   expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
   expect_true(any(grepl(text, want$warnings)))
   expect_true(any(grepl(text, got$warnings)), info = paste(got$warnings, collapse = "; "))

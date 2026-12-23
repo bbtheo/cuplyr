@@ -5,7 +5,7 @@
 # pushed.
 #
 # The fixtures are arrow-written copies of pq33_df() (three row groups of three
-# rows, helper-cleanup-t2.R) with patched footers:
+# rows, helper-parity-F85.R) with patched footers:
 #   malformed_empty_stats       `i`, row group 1: zero-byte min_value/max_value
 #   malformed_deprecated_stats  only the deprecated min/max; `i`, row group 1: zero bytes
 #   malformed_short_stats       i, k, dt, ts, row group 1: half-width min_value/max_value

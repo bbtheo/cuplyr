@@ -12,7 +12,6 @@ f53_na_df <- function() {
   )
 }
 
-f53n_both <- expect_same_both_modes
 
 test_that("addNA() levels and codes round-trip exactly", {
   skip_if_no_gpu()
@@ -35,13 +34,13 @@ test_that("addNA() levels and codes round-trip exactly", {
 test_that("count(), group_by() and .drop = FALSE keep the NA level like dplyr", {
   skip_if_no_gpu()
   d <- f53_na_df()
-  f53n_both(d, function(t) count(t, f))
-  f53n_both(d, function(t) summarise(group_by(t, f), n = n(), s = sum(x)))
-  f53n_both(d, function(t) count(filter(t, x > 1), f, .drop = FALSE))
-  f53n_both(d, function(t) summarise(group_by(filter(t, x != 2L & x != 4L), f, .drop = FALSE),
+  expect_dplyr_both(d, function(t) count(t, f))
+  expect_dplyr_both(d, function(t) summarise(group_by(t, f), n = n(), s = sum(x)))
+  expect_dplyr_both(d, function(t) count(filter(t, x > 1), f, .drop = FALSE))
+  expect_dplyr_both(d, function(t) summarise(group_by(filter(t, x != 2L & x != 4L), f, .drop = FALSE),
                                      n = n()))
-  f53n_both(d, function(t) distinct(t, f))
-  f53n_both(d, function(t) arrange(t, f, x))
+  expect_dplyr_both(d, function(t) distinct(t, f))
+  expect_dplyr_both(d, function(t) arrange(t, f, x))
   for (lazy in c(FALSE, TRUE)) {
     got <- collect(count(tbl_gpu(d, lazy = lazy), f))
     expect_identical(levels(got$f), c("a", "b", NA))
@@ -51,21 +50,21 @@ test_that("count(), group_by() and .drop = FALSE keep the NA level like dplyr", 
 test_that("NA-level comparisons and conversions match dplyr", {
   skip_if_no_gpu()
   d <- f53_na_df()
-  f53n_both(d, function(t) filter(t, is.na(f)))
-  f53n_both(d, function(t) filter(t, !is.na(f)))
-  f53n_both(d, function(t) filter(t, f == NA_character_))
-  f53n_both(d, function(t) filter(t, f %in% NA))
-  f53n_both(d, function(t) filter(t, f %in% c("a", NA)))
-  f53n_both(d, function(t) filter(t, f == "a"))
-  f53n_both(d, function(t) mutate(t, s = as.character(f), m = is.na(f), i = f %in% NA))
+  expect_dplyr_both(d, function(t) filter(t, is.na(f)))
+  expect_dplyr_both(d, function(t) filter(t, !is.na(f)))
+  expect_dplyr_both(d, function(t) filter(t, f == NA_character_))
+  expect_dplyr_both(d, function(t) filter(t, f %in% NA))
+  expect_dplyr_both(d, function(t) filter(t, f %in% c("a", NA)))
+  expect_dplyr_both(d, function(t) filter(t, f == "a"))
+  expect_dplyr_both(d, function(t) mutate(t, s = as.character(f), m = is.na(f), i = f %in% NA))
 })
 
 test_that("verbs that keep the factor column keep its NA level", {
   skip_if_no_gpu()
   d <- f53_na_df()
-  f53n_both(d, function(t) select(filter(t, x > 2L), f))
-  f53n_both(d, function(t) mutate(t, y = x * 2L))
-  f53n_both(d, function(t) slice(t, 2:3))
+  expect_dplyr_both(d, function(t) select(filter(t, x > 2L), f))
+  expect_dplyr_both(d, function(t) mutate(t, y = x * 2L))
+  expect_dplyr_both(d, function(t) slice(t, 2:3))
   for (lazy in c(FALSE, TRUE)) {
     got <- collect(filter(tbl_gpu(d, lazy = lazy), x == 1L))
     expect_identical(levels(got$f), c("a", "b", NA))

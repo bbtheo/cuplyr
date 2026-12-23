@@ -31,8 +31,6 @@ f23_df <- function() {
   )
 }
 
-f23_both <- expect_same_both_modes
-f23_native <- expect_native_both_modes
 
 # A1: grouped cur_group_id()
 
@@ -53,7 +51,7 @@ f23_grouped_pipes <- list(
 test_that("F23 A1: grouped dplyr::cur_group_id() matches dplyr, eager and lazy", {
   skip_if_no_gpu()
   for (nm in names(f23_grouped_pipes)) {
-    f23_both(f23_df(), f23_grouped_pipes[[nm]], info = nm)
+    expect_dplyr_both(f23_df(), f23_grouped_pipes[[nm]], info = nm)
   }
 })
 
@@ -87,7 +85,7 @@ f23_drop_pipes <- list(
 test_that("F23 A2: dplyr::cur_group_id() under .drop = FALSE counts empty groups (eager and lazy)", {
   skip_if_no_gpu()
   for (nm in names(f23_drop_pipes)) {
-    f23_both(f23_df(), f23_drop_pipes[[nm]], info = nm)
+    expect_dplyr_both(f23_df(), f23_drop_pipes[[nm]], info = nm)
   }
 })
 
@@ -129,10 +127,10 @@ test_that("F23 A2: .drop = TRUE stays TRUE after dplyr::cur_group_id()", {
 test_that("F23 A2: dplyr::cur_group_id() after filter(.preserve = TRUE) numbers the kept groups", {
   skip_if_no_gpu()
   p <- function(d) d |> group_by(g) |> filter(x > 3L, .preserve = TRUE) |> mutate(id = dplyr::cur_group_id())
-  f23_both(f23_df(), p)
+  expect_dplyr_both(f23_df(), p)
   p2 <- function(d) d |> group_by(g) |> filter(x > 3L, .preserve = TRUE) |>
     mutate(id = dplyr::cur_group_id()) |> summarise(n = dplyr::n())
-  f23_both(f23_df(), p2)
+  expect_dplyr_both(f23_df(), p2)
 })
 
 # A4: `.by` numbers groups in order of first appearance (vec_group_loc()),
@@ -153,7 +151,7 @@ f23_by_pipes <- list(
 test_that("F23 A4: dplyr::cur_group_id() with .by follows first appearance (eager and lazy)", {
   skip_if_no_gpu()
   for (nm in names(f23_by_pipes)) {
-    f23_both(f23_df(), f23_by_pipes[[nm]], info = nm)
+    expect_dplyr_both(f23_df(), f23_by_pipes[[nm]], info = nm)
   }
 })
 
@@ -214,7 +212,7 @@ test_that("F23 A3: logical dplyr::if_any()/dplyr::if_all() still work (no false 
     mutate_cgid_by = function(d) d |> mutate(a = dplyr::if_any(c(x, n), ~ .x > dplyr::cur_group_id()), .by = g)
   )
   for (nm in names(ok)) {
-    f23_both(f23_df(), ok[[nm]], info = nm)
+    expect_dplyr_both(f23_df(), ok[[nm]], info = nm)
   }
 })
 
@@ -238,7 +236,7 @@ test_that("F23 B4: summarise(dplyr::cur_group_id()) is native and matches dplyr"
     zero_rows = function(d) d |> filter(x > 100L) |> group_by(g) |> summarise(id = dplyr::cur_group_id(), s = sum(x))
   )
   for (nm in names(pipes)) {
-    f23_native(f23_df(), pipes[[nm]], info = nm)
+    expect_dplyr_native(f23_df(), pipes[[nm]], info = nm)
   }
 })
 
@@ -254,7 +252,7 @@ test_that("F23 B5: dplyr::cur_group()$key and length(dplyr::cur_group_rows()) ar
     filter_rows_len = function(d) d |> group_by(g) |> filter(length(dplyr::cur_group_rows()) > 1L)
   )
   for (nm in names(pipes)) {
-    f23_native(f23_df(), pipes[[nm]], info = nm)
+    expect_dplyr_native(f23_df(), pipes[[nm]], info = nm)
   }
 })
 
@@ -274,7 +272,7 @@ test_that("F23 B: shapes that need a list or data frame still match dplyr via th
     unnamed_across = function(d) d |> group_by(g) |> summarise(id = dplyr::cur_group_id(), dplyr::across(x, mean))
   )
   for (nm in names(pipes)) {
-    f23_both(f23_df(), pipes[[nm]], info = nm)
+    expect_dplyr_both(f23_df(), pipes[[nm]], info = nm)
   }
 })
 

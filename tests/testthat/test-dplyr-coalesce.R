@@ -14,21 +14,21 @@ coalesce_df <- function() {
 test_that("coalesce() of columns matches dplyr", {
   skip_if_no_gpu()
   df <- coalesce_df()
-  oracle_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, y)))
-  oracle_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, y, z)))
-  oracle_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(s, t)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, y)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, y, z)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(s, t)))
   # every argument NA in row 2
   all_na <- data.frame(a = c(1, NA, NA), b = c(NA, NA, NA), c = c(NA, NA, 3))
-  oracle_both(all_na, function(d) dplyr::mutate(d, w = dplyr::coalesce(a, b, c)))
+  expect_dplyr_both(all_na, function(d) dplyr::mutate(d, w = dplyr::coalesce(a, b, c)))
 })
 
 test_that("coalesce() with a scalar argument matches dplyr", {
   skip_if_no_gpu()
   df <- coalesce_df()
-  oracle_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, y, z, 0)))
-  oracle_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, 99)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, y, z, 0)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, 99)))
   # an integer among doubles gives a double
-  oracle_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, 5L)))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, 5L)))
 })
 
 test_that("coalesce() errors on STRING vs numeric arg mix, matching dplyr's own error", {
@@ -39,6 +39,6 @@ test_that("coalesce() errors on STRING vs numeric arg mix, matching dplyr's own 
 test_that("coalesce() with a nested if_else() and inside filter() matches dplyr", {
   skip_if_no_gpu()
   df <- coalesce_df()
-  oracle_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, dplyr::if_else(is.na(y), 0, y))))
-  oracle_both(df, function(d) dplyr::filter(d, dplyr::coalesce(x, y, z, 0) > 5))
+  expect_dplyr_both(df, function(d) dplyr::mutate(d, w = dplyr::coalesce(x, dplyr::if_else(is.na(y), 0, y))))
+  expect_dplyr_both(df, function(d) dplyr::filter(d, dplyr::coalesce(x, y, z, 0) > 5))
 })

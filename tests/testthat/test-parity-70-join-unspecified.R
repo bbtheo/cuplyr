@@ -15,7 +15,7 @@ p70j_ny <- tibble::tibble(k = as.POSIXct(c("2020-01-01 10:00", NA), tz = "Americ
 p70j_fct <- tibble::tibble(k = factor(c("u", NA), levels = c("v", "u")), b = 1:2)
 
 p70j_same <- function(x, y, join, by = "k", ..., info = NULL) {
-  expect_dplyr_both(x, function(d) join(d, upload_like(d, y), by = by, ...), info = info)
+  expect_dplyr_both(x, function(d) join(d, table_like(d, y), by = by, ...), info = info)
 }
 
 # `join` raises at the verb call, not at collect(), eager and lazy.
@@ -81,18 +81,18 @@ test_that("keys with different names, several keys, groups", {
   p70j_same(tibble::tibble(j = NA, a = 1), p70j_chr, left_join, by = dplyr::join_by(j == k), keep = TRUE)
   p70j_same(tibble::tibble(k = NA, j = 1L, a = 1), tibble::tibble(k = c("u", NA), j = 1L, b = 2:3),
             left_join, by = c("k", "j"))
-  expect_dplyr_both(p70j_na, function(d) left_join(group_by(d, a), upload_like(d, p70j_chr), by = "k"))
-  expect_dplyr_both(p70j_na, function(d) left_join(group_by(d, k), upload_like(d, p70j_chr), by = "k"))
+  expect_dplyr_both(p70j_na, function(d) left_join(group_by(d, a), table_like(d, p70j_chr), by = "k"))
+  expect_dplyr_both(p70j_na, function(d) left_join(group_by(d, k), table_like(d, p70j_chr), by = "k"))
 })
 
 test_that("an all-NA key made by earlier verbs", {
   skip_if_no_gpu()
   expect_dplyr_both(tibble::tibble(a = 1:2), function(d) {
-    left_join(mutate(d, k = NA), upload_like(d, p70j_chr), by = "k")
+    left_join(mutate(d, k = NA), table_like(d, p70j_chr), by = "k")
   })
   # the filter runs first, as written: the remaining key is all NA
   expect_dplyr_both(p70j_lgl, function(d) {
-    left_join(filter(d, a == 1), upload_like(d, p70j_chr), by = "k")
+    left_join(filter(d, a == 1), table_like(d, p70j_chr), by = "k")
   })
 })
 

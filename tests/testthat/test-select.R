@@ -21,7 +21,7 @@ test_that("select() matches dplyr in eager and lazy modes, and its result is on 
   skip_if_no_gpu()
   for (case in names(select_pipelines)) {
     pipeline <- select_pipelines[[case]]
-    oracle_both(mtcars, pipeline, info = case)
+    expect_dplyr_both(mtcars, pipeline, info = case)
     expect_data_on_gpu(pipeline(tbl_gpu(mtcars)))
   }
 })
@@ -29,8 +29,8 @@ test_that("select() matches dplyr in eager and lazy modes, and its result is on 
 test_that("select() takes column names with dots and underscores", {
   skip_if_no_gpu()
   df <- data.frame(col.one = 1:3, col.two = 4:6, col_one = 7:9)
-  oracle_both(df, function(d) dplyr::select(d, col.one))
-  oracle_both(df, function(d) dplyr::select(d, col_one))
+  expect_dplyr_both(df, function(d) dplyr::select(d, col.one))
+  expect_dplyr_both(df, function(d) dplyr::select(d, col_one))
 })
 
 test_that("select() with no matching columns gives a zero-column table", {

@@ -3,7 +3,7 @@
 # data where a wrong "already sorted" verdict would change the output; rows not in
 # key order must skip it and give the same answer.
 
-bind_dplyr("lag", "lead", "first", "last", "min_rank", "dense_rank", "percent_rank",
+use_dplyr("lag", "lead", "first", "last", "min_rank", "dense_rank", "percent_rank",
            "cume_dist", "ntile", "row_number")
 
 p317_took <- function(h, label) {

@@ -13,7 +13,7 @@
 #   first input gives a grouped result and fails on blank names before any data is
 #   touched; a blank-named factor keeps its levels.
 
-bind_dplyr("if_any", "if_all", "if_else", "lag")
+use_dplyr("if_any", "if_all", "if_else", "lag")
 
 p24_modes <- c(eager = FALSE, lazy = TRUE)
 

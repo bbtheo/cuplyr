@@ -467,7 +467,7 @@ test_that("a reframe() on a join side survives the optimizer", {
   other <- data.frame(g = c(1, 2, 3, 4), w = c(10, 20, 30, 40))
   f22_check(f22_complete_df(), function(d) {
     quantiles <- reframe(d, q = quantile(x, c(0.25, 0.75)), .by = g)
-    like_table(d, other) |>
+    table_like(d, other) |>
       left_join(quantiles, by = "g") |>
       select(w, q)
   })

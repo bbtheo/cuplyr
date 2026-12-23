@@ -120,10 +120,10 @@ test_that(".preserve = FALSE drops empty groups, also after an earlier .preserve
 test_that("summarise() after filter(.preserve = TRUE) returns the empty groups", {
   skip_if_no_gpu()
   df <- f16p_df()
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     summarise(filter(group_by(d, g), x > 3, .preserve = TRUE), n = dplyr::n(), s = sum(x))
   }, arrange_by = "g")
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     summarise(dplyr::filter_out(group_by(d, g), x > 2, .preserve = TRUE), n = dplyr::n())
   }, arrange_by = "g")
 })
@@ -131,8 +131,8 @@ test_that("summarise() after filter(.preserve = TRUE) returns the empty groups",
 test_that(".preserve = TRUE is a plain filter on ungrouped input", {
   skip_if_no_gpu()
   df <- f16p_df()
-  oracle_both(df, function(d) filter(d, x > 3, .preserve = TRUE))
-  oracle_both(df, function(d) dplyr::filter_out(d, x > 3, .preserve = TRUE))
+  expect_dplyr_both(df, function(d) filter(d, x > 3, .preserve = TRUE))
+  expect_dplyr_both(df, function(d) dplyr::filter_out(d, x > 3, .preserve = TRUE))
 })
 
 test_that(".drop = FALSE factor groups keep their unobserved levels either way", {
@@ -147,5 +147,5 @@ test_that(".drop = FALSE factor groups keep their unobserved levels either way",
   oracle_grouping(df, function(d) filter(gd(d), f == 1))
   oracle_grouping(df, function(d) dplyr::filter_out(gd(d), f == 1))
   oracle_grouping(df, function(d) dplyr::filter_out(gd(d), f == 1, .preserve = TRUE))
-  oracle_both(df, function(d) dplyr::ungroup(dplyr::count(dplyr::filter_out(gd(d), f == 1))))
+  expect_dplyr_both(df, function(d) dplyr::ungroup(dplyr::count(dplyr::filter_out(gd(d), f == 1))))
 })

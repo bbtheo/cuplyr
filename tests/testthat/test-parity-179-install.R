@@ -24,8 +24,8 @@ test_that("an install lays out the runtime flat, with tools, licences, inventory
   # the listed members, flat, plus the SONAME link; no build-only member
   expect_setequal(list.files(lib), c("libbar.so", "libfoo.so.1.0", "libfoo.so.1"))
   expect_identical(Sys.readlink(file.path(lib, "libfoo.so.1")), "libfoo.so.1.0")
-  expect_identical(p179_sha256(file.path(lib, "libfoo.so.1.0")), p179_sha256(fx$libs$foo))
-  expect_identical(p179_sha256(file.path(lib, "libbar.so")), p179_sha256(fx$libs$bar))
+  expect_identical(sha256_of(file.path(lib, "libfoo.so.1.0")), sha256_of(fx$libs$foo))
+  expect_identical(sha256_of(file.path(lib, "libbar.so")), sha256_of(fx$libs$bar))
   expect_true(file.exists(file.path(rt, "tools", "patchelf")))
   expect_true(file.access(file.path(rt, "tools", "patchelf"), 1L) == 0L)
   # licence files are kept per package
@@ -38,7 +38,7 @@ test_that("an install lays out the runtime flat, with tools, licences, inventory
   expect_true(all(c("file", "size", "sha256") %in% names(inv)))
   expect_true(all(c("lib/libbar.so", "lib/libfoo.so.1.0", "tools/patchelf") %in% inv$file))
   for (i in seq_len(nrow(inv))) {
-    expect_identical(inv$sha256[[i]], p179_sha256(file.path(rt, inv$file[[i]])), info = inv$file[[i]])
+    expect_identical(inv$sha256[[i]], sha256_of(file.path(rt, inv$file[[i]])), info = inv$file[[i]])
   }
   # no wheels, staging or lock left behind at the root
   expect_setequal(list.files(fx$cache, all.files = TRUE, no.. = TRUE), c("runtime-v1", "bindings-v1"))
@@ -56,7 +56,7 @@ test_that("the binding goes under its R minor and runtime, next to links to the 
                                                       paste0("r-", p179_r_minor())))))
   expect_identical(basename(bdir), info$runtime_id)
   so <- file.path(bdir, "lib", "cuplyr.so")
-  expect_identical(p179_sha256(so), p179_sha256(fx$libs$so))
+  expect_identical(sha256_of(so), sha256_of(fx$libs$so))
   for (f in c("libbar.so", "libfoo.so.1", "libfoo.so.1.0")) {
     link <- file.path(bdir, "lib", f)
     expect_true(nzchar(Sys.readlink(link)), info = f)
@@ -455,7 +455,7 @@ test_that("leftovers of an interrupted install are removed and don't count as in
 
   expect_true(info$runtime_installed)
   expect_false(dir.exists(file.path(fx$cache, ".cuplyr-staging-deadbeef")))
-  expect_identical(p179_sha256(file.path(half, "lib", "libbar.so")), p179_sha256(fx$libs$bar))
+  expect_identical(sha256_of(file.path(half, "lib", "libbar.so")), sha256_of(fx$libs$bar))
   expect_setequal(list.files(fx$cache, all.files = TRUE, no.. = TRUE), c("runtime-v1", "bindings-v1"))
 })
 

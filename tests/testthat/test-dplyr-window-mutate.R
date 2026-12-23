@@ -104,19 +104,19 @@ for (case in names(window_mutate_cases)) {
 
   test_that(paste0("mutate() matches dplyr, ungrouped: ", case), {
     skip_if_no_gpu()
-    expect_same_both_modes(df, pipeline)
+    expect_dplyr_both(df, pipeline)
   })
 
   test_that(paste0("mutate() matches dplyr, grouped: ", case), {
     skip_if_no_gpu()
-    expect_same_both_modes(df, function(d) pipeline(by_g(d)))
+    expect_dplyr_both(df, function(d) pipeline(by_g(d)))
   })
 }
 
 test_that("window mutate() of a one-column table, with and without rows, matches dplyr", {
   skip_if_no_gpu()
   for (x in list(c(1, 2, NA, 4, 5), numeric(0))) {
-    expect_same_both_modes(data.frame(x = x), function(d) {
+    expect_dplyr_both(data.frame(x = x), function(d) {
       dplyr::mutate(d, cs = cumsum(x), lg = dplyr::lag(x), rn = dplyr::row_number())
     }, info = paste(length(x), "rows"))
   }
@@ -129,7 +129,7 @@ test_that("lag()/lead() with n=/default= preserve row order on shuffled grouped 
     g = c("b", "a", "c", "a", "b", "c", "a", "b", "c"),
     x = c(10, 1, 100, 2, 20, 200, 3, 30, 300)
   )
-  expect_same_both_modes(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     by_g(d) |>
       dplyr::mutate(
         lg1 = dplyr::lag(x),
@@ -144,8 +144,8 @@ test_that(".keep='used'/'unused' with a window dot keeps dplyr's columns", {
   skip_if_no_gpu()
   used <- function(d) by_g(d) |> dplyr::mutate(cs = cumsum(x), .keep = "used")
   unused <- function(d) by_g(d) |> dplyr::mutate(cs = cumsum(x), .keep = "unused")
-  expect_same_both_modes(seq_df, used)
-  expect_same_both_modes(seq_df, unused)
+  expect_dplyr_both(seq_df, used)
+  expect_dplyr_both(seq_df, unused)
   expect_setequal(names(used(seq_df)), c("g", "x", "cs"))
   expect_setequal(names(unused(seq_df)), c("g", "id", "cs"))
 })

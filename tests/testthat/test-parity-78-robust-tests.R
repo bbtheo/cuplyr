@@ -286,7 +286,7 @@ p78_other_launchers <- list(
   c("test-parity-F121-smoke.R", "f121_run_driver"),
   c("test-parity-F121-extras.R", "the driver's rowwise steps check, probe, time and cap at a small scale"),
   c("test-parity-F121-lib.R", "pp_first_call() loads this checkout's cuplyr in the child"),
-  c("helper-cleanup-t1.R", "skip_unless_bench_child_fits")
+  c("helper-tools.R", "skip_unless_bench_child_fits")
 )
 
 # Other processx::run() callers, with why they don't need gpu_child_r(): none of

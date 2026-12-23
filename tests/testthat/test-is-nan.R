@@ -34,7 +34,7 @@ test_that("is.nan() is TRUE for an expression holding a NaN literal or NaN varia
     function(d) dplyr::summarise(dplyr::group_by(d, g = x > 1), n = sum(is.nan(x * th)))
   )
   for (p in pipes) {
-    expect_same_both_modes(nan_df, p)
+    expect_dplyr_both(nan_df, p)
   }
 })
 
@@ -48,28 +48,28 @@ test_that("is.nan() of a column-free expression folds like base R", {
     function(d) dplyr::filter(d, is.nan(k) | x > 2)
   )
   for (p in pipes) {
-    expect_same_both_modes(nan_df, p)
+    expect_dplyr_both(nan_df, p)
   }
 })
 
 test_that("is.nan() of a column-free argument folds and stays native", {
   skip_if_no_gpu()
   th <- NaN
-  expect_native_both_modes(nan_df, function(d) {
+  expect_dplyr_native(nan_df, function(d) {
     dplyr::mutate(d, a = is.nan(0/0), b = is.nan(-th))
   })
 })
 
 test_that("is.nan() of a column expression matches dplyr", {
   skip_if_no_gpu()
-  expect_same_both_modes(nan_df, function(d) {
+  expect_dplyr_both(nan_df, function(d) {
     dplyr::mutate(d, c = is.nan(x + 0/0), e = is.nan((x - x) / (x - x)))
   })
-  expect_same_both_modes(nan_df, function(d) {
+  expect_dplyr_both(nan_df, function(d) {
     dplyr::mutate(d, c = is.nan(dplyr::lag(x, default = NaN)))
   })
   # an integer column
-  expect_same_both_modes(tibble::tibble(x = 1:3), function(d) {
+  expect_dplyr_both(tibble::tibble(x = 1:3), function(d) {
     dplyr::mutate(d, c = is.nan(x + 0/0))
   })
 })
@@ -140,14 +140,14 @@ test_that("other dots of a call naming is.nan() see a computed NaN like dplyr", 
     function(d) dplyr::filter(d, !is.nan(x / y) | is.na(x / y))
   )
   for (p in pipes) {
-    expect_same_both_modes(df, p)
+    expect_dplyr_both(df, p)
   }
 })
 
 test_that("reducers over row_number() stay native in summarise()", {
   skip_if_no_gpu()
   df <- tibble::tibble(g = c(1L, 1L, 2L), x = c(1, 2, 3))
-  expect_native_both_modes(df, function(d) {
+  expect_dplyr_native(df, function(d) {
     dplyr::summarise(dplyr::group_by(d, g),
                      m = max(dplyr::row_number()), s = sum(dplyr::row_number()))
   })

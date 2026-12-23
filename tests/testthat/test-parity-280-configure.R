@@ -8,7 +8,7 @@
 # sit next to libcudf, whose $ORIGIN runtime path finds them, and the link line
 # is the template's.
 #
-# Fake prefixes and the scratch run: cfg_*() in helper-cleanup-t6.R. The link test
+# Fake prefixes and the scratch run: cfg_*() in helper-configure.R. The link test
 # builds tiny stand-in shared libraries with the C compiler and checks with ldd
 # how the loader resolves them.
 

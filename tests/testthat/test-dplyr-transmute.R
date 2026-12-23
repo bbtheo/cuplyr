@@ -16,21 +16,21 @@ transmute_df <- function() {
 test_that("transmute() keeps the columns of its dots, in dot order", {
   skip_if_no_gpu()
   df <- transmute_df()
-  oracle_both(df, function(d) dplyr::transmute(d, a = x + 1, b = y * 2))
-  oracle_native(df, function(d) dplyr::transmute(d, a = x + 1, y))
-  oracle_both(df, function(d) dplyr::transmute(d, x = x * 2))
-  oracle_both(df, function(d) dplyr::transmute(d, z, y, w = x + y))
+  expect_dplyr_both(df, function(d) dplyr::transmute(d, a = x + 1, b = y * 2))
+  expect_dplyr_native(df, function(d) dplyr::transmute(d, a = x + 1, y))
+  expect_dplyr_both(df, function(d) dplyr::transmute(d, x = x * 2))
+  expect_dplyr_both(df, function(d) dplyr::transmute(d, z, y, w = x + y))
   # a dot that reads an earlier dot's column
-  oracle_both(df, function(d) dplyr::transmute(d, a = x + 1, b = a * 2))
+  expect_dplyr_both(df, function(d) dplyr::transmute(d, a = x + 1, b = a * 2))
 })
 
 test_that("transmute() on a grouped table prepends the group columns the dots don't name", {
   skip_if_no_gpu()
   df <- transmute_df()
-  oracle_native(df, function(d) d |> dplyr::group_by(g) |> dplyr::transmute(a = x + 1))
-  oracle_both(df, function(d) d |> dplyr::group_by(g) |> dplyr::transmute(a = x + 1, b = y + 1, g = g * 2))
+  expect_dplyr_native(df, function(d) d |> dplyr::group_by(g) |> dplyr::transmute(a = x + 1))
+  expect_dplyr_both(df, function(d) d |> dplyr::group_by(g) |> dplyr::transmute(a = x + 1, b = y + 1, g = g * 2))
   df <- tibble::tibble(g1 = c(1, 1, 2), g2 = c(9, 9, 8), x = c(1, 2, 3))
-  oracle_both(df, function(d) d |> dplyr::group_by(g2, g1) |> dplyr::transmute(a = x + 1))
+  expect_dplyr_both(df, function(d) d |> dplyr::group_by(g2, g1) |> dplyr::transmute(a = x + 1))
 })
 
 test_that("transmute() with an unnamed dot does not warn", {

@@ -7,7 +7,7 @@
 # write into src/Makevars.
 #
 # Only the preflight runs: it only reads. Fake prefixes in temporary directories
-# (helper-cleanup-t1.R); nothing is compiled, built, installed or downloaded, and
+# (helper-configure.R); nothing is compiled, built, installed or downloaded, and
 # no GPU is needed.
 
 # The preflight's surroundings: Linux, binding sources whose hash matches, no

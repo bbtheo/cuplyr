@@ -14,7 +14,7 @@
 # without a word.
 #
 # The loader's state is per process and this session already has its binding, so
-# every case runs in a fresh R process: p180_run() (helper-cleanup-t4.R), with
+# every case runs in a fresh R process: p180_run() (helper-parity-180.R), with
 # the lock, cache and binding of p180_managed(). The seams the tests replace:
 #   cuplyr_runtime_lock_dir()      the lock directory
 #   cuplyr_package_binding_path()  the in-package binding ("" = none); under

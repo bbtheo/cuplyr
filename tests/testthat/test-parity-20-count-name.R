@@ -82,7 +82,7 @@ test_that("a valid name still works, eager and lazy", {
     function(t) add_tally(group_by(t, g), name = "cnt"),
     function(t) count(t, x)
   )) {
-    expect_same_both_modes(p20_df, pipeline)
+    expect_dplyr_both(p20_df, pipeline)
   }
 })
 

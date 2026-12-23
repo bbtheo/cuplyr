@@ -97,9 +97,9 @@ test_that("many groups come back sorted (integer and character keys)", {
     s = sample(c(paste0("k", 1:400), NA), n, replace = TRUE),
     x = runif(n)
   )
-  oracle_both(df, function(d) d |> group_by(k) |> summarise(n = n(), m = mean(x)))
-  oracle_both(df, function(d) d |> group_by(s) |> summarise(n = n(), mx = max(x)))
-  oracle_both(df, function(d) {
+  expect_dplyr_both(df, function(d) d |> group_by(k) |> summarise(n = n(), m = mean(x)))
+  expect_dplyr_both(df, function(d) d |> group_by(s) |> summarise(n = n(), mx = max(x)))
+  expect_dplyr_both(df, function(d) {
     d |> group_by(s, k) |> summarise(n = n(), .groups = "drop")
   })
 })
@@ -144,10 +144,10 @@ test_that("a redefined key keeps the original group order", {
 
 test_that("row-order-dependent verbs after a grouped summarise see the sorted order", {
   skip_if_no_gpu()
-  oracle_both(f33_df, function(d) {
+  expect_dplyr_both(f33_df, function(d) {
     d |> group_by(g) |> summarise(n = n(), m = mean(x)) |> slice_head(n = 2)
   })
-  oracle_both(f33_df, function(d) {
+  expect_dplyr_both(f33_df, function(d) {
     d |> group_by(g) |> summarise(m = mean(x)) |> mutate(r = dplyr::row_number())
   })
 })
@@ -234,7 +234,7 @@ test_that("min()/max() on empty groups give Inf/-Inf doubles and warn", {
   }
   suppressWarnings(oracle_grouping(f33_fx, pipeline))
   for (lazy in c(FALSE, TRUE)) {
-    msgs <- with_warnings(collect(pipeline(tbl_gpu(f33_fx, lazy = lazy))))$warnings
+    msgs <- value_and_warnings(collect(pipeline(tbl_gpu(f33_fx, lazy = lazy))))$warnings
     # (dplyr folds a verb's warnings into one condition whose body shows the
     # first, the `mn = min(...)` hit of the first empty group)
     expect_length(msgs, 1L)
@@ -354,10 +354,10 @@ f33_slice_df <- data.frame(g = c("y", "x", "x", "z"), x = c(1L, 2L, 3L, 2L))
 
 f33_keeps_empty_groups <- function(verb) {
   pipeline <- function(d) {
-    d |> group_by(g, .drop = FALSE) |> filter(g == "x") |> verb(y = on_side_of(d, data.frame(x = 2L)))
+    d |> group_by(g, .drop = FALSE) |> filter(g == "x") |> verb(y = table_like(d, data.frame(x = 2L)))
   }
   oracle_grouping(f33_slice_df, pipeline)
-  oracle_both(f33_slice_df, function(d) summarise(pipeline(d), n = n()))
+  expect_dplyr_both(f33_slice_df, function(d) summarise(pipeline(d), n = n()))
 }
 
 test_that("arrange() keeps the empty groups of a .drop = FALSE table", {

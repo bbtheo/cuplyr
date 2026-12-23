@@ -76,10 +76,10 @@ p177_wheel <- function(srv, package, files, role = "runtime", members = names(fi
   whl <- file.path(srv, filename)
   withr::with_dir(stage, system2("zip", c("-q", "-y", "-r", shQuote(whl), "."),
                                  stdout = FALSE, stderr = FALSE))
-  sha256 <- vapply(members, function(m) if (m %in% links) strrep("0", 64) else fw_sha256(files[[m]]), "")
+  sha256 <- vapply(members, function(m) if (m %in% links) strrep("0", 64) else sha256_of(files[[m]]), "")
   data.frame(role = role, component = package, package = package, version = "1.0",
              filename = filename, url = paste0("file://", whl),
-             size = as.character(file.size(whl)), sha256 = fw_sha256(whl),
+             size = as.character(file.size(whl)), sha256 = sha256_of(whl),
              members = paste(paste0(members, "=", sha256), collapse = ","), stringsAsFactors = FALSE)
 }
 
@@ -159,8 +159,8 @@ test_that("a good lock lays out the runtime libraries flat and byte-identical", 
   expect_equal(res$status, 0L, info = res$output)
   lib <- file.path(fx$dest, "lib")
   expect_setequal(list.files(lib), c("libbar.so", "libfoo.so.1"))
-  expect_identical(fw_sha256(file.path(lib, "libbar.so")), fw_sha256(fx$bar))
-  expect_identical(fw_sha256(file.path(lib, "libfoo.so.1")), fw_sha256(fx$foo))
+  expect_identical(sha256_of(file.path(lib, "libbar.so")), sha256_of(fx$bar))
+  expect_identical(sha256_of(file.path(lib, "libfoo.so.1")), sha256_of(fx$foo))
   # Runtime-only: no headers, no build members.
   expect_false(dir.exists(file.path(fx$dest, "include")))
   fw_expect_inventory(fx$dest)
@@ -243,7 +243,7 @@ test_that("a corrupted wheel in the cache is downloaded again", {
   res <- p177_fetch(fx)
 
   expect_equal(res$status, 0L, info = res$output)
-  expect_identical(fw_sha256(cached), fx$lock$sha256[[1]])
+  expect_identical(sha256_of(cached), fx$lock$sha256[[1]])
 })
 
 test_that("the default cache is a wheels/ directory next to the destination", {

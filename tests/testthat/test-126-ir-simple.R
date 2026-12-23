@@ -159,7 +159,7 @@ expect_plain_path_pipeline <- function(df, plain) {
       expect_identical(fast$hits, 0L, info = shown)
     }
   }
-  oracle_both(df, pipeline)
+  expect_dplyr_both(df, pipeline)
 }
 
 test_that("a POSIXct column turns the plain path off, a factor column doesn't; results match dplyr", {

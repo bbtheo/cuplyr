@@ -55,7 +55,6 @@ test_that("tools/runtime-check records the lock-branch commit whose rows check-p
 
 # --- RELEASING.md: the gating commands, run against a local origin -------------------
 
-p251f_skip_unless <- skip_unless_linux_with
 
 # Run a bash script text in `dir`, with a git identity and no user git config:
 # list(status, out), stdout and stderr together.
@@ -172,7 +171,7 @@ p251f_lock_of <- function(o, ref) {
 p251f_info <- function(res) paste(c(res$merge, res$commit$out), collapse = "\n")
 
 test_that("the gating commands commit the release's rows when main is unchanged since the publish job", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   o <- p251f_origin()
   res <- p251f_gate(o)
   for (msg in c("branch unchanged", "2 row(s) of binding-0.3.0", "source current", "runtime lock unchanged",
@@ -190,7 +189,7 @@ test_that("the gating commands commit the release's rows when main is unchanged 
 })
 
 test_that("the gating commands keep a row main gained after the publish job", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   o <- p251f_origin()
   mac <- p251f_row("macos-arm64", "4.4", tag = "binding-0.3.0-macos", rid = "fedcba9876543210")
   p251f_on_main(o, p251f_append(mac))
@@ -207,7 +206,7 @@ test_that("the gating commands keep a row main gained after the publish job", {
 })
 
 test_that("the gating commands flag a newer release's row that main gained for the release's platform and R minor", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   o <- p251f_origin()
   # binding-0.3.1, rebuilt from the same source against the same runtime
   newer <- p251f_row("linux-x86_64", "4.4", tag = "binding-0.3.1", sha = strrep("e", 64L))
@@ -225,7 +224,7 @@ test_that("the gating commands flag a newer release's row that main gained for t
 })
 
 test_that("the gating commands drop only the rows merge-rows drops when main's rows conflict", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   old <- c(p251f_row("linux-x86_64", "4.4", tag = "binding-0.2.9"),                           # the release's replaces it
            p251f_row("linux-x86_64", "4.3", tag = "binding-0.2.9", rid = "1111111111111111"),  # another runtime id
            p251f_row("linux-x86_64", "4.2", tag = "binding-0.2.9", src = strrep("b", 64L)))    # another source
@@ -242,7 +241,7 @@ test_that("the gating commands drop only the rows merge-rows drops when main's r
 })
 
 test_that("the gating commands leave out a row main removed after the publish job, though the bot's file has it", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   mac <- p251f_row("macos-arm64", "4.4", tag = "binding-0.3.0-macos", rid = "fedcba9876543210")
   o <- p251f_origin(main_rows = mac)
   expect_true(mac %in% p251f_lock_of(o, o$rows))
@@ -258,7 +257,7 @@ test_that("the gating commands leave out a row main removed after the publish jo
 })
 
 test_that("the gating commands commit nothing when main's binding.tsv is malformed or holds the rows already", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   o <- p251f_origin()
   p251f_on_main(o, "echo junk >> inst/runtime/binding.tsv")
   res <- p251f_gate(o)
@@ -279,7 +278,7 @@ test_that("the gating commands commit nothing when main's binding.tsv is malform
 })
 
 test_that("the gating checks report stale rows and a changed lock", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   o <- p251f_origin()
   p251f_on_main(o, sprintf("echo %s > inst/binding-source.sha256", strrep("e", 64L)))
   res <- p251f_gate(o, commit = FALSE)
@@ -298,7 +297,7 @@ test_that("the gating checks report stale rows and a changed lock", {
 })
 
 test_that("the gating commands stop at a moved branch, and take the rows from the commit the check read", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   # someone pushed to the bot's pull request after the release check, changing a row
   o <- p251f_origin()
   tip <- c(p251f_row("linux-x86_64", "4.4", sha = strrep("f", 64L)), p251f_row("linux-x86_64", "4.5"))
@@ -321,7 +320,7 @@ test_that("the gating commands stop at a moved branch, and take the rows from th
 })
 
 test_that("the gating check never runs text from a row of main, and flags a row whose release it cannot read", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   # a row of main for the release's platform and R minor 4.4 whose release name would
   # run a command if it were put into a shell command (merge-rows takes no space in a URL,
   # hence ${IFS}), and one for 4.5 whose URL has no release
@@ -342,7 +341,7 @@ test_that("the gating check never runs text from a row of main, and flags a row 
 })
 
 test_that("the gating check prints the all-clear only after a merge, and says when it did not run", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   o <- p251f_origin()
   p251f_on_main(o, "echo junk >> inst/runtime/binding.tsv")
   res <- p251f_gate(o, commit = FALSE)
@@ -358,7 +357,7 @@ test_that("the gating check prints the all-clear only after a merge, and says wh
 })
 
 test_that("the gating check flags a row main removed after the publish job that the merge brings back", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   mine <- p251f_row("linux-x86_64", c("4.4", "4.5"))
   # main already holds the release's 4.4 row when the publish job cuts its branch
   # (which adds the 4.5 row), then removes it
@@ -371,7 +370,7 @@ test_that("the gating check flags a row main removed after the publish job that 
 })
 
 test_that("the gating check reads main's file as merge-rows does: a blank line and a CRLF row are not rows it drops", {
-  p251f_skip_unless(c("bash", "git", "awk"))
+  skip_unless_linux_with(c("bash", "git", "awk"))
   mac <- p251f_row("macos-arm64", "4.4", tag = "binding-0.3.0-macos", rid = "fedcba9876543210")
   o <- p251f_origin()
   # after the publish job, main gains a blank line and another platform's row

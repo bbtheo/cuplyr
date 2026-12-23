@@ -171,9 +171,9 @@ test_that("tidyr::replace_na() on a column inside mutate() still runs and matche
   skip_if_not_installed("tidyr")
   df <- p305t_df()
   pipe <- function(t) dplyr::mutate(t, a = tidyr::replace_na(a, 0), s = tidyr::replace_na(s, "none"))
-  oracle_both(df, pipe)
-  oracle_both(df, function(t) dplyr::mutate(t, dplyr::across(c(a, b), ~ tidyr::replace_na(.x, -1))))
-  oracle_both(df, function(t) dplyr::mutate(dplyr::group_by(t, k), a = tidyr::replace_na(a, 0)))
+  expect_dplyr_both(df, pipe)
+  expect_dplyr_both(df, function(t) dplyr::mutate(t, dplyr::across(c(a, b), ~ tidyr::replace_na(.x, -1))))
+  expect_dplyr_both(df, function(t) dplyr::mutate(dplyr::group_by(t, k), a = tidyr::replace_na(a, 0)))
 })
 
 test_that("tidyr's other generics on a tbl_gpu (superseded, legacy, lazyeval) raise the same error", {

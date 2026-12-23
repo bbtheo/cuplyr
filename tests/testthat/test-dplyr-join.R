@@ -191,8 +191,8 @@ test_that("semi_join()/anti_join() preserve x's grouping (group_vars()), eager a
   left_df <- data.frame(id = c(1, 2, 3, 1), grp = c("a", "a", "b", "b"), v = 1:4)
   right_df <- data.frame(id = c(1, 3))
   for (join_fn in list(dplyr::semi_join, dplyr::anti_join)) {
-    expect_same_both_modes(left_df, function(d) {
-      join_fn(dplyr::group_by(d, grp), like_table(d, right_df), by = "id")
+    expect_dplyr_both(left_df, function(d) {
+      join_fn(dplyr::group_by(d, grp), table_like(d, right_df), by = "id")
     })
   }
 })
@@ -291,7 +291,7 @@ test_that("lazy join whose left side has a pending rename() survives projection 
   expect_same_as_dplyr_lazy(left_df, function(d) {
     d |>
       dplyr::rename(new_x = x) |>
-      dplyr::inner_join(like_table(d, right_df), by = c("new_x" = "z")) |>
+      dplyr::inner_join(table_like(d, right_df), by = c("new_x" = "z")) |>
       dplyr::select(new_x, y, w)
   }, arrange_by = "new_x")
 })
@@ -303,7 +303,7 @@ test_that("lazy join whose left side has a pending distinct(.keep_all=TRUE) surv
   expect_same_as_dplyr_lazy(left_df, function(d) {
     d |>
       dplyr::distinct(k, extra, .keep_all = TRUE) |>
-      dplyr::inner_join(like_table(d, right_df), by = c("k" = "k2")) |>
+      dplyr::inner_join(table_like(d, right_df), by = c("k" = "k2")) |>
       dplyr::select(k)
   }, arrange_by = "k")
 })
@@ -315,7 +315,7 @@ test_that("lazy join whose left side has a pending slice_min() survives projecti
   expect_same_as_dplyr_lazy(left_df, function(d) {
     d |>
       dplyr::slice_min(rank_by, n = 1) |>
-      dplyr::inner_join(like_table(d, right_df), by = c("k" = "k2")) |>
+      dplyr::inner_join(table_like(d, right_df), by = c("k" = "k2")) |>
       dplyr::select(k)
   }, arrange_by = "k")
 })

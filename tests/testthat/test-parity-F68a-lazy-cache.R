@@ -42,7 +42,7 @@ f68_expect_lazy_is_eager <- function(df, pipeline, label) {
 test_that("a 5-verb pipeline matches dplyr lazily: plain, NA, grouped input, zero rows", {
   skip_if_no_gpu()
   df <- f68_df()
-  expect_same_both_modes(df[c("g", "x", "y", "w")], pipeline5)
+  expect_dplyr_both(df[c("g", "x", "y", "w")], pipeline5)
   # every row filtered out: an empty summarise
   expect_same_as_dplyr_lazy(df[c("g", "x", "y", "w")], function(d) {
     d |> filter(x > 2) |> mutate(z = x * y + w) |> group_by(g) |>

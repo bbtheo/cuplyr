@@ -2,7 +2,7 @@
 # is built against a prefix laid out by tools/binding/fetch-wheels --build
 # (headers in <prefix>/include, libraries in <prefix>/lib), with the CUDA runtime
 # linked dynamically (#313) and nothing taken from a conda environment, CUDF_HOME
-# or CUDA_HOME. Fake prefixes and the scratch run: cfg_*() in helper-cleanup-t6.R.
+# or CUDA_HOME. Fake prefixes and the scratch run: cfg_*() in helper-configure.R.
 
 local_wheel_prefix <- function(..., env = parent.frame()) {
   cfg_wheel_prefix(withr::local_tempdir("wheel-prefix-", .local_envir = env), ...)

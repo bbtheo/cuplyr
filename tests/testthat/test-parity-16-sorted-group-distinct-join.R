@@ -10,7 +10,7 @@
 # Sorted double keys can interleave NaN and NA rows: arrange() ties them, while
 # grouping keeps NaN apart from NA (and -0 with 0).
 
-bind_dplyr("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")
+use_dplyr("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")
 
 # --- grouped summarise() ---------------------------------------------------------
 

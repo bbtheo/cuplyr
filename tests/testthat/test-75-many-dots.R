@@ -8,7 +8,7 @@ p75d_fill <- function(n = 24L) {
 
 p75d_same <- function(.df, ...) {
   dots <- c(p75d_fill(), rlang::enexprs(..., .named = FALSE))
-  oracle_both(.df, function(d) mutate(d, !!!dots))
+  expect_dplyr_both(.df, function(d) mutate(d, !!!dots))
 }
 
 p75d_df <- function() {
@@ -59,7 +59,7 @@ test_that("across() that expands to many dots is dplyr's", {
   skip_if_no_gpu()
   set.seed(7507)
   df <- as.data.frame(matrix(round(rnorm(30 * 6), 2), ncol = 30, dimnames = list(NULL, paste0("c", 1:30))))
-  oracle_both(df, function(d) mutate(d, across(everything(), ~ .x * 2)))
+  expect_dplyr_both(df, function(d) mutate(d, across(everything(), ~ .x * 2)))
   expect_same_as_dplyr(df, function(d) mutate(d, across(everything(), list(a = ~ .x + 1, b = abs))))
   expect_same_as_dplyr_lazy(df, function(d) mutate(d, across(c1:c26, ~ .x - c30), tot = c1 + c2))
 })
@@ -155,7 +155,7 @@ test_that("many NULL dots on a wide table are dplyr's, and mixed with other dots
   skip_if_no_gpu()
   df <- as.data.frame(matrix(c(1, 2, NA, 4), nrow = 4L, ncol = 60L, dimnames = list(NULL, paste0("c", 1:60))))
   nulls <- rlang::rep_named(paste0("c", 1:40), list(NULL))
-  oracle_both(df, function(d) mutate(d, !!!nulls))
+  expect_dplyr_both(df, function(d) mutate(d, !!!nulls))
   # NULL, a new column, an overwrite and a reader of an earlier dot, in turn;
   # a NULL dot of a name the table has never had; a dropped name made again
   mix <- list()
@@ -167,7 +167,7 @@ test_that("many NULL dots on a wide table are dplyr's, and mixed with other dots
   }
   mix <- c(mix, list(zz = NULL, c3 = rlang::expr(m2 + c51), m4 = NULL, r = rlang::expr(c3 * 2)))
   expect_gte(length(mix), MUTATE_HASH_MIN)
-  oracle_both(df, function(d) mutate(d, !!!mix))
+  expect_dplyr_both(df, function(d) mutate(d, !!!mix))
 })
 
 # A NULL dot moves the positions after the dropped column; rebuilding the name

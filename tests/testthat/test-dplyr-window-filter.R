@@ -69,7 +69,7 @@ window_filter_cases <- list(
 for (case in names(window_filter_cases)) {
   test_that(paste0("window filter() matches dplyr: ", case), {
     skip_if_no_gpu()
-    expect_same_both_modes(window_filter_cases[[case]][[1]], window_filter_cases[[case]][[2]])
+    expect_dplyr_both(window_filter_cases[[case]][[1]], window_filter_cases[[case]][[2]])
   })
 }
 
@@ -80,7 +80,7 @@ test_that("filter(x > 0, cumsum(x) < 10) evaluates every dot against the ORIGINA
   df <- data.frame(x = c(-5, 3, -5, 3, -5, 3, -5, 3))
   pipeline <- function(d) dplyr::filter(d, x > 0, cumsum(x) < 10)
   expect_equal(pipeline(df)$x, c(3, 3, 3, 3))
-  expect_same_both_modes(df, pipeline)
+  expect_dplyr_both(df, pipeline)
 })
 
 test_that("filter(min_rank(desc(desc(x))) <= 2): a nested desc() falls back and works end-to-end", {

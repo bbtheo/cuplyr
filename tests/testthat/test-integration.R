@@ -155,7 +155,7 @@ test_that("data stays on GPU throughout entire pipeline", {
 
 test_that("workflow: filter -> mutate -> select -> arrange matches dplyr", {
   skip_if_no_gpu()
-  expect_same_both_modes(mtcars, function(d) {
+  expect_dplyr_both(mtcars, function(d) {
     d |>
       filter(mpg > 15) |>
       filter(cyl != 8) |>
@@ -168,7 +168,7 @@ test_that("workflow: filter -> mutate -> select -> arrange matches dplyr", {
 
 test_that("workflow: group_by -> summarise -> arrange matches dplyr", {
   skip_if_no_gpu()
-  expect_same_both_modes(mtcars, function(d) {
+  expect_dplyr_both(mtcars, function(d) {
     d |>
       group_by(cyl, gear) |>
       summarise(avg_mpg = mean(mpg), total_hp = sum(hp)) |>

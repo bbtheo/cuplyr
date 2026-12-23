@@ -54,9 +54,9 @@ test_that("cross_join() keeps the groups of x whose names survive the suffixes",
   skip_if_no_gpu()
   grouped_x <- data.frame(g = c(1, 1, 2), id = c(1, 2, 3))
   expect_groups <- function(y, groups) {
-    cross <- function(d) dplyr::cross_join(dplyr::group_by(d, g, id), like_table(d, y))
+    cross <- function(d) dplyr::cross_join(dplyr::group_by(d, g, id), table_like(d, y))
     expect_equal(dplyr::group_vars(cross(tibble::as_tibble(grouped_x))), groups)
-    expect_same_both_modes(grouped_x, cross)
+    expect_dplyr_both(grouped_x, cross)
   }
   expect_groups(data.frame(k = 1:2), c("g", "id"))
   expect_groups(data.frame(id = c(5, 6)), "g")
@@ -65,8 +65,8 @@ test_that("cross_join() keeps the groups of x whose names survive the suffixes",
 
 test_that("cross_join() never uses y's grouping (only x's own is the template)", {
   skip_if_no_gpu()
-  expect_same_both_modes(data.frame(id = 1:2), function(d) {
-    y <- like_table(d, data.frame(k = c(1, 1, 2)))
+  expect_dplyr_both(data.frame(id = 1:2), function(d) {
+    y <- table_like(d, data.frame(k = c(1, 1, 2)))
     dplyr::cross_join(d, dplyr::group_by(y, k))
   })
 })

@@ -46,7 +46,7 @@ cse_reuses <- function(expr) {
 # `pipeline` gives dplyr's result, and the eager run (with `lazy = TRUE` the
 # lazy run too) reuses `reuses` columns.
 expect_cse <- function(df, pipeline, reuses, lazy = FALSE) {
-  expect_same_both_modes(df, pipeline)
+  expect_dplyr_both(df, pipeline)
   for (mode in unique(c(FALSE, lazy))) {
     expect_equal(cse_reuses(collect(pipeline(tbl_gpu(df, lazy = mode)))), reuses)
   }
@@ -129,7 +129,7 @@ test_that("lazy mutate() calls fused into one block share a repeat", {
   skip_if_no_gpu()
   df <- cse_df()
   p <- function(d) d |> mutate(a = round(x, 2) + 1) |> mutate(b = round(x, 2) * 2)
-  expect_same_both_modes(df, p)
+  expect_dplyr_both(df, p)
   expect_equal(cse_reuses(collect(p(tbl_gpu(df, lazy = TRUE)))), 1)
 })
 
@@ -157,7 +157,7 @@ test_that("grouped mutate() with a window shares the repeat", {
         b = round(x - sum(y, na.rm = TRUE), 2) * 2
       )
   }
-  expect_same_both_modes(df, p)
+  expect_dplyr_both(df, p)
   expect_gte(cse_reuses(collect(p(tbl_gpu(df, lazy = FALSE)))), 1)
 
   # a window aggregate that runs on the GPU
@@ -171,13 +171,13 @@ test_that("grouped mutate() with a window shares the repeat", {
       group_by(g) |>
       mutate(a = round(x - mean(y), 2) + 1, b = round(x - mean(y), 2) * 2)
   }
-  expect_same_both_modes(df, p)
+  expect_dplyr_both(df, p)
   expect_gte(cse_reuses(collect(p(tbl_gpu(df, lazy = FALSE)))), 1)
 })
 
 test_that("summarise() temp columns over a shared subtree give dplyr's result", {
   skip_if_no_gpu()
-  expect_same_both_modes(cse_df(), function(d) {
+  expect_dplyr_both(cse_df(), function(d) {
     summarise(d, s = sum(round(x, 1) > 0.3, na.rm = TRUE), a = any(round(x, 1) > 0.3, na.rm = TRUE))
   })
 })
@@ -185,10 +185,10 @@ test_that("summarise() temp columns over a shared subtree give dplyr's result", 
 test_that("zero-row inputs give dplyr's result", {
   skip_if_no_gpu()
   df <- cse_df()[0, ]
-  expect_same_both_modes(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     mutate(d, a = round(x, 2) + 1, b = round(x, 2) * 2, c = (i + j) * 2L, e = (i + j) - 1L)
   })
-  expect_same_both_modes(df, function(d) filter(d, round(x, 1) > 0.2, round(x, 1) < 0.9))
+  expect_dplyr_both(df, function(d) filter(d, round(x, 1) > 0.2, round(x, 1) < 0.9))
 })
 
 test_that("subtrees that only look alike are not merged", {
@@ -222,7 +222,7 @@ test_that("subtrees that only look alike are not merged", {
 test_that("calls that differ only in their metadata are not merged", {
   skip_if_no_gpu()
   df <- data.frame(x = c(1, 5, NA, 2), y = c(3, 2, 4, NA))
-  expect_same_both_modes(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     d |>
       rowwise() |>
       mutate(s = sum(x, y, na.rm = TRUE), m = max(x, y, na.rm = TRUE)) |>

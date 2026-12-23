@@ -14,7 +14,7 @@ b8_df <- function() {
 
 # Matches dplyr eager and lazy, with any CPU fallback an error when `native`.
 b8_check <- function(df, pipeline, native = TRUE) {
-  if (native) expect_native_both_modes(df, pipeline) else expect_same_both_modes(df, pipeline)
+  if (native) expect_dplyr_native(df, pipeline) else expect_dplyr_both(df, pipeline)
 }
 
 test_that("mutate(): max/min/unary minus of a logical are integers, round() is double", {

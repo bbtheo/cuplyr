@@ -1,5 +1,5 @@
 # Which CUDA toolkit and libcudf configure picks, run against fake prefixes in a
-# scratch copy (cfg_*() in helper-cleanup-t6.R).
+# scratch copy (cfg_*() in helper-configure.R).
 
 test_that("configure finds CUDA split across a conda environment", {
   cfg_skip()

@@ -29,14 +29,14 @@ f19t_lgl_int <- function() {
   data.frame(b = c(TRUE, FALSE, TRUE), i = c(1L, 5L, 3L))
 }
 
-# oracle_both(), and as many warnings as dplyr gives; with `warn`, warnings on
+# expect_dplyr_both(), and as many warnings as dplyr gives; with `warn`, warnings on
 # both sides that contain that text.
 f19t_check <- function(df, pipeline, warn = NULL) {
-  suppressWarnings(oracle_both(df, pipeline))
-  oracle <- with_warnings(pipeline(tibble::as_tibble(df)))$warnings
+  suppressWarnings(expect_dplyr_both(df, pipeline))
+  oracle <- value_and_warnings(pipeline(tibble::as_tibble(df)))$warnings
   if (!is.null(warn)) expect_match(paste(oracle, collapse = "\n"), warn, fixed = TRUE, info = "oracle")
   for (lazy in c(FALSE, TRUE)) {
-    gpu <- with_warnings(collect(pipeline(tbl_gpu(df, lazy = lazy))))$warnings
+    gpu <- value_and_warnings(collect(pipeline(tbl_gpu(df, lazy = lazy))))$warnings
     if (is.null(warn)) {
       expect_length(gpu, length(oracle))
     } else {

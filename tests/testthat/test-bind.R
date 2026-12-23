@@ -243,8 +243,8 @@ tib <- tibble::tibble(c = 1:10, d = rep(1:2, each = 5))
 
 test_that("bind_cols() of tbl_gpu inputs is a tbl_gpu that collects to dplyr's result", {
   skip_if_no_gpu()
-  expect_same_both_modes(tib, function(t) bind_cols(t, transmute(t, e = c * 2L)))
-  expect_same_both_modes(tib, function(t) bind_cols(group_by(t, d), transmute(t, e = c)))
+  expect_dplyr_both(tib, function(t) bind_cols(t, transmute(t, e = c * 2L)))
+  expect_dplyr_both(tib, function(t) bind_cols(group_by(t, d), transmute(t, e = c)))
   expect_bind_same(bind_cols, tib, bare)
   want <- expect_bind_same(function(x) bind_cols(x, x), bare)
   expect_identical(class(want), "data.frame")

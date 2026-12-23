@@ -2,7 +2,7 @@
 # has no methods for tbl_gpu: dplyr's own functions build and call mutate(), filter() and
 # summarise(), and the results must match dplyr.
 
-bind_dplyr("vars", "mutate_at", "mutate_all", "filter_all", "summarise_all")
+use_dplyr("vars", "mutate_at", "mutate_all", "filter_all", "summarise_all")
 
 test_that("mutate_at()/mutate_all()/mutate_if() work on tbl_gpu and match dplyr", {
   skip_if_no_gpu()
