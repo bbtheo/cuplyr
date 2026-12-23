@@ -219,8 +219,6 @@ make_predicate <- function(ir, schema) {
     ir = ir,
     cols = ir_cols(ir),
     estimated_cost = ir_cost(ir),
-    is_deterministic = TRUE,
-    na_sensitive = TRUE,
     checked_int = new_checked_int_cell(ir, schema)
   )
 }
@@ -346,7 +344,7 @@ infer_mutate_output_type <- function(op, input_types, scalar) {
 # (which makes an INT32 column FLOAT64) and dplyr's warning for an empty group; over a
 # string or a timestamp the empty group stays NA and only the warning is counted.
 make_aggregation <- function(output_col, input_col, fn, input_type = NULL, na_rm = FALSE,
-                              extra = NA_real_, identity = TRUE) {
+                             extra = NA_real_) {
   # min()/max() of a logical is an integer in dplyr
   if (fn %in% c("min", "max") && identical(unname(input_type), "BOOL8")) {
     input_type <- "INT32"
@@ -379,8 +377,7 @@ make_aggregation <- function(output_col, input_col, fn, input_type = NULL, na_rm
     output_type = output_type,
     na_rm = isTRUE(na_rm),
     extra = as.double(extra),
-    identity = isTRUE(identity) && fn %in% c("min", "max") &&
-      !is.null(input_type) &&
+    identity = fn %in% c("min", "max") && !is.null(input_type) &&
       unname(input_type) %in% c("INT32", "FLOAT64", "STRING", cuplyr_timestamp_types)
   )
 }
@@ -691,44 +688,6 @@ node_schema.NULL <- function(node) {
 # Helper Functions
 # -----------------------------------------------------------------------------
 
-#' Recursively find all function calls in an R expression
-#'
-#' @param expr An R expression (from parse())
-#' @return Character vector of function names
-#' @keywords internal
-find_calls <- function(expr) {
-  if (is.call(expr)) {
-    fn_name <- as.character(expr[[1]])
-    # Recurse into arguments
-    arg_calls <- unlist(lapply(as.list(expr)[-1], find_calls))
-    unique(c(fn_name, arg_calls))
-  } else if (is.recursive(expr)) {
-    unique(unlist(lapply(expr, find_calls)))
-  } else {
-    character(0)
-  }
-}
-
-#' Check if an expression is opaque (contains unknown functions)
-#'
-#' @param expr_text Expression as text string
-#' @return TRUE if expression contains unknown/unsafe functions
-#' @keywords internal
-is_opaque_expression <- function(expr_text) {
-  safe_ops <- c("+", "-", "*", "/", "^", "(", "c")
-  safe_fns <- c("desc", "n", "sum", "mean", "min", "max", "sqrt", "abs", "log",
-                "log10", "log2", "exp", "ceiling", "floor", "round", "trunc",
-                "is.na", "!is.na", "!", "%%", "%/%")
-
-  parsed <- tryCatch(parse(text = expr_text)[[1]], error = function(e) NULL)
-  if (is.null(parsed)) return(TRUE)
-
-  calls <- find_calls(parsed)
-  unknown <- set_diff(calls, c(safe_ops, safe_fns))
-
-  length(unknown) > 0
-}
-
 # Does the optimizer cut a plan at this node (optimize_with_barriers()) and optimize
 # each side on its own? The result of these nodes depends on the whole row set or its
 # order, so nothing moves across them. The exception is a filter directly above an
@@ -743,39 +702,6 @@ is_barrier <- function(node) {
     select = !is.null(.subset2(node, "positions")),
     FALSE
   )
-}
-
-#' Get the depth of an AST tree
-#'
-#' @param node Root AST node
-#' @return Integer depth
-#' @keywords internal
-ast_depth <- function(node) {
-  if (is.null(node)) {
-    return(0L)
-  }
-  if (node$type == "join") {
-    return(1L + max(ast_depth(node$left), ast_depth(node$right)))
-  }
-  if (is.null(node$input)) {
-    return(1L)
-  }
-  1L + ast_depth(node$input)
-}
-
-#' Count nodes in an AST tree
-#'
-#' @param node Root AST node
-#' @return Integer count
-#' @keywords internal
-ast_count <- function(node) {
-  if (is.null(node)) {
-    return(0L)
-  }
-  if (node$type == "join") {
-    return(1L + ast_count(node$left) + ast_count(node$right))
-  }
-  1L + ast_count(node$input)
 }
 
 # How many operations a plan (or NULL) holds, both sides of a join included; the
@@ -898,42 +824,4 @@ print.ast_node <- function(x, ..., indent = 0) {
   }
 
   invisible(x)
-}
-
-ast_to_string <- function(node) {
-  if (is.null(node)) return("NULL")
-
-  info <- switch(node$type,
-    "source" = if (is.null(node$scan)) {
-      paste0("source[", paste(node$schema$names, collapse = ","), "]")
-    } else {
-      scan_to_string(node$scan, node$schema)
-    },
-    "filter" = paste0("filter[", length(node$predicates), "]"),
-    "mutate" = paste0("mutate[", paste(vapply(node$expressions, `[[`, character(1), "output_col"), collapse = ","), "]"),
-    "select" = paste0("select[", paste(node$columns, collapse = ","), "]"),
-    "arrange" = paste0("arrange[", length(node$sort_specs), "]"),
-    "summarise" = paste0("summarise[", length(node$aggregations), "]"),
-    "barrier" = "barrier",
-    "join" = {
-      conds <- describe_join_conditions(node$by)
-      paste0("join[", node$join_type, if (nzchar(conds)) paste0("; on ", conds) else "", "]")
-    },
-    "distinct" = paste0("distinct[", paste(node$key_cols, collapse = ","),
-                        "; keep_all=", node$keep_all, "]"),
-    "slice" = paste0("slice[", node$mode, "; ", describe_slice_detail(node), "]"),
-    "rename" = paste0("rename[", paste(node$old_names, "->", node$new_names, collapse = ","), "]"),
-    "window" = paste0("window[", describe_window_specs(node$specs), "]"),
-    "reframe" = paste0("reframe[k=", node$k, "]"),
-    node$type
-  )
-
-  if (node$type == "join") {
-    paste0(info, " -> left(", ast_to_string(node$left),
-           "), right(", ast_to_string(node$right), ")")
-  } else if (!is.null(node$input)) {
-    paste0(info, " -> ", ast_to_string(node$input))
-  } else {
-    info
-  }
 }

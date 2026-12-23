@@ -1555,17 +1555,8 @@ reorder_filters <- function(ast) {
     return(ast)
   }
 
-  # Safety check: don't reorder non-deterministic predicates
-  safe_to_reorder <- all(vapply(all_preds, function(p) {
-    isTRUE(p$is_deterministic)
-  }, logical(1)))
-
-  if (safe_to_reorder) {
-    costs <- vapply(all_preds, `[[`, integer(1), "estimated_cost")
-    all_preds <- all_preds[order(costs)]
-  }
-
-  result <- ast_filter_like(ast, current, all_preds)
+  costs <- vapply(all_preds, `[[`, integer(1), "estimated_cost")
+  result <- ast_filter_like(ast, current, all_preds[order(costs)])
   result$input <- reorder_filters(result$input)
   result
 }

@@ -213,7 +213,7 @@ test_that("lazy pipeline chains correctly", {
     select(mpg, kpl, hp)
 
   expect_true(has_pending_ops(result))
-  expect_equal(ast_depth(result$lazy_ops), 4)  # source -> filter -> mutate -> select
+  expect_equal(ast_count_ops(result$lazy_ops), 3L)  # filter -> mutate -> select
 })
 
 # Lazy vs Eager Equivalence Tests

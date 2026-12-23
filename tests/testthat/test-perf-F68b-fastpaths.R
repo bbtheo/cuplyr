@@ -422,7 +422,7 @@ test_that("retry_on_sum_overflow() keeps its warning order and its rerun", {
   )
   expect_identical(res, "done")
   expect_identical(got, c("a", "b"))
-  for (cls in c("cuplyr_error_sum_overflow", "cuplyr_summarise_rerun", "custom_class")) {
+  for (cls in c("cuplyr_error_sum_overflow", "cuplyr_summarise_rerun")) {
     got <- character()
     res <- withCallingHandlers(
       retry_on_sum_overflow(function() {

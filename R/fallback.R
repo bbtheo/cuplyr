@@ -15,9 +15,8 @@
 # computed  `.data` with its pending operations already run (fallback_same_side());
 #           `.data` still gives the result's history.
 # as_is     Return `expr_fn`'s value unchanged, even a data frame.
-gpu_fallback <- function(verb_name, .data, expr_fn, ..., as_is = FALSE, detail = NULL,
-                         reason = detail, expr = NA_character_, also = NULL,
-                         computed = NULL) {
+gpu_fallback <- function(verb_name, .data, expr_fn, ..., as_is = FALSE, reason = NULL,
+                         expr = NA_character_, also = NULL, computed = NULL) {
   if (!is_tbl_gpu(.data)) {
     stop("gpu_fallback() requires a tbl_gpu object.", call. = FALSE)
   }
@@ -94,13 +93,10 @@ gpu_fallback <- function(verb_name, .data, expr_fn, ..., as_is = FALSE, detail =
   new_groups <- dplyr::group_vars(result)
 
   new_tbl <- tbl_gpu(dplyr::ungroup(result), lazy = FALSE)
-  # The attributes ungroup() of a grouped result dropped (the class rides on the
-  # upload)
   if (length(new_groups) > 0) {
+    # The attributes ungroup() of a grouped result dropped (the class rides on the
+    # upload)
     new_tbl <- with_frame_attrs(strip_frame_attrs(new_tbl), frame_attrs(result))
-  }
-
-  if (length(new_groups) > 0) {
     new_tbl <- dplyr::group_by(new_tbl, !!!rlang::syms(new_groups),
                                .drop = dplyr::group_by_drop_default(result))
     new_tbl$fixed_keys <- result_fixed_keys(result, new_groups)

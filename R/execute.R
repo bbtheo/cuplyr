@@ -292,7 +292,6 @@ names_need_position <- function(nms) {
 # output schema (a renamed one under its new name). summarise() says itself which it keeps
 # (resolve_summarise_groups()).
 propagate_groups <- function(node, groups, schema) {
-  abort_positional_rename_with_groups(node, groups)
   type <- .subset2(node, "type")
   if (identical(type, "summarise")) {
     return(set_intersect(node$result_groups, schema$names))
@@ -308,23 +307,17 @@ propagate_groups <- function(node, groups, schema) {
   }
 
   if (identical(type, "rename")) {
+    # (unreachable: a grouped table never has duplicated names)
+    if (length(groups) > 0L && !is.null(node$positions)) {
+      rlang::abort("Internal error: positional rename on a grouped tbl_gpu.",
+                   class = "cuplyr_error_internal")
+    }
     idx <- match(groups, node$old_names)
     renamed <- !is.na(idx)
     groups[renamed] <- node$new_names[idx[renamed]]
   }
 
   set_intersect(groups, schema$names)
-}
-
-# A positional rename (duplicated names) can't map group columns by name. Grouped tables
-# never have duplicated names, so this is unreachable.
-abort_positional_rename_with_groups <- function(node, groups) {
-  if (length(groups) > 0L && identical(.subset2(node, "type"), "rename") &&
-      !is.null(node$positions)) {
-    rlang::abort("Internal error: positional rename on a grouped tbl_gpu.",
-                 class = "cuplyr_error_internal")
-  }
-  invisible()
 }
 
 # Refuse a verb on a zero-column table that has rows: cudf sees 0 rows in it (the count
@@ -538,7 +531,6 @@ push_chain <- function(.data, build) {
 # dplyr_row_slice() keeps whole. NULL for anything else, so the keys never end up on a table
 # with other groups.
 carry_fixed_keys <- function(node, .data, new_groups) {
-  abort_positional_rename_with_groups(node, .subset2(.data, "groups"))
   keys <- fixed_keys_of(.data)
   if (is.null(keys)) {
     return(NULL)
@@ -939,7 +931,8 @@ resolve_by <- function(.data, by_quo, arg_name = ".by", call = rlang::caller_env
 # Run `attempt()`, whose verb pushes may raise an overflow of an integer sum(), and
 # `on_overflow()` instead if one does. The attempt's warnings are held back: re-raised when
 # it succeeds, dropped when it overflows (the rerun raises its own), except a notice about an
-# invalid option, which is said once per session. `class` is the condition to catch.
+# invalid option, which is said once per session. `class` is the condition to catch, one of
+# the two spelled out below.
 retry_on_sum_overflow <- function(attempt, on_overflow, class = "cuplyr_error_sum_overflow") {
   held <- list()
   on.exit(if (length(held)) opt_reraise(held), add = TRUE)
@@ -948,34 +941,16 @@ retry_on_sum_overflow <- function(attempt, on_overflow, class = "cuplyr_error_su
     overflowed <<- TRUE
     NULL
   }
-  # (the class is spelled out: a computed handler name needs rlang::inject(), which costs
-  # more than the verb's own wrapping)
-  result <- if (identical(class, "cuplyr_error_sum_overflow")) {
-    tryCatch(
-      withCallingHandlers(attempt(), warning = function(w) {
-        held[[length(held) + 1L]] <<- w
-        invokeRestart("muffleWarning")
-      }),
-      cuplyr_error_sum_overflow = on_class
-    )
-  } else if (identical(class, "cuplyr_summarise_rerun")) {
-    tryCatch(
-      withCallingHandlers(attempt(), warning = function(w) {
-        held[[length(held) + 1L]] <<- w
-        invokeRestart("muffleWarning")
-      }),
-      cuplyr_summarise_rerun = on_class
-    )
+  hold <- function(w) {
+    held[[length(held) + 1L]] <<- w
+    invokeRestart("muffleWarning")
+  }
+  # (a computed handler name needs rlang::inject(), which costs more than the verb's own
+  # wrapping)
+  result <- if (identical(class, "cuplyr_summarise_rerun")) {
+    tryCatch(withCallingHandlers(attempt(), warning = hold), cuplyr_summarise_rerun = on_class)
   } else {
-    handlers <- list(on_class)
-    names(handlers) <- class
-    rlang::inject(tryCatch(
-      withCallingHandlers(attempt(), warning = function(w) {
-        held[[length(held) + 1L]] <<- w
-        invokeRestart("muffleWarning")
-      }),
-      !!!handlers
-    ))
+    tryCatch(withCallingHandlers(attempt(), warning = hold), cuplyr_error_sum_overflow = on_class)
   }
   if (overflowed) {
     held <- Filter(function(w) inherits(w, "cuplyr_warning_invalid_option"), held)

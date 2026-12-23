@@ -87,7 +87,7 @@ test_that("a filter over a mutate is not split when no barrier below pays for it
   for (i in seq_along(pipes)) {
     p <- pipes[[i]](tbl_gpu(df, lazy = TRUE), tbl_gpu(dy, lazy = TRUE))
     pl <- plans_on_off(p)
-    expect_identical(ast_to_string(pl$on), ast_to_string(pl$off), info = paste("case", i))
+    expect_identical(plan_node_block(pl$on, TRUE)$text, plan_node_block(pl$off, TRUE)$text, info = paste("case", i))
     # (by id: a join's row order is not the point here)
     expect_equal(dplyr::arrange(tibble::as_tibble(dplyr::collect(p)), id),
                  dplyr::arrange(dplyr::ungroup(pipes[[i]](df, dy)), id), info = paste("case", i))
@@ -115,7 +115,7 @@ test_that("a filter over a mutate on an arrange splits: the part that crosses go
     dplyr::mutate(r = m * 2) |> dplyr::filter(g > 1L, r > 6)
   sp <- spipe(tbl_gpu(df, lazy = TRUE))
   pl <- plans_on_off(sp)
-  expect_identical(ast_to_string(pl$on), ast_to_string(pl$off))
+  expect_identical(plan_node_block(pl$on, TRUE)$text, plan_node_block(pl$off, TRUE)$text)
   expect_equal(tibble::as_tibble(dplyr::collect(sp)), spipe(df))
 })
 
@@ -124,7 +124,7 @@ test_that("a mutate that holds a checked integer keeps the whole filter above it
   df <- tibble::tibble(g = c(1L, 1L, 2L), x = c(1, 2, 3), y = c(2000000000L, 1L, 1L))
   pipe <- function(t) t |> dplyr::arrange(x) |> dplyr::mutate(z = y * 2L) |> dplyr::filter(g > 1L, x > z)
   pl <- plans_on_off(pipe(tbl_gpu(df, lazy = TRUE)))
-  expect_identical(ast_to_string(pl$on), ast_to_string(pl$off))
+  expect_identical(plan_node_block(pl$on, TRUE)$text, plan_node_block(pl$off, TRUE)$text)
 })
 
 test_that("a column only a moved predicate reads is not carried through the arrange", {
@@ -231,7 +231,7 @@ test_that("a staying predicate that warns keeps the whole filter over a mutate o
   expect_true(any(grepl("integer overflow", want$warnings)))
   expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
   pl <- plans_on_off(pipe(tbl_gpu(df, lazy = TRUE)))
-  expect_identical(ast_to_string(pl$on), ast_to_string(pl$off))
+  expect_identical(plan_node_block(pl$on, TRUE)$text, plan_node_block(pl$off, TRUE)$text)
   expect_identical(types_above(pl$on, "arrange"), c("filter", "mutate"))
   expect_length(find_node(pl$on, "filter")$predicates, 2L)
   # (with a staying predicate that cannot warn, x > 1 goes below the sort)
@@ -253,7 +253,7 @@ test_that("a staying predicate that warns keeps the whole filter over a grouped 
   expect_true(any(grepl("integer overflow", want$warnings)))
   expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
   pl <- plans_on_off(pipe(tbl_gpu(df, lazy = TRUE)))
-  expect_identical(ast_to_string(pl$on), ast_to_string(pl$off))
+  expect_identical(plan_node_block(pl$on, TRUE)$text, plan_node_block(pl$off, TRUE)$text)
   win <- find_node(pl$on, "window")
   expect_null(find_node(win, "filter"))
   expect_length(find_node(pl$on, "filter")$predicates, 3L)
