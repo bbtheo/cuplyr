@@ -853,3 +853,18 @@ test_that("F88: an impure-call reason names the call once, as a sentence", {
   expect_identical(cpu$reason,
                    "`besselI(m/10, 1)` is not known to be pure, and dplyr evaluates it once per group.")
 })
+
+test_that("the reason names the call that decides, not the shape around it", {
+  skip_if_no_gpu()
+  col <- "x"
+  add_one <- function(v) v + 1
+  flag <- TRUE
+  f88_expect_blamed(function(t) dplyr::reframe(t, q = quantile(.data[[col]], c(0.25, 0.75))), NULL,
+                    "`[[()` is not among the functions a reframe() argument calls on the GPU.")
+  f88_expect_blamed(
+    function(t) dplyr::distinct(t, dplyr::across(c(x, y), \(v) add_one(v)), m = max(y, na.rm = TRUE)), NULL,
+    "`add_one(v)` is not known to be pure, and dplyr evaluates it exactly once."
+  )
+  f88_expect_blamed(function(t) dplyr::mutate(t, h = grepl("a", g, fixed = get("flag") & flag)), NULL,
+                    "a call that reaches the data mask by name")
+})
