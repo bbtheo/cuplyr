@@ -1258,11 +1258,7 @@ add_null_columns <- function(tbl, col_names, col_types) {
 #' @param target_type Target type string
 #' @param source_levels For a `DICTIONARY32` source column being cast to
 #'   `STRING` (dplyr's factor + character -> character contract): this
-#'   column's OWN level vector, decoded via
-#'   `gpu_decode_factor()` instead of `gpu_cast_to_string()`'s numeric-only
-#'   path (which only ever sees the PHYSICAL INT32 column and would
-#'   silently emit its raw codes as strings, e.g. `"2"` instead of `"m"`).
-#'   `NULL`/unused for every other source type.
+#'   column's own level vector. `NULL`/unused for every other source type.
 #' @return A tbl_gpu with the column cast to the target type
 #' @keywords internal
 cast_column <- function(tbl, col_name, target_type, source_levels = NULL) {
@@ -1284,8 +1280,6 @@ cast_column <- function(tbl, col_name, target_type, source_levels = NULL) {
   new_ptr <- wrap_gpu_call("cast_column", {
     if (decode) {
       gpu_decode_factor(tbl$ptr, col_idx, source_levels)
-    } else if (identical(target_type, "STRING")) {
-      gpu_cast_to_string(tbl$ptr, col_idx)
     } else {
       gpu_cast_column(tbl$ptr, col_idx, target_type)
     }

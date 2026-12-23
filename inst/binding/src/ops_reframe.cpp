@@ -1,25 +1,18 @@
-// src/ops_reframe.cpp
-//
-// GPU reshape for native reframe() (F22). reframe() is computed in two steps:
-// a WIDE table with one row per group (the group keys, then one scalar
-// aggregate per element of every multi-row result: `quantile(x, c(.1, .9))`
-// becomes two columns), built by the ordinary summarise path, and this
-// reshape to the LONG layout dplyr returns: k rows per group, groups in order,
-// elements in expression order.
-//
-// Everything stays on the device, with no host-side n*k index vector:
+// GPU reshape for native reframe(). reframe() is computed in two steps: a WIDE
+// table with one row per group (the group keys, then one scalar aggregate per
+// element of every multi-row result: `quantile(x, c(.1, .9))` becomes two
+// columns), built by the ordinary summarise path, and this reshape to the LONG
+// layout dplyr returns: k rows per group, groups in order, elements in expression
+// order. Everything stays on the device:
 // - a "rep" output (a group key, or a size-1 result) is the wide column with
-//   every row repeated k times (`cudf::repeat(table, k)`);
-// - an "interleave" output (a size-k result) takes its k wide columns and
-//   interleaves them row-major (`cudf::interleave_columns()`:
-//   r0c0, r0c1, ..., r1c0, ...), which is exactly "group by group, element by
-//   element";
-// - a "literal" output (`prob = c(.25, .5)`) is a tiny uploaded column of m
-//   rows (m == 1 or k) gathered with the map `sequence(n * k) % m`, built on
-//   the device.
+//   every row repeated k times;
+// - an "interleave" output (a size-k result) interleaves its k wide columns
+//   row-major (r0c0, r0c1, ..., r1c0, ...), which is group by group, element by
+//   element;
+// - a "literal" output (`prob = c(.25, .5)`) is a tiny uploaded column of m rows
+//   (m == 1 or k) gathered with the map `sequence(n * k) % m`.
 
 #include "gpu_table.hpp"
-#include "cuda_utils.hpp"
 
 #include <cudf/binaryop.hpp>
 #include <cudf/column/column.hpp>
@@ -63,17 +56,18 @@ SEXP gpu_reframe_expand(SEXP xptr, List src, List lit_ptrs, IntegerVector lit_id
     const int n_out = src.size();
 
     std::vector<std::unique_ptr<cudf::column>> out(n_out);
+    auto wide_column = [&](int i) {
+        if (i < 0 || i >= wide.num_columns()) Rcpp::stop("Column index out of bounds: %d", i);
+        return wide.column(i);
+    };
 
-    // --- rep outputs, repeated in one call -----------------------------------
+    // rep outputs, repeated in one call
     std::vector<cudf::column_view> rep_cols;
     std::vector<int> rep_out;
     for (int o = 0; o < n_out; ++o) {
         IntegerVector s = src[o];
         if (s.size() == 1) {
-            if (s[0] < 0 || s[0] >= wide.num_columns()) {
-                Rcpp::stop("Column index out of bounds: %d", s[0]);
-            }
-            rep_cols.push_back(wide.column(s[0]));
+            rep_cols.push_back(wide_column(s[0]));
             rep_out.push_back(o);
         }
     }
@@ -84,7 +78,7 @@ SEXP gpu_reframe_expand(SEXP xptr, List src, List lit_ptrs, IntegerVector lit_id
         }
     }
 
-    // --- interleave outputs --------------------------------------------------
+    // interleave outputs
     for (int o = 0; o < n_out; ++o) {
         IntegerVector s = src[o];
         if (s.size() <= 1) continue;
@@ -93,12 +87,7 @@ SEXP gpu_reframe_expand(SEXP xptr, List src, List lit_ptrs, IntegerVector lit_id
                        static_cast<int>(s.size()), k);
         }
         std::vector<cudf::column_view> cols;
-        for (int j = 0; j < s.size(); ++j) {
-            if (s[j] < 0 || s[j] >= wide.num_columns()) {
-                Rcpp::stop("Column index out of bounds: %d", s[j]);
-            }
-            cols.push_back(wide.column(s[j]));
-        }
+        for (int i : s) cols.push_back(wide_column(i));
         // The k columns can differ only by an INT32 vs FLOAT64 drift (an
         // integer min()/max() that met an empty group): widen to FLOAT64.
         bool same = true;
@@ -119,7 +108,7 @@ SEXP gpu_reframe_expand(SEXP xptr, List src, List lit_ptrs, IntegerVector lit_id
                           : cudf::interleave_columns(cudf::table_view(cols));
     }
 
-    // --- literal outputs -----------------------------------------------------
+    // literal outputs
     std::unique_ptr<cudf::column> seq;
     for (int o = 0; o < n_out; ++o) {
         IntegerVector s = src[o];

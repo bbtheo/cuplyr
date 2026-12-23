@@ -1,10 +1,4 @@
-// src/r_to_column.hpp
-//
-// Declarations for the R-vector -> GPU column transfer helpers implemented
-// in transfer_io.cpp. These already have external linkage there (plain
-// functions inside `namespace cuplyr`, not `static`) -- this header just
-// gives other translation units (expr_eval.hpp, for %in%'s haystack upload)
-// a declaration to include instead of redeclaring them inline.
+// The R vector -> GPU column transfer helpers implemented in transfer_io.cpp.
 #ifndef CUPLYR_R_TO_COLUMN_HPP
 #define CUPLYR_R_TO_COLUMN_HPP
 
@@ -44,7 +38,7 @@ struct TimestampUpload {
 std::unique_ptr<cudf::column> date_to_gpu(Rcpp::NumericVector x, TimestampUpload& up);
 std::unique_ptr<cudf::column> posixct_to_gpu(Rcpp::NumericVector x, TimestampUpload& up);
 
-// F85: DECIMAL32/64/128 column -> FLOAT64 column via collect()'s converter.
+// DECIMAL32/64/128 column -> FLOAT64 column via collect()'s converter.
 // `lossy`: some value needed rounding; `overflow`: a value is past the double range.
 std::unique_ptr<cudf::column> decimal_to_f64_column(const cudf::column_view& col,
                                                     bool& lossy, bool& overflow);

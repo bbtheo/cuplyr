@@ -1,16 +1,12 @@
 // src/gpu_table.hpp
 //
 // The payload behind every tbl_gpu$ptr. A table is a vector of SHARED, CONST
-// columns: a verb that passes a column through unchanged (select, the
-// untouched columns of mutate, bind_cols, ...) shares it instead of
-// deep-copying, so two tables can point at the same device memory.
+// columns: a verb that passes a column through unchanged shares it instead of
+// copying, so two tables can point at the same device memory.
 //
-// Ownership rule (F57): a column that is part of a table is immutable. Ops
-// build new columns (and mutate them -- set_null_mask() etc. -- only while
-// they still own them as std::unique_ptr<cudf::column>), then hand them to a
-// table through make_gpu_table_xptr(). Nothing may release()/move columns out
-// of an input table or take a mutable_view of one; `const` makes that a
-// compile error.
+// Ownership rule: a column that is part of a table is immutable. Ops build new
+// columns, change them (set_null_mask() etc.) only while they own them as
+// std::unique_ptr<cudf::column>, then hand them to make_gpu_table_xptr().
 #ifndef CUPLYR_GPU_TABLE_HPP
 #define CUPLYR_GPU_TABLE_HPP
 
@@ -24,12 +20,9 @@
 namespace cuplyr {
 
 // A column that is part of a table: a view plus whatever keeps its device
-// memory alive. An ordinary column owns itself (the view is of the
-// cudf::column it holds). F61: the columns of a group_split() chunk are views
-// into one packed buffer that contiguous_split() allocated for that chunk, and
-// all of them share that buffer as owner. Either way, a SharedColumn copy
-// shares the memory and keeps exactly that owner alive, so a table holds its
-// own bytes and nothing else's.
+// memory alive. An ordinary column is its own owner; the columns of a
+// group_split() chunk share the one packed buffer contiguous_split() allocated
+// for that chunk.
 class SharedColumn {
 public:
     SharedColumn() = default;
@@ -57,7 +50,7 @@ private:
 
 struct GpuTable {
     std::vector<SharedColumn> columns;
-    // Set by a closing release scope (F58) on a table it created and nobody
+    // Set by a closing release scope on a table it created and nobody
     // returned: the columns are dropped, and any later use is an error.
     bool released = false;
 
@@ -73,23 +66,13 @@ struct GpuTable {
 // What the R external pointer holds.
 using GpuTablePtr = std::shared_ptr<GpuTable>;
 
-// Release scopes (F58, src/gpu_scope.cpp). While a GPU step's scope is the
+// Release scopes (gpu_scope.cpp). While a GPU step's scope is the
 // innermost one, every table make_gpu_table_xptr() creates is recorded in it;
 // tables nobody returns are freed when the step's user-level call returns.
 void gpu_scope_record(const GpuTablePtr& table);
 // The tag every table XPtr carries, so a scope can tell them from other
 // external pointers in a returned value.
 SEXP gpu_table_xptr_tag();
-
-// Custom destructor that ensures GPU cleanup
-inline void release_gpu_table(GpuTablePtr* ptr) {
-    if (ptr != nullptr) {
-        // Reset drops this table's column references; a column's device memory
-        // is freed when the last table sharing it goes.
-        ptr->reset();
-        delete ptr;
-    }
-}
 
 inline SharedColumn share_column(std::unique_ptr<cudf::column> col) {
     return SharedColumn(std::move(col));
@@ -113,30 +96,49 @@ inline Rcpp::XPtr<GpuTablePtr> make_gpu_table_xptr(std::unique_ptr<cudf::table> 
     return make_gpu_table_xptr(std::move(columns));
 }
 
-// Extract table_view from XPtr (non-owning view)
-inline cudf::table_view get_table_view(Rcpp::XPtr<GpuTablePtr> xptr) {
+// Create an XPtr to a table of one column.
+inline Rcpp::XPtr<GpuTablePtr> make_gpu_column_xptr(std::unique_ptr<cudf::column> col) {
+    std::vector<SharedColumn> columns;
+    columns.push_back(share_column(std::move(col)));
+    return make_gpu_table_xptr(std::move(columns));
+}
+
+// The table behind an XPtr; an error when it is NULL or was released.
+inline const GpuTable& get_gpu_table(const Rcpp::XPtr<GpuTablePtr>& xptr) {
     if (!xptr || !(*xptr)) {
         Rcpp::stop("GPU table pointer is NULL");
     }
     if ((*xptr)->released) {
         Rcpp::stop("GPU table was released: it was an intermediate of a finished operation and is no longer valid");
     }
-    return (*xptr)->view();
+    return **xptr;
+}
+
+// Extract table_view from XPtr (non-owning view)
+inline cudf::table_view get_table_view(Rcpp::XPtr<GpuTablePtr> xptr) {
+    return get_gpu_table(xptr).view();
 }
 
 // The shared owner of input column `i`, to put into a result table.
 inline SharedColumn get_shared_column(Rcpp::XPtr<GpuTablePtr> xptr, int i) {
-    if (!xptr || !(*xptr)) {
-        Rcpp::stop("GPU table pointer is NULL");
-    }
-    if ((*xptr)->released) {
-        Rcpp::stop("GPU table was released: it was an intermediate of a finished operation and is no longer valid");
-    }
-    const auto& cols = (*xptr)->columns;
+    const auto& cols = get_gpu_table(xptr).columns;
     if (i < 0 || static_cast<size_t>(i) >= cols.size()) {
         Rcpp::stop("Column index out of bounds: %d", i);
     }
     return cols[i];
+}
+
+// A new table that shares every column of `xptr`'s (no copies).
+inline Rcpp::XPtr<GpuTablePtr> share_table(Rcpp::XPtr<GpuTablePtr> xptr) {
+    return make_gpu_table_xptr(get_gpu_table(xptr).columns);
+}
+
+// A new table that shares every column of `xptr`'s but column `i`, which is `col`.
+inline Rcpp::XPtr<GpuTablePtr> replace_column(Rcpp::XPtr<GpuTablePtr> xptr, int i,
+                                              std::unique_ptr<cudf::column> col) {
+    std::vector<SharedColumn> columns = get_gpu_table(xptr).columns;
+    columns[i] = share_column(std::move(col));
+    return make_gpu_table_xptr(std::move(columns));
 }
 
 } // namespace cuplyr

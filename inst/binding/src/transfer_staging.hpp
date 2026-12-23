@@ -1,6 +1,4 @@
-// src/transfer_staging.hpp
-//
-// The pinned staging pool behind tbl_gpu() and collect() (#8).
+// The pinned staging pool behind tbl_gpu() and collect().
 //
 // A transfer between an R vector and a device buffer goes through a few pinned
 // host buffers of `chunk_bytes` each, copied with cudaMemcpyAsync on ONE private
@@ -45,7 +43,6 @@ size_t pinned_bytes();                 // pinned host memory allocated right now
 int buffer_count();                    // pinned buffers allocated right now
 size_t release();                      // free every pinned buffer; returns bytes freed
 int set_max_buffers(int n);            // test hook: cap the pool (1..kMaxBuffers); frees it
-int max_buffers();
 
 // Test hook: make every pinned allocation fail, or the pool's stream; frees the
 // pool and returns the previous setting. Either way transfers fall back to
@@ -60,12 +57,6 @@ Simulate set_simulate(Simulate what);
 inline bool is_small(size_t bytes) {
     return bytes <= std::min(kBypassBytes, chunk_bytes());
 }
-
-// Pool primitives (transfer_staging.cpp). Buffers are handed out by index.
-char* pool_try_acquire(int& idx);   // may allocate / wait; nullptr when every buffer is held and none can be added (or there is no pool)
-void pool_submit_h2d(int idx, void* dev_dst, size_t bytes);            // async copy, frees idx
-void pool_abandon(int idx);                                            // give back unused
-void fence_alloc_to_transfer();   // transfer stream waits for the default stream's work
 
 // One upload operation (one column, or one part of it): synchronizes on entry,
 // finish() orders the default stream after the transfer stream and waits for it.
@@ -83,12 +74,10 @@ private:
 };
 
 // UploadSink::append() and put() run once per string in the upload loops, so
-// they are forced inline. The development build links with LTO, which inlines
-// them; the downloaded binding can't (LTO would turn the RMM map symbol, which
-// the managed loader shares with libcudf, into a plain global). At -O2 without
-// LTO, GCC 14 and 16 leave append() out of line, a call for every string,
-// about 5% of a 1e7-row upload. put() is inlined today and is forced too, so
-// that stays true.
+// they are forced inline: the downloaded binding is built without LTO (LTO would
+// turn the RMM map symbol, which the managed loader shares with libcudf, into a
+// plain global), and GCC then leaves append() out of line at -O2, about 5% of a
+// 1e7-row upload.
 #if defined(__GNUC__) || defined(__clang__)
 #define CUPLYR_ALWAYS_INLINE inline __attribute__((always_inline))
 #else

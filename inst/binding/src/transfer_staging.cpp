@@ -1,4 +1,4 @@
-// src/transfer_staging.cpp -- see transfer_staging.hpp for the design.
+// See transfer_staging.hpp for the design.
 #include "transfer_staging.hpp"
 #include "cuda_utils.hpp"
 #include "cuplyr_compat.hpp"
@@ -42,7 +42,7 @@ Pool* g_pool = nullptr;
 size_t g_chunk = kDefaultChunkBytes;
 int g_max_buffers = kMaxBuffers;   // lowered only by the test hook set_max_buffers()
 bool g_pool_failed = false;        // the stream or fence couldn't be made: pageable until release()
-Simulate g_simulate = Simulate::none;   // test hook simulate_failure()
+Simulate g_simulate = Simulate::none;   // test hook set_simulate()
 
 // The pool, created on first use; nullptr when its stream or fence can't be
 // made. Every transfer then copies through pageable memory (slower, same
@@ -81,6 +81,7 @@ void begin_operation() {
     for (auto& b : g_pool->buf) b.busy = false;
 }
 
+// The transfer stream waits for the default stream's work.
 void fence_transfer_after_default() {
     if (!pool_get()) return;   // no pool: every copy is a synchronous pageable one
     Pool& p = *g_pool;
@@ -129,8 +130,6 @@ int set_max_buffers(int n) {
     return old;
 }
 
-int max_buffers() { return g_max_buffers; }
-
 Simulate set_simulate(Simulate what) {
     const Simulate old = g_simulate;
     release();
@@ -138,6 +137,11 @@ Simulate set_simulate(Simulate what) {
     return old;
 }
 
+namespace {
+
+// A free pinned buffer (handed out by index), allocating or waiting for one if
+// need be; nullptr when every buffer is held and none can be added, or there is
+// no pool.
 char* pool_try_acquire(int& idx) {
     if (!pool_get()) return nullptr;
     Pool& p = *g_pool;
@@ -187,6 +191,7 @@ char* pool_try_acquire(int& idx) {
     return take(best);
 }
 
+// Queue the copy of buffer `idx` to the device and give the buffer back.
 void pool_submit_h2d(int idx, void* dev_dst, size_t bytes) {
     Pool& p = *g_pool;
     Buf& b = p.buf[idx];
@@ -199,11 +204,12 @@ void pool_submit_h2d(int idx, void* dev_dst, size_t bytes) {
     b.seq = ++p.seq;
 }
 
+// Give back a buffer unused.
 void pool_abandon(int idx) {
     if (g_pool && idx >= 0 && idx < kMaxBuffers) g_pool->buf[idx].busy = false;
 }
 
-void fence_alloc_to_transfer() { fence_transfer_after_default(); }
+} // namespace
 
 // ---------------------------------------------------------------------------
 
@@ -238,7 +244,7 @@ UploadSink::UploadSink(void* dev_dst, size_t total_bytes)
         own_.resize(cap_);
     } else {
         cap_ = g_chunk;
-        fence_alloc_to_transfer();
+        fence_transfer_after_default();
     }
 }
 
@@ -377,7 +383,6 @@ void download_chunks(const void* dev_src, size_t bytes, size_t unit,
 } // namespace staging
 } // namespace cuplyr
 
-// ---------------------------------------------------------------------------
 // Internal hooks (not in NAMESPACE): see tests/testthat/test-parity-8-transfer-staging.R
 
 // [[Rcpp::export]]
@@ -389,15 +394,19 @@ Rcpp::List gpu_transfer_staging_info() {
         Rcpp::Named("pinned_bytes") = static_cast<double>(pinned_bytes()));
 }
 
+static double single_number(SEXP x, const char* arg) {
+    if ((TYPEOF(x) != REALSXP && TYPEOF(x) != INTSXP) || Rf_xlength(x) != 1) {
+        Rcpp::stop("`%s` must be a single number", arg);
+    }
+    return Rcpp::as<double>(x);
+}
+
 // Set the chunk size (bytes) for later transfers; frees the current buffers and
 // returns the previous size.
 // [[Rcpp::export]]
 double gpu_transfer_set_chunk_bytes(SEXP bytes) {
     using namespace cuplyr::staging;
-    if ((TYPEOF(bytes) != REALSXP && TYPEOF(bytes) != INTSXP) || Rf_xlength(bytes) != 1) {
-        Rcpp::stop("`bytes` must be a single number");
-    }
-    const double b = Rcpp::as<double>(bytes);
+    const double b = single_number(bytes, "bytes");
     if (!R_finite(b) || b < static_cast<double>(kMinChunkBytes) ||
         b > static_cast<double>(kMaxChunkBytes)) {
         Rcpp::stop("`bytes` must be a finite number between %d and %d",
@@ -411,10 +420,7 @@ double gpu_transfer_set_chunk_bytes(SEXP bytes) {
 // [[Rcpp::export]]
 double gpu_transfer_set_max_buffers(SEXP n) {
     using namespace cuplyr::staging;
-    if ((TYPEOF(n) != REALSXP && TYPEOF(n) != INTSXP) || Rf_xlength(n) != 1) {
-        Rcpp::stop("`n` must be a single number");
-    }
-    const double d = Rcpp::as<double>(n);
+    const double d = single_number(n, "n");
     if (!R_finite(d) || d != std::floor(d) || d < 1 || d > kMaxBuffers) {
         Rcpp::stop("`n` must be a whole number between 1 and %d", kMaxBuffers);
     }

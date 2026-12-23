@@ -1,6 +1,4 @@
-// src/oom_inject.cpp
-//
-// Test hook for the OOM safety net (F58): gpu_oom_inject(n) makes the next n
+// Test hook for the OOM safety net: gpu_oom_inject(n) makes the next n
 // RMM device allocations throw rmm::out_of_memory, the way a full pool does.
 // While armed a node (cuplyr_mr.hpp's Forwarder) sits on top of the current
 // device resource; n = 0 takes it off again, so nothing is installed (and
