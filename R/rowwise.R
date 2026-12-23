@@ -1,39 +1,30 @@
-# Rowwise tables (F49)
+# Rowwise tables
 #
-# A rowwise tbl_gpu is a table whose verbs run once per row. Its rowwise vars
-# (the `rowwise(x, ...)` selection, kept by summarise()) live in `$groups`,
-# which is what group_vars(), select()'s "add missing grouping variables", the
-# rename/relocate name tracking and dplyr's own model of a rowwise_df already
-# do right, and the object carries `$rowwise = TRUE`, a field that exists ONLY
-# on rowwise tables (see new_tbl_gpu(): the conformance harness recognises an
-# uploaded fixture by its fields).
+# A rowwise tbl_gpu runs its verbs once per row. Its rowwise vars (the
+# `rowwise(x, ...)` selection, kept by summarise()) live in `$groups`, which gives
+# group_vars(), select() and the rename tracking dplyr's behaviour, and the object
+# carries `$rowwise = TRUE`, a field that exists only on rowwise tables (the
+# conformance harness recognises an uploaded fixture by its fields).
 #
-# THE DANGER of that choice is any code that treats `$groups` as real groups: it
-# would compute per rowwise-var group, silently wrong. Hence the rule (the
-# classification table is in .claude/reference/architecture.md, "Rowwise
+# Code that treats `$groups` as real groups would therefore compute per rowwise-var
+# group, silently wrong. Hence the rule (.claude/reference/architecture.md, "Rowwise
 # tables"): a verb either has an explicit rowwise-aware branch, or its whole call
-# goes to dplyr on a CPU rowwise_df (rowwise_cpu(), gpu_fallback()). Never both
-# half-way.
+# goes to dplyr on a CPU rowwise_df (rowwise_cpu(), gpu_fallback()).
 #
-# Inside rowwise() every column reference is a length-1 value, so an
-# ELEMENTWISE expression gives the same result vectorised: those run on the
-# existing native path unchanged. Only calls that aggregate within a row need a
-# rewrite into horizontal (across-columns) GPU ops: sum/mean/min/max/prod of
-# c_across()/c()/several columns, n(), cur_group_id(), length(c(...)) (tier B,
-# rowwise_rewrite_dots() below). The native attempt (rowwise_attempt()) is
-# all-or-nothing: anything outside the allowlist bails and the WHOLE call runs
-# in dplyr with the user's original dots, so dplyr produces its own result or
-# error.
+# Inside rowwise() every column reference is a length-1 value, so an elementwise
+# expression gives the same result vectorised and runs on the ordinary native path.
+# Calls that aggregate within a row are rewritten into horizontal (across-columns)
+# GPU ops (rowwise_rewrite_dots()). The native attempt (rowwise_attempt()) is
+# all-or-nothing: anything outside the allowlist runs the whole call in dplyr with
+# the user's original dots, for dplyr's own result or error.
 
 # TRUE for a rowwise tbl_gpu.
-# @keywords internal
 is_rowwise_gpu <- function(x) {
   is_tbl_gpu(x) && isTRUE(.subset2(x, "rowwise"))
 }
 
 # `x` as a rowwise table with rowwise vars `vars` (metadata only: no GPU work,
 # a lazy table keeps its pending ops).
-# @keywords internal
 rowwise_mark <- function(x, vars) {
   x <- set_tbl_gpu_field(x, "groups", as.character(vars))
   x <- set_tbl_gpu_field(x, "group_drop", TRUE)
@@ -47,7 +38,6 @@ rowwise_mark <- function(x, vars) {
 # relocate(), `[`, head()/tail()) leave the rowwise vars in column order; the
 # row-keeping ones (filter(), arrange(), slice(), joins, ...) in the order
 # rowwise() was given them. Metadata only.
-# @keywords internal
 rowwise_column_order <- function(x) {
   if (!is_rowwise_gpu(x) || length(.subset2(x, "groups")) < 2L) {
     return(x)
@@ -58,7 +48,6 @@ rowwise_column_order <- function(x) {
 
 # `x` grouped by `vars` (summarise()'s .groups = "keep"/"drop" on a rowwise
 # table): the rowwise marker goes, the vars become real groups.
-# @keywords internal
 rowwise_to_grouped <- function(x, vars) {
   x <- set_tbl_gpu_field(x, "rowwise", NULL)
   x <- set_tbl_gpu_field(x, "groups", as.character(vars))
@@ -134,14 +123,11 @@ rowwise.tbl_gpu <- function(data, ...) {
 # The CPU route for a rowwise input
 # =============================================================================
 
-# Depth of rowwise_attempt() calls in progress. While a native rowwise attempt
-# runs, gpu_fallback() bails at once (before computing anything) so the attempt
-# is abandoned and the whole call reruns in dplyr; see rowwise_attempt(). What
-# the attempt learnt (the dot it stopped at, or the error it swallowed) is kept
-# in the verb call's reason collector (fallback_reasons_open()), not here.
 rowwise_state <- new.env(parent = emptyenv())
+# Depth of rowwise_attempt() calls in progress: gpu_fallback() bails at once in one,
+# before computing anything.
 rowwise_state$depth <- 0L
-# F80: set by rowwise_agg_call() when a lazy table's dots hold an integer sum()
+# Set by rowwise_agg_call() when a lazy table's dots hold an integer sum()
 # (see rowwise_exact_sums())
 rowwise_state$int_sum <- FALSE
 # Depth of rowwise_rewrite_dots() calls in progress (see rowwise_groups_are_rows())
@@ -154,14 +140,12 @@ rowwise_state$rewriting <- 0L
 # the empty columns, so a zero-row input, or one whose row count only running
 # its pending steps can tell, is not one (rowwise_rewrite_dots() records which,
 # on the verb call's collector).
-# @keywords internal
 rowwise_groups_are_rows <- function() {
   (rowwise_state$depth > 0L || rowwise_state$rewriting > 0L) &&
     isTRUE(.subset2(fallback_reasons$cur, "rowwise_has_rows"))
 }
 
 # Abandon the native attempt in progress (it is always inside rowwise_attempt()).
-# @keywords internal
 rowwise_bail <- function(why = "no native rowwise form") {
   rlang::abort(why, class = "cuplyr_rowwise_bail")
 }
@@ -169,7 +153,6 @@ rowwise_bail <- function(why = "no native rowwise form") {
 # Note in the verb call's collector how the native rowwise route ended: the
 # message of the condition that stopped it, and whether that was the route
 # declining (a bail or a CPU-fallback request) rather than an error.
-# @keywords internal
 rowwise_note_attempt <- function(cnd, declined) {
   col <- fallback_reasons$cur
   if (!is.null(col)) {
@@ -181,12 +164,10 @@ rowwise_note_attempt <- function(cnd, declined) {
 
 # Run `native()`, a rowwise verb's native attempt, and return its result, or
 # NULL if it cannot be used: it bailed (rowwise_bail()), a CPU fallback was
-# requested inside it, or it raised ANY error but an OOM that survived the
-# retry (`cuplyr_error_gpu_oom`, F58), which propagates. The caller then runs the whole
-# call in dplyr with the user's original arguments, so dplyr produces its own
-# result or its own error (cuplyr's wording of an error would differ). Nothing
-# the attempt built leaks: it works on copies of the immutable input.
-# @keywords internal
+# requested inside it, or it raised any error but an OOM that survived the
+# retry, which propagates. The caller then runs the whole call in dplyr with the
+# user's original arguments, for dplyr's own result or error. Nothing the attempt
+# built leaks: it works on copies of the immutable input.
 rowwise_attempt <- function(native) {
   rowwise_state$depth <- rowwise_state$depth + 1L
   on.exit(rowwise_state$depth <- rowwise_state$depth - 1L, add = TRUE)
@@ -196,9 +177,7 @@ rowwise_attempt <- function(native) {
     col$failed <- NULL
   }
   tryCatch(
-    {
-      native()
-    },
+    native(),
     cuplyr_cpu_fallback = function(cnd) {
       rowwise_note_attempt(cnd, declined = TRUE)
       NULL
@@ -214,13 +193,11 @@ rowwise_attempt <- function(native) {
 }
 
 # Run `cpu(reason)`, the CPU rerun of a rowwise verb whose native rewrite or
-# attempt gave NULL, with the reason that route recorded (F88): the dot it
-# stopped at (`dots`, the user's, give its text) and the cause its parse or
-# judge claimed (fallback_dot_failed()), else the message it declined with. An
-# error the attempt swallowed is reported as such, so a native bug is not
-# hidden behind a plain "fell back" (options(cuplyr.fallback = "warn")).
-# gpu_fallback() prefixes "rowwise table: ".
-# @keywords internal
+# attempt gave NULL, with the reason that route recorded: the dot it stopped at
+# (`dots`, the user's, give its text) and the cause claimed for it
+# (fallback_dot_failed()), else the message it declined with. An error the attempt
+# swallowed is reported as such, so a native bug is not hidden behind a plain "fell
+# back". gpu_fallback() prefixes "rowwise table: ".
 rowwise_rerun <- function(cpu, dots = NULL) {
   col <- fallback_reasons$cur
   attempt <- if (!is.null(col)) col$attempt
@@ -234,23 +211,19 @@ rowwise_rerun <- function(cpu, dots = NULL) {
 }
 
 # Run the verb that called this on the CPU: dplyr's own verb on the collected
-# table (a rowwise_df of the input for a rowwise table), with the arguments
-# exactly as the user wrote them (the call is rebuilt from the method's call and
-# evaluated in the caller's environment, so tidy evaluation, `!!`, `{{ }}` and
-# defaults behave as for a direct call). The whole-call route of every verb that
-# has no rowwise-aware native form, and of a verb whose table has column names
-# dplyr moves with the rows (`reason`, #21).
+# table (a rowwise_df for a rowwise table), with the arguments exactly as the user
+# wrote them (the call is rebuilt from the method's call and evaluated in the
+# caller's environment, so `!!`, `{{ }}` and defaults behave as for a direct call).
+# The route of every verb that has no rowwise-aware native form, and of a verb whose
+# table has column names dplyr moves with the rows (`reason`).
 #
-# Called first thing in a method, before any argument but the first is
-# evaluated. `tables` names arguments holding another table (a join/set-op `y`):
-# they are collected to data frames here. A method that had to read one of them
-# first passes the value it read in `values` (`list(y = y)`), so it is never
-# evaluated twice.
-# @param .data The tbl_gpu (the method's first argument)
-# @param verb The dplyr function name
+# Called first thing in a method, before any argument but the first is evaluated.
+# @param tables Names of arguments holding another table (a join/set-op `y`),
+#   collected to data frames here
 # @param reason Why the call runs on the CPU, for the notice (`NULL`: no reason
 #   beyond the route itself)
-# @keywords internal
+# @param values The arguments in `tables` the method had to read first (`list(y =
+#   y)`), so none is evaluated twice
 rowwise_cpu <- function(.data, verb, tables = character(), reason = NULL, values = list()) {
   idx <- sys.parent()
   fn <- sys.function(idx)
@@ -275,7 +248,7 @@ rowwise_cpu <- function(.data, verb, tables = character(), reason = NULL, values
     mc[[1L]] <- verb_fn
     rlang::eval_bare(mc, caller)
   }, reason = reason, also = also)
-  # (F80) a two-table verb is lazy when either table is, as push_join() and the
+  # A two-table verb is lazy when either table is, as push_join() and the
   # set operations decide; the result is in `.data`'s mode otherwise
   result_mode_of_inputs(res, c(list(.data), also))
 }
@@ -286,7 +259,6 @@ rowwise_cpu <- function(.data, verb, tables = character(), reason = NULL, values
 
 # group_data() of a rowwise table, as dplyr builds it: the rowwise vars, as the
 # rows hold them, and `.rows = list_of(1L, 2L, ...)`.
-# @keywords internal
 rowwise_group_data <- function(.data) {
   m <- if (has_pending_ops(.data)) compute(.data) else .data
   vars <- .subset2(m, "groups")
@@ -302,7 +274,7 @@ rowwise_group_data <- function(.data) {
 }
 
 # =============================================================================
-# Tier B: the horizontal-aggregate rewrite
+# The horizontal-aggregate rewrite
 # =============================================================================
 
 # Calls that mean something only inside the group/row machinery a rewrite does
@@ -311,7 +283,7 @@ rowwise_forbidden_calls <- c("c_across", "cur_group", "cur_group_rows", "cur_dat
                              "cur_data_all", "pick", "across", "if_any", "if_all",
                              "cur_column")
 
-# Column-free calls dplyr evaluates once PER ROW but the native path folds once:
+# Column-free calls dplyr evaluates once per row but the native path folds once:
 # the same value either way only for these. Anything else (runif(), Sys.time(),
 # a user function) sends the call to dplyr.
 rowwise_pure_fns <- c(
@@ -343,7 +315,6 @@ rowwise_pure_fns <- c(
 # @param .data The rowwise tbl_gpu
 # @param dots Quosures (the user's dots)
 # @param named Whether a rewritten dot needs a name
-# @keywords internal
 rowwise_rewrite_dots <- function(.data, dots, named = TRUE) {
   rowwise_state$rewriting <- rowwise_state$rewriting + 1L
   on.exit(rowwise_state$rewriting <- rowwise_state$rewriting - 1L, add = TRUE)
@@ -358,7 +329,7 @@ rowwise_rewrite_dots <- function(.data, dots, named = TRUE) {
   tryCatch(
     rowwise_rewrite_dots_(.data, dots, named),
     error = function(cnd) {
-      # an OOM that survived the retry (F58) is the user's to see, not a reason
+      # an OOM that survived the retry is the user's to see, not a reason
       # to rerun the call on the CPU
       if (inherits(cnd, c("cuplyr_error_gpu_oom", "cuplyr_error_gpu_fatal"))) stop(cnd)
       rowwise_note_attempt(cnd, declined = FALSE)
@@ -430,7 +401,6 @@ rowwise_rewrite_dots_ <- function(.data, dots, named) {
 }
 
 # Every column-free call in `expr` is one rowwise_pure_fns / a registry op.
-# @keywords internal
 rowwise_consts_ok <- function(expr, schema) {
   if (rlang::is_missing(expr) || !is.call(expr)) {
     return(TRUE)
@@ -448,7 +418,6 @@ rowwise_consts_ok <- function(expr, schema) {
 
 # The function names called anywhere in `expr` (a head `pkg::f` is `f`; a head
 # that is not a name, such as a function literal, is NA).
-# @keywords internal
 rowwise_call_heads <- function(expr) {
   if (rlang::is_missing(expr)) {
     return(character())
@@ -513,7 +482,6 @@ rowwise_rewrite_expr <- function(expr, env, ctx) {
 
 # Does the call head `head` (a symbol or pkg::symbol) name base R's `name` as
 # seen from `env`? (A user's own `sum` or `c` must not be rewritten.)
-# @keywords internal
 rowwise_is_fn <- function(head, env, name) {
   if (rlang::is_call(head, "::", n = 2L)) {
     return(identical(as.character(head[[3]]), name) &&
@@ -526,11 +494,15 @@ rowwise_is_fn <- function(head, env, name) {
 # The columns a horizontal aggregate / length() reads, from its positional
 # arguments `args`: `c_across(<sel>)`, `c(<bare columns>)`, or bare columns.
 # NULL if the arguments have no such shape. The `form` attribute says which
-# ("c_across", "c" or "args"), for the plan text (#10, plan_user_call()).
-# @keywords internal
+# ("c_across", "c" or "args"), for the plan text (plan_user_call()).
 rowwise_operands <- function(args, env, ctx, fn) {
   as_column <- function(a) {
     if (is.symbol(a) && as.character(a) %in% ctx$schema$names) as.character(a) else NULL
+  }
+  # (NULL unless every part is a column)
+  as_columns <- function(parts) {
+    cols <- vapply(parts, function(p) as_column(p) %||% NA_character_, character(1))
+    if (anyNA(cols)) NULL else cols
   }
   cols <- NULL
   form <- "args"
@@ -542,16 +514,14 @@ rowwise_operands <- function(args, env, ctx, fn) {
     } else if (rlang::is_call(a) && rowwise_is_fn(a[[1L]], env, "c")) {
       parts <- as.list(a)[-1L]
       if (length(parts) > 0L && is.null(names(parts))) {
-        cols <- vapply(parts, function(p) as_column(p) %||% NA_character_, character(1))
-        if (anyNA(cols)) cols <- NULL
+        cols <- as_columns(parts)
       }
       form <- "c"
     } else {
       cols <- as_column(a)
     }
   } else if (length(args) > 1L && !identical(fn, "mean")) {
-    cols <- vapply(args, function(p) as_column(p) %||% NA_character_, character(1))
-    if (anyNA(cols)) cols <- NULL
+    cols <- as_columns(args)
   }
   if (is.null(cols) || length(cols) == 0L) {
     return(NULL)
@@ -565,22 +535,16 @@ rowwise_operands <- function(args, env, ctx, fn) {
 
 # c_across(<selection>) resolved against the table's columns minus the rowwise
 # vars (dplyr's rule), or NULL.
-# @keywords internal
 rowwise_c_across_cols <- function(call, env, ctx) {
   args <- as.list(call)[-1L]
   if (length(args) != 1L || !(is.null(names(args)) || names(args) %in% c("", "cols"))) {
     return(NULL)
   }
   sel <- resolve_across_cols(args[[1L]], env, ctx$schema, ctx$vars)
-  if (is.null(sel)) {
-    return(NULL)
-  }
-  cols <- as.character(sel)
-  cols
+  if (!is.null(sel)) as.character(sel)
 }
 
 # sum/mean/min/max/prod over the columns of a row -> `.cuplyr_rw(<node>, cols)`.
-# @keywords internal
 rowwise_rewrite_agg <- function(expr, fn, env, ctx) {
   if (!rowwise_is_fn(expr[[1L]], env, fn)) {
     return(NULL)
@@ -610,19 +574,16 @@ rowwise_rewrite_agg <- function(expr, fn, env, ctx) {
 
 # The IR node of one horizontal aggregate and the call embedding it.
 #
-# Result types are dplyr's: mean()/prod() and anything with a double operand
-# are doubles; sum()/min()/max() of logical/integer operands are integers. Two
-# of those depend on the data: an integer sum() that leaves the integer range
-# is a double, and an integer min()/max(na.rm = TRUE) of an all-NA row is
-# +-Inf (a double, with a warning). An eager table asks the GPU first and
-# builds the double form when it has to; a lazy plan has a fixed schema, so a
-# lazy table with an integer sum() runs the verb as an eager one (F80,
-# rowwise_exact_sums(): the form built here is then the eager one) and its
-# integer min()/max(na.rm = TRUE) has no native form.
-# On zero rows dplyr still evaluates min()/max() once (+-Inf, a double, with
-# base R's warning): an eager table sends that to dplyr; in a lazy plan the
-# kernel flags it (check_rowwise_flags()).
-# @keywords internal
+# Result types are dplyr's: mean()/prod() and anything with a double operand are
+# doubles; sum()/min()/max() of logical/integer operands are integers. Two of those
+# depend on the data: an integer sum() that leaves the integer range is a double, and
+# an integer min()/max(na.rm = TRUE) of an all-NA row is +-Inf (a double, with a
+# warning). An eager table asks the GPU first and builds the double form when it has
+# to. A lazy plan has a fixed schema: its integer sum() runs the verb as an eager one
+# (rowwise_exact_sums()) and its integer min()/max(na.rm = TRUE) has no native form.
+# On zero rows dplyr still evaluates min()/max() once (+-Inf, a double, with base R's
+# warning): an eager table sends that to dplyr; in a lazy plan the kernel flags it
+# (check_rowwise_flags()).
 rowwise_agg_call <- function(fn, na_rm, cols, ctx) {
   if (ctx$eager && fn %in% c("min", "max") && gpu_dim(ctx$ptr)[[1L]] == 0L) {
     rowwise_bail("a min()/max() of a zero-row table")
@@ -662,15 +623,13 @@ rowwise_agg_call <- function(fn, na_rm, cols, ctx) {
   rlang::call2(".cuplyr_rw", node, !!!rlang::syms(unique(cols)))
 }
 
-# F80: the table a rowwise verb on a LAZY `.data` must run on, or NULL. An
-# integer sum() over several columns is a double when a row's sum leaves the
-# integer range, which only the data can say (rowwise_agg_call()); a lazy plan
-# can't hold that, so such a call runs now, the way an eager table runs it: the
-# pending steps run (a plan break), the verb is run again by the caller on the
-# computed eager table, and its result goes back to lazy (plan_back_to_lazy()).
-# The test is a pure planning pass over the dots, no GPU work: it is the
-# caller's rowwise_rewrite_dots() call, handed back when nothing has to run now
-# (so a lazy call rewrites its dots once).
+# The table a rowwise verb on a lazy `.data` must run on, or NULL. An integer sum()
+# over several columns is a double when a row's sum leaves the integer range, which
+# only the data can say (rowwise_agg_call()), so such a call runs now: the pending
+# steps run (a plan break), the caller runs the verb again on the computed eager
+# table, and its result goes back to lazy (plan_back_to_lazy()). The test is the
+# caller's own rowwise_rewrite_dots() call (no GPU work), handed back when nothing
+# has to run now, so a lazy call rewrites its dots once.
 # @param .data The rowwise tbl_gpu
 # @param dots,named As rowwise_rewrite_dots()
 # @param verb The verb's name, for the plan-break notice
@@ -678,7 +637,6 @@ rowwise_agg_call <- function(fn, na_rm, cols, ctx) {
 #   the verb on again, or NULL; with `now` NULL and `rewritten` TRUE, `rw` is
 #   `rowwise_rewrite_dots(.data, dots, named)` (`rewritten` is FALSE for an
 #   eager table or no dots: the caller rewrites, if it needs to)
-# @keywords internal
 rowwise_exact_sums <- function(.data, dots, named, verb) {
   if (!identical(.subset2(.data, "exec_mode"), "lazy") || length(dots) == 0L) {
     return(list(now = NULL, rewritten = FALSE, rw = NULL))
@@ -697,7 +655,6 @@ rowwise_exact_sums <- function(.data, dots, named, verb) {
 # rowwise call may not hold a window call (it would see one row, dplyr's result
 # differs from a whole-column window) or a vector literal.
 # @param expressions parse_mutate_dots()'s result
-# @keywords internal
 rowwise_expressions_ok <- function(expressions) {
   !is.null(expressions) && !isTRUE(attr(expressions, "has_window")) &&
     !isTRUE(attr(expressions, "has_vec"))
@@ -711,7 +668,6 @@ rowwise_expressions_ok <- function(expressions) {
 # number, which is what cur_group_id() is on a rowwise table. Same shape as
 # substitute_cur_group_id()'s other branch: every field of `.data` kept, only
 # the data and schema change.
-# @keywords internal
 rowwise_with_row_ids <- function(.data, helper) {
   n <- dim(.data)[[1L]]
   ids <- tbl_gpu(tibble::tibble(!!helper := seq_len(n)), lazy = FALSE)
@@ -719,11 +675,9 @@ rowwise_with_row_ids <- function(.data, helper) {
   if (has_pending_ops(joined)) {
     joined <- compute(joined)
   }
-  new_data <- .data
-  new_data <- set_tbl_gpu_field(new_data, "ptr", joined$ptr)
-  new_data <- set_tbl_gpu_field(new_data, "schema", joined$schema)
-  new_data <- set_tbl_gpu_field(new_data, "lazy_ops", NULL)
-  new_data
+  out <- set_tbl_gpu_field(.data, "ptr", joined$ptr)
+  out <- set_tbl_gpu_field(out, "schema", joined$schema)
+  set_tbl_gpu_field(out, "lazy_ops", NULL)
 }
 
 # =============================================================================
@@ -736,14 +690,13 @@ rowwise_with_row_ids <- function(.data, helper) {
 # rowwise input: NULL/"keep" group by the vars (with a message when summarise()
 # was not told `.groups`), "drop" ungroups, "rowwise" stays rowwise; anything
 # else is dplyr's error.
-# @keywords internal
 summarise_rowwise <- function(.data, dots, .groups, by_quo, caller_env) {
   cpu <- function(reason = NULL) {
     gpu_fallback("summarise", .data, function(tbl) {
       dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
     }, reason = reason)
   }
-  # F77: a function of the user's with a native op's name runs in dplyr
+  # A function of the user's with a native op's name runs in dplyr
   shadowed <- shadow_screen_text(dots)
   if (!is.null(shadowed)) {
     return(cpu(shadowed))
@@ -792,7 +745,6 @@ and_list <- function(x) {
 }
 
 # dplyr's message for the implicit "keep" of a rowwise summarise().
-# @keywords internal
 inform_rowwise_regrouped <- function(groups) {
   rlang::inform(c(
     "`summarise()` has converted the output from a rowwise data frame to a grouped data frame.",

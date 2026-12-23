@@ -125,9 +125,9 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
   if (length(dots) == 0) {
     new_groups <- if (.add) .subset2(.data, "groups") else character()
     new_drop <- if (.add && length(.subset2(.data, "groups")) > 0L) .drop else TRUE
-    # group_by() keeps the attributes but always gives a tibble (F31). On an
-    # already grouped table dplyr rebuilds through as_tibble() and loses them
-    # unless `.add` leaves the grouping as it was.
+    # group_by() keeps the attributes but always gives a tibble. On an already
+    # grouped table dplyr rebuilds through as_tibble() and loses them unless
+    # `.add` leaves the grouping as it was.
     keep_attrs <- (length(.subset2(.data, "groups")) == 0L && !is_rowwise_gpu(.data)) || length(new_groups) > 0L
     return(carry_origin(copy_frame_meta(new_tbl_gpu(
       ptr = .subset2(.data, "ptr"),
@@ -142,23 +142,19 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
     ), .data, attrs = keep_attrs, bare = FALSE), .data))
   }
 
-  dot_names <- names(dots)
-  if (is.null(dot_names)) {
-    dot_names <- rep("", length(dots))
-  }
-  is_named <- !is.na(dot_names) & dot_names != ""
+  dot_names <- rlang::names2(dots)
+  is_named <- dot_names != ""
 
   # Whole-call CPU fallback for shapes with no tbl_gpu representation or that
   # only dplyr can resolve (pick() inside wrappers, across(), a named pick()
-  # that makes a df-column, ...). Always reruns the ORIGINAL call, from the
-  # original `.data`, so nothing half-applied leaks.
+  # that makes a df-column, ...).
   group_by_fallback <- function(reason, expr = NA_character_) {
     gpu_fallback("group_by", .data, function(tbl) {
       dplyr::group_by(tbl, !!!dots, .add = .add, .drop = .drop)
     }, reason = reason, expr = expr)
   }
 
-  # F77: a computed group whose call head resolves to a function of the user's
+  # A computed group whose call head resolves to a function of the user's
   # rather than the native op (a local `abs()`) is dplyr's to run.
   shadowed <- shadow_screen_text(dots)
   if (!is.null(shadowed)) {
@@ -247,7 +243,7 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
     return(group_by_fallback("a computed grouping column is named twice."))
   }
 
-  # Computed dots run as ONE mutate() on the UNGROUPED data (#5598), so n(),
+  # Computed dots run as one mutate() on the ungrouped data: as in dplyr, n(),
   # pick() and friends see the whole table even when `.data` is already
   # grouped, and later dots see earlier ones' columns.
   working <- .data
@@ -258,9 +254,8 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
     # quosure's `k`, see the splice rule after pronoun_call_name(), R/ir.R)
     # (its error names an unnamed dot as the user wrote it)
     unnamed <- !is_named[is_comp] & !unbound_ref[is_comp]
-    # (#74, narm_key_reason) The keys are parsed here and again by the
-    # mutate() below: screened first (narm_screen(), with this call's own
-    # collector for the mark)
+    # The keys are parsed here and again by the mutate() below: screened first
+    # (narm_screen(), with this call's own collector for the mark)
     prev <- fallback_reasons_open()
     on.exit(fallback_reasons_close(prev), add = TRUE)
     impure <- narm_screen(comp_dots, current_schema(working))
@@ -292,10 +287,7 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
       # when unnamed and rejects it when named
       if (!comp_names[i] %in% working_schema$names) {
         if (is_named[i]) {
-          rlang::abort(c(
-            "Must group by variables found in `.data`.",
-            x = paste0("Column `", comp_names[i], "` is not found.")
-          ), call = verb_error_call(environment()))
+          group_by_abort_missing(comp_names[i], verb_error_call(environment()))
         }
         next
       }
@@ -312,10 +304,7 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
       if (!var_name[i] %in% working_schema$names) {
         # (dplyr names every missing column; `c(x = glue(...))` of two or more is x1, x2, ...)
         missing <- unique(var_name[kind == "var" & !var_name %in% working_schema$names])
-        rlang::abort(c(
-          "Must group by variables found in `.data`.",
-          x = paste0("Column `", missing, "` is not found.")
-        ), call = verb_error_call(environment()))
+        group_by_abort_missing(missing, verb_error_call(environment()))
       }
       new_groups <- c(new_groups, var_name[i])
     } else {
@@ -366,6 +355,14 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
   ), .data, attrs = keep_attrs, bare = FALSE), working)
 }
 
+# dplyr's error for group columns `missing` from the table
+group_by_abort_missing <- function(missing, call) {
+  rlang::abort(c(
+    "Must group by variables found in `.data`.",
+    x = paste0("Column `", missing, "` is not found.")
+  ), call = call)
+}
+
 # dplyr's group_by.data.frame() hands its `...` to group_by_prepare(.data, ...,
 # .add = .add, error_call = current_env()), which rejects the defunct `add` and
 # `.dots` before it captures anything. This stub has that call's formals, so
@@ -376,7 +373,6 @@ group_by.tbl_gpu <- function(.data, ..., .add = FALSE,
 # grouping column. Forces no dot. It runs at the method's entry because the CPU
 # route splices the captured dots directly, which hides their names from
 # dplyr's own check (the splice rule after pronoun_call_name(), R/ir.R).
-# @keywords internal
 check_group_by_dots <- function(..., .add, .dots, add, error_call) {
   if (!missing(add)) {
     lifecycle::deprecate_stop("1.0.0", "group_by(add = )", "group_by(.add = )",
@@ -391,7 +387,6 @@ check_group_by_dots <- function(..., .add, .dots, add, error_call) {
 # The same for count() and add_count(), whose dplyr methods regroup with
 # `group_by(x, ..., .add = TRUE)`: R's matching of that call rejects a dot
 # named `.add` first.
-# @keywords internal
 check_regroup_dots <- function(..., .add) {
   check_group_by_dots(..., .add = .add, error_call = NULL)
 }
@@ -461,7 +456,7 @@ ungroup.tbl_gpu <- function(x, ...) {
   }
   # An ungrouped x comes back as is. A grouped one is rebuilt: a full ungroup
   # goes through as_tibble() and loses its attributes, a partial one through
-  # group_by(x, <remaining>) which keeps them (as a tibble, F31).
+  # group_by(x, <remaining>) which keeps them (as a tibble).
   out <- new_tbl_gpu(
     ptr = .subset2(x, "ptr"),
     schema = .subset2(x, "schema"),
@@ -608,11 +603,8 @@ group_by_drop_default.tbl_gpu <- function(.tbl) {
 #' @export
 #' @importFrom dplyr group_trim
 group_trim.tbl_gpu <- function(.tbl, .drop = dplyr::group_by_drop_default(.tbl)) {
-  if (is_rowwise_gpu(.tbl)) {
-    # (dplyr: a rowwise_df has no groups to trim)
-    return(.tbl)
-  }
-  if (length(.tbl$groups) == 0L) {
+  # (a rowwise table has no groups to trim either)
+  if (is_rowwise_gpu(.tbl) || length(.tbl$groups) == 0L) {
     return(.tbl)
   }
   if (!rlang::is_bool(.drop)) {
@@ -665,49 +657,15 @@ group_trim.tbl_gpu <- function(.tbl, .drop = dplyr::group_by_drop_default(.tbl))
   group_by(ungroup(tbl), !!!rlang::syms(vars), .drop = .drop)
 }
 
-# =============================================================================
-# Grouping metadata query family (Phase 9, task 1): group_data()/
-# group_keys()/group_indices()/group_size()/n_groups() are all GPU-native.
-# All but n_groups() share one C++ primitive (`gpu_group_info()`,
-# src/ops_groupby.cpp) via `compute_group_data()` below; n_groups() (and the
-# printed group count) goes through `count_groups()`, which needs no row
-# indices (a `.drop = FALSE` factor key expands the observed keys only).
-# `group_rows()` needs no method of its own: `dplyr::group_rows()` is a plain
-# (non-generic) function defined as `group_data(.data)[[".rows"]]`, so it
-# already works transparently once `group_data.tbl_gpu()` exists. Previously
-# (Phase 2) all six were CPU fallbacks (see R/fallback.R's now-removed
-# registrations); the iteration family (group_map()/group_modify()/
-# group_nest()/nest_by(); group_split() is native, R/fallback.R; group_trim()
-# is native, above) inherently produces R-side objects and stays on the CPU
-# fallback (R/fallback.R).
-# =============================================================================
+# Grouping metadata: group_data(), group_keys(), group_indices() and group_size()
+# read compute_group_data(), one GPU groupby per call (not cached); n_groups() and the
+# printed group count need no row indices and go through count_groups().
+# `dplyr::group_rows()` is `group_data(.data)[[".rows"]]` and needs no method.
 
-#' Compute the grouping-metadata tibble shared by the whole query family
-#'
-#' Materializes `.data` if needed, then either builds the trivial
-#' single-row ungrouped `.rows` tibble (as in dplyr, `group_data()` on an
-#' ungrouped table is one row, `.rows` holding every row 1:n in original
-#' order -- no GPU work needed at all), or calls
-#' `gpu_group_info()` (src/ops_groupby.cpp) once and assembles the result:
-#' the small distinct-keys table is collected via the ordinary
-#' `collect.tbl_gpu()` path (reusing its factor-level/INT64 handling
-#' rather than duplicating it), and `.rows` is sliced out of the returned
-#' `perm` vector using `offsets` as 0-based boundary positions (see
-#' `gpu_group_info()`'s own docs for the exact contract).
-#'
-#' `.drop = FALSE` (see `group_by.tbl_gpu()`'s own docs) is honored as a
-#' post-hoc R-side expansion over the (small, group-count-sized) result --
-#' never over the underlying GPU data -- via `expand_dropped_groups()`.
-#'
-#' Not cached across calls (each call re-runs the GPU query). The query
-#' itself is a single GPU groupby, so repeated calls are cheap relative to
-#' any actual aggregation.
-#'
-#' @param .data A `tbl_gpu` object
-#' @return A tibble: grouping columns (if grouped) plus a `.rows` list-of
-#'   column of 1-based row indices, one row per group (or one row for the
-#'   whole table if ungrouped)
-#' @keywords internal
+# The group_data() tibble of `.data`: its group columns and the `.rows` list-of
+# column of 1-based row indices, one row per group (one row for an ungrouped
+# table, as in dplyr). `.drop = FALSE` and fixed keys only add groups to this small
+# result, in R.
 compute_group_data <- function(.data) {
   materialized <- if (has_pending_ops(.data)) compute(.data) else .data
 
@@ -717,10 +675,7 @@ compute_group_data <- function(.data) {
 
   if (length(materialized$groups) == 0) {
     nr <- dim(materialized)[1]
-    # `tibble::tibble(.rows = ...)` treats a literal `.rows` argument as its
-    # OWN row-count-override special case (like `tibble(.rows = 3)`), not
-    # an ordinary column -- `new_tibble()` bypasses that dots-parsing
-    # entirely, building the single `.rows` list-of column directly.
+    # (new_tibble(): `.rows` is the row-count argument of tibble::tibble())
     rows <- vctrs::new_list_of(list(seq_len(nr)), ptype = integer())
     return(tibble::new_tibble(list(.rows = rows), nrow = length(rows)))
   }
@@ -731,8 +686,9 @@ compute_group_data <- function(.data) {
   info <- wrap_gpu_call("group_data", gpu_group_info(materialized$ptr, group_col_idx0))
 
   keys_schema <- group_keys_schema(materialized)
-  keys_df <- group_keys_frame(info$keys, keys_schema)
+  gd <- group_keys_frame(info$keys, keys_schema)
 
+  # each group's rows are a slice of `perm`, between 0-based `offsets`
   offsets <- info$offsets
   perm <- info$perm
   num_groups <- length(offsets) - 1L
@@ -744,7 +700,6 @@ compute_group_data <- function(.data) {
     rows_list[[i]] <- if (hi >= lo) perm[lo:hi] else integer()
   }
 
-  gd <- keys_df
   gd$.rows <- vctrs::new_list_of(rows_list, ptype = integer())
 
   fixed <- fixed_keys_of(materialized)
@@ -755,7 +710,7 @@ compute_group_data <- function(.data) {
     gd <- expand_dropped_groups(gd, group_names, keys_schema$factor_levels)
   }
 
-  # the keys' attributes, and the names of each group's first row (#21)
+  # the keys' attributes, and the names of each group's first row
   if (!is.null(.subset2(materialized, "col_attrs"))) {
     gd <- group_keys_col_attrs(gd, materialized, fixed = !is.null(fixed))
   }
@@ -767,14 +722,12 @@ compute_group_data <- function(.data) {
 }
 
 # 0-based positions of `x`'s group columns in its schema.
-# @keywords internal
 group_col_index0 <- function(x) {
   as.integer(match(.subset2(x, "groups"), .subset2(x, "schema")$names) - 1L)
 }
 
 # The schema of `x`'s group-key table: its group columns, with their factor
 # levels and time zones.
-# @keywords internal
 group_keys_schema <- function(x) {
   schema <- .subset2(x, "schema")
   group_names <- .subset2(x, "groups")
@@ -795,19 +748,15 @@ group_keys_schema <- function(x) {
 
 # A distinct-keys GPU table (`gpu_group_info()$keys`, `gpu_group_keys()`) as a
 # tibble.
-# @keywords internal
 group_keys_frame <- function(keys_ptr, keys_schema) {
   keys_tbl <- new_tbl_gpu(ptr = keys_ptr, schema = keys_schema, exec_mode = "eager")
   tibble::as_tibble(collect_frame(keys_tbl))
 }
 
-# The number of observed key combinations of `x` (eager, grouped, not
-# rowwise), counted with a hash set (`gpu_distinct_key_count()`): no row-index
-# upload, permutation download or `.drop = FALSE` level expansion. It equals
-# the group count of the sorted groupby (`gpu_group_count()`; NA one key, NaN
-# another, -0 with 0) but needs no ordering: 1 ms against 14 ms on 1e6 rows of
-# 2e5 string keys. count_groups() and row_slice_keys() count with it.
-# @keywords internal
+# The number of observed key combinations of `x` (eager, grouped, not rowwise), by a
+# hash set. It equals the group count of the sorted groupby (`gpu_group_count()`; NA
+# one key, NaN another, -0 with 0) but needs no ordering: 1 ms against 14 ms on 1e6
+# rows of 2e5 string keys.
 distinct_group_count <- function(x) {
   wrap_gpu_call(
     "group_data",
@@ -815,22 +764,12 @@ distinct_group_count <- function(x) {
   )
 }
 
-# `nrow(compute_group_data(.data))` without the group data, checked in the
-# same order as compute_group_data():
-# - fixed keys (filter()/slice() with `.preserve = TRUE`, filter() of a
-#   `.drop = FALSE` table): compute_group_data() returns exactly the fixed keys
-#   (fixed_group_rows()), so the count is their row count, with no GPU work;
-# - `.drop` not TRUE (FALSE, or NA as dplyr reads it) with a factor key: unused
-#   level combinations are groups, so the observed keys (one GPU groupby,
-#   group-count-sized, no row indices) are expanded as compute_group_data()
-#   does (group_keys_expanded());
-# - otherwise the number of observed key combinations, one GPU hash count
-#   (distinct_group_count()), with no row-index upload, n-row permutation
-#   download or per-group R vectors.
-# @keywords internal
+# `nrow(compute_group_data(.data))` without the row indices, checked in the same
+# order as compute_group_data(): fixed keys are the groups; with `.drop` not TRUE
+# (FALSE, or NA as dplyr reads it) and a factor key, unused level combinations are
+# groups too, so the observed keys are expanded; otherwise one GPU hash count.
 count_groups <- function(.data) {
-  # fixed keys are the groups (compute() copies them), so a lazy table's plan
-  # is not run to count them
+  # (compute() copies the fixed keys, so a lazy table's plan is not run for them)
   fixed <- fixed_keys_of(.data)
   if (!is.null(fixed) && length(.subset2(.data, "groups")) > 0L && !is_rowwise_gpu(.data)) {
     return(nrow(fixed))
@@ -843,10 +782,6 @@ count_groups <- function(.data) {
   group_names <- .subset2(materialized, "groups")
   if (length(group_names) == 0L) {
     return(1L)
-  }
-  fixed <- fixed_keys_of(materialized)
-  if (!is.null(fixed)) {
-    return(nrow(fixed))
   }
   schema <- .subset2(materialized, "schema")
   keeps_unused_levels <-
@@ -862,7 +797,6 @@ count_groups <- function(.data) {
 # The group keys `slice(.preserve = TRUE)` fixed on `x`, or NULL. Only trusted
 # while they still describe the table's grouping, so a key table that outlived
 # a change of groups can never be read.
-# @keywords internal
 fixed_keys_of <- function(x) {
   keys <- .subset2(x, "fixed_keys")
   if (is.null(keys) || !identical(names(keys), .subset2(x, "groups"))) {
@@ -874,7 +808,6 @@ fixed_keys_of <- function(x) {
 # Group data (keys + `.rows`) of `fixed` keys, with the rows of the observed
 # groups `gd` (keys + `.rows`) put on the matching key; a key with no observed
 # row gets `integer()`. NA keys match NA.
-# @keywords internal
 fixed_group_rows <- function(gd, fixed) {
   m <- vctrs::vec_match(fixed, gd[names(fixed)])
   rows <- unclass(gd$.rows)[m]
@@ -886,7 +819,6 @@ fixed_group_rows <- function(gd, fixed) {
 
 # `frame` (a data frame) as a grouped_df whose groups are exactly the `fixed`
 # keys, empty ones included.
-# @keywords internal
 with_fixed_groups <- function(frame, fixed, drop = TRUE) {
   frame <- tibble::as_tibble(frame)
   observed <- dplyr::group_data(dplyr::grouped_df(frame, names(fixed)))
@@ -895,15 +827,13 @@ with_fixed_groups <- function(frame, fixed, drop = TRUE) {
   dplyr::new_grouped_df(frame, gd)
 }
 
-# Honor group_by(.drop = FALSE) (see group_by.tbl_gpu()'s own docs) with
-# dplyr's recursive rule, column by column in grouping order: under each
-# parent group a FACTOR column expands to all its declared levels (plus NA if
-# NA is observed there) and any other column takes the values observed under
-# that parent; under an EMPTY parent a non-factor column is a single NA while
-# a factor column still expands all levels. `gd` is the observed
-# keys + `.rows` (one row per observed group, ascending key order), so the
-# result is in group order. A no-op without factor grouping columns.
-# @keywords internal
+# The empty groups of a `.drop = FALSE` table, by dplyr's recursive rule, column by
+# column in grouping order: under each parent group a factor column expands to all
+# its declared levels (plus NA if NA is observed there) and any other column takes
+# the values observed under that parent; under an empty parent a non-factor column
+# is a single NA while a factor column still expands all levels. `gd` is the observed
+# keys + `.rows` (one row per observed group, ascending key order), and the result
+# is in group order. A no-op without factor grouping columns.
 expand_dropped_groups <- function(gd, group_names, factor_levels) {
   if (is.null(factor_levels) || !any(group_names %in% names(factor_levels))) {
     return(gd)
@@ -968,6 +898,12 @@ expand_dropped_groups <- function(gd, group_names, factor_levels) {
   out
 }
 
+# dplyr's error for a `...` of group_keys() or group_indices()
+stop_defunct_group_dots <- function(verb) {
+  stop("The `...` argument of `", verb, "()` was deprecated in dplyr 1.0.0 ",
+       "and is now defunct.\nPlease `group_by()` first.", call. = FALSE)
+}
+
 #' Grouping metadata: keys, row indices, per-row group id, sizes, and count
 #'
 #' `group_data()` (and the queries derived from it below) report the
@@ -997,7 +933,7 @@ NULL
 #' @importFrom dplyr group_data
 group_data.tbl_gpu <- function(.data) {
   gd <- compute_group_data(.data)
-  # dplyr: an ungrouped plain data.frame answers with a bare data.frame (F31)
+  # dplyr: an ungrouped plain data.frame answers with a bare data.frame
   if (isTRUE(.subset2(.data, "bare_df"))) {
     class(gd) <- "data.frame"
   }
@@ -1008,13 +944,8 @@ group_data.tbl_gpu <- function(.data) {
 #' @export
 #' @importFrom dplyr group_keys
 group_keys.tbl_gpu <- function(.tbl, ...) {
-  dots <- rlang::enquos(...)
-  if (length(dots) > 0) {
-    stop(
-      "The `...` argument of `group_keys()` was deprecated in dplyr 1.0.0 ",
-      "and is now defunct.\nPlease `group_by()` first.",
-      call. = FALSE
-    )
+  if (length(rlang::enquos(...)) > 0) {
+    stop_defunct_group_dots("group_keys")
   }
   gd <- compute_group_data(.tbl)
   attr(gd, ".drop") <- NULL
@@ -1025,13 +956,8 @@ group_keys.tbl_gpu <- function(.tbl, ...) {
 #' @export
 #' @importFrom dplyr group_indices
 group_indices.tbl_gpu <- function(.data, ...) {
-  dots <- rlang::enquos(...)
-  if (length(dots) > 0) {
-    stop(
-      "The `...` argument of `group_indices()` was deprecated in dplyr 1.0.0 ",
-      "and is now defunct.\nPlease `group_by()` first.",
-      call. = FALSE
-    )
+  if (length(rlang::enquos(...)) > 0) {
+    stop_defunct_group_dots("group_indices")
   }
   rows <- compute_group_data(.data)$.rows
   n <- sum(lengths(rows))
