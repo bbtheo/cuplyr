@@ -91,9 +91,8 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
   # deprecated system-locale option, which only applies while `.locale` is NULL.
   legacy_locale <- is.null(.locale) && isTRUE(getOption("dplyr.legacy_locale"))
   if (legacy_locale || !(is.null(.locale) || identical(.locale, "C"))) {
-    return(gpu_fallback("arrange", .data, function(tbl) {
-      dplyr::arrange(tbl, !!!dots, .by_group = .by_group, .locale = .locale)
-    }, reason = "only the C locale (byte order) sorts on the GPU; dplyr applies the other collation."))
+    reason <- "only the C locale (byte order) sorts on the GPU; dplyr applies the other collation."
+    return(arrange_fallback(.data, dots, .by_group, .locale, reason))
   }
 
   if (length(dots) == 0) {
@@ -119,9 +118,7 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
   }
   shadowed <- shadow_screen_text(screened)
   if (!is.null(shadowed)) {
-    return(gpu_fallback("arrange", .data, function(tbl) {
-      dplyr::arrange(tbl, !!!user_dots, .by_group = .by_group, .locale = .locale)
-    }, reason = shadowed))
+    return(arrange_fallback(.data, user_dots, .by_group, .locale, shadowed))
   }
 
   dots <- colwise_rewrite_dots(dots, schema)
@@ -137,7 +134,12 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
         list(col_name = col, descending = FALSE)
       }))
     } else if (arrange_dot_is_native(quo, schema)) {
-      spec <- parse_arrange_expr(quo, .data = .data, schema = schema)
+      expr <- rlang::quo_get_expr(quo)
+      spec <- if (is.symbol(expr)) {
+        list(col_name = as.character(expr), descending = FALSE)
+      } else {
+        list(col_name = as.character(expr[[2L]]), descending = TRUE)
+      }
       if (!spec$col_name %in% schema$names) {
         # Not a column. A name bound in the dot's environment is a value dplyr
         # sorts by (or ignores, a NULL); anything else is dplyr's error.
@@ -151,10 +153,9 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
         if (!is.null(bound) && is.null(bound[[1L]]) && !rlang::quo_is_call(quo, "-", n = 1L)) {
           next
         }
-        return(gpu_fallback("arrange", .data, function(tbl) {
-          dplyr::arrange(tbl, !!!user_dots, .by_group = .by_group, .locale = .locale)
-        }, reason = structure(paste0("`", spec$col_name, "` is not a column: dplyr sorts by the value it is bound to."),
-                              expr = notice_expr_text(quo))))
+        reason <- paste0("`", spec$col_name, "` is not a column: dplyr sorts by the value it is bound to.")
+        return(arrange_fallback(.data, user_dots, .by_group, .locale,
+                                structure(reason, expr = notice_expr_text(quo))))
       }
       sort_specs <- c(sort_specs, list(spec))
     } else {
@@ -167,9 +168,8 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
         arrange_abort_missing(missing_name_error(miss, schema$names), quo, user_dots,
                               if (isTRUE(.by_group)) length(.subset2(.data, "groups")) else 0L)
       }
-      return(gpu_fallback("arrange", .data, function(tbl) {
-        dplyr::arrange(tbl, !!!user_dots, .by_group = .by_group, .locale = .locale)
-      }, reason = structure(arrange_key_reason(quo, schema), expr = notice_expr_text(quo))))
+      return(arrange_fallback(.data, user_dots, .by_group, .locale,
+                              structure(arrange_key_reason(quo, schema), expr = notice_expr_text(quo))))
     }
   }
 
@@ -186,6 +186,13 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
   }
 
   push_op(.data, ast_arrange(input_node(.data), sort_specs, groups_for_arrange))
+}
+
+# Whole-call CPU fallback with the user's original dots.
+arrange_fallback <- function(.data, dots, .by_group, .locale, reason) {
+  gpu_fallback("arrange", .data, function(tbl) {
+    dplyr::arrange(tbl, !!!dots, .by_group = .by_group, .locale = .locale)
+  }, reason = reason)
 }
 
 # dplyr's error for a sort key that is no column and bound nowhere: arrange()
@@ -290,56 +297,4 @@ arrange_key_reason <- function(quo, schema) {
   } else {
     sprintf("%s A %s.", fallback_no_gpu_text(fn), rule)
   }
-}
-
-# Internal: the column and direction of a dot arrange_dot_is_native() accepts
-parse_arrange_expr <- function(quo, .data, schema = NULL) {
-  if (is.null(schema)) {
-    schema <- .subset2(.data, "schema")
-  }
-  expr <- rlang::quo_get_expr(quo)
-
-  if (is.symbol(expr)) {
-    # Simple column: arrange(x)
-    return(list(col_name = as.character(expr), descending = FALSE))
-  }
-
-  if (is.call(expr)) {
-    fn_expr <- expr[[1]]
-    # Handle both desc() and dplyr::desc() - namespaced calls return length > 1
-    if (is.call(fn_expr) && identical(fn_expr[[1]], as.symbol("::"))) {
-      fn <- as.character(fn_expr[[3]])
-    } else {
-      fn <- as.character(fn_expr)
-    }
-
-    if (fn == "desc") {
-      # desc(x)
-      if (length(expr) != 2) {
-        stop("desc() requires exactly one argument", call. = FALSE)
-      }
-      inner <- expr[[2]]
-      if (!is.symbol(inner)) {
-        stop("desc() argument must be a column name, got: ",
-             deparse(inner), call. = FALSE)
-      }
-      return(list(col_name = as.character(inner), descending = TRUE))
-    }
-
-    if (fn == "-") {
-      # -x shorthand for desc(x) (dplyr compatibility)
-      if (length(expr) != 2) {
-        stop("Unary minus requires exactly one argument", call. = FALSE)
-      }
-      inner <- expr[[2]]
-      if (!is.symbol(inner)) {
-        stop("Unary minus must be applied to a column name, got: ",
-             deparse(inner), call. = FALSE)
-      }
-      return(list(col_name = as.character(inner), descending = TRUE))
-    }
-  }
-
-  stop("arrange() expressions must be column names or desc(column).\n",
-       "Got: ", deparse(expr), call. = FALSE)
 }

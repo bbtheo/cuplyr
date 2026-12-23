@@ -445,30 +445,16 @@ push_op <- function(.data, node, input_schema = current_schema(.data), carry = T
   bare_df <- plain_frame && isTRUE(.subset2(.data, "bare_df")) &&
     length(.subset2(.data, "groups")) == 0L && !isTRUE(.subset2(.data, "rowwise"))
 
-  if (identical(.subset2(.data, "exec_mode"), "lazy")) {
-    out <- new_tbl_gpu(
-      ptr = .subset2(.data, "ptr"),
-      schema = new_schema,
-      lazy_ops = node,
-      groups = new_groups,
-      exec_mode = "lazy",
-      group_drop = new_group_drop,
-      nrow = .subset2(.data, "nrow"),
-      fixed_keys = new_keys,
-      unspecified = new_unspec,
-      bare_df = bare_df,
-      rowwise = new_rowwise,
-      col_attrs = new_col_attrs
-    )
-    return(if (carry && !plain_frame) carry_frame_meta(out, .data, attrs = keep_attrs) else out)
+  lazy <- identical(.subset2(.data, "exec_mode"), "lazy")
+  new_ptr <- .subset2(.data, "ptr")
+  if (!lazy) {
+    new_ptr <- wrap_gpu_call(type, lower_and_execute(node, .subset2(.data, "ptr")))
   }
-
-  new_ptr <- wrap_gpu_call(type, lower_and_execute(node, .subset2(.data, "ptr")))
 
   out <- new_tbl_gpu(
     ptr = new_ptr,
     schema = new_schema,
-    lazy_ops = NULL,
+    lazy_ops = if (lazy) node,
     groups = new_groups,
     exec_mode = .subset2(.data, "exec_mode"),
     group_drop = new_group_drop,
@@ -479,7 +465,7 @@ push_op <- function(.data, node, input_schema = current_schema(.data), carry = T
     rowwise = new_rowwise,
     col_attrs = new_col_attrs
   )
-  if (plain_frame) out else carry_frame_meta(out, .data, attrs = keep_attrs)
+  if (carry && !plain_frame) carry_frame_meta(out, .data, attrs = keep_attrs) else out
 }
 
 # The columns of a node's output that are still vctrs::unspecified(): those the node passes
@@ -638,64 +624,48 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
     join_col_attrs(join_type, x, y, join_spec, suffix, keep, new_schema)
   }
 
-  if (identical(x$exec_mode, "lazy") || identical(y$exec_mode, "lazy")) {
-    # (the row counts of a pending plan are not known yet)
-    if (!has_pending_ops(x) && !has_pending_ops(y)) {
-      warn_if_join_too_large(if (cross_by) "cross" else join_type, x, y, join_spec,
-                             suffix, keep)
-    }
-    out <- new_tbl_gpu(
-      ptr = NULL,
-      schema = new_schema,
-      lazy_ops = join_ast,
-      groups = new_groups,
-      exec_mode = "lazy",
-      group_drop = new_group_drop,
-      unspecified = join_unspec,
-      rowwise = is_rowwise_gpu(x),
-      col_attrs = join_attrs
-    )
-    out <- row_slice_finish(carry_frame_meta(out, x), prep)
-    # A stated `unmatched`/`relationship` check stays in the plan and raises its error when
-    # it runs. A `by = character()` join has no key to read the check from, so it runs now.
-    if (cross_by && join_check_reads_data(unmatched, relationship)) {
-      cuplyr_plan_break_notify(
-        verb, "its unmatched = \"error\" / relationship check reads the joined rows, which dplyr raises at the verb",
-        data = out, own_step = TRUE
-      )
-      out <- compute(out)
-    } else if (join_key_check_reads_data(join_spec)) {
-      # A logical key against a key of another type is typed by its values (all NA or
-      # not), and dplyr raises its error at the verb.
-      cuplyr_plan_break_notify(
-        verb, "a logical join key against a key of another type is only joinable when it is all NA, which dplyr checks at the verb",
-        data = out, own_step = TRUE
-      )
-      out <- compute(out)
-    }
-    return(out)
+  # (the row counts of a pending plan are not known yet)
+  if (!has_pending_ops(x) && !has_pending_ops(y)) {
+    warn_if_join_too_large(if (cross_by) "cross" else join_type, x, y, join_spec,
+                           suffix, keep)
   }
 
-  warn_if_join_too_large(if (cross_by) "cross" else join_type, x, y, join_spec,
-                         suffix, keep)
-
-  new_ptr <- wrap_gpu_call(
-    paste0(join_type, "_join"),
-    lower_and_execute(join_ast, x$ptr)
-  )
-
+  lazy <- identical(x$exec_mode, "lazy") || identical(y$exec_mode, "lazy")
+  new_ptr <- if (!lazy) wrap_gpu_call(verb, lower_and_execute(join_ast, x$ptr))
   out <- new_tbl_gpu(
     ptr = new_ptr,
     schema = new_schema,
-    lazy_ops = NULL,
+    lazy_ops = if (lazy) join_ast,
     groups = new_groups,
-    exec_mode = "eager",
+    exec_mode = if (lazy) "lazy" else "eager",
     group_drop = new_group_drop,
     unspecified = join_unspec,
     rowwise = is_rowwise_gpu(x),
     col_attrs = join_attrs
   )
-  row_slice_finish(carry_frame_meta(out, x), prep)
+  out <- row_slice_finish(carry_frame_meta(out, x), prep)
+  if (!lazy) {
+    return(out)
+  }
+
+  # A stated `unmatched`/`relationship` check stays in the plan and raises its error when
+  # it runs. A `by = character()` join has no key to read the check from, so it runs now.
+  if (cross_by && join_check_reads_data(unmatched, relationship)) {
+    cuplyr_plan_break_notify(
+      verb, "its unmatched = \"error\" / relationship check reads the joined rows, which dplyr raises at the verb",
+      data = out, own_step = TRUE
+    )
+    out <- compute(out)
+  } else if (join_key_check_reads_data(join_spec)) {
+    # A logical key against a key of another type is typed by its values (all NA or
+    # not), and dplyr raises its error at the verb.
+    cuplyr_plan_break_notify(
+      verb, "a logical join key against a key of another type is only joinable when it is all NA, which dplyr checks at the verb",
+      data = out, own_step = TRUE
+    )
+    out <- compute(out)
+  }
+  out
 }
 
 # `y` with x's pending plan replaced by `computed`, x's computed table: y itself when it is

@@ -265,9 +265,7 @@ segment_stub_requirement <- function(segment) {
     node <- .subset2(node, "input")
     if (is.null(node)) return(NULL)  # (the segment is the stub)
   }
-  if (isTRUE(.subset2(node, "pruned")) && is.null(.subset2(node, "positions"))) {
-    .subset2(node, "columns")
-  }
+  if (is_pruning_select(node)) .subset2(node, "columns")
 }
 
 # Optimize a segment (no barriers) for the columns its consumer reads (NULL:
@@ -564,18 +562,12 @@ push_down_projections <- function(ast, required_cols = NULL, group_cols = charac
         # `required_cols` is in the parent's order and may name columns made
         # above, and in a join side the order decides which column gets which
         # stacked suffix (`v.x.x` or `v.x`).
-        keep <- if (input_chain_complete(ast$input)) {
-          opt_intersect(infer_schema_memo(ast$input)$names, required_cols)
-        } else {
-          required_cols
-        }
+        complete <- input_chain_complete(ast$input)
+        input_names <- if (complete) infer_schema_memo(ast$input)$names
+        keep <- if (complete) opt_intersect(input_names, required_cols) else required_cols
         # (never zero columns, as for "source")
         if (length(keep) == 0L) {
-          keep <- if (input_chain_complete(ast$input)) {
-            opt_intersect(infer_schema_memo(ast$input)$names, pred_cols)[1]
-          } else {
-            pred_cols[1]
-          }
+          keep <- if (complete) opt_intersect(input_names, pred_cols)[1] else pred_cols[1]
           if (is.na(keep)) keep <- pred_cols[1]
         }
         ast_select(ast, keep)
@@ -612,45 +604,18 @@ push_down_projections <- function(ast, required_cols = NULL, group_cols = charac
       ast
     },
     "join" = {
-      if (ast$join_type %in% c("semi", "anti")) {
-        # The output is x's columns; y only needs its keys
-        left_needed <- opt_union(required_cols, ast$by$left)
-        right_needed <- unique(ast$by$right)
-      } else {
-        needed <- join_side_requirements(ast, required_cols)
-        left_needed <- needed$left
-        right_needed <- needed$right
-      }
-
-      left_needed <- join_keep_a_column(ast, ast$left, left_needed)
-      right_needed <- join_keep_a_column(ast, ast$right, right_needed)
       # (`group_cols` are output names, already mapped to source names through
       # `required_cols`: not forwarded into the sides)
-      ast$left <- push_down_projections(ast$left, left_needed)
-      ast$right <- push_down_projections(ast$right, right_needed)
+      needed <- join_side_requirements(ast, required_cols)
+      ast$left <- push_down_projections(ast$left, needed$left)
+      ast$right <- push_down_projections(ast$right, needed$right)
       ast
     },
     # A segment holds no barrier of its own, but a join side is walked here
     # without a barrier split, so its barrier nodes are reached
-    "arrange" = {
-      ast$input <- push_down_projections(ast$input, barrier_input_required(ast, required_cols), group_cols)
-      ast
-    },
-    "summarise" = {
-      ast$input <- push_down_projections(ast$input, barrier_input_required(ast, required_cols), ast$groups)
-      ast
-    },
-    "reframe" = {
-      # reads every column of its input
-      ast$input <- push_down_projections(ast$input, infer_schema_memo(ast$input)$names)
-      ast
-    },
-    "window" = {
-      ast$input <- push_down_projections(ast$input, barrier_input_required(ast, required_cols), ast$group_cols)
-      ast
-    },
-    "rename" = , "distinct" = , "slice" = {
-      ast$input <- push_down_projections(ast$input, barrier_input_required(ast, required_cols), group_cols)
+    "arrange" = , "summarise" = , "reframe" = , "window" = , "rename" = , "distinct" = , "slice" = {
+      ast$input <- push_down_projections(ast$input, barrier_input_required(ast, required_cols),
+                                         barrier_group_cols(ast, group_cols))
       ast
     },
     {
@@ -659,6 +624,17 @@ push_down_projections <- function(ast, required_cols = NULL, group_cols = charac
       }
       ast
     }
+  )
+}
+
+# The group columns push_down_projections() and prune_dead_columns() keep below a
+# barrier: a grouped step's own, or those kept above it
+barrier_group_cols <- function(node, group_cols) {
+  switch(.subset2(node, "type"),
+    summarise = .subset2(node, "groups"),
+    window = .subset2(node, "group_cols"),
+    reframe = character(),
+    group_cols
   )
 }
 
@@ -676,22 +652,12 @@ fuse_mutates <- function(ast) {
     return(ast)
   }
 
-  if (ast$type != "mutate") {
-    if (!is.null(ast$input)) {
-      ast$input <- fuse_mutates(ast$input)
-    }
-    return(ast)
+  if (!is.null(ast$input)) {
+    ast$input <- fuse_mutates(ast$input)
   }
-
-  ast$input <- fuse_mutates(ast$input)
-
-  if (!is.null(ast$input) && ast$input$type == "mutate") {
-    combined <- try_fuse_mutate_pair(ast$input, ast)
-    if (!is.null(combined)) {
-      return(combined)
-    }
+  if (ast$type == "mutate" && identical(ast$input$type, "mutate")) {
+    return(try_fuse_mutate_pair(ast$input, ast) %||% ast)
   }
-
   ast
 }
 
@@ -730,8 +696,6 @@ mutate_has_checked_int <- function(node) {
   any(vapply(.subset2(node, "expressions"), record_checked_int, logical(1)))
 }
 
-pred_checked_int <- function(pred) record_checked_int(pred)
-
 # The fused node of two consecutive mutates (`lower` is evaluated first), or NULL
 try_fuse_mutate_pair <- function(lower, upper) {
   combined_exprs <- c(lower$expressions, upper$expressions)
@@ -742,11 +706,9 @@ try_fuse_mutate_pair <- function(lower, upper) {
 
   # Nothing is reordered: lower_mutate() binds each expression against the
   # columns as the earlier ones left them, so overwrites fuse correctly.
-  lower_outputs <- vapply(lower$expressions, `[[`, character(1), "output_col")
-  upper_inputs <- unique(unlist(lapply(upper$expressions, `[[`, "input_cols")))
-
-  # Intermediate columns: lower outputs the upper reads
-  if (length(opt_intersect(upper_inputs, lower_outputs)) > 4) {
+  # Not with many intermediate columns (lower outputs the upper reads).
+  upper_inputs <- node_field_union(upper$expressions, "input_cols")
+  if (length(opt_intersect(upper_inputs, mutate_output_cols(lower$expressions))) > 4) {
     return(NULL)
   }
 
@@ -757,8 +719,8 @@ try_fuse_mutate_pair <- function(lower, upper) {
 # Pass 3: Dead Column Pruning
 # -----------------------------------------------------------------------------
 
-# Drop mutate expressions whose output nothing reads (and mutates left empty).
-# Arguments as for push_down_projections().
+# Drop mutate expressions whose output nothing reads (and mutates left empty). Walks
+# the plan as push_down_projections() does.
 prune_dead_columns <- function(ast, required_cols = NULL, group_cols = character()) {
   if (is.null(ast)) return(NULL)
 
@@ -770,9 +732,7 @@ prune_dead_columns <- function(ast, required_cols = NULL, group_cols = character
   if (length(group_cols) > 0L) required_cols <- opt_union(required_cols, group_cols)
 
   switch(ast$type,
-    "source" = {
-      ast
-    },
+    "source" = ast,
     "filter" = {
       pred_cols <- node_field_union(.subset2(ast, "predicates"), "cols")
       needed <- opt_union(required_cols, pred_cols)
@@ -820,10 +780,6 @@ prune_dead_columns <- function(ast, required_cols = NULL, group_cols = character
       ast$input <- prune_dead_columns(ast$input, required, group_cols)
       ast
     },
-    "summarise" = {
-      ast$input <- prune_dead_columns(ast$input, barrier_input_required(ast, required_cols), ast$groups)
-      ast
-    },
     "select" = {
       if (!is.null(ast$positions)) {
         ast$input <- prune_dead_columns(ast$input, NULL, group_cols)
@@ -838,35 +794,14 @@ prune_dead_columns <- function(ast, required_cols = NULL, group_cols = character
       ast
     },
     "join" = {
-      if (ast$join_type %in% c("semi", "anti")) {
-        left_needed <- opt_union(required_cols, ast$by$left)
-        right_needed <- unique(ast$by$right)
-      } else {
-        needed <- join_side_requirements(ast, required_cols)
-        left_needed <- needed$left
-        right_needed <- needed$right
-      }
-
-      left_needed <- join_keep_a_column(ast, ast$left, left_needed)
-      right_needed <- join_keep_a_column(ast, ast$right, right_needed)
-      ast$left <- prune_dead_columns(ast$left, left_needed)
-      ast$right <- prune_dead_columns(ast$right, right_needed)
+      needed <- join_side_requirements(ast, required_cols)
+      ast$left <- prune_dead_columns(ast$left, needed$left)
+      ast$right <- prune_dead_columns(ast$right, needed$right)
       ast
     },
-    "arrange" = {
-      ast$input <- prune_dead_columns(ast$input, barrier_input_required(ast, required_cols), group_cols)
-      ast
-    },
-    "reframe" = {
-      ast$input <- prune_dead_columns(ast$input, infer_schema_memo(ast$input)$names)
-      ast
-    },
-    "window" = {
-      ast$input <- prune_dead_columns(ast$input, barrier_input_required(ast, required_cols), ast$group_cols)
-      ast
-    },
-    "rename" = , "distinct" = , "slice" = {
-      ast$input <- prune_dead_columns(ast$input, barrier_input_required(ast, required_cols), group_cols)
+    "arrange" = , "summarise" = , "reframe" = , "window" = , "rename" = , "distinct" = , "slice" = {
+      ast$input <- prune_dead_columns(ast$input, barrier_input_required(ast, required_cols),
+                                      barrier_group_cols(ast, group_cols))
       ast
     },
     {
@@ -878,14 +813,25 @@ prune_dead_columns <- function(ast, required_cols = NULL, group_cols = character
   )
 }
 
-# Columns each side of a mutating join must keep for `required_cols`: the keys,
-# the source column of each required output, and the collision partner of a
-# suffixed one (`v.x` would come out as `v` if the other `v` were pruned). The
-# result is verified by recomputing the output names on the pruned schemas; both
-# sides stay whole if they differ (e.g. double suffixes).
+# The columns each side of a join must keep for `required_cols` of its output
+join_side_requirements <- function(ast, required_cols) {
+  needed <- if (ast$join_type %in% c("semi", "anti")) {
+    # The output is x's columns; y only needs its keys
+    list(left = opt_union(required_cols, ast$by$left), right = unique(ast$by$right))
+  } else {
+    mutating_join_requirements(ast, required_cols)
+  }
+  list(left = join_keep_a_column(ast, ast$left, needed$left),
+       right = join_keep_a_column(ast, ast$right, needed$right))
+}
+
+# For a mutating join: the keys, the source column of each required output, and the
+# collision partner of a suffixed one (`v.x` would come out as `v` if the other `v`
+# were pruned). The result is verified by recomputing the output names on the pruned
+# schemas; both sides stay whole if they differ (e.g. double suffixes).
 # The names depend on column order, so a pass that prunes a side must keep its
 # schema order: `intersect(<input names>, needed)`, never `needed` itself.
-join_side_requirements <- function(ast, required_cols) {
+mutating_join_requirements <- function(ast, required_cols) {
   left_schema <- infer_schema_memo(ast$left)
   right_schema <- infer_schema_memo(ast$right)
   info <- build_join_output_info(left_schema, right_schema, ast$by,
@@ -937,14 +883,14 @@ join_keep_a_column <- function(ast, side, needed) {
 # Pass 4: Filter Pushdown
 # -----------------------------------------------------------------------------
 
-# A predicate pushed below a join, rewritten from the join's output names
-# (`v.x`, `k.y`) to the side's source names. Only IR `col` nodes are renamed.
-join_source_predicate <- function(pred, info, side) {
-  map <- info$source_names[info$origin == side]
-  names(map) <- info$names[info$origin == side]
+# A predicate as it reads below a join or rename: every column named in `from` gets
+# the name in `to`, in one lookup (a swap works). The checked-integer cell keeps its
+# own copy of the IR and schema, so record_checked_int() answers the same later.
+rename_predicate_cols <- function(pred, from, to) {
   rename_ir <- function(ir) {
     if (ir$kind == "col") {
-      if (ir$name %in% names(map)) ir$name <- unname(map[[ir$name]])
+      hit <- match(ir$name, from)
+      if (!is.na(hit)) ir$name <- to[[hit]]
     } else if (ir$kind == "call") {
       ir$args <- lapply(ir$args, rename_ir)
     }
@@ -1005,8 +951,7 @@ sink_filter <- function(node) {
   if (!identical(input_type, "mutate") && !identical(input_type, "select")) {
     return(node)
   }
-  moved <- filter_swap_below(node, input, sink = TRUE)
-  if (is.null(moved)) node else moved
+  filter_swap_below(node, input, sink = TRUE) %||% node
 }
 
 # Move filters below a mutate whose outputs they do not read, below a select
@@ -1027,157 +972,124 @@ push_down_filters <- function(ast) {
   if (!is.null(ast$input)) {
     ast$input <- push_down_filters(ast$input)
   }
-
-  if (ast$type != "filter") {
-    return(ast)
-  }
-
   input <- ast$input
-  if (is.null(input)) {
+  if (ast$type != "filter" || is.null(input)) {
     return(ast)
   }
 
-  if (input$type == "mutate" || input$type == "select") {
-    moved <- filter_swap_below(ast, input, sink = barrier_filter_pushdown())
-    return(if (is.null(moved)) ast else moved)
+  switch(input$type,
+    mutate = , select = filter_swap_below(ast, input, sink = barrier_filter_pushdown()) %||% ast,
+    join = push_filter_into_join(ast, input),
+    ast
+  )
+}
+
+# The filter directly above a join, with each predicate moved into the input whose
+# columns it reads, where dplyr's rows and conditions stay the same.
+push_filter_into_join <- function(filter, join) {
+  # An all-NA logical key joined to a string/Date/factor key is checked on the data
+  # when the join runs: a pushed predicate would change what it sees. push_join()
+  # runs such a join at the verb, so only a hand-built plan gets here. (`marker`: a
+  # `vctrs::unspecified()` key, which has no data check.)
+  if (any(vapply(join$by$key_casts, function(cast) {
+    isTRUE(cast$unspecified) && !isTRUE(cast$marker)
+  }, logical(1)))) {
+    return(filter)
   }
 
-  if (input$type == "join") {
-    # An all-NA logical key joined to a string/Date/factor key is checked on the
-    # data when the join runs: a pushed predicate would change what it sees.
-    # push_join() runs such a join at the verb, so only a hand-built plan gets
-    # here. (`marker`: a `vctrs::unspecified()` key, which has no data check.)
-    if (any(vapply(input$by$key_casts, function(cast) {
-      isTRUE(cast$unspecified) && !isTRUE(cast$marker)
-    }, logical(1)))) {
-      return(ast)
+  preds <- filter$predicates
+  type <- join$join_type
+  if (type %in% c("semi", "anti")) {
+    # The output is x's rows and columns, so the whole filter can go to x, never to
+    # y. A predicate that warns by its rows stays, or it would see x rows the join
+    # drops, and its siblings stay with it: dplyr evaluates all predicates of one
+    # filter() on the same rows.
+    if (any(vapply(preds, join_pred_row_signals, logical(1)))) {
+      return(filter)
     }
-    if (input$join_type %in% c("semi", "anti")) {
-      # The output is x's rows and columns, so the whole filter can go to x,
-      # never to y. A predicate that warns by its rows stays, or it would see x
-      # rows the join drops, and its siblings stay with it: dplyr evaluates all
-      # predicates of one filter() on the same rows.
-      if (any(vapply(ast$predicates, join_pred_row_signals, logical(1)))) {
-        return(ast)
-      }
-      input$left <- ast_filter_like(ast, input$left, ast$predicates)
-      return(input)
-    }
+    join$left <- ast_filter_like(filter, join$left, preds)
+    return(join)
+  }
 
-    left_schema <- infer_schema_memo(input$left)
-    right_schema <- infer_schema_memo(input$right)
-    info <- build_join_output_info(left_schema, right_schema, input$by,
-                                   suffix = input$suffix, keep = input$keep)
+  # dplyr checks `unmatched`, `relationship` and the many-to-many warning on the FULL
+  # inputs. The check then runs on the unfiltered inputs' keys (join_side_key_plan()),
+  # the join on the filtered inputs. A cross join with a stated check has no key to
+  # read it from: nothing moves.
+  needs_check <- join_needs_check(join)
+  if (needs_check && isTRUE(join$cross_by)) {
+    return(filter)
+  }
 
-    classify_predicate <- function(pred) {
-      # A merged key cast to a common type differs in type from the source
-      # column the pushed predicate would read
-      if (any(pred$cols %in% info$cast_keys)) return("both")
-      sides <- unique(info$origin[match(pred$cols, info$names)])
-      sides <- sides[!is.na(sides)]
-      if (length(sides) != 1) return("both")
-      sides
-    }
+  # The inputs that can be filtered first. `multiple` = first/last/any and closest()
+  # pick among ALL of an x row's y matches, so then y can't.
+  picks_y <- (type %in% c("inner", "left", "right") && !identical(join$multiple, "all")) ||
+    any(join$by$filter != "none")
+  open <- c(left = type %in% c("inner", "left", "cross"),
+            right = type %in% c("inner", "right", "cross") && !picks_y)
 
-    # (`*_preds`: renamed to the side's own names; `*_orig`: as written above
-    # the join, for the ones that have to go back)
-    left_preds <- list()
-    right_preds <- list()
-    left_orig <- list()
-    right_orig <- list()
-    stay_preds <- list()
+  # Where each predicate goes: "left", "right" or "above"
+  info <- build_join_output_info(infer_schema_memo(join$left), infer_schema_memo(join$right),
+                                 join$by, suffix = join$suffix, keep = join$keep)
+  target <- vapply(preds, function(pred) {
+    # A merged key cast to a common type differs in type from the source column the
+    # pushed predicate would read
+    if (any(pred$cols %in% info$cast_keys)) return("above")
+    side <- unique(info$origin[match(pred$cols, info$names)])
+    side <- side[!is.na(side)]
+    if (length(side) != 1L || !isTRUE(open[side])) return("above")
+    # A predicate that warns by its rows may only go where every row reaches the
+    # output: the left input of a left join, the right of a right join
+    if (side != type && join_pred_row_signals(pred)) return("above")
+    side
+  }, character(1))
+  above <- which(target == "above")
 
-    # dplyr checks `unmatched`, `relationship` and the many-to-many warning on
-    # the FULL inputs. The check then runs on the unfiltered inputs' keys
-    # (join_side_key_plan()), the join on the filtered inputs. A cross join with a
-    # stated check has no key to read it from: nothing moves.
-    needs_check <- join_needs_check(input)
-    if (needs_check && isTRUE(input$cross_by)) {
-      return(ast)
-    }
-    # `multiple` = first/last/any and closest() pick among ALL of an x row's y
-    # matches, so y must not be filtered first.
-    right_push_ok <- !(input$join_type %in% c("inner", "left", "right") &&
-                         !identical(input$multiple, "all")) &&
-      !any(input$by$filter != "none")
-
-    for (pred in ast$predicates) {
-      side <- classify_predicate(pred)
-      # A predicate that warns by its rows may only go where every row reaches
-      # the output: the left input of a left join, the right of a right join.
-      checked <- join_pred_row_signals(pred)
-      if (side == "left" && input$join_type %in% c("inner", "left", "cross") &&
-          (!checked || input$join_type == "left")) {
-        left_preds <- c(left_preds, list(join_source_predicate(pred, info, "left")))
-        left_orig <- c(left_orig, list(pred))
-      } else if (side == "right" && input$join_type %in% c("inner", "right", "cross") &&
-                 right_push_ok && (!checked || input$join_type == "right")) {
-        right_preds <- c(right_preds, list(join_source_predicate(pred, info, "right")))
-        right_orig <- c(right_orig, list(pred))
+  # The check makes a receiving side run twice: a side whose warnings would repeat
+  # keeps its predicates above
+  if (needs_check) {
+    check <- .subset2(join, "check") %||%
+      list(left = NULL, right = NULL, relationship = join$relationship, unmatched = join$unmatched)
+    for (side in c("left", "right")) {
+      moving <- which(target == side)
+      if (length(moving) == 0L) next
+      # (a check plan from an earlier push was vetted then)
+      plan <- .subset2(check, side) %||% join_side_key_plan(join, side)
+      if (is.null(plan)) {
+        above <- c(above, moving)
+        target[moving] <- "above"
       } else {
-        stay_preds <- c(stay_preds, list(pred))
+        check[side] <- list(plan)
       }
     }
-
-    # The check makes a receiving side run twice: a side whose warnings would
-    # repeat keeps its predicates above.
-    check <- NULL
-    if (needs_check) {
-      check <- .subset2(input, "check")
-      fresh <- is.null(check)
-      if (fresh) {
-        check <- list(left = NULL, right = NULL, relationship = input$relationship,
-                      unmatched = input$unmatched)
-      }
-      for (side in c("left", "right")) {
-        preds <- if (side == "left") left_preds else right_preds
-        if (length(preds) == 0L) next
-        # (a check plan from an earlier push was vetted then)
-        plan <- .subset2(check, side)
-        if (is.null(plan)) {
-          plan <- join_side_key_plan(input, side)
-        }
-        if (is.null(plan)) {
-          stay_preds <- c(stay_preds, if (side == "left") left_orig else right_orig)
-          if (side == "left") left_preds <- list() else right_preds <- list()
-        } else {
-          check[side] <- list(plan)
-        }
-      }
-    }
-
-    # A predicate that warns by its rows and stays above keeps its siblings there
-    if (any(vapply(stay_preds, join_pred_row_signals, logical(1)))) {
-      return(ast)
-    }
-
-    if (length(left_preds) == 0L && length(right_preds) == 0L) {
-      return(ast)
-    }
-
-    if (length(left_preds) > 0) {
-      input$left <- ast_filter_like(ast, input$left, left_preds)
-    }
-    if (length(right_preds) > 0) {
-      input$right <- ast_filter_like(ast, input$right, right_preds)
-    }
-    if (needs_check) {
-      # the node itself checks nothing any more (see lower_join())
-      input$check <- check
-      input$relationship <- "many-to-many"
-      input$unmatched <- "drop"
-    }
-
-    if (length(stay_preds) == 0) {
-      return(input)
-    }
-
-    ast$predicates <- stay_preds
-    ast$input <- input
-    return(ast)
   }
 
-  ast
+  # A predicate that warns by its rows and stays above keeps its siblings there
+  if (length(above) == length(preds) ||
+      any(vapply(preds[above], join_pred_row_signals, logical(1)))) {
+    return(filter)
+  }
+
+  for (side in c("left", "right")) {
+    moving <- preds[target == side]
+    if (length(moving) == 0L) next
+    of_side <- info$origin == side
+    moving <- lapply(moving, rename_predicate_cols, from = info$names[of_side],
+                     to = info$source_names[of_side])
+    join[[side]] <- ast_filter_like(filter, join[[side]], moving)
+  }
+  if (needs_check) {
+    # the node itself checks nothing any more (see lower_join())
+    join$check <- check
+    join$relationship <- "many-to-many"
+    join$unmatched <- "drop"
+  }
+
+  if (length(above) == 0L) {
+    return(join)
+  }
+  filter$predicates <- preds[above]
+  filter$input <- join
+  filter
 }
 
 # Does a join check something dplyr evaluates on the keys of the full inputs: the
@@ -1244,7 +1156,7 @@ join_record_signals <- function(record) {
   join_pred_row_signals(record) || identical(.subset2(.subset2(record, "ir"), "kind"), "vec")
 }
 
-# Does the IR (a node or a list of them) hold a call of `op`?
+# Does the IR (a node or a list of them) hold a call of one of the ops `op`?
 ir_has_op <- function(ir, op) {
   if (!is.list(ir)) {
     return(FALSE)
@@ -1253,7 +1165,7 @@ ir_has_op <- function(ir, op) {
     if (!identical(ir$kind, "call")) {
       return(FALSE)
     }
-    return(identical(ir$op, op) || ir_has_op(ir$args, op))
+    return(ir$op %in% op || ir_has_op(ir$args, op))
   }
   any(vapply(ir, ir_has_op, logical(1), op = op))
 }
@@ -1349,26 +1261,6 @@ barrier_crossing_mask <- function(filter, barrier) {
   }
   if (!all(ok) && any(vapply(preds[!ok], join_pred_row_signals, logical(1)))) return(none)
   ok
-}
-
-# The predicate as it reads below a rename: column names mapped new -> old in one
-# lookup (a swap works). The checked-integer cell keeps its own copy of the IR and
-# schema, so record_checked_int() answers the same later.
-rename_predicate_below <- function(pred, barrier) {
-  new_names <- .subset2(barrier, "new_names")
-  old_names <- .subset2(barrier, "old_names")
-  back <- function(ir) {
-    if (ir$kind == "col") {
-      hit <- match(ir$name, new_names)
-      if (!is.na(hit)) ir$name <- old_names[[hit]]
-    } else if (ir$kind == "call") {
-      ir$args <- lapply(ir$args, back)
-    }
-    ir
-  }
-  pred$ir <- back(pred$ir)
-  pred$cols <- ir_cols(pred$ir)
-  pred
 }
 
 # The barriers whose own work shrinks enough with the rows to pay for a filter
@@ -1475,7 +1367,8 @@ cross_barrier_filters <- function(segment, barrier) {
     if (!any(mask)) break
     preds <- .subset2(filter, "predicates")[mask]
     if (identical(barrier_type, "rename")) {
-      preds <- lapply(preds, rename_predicate_below, barrier = barrier)
+      preds <- lapply(preds, rename_predicate_cols, from = .subset2(barrier, "new_names"),
+                      to = .subset2(barrier, "old_names"))
     }
     filters[[length(filters) + 1L]] <- list(like = filter, predicates = preds)
     if (all(mask)) {
@@ -1536,21 +1429,16 @@ reorder_filters <- function(ast) {
          identical(isTRUE(.subset2(current, "grouped")), grouped) &&
          identical(isTRUE(.subset2(current, "rowwise")), rowwise)) {
     filters <- c(filters, list(current$predicates))
-    checked_here <- any(vapply(current$predicates, pred_checked_int, logical(1)))
+    checked_here <- any(vapply(current$predicates, record_checked_int, logical(1)))
     current <- current$input
     if (checked_here) break
   }
 
-  if (length(filters) <= 1) {
-    ast$input <- reorder_filters(ast$input)
-    return(ast)
-  }
-
+  # Nothing to merge, or a rowwise aggregate, whose flags must see only the rows the
+  # filters below it keep: leave this node, merge what is under it.
   all_preds <- unlist(filters, recursive = FALSE)
-
-  # A rowwise aggregate's flags must see only the rows the filters below it keep:
-  # leave this node, merge what is under it.
-  if (any(vapply(all_preds, function(p) ir_has_rw_flag_agg(p$ir), logical(1)))) {
+  if (length(filters) <= 1 ||
+      any(vapply(all_preds, function(p) ir_has_rw_flag_agg(p$ir), logical(1)))) {
     ast$input <- reorder_filters(ast$input)
     return(ast)
   }

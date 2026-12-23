@@ -55,15 +55,11 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
   scan_rows <- NULL
   if (has_pending_ops(x)) {
     n_ops <- ast_count_ops(.subset2(x, "lazy_ops"))
+    steps <- paste0("Lazy: ", n_ops, " pending step", if (n_ops != 1L) "s")
+    lazy_line <- paste0(steps, " ran for this preview; nothing is kept\n")
     kind <- scan_plan_kind(x)
-    if (identical(kind, "other")) {
-      # a plan over a file is never run to print it
-      glimpse_lazy_failure(x, NULL, paste0("Lazy: ", n_ops, " pending step", if (n_ops != 1L) "s",
-                                           " over a file; not run for this preview\n"))
-      return(invisible(x))
-    }
-    lazy_line <- paste0("Lazy: ", n_ops, " pending step", if (n_ops != 1L) "s",
-                        " ran for this preview; nothing is kept\n")
+    # NULL: a plan over a file that is not run for a preview (it does more than
+    # select or rename, or the file's first row groups are large)
     res <- tryCatch(
       if (identical(kind, "projection")) {
         preview <- scan_preview_table(x, rows)
@@ -71,19 +67,17 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
           scan_rows <- scan_footer_nrow(x)
         }
         preview
-      } else {
+      } else if (!identical(kind, "other")) {
         compute(x)
       },
       error = function(e) e
     )
-    if (inherits(res, "error")) {
-      glimpse_lazy_failure(x, res, lazy_line)
+    if (is.null(res)) {
+      glimpse_lazy_failure(x, NULL, paste0(steps, " over a file; not run for this preview\n"))
       return(invisible(x))
     }
-    if (is.null(res)) {
-      # (the file's first row groups are large: not read for a preview)
-      glimpse_lazy_failure(x, NULL, paste0("Lazy: ", n_ops, " pending step", if (n_ops != 1L) "s",
-                                           " over a file; not run for this preview\n"))
+    if (inherits(res, "error")) {
+      glimpse_lazy_failure(x, res, lazy_line)
       return(invisible(x))
     }
     materialized <- res

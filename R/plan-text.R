@@ -76,15 +76,19 @@ plan_names <- function(x) {
   x
 }
 
-# `a, b` / `c(a, b)`: a `.by` / `by` value
-plan_by <- function(cols) {
-  if (length(cols) == 1L) plan_names(cols) else paste0("c(", paste(plan_names(cols), collapse = ", "), ")")
+# `a` / `c(a, b)`
+plan_c <- function(x) {
+  if (length(x) == 1L) x else paste0("c(", paste(x, collapse = ", "), ")")
 }
 
+# A `.by` / `by` value
+plan_by <- function(cols) plan_c(plan_names(cols))
+
+# A value as R code on one line
+plan_code <- function(x) paste(deparse(x, width.cutoff = 500L), collapse = "")
+
 # A number as R code, without the `L` of an integer
-plan_num <- function(x) {
-  sub("L$", "", paste(deparse(x, width.cutoff = 500L), collapse = ""))
-}
+plan_num <- function(x) sub("L$", "", plan_code(x))
 
 # `columns read: all 5` / `columns read: 2 of 5 (a, b)`; more than 8 names show the first 8
 plan_columns_text <- function(read, n_total) {
@@ -112,7 +116,7 @@ plan_value <- function(value, type, cap) {
       days <- as.numeric(unclass(value))
       text <- format(as.Date(days, origin = "1970-01-01"))
       text[is.na(days)] <- NA_character_
-      return(paste0("as.Date(", paste(deparse(text, width.cutoff = 500L), collapse = ""), ")"))
+      return(paste0("as.Date(", plan_code(text), ")"))
     }
     if (identical(type, "TIMESTAMP_MICROSECONDS") && is.numeric(unclass(value))) {
       secs <- as.numeric(unclass(value))
@@ -121,20 +125,18 @@ plan_value <- function(value, type, cap) {
       fmt <- if (all(is.na(secs) | secs == floor(secs))) "%Y-%m-%d %H:%M:%S" else "%Y-%m-%d %H:%M:%OS6"
       text <- format(as.POSIXct(secs, origin = "1970-01-01", tz = tz), fmt)
       text[is.na(secs)] <- NA_character_
-      return(paste0("as.POSIXct(", paste(deparse(text, width.cutoff = 500L), collapse = ""),
-                    ", tz = ", deparse(tz), ")"))
+      return(paste0("as.POSIXct(", plan_code(text), ", tz = ", deparse(tz), ")"))
     }
     if (is.factor(value)) {
       value <- as.character(value)
     }
     if (inherits(value, "integer64")) {
-      text <- as.character(value)
-      return(if (n == 1L) text else paste0("c(", paste(text, collapse = ", "), ")"))
+      return(plan_c(as.character(value)))
     }
     if (is.object(value)) {
       return(sprintf("<%s>", class(value)[[1L]]))
     }
-    paste(deparse(unname(value), width.cutoff = 500L), collapse = "")
+    plan_code(unname(value))
   }, error = function(e) "<value>")
 }
 
@@ -252,18 +254,30 @@ plan_call <- function(ir) {
   if (isTRUE(meta[["rank_desc"]]) && n == 1L) {
     texts[1L] <- paste0("desc(", texts[1L], ")")
   }
-  k <- meta[["n"]]
-  if (is.numeric(k) && length(k) == 1L && !is.na(k) && !(op %in% c("lag", "lead") && k == 1)) {
-    texts <- c(texts, plan_num(k))
-  }
-  default <- meta[["default"]]
-  if (inherits(default, "cuplyr_ir") && !plan_is_na_lit(default)) {
-    texts <- c(texts, paste0("default = ", plan_ir_text(default)))
-  }
-  if (isTRUE(meta[["na_rm"]])) {
-    texts <- c(texts, paste0(if (op %in% c("first", "last", "nth")) "na_rm" else "na.rm", " = TRUE"))
-  }
+  texts <- c(texts, plan_extra_args(op, meta))
   list(text = paste0(fn, "(", paste(texts, collapse = ", "), ")"), prec = plan_prec_atom)
+}
+
+# The arguments of `fn` that aren't columns, from the `n`, `default` and `na_rm`
+# fields of a call's meta or a window spec
+plan_extra_args <- function(fn, fields) {
+  k <- fields[["n"]]
+  default <- fields[["default"]]
+  c(
+    if (is.numeric(k) && length(k) == 1L && !is.na(k) && !(fn %in% c("lag", "lead") && k == 1)) {
+      plan_num(k)
+    },
+    if (inherits(default, "cuplyr_ir") && !plan_is_na_lit(default)) {
+      paste0("default = ", plan_ir_text(default))
+    },
+    plan_na_rm(fn, fields)
+  )
+}
+
+plan_na_rm <- function(fn, fields) {
+  if (isTRUE(fields[["na_rm"]])) {
+    paste0(if (fn %in% c("first", "last", "nth")) "na_rm" else "na.rm", " = TRUE")
+  }
 }
 
 # The call the user wrote (or an equivalent one) for the ops whose IR has an order
@@ -318,7 +332,7 @@ plan_user_call <- function(op, args, texts, meta) {
       fn <- as.character(meta[["fn"]] %||% "")
       if (nzchar(fn) && n >= 1L) {
         form <- meta[["form"]]
-        vec <- if (n == 1L) texts else call_text("c", texts)
+        vec <- plan_c(texts)
         operands <- if (identical(form, "args")) {
           texts
         } else if (identical(form, "c_across")) {
@@ -397,10 +411,7 @@ plan_aggregation <- function(agg) {
   if (length(extra) == 1L && !is.na(extra)) {
     args <- c(args, plan_num(extra))
   }
-  if (isTRUE(.subset2(agg, "na_rm"))) {
-    args <- c(args, paste0(if (fn %in% c("first", "last", "nth")) "na_rm" else "na.rm", " = TRUE"))
-  }
-  paste0(fn, "(", paste(args, collapse = ", "), ")")
+  paste0(fn, "(", paste(c(args, plan_na_rm(fn, agg)), collapse = ", "), ")")
 }
 
 plan_summarise <- function(node) {
@@ -461,21 +472,11 @@ plan_window_spec <- function(spec) {
     }
     args <- arg
   }
-  k <- .subset2(spec, "n")
-  if (is.numeric(k) && length(k) == 1L && !is.na(k) && !(fn %in% c("lag", "lead") && k == 1)) {
-    args <- c(args, plan_num(k))
-  }
-  default <- .subset2(spec, "default")
-  if (inherits(default, "cuplyr_ir") && !plan_is_na_lit(default)) {
-    args <- c(args, paste0("default = ", plan_ir_text(default)))
-  }
-  if (isTRUE(.subset2(spec, "na_rm"))) {
-    args <- c(args, paste0(if (fn %in% c("first", "last", "nth")) "na_rm" else "na.rm", " = TRUE"))
-  }
+  args <- c(args, plan_extra_args(fn, spec))
   if (length(order_cols) > 0L && !(has_value && identical(order_cols, value))) {
     ord <- plan_names(order_cols)
     if (length(order_desc) == length(ord)) ord[order_desc] <- paste0("desc(", ord[order_desc], ")")
-    args <- c(args, paste0("order_by = ", if (length(ord) == 1L) ord else paste0("c(", paste(ord, collapse = ", "), ")")))
+    args <- c(args, paste0("order_by = ", plan_c(ord)))
   }
   paste0(fn, "(", paste(args, collapse = ", "), ")")
 }
@@ -520,12 +521,13 @@ plan_join <- function(node, optimized) {
   # na_matches on a cross join)
   suffix <- .subset2(node, "suffix")
   if (!filtering && !is.null(suffix) && !identical(unname(suffix), c(".x", ".y"))) {
-    args <- c(args, paste0("suffix = ", paste(deparse(unname(suffix), width.cutoff = 500L), collapse = "")))
+    args <- c(args, paste0("suffix = ", plan_code(unname(suffix))))
   }
   na_matches <- .subset2(node, "na_matches")
   if (!cross && !is.null(na_matches) && !identical(na_matches, "na")) {
     args <- c(args, paste0("na_matches = ", deparse(na_matches)))
   }
+  check <- .subset2(node, "check")
   if (!cross && !filtering) {
     multiple <- .subset2(node, "multiple")
     if (!is.null(multiple) && !identical(multiple, "all")) {
@@ -533,10 +535,9 @@ plan_join <- function(node, optimized) {
     }
     # a node whose filters moved into its inputs holds the user's checks in
     # `check` (its own relationship/unmatched check nothing any more)
-    check <- .subset2(node, "check")
     unmatched <- if (is.null(check)) .subset2(node, "unmatched") else .subset2(check, "unmatched")
     if (!is.null(unmatched) && !all(unmatched == "drop")) {
-      args <- c(args, paste0("unmatched = ", paste(deparse(unname(unmatched), width.cutoff = 500L), collapse = "")))
+      args <- c(args, paste0("unmatched = ", plan_code(unname(unmatched))))
     }
     # dplyr only checks an all-`==` join: for any other the node carries
     # "many-to-many" as the default, which the user didn't write
@@ -547,7 +548,6 @@ plan_join <- function(node, optimized) {
     }
   }
   right <- plan_indent(plan_node_block(.subset2(node, "right"), optimized), 4L)
-  check <- .subset2(node, "check")
   check_line <- if (!is.null(check)) {
     # (the checks join_needs_check() moves, R/optimizer.R)
     relationship <- .subset2(check, "relationship")
@@ -565,13 +565,7 @@ plan_join <- function(node, optimized) {
 }
 
 # Does `ir` hold a rowwise aggregate (rw_agg_*), which only a rowwise table builds?
-plan_has_rw_agg <- function(ir) {
-  if (!inherits(ir, "cuplyr_ir") || !identical(.subset2(ir, "kind"), "call")) {
-    return(FALSE)
-  }
-  .subset2(ir, "op") %in% c("rw_agg_i32", "rw_agg_f64") ||
-    any(vapply(.subset2(ir, "args"), plan_has_rw_agg, logical(1)))
-}
+plan_has_rw_agg <- function(ir) ir_has_op(ir, c("rw_agg_i32", "rw_agg_f64"))
 
 # One node as the dplyr call(s) it stands for (not a source, not a join). A
 # filter or mutate on a rowwise table is marked `# rowwise` (its aggregates are
@@ -636,7 +630,8 @@ plan_step <- function(node) {
 # `columns` is what a select the optimizer added on top of it keeps (folded into
 # the source's `columns read:` line).
 plan_source_block <- function(node, optimized, columns = NULL) {
-  n_total <- length(.subset2(.subset2(node, "schema"), "names"))
+  all_columns <- .subset2(.subset2(node, "schema"), "names")
+  columns_line <- paste0("  ", plan_columns_text(columns %||% all_columns, length(all_columns)))
   origin <- .subset2(node, "origin")
   scan <- .subset2(node, "scan")
 
@@ -656,7 +651,7 @@ plan_source_block <- function(node, optimized, columns = NULL) {
     return(list(
       text = c(head,
                paste0("  reason: ", plan_one_line(.subset2(origin, "reason"))),
-               paste0("  ", plan_columns_text(columns %||% .subset2(.subset2(node, "schema"), "names"), n_total)),
+               columns_line,
                sprintf("  input (computed at the %s() call):", verb),
                input$text),
       level = c(rep(1L, 4L), input$level + 1L),
@@ -686,8 +681,7 @@ plan_source_block <- function(node, optimized, columns = NULL) {
     return(plan_block(c(head, paste0("  ", plan_columns_text(read, length(file_names))), filter_line)))
   }
 
-  plan_block(c("table on the GPU",
-               paste0("  ", plan_columns_text(columns %||% .subset2(.subset2(node, "schema"), "names"), n_total))))
+  plan_block(c("table on the GPU", columns_line))
 }
 
 # -----------------------------------------------------------------------------
@@ -754,7 +748,7 @@ plan_apply_cap <- function(block, cap = plan_cpu_cap) {
       }
     }
   }
-  list(text = block$text[keep], level = block$level[keep], role = block$role[keep])
+  lapply(block, `[`, keep)
 }
 
 # The root a table's plan is read from: its pending plan, or its source (with the
@@ -800,8 +794,7 @@ plan_show <- function(x, optimized) {
 plan_origin <- function(.data, note, result) {
   input_of <- function(optimized) {
     block <- plan_node_text(plan_root_node(.data), optimized)
-    keep <- block$level <= plan_cpu_cap
-    list(text = block$text[keep], level = block$level[keep], role = block$role[keep])
+    lapply(block, `[`, block$level <= plan_cpu_cap)
   }
   input <- tryCatch(
     suppressWarnings(list(optimized = input_of(TRUE), as_written = input_of(FALSE))),

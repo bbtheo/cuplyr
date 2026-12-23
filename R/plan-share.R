@@ -125,7 +125,7 @@ plan_stub_needs <- function(plan, need) {
       input <- .subset2(node, "input")
       if (identical(.subset2(node, "type"), "select") && !is.null(input) && is_stub(input)) {
         id <- .subset2(input, "shared")
-        if (isTRUE(.subset2(node, "pruned")) && is.null(.subset2(node, "positions"))) {
+        if (is_pruning_select(node)) {
           need[[id]]$cols <- opt_union(need[[id]]$cols, .subset2(node, "columns"))
         } else {
           need[[id]]$all <- TRUE

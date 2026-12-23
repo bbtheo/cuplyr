@@ -29,9 +29,6 @@ ast_node_classes <- lapply(
 # plain text for explain(): plan_origin()), or a stub for a plan the run lowers
 # once (`shared`, its id: plan_share()). The last three fields exist only when set.
 ast_source <- function(schema, source_ptr = NULL, scan = NULL, origin = NULL, shared = NULL) {
-  if (is.null(scan) && is.null(origin) && is.null(shared)) {
-    return(ast_node("source", schema = schema, source_ptr = source_ptr, input = NULL))
-  }
   node <- ast_node("source", schema = schema, source_ptr = source_ptr, input = NULL)
   if (!is.null(scan)) node$scan <- scan
   if (!is.null(origin)) node$origin <- origin
@@ -300,16 +297,8 @@ infer_mutate_output_type <- function(op, input_types, scalar) {
     stop(msg, call. = FALSE)
   }
 
-  # Always a double in R, integers included
-  if (op == "/") {
-    return("FLOAT64")
-  }
-
-  if (op == "^") {
-    return("FLOAT64")
-  }
-
-  # The rest promote over the columns' types and the scalar's own
+  # These promote over the columns' types and the scalar's own; the others (`/` and
+  # `^` included) always give a double in R
   if (op %in% c("+", "-", "*", "%%", "%/%")) {
     scalar_type <- if (is.double(scalar)) {
       "FLOAT64"
@@ -350,22 +339,14 @@ make_aggregation <- function(output_col, input_col, fn, input_type = NULL, na_rm
     input_type <- "INT32"
   }
   output_type <- switch(fn,
-    "n" = "INT32",
+    "n" = , "n_distinct" = "INT32",
     # An integer in dplyr; FLOAT64 instead when it leaves R's integer range
     # (`on_sum_overflow` of ast_summarise())
     "sum" = if (!is.null(input_type) && unname(input_type) %in% c("INT32", "BOOL8")) "INT32" else "FLOAT64",
     # (a Date or POSIXct keeps its type)
-    "mean" = ts_mean_type(input_type),
-    "min" = input_type %||% "FLOAT64",
-    "max" = input_type %||% "FLOAT64",
-    "median" = ts_mean_type(input_type),
-    "quantile" = "FLOAT64",
-    "n_distinct" = "INT32",
-    "first" = input_type %||% "FLOAT64",
-    "last" = input_type %||% "FLOAT64",
-    "nth" = input_type %||% "FLOAT64",
-    "any" = "BOOL8",
-    "all" = "BOOL8",
+    "mean" = , "median" = ts_mean_type(input_type),
+    "min" = , "max" = , "first" = , "last" = , "nth" = input_type %||% "FLOAT64",
+    "any" = , "all" = "BOOL8",
     "FLOAT64"
   )
 
@@ -386,9 +367,12 @@ make_aggregation <- function(output_col, input_col, fn, input_type = NULL, na_rm
 # Schema Inference
 # -----------------------------------------------------------------------------
 
-# The output schema (`names`, `types`) of a plan node.
+# The output schema (`names`, `types`) of a plan node, or of no node (NULL).
 node_schema <- function(node) {
-  UseMethod("node_schema")
+  if (is.null(node)) {
+    return(list(names = character(0), types = character(0)))
+  }
+  infer_schema_from(node, infer_schema_memo(.subset2(node, "input")))
 }
 
 #' Output schema of a query plan (deprecated)
@@ -414,11 +398,11 @@ infer_schema <- function(node) {
 # an outermost compute(), an eager chain's lowering, show_query()), so inferring every
 # node's input schema along a plan is linear in its depth instead of quadratic.
 infer_schema_memo <- function(node) {
+  if (is.list(node) && identical(.subset2(node, "type"), "source")) {
+    return(.subset2(node, "schema"))
+  }
   memo <- .schema_memo$plain
-  if (is.null(memo) || !is.list(node)) {
-    if (is.list(node) && identical(.subset2(node, "type"), "source")) {
-      return(.subset2(node, "schema"))
-    }
+  if (is.null(memo) || is.null(node)) {
     return(node_schema(node))
   }
   key <- obj_address(node)
@@ -426,11 +410,7 @@ infer_schema_memo <- function(node) {
   if (!is.null(hit)) {
     return(.subset2(hit, "schema"))
   }
-  schema <- switch(.subset2(node, "type"),
-    source = .subset2(node, "schema"),
-    join = node_schema(node),
-    infer_schema_from(node, infer_schema_memo(.subset2(node, "input")))
-  )
+  schema <- infer_schema_from(node, infer_schema_memo(.subset2(node, "input")))
   # The entry holds `node`, so its address is not reused while the memo lives, and a
   # rewritten node (`node$input <- ...` copies it) has a new one: never stale.
   memo[[key]] <- list(node = node, schema = schema)
@@ -577,58 +557,13 @@ infer_schema_from <- function(node, input_schema) {
       )
     },
     source = node$schema,
-    node_schema(node)  # join: two inputs
+    join = {
+      filtering <- node$join_type %in% c("semi", "anti")
+      infer_join_schema(node, infer_schema_full(node$left),
+                        if (!filtering) infer_schema_full(node$right))
+    },
+    stop("Unknown AST node type: ", .subset2(node, "type"), call. = FALSE)
   )
-}
-
-#' @export
-node_schema.ast_source <- function(node) {
-  node$schema
-}
-
-#' @export
-node_schema.ast_filter <- function(node) {
-  infer_schema_memo(node$input)
-}
-
-#' @export
-node_schema.ast_select <- function(node) {
-  infer_schema_from(node, infer_schema_memo(node$input))
-}
-
-#' @export
-node_schema.ast_mutate <- function(node) {
-  infer_schema_from(node, infer_schema_memo(node$input))
-}
-
-#' @export
-node_schema.ast_arrange <- function(node) {
-  infer_schema_memo(node$input)
-}
-
-#' @export
-node_schema.ast_barrier <- function(node) {
-  infer_schema_memo(node$input)
-}
-
-#' @export
-node_schema.ast_rename <- function(node) {
-  infer_schema_from(node, infer_schema_memo(node$input))
-}
-
-#' @export
-node_schema.ast_distinct <- function(node) {
-  infer_schema_from(node, infer_schema_memo(node$input))
-}
-
-#' @export
-node_schema.ast_slice <- function(node) {
-  infer_schema_from(node, infer_schema_memo(node$input))
-}
-
-#' @export
-node_schema.ast_summarise <- function(node) {
-  infer_schema_from(node, infer_schema_memo(node$input))
 }
 
 # The 1-based permutation of `c(keys, aggregates)`, gpu_summarise()'s layout, that gives
@@ -646,18 +581,6 @@ summarise_output_index <- function(groups, agg_names) {
   as.integer(c(key_idx, n_groups + rest))
 }
 
-#' @export
-node_schema.ast_reframe <- function(node) {
-  infer_schema_from(node, infer_schema_memo(node$input))
-}
-
-#' @export
-node_schema.ast_join <- function(node) {
-  left_schema <- infer_schema_full(node$left)
-  right_schema <- if (!node$join_type %in% c("semi", "anti")) infer_schema_full(node$right)
-  infer_join_schema(node, left_schema, right_schema)
-}
-
 # A join's output schema from the full schemas of its two inputs (factor levels and
 # time zones included); `right_schema` is unused for semi/anti.
 infer_join_schema <- function(node, left_schema, right_schema) {
@@ -672,16 +595,6 @@ infer_join_schema <- function(node, left_schema, right_schema) {
   # and no column dropped, as dplyr's cross_join() does)
   build_join_schema(left_schema, right_schema, node$by,
                     suffix = node$suffix, keep = node$keep)
-}
-
-#' @export
-node_schema.ast_window <- function(node) {
-  infer_schema_from(node, infer_schema_memo(node$input))
-}
-
-#' @export
-node_schema.NULL <- function(node) {
-  list(names = character(0), types = character(0))
 }
 
 # -----------------------------------------------------------------------------
@@ -763,58 +676,28 @@ describe_window_specs <- function(specs) {
 
 #' @export
 print.ast_node <- function(x, ..., indent = 0) {
-  prefix <- paste0(rep("| ", indent), collapse = "")
-  cat(prefix, "ast_", x$type, sep = "")
-
-  # Print type-specific info
-  switch(x$type,
-    "source" = {
-      cat(" [", length(x$schema$names), " cols]", sep = "")
-      if (!is.null(x$scan)) cat(" ", scan_to_string(x$scan, x$schema), sep = "")
-    },
-    "filter" = {
-      cat(" [", length(x$predicates), " predicates]", sep = "")
-    },
-    "mutate" = {
-      cat(" [", length(x$expressions), " expressions]", sep = "")
-    },
-    "select" = {
-      cat(" [", length(x$columns), " cols]", sep = "")
-    },
-    "arrange" = {
-      cat(" [", length(x$sort_specs), " keys]", sep = "")
-    },
-    "summarise" = {
-      cat(" [", length(x$groups), " groups, ",
-          length(x$aggregations), " aggs]", sep = "")
-    },
-    "join" = {
+  detail <- switch(x$type,
+    source = paste0(length(x$schema$names), " cols"),
+    filter = paste0(length(x$predicates), " predicates"),
+    mutate = paste0(length(x$expressions), " expressions"),
+    select = paste0(length(x$columns), " cols"),
+    arrange = paste0(length(x$sort_specs), " keys"),
+    summarise = paste0(length(x$groups), " groups, ", length(x$aggregations), " aggs"),
+    join = {
       conds <- describe_join_conditions(x$by)
-      cat(" [", x$join_type, " join",
-          if (nzchar(conds)) paste0("; on ", conds) else "",
-          "]", sep = "")
+      paste0(x$join_type, " join", if (nzchar(conds)) paste0("; on ", conds))
     },
-    "distinct" = {
-      cat(" [keys=", paste(x$key_cols, collapse = ","),
-          ", keep_all=", x$keep_all, "]", sep = "")
-    },
-    "slice" = {
-      cat(" [mode=", x$mode, ", ", describe_slice_detail(x), "]", sep = "")
-    },
-    "rename" = {
-      pairs <- paste(x$old_names, "->", x$new_names, collapse = ", ")
-      cat(" [", pairs, "]", sep = "")
-    },
-    "reframe" = {
-      cat(" [k=", x$k, ", ", length(x$outputs), " cols]", sep = "")
-    },
-    "window" = {
-      cat(" [", length(x$specs), " specs: ", describe_window_specs(x$specs),
-          "; group_cols=", paste(x$group_cols, collapse = ","), "]", sep = "")
-    }
+    distinct = paste0("keys=", paste(x$key_cols, collapse = ","), ", keep_all=", x$keep_all),
+    slice = paste0("mode=", x$mode, ", ", describe_slice_detail(x)),
+    rename = paste(x$old_names, "->", x$new_names, collapse = ", "),
+    reframe = paste0("k=", x$k, ", ", length(x$outputs), " cols"),
+    window = paste0(length(x$specs), " specs: ", describe_window_specs(x$specs),
+                    "; group_cols=", paste(x$group_cols, collapse = ","))
   )
-
-  cat("\n")
+  cat(strrep("| ", indent), "ast_", x$type,
+      if (!is.null(detail)) paste0(" [", detail, "]"),
+      if (!is.null(x$scan)) paste0(" ", scan_to_string(x$scan, x$schema)),
+      "\n", sep = "")
 
   if (x$type == "join") {
     print(x$left, indent = indent + 1)

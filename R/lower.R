@@ -25,10 +25,10 @@ lower_and_execute <- function(ast, source_ptr) {
     "join" = lower_join(ast, source_ptr),
     "distinct" = lower_distinct(ast, source_ptr),
     "slice" = lower_slice(ast, source_ptr),
-    "rename" = lower_rename(ast, source_ptr),
     "window" = lower_window(ast, source_ptr),
     "reframe" = lower_reframe(ast, source_ptr),
-    "barrier" = lower_and_execute(.subset2(ast, "input"), source_ptr),
+    # (names live in the R-side schema only, which push_op() sets: no GPU work)
+    "rename" = , "barrier" = lower_and_execute(.subset2(ast, "input"), source_ptr),
     stop("Unknown AST node type: ", .subset2(ast, "type"), call. = FALSE)
   )
 }
@@ -290,11 +290,7 @@ lower_summarise <- function(ast, source_ptr) {
   input_ptr <- lower_and_execute(.subset2(ast, "input"), source_ptr)
   input_schema <- infer_schema_memo(.subset2(ast, "input"))
 
-  group_indices <- if (length(.subset2(ast, "groups")) > 0) {
-    match(.subset2(ast, "groups"), input_schema$names) - 1L
-  } else {
-    integer(0)
-  }
+  group_indices <- match(.subset2(ast, "groups"), input_schema$names) - 1L
 
   aggs <- .subset2(ast, "aggregations")
   n_aggs <- length(aggs)
@@ -461,46 +457,30 @@ lower_slice <- function(ast, source_ptr) {
       }
       gpu_gather_rows(list(input_ptr), as.numeric(pos) - 1)
     },
-    "rank" = {
-      input_schema <- infer_schema_memo(ast$input)
-      col_idx <- match(ast$order_col, input_schema$names) - 1L
+    "rank" = , "rank_grouped" = {
+      input_names <- infer_schema_memo(ast$input)$names
+      col_idx <- match(ast$order_col, input_names) - 1L
 
-      result_ptr <- gpu_slice_rank(input_ptr, col_idx, ast$descending, ast$amount,
-                                   ast$is_prop, ast$with_ties, ast$na_rm,
-                                   cuplyr_opt("topk_path"))
-      # (which route ran is for the tests; it must not outlive the lowering)
-      attr(result_ptr, "topk") <- NULL
-
-      if (isTRUE(ast$order_is_temp)) {
-        keep_idx <- set_diff(seq_along(input_schema$names) - 1L, col_idx)
-        result_ptr <- gpu_select(result_ptr, keep_idx)
+      if (ast$mode == "rank") {
+        result_ptr <- gpu_slice_rank(input_ptr, col_idx, ast$descending, ast$amount,
+                                     ast$is_prop, ast$with_ties, ast$na_rm,
+                                     cuplyr_opt("topk_path"))
+        # (which route ran is for the tests; it must not outlive the lowering)
+        attr(result_ptr, "topk") <- NULL
+      } else {
+        group_idx <- match(ast$group_cols, input_names) - 1L
+        result_ptr <- gpu_slice_rank_grouped(input_ptr, group_idx, col_idx, ast$descending,
+                                             ast$amount, ast$is_prop, ast$with_ties,
+                                             ast$na_rm, ast$by_first)
       }
 
-      result_ptr
-    },
-    "rank_grouped" = {
-      input_schema <- infer_schema_memo(ast$input)
-      col_idx <- match(ast$order_col, input_schema$names) - 1L
-      group_idx <- match(ast$group_cols, input_schema$names) - 1L
-
-      result_ptr <- gpu_slice_rank_grouped(input_ptr, group_idx, col_idx, ast$descending,
-                                           ast$amount, ast$is_prop, ast$with_ties,
-                                           ast$na_rm, ast$by_first)
-
       if (isTRUE(ast$order_is_temp)) {
-        keep_idx <- set_diff(seq_along(input_schema$names) - 1L, col_idx)
-        result_ptr <- gpu_select(result_ptr, keep_idx)
+        result_ptr <- gpu_select(result_ptr, set_diff(seq_along(input_names) - 1L, col_idx))
       }
-
       result_ptr
     },
     stop("Unknown slice mode: ", ast$mode, call. = FALSE)
   )
-}
-
-# Names live in the R-side schema only, which push_op() sets: no GPU work
-lower_rename <- function(ast, source_ptr) {
-  lower_and_execute(ast$input, source_ptr)
 }
 
 # The join entry points return `list(ptr, diag)` for the mutating joins, `diag`
@@ -533,8 +513,6 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
   # "na": NA keys match each other; "never": an NA key matches nothing
   nulls_equal <- !identical(ast$na_matches, "never")
 
-  mutating_join_types <- c("left", "inner", "full", "right")
-
   # Key positions per `by` pair (0-based). Pairs of different types are cast to
   # their common type, in place or on trailing temporary copies (`temps`).
   left_pair_idx <- match(ast$by$left, left_schema$names) - 1L
@@ -563,27 +541,27 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
     if (is.null(temps)) ptr else drop_join_key_temps(ptr, temps)
   }
 
-  # A non-equi join_by(). With `keep = NULL` dplyr drops (and coalesces) the
-  # right key only for the `==` conditions: `join_by(c == d, a >= b)` drops `d`
-  # and keeps `a` and `b`.
-  is_non_equi <- length(ast$by$op) > 0 && any(ast$by$op != "==")
+  type <- ast$join_type
+  filtering <- type %in% c("semi", "anti")
   # the relationship the C++ may need to name a y row for; "" is none
   rel_arg <- ast$relationship %||% ""
 
-  if (is_non_equi) {
-    equi_spec <- join_equi_spec(ast$by)
-    cond_spec <- join_cond_spec(cond_by)
+  # With `keep = NULL` dplyr drops (and coalesces) the right key only for the `==`
+  # conditions: `join_by(c == d, a >= b)` drops `d` and keeps `a` and `b`
+  is_non_equi <- length(ast$by$op) > 0 && any(ast$by$op != "==")
+  dropped <- if (isTRUE(ast$keep)) {
+    character(0)
+  } else if (is_non_equi) {
+    join_equi_spec(ast$by)$right
+  } else {
+    ast$by$right
+  }
+  right_drop_idx <- match(dropped, right_schema$names) - 1L
 
+  if (is_non_equi) {
     is_eq <- ast$by$op == "=="
     equi_left_idx <- left_pair_idx[is_eq]
     equi_right_idx <- right_pair_idx[is_eq]
-
-    right_drop <- if (!isTRUE(ast$keep)) equi_spec$right else character(0)
-    right_drop_idx <- if (length(right_drop) > 0) {
-      match(right_drop, right_schema$names) - 1L
-    } else {
-      integer(0)
-    }
 
     # closest() (exactly one, next to == conditions) is a sort and binary search.
     # The pair indices point at its cast copies.
@@ -591,70 +569,46 @@ lower_join_sides <- function(ast, left_ptr, right_ptr) {
     if (length(rolling) == 1L) {
       result <- gpu_rolling_join(left_ptr, right_ptr, equi_left_idx, equi_right_idx,
                                  left_pair_idx[rolling], right_pair_idx[rolling],
-                                 ast$by$op[rolling], right_drop_idx, ast$join_type,
+                                 ast$by$op[rolling], right_drop_idx, type,
                                  nulls_equal, ast$multiple, rel_arg)
-      if (ast$join_type %in% mutating_join_types) {
-        check_nonequi_cardinality(ast, result$diag, input_ptrs)
-        return(finish(result$ptr))
-      }
+    } else {
+      cond_ir <- ir_bind_join(join_cond_ir_from_spec(join_cond_spec(cond_by)),
+                              cond_left_schema, cond_right_schema)
+      # (semi/anti have no multiple=/unmatched=/relationship= in dplyr)
+      result <- gpu_cond_join(left_ptr, right_ptr, equi_left_idx, equi_right_idx,
+                              right_drop_idx, cond_ir, type, nulls_equal,
+                              if (filtering) "all" else ast$multiple,
+                              if (filtering) "" else rel_arg,
+                              if (filtering) integer(0) else right_pair_idx[!is_eq])
+    }
+    if (filtering) {
       return(finish(result))
     }
-
-    cond_ir <- ir_bind_join(join_cond_ir_from_spec(cond_spec), cond_left_schema,
-                            cond_right_schema)
-
-    if (ast$join_type %in% mutating_join_types) {
-      result <- gpu_cond_join(left_ptr, right_ptr, equi_left_idx, equi_right_idx,
-                              right_drop_idx, cond_ir, ast$join_type, nulls_equal,
-                              ast$multiple, rel_arg, right_pair_idx[!is_eq])
-
-      check_nonequi_cardinality(ast, result$diag, input_ptrs)
-
-      return(finish(result$ptr))
-    }
-
-    # (semi/anti have no multiple=/unmatched=/relationship= in dplyr)
-    return(finish(gpu_cond_join(left_ptr, right_ptr, equi_left_idx, equi_right_idx,
-                                right_drop_idx, cond_ir, ast$join_type, nulls_equal, "all",
-                                "", integer(0))))
-  }
-
-  left_key_idx <- left_pair_idx
-  right_key_idx <- right_pair_idx
-
-  right_drop <- if (!isTRUE(ast$keep)) ast$by$right else character(0)
-  right_drop_idx <- if (length(right_drop) > 0) {
-    match(right_drop, right_schema$names) - 1L
-  } else {
-    integer(0)
-  }
-
-  if (ast$join_type %in% mutating_join_types) {
-    result <- switch(ast$join_type,
-      "left" = gpu_left_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                             right_drop_idx, nulls_equal, ast$multiple, rel_arg),
-      "inner" = gpu_inner_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                               right_drop_idx, nulls_equal, ast$multiple, rel_arg),
-      "full" = gpu_full_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                             right_drop_idx, nulls_equal, ast$multiple, rel_arg),
-      "right" = gpu_right_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                               right_drop_idx, nulls_equal, ast$multiple, rel_arg)
-    )
-
-    check_join_cardinality(result$diag, ast$join_type, ast$multiple,
-                           ast$relationship, ast$unmatched)
-
+    check_nonequi_cardinality(ast, result$diag, input_ptrs)
     return(finish(result$ptr))
   }
 
-  switch(ast$join_type,
-    "semi" = finish(gpu_semi_anti_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                                       FALSE, nulls_equal)),
-    "anti" = finish(gpu_semi_anti_join(left_ptr, right_ptr, left_key_idx, right_key_idx,
-                                       TRUE, nulls_equal)),
-    "cross" = gpu_cross_join(left_ptr, right_ptr),
-    stop("Unknown join type: ", ast$join_type, call. = FALSE)
+  if (filtering) {
+    return(finish(gpu_semi_anti_join(left_ptr, right_ptr, left_pair_idx, right_pair_idx,
+                                     type == "anti", nulls_equal)))
+  }
+  if (type == "cross") {
+    return(gpu_cross_join(left_ptr, right_ptr))
+  }
+
+  result <- switch(type,
+    "left" = gpu_left_join(left_ptr, right_ptr, left_pair_idx, right_pair_idx,
+                           right_drop_idx, nulls_equal, ast$multiple, rel_arg),
+    "inner" = gpu_inner_join(left_ptr, right_ptr, left_pair_idx, right_pair_idx,
+                             right_drop_idx, nulls_equal, ast$multiple, rel_arg),
+    "full" = gpu_full_join(left_ptr, right_ptr, left_pair_idx, right_pair_idx,
+                           right_drop_idx, nulls_equal, ast$multiple, rel_arg),
+    "right" = gpu_right_join(left_ptr, right_ptr, left_pair_idx, right_pair_idx,
+                             right_drop_idx, nulls_equal, ast$multiple, rel_arg),
+    stop("Unknown join type: ", type, call. = FALSE)
   )
+  check_join_cardinality(result$diag, type, ast$multiple, ast$relationship, ast$unmatched)
+  finish(result$ptr)
 }
 
 # check_join_cardinality() for a non-equi or rolling join. When the y keys can
@@ -949,13 +903,7 @@ apply_join_key_casts <- function(ast, left_ptr, right_ptr, left_schema, right_sc
   # Temp names must not be a column of either side: the condition binds by name
   taken <- c(left_schema$names, right_schema$names)
   temp_name <- function(side, k) {
-    base <- paste0(".cuplyr_key_", side, k)
-    nm <- base
-    i <- 0L
-    while (nm %in% taken) {
-      i <- i + 1L
-      nm <- paste0(base, "_", i)
-    }
+    nm <- unique_temp_name(paste0(".cuplyr_key_", side, k), taken)
     taken <<- c(taken, nm)
     nm
   }
@@ -1012,13 +960,6 @@ apply_join_key_casts <- function(ast, left_ptr, right_ptr, left_schema, right_sc
     do.call(abort_join_incompatible_type, ast$by$key_abort)
   }
 
-  if (length(left_temps) == 0L && length(right_temps) == 0L && length(code_casts) == 0L) {
-    return(list(left_ptr = left_ptr, right_ptr = right_ptr,
-                left_pair_idx = left_pair_idx, right_pair_idx = right_pair_idx,
-                temps = NULL, cond_by = cond_by,
-                left_schema = left_schema, right_schema = right_schema))
-  }
-
   # Append the copies, cast them, and extend the schema (names and types only:
   # all the condition binder reads)
   append_temps <- function(ptr, schema, temps, n, side, temp_names) {
@@ -1056,12 +997,12 @@ apply_join_key_casts <- function(ast, left_ptr, right_ptr, left_schema, right_sc
     right$schema$types <- c(right$schema$types, "INT32")
   }
 
+  temps <- if (n_left_temp + n_right_temp > 0L) {
+    list(n_left = n_left, n_left_temp = n_left_temp, n_right_temp = n_right_temp,
+         semi_anti = ast$join_type %in% c("semi", "anti"))
+  }
   list(left_ptr = left$ptr, right_ptr = right$ptr,
-       left_pair_idx = left_pair_idx, right_pair_idx = right_pair_idx,
-       temps = list(n_left = n_left, n_right = n_right,
-                    n_left_temp = n_left_temp,
-                    n_right_temp = n_right_temp,
-                    semi_anti = ast$join_type %in% c("semi", "anti")),
+       left_pair_idx = left_pair_idx, right_pair_idx = right_pair_idx, temps = temps,
        cond_by = cond_by, left_schema = left$schema, right_schema = right$schema)
 }
 
@@ -1111,15 +1052,11 @@ lower_cross_by_join <- function(ast, left_ptr, right_ptr, left_schema, right_sch
   }
 
   if (nx == 0 || ny == 0) {
-    if (identical(type, "left") || identical(type, "full")) {
-      if (ny == 0 && nx > 0) {
-        return(gpu_bind_cols_impl(c(list(left_ptr), null_cols(right_schema, nx))))
-      }
+    if (nx > 0 && type %in% c("left", "full")) {
+      return(gpu_bind_cols_impl(c(list(left_ptr), null_cols(right_schema, nx))))
     }
-    if (identical(type, "right") || identical(type, "full")) {
-      if (nx == 0 && ny > 0) {
-        return(gpu_bind_cols_impl(c(null_cols(left_schema, ny), list(right_ptr))))
-      }
+    if (ny > 0 && type %in% c("right", "full")) {
+      return(gpu_bind_cols_impl(c(null_cols(left_schema, ny), list(right_ptr))))
     }
     return(gpu_cross_join(left_ptr, right_ptr))
   }
@@ -1157,11 +1094,7 @@ lower_window <- function(ast, source_ptr) {
     validate_window_spec(spec)
   }
 
-  group_indices <- if (length(ast$group_cols) > 0) {
-    match(ast$group_cols, input_schema$names) - 1L
-  } else {
-    integer(0)
-  }
+  group_indices <- match(ast$group_cols, input_schema$names) - 1L
 
   # Frames in order of first appearance
   frame_keys <- vapply(specs, function(s) {
@@ -1174,17 +1107,12 @@ lower_window <- function(ast, source_ptr) {
     member_idx <- which(frame_keys == k)
     s0 <- specs[[member_idx[1]]]
 
-    order_idx <- if (length(s0$order_cols) > 0) {
-      match(s0$order_cols, input_schema$names) - 1L
-    } else {
-      integer(0)
-    }
-
     cpp_specs <- lapply(member_idx, function(i) {
       build_window_cpp_spec(specs[[i]], i - 1L, input_schema)
     })
 
-    list(order_idx = order_idx, order_desc = s0$order_desc, specs = cpp_specs)
+    list(order_idx = match(s0$order_cols, input_schema$names) - 1L,
+         order_desc = s0$order_desc, specs = cpp_specs)
   })
 
   result <- gpu_window(input_ptr, frames, group_indices)
@@ -1232,13 +1160,11 @@ lower_window <- function(ast, source_ptr) {
 # libcudf's rolling windows have no MEDIAN aggregation. An `fn` that is no window
 # op should not get here, but gives FALSE.
 window_spec_lowerable <- function(spec) {
-  entry <- ir_call_registry[[spec$fn]]
-  kind <- if (!is.null(entry)) entry$window$kind else NULL
+  kind <- ir_call_registry[[spec$fn]]$window$kind
   if (identical(kind, "rolling")) {
     return(!identical(spec$fn, "roll_median"))
   }
-  identical(kind, "shift") || identical(kind, "rank") ||
-    identical(kind, "scan") || identical(kind, "agg")
+  isTRUE(kind %in% c("shift", "rank", "scan", "agg"))
 }
 
 validate_window_spec <- function(spec) {

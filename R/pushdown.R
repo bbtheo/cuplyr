@@ -195,7 +195,7 @@ scan_atom <- function(ir, scan, schema) {
     if (type %in% c("INT32", "INT64") && op %in% c("<", "<=", "!=")) {
       atoms <- c(atoms, list(int_min(col, type)))
     }
-    return(list(text = paste(col, op, scan_value_text(b)),
+    return(list(text = paste(col, op, format(.subset2(b, "value"))),
                 code = paste(plan_names(col), op, plan_ir_text(b)), atoms = atoms))
   }
 
@@ -215,26 +215,14 @@ scan_atom <- function(ir, scan, schema) {
   NULL
 }
 
-# How a literal reads in the reader's note
-scan_value_text <- function(lit) {
-  v <- .subset2(lit, "value")
-  format(v)
-}
-
 # Does an IR tree hold a missing literal? Anything not recognised counts as
 # missing: a safety test that errs towards "yes".
 scan_ir_has_missing <- function(ir) {
   switch(as.character(.subset2(ir, "kind"))[1L],
     col = FALSE,
-    lit = {
+    lit = , vec = {
       v <- .subset2(ir, "value")
       isTRUE(.subset2(ir, "na")) || is.null(v) || !is.atomic(v) ||
-        (inherits(v, "integer64") && !requireNamespace("bit64", quietly = TRUE)) ||
-        anyNA(v)
-    },
-    vec = {
-      v <- .subset2(ir, "value")
-      is.null(v) || !is.atomic(v) ||
         (inherits(v, "integer64") && !requireNamespace("bit64", quietly = TRUE)) ||
         anyNA(v)
     },
