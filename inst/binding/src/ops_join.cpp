@@ -95,7 +95,14 @@ struct MapOps {
     cuda::stream_ref stream = cudf::get_default_stream();
     rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref();
 
+    // n rows whose values are not set
+    ColPtr no_ints(cudf::size_type n) const {
+        return cudf::make_numeric_column(cudf::data_type(cudf::type_id::INT32), n,
+                                         cudf::mask_state::UNALLOCATED, stream, mr);
+    }
+
     ColPtr ints(cudf::size_type v, cudf::size_type n) const {
+        if (n == 0) return no_ints(0);
         cudf::numeric_scalar<cudf::size_type> s(v, true, stream);
         return cudf::make_column_from_scalar(s, n, stream, mr);
     }
@@ -572,7 +579,13 @@ SEXP gpu_right_join(SEXP xptr_left,
     // Built from x and probed with y, so the indices are y rows without a match.
     auto x_filter = cuplyr::make_filtered_join(keys.left, keys.nulls, ops.stream);
     auto unmatched_y = x_filter->anti_join(keys.right, ops.stream, ops.mr);
-    auto sentinels = ops.ints(in.left.num_rows(), static_cast<cudf::size_type>(unmatched_y->size()));
+    const auto n_unmatched = static_cast<cudf::size_type>(unmatched_y->size());
+    auto sentinels = ops.no_ints(n_unmatched);
+    if (n_unmatched > 0) {
+        cudf::numeric_scalar<cudf::size_type> n_left(in.left.num_rows(), true, ops.stream);
+        auto view = sentinels->mutable_view();
+        cudf::fill_in_place(view, 0, n_unmatched, n_left, ops.stream);
+    }
 
     auto full_left_map = ops.append(cuplyr::map_as_column_view(*left_map), sentinels->view());
     auto full_right_map = ops.append(cuplyr::map_as_column_view(*right_map),
@@ -637,7 +650,6 @@ SEXP gpu_cond_join(SEXP xptr_left,
                    std::string relationship,
                    Rcpp::IntegerVector y_order_cols) {
     JoinInput in(xptr_left, xptr_right, equi_left_keys, equi_right_keys, right_drop_cols);
-    EquiKeys keys(in, nulls_equal);
     const bool has_equi = !in.left_keys.empty();
     const MapOps ops{};
 
@@ -652,6 +664,8 @@ SEXP gpu_cond_join(SEXP xptr_left,
     cudf::ast::tree tree;
     cudf::ast::expression const& predicate = cuplyr::build_join_ast(
         cond_ir, tree, in.left, in.right, /*swap_sides=*/join_kind == "right", nulls_equal, &nan_pair);
+    // after the condition: an error in it copies no key
+    EquiKeys keys(in, nulls_equal);
 
     if (join_kind == "semi") {
         auto rows = has_equi

@@ -507,14 +507,6 @@ static NumericVector fixed_to_numeric(const cudf::column_view& col, double scale
     });
 }
 
-// ... INT8/INT16/UINT8/UINT16 to an R integer vector.
-template <typename T>
-static IntegerVector small_int_to_r(const cudf::column_view& col) {
-    return fixed_to_r<T, IntegerVector>(col, NA_INTEGER, [](const T* dev, size_type n, int* dst) {
-        download_convert(dev, n, dst, [](T x) { return static_cast<int>(x); });
-    });
-}
-
 // ... BOOL8 to an R logical vector.
 static LogicalVector bool_to_r(const cudf::column_view& col) {
     return fixed_to_r<int8_t, LogicalVector>(
@@ -588,7 +580,8 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
         }
         SEXP s = r_mk_utf8_char(p, static_cast<int>(len));
         SET_STRING_ELT(result, i, s);
-        e.k0 = k0; e.k1 = k1; e.len = static_cast<uint32_t>(len); e.s = s; e.cp = CHAR(s);
+        e.k0 = k0; e.k1 = k1; e.len = static_cast<uint32_t>(len); e.s = s;
+        e.cp = keyed_whole ? nullptr : CHAR(s);
     };
 
     // Null rows are set to NA once at the end (the loop below never makes a string
@@ -678,6 +671,21 @@ static std::vector<T> fetch_fixed(const cudf::column_view& col) {
                    "collect memcpy");
     }
     return out;
+}
+
+// The small integer types and UINT32 as the R vector Vec (every value fits
+// exactly), `na` for nulls.
+template <typename T, typename Vec>
+static Vec fetched_to_r(const cudf::column_view& col, typename Vec::stored_type na) {
+    const size_type n = col.size();
+    std::vector<T> v = fetch_fixed<T>(col);
+    Vec rv(n);
+    for (size_type j = 0; j < n; ++j) rv[j] = static_cast<typename Vec::stored_type>(v[j]);
+    HostValidity hv(col);
+    if (hv.any()) {
+        for (size_type j = 0; j < n; ++j) if (hv.is_null(j)) rv[j] = na;
+    }
+    return rv;
 }
 
 // UINT64 to integer64 bits; a value past INT64_MAX has no integer64 form, so
@@ -915,15 +923,15 @@ static SEXP collect_column(const cudf::column_view& col, bool& lossy) {
         case type_id::STRING:
             return gpu_to_character(col);
         case type_id::INT8:
-            return small_int_to_r<int8_t>(col);
+            return fetched_to_r<int8_t, IntegerVector>(col, NA_INTEGER);
         case type_id::INT16:
-            return small_int_to_r<int16_t>(col);
+            return fetched_to_r<int16_t, IntegerVector>(col, NA_INTEGER);
         case type_id::UINT8:
-            return small_int_to_r<uint8_t>(col);
+            return fetched_to_r<uint8_t, IntegerVector>(col, NA_INTEGER);
         case type_id::UINT16:
-            return small_int_to_r<uint16_t>(col);
+            return fetched_to_r<uint16_t, IntegerVector>(col, NA_INTEGER);
         case type_id::UINT32:
-            return fixed_to_numeric<uint32_t>(col, 1.0);
+            return fetched_to_r<uint32_t, NumericVector>(col, NA_REAL);
         case type_id::UINT64:
             return uint64_to_bits(col);
         case type_id::TIMESTAMP_SECONDS:
