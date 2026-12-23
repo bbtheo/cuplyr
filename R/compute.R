@@ -1,10 +1,5 @@
-# Computation and Execution Control for Lazy Evaluation
-#
-# This module provides functions to control when GPU operations are executed:
-# - compute(): Execute pending operations, keep result on GPU
-# - collapse(): Insert optimization barrier without execution
-# - as_eager()/as_lazy(): Switch execution modes
-# - is_lazy(): Check execution mode
+# Running lazy plans, and the verbs that say when: compute(), collapse(),
+# as_eager()/as_lazy(), show_query()/explain()
 
 #' Force computation of pending GPU operations
 #'
@@ -58,7 +53,7 @@ compute.tbl_gpu <- function(x, ..., name = NULL) {
     stop("compute() requires a tbl_gpu object", call. = FALSE)
   }
 
-  # Backward compatibility: older objects may store no pending ops as list().
+  # An older table may store no pending ops as list()
   ops <- .subset2(x, "lazy_ops")
   if (is.list(ops) && length(ops) == 0) {
     x$lazy_ops <- NULL
@@ -69,7 +64,6 @@ compute.tbl_gpu <- function(x, ..., name = NULL) {
     stop("Invalid lazy_ops: expected an AST node or NULL.", call. = FALSE)
   }
 
-  # Nothing to do if no pending ops or in eager mode
   if (is.null(ops) || .subset2(x, "exec_mode") == "eager") {
     return(x)
   }
@@ -78,11 +72,8 @@ compute.tbl_gpu <- function(x, ..., name = NULL) {
   computed_tbl(x, plan$ptr, plan$schema)
 }
 
-# `x` with its pending plan run: the GPU table `ptr` with the plan's `schema`,
-# and the rest of x's metadata. compute() builds its result with it; a table
-# that is the same as one already computed (same_pending_plan(), #110) takes
-# that one's pointer and schema with it instead of running the plan again.
-# @keywords internal
+# `x` with its pending plan run: the GPU table `ptr` with the plan's `schema` and
+# the rest of x's metadata
 computed_tbl <- function(x, ptr, schema) {
   copy_frame_meta(new_tbl_gpu(
     ptr = ptr,
@@ -99,20 +90,16 @@ computed_tbl <- function(x, ptr, schema) {
   ), x)
 }
 
-# Optimize and run the pending plan of a lazy `x`: the GPU pointer of the result
-# and its schema, which is all `collect()` needs (compute() wraps them in a
-# tbl_gpu).
-# @param ops `x$lazy_ops`, an AST node
-# @keywords internal
+# Optimize and run the pending plan `ops` of a lazy `x`: the GPU pointer of the
+# result and its schema.
 compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
-  # One schema memo for the optimizer and the lowering (R/ast.R): each node's
-  # schema is inferred once, so both are linear in the plan's depth.
+  # One schema memo for the optimizer and the lowering: each node's schema is
+  # inferred once, so both are linear in the plan's depth.
   memo_prev <- .schema_memo$plain
   on.exit(.schema_memo$plain <- memo_prev, add = TRUE)
   schema_memo_open()
 
-  # A subtree the plan uses more than once (a self-join) is cut out and run
-  # once (R/plan-share.R); a plan without a join pays one chain walk.
+  # A subtree the plan uses more than once is run once (R/plan-share.R)
   run_prev <- list(defs = .shared_run$defs, fallbacks = .shared_run$fallbacks,
                    ptrs = .shared_run$ptrs)
   on.exit({
@@ -130,16 +117,12 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
     defs <- plan$defs
     fallbacks <- plan$fallbacks
   }
-  # The stored schema (R/execute.R `current_schema()`) is the plan's output
-  # schema with its factor levels and POSIXct zones: every writer of
-  # `lazy_ops` stores what `infer_schema_full(lazy_ops)` would give.
+  # (the stored schema is the plan's output schema, with factor levels and zones)
   final_schema <- current_schema(x)
 
   # Safety net: the result is named by the unoptimized schema but holds the
-  # optimized plan's columns by position. Passes keep the output columns and
-  # their order by contract; if one ever reorders them, gather back by name
-  # (rather than return values under the wrong names). A different column set
-  # is a bug in a pass, so fail loudly.
+  # optimized plan's columns by position. If a pass ever reorders them, gather
+  # back by name; a different column set is a bug in a pass.
   optimized_names <- infer_schema_memo(optimized)$names
   reorder <- NULL
   if (!identical(optimized_names, final_schema$names)) {
@@ -153,9 +136,8 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
     reorder <- match(final_schema$names, optimized_names) - 1L
   }
 
-  # One GPU step (F58): an out-of-memory failure is retried once. Other
-  # errors pass through as lowering raised them (`reword = FALSE`), as they
-  # did before F58.
+  # One GPU step: an out-of-memory failure is retried once. Other errors pass
+  # through as lowering raised them (`reword = FALSE`).
   new_ptr <- wrap_gpu_call("compute", reword = FALSE, {
     # (fresh for each attempt: a retry must not read the first one's tables)
     .shared_run$defs <- defs
@@ -194,21 +176,18 @@ collapse.tbl_gpu <- function(x, ...) {
     stop("collapse() requires a tbl_gpu object", call. = FALSE)
   }
 
-  # No-op in eager mode
   if (x$exec_mode == "eager") {
     return(x)
   }
 
-  # Add barrier node to lazy_ops
   if (is.null(x$lazy_ops)) {
-    # Create source node first (carrying the CPU step that made the table, #10)
+    # (the source carries the CPU step that made the table)
     x$lazy_ops <- ast_source(x$schema, origin = table_origin(x))
   }
 
   x$lazy_ops <- ast_barrier(x$lazy_ops)
-  # A barrier passes its input's columns through; the stored schema is the plan's
-  # (current_schema()), which also normalizes the empty metadata slots a table
-  # fresh from tbl_gpu() carries as explicit NULLs.
+  # The stored schema is the plan's (current_schema()), which also normalizes the
+  # metadata slots a fresh table carries as explicit NULLs
   x$schema <- infer_schema_full(x$lazy_ops)
   x
 }
@@ -236,7 +215,6 @@ as_eager <- function(.data) {
     stop("as_eager() requires a tbl_gpu object", call. = FALSE)
   }
 
-  # Compute pending ops first
   if (has_pending_ops(.data)) {
     .data <- compute(.data)
   }
@@ -400,7 +378,6 @@ explain.tbl_gpu <- function(x, ..., optimized = TRUE) {
   invisible(x)
 }
 
-# `optimized` of show_query()/explain() is one TRUE or FALSE
 check_plan_optimized <- function(optimized, call = rlang::caller_env()) {
   if (!is.logical(optimized) || length(optimized) != 1L || is.na(optimized)) {
     rlang::abort("`optimized` must be `TRUE` or `FALSE`.", call = call)

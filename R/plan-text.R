@@ -1,15 +1,11 @@
-# Plan text (#10): the readable plan explain() and show_query() print
+# Plan text: what explain() and show_query() print. One step per line, source
+# first, each step the dplyr call it stands for. Nothing here runs a plan. The
+# format is pinned by tests/testthat/_snaps/parity-10-explain.md.
 #
-# A plan prints in pipeline order, source first, one step per line, each step
-# the dplyr call it stands for, with expressions as R code. Nothing here runs a
-# plan: the renderer only reads the AST (R/ast.R) and its expression IR
-# (R/ir.R). The format is the contract of tests/testthat/_snaps/parity-10-explain.md.
-#
-# A rendered plan is a "block": parallel vectors `text` (the lines), `level`
-# (how many CPU-fallback blocks the line sits inside, 0 = none) and `role`
-# ("input" marks the `input (computed at ...)` line of a CPU block, "" any
-# other). The levels let the CPU history be capped at the newest few steps
-# (plan_apply_cap()) and are plain integers, so a block is plain data.
+# A rendered plan is a "block": parallel vectors `text` (the lines), `level` (how
+# many CPU-fallback blocks the line sits inside) and `role` ("input" marks the
+# `input (computed at ...)` line of a CPU block). It is plain data, and the
+# levels let plan_apply_cap() cut the CPU history.
 
 # Longest one-line step before it is split one argument per line
 plan_wrap_width <- 80L
@@ -270,11 +266,9 @@ plan_call <- function(ir) {
   list(text = paste0(fn, "(", paste(texts, collapse = ", "), ")"), prec = plan_prec_atom)
 }
 
-# The IR encodes some calls in an order or a form of its own (R/ir.R): the
-# string functions take the column first, a paste carries its separator last,
-# substr() is 0-based, a recode is one lookup. This is the call the user wrote,
-# or an equivalent one, for those ops; NULL for any other op.
-# @param texts The printed arguments
+# The call the user wrote (or an equivalent one) for the ops whose IR has an order
+# or form of its own (R/ir.R); NULL for any other op. `texts`: the printed
+# arguments.
 plan_user_call <- function(op, args, texts, meta) {
   n <- length(args)
   call_text <- function(fn, ...) paste0(fn, "(", paste(c(...), collapse = ", "), ")")
@@ -314,13 +308,12 @@ plan_user_call <- function(op, args, texts, meta) {
     trimws = if (n == 2L) {
       call_text("trimws", texts[1L], if (!identical(.subset2(args[[2L]], "value"), "both")) texts[2L])
     },
-    # a cast to the UTC day; a POSIXct keeps its zone and a Date becomes UTC
-    # midnight, which as.POSIXct() does with no `tz`
+    # a POSIXct keeps its zone and a Date becomes UTC midnight, which as.POSIXct()
+    # does with no `tz`
     as_date = if (n == 1L) call_text("as.Date", texts, 'tz = "UTC"'),
     as_posixct = if (n == 1L) call_text("as.POSIXct", texts),
-    # horizontal aggregates of a rowwise table, its operands as written
-    # (meta$form): `max(a, b)`, `sum(c(a, b))`, `sum(c_across(c(a, b)))`; the
-    # step that holds one is marked rowwise (plan_step())
+    # aggregates of a rowwise table, operands as written (meta$form): `max(a, b)`,
+    # `sum(c(a, b))`, `sum(c_across(c(a, b)))`
     rw_agg_i32 = , rw_agg_f64 = {
       fn <- as.character(meta[["fn"]] %||% "")
       if (nzchar(fn) && n >= 1L) {
@@ -360,10 +353,8 @@ plan_user_call <- function(op, args, texts, meta) {
 # Most replacements a printed recode() lists; the rest are counted
 plan_recode_cap <- 20L
 
-# `recode(x, a = "A", `1` = "b", .default = d, .missing = m)` from the lookup node
-# the parser builds for it; past `plan_recode_cap` pairs the first ones are
-# listed and the others counted (`<5 more>`). A node of another shape (none is
-# built) still prints as recode(), never as the lookup op.
+# recode() from its lookup node. Past `plan_recode_cap` pairs the first are listed
+# and the others counted (`<5 more>`).
 plan_recode <- function(args, texts) {
   keys <- if (length(args) == 5L) .subset2(args[[2L]], "value")
   vals <- if (length(args) == 5L) .subset2(args[[3L]], "value")
@@ -558,9 +549,7 @@ plan_join <- function(node, optimized) {
   right <- plan_indent(plan_node_block(.subset2(node, "right"), optimized), 4L)
   check <- .subset2(node, "check")
   check_line <- if (!is.null(check)) {
-    # (what dplyr checks: the advisory warning of a default relationship of a
-    # `multiple = "all"` join, a stated one-to-one/one-to-many/many-to-one, and
-    # `unmatched = "error"`)
+    # (the checks join_needs_check() moves, R/optimizer.R)
     relationship <- .subset2(check, "relationship")
     what <- c(if (if (is.null(relationship)) identical(.subset2(node, "multiple"), "all")
                    else relationship %in% c("one-to-one", "one-to-many", "many-to-one")) "relationship",
@@ -575,8 +564,7 @@ plan_join <- function(node, optimized) {
   ))
 }
 
-# TRUE iff the IR `ir` holds a rowwise horizontal aggregate (rw_agg_*), which
-# only a rowwise table builds (R/rowwise.R): `max(x, i)` there is per row
+# Does `ir` hold a rowwise aggregate (rw_agg_*), which only a rowwise table builds?
 plan_has_rw_agg <- function(ir) {
   if (!inherits(ir, "cuplyr_ir") || !identical(.subset2(ir, "kind"), "call")) {
     return(FALSE)
@@ -689,7 +677,7 @@ plan_source_block <- function(node, optimized, columns = NULL) {
     read <- .subset2(scan, "columns") %||% file_names
     preds <- .subset2(scan, "predicates")
     filter_line <- if (length(preds) > 0L) {
-      # R code (`code`), the conjunct as the plan would write it; `text` is the reader's note
+      # (`code` is R code, `text` the reader's note)
       texts <- vapply(preds, function(p) {
         as.character(.subset2(p, "code") %||% .subset2(p, "text") %||% "?")
       }, character(1))
@@ -706,10 +694,9 @@ plan_source_block <- function(node, optimized, columns = NULL) {
 # A whole plan
 # -----------------------------------------------------------------------------
 
-# The plan under `node`, source first. A select the optimizer inserted
-# (`pruned = TRUE`) directly on an in-memory or CPU-result source is folded into
-# the source's `columns read:` line; on a parquet scan it stays a step, as the reader
-# then reads every column (pushdown off).
+# The plan under `node`, source first. A pruning select directly on an in-memory
+# or CPU-result source is folded into its `columns read:` line; on a parquet scan
+# it stays a step, as the reader then reads every column (pushdown off).
 plan_node_block <- function(node, optimized) {
   steps <- list()
   while (!is.null(node) && !identical(.subset2(node, "type"), "source")) {
@@ -779,7 +766,7 @@ plan_root_node <- function(x) {
   ast_source(.subset2(x, "schema"), origin = table_origin(x))
 }
 
-# The plan of `node` as the lines `show_query()` prints, optimized or as written
+# The plan of `node` as a block, optimized or as written
 plan_node_text <- function(node, optimized) {
   if (optimized && !identical(.subset2(node, "type"), "source")) {
     node <- optimize_ast(node)
@@ -804,17 +791,12 @@ plan_show <- function(x, optimized) {
 # The CPU history
 # -----------------------------------------------------------------------------
 
-# The origin of a table a CPU step produced from the lazy table `.data`: what
-# the step was and why it ran there, and the plan it computed, rendered now in
-# both modes. Plain character and integer data only: nothing that holds an R
-# environment or a GPU table (a stored AST would keep the sides of a join
-# alive). The history is cut at 3 nested CPU steps, the most a plan shows.
-# Rendering can never break a fallback: a failure is stored as one line.
-# @param .data The lazy `tbl_gpu` the verb was called on
-# @param note What `cuplyr_fallback_notify()` reported (verb, expr, reason)
-# @param result The lazy `tbl_gpu` the step produced: its columns and its GPU
-#   table (by address) tell a stale origin from a true one
-# @keywords internal
+# The origin of the table a CPU step (`note`: what cuplyr_fallback_notify()
+# reported) produced from the lazy table `.data`: what the step was, why it ran
+# there, and its input plan, rendered now in both modes. Plain data only: a stored
+# AST would keep the sides of a join alive. The columns and the address of
+# `result`'s GPU table tell a stale origin from a true one. Rendering can never
+# break a fallback: a failure is stored as one line.
 plan_origin <- function(.data, note, result) {
   input_of <- function(optimized) {
     block <- plan_node_text(plan_root_node(.data), optimized)

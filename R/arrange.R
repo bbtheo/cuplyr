@@ -86,10 +86,9 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
   dots <- rlang::enquos(...)
   if (length(dots) > 0L) check_unique_input_names(.data)
 
-  # The GPU sort is byte order, i.e. dplyr's "C" locale. Any other `.locale`
-  # (or an invalid one, which dplyr must reject, even with no dots) reruns the
-  # whole call in dplyr, and so does the deprecated system-locale option, which
-  # only applies while `.locale` is NULL
+  # The GPU sort is byte order, dplyr's "C" locale. Another `.locale` (or an invalid
+  # one, which dplyr must reject, even with no dots) runs in dplyr, and so does the
+  # deprecated system-locale option, which only applies while `.locale` is NULL.
   legacy_locale <- is.null(.locale) && isTRUE(getOption("dplyr.legacy_locale"))
   if (legacy_locale || !(is.null(.locale) || identical(.locale, "C"))) {
     return(gpu_fallback("arrange", .data, function(tbl) {
@@ -105,13 +104,12 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
     return(.data)
   }
 
-  # Get current schema
   schema <- current_schema(.data)
   user_dots <- dots
 
-  # F77: a call whose head resolves to a function of the user's rather than the
-  # native op (a local `abs()`) is dplyr's to run, whole, before any rewrite.
-  # dplyr itself strips a top-level desc() by name, so that head is not looked up.
+  # A call whose head is a function of the user's, not the native op (a local
+  # `abs()`), is dplyr's to run, before any rewrite. dplyr strips a top-level
+  # desc() by name, so that head is not looked up.
   screened <- dots
   for (i in seq_along(dots)) {
     q <- .subset2(dots, i)
@@ -128,10 +126,9 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
 
   dots <- colwise_rewrite_dots(dots, schema)
 
-  # Classify every dot first: `x` / `desc(x)` / `-x` and a resolvable
-  # top-level pick() are native (pick() expands to one ascending spec per
-  # column, selected on the full data); anything else is evaluated by dplyr.
-  # Decided before any op is pushed, so the fallback reruns the whole call.
+  # `x`, `desc(x)`, `-x` and a resolvable top-level pick() (one ascending key per
+  # column) are native; anything else is evaluated by dplyr. Decided before any op
+  # is pushed, so the fallback reruns the whole call.
   sort_specs <- list()
   for (quo in dots) {
     picked <- resolve_pick_call(quo, schema)
@@ -161,8 +158,8 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
       }
       sort_specs <- c(sort_specs, list(spec))
     } else {
-      # a key that certainly reads a column that is not there (`.data$xx`, `xx + 1`)
-      # is dplyr's error, not a reason to run on the CPU
+      # (a key that certainly reads a missing column is dplyr's error, not a reason
+      # to run on the CPU)
       key <- rlang::quo_get_expr(quo)
       if (rlang::quo_is_call(quo, "desc", n = 1L, ns = c("", "dplyr"))) key <- key[[2L]]
       miss <- expr_first_certain_missing(key, rlang::quo_get_env(quo), schema)
@@ -176,15 +173,13 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
     }
   }
 
-  # `arrange(pick(NULL))` and friends select no column: nothing to sort by,
-  # unless `.by_group = TRUE` (then the same node as the no-dots case)
+  # `arrange(pick(NULL))` selects no column: nothing to sort by, unless
+  # `.by_group = TRUE`
   if (length(sort_specs) == 0 && !(isTRUE(.by_group) && length(.subset2(.data, "groups")) > 0)) {
     return(.data)
   }
 
-  # Handle .by_group: group columns are prepended ascending (D8, matches
-  # dplyr's arrange.grouped_df); the user's own desc() on a group column
-  # survives as a later no-op tiebreaker via lower_arrange()'s dedup logic.
+  # lower_arrange() puts the group columns first
   groups_for_arrange <- character()
   if (isTRUE(.by_group) && length(.subset2(.data, "groups")) > 0) {
     groups_for_arrange <- .subset2(.data, "groups")
@@ -193,20 +188,16 @@ arrange.tbl_gpu <- function(.data, ..., .by_group = FALSE, .locale = NULL) {
   push_op(.data, ast_arrange(input_node(.data), sort_specs, groups_for_arrange))
 }
 
-# Internal: dplyr's error for a sort key that is no column and bound nowhere:
-# arrange() evaluates each key as `..<i> = <key>` in a mutate() of the data
-# (`desc()` stripped; a `.by_group` call's group columns come first), which
-# raises "object not found" wrapped as "In argument: `..<i> = <key>`.", with no
-# group (the data is a plain data frame there).
-# @param parent The error the key raises; `quo` its dot; `user_dots` the call's dots;
-#   `n_groups` how many group columns `.by_group` puts before them
-# @keywords internal
+# dplyr's error for a sort key that is no column and bound nowhere: arrange()
+# evaluates each key as `..<i> = <key>` in a mutate() of the ungrouped data, a
+# `.by_group` call's `n_groups` group columns first. `parent`: the error the key
+# raises.
 arrange_abort_missing <- function(parent, quo, user_dots, n_groups) {
   expr <- rlang::quo_get_expr(quo)
-  # (the dots as the user wrote them: a rewritten one is looked up by its expression)
+  # (a rewritten dot is looked up by its expression)
   at <- which(vapply(user_dots, function(u) identical(rlang::quo_get_expr(u), expr), logical(1)))
   i <- (if (length(at) > 0L) at[[1L]] else 1L) + n_groups
-  # `desc(x)` is stripped by dplyr before the key is evaluated
+  # (dplyr strips desc() before the key is evaluated)
   if (rlang::quo_is_call(quo, "desc", n = 1L, ns = c("", "dplyr"))) {
     expr <- expr[[2L]]
   }
@@ -217,10 +208,8 @@ arrange_abort_missing <- function(parent, quo, user_dots, n_groups) {
   )
 }
 
-# Internal: is this dot one of the shapes parse_arrange_expr() handles
-# natively -- `x`, `desc(x)` / `dplyr::desc(x)`, `-x` with a bare symbol
-# (not on a factor column)?
-# @keywords internal
+# Is this dot `x`, `desc(x)` / `dplyr::desc(x)`, or `-x` of a numeric or logical
+# column?
 arrange_dot_is_native <- function(quo, schema) {
   expr <- rlang::quo_get_expr(quo)
   if (is.symbol(expr)) {
@@ -236,8 +225,7 @@ arrange_dot_is_native <- function(quo, schema) {
   if (!is.symbol(head) || !as.character(head) %in% c("desc", "-")) {
     return(FALSE)
   }
-  # `-x` is arithmetic: on a factor column dplyr warns and keeps the input
-  # order (F18's rule), so only `desc(x)` / `x` sort a factor natively
+  # `-x` is arithmetic: on a factor column dplyr warns and keeps the input order
   if (identical(as.character(head), "-")) {
     col <- as.character(expr[[2]])
     type <- unname(schema$types[match(col, schema$names)])
@@ -246,8 +234,7 @@ arrange_dot_is_native <- function(quo, schema) {
         neg <- ir_call("-", list(ir_col(col)))
         return(ir_factor_rule(neg, schema) != "cpu")
       }
-      # unary minus is an error in R for a string or a Date/POSIXct: the CPU
-      # route lets dplyr raise it
+      # an error in R for a string or a Date/POSIXct: dplyr raises it
       if (type == "STRING" || startsWith(type, "TIMESTAMP_")) {
         return(FALSE)
       }
@@ -257,17 +244,12 @@ arrange_dot_is_native <- function(quo, schema) {
   TRUE
 }
 
-# Internal (F88): why the sort key `quo` is not native. arrange() sorts by
-# columns only (arrange_dot_is_native()) and never parses a key, so this is
-# arrange's own rule; it also names the first function the key calls on a
-# column that cuplyr has no GPU handler for anywhere (fallback_has_gpu_handler():
-# never desc(), a pronoun, `(` or an engine op), read without evaluating
-# anything (a column-free call, which the engine folds, and the body of a
-# lambda or formula are not looked at).
-# @keywords internal
+# Why the sort key `quo` is not native: arrange's own rule, after the first
+# function the key calls on a column that has no GPU handler anywhere. Nothing is
+# evaluated.
 arrange_key_reason <- function(quo, schema) {
   rule <- "sort key must be a column, `desc()` of one or `-` of one on the GPU"
-  # `-<string/date>`: a `-` of a column, which R does not define for the type
+  # a `-` R does not define for the column's type
   expr <- rlang::quo_get_expr(quo)
   if (rlang::is_call(expr, "-", n = 1L) && is.symbol(expr[[2L]])) {
     type <- unname(schema$types[match(as.character(expr[[2L]]), schema$names)])
@@ -285,8 +267,7 @@ arrange_key_reason <- function(quo, schema) {
       return(NULL)
     }
     name <- call_head_name(e)
-    # (the body of a lambda or formula, and the arguments of across() & co,
-    # which are column selections or `.fns`, never a sort expression)
+    # (column selections and function bodies are never a sort expression)
     if (!is.null(name) && name %in% c("~", "function", "across", "if_any", "if_all", "pick", "c_across")) {
       return(NULL)
     }
@@ -311,16 +292,7 @@ arrange_key_reason <- function(quo, schema) {
   }
 }
 
-# Internal: Parse a single arrange expression
-#
-# Extracts column name and sort direction from a quosure.
-# Supports: bare column names, desc(column), and -column.
-#
-# @param quo A quosure containing an arrange expression
-# @param .data The tbl_gpu object (for context)
-# @param schema The current schema (for lazy mode)
-# @return A list with `col_name` (character) and `descending` (logical)
-# @keywords internal
+# Internal: the column and direction of a dot arrange_dot_is_native() accepts
 parse_arrange_expr <- function(quo, .data, schema = NULL) {
   if (is.null(schema)) {
     schema <- .subset2(.data, "schema")

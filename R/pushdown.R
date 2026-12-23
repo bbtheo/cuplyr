@@ -1,56 +1,28 @@
-# Pushdown into a parquet scan (F85, phase B)
+# Pushdown into a parquet scan: column projection (scan_project()) and the filter
+# conjuncts libcudf's reader decides exactly (push_into_scan(), the last pass of
+# optimize_segment()).
 #
-# `push_into_scan()` is the last pass of optimize_segment(): a filter() sitting
-# directly on a scan gives the reader the conjuncts that libcudf's AST filter can
-# decide exactly, and keeps the rest above the scan (only what was not pushed, see scan_absorb_filter()). Column projection is
-# push_down_projections()'s source case (scan_project()).
-#
-# A wrong row set is the worst outcome of this feature, so a conjunct is pushed
-# only as one of a few atoms whose meaning in the reader is the meaning in R
-# (see scan_atom()), and anything doubtful stays where it was.
-#
-# What the reader evaluates is the AST on the FILE's values: no cast, no
-# normalisation, no NA sentinel. So an atom is pushed only on a column whose
-# schema type is its file type (no cast column, no factor), against a literal
-# that converts to that type exactly, and the NA sentinel of INT32/INT64
-# (R/io.R reads it as missing, but the reader sees the raw value) is excluded by
-# an extra `col > MIN` atom wherever the comparison could admit it.
-#
-# The reader decides `==` in up to three stages: min/max statistics, a Bloom
-# filter if the file has one, and the row-by-row AST. A Bloom filter holds the
-# BITS of each value, so an `==` atom is exact only if every value R calls equal
-# to the literal has the literal's bits.
-#
-# Only integer, integer64, Date and POSIXct columns are pushed; doubles and
-# strings run above the scan. libcudf (checked on 26.10) takes a NaN in a row
-# group's footer min or max for a bound and skips the group, losing its rows (the
-# Parquet spec says to ignore such a statistic), so no FLOAT64 comparison is
-# pushed. For a string column it takes the footer's deprecated min/max fields,
-# which hold signed byte order, as byte-order bounds, so a row group could be
-# skipped wrongly for a string comparison too (the probes on 26.10 returned the
-# right rows, but string pushdown stays off until it is proved on more files).
-# Both filters give the same rows above the scan;
-# only the row-group skipping is given up.
-#
-# Nor is a column pushed whose footer statistics are untrustworthy: a fixed-width
-# min or max of the wrong length (libcudf reads it past its end, or refuses the
-# read, or on an older build crashes), a min above its max (a row group
-# holding the rows is skipped), the bounds being the ones the reader takes
-# (min_value else min, max_value else max) and a chunk having to sit at the
-# schema leaf its path names, or a null count the reader would misuse (equal to
-# the chunk's value count while it has a bound: taken for "all null", the row
-# group is skipped; above the value count or negative: the read fails). The footer pass of src/parquet_footer.cpp names
-# such columns (`scan$stats_bad`); a conjunct on one stays above the scan, as a
-# double does, and the other columns of the file are still pushed.
+# The reader compares the FILE's values: no cast, no NA sentinel. A wrong row set
+# is the worst outcome, so only the few atoms of scan_atom() are pushed, and
+# anything doubtful stays above the scan, which costs only the row-group skipping:
+# - FLOAT64: libcudf (checked on 26.10) takes a NaN in a row group's footer min or
+#   max for a bound and skips the group, losing its rows.
+# - STRING: libcudf takes the footer's deprecated min/max, in signed byte order,
+#   as byte-order bounds. The probes on 26.10 returned the right rows, but this
+#   is not proved.
+# - A column with untrustworthy statistics (`scan$stats_bad`, found by
+#   src/parquet_footer.cpp): a min or max of the wrong length, a min above its
+#   max, or a null count the reader would misuse. It would skip row groups that
+#   hold rows, or fail the read.
+# A Bloom filter holds the bits of each value, so an `==` atom is exact only if
+# every value R calls equal to the literal has the literal's bits.
 
-# The pushdown option: `cuplyr.parquet_pushdown = FALSE` turns off both the
-# projection and the predicate pushdown.
+# `cuplyr.parquet_pushdown = FALSE` turns off projection and predicate pushdown.
 scan_pushdown_enabled <- function() {
   cuplyr_opt("parquet_pushdown")
 }
 
-# File types the reader can be trusted to compare without any of our
-# normalisation (not FLOAT64 or STRING: see the top of this file).
+# File types the reader compares as R does (see above)
 scan_pushable_types <- c("INT32", "INT64", "TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS")
 
 # The scan record of a node, or NULL.
@@ -62,7 +34,7 @@ node_scan <- function(node) {
 # Projection
 # -----------------------------------------------------------------------------
 
-# The scan node reading only `keep` (file order of the node's schema).
+# The scan node reading only `keep` (in the order of the node's schema)
 scan_project <- function(node, keep) {
   scan <- node$scan
   node$schema <- if (identical(scan$format, "csv")) {
@@ -75,9 +47,9 @@ scan_project <- function(node, keep) {
   node
 }
 
-# The column a plan that reads none still has to read, for its row count: the
-# first one R can hold (a LIST column would be an error), else the first. A CSV
-# file's first text column (nothing is converted, so nothing can warn), else the first.
+# The column a plan that reads none still reads, for its row count: the first one
+# R can hold (a LIST column would be an error); of a CSV file the first text
+# column (nothing is converted, so nothing can warn). Else the first.
 scan_row_count_column <- function(node) {
   scan <- node$scan
   nms <- node$schema$names
@@ -124,9 +96,8 @@ scan_compare_ops <- c(">" = "GREATER", ">=" = "GREATER_EQUAL", "<" = "LESS", "<=
                       "==" = "EQUAL", "!=" = "NOT_EQUAL")
 scan_flipped_ops <- c(">" = "<", ">=" = "<=", "<" = ">", "<=" = ">=", "==" = "==", "!=" = "!=")
 
-# The literal of a comparison against a column of file type `type`, as the value
-# the reader gets, or NULL when it does not convert EXACTLY (then the conjunct
-# stays above the scan).
+# The literal of a comparison with a column of file type `type`, as the reader
+# gets it, or NULL when it does not convert exactly.
 scan_literal <- function(lit, type) {
   v <- .subset2(lit, "value")
   lt <- .subset2(lit, "type")
@@ -136,18 +107,16 @@ scan_literal <- function(lit, type) {
   whole <- function(x, bound) is.finite(x) && x == floor(x) && abs(x) <= bound
   plain <- is.null(attributes(v))
   switch(type,
-    # INT32 file values the reader sees as they are: R's NA_integer_ is read as
-    # missing, so the literal can't be that value either (a double -2^31 is not
-    # an R integer)
+    # R's NA_integer_ is read as missing, so the literal can't be that value
     INT32 = {
       if (!plain || !lt %in% c("INT32", "FLOAT64")) return(NULL)
       x <- as.numeric(v)
       if (whole(x, 2147483647)) x
     },
-    # below 2^53: the GPU compares an INT64 with a double literal as doubles,
-    # which rounds values past 2^53 (2^53 + 1 == 2^53), and an atom must say
-    # what the residual predicate would. A whole double literal arrives here
-    # typed INT64 by ir_int64_retype_cmp(), not integer64, and stays above
+    # Below 2^53: the GPU compares an INT64 with a double literal as doubles,
+    # which rounds larger values, and an atom must say what the predicate above
+    # the scan would. A whole double literal arrives typed INT64
+    # (ir_int64_retype_cmp()), not integer64, and stays above.
     INT64 = {
       if (lt %in% c("INT32", "FLOAT64") && plain) {
         x <- as.numeric(v)
@@ -173,29 +142,18 @@ scan_literal <- function(lit, type) {
   )
 }
 
-# The smallest value of an integer file type: R's NA, which the read turns into
-# a missing value
+# The smallest value of an integer file type: R's NA
 scan_int_min <- function(type) if (identical(type, "INT32")) -2147483648 else -9223372036854775808
 
-# The atoms (and their text) a conjunct stands for, or NULL when it can't be
-# pushed. An atom is list(col, op, type, value); the record is
-# list(text, code, atoms): `text` is the reader's note (parquet_last_read()),
-# `code` the conjunct as R code (explain(), show_query()).
-#
-# Atoms, with the reasons they are exact:
-# - `col <cmp> lit` (or the literal first, flipped): a null column value gives a
-#   null comparison, which drops the row like R's NA. The literal is in the
-#   file type of the column.
-#   * INT32/INT64: the reader sees R's NA value (INT_MIN) as a number, so `<`,
-#     `<=` and `!=` get a `col > MIN` atom that drops those rows as the read will
-#     make them missing (`>`, `>=` and `==` already drop them: the literal is
-#     above MIN).
-# - `!is.na(col)`: INT32/INT64 only, as `col > MIN` (null and the sentinel both
-#   drop). `is.na()` is not pushed, and IS_NULL itself is not used: it skips row
-#   groups from each column's null count, which a writer may leave out next to
-#   min/max. `col > MIN` on such a file (a patched footer with no null count,
-#   tests/testthat/fixtures/parquet/no_null_count_stats.parquet) is tested and
-#   passes. Nor `is.na(col)` on INT: the sentinel is not null.
+# The atoms of a conjunct, or NULL when it can't be pushed: `list(text, code,
+# atoms)`, `text` being the reader's note (parquet_last_read()), `code` the
+# conjunct as R code (explain()) and an atom `list(col, op, type, value)`.
+# - `col <cmp> lit` (either order): a null value gives a null comparison, which
+#   drops the row like R's NA. For INT32/INT64 the reader sees R's NA (the type's
+#   minimum) as a number, so `<`, `<=` and `!=` get a `col > MIN` atom.
+# - `!is.na(col)` on INT32/INT64, as `col > MIN`. Not as IS_NULL, which skips row
+#   groups by their null count, and a writer may leave that out. `is.na(col)` is
+#   not pushed: the sentinel is not null.
 scan_atom <- function(ir, scan, schema) {
   if (!identical(.subset2(ir, "kind"), "call")) {
     return(NULL)
@@ -206,7 +164,7 @@ scan_atom <- function(ir, scan, schema) {
     i <- match(name, schema$names)
     if (is.na(i) || anyDuplicated(schema$names) > 0L) return(NULL)
     f <- match(name, scan$file_names)
-    # the schema type is the file's: no cast column, and a factor is not one
+    # (a cast column or a factor has another type than the file)
     if (is.na(f) || !identical(schema$types[[i]], scan$file_types[[f]]) ||
         !scan$file_types[[f]] %in% scan_pushable_types ||
         name %in% scan$stats_bad) {
@@ -257,15 +215,14 @@ scan_atom <- function(ir, scan, schema) {
   NULL
 }
 
-# How a literal reads in the plan text (explain(), parquet_last_read()).
+# How a literal reads in the reader's note
 scan_value_text <- function(lit) {
   v <- .subset2(lit, "value")
   format(v)
 }
 
-# Does an IR tree hold a missing literal anywhere (the `na` flag, a missing
-# scalar of any type, or a vector holding one)? Anything not recognised counts
-# as missing: this is a safety test, and it errs towards "yes".
+# Does an IR tree hold a missing literal? Anything not recognised counts as
+# missing: a safety test that errs towards "yes".
 scan_ir_has_missing <- function(ir) {
   switch(as.character(.subset2(ir, "kind"))[1L],
     col = FALSE,
@@ -286,38 +243,31 @@ scan_ir_has_missing <- function(ir) {
   )
 }
 
-# May `part` run on its own as a filter condition, away from its siblings? lower_filter()
-# folds a node's predicates into one `&`, where a missing literal takes the type
-# of the operand beside it; alone it is FLOAT64 and gpu_filter_expr() refuses it
-# (ir_infer_type() says BOOL8 for a bare NA, so the type alone proves nothing).
-# So a part needs a column, no missing literal, and a logical type.
+# May `part` be a filter condition of its own? lower_filter() folds a node's
+# predicates into one `&`, where a missing literal takes the type of the operand
+# beside it; alone it is FLOAT64 and gpu_filter_expr() refuses it (ir_infer_type()
+# still says BOOL8). So a part needs a column, no missing literal, and a logical
+# type.
 scan_part_standalone <- function(part, schema) {
   length(ir_cols(part)) > 0L && !scan_ir_has_missing(part) &&
     identical(tryCatch(ir_infer_type(part, schema), error = function(e) NA_character_), "BOOL8")
 }
 
-# A filter() directly on a parquet scan, with what the reader can decide moved
-# into the scan. Returns the scan node when every conjunct was pushed, the filter
-# over the narrower scan when some were, or `node` itself when none was.
-#
-# What is left above the scan is the conditions that were not pushed: a
-# predicate fully pushed is dropped, one partly pushed (a split `a & b`) keeps
-# its unpushed parts ANDed in order. The rows the reader keeps are exactly the
-# rows those pushed conditions keep, so dropping them changes no row. A part
-# alone is not the expression it was next to its siblings (see
-# scan_part_standalone()): if any part left above fails that test, the user's
-# whole filter stays above the scan, pushed conjuncts included.
+# A filter directly on a parquet scan, with what the reader can decide moved into
+# the scan: the scan when every conjunct was pushed, the filter with the others
+# over the scan when some were, or `node` itself. A partly pushed predicate keeps
+# its unpushed parts, ANDed in order. If a part left over can't stand alone
+# (scan_part_standalone()), the user's whole filter stays above the scan.
 scan_absorb_filter <- function(node) {
   scan_node <- .subset2(node, "input")
   scan <- .subset2(scan_node, "scan")
   schema <- .subset2(scan_node, "schema")
-  # a CSV reader has no filter: the filter stays a step above the scan
+  # a CSV reader has no filter
   if (identical(.subset2(scan, "format"), "csv")) {
     return(node)
   }
-  # grouped, `.by` and rowwise filters stay whole; so does a filter holding an
-  # integer-overflow check (F70): every predicate of one filter() sees the same
-  # rows in dplyr, and the check warns for the rows its siblings would drop
+  # Grouped, `.by` and rowwise filters stay whole. So does one holding an
+  # integer-overflow check: in dplyr it warns for the rows its siblings would drop.
   if (isTRUE(.subset2(node, "grouped"))) {
     return(node)
   }
@@ -419,10 +369,9 @@ plan_has_scan <- function(node) {
   FALSE
 }
 
-# A verb that has to run the pending plan at the verb (summarise_run_now()) knows
-# which columns it reads. A select of those, appended to a plan over a parquet
-# scan, lets projection pushdown keep the other columns out of the read; any
-# other table is returned as it is.
+# For a verb that runs the pending plan at the verb and knows which columns it
+# reads: a select of those keeps the others out of a parquet read. A plan over no
+# scan is returned as it is.
 plan_keep_columns <- function(.data, cols) {
   ops <- .subset2(.data, "lazy_ops")
   if (!scan_pushdown_enabled() || !inherits(ops, "ast_node") || !plan_has_scan(ops)) {

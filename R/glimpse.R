@@ -1,19 +1,3 @@
-# GPU-native glimpse() (Phase 3, task 4)
-#
-# No AST node (glimpse() is a terminal, side-effecting print method, not a
-# transformation): reuses the same bounded-preview approach as
-# print.tbl_gpu() (R/print.R) -- preview_frame()'s one gpu_head() call for the
-# first rows (at most width / 3) and gpu_dim() plus the schema
-# (schema_type_abbr()) for the counts and types --
-# rather than dplyr::glimpse()'s own approach of collect()-ing the entire
-# table first. This keeps glimpse() cheap even on a huge (or huge
-# pending-lazy) tbl_gpu: only pending lazy ops need to run (via compute(),
-# same as any other verb materializing before doing GPU work), never a full
-# gpu_collect() of every row/column.
-#
-# The output is pillar's own glimpse() of the preview rows (glimpse_body_lines()),
-# so a tbl_gpu glimpses exactly as the tibble collect() would give.
-
 #' Get a glimpse of a GPU table's structure
 #'
 #' Prints a compact summary of a `tbl_gpu`'s structure -- row/column counts,
@@ -65,8 +49,7 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
   width <- body_width(width)
   rows <- as.integer(width / 3)
 
-  # A lazy table with pending ops runs its plan once for the preview and keeps
-  # nothing; if the plan fails, the failure is shown instead of raised.
+  # As in format.tbl_gpu(): the plan runs once and nothing is kept
   lazy_line <- NULL
   materialized <- x
   scan_rows <- NULL
@@ -74,7 +57,7 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
     n_ops <- ast_count_ops(.subset2(x, "lazy_ops"))
     kind <- scan_plan_kind(x)
     if (identical(kind, "other")) {
-      # a plan over a parquet file (F85) is never run to print it
+      # a plan over a file is never run to print it
       glimpse_lazy_failure(x, NULL, paste0("Lazy: ", n_ops, " pending step", if (n_ops != 1L) "s",
                                            " over a file; not run for this preview\n"))
       return(invisible(x))
@@ -113,7 +96,6 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
   cat("Columns: ", count_label(dims[2]), "\n", sep = "")
   cat(lazy_line)
 
-  # Groups: / Rowwise: as the header of a printed table has them
   grouping <- tbl_sum(materialized)[-1L]
   if (length(grouping) > 0L) {
     cat(names(grouping), ": ", grouping, "\n", sep = "")
@@ -123,9 +105,8 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
   invisible(x)
 }
 
-# glimpse() of a lazy table whose plan failed: unknown rows, the stored
-# schema's columns and types, and the condition's message.
-# @keywords internal
+# glimpse() of a lazy table whose plan failed or was not run: unknown rows, the
+# stored schema, and the condition's message
 glimpse_lazy_failure <- function(x, err, lazy_line) {
   schema <- .subset2(x, "schema")
   col_names <- display_names(schema$names)

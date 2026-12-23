@@ -1,4 +1,4 @@
-# Print method for tbl_gpu (glimpse-style output)
+# Printing a tbl_gpu: a tibble's header and a glimpse()-style body
 
 #' Summary header of a tbl_gpu (pillar)
 #'
@@ -27,18 +27,15 @@ tbl_sum.tbl_gpu <- function(x, ...) {
   out
 }
 
-# A count as pillar writes one in a header (dim_desc(), the group count): the
-# thousands mark is "." when OutDec is ",", else ",", and a double (a parquet
-# footer's row count) is formatted as an integer, not as `1e+05`.
+# A count as pillar writes one in a header; a double (a parquet footer's row count)
+# is formatted as an integer, not as `1e+05`
 count_label <- function(n) {
   mark <- if (identical(getOption("OutDec"), ",")) "." else ","
   formatC(n, big.mark = mark, format = "d")
 }
 
-# pillar caches the number of colours, and only tibble's print()/format()
-# refresh it (format_tbl() forgets it first), so a change of the colour options
-# is seen there and nowhere else. Formatting an empty tibble through that
-# exported route does the same refresh; called before any line is styled.
+# pillar caches the number of colours, and only tibble's print()/format() refresh
+# it. Formatting an empty tibble does; called before any line is styled.
 refresh_pillar_colours <- function() {
   invisible(format(tibble::tibble()))
 }
@@ -47,20 +44,18 @@ refresh_pillar_colours <- function() {
 format.tbl_gpu <- function(x, width = NULL, ...) {
   refresh_pillar_colours()
 
-  # the header wraps at the print width; the glimpse-style body follows
-  # glimpse()'s rule, which ignores an infinite width option
+  # the header wraps at the print width; the body follows glimpse()'s rule, which
+  # ignores an infinite width option
   body_w <- body_width(width)
   if (!is.finite(body_w)) body_w <- getOption("width", 80)
   width <- print_width(width)
 
-  # A lazy table with pending operations runs its plan once and shows the
-  # result like an eager table, with "[lazy]" in the header. Nothing is kept:
-  # `res` is a local, freed when format() returns, and `x` stays as it is.
+  # A lazy table with pending operations runs its plan once and shows the result.
+  # Nothing is kept: `res` is freed when format() returns, and `x` stays as it is.
   if (has_pending_ops(x)) {
-    # A plan over a parquet file (F85) is never run to print it: a bare scan or
-    # a select/rename chain over one reads just the first rows (when its first
-    # row groups are small, scan_preview_table()), any other plan shows its
-    # schema.
+    # A plan over a file is never run to print it: a bare scan or a select/rename
+    # chain over one reads just the first rows (when its first row groups are
+    # small), any other plan shows its schema.
     kind <- scan_plan_kind(x)
     if (identical(kind, "other")) {
       return(unmaterialized_lines(x, width))
@@ -90,7 +85,6 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
     return(c(tbl_gpu_body_lines(res, width, body_w, "A tbl_gpu [lazy]"), lazy_footer(width)))
   }
 
-  # No GPU data and nothing to run: show the schema only
   if (is.null(.subset2(x, "ptr"))) {
     return(unmaterialized_lines(x, width))
   }
@@ -104,9 +98,8 @@ print.tbl_gpu <- function(x, ..., width = NULL) {
   invisible(x)
 }
 
-# The schema of a lazy table that is not run (no data to show, or a plan over
-# a file that printing must not read). Every line is subtle, as pillar's
-# header and footer lines are, and wraps at `width`.
+# The schema of a lazy table that is not run. Every line is subtle, as pillar's
+# header and footer lines are.
 unmaterialized_lines <- function(x, width) {
   grouping <- lazy_grouping_sum(x)
   c(
@@ -121,9 +114,8 @@ unmaterialized_lines <- function(x, width) {
   )
 }
 
-# A lazy table whose plan failed (an error, out of GPU memory): the header with
-# unknown rows, the grouping (metadata), the schema, the plan size and the
-# condition's message. print() never re-raises it.
+# A lazy table whose plan failed: the header with unknown rows, the schema, the
+# plan size and the condition's message. print() never re-raises it.
 lazy_failure_lines <- function(x, err, width) {
   ncols <- length(.subset2(x, "schema")$names)
   dims <- sub("^1", "??", pillar::dim_desc(matrix(0L, 1L, ncols)))
@@ -144,8 +136,7 @@ lazy_failure_lines <- function(x, err, width) {
 }
 
 # `text` split at spaces into lines of at most `limit` characters, the first
-# starting with `first`, the others with `cont`; a word wider than the limit
-# keeps its own line. Not styled.
+# starting with `first`, the others with `cont`. A wider word keeps its own line.
 wrap_text <- function(text, limit, first, cont = "#   ") {
   words <- strsplit(text, " ", fixed = TRUE)[[1L]]
   out <- character()
@@ -164,10 +155,8 @@ wrap_text <- function(text, limit, first, cont = "#   ") {
   c(out, cur)
 }
 
-# The one-line hint ending a lazy print, where the data and the plan are,
-# wrapped the way pillar wraps its footers (wrap_footer_bullet()): greedy, at
-# most `width - 1` characters a line, the first line starting with the info
-# bullet and the others "#   ", every line subtle.
+# The hint ending a lazy print, wrapped as pillar wraps its footers: at most
+# `width - 1` characters a line, the first starting with the info bullet
 lazy_footer <- function(width) {
   pillar::style_subtle(wrap_text(
     "Use collect() to get the data and explain() to see the plan",
@@ -175,8 +164,7 @@ lazy_footer <- function(width) {
   ))
 }
 
-# "# Schema: a <dbl>, b <chr>" wrapped at `width`, continuation lines "#   ".
-# A single entry wider than the width keeps its own line.
+# "# Schema: a <dbl>, b <chr>" wrapped at `width`. A wider entry keeps its own line.
 schema_line <- function(schema, width, unspecified = NULL) {
   entries <- paste0(display_names(schema$names), " <",
                     schema_type_abbr(schema, unspecified), ">")
@@ -199,12 +187,9 @@ schema_line <- function(schema, width, unspecified = NULL) {
   c(lines, cur)
 }
 
-# The label pillar shows for each column of the collected table, from the
-# schema alone (no collect()): by position, so duplicated names are safe.
-# `unspecified` is the table's `$unspecified` field: collect_frame() turns those
-# BOOL8 columns (the first column of each name) back into vctrs::unspecified(),
-# which pillar labels "???". `lvls` is levels_by_position(schema), when the
-# caller already has it.
+# The label pillar shows for each column of the collected table, from the schema
+# alone, by position. `unspecified`: the BOOL8 columns collect() turns back into
+# vctrs::unspecified(), which pillar labels "???". `lvls`: levels_by_position(schema).
 schema_type_abbr <- function(schema, unspecified = NULL, lvls = levels_by_position(schema)) {
   types <- unname(schema$types)
   out <- character(length(types))
@@ -234,10 +219,9 @@ schema_type_abbr <- function(schema, unspecified = NULL, lvls = levels_by_positi
   out
 }
 
-# The header and the glimpse-style body of a table with GPU data and nothing
-# pending, `name` being the header's first name ("A tbl_gpu"), as lines.
-# `dims` replaces the dimensions in the header (a preview of a file knows its
-# row count from the footer, not from the rows it holds).
+# The header and the glimpse()-style body of a table with nothing pending.
+# `dims` replaces the dimensions in the header (a preview of a file knows its row
+# count from the footer).
 tbl_gpu_body_lines <- function(x, width, body_w, name, dims = NULL) {
   if (is.null(dims)) {
     header <- tbl_gpu_header(x, width, name = name)
@@ -250,20 +234,17 @@ tbl_gpu_body_lines <- function(x, width, body_w, name, dims = NULL) {
   c(header, glimpse_body_lines(preview_frame(x, 10L), body_w))
 }
 
-# pillar's own glimpse() of the preview tibble `preview`, without its "Rows:"
-# and "Columns:" lines: the "$ name <type> values" lines, so type labels, number
-# formatting, quoting, ticks on names, truncation and styling are pillar's.
+# pillar's own glimpse() of the preview tibble, without its "Rows:" and "Columns:"
+# lines
 glimpse_body_lines <- function(preview, width) {
   out <- utils::capture.output(pillar::glimpse(preview, width = width))
   out[-(1:2)]
 }
 
-# What a preview shows for a column R cannot hold (gpu_head() returns NULL for
-# it, F105): the other columns still preview, and nothing raises.
+# What a preview shows for a column R cannot hold (gpu_head() returns NULL for it)
 unholdable_placeholder <- "[cannot be shown in R]"
 
-# A column of `n` NAs that glimpse() shows as `<label> text`: the stand-in, in
-# a preview tibble, for a column R cannot hold (or one whose preview failed).
+# A column of `n` NAs that glimpse() shows as `<label> text`
 unholdable_column <- function(n, label, text = unholdable_placeholder) {
   structure(rep(NA, n), class = "cuplyr_unholdable", label = label, text = text)
 }
@@ -280,12 +261,9 @@ format_glimpse.cuplyr_unholdable <- function(x, ...) {
   attr(x, "text", exact = TRUE)
 }
 
-# The first `n` rows of a table with GPU data as the tibble collect() would
-# give for them, from one gpu_head() call (so at most `n` rows leave the GPU):
-# factor labels, zones, integer64, unspecified columns and attributes come from
-# finish_collected_frame(). A column R cannot hold is an unholdable_column()
-# labelled with its schema type; if the transfer itself fails, so is every one,
-# saying the preview is unavailable.
+# The first `n` rows of a table with GPU data as the tibble collect() would give for
+# them, from one gpu_head() call. A column R cannot hold is an
+# unholdable_column(); if the transfer itself fails, every one is.
 preview_frame <- function(x, n) {
   schema <- .subset2(x, "schema")
   # the names collect() uses (an NA name comes back as ""), not display_names()
@@ -303,7 +281,7 @@ preview_frame <- function(x, n) {
     return(tibble::as_tibble(cols, .name_repair = "minimal"))
   }
   bad <- which(vapply(raw, is.null, logical(1)))
-  # (the lossy and unholdable marks are collect()'s to raise, not the preview's)
+  # (these marks are collect()'s to raise, not the preview's)
   attr(raw, "cuplyr_lossy") <- NULL
   attr(raw, "cuplyr_unholdable") <- NULL
   len <- nrows()
@@ -317,9 +295,8 @@ preview_frame <- function(x, n) {
   out
 }
 
-# The group or rowwise vars of `x` as tbl_sum() entries, without a group count
-# (a lazy table's plan is not run to print it) unless fixed group keys already
-# hold the groups (F71), whose count is then known.
+# The group or rowwise vars of `x` as tbl_sum() entries. The number of groups is
+# only given when fixed group keys hold them: the plan is not run to count them.
 lazy_grouping_sum <- function(x) {
   groups <- .subset2(x, "groups")
   if (is_rowwise_gpu(x)) {
@@ -337,21 +314,16 @@ lazy_grouping_sum <- function(x) {
   }
 }
 
-# The print width in pillar's order (pillar 1.11.1, get_width_print()): the
-# `width` argument, then options pillar.width, tibble.width and dplyr.width
-# (pillar plans to soft-deprecate the last two in v2.0.0), then
-# getOption("width"). tbl_format_header() caps the header at
-# cli::console_width() on top of that.
+# The print width in the order of pillar 1.11.1's get_width_print(): the
+# argument, then these options
 print_width <- function(width = NULL) {
   width %||% getOption("pillar.width") %||% getOption("tibble.width") %||%
     getOption("dplyr.width") %||% getOption("width", 80)
 }
 
-# The width of the `$ col <type> values` body: glimpse()'s rule (pillar
-# 1.11.1, get_width_glimpse()). The `width` argument as given; otherwise the
-# option chain of print_width(), used only if finite (an infinite
-# pillar.width / tibble.width, a common setting, would let the lines run past
-# the console), else getOption("width").
+# The width of the `$ col <type> values` body, as in pillar 1.11.1's
+# get_width_glimpse(): the `width` argument as given, or the options' value if it
+# is finite, else getOption("width")
 body_width <- function(width = NULL) {
   if (!is.null(width)) {
     return(width)
@@ -360,14 +332,10 @@ body_width <- function(width = NULL) {
   if (is.finite(width)) width else getOption("width", 80)
 }
 
-# tibble's header lines for `sum` (default tbl_sum(x)) with the first name
-# ("A tibble" / "A data frame") renamed "A tbl_gpu": pillar's own
-# tbl_format_header(), so the "name:" padding, wrapping at `width` with "#   "
-# continuation lines and subtle styling are exactly tibble's. `setup` carries
-# the fields that method reads (tbl_sum, width; see ?pillar::tbl_format_setup).
-# `width` is the resolved print width (print_width()). A different `name`
-# ("A tbl_gpu [lazy]") only replaces the text of the first line, after the
-# padding, so the other lines stay those of an eager table.
+# tibble's header lines for `sum`, from pillar's own tbl_format_header() (`setup`
+# holds the fields it reads), with the first name replaced. A longer `name` only
+# replaces the text of the first line, after the padding, so the other lines stay
+# those of an eager table.
 tbl_gpu_header <- function(x, width, sum = tbl_sum(x), name = "A tbl_gpu") {
   names(sum)[1] <- "A tbl_gpu"
   out <- pillar::tbl_format_header(x, list(tbl_sum = sum, width = width))
@@ -377,8 +345,8 @@ tbl_gpu_header <- function(x, width, sum = tbl_sum(x), name = "A tbl_gpu") {
   out
 }
 
-# Column names as printed: an NA name shows as "NA" (nchar(NA_character_) is
-# NA and would break the width arithmetic).
+# Column names as printed (nchar(NA_character_) is NA, which would break the width
+# arithmetic)
 display_names <- function(nms) {
   nms[is.na(nms)] <- "NA"
   nms
