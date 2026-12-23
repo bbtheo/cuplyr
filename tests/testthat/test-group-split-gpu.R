@@ -1,5 +1,13 @@
-# group_split() regressions: message parity with dplyr and the unspecified()
-# marker on chunks.
+# group_split(): message parity with dplyr and the unspecified() marker on chunks.
+
+# The chunks and the ptype of a group_split() against dplyr's.
+expect_same_split <- function(got, want) {
+  expect_length(got, length(want))
+  for (i in seq_along(want)) {
+    expect_identical(tibble::as_tibble(dplyr::collect(got[[i]])), want[[i]])
+  }
+  expect_identical(tibble::as_tibble(dplyr::collect(attr(got, "ptype"))), attr(want, "ptype"))
+}
 
 test_that("group_split(keep =) is defunct with dplyr's message", {
   skip_if_no_gpu()
@@ -17,18 +25,7 @@ test_that("group_split(keep =) is defunct with dplyr's message", {
 test_that("group_split() keeps vctrs::unspecified() columns on chunks", {
   skip_if_no_gpu()
   df <- tibble::tibble(g = c(1, 1, 2), u = vctrs::unspecified(3))
-  want <- dplyr::group_split(df, g)
-
-  got <- dplyr::group_split(tbl_gpu(df), g)
-  expect_length(got, length(want))
-  for (i in seq_along(want)) {
-    expect_identical(tibble::as_tibble(dplyr::collect(got[[i]])), want[[i]])
-  }
-  expect_identical(
-    tibble::as_tibble(dplyr::collect(attr(got, "ptype"))),
-    attr(want, "ptype")
-  )
-
+  expect_same_split(dplyr::group_split(tbl_gpu(df), g), dplyr::group_split(df, g))
   got0 <- dplyr::group_split(tbl_gpu(df))
   expect_identical(tibble::as_tibble(dplyr::collect(got0[[1]])), dplyr::group_split(df)[[1]])
 })
@@ -55,16 +52,6 @@ test_that("gpu_split_rows() rejects sizes beyond the table and bad indices", {
 
 test_that("group_split(.keep = FALSE) keeps vctrs::unspecified() columns on chunks", {
   skip_if_no_gpu()
-  check <- function(got, want) {
-    expect_length(got, length(want))
-    for (i in seq_along(want)) {
-      expect_identical(tibble::as_tibble(dplyr::collect(got[[i]])), want[[i]])
-    }
-    expect_identical(
-      tibble::as_tibble(dplyr::collect(attr(got, "ptype"))),
-      attr(want, "ptype")
-    )
-  }
   for (df in list(
     tibble::tibble(g = c(1, 1, 2), u = vctrs::unspecified(3)),
     tibble::tibble(g = c(1, 1, 2), x = 1:3, u = vctrs::unspecified(3))
@@ -72,34 +59,24 @@ test_that("group_split(.keep = FALSE) keeps vctrs::unspecified() columns on chun
     want <- dplyr::group_split(df, g, .keep = FALSE)
     want_grp <- dplyr::group_split(dplyr::group_by(df, g), .keep = FALSE)
     for (mk in list(tbl_gpu, function(d) as_lazy(tbl_gpu(d)))) {
-      check(dplyr::group_split(mk(df), g, .keep = FALSE), want)
-      check(dplyr::group_split(dplyr::group_by(mk(df), g), .keep = FALSE), want_grp)
+      expect_same_split(dplyr::group_split(mk(df), g, .keep = FALSE), want)
+      expect_same_split(dplyr::group_split(dplyr::group_by(mk(df), g), .keep = FALSE), want_grp)
     }
   }
 })
 
 test_that("group_split() with computed keys keeps vctrs::unspecified() columns", {
   skip_if_no_gpu()
-  check <- function(got, want) {
-    expect_length(got, length(want))
-    for (i in seq_along(want)) {
-      expect_identical(tibble::as_tibble(dplyr::collect(got[[i]])), want[[i]])
-    }
-    expect_identical(
-      tibble::as_tibble(dplyr::collect(attr(got, "ptype"))),
-      attr(want, "ptype")
-    )
-  }
   df <- tibble::tibble(g = c(1, 1, 2), u = vctrs::unspecified(3))
   for (mk in list(tbl_gpu, function(d) as_lazy(tbl_gpu(d)))) {
-    check(dplyr::group_split(mk(df), k = g * 2), dplyr::group_split(df, k = g * 2))
-    check(
+    expect_same_split(dplyr::group_split(mk(df), k = g * 2), dplyr::group_split(df, k = g * 2))
+    expect_same_split(
       dplyr::group_split(mk(df), k = g * 2, .keep = FALSE),
       dplyr::group_split(df, k = g * 2, .keep = FALSE)
     )
     # a computed key that overwrites the unspecified column is a plain double
-    check(dplyr::group_split(mk(df), u = g * 2), dplyr::group_split(df, u = g * 2))
-    check(
+    expect_same_split(dplyr::group_split(mk(df), u = g * 2), dplyr::group_split(df, u = g * 2))
+    expect_same_split(
       dplyr::group_split(mk(df), u = g * 2, .keep = FALSE),
       dplyr::group_split(df, u = g * 2, .keep = FALSE)
     )
