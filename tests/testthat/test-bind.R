@@ -66,7 +66,7 @@ bind_rows_cases <- list(
   }),
   "a single table" = list(data.frame(a = 1:5, b = c("a", "b", "c", "d", "e"))),
   "columns in another order" = list(
-    data.frame(x = 1:2, y = 3:4, z = 5:6), data.frame(z = 7:8, x = 9:10, y = 11:12),
+    data.frame(z = 1:2, x = 3:4, y = 5:6), data.frame(x = 7:8, y = 9:10, z = 11:12),
     data.frame(y = 13:14, z = 15:16, x = 17:18)
   ),
   "a column missing from the second table" = list(

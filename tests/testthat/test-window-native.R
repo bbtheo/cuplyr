@@ -37,7 +37,8 @@ test_that("grouped row_number() handles duplicate + NA group keys", {
   for (grp in list(c(1, 1, NA, 2, 2, NA, 1, 2, NA), c(2, 1, 2, 1, 1, 2, 2, 1, 1))) {
     df <- data.frame(grp = grp, x = 1:9)
     expected <- dplyr::mutate(dplyr::group_by(df, grp), rn = dplyr::row_number())$rn
-    expect_equal(run_window(df, list(row_number_spec), group_cols = "grp")$rn, expected)
+    expect_equal(run_window(df, list(row_number_spec), group_cols = "grp")$rn, expected,
+                 info = paste("grp:", toString(grp)))
   }
 })
 

@@ -209,6 +209,8 @@ memory_bench_lib <- function() {
   if (!file.exists(path)) testthat::skip("bench/memory-resource-lib.R missing (failure recorded)")
   e <- new.env(parent = globalenv())
   sys.source(path, envir = e)
+  testthat::expect_true(is.function(e$mr_read_csv), label = "mr_read_csv() is defined")
+  testthat::expect_true(is.function(e$mr_append_csv), label = "mr_append_csv() is defined")
   e
 }
 

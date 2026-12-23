@@ -14,9 +14,11 @@ levels_cb <- tibble::tibble(f = factor(c("c", NA, "b"), levels = c("c", "b")), x
 
 # `fn(x, y)` fails on the plain tables and on eager and lazy GPU tables.
 expect_pair_error <- function(fn, x, y, ...) {
-  expect_error(fn(x, y), ...)
+  case <- paste(deparse(levels(x$f)), "and", deparse(levels(y$f)))
+  expect_error(fn(x, y), ..., info = case)
   for (lazy in c(FALSE, TRUE)) {
-    expect_error(fn(tbl_gpu(x, lazy = lazy), tbl_gpu(y, lazy = lazy)), ...)
+    expect_error(fn(tbl_gpu(x, lazy = lazy), tbl_gpu(y, lazy = lazy)), ...,
+                 info = paste0(case, ", lazy = ", lazy))
   }
 }
 

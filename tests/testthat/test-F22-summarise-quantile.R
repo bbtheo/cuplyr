@@ -184,3 +184,18 @@ test_that("aggregations of one window argument share its window stage", {
                 e = max(x - mean(x)), f = any(cumsum(x) > 3))
   })
 })
+
+test_that("reframe() plan leaves string min()/max()/range() to dplyr outside a C collation", {
+  skip_if_no_gpu()
+  schema <- list(names = c("g", "s", "x"), types = c("FLOAT64", "STRING", "FLOAT64"))
+  withr::local_collate("C")
+  expect_false(is.null(reframe_native_plan(rlang::quos(r = range(s)), schema)))
+  expect_false(is.null(reframe_native_plan(rlang::quos(lo = min(s), q = quantile(x, c(0, 1))), schema)))
+  withr::local_collate("en_US.UTF-8")
+  expect_null(reframe_native_plan(rlang::quos(r = range(s)), schema))
+  expect_null(reframe_native_plan(rlang::quos(lo = min(s), q = quantile(x, c(0, 1))), schema))
+  expect_null(reframe_native_plan(rlang::quos(hi = max(s, na.rm = TRUE), r = range(x)), schema))
+  expect_null(reframe_native_plan(rlang::quos(r = range(toupper(s))), schema))
+  # numbers keep the native path whatever the collation
+  expect_false(is.null(reframe_native_plan(rlang::quos(r = range(x), lo = min(x)), schema)))
+})

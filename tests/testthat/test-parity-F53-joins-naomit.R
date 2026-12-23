@@ -97,17 +97,6 @@ test_that("na.omit() drops rows with any NA, like na.omit.data.frame()", {
   expect_equal(collect(na.omit(tbl_gpu(d))), want)
 })
 
-test_that("na.omit() drops rows holding a NaN computed on the GPU", {
-  skip_if_no_gpu()
-  df <- tibble::tibble(x = c(0, 1, 2, NA), y = c(0, 1, 1, 1))
-  want <- f53j_strip_na_action(stats::na.omit(dplyr::mutate(df, r = x / y)))
-  for (lazy in c(FALSE, TRUE)) {
-    got <- collect(stats::na.omit(dplyr::mutate(tbl_gpu(df, lazy = lazy), r = x / y)))
-    expect_equal(got, want, info = paste("lazy =", lazy))
-    expect_equal(nrow(got), 2L)
-  }
-})
-
 test_that("na.omit() on a table without NAs, an empty table, and a grouped table", {
   skip_if_no_gpu()
   clean <- tibble::tibble(a = c(1, 2), b = c("x", "y"))

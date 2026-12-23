@@ -152,3 +152,15 @@ test_that("reducers over row_number() stay native in summarise()", {
                      m = max(dplyr::row_number()), s = sum(dplyr::row_number()))
   })
 })
+
+test_that("na.omit() drops rows holding a NaN computed on the GPU", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(0, 1, 2, NA), y = c(0, 1, 1, 1))
+  want <- stats::na.omit(dplyr::mutate(df, r = x / y))
+  attr(want, "na.action") <- NULL
+  for (lazy in c(FALSE, TRUE)) {
+    got <- collect(stats::na.omit(dplyr::mutate(tbl_gpu(df, lazy = lazy), r = x / y)))
+    expect_equal(got, want, info = paste("lazy =", lazy))
+    expect_equal(nrow(got), 2L)
+  }
+})

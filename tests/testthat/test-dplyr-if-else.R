@@ -9,6 +9,8 @@
 if_else_df <- data.frame(
   x = c(5, NA, 3, 8, -2, 1, 9, 4, 6, 2),
   y = c(2, 4, NA, 1, 6, 3, 20, 4, NA, 5),
+  i = c(1L, 2L, 3L, NA, 5L, 6L, 7L, NA, 9L, 10L),
+  flag = c(TRUE, FALSE, NA, TRUE, FALSE, TRUE, NA, FALSE, TRUE, FALSE),
   s = c("banana", "apple", NA, "cherry", "date", NA, "fig", "grape", "honeydew", "kiwi")
 )
 

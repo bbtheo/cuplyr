@@ -16,6 +16,9 @@ grouped_df <- data.frame(g = c("a", "a", "a", "b", "b", "b", "b"), x = c(1, 2, 3
 
 window_filter_cases <- list(
   "x > mean(x)" = list(grouped_df, function(d) dplyr::filter(d, x > mean(x))),
+  "x > mean(x), one column" = list(
+    data.frame(x = c(1, 2, 3, 4)), function(d) dplyr::filter(d, x > mean(x))
+  ),
   "x > mean(x), grouped" = list(grouped_df, function(d) by_g(d) |> dplyr::filter(x > mean(x))),
   "n() > 2" = list(grouped_df, function(d) dplyr::filter(d, dplyr::n() > 2)),
   "n() > 2, grouped" = list(grouped_df, function(d) by_g(d) |> dplyr::filter(dplyr::n() > 2)),

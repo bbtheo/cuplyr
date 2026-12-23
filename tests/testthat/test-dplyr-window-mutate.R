@@ -113,6 +113,15 @@ for (case in names(window_mutate_cases)) {
   })
 }
 
+test_that("window mutate() of a one-column table, with and without rows, matches dplyr", {
+  skip_if_no_gpu()
+  for (x in list(c(1, 2, NA, 4, 5), numeric(0))) {
+    expect_same_both_modes(data.frame(x = x), function(d) {
+      dplyr::mutate(d, cs = cumsum(x), lg = dplyr::lag(x), rn = dplyr::row_number())
+    }, info = paste(length(x), "rows"))
+  }
+})
+
 test_that("lag()/lead() with n=/default= preserve row order on shuffled grouped data", {
   skip_if_no_gpu()
   df <- data.frame(
