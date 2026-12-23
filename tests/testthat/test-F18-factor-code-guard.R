@@ -37,8 +37,7 @@ test_that("comparisons on computed factors match dplyr", {
   # a string function of a factor works on its labels
   expect_dplyr_both(df, function(d) dplyr::filter(d, toupper(f) == "10"))
   expect_dplyr_both(
-    df, function(d) dplyr::summarise(dplyr::group_by(d, g), m = sum(dplyr::lag(f) == f, na.rm = TRUE)),
-    arrange_by = "g"
+    df, function(d) dplyr::summarise(dplyr::group_by(d, g), m = sum(dplyr::lag(f) == f, na.rm = TRUE))
   )
 })
 

@@ -51,7 +51,7 @@ roll_call <- function(spec) {
 
 # The columns of the named list `specs` in one mutate() on the GPU, grouped by
 # df$g if `grouped`.
-roll_gpu <- function(df, specs, lazy = FALSE, grouped = FALSE) {
+roll_gpu <- function(df, specs, lazy = TRUE, grouped = FALSE) {
   gt <- tbl_gpu(df, lazy = lazy)
   if (grouped) gt <- dplyr::group_by(gt, g)
   collect(dplyr::mutate(gt, !!!lapply(specs, roll_call)))
@@ -92,7 +92,7 @@ expect_roll_rows <- function(got, ref, info, tol = 1e-9, floor = 1, scale = abs(
 }
 
 # roll_gpu() against roll_ref(), row by row. `tol` is recycled over `specs`.
-expect_rolls <- function(df, specs, info = "", lazy = FALSE, grouped = FALSE, tol = 1e-9, floor = 1) {
+expect_rolls <- function(df, specs, info = "", lazy = TRUE, grouped = FALSE, tol = 1e-9, floor = 1) {
   got <- roll_gpu(df, specs, lazy, grouped)
   tol <- rep_len(tol, length(specs))
   for (i in seq_along(specs)) {

@@ -50,7 +50,7 @@ test_that("F59: input/output types are unchanged (integer, logical, Date, POSIXc
   skip_if_no_gpu()
   set.seed(5904)
   roll_one <- function(x, stat, n, na_rm) {
-    roll_gpu(data.frame(x = x), list(y = roll_spec(stat, n, na_rm)))$y
+    roll_gpu(data.frame(x = x), list(y = roll_spec(stat, n, na_rm)), lazy = FALSE)$y
   }
   # Integer sums must be exact, including values near the INT32 limits.
   xi <- sample(c(-2147483647L, 2147483647L, -5L, 0L, 7L, NA), 20000, TRUE)

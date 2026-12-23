@@ -10,6 +10,14 @@ test_that("B1: a window part with no finite value (na.rm = TRUE) is exact, eager
   expect_roll_grid(df, 3L, stats = c("mean", "sum"), na_rm = TRUE, tol = 1e-15, floor = 0)
   expect_roll_grid(df2, 3L, stats = c("mean", "sum"), na_rm = TRUE, tol = 1e-15, floor = 0)
   expect_roll_grid(df2, 3L, stats = "sd", na_rm = TRUE, tol = 1e-12, floor = 0)
+  # two statistics in one mutate() share a scan
+  mean_na <- roll_spec("mean", 3L, TRUE)
+  for (lazy in c(FALSE, TRUE)) {
+    expect_rolls(df, list(m = mean_na, s = roll_spec("sum", 3L, TRUE)), lazy = lazy,
+                 tol = 1e-14, floor = 0)
+    expect_rolls(df2, list(d = roll_spec("sd", 3L, TRUE), m = mean_na), lazy = lazy,
+                 tol = c(1e-12, 1e-14), floor = 0)
+  }
 })
 
 test_that("B1: mixed magnitudes with NA, na.rm = TRUE, every row within 1e-12 of its window", {
@@ -21,12 +29,12 @@ test_that("B1: mixed magnitudes with NA, na.rm = TRUE, every row within 1e-12 of
   df <- data.frame(x = x)
   for (w in c(3L, 4L, 11L)) {
     for (stat in c("sum", "mean")) {
-      got <- roll_gpu(df, list(y = roll_spec(stat, w, TRUE)))$y
+      got <- roll_gpu(df, list(y = roll_spec(stat, w, TRUE)), lazy = FALSE)$y
       expect_roll_rows(got, roll_ref(x, w, stat, TRUE), paste(stat, w), tol = 1e-12,
                        floor = 0, scale = roll_ref(abs(x), w, stat, TRUE))
     }
   }
-  expect_rolls(df, list(y = roll_spec("sd", 3L, TRUE)), tol = 1e-9, floor = 0)
+  expect_rolls(df, list(y = roll_spec("sd", 3L, TRUE)), lazy = FALSE, tol = 1e-9, floor = 0)
 })
 
 test_that("windows wider than 4096 match the reference (NA-free and with NA)", {

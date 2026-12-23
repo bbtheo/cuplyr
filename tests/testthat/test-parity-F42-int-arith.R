@@ -105,7 +105,7 @@ test_that("grouped mutate and transmute use the same checked arithmetic", {
 test_that("zero-row integer arithmetic keeps integer types", {
   skip_if_no_gpu()
   gpu_only()
-  expect_dplyr_muffled(
+  expect_dplyr_overflow(
     f42_df()[0, ], function(d) mutate(d, a = x + y, m = x * 2L, q = x %/% y, w = x * 2L - y)
   )
 })
@@ -250,7 +250,7 @@ test_that("typed NA operands give NA without a warning, in every verb and mode",
   expect_dplyr_both(d, function(t) mutate(t, z = x + NA_integer_, w = x * NA_integer_))
   for (lazy in c(FALSE, TRUE)) {
     gt <- tbl_gpu(d, lazy = lazy)
-    expect_no_warning(collect(mutate(gt, a = x + NA_integer_, b = NA_integer_ * y)))
+    expect_no_warning(collect(mutate(gt, a = x + NA_integer_, b = NA_integer_ * y, m = x * NA_integer_)))
     expect_no_warning(collect(filter(gt, x - NA_integer_ > 0L)))
     expect_no_warning(collect(summarise(gt, s = sum(x + NA_integer_, na.rm = TRUE))))
   }

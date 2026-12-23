@@ -129,11 +129,22 @@ test_that("summarise(): an overflowing sum doesn't turn in-range sums into doubl
   expect_dplyr_overflow(d, function(t) summarise(t, m = dplyr::last(cumsum(x * sum(x))), .by = g))
 })
 
+test_that("summarise() of an overflowing window sum warns at the verb on a lazy table", {
+  skip_if_no_gpu()
+  e <- data.frame(x = c(1L, 1L), y = c(M, 5L), z = c(50000L, 50000L))
+  d <- data.frame(g = c(1, 1, 2, 2), x = c(M, 5L, 50000L, 50000L))
+  overflow <- "NAs produced by integer overflow"
+  expect_warning(summarise(tbl_gpu(e), m = max(x * sum(y) + z * sum(z))), overflow)
+  expect_warning(summarise(group_by(tbl_gpu(d), g), m = max(x * sum(x))), overflow)
+})
+
 test_that("filter(): an overflowing group's sum doesn't hide another group's overflow", {
   skip_if_no_gpu()
   d <- data.frame(g = c(1, 1, 2, 2), x = c(M, 5L, 50000L, 50000L))
   expect_dplyr_overflow(d, function(t) filter(t, x * sum(x) > 0L, .by = g))
   expect_dplyr_overflow(d, function(t) t |> group_by(g) |> filter(x * sum(x) > 0L))
   # a lazy table runs an integer window sum at the verb, as eager does
-  expect_warning(filter(tbl_gpu(d, lazy = TRUE), x * sum(x) > 0L, .by = g), "NAs produced by integer overflow")
+  for (lazy in c(FALSE, TRUE)) {
+    expect_warning(filter(tbl_gpu(d, lazy = lazy), x * sum(x) > 0L, .by = g), "NAs produced by integer overflow")
+  }
 })
