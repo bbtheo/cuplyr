@@ -3392,16 +3392,6 @@ ir_parse_with_order_call <- function(expr, env, schema) {
 #     the exported R function (R/roll.R) runs.
 # -----------------------------------------------------------------------------
 
-# The arguments written in call `expr`, matched to the formals of `proto` as R
-# matches them and named by formal; NULL when they don't match.
-ir_match_args <- function(expr, proto) {
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
-    return(NULL)
-  }
-  as.list(present)[-1]
-}
-
 # roll_mean(x, n, na.rm = FALSE) and its siblings (`fn_name`).
 ir_parse_roll_call <- function(expr, env, schema, fn_name) {
   proto <- function(x, n, na.rm = FALSE) NULL
@@ -6321,7 +6311,7 @@ ir_call_registry <- list(
     ir_call("<", list(ir_call("abs", list(ir_call("-", list(x, y)))), tol))
   }),
 
-  # Built by ir_parse_replace_when() and ir_parse_replace_values().
+  # Built by ir_parse_replace().
   "replace_when" = ir_op(NA_integer_, type_replace_when),
 
   # --- Window ops ---
