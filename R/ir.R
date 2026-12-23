@@ -3475,13 +3475,11 @@ ir_roll_node <- function(fn_name, present_args, env, schema) {
 # A constant, positive whole number as an integer, or NULL. (A Period/Duration
 # is numeric, but an error in dplyr: the CPU's.)
 ir_constant_count <- function(n_expr, env, schema) {
-  n_eval <- ir_eval_constant(n_expr, env, schema)
-  n_val <- n_eval$value
-  if (!n_eval$ok || is_timespan_value(n_val) || !is.numeric(n_val) || length(n_val) != 1 ||
-      is.na(n_val) || n_val != round(n_val) || n_val < 1) {
+  n <- ir_constant_whole(n_expr, env, schema)
+  if (is.null(n) || n < 1) {
     return(NULL)
   }
-  as.integer(n_val)
+  as.integer(n)
 }
 
 # ntile(x = row_number(), n), rewritten into dplyr's own algorithm over two
