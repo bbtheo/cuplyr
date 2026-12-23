@@ -1,153 +1,39 @@
-# GPU-native slice() family (Phase 3 task 2: ungrouped; Phase 5 task W7:
-# grouped/`by=`/`.by=`; Phase 5 task W8: slice_sample())
+# The slice() family: slice(), slice_head(), slice_tail(), slice_min(),
+# slice_max(), slice_sample(), and sample_n(), sample_frac(), head(), tail().
 #
-# Covers slice()/slice_head()/slice_tail()/slice_min()/slice_max()/
-# slice_sample(), for ungrouped input, `group_by()`-grouped input, and
-# on-the-fly `by=`/`.by=` grouping. `slice_sample()`'s native path
-# (bottom of this file) is architecturally different from the other four:
-# there is no AST node at all -- indices are generated on the CPU (to
-# reproduce dplyr's own R-level RNG stream bit-for-bit) and only the
-# final gather runs on the GPU, via the existing `gpu_slice_indices()`
-# primitive. `weight_by=` still always falls back to CPU (R/fallback.R
-# no longer defines `slice_sample.tbl_gpu` -- it moved here).
+# slice_group_mode() classifies a call:
+# - "none" (ungrouped): one ast_slice() node. The amount or indices go on the node
+#   as given and are resolved in C++ (compute_slice_size(), ops_common.hpp), since
+#   a lazy plan's row count is not known earlier.
+# - "group_by" and "by": slice_grouped_native(), composed of window, mutate,
+#   arrange, filter and select nodes. slice_min()/slice_max() on a key type in
+#   `topk_key_types` push one `ast_slice(mode = "rank_grouped")` node instead, with
+#   the same rows and order (not with the option `cuplyr.topk_path = "sort"`).
+# slice_sample(), sample_n() and sample_frac() have no node: see
+# slice_sample_native().
 #
-# `slice_group_mode()` below is the single place that classifies a call's
-# grouping ("none" / "group_by" / "by"), shared by all four verbs. "none"
-# keeps using the dedicated ungrouped C++ kernels (`gpu_slice_head()`/
-# `gpu_slice_tail()`/`gpu_slice_indices()`/`gpu_slice_rank()`,
-# `src/ops_slice.cpp`) unchanged from Phase 3.2. "group_by"/"by" route
-# through `slice_grouped_native()`, a pure-R *desugar* built with ZERO new
-# GPU primitives: it composes the existing window/mutate/filter/arrange/
-# select AST machinery (Phase 5 W1-W6) into the same handful of ops for
-# every grouped slice_* shape (see that function's own docs for the full
-# node sequence). Only genuinely unsupported grouped shapes -- an
-# `order_by` expression the IR can't parse, or a `slice(i)` index vector
-# with duplicates/reordering (dplyr's own arbitrary per-group gather can't
-# be expressed as a single membership predicate) -- still fall back to CPU.
-#
-# Grouped slice_min()/slice_max() on a numeric or date key (the types in
-# `topk_key_types`; F115) skip that desugar: `slice_rank_grouped()` pushes one
-# `ast_slice(mode = "rank_grouped")` node, which `lower_slice()` runs as
-# `gpu_slice_rank_grouped()` (src/ops_slice.cpp): stable radix sorts of the row
-# positions (key, missing-key flag, group), in-group ranks from a sorted
-# groupby scan, one mask for the survivors and one gather. Same rows and order
-# as the desugar (group order, or first appearance for `by=`; rank order inside
-# a group). Any other key type (strings, factors, logicals) and the option
-# `cuplyr.topk_path = "sort"` keep the desugar.
-#
-# Row-count-dependent resolution (the n=/prop= clamp for head/tail/rank,
-# and slice()'s index-vector validation/negative-index handling) is
-# deliberately NOT done here in R for the UNGROUPED path: for a lazy
-# pipeline, the input's actual row count isn't known until upstream ops
-# actually execute, so it can't be computed at parse time. Instead the
-# *raw*, unresolved amount/indices are stored on the AST node (see
-# R/ast.R::ast_slice()) and resolved in C++ at lowering time, once the real
-# input table (and its real row count) exists -- see R/lower.R::lower_slice()
-# and src/ops_common.hpp::compute_slice_size(). The GROUPED path (below)
-# can't reuse that C++ resolution (there is no single scalar `nrow` -- every
-# group has its own size), so it expresses the identical clamp rule as a
-# per-row IR expression instead (`slice_grouped_native()`'s "size" mutate
-# step), broadcasting each group's own row count (a real window-computed
-# column, not a compile-time scalar) through the same formula.
-#
-# Semantics (verified empirically against dplyr 1.2.1 before implementation,
-# cross-checked against dplyr's own `get_slice_size()`/`slice_rank_idx()`
-# source):
-#   - slice(1:3), slice(c(3,1,1)) (duplicates + reordering both allowed),
-#     slice(-(1:2)) (negative = drop), slice(0) (empty), out-of-range
-#     indices silently dropped, mixing positive/negative errors, NA dropped,
-#     fractional indices error, slice() with no dots returns 0 rows (dplyr's
-#     own behavior: `vec_c()` of zero chunks is `integer(0)`). This full
-#     generality (arbitrary reordering/duplication of positive indices) is
-#     ungrouped-only; the grouped desugar (below) only handles a strictly
-#     increasing, duplicate-free positive index vector, or any set of
-#     negative indices (order/duplicates never matter for a "drop these"
-#     set) -- anything else falls back to CPU.
-#   - slice_head()/slice_tail(): `n=`/`prop=` resolve via
-#     clamp(0, floor(amount), nrow) when amount >= 0, else
-#     clamp(0, ceiling(nrow + amount), nrow) -- prop is `amount * nrow`
-#     substituted into that same rule. Default (neither given) is n = 1.
-#     Grouped: `nrow` is each GROUP's own row count, not the whole table's.
-#   - slice_min()/slice_max(): same n=/prop= rule as above (confirmed
-#     negative `n` is accepted, not just for head/tail). `with_ties = TRUE`
-#     (default) uses SQL-RANK()-style tie cutoff (the result can exceed
-#     `n`); `with_ties = FALSE` uses first-occurrence/stable-position
-#     cutoff (result is exactly `n`, or fewer if the table is smaller).
-#     `na_rm = FALSE` (default): NA rows in `order_by` always sort *last*
-#     regardless of min/max direction and can appear in the result once
-#     `n`/`prop` reaches past the non-NA count. Result row order follows
-#     `order_by` (ascending for min, descending for max), NOT original row
-#     order -- confirmed empirically. A computed `order_by` (e.g.
-#     `slice_min(df, x + y)`) never appears as an output column, matching
-#     dplyr.
-#   - Grouped (`group_by()`) output for EVERY slice_* variant is reordered
-#     into ascending GROUP-KEY order (NA-key group sorted last -- matching
-#     `arrange(group_cols)`'s own ascending-NA-last convention), with each
-#     group's own surviving rows kept in their original relative order (or,
-#     for slice_min()/slice_max(), in `order_by` order, NA last regardless
-#     of direction). This is a genuine reordering relative to the input's
-#     physical row order (confirmed empirically: unsorted/interleaved group
-#     values still come back sorted 1, 2, 3, NA).
-#   - `by=`/`.by=` output for EVERY slice_* variant -- including
-#     slice_min()/slice_max(), NOT just the positional variants -- is
-#     ordered by each GROUP's FIRST-APPEARANCE position in the original
-#     (pre-slice) table, NOT ascending group-key order, and NOT the literal
-#     original row order of the surviving rows either (confirmed
-#     empirically with a case where a group's surviving row is physically
-#     LATER in the table than another group's, yet the first group still
-#     comes first in the output because ITS group label appeared earlier)
-#     -- exactly analogous to `summarise(.by=)`'s already-documented
-#     first-appearance rule (section 6 of
-#     `scratchpad/phase5_window_design.md`), extended here to `slice()`.
-#     This is a correction to that design doc's own assumption ("`.by`
-#     preserves original row order") for the min/max case, and clarifies it
-#     for the positional case: the row order that's "preserved" is the
-#     group's first-appearance order, which only happens to coincide with
-#     literal original row order when a `by=` column's groups are already
-#     contiguous in the input (the common case, but not the general rule).
-#     Result is always ungrouped, matching `.by=`'s general contract.
-#   - (Historical note, resolved in Phase 6 task 6.1) `arrange(desc(x))` in
-#     cuplyr used to diverge from real dplyr 1.2.1 (which sorts NA last for
-#     BOTH directions) by sorting NA FIRST for descending order --
-#     `slice_grouped_native()` was written against that buggy behavior and
-#     so builds its OWN NA-last sort key for `order_by` (an `is.na()`
-#     indicator column, `..slice_na..`, as an explicit sort key ahead of
-#     `order_by` itself) rather than relying on a plain `desc(order_by)`
-#     arrange. Phase 6 task 6.1 fixed `gpu_arrange()`
-#     (src/ops_arrange.cpp) to flip `null_order` with direction, so a plain
-#     `arrange(order_col, descending = descending)` now ALSO places NA last
-#     on its own -- making the explicit `..slice_na..` sort key redundant
-#     for ordering purposes (its presence ahead of `order_col` no longer
-#     changes the result: `order_col`'s own null placement already groups
-#     every NA row last, in original relative order, before this key would
-#     even apply). It is deliberately NOT removed from `sort_specs` here:
-#     `..slice_na..` is still independently required (unchanged) to build
-#     `..slice_valid..`/`..slice_nn..` for the `with_ties` rank-boundary
-#     count below, and folding the sort-key removal into this fix would
-#     touch tie-breaking behavior in a hand-built multi-stage desugar with
-#     no oracle coverage isolating that specific change -- lower risk to
-#     leave the now-redundant key in place than to verify its removal is
-#     truly a no-op across every mode/with_ties/na_rm combination.
+# dplyr's rules, for both routes (a grouped call counts rows per group):
+# - `n` keeps clamp(floor(n), 0, nrow) rows, a negative `n`
+#   clamp(ceiling(nrow + n), 0, nrow); `prop` is `n = prop * nrow`.
+# - slice(): 0, NA and out-of-range positions are dropped; no dots is no rows.
+# - slice_min()/slice_max(): the rows come in `order_by` order, missing keys (NA
+#   and NaN) last in both directions unless `na_rm`. `with_ties = TRUE` cuts by
+#   min_rank() and can keep more than `n` rows, `FALSE` cuts by position.
+# - Groups come in ascending key order (NA last) after group_by(), and in order of
+#   first appearance in the input with `by`.
 
-#' Classify a call's effective grouping for the slice() family
-#'
-#' Shared by the slice() verbs: resolves `by=`/`.by=` via
-#' `resolve_by()` (which itself raises dplyr's own "Can't supply `by`..."
-#' error when `.data` is already grouped) and returns which of three
-#' dispatch paths applies.
-#'
-#' @param .data A `tbl_gpu` object
-#' @param by_quo A quosure for the verb's `by=`/`.by=` argument
-#' @param arg_name Character scalar, `"by"` or `".by"` (interpolated into
-#'   `resolve_by()`'s grouped-`.data` error message, see its own docs)
-#' @return `list(mode = "none"|"group_by"|"by", group_cols = <chr>)`:
-#'   `"none"` when `.data` is ungrouped and no `by=`/`.by=` was supplied
-#'   (the ungrouped GPU kernels apply); `"group_by"`
-#'   when `.data` is `group_by()`-grouped; `"by"` when `by=`/`.by=` was
-#'   supplied (which implies `.data` itself is ungrouped, since
-#'   `resolve_by()` would otherwise have already errored)
-#' @param call The calling verb's frame, for the `by`-on-grouped error
-#' @keywords internal
+# How a row verb leaves the GPU before any check: NULL to go on, else a list with
+# the fallback notice's `reason` (NULL for a rowwise table).
+row_verb_cpu_route <- function(x) {
+  if (!is.null(.subset2(x, "col_attrs")) && col_names_move(x)) {
+    return(list(reason = col_names_reason(x)))
+  }
+  if (isTRUE(.subset2(x, "rowwise"))) list(reason = NULL)
+}
+
+# The grouping of a call: `list(mode = "none"|"group_by"|"by", group_cols)`.
+# `arg_name` ("by" or ".by") and `call` (the verb's frame) are for dplyr's error
+# about `by` on a grouped table, which must reach the user.
 slice_group_mode <- function(.data, by_quo, arg_name, call = rlang::caller_env()) {
   by_cols <- resolve_by(.data, by_quo, arg_name, call = call)
   if (length(by_cols) > 0) {
@@ -159,20 +45,10 @@ slice_group_mode <- function(.data, by_quo, arg_name, call = rlang::caller_env()
   list(mode = "none", group_cols = character())
 }
 
-# Resolve a verb's `n=`/`prop=` pair into `list(amount, is_prop)`, running
-# dplyr's `check_slice_n_prop()` rules (same messages, an `rlang_error` raised
-# from `call`): `n` a round number (Inf allowed, NA not), `prop` a number, not
-# both. Shared by slice_head()/slice_tail()/slice_min()/slice_max()/
-# slice_sample(); the verbs call it first, before they look at the data, so
-# lazy and 0-row tables error at call time like dplyr. Arguments may be
-# missing (the caller's own missing `n`/`prop` pass straight through).
-# Verified that slice_min()/slice_max() accept a negative `n` just like
-# slice_head()/slice_tail() do.
-#
-# @param n,prop The verb's `n`/`prop` (possibly missing)
-# @param call Environment of the user-facing verb
-# @return `list(amount, is_prop)`; `n = 1` if both are missing
-# @keywords internal
+# `list(amount, is_prop)` from a verb's `n`/`prop` (possibly missing; `n = 1` if
+# both are), after dplyr's check_slice_n_prop() rules, with its messages raised
+# from `call`. The verbs call it first, before they look at the data, so lazy and
+# 0-row tables error at call time like dplyr.
 resolve_slice_amount <- function(n, prop, call = rlang::caller_env()) {
   if (missing(n) && missing(prop)) {
     return(list(amount = 1, is_prop = FALSE))
@@ -198,7 +74,6 @@ resolve_slice_amount <- function(n, prop, call = rlang::caller_env()) {
 # offending value with rlang's non-exported obj_type_friendly()) is taken from
 # dplyr itself: its check runs before it looks at the data, so a zero-row
 # stand-in produces exactly the error the user would get.
-# @keywords internal
 slice_amount_error <- function(args, call) {
   cnd <- tryCatch(
     rlang::inject(dplyr::slice_head(tibble::tibble(), !!!args)),
@@ -213,7 +88,6 @@ slice_amount_error <- function(args, call) {
 }
 
 # dplyr's check_constant(): forcing `x` must not fail.
-# @keywords internal
 slice_constant <- function(x, name, call) {
   withCallingHandlers(force(x), error = function(e) {
     rlang::abort(paste0("`", name, "` must be a constant."), parent = e, call = call)
@@ -222,7 +96,6 @@ slice_constant <- function(x, name, call) {
 
 # The `n`/`prop` the user gave, as a list for re-calling dplyr (a NULL stays
 # NULL so dplyr reports it).
-# @keywords internal
 slice_np <- function(n, prop) {
   np <- list()
   if (!missing(n)) np["n"] <- list(n)
@@ -230,32 +103,15 @@ slice_np <- function(n, prop) {
   np
 }
 
-# Evaluate slice()'s dots into a single raw (unresolved) numeric index
-# vector, or throw if any dot can't be evaluated as a plain, data-independent
-# index expression.
-#
-# A dot that reads a column of `schema` is dplyr's: its data mask reads the
-# column before an environment variable of the same name (`slice(df, n)` with a
-# column `n`). The rest is evaluated against an empty data mask, so a bare
-# symbol resolves against the quosure's own captured environment and
-# `.env$n` reads it too. Ordinary R variables in scope (`slice(df, my_idx)`)
-# resolve fine, but anything the environment cannot resolve (dplyr's own
-# `n()`) raises an R error, which the caller catches and routes to the CPU
-# fallback.
-#
-# @param dots A list of quosures (from `rlang::enquos(...)`)
-# @param schema The running schema
-# @return A numeric vector (possibly empty), matching dplyr's own
-#   `vec_c()`-concatenation-of-dots contract
-# @keywords internal
+# slice()'s dots as one numeric index vector, or an error (the caller then runs
+# dplyr) for a dot that is not a plain index computed without the data.
 resolve_slice_dots <- function(dots, schema) {
   if (length(dots) == 0) {
     return(numeric(0))
   }
 
   vals <- lapply(dots, function(d) {
-    # a dot that reaches the data mask by name (`exists("flag")`) has no value
-    # out here; dplyr evaluates it
+    # a dot can reach the data mask by name (`exists("flag")`)
     if (expr_reaches_mask(rlang::quo_get_expr(d))) {
       stop("slice() index reaches the data mask; dplyr evaluates it.", call. = FALSE)
     }
@@ -264,11 +120,10 @@ resolve_slice_dots <- function(dots, schema) {
     if (expr_has_column_ref(rlang::quo_get_expr(d), schema)) {
       stop("slice() index reads a column; dplyr evaluates it.", call. = FALSE)
     }
-    # an empty mask, so `.env$n` reads the environment
+    # an empty mask, so `.env$n` reads the environment; what the environment
+    # cannot resolve (`n()`) raises an error here
     v <- rlang::eval_tidy(d, data = list())
-    # A Period/Duration index is dplyr's error to raise (F48): the stop
-    # sends the call to the CPU fallback like any non-numeric index (an
-    # integer64 index too: its bits are not a number, and dplyr rejects it)
+    # dplyr rejects a Period/Duration or integer64 index with its own error
     if (!is.numeric(v) || is_timespan_value(v) || inherits(v, "integer64")) {
       stop("slice() only supports plain numeric index expressions in the ",
            "GPU-native path.", call. = FALSE)
@@ -279,43 +134,13 @@ resolve_slice_dots <- function(dots, schema) {
   unlist(vals, use.names = FALSE)
 }
 
-# Generate a column name guaranteed not to collide with `existing_names`,
-# for the synthetic order_by column slice_min()/slice_max() add when
-# `order_by` is a computed expression (mirrors distinct()'s identical need
-# for computed key columns, though distinct keeps its temp columns around
-# under the user's own name -- this one is always dropped again before the
-# result is returned, see R/lower.R::lower_slice()'s `mode == "rank"` case).
-#
-# A thin wrapper around unique_temp_name() (R/window.R), which generalizes
-# this exact collision-avoidance scheme (Phase 5 task W1: window
-# decomposition needs the identical logic for its own `..win*..`/
-# `..winarg*..` temp columns, so the one implementation now lives there).
-#
-# @param existing_names Character vector of names already in use
-# @return A character scalar not in `existing_names`
-# @keywords internal
-unique_slice_order_name <- function(existing_names) {
-  unique_temp_name("..slice_order_by..", existing_names)
-}
-
-# Resolve slice_min()/slice_max()'s `order_by` quosure against the IR
-# (the same expression IR mutate()/distinct() use, see R/ir.R). A bare
-# column reference is used directly (no extra mutate node); anything else
-# recognized by the IR (arithmetic, function calls, ...) is computed via a
-# wrapping `ast_mutate()` under a synthetic temp column name, matching
-# distinct()'s pattern for computed key expressions (R/distinct.R).
-#
-# @param order_quo A quosure for `order_by`
-# @param schema The current input schema (`list(names, types, ...)`)
-# @return `list(extra_mutate = NULL or list(one mutate expr struct),
-#   order_col = <character>)`, or `NULL` if the IR doesn't recognize the
-#   expression (caller falls back to the CPU path)
-# @keywords internal
+# The key of slice_min()/slice_max(): `list(order_col, extra_mutate)`. A bare
+# column is used directly (`extra_mutate` NULL); any other expression the IR
+# parses is a mutate() step under a temp name. NULL when dplyr has to order.
 resolve_slice_order <- function(order_quo, schema) {
   ir <- ir_parse_quo(order_quo, schema)
-  # A factor outside the places F18's rule allows needs dplyr's labels
   if (is.null(ir)) {
-    fallback_dot_failed(1L)  # (F88: the parse's cause, for `order_by`)
+    fallback_dot_failed(1L)  # (with the cause the parse recorded)
     return(NULL)
   }
   if (ir_factor_rule(ir, schema) == "cpu") {
@@ -327,357 +152,180 @@ resolve_slice_order <- function(order_quo, schema) {
     return(list(extra_mutate = NULL, order_col = ir$name))
   }
   # A window op is only legal after mutate()'s window planning; one in a bare
-  # ast_mutate dies at lowering, so dplyr runs it (#29)
+  # ast_mutate dies at lowering, so dplyr runs it
   if (ir_has_window(ir)) {
     fallback_dot_failed(1L, "a window call in `order_by` is evaluated by dplyr.")
     return(NULL)
   }
 
-  temp_name <- unique_slice_order_name(schema$names)
+  temp_name <- unique_temp_name("..slice_order_by..", schema$names)
   step <- make_mutate_expr(temp_name, ir, schema)
   list(extra_mutate = list(step), order_col = temp_name)
 }
 
 # -----------------------------------------------------------------------------
-# Grouped/`by=` slice() family (Phase 5, task W7)
+# Grouped and `by` calls
 # -----------------------------------------------------------------------------
 
-# Classify slice()'s raw (unresolved) index vector for the GROUPED/`by=`
-# native path. Unlike the ungrouped path (`gpu_slice_indices()`, which
-# supports ANY combination of duplicates/reordering for positive indices
-# via a direct per-row gather), the grouped desugar expresses "keep these
-# positions" as an IR predicate over a per-group `row_number()` column
-# (`rn %in% i` / `!(rn %in% -i)`), which can only reproduce a
-# SUBSET-membership test, never an arbitrary reordering/duplication of the
-# kept rows. So only two shapes are supported natively here: a strictly
-# increasing, duplicate-free positive index vector (`rn %in% i` alone
-# already preserves per-group row order -- identical to what dplyr
-# produces for this shape), and any set of negative indices (order/
-# duplicates never matter for a "drop these" set). Anything else --
-# unsorted/duplicated positive indices, mixed signs, non-whole numbers --
-# returns `NULL`, the caller's "fall back to CPU" signal: `gpu_fallback()`
-# re-runs the real `dplyr::slice()` call, which raises the identical
-# mixed-sign/fractional errors dplyr itself would, so this function does
-# not need to replicate those error messages itself.
-#
-# @param raw_indices A numeric vector (may contain 0/NA/fractional/mixed
-#   sign values), as returned by `resolve_slice_dots()`
-# @return `list(kind = "positive"|"negative", vals = <integer>)`, or `NULL`
-# @keywords internal
+# slice()'s index vector for the grouped path: `list(vals, negative)`, or NULL for
+# dplyr. The grouped path keeps rows by `row_number() %in% vals`, a membership
+# test, so it can't reorder or repeat rows: positive indices must be strictly
+# increasing. Fractional or mixed-sign indices are dplyr's errors.
 classify_slice_indices <- function(raw_indices) {
   vals <- raw_indices[!is.na(raw_indices) & raw_indices != 0]
-
-  if (any(vals != floor(vals))) {
+  negative <- any(vals < 0)
+  if (any(vals != floor(vals)) || (negative && any(vals > 0)) ||
+      (!negative && any(diff(vals) <= 0))) {
     return(NULL)
   }
-  if (length(vals) == 0) {
-    # Nothing left after dropping 0/NA (including the "no dots at all"
-    # case): always native, regardless of sign convention -- `rn %in%
-    # integer(0)` is FALSE for every row, giving the 0-row result dplyr's
-    # own `vec_c()`-of-zero-chunks contract produces.
-    return(list(kind = "positive", vals = integer(0)))
-  }
-
-  has_pos <- any(vals > 0)
-  has_neg <- any(vals < 0)
-  if (has_pos && has_neg) {
-    return(NULL)
-  }
-
-  if (has_neg) {
-    return(list(kind = "negative", vals = as.integer(-vals)))
-  }
-
-  if (length(vals) > 1 && !all(diff(vals) > 0)) {
-    return(NULL)
-  }
-
-  list(kind = "positive", vals = as.integer(vals))
+  list(vals = as.integer(abs(vals)), negative = negative)
 }
 
-#' Grouped/`by=` slice() family desugar on the GPU
-#'
-#' Implements a `group_by()`-grouped or `by=`/`.by=` on-the-fly-grouped
-#' `slice()`/`slice_head()`/`slice_tail()`/`slice_min()`/`slice_max()` call
-#' by composing the existing window/mutate/filter/arrange/select AST
-#' machinery, with no GPU primitive of its own. (Grouped `slice_min()`/
-#' `slice_max()` on a key in `topk_key_types` takes `slice_rank_grouped()`
-#' instead.) It reproduces dplyr's group order, NA handling and `by=`'s
-#' first-appearance rule (see the comment at the top of the file).
-#'
-#' The node sequence, in order (only the parts relevant to `mode`/
-#' `group_mode` are actually emitted):
-#' \enumerate{
-#'   \item (`mode == "rank"`, computed `order_by`) `ast_mutate`: materialize
-#'     the computed `order_by` expression under a temp name.
-#'   \item (`mode == "rank"`) `ast_mutate`: `..slice_na.. = is.na(order_col)`
-#'     -- an NA-last sort key for `order_by` (redundant for the order, since
-#'     `gpu_arrange()` already sorts NA last in both directions, but still
-#'     needed to build `..slice_valid..`/`..slice_nn..` below).
-#'   \item (`group_mode == "by"`) `ast_window` (UNGROUPED): `..slice_rowid..
-#'     = row_number()` over the whole table, then `ast_window` (grouped):
-#'     `..slice_first.. = min(..slice_rowid..)` -- each group's own
-#'     first-appearance position, broadcast to every row of that group.
-#'   \item `ast_arrange`: group order key first (`group_cols` ascending for
-#'     `group_mode == "group_by"`; `..slice_first..` ascending for `"by"`),
-#'     then (`mode == "rank"` only) `..slice_na..` ascending, then
-#'     `order_col` in the requested direction.
-#'   \item (`mode == "rank" && with_ties`) `ast_mutate`:
-#'     `..slice_valid.. = if_else(..slice_na.., 0L, 1L)`.
-#'   \item `ast_window` (grouped by `group_cols`): whichever of
-#'     `..slice_gs.. = n()`, `..slice_rn.. = row_number()` (frame:
-#'     `group_cols`, no order -- physically pre-arranged above, so bare
-#'     `row_number()` already reproduces `order_col`'s ranking for rank
-#'     mode), `..slice_mr.. = min_rank(order_col)` (frame: `group_cols`,
-#'     `order_col` in the requested direction), `..slice_nn.. =
-#'     sum(..slice_valid..)` are needed for this `mode`/`with_ties`
-#'     combination.
-#'   \item (needs `..slice_gs..`) `ast_mutate`: `..slice_size.. =` the same
-#'     `n=`/`prop=` clamp rule `compute_slice_size()` (C++) uses for the
-#'     ungrouped path, expressed as IR (`gs` is a real per-group column
-#'     here, not a compile-time scalar).
-#'   \item `ast_filter`: the mode-specific predicate over the temp
-#'     columns above.
-#'   \item `ast_select`: back down to the ORIGINAL column set (captured
-#'     before any of the above), dropping every `..slice_*..`/computed-
-#'     `order_by` temp column in one step.
-#' }
-#'
-#' Two-pass (plan, then emit): every failure mode that triggers a CPU
-#' fallback (`order_by` the IR can't parse, an unsupported `slice()` index
-#' shape) is checked BEFORE any `push_op()` call, so a rejected call never
-#' partially executes GPU work ("never half-lower").
-#'
-#' @param .data A `tbl_gpu` object (grouped, or ungrouped with `by=`/`.by=`
-#'   already resolved by the caller)
-#' @param group_mode `"group_by"` or `"by"`, as returned by
-#'   `slice_group_mode()`
-#' @param group_cols Character vector of group column names
-#' @param mode One of `"head"`, `"tail"`, `"index"`, `"rank"`
-#' @param amount,is_prop For `mode` `"head"`/`"tail"`/`"rank"`: as resolved
-#'   by `resolve_slice_amount()`
-#' @param raw_indices For `mode == "index"`: as returned by
-#'   `resolve_slice_dots()`
-#' @param order_quo For `mode == "rank"`: a quosure for `order_by`
-#' @param descending For `mode == "rank"`: `FALSE` for `slice_min()`,
-#'   `TRUE` for `slice_max()`
-#' @param with_ties,na_rm For `mode == "rank"`: as documented on
-#'   `slice_min()`/`slice_max()`
-#' @return A new `tbl_gpu`, or `NULL` if this call needs the CPU fallback
-#'   (caller's responsibility to re-run the real dplyr verb)
-#' @keywords internal
-slice_grouped_native <- function(.data, group_mode, group_cols, mode,
-                                  amount = NULL, is_prop = NULL,
-                                  raw_indices = NULL,
-                                  order_quo = NULL, descending = NULL,
-                                  with_ties = NULL, na_rm = NULL) {
+# A grouped or `by` slice (`gm`, slice_group_mode()) from existing nodes: sort the
+# rows by group (and by key for `mode = "rank"`), number them inside their group,
+# keep the ones the verb wants, and drop the temp columns. `mode` is "head" or
+# "tail" (with `amt`, resolve_slice_amount()), "index" (`raw_indices`) or "rank"
+# (`amt`, `key` from resolve_slice_order() and the last three arguments). NULL,
+# before any node is pushed, when dplyr has to run the call.
+slice_grouped_native <- function(.data, gm, mode, amt = NULL, raw_indices = NULL,
+                                 key = NULL, descending = FALSE, with_ties = FALSE,
+                                 na_rm = FALSE) {
+  is_index <- identical(mode, "index")
+  is_rank <- identical(mode, "rank")
+  ties <- is_rank && isTRUE(with_ties)
+  if (is_index) {
+    positions <- classify_slice_indices(raw_indices)
+    if (is.null(positions)) {
+      return(NULL)
+    }
+  }
+
   orig_names <- current_schema(.data)$names
-
-  # ---- Plan phase: resolve everything that can fail, before any push_op() ----
-  order_col <- NULL
-  order_extra_mutate <- NULL
-  if (identical(mode, "rank")) {
-    resolved <- tryCatch(resolve_slice_order(order_quo, current_schema(.data)),
-                         error = function(e) NULL)
-    if (is.null(resolved)) {
-      return(NULL)
-    }
-    order_col <- resolved$order_col
-    order_extra_mutate <- resolved$extra_mutate
+  temp <- function(stem) unique_temp_name(paste0("..slice_", stem, ".."), orig_names)
+  add_columns <- function(tbl, irs) {
+    schema <- current_schema(tbl)
+    steps <- lapply(names(irs), function(nm) make_mutate_expr(nm, irs[[nm]], schema))
+    push_op(tbl, ast_mutate(input_node(tbl), steps))
   }
-
-  idx_plan <- NULL
-  if (identical(mode, "index")) {
-    idx_plan <- classify_slice_indices(raw_indices)
-    if (is.null(idx_plan)) {
-      return(NULL)
-    }
+  add_windows <- function(tbl, specs, group_cols) {
+    push_op(tbl, ast_window(input_node(tbl), specs, group_cols))
   }
-
-  # ---- Emit phase ----
   result <- .data
 
-  if (identical(mode, "rank") && !is.null(order_extra_mutate)) {
-    result <- push_op(result, ast_mutate(input_node(result), order_extra_mutate))
-  }
-
-  na_key_name <- NULL
-  sort_key_name <- order_col
-  if (identical(mode, "rank")) {
-    schema <- current_schema(result)
-    na_key_name <- unique_temp_name("..slice_na..", schema$names)
-    # dplyr ranks NaN as missing (vec_rank(nan_distinct = FALSE), and
-    # vec_detect_complete() for na_rm); is.na() reads a NaN as missing (F55).
-    is_float <- schema$types[[match(order_col, schema$names)]] %in% c("FLOAT32", "FLOAT64")
-    na_ir <- ir_call("is.na", list(ir_col(order_col)))
-    steps <- list(make_mutate_expr(na_key_name, na_ir, schema))
-    # The arrange's value key must also tie NaN with NA, so the missing rows
-    # keep their row order (dplyr's stable order() over tied ranks); cudf
-    # sorts NaN and null apart. Every missing row gets the same constant.
-    if (is_float) {
-      sort_key_name <- unique_temp_name("..slice_key..", c(schema$names, na_key_name))
-      key_ir <- ir_call("if_else", list(na_ir, ir_lit_from_r(0), ir_col(order_col)))
-      steps <- c(steps, list(make_mutate_expr(sort_key_name, key_ir, schema)))
+  if (is_rank) {
+    if (!is.null(key$extra_mutate)) {
+      result <- push_op(result, ast_mutate(input_node(result), key$extra_mutate))
     }
-    result <- push_op(result, ast_mutate(input_node(result), steps))
-  }
-
-  # Group-order key: group_by() sorts by group_cols ascending (NA-key group
-  # last); by=/.by= sorts by each group's FIRST-APPEARANCE position instead
-  # (verified empirically -- see module docs) via min(row_number()) per
-  # group, never the raw group-key value.
-  order_key_name <- NULL
-  if (identical(group_mode, "by")) {
+    key_col <- key$order_col
     schema <- current_schema(result)
-    rowid_name <- unique_temp_name("..slice_rowid..", schema$names)
-    rowid_spec <- window_spec(rowid_name, fn = "row_number", output_type = "INT32")
-    result <- push_op(result, ast_window(input_node(result), list(rowid_spec), character()))
-
-    schema <- current_schema(result)
-    first_name <- unique_temp_name("..slice_first..", schema$names)
-    first_spec <- window_spec(first_name, fn = "min", value_col = rowid_name, output_type = "INT32")
-    result <- push_op(result, ast_window(input_node(result), list(first_spec), group_cols))
-
-    order_key_name <- first_name
+    na_col <- temp("na")
+    is_missing <- ir_call("is.na", list(ir_col(key_col)))
+    columns <- stats::setNames(list(is_missing), na_col)
+    # dplyr ranks NaN as missing, and missing rows keep their row order. cudf
+    # sorts NaN and null apart, so a float key is sorted as one constant there.
+    sort_col <- key_col
+    if (schema$types[[match(key_col, schema$names)]] %in% c("FLOAT32", "FLOAT64")) {
+      sort_col <- temp("key")
+      columns[[sort_col]] <- ir_call("if_else", list(is_missing, ir_lit_from_r(0), ir_col(key_col)))
+    }
+    result <- add_columns(result, columns)
   }
 
-  sort_specs <- if (!is.null(order_key_name)) {
-    list(list(col_name = order_key_name, descending = FALSE))
-  } else {
-    lapply(group_cols, function(g) list(col_name = g, descending = FALSE))
+  # The group order: the keys, or with `by` each group's first row
+  group_order <- gm$group_cols
+  if (identical(gm$mode, "by")) {
+    rowid_col <- temp("rowid")
+    group_order <- temp("first")
+    result <- add_windows(result, list(
+      window_spec(rowid_col, fn = "row_number", output_type = "INT32")
+    ), character())
+    result <- add_windows(result, list(
+      window_spec(group_order, fn = "min", value_col = rowid_col, output_type = "INT32")
+    ), gm$group_cols)
   }
-
-  if (identical(mode, "rank")) {
-    sort_specs <- c(sort_specs,
-                    list(list(col_name = na_key_name, descending = FALSE)),
-                    list(list(col_name = sort_key_name, descending = isTRUE(descending))))
+  sort_specs <- lapply(c(group_order, if (is_rank) na_col), function(nm) {
+    list(col_name = nm, descending = FALSE)
+  })
+  if (is_rank) {
+    sort_specs <- c(sort_specs, list(list(col_name = sort_col, descending = descending)))
   }
-
   result <- push_op(result, ast_arrange(input_node(result), sort_specs, groups = character()))
 
-  # Window stage: n()/row_number() (frame: group_cols, no order) cover
-  # head/tail/index/rank(with_ties=FALSE); min_rank(order_col)/count-valid
-  # cover rank(with_ties=TRUE). Physically pre-arranging (above) rather
-  # than passing order_col into THIS frame is what makes bare
-  # row_number() reproduce order_col's ranking for rank mode.
-  need_gs <- mode %in% c("head", "tail", "rank")
-  need_rn <- mode %in% c("head", "tail", "index") || (identical(mode, "rank") && !isTRUE(with_ties))
-  need_mr_nn <- identical(mode, "rank") && isTRUE(with_ties)
-
-  schema <- current_schema(result)
-  gs_name <- if (need_gs) unique_temp_name("..slice_gs..", schema$names) else NULL
-  rn_name <- if (need_rn) {
-    unique_temp_name("..slice_rn..", c(schema$names, gs_name))
+  # The rows are sorted now, so row_number() counts in key order for "rank" too.
+  # With ties the rank is min_rank(), NA for a missing key.
+  size_col <- temp("gs")
+  rn_col <- temp("rn")
+  specs <- if (!is_index) {
+    list(window_spec(size_col, fn = "n", output_type = "INT32"))
+  }
+  if (ties) {
+    valid_col <- temp("valid")
+    rank_col <- temp("mr")
+    n_valid_col <- temp("nn")
+    result <- add_columns(result, stats::setNames(list(
+      ir_call("if_else", list(ir_col(na_col), ir_lit_from_r(0L), ir_lit_from_r(1L)))
+    ), valid_col))
+    specs <- c(specs, list(
+      window_spec(rank_col, fn = "min_rank", value_col = key_col, order_cols = key_col,
+                  order_desc = descending, output_type = "INT32"),
+      window_spec(n_valid_col, fn = "sum", value_col = valid_col, output_type = "INT32")
+    ))
   } else {
-    NULL
+    specs <- c(specs, list(window_spec(rn_col, fn = "row_number", output_type = "INT32")))
   }
+  result <- add_windows(result, specs, gm$group_cols)
 
-  valid_name <- NULL
-  if (need_mr_nn) {
-    schema <- current_schema(result)
-    valid_name <- unique_temp_name("..slice_valid..", schema$names)
-    valid_ir <- ir_call("if_else", list(ir_col(na_key_name), ir_lit_from_r(0L), ir_lit_from_r(1L)))
-    valid_step <- make_mutate_expr(valid_name, valid_ir, schema)
-    result <- push_op(result, ast_mutate(input_node(result), list(valid_step)))
-  }
-
-  window_specs <- list()
-  if (need_gs) {
-    window_specs <- c(window_specs, list(window_spec(gs_name, fn = "n", output_type = "INT32")))
-  }
-  if (need_rn) {
-    window_specs <- c(window_specs, list(window_spec(rn_name, fn = "row_number", output_type = "INT32")))
-  }
-
-  mr_name <- NULL
-  nn_name <- NULL
-  if (need_mr_nn) {
-    schema <- current_schema(result)
-    mr_name <- unique_temp_name("..slice_mr..", schema$names)
-    nn_name <- unique_temp_name("..slice_nn..", c(schema$names, mr_name))
-    window_specs <- c(window_specs, list(
-      window_spec(mr_name, fn = "min_rank", value_col = order_col,
-                  order_cols = order_col, order_desc = isTRUE(descending),
-                  output_type = "INT32"),
-      window_spec(nn_name, fn = "sum", value_col = valid_name,
-                  output_type = "INT32")  # a row count
-    ))
-  }
-
-  result <- push_op(result, ast_window(input_node(result), window_specs, group_cols))
-
-  # Size (IR, per group): the same n=/prop= clamp rule
-  # src/ops_common.hpp::compute_slice_size() uses for the ungrouped path,
-  # expressed here as a real mutate expression since each group's own size
-  # (`gs`) is a real per-row (broadcast) column, not a scalar known at plan
-  # time.
-  size_name <- NULL
-  if (need_gs) {
-    schema <- current_schema(result)
-    size_name <- unique_temp_name("..slice_size..", schema$names)
-    amount_lit <- ir_lit_from_r(as.double(amount))
-    raw_ir <- if (isTRUE(is_prop)) {
-      ir_call("*", list(amount_lit, ir_col(gs_name)))
-    } else {
-      amount_lit
+  # The number of rows to keep, per group: compute_slice_size() (C++) as an
+  # expression, without its clamp (the comparisons below don't need it)
+  if (!is_index) {
+    keep_col <- temp("size")
+    amount <- ir_lit_from_r(as.double(amt$amount))
+    if (isTRUE(amt$is_prop)) {
+      amount <- ir_call("*", list(amount, ir_col(size_col)))
     }
-    size_ir <- ir_call("if_else", list(
-      ir_call(">=", list(raw_ir, ir_lit_from_r(0))),
-      ir_call("floor", list(raw_ir)),
-      ir_call("+", list(ir_col(gs_name), ir_call("ceil", list(raw_ir))))
-    ))
-    size_step <- make_mutate_expr(size_name, size_ir, schema)
-    result <- push_op(result, ast_mutate(input_node(result), list(size_step)))
+    result <- add_columns(result, stats::setNames(list(ir_call("if_else", list(
+      ir_call(">=", list(amount, ir_lit_from_r(0))),
+      ir_call("floor", list(amount)),
+      ir_call("+", list(ir_col(size_col), ir_call("ceil", list(amount))))
+    ))), keep_col))
   }
 
-  # Filter predicate, per mode (module docs' desugar table).
   pred <- switch(mode,
-    "head" = ir_call("<=", list(ir_col(rn_name), ir_col(size_name))),
-    "tail" = ir_call(">", list(ir_col(rn_name), ir_call("-", list(ir_col(gs_name), ir_col(size_name))))),
-    "index" = {
-      if (identical(idx_plan$kind, "positive")) {
-        ir_call("%in%", list(ir_col(rn_name), ir_lit_from_r(idx_plan$vals, allow_vector = TRUE)))
-      } else {
-        ir_call("!", list(ir_call("%in%", list(ir_col(rn_name), ir_lit_from_r(idx_plan$vals, allow_vector = TRUE)))))
-      }
-    },
-    "rank" = {
-      base_pred <- if (isTRUE(with_ties)) {
-        ir_call("<=", list(
-          ir_call("coalesce", list(ir_col(mr_name), ir_call("+", list(ir_col(nn_name), ir_lit_from_r(1L))))),
-          ir_col(size_name)
+    head = ir_call("<=", list(ir_col(rn_col), ir_col(keep_col))),
+    tail = ir_call(">", list(
+      ir_col(rn_col), ir_call("-", list(ir_col(size_col), ir_col(keep_col)))
+    )),
+    index = ir_call("%in%", list(
+      ir_col(rn_col), ir_lit_from_r(positions$vals, allow_vector = TRUE)
+    )),
+    rank = {
+      rank <- if (ties) {
+        # missing keys share the rank after the last valid one
+        ir_call("coalesce", list(
+          ir_col(rank_col), ir_call("+", list(ir_col(n_valid_col), ir_lit_from_r(1L)))
         ))
       } else {
-        ir_call("<=", list(ir_col(rn_name), ir_col(size_name)))
+        ir_col(rn_col)
       }
-      if (isTRUE(na_rm)) {
-        ir_call("&", list(base_pred, ir_call("!", list(ir_col(na_key_name)))))
-      } else {
-        base_pred
-      }
+      ir_call("<=", list(rank, ir_col(keep_col)))
     }
   )
+  if (is_index && positions$negative) {
+    pred <- ir_call("!", list(pred))
+  }
+  if (is_rank && isTRUE(na_rm)) {
+    pred <- ir_call("&", list(pred, ir_call("!", list(ir_col(na_col)))))
+  }
 
-  schema <- current_schema(result)
-  result <- push_op(result, ast_filter(input_node(result), list(make_predicate(pred, schema)),
-                                       grouped = TRUE))
-
+  pred <- make_predicate(pred, current_schema(result))
+  result <- push_op(result, ast_filter(input_node(result), list(pred), grouped = TRUE))
   push_op(result, ast_select(input_node(result), orig_names))
 }
 
-#' Slice a zero-column tbl_gpu by running dplyr on a stand-in
-#'
-#' A zero-column table has no cudf rows to gather (its row count lives in
-#' `$nrow`), so the kept positions are computed by dplyr itself on a
-#' zero-column tibble of that height, and only the count is carried over.
-#' A lazy zero-column table's pending ops are computed first. Returns `NULL`
-#' when `.data` is not an ungrouped, known-height, zero-column table, so the
-#' caller falls through to its usual path (which errors for a zero-column
-#' table with rows).
-#'
-#' @param .data A `tbl_gpu`
-#' @param fn Function of one tibble, running the dplyr verb
-#' @keywords internal
+# An ungrouped zero-column table has no cudf rows to gather (its row count is
+# `$nrow`): `fn`, dplyr's verb, runs on a zero-column tibble of that height and
+# only the count is carried over. Pending ops are computed first. NULL for any
+# other table, which takes the usual path.
 slice_zero_column <- function(.data, fn) {
   if (length(current_schema(.data)$names) > 0L || length(.data$groups) > 0L) {
     return(NULL)
@@ -746,11 +394,8 @@ slice.tbl_gpu <- function(.data, ..., .by = NULL, .preserve = FALSE) {
   # splice hides the names from dplyr's own (the splice rule after
   # pronoun_call_name(), R/ir.R)
   rlang::check_dots_unnamed()
-  if (!is.null(.subset2(.data, "col_attrs")) && col_names_move(.data)) {
-    return(rowwise_cpu(.data, "slice", reason = col_names_reason(.data)))
-  }
-  if (is_rowwise_gpu(.data)) {
-    return(rowwise_cpu(.data, "slice"))
+  if (!is.null(route <- row_verb_cpu_route(.data))) {
+    return(rowwise_cpu(.data, "slice", reason = route$reason))
   }
   dots <- rlang::enquos(...)
   check_unique_input_names(.data)
@@ -761,7 +406,6 @@ slice.tbl_gpu <- function(.data, ..., .by = NULL, .preserve = FALSE) {
   # fixes the input's group keys on the result (see row_slice_prepare()).
   prep <- row_slice_prepare(.data, .preserve, eligible = identical(gm$mode, "group_by"))
   .data <- prep$data
-  with_keys <- function(result) row_slice_finish(result, prep)
 
   if (identical(gm$mode, "none")) {
     zero <- slice_zero_column(.data, function(tbl) {
@@ -770,7 +414,7 @@ slice.tbl_gpu <- function(.data, ..., .by = NULL, .preserve = FALSE) {
     if (!is.null(zero)) return(zero)
   }
 
-  # F77: a call whose head resolves to a function of the user's rather than the
+  # a call whose head resolves to a function of the user's rather than the
   # native op is dplyr's to run
   shadowed <- shadow_screen_text(dots)
   idx <- if (is.null(shadowed)) tryCatch(resolve_slice_dots(dots, .data$schema), error = function(e) NULL)
@@ -778,47 +422,38 @@ slice.tbl_gpu <- function(.data, ..., .by = NULL, .preserve = FALSE) {
     result <- if (identical(gm$mode, "none")) {
       push_op(.data, ast_slice(input_node(.data), mode = "index", raw_indices = idx))
     } else {
-      slice_grouped_native(.data, gm$mode, gm$group_cols, mode = "index", raw_indices = idx)
+      slice_grouped_native(.data, gm, mode = "index", raw_indices = idx)
     }
-    if (!is.null(result)) return(with_keys(result))
+    if (!is.null(result)) return(row_slice_finish(result, prep))
   }
 
-  with_keys(gpu_fallback("slice", .data, function(tbl) {
+  result <- gpu_fallback("slice", .data, function(tbl) {
     dplyr::slice(tbl, !!!dots, .by = !!by_quo, .preserve = .preserve)
   }, reason = shadowed %||%
-    "the row indices are not constants the GPU can resolve, or this slice has no native grouped form."))
+    "the row indices are not constants the GPU can resolve, or this slice has no native grouped form.")
+  row_slice_finish(result, prep)
 }
 
-# --- Fixed group keys of a row slice (F71) -------------------------------------
+# --- Fixed group keys of a row slice ------------------------------------------
 #
 # dplyr's dplyr_row_slice() keeps a `group_by()`-grouped table's whole group
 # structure when `preserve` is TRUE and always when `.drop = FALSE` (it trims
-# the emptied groups only for `.drop = TRUE`). Every cuplyr verb that ends in
-# a row slice of such a table (filter(), the slice family, semi_join()/
-# anti_join(), dplyr_row_slice()) shares this rule:
-#
-#   row_slice_prepare(x, preserve)    before the slice: is x eligible? (a lazy
-#                                     x is computed first, its keys and null
-#                                     counts need the data; for filter(), a
-#                                     plan over a parquet scan stays lazy and
-#                                     only its keys are computed)
-#   row_slice_finish(result, prep)    on the result: fix the keys, if needed
+# the emptied groups only for `.drop = TRUE`). Every verb that ends in a row slice
+# of such a table (filter(), the slice family, semi_join()/anti_join(),
+# dplyr_row_slice()) calls row_slice_prepare() before the slice and
+# row_slice_finish() on the result.
 #
 # Fixed keys are a cost (a later summarise()/count()/tally() downloads the
 # observed keys and matches them, reframe()/rows_*() run on the CPU), so they
 # are set only when a plain regroup of the result would differ from dplyr's
 # group_data(), i.e. when a group can have been lost (row_slice_keys()).
 
-# @param x a `tbl_gpu`; @param preserve dplyr's `preserve`/`.preserve`
-# @param eligible FALSE for a call that never keeps groups (`.by`)
-# @param lazy_keys TRUE for a verb that works on a lazy `x` (filter()): a plan
-#   over a parquet scan is then not run at the verb (that reads the file whole,
-#   and its warnings would come at the verb, not when the plan runs, F80); only
-#   its group keys are, by a quiet pruned query (plan_group_keys()), which is
-#   all row_slice_keys() reads of it
-# @return list(data = x (computed if keys may be taken), keep, preserve, keys
-#   (NULL, or the computed keys of a lazy `x`))
-# @keywords internal
+# Is `x` eligible for fixed keys? `preserve` is dplyr's argument, `eligible` FALSE
+# for a call that never keeps groups (`by`). An eligible lazy `x` is computed first
+# (its keys and null counts need the data), except with `lazy_keys` (filter()) over
+# a file scan: running the plan at the verb would read the file whole and give its
+# warnings too early, so only the group keys are computed (plan_group_keys()).
+# Returns list(data = x, keep, keys = NULL or those of a lazy `x`).
 row_slice_prepare <- function(x, preserve = FALSE, eligible = TRUE, lazy_keys = FALSE) {
   keep <- eligible && (isTRUE(preserve) || isFALSE(.subset2(x, "group_drop"))) &&
     length(.subset2(x, "groups")) > 0L && !is_rowwise_gpu(x)
@@ -830,12 +465,11 @@ row_slice_prepare <- function(x, preserve = FALSE, eligible = TRUE, lazy_keys = 
       x <- compute(x)
     }
   }
-  list(data = x, keep = keep, preserve = isTRUE(preserve), keys = keys)
+  list(data = x, keep = keep, keys = keys)
 }
 
 # `result` with the keys of row_slice_keys() fixed on it, or with its fixed
 # keys dropped when none are needed (or its groups are not the input's).
-# @keywords internal
 row_slice_finish <- function(result, prep) {
   if (!is_tbl_gpu(result)) return(result)
   keys <- if (prep$keep && identical(result$groups, prep$data$groups)) {
@@ -860,7 +494,6 @@ row_slice_finish <- function(result, prep) {
 #   counts mean the same set and the same group_data(); fewer means a group
 #   was lost and x's keys are captured;
 # - a lazy `result` cannot say, so x's keys are captured now.
-# @keywords internal
 row_slice_keys <- function(x, result) {
   fixed <- fixed_keys_of(x)
   if (!is.null(fixed)) {
@@ -881,7 +514,6 @@ row_slice_keys <- function(x, result) {
 
 # The group keys of a grouped `tbl_gpu` (the fixed ones if it has them), as a
 # plain tibble in group_data() order.
-# @keywords internal
 slice_group_keys <- function(.data) {
   materialized <- if (has_pending_ops(.data)) compute(.data) else .data
   fixed <- fixed_keys_of(materialized)
@@ -900,7 +532,6 @@ slice_group_keys <- function(.data) {
 # (`.drop` not TRUE: dplyr's compute_groups() expands for `.drop = NA` too).
 # Returns list(keys = <plain tibble>, n_observed = <the number of observed
 # groups, i.e. of non-empty ones>).
-# @keywords internal
 group_keys_expanded <- function(x) {
   keys_schema <- group_keys_schema(x)
   gd <- group_keys_frame(
@@ -916,7 +547,6 @@ group_keys_expanded <- function(x) {
 }
 
 # The key columns of a group_data() tibble, as a plain tibble.
-# @keywords internal
 slice_group_keys_of <- function(gd) {
   keys <- gd[setdiff(names(gd), ".rows")]
   attr(keys, ".drop") <- NULL
@@ -950,43 +580,13 @@ slice_group_keys_of <- function(gd) {
 #' @export
 #' @importFrom dplyr slice_head
 slice_head.tbl_gpu <- function(.data, ..., n, prop, by = NULL) {
-  if (!is.null(.subset2(.data, "col_attrs")) && col_names_move(.data)) {
-    return(rowwise_cpu(.data, "slice_head", reason = col_names_reason(.data)))
-  }
-  if (is_rowwise_gpu(.data)) {
-    return(rowwise_cpu(.data, "slice_head"))
+  if (!is.null(route <- row_verb_cpu_route(.data))) {
+    return(rowwise_cpu(.data, "slice_head", reason = route$reason))
   }
   dots <- rlang::enquos(...)
   by_quo <- rlang::enquo(by)
-  amt <- resolve_slice_amount(n, prop, call = rlang::current_env())
-  check_unique_input_names(.data)
-  gm <- slice_group_mode(.data, by_quo, "by", call = rlang::current_env())
-  np <- slice_np(n, prop)
-  prep <- row_slice_prepare(.data, eligible = identical(gm$mode, "group_by"))
-  .data <- prep$data
-  with_keys <- function(result) row_slice_finish(result, prep)
-
-  if (identical(gm$mode, "none")) {
-    zero <- slice_zero_column(.data, function(tbl) {
-      rlang::inject(dplyr::slice_head(tbl, !!!dots, !!!np))
-    })
-    if (!is.null(zero)) return(zero)
-  }
-
-  if (length(dots) == 0) {
-    result <- if (identical(gm$mode, "none")) {
-      push_op(.data, ast_slice(input_node(.data), mode = "head",
-                               amount = amt$amount, is_prop = amt$is_prop))
-    } else {
-      slice_grouped_native(.data, gm$mode, gm$group_cols, mode = "head",
-                            amount = amt$amount, is_prop = amt$is_prop)
-    }
-    if (!is.null(result)) return(with_keys(result))
-  }
-
-  with_keys(gpu_fallback("slice_head", .data, function(tbl) {
-    rlang::inject(dplyr::slice_head(tbl, !!!dots, !!!np, by = !!by_quo))
-  }, reason = "this slice_head() has extra arguments or a grouped shape with no native GPU form."))
+  slice_head_tail("slice_head", .data, n, prop, dots, by_quo,
+                  call = rlang::current_env())
 }
 
 #' Select the last rows
@@ -1003,43 +603,46 @@ slice_head.tbl_gpu <- function(.data, ..., n, prop, by = NULL) {
 #' @export
 #' @importFrom dplyr slice_tail
 slice_tail.tbl_gpu <- function(.data, ..., n, prop, by = NULL) {
-  if (!is.null(.subset2(.data, "col_attrs")) && col_names_move(.data)) {
-    return(rowwise_cpu(.data, "slice_tail", reason = col_names_reason(.data)))
-  }
-  if (is_rowwise_gpu(.data)) {
-    return(rowwise_cpu(.data, "slice_tail"))
+  if (!is.null(route <- row_verb_cpu_route(.data))) {
+    return(rowwise_cpu(.data, "slice_tail", reason = route$reason))
   }
   dots <- rlang::enquos(...)
   by_quo <- rlang::enquo(by)
-  amt <- resolve_slice_amount(n, prop, call = rlang::current_env())
-  check_unique_input_names(.data)
-  gm <- slice_group_mode(.data, by_quo, "by", call = rlang::current_env())
+  slice_head_tail("slice_tail", .data, n, prop, dots, by_quo,
+                  call = rlang::current_env())
+}
+
+# slice_head() and slice_tail() after their methods have captured the arguments.
+# `n` and `prop` may be missing; `call` is the method's frame, for the errors.
+slice_head_tail <- function(verb, .data, n, prop, dots, by_quo, call) {
+  amt <- resolve_slice_amount(n, prop, call = call)
+  check_unique_input_names(.data, call = call)
+  gm <- slice_group_mode(.data, by_quo, "by", call = call)
   np <- slice_np(n, prop)
   prep <- row_slice_prepare(.data, eligible = identical(gm$mode, "group_by"))
   .data <- prep$data
-  with_keys <- function(result) row_slice_finish(result, prep)
+  ungrouped <- identical(gm$mode, "none")
+  mode <- if (identical(verb, "slice_head")) "head" else "tail"
+  run_dplyr <- function(tbl) {
+    rlang::eval_bare(rlang::call2(verb, quote(tbl), !!!dots, !!!np, by = by_quo, .ns = "dplyr"))
+  }
 
-  if (identical(gm$mode, "none")) {
-    zero <- slice_zero_column(.data, function(tbl) {
-      rlang::inject(dplyr::slice_tail(tbl, !!!dots, !!!np))
-    })
+  if (ungrouped) {
+    zero <- slice_zero_column(.data, run_dplyr)
     if (!is.null(zero)) return(zero)
   }
 
-  if (length(dots) == 0) {
-    result <- if (identical(gm$mode, "none")) {
-      push_op(.data, ast_slice(input_node(.data), mode = "tail",
-                               amount = amt$amount, is_prop = amt$is_prop))
-    } else {
-      slice_grouped_native(.data, gm$mode, gm$group_cols, mode = "tail",
-                            amount = amt$amount, is_prop = amt$is_prop)
-    }
-    if (!is.null(result)) return(with_keys(result))
+  result <- if (length(dots) > 0L) {
+    gpu_fallback(verb, .data, run_dplyr, reason = paste0(
+      "this ", verb, "() has extra arguments or a grouped shape with no native GPU form."
+    ))
+  } else if (ungrouped) {
+    push_op(.data, ast_slice(input_node(.data), mode = mode,
+                             amount = amt$amount, is_prop = amt$is_prop))
+  } else {
+    slice_grouped_native(.data, gm, mode = mode, amt = amt)
   }
-
-  with_keys(gpu_fallback("slice_tail", .data, function(tbl) {
-    rlang::inject(dplyr::slice_tail(tbl, !!!dots, !!!np, by = !!by_quo))
-  }, reason = "this slice_tail() has extra arguments or a grouped shape with no native GPU form."))
+  row_slice_finish(result, prep)
 }
 
 #' Select rows with the smallest values of a variable
@@ -1076,54 +679,14 @@ slice_tail.tbl_gpu <- function(.data, ..., n, prop, by = NULL) {
 #' @importFrom dplyr slice_min
 slice_min.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
                                with_ties = TRUE, na_rm = FALSE) {
-  if (!is.null(.subset2(.data, "col_attrs")) && col_names_move(.data)) {
-    return(rowwise_cpu(.data, "slice_min", reason = col_names_reason(.data)))
-  }
-  if (is_rowwise_gpu(.data)) {
-    return(rowwise_cpu(.data, "slice_min"))
+  if (!is.null(route <- row_verb_cpu_route(.data))) {
+    return(rowwise_cpu(.data, "slice_min", reason = route$reason))
   }
   order_quo <- rlang::enquo(order_by)
   dots <- rlang::enquos(...)
   by_quo <- rlang::enquo(by)
-  amt <- resolve_slice_amount(n, prop, call = rlang::current_env())
-  check_unique_input_names(.data)
-  gm <- slice_group_mode(.data, by_quo, "by", call = rlang::current_env())
-  np <- slice_np(n, prop)
-  prep <- row_slice_prepare(.data, eligible = identical(gm$mode, "group_by"))
-  .data <- prep$data
-  with_keys <- function(result) row_slice_finish(result, prep)
-  # (F88: the reason the `order_by` parse records for a CPU fallback, call-scoped)
-  prev <- fallback_reasons_open()
-  on.exit(fallback_reasons_close(prev), add = TRUE)
-
-  # F77: an `order_by` whose call head resolves to a function of the user's
-  # rather than the native op (a local `abs()`) is dplyr's to run, and so (#74)
-  # is one that writes min()/max() with na.rm next to a column-free call not
-  # known to be pure: its parse may be given up after the fold (narm_screen())
-  shadowed <- shadow_screen_text(list(order_quo)) %||%
-    narm_screen(list(order_quo), current_schema(.data),
-                grouped = !identical(gm$mode, "none"))
-  if (length(dots) == 0 && is.null(shadowed)) {
-    result <- if (identical(gm$mode, "none")) {
-      slice_rank_native(.data, order_quo, amt, descending = FALSE,
-                        with_ties = with_ties, na_rm = na_rm)
-    } else {
-      slice_rank_grouped(.data, gm, order_quo, amt, descending = FALSE,
-                         with_ties = with_ties, na_rm = na_rm)
-    }
-    if (!is.null(result)) return(with_keys(result))
-  }
-
-  with_keys(gpu_fallback("slice_min", .data, function(tbl) {
-    # (`!!quote(!!order_quo)` leaves the splice to slice_min()'s own capture: an
-    # inlined quosure would have its raw `.data[[k]]` read in this frame, see
-    # the splice rule after pronoun_call_name(), R/ir.R)
-    rlang::inject(dplyr::slice_min(tbl, order_by = !!quote(!!order_quo), !!!dots, !!!np,
-                                    by = !!by_quo, with_ties = with_ties, na_rm = na_rm))
-  }, reason = shadowed %||% fallback_failed_reason(
-    list(order_quo),
-    "the order_by expression, its type or the grouping has no native GPU slice_min()/slice_max() form."
-  )))
+  slice_min_max("slice_min", .data, order_quo, n, prop, dots, by_quo, with_ties, na_rm,
+                call = rlang::current_env())
 }
 
 #' Select rows with the largest values of a variable
@@ -1143,124 +706,86 @@ slice_min.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
 #' @importFrom dplyr slice_max
 slice_max.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
                                with_ties = TRUE, na_rm = FALSE) {
-  if (!is.null(.subset2(.data, "col_attrs")) && col_names_move(.data)) {
-    return(rowwise_cpu(.data, "slice_max", reason = col_names_reason(.data)))
-  }
-  if (is_rowwise_gpu(.data)) {
-    return(rowwise_cpu(.data, "slice_max"))
+  if (!is.null(route <- row_verb_cpu_route(.data))) {
+    return(rowwise_cpu(.data, "slice_max", reason = route$reason))
   }
   order_quo <- rlang::enquo(order_by)
   dots <- rlang::enquos(...)
   by_quo <- rlang::enquo(by)
-  amt <- resolve_slice_amount(n, prop, call = rlang::current_env())
-  check_unique_input_names(.data)
-  gm <- slice_group_mode(.data, by_quo, "by", call = rlang::current_env())
+  slice_min_max("slice_max", .data, order_quo, n, prop, dots, by_quo, with_ties, na_rm,
+                call = rlang::current_env())
+}
+
+# slice_min() and slice_max() after their methods have captured the arguments (see
+# slice_head_tail()).
+slice_min_max <- function(verb, .data, order_quo, n, prop, dots, by_quo, with_ties, na_rm, call) {
+  amt <- resolve_slice_amount(n, prop, call = call)
+  check_unique_input_names(.data, call = call)
+  gm <- slice_group_mode(.data, by_quo, "by", call = call)
   np <- slice_np(n, prop)
   prep <- row_slice_prepare(.data, eligible = identical(gm$mode, "group_by"))
   .data <- prep$data
-  with_keys <- function(result) row_slice_finish(result, prep)
-
-  # (F88: the reason the `order_by` parse records for a CPU fallback, call-scoped)
+  # (collects the reason the `order_by` parse gives for a CPU fallback)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
 
-  # F77: an `order_by` whose call head resolves to a function of the user's
-  # rather than the native op (a local `abs()`) is dplyr's to run, and so (#74)
-  # is one that writes min()/max() with na.rm next to a column-free call not
-  # known to be pure: its parse may be given up after the fold (narm_screen())
+  # dplyr runs an `order_by` whose call head is a function of the user's (a local
+  # `abs()`), and one with na.rm in min()/max() next to a column-free call not
+  # known to be pure: its parse may be given up after that call was folded
   shadowed <- shadow_screen_text(list(order_quo)) %||%
     narm_screen(list(order_quo), current_schema(.data),
                 grouped = !identical(gm$mode, "none"))
   if (length(dots) == 0 && is.null(shadowed)) {
-    result <- if (identical(gm$mode, "none")) {
-      slice_rank_native(.data, order_quo, amt, descending = TRUE,
-                        with_ties = with_ties, na_rm = na_rm)
-    } else {
-      slice_rank_grouped(.data, gm, order_quo, amt, descending = TRUE,
+    result <- slice_rank(.data, gm, order_quo, amt, descending = identical(verb, "slice_max"),
                          with_ties = with_ties, na_rm = na_rm)
-    }
-    if (!is.null(result)) return(with_keys(result))
+    if (!is.null(result)) return(row_slice_finish(result, prep))
   }
 
-  with_keys(gpu_fallback("slice_max", .data, function(tbl) {
-    # (`!!quote(!!order_quo)` leaves the splice to slice_max()'s own capture: an
-    # inlined quosure would have its raw `.data[[k]]` read in this frame, see
-    # the splice rule after pronoun_call_name(), R/ir.R)
-    rlang::inject(dplyr::slice_max(tbl, order_by = !!quote(!!order_quo), !!!dots, !!!np,
-                                    by = !!by_quo, with_ties = with_ties, na_rm = na_rm))
+  result <- gpu_fallback(verb, .data, function(tbl) {
+    # (`!!order_quo` stays in the call for the verb's own capture: an inlined
+    # quosure would have its raw `.data[[k]]` read in this frame, see the splice
+    # rule after pronoun_call_name(), R/ir.R)
+    rlang::eval_bare(rlang::call2(
+      verb, quote(tbl), order_by = quote(!!order_quo), !!!dots, !!!np, by = by_quo,
+      with_ties = quote(with_ties), na_rm = quote(na_rm), .ns = "dplyr"
+    ))
   }, reason = shadowed %||% fallback_failed_reason(
     list(order_quo),
     "the order_by expression, its type or the grouping has no native GPU slice_min()/slice_max() form."
-  )))
+  ))
+  row_slice_finish(result, prep)
 }
 
-# Shared grouped/`by=` native-path builder for slice_min()/slice_max() (F115).
-# A numeric or date `order_by` (the types in `topk_key_types`) gets one
-# `ast_slice(mode = "rank_grouped")` node, run by `gpu_slice_rank_grouped()`
-# (sorted positions, in-group ranks, one gather). Any other key type, or the
-# option `cuplyr.topk_path = "sort"`, delegates to
-# `slice_grouped_native(mode = "rank")` (the window desugar) with the already-
-# resolved `amt` (see resolve_slice_amount()). Returns `NULL` (caller falls
-# back to CPU) when `order_by` is not something the IR parses.
-#
-# @keywords internal
-slice_rank_grouped <- function(.data, gm, order_quo, amt, descending, with_ties, na_rm) {
-  if (!identical(cuplyr_opt("topk_path"), "sort")) {
-    schema <- current_schema(.data)
-    resolved <- tryCatch(resolve_slice_order(order_quo, schema), error = function(e) NULL)
-    if (is.null(resolved)) {
-      return(NULL)
-    }
-    input <- input_node(.data)
-    if (!is.null(resolved$extra_mutate)) {
-      input <- ast_mutate(input, resolved$extra_mutate)
-    }
-    in_schema <- infer_schema_memo(input)
-    key_type <- in_schema$types[[match(resolved$order_col, in_schema$names)]]
-    if (key_type %in% topk_key_types) {
-      node <- ast_slice(input, mode = "rank_grouped",
-                        order_col = resolved$order_col,
-                        order_is_temp = !is.null(resolved$extra_mutate),
-                        descending = descending,
-                        amount = amt$amount, is_prop = amt$is_prop,
-                        with_ties = with_ties, na_rm = na_rm,
-                        group_cols = gm$group_cols,
-                        by_first = identical(gm$mode, "by"))
-      return(push_op(.data, node))
-    }
-  }
-  slice_grouped_native(.data, gm$mode, gm$group_cols, mode = "rank",
-                       amount = amt$amount, is_prop = amt$is_prop,
-                       order_quo = order_quo, descending = descending,
-                       with_ties = with_ties, na_rm = na_rm)
-}
-
-# Shared ungrouped native-path builder for slice_min()/slice_max(): resolves
-# order_by and builds+pushes the `ast_slice(mode = "rank")` node, or
-# returns `NULL` (caller falls back to CPU) if `order_by` isn't something
-# the IR recognizes.
-#
-# @keywords internal
-slice_rank_native <- function(.data, order_quo, amt, descending, with_ties, na_rm) {
-  schema <- current_schema(.data)
-  resolved <- tryCatch(resolve_slice_order(order_quo, schema), error = function(e) NULL)
-  if (is.null(resolved)) {
+# The native slice_min()/slice_max(): one ast_slice() node, or
+# slice_grouped_native() for a grouped call whose key type (or the option
+# `cuplyr.topk_path = "sort"`) rules the "rank_grouped" kernel out. NULL when
+# dplyr has to order (resolve_slice_order()).
+slice_rank <- function(.data, gm, order_quo, amt, descending, with_ties, na_rm) {
+  key <- tryCatch(resolve_slice_order(order_quo, current_schema(.data)), error = function(e) NULL)
+  if (is.null(key)) {
     return(NULL)
   }
-
+  grouped <- !identical(gm$mode, "none")
   input <- input_node(.data)
-  if (!is.null(resolved$extra_mutate)) {
-    input <- ast_mutate(input, resolved$extra_mutate)
+  if (!is.null(key$extra_mutate)) {
+    input <- ast_mutate(input, key$extra_mutate)
   }
-
-  node <- ast_slice(input, mode = "rank",
-                    order_col = resolved$order_col,
-                    order_is_temp = !is.null(resolved$extra_mutate),
-                    descending = descending,
-                    amount = amt$amount, is_prop = amt$is_prop,
-                    with_ties = with_ties, na_rm = na_rm)
-
-  push_op(.data, node)
+  if (grouped) {
+    in_schema <- infer_schema_memo(input)
+    key_type <- in_schema$types[[match(key$order_col, in_schema$names)]]
+    if (identical(cuplyr_opt("topk_path"), "sort") || !(key_type %in% topk_key_types)) {
+      return(slice_grouped_native(.data, gm, mode = "rank", amt = amt, key = key,
+                                  descending = descending, with_ties = with_ties, na_rm = na_rm))
+    }
+  }
+  push_op(.data, ast_slice(input, mode = if (grouped) "rank_grouped" else "rank",
+                           order_col = key$order_col,
+                           order_is_temp = !is.null(key$extra_mutate),
+                           descending = descending,
+                           amount = amt$amount, is_prop = amt$is_prop,
+                           with_ties = with_ties, na_rm = na_rm,
+                           group_cols = if (grouped) gm$group_cols,
+                           by_first = identical(gm$mode, "by")))
 }
 
 #' First rows of a GPU table
@@ -1328,7 +853,7 @@ tail.tbl_gpu <- function(x, n = 6L, ...) {
 # node directly (it has no groups, group_by() refuses it too).
 head_tail_ungrouped <- function(x, n, slicer) {
   if (is_rowwise_gpu(x)) {
-    # `[.rowwise_df`: the first/last rows of the table, still rowwise (F49)
+    # `[.rowwise_df`: the first/last rows of the table, still rowwise
     return(rowwise_column_order(rowwise_mark(head_tail_ungrouped(ungrouped(x), n, slicer), x$groups)))
   }
   groups <- x$groups
@@ -1357,29 +882,11 @@ head_tail_ungrouped <- function(x, n, slicer) {
 }
 
 # -----------------------------------------------------------------------------
-# slice_sample() (Phase 5, task W8)
+# slice_sample(), sample_n(), sample_frac()
 # -----------------------------------------------------------------------------
 
-# Resolve `slice_sample()`'s per-table/per-group sample size, matching
-# dplyr's own `get_slice_size(allow_outsize = replace)` contract exactly
-# (dplyr's internal `get_slice_size`, verified empirically against dplyr 1.2.1):
-# for a NON-NEGATIVE `amount`, `replace = TRUE` skips the `[0, n]` clamp
-# entirely (oversampling with replacement is allowed to produce a result
-# LARGER than `n`); for a NEGATIVE `amount`, the clamp always applies,
-# `replace` or not -- this asymmetry is real dplyr behavior, not a cuplyr
-# simplification (`get_slice_size()`'s `n < 0`/`prop < 0` branches never
-# consult `allow_outsize` at all). `prop`'s raw amount is `prop * n`
-# (computed against the SAME `n` that gets clamped against, matching
-# dplyr's `!!slice_input$prop * n` substitution); `n`'s raw amount is
-# `amount` itself.
-#
-# @param amount Numeric scalar, as resolved by `resolve_slice_amount()`
-# @param is_prop Logical scalar, as resolved by `resolve_slice_amount()`
-# @param n Integer scalar: the table's (or group's) actual row count
-# @param replace Logical scalar, `slice_sample()`'s own `replace=` argument
-# @return An integer scalar, the number of rows to draw for this
-#   table/group
-# @keywords internal
+# dplyr's get_slice_size(allow_outsize = replace) for a table or group of `n` rows:
+# with `replace` a non-negative amount is not clamped to `n`, a negative one is.
 compute_slice_sample_size <- function(amount, is_prop, n, replace) {
   raw <- if (isTRUE(is_prop)) amount * n else amount
 
@@ -1394,68 +901,13 @@ compute_slice_sample_size <- function(amount, is_prop, n, replace) {
   }
 }
 
-#' GPU `slice_sample()`: indices drawn in R, rows gathered on the GPU
-#'
-#' Reproduces dplyr's own RNG stream bit-for-bit by generating row indices
-#' on the CPU with the exact same `sample.int()` call sequence real dplyr
-#' makes, then gathering those indices on the GPU via the existing
-#' `gpu_slice_indices()` primitive -- there is no AST node for
-#' `slice_sample()` at all, unlike every other verb in this package: the
-#' index vector is the whole point (it must be generated on the CPU to
-#' consume R's global RNG state the same way real dplyr does), so there is
-#' nothing left for a lazy AST/optimizer to defer.
-#'
-#' Semantics checked against dplyr 1.2.1 (dplyr's internal `slice_sample.data.frame`,
-#' dplyr's internal `sample_int`, dplyr's internal `get_slice_size`,
-#' dplyr's internal `compute_by_groups`):
-#'   - Ungrouped: exactly one `sample.int(nrow, size, replace = replace)`
-#'     call (dplyr's internal `sample_int`'s own body: `if (size == 0L) integer(0)
-#'     else sample.int(n, size, prob = wt, replace = replace)`, `wt` always
-#'     `NULL` here since `weight_by=` never reaches this function -- see
-#'     below).
-#'   - `group_by()`-grouped: dplyr iterates groups in ascending group-key
-#'     order (NA-key group last) -- the same order `dplyr::group_by()`
-#'     itself produces (taken from `dplyr::group_by()`/`dplyr::group_rows()`
-#'     on the collected group columns, so it can't drift from dplyr's
-#'     ordering). One `sample.int()` call per group, in that order,
-#'     consuming the RNG stream in that same order; the resulting rows are
-#'     concatenated in the same (group-key) order, as dplyr's output is: a
-#'     reordering relative to input row order, as for the other grouped
-#'     `slice_*()` verbs. Output stays grouped by the same columns.
-#'   - `by=`: dplyr's own `compute_by_groups()` groups via
-#'     `vctrs::vec_group_loc()`, which orders groups by first-appearance
-#'     position in the input, not ascending group-key order: the RNG draw
-#'     order and the output row order both follow first-appearance order
-#'     (not ascending key, and not a final sort by original row position
-#'     either), as for `summarise(.by=)` and the grouped `slice()` desugar.
-#'     Implemented with `vctrs::vec_group_loc()` directly (the function
-#'     `compute_by_groups()` itself calls), so the group order can't
-#'     diverge. Output is always ungrouped, as `by=` always is.
-#'   - `n=`/`prop=` resolution: see `compute_slice_sample_size()`'s own
-#'     docs for the exact (and slightly asymmetric) `replace=`-dependent
-#'     clamp rule, checked against dplyr's internal `get_slice_size()`'s source.
-#'     Oversampling `n` without `replace` does not error -- it silently
-#'     clamps to the table's (or group's) own row count, same as
-#'     `slice_head()`/`slice_tail()`.
-#'   - `weight_by=` always falls back to CPU (see `slice_sample.tbl_gpu()`)
-#'     -- `gpu_fallback()` re-runs the real `dplyr::slice_sample()`
-#'     call, which already reproduces the identical `sample.int(...,
-#'     prob = wt)` behavior, so there is nothing to gain (and real
-#'     complexity to lose, since `wt` needs the actual data values, not
-#'     just group columns) from a native path for this case.
-#'
-#' @param .data A `tbl_gpu` object. Pending lazy ops are computed first:
-#'   the CPU-side index generation needs a real row count/grouping, which a
-#'   lazy AST doesn't have.
-#' @param gm A `list(mode, group_cols)` as returned by `slice_group_mode()`
-#' @param amount,is_prop As resolved by `resolve_slice_amount()`
-#' @param replace Logical scalar, `slice_sample()`'s own `replace=`
-#' @param fallback `function(tbl)` running dplyr's `slice_sample()` on the
-#'   CPU. Used when a group is empty and `replace = TRUE` still asks for
-#'   rows: `sample.int(0, size, replace = TRUE)` fails, and dplyr raises that
-#'   from slice(), after drawing the groups before it, so dplyr runs it.
-#' @return A new (always eager) `tbl_gpu`, or `fallback()`'s result
-#' @keywords internal
+# slice_sample() without weights: the row numbers are drawn in R by the
+# sample.int() calls dplyr makes, in its order, so the RNG stream and the sample
+# are dplyr's; the GPU only gathers them. Pending ops are computed first (the draw
+# needs the row counts) and the result is eager. dplyr draws nothing for a size of
+# 0. `fallback(tbl, reason)` runs dplyr's slice_sample() on the CPU: for an empty
+# group with `replace = TRUE`, sample.int() fails and dplyr raises that after
+# drawing the groups before it.
 slice_sample_native <- function(.data, gm, amount, is_prop, replace, fallback) {
   materialized <- if (has_pending_ops(.data)) compute(.data) else .data
   groups <- slice_sample_groups(materialized, gm)
@@ -1470,13 +922,12 @@ slice_sample_native <- function(.data, gm, amount, is_prop, replace, fallback) {
 }
 
 # The groups of `materialized` as `list(rows =, keys =)`: `rows` holds the row
-# indices of each group in the order dplyr draws and concatenates them (see
-# slice_sample_native()), an ungrouped table being one group of every row;
-# `keys` is the group keys in that order (NULL unless group_by()-grouped).
+# indices of each group in the order dplyr draws and concatenates them (key order
+# after group_by(), first appearance with `by`), an ungrouped table being one group
+# of every row; `keys` is the group keys in that order (NULL unless grouped).
 # A group_by()-grouped table takes both from compute_group_data(), so the
 # empty groups that `.drop = FALSE` and filter()/slice() `.preserve = TRUE`
 # keep are listed too: dplyr draws (or fails to draw) from them as well.
-# @keywords internal
 slice_sample_groups <- function(materialized, gm) {
   schema <- materialized$schema
   if (identical(gm$mode, "none")) {
@@ -1488,10 +939,7 @@ slice_sample_groups <- function(materialized, gm) {
   }
   group_cols <- gm$group_cols
 
-  # "select() + collect() ONLY the group columns" -- built directly from
-  # the existing gpu_select()/collect() primitives rather than routing
-  # through the dplyr::select() S3 generic, since this is an internal
-  # projection with no user-facing meaning of its own.
+  # only the group columns are downloaded
   key_col_idx <- match(group_cols, schema$names) - 1L
   key_ptr <- wrap_gpu_call("slice_sample", gpu_select(materialized$ptr, key_col_idx))
   key_schema <- list(names = group_cols, types = schema$types[key_col_idx + 1L])
@@ -1506,8 +954,6 @@ slice_sample_groups <- function(materialized, gm) {
 # slice() leaves it: a `.drop = FALSE` table keeps every group, so when a
 # group ends up empty its keys are fixed on the result (see fixed_keys_of());
 # a `.drop = TRUE` table loses its empty groups.
-# @param groups slice_sample_groups()'s result
-# @keywords internal
 slice_sample_gather <- function(materialized, gm, groups, draw) {
   rows_list <- groups$rows
   idx <- vector("list", length(rows_list))
@@ -1532,29 +978,21 @@ slice_sample_gather <- function(materialized, gm, groups, draw) {
   )
 }
 
-# --- sample_n() / sample_frac() (F29) -----------------------------------------
-#
-# dplyr: `slice(tbl, local({ size <- check_size(size, n(), replace);
-# sample.int(n(), size, replace = replace) }))` per group (sample_frac: `size
-# <- round(n() * check_frac(size, replace))`), the same group order and output
-# order as slice_sample(). Native when dplyr's calls can be reproduced without
-# the data mask: no `weight`, a constant `size`, and no group that would make
-# dplyr raise (it raises from inside slice(), after drawing earlier groups, so
-# those calls run on the CPU and dplyr gives the error and the RNG state).
+# sample_n() and sample_frac() draw per group, in the same group and output order
+# as slice_sample(): `sample.int(n(), size, replace = replace)`, with
+# `size = round(n() * size)` for sample_frac(). dplyr runs a call with a `weight`,
+# a `size` that is not constant, or a group that makes it raise (from inside
+# slice(), after drawing earlier groups).
 
 # The size of sample_n()/sample_frac() when it is a non-negative constant that
 # evaluating leaves the RNG untouched, else NULL.
-# @keywords internal
 sample_const_size <- function(size_quo, schema) {
   size <- top_n_const(size_quo, rlang::quo_get_env(size_quo), schema)
   if (is.null(size) || size < 0) NULL else size
 }
 
-# Shared body of sample_n.tbl_gpu() and sample_frac.tbl_gpu().
-# @param frac TRUE for sample_frac()
-# @param fallback function(tbl) running dplyr's verb on the CPU, with the size
-#   and weight quosures injected and `.env` forwarded
-# @keywords internal
+# Shared body of sample_n.tbl_gpu() and sample_frac.tbl_gpu() (`frac`).
+# `fallback(tbl)` runs dplyr's verb on the CPU.
 sample_rows_impl <- function(tbl, size_quo, replace, weight_quo, env, frac, fallback) {
   verb <- if (frac) "sample_frac" else "sample_n"
   cpu <- function(x, reason) gpu_fallback(verb, x, fallback, reason = reason)
@@ -1621,11 +1059,8 @@ sample_rows_impl <- function(tbl, size_quo, replace, weight_quo, env, frac, fall
 #' @importFrom dplyr sample_n
 sample_n.tbl_gpu <- function(tbl, size, replace = FALSE, weight = NULL,
                               .env = NULL, ...) {
-  if (!is.null(.subset2(tbl, "col_attrs")) && col_names_move(tbl)) {
-    return(rowwise_cpu(tbl, "sample_n", reason = col_names_reason(tbl)))
-  }
-  if (is_rowwise_gpu(tbl)) {
-    return(rowwise_cpu(tbl, "sample_n"))
+  if (!is.null(route <- row_verb_cpu_route(tbl))) {
+    return(rowwise_cpu(tbl, "sample_n", reason = route$reason))
   }
   size_quo <- rlang::enquo(size)
   weight_quo <- rlang::enquo(weight)
@@ -1639,11 +1074,8 @@ sample_n.tbl_gpu <- function(tbl, size, replace = FALSE, weight = NULL,
 #' @importFrom dplyr sample_frac
 sample_frac.tbl_gpu <- function(tbl, size = 1, replace = FALSE, weight = NULL,
                                  .env = NULL, ...) {
-  if (!is.null(.subset2(tbl, "col_attrs")) && col_names_move(tbl)) {
-    return(rowwise_cpu(tbl, "sample_frac", reason = col_names_reason(tbl)))
-  }
-  if (is_rowwise_gpu(tbl)) {
-    return(rowwise_cpu(tbl, "sample_frac"))
+  if (!is.null(route <- row_verb_cpu_route(tbl))) {
+    return(rowwise_cpu(tbl, "sample_frac", reason = route$reason))
   }
   size_quo <- rlang::enquo(size)
   weight_quo <- rlang::enquo(weight)
@@ -1687,11 +1119,8 @@ sample_frac.tbl_gpu <- function(tbl, size = 1, replace = FALSE, weight = NULL,
 #' @importFrom dplyr slice_sample
 slice_sample.tbl_gpu <- function(.data, ..., n, prop, by = NULL,
                                   weight_by = NULL, replace = FALSE) {
-  if (!is.null(.subset2(.data, "col_attrs")) && col_names_move(.data)) {
-    return(rowwise_cpu(.data, "slice_sample", reason = col_names_reason(.data)))
-  }
-  if (is_rowwise_gpu(.data)) {
-    return(rowwise_cpu(.data, "slice_sample"))
+  if (!is.null(route <- row_verb_cpu_route(.data))) {
+    return(rowwise_cpu(.data, "slice_sample", reason = route$reason))
   }
   dots <- rlang::enquos(...)
   by_quo <- rlang::enquo(by)
@@ -1699,19 +1128,13 @@ slice_sample.tbl_gpu <- function(.data, ..., n, prop, by = NULL,
   amt <- resolve_slice_amount(n, prop, call = rlang::current_env())
   check_unique_input_names(.data)
   np <- slice_np(n, prop)
-
-  # resolve_by() (via slice_group_mode()) raises dplyr's own
-  # "Can't supply `by`..." error when `.data` is already grouped -- that
-  # error is real, correct behavior and must propagate, not be swallowed
-  # into a fallback, so this call is deliberately OUTSIDE any tryCatch()
-  # (same pattern as slice_head.tbl_gpu() etc.).
   gm <- slice_group_mode(.data, by_quo, "by", call = rlang::current_env())
 
   # Zero columns: the sample is only a row count, drawn by dplyr itself on a
   # stand-in of that height (same RNG use, see slice_zero_column()).
   if (identical(gm$mode, "none")) {
     zero <- slice_zero_column(.data, function(tbl) {
-      # (`!!quote(!!weight_quo)`: as slice_min())
+      # (`!!quote(!!weight_quo)`: as `order_by` in slice_min_max())
       rlang::inject(dplyr::slice_sample(tbl, !!!dots, !!!np, weight_by = !!quote(!!weight_quo),
                                          replace = replace))
     })
