@@ -98,6 +98,18 @@ test_that("multiple=/unmatched=/relationship= accept every value on a clean 1:1 
   ok(dplyr::inner_join, relationship = NULL)
 })
 
+test_that("a named unmatched= value counts, as in dplyr", {
+  skip_if_no_gpu()
+  x <- data.frame(id = 1:2)
+  y <- data.frame(id = 1L)
+  join <- function(x, y) collect(dplyr::inner_join(x, y, by = "id", unmatched = c(x = "error")))
+  expect_error(join(x, y), class = "dplyr_error_join_matches_nothing")
+  for (lazy in c(FALSE, TRUE)) {
+    expect_error(join(tbl_gpu(x, lazy = lazy), tbl_gpu(y, lazy = lazy)),
+                 class = "dplyr_error_join_matches_nothing", info = paste("lazy =", lazy))
+  }
+})
+
 test_that("full_join() has no unmatched= parameter (matches dplyr's own signature)", {
   skip_if_no_gpu()
   gx <- tbl_gpu(data.frame(id = 1:3))

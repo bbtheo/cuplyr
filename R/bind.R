@@ -823,6 +823,7 @@ align_to_schema <- function(tbl, target_schema) {
   target_names <- target_schema$names
   target_types <- unname(target_schema$types)
   target_factor_levels <- target_schema$factor_levels
+  # (read once: the steps below replace `tbl` and need not keep every column's levels)
   source_factor_levels <- tbl$schema$factor_levels
 
   if (identical(current_names, target_names) &&
