@@ -372,14 +372,15 @@ test_that("a length-one or NULL assignment extends a lazy plan instead of runnin
 test_that("assigning to a field-named column from user code edits the column only", {
   skip_if_no_gpu()
   fn <- function(t) { t$groups <- 0; t[["ptr"]] <- NULL; t }
-  f04_same(fn, shapes = "eager", df = f04_fields_df)
+  f04_same(fn, shapes = c("eager", "lazy"), df = f04_fields_df)
   # the metadata field is untouched
   expect_identical(unclass(f04_global(fn)(tbl_gpu(f04_fields_df)))$groups, character())
 })
 
 test_that("a table's only column can be replaced, not removed", {
   skip_if_no_gpu()
-  f04_same(function(t) { t$a <- c("x", "y"); t }, shapes = "eager", df = data.frame(a = 1:2))
+  f04_same(function(t) { t$a <- c("x", "y"); t }, shapes = c("eager", "lazy"),
+           df = data.frame(a = 1:2))
   gt <- tbl_gpu(data.frame(a = 1:2))
   expect_error(f04_global(function(t) { t$a <- NULL; t })(gt), "zero columns")
   expect_identical(names(gt), "a")
@@ -516,7 +517,8 @@ test_that("assignment keeps `...N` column names exactly as tibble does", {
   f04_same(function(t) { t[["...1"]] <- c(9L, 8L); t }, shapes = c("eager", "lazy"), df = df2)
   f04_same(function(t) { t$b <- NULL; t }, shapes = c("eager", "lazy"), df = df2)
   df3 <- setNames(data.frame(3:4, 1:2, 5:6), c("b", "...1", "...7"))
-  f04_same(function(t) { t$z <- c(1, 2); t[["...7"]] <- 0L; t$b <- NULL; t }, shapes = "eager", df = df3)
+  f04_same(function(t) { t$z <- c(1, 2); t[["...7"]] <- 0L; t$b <- NULL; t },
+           shapes = c("eager", "lazy"), df = df3)
   expect_identical(
     tibble::as_tibble(collect(dplyr::dplyr_col_modify(tbl_gpu(df3), list(z = 9L)))),
     dplyr::dplyr_col_modify(tibble::as_tibble(df3), list(z = 9L))

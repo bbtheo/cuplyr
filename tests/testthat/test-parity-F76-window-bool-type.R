@@ -44,6 +44,8 @@ test_that("summarise first/last/nth of cumall/cumany is logical", {
     nm1 = dplyr::nth(dplyr::cumany(b), -1), nm2 = dplyr::nth(dplyr::cumall(b), -2),
     n9 = dplyr::nth(dplyr::cumany(b), 9), n = dplyr::n()
   )
+  # nothing but window results in the call
+  f76_check(l = dplyr::last(dplyr::cumall(b)), f1 = dplyr::first(dplyr::cumany(b)))
 })
 
 test_that("na_rm = TRUE keeps the logical type", {

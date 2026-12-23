@@ -33,9 +33,9 @@ f97_df <- tibble::tibble(
 )
 
 # `df` on the GPU, whose string column `col` has offsets of `width` bits
-upload_width <- function(df, col, width) {
+upload_width <- function(df, col, width, lazy = FALSE) {
   if (width == 64L) local_large_strings()
-  g <- tbl_gpu(df, lazy = FALSE)
+  g <- tbl_gpu(df, lazy = lazy)
   expect_identical(offsets_width(g, col), width)
   g
 }
@@ -151,6 +151,7 @@ test_that("the refusal happens before df_to_gpu() uploads any column", {
   local_strings_enabled("0")
   local_mocked_bindings(df_to_gpu = function(...) stop("df_to_gpu was reached"))
   expect_too_large(tbl_gpu(f97_over))
+  expect_too_large(tbl_gpu(tibble::tibble(a = 1:10, big = strrep("x", 11))))
 })
 
 test_that("with large strings enabled the same upload goes through at 64-bit offsets, without the pre-pass", {
@@ -205,12 +206,14 @@ test_that("joins on string keys work with INT64 and INT32 offsets mixed", {
   left <- tibble::tibble(k = c("x", "y", "z", NA, "w"), a = 1:5)
   right <- tibble::tibble(k = c("y", "x", "x", "q", NA), b = c("B1", "B2", "B3", "B4", "B5"))
   joins <- list(left_join, inner_join, semi_join, anti_join, function(x, y, by) right_join(y, x, by = by))
-  for (widths in list(c(64L, 32L), c(32L, 64L), c(64L, 64L))) {
-    gx <- upload_width(left, "k", widths[[1]])
-    gy <- upload_width(right, "k", widths[[2]])
-    for (join in joins) {
-      expect_equal(collect(join(gx, gy, by = "k")), join(left, right, by = "k"),
-                   info = paste(widths, collapse = "/"))
+  for (lazy in c(FALSE, TRUE)) {
+    for (widths in list(c(64L, 32L), c(32L, 64L), c(64L, 64L))) {
+      gx <- upload_width(left, "k", widths[[1]], lazy)
+      gy <- upload_width(right, "k", widths[[2]], lazy)
+      for (join in joins) {
+        expect_equal(collect(join(gx, gy, by = "k")), join(left, right, by = "k"),
+                     info = paste(c(widths, "lazy:", lazy), collapse = " "))
+      }
     }
   }
 })
@@ -220,8 +223,8 @@ test_that("bind_rows() concatenates INT64 and INT32 string columns", {
   a <- tibble::tibble(s = c("one", NA, "three"), x = 1:3)
   b <- tibble::tibble(s = c("", "five"), x = 4:5)
   c0 <- tibble::tibble(x = 6L)
-  ga <- upload_width(a, "s", 64L)
-  gb <- upload_width(b, "s", 32L)
+  ga <- upload_width(a, "s", 64L, lazy = TRUE)
+  gb <- upload_width(b, "s", 32L, lazy = TRUE)
   gc0 <- tbl_gpu(c0)
 
   expect_equal(collect(cuplyr::bind_rows(ga, gb, gc0)), dplyr::bind_rows(a, b, c0))

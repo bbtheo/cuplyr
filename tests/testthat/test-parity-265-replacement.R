@@ -17,6 +17,9 @@ test_that("back-references give R's strings, on the CPU", {
   skip_if_no_gpu()
   # (NA, empty strings, no match)
   p265_check(p265r_df, function(t) mutate(t, y = gsub("(a+)b", "<\\1>", x)), "cpu")
+  p265_check(p265r_df, function(t) {
+    mutate(t, y = gsub("(a+)b", "<\\1>", x), z = sub("(\\w+)@(\\w+)", "\\2 at \\1", email))
+  }, "cpu")
   p265_check(p265r_df, function(t) mutate(t, y = sub("(\\w+)@(\\w+)", "\\2 at \\1", email)), "cpu")
   p265_check(p265r_df, function(t) t |> group_by(g) |> mutate(y = gsub("(a)(b)", "\\2\\1", x), n = nchar(y)))
   # every group 1-9, and a group number with no group in the pattern

@@ -39,6 +39,11 @@ for (nm in names(rank_grouped_cases)) {
                   function(d) rank_all(dplyr::group_by(d, g)))
 }
 
+# (NaN; no other rank function in the call)
+test_dplyr_both("percent_rank() alone, in groups with one non-NA value",
+  rank_grouped_cases[["groups with exactly one non-NA value"]],
+  function(d) dplyr::mutate(dplyr::group_by(d, g), pr = dplyr::percent_rank(y)))
+
 test_dplyr_both("rank family on an ungrouped 0-row table matches dplyr",
   data.frame(y = numeric(0)), rank_all)
 
