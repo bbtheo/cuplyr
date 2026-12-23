@@ -226,7 +226,9 @@ test_that("log10() and log2() of a negative value warn exactly as log() does on 
     # the count, not the text: a warning may name the expression
     count <- function(e) {
       pipeline <- function(t) mutate(t, y = !!rlang::parse_expr(e))
-      length(outcome_of(tbl_gpu(d, lazy = lazy), pipeline)$warnings)
+      out <- outcome_of(tbl_gpu(d, lazy = lazy), pipeline)
+      expect_s3_class(out$value, "data.frame")
+      length(out$warnings)
     }
     for (e in c("log10(x)", "log2(x)", "log(x, 10)", "log(x, 2)")) {
       expect_identical(count(e), count("log(x)"), info = paste(e, "lazy:", lazy))

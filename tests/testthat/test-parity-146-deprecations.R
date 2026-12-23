@@ -58,6 +58,7 @@ p146_werror_lines <- function(makevars) {
 p146_run_check <- function(dir, env = character()) {
   skip_unless_git_checkout(cuplyr_source_root())
   script <- file.path(cuplyr_source_root(), "tools", "check-deprecations")
+  stopifnot(file.exists(script))
   lines <- withr::with_envvar(c(env, CUPLYR_WHEEL_PREFIX = NA), suppressWarnings(
     system2(script, c("--src", shQuote(dir)), stdout = TRUE, stderr = TRUE)
   ))

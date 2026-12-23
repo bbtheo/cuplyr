@@ -183,14 +183,16 @@ test_that("a wheel whose size or sha256 differs from the lock is rejected and no
   p177_skip_unless_tools()
   fx <- p177_fixture()
   bad <- list(size = as.character(as.numeric(fx$lock$size[[1]]) + 1), sha256 = strrep("0", 64))
+  wheel <- c(size = 1L, sha256 = 2L)
   for (field in names(bad)) {
     lock <- fx$lock
-    lock[[field]][[1]] <- bad[[field]]
+    k <- wheel[[field]]
+    lock[[field]][[k]] <- bad[[field]]
 
     res <- p177_fetch(fx, lock = lock)
 
-    p177_expect_refused(fx, res, paste("fails the lock's", field), lock$filename[[1]])
-    expect_false(file.exists(file.path(fx$cache, lock$filename[[1]])), info = field)
+    p177_expect_refused(fx, res, paste("fails the lock's", field), lock$filename[[k]])
+    expect_false(file.exists(file.path(fx$cache, lock$filename[[k]])), info = field)
   }
 })
 

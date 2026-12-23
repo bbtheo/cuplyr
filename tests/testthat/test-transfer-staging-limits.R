@@ -120,7 +120,7 @@ test_that("a pool capped at one or two buffers transfers every column type", {
   old_chunk <- local_chunk_bytes(4096)
   for (cap in c(1, 2)) {
     gpu_transfer_set_max_buffers(cap)
-    for (bytes in c(4096, old_chunk)) {
+    for (bytes in c(4096, 8192, old_chunk)) {
       gpu_transfer_set_chunk_bytes(bytes)
       label <- sprintf("cap %d chunk %d", cap, as.integer(bytes))
       g <- tbl_gpu(df, lazy = FALSE)

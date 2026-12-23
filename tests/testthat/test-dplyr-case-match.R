@@ -58,15 +58,13 @@ test_that("case_match() errors on a STRING LHS against a numeric x, matching dpl
 
 test_that("case_match()'s .ptype= falls back (rather than erroring) and works end-to-end", {
   skip_if_no_gpu()
-  # muffle case_match()'s own deprecation warning, so expect_warning() sees
-  # the fallback notice
-  suppressWarnings(
-    expect_dplyr_fallback(
-      oracle_case_match_df(),
-      function(d) {
-        dplyr::mutate(d, z = dplyr::case_match(x, 1 ~ 1L, .default = 0L, .ptype = integer()))
-      },
-      "fell back to CPU evaluation"
-    )
+  # case_match()'s own deprecation warning is not the subject
+  withr::local_options(lifecycle_verbosity = "quiet")
+  expect_dplyr_fallback(
+    oracle_case_match_df(),
+    function(d) {
+      dplyr::mutate(d, z = dplyr::case_match(x, 1 ~ 1L, .default = 0L, .ptype = integer()))
+    },
+    "fell back to CPU evaluation"
   )
 })

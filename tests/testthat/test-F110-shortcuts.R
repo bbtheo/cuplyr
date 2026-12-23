@@ -39,6 +39,18 @@ test_that("only record_checked_int() reads a record's checked_int flag", {
   }
 })
 
+# The filter may not move below the checked mutate.
+test_that("a lazy plan warns once about an overflow in a row the filter drops", {
+  skip_if_no_gpu()
+  d <- data.frame(a = 1:4, b = c(1L, 1L, 2147483647L, 3L), keep = c(TRUE, TRUE, FALSE, TRUE))
+  for (x in list(tbl_gpu(d, lazy = TRUE), d)) {
+    warned <- value_and_warnings(
+      collect(dplyr::filter(dplyr::mutate(x, y = a + b), keep))
+    )$warnings
+    expect_equal(sum(grepl("integer overflow", warned)), 1L, info = class(x)[[1]])
+  }
+})
+
 # --- impure_const_call_text(): ir_impure_none() against the walk alone ----------
 
 test_that("ir_impure_none() never hides a call the walk reports", {

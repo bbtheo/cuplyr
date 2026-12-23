@@ -10,8 +10,27 @@ p280_msg <- function(cnd) {
   gsub("[“”]", "\"", gsub("[‘’]", "'", msg))
 }
 
+# The old installer's internals. While any of them is in the package, calling
+# the three functions would run it (install packages, rename files in a conda
+# environment), so the tests fail without calling them.
+p280_old_installer <- c(
+  "disable_cuda_stubs", "register_library_paths", "configure_cloud_library_paths",
+  "patch_makevars_for_cloud", "find_real_driver_lib", "validate_cloud_loader_resolution",
+  "install_via_pixi", "install_via_conda", "install_via_system", "get_source_dir",
+  "build_and_install_package", "install_environment", "detect_install_method"
+)
+
+p280_old_installer_present <- function() {
+  intersect(p280_old_installer, ls(asNamespace("cuplyr"), all.names = TRUE))
+}
+
 # `expr` is lifecycle's defunct error, with each of `needles` in its message.
 p280_expect_defunct <- function(expr, needles) {
+  present <- p280_old_installer_present()
+  if (length(present) > 0L) {
+    fail(paste("not called: the old installer is still in the package:", toString(present)))
+    return(invisible())
+  }
   msg <- p280_msg(expect_error(expr, class = "defunctError"))
   for (n in needles) {
     expect_true(grepl(n, msg, fixed = TRUE), label = sprintf("the message names %s\n%s", n, msg))
@@ -90,13 +109,7 @@ test_that("the three functions stay exported with their old signatures", {
 # --- the helpers are gone ------------------------------------------------------------
 
 test_that("the installer's system-changing helpers are no longer in the package", {
-  helpers <- c(
-    "disable_cuda_stubs", "register_library_paths", "configure_cloud_library_paths",
-    "patch_makevars_for_cloud", "find_real_driver_lib", "validate_cloud_loader_resolution",
-    "install_via_pixi", "install_via_conda", "install_via_system", "get_source_dir",
-    "build_and_install_package", "install_environment", "detect_install_method"
-  )
-  expect_identical(intersect(helpers, ls(asNamespace("cuplyr"), all.names = TRUE)), character())
+  expect_identical(p280_old_installer_present(), character())
 })
 
 # The string constants and argument names of R code, comments (roxygen

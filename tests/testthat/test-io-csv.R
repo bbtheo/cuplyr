@@ -22,11 +22,11 @@ test_that("an integer past R's range warns and says so", {
   skip_if_no_gpu()
   f <- csv_file("a\n1\n2147483648\n-2147483648\n")
   w <- expect_warning(
-    got <- collect(read_csv_gpu(f, col_types = c(a = "integer"), lazy = FALSE)),
+    got <- read_csv_gpu(f, col_types = c(a = "integer"), lazy = FALSE),
     class = "cuplyr_warning_csv_parse"
   )
   expect_match(conditionMessage(w), "integer", fixed = TRUE)
-  expect_identical(got$a, c(1L, NA, NA))
+  expect_identical(collect(got)$a, c(1L, NA, NA))
 })
 
 test_that("when every column is declared only the header is read at call time", {

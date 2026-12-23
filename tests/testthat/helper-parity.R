@@ -534,7 +534,8 @@ expect_same_draws <- function(df, pipeline, seed = 42, native = TRUE) {
   }
   want <- run(tibble::as_tibble(df))
   for (mode in c("eager", "lazy")) {
-    expect_equal(run(tbl_gpu(df, lazy = mode == "lazy")), want, info = mode)
+    expect_equal(run(tbl_gpu(df, lazy = mode == "lazy")), want,
+                 info = paste(mode, pipeline_text(pipeline)))
   }
 }
 

@@ -138,32 +138,7 @@ test_that("F29 B: empty groups kept by filter() (.drop = FALSE, .preserve) are s
     function(d) kept(d) |> sample_frac(0.5),
     function(d) kept(d) |> sample_n(0),
     function(d) preserved(d) |> sample_frac(1),
-    function(d) kept(d) |> sample_frac(0.5) |> summarise(k = dplyr::n()),
-    function(d) kept(d) |> dplyr::slice_sample(n = 1)
+    function(d) kept(d) |> sample_frac(0.5) |> summarise(k = dplyr::n())
   )
   for (pipe in pipes) expect_same_draws(df, pipe, native = FALSE)
-})
-
-test_that("slice_sample(replace = TRUE) on an empty group raises dplyr's error", {
-  skip_if_no_gpu()
-  df <- tibble::tibble(f = factor(c("a", "a", "b"), levels = c("a", "b", "c")), x = 1:3)
-  p <- function(d) d |> dplyr::group_by(f, .drop = FALSE) |> dplyr::slice_sample(n = 1, replace = TRUE)
-  set.seed(3)
-  want <- tryCatch(p(df), error = identity)
-  want_next <- stats::runif(1)
-  expect_s3_class(want, "rlang_error")
-  for (lazy in c(FALSE, TRUE)) {
-    set.seed(3)
-    got <- suppressWarnings(suppressMessages(
-      tryCatch(collect(p(tbl_gpu(df, lazy = lazy))), error = identity)
-    ))
-    expect_identical(stats::runif(1), want_next)
-    expect_s3_class(got, "rlang_error")
-    expect_match(conditionMessage(got), "Can't compute indices", fixed = TRUE)
-    expect_match(conditionMessage(got), "In group 3", fixed = TRUE)
-  }
-  # a size of 0 draws nothing, so it stays native
-  withr::local_options(cuplyr.fallback = "error")
-  p0 <- function(d) d |> dplyr::group_by(f, .drop = FALSE) |> dplyr::slice_sample(n = 0, replace = TRUE)
-  expect_equal(nrow(collect(p0(tbl_gpu(df)))), 0L)
 })

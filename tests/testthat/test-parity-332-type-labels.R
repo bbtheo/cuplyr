@@ -24,9 +24,11 @@ p332_catch <- function(expr) {
 
 # `fn` called with the tables as its arguments raises dplyr's error: the whole
 # message, its first class and, if `verb` is given, a call to `verb`. The GPU
-# result is collected so a lazy plan that only errors when run is caught too.
+# result is collected so a lazy plan that only errors when run is caught too;
+# `at_verb = TRUE` leaves that out, so the call itself has to raise the error.
 p332_same_error <- function(tables, fn, modes = c("eager", "lazy", "mixed"),
-                            info = NULL, verb = NULL) {
+                            info = NULL, verb = NULL, at_verb = FALSE) {
+  finish <- if (at_verb) identity else collect
   want <- p332_catch(do.call(fn, p332_inputs(tables, "dplyr")))
   expect_s3_class(want, "error")
   if (is.null(want)) {
@@ -34,7 +36,7 @@ p332_same_error <- function(tables, fn, modes = c("eager", "lazy", "mixed"),
   }
   for (m in modes) {
     lbl <- paste(c(info, m), collapse = " / ")
-    got <- p332_catch(collect(do.call(fn, p332_inputs(tables, m))))
+    got <- p332_catch(finish(do.call(fn, p332_inputs(tables, m))))
     expect_true(inherits(got, "error"), info = paste(lbl, ": the GPU side does not error"))
     if (!inherits(got, "error")) next
     expect_identical(conditionMessage(got), conditionMessage(want), info = lbl)
@@ -242,7 +244,7 @@ test_that("every error of a set operation is dplyr's and names the verb", {
   for (op in names(p332_set_ops)) {
     for (case in names(cases)) {
       p332_same_error(cases[[case]], p332_set_ops[[op]], info = paste(op, case), verb = op,
-                      modes = c("eager", "lazy", "mixed", "mixed eager"))
+                      modes = c("eager", "lazy", "mixed", "mixed eager"), at_verb = TRUE)
     }
   }
 })
