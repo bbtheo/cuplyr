@@ -70,10 +70,7 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
   group_vars <- .subset2(.data, "groups")
 
   if (length(dots) == 0) {
-    # dplyr: "If omitted, will use all variables" -- this is already
-    # equivalent to `.keep_all = TRUE` with every column as the key (dplyr
-    # itself produces byte-identical output for both), so there is nothing
-    # `.keep_all` could change here.
+    # (every column is the key, so `.keep_all` changes nothing)
     schema <- current_schema(.data)
     if (length(schema$names) == 0L) {
       # every row of a zero-column table is the same row
@@ -110,13 +107,13 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
                               n = min(zero_column_nrow(.data, "distinct"), 1L)))
   }
 
-  # F77: a call whose head resolves to a function of the user's rather than the
+  # A call whose head resolves to a function of the user's rather than the
   # native op (a local `abs()`) is dplyr's to run, whole.
   shadowed <- shadow_screen_text(dots)
   if (!is.null(shadowed)) {
     return(distinct_fallback(.data, orig_dots, .keep_all, reason = shadowed))
   }
-  # (F88: the reasons the key parses record for a CPU fallback, call-scoped)
+  # (the reasons the key parses record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
 
@@ -124,9 +121,7 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
   # every dot is an unnamed variable reference (`x`, `.data$x`,
   # `.data[["x"]]`) the keys are the columns called as_label(dot), nothing is
   # evaluated, and a name the table lacks is an error (an environment variable
-  # is not a column). Otherwise every dot is evaluated like mutate()'s, an
-  # unnamed one named by dot_label() (silently, unlike mutate()'s
-  # auto_name_dots()).
+  # is not a column). Otherwise every dot is evaluated like mutate()'s.
   if (!needs_mutate) {
     schema <- current_schema(.data)
     labels <- variable_reference_names(dots, schema, distinct = TRUE)
@@ -135,108 +130,25 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
                          key_positions = distinct_key_positions(key_cols, schema$names))
     return(push_op(.data, node))
   }
-  dot_names <- names(dots)
-  if (is.null(dot_names)) {
-    dot_names <- rep("", length(dots))
+
+  keyed <- compute_key_dots(
+    .data, dots, verb = "distinct",
+    factor_reason = "a factor key outside the places the GPU handles is resolved through its labels by dplyr.",
+    window_reason = "the computed keys could not be built on the GPU."
+  )
+  if (is.null(keyed)) {
+    return(distinct_fallback(
+      .data, orig_dots, .keep_all,
+      reason = fallback_failed_reason(orig_dots, "a key has a form the GPU engine does not support.")
+    ))
   }
-  # (the names the user gave, for an error in a key)
-  user_names <- dot_names
-  for (i in seq_along(dots)) {
-    if (is.na(dot_names[i]) || dot_names[i] == "") {
-      dot_names[i] <- dot_label(dots[[i]])
-    }
-  }
-  names(dots) <- dot_names
+  .data <- keyed$data
 
-  # Parse each dot through the same IR mutate() uses, accumulating a running
-  # schema exactly like mutate.tbl_gpu() so a later dot could (in principle)
-  # reference an earlier one's output. Some dot here is named or computed (an
-  # all-reference call returned above). A dot that's nothing but a reference
-  # to an existing column under its own name (the `x` of `distinct(df, x, z =
-  # y + 1)`) contributes no mutate expression at all: it's already present in
-  # the input schema, so there's nothing to compute. Only genuine renames
-  # (`x = y`) or computed expressions (`z = x + 1`) need the mutate step.
-  schema <- current_schema(.data)
-  # (#74, narm_screen(): the loop below may give a key up after parsing it)
-  impure <- narm_screen(dots, schema)
-  if (!is.null(impure)) {
-    return(distinct_fallback(.data, orig_dots, .keep_all, reason = impure))
-  }
-  expressions <- list()
-  computed <- logical(length(dots))
-  any_window <- FALSE
-  frame <- environment()
-
-  for (i in seq_along(dots)) {
-    new_name <- dot_names[i]
-    expr <- dots[[i]]
-
-    ir <- parse_key_ir(expr, schema, user_names[[i]], frame)
-
-    # Not in the expression IR (a user function, a column-free call that only
-    # works inside the data mask, ...): dplyr evaluates it, or raises its own
-    # error. Same for a factor outside the places F18's rule allows
-    # (ir_factor_rule()): dplyr resolves it through the labels.
-    if (is.null(ir) || ir_factor_rule(ir, schema) == "cpu") {
-      # (F88: the parse's cause; a factor key has its own)
-      fallback_dot_failed(expr, if (is.null(ir)) fallback_cause_take() else {
-        "a factor key outside the places the GPU handles is resolved through its labels by dplyr."
-      })
-      return(distinct_fallback(
-        .data, orig_dots, .keep_all,
-        reason = fallback_failed_reason(orig_dots, "a key has a form the GPU engine does not support.")
-      ))
-    }
-
-    # (#74, narm_key_reason: no later key is parsed)
-    if (ir_has_narm_minmax(ir)) {
-      fallback_dot_failed(expr, narm_key_reason)
-      return(distinct_fallback(
-        .data, orig_dots, .keep_all,
-        reason = fallback_failed_reason(orig_dots, narm_key_reason)
-      ))
-    }
-
-    is_trivial_copy <- identical(ir$kind, "col") && identical(ir$name, new_name)
-
-    if (!is_trivial_copy) {
-      step <- make_mutate_expr(new_name, ir, schema)
-      expressions <- c(expressions, list(step))
-      schema <- update_schema_for_expr(schema, step)
-      computed[i] <- TRUE
-      any_window <- any_window || ir_has_window(ir)
-    }
-  }
-
-  if (any_window) {
-    # A window or aggregate key needs mutate()'s window planning, which a
-    # hand-built ast_mutate lacks. dplyr evaluates the keys over the whole
-    # table even when it is grouped (#29).
-    keyed <- mutate_keys_ungrouped(.data, dots[computed], "distinct")
-    if (is.null(keyed)) {
-      return(distinct_fallback(
-        .data, orig_dots, .keep_all,
-        reason = "the computed keys could not be built on the GPU."
-      ))
-    }
-    .data <- keyed
-    schema <- current_schema(.data)
-  } else if (length(expressions) > 0) {
-    # Push the key mutate as its own op (as count() does) so push_op() carries
-    # factor levels onto renamed/copied factor keys in eager mode too.
-    .data <- push_op(.data, ast_mutate(input_node(.data), expressions))
-  }
-  .data <- regroup_for_keys(.data, dot_names)
-
-  # Group columns are always part of the key and the result; any group
-  # column already named in `...` keeps its given position instead of being
-  # duplicated at the front (verified against dplyr 1.2.1: `distinct(gdf, x,
-  # y)` with `y` grouped returns columns `x, y` -- not `y, x` -- while
-  # `distinct(gdf, x)` returns `y, x`, prepending the *missing* group column).
-  key_cols <- unique(c(set_diff(group_vars, dot_names), dot_names))
-
+  # The group columns are always keys: one missing from `...` comes first, one
+  # named there keeps its position.
+  key_cols <- unique(c(set_diff(group_vars, keyed$names), keyed$names))
   node <- ast_distinct(input_node(.data), key_cols, keep_all = .keep_all,
-                       key_positions = distinct_key_positions(key_cols, schema$names))
+                       key_positions = distinct_key_positions(key_cols, current_schema(.data)$names))
   push_op(.data, node)
 }
 
@@ -245,7 +157,6 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
 # position, and a bare-name key is its first match, which is the column
 # dplyr's own distinct(dd, x) keys on. (A computed key went through mutate(),
 # which already refused the table.)
-# @keywords internal
 distinct_key_positions <- function(key_cols, names) {
   if (!anyDuplicated(names)) {
     return(NULL)
@@ -254,8 +165,7 @@ distinct_key_positions <- function(key_cols, names) {
 }
 
 # Whole-call CPU fallback with the user's original dots.
-# @keywords internal
-distinct_fallback <- function(.data, dots, .keep_all, detail = NULL, reason = detail) {
+distinct_fallback <- function(.data, dots, .keep_all, reason) {
   gpu_fallback("distinct", .data, function(tbl) {
     dplyr::distinct(tbl, !!!dots, .keep_all = .keep_all)
   }, reason = reason)
