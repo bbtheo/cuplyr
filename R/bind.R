@@ -1,10 +1,4 @@
-# Bind operations for tbl_gpu
-# bind_rows: vertical concatenation (stacking rows)
-# bind_cols: horizontal concatenation (adding columns)
-
-# =============================================================================
-# bind_cols - S3 generic that dispatches based on first argument
-# =============================================================================
+# bind_rows() and bind_cols() for tbl_gpu
 
 #' Bind multiple data frames/tables by column
 #'
@@ -35,32 +29,29 @@
 bind_cols <- function(..., .name_repair = c("unique", "universal",
                                              "check_unique", "minimal")) {
   .name_repair <- match.arg(.name_repair)
-  bind_cols_route(..., .name_repair = .name_repair, call = rlang::current_env())
+  args <- rlang::list2(...)
+  bind_cols_flat(bind_cols_inputs(args), args, .name_repair, call = rlang::current_env())
 }
 
 # Like dplyr's own, `bind_cols()`/`bind_rows()` are plain functions, not S3
 # generics: UseMethod() would force the first `...` element for dispatch and
 # so evaluate a spliced `!!!list` as a plain `!`. Any tbl_gpu among dplyr's
-# flattened inputs sends the call to the GPU, anything else goes to dplyr
-# unchanged (and so raises dplyr's own errors). The captured arguments are
-# passed on to dplyr as a list, so a spliced `!!!f()` is evaluated once.
-# `call` is the user's call, for errors raised on the GPU path.
-bind_cols_route <- function(..., .name_repair, call) {
-  args <- rlang::list2(...)
-  bind_cols_flat(bind_cols_inputs(args), args, .name_repair, call)
-}
-
-# The part of bind_cols_route() after flattening. `dots` are the flattened
-# inputs; `args` the unflattened ones, handed to dplyr when no input is a
-# tbl_gpu. dplyr::bind_cols() calls this with its own flattened `dots`
-# (vec_proxy.tbl_gpu(), R/vctrs.R).
+# flattened inputs (`dots`) sends the call to the GPU, anything else goes to
+# dplyr unchanged (and so raises dplyr's own errors), as the already captured
+# `args`, so a spliced `!!!f()` is evaluated once. `call` is the user's call, for
+# errors raised on the GPU path. dplyr::bind_cols() and dplyr::bind_rows() enter
+# here with their own flattened `dots` (vec_proxy.tbl_gpu(), R/vctrs.R): never
+# flatten those again, dplyr's flattening is not idempotent.
 bind_cols_flat <- function(dots, args, .name_repair, call) {
   if (any(vapply(dots, is_tbl_gpu, logical(1)))) {
     if (bind_first_is_rowwise(dots)) {
       return(bind_rowwise_first("bind_cols", dots, .name_repair = .name_repair))
     }
     if (bind_later_is_rowwise(dots)) {
-      return(bind_rowwise_later("bind_cols", dots, .name_repair = .name_repair))
+      # the rowwise_df of bind_cols(<vector>, <rowwise>) goes back up as a rowwise tbl_gpu
+      return(bind_on_cpu("bind_cols", dots, .name_repair = .name_repair,
+                         reason = "a rowwise data frame next to a vector as the first input makes dplyr's result a rowwise_df.",
+                         reupload = TRUE, rowwise_from = seq_along(dots)))
     }
     # (the result keeps the list column, so it stays on the host)
     reason <- bind_list_column_reason(dots)
@@ -68,11 +59,10 @@ bind_cols_flat <- function(dots, args, .name_repair, call) {
       return(bind_on_cpu("bind_cols", dots, .name_repair = .name_repair,
                          reason = reason, reupload = TRUE, rowwise_from = integer()))
     }
-    return(bind_cols_gpu(dots, .name_repair = .name_repair, call = call))
+    return(result_mode_of_inputs(bind_cols_gpu(dots, .name_repair, call), dots))
   }
   dplyr::bind_cols(!!!args, .name_repair = .name_repair)
 }
-
 
 #' Bind multiple data frames/tables by row
 #'
@@ -99,7 +89,8 @@ bind_cols_flat <- function(dots, args, .name_repair, call) {
 #' @return Combined data frame or tbl_gpu
 #' @export
 bind_rows <- function(..., .id = NULL) {
-  bind_rows_route(..., .id = .id, call = rlang::current_env())
+  args <- rlang::list2(...)
+  bind_rows_flat(bind_rows_inputs(args), args, .id, call = rlang::current_env())
 }
 
 #' Base `rbind()` / `cbind()` for GPU tables
@@ -128,16 +119,8 @@ cbind.tbl_gpu <- function(..., deparse.level = 1) {
   bind_cols(...)
 }
 
-# See bind_cols_route() (`call` is the user's call). After flattening, the
-# inputs are checked the way dplyr::bind_rows() checks them, so a call dplyr
-# rejects fails with dplyr's message on the GPU path too.
-bind_rows_route <- function(..., .id, call) {
-  args <- rlang::list2(...)
-  bind_rows_flat(bind_rows_inputs(args), args, .id, call)
-}
-
-# The part of bind_rows_route() after flattening (see bind_cols_flat()). Never
-# flatten `dots` again: dplyr's flattening is not idempotent.
+# See bind_cols_flat(). The inputs are checked the way dplyr::bind_rows() checks
+# them, so a call dplyr rejects fails with dplyr's message on the GPU path too.
 bind_rows_flat <- function(dots, args, .id, call) {
   is_gpu <- vapply(dots, is_tbl_gpu, logical(1))
   if (!any(is_gpu)) {
@@ -213,7 +196,6 @@ bind_rows_flat <- function(dots, args, .id, call) {
 # vctrs (under dplyr's bind_rows()) repairs an input's duplicated names
 # ("unique", with its "New names:" message) before matching columns by name;
 # a tbl_gpu gets the same names through a positional rename.
-# @keywords internal
 bind_rows_repair_names <- function(d, call) {
   nms <- if (is_tbl_gpu(d)) current_schema(d)$names else names(d)
   if (!anyDuplicated(nms)) {
@@ -300,34 +282,16 @@ bind_row_as_df <- function(x, call) {
   vctrs::vec_rbind(x)
 }
 
-
 # =============================================================================
 # GPU implementations
 # =============================================================================
 
-#' GPU bind_cols implementation
-#'
-#' Sizes follow vctrs' rules (`vctrs::vec_size_common()`): inputs of size 1
-#' recycle, every other size must match, and an input with no columns
-#' contributes its size only. A lazy input is computed once, so its size is the
-#' post-op row count.
-#' @param dots Inputs as flattened by `bind_cols_inputs()`: tbl_gpu, data
-#'   frames and vectors (a vector becomes one column, named by its element
-#'   name)
-#' @param .name_repair Name repair method
-#' @param call The user's call, for errors
-#' @return A tbl_gpu
-#' @keywords internal
-bind_cols_gpu <- function(dots, .name_repair = "unique", call = rlang::caller_env()) {
-  result_mode_of_inputs(bind_cols_gpu_run(dots, .name_repair, call), dots)
-}
-
-bind_cols_gpu_run <- function(dots, .name_repair, call) {
-  if (length(dots) == 0) {
-    stop("No tables provided to bind_cols", call. = FALSE)
-  }
-
-  if (length(dots) == 1 && is_tbl_gpu(dots[[1]])) {
+# bind_cols() of the flattened inputs `dots` (tbl_gpu, data frames, and vectors,
+# each one column named by its element name), at least one a tbl_gpu. Sizes
+# follow vctrs::vec_size_common(): inputs of size 1 recycle, every other size
+# must match, and an input with no columns contributes its size only.
+bind_cols_gpu <- function(dots, .name_repair, call) {
+  if (length(dots) == 1) {
     return(dots[[1]])
   }
 
@@ -336,15 +300,8 @@ bind_cols_gpu_run <- function(dots, .name_repair, call) {
   nms <- names(dots) %||% rep("", length(dots))
   nms[is.na(nms)] <- ""
   is_gpu <- vapply(dots, is_tbl_gpu, logical(1))
-
-  # Materialize any lazy tables
-  dots[is_gpu] <- lapply(dots[is_gpu], function(x) {
-    if (identical(x$exec_mode, "lazy") && has_pending_ops(x)) {
-      compute(x)
-    } else {
-      x
-    }
-  })
+  # (computed once, so an input's size is that of its plan's result)
+  dots <- lapply(dots, fallback_materialize)
 
   # Only the non-tbl_gpu inputs are checked (vec_is() on a tbl_gpu could
   # compute it).
@@ -363,13 +320,7 @@ bind_cols_gpu_run <- function(dots, .name_repair, call) {
     else is.data.frame(x) && ncol(x) == 0L
   }, logical(1))
   sizes <- vapply(dots, function(x) {
-    if (is_tbl_gpu(x) && length(x$schema$names) == 0L) {
-      as.integer(x[["nrow"]] %||% NA_integer_)
-    } else if (is_tbl_gpu(x) || is.data.frame(x)) {
-      as.integer(nrow(x))
-    } else {
-      as.integer(vctrs::vec_size(x))
-    }
+    as.integer(if (is_tbl_gpu(x) || is.data.frame(x)) nrow(x) else vctrs::vec_size(x))
   }, integer(1))
   if (anyNA(sizes)) {
     stop("`bind_cols()` of tables with no columns needs a known number of rows.",
@@ -444,32 +395,23 @@ bind_cols_gpu_run <- function(dots, .name_repair, call) {
     pieces[[j]] <- x
   }
 
-  # Collect types (unname to avoid issues)
-  all_types <- unname(unlist(lapply(pieces, function(x) x$schema$types)))
-
-  # Factor levels by position (an input may carry duplicated names), re-keyed
-  # onto the repaired names.
-  all_levels <- unlist(lapply(pieces, function(x) levels_by_position(x$schema)),
-                       recursive = FALSE)
-  factor_levels <- levels_from_positions(repaired_names, all_levels)
-  tz <- tz_from_positions(repaired_names, all_types,
-                          unlist(lapply(pieces, function(x) tz_by_position(x$schema))))
-
-  # Collect pointers
+  # By position: an input may carry duplicated names, and the repaired names
+  # are not the pieces' own.
+  types <- unname(unlist(lapply(pieces, function(x) x$schema$types)))
+  levels <- unlist(lapply(pieces, function(x) levels_by_position(x$schema)),
+                   recursive = FALSE)
+  zones <- unlist(lapply(pieces, function(x) tz_by_position(x$schema)))
   ptrs <- lapply(pieces, function(x) x$ptr)
 
-  # Call C++ function
-  new_ptr <- wrap_gpu_call("bind_cols", gpu_bind_cols_impl(ptrs))
-
-  # Preserve groups (and their `.drop`) from the first input, a tbl_gpu or a
-  # grouped data frame. dplyr regroups the output by name, so a group column
-  # renamed by repair (`bind_cols(g, g)`) no longer groups it.
+  # dplyr regroups the output by name, so a group column renamed by repair
+  # (`bind_cols(g, g)`) no longer groups it.
   groups <- intersect(first_grouping$groups, repaired_names)
 
   out <- new_tbl_gpu(
-    ptr = new_ptr,
-    schema = list(names = repaired_names, types = all_types,
-                  factor_levels = factor_levels, tz = tz),
+    ptr = wrap_gpu_call("bind_cols", gpu_bind_cols_impl(ptrs)),
+    schema = list(names = repaired_names, types = types,
+                  factor_levels = levels_from_positions(repaired_names, levels),
+                  tz = tz_from_positions(repaired_names, types, zones)),
     groups = groups,
     group_drop = if (length(groups) > 0L) first_grouping$drop else TRUE,
     exec_mode = "eager",
@@ -478,9 +420,8 @@ bind_cols_gpu_run <- function(dots, .name_repair, call) {
   bind_finish_meta(out, first, dots)
 }
 
-# The grouping a bind_cols() result takes from its first input: `groups` and
-# `.drop` of a tbl_gpu or of a grouped data frame (as bind_rows_gpu_run()
-# reads them); none for anything else.
+# The grouping a bind takes from its first input: `groups` and `.drop` of a
+# tbl_gpu or of a grouped data frame; none for anything else.
 bind_first_grouping <- function(first) {
   if (is_tbl_gpu(first)) {
     list(groups = first$groups, drop = first$group_drop %||% TRUE)
@@ -491,11 +432,10 @@ bind_first_grouping <- function(first) {
   }
 }
 
-# The result's frame class: the first input's attributes and class when it is
-# a table (F31). A list or a bare vector first has none, so dplyr gives
-# vec_cbind()'s type of the data frame inputs: a bare data.frame when every
-# one is a bare data.frame (a plain one, or a tbl_gpu that collects to one), a
-# tibble otherwise.
+# The result's frame class: the first input's attributes and class when it is a
+# table. A bare vector first has none, so dplyr gives vec_cbind()'s type of
+# the data frame inputs: a bare data.frame when every one is a bare data.frame (a
+# plain one, or a tbl_gpu that collects to one), a tibble otherwise.
 bind_finish_meta <- function(out, first, dots) {
   if (bind_has_meta(first)) {
     return(carry_frame_meta(out, first))
@@ -516,12 +456,18 @@ bind_finish_meta <- function(out, first, dots) {
   out
 }
 
-# A rowwise first input (a host rowwise_df, or a rowwise tbl_gpu, F49) decides
-# the result's class (a rowwise_df): collect the tbl_gpu inputs and let dplyr
-# bind on the CPU. With a rowwise tbl_gpu first the result goes back up as a
-# rowwise tbl_gpu, like any other fallback.
+# A rowwise first input (a host rowwise_df, or a rowwise tbl_gpu) decides the
+# result's class (a rowwise_df): dplyr binds on the CPU.
 bind_first_is_rowwise <- function(dots) {
   length(dots) > 0L && (inherits(dots[[1L]], "rowwise_df") || is_rowwise_gpu(dots[[1L]]))
+}
+
+bind_rowwise_first <- function(verb, dots, ...) {
+  bind_on_cpu(verb, dots, ...,
+    reason = "a rowwise data frame as the first input makes dplyr's result a rowwise_df.",
+    # a rowwise tbl_gpu first goes back up, a host rowwise_df stays on the host
+    reupload = is_rowwise_gpu(dots[[1L]]), rowwise_from = 1L
+  )
 }
 
 # bind_cols() with a vector first (a list is spliced into vectors before this)
@@ -533,36 +479,10 @@ bind_later_is_rowwise <- function(dots) {
     any(vapply(dots[-1L], function(x) inherits(x, "rowwise_df") || is_rowwise_gpu(x), logical(1)))
 }
 
-# `dots` with each tbl_gpu's pending plan computed (the collect that follows
-# would run it anyway), so a fallback notice can size what it collects.
-# @keywords internal
-bind_materialize_inputs <- function(dots) {
-  lapply(dots, function(d) if (is_tbl_gpu(d)) fallback_materialize(d) else d)
-}
-
-bind_rowwise_first <- function(verb, dots, ...) {
-  bind_on_cpu(verb, dots, ...,
-    reason = "a rowwise data frame as the first input makes dplyr's result a rowwise_df.",
-    # a rowwise tbl_gpu first goes back up, a host rowwise_df stays on the host
-    reupload = is_rowwise_gpu(dots[[1L]]), rowwise_from = 1L
-  )
-}
-
-# The rowwise_df of bind_cols(<vector>, <rowwise>) goes back up as a rowwise
-# tbl_gpu (a tbl_gpu is among the inputs).
-bind_rowwise_later <- function(verb, dots, ...) {
-  bind_on_cpu(verb, dots, ...,
-    reason = "a rowwise data frame next to a vector as the first input makes dplyr's result a rowwise_df.",
-    reupload = TRUE, rowwise_from = seq_along(dots)
-  )
-}
-
-# A data frame input with a list or data frame column (#70): no GPU form, so
-# the whole bind goes to dplyr on the CPU and the result comes back as a plain
-# tibble (bind_on_cpu()'s has_list_column() rule). The reason for the fallback
-# notice, or NULL. Other columns with no GPU form (a matrix, a difftime) stay
-# on the GPU route, whose upload raises the classed error naming them.
-# @keywords internal
+# The reason a data frame input with a list or data frame column (no GPU form)
+# sends the whole bind to dplyr on the CPU, or NULL. Other columns with no GPU
+# form (a matrix, a difftime) stay on the GPU route, whose upload raises the
+# classed error naming them.
 bind_list_column_reason <- function(dots) {
   for (d in dots) {
     if (is_tbl_gpu(d) || !is.data.frame(d) || !any(vapply(d, is.list, logical(1)))) {
@@ -584,12 +504,12 @@ bind_list_column_reason <- function(dots) {
 # later positions whose rowwise tbl_gpu collects as a rowwise_df; any other
 # tbl_gpu hands over its columns only.
 bind_on_cpu <- function(verb, dots, ..., reason, reupload, rowwise_from) {
-  dots <- bind_materialize_inputs(dots)
+  # (computed first, so the notice can size what is collected)
+  dots <- lapply(dots, fallback_materialize)
   size <- do.call(fallback_size, unname(dots))
   cuplyr_fallback_notify(verb, reason = reason,
                          rows = size$rows, cols = size$cols, bytes = size$bytes)
-  was_lazy <- reupload && any(vapply(dots, function(d) is_tbl_gpu(d) && identical(d$exec_mode, "lazy"),
-                                     logical(1)))
+  was_lazy <- reupload && any(vapply(dots, is_lazy, logical(1)))
   dots[] <- lapply(seq_along(dots), function(i) {
     d <- dots[[i]]
     if (is_tbl_gpu(d) && (i == 1L || (i %in% rowwise_from && is_rowwise_gpu(d)))) {
@@ -613,7 +533,6 @@ bind_on_cpu <- function(verb, dots, ..., reason, reupload, rowwise_from) {
 # (push_join()'s rule), else the result's own. The bind and set-operation code
 # computes its inputs and builds results from eager helper tables, so the
 # mode is put back on the way out. A data-frame input never decides it.
-# @keywords internal
 result_mode_of_inputs <- function(result, inputs) {
   if (is_tbl_gpu(result) && !identical(.subset2(result, "exec_mode"), "lazy") &&
       any(vapply(inputs, is_lazy, logical(1)))) {
@@ -626,75 +545,40 @@ result_mode_of_inputs <- function(result, inputs) {
 # not a bare vector.
 bind_has_meta <- function(x) is.data.frame(x) || is_tbl_gpu(x)
 
-#' GPU bind_rows implementation
-#'
-#' Keeps the first input's groups and `.drop` (a tbl_gpu's, or a grouped data
-#' frame's), as `dplyr::bind_rows()` does. An input with no columns adds its
-#' rows as all-NA rows of the unified schema.
-#' @param dots Inputs as flattened and checked by `bind_rows_route()`: tbl_gpu
-#'   and data frames, named for every input when `.id` is given
-#' @param .id Optional column name to identify source
-#' @param call The user's call, for errors
-#' @return A tbl_gpu
-#' @keywords internal
+# bind_rows() of the tables `dots` (tbl_gpu and data frames, all named when `.id`
+# is given). Keeps the first input's groups and `.drop`, as dplyr does. An input
+# with no columns adds its rows as all-NA rows of the unified schema.
 bind_rows_gpu <- function(dots, .id = NULL, call = rlang::caller_env()) {
   result_mode_of_inputs(bind_rows_gpu_run(dots, .id, call), dots)
 }
 
 bind_rows_gpu_run <- function(dots, .id, call) {
-  if (length(dots) == 0) {
-    stop("No tables provided to bind_rows", call. = FALSE)
-  }
-
   source_names <- names(dots) %||% as.character(seq_along(dots))
-
   first <- dots[[1L]]
-  if (is_tbl_gpu(first)) {
-    first_groups <- first$groups
-    first_drop <- first$group_drop %||% TRUE
-  } else if (dplyr::is_grouped_df(first)) {
-    first_groups <- dplyr::group_vars(first)
-    first_drop <- dplyr::group_by_drop_default(first)
-  } else {
-    first_groups <- character()
-    first_drop <- TRUE
-  }
+  first_grouping <- bind_first_grouping(first)
 
-  # Convert any data.frames to tbl_gpu
   dots <- lapply(dots, function(x) {
-    if (is.data.frame(x) && !is_tbl_gpu(x)) {
-      upload_other_side(x, lazy = FALSE)
-    } else if (!is_tbl_gpu(x)) {
-      stop("All inputs must be tbl_gpu or data.frame", call. = FALSE)
-    } else {
-      x
-    }
+    if (is_tbl_gpu(x)) x else upload_other_side(x, lazy = FALSE)
   })
-
-  # dplyr_reconstruct(out, first): the first input's attributes and class (F31)
-  meta_from <- first
-  done <- function(res) reset_frame_meta(res, meta_from)
-
-  # Materialize any lazy tables
-  dots <- lapply(dots, function(x) {
-    if (identical(x$exec_mode, "lazy") && has_pending_ops(x)) {
-      compute(x)
-    } else {
-      x
-    }
-  })
+  dots <- lapply(dots, fallback_materialize)
 
   if (length(dots) == 1 && is.null(.id)) {
-    # Single table, no .id: nothing to bind, groups stay
     return(dots[[1]])
+  }
+
+  # dplyr_reconstruct(out, first): the first input's groups, attributes and class
+  done <- function(res) {
+    groups <- intersect(first_grouping$groups, res$schema$names)
+    check_dup_names_ungrouped(res$schema$names, groups, call = call)
+    res$groups <- groups
+    res$group_drop <- if (length(groups) > 0L) first_grouping$drop else TRUE
+    reset_frame_meta(res, first)
   }
 
   # Zero-column tables carry their row count on the R side (new_tbl_gpu()),
   # which the concatenation can't see.
   no_cols <- vapply(dots, function(x) length(x$schema$names) == 0L, logical(1))
-  row_counts <- vapply(dots, function(x) {
-    as.integer(if (length(x$schema$names) == 0L) x[["nrow"]] %||% NA_integer_ else nrow(x))
-  }, integer(1))
+  row_counts <- vapply(dots, function(x) as.integer(nrow(x)), integer(1))
   if (anyNA(row_counts)) {
     stop("`bind_rows()` of tables with no columns needs known row counts.",
          call. = FALSE)
@@ -718,9 +602,6 @@ bind_rows_gpu_run <- function(dots, .id, call) {
   unified <- compute_unified_schema(dots[real], positions = real, call = call)
 
   if (isTRUE(unified$cpu_tz)) {
-    # A Date next to a non-UTC POSIXct: vctrs casts the Date to local midnight
-    # of that zone, which R computes exactly (DST included).
-    dots <- bind_materialize_inputs(dots)
     size <- do.call(fallback_size, unname(dots))
     cuplyr_fallback_notify(
       "bind_rows",
@@ -729,12 +610,7 @@ bind_rows_gpu_run <- function(dots, .id, call) {
     )
     frames <- lapply(dots, collect_frame)
     names(frames) <- if (!is.null(.id)) source_names
-    result <- tbl_gpu(dplyr::bind_rows(!!!frames, .id = .id), lazy = FALSE)
-    groups <- intersect(first_groups, result$schema$names)
-    check_dup_names_ungrouped(result$schema$names, groups, call = call)
-    result$groups <- groups
-    result$group_drop <- if (length(groups) > 0L) first_drop else TRUE
-    return(done(result))
+    return(done(tbl_gpu(dplyr::bind_rows(!!!frames, .id = .id), lazy = FALSE)))
   }
 
   # Align each table to unified schema (a zero-column one becomes all-NA rows)
@@ -752,24 +628,14 @@ bind_rows_gpu_run <- function(dots, .id, call) {
     gpu_bind_rows_aligned(lapply(aligned, function(x) x$ptr))
   })
 
-  # Build result
   result <- new_tbl_gpu(
     ptr = new_ptr,
-    schema = list(names = unified$names, types = unified$types,
-                  factor_levels = unified$factor_levels, tz = unified$tz),
-    groups = character(),
+    schema = unified[c("names", "types", "factor_levels", "tz")],
     exec_mode = "eager"
   )
-
-  # Add .id column if requested
   if (!is.null(.id)) {
     result <- add_id_column(result, .id, row_counts, source_names)
   }
-
-  groups <- intersect(first_groups, result$schema$names)
-  check_dup_names_ungrouped(result$schema$names, groups, call = call)
-  result$groups <- groups
-  result$group_drop <- if (length(groups) > 0L) first_drop else TRUE
   done(result)
 }
 
@@ -777,63 +643,21 @@ bind_rows_gpu_run <- function(dots, .id, call) {
 # Helper functions
 # =============================================================================
 
-#' Resolve the common GPU type for one column across a bind/set operation
-#'
-#' The type-compatibility ladder shared by `check_set_op_compatible()`
-#' (R/sets.R) and `bind_rows()`'s `compute_unified_schema()`, so the set-op
-#' verbs and `bind_rows()` use EXACTLY one promotion rule. A numeric column
-#' against a character column of the same name is not coerced to STRING: as
-#' in real dplyr (`vctrs::vec_ptype2()`-backed `bind_rows()`), it's a hard
-#' `vctrs_error_incompatible_type`, see `abort_bind_rows_incompatible()`
-#' below.
-#'
-#' Four cases, all pinned via oracle-verified `dplyr`/`vctrs` behavior:
-#' \itemize{
-#'   \item Both factor (`DICTIONARY32`): union of both level sets (or a
-#'     no-op if identical) -- `vctrs::vec_c(factor, factor)`'s contract.
-#'     A plain factor next to an ordered one has no common type (`$ok =
-#'     FALSE`), and two ordered factors need identical levels.
-#'   \item Exactly one factor, the other `STRING`: decodes to `STRING`
-#'     (dplyr's factor + character -> character contract). Exactly one
-#'     factor, the other anything else (numeric, timestamp, ...): a hard
-#'     incompatibility (`$ok = FALSE`) -- real `vctrs::vec_ptype2()` refuses
-#'     this too.
-#'   \item Identical types: a no-op.
-#'   \item Both in the numeric ladder (`BOOL8 < INT32 < INT64 < FLOAT64`, except
-#'     that INT64 (integer64) and FLOAT64 have no common type) or
-#'     both in the timestamp ladder (`TIMESTAMP_DAYS < ... <
-#'     TIMESTAMP_NANOSECONDS`): promotes to the wider member. The timestamp
-#'     cast (Date <-> POSIXct, etc.) is native (`gpu_cast_column()`,
-#'     `inst/binding/src/ops_bind.cpp`, handles the TIMESTAMP_* targets), so this ladder
-#'     is native for both callers. As in vctrs, a `Date` outside
-#'     0000-01-01..9999-12-31 becomes `NA` in the `POSIXct`, with no warning.
-#'   \item Anything else (e.g. numeric vs. character, factor vs. numeric,
-#'     numeric vs. timestamp): `$ok = FALSE` -- the caller reports its own
-#'     verb-specific incompatibility error (sets.R's `"`x` and `y` are not
-#'     compatible."` bulleted form vs. bind.R's `vctrs`-style `"Can't
-#'     combine ...`"` form, see `abort_bind_rows_incompatible()`).
-#' }
-#'
-#' @param tx,ty GPU type strings for the two occurrences of this column
-#'   (`unname()`d already by the caller)
-#' @param fx,fy Logical: is this occurrence `DICTIONARY32` (a factor)?
-#' @param lvls_x,lvls_y Level vectors for `tx`/`ty` when `fx`/`fy` is `TRUE`
-#'   (`NULL` otherwise)
-#' @return A list with `$ok` (logical) and, when `TRUE`, `$type` (promoted
-#'   type string) and `$factor_levels` (level vector, or `NULL` when the
-#'   result isn't `DICTIONARY32`)
-#' @keywords internal
+# The common type of two occurrences of a column (GPU types `tx`, `ty`), for
+# bind_rows(), the set operations and join keys: `list(ok, type, factor_levels)`.
+# `ok = FALSE` is vctrs' "no common type"; each caller raises its own verb's
+# error. `fx`/`fy` say whether a side is a factor (DICTIONARY32) and
+# `lvls_x`/`lvls_y` are its levels. The rules are those of vctrs::vec_ptype2():
+# - two factors: the union of the levels; an ordered factor only goes with an
+#   ordered one of the same levels;
+# - a factor and a character: character; a factor and anything else: none;
+# - numbers and logicals: the wider type, except that integer64 (INT64) and
+#   double have none;
+# - Date and POSIXct: the finer type (a Date outside years 0-9999 becomes NA).
 resolve_common_col_type <- function(tx, ty, fx = FALSE, fy = FALSE,
                                      lvls_x = NULL, lvls_y = NULL) {
-  numeric_ladder <- c("BOOL8", "INT32", "INT64", "FLOAT64")
-  timestamp_ladder <- c("TIMESTAMP_DAYS", "TIMESTAMP_SECONDS",
-                         "TIMESTAMP_MILLISECONDS", "TIMESTAMP_MICROSECONDS",
-                         "TIMESTAMP_NANOSECONDS")
-
   if (fx && fy) {
-    # vctrs has no common type for a plain factor next to an ordered one, nor
-    # for two ordered factors with different levels (orderedness rides on the
-    # level vector, tbl_gpu())
+    # (orderedness is an attribute of the level vector, tbl_gpu())
     ord_x <- isTRUE(attr(lvls_x, "ordered"))
     ord_y <- isTRUE(attr(lvls_y, "ordered"))
     if (xor(ord_x, ord_y) || (ord_x && !identical(lvls_x, lvls_y))) {
@@ -854,83 +678,38 @@ resolve_common_col_type <- function(tx, ty, fx = FALSE, fy = FALSE,
   if (identical(tx, ty)) {
     return(list(ok = TRUE, type = tx, factor_levels = NULL))
   }
-
-  # (F96) INT64 is integer64: vctrs widens a logical/integer into it, but has no
-  # common type for integer64 and double
   if (setequal(c(tx, ty), c("INT64", "FLOAT64"))) {
     return(list(ok = FALSE))
   }
 
-  if (tx %in% numeric_ladder && ty %in% numeric_ladder) {
-    idx <- max(match(tx, numeric_ladder), match(ty, numeric_ladder))
-    return(list(ok = TRUE, type = numeric_ladder[idx], factor_levels = NULL))
-  }
-
-  if (tx %in% timestamp_ladder && ty %in% timestamp_ladder) {
-    idx <- max(match(tx, timestamp_ladder), match(ty, timestamp_ladder))
-    return(list(ok = TRUE, type = timestamp_ladder[idx], factor_levels = NULL))
+  ladders <- list(
+    c("BOOL8", "INT32", "INT64", "FLOAT64"),
+    c("TIMESTAMP_DAYS", "TIMESTAMP_SECONDS", "TIMESTAMP_MILLISECONDS",
+      "TIMESTAMP_MICROSECONDS", "TIMESTAMP_NANOSECONDS")
+  )
+  for (ladder in ladders) {
+    pos <- match(c(tx, ty), ladder)
+    if (!anyNA(pos)) {
+      return(list(ok = TRUE, type = ladder[max(pos)], factor_levels = NULL))
+    }
   }
 
   list(ok = FALSE)
 }
 
-#' Type label for an incompatible-type error of `bind_rows()` or a set operation
-#'
-#' The text vctrs and dplyr print: `vctrs::vec_ptype_full()` of a zero-length
-#' prototype (`<double>`, `<date>`, `<datetime<UTC>>`, `<factor<4d52a>>`,
-#' `<ordered<4d52a>>`, ...), built by `join_key_type_label()` (R/join.R). The
-#' hash of a factor label covers its level vector. A factor column's schema
-#' type is the logical `DICTIONARY32`; `is_factor` carries the caller's own
-#' factor test (the set operations test for a `factor_levels` entry,
-#' `set_op_is_factor()`), and `TRUE` selects the factor label.
-#' @param type The column's GPU type string
-#' @param is_factor Is the column a factor (`DICTIONARY32`)?
-#' @param lvls The factor's level vector
-#' @param tz The column's time zone (a POSIXct column)
-#' @keywords internal
-column_type_label <- function(type, is_factor = FALSE, lvls = NULL, tz = "UTC") {
-  join_key_type_label(if (isTRUE(is_factor)) "DICTIONARY32" else type, lvls, tz)
-}
-
-#' Raise dplyr's own `bind_rows()` incompatible-type error
-#'
-#' Reproduces `vctrs`' exact message shape, verified empirically against
-#' dplyr 1.2.1/vctrs 0.7.3 across 2-, 3-, and 4-table `bind_rows()` calls,
-#' named and unnamed dots, and a table where the conflicting column is
-#' entirely absent from table 1: the LEFT-hand label is ALWAYS the literal
-#' `..1` (dplyr's own dots are always relabeled `..1`/`..2`/... positionally
-#' for this error regardless of the caller's actual names, and -- a genuine
-#' vctrs quirk -- the accumulator side of a >2-way reduce keeps citing `..1`
-#' even when the running common type was actually last updated by some
-#' later table), and the RIGHT-hand label is the actual 1-based position of
-#' the table whose column first failed to fit the type accumulated so far.
-#' `compute_unified_schema()`'s own left-to-right table loop naturally
-#' produces this: it only ever calls this function the first time some
-#' table's column doesn't fit the running `name_types[[nm]]`, and never
-#' updates a "which table established this" tracker -- so the constant `1L`
-#' below isn't a simplification, it's the literal, verified rule.
-#'
-#' The message is raised with `use_cli_format = FALSE`: vctrs does not opt
-#' into cli formatting, so dplyr's one-line message is never wrapped at the
-#' console width, and R/zzz.R's opt-in for this namespace would wrap it.
-#'
-#' @param other_idx 1-based index (in the original bind_rows() dots) of the
-#'   table whose column conflicted with the running accumulated type
-#' @param col_name The conflicting column's name
-#' @param type1,type2 GPU type strings: the accumulated type so far, and
-#'   `other_idx`'s own type for this column
-#' @param is_factor1,is_factor2 Logical: is each side `DICTIONARY32`?
-#' @param lvls1,lvls2 Level vectors of a factor side (`NULL` otherwise)
-#' @param tz1,tz2 Time zones of a POSIXct side (the accumulated zone for side 1)
-#' @param call The user's call; the error has vctrs' classes
-#' @keywords internal
+# Raise the incompatible-type error of dplyr's bind_rows() for column `col_name`:
+# `type1`, `lvls1` and `tz1` are the type accumulated so far, `type2`, ... that of
+# table `other_idx`, the first that doesn't fit. vctrs labels the inputs by
+# position whatever their names are, and always calls the accumulated side
+# `..1`, even when a later table set its type or table 1 lacks the column.
+#
+# `use_cli_format = FALSE`: vctrs does not opt into cli formatting, so dplyr's
+# one-line message is never wrapped at the console width, and R/zzz.R's opt-in
+# for this namespace would wrap it.
 abort_bind_rows_incompatible <- function(other_idx, col_name, type1, type2,
-                                          is_factor1 = FALSE, is_factor2 = FALSE,
-                                          lvls1 = NULL, lvls2 = NULL,
-                                          tz1 = "UTC", tz2 = "UTC",
-                                          call = rlang::caller_env()) {
-  label1 <- column_type_label(type1, is_factor1, lvls1, tz1)
-  label2 <- column_type_label(type2, is_factor2, lvls2, tz2)
+                                          lvls1, lvls2, tz1, tz2, call) {
+  label1 <- join_key_type_label(type1, lvls1, tz1)
+  label2 <- join_key_type_label(type2, lvls2, tz2)
   rlang::abort(
     sprintf("Can't combine `..1$%s` <%s> and `..%d$%s` <%s>.",
             col_name, label1, other_idx, col_name, label2),
@@ -941,56 +720,31 @@ abort_bind_rows_incompatible <- function(other_idx, col_name, type1, type2,
   )
 }
 
-#' Compute unified schema from multiple tables
-#'
-#' Shares `resolve_common_col_type()`'s type ladder with the set-op verbs
-#' (R/sets.R); a numeric-vs-character (or any other non-ladder) mismatch is
-#' a hard error matching real dplyr/vctrs' `vctrs_error_incompatible_type`
-#' text (`abort_bind_rows_incompatible()`), not a silent STRING coercion.
-#'
-#' Factor columns: a column present
-#' as `DICTIONARY32` in every table that has it unifies to `DICTIONARY32`
-#' with `factor_levels` set to the LEVEL UNION across every occurrence
-#' (`base::union()`, first-occurrence order -- verified empirically against
-#' `vctrs::vec_c(factor("a"), factor("b"))` -> levels `c("a", "b")`). A
-#' column that's `DICTIONARY32` in some tables and `STRING` in at least one
-#' other unifies to plain `STRING` with no `factor_levels` entry at all
-#' (dplyr's own factor + character -> character contract) --
-#' `align_to_schema()` decodes each factor occurrence to its labels via
-#' `gpu_decode_factor()` (`cast_column()`, below). A factor column against
-#' any OTHER type (numeric, timestamp, ...) is a hard error too (real
-#' dplyr's own behavior -- verified empirically).
-#'
-#' @param tables List of tbl_gpu objects
-#' @param positions Each table's position among the user's inputs (for the
-#'   error's `..N` labels)
-#' @param call The user's call, for errors
-#' @return List with `names`, `types`, and `factor_levels` (`NULL` if no
-#'   column in the union ends up `DICTIONARY32`) for the unified schema
-#' @keywords internal
-compute_unified_schema <- function(tables, positions = seq_along(tables),
-                                   call = rlang::caller_env()) {
-  # Union of all column names (preserving order from first occurrence)
+# The schema bind_rows() gives `tables` (tbl_gpu): the union of their columns in
+# order of first appearance, each of the common type of its occurrences
+# (resolve_common_col_type()). A pair with no common type is dplyr's error.
+# `cpu_tz` is TRUE when a Date column is unified with a POSIXct one of a zone
+# other than UTC: vctrs casts the Date to midnight in that zone (DST-dependent),
+# the GPU to UTC midnight, so the caller binds on the CPU.
+# @param positions Each table's position among the user's inputs (for the
+#   error's `..N` labels)
+compute_unified_schema <- function(tables, positions, call) {
   all_names <- character()
   name_types <- list()
   name_factor_levels <- list()   # nm -> current level vector (only set while DICTIONARY32)
-  name_tz <- list()              # nm -> vctrs' common tzone of its POSIXct occurrences (F32)
+  name_tz <- list()              # nm -> vctrs' common tzone of its POSIXct occurrences
   name_has_date <- character()   # names with a Date occurrence
 
   for (t in seq_along(tables)) {
-    tbl <- tables[[t]]
-    tbl_factor_levels <- tbl$schema$factor_levels
-    tbl_tz <- tz_by_position(tbl$schema)
+    schema <- tables[[t]]$schema
+    tbl_tz <- tz_by_position(schema)
 
-    for (i in seq_along(tbl$schema$names)) {
-      nm <- tbl$schema$names[i]
-      # unname(): `tbl$schema$types` is a NAMED vector (tbl_gpu() builds it
-      # via vapply()) -- identical(ty, "DICTIONARY32") would otherwise
-      # compare a named single-element vector against an unnamed literal
-      # and always be FALSE (identical() treats "names" as significant).
-      ty <- unname(tbl$schema$types[i])
+    for (i in seq_along(schema$names)) {
+      nm <- schema$names[i]
+      # (unname(): the types are a named vector, and identical() compares names)
+      ty <- unname(schema$types[i])
       is_factor <- identical(ty, "DICTIONARY32")
-      lvls <- if (is_factor) tbl_factor_levels[[nm]] else NULL
+      lvls <- if (is_factor) schema$factor_levels[[nm]] else NULL
       ty_tz <- if (identical(ty, "TIMESTAMP_MICROSECONDS")) tbl_tz[[i]]
       if (identical(ty, "TIMESTAMP_DAYS")) name_has_date <- c(name_has_date, nm)
 
@@ -1004,16 +758,12 @@ compute_unified_schema <- function(tables, positions = seq_along(tables),
       acc_tz <- name_tz[[nm]]  # the accumulated side's zone, for an error label
       name_tz[nm] <- list(tz_fold(acc_tz, ty_tz))
 
-      existing_type <- name_types[[nm]]
-      existing_is_factor <- identical(existing_type, "DICTIONARY32")
-      existing_lvls <- name_factor_levels[[nm]]
-
-      res <- resolve_common_col_type(existing_type, ty, existing_is_factor, is_factor,
-                                      existing_lvls, lvls)
+      acc_type <- name_types[[nm]]
+      acc_lvls <- name_factor_levels[[nm]]
+      res <- resolve_common_col_type(acc_type, ty, identical(acc_type, "DICTIONARY32"),
+                                     is_factor, acc_lvls, lvls)
       if (!isTRUE(res$ok)) {
-        abort_bind_rows_incompatible(positions[[t]], nm, existing_type, ty,
-                                     existing_is_factor, is_factor,
-                                     existing_lvls, lvls,
+        abort_bind_rows_incompatible(positions[[t]], nm, acc_type, ty, acc_lvls, lvls,
                                      tz1 = acc_tz %||% "UTC", tz2 = ty_tz %||% "UTC",
                                      call = call)
       }
@@ -1022,44 +772,26 @@ compute_unified_schema <- function(tables, positions = seq_along(tables),
     }
   }
 
-  unified_types <- vapply(all_names, function(nm) name_types[[nm]], character(1))
-
+  types <- vapply(all_names, function(nm) name_types[[nm]], character(1), USE.NAMES = FALSE)
+  zones <- vapply(all_names, function(nm) name_tz[[nm]] %||% "UTC", character(1), USE.NAMES = FALSE)
   factor_levels <- name_factor_levels[!vapply(name_factor_levels, is.null, logical(1))]
-
-  # F32: a POSIXct column takes vctrs' common tzone. A Date unified with a
-  # POSIXct is cast to midnight in THAT zone (DST-dependent), which the GPU's
-  # UTC cast only matches for a UTC-equivalent zone: otherwise the caller runs
-  # the bind on the CPU (`cpu_tz`).
-  zones <- vapply(all_names, function(nm) name_tz[[nm]] %||% "UTC", character(1))
-  zones_out <- tz_localize(zones)  # vec_rbind(): an absent tzone becomes ""
-  cpu_tz <- any(vapply(seq_along(all_names), function(k) {
-    nm <- all_names[[k]]
-    identical(unname(unified_types[[k]]), "TIMESTAMP_MICROSECONDS") &&
-      nm %in% name_has_date && !tz_is_utc(zones[[k]])
-  }, logical(1)))
+  with_date <- types == "TIMESTAMP_MICROSECONDS" & all_names %in% name_has_date
 
   list(
     names = all_names,
-    types = unname(unified_types),
+    types = types,
     factor_levels = if (length(factor_levels) > 0) factor_levels else NULL,
-    tz = tz_from_positions(all_names, unname(unified_types), unname(zones_out)),
-    cpu_tz = cpu_tz
+    # vec_rbind(): an absent tzone becomes ""
+    tz = tz_from_positions(all_names, types, tz_localize(zones)),
+    cpu_tz = !all(vapply(zones[with_date], tz_is_utc, logical(1)))
   )
 }
 
-#' Do a table's factor columns already carry the target's exact level sets?
-#'
-#' Helper for `align_to_schema()`'s already-aligned fast path: `identical()`
-#' on `names`/`types` alone isn't enough for a `DICTIONARY32` column -- two
-#' tables can agree on the type string while their actual level VECTORS
-#' differ, which still needs a code remap even though
-#' no type-string cast is triggered.
-#' @keywords internal
+# Do a table's factor columns already carry the target's exact level sets? (Two
+# DICTIONARY32 columns can have different levels, which needs a code remap.)
 factor_levels_match_target <- function(source_factor_levels, target_factor_levels,
                                        names, types) {
-  factor_idx <- which(types == "DICTIONARY32")
-  for (i in factor_idx) {
-    nm <- names[i]
+  for (nm in names[types == "DICTIONARY32"]) {
     if (!identical(source_factor_levels[[nm]], target_factor_levels[[nm]])) {
       return(FALSE)
     }
@@ -1067,215 +799,115 @@ factor_levels_match_target <- function(source_factor_levels, target_factor_level
   TRUE
 }
 
-#' Remap a factor column's physical codes onto a different level ordering
-#'
-#' Used by `align_to_schema()` when unifying two `DICTIONARY32` columns
-#' under the same name whose level VECTORS differ:
-#' dplyr's own `bind_rows()`/`vctrs::vec_c()` contract for two factors is a
-#' LEVEL UNION, not a raw code concatenation -- naively concatenating this
-#' table's codes as-is would silently misinterpret them once the union's
-#' code assignment differs from this table's own.
-#' `match(current_levels, target_levels)` gives, for each of this table's
-#' OLD (1-based) levels in order, its NEW 1-based code in `target_levels`
-#' (always found -- `target_levels` is always a superset, see
-#' `compute_unified_schema()`); `gpu_remap_codes()` (`src/ops_bind.cpp`)
-#' gathers using the column's own (null-safe) codes as the index.
-#' @param tbl A tbl_gpu object
-#' @param col_name Name of the factor column to remap
-#' @param current_levels This table's own level vector for `col_name`
-#' @param target_levels The unified level vector to remap onto
-#' @return A tbl_gpu with `col_name`'s codes remapped (schema/types/groups
-#'   otherwise unchanged)
-#' @keywords internal
+# `tbl` with the codes of the factor column `col_name` moved from
+# `current_levels` onto `target_levels` (a superset). A code past the levels
+# becomes NA.
 remap_factor_column <- function(tbl, col_name, current_levels, target_levels) {
   col_idx <- match(col_name, tbl$schema$names) - 1L
   map <- as.integer(match(current_levels, target_levels))
 
-  new_ptr <- wrap_gpu_call("remap_factor_column", gpu_remap_codes(tbl$ptr, col_idx, map))
-
   new_tbl_gpu(
-    ptr = new_ptr,
-    schema = list(names = tbl$schema$names, types = tbl$schema$types,
-                  factor_levels = tbl$schema$factor_levels),
+    ptr = wrap_gpu_call("remap_factor_column", gpu_remap_codes(tbl$ptr, col_idx, map)),
+    schema = tbl$schema,
     groups = tbl$groups,
     group_drop = tbl$group_drop %||% TRUE,
     exec_mode = "eager"
   )
 }
 
-#' Align a table to a target schema
-#' @param tbl A tbl_gpu object
-#' @param target_schema List with `names`, `types`, and optionally
-#'   `factor_levels` (the unified level set for any `DICTIONARY32` column,
-#'   see `compute_unified_schema()`)
-#' @return A tbl_gpu aligned to the target schema
-#' @keywords internal
+# `tbl` (computed) with the columns, types, levels and zones of `target_schema`:
+# missing columns are added as all-NA, others cast or remapped and reordered.
 align_to_schema <- function(tbl, target_schema) {
   current_names <- tbl$schema$names
-  current_types <- unname(tbl$schema$types)  # Remove names for comparison
+  current_types <- unname(tbl$schema$types)
   target_names <- target_schema$names
   target_types <- unname(target_schema$types)
   target_factor_levels <- target_schema$factor_levels
-
-  # Captured ONCE, up front: `add_null_columns()`/`remap_factor_column()`/
-  # `cast_column()` below each return a *new* tbl_gpu, and
-  # `add_null_columns()` in particular rebuilds its own schema without
-  # necessarily preserving every existing column's `factor_levels` entry --
-  # reading from this snapshot (rather than the evolving `tbl$schema
-  # $factor_levels`) avoids losing a column's levels partway through this
-  # function's own multi-step rewrite.
   source_factor_levels <- tbl$schema$factor_levels
 
-  # Check if already aligned (common case for same-schema tables) --
-  # names/types identical AND (for any DICTIONARY32 column) this table's
-  # own levels already match the target's exactly.
   if (identical(current_names, target_names) &&
       identical(current_types, target_types) &&
       factor_levels_match_target(source_factor_levels, target_factor_levels,
                                  target_names, target_types)) {
     # A zone-only difference is metadata: the GPU holds UTC instants either
-    # way, so no column is touched (F32).
+    # way, so no column is touched.
     if (!tz_matches_target(tbl$schema, target_schema)) {
       tbl$schema$tz <- target_schema$tz
     }
     return(tbl)
   }
 
-  nrows <- nrow(tbl)
-
-  # Identify missing columns
   missing_cols <- setdiff(target_names, current_names)
-
-  # If there are missing columns, add them
   if (length(missing_cols) > 0) {
     missing_types <- target_types[match(missing_cols, target_names)]
     tbl <- add_null_columns(tbl, missing_cols, missing_types)
-    current_names <- tbl$schema$names
-    current_types <- unname(tbl$schema$types)
+    current_names <- c(current_names, missing_cols)
+    current_types <- c(current_types, missing_types)
   }
 
-  # Now handle type coercion (and factor level remapping) for each column
   for (i in seq_along(target_names)) {
-    target_name <- target_names[i]
-    target_type <- target_types[i]
-
-    if (identical(target_type, "DICTIONARY32")) {
-      # Same LOGICAL type doesn't mean the physical codes already agree:
-      # remap unless this table's own levels already match the union (or
-      # this is an all-null column just added above, which has no levels
-      # of its own to remap -- every row is null regardless).
-      current_levels <- source_factor_levels[[target_name]]
-      col_target_levels <- target_factor_levels[[target_name]]
-      if (!is.null(current_levels) && !identical(current_levels, col_target_levels)) {
-        tbl <- remap_factor_column(tbl, target_name, current_levels, col_target_levels)
+    nm <- target_names[i]
+    source_levels <- source_factor_levels[[nm]]
+    if (identical(target_types[i], "DICTIONARY32")) {
+      # (an all-NA column added above has no levels to remap)
+      if (!is.null(source_levels) && !identical(source_levels, target_factor_levels[[nm]])) {
+        tbl <- remap_factor_column(tbl, nm, source_levels, target_factor_levels[[nm]])
       }
-      next
-    }
-
-    current_idx <- match(target_name, current_names)
-    current_type <- current_types[current_idx]
-
-    if (!identical(current_type, target_type)) {
-      # Need to cast this column
-      source_levels <- source_factor_levels[[target_name]]
-      tbl <- cast_column(tbl, target_name, target_type, source_levels = source_levels)
-      current_types <- unname(tbl$schema$types)
+    } else if (!identical(current_types[match(nm, current_names)], target_types[i])) {
+      tbl <- cast_column(tbl, nm, target_types[i], source_levels = source_levels)
     }
   }
 
-  # Reorder columns to match target
-  col_indices <- match(target_names, tbl$schema$names) - 1L
-  new_ptr <- wrap_gpu_call("align_to_schema", gpu_select(tbl$ptr, col_indices))
-
+  col_indices <- match(target_names, current_names) - 1L
   new_tbl_gpu(
-    ptr = new_ptr,
+    ptr = wrap_gpu_call("align_to_schema", gpu_select(tbl$ptr, col_indices)),
     schema = list(names = target_names, types = target_types,
                   factor_levels = target_factor_levels,
                   tz = target_schema$tz),
-    groups = character(),
     exec_mode = "eager"
   )
 }
 
-#' An all-NA table of `n` rows with a unified schema (a zero-column input's
-#' rows in `bind_rows()`)
-#' @param schema List with `names`, `types` and `factor_levels`
-#' @param n Row count
-#' @keywords internal
+# All-NA one-column tables of `n` rows, one per type. (gpu_make_null_column()
+# takes physical types: a factor's GPU column is INT32.)
+null_column_ptrs <- function(n, types) {
+  lapply(unname(types), function(ty) gpu_make_null_column(n, gpu_physical_type(ty)))
+}
+
+# An all-NA table of `n` rows with a unified schema (a zero-column input's rows
+# in bind_rows()).
 null_table_for_schema <- function(schema, n) {
-  # Physical types: a factor's GPU column is INT32 (see add_null_columns()).
   new_ptr <- wrap_gpu_call("null_table_for_schema", {
-    cols <- lapply(unname(schema$types), function(ty) {
-      gpu_make_null_column(n, gpu_physical_type(ty))
-    })
+    cols <- null_column_ptrs(n, schema$types)
     if (length(cols) == 1L) cols[[1L]] else gpu_bind_cols_impl(cols)
   })
   new_tbl_gpu(
     ptr = new_ptr,
-    schema = list(names = schema$names, types = unname(schema$types),
-                  factor_levels = schema$factor_levels),
-    groups = character(),
+    schema = schema[c("names", "types", "factor_levels")],
     exec_mode = "eager"
   )
 }
 
-#' Add null columns to a table
-#' @param tbl A tbl_gpu object
-#' @param col_names Names of columns to add
-#' @param col_types Types of columns to add
-#' @return A tbl_gpu with additional null columns
-#' @keywords internal
 add_null_columns <- function(tbl, col_names, col_types) {
-  nrows <- nrow(tbl)
-
-  # Create null columns and bind them. `gpu_physical_type()` (R/utils.R):
-  # `gpu_make_null_column()` is a PHYSICAL-column C++ primitive with no
-  # DICTIONARY32 case (a factor's actual GPU column is INT32) -- passing
-  # the logical type string straight through would error.
   new_ptr <- wrap_gpu_call("add_null_columns", {
-    null_ptrs <- lapply(seq_along(col_names), function(i) {
-      gpu_make_null_column(nrows, gpu_physical_type(col_types[i]))
-    })
-    # Bind null columns to original table
-    gpu_bind_cols_impl(c(list(tbl$ptr), null_ptrs))
+    gpu_bind_cols_impl(c(list(tbl$ptr), null_column_ptrs(nrow(tbl), col_types)))
   })
-
-  new_names <- c(tbl$schema$names, col_names)
-  new_types <- c(tbl$schema$types, col_types)
-
   new_tbl_gpu(
     ptr = new_ptr,
-    schema = list(names = new_names, types = new_types,
+    schema = list(names = c(tbl$schema$names, col_names),
+                  types = c(tbl$schema$types, col_types),
                   factor_levels = tbl$schema$factor_levels),
-    groups = character(),
     exec_mode = "eager"
   )
 }
 
-#' Cast a column to a different type
-#' @param tbl A tbl_gpu object
-#' @param col_name Name of column to cast
-#' @param target_type Target type string
-#' @param source_levels For a `DICTIONARY32` source column being cast to
-#'   `STRING` (dplyr's factor + character -> character contract): this
-#'   column's OWN level vector, decoded via
-#'   `gpu_decode_factor()` instead of `gpu_cast_to_string()`'s numeric-only
-#'   path (which only ever sees the PHYSICAL INT32 column and would
-#'   silently emit its raw codes as strings, e.g. `"2"` instead of `"m"`).
-#'   `NULL`/unused for every other source type.
-#' @return A tbl_gpu with the column cast to the target type
-#' @keywords internal
+# `tbl` with one column cast to `target_type`. Only a factor is ever cast to
+# STRING (resolve_common_col_type()): its codes are decoded with
+# `source_levels`, its own levels.
 cast_column <- function(tbl, col_name, target_type, source_levels = NULL) {
   col_idx <- match(col_name, tbl$schema$names) - 1L
-
-  if (is.na(col_idx) || col_idx < 0) {
-    stop("Column not found: ", col_name, call. = FALSE)
-  }
-
-  # The argument check stays outside the wrapped GPU call (it is not a GPU
-  # failure, and wrap_gpu_call() would reword it).
-  decode <- identical(target_type, "STRING") &&
-    identical(tbl$schema$types[[col_idx + 1L]], "DICTIONARY32")
+  decode <- identical(target_type, "STRING")
+  # (outside the wrapped GPU call, which would reword it)
   if (decode && is.null(source_levels)) {
     stop("bind_rows(): cannot cast factor column '", col_name,
          "' to STRING -- its levels are unknown to cast_column().",
@@ -1284,34 +916,27 @@ cast_column <- function(tbl, col_name, target_type, source_levels = NULL) {
   new_ptr <- wrap_gpu_call("cast_column", {
     if (decode) {
       gpu_decode_factor(tbl$ptr, col_idx, source_levels)
-    } else if (identical(target_type, "STRING")) {
-      gpu_cast_to_string(tbl$ptr, col_idx)
     } else {
       gpu_cast_column(tbl$ptr, col_idx, target_type)
     }
   })
 
-  new_types <- tbl$schema$types
-  new_types[col_idx + 1L] <- target_type
-
-  new_factor_levels <- tbl$schema$factor_levels
-  if (!is.null(new_factor_levels) && !is.null(new_factor_levels[[col_name]])) {
-    new_factor_levels[[col_name]] <- NULL  # no longer a factor after this cast
-    if (length(new_factor_levels) == 0) new_factor_levels <- NULL
+  schema <- tbl$schema
+  schema$types[col_idx + 1L] <- target_type
+  if (decode) {
+    schema$factor_levels[[col_name]] <- NULL
+    if (length(schema$factor_levels) == 0L) schema$factor_levels <- NULL
   }
-
   new_tbl_gpu(
     ptr = new_ptr,
-    schema = list(names = tbl$schema$names, types = new_types,
-                  factor_levels = new_factor_levels),
+    schema = schema,
     groups = tbl$groups,
     group_drop = tbl$group_drop %||% TRUE,
     exec_mode = "eager"
   )
 }
 
-#' The .id column alone: `source_names` repeated by each input's row count
-#' @keywords internal
+# The .id column alone: `source_names` repeated by each input's row count.
 make_id_table <- function(id_col_name, source_names, row_counts) {
   id_df <- data.frame(x = rep(source_names, times = row_counts),
                       stringsAsFactors = FALSE)
@@ -1319,23 +944,14 @@ make_id_table <- function(id_col_name, source_names, row_counts) {
   tbl_gpu(id_df, lazy = FALSE)
 }
 
-#' Add .id column to identify source tables
-#' @param result The combined tbl_gpu
-#' @param id_col_name Name for the .id column
-#' @param row_counts Row count of each original input (zero-column ones too)
-#' @param source_names Names/identifiers for each source
-#' @return A tbl_gpu with .id column prepended
-#' @keywords internal
+# `result` with the .id column in front. An `.id` naming an existing column
+# replaces that column in place (vctrs' `.names_to` rule): `out` then has a
+# duplicated name for a moment, which is allowed while it is ungrouped, and the
+# positional select drops the old column and puts the id in its slot.
 add_id_column <- function(result, id_col_name, row_counts, source_names) {
   id_tbl <- make_id_table(id_col_name, source_names, row_counts)
-
-  # Bind .id column at front
   out <- bind_cols(id_tbl, result, .name_repair = "minimal")
 
-  # vctrs' `.names_to` rule: an `.id` naming an existing column replaces that
-  # column in place, so the result never carries a duplicate. `out` is
-  # ungrouped here, where the transient duplicated name is allowed; the
-  # positional select drops the old column and puts the id in its slot.
   existing <- match(id_col_name, result$schema$names)
   if (!is.na(existing)) {
     n <- length(result$schema$names)
