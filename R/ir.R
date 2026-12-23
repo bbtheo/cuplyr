@@ -926,8 +926,9 @@ impure_const_call_text <- function(dots, schema, grouped = TRUE) {
 # raised a plain warning and the verb call has screened its dots
 # (fallback_is_screened(): every column-free call in them is pure, so none runs
 # twice): dplyr then evaluates the call and raises its own warning, per group.
-# Where the screen did not run, the fold keeps its one evaluation and its
-# warning. A classed warning passes through, as dplyr's rerun would not repeat
+# Where the screen did not run (narm_screen(): the call's dots have no min()/max()
+# with `na.rm`; or a fold outside a verb call), the fold keeps its one evaluation
+# and its warning. A classed warning passes through, as dplyr's rerun would not repeat
 # cuplyr_opt_warn()'s once-only one the same way. `$value` of the result is the
 # folded value or NULL, whichever way it ended.
 ir_fold_eval <- function(value, keep_error = FALSE) {
@@ -1305,7 +1306,9 @@ shadow_screen_text <- function(dots) {
 }
 
 # Window functions whose all-constant calls are folded in R
-# (ir_parse_pre_registry()).
+# (ir_parse_pre_registry()). Also the only list that puts lag, lead, first, last,
+# nth, ntile, sum, mean and median into `ir_pre_registry_fns`: without its entry
+# here, a name's switch branch is unreachable.
 ir_foldable_window_fns <- c(
   "row_number", "min_rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
   "cumsum", "cumprod", "cummax", "cummin", "cummean", "cumall", "cumany",
@@ -1434,7 +1437,8 @@ ir_parse_pre_registry <- function(expr, env, schema, allow_vector, fn_name, head
     grepl = ir_parse_grepl(expr, env, schema),
     sub = , gsub = ir_parse_sub_gsub(expr, env, schema, fn_name),
     startsWith = , endsWith = ir_parse_starts_ends_with(expr, env, schema, fn_name),
-    # a user's own function of one of these names runs in dplyr
+    # a user's own function of one of these names, or one found nowhere because
+    # lubridate is not attached, runs in dplyr
     year = , month = , day = , hour = , minute = , second = , quarter = , yday = , wday =
       if (ir_require_lubridate_fn(head, env, fn_name)) {
         ir_parse_lubridate_accessor(expr, env, schema, fn_name)
@@ -2277,7 +2281,8 @@ ir_clause_values <- function(vals, default_raw, env, schema) {
   ir_resolve_value_nas(c(vals, list(default_ir)), schema)
 }
 
-# `values` holds the clause values and then the default.
+# `values` holds the clause values and then the default. C++ takes the clause
+# count from the argument count (2n + 1); `meta$n_when` serves the plan text.
 ir_case_when_node <- function(conds, values) {
   n_when <- length(conds)
   interleaved <- vector("list", n_when * 2L)
