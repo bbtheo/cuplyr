@@ -191,6 +191,8 @@ test_that("UploadSink::append() and put() are forced inline, for builds without 
 
 test_that("the four report tests run under the managed binding instead of skipping", {
   lines <- p259_read("tests", "testthat", "test-parity-180-report.R")
+  # no file-level guard that skips them all
+  expect_false(any(grepl("CUPLYR_BINDING is unset", lines, fixed = TRUE)))
   # every report test asks the helper which binding it is on
   for (name in c("cuplyr_backend_info() names where the loaded binding came from",
                  "check_deps() has a GPU binding check that names the source and the file",

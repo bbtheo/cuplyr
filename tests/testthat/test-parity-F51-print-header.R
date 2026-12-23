@@ -45,6 +45,7 @@ f51_expect_failure_view <- function(x, schema, pending, grouping = NULL) {
   out <- printed(x)
   columns <- paste0(names(schema), " <", schema, ">", collapse = ", ")
   expect_match(out, "^#")
+  expect_false(any(grepl("A tbl_gpu:|GPU tibble|preview unavailable", out)))
   expect_match(out[1], paste0("^# A tbl_gpu \\[lazy\\]: \\?\\? . ", length(schema), "$"))
   expect_match(out, paste0("^# Schema:\\s+", columns, "\\s*$"), all = FALSE)
   expect_match(out, paste0("^# Operations pending:\\s+", pending, "\\s*$"), all = FALSE)
@@ -228,6 +229,7 @@ test_that("printing a grouped table does not build group_data()", {
     function(d) dplyr::filter(dplyr::group_by(d, g, .drop = FALSE), v > 0.5)
   )
   gpu <- lapply(pipelines, function(p) p(tbl_gpu(df, lazy = FALSE)))
+  lazy <- lapply(pipelines[1:2], function(p) p(tbl_gpu(df, lazy = TRUE)))
   testthat::local_mocked_bindings(
     compute_group_data = function(...) stop("print() built group_data()"),
     .package = "cuplyr"
@@ -236,7 +238,12 @@ test_that("printing a grouped table does not build group_data()", {
     want <- pipelines[[i]](df)
     f51_expect_header(gpu[[i]], want)
     expect_identical(dplyr::n_groups(gpu[[i]]), dplyr::n_groups(want))
+    if (i <= length(lazy)) f51_expect_header(lazy[[i]], want)
   }
+})
+
+test_that("cuplyr has no gibble names", {
+  expect_false(any(grepl("gibble", ls(asNamespace("cuplyr"), all.names = TRUE), fixed = TRUE)))
 })
 
 test_that("the header's group count matches dplyr for NA/NaN keys and .drop = FALSE factors", {

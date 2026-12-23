@@ -52,6 +52,9 @@ test_that("diagnostics() shows which binding is loaded and why", {
 
 test_that("diagnostics() takes the libcudf version of a managed runtime from the lock", {
   m <- p180_managed(empty_libs = "libcudf.so")
+  # no rows, as in the package's own binding.tsv
+  binding_tsv <- file.path(m$lock_dir, "binding.tsv")
+  writeLines(readLines(binding_tsv)[[1L]], binding_tsv)
   withr::local_envvar(CUPLYR_CACHE_DIR = m$cache)
   local_mocked_bindings(
     cuplyr_runtime_lock_dir = function() m$lock_dir,

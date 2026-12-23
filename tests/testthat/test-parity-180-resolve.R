@@ -10,9 +10,12 @@ p180s_local_managed <- function(install = FALSE, ..., env = parent.frame()) {
   skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
   m <- p180_managed(install = install, ..., env = env)
   withr::local_envvar(CUPLYR_BINDING = NA, CUPLYR_CACHE_DIR = m$cache, .local_envir = env)
-  local_mocked_bindings(cuplyr_runtime_lock_dir = function() m$lock_dir,
-                        cuplyr_package_binding_path = function() "",
-                                            .env = env)
+  local_mocked_bindings(
+    cuplyr_runtime_lock_dir = function() m$lock_dir,
+    cuplyr_package_binding_path = function() "",
+    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"),
+    .env = env
+  )
   m
 }
 

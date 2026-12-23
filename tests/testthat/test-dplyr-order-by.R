@@ -47,10 +47,10 @@ test_that("order_by() has no effect on min_rank(), dense_rank(), percent_rank() 
 test_that("order_by() around a function that returns one value is an error, as in dplyr", {
   skip_if_no_gpu()
   df <- data.frame(g = c(1, 1, 2), x = c(1, 2, 3), y = c(3, 1, 2))
-  oracle_both_error(df, function(d) dplyr::mutate(d, z = dplyr::order_by(y, mean(x))))
-  oracle_both_error(df, function(d) dplyr::mutate(d, z = dplyr::order_by(y, first(x))))
-  oracle_both_error(df, function(d) dplyr::mutate(d, z = dplyr::order_by(y, n())))
-  oracle_both_error(df, function(d) d |> dplyr::group_by(g) |> dplyr::mutate(z = dplyr::order_by(y, mean(x))))
+  oracle_both_error(df, function(d) dplyr::mutate(d, z = dplyr::order_by(y, mean(x))), at_verb = TRUE)
+  oracle_both_error(df, function(d) dplyr::mutate(d, z = dplyr::order_by(y, first(x))), at_verb = TRUE)
+  oracle_both_error(df, function(d) dplyr::mutate(d, z = dplyr::order_by(y, n())), at_verb = TRUE)
+  oracle_both_error(df, function(d) d |> dplyr::group_by(g) |> dplyr::mutate(z = dplyr::order_by(y, mean(x))), at_verb = TRUE)
 })
 
 test_that("order_by() wrapping row_number(x) with ties runs on the GPU and matches dplyr", {

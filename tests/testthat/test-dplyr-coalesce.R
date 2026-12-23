@@ -33,7 +33,8 @@ test_that("coalesce() with a scalar argument matches dplyr", {
 
 test_that("coalesce() errors on STRING vs numeric arg mix, matching dplyr's own error", {
   skip_if_no_gpu()
-  oracle_both_error(coalesce_df(), function(d) dplyr::mutate(d, w = dplyr::coalesce(x, s)), "coalesce")
+  oracle_both_error(coalesce_df(), function(d) dplyr::mutate(d, w = dplyr::coalesce(x, s)), "coalesce",
+                    at_verb = TRUE)
 })
 
 test_that("coalesce() with a nested if_else() and inside filter() matches dplyr", {

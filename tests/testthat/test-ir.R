@@ -162,6 +162,7 @@ test_that("arithmetic, comparisons and logic ops parse to matching call nodes", 
 test_that("between(x, l, r) desugars to (x >= l) & (x <= r), with or without its namespace", {
   expect_parses(between(x, 1, 5), x >= 1 & x <= 5)
   expect_parses(dplyr::between(x, 1, 5), x >= 1 & x <= 5)
+  expect_equal(parse_ir(quote(dplyr::between(x, 1, 5))), parse_ir(quote(between(x, 1, 5))))
   expect_parses(base::sqrt(x), sqrt(x))
 })
 
@@ -360,6 +361,7 @@ test_that("lag()/lead()/nth() keep n and default in the node's meta", {
     expect_equal(ir$meta$default$value, default, info = deparse1(call))
   }
   expect_meta(lag(x), 1L)
+  expect_null(parse_ir(quote(lag(x)))$meta$default)
   expect_meta(lag(x, 2), 2L)
   expect_meta(lag(x, n = 2), 2L)
   expect_meta(lag(x, default = 0), 1L, 0)

@@ -128,7 +128,7 @@ test_that("group_by() computes its named and unnamed expressions as dplyr does",
     `.add = TRUE` = function(d) dplyr::group_by(dplyr::group_by(d, x), g = y %/% 10, .add = TRUE)
   )
   # (the oracle compares the groups, the columns and the values)
-  for (case in names(pipelines)) expect_same_as_dplyr(df, pipelines[[case]], info = case)
+  for (case in names(pipelines)) expect_dplyr_both(df, pipelines[[case]], info = case)
 })
 
 test_that("group_by() with no dots clears existing groups, or keeps them with .add = TRUE", {

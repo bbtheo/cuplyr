@@ -98,6 +98,7 @@ test_that("with nothing installed, has_gpu() is FALSE, nothing loads or is writt
   p180_expect_problem(res$verb, c("cuplyr_error_backend_not_installed", "cuplyr_binding_error"), "cuplyr_install()")
 
   # library(cuplyr) says what to do instead of failing
+  expect_false(inherits(res$attach$value, "p180_error"))
   expect_match(paste(res$attach$messages, collapse = "\n"), "cuplyr_install()", fixed = TRUE)
 
   expect_length(res$dlls, 0L)
@@ -125,7 +126,7 @@ test_that("check_deps(), verify_installation() and diagnostics() say the runtime
 
   expect_length(res$binding, 1L)
   expect_false(isTRUE(res$binding[[1]]$ok))
-  expect_false(isTRUE(res$verify_ok))
+  expect_false(res$verify_ok)
   for (said in list(res$binding[[1]]$message, res$deps_out, res$verify_out, res$diag_out)) {
     expect_match(paste(said, collapse = "\n"), "cuplyr_install()", fixed = TRUE)
   }

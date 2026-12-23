@@ -197,8 +197,13 @@ p180_expect_problem <- function(problem, class, ..., not = character()) {
   is_condition <- inherits(problem, "condition")
   classes <- if (is_condition) base::class(problem) else problem$class
   message <- if (is_condition) conditionMessage(problem) else problem$message
-  for (cl in class) {
-    expect_true(cl %in% classes, label = paste0("class ", cl, " in c(", paste(classes, collapse = ", "), ")"))
+  if (is_condition || "condition" %in% classes) {
+    for (cl in class) {
+      expect_true(cl %in% classes, label = paste0("class ", cl, " in c(", paste(classes, collapse = ", "), ")"))
+    }
+  } else {
+    # (the resolver's own problem has the one class)
+    expect_identical(classes, class)
   }
   for (text in c(...)) expect_match(message, text, fixed = TRUE)
   for (text in not) expect_no_match(message, text, fixed = TRUE)

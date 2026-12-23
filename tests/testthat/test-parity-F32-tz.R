@@ -417,7 +417,7 @@ test_that("non-equi Date x zoned POSIXct keys cast to local midnight", {
   skip_if_no_gpu()
   d <- data.frame(k = as.Date(c("2024-03-10", "2024-11-03")), a = 1:2)
   y <- data.frame(k = f32_instants("America/New_York")[1:5], b = 1:5)
-  expect_same_as_dplyr(d, function(x) {
+  expect_dplyr_both(d, function(x) {
     dplyr::inner_join(x, table_like(x, y), by = dplyr::join_by(k <= k))
   }, arrange_by = c("a", "b"))
 })
@@ -426,7 +426,7 @@ test_that("a Date set-op with a zoned POSIXct goes to the CPU and keeps the zone
   skip_if_no_gpu()
   d <- data.frame(t = as.Date(c("2024-03-10", "2024-11-03")), a = 1:2)
   p <- data.frame(t = f32_instants("America/New_York")[1:2], a = 7:8)
-  expect_same_as_dplyr(d, function(x) {
+  expect_dplyr_both(d, function(x) {
     dplyr::union(x, table_like(x, p))
   }, arrange_by = c("t", "a"))
 })
@@ -717,8 +717,8 @@ test_that("a zone-only difference in bind_rows() is metadata, no column copy", {
   aligned <- align_to_schema(b, target)
   expect_identical(aligned$schema$tz, target$tz)
   expect_true(identical(aligned$ptr, b$ptr))  # the same device table
-  expect_same_as_dplyr(data.frame(t = f32_instants("America/New_York"), v = 1:6), function(d) {
+  expect_dplyr_both(data.frame(t = f32_instants("America/New_York"), v = 1:6), function(d) {
     other <- data.frame(t = f32_instants("UTC"), v = 1:6)
-    if (is_tbl_gpu(d)) cuplyr::bind_rows(d, tbl_gpu(other)) else dplyr::bind_rows(d, other)
+    if (is_tbl_gpu(d)) cuplyr::bind_rows(d, table_like(d, other)) else dplyr::bind_rows(d, other)
   })
 })

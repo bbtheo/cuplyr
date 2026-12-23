@@ -384,7 +384,7 @@ oracle_topk <- function(df, pipelines, paths = c("auto", "topk", "sort")) {
   }
 }
 
-# expect_dplyr_both(), and the same grouping structure: .drop and what each group
+# expect_dplyr_both(), a tbl_gpu result, and the same grouping structure: .drop and what each group
 # metadata function gives, on the tbl_gpu and on its collected copy.
 oracle_grouping <- function(df, pipeline, ...) {
   expect_dplyr_both(df, pipeline, ...)
@@ -398,6 +398,7 @@ oracle_grouping <- function(df, pipeline, ...) {
   )
   for (lazy in c(FALSE, TRUE)) {
     gpu <- pipeline(tbl_gpu(df, lazy = lazy))
+    expect_true(is_tbl_gpu(gpu), info = paste0("lazy = ", lazy, ": ", deparse1(body(pipeline))))
     tables <- list(tbl_gpu = gpu, collected = collect(gpu))
     for (side in names(tables)) {
       for (part in names(metadata)) {
@@ -409,13 +410,15 @@ oracle_grouping <- function(df, pipeline, ...) {
 }
 
 # `pipeline` fails on both sides with an error that matches `regexp` and `class`,
-# on a tbl_gpu (eager and lazy) at the verb or when it is collected.
-oracle_both_error <- function(df, pipeline, regexp = NULL, class = NULL) {
+# on a tbl_gpu (eager and lazy) at the verb or when it is collected; with `at_verb`
+# at the verb.
+oracle_both_error <- function(df, pipeline, regexp = NULL, class = NULL, at_verb = FALSE) {
   label <- deparse1(body(pipeline))
+  finish <- if (at_verb) identity else collect
   expect_error(suppressWarnings(pipeline(tibble::as_tibble(df))), regexp, class = class,
                info = paste("dplyr:", label))
   for (lazy in c(FALSE, TRUE)) {
-    expect_error(suppressWarnings(collect(pipeline(tbl_gpu(df, lazy = lazy)))), regexp, class = class,
+    expect_error(suppressWarnings(finish(pipeline(tbl_gpu(df, lazy = lazy)))), regexp, class = class,
                  info = paste0("lazy = ", lazy, ": ", label))
   }
 }

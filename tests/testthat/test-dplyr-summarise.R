@@ -459,12 +459,14 @@ test_dplyr_both(
 test_that("mutate() median(x, na.rm=TRUE) falls back (rather than erroring) as a window function", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "warn")
-  expect_warning(
-    expect_same_as_dplyr(summarise_na_df, function(d) {
-      d |> dplyr::group_by(g) |> dplyr::mutate(m = median(x, na.rm = TRUE))
-    }),
-    "fell back to CPU evaluation"
-  )
+  for (same in list(expect_same_as_dplyr, expect_same_as_dplyr_lazy)) {
+    expect_warning(
+      same(summarise_na_df, function(d) {
+        d |> dplyr::group_by(g) |> dplyr::mutate(m = median(x, na.rm = TRUE))
+      }),
+      "fell back to CPU evaluation"
+    )
+  }
 })
 
 # =============================================================================
