@@ -216,46 +216,42 @@ filter_out.tbl_gpu <- function(.data, ..., .by = NULL, .preserve = FALSE) {
               complement = TRUE, call = rlang::current_env())
 }
 
-# Internal: the engine behind filter() and filter_out(). `complement = TRUE`
-# is filter_out(): every dot's predicate is ANDed into ONE expression P and the
-# single pushed predicate is `is.na(P) | !P`.
+# The engine behind filter() and filter_out(). `complement = TRUE` is filter_out(): every
+# dot's predicate is ANDed into one expression P and the single pushed predicate is
+# `is.na(P) | !P`.
 #
-# `.preserve = TRUE`, or a `.drop = FALSE` table, on a group_by() table fixes
-# the input's group keys on the result when a group can have been lost (as
-# slice() does, see row_slice_prepare()); every other exit drops them.
-# @keywords internal
+# `.preserve = TRUE`, or a `.drop = FALSE` table, on a group_by() table fixes the input's
+# group keys on the result when a group can have been lost (as slice() does, see
+# row_slice_prepare()); every other exit drops them.
 filter_impl <- function(.data, dots, by_quo, .preserve, complement, call) {
   check_unique_input_names(.data, call)
-  # (F88: the reasons this call's dots record for a CPU fallback, call-scoped)
+  # (the reasons this call's dots record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
   if (is_rowwise_gpu(.data)) {
     return(filter_rowwise(.data, dots, by_quo, .preserve, complement, call))
   }
-  # dplyr keeps a `.drop = FALSE` table's whole group structure whatever
-  # `.preserve` says, so those tables take the same route (row_slice_prepare()
-  # computes a lazy input first, so its plan runs once; a plan over a parquet
-  # scan stays lazy, and only its group keys are computed, from the columns
-  # they need).
+  # dplyr keeps a `.drop = FALSE` table's whole group structure whatever `.preserve` says,
+  # so those tables take the same route (row_slice_prepare() computes a lazy input first,
+  # so its plan runs once; a plan over a parquet scan stays lazy, and only its group keys
+  # are computed).
   prep <- row_slice_prepare(.data, .preserve, eligible = quo_is_null_fast(by_quo), lazy_keys = TRUE)
   .data <- prep$data
   out <- filter_run(.data, dots, by_quo, .preserve, complement, call)
   row_slice_finish(out, prep)
 }
 
-# filter()/filter_out() of a rowwise table (F49): the predicates are evaluated
-# once per row, which for an elementwise predicate is the vectorised filter. The
-# native attempt is filter_run() with the rowwise vars protected (it treats the
-# table as ungrouped), after rowwise_rewrite_dots() turned the row aggregates
-# into horizontal GPU ops; anything else (`.by`, `.preserve`, a window call, a
-# constant that is not a single logical, ...) runs the whole call in dplyr.
-# @keywords internal
+# filter()/filter_out() of a rowwise table: the predicates are evaluated once per row,
+# which for an elementwise predicate is the vectorised filter. The native attempt is
+# filter_run() after rowwise_rewrite_dots() turned the row aggregates into horizontal GPU
+# ops; anything else (`.by`, `.preserve`, a window call, a constant that is not a single
+# logical, ...) runs the whole call in dplyr.
 filter_rowwise <- function(.data, dots, by_quo, .preserve, complement, call) {
   cpu <- function(reason = NULL) filter_cpu_fallback(.data, dots, by_quo, .preserve, complement, reason = reason)
   if (!quo_is_null_fast(by_quo) || !identical(.preserve, FALSE)) {
     return(cpu())
   }
-  # F77: a function of the user's with a native op's name runs in dplyr
+  # a function of the user's with a native op's name runs in dplyr
   shadowed <- shadow_screen_text(dots)
   if (!is.null(shadowed)) {
     return(cpu(shadowed))
@@ -275,7 +271,6 @@ filter_rowwise <- function(.data, dots, by_quo, .preserve, complement, call) {
 }
 
 # A `tbl_gpu` without its fixed group keys.
-# @keywords internal
 drop_fixed_keys <- function(x) {
   cls <- class(x)
   x <- unclass(x)
@@ -283,38 +278,39 @@ drop_fixed_keys <- function(x) {
   structure(x, class = cls)
 }
 
-# filter_impl()'s body. Every exit may hand back its input unchanged; the
-# caller sets or drops the fixed keys.
-# @keywords internal
+# filter_impl()'s body. Every exit may hand back its input unchanged; the caller sets or
+# drops the fixed keys.
 filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
-  # dplyr's own checks and per-group semantics are reached by running the
-  # real verb on the CPU: named inputs (a named dot is only fine when its
-  # expression is a logical literal), `.by` together with `.preserve`, and a
-  # table with no columns.
-  cpu <- function(reason) filter_cpu_fallback(.data, dots, by_quo, .preserve, complement, reason = reason)
+  # What a CPU fallback starts from: the call as the user wrote it. `inline` holds the
+  # values of the column-free dots already evaluated. (filter_dot_error() and
+  # mutate_dot_error() read `dots`, `i`, `user_dots`, `fallback_data`, `verb_groups`,
+  # `by_given` and `rowwise` from this frame.)
+  user_dots <- dots
+  fallback_data <- .data
+  inline <- NULL
+  cpu <- function(reason = fallback_failed_reason(
+    user_dots, "a predicate has a form the GPU engine does not support (or is not a logical column expression)."
+  )) {
+    filter_cpu_fallback(fallback_data, user_dots, by_quo, .preserve, complement, reason = reason, inline = inline)
+  }
+  verb <- if (complement) "filter_out" else "filter"
+
+  # A named dot is only fine when its expression is a logical literal.
   nms <- names(dots)
   if (!is.null(nms) && any(nzchar(nms)) &&
       any(nzchar(nms) & !vapply(dots, function(q) is.logical(rlang::quo_get_expr(q)), logical(1)))) {
     return(cpu("a named input that is not a logical literal is checked by dplyr."))
   }
 
-  # Phase 5, task W6: `.by=` resolution -- checked up front (before the
-  # zero-dots early return just below), matching dplyr's own behavior of
-  # raising the grouped-`.data` error even for a zero-dot filter() call
-  # (verified empirically). See resolve_by()'s own docs (R/execute.R) for
-  # the exact error text and tidyselect semantics. `verb_groups` is `by_cols`
-  # when `.by=` was supplied, `.data$groups` otherwise -- identical to
-  # mutate.tbl_gpu()'s own resolution -- and threads straight into the
-  # window-predicate planning below exactly like a `group_by()` column
-  # would; the result is always ungrouped when `.by=` was used, which falls
-  # out automatically since resolve_by() already guarantees `.data` itself
-  # is ungrouped in that case.
+  # `.by` is checked before the zero-dots return: dplyr raises its grouped-`.data` error
+  # for filter() with no dot too.
+  by_given <- !quo_is_null_fast(by_quo)
   by_cols <- resolve_by(.data, by_quo, ".by", call = call)
   # (a rowwise table's groups are its rowwise vars: nothing is computed over them)
   rowwise <- is_rowwise_gpu(.data)
-  verb_groups <- if (!quo_is_null_fast(by_quo)) by_cols else if (rowwise) character() else .subset2(.data, "groups")
+  verb_groups <- if (by_given) by_cols else if (rowwise) character() else .subset2(.data, "groups")
 
-  if (!quo_is_null_fast(by_quo) && isTRUE(.preserve)) {
+  if (by_given && isTRUE(.preserve)) {
     return(cpu("`.by` together with `.preserve = TRUE` is checked by dplyr."))
   }
   # A table with no columns has no cudf column to mask: dplyr runs the call
@@ -328,59 +324,47 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     return(cpu("a table with no columns is evaluated by dplyr."))
   }
 
-  # F77: a call whose head resolves to a function of the user's rather than the
-  # native op (a local `abs()`) is dplyr's to run, whole, before any rewrite.
-  # (A rowwise table's dots were screened by filter_rowwise(), then rewritten.)
+  # A call whose head resolves to a function of the user's rather than the native op
+  # (a local `abs()`) is dplyr's to run, whole, before any rewrite. (A rowwise table's
+  # dots were screened by filter_rowwise(), then rewritten.)
   if (!rowwise) {
     shadowed <- shadow_screen_text(dots)
     if (!is.null(shadowed)) {
-      return(filter_cpu_fallback(.data, dots, by_quo, .preserve, complement, reason = shadowed))
+      return(cpu(shadowed))
     }
   }
 
-  # F75: top_n()/top_frac() with a `wt` that parsing would evaluate more often
-  # than dplyr does runs whole in dplyr, before anything is parsed.
+  # top_n()/top_frac() with a `wt` that parsing would evaluate more often than dplyr
+  # does runs whole in dplyr, before anything is parsed.
   declined <- top_n_rank_decline(dots, .data)
   if (!is.null(declined)) {
-    return(filter_cpu_fallback(.data, dots, by_quo, .preserve, complement, reason = declined))
+    return(cpu(declined))
   }
 
-  # F75: dplyr evaluates a predicate once per group, the native path folds a
-  # column-free call once; only a pure call is the same either way, so a
-  # grouped or `.by` call with any other runs whole in dplyr.
+  # dplyr evaluates a predicate once per group, the native path folds a column-free call
+  # once; only a pure call is the same either way, so a grouped or `.by` call with any
+  # other runs whole in dplyr.
   if (length(verb_groups) > 0L) {
     impure <- impure_const_call_text(dots, current_schema(.data))
     if (!is.null(impure)) {
-      return(filter_cpu_fallback(.data, dots, by_quo, .preserve, complement, reason = impure))
+      return(cpu(impure))
     }
-    # (F83: every column-free call is pure, so a fold that warns may be given up)
+    # (every column-free call is pure, so a fold that warns may be given up)
     fallback_mark_screened()
   } else if (!rowwise) {
-    # F83: top_n()/top_frac() ungrouped: the rewrite below folds `n` and `wt`,
-    # where dev left an unlisted `wt` to dplyr. Marked only when both are pure,
-    # so an impure `n` keeps its one evaluation.
+    # (marked only when `n` and `wt` are both pure, so an impure `n` keeps its one
+    # evaluation)
     top_n_rank_mark_screened(dots, .data)
   }
 
   if (length(dots) == 0 && !complement) return(.data)
 
-  # Phase 10: across()/if_any()/if_all()/pick()/cur_*() -- see R/across.R's
-  # own module docs. Checked up front (before `.data` is touched at all),
-  # same discipline as the window-predicate path below: anything genuinely
-  # unsupported (pick()-as-data-frame, cur_group()/cur_group_rows()/
-  # cur_data()/cur_data_all()/c_across(), a nested (non-top-level)
-  # across()/if_any()/if_all(), a top-level `across()` dot at all -- real
-  # dplyr itself rejects that shape in filter(), see
-  # expand_across_dots()'s own docs) routes the WHOLE filter() call
-  # through the CPU fallback. `cur_group_id()` gets its own GPU-native
-  # substitution below instead (row-level, exactly like mutate()'s).
-  # cur_group()$key and length(cur_group_rows()) are plain expressions; the
-  # CPU fallbacks keep the dots as the user wrote them.
-  user_dots <- dots
+  # across()/if_any()/if_all()/pick()/cur_*() (R/across.R): an unsupported shape sends the
+  # whole call to dplyr, before `.data` is touched.
   dots <- colwise_rewrite_dots(dots, current_schema(.data))
-  # (dots that mention none of the names the next screens look for pass them
-  # all unchanged: dots_scan(), which also says whether one names min() or max(),
-  # #74: one all.names() walk answers both)
+  # (one all.names() walk, dots_scan(): 0 or 1 when the dots mention none of the names the
+  # next screens look for, which then pass them all unchanged; 1 when one names min() or
+  # max())
   scan <- if (length(dots) > 0L) dots_scan(dots) else 2L
   plain <- scan < 2L
   if (!plain) {
@@ -388,19 +372,16 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   }
   dots <- rewrite_top_n_rank_dots(dots, .data)
   if (!plain && dots_need_fallback(dots)) {
-    return(filter_across_fallback(.data, user_dots, by_quo, .preserve, complement))
+    return(cpu(fallback_failed_reason(user_dots, across_fallback_default)))
   }
 
   # Substitution runs before expansion here so the if_any()/if_all() piece
   # check can type cur_group_id() pieces; the helper column is excluded from
   # `.cols`'s selectable set alongside the group columns.
-  fallback_data <- .data
-  fallback_dots <- user_dots
   cgid <- if (plain) {
     list(data = .data, dots = dots, used = FALSE)
   } else {
-    substitute_cur_group_id(.data, dots, verb_groups, by = !quo_is_null_fast(by_quo),
-                            rowwise = rowwise)
+    substitute_cur_group_id(.data, dots, verb_groups, by = by_given, rowwise = rowwise)
   }
   .data <- cgid$data
   dots <- if (plain) {
@@ -408,78 +389,50 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   } else {
     expand_across_dots(cgid$dots, current_schema(.data), c(verb_groups, cgid$helper_name), "filter")
   }
-  # An unsupported `.fns` shape: dplyr runs the call on the table and dots as
-  # the user wrote them (no cur_group_id() helper column)
   if (isTRUE(attr(dots, "needs_fallback"))) {
-    return(filter_across_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement))
+    return(cpu(fallback_failed_reason(user_dots, across_fallback_default)))
   }
-  # (#74) a min()/max(na.rm = TRUE) predicate goes to dplyr after the parse (the
-  # window plan below), and the parse folds the column-free calls of every dot
-  # (a grouped call was screened above): narm_screen()
+  # A min()/max(na.rm = TRUE) predicate goes to dplyr after the parse (the window plan
+  # below), and the parse folds the column-free calls of every dot (a grouped call was
+  # screened above): narm_screen()
   if (length(verb_groups) == 0L && !rowwise) {
     impure <- narm_screen(dots, current_schema(.data),
                           mentions = if (plain) scan == 1L else minmax_dots_mention(dots))
     if (!is.null(impure)) {
-      return(filter_cpu_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                 reason = impure))
+      return(cpu(impure))
     }
   }
 
-  # Schema is stable across this whole call for every PLAIN dot: filter()
-  # never adds/removes real columns. The one exception is Phase 5's
-  # window-predicate handling directly below: when at least one dot's IR
-  # contains a window-function call, the schema is temporarily extended
-  # with `..win*..`/`..winarg*..` temp columns for the remainder of this
-  # call; a trailing ast_select drops them again before returning, so the
-  # table's real, user-visible schema is unaffected either way. Phase 10's
-  # cur_group_id() helper column (if `cgid$used`) is dropped the SAME way:
-  # `real_orig_names` (captured before that helper was ever added) is used
-  # for the trailing select instead of `orig_names` whenever either
-  # mechanism added a temp column.
+  # Temp columns (the cur_group_id() helper, those of window calls and of a logical vector)
+  # extend the schema for the rest of the call; the trailing select drops them.
   schema <- current_schema(.data)
-  orig_names <- schema$names
-  real_orig_names <- if (isTRUE(cgid$used)) set_diff(orig_names, cgid$helper_name) else orig_names
+  real_orig_names <- if (isTRUE(cgid$used)) set_diff(schema$names, cgid$helper_name) else schema$names
 
-  # First pass: parse every dot up front (no push_op()/GPU work yet) so we
-  # know, before touching `.data` at all, whether any dot needs the window
-  # path below. Doing this classification BEFORE the per-dot loop's
-  # ir_is_const() check (further down) matters, not just for staging: a
-  # bare window call like `n()` has zero column ARGUMENTS of its own
-  # (ir_cols() only walks `$args`), so `ir_is_const(ir_parse_quo(quo(n() >
-  # 2)))` would itself read TRUE -- without routing window calls through
-  # this dedicated path first, `filter(n() > 2)` fell into the
-  # constant-expression branch instead (evaluating `n() > 2` with no
-  # table in scope, which either errors or silently misbehaves) rather than
-  # being planned as a real window predicate. This was the crash this task
-  # fixes (see the regression test): checking ir_has_window() here, before
-  # any const-folding logic ever runs, routes it correctly instead.
+  # Parse every dot before any GPU work. Window calls are found here, before any
+  # ir_is_const() test: `n() > 2` reads no column, so it would pass for a constant.
+  # `origin` is the user's dot of each parsed dot, `causes` what an unparsed one recorded.
   parsed <- vector("list", length(dots))
   inline_consts <- list()
   window_idx <- integer()
-  # (F88: the user's dot each parsed dot comes from, and the cause each
-  # unparsed one recorded, claimed below for the dot that falls back)
   origin <- attr(dots, "provenance")$origin %||% seq_along(dots)
   causes <- NULL
 
-  # F82: a dot that reads no column is evaluated here, once, at its position
-  # (dplyr's order), and not parsed (the parser would fold it a second time).
-  # The value or the error is recorded for the checks below, and for the
-  # dplyr fallbacks, which get the value inlined (`inline`). After an error
-  # nothing more is evaluated: dplyr stops there.
+  # A dot that reads no column is evaluated here, once, at its position (dplyr's order),
+  # and not parsed (the parser would fold it a second time). The value or the error is
+  # recorded for the checks below, and for the dplyr fallbacks, which get the value inlined
+  # (`inline`). After an error nothing more is evaluated: dplyr stops there.
   standalone <- vector("list", length(dots))
-  evaluated_free <- !rowwise
   errored <- NA_integer_
   for (i in seq_along(dots)) {
-    if (evaluated_free && filter_dot_is_column_free(dots[[i]], schema)) {
+    if (!rowwise && filter_dot_is_column_free(dots[[i]], schema)) {
       res <- filter_free_eval(dots[[i]])
       standalone[i] <- list(res)
       if (!is.null(res$error)) {
-        # A free name bound nowhere may be a typo: the parser raises dev's
-        # "object not found" for it at once, with no table copied to the host.
-        # Decided only now, after the evaluation: a name the dot binds while it
-        # runs (`{ v <- f(); v }`) or never reaches (`TRUE || nope`) is no typo.
-        # A parse that raises nothing (a fold swallowed the error) or rejects
-        # `&&`/`||` leaves the error to dplyr, as below.
+        # A free name bound nowhere may be a typo: the parser raises "object not found" for
+        # it at once, with no table copied to the host. Decided only after the evaluation: a
+        # name the dot binds while it runs (`{ v <- f(); v }`) or never reaches
+        # (`TRUE || nope`) is no typo. A parse that raises nothing (a fold swallowed the
+        # error) or rejects `&&`/`||` leaves the error to dplyr, as below.
         if (expr_has_unbound_symbol(rlang::quo_get_expr(dots[[i]]), rlang::quo_get_env(dots[[i]]), schema)) {
           tryCatch(parse_filter_ir(dots[[i]], schema), cuplyr_error_short_circuit = function(e) NULL)
           fallback_cause_take()
@@ -502,13 +455,7 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
         causes[[as.character(i)]] <- cause
       }
     }
-    # `parsed[i] <- list(ir)`, NOT `parsed[[i]] <- ir`: the latter, when
-    # `ir` is NULL (an opaque expression the IR doesn't understand -- a
-    # perfectly ordinary, common case, see the opaque-dot branch below),
-    # *deletes* that list element instead of storing NULL in it (R's
-    # `x[[i]] <- NULL` list-element-removal special case), silently
-    # shrinking `parsed` below `length(dots)` and desyncing every
-    # subsequent index -- caught by the crash-regression/opaque-dot tests.
+    # (`parsed[[i]] <- NULL` would delete the element)
     parsed[i] <- list(ir)
     if (!is.null(ir) && ir_has_window(ir)) {
       window_idx <- c(window_idx, i)
@@ -516,8 +463,8 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   }
 
   # (grouped, `.by` and rowwise calls keep their dots as written)
-  inline <- if (length(verb_groups) == 0L && !rowwise && length(inline_consts) > 0L) {
-    list(consts = inline_consts, provenance = attr(dots, "provenance"))
+  if (length(verb_groups) == 0L && !rowwise && length(inline_consts) > 0L) {
+    inline <- list(consts = inline_consts, provenance = attr(dots, "provenance"))
   }
 
   # A window call sees one row on a rowwise table: dplyr's result, not ours.
@@ -525,86 +472,52 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     rowwise_bail("a window call in a rowwise filter()")
   }
 
-  # Phase 11, task L1: universal expression-level CPU fallback. A dot that
-  # `ir_parse_quo()` couldn't parse at all (`ir` is NULL -- as opposed to a
-  # genuine thrown error, which already propagated out of the loop above)
-  # AND that references a real schema column somewhere in its raw
-  # expression tree (`dot_references_schema_col()`) can NEVER be evaluated
-  # outside the data mask (the standalone evaluation below) -- that column symbol
-  # either errors "object not found" or, worse, silently resolves to an
-  # unrelated same-named object in the calling environment, giving a wrong
-  # (not just missing) result. Route the WHOLE filter() call to the CPU
-  # fallback instead, exactly like filter_window_fallback() already does
-  # for an unlowerable window plan -- and before ANY push_op() has touched
-  # `.data` (this check runs directly after the parse loop, ahead of the
-  # window-handling block below), so "never half-lower" holds even for a
-  # dot mixing a window call with an unknown function (e.g. `mean(x) > 0 &
-  # toupper(y) == "A"` fails to parse as ONE unit, so it's never even added
-  # to `window_idx` above -- it's caught here instead). A dot that's NULL
-  # but references no schema column (a genuine constant/environment-vector
-  # shape, e.g. `rep(TRUE, n)`) is untouched -- it is evaluated in R below,
-  # and a vector of that kind is applied as one mask (mask_idx).
-  # (every dot is judged, as a vapply() over them did, before any is acted on)
-  needs_expr_fallback <- FALSE
-  # (a column-free dot that errored ends the loop above: the dots after it were
-  # never parsed, and dplyr stops there)
+  # The first dot that must go to dplyr sends the whole call there, before anything is
+  # pushed. An unparsed dot that names a column can't be evaluated outside the data mask:
+  # the name would error, or resolve to an unrelated object of the caller. (A dot that
+  # errored ended the loop above: the ones after it were never parsed.)
   for (i in seq_len(if (is.na(errored)) length(dots) else errored)) {
     why <- if (identical(i, errored)) {
       list(filter_free_reason(standalone[[i]]))
-    } else if (is.null(parsed[[i]]) && dot_references_schema_col(dots[[i]], orig_names)) {
+    } else if (is.null(parsed[[i]]) && any(all.vars(rlang::quo_get_expr(dots[[i]])) %in% schema$names)) {
       list(causes[[as.character(i)]])
     } else if (!is.null(parsed[[i]]) && ir_factor_rule(parsed[[i]], schema) != "none") {
       list("a factor in this predicate needs its labels, which dplyr compares (the GPU holds codes).")
     } else if (filter_ir_not_logical(parsed[[i]], schema, i %in% window_idx)) {
       list("this predicate is not a logical column expression; dplyr checks it.")
     }
-    if (!is.null(why) && !needs_expr_fallback) {
-      # (the first dot that falls back is the one the notice names)
+    if (!is.null(why)) {
       fallback_dot_failed(origin[[i]], why[[1L]])
-      needs_expr_fallback <- TRUE
+      return(cpu())
     }
   }
 
-  if (needs_expr_fallback) {
-    return(filter_expr_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                inline = inline))
-  }
-
-  # A dot with no column reference whose IR is NULL (opaque) or constant is
-  # evaluated standalone in R (below) -- no data mask. If that errors, dplyr
-  # may still succeed (the call can use pick()/n()/cur_*() inside a user
-  # function, valid only in the mask), so hand the WHOLE call to dplyr,
-  # decided here before any predicate is pushed. Each such dot is evaluated
-  # exactly once: the value is cached for the loop below. (The dots that read
-  # no column were evaluated by the parse loop; only the rest are evaluated
-  # here: a bare literal, a dot of a rowwise call, or one naming a mask-only
-  # function. A call expr_reaches_mask() recognizes is dplyr's, unevaluated; an
-  # alias or a user function making that call is not recognized and runs here.)
-  # (a plain logical vector reaching the mask is combined below, see mask_idx)
+  # The remaining dots without a column (a bare literal, a dot of a rowwise call, one naming
+  # a mask-only function) are evaluated once, in R, outside the data mask, before any
+  # predicate is pushed. If that errors, dplyr may still succeed (the call can use
+  # pick()/n()/cur_*() inside a user function), so it gets the whole call.
+  # (`mask_idx`: the plain logical vectors, combined below)
   mask_idx <- integer()
   for (i in if (length(window_idx) > 0L) set_diff(seq_along(dots), window_idx) else seq_along(dots)) {
     res <- standalone[[i]]
     if (!is.null(res) || is.null(parsed[[i]]) || ir_is_const(parsed[[i]])) {
       if (is.null(res)) {
-        # A dot that reaches the data mask by name (`exists("x")`, `get("ok")`)
-        # has no value outside it: dplyr evaluates the call, as mutate() does.
+        # A dot that reaches the data mask by name (`exists("x")`, `get("ok")`) has no value
+        # outside it. (An alias, or a user function making that call, is not recognized and
+        # runs here.)
         if (expr_reaches_mask(rlang::quo_get_expr(dots[[i]]), schema)) {
           fallback_dot_failed(origin[[i]], mask_reaching_reason)
-          return(filter_expr_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                      inline = inline))
+          return(cpu())
         }
         res <- filter_free_eval(dots[[i]])
       }
       if (!is.null(res$error)) {
         fallback_dot_failed(origin[[i]], filter_free_reason(res))
-        return(filter_expr_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                    inline = inline))
+        return(cpu())
       }
-      # Only a plain logical scalar is a constant predicate. A matrix/array
-      # (dplyr's own error or deprecation warning), a vector on a grouped
-      # table (recycled per group), a non-logical constant (dplyr's "must be a
-      # logical vector" error), and anything at all under filter_out() are
-      # dplyr's to evaluate.
+      # Only a plain logical scalar is a constant predicate. A matrix/array (dplyr's own
+      # error or deprecation warning), a vector on a grouped table (recycled per group), a
+      # non-logical constant (dplyr's error), and any vector under filter_out() are dplyr's.
       value <- res$value
       scalar_lgl <- is.logical(value) && length(value) == 1L && is.null(dim(value))
       if (!is.null(dim(value)) || (length(verb_groups) > 0L && length(value) != 1L) ||
@@ -613,8 +526,7 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
           "a constant predicate that is not a plain logical scalar (a matrix, a per-group vector, ",
           "a non-logical value, or any under filter_out()) is evaluated by dplyr."
         ))
-        return(filter_expr_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                    inline = inline))
+        return(cpu())
       }
       standalone[i] <- list(res)
       if (!scalar_lgl) {
@@ -623,11 +535,10 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     }
   }
 
-  # F79: dplyr evaluates every dot of one call against the same input rows and
-  # checks each vector's size against them. A logical vector constant (the only
-  # value left here with a size other than 1) is sized against the input now,
-  # and all of them are combined with `&` into one mask: applying them where
-  # they stand would size a later vector against the rows an earlier dot left.
+  # dplyr evaluates every dot of one call against the same input rows and checks each
+  # vector's size against them. The logical vectors are therefore sized against the input
+  # now and combined with `&` into one mask: applied where they stand, a later vector would
+  # be sized against the rows an earlier dot left.
   mask_keep <- NULL
   mask_name <- NULL
   mask_ran_plan <- FALSE
@@ -635,14 +546,13 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     if (rowwise) {
       rowwise_bail("a logical vector in a rowwise filter()")
     }
-    # (the row count of a lazy table with pending steps needs them run: a plan
-    # break, notified for the user's own steps. The table stays lazy, and the
-    # dplyr fallbacks start from the computed table)
+    # (the row count of a lazy table with pending steps needs them run: a plan break,
+    # notified for the user's own steps. The table stays lazy, and the dplyr fallbacks
+    # start from the computed table)
     if (identical(.subset2(.data, "exec_mode"), "lazy") && has_pending_ops(.data)) {
       if (has_pending_ops(fallback_data)) {
         cuplyr_plan_break_notify(
-          if (complement) "filter_out" else "filter",
-          "the row count is needed to size a logical vector", data = fallback_data
+          verb, "the row count is needed to size a logical vector", data = fallback_data
         )
       }
       .data <- compute(.data)
@@ -653,14 +563,11 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     for (i in mask_idx) {
       if (!length(standalone[[i]]$value) %in% c(1L, n_in)) {
         fallback_dot_failed(origin[[i]], "a logical vector whose size is not that of the table is checked by dplyr.")
-        return(filter_expr_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                    inline = inline))
+        return(cpu())
       }
     }
-    # No window dot and nothing else but constants (on a table with no columns:
-    # a call with a vector and no window or cur_group_id() dot): all the dots
-    # are one mask. Otherwise the native dots see the same rows through a temp
-    # column holding it, below.
+    # With nothing but constants all the dots are one mask. Otherwise the native dots see
+    # the same rows through a temp column holding it, below.
     mask_only <- length(window_idx) == 0L &&
       all(vapply(set_diff(seq_along(dots), mask_idx), function(i) {
         is.null(parsed[[i]]) || ir_is_const(parsed[[i]])
@@ -678,116 +585,85 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     }
   }
 
-  # Phase 5, task W5: at least one dot's predicate contains a window call
-  # (mean(x), n(), row_number(), cumsum(x), lag(x), ...). dplyr's multi-dot
-  # semantics (verified empirically -- see this file's roxygen "Multi-dot
-  # semantics" section): every dot's predicate is evaluated against the
-  # SAME, ORIGINAL (pre-filter()) data, then ANDed together -- never
-  # sequential/progressive narrowing, where a later dot's window aggregate
-  # would "see" an earlier dot's already-filtered rows. We reproduce this by
-  # planning and materializing EVERY window dot's temp columns up front,
-  # against `.data` exactly as it stood at function entry -- before any
-  # predicate (plain or window-derived) has removed a single row -- and
-  # only afterward building/pushing ONE combined ast_filter node folding in
-  # every dot's (possibly rewritten) predicate, in original dot order.
+  # Window calls. dplyr evaluates every dot against the call's input rows, then ANDs them:
+  # a later dot's aggregate never sees the rows an earlier dot dropped. So the temp columns
+  # of every window dot are computed first, on `.data` as it came in, and one ast_filter
+  # with all the (rewritten) predicates follows. The whole plan is checked before anything
+  # is pushed.
   # (set when a lazy call runs at the verb, see the integer-sum rule below)
   back_to_lazy <- FALSE
-  mm <- NULL  # (F124: the window min()/max() state of the call)
+  mm <- NULL  # (the window min()/max() state of the call, R/minmax-warn.R)
   if (length(window_idx) > 0) {
     window_exprs <- stats::setNames(
       parsed[window_idx],
       paste0("..filterwin", seq_along(window_idx), "..")
     )
+    no_plan <- "a window predicate has no GPU plan (its stages cannot be lowered, or it is not logical)."
 
     plan <- filter_plan_window(window_exprs, schema, verb_groups)
-
     if (is.null(plan)) {
-      # The plan failed outright, or produced a window spec gpu_window()
-      # can't lower (window_spec_lowerable(), R/lower.R -- unreachable for
-      # any window kind currently in the registry, kept here defensively
-      # for a future kind). "Never half-lower" (design doc section 1.3):
-      # nothing has been pushed onto `.data` yet at this point, so falling
-      # back to CPU evaluation of the WHOLE call, from the pristine
-      # original table and dots, is safe.
-      return(filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                    inline = inline))
+      return(cpu(no_plan))
+    }
+    specs <- unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE)
+
+    # a min()/max() with na.rm = TRUE warns for a group with no value left, naming the
+    # predicate: dplyr's call, a filter can't say it
+    if (any(vapply(specs, narm_minmax_spec, logical(1)))) {
+      return(cpu("a min()/max() with na.rm = TRUE in a filter() predicate."))
     }
 
-    # (#74) a min()/max() with na.rm = TRUE warns for a group with no value left,
-    # naming the predicate: dplyr's call, until a filter can say it
-    if (any(vapply(unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE), narm_minmax_spec,
-                   logical(1)))) {
-      return(filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                    inline = inline,
-                                    reason = "a min()/max() with na.rm = TRUE in a filter() predicate."))
-    }
-
-    # A non-logical predicate must raise dplyr's own "`..1` must be a logical
-    # vector" error (filter_out()'s cudf NOT would even accept numerics).
-    # Judge each window dot by its rewritten predicate's type, before any
-    # stage is pushed, and let dplyr raise its error on the CPU.
+    # A non-logical predicate must raise dplyr's own "`..1` must be a logical vector" error
+    # (filter_out()'s cudf NOT would even accept numerics): each window dot is judged by its
+    # rewritten predicate's type.
     if (any(vapply(plan$post, filter_ir_not_logical, logical(1),
-                                 schema = plan$schema, is_window = FALSE))) {
-      return(filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                    inline = inline))
+                   schema = plan$schema, is_window = FALSE))) {
+      return(cpu(no_plan))
     }
 
-    # F42: an integer window sum() is INT32, so arithmetic on it is checked as
-    # in dplyr. dplyr makes only the overflowing groups' sums doubles; the
-    # other groups' sums stay integers and arithmetic on them still overflows
-    # to NA. An eager call therefore reruns on the CPU when any sum overflows
-    # (exact, and overflow is rare).
+    # An integer window sum() is INT32, so arithmetic on it is checked as in dplyr. dplyr
+    # makes only the overflowing groups' sums doubles; arithmetic on the other groups' sums
+    # still overflows to NA. An eager call therefore reruns on the CPU when any sum
+    # overflows (exact, and overflow is rare).
     eager <- identical(.subset2(.data, "exec_mode"), "eager")
-    # F80: a lazy plan can't do that (its schema is fixed before the data is
-    # seen), so a lazy call with an INT32 sum runs at the verb as an eager one:
-    # the pending steps run now (a plan break, notified for the user's own
-    # steps, not the cur_group_id() helper), the rest of this call runs eagerly
-    # on the parsed plan (nothing is parsed or evaluated twice), and the result
-    # goes back to lazy with nothing pending, as mutate_window()'s does. The
-    # CPU rerun starts from the computed table, without the helper column. A
-    # window filter is an optimizer barrier, so no pruning is lost. (A BOOL8
-    # sum stays in the plan: it overflows only past 2^31 TRUE rows in a group,
-    # and then comes back FLOAT64 or, nested, raises
-    # `cuplyr_error_sum_overflow`; see filter_plan_window().)
-    if (!eager && any(vapply(unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE),
-                             window_spec_int_sum, logical(1)))) {
-      .data <- plan_run_now(.data, if (complement) "filter_out" else "filter",
-                            "an integer sum() (result type depends on the data)",
+    # A lazy plan can't do that (its schema is fixed before the data is seen), so a lazy call
+    # with an INT32 sum runs at the verb as an eager one: the pending steps run now (a plan
+    # break, notified for the user's own steps), the rest runs eagerly on the parsed plan
+    # (nothing is evaluated twice), and the result goes back to lazy, as mutate_window()'s
+    # does. A window filter is an optimizer barrier, so no pruning is lost. (A BOOL8 sum
+    # stays in the plan, see filter_plan_window().)
+    if (!eager && any(vapply(specs, window_spec_int_sum, logical(1)))) {
+      .data <- plan_run_now(.data, verb, "an integer sum() (result type depends on the data)",
                             notice_data = if (mask_ran_plan) .data else fallback_data)
       fallback_data <- if (isTRUE(cgid$used)) plan_now_columns(.data, real_orig_names) else .data
       eager <- TRUE
       back_to_lazy <- TRUE
     }
-    # F124: the empty groups of a call with window min()/max() (their warning
-    # is dplyr's; the predicate is the same whatever the type). A lazy table's
-    # plan carries the warning for an empty input; when the grouping keeps empty
-    # groups that pending steps may leave, the steps run now (the computed
-    # table is used from here on, nothing runs twice) and the result goes
-    # back to lazy; over a parquet scan a pruned query finds them instead.
+    # The empty groups of a call with window min()/max() (only their warning is needed: the
+    # predicate is the same whatever the type). A lazy table's plan carries the warning for
+    # an empty input; when the grouping keeps empty groups that pending steps may leave, the
+    # steps run now and the result goes back to lazy.
     # Nothing is built when no group can be empty (minmax_win_open() gives NULL).
     if (minmax_dots_mention(dots)) {
       # (the frame of filter.tbl_gpu(), the caller of filter_impl(), for the
       # call head of the warning)
       verb_frame <- sys.parent(2L)
-      mm <- minmax_win_open(.data, !quo_is_null_fast(by_quo),
-                            if (complement) "filter_out" else "filter", verb_frame,
-                            user_dots, dots, origin, typed = FALSE)
+      mm <- minmax_win_open(.data, by_given, verb, verb_frame, user_dots, dots, origin, typed = FALSE)
       for (i in window_idx) {
-        minmax_record_dot(mm, i, parsed[[i]], schema)
+        minmax_dot_root(mm, i, parsed[[i]], schema)
       }
       if (minmax_win_needs_run(mm)) {
         if (isTRUE(mm$scan)) {
           # (a plan over a parquet scan is never run whole: the empty groups come
           # from a pruned query over the pending plan)
-          minmax_scan_resolve(mm, .data, !quo_is_null_fast(by_quo))
+          minmax_scan_resolve(mm, .data, by_given)
         } else {
-          .data <- plan_run_now(.data, if (complement) "filter_out" else "filter",
+          .data <- plan_run_now(.data, verb,
                                 "a min()/max() over groups that may be empty (their warning names them)",
                                 notice_data = if (mask_ran_plan) .data else fallback_data)
           fallback_data <- if (isTRUE(cgid$used)) plan_now_columns(.data, real_orig_names) else .data
           eager <- TRUE
           back_to_lazy <- TRUE
-          minmax_win_set_setup(mm, minmax_window_setup(.data, !quo_is_null_fast(by_quo)))
+          minmax_win_set_setup(mm, minmax_window_setup(.data, by_given))
         }
       }
     }
@@ -808,8 +684,7 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
       staged <- retry_on_sum_overflow(function() list(data = push_stages(.data)),
                                       function() NULL)
       if (is.null(staged)) {
-        res <- filter_window_fallback(fallback_data, fallback_dots, by_quo, .preserve, complement,
-                                      inline = inline, reason = "an integer sum() overflowed in a window predicate; dplyr widens only the overflowing groups.")
+        res <- cpu("an integer sum() overflowed in a window predicate; dplyr widens only the overflowing groups.")
         return(if (back_to_lazy) plan_back_to_lazy(res) else res)
       }
       .data <- staged$data
@@ -823,12 +698,10 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     schema <- plan$schema
   }
 
-  # F79, mixed call: R evaluated a vector here too, so the notice is the
-  # mask-only route's, and it comes after the window block because a window
-  # plan that falls back to dplyr has its own. The combined mask rides along as
-  # one temp column, so that the one ast_filter below evaluates every native
-  # predicate on the same rows (a dropped row still raises its integer
-  # overflow). All TRUE: nothing to do.
+  # A vector beside native predicates: the combined mask rides along as one temp column, so
+  # that the one ast_filter below evaluates every native predicate on the same rows (a
+  # dropped row still raises its integer overflow). All TRUE: nothing to do. (The notice is
+  # the mask-only route's; a window plan that falls back to dplyr above has its own.)
   if (!is.null(mask_keep)) {
     filter_mask_notify(dots[[mask_idx[[1L]]]], n_in)
   }
@@ -842,9 +715,8 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
 
   predicates <- list()
 
-  # filter_out(): only IR predicates are collected; they are ANDed into one P
-  # and complemented once, after the loop. A constant FALSE/NA dot makes P
-  # FALSE or NA, so every row is kept.
+  # filter_out(): the predicates are ANDed into one P and complemented once, after the
+  # loop. A constant FALSE/NA dot makes P FALSE or NA, so every row is kept.
   comp_irs <- list()
   keep_all <- FALSE
 
@@ -869,35 +741,12 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     }
 
     if (ir_is_const(ir)) {
-      # A constant expression (ir_cols() empty -- no column reference
-      # anywhere in the subtree, e.g. TRUE, FALSE, `1 > 2`, `rep(TRUE, n)`):
-      # section 3's design decision is that these never reach the IR/GPU
-      # expression path. `compute_column()`/`gpu_filter_expr()` need a real
-      # per-row column to broadcast an n-row mask against; a schema-less
-      # constant subtree gives them nothing to anchor that broadcast to.
-      # Evaluate in R instead (on the original quosure, not the already-
-      # constant-folded IR) and route to the same no-op / impossible-
-      # predicate paths the pre-IR parser used (a vector is one combined mask, above).
-      value <- standalone[[i]]$value
-
-      if (is.logical(value) && length(value) == 1 && isTRUE(value)) {
-        next  # TRUE: genuine no-op, contributes nothing (D4/S4 semantics)
-      }
-
-      if (is.logical(value) && length(value) == 1) {
-        # FALSE or NA: an impossible predicate. This is accumulated as a
-        # normal predicate (preserving laziness exactly like any other
-        # predicate, replacing the deleted "col != col" synthesis) rather
-        # than executed eagerly: a bare FALSE literal never reaches
-        # compute_column()'s AST-build path -- gpu_filter_expr()'s
-        # materialize() has a dedicated `lit` branch that broadcasts a
-        # literal scalar directly across the table's real row count, no
-        # AST tree involved.
+      # A constant is a logical scalar by now. TRUE adds nothing; FALSE or NA is the
+      # predicate FALSE, so a lazy table stays lazy.
+      if (!isTRUE(standalone[[i]]$value)) {
         predicates <- c(predicates, list(make_predicate(ir_lit_from_r(FALSE), schema)))
-        next
       }
-
-      stop("internal error: a constant filter() predicate that is not a logical scalar", call. = FALSE)
+      next
     }
 
     predicates <- c(predicates, list(make_predicate(ir, schema)))
@@ -923,10 +772,7 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   }
 
   if (length(window_idx) > 0 || isTRUE(cgid$used) || !is.null(mask_name)) {
-    # Drop every `..win*../..winarg*..` temp column introduced by the
-    # window-planning block above, and/or Phase 10's `..cur_group_id..`
-    # helper column (if used), restoring the table's real, user-visible
-    # schema (section 1.3's "trailing select" step).
+    # Drop every temp column.
     .data <- push_op(.data, ast_select(input_node(.data), real_orig_names))
   }
 
@@ -934,48 +780,18 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   if (back_to_lazy) plan_back_to_lazy(.data) else .data
 }
 
-# Internal: plan + validate the window stages for filter()'s window-bearing
-# dots (Phase 5, task W5).
+# Plan the window stages of filter()'s window-bearing dots, `exprs`, a named list of their
+# IRs: plan_window_stages()'s result, or NULL when planning fails or a spec can't be
+# lowered (a caller must not push half a plan). The dots are planned as one batch, so equal
+# calls share a temp column; the names are internal (no dot reads another's).
 #
-# A thin wrapper around plan_window_stages() (R/window.R) -- the exact same
-# planning machinery mutate_window()/plan_mutate_window_batches() (R/
-# mutate.R) drives -- that additionally validates every produced spec is
-# lowerable (window_spec_lowerable(), R/lower.R), mirroring mutate_window()'s
-# own two-pass "plan then validate, only emit if everything checks out"
-# shape: `filter.tbl_gpu()` must never push a single AST node before it
-# knows the WHOLE plan can be lowered (never half-lower).
-#
-# Unlike mutate()'s multi-dot chunking (window_batches()'s "does a later
-# dot's window-call argument reference an earlier dot's OWN output column"
-# rule), filter() dots never define a named output column for another dot
-# to reference -- each dot is an independent boolean predicate -- so every
-# window-bearing dot here is always planned jointly, in one batch (sharing
-# CSE across dots, e.g. two dots both calling `mean(x)` still produce a
-# single temp column). `exprs`' names are purely internal bookkeeping
-# plan_window_stages() requires (never surfaced as a real column, since the
-# trailing ast_select in filter.tbl_gpu() always restores the pre-window
-# column set) -- they exist only so plan_window_stages()'s own chunking
-# logic has something to compare against, which never actually splits
-# anything here for exactly the reason above.
-#
-# @param exprs A *named* list of per-dot window-bearing IR nodes (only the
-#   dots identified by `window_idx` in filter.tbl_gpu(), not every dot)
-# @param schema `.data`'s schema before this filter() call
-# @param group_cols Character vector, the effective group columns to window
-#   over -- `verb_groups` from filter.tbl_gpu() (Phase 5 task W6): `by_cols`
-#   when `.by=` was supplied, `.data$groups` otherwise
-# @return `plan_window_stages()`'s result list, or `NULL` if planning
-#   errored or produced an unlowerable spec
-# @keywords internal
+# sums = "lenient": an integer window sum() is INT32 (checked integer arithmetic on it, as
+# in dplyr; the caller handles an overflow). Only a lazy BOOL8 sum stays in a lazy plan
+# (it overflows only past 2^31 TRUE rows in a group): its window node is pushed with
+# on_sum_overflow = "double", so a top-level sum becomes a double only when it overflows.
+# A sum nested in another window call can't change type mid-plan: it raises
+# `cuplyr_error_sum_overflow` instead.
 filter_plan_window <- function(exprs, schema, group_cols) {
-  # sums = "lenient": an integer window sum() is INT32 (checked integer
-  # arithmetic on it, as in dplyr). An eager call reruns on the CPU on any
-  # overflow, and a lazy call with an INT32 sum runs as an eager one (see the
-  # caller). Only a lazy BOOL8 sum stays in the plan: its window node is pushed
-  # with on_sum_overflow = "double", so a top-level sum becomes a double only
-  # when it overflows (F42); the temp columns never reach the output schema. A
-  # sum nested in another window call can't change type mid-plan: its spec
-  # raises on overflow instead.
   plan <- tryCatch(plan_window_stages(exprs, schema, group_cols, sums = "lenient"),
                    error = function(e) NULL)
   if (is.null(plan)) {
@@ -990,17 +806,15 @@ filter_plan_window <- function(exprs, schema, group_cols) {
   plan
 }
 
-# Internal: run the real dplyr::filter() (or dplyr::filter_out() when
-# `complement`) on the CPU with the user's ORIGINAL dots, `.by` and
-# `.preserve`. The shared body of every filter fallback below.
-# @keywords internal
-filter_cpu_fallback <- function(.data, dots, by_quo, .preserve = FALSE, complement = FALSE, detail = NULL,
-                                reason = detail, inline = NULL) {
+# The whole filter()/filter_out() call in dplyr on the CPU, with the user's dots, `.by` and
+# `.preserve`. `inline`: filter_run()'s recorded values of column-free dots.
+filter_cpu_fallback <- function(.data, dots, by_quo, .preserve = FALSE, complement = FALSE,
+                                reason = NULL, inline = NULL) {
   verb <- if (complement) "filter_out" else "filter"
   fn <- if (complement) dplyr::filter_out else dplyr::filter
   gpu_fallback(verb, .data, function(tbl) {
-    # Inlined here, where the row count is known
-    dots <- filter_inline_evaluated(dots, inline, nrow(tbl))
+    # (inlined here, where the row count is known)
+    dots <- inline_evaluated_dots(dots, inline$consts, inline$provenance, nrow(tbl), filter = TRUE)
     # Evaluated below the global environment: dplyr attributes a deprecation
     # (a one-column matrix) to the env of its caller, and an internal frame
     # would make lifecycle treat it as indirect use and warn only once.
@@ -1018,83 +832,12 @@ filter_cpu_fallback <- function(.data, dots, by_quo, .preserve = FALSE, compleme
   }, reason = reason)
 }
 
-# Internal: whole-call CPU fallback for a window-bearing filter() call whose
-# plan isn't (yet) fully lowerable (Phase 5, task W5).
-#
-# Mirrors mutate_window_fallback() (R/mutate.R): as of Phase 5 task W4,
-# every window kind has C++ support (window_spec_lowerable()), so this is
-# only reachable for a genuinely new, not-yet-implemented window kind added
-# by some FUTURE phase -- there is currently no dplyr syntax that reaches
-# it. Unlike the standalone evaluation of a column-free dot (with NO data
-# mask, which can never work for a window call referencing real table
-# columns), this re-runs the real dplyr::filter() call, with every original
-# dot, on the CPU via gpu_fallback() -- the only correct way to evaluate a
-# window/aggregate predicate that cuplyr can't lower natively.
-#
-# @param .data The ORIGINAL tbl_gpu (BEFORE this filter() call -- nothing
-#   has been pushed onto it yet, see the "never half-lower" comment at the
-#   call site)
-# @param dots The original (already rlang::enquos()'d) dots, every one of
-#   them (not just the window-bearing ones), so the re-run dplyr::filter()
-#   call reproduces the exact original semantics
-# @param by_quo The `.by=` quosure, as captured by filter.tbl_gpu()
-#   (Phase 5 task W6) -- re-injected so the CPU re-run honors on-the-fly
-#   grouping too, exactly as the real call would have
-# @return A new tbl_gpu (via gpu_fallback(), which also emits the
-#   cuplyr_fallback_notify() notification)
-# @keywords internal
-filter_window_fallback <- function(.data, dots, by_quo, .preserve = FALSE, complement = FALSE,
-                                   reason = "a window predicate has no GPU plan (its stages cannot be lowered, or it is not logical).",
-                                   inline = NULL) {
-  filter_cpu_fallback(.data, dots, by_quo, .preserve, complement, reason = reason, inline = inline)
-}
-
-# Internal: whole-call CPU fallback for a filter() call whose dots contain
-# a deferred across()-family shape (Phase 10; dots_need_fallback(),
-# R/across.R). Mirrors filter_window_fallback() exactly (re-runs the real
-# dplyr::filter() call with the ORIGINAL dots, before any Phase 10
-# substitution/expansion).
-# @keywords internal
-filter_across_fallback <- function(.data, dots, by_quo, .preserve = FALSE, complement = FALSE) {
-  filter_cpu_fallback(.data, dots, by_quo, .preserve, complement,
-                      reason = fallback_failed_reason(dots, across_fallback_default))
-}
-
-# Internal: whole-call CPU fallback for a filter() call with at least one dot
-# whose shape the expression IR doesn't recognize at all, AND that
-# references a real schema column (Phase 11, task L1 -- the "universal
-# expression-level CPU fallback"; see scratchpad/phase11_design.md and
-# dot_references_schema_col()'s own docs for why the column-reference check
-# matters). Mirrors filter_window_fallback()/filter_across_fallback()
-# exactly -- re-runs the real dplyr::filter() call, with the user's original
-# dots (before across() expansion / cur_group_id() substitution), on the CPU.
-# This is what subsumes grepl()/other base-R-string or arbitrary-function
-# predicates referencing a real column, and closes the top_n()/top_frac()
-# gap (both desugar to `filter(top_n_rank(n, wt))`). The common top_n_rank()
-# shapes never get here: filter_run() rewrites them to a native
-# `min_rank() <= n` first (rewrite_top_n_rank_dots()); this takes the rest.
-# @keywords internal
-filter_expr_fallback <- function(.data, dots, by_quo, .preserve = FALSE, complement = FALSE,
-                                 reason = NULL, inline = NULL) {
-  if (is.null(reason)) {
-    # (the dot filter_run() judged to fail, with the reason its parse recorded)
-    reason <- fallback_failed_reason(
-      dots, "a predicate has a form the GPU engine does not support (or is not a logical column expression)."
-    )
-  }
-  filter_cpu_fallback(.data, dots, by_quo, .preserve, complement, reason = reason, inline = inline)
-}
-
-# F82: TRUE iff a filter() dot is a symbol or call that reads no column and
-# needs no data mask, so it can be evaluated outside one. It is the test
-# mutate_constant_value() makes, plus the shapes that reach the mask without
-# naming a column by a call expr_reaches_mask() recognizes (`exists("x")`,
-# `get()`, ...), which are not evaluated out here; an alias of one, or a user
-# function making the call, is not recognized and is. (A typo in such a dot is
-# caught after it fails, in filter_run().)
-# @keywords internal
+# TRUE iff a filter() dot is a symbol or call that reads no column and needs no data mask,
+# so it can be evaluated outside one: the test mutate_constant_value() makes, plus the calls
+# that reach the mask without naming a column (expr_reaches_mask(); an alias of one is not
+# recognized). A typo in such a dot is caught after it fails, in filter_run().
 filter_dot_is_column_free <- function(quo, schema) {
-  # (F110) a call that provably reads a column is not column-free
+  # a call that provably reads a column is not column-free
   if (quo_reads_column_fast(quo, schema)) {
     return(FALSE)
   }
@@ -1104,9 +847,8 @@ filter_dot_is_column_free <- function(quo, schema) {
 }
 
 # A column-free predicate evaluated once, with no data mask: `list(value = )`,
-# `list(error = )`, or (F83) an error marked `declined` when a call warned in a
-# screened (grouped) filter: dplyr evaluates it and raises its own warning
-# (ir_fold_eval()).
+# `list(error = )`, or an error marked `declined` when a call warned in a screened
+# (grouped) filter: dplyr evaluates it and raises its own warning (ir_fold_eval()).
 filter_free_eval <- function(dot) {
   got <- ir_fold_eval(rlang::eval_tidy(dot, data = list()), keep_error = TRUE)
   if (!is.null(got$declined)) {
@@ -1115,54 +857,18 @@ filter_free_eval <- function(dot) {
   got
 }
 
-filter_free_declined_reason <- paste0(
-  "a predicate that reads no column raised a warning; dplyr evaluates it and reports the warning."
-)
+# The notice's reason for a dot whose filter_free_eval() failed.
 filter_free_reason <- function(res) {
-  if (isTRUE(res$declined)) filter_free_declined_reason else filter_free_dot_failed_reason
+  if (isTRUE(res$declined)) {
+    "a predicate that reads no column raised a warning; dplyr evaluates it and reports the warning."
+  } else {
+    paste0("a predicate that reads no column fails outside the data mask ",
+           "(it may use pick(), n() or cur_*() inside a function); dplyr evaluates it.")
+  }
 }
 
-# The notice's reason for a dot that reads no column and fails when evaluated
-# outside the data mask.
-filter_free_dot_failed_reason <- paste0(
-  "a predicate that reads no column fails outside the data mask ",
-  "(it may use pick(), n() or cur_*() inside a function); dplyr evaluates it."
-)
-
-# F82: the dots handed to dplyr when filter_run() sends the call there after
-# evaluating its column-free dots (`inline`: values recorded by expanded
-# position and the expansion's provenance). A dot passed through unchanged whose
-# recorded value is a logical without dim and of vctrs size 1 or `n` is replaced
-# by that value, so dplyr does not evaluate it again; it stays UNNAMED (dplyr
-# rejects a named filter input). Anything else stays as written.
-# @keywords internal
-filter_inline_evaluated <- function(dots, inline, n) {
-  if (is.null(inline)) {
-    return(dots)
-  }
-  prov <- inline$provenance
-  for (d in seq_along(dots)) {
-    idx <- which(prov$origin == d)
-    if (length(idx) != 1L || !identical(prov$kind[idx], "dot") ||
-        !(as.character(idx) %in% names(inline$consts))) {
-      next
-    }
-    value <- inline$consts[[as.character(idx)]]$value
-    size <- NA_integer_
-    if (is.logical(value) && is.null(dim(value))) {
-      size <- tryCatch(vctrs::vec_size(value), error = function(e) NA_integer_)
-    }
-    if (!size %in% c(1L, n)) {
-      next
-    }
-    dots[[d]] <- rlang::new_quosure(value, rlang::quo_get_env(dots[[d]]))
-  }
-  dots
-}
-
-# Internal: TRUE iff a (non-window, non-constant) dot's IR is not a logical
-# expression; filter_out() hands it to dplyr for its own error.
-# @keywords internal
+# TRUE iff a (non-window, non-constant) dot's IR is not a logical expression: dplyr raises
+# its own error for it.
 filter_ir_not_logical <- function(ir, schema, is_window) {
   if (is.null(ir) || is_window || ir_is_const(ir)) {
     return(FALSE)
@@ -1176,41 +882,14 @@ filter_ir_not_logical <- function(ir, schema, is_window) {
   !identical(unname(tryCatch(ir_infer_type(ir, schema), error = function(e) "BOOL8")), "BOOL8")
 }
 
-# Internal: TRUE iff `quo`'s raw expression references at least one symbol
-# matching a current schema column name, anywhere in its tree (Phase 11,
-# task L1). Used only to decide, for a dot `ir_parse_quo()` couldn't parse
-# at all, whether it's safe to evaluate outside the data mask
-# (safe only when the expression is genuinely
-# column-independent, e.g. a pre-computed logical vector or `rep(TRUE,
-# n)`) or whether it must instead go to `filter_expr_fallback()` (any
-# reference to a real column can never evaluate correctly with no data
-# mask -- it either errors "object not found" or silently resolves to an
-# unrelated same-named object in the calling environment).
+# --- dplyr's top_n()/top_frac() ----------------------------------------------
 #
-# Deliberately simple: `all.vars()` (base R) walks the whole expression
-# tree and returns every free variable symbol, with no need to
-# special-case call heads/operators/`.data`-pronoun forms the way
-# `ir_cols()`/`expr_has_column_ref()` do for parsed IR -- exactly the
-# right tool here since the expression, by construction, did NOT parse
-# into IR at all.
-#
-# @param quo A quosure (one filter() dot)
-# @param col_names Character vector, the current schema's column names
-# @return Logical scalar
-# @keywords internal
-dot_references_schema_col <- function(quo, col_names) {
-  any(all.vars(rlang::quo_get_expr(quo)) %in% col_names)
-}
-
-# --- F29: dplyr's top_n()/top_frac() ------------------------------------------
-#
-# top_n() is a plain function that calls `filter(x, top_n_rank({{ n }}, !!wt))`,
-# and `top_n_rank(n, wt)` is `min_rank(desc(wt)) <= n` for n > 0, else
-# `min_rank(wt) <= abs(n)`. The dot reaching filter() is a quosure whose
-# expression holds nested quosures for `n` and `wt` (`wt` is a plain symbol
-# when top_n() picked the last column itself). A dot is rewritten to the
-# equivalent native window predicate only for the shapes below; the CPU
-# fallbacks keep rerunning the dots as the user wrote them.
+# top_n() is a plain function that calls `filter(x, top_n_rank({{ n }}, !!wt))`, and
+# `top_n_rank(n, wt)` is `min_rank(desc(wt)) <= n` for n > 0, else `min_rank(wt) <= abs(n)`.
+# The dot reaching filter() is a quosure whose expression holds nested quosures for `n` and
+# `wt` (`wt` is a plain symbol when top_n() picked the last column itself). A dot is
+# rewritten to the equivalent native window predicate only for the shapes below; the rest
+# runs in dplyr.
 
 # Inside an `n` expression, the pronouns (as symbols) and the functions (as
 # call heads) that need the data mask. A bare symbol `n` is the user's own
@@ -1260,11 +939,9 @@ top_n_symbols <- function(expr) {
   out
 }
 
-# Evaluate `f()`, undoing any random-number draw it makes. Returns
-# list(value =, rng =): `rng` is TRUE when `f()` moved the RNG, in which case
-# `.Random.seed` has been put back (or removed again) and the caller must not
-# use `value`, but leave the one real evaluation to dplyr.
-# @keywords internal
+# Evaluate `f()`, undoing any random-number draw it makes. Returns list(value =, rng =):
+# `rng` is TRUE when `f()` moved the RNG; `.Random.seed` has then been put back and the
+# caller must leave the one real evaluation to dplyr.
 top_n_rng_guard <- function(f) {
   seed_env <- globalenv()
   had <- exists(".Random.seed", envir = seed_env, inherits = FALSE)
@@ -1280,14 +957,11 @@ top_n_rng_guard <- function(f) {
   list(value = value, rng = moved)
 }
 
-# The scalar number a constant `n` expression evaluates to, or NULL (it reads
-# a column or the data mask, errors, draws random numbers, or is not a finite
-# scalar number). dplyr evaluates `n` once per group, so an `n` that advances
-# the RNG (`sample(1:4, 1)`) cannot be folded into one constant: the seed is
-# restored and the caller declines, leaving the single evaluation to dplyr.
-# Other side effects of `n` (a message, a counter) are not detected: the
-# callers decline BEFORE evaluating where they cheaply can, but a rewrite that
-# is declined later still runs a side-effecting `n` once more on the CPU.
+# The scalar number a constant `n` expression evaluates to, or NULL (it reads a column or
+# the data mask, errors, draws random numbers, or is not a finite scalar number). dplyr
+# evaluates `n` once per group, so an `n` that advances the RNG (`sample(1:4, 1)`) can't be
+# folded into one constant. Other side effects of `n` (a message, a counter) are not
+# detected: a rewrite declined after this runs them once more on the CPU.
 top_n_const <- function(x, env, schema) {
   if (rlang::is_missing(x)) return(NULL)
   syms <- top_n_symbols(x)
@@ -1296,7 +970,7 @@ top_n_const <- function(x, env, schema) {
     return(NULL)
   }
   q <- if (rlang::is_quosure(x)) x else rlang::new_quosure(x, env)
-  # (F83: a value that warns is dplyr's, ir_fold_eval(): NULL, so the CPU)
+  # (a value that warns is dplyr's, ir_fold_eval(): NULL)
   res <- top_n_rng_guard(function() ir_fold_eval(rlang::eval_tidy(q))$value)
   if (res$rng) return(NULL)
   val <- res$value
@@ -1333,12 +1007,10 @@ top_n_parse_n <- function(n_arg, env, schema) {
   NULL
 }
 
-# F110: FALSE only when top_n_rank_head() is FALSE for the root head of every
-# dot: the two top_n screens run on every filter(). This screen is TRUE for the
-# symbol `top_n_rank` and for any call head; top_n_rank_head() then accepts only
-# a `top_n_rank` that is dplyr's closure, or the one call that names it with the
-# triple-colon operator.
-# A dot that is not a quosure takes the full test.
+# FALSE only when no dot can be a top_n_rank() call: the cheap screen of the three
+# functions below, which run on every filter(). TRUE for the symbol `top_n_rank` and for
+# any call head (a `:::` call can name it), and for a dot that is not a quosure;
+# top_n_rank_args() has the full test.
 top_n_rank_any <- function(dots) {
   for (i in seq_along(dots)) {
     dot <- .subset2(dots, i)
@@ -1356,8 +1028,8 @@ top_n_rank_any <- function(dots) {
 }
 ir_sym_top_n_rank <- as.name("top_n_rank")
 
-# TRUE iff `head` (the call head of a dot's expression) names dplyr's own
-# top_n_rank() as seen from the dot's environment.
+# TRUE iff `head` (the call head of a dot's expression) names dplyr's own top_n_rank() as
+# seen from the dot's environment.
 top_n_rank_head <- function(head, env) {
   # dplyr doesn't export top_n_rank(), so only a call through `:::` can name it
   if (is.call(head) && length(head) == 3L && identical(head[[1]], as.name(":::"))) {
@@ -1372,26 +1044,27 @@ top_n_rank_head <- function(head, env) {
     identical(names(formals(fn)), c("n", "wt"))
 }
 
-# The native `min_rank(...) <= ...` predicate for one top_n_rank() dot, or
-# NULL to leave the dot alone.
-rewrite_top_n_rank_dot <- function(dot, schema) {
+# `list(n, wt, env)` of a `top_n_rank(n, wt)` dot, or NULL for any other: `n` and `wt` as
+# written, `env` the dot's environment.
+top_n_rank_args <- function(dot) {
   expr <- rlang::quo_get_expr(dot)
   env <- rlang::quo_get_env(dot)
-  if (!is.call(expr) || length(expr) != 3L || !is.null(names(expr))) {
-    return(NULL)
+  if (is.call(expr) && length(expr) == 3L && is.null(names(expr)) && top_n_rank_head(expr[[1]], env)) {
+    list(n = expr[[2]], wt = expr[[3]], env = env)
   }
-  if (!top_n_rank_head(expr[[1]], env)) return(NULL)
+}
 
-  # `wt` before `n`: evaluating `n` and then declining would run it twice
-  # (once here, once on the CPU). (top_n_rank_decline() has already sent a
-  # `wt` that must not be folded to dplyr.)
-  wt <- top_n_unwrap(expr[[3]], env)
+# The native `min_rank(...) <= ...` predicate for one top_n_rank() dot (its
+# top_n_rank_args()), or NULL to leave the dot alone.
+rewrite_top_n_rank_dot <- function(args, schema) {
+  # `wt` before `n`: evaluating `n` and then declining would run it twice (once here, once
+  # on the CPU). (top_n_rank_decline() has already sent a `wt` that must not be folded to
+  # dplyr.)
+  wt <- top_n_unwrap(args$wt, args$env)
   if (rlang::is_missing(wt$expr) || top_n_has_quosure(wt$expr)) return(NULL)
-  # Parsing still folds the column-free parts of `wt`. One that draws random
-  # numbers (`x * rnorm(1)`) would be drawn here, again for the rewritten dot,
-  # and once more when filter() parses it, where dplyr draws once (per group):
-  # leave such a `wt` to dplyr, with the RNG as it was.
-  # (F88: probes; the dot's own parse records any cause)
+  # Parsing folds the column-free parts of `wt`, here and again for the rewritten dot. One
+  # that draws random numbers (`x * rnorm(1)`) is left to dplyr, which draws once (per
+  # group), with the RNG as it was. (fallback_probe(): the dot's own parse records any cause)
   parsed <- top_n_rng_guard(function() {
     fallback_probe(tryCatch(ir_parse_expr(wt$expr, wt$env, schema), error = function(e) NULL))
   })
@@ -1401,7 +1074,7 @@ rewrite_top_n_rank_dot <- function(dot, schema) {
   wt_type <- tryCatch(ir_infer_type(wt_ir, schema), error = function(e) NULL)
   if (is.null(wt_type) || identical(unname(wt_type), "DICTIONARY32")) return(NULL)
 
-  nn <- top_n_parse_n(expr[[2]], env, schema)
+  nn <- top_n_parse_n(args$n, args$env, schema)
   if (is.null(nn)) return(NULL)
 
   bound <- if (nn$times_n) call("*", abs(nn$c), quote(dplyr::n())) else abs(nn$c)
@@ -1421,20 +1094,13 @@ rewrite_top_n_rank_dot <- function(dot, schema) {
   new
 }
 
-# Why the `wt` of a top_n_rank(n, wt) dot must go to dplyr whole, or NULL.
-# The rewrite to `min_rank() <= n` parses `wt` (and the rewritten dot parses it
-# again, as filter_run() does), and each parse folds the column-free parts of
-# `wt`, so a `wt` that dplyr runs once would run several times. Three kinds of
-# `wt` are therefore never parsed: one that calls a function of
-# `deferred_fallback_fns` (pick, c_across, cur_group, cur_group_rows, cur_data,
-# cur_data_all), one with a `.env` subscript holding a call
-# (top_n_env_call_subscript()), and one with a column-free call that
-# impure_const_call_text() reports, checked in that order. All three checks see
-# the quosures embedded in `wt` (`{{ }}`), each with its own env. Evaluates
-# nothing.
-# @param wt list(expr, env) of the dot's `wt`, as top_n_unwrap() returns it
-# @param schema the schema of the table being filtered
-# @keywords internal
+# Why the `wt` of a top_n_rank(n, wt) dot must go to dplyr whole, or NULL. The rewrite to
+# `min_rank() <= n` parses `wt` more than once, and each parse folds its column-free parts,
+# so three kinds of `wt` are never parsed, checked in this order: one that calls a function
+# of `deferred_fallback_fns`, one with a `.env` subscript holding a call
+# (top_n_env_call_subscript()), and one with a column-free call impure_const_call_text()
+# reports. All three see the quosures embedded in `wt` (`{{ }}`), each with its own env.
+# Evaluates nothing. `wt` is list(expr, env), as top_n_unwrap() returns it.
 top_n_wt_decline <- function(wt, schema) {
   if (rlang::is_missing(wt$expr)) return(NULL)
   deferred <- intersect(deferred_fallback_fns, top_n_symbols(wt$expr)$fns)
@@ -1450,13 +1116,10 @@ top_n_wt_decline <- function(wt, schema) {
   impure_const_call_text(list(rlang::new_quosure(wt$expr, wt$env)), schema, grouped = FALSE)
 }
 
-# The first `.env[[s]]` in `expr` (through embedded quosures) whose subscript
-# `s` contains a call, or NULL. The parser can't use such a subscript, and
-# the notice for it names the pronoun.
-# `.env[s]` is not a pronoun call, so the purity walk already reaches its
-# subscript; `.env$s` takes a name. A string or a bare name as the subscript is
-# not reported. An empty argument (`m[, 1]`, `switch(k, a = , x)`) is skipped.
-# @keywords internal
+# The first `.env[[s]]` in `expr` (through embedded quosures) whose subscript `s` contains
+# a call, or NULL: the parser can't use such a subscript. (`.env[s]` is not a pronoun call,
+# so the purity walk already reaches its subscript; `.env$s` takes a name.) An empty
+# argument (`m[, 1]`, `switch(k, a = , x)`) is skipped.
 top_n_env_call_subscript <- function(expr) {
   if (rlang::is_quosure(expr)) return(top_n_env_call_subscript(rlang::quo_get_expr(expr)))
   if (!is.call(expr)) return(NULL)
@@ -1477,41 +1140,27 @@ top_n_env_call_subscript <- function(expr) {
   NULL
 }
 
-# filter_run()'s screen for top_n()/top_frac(): the detail text of the first
-# top_n_rank(n, wt) dot whose `wt` must be left to dplyr (top_n_wt_decline()),
-# or NULL. It runs before any dot is parsed or evaluated, and the caller then
-# hands dplyr the user's dots whole.
-# @param dots filter() quosures
-# @param .data the table being filtered; its schema is read only once a dot
-#   turns out to be a top_n_rank() call
-# @keywords internal
+# filter_run()'s screen for top_n()/top_frac(), before any dot is parsed or evaluated: why
+# the `wt` of the first top_n_rank(n, wt) dot that has a reason (top_n_wt_decline()) must
+# be left to dplyr, or NULL.
 top_n_rank_decline <- function(dots, .data) {
   if (!top_n_rank_any(dots)) {
     return(NULL)
   }
-  schema <- NULL
   for (i in seq_along(dots)) {
-    expr <- rlang::quo_get_expr(dots[[i]])
-    env <- rlang::quo_get_env(dots[[i]])
-    if (!is.call(expr) || length(expr) != 3L || !is.null(names(expr)) ||
-        !top_n_rank_head(expr[[1]], env)) next
-    schema <- schema %||% current_schema(.data)
-    detail <- top_n_wt_decline(top_n_unwrap(expr[[3]], env), schema)
+    args <- top_n_rank_args(dots[[i]])
+    if (is.null(args)) next
+    detail <- top_n_wt_decline(top_n_unwrap(args$wt, args$env), current_schema(.data))
     if (!is.null(detail)) return(detail)
   }
   NULL
 }
 
-# filter_run()'s ungrouped screen for top_n()/top_frac(): marks the call as
-# screened (fallback_mark_screened()) when a dot is a top_n_rank(n, wt) call and
-# every column-free call is pure, so a fold of `n` or `wt` that warns is given up
-# and dplyr raises its own warning. The screen reads `n` and `wt` rather than the
-# top_n_rank() call around them, which is itself column-free when `wt` is and is
-# not on the allowlist. Evaluates nothing; a filter() with no top_n_rank() dot
-# pays for top_n_rank_any() only.
-# @param dots filter() quosures
-# @param .data the table being filtered
-# @keywords internal
+# filter_run()'s ungrouped screen for top_n()/top_frac(): marks the call as screened
+# (fallback_mark_screened()) when a dot is a top_n_rank(n, wt) call and every column-free
+# call is pure, so a fold of `n` or `wt` that warns is given up and dplyr raises its own
+# warning. It reads `n` and `wt` rather than the top_n_rank() call around them, which is
+# itself column-free when `wt` is, and not on the allowlist. Evaluates nothing.
 top_n_rank_mark_screened <- function(dots, .data) {
   if (!top_n_rank_any(dots)) {
     return(invisible(NULL))
@@ -1519,17 +1168,15 @@ top_n_rank_mark_screened <- function(dots, .data) {
   found <- FALSE
   screen <- list()
   for (i in seq_along(dots)) {
-    expr <- rlang::quo_get_expr(dots[[i]])
-    env <- rlang::quo_get_env(dots[[i]])
-    if (!is.call(expr) || length(expr) != 3L || !is.null(names(expr)) ||
-        !top_n_rank_head(expr[[1]], env)) {
+    args <- top_n_rank_args(dots[[i]])
+    if (is.null(args)) {
       screen <- c(screen, dots[i])
       next
     }
     found <- TRUE
-    for (arg in as.list(expr)[2:3]) {
+    for (arg in list(args$n, args$wt)) {
       if (rlang::is_missing(arg)) next
-      arg <- top_n_unwrap(arg, env)
+      arg <- top_n_unwrap(arg, args$env)
       screen <- c(screen, list(rlang::new_quosure(arg$expr, arg$env)))
     }
   }
@@ -1539,44 +1186,24 @@ top_n_rank_mark_screened <- function(dots, .data) {
   invisible(NULL)
 }
 
-# @param dots filter() quosures
-# @param .data the table being filtered; its schema is read only once a dot
-#   turns out to be a top_n_rank() call
-# @return the dots with each eligible top_n_rank() dot replaced
-# @keywords internal
+# `dots` with each eligible top_n_rank() dot replaced (rewrite_top_n_rank_dot()).
 rewrite_top_n_rank_dots <- function(dots, .data) {
   if (!top_n_rank_any(dots)) {
     return(dots)
   }
-  schema <- NULL
   for (i in seq_along(dots)) {
-    expr <- rlang::quo_get_expr(dots[[i]])
-    if (!is.call(expr) || !top_n_rank_head(expr[[1]], rlang::quo_get_env(dots[[i]]))) next
-    schema <- schema %||% current_schema(.data)
-    new <- rewrite_top_n_rank_dot(dots[[i]], schema)
+    args <- top_n_rank_args(dots[[i]])
+    new <- if (!is.null(args)) rewrite_top_n_rank_dot(args, current_schema(.data))
     if (!is.null(new)) dots[[i]] <- new
   }
   dots
 }
 
-# ir_parse_quo() throws (rather than returning NULL) when a constant-folded
-# subtree evaluates to a vector outside %in%'s RHS position
-# (ir_lit_from_r()'s scalar-only rule, section 1.2 of
-# scratchpad/phase1_expression_engine.md) -- exactly right for mutate(),
-# where a bare vector literal is always a user error, but filter() has
-# always accepted a directly-evaluable logical vector as a mask
-# (`filter(rep(TRUE, n))`), which must still fall back to CPU evaluation
-# rather than error at parse time. Catch specifically that "expected a
-# scalar" shape and treat it like any other unsupported/opaque expression
-# (NULL, triggering the fallback in filter.tbl_gpu()); anything else (e.g.
-# "not found", or the `&&`/`||` guard) propagates as a real error.
-#
-# @param quo A quosure containing a filter expression
-# @param schema The current schema (names/types) to parse against
-# @return An IR node, or NULL if unsupported
-# @keywords internal
-# Only filter_run() may call this: the error hook (filter_dot_error()) reads the
-# dot loop's `i`, `dots` and `user_dots` from the calling frame.
+# A filter() dot's IR, or NULL when it is unsupported. ir_parse_quo() throws when a
+# constant-folded subtree is a vector outside %in%'s right side; filter() takes a logical
+# vector as a mask, so that one error means "unsupported" here. Anything else is an error.
+# Only filter_run() may call this: the error hook (filter_dot_error()) reads the dot loop's
+# `i`, `dots` and `user_dots` from the calling frame.
 parse_filter_ir <- function(quo, schema) {
   tryCatch(
     ir_parse_quo(quo, schema),
@@ -1585,20 +1212,15 @@ parse_filter_ir <- function(quo, schema) {
       if (grepl("scalar", msg, fixed = TRUE) && grepl("length", msg, fixed = TRUE)) {
         return(NULL)
       }
-      # dplyr's "In argument: `<dot>`." for the dot filter_run() is on
+      # dplyr's "In argument: `<dot>`."
       filter_dot_error(e, environment())
       stop(e)
     }
   )
 }
 
-# Internal: the notice of a filter() call that applied a logical vector, once
-# per call and the same on both routes: R evaluated `quo`, the first vector,
-# and no table column was collected for it.
-#
-# @param quo The first dot of the mask
-# @param rows The input's row count
-# @keywords internal
+# The notice of a filter() call that applied a logical vector, once per call: R evaluated
+# `quo`, the first vector, and no table column was collected for it.
 filter_mask_notify <- function(quo, rows) {
   cuplyr_fallback_notify(
     "filter", rlang::quo_text(quo),
@@ -1607,20 +1229,9 @@ filter_mask_notify <- function(quo, rows) {
   )
 }
 
-# Internal: apply the one combined row mask of a filter() call whose dots are
-# all constants (no native predicate, no window dot; filter_run()'s mask-only
-# route). A table with no columns never gets here: dplyr runs its filter().
-#
-# The caller evaluated the dots (once, with no data mask), sized every vector
-# against the table, combined them with `&` and turned NA into FALSE: `keep` is
-# a logical vector of the table's row count with no NA. `.data` has no pending
-# steps. Notifies via filter_mask_notify() (D4: silent by default).
-#
-# @param .data A tbl_gpu object with a known row count and nothing pending
-# @param quo The first dot of the mask, named in the notification
-# @param keep The combined mask: logical, no NA, one value per row
-# @return A filtered tbl_gpu object
-# @keywords internal
+# Apply the one combined row mask of a filter() call whose dots are all constants. `keep` is
+# a logical vector of the table's row count with no NA; `.data` has no pending steps; `quo`
+# is the mask's first dot, for the notice.
 filter_eval_mask <- function(.data, quo, keep) {
   filter_mask_notify(quo, max(0, dim(.data)[1], na.rm = TRUE))
 
@@ -1663,7 +1274,7 @@ na.omit.tbl_gpu <- function(object, ...) {
   if (length(nms) == 0L) {
     return(object)
   }
-  # is.na() reads a NaN as missing, as na.omit() does (F55).
+  # is.na() reads a NaN as missing, as na.omit() does
   preds <- lapply(nms, function(nm) rlang::expr(!is.na(!!rlang::sym(nm))))
   names(preds) <- NULL
   dplyr::filter(object, !!!preds)

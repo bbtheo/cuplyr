@@ -1,4 +1,4 @@
-# `^` with R's rules (#123).
+# `^` with R's rules.
 #
 # libcudf's pow() is C's, and R's R_pow() (src/main/arithmetic.c) differs from it
 # on the values a table often holds: `x^0` and `1^y` are 1 for any x and y (NA and
@@ -11,7 +11,7 @@
 # `meta$raw_pow`, which ir_bind() leaves alone (and binds as any call), and the
 # evaluator maps to libcudf's POW with a FLOAT64 result (src/expr_eval.hpp).
 #
-# The comparisons below read NaN as NA (F55), which a case_when() clause treats as
+# The comparisons below read NaN as NA, which a case_when() clause treats as
 # "no match": a NaN operand never takes a clause that tests its value. A repeated
 # operand subtree is evaluated once (the evaluator's CSE).
 #
