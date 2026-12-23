@@ -134,8 +134,6 @@ dplyr_col_modify.tbl_gpu <- function(data, cols) {
   cols <- cols[!is_removed]
 
   schema_names <- materialized$schema$names
-  existing_replaced <- set_intersect(names(cols), schema_names)
-  drop_names <- set_union(removed_names, existing_replaced)
 
   # Existing columns being replaced stay in place, new ones are appended.
   final_order <- c(

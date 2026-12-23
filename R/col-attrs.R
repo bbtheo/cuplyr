@@ -421,7 +421,7 @@ bind_cols_col_attrs <- function(pieces, repaired_names, at) {
 # or a constant name on a side it null-extends, is routed to the CPU before
 # it gets here (`join_names_need_cpu()`), so those are dropped, never carried.
 # @keywords internal
-join_col_attrs <- function(join_type, x, y, join_spec, suffix, keep, new_schema) {
+join_col_attrs <- function(join_type, x, y, join_spec, suffix, keep) {
   xa <- col_attrs_without_names(.subset2(x, "col_attrs"))
   if (join_type %in% c("semi", "anti")) {
     return(xa)

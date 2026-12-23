@@ -904,7 +904,7 @@ push_join <- function(join_type, x, y, join_spec, suffix, keep, na_matches,
   # Filtering joins return x verbatim, so its unspecified() columns survive.
   join_unspec <- if (join_type %in% c("semi", "anti")) x[["unspecified"]]
   join_attrs <- if (!is.null(x[["col_attrs"]]) || !is.null(y[["col_attrs"]])) {
-    join_col_attrs(join_type, x, y, join_spec, suffix, keep, new_schema)
+    join_col_attrs(join_type, x, y, join_spec, suffix, keep)
   }
 
   # F31: x's attributes and class win (dplyr_reconstruct(out, x)).
