@@ -399,7 +399,6 @@ vctrs_delegate_dplyr_binder <- function(x, entry) {
 vctrs_dplyr_binder <- function(x, entry) {
   vns <- asNamespace("vctrs")
   entry_fn <- sys.function(entry)
-  direct <- is_vctrs_bind_entry(entry_fn)
   rows_entry <- identical(entry_fn, vns$vec_is) || identical(entry_fn, vns$obj_is_vector) ||
     identical(entry_fn, vns$vec_rbind)
   cols_entry <- identical(entry_fn, vns$vec_cbind)
@@ -408,6 +407,7 @@ vctrs_dplyr_binder <- function(x, entry) {
   if (!rows_entry && !cols_entry) {
     return(NULL)
   }
+  direct <- is_vctrs_bind_entry(entry_fn)
   dns <- asNamespace("dplyr")
   parents <- sys.parents()
   through_ish <- FALSE

@@ -504,7 +504,6 @@ read_parquet_gpu <- function(path, columns = NULL, lazy = NULL) {
   paths <- normalizePath(path.expand(path), mustWork = FALSE)
 
   wrap_gpu_call("read_parquet", {
-    scan <- parquet_make_scan(paths, columns)
     new_scan_tbl(parquet_make_scan(paths, columns), mode)
   })
 }

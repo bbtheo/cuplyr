@@ -75,10 +75,10 @@ session_collation_is_c <- function() {
 # - A GPU op outside wrap_gpu_call() is not tracked (left to R's GC) and gets no
 #   OOM retry, so every op that creates a table goes through one.
 #
-# OOM retry: a failure in the OUTERMOST active wrapper frees the attempt's step
+# OOM retry: an out-of-memory failure in the OUTERMOST active wrapper frees the attempt's step
 # scope, runs gc() + gpu_gc(), and evaluates `expr` once more in the caller's
 # frame. So `expr` must be safe to evaluate twice: it reads only its inputs,
-# assigns nothing it reads before assigning, draws no random numbers
+# assigns nothing it reads before assigning (tables are immutable), draws no random numbers
 # (slice_sample() draws its rows before the wrapped gather) and has no other
 # effect a second run would repeat. A second OOM raises `cuplyr_error_gpu_oom`. A
 # nested wrapper rethrows an OOM unchanged, so a step is retried at most once.
@@ -87,9 +87,10 @@ session_collation_is_c <- function() {
 #
 # Only what the GPU layer raised is reworded: a C++ exception (cudf, RMM,
 # Rcpp::stop) or a plain stop(). A condition R code classed on purpose passes
-# through unchanged: `dplyr_error_join`, `vctrs_error_subscript`,
-# `cuplyr_error_sum_overflow` and `cuplyr_summarise_rerun` (caught by class to rerun
-# on the CPU), rlang::abort() errors. `reword = FALSE` passes every error but a
+# through unchanged, in every wrap: `dplyr_error_join` (must read exactly as dplyr's),
+# `vctrs_error_subscript`, `cuplyr_error_rowwise_retype`, `cuplyr_error_sum_overflow` and
+# `cuplyr_summarise_rerun` (caught by class to rerun on the CPU), dplyr's own and
+# rlang::abort() errors. `reword = FALSE` passes every error but a
 # surviving OOM through as raised (compute()).
 gpu_wrap_state <- new.env(parent = emptyenv())
 gpu_wrap_state$depth <- 0L
