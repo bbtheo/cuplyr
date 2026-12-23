@@ -602,7 +602,7 @@ test_that("an NA or empty cuplyr.release_threshold option counts as unset", {
   local_memory_switches_unset()
   for (blank in list(NA, "")) {
     expect_no_warning(cfg <- f65_config(opts = list(cuplyr.release_threshold = blank)))
-    expect_true(is.na(cfg$release_threshold))
+    expect_true(is.na(cfg$release_threshold), info = paste("option value:", format(blank)))
   }
   # Unset means the env var decides.
   cfg <- f65_config(c(CUPLYR_RELEASE_THRESHOLD = "0"), list(cuplyr.release_threshold = NA))

@@ -304,8 +304,9 @@ test_that("joins: NaN matches NaN only; na_matches = 'never' matches neither", {
   b <- tibble::tibble(k = c(NA, NaN, 1), b = 1:3)
   expect_dplyr_both(a, function(d) dplyr::left_join(d, table_like(d, b), by = "k"))
   expect_dplyr_both(a, function(d) dplyr::inner_join(d, table_like(d, b), by = "k"))
-  for (join in list(dplyr::inner_join, dplyr::left_join, dplyr::semi_join, dplyr::anti_join)) {
-    expect_dplyr_both(a, function(d) join(d, table_like(d, b), by = "k", na_matches = "never"))
+  for (name in c("inner_join", "left_join", "semi_join", "anti_join")) {
+    join <- getExportedValue("dplyr", name)
+    expect_dplyr_both(a, function(d) join(d, table_like(d, b), by = "k", na_matches = "never"), info = name)
   }
 })
 
@@ -459,8 +460,9 @@ test_that("B6: a mixed join_by() under na_matches = 'never' doesn't match NaN ke
   b <- tibble::tibble(k = c(NaN, NA, 1), u = c(1, 1, 1))
   jb <- dplyr::join_by(k == k, v >= u)
   expect_dplyr_both(a, function(d) dplyr::inner_join(d, table_like(d, b), jb))
-  for (join in list(dplyr::inner_join, dplyr::left_join, dplyr::semi_join)) {
-    expect_dplyr_both(a, function(d) join(d, table_like(d, b), jb, na_matches = "never"))
+  for (name in c("inner_join", "left_join", "semi_join")) {
+    join <- getExportedValue("dplyr", name)
+    expect_dplyr_both(a, function(d) join(d, table_like(d, b), jb, na_matches = "never"), info = name)
   }
 })
 

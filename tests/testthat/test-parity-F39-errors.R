@@ -77,8 +77,8 @@ f39_expect_same_filter_error <- function(df, pipeline) {
   for (lazy in c(FALSE, TRUE)) {
     got <- tryCatch(dplyr::collect(pipeline(tbl_gpu(df, lazy = lazy))), error = identity)
     expect_s3_class(got, "rlang_error")
-    expect_identical(rlang::cnd_message(got), rlang::cnd_message(ref))
-    expect_false(is.null(got$parent))
+    expect_identical(rlang::cnd_message(got), rlang::cnd_message(ref), info = paste("lazy =", lazy))
+    expect_false(is.null(got$parent), info = paste("lazy =", lazy))
     expect_identical(conditionMessage(got$parent), conditionMessage(ref$parent))
     expect_no_match(rlang::cnd_message(got), "device memory", fixed = TRUE)
   }
