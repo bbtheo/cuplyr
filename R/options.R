@@ -421,12 +421,11 @@ cuplyr_opt_read <- function(name) {
 }
 
 # The resolved value of option `name`; an invalid value warns once (see
-# cuplyr_opt_warn()) and gives the default. `message` is an optional
-# function(shown, r) building the warning text for the call site.
-cuplyr_opt <- function(name, message = NULL) {
+# cuplyr_opt_warn()) and gives the default.
+cuplyr_opt <- function(name) {
   r <- cuplyr_opt_read(name)
   if (r$bad) {
-    cuplyr_opt_warn(name, r, message)
+    cuplyr_opt_warn(name, r)
   }
   r$value
 }

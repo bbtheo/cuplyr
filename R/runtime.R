@@ -275,8 +275,8 @@ cuplyr_url_ok <- function(url) {
   grepl("^(https|file)://", url)
 }
 
-cuplyr_install_abort <- function(message, class = character(), parent = NULL) {
-  rlang::abort(message, class = c(class, "cuplyr_install_error"), call = NULL, parent = parent)
+cuplyr_install_abort <- function(message, parent = NULL) {
+  rlang::abort(message, class = "cuplyr_install_error", call = NULL, parent = parent)
 }
 
 cuplyr_say <- function(quiet, text) {
@@ -1490,16 +1490,17 @@ cuplyr_install_run <- function(lock, row, mirror, reinstall, quiet, minor) {
 
 # --- the source build ------------------------------------------------------------------------
 
-# sha256 of a binding source tree, as tools/binding/generate.R makes it for
-# inst/binding-source.sha256: the non-hidden files except objects, dependency
-# files, libraries and src/Makevars, in C order, as "<sha256>  <path>" lines.
+# The files the hash of a binding source tree covers (inst/binding-source.sha256, made
+# by tools/binding/generate.R): the non-hidden ones except objects, dependency files,
+# libraries and src/Makevars, in C order.
 cuplyr_binding_tree_files <- function(dir) {
   files <- list.files(dir, recursive = TRUE)
   files <- files[!grepl("\\.(o|so|d)$", files) & files != "src/Makevars"]
   files[order(files, method = "radix")]
 }
 
-cuplyr_binding_tree_hash <- function(dir, files = cuplyr_binding_tree_files(dir)) {
+cuplyr_binding_tree_hash <- function(dir) {
+  files <- cuplyr_binding_tree_files(dir)
   sums <- if (length(files) > 0L) cuplyr_sha256(file.path(dir, files)) else character()
   cuplyr_sha256_text(paste0(sums, "  ", files, "\n", collapse = ""))
 }

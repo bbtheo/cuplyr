@@ -55,18 +55,8 @@ verify_installation <- function() {
     time_seconds = NA_real_
   )
 
-  # 1. Package load
+  # 1. Package load (this function is in the package, so it loaded)
   cat("Checking package load... ")
-  loaded <- tryCatch({
-    requireNamespace("cuplyr", quietly = TRUE)
-  }, error = function(e) FALSE)
-
-  if (!loaded) {
-    cat(cli::col_red("FAILED"), "\n")
-    cat("cuplyr package could not be loaded.\n")
-    cat("Run: check_deps() to diagnose.\n")
-    return(invisible(result))
-  }
   result$package_loaded <- TRUE
   cat(cli::col_green("OK"), "\n")
 

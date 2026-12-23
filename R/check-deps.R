@@ -265,29 +265,10 @@ is_cuda_version_supported <- function(version, required = "12.2") {
   utils::compareVersion(version, required) >= 0
 }
 
-check_cuda_toolkit <- function() {
-  # The managed runtime brings its CUDA libraries: a toolkit only builds the
-  # binding from source. (check_deps(source = TRUE) searches anyway.)
-  if (identical(cuplyr_backend_state()$source, "managed")) {
-    return(list(
-      ok = NA,
-      name = "CUDA Toolkit",
-      value = NA_character_,
-      message = paste0("not needed: the managed GPU runtime (cuplyr_install()) brings its own ",
-                       "CUDA libraries; a toolkit is only needed to build the binding from source")
-    ))
-  }
-  find_cuda_toolkit()
-}
-
-# The toolkit check of check_deps(source = TRUE). With CONDA_PREFIX set (the
-# build's prefix when none is given) it is the toolkit the build's configure
-# would use for that prefix, judged as the source preflight judges it
-# (cuplyr_source_toolkit()). With no usable CONDA_PREFIX and a CUDA_HOME, the
-# toolkit configure picks does not depend on the prefix (CUDA_HOME, else a
-# system directory), so that is judged the same way, without a prefix. With
-# neither, the toolkit depends on the `prefix =` the user will pass: the search
-# for nvcc.
+# The toolkit check of a source build. With CONDA_PREFIX set (the build's prefix when
+# none is given) or CUDA_HOME, it is the toolkit the build's configure would use,
+# judged as the source preflight judges it (cuplyr_source_toolkit()). With neither,
+# the toolkit depends on the `prefix =` the user will pass: a search for nvcc.
 check_build_toolkit <- function() {
   prefix <- Sys.getenv("CONDA_PREFIX", "")
   if (!nzchar(prefix) || !dir.exists(prefix)) {
@@ -311,20 +292,18 @@ check_build_toolkit <- function() {
   cuda_toolkit_result(toolkit$nvcc)
 }
 
-# The search for a CUDA toolkit that builds the binding, whatever binding is loaded.
+# A search for a CUDA toolkit that builds the binding, when neither CUDA_HOME nor
+# CONDA_PREFIX names one: the environment whose libcudf cuplyr has loaded (a pixi
+# install used outside `pixi run`), the guessed pixi environments, the system toolkit
+# paths, then PATH.
 find_cuda_toolkit <- function() {
-  # An explicit CUDA_HOME, the active conda/pixi environment, the environment
-  # whose libcudf cuplyr has loaded (a pixi install used outside `pixi run`),
-  # the guessed pixi environments, the system toolkit paths, then PATH.
   lib <- loaded_libcudf_path()
   homes <- c(
-    Sys.getenv("CUDA_HOME", ""),
-    Sys.getenv("CONDA_PREFIX", ""),
     if (!is.na(lib)) dirname(dirname(lib)),
     pixi_env_prefixes(),
     "/usr/local/cuda", "/opt/cuda", "/usr/lib/cuda"
   )
-  candidates <- file.path(homes[nzchar(homes)], "bin", "nvcc")
+  candidates <- file.path(homes, "bin", "nvcc")
   nvcc <- c(candidates[file.exists(candidates)], unname(Sys.which("nvcc")))[1]
 
   if (!nzchar(nvcc) || !file.exists(nvcc)) {
@@ -454,17 +433,12 @@ with_libcudf_version <- function(res, prefix, version = libcudf_version_in(prefi
   res
 }
 
-# `build`: the check is for a source build, which needs headers: a loaded
-# libcudf without them (the managed runtime's ships none) is not reported as
-# the one to build against, and one with headers is searched for instead. With
-# CONDA_PREFIX set to a directory, the prefix a source build uses by default is
-# judged as the build would (check_build_libcudf()); a libcudf found by the
-# search is refused as the build refuses a pip install or an unusable path.
-check_libcudf <- function(search_paths = NULL, build = FALSE) {
-  if (!is.null(search_paths)) {
-    return(find_libcudf_in(search_paths))
-  }
-
+# `build`: the check is for a source build, which needs headers, so a loaded
+# libcudf without them (the managed runtime's) is passed over for a search. With
+# CONDA_PREFIX set to a directory, the prefix a source build uses by default, that
+# prefix is judged as the build would (check_build_libcudf()); a libcudf found by
+# the search is refused as the build refuses it.
+check_libcudf <- function(build = FALSE) {
   notes <- character()
   for (var in c("CUDF_HOME", "CONDA_PREFIX")) {
     value <- Sys.getenv(var, "")

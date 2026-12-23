@@ -372,17 +372,12 @@ test_that("check_libcudf() reports the loaded libcudf over a valid CUDF_HOME", {
   expect_no_match(res$message, "does not exist", fixed = TRUE)
 })
 
-test_that("check_libcudf(search_paths =) searches only the given paths", {
-  local_no_cudf_env()
-  testthat::local_mocked_bindings(
-    loaded_libcudf_path = function(...) "/somewhere/lib/libcudf.so"
-  )
+test_that("find_libcudf_in() searches only the given paths", {
   empty <- withr::local_tempdir()
-  res <- check_libcudf(search_paths = empty)
-  expect_false(res$ok)
+  expect_false(find_libcudf_in(empty)$ok)
 
   home <- make_cudf_prefix(withr::local_tempdir())
-  res <- check_libcudf(search_paths = home)
+  res <- find_libcudf_in(home)
   expect_true(res$ok)
   expect_true(same_path(res$value, home))
 })
@@ -405,7 +400,7 @@ test_that("check_deps() JSON output carries the stale CUDF_HOME note", {
   expect_match(out, '"value": "615.78.08"', fixed = TRUE)
 })
 
-# --- check_cuda_toolkit() finds nvcc in the pixi env --------------------------
+# --- find_cuda_toolkit() finds nvcc in the pixi env --------------------------
 
 # An executable nvcc stub under `prefix/bin` that prints a release line.
 make_nvcc_stub <- function(prefix, release = "12.9") {
@@ -419,20 +414,20 @@ make_nvcc_stub <- function(prefix, release = "12.9") {
   invisible(prefix)
 }
 
-test_that("check_cuda_toolkit() finds nvcc in a pixi env in the working directory", {
+test_that("find_cuda_toolkit() finds nvcc in a pixi env in the working directory", {
   skip_on_os("windows")
   local_no_cudf_env()
   withr::local_envvar(CUDA_HOME = NA)
   testthat::local_mocked_bindings(loaded_libcudf_path = function(...) NA_character_)
   make_nvcc_stub(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
 
-  res <- check_cuda_toolkit()
+  res <- find_cuda_toolkit()
   expect_true(res$ok)
   expect_identical(res$value, "12.9")
   expect_match(res$message, file.path(".pixi", "envs", "default"), fixed = TRUE)
 })
 
-test_that("check_cuda_toolkit() finds nvcc in the pixi env named by PIXI_PROJECT_ROOT", {
+test_that("find_cuda_toolkit() finds nvcc in the pixi env named by PIXI_PROJECT_ROOT", {
   skip_on_os("windows")
   local_no_cudf_env()
   root <- withr::local_tempdir()
@@ -440,27 +435,13 @@ test_that("check_cuda_toolkit() finds nvcc in the pixi env named by PIXI_PROJECT
   testthat::local_mocked_bindings(loaded_libcudf_path = function(...) NA_character_)
   make_nvcc_stub(file.path(root, ".pixi", "envs", "cuda12"), release = "12.8")
 
-  res <- check_cuda_toolkit()
+  res <- find_cuda_toolkit()
   expect_true(res$ok)
   expect_identical(res$value, "12.8")
   expect_match(res$message, file.path(".pixi", "envs", "cuda12"), fixed = TRUE)
 })
 
-test_that("check_cuda_toolkit() prefers CUDA_HOME and CONDA_PREFIX over the pixi env", {
-  skip_on_os("windows")
-  local_no_cudf_env()
-  testthat::local_mocked_bindings(loaded_libcudf_path = function(...) NA_character_)
-  make_nvcc_stub(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
-  conda <- make_nvcc_stub(withr::local_tempdir(), release = "12.6")
-  withr::local_envvar(CUDA_HOME = NA, CONDA_PREFIX = conda)
-  expect_identical(check_cuda_toolkit()$value, "12.6")
-
-  home <- make_nvcc_stub(withr::local_tempdir(), release = "12.4")
-  withr::local_envvar(CUDA_HOME = home)
-  expect_identical(check_cuda_toolkit()$value, "12.4")
-})
-
-test_that("check_cuda_toolkit() finds nvcc in the env whose libcudf cuplyr loaded", {
+test_that("find_cuda_toolkit() finds nvcc in the env whose libcudf cuplyr loaded", {
   skip_on_os("windows")
   local_no_cudf_env()
   withr::local_envvar(CUDA_HOME = NA)
@@ -469,13 +450,13 @@ test_that("check_cuda_toolkit() finds nvcc in the env whose libcudf cuplyr loade
     loaded_libcudf_path = function(...) file.path(env, "lib", "libcudf.so")
   )
 
-  res <- check_cuda_toolkit()
+  res <- find_cuda_toolkit()
   expect_true(res$ok)
   expect_identical(res$value, "12.7")
   expect_match(res$message, env, fixed = TRUE)
 })
 
-test_that("check_cuda_toolkit() puts the loaded env after CUDA_HOME/CONDA_PREFIX and before a pixi guess", {
+test_that("find_cuda_toolkit() puts the loaded env before a pixi guess", {
   skip_on_os("windows")
   local_no_cudf_env()
   withr::local_envvar(CUDA_HOME = NA)
@@ -484,14 +465,10 @@ test_that("check_cuda_toolkit() puts the loaded env after CUDA_HOME/CONDA_PREFIX
     loaded_libcudf_path = function(...) file.path(env, "lib", "libcudf.so")
   )
   make_nvcc_stub(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
-  expect_identical(check_cuda_toolkit()$value, "12.7")
-
-  conda <- make_nvcc_stub(withr::local_tempdir(), release = "12.6")
-  withr::local_envvar(CONDA_PREFIX = conda)
-  expect_identical(check_cuda_toolkit()$value, "12.6")
+  expect_identical(find_cuda_toolkit()$value, "12.7")
 })
 
-test_that("check_cuda_toolkit() ignores a loaded env without nvcc", {
+test_that("find_cuda_toolkit() ignores a loaded env without nvcc", {
   skip_on_os("windows")
   local_no_cudf_env()
   withr::local_envvar(CUDA_HOME = NA)
@@ -500,7 +477,7 @@ test_that("check_cuda_toolkit() ignores a loaded env without nvcc", {
     loaded_libcudf_path = function(...) file.path(env, "lib", "libcudf.so")
   )
   make_nvcc_stub(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
-  expect_identical(check_cuda_toolkit()$value, "12.9")
+  expect_identical(find_cuda_toolkit()$value, "12.9")
 })
 
 # --- end to end on this machine -----------------------------------------------
@@ -529,12 +506,6 @@ test_that("check_deps() is ok on a working install without CONDA_PREFIX and with
   local_no_cudf_env()
   stale <- file.path(withr::local_tempdir(), "old-env")
   withr::local_envvar(CUDF_HOME = stale)
-  # The CUDA toolkit check is not part of this issue; keep it out of the result.
-  testthat::local_mocked_bindings(
-    check_cuda_toolkit = function() {
-      list(ok = TRUE, name = "CUDA Toolkit", value = "13.0", message = "mocked")
-    }
-  )
 
   res <- NULL
   capture.output(res <- check_deps())

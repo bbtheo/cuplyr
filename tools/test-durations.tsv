@@ -267,7 +267,6 @@ test-group-by.R	0.135
 test-group-split-gpu.R	0.27
 test-head-tail-f15.R	0.426
 test-head-tail-f15.R@sorted0	0.607
-test-install-conda.R	0.159
 test-install-script.R	0.159
 test-install.R	0.091
 test-integration.R	0.226

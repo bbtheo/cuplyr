@@ -94,19 +94,19 @@ test_that("CUDA version helpers enforce minimum version", {
   expect_true(is_cuda_version_supported("13.0", required = "12.2"))
 })
 
-test_that("check_libcudf() requires shared library presence", {
+test_that("find_libcudf_in() requires shared library presence", {
   tmp <- tempfile("cuplyr-cudf-")
   dir.create(file.path(tmp, "include", "cudf"), recursive = TRUE, showWarnings = FALSE)
   on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
 
   file.create(file.path(tmp, "include", "cudf", "types.hpp"))
 
-  result <- check_libcudf(search_paths = tmp)
+  result <- find_libcudf_in(tmp)
   expect_false(result$ok)
   expect_match(result$message, "libcudf", ignore.case = TRUE)
 })
 
-test_that("check_libcudf() succeeds when headers and library exist", {
+test_that("find_libcudf_in() succeeds when headers and library exist", {
   tmp <- tempfile("cuplyr-cudf-")
   dir.create(file.path(tmp, "include", "cudf"), recursive = TRUE, showWarnings = FALSE)
   dir.create(file.path(tmp, "lib"), recursive = TRUE, showWarnings = FALSE)
@@ -115,7 +115,7 @@ test_that("check_libcudf() succeeds when headers and library exist", {
   file.create(file.path(tmp, "include", "cudf", "types.hpp"))
   file.create(file.path(tmp, "lib", "libcudf.so"))
 
-  result <- check_libcudf(search_paths = tmp)
+  result <- find_libcudf_in(tmp)
   expect_true(result$ok)
 })
 

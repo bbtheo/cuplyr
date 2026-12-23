@@ -489,16 +489,7 @@ memory_resource_config <- function() {
   }
 
   list(enabled = enabled, initial = initial, kind = kind, explicit = explicit,
-       release_threshold = memory_resource_release_threshold())
-}
-
-# The opt-in release threshold in bytes (async only): cuplyr.release_threshold,
-# else CUPLYR_RELEASE_THRESHOLD; NA_real_ when unset (the default: no automatic
-# release). A zero-length, NA or "" option counts as unset (the env var
-# decides), as for the other switches. Any other value that is not a
-# non-negative number warns, naming where it came from, and means unset.
-memory_resource_release_threshold <- function() {
-  cuplyr_opt("release_threshold")
+       release_threshold = cuplyr_opt("release_threshold"))
 }
 
 # Make the process's resource current for this load, creating it when this is

@@ -67,75 +67,55 @@ session_collation_is_c <- function() {
   Sys.getlocale("LC_COLLATE") %in% c("C", "POSIX")
 }
 
-# Column index lookup (0-based for C++)
-col_index <- function(x, name) {
-  idx <- match(name, x$schema$names)
-  if (is.na(idx)) stop("Column '", name, "' not found")
-  idx - 1L
-}
-
-# ---- Release scopes and the OOM retry (F58) ---------------------------------
+# ---- Release scopes and the OOM retry ---------------------------------------
 #
 # Every GPU step runs inside wrap_gpu_call(). It gives the step a release scope
-# (src/gpu_scope.cpp), rewords what the GPU layer raised, and retries an
+# (gpu_scope.cpp), rewords what the GPU layer raised, and retries an
 # out-of-memory failure once.
 #
-# Who owns a table. A table belongs to the user-level call that made it: the
-# innermost cuplyr function on the stack whose caller is not cuplyr code
-# (gpu_entry_frame()). A verb called from the console, from a user function,
-# from a data mask (a filter() predicate, a join's `y` argument), or from
-# another package is a user-level call. A cuplyr function that cuplyr code
-# calls, including through a dplyr generic (UseMethod gives the method its
-# generic's caller), works for the user-level call around it. Base closures
-# that call back (lapply, vapply, Map, Reduce) are looked through, so
-# `lapply(dots, compute)` inside bind_rows() is still bind_rows() working.
+# Who owns a table: the user-level call that made it, the innermost cuplyr
+# function on the stack whose caller is not cuplyr code (gpu_entry_frame()). A
+# verb called from the console, a user function, a data mask (a filter()
+# predicate, a join's `y` argument) or another package is a user-level call. A
+# cuplyr function that cuplyr code calls, also through a dplyr generic (UseMethod
+# gives the method its generic's caller), works for the user-level call around
+# it. Base closures that call back (lapply, Map, Reduce) are looked through.
 #
-# The first step of a user-level call opens that call's scope and registers
-# its close on the call's frame (gpu_call_scope_ensure()). Each step's tables
-# that the step returns go to the call's scope. When the call returns, every
-# one of them that is not reachable from its return value is released: the
-# step tables of a multi-step verb (a window filter's stages, the keys
-# cur_group_id() joins on, a lazy input that slice_sample() or bind_rows()
-# computes) are freed whichever verb runs them, with no code in the verb. What a user-level call returns is the user's: no enclosing call's
-# scope ever sees it, so a table user code builds (and maybe caches) while a
-# verb evaluates its arguments or predicates stays valid. When in doubt the
-# rule errs towards the user: a caller cuplyr can't identify (code evaluated
-# in a data mask or `eval()` environment) counts as user code, and the table
+# The first step of a user-level call opens that call's scope and registers its
+# close on the call's frame (gpu_call_scope_ensure()). The tables each step
+# returns go to that scope; when the call returns, those not reachable from its
+# return value are released. What a user-level call returns is the user's: no
+# enclosing call's scope sees it, so a table user code builds (and maybe caches)
+# while a verb evaluates its arguments stays valid. A caller cuplyr can't identify
+# (code in a data mask or `eval()` environment) counts as user code, and the table
 # is then left to R's GC.
 #
 # Consequences for code in this package:
 # - A step must return the tables it makes, in lists, attributes or a
-#   vec_proxy() row-handle vector: a table held only in an environment or a
-#   closure is released when the call returns. So is a table parked in a cache
-#   that outlives the call (none does).
+#   vec_proxy() row-handle vector: a table held only in an environment, a closure
+#   or a cache that outlives the call is released when the call returns.
 # - A call that hands its value back by a non-local return (rlang::return_from())
-#   settles its scope with that value first (gpu_call_scope_settle()); an
-#   unwind would otherwise close it with nothing kept.
-# - A GPU op outside wrap_gpu_call() is not tracked (left to R's GC) and gets
-#   no OOM retry, so every op that creates a table goes through one.
+#   settles its scope with that value first (gpu_call_scope_settle()); an unwind
+#   would otherwise close it with nothing kept.
+# - A GPU op outside wrap_gpu_call() is not tracked (left to R's GC) and gets no
+#   OOM retry, so every op that creates a table goes through one.
 #
-# OOM retry: an out-of-memory failure in the OUTERMOST active wrapper frees the
-# attempt's step scope, runs gc() + gpu_gc(), and evaluates `expr` once more, in
-# the caller's frame. So `expr` must be safe to evaluate twice: it reads only
-# its inputs and assigns nothing it reads before assigning (tables are
-# immutable, F57), and it draws no random numbers and has no other effect a
-# second run would repeat (slice_sample() draws its rows before the wrapped
-# gather). A second OOM raises `cuplyr_error_gpu_oom`. A nested wrapper rethrows
-# an OOM unchanged (the outermost one decides), so a step is retried at most
-# once. A warning or message the failed attempt signalled has already reached
-# the user, so the retry's identical ones are muffled (one recording handler on
-# the happy path).
+# OOM retry: a failure in the OUTERMOST active wrapper frees the attempt's step
+# scope, runs gc() + gpu_gc(), and evaluates `expr` once more in the caller's
+# frame. So `expr` must be safe to evaluate twice: it reads only its inputs,
+# assigns nothing it reads before assigning, draws no random numbers
+# (slice_sample() draws its rows before the wrapped gather) and has no other
+# effect a second run would repeat. A second OOM raises `cuplyr_error_gpu_oom`. A
+# nested wrapper rethrows an OOM unchanged, so a step is retried at most once.
+# Warnings and messages the failed attempt already signalled are muffled when the
+# retry repeats them.
 #
 # Only what the GPU layer raised is reworded: a C++ exception (cudf, RMM,
 # Rcpp::stop) or a plain stop(). A condition R code classed on purpose passes
-# through unchanged -- `dplyr_error_join` (J5, `check_join_cardinality()`, whose
-# class/message every snapshot against dplyr's own condition depends on),
-# `vctrs_error_subscript`, `cuplyr_error_sum_overflow` / `cuplyr_summarise_rerun`
-# (F42, caught by class to rerun on the CPU), `cuplyr_error_rowwise_retype`,
-# rlang::abort() errors, dplyr's own errors. This holds for every wrap, however
-# much R logic runs inside it. `reword = FALSE` passes every error but a
-# surviving OOM through as raised (compute(): a lazy plan's errors read as they
-# did before F58).
+# through unchanged: `dplyr_error_join`, `vctrs_error_subscript`,
+# `cuplyr_error_sum_overflow` and `cuplyr_summarise_rerun` (caught by class to rerun
+# on the CPU), rlang::abort() errors. `reword = FALSE` passes every error but a
+# surviving OOM through as raised (compute()).
 gpu_wrap_state <- new.env(parent = emptyenv())
 gpu_wrap_state$depth <- 0L
 

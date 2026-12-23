@@ -168,13 +168,7 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   }, error = function(e) NA_character_)
 
   # -- GPU info --
-  info$gpu <- tryCatch({
-    if (requireNamespace("cuplyr", quietly = TRUE)) {
-      gpu_details()
-    } else {
-      list(available = FALSE, note = "cuplyr not loaded")
-    }
-  }, error = function(e) list(available = FALSE, error = conditionMessage(e)))
+  info$gpu <- tryCatch(gpu_details(), error = function(e) list(available = FALSE, error = conditionMessage(e)))
 
   # -- GPU memory resource --
   info$memory <- diag_memory()
