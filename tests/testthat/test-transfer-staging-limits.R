@@ -1,27 +1,20 @@
-# The staging pool when it cannot have its usual four buffers (#8). A host short
-# of pinned memory must still transfer: a strings upload holds two buffers at
-# once (characters and offsets) and a download holds up to four, so a pool
-# capped at one buffer is the harshest case. gpu_transfer_set_max_buffers(n) is
-# the internal test hook that caps it (it frees the pool and returns the old cap).
-# A host that can't pin even one buffer copies through pageable memory instead;
-# gpu_transfer_simulate_failure() makes the pool fail that way on purpose.
+# #8: the staging pool when it cannot have its usual four buffers. A strings
+# upload holds two buffers at once (characters and offsets) and a download up to
+# four, so a pool capped at one buffer is the harshest case. A host that can't pin
+# even one buffer copies through pageable memory. Internal hooks:
+#   gpu_transfer_set_max_buffers(n)       cap the pool (and free it); returns the old cap
+#   gpu_transfer_simulate_failure(what)   make the pool fail to pin or to start
 
-p8l_df <- function(n, seed = 1L) {
-  set.seed(seed)
-  data.frame(
-    i = replace(sample.int(1e6, n, replace = TRUE), sample.int(n, 10), NA),
-    x = replace(runif(n), sample.int(n, 10), NA),
-    l = sample(c(TRUE, FALSE, NA), n, replace = TRUE),
-    s = replace(paste0("k", sample.int(3000L, n, replace = TRUE)), sample.int(n, 50), NA),
-    long = replace(strrep("abcdefghij", sample.int(8L, n, replace = TRUE)), sample.int(n, 20), NA),
-    stringsAsFactors = FALSE
-  )
+# Caps the pool until the calling test ends. Returns the cap it replaced.
+p8l_local_buffers <- function(n, env = parent.frame()) {
+  old <- gpu_transfer_set_max_buffers(n)
+  withr::defer(gpu_transfer_set_max_buffers(old), envir = env)
+  invisible(old)
 }
 
 test_that("the buffer cap hook validates its argument and restores", {
   skip_if_no_gpu()
-  old <- gpu_transfer_set_max_buffers(2)
-  on.exit(gpu_transfer_set_max_buffers(old), add = TRUE)
+  old <- p8l_local_buffers(2)
   expect_equal(gpu_transfer_set_max_buffers(1), 2)
   expect_equal(gpu_transfer_set_max_buffers(old), 1)
   expect_error(gpu_transfer_set_max_buffers(0))
@@ -30,53 +23,6 @@ test_that("the buffer cap hook validates its argument and restores", {
   expect_equal(gpu_transfer_set_max_buffers(old), old)
   expect_error(gpu_transfer_set_max_buffers(NA_real_))
   expect_error(gpu_transfer_set_max_buffers("one"))
-})
-
-test_that("a pool capped at one buffer still uploads and collects every type", {
-  skip_if_no_gpu()
-  df <- p8l_df(60000L)
-  old_cap <- gpu_transfer_set_max_buffers(1)
-  old_chunk <- gpu_transfer_set_chunk_bytes(4096)
-  on.exit({
-    gpu_transfer_set_chunk_bytes(old_chunk)
-    gpu_transfer_set_max_buffers(old_cap)
-  }, add = TRUE)
-
-  gt <- tbl_gpu(df, lazy = FALSE)
-  info <- gpu_transfer_staging_info()
-  expect_identical(info$buffers, 1L)
-  expect_identical(as.data.frame(collect(gt)), df)
-  expect_identical(gpu_transfer_staging_info()$buffers, 1L)
-
-  # the default chunk size too
-  gpu_transfer_set_chunk_bytes(old_chunk)
-  gt <- tbl_gpu(df, lazy = FALSE)
-  expect_identical(gpu_transfer_staging_info()$buffers, 1L)
-  expect_identical(as.data.frame(collect(gt)), df)
-})
-
-test_that("a pool capped at two buffers matches the full pool", {
-  skip_if_no_gpu()
-  df <- p8l_df(60000L, seed = 2L)
-  old_cap <- gpu_transfer_set_max_buffers(2)
-  old_chunk <- gpu_transfer_set_chunk_bytes(8192)
-  on.exit({
-    gpu_transfer_set_chunk_bytes(old_chunk)
-    gpu_transfer_set_max_buffers(old_cap)
-  }, add = TRUE)
-  expect_identical(as.data.frame(collect(tbl_gpu(df, lazy = FALSE))), df)
-  expect_identical(gpu_transfer_staging_info()$buffers, 2L)
-})
-
-test_that("pinned_bytes counts the slack of every buffer", {
-  skip_if_no_gpu()
-  df <- p8l_df(60000L, seed = 3L)
-  old_chunk <- gpu_transfer_set_chunk_bytes(16384)
-  on.exit(gpu_transfer_set_chunk_bytes(old_chunk), add = TRUE)
-  gt <- tbl_gpu(df, lazy = FALSE)
-  info <- gpu_transfer_staging_info()
-  expect_gt(info$buffers, 0)
-  expect_equal(info$pinned_bytes, info$buffers * (16384 + 16))
 })
 
 # Every column type the package uploads (dates, POSIXct with a time zone, both
@@ -110,6 +56,15 @@ p8l_edge_df <- function(n = 30001L) {
     stringsAsFactors = FALSE
   )
 }
+
+test_that("pinned_bytes counts the slack of every buffer", {
+  skip_if_no_gpu()
+  local_chunk_bytes(16384)
+  gt <- tbl_gpu(p8l_types_df(60001L), lazy = FALSE)
+  info <- gpu_transfer_staging_info()
+  expect_gt(info$buffers, 0)
+  expect_equal(info$pinned_bytes, info$buffers * (16384 + 16))
+})
 
 # Column by column, so a slice's row names don't matter; integer64 by value.
 p8l_expect_same <- function(got, want, label = "") {
@@ -161,12 +116,8 @@ test_that("a pool capped at one or two buffers transfers every column type", {
   skip_if_no_gpu()
   df <- p8l_types_df(60001L)
   edge <- p8l_edge_df()
-  old_cap <- gpu_transfer_set_max_buffers(1)
-  old_chunk <- gpu_transfer_set_chunk_bytes(4096)
-  on.exit({
-    gpu_transfer_set_chunk_bytes(old_chunk)
-    gpu_transfer_set_max_buffers(old_cap)
-  }, add = TRUE)
+  p8l_local_buffers(1)
+  old_chunk <- local_chunk_bytes(4096)
   for (cap in c(1, 2)) {
     gpu_transfer_set_max_buffers(cap)
     for (bytes in c(4096, old_chunk)) {
@@ -191,12 +142,8 @@ test_that("strings with 64-bit offsets go through a pool capped at one buffer", 
   x <- replace(paste0("v", sample.int(5000L, n, TRUE), strrep("z", sample(0:40, n, TRUE))),
                sample.int(n, 300), NA)
   df <- data.frame(s = x, k = seq_len(n), stringsAsFactors = FALSE)
-  old_cap <- gpu_transfer_set_max_buffers(1)
-  old_chunk <- gpu_transfer_set_chunk_bytes(4096)
-  on.exit({
-    gpu_transfer_set_chunk_bytes(old_chunk)
-    gpu_transfer_set_max_buffers(old_cap)
-  }, add = TRUE)
+  p8l_local_buffers(1)
+  old_chunk <- local_chunk_bytes(4096)
   for (bytes in c(4096, old_chunk)) {
     gpu_transfer_set_chunk_bytes(bytes)
     g <- tbl_gpu(df, lazy = FALSE)
@@ -229,11 +176,8 @@ test_that("with no pinned memory at all, every transfer copies through pageable 
   skip_if_no_gpu()
   df <- p8l_types_df(60001L, seed = 6L)
   edge <- p8l_edge_df()
-  old_chunk <- gpu_transfer_set_chunk_bytes(4096)
-  on.exit({
-    gpu_transfer_simulate_failure("none")
-    gpu_transfer_set_chunk_bytes(old_chunk)
-  }, add = TRUE)
+  old_chunk <- local_chunk_bytes(4096)
+  withr::defer(gpu_transfer_simulate_failure("none"))
   # "pinned": every cudaHostAlloc fails (a real CUDA error, which must not be
   # left for libcudf to find); "stream": the pool can't even make its stream
   gpu_transfer_take_cuda_error()   # start clean
@@ -262,7 +206,7 @@ test_that("with no pinned memory at all, every transfer copies through pageable 
 
 # libcudf allows bytes under a null string row and any index under a null
 # dictionary row; collect() must read neither. gpu_test_make_column() builds
-# such columns (src/test_fixture_column.cpp).
+# such columns (inst/binding/src/test_fixture_column.cpp).
 p8l_fixture_gt <- function(type, values, schema_type) {
   new_tbl_gpu(
     ptr = gpu_test_make_column(type, values, 0L),
@@ -274,8 +218,7 @@ p8l_fixture_gt <- function(type, values, schema_type) {
 test_that("bytes under null string rows are never made into strings, a NUL among them", {
   skip_if_no_gpu()
   set.seed(11)
-  old_chunk <- gpu_transfer_set_chunk_bytes(4096)
-  on.exit(gpu_transfer_set_chunk_bytes(old_chunk), add = TRUE)
+  old_chunk <- local_chunk_bytes(4096)
   for (n in c(40L, 20011L)) {
     vals <- sample(c("a", "bb", "", strrep("w", 30), paste0("k", 1:20), NA), n, TRUE)
     vals[c(1L, n)] <- NA
@@ -293,8 +236,7 @@ test_that("bytes under null string rows are never made into strings, a NUL among
 test_that("a null dictionary row with an INT32_MAX index collects as NA", {
   skip_if_no_gpu()
   set.seed(12)
-  old_chunk <- gpu_transfer_set_chunk_bytes(4096)
-  on.exit(gpu_transfer_set_chunk_bytes(old_chunk), add = TRUE)
+  old_chunk <- local_chunk_bytes(4096)
   for (n in c(40L, 50021L)) {
     vals <- sample(c("b", "a", "c", NA), n, TRUE)
     vals[c(1L, n)] <- NA
