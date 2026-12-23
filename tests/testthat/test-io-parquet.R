@@ -1,5 +1,4 @@
-# F85 (cuplyr's own checks, beside the PM's acceptance files): footer encodings,
-# odd labels and zones, the plan display, dim().
+# Parquet files: footer encodings, odd labels and zones, the plan display, dim().
 
 test_that("netstrings round-trip any label and reject anything malformed", {
   skip_if_no_binding()

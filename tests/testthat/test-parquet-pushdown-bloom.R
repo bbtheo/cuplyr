@@ -1,9 +1,8 @@
-# F85 round 3: an `==` pushed into the reader is decided by the Bloom filter when
-# the file has one, and a Bloom filter holds a value's bits. The fixture was
-# written by DuckDB (which writes Bloom filters; libcudf's writer doesn't by
-# default): each of its 8 row groups holds a random subset of each domain, so a
-# literal is often within a row group's min/max but absent from it, and only the
-# Bloom filter can drop that group.
+# An `==` pushed into the reader is decided by the Bloom filter when the file has
+# one, and a Bloom filter holds a value's bits. The fixture was written by DuckDB
+# (libcudf's writer makes no Bloom filters by default): each of its 8 row groups
+# holds a random subset of each domain, so a literal is often within a row group's
+# min/max but absent from it, and only the Bloom filter can drop that group.
 
 bloom_fixture <- function() test_path("fixtures", "parquet-bloom", "duckdb_bloom_types.parquet")
 
