@@ -1,4 +1,4 @@
-# F88 acceptance tests: CPU fallbacks and plan breaks are two kinds of notice.
+# F88: CPU fallbacks and plan breaks are two kinds of notice.
 #
 # - `cuplyr_cpu_fallback`: data went to the host and (part of) the verb ran in
 #   R. Governed by `options(cuplyr.fallback = "silent" | "warn" | "error")`
@@ -13,68 +13,22 @@
 #   (`cuplyr_warning_invalid_option`) and the default is used.
 # - The default stays silent for both.
 
-f88_df <- function(n = 1000L) {
+f88_df <- function(n) {
   i <- seq_len(n)
   tibble::tibble(x = i / n, y = rev(i) / n, z = (i %% 7) * 1.5)
-}
-
-f88_small <- function() {
-  tibble::tibble(
-    x = c(1, 2, 3, 4, 5, 6),
-    y = c(2, 3, 4, 5, 6, 7),
-    i = c(1L, 2L, 3L, 4L, 5L, 6L),
-    g = c("a", "a", "b", "b", "c", "c")
-  )
-}
-
-# Run `expr`; return its value, the conditions signalled by class, and every
-# warning (muffled).
-f88_capture <- function(expr) {
-  cpu <- list()
-  pb <- list()
-  warns <- list()
-  msgs <- list()
-  value <- withCallingHandlers(
-    expr,
-    cuplyr_cpu_fallback = function(c) cpu[[length(cpu) + 1L]] <<- c,
-    cuplyr_plan_break = function(c) pb[[length(pb) + 1L]] <<- c,
-    warning = function(w) {
-      warns[[length(warns) + 1L]] <<- w
-      invokeRestart("muffleWarning")
-    },
-    message = function(m) {
-      msgs[[length(msgs) + 1L]] <<- m
-      invokeRestart("muffleMessage")
-    }
-  )
-  list(value = value, cpu = cpu, pb = pb, warns = warns, msgs = msgs)
 }
 
 f88_of_class <- function(conds, class) {
   Filter(function(c) inherits(c, class), conds)
 }
 
-f88_quiet_options <- function(.env = parent.frame()) {
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL, .local_envir = .env)
-}
-
 # Two pending lazy steps (filter + mutate) on the small table
-f88_lazy2 <- function(df = f88_small()) {
-  tbl_gpu(df, lazy = TRUE) |> filter(x > 1) |> mutate(w = x + 1)
+f88_lazy2 <- function() {
+  tbl_gpu(f88_small, lazy = TRUE) |> filter(x > 1) |> mutate(w = x + 1)
 }
 
-# A valid CPU-fallback condition (signal, warning or error)
-f88_expect_cpu_fields <- function(c) {
-  expect_true(is.character(c$verb) && length(c$verb) == 1L && nzchar(c$verb))
-  expect_true(is.character(c$reason) && length(c$reason) == 1L && !is.na(c$reason) &&
-                nzchar(c$reason))
-  expect_false(identical(c$reason, paste0(c$verb, "()")))
-  for (f in c("rows", "cols", "bytes")) {
-    expect_true(is.numeric(c[[f]]) && length(c[[f]]) == 1L && is.finite(c[[f]]) && c[[f]] >= 0,
-                info = f)
-  }
-  expect_true(is.character(c$expr) && length(c$expr) == 1L)
-}
+f88_break <- function(...) capture_notices(f88_lazy2() |> summarise(s = sum(i + 1L)) |> collect(), ...)
+f88_fall_back <- function(...) run_notices(function(t) mutate(t, w = qnorm(x / 10)), f88_small, ...)
 
 # ---------------------------------------------------------------------------
 # (1) a plan break is not a CPU fallback
@@ -82,13 +36,12 @@ f88_expect_cpu_fields <- function(c) {
 test_that("F88: cuplyr.fallback = 'error' never fires for a lazy summarise that stays on the GPU", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error", cuplyr.plan_break = NULL)
-  df <- f88_small()
-  expect_same_as_dplyr_lazy(df, function(d) d |> filter(x > 1) |> summarise(m = mean(x * y)))
-  expect_same_as_dplyr_lazy(df, function(d) {
+  expect_same_as_dplyr_lazy(f88_small, function(d) d |> filter(x > 1) |> summarise(m = mean(x * y)))
+  expect_same_as_dplyr_lazy(f88_small, function(d) {
     d |> filter(x > 1) |> group_by(g) |> summarise(m = mean(x * y), s = sum(cumsum(x)))
   })
 
-  got <- f88_capture(f88_lazy2() |> summarise(s = sum(i + 1L)) |> collect())
+  got <- f88_break(fallback = "error")
   expect_length(got$cpu, 0L)
   expect_length(got$pb, 1L)
   expect_length(got$warns, 0L)
@@ -102,78 +55,65 @@ test_that("F88: cuplyr.fallback = 'error' never fires for a lazy summarise that 
   expect_no_match(conditionMessage(pb), "fell back|CPU evaluation")
 })
 
+# Calls that compute the pending plan, with the verb and a text of the notice
+f88_plan_breaks <- list(
+  list(f = function(t) t |> summarise(s = sum(i + 1L)), verb = "summarise", text = "integer sum()"),
+  list(f = function(t) t |> summarise(s = mean(i * sum(i))), verb = "summarise", text = "mean(i * sum(i))"),
+  list(f = function(t) t |> summarise(m = max(i)), verb = "summarise", text = "max"),
+  list(f = function(t) t |> group_by(g) |> summarise(s = sum(i + 1L)), verb = "summarise", text = NULL),
+  list(f = function(t) t |> summarise(), verb = "summarise", text = NULL),
+  list(f = function(t) t |> select(-everything()), verb = "select", text = NULL),
+  list(f = function(t) t |> transmute(), verb = "transmute", text = NULL),
+  list(f = function(t) t |> reframe(s = sum(i), q = quantile(x, c(0.25, 0.75))),
+       verb = "reframe", text = "sum")
+)
+
 test_that("F88: cuplyr.fallback = 'warn' reports no plan break as a CPU fallback", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn", cuplyr.plan_break = NULL)
-  df <- f88_small()
-  pipelines <- list(
-    temp_col = function(t) t |> summarise(s = sum(i + 1L)),
-    window_arg = function(t) t |> summarise(s = mean(i * sum(i))),
-    int_max = function(t) t |> summarise(m = max(i)),
-    grouped_temp = function(t) t |> group_by(g) |> summarise(s = sum(i + 1L)),
-    no_dots = function(t) t |> summarise(),
-    zero_select = function(t) t |> select(-everything()),
-    zero_transmute = function(t) t |> transmute(),
-    reframe_int_sum = function(t) t |> reframe(s = sum(i), q = quantile(x, c(0.25, 0.75)))
-  )
-  for (nm in names(pipelines)) {
-    got <- f88_capture(pipelines[[nm]](f88_lazy2(df)) |> collect())
+  for (k in seq_along(f88_plan_breaks)) {
+    got <- capture_notices(f88_plan_breaks[[k]]$f(f88_lazy2()) |> collect(), fallback = "warn")
     expect_length(got$warns, 0L)
     expect_length(got$cpu, 0L)
     expect_gte(length(got$pb), 1L)
     for (pb in got$pb) {
-      expect_equal(pb$steps, 2, info = nm)
-      expect_true(is.character(pb$verb) && nzchar(pb$verb), info = nm)
-      expect_true(is.character(pb$reason) && nzchar(pb$reason), info = nm)
+      expect_equal(pb$steps, 2, info = k)
+      expect_true(is.character(pb$verb) && nzchar(pb$verb), info = k)
+      expect_true(is.character(pb$reason) && nzchar(pb$reason), info = k)
     }
   }
 })
 
 test_that("F88: every plan-break site warns under cuplyr.plan_break = 'warn', with the verb", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "error", cuplyr.plan_break = "warn")
-  df <- f88_small()
-  cases <- list(
-    list(f = function(t) t |> summarise(s = sum(i + 1L)), verb = "summarise", text = "integer sum()"),
-    list(f = function(t) t |> summarise(s = mean(i * sum(i))), verb = "summarise", text = "mean(i * sum(i))"),
-    list(f = function(t) t |> summarise(m = max(i)), verb = "summarise", text = "max"),
-    list(f = function(t) t |> summarise(), verb = "summarise", text = NULL),
-    list(f = function(t) t |> select(-everything()), verb = "select", text = NULL),
-    list(f = function(t) t |> transmute(), verb = "transmute", text = NULL),
-    list(f = function(t) t |> reframe(s = sum(i), q = quantile(x, c(0.25, 0.75))),
-         verb = "reframe", text = "sum")
-  )
-  for (k in seq_along(cases)) {
-    cs <- cases[[k]]
-    got <- f88_capture(cs$f(f88_lazy2(df)) |> collect())
-    w <- f88_of_class(got$warns, "cuplyr_warning_plan_break")
-    expect_length(w, 1L)
+  for (k in seq_along(f88_plan_breaks)) {
+    cs <- f88_plan_breaks[[k]]
+    got <- capture_notices(cs$f(f88_lazy2()) |> collect(), fallback = "error", plan_break = "warn")
     expect_length(got$warns, 1L)
-    expect_false(inherits(w[[1L]], "cuplyr_cpu_fallback"))
-    expect_identical(w[[1L]]$verb, cs$verb, info = k)
-    expect_equal(w[[1L]]$steps, 2, info = k)
-    expect_match(conditionMessage(w[[1L]]), paste0(cs$verb, "()"), fixed = TRUE, info = k)
-    expect_match(conditionMessage(w[[1L]]), "2 pending step", info = k)
+    w <- got$warns[[1L]]
+    expect_s3_class(w, "cuplyr_warning_plan_break")
+    expect_false(inherits(w, "cuplyr_cpu_fallback"))
+    expect_identical(w$verb, cs$verb, info = k)
+    expect_equal(w$steps, 2, info = k)
+    expect_match(conditionMessage(w), paste0(cs$verb, "()"), fixed = TRUE, info = k)
+    expect_match(conditionMessage(w), "2 pending step", info = k)
     if (!is.null(cs$text)) {
-      expect_match(conditionMessage(w[[1L]]), cs$text, fixed = TRUE, info = k)
+      expect_match(conditionMessage(w), cs$text, fixed = TRUE, info = k)
     }
-    expect_no_match(conditionMessage(w[[1L]]), "fell back|CPU evaluation", info = k)
+    expect_no_match(conditionMessage(w), "fell back|CPU evaluation", info = k)
   }
 })
 
 test_that("F88: an eager table has no plan break and no fallback on those calls", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "error", cuplyr.plan_break = "warn")
-  df <- f88_small()
-  got <- f88_capture({
-    t <- tbl_gpu(df)
+  got <- capture_notices({
+    t <- tbl_gpu(f88_small)
     list(
       summarise(t, m = mean(x * y)) |> collect(),
       summarise(t, s = sum(cumsum(x))) |> collect(),
       summarise(t, m = max(i)) |> collect(),
       select(t, -everything()) |> collect()
     )
-  })
+  }, fallback = "error", plan_break = "warn")
   expect_length(got$pb, 0L)
   expect_length(got$cpu, 0L)
   expect_length(got$warns, 0L)
@@ -182,42 +122,39 @@ test_that("F88: an eager table has no plan break and no fallback on those calls"
 test_that("F88: a plan break inside summarise(cur_group_id()) keeps the call on the GPU", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error", cuplyr.plan_break = NULL)
-  df <- f88_small()
   pipeline <- function(d) {
     d |> filter(x > 1) |> group_by(g) |> summarise(id = dplyr::cur_group_id(), m = mean(x * y))
   }
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
-  got <- f88_capture(pipeline(tbl_gpu(df, lazy = TRUE)) |> collect())
-  expect_length(got$cpu, 0L)
+  expect_dplyr_both(f88_small, pipeline)
+  expect_length(run_notices(pipeline, f88_small, lazy = TRUE, fallback = "error")$cpu, 0L)
 })
 
 # ---------------------------------------------------------------------------
-# (3) CPU-fallback content: verb, expression, reason, size
+# (2) CPU-fallback content: verb, expression, reason, size
 
 test_that("F88: an eager CPU fallback names the expression, the reason and the size", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn", cuplyr.plan_break = NULL)
   df <- f88_df(1000L)
-  got <- f88_capture(tbl_gpu(df) |> mutate(a = x + 1, w = qnorm(x / 10)) |> collect())
-  expect_equal(got$value, dplyr::mutate(df, a = x + 1, w = qnorm(x / 10)))
+  f <- function(t) mutate(t, a = x + 1, w = qnorm(x / 10))
+  got <- run_notices(f, df, fallback = "warn")
+  expect_equal(got$value, f(df))
 
   expect_length(got$cpu, 1L)
-  w <- f88_of_class(got$warns, "cuplyr_warning_cpu_fallback")
-  expect_length(w, 1L)
   expect_length(got$warns, 1L)
-  expect_false(inherits(w[[1L]], "cuplyr_cpu_fallback"))
-  for (c in list(got$cpu[[1L]], w[[1L]])) {
-    f88_expect_cpu_fields(c)
-    expect_identical(c$verb, "mutate")
-    expect_identical(c$expr, "qnorm(x / 10)")
-    expect_match(c$reason, "qnorm()", fixed = TRUE)
-    expect_equal(c$rows, 1000)
-    expect_equal(c$cols, 3)
-    expect_gte(c$bytes, 24000)
-    expect_lte(c$bytes, 30000)
+  w <- got$warns[[1L]]
+  expect_s3_class(w, "cuplyr_warning_cpu_fallback")
+  expect_false(inherits(w, "cuplyr_cpu_fallback"))
+  for (cpu in list(got$cpu[[1L]], w)) {
+    f88_expect_cpu_fields(cpu)
+    expect_identical(cpu$verb, "mutate")
+    expect_identical(cpu$expr, "qnorm(x / 10)")
+    expect_match(cpu$reason, "qnorm()", fixed = TRUE)
+    expect_equal(cpu$rows, 1000)
+    expect_equal(cpu$cols, 3)
+    expect_gte(cpu$bytes, 24000)
+    expect_lte(cpu$bytes, 30000)
   }
-  msg <- conditionMessage(w[[1L]])
+  msg <- conditionMessage(w)
   expect_match(msg, "cuplyr: mutate() fell back to CPU evaluation for: qnorm(x / 10)", fixed = TRUE)
   expect_match(msg, "qnorm()", fixed = TRUE)
   expect_match(msg, "1,000 rows x 3 cols (about ", fixed = TRUE)
@@ -226,20 +163,18 @@ test_that("F88: an eager CPU fallback names the expression, the reason and the s
 
 test_that("F88: a lazy CPU fallback reports the size of the computed table", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn", cuplyr.plan_break = "warn")
   df <- f88_df(1000L)
-  got <- f88_capture(
-    tbl_gpu(df, lazy = TRUE) |> filter(x > 0.5) |> mutate(w = qnorm(x / 10)) |> collect()
-  )
-  expect_equal(got$value, df |> dplyr::filter(x > 0.5) |> dplyr::mutate(w = qnorm(x / 10)))
+  f <- function(t) t |> filter(x > 0.5) |> mutate(w = qnorm(x / 10))
+  got <- run_notices(f, df, lazy = TRUE, fallback = "warn", plan_break = "warn")
+  expect_equal(got$value, f(df))
   expect_length(got$cpu, 1L)
-  c <- got$cpu[[1L]]
-  f88_expect_cpu_fields(c)
-  expect_identical(c$verb, "mutate")
-  expect_equal(c$rows, 500)
-  expect_equal(c$cols, 3)
-  expect_gte(c$bytes, 12000)
-  expect_lte(c$bytes, 15000)
+  cpu <- got$cpu[[1L]]
+  f88_expect_cpu_fields(cpu)
+  expect_identical(cpu$verb, "mutate")
+  expect_equal(cpu$rows, 500)
+  expect_equal(cpu$cols, 3)
+  expect_gte(cpu$bytes, 12000)
+  expect_lte(cpu$bytes, 15000)
   w <- f88_of_class(got$warns, "cuplyr_warning_cpu_fallback")
   expect_length(w, 1L)
   expect_match(conditionMessage(w[[1L]]), "500 rows x 3 cols", fixed = TRUE)
@@ -247,7 +182,6 @@ test_that("F88: a lazy CPU fallback reports the size of the computed table", {
 
 test_that("F88: filter(), summarise() and arrange() name the unsupported function", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn", cuplyr.plan_break = NULL)
   df <- f88_df(200L)
   cases <- list(
     list(f = function(t) filter(t, qnorm(x / 10) < -1.5), verb = "filter",
@@ -258,102 +192,90 @@ test_that("F88: filter(), summarise() and arrange() name the unsupported functio
          expr = "qnorm(z / 20)")
   )
   for (cs in cases) {
+    cpu <- f88_expect_blamed(cs$f, cs$expr, "qnorm()", df = df, verb = cs$verb)
+    expect_equal(cpu$rows, 200)
+    expect_equal(cpu$cols, 3)
     for (lazy in c(FALSE, TRUE)) {
-      got <- f88_capture(cs$f(tbl_gpu(df, lazy = lazy)) |> collect())
-      expect_length(got$cpu, 1L)
-      c <- got$cpu[[1L]]
-      f88_expect_cpu_fields(c)
-      expect_identical(c$verb, cs$verb)
-      expect_identical(c$expr, cs$expr)
-      expect_match(c$reason, "qnorm()", fixed = TRUE)
-      expect_equal(c$rows, 200)
-      expect_equal(c$cols, 3)
+      got <- run_notices(cs$f, df, lazy, fallback = "warn")
       w <- f88_of_class(got$warns, "cuplyr_warning_cpu_fallback")
       expect_length(w, 1L)
       expect_match(conditionMessage(w[[1L]]),
                    paste0(cs$verb, "() fell back to CPU evaluation for: ", cs$expr), fixed = TRUE)
     }
   }
-  withr::local_options(cuplyr.fallback = NULL)
-  expect_same_as_dplyr(df, function(d) filter(d, qnorm(x / 10) < -1.5))
-  expect_same_as_dplyr_lazy(df, function(d) summarise(d, s = sum(qnorm(x / 10))))
 })
 
 test_that("F88: the reason names rowwise, a user's shadowing function and an unsupported type", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn", cuplyr.plan_break = NULL)
-  df <- f88_small()
-
-  got <- f88_capture(tbl_gpu(df) |> rowwise() |> mutate(m = qnorm(x / 10)) |> collect())
-  expect_length(got$cpu, 1L)
-  f88_expect_cpu_fields(got$cpu[[1L]])
-  expect_match(got$cpu[[1L]]$reason, "rowwise")
+  f88_expect_blamed(function(t) mutate(rowwise(t), m = qnorm(x / 10)), NULL, "rowwise")
 
   mean <- function(x) 42
-  got <- f88_capture(tbl_gpu(df) |> summarise(m = mean(x)) |> collect())
-  expect_equal(got$value$m, 42)
-  expect_length(got$cpu, 1L)
-  f88_expect_cpu_fields(got$cpu[[1L]])
-  expect_identical(got$cpu[[1L]]$expr, "mean(x)")
-  expect_match(got$cpu[[1L]]$reason, "`mean`", fixed = TRUE)
+  f88_expect_blamed(function(t) summarise(t, m = mean(x)), "mean(x)", "`mean`")
 
   dd <- tibble::tibble(d = as.Date("2020-01-01") + 0:5, v = 1:6)
-  got <- f88_capture(tbl_gpu(dd) |> filter(d < 18265) |> collect())
-  expect_equal(got$value, dplyr::filter(dd, d < 18265))
-  expect_length(got$cpu, 1L)
-  f88_expect_cpu_fields(got$cpu[[1L]])
-  expect_identical(got$cpu[[1L]]$expr, "d < 18265")
-  expect_match(got$cpu[[1L]]$reason, "(?i)type|date", perl = TRUE)
-  expect_no_match(got$cpu[[1L]]$reason, "no GPU implementation")
+  cpu <- f88_expect_blamed(function(t) filter(t, d < 18265), "d < 18265", NULL,
+                           not = "no GPU implementation", df = dd)
+  expect_match(cpu$reason, "(?i)type|date", perl = TRUE)
 })
 
 test_that("F88: a selection that reads values is a CPU fallback with the table's size", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn", cuplyr.plan_break = "warn")
   df <- f88_df(1000L)
-  got <- f88_capture(
-    tbl_gpu(df, lazy = TRUE) |> filter(x > 0.5) |> select(where(~ mean(.x) > 0.7)) |> collect()
-  )
-  expect_equal(got$value, df |> dplyr::filter(x > 0.5) |> dplyr::select(where(~ mean(.x) > 0.7)))
+  f <- function(t) t |> filter(x > 0.5) |> select(where(~ mean(.x) > 0.7))
+  got <- run_notices(f, df, lazy = TRUE, fallback = "warn", plan_break = "warn")
+  expect_equal(got$value, f(df))
   expect_length(got$cpu, 1L)
   expect_length(got$pb, 0L)
-  c <- got$cpu[[1L]]
-  f88_expect_cpu_fields(c)
-  expect_identical(c$verb, "select")
-  expect_match(c$reason, "selection")
-  expect_equal(c$rows, 500)
-  expect_equal(c$cols, 3)
+  cpu <- got$cpu[[1L]]
+  f88_expect_cpu_fields(cpu)
+  expect_identical(cpu$verb, "select")
+  expect_match(cpu$reason, "selection")
+  expect_equal(cpu$rows, 500)
+  expect_equal(cpu$cols, 3)
 
   # .by = <value predicate> names the user's verb
-  got <- f88_capture(
-    tbl_gpu(df) |> mutate(n = dplyr::n(), .by = where(~ is.numeric(.x) && max(.x) > 9)) |> collect()
-  )
+  got <- run_notices(function(t) mutate(t, n = dplyr::n(), .by = where(~ is.numeric(.x) && max(.x) > 9)), df)
   expect_length(got$cpu, 1L)
   expect_identical(got$cpu[[1L]]$verb, "mutate")
 })
 
 test_that("F88: a two-table fallback reports both tables' sizes", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn", cuplyr.plan_break = NULL)
   a <- tibble::tibble(x = c(1, 2, 3, 4), y = c(2, 3, 4, 5))
   b <- tibble::tibble(x = c(1, 3, 5), y = c(1, 4, 6), v = c(10, 20, 30))
-  got <- f88_capture(
+  got <- capture_notices(
     left_join(tbl_gpu(a), tbl_gpu(b), by = dplyr::join_by(closest(x >= x), closest(y >= y))) |> collect()
   )
   expect_length(got$cpu, 1L)
-  c <- got$cpu[[1L]]
-  f88_expect_cpu_fields(c)
-  expect_identical(c$verb, "left_join")
-  expect_match(c$reason, "closest")
-  expect_equal(c$rows, 7)
-  expect_equal(c$cols, 5)
-  expect_gte(c$bytes, 8 * (4 * 2 + 3 * 3))
+  cpu <- got$cpu[[1L]]
+  f88_expect_cpu_fields(cpu)
+  expect_identical(cpu$verb, "left_join")
+  expect_match(cpu$reason, "closest")
+  expect_equal(cpu$rows, 7)
+  expect_equal(cpu$cols, 5)
+  expect_gte(cpu$bytes, 8 * (4 * 2 + 3 * 3))
+})
+
+test_that("F88: a rowwise two-table fallback reports both tables' sizes", {
+  skip_if_no_gpu()
+  a <- tibble::tibble(x = c(1, 2, 3, 4), y = c(2, 3, 4, 5))
+  b <- tibble::tibble(x = c(1, 3, 5), y = c(1, 4, 6))
+  expect_size <- function(expr, rows) {
+    got <- capture_notices(collect(expr))
+    expect_gte(length(got$cpu), 1L)
+    cpu <- got$cpu[[length(got$cpu)]]
+    f88_expect_cpu_fields(cpu)
+    expect_equal(cpu$rows, rows)
+    expect_equal(cpu$cols, 4)
+  }
+  expect_size(union(rowwise(tbl_gpu(a)), tbl_gpu(b)), 7)
+  expect_size(rows_update(rowwise(tbl_gpu(a)), tbl_gpu(b[1:2, ]), by = "x"), 6)
+  # a lazy y counts after its pending steps
+  expect_size(union(rowwise(tbl_gpu(a)), filter(tbl_gpu(b, lazy = TRUE), x > 1)), 6)
 })
 
 test_that("F88: every CPU fallback carries a real reason and a size", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  df <- f88_small()
   shadow_abs <- function(t) {
     abs <- function(x) x
     t |> mutate(a = abs(x))
@@ -375,12 +297,12 @@ test_that("F88: every CPU fallback carries a real reason and a size", {
   )
   for (k in seq_along(pipelines)) {
     for (lazy in c(FALSE, TRUE)) {
-      got <- f88_capture(pipelines[[k]](tbl_gpu(df, lazy = lazy)) |> collect())
+      got <- run_notices(pipelines[[k]], f88_small, lazy)
       expect_gte(length(got$cpu), 1L)
-      for (c in got$cpu) {
-        f88_expect_cpu_fields(c)
-        expect_equal(c$rows, 6, info = paste(k, lazy))
-        expect_equal(c$cols, 4, info = paste(k, lazy))
+      for (cpu in got$cpu) {
+        f88_expect_cpu_fields(cpu)
+        expect_equal(cpu$rows, 6, info = paste(k, lazy))
+        expect_equal(cpu$cols, 4, info = paste(k, lazy))
       }
       expect_length(got$warns, 0L)
       expect_length(got$msgs, 0L)
@@ -391,8 +313,7 @@ test_that("F88: every CPU fallback carries a real reason and a size", {
 test_that("F88: cuplyr.fallback = 'error' raises a classed error with the fields", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error", cuplyr.plan_break = NULL)
-  df <- f88_df(100L)
-  err <- tryCatch(tbl_gpu(df) |> mutate(w = qnorm(x / 10)), error = function(e) e)
+  err <- tryCatch(tbl_gpu(f88_df(100L)) |> mutate(w = qnorm(x / 10)), error = function(e) e)
   expect_s3_class(err, "cuplyr_error_fallback")
   f88_expect_cpu_fields(err)
   expect_identical(err$verb, "mutate")
@@ -405,208 +326,235 @@ test_that("F88: cuplyr.fallback = 'error' raises a classed error with the fields
 })
 
 # ---------------------------------------------------------------------------
-# (4) option values
+# (3) option values
 
 test_that("F88: cuplyr.fallback = 'warning' is an alias of 'warn'", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warning", cuplyr.plan_break = NULL)
-  got <- f88_capture(tbl_gpu(f88_small()) |> mutate(w = qnorm(x / 10)) |> collect())
-  expect_length(f88_of_class(got$warns, "cuplyr_warning_cpu_fallback"), 1L)
-  expect_length(f88_of_class(got$warns, "cuplyr_warning_invalid_option"), 0L)
+  got <- f88_fall_back(fallback = "warning")
   expect_length(got$warns, 1L)
+  expect_s3_class(got$warns[[1L]], "cuplyr_warning_cpu_fallback")
 })
 
 test_that("F88: cuplyr.plan_break = 'warning' is an alias of 'warn'", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = "warning")
-  got <- f88_capture(f88_lazy2() |> summarise(s = sum(i + 1L)) |> collect())
-  expect_length(f88_of_class(got$warns, "cuplyr_warning_plan_break"), 1L)
+  got <- f88_break(plan_break = "warning")
   expect_length(got$warns, 1L)
+  expect_s3_class(got$warns[[1L]], "cuplyr_warning_plan_break")
 })
 
 test_that("F88: an invalid cuplyr.fallback value warns once and is treated as silent", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "bogus-f88-a", cuplyr.plan_break = NULL)
-  df <- f88_small()
-  got <- f88_capture(tbl_gpu(df) |> mutate(w = qnorm(x / 10)) |> collect())
-  inv <- f88_of_class(got$warns, "cuplyr_warning_invalid_option")
-  expect_length(inv, 1L)
+  got <- f88_fall_back(fallback = "bogus-f88-a")
   expect_length(got$warns, 1L)
-  expect_identical(inv[[1L]]$option, "cuplyr.fallback")
-  msg <- conditionMessage(inv[[1L]])
-  expect_match(msg, "cuplyr.fallback", fixed = TRUE)
-  expect_match(msg, "bogus-f88-a", fixed = TRUE)
-  expect_match(msg, "\"silent\"", fixed = TRUE)
-  expect_match(msg, "\"warn\"", fixed = TRUE)
-  expect_match(msg, "\"error\"", fixed = TRUE)
+  invalid <- got$warns[[1L]]
+  expect_s3_class(invalid, "cuplyr_warning_invalid_option")
+  expect_identical(invalid$option, "cuplyr.fallback")
+  for (text in c("cuplyr.fallback", "bogus-f88-a", "\"silent\"", "\"warn\"", "\"error\"")) {
+    expect_match(conditionMessage(invalid), text, fixed = TRUE)
+  }
   expect_length(got$cpu, 1L)
 
   # the same value again: no second warning
-  got <- f88_capture(tbl_gpu(df) |> filter(qnorm(x / 10) > -2) |> collect())
+  got <- run_notices(function(t) filter(t, qnorm(x / 10) > -2), f88_small, fallback = "bogus-f88-a")
   expect_length(got$warns, 0L)
   expect_length(got$cpu, 1L)
 
   # another invalid value warns again
-  withr::local_options(cuplyr.fallback = "bogus-f88-b")
-  got <- f88_capture(tbl_gpu(df) |> mutate(w = qnorm(x / 10)) |> collect())
-  expect_length(f88_of_class(got$warns, "cuplyr_warning_invalid_option"), 1L)
+  got <- f88_fall_back(fallback = "bogus-f88-b")
   expect_length(got$warns, 1L)
+  expect_s3_class(got$warns[[1L]], "cuplyr_warning_invalid_option")
 })
 
 test_that("F88: an invalid cuplyr.plan_break value ('error' included) warns once, never errors", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = "error")
-  got <- f88_capture(f88_lazy2() |> summarise(s = sum(i + 1L)) |> collect())
-  inv <- f88_of_class(got$warns, "cuplyr_warning_invalid_option")
-  expect_length(inv, 1L)
+  got <- f88_break(plan_break = "error")
   expect_length(got$warns, 1L)
-  expect_identical(inv[[1L]]$option, "cuplyr.plan_break")
-  expect_match(conditionMessage(inv[[1L]]), "cuplyr.plan_break", fixed = TRUE)
+  invalid <- got$warns[[1L]]
+  expect_s3_class(invalid, "cuplyr_warning_invalid_option")
+  expect_identical(invalid$option, "cuplyr.plan_break")
+  expect_match(conditionMessage(invalid), "cuplyr.plan_break", fixed = TRUE)
   expect_length(got$pb, 1L)
   expect_equal(nrow(got$value), 1L)
 
-  got <- f88_capture(f88_lazy2() |> summarise(s = sum(i + 1L)) |> collect())
-  expect_length(got$warns, 0L)
+  expect_length(f88_break(plan_break = "error")$warns, 0L)
 
-  withr::local_options(cuplyr.plan_break = TRUE)
-  got <- f88_capture(f88_lazy2() |> summarise(s = sum(i + 1L)) |> collect())
-  expect_length(f88_of_class(got$warns, "cuplyr_warning_invalid_option"), 1L)
+  got <- f88_break(plan_break = TRUE)
   expect_length(got$warns, 1L)
+  expect_s3_class(got$warns[[1L]], "cuplyr_warning_invalid_option")
 })
 
 test_that("F88: the default stays silent for fallbacks and plan breaks, but both are signalled", {
   skip_if_no_gpu()
-  f88_quiet_options()
-  got <- f88_capture({
-    a <- f88_lazy2() |> summarise(s = sum(i + 1L)) |> collect()
-    b <- tbl_gpu(f88_small()) |> mutate(w = qnorm(x / 10)) |> collect()
-    list(a, b)
-  })
-  expect_length(got$warns, 0L)
-  expect_length(got$msgs, 0L)
-  expect_length(got$cpu, 1L)
-  expect_length(got$pb, 1L)
+  notices <- list(f88_break(), f88_fall_back())
+  for (got in notices) {
+    expect_length(got$warns, 0L)
+    expect_length(got$msgs, 0L)
+  }
+  expect_identical(lengths(notices[[1L]][c("cpu", "pb")]), c(cpu = 0L, pb = 1L))
+  expect_identical(lengths(notices[[2L]][c("cpu", "pb")]), c(cpu = 1L, pb = 0L))
 })
 
-# ---------------------------------------------------------------------------
-# (6) docs
+test_that("F88: an invalid-option warning survives an integer sum() overflow rerun", {
+  held <- structure(class = c("cuplyr_warning_invalid_option", "warning", "condition"),
+                    list(message = "invalid option", call = NULL))
+  overflow_after <- function(w) {
+    retry_on_sum_overflow(
+      function() {
+        warning(w)
+        rlang::abort("overflow", class = "cuplyr_error_sum_overflow")
+      },
+      function() "rerun"
+    )
+  }
+  expect_warning(res <- overflow_after(held), class = "cuplyr_warning_invalid_option")
+  expect_identical(res, "rerun")
+  # any other warning of the overflowing attempt is dropped
+  expect_no_warning(overflow_after("noise"))
+})
 
 test_that("F88: the fallback options have a user-facing help page, vignette text and NEWS", {
   root <- testthat::test_path("..", "..")
   skip_if_not(file.exists(file.path(root, "DESCRIPTION")))
-  rd_file <- file.path(root, "man", "cuplyr-fallback.Rd")
-  expect_true(file.exists(rd_file))
-  rd <- if (file.exists(rd_file)) paste(readLines(rd_file), collapse = "\n") else ""
+  text_of <- function(...) paste(readLines(file.path(root, ...)), collapse = "\n")
+  rd <- text_of("man", "cuplyr-fallback.Rd")
   expect_no_match(rd, "\\keyword{internal}", fixed = TRUE)
   for (s in c("cuplyr.fallback", "cuplyr.plan_break", "cuplyr_cpu_fallback",
               "cuplyr_plan_break", "\"warning\"")) {
     expect_match(rd, s, fixed = TRUE, info = s)
   }
-  vig <- paste(readLines(file.path(root, "vignettes", "performance.Rmd")), collapse = "\n")
-  expect_match(vig, "cuplyr.plan_break", fixed = TRUE)
-  news <- paste(readLines(file.path(root, "NEWS.md")), collapse = "\n")
-  expect_match(news, "cuplyr.plan_break", fixed = TRUE)
+  expect_match(text_of("vignettes", "performance.Rmd"), "cuplyr.plan_break", fixed = TRUE)
+  expect_match(text_of("NEWS.md"), "cuplyr.plan_break", fixed = TRUE)
 })
 
 # ---------------------------------------------------------------------------
-# Added after round 1 review (B1-B4): the reason blames the dot that fell
-# back, not a native reducer; overflow reruns say so; a reason never comes
-# from an earlier call; rowwise two-table fallbacks count both tables.
+# (4) the reason and expr name the cause: the dot that fell back, never a dot
+# or function the GPU runs, never something from an earlier call
 
 test_that("F88: summarise()/reframe() blame the dot that fell back, not a native reducer", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  df <- tibble::tibble(x = c(1, 2, 3, 4, 5, 6), g = c("a", "a", "b", "b", "c", "c"))
+  native <- paste0("`", c("range", "quantile", "any", "sum", "sd"), "()`")
+  f88_expect_blamed(function(t) reframe(t, q = range(qnorm(x / 10))), "range(qnorm(x / 10))",
+                    "qnorm()", not = native)
+  f88_expect_blamed(function(t) summarise(t, q = quantile(x, 0.9), s = sum(qnorm(x / 10))),
+                    "sum(qnorm(x / 10))", "qnorm()", not = native)
+  f88_expect_blamed(function(t) summarise(t, a = any(x > 3), s = sd(qnorm(x / 10))),
+                    "sd(qnorm(x / 10))", "qnorm()", not = native)
+})
+
+test_that("F88: a native dot before the failing one, or a native reducer around it, is not blamed", {
+  skip_if_no_gpu()
   cases <- list(
-    list(f = function(t) reframe(t, q = range(qnorm(x / 10))), expr = "range(qnorm(x / 10))"),
-    list(f = function(t) summarise(t, q = quantile(x, 0.9), s = sum(qnorm(x / 10))),
+    list(f = function(t) mutate(t, a = x + 1, b = qnorm(x / 10)), expr = "qnorm(x / 10)"),
+    list(f = function(t) mutate(t, a = abs(x), b = abs(qnorm(x / 10))), expr = "abs(qnorm(x / 10))"),
+    list(f = function(t) transmute(t, a = x + 1, b = qnorm(x / 10)), expr = "qnorm(x / 10)"),
+    list(f = function(t) filter(t, x > 1, qnorm(x / 10) > -2), expr = "qnorm(x / 10) > -2"),
+    list(f = function(t) summarise(t, a = mean(x), s = sum(qnorm(x / 10)), b = max(y)),
          expr = "sum(qnorm(x / 10))"),
-    list(f = function(t) summarise(t, a = any(x > 3), s = sd(qnorm(x / 10))),
-         expr = "sd(qnorm(x / 10))")
+    list(f = function(t) group_by(t, g) |> summarise(a = mean(x), s = sd(qnorm(x / 10))),
+         expr = "sd(qnorm(x / 10))"),
+    list(f = function(t) reframe(t, a = range(x), b = quantile(qnorm(x / 10), c(0.25, 0.5))),
+         expr = "quantile(qnorm(x / 10), c(0.25, 0.5))"),
+    list(f = function(t) arrange(t, y, qnorm(x / 10)), expr = "qnorm(x / 10)"),
+    list(f = function(t) mutate(t, z = cumsum(qnorm(x / 10))), expr = "cumsum(qnorm(x / 10))"),
+    # a column an earlier dot made
+    list(f = function(t) mutate(t, a = x + 1, b = qnorm(a / 10)), expr = "qnorm(a / 10)")
   )
   for (cs in cases) {
-    got <- f88_capture(cs$f(tbl_gpu(df)) |> collect())
-    expect_length(got$cpu, 1L)
-    c <- got$cpu[[1L]]
-    expect_identical(c$expr, cs$expr)
-    expect_match(c$reason, "qnorm()", fixed = TRUE)
-    expect_no_match(c$reason, "`(range|quantile|any|sum|sd)\\(\\)`")
+    f88_expect_blamed(cs$f, cs$expr, f88_no_qnorm)
   }
+})
+
+test_that("F88: a native reducer in a form the GPU does not take is not called unimplemented", {
+  skip_if_no_gpu()
+  f88_expect_blamed(function(t) summarise(t, q = quantile(x, 0.5, type = 3)),
+                    "quantile(x, 0.5, type = 3)", NULL, not = "no GPU implementation")
+  f88_expect_blamed(function(t) reframe(t, q = quantile(x, c(0.25, 0.5), type = 3)),
+                    "quantile(x, c(0.25, 0.5), type = 3)", NULL, not = "no GPU implementation")
+  f88_expect_blamed(function(t) mutate(t, a = sum(x, y)), "sum(x, y)",
+                    "`sum()` runs on the GPU, but not in this form")
+  # a reducer that is not native is named, and only its own dot is blamed
+  f88_expect_blamed(function(t) summarise(t, a = mean(x), r = cor(x, y), m = max(y)), "cor(x, y)",
+                    "`cor()` has no GPU implementation.")
+})
+
+test_that("F88: summarise() names the type of a computed argument, and of a bare one next to it", {
+  skip_if_no_gpu()
+  dd <- tibble::tibble(a = c(1, 2, 3), i = 1:3, d = as.Date("2020-01-01") + 0:2)
+  f88_expect_blamed(function(t) summarise(t, n = sum(d < 18265)), "sum(d < 18265)", "TIMESTAMP_DAYS", df = dd)
+  f88_expect_blamed(function(t) summarise(t, m = mean(i), s = sd(d)), "sd(d)", "TIMESTAMP_DAYS", df = dd)
+  # a computed dot first does not hide the bare dot's own reason
+  f88_expect_blamed(function(t) summarise(t, m = mean(a + 1), s = sd(d)), "sd(d)",
+                    "`sd()` of a TIMESTAMP_DAYS column", df = dd)
+})
+
+test_that("F88: across() names the function in .fns that has no GPU form", {
+  skip_if_no_gpu()
+  for (f in list(
+    function(t) mutate(t, across(c(x, y), qnorm)),
+    function(t) mutate(t, across(c(x, y), ~ qnorm(.x / 10))),
+    function(t) mutate(t, across(c(x, y), list(a = abs, b = \(v) qnorm(v / 10)))),
+    function(t) summarise(t, across(c(x, y), ~ sum(qnorm(.x / 10))))
+  )) {
+    f88_expect_blamed(f, NULL, f88_no_qnorm)
+  }
+})
+
+test_that("F88: the decision that sends a dot to the CPU names it, for every verb and shape", {
+  skip_if_no_gpu()
+  cases <- list(
+    list(f = function(t) filter(t, x > 0, if_any(c(x, y), ~ qnorm(.x / 10) > -2)),
+         expr = "if_any(c(x, y), ~ qnorm(.x / 10) > -2)", reason = f88_no_qnorm),
+    list(f = function(t) transmute(t, across(c(x, y), qnorm)),
+         expr = "across(c(x, y), qnorm)", reason = f88_no_qnorm),
+    list(f = function(t) mutate(t, a = x + 1:6), expr = "x + 1:6", reason = "vector constant"),
+    # (dplyr:: as dplyr is not attached under tools/test-file, and dplyr's rerun
+    # evaluates these by name)
+    list(f = function(t) mutate(t, z = dplyr::across(c(x, y), abs)), expr = "dplyr::across(c(x, y), abs)",
+         reason = "named `across()`"),
+    list(f = function(t) mutate(t, n = nrow(dplyr::pick(x, y))), expr = "nrow(dplyr::pick(x, y))",
+         reason = "`pick()`"),
+    list(f = function(t) reframe(t, c = cor(x, y)), expr = "cor(x, y)", reason = "`cor()`"),
+    list(f = function(t) reframe(t, t = range(x), range(y)), expr = "range(y)", reason = "unnamed"),
+    list(f = function(t) summarise(t, n = n_distinct(x, y)), expr = "n_distinct(x, y)",
+         reason = "`n_distinct()` is not on the GPU with these arguments."),
+    list(f = function(t) mutate(rowwise(t), a = x + runif(1)), expr = "x + runif(1)",
+         reason = "rowwise table: a call that reads no column"),
+    list(f = function(t) count(t, q = qnorm(x / 10)), expr = "qnorm(x / 10)", reason = f88_no_qnorm),
+    list(f = function(t) slice_max(t, qnorm(x / 10), n = 2), expr = "qnorm(x / 10)", reason = f88_no_qnorm)
+  )
+  for (cs in cases) {
+    f88_expect_blamed(cs$f, cs$expr, cs$reason)
+  }
+  # a whole-call fallback names no dot
+  f88_expect_blamed(function(t) summarise(t, x = max(x), m = mean(x)), NA_character_, "in sequence")
 })
 
 test_that("F88: an eager mutate() rerun after an integer sum() overflow says so", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.exec_mode = "eager")  # about the eager path
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
   d <- tibble::tibble(i = c(.Machine$integer.max, 1L))
-  got <- f88_capture(tbl_gpu(d) |> mutate(s = sum(i)) |> collect())
-  expect_equal(got$value, dplyr::mutate(d, s = sum(i)))
-  expect_length(got$cpu, 1L)
-  f88_expect_cpu_fields(got$cpu[[1L]])
-  expect_match(got$cpu[[1L]]$reason, "overflow")
+  f88_expect_blamed(function(t) mutate(t, s = sum(i)), NULL, "overflow", df = d, modes = FALSE)
 })
-
-test_that("F88: a fallback's reason never comes from an earlier call", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  dd <- tibble::tibble(d = as.Date("2020-01-01") + 0:5)
-  nd <- tibble::tibble(d = c(18000, 18300), s = c("a", "b"))
-  run <- function(f) {
-    got <- f88_capture(f() |> collect())
-    expect_length(got$cpu, 1L)
-    got$cpu[[1L]]
-  }
-  c0 <- run(function() tbl_gpu(nd) |> filter(d < 18265, s < 5))
-  c1 <- run(function() tbl_gpu(dd) |> filter(d < 18265))
-  c2 <- run(function() tbl_gpu(nd) |> filter(d < 18265, s < 5))
-  expect_identical(c2$expr, c0$expr)
-  expect_identical(c2$reason, c0$reason)
-  expect_identical(c0$expr, "s < 5")
-  expect_no_match(c2$reason, "TIMESTAMP|Date")
-  expect_identical(c1$expr, "d < 18265")
-})
-
-test_that("F88: a rowwise two-table fallback reports both tables' sizes", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  a <- tibble::tibble(x = c(1, 2, 3, 4), y = c(2, 3, 4, 5))
-  b <- tibble::tibble(x = c(1, 3, 5), y = c(1, 4, 6))
-  got <- f88_capture(union(rowwise(tbl_gpu(a)), tbl_gpu(b)) |> collect())
-  expect_gte(length(got$cpu), 1L)
-  c <- got$cpu[[length(got$cpu)]]
-  f88_expect_cpu_fields(c)
-  expect_equal(c$rows, 7)
-  expect_equal(c$cols, 4)
-  got <- f88_capture(rows_update(rowwise(tbl_gpu(a)), tbl_gpu(b[1:2, ]), by = "x") |> collect())
-  expect_gte(length(got$cpu), 1L)
-  c <- got$cpu[[length(got$cpu)]]
-  f88_expect_cpu_fields(c)
-  expect_equal(c$rows, 6)
-  expect_equal(c$cols, 4)
-})
-
-# ---------------------------------------------------------------------------
-# Added after round 2 review (B3 again, B5-B7): reasons are scoped to the
-# call that falls back; a dot the GPU runs natively is never blamed; nothing
-# a notice records outlives the call.
 
 test_that("F88: a reason never comes from an earlier call, even when an environment value changed", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
   nd <- tibble::tibble(d = c(18000, 18300), s = c("a", "b"))
+  dd <- tibble::tibble(d = as.Date("2020-01-01") + 0:5)
   # (every call is written in this one environment, as at top level, so the
   # quosures share it)
   one <- function(x) {
-    got <- f88_capture(collect(x))
+    got <- capture_notices(collect(x))
     expect_length(got$cpu, 1L)
     got$cpu[[1L]]
   }
   v <- 18265
   a <- one(tbl_gpu(nd) |> filter(d < v, s < 5))
   b <- one(tbl_gpu(nd) |> mutate(a = d < v, b = s < 5))
+  expect_identical(one(tbl_gpu(dd) |> filter(d < 18265))$expr, "d < 18265")
   v <- as.Date("2020-01-01")
   c <- one(tbl_gpu(nd) |> filter(d < v))
   expect_identical(c$expr, "d < v")
+  expect_match(c$reason, "TIMESTAMP_DAYS")
   v <- 18265
   d <- one(tbl_gpu(nd) |> filter(d < v, s < 5))
   e <- one(tbl_gpu(nd) |> mutate(a = d < v, b = s < 5))
@@ -618,11 +566,20 @@ test_that("F88: a reason never comes from an earlier call, even when an environm
   expect_identical(e$reason, b$reason)
   expect_no_match(d$reason, "TIMESTAMP|Date")
   expect_no_match(e$reason, "TIMESTAMP|Date")
+  for (f in list(
+    function(t) mutate(t, p = d < v, q = qnorm(d / 1e5)),
+    function(t) filter(t, d < v, qnorm(d / 1e5) > -10),
+    function(t) summarise(t, p = sum(d < v), q = sum(qnorm(d / 1e5)))
+  )) {
+    cpu <- f88_expect_blamed(f, NULL, f88_no_qnorm, df = nd)
+    expect_match(cpu$expr, "qnorm(d / 1e+05)", fixed = TRUE)
+  }
+  # nothing is left once the verb returns
+  expect_null(fallback_reasons$cur)
 })
 
 test_that("F88: a notice keeps nothing of the caller's environment alive", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
   freed <- new.env()
   freed$done <- FALSE
   f <- function() {
@@ -634,82 +591,126 @@ test_that("F88: a notice keeps nothing of the caller's environment alive", {
     c <- nrow(collect(summarise(g, m = sum(qnorm(as.numeric(d) / 1e5)))))
     a + b + c
   }
-  f88_capture(f())
+  capture_notices(f())
   gc()
   gc()
   expect_true(freed$done)
 })
 
-test_that("F88: a rowwise fallback blames the dot that fell back, not a head the rowwise rewrite runs natively", {
+test_that("F88: a rowwise fallback names the function with no GPU form, not a head the rewrite runs natively", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  df <- tibble::tibble(x = c(1, 2, 3, 4, 5, 6), y = c(2, 3, 4, 5, 6, 7))
+  for (f in list(
+    function(t) rowwise(t) |> mutate(m = qnorm(x / 10)),
+    function(t) rowwise(t) |> transmute(m = qnorm(x / 10)),
+    function(t) rowwise(t) |> filter(qnorm(x / 10) > -2),
+    function(t) rowwise(t) |> summarise(m = qnorm(x / 10))
+  )) {
+    f88_expect_blamed(f, NULL, f88_no_qnorm, not = "CPU fallback was requested")
+  }
   cases <- list(
-    list(f = function(t) mutate(t, p = prod(c(x, y)), z = qnorm(x / 10)), expr = "qnorm(x / 10)"),
-    list(f = function(t) mutate(t, l = length(c(x, y)), z = qnorm(x / 10)), expr = "qnorm(x / 10)"),
-    list(f = function(t) filter(t, prod(c(x, y)) > 10, qnorm(x / 10) > -2),
+    list(f = function(t) mutate(rowwise(t), p = prod(c(x, y)), z = qnorm(x / 10)), expr = "qnorm(x / 10)"),
+    list(f = function(t) mutate(rowwise(t), l = length(c(x, y)), z = qnorm(x / 10)), expr = "qnorm(x / 10)"),
+    list(f = function(t) filter(rowwise(t), prod(c(x, y)) > 10, qnorm(x / 10) > -2),
          expr = "qnorm(x / 10) > -2"),
-    list(f = function(t) summarise(t, p = prod(c(x, y)), z = qnorm(x / 10)), expr = "qnorm(x / 10)")
+    list(f = function(t) summarise(rowwise(t), p = prod(c(x, y)), z = qnorm(x / 10)), expr = "qnorm(x / 10)")
   )
   for (cs in cases) {
-    for (lazy in c(FALSE, TRUE)) {
-      got <- f88_capture(cs$f(rowwise(tbl_gpu(df, lazy = lazy))) |> collect())
-      expect_length(got$cpu, 1L)
-      c <- got$cpu[[1L]]
-      expect_identical(c$expr, cs$expr)
-      expect_match(c$reason, "rowwise")
-      expect_match(c$reason, "qnorm()", fixed = TRUE)
-      expect_no_match(c$reason, "`(prod|length)\\(\\)`")
-    }
+    f88_expect_blamed(cs$f, cs$expr, c("rowwise", "qnorm()"), not = c("`prod()`", "`length()`"))
   }
-  controls <- list(
-    function(t) mutate(t, p = prod(c(x, y))),
-    function(t) mutate(t, l = length(c(x, y))),
-    function(t) filter(t, prod(c(x, y)) > 10)
-  )
-  for (f in controls) {
-    got <- f88_capture(f(rowwise(tbl_gpu(df))) |> collect())
-    expect_length(got$cpu, 0L)
-  }
+  f88_expect_native(function(t) mutate(rowwise(t), p = prod(c(x, y))))
+  f88_expect_native(function(t) mutate(rowwise(t), l = length(c(x, y))))
+  f88_expect_native(function(t) filter(rowwise(t), prod(c(x, y)) > 10))
+})
+
+test_that("F88: an error inside the native rowwise attempt stays visible in the notice", {
+  skip_if_no_gpu()
+  local_mocked_bindings(mutate_run = function(...) stop("native rowwise boom"))
+  f88_expect_blamed(function(t) mutate(rowwise(t), z = x + y), NULL,
+                    "rowwise table: the native rowwise attempt failed: native rowwise boom", modes = FALSE)
 })
 
 test_that("F88: a column-free call folded inside a formula is not blamed", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  df <- tibble::tibble(x = c(1, 2, 3, 4, 5, 6), y = c(2, 3, 4, 5, 6, 7))
   k <- 1
-  cases <- list(
-    list(f = function(t) mutate(t, a = dplyr::case_when(x > 2 ~ log1p(k), .default = 0), b = qnorm(x / 10)),
-         expr = "qnorm(x / 10)"),
-    list(f = function(t) mutate(t, across(c(x, y), ~ .x * log1p(k)), b = qnorm(x / 10)),
-         expr = "qnorm(x / 10)"),
-    list(f = function(t) {
-      filter(t, dplyr::case_when(x > 2 ~ log1p(k) > 0, .default = FALSE), qnorm(x / 10) > -2)
-    }, expr = "qnorm(x / 10) > -2")
+  f88_expect_blamed(
+    function(t) mutate(t, a = dplyr::case_when(x > 2 ~ log1p(k), .default = 0), b = qnorm(x / 10)),
+    "qnorm(x / 10)", "qnorm()", not = "log1p"
   )
-  for (cs in cases) {
-    got <- f88_capture(cs$f(tbl_gpu(df)) |> collect())
-    expect_length(got$cpu, 1L)
-    c <- got$cpu[[1L]]
-    expect_identical(c$expr, cs$expr)
-    expect_match(c$reason, "qnorm()", fixed = TRUE)
-    expect_no_match(c$reason, "log1p")
+  f88_expect_blamed(function(t) mutate(t, across(c(x, y), ~ .x * log1p(k)), b = qnorm(x / 10)),
+                    "qnorm(x / 10)", "qnorm()", not = "log1p")
+  f88_expect_blamed(
+    function(t) filter(t, dplyr::case_when(x > 2 ~ log1p(k) > 0, .default = FALSE), qnorm(x / 10) > -2),
+    "qnorm(x / 10) > -2", "qnorm()", not = "log1p"
+  )
+  f88_expect_native(function(t) mutate(t, a = dplyr::case_when(x > 2 ~ log1p(k), .default = 0)))
+  f88_expect_native(function(t) mutate(t, across(c(x, y), ~ .x * log1p(k))))
+  f88_expect_native(function(t) filter(t, dplyr::case_when(x > 2 ~ log1p(k) > 0, .default = FALSE)))
+})
+
+test_that("F88: one dot with no cause found keeps the caller's own reason", {
+  skip_if_no_gpu()
+  f88_expect_blamed(function(t) arrange(t, x + y), "x + y", NULL, not = "cannot translate")
+})
+
+test_that("F88: the reason of a notice has no attributes left over", {
+  skip_if_no_gpu()
+  for (f in list(
+    function(t) mutate(t, b = qnorm(x / 10)),
+    function(t) summarise(t, s = sum(qnorm(x / 10)))
+  )) {
+    expect_null(attributes(run_notices(f)$cpu[[1L]]$reason))
   }
-  controls <- list(
-    function(t) mutate(t, a = dplyr::case_when(x > 2 ~ log1p(k), .default = 0)),
-    function(t) mutate(t, across(c(x, y), ~ .x * log1p(k))),
-    function(t) filter(t, dplyr::case_when(x > 2 ~ log1p(k) > 0, .default = FALSE))
+})
+
+test_that("F88: a vctrs notice puts its description in the reason, with no expression", {
+  skip_if_no_gpu()
+  got <- capture_notices(vctrs::vec_proxy_equal(tbl_gpu(f88_xyg)))
+  expect_length(got$cpu, 1L)
+  expect_identical(got$cpu[[1L]]$expr, NA_character_)
+  expect_match(got$cpu[[1L]]$reason, "vec_proxy_equal() of a tbl_gpu: ", fixed = TRUE)
+})
+
+test_that("F88: a probe leaves the pending cause alone, and a new dot drops it", {
+  prev <- fallback_reasons_open()
+  on.exit(fallback_reasons_close(prev), add = TRUE)
+  fallback_cause("cause of dot 1")
+  fallback_probe(fallback_cause_take())
+  fallback_probe(ir_parse_quo(rlang::quo(qnorm(x)), list(names = "x", types = "FLOAT64")))
+  expect_identical(fallback_cause_take(), "cause of dot 1")
+  fallback_probe(ir_parse_quo(rlang::quo(qnorm(x)), list(names = "x", types = "FLOAT64")))
+  expect_null(fallback_cause_take())
+  fallback_cause("stale")
+  fallback_dot_begin()
+  expect_null(fallback_cause_take())
+})
+
+test_that("F88: a dot's own cause survives an across()/if_all() probe of a later dot", {
+  skip_if_no_gpu()
+  pipelines <- list(
+    # the if_all() piece is test-parsed to type it (check_across_predicate_piece())
+    function(t) {
+      transmute(t, p = as.difftime(2, units = "hours"),
+                a = dplyr::if_all(c(x, y), ~ qnorm(.x / 10) > -2), p = NULL)
+    },
+    function(t) {
+      mutate(t, p = as.difftime(2, units = "hours"),
+             a = dplyr::if_any(c(x, y), ~ qnorm(.x / 10) > -2), p = NULL)
+    },
+    # the across() output before a later if_any() is test-parsed to type it
+    # (across_infer_output()), then the if_any() piece too
+    function(t) {
+      mutate(t, p = as.difftime(2, units = "hours"),
+             dplyr::across(c(x, y), ~ qnorm(.x / 10), .names = "q_{.col}"),
+             a = dplyr::if_any(c(x, y), ~ .x > 2), p = NULL)
+    }
   )
-  for (f in controls) {
-    got <- f88_capture(f(tbl_gpu(df)) |> collect())
-    expect_length(got$cpu, 0L)
+  for (f in pipelines) {
+    f88_expect_blamed(f, 'as.difftime(2, units = "hours")', "unsupported type", not = "qnorm")
   }
 })
 
 # ---------------------------------------------------------------------------
-# Added after round 3 review (B8-B11): "`f()` has no GPU implementation" is
-# said only of a function cuplyr has no GPU handler for; a natively run dot is
-# never blamed; one dot's cause never becomes another dot's reason.
+# (5) "`f()` has no GPU implementation" is said only of a head with no GPU handler
 
 # Function names a "`f()` has no GPU implementation" reason names
 f88_no_gpu_names <- function(reason) {
@@ -724,115 +725,21 @@ f88_gpu_heads <- function() {
     "c", "cur_group_id", "if_any", "if_all", "across", "pick")
 }
 
-test_that("F88: summarise() never says a function it has a GPU handler for has no GPU implementation", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  df <- tibble::tibble(x = c(1, 2, 3, 4, 5, 6), y = c(2, 3, 4, 5, 6, 7))
-  cases <- list(
-    # (arithmetic around reducers runs on the GPU since #22; a window function of one doesn't)
-    list(f = function(t) summarise(t, r = dplyr::lag(max(x))), expr = "dplyr::lag(max(x))"),
-    list(f = function(t) summarise(t, m = cumsum(mean(x))), expr = "cumsum(mean(x))"),
-    list(f = function(t) summarise(t, m = dplyr::lead(mean(x), 1)), expr = "dplyr::lead(mean(x), 1)")
-  )
-  for (cs in cases) {
-    for (lazy in c(FALSE, TRUE)) {
-      got <- f88_capture(cs$f(tbl_gpu(df, lazy = lazy)) |> collect())
-      expect_equal(got$value, cs$f(df))
-      expect_length(got$cpu, 1L)
-      c <- got$cpu[[1L]]
-      f88_expect_cpu_fields(c)
-      expect_identical(c$expr, cs$expr)
-      expect_length(intersect(f88_no_gpu_names(c$reason), f88_gpu_heads()), 0L)
-    }
+test_that("F88: `f()` has no GPU implementation is said only of a head with no GPU handler", {
+  heads <- c(setdiff(names(ir_call_registry), ir_internal_ops), ir_pre_registry_fns,
+             agg_functions, "range", "desc", "$", "[[", "(", "~", "-", "c",
+             "cur_group_id", "if_any", "if_all", "across", "pick", "ceiling")
+  for (h in heads) {
+    expect_no_match(fallback_no_gpu_text(h), "has no GPU implementation", fixed = TRUE, info = h)
   }
-  controls <- list(
-    function(t) mutate(t, r = x - y, s = sqrt(x), u = round(x, 1)),
-    function(t) summarise(t, a = max(x), b = min(x), m = mean(x))
-  )
-  for (f in controls) {
-    got <- f88_capture(f(tbl_gpu(df)) |> collect())
-    expect_length(got$cpu, 0L)
-  }
-})
-
-test_that("F88: a grouped summarise() with cur_group_id() blames the dot that fell back", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  df <- tibble::tibble(x = c(1, 2, 3, 4, 5, 6), g = c("a", "a", "b", "b", "c", "c"))
-  for (lazy in c(FALSE, TRUE)) {
-    got <- f88_capture(
-      tbl_gpu(df, lazy = lazy) |> group_by(g) |>
-        summarise(id = dplyr::cur_group_id(), m = mean(qnorm(x / 10))) |> collect()
-    )
-    expect_gte(length(got$cpu), 1L)
-    c <- got$cpu[[length(got$cpu)]]
-    f88_expect_cpu_fields(c)
-    expect_identical(c$expr, "mean(qnorm(x / 10))")
-    expect_match(c$reason, "qnorm()", fixed = TRUE)
-    expect_no_match(c$reason, "cur_group_id")
-  }
-  got <- f88_capture(
-    tbl_gpu(df) |> group_by(g) |> summarise(id = dplyr::cur_group_id(), m = mean(x / 10)) |> collect()
-  )
-  expect_length(got$cpu, 0L)
-})
-
-test_that("F88: arrange() never blames desc(), a pronoun or another sort-key helper", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  df <- tibble::tibble(x = c(3, 1, 2, 6, 5, 4), y = c(2, 3, 4, 5, 6, 7))
-  pipelines <- list(
-    function(t) arrange(t, desc(x + y)),
-    function(t) arrange(t, .data$x + 1),
-    function(t) arrange(t, desc(-x)),
-    function(t) arrange(t, .data[["x"]] * 2)
-  )
-  for (f in pipelines) {
-    for (lazy in c(FALSE, TRUE)) {
-      got <- f88_capture(f(tbl_gpu(df, lazy = lazy)) |> collect())
-      expect_equal(got$value, f(df))
-      for (c in got$cpu) {
-        f88_expect_cpu_fields(c)
-        expect_length(intersect(f88_no_gpu_names(c$reason), f88_gpu_heads()), 0L)
-      }
-    }
-  }
-  got <- f88_capture(tbl_gpu(df) |> arrange(desc(x), y) |> collect())
-  expect_length(got$cpu, 0L)
-})
-
-test_that("F88: one dot's cause never becomes another dot's reason", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  df <- tibble::tibble(x = c(1, 2, 3, 4, 5, 6), y = c(2, 3, 4, 5, 6, 7))
-  for (lazy in c(FALSE, TRUE)) {
-    alone <- f88_capture(
-      tbl_gpu(df, lazy = lazy) |> mutate(p = as.difftime(1, units = "days"), p = NULL) |> collect()
-    )
-    both <- f88_capture(
-      tbl_gpu(df, lazy = lazy) |>
-        mutate(p = as.difftime(1, units = "days"),
-               a = dplyr::if_any(c(x, y), ~ qnorm(.x / 10) > -2), p = NULL) |>
-        collect()
-    )
-    expect_length(alone$cpu, 1L)
-    expect_length(both$cpu, 1L)
-    a <- alone$cpu[[1L]]
-    b <- both$cpu[[1L]]
-    if (identical(b$expr, a$expr)) {
-      expect_identical(b$reason, a$reason)
-    }
-    if (!is.na(b$expr) && !grepl("qnorm", b$expr, fixed = TRUE)) {
-      expect_no_match(b$reason, "qnorm", fixed = TRUE)
-    }
+  expect_identical(fallback_no_gpu_text("sqrt", "my shape."), "my shape.")
+  for (h in c("qnorm", "cor", "weighted.mean", "pmin", "rw_agg_f64")) {
+    expect_identical(fallback_no_gpu_text(h, "my shape."), sprintf("`%s()` has no GPU implementation.", h))
   }
 })
 
 test_that("F88: no reason says a function with a GPU handler has no GPU implementation", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
-  df <- tibble::tibble(x = c(1, 2, 3, 4, 5, 6), y = c(2, 3, 4, 5, 6, 7),
-                       g = c("a", "a", "b", "b", "c", "c"))
   pipelines <- list(
     function(t) summarise(t, r = max(x) / sum(y)),
     function(t) summarise(t, r = abs(mean(x) - median(y))),
@@ -842,18 +749,107 @@ test_that("F88: no reason says a function with a GPU handler has no GPU implemen
     function(t) filter(t, abs(x - y) < 2, qnorm(x / 10) > -2),
     function(t) arrange(t, abs(x - 3)),
     function(t) arrange(t, desc(round(x / 2))),
+    function(t) arrange(t, desc(x + y)),
+    function(t) arrange(t, .data$x + 1),
+    function(t) arrange(t, desc(-x)),
+    function(t) arrange(t, .data[["x"]] * 2),
     function(t) transmute(t, a = cumsum(x), b = qnorm(x / 10)),
     function(t) reframe(t, r = range(x) * 2),
     function(t) rowwise(t) |> mutate(m = max(c(x, y)) + qnorm(x / 10)),
     function(t) group_by(t, g) |> mutate(m = mean(x), z = qnorm(m / 10))
   )
-  for (k in seq_along(pipelines)) {
+  for (f in pipelines) {
     for (lazy in c(FALSE, TRUE)) {
-      got <- f88_capture(pipelines[[k]](tbl_gpu(df, lazy = lazy)) |> collect())
-      for (c in got$cpu) {
-        f88_expect_cpu_fields(c)
-        expect_length(intersect(f88_no_gpu_names(c$reason), f88_gpu_heads()), 0L)
+      got <- run_notices(f, lazy = lazy)
+      expect_equal(f88_flat(got$value), f88_flat(f(f88_xyg)))
+      for (cpu in got$cpu) {
+        f88_expect_cpu_fields(cpu)
+        expect_length(intersect(f88_no_gpu_names(cpu$reason), f88_gpu_heads()), 0L)
       }
     }
   }
+  f88_expect_native(function(t) arrange(t, desc(x), y))
+})
+
+test_that("F88: a window around a reducer, a column beside one and an unknown reducer get their reasons", {
+  skip_if_no_gpu()
+  # (arithmetic around reducers runs on the GPU since #22: what stays with dplyr is a
+  # function of the group's rows around one, such as lag())
+  around <- list(
+    list(f = function(t) summarise(t, r = dplyr::lag(max(x))), expr = "dplyr::lag(max(x))"),
+    list(f = function(t) summarise(t, m = cumsum(mean(x))), expr = "cumsum(mean(x))"),
+    list(f = function(t) summarise(t, m = dplyr::lead(mean(x), 1)), expr = "dplyr::lead(mean(x), 1)"),
+    list(f = function(t) summarise(t, r = cumsum(sum(x > 2))), expr = "cumsum(sum(x > 2))"),
+    list(f = function(t) summarise(t, r = dplyr::lead(dplyr::first(x), 2)),
+         expr = "dplyr::lead(dplyr::first(x), 2)"),
+    list(f = function(t) group_by(t, g) |> summarise(id = dplyr::cur_group_id(), r = dplyr::lag(mean(x))),
+         expr = "dplyr::lag(mean(x))")
+  )
+  for (cs in around) {
+    f88_expect_blamed(cs$f, cs$expr, "a function of the group's rows around a reducer")
+  }
+  f88_expect_native(function(t) mutate(t, r = x - y, s = sqrt(x), u = round(x, 1)))
+  f88_expect_native(function(t) summarise(t, a = max(x), b = min(x), m = mean(x)))
+  # a column beside a reducer is no arithmetic around it (dplyr's "must be size 1"):
+  # summarise()'s own rule (summarise_shape_reason())
+  for (lazy in c(FALSE, TRUE)) {
+    got <- capture_notices(tryCatch(
+      collect(summarise(group_by(tbl_gpu(f88_xyg, lazy = lazy), g), r = mean(x) + x)),
+      error = function(e) NULL
+    ))
+    expect_length(got$cpu, 1L)
+    expect_identical(got$cpu[[1L]]$expr, "mean(x) + x")
+    expect_match(got$cpu[[1L]]$reason, "not a `+()` call around reducers in this form", fixed = TRUE)
+  }
+  expect_identical(run_notices(function(t) summarise(t, r = cor(x, y)))$cpu[[1L]]$reason,
+                   "`cor()` has no GPU implementation.")
+  # cur_group_id() inside a larger expression is summarise()'s rule, not "per-group data"
+  f88_expect_blamed(function(t) group_by(t, g) |> summarise(id = dplyr::cur_group_id() * 2, m = mean(x)),
+                    "dplyr::cur_group_id() * 2", "only as a whole expression")
+})
+
+test_that("F88: a grouped summarise() with cur_group_id() blames the dot that fell back", {
+  skip_if_no_gpu()
+  for (f in list(
+    function(t) group_by(t, g) |> summarise(id = dplyr::cur_group_id(), m = mean(qnorm(x / 10))),
+    function(t) summarise(t, id = dplyr::cur_group_id(), m = mean(qnorm(x / 10)), .by = g)
+  )) {
+    cpu <- f88_expect_blamed(f, "mean(qnorm(x / 10))", f88_no_qnorm, not = "cur_group_id")
+    expect_identical(cpu$reason, f88_no_qnorm)
+  }
+  f88_expect_native(function(t) group_by(t, g) |> summarise(id = dplyr::cur_group_id(), m = mean(x / 10)))
+})
+
+test_that("F88: count(), tally() and add_count() report a `wt` fallback as theirs", {
+  skip_if_no_gpu()
+  cases <- list(
+    count = function(t) count(t, g, wt = qnorm(x / 10)),
+    tally = function(t) tally(t, wt = qnorm(x / 10)),
+    add_count = function(t) add_count(t, g, wt = qnorm(x / 10))
+  )
+  for (verb in names(cases)) {
+    cpu <- f88_expect_blamed(cases[[verb]], "qnorm(x / 10)", f88_no_qnorm, verb = verb)
+    expect_identical(cpu$reason, f88_no_qnorm)
+  }
+  # the relabel is scoped to the call
+  f88_expect_blamed(function(t) summarise(count(t, g, wt = x), m = mean(qnorm(n / 20))), NULL, "qnorm()",
+                    verb = "summarise")
+  expect_null(fallback_reasons$as)
+})
+
+test_that("F88: reframe() and pick() reasons are true where they are said", {
+  skip_if_no_gpu()
+  k <- 2
+  f88_expect_blamed(function(t) reframe(t, r = sum(log1p(k))), NULL, "reads no column",
+                    not = "no GPU implementation")
+  f88_expect_blamed(function(t) summarise(t, k = nrow(dplyr::pick(x))), NULL,
+                    "the whole table when ungrouped")
+})
+
+test_that("F88: an impure-call reason names the call once, as a sentence", {
+  skip_if_no_gpu()
+  cpu <- f88_expect_blamed(function(t) group_by(t, g) |> mutate(m = mean(x), z = besselI(m / 10, 1)),
+                           "besselI(m / 10, 1)", NULL)
+  expect_identical(cpu$reason,
+                   "`besselI(m/10, 1)` is not known to be pure, and dplyr evaluates it once per group.")
 })

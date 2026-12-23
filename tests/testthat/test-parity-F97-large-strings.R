@@ -3,7 +3,7 @@
 # libcudf picks a strings column's offset width per result: INT64 once the
 # column's character bytes reach `LIBCUDF_LARGE_STRINGS_THRESHOLD` (default
 # 2^31 - 1), INT32 below. The variable is read on every call, so setting it low
-# makes libcudf (and, since F97, cuplyr's upload, which follows the same rule)
+# makes libcudf (and cuplyr's upload, which follows the same rule)
 # produce INT64 offsets on tiny data. That is how these tests reach the large
 # strings code paths without gigabytes of data; the real > 2^31 byte column is
 # in test-parity-F97-large-upload.R (opt-in, CUPLYR_TEST_LARGE=1).
@@ -22,19 +22,23 @@ offsets_width <- function(g, col) {
   gpu_string_offsets_width(unclass(g)$ptr, idx)
 }
 
-f97_df <- function() {
-  tibble::tibble(
-    id = 1:9,
-    s = c("apple", NA, "", "Banana", "café", "日本語", "apple",
-          "a longer string with spaces", NA),
-    k = c("x", "y", "x", "z", "y", "x", NA, "z", "y"),
-    f = factor(c("lo", "hi", "lo", "mid", "hi", "lo", "mid", NA, "hi"),
-               levels = c("lo", "mid", "hi")),
-    v = c(1.5, NA, 3, 4, 5, 6, 7, 8, 9)
-  )
-}
+f97_df <- tibble::tibble(
+  id = 1:9,
+  s = c("apple", NA, "", "Banana", "café", "日本語", "apple",
+        "a longer string with spaces", NA),
+  k = c("x", "y", "x", "z", "y", "x", NA, "z", "y"),
+  f = factor(c("lo", "hi", "lo", "mid", "hi", "lo", "mid", NA, "hi"),
+             levels = c("lo", "mid", "hi")),
+  v = c(1.5, NA, 3, 4, 5, 6, 7, 8, 9)
+)
 
-string_bytes <- function(x) sum(nchar(x[!is.na(x)], type = "bytes"))
+# `df` on the GPU, whose string column `col` has offsets of `width` bits
+upload_width <- function(df, col, width) {
+  if (width == 64L) local_large_strings()
+  g <- tbl_gpu(df, lazy = FALSE)
+  expect_identical(offsets_width(g, col), width)
+  g
+}
 
 # ---------------------------------------------------------------------------
 # Collect: libcudf-made INT64 offsets
@@ -42,17 +46,14 @@ string_bytes <- function(x) sum(nchar(x[!is.na(x)], type = "bytes"))
 
 test_that("collect() reads string columns that libcudf builds with INT64 offsets", {
   skip_if_no_gpu()
-  df <- f97_df()
-  g <- tbl_gpu(df, lazy = FALSE)
+  g <- tbl_gpu(f97_df, lazy = FALSE)
   local_large_strings()
-  r <- mutate(g, t = paste0(s, "_x"), u = toupper(k), w = substr(s, 2, 4))
+  strings <- function(d) mutate(d, t = paste0(s, "_x"), u = toupper(k), w = substr(s, 2, 4))
+  r <- strings(g)
   expect_identical(offsets_width(r, "t"), 64L)
   expect_identical(offsets_width(r, "u"), 64L)
-  expected <- dplyr::mutate(df, t = paste0(s, "_x"), u = toupper(k), w = substr(s, 2, 4))
-  expect_equal(tibble::as_tibble(collect(r)), expected)
-
-  lz <- as_lazy(g) |> mutate(t = paste0(s, "_x"), u = toupper(k), w = substr(s, 2, 4))
-  expect_equal(tibble::as_tibble(collect(lz)), expected)
+  expect_equal(collect(r), strings(f97_df))
+  expect_equal(collect(strings(as_lazy(g))), strings(f97_df))
 })
 
 # ---------------------------------------------------------------------------
@@ -61,41 +62,18 @@ test_that("collect() reads string columns that libcudf builds with INT64 offsets
 
 test_that("upload keeps INT32 offsets by default and uses INT64 at libcudf's threshold", {
   skip_if_no_gpu()
-  df <- f97_df()
-  nbytes <- string_bytes(df$s)
-
-  g32 <- tbl_gpu(df)
-  expect_identical(offsets_width(g32, "s"), 32L)
+  g32 <- upload_width(f97_df, "s", 32L)
   expect_identical(offsets_width(g32, "id"), NA_integer_)
   expect_identical(offsets_width(g32, "f"), NA_integer_)
 
-  withr::with_envvar(c(LIBCUDF_LARGE_STRINGS_THRESHOLD = as.character(nbytes)), {
-    at <- tbl_gpu(df)
-    expect_identical(offsets_width(at, "s"), 64L)
-    expect_equal(tibble::as_tibble(collect(at)), df)
-  })
-  withr::with_envvar(c(LIBCUDF_LARGE_STRINGS_THRESHOLD = as.character(nbytes + 1)), {
-    below <- tbl_gpu(df)
-    expect_identical(offsets_width(below, "s"), 32L)
-    expect_equal(tibble::as_tibble(collect(below)), df)
-  })
-})
-
-test_that("with large strings disabled, an upload at the limit is a classed error naming the column", {
-  skip_if_no_gpu()
-  withr::local_envvar(
-    LIBCUDF_LARGE_STRINGS_ENABLED = "0",
-    LIBCUDF_LARGE_STRINGS_THRESHOLD = "16"
-  )
-  df <- tibble::tibble(a = c("x", "y"), big_col = c("abcdefghij", "klmnopqrstu"))
-  expect_identical(string_bytes(df$big_col), 21L)
-  err <- expect_error(tbl_gpu(df), class = "cuplyr_error_string_too_large")
-  expect_match(conditionMessage(err), "big_col", fixed = TRUE)
-  expect_match(conditionMessage(err), "21", fixed = TRUE)
-
-  ok <- tbl_gpu(tibble::tibble(s = c("abc", "def", NA)))
-  expect_identical(offsets_width(ok, "s"), 32L)
-  expect_identical(collect(ok)$s, c("abc", "def", NA))
+  nbytes <- sum(nchar(stats::na.omit(f97_df$s), type = "bytes"))
+  for (over in 0:1) {
+    withr::with_envvar(c(LIBCUDF_LARGE_STRINGS_THRESHOLD = as.character(nbytes + over)), {
+      g <- tbl_gpu(f97_df)
+      expect_identical(offsets_width(g, "s"), if (over == 0L) 64L else 32L)
+      expect_equal(collect(g), f97_df)
+    })
+  }
 })
 
 test_that("empty, all-NA and all-empty string columns round-trip under the threshold", {
@@ -114,14 +92,84 @@ test_that("empty, all-NA and all-empty string columns round-trip under the thres
 })
 
 # ---------------------------------------------------------------------------
+# Large strings disabled: the refusal reaches every upload path with its class,
+# before any column is uploaded
+# ---------------------------------------------------------------------------
+
+local_strings_enabled <- function(enabled, .env = parent.frame()) {
+  withr::local_envvar(
+    LIBCUDF_LARGE_STRINGS_ENABLED = enabled,
+    LIBCUDF_LARGE_STRINGS_THRESHOLD = "16",
+    .local_envir = .env
+  )
+}
+
+# `code` is refused with a message that has every string of `text`
+expect_too_large <- function(code, text = NULL) {
+  err <- expect_error(code, class = "cuplyr_error_string_too_large")
+  for (t in text) expect_match(conditionMessage(err), t, fixed = TRUE)
+}
+
+f97_over <- tibble::tibble(a = c("x", "y"), big_col = c("abcdefghij", "klmnopqrstu"))
+
+test_that("with large strings disabled, an upload at the limit is a classed error naming the column", {
+  skip_if_no_gpu()
+  # the message gives the bytes, the variables' actual values and the fix
+  for (enabled in c("0", "true")) {
+    local_strings_enabled(enabled)
+    expect_too_large(tbl_gpu(f97_over), c(
+      "big_col", "21",
+      sprintf('LIBCUDF_LARGE_STRINGS_ENABLED="%s"', enabled),
+      'LIBCUDF_LARGE_STRINGS_THRESHOLD="16"',
+      "Unset LIBCUDF_LARGE_STRINGS_ENABLED or set it to \"1\""
+    ))
+  }
+  ok <- tbl_gpu(tibble::tibble(s = c("abc", "def", NA)))
+  expect_identical(offsets_width(ok, "s"), 32L)
+  expect_identical(collect(ok)$s, c("abc", "def", NA))
+})
+
+test_that("a `$<-` upload over the limit is the classed error naming the column", {
+  skip_if_no_gpu()
+  local_strings_enabled("0")
+  g <- tbl_gpu(tibble::tibble(s = c("abc", "def")))
+  expect_too_large({
+    g$wide <- c("abcdefghijklm", "nopqrstuv")
+  }, c("wide", "22"))
+  expect_identical(collect(g)$s, c("abc", "def"))
+})
+
+test_that("a CPU-fallback re-upload over the limit is the classed error", {
+  skip_if_no_gpu()
+  local_strings_enabled("0")
+  g <- tbl_gpu(tibble::tibble(s = c("abcdefghij", "klmno")))
+  expect_too_large(suppressMessages(mutate(g, t = vapply(s, function(z) paste0(z, z, z), ""))), "`t`")
+})
+
+test_that("the refusal happens before df_to_gpu() uploads any column", {
+  skip_if_no_gpu()
+  local_strings_enabled("0")
+  local_mocked_bindings(df_to_gpu = function(...) stop("df_to_gpu was reached"))
+  expect_too_large(tbl_gpu(f97_over))
+})
+
+test_that("with large strings enabled the same upload goes through at 64-bit offsets, without the pre-pass", {
+  skip_if_no_gpu()
+  local_strings_enabled("1")
+  local_mocked_bindings(first_string_column_over = function(...) stop("pre-pass ran"))
+  g <- tbl_gpu(f97_over)
+  expect_identical(offsets_width(g, "big_col"), 64L)
+  expect_equal(collect(g), f97_over)
+})
+
+# ---------------------------------------------------------------------------
 # Downstream verbs on columns cuplyr uploaded with INT64 offsets
 # ---------------------------------------------------------------------------
 
 test_that("verbs give dplyr's result on INT64-offset string columns (eager and lazy)", {
   skip_if_no_gpu()
-  df <- f97_df()
   local_large_strings()
-  expect_identical(offsets_width(tbl_gpu(df), "s"), 64L)
+  expect_identical(offsets_width(tbl_gpu(f97_df), "s"), 64L)
 
   pipelines <- list(
     filter_eq = function(d) filter(d, s == "apple"),
@@ -148,8 +196,7 @@ test_that("verbs give dplyr's result on INT64-offset string columns (eager and l
     slice_idx = function(d) slice(d, c(2, 5, 8))
   )
   for (nm in names(pipelines)) {
-    expect_same_as_dplyr(df, pipelines[[nm]])
-    expect_same_as_dplyr_lazy(df, pipelines[[nm]])
+    expect_dplyr_both(f97_df, pipelines[[nm]], info = nm)
   }
 })
 
@@ -157,26 +204,14 @@ test_that("joins on string keys work with INT64 and INT32 offsets mixed", {
   skip_if_no_gpu()
   left <- tibble::tibble(k = c("x", "y", "z", NA, "w"), a = 1:5)
   right <- tibble::tibble(k = c("y", "x", "x", "q", NA), b = c("B1", "B2", "B3", "B4", "B5"))
-  gl64 <- withr::with_envvar(c(LIBCUDF_LARGE_STRINGS_THRESHOLD = "1"), tbl_gpu(left))
-  gr64 <- withr::with_envvar(c(LIBCUDF_LARGE_STRINGS_THRESHOLD = "1"), tbl_gpu(right))
-  gl32 <- tbl_gpu(left)
-  gr32 <- tbl_gpu(right)
-  expect_identical(offsets_width(gl64, "k"), 64L)
-  expect_identical(offsets_width(gr32, "k"), 32L)
-
-  for (pair in list(list(gl64, gr32), list(gl32, gr64), list(gl64, gr64))) {
-    gx <- pair[[1]]
-    gy <- pair[[2]]
-    expect_equal(tibble::as_tibble(collect(left_join(gx, gy, by = "k"))),
-                 dplyr::left_join(left, right, by = "k"))
-    expect_equal(tibble::as_tibble(collect(inner_join(gx, gy, by = "k"))),
-                 dplyr::inner_join(left, right, by = "k"))
-    expect_equal(tibble::as_tibble(collect(semi_join(gx, gy, by = "k"))),
-                 dplyr::semi_join(left, right, by = "k"))
-    expect_equal(tibble::as_tibble(collect(anti_join(gx, gy, by = "k"))),
-                 dplyr::anti_join(left, right, by = "k"))
-    expect_equal(tibble::as_tibble(collect(right_join(gy, gx, by = "k"))),
-                 dplyr::right_join(right, left, by = "k"))
+  joins <- list(left_join, inner_join, semi_join, anti_join, function(x, y, by) right_join(y, x, by = by))
+  for (widths in list(c(64L, 32L), c(32L, 64L), c(64L, 64L))) {
+    gx <- upload_width(left, "k", widths[[1]])
+    gy <- upload_width(right, "k", widths[[2]])
+    for (join in joins) {
+      expect_equal(collect(join(gx, gy, by = "k")), join(left, right, by = "k"),
+                   info = paste(widths, collapse = "/"))
+    }
   }
 })
 
@@ -185,29 +220,23 @@ test_that("bind_rows() concatenates INT64 and INT32 string columns", {
   a <- tibble::tibble(s = c("one", NA, "three"), x = 1:3)
   b <- tibble::tibble(s = c("", "five"), x = 4:5)
   c0 <- tibble::tibble(x = 6L)
-  ga <- withr::with_envvar(c(LIBCUDF_LARGE_STRINGS_THRESHOLD = "1"), tbl_gpu(a))
-  gb <- tbl_gpu(b)
-  gc <- tbl_gpu(c0)
-  expect_identical(offsets_width(ga, "s"), 64L)
-  expect_identical(offsets_width(gb, "s"), 32L)
+  ga <- upload_width(a, "s", 64L)
+  gb <- upload_width(b, "s", 32L)
+  gc0 <- tbl_gpu(c0)
 
-  expect_equal(tibble::as_tibble(collect(cuplyr::bind_rows(ga, gb, gc))),
-               dplyr::bind_rows(a, b, c0))
-  expect_equal(tibble::as_tibble(collect(cuplyr::bind_rows(gb, ga))),
-               dplyr::bind_rows(b, a))
+  expect_equal(collect(cuplyr::bind_rows(ga, gb, gc0)), dplyr::bind_rows(a, b, c0))
+  expect_equal(collect(cuplyr::bind_rows(gb, ga)), dplyr::bind_rows(b, a))
   local_large_strings()
-  expect_equal(tibble::as_tibble(collect(cuplyr::bind_rows(gc, ga, gb))),
-               dplyr::bind_rows(c0, a, b))
+  expect_equal(collect(cuplyr::bind_rows(gc0, ga, gb)), dplyr::bind_rows(c0, a, b))
 })
 
 test_that("every path that brings strings back to R reads INT64 offsets", {
   skip_if_no_gpu()
-  df <- f97_df()
+  df <- f97_df
   local_large_strings()
-  g <- tbl_gpu(df, lazy = FALSE)
-  expect_identical(offsets_width(g, "s"), 64L)
+  g <- upload_width(df, "s", 64L)
 
-  expect_equal(tibble::as_tibble(collect(g)), df)
+  expect_equal(collect(g), df)
   expect_identical(pull(g, s), df$s)
   expect_identical(g$s, df$s)
   expect_identical(g[["k"]], df$k)
@@ -216,21 +245,15 @@ test_that("every path that brings strings back to R reads INT64 offsets", {
 
   sp <- g |> group_by(k) |> group_split()
   want <- dplyr::group_split(dplyr::group_by(df, k))
-  expect_identical(length(sp), length(want))
-  for (i in seq_along(want)) {
-    expect_identical(collect(sp[[i]])$s, want[[i]]$s)
-  }
+  expect_identical(lapply(sp, function(chunk) collect(chunk)$s), lapply(want, function(chunk) chunk$s))
 
   # print()/glimpse() previews (gpu_head())
   h <- gpu_head(unclass(g)$ptr, 4L, names(df))
   expect_identical(h$s, df$s[1:4])
   expect_identical(h$k, df$k[1:4])
-  h_all <- gpu_head(unclass(g)$ptr, 100L, names(df))
-  expect_identical(h_all$s, df$s)
-  out <- capture.output(print(g))
-  expect_true(any(grepl("Banana", out, fixed = TRUE)))
-  out <- capture.output(glimpse(g))
-  expect_true(any(grepl("Banana", out, fixed = TRUE)))
+  expect_identical(gpu_head(unclass(g)$ptr, 100L, names(df))$s, df$s)
+  expect_match(capture.output(print(g)), "Banana", fixed = TRUE, all = FALSE)
+  expect_match(capture.output(glimpse(g)), "Banana", fixed = TRUE, all = FALSE)
 
   # a libcudf-made INT64 column through the same paths
   r <- mutate(g, t = paste0(s, "!"))
@@ -270,22 +293,15 @@ check_slices <- function(g, df) {
   }
 }
 
-test_that("collect honours a sliced view's row offset for every type", {
+test_that("collect honours a sliced view's row offset for every type, with either offset width", {
   skip_if_no_gpu()
   df <- f97_slice_df()
+  for (width in c(32L, 64L)) {
+    check_slices(upload_width(df, "s", width), df)
+  }
+  # a column libcudf makes
   g <- tbl_gpu(df)
-  expect_identical(offsets_width(g, "s"), 32L)
-  check_slices(g, df)
-})
-
-test_that("collect honours a sliced view's row offset with INT64 string offsets", {
-  skip_if_no_gpu()
-  df <- f97_slice_df()
   local_large_strings()
-  g <- tbl_gpu(df)
-  expect_identical(offsets_width(g, "s"), 64L)
-  check_slices(g, df)
-
   r <- mutate(g, s = paste0(s, "|", i))
   expect_identical(offsets_width(r, "s"), 64L)
   check_slices(r, dplyr::mutate(df, s = paste0(s, "|", i)))
