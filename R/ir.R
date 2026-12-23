@@ -4304,125 +4304,26 @@ ir_parse_with_order_call <- function(expr, env, schema) {
 }
 
 # -----------------------------------------------------------------------------
-# Rolling windows (Theo-requested benchmark task, scratchpad/todo.md
-# "Rolling-window benchmark target"): a fifth window kind, `"rolling"`,
-# alongside shift/rank/scan/agg. Surfaced under two call shapes, both
-# needing real argument-NAME matching (same reason as lag()/lead()/ntile()
-# above -- na.rm=/fill=/align= are named controls that can be omitted or
-# supplied out of position), so both get dedicated top-level dispatch
-# rather than the generic per-arg registry loop:
-#   * cuplyr's own names -- `roll_mean(x, n, na.rm = FALSE)`,
-#     `roll_sum()`/`roll_min()`/`roll_max()`/`roll_sd()`/`roll_median()` --
-#     RcppRoll/slider-adjacent naming picked as the dplyr-ecosystem-idiomatic
-#     surface (see ir_parse_roll_call()).
-#   * an ALIAS for `data.table::frollmean(x, n, ...)` and its five
-#     siblings (`frollsum`/`frollmin`/`frollmax`/`frollsd`/`frollmedian`) --
-#     this is the exact call shape `benchmark/benchmark_rolling.R`'s cuplyr
-#     probe constructs (`rlang::call2(paste0("froll", workload), sym("x"),
-#     window, .ns = "data.table")`), verified by reading that script before
-#     picking this alias surface. `pkg::fn(...)` is already stripped to a
-#     bare `fn_name` by `ir_parse_expr()`'s call-head handling before any
-#     dispatch runs (`data.table::frollmean` arrives here as plain
-#     `"frollmean"`), so `ir_parse_froll_call()` only has to translate
-#     data.table's richer argument set (`fill=`/`algo=`/`align=`/`hasNA=`/
-#     `adaptive=`) down to the same `list(n=, na_rm=)` meta shape, rejecting
-#     (NULL, i.e. "not implemented this wave, fall back") any non-default
-#     `align=`/`fill=`/`adaptive=` -- this task is right-aligned-only, per
-#     scratchpad/todo.md's explicit scope cut. `algo=`/`hasNA=` are accepted
-#     but ignored: both are pure performance hints in data.table (exact vs.
-#     approximate *computation strategy*, and a "does x contain NA at all"
-#     hint respectively) that never change the correct *result*, and cuplyr
-#     always computes the exact result regardless.
+# Rolling windows: roll_mean(x, n, na.rm = FALSE), roll_sum(), roll_min(),
+# roll_max(), roll_sd() and roll_median(), and data.table's frollmean() etc. as
+# aliases of them. Right-aligned only.
 #
-# Both shapes desugar to the SAME five (well, six, see roll_median below)
-# canonical registry ops (`"roll_mean"`/`"roll_sum"`/`"roll_min"`/
-# `"roll_max"`/`"roll_sd"`/`"roll_median"`), reusing `window_spec()`'s
-# EXISTING `n`/`na_rm` fields verbatim (no new field needed: `n` already
-# carries lag()/lead()'s shift amount and nth()'s element position, `na_rm`
-# already threads through generically in R/window.R's
-# extract_one_window_call() even though no pre-existing window op had set
-# it to anything but FALSE before this task) -- see
-# scratchpad/phase5_window_design.md section 2's `window_spec()` field
-# docs, all reused unchanged.
-#
-# F59: cudf's rolling kernel rescans every window, so its cost grows with the
-# width (and its STD loses accuracy on offset data). `src/ops_rolling.cpp`
-# computes roll_sum/roll_mean/roll_sd/roll_min/roll_max from segmented scans
-# (segments of w rows; sums of squares about a member of each part, so
-# nothing cancels), and the sum of an integer exactly in INT64; the NA rules are the same ones the empirical notes below derive,
-# applied from counts of the finite values and infinities (a window never
-# crosses a group once its row-in-group is >= w - 1). roll_sd always takes the
-# scans. For the other four, `roll_native()` (src/ops_rolling.cpp) keeps
-# cudf's grouped_rolling_window() below a measured crossover width (about
-# 100 rows on one 1e7-row group, 56 to 160 depending on groups, NA and
-# na.rm), where its
-# direct kernel is cheaper than a constant number of passes. What the native
-# code does not cover at all (min/max of a timestamp or boolean) stays on
-# cudf too, and the notes below describe the min_periods scheme of that path.
-#
-# Empirically verified (a standalone probe against this environment's
-# installed cudf (25.12 when written; the MEDIAN gap below was rechecked on 26.10), NOT re-derived from the header comments alone,
-# since "min_periods" is ambiguous between "row count in window" and
-# "valid (non-null) count in window" until tested):
-#   * `cudf::rolling_window(x, preceding = w, following = 0, min_periods =
-#     w, agg)` reproduces R's na.rm=FALSE poisoning FOR FREE, with no
-#     separate is-null-indicator masking pass at all (unlike the W4
-#     cum*/rank sticky-NA fix this file's window entries otherwise mirror):
-#     the window is a FIXED w-row range, so "w valid values required"
-#     among exactly w physical rows already means "zero nulls tolerated" --
-#     confirmed on `x = c(1,2,NA,4,5)`, w=3: every output is NA the moment
-#     the row-range includes the NA, matching data.table's own
-#     `frollsum(x, 3, na.rm = FALSE)`.
-#   * na.rm=TRUE is NOT simply "cudf's own default behavior" (cudf rolling
-#     aggregations always skip nulls when computing, regardless of
-#     min_periods): using `min_periods = 1` alone would incorrectly
-#     compute a value for the leading (w-1) rows too, using FEWER than w
-#     physical rows -- confirmed empirically that real
-#     `data.table::frollmean(x, n, na.rm = TRUE)` still keeps exactly the
-#     leading (n-1) positions NA (a ROW-COUNT requirement, independent of
-#     na.rm), and only skips individual NA *values* once a window has
-#     become physically complete. `src/ops_window.cpp`'s rolling branch
-#     therefore computes the aggregate with `min_periods = 1` (skip nulls,
-#     as low a valid-count bar as possible) and separately masks to NA any
-#     row whose PHYSICAL row-count-in-window (a second rolling COUNT_ALL
-#     pass, `null_policy::INCLUDE`, `min_periods = 1`, which counts rows
-#     regardless of their own nullity) is `< w` -- verified bit-for-bit
-#     against `data.table::frollmean(c(1,2,NA,4,5), 3, na.rm = TRUE)` ==
-#     `c(NA, NA, 1.5, 3, 4.5)`.
-#   * Grouped rolling comes "almost free": `cudf::grouped_rolling_window()`
-#     clamps window boundaries at GROUP edges (not just table edges) when
-#     given a `group_keys` table, and this file's existing frame
-#     architecture already produces a stable-sorted-by-group-only `work`
-#     view (no order_cols for a rolling frame, exactly like the scan
-#     family) whose ROW ORDER is the group's original relative order --
-#     exactly what `grouped_rolling_window()` requires ("presorted by the
-#     group_key values"). `src/ops_window.cpp` therefore uses
-#     `grouped_rolling_window()` UNIFORMLY for both the truly-grouped and
-#     the ungrouped case (the ungrouped case's substituted constant
-#     zero-key column is trivially "one sorted group"), the same "one code
-#     path via a substituted key column" idiom this file already uses for
-#     the scan/rank/agg families -- no separate `cudf::rolling_window()`
-#     call needed at all.
-#   * `cudf::make_median_aggregation<T>()` has NO `rolling_aggregation`
-#     explicit template instantiation in this environment's compiled
-#     `libcudf.so` (confirmed via `nm -DC libcudf.so | grep
-#     make_median_aggregation`: only `aggregation`/`reduce_aggregation`/
-#     `groupby_aggregation` instantiations exist) -- MEDIAN is genuinely
-#     unsupported by `cudf::rolling_window`/`grouped_rolling_window` in
-#     cudf (checked on 26.10), not merely undocumented. `roll_median()` is therefore
-#     registered (so it parses, types, and participates in window
-#     decomposition identically to its five siblings) but
-#     `window_spec_lowerable()` (R/lower.R) explicitly excludes it, routing
-#     any `roll_median()`/`data.table::frollmedian()` mutate() call through
-#     the existing `mutate_window_fallback()` CPU path -- which needs
-#     `roll_median()` (cuplyr's own name) to be a REAL, correct, exported R
-#     function for that CPU re-run to work at all; see `R/roll.R`.
-#   * MEAN/SUM/MIN/MAX/STD all have confirmed `rolling_aggregation`
-#     instantiations (`nm -DC libcudf.so`), matching scratchpad/todo.md's
-#     expectation exactly. `roll_sd()` uses `make_std_aggregation<
-#     rolling_aggregation>(1)` (ddof = 1, sample standard deviation,
-#     matching R's own `sd()` and this file's existing groupby `sd()`
-#     entry's ddof choice).
+# src/ops_rolling.cpp computes them from segmented scans, whose cost doesn't
+# grow with the width (cudf's kernel rescans every window, and its STD loses
+# accuracy on offset data). roll_native() there leaves all but roll_sd to cudf's
+# kernel below a measured crossover width, and min/max of a timestamp or boolean
+# at any width. The NA rules on the cudf path, checked against data.table:
+#   - na.rm = FALSE: `min_periods = w` over a fixed window of w rows. Both an NA
+#     in the window and an incomplete window give NA.
+#   - na.rm = TRUE: cudf skips nulls whatever `min_periods` is, but the leading
+#     w - 1 rows must still be NA. So the aggregate runs with `min_periods = 1`,
+#     and rows whose window holds fewer than w physical rows (a COUNT_ALL pass)
+#     are masked.
+#   - cudf::grouped_rolling_window() clamps windows at group edges and takes the
+#     frame's order as it is; an ungrouped table has one constant key.
+#   - cudf has no rolling MEDIAN (no such instantiation in libcudf, 26.10), so
+#     window_spec_lowerable() (R/lower.R) sends roll_median() to the CPU, where
+#     the exported R function (R/roll.R) runs.
 # -----------------------------------------------------------------------------
 
 # The arguments written in call `expr`, matched to the formals of `proto` as R
@@ -4435,18 +4336,7 @@ ir_match_args <- function(expr, proto) {
   as.list(present)[-1]
 }
 
-#' Parse `roll_mean(x, n, na.rm = FALSE)` and its five siblings
-#'
-#' cuplyr's own rolling-window surface (RcppRoll/slider-adjacent naming --
-#' see the file-level comment above this section for the full design
-#' rationale). Right-aligned only: there is no `align=` parameter on this
-#' surface at all (unlike the `frollmean()`-alias path below, which has to
-#' reject a non-default `align=` explicitly since data.table's own
-#' signature offers one).
-#'
-#' @param fn_name One of `"roll_mean"`/`"roll_sum"`/`"roll_min"`/
-#'   `"roll_max"`/`"roll_sd"`/`"roll_median"`
-#' @keywords internal
+# roll_mean(x, n, na.rm = FALSE) and its siblings (`fn_name`).
 ir_parse_roll_call <- function(expr, env, schema, fn_name) {
   proto <- function(x, n, na.rm = FALSE) NULL
   present_args <- ir_match_args(expr, proto)
@@ -4460,29 +4350,10 @@ ir_parse_roll_call <- function(expr, env, schema, fn_name) {
   ir_roll_node(fn_name, present_args, env, schema)
 }
 
-#' Parse `data.table::frollmean(x, n, fill=, algo=, align=, na.rm=, hasNA=,
-#' adaptive=)` and its five siblings as an alias for `roll_mean()`/etc.
-#'
-#' See the file-level comment above this section: only the default
-#' `align = "right"`, `fill = NA`, `adaptive = FALSE`, `partial = FALSE`,
-#' `give.names = FALSE` are supported (a non-default value
-#' returns `NULL`, i.e. "not implemented, fall back" -- mutate()'s usual
-#' contract for an unrecognized shape: `partial = TRUE` changes windowing
-#' semantics entirely -- allows a genuinely incomplete window to produce a
-#' value instead of `NA` -- and `give.names = TRUE` changes the RETURN
-#' SHAPE to a named `data.table`/list instead of a plain vector, so both
-#' must be rejected, not silently ignored); `algo=`/`has.nf=`/`hasNA=` are
-#' accepted and ignored (pure performance hints, verified against
-#' data.table's own docs to never change the *result*). Proto signature
-#' verified against this environment's actual installed
-#' `data.table::frollmean` (`args(data.table::frollmean)`), not assumed
-#' from memory/docs alone -- note the real signature has `has.nf=` (NOT
-#' `hasNA=`, which is a separate, no-default legacy/back-compat argument
-#' that's ALSO present, verified empirically).
-#'
-#' @param dt_fn_name One of `"frollmean"`/`"frollsum"`/`"frollmin"`/
-#'   `"frollmax"`/`"frollsd"`/`"frollmedian"`
-#' @keywords internal
+# data.table::frollmean() and its siblings, as the roll_*() of the same
+# aggregate. Only the default `align`, `fill`, `adaptive`, `partial` and
+# `give.names` are native. `algo`, `has.nf` and `hasNA` (a separate, older
+# argument of data.table's) are performance hints: accepted and ignored.
 ir_parse_froll_call <- function(expr, env, schema, dt_fn_name) {
   canonical <- switch(dt_fn_name,
     frollmean = "roll_mean", frollsum = "roll_sum", frollmin = "roll_min",
@@ -4557,42 +4428,9 @@ ir_constant_count <- function(n_expr, env, schema) {
   as.integer(n_val)
 }
 
-#' Parse `ntile(x = row_number(), n)`
-#'
-#' Fully desugars at parse time into dplyr's own `ntile()` algorithm
-#' (verified against the body of `dplyr::ntile()`, not just its docs;
-#' cross-checked numerically against a battery of cases including ties, a
-#' non-multiple group size, all-`NA`, and a zero-row input) expressed in
-#' plain IR plus two nested window calls -- `row_number(x)` (or bare
-#' `row_number()` when `x` is omitted) and, only when `x` is supplied,
-#' `sum(if_else(is.na(x), 0L, 1L))` (the non-missing count; when `x` is
-#' omitted, dplyr's own `len` is just the group size, i.e. plain `n()`).
-#' Both are ordinary window-class `ir_call` nodes at this point -- their
-#' actual extraction into `..win*..` temp columns happens later, in
-#' `R/window.R`'s `ir_extract_windows()`/`plan_window_stages()`, not here.
-#'
-#' Whether `x` was actually supplied changes the desugar (dplyr's own
-#' source only re-ranks `x` -- `x <- row_number(x)` -- when it's NOT the
-#' default), so this dispatches on `rlang::call_match(..., defaults =
-#' FALSE)` (which omits an unsupplied formal entirely, unlike `defaults =
-#' TRUE`) rather than merely on whether `x`'s resolved value looks like
-#' `row_number()`.
-#'
-#' `n` must be a constant, positive, whole-number scalar (dplyr's own
-#' `check_number_whole()` requirement); `n` missing entirely (dplyr's `n`
-#' has no default) falls back, since there's nothing sensible to build.
-#'
-#' The division-then-floor steps in dplyr's own formula (`(x + (larger_size
-#' - 1L)) / larger_size`, then a final `as.integer(floor(bins))`) are
-#' expressed via `%/%` (floor division) directly: every numerator/denominator
-#' pair in both branches is non-negative by construction (ranks start at 1,
-#' sizes are always >= 1), and floor division equals
-#' true-division-then-floor for non-negative operands. The sizes follow
-#' dplyr's FLOAT64 `len / n` / `ceiling()` / `floor()`, and the bins are cast
-#' to INT32 once at the end (`cast_int32`), matching ntile()'s own
-#' always-integer output.
-#'
-#' @keywords internal
+# ntile(x = row_number(), n), rewritten into dplyr's own algorithm over two
+# window calls: row_number(x) and the count of non-missing x (n() without `x`).
+# `n` must be a constant positive whole number.
 ir_parse_ntile <- function(expr, env, schema) {
   proto <- function(x = row_number(), n) NULL
   present_args <- ir_match_args(expr, proto)
@@ -4601,7 +4439,7 @@ ir_parse_ntile <- function(expr, env, schema) {
   }
 
   if (is.null(present_args$n)) {
-    return(NULL)  # n is mandatory (no default); dplyr itself errors here
+    return(NULL)
   }
   n_value <- ir_constant_count(present_args$n, env, schema)
   if (is.null(n_value)) {
@@ -4617,14 +4455,14 @@ ir_parse_ntile <- function(expr, env, schema) {
       return(NULL)
     }
     if (ir_is_group_scalar(x_ir)) {
-      # F123: one value per group is the only rank, in bin 1 (NA stays NA)
+      # one value per group is the only rank, in bin 1 (NA stays NA)
       return(ir_call("if_else", list(
         ir_call("is.na", list(x_ir)), ir_lit(value = NULL, type = "INT32", na = TRUE),
         ir_lit_from_r(1L)
       )))
     }
     rn <- ir_call("row_number", list(x_ir))
-    # dplyr counts a NaN as missing, and so does is.na() (F55).
+    # dplyr counts a NaN as missing, and so does is.na().
     missing_ir <- ir_call("is.na", list(x_ir))
     indicator <- ir_call("if_else", list(missing_ir, ir_lit_from_r(0L), ir_lit_from_r(1L)))
     # (a count of at most one per row: it can't leave the integer range, so a
@@ -4635,18 +4473,16 @@ ir_parse_ntile <- function(expr, env, schema) {
     len <- ir_call("n", list())
   }
 
-  # dplyr's own formula: size = len / n, larger_size = ceiling(size),
-  # smaller_size = floor(size). It runs in FLOAT64 and is cast to INT32 once
-  # at the end (ntile() returns an integer); the same chain in INT32 would pay
-  # F42's range check per node.
+  # The chain runs in FLOAT64 and is cast to INT32 once at the end: in INT32
+  # every node would pay the overflow check.
   n_larger         <- ir_call("%%", list(len, n_lit))
   size             <- ir_call("/", list(len, n_lit))
   larger_size      <- ir_call("ceil", list(size))
   smaller_size     <- ir_call("floor", list(size))
   larger_threshold <- ir_call("*", list(larger_size, n_larger))
 
-  # (floor(a / b), dplyr's own steps, not `%/%`: F123 gave a double `%/%` R's
-  # exact algorithm, which these whole-number operands don't need)
+  # (floor(a / b), not `%/%`: a double `%/%` runs R's exact, slower algorithm,
+  # which whole numbers don't need)
   branch_a <- ir_call("floor", list(ir_call("/", list(
     ir_call("+", list(rn, ir_call("-", list(larger_size, ir_lit_from_r(1L))))),
     larger_size
@@ -4675,33 +4511,9 @@ ir_parse_ntile <- function(expr, env, schema) {
   ))))
 }
 
-#' Parse `sum(x)` / `sum(x, na.rm = <literal>)`
-#'
-#' `sum()`'s ordinary registry entry (`arity = 1L`, agg-family window kind)
-#' only accepts the bare single-argument form -- the overwhelmingly common
-#' shape, and the one this window-agg family's `na.rm = FALSE` default (see
-#' `src/ops_window.cpp`'s "sticky-NA"-style whole-group-NA-propagation
-#' rule, matching R's own `sum()` default) is built for. But real,
-#' unmodified `dplyr::add_tally(wt = )` (a plain, non-generic dplyr
-#' function we don't control -- dplyr's internal `tally_n()`) UNCONDITIONALLY emits
-#' `base::sum(<wt>, na.rm = TRUE)` as its internal `mutate()` dot,
-#' regardless of whether the weight column actually has any NAs -- so this
-#' 2-arg shape must parse too, or `add_tally(wt = )` hard-errors.
-#'
-#' `na.rm = TRUE` desugars `x` to `coalesce(x, 0)` before the window `sum`
-#' call: replacing every `NA` with the additive identity is exactly
-#' equivalent to excluding it from the sum (matching what R's own
-#' `sum(x, na.rm = TRUE)` computes), and since the desugared column has no
-#' nulls left at all, the window kernel's whole-group-NA rule never fires
-#' -- so no C++ change is needed. `na.rm = FALSE` (if named explicitly) is
-#' a pure no-op, since propagating NA is already this family's own default.
-#'
-#' A second argument with any other name (or a non-literal-logical value)
-#' doesn't match this shape -- returns `NULL`, same as any other
-#' unsupported call shape (`mutate()` hard-errors on it; `filter()` falls
-#' back to CPU evaluation).
-#'
-#' @keywords internal
+# sum(x) and sum(x, na.rm = <flag>). The window sum gives NA for a group with an
+# NA (R's `na.rm = FALSE`); `na.rm = TRUE` sums `coalesce(x, 0)`. (dplyr's
+# add_tally(wt = ) always writes the two-argument form.)
 ir_parse_sum_call <- function(expr, env, schema) {
   args_raw <- as.list(expr)[-1]
   if (length(args_raw) == 0 || length(args_raw) > 2) {
@@ -4722,7 +4534,7 @@ ir_parse_sum_call <- function(expr, env, schema) {
 
   arg_names <- names(args_raw)
   if (is.null(arg_names) || !identical(arg_names, c("", "na.rm"))) {
-    return(NULL)  # only the exact `sum(x, na.rm = <literal>)` shape matches
+    return(NULL)
   }
 
   na_rm_val <- ir_na_flag_value(args_raw[[2]], env, schema)
@@ -4755,11 +4567,9 @@ ir_parse_x_na_rm <- function(expr, env, schema) {
   list(x = x_ir, na_rm = na_rm)
 }
 
-# F41: `mean(x, na.rm = <literal>)` / `median(...)` in mutate()/filter(). The
-# window agg path has no na.rm argument, so the two-argument form is only
-# native for a Date/POSIXct x (where "all NA" is NA either way); it is carried
-# as `meta$na_rm` into the window spec. `na.rm = FALSE` is the one-argument
-# call. Any other shape is NULL (CPU), as before.
+# mean(x, na.rm = <flag>) and median(). `na.rm = TRUE` goes into the window spec
+# as `meta$na_rm`; it is native for a Date/POSIXct x, and for mean() of a
+# number (which drops NA and NaN; nothing left gives NaN).
 ir_parse_mean_median_call <- function(expr, env, schema, fn_name) {
   got <- ir_parse_x_na_rm(expr, env, schema)
   if (is.null(got)) {
@@ -4770,7 +4580,6 @@ ir_parse_mean_median_call <- function(expr, env, schema, fn_name) {
     return(ir_call(fn_name, list(x_ir)))
   }
   x_type <- tryCatch(unname(ir_infer_type(x_ir, schema)), error = function(e) NA_character_)
-  # (#74) a mean() of a number drops NA and NaN (is.na()); nothing left is NaN
   ok <- c("TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS", if (identical(fn_name, "mean")) c("BOOL8", "INT32", "FLOAT64"))
   if (!x_type %in% ok) {
     return(NULL)
@@ -4778,12 +4587,11 @@ ir_parse_mean_median_call <- function(expr, env, schema, fn_name) {
   ir_call(fn_name, list(x_ir), meta = list(na_rm = TRUE))
 }
 
-# (#74) `min(x, na.rm = <literal>)` / `max(...)` in mutate()/filter(). `na.rm =
-# FALSE` is the one-argument call. `na.rm = TRUE` is native for a double: NA and
-# NaN are dropped, a group with nothing left gives Inf (min) / -Inf (max) and
-# base R's warning (lower_window() signals it, R/minmax-warn.R). An integer or
-# logical one is a double in dplyr only when some group has nothing left, so its
-# type is the data's: NULL (CPU), as is any other type or shape.
+# min(x, na.rm = <flag>) and max(). `na.rm = TRUE` is native for a double: NA
+# and NaN are dropped, a group with nothing left gives Inf/-Inf and base R's
+# warning (lower_window() signals it, R/minmax-warn.R). An integer or logical x
+# is a double in dplyr only when some group has nothing left, so its type
+# depends on the data: CPU.
 ir_parse_minmax_na_rm_call <- function(expr, env, schema, fn_name) {
   got <- ir_parse_x_na_rm(expr, env, schema)
   if (is.null(got)) {
@@ -4804,25 +4612,20 @@ ir_parse_minmax_na_rm_call <- function(expr, env, schema, fn_name) {
 # Tree Helpers
 # -----------------------------------------------------------------------------
 
-#' Collect the unique columns referenced by an IR subtree
-#'
-#' @param ir An IR node (or `NULL`)
-#' @return Unique character vector of column names, in first-encountered
-#'   order
-#' @keywords internal
+# The unique columns an IR tree reads, in first-encountered order. (NULL for a
+# call without arguments, as unique(unlist(list())).)
 ir_cols <- function(ir) {
   if (is.null(ir)) {
     return(character())
   }
   switch(.subset2(ir, "kind"),
     col = .subset2(ir, "name"),
-    # (F49: a rewritten length(c_across(..)) is a literal that still reads its
+    # (a rewritten length(c_across(..)) is a literal that still reads its
     # operand columns, which .keep = "used"/"unused" must see)
     lit = .subset2(ir, "reads") %||% character(),
     vec = character(),
     call = {
       args <- .subset2(ir, "args")
-      # no arguments: unique(unlist(list())), which is NULL
       if (length(args) == 0L) {
         NULL
       } else {
@@ -4834,10 +4637,8 @@ ir_cols <- function(ir) {
   )
 }
 
-# The columns every argument of a call reads, in order and with repeats (the
-# caller takes unique() once, which is what unique() at each level of nesting
-# gives): the walk of ir_cols() without a vector and an unlist() per call node.
-# @keywords internal
+# The columns the arguments of a call read, in order and with repeats: the walk
+# of ir_cols() without a vector and an unlist() per call node.
 ir_arg_cols <- function(args) {
   out <- NULL
   for (i in seq_along(args)) {
@@ -4856,17 +4657,8 @@ ir_arg_cols <- function(args) {
   out
 }
 
-#' Estimate the relative evaluation cost of an IR subtree
-#'
-#' Used by `reorder_filters()` to run cheaper predicates first. Literal = 1,
-#' column reference = 2, and every call node adds 1 on top of the summed
-#' cost of its arguments -- so a scalar comparison (`x > 5`, cost 4) is
-#' cheaper than a column-column comparison (`x > y`, cost 5), which in turn
-#' is cheaper than any deeper nesting.
-#'
-#' @param ir An IR node (or `NULL`)
-#' @return Integer cost
-#' @keywords internal
+# Relative evaluation cost of an IR tree (literal 1, column 2, a call 1 plus its
+# arguments): reorder_filters() (R/optimizer.R) puts cheaper predicates first.
 ir_cost <- function(ir) {
   if (is.null(ir)) {
     return(0L)
@@ -4887,30 +4679,16 @@ ir_cost <- function(ir) {
   )
 }
 
-#' Does an IR subtree hold a checked integer node?
-#'
-#' A checked node is a binary `+`, `-` or `*` whose operands are all
-#' INT32/BOOL8 (a bare untyped NA literal adopts its sibling's type): the
-#' rule of `checked_int_kind()` kind 1 in `src/expr_eval.hpp`. Such a node can
-#' warn "NAs produced by integer overflow", and dplyr's warning depends on the
-#' rows its verb receives, so the optimizer must not change them.
-#' `%/%` and `%%` never warn and are not checked, nor is a node with a null
-#' literal operand (`a + NA`; its other operand is still walked). Asked through
-#' `record_checked_int()`, once per record and only by the optimizer.
-#'
-#' One walk visits each node once and stops at the first checked node. Column,
-#' literal and vector operands are typed off the schema/IR (both first, so a
-#' double leaf settles a node without typing a call operand). A call operand is
-#' typed bottom-up as the walk descends into it (`ir_call_type()`, the step
-#' [ir_infer_type()] takes per node), so a chain of `+` nodes is typed once,
-#' not once per level. A type that cannot be inferred counts as checked.
-#' The walk is `ir_checked_walk()`, a top-level function: it runs when the
-#' optimizer asks, not on every eager verb call.
-#'
-#' @param ir An IR node (or `NULL`)
-#' @param schema List with `names`/`types` the IR is bound against
-#' @return A single logical
-#' @keywords internal
+# Does an IR tree hold a checked integer node: a binary `+`, `-` or `*` whose
+# operands are all INT32/BOOL8 (a bare NA adopts its sibling's type)? This is
+# kind 1 of checked_int_kind() in src/expr_eval.hpp. Such a node can warn "NAs
+# produced by integer overflow", and dplyr's warning depends on the rows its
+# verb receives, so the optimizer must not change them. `%/%` and `%%` never
+# warn. Asked through record_checked_int(), once per record.
+#
+# The walk visits each node once and stops at the first checked one; a call
+# operand is typed as the walk descends into it, so a chain of `+` is not typed
+# once per level. A type that can't be inferred counts as checked.
 ir_has_checked_int <- function(ir, schema) {
   if (is.null(ir) || !identical(.subset2(ir, "kind"), "call")) {
     return(FALSE)
@@ -4925,10 +4703,9 @@ ir_checked_int_types <- c("INT32", "BOOL8")
 
 # Visit call node `node` and everything below it; when `typed`, also return its
 # type (as ir_infer_type() would, errors included). Returns `ir_checked_found`
-# at once when a checked node turns up, else NULL (untyped) or the type. A
-# top-level function, not a closure made per call (F110): this runs for every
+# at once when a checked node turns up, else NULL (untyped) or the type. The two
+# operands are written out, not looped over: this runs for every optimized
 # mutate() and filter().
-# @keywords internal
 ir_checked_walk <- function(node, typed, schema) {
   args <- .subset2(node, "args")
   n <- length(args)
@@ -4993,8 +4770,9 @@ ir_checked_walk <- function(node, typed, schema) {
           for (i in 1:2) {
             a <- if (i == 1L) a1 else a2
             if (.subset2(a, "kind") != "call") next
-            # Inside a typed walk an error fails this node's own type as well, so
-            # it is left to the caught walk above, which counts it as checked.
+            # Inside a typed walk an error fails this node's own type as well,
+            # so it is left to the caught walk above, which counts it as
+            # checked.
             type <- if (typed) {
               ir_checked_walk(a, TRUE, schema)
             } else {
@@ -5066,7 +4844,7 @@ ir_checked_walk <- function(node, typed, schema) {
   ir_call_type(node, entry, types, isolated)
 }
 
-# A single type string, else an error (ir_infer_type() raises one for it too).
+# A single type string, else an error, as in ir_infer_type().
 ir_one_type <- function(type) {
   if (!is.character(type) || length(type) != 1L) {
     stop("An IR node type must be a single string.", call. = FALSE)
@@ -5084,13 +4862,8 @@ ir_lit_is_null <- function(a) {
     ((is.numeric(value) || is.logical(value)) && length(value) == 1L && is.na(value))
 }
 
-#' Is an IR subtree constant (no column references)?
-#'
-#' @param ir An IR node
-#' @return `TRUE` iff [ir_cols()] is empty
-#' @keywords internal
+# Does an IR tree read no column? (ir_cols(), stopping at the first one.)
 ir_is_const <- function(ir) {
-  # (walks like ir_cols() but stops at the first column it would collect)
   if (is.null(ir)) {
     return(TRUE)
   }
@@ -5110,24 +4883,7 @@ ir_is_const <- function(ir) {
   )
 }
 
-#' Does an IR (sub)tree contain a window-function call anywhere?
-#'
-#' `TRUE` iff any `call` node in the subtree has a non-`NULL` `window`
-#' field in its [ir_call_registry] entry. Used by [ir_bind()]'s window
-#' guard, by the decomposition machinery in `R/window.R`
-#' (`ir_extract_windows()`/`plan_window_stages()`), and by verbs such as
-#' `filter()` and `slice()` to detect when a parsed expression needs the
-#' window decomposition path at all.
-#'
-#' Accepts either a single IR node (identified by the `cuplyr_ir` class
-#' every [ir_col()]/[ir_lit()]/[ir_call()] node carries) or a plain
-#' (possibly unnamed) list of IR nodes -- e.g. a call node's own `$args` --
-#' so callers can check a call's argument list directly without unpacking
-#' it first.
-#'
-#' @param ir An IR node, a list of IR nodes, or `NULL`
-#' @return Logical scalar
-#' @keywords internal
+# Does an IR tree hold a window op (ir_call_registry's `window`) anywhere?
 ir_has_window <- function(ir) {
   if (!identical(.subset2(ir, "kind"), "call")) {
     return(FALSE)
@@ -5147,10 +4903,10 @@ ir_has_window <- function(ir) {
   FALSE
 }
 
-# (#74) Does an IR (sub)tree hold a `min()`/`max()` with `na.rm = TRUE` (ir_parse_minmax_na_rm_call())?
-# Over a group with no value left dplyr's call warns, and only mutate() plans that
-# warning: a verb that can't (summarise(), reframe(), count()) leaves the call to dplyr.
-# @keywords internal
+# Does an IR tree hold a min()/max() with `na.rm = TRUE`
+# (ir_parse_minmax_na_rm_call())? Over a group with no value left dplyr's call
+# warns, and only mutate() plans that warning: a verb that can't (summarise(),
+# reframe(), count()) leaves the call to dplyr.
 ir_has_narm_minmax <- function(ir) {
   if (!inherits(ir, "cuplyr_ir") || !identical(.subset2(ir, "kind"), "call")) {
     return(FALSE)
@@ -5166,22 +4922,10 @@ ir_has_narm_minmax <- function(ir) {
   FALSE
 }
 
-#' Bind 0-based column indices onto every `col` node in an IR tree
-#'
-#' Indices are resolved against a schema only
-#' at lowering time (never at parse time), since projection pushdown can
-#' shift column positions in between. Returns a new tree (does not mutate
-#' in place, matching R's copy-on-modify semantics) with an `index` field
-#' (0-based, for C++) added to every `col` node.
-#'
-#' @param ir An IR node (or `NULL`)
-#' @param schema List with `names`/`types` to resolve column positions
-#'   against
-#' @param pos `NULL` (look names up in `schema$names`), or an environment
-#'   mapping column names to their positions in `schema`, which a caller binding many
-#'   expressions against one schema builds once
-#' @return The IR tree with `index` filled in on every `col` node
-#' @keywords internal
+# Return the IR tree with a 0-based column `index` on every `col` node, looked
+# up in `schema`. Done at lowering only: projection pushdown moves columns after
+# the parse. `pos` is an optional environment of column positions, built once by
+# a caller that binds many expressions against one schema.
 ir_bind <- function(ir, schema, pos = NULL) {
   if (is.null(ir)) {
     return(ir)
@@ -5203,34 +4947,24 @@ ir_bind <- function(ir, schema, pos = NULL) {
     return(ir)
   }
 
-  # Phase 5 (window functions) invariant: a window-class op (registry entry
-  # has a non-NULL `window` field, see ir_call_registry's window entries and
-  # ir_has_window()) must NEVER reach lowering directly -- it can only ever
-  # appear as an intermediate node that R/window.R's ir_extract_windows()/
-  # plan_window_stages() rewrites away (into an ir_col() reference to a
-  # materialized window-spec's output column) before a verb's own
-  # ast_mutate()/ast_filter()/etc. node is built. Nothing in the package
-  # wires window ops into a verb yet (W1 is dormant), so this guard should
-  # be unreachable in practice; it exists so that a future verb (or a
-  # currently-live mutate()/filter() call that now happens to *parse*
-  # successfully because "mean"/"lag"/etc. are registry entries) fails
-  # loudly here instead of silently mis-executing as an ordinary AST op.
   op <- .subset2(ir, "op")
-  # #123: `^` is bound as R's rules (R/pow.R); the raw power inside such an
-  # expansion (`meta$raw_pow`) binds as any call
+  # `^` is bound as R's rules (R/pow.R); the raw power inside such an expansion
+  # (`meta$raw_pow`) binds as any call
   if (identical(op, "^") && is.null(.subset2(.subset2(ir, "meta"), "raw_pow"))) {
     expanded <- ir_pow_bind(ir, schema, pos)
     if (!is.null(expanded)) {
       return(expanded)
     }
   }
+  # plan_window_stages() (R/window.R) replaces a window op by a column reference
+  # before a verb's node is built; one that gets here is a verb's bug
   entry <- ir_call_registry[[op]]
   if (!is.null(entry) && !is.null(entry$window)) {
     stop("internal: window op '", op, "' reached lowering", call. = FALSE)
   }
 
-  # F50: a factor column already IS its INT32 codes, so factor_codes(f) binds
-  # to the column itself (a comparison on it stays one cudf AST kernel).
+  # a factor column already is its INT32 codes, so factor_codes(f) binds to the
+  # column itself (a comparison on it stays one cudf AST kernel)
   if (identical(op, "factor_codes")) {
     return(ir_bind(.subset2(ir, "args")[[1]], schema, pos))
   }
@@ -5261,54 +4995,18 @@ ir_bind <- function(ir, schema, pos = NULL) {
   ir
 }
 
-#' Create a side-tagged IR column reference for a non-equi `join_by()`
-#' condition
-#'
-#' A plain [ir_col()] node is resolved against a *single* schema by name
-#' ([ir_bind()]) -- fine for `filter()`/`mutate()`, which only ever see one
-#' table. A join condition (`join_by(a >= b)`) references columns from TWO
-#' tables at once, and -- crucially -- a self-join (`inner_join(x, x,
-#' join_by(a >= b))`) has IDENTICAL left/right schemas, so a name alone
-#' can't say which side `a`/`b` belong to. `join_by()`'s own pre-normalized
-#' spec already tells us explicitly, though: `x`/`y` are parallel vectors
-#' where `x[i]` is ALWAYS the left-table column and `y[i]` is ALWAYS the
-#' right-table column for condition `i` (see `join_by_is_non_equi()`'s own
-#' roxygen, R/join.R). `join_cond_ir_from_spec()` (R/join.R) uses that
-#' knowledge directly when building each condition's IR, tagging every
-#' `col` node with an explicit `side` (`0L` = left/x, `1L` = right/y) at
-#' construction time, rather than resolving a name left-first-then-right by
-#' lookup order, which silently breaks on a self-join. [ir_bind_join()]
-#' then resolves `$index` against
-#' the correct side's schema using this tag, never by cross-schema lookup.
-#' @param name Character scalar, the column name
-#' @param side `0L` (left/x) or `1L` (right/y)
-#' @return A `cuplyr_ir_col` node with an extra `side` field
-#' @keywords internal
+# A column node of a non-equi join condition, tagged with its table: `side` 0L
+# (left, x) or 1L (right, y). A self-join has two identical schemas, so a name
+# can't say which side it is on. join_cond_ir_from_spec() (R/join.R) knows, from
+# the join_by() spec.
 ir_col_join <- function(name, side) {
   node <- ir_col(name)
   node$side <- as.integer(side)
   node
 }
 
-#' Bind 0-based, per-side column indices onto a non-equi join condition IR
-#' tree
-#'
-#' The join-condition analogue of [ir_bind()]. Every `col` node in a
-#' condition IR built by `join_cond_ir_from_spec()` (R/join.R) already
-#' carries an explicit `side` tag (see [ir_col_join()]'s docs for why sides
-#' are not resolved by lookup order: a self-join
-#' has identical left/right schemas, so name-based resolution against
-#' `left_schema` first would silently mis-bind a right-only column, or
-#' bind a same-named column to the wrong side entirely). This function
-#' simply resolves each `col` node's `$index` against `left_schema` (side
-#' `0L`) or `right_schema` (side `1L`) directly, using that tag -- never a
-#' generic single-schema lookup.
-#' @param ir An IR node (or `NULL`), every `col` descendant carrying a
-#'   `side` field ([ir_col_join()])
-#' @param left_schema,right_schema List with `names`/`types` for the join's
-#'   left/right inputs
-#' @return The IR tree with `index` filled in on every `col` node
-#' @keywords internal
+# ir_bind() for a non-equi join condition: each `col` node is looked up in the
+# schema of its `side` (ir_col_join()).
 ir_bind_join <- function(ir, left_schema, right_schema) {
   if (is.null(ir)) {
     return(ir)
@@ -5327,47 +5025,29 @@ ir_bind_join <- function(ir, left_schema, right_schema) {
     return(ir)
   }
 
-  # kind == "call": every non-equi join condition IR is built exclusively
-  # from comparison ops folded with "&" (join_cond_ir_from_spec()) -- never
-  # a literal (join_by() itself only ever accepts column-to-column
-  # comparisons, e.g. `join_by(a >= b)`; `join_by(a >= 5)` is a dplyr parse
-  # error before this package ever sees it) -- so no "lit" branch is needed
-  # here, unlike ir_bind()'s generic single-schema version.
+  # a call: a condition is comparisons of columns folded with `&`, never a
+  # literal (join_by() rejects one)
   ir$args <- lapply(ir$args, ir_bind_join, left_schema = left_schema, right_schema = right_schema)
   ir
 }
 
-#' Where may a factor stay on the GPU? (one bottom-up pass)
-#'
-#' The GPU holds only a factor's integer codes, while dplyr/base R resolve a
-#' factor through its labels. A *factor operand* is a DICTIONARY32 column
-#' reference, or a DICTIONARY32-typed `lit`/`vec` node (a factor value from
-#' the environment). It may stay on the GPU only
-#'
-#' 1. as a bare column reference (plain copy, key, or sort key on its own);
-#' 2. directly inside `is.na()` / `n_distinct()`;
-#' 3. as the column of `factor_codes()`/`factor_labels()` (the parse
-#'    hooks turn a label comparison or `as.character(f)` into these);
-#' 4. as both operands of `==`/`!=` when both are factor *columns* with
-#'    identical level vectors (labels, order and `ordered` flag); `<`/`<=`/
-#'    `>`/`>=` additionally need both ordered. (`%in%` is not here: the GPU's
-#'    `%in%` only takes a literal set.)
-#'
-#' Anything else that touches a factor operand (comparisons with non-factors
-#' or other levels, arithmetic, helpers, windows, aggregates, factor values
-#' from the environment) needs dplyr's labels, warnings and errors, so callers
-#' send it to their CPU fallback.
-#'
-#' Each node is visited once: a node's status is derived from its children's
-#' statuses, never by re-walking a subtree, so the cost is linear in IR size.
-#' IR nodes stored in a call's `meta` (e.g. `lag()`'s `default`) count as
-#' children.
-#'
-#' @param ir An IR node (or `NULL`)
-#' @param schema List with `names`/`types` (and `factor_levels`)
-#' @return `"none"` (no factor operand outside the allowed places), `"bare"`
-#'   (the root itself is a bare factor column), or `"cpu"`
-#' @keywords internal
+# Where may a factor stay on the GPU? The GPU holds only a factor's integer
+# codes, while R works through its labels. A factor operand is a DICTIONARY32
+# column, or a DICTIONARY32 `lit`/`vec` node (a factor value from the
+# environment). It may stay only
+#
+# 1. as a bare column reference (a copy, a key, a sort key on its own);
+# 2. directly inside is.na() / n_distinct();
+# 3. as the column of factor_codes()/factor_labels() (what the parse hooks make of
+#    a label comparison or `as.character(f)`);
+# 4. as both operands of `==`/`!=` when both are factor columns with identical
+#    level vectors (labels, order and `ordered` flag); `<`/`<=`/`>`/`>=` need both
+#    ordered as well. (Not `%in%`: the GPU's only takes a literal set.)
+#
+# Anything else needs dplyr's labels, warnings and errors: the CPU. Returns
+# "none" (no factor operand outside these places), "bare" (the root is a bare
+# factor column) or "cpu". One bottom-up pass: a node's status comes from its
+# children's, IR nodes in `meta` (lag()'s `default`) included.
 ir_factor_rule <- function(ir, schema) {
   # no DICTIONARY32 column and no such literal: nothing in the tree is "bare" or
   # "cpu", so every node is "none"
@@ -5408,8 +5088,6 @@ ir_factor_rule <- function(ir, schema) {
         if (op %in% c("is.na", "n_distinct")) {
           return("none")
         }
-        # F50: the rewrites of ir_parse_factor_cmp()/ir_parse_factor_conversion()
-        # (codes of / labels of a bare factor column) leave no factor operand.
         if (op %in% c("factor_codes", "factor_labels") && identical(node$args[[1]]$kind, "col") &&
             st[1] == "bare") {
           return("none")
@@ -5435,7 +5113,6 @@ ir_factor_rule <- function(ir, schema) {
 
 # Is there a DICTIONARY32 literal or vector node in `node` (call arguments and
 # IR nodes in `meta`, as ir_factor_rule() visits them)?
-# @keywords internal
 ir_has_dictionary_value <- function(node) {
   if (is.null(node)) {
     return(FALSE)
@@ -5467,20 +5144,8 @@ ir_has_dictionary_value <- function(node) {
     identical(unname(.subset2(node, "type")), "DICTIONARY32")
 }
 
-#' Infer the GPU output type of an IR node
-#'
-#' Recurses; for arithmetic call nodes this delegates to the existing
-#' [infer_mutate_output_type()] unchanged, so its rules (and its pinned
-#' DICTIONARY32/TIMESTAMP_* error messages) apply verbatim. A STRING operand
-#' of arithmetic or a math function never gets there: it signals
-#' `cuplyr_type_needs_cpu` first (ir_check_type_operands(), #115). Every
-#' other op class is resolved via its [ir_call_registry] entry's `type`
-#' function.
-#'
-#' @param ir An IR node
-#' @param schema List with `names`/`types` to resolve column types against
-#' @return GPU type string
-#' @keywords internal
+# The GPU type of an IR node's value: a column's from `schema`, a call's from
+# its registry entry's `type` function (ir_call_type()).
 ir_infer_type <- function(ir, schema) {
   # .subset2(): the nodes are classed lists, `$` would dispatch on them
   kind <- .subset2(ir, "kind")
@@ -5499,21 +5164,14 @@ ir_infer_type <- function(ir, schema) {
   }
 
   if (kind == "lit") {
-    # A bare NA (type = NULL) defaults to BOOL8 when asked in isolation --
-    # matching `typeof(NA)` ("logical") in R, so `mutate(y = NA)` types `y`
-    # as a logical column exactly like dplyr (T6 finding: this used to
-    # default to FLOAT64 on the theory that it's always asked as part of a
-    # call's arg_types where its contribution is a promotion-union no-op;
-    # empirically wrong for a bare NA as an entire top-level mutate
-    # expression, which never reaches a call node at all). See the "call"
-    # branch below for the sibling-adoption logic that keeps this default
-    # from over-eagerly promoting a *nested* NA in e.g. `x + NA`.
+    # A bare NA is a logical (`mutate(y = NA)`). Inside a call it adopts a
+    # sibling's type instead: ir_call_type().
     type <- .subset2(ir, "type")
     if (is.null(type)) {
       return("BOOL8")
     }
-    # (both literal checks return at once unless the literal is a Date or POSIXct value
-    # or a Period/Duration/difftime object)
+    # (both literal checks return at once unless the literal is a Date or
+    # POSIXct value or a Period/Duration/difftime object)
     if (unname(type) %in% c("TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS")) {
       ir_check_ts_lit(ir)
     }
@@ -5559,17 +5217,14 @@ ir_infer_type <- function(ir, schema) {
   ir_call_type(ir, entry, arg_types, is_isolated_na)
 }
 
-# F96: the rule for a call node with an INT64 (integer64) argument. Native:
-# the six comparisons against INT64/INT32 operands (a whole double literal was
-# already retyped to INT64 by ir_int64_retype_cmp(); a fractional or double
-# operand is bit64's truncation, not a FLOAT64 comparison), is.na(), a
-# lag()/lead() without a default and the rank functions. Everything else
-# (arithmetic, casts, if_else()/coalesce(), %in%, cumulative and window
-# aggregates, ...) signals `cuplyr_type_needs_cpu`, so dplyr runs on the CPU with
-# bit64's semantics and the result re-uploads exactly. A call with a
-# timestamp operand is ir_check_ts_operands()'s (it carries an internal INT64
-# literal for POSIXct shifts).
-# @keywords internal
+# The rule for a call with an INT64 (integer64) argument. Native: the ops below,
+# the six comparisons against INT64/INT32 operands (ir_int64_retype_cmp() has
+# already retyped a whole double literal; bit64 truncates any other double
+# instead of comparing as one), lag()/lead() and `%in%`. Everything else runs on
+# the CPU with bit64's overflow, truncation and ordering rules, and the result
+# re-uploads exactly. A call with a timestamp operand is
+# ir_check_ts_operands()'s: it carries an internal INT64 literal for POSIXct
+# shifts.
 ir_int64_native_ops <- c("is.na", "row_number", "min_rank", "dense_rank", "percent_rank",
                          "cume_dist", "first", "last", "nth", "n_distinct")
 ir_int64_cmp_ops <- c("==", "!=", "<", "<=", ">", ">=")
@@ -5583,12 +5238,12 @@ ir_check_int64_operands <- function(ir, arg_types) {
   } else if (match(op, ir_int64_native_ops, 0L) > 0L) {
     TRUE
   } else if (op == "lag" || op == "lead") {
-    # (#74) a default that is an integer64 or an integer value fills exactly
+    # a default that is an integer64 or an integer value fills exactly
     default <- .subset2(.subset2(ir, "meta"), "default")
     is.null(default) || isTRUE(.subset2(default, "na")) ||
       .subset2(default, "type") %in% c("INT64", "INT32")
   } else if (op == "%in%") {
-    # (#74) an integer64 x against an integer64 or integer table (an NA in the
+    # an integer64 x against an integer64 or integer table (an NA in the
     # table matches an NA). base match() reads a double table through its
     # characters (`1e5` is not "100000"): the CPU.
     arg_types[[1L]] == "INT64" && arg_types[[2L]] %in% c("INT64", "INT32") &&
@@ -5602,11 +5257,10 @@ ir_check_int64_operands <- function(ir, arg_types) {
   invisible()
 }
 
-# F96: `int64_col == 5` (a whole double literal, in int64 range) compares in
-# integer64 in bit64, so the literal becomes an INT64 one and the comparison
-# stays exact; any other double operand makes ir_check_int64_operands() send
-# the call to the CPU. `args` are the two parsed operands of a comparison.
-# @keywords internal
+# `int64_col == 5`: bit64 compares a whole double in integer64, so the literal
+# becomes an INT64 one and the comparison stays exact. Any other double operand
+# makes ir_check_int64_operands() send the call to the CPU. `args` are the two
+# parsed operands of a comparison.
 ir_int64_retype_cmp <- function(args, schema) {
   is_lit <- vapply(args, function(a) identical(.subset2(a, "kind"), "lit"), logical(1))
   if (sum(is_lit) != 1L) {
@@ -5631,24 +5285,15 @@ ir_is_untyped_na <- function(a) {
   isTRUE(.subset2(a, "na")) && is.null(.subset2(a, "type"))
 }
 
-# The type of call node `ir` (registry entry `entry`) given the inferred types
-# of its arguments, in order, and which arguments are bare untyped NA literals:
-# the step ir_infer_type() takes once its arguments are typed, shared with
-# ir_has_checked_int(), which types each subtree once.
+# The type of call node `ir` (registry entry `entry`) from the types of its
+# arguments, in order, and which of them are bare untyped NA literals. Signals
+# the argument types the GPU can't compute like dplyr. Shared by ir_infer_type()
+# and ir_checked_walk(), which types each subtree once.
 ir_call_type <- function(ir, entry, arg_types, is_isolated_na) {
   args <- .subset2(ir, "args")
   op <- .subset2(ir, "op")
-  # A bare, untyped NA literal argument (kind="lit", na=TRUE, type=NULL) is
-  # a type no-op in R's arithmetic: `1L + NA` is integer, not double (NA is
-  # coerced to the OTHER operand's type, it never forces a promotion). Since
-  # each arg's type is inferred independently, an isolated NA arg
-  # would otherwise surface as the "in isolation" BOOL8 default from the
-  # branch above and incorrectly feed into infer_mutate_output_type()'s
-  # promotion union. Substitute it with a sibling arg's type first (mirrors
-  # src/expr_eval.hpp's resolve_static_type(), which does the same
-  # adoption when building the actual AST) -- T6 finding: without this,
-  # `mutate(y = int_col + NA)` came back FLOAT64 instead of matching
-  # dplyr's INT32.
+  # A bare NA takes a sibling's type (`1L + NA` is an integer), as
+  # resolve_static_type() does in src/expr_eval.hpp.
   if (!is.null(nms <- names(args))) {
     names(arg_types) <- nms
   }
@@ -5656,23 +5301,12 @@ ir_call_type <- function(ir, entry, arg_types, is_isolated_na) {
     arg_types[is_isolated_na] <- arg_types[!is_isolated_na][1]
   }
 
-  # F37: a timestamp argument the GPU can't take goes to the CPU, whatever
-  # built the node (see ir_check_ts_operands(), which returns at once unless
-  # an argument is a timestamp).
   if (any(match(arg_types, cuplyr_timestamp_types, 0L) > 0L)) {
     ir_check_ts_operands(ir, arg_types)
   }
-  # F96: INT64 is integer64 (bit64's overflow-to-NA, truncation and ordering
-  # rules): an argument of that type is native only for the few ops that are
-  # exact on it (ir_check_int64_operands()). One match() for everything else.
   if (match("INT64", arg_types, 0L) > 0L) {
     ir_check_int64_operands(ir, arg_types)
   }
-  # F48: the same for the STRING/BOOL8/INT32 arguments of reducers, windows
-  # and comparisons (see ir_native_arg_types). ir_check_type_operands()
-  # judges the ops of ir_native_arg_types, and a comparison, `%in%`, math
-  # function or arithmetic operator that has a STRING argument (#115); it
-  # returns at once for anything else.
   if (match(op, ir_native_arg_op_names, 0L) > 0L ||
         (match(op, ir_string_checked_ops, 0L) > 0L && match("STRING", arg_types, 0L) > 0L)) {
     ir_check_type_operands(ir, arg_types)
@@ -5681,78 +5315,46 @@ ir_call_type <- function(ir, entry, arg_types, is_isolated_na) {
   entry$type(arg_types)
 }
 
-#' Infer the time zone of a POSIXct-valued IR node
-#'
-#' The sibling of [ir_infer_type()] for the `tzone` attribute the result
-#' would carry in R. Only meaningful for a TIMESTAMP_MICROSECONDS result (it
-#' returns `"UTC"` for anything else): a column has its schema zone, a POSIXct
-#' literal its own `tzone`, and every op that can return a POSIXct has an
-#' explicit rule in [ir_tz_rules]. An op without one raises
-#' `cuplyr_timestamp_needs_cpu` (the expression goes to the CPU when the
-#' parse sees it, [ir_parse_quo()]) rather than guess a zone.
-#'
-#' @param ir An IR node
-#' @param schema List with `names`/`types`/`tz`
-#' @return A zone string as stored in `schema$tz`: a name, `""` (local), `NA`
-#'   (no tzone attribute) or `"UTC"`
-#' @keywords internal
+# The time zone of an IR node's value, as stored in `schema$tz`: a name, ""
+# (local) or NA (no tzone attribute). Only meaningful for a POSIXct; "UTC" for
+# anything else.
 ir_infer_tz <- function(ir, schema) {
   ir_tz_of(ir, schema) %||% "UTC"
 }
 
-# F46: the native lubridate rounding ops, "<fn>_date_<unit>" (the unit is
-# part of the op name; ir_parse_lubridate_rounding() picks the combination).
-# floor_date()/ceiling_date()/round_date() return x's class and zone.
-# @keywords internal
+# The native lubridate rounding ops, "<fn>_date_<unit>" (built by
+# ir_parse_lubridate_rounding()).
 ir_round_ops <- as.vector(outer(
   c("floor_date", "ceiling_date", "round_date"),
   c("second", "minute", "hour", "day", "week"),
   paste, sep = "_"
 ))
 
-#' How each POSIXct-valued op gets its zone
-#'
-#' Verified against dplyr 1.2 / vctrs 0.7 on plain tibbles, for local,
-#' absent, UTC and New York operands:
-#'
-#' - `x`: the result is `x` itself, a slice of it, or other values cast to
-#'   `x`'s type (`vec_cast(y, x)`), so it has `x`'s zone (absent becomes
-#'   `""`): `na_if()`, `replace_when()` (also `replace_values()`), `lag()`/
-#'   `lead()` (with `default = `), `first()`/`last()`/`nth()`, `min()`/
-#'   `max()`, `mean()`/`median()`, and cuplyr's `roll_min()`/`roll_max()`.
-#' - `common`: vctrs' common type of the value operands in order
-#'   ([tz_fold()]), then absent becomes `""`: `if_else()` (true, false,
-#'   missing), `case_when()` (values in order, then `.default`),
-#'   `coalesce()`.
-#' - `as_posixct`: a POSIXct keeps its zone as is, a Date becomes UTC
-#'   midnight (R's `as.POSIXct.Date`).
-#' - `shift`: `ts_add_us`/`ts_sub_us` keep `x`'s zone attribute as is
-#'   (an absent one stays absent).
-#' - `round_date`: `round_date()` of a local or absent zone returns the
-#'   session zone's name; floor_date()/ceiling_date() (in `x`) keep `""`.
-#'
-#' Not listed, so CPU: unary `-`, `abs()`, `cummax()`/`cummin()` (R's
-#' `Math.POSIXt` rejects them, so dplyr errors). A bare `t +/- n` never
-#' reaches here: its type check sends it to the CPU
-#' ([infer_mutate_output_type()]); only the rounding calls rewrite it
-#' (`ir_posixct_shift()`).
-#'
-#' @format A named list of op names per rule
-#' @keywords internal
+# How each POSIXct-valued op gets its zone (checked against dplyr 1.2 / vctrs
+# 0.7 for local, absent, UTC and New York operands). `x` is the first argument.
+#
+# - `x`: the result has `x`'s type (values cast to it, or a slice of it), so
+#   `x`'s zone, an absent one becoming "".
+# - `common`: vctrs' common type of the value operands in order (tz_fold()), then
+#   absent becomes "".
+# - `as_is`: `x`'s zone attribute untouched, an absent one stays absent. A Date is
+#   UTC midnight.
+# - `round_date`: timechange::time_round() takes lubridate's tz(), so a local or
+#   absent zone comes back as the session zone's name (floor_date() and
+#   ceiling_date() keep "").
+#
+# An op not listed goes to the CPU: unary `-`, abs(), cummax() and cummin() of a
+# POSIXct are errors in R.
 ir_tz_rules <- list(
   x = c("na_if", "replace_when", "lag", "lead", "first", "last", "nth",
         "min", "max", "mean", "median", "roll_min", "roll_max",
         grep("^(floor|ceiling)_date_", ir_round_ops, value = TRUE)),
   common = c("if_else", "case_when", "coalesce"),
   as_is = c("ts_add_us", "ts_sub_us", "as_posixct"),
-  # F46: timechange::time_round() takes the zone from lubridate's tz(), so a
-  # local ("" / absent) zone comes back as the session zone's name, unlike
-  # floor_date()/ceiling_date() which keep "".
   round_date = grep("^round_date_", ir_round_ops, value = TRUE)
 )
 
-# The value operands of a vctrs-common op, in fold order.
-# @keywords internal
+# The value operands of a `common` op, in fold order.
 ir_tz_value_args <- function(ir) {
   args <- ir$args
   n <- length(args)
@@ -5763,8 +5365,7 @@ ir_tz_value_args <- function(ir) {
   )
 }
 
-# `NULL` when `ir` is not POSIXct-valued, else its zone.
-# @keywords internal
+# NULL when `ir` is not POSIXct-valued, else its zone.
 ir_tz_of <- function(ir, schema) {
   if (identical(ir$kind, "col")) {
     idx <- match(ir$name, schema$names)
@@ -5784,7 +5385,6 @@ ir_tz_of <- function(ir, schema) {
   }
   op <- ir$op
   if (op %in% ir_tz_rules$x) {
-    # the result has x's type, so x is the POSIXct that sets the zone
     return(tz_localize(ir_tz_of(ir$args[[1]], schema) %||% "UTC"))
   }
   if (op %in% ir_tz_rules$common) {
@@ -5806,11 +5406,10 @@ ir_tz_of <- function(ir, schema) {
   )
 }
 
-# Run ir_tz_of() over every POSIXct-valued call of a parsed expression, so an
-# op without a zone rule (ir_tz_rules) sends the whole expression to the CPU
-# at parse time, wherever it sits in the tree. A no-op without a POSIXct
-# column in the schema (constant subtrees are already folded in R).
-# @keywords internal
+# Run ir_tz_of() over every call of a parsed expression, so an op without a zone
+# rule (ir_tz_rules) sends the whole expression to the CPU at parse time. A
+# no-op without a POSIXct column in the schema: constant subtrees are folded in
+# R.
 ir_check_tz_rules <- function(ir, schema) {
   if (!(if (is.null(.subset2(schema, ".hash"))) any(unname(.subset2(schema, "types")) == "TIMESTAMP_MICROSECONDS")
         else ir_schema_has_type(schema, "TIMESTAMP_MICROSECONDS"))) {
@@ -5828,12 +5427,10 @@ ir_check_tz_rules <- function(ir, schema) {
   invisible()
 }
 
-# F50: the labels of a bare factor column node, or NULL when the node is not
-# one, the schema's names are duplicated (the levels can't be told apart, as in
-# ir_factor_rule()), the levels are unknown, or a level is NA (an NA level is
-# lost on upload, so the rewrites below would be wrong): the callers then keep
-# the plain node and F18's rule sends it to the CPU as before.
-# @keywords internal
+# The labels of a bare factor column node. NULL (the callers then keep the plain
+# node, which ir_factor_rule() sends to the CPU) for any other node, for
+# duplicated schema names (the levels can't be told apart), unknown levels, or
+# an NA level, which is lost on upload.
 ir_factor_col_levels <- function(node, schema) {
   if (!identical(node$kind, "col") || !"DICTIONARY32" %in% schema$types ||
       anyDuplicated(schema$names) > 0L) {
@@ -5850,10 +5447,9 @@ ir_factor_col_levels <- function(node, schema) {
   lv
 }
 
-# F50: the label a comparison operand stands for: a length-1 STRING literal
-# (NA_character_ included), or, when `allow_na` is set, the bare logical NA.
-# Returns list(label = <chr1>) or NULL.
-# @keywords internal
+# The label a comparison operand stands for, as list(label = <chr1>): a length-1
+# STRING literal (NA_character_ included) or, with `allow_na`, the bare logical
+# NA. NULL for anything else.
 ir_factor_label_operand <- function(node, allow_na = TRUE) {
   if (!identical(node$kind, "lit")) {
     return(NULL)
@@ -5867,15 +5463,13 @@ ir_factor_label_operand <- function(node, allow_na = TRUE) {
   NULL
 }
 
-# F50: the parse hook of ==, !=, <, <=, >, >=. A bare factor column against a
-# STRING label becomes a comparison of INT32 codes against the label's level
-# position, keeping the operand order. A label that is not a level matches no
-# code: 0L for ==/!= (FALSE / TRUE, NA rows stay NA), NA for the ordering ops
-# (NA everywhere, no warning, as in base R's Ops.ordered); an NA label gives an
-# NA code either way. The ordering ops are rewritten for an ordered factor
-# only (an unordered one keeps the node so R's "not meaningful for factors"
-# warning comes from the CPU). Every other shape keeps the plain node.
-# @keywords internal
+# The parse hook of ==, !=, <, <=, >, >=. A bare factor column against a STRING
+# label becomes a comparison of INT32 codes against the label's level position,
+# keeping the operand order. A label that is not a level matches no code: 0L for
+# ==/!= (FALSE / TRUE, NA rows stay NA), NA for the ordering ops (NA everywhere,
+# no warning, as in base R's Ops.ordered); an NA label gives an NA code either
+# way. The ordering ops are rewritten for an ordered factor only: for an
+# unordered one R's "not meaningful for factors" warning comes from the CPU.
 ir_parse_factor_cmp <- function(op) {
   force(op)
   is_order <- op %in% c("<", "<=", ">", ">=")
@@ -5911,13 +5505,11 @@ ir_parse_factor_cmp <- function(op) {
   }
 }
 
-# F50: the parse hook of %in%. A bare factor column against a set of labels (a
-# STRING literal/vector, the bare NA, an empty vector, or a factor value, whose
-# labels are matched, as base R's match() does) becomes `codes %in% positions`.
-# Non-levels drop out of the set; an NA in it stays NA and matches the NA
-# codes. Everything else (a number set, a factor on the right) keeps the
-# plain node.
-# @keywords internal
+# The parse hook of %in%. A bare factor column against a set of labels (a STRING
+# literal/vector, the bare NA, an empty vector, or a factor value, whose labels
+# are matched, as in base R's match()) becomes `codes %in% positions`.
+# Non-levels drop out of the set; an NA in it matches the NA codes. Everything
+# else (a number set, a factor on the right) keeps the plain node.
 ir_parse_factor_in <- function(args, schema) {
   # A set that is not a literal (a column, a folded call) has no native path.
   if (length(args) == 2L && !identical(.subset2(args[[2L]], "kind"), "lit")) {
@@ -5952,14 +5544,11 @@ ir_parse_factor_in <- function(args, schema) {
   ir_call("%in%", list(ir_call("factor_codes", args[1]), codes))
 }
 
-# F50: TRUE iff every string in `x` reaches the GPU as UTF-8. Strings are
-# uploaded as their raw CHAR() bytes and compared bytewise there, so a
-# latin1/bytes string (read.csv(encoding = "latin1")) would never equal a
-# UTF-8 one, while dplyr translates both. A string counts when it is marked
-# UTF-8, or unmarked ("unknown", the native encoding) and either ASCII or
-# valid UTF-8 in a UTF-8 session. Literals in a UTF-8 session's source code
-# are marked UTF-8, so the usual non-ASCII labels ("\u00e9t\u00e9") pass.
-# @keywords internal
+# TRUE iff every string in `x` reaches the GPU as UTF-8. Strings are uploaded as
+# their raw bytes and compared bytewise there, so a latin1/bytes string
+# (read.csv(encoding = "latin1")) would never equal a UTF-8 one, while dplyr
+# translates both. An unmarked ("unknown", native encoding) string counts when
+# it is ASCII, or valid UTF-8 in a UTF-8 session.
 ir_strings_are_utf8 <- function(x) {
   enc <- Encoding(x)
   if (any(enc %in% c("latin1", "bytes"))) {
@@ -5976,10 +5565,8 @@ ir_strings_are_utf8 <- function(x) {
   !anyNA(iconv(native, "ASCII", "ASCII"))
 }
 
-# Does a factor_labels call occur anywhere in `node`, walked as
-# ir_decode_meets_non_utf8()'s collecting walk does (call arguments, IR nodes
-# in `meta`, plain lists)?
-# @keywords internal
+# Does a factor_labels call occur anywhere in `node` (call arguments and IR
+# nodes in `meta`)?
 ir_has_factor_labels <- function(node) {
   if (!identical(.subset2(node, "kind"), "call")) {
     return(FALSE)
@@ -6003,13 +5590,11 @@ ir_has_factor_labels <- function(node) {
   FALSE
 }
 
-# F50: TRUE iff `ir` decodes factor labels (factor_labels, whose levels
-# ir_parse_factor_conversion() only builds from UTF-8 strings) and also holds
-# a string literal that isn't UTF-8 (`as.character(f) == lit` with a latin1
-# `lit`): the GPU would compare the two byte encodings and never match.
-# @keywords internal
+# TRUE iff `ir` decodes factor labels (always UTF-8, checked by
+# ir_parse_factor_conversion()) and also holds a string literal that isn't UTF-8
+# (`as.character(f) == lit` with a latin1 `lit`): the GPU would compare the two
+# encodings and never match.
 ir_decode_meets_non_utf8 <- function(ir) {
-  # the result needs a factor_labels call; look for one before collecting strings
   if (!ir_has_factor_labels(ir)) {
     return(FALSE)
   }
@@ -6028,12 +5613,10 @@ ir_decode_meets_non_utf8 <- function(ir) {
   !ir_strings_are_utf8(unlist(strings))
 }
 
-# F50: as.character()/as.integer()/as.numeric()/as.double() of a bare factor
-# column (a symbol or `.data$f`): labels (NA for NA codes), codes, or codes as
-# a double. Returns NULL for any other call, which then parses exactly as it
-# did before (these names have no registry entry, so a constant argument
-# folds, a column argument falls back).
-# @keywords internal
+# as.character()/as.integer()/as.numeric()/as.double() of a bare factor column
+# (a symbol or `.data$f`): its labels, its codes, or its codes as a double. NULL
+# for any other call, which is then parsed as one without a registry entry (a
+# constant argument folds, a column argument falls back).
 ir_parse_factor_conversion <- function(expr, schema, fn_name) {
   if (length(expr) != 2L || (!is.null(names(expr)) && nzchar(names(expr)[2])) ||
       !"DICTIONARY32" %in% schema$types) {
@@ -6088,8 +5671,9 @@ ir_parse_factor_conversion <- function(expr, schema, fn_name) {
   )
 }
 
-# xor(): lowered to NOT_EQUAL, which needs BOOL8 operands, but R's xor() coerces numbers and
-# strings. Anything that is not logical on both sides is left to dplyr.
+# The parse hook of xor(): it lowers to NOT_EQUAL, which needs BOOL8 operands,
+# but R coerces numbers and strings. Anything not logical on both sides is
+# dplyr's.
 ir_parse_xor <- function(args, schema) {
   bool <- vapply(args, function(a) {
     identical(unname(tryCatch(ir_infer_type(a, schema), error = function(e) NA_character_)),
@@ -6104,14 +5688,10 @@ ir_parse_xor <- function(args, schema) {
 
 # R gives a logical operand a numeric type the GPU evaluator doesn't: window
 # max()/min(), abs() and unary `-` of a logical are integers, round() of a
-# logical is a double (and cuDF's round rejects a BOOL8 column, libcudf 26.x's
-# ABS a BOOL8 operand). The parse hooks of those
-# ops wrap a BOOL8 first argument in `cast_to` (`cast_int32`/`cast_float64`,
-# nulls kept), so the node's inferred type and the evaluated column are R's
-# type, for the plain verbs and everything that rewrites into them
-# (across(), the colwise verbs). summarise()'s own max()/min() aggregates are
-# parsed elsewhere (make_aggregation() casts in F34) and never get here.
-# @keywords internal
+# logical is a double (and cudf's round and ABS reject a BOOL8 column). The
+# parse hooks of those ops cast a BOOL8 first argument, so the node's type and
+# the evaluated column are R's. summarise()'s own max()/min() don't come here:
+# make_aggregation() casts them.
 ir_cast_bool8_first <- function(args, schema, cast_to) {
   if (length(args) < 1L) {
     return(args)
@@ -6123,6 +5703,10 @@ ir_cast_bool8_first <- function(args, schema, cast_to) {
   args
 }
 
+# The parse hook of abs(), min() and max(): a logical argument is an integer.
+# (dplyr's min()/max() of an integer over an empty group is a double. That is
+# the dot's type, not its arithmetic, so the call stays integer here and the
+# verb casts the dot's root: minmax_dot_root(), R/minmax-warn.R.)
 ir_parse_bool8_int <- function(op) {
   force(op)
   function(args, schema) {
@@ -6130,14 +5714,12 @@ ir_parse_bool8_int <- function(op) {
   }
 }
 
-# F124: the type a dot has in dplyr when every min()/max() call over an INT32
-# argument that can meet an empty group is a double: `ir_infer_type()` of `ir`
-# with those calls typed FLOAT64 (a call over a group scalar, `max(n())`, never
-# meets an empty vector and keeps its type). A type inference over the IR the
-# parser built once, not a second parse (which would evaluate a column-free
-# `runif(1)` again). The amount of a Date shift is left as it is: dplyr's result
-# is a Date whatever the amount's type.
-# @keywords internal
+# The type a dot has in dplyr when every min()/max() over an INT32 argument that
+# can meet an empty group is a double: ir_infer_type() with those calls typed
+# FLOAT64. (A call over a group scalar, `max(n())`, never meets an empty
+# vector.) It types the IR the parser built; a second parse would evaluate a
+# column-free `runif(1)` again. The amount of a Date shift is left alone: the
+# result is a Date anyway.
 ir_infer_type_minmax_double <- function(ir, schema) {
   if (!identical(.subset2(ir, "kind"), "call")) {
     return(ir_infer_type(ir, schema))
@@ -6166,10 +5748,9 @@ ir_infer_type_minmax_double <- function(ir, schema) {
   ir_call_type(ir, entry, arg_types, is_isolated_na)
 }
 
-# The R value of a column-free IR subtree made of literals and pure ops
-# (`-1`, `-(2)`, `1 + 1`), or `ok = FALSE`. Unlike ir_fold_literal_call() it also
-# evaluates a unary minus, which that fold leaves as a call.
-# @keywords internal
+# The R value of a column-free IR subtree of literals and pure ops (`-1`,
+# `1 + 1`), or `ok = FALSE`. Unlike ir_fold_literal_call() it also evaluates a
+# unary minus.
 ir_const_value <- function(node) {
   got <- ir_lit_r_value(node)
   if (got$ok) {
@@ -6190,12 +5771,10 @@ ir_const_value <- function(node) {
   ir_eval_pure_op(node$op, vals)
 }
 
-# F67: the parse hook of round(). The GPU rule is R's fround() for a constant
-# `digits`, so the second argument must evaluate in R (column-free) to one
-# non-NA numeric/logical value, which is passed on as a FLOAT64 literal with
-# the raw double (the handler applies `floor(digits + 0.5)` itself). A column,
-# NA/NaN, a vector or anything else returns NULL: the verb's CPU fallback gives
-# dplyr's value or error. A logical x is cast to a double first (F19-a2).
+# The parse hook of round(). The GPU rule is R's for a constant `digits`, so the
+# second argument must be one non-NA number, passed on as a FLOAT64 literal (the
+# handler applies `floor(digits + 0.5)` itself). Anything else gets dplyr's
+# value or error on the CPU.
 ir_parse_round <- function(args, schema) {
   if (length(args) == 2L) {
     d <- ir_const_value(args[[2L]])
@@ -6209,12 +5788,10 @@ ir_parse_round <- function(args, schema) {
   ir_call("round", ir_cast_bool8_first(args, schema, "cast_float64"))
 }
 
-# F37: the parse hook of "+" and "-" (it only sees parsed args). A Date
-# shifted by a whole number of days becomes a native date_add_days/
-# date_sub_days node; every other timestamp shape that dplyr can compute goes
-# to the CPU (`stop_timestamp_needs_cpu()`): a fractional/NA/double shift,
-# `ts - ts` (a difftime, which surfaces F18's upload error unless the result
-# drops it), and a unary sign (base R errors on a unary minus). Shapes base R
+# The parse hook of "+" and "-". A Date shifted by a whole number of days
+# becomes a date_add_days/date_sub_days node; every other timestamp shape dplyr
+# can compute goes to the CPU: a fractional/NA/double shift, `ts - ts` (a
+# difftime) and a unary sign (base R errors on a unary minus). Shapes base R
 # rejects (`n - d`, `d + d2`) and non-timestamp calls keep the plain node, so
 # the type check raises its usual error.
 ir_parse_ts_arith <- function(op) {
@@ -6254,7 +5831,7 @@ ir_parse_ts_arith <- function(op) {
       return(plain)   # number - date: R errors
     }
     if (!identical(unname(types[ts_pos]), "TIMESTAMP_DAYS")) {
-      return(plain)   # POSIXct: F32's CPU route (ir_posixct_shift() for F46)
+      return(plain)   # POSIXct: CPU, but see ir_posixct_shift()
     }
     n <- args[[3L - ts_pos]]
     if (identical(n$kind, "lit")) {
@@ -6279,12 +5856,10 @@ ir_parse_ts_arith <- function(op) {
   }
 }
 
-# F46: the operand of a native floor_date()/ceiling_date()/round_date() may be a
+# The operand of a native floor_date()/ceiling_date()/round_date() may be a
 # POSIXct shifted by a whole-number literal of seconds (`floor_date(t + 3600,
-# "hour")`). Elsewhere `t +/- n` stays on F32's CPU route (the result's absent
-# tzone attribute can't be told from "" in the rounded result, but can in a
-# bare shift), so the rewrite happens here, only at the rounding call.
-# @keywords internal
+# "hour")`). Elsewhere `t +/- n` is the CPU's: a bare shift shows whether its
+# tzone attribute is absent or "", the rounded result doesn't.
 ir_posixct_shift <- function(ir, schema) {
   if (!identical(ir$kind, "call") || !ir$op %in% c("+", "-") || length(ir$args) != 2L) {
     return(ir)
@@ -6310,14 +5885,12 @@ ir_posixct_shift <- function(ir, schema) {
           list(ir$args[[ts_pos]], ir_lit(v * 1e6, "INT64")))
 }
 
-# Cheap pre-check for ir_parse_ts_arith(): the Date shift can only be built
-# when the schema has a timestamp column or an argument is a timestamp
-# literal. Skips re-inferring whole subtrees for every `x1 + x2 + ...` step.
-# A timestamp buried deeper (`(as.Date(lit) + n) + 1L`) keeps the plain
-# node, which is correct, just not native: every CPU decision of the hook is
-# also made by the type inference (ir_check_ts_operands() for a unary sign
-# and a bare NA, infer_mutate_output_type() for a shift and `ts - ts`).
-# @keywords internal
+# Cheap pre-check for ir_parse_ts_arith(): the Date shift can only be built when
+# the schema has a timestamp column or an argument is a timestamp literal. Saves
+# typing whole subtrees again for every `x1 + x2 + ...` step. A timestamp buried
+# deeper (`(as.Date(lit) + n) + 1L`) keeps the plain node, which is correct,
+# just not native: the type inference makes every CPU decision of the hook as
+# well.
 ir_args_may_be_timestamp <- function(args, schema) {
   if (if (is.null(.subset2(schema, ".hash"))) any(match(.subset2(schema, "types"), cuplyr_timestamp_types, 0L) > 0L)
       else ir_schema_has_timestamp(schema)) {
@@ -6356,32 +5929,24 @@ ir_parse_as_timestamp <- function(op, convert) {
   }
 }
 
-# TRUE iff the node's inferred type is a timestamp (Date/POSIXct).
-# @keywords internal
+# TRUE iff the node's type is a timestamp (Date/POSIXct).
 ir_type_is_timestamp <- function(ir, schema) {
   type <- tryCatch(ir_infer_type(ir, schema), error = function(e) NA_character_)
   unname(type) %in% cuplyr_timestamp_types
 }
 
-# F37: the registry ops the GPU computes correctly when an argument is a
-# timestamp (Date/POSIXct). ir_check_ts_operands() sends every other op with a
-# timestamp argument to the CPU, where dplyr gives its result or its error.
-# Before Date shifts were native, a shifted Date never reached these ops
-# (`d + 1` itself went to the CPU); now `d + 1L` is a plain TIMESTAMP_DAYS
-# value like a Date column, so the rule goes by type, never by node kind.
-# Listed ops still check their own argument mixes: `+`/`-` (ir_parse_ts_arith()
-# and infer_mutate_output_type()), the comparisons (same timestamp type only,
-# below), if_else()/case_when()/coalesce() (ir_unify_types()), na_if()/
-# replace_when() (ir_check_cast_to_x()), as.Date()/as.POSIXct() (their own
-# type fns), and POSIXct-valued ops (ir_check_tz_rules()).
-# `%in%` is listed but only native for a timestamp x against a set literal of
-# the same timestamp type (ir_check_ts_operands()); `match()` compares the raw
-# numbers, so any other mix stays on the CPU.
-# Not listed, so CPU: `*`, `/`, `^`, `%%`, `%/%`, `&`, `|`, `!`, xor(), the math functions
-# (round() keeps a Date in R, floor()/abs()/sqrt()/... error), cumulative
-# functions (R errors except for cummean()), sum/sd/var (no cudf
-# reduction over a timestamp), near(), the
-# string functions (R formats the Date first), roll_mean/sum/sd/median.
+# The ops the GPU computes like R when an argument is a timestamp
+# (Date/POSIXct). ir_check_ts_operands() sends every other op with a timestamp
+# argument to the CPU, where dplyr gives its result or its error: the math
+# functions (round() keeps a Date in R, floor()/abs()/... error), cumulative
+# functions, sum/sd/var, near(), the string functions (R formats the Date
+# first), roll_mean/sum/sd/median.
+#
+# Listed ops still check their own argument mixes: `+`/`-` (ir_parse_ts_arith(),
+# infer_mutate_output_type()), the comparisons and `%in%`
+# (ir_check_ts_operands()), if_else()/case_when()/coalesce() (ir_unify_types()),
+# na_if()/replace_when() (ir_check_cast_to_x()), as.Date()/as.POSIXct() (their
+# hooks), and POSIXct-valued ops (ir_check_tz_rules()).
 ir_ts_native_ops <- c(
   "+", "-", "date_add_days", "date_sub_days", "ts_add_us", "ts_sub_us", "%in%",
   "==", "!=", "<", "<=", ">", ">=",
@@ -6394,24 +5959,16 @@ ir_ts_native_ops <- c(
   ir_round_ops
 )
 
-# F37: the timestamp rule of ir_infer_type(), run on every call node `ir`
-# with its argument types (bare NAs already resolved to a sibling's type).
-# These signal `cuplyr_timestamp_needs_cpu`: a timestamp argument of an op
-# outside ir_ts_native_ops; a unary `+`/`-` or a `+`/`-` with a bare NA; a
-# comparison of a timestamp with anything but the same timestamp type (with a
-# number or string the GPU truncates the literal or has no such comparison;
-# with a Date vs a POSIXct R compares the raw numbers and warns), except a
-# numeric NA/NaN literal (`d > NaN` is NA either way, F11); a timestamp in a
-# condition position. Literal values are checked on their own
-# (ir_check_ts_lit()). ir_parse_quo() runs the type inference over the whole
-# tree, so this covers every way a node gets built: the parser, the desugars
-# (between() expands to `>=` and `<=`), and nesting at any depth.
-# @keywords internal
+# The timestamp rule of ir_infer_type(), run on every call node with its
+# argument types (bare NAs already resolved to a sibling's type). Signals
+# `cuplyr_timestamp_needs_cpu` for a timestamp argument of an op outside
+# ir_ts_native_ops, and for the argument mixes below. Literal values are checked
+# on their own (ir_check_ts_lit()). ir_parse_quo() types the whole tree, so this
+# covers every way a node gets built, desugared ones included.
 ir_check_ts_operands <- function(ir, arg_types) {
-  # F41: a timestamp mean()/median() is only native as a whole value (the
-  # aggregate is rounded/floored to the column type, which dplyr's double
-  # isn't). Used inside any other expression (`t >= mean(t)`, `mean(d) + 1L`)
-  # the result must stay unrounded: CPU.
+  # A timestamp mean()/median() is only native as a whole value: the aggregate
+  # is rounded to the column type, and inside another expression (`t >=
+  # mean(t)`) it must stay unrounded.
   for (i in seq_along(ir$args)) {
     a <- ir$args[[i]]
     if (identical(a$kind, "call") && a$op %in% c("mean", "median") &&
@@ -6431,10 +5988,9 @@ ir_check_ts_operands <- function(ir, arg_types) {
     stop_timestamp_needs_cpu(op, "() of a timestamp: not on the GPU.")
   }
   # ir_parse_ts_arith() sends these to the CPU too, but it skips a node whose
-  # timestamp is nested (`-(as.Date(lit) + n)` without a Date column), and
-  # the type fns would keep a unary sign's Date type or call `d + NA` a
-  # "Date + Date". Base R errors on a unary minus, returns the timestamp for
-  # a unary plus, and gives an NA timestamp for a bare-NA shift.
+  # timestamp is nested (`-(as.Date(lit) + n)` without a Date column), and the
+  # type functions would give a unary sign the Date type or call `d + NA` a
+  # "Date + Date"
   if (op %in% c("+", "-")) {
     if (length(arg_types) == 1L) {
       stop_timestamp_needs_cpu("unary ", op, " on a timestamp: not on the GPU.")
@@ -6444,20 +6000,20 @@ ir_check_ts_operands <- function(ir, arg_types) {
     }
   }
   if (identical(op, "%in%")) {
-    # F41: a timestamp x against a set literal of the same timestamp type (a
-    # POSIXct set compares instants whatever its tzone). Anything else (mixed
-    # Date/POSIXct, a numeric or string set, a timestamp set against another
-    # x) is match() on raw numbers or strings: CPU. A fractional Date set is
-    # caught by ir_check_ts_lit().
+    # Native against a set literal of the same timestamp type (a POSIXct set
+    # compares instants whatever its tzone). Any other mix is match() on raw
+    # numbers or strings.
     if (length(arg_types) != 2L || length(unique(unname(arg_types))) != 1L ||
         !identical(ir$args[[2]]$kind, "lit")) {
       stop_timestamp_needs_cpu("%in% of a timestamp and a different type: not on the GPU.")
     }
   }
   if (op %in% c("==", "!=", "<", "<=", ">", ">=")) {
-    # A plain numeric NA literal takes the timestamp's type. A classed one
-    # (NA_integer64_, a Date/POSIXct NA) keeps its own, which its Ops method
-    # compares: CPU when it differs.
+    # The same timestamp type on both sides: with a number or string the GPU
+    # truncates the literal or has no such comparison, and R compares a Date and
+    # a POSIXct as raw numbers, with a warning. A plain numeric NA/NaN gives NA
+    # either way; a classed one (NA_integer64_, a Date NA) has its own Ops
+    # method.
     missing_num <- vapply(ir$args, function(a) {
       identical(a$kind, "lit") && is.numeric(a$value) && !is.object(a$value) &&
         length(a$value) == 1L && is.na(a$value)
@@ -6481,22 +6037,14 @@ ir_check_ts_operands <- function(ir, arg_types) {
   invisible()
 }
 
-# F37: the literal half of the timestamp rule, run by ir_infer_type() on every
-# literal it reaches (and by ir_parse_shift_call() on a lag()/lead()
-# `default`, which sits in `meta`). A Date literal becomes a TIMESTAMP_DAYS
-# scalar, an int32 count of days (build_scalar() truncates), but an R Date
-# can hold a fraction: `seq(a, b, length.out = k)` breakpoints, midpoints,
-# mean() of Dates. `d >= 19724.5` would become `d >= 19724`, and a fractional
-# value in if_else()/coalesce()/... would be truncated rather than floored
-# like an upload (tbl_gpu()) is. So a Date literal with any non-whole (or
-# out of int32 range) value sends its expression to the CPU, where dplyr
-# compares the real value. NA values are fine (a null scalar). A POSIXct
-# literal is rounded to microseconds by build_scalar() exactly as
-# posixct_to_gpu() rounds the columns they meet, so only one that is +-Inf or
-# beyond int64 microseconds (F81, the same range test as the upload) goes to
-# the CPU: filter() then gives dplyr's result, and a mutate() re-uploads the
-# value with the unrepresentable-timestamp warning.
-# @keywords internal
+# The literal half of the timestamp rule, run by ir_infer_type() on every
+# literal (and by ir_parse_shift_call() on a lag()/lead() `default`, which sits
+# in `meta`). build_scalar() truncates a Date literal to an int32 count of days,
+# but an R Date can hold a fraction (seq(a, b, length.out = k), mean() of
+# Dates): `d >= 19724.5` would become `d >= 19724`. So one with a non-whole or
+# out-of-range value is the CPU's. A POSIXct literal is rounded to microseconds
+# exactly as the columns it meets, so only an infinite one, or one beyond int64
+# microseconds, is. NA is fine.
 ir_check_ts_lit <- function(ir) {
   type <- unname(ir$type)
   if (!(identical(type, "TIMESTAMP_DAYS") || identical(type, "TIMESTAMP_MICROSECONDS")) ||
@@ -6518,19 +6066,18 @@ ir_check_ts_lit <- function(ir) {
   invisible()
 }
 
-# F48: is `x` a lubridate Period/Duration/Interval or a base difftime? Their
-# numeric payload is not what R computes with (`x + days(1)` errors, `x <
-# days(1)` compares against the Period's lubridate value), so a literal of
-# one of these classes goes to the CPU wherever it appears.
-# @keywords internal
+# Is `v` a lubridate Period/Duration/Interval or a base difftime? Their numeric
+# payload is not what R computes with (`x + days(1)` errors, `x < days(1)`
+# compares with the Period's lubridate value), so a literal of one is the CPU's
+# anywhere.
 is_timespan_value <- function(v) {
   (isS4(v) || inherits(v, "difftime")) &&
     any(vapply(c("Period", "Duration", "Interval", "difftime"),
                function(cl) inherits(v, cl), logical(1)))
 }
 
-# The literal half of F48's rule, run by ir_infer_type() on every literal.
-# @keywords internal
+# Signals the CPU for such a literal; ir_infer_type() asks for every one it
+# types.
 ir_check_timespan_lit <- function(value) {
   if (is_timespan_value(value)) {
     stop_type_needs_cpu("a ", class(value)[1], " value outside Date/POSIXct arithmetic: not on the GPU.")
@@ -6538,27 +6085,18 @@ ir_check_timespan_lit <- function(value) {
   invisible()
 }
 
-# F48: the typed allowlist. For each reducer/window op (and `!`), the GPU types of its
-# first (value) argument that give dplyr's result natively; any other
-# STRING/BOOL8/INT32/INT64/FLOAT64 argument goes to the CPU, where dplyr
-# gives its result, warning or error (a raw cuDF error never reaches the
-# user). A positive list: an op not named here is not judged. DICTIONARY32
-# is ir_factor_rule()'s and the timestamps are ir_check_ts_operands()'s, so
-# neither is judged here either. Comparisons and `%in%` are
-# ir_check_type_operands()'s own rules, except that one with a DICTIONARY32
-# operand is ir_factor_rule()'s too (F50). The math functions and arithmetic
-# operators are not listed (BOOL8/INT32/FLOAT64 stay native) but a STRING
-# operand of one goes to the CPU (ir_string_math_ops, #115).
-# - the numeric reducers/windows take no STRING (dplyr coerces, warns or
-#   errors);
-# - median() of an INT32/BOOL8 is an integer or a double depending on each
-#   group's count, which a lazy plan can't type: CPU;
-# - cummax()/cummin() of a BOOL8 are integers in R (the GPU keeps BOOL8): CPU;
-# - cumall()/cumany()/any()/all() natively take a logical only;
-# - min()/max() of a STRING follow the session collation (ir_type_gate()).
-# @keywords internal
+# For each reducer/window op (and `!`, round()), the GPU types of its first
+# argument that give dplyr's result natively; any other of ir_gated_types goes to
+# the CPU, where dplyr gives its result, warning or error. An op not named here
+# is not judged, nor is a
+# DICTIONARY32 (ir_factor_rule()) or a timestamp (ir_check_ts_operands()).
+# - integer64 reducers and windows run through bit64;
+# - median() of an INT32/BOOL8 is an integer or a double depending on each group's
+#   count, which a lazy plan can't type;
+# - cummax()/cummin() of a BOOL8 are integers in R, the GPU keeps BOOL8;
+# - min()/max() of a STRING follow the session collation (ir_type_gate());
+# - `!` and round() of a STRING are errors in R.
 ir_native_arg_types <- local({
-  # (no INT64: integer64 reducers/windows run through bit64 on the CPU, F96)
   num <- c("BOOL8", "INT32", "FLOAT64")
   c(
     stats::setNames(rep(list(num), 14L),
@@ -6571,35 +6109,28 @@ ir_native_arg_types <- local({
       cummin = c("INT32", "FLOAT64"),
       any = "BOOL8", all = "BOOL8", cumall = "BOOL8", cumany = "BOOL8",
       min = num, max = num,
-      # `!` of a STRING is base R's "invalid argument type" error (#29)
       "!" = num,
-      # a STRING gets dplyr's "non-numeric argument" error from the CPU
       round = num
     )
   )
 })
 
 # The ops ir_check_type_operands() judges: those of ir_native_arg_types, and the
-# comparisons, `%in%`, native math functions and arithmetic operators
-# (ir_string_math_ops: base R's "non-numeric argument" error, #115) when an
-# argument is a STRING.
+# comparisons, `%in%`, math functions and arithmetic operators when an argument
+# is a STRING.
 ir_native_arg_op_names <- names(ir_native_arg_types)
 ir_string_math_ops <- c("sqrt", "log", "exp", "abs", "floor", "ceil", "sin", "cos", "tan",
                         "+", "-", "*", "/", "^", "%%", "%/%")
 ir_string_checked_ops <- c("==", "!=", "<", "<=", ">", ">=", "%in%", ir_string_math_ops)
 
-# Ops whose STRING argument is native only under a byte-order collation: the
-# one place the collation rule lives (ir_type_gate()). The comparisons are
-# not in ir_native_arg_types (ir_check_type_operands() judges them), but
-# share this rule.
+# Ops that take a STRING natively only under a byte-order collation.
 ir_collated_ops <- c("min", "max", "<", "<=", ">", ">=")
 
 ir_gated_types <- c("STRING", "BOOL8", "INT32", "INT64", "FLOAT64")
 
 # TRUE iff `op` may run on the GPU with a value argument of GPU type `type`.
-# `c_order` marks a comparison dplyr makes with vctrs (between()), which is
-# byte order whatever the session collation.
-# @keywords internal
+# `c_order` marks a comparison dplyr makes with vctrs (between()), which is byte
+# order whatever the session collation.
 ir_type_gate <- function(op, type, c_order = FALSE) {
   type <- unname(type)
   if (identical(type, "STRING") && match(op, ir_collated_ops, 0L) > 0L) {
@@ -6612,15 +6143,12 @@ ir_type_gate <- function(op, type, c_order = FALSE) {
   match(type, allowed, 0L) > 0L
 }
 
-# F48: the typed-allowlist rule of ir_infer_type(), run on every call node
-# `ir` with its argument types (bare NAs already resolved to a sibling's
-# type). Signals `cuplyr_type_needs_cpu` for: an op in ir_native_arg_types
-# whose first argument type isn't listed; a comparison or `%in%` mixing a
-# STRING with a number/logical (dplyr compares as character); an ordering
-# comparison with a STRING operand outside a byte-order collation (except
-# between()'s, flagged `meta$c_order`); a math function or arithmetic operator
-# with a STRING operand (base R's "non-numeric argument" error, #115).
-# @keywords internal
+# The type rule of ir_infer_type(), run on a call node with its argument types
+# (bare NAs already resolved to a sibling's type). Signals
+# `cuplyr_type_needs_cpu` for an op of ir_native_arg_types whose first argument
+# type isn't listed; a math function or arithmetic operator of a STRING; a
+# comparison or `%in%` of a STRING with a number or logical (dplyr compares as
+# character); an ordering comparison of strings outside a byte-order collation.
 ir_check_type_operands <- function(ir, arg_types) {
   op <- ir$op
   types <- unname(arg_types)
@@ -6630,9 +6158,7 @@ ir_check_type_operands <- function(ir, arg_types) {
     }
     return(invisible())
   }
-  # #115/#194: a math function or arithmetic operator of a STRING (column,
-  # literal or computed) is base R's "non-numeric argument" error, which
-  # dplyr wraps: the CPU gives it. A factor operand is ir_factor_rule()'s.
+  # base R's "non-numeric argument" error, which dplyr wraps
   if (match(op, ir_string_math_ops, 0L) > 0L) {
     if ("STRING" %in% types && !"DICTIONARY32" %in% types) {
       stop_type_needs_cpu(
@@ -6646,10 +6172,7 @@ ir_check_type_operands <- function(ir, arg_types) {
   if (!is_cmp && !identical(op, "%in%")) {
     return(invisible())
   }
-  # F50: a factor operand is ir_factor_rule()'s, not judged by the STRING
-  # rules below. A label comparison was rewritten to INT32 codes by
-  # ir_parse_factor_cmp() and never gets here; whatever is left is routed by
-  # F18's rule whatever the session collation.
+  # a factor operand is ir_factor_rule()'s, whatever the session collation
   if ("DICTIONARY32" %in% types) {
     return(invisible())
   }
@@ -6665,7 +6188,7 @@ ir_check_type_operands <- function(ir, arg_types) {
   invisible()
 }
 
-# Small type-fn builders shared by several registry entries below.
+# Type functions shared by registry entries.
 type_arith_op <- function(op) {
   force(op)
   function(arg_types) {
@@ -6673,9 +6196,9 @@ type_arith_op <- function(op) {
     if (is.null(type)) infer_mutate_output_type(op, arg_types, NULL) else type
   }
 }
-# infer_mutate_output_type()'s rule 5 (`+ - * %% %/%`, no scalar) for operands
-# that are all BOOL8/INT32/INT64/FLOAT64, the types no earlier rule rejects:
-# FLOAT64 if any is, else INT64 if any is, else INT32. NULL for any other mix.
+# Rule 5 of infer_mutate_output_type() (R/ast.R) for operands that are all plain
+# numbers, which no earlier rule rejects: FLOAT64 if any is, else INT64 if any
+# is, else INT32. NULL for any other mix.
 ir_plain_numeric_types <- c("BOOL8", "INT32", "INT64", "FLOAT64")
 ir_numeric_arith_type <- function(arg_types) {
   if (anyNA(match(arg_types, ir_plain_numeric_types))) {
@@ -6688,8 +6211,8 @@ type_float64 <- function(arg_types) "FLOAT64"
 type_int32 <- function(arg_types) "INT32"
 type_string <- function(arg_types) "STRING"
 type_arg1 <- function(arg_types) arg_types[1]
-# F41: mean()/median() of a Date/POSIXct is that timestamp type (computed on
-# the integer rep, converted back); every other input gives a double.
+# mean()/median() of a Date/POSIXct is that timestamp type (computed on the
+# integer representation), a double otherwise.
 type_mean_median <- function(arg_types) ts_mean_type(arg_types[1])
 ts_mean_type <- function(input_type) {
   input_type <- unname(input_type)
@@ -6699,37 +6222,25 @@ ts_mean_type <- function(input_type) {
   "FLOAT64"
 }
 
-# The 5 cuDF timestamp granularities (Phase 11 L3) -- shared by
-# `ir_check_type_operands()`, `resolve_common_col_type()`
-# (R/bind.R), and the `as.Date`/`as.POSIXct` registry entries below.
+# cudf's timestamp granularities.
 cuplyr_timestamp_types <- c("TIMESTAMP_DAYS", "TIMESTAMP_SECONDS",
                             "TIMESTAMP_MILLISECONDS", "TIMESTAMP_MICROSECONDS",
                             "TIMESTAMP_NANOSECONDS")
 
-# mutate()'s window sum(): like dplyr, the sum of an integer or logical is an
-# integer (F42). The GPU total is INT64; an overflow is flagged by gpu_window()
-# and handled by the caller (mutate() reruns the call on the CPU; a lazy table
-# only plans a BOOL8 sum, which raises `cuplyr_error_sum_overflow`: an INT32 sum
-# runs at the verb, F80). Everything else stays double.
+# The window sum of an integer or logical is an integer, as in dplyr. The GPU
+# total is INT64; gpu_window() flags an overflow, and the caller handles it
+# (mutate() reruns the call on the CPU; a lazy table runs an INT32 sum at the
+# verb and plans only a BOOL8 one, which raises `cuplyr_error_sum_overflow`).
 type_window_int_sum <- function(arg_types) {
   if (arg_types[1] %in% c("INT32", "BOOL8")) "INT32" else "FLOAT64"
 }
 
-# abs() preserves its argument's type -- EXCEPT a logical (BOOL8) argument,
-# which R promotes to integer (`typeof(abs(TRUE))` is "integer", not
-# "logical"; base R's abs() coerces via as.integer()/as.double() before
-# taking the absolute value, it never returns a logical). Verified against
-# the dplyr oracle (T6 finding; phase1_expression_engine.md section 1.3's
-# "abs, round | argument type" table entry was correct for abs() only on
-# the non-logical case).
+# abs() keeps its argument's type, except that a logical gives an integer.
 type_abs <- function(arg_types) {
   if (identical(arg_types[1], "BOOL8")) "INT32" else arg_types[1]
 }
 
-# Unary `-x` preserves the argument's type (section 1.3); binary `x - y`
-# defers to infer_mutate_output_type() like the other D5-governed ops
-# (+, *, %%, %/%). Both share the single registry key "-" (arity = NA)
-# since R's parser also uses the same call head for both arities.
+# Unary `-x` keeps the argument's type, `x - y` promotes as `+` does.
 type_minus <- function(arg_types) {
   if (length(arg_types) == 1) {
     return(arg_types[1])
@@ -6738,36 +6249,16 @@ type_minus <- function(arg_types) {
   if (is.null(type)) infer_mutate_output_type("-", arg_types, NULL) else type
 }
 
-# -----------------------------------------------------------------------------
-# Phase 4: value-position type unification (if_else/case_when/coalesce) and
-# the shared bare-NA-adoption helper they (and na_if) all need.
-#
-# Verified empirically against dplyr 1.2.1 (see the Phase 4 task's trap
-# list): `if_else()`/`case_when()`/`coalesce()` unify their "value position"
-# arguments (if_else's yes/no/missing; case_when's val_i's + default;
-# coalesce's whole arg list) via a vctrs-style common type, NOT the strict
-# "must be identical type" rule -- e.g. `if_else(cond, 1L, 2.5)` succeeds as
-# a double (dplyr's vctrs::vec_ptype2() freely promotes across
-# integer/double/logical), it only errors on a genuinely incompatible mix
-# like character vs double. This mirrors -- but is not literally the same
-# function as -- infer_mutate_output_type()'s D5 arithmetic promotion
-# (BOOL8 < INT32 < INT64 < FLOAT64); STRING here can only unify with STRING
-# (no numeric<->STRING promotion path exists either way).
-# -----------------------------------------------------------------------------
-
+# if_else(), case_when() and coalesce() give their value arguments vctrs' common
+# type: numbers promote freely (`if_else(cond, 1L, 2.5)` is a double), a STRING
+# only goes with a STRING. The rank orders the types that promote.
 ir_value_type_rank <- c(BOOL8 = 1L, INT32 = 2L, INT64 = 3L, FLOAT64 = 4L)
 
-#' Signal a type error caused by a factor operand
-#'
-#' The GPU types a factor as DICTIONARY32 and can't combine it with anything
-#' else, but dplyr can (vctrs makes `factor` + `character` a character), so a
-#' type check that fails because of a DICTIONARY32 operand is not a user
-#' error. It signals this class instead of a plain error; [ir_parse_quo()]
-#' turns it into `NULL` (CPU fallback). Outside a parse the message is the
-#' same one the plain error had.
-#'
-#' @param ... Message pieces, pasted together
-#' @keywords internal
+# Signal a type error caused by a factor operand (the arguments are message
+# pieces). The GPU can't combine a DICTIONARY32 with anything else, but dplyr
+# can (vctrs makes `factor` + `character` a character), so it is not a user
+# error: ir_parse_quo() turns the class into NULL (CPU). Outside a parse it is a
+# plain error.
 stop_factor_needs_cpu <- function(...) {
   stop(structure(
     class = c("cuplyr_factor_needs_cpu", "error", "condition"),
@@ -6775,17 +6266,11 @@ stop_factor_needs_cpu <- function(...) {
   ))
 }
 
-#' Signal a type error dplyr resolves for a timestamp operand
-#'
-#' The timestamp sibling of [stop_factor_needs_cpu()]: `t + 3600` (a POSIXct in
-#' `t`'s zone) and a Date mixed with a POSIXct in `if_else()`/`case_when()`/
-#' `coalesce()` are valid R that the GPU engine can't compute. It is a
-#' subclass, so [ir_parse_quo()]'s handler turns it into `NULL` as well, but
-#' only this class is raised from the type check [ir_parse_quo()] runs: a
-#' factor expression has to come back as IR for [ir_factor_rule()].
-#'
-#' @param ... Message pieces, pasted together
-#' @keywords internal
+# The same for a timestamp operand: `t + 3600`, or a Date mixed with a POSIXct
+# in if_else(), is valid R that the GPU engine can't compute. A subclass,
+# because ir_parse_quo()'s own type check acts on this class and
+# `cuplyr_type_needs_cpu` only: a factor expression has to come back as IR for
+# ir_factor_rule().
 stop_timestamp_needs_cpu <- function(...) {
   stop(structure(
     class = c("cuplyr_timestamp_needs_cpu", "cuplyr_factor_needs_cpu", "error", "condition"),
@@ -6793,20 +6278,10 @@ stop_timestamp_needs_cpu <- function(...) {
   ))
 }
 
-#' Signal a type combination the GPU does not compute like dplyr
-#'
-#' Same shape as [stop_timestamp_needs_cpu()] (a subclass of
-#' `cuplyr_factor_needs_cpu`, so [ir_parse_quo()] turns it into `NULL`): a
-#' STRING/BOOL8/INT32 argument of a reducer, window or comparison that
-#' `ir_native_arg_types` does not list, a STRING operand of a math function or
-#' arithmetic operator (#115), or a Period/Duration value, goes to the
-#' CPU, where dplyr gives its result, warning or error. `ir_unify_types()`,
-#' `type_if_else()` and `type_case_when()` raise it too (#140): values vctrs
-#' can't combine, or a `case_when()` condition that isn't logical, go to the
-#' CPU so dplyr/vctrs raise their own error.
-#'
-#' @param ... Message pieces, pasted together
-#' @keywords internal
+# The same for a type combination the GPU does not compute like dplyr: what
+# ir_check_type_operands() and ir_check_int64_operands() reject, a
+# Period/Duration value, values vctrs can't combine, a condition that isn't
+# logical.
 stop_type_needs_cpu <- function(...) {
   stop(structure(
     class = c("cuplyr_type_needs_cpu", "cuplyr_factor_needs_cpu", "error", "condition"),
@@ -6814,33 +6289,24 @@ stop_type_needs_cpu <- function(...) {
   ))
 }
 
-# @param types Character vector of GPU types for every "value position" arg
-#   of an if_else()/case_when()/coalesce() call (already resolved -- no
-#   remaining bare/isolated NA placeholders, see ir_resolve_value_nas())
-# @param op_name Verb name, for the error message
-# @return The unified GPU type
-# @keywords internal
+# The common type of the value arguments of `op_name`, from their GPU types (no
+# bare NA left among them, see ir_resolve_value_nas()).
 ir_unify_types <- function(types, op_name) {
   uniq <- unique(types)
   if (length(uniq) == 0) {
-    return("BOOL8")  # typeof(NA) in R, when every value position was an isolated NA
+    return("BOOL8")
   }
   if (length(uniq) == 1) {
     return(uniq)
   }
 
-  # A factor among the values: dplyr may well combine it, the GPU can't. The
-  # same for a Date next to a POSIXct (F32): vctrs unifies them to a POSIXct
-  # by casting the Date to local midnight. Any other timestamp mix goes to the
-  # CPU too (F37), so the user gets vctrs' own error ("Can't combine <date>
-  # and <double>") rather than ours.
+  # dplyr may well combine these (a factor with a string; a Date with a POSIXct,
+  # cast to local midnight), or vctrs raises its own error: the CPU either way
   fail <- if ("DICTIONARY32" %in% uniq) {
     stop_factor_needs_cpu
   } else if (any(uniq %in% cuplyr_timestamp_types)) {
     stop_timestamp_needs_cpu
   } else {
-    # vctrs can't combine these (or the GPU has no rank for them): the CPU
-    # route lets dplyr/vctrs raise their own error (class, message, call)
     stop_type_needs_cpu
   }
 
@@ -6859,13 +6325,12 @@ ir_unify_types <- function(types, op_name) {
 }
 
 # A condition that is not logical is dplyr's error ("`condition` must be a
-# logical vector"), raised on the CPU route. Every internal if_else() desugar
-# builds a BOOL8 condition.
+# logical vector"), raised on the CPU route.
 type_if_else <- function(arg_types) {
   if (arg_types[[1L]] != "BOOL8") {
     stop_type_needs_cpu("an `if_else()` condition of type ", arg_types[[1L]], " (dplyr requires a logical one)")
   }
-  ir_unify_types(arg_types[-1], "if_else")  # drop cond's own (BOOL8) type
+  ir_unify_types(arg_types[-1], "if_else")
 }
 
 type_case_when <- function(arg_types) {
@@ -6883,48 +6348,19 @@ type_coalesce <- function(arg_types) {
   ir_unify_types(arg_types, "coalesce")
 }
 
-# na_if()'s output keeps `x`'s own type exactly (verified empirically: e.g.
-# `na_if(1:3, 2)` -- an integer `x` against a double literal `y` -- stays
-# integer; `y` is just compared against, never promoted into the result).
+# na_if() keeps `x`'s type (`na_if(1:3, 2)` is an integer): `y` is only compared
+# with.
 type_na_if <- function(arg_types) {
   ir_check_cast_to_x(arg_types, "na_if")
   arg_types[1]
 }
 
-#' Resolve a bare untyped `NA` literal's type from a sibling value-position arg
-#'
-#' `if_else()`/`case_when()`/`coalesce()`/`na_if()` each have several "value
-#' position" argument slots that must share a common output type (if_else's
-#' yes/no/missing; case_when's val_i's + default; coalesce's whole arg list;
-#' na_if's x/y). A bare, untyped `NA` in one of those slots (e.g. `if_else(
-#' cond, x, NA)`) must adopt a *sibling* value-position arg's type -- exactly
-#' like arithmetic's `1L + NA` being integer, generalized from 2 args to N.
-#'
-#' This is done here, at PARSE time (mutating each isolated node's own
-#' `type` field directly, in place), rather than relying on
-#' [ir_infer_type()]'s own generic isolated-NA substitution (which already
-#' exists for arithmetic's 2-arg case): that generic mechanism picks the
-#' FIRST non-isolated arg among a call node's ENTIRE `args` list, which for
-#' `if_else` would incorrectly be `cond` (always the first arg, always
-#' non-isolated, and NOT a value-position arg) rather than a true sibling
-#' value. Calling this here on ONLY the value-position args (never `cond`)
-#' avoids that pitfall entirely, and once it runs, the isolated node's
-#' `type` field is no longer `NULL` -- so `ir_infer_type()`'s later generic
-#' walk of the finished node is a no-op for these args, as intended.
-#'
-#' A typed `NA` (e.g. `NA_character_`, `NA_integer_`) is untouched: it
-#' already carries its own `type` and is not "isolated" by this function's
-#' definition (matching dplyr: `na_if(numeric_x, NA_character_)` still
-#' errors, only a bare untyped `NA` adopts a sibling's type).
-#'
-#' @param nodes A list of IR nodes -- the "value position" args only (e.g.
-#'   if_else()'s yes/no/missing, never its cond)
-#' @param schema List with `names`/`types`
-#' @return `nodes`, with every isolated bare-NA node's `type` field filled
-#'   in from the first non-isolated sibling's inferred type (returned
-#'   unchanged if none of `nodes` is isolated; when all of them are, each is
-#'   typed BOOL8, vctrs' type for an all-NA vector, #215)
-#' @keywords internal
+# Give each bare untyped NA among the value arguments of if_else()/case_when()/
+# coalesce()/na_if() the type of the first other one, or BOOL8 when all are bare
+# NAs (vctrs: an unspecified common type is logical). `nodes` never holds a
+# condition: ir_call_type() adopts the type of a call's first typed argument,
+# which for if_else() is the condition. A typed NA (NA_character_) keeps its
+# type, as in dplyr.
 ir_resolve_value_nas <- function(nodes, schema) {
   is_isolated_na <- vapply(nodes, function(n) {
     identical(n$kind, "lit") && isTRUE(n$na) && is.null(n$type)
@@ -6934,8 +6370,6 @@ ir_resolve_value_nas <- function(nodes, schema) {
     return(nodes)
   }
   if (all(is_isolated_na)) {
-    # vctrs: an unspecified (all-NA) common type is logical (#215), so
-    # `if_else(l, NA, NA)` is a logical column a filter() accepts
     for (i in seq_along(nodes)) {
       nodes[[i]]$type <- "BOOL8"
     }
@@ -6951,79 +6385,46 @@ ir_resolve_value_nas <- function(nodes, schema) {
 }
 
 # -----------------------------------------------------------------------------
-# Phase 5 (window functions): cummean()/cumall()/cumany()/consecutive_id()
-# registry `parse` hooks -- these are ordinary registry entries (single
-# positional `x`, no ambiguous named controls), so unlike lag()/lead()/
-# first()/last()/nth()/ntile() above they need no dedicated top-level
-# dispatch: the registry's own generic per-arg loop in ir_parse_expr()
-# already parses their one argument correctly before calling `entry$parse`.
-#
-# Each fully desugars into plain IR containing nested window-class calls
-# (cumsum/cummin/cummax/row_number/sum/n) -- see R/window.R's
-# ir_extract_windows()/plan_window_stages() for how those get decomposed
-# into actual `..win*..` temp columns later; nothing here needs to know
-# about that. Every formula below was verified empirically against dplyr
-# 1.2.1 (not re-derived from the design doc's table alone) via a battery of
-# hand-checked cases including NA-adjacency runs and ties; see the W1 task
-# notes for the exact cases run.
+# Hooks that rewrite a call into plain ops over window ops. R/window.R
+# (ir_extract_windows(), plan_window_stages()) takes those out later, nested
+# ones included. The formulas were checked against dplyr 1.2.1.
 # -----------------------------------------------------------------------------
 
-#' Desugar `cummean(x)` into `cumsum(x) / row_number()`
-#'
-#' Verified against dplyr 1.2.1: `cummean(c(1,2,NA,4))` is `1, 1.5, NA, NA`
-#' -- i.e. cummean inherits cumsum()'s own (sticky) NA propagation for
-#' free, simply by dividing by row_number() (which is
-#' never NA), with no special-casing needed here.
-#'
-#' @keywords internal
+# cummean(x) is `cumsum(x) / row_number()`: cumsum() already gives NA from the
+# first NA on, as dplyr does.
 ir_parse_cummean <- function(args, schema) {
   x <- args[[1]]
-  # F48: the `x + 0` below would turn a STRING into an arithmetic error; the
-  # allowlist sends it to the CPU (dplyr coerces to numeric) while the op
-  # still has its own name.
+  # (checked here: the calls below no longer name the op, and `x + 0` would give
+  # a STRING an arithmetic error where dplyr coerces it)
   x_type <- unname(ir_infer_type(x, schema))
   if (!ir_type_gate("cummean", x_type)) {
     stop_type_needs_cpu("cummean() of a ", x_type, ": not on the GPU.")
   }
-  # F123: a one-value-per-group argument is its own running mean.
+  # a one-value-per-group argument is its own running mean
   if (ir_is_group_scalar(x)) {
     return(if (identical(x_type, "FLOAT64")) x else ir_call("cast_float64", list(x)))
   }
-  # dplyr accumulates in double: an integer/logical argument must not go
-  # through the (overflow-checked) integer cumsum (F42).
+  # dplyr accumulates in double: an integer/logical argument must not go through
+  # the overflow-checked integer cumsum
   if (!identical(x_type, "FLOAT64")) {
     x <- ir_call("+", list(x, ir_lit_from_r(0)))
   }
   ir_call("/", list(ir_call("cumsum", list(x)), ir_call("row_number", list())))
 }
 
-#' Desugar `cumall(x)`/`cumany(x)` into a tri-state `cummin`/`cummax` encoding
-#'
-#' Verified against dplyr 1.2.1: `cumall(c(T,T,NA,T,F,T))` is `T,T,NA,NA,
-#' F,F`; `cumany(c(F,NA,T,F))` is `F,NA,T,T` -- both are exactly `cummin`/
-#' `cummax` (respectively) over the tri-state encoding FALSE=0, NA=1,
-#' TRUE=2, then decoded back to BOOL8.
-#'
-#' `if_else()`'s bare-NA value-position adoption (`ir_resolve_value_nas()`)
-#' is applied explicitly to the decode step's `yes`/`no` pair here, exactly
-#' as if_else()'s own registry `parse` hook would -- this desugar builds
-#' `ir_call("if_else", ...)` nodes directly rather than routing back through
-#' `ir_parse_expr()`, so that adoption has to be done by hand.
-#'
-#' @param scan_op `"cummin"` (cumall) or `"cummax"` (cumany)
-#' @keywords internal
+# cumall(x) and cumany(x) are cummin() and cummax() (`scan_op`) over the
+# encoding FALSE = 0, NA = 1, TRUE = 2, decoded back to a logical: cumall(c(T,
+# NA, T, F, T)) is T, NA, NA, F, F.
 ir_parse_cumall_cumany <- function(args, schema, scan_op) {
   x <- args[[1]]
-  # The tri-state encoding below only takes a logical x; dplyr accepts any
-  # type (F48), so the typed allowlist is checked here, where the op still
-  # has its own name.
+  # The encoding only takes a logical x; dplyr accepts any type.
   x_type <- tryCatch(unname(ir_infer_type(x, schema)), error = function(e) NA_character_)
   fn_name <- if (scan_op == "cummin") "cumall" else "cumany"
   if (!is.na(x_type) && !ir_type_gate(fn_name, x_type)) {
     stop_type_needs_cpu(fn_name, "() of a ", x_type, ": not on the GPU.")
   }
   if (ir_is_group_scalar(x)) {
-    return(x)  # F123: a running all/any of one value is that value
+    return(x)  # a running all/any of one value is that value
   }
   encoded <- ir_call("if_else", list(
     ir_call("is.na", list(x)),
@@ -7038,38 +6439,14 @@ ir_parse_cumall_cumany <- function(args, schema, scan_op) {
   ir_call("if_else", c(list(ir_call("==", list(s, ir_lit_from_r(1L)))), decode_values))
 }
 
-#' Desugar single-column `consecutive_id(x)` into a two-stage `lag`/
-#' `row_number`/`cumsum` formula
-#'
-#' Multi-column `consecutive_id(a, b, ...)` is not supported
-#' (returns `NULL`, i.e. falls back) -- this is enforced for free by the
-#' registry entry's `arity = 1L` (a 2+-arg call fails the generic arity
-#' check in `ir_parse_expr()` before `parse` is ever invoked), so this
-#' function itself only ever sees exactly one argument.
-#'
-#' Verified against dplyr 1.2.1, INCLUDING NA-adjacency (the tricky part:
-#' two consecutive `NA`s are treated as "the same value", i.e. NOT a new
-#' group, which the `is.na(x) & is.na(lx)` disjunct captures):
-#' `consecutive_id(c(1,NA,NA,2))` is `1,2,2,3`; `consecutive_id(c(NA,NA,1,
-#' 1,NA))` is `1,1,2,2,3`; `consecutive_id(c(1,2,2,NA,NA,2))` is
-#' `1,2,2,3,3,4`.
-#'
-#' Builds `cumsum(if_else(rn==1L, 1L, if_else(same_as_prev, 0L, 1L)))`
-#' where `rn = row_number()` and `same_as_prev = coalesce(x == lag(x),
-#' FALSE) | (is.na(x) & is.na(lag(x)))`; for a double `x` the "both missing"
-#' clause is split into "both NaN" and "both NA but not NaN" (vctrs keeps NaN
-#' and NA apart). `lag(x)`/`row_number()` are
-#' themselves window calls nested inside `cumsum()`'s argument -- exactly
-#' the "nested window calls needing 2 decomposition passes" shape `R/
-#' window.R`'s `ir_extract_windows()`/`plan_window_stages()` handles
-#' generically (see test-window-plan.R), so this desugar doesn't need to
-#' know anything about staging itself.
-#'
-#' @keywords internal
+# consecutive_id(x) is
+#   cumsum(if_else(row_number() == 1L, 1L, if_else(<same as lag(x)>, 0L, 1L)))
+# where two NA in a row are the same value: consecutive_id(c(1, NA, NA, 2)) is
+# 1, 2, 2, 3. Several columns fail the arity check: CPU.
 ir_parse_consecutive_id <- function(args, schema) {
   x <- args[[1]]
   if (ir_is_group_scalar(x)) {
-    return(ir_tied_const(x, ir_lit_from_r(1L)))  # F123: one value is one run
+    return(ir_tied_const(x, ir_lit_from_r(1L)))  # one value is one run
   }
   lx <- ir_call("lag", list(x), meta = list(n = 1L, default = NULL))
   rn <- ir_call("row_number", list())
@@ -7077,10 +6454,8 @@ ir_parse_consecutive_id <- function(args, schema) {
   equal_prev <- ir_call("coalesce", list(ir_call("==", list(x, lx)), ir_lit_from_r(FALSE)))
   x_type <- tryCatch(unname(ir_infer_type(x, schema)), error = function(e) NA_character_)
   same_as_prev <- if (identical(x_type, "FLOAT64")) {
-    # F55: is.na() is TRUE for NaN, but vctrs' run identification keeps NaN and
-    # NA apart: two NaN are one run, two NA are one run, a NaN next to an NA
-    # starts a new one. So "both missing" is split into "both NaN" and "both
-    # NA (not NaN)".
+    # vctrs keeps NaN and NA apart (a NaN next to an NA starts a new run), while
+    # is.na() is TRUE for both: test "both NaN" and "both NA, not NaN"
     is_nan_x <- ir_call("is.nan", list(x))
     is_nan_lx <- ir_call("is.nan", list(lx))
     both_na <- ir_call("&", list(
@@ -7108,34 +6483,14 @@ ir_parse_consecutive_id <- function(args, schema) {
 }
 
 # -----------------------------------------------------------------------------
-# Phase 11 L5 (scratchpad/phase11_design.md): base-R string functions.
-# STRING is never `ast_expressible()` (src/expr_eval.hpp), so every one of
-# these always materializes as its own `apply_handler()` column -- there is
-# no AST-native string op, unlike arithmetic/comparison/logic.
-#
-# Every dedicated dispatch function below follows the lag()/lead()/ntile()
-# precedent (module comment above ir_parse_shift_call()): `rlang::call_match()`
-# against a prototype mirroring the REAL base-R signature, so named/
-# positional/reordered calls are matched exactly like real R would, then any
-# OPTIONAL argument this wave doesn't implement being present AT ALL (even at
-# its own default value) makes the whole dot return `NULL` (fall back to L1's
-# CPU path) -- the same "narrow scope, cut liberally" convention every prior
-# phase in this file established (see ir_parse_first_last_nth()'s docs for
-# the canonical statement of this rule).
-#
-# `pattern`/`start`/`stop`/`which`/`sep`/etc. arguments are all evaluated as
-# R-side CONSTANTS via [ir_eval_constant()] (an empty data mask) -- exactly the
-# `lag()`'s `n=`/`default=` precedent -- never as column expressions; a
-# column-valued position/pattern (an argument that reads a column) falls back.
+# Base R string functions. Each parser matches the arguments as R does, against
+# the function's real signature. An argument the GPU has no form for sends the
+# call to the CPU as soon as it is written, whatever its value; `pattern`,
+# `start`, `which`, `sep` etc. must be constants (ir_eval_constant()), never
+# columns; and `x` must be a STRING.
 # -----------------------------------------------------------------------------
 
-# TRUE iff `ir_node`'s inferred GPU type is STRING. Shared guard for every
-# L5 entry/dispatch function below (toupper()/tolower()'s own `parse` hooks,
-# and every dedicated dispatch function's own `x` check) -- mirrors
-# na_if()'s/case_match()'s own `unname()` landmine (a schema column's
-# inferred type comes back NAMED; identical() treats a `names` attribute as
-# significant).
-# @keywords internal
+# (unname(): a column's type comes back named, which identical() compares)
 ir_is_string_type <- function(ir_node, schema) {
   identical(unname(ir_infer_type(ir_node, schema)), "STRING")
 }
@@ -7170,16 +6525,8 @@ ir_parse_string_op <- function(op) {
   }
 }
 
-#' Parse `nchar(x, type = "chars", allowNA = FALSE, keepNA = NA)`
-#'
-#' Only the default `type = "chars"` shape is implemented -- `allowNA=`/
-#' `keepNA=` present at all, or an explicit `type=` other than `"chars"`,
-#' falls back: cuDF's `count_characters()` (`strings/attributes.hpp`) counts
-#' Unicode code points, matching R's own `nchar(type = "chars")` (the
-#' default) exactly, but has no byte-count (`type = "bytes"`) or
-#' display-width (`type = "width"`) equivalent. `x` must be a genuine
-#' STRING-typed expression.
-#' @keywords internal
+# nchar(x, type = "chars"): cudf's count_characters() counts code points, and
+# has no byte count or display width.
 ir_parse_nchar <- function(expr, env, schema) {
   proto <- function(x, type = "chars", allowNA = FALSE, keepNA = NA) NULL
   present_args <- ir_match_args(expr, proto)
@@ -7193,7 +6540,7 @@ ir_parse_nchar <- function(expr, env, schema) {
   if (ir_arg_supplied(present_args, "type")) {
     type_eval <- ir_eval_constant(present_args$type, env, schema)
     if (!type_eval$ok || !identical(type_eval$value, "chars")) {
-      return(NULL)  # type = "bytes"/"width": not implemented this wave
+      return(NULL)
     }
   }
   if (is.null(present_args$x)) {
@@ -7208,21 +6555,10 @@ ir_parse_nchar <- function(expr, env, schema) {
   ir_call("nchar", list(x_ir))
 }
 
-#' Parse `substr(x, start, stop)`
-#'
-#' `start`/`stop` must be constant (non-column) whole numbers -- resolved
-#' via [ir_eval_constant()] (an empty data mask), exactly like `lag()`'s `n=`.
-#' Converts R's inclusive 1-based `[start, stop]` into cuDF
-#' `slice_strings()`'s (`strings/slice.hpp`) exclusive 0-based `[start,
-#' stop)`, replicating R's own clamping (verified empirically against real
-#' `substr()`): a `start` below 1 clamps UP to 1 *before* the 0-based
-#' conversion (`substr("hello", -2, 3)` is `"hel"`, identical to
-#' `substr("hello", 1, 3)`), and a `stop` below the already-clamped 0-based
-#' start clamps up to it, producing an empty string (`substr("hello", 5,
-#' 2)` is `""`) rather than ever handing `slice_strings()` a negative
-#' scalar. A non-numeric/`NA` `start`/`stop`, a non-constant `start`/`stop`,
-#' or a non-STRING `x`, falls back.
-#' @keywords internal
+# substr(x, start, stop), from R's 1-based [start, stop] to slice_strings()'s
+# 0-based [start, stop), with R's clamping: a `start` below 1 is 1 before the
+# shift (`substr("hello", -2, 3)` is "hel"), and a `stop` before `start` gives
+# "" (never a negative position).
 ir_parse_substr <- function(expr, env, schema) {
   proto <- function(x, start, stop) NULL
   present_args <- ir_match_args(expr, proto)
@@ -7257,18 +6593,8 @@ ir_parse_substr <- function(expr, env, schema) {
   ir_call("substr", list(x_ir, ir_lit_from_r(start0), ir_lit_from_r(stop0)))
 }
 
-#' Parse `trimws(x, which = "both", whitespace = "[ \\t\\r\\n]")`
-#'
-#' Only the default `whitespace=` (space/tab/CR/LF -- cuDF `strip()`'s
-#' (`strings/strip.hpp`) own "empty `to_strip` means strip whitespace"
-#' behavior) is implemented -- an explicit `whitespace=` argument at all
-#' falls back. `which=` maps to `cudf::strings::side_type`
-#' (`"both"`/`"left"`/`"right"`), matched via `pmatch()` against the 3 full
-#' names (real `trimws()` uses `match.arg()` internally, which also accepts
-#' an unambiguous partial match like `"l"`). `which=` must be one string, or
-#' the whole `c("both", "left", "right")` (`match.arg()`'s default, "both");
-#' any other vector is `match.arg()`'s error, so it falls back.
-#' @keywords internal
+# trimws(x, which = "both") with the default `whitespace`, which is what cudf's
+# strip() removes by default.
 ir_parse_trimws <- function(expr, env, schema) {
   proto <- function(x, which = "both", whitespace = "[ \t\r\n]") NULL
   present_args <- ir_match_args(expr, proto)
@@ -7295,8 +6621,8 @@ ir_parse_trimws <- function(expr, env, schema) {
     if (!which_eval$ok || !is.character(which_eval$value)) {
       return(NULL)
     }
-    # match.arg() takes one string, or the whole choices vector (its default,
-    # "both"); any other length, or NA, is its error: dplyr's to raise
+    # As match.arg(): one string, which may be abbreviated, or the whole choices
+    # vector (its default, "both"). Anything else is its error.
     if (!identical(which_eval$value, choices)) {
       if (length(which_eval$value) != 1L || is.na(which_eval$value)) {
         return(NULL)
@@ -7312,32 +6638,15 @@ ir_parse_trimws <- function(expr, env, schema) {
   ir_call("trimws", list(x_ir, ir_lit_from_r(which_val)))
 }
 
-#' Parse `paste0(..., collapse = NULL, recycle0 = FALSE)` / `paste(..., sep =
-#' " ", collapse = NULL, recycle0 = FALSE)`
-#'
-#' `collapse=` (reduce-to-one-string) is not supported -- a non-NULL one
-#' falls back. Arguments after `...` match by exact name only, so the only
-#' named controls are `collapse` and `recycle0` (both functions) and `sep`
-#' (`paste()` only). Every other named argument, including a `sep =` given to
-#' `paste0()`, is a value pasted in argument order (`paste0("a", "b", sep =
-#' "-")` is `"ab-"`); `paste0()`'s separator is always `""`. A `sep` must be a
-#' constant string, and one that names a column falls back (R reads the column
-#' before an environment variable of that name). `recycle0` is ignored when
-#' it evaluates to `FALSE` (written or held in a variable) and otherwise
-#' falls back, where R gives the result or the error. Every
-#' value must resolve to a STRING-typed IR node -- ANY non-STRING value
-#' (numeric, logical, ...) falls back rather than replicating R's
-#' `as.character()` formatting rules (verified empirically: `paste0("x", 4)`
-#' is `"x4"`, NOT `"x4.0"` -- faithfully reproducing `as.character()`'s
-#' numeric-formatting edge cases for every type is explicitly out of scope).
-#' The lowered `ir_call("paste_cols", ...)` node's LAST argument is always a
-#' STRING literal carrying the separator (never a per-row value) --
-#' `apply_handler()`'s `narep = "NA"` reproduces R's own "a genuine NA
-#' argument becomes the literal two-character string `\"NA\"`" behavior
-#' (verified: `paste0("a", NA, "b")` is `"aNAb"`, not `NA`). A single value
-#' is padded with an empty-string literal and the `""` separator (cuDF's
-#' concatenate needs two columns), which gives the value with NA as `"NA"`.
-#' @keywords internal
+# paste(..., sep = " ") and paste0(...), without `collapse`. Arguments after
+# `...` match by exact name only, so any other named one is a value, `sep = ` in
+# paste0() included (`paste0("a", "b", sep = "-")` is "ab-"). `recycle0` may be
+# FALSE. Every value must be a STRING: as.character()'s formatting of numbers
+# (`paste0("x", 4)` is "x4") is not reproduced.
+#
+# The last argument of the paste_cols node is the separator. The handler pastes
+# an NA as "NA", as R does; a lone value is paired with "" and an empty
+# separator, because cudf's concatenate needs two columns.
 ir_parse_paste_call <- function(expr, env, schema, fn_name) {
   is_paste0 <- identical(fn_name, "paste0")
   proto <- if (is_paste0) {
@@ -7379,7 +6688,7 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
 
   dots_raw <- present_args[!(arg_names %in% controls)]
   if (length(dots_raw) == 0) {
-    return(NULL)  # zero-dot edge case: not implemented this wave
+    return(NULL)
   }
 
   dot_irs <- vector("list", length(dots_raw))
@@ -7399,29 +6708,15 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
   ir_call("paste_cols", c(dot_irs, list(ir_lit_from_r(sep_val))))
 }
 
-#' Parse `grepl(pattern, x, ignore.case = FALSE, perl = FALSE, fixed =
-#' FALSE, useBytes = FALSE)`
-#'
-#' `pattern` must be a constant (non-column) string -- resolved via
-#' [ir_eval_constant()]. `ignore.case=`/`perl=`/`useBytes=` present at all
-#' falls back (cuDF's `regex_flags` -- `strings/regex/flags.hpp` -- has no
-#' case-insensitive flag to map `ignore.case=TRUE` onto, and PCRE
-#' (`perl=TRUE`) is a materially different regex dialect from cuDF's own --
-#' only simple ASCII patterns are expected to match R's regex results).
-#' `fixed=TRUE` routes to a literal substring search
-#' (`contains()`, `strings/find.hpp`) instead of regex (`contains_re()`,
-#' `strings/contains.hpp`). A regex is read by [regex_gpu_plan()] (R's TRE
-#' syntax, not cuDF's): a pattern it declines goes to the CPU with its
-#' reason (`fallback_cause()`). The node's arguments are `(x, pattern, fixed,
-#' run_pattern, dotall)`: the pattern as written (what `explain()` prints), a
-#' BOOL8 literal carrying `fixed`, the pattern the GPU runs (the translation,
-#' or the pattern itself when `fixed`) and a BOOL8 literal: compile it with
-#' `regex_flags::DOTALL` (only a pattern with `.` needs it; any flag turns off
-#' libcudf's literal fast path). Result is always non-NA: R's `grepl()`
-#' treats a `NA` element of `x` as `FALSE` (verified empirically), enforced
-#' by the C++ handler via `replace_nulls()` after the (null-propagating)
-#' cuDF call.
-#' @keywords internal
+# grepl(pattern, x, fixed = FALSE). cudf has no case-insensitive flag and no
+# PCRE, so `ignore.case`, `perl` and `useBytes` are the CPU's. regex_gpu_plan()
+# translates a regex from R's TRE syntax to cudf's, or declines it with a
+# reason.
+#
+# The node's arguments: x, the pattern as written (what explain() prints),
+# `fixed` (a literal substring search), the pattern the GPU runs, and whether to
+# compile it with DOTALL (only for a pattern with `.`: any flag turns off
+# libcudf's literal fast path). The handler turns an NA into FALSE, as R does.
 ir_parse_grepl <- function(expr, env, schema) {
   proto <- function(pattern, x, ignore.case = FALSE, perl = FALSE, fixed = FALSE, useBytes = FALSE) NULL
   present_args <- ir_match_args(expr, proto)
@@ -7467,25 +6762,11 @@ ir_parse_grepl <- function(expr, env, schema) {
                         ir_lit_from_r(run_pattern), ir_lit_from_r(dotall)))
 }
 
-#' Parse `sub(pattern, replacement, x, ignore.case=, perl=, fixed=,
-#' useBytes=)` / `gsub(...)`
-#'
-#' Same restrictions as [ir_parse_grepl()], with the sub()/gsub() rules of
-#' [regex_gpu_plan()] (`|`, groups, lazy quantifiers, patterns that match the
-#' empty string, `\\b` in `gsub()` and back-references in the replacement
-#' go to the CPU; an empty `fixed = TRUE` pattern too, where dplyr raises
-#' an error). The node's arguments are `(x, pattern, replacement, fixed,
-#' run_pattern, run_replacement, dotall)`: the first three as written, the
-#' next two what the GPU runs, and the DOTALL flag as for [ir_parse_grepl()]. `pattern`/`replacement` must be
-#' constant strings, `ignore.case=`/`perl=`/`useBytes=` present at all
-#' falls back, `fixed=TRUE` routes to literal `replace()`
-#' (`strings/replace.hpp`) instead of `replace_re()`
-#' (`strings/replace_re.hpp`). `sub()` replaces only the first match per
-#' string (`max_replace_count = 1`); `gsub()` replaces every match
-#' (`std::nullopt`) -- both share one C++ handler keyed off the op name
-#' (`"sub"`/`"gsub"`, both registered separately below purely so
-#' `ir_infer_type()` can look them up by their own name).
-#' @keywords internal
+# sub() and gsub(pattern, replacement, x, fixed = FALSE), with the restrictions
+# of ir_parse_grepl() and regex_gpu_plan()'s rules for a replacement. The node's
+# arguments: x, then pattern, replacement and `fixed` as written, then the
+# pattern and replacement the GPU runs, and the DOTALL flag. One handler serves
+# both, by op name.
 ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
   proto <- function(pattern, replacement, x, ignore.case = FALSE, perl = FALSE,
                      fixed = FALSE, useBytes = FALSE) NULL
@@ -7547,17 +6828,7 @@ ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
                         ir_lit_from_r(dotall)))
 }
 
-#' Parse `startsWith(x, prefix)` / `endsWith(x, suffix)`
-#'
-#' `prefix`/`suffix` must be a constant (non-column, non-`NA`) string --
-#' matching a per-row column-valued target (`starts_with()`/`ends_with()`'s
-#' `targets` column overload, `strings/find.hpp`) is not supported. NA
-#' propagation needs no special handling in the C++ handler: cuDF's
-#' `starts_with()`/`ends_with()` already null-propagate exactly like R's own
-#' `startsWith()`/`endsWith()` (verified empirically: `startsWith(c("abc",
-#' NA), "a")` is `TRUE, NA`, not `TRUE, FALSE`) -- unlike `grepl()` above,
-#' which needs an explicit NA-to-FALSE fixup.
-#' @keywords internal
+# startsWith(x, prefix) and endsWith(x, suffix), with a constant string.
 ir_parse_starts_ends_with <- function(expr, env, schema, fn_name) {
   starts <- identical(fn_name, "startsWith")
   proto <- if (starts) function(x, prefix) NULL else function(x, suffix) NULL
@@ -7583,35 +6854,14 @@ ir_parse_starts_ends_with <- function(expr, env, schema, fn_name) {
 }
 
 # -----------------------------------------------------------------------------
-# Phase 11 L6 (scratchpad/phase11_design.md): lubridate datetime accessors.
-#
-# MANDATORY NAMESPACE GUARD: year()/month()/day()/hour()/minute()/second()/
-# quarter()/yday()/wday() are lubridate's own names -- base R has no year()
-# (unlike, say, `nchar()`/`substr()` above, which really are base R). Going
-# native for a call that merely happens to be spelled `year(x)` would be
-# wrong if the user has their own unrelated `year <- function(x) ...` in
-# scope, or if lubridate isn't installed/attached at all (in which case real
-# dplyr's own CPU evaluation would raise "could not find function \"year\""
-# -- cuplyr must reproduce that, not silently misinterpret the call).
-# `ir_require_lubridate_fn()` resolves the call's OWN function symbol --
-# `ir_parse_expr()`'s call-handling branch already derived it from `head`,
-# either a bare symbol (looked up in the quosure's environment, exactly like
-# any other symbol resolution in this file) or an explicit `pkg::fn`
-# qualification (resolved directly via that package's namespace, bypassing
-# environment lookup entirely, so `lubridate::year(x)` is honored even when
-# lubridate isn't attached) -- and accepts the call ONLY if that resolves to
-# the REAL, identical `lubridate::<name>` function object.
+# lubridate accessors and rounding. Base R has none of these names, so a call
+# that is merely spelled `year(x)` may be the user's own function, or an error
+# when lubridate isn't attached. ir_require_lubridate_fn() takes a call only
+# when its head resolves to lubridate's own function; anything else is dplyr's.
 # -----------------------------------------------------------------------------
 
-#' Resolve a call's function symbol to the actual function object it invokes
-#'
-#' @param head The call's own head (`expr[[1]]`, as derived by
-#'   `ir_parse_expr()`'s call-handling branch) -- a bare symbol, or a
-#'   `pkg::fn`/`pkg:::fn` call
-#' @param env The quosure's environment (used only for a bare symbol)
-#' @return The resolved function, or `NULL` if it can't be resolved (an
-#'   undefined symbol, or a non-function binding)
-#' @keywords internal
+# The function a call's `head` stands for: a symbol looked up from `env`, or
+# `pkg::fn`/`pkg:::fn`. NULL when it can't be resolved.
 resolve_call_fn <- function(head, env) {
   if (is.call(head) && length(head) == 3 &&
       (identical(head[[1]], as.name("::")) || identical(head[[1]], as.name(":::")))) {
@@ -7626,14 +6876,8 @@ resolve_call_fn <- function(head, env) {
   NULL
 }
 
-#' The namespace guard: TRUE iff a call's function symbol
-#' resolves to exactly `lubridate::<name>`
-#'
-#' `FALSE` (never an error) whenever lubridate isn't installed, `name` isn't
-#' one of its exports, or the call's own function symbol resolves to
-#' anything else (including simply not resolving at all) -- every one of
-#' those cases must fall back to the CPU path, never hard-error here.
-#' @keywords internal
+# TRUE iff `head` is exactly lubridate::<name>. FALSE, never an error, when it
+# isn't or lubridate is not installed.
 ir_require_lubridate_fn <- function(head, env, name) {
   if (!requireNamespace("lubridate", quietly = TRUE)) {
     return(FALSE)
@@ -7649,50 +6893,20 @@ ir_require_lubridate_fn <- function(head, env, name) {
   identical(resolved, target)
 }
 
-# TRUE iff `ir` is POSIXct-valued in a zone that is not UTC-equivalent, i.e.
-# a calendar component of it depends on the zone (DST included) and must be
-# computed on the CPU (F32).
-# @keywords internal
+# TRUE iff `ir` is POSIXct-valued in a zone that is not UTC-equivalent: its
+# calendar parts depend on the zone (DST included), which only R computes.
 ir_needs_cpu_tz <- function(ir, schema) {
   zone <- ir_tz_of(ir, schema)
   !is.null(zone) && !tz_is_utc(zone)
 }
 
-#' Parse a lubridate accessor call, once
-#' [ir_require_lubridate_fn()] has already confirmed the call really
-#' invokes lubridate's own function
-#'
-#' Every one of these 9 functions takes `x` as its sole required argument;
-#' each also has 1-4 OPTIONAL controls (`label=`/`abbr=`/`locale=`
-#' (month()/wday()), `week_start=` (wday() only), `with_year=`/
-#' `fiscal_start=` (quarter() only)) that are NOT supported --
-#' any of them present at all (even at its own default value) falls back,
-#' matched via `rlang::call_match()` against a prototype mirroring each
-#' function's REAL lubridate signature (so `year(x)`/`year(x = d)` both
-#' match, but e.g. `month(x, label = TRUE)` does not).
-#'
-#' `x` must already be one of the 5 TIMESTAMP_* granularities (a STRING or
-#' numeric `x` is not attempted natively, mirroring `as.Date()`/
-#' `as.POSIXct()`'s own scope).
-#'
-#' `wday()`'s own default depends on the GLOBAL `lubridate.week.start`
-#' option (`getOption("lubridate.week.start", 7)`) -- verified empirically
-#' (plain Rscript, no GPU needed): with the option at its own default (7,
-#' i.e. Sunday), `lubridate::wday(d)` returns `Sun=1, Mon=2, ..., Sat=7`.
-#' cuDF's `WEEKDAY` component (`datetime.hpp`) is ISO `Mon=1..Sun=7`;
-#' `(w %% 7) + 1` maps cuDF's convention onto lubridate's exactly (verified
-#' algebraically against the empirical ground truth: Mon `(1 %% 7) + 1 =
-#' 2`; Sun `(7 %% 7) + 1 = 1`) -- implemented in the C++ handler
-#' (`src/expr_eval.hpp`). If the user has changed the global option away
-#' from its own default, this remap would be wrong, so `wday()` additionally
-#' checks the CURRENT option value at parse time and falls back if it isn't
-#' the default 7.
-#'
-#' `second()` is a double that keeps the fractional seconds, as lubridate's
-#' (`as.POSIXlt(x)$sec`): a POSIXct goes through the internal `second_dbl` op,
-#' a Date gives a double 0 (#197).
-#'
-#' @keywords internal
+# A lubridate accessor (year(), month(), ..., wday()) of a timestamp, its head
+# checked by ir_require_lubridate_fn(). Any argument but `x` (`label =`,
+# `week_start =`, ...) is the CPU's, and so is a STRING or numeric `x`.
+#
+# cudf's WEEKDAY is Monday = 1 to Sunday = 7. The handler's `(w %% 7) + 1` gives
+# lubridate's default, Sunday = 1 to Saturday = 7, so wday() is native only
+# under the default `lubridate.week.start` option.
 ir_parse_lubridate_accessor <- function(expr, env, schema, fn_name) {
   proto <- switch(fn_name,
     year = ,
@@ -7713,14 +6927,14 @@ ir_parse_lubridate_accessor <- function(expr, env, schema, fn_name) {
   }
 
   if (length(set_diff(names(present_args), "x")) > 0) {
-    return(NULL)  # any optional control present at all: not implemented this wave
+    return(NULL)
   }
   if (is.null(present_args$x)) {
     return(NULL)
   }
 
   if (identical(fn_name, "wday") && !identical(getOption("lubridate.week.start", 7), 7)) {
-    return(NULL)  # non-default global week_start: the (w %% 7) + 1 remap wouldn't hold
+    return(NULL)
   }
 
   x_ir <- ir_parse_expr(present_args$x, env, schema)
@@ -7729,20 +6943,18 @@ ir_parse_lubridate_accessor <- function(expr, env, schema, fn_name) {
   }
   x_type <- unname(ir_infer_type(x_ir, schema))
   if (!x_type %in% cuplyr_timestamp_types) {
-    return(NULL)  # STRING/numeric source: not attempted natively (mirrors L3)
+    return(NULL)
   }
   if (ir_needs_cpu_tz(x_ir, schema)) {
-    return(NULL)  # F32: wall clock in a non-UTC zone is computed by R itself
+    return(NULL)
   }
 
-  # (#74) lubridate's year(), month(), yday() and wday() are doubles (day(),
-  # quarter(), hour() and minute() integers): the GPU part is an INT32, cast
-  # to the type R gives it.
+  # lubridate's year(), month(), yday() and wday() are doubles, the others here
+  # integers
   if (fn_name %in% c("year", "month", "yday", "wday")) {
     return(ir_call("cast_float64", list(ir_call(fn_name, list(x_ir)))))
   }
-  # (#197) second() is a double with the fraction (`as.POSIXlt(x)$sec`): the
-  # microsecond column goes through second_dbl; a Date's is a double 0.
+  # second() is a double with the fraction (`as.POSIXlt(x)$sec`), 0 for a Date
   if (identical(fn_name, "second")) {
     if (identical(x_type, "TIMESTAMP_MICROSECONDS")) {
       return(ir_call("second_dbl", list(x_ir)))
@@ -7750,22 +6962,16 @@ ir_parse_lubridate_accessor <- function(expr, env, schema, fn_name) {
     if (identical(x_type, "TIMESTAMP_DAYS")) {
       return(ir_call("cast_float64", list(ir_call("second", list(x_ir)))))
     }
-    return(NULL)  # ms/ns/s timestamps would lose the fraction: run on the CPU
+    return(NULL)  # the other timestamp types would lose the fraction
   }
   ir_call(fn_name, list(x_ir))
 }
 
-#' Parse a lubridate floor_date()/ceiling_date()/round_date() call
-#'
-#' Native only for a UTC-equivalent POSIXct with unit second/minute/hour/day
-#' and a Date with day/week (week starting Sunday, the default
-#' `lubridate.week.start`), `unit` a single character literal in one of
-#' timechange's spellings with no multiplier. Anything else (other zones,
-#' `week_start`/`change_on_boundary` arguments, calendar units, a Date with a
-#' sub-day unit, which lubridate turns into a POSIXct, unknown spellings)
-#' returns `NULL` and runs on the CPU.
-#'
-#' @keywords internal
+# floor_date(), ceiling_date() and round_date(). Native for a UTC-equivalent
+# POSIXct with unit second/minute/hour/day, and for a Date with day/week (weeks
+# starting Sunday, the default `lubridate.week.start`), `unit` being one of
+# timechange's spellings without a multiplier. Anything else is the CPU's, such
+# as a Date with a sub-day unit, which lubridate turns into a POSIXct.
 ir_parse_lubridate_rounding <- function(expr, env, schema, fn_name) {
   proto <- switch(fn_name,
     floor_date = function(x, unit = "seconds", week_start = getOption("lubridate.week.start", 7)) NULL,
@@ -8099,7 +7305,8 @@ ir_call_registry <- list(
 
   # This name is also what a user's lubridate::as_date(x) resolves to. It takes
   # the calendar day in x's own zone, while the GPU cast is the UTC day (what
-  # as.Date() wants, whose node skips this hook): a non-UTC POSIXct is the CPU's.
+  # as.Date() wants, whose node skips this hook): a non-UTC POSIXct is the
+  # CPU's.
   "as_date" = ir_op(1L, function(arg_types) "TIMESTAMP_DAYS", parse = function(args, schema) {
     if (ir_needs_cpu_tz(args[[1]], schema)) {
       return(NULL)
@@ -8119,9 +7326,9 @@ ir_call_registry <- list(
   "cast_float64" = ir_op(1L, type_float64),
   # lubridate::second() of a POSIXct: a double with the fraction.
   "second_dbl" = ir_op(1L, type_float64),
-  # A rowwise horizontal aggregate (sum/mean/min/max/prod over the columns of one
-  # row); meta$fn and meta$na_rm say which. Only R/rowwise.R's rewrite builds it,
-  # embedded in the dot as `.cuplyr_rw(<node>, cols)`. `_i32` is the
+  # A rowwise horizontal aggregate (sum/mean/min/max/prod over the columns of
+  # one row); meta$fn and meta$na_rm say which. Only R/rowwise.R's rewrite
+  # builds it, embedded in the dot as `.cuplyr_rw(<node>, cols)`. `_i32` is the
   # INT32-typed form (integer sum/min/max), `_f64` the FLOAT64 one.
   "rw_agg_i32" = ir_op(NA_integer_, type_int32),
   "rw_agg_f64" = ir_op(NA_integer_, type_float64),
