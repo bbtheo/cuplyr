@@ -1,7 +1,6 @@
-# F68b: the fast paths of the per-call R work, each held to the general code it
-# short-cuts. The acceptance tests (test-parity-F68b-*.R) pin the verbs' results
-# against dplyr; these pin the helpers: a fast path may only answer what the
-# general path answers.
+# The fast paths of the per-call R work, each held to the general code it
+# short-cuts. test-parity-F68b-*.R pin the verbs' results against dplyr; these
+# pin the helpers: a fast path may only answer what the general path answers.
 
 internal_fn_strings <- function(fn, head_fn) {
   # string constants a function compares `head_fn` against, via
@@ -44,6 +43,33 @@ internal_fn_strings <- function(fn, head_fn) {
   }
   walk(body(fn))
   list(strings = unique(out), other = unique(other))
+}
+
+# The recursive definitions of ir_cols() and ir_has_window().
+ref_cols <- function(ir) {
+  if (is.null(ir)) return(character())
+  switch(ir$kind, col = ir$name, lit = ir$reads %||% character(), vec = character(),
+         call = unique(unlist(lapply(ir$args, ref_cols), use.names = FALSE)))
+}
+
+ref_window <- function(ir) {
+  if (is.null(ir)) return(FALSE)
+  if (inherits(ir, "cuplyr_ir")) {
+    if (!identical(ir$kind, "call")) return(FALSE)
+    entry <- ir_call_registry[[ir$op]]
+    if (!is.null(entry) && !is.null(entry$window)) return(TRUE)
+    return(any(vapply(ir$args, ref_window, logical(1))))
+  }
+  any(vapply(ir, ref_window, logical(1)))
+}
+
+# A tbl_gpu of each kind that carries frame metadata.
+frame_meta_inputs <- function() {
+  d <- data.frame(g = c(1L, 1L, 2L), x = c(1, 2, 3))
+  list(
+    bare = tbl_gpu(d), tibble = tbl_gpu(tibble::as_tibble(d)), attrs = tbl_gpu(structure(d, note = "keep me")),
+    grouped = dplyr::group_by(tbl_gpu(d), g), lazy = tbl_gpu(d, lazy = TRUE)
+  )
 }
 
 test_that("ir_pre_registry_fns holds every head ir_parse_pre_registry() compares", {
@@ -128,21 +154,6 @@ test_that("IR walks keep their definitions", {
                 quote(mean(x) > 1), quote(cumsum(x) + y), quote(n() > 1), quote(row_number()),
                 quote(if_else(x > 1, y, 0)), quote(s == "a"), quote(x %in% c(1, 2)),
                 quote(between(x, 1, 2)), quote(abs(x) + sqrt(y)))
-  ref_cols <- function(ir) {
-    if (is.null(ir)) return(character())
-    switch(ir$kind, col = ir$name, lit = ir$reads %||% character(), vec = character(),
-           call = unique(unlist(lapply(ir$args, ref_cols), use.names = FALSE)))
-  }
-  ref_window <- function(ir) {
-    if (is.null(ir)) return(FALSE)
-    if (inherits(ir, "cuplyr_ir")) {
-      if (!identical(ir$kind, "call")) return(FALSE)
-      entry <- ir_call_registry[[ir$op]]
-      if (!is.null(entry) && !is.null(entry$window)) return(TRUE)
-      return(any(vapply(ir$args, ref_window, logical(1))))
-    }
-    any(vapply(ir, ref_window, logical(1)))
-  }
   for (e in exprs) {
     ir <- ir_parse_quo(rlang::new_quosure(e, globalenv()), schema)
     if (is.null(ir)) next
@@ -292,12 +303,7 @@ test_that("set_diff()/set_intersect() shortcuts give base R's answers", {
 
 test_that("carry_frame_meta() hands over exactly what dplyr_reconstruct() would", {
   skip_if_no_gpu()
-  d <- data.frame(g = c(1L, 1L, 2L), x = c(1, 2, 3))
-  attrd <- structure(d, note = "keep me")
-  cases <- list(
-    bare = tbl_gpu(d), tibble = tbl_gpu(tibble::as_tibble(d)), attrs = tbl_gpu(attrd),
-    grouped = dplyr::group_by(tbl_gpu(d), g), lazy = tbl_gpu(d, lazy = TRUE)
-  )
+  cases <- frame_meta_inputs()
   for (nm in names(cases)) {
     from <- cases[[nm]]
     out <- dplyr::filter(from, x > 1)
@@ -613,10 +619,10 @@ test_that("dots named like enquos()'s own arguments bind as in dplyr, verb by ve
   expect_identical(msg(dplyr::filter(lz, .homonyms = x > 1)), msg(dplyr::filter(df, .homonyms = x > 1)))
 })
 
-test_that("gpu_frame_kind()/gpu_entry_frame() answer as the walk they replace, in every kind of context", {
+test_that("gpu_frame_kind()/gpu_entry_frame() answer as the plain walk, in every kind of context", {
   skip_if_no_binding()
   ns <- asNamespace("cuplyr")
-  # the walk as it was before the global-environment and inline-kind shortcuts
+  # the walk without the global-environment and inline-kind shortcuts
   ref_kind <- function(p, ns) {
     env <- environment(sys.function(p))
     frames <- NULL
@@ -690,11 +696,6 @@ test_that("gpu_frame_kind()/gpu_entry_frame() answer as the walk they replace, i
 })
 
 test_that("ir_cols() is the unique() of every level's columns", {
-  ref_cols <- function(ir) {
-    if (is.null(ir)) return(character())
-    switch(ir$kind, col = ir$name, lit = ir$reads %||% character(), vec = character(),
-           call = unique(unlist(lapply(ir$args, ref_cols), use.names = FALSE)))
-  }
   set.seed(7)
   gen <- function(depth) {
     pick <- if (depth <= 0) sample(c("col", "lit", "litreads", "vec", "null"), 1)
@@ -772,12 +773,10 @@ test_that("propagate_schema_meta() with nothing to carry is the general answer",
 test_that("push_op() hands the frame metadata over as new_tbl_gpu() + carry_frame_meta() would", {
   skip_if_no_gpu()
   d <- data.frame(g = c(1L, 1L, 2L), x = c(1, 2, 3))
-  cases <- list(
-    bare = tbl_gpu(d), tibble = tbl_gpu(tibble::as_tibble(d)), attrs = tbl_gpu(structure(d, note = "keep me")),
-    grouped = dplyr::group_by(tbl_gpu(d), g), lazy = tbl_gpu(d, lazy = TRUE),
+  cases <- c(frame_meta_inputs(), list(
     lazy_pending = dplyr::filter(tbl_gpu(d, lazy = TRUE), x > 0),
     rowwise = dplyr::rowwise(tbl_gpu(d))
-  )
+  ))
   for (nm in names(cases)) {
     from <- cases[[nm]]
     for (verb in c("mutate", "arrange", "select")) {
@@ -801,7 +800,7 @@ test_that("push_op() hands the frame metadata over as new_tbl_gpu() + carry_fram
 
 test_that("the IR walks that take a leaf inline agree with their recursive definitions", {
   schema <- list(names = c("a", "b", "c"), types = c("FLOAT64", "INT32", "BOOL8"))
-  # the walks as they were: one recursive call per node, leaves included
+  # one recursive call per node, leaves included
   ref_bind <- function(ir) {
     if (is.null(ir)) return(ir)
     kind <- ir$kind
@@ -814,16 +813,6 @@ test_that("the IR walks that take a leaf inline agree with their recursive defin
     ir
   }
   meta_nodes <- function(node) Filter(function(m) is.list(m) && !is.null(m$kind), node$meta)
-  ref_window <- function(ir) {
-    if (is.null(ir)) return(FALSE)
-    if (inherits(ir, "cuplyr_ir")) {
-      if (!identical(ir$kind, "call")) return(FALSE)
-      entry <- ir_call_registry[[ir$op]]
-      if (!is.null(entry) && !is.null(entry$window)) return(TRUE)
-      return(any(vapply(ir$args, ref_window, logical(1))))
-    }
-    any(vapply(ir, ref_window, logical(1)))
-  }
   ref_labels <- function(node) {
     if (inherits(node, "cuplyr_ir")) {
       if (!identical(node$kind, "call")) return(FALSE)

@@ -1,6 +1,6 @@
 # `x[i, ]` on a lazy table with pending ops resolves its row subscript when
 # the plan runs; the error must still carry tibble's message and the user's
-# `[` call (F03).
+# `[` call.
 
 test_that("deferred row-subscript errors keep tibble's message and call", {
   skip_if_no_gpu()

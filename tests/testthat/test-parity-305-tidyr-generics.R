@@ -1,9 +1,9 @@
-# #305: tidyr's generics on a tbl_gpu. cuplyr registers a method for every
-# tidyr generic that dispatches on the data (tidyr stays in Suggests), and each
-# one raises a classed error that says to collect() first, naming the dplyr
-# verb that does the same job on the GPU where there is one. Before, dispatch
-# failed with "no applicable method" and tidyr::replace_na() returned the table
-# unchanged (its default method treated the tbl_gpu as a vector).
+# tidyr's generics on a tbl_gpu. cuplyr registers a method for every tidyr
+# generic that dispatches on the data (tidyr stays in Suggests), and each one
+# raises a classed error that says to collect() first, naming the dplyr verb that
+# does the same job on the GPU where there is one. Without a method,
+# tidyr::replace_na() would return the table unchanged (its default method treats
+# the tbl_gpu as a vector).
 
 p305t_df <- function() {
   tibble::tibble(
@@ -69,7 +69,6 @@ test_that("every tidyr verb on a tbl_gpu raises a classed error that says to col
         label <- paste(shape, deparse(call))
         err <- expect_error(p305t_eval(call, gt), class = "cuplyr_error_unsupported_tidyr",
                             label = label)
-        if (is.null(err)) next
         expect_s3_class(err, "cuplyr_error_unsupported_generic")
         msg <- conditionMessage(err)
         # the message opens with the verb itself (not `unnest()` for nest())
@@ -100,20 +99,16 @@ test_that("the tidyr errors raise no warning on the way", {
 test_that("the error names the dplyr verb that does the same job on the GPU", {
   skip_if_no_gpu()
   skip_if_not_installed("tidyr")
+  hints <- list(
+    list(quote(tidyr::drop_na(.t, a)), c("filter(", "is.na(")),
+    list(quote(tidyr::replace_na(.t, list(a = 0))), c("mutate()", "coalesce()")),
+    list(quote(tidyr::unite(.t, "ab", a, b)), c("mutate()", "paste()"))
+  )
   for (gt in p305t_tables()[c("eager", "lazy")]) {
-    msg <- conditionMessage(expect_error(tidyr::drop_na(gt, a), class = "cuplyr_error_unsupported_tidyr"))
-    expect_match(msg, "filter(", fixed = TRUE)
-    expect_match(msg, "is.na(", fixed = TRUE)
-
-    msg <- conditionMessage(expect_error(tidyr::replace_na(gt, list(a = 0)),
-                                         class = "cuplyr_error_unsupported_tidyr"))
-    expect_match(msg, "mutate()", fixed = TRUE)
-    expect_match(msg, "coalesce()", fixed = TRUE)
-
-    msg <- conditionMessage(expect_error(tidyr::unite(gt, "ab", a, b),
-                                         class = "cuplyr_error_unsupported_tidyr"))
-    expect_match(msg, "mutate()", fixed = TRUE)
-    expect_match(msg, "paste()", fixed = TRUE)
+    for (hint in hints) {
+      err <- expect_error(p305t_eval(hint[[1L]], gt), class = "cuplyr_error_unsupported_tidyr")
+      for (text in hint[[2L]]) expect_match(conditionMessage(err), text, fixed = TRUE)
+    }
   }
 })
 
@@ -151,7 +146,7 @@ test_that("the tidyr methods evaluate no argument and run no plan", {
   expect_identical(runs, 0L)
 })
 
-test_that("tidyr::replace_na() on a tbl_gpu no longer returns the table unchanged", {
+test_that("tidyr::replace_na() on a tbl_gpu is an error in every shape", {
   skip_if_no_gpu()
   skip_if_not_installed("tidyr")
   for (gt in p305t_tables()) {
@@ -176,16 +171,9 @@ test_that("tidyr::replace_na() on a column inside mutate() still runs and matche
   skip_if_not_installed("tidyr")
   df <- p305t_df()
   pipe <- function(t) dplyr::mutate(t, a = tidyr::replace_na(a, 0), s = tidyr::replace_na(s, "none"))
-  expect_same_as_dplyr(df, pipe)
-  expect_same_as_dplyr_lazy(df, pipe)
-  pipe_across <- function(t) dplyr::mutate(t, dplyr::across(c(a, b), ~ tidyr::replace_na(.x, -1)))
-  expect_same_as_dplyr(df, pipe_across)
-  expect_same_as_dplyr_lazy(df, pipe_across)
-  pipe_grouped <- function(t) {
-    dplyr::mutate(dplyr::group_by(t, k), a = tidyr::replace_na(a, 0))
-  }
-  expect_same_as_dplyr(df, pipe_grouped)
-  expect_same_as_dplyr_lazy(df, pipe_grouped)
+  oracle_both(df, pipe)
+  oracle_both(df, function(t) dplyr::mutate(t, dplyr::across(c(a, b), ~ tidyr::replace_na(.x, -1))))
+  oracle_both(df, function(t) dplyr::mutate(dplyr::group_by(t, k), a = tidyr::replace_na(a, 0)))
 })
 
 test_that("tidyr's other generics on a tbl_gpu (superseded, legacy, lazyeval) raise the same error", {
@@ -211,7 +199,6 @@ test_that("tidyr's other generics on a tbl_gpu (superseded, legacy, lazyeval) ra
   for (call in legacy) {
     err <- expect_error(suppressWarnings(p305t_eval(call, gt)),
                         class = "cuplyr_error_unsupported_tidyr", label = deparse(call))
-    if (is.null(err)) next
     expect_match(conditionMessage(err), "collect()", fixed = TRUE)
   }
 })

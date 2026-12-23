@@ -1,4 +1,4 @@
-# #75: the fast quantile() paths (a literal probability matched by position,
+# The fast quantile() paths (a literal probability matched by position,
 # reframe()'s rewrite, the label written out) give what quantile() gives,
 # names and errors included, for every argument form they take.
 
@@ -16,20 +16,6 @@ p75a_same_names <- function(df, pipeline, col = "q") {
       expect_identical(names(got), names(want), info = info)
       expect_equal(unname(got), unname(want), info = info)
     }
-  }
-}
-
-# dplyr's error message, eager and lazy.
-p75a_same_error <- function(df, pipeline) {
-  msg <- function(f) tryCatch({
-    f()
-    NA_character_
-  }, error = conditionMessage)
-  want <- msg(function() pipeline(tibble::as_tibble(df)))
-  expect_false(is.na(want), info = deparse(body(pipeline)))
-  for (lazy in c(FALSE, TRUE)) {
-    expect_identical(msg(function() collect(pipeline(tbl_gpu(df, lazy = lazy)))), want,
-                     info = paste0("lazy = ", lazy, ": ", deparse(body(pipeline))))
   }
 }
 
@@ -61,10 +47,10 @@ test_that("summarise() quantile() with digits below 1 is dplyr's error", {
   skip_if_no_gpu()
   d <- p75a_df()
   for (digits in list(0, -1, 0.5, NA_real_, TRUE, "3")) {
-    p75a_same_error(d, function(t) summarise(group_by(t, y), b = quantile(x, 0.5, digits = !!digits)))
+    oracle_same_error(d, function(t) summarise(group_by(t, y), b = quantile(x, 0.5, digits = !!digits)))
   }
-  p75a_same_error(d, function(t) summarise(t, b = quantile(x, 0.5, digits = 0)))
-  p75a_same_error(d, function(t) summarise(group_by(t, y), b = quantile(x, probs = 0.5, names = TRUE, digits = 0)))
+  oracle_same_error(d, function(t) summarise(t, b = quantile(x, 0.5, digits = 0)))
+  oracle_same_error(d, function(t) summarise(group_by(t, y), b = quantile(x, probs = 0.5, names = TRUE, digits = 0)))
 })
 
 test_that("summarise() quantile() digits are not checked without names, as quantile() doesn't", {
@@ -135,7 +121,7 @@ test_that("summarise() quantile() arguments quantile() rejects are dplyr's error
     quantile(x, 0.5, digits = NA)
   )
   for (e in forms) {
-    p75a_same_error(d, function(t) summarise(group_by(t, y), q = !!e))
+    oracle_same_error(d, function(t) summarise(group_by(t, y), q = !!e))
   }
 })
 
@@ -149,9 +135,9 @@ test_that("summarise() quantile() arguments that read a column are evaluated by 
   p <- 0.5
   k <- 7
   ty <- 6
-  p75a_same_error(d, function(t) summarise(group_by(t, y), q = quantile(x, p)))
-  p75a_same_error(d, function(t) summarise(group_by(t, y), q = quantile(x, probs = p, type = 7)))
-  p75a_same_error(d, function(t) summarise(group_by(t, y), q = quantile(x, 0.5, names = p > 0)))
+  oracle_same_error(d, function(t) summarise(group_by(t, y), q = quantile(x, p)))
+  oracle_same_error(d, function(t) summarise(group_by(t, y), q = quantile(x, probs = p, type = 7)))
+  oracle_same_error(d, function(t) summarise(group_by(t, y), q = quantile(x, 0.5, names = p > 0)))
   p75a_same_names(d, function(t) summarise(group_by(t, y), q = quantile(x, mean(p))))
   # (1/3's label depends on digits, "33%" and "33.3%" by group, where 0.5's is "50%")
   p75a_same_names(d, function(t) summarise(group_by(t, y), q = quantile(x, 1 / 3, digits = min(k))))
@@ -166,19 +152,13 @@ test_that("summarise() quantile() arguments that read a column are evaluated by 
 test_that("summarise() quantile() digits past 50 warn as dplyr does", {
   skip_if_no_gpu()
   d <- p75a_df()
-  warns <- function(f) {
-    got <- character()
-    value <- withCallingHandlers(f(), warning = function(w) {
-      got <<- c(got, conditionMessage(w))
-      invokeRestart("muffleWarning")
-    })
-    list(names = names(value$q), warnings = got)
-  }
   # (summarise() is dplyr's generic, so the header names it as cuplyr's does)
-  want <- warns(function() summarise(dplyr::group_by(d, y), q = quantile(x, 1 / 3, digits = 60)))
+  pipeline <- function(t) summarise(group_by(t, y), q = quantile(x, 1 / 3, digits = 60))
+  want <- with_warnings(pipeline(d))
   expect_length(want$warnings, 1L)
   for (lazy in c(FALSE, TRUE)) {
-    got <- warns(function() collect(summarise(group_by(tbl_gpu(d, lazy = lazy), y), q = quantile(x, 1 / 3, digits = 60))))
-    expect_identical(got, want)
+    got <- with_warnings(collect(pipeline(tbl_gpu(d, lazy = lazy))))
+    expect_identical(got$warnings, want$warnings)
+    expect_identical(names(got$value$q), names(want$value$q))
   }
 })

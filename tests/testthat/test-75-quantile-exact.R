@@ -1,4 +1,4 @@
-# #75: a grouped quantile() is R's type 7 to the bit. The interpolation
+# A grouped quantile() is R's type 7 to the bit. The interpolation
 # (1 - h) * x[lo] + h * x[hi] is written out from cudf's LOWER and HIGHER
 # elements, each step its own operation, instead of cudf's LINEAR (a few ulps off).
 
