@@ -84,9 +84,9 @@ p176_main_fixture <- function(dir) {
   # LPT over 3 shards: b (30) -> 1, a (20) -> 2, c (10) -> 3, e (10) -> 3,
   # f (5) -> 2 (tie with 3, lowest index), d (1) -> 3.
   write_durations(file.path(dir, "durations.tsv"),
-                       c("test-a.R" = 20, "test-b.R" = 30, "test-c.R" = 10,
-                         "test-d.R" = 1, "test-e.R" = 10, "test-f.R" = 5,
-                         "test-ab-serial.R" = 50))
+                  c("test-a.R" = 20, "test-b.R" = 30, "test-c.R" = 10,
+                    "test-d.R" = 1, "test-e.R" = 10, "test-f.R" = 5,
+                    "test-ab-serial.R" = 50))
   dir
 }
 
@@ -111,7 +111,7 @@ p176_crash_fixture <- function(dir) {
   w("d", c(p176_header("d"), 'test_that("d one", { expect_true(TRUE) })'))
   writeLines(character(), file.path(dir, "serial.txt"))
   write_durations(file.path(dir, "durations.tsv"),
-                       c("test-a.R" = 10, "test-b.R" = 3, "test-c.R" = 4, "test-d.R" = 2))
+                  c("test-a.R" = 10, "test-b.R" = 3, "test-c.R" = 4, "test-d.R" = 2))
   dir
 }
 
@@ -480,7 +480,7 @@ test_that("#176: tools/test-file mode records durations in the same columns", {
   p176_main_fixture(file.path(base, "tests"))
   out <- file.path(base, "file.tsv")
   r <- run_test_runner(c("file", file.path(base, "tests", "test-a.R"), "--out", out),
-                env = c(P176_STATE = file.path(base, "state")))
+                       env = c(P176_STATE = file.path(base, "state")))
   expect_identical(r$status, 0L, info = paste(r$output, collapse = "\n"))
   expect_identical(p176_result_counts(r$output), c(pass = 3L, fail = 0L, error = 0L, skip = 0L))
   res <- read_result_tsv(out)

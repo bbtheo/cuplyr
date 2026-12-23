@@ -271,8 +271,8 @@ p251_artifacts <- function(runtime_id, minors = c("4.3", "4.4", "4.5", "4.6"), s
 p251_check_rows <- function(art, runtime_id = NULL, src = fake_sha256("a")) {
   out <- tempfile("p251-rows-", fileext = ".tsv")
   res <- run_binding_script("check-rows", c("--minors", "4.3 4.4 4.5 4.6", "--source-sha256", src,
-                                  if (!is.null(runtime_id)) c("--runtime-id", runtime_id),
-                                  "--artifacts", art, "--out", out))
+                                            if (!is.null(runtime_id)) c("--runtime-id", runtime_id),
+                                            "--artifacts", art, "--out", out))
   res$out <- out
   res
 }

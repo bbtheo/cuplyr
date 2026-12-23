@@ -72,14 +72,14 @@ test_that("join_by(a) (bare symbol, natural equi key) works for every join type"
   skip_if_no_gpu()
   right_df <- data.frame(a = num_y$b, w = num_y$w)
   for (join_fn in c(mutating_joins, filtering_joins)) {
-    expect_join_same(num_x, right_df, join_fn, by = dplyr::join_by(a), arrange_by = "a")
+    expect_join_same(num_x, right_df, join_fn, by = dplyr::join_by(a))
   }
 })
 
 test_that("join_by(a == b) (renamed equi key) works for every join type", {
   skip_if_no_gpu()
   for (join_fn in c(mutating_joins, filtering_joins)) {
-    expect_join_same(num_x, num_y, join_fn, by = dplyr::join_by(a == b), arrange_by = "a")
+    expect_join_same(num_x, num_y, join_fn, by = dplyr::join_by(a == b))
     # the same result as with the string form
     by_string <- join_fn(tbl_gpu(num_x), tbl_gpu(num_y), by = c(a = "b"))
     by_join_by <- join_fn(tbl_gpu(num_x), tbl_gpu(num_y), by = dplyr::join_by(a == b))
@@ -92,8 +92,7 @@ test_that("join_by(a == b, c == d) (multi-condition equi) works for every join t
   left_df <- data.frame(a = c(1, 2, 3, 4), c = c(1, 1, 2, 2), v = c(10, 20, 30, 40))
   right_df <- data.frame(b = c(1, 2, 3, 4), d = c(1, 2, 1, 2), w = c(100, 200, 300, 400))
   for (join_fn in c(mutating_joins, filtering_joins)) {
-    expect_join_same(left_df, right_df, join_fn, by = dplyr::join_by(a == b, c == d),
-                     arrange_by = c("a", "c"))
+    expect_join_same(left_df, right_df, join_fn, by = dplyr::join_by(a == b, c == d))
   }
 })
 
@@ -143,7 +142,7 @@ test_that("join_by(between(...)/within(...)/overlaps(...)) is native for every j
                          hi = c(5, 15, 25, 35), w = c("A", "B", "C", "D"))
   for (join_fn in c(mutating_joins, filtering_joins)) {
     expect_native_join_same(left_df, right_df, join_fn,
-                            by = dplyr::join_by(between(a, lo, hi)), arrange_by = "v")
+                            by = dplyr::join_by(between(a, lo, hi)))
   }
 
   # two range columns on the left against one range on the right

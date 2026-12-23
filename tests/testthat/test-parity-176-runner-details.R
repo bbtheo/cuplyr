@@ -99,9 +99,9 @@ test_that("#176: each serial file runs in a process of its own, and progress lin
   rd176_fixture(fix)
   out <- file.path(base, "r.tsv")
   r <- run_test_runner(c("suite", "--dir", fix, "--shards", "2",
-                   "--serial-list", file.path(fix, "serial.txt"),
-                   "--durations", file.path(base, "none.tsv"), "--out", out),
-                 env = c(P176_STATE = state))
+                         "--serial-list", file.path(fix, "serial.txt"),
+                         "--durations", file.path(base, "none.tsv"), "--out", out),
+                       env = c(P176_STATE = state))
   log <- paste(r$output, collapse = "\n")
   expect_identical(r$status, 0L, info = log)
   pid <- function(x) readLines(file.path(state, paste0("pid-", x)), warn = FALSE)
@@ -143,10 +143,10 @@ test_that("#176: --record-durations leaves out files a dead shard never finished
   write_durations(file.path(base, "durations.tsv"), c("test-a.R" = 10, "test-b.R" = 4, "test-c.R" = 3))
   rec <- file.path(base, "rec.tsv")
   r <- run_test_runner(c("suite", "--dir", fix, "--shards", "2",
-                   "--serial-list", file.path(base, "none.txt"),
-                   "--durations", file.path(base, "durations.tsv"),
-                   "--record-durations", rec, "--out", file.path(base, "r.tsv")),
-                 env = c(P176_STATE = state))
+                         "--serial-list", file.path(base, "none.txt"),
+                         "--durations", file.path(base, "durations.tsv"),
+                         "--record-durations", rec, "--out", file.path(base, "r.tsv")),
+                       env = c(P176_STATE = state))
   expect_identical(r$status, 1L, info = paste(r$output, collapse = "\n"))
   recorded <- runner_lib()$read_durations(rec)
   expect_identical(names(recorded), "test-a.R")
@@ -166,9 +166,9 @@ test_that("#176: a child past the time limit is killed and reported like a crash
   write_durations(file.path(base, "durations.tsv"), c("test-a.R" = 10, "test-b.R" = 4, "test-c.R" = 3))
   out <- file.path(base, "r.tsv")
   r <- run_test_runner(c("suite", "--dir", fix, "--shards", "2",
-                   "--serial-list", file.path(base, "none.txt"),
-                   "--durations", file.path(base, "durations.tsv"), "--out", out),
-                 env = c(CUPLYR_TEST_CHILD_TIMEOUT = "20"))
+                         "--serial-list", file.path(base, "none.txt"),
+                         "--durations", file.path(base, "durations.tsv"), "--out", out),
+                       env = c(CUPLYR_TEST_CHILD_TIMEOUT = "20"))
   log <- paste(r$output, collapse = "\n")
   # No bound on elapsed time: a child that was not killed would finish its
   # sleep and write test-b.R's rows, so the "stopped while running" row below
@@ -201,7 +201,7 @@ test_that("#176: the time limit per child is a positive whole number of seconds"
   }
   # a malformed limit stops a suite run before anything runs
   r <- run_test_runner(c("suite", "--shards", "2", rd176_empty_suite()),
-                 env = c(CUPLYR_TEST_CHILD_TIMEOUT = "1h"))
+                       env = c(CUPLYR_TEST_CHILD_TIMEOUT = "1h"))
   expect_false(identical(r$status, 0L))
   expect_true(any(grepl("CUPLYR_TEST_CHILD_TIMEOUT must be a positive whole number", r$output, fixed = TRUE)),
               info = paste(r$output, collapse = "\n"))
@@ -246,7 +246,7 @@ test_that("#176: a runner told not to build says so, and checks the library agai
   fix <- withr::local_tempdir("cuplyr176m-")
   writeLines('test_that("m", { expect_true(TRUE) })', file.path(fix, "test-m.R"))
   r <- run_test_runner(c("file", file.path(fix, "test-m.R")),
-                 env = c(CUPLYR_TEST_BUILT = cuplyr_source_root()))
+                       env = c(CUPLYR_TEST_BUILT = cuplyr_source_root()))
   log <- paste(r$output, collapse = "\n")
   expect_identical(r$status, 0L, info = log)
   expect_true(any(grepl("run-tests: not building; CUPLYR_TEST_BUILT names this worktree", r$output,
@@ -275,7 +275,7 @@ test_that("#176: a runner told not to build stops when the library is older than
   # (the copy is a development tree: a managed run's variable would send it down
   # the managed path, which is not what is being checked here)
   r <- run_test_runner(c("file", "test-m.R"), env = c(CUPLYR_TEST_BUILT = root, CUPLYR_TEST_MANAGED = NA),
-                 root = root)
+                       root = root)
   log <- paste(r$output, collapse = "\n")
   expect_false(identical(r$status, 0L), info = log)
   expect_true(any(grepl("inst/binding/src/x.cpp is newer than inst/binding/cuplyr.so: the library is stale", r$output,

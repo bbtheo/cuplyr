@@ -1,3 +1,5 @@
+# Help pages, and the behaviour they describe.
+#
 # 1. infer_schema() is soft-deprecated (lifecycle): it reads a table's internal
 #    query plan, and nothing a user writes produces its argument. It works, warns
 #    when called directly, and its help page is internal. cuplyr's own code doesn't

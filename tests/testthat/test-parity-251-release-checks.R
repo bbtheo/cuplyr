@@ -241,8 +241,9 @@ p251r_provenance <- function(rel, refuse = "", args = NULL) {
   args <- args %||% c("--repo", "o/r", "--tag", p251r_tag, "--commit", p251r_commit,
                       "--rows", rel$rows, rel$zips)
   res <- run_binding_script("check-provenance", args,
-                   env = c(paste0("PATH=", shQuote(gh), ":\"$PATH\""), paste0("FAKE_GH_LOG=", shQuote(log)),
-                           paste0("FAKE_GH_REFUSE=", shQuote(refuse))))
+                            env = c(paste0("PATH=", shQuote(gh), ":\"$PATH\""),
+                                    paste0("FAKE_GH_LOG=", shQuote(log)),
+                                    paste0("FAKE_GH_REFUSE=", shQuote(refuse))))
   res$gh <- readLines(log, warn = FALSE)
   res
 }
