@@ -16,18 +16,25 @@ f68_chain <- function() {
   list(src = src, filter = f, mutate = m, select = s, rename = r)
 }
 
-test_that("infer_schema_from() gives what node_schema() gives, node by node", {
+test_that("each node's schema follows from its input's, with and without the memo", {
   ch <- f68_chain()
-  for (nm in c("filter", "mutate", "select", "rename")) {
-    node <- ch[[nm]]
-    expect_identical(infer_schema_from(node, node_schema(node$input)), node_schema(node), info = nm)
-    expect_identical(infer_schema_memo(node), node_schema(node), info = nm)
+  num <- "FLOAT64"
+  want <- list(
+    filter = f68_schema,
+    mutate = list(names = c("a", "b", "c", "d", "e"), types = c(num, num, "INT32", "STRING", num)),
+    select = list(names = c("e", "c", "a"), types = c(num, "INT32", num)),
+    rename = list(names = c("e2", "c", "a"), types = c(num, "INT32", num)),
+    distinct = list(names = "c", types = "INT32"),
+    summarise = list(names = c("c", "t"), types = c("INT32", num))
+  )
+  ch$distinct <- ast_distinct(ch$mutate, "c", keep_all = FALSE)
+  ch$summarise <- ast_summarise(ch$mutate, list(make_aggregation("t", "a", "sum", num)),
+                                groups = "c", result_groups = character())
+  for (nm in names(want)) {
+    for (got in list(node_schema(ch[[nm]]), infer_schema_memo(ch[[nm]]))) {
+      expect_identical(lapply(got[c("names", "types")], unname), want[[nm]], info = nm)
+    }
   }
-  distinct <- ast_distinct(ch$mutate, c("c"), keep_all = FALSE)
-  expect_identical(infer_schema_from(distinct, node_schema(ch$mutate)), node_schema(distinct))
-  summ <- ast_summarise(ch$mutate, list(make_aggregation("t", "a", "sum", "FLOAT64")), groups = "c",
-                        result_groups = character())
-  expect_identical(infer_schema_from(summ, node_schema(ch$mutate)), node_schema(summ))
 })
 
 test_that("infer_push_schema() walks a verb's fresh node chain, not the pending plan", {
