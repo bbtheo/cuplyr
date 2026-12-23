@@ -1,5 +1,4 @@
-# F53 item 2 acceptance tests: an explicit NA factor level (addNA()) survives
-# upload, verbs and collect.
+# An explicit NA factor level (addNA()) survives upload, verbs and collect.
 #
 # dplyr: `addNA(factor(c("a", NA, "b")))` has levels a, b, NA and codes 1 3 2.
 # The NA-level element is NOT missing (`is.na()` is FALSE), `f == NA_character_`
@@ -13,10 +12,7 @@ f53_na_df <- function() {
   )
 }
 
-f53n_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
+f53n_both <- expect_same_both_modes
 
 test_that("addNA() levels and codes round-trip exactly", {
   skip_if_no_gpu()
@@ -27,8 +23,7 @@ test_that("addNA() levels and codes round-trip exactly", {
     expect_identical(as.integer(got$f), as.integer(d$f))
     expect_identical(got$f, d$f)
   }
-  # an NA level that is not last, an ordered factor, and a real NA next to it
-  # codes: "b", the NA level, a real missing value
+  # an NA level that is not last, next to a real NA; an ordered factor
   f2 <- structure(c(1L, 2L, NA, 3L), levels = c("b", NA, "a"), class = "factor")
   o <- addNA(factor(c("lo", "hi", NA, "lo"), levels = c("lo", "hi"), ordered = TRUE))
   d2 <- tibble::tibble(f2 = f2, o = o)

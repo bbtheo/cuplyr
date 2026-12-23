@@ -1,24 +1,14 @@
-# F53 items 3-5 acceptance tests.
-#
-# 3. An aggregate whose argument references no column (`sum(1L)`,
-#    `mean(c(2, 4))`, `max(th)` with `th` an R variable) is evaluated like
-#    dplyr: once per group, the same value in every group. Never "Column '1L'
-#    not found".
-# 4. A literal-only sub-expression (`k == ""` with `k` an R variable) is a
-#    scalar; it must be constant-folded before it reaches the GPU.
-# 5. `min_rank({{ v }})` with `v` unsupplied raises dplyr's error.
+# Column-free expressions: an aggregate whose argument references no column
+# (`sum(1L)`, `max(th)` with `th` an R variable) is evaluated once per group as
+# in dplyr, and a literal-only sub-expression (`k == ""` with `k` an R variable)
+# is folded in R before it reaches the GPU.
 
 f53c_df <- function() {
   tibble::tibble(g = c(1, 1, 2, 3, 3), x = c(1L, 2L, 3L, NA, 5L),
                  y = c(0.5, 1.5, -2, 4, NA), s = c("a", "", "b", "", "c"))
 }
 
-f53c_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
-# ---- item 3: constant aggregate arguments ----------------------------------------
+f53c_both <- expect_same_both_modes
 
 test_that("constant aggregate arguments, ungrouped, match dplyr", {
   skip_if_no_gpu()
@@ -68,7 +58,66 @@ test_that("a column name shadows an R variable inside a constant-looking aggrega
   f53c_both(d, function(t) summarise(t, m = sum(.env$x), n = sum(x, na.rm = TRUE)))
 })
 
-# ---- item 4: literal-only sub-expressions -----------------------------------------
+test_that("a column-free aggregate argument is evaluated once per group, like dplyr", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1L, 1L, 2L), x = c(1, 2, 3))
+  run <- function(tbl, grouped) {
+    i <- 0
+    bump <- function() {
+      i <<- i + 1
+      i
+    }
+    if (grouped) tbl <- dplyr::group_by(tbl, g)
+    out <- dplyr::summarise(tbl, m = max(bump()))
+    if (is_tbl_gpu(out)) out <- collect(out)
+    list(m = dplyr::ungroup(out)$m, calls = i)
+  }
+  for (grouped in c(FALSE, TRUE)) {
+    want <- run(df, grouped)
+    for (lazy in c(FALSE, TRUE)) {
+      got <- run(tbl_gpu(df, lazy = lazy), grouped)
+      expect_identical(got, want, info = paste("grouped =", grouped, "lazy =", lazy))
+    }
+  }
+})
+
+test_that("a column-free aggregate that warns warns like dplyr (once, same text)", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1L, 1L, 2L), x = c(1, 2, 3))
+  th <- numeric(0)
+  for (grouped in c(FALSE, TRUE)) {
+    prep <- function(t) if (grouped) dplyr::group_by(t, g) else t
+    want_warnings <- capture_warnings(want <- dplyr::summarise(prep(df), m = max(th)))
+    for (lazy in c(FALSE, TRUE)) {
+      got_warnings <- capture_warnings(
+        got <- collect(dplyr::summarise(prep(tbl_gpu(df, lazy = lazy)), m = max(th)))
+      )
+      expect_equal(dplyr::ungroup(got), dplyr::ungroup(want))
+      # same number of warnings (dplyr raises one per group that warns, each
+      # wrapped once); the header names the verb call, which may be spelled
+      # differently through the CPU route, so only the cause is compared
+      info <- paste("grouped =", grouped, "lazy =", lazy)
+      expect_length(got_warnings, length(want_warnings))
+      expect_true(all(grepl("no non-missing arguments to max", got_warnings)), info = info)
+      expect_true(all(grepl("In argument: `m = max(th)`", got_warnings, fixed = TRUE)),
+                  info = info)
+    }
+  }
+})
+
+test_that("summarise()/mutate() of sum(m[, 1]) with m an R matrix match dplyr", {
+  skip_if_no_gpu()
+  m <- matrix(c(1, 2, 3, 4), nrow = 2)
+  df <- tibble::tibble(g = c(1L, 1L, 2L), x = c(3, 1, 2))
+  pipes <- list(
+    function(t) dplyr::summarise(t, s = sum(m[, 1])),
+    function(t) dplyr::summarise(dplyr::group_by(t, g), s = sum(m[, 1])),
+    function(t) dplyr::mutate(t, y = sum(m[, 1]))
+  )
+  for (p in pipes) {
+    f53c_both(df, p)
+  }
+})
 
 test_that("a literal-only string comparison inside a column expression is folded", {
   skip_if_no_gpu()
@@ -79,6 +128,8 @@ test_that("a literal-only string comparison inside a column expression is folded
   f53c_both(d, function(t) filter(t, k == "" & x > 1))
   f53c_both(d, function(t) filter(t, k == "a" | s == ""))
   f53c_both(d, function(t) mutate(t, i = dplyr::if_else(k == "" & x > 1L, x, 0L)))
+  f53c_both(d, function(t) mutate(t, i = dplyr::if_else(x > 1L & k == "", x, 0L)))
+  f53c_both(d, function(t) mutate(t, i = dplyr::if_else(x > 1L, x, if (k == "") 0L else 9L)))
   f53c_both(d, function(t) mutate(t, w = dplyr::case_when(k != "" ~ 1L, x > 2L ~ 2L, .default = x)))
   f53c_both(d, function(t) mutate(t, z = (k < "b") & (s == k)))
   f53c_both(d, function(t) summarise(t, n = sum(k == ""), m = sum(x[k == ""], na.rm = TRUE)))
@@ -97,7 +148,37 @@ test_that("other literal-only sub-expressions fold with R's types", {
   f53c_both(d, function(t) mutate(t, na = (NA_character_ == k) | x > 2L))
 })
 
-# ---- item 5: min_rank({{ v }}) with v unsupplied -----------------------------------
+test_that("folded literals keep R's types and typed NAs", {
+  skip_if_no_gpu()
+  k <- "abc"
+  d <- f53c_df()
+  f53c_both(d, function(t) mutate(t, a = 5L %/% 2L, b = 5L / 2L, c = 5L %% 2L,
+                                  d = -3L, e = !TRUE, f = NA_character_ == k))
+  f53c_both(d, function(t) mutate(t, a = x + (2L * 3L), b = y + (NA_real_ + 1)))
+  f53c_both(d, function(t) filter(t, k == "abc", x > 1L))
+  f53c_both(d, function(t) filter(t, k == "zzz" | x > 3L))
+})
+
+test_that("an integer overflow in a folded literal call is left to R's own warning", {
+  skip_if_no_gpu()
+  d <- f53c_df()
+  big <- .Machine$integer.max
+  expect_equal(
+    suppressWarnings(collect(mutate(tbl_gpu(d), o = big + 1L)))$o,
+    suppressWarnings(mutate(d, o = big + 1L)$o)
+  )
+})
+
+test_that("a literal-only sub-expression that is NaN stays NaN", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = c(1L, 2L, 3L))
+  want <- dplyr::mutate(df, a = x + 0/0)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- collect(dplyr::mutate(tbl_gpu(df, lazy = lazy), a = x + 0/0))
+    expect_identical(is.nan(got$a), is.nan(want$a))
+    expect_identical(is.na(got$a), is.na(want$a))
+  }
+})
 
 test_that("an unsupplied {{ v }} inside a rank function raises dplyr's error", {
   skip_if_no_gpu()

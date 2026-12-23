@@ -1,4 +1,4 @@
-# F53 item 1 acceptance tests: strings reach the GPU as UTF-8.
+# Strings reach the GPU as UTF-8.
 #
 # Base R and vctrs compare strings after translating them to UTF-8, so a
 # latin1-marked "café" equals the UTF-8 one in every dplyr verb. cuplyr must
@@ -25,12 +25,7 @@ f53_expect_utf8_equal <- function(got, want) {
   expect_true(all(Encoding(got[non_ascii]) == "UTF-8"))
 }
 
-f53_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
-# ---- upload / collect round trip ---------------------------------------------
+f53_both <- expect_same_both_modes
 
 test_that("a latin1 character column round-trips as UTF-8 with the same values", {
   skip_if_no_gpu()
@@ -78,8 +73,6 @@ test_that("factor levels in latin1 are uploaded as UTF-8", {
   f53_both(d, function(t) mutate(t, s = as.character(f), up = toupper(as.character(f))))
   f53_both(d, function(t) count(t, f))
 })
-
-# ---- literals and R values in expressions ---------------------------------------
 
 test_that("a UTF-8 column matches a latin1 literal / R value (filter, mutate, %in%)", {
   skip_if_no_gpu()
@@ -133,8 +126,6 @@ test_that("latin1 values produced by expressions come back as UTF-8", {
   }
 })
 
-# ---- joins, set operations, binds ---------------------------------------------------
-
 test_that("joins match latin1 and UTF-8 keys like dplyr", {
   skip_if_no_gpu()
   x <- tibble::tibble(s = c(f53_u, "x", f53_u2), a = 1:3)
@@ -175,8 +166,6 @@ test_that("set operations and bind_rows treat latin1 and UTF-8 as equal", {
   }
 })
 
-# ---- invalid bytes and the "bytes" encoding -----------------------------------------
-
 test_that("invalid UTF-8 bytes in an unknown/UTF-8 string pass through like dplyr", {
   skip_if_no_gpu()
   skip_if_not(isTRUE(l10n_info()[["UTF-8"]]), "needs a UTF-8 session")
@@ -202,8 +191,6 @@ test_that("strings in the 'bytes' encoding are refused with a clear error", {
   expect_error(collect(filter(g, s == by)), regexp = "bytes")
   expect_error(collect(mutate(g, t = paste0(s, by))), regexp = "bytes")
 })
-
-# ---- a latin1 (non-UTF-8) session ---------------------------------------------------
 
 test_that("native strings in a latin1 session are converted to UTF-8", {
   skip_if_no_gpu()

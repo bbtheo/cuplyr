@@ -1,25 +1,20 @@
-# Help-page follow-ups (#172).
-#
-# 1. infer_schema() was exported in 0.2.0, but it reads a table's internal
-#    query plan and nothing a user writes produces its argument. It is
-#    soft-deprecated (lifecycle): it still works, warns when called directly,
-#    and its help page is internal. cuplyr's own code doesn't call it, so the
-#    verbs never raise its deprecation warning.
+# 1. infer_schema() is soft-deprecated (lifecycle): it reads a table's internal
+#    query plan, and nothing a user writes produces its argument. It works, warns
+#    when called directly, and its help page is internal. cuplyr's own code doesn't
+#    call it, so the verbs never raise its deprecation warning.
 # 2. ?explain links show_query() to the tbl_gpu method's page, which says what
 #    the plan printout looks like, not to the re-exports page.
-# 3. mean()/median() of a Date or POSIXct column: the help pages say what
-#    type comes back and how it is rounded, and these tests pin that
-#    behaviour (verified on the GPU with tools/r):
+# 3. mean()/median() of a Date or POSIXct column: the help pages say what type
+#    comes back and how it is rounded, and these tests pin that:
 #      - POSIXct -> POSIXct in the column's time zone, on the microseconds
 #        since 1970, rounded to a whole microsecond half away from zero
 #        (1.5 us -> 2, 2.5 us -> 3, -1.5 us -> -2). dplyr keeps an unrounded
 #        double of seconds. The aggregate is a double before that rounding,
 #        so it is exact only where a double holds it: the median for dates
 #        between 1827 and 2112, the mean not even then (a present-day
-#        microsecond count is held to a quarter microsecond, so about one
-#        5-row mean in five is a microsecond off, more over a million rows).
-#        The behaviour tests use two-row groups at magnitudes where every
-#        step is exact; the page text checks pin the caveats.
+#        microsecond count is held to a quarter microsecond).
+#        The tests use two-row groups at magnitudes where every step is exact;
+#        the page text checks pin the caveats.
 #      - Date -> Date, floored to a whole day (1.5 -> 1, -1.5 -> -2), with a
 #        `cuplyr_warning_fractional_date` warning. dplyr keeps the fraction.
 #
@@ -221,13 +216,9 @@ test_that("the help pages say what type mean()/median() of a Date or POSIXct giv
     expect_match(rd, "half away from zero", ignore.case = TRUE, info = page)
     expect_match(rd, "time zone", ignore.case = TRUE, info = page)
     expect_match(rd, "floored", ignore.case = TRUE, info = page)
-    # The mean/median is a double on the microsecond count before it is
-    # rounded, so the page says the result can be off (a two-row median in
-    # 2128, 15625 us apart, ties to even; a 5-row mean in 2023 of offsets
-    # 0, 0, 0, 0, 2 us is +1 us; a mean of 1e7 copies of one current
-    # timestamp is off by 10-20 us).
+    # the result can be off (a double holds the microsecond count before it is
+    # rounded), a mean() even over a handful of rows
     expect_match(rd, "double precision", ignore.case = TRUE, info = page)
-    # ... and that a mean() can be off over a handful of rows, not only big ones
     expect_match(rd, "a few rows", ignore.case = TRUE, info = page)
   }
 })

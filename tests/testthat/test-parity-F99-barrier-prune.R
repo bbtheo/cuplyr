@@ -1,4 +1,4 @@
-# F99: column pruning across optimizer barriers.
+# Column pruning across optimizer barriers.
 #
 # Each barrier type gets a lazy pipeline on a wide table, with two contracts:
 # the optimized plan drops the unused columns below the barrier (read from the
@@ -53,14 +53,7 @@ f99_expect_pruned <- function(reach) {
   expect_length(intersect(reach, f99_wide_cols), 0L)
 }
 
-f99_expect_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
-# ---------------------------------------------------------------------------
-# Plan shape, one barrier type at a time
-# ---------------------------------------------------------------------------
+f99_expect_both <- expect_same_both_modes
 
 test_that("summarise: only its groups and aggregation inputs reach the filter", {
   skip_if_no_gpu()
@@ -178,8 +171,8 @@ test_that("the filter is not pushed back below the pruning select", {
 test_that("a filter above a barrier keeps its predicate column when no column is spare", {
   skip_if_no_gpu()
   df <- tibble::tibble(a = c(3, 1, 2), b = c(1, -1, 2))
-  # (a filter above the arrange, as before #15: since #15 it crosses the
-  # arrange, reads b below it, and the sort carries `a` alone)
+  # (with the pushdown on, the filter crosses the arrange, reads b below it, and
+  # the sort carries `a` alone)
   old <- barrier_filter_pushdown(FALSE)
   plan <- tryCatch(f99_plan(tbl_gpu(df, lazy = TRUE) |> arrange(a) |> filter(b > 0) |> select(a)),
                    finally = barrier_filter_pushdown(old))
@@ -209,8 +202,8 @@ test_that("narrow plans: stacked barriers, two filters, a reordering select", {
   f99_expect_both(df, function(t) t |> arrange(a) |> mutate(d = b * 2) |> filter(d > 0) |> select(a))
 })
 
-# F99 removes columns only: an expression below a barrier that nothing reads is
-# still computed, as it is on dev, because it can warn.
+# An expression below a barrier that nothing reads is still computed, because it
+# can warn.
 test_that("a mutate below a barrier keeps its dead expressions and their warnings", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = c(NA_real_, 1), y = c(NA_real_, 2), z = c(2, 1), i = c(.Machine$integer.max, 1L))
@@ -241,14 +234,9 @@ test_that("a rename under a join whose old names nothing reads", {
   df <- tibble::tibble(k = 1:3, a = c(1.5, 2.5, 3.5), c = c(2, 3, 4), z = 7)
   y <- tibble::tibble(k = 1:3, v = 4:6)
   f99_expect_both(df, function(t) {
-    other <- if (inherits(t, "tbl_gpu")) tbl_gpu(y, lazy = identical(t$exec_mode, "lazy")) else y
-    t |> rename(b = a, d = c) |> left_join(other, by = "k") |> select(k, v)
+    t |> rename(b = a, d = c) |> left_join(like_table(t, y), by = "k") |> select(k, v)
   })
 })
-
-# ---------------------------------------------------------------------------
-# Results: every barrier equals dplyr, eager and lazy
-# ---------------------------------------------------------------------------
 
 test_that("barrier pipelines on a wide table equal dplyr", {
   skip_if_no_gpu()
@@ -296,16 +284,13 @@ test_that("a join below a barrier equals dplyr, suffixes included", {
   skip_if_no_gpu()
   df <- f99_df()
   y <- tibble::tibble(g = 1:4, v = c(2.5, 3.5, 4.5, 5.5), x1 = c(9, 8, 7, 6), unused_y = letters[1:4])
-  pipeline <- function(t) {
-    other <- if (inherits(t, "tbl_gpu")) tbl_gpu(y, lazy = identical(t$exec_mode, "lazy")) else y
-    t |> left_join(other, by = "g") |> summarise(m = mean(x2 + v, na.rm = TRUE), s = sum(x1.y))
-  }
-  f99_expect_both(df, pipeline)
-  pipeline2 <- function(t) {
-    other <- if (inherits(t, "tbl_gpu")) tbl_gpu(y, lazy = identical(t$exec_mode, "lazy")) else y
-    t |> left_join(other, by = "g") |> arrange(v, x1.x) |> select(x1.x, g)
-  }
-  f99_expect_both(df, pipeline2)
+  f99_expect_both(df, function(t) {
+    t |> left_join(like_table(t, y), by = "g") |>
+      summarise(m = mean(x2 + v, na.rm = TRUE), s = sum(x1.y))
+  })
+  f99_expect_both(df, function(t) {
+    t |> left_join(like_table(t, y), by = "g") |> arrange(v, x1.x) |> select(x1.x, g)
+  })
 })
 
 test_that("group_by, factor, Date, POSIXct and logical columns come through typed", {
@@ -350,10 +335,6 @@ test_that("a column read by a dropped name is still dplyr's error", {
     expect_error(t |> rename(aa = x2) |> summarise(m = mean(x2)) |> collect())
   }
 })
-
-# ---------------------------------------------------------------------------
-# Negative cases: these must keep their columns
-# ---------------------------------------------------------------------------
 
 test_that("distinct(.keep_all = TRUE) keeps every column", {
   skip_if_no_gpu()
@@ -408,7 +389,7 @@ test_that("a CPU-fallback step in the middle reads whole-table columns", {
 test_that("a plan-break in the middle keeps the columns later steps read", {
   skip_if_no_gpu()
   df <- f99_df()
-  # (an integer sum() is computed at the verb on a lazy table, F80)
+  # (an integer sum() is computed at the verb on a lazy table)
   f99_expect_both(df, function(t) t |> filter(x1 > 0) |> group_by(g) |>
                     mutate(s = sum(i)) |> ungroup() |> select(w1, s, x3) |> arrange(w1))
   f99_expect_both(df, function(t) t |> filter(x1 > 0) |> summarise(s = sum(i), m = mean(x3)))
@@ -453,10 +434,6 @@ test_that("duplicated column names disable pruning instead of breaking", {
   expect_identical(res2$b, c(2.5, 1.5))
 })
 
-# ---------------------------------------------------------------------------
-# What must not change: no-barrier plans, eager mode
-# ---------------------------------------------------------------------------
-
 test_that("a plan with no barrier is unchanged and needs no required-set walk", {
   skip_if_no_gpu()
   df <- f99_df()
@@ -477,10 +454,6 @@ test_that("the eager path does not go through the optimizer", {
   expect_null(unclass(eager)$lazy_ops)
   expect_equal(collect(eager)$m, df |> filter(x1 > 0) |> summarise(m = mean(x2, na.rm = TRUE)) |> dplyr::pull(m))
 })
-
-# ---------------------------------------------------------------------------
-# 1e6 rows x 50 columns: the plan, and the time against hand-written pruning
-# ---------------------------------------------------------------------------
 
 test_that("a wide filter |> summarise costs about what the hand-pruned plan does", {
   skip_if_no_gpu()

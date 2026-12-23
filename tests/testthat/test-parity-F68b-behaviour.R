@@ -1,14 +1,8 @@
-# F68b acceptance tests: the cheaper verb front ends behave exactly as before.
-#
-# F68b removes R work from the verbs that eager and lazy share (selection
-# resolution, IR walks, dots screening, summarise screening, schema/metadata
-# bookkeeping). These tests pin the shapes those shortcuts touch against
-# dplyr on plain tibbles, eagerly and lazily: plain and renamed selections,
-# env-shadowed symbols, missing columns, namespaced aggregates, factor/POSIXct/
-# Date metadata, frame attributes, groups, and errors raised at the verb.
-# They also pin that nothing is cached across calls: a changed environment
-# value, a different quosure environment, the session collation and options
-# are read on every call.
+# The fast paths of the verb front ends (selection resolution, IR walks, dots and
+# summarise screening, schema and metadata bookkeeping) give what dplyr gives on
+# plain tibbles, eagerly and lazily, and cache nothing across calls: a changed
+# environment value, a different quosure environment, the session collation and
+# options are read on every call.
 
 f68b_tbl <- function() {
   tibble::tibble(
@@ -25,10 +19,7 @@ f68b_tbl <- function() {
   )
 }
 
-f68b_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
+f68b_both <- expect_same_both_modes
 
 # The condition `expr` signals (or NULL), for class/message comparisons.
 f68b_cnd <- function(expr, type = "error") {

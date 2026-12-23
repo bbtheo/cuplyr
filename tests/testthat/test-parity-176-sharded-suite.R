@@ -1,4 +1,4 @@
-# #176: the suite records how long each file takes and runs in parallel shards.
+# The suite records how long each file takes and runs in parallel shards.
 #
 # tools/run-tests.R is driven here on small fixture test directories (written
 # to a temp dir), so the runner's contract is checked without running the real
@@ -13,60 +13,16 @@
 # settings). No run may rebuild the package library: the suite's other shards
 # load it while these run.
 
-p176_root <- function() {
-  normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
-}
-
-p176_skip <- function() {
-  skip_if_no_gpu()
-  root <- p176_root()
-  skip_if_not(
-    file.exists(file.path(root, "tools", "run-tests.R")) &&
-      file.exists(file.path(root, "DESCRIPTION")) &&
-      dir.exists(file.path(root, "inst", "binding", "src")),
-    "source tree not available in this test context"
-  )
-}
-
-p176_lib <- function() {
-  path <- file.path(p176_root(), "tools", "run-tests-lib.R")
-  if (!file.exists(path)) stop("tools/run-tests-lib.R does not exist", call. = FALSE)
-  e <- new.env(parent = globalenv())
-  sys.source(path, envir = e)
-  e
-}
-
-# Run `Rscript tools/run-tests.R <args>` from the worktree root.
-p176_run <- function(args, env = character()) {
-  root <- p176_root()
-  # A runner without the sharding library would ignore --dir and run the real
-  # suite; fail fast instead.
-  p176_lib()
-  gpu_free_for_child()
-  rscript <- file.path(R.home("bin"), "Rscript")
-  vars <- c(CUPLYR_MEMORY_POOL = "0")
-  vars[names(env)] <- env
-  out <- withr::with_dir(root, withr::with_envvar(
-    vars,
-    suppressWarnings(system2(rscript, c("tools/run-tests.R", args),
-                             stdout = TRUE, stderr = TRUE))
-  ))
-  list(status = as.integer(attr(out, "status") %||% 0L), output = as.character(out))
-}
-
 # The built library's size, mtime and md5, to show no run rebuilt it.
 p176_so_state <- function() {
-  so <- file.path(p176_root(), "inst", "binding", paste0("cuplyr", .Platform$dynlib.ext))
+  root <- cuplyr_source_root()
+  if (is.null(root)) return(NULL)
+  so <- file.path(root, "inst", "binding", paste0("cuplyr", .Platform$dynlib.ext))
   if (!file.exists(so)) return(NULL)
   info <- file.info(so)
   list(size = info$size, mtime = info$mtime, md5 = unname(tools::md5sum(so)))
 }
 p176_so_before <- p176_so_state()
-
-p176_read_tsv <- function(path) {
-  utils::read.delim(path, sep = "\t", quote = "", stringsAsFactors = FALSE,
-                    colClasses = "character", na.strings = character())
-}
 
 p176_result_line <- function(output) {
   grep("^RESULT: [0-9]+ pass, [0-9]+ fail, [0-9]+ error, [0-9]+ skip$", output, value = TRUE)
@@ -78,13 +34,6 @@ p176_result_counts <- function(output) {
   n <- as.integer(regmatches(line, gregexpr("[0-9]+", line))[[1]])
   stats::setNames(n, c("pass", "fail", "error", "skip"))
 }
-
-p176_write_durations <- function(path, secs) {
-  utils::write.table(data.frame(file = names(secs), seconds = unname(secs)), path,
-                     sep = "\t", quote = FALSE, row.names = FALSE)
-}
-
-# --- fixtures ----------------------------------------------------------------
 
 # Every fixture file appends its name to $P176_STATE/order when it is sourced,
 # and a pid-<x> file with its process id; parallel files leave a done-<x>
@@ -134,7 +83,7 @@ p176_main_fixture <- function(dir) {
              file.path(dir, "serial.txt"))
   # LPT over 3 shards: b (30) -> 1, a (20) -> 2, c (10) -> 3, e (10) -> 3,
   # f (5) -> 2 (tie with 3, lowest index), d (1) -> 3.
-  p176_write_durations(file.path(dir, "durations.tsv"),
+  write_durations(file.path(dir, "durations.tsv"),
                        c("test-a.R" = 20, "test-b.R" = 30, "test-c.R" = 10,
                          "test-d.R" = 1, "test-e.R" = 10, "test-f.R" = 5,
                          "test-ab-serial.R" = 50))
@@ -161,31 +110,30 @@ p176_crash_fixture <- function(dir) {
            'test_that("c after death", { expect_true(TRUE) })'))
   w("d", c(p176_header("d"), 'test_that("d one", { expect_true(TRUE) })'))
   writeLines(character(), file.path(dir, "serial.txt"))
-  p176_write_durations(file.path(dir, "durations.tsv"),
+  write_durations(file.path(dir, "durations.tsv"),
                        c("test-a.R" = 10, "test-b.R" = 3, "test-c.R" = 4, "test-d.R" = 2))
   dir
 }
 
-# One run of the main fixture per mode, shared by the tests below.
+# One suite run per key, shared by the tests below. `fixture` writes the test
+# files (and serial.txt, durations.tsv) into the directory it is given.
 p176_cache <- new.env(parent = emptyenv())
 
-p176_main_run <- function(shards) {
-  key <- paste0("main-", shards)
+p176_suite_run <- function(key, fixture, shards, env = character()) {
   if (!is.null(p176_cache[[key]])) return(p176_cache[[key]])
   base <- tempfile("cuplyr176-")
-  dir.create(base)
   fix <- file.path(base, "tests")
   state <- file.path(base, "state")
-  dir.create(fix)
+  dir.create(fix, recursive = TRUE)
   dir.create(state)
-  p176_main_fixture(fix)
+  fixture(fix)
   out <- file.path(base, "results.tsv")
   rec <- file.path(base, "recorded.tsv")
-  r <- p176_run(c("suite", "--dir", fix, "--shards", shards,
-                  "--serial-list", file.path(fix, "serial.txt"),
-                  "--durations", file.path(fix, "durations.tsv"),
-                  "--record-durations", rec, "--out", out),
-                env = c(P176_STATE = state))
+  r <- run_test_runner(c("suite", "--dir", fix, "--shards", shards,
+                         "--serial-list", file.path(fix, "serial.txt"),
+                         "--durations", file.path(fix, "durations.tsv"),
+                         "--record-durations", rec, "--out", out),
+                       env = c(P176_STATE = state, env))
   r$out <- out
   r$rec <- rec
   r$state <- state
@@ -193,25 +141,12 @@ p176_main_run <- function(shards) {
   r
 }
 
+p176_main_run <- function(shards) {
+  p176_suite_run(paste0("main-", shards), p176_main_fixture, shards)
+}
+
 p176_crash_run <- function(death) {
-  key <- paste0("crash-", death)
-  if (!is.null(p176_cache[[key]])) return(p176_cache[[key]])
-  base <- tempfile("cuplyr176c-")
-  dir.create(base)
-  fix <- file.path(base, "tests")
-  state <- file.path(base, "state")
-  dir.create(fix)
-  dir.create(state)
-  p176_crash_fixture(fix)
-  out <- file.path(base, "results.tsv")
-  r <- p176_run(c("suite", "--dir", fix, "--shards", "2",
-                  "--serial-list", file.path(fix, "serial.txt"),
-                  "--durations", file.path(fix, "durations.tsv"), "--out", out),
-                env = c(P176_STATE = state, P176_DEATH = death))
-  r$out <- out
-  r$state <- state
-  p176_cache[[key]] <- r
-  r
+  p176_suite_run(paste0("crash-", death), p176_crash_fixture, 2L, env = c(P176_DEATH = death))
 }
 
 p176_pid <- function(state, x) {
@@ -220,11 +155,9 @@ p176_pid <- function(state, x) {
   readLines(f, warn = FALSE)[[1]]
 }
 
-# --- planning (tools/run-tests-lib.R) ------------------------------------------
-
 test_that("#176: suite_plan() assigns files longest first to the least loaded shard", {
-  p176_skip()
-  lib <- p176_lib()
+  skip_if_no_runner()
+  lib <- runner_lib()
   files <- c("test-a.R", "test-b.R", "test-c.R", "test-d.R", "test-e.R", "test-f.R",
              "test-ab-serial.R")
   durations <- c("test-a.R" = 20, "test-b.R" = 30, "test-c.R" = 10, "test-d.R" = 1,
@@ -245,8 +178,8 @@ test_that("#176: suite_plan() assigns files longest first to the least loaded sh
 })
 
 test_that("#176: suite_plan() is deterministic and covers every file exactly once", {
-  p176_skip()
-  lib <- p176_lib()
+  skip_if_no_runner()
+  lib <- runner_lib()
   files <- sprintf("test-%02d.R", 1:23)
   # ties on purpose, and some files without a recorded duration
   durations <- stats::setNames(rep(c(5, 5, 2, 9), length.out = 15), files[1:15])
@@ -266,8 +199,8 @@ test_that("#176: suite_plan() is deterministic and covers every file exactly onc
 })
 
 test_that("#176: suite_plan() never makes empty shards", {
-  p176_skip()
-  lib <- p176_lib()
+  skip_if_no_runner()
+  lib <- runner_lib()
   plan <- lib$suite_plan(c("test-x.R", "test-y.R", "test-z.R"), numeric(),
                          serial = "test-z.R", shards = 6L)
   expect_length(plan$shards, 2L)
@@ -280,22 +213,22 @@ test_that("#176: suite_plan() never makes empty shards", {
 })
 
 test_that("#176: the serial list and durations files are read with comments and blanks ignored", {
-  p176_skip()
-  lib <- p176_lib()
+  skip_if_no_runner()
+  lib <- runner_lib()
   f <- withr::local_tempfile(fileext = ".txt")
   writeLines(c("# memory and timing files", "", "  test-x.R  ", "test-y.R # why", "#test-z.R"), f)
   expect_identical(lib$read_serial_list(f), c("test-x.R", "test-y.R"))
   expect_identical(lib$read_serial_list(tempfile()), character())
 
   d <- withr::local_tempfile(fileext = ".tsv")
-  p176_write_durations(d, c("test-x.R" = 1.5, "test-y.R" = 20))
+  write_durations(d, c("test-x.R" = 1.5, "test-y.R" = 20))
   expect_equal(lib$read_durations(d), c("test-x.R" = 1.5, "test-y.R" = 20))
   expect_identical(lib$read_durations(tempfile()), stats::setNames(numeric(), character()))
 })
 
 test_that("#176: default_shards() reads CUPLYR_TEST_SHARDS and stays within a third of the cores", {
-  p176_skip()
-  lib <- p176_lib()
+  skip_if_no_runner()
+  lib <- runner_lib()
   cap <- max(1L, parallel::detectCores() %/% 3L)
   n <- withr::with_envvar(c(CUPLYR_TEST_SHARDS = NA), lib$default_shards())
   expect_true(is.integer(n) && length(n) == 1L)
@@ -309,9 +242,9 @@ test_that("#176: default_shards() reads CUPLYR_TEST_SHARDS and stays within a th
 })
 
 test_that("#176: the real suite's serial list exists and covers the memory files", {
-  p176_skip()
-  lib <- p176_lib()
-  root <- p176_root()
+  skip_if_no_runner()
+  lib <- runner_lib()
+  root <- cuplyr_source_root()
   serial <- lib$read_serial_list(file.path(root, "tools", "test-serial.txt"))
   tests <- list.files(file.path(root, "tests", "testthat"), pattern = "^test-.*\\.R$")
   expect_true(length(serial) > 0L)
@@ -330,10 +263,8 @@ test_that("#176: the real suite's serial list exists and covers the memory files
                                         shards = lib$default_shards()))
 })
 
-# --- a sharded run of the main fixture -----------------------------------------
-
 test_that("#176: a sharded run keeps the results format, the RESULT line and the exit status", {
-  p176_skip()
+  skip_if_no_runner()
   r <- p176_main_run(3L)
   expect_identical(r$status, 1L, info = paste(r$output, collapse = "\n"))
   expect_identical(p176_result_counts(r$output), c(pass = 12L, fail = 1L, error = 1L, skip = 1L),
@@ -342,25 +273,25 @@ test_that("#176: a sharded run keeps the results format, the RESULT line and the
   expect_true(any(grepl("[fail] test-c.R :: c fails", r$output, fixed = TRUE)))
   expect_true(any(grepl("[error] test-c.R :: c errors", r$output, fixed = TRUE)))
 
-  res <- p176_read_tsv(r$out)
+  res <- read_result_tsv(r$out)
   expect_identical(names(res)[1:3], c("file", "test", "status"))
   expect_true(all(c("seconds", "file_seconds", "shard") %in% names(res)))
   expect_identical(sort(unique(res$file), method = "radix"), setdiff(p176_main_files, "test-d.R"))
 })
 
 test_that("#176: merged sharded results equal a one-process run, row for row", {
-  p176_skip()
+  skip_if_no_runner()
   serial <- p176_main_run(1L)
   sharded <- p176_main_run(3L)
-  a <- p176_read_tsv(serial$out)[, c("file", "test", "status")]
-  b <- p176_read_tsv(sharded$out)[, c("file", "test", "status")]
+  a <- read_result_tsv(serial$out)[, c("file", "test", "status")]
+  b <- read_result_tsv(sharded$out)[, c("file", "test", "status")]
   expect_identical(b, a)
   expect_identical(p176_result_line(sharded$output), p176_result_line(serial$output))
   expect_identical(sharded$status, serial$status)
 })
 
 test_that("#176: --shards 1 runs every file in one process, in name order", {
-  p176_skip()
+  skip_if_no_runner()
   r <- p176_main_run(1L)
   order <- readLines(file.path(r$state, "order"))
   expect_identical(order, sub("^test-(.*)\\.R$", "\\1", p176_main_files))
@@ -371,7 +302,7 @@ test_that("#176: --shards 1 runs every file in one process, in name order", {
 })
 
 test_that("#176: each shard runs the files its plan gives it, in separate processes", {
-  p176_skip()
+  skip_if_no_runner()
   r <- p176_main_run(3L)
   pid <- function(x) p176_pid(r$state, x)
   expect_false(anyNA(c(pid("a"), pid("b"), pid("c"), pid("e"), pid("f"))))
@@ -380,7 +311,7 @@ test_that("#176: each shard runs the files its plan gives it, in separate proces
   expect_identical(pid("c"), pid("d"))
   expect_length(unique(c(pid("a"), pid("b"), pid("c"))), 3L)
 
-  res <- p176_read_tsv(r$out)
+  res <- read_result_tsv(r$out)
   shard_of <- function(f) unique(res$shard[res$file == f])
   expect_length(shard_of("test-a.R"), 1L)
   expect_identical(shard_of("test-a.R"), shard_of("test-f.R"))
@@ -390,7 +321,7 @@ test_that("#176: each shard runs the files its plan gives it, in separate proces
 })
 
 test_that("#176: the serial phase starts only after every shard has finished", {
-  p176_skip()
+  skip_if_no_runner()
   r <- p176_main_run(3L)
   saw <- readLines(file.path(r$state, "serial-saw"))
   expect_setequal(saw, c("a", "b", "c", "d", "e", "f"))
@@ -399,9 +330,9 @@ test_that("#176: the serial phase starts only after every shard has finished", {
 })
 
 test_that("#176: a run records per-test and per-file durations and lists the slowest files", {
-  p176_skip()
+  skip_if_no_runner()
   r <- p176_main_run(3L)
-  res <- p176_read_tsv(r$out)
+  res <- read_result_tsv(r$out)
   secs <- suppressWarnings(as.numeric(res$seconds))
   fsecs <- suppressWarnings(as.numeric(res$file_seconds))
   expect_false(anyNA(secs))
@@ -424,8 +355,8 @@ test_that("#176: a run records per-test and per-file durations and lists the slo
 })
 
 test_that("#176: --record-durations writes every file run, including one without tests", {
-  p176_skip()
-  lib <- p176_lib()
+  skip_if_no_runner()
+  lib <- runner_lib()
   r <- p176_main_run(3L)
   rec <- lib$read_durations(r$rec)
   expect_setequal(names(rec), p176_main_files)
@@ -434,7 +365,7 @@ test_that("#176: --record-durations writes every file run, including one without
 })
 
 test_that("#176: a suite run reports peak GPU and host memory", {
-  p176_skip()
+  skip_if_no_runner()
   skip_if_not(nzchar(Sys.which("nvidia-smi")), "nvidia-smi not available")
   r <- p176_main_run(3L)
   peak <- grep("^PEAK:", r$output, value = TRUE)
@@ -442,8 +373,6 @@ test_that("#176: a suite run reports peak GPU and host memory", {
   expect_match(peak, "gpu", ignore.case = TRUE)
   expect_match(peak, "host", ignore.case = TRUE)
 })
-
-# --- a shard that dies -----------------------------------------------------------
 
 p176_expect_crash_reported <- function(r) {
   log <- paste(r$output, collapse = "\n")
@@ -454,7 +383,7 @@ p176_expect_crash_reported <- function(r) {
   expect_true(any(grepl("P176-MARKER-BEFORE-DEATH", r$output, fixed = TRUE)), info = log)
 
   expect_true(file.exists(r$out), info = log)
-  res <- p176_read_tsv(r$out)
+  res <- read_result_tsv(r$out)
   expect_true(all(c("test-a.R", "test-b.R", "test-c.R", "test-d.R") %in% res$file), info = log)
   expect_true(any(res$file == "test-c.R" & res$status == "error"), info = log)
   expect_true(all(res$status[res$file == "test-a.R"] == "pass"))
@@ -474,16 +403,14 @@ p176_expect_crash_reported <- function(r) {
 }
 
 test_that("#176: a shard killed mid-file fails the run and keeps its output", {
-  p176_skip()
+  skip_if_no_runner()
   p176_expect_crash_reported(p176_crash_run("kill"))
 })
 
 test_that("#176: a shard that exits 0 before finishing its files fails the run", {
-  p176_skip()
+  skip_if_no_runner()
   p176_expect_crash_reported(p176_crash_run("quit0"))
 })
-
-# --- the shards' memory settings and memory skips ---------------------------------
 
 # Parallel files p and q record their pool reservation and whether the pool
 # options are still set; q also skips for lack of GPU memory, which next to
@@ -508,28 +435,13 @@ p176_mem_fixture <- function(dir) {
 }
 
 p176_mem_run <- function() {
-  if (!is.null(p176_cache[["mem"]])) return(p176_cache[["mem"]])
-  base <- tempfile("cuplyr176m-")
-  dir.create(base)
-  fix <- file.path(base, "tests")
-  state <- file.path(base, "state")
-  dir.create(fix)
-  dir.create(state)
-  p176_mem_fixture(fix)
-  out <- file.path(base, "results.tsv")
-  r <- p176_run(c("suite", "--dir", fix, "--shards", "2",
-                  "--serial-list", file.path(fix, "serial.txt"),
-                  "--durations", file.path(fix, "none.tsv"), "--out", out),
-                env = c(P176_STATE = state, CUPLYR_MEMORY_POOL = NA, CUPLYR_MEMORY_RESOURCE = NA,
-                        CUPLYR_POOL_INITIAL = NA, CUPLYR_RELEASE_THRESHOLD = NA))
-  r$out <- out
-  r$state <- state
-  p176_cache[["mem"]] <- r
-  r
+  p176_suite_run("mem", p176_mem_fixture, 2L,
+                 env = c(CUPLYR_MEMORY_POOL = NA, CUPLYR_MEMORY_RESOURCE = NA,
+                         CUPLYR_POOL_INITIAL = NA, CUPLYR_RELEASE_THRESHOLD = NA))
 }
 
 test_that("#176: parallel shards load with no initial pool; the serial phase keeps the defaults", {
-  p176_skip()
+  skip_if_no_runner()
   r <- p176_mem_run()
   log <- paste(r$output, collapse = "\n")
   rd <- function(x) {
@@ -549,31 +461,29 @@ test_that("#176: parallel shards load with no initial pool; the serial phase kee
 })
 
 test_that("#176: a skip for lack of GPU memory in a parallel shard fails the run; alone it stays a skip", {
-  p176_skip()
+  skip_if_no_runner()
   r <- p176_mem_run()
   log <- paste(r$output, collapse = "\n")
   expect_identical(r$status, 1L, info = log)
-  res <- p176_read_tsv(r$out)
+  res <- read_result_tsv(r$out)
   expect_identical(res$status[res$file == "test-q.R" & res$test == "q low memory"], "error")
   expect_identical(res$status[res$file == "test-s.R" & res$test == "s low memory"], "skip")
   expect_true(all(res$status[res$test %in% c("p records its pool", "q records its pool",
                                              "s records its pool")] == "pass"), info = log)
 })
 
-# --- file mode -------------------------------------------------------------------
-
 test_that("#176: tools/test-file mode records durations in the same columns", {
-  p176_skip()
+  skip_if_no_runner()
   base <- withr::local_tempdir("cuplyr176f-")
   dir.create(file.path(base, "tests"))
   dir.create(file.path(base, "state"))
   p176_main_fixture(file.path(base, "tests"))
   out <- file.path(base, "file.tsv")
-  r <- p176_run(c("file", file.path(base, "tests", "test-a.R"), "--out", out),
+  r <- run_test_runner(c("file", file.path(base, "tests", "test-a.R"), "--out", out),
                 env = c(P176_STATE = file.path(base, "state")))
   expect_identical(r$status, 0L, info = paste(r$output, collapse = "\n"))
   expect_identical(p176_result_counts(r$output), c(pass = 3L, fail = 0L, error = 0L, skip = 0L))
-  res <- p176_read_tsv(out)
+  res <- read_result_tsv(out)
   expect_identical(names(res)[1:3], c("file", "test", "status"))
   expect_true(all(c("seconds", "file_seconds") %in% names(res)))
   expect_identical(res$test, c("a one", "a two", "a done"))
@@ -581,7 +491,7 @@ test_that("#176: tools/test-file mode records durations in the same columns", {
 
 # Last in the file: every run above has finished.
 test_that("#176: no run rebuilt the package library", {
-  p176_skip()
+  skip_if_no_runner()
   if (is.null(p176_so_before) && identical(cuplyr_backend_info()$binding_source, "managed")) {
     # tools/runtime-check: the tree has no build of its own, and no run above may
     # have made one (the managed runners never build)
