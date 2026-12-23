@@ -1,51 +1,22 @@
-# F59 acceptance tests: roll_median()'s CPU path is fast and still matches
-# the old R reference (R/roll.R's roll_apply_generic(x, n, stats::median,
-# na.rm), frozen below) exactly: identical(), including NA/NaN handling (F55:
-# a NaN input is missing), integer and logical input, Inf, and overflow of
-# the two middle values' midpoint.
-#
-# Two engines: the internal data.table-free O(n log w) roll_median_sorted(x, n,
-# na.rm), the default since F66, and data.table::frollmedian(), opt-in via
-# options(cuplyr.roll_median = "frollmedian").
-
-f59m_ref <- function(x, n, na.rm = FALSE) {
-  if (!is.numeric(n) || length(n) != 1 || is.na(n) || n != trunc(n) || n < 1) {
-    stop("`n` must be a single positive whole number.", call. = FALSE)
-  }
-  n <- as.integer(n)
-  nx <- length(x)
-  out <- rep(NA_real_, nx)
-  if (nx == 0 || n > nx) {
-    return(out)
-  }
-  x <- as.double(x)
-  for (i in seq.int(n, nx)) {
-    w <- x[(i - n + 1L):i]
-    if (na.rm) {
-      w <- w[!is.na(w)]
-      if (length(w) == 0) next
-    } else if (anyNA(w)) {
-      next
-    }
-    out[i] <- stats::median(w)
-  }
-  out
-}
+# roll_median(): both engines (roll_median_sorted(), the default, and
+# data.table::frollmedian(), opt-in with cuplyr.roll_median = "frollmedian") are
+# identical() to stats::median() over each window (roll_ref(),
+# helper-cleanup-t3.R), and fast on the CPU.
 
 # Random vectors over every special value, some integer, some logical.
 f59m_cases <- function() {
-  cases <- list()
-  for (seed in 1:60) {
+  cases <- lapply(1:60, function(seed) {
     set.seed(seed)
     len <- sample(c(0:5, 50, 400), 1)
     y <- sample(c(rnorm(5), NA, NaN, Inf, -Inf, 0, 2, 2), len, TRUE)
     if (seed %% 3 == 0) y <- suppressWarnings(as.integer(round(y * 3)))
     if (seed %% 7 == 0) y <- y > 0
-    cases[[length(cases) + 1L]] <- y
-  }
-  cases[[length(cases) + 1L]] <- c(1e308, 1.5e308, 1.7e308, -1.7e308, -1.6e308, 1e308)
-  cases[[length(cases) + 1L]] <- c(NA, NA, NA, 1, NaN, NaN, 2, 3)
-  cases
+    y
+  })
+  c(cases, list(
+    c(1e308, 1.5e308, 1.7e308, -1.7e308, -1.6e308, 1e308),
+    c(NA, NA, NA, 1, NaN, NaN, 2, 3)
+  ))
 }
 
 f59m_widths <- c(1:6, 9L, 10L, 60L)
@@ -55,7 +26,7 @@ f59m_expect_engine <- function(engine, label) {
     for (w in f59m_widths) {
       for (na_rm in c(FALSE, TRUE)) {
         expect_identical(
-          engine(y, w, na_rm), f59m_ref(y, w, na_rm),
+          engine(y, w, na_rm), roll_ref(y, w, "median", na_rm),
           info = sprintf("%s: w=%d na.rm=%s x=%s", label, w, na_rm,
                          paste(utils::head(y, 12), collapse = ","))
         )
@@ -72,9 +43,9 @@ test_that("F59: roll_median() is identical to the old R reference (fuzz incl. NA
 test_that("F59: roll_median() midpoint of two huge values does not overflow", {
   skip_if_no_binding()
   x <- c(1e308, 1.5e308, 1.7e308, -1.7e308, -1.6e308)
-  expect_identical(roll_median(x, 2), f59m_ref(x, 2))
+  expect_identical(roll_median(x, 2), roll_ref(x, 2, "median"))
   expect_identical(roll_median(x, 2)[2:3], c(1.25e308, 1.6e308))
-  expect_identical(roll_median(x, 4, na.rm = TRUE), f59m_ref(x, 4, na.rm = TRUE))
+  expect_identical(roll_median(x, 4, na.rm = TRUE), roll_ref(x, 4, "median", na.rm = TRUE))
 })
 
 test_that("F59: the data.table-free roll_median_sorted() is identical to the old R reference", {
@@ -112,18 +83,11 @@ test_that("F59: roll_median() at 1e6 rows takes well under a second; the sorted 
   if (!is.null(r1)) expect_identical(r1, r2)
   # spot-check against the reference on a slice (the full reference takes ~30 s)
   idx <- 5000:6500
-  expect_identical(r2[idx], f59m_ref(x[4000:6500], 1001, TRUE)[idx - 3999])
+  expect_identical(r2[idx], roll_ref(x[4000:6500], 1001, "median", TRUE)[idx - 3999])
   skip_timing_under_check()
-  # Timing: the median of 5 calls after 1 warmup, each call timed whole
-  # (0.2-0.8 s). This is CPU work, so no GPU fence. A reading within 1.25x of
-  # a bound is re-measured (up to 3 times); the last reading is asserted.
-  # frollmedian is data.table's multi-threaded code (data.table uses 12 threads
-  # by default on this machine). Measured 2026-11-22 at 1e6 rows, w = 1001:
-  # 0.40-0.74 s on a quiet machine; a median of 1.03 s under 12 busy CPU loops
-  # (run medians 0.99 and 1.30 s under 24); 6.9-7.0 s on one thread. A 1 s bound
-  # tested that the threads were free, not that cuplyr avoids an R loop (9.5-32
-  # s). 2 s keeps it 3.5x under single-threaded data.table and well under the R
-  # loop, and passes on a loaded machine.
+  # frollmedian() runs on data.table's threads: 0.4-0.7 s on a quiet machine, 1.3
+  # s on a busy one, 7 s on one thread; an R loop takes 9.5-32 s. 2 s passes on a
+  # loaded machine and still rules the loop out.
   fns <- list(sorted = function() sorted(x, 1001, TRUE))
   bounds <- c(sorted = 5)
   if (has_dt) {
@@ -161,13 +125,13 @@ test_that("F59: roll_median() inside tbl_gpu pipelines (grouped, NA keys, eager 
           dplyr::mutate(m = roll_median(x, 7, na.rm = na_rm), m2 = data.table::frollmedian(x, 4, na.rm = na_rm)) |>
           collect()
       })
-      ref <- ref2 <- rep(NA_real_, n)
-      for (idx in split(seq_len(n), factor(df$g, exclude = NULL))) {
-        ref[idx] <- f59m_ref(df$x[idx], 7, na_rm)
-        ref2[idx] <- f59m_ref(df$x[idx], 4, na_rm)
-      }
-      expect_identical(got$m, ref, info = sprintf("lazy=%s na.rm=%s", lazy, na_rm))
-      expect_identical(got$m2, ref2, info = sprintf("frollmedian lazy=%s na.rm=%s", lazy, na_rm))
+      expect_identical(
+        got$m, roll_ref(df$x, 7, "median", na_rm, df$g), info = sprintf("lazy=%s na.rm=%s", lazy, na_rm)
+      )
+      expect_identical(
+        got$m2, roll_ref(df$x, 4, "median", na_rm, df$g),
+        info = sprintf("frollmedian lazy=%s na.rm=%s", lazy, na_rm)
+      )
     }
   }
 })

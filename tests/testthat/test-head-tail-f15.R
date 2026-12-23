@@ -8,10 +8,8 @@ test_that("head()/tail() keep base's row count for every real n", {
   ns <- c(0, -0, 0.5, 1, 2.5, 4.99, 5, 7, Inf,
           -0.25, -0.5, -0.99, -1, -1.5, -4.5, -5, -7, -Inf)
   for (n in ns) {
-    expect_same_as_dplyr(df, function(d) head(d, n))
-    expect_same_as_dplyr(df, function(d) tail(d, n))
-    expect_same_as_dplyr_lazy(df, function(d) head(d, n))
-    expect_same_as_dplyr_lazy(df, function(d) tail(d, n))
+    expect_dplyr_both(df, function(d) head(d, n))
+    expect_dplyr_both(df, function(d) tail(d, n))
   }
 })
 

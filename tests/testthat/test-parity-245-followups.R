@@ -1,21 +1,13 @@
-# #245: follow-ups after read_csv_gpu() (#226).
-#
-# 1. A sticky CUDA error (an illegal memory access, a kernel launch failure:
-#    the CUDA context stays broken until R restarts) is its own error,
-#    `cuplyr_error_gpu_fatal` (also a `cuplyr_error_gpu`, never a
-#    `cuplyr_error_gpu_oom`), raised at once without the out-of-memory retry,
-#    with a message that says to restart R. No real fault is caused here: the
-#    errors are the conditions libcudf and RMM raise after one, signalled by
-#    hand or from a mocked GPU step.
+# Three behaviours next to read_csv_gpu():
+# 1. A sticky CUDA error (the context stays broken until R restarts) is
+#    `cuplyr_error_gpu_fatal`: raised at once, not retried as out of memory, and
+#    it says to restart R. No real fault is caused: the tests signal the
+#    conditions libcudf and RMM raise after one.
 # 2. read_csv_gpu(col_names = FALSE, n_max = 0) is a 0 x 0 table, as readr's.
-# 3. The end-of-file quote check (csv_check_tail()) scans a file whose last byte
-#    is a quote once per file version: its result is kept per path and reused
-#    while the file's size and modification time are unchanged. The scan itself
-#    is csv_tail_opens_field(), counted here through a mock.
+# 3. The scan for an open quote at the end of a file (csv_tail_opens_field()) runs
+#    once per file version.
 
-# -----------------------------------------------------------------------------
-# Conditions as libcudf, RMM and Rcpp raise them after a sticky CUDA error
-# -----------------------------------------------------------------------------
+# --- conditions as libcudf, RMM and Rcpp raise them -----------------------------
 
 h245_cpp_error <- function(class, msg) {
   structure(class = c(class, "C++Error", "error", "condition"), list(message = msg, call = NULL))
@@ -30,7 +22,7 @@ h245_fatal_700 <- function() {
   )
 }
 
-# every allocation afterwards (what tbl_gpu() of a new data frame got in #226)
+# every allocation afterwards
 h245_bad_alloc_700 <- function() {
   h245_cpp_error(
     "rmm::bad_alloc",
@@ -62,7 +54,8 @@ h245_invalid_value <- function() {
 }
 
 h245_oom <- function() {
-  h245_cpp_error("rmm::out_of_memory", "std::bad_alloc: out_of_memory: RMM failure at: arena.hpp:42: Maximum pool size exceeded")
+  h245_cpp_error("rmm::out_of_memory",
+                 "std::bad_alloc: out_of_memory: RMM failure at: arena.hpp:42: Maximum pool size exceeded")
 }
 
 # The checks every sticky-error report must pass: its classes, a message that
@@ -81,22 +74,23 @@ h245_expect_fatal <- function(err, code = "cudaErrorIllegalAddress") {
   expect_no_match(msg, "gpu_gc()", fixed = TRUE)
 }
 
-# Evaluate `expr`, which must fail; returns the error and the number of
-# warnings it signalled.
+# The error `expr` raises (it must fail) and the number of its warnings.
 h245_catch <- function(expr) {
-  n_warn <- 0L
-  err <- withCallingHandlers(
-    tryCatch({
-      expr
-      NULL
-    }, error = function(e) e),
-    warning = function(w) {
-      n_warn <<- n_warn + 1L
-      invokeRestart("muffleWarning")
-    }
-  )
-  expect_true(inherits(err, "error"), label = "the call failed")
-  list(err = err, warnings = n_warn)
+  got <- value_and_warnings(error_of(expr))
+  expect_true(inherits(got$value, "error"), label = "the call failed")
+  list(err = got$value, warnings = length(got$warnings))
+}
+
+# wrap_gpu_call() of a step that fails with ...'s conditions, one per run (the last
+# one from then on); `runs` counts the runs.
+h245_wrapped <- function(..., op = "op") {
+  conditions <- list(...)
+  runs <- 0L
+  got <- h245_catch(wrap_gpu_call(op, {
+    runs <- runs + 1L
+    stop(conditions[[min(runs, length(conditions))]])
+  }))
+  c(got, runs = runs)
 }
 
 # The GPU still works (no mocked error touched the real device).
@@ -104,9 +98,7 @@ h245_expect_gpu_alive <- function() {
   expect_identical(nrow(collect(tbl_gpu(data.frame(x = 1:3), lazy = FALSE))), 3L)
 }
 
-# -----------------------------------------------------------------------------
-# 1. Sticky CUDA errors: wrap_gpu_call()
-# -----------------------------------------------------------------------------
+# --- sticky CUDA errors: wrap_gpu_call() ----------------------------------------
 
 test_that("an illegal-address error is cuplyr_error_gpu_fatal at once, not retried as out of memory", {
   skip_if_no_binding()
@@ -117,15 +109,11 @@ test_that("an illegal-address error is cuplyr_error_gpu_fatal at once, not retri
     invisible(NULL)
   })
   for (make in list(h245_fatal_700, h245_bad_alloc_700)) {
-    k <- 0L
-    got <- h245_catch(wrap_gpu_call("filter", {
-      k <- k + 1L
-      stop(make())
-    }))
+    got <- h245_wrapped(make(), op = "filter")
     h245_expect_fatal(got$err)
     expect_match(conditionMessage(got$err), "filter", fixed = TRUE)
     # no retry, so no gc()/gpu_gc() before one (whose own failure would warn)
-    expect_identical(k, 1L)
+    expect_identical(got$runs, 1L)
     expect_identical(got$warnings, 0L)
   }
   expect_identical(n_gc, 0L)
@@ -133,55 +121,38 @@ test_that("an illegal-address error is cuplyr_error_gpu_fatal at once, not retri
 
 test_that("other sticky CUDA errors are cuplyr_error_gpu_fatal too", {
   skip_if_no_binding()
-  k <- 0L
-  got <- h245_catch(wrap_gpu_call("op", {
-    k <- k + 1L
-    stop(h245_launch_719())
-  }))
+  got <- h245_wrapped(h245_launch_719())
   h245_expect_fatal(got$err, "cudaErrorLaunchFailure")
-  expect_identical(k, 1L)
+  expect_identical(got$runs, 1L)
 
   # a plain error with the same text (the wrapper owns bare stop() errors)
-  got <- h245_catch(wrap_gpu_call("op", stop(h245_misaligned_716())))
+  got <- h245_wrapped(h245_misaligned_716())
   h245_expect_fatal(got$err, "cudaErrorMisalignedAddress")
 })
 
 test_that("a CUDA error that leaves the context usable is not reported as fatal", {
   skip_if_no_binding()
-  k <- 0L
-  got <- h245_catch(wrap_gpu_call("op", {
-    k <- k + 1L
-    stop(h245_invalid_value())
-  }))
+  got <- h245_wrapped(h245_invalid_value())
   expect_s3_class(got$err, "cuplyr_error_gpu")
   expect_false(inherits(got$err, "cuplyr_error_gpu_fatal"))
   expect_false(inherits(got$err, "cuplyr_error_gpu_oom"))
   expect_match(conditionMessage(got$err), "cudaErrorInvalidValue", fixed = TRUE)
-  expect_identical(k, 1L)
+  expect_identical(got$runs, 1L)
 })
 
 test_that("a real out-of-memory error is still retried once and then cuplyr_error_gpu_oom", {
   skip_if_no_binding()
-  k <- 0L
-  got <- h245_catch(wrap_gpu_call("op", {
-    k <- k + 1L
-    stop(h245_oom())
-  }))
+  got <- h245_wrapped(h245_oom())
   expect_s3_class(got$err, "cuplyr_error_gpu_oom")
   expect_false(inherits(got$err, "cuplyr_error_gpu_fatal"))
-  expect_identical(k, 2L)
+  expect_identical(got$runs, 2L)
 })
 
 test_that("a sticky error in the out-of-memory retry is fatal, not out of memory", {
   skip_if_no_binding()
-  k <- 0L
-  got <- h245_catch(wrap_gpu_call("op", {
-    k <- k + 1L
-    if (k == 1L) stop(h245_oom())
-    stop(h245_bad_alloc_700())
-  }))
+  got <- h245_wrapped(h245_oom(), h245_bad_alloc_700())
   h245_expect_fatal(got$err)
-  expect_identical(k, 2L)
+  expect_identical(got$runs, 2L)
 })
 
 test_that("a nested wrapper and reword = FALSE pass the fatal error through once", {
@@ -204,9 +175,7 @@ test_that("a nested wrapper and reword = FALSE pass the fatal error through once
   h245_expect_fatal(got$err)
 })
 
-# -----------------------------------------------------------------------------
-# 1. Sticky CUDA errors: what a user's call raises
-# -----------------------------------------------------------------------------
+# --- sticky CUDA errors: what a user's call raises ------------------------------
 
 test_that("an eager verb whose GPU step hits a sticky error raises cuplyr_error_gpu_fatal", {
   skip_if_no_gpu()
@@ -264,24 +233,20 @@ test_that("read_parquet_gpu() reports a sticky error as cuplyr_error_gpu_fatal, 
 test_that("cuplyr's own CUDA checks, which name the error only by its text, are fatal too", {
   skip_if_no_gpu()
   # check_cuda() (inst/binding/src/cuda_utils.hpp) words an error with
-  # cudaGetErrorString() only: the collect copy of a table made before the fault
-  own <- function(what, text) h245_cpp_error("Rcpp::exception", sprintf("CUDA error (%s): %s", what, text))
+  # cudaGetErrorString() only
   eg <- tbl_gpu(data.frame(x = c(1, 2, 3)), lazy = FALSE)
-  local({
-    local_mocked_bindings(gpu_collect = function(...) stop(own("collect memcpy", "an illegal memory access was encountered")))
-    h245_expect_fatal(h245_catch(collect(eg))$err, "illegal memory access")
-  })
-  local({
-    local_mocked_bindings(gpu_collect = function(...) stop(own("collect memcpy", "unspecified launch failure")))
-    h245_expect_fatal(h245_catch(collect(eg))$err, "unspecified launch failure")
-  })
+  collect_error <- function(text) {
+    local_mocked_bindings(gpu_collect = function(...) {
+      stop(h245_cpp_error("Rcpp::exception", sprintf("CUDA error (collect memcpy): %s", text)))
+    })
+    h245_catch(collect(eg))$err
+  }
+  h245_expect_fatal(collect_error("an illegal memory access was encountered"), "illegal memory access")
+  h245_expect_fatal(collect_error("unspecified launch failure"), "unspecified launch failure")
   # a context-preserving error worded the same way is not fatal
-  local({
-    local_mocked_bindings(gpu_collect = function(...) stop(own("collect memcpy", "invalid argument")))
-    err <- h245_catch(collect(eg))$err
-    expect_s3_class(err, "cuplyr_error_gpu")
-    expect_false(inherits(err, "cuplyr_error_gpu_fatal"))
-  })
+  err <- collect_error("invalid argument")
+  expect_s3_class(err, "cuplyr_error_gpu")
+  expect_false(inherits(err, "cuplyr_error_gpu_fatal"))
   expect_identical(nrow(collect(eg)), 3L)
 })
 
@@ -302,24 +267,28 @@ test_that("a rowwise verb whose GPU step hits a sticky error raises it instead o
   h245_expect_gpu_alive()
 })
 
-# -----------------------------------------------------------------------------
-# 2. read_csv_gpu(col_names = FALSE, n_max = 0)
-# -----------------------------------------------------------------------------
-
-h245_readr <- function(f, ...) {
-  x <- as.data.frame(suppressWarnings(suppressMessages(
-    readr::read_csv(f, show_col_types = FALSE, progress = FALSE, ...)
-  )))
-  attr(x, "spec") <- NULL
-  attr(x, "problems") <- NULL
-  tibble::as_tibble(x)
-}
+# --- read_csv_gpu(col_names = FALSE, n_max = 0) ------------------------------
 
 h245_plain <- function(x) {
   x <- as.data.frame(x)
   attr(x, "spec") <- NULL
   attr(x, "problems") <- NULL
   tibble::as_tibble(x)
+}
+
+h245_readr <- function(f, ...) {
+  h245_plain(suppressWarnings(suppressMessages(
+    readr::read_csv(f, show_col_types = FALSE, progress = FALSE, ...)
+  )))
+}
+
+# read_csv_gpu(f, ...) is readr's table, eager and lazy.
+h245_expect_readr <- function(f, ...) {
+  want <- h245_readr(f, ...)
+  for (lazy in c(FALSE, TRUE)) {
+    expect_identical(h245_plain(collect(read_csv_gpu(f, ..., lazy = lazy))), want,
+                     label = paste("lazy =", lazy))
+  }
 }
 
 test_that("read_csv_gpu(col_names = FALSE, n_max = 0) is a 0 x 0 table, as readr's", {
@@ -342,12 +311,8 @@ test_that("read_csv_gpu(col_names = FALSE, n_max = 0) is a 0 x 0 table, as readr
                      label = paste("count(), lazy =", lazy))
   }
   # with `skip`, and a guess of no rows
-  for (lazy in c(FALSE, TRUE)) {
-    expect_identical(h245_plain(collect(read_csv_gpu(f, col_names = FALSE, n_max = 0, skip = 1, lazy = lazy))),
-                     h245_readr(f, col_names = FALSE, n_max = 0, skip = 1))
-    expect_identical(h245_plain(collect(read_csv_gpu(f, col_names = FALSE, n_max = 0, guess_max = 0, lazy = lazy))),
-                     h245_readr(f, col_names = FALSE, n_max = 0, guess_max = 0))
-  }
+  h245_expect_readr(f, col_names = FALSE, n_max = 0, skip = 1)
+  h245_expect_readr(f, col_names = FALSE, n_max = 0, guess_max = 0)
 })
 
 test_that("n_max = 0 with a header or given names still gives the named columns", {
@@ -355,31 +320,19 @@ test_that("n_max = 0 with a header or given names still gives the named columns"
   skip_if_not_installed("readr")
   f <- withr::local_tempfile(fileext = ".csv")
   writeLines(c("a,b", "1,x", "3,y"), f)
-  for (lazy in c(FALSE, TRUE)) {
-    expect_identical(h245_plain(collect(read_csv_gpu(f, n_max = 0, lazy = lazy))), h245_readr(f, n_max = 0))
-    expect_identical(h245_plain(collect(read_csv_gpu(f, col_names = c("p", "q"), n_max = 0, lazy = lazy))),
-                     h245_readr(f, col_names = c("p", "q"), n_max = 0))
-    # and n_max = 1 without a header keeps X1, X2
-    expect_identical(h245_plain(collect(read_csv_gpu(f, col_names = FALSE, n_max = 1, lazy = lazy))),
-                     h245_readr(f, col_names = FALSE, n_max = 1))
-  }
+  h245_expect_readr(f, n_max = 0)
+  h245_expect_readr(f, col_names = c("p", "q"), n_max = 0)
+  # and n_max = 1 without a header keeps X1, X2
+  h245_expect_readr(f, col_names = FALSE, n_max = 1)
 })
 
-# -----------------------------------------------------------------------------
-# 3. The end-of-file quote check runs once per file version
-# -----------------------------------------------------------------------------
+# --- the end-of-file quote check runs once per file version ------------------
 
-# Count the calls of csv_tail_opens_field() (the scan of a file whose last byte
-# is a quote) while `code` runs; the scan itself still runs.
+# How often the scan of a file whose last byte is a quote runs in `code`.
 h245_count_scans <- function(code) {
-  orig <- csv_tail_opens_field
-  n <- 0L
-  local_mocked_bindings(csv_tail_opens_field = function(...) {
-    n <<- n + 1L
-    orig(...)
-  })
+  scans <- count_calls("csv_tail_opens_field")
   force(code)
-  n
+  scans$n
 }
 
 test_that("a file whose last byte is a closing quote is scanned once, not on every read", {
@@ -408,11 +361,7 @@ test_that("the quote check scans again when the file's size or modification time
 
   # a new size
   writeBin(charToRaw('a,b\n1,"x,"\n2,"y,"'), f)
-  want <- h245_readr(f)
-  n2 <- h245_count_scans({
-    expect_identical(h245_plain(collect(read_csv_gpu(f, lazy = FALSE))), want)
-    expect_identical(h245_plain(collect(read_csv_gpu(f, lazy = TRUE))), want)
-  })
+  n2 <- h245_count_scans(h245_expect_readr(f))
   expect_identical(n2, 1L)
 
   # the same size, another modification time
@@ -437,10 +386,7 @@ test_that("the quote check is not fooled by a same-size rewrite that keeps the m
   writeBin(charToRaw('a,b\n1,"xy,"'), f)
   Sys.setFileTime(f, t0)
   expect_identical(file.size(f), 11)
-  want <- h245_readr(f)
-  for (lazy in c(FALSE, TRUE)) {
-    expect_identical(h245_plain(collect(read_csv_gpu(f, lazy = lazy))), want)
-  }
+  h245_expect_readr(f)
 })
 
 test_that("the quote check scans again for another delimiter on the same file", {

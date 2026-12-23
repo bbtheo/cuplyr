@@ -1,15 +1,8 @@
-# #22: arithmetic around aggregates in summarise() runs on the GPU.
-#
-# A dot such as `mean(x) + 1`, `sum(x) / n()` or
-# `mean(y) - qnorm(.975) * sd(y) / sqrt(n())` combines reducer calls with
-# elementwise arithmetic. dplyr evaluates it once per group; cuplyr computes
-# the reducers as aggregates and the arithmetic on the one-row-per-group
-# result. These tests hold the GPU result to dplyr's values, types, NA/NaN,
-# signed zeros, grouping and warnings, eager and lazy, and check that the
-# supported shapes run with no CPU fallback (`f124_check(native = TRUE)`, see
-# helper-parity-F124.R: values, collected and planned types, group vars,
-# warning messages and classes, no fallback). Shapes dplyr rejects or that
-# have no GPU form must still give dplyr's result or error.
+# Arithmetic around aggregates in summarise() (`mean(x) + 1`, `sum(x) / n()`) runs
+# on the GPU: the reducers as aggregates, the arithmetic on the one-row-per-group
+# result. f124_check() (helper-parity-F124.R) holds values, types, group vars and
+# warnings to dplyr's, eager and lazy, with no CPU fallback; p22_exact() also holds
+# the sign of a zero. Shapes with no GPU form give dplyr's result or error.
 
 p22_df <- tibble::tibble(
   g = c(1L, 1L, 2L, 2L, 3L, 3L, 3L),
@@ -26,93 +19,48 @@ p22_full <- tibble::tibble(
   y = c(0.5, -1.25, 3, 2, 7.5, -0.5)
 )
 
-# Exact comparison of two collected results: names, row count, typeof/class,
-# NA vs NaN, the sign of a zero, and values (doubles within a relative 1e-9:
-# the GPU's mean/sd need not round like R's).
-p22_diff <- function(got, want) {
+# `got` is `want`, ungrouped: types, NaN, the sign of a zero, and values within 1e-9
+# (the GPU's mean() and sd() need not round like R's).
+expect_exact <- function(got, want, info = NULL) {
   got <- tibble::as_tibble(dplyr::ungroup(got))
   want <- tibble::as_tibble(dplyr::ungroup(want))
-  if (!identical(names(got), names(want))) {
-    return(paste("names differ:", toString(names(got)), "vs", toString(names(want))))
+  expect_same_table(got, want, info, tolerance = 1e-9)
+  for (nm in names(want)[vapply(want, is.double, logical(1))]) {
+    zero <- which(want[[nm]] == 0)
+    expect_identical(1 / unclass(got[[nm]])[zero], 1 / unclass(want[[nm]])[zero],
+                     info = paste(info, "sign of the zeros of", nm))
   }
-  if (nrow(got) != nrow(want)) {
-    return(sprintf("row counts differ: %d vs %d", nrow(got), nrow(want)))
-  }
-  out <- character()
-  for (nm in names(want)) {
-    a <- got[[nm]]
-    b <- want[[nm]]
-    if (!identical(typeof(a), typeof(b)) || !identical(class(a), class(b))) {
-      out <- c(out, sprintf("%s: type %s/%s vs %s/%s", nm, typeof(a), toString(class(a)),
-                            typeof(b), toString(class(b))))
-      next
-    }
-    a <- unclass(a)
-    b <- unclass(b)
-    if (is.double(a)) {
-      both <- !is.na(a) & !is.na(b)
-      # (the tolerance only between finite values: an infinity must match exactly)
-      close <- both & (a == b | (is.finite(a) & is.finite(b) & abs(a - b) <= 1e-9 * pmax(1, abs(b))))
-      close[both & a == 0 & b == 0] <- ((1 / a > 0) == (1 / b > 0))[both & a == 0 & b == 0]
-      same <- (is.na(a) & is.na(b) & is.nan(a) == is.nan(b)) | close
-    } else {
-      same <- (is.na(a) & is.na(b)) | (!is.na(a) & !is.na(b) & a == b)
-    }
-    same[is.na(same)] <- FALSE
-    bad <- which(!same)
-    if (length(bad) > 0) {
-      k <- utils::head(bad, 5)
-      out <- c(out, sprintf("%s: %d of %d rows differ, e.g. row %s: GPU %s, R %s", nm,
-                            length(bad), length(a), toString(k),
-                            toString(format(a[k], digits = 17)),
-                            toString(format(b[k], digits = 17))))
-    }
-  }
-  paste(out, collapse = "; ")
 }
 
-# `pipeline` on the tibble (dplyr) and on a tbl_gpu, eager and lazy, compared
-# exactly (p22_diff), group vars included. `native = TRUE`: no CPU fallback.
+# `pipeline` on a tbl_gpu, eager and lazy, is dplyr's result by expect_exact().
 p22_exact <- function(df, pipeline, native = TRUE) {
+  withr::local_options(cuplyr.fallback = if (native) "error" else "silent")
   want <- pipeline(tibble::as_tibble(df))
   for (lazy in c(FALSE, TRUE)) {
-    res <- withr::with_options(
-      list(cuplyr.fallback = if (native) "error" else "silent"),
-      {
-        r <- pipeline(tbl_gpu(df, lazy = lazy))
-        list(groups = dplyr::group_vars(r), value = collect(r))
-      }
-    )
-    expect_identical(res$groups, dplyr::group_vars(want), info = sprintf("group vars (lazy = %s)", lazy))
-    expect_identical(p22_diff(res$value, want), "", info = sprintf("exact result (lazy = %s)", lazy))
+    got <- pipeline(tbl_gpu(df, lazy = lazy))
+    expect_identical(dplyr::group_vars(got), dplyr::group_vars(want), info = paste("lazy =", lazy))
+    expect_exact(collect(got), want, info = paste("lazy =", lazy))
   }
 }
 
-# dplyr errors: the GPU side gives an error too, eager and lazy, with dplyr's
-# message (matched by `regexp`) and never a raw cuDF failure.
+# Both sides give an error that matches `regexp`, never a raw cuDF failure.
 p22_same_error <- function(df, pipeline, regexp) {
   expect_error(pipeline(tibble::as_tibble(df)), regexp)
   for (lazy in c(FALSE, TRUE)) {
-    err <- tryCatch(collect(pipeline(tbl_gpu(df, lazy = lazy))), error = function(e) e)
-    expect_true(inherits(err, "error"), info = sprintf("GPU side errors (lazy = %s)", lazy))
-    if (inherits(err, "error")) {
-      msg <- cli::ansi_strip(conditionMessage(err))
-      expect_false(grepl("CUDF failure", msg, fixed = TRUE), info = msg)
-      expect_match(msg, regexp, info = sprintf("error message (lazy = %s)", lazy))
-    }
+    err <- error_of(collect(pipeline(tbl_gpu(df, lazy = lazy))))
+    expect_s3_class(err, "error")
+    msg <- cli::ansi_strip(conditionMessage(err))
+    expect_false(grepl("CUDF failure", msg, fixed = TRUE), info = msg)
+    expect_match(msg, regexp, info = sprintf("error message (lazy = %s)", lazy))
   }
 }
 
-# ---------------------------------------------------------------------------
-# The issue's examples
-# ---------------------------------------------------------------------------
+# --- The issue's examples -------------------------------------------------------
 
 test_that("#22: the issue's three examples run on the GPU, grouped", {
   skip_if_no_gpu()
   f124_check(p22_df, function(d) summarise(group_by(d, g), m = mean(x) + 1))
-  f124_check(p22_df, function(d) {
-    summarise(group_by(d, g), lo = mean(y) - qnorm(.975) * sd(y) / sqrt(n()))
-  })
+  f124_check(p22_df, function(d) summarise(group_by(d, g), lo = mean(y) - qnorm(.975) * sd(y) / sqrt(n())))
   f124_check(p22_df, function(d) summarise(group_by(d, g), avg = sum(x) / n()))
   f124_check(p22_df, function(d) {
     summarise(group_by(d, g), m = mean(x) + 1,
@@ -149,9 +97,7 @@ test_that("#22: a lazy composite summarise stays in the plan when no aggregate n
   expect_no_error(utils::capture.output(show_query(lz)))
 })
 
-# ---------------------------------------------------------------------------
-# Types
-# ---------------------------------------------------------------------------
+# --- Types ----------------------------------------------------------------------
 
 test_that("#22: result types follow R's arithmetic on the aggregates", {
   skip_if_no_gpu()
@@ -167,8 +113,7 @@ test_that("#22: result types follow R's arithmetic on the aggregates", {
   })
   # median() of an integer is an integer for an odd count and a double for an
   # even one (data-dependent, so it may stay with dplyr): only the result is held
-  p22_exact(p22_df, function(d) summarise(group_by(d, g), e = median(x, na.rm = TRUE) + 1L),
-            native = FALSE)
+  p22_exact(p22_df, function(d) summarise(group_by(d, g), e = median(x, na.rm = TRUE) + 1L), native = FALSE)
   # logical results and logical reducers
   f124_check(p22_df, function(d) {
     summarise(group_by(d, g), b = any(x > 3) & all(y > 0), p = mean(x > 2) * 100,
@@ -210,26 +155,20 @@ test_that("#22: integer arithmetic that overflows is NA with R's warning", {
     expect_warning(res <- collect(pipeline(tbl_gpu(df, lazy = lazy))),
                    "NAs produced by integer overflow", info = sprintf("lazy = %s", lazy))
     want <- suppressWarnings(pipeline(df))
-    expect_identical(p22_diff(res, want), "", info = sprintf("lazy = %s", lazy))
+    expect_exact(res, want, info = sprintf("lazy = %s", lazy))
   }
 })
 
-# ---------------------------------------------------------------------------
-# Later dots that read earlier results
-# ---------------------------------------------------------------------------
+# --- Later dots that read earlier results ---------------------------------------
 
 test_that("#22: a later dot can read an earlier result outside a reducer", {
   skip_if_no_gpu()
   f124_check(p22_df, function(d) summarise(group_by(d, g), s = sum(x, na.rm = TRUE), m = s / n()))
   f124_check(p22_df, function(d) summarise(group_by(d, g), n = n(), m = n * 2L))
   # an arithmetic result read by a later arithmetic dot
-  f124_check(p22_df, function(d) {
-    summarise(group_by(d, g), a = mean(y) + 1, b = a * 2, c = b - mean(y))
-  })
+  f124_check(p22_df, function(d) summarise(group_by(d, g), a = mean(y) + 1, b = a * 2, c = b - mean(y)))
   # through the .data pronoun, and with .by
-  f124_check(p22_full, function(d) {
-    summarise(d, tot = sum(y), share = .data$tot / n(), .by = g)
-  })
+  f124_check(p22_full, function(d) summarise(d, tot = sum(y), share = .data$tot / n(), .by = g))
   # an output named like an input column: the later dot reads the result
   f124_check(p22_full, function(d) summarise(group_by(d, g), y = mean(y), z = y + 1))
 })
@@ -291,9 +230,7 @@ test_that("#22: an earlier result read inside a reducer, or redefined, keeps dpl
   p22_exact(p22_df, function(d) summarise(group_by(d, g), s = sum(x), s = s + 1L), native = FALSE)
 })
 
-# ---------------------------------------------------------------------------
-# NA, NaN, empty input and empty groups
-# ---------------------------------------------------------------------------
+# --- NA, NaN, empty input and empty groups --------------------------------------
 
 test_that("#22: NA, NaN and NA group keys", {
   skip_if_no_gpu()
@@ -308,9 +245,7 @@ test_that("#22: zero-row input", {
   skip_if_no_gpu()
   empty <- p22_df[0, ]
   # ungrouped: one row of empty-input values
-  f124_check(empty, function(d) {
-    summarise(d, avg = sum(x) / n(), m = mean(y) + 1, s = sum(x) + 1L)
-  })
+  f124_check(empty, function(d) summarise(d, avg = sum(x) / n(), m = mean(y) + 1, s = sum(x) + 1L))
   # NaN - NA: ?NA says either may result, depending on the platform. On x86 R
   # gives NaN (mean(y) of no rows is NaN, sd(y) is NA); the GPU's is NA. Only
   # this column is excused.
@@ -337,9 +272,7 @@ test_that("#22: a power next to a reducer follows R's NA rules, on the GPU (#123
   skip_if_no_gpu()
   df <- tibble::tibble(g = c(1L, 1L, 2L), y = c(NA, 1, 2))
   # R: NA^0 and 1^NA are 1
-  f124_check(df, function(d) {
-    summarise(group_by(d, g), p = mean(y)^0, q = 1^mean(y), .groups = "drop")
-  })
+  f124_check(df, function(d) summarise(group_by(d, g), p = mean(y)^0, q = 1^mean(y), .groups = "drop"))
   k <- 0
   f124_check(df, function(d) summarise(group_by(d, g), p = mean(y)^k, r = sum(y)^NA))
   # any other literal exponent keeps R's value on the GPU
@@ -389,17 +322,13 @@ test_that("#22: the sign of a zero survives the arithmetic", {
   })
 })
 
-# ---------------------------------------------------------------------------
-# Grouping and names
-# ---------------------------------------------------------------------------
+# --- Grouping and names ---------------------------------------------------------
 
 test_that("#22: .groups, the regroup message and unnamed dots match dplyr", {
   skip_if_no_gpu()
   df <- tibble::tibble(a = c(1, 1, 2), b = c(1, 2, 2), x = 1:3)
-  # default drop_last, with dplyr's message on both sides
-  # dplyr only informs when the caller's top environment is the global one
-  # (summarise_verbose()); the check evaluates the tests in the package
-  # namespace's child, so ask for the message
+  # default drop_last, with dplyr's message on both sides (asked for: dplyr only
+  # informs on its own when the caller's top environment is the global one)
   withr::with_options(list(dplyr.summarise.inform = TRUE), {
     expect_message(summarise(group_by(df, a, b), m = mean(x) + 1), "regrouped")
     expect_message(summarise(group_by(tbl_gpu(df, lazy = FALSE), a, b), m = mean(x) + 1), "regrouped")
@@ -424,17 +353,13 @@ test_that("#22: a dot that reads no column, next to an aggregate", {
 
 test_that("#22: across() of a composite lambda", {
   skip_if_no_gpu()
-  f124_check(p22_full, function(d) {
-    summarise(group_by(d, g), across(c(x, y), ~ mean(.x) * 2 + 1))
-  })
+  f124_check(p22_full, function(d) summarise(group_by(d, g), across(c(x, y), ~ mean(.x) * 2 + 1)))
   f124_check(p22_full, function(d) {
     summarise(group_by(d, g), across(c(x, y), list(lo = ~ mean(.x) - sd(.x), hi = ~ mean(.x) + sd(.x))))
   })
 })
 
-# ---------------------------------------------------------------------------
-# Later verbs and pending ops
-# ---------------------------------------------------------------------------
+# --- Later verbs and pending ops ------------------------------------------------
 
 test_that("#22: verbs before and after a composite summarise", {
   skip_if_no_gpu()
@@ -456,9 +381,7 @@ test_that("#22: verbs before and after a composite summarise", {
   })
 })
 
-# ---------------------------------------------------------------------------
-# Shapes that stay with dplyr, or that dplyr rejects
-# ---------------------------------------------------------------------------
+# --- Shapes that stay with dplyr, or that dplyr rejects -------------------------
 
 test_that("#22: a function of the group's rows around an aggregate keeps dplyr's per-group meaning", {
   skip_if_no_gpu()

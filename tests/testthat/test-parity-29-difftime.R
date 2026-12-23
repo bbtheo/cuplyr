@@ -1,19 +1,9 @@
-# #29 acceptance tests: a difftime made by a verb that ran on the CPU.
-#
-# `Date - Date` and `POSIXct - POSIXct` give a difftime, which has no GPU
-# type, so the CPU route computes the verb and then can't upload its result.
-# Before #29 the user got the upload error meant for tbl_gpu(): "Can't upload
-# column(s) ...  Convert them first", which names neither the verb nor the
-# expression that made the column, and advises converting an input the user
-# never had.
-#
-# cuplyr contract: a verb whose CPU result keeps a column with no GPU type
-# raises a classed error (`cuplyr_error_unsupported_result_class`, a subclass
-# of `cuplyr_error_unsupported_class`, so F37's contract still holds) that
-# names the verb, the column and its class, and says how to keep the result
-# on the GPU (`as.numeric()` in the same call). A difftime that does not
-# survive into the result gives dplyr's result. Native difftime columns are
-# #65's question, not this one's.
+# A difftime (`Date - Date`, `POSIXct - POSIXct`) has no GPU type, so the CPU route
+# computes the verb and can't upload its result. That is a classed error
+# (`cuplyr_error_unsupported_result_class`, a subclass of
+# `cuplyr_error_unsupported_class`) naming the verb, the column and its class, and
+# saying how to keep the result (`as.numeric()` in the same call). A difftime that
+# isn't in the result gives dplyr's result.
 
 d29_df <- function() {
   tibble::tibble(
@@ -25,11 +15,6 @@ d29_df <- function() {
     t2 = as.POSIXct(c("2024-01-01 01:00:00", "2024-01-01 00:00:00", "2024-01-01 00:00:00",
                       NA, "1970-01-01 00:00:30"), tz = "Asia/Tokyo")
   )
-}
-
-d29_both <- function(df, pipeline) {
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
 }
 
 # The GPU pipeline (eager and lazy) raises the classed result error, naming
@@ -87,11 +72,13 @@ test_that("a difftime from summarise() is a classed error naming the verb", {
 test_that("Date and POSIXct differences match dplyr when no difftime reaches the result", {
   skip_if_no_gpu()
   df <- d29_df()
-  d29_both(df, function(t) mutate(t, y = as.numeric(d2 - d)))
-  d29_both(df, function(t) mutate(t, y = as.numeric(t2 - t1, units = "secs")))
-  d29_both(df, function(t) mutate(t, across(c(d, t1), ~ as.numeric(.x - .x))))
-  d29_both(df, function(t) filter(t, d2 - d > 3))
-  d29_both(df, function(t) summarise(t, span = as.numeric(max(d, na.rm = TRUE) - min(d, na.rm = TRUE))))
+  expect_dplyr_both(df, function(t) mutate(t, y = as.numeric(d2 - d)))
+  expect_dplyr_both(df, function(t) mutate(t, y = as.numeric(t2 - t1, units = "secs")))
+  expect_dplyr_both(df, function(t) mutate(t, across(c(d, t1), ~ as.numeric(.x - .x))))
+  expect_dplyr_both(df, function(t) filter(t, d2 - d > 3))
+  expect_dplyr_both(
+    df, function(t) summarise(t, span = as.numeric(max(d, na.rm = TRUE) - min(d, na.rm = TRUE)))
+  )
 })
 
 test_that("uploading a difftime column keeps tbl_gpu()'s own error", {
@@ -120,5 +107,5 @@ test_that("a CPU fallback keeps a vctrs unspecified column, as before", {
   skip_if_no_gpu()
   df <- tibble::tibble(u = vctrs::unspecified(2), k = 1:2)
   twice <- function(v) v * 2
-  d29_both(df, function(t) mutate(t, y = twice(k)))
+  expect_dplyr_both(df, function(t) mutate(t, y = twice(k)))
 })

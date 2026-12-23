@@ -1,10 +1,7 @@
-# F40 acceptance tests: selections built from names resolve from the schema.
-#
-# A selection such as select(df, all_of(sort(names(df)))) only computes
-# column names: tidyselect never shows it column values. It must resolve
-# without reading the data (no CPU fallback, no collect), as it did before
-# F14. Correctness must not change: a call that can hide a value predicate
-# (a user helper returning where(~ anyNA(.x))) still resolves on the data.
+# A selection such as select(df, all_of(sort(names(df)))) only computes column names:
+# tidyselect never shows it column values, so it resolves from the schema, with no CPU
+# fallback and no collect. A call that can hide a value predicate (a user helper
+# returning where(~ anyNA(.x))) still resolves on the data.
 
 f40n_df <- function() {
   data.frame(
@@ -16,49 +13,39 @@ f40n_df <- function() {
   )
 }
 
-f40n_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
-f40n_native <- function(df, pipeline, ...) {
-  withr::local_options(cuplyr.fallback = "error")
-  f40n_both(df, pipeline, ...)
-}
-
 test_that("name-building calls in a selection resolve without the data", {
   skip_if_no_gpu()
   df <- f40n_df()
   nm <- c("s", "x1")
-  f40n_native(df, function(d) select(d, sort(names(d))))
-  f40n_native(df, function(d) select(d, all_of(sort(names(d)))))
-  f40n_native(df, function(d) select(d, rev(names(d))))
-  f40n_native(df, function(d) select(d, paste0("x", 1:2)))
-  f40n_native(df, function(d) select(d, all_of(paste0("x", 2:1)), s))
-  f40n_native(df, function(d) select(d, all_of(nm)))
-  f40n_native(df, function(d) select(d, any_of(c(nm, "zz"))))
-  f40n_native(df, function(d) select(d, -all_of(nm)))
-  f40n_native(df, function(d) select(d, all_of(setdiff(names(d), "s"))))
+  expect_dplyr_native(df, function(d) select(d, sort(names(d))))
+  expect_dplyr_native(df, function(d) select(d, all_of(sort(names(d)))))
+  expect_dplyr_native(df, function(d) select(d, rev(names(d))))
+  expect_dplyr_native(df, function(d) select(d, paste0("x", 1:2)))
+  expect_dplyr_native(df, function(d) select(d, all_of(paste0("x", 2:1)), s))
+  expect_dplyr_native(df, function(d) select(d, all_of(nm)))
+  expect_dplyr_native(df, function(d) select(d, any_of(c(nm, "zz"))))
+  expect_dplyr_native(df, function(d) select(d, -all_of(nm)))
+  expect_dplyr_native(df, function(d) select(d, all_of(setdiff(names(d), "s"))))
   # tidyselect soft-deprecates .data in selections; muted on both sides
-  f40n_native(df, function(d) suppressWarnings(select(d, .data$s, .data[["x2"]])))
-  f40n_native(df, function(d) select(d, unique(c("s", "s", "b"))))
-  f40n_native(df, function(d) select(d, seq_len(2)))
-  f40n_native(df, function(d) relocate(d, all_of(rev(nm))))
-  f40n_native(df, function(d) relocate(d, sort(names(d))))
-  f40n_native(df, function(d) rename_with(d, toupper, .cols = all_of(sort(nm))))
-  f40n_native(df, function(d) rename(d, any_of(c(z = "s", w = "zz"))))
-  f40n_native(df, function(d) d |> group_by(s) |> select(all_of(c("x1", "b"))) |> suppressMessages())
+  expect_dplyr_native(df, function(d) suppressWarnings(select(d, .data$s, .data[["x2"]])))
+  expect_dplyr_native(df, function(d) select(d, unique(c("s", "s", "b"))))
+  expect_dplyr_native(df, function(d) select(d, seq_len(2)))
+  expect_dplyr_native(df, function(d) relocate(d, all_of(rev(nm))))
+  expect_dplyr_native(df, function(d) relocate(d, sort(names(d))))
+  expect_dplyr_native(df, function(d) rename_with(d, toupper, .cols = all_of(sort(nm))))
+  expect_dplyr_native(df, function(d) rename(d, any_of(c(z = "s", w = "zz"))))
+  expect_dplyr_native(df, function(d) d |> group_by(s) |> select(all_of(c("x1", "b"))) |> suppressMessages())
 })
 
 test_that("calls that may hide a value predicate still resolve on the data", {
   skip_if_no_gpu()
   df <- f40n_df()
   na_cols <- function() tidyselect::where(~ anyNA(.x))
-  f40n_both(df, function(d) select(d, na_cols()))
-  f40n_both(df, function(d) select(d, c(s, na_cols())))
-  f40n_both(df, function(d) relocate(d, na_cols(), .after = b))
+  expect_dplyr_both(df, function(d) select(d, na_cols()))
+  expect_dplyr_both(df, function(d) select(d, c(s, na_cols())))
+  expect_dplyr_both(df, function(d) relocate(d, na_cols(), .after = b))
   # a whitelisted name builder wrapping something else is not trusted blindly
-  f40n_both(df, function(d) select(d, c(na_cols(), all_of(sort(c("s", "b"))))))
+  expect_dplyr_both(df, function(d) select(d, c(na_cols(), all_of(sort(c("s", "b"))))))
 })
 
 test_that("select(all_of(sort(names()))) on 1e6 rows is metadata-only", {

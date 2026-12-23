@@ -1,30 +1,11 @@
-# F07 acceptance tests: summarise() with zero dots, and the zero-column
-# tbl_gpu it needs to return for the ungrouped case.
-#
-# dplyr 1.2.1 contract (verified with real dplyr on plain tibbles):
-# - summarise(df) -> 1 x 0 tibble (also for 0-row and 0-column input)
-# - summarise(group_by(df, ...)) -> one row per group, grouping columns only,
-#   in group_by()'s canonical order (ascending, NA last, C-locale strings,
-#   FALSE < TRUE, factor level order), peeling one grouping layer / honouring
-#   .groups
-# - summarise(df, .by = ...) -> distinct .by combinations, first-appearance
-#   order, ungrouped
-#
-# expect_equal() (waldo with tolerance) treats integer and double as equal,
-# so every parity check here also compares column classes explicitly.
-
-f07z_parity <- function(df, pipeline, arrange_by = NULL, lazy = TRUE) {
-  r <- expect_same_as_dplyr(df, pipeline, arrange_by = arrange_by)
-  expect_identical(lapply(r$gpu, class), lapply(r$oracle, class),
-                   info = "column classes differ (eager)")
-  expect_identical(dim(r$gpu), dim(r$oracle), info = "dim differs (eager)")
-  if (lazy) {
-    r <- expect_same_as_dplyr_lazy(df, pipeline, arrange_by = arrange_by)
-    expect_identical(lapply(r$gpu, class), lapply(r$oracle, class),
-                     info = "column classes differ (lazy)")
-    expect_identical(dim(r$gpu), dim(r$oracle), info = "dim differs (lazy)")
-  }
-}
+# summarise() with zero dots, and the zero-column tbl_gpu it returns when
+# ungrouped, as in dplyr:
+# - ungrouped: a 1 x 0 table, also for 0-row and 0-column input;
+# - grouped: one row per group in group_by()'s order, the grouping columns only,
+#   one layer peeled unless .groups says otherwise;
+# - .by: the distinct combinations in order of first appearance, ungrouped.
+# A zero-column table keeps its row count (`$nrow`) through every verb, or the
+# verb errors: a missing count is never read as 0.
 
 f07z_df <- function() {
   data.frame(
@@ -37,94 +18,59 @@ f07z_df <- function() {
   )
 }
 
-# -----------------------------------------------------------------------------
-# Ungrouped zero dots -> 1 x 0
-# -----------------------------------------------------------------------------
+# --- Ungrouped zero dots -> 1 x 0 -----------------------------------------------
 
 test_that("F07: ungrouped summarise() with zero dots returns one row, zero columns", {
   skip_if_no_gpu()
   df <- f07z_df()
 
-  f07z_parity(df, function(d) dplyr::summarise(d))
-  f07z_parity(df, function(d) dplyr::summarise(d, !!!list()))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, !!!list()))
 
   res <- dplyr::summarise(tbl_gpu(df))
   expect_true(is_tbl_gpu(res))
   expect_identical(dim(res), c(1L, 0L))
-  expect_identical(collect(res), dplyr::summarise(df))
-  expect_identical(dplyr::group_vars(res), character())
   expect_no_error(utils::capture.output(print(res)))
 })
 
-test_that("F07: ungrouped zero-dot summarise() on 0-row input still returns one row", {
-  skip_if_no_gpu()
-  df <- f07z_df()[0, ]
+test_dplyr_both("F07: ungrouped zero-dot summarise() on 0-row input still returns one row",
+                f07z_df()[0, ],
+                function(d) dplyr::summarise(d))
 
-  f07z_parity(df, function(d) dplyr::summarise(d))
-})
-
-test_that("F07: lazy zero-dot summarise() after pending ops returns 1 x 0", {
-  skip_if_no_gpu()
-  df <- f07z_df()
-
-  f07z_parity(df, function(d) {
-    d |> dplyr::filter(v > 2) |> dplyr::mutate(e = v * 2) |> dplyr::summarise()
-  })
-})
+test_dplyr_both("F07: lazy zero-dot summarise() after pending ops returns 1 x 0",
+                f07z_df(),
+                function(d) {
+                  d |> dplyr::filter(v > 2) |> dplyr::mutate(e = v * 2) |> dplyr::summarise()
+                })
 
 test_that("F07: ungrouped .groups= is a no-op with zero dots, like dplyr", {
   skip_if_no_gpu()
   df <- f07z_df()
 
-  f07z_parity(df, function(d) dplyr::summarise(d, .groups = "drop"))
-  f07z_parity(df, function(d) dplyr::summarise(d, .groups = "keep"))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, .groups = "drop"))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, .groups = "keep"))
 })
 
-# -----------------------------------------------------------------------------
-# Grouped zero dots -> sorted distinct group keys
-# -----------------------------------------------------------------------------
+# --- Grouped zero dots -> sorted distinct group keys ----------------------------
 
-test_that("F07: grouped zero-dot summarise() returns sorted keys (character, C locale, NA last)", {
-  skip_if_no_gpu()
-  df <- f07z_df()
+test_dplyr_both("F07: grouped zero-dot summarise() returns sorted keys (character, C locale, NA last)",
+                f07z_df(), function(d) d |> dplyr::group_by(s) |> dplyr::summarise())
 
-  # No arrange_by: dplyr defines this row order.
-  f07z_parity(df, function(d) d |> dplyr::group_by(s) |> dplyr::summarise())
-})
+test_dplyr_both("F07: grouped zero-dot summarise() sorts integer keys with NA last",
+                f07z_df(), function(d) d |> dplyr::group_by(i) |> dplyr::summarise())
 
-test_that("F07: grouped zero-dot summarise() sorts integer keys with NA last", {
-  skip_if_no_gpu()
-  df <- f07z_df()
+test_dplyr_both("F07: grouped zero-dot summarise() sorts logical keys FALSE, TRUE, NA",
+                f07z_df(), function(d) d |> dplyr::group_by(l) |> dplyr::summarise())
 
-  f07z_parity(df, function(d) d |> dplyr::group_by(i) |> dplyr::summarise())
-})
-
-test_that("F07: grouped zero-dot summarise() sorts logical keys FALSE, TRUE, NA", {
-  skip_if_no_gpu()
-  df <- f07z_df()
-
-  f07z_parity(df, function(d) d |> dplyr::group_by(l) |> dplyr::summarise())
-})
-
-test_that("F07: grouped zero-dot summarise() on a factor key keeps level order and all levels", {
-  skip_if_no_gpu()
-  df <- f07z_df()
-
-  f07z_parity(df, function(d) d |> dplyr::group_by(f) |> dplyr::summarise())
-
-  res <- tbl_gpu(df) |> dplyr::group_by(f) |> dplyr::summarise() |> collect()
-  expect_identical(levels(res$f), c("z", "y", "x"))
-})
+test_dplyr_both("F07: grouped zero-dot summarise() on a factor key keeps level order and all levels",
+                f07z_df(), function(d) d |> dplyr::group_by(f) |> dplyr::summarise())
 
 test_that("F07: grouped zero-dot summarise() with two keys sorts lexicographically and peels one layer", {
   skip_if_no_gpu()
   df <- f07z_df()
 
-  f07z_parity(df, function(d) d |> dplyr::group_by(i, s) |> dplyr::summarise())
-  f07z_parity(df, function(d) d |> dplyr::group_by(f, l) |> dplyr::summarise())
-
-  res <- tbl_gpu(df) |> dplyr::group_by(i, s) |> dplyr::summarise()
-  expect_identical(dplyr::group_vars(res), "i")
+  expect_dplyr_both(df, function(d) d |> dplyr::group_by(i, s) |> dplyr::summarise())
+  expect_dplyr_both(df, function(d) d |> dplyr::group_by(f, l) |> dplyr::summarise())
 })
 
 test_that("F07: grouped zero-dot summarise() honours every .groups value", {
@@ -132,29 +78,20 @@ test_that("F07: grouped zero-dot summarise() honours every .groups value", {
   df <- f07z_df()
 
   for (g in c("drop_last", "drop", "keep")) {
-    f07z_parity(df, function(d) {
+    expect_dplyr_both(df, function(d) {
       d |> dplyr::group_by(i, s) |> dplyr::summarise(.groups = g)
     })
   }
-
-  gpu <- tbl_gpu(df) |> dplyr::group_by(i, s)
-  expect_identical(dplyr::group_vars(dplyr::summarise(gpu, .groups = "keep")), c("i", "s"))
-  expect_identical(dplyr::group_vars(dplyr::summarise(gpu, .groups = "drop")), character())
-  expect_identical(dplyr::group_vars(dplyr::summarise(gpu, .groups = "drop_last")), "i")
 })
 
 test_that("F07: repeated zero-dot summarise() peels groups one layer at a time", {
   skip_if_no_gpu()
   df <- data.frame(x = rep(1:4, each = 4), y = rep(1:2, each = 8), z = seq_len(16) / 3)
 
-  f07z_parity(df, function(d) d |> dplyr::group_by(x, y) |> dplyr::summarise())
-  f07z_parity(df, function(d) {
+  expect_dplyr_both(df, function(d) d |> dplyr::group_by(x, y) |> dplyr::summarise())
+  expect_dplyr_both(df, function(d) {
     d |> dplyr::group_by(x, y) |> dplyr::summarise() |> dplyr::summarise()
   })
-
-  gpu <- tbl_gpu(df) |> dplyr::group_by(x, y)
-  expect_identical(dplyr::group_vars(dplyr::summarise(gpu)), "x")
-  expect_identical(dplyr::group_vars(dplyr::summarise(dplyr::summarise(gpu))), character())
 })
 
 test_that("F07: grouped zero-dot summarise() validates .groups like dplyr", {
@@ -177,58 +114,45 @@ test_that("F07: grouped zero-dot summarise() on 0-row input keeps the key column
   skip_if_no_gpu()
   df <- f07z_df()[0, ]
 
-  f07z_parity(df, function(d) d |> dplyr::group_by(s) |> dplyr::summarise())
-  f07z_parity(df, function(d) d |> dplyr::group_by(f, i) |> dplyr::summarise())
+  expect_dplyr_both(df, function(d) d |> dplyr::group_by(s) |> dplyr::summarise())
+  expect_dplyr_both(df, function(d) d |> dplyr::group_by(f, i) |> dplyr::summarise())
 })
 
-test_that("F07: lazy grouped zero-dot summarise() after pending ops", {
-  skip_if_no_gpu()
-  df <- f07z_df()
+test_dplyr_both("F07: lazy grouped zero-dot summarise() after pending ops",
+                f07z_df(),
+                function(d) {
+                  d |>
+                    dplyr::filter(!is.na(v)) |>
+                    dplyr::mutate(k = i * 2L) |>
+                    dplyr::group_by(k, s) |>
+                    dplyr::summarise(.groups = "drop")
+                })
 
-  f07z_parity(df, function(d) {
-    d |>
-      dplyr::filter(!is.na(v)) |>
-      dplyr::mutate(k = i * 2L) |>
-      dplyr::group_by(k, s) |>
-      dplyr::summarise(.groups = "drop")
-  })
-})
+test_dplyr_both("F07: grouped zero-dot summarise() result composes with later verbs",
+                f07z_df(),
+                function(d) {
+                  d |>
+                    dplyr::group_by(i) |>
+                    dplyr::summarise() |>
+                    dplyr::mutate(j = i + 1L)
+                })
 
-test_that("F07: grouped zero-dot summarise() result composes with later verbs", {
-  skip_if_no_gpu()
-  df <- f07z_df()
-
-  f07z_parity(df, function(d) {
-    d |>
-      dplyr::group_by(i) |>
-      dplyr::summarise() |>
-      dplyr::mutate(j = i + 1L)
-  })
-})
-
-# -----------------------------------------------------------------------------
-# .by zero dots -> first-appearance order
-# -----------------------------------------------------------------------------
+# --- .by zero dots -> first-appearance order ------------------------------------
 
 test_that("F07: summarise(.by =) with zero dots returns distinct keys in first-appearance order", {
   skip_if_no_gpu()
   df <- f07z_df()
 
-  f07z_parity(df, function(d) dplyr::summarise(d, .by = s))
-  f07z_parity(df, function(d) dplyr::summarise(d, .by = c(l, f)))
-  f07z_parity(df, function(d) dplyr::summarise(d, .by = c(i, s)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, .by = s))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, .by = c(l, f)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, .by = c(i, s)))
 })
 
-test_that("F07: summarise(.by =) with zero dots on 0-row input", {
-  skip_if_no_gpu()
-  df <- f07z_df()[0, ]
+test_dplyr_both("F07: summarise(.by =) with zero dots on 0-row input",
+                f07z_df()[0, ],
+                function(d) dplyr::summarise(d, .by = s))
 
-  f07z_parity(df, function(d) dplyr::summarise(d, .by = s))
-})
-
-# -----------------------------------------------------------------------------
-# Zero-column tbl_gpu
-# -----------------------------------------------------------------------------
+# --- Zero-column tbl_gpu --------------------------------------------------------
 
 test_that("F07: a zero-column data frame uploads with its row count", {
   skip_if_no_gpu()
@@ -245,36 +169,14 @@ test_that("F07: summarise() on a zero-column tbl_gpu matches dplyr", {
   skip_if_no_gpu()
   df <- tibble::tibble(.rows = 10L)
 
-  f07z_parity(df, function(d) dplyr::summarise(d))
-  f07z_parity(df, function(d) dplyr::summarise(d, n = dplyr::n()))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n()))
 })
 
-test_that("F07: summarise() result of zero columns feeds summarise(n = n())", {
-  skip_if_no_gpu()
-  df <- f07z_df()
+test_dplyr_both("F07: summarise() result of zero columns feeds summarise(n = n())",
+                f07z_df(), function(d) dplyr::summarise(dplyr::summarise(d), n = dplyr::n()))
 
-  f07z_parity(df, function(d) dplyr::summarise(dplyr::summarise(d), n = dplyr::n()))
-})
-
-test_that("F07: other verbs on a zero-column tbl_gpu never return a silently wrong row count", {
-  skip_if_no_gpu()
-  gpu <- tbl_gpu(tibble::tibble(.rows = 10L))
-
-  # Full support for verbs on zero-column tables is F14's scope. Here the
-  # only requirement is: either a loud error, or the dplyr-correct result.
-  res <- tryCatch(collect(dplyr::mutate(gpu, z = 1L)), error = function(e) NULL)
-  if (!is.null(res)) {
-    expect_identical(res, dplyr::mutate(tibble::tibble(.rows = 10L), z = 1L))
-  } else {
-    succeed()
-  }
-})
-
-# -----------------------------------------------------------------------------
-# Round-1 review additions (B1-B3): the zero-column row count must survive
-# every path, and be either right or a loud error.
-# -----------------------------------------------------------------------------
-
+# The table `expected`, or an error: never a silently wrong row count.
 f07z_error_or_equal <- function(expr, expected) {
   res <- tryCatch({
     r <- expr
@@ -292,37 +194,11 @@ test_that("F07: ungroup() and empty group_by() keep a zero-column table's row co
   skip_if_no_gpu()
   df <- tibble::tibble(.rows = 5L)
 
-  f07z_parity(df, function(d) dplyr::summarise(dplyr::ungroup(d), n = dplyr::n()))
-  f07z_parity(df, function(d) dplyr::summarise(dplyr::group_by(d), n = dplyr::n()))
-  f07z_parity(df, function(d) dplyr::ungroup(d))
-
-  res <- tbl_gpu(f07z_df()) |> dplyr::summarise() |> dplyr::ungroup()
-  expect_identical(dim(res), c(1L, 0L))
-  expect_identical(collect(res), dplyr::ungroup(dplyr::summarise(f07z_df())))
-})
-
-test_that("F07: binds and literal-mask filter on zero-column tables are right or a loud error", {
-  skip_if_no_gpu()
-  t2 <- tibble::tibble(.rows = 2L)
-  t3 <- tibble::tibble(.rows = 3L)
-  t5 <- tibble::tibble(.rows = 5L)
-
-  f07z_error_or_equal(
-    cuplyr::bind_rows(tbl_gpu(t2), tbl_gpu(t3)),
-    dplyr::bind_rows(t2, t3)
-  )
-  f07z_error_or_equal(
-    cuplyr::bind_rows(dplyr::summarise(tbl_gpu(f07z_df())), dplyr::summarise(tbl_gpu(f07z_df()))),
-    tibble::tibble(.rows = 2L)
-  )
-  f07z_error_or_equal(
-    cuplyr::bind_cols(tbl_gpu(t3), tbl_gpu(t3)),
-    dplyr::bind_cols(t3, t3)
-  )
-  f07z_error_or_equal(
-    dplyr::filter(tbl_gpu(t5), rep(TRUE, 5)),
-    dplyr::filter(t5, rep(TRUE, 5))
-  )
+  expect_dplyr_both(df, function(d) dplyr::summarise(dplyr::ungroup(d), n = dplyr::n()))
+  expect_dplyr_both(df, function(d) dplyr::summarise(dplyr::group_by(d), n = dplyr::n()))
+  expect_dplyr_both(df, function(d) dplyr::ungroup(d))
+  expect_dplyr_both(df, function(d) dplyr::group_by(d))
+  expect_dplyr_both(f07z_df(), function(d) dplyr::ungroup(dplyr::summarise(d)))
 })
 
 test_that("F07: zero-dot ungrouped summarise() after a lazy join returns 1 x 0", {
@@ -338,28 +214,18 @@ test_that("F07: zero-dot ungrouped summarise() after a lazy join returns 1 x 0",
   }
 })
 
-# -----------------------------------------------------------------------------
-# Known-failure handover (conformance test-slice.R "slice handles zero-row and
-# zero-column inputs"): slice() on a zero-column table keeps a row count.
-# -----------------------------------------------------------------------------
-
 test_that("F07: slice() family on a zero-column tbl_gpu returns the right row count", {
   skip_if_no_gpu()
   df <- tibble::tibble(.rows = 10L)
 
-  f07z_parity(df, function(d) dplyr::slice(d, 1))
-  f07z_parity(df, function(d) dplyr::slice(d, c(1, 3)))
-  f07z_parity(df, function(d) dplyr::slice(d, -1))
-  f07z_parity(df, function(d) dplyr::slice(d, 20))
-  f07z_parity(df, function(d) dplyr::slice_head(d, n = 3))
-  f07z_parity(df, function(d) dplyr::slice_tail(d, n = 2))
-  f07z_parity(data.frame(x = numeric()), function(d) dplyr::slice(d, 1))
+  expect_dplyr_both(df, function(d) dplyr::slice(d, 1))
+  expect_dplyr_both(df, function(d) dplyr::slice(d, c(1, 3)))
+  expect_dplyr_both(df, function(d) dplyr::slice(d, -1))
+  expect_dplyr_both(df, function(d) dplyr::slice(d, 20))
+  expect_dplyr_both(df, function(d) dplyr::slice_head(d, n = 3))
+  expect_dplyr_both(df, function(d) dplyr::slice_tail(d, n = 2))
+  expect_dplyr_both(data.frame(x = numeric()), function(d) dplyr::slice(d, 1))
 })
-
-# -----------------------------------------------------------------------------
-# Round-2 review additions: joins and vctrs on zero-column tables (right or a
-# loud error), and lazy zero-dot summarise() must still run pending ops.
-# -----------------------------------------------------------------------------
 
 test_that("F07: by = character() joins with a zero-column side are right or a loud error", {
   skip_if_no_gpu()
@@ -410,30 +276,113 @@ test_that("F07: lazy zero-dot summarise() still runs pending ops that error", {
   }
 })
 
-# -----------------------------------------------------------------------------
-# Round-3 review addition: `$<-` / `[[<-` on a zero-column tbl_gpu (F04 entry
-# points) must keep the row count, or error loudly.
-# -----------------------------------------------------------------------------
+test_that("F07: push_op() verbs on a zero-column table with rows keep the row count (filter)", {
+  skip_if_no_gpu()
+  gpu <- tbl_gpu(tibble::tibble(.rows = 4L))
 
-test_that("F07: column assignment on a zero-column tbl_gpu is right or a loud error", {
+  expect_identical(dim(dplyr::filter(gpu, FALSE)), c(0L, 0L))
+  expect_identical(dim(dplyr::filter(gpu, dplyr::row_number() > 1)), c(3L, 0L))
+  expect_dplyr_both(tibble::tibble(.rows = 4L), function(d) dplyr::mutate(d, z = 1L))
+  expect_identical(dim(as_lazy(gpu)), c(4L, 0L))
+  expect_identical(collect(compute(as_lazy(gpu))), tibble::tibble(.rows = 4L))
+})
+
+test_that("F07: a zero-column, zero-row data frame round-trips", {
+  skip_if_no_gpu()
+  gpu <- tbl_gpu(tibble::tibble())
+
+  expect_identical(dim(gpu), c(0L, 0L))
+  expect_identical(collect(gpu), tibble::tibble())
+})
+
+test_that("F07: collect() and dim() never invent a row count for a zero-column table", {
+  skip_if_no_gpu()
+  gpu <- tbl_gpu(tibble::tibble(.rows = 4L))
+  gpu$nrow <- NULL
+
+  expect_identical(dim(gpu), c(NA_integer_, 0L))
+  expect_error(collect(gpu), "row count is unknown")
+  expect_error(dplyr::mutate(gpu, z = 1L), "unknown number of rows")
+})
+
+test_that("F07: bind_rows()/bind_cols()/literal-mask filter() on zero-column tables count rows right", {
+  skip_if_no_gpu()
+  t2 <- tbl_gpu(tibble::tibble(.rows = 2L))
+  t3 <- tbl_gpu(tibble::tibble(.rows = 3L))
+
+  expect_identical(dim(cuplyr::bind_rows(t2, t3)), c(5L, 0L))
+  one_row <- dplyr::summarise(tbl_gpu(f07z_df()))
+  expect_identical(dim(cuplyr::bind_rows(one_row, one_row)), c(2L, 0L))
+  expect_identical(dim(cuplyr::bind_cols(t3, t3)), c(3L, 0L))
+  # dplyr (vctrs) reports the size mismatch, labelled by position.
+  expect_error(cuplyr::bind_cols(t2, t3), "Can't recycle `..1` (size 2) to match `..2` (size 3)", fixed = TRUE)
+  expect_identical(collect(dplyr::filter(t3, c(TRUE, FALSE, NA))), tibble::tibble(.rows = 1L))
+  expect_identical(collect(dplyr::filter(t3, TRUE)), tibble::tibble(.rows = 3L))
+
+  # As in dplyr, a zero-column table pads with NA in bind_rows() and adds no
+  # columns in bind_cols(); neither is an error.
+  real <- tbl_gpu(data.frame(x = 1:3))
+  expect_identical(collect(cuplyr::bind_rows(real, t3))$x, c(1L, 2L, 3L, NA, NA, NA))
+  expect_identical(collect(cuplyr::bind_cols(real, t3))$x, 1:3)
+})
+
+test_that("F07: dplyr_row_slice() on a zero-column table keeps the sliced row count", {
+  skip_if_no_gpu()
+  gpu <- tbl_gpu(tibble::tibble(.rows = 5L))
+  expect_identical(dim(dplyr::dplyr_row_slice(gpu, c(2L, 4L))), c(2L, 0L))
+  expect_error(dplyr::dplyr_row_slice(gpu, 9L), "out-of-range")
+})
+
+test_that("F07: slice() family on a lazy zero-column table with pending ops computes first", {
+  skip_if_no_gpu()
+  lz <- dplyr::collapse(tbl_gpu(tibble::tibble(.rows = 5L), lazy = TRUE))
+  expect_true(has_pending_ops(lz))
+  expect_identical(dim(collect(dplyr::slice(lz, 1:2))), c(2L, 0L))
+  expect_identical(dim(collect(dplyr::slice_head(lz, n = 3))), c(3L, 0L))
+  expect_identical(dim(collect(dplyr::slice_tail(lz, n = -1))), c(4L, 0L))
+})
+
+test_that("F07: a user column named `nrow` does not shadow the zero-column row count", {
+  skip_if_no_gpu()
+  g <- tbl_gpu(data.frame(nrow = 1:3))
+  expect_identical(dim(g), c(3L, 1L))
+  expect_identical(collect(g)$nrow, 1:3)
+  expect_identical(dim(dplyr::summarise(g)), c(1L, 0L))
+  expect_identical(dim(collect(tbl_gpu(tibble::tibble(.rows = 4L)))), c(4L, 0L))
+})
+
+test_that("F07: `$<-`/`[[<-` on a zero-column table with rows builds every row", {
   skip_if_no_gpu()
   z5 <- tibble::tibble(.rows = 5L)
-
-  assign_dollar <- function(x, value) { x$a <- value; x }
-  assign_brackets <- function(x, value) { x[["a"]] <- value; x }
-
+  values <- list(NA, NA_real_, as.Date("2024-01-01"), factor("u"), 1:5, 2.5, "s")
   for (lazy in c(FALSE, TRUE)) {
-    for (assign in list(assign_dollar, assign_brackets)) {
-      for (value in list(NA, NA_real_, as.Date("2024-01-01"), 1:5)) {
-        f07z_error_or_equal(assign(tbl_gpu(z5, lazy = lazy), value), assign(z5, value))
-      }
-      # tibble rejects a length-0 value for a 5-row table: cuplyr must not
-      # silently produce a 0-row result.
-      res <- tryCatch({
-        r <- assign(tbl_gpu(z5, lazy = lazy), integer())
-        collect(r)
-      }, error = function(e) NULL)
-      expect_null(res)
+    for (v in values) {
+      g <- tbl_gpu(z5, lazy = lazy)
+      g$a <- v
+      want <- z5
+      want$a <- v
+      expect_identical(dim(g), c(5L, 1L))
+      expect_identical(tibble::as_tibble(collect(g)), want)
+
+      g <- tbl_gpu(z5, lazy = lazy)
+      g[["a"]] <- v
+      expect_identical(tibble::as_tibble(collect(g)), want)
     }
+    # tibble rejects a length-0 (or wrong-length) value for 5 rows.
+    g <- tbl_gpu(z5, lazy = lazy)
+    expect_error(g$a <- integer())
+    expect_error(g[["a"]] <- integer())
+    expect_error(g[["a"]] <- 1:2)
   }
+  # A count known only after pending ops (lazy zero-dot summarise: one row).
+  s <- dplyr::summarise(tbl_gpu(data.frame(x = 1:3), lazy = TRUE))
+  s$a <- NA
+  expect_identical(tibble::as_tibble(collect(s)), tibble::tibble(a = NA))
+})
+
+test_that("F07: gpu_object_info() reports a zero-column table's row count", {
+  skip_if_no_gpu()
+  info <- gpu_object_info(tbl_gpu(tibble::tibble(.rows = 5L)))
+  expect_identical(info$nrow, 5L)
+  expect_identical(info$ncol, 0L)
 })

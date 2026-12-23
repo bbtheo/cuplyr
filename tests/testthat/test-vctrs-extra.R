@@ -1,4 +1,5 @@
-# F02 extras beyond the PM's acceptance file: registry safety, names<- details.
+# The vctrs proxy: the registry of source tables its handles point to, what a combine
+# or cast of tbl_gpus gives, and names<-.
 
 test_that("restoring handles of a collected source is a loud error", {
   skip_if_no_gpu()
@@ -78,7 +79,7 @@ test_that("vec_rbind()/vec_cbind() on a tbl_gpu is a clear error; dplyr's binder
   g2 <- tbl_gpu(data.frame(x = 4:6))
   expect_error(vctrs::vec_rbind(g1, g2), class = "cuplyr_error_vctrs_bind_unsupported")
   expect_error(vctrs::vec_cbind(g1, g2), class = "cuplyr_error_vctrs_bind_unsupported")
-  # dplyr's binders are handed to cuplyr's (F47)
+  # dplyr's binders are handed to cuplyr's
   expect_identical(collect(dplyr::bind_rows(g1, g2)), collect(cuplyr::bind_rows(g1, g2)))
   expect_true(is_tbl_gpu(dplyr::bind_rows(g1, g2)))
   expect_identical(
@@ -183,25 +184,20 @@ test_that("vec_cast() between layouts goes through the CPU cast and keeps groups
 test_that("a lazy input is computed once per vctrs call, and the memo is dropped after", {
   skip_if_no_gpu()
   lz <- dplyr::filter(as_lazy(tbl_gpu(data.frame(x = 1:10))), x > 2L)
-  n <- 0L
-  orig <- lower_and_execute
-  local_mocked_bindings(lower_and_execute = function(...) {
-    n <<- n + 1L
-    orig(...)
-  })
+  lowered <- count_calls("lower_and_execute")
 
   # lower_and_execute() recurses over the AST; one compute() is `per` calls
   invisible(compute(lz))
-  per <- n
-  n <- 0L
+  per <- lowered$n
+  lowered$n <- 0L
 
   expect_identical(vctrs::list_sizes(rep(list(lz), 5)), rep(8L, 5))
-  expect_identical(n, per)
+  expect_identical(lowered$n, per)
   expect_length(ls(vctrs_state$memo), 0L)
 
   # a new vctrs call recomputes; a combine of the same input computes once
   out <- vctrs::vec_c(lz, lz)
-  expect_identical(n, 2L * per)
+  expect_identical(lowered$n, 2L * per)
   expect_identical(collect(out), data.frame(x = c(3:10, 3:10)))
   expect_length(ls(vctrs_state$memo), 0L)
   expect_length(ls(vctrs_state$pins), 0L)

@@ -1,7 +1,6 @@
-# F35 acceptance tests: lazy projection pruning through a join must keep the
-# suffix semantics. Pruning a column that is the collision partner of a kept
-# column would make the kept column lose its suffix (`v.x` -> `v`).
-# Helpers are in helper-parity-F35.R.
+# Lazy projection pruning through a join keeps the suffix semantics: pruning a column
+# that is the collision partner of a kept column would make the kept column lose its
+# suffix (`v.x` -> `v`). Helpers are in helper-parity-F35.R.
 
 sx <- tibble::tibble(k = c(1L, 2L, 3L, NA), v = c(1, 2, 3, 4), a = c(5, 6, 7, 8))
 sy <- tibble::tibble(k = c(1L, 2L, 2L, 4L), v = c(9, 8, 7, 6), b = c("p", "q", "r", "s"))
@@ -29,18 +28,12 @@ test_that("inner/right/full join then select a suffixed y column", {
   })
 })
 
-test_that("mutate on a suffixed column, then select", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(sx, sy), function(x, y) {
-    x |> left_join(y, by = "k") |> mutate(z = v.x * 2) |> select(k, z)
-  })
+test_f35_parity("mutate on a suffixed column, then select", list(sx, sy), function(x, y) {
+  x |> left_join(y, by = "k") |> mutate(z = v.x * 2) |> select(k, z)
 })
 
-test_that("rename of a suffixed column, then select", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(sx, sy), function(x, y) {
-    x |> left_join(y, by = "k") |> rename(vx = v.x) |> select(k, vx)
-  })
+test_f35_parity("rename of a suffixed column, then select", list(sx, sy), function(x, y) {
+  x |> left_join(y, by = "k") |> rename(vx = v.x) |> select(k, vx)
 })
 
 test_that("custom suffix and keep = TRUE keys survive pruning", {
@@ -65,12 +58,9 @@ test_that("a double suffix (v.x already in x) survives pruning", {
   })
 })
 
-test_that("grouped summarise over a suffixed column", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(sx, sy), function(x, y) {
-    x |> left_join(y, by = "k") |> group_by(k) |> summarise(s = sum(v.x)) |>
-      arrange(k)
-  })
+test_f35_parity("grouped summarise over a suffixed column", list(sx, sy), function(x, y) {
+  x |> left_join(y, by = "k") |> group_by(k) |> summarise(s = sum(v.x)) |>
+    arrange(k)
 })
 
 test_that("pruning through a chain of joins keeps suffixes", {
@@ -86,8 +76,8 @@ test_that("pruning through a chain of joins keeps suffixes", {
   })
 })
 
-# Added after review round 1 (B1): a filter on the pruned side must not
-# reorder its columns, since stacked suffixes depend on column order.
+# A filter on the pruned side must not reorder its columns: stacked suffixes depend on
+# column order.
 test_that("double suffix with a filter on the pruned side and out-of-order select", {
   skip_if_no_gpu()
   x <- tibble::tibble(k = 1:3, v = c(1, 2, 3), v.x = c(4, 5, 6), a = c(1, 1, 1))
@@ -101,9 +91,8 @@ test_that("double suffix with a filter on the pruned side and out-of-order selec
   })
 })
 
-# Added after review round 2 (B1): a filter whose input chain is cut at a
-# barrier by the optimizer has no complete input schema; the select it gets
-# must still keep every needed column.
+# A filter whose input chain is cut at a barrier by the optimizer has no complete input
+# schema; the select it gets must still keep every needed column.
 test_that("filter above a barrier, after a join and on a plain table", {
   skip_if_no_gpu()
   x <- tibble::tibble(k = 1:3, v = c(1, 2, 3), v.x = c(4, 5, 6), a = c(1, 1, 1))
