@@ -1998,14 +1998,11 @@ ir_group_scalar_call <- function(node, schema) {
 
 # ir_group_scalar_call() over every call of a parsed expression, bottom-up.
 ir_rewrite_group_scalar <- function(ir, schema) {
-  walk <- function(node) {
-    if (!identical(.subset2(node, "kind"), "call")) {
-      return(node)
-    }
-    node <- ir_call(node$op, lapply(node$args, walk), node$meta)
-    ir_group_scalar_call(node, schema)
+  if (!identical(.subset2(ir, "kind"), "call")) {
+    return(ir)
   }
-  walk(ir)
+  args <- lapply(ir$args, ir_rewrite_group_scalar, schema = schema)
+  ir_group_scalar_call(ir_call(ir$op, args, ir$meta), schema)
 }
 
 # The plain arithmetic/comparison dot ------------------------------------------
@@ -2099,9 +2096,8 @@ ir_simple_node <- function(expr, names, types) {
   }
   .ir_simple_state$type <- if (match(op, ir_simple_cmp_ops, 0L) > 0L) {
     "BOOL8"
-  } else if (op == "/") {
-    "FLOAT64"
-  } else if (identical(type_a, "FLOAT64") || identical(type_b, "FLOAT64")) {
+  } else if (op == "/" || identical(type_a, "FLOAT64") ||
+             identical(type_b, "FLOAT64")) {
     "FLOAT64"
   } else {
     "INT32"
