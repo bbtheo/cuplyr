@@ -1,23 +1,8 @@
-# F46 acceptance tests, part 2: cases that stay on (or may use) the CPU route
+# lubridate's floor_date()/ceiling_date()/round_date() and friends: cases that stay on (or may use) the CPU route
 # must still give lubridate's exact results, eager and lazy.
-#
-# Nothing here is pinned native. Covers:
-#   - floor/ceiling/round_date where the native path must NOT be used:
-#     non-UTC zones (wall clock, DST days, a half-hour offset), multi-unit
-#     strings, calendar units, week on a POSIXct, explicit week_start /
-#     change_on_boundary, a non-default lubridate.week.start option, a Date
-#     with a sub-day unit (lubridate returns a UTC POSIXct), a unit held in a
-#     variable, a user's own floor_date(), and an invalid unit (lubridate's
-#     error).
-#   - a smoke test of other lubridate functions through the CPU fallback.
 #
 # 2024 US DST: 2024-03-10 07:00:00 UTC = 03:00 EDT (02:xx does not exist);
 # 2024-11-03 05:30 UTC = 01:30 EDT and 06:30 UTC = 01:30 EST (repeated hour).
-
-f46f_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
 
 f46f_instants <- function(tz) {
   x <- as.POSIXct(c("2024-03-10 04:59:59", "2024-03-10 06:59:59",
@@ -44,7 +29,7 @@ test_that("non-UTC zones give lubridate's wall-clock results (DST, half-hour off
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
   for (tz in c("America/New_York", "Asia/Kolkata", "Etc/GMT+5")) {
-    f46f_both(f46f_df(tz), function(d) {
+    oracle_both(f46f_df(tz), function(d) {
       dplyr::mutate(d,
         f_m = lubridate::floor_date(t, "minute"),
         f_h = lubridate::floor_date(t, "hour"),
@@ -61,7 +46,7 @@ test_that("non-UTC zones give lubridate's wall-clock results (DST, half-hour off
 test_that("group_by(floor_date()) in a DST zone matches lubridate", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46f_both(f46f_df("America/New_York"), function(d) {
+  oracle_both(f46f_df("America/New_York"), function(d) {
     d |>
       dplyr::group_by(day = lubridate::floor_date(t, "day")) |>
       dplyr::summarise(n = dplyr::n(), s = sum(v))
@@ -71,7 +56,7 @@ test_that("group_by(floor_date()) in a DST zone matches lubridate", {
 test_that("units outside the native set match lubridate", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46f_both(f46f_df("UTC"), function(d) {
+  oracle_both(f46f_df("UTC"), function(d) {
     dplyr::mutate(d,
       h2 = lubridate::floor_date(t, "2 hours"),
       m15 = lubridate::ceiling_date(t, "15 mins"),
@@ -84,7 +69,7 @@ test_that("units outside the native set match lubridate", {
       m_lower = lubridate::floor_date(t, "m")
     )
   })
-  f46f_both(f46f_date_df(), function(d) {
+  oracle_both(f46f_date_df(), function(d) {
     dplyr::mutate(d,
       mo = lubridate::floor_date(dt, "month"),
       bm = lubridate::floor_date(dt, "bimonth"),
@@ -97,7 +82,7 @@ test_that("units outside the native set match lubridate", {
 test_that("explicit week_start / change_on_boundary and the week-start option match lubridate", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46f_both(f46f_date_df(), function(d) {
+  oracle_both(f46f_date_df(), function(d) {
     dplyr::mutate(d,
       w1 = lubridate::floor_date(dt, "week", week_start = 1),
       w7 = lubridate::ceiling_date(dt, "week", week_start = 7),
@@ -105,14 +90,14 @@ test_that("explicit week_start / change_on_boundary and the week-start option ma
       cob_w = lubridate::ceiling_date(dt, "week", change_on_boundary = FALSE)
     )
   })
-  f46f_both(f46f_df("UTC"), function(d) {
+  oracle_both(f46f_df("UTC"), function(d) {
     dplyr::mutate(d,
       cob_t = lubridate::ceiling_date(t, "day", change_on_boundary = TRUE),
       cob_h = lubridate::ceiling_date(t, "hour", change_on_boundary = TRUE)
     )
   })
   withr::local_options(lubridate.week.start = 1)
-  f46f_both(f46f_date_df(), function(d) {
+  oracle_both(f46f_date_df(), function(d) {
     dplyr::mutate(d,
       f = lubridate::floor_date(dt, "week"),
       c = lubridate::ceiling_date(dt, "week"),
@@ -124,7 +109,7 @@ test_that("explicit week_start / change_on_boundary and the week-start option ma
 test_that("a Date with a sub-day unit gives lubridate's UTC POSIXct", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46f_both(f46f_date_df(), function(d) {
+  oracle_both(f46f_date_df(), function(d) {
     dplyr::mutate(d,
       f = lubridate::floor_date(dt, "hour"),
       c = lubridate::ceiling_date(dt, "minute"),
@@ -137,7 +122,7 @@ test_that("a unit held in a variable matches lubridate", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
   u <- "hour"
-  f46f_both(f46f_df("UTC"), function(d) {
+  oracle_both(f46f_df("UTC"), function(d) {
     dplyr::mutate(d, f = lubridate::floor_date(t, u))
   })
 })
@@ -146,7 +131,7 @@ test_that("a user's own floor_date() is called, not lubridate's", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
   floor_date <- function(x, unit) x + 1
-  f46f_both(f46f_df("UTC"), function(d) {
+  oracle_both(f46f_df("UTC"), function(d) {
     dplyr::mutate(d, f = floor_date(t, "hour"))
   })
 })
@@ -172,7 +157,7 @@ test_that("lubridate parsers and constructors work through the fallback", {
     y = c(2024L, 2024L, 1969L, NA), mo = c(3L, 11L, 12L, 1L),
     dd = c(10L, 3L, 31L, 1L), h = c(2L, 1L, 23L, 0L), mi = c(30L, 30L, 59L, 0L)
   )
-  f46f_both(df, function(d) {
+  oracle_both(df, function(d) {
     dplyr::mutate(d,
       a = lubridate::ymd(s),
       b = lubridate::ymd_hms(sh),
@@ -189,7 +174,7 @@ test_that("week(), period arithmetic and zone changes work through the fallback"
   skip_if_not_installed("lubridate")
   `%m+%` <- lubridate::`%m+%`
   for (tz in c("UTC", "America/New_York")) {
-    f46f_both(f46f_df(tz), function(d) {
+    oracle_both(f46f_df(tz), function(d) {
       dplyr::mutate(d,
         wk = lubridate::week(t),
         m1 = t %m+% months(1),
@@ -201,7 +186,7 @@ test_that("week(), period arithmetic and zone changes work through the fallback"
       )
     })
   }
-  f46f_both(f46f_date_df(), function(d) {
+  oracle_both(f46f_date_df(), function(d) {
     dplyr::mutate(d,
       wk = lubridate::week(dt),
       m1 = dt %m+% months(1),
@@ -210,10 +195,8 @@ test_that("week(), period arithmetic and zone changes work through the fallback"
   })
 })
 
-# Added after round-1 review (B1): a classed shift operand inside a rounding
-# call (Period, Duration, difftime) must give lubridate's result on whatever
-# route it takes. A Period's numeric data part is 0, so treating it as a plain
-# number silently drops the shift.
+# A Period's numeric data part is 0, so treating it as a plain number silently
+# drops the shift.
 test_that("rounding a POSIXct shifted by a Period/Duration/difftime matches lubridate", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
@@ -232,14 +215,13 @@ test_that("rounding a POSIXct shifted by a Period/Duration/difftime matches lubr
   )
   for (nm in names(exprs)) {
     e <- exprs[[nm]]
-    f46f_both(df, function(d) dplyr::mutate(d, !!nm := !!e))
+    oracle_both(df, function(d) dplyr::mutate(d, !!nm := !!e))
   }
 })
 
-# Added after round-2 review (B3): a Date shifted by a Period/Duration, bare
-# and inside each rounding function. Period/Duration literals are S4 objects
-# with double storage; coercing one to a day count gives seconds. One
-# expression per mutate so a falling-back sibling can't mask a wrong answer.
+# Period/Duration literals are S4 objects with double storage; coercing one to a
+# day count gives seconds. One expression per mutate so a falling-back sibling
+# can't mask a wrong answer.
 test_that("a Date shifted by a Period/Duration matches lubridate, bare and rounded", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
@@ -257,6 +239,32 @@ test_that("a Date shifted by a Period/Duration matches lubridate, bare and round
   )
   for (nm in names(exprs)) {
     e <- exprs[[nm]]
-    f46f_both(df, function(d) dplyr::mutate(d, !!nm := !!e))
+    oracle_both(df, function(d) dplyr::mutate(d, !!nm := !!e))
   }
+})
+
+test_that("filter() on a Date shifted by a Period/Duration matches dplyr", {
+  skip_if_no_gpu()
+  skip_if_not_installed("lubridate")
+  df <- data.frame(dt = as.Date("2024-01-05") + 0:3, x = 1:4)
+  oracle_both(df, function(d) dplyr::filter(d, dt + lubridate::days(1) > as.Date("2024-01-07")))
+  oracle_both(df, function(d) dplyr::filter(d, dt - lubridate::dweeks(1) >= as.Date("2023-12-31")))
+})
+
+test_that("a Period literal is not rewritten to date_add_days; a number still is", {
+  skip_if_no_gpu()
+  skip_if_not_installed("lubridate")
+  schema <- list(names = "dt", types = c(dt = "TIMESTAMP_DAYS"))
+  parse_or_cpu <- function(q) {
+    tryCatch(ir_parse_quo(q, schema), cuplyr_timestamp_needs_cpu = function(e) "cpu")
+  }
+  for (q in list(rlang::quo(dt + lubridate::days(1)),
+                 rlang::quo(dt - lubridate::ddays(2)),
+                 rlang::quo(lubridate::weeks(1) + dt))) {
+    ir <- parse_or_cpu(q)
+    expect_false(is.list(ir) && ir$op %in% c("date_add_days", "date_sub_days"))
+  }
+  ir <- parse_or_cpu(rlang::quo(dt + 7))
+  expect_identical(ir$op, "date_add_days")
+  expect_identical(ir$args[[2]]$value, 7L)
 })

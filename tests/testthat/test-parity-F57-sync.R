@@ -1,8 +1,6 @@
-# F57: gpu_sync(), a device-wide wait for benchmarking.
-#
-# Contract (scratchpad/parity/features/F57.md, Design F): an exported,
-# documented gpu_sync() that returns invisible(NULL) once all GPU work queued
-# by cuplyr/libcudf has finished, with or without the memory pool.
+# gpu_sync(), a device-wide wait for benchmarking: returns invisible(NULL) once
+# all GPU work queued by cuplyr/libcudf has finished, with or without the
+# memory pool.
 
 test_that("gpu_sync() is exported and documented", {
   skip_if_no_gpu()

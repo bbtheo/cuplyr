@@ -1,7 +1,6 @@
-# F46 acceptance tests: native lubridate floor_date()/ceiling_date()/
-# round_date() for fixed units.
+# Native lubridate floor_date()/ceiling_date()/round_date() for fixed units.
 #
-# lubridate 1.9.5 / timechange 0.4.0 behaviour (verified with tools/r):
+# lubridate 1.9.5 / timechange 0.4.0 behaviour:
 #   - Units: "second" (also seconds/sec/secs/S/s), "minute" (minutes/min/mins/
 #     M; lower-case "m" is MONTH), "hour" (hours/h/H), "day" (days/d/D),
 #     "week" (weeks/w/W). Default unit: "seconds".
@@ -15,19 +14,6 @@
 #     attribute comes back with tzone "".
 #   - A Date with a sub-day unit returns a UTC POSIXct (CPU here, see the
 #     fallback file).
-#
-# "Native" is pinned with options(cuplyr.fallback = "error"): any CPU
-# fallback inside these pipelines raises.
-
-f46_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
-f46_native <- function(df, pipeline, ...) {
-  withr::local_options(cuplyr.fallback = "error")
-  f46_both(df, pipeline, ...)
-}
 
 # UTC instants: boundaries, exact ties at every unit (several where
 # round-half-to-even would differ from lubridate's ties-up), sub-second
@@ -62,7 +48,7 @@ f46_date_df <- function() {
 test_that("floor/ceiling/round_date on a UTC POSIXct are native for second..day", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     dplyr::mutate(d,
       f_s = lubridate::floor_date(t, "second"),
       c_s = lubridate::ceiling_date(t, "sec"),
@@ -83,7 +69,7 @@ test_that("floor/ceiling/round_date on a UTC POSIXct are native for second..day"
 test_that("default unit, named unit and other accepted spellings are native", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     dplyr::mutate(d,
       f0 = lubridate::floor_date(t),
       c0 = lubridate::ceiling_date(t),
@@ -106,7 +92,7 @@ test_that("round_date ties go up, before and after 1970 (not half-to-even)", {
   df <- data.frame(t = epoch + c(-2.5, -1.5, -0.5, 0.5, 1.5, 2.5,
                                  -90, -30, 30, 90, -5400, -1800, 1800, 5400,
                                  -129600, -43200, 43200, 129600))
-  f46_native(df, function(d) {
+  oracle_native(df, function(d) {
     dplyr::mutate(d,
       r_s = lubridate::round_date(t, "second"),
       r_m = lubridate::round_date(t, "minute"),
@@ -120,7 +106,7 @@ test_that("UTC-equivalent zones are native and keep their tzone", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
   for (tz in c("GMT", "Etc/UTC")) {
-    f46_native(f46_utc_df(tz), function(d) {
+    oracle_native(f46_utc_df(tz), function(d) {
       dplyr::mutate(d,
         f_h = lubridate::floor_date(t, "hour"),
         c_m = lubridate::ceiling_date(t, "minute"),
@@ -136,7 +122,7 @@ test_that("a tz-less POSIXct in a UTC session is native and comes back with tzon
   withr::local_envvar(TZ = "UTC")
   df <- f46_utc_df()
   attr(df$t, "tzone") <- NULL
-  f46_native(df, function(d) {
+  oracle_native(df, function(d) {
     dplyr::mutate(d,
       f_h = lubridate::floor_date(t, "hour"),
       r_d = lubridate::round_date(t, "day")
@@ -147,7 +133,7 @@ test_that("a tz-less POSIXct in a UTC session is native and comes back with tzon
 test_that("floor/ceiling/round_date on a Date are native for day and week", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46_native(f46_date_df(), function(d) {
+  oracle_native(f46_date_df(), function(d) {
     dplyr::mutate(d,
       f_d = lubridate::floor_date(dt, "day"),
       c_d = lubridate::ceiling_date(dt, "day"),
@@ -167,7 +153,7 @@ test_that("a bare floor_date() resolving to lubridate's own function is native",
   floor_date <- lubridate::floor_date
   ceiling_date <- lubridate::ceiling_date
   round_date <- lubridate::round_date
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     dplyr::mutate(d,
       f = floor_date(t, "hour"),
       c = ceiling_date(t, "hour"),
@@ -179,12 +165,12 @@ test_that("a bare floor_date() resolving to lubridate's own function is native",
 test_that("group_by(h = floor_date(t, 'hour')) |> summarise() is native end to end", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     d |>
       dplyr::group_by(h = lubridate::floor_date(t, "hour")) |>
       dplyr::summarise(n = dplyr::n(), s = sum(v))
   })
-  f46_native(f46_date_df(), function(d) {
+  oracle_native(f46_date_df(), function(d) {
     d |>
       dplyr::group_by(w = lubridate::floor_date(dt, "week")) |>
       dplyr::summarise(n = dplyr::n(), s = sum(v))
@@ -195,13 +181,13 @@ test_that("filter predicates with floor/ceiling/round_date are native", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
   cut <- as.POSIXct("2024-01-01 01:00:00", tz = "UTC")
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     dplyr::filter(d, lubridate::floor_date(t, "hour") == cut)
   })
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     dplyr::filter(d, lubridate::round_date(t, "day") > lubridate::floor_date(t, "day"))
   })
-  f46_native(f46_date_df(), function(d) {
+  oracle_native(f46_date_df(), function(d) {
     dplyr::filter(d, lubridate::ceiling_date(dt, "week") > as.Date("2024-01-01"))
   })
 })
@@ -209,7 +195,7 @@ test_that("filter predicates with floor/ceiling/round_date are native", {
 test_that("summarise aggregates over floor/ceiling/round_date are native", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     d |>
       dplyr::group_by(g) |>
       dplyr::summarise(
@@ -218,7 +204,7 @@ test_that("summarise aggregates over floor/ceiling/round_date are native", {
         nd = dplyr::n_distinct(lubridate::ceiling_date(t, "minute"))
       )
   })
-  f46_native(f46_utc_df("GMT"), function(d) {
+  oracle_native(f46_utc_df("GMT"), function(d) {
     dplyr::summarise(d, mx = max(lubridate::floor_date(t, "hour"), na.rm = TRUE))
   })
 })
@@ -226,15 +212,15 @@ test_that("summarise aggregates over floor/ceiling/round_date are native", {
 test_that("grouped mutate, transmute and nested expressions are native", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     d |>
       dplyr::group_by(g) |>
       dplyr::mutate(h = lubridate::ceiling_date(t, "minute"))
   })
-  f46_native(f46_date_df(), function(d) {
+  oracle_native(f46_date_df(), function(d) {
     dplyr::transmute(d, w = lubridate::floor_date(dt, "week"), v)
   })
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     dplyr::mutate(d,
       a = lubridate::floor_date(t + 3600, "hour"),
       b = lubridate::floor_date(t, "day") == lubridate::round_date(t, "day"),
@@ -248,7 +234,7 @@ test_that("zero-row inputs are native and keep the column types", {
   skip_if_not_installed("lubridate")
   df <- f46_utc_df()[0, ]
   df$dt <- as.Date(character(0))
-  f46_native(df, function(d) {
+  oracle_native(df, function(d) {
     dplyr::mutate(d,
       f = lubridate::floor_date(t, "hour"),
       c = lubridate::ceiling_date(t, "day"),
@@ -259,23 +245,22 @@ test_that("zero-row inputs are native and keep the column types", {
   })
 })
 
-# Added after round-1 review (B2): a column-free call (no column reference)
-# that is outside the native rounding scope must still constant-fold to a
-# literal, as it did on dev, so the surrounding verb stays native.
+# A call with no column reference, even one outside the native rounding scope,
+# folds to a literal, so the surrounding verb stays native.
 test_that("column-free out-of-scope floor/ceiling/round_date calls fold to literals", {
   skip_if_no_gpu()
   skip_if_not_installed("lubridate")
   ddf <- data.frame(dt = as.Date("2023-12-25") + 0:40, v = 1:41)
-  f46_native(ddf, function(d) {
+  oracle_native(ddf, function(d) {
     dplyr::filter(d, dt >= lubridate::floor_date(as.Date("2024-01-10"), "month"))
   })
-  f46_native(ddf, function(d) {
+  oracle_native(ddf, function(d) {
     dplyr::filter(d,
       dt < lubridate::ceiling_date(as.Date("2024-01-10"), "month"),
       dt >= lubridate::floor_date(as.Date("2024-01-03"), "week", week_start = 1)
     )
   })
-  f46_native(f46_utc_df(), function(d) {
+  oracle_native(f46_utc_df(), function(d) {
     dplyr::mutate(d,
       ny = lubridate::floor_date(
         as.POSIXct("2024-03-10 12:00:00", tz = "America/New_York"), "day"),
