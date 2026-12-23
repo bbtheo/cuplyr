@@ -1,33 +1,17 @@
-// src/expr_cse.hpp
+// expr_cse.hpp: marks the call subtrees that one evaluation (the expressions of a mutate(),
+// or the predicate of a filter()) would materialize more than once with an integer `cse`
+// id. The evaluator (expr_eval.hpp) computes a tagged node on first use and reads it from
+// its slot after that.
 //
-// Common subexpressions (#17): marks the call subtrees of the IR trees one
-// evaluation (one mutate() call, or the one predicate of a filter()) will
-// materialize more than once, with an integer `cse` id. The evaluator
-// (expr_eval.hpp) keeps a memo from id to the slot that holds the value, so a
-// tagged node is computed on first use and read from its slot after that.
+// The pass reads the IR through R's C API and stops as early as it can, because a verb costs
+// ~0.4 ms: two calls can only be equal when they share an op name, so without such a pair
+// (the common case, ~0.1-0.5 us) nothing is hashed and the input SEXP comes back untouched.
+// Otherwise every call gets a structural hash bottom-up, and equal hashes are confirmed with
+// R_compute_identical(); the hash may therefore be coarse. A literal 0 and -0, or NA and
+// NaN, are different subtrees; a bound `col` is its index, so a column overwritten between
+// two uses (an appended index) differs from the original.
 //
-// The pass reads the IR as it arrives from R through the C API. It lists the
-// calls first and stops there unless two of them share an op name (two calls
-// can only be equal when they do), which is the verb's common case: nothing is
-// hashed, nothing allocated but one small vector, and the input SEXP comes
-// back untouched (a verb costs ~0.4 ms; this is ~0.1-0.5 us). Otherwise every
-// call gets a 64-bit structural hash bottom-up, and the input is again
-// untouched unless two calls share a hash.
-//
-// A hash decides nothing: equal hashes are confirmed with R_compute_identical()
-// on the two subtrees, with the flags identical(num.eq = FALSE, single.NA =
-// FALSE) sets (read off do_identical() in R's identical.c: the other options
-// are at their defaults, so IDENT_USE_CLOENV too), i.e. bitwise doubles and
-// NA payloads that differ. A literal 0 and -0, or NA and NaN, are different
-// subtrees; a bound `col` is its index, so a column overwritten between two
-// uses (an appended index) differs from the original. The hash only has to be
-// equal for identical trees, so it may be coarse (a long literal vector is
-// hashed by its length and first elements).
-//
-// The tags are put on COPIES of the nodes (the R side keeps its own
-// references to the IR), so only a pass that finds a repeat builds anything.
-// Both gpu_mutate_expr()'s remap_virtual_col_indices() (it clones each node,
-// so the tag rides along) and the evaluator see the tagged copies.
+// Tags go on copies of the nodes: the R side holds references to the IR.
 #ifndef CUPLYR_EXPR_CSE_HPP
 #define CUPLYR_EXPR_CSE_HPP
 
@@ -48,9 +32,8 @@ inline bool& enabled() {
     return on;
 }
 
-// identical(num.eq = FALSE, single.NA = FALSE): bitwise numbers, NA payloads
-// kept apart; everything else at identical()'s defaults (ignore.environment =
-// FALSE sets IDENT_USE_CLOENV).
+// identical(num.eq = FALSE, single.NA = FALSE): bitwise doubles, NA payloads kept apart,
+// and identical()'s defaults (ignore.environment = FALSE sets IDENT_USE_CLOENV).
 constexpr int kIdenticalFlags = IDENT_NUM_AS_BITS | IDENT_NA_AS_BITS | IDENT_USE_CLOENV;
 
 constexpr R_xlen_t kHashElements = 64;   // elements of a vector that feed its hash
@@ -67,50 +50,41 @@ inline uint64_t hash_chars(const char* s) {
     return h;
 }
 
-// Hashes the bytes: equal for two identical() objects whose strings have the
-// same encoding (bitwise numbers). Strings that are identical() in different
-// encodings hash apart, which only loses a share; unequal objects may collide.
+// Equal for two identical() objects whose strings have the same encoding. (Strings that are
+// identical() in different encodings hash apart, which only loses a share.)
 inline uint64_t hash_sexp(SEXP x, int depth = 0) {
     uint64_t h = mix(0, static_cast<uint64_t>(TYPEOF(x)));
+    // the length and the first elements
+    auto hash_elements = [&](auto element) {
+        R_xlen_t n = XLENGTH(x);
+        h = mix(h, static_cast<uint64_t>(n));
+        for (R_xlen_t i = 0; i < std::min(n, kHashElements); ++i) h = mix(h, element(i));
+    };
     switch (TYPEOF(x)) {
     case LGLSXP:
-    case INTSXP: {
-        R_xlen_t n = XLENGTH(x);
-        h = mix(h, static_cast<uint64_t>(n));
-        const int* p = INTEGER(x);
-        for (R_xlen_t i = 0; i < std::min(n, kHashElements); ++i) h = mix(h, static_cast<uint64_t>(p[i]));
+    case INTSXP:
+        hash_elements([p = INTEGER(x)](R_xlen_t i) { return static_cast<uint64_t>(p[i]); });
         break;
-    }
-    case REALSXP: {
-        R_xlen_t n = XLENGTH(x);
-        h = mix(h, static_cast<uint64_t>(n));
-        const double* p = REAL(x);
-        for (R_xlen_t i = 0; i < std::min(n, kHashElements); ++i) {
+    case REALSXP:
+        hash_elements([p = REAL(x)](R_xlen_t i) {
             uint64_t bits;
             std::memcpy(&bits, p + i, sizeof bits);
-            h = mix(h, bits);
-        }
+            return bits;
+        });
         break;
-    }
-    case STRSXP: {
-        R_xlen_t n = XLENGTH(x);
-        h = mix(h, static_cast<uint64_t>(n));
-        for (R_xlen_t i = 0; i < std::min(n, kHashElements); ++i) {
+    case STRSXP:
+        hash_elements([x](R_xlen_t i) {
             SEXP s = STRING_ELT(x, i);
-            h = mix(h, s == NA_STRING ? 7 : hash_chars(CHAR(s)));
-        }
+            return s == NA_STRING ? uint64_t{7} : hash_chars(CHAR(s));
+        });
         break;
-    }
-    case VECSXP: {
-        R_xlen_t n = XLENGTH(x);
-        h = mix(h, static_cast<uint64_t>(n));
+    case VECSXP:
         if (depth < kHashDepth) {
-            for (R_xlen_t i = 0; i < std::min(n, kHashElements); ++i) {
-                h = mix(h, hash_sexp(VECTOR_ELT(x, i), depth + 1));
-            }
+            hash_elements([x, depth](R_xlen_t i) { return hash_sexp(VECTOR_ELT(x, i), depth + 1); });
+        } else {
+            h = mix(h, static_cast<uint64_t>(XLENGTH(x)));
         }
         break;
-    }
     case CPLXSXP:
     case RAWSXP:
         h = mix(h, static_cast<uint64_t>(XLENGTH(x)));
@@ -151,8 +125,7 @@ inline node_fields scan(SEXP node) {
         case 'i': if (!std::strcmp(s, "index")) f.index = v; break;
         case 'v': if (!std::strcmp(s, "value")) f.value = v; break;
         case 't': if (!std::strcmp(s, "type")) f.type = v; break;
-        // (a bare NA literal's flag; `na` is also the name of a column, but
-        // never on a call/col node)
+        // (a bare NA literal's flag)
         case 'n': if (!std::strcmp(s, "na")) f.na = v; break;
         }
     }
@@ -196,10 +169,9 @@ struct occurrence {
 
 class marker {
 public:
-    // `roots` is a list of IR trees, or one IR tree when `single`. Returns
-    // false when nothing repeats (the input stays as it is, and nothing but
-    // two small vectors was allocated); otherwise `tagged` is the list of the
-    // trees (tagged copies where needed, the originals elsewhere).
+    // `roots` is a list of IR trees, or one IR tree when `single`. Returns false when
+    // nothing repeats; otherwise `tagged` is the list of the trees (tagged copies where
+    // needed, the originals elsewhere).
     bool run(SEXP roots, bool single, Rcpp::RObject& tagged) {
         single_ = single;
         roots_ = roots;
@@ -209,16 +181,13 @@ public:
         const size_t n = occs_.size();
         if (n < 2) return false;
 
-        // The verb's common case ends here, before anything is hashed: two
-        // calls can only be equal when they have the same op.
-        if (!ops_repeat()) return false;
+        if (!ops_repeat()) return false;   // the verb's common case
 
-        // Hash every call bottom-up; any two equal?
         int cursor = 0;
         for (R_xlen_t i = 0; i < n_roots; ++i) hash_walk(root(i), cursor);
         if (!hash_repeats()) return false;
 
-        // Classes of identical subtrees: an equal hash, confirmed.
+        // Classes of identical subtrees.
         std::vector<int> cls(n);
         std::vector<int> rep;       // a member of each class
         std::vector<int> count;     // occurrences of each class
@@ -241,10 +210,9 @@ public:
             ++count[found];
         }
 
-        // Maximal repeats: a class that occurs at least twice and, in some
-        // occurrence, whose parent occurs fewer times than it does (a
-        // top-level occurrence has parent count 0). A repeated chain is
-        // tagged at its root, not at every inner node.
+        // Maximal repeats: a class with at least two members, one of which has a parent
+        // that occurs fewer times (a top-level member's parent counts 0). A repeated chain
+        // is tagged at its root, not at every inner node.
         std::vector<int> id(rep.size(), 0);
         int next_id = 0;
         for (size_t i = 0; i < n; ++i) {
@@ -255,7 +223,7 @@ public:
         }
         if (next_id == 0) return false;
 
-        // Rebuild the trees (the same pre-order as walk()).
+        // Rebuild the trees (in collect()'s pre-order).
         occ_id_.resize(n);
         for (size_t i = 0; i < n; ++i) occ_id_[i] = id[cls[i]];
         Rcpp::List out(static_cast<R_xlen_t>(n_roots));
