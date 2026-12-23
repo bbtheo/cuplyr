@@ -1,23 +1,14 @@
-# F111 acceptance, items 3 and 5: how often a user's expression runs.
+# How often a user's expression runs.
 #
-# Item 5 matches dplyr exactly: an active binding read through a plain symbol
-# in an if_any()/if_all() lambda runs once per column.
+# Item 5: an active binding read through a plain symbol in an if_any()/if_all()
+# lambda runs once per column, as in dplyr.
 #
-# Item 3 is covered as far as it can be made true. A column-free call that
-# errors is evaluated by cuplyr once at most, then once by dplyr: dplyr has to
-# raise it (only it can wrap the error), and an error outside the mask is no
-# proof that dplyr fails (a user function may call pick() or n()), so cuplyr
-# can't report it itself. That makes 2 the bound for the error path (3 on dev
-# for mutate()/transmute()/group_by()). The brief's value path (a call folded
-# into a column-reading dot that a type rule then sends to the CPU) was dropped
-# with numbers: see the Design section of the F111 brief.
+# Item 3: a column-free call that errors is evaluated by cuplyr at most once, then
+# once by dplyr, which has to raise it: only dplyr can wrap the error, and an error
+# outside the mask is no proof that dplyr fails (a user function may call pick() or
+# n()). So the bound for the error path is 2.
 
-# Tests see the package namespace, which doesn't import these; bind the dplyr
-# functions these pipelines call bare, as library(dplyr) would for a user.
-for (.f111c in c("if_any", "if_all", "if_else", "n", "ntile", "pick")) {
-  if (!exists(.f111c, mode = "function")) assign(.f111c, getExportedValue("dplyr", .f111c))
-}
-rm(.f111c)
+use_dplyr("if_any", "if_all", "if_else", "n", "ntile", "pick")
 
 f111c_df <- function() {
   tibble::tibble(
@@ -44,13 +35,7 @@ f111c_counts <- function(verb, df = f111c_df()) {
       eager = tbl_gpu(df, lazy = FALSE),
       lazy = tbl_gpu(df, lazy = TRUE)
     )
-    res <- tryCatch(
-      {
-        collect(verb(t, fail))
-        NULL
-      },
-      error = function(e) e
-    )
+    res <- error_of(collect(verb(t, fail)))
     out[[m]] <- k
     classes[[m]] <- if (is.null(res)) "no error" else class(res)
   }
@@ -120,8 +105,19 @@ test_that("F111 item 3: a window call that needs the mask is still parsed native
     function(t) group_by(t, z = ntile(n = 2))
   )
   for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(df, p)
+  }
+})
+
+test_that("F111: ntile() with a named n and a constant around it stays native", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  for (p in list(
+    function(t) mutate(t, z = ntile(n = 2) * 10L),
+    function(t) mutate(t, z = ntile(y2, n = 2)),
+    function(t) mutate(t, z = ntile(y2, 2))
+  )) {
+    expect_dplyr_both(f111c_df(), p)
   }
 })
 
@@ -138,9 +134,7 @@ test_that("F111 item 3: a grouped failing dot still runs once, as in dplyr", {
   }
 })
 
-# ---------------------------------------------------------------------------
-# Item 5: active bindings
-# ---------------------------------------------------------------------------
+# --- Item 5: active bindings ----------------------------------------------------
 
 # Builds the verb in an environment holding an active binding `ab` that counts
 # its reads; returns list(fn = verb, reads = function() n, reset = function()).
@@ -198,10 +192,9 @@ test_that("F111 item 5: a plain variable in the lambda stays on the GPU", {
   skip_if_no_gpu()
   df <- f111c_df()
   v <- 2
-  withr::local_options(cuplyr.fallback = "error")
-  expect_same_as_dplyr(df, function(t) filter(t, if_any(c(x, y2), ~ .x > v)))
-  expect_same_as_dplyr_lazy(df, function(t) filter(t, if_all(c(x, y2), ~ .x > v)))
-  expect_same_as_dplyr(df, function(t) mutate(t, z = if_any(c(x, y2), ~ .x > v)))
+  expect_dplyr_native(df, function(t) filter(t, if_any(c(x, y2), ~ .x > v)))
+  expect_dplyr_native(df, function(t) filter(t, if_all(c(x, y2), ~ .x > v)))
+  expect_dplyr_native(df, function(t) mutate(t, z = if_any(c(x, y2), ~ .x > v)))
 })
 
 test_that("F111 item 5: a binding that is active but not read in the piece changes nothing", {
@@ -213,7 +206,6 @@ test_that("F111 item 5: a binding that is active but not read in the piece chang
     n <<- n + 1L
     1
   }, e)
-  v <- 2
   fn <- function(t) dplyr::filter(t, dplyr::if_any(c(x, y2), ~ .x > v))
   environment(fn) <- list2env(list(v = 2), parent = e)
   withr::local_options(cuplyr.fallback = "error")

@@ -1,8 +1,7 @@
-# F121: end-to-end smoke run of the parquet pipeline benchmark at tiny sizes:
-# every driver step (gen, check, readers, time, first, render) into a scratch
-# output directory, then the CSV contracts and the rendered HTML. Opt-in
-# (CUPLYR_BENCH_RENDER=1), like the F63/F73 render tests: it starts child R
-# processes and the quarto CLI, so the merge-gate suite skips it.
+# End-to-end smoke run of the parquet pipeline benchmark at tiny sizes: every driver
+# step (gen, check, readers, time, first, render) into a scratch output directory, then
+# the CSV contracts and the rendered HTML. Opt-in (CUPLYR_BENCH_RENDER=1): it starts
+# child R processes and the quarto CLI, so the merge-gate suite skips it.
 
 f121_read_csv <- function(dir, name) {
   path <- file.path(dir, name)

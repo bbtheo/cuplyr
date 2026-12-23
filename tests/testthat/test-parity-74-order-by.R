@@ -1,4 +1,4 @@
-# #74: row_number(x) and ntile(x, n) inside order_by()/with_order() run on the
+# Row_number(x) and ntile(x, n) inside order_by()/with_order() run on the
 # GPU. dplyr permutes x into the order of `order_by` (vec_order_radix():
 # stable, NA and NaN tied last), ranks it with ties broken by that position,
 # and permutes back: x's ties are broken by the order column, then by row.

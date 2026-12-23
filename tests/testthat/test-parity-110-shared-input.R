@@ -1,8 +1,6 @@
-# #110: a lazy plan used more than once in one pipeline (a self-join, or a
-# table joined again further up) runs once when the pipeline is collected, as
-# dplyr evaluates such a table once. Its warnings come once, the GPU work is not
-# repeated, a parquet scan is read once (with its column and filter pushdown),
-# and the results are dplyr's.
+# A lazy table used more than once in one pipeline (a self-join, or a table joined
+# again further up) runs once when the pipeline is collected, as in dplyr: its
+# warnings come once and a parquet scan is read once, with its pushdown.
 
 p110_df <- function() {
   tibble::tibble(
@@ -13,30 +11,20 @@ p110_df <- function() {
   )
 }
 
-# Run `expr`, recording its warnings (muffled) as "<message>" strings.
-p110_capture <- function(expr) {
-  ws <- character()
-  value <- withCallingHandlers(expr, warning = function(w) {
-    ws <<- c(ws, conditionMessage(w))
-    invokeRestart("muffleWarning")
-  })
-  list(value = value, warnings = ws)
-}
-
 # `pipeline` (a function of one table) on the tibble and on tbl_gpu(df), lazy
 # and eager: the same rows, groups and number of warnings (the lazy table's
 # warnings counted over the verbs and collect() together; dplyr words a warning
 # raised inside a verb differently, so only the count is compared).
 p110_same <- function(df, pipeline, arrange_by = NULL, info = NULL) {
-  oracle <- p110_capture(pipeline(df))
+  oracle <- value_and_warnings(pipeline(df))
   oracle_tbl <- oracle_normalize(oracle$value, arrange_by)
   oracle_groups <- oracle_group_vars(oracle$value)
 
   for (lazy in c(TRUE, FALSE)) {
     lbl <- paste(c(info, if (lazy) "lazy" else "eager"), collapse = " / ")
-    built <- p110_capture(pipeline(tbl_gpu(df, lazy = lazy)))
+    built <- value_and_warnings(pipeline(tbl_gpu(df, lazy = lazy)))
     expect_equal(oracle_group_vars(built$value), oracle_groups, info = lbl)
-    got <- p110_capture(collect(built$value))
+    got <- value_and_warnings(collect(built$value))
     expect_identical(length(c(built$warnings, got$warnings)), length(oracle$warnings), info = lbl)
     got_tbl <- oracle_normalize(got$value, arrange_by)
     expect_equal(names(got_tbl), names(oracle_tbl), info = lbl)
@@ -51,9 +39,9 @@ test_that("the issue's self-join warns once, at collect(), with dplyr's rows", {
   skip_if_no_gpu()
   df <- data.frame(k = 1:3, a = c(1L, 2L, .Machine$integer.max))
   x <- tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L)
-  j <- p110_capture(inner_join(x, x, by = "k"))
+  j <- value_and_warnings(inner_join(x, x, by = "k"))
   expect_identical(j$warnings, character())
-  res <- p110_capture(collect(j$value))
+  res <- value_and_warnings(collect(j$value))
   expect_identical(res$warnings, overflow_msg)
 
   y <- suppressWarnings(dplyr::mutate(df, b = a + 1L))
@@ -67,16 +55,19 @@ test_that("every join type of a lazy table with itself warns once", {
   o <- p110_same(df, function(t) { x <- shared(t); inner_join(x, x, by = "k") },
                  info = "inner")
   expect_length(o$warnings, 1L)
-  p110_same(df, function(t) { x <- shared(t); left_join(x, x, by = "k") }, info = "left")
-  p110_same(df, function(t) { x <- shared(t); right_join(x, x, by = "k") }, info = "right")
-  p110_same(df, function(t) { x <- shared(t); full_join(x, x, by = "k") }, info = "full")
-  p110_same(df, function(t) { x <- shared(t); semi_join(x, x, by = "k") }, info = "semi")
-  p110_same(df, function(t) { x <- shared(t); anti_join(x, x, by = "k") }, info = "anti")
-  p110_same(df, function(t) { x <- shared(t); cross_join(x, x) }, info = "cross")
-  p110_same(df, function(t) { x <- shared(t); inner_join(x, x, by = dplyr::join_by(k < k)) },
-            info = "non-equi")
-  p110_same(df, function(t) { x <- shared(t); inner_join(x, x, by = "k", na_matches = "never") },
-            info = "na_matches never")
+  joins <- list(
+    left = function(x) left_join(x, x, by = "k"),
+    right = function(x) right_join(x, x, by = "k"),
+    full = function(x) full_join(x, x, by = "k"),
+    semi = function(x) semi_join(x, x, by = "k"),
+    anti = function(x) anti_join(x, x, by = "k"),
+    cross = function(x) cross_join(x, x),
+    "non-equi" = function(x) inner_join(x, x, by = dplyr::join_by(k < k)),
+    "na_matches never" = function(x) inner_join(x, x, by = "k", na_matches = "never")
+  )
+  for (type in names(joins)) {
+    p110_same(df, function(t) joins[[type]](shared(t)), info = type)
+  }
 })
 
 test_that("a shared input read differently by each side runs once", {
@@ -226,34 +217,29 @@ test_that("a shared input holding a collapse() barrier", {
 test_that("the shared steps are lowered once", {
   skip_if_no_gpu()
   df <- p110_df()
-  n <- 0L
-  orig <- lower_mutate
-  local_mocked_bindings(lower_mutate = function(...) {
-    n <<- n + 1L
-    orig(...)
-  })
+  lowered <- count_calls("lower_mutate")
 
   x <- tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L)
   suppressWarnings(collect(inner_join(x, x, by = "k")))
-  expect_identical(n, 1L)
+  expect_identical(lowered$n, 1L)
 
-  n <- 0L
+  lowered$n <- 0L
   j <- inner_join(x, x, by = "k")
   suppressWarnings(collect(inner_join(j, x, by = "k")))
-  expect_identical(n, 1L)
+  expect_identical(lowered$n, 1L)
 
   # two separate mutate() calls are two steps
-  n <- 0L
+  lowered$n <- 0L
   t <- tbl_gpu(df, lazy = TRUE)
   suppressWarnings(collect(inner_join(mutate(t, b = a + 1L), mutate(t, b = a + 1L), by = "k")))
-  expect_identical(n, 2L)
+  expect_identical(lowered$n, 2L)
 })
 
 test_that("compute() of a self-join and a plan on top of it", {
   skip_if_no_gpu()
   df <- p110_df()
   x <- tbl_gpu(df, lazy = TRUE) |> mutate(b = a + 1L)
-  r <- p110_capture(compute(inner_join(x, x, by = "k")))
+  r <- value_and_warnings(compute(inner_join(x, x, by = "k")))
   expect_identical(r$warnings, overflow_msg)
   expect_false(has_pending_ops(r$value))
   y <- suppressWarnings(dplyr::mutate(df, b = a + 1L))
@@ -268,31 +254,26 @@ test_that("a lazy parquet scan joined with itself is read once", {
   skip_if_no_gpu()
   df <- p110_df()
   path <- pq_write(df)
-  reads <- 0L
-  orig <- lower_scan
-  local_mocked_bindings(lower_scan = function(...) {
-    reads <<- reads + 1L
-    orig(...)
-  })
+  reads <- count_calls("lower_scan")
   y <- suppressWarnings(dplyr::mutate(df, b = a + 1L))
 
   x <- read_parquet_gpu(path, lazy = TRUE)
   r <- pq_run(inner_join(x, x, by = "k"))
-  expect_identical(reads, 1L)
+  expect_identical(reads$n, 1L)
   expect_equal(tibble::as_tibble(r$result), dplyr::inner_join(df, df, by = "k"))
 
   # a step on the scan that warns: one read, one warning
-  reads <- 0L
+  reads$n <- 0L
   xm <- mutate(x, b = a + 1L)
-  w <- p110_capture(collect(left_join(xm, xm, by = "k")))
-  expect_identical(reads, 1L)
+  w <- value_and_warnings(collect(left_join(xm, xm, by = "k")))
+  expect_identical(reads$n, 1L)
   expect_identical(w$warnings, overflow_msg)
   expect_equal(tibble::as_tibble(w$value), dplyr::left_join(y, y, by = "k"))
 
   # columns read after the join: the read keeps the columns either side needs
-  reads <- 0L
+  reads$n <- 0L
   r <- pq_run(inner_join(x, x, by = "k") |> select(k, v.x))
-  expect_identical(reads, 1L)
+  expect_identical(reads$n, 1L)
   expect_setequal(r$read$columns, c("k", "v"))
   expect_equal(tibble::as_tibble(r$result),
                dplyr::inner_join(df, df, by = "k") |> dplyr::select(k, v.x))
@@ -306,14 +287,9 @@ test_that("a filter inside a shared parquet plan is still pushed into the read",
   alone <- pq_run(xf)$read$predicates
   expect_true(length(alone) > 0L)
 
-  reads <- 0L
-  orig <- lower_scan
-  local_mocked_bindings(lower_scan = function(...) {
-    reads <<- reads + 1L
-    orig(...)
-  })
+  reads <- count_calls("lower_scan")
   r <- pq_run(inner_join(xf, xf, by = "k"))
-  expect_identical(reads, 1L)
+  expect_identical(reads$n, 1L)
   expect_identical(r$read$predicates, alone)
   dff <- dplyr::filter(df, k > 1L)
   expect_equal(tibble::as_tibble(r$result), dplyr::inner_join(dff, dff, by = "k"))
@@ -339,15 +315,10 @@ test_that("two separate reads of the same file are two reads", {
   skip_if_no_gpu()
   df <- p110_df()
   path <- pq_write(df)
-  reads <- 0L
-  orig <- lower_scan
-  local_mocked_bindings(lower_scan = function(...) {
-    reads <<- reads + 1L
-    orig(...)
-  })
+  reads <- count_calls("lower_scan")
   got <- collect(inner_join(read_parquet_gpu(path, lazy = TRUE),
                             read_parquet_gpu(path, lazy = TRUE), by = "k"))
-  expect_identical(reads, 2L)
+  expect_identical(reads$n, 2L)
   expect_equal(tibble::as_tibble(got), dplyr::inner_join(df, df, by = "k"))
 })
 
@@ -367,7 +338,7 @@ test_that("an out-of-memory retry of a self-join does not reuse a released table
     orig(...)
   })
   withr::defer(gpu_oom_inject(0L))
-  r <- p110_capture(collect(inner_join(x, x, by = "k")))
+  r <- value_and_warnings(collect(inner_join(x, x, by = "k")))
   expect_false(armed)
   expect_identical(r$warnings, overflow_msg)
   y <- suppressWarnings(dplyr::mutate(df, b = a + 1L))
@@ -456,10 +427,10 @@ test_that("a filtered parquet self-join whose read warns gives the warning once"
   path <- pq_fixture("arrow_ts_subus.parquet")
   withr::local_options(cuplyr.parquet_pushdown = TRUE)
   x <- read_parquet_gpu(path, lazy = TRUE)
-  alone <- p110_capture(collect(x))
+  alone <- value_and_warnings(collect(x))
   expect_true(length(alone$warnings) >= 1L)
 
-  got <- p110_capture(collect(inner_join(filter(x, id >= 0L), filter(x, id < 1000000L), by = "id")))
+  got <- value_and_warnings(collect(inner_join(filter(x, id >= 0L), filter(x, id < 1000000L), by = "id")))
   expect_identical(length(got$warnings), length(alone$warnings))
   xa <- alone$value
   want <- dplyr::inner_join(dplyr::filter(xa, id >= 0L), dplyr::filter(xa, id < 1000000L), by = "id")

@@ -1,4 +1,4 @@
-# F121: static checks of the parquet pipeline report (bench/parquet-pipeline.qmd),
+# Static checks of the parquet pipeline report (bench/parquet-pipeline.qmd),
 # its driver (bench/parquet-pipeline.R) and bench/install-deps.R. No GPU, no
 # render. The qmd parser and the prose linter come from helper-parity-F63.R.
 

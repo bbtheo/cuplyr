@@ -1,20 +1,10 @@
-# #29 acceptance tests: `!` on a column type that base R rejects.
-#
-# Before #29 the `!` registry entry accepted any operand type, so `!s` on a
-# string column reached libcudf's AST and failed with its raw
-# "Invalid unary operation" (cudf::logic_error).
-#
-# Base R semantics (checked with dplyr 1.2.1; dplyr adds its `In argument:`
-# wrapper, dplyr:::mutate_error in mutate(), a plain rlang_error in filter()):
-#   - `!` on a non-empty character vector is an error, "invalid argument
-#     type"; `!character(0)` is logical(0), so a 0-row mutate() succeeds.
-#   - `!` on a Date or a POSIXct is an error ("unary ! not defined for ...").
-#   - `!` on a factor warns "`!` not meaningful for factors" and gives NA.
-#   - `!` on logical, integer and double is a logical (`!0` is TRUE).
-#
-# cuplyr contract: the error cases raise dplyr's own error (the CPU route
-# runs the call), never a raw libcudf error; the factor case matches dplyr's
-# result and warning; logical/integer/double stay on the GPU.
+# `!` on a column type that base R rejects, as in dplyr:
+#   - on a non-empty character vector an error, "invalid argument type"
+#     (`!character(0)` is logical(0), so a 0-row mutate() succeeds);
+#   - on a Date or a POSIXct an error ("unary ! not defined for ...");
+#   - on a factor a warning, "`!` not meaningful for factors", and NA.
+# Those run in dplyr, never as a raw libcudf error; `!` on logical, integer and
+# double stays on the GPU.
 
 n29_df <- function() {
   data.frame(

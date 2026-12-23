@@ -1,6 +1,5 @@
-# F05 acceptance tests: tbl_gpu methods for dplyr's show_query(), explain(),
-# same_src() and auto_copy() generics, and the join verbs' `copy =` path
-# going through dplyr::auto_copy() (gap analysis A14, A15).
+# tbl_gpu methods for dplyr's show_query(), explain(), same_src() and auto_copy()
+# generics, and the joins' `copy =`, which goes through dplyr::auto_copy().
 
 f05_x <- function() {
   tibble::tibble(
@@ -131,14 +130,12 @@ test_that("auto_copy(copy = TRUE) uploads a data frame to the GPU", {
 test_that("GPU joins with a data-frame y and copy = FALSE raise dplyr's same-src error", {
   skip_if_no_gpu()
   y <- f05_y()
+  joins <- list(left_join, inner_join, right_join, full_join, semi_join, anti_join)
   for (lazy in c(FALSE, TRUE)) {
     gt <- tbl_gpu(f05_x(), lazy = lazy)
-    expect_error(dplyr::left_join(gt, y, by = "k"), "must share the same src", class = "rlang_error")
-    expect_error(dplyr::inner_join(gt, y, by = "k"), "must share the same src", class = "rlang_error")
-    expect_error(dplyr::right_join(gt, y, by = "k"), "must share the same src", class = "rlang_error")
-    expect_error(dplyr::full_join(gt, y, by = "k"), "must share the same src", class = "rlang_error")
-    expect_error(dplyr::semi_join(gt, y, by = "k"), "must share the same src", class = "rlang_error")
-    expect_error(dplyr::anti_join(gt, y, by = "k"), "must share the same src", class = "rlang_error")
+    for (join in joins) {
+      expect_error(join(gt, y, by = "k"), "must share the same src", class = "rlang_error")
+    }
     expect_error(dplyr::cross_join(gt, y), "must share the same src", class = "rlang_error")
   }
 })
@@ -167,8 +164,7 @@ test_that("mutating joins with copy = TRUE match dplyr (eager and lazy)", {
     function(t) dplyr::full_join(t, y, by = "k", copy = TRUE)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(f05_x(), p)
-    expect_same_as_dplyr_lazy(f05_x(), p)
+    expect_dplyr_both(f05_x(), p)
   }
 })
 
@@ -181,8 +177,7 @@ test_that("filtering and cross joins with copy = TRUE match dplyr (eager and laz
     function(t) dplyr::cross_join(t, y, copy = TRUE)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(f05_x(), p)
-    expect_same_as_dplyr_lazy(f05_x(), p)
+    expect_dplyr_both(f05_x(), p)
   }
 })
 
@@ -198,12 +193,9 @@ test_that("copy = TRUE joins: grouped x, base data.frame y, zero-row y", {
     function(t) dplyr::semi_join(t, y0, by = "k", copy = TRUE)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(f05_x(), p)
-    expect_same_as_dplyr_lazy(f05_x(), p)
+    expect_dplyr_both(f05_x(), p)
   }
 })
-
-# --- round-1 review additions (B1, N2) ---------------------------------------
 
 test_that("copy = TRUE coerces a non-data-frame y with as.data.frame(), like dplyr", {
   skip_if_no_gpu()
@@ -213,8 +205,7 @@ test_that("copy = TRUE coerces a non-data-frame y with as.data.frame(), like dpl
     function(t) dplyr::semi_join(t, y_list, by = "k", copy = TRUE)
   )
   for (p in pipes) {
-    expect_same_as_dplyr(f05_x(), p)
-    expect_same_as_dplyr_lazy(f05_x(), p)
+    expect_dplyr_both(f05_x(), p)
   }
   up <- dplyr::auto_copy(tbl_gpu(f05_x()), y_list, copy = TRUE)
   expect_true(is_tbl_gpu(up))

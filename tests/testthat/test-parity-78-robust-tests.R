@@ -240,7 +240,7 @@ p78_device_allow <- c(
     "field checks and identities within one reading",
   "test-parity-F65-async.R :: gpu_allocatable_bytes() counts the async pool's cached memory" =
     "allocatable vs free of one reading",
-  "test-parity-F80-round3.R :: gpu_memory_state() reads the device's memory without gpu_info()" =
+  "test-parity-F80-default.R :: gpu_memory_state() reads the device's memory without gpu_info()" =
     "field checks within one reading"
 )
 

@@ -1,5 +1,5 @@
-# 51: every action the GitHub workflows reference, nested ones included, must
-# be allowed by the repository's Actions policy. GitHub resolves every `uses:`
+# Every action the GitHub workflows reference, nested ones included, must be
+# allowed by the repository's Actions policy. GitHub resolves every `uses:`
 # of a composite action when it sets up the job, even steps an `if:` would
 # skip, so one disallowed nested action rejects the whole workflow.
 #

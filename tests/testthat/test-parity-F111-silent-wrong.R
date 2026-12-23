@@ -1,14 +1,9 @@
-# F111 acceptance, items 1, 2, 4 and 6: a NULL read inside a column-reading dot,
-# a column-free dot that reaches the data mask by name, a missing argument read
-# through `.env`, and a non-trailing empty dot each match dplyr: the same value,
-# or the same error class. Eager and lazy, grouped where it applies.
+# These match dplyr, in value or in error class, eager and lazy: a NULL read inside a
+# column-reading dot (item 1), a column-free dot that reaches the data mask by name
+# (item 2), a missing argument read through `.env` (item 4) and a non-trailing empty
+# dot (item 6).
 
-# Tests see the package namespace, which doesn't import these; bind the dplyr
-# functions these pipelines call bare, as library(dplyr) would for a user.
-for (.f111s in c("if_else", "if_any", "if_all", "across", "coalesce", "desc", "n", "pick")) {
-  if (!exists(.f111s, mode = "function")) assign(.f111s, getExportedValue("dplyr", .f111s))
-}
-rm(.f111s)
+use_dplyr("if_else", "if_any", "if_all", "across", "coalesce", "desc", "n", "pick")
 
 f111s_df <- function() {
   tibble::tibble(
@@ -19,22 +14,12 @@ f111s_df <- function() {
   )
 }
 
-f111s_cnd <- function(expr) {
-  tryCatch(
-    {
-      force(expr)
-      NULL
-    },
-    error = function(e) e
-  )
-}
-
 # The same error, in class and in the class of its parent, eager and lazy.
 f111s_same_error <- function(df, pipeline, info = NULL) {
-  oracle <- f111s_cnd(pipeline(tibble::as_tibble(df)))
+  oracle <- error_of(pipeline(tibble::as_tibble(df)))
   expect_false(is.null(oracle), info = paste("dplyr must error:", info))
   for (lazy in c(FALSE, TRUE)) {
-    got <- f111s_cnd(collect(pipeline(tbl_gpu(df, lazy = lazy))))
+    got <- error_of(collect(pipeline(tbl_gpu(df, lazy = lazy))))
     label <- paste0(info, if (lazy) " (lazy)" else " (eager)")
     expect_false(is.null(got), info = paste("the GPU side must error:", label))
     if (!is.null(got) && !is.null(oracle)) {
@@ -44,20 +29,7 @@ f111s_same_error <- function(df, pipeline, info = NULL) {
   }
 }
 
-f111s_same_value <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
-# Runs natively (a CPU fallback is an error here), eager and lazy.
-f111s_native <- function(df, pipeline, ...) {
-  withr::local_options(cuplyr.fallback = "error")
-  f111s_same_value(df, pipeline, ...)
-}
-
-# ---------------------------------------------------------------------------
-# Item 1: a variable read that returns NULL
-# ---------------------------------------------------------------------------
+# --- Item 1: a variable read that returns NULL ----------------------------------
 
 test_that("F111 item 1: filter() on a NULL read inside a column-reading dot errors like dplyr", {
   skip_if_no_gpu()
@@ -135,10 +107,39 @@ test_that("F111 item 1: a NULL body of a one-column if_any()/if_all() in mutate(
   for (nm in names(cases)) f111s_same_error(df, cases[[nm]], info = nm)
 })
 
+test_that("F111: a NULL predicate of a two-column if_any()/if_all() is dplyr's mutate error", {
+  skip_if_no_gpu()
+  cfg <- list(thr = 2)
+  for (lazy in c(FALSE, TRUE)) {
+    gt <- tbl_gpu(f111s_df(), lazy = lazy)
+    expect_error(collect(mutate(gt, z = if_any(c(x, y2), ~ cfg$trh))), class = "dplyr:::mutate_error")
+    expect_error(collect(mutate(gt, z = if_all(c(x, y2), ~ cfg$trh))), class = "dplyr:::mutate_error")
+  }
+})
+
+test_that("F111: a literal NULL operand is not blamed on a variable", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = NULL, cuplyr.plan_break = NULL)
+  nul <- NULL
+  cases <- list(
+    function(t) filter(t, x %in% NULL),
+    function(t) mutate(t, z = coalesce(x, NULL)),
+    function(t) filter(t, x %in% nul)
+  )
+  for (f in cases) {
+    for (lazy in c(FALSE, TRUE)) {
+      got <- conditions_of(collect(f(tbl_gpu(f111s_df(), lazy = lazy))), "cuplyr_cpu_fallback")
+      expect_length(got, 1L)
+      expect_match(got[[1L]]$reason, "NULL")
+      expect_no_match(got[[1L]]$reason, "variable")
+    }
+  }
+})
+
 test_that("F111 item 1: an explicit missing = NULL stays native", {
   skip_if_no_gpu()
   df <- f111s_df()
-  f111s_native(df, function(t) mutate(t, z = if_else(y2 > 1, 1, 0, missing = NULL)))
+  expect_dplyr_native(df, function(t) mutate(t, z = if_else(y2 > 1, 1, 0, missing = NULL)))
 })
 
 test_that("F111 item 1: the shapes where NULL means something still match dplyr", {
@@ -146,26 +147,26 @@ test_that("F111 item 1: the shapes where NULL means something still match dplyr"
   df <- f111s_df()
   cfg <- list(thr = 2)
   nul <- NULL
-  f111s_same_value(df, function(t) mutate(t, y = cfg$trh))
-  f111s_same_value(df, function(t) mutate(t, x = cfg$trh))
-  f111s_same_value(df, function(t) mutate(t, x = nul))
-  f111s_same_value(df, function(t) transmute(t, y = cfg$trh))
-  f111s_same_value(df, function(t) summarise(t, y = cfg$trh))
-  f111s_same_value(df, function(t) mutate(group_by(t, g), y = cfg$trh))
-  f111s_same_value(df, function(t) filter(t, x %in% cfg$trh))
-  f111s_same_value(df, function(t) filter(t, x %in% NULL))
-  f111s_same_value(df, function(t) mutate(t, y = coalesce(x, cfg$trh)))
-  f111s_same_value(df, function(t) mutate(t, y = coalesce(x, nul, 0)))
-  f111s_same_value(df, function(t) arrange(t, cfg$trh, desc(y2)))
-  f111s_same_value(df, function(t) mutate(t, across(x, ~ cfg$trh)))
+  expect_dplyr_both(df, function(t) mutate(t, y = cfg$trh))
+  expect_dplyr_both(df, function(t) mutate(t, x = cfg$trh))
+  expect_dplyr_both(df, function(t) mutate(t, x = nul))
+  expect_dplyr_both(df, function(t) transmute(t, y = cfg$trh))
+  expect_dplyr_both(df, function(t) summarise(t, y = cfg$trh))
+  expect_dplyr_both(df, function(t) mutate(group_by(t, g), y = cfg$trh))
+  expect_dplyr_both(df, function(t) filter(t, x %in% cfg$trh))
+  expect_dplyr_both(df, function(t) filter(t, x %in% NULL))
+  expect_dplyr_both(df, function(t) mutate(t, y = coalesce(x, cfg$trh)))
+  expect_dplyr_both(df, function(t) mutate(t, y = coalesce(x, nul, 0)))
+  expect_dplyr_both(df, function(t) arrange(t, cfg$trh, desc(y2)))
+  expect_dplyr_both(df, function(t) mutate(t, across(x, ~ cfg$trh)))
 })
 
 test_that("F111 item 1: on zero rows a size-0 value is valid, as in dplyr", {
   skip_if_no_gpu()
   df <- f111s_df()
   cfg <- list(thr = 2)
-  f111s_same_value(df, function(t) filter(filter(t, y2 > 99), y2 > cfg$trh))
-  f111s_same_value(df, function(t) mutate(filter(t, y2 > 99), y = y2 + cfg$trh))
+  expect_dplyr_both(df, function(t) filter(filter(t, y2 > 99), y2 > cfg$trh))
+  expect_dplyr_both(df, function(t) mutate(filter(t, y2 > 99), y = y2 + cfg$trh))
 })
 
 test_that("F111 item 1: a variable holding a value stays on the GPU", {
@@ -173,75 +174,71 @@ test_that("F111 item 1: a variable holding a value stays on the GPU", {
   df <- f111s_df()
   cfg <- list(thr = 2)
   v <- 3
-  f111s_native(df, function(t) filter(t, y2 > cfg$thr))
-  f111s_native(df, function(t) filter(t, y2 > v))
-  f111s_native(df, function(t) filter(t, y2 > .env$v))
-  f111s_native(df, function(t) mutate(t, y = y2 + cfg$thr))
-  f111s_native(df, function(t) mutate(t, y = if_else(y2 > 1, cfg$thr, 0)))
-  f111s_native(df, function(t) filter(t, if_any(c(x, y2), ~ .x > cfg$thr)))
+  expect_dplyr_native(df, function(t) filter(t, y2 > cfg$thr))
+  expect_dplyr_native(df, function(t) filter(t, y2 > v))
+  expect_dplyr_native(df, function(t) filter(t, y2 > .env$v))
+  expect_dplyr_native(df, function(t) mutate(t, y = y2 + cfg$thr))
+  expect_dplyr_native(df, function(t) mutate(t, y = if_else(y2 > 1, cfg$thr, 0)))
+  expect_dplyr_native(df, function(t) filter(t, if_any(c(x, y2), ~ .x > cfg$thr)))
 })
 
-# ---------------------------------------------------------------------------
-# Item 2: a column-free dot that reaches the data mask by name
-# ---------------------------------------------------------------------------
+# --- Item 2: a column-free dot that reaches the data mask by name ---------------
 
 test_that("F111 item 2: mutate()/transmute() see the mask through exists(), get0() and friends", {
   skip_if_no_gpu()
   df <- f111s_df()
-  f111s_same_value(df, function(t) mutate(t, z = exists("flag")))
-  f111s_same_value(df, function(t) mutate(t, z = !exists("flag")))
-  f111s_same_value(df, function(t) mutate(t, z = base::exists("flag")))
-  f111s_same_value(df, function(t) mutate(t, z = exists("no_such_name_f111")))
-  f111s_same_value(df, function(t) mutate(t, x = exists("flag")))
-  f111s_same_value(df, function(t) mutate(t, z = get0("y2")))
-  f111s_same_value(df, function(t) mutate(t, z = get0("no_such_name_f111", ifnotfound = 5)))
-  f111s_same_value(df, function(t) transmute(t, z = exists("flag")))
-  f111s_same_value(df, function(t) transmute(t, z = get0("y2")))
-  f111s_same_value(df, function(t) mutate(group_by(t, g), z = exists("flag")))
-  f111s_same_value(df, function(t) mutate(t, z = exists("flag"), .by = g))
-  f111s_same_value(df, function(t) mutate(t, a = y2 + 1, z = exists("a")))
-  f111s_same_value(df, function(t) mutate(t, a = y2 + 1, z = get0("a")))
+  expect_dplyr_both(df, function(t) mutate(t, z = exists("flag")))
+  expect_dplyr_both(df, function(t) mutate(t, z = !exists("flag")))
+  expect_dplyr_both(df, function(t) mutate(t, z = base::exists("flag")))
+  expect_dplyr_both(df, function(t) mutate(t, z = exists("no_such_name_f111")))
+  expect_dplyr_both(df, function(t) mutate(t, x = exists("flag")))
+  expect_dplyr_both(df, function(t) mutate(t, z = get0("y2")))
+  expect_dplyr_both(df, function(t) mutate(t, z = get0("no_such_name_f111", ifnotfound = 5)))
+  expect_dplyr_both(df, function(t) transmute(t, z = exists("flag")))
+  expect_dplyr_both(df, function(t) transmute(t, z = get0("y2")))
+  expect_dplyr_both(df, function(t) mutate(group_by(t, g), z = exists("flag")))
+  expect_dplyr_both(df, function(t) mutate(t, z = exists("flag"), .by = g))
+  expect_dplyr_both(df, function(t) mutate(t, a = y2 + 1, z = exists("a")))
+  expect_dplyr_both(df, function(t) mutate(t, a = y2 + 1, z = get0("a")))
 })
 
 test_that("F111 item 2: across() and group_by() bodies see the mask too", {
   skip_if_no_gpu()
   df <- f111s_df()
-  f111s_same_value(df, function(t) mutate(t, across(x, ~ exists("flag"))))
-  f111s_same_value(df, function(t) mutate(t, across(c(x, y2), ~ exists("flag"))))
-  f111s_same_value(df, function(t) filter(t, if_any(x, ~ exists("flag"))))
-  f111s_same_value(df, function(t) mutate(t, z = if_any(x, ~ exists("flag"))))
-  f111s_same_value(df, function(t) group_by(t, z = exists("flag")))
-  f111s_same_value(df, function(t) ungroup(group_by(t, z = exists("flag"))))
+  expect_dplyr_both(df, function(t) mutate(t, across(x, ~ exists("flag"))))
+  expect_dplyr_both(df, function(t) mutate(t, across(c(x, y2), ~ exists("flag"))))
+  expect_dplyr_both(df, function(t) filter(t, if_any(x, ~ exists("flag"))))
+  expect_dplyr_both(df, function(t) mutate(t, z = if_any(x, ~ exists("flag"))))
+  expect_dplyr_both(df, function(t) group_by(t, z = exists("flag")))
+  expect_dplyr_both(df, function(t) ungroup(group_by(t, z = exists("flag"))))
 })
 
 test_that("F111 item 2: slice() indices see the mask", {
   skip_if_no_gpu()
   df <- f111s_df()
-  f111s_same_value(df, function(t) slice(t, if (exists("flag")) 2L else 1L))
-  f111s_same_value(df, function(t) slice(t, if (base::exists("flag")) 2L else 1L))
-  f111s_same_value(df, function(t) slice(t, if (exists("no_such_name_f111")) 2L else 1L))
-  f111s_same_value(df, function(t) slice(group_by(t, g), if (exists("flag")) 1L else 2L))
-  f111s_same_value(df, function(t) slice(t, if (exists("flag")) 1L else 2L, .by = g), arrange_by = "y2")
-  f111s_same_value(df, function(t) slice(filter(t, y2 > 99), if (exists("flag")) 1L else 2L))
+  expect_dplyr_both(df, function(t) slice(t, if (exists("flag")) 2L else 1L))
+  expect_dplyr_both(df, function(t) slice(t, if (base::exists("flag")) 2L else 1L))
+  expect_dplyr_both(df, function(t) slice(t, if (exists("no_such_name_f111")) 2L else 1L))
+  expect_dplyr_both(df, function(t) slice(group_by(t, g), if (exists("flag")) 1L else 2L))
+  expect_dplyr_both(df, function(t) slice(t, if (exists("flag")) 1L else 2L, .by = g), arrange_by = "y2")
+  expect_dplyr_both(df, function(t) slice(filter(t, y2 > 99), if (exists("flag")) 1L else 2L))
 })
 
 test_that("F111 item 2: what F79 already fixed stays fixed, and plain constants stay native", {
   skip_if_no_gpu()
   df <- f111s_df()
-  f111s_same_value(df, function(t) filter(t, exists("x")))
-  f111s_same_value(df, function(t) filter(t, exists("no_such_name_f111")))
-  f111s_same_value(df, function(t) filter(t, y2 > exists("flag")))
-  f111s_same_value(df, function(t) summarise(t, z = exists("flag")))
+  expect_dplyr_both(df, function(t) filter(t, exists("x")))
+  expect_dplyr_both(df, function(t) filter(t, exists("no_such_name_f111")))
+  expect_dplyr_both(df, function(t) filter(t, y2 > exists("flag")))
+  expect_dplyr_both(df, function(t) summarise(t, z = exists("flag")))
   # no mask reached: no CPU route
-  f111s_native(df, function(t) mutate(t, z = 1 + 1))
-  f111s_native(df, function(t) mutate(t, z = identity(2)))
-  f111s_native(df, function(t) slice(t, 2L))
-  f111s_native(df, function(t) slice(t, 1:2))
+  expect_dplyr_native(df, function(t) mutate(t, z = 1 + 1))
+  expect_dplyr_native(df, function(t) mutate(t, z = identity(2)))
+  expect_dplyr_native(df, function(t) slice(t, 2L))
+  expect_dplyr_native(df, function(t) slice(t, 1:2))
 })
 
-# ---------------------------------------------------------------------------
-# Item 4: `.env$name` where `name` is a missing function argument
-# ---------------------------------------------------------------------------
+# --- Item 4: `.env$name` where `name` is a missing function argument ------------
 
 test_that("F111 item 4: a missing argument read through .env is dplyr's wrapped error", {
   skip_if_no_gpu()
@@ -263,10 +260,7 @@ test_that("F111 item 4: a missing argument read through .env is dplyr's wrapped 
     transmute = function(t, thr) transmute(t, y = .env$thr),
     group_by = function(t, thr) group_by(t, y = x + .env$thr)
   )
-  for (nm in names(cases)) {
-    fn <- cases[[nm]]
-    f111s_same_error(df, function(t) fn(t), info = nm)
-  }
+  for (nm in names(cases)) f111s_same_error(df, cases[[nm]], info = nm)
 })
 
 test_that("F111 item 4: a missing argument as a .env[[<symbol>]] subscript is dplyr's error", {
@@ -293,10 +287,7 @@ test_that("F111 item 4: the same for a plain symbol naming a missing argument", 
     mutate = function(t, thr) mutate(t, y = x + thr),
     if_any = function(t, thr) filter(t, if_any(x, ~ .x > thr))
   )
-  for (nm in names(cases)) {
-    fn <- cases[[nm]]
-    f111s_same_error(df, function(t) fn(t), info = nm)
-  }
+  for (nm in names(cases)) f111s_same_error(df, cases[[nm]], info = nm)
 })
 
 test_that("F111 item 4: a promise that errors through .env is dplyr's wrapped error", {
@@ -311,46 +302,44 @@ test_that("F111 item 4: a supplied argument read through .env stays on the GPU",
   df <- f111s_df()
   fn <- function(t, thr) filter(t, y2 > .env$thr)
   gn <- function(t, thr) mutate(t, y = y2 + .env[["thr"]])
-  f111s_native(df, function(t) fn(t, 2))
-  f111s_native(df, function(t) gn(t, 2))
+  expect_dplyr_native(df, function(t) fn(t, 2))
+  expect_dplyr_native(df, function(t) gn(t, 2))
 })
 
-# ---------------------------------------------------------------------------
-# Item 6: a non-trailing empty dot
-# ---------------------------------------------------------------------------
+# --- Item 6: a non-trailing empty dot -------------------------------------------
 
 test_that("F111 item 6: verbs that drop an empty dot drop it", {
   skip_if_no_gpu()
   df <- f111s_df()
-  f111s_same_value(df, function(t) mutate(t, , y = y2 + 1))
-  f111s_same_value(df, function(t) mutate(t, , , y = y2 + 1))
-  f111s_same_value(df, function(t) mutate(t, y = y2 + 1, , z = y2 * 2))
-  f111s_same_value(df, function(t) mutate(t, , ))
-  f111s_same_value(df, function(t) mutate(group_by(t, g), , y = y2 + 1))
-  f111s_same_value(df, function(t) filter(t, , y2 > 2))
-  f111s_same_value(df, function(t) filter(t, y2 > 2, , x > 1))
-  f111s_same_value(df, function(t) filter(t, , ))
-  f111s_same_value(df, function(t) filter(group_by(t, g), , y2 > 2))
-  f111s_same_value(df, function(t) filter(filter(t, y2 > 99), , y2 > 0))
-  f111s_same_value(df, function(t) summarise(t, , s = sum(y2)))
-  f111s_same_value(df, function(t) summarise(t, , ))
-  f111s_same_value(df, function(t) summarise(group_by(t, g), , s = sum(y2)))
-  f111s_same_value(df, function(t) reframe(t, , s = sum(y2)))
-  f111s_same_value(df, function(t) arrange(t, , desc(y2)))
-  f111s_same_value(df, function(t) arrange(t, , ))
-  f111s_same_value(df, function(t) group_by(t, , g))
-  f111s_same_value(df, function(t) count(t, , g), arrange_by = "g")
-  f111s_same_value(df, function(t) count(t, , ))
-  f111s_same_value(df, function(t) add_count(t, , g))
+  expect_dplyr_both(df, function(t) mutate(t, , y = y2 + 1))
+  expect_dplyr_both(df, function(t) mutate(t, , , y = y2 + 1))
+  expect_dplyr_both(df, function(t) mutate(t, y = y2 + 1, , z = y2 * 2))
+  expect_dplyr_both(df, function(t) mutate(t, , ))
+  expect_dplyr_both(df, function(t) mutate(group_by(t, g), , y = y2 + 1))
+  expect_dplyr_both(df, function(t) filter(t, , y2 > 2))
+  expect_dplyr_both(df, function(t) filter(t, y2 > 2, , x > 1))
+  expect_dplyr_both(df, function(t) filter(t, , ))
+  expect_dplyr_both(df, function(t) filter(group_by(t, g), , y2 > 2))
+  expect_dplyr_both(df, function(t) filter(filter(t, y2 > 99), , y2 > 0))
+  expect_dplyr_both(df, function(t) summarise(t, , s = sum(y2)))
+  expect_dplyr_both(df, function(t) summarise(t, , ))
+  expect_dplyr_both(df, function(t) summarise(group_by(t, g), , s = sum(y2)))
+  expect_dplyr_both(df, function(t) reframe(t, , s = sum(y2)))
+  expect_dplyr_both(df, function(t) arrange(t, , desc(y2)))
+  expect_dplyr_both(df, function(t) arrange(t, , ))
+  expect_dplyr_both(df, function(t) group_by(t, , g))
+  expect_dplyr_both(df, function(t) count(t, , g), arrange_by = "g")
+  expect_dplyr_both(df, function(t) count(t, , ))
+  expect_dplyr_both(df, function(t) add_count(t, , g))
 })
 
 test_that("F111 item 6: the verbs that capture with .ignore_empty = \"all\" stay native", {
   skip_if_no_gpu()
   df <- f111s_df()
-  f111s_native(df, function(t) mutate(t, , y = y2 + 1))
-  f111s_native(df, function(t) filter(t, , y2 > 2))
-  f111s_native(df, function(t) summarise(t, , s = sum(y2)))
-  f111s_native(df, function(t) reframe(t, , s = sum(y2)))
+  expect_dplyr_native(df, function(t) mutate(t, , y = y2 + 1))
+  expect_dplyr_native(df, function(t) filter(t, , y2 > 2))
+  expect_dplyr_native(df, function(t) summarise(t, , s = sum(y2)))
+  expect_dplyr_native(df, function(t) reframe(t, , s = sum(y2)))
 })
 
 test_that("F111 item 6: verbs that reject an empty dot reject it the same way", {
@@ -368,7 +357,7 @@ test_that("F111 item 6: verbs that reject an empty dot reject it the same way", 
 test_that("F111 item 6: a trailing empty dot was and stays fine, on the GPU", {
   skip_if_no_gpu()
   df <- f111s_df()
-  f111s_native(df, function(t) mutate(t, y = y2 + 1, ))
-  f111s_native(df, function(t) filter(t, y2 > 2, ))
-  f111s_native(df, function(t) select(t, , y2))
+  expect_dplyr_native(df, function(t) mutate(t, y = y2 + 1, ))
+  expect_dplyr_native(df, function(t) filter(t, y2 > 2, ))
+  expect_dplyr_native(df, function(t) select(t, , y2))
 })

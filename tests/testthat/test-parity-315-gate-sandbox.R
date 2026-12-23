@@ -1,36 +1,5 @@
-# #315 items 2, 3, 4, 5 and 6, end to end in a sandbox: tools/ci-checks,
-# tools/merge-queue and tools/merge-gate run on a throwaway copy of tools/ in
-# temporary git repositories. Nothing reaches GitHub, the GPU or a real
-# baseline:
-#
-#   <t>/origin.git            a bare repository standing in for GitHub's copy
-#   <t>/cuplr                 the "main checkout" (detached), with tools/ copied
-#                             from this worktree and scratchpad/parity/ of its own
-#   <t>/cuplr-wt/_integration the integration worktree on main (queue tests)
-#   <t>/bin                   first on PATH: a fake `gh` (answers from <t>/gh,
-#                             logs every call; a status POST goes to
-#                             <t>/gh/statuses.tsv), a `sleep` that only logs, and
-#                             an `Rscript` that answers tools/run-tests.R,
-#                             tools/run-dplyr-conformance.R and
-#                             tools/conformance-gate.R from fixtures and runs
-#                             the real Rscript for everything else
-#
-# Stubs committed in the sandbox: tools/gpu-run (runs the command, no lock, no
-# pixi), tools/check-deprecations, tools/perf-ratchet, and for the queue tests
-# tools/merge-gate (the fixture's verdict and artifacts). GH_TOKEN and
-# GH_CONFIG_DIR point at nothing, so even a real gh could not post.
-#
-# The fake gh answers what the scripts ask through the REST API:
-#   gh api repos/{owner}/{repo}/commits/<sha>/check-runs   (<t>/gh/check-runs[-n].json)
-#   gh api repos/{owner}/{repo}/commits/<sha>/status       (<t>/gh/status[-n].json)
-#   gh api repos/{owner}/{repo}/commits/<sha>/statuses     (the same, as a list)
-#   gh api -X POST repos/{owner}/{repo}/statuses/<sha> -f state=.. -f context=.. -f description=..
-#   gh pr list | view | comment | merge
-# one page per call, applying --jq when given (and nothing else: no --slurp,
-# no --template, no `gh pr checks`). check-runs-<n>.json answers the n-th
-# query, the last one present repeating, so a check can go from pending to
-# done. `gh pr merge` squash-merges feat/demo onto origin's main, unless
-# <t>/gh/refuse-merge exists.
+# #315: tools/ci-checks, tools/merge-queue, tools/merge-gate and tools/perf, end
+# to end in a sandbox (helper-cleanup-t3.R).
 #
 # tools/ci-checks [--known <tsv>] <sha>: exit 0 = every check on the commit is
 # done and none failed (apart from the known list, `name<TAB>reason`), 1 = a
@@ -38,355 +7,12 @@
 # The wait is CUPLYR_CI_WAIT_SECONDS (polled every CUPLYR_CI_POLL_SECONDS),
 # counted in polls, not by the clock; our own gpu-gate status never counts.
 #
-# The new exit code of tools/merge-queue: 9 = the gate passed, but a check on
-# the head failed or is still pending; nothing merged.
-
-s315_root <- function() {
-  normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
-}
-
-s315_skip <- function() {
-  root <- s315_root()
-  skip_if_not(file.exists(file.path(root, "DESCRIPTION")) &&
-                file.exists(file.path(root, "tools", "lib.sh")),
-              "source tree not available in this test context")
-  for (b in c("bash", "git", "jq", "flock")) {
-    skip_if(!nzchar(Sys.which(b)), paste(b, "not found"))
-  }
-}
-
-s315_exec <- function(path, lines) {
-  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-  writeLines(lines, path)
-  Sys.chmod(path, "755")
-}
-
-s315_git <- function(dir, ...) {
-  out <- suppressWarnings(system2("git", c("-C", shQuote(dir), ...), stdout = TRUE, stderr = TRUE))
-  if (!is.null(attr(out, "status")) && attr(out, "status") != 0L) {
-    stop("git ", paste(c(...), collapse = " "), " failed: ", paste(out, collapse = "\n"), call. = FALSE)
-  }
-  out
-}
-
-s315_fake_gh <- c(
-  "#!/usr/bin/env bash",
-  "# Fake gh for test-parity-315-gate-sandbox.R. Never reaches GitHub.",
-  "set -u",
-  'd="$S315_GH"',
-  '{ printf "gh"; for a in "$@"; do printf " [%s]" "$a"; done; printf "\\n"; } >> "$d/calls.log"',
-  'args=("$@")',
-  'jqexpr=""; method=""; fields=(); body_file=""; body=""',
-  'for ((i = 0; i < ${#args[@]}; i++)); do',
-  '  case "${args[$i]}" in',
-  '    --jq|-q) jqexpr="${args[$((i + 1))]}"; i=$((i + 1)) ;;',
-  '    -X|--method) method="${args[$((i + 1))]}"; i=$((i + 1)) ;;',
-  '    -f|-F|--field|--raw-field) fields+=("${args[$((i + 1))]}"); i=$((i + 1)) ;;',
-  '    --body-file) body_file="${args[$((i + 1))]}"; i=$((i + 1)) ;;',
-  '    --body|-b) body="${args[$((i + 1))]}"; i=$((i + 1)) ;;',
-  '  esac',
-  'done',
-  'answer() { if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$1"; else printf "%s\\n" "$1"; fi; }',
-  'field() { local f; for f in "${fields[@]+"${fields[@]}"}"; do [[ "$f" == "$1="* ]] && { printf "%s" "${f#"$1="}"; return; }; done; }',
-  '# seq_json <base> <default>: <base>-<n>.json for the n-th call, the last present one repeating',
-  'seq_json() {',
-  '  local base="$1" n k',
-  '  n=$(( $(cat "$d/$base.count" 2>/dev/null || echo 0) + 1 ))',
-  '  echo "$n" > "$d/$base.count"',
-  '  for ((k = n; k >= 1; k--)); do [[ -f "$d/$base-$k.json" ]] && { cat "$d/$base-$k.json"; return; }; done',
-  '  if [[ -f "$d/$base.json" ]]; then cat "$d/$base.json"; else printf "%s" "$2"; fi',
-  '}',
-  'case "${1:-} ${2:-}" in',
-  '  "pr list") answer \'[{"number": 42}]\' ;;',
-  '  "pr view")',
-  '    head="$(git -C "$S315_MAIN" rev-parse feat/demo)"',
-  '    answer "{\\"number\\": 42, \\"isDraft\\": false, \\"state\\": \\"OPEN\\", \\"headRefName\\": \\"feat/demo\\", \\"baseRefName\\": \\"main\\", \\"headRefOid\\": \\"$head\\", \\"mergeStateStatus\\": \\"CLEAN\\"}" ;;',
-  '  "pr comment")',
-  '    n=$(( $(ls "$d"/comment-*.md 2>/dev/null | wc -l) + 1 ))',
-  '    if [[ "$body_file" == "-" ]]; then cat > "$d/comment-$n.md"',
-  '    elif [[ -n "$body_file" ]]; then cat "$body_file" > "$d/comment-$n.md"',
-  '    else printf "%s\\n" "$body" > "$d/comment-$n.md"; fi ;;',
-  '  "pr merge")',
-  '    if [[ -f "$d/refuse-merge" ]]; then echo "GraphQL: the merge was refused (fake)" >&2; exit 1; fi',
-  '    c="$d/merge-clone"; rm -rf "$c"',
-  '    git clone -q "$S315_ORIGIN" "$c" &&',
-  '      git -C "$c" -c user.name=s315 -c user.email=s315@example.invalid merge -q --squash origin/feat/demo &&',
-  '      git -C "$c" -c user.name=s315 -c user.email=s315@example.invalid commit -q -m "squash (#42)" &&',
-  '      git -C "$c" push -q origin HEAD:main || exit 1',
-  '    echo merged >> "$d/merges.log" ;;',
-  '  api\\ *)',
-  '    [[ -f "$d/api-fail" ]] && { echo "HTTP 502: Bad Gateway (fake)" >&2; exit 1; }',
-  '    path=""',
-  '    for a in "${args[@]:1}"; do case "$a" in repos/*|/repos/*) path="$a"; break ;; esac; done',
-  '    case "$path" in',
-  '      */commits/*/check-runs*) answer "$(seq_json check-runs \'{"total_count": 0, "check_runs": []}\')" ;;',
-  '      */commits/*/statuses*) answer "$(seq_json status \'{"state": "success", "statuses": []}\' | jq \'.statuses\')" ;;',
-  '      */commits/*/status*) answer "$(seq_json status \'{"state": "success", "statuses": []}\')" ;;',
-  '      */statuses/*)',
-  '        printf "%s\\t%s\\t%s\\t%s\\n" "${path##*/}" "$(field state)" "$(field context)" "$(field description)" >> "$d/statuses.tsv"',
-  '        answer \'{"id": 1}\' ;;',
-  '      *) echo "fake gh: unhandled api path: $path" >&2; exit 1 ;;',
-  '    esac ;;',
-  '  *) echo "fake gh: unhandled command: $*" >&2; exit 1 ;;',
-  'esac'
-)
-
-s315_fake_sleep <- c(
-  "#!/usr/bin/env bash",
-  'echo "${1:-}" >> "$S315_GH/sleep.log"'
-)
-
-s315_fake_rscript <- c(
-  "#!/usr/bin/env bash",
-  "# Rscript for the sandbox: fixture answers for the GPU runs, the real Rscript otherwise.",
-  'fix="$S315_FIX"',
-  'case "${1:-}" in',
-  '  tools/run-tests.R)',
-  '    mode="$2"; shift 2; out=""',
-  '    while [[ $# -gt 0 ]]; do if [[ "$1" == --out ]]; then out="$2"; shift; fi; shift; done',
-  '    echo "$mode" >> "$fix/runs.log"',
-  '    if [[ -n "$out" && -f "$fix/$mode.tsv" ]]; then cp "$fix/$mode.tsv" "$out"; fi',
-  '    if [[ "$mode" == perf && -n "${CUPLYR_PERF_OBSERVATIONS:-}" && -f "$fix/perf_observations.tsv" ]]; then',
-  '      cp "$fix/perf_observations.tsv" "$CUPLYR_PERF_OBSERVATIONS"',
-  '    fi',
-  '    if [[ -f "$fix/$mode.log" ]]; then cat "$fix/$mode.log"; fi',
-  '    exit "$(cat "$fix/$mode.rc" 2>/dev/null || echo 0)" ;;',
-  '  tools/run-dplyr-conformance.R)',
-  '    shift; ids=""',
-  '    while [[ $# -gt 0 ]]; do if [[ "$1" == --ids ]]; then ids="$2"; shift; fi; shift; done',
-  '    if [[ -n "$ids" ]]; then cp "$fix/conformance.tsv" "$ids"; fi',
-  '    echo "fixture conformance run"; exit 0 ;;',
-  '  tools/conformance-gate.R)',
-  '    echo "conformance: PASS (fixture)"; exit 0 ;;',
-  '  *) exec "$S315_RSCRIPT" "$@" ;;',
-  'esac'
-)
-
-s315_gpu_run_stub <- c(
-  "#!/usr/bin/env bash",
-  "# sandbox stub: no lock, no pixi; run what follows --",
-  'while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done',
-  "shift",
-  'exec "$@"'
-)
-
-s315_gate_stub <- c(
-  "#!/usr/bin/env bash",
-  "# sandbox stub of the gate: the fixture's verdict and artifacts, no GPU",
-  'out="$1"; mkdir -p "$out"',
-  'fix="$S315_FIX"',
-  'printf "%s %s\\n" "$(git rev-parse HEAD)" "$(git rev-parse main)" > "$fix/gate-ran-on"',
-  'cp "$fix/gate-summary.txt" "$out/summary.txt"',
-  'cp "$fix/suite.tsv" "$out/suite.tsv"',
-  'cp "$fix/conformance.tsv" "$out/conformance.tsv"',
-  'printf "id\\tcalibration\\tcurrent_s\\traw_scale\\tscale\\tobserved_s\\titerations\\treps\\n" > "$out/perf_observations.tsv"',
-  'cat "$out/summary.txt"',
-  'exit "$(cat "$fix/gate.rc" 2>/dev/null || echo 0)"'
-)
-
-s315_suite_rows <- data.frame(
-  file = c("test-a.R", "test-a.R", "test-b.R", "test-a.R@sorted0"),
-  test = c("a1", "a2", "b1", "a1"),
-  status = c("pass", "pass", "skip", "pass"),
-  seconds = "0.1", file_seconds = "1", shard = c("1", "1", "2", "sorted0"),
-  stringsAsFactors = FALSE
-)
-
-s315_write_tsv <- function(df, path) {
-  utils::write.table(df, path, sep = "\t", quote = FALSE, row.names = FALSE)
-}
-
-s315_read_tsv <- function(path) {
-  utils::read.delim(path, sep = "\t", quote = "", stringsAsFactors = FALSE,
-                    colClasses = "character", na.strings = character(), comment.char = "")
-}
-
-s315_perf_entry <- function(s = 0.01) {
-  list(median_s = s, recorded_at = "x", commit = "x", iterations = 5)
-}
-
-s315_write_perf_baseline <- function(path, ids) {
-  b <- stats::setNames(lapply(ids, function(i) s315_perf_entry()), ids)
-  b[["_calibration"]] <- s315_perf_entry()
-  b[["_calibration_transfer"]] <- s315_perf_entry()
-  writeLines(jsonlite::toJSON(b, auto_unbox = TRUE, pretty = TRUE, digits = NA), path)
-}
-
-# Build a sandbox. gate = "stub": tools/merge-gate is the stub (queue tests);
-# "real": the worktree's own (gate tests). Returns paths and the env to run with.
-s315_sandbox <- function(gate = c("stub", "real"), frame = parent.frame()) {
-  gate <- match.arg(gate)
-  skip_if_not_installed("jsonlite")
-  t <- normalizePath(withr::local_tempdir("cuplyr315g-", .local_envir = frame))
-  bin <- file.path(t, "bin")
-  gh <- file.path(t, "gh")
-  fix <- file.path(t, "fix")
-  for (d in c(bin, gh, fix, file.path(t, "ghconfig"))) dir.create(d)
-  s315_exec(file.path(bin, "gh"), s315_fake_gh)
-  s315_exec(file.path(bin, "sleep"), s315_fake_sleep)
-  s315_exec(file.path(bin, "Rscript"), s315_fake_rscript)
-
-  origin <- file.path(t, "origin.git")
-  main <- file.path(t, "cuplr")
-  s315_git(t, "init", "-q", "--bare", "-b", "main", shQuote(origin))
-  dir.create(main)
-  s315_git(main, "init", "-q", "-b", "main")
-  s315_git(main, "config", "user.name", "s315")
-  s315_git(main, "config", "user.email", "s315@example.invalid")
-  s315_git(main, "config", "commit.gpgsign", "false")
-
-  tools_src <- list.files(file.path(s315_root(), "tools"), full.names = TRUE)
-  tools_src <- tools_src[!dir.exists(tools_src)]
-  dir.create(file.path(main, "tools"))
-  ok <- file.copy(tools_src, file.path(main, "tools"), copy.mode = TRUE)
-  stopifnot(all(ok))
-  s315_exec(file.path(main, "tools", "gpu-run"), s315_gpu_run_stub)
-  s315_exec(file.path(main, "tools", "check-deprecations"),
-            c("#!/usr/bin/env bash", 'echo "deprecations: PASS (fixture)"'))
-  s315_exec(file.path(main, "tools", "perf-ratchet"),
-            c("#!/usr/bin/env bash", 'echo "perf-ratchet $*" >> "$S315_FIX/ratchet.log"'))
-  if (gate == "stub") s315_exec(file.path(main, "tools", "merge-gate"), s315_gate_stub)
-  dir.create(file.path(main, "tests", "testthat"), recursive = TRUE)
-  writeLines('test_that("a1", { expect_true(TRUE) })', file.path(main, "tests", "testthat", "test-a.R"))
-  writeLines('test_that("b1", { expect_true(TRUE) })', file.path(main, "tests", "testthat", "test-b.R"))
-  writeLines("scratchpad/", file.path(main, ".gitignore"))
-  s315_git(main, "add", "-A")
-  s315_git(main, "commit", "-q", "-m", "base")
-  s315_git(main, "remote", "add", "origin", shQuote(origin))
-  s315_git(main, "push", "-q", "origin", "main")
-
-  # the feature branch and its pull request's commit
-  s315_git(main, "checkout", "-q", "-b", "feat/demo")
-  writeLines("a feature", file.path(main, "feature.txt"))
-  s315_git(main, "add", "feature.txt")
-  s315_git(main, "commit", "-q", "-m", shQuote("feat: demo"))
-  feat_sha <- s315_git(main, "rev-parse", "HEAD")
-  s315_git(main, "push", "-q", "origin", "feat/demo")
-  s315_git(main, "checkout", "-q", "--detach", "main")
-
-  integ <- file.path(t, "cuplr-wt", "_integration")
-  if (gate == "stub") {
-    dir.create(dirname(integ))
-    s315_git(main, "worktree", "add", "-q", shQuote(integ), "main")
-  }
-
-  parity <- file.path(main, "scratchpad", "parity")
-  dir.create(file.path(parity, "features"), recursive = TRUE)
-  writeLines(c("feat: demo", "", "A demo feature."), file.path(parity, "features", "demo.commit.txt"))
-  writeLines(feat_sha, file.path(parity, "features", "demo.protected"))
-  writeLines(c("file\ttest\tstatus", "test-x.R\tx\tpass"), file.path(parity, "conformance_baseline.tsv"))
-  writeLines(c("file\ttest\tstatus", "test-x.R\tx\tpass"), file.path(fix, "conformance.tsv"))
-
-  # the gate's fixtures
-  s315_write_tsv(s315_suite_rows, file.path(fix, "suite.tsv"))
-  writeLines(c("suite: 2 files in 2 parallel shard(s)",
-               "sorted0 route hits: arrange=1 window=2 summarise=3 distinct=4 n_distinct=5",
-               "", "RESULT: 3 pass, 0 fail, 0 error, 1 skip"),
-             file.path(fix, "suite.log"))
-  writeLines(c("deprecations: PASS (fixture)", "suite: PASS", "RESULT: 3 pass, 0 fail, 0 error, 1 skip",
-               "perf: PASS", "conformance: PASS (fixture)"),
-             file.path(fix, "gate-summary.txt"))
-  s315_write_tsv(data.frame(
-    file = "test-perf-regression.R",
-    test = c("perf: bench_a", "perf: bench_b", "perf: brand_new"),
-    status = c("pass", "pass", "skip"), seconds = "1", file_seconds = "3", shard = "1",
-    stringsAsFactors = FALSE), file.path(fix, "perf.tsv"))
-  writeLines("RESULT: 2 pass, 0 fail, 0 error, 1 skip", file.path(fix, "perf.log"))
-  writeLines(c("id\tcalibration\tcurrent_s\traw_scale\tscale\tobserved_s\titerations\treps",
-               "bench_a\tkernel\t0.01\t1\t1\t0.01\t5\t1",
-               "bench_b\tkernel\t0.01\t1\t1\t0.01\t5\t1",
-               "brand_new\tkernel\t0.01\t1\t1\t0.01\t5\t1"),
-             file.path(fix, "perf_observations.tsv"))
-  s315_write_perf_baseline(file.path(main, "scratchpad", "perf_baseline.json"), c("bench_a", "bench_b"))
-
-  env <- c(
-    PATH = paste(bin, R.home("bin"), Sys.getenv("PATH"), sep = .Platform$path.sep),
-    S315_GH = gh, S315_FIX = fix, S315_MAIN = main, S315_ORIGIN = origin,
-    S315_RSCRIPT = file.path(R.home("bin"), "Rscript"),
-    GH_TOKEN = "s315-not-a-token", GITHUB_TOKEN = "s315-not-a-token",
-    GH_ENTERPRISE_TOKEN = NA, GH_HOST = NA,
-    GH_CONFIG_DIR = file.path(t, "ghconfig"), GH_PROMPT_DISABLED = "1",
-    GIT_TERMINAL_PROMPT = "0",
-    CUPLYR_CI_WAIT_SECONDS = "60", CUPLYR_CI_POLL_SECONDS = "30",
-    CUPLYR_GPU_LOCK_HELD = NA, CUPLYR_SUITE_RECORD_INIT = NA,
-    CUPLYR_PERF_BASELINE = NA, CUPLYR_PERF_OBSERVATIONS = NA, CUPLYR_PERF_RECORD = NA
-  )
-  list(t = t, main = main, integ = integ, origin = origin, gh = gh, fix = fix,
-       parity = parity, feat_sha = feat_sha, env = env)
-}
-
-# Run a sandbox script (path relative to the sandbox main checkout) with args.
-s315_run <- function(sb, script, args = character(), env = character(), wd = sb$main) {
-  vars <- sb$env
-  vars[names(env)] <- env
-  out <- withr::with_dir(wd, withr::with_envvar(vars, suppressWarnings(system2(
-    "bash", c(shQuote(file.path(sb$main, script)), vapply(args, shQuote, "")),
-    stdout = TRUE, stderr = TRUE))))
-  list(status = as.integer(attr(out, "status") %||% 0L), output = as.character(out))
-}
-
-s315_info <- function(r) paste(r$output, collapse = "\n")
-
-# The fake gh's log of status posts: sha, state, context, description.
-s315_statuses <- function(sb) {
-  p <- file.path(sb$gh, "statuses.tsv")
-  if (!file.exists(p)) {
-    return(data.frame(sha = character(), state = character(), context = character(),
-                      description = character(), stringsAsFactors = FALSE))
-  }
-  x <- utils::read.delim(p, sep = "\t", quote = "", header = FALSE, stringsAsFactors = FALSE,
-                         colClasses = "character", na.strings = character(), comment.char = "")
-  names(x) <- c("sha", "state", "context", "description")[seq_len(ncol(x))]
-  x
-}
-
-s315_gate_statuses <- function(sb) {
-  s <- s315_statuses(sb)
-  s[s$context == "gpu-gate", , drop = FALSE]
-}
-
-s315_calls <- function(sb) {
-  p <- file.path(sb$gh, "calls.log")
-  if (file.exists(p)) readLines(p, warn = FALSE) else character()
-}
-
-s315_merged <- function(sb) any(grepl("^gh \\[pr\\] \\[merge\\]", s315_calls(sb)))
-
-s315_check_runs <- function(...) {
-  runs <- list(...)
-  jsonlite::toJSON(list(total_count = length(runs), check_runs = runs), auto_unbox = TRUE,
-                   null = "null")
-}
-
-s315_run_obj <- function(name, status = "completed", conclusion = "success") {
-  list(name = name, status = status, conclusion = if (is.null(conclusion)) NULL else conclusion)
-}
-
-s315_set_checks <- function(sb, json, n = NULL) {
-  f <- if (is.null(n)) "check-runs.json" else sprintf("check-runs-%d.json", n)
-  writeLines(json, file.path(sb$gh, f))
-}
-
-s315_set_status <- function(sb, statuses) {
-  writeLines(jsonlite::toJSON(list(state = "success", statuses = statuses), auto_unbox = TRUE),
-             file.path(sb$gh, "status.json"))
-}
-
-s315_green <- function() {
-  s315_check_runs(s315_run_obj("ubuntu-latest (release)"),
-                  s315_run_obj("ubuntu-latest (devel)", conclusion = "neutral"),
-                  s315_run_obj("macos-latest (release)", conclusion = "skipped"))
-}
-
-s315_main7 <- function(sb) substr(s315_git(sb$origin, "rev-parse", "main"), 1L, 7L)
+# tools/merge-queue exits 9 when the gate passed but a check on the head failed
+# or is still pending; nothing is merged.
 
 # =============================================================================
 # tools/ci-checks
 # =============================================================================
-
-s315_ci <- function(sb, args = character(), env = character()) {
-  s315_run(sb, "tools/ci-checks", c(args, sb$feat_sha), env = env)
-}
 
 test_that("#315 ci-checks: done and green, neutral or skipped passes; gpu-gate is ignored", {
   s315_skip()
@@ -403,8 +29,7 @@ test_that("#315 ci-checks: done and green, neutral or skipped passes; gpu-gate i
 test_that("#315 ci-checks: a failed check run fails and is named", {
   s315_skip()
   sb <- s315_sandbox()
-  s315_set_checks(sb, s315_check_runs(s315_run_obj("ubuntu-latest (release)"),
-                                      s315_run_obj("macos-latest (release)", conclusion = "failure")))
+  s315_set_checks(sb, s315_red())
   r <- s315_ci(sb)
   expect_identical(r$status, 1L, info = s315_info(r))
   expect_true(any(grepl("macos-latest (release)", r$output, fixed = TRUE)), info = s315_info(r))
@@ -434,8 +59,7 @@ test_that("#315 ci-checks: a failing commit status other than gpu-gate fails", {
 test_that("#315 ci-checks: a failure on the known list is accepted and said so", {
   s315_skip()
   sb <- s315_sandbox()
-  s315_set_checks(sb, s315_check_runs(s315_run_obj("ubuntu-latest (release)"),
-                                      s315_run_obj("macos-latest (release)", conclusion = "failure")))
+  s315_set_checks(sb, s315_red())
   known <- file.path(sb$t, "known.tsv")
   writeLines(c("name\treason", "macos-latest (release)\tissue 255: the macOS job fails on main"), known)
   r <- s315_ci(sb, c("--known", known))
@@ -513,15 +137,66 @@ test_that("#315 ci-checks: the repository's known list exists, with a reason on 
   expect_true(all(nzchar(trimws(k$reason))))
 })
 
+test_that("#315 extra, ci-checks: no check run at all is pending, then counts once runs exist", {
+  s315_skip()
+  sb <- s315_sandbox()  # the fake answers an empty list until told otherwise
+  r <- s315_ci(sb, env = c(CUPLYR_CI_WAIT_SECONDS = "0"))
+  expect_identical(r$status, 2L, info = s315_info(r))
+  expect_true(any(grepl("no check runs", r$output, fixed = TRUE)), info = s315_info(r))
+
+  # a workflow that registers after the first look
+  sb2 <- s315_sandbox()
+  s315_set_checks(sb2, s315_check_runs(), n = 1L)
+  s315_set_checks(sb2, s315_green(), n = 2L)
+  r2 <- s315_ci(sb2)
+  expect_identical(r2$status, 0L, info = s315_info(r2))
+  expect_true(file.exists(file.path(sb2$gh, "sleep.log")))
+
+  # and one that never does is not a pass after the wait
+  sb3 <- s315_sandbox()
+  r3 <- s315_ci(sb3)
+  expect_identical(r3$status, 2L, info = s315_info(r3))
+})
+
+test_that("#315 extra, ci-checks: a failed gh call is tried again, a counted number of times", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  writeLines("2", file.path(sb$gh, "fail-first"))  # two failures, the third call answers
+  r <- s315_ci(sb)
+  expect_identical(r$status, 0L, info = s315_info(r))
+  slept <- readLines(file.path(sb$gh, "sleep.log"), warn = FALSE)
+  expect_length(slept, 2L)
+
+  # more failures than retries: can't decide
+  sb2 <- s315_sandbox()
+  s315_set_checks(sb2, s315_green())
+  writeLines("3", file.path(sb2$gh, "fail-first"))
+  r2 <- s315_ci(sb2)
+  expect_identical(r2$status, 3L, info = s315_info(r2))
+  expect_length(readLines(file.path(sb2$gh, "sleep.log"), warn = FALSE), 2L)
+
+  # no retries asked: the first failure decides
+  sb3 <- s315_sandbox()
+  s315_set_checks(sb3, s315_green())
+  writeLines("1", file.path(sb3$gh, "fail-first"))
+  r3 <- s315_ci(sb3, env = c(CUPLYR_CI_RETRIES = "0"))
+  expect_identical(r3$status, 3L, info = s315_info(r3))
+  expect_false(file.exists(file.path(sb3$gh, "sleep.log")))
+})
+
+test_that("#315 extra, ci-checks: a truncated list of commit statuses can't decide", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  s315_set_status(sb, list(list(context = "ci/a", state = "success")), total_count = 3L)
+  r <- s315_ci(sb)
+  expect_identical(r$status, 3L, info = s315_info(r))
+})
+
 # =============================================================================
 # tools/merge-queue
 # =============================================================================
-
-s315_queue <- function(sb, args = "demo", env = character()) {
-  s315_run(sb, "tools/merge-queue", args, env = env)
-}
-
-s315_record <- function(sb) file.path(sb$parity, "suite_baseline.tsv")
 
 test_that("#315 queue: a passing gate with green checks merges, and the success names the gated main", {
   s315_skip()
@@ -534,7 +209,7 @@ test_that("#315 queue: a passing gate with green checks merges, and the success 
   expect_identical(r$status, 0L, info = s315_info(r))
   expect_true(s315_merged(sb))
   expect_true(any(grepl("check-runs", s315_calls(sb), fixed = TRUE)))
-  st <- s315_gate_statuses(sb)
+  st <- s315_statuses(sb)
   expect_gte(nrow(st), 1L)
   expect_identical(st$state[[nrow(st)]], "success")
   expect_true(grepl(main7, st$description[[nrow(st)]], fixed = TRUE), info = st$description[[nrow(st)]])
@@ -550,15 +225,14 @@ test_that("#315 queue: a passing gate with green checks merges, and the success 
 test_that("#315 queue: a failed check on the head stops the merge with exit 9", {
   s315_skip()
   sb <- s315_sandbox()
-  s315_set_checks(sb, s315_check_runs(s315_run_obj("ubuntu-latest (release)"),
-                                      s315_run_obj("macos-latest (release)", conclusion = "failure")))
+  s315_set_checks(sb, s315_red())
   main7 <- s315_main7(sb)
   r <- s315_queue(sb)
   expect_identical(r$status, 9L, info = s315_info(r))
-  expect_false(s315_merged(sb))
+  expect_false(s315_merge_called(sb))
   expect_identical(s315_main7(sb), main7)
   expect_true(any(grepl("macos-latest (release)", r$output, fixed = TRUE)), info = s315_info(r))
-  st <- s315_gate_statuses(sb)
+  st <- s315_statuses(sb)
   expect_gte(nrow(st), 1L)
   expect_false(identical(st$state[[nrow(st)]], "success"))
   expect_true(grepl(main7, st$description[[nrow(st)]], fixed = TRUE), info = st$description[[nrow(st)]])
@@ -574,10 +248,10 @@ test_that("#315 queue: a check still pending after the wait stops the merge with
   main7 <- s315_main7(sb)
   r <- s315_queue(sb)
   expect_identical(r$status, 9L, info = s315_info(r))
-  expect_false(s315_merged(sb))
+  expect_false(s315_merge_called(sb))
   expect_identical(s315_main7(sb), main7)
   expect_true(any(grepl("pending", r$output, ignore.case = TRUE)), info = s315_info(r))
-  st <- s315_gate_statuses(sb)
+  st <- s315_statuses(sb)
   expect_false(identical(st$state[[nrow(st)]], "success"))
   expect_false(file.exists(s315_record(sb)))
 })
@@ -589,8 +263,8 @@ test_that("#315 queue: --no-merge never posts success; it posts pending naming t
   main7 <- s315_main7(sb)
   r <- s315_queue(sb, c("--no-merge", "demo"))
   expect_identical(r$status, 0L, info = s315_info(r))
-  expect_false(s315_merged(sb))
-  st <- s315_gate_statuses(sb)
+  expect_false(s315_merge_called(sb))
+  st <- s315_statuses(sb)
   expect_gte(nrow(st), 1L)
   expect_false(any(st$state == "success"))
   expect_identical(st$state[[nrow(st)]], "pending")
@@ -607,7 +281,7 @@ test_that("#315 queue: a merge GitHub refuses (exit 7) leaves no success behind"
   r <- s315_queue(sb)
   expect_identical(r$status, 7L, info = s315_info(r))
   expect_identical(s315_main7(sb), main7)
-  st <- s315_gate_statuses(sb)
+  st <- s315_statuses(sb)
   expect_gte(nrow(st), 1L)
   expect_false(identical(st$state[[nrow(st)]], "success"))
   expect_true(grepl(main7, st$description[[nrow(st)]], fixed = TRUE), info = st$description[[nrow(st)]])
@@ -626,8 +300,8 @@ test_that("#315 queue: a failed gate posts failure naming the gated main and kee
   main7 <- s315_main7(sb)
   r <- s315_queue(sb)
   expect_identical(r$status, 1L, info = s315_info(r))
-  expect_false(s315_merged(sb))
-  st <- s315_gate_statuses(sb)
+  expect_false(s315_merge_called(sb))
+  st <- s315_statuses(sb)
   expect_identical(st$state[[nrow(st)]], "failure")
   expect_true(grepl(main7, st$description[[nrow(st)]], fixed = TRUE), info = st$description[[nrow(st)]])
   expect_identical(readLines(s315_record(sb)), before)
@@ -646,26 +320,226 @@ test_that("#315 queue: the exit codes are documented in the script and the orche
               label = "the first recording of the suite record in SKILL.md")
 })
 
+test_that("#315 extra, queue: the known-failure list that counts is main's, not the candidate's", {
+  s315_skip()
+  known <- c("name\treason", "macos-latest (release)\tthe macOS job fails on main")
+  # the pull request lists its own failure: that must not vouch for itself
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_red())
+  s315_git(sb$main, "checkout", "-q", "feat/demo")
+  writeLines(known, file.path(sb$main, "tools", "ci-known-failures.tsv"))
+  s315_commit(sb$main, "the feature lists its own failure", "tools/ci-known-failures.tsv")
+  s315_git(sb$main, "push", "-q", "origin", "feat/demo")
+  s315_git(sb$main, "checkout", "-q", "--detach", "main")
+  main_before <- s315_main_sha(sb)
+  r <- s315_queue(sb)
+  expect_identical(r$status, 9L, info = s315_info(r))
+  expect_identical(s315_main_sha(sb), main_before)
+  expect_false(s315_merged(sb))
+  expect_true(any(grepl("macos-latest (release)", r$output, fixed = TRUE)), info = s315_info(r))
+  st <- s315_statuses(sb)
+  expect_false(any(st$state == "success"))
+
+  # main's own list does accept it; the acceptance reaches the comment
+  sb2 <- s315_sandbox()
+  s315_set_checks(sb2, s315_red())
+  writeLines(known, file.path(sb2$integ, "tools", "ci-known-failures.tsv"))
+  s315_commit(sb2$integ, "known failure", "tools/ci-known-failures.tsv")
+  s315_git(sb2$integ, "push", "-q", "origin", "main")
+  r2 <- s315_queue(sb2)
+  expect_identical(r2$status, 0L, info = s315_info(r2))
+  expect_true(s315_merged(sb2))
+  comments <- list.files(sb2$gh, pattern = "^comment-.*[.]md$", full.names = TRUE)
+  expect_gte(length(comments), 1L)
+  text <- paste(unlist(lapply(comments, readLines, warn = FALSE)), collapse = "\n")
+  expect_true(grepl("accepted macos-latest (release)", text, fixed = TRUE), info = text)
+})
+
+test_that("#315 extra, queue: a failed suite record write exits 6 and leaves the record, with the merge's success standing", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  # a suite.tsv without a status column can't become a record
+  s315_write_tsv(s315_suite_rows[, c("file", "test")], file.path(sb$fix, "suite.tsv"))
+  writeLines(c("file\ttest\tstatus", "test-old.R\told\tpass"), s315_record(sb))
+  writeLines("0123456789abcdef0123456789abcdef01234567", s315_record_commit(sb))
+  record_before <- readLines(s315_record(sb))
+  commit_before <- readLines(s315_record_commit(sb))
+  r <- s315_queue(sb)
+  expect_identical(r$status, 6L, info = s315_info(r))
+  expect_true(s315_merged(sb))
+  expect_identical(readLines(s315_record(sb)), record_before)
+  expect_identical(readLines(s315_record_commit(sb)), commit_before)
+  expect_length(list.files(sb$parity, pattern = "[.]tmp[.]"), 0L)
+  # the perf ratchet still ran, and the merge's success is the last word
+  expect_true(file.exists(file.path(sb$fix, "ratchet.log")))
+  st <- s315_statuses(sb)
+  expect_identical(st$state, "success")
+})
+
+test_that("#315 extra, queue: the record's commit is stored beside it, and only a merged gate writes it", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  r <- s315_queue(sb)
+  expect_identical(r$status, 0L, info = s315_info(r))
+  expect_true(file.exists(s315_record_commit(sb)))
+  expect_identical(trimws(readLines(s315_record_commit(sb))), s315_main_sha(sb))
+  # a normal run posts exactly one status: the trap leaves a merged success alone
+  expect_identical(s315_statuses(sb)$state, "success")
+
+  # a gate that fails writes neither file
+  sb2 <- s315_sandbox()
+  s315_set_checks(sb2, s315_green())
+  writeLines("1", file.path(sb2$fix, "gate.rc"))
+  r2 <- s315_queue(sb2)
+  expect_identical(r2$status, 1L, info = s315_info(r2))
+  expect_false(file.exists(s315_record(sb2)))
+  expect_false(file.exists(s315_record_commit(sb2)))
+})
+
+test_that("#315 extra, queue: a queue killed between the success and the merge resets gpu-gate to pending", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  file.create(file.path(sb$gh, "kill-on-merge"))
+  main_before <- s315_main_sha(sb)
+  r <- s315_queue(sb)
+  expect_identical(r$status, 143L, info = s315_info(r))
+  expect_identical(s315_main_sha(sb), main_before)
+  expect_false(s315_merged(sb))
+  st <- s315_statuses(sb)
+  expect_identical(st$state, c("success", "pending"))
+  expect_true(grepl(substr(main_before, 1L, 7L), st$description[[2]], fixed = TRUE), info = st$description[[2]])
+  expect_true(all(nchar(st$description) <= 140L))
+  expect_false(file.exists(s315_record(sb)))
+})
+
+test_that("#315 extra, queue: a refused merge posts one pending, not two", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  file.create(file.path(sb$gh, "refuse-merge"))
+  r <- s315_queue(sb)
+  expect_identical(r$status, 7L, info = s315_info(r))
+  expect_identical(s315_statuses(sb)$state, c("success", "pending"))
+})
+
+test_that("#315 extra, queue: a signal while the merge goes through leaves the merged success alone", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  file.create(file.path(sb$gh, "kill-after-merge"))
+  main_before <- s315_main_sha(sb)
+  r <- s315_queue(sb)
+  expect_identical(r$status, 143L, info = s315_info(r))
+  expect_true(s315_merged(sb))
+  expect_false(identical(s315_main_sha(sb), main_before))
+  # GitHub says MERGED: no pending over the merged pull request
+  expect_identical(s315_statuses(sb)$state, "success")
+  expect_true(any(grepl("is merged", r$output, fixed = TRUE)), info = s315_info(r))
+  expect_true(any(grepl("nothing ratcheted", r$output, fixed = TRUE)), info = s315_info(r))
+  # and nothing was ratcheted
+  expect_false(file.exists(s315_record(sb)))
+  expect_false(file.exists(file.path(sb$fix, "ratchet.log")))
+})
+
+# The queue's own copy against origin/main's (the main checkout stays behind
+# after a merge that changed tools/).
+s315_change_tools_on_main <- function(sb, file) {
+  path <- file.path(sb$integ, "tools", file)
+  cat("# a later version\n", file = path, append = TRUE)
+  s315_commit(sb$integ, paste("change", file), file.path("tools", file))
+  s315_git(sb$integ, "push", "-q", "origin", "main")
+}
+
+test_that("#315 extra, queue: a queue script or lib.sh that isn't origin/main's refuses with exit 2 before posting", {
+  s315_skip()
+  # main moved on with a new queue script; the main checkout still has the old
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  s315_change_tools_on_main(sb, "merge-queue")
+  main_before <- s315_main_sha(sb)
+  r <- s315_queue(sb)
+  expect_identical(r$status, 2L, info = s315_info(r))
+  expect_true(any(grepl("tools/merge-queue", r$output, fixed = TRUE)), info = s315_info(r))
+  expect_true(any(grepl("checkout --detach origin/main", r$output, fixed = TRUE)), info = s315_info(r))
+  expect_false(any(grepl("tools/lib.sh", r$output, fixed = TRUE)), info = s315_info(r))
+  # before the gate and before anything reached the pull request
+  expect_length(s315_calls(sb), 0L)
+  expect_false(dir.exists(file.path(sb$parity, "gates")))
+  expect_false(s315_merged(sb))
+  expect_identical(s315_main_sha(sb), main_before)
+
+  # a local edit of lib.sh in the main checkout is caught the same way
+  sb2 <- s315_sandbox()
+  s315_set_checks(sb2, s315_green())
+  cat("# a local edit\n", file = file.path(sb2$main, "tools", "lib.sh"), append = TRUE)
+  r2 <- s315_queue(sb2)
+  expect_identical(r2$status, 2L, info = s315_info(r2))
+  expect_true(any(grepl("tools/lib.sh", r2$output, fixed = TRUE)), info = s315_info(r2))
+  expect_length(s315_calls(sb2), 0L)
+
+  # main changing another tools/ file (the integration worktree runs main's) is fine
+  sb3 <- s315_sandbox()
+  s315_set_checks(sb3, s315_green())
+  s315_change_tools_on_main(sb3, "ci-checks")
+  r3 <- s315_queue(sb3)
+  expect_identical(r3$status, 0L, info = s315_info(r3))
+  expect_true(s315_merged(sb3))
+})
+
+test_that("#315 extra, queue: CUPLYR_QUEUE_ANY_VERSION=1 runs a copy that isn't origin/main's", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  s315_change_tools_on_main(sb, "merge-queue")
+  r <- s315_queue(sb, env = c(CUPLYR_QUEUE_ANY_VERSION = "1"))
+  expect_identical(r$status, 0L, info = s315_info(r))
+  expect_true(s315_merged(sb))
+  expect_identical(s315_statuses(sb)$state, "success")
+})
+
+test_that("#315 extra, queue: a long wait puts a count in the comment, not every 'looking again' line", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_check_runs(s315_run_obj("ubuntu-latest (release)", status = "in_progress",
+                                                   conclusion = NULL)))
+  r <- s315_queue(sb, env = c(CUPLYR_CI_WAIT_SECONDS = "300", CUPLYR_CI_POLL_SECONDS = "30"))
+  expect_identical(r$status, 9L, info = s315_info(r))
+  # the terminal has them all ...
+  expect_gte(sum(grepl("looking again", r$output, fixed = TRUE)), 5L)
+  # ... the comment a count
+  comments <- list.files(sb$gh, pattern = "^comment-.*[.]md$", full.names = TRUE)
+  expect_gte(length(comments), 1L)
+  text <- paste(readLines(comments[[length(comments)]], warn = FALSE), collapse = "\n")
+  expect_false(grepl("looking again", text, fixed = TRUE), info = text)
+  expect_true(grepl("looked again", text, fixed = TRUE), info = text)
+  expect_true(grepl("ubuntu-latest (release)", text, fixed = TRUE), info = text)
+})
+
+test_that("#315 extra, queue: the ids a gate retired reach the perf ratchet", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_set_checks(sb, s315_green())
+  writeLines("bench_gone", file.path(sb$fix, "perf_retired.txt"))
+  r <- s315_queue(sb)
+  expect_identical(r$status, 0L, info = s315_info(r))
+  log <- readLines(file.path(sb$fix, "ratchet.log"), warn = FALSE)
+  expect_true(any(grepl("--retired .*perf_retired[.]txt", log)), info = paste(log, collapse = "\n"))
+
+  # no retired ids: no option
+  sb2 <- s315_sandbox()
+  s315_set_checks(sb2, s315_green())
+  r2 <- s315_queue(sb2)
+  expect_identical(r2$status, 0L, info = s315_info(r2))
+  log2 <- readLines(file.path(sb2$fix, "ratchet.log"), warn = FALSE)
+  expect_false(any(grepl("--retired", log2, fixed = TRUE)))
+})
+
 # =============================================================================
 # tools/merge-gate
 # =============================================================================
-
-s315_gate <- function(sb, env = character()) {
-  out <- file.path(sb$parity, "gates", "demo-20990101T000000")
-  r <- s315_run(sb, "tools/merge-gate", out, env = env)
-  sp <- file.path(out, "summary.txt")
-  r$summary <- if (file.exists(sp)) readLines(sp, warn = FALSE) else character()
-  r$out <- out
-  r
-}
-
-s315_gate_sandbox <- function(frame = parent.frame()) {
-  sb <- s315_sandbox("real", frame = frame)
-  s315_write_tsv(s315_suite_rows[, c("file", "test", "status")], s315_record(sb))
-  sb
-}
-
-s315_sinfo <- function(r) paste(c(r$summary, "----", r$output), collapse = "\n")
 
 test_that("#315 gate: a sound run passes, with the suite record step and the sorted0 line in the summary", {
   s315_skip()
@@ -756,4 +630,89 @@ test_that("#315 gate: the gate never writes the suite record or the perf baselin
   expect_identical(r$status, 0L, info = s315_sinfo(r))
   expect_identical(readLines(s315_record(sb)), rec)
   expect_identical(readLines(b), perf)
+})
+
+test_that("#315 extra, gate: a renamed benchmark passes the real gate script and its id is written for the ratchet", {
+  s315_skip()
+  sb <- s315_gate_sandbox(benchmarks = TRUE)
+  s315_write_perf_baseline(file.path(sb$main, "scratchpad", "perf_baseline.json"),
+                           c("bench_a", "bench_b", "bench_gone"))
+  r <- s315_gate(sb)
+  expect_false(r$status == 0L, info = s315_sinfo(r))
+  expect_true(any(grepl("^perf: FAIL.*bench_gone", r$summary)), info = paste(r$summary, collapse = "\n"))
+
+  # the candidate edits the benchmarks file (here: the working tree against main)
+  writeLines('test_that("perf: bench_b", { expect_true(TRUE) })',
+             file.path(sb$main, "tests", "testthat", "test-perf-regression.R"))
+  unlink(file.path(sb$parity, "gates"), recursive = TRUE)
+  r2 <- s315_gate(sb)
+  expect_identical(r2$status, 0L, info = s315_sinfo(r2))
+  expect_true(any(grepl("^perf: PASS.*retired: bench_gone", r2$summary)), info = paste(r2$summary, collapse = "\n"))
+  expect_identical(readLines(file.path(r2$out, "perf_retired.txt")), "bench_gone")
+})
+
+# =============================================================================
+# tools/perf
+# =============================================================================
+
+test_that("#315 extra, tools/perf: runs the gate's perf check after the run, and retires an id with the same rule", {
+  s315_skip()
+  sb <- s315_sandbox()
+  s315_write_perf_baseline(file.path(sb$main, "scratchpad", "perf_baseline.json"),
+                           c("bench_a", "bench_b", "bench_gone"))
+  r <- s315_run(sb, "tools/perf")
+  expect_false(r$status == 0L, info = s315_info(r))
+  expect_true(any(grepl("^perf: FAIL.*bench_gone", r$output)), info = s315_info(r))
+
+  writeLines('test_that("perf: bench_b", { })', file.path(sb$main, "tests", "testthat", "test-perf-regression.R"))
+  r2 <- s315_run(sb, "tools/perf")
+  expect_identical(r2$status, 0L, info = s315_info(r2))
+  expect_true(any(grepl("^perf: PASS.*retired: bench_gone", r2$output)), info = s315_info(r2))
+
+  # a run that failed keeps its own status and is not looked at again
+  writeLines("1", file.path(sb$fix, "perf.rc"))
+  r3 <- s315_run(sb, "tools/perf")
+  expect_identical(r3$status, 1L, info = s315_info(r3))
+  expect_false(any(grepl("^perf: ", r3$output)))
+
+  # the caller's --out is where the results go
+  writeLines("0", file.path(sb$fix, "perf.rc"))
+  res <- file.path(sb$t, "perf-results.tsv")
+  r4 <- s315_run(sb, "tools/perf", c("--out", res))
+  expect_identical(r4$status, 0L, info = s315_info(r4))
+  expect_true(file.exists(res))
+})
+
+test_that("#315 extra, tools/perf: a stale branch measures its own changes against the merge base", {
+  s315_skip()
+  sb <- s315_sandbox()
+  main <- sb$main
+  # the branch point defines bench_a and bench_x ...
+  s315_perf_file(main, c("bench_a", "bench_x"))
+  s315_commit(main, "branch point")
+  at_branch <- s315_git(main, "rev-parse", "HEAD")
+  # ... and main then added bench_c
+  s315_perf_file(main, c("bench_a", "bench_x", "bench_c"))
+  s315_commit(main, "main adds bench_c")
+  s315_git(main, "push", "-q", "origin", "HEAD:main")
+  s315_git(main, "checkout", "-q", "--detach", at_branch)
+  s315_write_perf_baseline(file.path(main, "scratchpad", "perf_baseline.json"),
+                           c("bench_a", "bench_b", "bench_x", "bench_c"))
+
+  # the branch has not touched the file: bench_x is still defined and did not
+  # run (a failure); bench_c is main's, listed, not a failure
+  r <- s315_run(sb, "tools/perf")
+  expect_identical(r$status, 3L, info = s315_info(r))
+  expect_true(any(grepl("^perf: FAIL.*without a pass row: bench_x;", r$output)), info = s315_info(r))
+  expect_true(any(grepl("added on main after this branch.*: bench_c$", r$output)), info = s315_info(r))
+
+  # the branch removes bench_x: retired; bench_c still only listed
+  s315_perf_file(main, "bench_a")
+  r2 <- s315_run(sb, "tools/perf")
+  expect_identical(r2$status, 0L, info = s315_info(r2))
+  expect_true(
+    any(grepl("^perf: PASS \\(1 baseline id\\(s\\) retired: bench_x;", r2$output)), info = s315_info(r2)
+  )
+  expect_true(any(grepl("added on main after this branch.*: bench_c$", r2$output)), info = s315_info(r2))
+  expect_false(any(grepl("retired: .*bench_c", r2$output)), info = s315_info(r2))
 })

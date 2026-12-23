@@ -1,21 +1,12 @@
-# Acceptance tests for #183: the conda package keeps building the binding into
-# the package.
-#
-# The conda package (conda/build.sh) builds inst/binding against the host
-# environment and installs it as binding/cuplyr.so, which the loader takes
-# before anything in the cache, so nothing is downloaded. Its package test
-# (conda/test-package.R, run by rattler-build in the test environment) reports
-# that binding. Building the conda package itself is a maintainers' step; here
-# the recipe's files are checked as text. (The tests of the old source routes,
-# and of the checkout layout they built from, went in 0.3.0, #280.)
+# The conda package builds the binding into the package: conda/build.sh installs it
+# as binding/cuplyr.so, which the loader takes before anything in the cache, and
+# conda/test-package.R reports it. The recipe's files are checked as text.
 
 p183_repo_file <- function(...) {
   path <- file.path(testthat::test_path("..", ".."), ...)
   skip_if_not(file.exists(path), paste(file.path(...), "not available in this test context"))
   normalizePath(path)
 }
-
-# --- the conda package -----------------------------------------------------------------------
 
 test_that("the conda package test reports the binding shipped in the package", {
   path <- p183_repo_file("conda", "test-package.R")

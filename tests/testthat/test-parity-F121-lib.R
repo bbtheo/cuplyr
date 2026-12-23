@@ -1,4 +1,4 @@
-# F121: the parquet-to-summary pipeline benchmark (bench/parquet-lib.R).
+# The parquet-to-summary pipeline benchmark (bench/parquet-lib.R).
 #
 # Pins what makes the numbers fair and correct: the seeded data and its file
 # layout, each engine's pipelines (only the needed columns read, results equal
@@ -310,9 +310,8 @@ test_that("pp_evict() drops a file from the page cache and pp_warm() brings it b
 })
 
 test_that("pp_busy() counts other processes' user-space load, not this process or kernel work", {
-  # Round 1 review (B1): on this machine a cold read makes kernel threads
-  # (dm-crypt, page cache) busy on the engine's behalf, so "everything but this
-  # process" is not other people's load. foreign = other processes' user time
+  # A cold read makes kernel threads (dm-crypt, page cache) busy on the engine's
+  # behalf, so "everything but this process" is not other people's load. foreign = other processes' user time
   # (all user + nice time minus this process's user time); kernel = system, irq
   # and softirq time minus this process's system time. Shares of all CPUs.
   pp <- f121_load(character())
@@ -342,8 +341,8 @@ test_that("pp_busy() counts other processes' user-space load, not this process o
 })
 
 test_that("pp_busy() splits a known /proc/stat delta into own, kernel and foreign", {
-  # Round 2 review N16: pins that system/irq/softirq time outside this process
-  # is kernel, not foreign. Jiffies at 100 per second; own times in seconds.
+  # System/irq/softirq time outside this process is kernel, not foreign.
+  # Jiffies at 100 per second; own times in seconds.
   pp <- f121_load(character())
   c0 <- c(total = 0, idle = 0, user = 0, sys = 0, own_user = 0, own_sys = 0)
   c1 <- c(total = 100, idle = 50, user = 20, sys = 30, own_user = 0.10, own_sys = 0.05)

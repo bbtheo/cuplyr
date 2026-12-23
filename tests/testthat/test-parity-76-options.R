@@ -1,12 +1,6 @@
-# #76: a cuplyr option value the reader can't use is reported as an invalid
-# option and the default is used; reading an option never fails.
-#
-# options(cuplyr.memory_pool = logical(0)) loads (it counts as unset, as since
-# the options registry). Values that are not plain vectors (a function, a
-# symbol, a call, a list holding a function) made the readers of
-# cuplyr.memory_pool and cuplyr.memory_resource fail with an R error; at load
-# that error switched the memory resource off ("no memory resource, using plain
-# cudaMalloc (object of type 'closure' is not subsettable)").
+# Reading a cuplyr option never fails: a value the reader can't use (a function, a
+# symbol, a call, ...) is reported as an invalid option and the default is used.
+# A zero-length value counts as unset.
 
 p76_odd_values <- list(
   `a function` = function() 1,
@@ -35,17 +29,12 @@ p76_local_options <- function(opts, envir = parent.frame()) {
 p76_read <- function(name, value) {
   p76_forget_warned()
   p76_local_options(structure(list(value), names = paste0("cuplyr.", name)))
-  warnings <- list()
-  out <- tryCatch(
-    withCallingHandlers(
-      list(value = cuplyr_opt(name), error = NULL),
-      warning = function(w) {
-        warnings[[length(warnings) + 1L]] <<- w
-        invokeRestart("muffleWarning")
-      }
-    ),
-    error = function(e) list(value = NULL, error = e)
-  )
+  out <- NULL
+  warnings <- suppressWarnings(conditions_of(
+    out <- tryCatch(list(value = cuplyr_opt(name), error = NULL),
+                    error = function(e) list(value = NULL, error = e)),
+    "warning"
+  ))
   p76_forget_warned()
   out$warnings <- warnings
   out

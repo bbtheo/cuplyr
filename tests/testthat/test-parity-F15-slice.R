@@ -1,5 +1,4 @@
-# F15 acceptance tests: slice family parity.
-#
+# The slice family:
 # 1. slice(.preserve = TRUE) on a grouped table keeps the input's group keys
 #    (empty groups included), the way dplyr's grouped_df does.
 # 2. slice_min()/slice_max() with a data-frame order_by (tibble(a, b),
@@ -7,10 +6,6 @@
 # 3. n=/prop= validation matches dplyr's check_slice_n_prop() (class,
 #    message, call), eagerly, also for lazy tables.
 # 4. slice_sample() on a zero-column table keeps an R-side row count.
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 f15_df <- function() {
   tibble::tibble(g = c(1, 2, 2, 3, 3, 3), id = 1:6)
@@ -53,29 +48,23 @@ f15_groups_parity <- function(df, pipeline) {
   }
 }
 
-# Both sides must fail with an rlang_error carrying the same message and the
-# same calling verb. `gpu` and `cpu` are unevaluated (lazy promises).
-f15_expect_same_error <- function(gpu, cpu) {
-  c <- rlang::catch_cnd(cpu, "error")
-  g <- rlang::catch_cnd(gpu, "error")
-  expect_s3_class(c, "rlang_error")
-  expect_s3_class(g, "rlang_error")
-  if (!is.null(g) && !is.null(c)) {
-    expect_identical(conditionMessage(g), conditionMessage(c))
-    call_name <- function(x) if (rlang::is_call(x$call)) rlang::call_name(x$call) else NULL
-    expect_identical(call_name(g), call_name(c))
+# `call` (a slice verb on its argument) fails at the verb, eager and lazy, with dplyr's
+# rlang_error: the same message and the same calling verb.
+f15_expect_same_error <- function(df, call) {
+  call_name <- function(x) if (rlang::is_call(x$call)) rlang::call_name(x$call) else NULL
+  want <- error_of(call(df))
+  expect_s3_class(want, "rlang_error")
+  for (gd in f15_inputs(df)) {
+    got <- error_of(call(gd))
+    expect_s3_class(got, "rlang_error")
+    if (!is.null(got) && !is.null(want)) {
+      expect_identical(conditionMessage(got), conditionMessage(want))
+      expect_identical(call_name(got), call_name(want))
+    }
   }
-  invisible(g)
 }
 
-f15_parity <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
-# ---------------------------------------------------------------------------
-# 1. slice(.preserve = TRUE) keeps the input's group keys
-# ---------------------------------------------------------------------------
+# --- 1. slice(.preserve = TRUE) keeps the input's group keys --------------------
 
 test_that("slice(.preserve = TRUE) keeps emptied groups (single key)", {
   skip_if_no_gpu()
@@ -108,11 +97,8 @@ test_that("slice(.preserve = TRUE) keeps emptied groups on the CPU-fallback path
   f15_groups_parity(df, function(d) slice(group_by(d, g), which(id > 3), .preserve = TRUE))
 })
 
-test_that("slice(.preserve = TRUE) on an ungrouped table is a plain slice", {
-  skip_if_no_gpu()
-  df <- f15_df()
-  f15_parity(df, function(d) slice(d, 2, 3, .preserve = TRUE))
-})
+test_dplyr_both("slice(.preserve = TRUE) on an ungrouped table is a plain slice",
+                f15_df(), function(d) slice(d, 2, 3, .preserve = TRUE))
 
 test_that("preserved empty groups survive column verbs and are dropped by row verbs", {
   skip_if_no_gpu()
@@ -126,18 +112,12 @@ test_that("preserved empty groups survive column verbs and are dropped by row ve
   f15_groups_parity(df, function(d) filter(sl(d), id > 0L))
 })
 
-test_that("summarise() after slice(.preserve = TRUE) returns the empty groups", {
-  skip_if_no_gpu()
-  df <- f15_df()
-  pipe <- function(d) {
-    summarise(slice(group_by(d, g), 2, 3, .preserve = TRUE), n = n(), s = sum(id))
-  }
-  f15_parity(df, pipe, arrange_by = "g")
-})
+test_dplyr_both("summarise() after slice(.preserve = TRUE) returns the empty groups",
+                f15_df(),
+                function(d) summarise(slice(group_by(d, g), 2, 3, .preserve = TRUE), n = n(), s = sum(id)),
+                arrange_by = "g")
 
-# ---------------------------------------------------------------------------
-# 2. slice_min()/slice_max() with a data-frame order_by
-# ---------------------------------------------------------------------------
+# --- 2. slice_min()/slice_max() with a data-frame order_by ----------------------
 
 f15_ob_df <- function() {
   tibble::tibble(
@@ -151,114 +131,94 @@ f15_ob_df <- function() {
 test_that("slice_min/max(order_by = tibble(...)) order lexicographically, NA last", {
   skip_if_no_gpu()
   df <- f15_ob_df()
-  f15_parity(df, function(d) slice_min(d, tibble::tibble(x, y), n = 2))
-  f15_parity(df, function(d) slice_max(d, tibble::tibble(x, y), n = 2))
-  f15_parity(df, function(d) slice_min(d, tibble::tibble(x, y), n = 8))
-  f15_parity(df, function(d) slice_max(d, tibble::tibble(x, y), n = 8))
-  f15_parity(df, function(d) slice_min(d, tibble::tibble(x, y), n = 3, with_ties = FALSE))
-  f15_parity(df, function(d) slice_max(d, tibble::tibble(x, y), n = 3, with_ties = FALSE))
-  f15_parity(df, function(d) slice_min(d, tibble::tibble(x, y), n = 8, na_rm = TRUE))
-  f15_parity(df, function(d) slice_max(d, tibble::tibble(x, y), n = 8, na_rm = TRUE))
-  f15_parity(df, function(d) slice_min(d, tibble::tibble(x, y), prop = 0.5))
-  f15_parity(df, function(d) slice_max(d, tibble::tibble(x, y), n = -2))
+  expect_dplyr_both(df, function(d) slice_min(d, tibble::tibble(x, y), n = 2))
+  expect_dplyr_both(df, function(d) slice_max(d, tibble::tibble(x, y), n = 2))
+  expect_dplyr_both(df, function(d) slice_min(d, tibble::tibble(x, y), n = 8))
+  expect_dplyr_both(df, function(d) slice_max(d, tibble::tibble(x, y), n = 8))
+  expect_dplyr_both(df, function(d) slice_min(d, tibble::tibble(x, y), n = 3, with_ties = FALSE))
+  expect_dplyr_both(df, function(d) slice_max(d, tibble::tibble(x, y), n = 3, with_ties = FALSE))
+  expect_dplyr_both(df, function(d) slice_min(d, tibble::tibble(x, y), n = 8, na_rm = TRUE))
+  expect_dplyr_both(df, function(d) slice_max(d, tibble::tibble(x, y), n = 8, na_rm = TRUE))
+  expect_dplyr_both(df, function(d) slice_min(d, tibble::tibble(x, y), prop = 0.5))
+  expect_dplyr_both(df, function(d) slice_max(d, tibble::tibble(x, y), n = -2))
 })
 
 test_that("slice_min/max(order_by = pick(...)) match dplyr", {
   skip_if_no_gpu()
   df <- f15_ob_df()
-  f15_parity(df, function(d) slice_min(d, dplyr::pick(x, y), n = 3))
-  f15_parity(df, function(d) slice_max(d, dplyr::pick(y, x), n = 3))
-  # the conformance case (#6176)
+  expect_dplyr_both(df, function(d) slice_min(d, dplyr::pick(x, y), n = 3))
+  expect_dplyr_both(df, function(d) slice_max(d, dplyr::pick(y, x), n = 3))
+  # tidyverse/dplyr#6176
   d6176 <- tibble::tibble(id = 1:4, x = 1, y = c(1, 4, 2, 3))
-  f15_parity(d6176, function(d) slice_min(d, tibble::tibble(x, y), n = 1))
-  f15_parity(d6176, function(d) slice_max(d, tibble::tibble(x, y), n = 1))
+  expect_dplyr_both(d6176, function(d) slice_min(d, tibble::tibble(x, y), n = 1))
+  expect_dplyr_both(d6176, function(d) slice_max(d, tibble::tibble(x, y), n = 1))
 })
 
 test_that("data-frame order_by works grouped, with by=, and on 0 rows", {
   skip_if_no_gpu()
   df <- f15_ob_df()
-  f15_parity(df, function(d) slice_min(group_by(d, g), tibble::tibble(x, y), n = 2))
-  f15_parity(df, function(d) slice_max(group_by(d, g), dplyr::pick(x, y), n = 1, with_ties = FALSE))
-  f15_parity(df, function(d) slice_min(d, tibble::tibble(x, y), n = 1, by = g))
-  f15_parity(df, function(d) slice_max(d, dplyr::pick(x, y), n = 2, by = g, na_rm = TRUE))
-  f15_parity(df[0, ], function(d) slice_min(d, tibble::tibble(x, y), n = 1))
-  f15_parity(df[0, ], function(d) slice_max(group_by(d, g), tibble::tibble(x, y), n = 1))
+  expect_dplyr_both(df, function(d) slice_min(group_by(d, g), tibble::tibble(x, y), n = 2))
+  expect_dplyr_both(df, function(d) slice_max(group_by(d, g), dplyr::pick(x, y), n = 1, with_ties = FALSE))
+  expect_dplyr_both(df, function(d) slice_min(d, tibble::tibble(x, y), n = 1, by = g))
+  expect_dplyr_both(df, function(d) slice_max(d, dplyr::pick(x, y), n = 2, by = g, na_rm = TRUE))
+  expect_dplyr_both(df[0, ], function(d) slice_min(d, tibble::tibble(x, y), n = 1))
+  expect_dplyr_both(df[0, ], function(d) slice_max(group_by(d, g), tibble::tibble(x, y), n = 1))
 })
 
-# ---------------------------------------------------------------------------
-# 3. n= / prop= validation
-# ---------------------------------------------------------------------------
+# --- 3. n= / prop= validation ---------------------------------------------------
 
 test_that("non-whole n errors like dplyr in every slice helper (eager and lazy)", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = 1:5, g = c(1, 1, 2, 2, 2))
-  for (mode in c("eager", "lazy")) {
-    gd <- f15_inputs(df)[[mode]]
-    f15_expect_same_error(slice_head(gd, n = 1.1), slice_head(df, n = 1.1))
-    f15_expect_same_error(slice_tail(gd, n = 1.1), slice_tail(df, n = 1.1))
-    f15_expect_same_error(slice_min(gd, x, n = 1.5), slice_min(df, x, n = 1.5))
-    f15_expect_same_error(slice_max(gd, x, n = 1.5), slice_max(df, x, n = 1.5))
-    f15_expect_same_error(slice_sample(gd, n = 1.5), slice_sample(df, n = 1.5))
-    f15_expect_same_error(slice_head(gd, n = -1.5), slice_head(df, n = -1.5))
-    # grouped and by= inputs validate too
-    f15_expect_same_error(slice_head(group_by(gd, g), n = 1.1),
-                          slice_head(group_by(df, g), n = 1.1))
-    f15_expect_same_error(slice_tail(gd, n = 2.5, by = g),
-                          slice_tail(df, n = 2.5, by = g))
-    f15_expect_same_error(slice_min(group_by(gd, g), x, n = 0.5),
-                          slice_min(group_by(df, g), x, n = 0.5))
-  }
+  f15_expect_same_error(df, function(d) slice_head(d, n = 1.1))
+  f15_expect_same_error(df, function(d) slice_tail(d, n = 1.1))
+  f15_expect_same_error(df, function(d) slice_min(d, x, n = 1.5))
+  f15_expect_same_error(df, function(d) slice_max(d, x, n = 1.5))
+  f15_expect_same_error(df, function(d) slice_sample(d, n = 1.5))
+  f15_expect_same_error(df, function(d) slice_head(d, n = -1.5))
+  f15_expect_same_error(df, function(d) slice_head(group_by(d, g), n = 1.1))
+  f15_expect_same_error(df, function(d) slice_tail(d, n = 2.5, by = g))
+  f15_expect_same_error(df, function(d) slice_min(group_by(d, g), x, n = 0.5))
 })
 
 test_that("non-whole n errors even on a 0-row table", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = integer())
-  for (mode in c("eager", "lazy")) {
-    gd <- f15_inputs(df)[[mode]]
-    f15_expect_same_error(slice_head(gd, n = 1.1), slice_head(df, n = 1.1))
-  }
+  f15_expect_same_error(df, function(d) slice_head(d, n = 1.1))
 })
 
 test_that("other invalid n/prop values error like dplyr", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = 1:5, g = c(1, 1, 2, 2, 2))
-  for (mode in c("eager", "lazy")) {
-    gd <- f15_inputs(df)[[mode]]
-    f15_expect_same_error(slice_head(gd, n = NA), slice_head(df, n = NA))
-    f15_expect_same_error(slice_head(gd, n = NA_integer_), slice_head(df, n = NA_integer_))
-    f15_expect_same_error(slice_head(gd, n = c(1, 2)), slice_head(df, n = c(1, 2)))
-    f15_expect_same_error(slice_head(gd, n = TRUE), slice_head(df, n = TRUE))
-    f15_expect_same_error(slice_tail(gd, n = "a"), slice_tail(df, n = "a"))
-    f15_expect_same_error(slice_tail(gd, prop = "a"), slice_tail(df, prop = "a"))
-    f15_expect_same_error(slice_head(gd, prop = NA), slice_head(df, prop = NA))
-    f15_expect_same_error(slice_head(gd, n = 1, prop = 0.5),
-                          slice_head(df, n = 1, prop = 0.5))
-    f15_expect_same_error(slice_max(gd, x, n = 1, prop = 0.5),
-                          slice_max(df, x, n = 1, prop = 0.5))
-    f15_expect_same_error(slice_head(group_by(gd, g), n = 1, by = x),
-                          slice_head(group_by(df, g), n = 1, by = x))
-  }
+  f15_expect_same_error(df, function(d) slice_head(d, n = NA))
+  f15_expect_same_error(df, function(d) slice_head(d, n = NA_integer_))
+  f15_expect_same_error(df, function(d) slice_head(d, n = c(1, 2)))
+  f15_expect_same_error(df, function(d) slice_head(d, n = TRUE))
+  f15_expect_same_error(df, function(d) slice_tail(d, n = "a"))
+  f15_expect_same_error(df, function(d) slice_tail(d, prop = "a"))
+  f15_expect_same_error(df, function(d) slice_head(d, prop = NA))
+  f15_expect_same_error(df, function(d) slice_head(d, n = 1, prop = 0.5))
+  f15_expect_same_error(df, function(d) slice_max(d, x, n = 1, prop = 0.5))
+  f15_expect_same_error(df, function(d) slice_head(group_by(d, g), n = 1, by = x))
 })
 
 test_that("valid whole, infinite and fractional-prop sizes still match dplyr", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = c(3L, 1L, 2L, 5L, 4L), g = c(1, 1, 2, 2, 2))
-  f15_parity(df, function(d) slice_head(d, n = 2L))
-  f15_parity(df, function(d) slice_head(d, n = 2))
-  f15_parity(df, function(d) slice_tail(d, n = Inf))
-  f15_parity(df, function(d) slice_head(d, n = -Inf))
-  f15_parity(df, function(d) slice_head(d, prop = Inf))
-  f15_parity(df, function(d) slice_tail(d, prop = -0.5))
-  f15_parity(df, function(d) slice_head(d, prop = 0.5))
-  f15_parity(df, function(d) slice_min(d, x, n = 0))
-  f15_parity(df, function(d) slice_max(d, x, prop = 0.7))
-  f15_parity(df, function(d) slice_head(group_by(d, g), n = 1e9))
-  f15_parity(df, function(d) slice_tail(d, prop = 0.5, by = g))
+  expect_dplyr_both(df, function(d) slice_head(d, n = 2L))
+  expect_dplyr_both(df, function(d) slice_head(d, n = 2))
+  expect_dplyr_both(df, function(d) slice_tail(d, n = Inf))
+  expect_dplyr_both(df, function(d) slice_head(d, n = -Inf))
+  expect_dplyr_both(df, function(d) slice_head(d, prop = Inf))
+  expect_dplyr_both(df, function(d) slice_tail(d, prop = -0.5))
+  expect_dplyr_both(df, function(d) slice_head(d, prop = 0.5))
+  expect_dplyr_both(df, function(d) slice_min(d, x, n = 0))
+  expect_dplyr_both(df, function(d) slice_max(d, x, prop = 0.7))
+  expect_dplyr_both(df, function(d) slice_head(group_by(d, g), n = 1e9))
+  expect_dplyr_both(df, function(d) slice_tail(d, prop = 0.5, by = g))
 })
 
-# ---------------------------------------------------------------------------
-# 4. slice_sample() on a zero-column table
-# ---------------------------------------------------------------------------
+# --- 4. slice_sample() on a zero-column table -----------------------------------
 
 f15_zero_cols <- function(lazy = FALSE) {
   x <- tbl_gpu(tibble::tibble(x = 1:5, y = c(1, 2, 3, 4, 5)), lazy = lazy)
@@ -316,35 +276,31 @@ test_that("slice_sample() on a lazy zero-column table counts pending rows", {
   f15_expect_zero_col_rows(slice_sample(x, prop = 0.5), 2L, "lazy")
 })
 
-# ---------------------------------------------------------------------------
-# Added after round 1 review (B1-B3)
-# ---------------------------------------------------------------------------
-
 test_that("zero-dot summarise() after slice(.preserve = TRUE) returns the empty groups", {
   skip_if_no_gpu()
   df <- f15_df()
-  f15_parity(df, function(d) summarise(slice(group_by(d, g), 2, 3, .preserve = TRUE)),
-             arrange_by = "g")
+  expect_dplyr_both(df, function(d) summarise(slice(group_by(d, g), 2, 3, .preserve = TRUE)),
+                    arrange_by = "g")
 })
 
 test_that("cur_group_id() sees the preserved group keys", {
   skip_if_no_gpu()
   df <- f15_df()
   sl <- function(d) slice(group_by(d, g), 2, 3, .preserve = TRUE)
-  f15_parity(df, function(d) mutate(sl(d), gid = dplyr::cur_group_id()))
+  expect_dplyr_both(df, function(d) mutate(sl(d), gid = dplyr::cur_group_id()))
   f15_groups_parity(df, function(d) mutate(sl(d), gid = dplyr::cur_group_id()))
-  f15_parity(df, function(d) filter(sl(d), dplyr::cur_group_id() == 2L))
+  expect_dplyr_both(df, function(d) filter(sl(d), dplyr::cur_group_id() == 2L))
 })
 
 test_that("head()/tail() accept a fractional n like the base generics", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = 1:5)
-  f15_parity(df, function(d) head(d, 2.5))
-  f15_parity(df, function(d) tail(d, 2.5))
-  f15_parity(df, function(d) head(d, -1.5))
-  f15_parity(df, function(d) tail(d, -1.5))
-  f15_parity(df, function(d) head(d, nrow(df) / 2))
-  f15_parity(df, function(d) head(d, -0.5))
-  f15_parity(df, function(d) tail(d, -0.5))
-  f15_parity(df, function(d) tail(d, -0.25))
+  expect_dplyr_both(df, function(d) head(d, 2.5))
+  expect_dplyr_both(df, function(d) tail(d, 2.5))
+  expect_dplyr_both(df, function(d) head(d, -1.5))
+  expect_dplyr_both(df, function(d) tail(d, -1.5))
+  expect_dplyr_both(df, function(d) head(d, nrow(df) / 2))
+  expect_dplyr_both(df, function(d) head(d, -0.5))
+  expect_dplyr_both(df, function(d) tail(d, -0.5))
+  expect_dplyr_both(df, function(d) tail(d, -0.25))
 })

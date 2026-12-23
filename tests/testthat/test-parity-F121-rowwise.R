@@ -1,10 +1,9 @@
-# F121 addition (Theo 2026-11-11): a rowwise pipeline. A per-row max and sum
-# over four numeric columns of the wide table, then a small summary by
-# category, in each engine's natural form: cuplyr rowwise() + c_across(),
-# dplyr rowwise() + c_across(), dplyr vectorised (pmax, +), data.table
-# vectorised (pmax, rowSums) and DuckDB (greatest, arithmetic). Pins the forms,
-# their results against a base-R reference, cuplyr's native/fallback verdict
-# from F88's condition (cuplyr_cpu_fallback), and the per-call time cap.
+# The rowwise pipeline of the parquet benchmark: a per-row max and sum over four
+# numeric columns of the wide table, then a small summary by category, in each engine's
+# natural form: cuplyr and dplyr rowwise() + c_across(), dplyr vectorised (pmax, +),
+# data.table vectorised (pmax, rowSums) and DuckDB (greatest, arithmetic). Pins the
+# forms, their results against a base-R reference, cuplyr's native/fallback verdict
+# (from the cuplyr_cpu_fallback condition) and the per-call time cap.
 # Helpers in helper-parity-F121.R.
 
 f121_rowwise_forms <- c("cuplyr_rowwise", "dplyr_rowwise", "dplyr_vectorised",
@@ -95,7 +94,7 @@ test_that("cuplyr's rowwise form matches the reference, reads only its columns, 
   expect_setequal(parquet_last_read()$columns, pp$pp_columns("rowwise"))
 
   # pp_fallback_probe(): runs fn once, untimed, and reports any cuplyr_cpu_fallback
-  # condition (F88) it signals; it does not change cuplyr.fallback.
+  # condition it signals; it does not change cuplyr.fallback.
   old <- getOption("cuplyr.fallback")
   v <- pp$pp_fallback_probe(function() pp$pp_run_rowwise("cuplyr_rowwise", fx$wide, NULL))
   expect_identical(getOption("cuplyr.fallback"), old)

@@ -1,16 +1,8 @@
-# #76: a device whose memory can't be queried is no GPU.
-#
-# cudaGetDeviceCount() can succeed while every later query fails (the device is
-# in exclusive use by another process, busy, or out of memory for a new
-# context). cuplyr then reported a GPU with 0 bytes: has_gpu() was TRUE,
-# gpu_details() said available with total_memory = 0, and the out-of-memory
-# error advised freeing tables and calling gpu_gc(), which can't help.
-#
-# Such a failure can't be produced from the environment (CUDA_VISIBLE_DEVICES=
-# makes the device count fail, which was already handled), so the internal
-# test hook gpu_query_error_inject(code) makes the device-memory query report
-# the CUDA error `code` instead of calling cudaMemGetInfo(); 0 switches it off.
-# It returns the previous code.
+# A device whose memory can't be queried is no GPU. cudaGetDeviceCount() can succeed
+# while every later query fails (the device is in exclusive use, busy, or out of
+# memory for a new context). The environment can't produce that, so the test hook
+# gpu_query_error_inject(code) makes the device-memory query report the CUDA error
+# `code`; 0 switches it off. It returns the previous code.
 
 # cudaErrorDevicesUnavailable and cudaErrorMemoryAllocation (driver_types.h).
 p76_err_unavailable <- 46L
@@ -34,14 +26,12 @@ test_that("the test hook sets and reports the injected error code", {
 test_that("has_gpu() is FALSE while the device memory can't be queried, TRUE again after", {
   skip_if_no_gpu()
   expect_true(has_gpu())
-  local({
-    p76_local_query_error()
-    expect_false(has_gpu())
-  })
-  local({
-    p76_local_query_error(p76_err_memory)
-    expect_false(has_gpu())
-  })
+  for (code in c(p76_err_unavailable, p76_err_memory)) {
+    local({
+      p76_local_query_error(code)
+      expect_false(has_gpu())
+    })
+  }
   expect_true(has_gpu())
 })
 
@@ -107,8 +97,7 @@ test_that("the backend set-up with a device that can't be queried records no GPU
       invisible("async")
     })
     p76_local_query_error()
-    # what the first native call runs after the binding is loaded (it used to be
-    # .onLoad)
+    # what the first native call runs after the binding is loaded
     cuplyr:::cuplyr_backend_setup()
   })
   expect_false(getOption("cuplyr.gpu_available"))
@@ -121,15 +110,7 @@ test_that("the attach message names the failed query instead of a 0 GB GPU", {
   withr::local_envvar(CUPLYR_DISABLE_GPU = NA)
   msgs <- local({
     p76_local_query_error()
-    m <- character()
-    withCallingHandlers(
-      cuplyr:::.onAttach(NULL, "cuplyr"),
-      message = function(cnd) {
-        m <<- c(m, conditionMessage(cnd))
-        invokeRestart("muffleMessage")
-      }
-    )
-    paste(m, collapse = "\n")
+    paste(testthat::capture_messages(cuplyr:::.onAttach(NULL, "cuplyr")), collapse = "\n")
   })
   expect_match(msgs, "cudaErrorDevicesUnavailable", fixed = TRUE)
   expect_no_match(msgs, "0 GB", fixed = TRUE)
