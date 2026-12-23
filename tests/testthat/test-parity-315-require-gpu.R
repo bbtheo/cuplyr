@@ -10,13 +10,9 @@
 # child's environment first (this process runs under the runner and has it), so
 # a pass means the runner set it itself. No run rebuilds the package library.
 
-p315r_root <- function() {
-  normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
-}
-
 p315r_skip <- function() {
   skip_if_no_gpu()
-  root <- p315r_root()
+  root <- s315_root()
   skip_if_not(
     file.exists(file.path(root, "tools", "run-tests.R")) &&
       file.exists(file.path(root, "tools", "lib.sh")) &&
@@ -28,7 +24,7 @@ p315r_skip <- function() {
 # Run `Rscript tools/run-tests.R <args>` from the worktree root, with
 # CUPLYR_REQUIRE_GPU unset unless `env` sets it.
 p315r_run <- function(args, env = character()) {
-  root <- p315r_root()
+  root <- s315_root()
   gpu_free_for_child()
   rscript <- file.path(R.home("bin"), "Rscript")
   vars <- c(CUPLYR_MEMORY_POOL = "0", CUPLYR_REQUIRE_GPU = NA, CUPLYR_DISABLE_GPU = NA)
@@ -39,11 +35,6 @@ p315r_run <- function(args, env = character()) {
                              stdout = TRUE, stderr = TRUE))
   ))
   list(status = as.integer(attr(out, "status") %||% 0L), output = as.character(out))
-}
-
-p315r_read_tsv <- function(path) {
-  utils::read.delim(path, sep = "\t", quote = "", stringsAsFactors = FALSE,
-                    colClasses = "character", na.strings = character())
 }
 
 p315r_fixture <- function() {
@@ -70,7 +61,7 @@ test_that("#315: file mode runs its tests with CUPLYR_REQUIRE_GPU=1", {
   r <- p315r_run(c("file", file.path(f$fix, "test-env.R"), "--out", out))
   info <- paste(r$output, collapse = "\n")
   expect_identical(r$status, 0L, info = info)
-  res <- p315r_read_tsv(out)
+  res <- s315_read_tsv(out)
   expect_identical(res$status, "pass", info = info)
 })
 
@@ -87,7 +78,7 @@ test_that("#315: a sharded suite's children run with CUPLYR_REQUIRE_GPU=1", {
                    "--out", out))
   info <- paste(r$output, collapse = "\n")
   expect_identical(r$status, 0L, info = info)
-  res <- p315r_read_tsv(out)
+  res <- s315_read_tsv(out)
   expect_identical(nrow(res), 2L, info = info)
   expect_identical(res$status, c("pass", "pass"), info = info)
 })
@@ -95,7 +86,7 @@ test_that("#315: a sharded suite's children run with CUPLYR_REQUIRE_GPU=1", {
 test_that("#315: with the GPU switched off, skip_if_no_gpu() is an error row and the run fails", {
   p315r_skip()
   f <- p315r_fixture()
-  helper <- file.path(p315r_root(), "tests", "testthat", "helper-gpu.R")
+  helper <- file.path(s315_root(), "tests", "testthat", "helper-gpu.R")
   writeLines(c(
     sprintf("source(%s, local = TRUE)", deparse(helper)),
     'test_that("needs the GPU", {',
@@ -109,14 +100,14 @@ test_that("#315: with the GPU switched off, skip_if_no_gpu() is an error row and
                  env = c(CUPLYR_DISABLE_GPU = "true"))
   info <- paste(r$output, collapse = "\n")
   expect_identical(r$status, 1L, info = info)
-  res <- p315r_read_tsv(out)
+  res <- s315_read_tsv(out)
   expect_identical(res$status, "error", info = info)
   expect_true(any(grepl("CUPLYR_REQUIRE_GPU", r$output, fixed = TRUE)), info = info)
 })
 
 test_that("#315: run-tests.R sets CUPLYR_REQUIRE_GPU at top level before any mode-specific code", {
   p315r_skip()
-  exprs <- as.list(parse(file.path(p315r_root(), "tools", "run-tests.R"), keep.source = FALSE))
+  exprs <- as.list(parse(file.path(s315_root(), "tools", "run-tests.R"), keep.source = FALSE))
   text <- vapply(exprs, function(e) paste(deparse(e, width.cutoff = 500L), collapse = " "), "")
   is_setenv <- vapply(exprs, function(e) {
     is.call(e) && identical(e[[1]], as.name("Sys.setenv")) &&
@@ -137,7 +128,7 @@ test_that("#315: run-tests.R sets CUPLYR_REQUIRE_GPU at top level before any mod
 test_that("#315: tools/lib.sh clears CUPLYR_DISABLE_GPU for every tool", {
   p315r_skip()
   skip_if(!nzchar(Sys.which("bash")), "bash not found")
-  lib <- file.path(p315r_root(), "tools", "lib.sh")
+  lib <- file.path(s315_root(), "tools", "lib.sh")
   out <- withr::with_envvar(
     c(CUPLYR_DISABLE_GPU = "true"),
     suppressWarnings(system2("bash", c("-c", shQuote('source "$1"; printf "%s" "${CUPLYR_DISABLE_GPU-<unset>}"'),
@@ -150,7 +141,7 @@ test_that("#315: tools/lib.sh clears CUPLYR_DISABLE_GPU for every tool", {
 
 test_that("#315: tools/check --no-gpu still switches the GPU off after sourcing lib.sh", {
   p315r_skip()
-  check <- readLines(file.path(p315r_root(), "tools", "check"), warn = FALSE)
+  check <- readLines(file.path(s315_root(), "tools", "check"), warn = FALSE)
   src <- grep("source .*lib\\.sh", check)
   off <- grep("export CUPLYR_DISABLE_GPU=true", check, fixed = TRUE)
   expect_length(src, 1L)
@@ -166,7 +157,7 @@ test_that("#315: the switch tools/check --no-gpu exports survives its gpu-run st
   # environment already active), as it does inside a locked run.
   p315r_skip()
   skip_if(!nzchar(Sys.which("bash")), "bash not found")
-  gpu_run <- file.path(p315r_root(), "tools", "gpu-run")
+  gpu_run <- file.path(s315_root(), "tools", "gpu-run")
   run <- function(env) {
     out <- withr::with_envvar(
       c(CUPLYR_GPU_LOCK_HELD = "1", CUPLYR_ENV_ACTIVE = "1", env),
@@ -187,7 +178,7 @@ test_that("#315: the switch tools/check --no-gpu exports survives its gpu-run st
 
 test_that("#315: GitHub's workflows run no tools/ test wrapper and don't require a GPU", {
   p315r_skip()
-  wf <- list.files(file.path(p315r_root(), ".github", "workflows"), pattern = "[.]ya?ml$",
+  wf <- list.files(file.path(s315_root(), ".github", "workflows"), pattern = "[.]ya?ml$",
                    full.names = TRUE)
   skip_if(length(wf) == 0L, "no workflows in this tree")
   code <- unlist(lapply(wf, function(p) {
@@ -196,4 +187,55 @@ test_that("#315: GitHub's workflows run no tools/ test wrapper and don't require
   }))
   expect_false(any(grepl("tools/(test|test-file|perf|run-tests\\.R|merge-gate)\\b", code)))
   expect_false(any(grepl("CUPLYR_REQUIRE_GPU", code, fixed = TRUE)))
+})
+
+test_that("#315 extra, lib.sh: CUPLYR_CHECK_NO_BINDING keeps the switch through a second sourcing", {
+  s315_skip()
+  lib <- file.path(s315_root(), "tools", "lib.sh")
+  read <- function(env) {
+    out <- withr::with_envvar(env, suppressWarnings(system2(
+      "bash", c("-c", shQuote('source "$1"; source "$1"; printf "%s" "${CUPLYR_DISABLE_GPU-<unset>}"'),
+                "s315", shQuote(lib)), stdout = TRUE, stderr = TRUE, timeout = 120)))
+    list(status = as.integer(attr(out, "status") %||% 0L), out = as.character(out))
+  }
+  kept <- read(c(CUPLYR_DISABLE_GPU = "true", CUPLYR_CHECK_NO_BINDING = "1"))
+  expect_identical(kept$out, "true", info = paste(kept$out, collapse = "\n"))
+  cleared <- read(c(CUPLYR_DISABLE_GPU = "true", CUPLYR_CHECK_NO_BINDING = NA))
+  expect_identical(cleared$out, "<unset>", info = paste(cleared$out, collapse = "\n"))
+})
+
+test_that("#315 extra, tools/check: --no-gpu exports the switch with CUPLYR_CHECK_NO_BINDING, the GPU run neither", {
+  s315_skip()
+  path <- file.path(s315_root(), "tools", "check")
+  skip_if_not(file.exists(path), "tools/check not available")
+  src <- readLines(path, warn = FALSE)
+  # the first branch that `--no-gpu` takes (the settings), up to its `else`
+  start <- grep("^if \\$no_gpu; then$", src)
+  expect_gte(length(start), 1L)
+  rest <- src[(start[[1]] + 1L):length(src)]
+  stop_at <- grep("^(else|fi)$", rest)[[1]]
+  no_gpu <- rest[seq_len(stop_at - 1L)]
+  expect_true("  export CUPLYR_DISABLE_GPU=true" %in% no_gpu, info = paste(no_gpu, collapse = "\n"))
+  expect_true("  export CUPLYR_CHECK_NO_BINDING=1" %in% no_gpu, info = paste(no_gpu, collapse = "\n"))
+  # nowhere else does the script export them
+  others <- src[-((start[[1]] + 1L):(start[[1]] + stop_at))]
+  expect_false(any(grepl("^\\s*export (CUPLYR_CHECK_NO_BINDING|CUPLYR_DISABLE_GPU)\\b", others)))
+
+  # and what the GPU-lock wrapper is handed, on a copy with stubs
+  t <- normalizePath(withr::local_tempdir("cuplyr315c-"))
+  s315_git(t, "init", "-q", "-b", "main")
+  dir.create(file.path(t, "tools"))
+  stopifnot(all(file.copy(file.path(s315_root(), "tools", c("check", "lib.sh")), file.path(t, "tools"),
+                          copy.mode = TRUE)))
+  s315_exec(t, "tools/gpu-run", c(
+    "#!/usr/bin/env bash",
+    'printf "DISABLE=%s NOBINDING=%s\\n" "${CUPLYR_DISABLE_GPU-<unset>}" "${CUPLYR_CHECK_NO_BINDING-<unset>}"'))
+  s315_exec(t, "bin/Rscript", c("#!/usr/bin/env bash", "exit 0"))
+  out <- withr::with_envvar(
+    c(PATH = paste(file.path(t, "bin"), Sys.getenv("PATH"), sep = .Platform$path.sep),
+      CUPLYR_ENV_ACTIVE = "1", CUPLYR_DISABLE_GPU = NA, CUPLYR_CHECK_NO_BINDING = NA),
+    suppressWarnings(system2("bash", c(shQuote(file.path(t, "tools", "check")), "--out", shQuote(file.path(t, "out")),
+                                       "--no-gpu"), stdout = TRUE, stderr = TRUE, timeout = 120)))
+  expect_null(attr(out, "status"))
+  expect_true("DISABLE=true NOBINDING=1" %in% out, info = paste(out, collapse = "\n"))
 })
