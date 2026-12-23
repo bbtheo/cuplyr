@@ -1,30 +1,19 @@
-// src/io_parquet.cpp
+// Parquet read/write on the GPU. R/io.R owns the semantics (the type map, the
+// scan record, every error and warning); this file is the libcudf glue.
 //
-// Parquet read/write on the GPU (F85). R/io.R owns the semantics (the type
-// map, the scan record, every error and warning); this file is the libcudf
-// glue:
-//   gpu_parquet_probe()   footer facts plus the exact column types the reader
-//                         produces (a 0-row read), so no type table of our own
-//                         can disagree with the reader
-//   gpu_parquet_read()    the read, with the normalisation of every column the
-//                         type map changes (cast, round, decode, encode)
-//   gpu_parquet_write()   the writer, footer key-values included
-//   parquet_*netstring*   the footer encoding of factor levels
-//   parquet_arrow_tz()    the time zones in a footer's ARROW:schema
-// (src/parquet_footer.cpp: the pass that checks footer statistics, #33)
-//
-// C++ never raises a condition R classifies: what R must report (a value
-// that could not be converted, a rounding) is flagged in attributes on the
-// returned pointer, like the collect path (F105's marker rule). libcudf's own
-// exceptions pass through as C++ errors and R maps them.
+// C++ never raises a condition R classifies: what R must report (a value that
+// could not be converted, a rounding) is flagged in attributes on the returned
+// pointer. libcudf's own exceptions pass through as C++ errors and R maps them.
 
 #include "cuplyr_compat.hpp"
 #include <variant>  // libcudf 26.10's cudf/ast/expressions.hpp uses std::variant without including it
-#include "cuda_utils.hpp"
 #include "gpu_table.hpp"
+#include "io_common.hpp"
+#include "ops_common.hpp"
 #include "parquet_footer.hpp"
 #include "r_strings.hpp"
 #include "r_to_column.hpp"
+#include "type_names.hpp"
 
 #include <cudf/ast/expressions.hpp>
 #include <cudf/binaryop.hpp>
@@ -47,8 +36,6 @@
 #include <cudf/table/table_view.hpp>
 #include <cudf/wrappers/timestamps.hpp>
 #include <cudf/unary.hpp>
-#include <cudf/utilities/span.hpp>
-#include <rmm/device_uvector.hpp>
 
 #include <Rcpp.h>
 
@@ -56,105 +43,30 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
 using namespace Rcpp;
+using cuplyr::has_nul;
+using cuplyr::kvikio_defaults;
+using cuplyr::map_as_column_view;
+using cuplyr::type_name;
+using cuplyr::utf8_strsxp;
+using cuplyr::utf8_vector;
 
 namespace {
-
-const char* type_name(cudf::type_id id) {
-    switch (id) {
-        case cudf::type_id::FLOAT64: return "FLOAT64";
-        case cudf::type_id::FLOAT32: return "FLOAT32";
-        case cudf::type_id::INT64: return "INT64";
-        case cudf::type_id::INT32: return "INT32";
-        case cudf::type_id::INT16: return "INT16";
-        case cudf::type_id::INT8: return "INT8";
-        case cudf::type_id::BOOL8: return "BOOL8";
-        case cudf::type_id::STRING: return "STRING";
-        case cudf::type_id::TIMESTAMP_DAYS: return "TIMESTAMP_DAYS";
-        case cudf::type_id::TIMESTAMP_SECONDS: return "TIMESTAMP_SECONDS";
-        case cudf::type_id::TIMESTAMP_MILLISECONDS: return "TIMESTAMP_MILLISECONDS";
-        case cudf::type_id::TIMESTAMP_MICROSECONDS: return "TIMESTAMP_MICROSECONDS";
-        case cudf::type_id::TIMESTAMP_NANOSECONDS: return "TIMESTAMP_NANOSECONDS";
-        case cudf::type_id::UINT8: return "UINT8";
-        case cudf::type_id::UINT16: return "UINT16";
-        case cudf::type_id::UINT32: return "UINT32";
-        case cudf::type_id::UINT64: return "UINT64";
-        case cudf::type_id::DURATION_DAYS: return "DURATION_DAYS";
-        case cudf::type_id::DURATION_SECONDS: return "DURATION_SECONDS";
-        case cudf::type_id::DURATION_MILLISECONDS: return "DURATION_MILLISECONDS";
-        case cudf::type_id::DURATION_MICROSECONDS: return "DURATION_MICROSECONDS";
-        case cudf::type_id::DURATION_NANOSECONDS: return "DURATION_NANOSECONDS";
-        case cudf::type_id::DECIMAL32: return "DECIMAL32";
-        case cudf::type_id::DECIMAL64: return "DECIMAL64";
-        case cudf::type_id::DECIMAL128: return "DECIMAL128";
-        case cudf::type_id::DICTIONARY32: return "DICTIONARY32";
-        case cudf::type_id::LIST: return "LIST";
-        case cudf::type_id::STRUCT: return "STRUCT";
-        default: return "UNKNOWN";
-    }
-}
 
 std::string path_at(const CharacterVector& paths, R_xlen_t i) {
     return cuplyr::r_string_utf8(STRING_ELT(paths, i));
 }
 
-// kvikio, the file layer under libcudf's readers, defaults to probing for
-// GPUDirect Storage: it loads libcufile, which writes a `cufile.log` into the
-// working directory and starts cuFile's own threads in the process. Reads here
-// are served by the page cache either way, so default to compatibility mode,
-// unless the user chose a KVIKIO_COMPAT_MODE, even an empty one, which kvikio
-// reads itself. Through the environment variable because kvikio's setter is out
-// of reach: kvikio/defaults.hpp compiles neither with kvikio's stand-ins for
-// cuFile (they leave out the batch API) nor against CUDA's cufile.h (its
-// cuFileGetVersion is overloaded). A child process inherits the variable. This
-// runs before the first file is opened.
-void kvikio_defaults() {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        setenv("KVIKIO_COMPAT_MODE", "ON", 0);
-    });
-}
-
 cudf::io::source_info make_source(const CharacterVector& paths) {
     kvikio_defaults();
-    std::vector<std::string> v;
-    v.reserve(paths.size());
-    for (R_xlen_t i = 0; i < paths.size(); ++i) v.push_back(path_at(paths, i));
-    return cudf::io::source_info(v);
-}
-
-// R strings cannot hold a NUL byte, and Rf_mkCharLenCE() raises an R error (a
-// longjmp over this frame's C++ destructors) for one. Every string that comes
-// out of a file is checked first.
-bool has_nul(const std::string& s) { return std::memchr(s.data(), 0, s.size()) != nullptr; }
-
-// UTF-8 marked character vector; throws a C++ error (which Rcpp turns into an
-// R error after unwinding) for a string with a NUL byte.
-SEXP utf8_strsxp(const std::vector<std::string>& v) {
-    for (const auto& s : v) {
-        if (has_nul(s)) Rcpp::stop("a string in the parquet footer contains a NUL byte");
-    }
-    Rcpp::CharacterVector out(v.size());
-    for (size_t i = 0; i < v.size(); ++i) {
-        SET_STRING_ELT(out, i, cuplyr::r_mk_utf8_char(v[i].data(), static_cast<int>(v[i].size())));
-    }
-    return out;
-}
-
-// A join map (device_uvector<size_type>) as a column_view, no copy.
-cudf::column_view map_view(const rmm::device_uvector<cudf::size_type>& map) {
-    cudf::device_span<cudf::size_type const> span(map.data(), map.size());
-    return cudf::column_view(span);
+    return cudf::io::source_info(utf8_vector(paths));
 }
 
 // The column's bits under another fixed-width type of the same size.
@@ -209,12 +121,12 @@ std::unique_ptr<cudf::column> strings_to_codes(const cudf::column_view& col,
     auto codes = cudf::make_numeric_column(i32, n, cudf::mask_state::ALL_NULL);
     if (levels.size() > 0 && col.null_count() < n) {
         auto lv = cuplyr::character_to_gpu(levels);
-        auto [left, right] = cudf::inner_join(cudf::table_view(std::vector<cudf::column_view>{col}), cudf::table_view(std::vector<cudf::column_view>{lv->view()}),
+        auto [left, right] = cudf::inner_join(cudf::table_view({col}), cudf::table_view({lv->view()}),
                                               cudf::null_equality::UNEQUAL);
         cudf::numeric_scalar<int32_t> one(1);
-        auto src = cudf::binary_operation(map_view(*right), one, cudf::binary_operator::ADD, i32);
-        auto scattered = cudf::scatter(cudf::table_view(std::vector<cudf::column_view>{src->view()}), map_view(*left),
-                                       cudf::table_view(std::vector<cudf::column_view>{codes->view()}));
+        auto src = cudf::binary_operation(map_as_column_view(*right), one, cudf::binary_operator::ADD, i32);
+        auto scattered = cudf::scatter(cudf::table_view({src->view()}), map_as_column_view(*left),
+                                       cudf::table_view({codes->view()}));
         codes = std::move(scattered->release()[0]);
     }
     if (codes->null_count() > col.null_count()) bad = true;
@@ -222,11 +134,11 @@ std::unique_ptr<cudf::column> strings_to_codes(const cudf::column_view& col,
 }
 
 // R's NA_integer_ and bit64's NA are INT_MIN / INT64_MIN, so R can't hold that
-// value and the upload turns it into null (a GPU INT32/INT64 never holds it:
-// F42 reads it as overflow). A file can hold it (arrow writes it as a plain
-// value), so it becomes null here, after one min() per column: collect() would
-// show NA for it anyway, and a filter or a sum must agree. Pushed predicates see
-// the raw value, which R/pushdown.R accounts for.
+// value and the upload turns it into null (elsewhere it means overflow). A file
+// can hold it (arrow writes it as a plain value), so it becomes null here, after
+// one min() per column: collect() would show NA for it anyway, and a filter or a
+// sum must agree. Pushed predicates see the raw value, which R/pushdown.R
+// accounts for.
 template <typename T>
 std::unique_ptr<cudf::column> null_int_min(std::unique_ptr<cudf::column> col) {
     if (col->size() == 0 || col->null_count() == col->size()) return col;
@@ -321,37 +233,12 @@ std::unique_ptr<cudf::column> normalise(std::unique_ptr<cudf::column> col, const
     Rcpp::stop("parquet column %d: no conversion from %s to %s", idx1, from_name, target.c_str());
 }
 
-SEXP int_vec(const std::vector<int>& v) { return Rcpp::wrap(v); }
-
-// The footer's thrift bytes (FileMetaData, without its length and the magic),
-// or false when the file has no footer this can read. Read once per probe and
-// shared by the ARROW:schema search and the statistics pass.
-bool read_footer_bytes(const std::string& path, std::string& buf) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    f.seekg(0, std::ios::end);
-    const std::streamoff size = f.tellg();
-    if (size < 12) return false;
-    unsigned char tail[8];
-    f.seekg(size - 8);
-    f.read(reinterpret_cast<char*>(tail), 8);
-    if (!f || std::memcmp(tail + 4, "PAR1", 4) != 0) return false;
-    const uint64_t flen = static_cast<uint64_t>(tail[0]) | (static_cast<uint64_t>(tail[1]) << 8) |
-                          (static_cast<uint64_t>(tail[2]) << 16) | (static_cast<uint64_t>(tail[3]) << 24);
-    if (flen == 0 || flen > static_cast<uint64_t>(size) - 8 || flen > (256u << 20)) return false;
-    buf.assign(flen, '\0');
-    f.seekg(size - 8 - static_cast<std::streamoff>(flen));
-    f.read(&buf[0], static_cast<std::streamsize>(flen));
-    return static_cast<bool>(f);
-}
-
 // libcudf erases ARROW:schema from the key-values it reports, so read it from
 // the footer itself. The footer is thrift-compact; the KeyValue struct holds the
 // key as field 1 (0x18, length, bytes) and the value as field 2 (0x18, varint
 // length, bytes). The value is base64 text, and only base64 text is accepted, so
-// a match inside another string cannot produce anything but "no information"
-// (parquet_arrow_tz() validates what is left). Every length is checked against
-// the buffer. Returns "" when there is no such entry.
+// a match inside another string gives nothing but "no information"
+// (parquet_arrow_tz() validates what is left). Returns "" when there is no entry.
 std::string footer_arrow_schema(const std::string& buf) {
     static const char key[] = "ARROW:schema";
     const size_t klen = sizeof(key) - 1;
@@ -385,8 +272,10 @@ std::string footer_arrow_schema(const std::string& buf) {
 
 // Footer facts and the reader's column types for each file: a list with one
 // entry per path (nrow, row_groups, names, types, kv, stats_bad). `kv` holds only
-// the keys R reads: ARROW:schema and the cuplyr.* ones. `stats_bad` names the
-// columns whose footer statistics are untrusted (see src/parquet_footer.cpp).
+// the keys R reads: ARROW:schema and the cuplyr.* ones. `types` come from a 0-row
+// read, so they are the reader's own. `stats_bad` names the columns whose footer
+// statistics must not reach the reader's row-group filter (parquet_footer.cpp):
+// every column when the footer can't be read or parsed.
 // [[Rcpp::export]]
 List gpu_parquet_probe(CharacterVector paths) {
     kvikio_defaults();
@@ -408,7 +297,6 @@ List gpu_parquet_probe(CharacterVector paths) {
             nm.push_back(info[j].name);
             ty.push_back(type_name(res.tbl->view().column(static_cast<cudf::size_type>(j)).type().id()));
         }
-        CharacterVector names = utf8_strsxp(nm), types = utf8_strsxp(ty);
 
         std::vector<std::string> kk, kvv;
         for (const auto& kv : md.metadata()) {
@@ -418,7 +306,7 @@ List gpu_parquet_probe(CharacterVector paths) {
             }
         }
         std::string footer;
-        const bool have_footer = read_footer_bytes(path_at(paths, i), footer);
+        const bool have_footer = cuplyr::read_footer_bytes(path_at(paths, i), footer);
         if (std::string a = have_footer ? footer_arrow_schema(footer) : std::string(); !a.empty()) {
             kk.push_back("ARROW:schema");
             kvv.push_back(a);
@@ -429,20 +317,16 @@ List gpu_parquet_probe(CharacterVector paths) {
         for (size_t j = 0; j < kvv.size(); ++j) kv[j] = kvv[j];
         kv.names() = utf8_strsxp(kk);
 
-        // Columns whose footer statistics must not reach the reader's row-group
-        // filter (#33); every column when the footer can't be read or parsed.
-        std::vector<std::string> bad;
         cuplyr::FooterVerdict verdict;
         if (have_footer) {
             verdict = cuplyr::parquet_footer_verdict(reinterpret_cast<const uint8_t*>(footer.data()), footer.size());
         }
-        bad = verdict.parsed ? verdict.untrusted : nm;
 
         out[i] = List::create(
             _["nrow"] = static_cast<double>(md.num_rows()),
             _["row_groups"] = static_cast<int>(md.num_rowgroups()),
-            _["names"] = names, _["types"] = types, _["kv"] = kv,
-            _["stats_bad"] = utf8_strsxp(bad));
+            _["names"] = utf8_strsxp(nm), _["types"] = utf8_strsxp(ty), _["kv"] = kv,
+            _["stats_bad"] = utf8_strsxp(verdict.parsed ? verdict.untrusted : nm));
     }
     return out;
 }
@@ -531,8 +415,7 @@ void build_filter(const List& atoms, ReadFilter& f) {
 // `filters` the atoms of the pushed predicate (see build_filter()). Flags for R
 // are attributes on the returned pointer: rows_read, row_groups_total,
 // row_groups_after_stats and row_groups_after_bloom (NA when that stage did not
-// run), lossy, u64_over, dec_over,
-// bad_factor.
+// run), lossy, u64_over, dec_over, bad_factor.
 // [[Rcpp::export]]
 SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
                       CharacterVector targets, List levels, List filters,
@@ -545,10 +428,7 @@ SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
     // pandas metadata off (see gpu_parquet_probe())
     auto builder = cudf::io::parquet_reader_options::builder(make_source(paths)).use_pandas_metadata(false);
     if (!Rf_isNull(columns)) {
-        CharacterVector cv(columns);
-        std::vector<std::string> cols;
-        for (R_xlen_t i = 0; i < cv.size(); ++i) cols.push_back(path_at(cv, i));
-        cuplyr::parquet_builder_column_names(builder, std::move(cols));
+        parquet_builder_column_names(builder, utf8_vector(CharacterVector(columns)));
     }
     if (num_rows >= 0) builder.num_rows(static_cast<int64_t>(num_rows));
     if (filter.root) builder.filter(*filter.root);
@@ -578,26 +458,20 @@ SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
     }
     auto xp = make_gpu_table_xptr(std::move(out_cols));
     SEXP out = xp;
-    Rcpp::Shield<SEXP> rr(Rcpp::wrap(rows));
-    Rf_setAttrib(out, Rf_install("rows_read"), rr);
-    Rcpp::Shield<SEXP> rgt(Rcpp::wrap(static_cast<int>(res.metadata.num_input_row_groups)));
-    Rf_setAttrib(out, Rf_install("row_groups_total"), rgt);
-    Rcpp::Shield<SEXP> rga(Rcpp::wrap(res.metadata.num_row_groups_after_stats_filter
-                                          ? static_cast<int>(*res.metadata.num_row_groups_after_stats_filter)
-                                          : NA_INTEGER));
-    Rf_setAttrib(out, Rf_install("row_groups_after_stats"), rga);
-    Rcpp::Shield<SEXP> rgb(Rcpp::wrap(res.metadata.num_row_groups_after_bloom_filter
-                                          ? static_cast<int>(*res.metadata.num_row_groups_after_bloom_filter)
-                                          : NA_INTEGER));
-    Rf_setAttrib(out, Rf_install("row_groups_after_bloom"), rgb);
-    struct { const char* nm; const std::vector<int>* v; } flags[] = {
-        {"lossy", &fl.lossy}, {"u64_over", &fl.u64_over}, {"dec_over", &fl.dec_over},
-        {"bad_factor", &fl.bad_factor}};
-    for (const auto& f : flags) {
-        if (f.v->empty()) continue;
-        Rcpp::Shield<SEXP> iv(int_vec(*f.v));
-        Rf_setAttrib(out, Rf_install(f.nm), iv);
-    }
+    auto set_attr = [&out](const char* name, SEXP value) {
+        Rcpp::Shield<SEXP> v(value);
+        Rf_setAttrib(out, Rf_install(name), v);
+    };
+    auto or_na = [](const auto& n) { return n ? static_cast<int>(*n) : NA_INTEGER; };
+    const auto& md = res.metadata;
+    set_attr("rows_read", wrap(rows));
+    set_attr("row_groups_total", wrap(static_cast<int>(md.num_input_row_groups)));
+    set_attr("row_groups_after_stats", wrap(or_na(md.num_row_groups_after_stats_filter)));
+    set_attr("row_groups_after_bloom", wrap(or_na(md.num_row_groups_after_bloom_filter)));
+    if (!fl.lossy.empty()) set_attr("lossy", wrap(fl.lossy));
+    if (!fl.u64_over.empty()) set_attr("u64_over", wrap(fl.u64_over));
+    if (!fl.dec_over.empty()) set_attr("dec_over", wrap(fl.dec_over));
+    if (!fl.bad_factor.empty()) set_attr("bad_factor", wrap(fl.bad_factor));
     return out;
 }
 
@@ -628,7 +502,7 @@ double column_device_bytes(const cudf::column_view& c) {
 // Write the table to `path`. `kv_keys`/`kv_vals` go in the footer. The table is
 // written through the chunked writer in runs of whole row groups of about
 // `slice_bytes` of table data each (Inf: one run), so libcudf's encode buffers
-// are sized for one run, not the table (#34). Returns what the slicing did.
+// are sized for one run, not the table. Returns what the slicing did.
 // [[Rcpp::export]]
 List gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::string compression,
                        int row_group_size, CharacterVector kv_keys, CharacterVector kv_vals,
@@ -671,24 +545,18 @@ List gpu_parquet_write(SEXP xptr, CharacterVector names, std::string path, std::
             std::min<cudf::size_type>(row_group_size, cudf::io::default_max_page_fragment_size));
     }
 
-    // The row groups a single write makes (writer_impl.cu, the greedy loop over
-    // row-group fragments, l.1935-1980; fragments of F = min(R, 5000) rows, l.1764
-    // and cuplyr's max_page_fragment_size above). A row group closes only at a
-    // whole fragment, so with R the row-group size a full group has
-    //   G = F * floor(R / F)
-    // rows (R = 7000: 5000; R = 65536: 65000; the default R = 1e6: 1e6). Groups of
-    // G rows are cut until the rows left are <= R; then ONE last group takes all of
-    // them, so it can be longer than G (21000 rows at R = 7000: 5000 5000 5000
-    // 6000). Slices start at multiples of G, so their fragments align with the
-    // single write's, and a cut at c (0 < c < n) reproduces its groups iff
-    // n - c > R - G; when the next cut would leave n - c <= R - G rows, the
-    // current slice runs to n instead. (Inside a slice of m*G rows libcudf cuts
-    // the same G-row groups: 2G > R, so a remainder of j*G with j >= 2 never fits
-    // one group.) The rule is exact unless one fragment's page exceeds 2 GB
-    // (libcudf 26.12 then shrinks the fragment size, compute_smaller_fragment_size,
-    // MAX_PARQUET_PAGE_SIZE = INT32_MAX) or a column chunk exceeds 4 GB (it then
-    // cuts the row group early, is_chunk_size_exceeded, UINT32_MAX); no test
-    // reaches either.
+    // The slices reproduce the row groups of a single write (libcudf's
+    // writer_impl.cu: a greedy loop over fragments of F = min(R, 5000) rows, R the
+    // row-group size). A row group closes only at a whole fragment, so a full one
+    // has G = F * floor(R / F) rows (R = 7000: 5000; R = 65536: 65000; the default
+    // R = 1e6: 1e6). Groups of G rows are cut until the rows left are <= R; then ONE
+    // last group takes all of them (21000 rows at R = 7000: 5000 5000 5000 6000).
+    // So slices start at multiples of G, and a cut at c gives the same groups iff
+    // n - c > R - G; when the next cut would leave fewer rows, the current slice
+    // runs to n instead. (Inside a slice of m * G rows libcudf cuts the same groups:
+    // 2G > R.) Exact unless one fragment's page exceeds 2 GB (libcudf then shrinks
+    // the fragments) or a column chunk 4 GB (it then ends the row group early); no
+    // test reaches either.
     const double nrow = static_cast<double>(view.num_rows());
     const double R = row_group_size > 0 ? static_cast<double>(row_group_size)
                                         : static_cast<double>(cudf::io::default_row_group_size_rows);
@@ -853,11 +721,10 @@ List parquet_arrow_tz(std::string b64) {
     if (!base64_decode(b64, buf) || buf.size() < 16) return none;
     Fb fb{buf};
 
-    size_t start = 0;
     uint32_t first;
     if (!fb.u32(0, first)) return none;
-    if (first == 0xFFFFFFFFu) start = 8;  // continuation marker + metadata length
-    else start = 4;                       // pre-0.15 framing: length only
+    // continuation marker + metadata length, or (before Arrow 0.15) the length only
+    const size_t start = first == 0xFFFFFFFFu ? 8 : 4;
 
     size_t msg;
     if (!fb.indirect(start, msg)) return none;
@@ -873,8 +740,7 @@ List parquet_arrow_tz(std::string b64) {
     if (!fb.field(schema, 1, p) || !fb.indirect(p, fields) || !fb.u32(fields, nfields)) return none;
     if (nfields > buf.size() / 4) return none;
 
-    std::vector<std::string> names, tzs;
-    std::vector<bool> has_tz;
+    std::vector<std::string> names, tzs;  // (tz "": no zone)
     for (uint32_t i = 0; i < nfields; ++i) {
         size_t f;
         if (!fb.indirect(fields + 4 + 4 * static_cast<size_t>(i), f)) return none;
@@ -884,26 +750,18 @@ List parquet_arrow_tz(std::string b64) {
         std::string name;
         if (!fb.field(f, 0, p) || !fb.string(p, name) || has_nul(name)) continue;
         std::string tz;
-        bool tz_set = false;
-        size_t ts;
-        if (fb.field(f, 3, p) && fb.indirect(p, ts)) {
-            // Timestamp: unit(0), timezone(1)
-            size_t tp;
-            if (fb.field(ts, 1, tp) && fb.string(tp, tz) && !tz.empty()) tz_set = true;
-        }
+        size_t ts, tp;
+        // Timestamp: unit(0), timezone(1)
+        if (fb.field(f, 3, p) && fb.indirect(p, ts) && fb.field(ts, 1, tp)) fb.string(tp, tz);
         if (has_nul(tz)) continue;  // (no information for this column)
         names.push_back(name);
         tzs.push_back(tz);
-        has_tz.push_back(tz_set);
     }
-    // (no string here has a NUL byte, so building the R strings cannot raise)
-    CharacterVector rn(names.size()), rtz(names.size());
-    for (size_t i = 0; i < names.size(); ++i) {
-        rn[i] = cuplyr::r_mk_utf8_char(names[i].data(), static_cast<int>(names[i].size()));
-        rtz[i] = has_tz[i] ? cuplyr::r_mk_utf8_char(tzs[i].data(), static_cast<int>(tzs[i].size()))
-                           : NA_STRING;
+    CharacterVector rtz = utf8_strsxp(tzs);
+    for (size_t i = 0; i < tzs.size(); ++i) {
+        if (tzs[i].empty()) rtz[i] = NA_STRING;
     }
-    return List::create(_["names"] = rn, _["tz"] = rtz);
+    return List::create(_["names"] = utf8_strsxp(names), _["tz"] = rtz);
 }
 
 // Row count of each file from the footer alone: no column is decoded and

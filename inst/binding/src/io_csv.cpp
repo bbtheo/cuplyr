@@ -1,41 +1,23 @@
-// src/io_csv.cpp
+// CSV read on the GPU. R/io-csv.R owns the semantics (the scan record, type
+// guessing, every error and warning); this file is the libcudf glue.
 //
-// CSV read on the GPU (#226). R/io-csv.R owns the semantics (the scan record,
-// type guessing, every error and warning); this file is the libcudf glue:
-//
-//   gpu_csv_read()   one libcudf read_csv() of the requested columns, every
-//                    one as STRING (libcudf finds the fields: delimiters,
-//                    quotes, line ends, the byte order mark), without the
-//                    lines of only spaces readr skips (read_raw()), then
-//                    readr's own rules on the GPU, column by column: spaces
-//                    around a field are trimmed and the quotes libcudf left
-//                    taken off (clean_text()), a field that is one of the
-//                    `na` strings is missing, and the text is converted to the
-//                    type R asked for (a text that is not of that type is
-//                    missing), a slice of rows at a time so that what a
-//                    conversion holds is bounded by the slice. The
-//                    conversions are written here, not taken from libcudf's
-//                    typed parse, because readr's differ from it in ways a
-//                    column of data shows: its doubles come from bsd_strtod
-//                    (not correctly rounded: bit for bit the same value needs
-//                    the same arithmetic, see to_double()), a text with a
-//                    stray character is NA where libcudf may keep a prefix, a
-//                    logical takes readr's spellings only, a date is
-//                    YYYY-MM-DD or YYYY/MM/DD with a day that exists.
-//   gpu_csv_sample() the same read as text, of which only the rows readr
-//                    samples to guess a type leave (so the guess never holds
-//                    the whole file's text on the device after it returns).
+// libcudf's read_csv() only finds the fields: every column is read as STRING, and
+// readr's own rules are applied on the GPU, column by column (clean_text(),
+// null_na(), convert_text()). The conversions are written here, not taken from
+// libcudf's typed parse, because readr's differ from it in ways a column of data
+// shows: its doubles are not correctly rounded (to_double()), a text with a stray
+// character is NA where libcudf may keep a prefix, a logical takes readr's
+// spellings only, a date is YYYY-MM-DD or YYYY/MM/DD with a day that exists.
 //
 // C++ never raises a condition R classifies: what R must report (a value that
-// could not be converted) is counted in attributes on the returned pointer
-// and R warns. libcudf's own exceptions pass through as C++ errors and R maps
-// them.
+// could not be converted) is counted in attributes on the returned pointer and R
+// warns. libcudf's own exceptions pass through as C++ errors and R maps them.
 
 #include "cuplyr_compat.hpp"
 #include <variant>  // libcudf 26.10's cudf/ast/expressions.hpp uses std::variant without including it
 #include "gpu_table.hpp"
-#include "r_strings.hpp"
-#include "cuda_utils.hpp"
+#include "io_common.hpp"
+#include "ops_common.hpp"
 
 #include <cudf/binaryop.hpp>
 #include <cudf/column/column.hpp>
@@ -48,10 +30,8 @@
 #include <cudf/aggregation.hpp>
 #include <cudf/replace.hpp>
 #include <cudf/concatenate.hpp>
-#include <cudf/stream_compaction.hpp>
 #include <cudf/table/table_view.hpp>
 #include <cudf/scalar/scalar.hpp>
-#include <cudf/scalar/scalar_factories.hpp>
 #include <cudf/strings/attributes.hpp>
 #include <cudf/strings/char_types/char_types.hpp>
 #include <cudf/strings/combine.hpp>
@@ -60,7 +40,6 @@
 #include <cudf/strings/convert/convert_integers.hpp>
 #include <cudf/strings/extract.hpp>
 #include <cudf/strings/find.hpp>
-#include <cudf/strings/padding.hpp>
 #include <cudf/strings/regex/regex_program.hpp>
 #include <cudf/strings/replace.hpp>
 #include <cudf/strings/replace_re.hpp>
@@ -70,61 +49,63 @@
 #include <cudf/table/table.hpp>
 #include <cudf/transform.hpp>
 #include <cudf/unary.hpp>
-#include <cudf/utilities/default_stream.hpp>
-#include <cudf/wrappers/timestamps.hpp>
-
-#include <rmm/device_uvector.hpp>
-#include <rmm/mr/per_device_resource.hpp>
 
 #include <Rcpp.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
 using namespace Rcpp;
+using cuplyr::utf8_vector;
 
 namespace {
 
 using ColPtr = std::unique_ptr<cudf::column>;
-
-// kvikio's compatibility mode: see kvikio_defaults() in src/io_parquet.cpp (the
-// same variable, set once, never over a value the user chose).
-void csv_kvikio_defaults() {
-    static std::once_flag once;
-    std::call_once(once, [] { setenv("KVIKIO_COMPAT_MODE", "ON", 0); });
-}
-
-std::vector<std::string> utf8_vector(const CharacterVector& x) {
-    std::vector<std::string> out;
-    out.reserve(x.size());
-    for (R_xlen_t i = 0; i < x.size(); ++i) out.push_back(cuplyr::r_string_utf8(STRING_ELT(x, i)));
-    return out;
-}
-
-// -----------------------------------------------------------------------------
-// Small column helpers
-// -----------------------------------------------------------------------------
+using Op = cudf::binary_operator;
 
 cudf::data_type dt(cudf::type_id id) { return cudf::data_type{id}; }
 
-ColPtr binop(const cudf::column_view& a, const cudf::column_view& b, cudf::binary_operator op,
-             cudf::type_id out) {
+// `a <op> b` as a column of type `out`; `b` is a column or a scalar.
+template <typename B>
+ColPtr binop(const cudf::column_view& a, Op op, const B& b, cudf::type_id out) {
     return cudf::binary_operation(a, b, op, dt(out));
 }
 
-ColPtr binop(const cudf::column_view& a, const cudf::scalar& b, cudf::binary_operator op,
-             cudf::type_id out) {
-    return cudf::binary_operation(a, b, op, dt(out));
+template <typename B>
+ColPtr int32_op(const cudf::column_view& a, Op op, const B& b) {
+    return binop(a, op, b, cudf::type_id::INT32);
+}
+
+template <typename B>
+ColPtr int64_op(const cudf::column_view& a, Op op, const B& b) {
+    return binop(a, op, b, cudf::type_id::INT64);
+}
+
+template <typename B>
+ColPtr double_op(const cudf::column_view& a, Op op, const B& b) {
+    return binop(a, op, b, cudf::type_id::FLOAT64);
+}
+
+// A BOOL8 column with null as false.
+ColPtr no_nulls(ColPtr b) {
+    if (!b->has_nulls()) return b;
+    return cudf::replace_nulls(b->view(), cudf::numeric_scalar<bool>(false));
+}
+
+// `a <op> b` as BOOL8, false where either is null.
+template <typename B>
+ColPtr compare(const cudf::column_view& a, Op op, const B& b) {
+    return no_nulls(binop(a, op, b, cudf::type_id::BOOL8));
 }
 
 cudf::numeric_scalar<double> dscalar(double v) { return cudf::numeric_scalar<double>(v); }
+cudf::numeric_scalar<int32_t> i32scalar(int32_t v) { return cudf::numeric_scalar<int32_t>(v); }
 cudf::numeric_scalar<int64_t> iscalar(int64_t v) { return cudf::numeric_scalar<int64_t>(v); }
 
 ColPtr cast(const cudf::column_view& c, cudf::type_id id) { return cudf::cast(c, dt(id)); }
@@ -136,17 +117,15 @@ ColPtr reinterpret(const cudf::column_view& c, cudf::type_id id) {
     return std::make_unique<cudf::column>(cudf::bit_cast(c, dt(id)));
 }
 
-// `rows` where `mask` is true, else `otherwise` (a column of the same type).
-ColPtr pick(const cudf::column_view& yes, const cudf::column_view& no, const cudf::column_view& mask) {
+// `yes` where `mask` is true, else `no` (columns or scalars of one type).
+template <typename Yes, typename No>
+ColPtr pick(const Yes& yes, const No& no, const cudf::column_view& mask) {
     return cudf::copy_if_else(yes, no, mask);
 }
 
-ColPtr pick(const cudf::scalar& yes, const cudf::column_view& no, const cudf::column_view& mask) {
-    return cudf::copy_if_else(yes, no, mask);
-}
-
-ColPtr pick(const cudf::column_view& yes, const cudf::scalar& no, const cudf::column_view& mask) {
-    return cudf::copy_if_else(yes, no, mask);
+cudf::column_view rows_view(const cudf::column_view& c, int64_t from, int64_t to) {
+    return cudf::slice(c, std::vector<cudf::size_type>{static_cast<cudf::size_type>(from),
+                                                       static_cast<cudf::size_type>(to)})[0];
 }
 
 // The column with its null mask set to `valid` (a null `valid` row is null).
@@ -155,16 +134,10 @@ void set_valid(cudf::column& col, const cudf::column_view& valid) {
     col.set_null_mask(std::move(*mask.first), mask.second);
 }
 
-// Rows of `strs` that match `pattern` (an anchored regex): a BOOL8 column, no nulls
-// for a non-null input (a null row is false: callers only match non-null rows).
+// Rows of `strs` that match `pattern` (an anchored regex); a null row is false.
 ColPtr matches(const cudf::column_view& strs, const std::string& pattern) {
     auto prog = cudf::strings::regex_program::create(pattern);
-    auto out = cudf::strings::matches_re(cudf::strings_column_view(strs), *prog);
-    if (out->has_nulls()) {
-        auto zero = cudf::numeric_scalar<bool>(false);
-        out = cudf::replace_nulls(out->view(), zero);
-    }
-    return out;
+    return no_nulls(cudf::strings::matches_re(cudf::strings_column_view(strs), *prog));
 }
 
 // A BOOL8 column of `n` identical values.
@@ -173,16 +146,14 @@ ColPtr all_bool(cudf::size_type n, bool v) {
 }
 
 ColPtr land(const cudf::column_view& a, const cudf::column_view& b) {
-    return binop(a, b, cudf::binary_operator::LOGICAL_AND, cudf::type_id::BOOL8);
+    return binop(a, Op::LOGICAL_AND, b, cudf::type_id::BOOL8);
 }
 
 ColPtr lor(const cudf::column_view& a, const cudf::column_view& b) {
-    return binop(a, b, cudf::binary_operator::LOGICAL_OR, cudf::type_id::BOOL8);
+    return binop(a, Op::LOGICAL_OR, b, cudf::type_id::BOOL8);
 }
 
-// -----------------------------------------------------------------------------
-// Cleaning: trim, then the `na` strings
-// -----------------------------------------------------------------------------
+// ---- Cleaning: trim, then the `na` strings ----
 
 // readr (vroom) trims spaces and tabs around a field, a quoted one too.
 ColPtr trim_ws(const cudf::column_view& strs) {
@@ -195,8 +166,7 @@ ColPtr null_na(ColPtr strs, const std::vector<std::string>& na) {
     if (na.empty()) return strs;
     ColPtr is_na;
     for (const auto& s : na) {
-        auto hit = binop(strs->view(), cudf::string_scalar(s), cudf::binary_operator::EQUAL,
-                         cudf::type_id::BOOL8);
+        auto hit = binop(strs->view(), Op::EQUAL, cudf::string_scalar(s), cudf::type_id::BOOL8);
         is_na = is_na ? lor(is_na->view(), hit->view()) : std::move(hit);
     }
     auto keep = cudf::unary_operation(is_na->view(), cudf::unary_operator::NOT);
@@ -204,19 +174,11 @@ ColPtr null_na(ColPtr strs, const std::vector<std::string>& na) {
     return strs;
 }
 
-// -----------------------------------------------------------------------------
 // Conversions: the text of a column (trimmed, null where it is an `na` string)
 // to the type R asked for. A text that is not of that type gives null.
-// -----------------------------------------------------------------------------
 
 ColPtr str_const(cudf::size_type n, const std::string& v) {
     return cudf::make_column_from_scalar(cudf::string_scalar(v), n);
-}
-
-// `valid` with a null (a null text) counted as false.
-ColPtr no_nulls(ColPtr b) {
-    if (!b->has_nulls()) return b;
-    return cudf::replace_nulls(b->view(), cudf::numeric_scalar<bool>(false));
 }
 
 ColPtr not_(const cudf::column_view& b) { return cudf::unary_operation(b, cudf::unary_operator::NOT); }
@@ -237,10 +199,10 @@ ColPtr digits_to_int64(const cudf::column_view& digits) {
 
 // Does `txt` hold the text `s`?
 ColPtr equals(const cudf::column_view& txt, const std::string& s) {
-    return no_nulls(binop(txt, cudf::string_scalar(s), cudf::binary_operator::EQUAL, cudf::type_id::BOOL8));
+    return compare(txt, Op::EQUAL, cudf::string_scalar(s));
 }
 
-// `n` valid rows of `txt` that are one of `spellings`.
+// Rows of `txt` that are one of `spellings`.
 ColPtr one_of(const cudf::column_view& txt, const std::vector<std::string>& spellings) {
     ColPtr any = all_bool(txt.size(), false);
     for (const auto& s : spellings) any = lor(any->view(), equals(txt, s)->view());
@@ -294,13 +256,10 @@ Converted to_integer(const cudf::column_view& in, bool wide) {
     auto v = cudf::strings::to_integers(cudf::strings_column_view(safe->view()), dt(cudf::type_id::INT64));
     ColPtr in_range;
     if (wide) {
-        in_range = no_nulls(binop(v->view(), iscalar(std::numeric_limits<int64_t>::min()),
-                                  cudf::binary_operator::NOT_EQUAL, cudf::type_id::BOOL8));
+        in_range = compare(v->view(), Op::NOT_EQUAL, iscalar(std::numeric_limits<int64_t>::min()));
     } else {
-        auto lo = no_nulls(binop(v->view(), iscalar(-2147483647), cudf::binary_operator::GREATER_EQUAL,
-                                 cudf::type_id::BOOL8));
-        auto hi = no_nulls(binop(v->view(), iscalar(2147483647), cudf::binary_operator::LESS_EQUAL,
-                                 cudf::type_id::BOOL8));
+        auto lo = compare(v->view(), Op::GREATER_EQUAL, iscalar(-2147483647));
+        auto hi = compare(v->view(), Op::LESS_EQUAL, iscalar(2147483647));
         in_range = land(lo->view(), hi->view());
     }
     auto ok = land(parsable->view(), in_range->view());
@@ -327,29 +286,25 @@ ColPtr i32_const(cudf::size_type n, int32_t v) {
 
 // min(col, v) and max(col, v) of a column without nulls.
 ColPtr min_with(const cudf::column_view& col, const cudf::scalar& v) {
-    auto over = no_nulls(binop(col, v, cudf::binary_operator::GREATER, cudf::type_id::BOOL8));
+    auto over = compare(col, Op::GREATER, v);
     return pick(v, col, over->view());
 }
 
 ColPtr max_with(const cudf::column_view& col, const cudf::scalar& v) {
-    auto under = no_nulls(binop(col, v, cudf::binary_operator::LESS, cudf::type_id::BOOL8));
+    auto under = compare(col, Op::LESS, v);
     return pick(v, col, under->view());
 }
 
-// -----------------------------------------------------------------------------
-// Doubles: readr's own arithmetic
-// -----------------------------------------------------------------------------
+// ---- Doubles: readr's own arithmetic ----
 
 // vroom's bsd_strtod(), the parser behind readr's doubles, on the GPU column by
-// column. It is not correctly rounded: it reads at most 18 digits as two
-// integers, makes `1e9 * frac1 + frac2` in double, multiplies or divides by a
-// power of ten built from a table, and so for a text with many digits its
-// value can differ in the last bit from the nearest double. The same
-// operations in the same order give the same bits (IEEE double on the device;
-// no multiply-add is fused because each step is one libcudf kernel). Quirks it
-// has are kept: an exponent over 307 is clamped to 307 (1e400 is 1e307), the
-// exponent letters are e, s, f, d, l in either case, and no digit after the
-// letter is a zero exponent.
+// column. It is not correctly rounded: it reads at most 18 digits as two integers,
+// makes `1e9 * frac1 + frac2` in double and multiplies or divides by a power of ten
+// built from a table, so the value of a text with many digits can differ in the last
+// bit from the nearest double. The same operations in the same order give the same
+// bits (no multiply-add is fused: each step is one libcudf kernel). Its quirks are
+// kept: an exponent over 307 is clamped to 307 (1e400 is 1e307), the exponent letters
+// are e, s, f, d, l in either case, and no digit after the letter is a zero exponent.
 Converted to_double(const cudf::column_view& txt, char decimal) {
     const std::string dm = decimal == ',' ? "[,]" : "[.]";
     const auto n = txt.size();
@@ -365,67 +320,55 @@ Converted to_double(const cudf::column_view& txt, char decimal) {
     auto int_len = cudf::strings::count_characters(cudf::strings_column_view(g[1]->view()));
     // the mantissa keeps 18 digits at most, the first (mant - 9) of them, if
     // there are more than 9, are frac1 and the next (up to) 9 frac2
-    auto mant = min_with(total->view(), cudf::numeric_scalar<int32_t>(18));
-    auto n1 = max_with(binop(mant->view(), cudf::numeric_scalar<int32_t>(9), cudf::binary_operator::SUB,
-                             cudf::type_id::INT32)->view(),
-                       cudf::numeric_scalar<int32_t>(0));
+    auto mant = min_with(total->view(), i32scalar(18));
+    auto n1 = max_with(int32_op(mant->view(), Op::SUB, i32scalar(9))->view(), i32scalar(0));
     auto zero = i32_const(n, 0);
     auto d1 = cudf::strings::slice_strings(cudf::strings_column_view(digits->view()), zero->view(), n1->view());
     auto d2 = cudf::strings::slice_strings(cudf::strings_column_view(digits->view()), n1->view(), mant->view());
     auto f1 = cast(digits_to_int64(d1->view())->view(), cudf::type_id::FLOAT64);
     auto f2 = cast(digits_to_int64(d2->view())->view(), cudf::type_id::FLOAT64);
-    auto fraction = binop(*binop(f1->view(), dscalar(1000000000.0), cudf::binary_operator::MUL,
-                                 cudf::type_id::FLOAT64),
-                          f2->view(), cudf::binary_operator::ADD, cudf::type_id::FLOAT64);
+    auto fraction = double_op(*double_op(f1->view(), Op::MUL, dscalar(1e9)), Op::ADD, f2->view());
 
     // the decimal exponent: what the point and the dropped digits move, plus the written one
     auto e = digits_to_int64(g[4]->view());
     e = min_with(max_with(e->view(), iscalar(0))->view(), iscalar(100000));
     auto e_neg = equals(g[3]->view(), "-");
-    auto e_signed = pick(*binop(e->view(), iscalar(-1), cudf::binary_operator::MUL, cudf::type_id::INT64), e->view(),
-                         e_neg->view());
-    auto frac_exp = cast(binop(int_len->view(), mant->view(), cudf::binary_operator::SUB,
-                               cudf::type_id::INT32)->view(), cudf::type_id::INT64);
-    auto exp_total = binop(frac_exp->view(), e_signed->view(), cudf::binary_operator::ADD, cudf::type_id::INT64);
-    auto shrinks = no_nulls(binop(exp_total->view(), iscalar(0), cudf::binary_operator::LESS, cudf::type_id::BOOL8));
-    auto abs_exp = pick(*binop(exp_total->view(), iscalar(-1), cudf::binary_operator::MUL, cudf::type_id::INT64),
-                        exp_total->view(), shrinks->view());
+    auto e_signed = pick(*int64_op(e->view(), Op::MUL, iscalar(-1)), e->view(), e_neg->view());
+    auto frac_exp = cast(int32_op(int_len->view(), Op::SUB, mant->view())->view(), cudf::type_id::INT64);
+    auto exp_total = int64_op(frac_exp->view(), Op::ADD, e_signed->view());
+    auto shrinks = compare(exp_total->view(), Op::LESS, iscalar(0));
+    auto abs_exp = pick(*int64_op(exp_total->view(), Op::MUL, iscalar(-1)), exp_total->view(), shrinks->view());
     abs_exp = min_with(abs_exp->view(), iscalar(307));
 
     // 10^exp by binary powers, in the table's order
     static const double powers[] = {1e1, 1e2, 1e4, 1e8, 1e16, 1e32, 1e64, 1e128, 1e256};
     ColPtr scale = cudf::make_column_from_scalar(dscalar(1.0), n);
     for (int i = 0; i < 9; ++i) {
-        auto shifted = binop(abs_exp->view(), iscalar(i), cudf::binary_operator::SHIFT_RIGHT, cudf::type_id::INT64);
-        auto bit = binop(shifted->view(), iscalar(1), cudf::binary_operator::BITWISE_AND, cudf::type_id::INT64);
-        auto set = no_nulls(binop(bit->view(), iscalar(1), cudf::binary_operator::EQUAL, cudf::type_id::BOOL8));
-        auto factor = cudf::copy_if_else(dscalar(powers[i]), dscalar(1.0), set->view());
-        scale = binop(scale->view(), factor->view(), cudf::binary_operator::MUL, cudf::type_id::FLOAT64);
+        auto shifted = int64_op(abs_exp->view(), Op::SHIFT_RIGHT, iscalar(i));
+        auto bit = int64_op(shifted->view(), Op::BITWISE_AND, iscalar(1));
+        auto set = compare(bit->view(), Op::EQUAL, iscalar(1));
+        auto factor = pick(dscalar(powers[i]), dscalar(1.0), set->view());
+        scale = double_op(scale->view(), Op::MUL, factor->view());
     }
-    auto divided = binop(fraction->view(), scale->view(), cudf::binary_operator::TRUE_DIV, cudf::type_id::FLOAT64);
-    auto multiplied = binop(fraction->view(), scale->view(), cudf::binary_operator::MUL, cudf::type_id::FLOAT64);
+    auto divided = double_op(fraction->view(), Op::TRUE_DIV, scale->view());
+    auto multiplied = double_op(fraction->view(), Op::MUL, scale->view());
     auto magnitude = pick(divided->view(), multiplied->view(), shrinks->view());
     auto negative = equals(g[0]->view(), "-");
-    auto value = binop(magnitude->view(),
-                       *cudf::copy_if_else(dscalar(-1.0), dscalar(1.0), negative->view()),
-                       cudf::binary_operator::MUL, cudf::type_id::FLOAT64);
+    auto value = double_op(magnitude->view(), Op::MUL, *pick(dscalar(-1.0), dscalar(1.0), negative->view()));
 
     // Inf, -Inf and NaN, any case
     auto is_nan = matches(txt, "^[+-]?[nN][aA][nN]$");
     auto txt_neg = matches(txt, "^-");
-    auto inf_val = cudf::copy_if_else(dscalar(-std::numeric_limits<double>::infinity()),
-                                      dscalar(std::numeric_limits<double>::infinity()), txt_neg->view());
-    auto special_val = pick(*cudf::make_column_from_scalar(dscalar(std::numeric_limits<double>::quiet_NaN()), n),
-                            inf_val->view(), is_nan->view());
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    auto inf_val = pick(dscalar(-inf), dscalar(inf), txt_neg->view());
+    auto special_val = pick(dscalar(std::numeric_limits<double>::quiet_NaN()), inf_val->view(), is_nan->view());
     value = pick(special_val->view(), value->view(), special->view());
 
     auto ok = lor(shape->view(), special->view());
     return finish(std::move(value), txt, ok->view());
 }
 
-// -----------------------------------------------------------------------------
-// Dates and date-times
-// -----------------------------------------------------------------------------
+// ---- Dates and date-times ----
 
 // The days (TIMESTAMP_DAYS) of "YYYY-MM-DD" texts and whether each is a day that
 // exists. A text that is not in that shape is not parsed (`shape` false).
@@ -442,7 +385,7 @@ Days parse_days(const cudf::column_view& iso /* "YYYY-MM-DD" where shape, any te
     // libcudf reads a day past the end of a month (2021-02-29) as the next one;
     // writing it back and comparing finds those
     auto back = cudf::strings::from_timestamps(days->view(), "%Y-%m-%d");
-    auto same = no_nulls(binop(back->view(), safe->view(), cudf::binary_operator::EQUAL, cudf::type_id::BOOL8));
+    auto same = compare(back->view(), Op::EQUAL, safe->view());
     return {std::move(days), land(shape, same->view())};
 }
 
@@ -474,10 +417,9 @@ Converted to_datetime(const cudf::column_view& txt) {
     auto hh = digits_to_int64(g[3]->view());
     auto mm = digits_to_int64(g[4]->view());
     auto ss = digits_to_int64(g[5]->view());
-    auto in_range = land(
-        land(no_nulls(binop(hh->view(), iscalar(23), cudf::binary_operator::LESS_EQUAL, cudf::type_id::BOOL8))->view(),
-             no_nulls(binop(mm->view(), iscalar(59), cudf::binary_operator::LESS_EQUAL, cudf::type_id::BOOL8))->view())->view(),
-        no_nulls(binop(ss->view(), iscalar(60), cudf::binary_operator::LESS_EQUAL, cudf::type_id::BOOL8))->view());
+    auto in_range = land(land(compare(hh->view(), Op::LESS_EQUAL, iscalar(23))->view(),
+                              compare(mm->view(), Op::LESS_EQUAL, iscalar(59))->view())->view(),
+                         compare(ss->view(), Op::LESS_EQUAL, iscalar(60))->view());
 
     // the fraction: its first six digits, "5" is .500000
     auto frac_padded = cudf::strings::concatenate(cudf::table_view({g[6]->view(), str_const(n, "000000")->view()}),
@@ -490,29 +432,22 @@ Converted to_datetime(const cudf::column_view& txt) {
     auto o = groups_of(g[7]->view(), "^(?:([+-])([0-9]{2}):?([0-9]{2})?)?$");
     auto oh = digits_to_int64(o[1]->view());
     auto om = digits_to_int64(o[2]->view());
-    auto off_secs = binop(*binop(oh->view(), iscalar(3600), cudf::binary_operator::MUL, cudf::type_id::INT64),
-                          *binop(om->view(), iscalar(60), cudf::binary_operator::MUL, cudf::type_id::INT64),
-                          cudf::binary_operator::ADD, cudf::type_id::INT64);
-    auto off_signed = binop(off_secs->view(),
-                            *cudf::copy_if_else(iscalar(-1), iscalar(1), equals(o[0]->view(), "-")->view()),
-                            cudf::binary_operator::MUL, cudf::type_id::INT64);
+    auto off_secs = int64_op(*int64_op(oh->view(), Op::MUL, iscalar(3600)), Op::ADD,
+                             *int64_op(om->view(), Op::MUL, iscalar(60)));
+    auto off_signed = int64_op(off_secs->view(), Op::MUL,
+                               *pick(iscalar(-1), iscalar(1), equals(o[0]->view(), "-")->view()));
 
-    auto day_secs = binop(days->view(), iscalar(86400), cudf::binary_operator::MUL, cudf::type_id::INT64);
-    auto clock = binop(*binop(hh->view(), iscalar(3600), cudf::binary_operator::MUL, cudf::type_id::INT64),
-                       *binop(mm->view(), iscalar(60), cudf::binary_operator::MUL, cudf::type_id::INT64),
-                       cudf::binary_operator::ADD, cudf::type_id::INT64);
-    clock = binop(clock->view(), ss->view(), cudf::binary_operator::ADD, cudf::type_id::INT64);
-    auto secs = binop(*binop(day_secs->view(), clock->view(), cudf::binary_operator::ADD, cudf::type_id::INT64),
-                      off_signed->view(), cudf::binary_operator::SUB, cudf::type_id::INT64);
-    auto total = binop(*binop(secs->view(), iscalar(1000000), cudf::binary_operator::MUL, cudf::type_id::INT64),
-                       micros->view(), cudf::binary_operator::ADD, cudf::type_id::INT64);
+    auto day_secs = int64_op(days->view(), Op::MUL, iscalar(86400));
+    auto clock = int64_op(*int64_op(hh->view(), Op::MUL, iscalar(3600)), Op::ADD,
+                          *int64_op(mm->view(), Op::MUL, iscalar(60)));
+    clock = int64_op(clock->view(), Op::ADD, ss->view());
+    auto secs = int64_op(*int64_op(day_secs->view(), Op::ADD, clock->view()), Op::SUB, off_signed->view());
+    auto total = int64_op(*int64_op(secs->view(), Op::MUL, iscalar(1000000)), Op::ADD, micros->view());
     auto ok = land(parsed.ok->view(), in_range->view());
     return finish(reinterpret(total->view(), cudf::type_id::TIMESTAMP_MICROSECONDS), txt, ok->view());
 }
 
-// -----------------------------------------------------------------------------
-// Quotes
-// -----------------------------------------------------------------------------
+// ---- Quotes ----
 
 // `c` as a regex that matches that byte and nothing else.
 std::string regex_literal(char c) {
@@ -521,19 +456,17 @@ std::string regex_literal(char c) {
 }
 
 // The text of fields as readr reads them, from what libcudf made of them (`raw`). A field
-// the row doesn't have (null: `na_filter` is off) is empty, as readr reads it. Spaces and
-// tabs are trimmed, and the quotes taken off a quoted field that has spaces or tabs outside
-// its quotes (` "x" `), which libcudf leaves as it is because the field does not start with
-// the quote (it takes them off only a field quoted from its first to its last byte; its flag
-// that would take them off here reads one byte before a lone quote's field and faults the
-// GPU). Such a field is taken to be quoted only when every quote between its quotes is
-// doubled; a doubled quote is then one quote, and the text is trimmed again. A field with a
-// single quote inside is one libcudf has already unquoted (write.csv()'s `" ""a"" and ""b"""`
-// is ` "a" and "b"` here) and is left alone, so readr's ` "x"y"` (`xy`) reads as `"x"y"`. A
-// field that is the quote alone, between spaces (` " `, a ditto mark), is empty, as in readr.
-// (A field libcudf has unquoted whose text begins and ends with a quote, every quote inside
-// doubled, with a space at one end, `"""Yes"" "`, loses those quotes too: it can't be told
-// from ` "Yes" `.)
+// the row doesn't have (null: `na_filter` is off) is empty. Spaces and tabs are trimmed,
+// and the quotes taken off a quoted field that has spaces or tabs outside its quotes
+// (` "x" `), which libcudf leaves as it is because the field does not start with the quote
+// (libcudf's flag that would take them off reads one byte before a lone quote's field and
+// faults the GPU). Such a field is taken to be quoted only when every quote between its
+// quotes is doubled; a doubled quote is then one quote, and the text is trimmed again. A
+// field with a single quote inside is one libcudf has already unquoted (write.csv()'s
+// `" ""a"" and ""b"""` is ` "a" and "b"` here) and is left alone, so readr's ` "x"y"`
+// (`xy`) reads as `"x"y"`. A field that is the quote alone, between spaces (` " `, a ditto
+// mark), is empty, as in readr. (`"""Yes"" "`, which libcudf has unquoted to `"Yes" `,
+// loses those quotes too: it can't be told from ` "Yes" `.)
 ColPtr clean_text(const cudf::column_view& raw, const std::string& quote) {
     ColPtr filled;
     cudf::column_view src = raw;
@@ -547,23 +480,19 @@ ColPtr clean_text(const cudf::column_view& raw, const std::string& quote) {
     const cudf::string_scalar q(quote);
     const cudf::strings_column_view tv(trimmed->view());
     // (a null `raw` row is "" trimmed: its byte counts are null, not padded)
-    auto padded = no_nulls(binop(cudf::strings::count_bytes(cudf::strings_column_view(raw))->view(),
-                                 cudf::strings::count_bytes(tv)->view(), cudf::binary_operator::NOT_EQUAL,
-                                 cudf::type_id::BOOL8));
+    auto padded = compare(cudf::strings::count_bytes(cudf::strings_column_view(raw))->view(), Op::NOT_EQUAL,
+                          cudf::strings::count_bytes(tv)->view());
     if (count_true(padded->view()) == 0) return trimmed;  // (most files: nothing to look at)
     auto quoted = land(no_nulls(cudf::strings::starts_with(tv, q))->view(),
                        no_nulls(cudf::strings::ends_with(tv, q))->view());
     auto chars = cudf::strings::count_characters(tv);
-    auto two = no_nulls(binop(chars->view(), cudf::numeric_scalar<int32_t>(2),
-                              cudf::binary_operator::GREATER_EQUAL, cudf::type_id::BOOL8));
+    auto two = compare(chars->view(), Op::GREATER_EQUAL, i32scalar(2));
     auto strip = land(land(padded->view(), quoted->view())->view(), two->view());
     auto lone = land(padded->view(), equals(trimmed->view(), quote)->view());
     if (count_true(strip->view()) > 0) {
         // the characters 1 .. n - 2 of a row that may be stripped; "" for the others, so the
         // copies below cost only those rows
-        auto stop = pick(binop(chars->view(), cudf::numeric_scalar<int32_t>(1), cudf::binary_operator::SUB,
-                               cudf::type_id::INT32)->view(),
-                         i32_const(raw.size(), 1)->view(), strip->view());
+        auto stop = pick(int32_op(chars->view(), Op::SUB, i32scalar(1))->view(), i32scalar(1), strip->view());
         auto inner = cudf::strings::slice_strings(tv, i32_const(raw.size(), 1)->view(), stop->view());
         const std::string ql = regex_literal(quote[0]);
         auto prog = cudf::strings::regex_program::create(ql + "(" + ql + "?)");
@@ -571,11 +500,10 @@ ColPtr clean_text(const cudf::column_view& raw, const std::string& quote) {
         // every quote doubled: the regex made one of each two, so `inner` has twice the quotes
         // `unescaped` has (a single quote is dropped, and makes the counts differ)
         auto one = cudf::strings::regex_program::create(ql);
-        auto doubled = no_nulls(binop(
-            binop(cudf::strings::count_re(cudf::strings_column_view(unescaped->view()), *one)->view(),
-                  cudf::numeric_scalar<int32_t>(2), cudf::binary_operator::MUL, cudf::type_id::INT32)->view(),
-            cudf::strings::count_re(cudf::strings_column_view(inner->view()), *one)->view(),
-            cudf::binary_operator::EQUAL, cudf::type_id::BOOL8));
+        auto doubled = compare(
+            int32_op(cudf::strings::count_re(cudf::strings_column_view(unescaped->view()), *one)->view(), Op::MUL,
+                     i32scalar(2))->view(),
+            Op::EQUAL, cudf::strings::count_re(cudf::strings_column_view(inner->view()), *one)->view());
         strip = land(strip->view(), doubled->view());
         if (count_true(strip->view()) > 0) {
             auto retrimmed = trim_ws(unescaped->view());
@@ -586,27 +514,22 @@ ColPtr clean_text(const cudf::column_view& raw, const std::string& quote) {
     return trimmed;
 }
 
-// -----------------------------------------------------------------------------
-// The read
-// -----------------------------------------------------------------------------
+// ---- The read ----
 
-// The libcudf read of `use_cols`, every one as STRING, in file order.
-// `names` are the file's columns, all of them (the header is read in the
-// calling language, which repairs the names), maybe with one more past them
-// (see read_raw()); `skiprows` records come before the first row, which is the
-// header when `header` is true (libcudf drops it). R counts the records (a
-// quoted field with a line end in it is one) and the lines of only spaces or
-// tabs before the header, which libcudf would take for the header. With
-// `skip_blank` libcudf skips a line whose first byte is a line end (and adds an
-// empty field to the row before it for each); without, such a line is a row.
-// libcudf's quoting is left at its defaults (see clean_text()). (The decimal
-// mark is not given to libcudf: it reads text, and refuses a mark equal to the
-// delimiter.)
+// The libcudf read of `use_cols`, every one as STRING, in file order. `names` are
+// the file's columns, all of them, maybe with one or more past them (see read_raw());
+// `skiprows` records come before the first row, which is the header when `header`
+// is true (libcudf drops it). R counts the records (a quoted field with a line end
+// in it is one) and the lines of only spaces or tabs before the header, which
+// libcudf would take for the header. With `skip_blank` libcudf skips a line whose
+// first byte is a line end (and adds an empty field to the row before it for each);
+// without, such a line is a row. libcudf is not given the decimal mark: it reads
+// text, and refuses a mark equal to the delimiter.
 cudf::io::table_with_metadata read_text(const std::string& path, const std::vector<std::string>& names,
                                         const std::vector<std::string>& use_cols, bool header,
                                         double skiprows, double nrows, const std::string& delim,
                                         const std::string& quote, bool skip_blank) {
-    csv_kvikio_defaults();
+    cuplyr::kvikio_defaults();
     std::map<std::string, cudf::data_type> types;
     for (const auto& c : use_cols) types[c] = dt(cudf::type_id::STRING);
     auto builder = cudf::io::csv_reader_options::builder(cudf::io::source_info(path))
@@ -646,8 +569,7 @@ ColPtr spaces_only(const cudf::column_view& c) {
 
 // A text that is missing, empty or only spaces and tabs.
 ColPtr blank_or_null(const cudf::column_view& c) {
-    auto empty = no_nulls(binop(cudf::strings::count_bytes(cudf::strings_column_view(c))->view(),
-                                cudf::numeric_scalar<int32_t>(0), cudf::binary_operator::EQUAL, cudf::type_id::BOOL8));
+    auto empty = compare(cudf::strings::count_bytes(cudf::strings_column_view(c))->view(), Op::EQUAL, i32scalar(0));
     auto missing = lor(cudf::is_null(c)->view(), empty->view());
     return lor(missing->view(), spaces_only(c)->view());
 }
@@ -657,6 +579,15 @@ ColPtr blank_or_null(const cudf::column_view& c) {
 // per eight columns).
 constexpr size_t kBlankBatch = 8;
 constexpr size_t kBlankBatchMax = 64;
+
+// `limit` as the row limit of a read; -1 (every row) when libcudf can't take the number.
+double row_limit(double limit) {
+    return limit >= static_cast<double>(std::numeric_limits<cudf::size_type>::max()) ? -1 : limit;
+}
+
+bool has_name(const std::vector<std::string>& names, const std::string& name) {
+    return std::find(names.begin(), names.end(), name) != names.end();
+}
 
 // The read of `want`, as libcudf parsed them (not trimmed, no `na`), without the lines that
 // readr skips: a line of nothing but spaces and tabs. Which rows those are depends on the
@@ -672,8 +603,7 @@ constexpr size_t kBlankBatchMax = 64;
 //     the header): there the row goes when the second field is absent, or empty with no third.
 //   * a space or tab delimiter: a line of only spaces and tabs has as many fields as it has
 //     delimiters, every one blank; the row goes when every field is blank or absent (the other
-//     columns are read in batches of 8, 16, 32 and then 64, only while the ones read leave
-//     candidates).
+//     columns are read in batches, only while the ones read leave candidates).
 //     With one column: a first field of spaces and tabs and nothing in the second, or an empty
 //     first field (the line starts with the delimiter) and a blank second.
 //   * readr reads a file that does not end in a line end (`open_end` 1, or 2 when its last
@@ -695,7 +625,7 @@ RawRead read_raw(const std::string& path, const std::vector<std::string>& file_n
     auto column = [&names](size_t k) {
         while (names.size() <= k) {
             std::string extra = "\x01past";
-            while (std::find(names.begin(), names.end(), extra) != names.end()) extra += "_";
+            while (has_name(names, extra)) extra += "_";
             names.push_back(extra);
         }
         return names[k];
@@ -710,16 +640,14 @@ RawRead read_raw(const std::string& path, const std::vector<std::string>& file_n
         tail.push_back(names[nf - 1]);
         if (open_end == 2) tail.push_back(names[nf - 2]);
     }
-    for (const auto& p : probe) {
-        if (std::find(use.begin(), use.end(), p) == use.end()) use.push_back(p);
-    }
-    for (const auto& p : tail) {
-        if (std::find(use.begin(), use.end(), p) == use.end()) use.push_back(p);
+    for (const auto* extra : {&probe, &tail}) {
+        for (const auto& p : *extra) {
+            if (!has_name(use, p)) use.push_back(p);
+        }
     }
     // (one row past `nrows` when the file has no line end at its end: whether the last line
     // was read decides whether it is a row)
-    double limit = nrows >= 0 && open_end > 0 ? nrows + 1 : nrows;
-    if (limit >= static_cast<double>(std::numeric_limits<cudf::size_type>::max())) limit = -1;
+    double limit = row_limit(nrows >= 0 && open_end > 0 ? nrows + 1 : nrows);
     for (;;) {
         auto res = read_text(path, names, use, header, skiprows, limit, delim, quote, one_col);
         const auto& info = res.metadata.schema_info;
@@ -753,8 +681,8 @@ RawRead read_raw(const std::string& path, const std::vector<std::string>& file_n
             // the columns read already, then the others a batch at a time while rows are left
             std::vector<std::string> rest;
             for (size_t k = 0; k < nf; ++k) {
-                if (std::find(probe.begin(), probe.end(), names[k]) != probe.end()) continue;
-                if (std::find(use.begin(), use.end(), names[k]) != use.end()) {
+                if (has_name(probe, names[k])) continue;
+                if (has_name(use, names[k])) {
                     drop = land(drop->view(), blank_or_null(cols[find(names[k])]->view())->view());
                 } else {
                     rest.push_back(names[k]);
@@ -798,7 +726,7 @@ RawRead read_raw(const std::string& path, const std::vector<std::string>& file_n
             };
             const bool full = tail.empty() || has(tail[0]) || (tail.size() > 1 && has(tail[1]));
             ColPtr before = drop ? std::move(drop) : all_bool(static_cast<cudf::size_type>(rows), false);
-            auto head = cudf::slice(before->view(), std::vector<cudf::size_type>{0, last})[0];
+            auto head = rows_view(before->view(), 0, last);
             auto flag = all_bool(1, !full);
             drop = cudf::concatenate(std::vector<cudf::column_view>{head, flag->view()});
         }
@@ -810,8 +738,7 @@ RawRead read_raw(const std::string& path, const std::vector<std::string>& file_n
         if (nrows >= 0 && kept < need && limit >= 0 && static_cast<double>(rows) >= limit && dropped > 0) {
             // the limit cut into rows that are there: read twice as many (a run of such lines
             // costs a number of reads logarithmic in its length)
-            limit = std::max(2 * limit, limit + 4096);
-            if (limit >= static_cast<double>(std::numeric_limits<cudf::size_type>::max())) limit = -1;
+            limit = row_limit(std::max(2 * limit, limit + 4096));
             continue;
         }
         RawRead out;
@@ -830,11 +757,8 @@ RawRead read_raw(const std::string& path, const std::vector<std::string>& file_n
         }
         cols.clear();
         if (nrows >= 0 && out.rows > static_cast<int64_t>(nrows)) {
-            for (auto& c : out.cols) {
-                auto head = cudf::slice(c->view(), std::vector<cudf::size_type>{0, static_cast<cudf::size_type>(nrows)})[0];
-                c = std::make_unique<cudf::column>(head);
-            }
             out.rows = static_cast<int64_t>(nrows);
+            for (auto& c : out.cols) c = std::make_unique<cudf::column>(rows_view(c->view(), 0, out.rows));
         }
         return out;
     }
@@ -853,9 +777,7 @@ std::vector<cudf::size_type> guess_rows(double rows, double guess_max) {
     return out;
 }
 
-// -----------------------------------------------------------------------------
-// One column, from text to its type
-// -----------------------------------------------------------------------------
+// ---- One column, from text to its type ----
 
 // Rows converted at a time. The conversions of a double or a date-time hold dozens
 // of columns the length of what they convert, so a column is converted in slices
@@ -873,8 +795,7 @@ Converted convert_text(const std::string& kind, const cudf::column_view& txt, ch
     Rcpp::stop("unknown csv column type '%s'", kind.c_str());
 }
 
-// `raw` (as libcudf parsed it) as `kind`: cleaned (clean_text()), the `na` strings missing,
-// converted.
+// `raw` (as libcudf parsed it) as `kind`: cleaned, the `na` strings missing, converted.
 // `raw` is released as soon as it is not needed.
 Converted convert_column(ColPtr& raw, const std::string& kind, const std::vector<std::string>& nas,
                          char decimal, const std::string& quote) {
@@ -887,9 +808,7 @@ Converted convert_column(ColPtr& raw, const std::string& kind, const std::vector
     const int64_t n = raw->size();
     std::vector<ColPtr> parts;
     for (int64_t from = 0; from == 0 || from < n; from += kSliceRows) {
-        const int64_t to = std::min<int64_t>(from + kSliceRows, n);
-        auto piece = cudf::slice(raw->view(), std::vector<cudf::size_type>{static_cast<cudf::size_type>(from),
-                                                                           static_cast<cudf::size_type>(to)})[0];
+        auto piece = rows_view(raw->view(), from, std::min<int64_t>(from + kSliceRows, n));
         auto txt = null_na(clean_text(piece, quote), nas);
         auto conv = convert_text(kind, txt->view(), decimal);
         out.bad += conv.bad;
@@ -916,7 +835,7 @@ NumericVector gpu_csv_guess_rows(double rows, double guess_max) {
 }
 
 // Read `use_cols` of the CSV file `path` and return them, in the order of
-// `use_cols`, as a table of the types in `targets` (see the top of this file).
+// `use_cols`, as a table of the types in `targets`.
 // [[Rcpp::export]]
 SEXP gpu_csv_read(std::string path, CharacterVector names, CharacterVector use_cols,
                   CharacterVector targets, bool header, double skiprows, double nrows,
@@ -960,19 +879,10 @@ SEXP gpu_csv_sample(std::string path, CharacterVector names, CharacterVector use
     const auto idx = guess_rows(static_cast<double>(raw.rows), guess_max);
     std::vector<cudf::column_view> views;
     for (const auto& c : raw.cols) views.push_back(c->view());
-    std::unique_ptr<cudf::table> sample;
-    if (idx.empty()) {
-        sample = cudf::empty_like(cudf::table_view(views));
-    } else {
-        auto stream = cudf::get_default_stream();
-        rmm::device_uvector<cudf::size_type> d_idx(idx.size(), stream);
-        check_cuda(cudaMemcpy(d_idx.data(), idx.data(), idx.size() * sizeof(cudf::size_type),
-                              cudaMemcpyHostToDevice),
-                   "csv sample gather map upload");
-        cudf::column_view gather_map(cudf::device_span<cudf::size_type const>(d_idx.data(), d_idx.size()));
-        sample = cudf::gather(cudf::table_view(views), gather_map, cudf::out_of_bounds_policy::DONT_CHECK,
-                              stream, rmm::mr::get_current_device_resource_ref());
-    }
+    const cudf::table_view all(views);
+    auto sample = idx.empty() ? cudf::empty_like(all)
+                              : gather_host_rows(all, idx.data(), idx.size(), cudf::out_of_bounds_policy::DONT_CHECK,
+                                                 "csv sample gather map upload");
     raw.cols.clear();
     std::vector<SharedColumn> out;
     for (auto& c : sample->release()) {

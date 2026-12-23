@@ -1,72 +1,43 @@
-// src/parquet_footer.cpp
+// The fail-safe footer pass. libcudf's row-group filter trusts the statistics of
+// the footer: a fixed-width statistic of the wrong length is read past its end (or
+// refused with an error, or crashes the session), a min above its max or a null
+// count equal to the chunk's value count (taken for "all null") skips a row group
+// that holds matching rows, and a null count above it fails the read. This file
+// reads the same footer on its own, in plain C++ with no libcudf call, and names
+// the top-level columns whose statistics must not be pushed into a read.
 //
-// The fail-safe footer pass (#33). libcudf's row-group filter trusts the
-// statistics of the footer: a fixed-width statistic of the wrong length is read
-// past its end (or refused with an error, or on older builds crashes the
-// session), a min above its max skips a row group that holds matching rows, and
-// so does a null count equal to the chunk's value count (taken for "all null"),
-// while one above it fails the read. This file reads the same footer on its
-// own, in plain C++ with no libcudf call, and names the top-level columns whose
-// statistics must not be pushed into a read.
+// Nothing in the footer (thrift-compact) is believed: every read is checked against
+// the bytes left, a count too before anything is allocated from it (every element
+// takes at least one byte), nesting is capped, an over-long varint is refused rather
+// than cut, and so are a field of another wire type than the format gives it and a
+// field id given twice in one struct (libcudf keeps the last value of a scalar, merges
+// a struct or a list of structs into the one it already read and replaces an optional
+// list; none of that is modelled here, and no writer repeats a field). Any parse
+// failure gives `parsed = false`, and the caller treats every column as untrusted.
 //
-// The footer is thrift-compact and nothing in it is believed: every read is
-// checked against the bytes left, a count is checked against the bytes left
-// before anything is allocated from it (every list element, map entry and
-// struct takes at least one byte), nesting is capped, a varint past 64 bits
-// (or an i32 past 32) is refused rather than cut, a field of a type this file
-// doesn't know is skipped by its wire type, and a field whose wire type is not
-// the one the Parquet format gives it is a parse failure. So is a field id
-// given twice within one struct, in any struct: libcudf keeps the last value
-// of a scalar, merges a struct or a list of structs into the one it already
-// read (a row group listing its chunks twice gets chunks made of both copies)
-// and replaces an optional list, and this file models none of that; no writer
-// repeats a field. A parse failure of any kind (a footer cut short included:
-// FileMetaData must end with its stop byte) gives `parsed = false`, and the
-// caller treats every column as untrusted.
+// For a pushed comparison libcudf reads the schema (the column and its LogicalType or
+// ConvertedType, which decide the type the bounds are cast to) and, from each row
+// group's chunk found by path_in_schema, the physical type, num_values and the
+// Statistics' min_value, max_value, deprecated min and max, and null_count. (For `==`
+// also the chunk's Bloom filter, which this pass does not check.) So:
+//   - a chunk whose path is not that of the leaf it sits at: the footer is unparsed;
+//   - a column is untrusted when its annotations ask for another physical type than
+//     its own (INT64 bounds of a column read as INT32 would be cut), when its column
+//     order is not TYPE_ORDER alone, or when one of its chunks fails chunk_ok().
+// There is no rule on NaN, string or boolean bounds: such columns are never pushed,
+// and neither is a nested one, which is ignored.
 //
-// What the reader takes from the footer for a pushed comparison on a column is:
-// the schema (to find the column, and its LogicalType or ConvertedType, which
-// decide the type of the column the bounds are cast to), each row group's
-// chunk for it by path_in_schema, and from that chunk's ColumnMetaData its
-// physical type, its num_values and its Statistics' min_value, max_value,
-// deprecated min and max, and null_count. For `==` it also reads the chunk's
-// Bloom filter (bloom_filter_offset, bloom_filter_length and the filter's
-// bytes); those are outside this pass by agreement. Nothing else
-// (distinct_count, the is_*_exact flags, nan_count, column_orders) is read
-// there. So:
-//
-// a chunk whose path is not the full path of the leaf it sits at makes the
-// footer unparsed (every column untrusted). A top-level column is untrusted
-// when its annotations ask for another physical type than its own (an INTEGER
-// of 8, 16 or 32 bits, a DATE or a TIME in millis outside INT32; an INTEGER of
-// 64 bits, a TIMESTAMP or a TIME in micros or nanos outside INT64; the same for
-// the ConvertedTypes; libcudf takes the column's type from them and casts the
-// bounds to it, so INT64 bounds of a column read as INT32 would be cut), or
-// when, in any row group, its chunk has no meta_data (an encrypted column) or
-// one of another physical type than the schema's; one of
-// min/max/min_value/max_value is present with a width its physical type
-// doesn't have; the null count is negative, above num_values (0 when absent,
-// as in the reader), or equal to a positive num_values while a bound is
-// present (a chunk with a bound has a value); an INT32/INT64 column has a lower
-// bound above its upper bound (whatever its annotations: an unsigned column is
-// never pushed, so the signed check costs nothing); or its column order is not
-// TYPE_ORDER alone. The bounds are the ones libcudf reads, min_value if present
-// else the deprecated min and max_value if present else the deprecated max,
-// each bound on its own, and also the current pair alone and the deprecated
-// pair alone. There is no rule on NaN (doubles are never pushed) nor on string
-// and boolean bounds (no fixed width, never pushed). A nested column is never
-// pushable and is ignored.
-//
-// Statistics that are consistent but false can't be seen from the footer: a
-// bound that isn't the chunk's real min or max, or a null count equal to
-// num_values on a chunk that has no bounds but does hold values.
+// Statistics that are consistent but false can't be seen from the footer: a bound that
+// isn't the chunk's real min or max, or a null count equal to num_values on a chunk that
+// has no bounds but does hold values.
 
 #include "parquet_footer.hpp"
 
 #include <Rcpp.h>
-#include "r_strings.hpp"
+#include "io_common.hpp"
 
 #include <cstring>
+#include <fstream>
 #include <utility>
 #include <vector>
 
@@ -92,8 +63,6 @@ struct Reader {
         if (pos >= n) throw Bad{};
         return p[pos++];
     }
-    // (a varint past 64 bits is refused, not cut, so a value read here is the
-    // one any reader of it gets)
     uint64_t varint() {
         uint64_t v = 0;
         for (int shift = 0; shift < 70; shift += 7) {
@@ -136,12 +105,8 @@ struct Reader {
         return zigzag();
     }
 
-    // A struct's fields: `on(id, type)` returns true when it consumed the
-    // field's value; anything else is skipped by its wire type. A field id
-    // given twice in one struct is refused, in every struct (no writer repeats
-    // one): libcudf would keep the last value of a scalar, merge a struct or a
-    // list of structs into the one already read and replace an optional list,
-    // and none of that is modelled here.
+    // A struct's fields: `on(id, type)` returns true when it consumed the field's
+    // value; anything else is skipped by its wire type.
     template <class F>
     void fields(int depth, F&& on) {
         if (depth > kMaxDepth) throw Bad{};
@@ -178,8 +143,7 @@ struct Reader {
         }
     }
 
-    // Header of a list/set: the element type and count, the count already
-    // checked against the bytes left.
+    // Header of a list/set: the element type and count.
     size_t list_header(int& elem_type) {
         const uint8_t b = u8();
         elem_type = b & 0x0F;
@@ -409,7 +373,7 @@ private:
         for (size_t i = 0; i < leaf_elem_.size(); ++i) {
             // (a name the R side couldn't hold as a string: leave nothing trusted)
             const std::string& nm = elems_[leaf_elem_[i]].name;
-            if (std::memchr(nm.data(), 0, nm.size()) != nullptr) throw Bad{};
+            if (has_nul(nm)) throw Bad{};
             if (!annotations_fit(elems_[leaf_elem_[i]])) leaf_bad_[i] = 1;
         }
     }
@@ -447,9 +411,7 @@ private:
 
     // A LogicalType (a union; libcudf takes the last member given, so each is
     // checked): what its INTEGER, DATE, TIME or TIMESTAMP member asks of the
-    // physical type. libcudf picks the column's type from it without looking
-    // at the physical type, then casts the statistics to that type: INT64
-    // bounds of a column it reads as INT32 or as days are cut to 32 bits.
+    // physical type.
     unsigned logical_needs() {
         unsigned needs = 0;
         r_.fields(2, [&](int id, int type) {
@@ -524,8 +486,7 @@ private:
         bool has_null_count = false;
         int64_t null_count = 0;
         Stat st[4];  // max, min, max_value, min_value
-        path_.clear();  // path_in_schema
-        // (no field here is given twice: fields() refuses that)
+        path_.clear();
         r_.fields(2, [&](int id, int type) {
             if (id != 3) return false;
             r_.need_type(type, T_STRUCT);
@@ -593,9 +554,8 @@ private:
         }
     }
 
-    // Are a top-level chunk's statistics the ones the reader may use? These
-    // are all it reads of them for a pushed comparison: the chunk's physical
-    // type, the four bounds, the null count and the value count.
+    // Are a top-level chunk's statistics the ones the reader may use? A chunk with no
+    // meta_data is an encrypted column.
     static bool chunk_ok(const Elem& e, bool has_meta, int32_t mtype, int64_t num_values,
                          bool has_null_count, int64_t null_count, const Stat (&st)[4]) {
         if (!has_meta || mtype != e.type) return false;
@@ -605,21 +565,15 @@ private:
             if (s.present && w > 0 && s.len != static_cast<size_t>(w)) return false;
         }
         const bool any_bound = st[0].present || st[1].present || st[2].present || st[3].present;
-        // The reader takes a chunk whose null count equals its value count for
-        // all null, and skips it for any comparison; above the value count it
-        // fails the read. So a null count must lie in [0, num_values], and it
-        // can't claim all null for a chunk that has a bound, i.e. a value.
+        // a null count can't claim all null for a chunk that has a bound, i.e. a value
         if (has_null_count) {
             if (null_count < 0 || null_count > num_values) return false;
             if (null_count > 0 && null_count == num_values && any_bound) return false;
         }
-        // A signed INT32/INT64 is compared as such (an unsigned one is never
-        // pushed, so nothing is lost by checking it too). The reader takes each
-        // bound on its own, min_value else min and max_value else max (26.10,
-        // 26.12); the current pair alone and the deprecated pair alone are
-        // checked too, for builds that pair them otherwise. A lower bound above
-        // the upper one would make it skip a row group that holds the values
-        // asked for.
+        // A lower bound above the upper one. An unsigned column is never pushed, so the
+        // signed check costs it nothing. The reader takes each bound on its own,
+        // min_value else min and max_value else max; the current pair alone and the
+        // deprecated pair alone are checked too, for builds that pair them otherwise.
         if (e.type == 1 || e.type == 2) {
             const auto inverted = [](const Stat& lo, const Stat& hi) {
                 return lo.present && hi.present && lo.val > hi.val;
@@ -674,6 +628,25 @@ private:
 
 }  // namespace
 
+bool read_footer_bytes(const std::string& path, std::string& buf) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.seekg(0, std::ios::end);
+    const std::streamoff size = f.tellg();
+    if (size < 12) return false;
+    unsigned char tail[8];
+    f.seekg(size - 8);
+    f.read(reinterpret_cast<char*>(tail), 8);
+    if (!f || std::memcmp(tail + 4, "PAR1", 4) != 0) return false;
+    const uint64_t flen = static_cast<uint64_t>(tail[0]) | (static_cast<uint64_t>(tail[1]) << 8) |
+                          (static_cast<uint64_t>(tail[2]) << 16) | (static_cast<uint64_t>(tail[3]) << 24);
+    if (flen == 0 || flen > static_cast<uint64_t>(size) - 8 || flen > (256u << 20)) return false;
+    buf.assign(flen, '\0');
+    f.seekg(size - 8 - static_cast<std::streamoff>(flen));
+    f.read(&buf[0], static_cast<std::streamsize>(flen));
+    return static_cast<bool>(f);
+}
+
 FooterVerdict parquet_footer_verdict(const uint8_t* buf, size_t n) {
     if (buf == nullptr || n == 0) return FooterVerdict{};
     return Footer(buf, n).run();
@@ -690,10 +663,5 @@ Rcpp::List parquet_stats_untrusted(Rcpp::RawVector footer) {
     cuplyr::FooterVerdict v = cuplyr::parquet_footer_verdict(
         footer.size() == 0 ? nullptr : reinterpret_cast<const uint8_t*>(RAW(footer)),
         static_cast<size_t>(footer.size()));
-    // (no name here has a NUL byte: the pass refuses such a footer)
-    Rcpp::CharacterVector cols(v.untrusted.size());
-    for (size_t i = 0; i < v.untrusted.size(); ++i) {
-        SET_STRING_ELT(cols, i, cuplyr::r_mk_utf8_char(v.untrusted[i].data(), static_cast<int>(v.untrusted[i].size())));
-    }
-    return Rcpp::List::create(Rcpp::_["parsed"] = v.parsed, Rcpp::_["columns"] = cols);
+    return Rcpp::List::create(Rcpp::_["parsed"] = v.parsed, Rcpp::_["columns"] = cuplyr::utf8_strsxp(v.untrusted));
 }

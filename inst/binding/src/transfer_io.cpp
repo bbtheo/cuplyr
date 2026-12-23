@@ -1,31 +1,29 @@
-// src/transfer_io.cpp
-#include <cudf/utilities/default_stream.hpp>
+// Moving R vectors to device columns and back.
 #include "gpu_table.hpp"
 #include "cuda_utils.hpp"
 #include "r_strings.hpp"
 #include "r_to_column.hpp"
 #include "transfer_staging.hpp"
+#include "type_names.hpp"
 
-#include <cudf/null_mask.hpp>
-#include <cudf/column/column.hpp>
 #include <cudf/column/column_factories.hpp>
-#include <cudf/table/table.hpp>
-#include <cudf/types.hpp>
 #include <cudf/copying.hpp>
-#include <cudf/strings/strings_column_view.hpp>
 #include <cudf/dictionary/dictionary_column_view.hpp>
+#include <cudf/null_mask.hpp>
+#include <cudf/strings/strings_column_view.hpp>
 #include <cudf/strings/utilities.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <rmm/device_buffer.hpp>
 #include <rmm/mr/per_device_resource.hpp>
 #include <cuda_runtime.h>
+
+#include <algorithm>
 #include <cmath>
-#include <cstring>
-#include <memory>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
-#include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -59,8 +57,7 @@ inline bool is_r_na(double x) {
 }
 
 // The host copy of a validity bitmap, one word per 64 rows. The words past the
-// last row (padding) and the unused high bits of the last word stay valid (1),
-// as the old byte-at-a-time code left them.
+// last row (padding) and the unused high bits of the last word stay valid (1).
 struct HostMask {
     size_t nwords;
     std::unique_ptr<uint64_t[]> w;
@@ -98,6 +95,17 @@ size_type stage_rows(void* dev_dst, size_type n, uint64_t* words, BlockFn&& bloc
     return nulls;
 }
 
+// Stage `mask` into a new device buffer. It is the caller's, declared before its
+// UploadScope: on an exception the scope is destroyed first and waits for the
+// copies before the buffer is freed.
+void upload_mask(const HostMask& mask, rmm::device_buffer& null_mask) {
+    null_mask = rmm::device_buffer(mask.bytes(), cudf::get_default_stream(),
+                                   rmm::mr::get_current_device_resource_ref());
+    staging::UploadSink sink(null_mask.data(), mask.bytes());
+    sink.append(mask.w.get(), mask.bytes());
+    sink.finish();
+}
+
 // A fixed-width column of OutT from a block converter (see stage_rows).
 template <typename OutT, typename BlockFn>
 std::unique_ptr<column> upload_fixed(type_id id, size_type n, BlockFn&& block) {
@@ -106,19 +114,11 @@ std::unique_ptr<column> upload_fixed(type_id id, size_type n, BlockFn&& block) {
                             rmm::mr::get_current_device_resource_ref());
     HostMask mask(n);
     rmm::device_buffer null_mask;
-    // after the device buffers: on an exception it is destroyed first and waits
-    // for the copies before the buffers are freed
-    staging::UploadScope scope;
+    staging::UploadScope scope;  // after the device buffers, see upload_mask()
 
     const size_type nulls =
         n > 0 ? stage_rows<OutT>(data.data(), n, mask.w.get(), block) : 0;
-    if (nulls > 0) {
-        null_mask = rmm::device_buffer(mask.bytes(), cudf::get_default_stream(),
-                                       rmm::mr::get_current_device_resource_ref());
-        staging::UploadSink ms(null_mask.data(), mask.bytes());
-        ms.append(mask.w.get(), mask.bytes());
-        ms.finish();
-    }
+    if (nulls > 0) upload_mask(mask, null_mask);
     scope.finish();
     return std::make_unique<column>(data_type{id}, n, std::move(data), std::move(null_mask),
                                     nulls);
@@ -126,8 +126,8 @@ std::unique_ptr<column> upload_fixed(type_id id, size_type n, BlockFn&& block) {
 
 } // namespace
 
-// Create GPU column from R numeric vector. The doubles are copied as they are
-// (an NA keeps its payload); NA (R_IsNA) is null, NaN stays a value.
+// The doubles are copied as they are (an NA keeps its payload); NA (R_IsNA) is
+// null, NaN stays a value.
 std::unique_ptr<column> numeric_to_gpu(NumericVector x) {
     const double* src = REAL(x);
     return upload_fixed<double>(type_id::FLOAT64, x.size(),
@@ -139,10 +139,8 @@ std::unique_ptr<column> numeric_to_gpu(NumericVector x) {
         });
 }
 
-// Create GPU INT64 column from a bit64::integer64 vector: a REALSXP whose 8
-// bytes are the int64 value, NA being INT64_MIN. The payload is copied as is
-// and INT64_MIN becomes null (the one place this mapping is written for upload;
-// int64_to_bits() below is its inverse for collect).
+// A bit64::integer64 vector is a REALSXP whose 8 bytes are the int64 value, NA
+// being INT64_MIN. int64_to_bits() below is the inverse.
 std::unique_ptr<column> int64_to_gpu(SEXP x) {
     const int64_t* src = reinterpret_cast<const int64_t*>(REAL(x));
     return upload_fixed<int64_t>(type_id::INT64, Rf_xlength(x),
@@ -156,7 +154,6 @@ std::unique_ptr<column> int64_to_gpu(SEXP x) {
         });
 }
 
-// Create GPU column from R integer vector
 std::unique_ptr<column> integer_to_gpu(IntegerVector x) {
     const int32_t* src = INTEGER(x);
     return upload_fixed<int32_t>(type_id::INT32, x.size(),
@@ -168,8 +165,7 @@ std::unique_ptr<column> integer_to_gpu(IntegerVector x) {
         });
 }
 
-// Create GPU column from R logical vector: any non-zero value is true, NA is a
-// null stored as 0.
+// Any non-zero value is true, NA is a null stored as 0.
 std::unique_ptr<column> logical_to_gpu(LogicalVector x) {
     const int* src = LOGICAL(x);
     return upload_fixed<int8_t>(type_id::BOOL8, x.size(),
@@ -185,12 +181,12 @@ std::unique_ptr<column> logical_to_gpu(LogicalVector x) {
         });
 }
 
-// Create GPU column from R Date vector (days since epoch). TIMESTAMP_DAYS holds
-// whole days, so a fractional Date is floored (the calendar day R prints; a
-// truncating cast gives the wrong day below zero) and `up.saw_fraction` is set
-// so the R side can warn. NA and NaN are silent nulls; +-Inf and finite values
-// beyond int32 days are nulls too, counted in `up.infinite` / `up.out_of_range`
-// (the int32 cast of such a double is undefined behaviour).
+// TIMESTAMP_DAYS holds whole days, so a fractional Date is floored (the calendar
+// day R prints; a truncating cast gives the wrong day below zero) and
+// `up.saw_fraction` is set so the R side can warn. NA and NaN are silent nulls;
+// +-Inf and finite values beyond int32 days are nulls too, counted in
+// `up.infinite` / `up.out_of_range` (the int32 cast of such a double is undefined
+// behaviour).
 std::unique_ptr<column> date_to_gpu(NumericVector x, TimestampUpload& up) {
     const double* xp = REAL(x);
     return upload_fixed<int32_t>(type_id::TIMESTAMP_DAYS, x.size(),
@@ -222,8 +218,7 @@ std::unique_ptr<column> date_to_gpu(NumericVector x, TimestampUpload& up) {
         });
 }
 
-// Create GPU column from R POSIXct vector (seconds since epoch). Nulls and
-// counts as in date_to_gpu(), against int64 microseconds.
+// Nulls and counts as in date_to_gpu(), against int64 microseconds.
 std::unique_ptr<column> posixct_to_gpu(NumericVector x, TimestampUpload& up) {
     const double* xp = REAL(x);
     return upload_fixed<int64_t>(type_id::TIMESTAMP_MICROSECONDS, x.size(),
@@ -372,10 +367,10 @@ void stream_strings(SEXP x, bool translated, PtrCache& cache, staging::UploadSin
 
 } // namespace
 
-// Create GPU column from R character vector. The offsets child is INT64 once
-// the characters reach libcudf's large-strings threshold, INT32 below it (the
-// rule in cudf/strings/detail/strings_children.cuh). `col_name` is only for the
-// backstop error raised when the data needs INT64 but large strings are disabled.
+// The offsets child is INT64 once the characters reach libcudf's large-strings
+// threshold, INT32 below it (the rule in cudf/strings/detail/strings_children.cuh).
+// `col_name` is only for the backstop error raised when the data needs INT64 but
+// large strings are disabled.
 std::unique_ptr<column> character_to_gpu(CharacterVector x, const char* col_name) {
     const size_type n = x.size();
 
@@ -412,29 +407,16 @@ std::unique_ptr<column> character_to_gpu(CharacterVector x, const char* col_name
         chars.finish();
         offs.finish();
     }
-    if (scan.nulls > 0) {
-        null_mask = rmm::device_buffer(mask.bytes(), cudf::get_default_stream(),
-                                       rmm::mr::get_current_device_resource_ref());
-        staging::UploadSink ms(null_mask.data(), mask.bytes());
-        ms.append(mask.w.get(), mask.bytes());
-        ms.finish();
-    }
+    if (scan.nulls > 0) upload_mask(mask, null_mask);
     scope.finish();
 
-    // Create STRING column with offsets as child
     std::vector<std::unique_ptr<column>> children;
     children.push_back(std::make_unique<column>(
         data_type{large ? type_id::INT64 : type_id::INT32}, static_cast<size_type>(n + 1),
         std::move(offsets), rmm::device_buffer{}, 0));
 
-    return std::make_unique<column>(
-        data_type{type_id::STRING},
-        n,
-        std::move(data),
-        std::move(null_mask),
-        scan.nulls,
-        std::move(children)
-    );
+    return std::make_unique<column>(data_type{type_id::STRING}, n, std::move(data),
+                                    std::move(null_mask), scan.nulls, std::move(children));
 }
 
 // Validity of rows [0, n) of a column view, read from the null mask at bit
@@ -502,47 +484,43 @@ static void download_copy(const T* dev, size_type n, T* out) {
         });
 }
 
-// Copy numeric column from GPU to R
-NumericVector gpu_to_numeric(const cudf::column_view& col) {
+// A fixed-width column of T as the R vector Vec, `na` for nulls.
+// `download(dev, n, dst)` fills the values (download_copy / download_convert).
+template <typename T, typename Vec, typename Download>
+static Vec fixed_to_r(const cudf::column_view& col, typename Vec::stored_type na,
+                      Download download) {
     const size_type n = col.size();
-    NumericVector result(Rcpp::no_init(n));
+    Vec result(Rcpp::no_init(n));
     if (n == 0) return result;
-
-    double* dst = REAL(result);
-    download_copy<double>(col.data<double>(), n, dst);
-
+    auto* dst = result.begin();
+    download(col.data<T>(), n, dst);
     HostValidity v(col);
-    v.for_each_null(n, [dst](size_type i) { dst[i] = NA_REAL; });
+    v.for_each_null(n, [dst, na](size_type i) { dst[i] = na; });
     return result;
 }
 
-// Copy integer column from GPU to R
-IntegerVector gpu_to_integer(const cudf::column_view& col) {
-    const size_type n = col.size();
-    IntegerVector result(Rcpp::no_init(n));
-    if (n == 0) return result;
-
-    int* dst = INTEGER(result);
-    download_copy<int32_t>(col.data<int32_t>(), n, dst);
-
-    HostValidity v(col);
-    v.for_each_null(n, [dst](size_type i) { dst[i] = NA_INTEGER; });
-    return result;
+// ... to an R double vector, divided by `scale`.
+template <typename T>
+static NumericVector fixed_to_numeric(const cudf::column_view& col, double scale) {
+    return fixed_to_r<T, NumericVector>(col, NA_REAL, [scale](const T* dev, size_type n, double* dst) {
+        download_convert(dev, n, dst, [scale](T x) { return static_cast<double>(x) / scale; });
+    });
 }
 
-// Copy bool column from GPU to R logical
-LogicalVector gpu_to_logical(const cudf::column_view& col) {
-    const size_type n = col.size();
-    LogicalVector result(Rcpp::no_init(n));
-    if (n == 0) return result;
+// ... INT8/INT16/UINT8/UINT16 to an R integer vector.
+template <typename T>
+static IntegerVector small_int_to_r(const cudf::column_view& col) {
+    return fixed_to_r<T, IntegerVector>(col, NA_INTEGER, [](const T* dev, size_type n, int* dst) {
+        download_convert(dev, n, dst, [](T x) { return static_cast<int>(x); });
+    });
+}
 
-    int* dst = LOGICAL(result);
-    download_convert<int8_t, int>(col.data<int8_t>(), n, dst,
-                                  [](int8_t b) { return b ? TRUE : FALSE; });
-
-    HostValidity v(col);
-    v.for_each_null(n, [dst](size_type i) { dst[i] = NA_LOGICAL; });
-    return result;
+// ... BOOL8 to an R logical vector.
+static LogicalVector bool_to_r(const cudf::column_view& col) {
+    return fixed_to_r<int8_t, LogicalVector>(
+        col, NA_LOGICAL, [](const int8_t* dev, size_type n, int* dst) {
+            download_convert(dev, n, dst, [](int8_t b) { return b ? TRUE : FALSE; });
+        });
 }
 
 // Fill `result` from a strings view whose offsets child is OffT wide: rows
@@ -579,8 +557,16 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
         if (len > static_cast<size_t>(std::numeric_limits<int>::max())) {
             Rcpp::stop("a string is too long for R");
         }
-        if (cache && len <= 16) {
-            uint64_t k0, k1;
+        if (!cache || len > 1024) {
+            SET_STRING_ELT(result, i, r_mk_utf8_char(p, static_cast<int>(len)));
+            return;
+        }
+        const bool keyed_whole = len <= 16;
+        uint64_t k0, k1;
+        if (!keyed_whole) {
+            std::memcpy(&k0, p, 8);
+            std::memcpy(&k1, p + len - 8, 8);
+        } else {
             if (slack) {
                 std::memcpy(&k0, p, 8);
                 std::memcpy(&k1, p + 8, 8);
@@ -593,32 +579,16 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
             }
             if (len < 8) { k0 &= (1ULL << (len * 8)) - 1; k1 = 0; }
             else if (len < 16) { k1 &= (1ULL << ((len - 8) * 8)) - 1; }
-            Entry& e = cache[((k0 * 0x9E3779B97F4A7C15ULL) ^ (k1 * 0xC2B2AE3D27D4EB4FULL) ^ len) >> 53];
-            if (e.s && e.len == len && e.k0 == k0 && e.k1 == k1) {
-                SET_STRING_ELT(result, i, e.s);
-                return;
-            }
-            SEXP s = r_mk_utf8_char(p, static_cast<int>(len));
-            SET_STRING_ELT(result, i, s);
-            e.k0 = k0; e.k1 = k1; e.len = static_cast<uint32_t>(len); e.s = s; e.cp = nullptr;
+        }
+        Entry& e = cache[((k0 * 0x9E3779B97F4A7C15ULL) ^ (k1 * 0xC2B2AE3D27D4EB4FULL) ^ len) >> 53];
+        if (e.s && e.len == len && e.k0 == k0 && e.k1 == k1 &&
+            (keyed_whole || std::memcmp(e.cp, p, len) == 0)) {
+            SET_STRING_ELT(result, i, e.s);
             return;
         }
-        if (cache && len <= 1024) {
-            uint64_t k0, k1;
-            std::memcpy(&k0, p, 8);
-            std::memcpy(&k1, p + len - 8, 8);
-            Entry& e = cache[((k0 * 0x9E3779B97F4A7C15ULL) ^ (k1 * 0xC2B2AE3D27D4EB4FULL) ^ len) >> 53];
-            if (e.s && e.len == len && e.k0 == k0 && e.k1 == k1 && e.cp &&
-                std::memcmp(e.cp, p, len) == 0) {
-                SET_STRING_ELT(result, i, e.s);
-                return;
-            }
-            SEXP s = r_mk_utf8_char(p, static_cast<int>(len));
-            SET_STRING_ELT(result, i, s);
-            e.k0 = k0; e.k1 = k1; e.len = static_cast<uint32_t>(len); e.s = s; e.cp = CHAR(s);
-            return;
-        }
-        SET_STRING_ELT(result, i, r_mk_utf8_char(p, static_cast<int>(len)));
+        SEXP s = r_mk_utf8_char(p, static_cast<int>(len));
+        SET_STRING_ELT(result, i, s);
+        e.k0 = k0; e.k1 = k1; e.len = static_cast<uint32_t>(len); e.s = s; e.cp = CHAR(s);
     };
 
     // Null rows are set to NA once at the end (the loop below never makes a string
@@ -680,25 +650,11 @@ CharacterVector gpu_to_character(const cudf::column_view& col) {
     return result;
 }
 
-// Fixed-width column of T to an R double vector (NA for nulls), `scale` applied.
-template <typename T>
-static NumericVector fixed_to_numeric(const cudf::column_view& col, double scale) {
-    const size_type n = col.size();
-    NumericVector rv(Rcpp::no_init(n));
-    if (n == 0) return rv;
-    double* dst = REAL(rv);
-    download_convert<T, double>(col.data<T>(), n, dst,
-                                [scale](T x) { return static_cast<double>(x) / scale; });
-    HostValidity v(col);
-    v.for_each_null(n, [dst](size_type j) { dst[j] = NA_REAL; });
-    return rv;
-}
-
 // INT64 column to a bit64::integer64 vector: the int64 bits in a REALSXP with
 // class "integer64", nulls as INT64_MIN (bit64's NA).
 static SEXP int64_to_bits(const cudf::column_view& col) {
     const size_type n = col.size();
-    Rcpp::NumericVector rv(Rcpp::no_init(n));
+    NumericVector rv(Rcpp::no_init(n));
     int64_t* dst = reinterpret_cast<int64_t*>(REAL(rv));
     if (n > 0) {
         download_copy<int64_t>(col.data<int64_t>(), n, dst);
@@ -724,33 +680,6 @@ static std::vector<T> fetch_fixed(const cudf::column_view& col) {
     return out;
 }
 
-// INT8/INT16/UINT8/UINT16 to an R integer vector.
-template <typename T>
-static SEXP small_int_to_r(const cudf::column_view& col) {
-    const size_type n = col.size();
-    std::vector<T> v = fetch_fixed<T>(col);
-    IntegerVector rv(n);
-    for (size_type j = 0; j < n; ++j) rv[j] = static_cast<int>(v[j]);
-    HostValidity hv(col);
-    if (hv.any()) {
-        for (size_type j = 0; j < n; ++j) if (hv.is_null(j)) rv[j] = NA_INTEGER;
-    }
-    return rv;
-}
-
-// UINT32 to double (every value fits exactly).
-static SEXP uint32_to_r(const cudf::column_view& col) {
-    const size_type n = col.size();
-    std::vector<uint32_t> v = fetch_fixed<uint32_t>(col);
-    NumericVector rv(n);
-    for (size_type j = 0; j < n; ++j) rv[j] = static_cast<double>(v[j]);
-    HostValidity hv(col);
-    if (hv.any()) {
-        for (size_type j = 0; j < n; ++j) if (hv.is_null(j)) rv[j] = NA_REAL;
-    }
-    return rv;
-}
-
 // UINT64 to integer64 bits; a value past INT64_MAX has no integer64 form, so
 // the column is reported unholdable (NULL) rather than wrapped.
 static SEXP uint64_to_bits(const cudf::column_view& col) {
@@ -773,9 +702,16 @@ static SEXP uint64_to_bits(const cudf::column_view& col) {
     return rv;
 }
 
-static void as_posixct(NumericVector& rv) {
+static SEXP as_posixct(NumericVector rv) {
     rv.attr("class") = CharacterVector::create("POSIXct", "POSIXt");
     rv.attr("tzone") = "UTC";
+    return rv;
+}
+
+static SEXP as_difftime(NumericVector rv, const char* units) {
+    rv.attr("class") = "difftime";
+    rv.attr("units") = units;
+    return rv;
 }
 
 // TIMESTAMP_NANOSECONDS to POSIXct seconds. Whole seconds and the remainder are
@@ -794,8 +730,7 @@ static SEXP timestamp_ns_to_r(const cudf::column_view& col, bool& lossy) {
         rv[j] = static_cast<double>(sec) + static_cast<double>(rem) / 1e9;
         if (v[j] % 1000 != 0) lossy = true;
     }
-    as_posixct(rv);
-    return rv;
+    return as_posixct(rv);
 }
 
 // DURATION_SECONDS..NANOSECONDS to difftime in seconds (R has no sub-second
@@ -811,9 +746,7 @@ static SEXP duration_to_r(const cudf::column_view& col, double ticks_per_sec, bo
         if (v[j] > lim || v[j] < -lim) lossy = true;
         rv[j] = static_cast<double>(v[j]) / ticks_per_sec;
     }
-    rv.attr("class") = "difftime";
-    rv.attr("units") = "secs";
-    return rv;
+    return as_difftime(rv, "secs");
 }
 
 static const double kPow10[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
@@ -875,7 +808,7 @@ static SEXP decimal_to_r(const cudf::column_view& col, bool& lossy) {
     return rv;
 }
 
-// F85: a DECIMAL32/64/128 column as a FLOAT64 device column, through the same
+// A DECIMAL32/64/128 column as a FLOAT64 device column, through the same
 // converter collect() uses (correctly rounded for <= 15 digits and a scale within
 // 10^22; `lossy` otherwise). `overflow` is set, and the column is all null, when
 // a value is beyond the double range. R raises both conditions.
@@ -929,29 +862,22 @@ static SEXP dictionary_to_factor(const cudf::column_view& col) {
     if (col.num_children() == 2) {
         cudf::dictionary_column_view dv(col);
         if (dv.keys().type().id() != type_id::STRING) return R_NilValue;
+        const type_id index_type = col.child(0).type().id();
+        if ((index_type == type_id::INT64 || index_type == type_id::UINT32 ||
+             index_type == type_id::UINT64) &&
+            dv.keys().size() >= std::numeric_limits<int32_t>::max()) {
+            return R_NilValue;  // codes are R integers
+        }
         levels = gpu_to_character(dv.keys());
-        switch (col.child(0).type().id()) {
+        switch (index_type) {
             case type_id::INT8:   codes = dictionary_codes<int8_t>(col); break;
             case type_id::INT16:  codes = dictionary_codes<int16_t>(col); break;
             case type_id::INT32:  codes = dictionary_codes<int32_t>(col); break;
-            case type_id::INT64: {
-                // codes are R integers: a key count past INT_MAX cannot be held
-                if (dv.keys().size() >= std::numeric_limits<int32_t>::max()) return R_NilValue;
-                codes = dictionary_codes<int64_t>(col);
-                break;
-            }
+            case type_id::INT64:  codes = dictionary_codes<int64_t>(col); break;
             case type_id::UINT8:  codes = dictionary_codes<uint8_t>(col); break;
             case type_id::UINT16: codes = dictionary_codes<uint16_t>(col); break;
-            case type_id::UINT32: {
-                if (dv.keys().size() >= std::numeric_limits<int32_t>::max()) return R_NilValue;
-                codes = dictionary_codes<uint32_t>(col);
-                break;
-            }
-            case type_id::UINT64: {
-                if (dv.keys().size() >= std::numeric_limits<int32_t>::max()) return R_NilValue;
-                codes = dictionary_codes<uint64_t>(col);
-                break;
-            }
+            case type_id::UINT32: codes = dictionary_codes<uint32_t>(col); break;
+            case type_id::UINT64: codes = dictionary_codes<uint64_t>(col); break;
             default:
                 return R_NilValue;
         }
@@ -970,13 +896,13 @@ static SEXP dictionary_to_factor(const cudf::column_view& col) {
 static SEXP collect_column(const cudf::column_view& col, bool& lossy) {
     switch (col.type().id()) {
         case type_id::FLOAT64:
-            return gpu_to_numeric(col);
+            return fixed_to_r<double, NumericVector>(col, NA_REAL, download_copy<double>);
         case type_id::FLOAT32:
             return fixed_to_numeric<float>(col, 1.0);
         case type_id::INT32:
-            return gpu_to_integer(col);
+            return fixed_to_r<int32_t, IntegerVector>(col, NA_INTEGER, download_copy<int32_t>);
         case type_id::BOOL8:
-            return gpu_to_logical(col);
+            return bool_to_r(col);
         case type_id::INT64:
             return int64_to_bits(col);
         case type_id::TIMESTAMP_DAYS: {
@@ -984,11 +910,8 @@ static SEXP collect_column(const cudf::column_view& col, bool& lossy) {
             rv.attr("class") = "Date";
             return rv;
         }
-        case type_id::TIMESTAMP_MICROSECONDS: {
-            NumericVector rv = fixed_to_numeric<int64_t>(col, 1e6);
-            as_posixct(rv);
-            return rv;
-        }
+        case type_id::TIMESTAMP_MICROSECONDS:
+            return as_posixct(fixed_to_numeric<int64_t>(col, 1e6));
         case type_id::STRING:
             return gpu_to_character(col);
         case type_id::INT8:
@@ -1000,27 +923,17 @@ static SEXP collect_column(const cudf::column_view& col, bool& lossy) {
         case type_id::UINT16:
             return small_int_to_r<uint16_t>(col);
         case type_id::UINT32:
-            return uint32_to_r(col);
+            return fixed_to_numeric<uint32_t>(col, 1.0);
         case type_id::UINT64:
             return uint64_to_bits(col);
-        case type_id::TIMESTAMP_SECONDS: {
-            NumericVector rv = fixed_to_numeric<int64_t>(col, 1.0);
-            as_posixct(rv);
-            return rv;
-        }
-        case type_id::TIMESTAMP_MILLISECONDS: {
-            NumericVector rv = fixed_to_numeric<int64_t>(col, 1e3);
-            as_posixct(rv);
-            return rv;
-        }
+        case type_id::TIMESTAMP_SECONDS:
+            return as_posixct(fixed_to_numeric<int64_t>(col, 1.0));
+        case type_id::TIMESTAMP_MILLISECONDS:
+            return as_posixct(fixed_to_numeric<int64_t>(col, 1e3));
         case type_id::TIMESTAMP_NANOSECONDS:
             return timestamp_ns_to_r(col, lossy);
-        case type_id::DURATION_DAYS: {
-            NumericVector rv = fixed_to_numeric<int32_t>(col, 1.0);
-            rv.attr("class") = "difftime";
-            rv.attr("units") = "days";
-            return rv;
-        }
+        case type_id::DURATION_DAYS:
+            return as_difftime(fixed_to_numeric<int32_t>(col, 1.0), "days");
         case type_id::DURATION_SECONDS:
             return duration_to_r(col, 1.0, lossy);
         case type_id::DURATION_MILLISECONDS:
@@ -1088,8 +1001,8 @@ List gpu_head(SEXP xptr, int n, CharacterVector col_names) {
     return collect_view(parts[0], col_names);
 }
 
-// Internal test hook (F97): width in bits of a STRING column's offsets child
-// (64L / 32L), NA for any other type. `col_idx` is 0-based.
+// Test hook: width in bits of a STRING column's offsets child (64L / 32L), NA for
+// any other type. `col_idx` is 0-based.
 // [[Rcpp::export]]
 IntegerVector gpu_string_offsets_width(SEXP xptr, int col_idx) {
     using namespace cuplyr;
@@ -1107,55 +1020,19 @@ IntegerVector gpu_string_offsets_width(SEXP xptr, int col_idx) {
 // [[Rcpp::export]]
 CharacterVector gpu_col_types(SEXP xptr) {
     using namespace cuplyr;
-    using namespace cudf;
 
     Rcpp::XPtr<GpuTablePtr> ptr(xptr);
     cudf::table_view view = get_table_view(ptr);
 
     int ncol = view.num_columns();
     CharacterVector result(ncol);
-
     for (int i = 0; i < ncol; ++i) {
-        switch (view.column(i).type().id()) {
-            case type_id::FLOAT64: result[i] = "dbl"; break;
-            case type_id::FLOAT32: result[i] = "flt"; break;
-            case type_id::INT64: result[i] = "i64"; break;
-            case type_id::INT32: result[i] = "int"; break;
-            case type_id::INT16: result[i] = "i16"; break;
-            case type_id::INT8: result[i] = "i8"; break;
-            case type_id::BOOL8: result[i] = "lgl"; break;
-            case type_id::STRING: result[i] = "chr"; break;
-            case type_id::TIMESTAMP_DAYS: result[i] = "date"; break;
-            case type_id::TIMESTAMP_SECONDS:
-            case type_id::TIMESTAMP_MILLISECONDS:
-            case type_id::TIMESTAMP_MICROSECONDS:
-            case type_id::TIMESTAMP_NANOSECONDS:
-                result[i] = "dttm"; break;
-            case type_id::UINT8: result[i] = "u8"; break;
-            case type_id::UINT16: result[i] = "u16"; break;
-            case type_id::UINT32: result[i] = "u32"; break;
-            case type_id::UINT64: result[i] = "u64"; break;
-            case type_id::DURATION_DAYS:
-            case type_id::DURATION_SECONDS:
-            case type_id::DURATION_MILLISECONDS:
-            case type_id::DURATION_MICROSECONDS:
-            case type_id::DURATION_NANOSECONDS:
-                result[i] = "drtn"; break;
-            case type_id::DECIMAL32:
-            case type_id::DECIMAL64:
-            case type_id::DECIMAL128:
-                result[i] = "dec"; break;
-            case type_id::DICTIONARY32: result[i] = "fct"; break;
-            case type_id::LIST: result[i] = "list"; break;
-            case type_id::STRUCT: result[i] = "struct"; break;
-            default: result[i] = "???"; break;
-        }
+        result[i] = type_label(view.column(i).type().id());
     }
-
     return result;
 }
 
-// Large-strings pre-pass for tbl_gpu() (F97). The byte limit above which an
+// Large-strings pre-pass for tbl_gpu(): the byte limit above which an
 // upload needs INT64 offsets when libcudf has large strings disabled, -1 when
 // they are enabled (the default: nothing more is done on the upload path).
 // [[Rcpp::export]]
@@ -1205,22 +1082,26 @@ NumericVector int64_bits_to_double(NumericVector x) {
     return out;
 }
 
-static void note_unrepresentable(const cuplyr::TimestampUpload& up, int col,
-                                 std::vector<int>& inf_cols, std::vector<double>& inf_n,
-                                 std::vector<int>& oor_cols, std::vector<double>& oor_n) {
-    if (up.infinite > 0) { inf_cols.push_back(col); inf_n.push_back(static_cast<double>(up.infinite)); }
-    if (up.out_of_range > 0) { oor_cols.push_back(col); oor_n.push_back(static_cast<double>(up.out_of_range)); }
-}
+// 1-based column indices, each with a count.
+struct ColumnCounts {
+    std::vector<int> cols;
+    std::vector<double> counts;
 
-// `attr` = integer column indices carrying a double `counts` attribute.
-static void set_count_attr(SEXP out, const char* attr,
-                           const std::vector<int>& cols, const std::vector<double>& counts) {
-    if (cols.empty()) return;
-    Rcpp::Shield<SEXP> idx(Rcpp::wrap(cols));
-    Rcpp::Shield<SEXP> cnt(Rcpp::wrap(counts));
-    Rf_setAttrib(idx, Rf_install("n"), cnt);
-    Rf_setAttrib(out, Rf_install(attr), idx);
-}
+    void add(int col, long long count) {
+        if (count <= 0) return;
+        cols.push_back(col);
+        counts.push_back(static_cast<double>(count));
+    }
+
+    // Set on `out` as attribute `attr`: the indices, with the counts as their "n".
+    void set_attr(SEXP out, const char* attr) const {
+        if (cols.empty()) return;
+        Rcpp::Shield<SEXP> idx(Rcpp::wrap(cols));
+        Rcpp::Shield<SEXP> cnt(Rcpp::wrap(counts));
+        Rf_setAttrib(idx, Rf_install("n"), cnt);
+        Rf_setAttrib(out, Rf_install(attr), idx);
+    }
+};
 
 // [[Rcpp::export]]
 SEXP df_to_gpu(DataFrame df) {
@@ -1231,26 +1112,20 @@ SEXP df_to_gpu(DataFrame df) {
     std::vector<std::unique_ptr<cudf::column>> columns;
     columns.reserve(ncol);
     std::vector<int> fractional_dates;   // 1-based indices of floored Date columns
-    std::vector<int> inf_cols, oor_cols; // 1-based timestamp columns with +-Inf / out-of-range values
-    std::vector<double> inf_n, oor_n;    // ... and their counts
+    ColumnCounts infinite, out_of_range; // timestamp values the GPU type can't hold
 
     for (int i = 0; i < ncol; ++i) {
         SEXP col = df[i];
 
-        bool is_date = Rf_inherits(col, "Date");
-        bool is_posixct = Rf_inherits(col, "POSIXct");
-
         switch (TYPEOF(col)) {
             case REALSXP:
-                if (is_date) {
+                if (Rf_inherits(col, "Date") || Rf_inherits(col, "POSIXct")) {
                     TimestampUpload up;
-                    columns.push_back(date_to_gpu(col, up));
+                    columns.push_back(Rf_inherits(col, "Date") ? date_to_gpu(col, up)
+                                                               : posixct_to_gpu(col, up));
                     if (up.saw_fraction) fractional_dates.push_back(i + 1);
-                    note_unrepresentable(up, i + 1, inf_cols, inf_n, oor_cols, oor_n);
-                } else if (is_posixct) {
-                    TimestampUpload up;
-                    columns.push_back(posixct_to_gpu(col, up));
-                    note_unrepresentable(up, i + 1, inf_cols, inf_n, oor_cols, oor_n);
+                    infinite.add(i + 1, up.infinite);
+                    out_of_range.add(i + 1, up.out_of_range);
                 } else if (Rf_inherits(col, "integer64")) {
                     columns.push_back(int64_to_gpu(col));
                 } else {
@@ -1279,9 +1154,8 @@ SEXP df_to_gpu(DataFrame df) {
         Rcpp::Shield<SEXP> idx(Rcpp::wrap(fractional_dates));
         Rf_setAttrib(out, Rf_install("fractional_dates"), idx);
     }
-    // Same for +-Inf / out-of-range timestamps: column indices plus counts.
-    set_count_attr(out, "infinite_timestamps", inf_cols, inf_n);
-    set_count_attr(out, "out_of_range_timestamps", oor_cols, oor_n);
+    infinite.set_attr(out, "infinite_timestamps");
+    out_of_range.set_attr(out, "out_of_range_timestamps");
     return out;
 }
 
@@ -1292,8 +1166,8 @@ List gpu_collect(SEXP xptr, CharacterVector col_names) {
     return collect_view(get_table_view(ptr), col_names);
 }
 
-// Internal test hook (F97): gpu_collect() of the rows [begin, end) of a
-// zero-copy cudf::slice() view (0-based, end exclusive).
+// Test hook: gpu_collect() of the rows [begin, end) of a zero-copy cudf::slice()
+// view (0-based, end exclusive).
 // [[Rcpp::export]]
 List gpu_collect_slice(SEXP xptr, CharacterVector col_names, int begin, int end) {
     using namespace cuplyr;
@@ -1305,9 +1179,8 @@ List gpu_collect_slice(SEXP xptr, CharacterVector col_names, int begin, int end)
 }
 
 // The factor of 1-based `codes` over `levels` (a character vector), built in one
-// pass: a code outside 1..length(levels), or NA, becomes NA. The R-level
-// factor_from_codes() (R/collect.R) is the contract; this is its single pass
-// instead of five full-length vector passes.
+// pass: a code outside 1..length(levels), or NA, becomes NA. Behind
+// factor_from_codes() (R/collect.R).
 // [[Rcpp::export]]
 SEXP factor_from_codes_cpp(IntegerVector codes, SEXP levels, bool ordered) {
     const R_xlen_t n = codes.size();
