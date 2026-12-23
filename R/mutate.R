@@ -1478,7 +1478,9 @@ floor_fractional_date <- function(value) {
 # TRUE iff dot expression `expr` may read a column named in `cols` when dplyr evaluates
 # it. Syntactic and conservative: the names as symbols anywhere (also under `.env$`), the
 # `.data` pronoun, or a call that can reach the mask without naming a column
-# (expr_reaches_mask()). Not detected: a user function that calls pick() itself.
+# (expr_reaches_mask()). A top-level across()/if_any()/if_all() is already expanded here:
+# parse_mutate_dots() counts its expansions as readers through their provenance.
+# Not detected: a user function that calls pick() itself.
 expr_may_read_cols <- function(expr, cols) {
   any(all.vars(expr) %in% c(cols, ".data")) || expr_reaches_mask(expr)
 }
@@ -1736,7 +1738,6 @@ update_schema_for_expr <- function(schema, expr) {
   }
 
   if (plain) schema else set_schema_tz(schema, expr$output_col, zone)
-
 }
 
 # The factor levels one mutate output takes: a bare copy of a factor column takes its

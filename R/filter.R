@@ -243,8 +243,8 @@ filter_impl <- function(.data, dots, by_quo, .preserve, complement, call) {
 
 # filter()/filter_out() of a rowwise table: the predicates are evaluated once per row,
 # which for an elementwise predicate is the vectorised filter. The native attempt is
-# filter_run() after rowwise_rewrite_dots() turned the row aggregates into horizontal GPU
-# ops; anything else (`.by`, `.preserve`, a window call, a constant that is not a single
+# filter_run() with the rowwise vars protected (it treats the table as ungrouped), after
+# rowwise_rewrite_dots() turned the row aggregates into horizontal GPU ops; anything else (`.by`, `.preserve`, a window call, a constant that is not a single
 # logical, ...) runs the whole call in dplyr.
 filter_rowwise <- function(.data, dots, by_quo, .preserve, complement, call) {
   cpu <- function(reason = NULL) filter_cpu_fallback(.data, dots, by_quo, .preserve, complement, reason = reason)
@@ -743,7 +743,11 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
     if (ir_is_const(ir)) {
       # A constant is a logical scalar by now. TRUE adds nothing; FALSE or NA is the
       # predicate FALSE, so a lazy table stays lazy.
-      if (!isTRUE(standalone[[i]]$value)) {
+      value <- standalone[[i]]$value
+      if (!is.logical(value) || length(value) != 1L) {
+        stop("internal error: a constant filter() predicate that is not a logical scalar", call. = FALSE)
+      }
+      if (!isTRUE(value)) {
         predicates <- c(predicates, list(make_predicate(ir_lit_from_r(FALSE), schema)))
       }
       next

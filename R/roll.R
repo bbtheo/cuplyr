@@ -189,6 +189,7 @@ roll_path_option <- function() {
 # Can data.table serve the "frollmedian" engine? 1.18.4 is the release its output was checked
 # against. Cached per session: packageVersion() costs ~0.1 ms, which adds up over thousands
 # of groups. A data.table installed mid-session is not seen until a restart, by design.
+# A function so tests can mock it.
 roll_has_frollmedian <- function() {
   if (is.null(roll_median_state$has_dt)) {
     roll_median_state$has_dt <- requireNamespace("data.table", quietly = TRUE) &&
