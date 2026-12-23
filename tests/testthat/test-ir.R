@@ -559,24 +559,6 @@ test_that("ir_bind() leaves literal nodes untouched", {
 })
 
 # -----------------------------------------------------------------------------
-# ir_deparse()
-# -----------------------------------------------------------------------------
-
-test_that("ir_deparse() renders a readable expression", {
-  ir <- ir_call("+", list(ir_col("x"), ir_lit_from_r(5)))
-  text <- ir_deparse(ir)
-
-  expect_true(is.character(text))
-  expect_match(text, "x")
-  expect_match(text, "5")
-  expect_match(text, "\\+")
-})
-
-test_that("ir_deparse() renders NA literals as 'NA'", {
-  expect_equal(ir_deparse(ir_lit_from_r(NA)), "NA")
-})
-
-# -----------------------------------------------------------------------------
 # Phase 4: if_else()/case_when()/coalesce()/na_if() -- parse shapes and type
 # inference, pure R (no GPU). See test-dplyr-if-else.R/test-dplyr-case-when.R/
 # test-dplyr-coalesce.R/test-dplyr-na-if.R for the GPU oracle-parity coverage

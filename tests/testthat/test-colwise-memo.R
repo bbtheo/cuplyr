@@ -81,7 +81,7 @@ test_that("the registry name cache follows a mocked registry", {
     testthat::local_mocked_bindings(
       ir_call_registry = local({
         r <- ir_call_registry
-        r[["f60_bogus"]] <- list(arity = 1L, parse = NULL, type = type_arg1, lower = NULL)
+        r[["f60_bogus"]] <- list(arity = 1L, parse = NULL, type = type_arg1)
         r
       }),
       .package = "cuplyr"

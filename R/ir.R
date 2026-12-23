@@ -5157,35 +5157,18 @@ ir_is_const <- function(ir) {
 #' @return Logical scalar
 #' @keywords internal
 ir_has_window <- function(ir) {
-  if (is.null(ir)) {
+  if (!identical(.subset2(ir, "kind"), "call")) {
     return(FALSE)
   }
-
-  if (inherits(ir, "cuplyr_ir")) {
-    if (!identical(.subset2(ir, "kind"), "call")) {
-      return(FALSE)
-    }
-    entry <- ir_call_registry[[.subset2(ir, "op")]]
-    if (!is.null(entry) && !is.null(entry$window)) {
-      return(TRUE)
-    }
-    args <- .subset2(ir, "args")
-    for (i in seq_along(args)) {
-      arg <- .subset2(args, i)
-      # (an IR leaf is no window call: answered without the call)
-      if (inherits(arg, "cuplyr_ir") && !identical(.subset2(arg, "kind"), "call")) {
-        next
-      }
-      if (ir_has_window(arg)) {
-        return(TRUE)
-      }
-    }
-    return(FALSE)
+  entry <- ir_call_registry[[.subset2(ir, "op")]]
+  if (!is.null(entry) && !is.null(entry$window)) {
+    return(TRUE)
   }
-
-  # A plain list of IR nodes (e.g. a call node's `$args`).
-  for (i in seq_along(ir)) {
-    if (ir_has_window(.subset2(ir, i))) {
+  args <- .subset2(ir, "args")
+  for (i in seq_along(args)) {
+    arg <- .subset2(args, i)
+    # (a leaf is answered without the call)
+    if (identical(.subset2(arg, "kind"), "call") && ir_has_window(arg)) {
       return(TRUE)
     }
   }
@@ -5380,40 +5363,6 @@ ir_bind_join <- function(ir, left_schema, right_schema) {
   # here, unlike ir_bind()'s generic single-schema version.
   ir$args <- lapply(ir$args, ir_bind_join, left_schema = left_schema, right_schema = right_schema)
   ir
-}
-
-#' Deparse an IR node back to readable text
-#'
-#' For diagnostics (`show_query()`, error messages) -- not intended to be a
-#' faithful/round-trippable R deparser, just a readable rendering.
-#'
-#' @param ir An IR node (or `NULL`)
-#' @return Character scalar
-#' @keywords internal
-ir_deparse <- function(ir) {
-  if (is.null(ir)) {
-    return("NULL")
-  }
-
-  switch(ir$kind,
-    col = ir$name,
-    vec = paste0("<", ir$type, "[", length(ir$value), "]>"),
-    lit = {
-      if (isTRUE(ir$na)) {
-        "NA"
-      } else if (is.null(ir$value)) {
-        "NULL"
-      } else if (length(ir$value) > 1) {
-        paste0("c(", paste(format(ir$value), collapse = ", "), ")")
-      } else {
-        format(ir$value)
-      }
-    },
-    call = {
-      arg_strs <- vapply(ir$args, ir_deparse, character(1))
-      paste0(ir$op, "(", paste(arg_strs, collapse = ", "), ")")
-    }
-  )
 }
 
 #' Where may a factor stay on the GPU? (one bottom-up pass)
@@ -5914,23 +5863,6 @@ ir_check_tz_rules <- function(ir, schema) {
   invisible()
 }
 
-# -----------------------------------------------------------------------------
-# ir_call_registry - the extension contract (section 6)
-# -----------------------------------------------------------------------------
-#
-# Adding a function is two edits, never a parser change:
-#   R side: one entry here -- arity (int or NA for variable), an optional
-#     `parse` desugaring hook (NULL if the op needs none), a `type`
-#     function computing the GPU output type from argument types, and a
-#     `lower` spec: list(ast_op = "<ENUM>") for an AST-native op (T2 looks
-#     the enum name up directly), or list(handler = "<name>") for a
-#     non-AST cuDF call (T2 adds one case in apply_handler()). `lower` is
-#     NULL for ops that are always fully desugared at parse time (between,
-#     log2, log10) and therefore never survive to reach lowering under
-#     their own op name.
-#   C++ side: nothing for ast_op entries; one apply_handler() case for
-#     handler entries.
-
 # F50: the labels of a bare factor column node, or NULL when the node is not
 # one, the schema's names are duplicated (the levels can't be told apart, as in
 # ir_factor_rule()), the levels are unknown, or a level is NA (an NA level is
@@ -6090,36 +6022,23 @@ ir_strings_are_utf8 <- function(x) {
 # in `meta`, plain lists)?
 # @keywords internal
 ir_has_factor_labels <- function(node) {
-  if (inherits(node, "cuplyr_ir")) {
-    if (!identical(.subset2(node, "kind"), "call")) {
-      return(FALSE)
-    }
-    if (identical(.subset2(node, "op"), "factor_labels")) {
-      return(TRUE)
-    }
-    args <- .subset2(node, "args")
-    for (i in seq_along(args)) {
-      arg <- .subset2(args, i)
-      # (an IR leaf has no factor_labels call: answered without the call)
-      if (inherits(arg, "cuplyr_ir") && !identical(.subset2(arg, "kind"), "call")) {
-        next
-      }
-      if (ir_has_factor_labels(arg)) {
-        return(TRUE)
-      }
-    }
-    for (m in .subset2(node, "meta")) {
-      if (is.list(m) && !is.null(m$kind) && ir_has_factor_labels(m)) {
-        return(TRUE)
-      }
-    }
+  if (!identical(.subset2(node, "kind"), "call")) {
     return(FALSE)
   }
-  if (is.list(node)) {
-    for (i in seq_along(node)) {
-      if (ir_has_factor_labels(.subset2(node, i))) {
-        return(TRUE)
-      }
+  if (identical(.subset2(node, "op"), "factor_labels")) {
+    return(TRUE)
+  }
+  args <- .subset2(node, "args")
+  for (i in seq_along(args)) {
+    arg <- .subset2(args, i)
+    # (a leaf is answered without the call)
+    if (identical(.subset2(arg, "kind"), "call") && ir_has_factor_labels(arg)) {
+      return(TRUE)
+    }
+  }
+  for (m in .subset2(node, "meta")) {
+    if (is.list(m) && !is.null(m$kind) && ir_has_factor_labels(m)) {
+      return(TRUE)
     }
   }
   FALSE
@@ -6135,25 +6054,19 @@ ir_decode_meets_non_utf8 <- function(ir) {
   if (!ir_has_factor_labels(ir)) {
     return(FALSE)
   }
-  decodes <- FALSE
   strings <- list()
   walk <- function(node) {
-    if (inherits(node, "cuplyr_ir")) {
-      if (identical(node$kind, "call")) {
-        decodes <<- decodes || identical(node$op, "factor_labels")
-        lapply(node$args, walk)
-        # IR operands held in meta (lag()'s `default`), as ir_factor_rule() visits
-        lapply(Filter(function(m) is.list(m) && !is.null(m$kind), node$meta), walk)
-      } else if (identical(node$kind, "lit") && is.character(node$value)) {
-        strings[[length(strings) + 1L]] <<- node$value
-      }
-    } else if (is.list(node)) {
-      lapply(node, walk)
+    if (identical(node$kind, "call")) {
+      lapply(node$args, walk)
+      # IR operands held in meta (lag()'s `default`), as ir_factor_rule() visits
+      lapply(Filter(function(m) is.list(m) && !is.null(m$kind), node$meta), walk)
+    } else if (identical(node$kind, "lit") && is.character(node$value)) {
+      strings[[length(strings) + 1L]] <<- node$value
     }
     invisible()
   }
   walk(ir)
-  decodes && !ir_strings_are_utf8(unlist(strings))
+  !ir_strings_are_utf8(unlist(strings))
 }
 
 # F50: as.character()/as.integer()/as.numeric()/as.double() of a bare factor
@@ -6475,6 +6388,28 @@ ir_args_may_be_timestamp <- function(args, schema) {
     }
   }
   FALSE
+}
+
+# The parse hook of as.Date() (`op` "as_date") and as.POSIXct() ("as_posixct"):
+# a timestamp column becomes the native cast, a literal is converted in R.
+# Anything else (a STRING or numeric column, a computed value) is the CPU's.
+ir_parse_as_timestamp <- function(op, convert) {
+  force(op)
+  force(convert)
+  function(args, schema) {
+    x <- args[[1]]
+    if (identical(x$kind, "col")) {
+      if (unname(ir_infer_type(x, schema)) %in% cuplyr_timestamp_types) {
+        return(ir_call(op, list(x)))
+      }
+      return(NULL)
+    }
+    if (identical(x$kind, "lit")) {
+      val <- if (isTRUE(x$na)) NA else x$value
+      return(ir_lit_from_r(convert(val)))
+    }
+    NULL
+  }
 }
 
 # TRUE iff the node's inferred type is a timestamp (Date/POSIXct).
@@ -6807,6 +6742,7 @@ ir_numeric_arith_type <- function(arg_types) {
 type_bool8 <- function(arg_types) "BOOL8"
 type_float64 <- function(arg_types) "FLOAT64"
 type_int32 <- function(arg_types) "INT32"
+type_string <- function(arg_types) "STRING"
 type_arg1 <- function(arg_types) arg_types[1]
 # F41: mean()/median() of a Date/POSIXct is that timestamp type (computed on
 # the integer rep, converted back); every other input gives a double.
@@ -7258,6 +7194,17 @@ ir_parse_consecutive_id <- function(args, schema) {
 # @keywords internal
 ir_is_string_type <- function(ir_node, schema) {
   identical(unname(ir_infer_type(ir_node, schema)), "STRING")
+}
+
+# The parse hook of toupper()/tolower(): any other type is the CPU's.
+ir_parse_string_op <- function(op) {
+  force(op)
+  function(args, schema) {
+    if (!ir_is_string_type(args[[1]], schema)) {
+      return(NULL)
+    }
+    ir_call(op, args)
+  }
 }
 
 #' Parse `nchar(x, type = "chars", allowNA = FALSE, keepNA = NA)`
@@ -7940,717 +7887,338 @@ ir_parse_lubridate_rounding <- function(expr, env, schema, fn_name) {
   ir_call(paste(fn_name, unit, sep = "_"), list(x_ir))
 }
 
-#' Registry of supported expression-IR operations
-#'
-#' See the module-level comment above for the extension contract. Each
-#' entry: `list(arity, parse, type, lower)`, plus a fifth field, `window`:
-#' `NULL` for an ordinary entry, or
-#' `list(kind = "shift"|"rank"|"scan"|"agg"|"rolling")` for a window-class op. `window`
-#' non-`NULL` and `lower` non-`NULL` are mutually exclusive -- a window-class
-#' entry always has `lower = NULL` (window ops are never `ir_call` handlers
-#' in `src/expr_eval.hpp`, see this file's own module comment for that
-#' boundary, and are structurally prevented from reaching lowering at all
-#' by [ir_bind()]'s guard). `ir_infer_type()` needs no change: a window
-#' entry's `type` function is looked up and called exactly like any other
-#' entry's.
-#'
-#' @keywords internal
+# An entry of ir_call_registry. `window` is the window family of a window op
+# ("shift", "rank", "scan", "agg" or "rolling"), NULL for any other op.
+ir_op <- function(arity, type, parse = NULL, window = NULL) {
+  list(
+    arity = arity,
+    parse = parse,
+    type = type,
+    window = if (!is.null(window)) list(kind = window)
+  )
+}
+
+# The ops of the expression IR. A new one takes an entry here and, in
+# inst/binding/src/expr_eval.hpp, its AST operator or a case of apply_handler().
+#
+#   arity   number of arguments; NA when it varies (then `parse` checks it)
+#   parse   NULL, or a hook called with the parsed arguments and the schema. It
+#           returns a node, possibly of other ops, or NULL: the CPU
+#   type    the GPU output type, from the argument types
+#   window  list(kind =) of a window op. R/window.R takes these out of the tree
+#           before it is lowered (ir_bind() stops on one)
+#
+# Some names never stay in a tree: their hook rewrites them (between, log2,
+# near, cummean, ...). Others are only built by the dedicated parsers of
+# ir_parse_pre_registry() (their arguments are matched by name, which the
+# registry can't do) or by cuplyr's own rewrites (ir_internal_ops), and are here
+# for their type. ntile() has no entry: ir_parse_ntile() rewrites it entirely.
+# Every name outside ir_internal_ops counts as a function the GPU knows.
 ir_call_registry <- list(
-  "+" = list(arity = 2L, parse = ir_parse_ts_arith("+"), type = type_arith_op("+"), lower = list(ast_op = "ADD")),
-  "-" = list(arity = NA_integer_, parse = ir_parse_ts_arith("-"), type = type_minus, lower = list(ast_op = "SUB")),
-  # F37: Date +/- a whole number of days; only ir_parse_ts_arith() builds them.
-  "date_add_days" = list(arity = 2L, parse = NULL, type = function(arg_types) "TIMESTAMP_DAYS",
-                         lower = list(handler = "date_add_days")),
-  "date_sub_days" = list(arity = 2L, parse = NULL, type = function(arg_types) "TIMESTAMP_DAYS",
-                         lower = list(handler = "date_sub_days")),
-  # F46: a POSIXct shifted by a whole number of seconds, the literal in INT64
+  "+" = ir_op(2L, type_arith_op("+"), parse = ir_parse_ts_arith("+")),
+  "-" = ir_op(NA_integer_, type_minus, parse = ir_parse_ts_arith("-")),
+  # Date +/- a whole number of days; only ir_parse_ts_arith() builds them.
+  "date_add_days" = ir_op(2L, function(arg_types) "TIMESTAMP_DAYS"),
+  "date_sub_days" = ir_op(2L, function(arg_types) "TIMESTAMP_DAYS"),
+  # A POSIXct shifted by a whole number of seconds, the literal in INT64
   # microseconds; only ir_posixct_shift() builds them.
-  "ts_add_us" = list(arity = 2L, parse = NULL, type = function(arg_types) arg_types[[1]],
-                     lower = list(handler = "ts_add_us")),
-  "ts_sub_us" = list(arity = 2L, parse = NULL, type = function(arg_types) arg_types[[1]],
-                     lower = list(handler = "ts_sub_us")),
-  "*" = list(arity = 2L, parse = NULL, type = type_arith_op("*"), lower = list(ast_op = "MUL")),
-  "/" = list(arity = 2L, parse = NULL, type = type_float64, lower = list(ast_op = "TRUE_DIV")),
-  "^" = list(arity = 2L, parse = NULL, type = type_float64, lower = list(ast_op = "POW")),
-  "%%" = list(arity = 2L, parse = NULL, type = type_arith_op("%%"), lower = list(ast_op = "PYMOD")),
-  "%/%" = list(arity = 2L, parse = NULL, type = type_arith_op("%/%"), lower = list(ast_op = "FLOOR_DIV")),
+  "ts_add_us" = ir_op(2L, function(arg_types) arg_types[[1]]),
+  "ts_sub_us" = ir_op(2L, function(arg_types) arg_types[[1]]),
+  "*" = ir_op(2L, type_arith_op("*")),
+  "/" = ir_op(2L, type_float64),
+  "^" = ir_op(2L, type_float64),
+  "%%" = ir_op(2L, type_arith_op("%%")),
+  "%/%" = ir_op(2L, type_arith_op("%/%")),
 
-  "==" = list(arity = 2L, parse = ir_parse_factor_cmp("=="), type = type_bool8, lower = list(ast_op = "EQUAL")),
-  "!=" = list(arity = 2L, parse = ir_parse_factor_cmp("!="), type = type_bool8, lower = list(ast_op = "NOT_EQUAL")),
-  "<"  = list(arity = 2L, parse = ir_parse_factor_cmp("<"), type = type_bool8, lower = list(ast_op = "LESS")),
-  "<=" = list(arity = 2L, parse = ir_parse_factor_cmp("<="), type = type_bool8, lower = list(ast_op = "LESS_EQUAL")),
-  ">"  = list(arity = 2L, parse = ir_parse_factor_cmp(">"), type = type_bool8, lower = list(ast_op = "GREATER")),
-  ">=" = list(arity = 2L, parse = ir_parse_factor_cmp(">="), type = type_bool8, lower = list(ast_op = "GREATER_EQUAL")),
+  "==" = ir_op(2L, type_bool8, parse = ir_parse_factor_cmp("==")),
+  "!=" = ir_op(2L, type_bool8, parse = ir_parse_factor_cmp("!=")),
+  "<"  = ir_op(2L, type_bool8, parse = ir_parse_factor_cmp("<")),
+  "<=" = ir_op(2L, type_bool8, parse = ir_parse_factor_cmp("<=")),
+  ">"  = ir_op(2L, type_bool8, parse = ir_parse_factor_cmp(">")),
+  ">=" = ir_op(2L, type_bool8, parse = ir_parse_factor_cmp(">=")),
 
-  "&" = list(arity = 2L, parse = NULL, type = type_bool8, lower = list(ast_op = "NULL_LOGICAL_AND")),
-  "|" = list(arity = 2L, parse = NULL, type = type_bool8, lower = list(ast_op = "NULL_LOGICAL_OR")),
-  "!" = list(arity = 1L, parse = NULL, type = type_bool8, lower = list(ast_op = "NOT")),
-  "xor" = list(arity = 2L, parse = ir_parse_xor, type = type_bool8, lower = list(ast_op = "NOT_EQUAL")),
+  "&" = ir_op(2L, type_bool8),
+  "|" = ir_op(2L, type_bool8),
+  "!" = ir_op(1L, type_bool8),
+  "xor" = ir_op(2L, type_bool8, parse = ir_parse_xor),
 
-  "is.na" = list(arity = 1L, parse = NULL, type = type_bool8, lower = list(ast_op = "IS_NULL")),
+  "is.na" = ir_op(1L, type_bool8),
 
-  # F55: TRUE only for a valid NaN (NA is FALSE; a non-double column has none).
+  # TRUE only for a valid NaN (NA is FALSE; a non-double column has none).
   # A STRING or factor argument is R's own error/answer: CPU.
-  "is.nan" = list(arity = 1L, parse = function(args, schema) {
+  "is.nan" = ir_op(1L, type_bool8, parse = function(args, schema) {
     x_type <- tryCatch(unname(ir_infer_type(args[[1]], schema)), error = function(e) NA_character_)
     if (is.na(x_type) || x_type %in% c("STRING", "DICTIONARY32")) {
       return(NULL)
     }
     ir_call("is.nan", args)
-  }, type = type_bool8, lower = list(handler = "is.nan")),
+  }),
 
-  "between" = list(
-    arity = 3L,
-    parse = function(args, schema) {
-      x <- args[[1]]
-      lo <- args[[2]]
-      hi <- args[[3]]
-      # F96: vctrs casts x and both bounds to one type, and integer64 has no
-      # common type with a double (an error in dplyr). The two comparisons
-      # below are typed one at a time, so the pair would slip through.
-      if (match("INT64", schema$types, 0L) > 0L || any(vapply(
-            list(x, lo, hi), function(a) identical(.subset2(a, "type"), "INT64"), logical(1)))) {
-        types <- vapply(list(x, lo, hi), function(a) {
-          tryCatch(unname(ir_infer_type(a, schema)), error = function(e) NA_character_)
-        }, character(1))
-        if (match("INT64", types, 0L) > 0L && match("FLOAT64", types, 0L) > 0L) {
-          return(NULL)
-        }
-      }
-      # dplyr's between() compares with vctrs (byte order for strings), so the
-      # comparisons skip F48's session-collation rule.
-      ir_call("&", list(ir_call(">=", list(x, lo), meta = list(c_order = TRUE)),
-                        ir_call("<=", list(x, hi), meta = list(c_order = TRUE))))
-    },
-    type = type_bool8,
-    lower = NULL  # always desugared at parse time; never lowered as "between"
-  ),
-
-  "%in%" = list(arity = 2L, parse = ir_parse_factor_in, type = type_bool8, lower = list(handler = "in")),
-
-  "sqrt" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(ast_op = "SQRT")),
-
-  "log" = list(
-    arity = NA_integer_,  # log(x) or log(x, base)
-    parse = function(args, schema) {
-      if (length(args) == 2) {
-        base_node <- args[[2]]
-        if (!identical(base_node$kind, "lit") || isTRUE(base_node$na) ||
-            is.null(base_node$value) || length(base_node$value) != 1) {
-          return(NULL)  # non-constant base: unsupported, fall back
-        }
-        return(ir_call("/", list(
-          ir_call("log", list(args[[1]])),
-          ir_lit_from_r(log(base_node$value))
-        )))
-      }
-      ir_call("log", args)
-    },
-    type = type_float64,
-    lower = list(ast_op = "LOG")
-  ),
-  "log2" = list(
-    arity = 1L,
-    parse = function(args, schema) {
-      ir_call("/", list(ir_call("log", args), ir_lit_from_r(log(2))))
-    },
-    type = type_float64,
-    lower = NULL  # always desugared at parse time
-  ),
-  "log10" = list(
-    arity = 1L,
-    parse = function(args, schema) {
-      ir_call("/", list(ir_call("log", args), ir_lit_from_r(log(10))))
-    },
-    type = type_float64,
-    lower = NULL  # always desugared at parse time
-  ),
-
-  "exp" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(ast_op = "EXP")),
-  "abs" = list(arity = 1L, parse = ir_parse_bool8_cast("abs", "cast_int32"), type = type_abs,
-               lower = list(ast_op = "ABS")),
-  "floor" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(ast_op = "FLOOR")),
-  "ceil" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(ast_op = "CEIL")),
-  "sin" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(ast_op = "SIN")),
-  "cos" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(ast_op = "COS")),
-  "tan" = list(arity = 1L, parse = NULL, type = type_float64, lower = list(ast_op = "TAN")),
-
-  # round() ALWAYS returns a double in R, regardless of the input's type
-  # (`typeof(round(1L))`, `typeof(round(TRUE))`, `typeof(round(1L, 2))` are
-  # all "double") -- unlike abs(), which does preserve non-BOOL8 input
-  # types. Verified against the dplyr oracle (T6 finding; corrects
-  # phase1_expression_engine.md section 1.3's table, which grouped round()
-  # with abs() as "argument type" -- empirically wrong for round()).
-  "round" = list(arity = NA_integer_, parse = ir_parse_round,
-                 type = type_float64, lower = list(handler = "round")),
-
-  # --- Phase 4: conditional & vector functions ---
-  # `if_else(cond, yes, no, missing = NULL)`: 3 or 4 positional args (the
-  # `arity = NA` + validating `parse` hook is the same pattern `log(x[,
-  # base])` already uses above). `ir_resolve_value_nas()` fixes up a bare
-  # untyped NA among yes/no/missing before the call node is built (never
-  # touching `cond`, see that function's own docs for why that matters).
-  "if_else" = list(
-    arity = NA_integer_,
-    parse = function(args, schema) {
-      if (length(args) < 3 || length(args) > 4) {
-        return(NULL)  # wrong arg count: not this shape, fall back
-      }
-      cond <- args[[1]]
-      # dplyr reads a bare `NA` condition as a logical NA (NA, or `missing`, on
-      # every row); typed here, the inference can't give it a value's type
-      if (identical(.subset2(cond, "kind"), "lit") && ir_is_untyped_na(cond)) {
-        cond$type <- "BOOL8"
-      }
-      # a constant that is not logical is dplyr's error whatever the values'
-      # sizes (the reason type_if_else() gives a column condition)
-      ctype <- .subset2(cond, "type")
-      if (identical(.subset2(cond, "kind"), "lit") && !is.null(ctype) && ctype != "BOOL8") {
-        fallback_cause(paste0("unsupported type: an `if_else()` condition of type ", ctype,
-                              " (dplyr requires a logical one)."))
+  "between" = ir_op(3L, type_bool8, parse = function(args, schema) {
+    x <- args[[1]]
+    lo <- args[[2]]
+    hi <- args[[3]]
+    # vctrs casts x and both bounds to one type, and integer64 has none in
+    # common with a double (dplyr's error). The two comparisons below are typed
+    # one at a time, so the pair would slip through.
+    if (match("INT64", schema$types, 0L) > 0L || any(vapply(
+          list(x, lo, hi), function(a) identical(.subset2(a, "type"), "INT64"), logical(1)))) {
+      types <- vapply(list(x, lo, hi), function(a) {
+        tryCatch(unname(ir_infer_type(a, schema)), error = function(e) NA_character_)
+      }, character(1))
+      if (match("INT64", types, 0L) > 0L && match("FLOAT64", types, 0L) > 0L) {
         return(NULL)
       }
-      values <- ir_resolve_value_nas(args[-1], schema)
-      # A condition with one value (a constant, `n()`, an aggregate, ...) is not
-      # recycled to column values: dplyr errors, or gives its result on a size-1
-      # input, so the CPU route runs it. With one-value values too, every size
-      # is 1 and the call stays native, and so does the call of a rowwise verb
-      # on an input known to have rows, whose every group is one row.
-      if (ir_is_group_scalar(cond, TRUE) &&
-          !all(vapply(values, ir_is_group_scalar, logical(1), post = TRUE)) &&
-          !rowwise_groups_are_rows()) {
-        fallback_cause("dplyr cannot recycle the values of this `if_else()` to the size of its one-value condition.")
+    }
+    # `c_order`: between() compares with vctrs, in byte order for strings, so
+    # the session collation doesn't matter (ir_type_gate())
+    ir_call("&", list(ir_call(">=", list(x, lo), meta = list(c_order = TRUE)),
+                      ir_call("<=", list(x, hi), meta = list(c_order = TRUE))))
+  }),
+
+  "%in%" = ir_op(2L, type_bool8, parse = ir_parse_factor_in),
+
+  "sqrt" = ir_op(1L, type_float64),
+
+  # log(x) or log(x, base)
+  "log" = ir_op(NA_integer_, type_float64, parse = function(args, schema) {
+    if (length(args) == 2) {
+      base_node <- args[[2]]
+      if (!identical(base_node$kind, "lit") || isTRUE(base_node$na) ||
+          is.null(base_node$value) || length(base_node$value) != 1) {
         return(NULL)
       }
-      ir_call("if_else", c(list(cond), values))
-    },
-    type = type_if_else,
-    lower = list(handler = "if_else")
-  ),
+      return(ir_call("/", list(
+        ir_call("log", list(args[[1]])),
+        ir_lit_from_r(log(base_node$value))
+      )))
+    }
+    ir_call("log", args)
+  }),
+  "log2" = ir_op(1L, type_float64, parse = function(args, schema) {
+    ir_call("/", list(ir_call("log", args), ir_lit_from_r(log(2))))
+  }),
+  "log10" = ir_op(1L, type_float64, parse = function(args, schema) {
+    ir_call("/", list(ir_call("log", args), ir_lit_from_r(log(10))))
+  }),
 
-  # `case_when(...)` itself never reaches this entry's `parse`/generic
-  # per-arg loop -- see `ir_parse_case_when()`, invoked directly from
-  # `ir_parse_expr()`'s call-handling branch because its dots are `~`
-  # formulas. This entry exists only so `ir_infer_type()` can look up
-  # `type`/`lower` for the `ir_call("case_when", ...)` node
-  # `ir_parse_case_when()` builds.
-  "case_when" = list(
-    arity = NA_integer_,
-    parse = NULL,
-    type = type_case_when,
-    lower = list(handler = "case_when")
-  ),
+  "exp" = ir_op(1L, type_float64),
+  "abs" = ir_op(1L, type_abs, parse = ir_parse_bool8_cast("abs", "cast_int32")),
+  "floor" = ir_op(1L, type_float64),
+  "ceil" = ir_op(1L, type_float64),
+  "sin" = ir_op(1L, type_float64),
+  "cos" = ir_op(1L, type_float64),
+  "tan" = ir_op(1L, type_float64),
 
-  # F61: `recode(x, !!!lookup)` as one hash lookup. Only ir_parse_recode()
-  # builds it: args are x, the key vector literal, the value vector literal,
-  # the default (a literal, or x itself) and the `.missing` literal; the result
-  # has the values' type.
-  "recode_lookup" = list(
-    arity = 5L,
-    parse = NULL,
-    type = function(arg_types) arg_types[[3]],
-    lower = list(handler = "recode_lookup")
-  ),
+  # round() is a double in R whatever its argument's type.
+  "round" = ir_op(NA_integer_, type_float64, parse = ir_parse_round),
 
-  # `coalesce(...)`: variadic, at least one argument.
-  "coalesce" = list(
-    arity = NA_integer_,
-    parse = function(args, schema) {
-      if (length(args) < 1) {
-        return(NULL)
-      }
-      values <- ir_resolve_value_nas(args, schema)
-      ir_call("coalesce", values)
-    },
-    type = type_coalesce,
-    lower = list(handler = "coalesce")
-  ),
+  # if_else(cond, yes, no[, missing])
+  "if_else" = ir_op(NA_integer_, type_if_else, parse = function(args, schema) {
+    if (length(args) < 3 || length(args) > 4) {
+      return(NULL)
+    }
+    cond <- args[[1]]
+    # dplyr reads a bare `NA` condition as a logical NA (NA, or `missing`, on
+    # every row); typed here, the inference can't give it a value's type
+    if (identical(.subset2(cond, "kind"), "lit") && ir_is_untyped_na(cond)) {
+      cond$type <- "BOOL8"
+    }
+    # a constant that is not logical is dplyr's error whatever the values'
+    # sizes (the reason type_if_else() gives a column condition)
+    ctype <- .subset2(cond, "type")
+    if (identical(.subset2(cond, "kind"), "lit") && !is.null(ctype) && ctype != "BOOL8") {
+      fallback_cause(paste0("unsupported type: an `if_else()` condition of type ", ctype,
+                            " (dplyr requires a logical one)."))
+      return(NULL)
+    }
+    # (without `cond`, whose type a bare NA value must not adopt)
+    values <- ir_resolve_value_nas(args[-1], schema)
+    # A condition with one value (a constant, `n()`, an aggregate, ...) is not
+    # recycled to column values: dplyr errors, or gives its result on a size-1
+    # input, so the CPU route runs it. With one-value values too, every size
+    # is 1 and the call stays native, and so does the call of a rowwise verb
+    # on an input known to have rows, whose every group is one row.
+    if (ir_is_group_scalar(cond, TRUE) &&
+        !all(vapply(values, ir_is_group_scalar, logical(1), post = TRUE)) &&
+        !rowwise_groups_are_rows()) {
+      fallback_cause("dplyr cannot recycle the values of this `if_else()` to the size of its one-value condition.")
+      return(NULL)
+    }
+    ir_call("if_else", c(list(cond), values))
+  }),
 
-  # `na_if(x, y)`: output keeps x's own type (type_na_if); a STRING/
-  # non-STRING mismatch between x and y is diagnosed here, at parse time,
-  # with a message naming both sides and their types (mirroring dplyr's own
-  # "Can't convert `y` <type> to match type of `x` <type>." wording) rather
-  # than surfacing as a raw cudf type error later.
-  "na_if" = list(
-    arity = 2L,
-    parse = function(args, schema) {
-      resolved <- ir_resolve_value_nas(args, schema)
-      x <- resolved[[1]]
-      y <- resolved[[2]]
-      # unname(): a `col` node's type comes back from ir_infer_type() as
-      # schema$types[idx] -- a NAMED single-element subset when
-      # current_schema()'s own $types vector is named (as it is for any
-      # real tbl_gpu), and identical() treats a "names" attribute as
-      # significant (identical(c(s = "STRING"), "STRING") is FALSE even
-      # though the values are equal). Same landmine, same fix, as
-      # ir_check_type_operands()'s unname() call
-      # -- without it, every na_if() STRING/non-STRING
-      # mismatch silently skipped this check and only surfaced as a raw
-      # cudf cast error at GPU-execution time instead.
-      x_type <- unname(ir_infer_type(x, schema))
-      y_type <- unname(ir_infer_type(y, schema))
-      if (identical(x_type, "DICTIONARY32") || identical(y_type, "DICTIONARY32")) {
-        return(NULL)  # a factor needs dplyr's labels: CPU fallback (F18)
-      }
-      if (identical(x_type, "STRING") != identical(y_type, "STRING")) {
-        stop("na_if(): can't convert `y` (", y_type, ") to match the type of ",
-             "`x` (", x_type, ").", call. = FALSE)
-      }
-      cast_why <- ir_value_cast_cpu_reason("`y`", x_type, y, schema)
-      if (!is.null(cast_why)) {
-        fallback_cause(cast_why)
-        return(NULL)
-      }
-      ir_call("na_if", list(x, y))
-    },
-    type = type_na_if,
-    lower = list(handler = "na_if")
-  ),
+  # Built by ir_parse_case_when().
+  "case_when" = ir_op(NA_integer_, type_case_when),
 
-  # --- Phase 4 wave 2: near(), replace_when() (case_match()/recode_values()/
-  # replace_values()/when_all()/when_any() all fully desugar at parse time
-  # into "case_when"/"&"/"|" nodes -- see the module comment above
-  # ir_parse_value_match_clauses() and never reach the registry under their
-  # own op name at all) ---
+  # `recode(x, !!!lookup)` as one hash lookup. Only ir_parse_recode() builds it:
+  # args are x, the key vector literal, the value vector literal, the default
+  # (a literal, or x itself) and the `.missing` literal; the result has the
+  # values' type.
+  "recode_lookup" = ir_op(5L, function(arg_types) arg_types[[3]]),
 
-  # `near(x, y, tol = .Machine$double.eps^0.5)`: verified against dplyr's
-  # own source (`dplyr::near()`) -- `abs(x - y) < tol`, nothing more. Always
-  # desugared at parse time (like `between`/`log2`/`log10` above), so "near"
-  # never reaches lowering under its own op name.
-  "near" = list(
-    arity = NA_integer_,
-    parse = function(args, schema) {
-      if (length(args) < 2 || length(args) > 3) {
-        return(NULL)  # wrong arg count: not this shape, fall back
-      }
-      x <- args[[1]]
-      y <- args[[2]]
-      tol <- if (length(args) == 3) args[[3]] else ir_lit_from_r(sqrt(.Machine$double.eps))
-      ir_call("<", list(ir_call("abs", list(ir_call("-", list(x, y)))), tol))
-    },
-    type = type_bool8,
-    lower = NULL  # always desugared at parse time; never lowered as "near"
-  ),
+  "coalesce" = ir_op(NA_integer_, type_coalesce, parse = function(args, schema) {
+    if (length(args) < 1) {
+      return(NULL)
+    }
+    ir_call("coalesce", ir_resolve_value_nas(args, schema))
+  }),
 
-  # `replace_when(x, ...)`/`replace_values(x, ...)`: never reach this
-  # entry's `parse` -- both are built directly by their own dedicated parse
-  # functions (`ir_parse_replace_when()`/`ir_parse_replace_values()`), since
-  # `x` (arg 1) is a required leading positional argument the generic
-  # per-arg registry loop has no special handling for. This entry exists
-  # only so `ir_infer_type()`/lowering can look up `type`/`lower` for the
-  # `ir_call("replace_when", ...)` node those parse functions build.
-  "replace_when" = list(
-    arity = NA_integer_,
-    parse = NULL,
-    type = type_replace_when,
-    lower = list(handler = "replace_when")
-  ),
+  "na_if" = ir_op(2L, type_na_if, parse = function(args, schema) {
+    resolved <- ir_resolve_value_nas(args, schema)
+    x <- resolved[[1]]
+    y <- resolved[[2]]
+    # (unname(): a column's type comes back named, which identical() compares)
+    x_type <- unname(ir_infer_type(x, schema))
+    y_type <- unname(ir_infer_type(y, schema))
+    if (identical(x_type, "DICTIONARY32") || identical(y_type, "DICTIONARY32")) {
+      return(NULL)  # a factor needs dplyr's labels
+    }
+    if (identical(x_type, "STRING") != identical(y_type, "STRING")) {
+      stop("na_if(): can't convert `y` (", y_type, ") to match the type of ",
+           "`x` (", x_type, ").", call. = FALSE)
+    }
+    cast_why <- ir_value_cast_cpu_reason("`y`", x_type, y, schema)
+    if (!is.null(cast_why)) {
+      fallback_cause(cast_why)
+      return(NULL)
+    }
+    ir_call("na_if", list(x, y))
+  }),
 
-  # --- Phase 5 (window functions): window-class entries ---
-  # See scratchpad/phase5_window_design.md sections 1.1/4. Every entry here
-  # has `lower = NULL` (window ops never reach lowering under their own op
-  # name -- ir_bind()'s guard enforces this defensively) and a `window`
-  # field carrying the broad C++ lowering family ("shift"/"rank"/"scan"/
-  # "agg") that R/window.R's ir_extract_windows() reads (only for "rank",
-  # to decide whether the value column doubles as the frame's order
-  # column) -- the family itself has no other R-side effect this wave;
-  # W2/W4 are where each family actually gets lowered.
-  #
-  # lag()/lead(): parsed by ir_parse_shift_call() (dedicated dispatch,
-  # never via this entry's own `parse`/generic loop -- see that function's
-  # docs for why named args force this). `type = type_arg1`: the shifted
-  # value keeps x's own type (the fill default, when absent, is an invalid
-  # scalar of that same type -- W2's C++ concern, not this entry's).
-  "lag" = list(arity = NA_integer_, parse = NULL, type = type_arg1,
-               lower = NULL, window = list(kind = "shift")),
-  "lead" = list(arity = NA_integer_, parse = NULL, type = type_arg1,
-                lower = NULL, window = list(kind = "shift")),
+  # near(x, y, tol = .Machine$double.eps^0.5) is `abs(x - y) < tol` in dplyr.
+  "near" = ir_op(NA_integer_, type_bool8, parse = function(args, schema) {
+    if (length(args) < 2 || length(args) > 3) {
+      return(NULL)
+    }
+    x <- args[[1]]
+    y <- args[[2]]
+    tol <- if (length(args) == 3) args[[3]] else ir_lit_from_r(sqrt(.Machine$double.eps))
+    ir_call("<", list(ir_call("abs", list(ir_call("-", list(x, y)))), tol))
+  }),
 
-  # row_number(): 0- or 1-arg (dplyr: bare `row_number()` inside a mutate/
-  # filter is sequential position; `row_number(x)` ranks by x, ties broken
-  # by original position -- rank_method::FIRST). Needs its own `parse` hook
-  # (arity = NA) purely to re-validate the 0-or-1 arg count, since the
-  # registry's generic arity check only fires for a single fixed arity;
-  # the args themselves are ordinary positional parses, so no dedicated
-  # top-level dispatch is needed (unlike lag()/lead()'s named controls).
-  "row_number" = list(
-    arity = NA_integer_,
-    parse = function(args, schema) {
-      if (length(args) > 1) {
-        return(NULL)
-      }
-      ir_call("row_number", args)
-    },
-    type = type_int32,
-    lower = NULL,
-    window = list(kind = "rank")
-  ),
-  "min_rank" = list(arity = 1L, parse = NULL, type = type_int32,
-                     lower = NULL, window = list(kind = "rank")),
-  "dense_rank" = list(arity = 1L, parse = NULL, type = type_int32,
-                       lower = NULL, window = list(kind = "rank")),
-  "percent_rank" = list(arity = 1L, parse = NULL, type = type_float64,
-                         lower = NULL, window = list(kind = "rank")),
-  "cume_dist" = list(arity = 1L, parse = NULL, type = type_float64,
-                      lower = NULL, window = list(kind = "rank")),
+  # Built by ir_parse_replace_when() and ir_parse_replace_values().
+  "replace_when" = ir_op(NA_integer_, type_replace_when),
 
-  # cumsum/cummax/cummin/cumprod: single-arg scan family. cumsum's type
-  # reuses "+"'s own D5 promotion function verbatim (calling
-  # infer_mutate_output_type("+", arg_types, NULL) with a single input type
-  # gives exactly BOOL8/INT32 -> INT32, INT64 -> INT64, else FLOAT64 --
-  # dplyr's own cumsum() promotion, confirmed by inspection of that
-  # function's Rule 5 branch); cummax/cummin preserve the argument's type
-  # (matching base R); cumprod always returns FLOAT64 (matching base R:
-  # `typeof(cumprod(1:3))` is "double").
-  "cumsum" = list(arity = 1L, parse = NULL, type = type_arith_op("+"),
-                   lower = NULL, window = list(kind = "scan")),
-  "cummax" = list(arity = 1L, parse = NULL, type = type_arg1,
-                   lower = NULL, window = list(kind = "scan")),
-  "cummin" = list(arity = 1L, parse = NULL, type = type_arg1,
-                   lower = NULL, window = list(kind = "scan")),
-  "cumprod" = list(arity = 1L, parse = NULL, type = type_float64,
-                    lower = NULL, window = list(kind = "scan")),
+  # --- Window ops ---
+  "lag" = ir_op(NA_integer_, type_arg1, window = "shift"),
+  "lead" = ir_op(NA_integer_, type_arg1, window = "shift"),
 
-  # mean/sum/min/max/n/sd/var: agg-family window entries (aggregate +
-  # broadcast, see phase5_window_design.md section 4). These double as
-  # summarise()'s own aggregation function names, but summarise()'s parser
-  # (parse_aggregations(), R/summarise.R) never reaches ir_call_registry at
-  # all -- it has its own independent dispatch table -- so registering
-  # these here only affects expressions parsed via ir_parse_quo() (mutate()/
-  # filter(), and summarise()'s temp-column sub-expression preprocessing,
-  # which parses the *argument* of an aggregation call, never the
-  # aggregation function name itself). Output types reuse
-  # make_aggregation()'s own table verbatim (R/ast.R) except where that
-  # table doesn't cover a case at all (sum(): type_window_int_sum, since
-  # arg_types here come from a window call's own arg rather than an
-  # aggregation struct's `input_type` field).
-  "mean" = list(arity = 1L, parse = NULL, type = type_mean_median,
-                 lower = NULL, window = list(kind = "agg")),
-  "sum" = list(arity = 1L, parse = NULL, type = type_window_int_sum,
-                lower = NULL, window = list(kind = "agg")),
-  "min" = list(arity = 1L, parse = ir_parse_minmax("min"),
-                type = type_arg1, lower = NULL, window = list(kind = "agg")),
-  "max" = list(arity = 1L, parse = ir_parse_minmax("max"),
-                type = type_arg1, lower = NULL, window = list(kind = "agg")),
-  "n" = list(arity = 0L, parse = NULL, type = type_int32,
-              lower = NULL, window = list(kind = "agg")),
-  "sd" = list(arity = 1L, parse = NULL, type = type_float64,
-               lower = NULL, window = list(kind = "agg")),
-  "var" = list(arity = 1L, parse = NULL, type = type_float64,
-                lower = NULL, window = list(kind = "agg")),
+  # row_number() is the position in the group; row_number(x) ranks by x, ties by
+  # position.
+  "row_number" = ir_op(NA_integer_, type_int32, window = "rank", parse = function(args, schema) {
+    if (length(args) > 1) {
+      return(NULL)
+    }
+    ir_call("row_number", args)
+  }),
+  "min_rank" = ir_op(1L, type_int32, window = "rank"),
+  "dense_rank" = ir_op(1L, type_int32, window = "rank"),
+  "percent_rank" = ir_op(1L, type_float64, window = "rank"),
+  "cume_dist" = ir_op(1L, type_float64, window = "rank"),
 
-  # median()/n_distinct() (Phase 6, task 6.2): join the agg family "for
-  # free" once summarise() learned them, reusing get_groupby_agg()
-  # (src/ops_groupby.cpp, genuinely shared source between the summarise()
-  # and window-mutate() paths) -- verified empirically against dplyr 1.2.1
-  # (test-dplyr-summarise.R's window-parity oracle tests). Like every
-  # other "agg"-family window function, neither supports a na.rm=/na_rm=
-  # ARGUMENT here (arity is fixed at 1L, same as mean()/sum()/...; a
-  # `median(x, na.rm = TRUE)` mutate() call falls through to mutate()'s own
-  # "unsupported named argument" error, exactly like `mean(x, na.rm =
-  # TRUE)` already does) -- median() always gets na.rm=FALSE's whole-
-  # group-null propagation (src/ops_window.cpp's na_propagates list),
-  # n_distinct() always counts NA as its own distinct value
-  # (null_policy::INCLUDE, get_groupby_agg()'s "n_distinct" branch).
-  # quantile()/any()/all() are NOT added here -- see is_agg_fn()'s own
-  # docs (src/ops_window.cpp) for why.
-  "median" = list(arity = 1L, parse = NULL, type = type_mean_median,
-                   lower = NULL, window = list(kind = "agg")),
-  "n_distinct" = list(arity = 1L, parse = NULL, type = type_int32,
-                       lower = NULL, window = list(kind = "agg")),
+  # (cumsum() promotes as `+` does: a logical gives an integer)
+  "cumsum" = ir_op(1L, type_arith_op("+"), window = "scan"),
+  "cummax" = ir_op(1L, type_arg1, window = "scan"),
+  "cummin" = ir_op(1L, type_arg1, window = "scan"),
+  "cumprod" = ir_op(1L, type_float64, window = "scan"),
 
-  # first()/last()/nth(): agg-family, but order-sensitive (dplyr's own
-  # "first"/"last"/"nth row *of the group, in its current order*" -- W1
-  # only supports the no-order_by/no-default/no-na_rm shape, hence the
-  # dedicated dispatch in ir_parse_first_last_nth(); type = type_arg1
-  # (preserves the argument's own type, per phase5_window_design.md
-  # section 4's "-> arg type", NOT make_aggregation()'s generic table,
-  # which doesn't cover these three functions at all).
-  "first" = list(arity = NA_integer_, parse = NULL, type = type_arg1,
-                  lower = NULL, window = list(kind = "agg")),
-  "last" = list(arity = NA_integer_, parse = NULL, type = type_arg1,
-                 lower = NULL, window = list(kind = "agg")),
-  "nth" = list(arity = NA_integer_, parse = NULL, type = type_arg1,
-                lower = NULL, window = list(kind = "agg")),
+  # Aggregates broadcast to every row of the group, in mutate() and filter().
+  # summarise() parses its own (parse_aggregations(), R/summarise.R).
+  # quantile(), any() and all() are not window ops: see is_agg_fn()
+  # (src/ops_window.cpp).
+  "mean" = ir_op(1L, type_mean_median, window = "agg"),
+  "sum" = ir_op(1L, type_window_int_sum, window = "agg"),
+  "min" = ir_op(1L, type_arg1, parse = ir_parse_minmax("min"), window = "agg"),
+  "max" = ir_op(1L, type_arg1, parse = ir_parse_minmax("max"), window = "agg"),
+  "n" = ir_op(0L, type_int32, window = "agg"),
+  "sd" = ir_op(1L, type_float64, window = "agg"),
+  "var" = ir_op(1L, type_float64, window = "agg"),
+  "median" = ir_op(1L, type_mean_median, window = "agg"),
+  "n_distinct" = ir_op(1L, type_int32, window = "agg"),
+  "first" = ir_op(NA_integer_, type_arg1, window = "agg"),
+  "last" = ir_op(NA_integer_, type_arg1, window = "agg"),
+  "nth" = ir_op(NA_integer_, type_arg1, window = "agg"),
 
-  # --- Phase 5: pure parse-time desugars that happen to produce window IR
-  # (window = NULL / lower = NULL, exactly like "between"/"log2"/"near"
-  # above -- these op names never survive to appear in a finished tree
-  # under their own name, only the window-class calls their `parse` hooks
-  # build do) ---
-  "cummean" = list(arity = 1L, parse = ir_parse_cummean, type = type_float64,
-                    lower = NULL, window = NULL),
-  "cumall" = list(
-    arity = 1L,
-    parse = function(args, schema) ir_parse_cumall_cumany(args, schema, "cummin"),
-    type = type_bool8,
-    lower = NULL,
-    window = NULL
-  ),
-  "cumany" = list(
-    arity = 1L,
-    parse = function(args, schema) ir_parse_cumall_cumany(args, schema, "cummax"),
-    type = type_bool8,
-    lower = NULL,
-    window = NULL
-  ),
-  "consecutive_id" = list(arity = 1L, parse = ir_parse_consecutive_id, type = type_int32,
-                           lower = NULL, window = NULL),
+  # Rewritten into window ops by their hook.
+  "cummean" = ir_op(1L, type_float64, parse = ir_parse_cummean),
+  "cumall" = ir_op(1L, type_bool8, parse = function(args, schema) {
+    ir_parse_cumall_cumany(args, schema, "cummin")
+  }),
+  "cumany" = ir_op(1L, type_bool8, parse = function(args, schema) {
+    ir_parse_cumall_cumany(args, schema, "cummax")
+  }),
+  "consecutive_id" = ir_op(1L, type_int32, parse = ir_parse_consecutive_id),
 
-  # --- Rolling windows (Theo-requested benchmark task, a sixth window
-  # kind alongside shift/rank/scan/agg): roll_mean()/roll_sum()/roll_min()/
-  # roll_max()/roll_sd()/roll_median(), parsed via the dedicated
-  # ir_parse_roll_call()/ir_parse_froll_call() dispatch above (never via
-  # this entry's own `parse`/generic loop -- na.rm= is a named control the
-  # generic per-arg loop can't express, same reason as lag()/lead()).
-  # Output types: roll_mean/roll_sd/roll_median always FLOAT64 (matching
-  # data.table::frollmean()/frollsd()/frollmedian(), always double);
-  # roll_sum is a double too (INT64 in a schema means integer64, F96);
-  # roll_min/roll_max preserve the argument's own type (type_arg1, matching
-  # cudf::rolling_window()'s own documented "MIN/MAX return a column of the
-  # same type as the input" rule). `window_spec_lowerable()` (R/lower.R)
-  # excludes "roll_median" specifically -- cudf's rolling_window()/
-  # grouped_rolling_window() have no MEDIAN aggregation instantiation in
-  # this environment (verified via `nm -DC libcudf.so`) -- routing it
-  # through the existing CPU-fallback path instead (see R/roll.R).
-  "roll_mean" = list(arity = 1L, parse = NULL, type = type_float64,
-                      lower = NULL, window = list(kind = "rolling")),
-  "roll_sum" = list(arity = 1L, parse = NULL, type = type_float64,
-                     lower = NULL, window = list(kind = "rolling")),
-  "roll_min" = list(arity = 1L, parse = NULL, type = type_arg1,
-                     lower = NULL, window = list(kind = "rolling")),
-  "roll_max" = list(arity = 1L, parse = NULL, type = type_arg1,
-                     lower = NULL, window = list(kind = "rolling")),
-  "roll_sd" = list(arity = 1L, parse = NULL, type = type_float64,
-                    lower = NULL, window = list(kind = "rolling")),
-  "roll_median" = list(arity = 1L, parse = NULL, type = type_float64,
-                        lower = NULL, window = list(kind = "rolling")),
+  # roll_sum() of an integer is a double, as data.table::frollsum() (INT64 in a
+  # schema means integer64). window_spec_lowerable() (R/lower.R) sends
+  # roll_median() to the CPU: cudf has no rolling MEDIAN.
+  "roll_mean" = ir_op(1L, type_float64, window = "rolling"),
+  "roll_sum" = ir_op(1L, type_float64, window = "rolling"),
+  "roll_min" = ir_op(1L, type_arg1, window = "rolling"),
+  "roll_max" = ir_op(1L, type_arg1, window = "rolling"),
+  "roll_sd" = ir_op(1L, type_float64, window = "rolling"),
+  "roll_median" = ir_op(1L, type_float64, window = "rolling"),
 
-  # --- Phase 11 L3: as.Date()/as.POSIXct() on an existing TIMESTAMP_*
-  # column, or a column-independent (constant) argument ---
-  #
-  # `arity = 1L` deliberately: any additional argument (`format=`, `tz=`,
-  # `origin=`, ...) makes `length(args_raw) != 1`, so the registry's own
-  # dispatch loop returns NULL before `parse` is even called -- falling
-  # back to L1's whole-call CPU path, exactly like a STRING-source column
-  # (see `parse` below) rather than attempting to replicate those
-  # semantics natively.
-  #
-  # Two shapes reach `parse`:
-  #   - `args[[1]]$kind == "col"`: a real schema column. Native only when
-  #     its OWN inferred type is already one of the 5 TIMESTAMP_*
-  #     granularities (`ir_call("as_date"/"as_posixct", ...)`, lowered by
-  #     `src/expr_eval.hpp`'s `apply_handler()` via a single
-  #     `cudf::cast()`); a STRING or numeric source column returns NULL
-  #     (design's explicit scope cut -- STRING parsing/numeric-origin
-  #     interpretation isn't attempted), falling back to L1.
-  #   - `args[[1]]$kind == "lit"`: a column-independent constant (already
-  #     evaluated by the generic per-arg parser -- this is what makes
-  #     `as.Date("2010-01-05")`/`as.Date(Sys.Date())` reach here instead of
-  #     the old pre-registration constant-fold path, since registering
-  #     "as.Date"/"as.POSIXct" here intercepts EVERY call to it, including
-  #     a purely literal one). Reproduces the exact value the old
-  #     constant-fold would have produced by applying the real R function
-  #     to the literal's own value (or `NA` for a bare untyped NA node) and
-  #     re-wrapping via `ir_lit_from_r()` -- which is what
-  #     `gpu_type_from_r()` already types as TIMESTAMP_DAYS/
-  #     TIMESTAMP_MICROSECONDS for a `Date`/`POSIXct` result. This keeps
-  #     e.g. `filter(d < as.Date("2010-01-05"))` on the fully native path
-  #     (a `<` comparing a real "col" node against a TIMESTAMP_DAYS "lit"
-  #     node) instead of silently falling back to the CPU for a
-  #     column-referencing dot (see `dot_references_schema_col()`,
-  #     R/filter.R).
-  #   - Any other node kind (a derived, non-literal, non-column
-  #     expression, e.g. `as.Date(x + 1)`): NULL, conservative fallback --
-  #     not attempted natively.
-  #
-  # `type`/`lower` on THIS entry are never actually consulted:
-  # `ir_infer_type()`/documentation lookups key off the node's OWN `op`
-  # field, and `parse` always rewrites the node to either a `lit` (handled
-  # entirely in R, no "as.Date" op ever reaches lowering) or an
-  # `ir_call("as_date"/"as_posixct", ...)` (looked up under ITS OWN
-  # registry key, below) -- kept here only for the same
-  # documentation-consistency reason `case_when`/`between` do the same.
-  "as.Date" = list(
-    arity = 1L,
-    parse = function(args, schema) {
-      x <- args[[1]]
-      if (identical(x$kind, "col")) {
-        x_type <- unname(ir_infer_type(x, schema))
-        if (x_type %in% cuplyr_timestamp_types) {
-          return(ir_call("as_date", list(x)))
-        }
-        return(NULL)
-      }
-      if (identical(x$kind, "lit")) {
-        val <- if (isTRUE(x$na)) NA else x$value
-        return(ir_lit_from_r(as.Date(val)))
-      }
-      NULL
-    },
-    type = type_float64,
-    lower = NULL
-  ),
-  "as.POSIXct" = list(
-    arity = 1L,
-    parse = function(args, schema) {
-      x <- args[[1]]
-      if (identical(x$kind, "col")) {
-        x_type <- unname(ir_infer_type(x, schema))
-        if (x_type %in% cuplyr_timestamp_types) {
-          return(ir_call("as_posixct", list(x)))
-        }
-        return(NULL)
-      }
-      if (identical(x$kind, "lit")) {
-        val <- if (isTRUE(x$na)) NA else x$value
-        return(ir_lit_from_r(as.POSIXct(val)))
-      }
-      NULL
-    },
-    type = type_float64,
-    lower = NULL
-  ),
+  # --- Date-times and strings ---
+  # The hook rewrites as.Date()/as.POSIXct() to as_date/as_posixct, so these
+  # types are never read. A second argument (`tz =`, `format =`) fails the arity
+  # check: CPU.
+  "as.Date" = ir_op(1L, type_float64, parse = ir_parse_as_timestamp("as_date", as.Date)),
+  "as.POSIXct" = ir_op(1L, type_float64, parse = ir_parse_as_timestamp("as_posixct", as.POSIXct)),
 
-  # The actual lowered ops (see the "as.Date"/"as.POSIXct" `parse` hooks
-  # above): a single-arg `cudf::cast()` to a fixed target granularity,
-  # `apply_handler()`'s "as_date"/"as_posixct" case (src/expr_eval.hpp).
-  # `type` is fixed regardless of the (already-verified-timestamp) input
-  # granularity, matching `as.Date()`/`as.POSIXct()`'s own R semantics
-  # (always returns a `Date`/`POSIXct`, never a mix).
-  #
-  # F32: this key is also what a user's `lubridate::as_date(x)` resolves to,
-  # and lubridate takes the calendar day in the column's own zone while the
-  # cast below is the UTC day. `as.Date()` (UTC by default in R 4.6) builds
-  # the node directly and is not re-parsed, so only the user-callable form
-  # goes through this hook: a non-UTC POSIXct goes to the CPU.
-  "as_date" = list(arity = 1L,
-                    parse = function(args, schema) {
-                      if (ir_needs_cpu_tz(args[[1]], schema)) {
-                        return(NULL)
-                      }
-                      ir_call("as_date", args)
-                    },
-                    type = function(arg_types) "TIMESTAMP_DAYS",
-                    lower = list(handler = "as_date")),
-  "as_posixct" = list(arity = 1L, parse = NULL,
-                       type = function(arg_types) "TIMESTAMP_MICROSECONDS",
-                       lower = list(handler = "as_posixct")),
+  # This name is also what a user's lubridate::as_date(x) resolves to. It takes
+  # the calendar day in x's own zone, while the GPU cast is the UTC day (what
+  # as.Date() wants, whose node skips this hook): a non-UTC POSIXct is the CPU's.
+  "as_date" = ir_op(1L, function(arg_types) "TIMESTAMP_DAYS", parse = function(args, schema) {
+    if (ir_needs_cpu_tz(args[[1]], schema)) {
+      return(NULL)
+    }
+    ir_call("as_date", args)
+  }),
+  "as_posixct" = ir_op(1L, function(arg_types) "TIMESTAMP_MICROSECONDS"),
 
-  # --- Phase 11 L5: base-R string functions ---
-  # toupper()/tolower() reach here via the ORDINARY registry per-arg loop
-  # (fixed arity = 1, no optional named controls) -- unlike every other L5
-  # entry below, which is parsed entirely by its own dedicated dispatch
-  # function (ir_parse_nchar()/ir_parse_substr()/etc., invoked directly from
-  # ir_parse_expr()'s call-handling branch, mirroring lag()/lead()/ntile())
-  # because real R lets their optional arguments be named/omitted/reordered
-  # in ways the registry's positional-only per-arg loop can't validate. Every
-  # dedicated-dispatch entry below exists only so ir_infer_type()/lowering
-  # can look up `type`/`lower` for the finished ir_call(...) node each
-  # dispatch function builds (same "documentation, not dispatch" role
-  # "case_when"/"replace_when" play above).
-  "toupper" = list(
-    arity = 1L,
-    parse = function(args, schema) {
-      if (!ir_is_string_type(args[[1]], schema)) return(NULL)
-      ir_call("toupper", args)
-    },
-    type = function(arg_types) "STRING",
-    lower = list(handler = "toupper")
-  ),
-  "tolower" = list(
-    arity = 1L,
-    parse = function(args, schema) {
-      if (!ir_is_string_type(args[[1]], schema)) return(NULL)
-      ir_call("tolower", args)
-    },
-    type = function(arg_types) "STRING",
-    lower = list(handler = "tolower")
-  ),
-  "nchar" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "nchar")),
-  # F48: ntile()'s final step (cudf::cast of its FLOAT64 bins to INT32);
-  # internal only (ir_internal_ops)
-  "cast_int32" = list(arity = 1L, parse = NULL, type = type_int32,
-                      lower = list(handler = "cast_int32")),
-  # F50: a factor column's codes / labels / codes as a double. Built only by
-  # ir_parse_factor_cmp()/ir_parse_factor_in()/ir_parse_factor_conversion();
-  # listed in ir_internal_ops, so a user call by these names never lands here.
-  # factor_codes is stripped to its column by ir_bind(); factor_labels' second
-  # argument is a STRING lit holding the level vector.
-  "factor_codes" = list(arity = 1L, parse = NULL, type = type_int32,
-                        lower = list(handler = "factor_codes")),
-  "factor_labels" = list(arity = 2L, parse = NULL, type = function(arg_types) "STRING",
-                         lower = list(handler = "factor_labels")),
-  "cast_float64" = list(arity = 1L, parse = NULL, type = type_float64,
-                        lower = list(handler = "cast_float64")),
-  # (#197) lubridate::second() of a POSIXct: R's double, fraction kept
-  # (`as.POSIXlt(x)$sec`); built only by ir_parse_lubridate_accessor().
-  "second_dbl" = list(arity = 1L, parse = NULL, type = type_float64,
-                      lower = list(handler = "second_dbl")),
-  # F49: a rowwise horizontal aggregate (sum/mean/min/max/prod over the
-  # columns of one row); meta$fn and meta$na_rm say which. Built only by
-  # R/rowwise.R's rewrite and embedded in the dot as `.cuplyr_rw(<node>, cols)`
-  # (ir_parse_expr()); `_i32` is the INT32-typed form (integer sum/min/max),
-  # `_f64` the FLOAT64 one. Arguments are columns.
-  "rw_agg_i32" = list(arity = NA_integer_, parse = NULL, type = type_int32,
-                      lower = list(handler = "rw_agg_i32")),
-  "rw_agg_f64" = list(arity = NA_integer_, parse = NULL, type = type_float64,
-                      lower = list(handler = "rw_agg_f64")),
-  "substr" = list(arity = 3L, parse = NULL, type = function(arg_types) "STRING",
-                   lower = list(handler = "substr")),
-  "trimws" = list(arity = 2L, parse = NULL, type = function(arg_types) "STRING",
-                   lower = list(handler = "trimws")),
-  "paste_cols" = list(arity = NA_integer_, parse = NULL, type = function(arg_types) "STRING",
-                       lower = list(handler = "paste_cols")),
-  "grepl" = list(arity = 5L, parse = NULL, type = type_bool8, lower = list(handler = "grepl")),
-  "sub" = list(arity = 7L, parse = NULL, type = function(arg_types) "STRING",
-               lower = list(handler = "sub")),
-  "gsub" = list(arity = 7L, parse = NULL, type = function(arg_types) "STRING",
-                lower = list(handler = "gsub")),
-  "starts_with" = list(arity = 2L, parse = NULL, type = type_bool8,
-                        lower = list(handler = "starts_with")),
-  "ends_with" = list(arity = 2L, parse = NULL, type = type_bool8,
-                      lower = list(handler = "ends_with")),
+  "toupper" = ir_op(1L, type_string, parse = ir_parse_string_op("toupper")),
+  "tolower" = ir_op(1L, type_string, parse = ir_parse_string_op("tolower")),
+  "nchar" = ir_op(1L, type_int32),
+  "cast_int32" = ir_op(1L, type_int32),
+  # A bare factor column's codes (ir_bind() strips the call to the column) and
+  # labels (the second argument is a STRING literal holding the level vector).
+  "factor_codes" = ir_op(1L, type_int32),
+  "factor_labels" = ir_op(2L, type_string),
+  "cast_float64" = ir_op(1L, type_float64),
+  # lubridate::second() of a POSIXct: a double with the fraction.
+  "second_dbl" = ir_op(1L, type_float64),
+  # A rowwise horizontal aggregate (sum/mean/min/max/prod over the columns of one
+  # row); meta$fn and meta$na_rm say which. Only R/rowwise.R's rewrite builds it,
+  # embedded in the dot as `.cuplyr_rw(<node>, cols)`. `_i32` is the
+  # INT32-typed form (integer sum/min/max), `_f64` the FLOAT64 one.
+  "rw_agg_i32" = ir_op(NA_integer_, type_int32),
+  "rw_agg_f64" = ir_op(NA_integer_, type_float64),
+  "substr" = ir_op(3L, type_string),
+  "trimws" = ir_op(2L, type_string),
+  "paste_cols" = ir_op(NA_integer_, type_string),
+  "grepl" = ir_op(5L, type_bool8),
+  "sub" = ir_op(7L, type_string),
+  "gsub" = ir_op(7L, type_string),
+  "starts_with" = ir_op(2L, type_bool8),
+  "ends_with" = ir_op(2L, type_bool8),
 
-  # --- Phase 11 L6: lubridate datetime accessors ---
-  # Dispatched only via ir_parse_lubridate_accessor(), reached only after
-  # the mandatory ir_require_lubridate_fn() namespace guard passes (both
-  # above) -- these entries exist purely for ir_infer_type()/lowering
-  # lookup. Each cuDF call (extract_datetime_component()/extract_quarter()/
-  # day_of_year(), datetime.hpp) returns INT16, cast immediately to INT32
-  # inside the C++ handler itself (not left to a later "declared output
-  # type" cast step) so a nested use (e.g. `filter(year(d) == 2020)`, inside
-  # build_ast()'s own static type resolution) sees the real INT32 type --
-  # see resolve_static_type()'s matching new cases, src/expr_eval.hpp.
-  "year" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "year")),
-  "month" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "month")),
-  "day" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "day")),
-  "hour" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "hour")),
-  "minute" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "minute")),
-  # second: the whole second as INT32; second() itself lowers to second_dbl
-  # (a double, the fraction kept), or to a cast of this for a Date.
-  "second" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "second")),
-  "quarter" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "quarter")),
-  "yday" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "yday")),
-  # wday: cuDF WEEKDAY is ISO Mon=1..Sun=7; lubridate::wday()'s default
-  # (week_start = 7, i.e. Sunday) is Sun=1..Sat=7 -- verified empirically
-  # (plain Rscript, no GPU) -- remapped via `(w %% 7) + 1` inside the C++
-  # handler itself (src/expr_eval.hpp).
-  "wday" = list(arity = 1L, parse = NULL, type = type_int32, lower = list(handler = "wday"))
-
-  # ntile() is dispatched directly from ir_parse_expr() (ir_parse_ntile()),
-  # never through this registry at all (its "x supplied or not" distinction
-  # needs raw-call inspection the generic per-arg loop can't provide) -- so,
-  # unlike cummean()/cumall()/cumany()/consecutive_id() above, it has no
-  # entry here; ir_infer_type()/ir_bind() never need to look up "ntile" as
-  # an op name, since it never appears in a finished tree either.
+  # The INT32 parts of a date-time. The lubridate function of the same name may
+  # be a double (ir_parse_lubridate_accessor() adds the cast).
+  "year" = ir_op(1L, type_int32),
+  "month" = ir_op(1L, type_int32),
+  "day" = ir_op(1L, type_int32),
+  "hour" = ir_op(1L, type_int32),
+  "minute" = ir_op(1L, type_int32),
+  "second" = ir_op(1L, type_int32),
+  "quarter" = ir_op(1L, type_int32),
+  "yday" = ir_op(1L, type_int32),
+  "wday" = ir_op(1L, type_int32)
 )
 
-# F46: the lubridate rounding ops all return their operand's type.
+# The lubridate rounding ops return their operand's type.
 for (.op in ir_round_ops) {
-  ir_call_registry[[.op]] <- list(
-    arity = 1L, parse = NULL, type = function(arg_types) arg_types[[1]],
-    lower = list(handler = .op)
-  )
+  ir_call_registry[[.op]] <- ir_op(1L, function(arg_types) arg_types[[1]])
 }
 rm(.op)
