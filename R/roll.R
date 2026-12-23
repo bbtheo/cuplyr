@@ -1,37 +1,10 @@
-# Rolling-window functions (Theo-requested benchmark task,
-# scratchpad/todo.md "Rolling-window benchmark target").
+# Rolling-window functions.
 #
-# roll_mean()/roll_sum()/roll_min()/roll_max()/roll_sd() are GPU-native
-# inside mutate()/filter() (see R/ir.R's ir_parse_roll_call()/
-# ir_parse_froll_call(), the "rolling" window kind, and
-# src/ops_window.cpp's rolling branch) -- lowering happens through the
-# exact same window-decomposition machinery every other window function
-# (lag(), cumsum(), row_number(), ...) already uses, so no verb-specific
-# wiring was needed in R/mutate.R/R/filter.R at all.
-#
-# roll_median() is NOT GPU-native: libcudf's rolling_window()/
-# grouped_rolling_window() have no MEDIAN aggregation instantiation in
-# this environment (verified via `nm -DC libcudf.so`), so
-# window_spec_lowerable() (R/lower.R) routes it through the existing
-# mutate_window_fallback() CPU path, which re-runs the user's ORIGINAL
-# `dplyr::mutate(tbl, roll_median(x, n))` call on the collected tibble --
-# that re-run needs `roll_median()` to be a real, correct, exported R
-# function. roll_median() uses the internal roll_median_sorted()
-# (src/roll_median.cpp, O(n log n) whatever the width) by default; it equals
-# the reference below (stats::median of each window as double). F66 made that the default: the opt-in
-# option cuplyr.roll_median = "frollmedian" uses data.table::frollmedian()
-# (1.18.4 or later; it stays in Suggests; a NaN is nulled first, and every
-# position where data.table returns +-Inf takes the exact engine's value),
-# which is faster on wide windows but can differ from the reference by one
-# rounding step on windows with an even number of non-missing values. The
-# other five functions keep the plain R implementation: they are the
-# semantics oracle that GPU results are compared against (and the engine for
-# standalone use on a vector).
-#
-# These are plain (non-generic) functions, like RcppRoll's/slider's own
-# rolling-window surface -- not S3 methods, since there is exactly one
-# implementation (a numeric vector in, a numeric vector out), matching
-# data.table::frollmean()'s own non-generic signature.
+# Inside mutate()/filter(), roll_mean()/roll_sum()/roll_min()/roll_max()/roll_sd() run on
+# the GPU like any other window function (R/ir.R's ir_parse_roll_call() and
+# ir_parse_froll_call()). The R versions below serve plain vectors and are the reference the
+# GPU results are tested against. roll_median() has no libcudf aggregation: it always runs
+# here, on the CPU route included, so it must be an exported function.
 
 #' Rolling-window aggregates
 #'
@@ -162,14 +135,11 @@ roll_median <- function(x, n, na.rm = FALSE) {
   roll_median_sorted(x, n, na.rm)
 }
 
-# Which engine roll_median() uses: the option cuplyr.roll_median, else the
-# environment variable CUPLYR_ROLL_MEDIAN, read per call (like
-# roll_path_option()). "exact" (the default) or "frollmedian"; an invalid value
-# warns once and means "exact" (registry: R/options.R).
+# Which engine roll_median() uses, read per call: "exact" (the default) or "frollmedian"; an
+# invalid value warns once and means "exact" (registry: R/options.R).
 roll_median_engine <- function() {
-  # Per group, so the valid and unset paths cost what a bare getOption() does
-  # (like resolve_exec_mode()); anything else goes to the registry, which warns
-  # once about an invalid value and gives "exact".
+  # Read once per group, so the valid and unset paths cost what a bare getOption() does;
+  # anything else goes to the registry.
   opt <- getOption("cuplyr.roll_median")
   if (is.null(opt)) {
     opt <- Sys.getenv("CUPLYR_ROLL_MEDIAN", "")
@@ -183,9 +153,8 @@ roll_median_engine <- function() {
   cuplyr_opt("roll_median")
 }
 
-# Per-session state of the opt-in engine: `noted` is the one-time message flag
-# and `has_dt` caches the data.table availability check (see
-# roll_has_frollmedian()). Fields of an environment so tests can reset them.
+# Per-session state of the opt-in engine: `noted` is the one-time message flag, `has_dt` the
+# data.table check. Fields of an environment so tests can reset them.
 roll_median_state <- new.env(parent = emptyenv())
 
 roll_median_note_exact <- function() {
@@ -200,9 +169,8 @@ roll_median_note_exact <- function() {
     class = "cuplyr_message_roll_median_exact")
 }
 
-# The internal switch forcing gpu_window()'s rolling path (see ?roll): the
-# option cuplyr.roll_path, else the environment variable CUPLYR_ROLL_PATH,
-# read when a plan is lowered (like cuplyr.memory_pool in R/gpu-memory.R).
+# The internal switch forcing gpu_window()'s rolling path (see ?roll), read when a plan is
+# lowered.
 roll_path_option <- function() {
   # The same fast path as roll_median_engine().
   opt <- getOption("cuplyr.roll_path")
@@ -218,13 +186,9 @@ roll_path_option <- function() {
   cuplyr_opt("roll_path")
 }
 
-# data.table gained frollmedian() in 1.18.0; 1.18.4 is the release its output
-# was checked against, so older versions (and no data.table at all) can't
-# serve the opt-in "frollmedian" engine. A function so tests can force
-# the fallback. Cached per session: packageVersion() costs ~0.1 ms, which
-# adds up over thousands of groups. The cache never refreshes, so installing
-# data.table mid-session still leaves the exact engine in use until restart;
-# that is by design, since exact is the safe direction.
+# Can data.table serve the "frollmedian" engine? 1.18.4 is the release its output was checked
+# against. Cached per session: packageVersion() costs ~0.1 ms, which adds up over thousands
+# of groups. A data.table installed mid-session is not seen until a restart, by design.
 roll_has_frollmedian <- function() {
   if (is.null(roll_median_state$has_dt)) {
     roll_median_state$has_dt <- requireNamespace("data.table", quietly = TRUE) &&
@@ -233,15 +197,12 @@ roll_has_frollmedian <- function() {
   roll_median_state$has_dt
 }
 
-# data.table::frollmedian() with F55's NaN rule (a NaN is missing, so it is
-# nulled first). It matches roll_apply_generic(x, n, stats::median, na.rm)
-# except (a) by one rounding step on windows with an even number of
-# non-missing values, since data.table averages the two middle values in
-# double and R's mean() in long double, and (b) where that midpoint
-# overflows ((1e308 + 1.5e308) / 2 = Inf), whether or not the window also
-# holds +-Inf. Every (b) position comes back +-Inf, so all +-Inf positions
-# take the exact engine's value from one O(n log n) pass; where the true
-# median is infinite that is the same +-Inf.
+# data.table::frollmedian(), with NaN nulled first (a NaN is missing). It matches
+# roll_apply_generic(x, n, stats::median, na.rm) except (a) by one rounding step on windows
+# with an even number of non-missing values, since data.table averages the two middle values
+# in double and R's mean() in long double, and (b) where that midpoint overflows
+# ((1e308 + 1.5e308) / 2 = Inf). Every (b) position comes back +-Inf, so all +-Inf positions
+# take the exact engine's value; where the true median is infinite that is the same +-Inf.
 roll_median_dt <- function(x, n, na.rm) {
   x <- as.double(x)
   x[is.nan(x)] <- NA_real_
@@ -253,10 +214,9 @@ roll_median_dt <- function(x, n, na.rm) {
   out
 }
 
-# The exact engine, data.table-free: O(n log n) setup, O(log n) per row (see
-# src/roll_median.cpp). Same semantics as roll_apply_generic(x, n,
-# stats::median, na.rm); `na.rm` must already be a strict TRUE/FALSE (Rcpp
-# would read NA as true), which roll_median() guarantees.
+# The exact engine: O(n log n) setup, O(log n) per row. Same values as
+# roll_apply_generic(x, n, stats::median, na.rm). `na.rm` must be a strict TRUE/FALSE (Rcpp
+# would read NA as true).
 roll_median_sorted <- function(x, n, na.rm = FALSE) {
   if (!isTRUE(na.rm) && !isFALSE(na.rm)) {
     stop("roll_median_sorted(): `na.rm` must be TRUE or FALSE.", call. = FALSE)
@@ -277,18 +237,8 @@ roll_check_n <- function(n) {
   invisible(n)
 }
 
-# Shared CPU engine behind roll_mean/sum/min/max/sd above. Not
-# performance-tuned (O(n * w)): the GPU path is native for these five and
-# roll_median() has its own fast CPU path, so this is only hot for a user
-# calling roll_mean()/etc. directly on a long plain R vector.
-#
-# @param x A numeric vector
-# @param n A single positive whole number (the window width)
-# @param stat_fn A summary function taking a numeric vector and returning
-#   a single number (e.g. base::mean, stats::median)
-# @param na.rm Logical scalar
-# @return A numeric vector the same length as `x`
-# @keywords internal
+# The plain R engine of roll_mean/sum/min/max/sd, O(n * width). `stat_fn` takes a numeric
+# vector and returns one number.
 roll_apply_generic <- function(x, n, stat_fn, na.rm = FALSE) {
   roll_check_n(n)
   n <- as.integer(n)
@@ -299,9 +249,7 @@ roll_apply_generic <- function(x, n, stat_fn, na.rm = FALSE) {
   }
 
   x <- as.double(x)
-  # embed(x, n)[i, ] == x[i + n - 1], x[i + n - 2], ..., x[i] (reverse
-  # order within the row; irrelevant to every stat_fn used here, all of
-  # which are order-invariant).
+  # (a row of embed() holds its window in reverse; no stat_fn depends on the order)
   m <- stats::embed(x, n)
   for (i in seq_len(nrow(m))) {
     w <- m[i, ]
