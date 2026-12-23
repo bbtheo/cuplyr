@@ -262,7 +262,7 @@ test_that("F88: a rowwise two-table fallback reports both tables' sizes", {
   b <- tibble::tibble(x = c(1, 3, 5), y = c(1, 4, 6))
   expect_size <- function(expr, rows) {
     got <- capture_notices(collect(expr))
-    expect_gte(length(got$cpu), 1L)
+    expect_length(got$cpu, 1L)
     cpu <- got$cpu[[length(got$cpu)]]
     f88_expect_cpu_fields(cpu)
     expect_equal(cpu$rows, rows)
@@ -555,6 +555,9 @@ test_that("F88: a reason never comes from an earlier call, even when an environm
   c <- one(tbl_gpu(nd) |> filter(d < v))
   expect_identical(c$expr, "d < v")
   expect_match(c$reason, "TIMESTAMP_DAYS")
+  m <- one(tbl_gpu(nd) |> mutate(p = d < v))
+  expect_identical(m$expr, "d < v")
+  expect_match(m$reason, "TIMESTAMP_DAYS")
   v <- 18265
   d <- one(tbl_gpu(nd) |> filter(d < v, s < 5))
   e <- one(tbl_gpu(nd) |> mutate(a = d < v, b = s < 5))
@@ -626,7 +629,7 @@ test_that("F88: an error inside the native rowwise attempt stays visible in the 
   skip_if_no_gpu()
   local_mocked_bindings(mutate_run = function(...) stop("native rowwise boom"))
   f88_expect_blamed(function(t) mutate(rowwise(t), z = x + y), NULL,
-                    "rowwise table: the native rowwise attempt failed: native rowwise boom", modes = FALSE)
+                    "rowwise table: the native rowwise attempt failed: native rowwise boom")
 })
 
 test_that("F88: a column-free call folded inside a formula is not blamed", {

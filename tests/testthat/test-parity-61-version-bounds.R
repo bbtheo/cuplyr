@@ -434,8 +434,11 @@ test_that("CUDF_HOME equal to the active env gets no CUDF_HOME note, and the adv
   res <- run_configure_with(env, cudf_home = env, stderr_only = TRUE)
 
   expect_rejected(res, "25\\.12")
-  expect_cudf_home_note(res, env, present = FALSE)
   expect_cudf_home_advice_leaves_env(res)
+  # nor on stdout
+  both <- run_configure_with(env, cudf_home = env)
+  expect_rejected(both, "25\\.12")
+  expect_cudf_home_note(both, env, present = FALSE)
 })
 
 test_that("the CUDF_HOME note says to leave an active env that holds a libcudf too", {

@@ -228,7 +228,7 @@ test_that("F82: a read that can run code goes to dplyr whole, with its own reaso
       expect_error(collect(f(tbl_gpu(f82o_xy))), class = "cuplyr_error_fallback")
     }
   })
-  got <- run_notices(function(d) filter(d, if_any(c(x, y), ~ .x > classed$thr)), f82o_xy)$cpu
+  got <- run_notices(function(d) filter(d, if_any(c(x, y), ~ .x > classed$thr)), f82o_xy, lazy = TRUE)$cpu
   expect_length(got, 1L)
   expect_match(got[[1L]]$reason, "side effects", fixed = TRUE)
   expect_no_match(got[[1L]]$reason, "no GPU expansion")

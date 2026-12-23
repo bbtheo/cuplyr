@@ -22,6 +22,7 @@ f21_expect_split <- function(res, oracle, mode) {
   expect_s3_class(res, "vctrs_list_of")
   ptype <- attr(res, "ptype")
   expect_true(is_tbl_gpu(ptype))
+  expect_identical(dim(ptype)[1], 0L)
   expect_identical(dplyr::collect(ptype), attr(oracle, "ptype"))
   expect_identical(length(res), length(oracle))
   for (i in seq_along(oracle)) {
@@ -56,8 +57,19 @@ test_that("group_split() by several keys and by a computed key", {
   skip_if_no_gpu()
   f21_check(f21_df, function(d) dplyr::group_split(d, h, g))
   f21_check(f21_df, function(d) dplyr::group_split(d, y = h * 2))
-  # (with a pending op in the lazy plan)
-  f21_check(f21_df, function(d) dplyr::group_split(dplyr::mutate(d, y = x * 2L), g))
+})
+
+test_that("group_split() of a lazy table runs its pending verbs first", {
+  skip_if_no_gpu()
+  pending <- function(d) dplyr::mutate(d, y = x * 2L)
+  f21_check(f21_df, function(d) dplyr::group_split(pending(d)))
+  f21_check(f21_df, function(d) dplyr::group_split(pending(d), g))
+  f21_check(f21_df, function(d) dplyr::group_split(pending(d), s, .keep = FALSE))
+  f21_check(f21_df, function(d) dplyr::group_split(pending(d), g, .drop = FALSE))
+  f21_check(f21_df, function(d) dplyr::group_split(dplyr::group_by(pending(d), h)))
+  f21_check(f21_df, function(d) {
+    dplyr::group_split(dplyr::group_by(pending(d), g, .drop = FALSE), .keep = FALSE)
+  })
 })
 
 test_that("group_split(.keep = FALSE) drops the grouping columns from chunks and ptype", {
@@ -124,10 +136,13 @@ test_that("group_split() chunks follow dplyr's class and attribute rules", {
 
 test_that("group_split() on a grouped table with ... warns like dplyr and ignores them", {
   skip_if_no_gpu()
-  gt <- dplyr::group_by(tbl_gpu(f21_df, lazy = FALSE), g)
-  expect_warning(res <- dplyr::group_split(gt, h), class = "rlang_warning",
-                 regexp = "ignores `...`")
-  f21_expect_split(res, dplyr::group_split(dplyr::group_by(f21_df, g)), mode = "eager")
+  for (lazy in c(FALSE, TRUE)) {
+    gt <- dplyr::group_by(tbl_gpu(f21_df, lazy = lazy), g)
+    expect_warning(res <- dplyr::group_split(gt, h), class = "rlang_warning",
+                   regexp = "ignores `...`")
+    f21_expect_split(res, dplyr::group_split(dplyr::group_by(f21_df, g)),
+                     mode = if (lazy) "lazy" else "eager")
+  }
 })
 
 test_that("group_split(keep = ) is defunct like dplyr", {

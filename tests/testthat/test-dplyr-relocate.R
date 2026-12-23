@@ -25,6 +25,8 @@ relocate_cases <- list(
     function(d) dplyr::relocate(d, x, .after = dplyr::starts_with("y")),
   "relocate() with a tidyselect helper in the selection slot matches dplyr" =
     function(d) dplyr::relocate(d, dplyr::starts_with("z")),
+  "relocate(new = old) moves to the front" =
+    function(d) dplyr::relocate(d, renamed = x),
   "relocate(new = old) renames while relocating" =
     function(d) dplyr::relocate(d, renamed = x, .after = y),
   "relocate() of a group column preserves group_vars() at the new position" =

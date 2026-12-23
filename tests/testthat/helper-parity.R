@@ -60,19 +60,18 @@ value_and_warnings <- function(expr) {
   list(value = value, warnings = messages)
 }
 
-# `pipeline` falls back to the CPU, with the notice, and gives dplyr's result,
-# eager and lazy.
+# `pipeline` falls back to the CPU, with the notice at the verb (on a lazy table
+# too), and gives dplyr's result, eager and lazy.
 expect_dplyr_on_cpu <- function(df, pipeline) {
   withr::local_options(cuplyr.fallback = "warn")
-  want <- oracle_normalize(suppressWarnings(pipeline(df)))
-  for (lazy in c(FALSE, TRUE)) {
-    # (a warning of dplyr's own is not under test)
-    suppressWarnings(expect_warning(
-      got <- collect(pipeline(tbl_gpu(df, lazy = lazy))),
-      "fell back to CPU evaluation"
-    ))
-    expect_equal(oracle_normalize(got), want, info = sprintf("lazy = %s: %s", lazy, pipeline_text(pipeline)))
-  }
+  notice <- "fell back to CPU evaluation"
+  info <- pipeline_text(pipeline)
+  # (suppressWarnings(): a warning of dplyr's own is not under test)
+  suppressWarnings({
+    expect_warning(expect_same_as_dplyr(df, pipeline, info = info), notice)
+    expect_same_as_dplyr_lazy(df, pipeline, info = info)
+    expect_warning(pipeline(tbl_gpu(df, lazy = TRUE)), notice)
+  })
 }
 
 # `pipeline` raises dplyr's error, eager and lazy: the same classes, and a root

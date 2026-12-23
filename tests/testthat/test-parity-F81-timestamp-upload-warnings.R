@@ -401,7 +401,7 @@ test_that("bind_cols() warns under the result's column names", {
       cap <- suppressMessages(f81_cap(collect(bind())))
       new_name <- names(cap$value)[2L]
       expect_false(new_name %in% c("a", "value"))
-      f81_one(cap, f81_inf, stats::setNames(1, new_name))
+      expect_no_match(f81_one(cap, f81_inf, stats::setNames(1, new_name)), "`value`", fixed = TRUE)
     }
   }
 })

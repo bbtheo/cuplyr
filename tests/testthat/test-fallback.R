@@ -195,7 +195,7 @@ test_that("GPU-native verbs never trigger a fallback notification", {
   gt <- tbl_gpu(fallback_df)
   grouped <- dplyr::group_by(gt, g)
 
-  expect_no_error(
+  expect_no_warning(
     gt |>
       dplyr::filter(x > 10) |>
       dplyr::mutate(y = x * 2) |>

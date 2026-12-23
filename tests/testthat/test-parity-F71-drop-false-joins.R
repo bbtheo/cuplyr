@@ -405,10 +405,10 @@ test_that("factor-only keys without NA: summarise() after an emptying semi_join(
   }, f71_big)
   f71_check_native(function(d) {
     f71_grouped(d, f) |> anti_join(f71_as(d, yf), by = "f") |> count()
-  }, f71_big, lazies = FALSE)
+  }, f71_big)
 })
 
-test_that("eager: a filtering join or slice that empties no group keeps summarise() on the GPU", {
+test_that("a filtering join or slice that empties no group keeps summarise() on the GPU", {
   skip_if_no_gpu()
   yall <- data.frame(g = c("a", "b", "c", "d"))
   for (p in list(
@@ -418,7 +418,7 @@ test_that("eager: a filtering join or slice that empties no group keeps summaris
     function(d) f71_grouped(d, g) |> slice_head(n = 1) |> count(),
     function(d) f71_grouped(d, g, f) |> slice_max(x, n = 1) |> tally()
   )) {
-    f71_check_native(p, f71_big, lazies = FALSE)
+    f71_check_native(p, f71_big)
   }
 })
 
