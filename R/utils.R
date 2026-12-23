@@ -20,37 +20,13 @@ gpu_type_from_r <- function(x) {
   "UNKNOWN"
 }
 
-#' Physical GPU storage type for a logical schema type
-#'
-#' cuplyr keeps factor columns as plain INT32
-#' codes physically on the GPU rather than adopting cudf's real
-#' `DICTIONARY32` column type (a dictionary-encoded keys+indices structure).
-#' `"DICTIONARY32"` is therefore a LOGICAL type only, in `gpu_type_from_r()`
-#' and every schema's `$types` -- confirmed by `df_to_gpu()`: a factor's
-#' `TYPEOF()` is `INTSXP`, so it uploads through the exact same
-#' `integer_to_gpu()` path as a real integer column (`src/transfer_io.cpp`).
-#'
-#' Call sites split into two camps:
-#' \itemize{
-#'   \item \strong{Physical-column sites} (talk to the actual `cudf::column`,
-#'     which is INT32 for a factor): C++ casting primitives
-#'     (`gpu_cast_column()`, `gpu_make_null_column()`), transfer-layer
-#'     assertions. These must route the type string through this helper
-#'     first, or hand the C++ side a `"DICTIONARY32"` it has no case for.
-#'   \item \strong{Logical-semantics sites} (care whether a column IS a
-#'     factor, not what bytes back it): the mutate arithmetic guard
-#'     (`R/ast.R::infer_mutate_output_type()`), join key type-compatibility
-#'     checks (`resolve_join_key_types()`, `R/join.R`), memory accounting
-#'     (`R/gpu-memory.R`). These must keep seeing `"DICTIONARY32"` verbatim
-#'     -- routing them through this helper would make a factor column
-#'     silently indistinguishable from a real integer column (e.g. letting
-#'     arithmetic on a factor slip through, or joining a factor key against
-#'     a plain integer key as if they were the same domain).
-#' }
-#'
-#' @param type A GPU type string (e.g. from `schema$types`), or a vector of them
-#' @return `"INT32"` for `"DICTIONARY32"`, `type` unchanged otherwise
-#' @keywords internal
+# Physical GPU storage type for a logical schema type. A factor is stored as plain
+# INT32 codes, not as cudf's dictionary column, so "DICTIONARY32" is a logical type
+# only. What talks to the actual cudf::column (gpu_cast_column(),
+# gpu_make_null_column(), the transfer assertions) must map its type through here:
+# the C++ side has no case for "DICTIONARY32". What cares whether a column IS a
+# factor (mutate()'s arithmetic guard, the join key type checks, memory accounting)
+# must keep the logical type, or a factor passes for a real integer column.
 gpu_physical_type <- function(type) {
   if (is.character(type) && length(type) > 0L && !anyNA(type)) {
     # (ifelse() on a character vector, without its general machinery)
@@ -62,7 +38,6 @@ gpu_physical_type <- function(type) {
 
 # Does the session order strings as the GPU does (bytes)? Only the C and
 # POSIX collations; R sorts "a" before "B" under en_US.UTF-8 and C.UTF-8.
-# @keywords internal
 session_collation_is_c <- function() {
   Sys.getlocale("LC_COLLATE") %in% c("C", "POSIX")
 }
@@ -124,19 +99,17 @@ gpu_wrap_state$depth <- 0L
 # cuplyr's namespace.
 gpu_frame_kind <- function(p, ns, frames = sys.frames(), env = environment(sys.function(p))) {
   repeat {
-    # (cuplyr code, a base closure, a closure of the global environment: no
-    # running call's frame is that environment, so the search below could only
-    # end in 0; or no environment)
+    # (cuplyr code, a base closure and a closure of the global environment, which
+    # is no running call's frame, are decided by the environment alone)
     kind <- gpu_env_kind(env, ns)
     if (kind >= 0L) {
       return(kind)
     }
     # A closure made inside a function (`lapply(x, function(t) ...)`) is the
     # code of the function that made it, if that call is still running. Under
-    # load_all() a test's environment also descends from the namespace, so
-    # the namespace is only reached through running frames. (`frames` is a
-    # promise: the stack is read only when a frame needs the search, once per
-    # gpu_entry_frame() walk. The search is C++, gpu_frame_find().)
+    # load_all() a test's environment also descends from the namespace, so the
+    # namespace is only reached through running frames. (`frames` is a promise:
+    # the stack is read only when a frame needs the search.)
     q <- gpu_frame_find(env, frames, p)
     if (q == 0L) {
       return(0L)
@@ -200,10 +173,9 @@ gpu_rewordable <- function(e) {
   inherits(e, "C++Error") || identical(class(e), c("simpleError", "error", "condition"))
 }
 
-# Only memory errors get the OOM advice and the retry; anything else (a
-# cudf logic_error, a type mismatch) would be misdiagnosed by it. The message
-# test only applies to errors this wrapper owns: an R condition that merely
-# mentions "out of memory" is not retried.
+# Only memory errors get the OOM advice and the retry. The message test applies
+# only to errors this wrapper owns: an R condition that merely mentions "out of
+# memory" is not retried.
 is_gpu_oom_error <- function(e) {
   inherits(e, c("std::bad_alloc", "rmm::bad_alloc", "rmm::out_of_memory")) ||
     (gpu_rewordable(e) &&
@@ -211,15 +183,12 @@ is_gpu_oom_error <- function(e) {
 }
 
 # The CUDA errors after which the context stays broken for the rest of the
-# process: the ones the CUDA runtime header (driver_types.h, CUDA 13.4) says "leave
-# the process in an inconsistent state" so that it "must be terminated and
-# relaunched" (plus cudaErrorECCUncorrectable, which libcudf treats as fatal).
-# Every later call fails the same way, so retrying or freeing memory can't help.
-# libcudf raises the first as `cudf::fatal_cuda_error` ("Fatal CUDA error ...");
-# RMM's allocations then fail as `rmm::bad_alloc` with the CUDA error's name in the
-# text. cuplyr's own checks (check_cuda() in the binding) word an error with
-# cudaGetErrorString() only, the description, so both are matched: the name and
-# the description, as CUDA 13.4 words them.
+# process, so that neither a retry nor freeing memory helps: the ones driver_types.h
+# (CUDA 13.4) says "must be terminated and relaunched", plus
+# cudaErrorECCUncorrectable, which libcudf treats as fatal. libcudf raises the first
+# failure as `cudf::fatal_cuda_error`; RMM's allocations then fail as
+# `rmm::bad_alloc` with the error's name in the text; the binding's own check_cuda()
+# gives cudaGetErrorString() only. So both name and description are matched.
 gpu_fatal_cuda_errors <- c(
   cudaErrorIllegalAddress = "an illegal memory access was encountered",
   cudaErrorLaunchFailure = "unspecified launch failure",
@@ -352,9 +321,9 @@ wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   ))
 }
 
-# Internal: integer-backed Date/POSIXct (seq.Date(), structure(1L, class =
-# "Date")) -> double storage with class and tzone kept; anything else as is.
-# The upload dispatches on TYPEOF, so this keeps them timestamps on the GPU.
+# An integer-backed Date/POSIXct (seq.Date(), structure(1L, class = "Date")) with
+# double storage, class and tzone kept; anything else as is. The upload dispatches
+# on TYPEOF, so this keeps such a column a timestamp on the GPU.
 timestamp_as_double <- function(x) {
   if (is.integer(x) && (inherits(x, "Date") || inherits(x, "POSIXct"))) {
     storage.mode(x) <- "double"
@@ -363,12 +332,10 @@ timestamp_as_double <- function(x) {
 }
 
 # union()/setdiff()/intersect() of plain vectors without base's per-call class
-# probing (base 4.5+ runs `.set_ops_need_as_vector()`, two tryCatch(x[0L]), on
-# every call, and dplyr's generics add a dispatch on top): measurable on the
-# eager per-call path, where verbs call these dozens of times on short name
-# vectors. Same result as base for NULL or a plain atomic vector without
-# dim/class; anything else (a factor, a data frame) takes the original call.
-# @keywords internal
+# probing (base 4.5+ runs two tryCatch(x[0L]) on every call, and dplyr's generics
+# add a dispatch on top): verbs call these dozens of times on short name vectors.
+# Same result as base for NULL or a plain atomic vector without dim/class; anything
+# else (a factor, a data frame) takes the original call.
 is_plain_vector <- function(x) {
   is.null(x) || (is.atomic(x) && is.null(dim(x)) && !is.object(x))
 }
@@ -416,14 +383,12 @@ set_intersect <- function(x, y) {
   intersect(x, y)
 }
 
-# The quosure of an argument nobody gave (mutate()'s `.by`, `.before`, `.after`
-# default to NULL), so a call doesn't pay an enquo() per absent argument.
+# The quosure of an argument nobody gave (mutate()'s `.by`, `.before`, `.after`),
+# so a call doesn't pay an enquo() per absent argument.
 null_quo <- rlang::new_quosure(NULL, rlang::empty_env())
 
-# rlang::quo_is_null() without the `::` lookup and the S3 round trip: the
-# verbs' `.by`/`.before`/`.after` quosures are asked about on every call (F110).
-# A quosure's expression is its second element.
-# @keywords internal
+# rlang::quo_is_null() without the `::` lookup and the S3 round trip: asked on
+# every verb call. A quosure's expression is its second element.
 quo_is_null_fast <- function(quo) {
   inherits(quo, "quosure") && is.null(.subset2(quo, 2L))
 }

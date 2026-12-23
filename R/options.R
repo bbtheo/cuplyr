@@ -1,13 +1,13 @@
-# The options registry (F93): every cuplyr option is declared once here, read
-# through cuplyr_opt(), warned about the same way when its value is invalid, and
-# reported by cuplyr_options(). The registry is built once at namespace load.
+# The options registry: every cuplyr option is declared once here, read through
+# cuplyr_opt(), warned about the same way when its value is invalid, and reported
+# by cuplyr_options(). The registry is built once at namespace load.
 #
 # Resolution, per option: the R option wins, then the environment variable, then
 # the default. A *set* option decides even when invalid (it warns once and the
 # default is used; the environment variable is not consulted). What counts as
-# "unset" (the environment variable decides) and as "blank" (the option is set
-# but empty: the default, silently, the environment variable not consulted)
-# differs per option (`unset`, `blank`), as it always did.
+# "unset" (the environment variable decides) and as "blank" (set but empty: the
+# default, silently, the environment variable not consulted) differs per option
+# (`unset`, `blank`).
 
 # Allowed values that hot paths test inline (resolve_exec_mode(), the rolling
 # readers, check_schema_cache_on()); the registry below uses the same vectors.
@@ -20,8 +20,7 @@ cuplyr_topk_paths <- c("auto", "topk", "sort")
 # Returned by a `parse` function for a value that is not valid.
 cuplyr_invalid <- structure(list(), class = "cuplyr_invalid")
 
-# One warning per (option, source, value) per session, shared by every option
-# (the generalised state of F88's cuplyr_notice_mode()).
+# One warning per (option, source, value) per session, shared by every option.
 cuplyr_opt_state <- new.env(parent = emptyenv())
 
 opt_unset_null <- function(x) is.null(x)
@@ -52,8 +51,7 @@ opt_unset_na <- function(blank = FALSE, guard = TRUE) {
   }
 }
 
-# "Blank" options: set, but empty. They mean the default and do not consult the
-# environment variable (the option was set, so it decides).
+# "Blank" options: set, but empty (see the top of this file).
 # A blank (or all-space) string.
 opt_blank_chr <- function(x) {
   is.character(x) && length(x) == 1L && !is.na(x) && !nzchar(trimws(x))
@@ -70,16 +68,16 @@ opt_blank_na <- function(x) {
     (is.atomic(x) && (is.na(x[[1L]]) || (is.character(x) && !nzchar(trimws(x[[1L]])))))
 }
 
-# A blank (or all-space) first element (cuplyr.memory_resource, which reads the
-# first element of a vector, as it always did).
+# A blank (or all-space) first element (cuplyr.memory_resource reads the first
+# element of a vector).
 opt_blank_chr1 <- function(x) {
   is.character(x) && length(x) >= 1L && !is.na(x[[1L]]) && !nzchar(trimws(x[[1L]]))
 }
 
 # A character scalar that is one of `allowed` (after mapping `alias`, a named
-# vector old -> new); `fold` ignores case and surrounding blanks. `first`
-# reads the first element of a vector or list as character, as
-# cuplyr.memory_resource always did (c("pool", "async") is "pool").
+# vector old -> new); `fold` ignores case and surrounding blanks; `first` reads the
+# first element of a vector or list as character (cuplyr.memory_resource:
+# c("pool", "async") is "pool").
 opt_choice <- function(allowed, alias = NULL, fold = FALSE, first = FALSE) {
   force(allowed)
   force(alias)
@@ -117,8 +115,8 @@ opt_parse_pool <- function(x, env = FALSE) {
   if (length(x) == 0L || !(is.atomic(x) || is.list(x))) {
     return(cuplyr_invalid)
   }
-  # (a list reads as its first element, as before; a list holding a function
-  # or a symbol has no flag to read)
+  # (a list reads as its first element; one holding a function or a symbol has no
+  # flag to read)
   first <- x[[1L]]
   if (!is.atomic(first) || length(first) != 1L) {
     return(cuplyr_invalid)
@@ -153,7 +151,7 @@ opt_parse_flag <- function(x, env = FALSE) {
 
 # A whole number of rows, 0 or more, as one number or as the digits of an
 # environment variable (cuplyr.sorted_min_rows). A logical, a factor or a vector
-# is invalid, not read as its first element.
+# is invalid.
 opt_parse_rows <- function(x, env = FALSE) {
   num <- if ((is.numeric(x) || is.character(x)) && length(x) == 1L) {
     suppressWarnings(as.numeric(x))
@@ -176,12 +174,11 @@ opt_parse_check <- function(x, env = FALSE) {
   if (env) x %in% cuplyr_check_env_on else isTRUE(x)
 }
 
-# `blank`: NULL, or a test for a set-but-empty option (see above).
-# `computed`: TRUE when an NA `default` stands for a value cuplyr works out at
-# run time (the initial pool size), not for "no value" (no release threshold);
-# diagnostics() reports the two differently.
-# `default_result` is what a lookup of an unset or blank option returns, built
-# once so that path allocates nothing.
+# `blank`: NULL, or a test for a set-but-empty option. `computed`: TRUE when an NA
+# `default` stands for a value cuplyr works out at run time (the initial pool
+# size), not for "no value" (no release threshold); diagnostics() reports the two
+# differently. `default_result` is what a lookup of an unset or blank option
+# returns, built once so that path allocates nothing.
 opt_new <- function(name, default, env, parse, unset, description, expect,
                     internal = FALSE, message = NULL, blank = NULL,
                     default_label = NULL, computed = FALSE) {
@@ -314,9 +311,8 @@ opt_typed <- function(r) {
   }
 }
 
-# The value for a message: deparsed (its first line, as F88 showed it), except
-# a function or environment, shown by its class (its deparse spans lines or
-# says nothing).
+# The value for a message: the first line of its deparse, except a function or
+# environment, shown by its class (its deparse spans lines or says nothing).
 opt_shown <- function(raw) {
   if (is.function(raw) || is.environment(raw)) {
     paste0("<", class(raw)[1L], ">")
@@ -325,9 +321,8 @@ opt_shown <- function(raw) {
   }
 }
 
-# The dedupe key's value: the whole deparse, so values that differ past the
-# first line (or list values) each warn once. Functions and environments share
-# one key per class.
+# The dedupe key's value: the whole deparse, so values that differ past the first
+# line each warn once. Functions and environments share one key per class.
 opt_key <- function(raw) {
   if (is.function(raw) || is.environment(raw)) {
     paste0("<", class(raw)[1L], ">")
@@ -355,9 +350,9 @@ opt_forget_warned <- function(conds) {
   invisible()
 }
 
-# Re-raise the warnings `held` back. When one does not return (options(warn =
-# 2)) the invalid-option warnings from it on stay un-given: the next read of
-# each reports them.
+# Re-raise the warnings `held` back. When one does not return (options(warn = 2))
+# the invalid-option warnings from it on stay un-given: the next read of each
+# reports them.
 opt_reraise <- function(held) {
   raised <- 0L
   on.exit(opt_forget_warned(held[seq_along(held) > raised]))
@@ -430,7 +425,8 @@ cuplyr_opt <- function(name) {
   r$value
 }
 
-# As cuplyr_opt(), but the whole list (with the source).
+# As cuplyr_opt(), but the whole list (with the source). `message` is an optional
+# function(shown, r) building the warning text for the call site.
 cuplyr_opt_resolve <- function(name, message = NULL) {
   r <- cuplyr_opt_read(name)
   if (r$bad) {
@@ -462,12 +458,11 @@ cuplyr_opt_warn <- function(name, r, message = NULL) {
     }
     sprintf("%s, which is not %s. Using %s.", what, e$expect, e$default_label)
   }
-  # (recorded only once the text exists: a failing builder must not silence
-  # every later read. Recorded during the signal, so a handler that reads the
-  # option again does not warn again; and forgotten when the signal does not
-  # return: when warnings are errors (options(warn = 2)) or a tryCatch() exits,
-  # the error may be caught by code that never shows it (a verb trying an
-  # expression as a constant), so the next read must warn again.)
+  # (recorded only once the text exists: a failing builder must not silence every
+  # later read. Recorded during the signal, so a handler that reads the option again
+  # does not warn again; and forgotten when the signal does not return (options(warn
+  # = 2), a tryCatch()): code that never shows the error may have caught it, so the
+  # next read must warn again.)
   cuplyr_opt_state[[key]] <- TRUE
   done <- FALSE
   on.exit(if (!done) rm(list = key, envir = cuplyr_opt_state))
@@ -477,13 +472,12 @@ cuplyr_opt_warn <- function(name, r, message = NULL) {
   invisible()
 }
 
-# cuplyr_opt_resolve(), but a value that can't even be inspected (a function:
-# the readers fail on it) is reported as invalid, with the usual one warning.
-# Only the read is in the tryCatch: the warning is signalled outside it, so
-# when warnings are errors (options(warn = 2), a calling handler) that error
+# cuplyr_opt_resolve(), but a value that can't even be inspected (a function: the
+# readers fail on it) is reported as invalid, with the usual one warning. The
+# warning is signalled outside the tryCatch, so when warnings are errors that error
 # reaches the caller instead of being taken for an unreadable value. A read can
-# fail only on an R option (an environment variable is a string, which every
-# reader handles), so the failed value is the option's.
+# fail only on an R option (an environment variable is a string), so the failed
+# value is the option's.
 opt_resolve_safe <- function(name) {
   r <- tryCatch(cuplyr_opt_read(name), error = function(err) {
     e <- cuplyr_option_registry[[name]]

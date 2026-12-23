@@ -1,12 +1,9 @@
-# CSV on the GPU (#226)
+# CSV on the GPU
 #
-# read_csv_gpu() reads a CSV file with libcudf on the GPU. A lazy read is a
-# *scan*: the same `ast_source(schema, scan = )` node read_parquet_gpu() makes,
-# with `scan$format = "csv"`, so the optimizer's column pruning and the
-# explain() text reach it; lower_scan() hands a CSV scan to csv_lower_scan().
-# What a column's type is gets decided when read_csv_gpu() is called, as readr
-# does (csv_make_scan()); src/io_csv.cpp has the libcudf glue and the parsing
-# that follows readr's rules.
+# read_csv_gpu() reads a CSV file with libcudf on the GPU. A lazy read is a scan
+# like read_parquet_gpu()'s (R/io.R) with `scan$format = "csv"`, which lower_scan()
+# hands to csv_lower_scan(). Column types are decided when read_csv_gpu() is called,
+# as readr does; io_csv.cpp has the libcudf glue and the parsing by readr's rules.
 
 csv_state <- new.env(parent = emptyenv())
 
@@ -187,12 +184,10 @@ csv_blank_record <- function(rec) {
 }
 
 # Where the data of the file starts: the first record after the `skip` first ones
-# that is not blank, with the number of records before it (`skiprows`: what
-# libcudf is told), the fields of it, whether it ends in CR LF (`crlf`) and how the
-# file ends (`open_end`, see csv_check_tail()). NULL for a file with no such
-# record. Reads a window of the file at a time, from a record start: a record that
-# does not fit is looked for again with a larger one. A file libcudf can't read
-# safely is refused first (csv_check_tail()).
+# that is not blank, as its fields, the number of records before it (`skiprows`),
+# whether it ends in CR LF (`crlf`) and how the file ends (`open_end`, see
+# csv_check_tail()). NULL for a file with no such record. Reads a window of the file
+# at a time, from a record start, and a larger one for a record that does not fit.
 csv_head <- function(path, skip, delim, quote) {
   size <- file.size(path)
   con <- file(path, "rb")
@@ -246,13 +241,9 @@ csv_head <- function(path, skip, delim, quote) {
 
 # The end of the file, read before libcudf reads it. Returns `open_end`: 0 when the
 # last byte is a line end, 1 when it isn't, 2 when it is the delimiter (readr
-# reads such a file differently, see read_raw() in io_csv.cpp). libcudf reads one
-# byte before the field of a quote that opens a field and is the last byte of the
-# file (`2,"`), which faults the GPU for the rest of the session: such a file is an
-# error here. Only a file whose last byte is the quote, after a delimiter or a line
-# end, is looked at further: the quoted fields are found from where the data starts
-# (`start`), a window at a time, to see whether that quote opens one or closes one
-# (`"x,"`).
+# reads such a file differently, see read_raw() in io_csv.cpp). A file whose last
+# byte is a quote that opens a field (`2,"`) is an error: libcudf reads one byte
+# before that field, which faults the GPU for the rest of the session.
 csv_check_tail <- function(con, size, start, delim, quote, path) {
   if (is.na(size) || size <= start) {
     return(0L)
@@ -267,12 +258,11 @@ csv_check_tail <- function(con, size, start, delim, quote, path) {
   if (size - 1 > start && !(tail[[1L]] %in% c(delim, as.raw(10L)))) {
     return(open_end)
   }
-  # The scan is O(file) in R and csv_head() runs for every read of the file (and
-  # again at collect), so its answer is kept per file version.
+  # The scan is O(file) in R and csv_head() runs for every read of the file, so its
+  # answer is kept per file version. ctime moves on every write, rename and utime and
+  # user tools can't set it, so a same-size rewrite with its mtime put back misses the
+  # cache too (two writes within one clock tick read the same).
   info <- file.info(path, extra_cols = FALSE)
-  # ctime moves on every write, rename and utime, and user tools can't set it, so a
-  # same-size rewrite with its mtime put back still misses the cache; the clock's
-  # granularity is the limit (two writes inside one tick of it read the same).
   stamp <- list(size = size, mtime = as.numeric(info$mtime), ctime = as.numeric(info$ctime),
                 start = start, delim = delim, quote = quote)
   hit <- csv_state$tails[[path]]
@@ -516,8 +506,8 @@ csv_make_scan <- function(path, columns, declared, col_names, opts, guess_max) {
 
 # Read a CSV scan: the header again, compared with the scan's, one read, the
 # conditions raised. `schema` is the R-facing schema of the columns the read
-# returns. `scan$limit` (a preview) reads only that many rows.
-# @return the pointer to the GPU table
+# returns. `scan$limit` (a preview) reads only that many rows. Returns the pointer
+# to the GPU table.
 csv_lower_scan <- function(scan, schema) {
   path <- scan$paths
   opts <- scan$csv
@@ -578,9 +568,8 @@ csv_raise_read_issues <- function(ptr, cols, path) {
   invisible()
 }
 
-# Internal test hook: what the last CSV scan read asked of the reader (paths,
-# columns, rows_read), NULL before any read since the last `reset = TRUE`.
-# @keywords internal
+# Test hook: what the last CSV scan read asked of the reader (paths, columns,
+# rows_read), NULL before any read since the last `reset = TRUE`.
 csv_last_read <- function(reset = FALSE) {
   out <- csv_state$last
   if (isTRUE(reset)) {
@@ -819,9 +808,9 @@ read_csv_gpu <- function(path, columns = NULL, col_types = NULL, col_names = TRU
 
   wrap_gpu_call("read_csv", {
     scan <- csv_make_scan(path, columns, declared, col_names, opts, guess_max)
-    # No header and no rows: readr's table has no columns either (0 x 0). The table
-    # is the value of this expression, not a return(): a non-local return would
-    # close the step scope with nothing kept and release it.
+    # No header and no rows: readr's table has no columns either (0 x 0). It is the
+    # value of this expression, not a return(): a non-local return would close the
+    # step scope with nothing kept and release it.
     if (!isTRUE(col_names) && !is.character(col_names) && n_max == 0) {
       tbl_gpu(tibble::tibble(), lazy = identical(mode, "lazy"))
     } else {

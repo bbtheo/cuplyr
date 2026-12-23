@@ -1,34 +1,27 @@
-# The binding: cuplyr's C++ (inst/binding/src/) is not part of this package. It
-# is built separately as cuplyr.so and loaded here with dyn.load(); the wrappers
-# in R/native.R call it through the NativeSymbolInfo objects cached in
-# `.cuplyr_native` (`.Call(.cuplyr_native$`_cuplyr_x`, ...)`, the same cost as a
-# registered symbol).
+# The binding: cuplyr's C++ (inst/binding/src/) is built separately as cuplyr.so and
+# loaded here with dyn.load(); the wrappers in R/native.R call it through the
+# NativeSymbolInfo objects cached in `.cuplyr_native`, at a registered symbol's cost.
 #
-# Nothing is loaded when the package loads. .onLoad only gives every entry of
-# `.cuplyr_native` an active binding whose getter runs cuplyr_require_backend()
-# and returns the routine. The first wrapper call therefore loads the binding,
-# checks it, and replaces every entry by its plain NativeSymbolInfo (after
-# which a wrapper costs what it always did: `$` on an environment, no per-call
-# check). .onAttach (library(cuplyr)) and has_gpu() count as a GPU need too;
-# has_gpu() under CUPLYR_DISABLE_GPU does not.
+# Nothing is loaded when the package loads. .onLoad gives every entry of
+# `.cuplyr_native` an active binding whose getter runs cuplyr_require_backend() and
+# returns the routine: the first wrapper call loads the binding, checks it, and
+# replaces every entry by its plain NativeSymbolInfo, so later calls have no check.
+# library(cuplyr) and has_gpu() load it too (not under CUPLYR_DISABLE_GPU).
 #
 # Which file is loaded, the first of:
 #
 #   1. $CUPLYR_BINDING, when set: exactly that path. A missing file is an
 #      error naming the path, with no fallback to the next choice.
 #   2. binding/cuplyr.so in the package directory (cuplyr_package_binding_path()):
-#      a binding shipped with the install (conda, an install from a checkout), and, under
+#      shipped with the install (conda, an install from a checkout), or, under
 #      pkgload::load_all(), the development build in inst/binding/.
 #   3. a complete source build for this R minor and these binding sources
 #      (cuplyr_install(source = TRUE, prefix = ), R/runtime.R): an explicit
-#      choice for this R, so it comes before the download. A build of other
-#      sources (the package was upgraded) is not used.
+#      choice for this R, so it comes before the download.
 #   4. the managed runtime of this package's lock (what cuplyr_install() lays
-#      out, R/runtime.R): the libraries in the runtime's lib/ are loaded first
-#      (local = TRUE, in dependency order), then the installed binding. Only
-#      read: no write, no network, no prompt, and no hashing of files
-#      (cuplyr_runtime_audit() does that); the runtime's id is a hash of the
-#      lock's text made in memory, kept for the session (see cuplyr_runtime_id()).
+#      out): the libraries in the runtime's lib/ are loaded first (local = TRUE,
+#      in dependency order), then the installed binding. Only read: no write, no
+#      network, no prompt, and no hashing of files (cuplyr_runtime_audit() does that).
 #
 # Every way it can fail is an error of class cuplyr_binding_error and one of
 # cuplyr_error_backend_{not_installed, r_version, platform, no_driver,
@@ -121,9 +114,8 @@ cuplyr_binding_differences <- function(routines, manifest) {
   out
 }
 
-# The routine symbols the wrappers in R/native.R read from .cuplyr_native, found
-# in their code. Used only to give every one an entry that explains the missing
-# binding.
+# The routine symbols the wrappers in R/native.R read, found in their code: what
+# cuplyr_native_placeholders() uses when the manifest can't be read.
 cuplyr_native_wrapper_symbols <- function() {
   ns <- topenv(environment())
   syms <- unlist(lapply(as.list(ns, all.names = TRUE), function(f) {
@@ -279,10 +271,9 @@ cuplyr_resolve_managed <- function() {
       "RAPIDS with cuplyr_install(source = TRUE, prefix = ...)."
     )))
   }
-  # Only now the runtime id matters: it names the cache directories. This R
-  # makes it only with the digest package; whether a binding exists for this R
-  # is told without it (above), so this message is only for a runtime
-  # cuplyr_install() can install.
+  # Only now the runtime id matters: it names the cache directories, and this R makes
+  # it only with the digest package. Whether a binding exists for this R is told
+  # without it (above).
   if (isTRUE(lock$id_unavailable)) {
     return(cuplyr_resolve_none("cuplyr_error_backend_not_installed", paste0(
       "cuplyr's GPU runtime is not installed, and this R (", getRversion(), ") can't find where ",
@@ -710,9 +701,8 @@ cuplyr_backend_load <- function() {
     packageStartupMessage("cuplyr: this session already has a binding loaded from ", loaded_path,
                           " and keeps using it instead of ", res$path, " (restart R to switch)")
   }
-  # The routines the library registered (NativeSymbolInfo objects, the cheapest
-  # thing `.Call()` takes) are what the wrappers read from here on. The active
-  # bindings .onLoad made are removed first.
+  # What the wrappers read from here on: the cheapest thing `.Call()` takes. The
+  # active bindings .onLoad made are removed first.
   for (name in names(routines)) {
     if (exists(name, envir = .cuplyr_native, inherits = FALSE)) {
       rm(list = name, envir = .cuplyr_native)
@@ -723,19 +713,11 @@ cuplyr_backend_load <- function() {
   .cuplyr_binding$source <- source
   .cuplyr_binding$error <- NULL
   .cuplyr_binding$failure <- NULL
-  # `loaded` is the last thing set: an interrupt or an error in the set-up leaves
-  # it FALSE (the symbols above are already plain, so the set-up's own native
-  # calls don't come back here). The set-up is then done again only by an
-  # explicit cuplyr_require_backend(): library(cuplyr) (.onAttach), the reports
-  # (check_deps(), verify_installation(), diagnostics(), through
-  # cuplyr_backend_state()) and the tests' skip_if_no_binding(). Every wrapper,
-  # has_gpu() included, reads the plain symbols and never comes back here. Memory stays
-  # safe meanwhile: without the set-up, libcudf allocates from RMM's default
-  # resource (plain cudaMalloc, never freed itself), and a buffer is freed
-  # through the resource it came from, so a later set-up that makes the pool
-  # current leaves those buffers valid (inst/binding/src/memory_resource.cpp).
-  # .onUnload releases the staging buffers on whether the routines are plain,
-  # not on `loaded`, for wrappers called in between.
+  # `loaded` is set last: an interrupt or an error in the set-up leaves it FALSE with
+  # the symbols above already plain, so only an explicit cuplyr_require_backend()
+  # (.onAttach, the reports) does the set-up again, never a wrapper. Memory stays safe
+  # meanwhile: without the set-up libcudf allocates from RMM's default resource, and a
+  # buffer is freed through the resource it came from.
   cuplyr_backend_setup()
   .cuplyr_binding$loaded <- TRUE
   invisible(TRUE)
@@ -752,11 +734,10 @@ cuplyr_require_backend <- function() {
   cuplyr_backend_load()
 }
 
-# What .onLoad used to do once the library was there: ask the device, record
-# whether a GPU is usable (state, not an option the user sets: the option is
-# informational), and install the memory resource before anything allocates.
-# Neither under CUPLYR_DISABLE_GPU. Runs inside the first native call, after the
-# routines are in place.
+# Ask the device whether a GPU is usable (the option is informational: state, not a
+# setting) and install the memory resource before anything allocates; neither under
+# CUPLYR_DISABLE_GPU. Runs inside the first native call, after the routines are in
+# place.
 cuplyr_backend_setup <- function() {
   gpu_ok <- !gpu_disabled() && tryCatch(gpu_is_available(), error = function(e) FALSE)
   options(cuplyr.gpu_available = gpu_ok)
@@ -767,8 +748,8 @@ cuplyr_backend_setup <- function() {
                                   conditionMessage(e), call. = FALSE)
     )
   }
-  # The sorted fast paths' row thresholds (#317, internal): once per session,
-  # nothing called when the switch is unset. The suite's zero shard sets 0.
+  # The sorted fast paths' row thresholds, for tests: once per session, nothing
+  # called when the option is unset.
   rows <- cuplyr_opt("sorted_min_rows")
   if (!is.na(rows)) {
     gpu_sorted_min_rows(as.integer(rows))

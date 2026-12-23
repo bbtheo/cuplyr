@@ -1,10 +1,9 @@
-# The managed runtime (#179): cuplyr_install() downloads the RAPIDS and CUDA
-# libraries (PyPI wheels) and a prebuilt binding, both pinned by the lockfiles
-# in inst/runtime/, checks them against the pinned size and sha256, lays them
-# out under a cache directory, relinks them with patchelf and test-loads them
-# in a child R process. Nothing here runs at load time, and nothing but
-# cuplyr_install() downloads. Loading what it installs is cuplyr_require_backend()
-# (R/binding.R).
+# The managed runtime: cuplyr_install() downloads the RAPIDS and CUDA libraries
+# (PyPI wheels) and a prebuilt binding, both pinned by the lockfiles in
+# inst/runtime/, checks them against the pinned size and sha256, lays them out under
+# a cache directory, relinks them with patchelf and test-loads them in a child R
+# process. Nothing here runs at load time, and nothing but cuplyr_install()
+# downloads. R/binding.R loads what it installs.
 #
 # Layout under the cache root (CUPLYR_CACHE_DIR, else the user cache):
 #
@@ -12,19 +11,16 @@
 #   bindings-v1/<platform>/r-<minor>/<binding id>/<runtime id>/{lib/, THIRD-PARTY-LICENSES.txt, inventory.tsv, COMPLETE}
 #   source-builds-v1/<platform>/r-<minor>/<source hash>/{lib/, build.dcf, build.log, COMPLETE}
 #
-# The last is what cuplyr_install(source = TRUE, prefix = ) builds from the
-# package's binding sources against a RAPIDS prefix (#183). It is its own tree,
-# so the walk over bindings-v1 never takes it for a managed binding.
+# The last is what cuplyr_install(source = TRUE, prefix = ) builds; it is its own
+# tree so that the walk over bindings-v1 never takes it for a managed binding.
 #
 # A directory counts as installed only when COMPLETE exists; COMPLETE is written
 # last, and the directory is renamed into place only after that, so a killed
 # install leaves nothing a later call mistakes for an install.
 #
-# Seams the acceptance tests replace: cuplyr_runtime_lock_dir(), cuplyr_platform(),
-# cuplyr_download_file(), cuplyr_child_load() and, for the source build,
-# cuplyr_binding_source_dir(). #180's loader (R/binding.R)
-# adds cuplyr_package_binding_path(), cuplyr_dyn_load(),
-# cuplyr_nvidia_driver_version() and, here, cuplyr_glibc_probe().
+# Seams the tests replace: cuplyr_runtime_lock_dir(), cuplyr_platform(),
+# cuplyr_download_file(), cuplyr_child_load(), cuplyr_binding_source_dir() and
+# cuplyr_glibc_probe().
 
 # NEEDED entries a runtime library may have without bundling them.
 cuplyr_system_allowlist <- c(
@@ -78,10 +74,9 @@ cuplyr_glibc_probe <- function() {
   out
 }
 
-# The glibc version, "2.35", or NA_character_. Asked from the system once per
-# session (a subprocess), since the load path asks every time something needs the
-# GPU while nothing is installed. Only an answer is kept: a probe that failed
-# (NA) is asked again.
+# The glibc version, "2.35", or NA_character_. Asked from the system (a subprocess)
+# once per session, since the load path asks on every GPU need while nothing is
+# installed. A probe that failed (NA) is asked again.
 cuplyr_glibc_version <- function() {
   if (!is.null(.cuplyr_memo$glibc)) {
     return(.cuplyr_memo$glibc)
@@ -204,10 +199,9 @@ cuplyr_cache_dir <- function(resolve = TRUE) {
   if (resolve) normalizePath(dir, mustWork = FALSE) else dir
 }
 
-# The names of cuplyr's scratch directories in the cache root: a staging
-# directory of an install, a trash directory that something is moved to before
-# it is deleted, and a lock being made. Reserved: only names of exactly this
-# form are ever removed as leftovers, never another file of the user's.
+# The names of cuplyr's scratch directories in the cache root (kind "staging", "trash"
+# or "lock"). Reserved: only names of exactly this form are ever removed as leftovers,
+# never another file of the user's.
 cuplyr_scratch_name <- function(kind) {
   basename(tempfile(paste0(".cuplyr-", kind, "-")))
 }
@@ -257,9 +251,8 @@ cuplyr_has_digest <- function() {
   requireNamespace("digest", quietly = TRUE)
 }
 
-# sha256 of a string with neither a prompt nor a file written, or NA_character_
-# when this R can't (before 4.5, without digest). Unlike cuplyr_sha256_text(),
-# which the installer uses and which asks for digest to be installed.
+# sha256 of a string with neither a prompt nor a file written, for the load path;
+# NA_character_ when this R can't (before 4.5, without digest).
 cuplyr_sha256_text_quiet <- function(text) {
   fn <- cuplyr_tools_sha256()
   if (!is.null(fn)) {
@@ -324,9 +317,8 @@ cuplyr_platform_id <- function(p = cuplyr_platform()) {
 # the build rows), so moving a URL keeps the id and changing a library makes a
 # new one.
 #
-# `quiet` is the load path's: the hash is made in memory without asking for a
-# package (cuplyr_sha256_text_quiet()) and kept for the session, and NA_character_
-# comes back when this R can't make it.
+# `quiet` is the load path's: made in memory without asking for a package, kept for
+# the session, and NA_character_ when this R can't make it.
 cuplyr_runtime_id <- function(rows, quiet = FALSE) {
   cols <- c("package", "version", "filename", "size", "sha256", "members")
   lines <- do.call(paste, c(unname(as.list(rows[cols])), sep = "\t"))
@@ -349,11 +341,9 @@ cuplyr_runtime_id <- function(rows, quiet = FALSE) {
   id
 }
 
-# What the package pins: runtime.dcf, the wheel lock of this platform and the
-# binding rows. `rows` is NULL when there is no lock for the platform.
-# `quiet` is for what runs when the GPU is needed (R/binding.R): the runtime id
-# is made without a prompt or a file, and when this R can't make it the lock says
-# so (`id_unavailable`, runtime_id NA) instead of asking for a package.
+# What the package pins: runtime.dcf, the wheel lock of this platform (`rows`, NULL
+# when there is none) and the binding rows. `quiet` is the load path's (see
+# cuplyr_runtime_id()): when this R can't make the runtime id, `id_unavailable` says so.
 cuplyr_runtime_lock <- function(dir = cuplyr_runtime_lock_dir(), platform = cuplyr_platform_id(),
                                 quiet = FALSE) {
   dcf_path <- file.path(dir, "runtime.dcf")
@@ -386,20 +376,17 @@ cuplyr_runtime_lock <- function(dir = cuplyr_runtime_lock_dir(), platform = cupl
        runtime_id = runtime_id, id_unavailable = id_unavailable)
 }
 
-# Which of the binding rows `b` are for this lock's runtime: the rows whose
-# `runtime_id` is the lock's, or all of them when this R can't make the id
-# (`id_unavailable`; see cuplyr_binding_row()).
+# Which of the binding rows `b` are for this lock's runtime; see cuplyr_binding_row()
+# for `id_unavailable`.
 cuplyr_rows_same_runtime <- function(b, lock) {
   if (isTRUE(lock$id_unavailable)) rep(TRUE, nrow(b)) else b$runtime_id %in% lock$runtime_id
 }
 
-# The binding row for this platform, R minor, binding source and runtime, as a
-# list, or NULL. A row records the runtime id of the lock its binding was built
-# against (`runtime_id`), and only a row of this lock's id is a match. One
-# exception: when this R can't make the lock's id (`id_unavailable`) a row of any
-# runtime matches, only so that cuplyr_backend_info() can tell "install digest"
-# from "no binding for this R"; nothing is installed or loaded from such a row
-# (the cache paths need the id).
+# The binding row for this platform, R minor, binding source and runtime, as a list,
+# or NULL. When this R can't make the lock's runtime id (`id_unavailable`) a row of
+# any runtime matches, only so that cuplyr_backend_info() can tell "install digest"
+# from "no binding for this R": nothing is installed or loaded from such a row (the
+# cache paths need the id).
 cuplyr_binding_row <- function(lock, minor = cuplyr_r_minor(), source = cuplyr_source_hash()) {
   b <- lock$binding_rows
   if (is.null(b) || nrow(b) == 0L || is.na(source)) {
@@ -421,9 +408,8 @@ cuplyr_binding_dir <- function(root, lock, row, minor = cuplyr_r_minor()) {
 
 # --- the ELF reader --------------------------------------------------------------
 
-# `path` opened for binary reading. R's file() warns and then fails with "cannot
-# open the connection"; the warning (which names the file and the cause) is
-# muffled and becomes the error, so a caller that handles the error prints nothing.
+# `path` opened for binary reading. R's warning, which names the file and the cause,
+# becomes the error, so a caller that handles the error prints nothing.
 cuplyr_open_binary <- function(path) {
   why <- NULL
   con <- withCallingHandlers(
@@ -657,11 +643,9 @@ cuplyr_unpack <- function(zip, row, dest, prefix, license_dir = NULL, scratch = 
   out
 }
 
-# The Unix file mode of each entry of a zip, named by entry name, read from the
-# central directory (the high 16 bits of the external attributes when the entry
-# was made on Unix; NA for an entry made elsewhere). utils::unzip() does not
-# make symlinks: it writes an entry that is one as a regular file holding the
-# link's target, so a symlink can only be seen here, before extraction.
+# The Unix file mode of each entry of a zip, named by entry name, from the central
+# directory (NA for an entry not made on Unix). utils::unzip() writes a symlink entry
+# as a regular file holding the target, so a symlink can only be seen here.
 cuplyr_zip_modes <- function(zip) {
   fail <- function(why) {
     cuplyr_install_abort(paste0("could not read the entries of ", basename(zip), ": ", why))
@@ -706,10 +690,9 @@ cuplyr_zip_modes <- function(zip) {
   stats::setNames(modes, names)
 }
 
-# Check the licence file of a binding zip and put it at `to`: the zip must hold
-# THIRD-PARTY-LICENSES.txt as a regular, non-empty file (the notices of what the
-# binding is built from travel with it), and it must be what the row pins when the
-# row lists it. Returns the file's sha256.
+# Check the licence file of a binding zip and put it at `to`: a regular, non-empty
+# THIRD-PARTY-LICENSES.txt (the notices of what the binding is built from travel with
+# it) that is what the row pins when the row lists it. Returns the file's sha256.
 cuplyr_unpack_licence <- function(zip, row, to) {
   name <- cuplyr_licence_name
   refuse <- function(why) {
@@ -842,11 +825,10 @@ cuplyr_check_load <- function(res, what, state, lock) {
 
 # --- inventory and moving into place -----------------------------------------------
 
-# inventory.tsv: every file under `dir` with its size, its sha256 as installed,
-# the sha256 the lock gives for it (patchelf changes a library, so the two
-# differ) and, for a symlink, its target. A link's sha256 is its target's when
-# that is listed too (a SONAME link) and empty otherwise (the binding's links
-# to the runtime): the runtime's libraries are not hashed a second time.
+# inventory.tsv: every file under `dir` with its size, its sha256 as installed, the
+# lock's sha256 (patchelf changes a library, so the two differ) and, for a symlink,
+# its target. A link's sha256 is its target's when that is listed too and empty
+# otherwise: the runtime's libraries are not hashed again for the binding's links.
 cuplyr_write_inventory <- function(dir, lock_hashes, link_override = NULL) {
   files <- list.files(dir, recursive = TRUE, all.files = TRUE, no.. = TRUE)
   files <- sort(setdiff(files, c("inventory.tsv", "COMPLETE")), method = "radix")
@@ -959,11 +941,10 @@ cuplyr_cannot_write <- function(path, what, why) {
   ))
 }
 
-# Make `lock` with an owner file naming this process and `token`, or return
-# FALSE when there is one already. The lock is built complete under a reserved
-# scratch name and renamed into place: rename(2) won't replace a directory that
-# isn't empty, so of several callers one wins, and no one ever sees a lock
-# without its owner. A cache that can't be written is an error.
+# Make `lock` with an owner file naming this process and `token`, or return FALSE when
+# there is one already. It is built complete under a scratch name and renamed into
+# place: rename(2) won't replace a directory that isn't empty, so one of several
+# callers wins and no one ever sees a lock without its owner.
 cuplyr_lock_claim <- function(root, lock, token) {
   tmp <- file.path(root, cuplyr_scratch_name("lock"))
   on.exit(unlink(tmp, recursive = TRUE), add = TRUE) # gone after a rename: a no-op then
@@ -992,10 +973,9 @@ cuplyr_lock_release <- function(root, token) {
   invisible()
 }
 
-# Move away the lock `owner` left, whose process is gone. TRUE when the lock
-# was moved (by this call); FALSE when the dead owner's lock is no longer at the
-# path (another waiter moved it, and any new holder is waited for); an error
-# when it is still there and this process can't move it.
+# Move away the lock `owner` left, whose process is gone. TRUE when this call moved it,
+# FALSE when it is no longer there (another waiter moved it), an error when it is
+# still there and this process can't move it.
 cuplyr_lock_break <- function(root, lock, owner) {
   gone <- file.path(root, cuplyr_scratch_name("trash"))
   moved <- cuplyr_with_why(file.rename(lock, gone))
@@ -1021,13 +1001,11 @@ cuplyr_lock_break <- function(root, lock, owner) {
   ))
 }
 
-# Take `<root>/install.lock` for the claim `token`; cuplyr_lock_release(root,
-# token) gives it back, and is safe to register before this is called. A lock
-# of this host whose process is gone is stale and broken; any other (a live
-# process, another host, no readable owner) is waited for, up to
-# cuplyr_opt("install_lock_timeout") seconds. A cache that can't be
-# written is an error at once, not a lock to wait for. (Swapping this for
-# filelock::lock() later changes only these functions.)
+# Take `<root>/install.lock` for the claim `token`; cuplyr_lock_release(root, token)
+# gives it back, and is safe to register before this is called. A lock of this host
+# whose process is gone is broken; any other (a live process, another host, no
+# readable owner) is waited for, up to cuplyr_opt("install_lock_timeout") seconds.
+# A cache that can't be written is an error at once.
 cuplyr_lock_acquire <- function(root, token, quiet = FALSE) {
   if (!dir.exists(root)) {
     made <- cuplyr_with_why(dir.create(root, recursive = TRUE))
@@ -1040,9 +1018,8 @@ cuplyr_lock_acquire <- function(root, token, quiet = FALSE) {
   timeout <- cuplyr_opt("install_lock_timeout")
   start <- Sys.time()
   told <- FALSE
-  # Every pass either takes the lock, breaks a stale one (progress: that lock is
-  # gone), stops with an error, or sleeps and checks the timeout. Nothing else
-  # goes round, so the loop can't spin.
+  # Every pass takes the lock, breaks a stale one, stops with an error, or sleeps and
+  # checks the timeout, so the loop can't spin.
   repeat {
     if (!file.exists(lock) && cuplyr_lock_claim(root, lock, token)) {
       break
@@ -1069,11 +1046,10 @@ cuplyr_lock_acquire <- function(root, token, quiet = FALSE) {
   invisible()
 }
 
-# Remove cuplyr's own leftovers in the cache root, the scratch directories of
-# installs that were killed. Only their reserved names; the caller holds the
-# install lock. A claim on the lock is made without holding it and lives for a
-# moment, so a young one may be another process's in flight: it is left alone.
-# Returns the paths it removed; one it couldn't delete is warned about instead.
+# Remove the scratch directories killed installs left in the cache root; the caller
+# holds the install lock. A claim on the lock is made without holding it, so a young
+# one may be another process's in flight and is left alone. Returns the paths it
+# removed; one it couldn't delete is warned about instead.
 cuplyr_remove_leftovers <- function(root) {
   left <- list.files(root, pattern = cuplyr_scratch_pattern, all.files = TRUE, full.names = TRUE)
   age <- as.numeric(difftime(Sys.time(), file.mtime(left), units = "secs"))
@@ -1420,9 +1396,7 @@ cuplyr_install <- function(mirror = Sys.getenv("CUPLYR_BACKEND_MIRROR"), reinsta
   mirror <- sub("/+$", "", trimws(mirror))
 
   # Every failure is a cuplyr_install_error, the original kept as its parent. An
-  # interrupt is not an error and passes through: the cleanup in
-  # cuplyr_install_run() runs while it unwinds, and a user's Ctrl-C must still
-  # get past try() and tryCatch(error =).
+  # interrupt passes through: the cleanup in cuplyr_install_run() runs while it unwinds.
   tryCatch(
     {
       if (!source && !is.null(prefix)) {
@@ -1543,20 +1517,17 @@ cuplyr_configure_cuda_dirs <- function() {
   c("/usr/local/cuda", "/opt/cuda", "/opt/conda/targets/x86_64-linux", "/usr/lib/cuda")
 }
 
-# The CUDA toolkit the build's configure will use for `prefix`, as list(nvcc,
-# problem, fix): the chosen toolkit's compiler, or (nvcc NULL) why configure
-# finds no complete one and the way out. Mirrors configure's "Detect CUDA" (it
-# runs with CONDA_PREFIX = the prefix): a CUDA_HOME set by the user wins while
-# it is a directory; otherwise the prefix's own toolkit when it has both an
-# executable bin/nvcc and cuda.h (in the conda `targets` directory or include;
-# the CUDA libcudf was built with), else CUDA_HOME's default /usr/local/cuda
-# when that is a directory, else the first system directory with
-# include/cuda.h. A prefix with only one of the two falls through to the system
-# toolkit, as in configure. The chosen toolkit needs include/cuda.h and an
-# executable bin/nvcc. With `prefix = NULL` (check_deps(source = TRUE) with a
-# CUDA_HOME and no prefix yet) there is no prefix toolkit: configure's choice is
-# CUDA_HOME, else the system directories, and the messages name no prefix. Only
-# reads; check_deps(source = TRUE) reports it too.
+# The CUDA toolkit the build's configure will use for `prefix`, as list(nvcc, problem,
+# fix): its compiler, or (nvcc NULL) why configure finds no complete one and the way
+# out. Mirrors configure's "Detect CUDA", run with CONDA_PREFIX = the prefix, first of:
+#  - the user's CUDA_HOME, while it is a directory
+#  - with no CUDA_HOME set, the prefix's own toolkit when it has both an executable
+#    bin/nvcc and cuda.h (in the conda `targets` directory or include)
+#  - /usr/local/cuda (CUDA_HOME's default), when it is a directory
+#  - the first system directory with include/cuda.h
+# The chosen one needs include/cuda.h and an executable bin/nvcc. `prefix = NULL` is
+# for check_deps(source = TRUE) with a CUDA_HOME and no prefix yet: there is no prefix
+# toolkit and the messages name none.
 cuplyr_source_toolkit <- function(prefix = NULL) {
   dirs <- cuplyr_configure_cuda_dirs()
   home <- Sys.getenv("CUDA_HOME", "")
@@ -1646,13 +1617,11 @@ cuplyr_source_preflight_cuda <- function(prefix) {
   invisible(toolkit$nvcc)
 }
 
-# Whether `prefix` is a libcudf installed with pip, which a source build cannot
-# use: the libcudf wheel's directory (its parent is a Python `site-packages` or
-# `dist-packages` directory, or holds the wheel's libcudf*.dist-info beside a
-# directory called libcudf, as after `pip install --target`), or the root of a
-# virtual environment that has none of its own headers but a pip libcudf below
-# it. A conda environment has neither (also one that holds Python packages: its
-# own headers decide). Only reads.
+# Whether `prefix` is a libcudf installed with pip: the wheel's directory (in a Python
+# `site-packages` or `dist-packages`, or beside the wheel's libcudf*.dist-info, as
+# after `pip install --target`), or the root of a virtual environment with a pip
+# libcudf below it and no headers of its own. A conda environment that holds Python
+# packages is neither: its own headers decide.
 cuplyr_pip_libcudf <- function(prefix) {
   prefix <- normalizePath(prefix, mustWork = FALSE)
   parent <- dirname(prefix)
@@ -1673,9 +1642,8 @@ cuplyr_pip_libcudf <- function(prefix) {
   FALSE
 }
 
-# The refusal of a pip-installed libcudf: what it is, why the binding built on
-# it could not load, and both ways out. One text for the source preflight and
-# check_deps(source = TRUE).
+# The refusal of a pip-installed libcudf: what it is, why the binding built on it
+# could not load, and both ways out.
 cuplyr_pip_libcudf_refusal <- function(prefix) {
   c(
     paste0("the prefix ", prefix, " is a libcudf installed with pip, which a source build cannot use."),
@@ -1688,12 +1656,10 @@ cuplyr_pip_libcudf_refusal <- function(prefix) {
   )
 }
 
-# The characters of `path` that configure cannot write into src/Makevars (it
-# goes unquoted into sed, make, the shell and the linker's lists), named for a
-# message: any ASCII character outside letters, digits and . _ / + @ ~ -. Bytes
-# >= 0x80 (accented letters) work and pass, so the bytes are read as they are
-# (no re-encoding, which in a non-UTF-8 session would turn each of them into
-# "<c3>" and refuse a path configure accepts).
+# The characters of `path` that configure cannot write into src/Makevars (it goes
+# unquoted into sed, make, the shell and the linker's lists), named for a message: any
+# ASCII character outside letters, digits and . _ / + @ ~ -. Works on the bytes as they
+# are, since those >= 0x80 (accented letters) are fine.
 cuplyr_makevars_bad_chars <- function(path) {
   b <- as.integer(charToRaw(path))
   safe <- (b >= 48L & b <= 57L) | (b >= 65L & b <= 90L) | (b >= 97L & b <= 122L) |
@@ -1704,10 +1670,9 @@ cuplyr_makevars_bad_chars <- function(path) {
   }, character(1))
 }
 
-# The reason a source build refuses the prefix `prefix` before looking at its
-# contents, as a message (a character vector for cuplyr_install_abort()), or NULL:
-# a pip-installed libcudf, or a path configure cannot write into src/Makevars.
-# One text for the source preflight and check_deps(source = TRUE).
+# Why a source build refuses `prefix` before looking at its contents, as a message for
+# cuplyr_install_abort(), or NULL. One text for the source preflight and
+# check_deps(source = TRUE).
 cuplyr_source_prefix_refusal <- function(prefix) {
   if (cuplyr_pip_libcudf(prefix)) {
     return(cuplyr_pip_libcudf_refusal(normalizePath(prefix)))
@@ -2023,10 +1988,8 @@ cuplyr_backend_info <- function() {
   } else {
     cuplyr_binding_dir(root, lock, row, minor)
   }
-  # the loaded binding's source, else the one the next load would use (found
-  # without loading anything); the problem is the session's kept failure, else
-  # what stands in the way now (not the message of an earlier attempt: a
-  # runtime installed since then is no longer missing)
+  # `source` and `problem` are the loaded binding's, else what the next load would
+  # find now (not the message of an earlier attempt)
   state <- cuplyr_backend_state()
   built <- cuplyr_source_build(root, lock$platform, minor)
   structure(list(
@@ -2183,9 +2146,8 @@ cuplyr_cache_unused <- function(root, locks, platform, minor) {
   c(unused, file.path(rt_root, setdiff(ids, c(used_ids, needed))))
 }
 
-# The source builds of R `minor` that no visible cuplyr can use: those whose
-# source id is neither this package's nor that of a cuplyr in a library. Builds
-# of other R versions are kept. Only reads.
+# The source builds of R `minor` whose source id is neither this package's nor that of
+# a cuplyr in a library. Builds of other R versions are kept. Only reads.
 cuplyr_source_builds_unused <- function(root, platform, minor) {
   records <- file.path(.libPaths(), "cuplyr", "binding-source.sha256")
   others <- vapply(records[file.exists(records)], function(f) {
@@ -2204,9 +2166,8 @@ cuplyr_tree_size <- function(paths) {
   sum(file.size(files[!nzchar(cuplyr_readlink(files))]), na.rm = TRUE)
 }
 
-# After an install, say how much space the runtimes and bindings no visible
-# cuplyr uses take (an upgrade leaves the old ones); cuplyr_cache_clean()
-# removes them. Only says: nothing is deleted without that call.
+# After an install, say how much space the runtimes and bindings no visible cuplyr
+# uses take (an upgrade leaves the old ones).
 cuplyr_say_unused <- function(root, lock, minor, quiet) {
   if (quiet) {
     return(invisible())
@@ -2257,12 +2218,10 @@ cuplyr_cache_clean <- function(all = FALSE, quiet = FALSE) {
   platform <- cuplyr_platform_id()
   managed <- FALSE
   if (!all) {
-    # Which runtimes are in use comes from the locks of the cuplyr installations
-    # in sight. If this package's own can't be read, or can't be turned into a
-    # runtime id on this R, nothing can be said to be unused: stop before
-    # anything is deleted. A platform the package has no lockfiles for at all
-    # (only a source build serves it) has no managed runtime to judge: that part
-    # is skipped, and leftovers and source builds are still cleaned.
+    # Which runtimes are in use comes from the locks of the cuplyr installations in
+    # sight. If this package's own can't be read, nothing can be said to be unused:
+    # stop before anything is deleted. A platform with no lockfile (only a source
+    # build serves it) has no managed runtime to judge, so that part is skipped.
     own <- tryCatch(cuplyr_runtime_lock(), error = function(e) NULL)
     if (is.null(own) || isTRUE(own$id_unavailable)) {
       cuplyr_install_abort(c(

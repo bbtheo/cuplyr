@@ -103,8 +103,7 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FAL
   }
 
   # The GPU binding first (it loads the backend when nothing has): the toolkit
-  # and libcudf checks report the libcudf cuplyr loaded and whether the binding
-  # is the managed runtime's. Printed in the order below.
+  # and libcudf checks report what it loaded. Printed in the order below.
   binding <- check_gpu_binding()
 
   checks <- list()
@@ -123,7 +122,7 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FAL
               paste0("not checked: ", why, "; check_deps(source = TRUE) checks it"))
   }
 
-  # 2. CUDA Toolkit (a build asked for checks it even for the managed runtime)
+  # 2. CUDA Toolkit
   checks$cuda <- if (build_checks) {
     check_build_toolkit()
   } else if (loaded) {
@@ -135,8 +134,7 @@ check_deps <- function(format = c("text", "json"), verbose = FALSE, source = FAL
                                        "needs a CUDA toolkit"))
   }
 
-  # 3. libcudf (a loaded binding's libcudf is reported as it always was; a build
-  # asked for needs headers, which the managed runtime's lacks, so it may search)
+  # 3. libcudf (the managed runtime's has no headers, so a build may search)
   checks$cudf <- if (build_checks || loaded) {
     check_libcudf(build = build_checks)
   } else {
@@ -362,10 +360,8 @@ default_cudf_search_paths <- function() {
   unique(paths[nzchar(paths)])
 }
 
-# The oldest libcudf cuplyr builds against and runs on (RAPIDS 26.02; 25.12 and
-# older use RMM's legacy memory-resource interface, which cuplyr no longer
-# supports). Used by check_deps(), diagnostics() and verify_installation(),
-# and mirrored by configure.
+# The oldest libcudf cuplyr builds against and runs on (RAPIDS 26.02: older ones have
+# RMM's legacy memory-resource interface). configure has the same minimum.
 cuplyr_min_libcudf <- "26.02"
 
 # Whether a libcudf version such as "26.10.2" is new enough. An unknown version
@@ -417,8 +413,6 @@ check_libcudf <- function(build = FALSE) {
     }
   }
 
-  # A source build runs against CONDA_PREFIX (the default `prefix`), with
-  # CUDF_HOME overridden by it: judge that prefix as the build would.
   conda <- Sys.getenv("CONDA_PREFIX", "")
   if (build && nzchar(conda) && dir.exists(conda)) {
     res <- check_build_libcudf(path.expand(conda))
@@ -571,7 +565,6 @@ check_gpu_access <- function() {
   dep_check("GPU Access", FALSE, NA_character_, "GPU not accessible. Check driver and library paths.")
 }
 
-
 # --- Output formatters ---
 
 print_deps_text <- function(result, verbose = FALSE) {
@@ -600,10 +593,8 @@ print_deps_text <- function(result, verbose = FALSE) {
 
 # Escape a string for use inside JSON double quotes.
 json_escape <- function(s) {
-  # JSON text is UTF-8. A string that isn't valid UTF-8 (a path with a stray
-  # byte, or text from a non-UTF-8 locale) is converted from the native
-  # encoding, and a byte that still doesn't fit is written as "<xx>" (its hex
-  # code). A valid UTF-8 string is left exactly as it is.
+  # JSON text is UTF-8. A string that isn't valid UTF-8 (a path with a stray byte) is
+  # converted from the native encoding, with a byte that still doesn't fit as "<xx>".
   bad <- !is.na(s) & !validUTF8(s)
   if (any(bad)) {
     s[bad] <- iconv(s[bad], from = "", to = "UTF-8", sub = "byte")

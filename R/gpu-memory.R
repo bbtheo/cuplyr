@@ -174,7 +174,6 @@ verify_gpu_data <- function(x) {
     return(FALSE)
   }
 
-  # Check 4: GPU operations should work
   dims <- tryCatch(gpu_dim(x$ptr), error = function(e) NULL)
   if (is.null(dims) || !is.integer(dims) || length(dims) != 2) {
     return(FALSE)
@@ -386,13 +385,11 @@ gpu_memory_state <- function() {
   )
 }
 
-# Bytes cuplyr can allocate right now (F57, internal): the device's free memory
-# plus the part of its memory resource's pages that is not in use. Under a pool
-# the device-level free memory understates this, since the pool keeps what it
-# grew to; allocations are served from those pages first. Callers that decide
-# whether something will fit (the join-size warning, tests that skip for lack of
-# memory, the attach message) use this, not `free_bytes`. `state` is
-# gpu_memory_state(); a state without the resource fields counts as no resource.
+# Bytes cuplyr can allocate right now: the device's free memory plus the part of
+# its memory resource's pages that is not in use (a pool keeps what it grew to and
+# serves allocations from those pages first). Callers that decide whether something
+# will fit use this, not `free_bytes`. `state` is gpu_memory_state(); a state
+# without the resource fields counts as no resource.
 gpu_allocatable_bytes <- function(state = gpu_memory_state()) {
   free <- state$free_bytes
   if (is.null(free) || is.na(free)) return(NA_real_)
@@ -406,9 +403,8 @@ gpu_allocatable_bytes <- function(state = gpu_memory_state()) {
   free + max(held - used, 0)
 }
 
-# The memory resource (F57, internal). The switches are read when the GPU
-# backend loads (cuplyr_backend_setup()); only the first load that creates the
-# resource uses them.
+# The memory resource's switches, read when the GPU backend loads
+# (cuplyr_backend_setup()); only the load that creates the resource uses them.
 memory_resource_config <- function() {
   enabled <- cuplyr_opt("memory_pool")
 
@@ -418,11 +414,10 @@ memory_resource_config <- function() {
     initial <- min(2^30, 0.25 * free)
   }
 
-  # Default "async"; "cuda"/"none" mean no resource (what gpu_memory_state()
-  # reports for none); an unknown kind warns, naming where it came from and
-  # quoting the value as typed. `explicit` is TRUE when the kind was asked for
-  # by name ("async" or "pool"): only a default async falls back to the pool
-  # when it can't be created (memory_resource_install()).
+  # "cuda"/"none" mean no resource; an unknown kind warns, naming where it came
+  # from and quoting the value as typed. `explicit` is TRUE when the kind was asked
+  # for by name: only a default async falls back to the pool when it can't be
+  # created (memory_resource_install()).
   invalid_kind <- function(shown, r) {
     typed <- opt_typed(r)
     source <- opt_source_label(r)
@@ -450,22 +445,20 @@ memory_resource_config <- function() {
        release_threshold = cuplyr_opt("release_threshold"))
 }
 
-# Make the process's resource current for this load, creating it when this is
-# the first load with the switch on (src/memory_resource.cpp). A resource an
-# earlier load created is reused whatever the switches say now: it can't be
-# freed while anything may point into it, and it is never stacked. The switches
-# are then not read at all, so they don't warn either.
+# Make the process's resource current for this load, creating it when this is the
+# first load with the switch on (memory_resource.cpp). A resource an earlier load
+# created is reused and the switches are not read (so they don't warn): it can't be
+# freed while anything may point into it, and it is never stacked.
 #
 # When the default async resource can't be created (cudaMallocAsync is
 # unsupported: RMM's constructor throws), the pool is used instead, with a
 # warning. An async that was asked for by name, a pool that fails, or an error
-# before anything was created (say an option memory_resource_config() can't
-# read) leaves plain cudaMalloc ("cuda"), with a warning naming every error.
+# before anything was created leaves plain cudaMalloc ("cuda"), with a warning
+# naming every error.
 #
-# Every warning (the switches' invalid-value warnings included) is held and
-# signalled once the resource is settled, outside the tryCatch()es: when
-# warnings are errors (options(warn = 2)) a converted warning must neither be
-# taken for a failure to create a resource nor stop the one that was chosen.
+# Every warning is held and signalled once the resource is settled, outside the
+# tryCatch()es: with options(warn = 2) a converted warning must neither be taken
+# for a failure to create a resource nor stop the one that was chosen.
 memory_resource_install <- function() {
   called <- FALSE
   held <- list()
@@ -628,9 +621,9 @@ gpu_gc <- function(verbose = FALSE, aggressive = TRUE) {
     gc(verbose = FALSE, full = TRUE)
   }
 
-  # Async: hand back everything the pool holds unused (no-op otherwise). A CUDA
-  # error here (sticky device error) must not make gpu_gc() fail: it also runs in
-  # the OOM retry and in cleanup code.
+  # Async: hand back everything the pool holds unused (no-op otherwise). A sticky
+  # device error here must not make gpu_gc() fail: it also runs in the OOM retry
+  # and in cleanup code.
   tryCatch(
     gpu_mr_release(),
     error = function(e) {
@@ -641,9 +634,8 @@ gpu_gc <- function(verbose = FALSE, aggressive = TRUE) {
 
   after <- gpu_memory_state()
 
-  # Under a memory resource the device keeps the pages it reserved, so the
-  # device-level free memory doesn't move when a table is freed: report the drop
-  # in what is allocated from the resource instead (allocator level).
+  # Under a memory resource the device's free memory doesn't move when a table is
+  # freed: report the drop in what is allocated from the resource instead.
   pooled <- !is.na(before$pool_used_bytes) && !is.na(after$pool_used_bytes)
   freed_bytes <- if (pooled) {
     before$pool_used_bytes - after$pool_used_bytes
@@ -651,7 +643,6 @@ gpu_gc <- function(verbose = FALSE, aggressive = TRUE) {
     after$free_bytes - before$free_bytes
   }
   freed_gb <- freed_bytes / 1e9
-  # What the resource gave back to the device: the drop in what it holds.
   released_bytes <- if (pooled) before$pool_bytes - after$pool_bytes else NA_real_
   level <- if (!pooled) {
     ""
@@ -683,15 +674,12 @@ gpu_gc <- function(verbose = FALSE, aggressive = TRUE) {
   ))
 }
 
-# Allocation tracking (F56, internal). Evaluates `expr` with an RMM statistics
-# adaptor as the current device resource and reports what was allocated through
-# RMM meanwhile. Unlike device-level free memory (cudaMemGetInfo), this cannot
-# be hidden by pages the CUDA driver already holds. Windows nest; an outer
-# window also counts the inner window's allocations.
-#
-# Returns list(value, allocated_bytes, held_bytes, peak_bytes): every byte
-# allocated while `expr` ran, the part not yet freed when it returned, and the
-# maximum held amount during it. All doubles.
+# Allocation tracking (a test hook). Evaluates `expr` with an RMM statistics adaptor
+# as the current device resource. Unlike device-level free memory, the figures can't
+# be hidden by pages the CUDA driver already holds. Windows nest; an outer window
+# also counts the inner window's allocations. Returns list(value, allocated_bytes
+# (all that was allocated while `expr` ran), held_bytes (the part not yet freed when
+# it returned), peak_bytes (the most held during it)).
 gpu_alloc_tracking <- function(expr) {
   id <- gpu_alloc_window_push()
   open <- TRUE
@@ -712,18 +700,14 @@ gpu_alloc_tracking_active <- function() {
   gpu_alloc_window_count()
 }
 
-# The error after an out-of-memory failure the retry did not cure (wrap_gpu_call()):
-# class `cuplyr_error_gpu_oom`, the original allocator error as its parent, the
-# memory state read now as `$memory`, the user's call as its call. The message
-# says what ran out, how much memory there is, and what helps; sizes are
-# formatted as the fallback notices format them.
-# @param op_name The GPU operation; `err` the OOM error of the retry; `frame` the
-#   frame wrap_gpu_call() was called from
-# @keywords internal
+# The error after an out-of-memory failure the retry did not cure: class
+# `cuplyr_error_gpu_oom`, the allocator's error `err` as its parent, the memory
+# state read now as `$memory`, the user's call as its call. `frame` is the frame
+# wrap_gpu_call() was called from.
 gpu_oom_abort <- function(op_name, err, frame) {
   state <- tryCatch(gpu_memory_state(), error = function(e) NULL)
   # Why the device can't be queried, if it can't (a mocked unavailable state on a
-  # working device has no error here and keeps its advice). Error path only.
+  # working device has no error here and keeps its advice).
   query_error <- if (!isTRUE(state$available)) {
     tryCatch(gpu_details()$error, error = function(e) NULL)
   }
@@ -734,12 +718,9 @@ gpu_oom_abort <- function(op_name, err, frame) {
   )
 }
 
-# The error after a sticky CUDA error (wrap_gpu_call()): class
-# `cuplyr_error_gpu_fatal` (also `cuplyr_error_gpu`), the original error as its
-# parent, the user's call as its call. The CUDA context is broken until R
-# restarts, so the message says that and offers no memory advice.
-# @param op_name,err,frame as for gpu_oom_abort()
-# @keywords internal
+# The error after a sticky CUDA error: classes `cuplyr_error_gpu_fatal` and
+# `cuplyr_error_gpu`, parent and call as in gpu_oom_abort(). The CUDA context is
+# broken until R restarts, so the message says that and offers no memory advice.
 gpu_fatal_abort <- function(op_name, err, frame) {
   msg <- conditionMessage(err)
   marker <- gpu_fatal_marker(msg)
@@ -779,10 +760,9 @@ gpu_fatal_abort <- function(op_name, err, frame) {
   )
 }
 
-# The message of gpu_oom_abort(): see there. `state` is gpu_memory_state() (or NULL).
+# The message of gpu_oom_abort(). `state` is gpu_memory_state() (or NULL).
 # `query_error` is the CUDA error when the device itself can't be queried: the
 # message then says so and leaves out the advice about freeing tables.
-# @keywords internal
 gpu_oom_bullets <- function(op_name, state, query_error = NULL) {
   unqueryable <- is.character(query_error) && length(query_error) == 1L
   size <- function(bytes) {
