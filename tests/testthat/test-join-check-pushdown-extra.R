@@ -1,6 +1,5 @@
-# #112: more shapes of the join check run on the unfiltered keys (the acceptance
-# tests are in test-parity-112-join-pushdown.R). Helpers f35_inputs() is in
-# helper-parity-F35.R.
+# More shapes of the join check on the unfiltered keys
+# (test-parity-112-join-pushdown.R has the main ones).
 
 # The error (class, message) and the warnings (class, message) an expression
 # signals, and its value.
@@ -42,25 +41,6 @@ jc_breaks <- function(expr) {
   got <- list()
   withCallingHandlers(expr, cuplyr_plan_break = function(cnd) got[[length(got) + 1L]] <<- cnd)
   got
-}
-
-# Where do filters sit relative to the topmost join after optimize_ast()?
-jc_plan <- function(tbl) {
-  node <- optimize_ast(.subset2(tbl, "lazy_ops"))
-  above <- character()
-  while (node$type != "join") {
-    above <- c(above, node$type)
-    node <- node$input
-  }
-  has_filter <- function(n) {
-    while (!is.null(n)) {
-      if (n$type == "filter") return(TRUE)
-      if (n$type == "join") return(FALSE)
-      n <- n$input
-    }
-    FALSE
-  }
-  list(above = "filter" %in% above, left = has_filter(node$left), right = has_filter(node$right))
 }
 
 jc_x <- tibble::tibble(k1 = c(1L, 1L, 2L, 3L), k2 = c("a", "b", "a", "a"), a = c(1, 2, 30, 40))
@@ -133,7 +113,7 @@ test_that("by = character() pushes under many-to-many and keeps dplyr's check ot
   lx <- tbl_gpu(tibble::tibble(a = 1:2), lazy = TRUE)
   ly <- tbl_gpu(tibble::tibble(b = 1:2), lazy = TRUE)
   j <- suppressWarnings(inner_join(lx, ly, by = character(), relationship = "many-to-many"))
-  p <- jc_plan(filter(j, a > 1, b > 1))
+  p <- f35_plan(filter(j, a > 1, b > 1))
   expect_equal(p, list(above = FALSE, left = TRUE, right = TRUE))
   jc_expect_same(list(tibble::tibble(a = 1:2), tibble::tibble(b = 1:2)), function(x, y) {
     suppressWarnings(inner_join(x, y, by = character(), relationship = "many-to-one")) |>
@@ -141,9 +121,7 @@ test_that("by = character() pushes under many-to-many and keeps dplyr's check ot
   })
 })
 
-# ---- round 2 -----------------------------------------------------------------
-
-test_that("a condition put back above a join keeps the join's output names (B1)", {
+test_that("a condition put back above a join keeps the join's output names", {
   skip_if_no_gpu()
   x <- tibble::tibble(k = 1:3, a = c(1, 2, 3))
   y <- tibble::tibble(k = 1:3, a = c(30, 20, 10), b = c("p", "q", "r"))
@@ -174,7 +152,7 @@ test_that("a condition put back above a join keeps the join's output names (B1)"
   })
 })
 
-test_that("a by = character() join with a stated check errors at the verb (B2)", {
+test_that("a by = character() join with a stated check errors at the verb", {
   skip_if_no_gpu()
   withr::local_options(lifecycle_verbosity = "quiet")
   one <- function() tbl_gpu(tibble::tibble(x = 1:2), lazy = TRUE)
@@ -200,7 +178,7 @@ test_that("a by = character() join with a stated check errors at the verb (B2)",
   expect_true(has_pending_ops(j3))
 })
 
-test_that("a rowwise condition that warns stays above a join that drops its rows (B3)", {
+test_that("a rowwise condition that warns stays above a join that drops its rows", {
   skip_if_no_gpu()
   x <- tibble::tibble(k = 1:2, a = c(NA, 1), a2 = c(NA, 2))
   y <- tibble::tibble(k = 2L, b = "p")
@@ -226,7 +204,7 @@ test_that("a rowwise condition that warns stays above a join that drops its rows
   }
 })
 
-test_that("unmatched = \"error\" gives dplyr's result and error with the anti-join precheck (B4)", {
+test_that("unmatched = \"error\" gives dplyr's result and error with the anti-join precheck", {
   skip_if_no_gpu()
   x <- tibble::tibble(k = c(1, 2, 2, 3, NA, NaN), a = c(1, 2, 30, 40, 50, 60))
   y_all <- tibble::tibble(k = c(1, 2, 3, NA, NaN, NaN), b = c(10, 20, 30, 40, 50, 60))
@@ -280,7 +258,7 @@ test_that("unmatched = \"error\" gives dplyr's result and error with the anti-jo
   })
 })
 
-test_that("a join check's explain() line names what is checked (N6)", {
+test_that("a join check's explain() line names what is checked", {
   skip_if_no_gpu()
   lx <- tbl_gpu(jc_x, lazy = TRUE)
   ly <- tbl_gpu(jc_y, lazy = TRUE)
@@ -296,7 +274,7 @@ test_that("a join check's explain() line names what is checked (N6)", {
 })
 
 # The path the check of `fn`'s join took on lazy inputs: "precheck" (no join of
-# the key columns) or "exact" (N9).
+# the key columns) or "exact".
 jc_check_path <- function(tables, fn) {
   rm(list = ls(join_check_trace), envir = join_check_trace)
   # (the conditions themselves are compared by jc_expect_same())
@@ -304,7 +282,7 @@ jc_check_path <- function(tables, fn) {
   get0("path", envir = join_check_trace, inherits = FALSE)
 }
 
-test_that("plain, factor and cast keys are checked without a key join when nothing is wrong (B5, N9)", {
+test_that("plain, factor and cast keys are checked without a key join when nothing is wrong", {
   skip_if_no_gpu()
   chr <- c("a", "a", "b", "c", "c")
   lv <- c("a", "b", "c")
@@ -351,7 +329,7 @@ test_that("plain, factor and cast keys are checked without a key join when nothi
   }
 })
 
-test_that("a cast key is checked on its cast values: two Dates outside a date-time's range are both NA (B5)", {
+test_that("a cast key is checked on its cast values: two Dates outside a date-time's range are both NA", {
   skip_if_no_gpu()
   # vctrs casts a Date before year 0 to an NA date-time (#233), so y's two
   # distinct Dates are two NA keys and both of x's NA rows match both of them

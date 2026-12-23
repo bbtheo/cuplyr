@@ -337,7 +337,7 @@ test_that("named dplyr::bind_rows() and map_dfr() compute each lazy input once",
   mk <- function(cut) dplyr::filter(tbl_gpu(data.frame(x = 1:10), lazy = TRUE), x > cut)
   lz1 <- mk(2L)
   lz2 <- mk(5L)
-  # compute() runs the optimizer once per lazy pipeline (test-bind-computes.R)
+  # compute() runs the optimizer once per lazy pipeline (test-bind.R)
   n <- 0L
   orig <- optimize_ast
   local_mocked_bindings(optimize_ast = function(...) {

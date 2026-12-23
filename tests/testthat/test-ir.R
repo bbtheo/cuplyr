@@ -748,7 +748,7 @@ test_that("na_if() accepts a bare untyped NA for y without error", {
 # -----------------------------------------------------------------------------
 # Phase 4 wave 2: near()/case_match()/recode_values()/replace_values()/
 # replace_when()/when_all()/when_any() -- parse shapes and type inference,
-# pure R (no GPU). See test-dplyr-near.R/test-dplyr-case-match.R/
+# pure R (no GPU). See test-dplyr-if-else.R/test-dplyr-case-match.R/
 # test-dplyr-recode-values.R/test-dplyr-when.R for the GPU oracle-parity
 # coverage of these same ops' runtime values.
 # -----------------------------------------------------------------------------
