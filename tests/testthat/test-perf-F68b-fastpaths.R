@@ -865,6 +865,9 @@ test_that("the IR walks that take a leaf inline agree with their recursive defin
       expect_identical(ir_bind(ir, schema), ref_bind(ir), info = i)
     }
   }
+  # a plain list of nodes, as ir_has_window() takes
+  lst <- list(ir_col("a"), ir_call("cumsum", list(ir_col("a"))))
+  expect_identical(ir_has_window(lst), ref_window(lst))
   expect_error(ir_bind(ir_call("+", list(ir_col("nope"))), schema), "Column 'nope' not found")
 })
 

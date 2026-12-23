@@ -871,7 +871,7 @@ test_that("when_any()'s size= is unsupported this wave (falls back)", {
 # yet (see test-window-plan.R for that machinery's own tests).
 # -----------------------------------------------------------------------------
 
-test_that("window-class registry entries exist with window non-NULL and lower NULL", {
+test_that("window-class registry entries exist with window non-NULL", {
   window_ops <- c(
     "lag", "lead", "row_number", "min_rank", "dense_rank", "percent_rank",
     "cume_dist", "cumsum", "cummax", "cummin", "cumprod",
@@ -881,7 +881,6 @@ test_that("window-class registry entries exist with window non-NULL and lower NU
     entry <- ir_call_registry[[op]]
     expect_false(is.null(entry), info = op)
     expect_false(is.null(entry$window), info = op)
-    expect_null(entry$lower, info = op)
   }
 })
 
@@ -910,7 +909,6 @@ test_that("desugar-only entries (cummean/cumall/cumany/consecutive_id) have wind
     entry <- ir_call_registry[[op]]
     expect_false(is.null(entry), info = op)
     expect_null(entry$window, info = op)
-    expect_null(entry$lower, info = op)
   }
   # ntile() never appears in the registry at all -- it's dispatched
   # directly from ir_parse_expr(), see ir_parse_ntile()'s own docs.

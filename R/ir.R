@@ -4883,20 +4883,27 @@ ir_is_const <- function(ir) {
   )
 }
 
-# Does an IR tree hold a window op (ir_call_registry's `window`) anywhere?
+# Does an IR tree, or any tree of a plain list of them (a call's `$args`:
+# ir_extract_windows(), R/window.R), hold a window op (ir_call_registry's
+# `window`)?
 ir_has_window <- function(ir) {
-  if (!identical(.subset2(ir, "kind"), "call")) {
-    return(FALSE)
+  if (inherits(ir, "cuplyr_ir")) {
+    if (!identical(.subset2(ir, "kind"), "call")) {
+      return(FALSE)
+    }
+    entry <- ir_call_registry[[.subset2(ir, "op")]]
+    if (!is.null(entry) && !is.null(entry$window)) {
+      return(TRUE)
+    }
+    ir <- .subset2(ir, "args")
   }
-  entry <- ir_call_registry[[.subset2(ir, "op")]]
-  if (!is.null(entry) && !is.null(entry$window)) {
-    return(TRUE)
-  }
-  args <- .subset2(ir, "args")
-  for (i in seq_along(args)) {
-    arg <- .subset2(args, i)
+  for (i in seq_along(ir)) {
+    arg <- .subset2(ir, i)
     # (a leaf is answered without the call)
-    if (identical(.subset2(arg, "kind"), "call") && ir_has_window(arg)) {
+    if (inherits(arg, "cuplyr_ir") && !identical(.subset2(arg, "kind"), "call")) {
+      next
+    }
+    if (ir_has_window(arg)) {
       return(TRUE)
     }
   }
@@ -5541,7 +5548,7 @@ ir_parse_factor_in <- function(args, schema) {
   } else {
     ir_lit(as.integer(pos), "INT32")
   }
-  ir_call("%in%", list(ir_call("factor_codes", args[1]), codes))
+  ir_call("%in%", list(ir_call("factor_codes", list(args[[1]])), codes))
 }
 
 # TRUE iff every string in `x` reaches the GPU as UTF-8. Strings are uploaded as

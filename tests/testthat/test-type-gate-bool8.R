@@ -2,7 +2,7 @@
 # reject: window max()/min() and unary `-` of a logical are integers, round()
 # of a logical is a double (cuDF's round rejects BOOL8), summarise()'s
 # max()/min() of a logical is an integer. The parse hooks in R/ir.R
-# (ir_parse_bool8_cast(), ir_parse_ts_arith("-")) cast a BOOL8 operand first, so
+# (ir_parse_bool8_int(), ir_parse_ts_arith("-")) cast a BOOL8 operand first, so
 # the plain verbs, and everything that rewrites into them (colwise verbs,
 # across()), give R's type natively. Also F19 round-1 B3 (summarise
 # quantile(type != 7) goes to the CPU).
