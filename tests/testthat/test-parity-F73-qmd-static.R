@@ -1,4 +1,4 @@
-# F73: static checks of the rolling-window report with polars and DuckDB
+# Static checks of the rolling-window report with polars and DuckDB
 # (bench/rolling-window.qmd, bench/install-deps.R). No GPU, no render; the
 # parser and prose helpers come from helper-parity-F63.R. The F63 static test
 # (no hand-typed number in the prose, cached bench-* chunks) still applies.

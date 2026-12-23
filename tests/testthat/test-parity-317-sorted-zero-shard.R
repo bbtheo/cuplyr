@@ -371,8 +371,8 @@ test_that("#317: sorted0_files() selects a file for a real use of the oracle, no
   w("only-comments", c("# nothing", "# here"))
   files <- lib$sort_bytes(list.files(dir, pattern = "^test-.*\\.R$"))
   got <- lib$sorted0_files(dir, files, serial = character(), exclude = character())
-  expect_identical(got, paste0("test-", c("backquoted", "broken-plain", "broken", "call", "dead", "lazy", "pkg", "value"), ".R") |>
-                     lib$sort_bytes())
+  want <- c("backquoted", "broken-plain", "broken", "call", "dead", "lazy", "pkg", "value")
+  expect_identical(got, lib$sort_bytes(paste0("test-", want, ".R")))
   # the serial list and the exclusions still apply
   got2 <- lib$sorted0_files(dir, files, serial = "test-call.R", exclude = c("test-dead.R" = "why"))
   expect_false(any(c("test-call.R", "test-dead.R") %in% got2))

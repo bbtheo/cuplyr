@@ -1,6 +1,4 @@
-# F91: print() and glimpse() show R types, factor labels and a lazy hint.
-#
-# Contract (scratchpad/parity/features/F91.md):
+# print() and glimpse() show R types, factor labels and a lazy hint:
 # - The `<type>` label of every column, in print() and glimpse(), eager and
 #   lazy, is `vctrs::vec_ptype_abbr()` of that column of `collect(x)`
 #   (fct, ord, date, dttm, ...), derived from the schema without collecting.
@@ -29,6 +27,7 @@ f91_df <- function() {
 
 f91_print <- function(x, ...) utils::capture.output(print(x, ...))
 f91_glimpse <- function(x, ...) utils::capture.output(dplyr::glimpse(x, ...))
+f91_views <- list(print = f91_print, glimpse = f91_glimpse)
 
 # The "$ name <type> values" body lines as a data frame (name, type, vals).
 f91_body <- function(out) {
@@ -51,12 +50,16 @@ f91_footer_re <- "^# .*collect\\(\\).*explain\\(\\)"
 
 f91_expect_labels <- function(x, label) {
   want <- f91_abbr(x)
-  for (fun in c("print", "glimpse")) {
-    out <- if (fun == "print") f91_print(x) else f91_glimpse(x)
-    body <- f91_body(out)
+  for (fun in names(f91_views)) {
+    body <- f91_body(f91_views[[fun]](x))
     expect_identical(body$name, names(want), info = paste(label, fun))
     expect_identical(body$type, unname(want), info = paste(label, fun))
   }
+}
+
+# No plan can run until the calling test returns.
+f91_break_plans <- function(env = parent.frame()) {
+  local_mocked_bindings(lower_and_execute = function(...) stop("f91: plan not run"), .env = env)
 }
 
 test_that("eager print() and glimpse() type labels are pillar's labels of the collected columns", {
@@ -108,7 +111,7 @@ test_that("labels follow factors through verbs (summarise, count, select, join),
 test_that("factor previews show labels, and missing factors and strings show a bare NA", {
   skip_if_no_gpu()
   df <- f91_df()
-  ref <- f91_body(utils::capture.output(dplyr::glimpse(df)))
+  ref <- f91_body(f91_glimpse(df))
   expect_identical(ref$vals[ref$name == "f"], "x, NA, y")
   expect_identical(ref$vals[ref$name == "s"], "\"a\", NA, \"NA\"")
   views <- list(
@@ -117,9 +120,8 @@ test_that("factor previews show labels, and missing factors and strings show a b
     lazy_pending = dplyr::mutate(tbl_gpu(df, lazy = TRUE), z = d)
   )
   for (nm in names(views)) {
-    for (fun in c("print", "glimpse")) {
-      out <- if (fun == "print") f91_print(views[[nm]]) else f91_glimpse(views[[nm]])
-      body <- f91_body(out)
+    for (fun in names(f91_views)) {
+      body <- f91_body(f91_views[[fun]](views[[nm]]))
       for (col in c("f", "o", "s")) {
         expect_identical(body$vals[body$name == col], ref$vals[ref$name == col],
                          info = paste(nm, fun, col))
@@ -137,11 +139,11 @@ test_that("an explicit NA level, an all-NA factor and a factor key after summari
     b = factor(c(NA, NA, NA), levels = c("u", "v")),
     s = c(NA_character_, NA_character_, NA_character_)
   )
-  ref <- f91_body(utils::capture.output(dplyr::glimpse(df)))
+  ref <- f91_body(f91_glimpse(df))
   for (lazy in c(FALSE, TRUE)) {
     x <- tbl_gpu(df, lazy = lazy)
-    for (fun in c("print", "glimpse")) {
-      body <- f91_body(if (fun == "print") f91_print(x) else f91_glimpse(x))
+    for (fun in names(f91_views)) {
+      body <- f91_body(f91_views[[fun]](x))
       expect_identical(body$type, ref$type, info = paste(lazy, fun))
       expect_identical(body$vals, ref$vals, info = paste(lazy, fun))
     }
@@ -182,9 +184,8 @@ test_that("a lazy print with pending operations ends with one collect()/explain(
     # eager: the same print without the footer and without "[lazy]"
     eg <- f91_print(pipelines[[nm]](tbl_gpu(df, lazy = FALSE)))
     expect_false(any(grepl("explain()", eg, fixed = TRUE)), info = nm)
-    expected <- eg
-    expected[1] <- sub("^# A tbl_gpu: ", "# A tbl_gpu [lazy]: ", expected[1])
-    expect_identical(out[-length(out)], expected, info = nm)
+    eg[1] <- sub("^# A tbl_gpu: ", "# A tbl_gpu [lazy]: ", eg[1])
+    expect_identical(out[-length(out)], eg, info = nm)
   }
   # nothing pending: no footer
   expect_false(any(grepl("explain()", f91_print(tbl_gpu(df, lazy = TRUE)), fixed = TRUE)))
@@ -217,11 +218,7 @@ test_that("a failed plan lists every column with its type and ends with the foot
     dplyr::filter(!is.na(d) | is.na(d)) |>
     dplyr::mutate(z = d + 1L, fi = as.integer(f))
   want <- f91_abbr(lz)
-  testthat::local_mocked_bindings(
-    lower_and_execute = function(...) stop("f91: plan not run"),
-    .package = "cuplyr"
-  )
-  out <- NULL
+  f91_break_plans()
   expect_no_error(out <- f91_print(lz))
   expect_match(out[1], "^# A tbl_gpu \\[lazy\\]: \\?\\? . 10$")
   expect_true(any(grepl("f91: plan not run", out, fixed = TRUE)))
@@ -246,10 +243,7 @@ test_that("a long failed-plan schema wraps into # lines at the print width", {
     as.list(as.double(1:30)), paste0("column_", 1:30)
   ))
   lz <- dplyr::mutate(tbl_gpu(wide, lazy = TRUE), extra = column_1 + 1)
-  testthat::local_mocked_bindings(
-    lower_and_execute = function(...) stop("f91: plan not run"),
-    .package = "cuplyr"
-  )
+  f91_break_plans()
   out <- f91_print(lz, width = 60)
   expect_true(all(startsWith(out, "#")))
   # the schema lines wrap; the one-line footer is exempt
@@ -291,13 +285,12 @@ test_that("eager print does no GPU work beyond its gpu_head() preview", {
     gpu_collect = function(...) stop("f91: eager print collected"),
     .package = "cuplyr"
   )
-  out <- NULL
   expect_no_error(out <- f91_print(x))
   expect_identical(heads, 1L)
   expect_identical(f91_body(out)$type[7:8], c("fct", "ord"))
 })
 
-# Round-1 review (B1, B2, N1, N2): pillar's glimpse quotes every factor label
+# pillar's glimpse quotes every factor label
 # when a level contains a comma, escapes quoted strings with encodeString(),
 # labels a vctrs::unspecified() column <???> (what collect() returns), and a
 # NaN is not a missing value.
@@ -309,7 +302,7 @@ test_that("comma levels are quoted, strings escaped and unspecified columns labe
     u = vctrs::unspecified(3),
     y = c(1L, 2L, 3L)
   )
-  ref <- f91_body(utils::capture.output(dplyr::glimpse(df)))
+  ref <- f91_body(f91_glimpse(df))
   expect_identical(ref$vals[ref$name == "f"], "\"A\", \"B, C\", NA")
   expect_identical(ref$type[ref$name == "u"], "???")
   views <- list(
@@ -320,9 +313,8 @@ test_that("comma levels are quoted, strings escaped and unspecified columns labe
   for (nm in names(views)) {
     want <- f91_abbr(views[[nm]])
     expect_identical(unname(want[["u"]]), "???", info = nm)
-    for (fun in c("print", "glimpse")) {
-      out <- if (fun == "print") f91_print(views[[nm]]) else f91_glimpse(views[[nm]])
-      body <- f91_body(out)
+    for (fun in names(f91_views)) {
+      body <- f91_body(f91_views[[fun]](views[[nm]]))
       expect_identical(body$type, unname(want), info = paste(nm, fun))
       for (col in c("f", "s", "u")) {
         expect_identical(body$vals[body$name == col], ref$vals[ref$name == col],
@@ -332,32 +324,27 @@ test_that("comma levels are quoted, strings escaped and unspecified columns labe
   }
   # a failed plan labels the unspecified column like collect() would
   lz <- views$lazy_pending
-  testthat::local_mocked_bindings(
-    lower_and_execute = function(...) stop("f91: plan not run"),
-    .package = "cuplyr"
-  )
+  f91_break_plans()
   txt <- paste(f91_print(lz), collapse = "\n")
   expect_true(grepl("\\bu <\\?\\?\\?>", txt))
   body <- f91_body(f91_glimpse(lz))
   expect_identical(body$type[body$name == "u"], "???")
 })
 
-# (#77: the preview is pillar's glimpse of the rows, so the values are the ones
-# pillar 1.11.1 writes for this column of a tibble, not a text of its own.)
 test_that("a NaN and a missing double preview as pillar's glimpse writes them", {
   skip_if_no_gpu()
   df <- tibble::tibble(n = c(NaN, 1, NA))
-  want <- f91_body(utils::capture.output(dplyr::glimpse(df)))$vals
+  want <- f91_body(f91_glimpse(df))$vals
   for (lazy in c(FALSE, TRUE)) {
     x <- dplyr::mutate(tbl_gpu(df, lazy = lazy), m = n)
-    for (fun in c("print", "glimpse")) {
-      body <- f91_body(if (fun == "print") f91_print(x) else f91_glimpse(x))
+    for (fun in names(f91_views)) {
+      body <- f91_body(f91_views[[fun]](x))
       expect_identical(body$vals[body$name == "m"], want, info = paste(lazy, fun))
     }
   }
 })
 
-# Round-2 review N2: pillar decides factor quoting from levels(x), not from
+# pillar decides factor quoting from levels(x), not from
 # the shown values; a plain all-NA logical column is <lgl>, not <???>.
 test_that("an unused comma level still quotes, and an all-NA logical stays <lgl>", {
   skip_if_no_gpu()
@@ -365,14 +352,14 @@ test_that("an unused comma level still quotes, and an all-NA logical stays <lgl>
     f = factor(c("a", NA, "b"), levels = c("a", "b", "x, y")),
     l = c(NA, NA, NA)
   )
-  ref <- f91_body(utils::capture.output(dplyr::glimpse(df)))
+  ref <- f91_body(f91_glimpse(df))
   expect_identical(ref$vals[ref$name == "f"], "\"a\", NA, \"b\"")
   for (lazy in c(FALSE, TRUE)) {
     x <- dplyr::filter(tbl_gpu(df, lazy = lazy), is.na(l))
     want <- f91_abbr(x)
     expect_identical(unname(want[["l"]]), "lgl")
-    for (fun in c("print", "glimpse")) {
-      body <- f91_body(if (fun == "print") f91_print(x) else f91_glimpse(x))
+    for (fun in names(f91_views)) {
+      body <- f91_body(f91_views[[fun]](x))
       expect_identical(body$type, unname(want), info = paste(lazy, fun))
       expect_identical(body$vals, ref$vals, info = paste(lazy, fun))
     }

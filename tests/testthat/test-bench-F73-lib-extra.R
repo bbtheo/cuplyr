@@ -1,7 +1,5 @@
-# F73 round 2: behaviour of bench/rolling-lib.R's rw_polars_child() beyond the
-# PM's acceptance tests (CPU only, no GPU). The polars child's progress lines
-# must reach this process's stderr (the render log), and an error in the child
-# must reach the caller.
+# bench/rolling-lib.R's rw_polars_child(): the polars child's progress lines must reach this
+# process's stderr (the render log), and an error in the child must reach the caller.
 
 f73x_lib_env <- function() {
   path <- f63_require("bench/rolling-lib.R")

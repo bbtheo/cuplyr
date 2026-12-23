@@ -242,15 +242,14 @@ test_that("arrange() then more verbs, eager and lazy", {
   skip_if_no_gpu()
   p16_sorted_on()
   df <- p16_sorted_df()
-  pipe <- function(d) {
+  expect_dplyr_both(df, function(d) {
     d |>
       arrange(k) |>
       mutate(z = v * 2) |>
       filter(w > 100L) |>
       arrange(k, desc(z)) |>
       select(k, z, s)
-  }
-  expect_dplyr_both(df, pipe)
+  })
 })
 
 # --- grouped window functions ----------------------------------------------------
@@ -316,8 +315,7 @@ test_that("grouped filter() with a window on sorted groups", {
   df <- p16_sorted_df()
   pipe <- function(d) filter(group_by(d, k), v == max(v) | row_number() == 1L)
   expect_true(all(p16_both(df, pipe, "window") >= 1))
-  pipe2 <- function(d) filter(d, w > mean(w), .by = k)
-  expect_dplyr_both(df, pipe2)
+  expect_dplyr_both(df, function(d) filter(d, w > mean(w), .by = k))
 })
 
 test_that("grouped windows on 0 rows and on one group", {

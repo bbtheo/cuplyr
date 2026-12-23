@@ -1,4 +1,4 @@
-# F73: render bench/rolling-window.qmd at smoke size (a temp copy, clean
+# Render bench/rolling-window.qmd at smoke size (a temp copy, clean
 # cache) and check the polars and DuckDB results it writes: every statistic x
 # width at default threads and one thread, correct against data.table, the
 # grouped and larger-table extensions, the thread counts in effect, and the new
@@ -73,7 +73,7 @@ test_that("the report renders polars and DuckDB at default threads and one threa
   expect_false(any(tm$fn %in% engines & tm$stat == "custom"))
   expect_true(all(cr$ok))
   expect_match(text, sprintf("%d of %d", sum(cr$ok), nrow(cr)), fixed = TRUE)
-  # no timed cuplyr CPU fallback (F63 amendment), unchanged
+  # no timed cuplyr CPU fallback
   expect_false(any(grepl("^cuplyr", tm$fn) & tm$stat == "median"))
 
   # the extensions: grouped and larger-table rows for every engine, correct

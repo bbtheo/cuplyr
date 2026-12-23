@@ -1,10 +1,4 @@
-# Tests for utility functions
-#
-# These tests verify internal utility functions
-
-# =============================================================================
-# gpu_type_from_r() Tests
-# =============================================================================
+# --- gpu_type_from_r() ---
 
 test_that("gpu_type_from_r() handles logical", {
   expect_equal(gpu_type_from_r(c(TRUE, FALSE)), "BOOL8")
@@ -34,9 +28,7 @@ test_that("gpu_type_from_r() handles factor", {
   expect_equal(gpu_type_from_r(factor(c("a", "b"))), "DICTIONARY32")
 })
 
-# =============================================================================
-# col_index() Tests
-# =============================================================================
+# --- col_index() ---
 
 test_that("col_index() returns 0-based index", {
   skip_if_no_gpu()

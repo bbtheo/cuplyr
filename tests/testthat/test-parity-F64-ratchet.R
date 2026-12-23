@@ -1,37 +1,14 @@
-# F64 acceptance tests (PM-owned): the adaptive perf baseline.
+# The adaptive perf baseline: after a passing gate tools/merge-queue ratchets the
+# baseline down through tools/perf-ratchet (rules in tools/perf-ratchet-lib.R).
+# Everything here works on temp files; the real baseline is never read or written.
 #
-# tools/merge-queue ratchets scratchpad/perf_baseline.json down after a fully
-# passing gate. The rules live in tools/perf-ratchet-lib.R; merge-queue calls
-# them through the tools/perf-ratchet wrapper. Everything here works on temp
-# files only; the real baseline is never read or written. No GPU.
-#
-# Rule under test (see the F64 design): an observation is the gate's
-# calibrated per-benchmark median (observed_s). Each entry keeps
-# last_observed_s from the previous passing gate; the confirmed value is
-# max(last_observed_s, observed_s) and median_s <- min(median_s, confirmed).
-# Entries without last_observed_s are only seeded. New ids enter with their
-# first observation. Calibration entries are never ratcheted.
+# An observation is the gate's calibrated per-benchmark median (observed_s). Each
+# entry keeps last_observed_s from the previous passing gate; the confirmed value is
+# max(last_observed_s, observed_s) and median_s <- min(median_s, confirmed). Entries
+# without last_observed_s are only seeded. New ids enter with their first observation.
+# Calibration entries are never ratcheted.
 
-f64_tools_dir <- function() {
-  d <- normalizePath(testthat::test_path("..", "..", "tools"), mustWork = FALSE)
-  if (!dir.exists(d)) {
-    testthat::skip("tools/ is not present (build-ignored); ratchet tests need a checkout")
-  }
-  d
-}
-
-f64_lib <- local({
-  cache <- NULL
-  function() {
-    tools_dir <- f64_tools_dir()
-    if (is.null(cache)) {
-      env <- new.env(parent = globalenv())
-      sys.source(file.path(tools_dir, "perf-ratchet-lib.R"), envir = env)
-      cache <<- env
-    }
-    cache
-  }
-})
+f64_lib <- function() repo_tool_lib("perf-ratchet-lib.R")
 
 f64_entry <- function(median_s, last = NULL, commit = "377eda7",
                       recorded_at = "2026-07-30T20:15:59+0000", iterations = 5) {
@@ -49,8 +26,11 @@ f64_obs <- function(..., iterations = 5L) {
   )
 }
 
+# (`f64_at` is what a changed entry is stamped with)
+f64_at <- "2026-10-23T12:00:00+0000"
+
 f64_apply <- function(baseline, obs) {
-  f64_lib()$perf_ratchet_apply(baseline, obs, commit = "abc1234", recorded_at = "2026-10-23T12:00:00+0000")
+  f64_lib()$perf_ratchet_apply(baseline, obs, commit = "abc1234", recorded_at = f64_at)
 }
 
 f64_passing_summary <- c(
@@ -91,9 +71,12 @@ f64_workspace <- function(baseline, obs, summary = f64_passing_summary, env = pa
   ws
 }
 
-# ---------------------------------------------------------------------------
-# perf_ratchet_apply(): the rules
-# ---------------------------------------------------------------------------
+# The merge-queue step on a workspace.
+f64_run <- function(ws, out = ws$out) {
+  f64_lib()$perf_ratchet_run(ws$baseline, ws$obs, ws$summary, out, commit = "abc1234", recorded_at = f64_at)
+}
+
+# --- perf_ratchet_apply(): the rules ---
 
 test_that("F64 ratchet: a value confirmed by two consecutive gates lowers the entry", {
   b <- list(filter_chain_eager = f64_entry(0.010, last = 0.009))
@@ -102,7 +85,7 @@ test_that("F64 ratchet: a value confirmed by two consecutive gates lowers the en
   expect_equal(e$median_s, 0.009)
   expect_equal(e$last_observed_s, 0.0085)
   expect_identical(e$commit, "abc1234")
-  expect_identical(e$recorded_at, "2026-10-23T12:00:00+0000")
+  expect_identical(e$recorded_at, f64_at)
   expect_equal(nrow(r$changes), 1)
   expect_identical(r$changes$id, "filter_chain_eager")
   expect_equal(r$changes$old_s, 0.010)
@@ -158,7 +141,7 @@ test_that("F64 ratchet: ids missing from the baseline enter with their first obs
   expect_equal(e$median_s, 0.0123)
   expect_equal(e$last_observed_s, 0.0123)
   expect_identical(e$commit, "abc1234")
-  expect_identical(e$recorded_at, "2026-10-23T12:00:00+0000")
+  expect_identical(e$recorded_at, f64_at)
   expect_equal(as.numeric(e$iterations), 7)
   expect_equal(nrow(r$changes), 1)
   expect_identical(r$changes$id, "int_arith_eager")
@@ -197,9 +180,7 @@ test_that("F64 ratchet: duplicate ids in the observations are an error", {
   expect_error(f64_apply(b, f64_obs(a = 0.008, a = 0.007)), "duplicate", ignore.case = TRUE)
 })
 
-# ---------------------------------------------------------------------------
-# perf_ratchet_gate_passed()
-# ---------------------------------------------------------------------------
+# --- perf_ratchet_gate_passed() ---
 
 test_that("F64 ratchet: only a fully passing gate summary counts as passed", {
   passed <- f64_lib()$perf_ratchet_gate_passed
@@ -218,9 +199,7 @@ test_that("F64 ratchet: only a fully passing gate summary counts as passed", {
   expect_false(passed(character()))
 })
 
-# ---------------------------------------------------------------------------
-# perf_ratchet_run(): the merge-queue step on temp files
-# ---------------------------------------------------------------------------
+# --- perf_ratchet_run(): the merge-queue step on temp files ---
 
 test_that("F64 ratchet: a passing gate writes the baseline, perf_ratchet.txt and the summary lines", {
   b <- list(
@@ -230,8 +209,7 @@ test_that("F64 ratchet: a passing gate writes the baseline, perf_ratchet.txt and
   )
   obs <- f64_obs(filter_chain_eager = 0.0087, join_left_eager = 0.35, int_arith_eager = 0.0123456789012345)
   ws <- f64_workspace(b, obs)
-  changes <- f64_lib()$perf_ratchet_run(ws$baseline, ws$obs, ws$summary, ws$out,
-    commit = "abc1234", recorded_at = "2026-10-23T12:00:00+0000")
+  changes <- f64_run(ws)
   expect_s3_class(changes, "data.frame")
   expect_setequal(changes$id, c("filter_chain_eager", "int_arith_eager"))
 
@@ -262,8 +240,7 @@ test_that("F64 ratchet: a passing gate writes the baseline, perf_ratchet.txt and
 test_that("F64 ratchet: a passing gate with nothing to lower says so", {
   b <- list(a = f64_entry(0.010, last = 0.012))
   ws <- f64_workspace(b, f64_obs(a = 0.011))
-  f64_lib()$perf_ratchet_run(ws$baseline, ws$obs, ws$summary, ws$out,
-    commit = "abc1234", recorded_at = "2026-10-23T12:00:00+0000")
+  f64_run(ws)
   expect_true("perf baseline: unchanged" %in% readLines(ws$summary))
   expect_equal(as.numeric(perf_read_baseline(ws$baseline)$a$median_s), 0.010)
 })
@@ -275,9 +252,7 @@ test_that("F64 ratchet: a failed gate never touches the baseline", {
     ws <- f64_workspace(b, f64_obs(a = 0.005), summary = summary)
     before <- f64_md5(ws$baseline)
     mtime <- file.mtime(ws$baseline)
-    res <- f64_lib()$perf_ratchet_run(ws$baseline, ws$obs, ws$summary, ws$out,
-      commit = "abc1234", recorded_at = "2026-10-23T12:00:00+0000")
-    expect_null(res)
+    expect_null(f64_run(ws))
     expect_identical(f64_md5(ws$baseline), before)
     expect_identical(file.mtime(ws$baseline), mtime)
   }
@@ -287,8 +262,7 @@ test_that("F64 ratchet: a passing gate without an observations file is an error 
   b <- list(a = f64_entry(0.010, last = 0.009))
   ws <- f64_workspace(b, obs = NULL)
   before <- f64_md5(ws$baseline)
-  expect_error(f64_lib()$perf_ratchet_run(ws$baseline, ws$obs, ws$summary, ws$out,
-    commit = "abc1234", recorded_at = "2026-10-23T12:00:00+0000"))
+  expect_error(f64_run(ws))
   expect_identical(f64_md5(ws$baseline), before)
 })
 
@@ -304,15 +278,11 @@ test_that("F64 ratchet: an error while logging leaves the baseline untouched", {
   b <- list(a = f64_entry(0.010, last = 0.009))
   ws <- f64_workspace(b, f64_obs(a = 0.0085))
   before <- f64_md5(ws$baseline)
-  missing_out <- file.path(ws$out, "no-such-dir")
-  expect_error(f64_lib()$perf_ratchet_run(ws$baseline, ws$obs, ws$summary, missing_out,
-    commit = "abc1234", recorded_at = "2026-10-23T12:00:00+0000"))
+  expect_error(f64_run(ws, out = file.path(ws$out, "no-such-dir")))
   expect_identical(f64_md5(ws$baseline), before)
 })
 
-# ---------------------------------------------------------------------------
-# Atomic write
-# ---------------------------------------------------------------------------
+# --- Atomic write ---
 
 test_that("F64 ratchet: the baseline write is atomic and round-trips through the perf harness", {
   dir <- withr::local_tempdir()
@@ -337,26 +307,34 @@ test_that("F64 ratchet: the baseline write is atomic and round-trips through the
   expect_identical(list.files(dir, all.files = TRUE, no.. = TRUE), "baseline.json")
 })
 
-# ---------------------------------------------------------------------------
-# The wrapper merge-queue calls, end to end on temp files
-# ---------------------------------------------------------------------------
+# --- The wrapper merge-queue calls, end to end on temp files ---
 
 f64_run_tool <- function(tool, args) {
-  skip_unless_git_checkout(dirname(f64_tools_dir()))
-  out <- suppressWarnings(system2("bash", c(shQuote(file.path(f64_tools_dir(), tool)), args),
+  skip_unless_git_checkout(repo_tool(".."))
+  out <- suppressWarnings(system2("bash", c(shQuote(repo_tool(tool)), args),
     stdout = TRUE, stderr = TRUE))
   list(status = attr(out, "status") %||% 0L, output = out)
+}
+
+# tools/perf-ratchet on a workspace; `baseline = NULL` leaves --baseline out.
+f64_run_ratchet <- function(ws, baseline = ws$baseline) {
+  f64_run_tool("perf-ratchet", c(
+    if (!is.null(baseline)) c("--baseline", shQuote(baseline)),
+    "--observations", shQuote(ws$obs), "--summary", shQuote(ws$summary),
+    "--out", shQuote(ws$out), "--commit", "abc1234"
+  ))
+}
+
+f64_expect_ok <- function(res) {
+  expect_equal(res$status, 0L, info = paste(res$output, collapse = "\n"))
 }
 
 test_that("F64 ratchet: tools/perf-ratchet applies a passing gate to the baseline it is given", {
   b <- list(a = f64_entry(0.010, last = 0.009), `_calibration` = f64_entry(0.065))
   ws <- f64_workspace(b, f64_obs(a = 0.0085, new_bench = 0.02))
   withr::local_envvar(CUPLYR_PERF_BASELINE = NA)
-  res <- f64_run_tool("perf-ratchet", c(
-    "--baseline", shQuote(ws$baseline), "--observations", shQuote(ws$obs),
-    "--summary", shQuote(ws$summary), "--out", shQuote(ws$out), "--commit", "abc1234"
-  ))
-  expect_equal(res$status, 0L, info = paste(res$output, collapse = "\n"))
+  res <- f64_run_ratchet(ws)
+  f64_expect_ok(res)
   got <- perf_read_baseline(ws$baseline)
   expect_equal(as.numeric(got$a$median_s), 0.009)
   expect_identical(got$a$commit, "abc1234")
@@ -369,11 +347,8 @@ test_that("F64 ratchet: tools/perf-ratchet honours CUPLYR_PERF_BASELINE", {
   b <- list(a = f64_entry(0.010, last = 0.009))
   ws <- f64_workspace(b, f64_obs(a = 0.0085))
   withr::local_envvar(CUPLYR_PERF_BASELINE = ws$baseline)
-  res <- f64_run_tool("perf-ratchet", c(
-    "--observations", shQuote(ws$obs), "--summary", shQuote(ws$summary),
-    "--out", shQuote(ws$out), "--commit", "abc1234"
-  ))
-  expect_equal(res$status, 0L, info = paste(res$output, collapse = "\n"))
+  res <- f64_run_ratchet(ws, baseline = NULL)
+  f64_expect_ok(res)
   expect_equal(as.numeric(perf_read_baseline(ws$baseline)$a$median_s), 0.009)
 })
 
@@ -383,36 +358,25 @@ test_that("F64 ratchet: tools/perf-ratchet is a no-op on a failed gate and fails
   ws <- f64_workspace(b, f64_obs(a = 0.005), summary = failed)
   withr::local_envvar(CUPLYR_PERF_BASELINE = NA)
   before <- f64_md5(ws$baseline)
-  res <- f64_run_tool("perf-ratchet", c(
-    "--baseline", shQuote(ws$baseline), "--observations", shQuote(ws$obs),
-    "--summary", shQuote(ws$summary), "--out", shQuote(ws$out), "--commit", "abc1234"
-  ))
-  expect_equal(res$status, 0L, info = paste(res$output, collapse = "\n"))
+  res <- f64_run_ratchet(ws)
+  f64_expect_ok(res)
   expect_identical(f64_md5(ws$baseline), before)
 
   # Passing gate, but the observations file is missing: non-zero, untouched.
   ws2 <- f64_workspace(b, obs = NULL)
   before2 <- f64_md5(ws2$baseline)
-  res2 <- f64_run_tool("perf-ratchet", c(
-    "--baseline", shQuote(ws2$baseline), "--observations", shQuote(ws2$obs),
-    "--summary", shQuote(ws2$summary), "--out", shQuote(ws2$out), "--commit", "abc1234"
-  ))
+  res2 <- f64_run_ratchet(ws2)
   expect_false(identical(res2$status, 0L))
   expect_identical(f64_md5(ws2$baseline), before2)
 
   # No baseline given at all (no --baseline, no CUPLYR_PERF_BASELINE): an
   # error, never a default. The observations path doesn't exist either, so a
   # wrong default could not write anything.
-  res3 <- f64_run_tool("perf-ratchet", c(
-    "--observations", shQuote(ws2$obs), "--summary", shQuote(ws2$summary),
-    "--out", shQuote(ws2$out), "--commit", "abc1234"
-  ))
+  res3 <- f64_run_ratchet(ws2, baseline = NULL)
   expect_false(identical(res3$status, 0L))
 })
 
-# ---------------------------------------------------------------------------
-# Theo's deliberate set (raise) of an entry
-# ---------------------------------------------------------------------------
+# --- perf_baseline_set(): a deliberate set (raise) of an entry ---
 
 test_that("F64 ratchet: perf_baseline_set raises or adds entries and refuses bad requests", {
   dir <- withr::local_tempdir()
@@ -423,11 +387,11 @@ test_that("F64 ratchet: perf_baseline_set raises or adds entries and refuses bad
   ))
   set <- f64_lib()$perf_baseline_set
 
-  set(path, c(filter_chain_eager = 0.012, new_bench = 0.05), recorded_at = "2026-10-23T12:00:00+0000")
+  set(path, c(filter_chain_eager = 0.012, new_bench = 0.05), recorded_at = f64_at)
   got <- perf_read_baseline(path)
   expect_equal(as.numeric(got$filter_chain_eager$median_s), 0.012)
   expect_identical(got$filter_chain_eager$commit, "manual")
-  expect_identical(got$filter_chain_eager$recorded_at, "2026-10-23T12:00:00+0000")
+  expect_identical(got$filter_chain_eager$recorded_at, f64_at)
   expect_null(got$filter_chain_eager$last_observed_s)
   expect_equal(as.numeric(got$new_bench$median_s), 0.05)
   expect_equal(as.numeric(got[["_calibration"]]$median_s), 0.065)
@@ -457,7 +421,7 @@ test_that("F64 ratchet: tools/perf-baseline-set sets entries in the baseline it 
 
   res <- f64_run_tool("perf-baseline-set", c("--baseline", shQuote(path), "filter_chain_eager=0.02", "new_bench=0.05"))
   if (any(grepl("merge is running", res$output))) testthat::skip("a merge holds merge.lock")
-  expect_equal(res$status, 0L, info = paste(res$output, collapse = "\n"))
+  f64_expect_ok(res)
   got <- perf_read_baseline(path)
   expect_equal(as.numeric(got$filter_chain_eager$median_s), 0.02)
   expect_identical(got$filter_chain_eager$commit, "manual")
@@ -468,7 +432,7 @@ test_that("F64 ratchet: tools/perf-baseline-set sets entries in the baseline it 
   # Without --baseline it uses CUPLYR_PERF_BASELINE.
   res <- f64_run_tool("perf-baseline-set", "filter_chain_eager=0.03")
   if (any(grepl("merge is running", res$output))) testthat::skip("a merge holds merge.lock")
-  expect_equal(res$status, 0L, info = paste(res$output, collapse = "\n"))
+  f64_expect_ok(res)
   expect_equal(as.numeric(perf_read_baseline(decoy)$filter_chain_eager$median_s), 0.03)
 
   # Refusals leave the file alone.
@@ -482,24 +446,21 @@ test_that("F64 ratchet: tools/perf-baseline-set sets entries in the baseline it 
 
 test_that("F64 ratchet: tools/perf-ratchet never takes merge.lock (merge-queue holds it)", {
   for (f in c("perf-ratchet", "perf-ratchet.R", "perf-ratchet-lib.R")) {
-    txt <- readLines(file.path(f64_tools_dir(), f))
+    txt <- readLines(repo_tool(f))
     code <- txt[!grepl("^\\s*#", txt)]
     expect_false(any(grepl("flock|merge\\.lock", code)), info = f)
   }
 })
 
 test_that("F64 ratchet: tools/perf records observations like the gate does", {
-  perf <- paste(readLines(file.path(f64_tools_dir(), "perf")), collapse = "\n")
+  perf <- paste(readLines(repo_tool("perf")), collapse = "\n")
   expect_match(perf, "CUPLYR_PERF_OBSERVATIONS", fixed = TRUE)
 })
 
-# ---------------------------------------------------------------------------
-# Call sites: merge-queue runs the ratchet only after a passing gate and its
-# ff-merge; merge-gate records the observations
-# ---------------------------------------------------------------------------
+# --- the call sites in merge-queue and merge-gate ---
 
 test_that("F64 ratchet: merge-queue calls tools/perf-ratchet in its success branch only", {
-  mq <- readLines(file.path(f64_tools_dir(), "merge-queue"))
+  mq <- readLines(repo_tool("merge-queue"))
   ff <- grep("merge -q --ff-only", mq, fixed = TRUE)
   code <- !grepl("^\\s*#", mq)
   ratchet <- which(grepl("tools/perf-ratchet", mq, fixed = TRUE) & code)
@@ -521,16 +482,14 @@ test_that("F64 ratchet: merge-queue calls tools/perf-ratchet in its success bran
 })
 
 test_that("F64 ratchet: merge-gate records the perf observations into the gate directory", {
-  mg <- paste(readLines(file.path(f64_tools_dir(), "merge-gate")), collapse = "\n")
+  mg <- paste(readLines(repo_tool("merge-gate")), collapse = "\n")
   expect_match(mg, "CUPLYR_PERF_OBSERVATIONS=\"$out/perf_observations.tsv\"", fixed = TRUE)
 })
 
-# ---------------------------------------------------------------------------
-# Guard hooks
-# ---------------------------------------------------------------------------
+# --- Guard hooks ---
 
 f64_hook <- function(hook, input) {
-  path <- normalizePath(testthat::test_path("..", "..", ".claude", "hooks", hook), mustWork = FALSE)
+  path <- repo_tool("..", ".claude", "hooks", hook)
   if (!file.exists(path)) testthat::skip(paste(hook, "is not present"))
   if (!nzchar(Sys.which("jq"))) testthat::skip("jq is not available")
   json <- as.character(jsonlite::toJSON(list(tool_input = input), auto_unbox = TRUE))

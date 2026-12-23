@@ -1,9 +1,4 @@
-# Smoke tests for the mirrored oracle helpers (helper-oracle.R)
-#
-# These exercise `expect_same_as_dplyr()` / `expect_same_as_dplyr_lazy()` on
-# the currently-supported dplyr surface only, so this file must pass today.
-# It is not itself a parity suite -- it just proves the harness works before
-# later phases add one `test-dplyr-<file>.R` per dplyr test file.
+# Smoke tests for the oracle helpers (helper-oracle.R) on one pipeline per core verb.
 
 test_that("filter() + select() pipeline matches dplyr", {
   skip_if_no_gpu()
@@ -21,8 +16,7 @@ test_that("filter() + select() pipeline matches dplyr", {
       dplyr::select(x, y)
   }
 
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
+  expect_dplyr_both(df, pipeline)
 })
 
 test_that("mutate() pipeline matches dplyr", {
@@ -39,8 +33,7 @@ test_that("mutate() pipeline matches dplyr", {
   }
 
   # column types are compared exactly (double + double must stay double).
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
+  expect_dplyr_both(df, pipeline)
 })
 
 test_that("arrange() pipeline matches dplyr", {
@@ -56,8 +49,7 @@ test_that("arrange() pipeline matches dplyr", {
       dplyr::arrange(x, y)
   }
 
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
+  expect_dplyr_both(df, pipeline)
 })
 
 test_that("group_by() + summarise() pipeline matches dplyr", {
@@ -68,19 +60,7 @@ test_that("group_by() + summarise() pipeline matches dplyr", {
     val = c(1, 2, 3, 4, 5, 6)
   )
 
-  # `.groups=` is left at its real default (Phase 6, task 3: cuplyr's
-  # summarise() now implements dplyr's own "drop_last" default exactly --
-  # see R/summarise.R's `resolve_summarise_groups()`) -- with a single
-  # grouping column (`grp`), drop_last peels it away entirely, so both
-  # sides end up ungrouped either way; the group_vars() comparison in
-  # `expect_same_as_dplyr()` verifies this directly instead of papering over
-  # it with an explicit `.groups = "drop"` workaround.
-  #
-  # `n` is bound locally so the bare `n()` call resolves for the dplyr
-  # oracle even though this package doesn't attach dplyr (tests only use
-  # `dplyr::` qualified calls elsewhere); cuplyr's own aggregation parser
-  # matches on the deparsed `n()` text and never evaluates this binding, so
-  # it's inert on the GPU side.
+  # `n` is bound locally: the tests do not attach dplyr.
   pipeline <- function(tbl) {
     n <- dplyr::n
     tbl |>
@@ -89,8 +69,7 @@ test_that("group_by() + summarise() pipeline matches dplyr", {
   }
 
   # Group-by aggregation order is not guaranteed, so arrange before compare.
-  expect_same_as_dplyr(df, pipeline, arrange_by = "grp")
-  expect_same_as_dplyr_lazy(df, pipeline, arrange_by = "grp")
+  expect_dplyr_both(df, pipeline, arrange_by = "grp")
 })
 
 test_that("join pipeline matches dplyr", {
@@ -105,19 +84,8 @@ test_that("join pipeline matches dplyr", {
     y = c(200, 300, 400, 500)
   )
 
-  # The pipeline receives only the left table; the right table is joined
-  # from the closure, converted to the matching representation (tibble for
-  # the CPU oracle, tbl_gpu for the GPU side).
-  pipeline <- function(left) {
-    right <- if (is_tbl_gpu(left)) {
-      tbl_gpu(right_df, lazy = is_lazy(left))
-    } else {
-      dplyr::as_tibble(right_df)
-    }
-    dplyr::left_join(left, right, by = "id")
-  }
+  pipeline <- function(left) dplyr::left_join(left, table_like(left, right_df), by = "id")
 
   # cuDF join output order is not guaranteed to match dplyr's, so arrange.
-  expect_same_as_dplyr(left_df, pipeline, arrange_by = "id")
-  expect_same_as_dplyr_lazy(left_df, pipeline, arrange_by = "id")
+  expect_dplyr_both(left_df, pipeline, arrange_by = "id")
 })

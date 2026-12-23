@@ -1,50 +1,31 @@
-# F36 acceptance tests: when the advisory many-to-many warning fires.
+# When the advisory many-to-many warning fires (dplyr 1.2.1
+# R/join-rows.R::compute_join_relationship()): with `relationship = NULL` it is only
+# considered for equality joins (any non-`==` condition means no warning), and it is
+# skipped when the join is called indirectly (the caller's top env is neither the global
+# env nor the package under test). An explicit `relationship` is always checked.
 #
-# dplyr 1.2.1 R/join-rows.R::compute_join_relationship(): with the default
-# `relationship = NULL` the warning is only considered for equality joins
-# ("Inequality and overlap joins often generate many-to-many relationships by
-# nature"): ANY non-`==` condition, including a mix of equi and non-equi
-# conditions, means no warning. It is also skipped when the join is called
-# indirectly (`is_direct(user_env)` is FALSE: the caller's top env is neither
-# the global env nor the package under test). An explicit `relationship` is
-# always checked. Verified with tools/r (scratchpad/parity/features/F36/probe/p1.out).
-#
-# cuplyr's lazy joins check cardinality at collect time; the direct/indirect
-# decision is the one made where the join verb was called.
+# Lazy joins check cardinality at collect time; direct or indirect is decided where the
+# join verb was called.
 
 m2m_class <- "dplyr_warning_join_relationship_many_to_many"
 
 f36w_x <- data.frame(id = c(1, 1, 2), v = c(1, 5, 3))
 f36w_y <- data.frame(id = c(1, 1, 2), lo = c(0, 2, 0), hi = c(10, 10, 10))
 
-f36w_like <- function(d, df) {
-  if (!is_tbl_gpu(d)) {
-    return(tibble::as_tibble(df))
-  }
-  tbl_gpu(df, lazy = identical(d$exec_mode, "lazy"))
-}
-
 # Same rows as dplyr, and no many-to-many warning from either side.
 f36w_no_warning <- function(pipeline, arrange_by) {
-  expect_no_warning(
-    expect_same_as_dplyr(f36w_x, pipeline, arrange_by = arrange_by),
-    class = m2m_class
-  )
-  expect_no_warning(
-    expect_same_as_dplyr_lazy(f36w_x, pipeline, arrange_by = arrange_by),
-    class = m2m_class
-  )
+  expect_no_warning(expect_dplyr_both(f36w_x, pipeline, arrange_by = arrange_by), class = m2m_class)
 }
 
 test_that("inequality joins never warn many-to-many", {
   skip_if_no_gpu()
   for (join in list(inner_join, left_join, right_join, full_join)) {
     f36w_no_warning(
-      function(d) join(d, f36w_like(d, f36w_y), by = dplyr::join_by(v >= lo, v <= hi)),
+      function(d) join(d, table_like(d, f36w_y), by = dplyr::join_by(v >= lo, v <= hi)),
       arrange_by = c("id.x", "v", "id.y", "lo")
     )
     f36w_no_warning(
-      function(d) join(d, f36w_like(d, f36w_y), by = dplyr::join_by(v > lo)),
+      function(d) join(d, table_like(d, f36w_y), by = dplyr::join_by(v > lo)),
       arrange_by = c("id.x", "v", "id.y", "lo")
     )
   }
@@ -53,17 +34,16 @@ test_that("inequality joins never warn many-to-many", {
 test_that("between(), within() and overlaps() joins never warn many-to-many", {
   skip_if_no_gpu()
   x2 <- data.frame(id = c(1, 1, 2), v = c(1, 5, 3), v2 = c(2, 6, 4))
-  y_like <- function(d) f36w_like(d, f36w_y)
   for (by in list(dplyr::join_by(between(v, lo, hi)),
                   dplyr::join_by(within(v, v2, lo, hi)),
                   dplyr::join_by(overlaps(v, v2, lo, hi)))) {
     expect_no_warning(
-      expect_same_as_dplyr(x2, function(d) inner_join(d, y_like(d), by = by),
+      expect_same_as_dplyr(x2, function(d) inner_join(d, table_like(d, f36w_y), by = by),
                            arrange_by = c("id.x", "v", "id.y", "lo")),
       class = m2m_class
     )
     expect_no_warning(
-      expect_same_as_dplyr_lazy(x2, function(d) left_join(d, y_like(d), by = by),
+      expect_same_as_dplyr_lazy(x2, function(d) left_join(d, table_like(d, f36w_y), by = by),
                                 arrange_by = c("id.x", "v", "id.y", "lo")),
       class = m2m_class
     )
@@ -74,7 +54,7 @@ test_that("a mix of equi and non-equi conditions never warns", {
   skip_if_no_gpu()
   for (join in list(inner_join, left_join, full_join)) {
     f36w_no_warning(
-      function(d) join(d, f36w_like(d, f36w_y), by = dplyr::join_by(id, v >= lo)),
+      function(d) join(d, table_like(d, f36w_y), by = dplyr::join_by(id, v >= lo)),
       arrange_by = c("id", "v", "lo")
     )
   }
@@ -85,7 +65,7 @@ test_that("a lazy non-equi join followed by a pushed-down filter does not warn",
   f36w_no_warning(
     function(d) {
       d |>
-        inner_join(f36w_like(d, f36w_y), by = dplyr::join_by(v >= lo)) |>
+        inner_join(table_like(d, f36w_y), by = dplyr::join_by(v >= lo)) |>
         filter(v > 1, hi > 5)
     },
     arrange_by = c("id.x", "v", "id.y", "lo")

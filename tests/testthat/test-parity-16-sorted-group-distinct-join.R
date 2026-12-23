@@ -127,8 +127,7 @@ test_that("summarise(.by = ) on sorted keys: first appearance is key order", {
   pipe <- function(d) summarise(d, sv = sum(v), n = n(), .by = k)
   expect_true(all(p16_both(df, pipe, "summarise") >= 1))
   # keys descending: first appearance is not key order, and must be kept
-  pipe2 <- function(d) summarise(d, sv = sum(v), n = n(), .by = c(k, s))
-  expect_dplyr_both(df[40:1, ], pipe2)
+  expect_dplyr_both(df[40:1, ], function(d) summarise(d, sv = sum(v), n = n(), .by = c(k, s)))
   expect_dplyr_both(df[40:1, ], pipe)
 })
 
@@ -148,8 +147,7 @@ test_that("summarise() by sorted double keys with NaN, NA and -0", {
   df <- data.frame(k = c(-0, 0, -0, 1, 1, NA, NaN, NA, NaN), x = 1:9)
   pipe <- function(d) summarise(group_by(d, k), s = sum(x), n = n())
   expect_dplyr_both(df, pipe)
-  pipe2 <- function(d) summarise(d, s = sum(x), n = n(), .by = k)
-  expect_dplyr_both(df, pipe2)
+  expect_dplyr_both(df, function(d) summarise(d, s = sum(x), n = n(), .by = k))
   # cudf order (NaN, then NA) as well
   df2 <- data.frame(k = c(1, 2, 2, NaN, NaN, NA, NA), x = 1:7)
   expect_dplyr_both(df2, pipe)
@@ -182,8 +180,7 @@ test_that("summarise() on 0 rows, one group and .drop = FALSE", {
     k = factor(c("a", "a", "c", "c"), levels = c("a", "b", "c")),
     x = c(1, 2, 3, 4)
   )
-  pipe_drop <- function(d) summarise(group_by(d, k, .drop = FALSE), s = sum(x), n = n())
-  expect_dplyr_both(f, pipe_drop)
+  expect_dplyr_both(f, function(d) summarise(group_by(d, k, .drop = FALSE), s = sum(x), n = n()))
 })
 
 # --- distinct() ------------------------------------------------------------------

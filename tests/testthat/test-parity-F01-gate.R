@@ -1,22 +1,8 @@
-# F01 (coder-owned) tests for the merge gate's conformance decision:
-# conformance_gate_check(), conformance_gate_feature_name() and
-# conformance_load_known_failures() in tools/conformance-lib.R. Pure R on
-# small data frames; no GPU. Skipped when tools/ is absent (build-ignored).
+# The merge gate's conformance decision: conformance_gate_check(),
+# conformance_gate_feature_name() and conformance_load_known_failures() of
+# tools/conformance-lib.R, on small data frames.
 
-f01g_lib <- local({
-  cache <- NULL
-  function() {
-    tools_dir <- normalizePath(testthat::test_path("..", "..", "tools"), mustWork = FALSE)
-    if (!dir.exists(tools_dir)) {
-      testthat::skip("tools/ is not present (build-ignored); harness tests need a checkout")
-    }
-    if (is.null(cache)) {
-      cache <<- new.env(parent = globalenv())
-      sys.source(file.path(tools_dir, "conformance-lib.R"), envir = cache)
-    }
-    cache
-  }
-})
+f01g_lib <- function() repo_tool_lib("conformance-lib.R")
 
 f01g_ids <- function(...) {
   x <- c(...)
@@ -60,7 +46,7 @@ test_that("F01 gate: pass -> not_exercised is a regression when the harness is u
 test_that("F01 gate: listed pass -> fail/error is an accepted known failure", {
   base <- f01g_ids(t1 = "pass", t2 = "pass", t3 = "pass")
   new <- f01g_ids(t1 = "fail", t2 = "error", t3 = "pass")
-  # one row listed only in the candidate's copy, one only in dev's
+  # one row listed only in the candidate's copy, one only in main's
   r <- f01g_check(base, new, known_candidate = f01g_known("t1"), known_base = f01g_known("t2"))
   expect_true(r$ok)
   expect_setequal(r$accepted$test, c("t1", "t2"))
@@ -87,7 +73,7 @@ test_that("F01 gate: the owner is blocked until its rows pass and are deleted", 
   expect_length(r$owner_failures, 2)
   expect_match(r$owner_failures[1], "t1, which is fail")
   expect_match(r$owner_failures[2], "must delete its row")
-  # row only in dev's copy (deleted on the branch) but still failing
+  # row only in main's copy (deleted on the branch) but still failing
   r <- f01g_check(base, f01g_ids(t1 = "fail", t2 = "fail"),
     known_base = f01g_known("t1"), feature = "F07")
   expect_false(r$ok)
@@ -164,9 +150,7 @@ test_that("F01 gate: known-failures file is validated", {
 })
 
 test_that("F01 gate: the committed known-failures file is valid", {
-  f01g_lib()
-  path <- normalizePath(testthat::test_path("..", "..", "tools", "conformance-known-failures.tsv"),
-    mustWork = FALSE)
+  path <- repo_tool("conformance-known-failures.tsv")
   kf <- f01g_lib()$conformance_load_known_failures(path)
   expect_true(file.exists(path))
   # Owners delete their rows when they merge; only additions need a test edit.
@@ -208,7 +192,7 @@ test_that("F01 gate: rows the candidate adds relative to dev are reported", {
   expect_equal(added(kc, kb, ec, eb), c(
     "conformance: NOTE: candidate adds known-failure row test-a.R :: t2 (owner F07)",
     "conformance: NOTE: candidate adds exclusion test-a.R :: e2 (C2)"))
-  # dev has no exclusions file; deletions add nothing
+  # main has no exclusions file; deletions add nothing
   expect_length(added(kb, kc, NULL, NULL), 0)
   expect_length(added(kc[0, ], kc, ec, NULL), 2)
 })
