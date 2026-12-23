@@ -245,9 +245,12 @@ C++ in `inst/binding/src/`: `ops_<verb>.cpp` holds the kernels of a verb, and
 |---|---|
 | `gpu_table.hpp` | the table behind `$ptr`: shared columns, `get_table_view()`, `make_gpu_table_xptr()` |
 | `ops_expr.cpp`, `expr_eval.hpp`, `expr_cse.hpp` | expression entry points; the evaluator; common subexpressions |
-| `int_sum.hpp`, `zero_sign.hpp`, `ts_agg.hpp` | sums with R's integer, signed-zero and overflow rules; timestamp means |
+| `ast_builder.hpp` | building libcudf AST expressions, for the evaluator and the arithmetic around reducers and rolling windows |
+| `groupby_aggs.hpp`, `int_sum.hpp`, `zero_sign.hpp`, `ts_agg.hpp` | R's reducers as libcudf aggregations, with R's missing-value, integer, signed-zero and overflow rules; timestamp means |
+| `ops_rolling.*`, `roll_median.cpp` | rolling windows whose cost doesn't grow with their width; `roll_median()` runs on the CPU |
+| `type_names.hpp`, `column_utils.hpp`, `cuda_utils.hpp` | the type strings of `schema$types`; host-side questions about a column; checked CUDA calls |
 | `transfer_io.cpp`, `transfer_staging.*`, `r_strings.hpp`, `r_to_column.hpp` | upload and collect |
-| `io_parquet.cpp`, `parquet_footer.*`, `io_csv.cpp` | file readers, the footer check |
+| `io_parquet.cpp`, `parquet_footer.*`, `io_csv.cpp`, `io_common.hpp` | file readers, the footer check, what the readers share |
 | `sorted_path.*` | the sorted fast paths |
 | `memory_resource.cpp`, `cuplyr_mr.hpp`, `gpu_scope.cpp` | the memory resource, its RMM shims, release scopes |
 | `cuplyr_compat.hpp` | every difference between libcudf 26.02 and 26.10 |
@@ -260,7 +263,7 @@ C++ in `inst/binding/src/`: `ops_<verb>.cpp` holds the kernels of a verb, and
 ```r
 # R/ast.R: constructor, and the node's output names and types
 ast_<verb> <- function(input, ...) ast_node("<verb>", input = input, ...)
-node_schema.ast_<verb> <- function(node) { ... }        # through infer_schema_from()
+#   and a case for "<verb>" in infer_schema_from()
 
 # R/<verb>.R
 <verb>.tbl_gpu <- function(.data, ...) {
