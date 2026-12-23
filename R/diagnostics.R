@@ -76,23 +76,32 @@
 #' diagnostics(format = "json")
 diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   format <- match.arg(format)
+  info <- diag_collect()
+  if (redact) {
+    info <- diag_redact(info)
+  }
+  if (format == "json") {
+    cat(to_json(info), "\n", sep = "")
+  } else {
+    diag_print(info)
+  }
+  invisible(info)
+}
+
+# The list diagnostics() returns. It is for broken installs, so every lookup is
+# wrapped: none may fail.
+diag_collect <- function() {
   info <- list()
 
   # -- Package versions --
-  info$cuplyr_version <- tryCatch(
-    as.character(utils::packageVersion("cuplyr")),
-    error = function(e) "not installed"
-  )
+  version_of <- function(pkg) {
+    tryCatch(as.character(utils::packageVersion(pkg)), error = function(e) "not installed")
+  }
+  info$cuplyr_version <- version_of("cuplyr")
   info$r_version <- paste0(R.version$major, ".", R.version$minor)
   info$r_platform <- R.version$platform
-  info$rcpp_version <- tryCatch(
-    as.character(utils::packageVersion("Rcpp")),
-    error = function(e) "not installed"
-  )
-  info$dplyr_version <- tryCatch(
-    as.character(utils::packageVersion("dplyr")),
-    error = function(e) "not installed"
-  )
+  info$rcpp_version <- version_of("Rcpp")
+  info$dplyr_version <- version_of("dplyr")
 
   # -- OS info --
   info$os <- Sys.info()[["sysname"]]
@@ -113,12 +122,8 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
     nvcc <- file.path(info$cuda_home, "bin", "nvcc")
     if (!file.exists(nvcc)) nvcc <- Sys.which("nvcc")
     if (nzchar(nvcc)) {
-      out <- system2(nvcc, "--version", stdout = TRUE, stderr = TRUE)
-      line <- grep("release", out, value = TRUE)
-      if (length(line) > 0) {
-        m <- regmatches(line, regexpr("[0-9]+\\.[0-9]+", line))
-        if (length(m) > 0) m[1] else "unknown"
-      } else "unknown"
+      version <- parse_cuda_release_version(system2(nvcc, "--version", stdout = TRUE, stderr = TRUE))
+      if (is.na(version)) "unknown" else version
     } else "nvcc not found"
   }, error = function(e) "error")
 
@@ -135,13 +140,12 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   info$cudf_home <- Sys.getenv("CUDF_HOME", "")
 
   # The binding first: loading it (when nothing has tried yet) maps the libcudf
-  # read below. Without one, the loader's reason (see further down).
+  # read below.
   state <- tryCatch(cuplyr_backend_state(load = TRUE),
                     error = function(e) list(loaded = FALSE, source = NA_character_, path = NA_character_,
                                              problem = NA_character_, class = NA_character_))
 
-  # The versions cuplyr was compiled against (no GPU needed). Every lookup
-  # below is wrapped: diagnostics() is for broken installs, so it must not fail.
+  # The versions cuplyr was compiled against (no GPU needed)
   built <- tryCatch(cuplyr_build_versions(), error = function(e) NULL)
   info$libcudf_version <- diag_chr(built[["libcudf"]])
   info$rmm_version <- diag_chr(built[["rmm"]])
@@ -151,30 +155,13 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   info$libcudf_path <- diag_chr(tryCatch(loaded_libcudf_path(), error = function(e) NULL))
   # (the managed runtime ships no headers: its libcudf takes the lock's version)
   info$libcudf_loaded_version <- tryCatch({
-    if (is.na(info$libcudf_path)) {
-      NA_character_
-    } else {
-      managed <- tryCatch(cuplyr_managed_libcudf_version(info$libcudf_path),
-                          error = function(e) NA_character_)
-      if (!is.na(managed)) {
-        managed
-      } else {
-        prefix <- dirname(dirname(info$libcudf_path))
-        read_cudf_version_header(
-          file.path(prefix, "include", "cudf", "version_config.hpp")
-        )
-      }
-    }
+    lib <- info$libcudf_path
+    managed <- tryCatch(cuplyr_managed_libcudf_version(lib), error = function(e) NA_character_)
+    if (is.na(lib) || !is.na(managed)) managed else libcudf_version_in(dirname(dirname(lib)))
   }, error = function(e) NA_character_)
 
   # -- GPU info --
-  info$gpu <- tryCatch({
-    if (requireNamespace("cuplyr", quietly = TRUE)) {
-      gpu_details()
-    } else {
-      list(available = FALSE, note = "cuplyr not loaded")
-    }
-  }, error = function(e) list(available = FALSE, error = conditionMessage(e)))
+  info$gpu <- tryCatch(gpu_details(), error = function(e) list(available = FALSE, error = conditionMessage(e)))
 
   # -- GPU memory resource --
   info$memory <- diag_memory()
@@ -185,10 +172,8 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   # -- Library paths --
   info$ld_library_path <- Sys.getenv("LD_LIBRARY_PATH", "")
 
-  # The binding in use (R/binding.R), not libs/cuplyr.so: the package has no
-  # libs/. Without one the loader's reason: not installed, no binding for this R,
-  # no driver, or a file whose routines differ from the manifest.
-  so_path <- if (isTRUE(state$loaded)) state$path else NULL
+  # The binding in use, or why there is none
+  so_path <- if (isTRUE(state$loaded)) state$path
   info$binding_source <- diag_chr(state$source)
   info$cuplyr_so_path <- if (!is.null(so_path)) {
     so_path
@@ -207,30 +192,26 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
     } else NA_character_
   }, error = function(e) "readelf not available")
 
-  # -- Redaction --
-  if (redact) {
-    redact_path <- cuplyr_redactor()
-    # every character value, however nested (a new field can't leak)
-    redact_all <- function(x) {
-      if (is.character(x)) {
-        x[] <- vapply(x, redact_path, "", USE.NAMES = FALSE)
-        x
-      } else if (is.list(x)) {
-        x[] <- lapply(x, redact_all)
-        x
-      } else {
-        x
-      }
+  info
+}
+
+# `info` with every character value redacted, however nested (a new field can't leak).
+diag_redact <- function(info) {
+  redact_path <- cuplyr_redactor()
+  redact_all <- function(x) {
+    if (is.character(x)) {
+      x[] <- vapply(x, redact_path, "", USE.NAMES = FALSE)
+    } else if (is.list(x)) {
+      x[] <- lapply(x, redact_all)
     }
-    info <- redact_all(info)
+    x
   }
+  redact_all(info)
+}
 
-  if (format == "json") {
-    cat(to_json(info), "\n", sep = "")
-    return(invisible(info))
-  }
-
-  # -- Print --
+# The text report.
+diag_print <- function(info) {
+  or_not_set <- function(x) if (nzchar(x)) x else "(not set)"
   cat("cuplyr diagnostics\n")
   cat(strrep("=", 50), "\n\n")
 
@@ -253,8 +234,8 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   cat("\n")
 
   cat("RAPIDS / libcudf\n")
-  cat("  CONDA_PREFIX: ", if (nzchar(info$conda_prefix)) info$conda_prefix else "(not set)", "\n")
-  cat("  CUDF_HOME:    ", if (nzchar(info$cudf_home)) info$cudf_home else "(not set)", "\n")
+  cat("  CONDA_PREFIX: ", or_not_set(info$conda_prefix), "\n")
+  cat("  CUDF_HOME:    ", or_not_set(info$cudf_home), "\n")
   cat("  libcudf (built against): ", diag_show(info$libcudf_version), "\n", sep = "")
   cat("  libcudf (loaded):        ", diag_show(info$libcudf_loaded_version),
       "  ", diag_show(info$libcudf_path, "(no libcudf loaded)"), "\n", sep = "")
@@ -314,7 +295,7 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   cat("\n")
 
   cat("Library Paths\n")
-  cat("  LD_LIBRARY_PATH: ", if (nzchar(info$ld_library_path)) info$ld_library_path else "(not set)", "\n")
+  cat("  LD_LIBRARY_PATH: ", or_not_set(info$ld_library_path), "\n")
   cat("  binding:         ", info$cuplyr_so_path, "\n")
   cat("  binding source:  ", diag_show(info$binding_source, "none"), "\n")
   if (!is.na(info$cuplyr_runpath)) {
@@ -323,8 +304,6 @@ diagnostics <- function(redact = TRUE, format = c("text", "json")) {
   cat("\n")
   cat(strrep("=", 50), "\n")
   cat("Paste this output in bug reports: https://github.com/bbtheo/cuplyr/issues\n")
-
-  invisible(info)
 }
 
 # A character scalar from a lookup result: NA when the lookup gave nothing
@@ -344,8 +323,8 @@ diag_gib <- function(bytes) {
 }
 
 # The GPU memory resource, from gpu_memory_state(). When it can't be read
-# (`available` is FALSE) the resource is unknown, so NA: gpu_memory_state()
-# then reports "cuda", which only means that nothing is installed.
+# (`available` is FALSE) that reports "cuda", which only means that nothing is
+# installed: the resource is unknown, so NA.
 diag_memory <- function() {
   state <- tryCatch(gpu_memory_state(), error = function(e) NULL)
   num <- function(x) if (is.numeric(x) && length(x) == 1L) as.numeric(x) else NA_real_
@@ -358,25 +337,14 @@ diag_memory <- function() {
   )
 }
 
-# One row per cuplyr option, user and internal: the value in use and where it
-# came from (cuplyr_options()), plus the registry's default and whether the
-# option is internal. The default is NA both when it is computed at run time
-# (the registry's `computed`) and when it is no value at all.
+# One row per cuplyr option, user and internal: cuplyr_options(), plus the registry's
+# default (NA when it is computed at run time or is no value at all) and whether the
+# option is internal.
 diag_options <- function() {
-  # cuplyr_options() warns about an invalid option and reports its default.
-  # With options(warn = 2) that warning would become an error and empty the
-  # table. diagnostics() is a report that must not fail, so here the warning is
-  # printed (warn = 1) instead of raised.
-  #
-  # But a warning that is printed counts as given, and cuplyr gives each one
-  # only once per session: under warn = 2 every later read would then stay
-  # quiet, while ?cuplyr-options promises that each one raises it again until
-  # the value is fixed. So, when the caller has warn = 2 or more, the invalid-
-  # option warnings seen here are forgotten again on the way out
-  # (opt_forget_warned(), as memory_resource_install() and opt_reraise() do).
-  # Under warn 0 or 1 nothing is forgotten: the user saw the warning, as with
-  # any other read. Only warnings signalled here are collected, so one given
-  # before diagnostics() stays given.
+  # cuplyr_options() warns about an invalid option. Under options(warn = 2) that
+  # would be an error and empty the table, so the warning is printed instead
+  # (warn = 1). It then counts as given, while ?cuplyr-options promises that under
+  # warn = 2 each read raises it again: the warnings seen here are forgotten on exit.
   strict <- getOption("warn", 0) >= 2
   seen <- list()
   old <- options(warn = min(getOption("warn", 0), 1))
@@ -408,10 +376,9 @@ diag_options <- function() {
   })
 }
 
-# The libcudf version in a version_config.hpp, formatted as RAPIDS (and
-# configure) write it: "MAJOR.MM.PATCH", e.g. "26.02.0". NA when the file is
-# missing or has no CUDF_VERSION_MAJOR and CUDF_VERSION_MINOR. A missing PATCH
-# means 0.
+# The libcudf version in a version_config.hpp, formatted as RAPIDS (and configure)
+# write it, such as "26.02.0". NA when the file is missing or names no version; a
+# missing PATCH means 0.
 read_cudf_version_header <- function(file) {
   if (length(file) != 1L || is.na(file) || !file.exists(file)) {
     return(NA_character_)
@@ -434,15 +401,9 @@ read_cudf_version_header <- function(file) {
   sprintf("%d.%02d.%d", major, minor, patch)
 }
 
-# A small JSON writer, so that diagnostics() needs no JSON package (it has to
-# work on a broken install). It handles what diagnostics() holds:
-#   NULL, NA, NaN, Inf  -> null
-#   logical             -> true / false
-#   number              -> up to 15 significant digits
-#   string              -> quoted and escaped
-#   named list          -> object
-#   unnamed list, or a vector that is not length 1 -> array
-#   data frame          -> array of one object per row
+# A small JSON writer, so that diagnostics() needs no JSON package on a broken install:
+# NULL, NA, NaN and Inf are null, a named list an object, an unnamed list or a vector
+# that is not length 1 an array, a data frame an array of one object per row.
 to_json <- function(x) {
   if (is.null(x)) {
     return("null")
@@ -480,12 +441,10 @@ to_json <- function(x) {
   }
 }
 
-# The function that redacts one string: HOME (and what it resolves to, longest
-# first) becomes "~", and the user name becomes "<user>" where it is a path
-# segment (a "/" on at least one side, so a short name leaves version strings,
-# option names and the GPU name alone). useBytes: a path with non-UTF-8 bytes
-# must not make gsub() fail. An empty HOME is skipped (gsub() refuses an empty
-# pattern), and so is HOME = "/" (it would turn every "/" into "~").
+# The function that redacts one string: HOME (and what it resolves to, longest first)
+# becomes "~", and the user name "<user>" where it is a path segment, so a short name
+# leaves version strings, option names and the GPU name alone. useBytes: a path with
+# non-UTF-8 bytes must not make gsub() fail.
 cuplyr_redactor <- function(home = Sys.getenv("HOME", "~"), user = Sys.info()[["user"]]) {
   homes <- unique(c(home, normalizePath(home, mustWork = FALSE)))
   homes <- homes[nzchar(homes) & homes != "/" & !is.na(homes)]

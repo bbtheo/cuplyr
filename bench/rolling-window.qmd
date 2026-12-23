@@ -1768,7 +1768,7 @@ f1_oom_txt <- if (!is.na(failed_at)) sprintf("%s back-to-back calls without %s r
 # where cuplyr's dropped tables go in that gc(): the memory resource cuplyr runs on
 # (read at render time; the timings ran under the same package defaults)
 mr_kind <- tryCatch(cuplyr:::gpu_memory_state()$resource, error = function(e) NA_character_)
-mr_release <- tryCatch(cuplyr:::memory_resource_release_threshold(), error = function(e) NA_real_)
+mr_release <- tryCatch(cuplyr:::cuplyr_opt("release_threshold"), error = function(e) NA_real_)
 free_txt <- switch(if (is.na(mr_kind)) "unknown" else mr_kind,
   async = paste0(sprintf("cuplyr's GPU tables go back to CUDA's asynchronous memory pool, cuplyr's default memory resource, with %s inside that untimed %s", code("cudaFreeAsync"), code("gc()")),
                  if (is.na(mr_release)) ", and the pool keeps the memory for reuse (no release threshold is set)" else

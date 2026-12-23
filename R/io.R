@@ -1,14 +1,14 @@
-# Parquet on the GPU (F85)
+# Parquet on the GPU
 #
-# read_parquet_gpu() decodes a parquet file with libcudf on the GPU, so the
-# file's compressed bytes are what cross the PCIe bus (DECIMAL columns are the
-# exception, they go through the host). A lazy read is a *scan*: an `ast_source` node whose
-# `scan` field names the files, holds what the footer said at call time (the
-# fingerprint) and is read by lower_scan() when the plan runs. src/io_parquet.cpp
-# has the libcudf glue; every condition is raised here.
+# read_parquet_gpu() decodes a parquet file with libcudf on the GPU, so the file's
+# compressed bytes are what cross the PCIe bus (DECIMAL columns go through the
+# host). A lazy read is a *scan*: an `ast_source` node whose `scan` field names the
+# files, holds what the footer said at call time (the fingerprint) and is read by
+# lower_scan() when the plan runs. io_parquet.cpp has the libcudf glue; every
+# condition is raised here.
 
-# The record of the last read and of the last write, for tests
-# (`parquet_last_read()`, `parquet_last_write()`), and the write's slice budget.
+# The record of the last read and of the last write, for tests, and the write's
+# slice budget.
 parquet_state <- new.env(parent = emptyenv())
 parquet_state$slice_bytes <- 256 * 2^20
 
@@ -19,12 +19,18 @@ parquet_state$slice_bytes <- 256 * 2^20
 # A classed parquet error naming the file. `kind` is one of not_found, invalid,
 # unsupported_type, schema_changed, file_emptied, schema_mismatch, write,
 # compression, unknown_column, columns.
-abort_parquet <- function(kind, msg, path = NULL, bullets = NULL, call = NULL) {
+abort_parquet <- function(kind, msg, path = NULL, bullets = NULL) {
   rlang::abort(
     c(msg, bullets),
     class = c(paste0("cuplyr_error_parquet_", kind), "cuplyr_error_parquet"),
-    path = path, call = call
+    path = path, call = NULL
   )
+}
+
+check_parquet_exists <- function(path) {
+  if (!file.exists(path)) {
+    abort_parquet("not_found", sprintf("Parquet file '%s' does not exist.", path), path)
+  }
 }
 
 # "'a', 'b', 'c', ...": at most three of `paths`.
@@ -34,8 +40,7 @@ parquet_files_shown <- function(paths) {
 }
 
 # "parquet file 'a.parquet'", or for several files, which libcudf reads as one
-# and does not say which of them it failed on, "one of the parquet files 'a',
-# 'b'" (at most three are named).
+# without saying which of them it failed on, "one of the parquet files 'a', 'b'".
 parquet_files_label <- function(paths) {
   if (length(paths) == 1L) {
     return(sprintf("parquet file '%s'", paths))
@@ -47,10 +52,7 @@ parquet_files_label <- function(paths) {
 # for wrap_gpu_call() (retry, then `cuplyr_error_gpu_oom`), with the file added
 # to the message that wrap_gpu_call() quotes.
 parquet_cpp_error <- function(e, path, kind = "invalid", what = "read", pushed = character()) {
-  if (inherits(e, "cuplyr_error_parquet")) {
-    stop(e)
-  }
-  if (is_gpu_fatal_error(e)) {
+  if (inherits(e, "cuplyr_error_parquet") || is_gpu_fatal_error(e)) {
     stop(e)
   }
   if (is_gpu_oom_error(e)) {
@@ -78,40 +80,37 @@ parquet_cpp_error <- function(e, path, kind = "invalid", what = "read", pushed =
 }
 
 # -----------------------------------------------------------------------------
-# The type map: one place (F105's collect rules)
+# The type map
 # -----------------------------------------------------------------------------
 
-# The type the file column has once read (the schema type), by the libcudf type
-# the reader returns. A type that is not in the table stays as it is (LIST,
-# STRUCT, DURATION_*): it is in the schema but reading it is an error.
+# The schema type of a file column, by the libcudf type the reader returns.
+# DICTIONARY32 is left out on purpose: the reader never returns one for the files
+# we map, and if it ever did it has to be refused here rather than reach a verb, a
+# vctrs path or a preview.
+parquet_types <- c(
+  BOOL8 = "BOOL8", INT32 = "INT32", INT64 = "INT64", FLOAT64 = "FLOAT64", STRING = "STRING",
+  TIMESTAMP_DAYS = "TIMESTAMP_DAYS", TIMESTAMP_MICROSECONDS = "TIMESTAMP_MICROSECONDS",
+  FLOAT32 = "FLOAT64", UINT32 = "FLOAT64",
+  DECIMAL32 = "FLOAT64", DECIMAL64 = "FLOAT64", DECIMAL128 = "FLOAT64",
+  INT8 = "INT32", INT16 = "INT32", UINT8 = "INT32", UINT16 = "INT32", UINT64 = "INT64",
+  TIMESTAMP_SECONDS = "TIMESTAMP_MICROSECONDS", TIMESTAMP_MILLISECONDS = "TIMESTAMP_MICROSECONDS",
+  TIMESTAMP_NANOSECONDS = "TIMESTAMP_MICROSECONDS"
+)
+
+# A type that is not in the table (LIST, STRUCT, DURATION_*) stays as it is: it is
+# in the schema but reading it is an error.
 parquet_type_map <- function(file_type) {
-  switch(file_type,
-    BOOL8 = , INT32 = , INT64 = , FLOAT64 = , STRING = , TIMESTAMP_DAYS = ,
-    TIMESTAMP_MICROSECONDS = file_type,
-    FLOAT32 = , UINT32 = , DECIMAL32 = , DECIMAL64 = , DECIMAL128 = "FLOAT64",
-    INT8 = , INT16 = , UINT8 = , UINT16 = "INT32",
-    UINT64 = "INT64",
-    TIMESTAMP_SECONDS = , TIMESTAMP_MILLISECONDS = , TIMESTAMP_NANOSECONDS = "TIMESTAMP_MICROSECONDS",
-    file_type
-  )
+  if (parquet_type_supported(file_type)) parquet_types[[file_type]] else file_type
 }
 
-# Can the reader's output of this type be normalised to an R-facing type? A real
-# DICTIONARY32 is not in the list on purpose (N10/N14): the reader never returns
-# one for the files we map, and if it ever did it would be refused here rather
-# than reach a verb, a vctrs path or a preview.
 parquet_type_supported <- function(file_type) {
-  file_type %in% c("BOOL8", "INT32", "INT64", "FLOAT64", "STRING", "TIMESTAMP_DAYS",
-                   "TIMESTAMP_MICROSECONDS", "FLOAT32", "UINT32", "DECIMAL32", "DECIMAL64",
-                   "DECIMAL128", "INT8", "INT16", "UINT8", "UINT16", "UINT64",
-                   "TIMESTAMP_SECONDS", "TIMESTAMP_MILLISECONDS", "TIMESTAMP_NANOSECONDS")
+  file_type %in% names(parquet_types)
 }
 
 # Can a read of `scan` round a value, and so warn (parquet_raise_read_issues())?
-# The reader's DECIMAL columns become doubles and its nanosecond timestamps
-# microseconds (normalise() in src/io_parquet.cpp), the only roundings it does.
-# From the footer types of the columns the scan reads: whether a value is
-# rounded is known only after the read.
+# DECIMAL columns become doubles and nanosecond timestamps microseconds, the only
+# roundings normalise() (io_parquet.cpp) does. Whether a value is rounded is known
+# only after the read, so this goes by the footer types of the columns read.
 parquet_scan_may_round <- function(scan) {
   cols <- scan$columns %||% scan$file_names
   any(scan$file_types[match(cols, scan$file_names)] %in%
@@ -136,9 +135,7 @@ scan_read_may_signal <- function(scan) {
 # directory and anything libcudf cannot open are classed errors naming the file.
 parquet_probe <- function(paths) {
   lapply(paths, function(p) {
-    if (!file.exists(p)) {
-      abort_parquet("not_found", sprintf("Parquet file '%s' does not exist.", p), p)
-    }
+    check_parquet_exists(p)
     if (dir.exists(p)) {
       abort_parquet("invalid", sprintf("'%s' is a directory, not a parquet file.", p), p,
                     bullets = c(i = "Partitioned directories are not supported; pass the files."))
@@ -155,19 +152,15 @@ parquet_probe <- function(paths) {
 # Rows of the files from their footers alone (no column is decoded). The same
 # classed errors as a probe.
 parquet_nrow <- function(paths) {
-  for (p in paths) {
-    if (!file.exists(p)) {
-      abort_parquet("not_found", sprintf("Parquet file '%s' does not exist.", p), p)
-    }
-  }
+  for (p in paths) check_parquet_exists(p)
   tryCatch(gpu_parquet_nrow(paths),
            error = function(e) parquet_cpp_error(e, paths, "invalid", "read"))
 }
 
 # What a file's footer says that the reader does not: the factor levels, ordered
-# flag and time zones, as a list(levels, tz) keyed by column name. Nothing here
-# is trusted: a value that does not parse means "no information" for that
-# column, and nothing in a footer is ever unserialized.
+# flag and time zones, as a list(levels, tz) keyed by column name. Nothing here is
+# trusted: a value that does not parse means "no information" for that column, and
+# nothing in a footer is ever unserialized.
 #  - files cuplyr wrote: `cuplyr.levels.<col>` (netstrings), `cuplyr.ordered.<col>`,
 #    `cuplyr.tz.<col>` ("z:<zone>", or "na" for an absent tzone)
 #  - files arrow wrote: the Timestamp zones of `ARROW:schema`
@@ -234,8 +227,7 @@ parquet_schema_for <- function(cols, info, meta) {
   )
 }
 
-# A schema with the footer's columns: the fingerprint and metadata to compare a
-# file against what the scan saw.
+# What a file is compared with to see whether it changed since the scan saw it.
 parquet_fingerprint <- function(info, meta) {
   list(names = info$names, types = info$types, meta = meta)
 }
@@ -513,15 +505,21 @@ read_parquet_gpu <- function(path, columns = NULL, lazy = NULL) {
 
   wrap_gpu_call("read_parquet", {
     scan <- parquet_make_scan(paths, columns)
-    schema <- scan$schema
-    scan$schema <- NULL
-    if (identical(mode, "lazy")) {
-      new_tbl_gpu(ptr = NULL, schema = schema, lazy_ops = ast_source(schema, scan = scan),
-                  exec_mode = "lazy")
-    } else {
-      new_tbl_gpu(ptr = lower_scan(scan, schema), schema = schema, exec_mode = "eager")
-    }
+    new_scan_tbl(parquet_make_scan(paths, columns), mode)
   })
+}
+
+# The table of a new scan record (with its `schema`): a plan that reads it when
+# `mode` is "lazy", else the data, read now.
+new_scan_tbl <- function(scan, mode) {
+  schema <- scan$schema
+  scan$schema <- NULL
+  if (identical(mode, "lazy")) {
+    new_tbl_gpu(ptr = NULL, schema = schema, lazy_ops = ast_source(schema, scan = scan),
+                exec_mode = "lazy")
+  } else {
+    new_tbl_gpu(ptr = lower_scan(scan, schema), schema = schema, exec_mode = "eager")
+  }
 }
 
 # The scan record of `paths`: the footers probed, the files compared with each
@@ -567,9 +565,9 @@ parquet_make_scan <- function(paths, columns) {
 }
 
 # Read a scan: probe the footers again, compare them with the scan's fingerprint,
-# read, normalise, report. `schema` is the R-facing schema of the columns the
-# read returns. `scan$limit` (a preview) reads only that many rows.
-# @return the pointer to the GPU table
+# read, normalise, report. `schema` is the R-facing schema of the columns the read
+# returns. `scan$limit` (a preview) reads only that many rows. Returns the pointer
+# to the GPU table.
 lower_scan <- function(scan, schema) {
   if (identical(scan$format, "csv")) {
     return(csv_lower_scan(scan, schema))
@@ -580,30 +578,25 @@ lower_scan <- function(scan, schema) {
   pushed_cols <- unique(vapply(unlist(lapply(scan$predicates, `[[`, "atoms"), recursive = FALSE, use.names = FALSE),
                                function(a) a$col, character(1)))
   for (k in seq_along(paths)) {
-    d <- parquet_diff(want, parquet_fingerprint(infos[[k]], parquet_footer_meta(infos[[k]])))
-    if (!is.null(d)) {
-      abort_parquet("schema_changed",
-                    sprintf("Parquet file '%s' changed after it was opened.", paths[[k]]),
-                    paths[[k]], bullets = c(x = d, i = "Call `read_parquet_gpu()` again."))
-    }
+    change <- parquet_diff(want, parquet_fingerprint(infos[[k]], parquet_footer_meta(infos[[k]])))
     # a column whose conjunct went to the reader must still have statistics the
     # reader can use; the plan can't be rebuilt from here, so this is a change
     # of the file like any other
     bad_now <- intersect(pushed_cols, infos[[k]]$stats_bad)
-    if (length(bad_now) > 0L) {
+    if (is.null(change) && length(bad_now) > 0L) {
+      change <- sprintf("The statistics of column%s %s are malformed now.",
+                        if (length(bad_now) > 1L) "s" else "", paste0("`", bad_now, "`", collapse = ", "))
+    }
+    if (!is.null(change)) {
       abort_parquet("schema_changed",
                     sprintf("Parquet file '%s' changed after it was opened.", paths[[k]]),
-                    paths[[k]],
-                    bullets = c(x = sprintf("The statistics of column%s %s are malformed now.",
-                                            if (length(bad_now) > 1L) "s" else "",
-                                            paste0("`", bad_now, "`", collapse = ", ")),
-                                i = "Call `read_parquet_gpu()` again."))
+                    paths[[k]], bullets = c(x = change, i = "Call `read_parquet_gpu()` again."))
     }
   }
 
   # A min()/max() type was decided from this file's non-zero footer count
-  # (minmax_mark_scan(), F124): dplyr gives a double for a zero-row input, so the
-  # plan's type no longer holds if the rows are gone.
+  # (minmax_mark_scan()): dplyr gives a double for a zero-row input, so the plan's
+  # type no longer holds if the rows are gone.
   if (isTRUE(scan$typed_nonzero) && sum(vapply(infos, function(i) i$nrow, numeric(1))) == 0) {
     abort_parquet("file_emptied",
                   sprintf("Parquet file%s %s changed after it was opened: it has no rows now.",
@@ -694,11 +687,8 @@ parquet_raise_read_issues <- function(ptr, cols, paths) {
   invisible()
 }
 
-# Internal test hook: what the last scan read asked of the reader (paths, columns,
-# predicates, rows_read, row_groups_total, row_groups_after_stats,
-# row_groups_after_bloom), NULL before any read since the last `reset = TRUE`. A
-# footer probe is not a read.
-# @keywords internal
+# Test hook: what the last scan read asked of the reader, NULL before any read since
+# the last `reset = TRUE`. A footer probe is not a read.
 parquet_last_read <- function(reset = FALSE) {
   out <- parquet_state$last
   if (isTRUE(reset)) {
@@ -712,11 +702,9 @@ parquet_last_read <- function(reset = FALSE) {
 # write_parquet_gpu()
 # -----------------------------------------------------------------------------
 
-# Internal test hook: the bytes of table data one slice of a write holds (a
-# double). With no argument it is returned; with a positive number (`Inf`: one
-# slice, a single write) it is set and the previous value returned invisibly.
-# A slice is whole row groups, at least one.
-# @keywords internal
+# Test hook: the bytes of table data one slice of a write holds. With no argument it
+# is returned; with a positive number (`Inf`: a single write) it is set and the
+# previous value returned invisibly. A slice is whole row groups, at least one.
 parquet_write_slice_bytes <- function(bytes) {
   if (missing(bytes)) {
     return(parquet_state$slice_bytes)
@@ -729,13 +717,10 @@ parquet_write_slice_bytes <- function(bytes) {
   invisible(old)
 }
 
-# Internal test hook: what the last successful write did (slices, slice_rows
-# (rows per slice; the last slice can be shorter, or longer by up to
-# row_group_size - row_group_rows rows when it takes the single write's last
-# group), row_group_rows (rows of a full row group), nrow, table_bytes), NULL before any
-# write since the last `reset = TRUE`. `reset = TRUE` clears the record and
-# returns NULL.
-# @keywords internal
+# Test hook: what the last successful write did, NULL before any write since the
+# last `reset = TRUE`: slices, slice_rows (per slice; the last can be shorter, or up
+# to row_group_size - row_group_rows rows longer when it takes the single write's
+# last group), row_group_rows (of a full row group), nrow, table_bytes.
 parquet_last_write <- function(reset = FALSE) {
   out <- parquet_state$last_write
   if (isTRUE(reset)) {
@@ -745,12 +730,9 @@ parquet_last_write <- function(reset = FALSE) {
   out
 }
 
-# Internal test hook: the parsed footer of a file (src/parquet_layout_hook.cpp).
-# list(num_rows, kv (named character, footer order), schema (leaf columns:
-# name, physical, repetition, converted), row_groups (num_rows,
-# total_byte_size), chunks (one row per row group and column, statistics as
-# lowercase hex)).
-# @keywords internal
+# Test hook: the parsed footer of a file (parquet_layout_hook.cpp): num_rows, kv
+# (footer order), schema (the leaf columns), row_groups, chunks (one row per row
+# group and column, statistics as lowercase hex).
 parquet_footer_layout <- function(path) {
   f <- parquet_footer_layout_cpp(path.expand(path))
   list(
@@ -859,9 +841,8 @@ write_parquet_gpu <- function(.data, path, compression = "snappy", row_group_siz
         ), call = NULL)
       ))
     }
-    # Write beside the target and rename it into place, so a write that fails
-    # (a full disk, a directory without room) leaves the file it was asked to
-    # replace as it was.
+    # Write beside the target and rename it into place, so a write that fails (a
+    # full disk) leaves the file it was asked to replace as it was.
     tmp <- tempfile(pattern = paste0(".", basename(path), "."), tmpdir = dirname(path), fileext = ".tmp")
     done <- tryCatch(
       gpu_parquet_write(ptr, nms, tmp, compression, as.integer(row_group_size %||% 0L), keys, vals,
@@ -958,18 +939,16 @@ scan_footer_nrow <- function(x) {
   parquet_nrow(scan$paths)
 }
 
-# libcudf decodes whole row groups, so a preview is only as cheap as the row
-# groups that hold its first rows. A first row group of this many rows or fewer,
-# and of this many bytes of column data (the footer's size of all its columns,
-# uncompressed, even if the plan selects a few), is a preview-sized read; anything
-# larger is not read for a preview.
+# libcudf decodes whole row groups, so a preview is only as cheap as the row groups
+# that hold its first rows. A first row group of at most this many rows and bytes of
+# column data (the footer's uncompressed size of all its columns, even if the plan
+# selects a few) is read for a preview; anything larger is not.
 scan_preview_max_rows <- 65536
 scan_preview_max_bytes <- 128 * 1024^2
 
-# The first `n` rows of a "projection" plan over a scan as a materialized table:
-# the plan runs over a scan limited to `n` rows. NULL when the row groups that
-# hold those rows are large (printing a table must not read a big file); errors
-# propagate.
+# The first `n` rows of a "projection" plan over a scan as a materialized table, or
+# NULL when the row groups that hold those rows are large (printing a table must not
+# read a big file). Errors propagate.
 scan_preview_table <- function(x, n) {
   scan <- scan_of_projection(x)
   paths <- scan$paths
@@ -979,11 +958,7 @@ scan_preview_table <- function(x, n) {
       return(NULL)
     }
   } else {
-    for (p in paths) {
-      if (!file.exists(p)) {
-        abort_parquet("not_found", sprintf("Parquet file '%s' does not exist.", p), p)
-      }
-    }
+    for (p in paths) check_parquet_exists(p)
     widest <- tryCatch(gpu_parquet_preview_rows(paths, n, scan_preview_max_bytes),
                        error = function(e) parquet_cpp_error(e, paths, "invalid", "read"))
     if (widest > scan_preview_max_rows) {
@@ -1001,9 +976,8 @@ dim_desc_n <- function(nrow, ncol) {
          if (cli::is_utf8_output()) " \u00d7 " else " x ", count_label(ncol))
 }
 
-# "parquet[a.parquet; cols=x,y]" for print.ast_node()/ast_to_string() (debugging
-# text, not what explain()/show_query() print, see R/plan-text.R): the file(s),
-# the columns the scan returns and, once pushed (phase B), the filter.
+# "parquet[a.parquet; cols=x,y; filter=...]" for print.ast_node()/ast_to_string()
+# (debugging text, not what explain()/show_query() print, see R/plan-text.R).
 scan_to_string <- function(scan, schema) {
   if (identical(scan$format, "csv")) {
     return(csv_scan_to_string(scan, schema))

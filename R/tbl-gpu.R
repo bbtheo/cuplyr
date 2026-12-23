@@ -182,10 +182,9 @@ tbl_gpu <- function(data, ..., lazy = NULL) {
   UseMethod("tbl_gpu")
 }
 
-# With libcudf's large strings disabled (LIBCUDF_LARGE_STRINGS_ENABLED not "1"),
-# a column whose characters reach the INT64-offsets threshold cannot be stored.
-# Refuse it here, before df_to_gpu() allocates the columns ahead of it. With
-# large strings enabled (the default) this costs one libcudf flag check.
+# With libcudf's large strings disabled (LIBCUDF_LARGE_STRINGS_ENABLED not "1"), a
+# column whose characters reach the INT64-offsets threshold can't be stored: refuse
+# it before df_to_gpu() allocates the columns ahead of it.
 check_string_columns_fit <- function(upload) {
   limit <- large_strings_limit_if_disabled()
   if (limit < 0) return(invisible())
@@ -207,17 +206,15 @@ check_string_columns_fit <- function(upload) {
 #' @rdname tbl_gpu
 #' @export
 tbl_gpu.data.frame <- function(data, ..., lazy = NULL) {
-  # A rowwise_df uploads as a rowwise table (F49): its rowwise vars become
-  # `$groups` and the table is flagged `$rowwise` (see new_tbl_gpu()), so no
-  # verb can mistake the vars for real groups. The data goes up ungrouped.
+  # A rowwise_df uploads ungrouped, its rowwise vars as the `$groups` of a table
+  # flagged `$rowwise` (see new_tbl_gpu()).
   orig <- data
   is_rowwise <- inherits(data, "rowwise_df")
   if (is_rowwise) {
     data <- dplyr::ungroup(data)
   }
-  # `vctrs::unspecified()` columns (all NA) upload as plain logical; their
-  # names ride on the table (`$unspecified`) so row-only verbs and filtering
-  # joins can give the class back at collect().
+  # `vctrs::unspecified()` columns (all NA) upload as plain logical; their names
+  # ride on the table (`$unspecified`) so collect() can give the class back.
   unspec <- vapply(data, inherits, logical(1), what = "vctrs_unspecified")
   unspec_names <- NULL
   if (any(unspec)) {
@@ -237,8 +234,7 @@ tbl_gpu.data.frame <- function(data, ..., lazy = NULL) {
   }
   check_string_columns_fit(upload)
   ptr <- wrap_gpu_call("tbl_gpu", df_to_gpu(upload))
-  # TIMESTAMP_DAYS holds whole days: the upload floors a fractional Date (the
-  # day R prints) and flags the columns it touched on the pointer.
+  # The upload floors a fractional Date (the day R prints) and flags its column.
   frac <- attr(ptr, "fractional_dates")
   if (!is.null(frac)) {
     attr(ptr, "fractional_dates") <- NULL
@@ -248,7 +244,6 @@ tbl_gpu.data.frame <- function(data, ..., lazy = NULL) {
   warn_unrepresentable_timestamps(names(upload), ptr)
   ptr <- strip_timestamp_flags(ptr)
 
-  # Build schema with factor levels for round-trip fidelity
   factor_levels <- lapply(data, function(col) {
     if (is.factor(col)) {
       # UTF-8 like the strings on the GPU and the ones collect() returns.
@@ -259,10 +254,9 @@ tbl_gpu.data.frame <- function(data, ..., lazy = NULL) {
       lvls
     } else NULL
   })
-  # By position: `data` may carry duplicated names. NULL entries are dropped
-  # to keep the schema compact.
+  # By position: `data` may carry duplicated names.
   types <- vapply(data, gpu_type_from_r, character(1))
-  # POSIXct zones (F32): the instant is UTC on the GPU, the tzone is metadata.
+  # The instant is UTC on the GPU, the tzone is metadata.
   zones <- vapply(data, function(col) {
     if (inherits(col, "POSIXct")) tz_of_attr(col) else "UTC"
   }, character(1))
@@ -275,10 +269,10 @@ tbl_gpu.data.frame <- function(data, ..., lazy = NULL) {
 
   exec_mode <- resolve_exec_mode(lazy)
 
-  # A cudf table with no columns has no rows, so a zero-column data frame
-  # keeps its row count on the R side (`$nrow`, see new_tbl_gpu()). A grouped_df
-  # uploads grouped (with its `.drop`); the data frame's own attributes and a
-  # bare data.frame class ride on the table (F31).
+  # A cudf table with no columns has no rows, so a zero-column data frame keeps
+  # its row count on the R side (`$nrow`). A grouped_df uploads grouped, with its
+  # `.drop`; the data frame's own attributes and a bare data.frame class ride on
+  # the table.
   groups <- dplyr::group_vars(orig)
   out <- new_tbl_gpu(ptr = ptr, schema = schema, exec_mode = exec_mode,
                      groups = groups,
@@ -291,31 +285,24 @@ tbl_gpu.data.frame <- function(data, ..., lazy = NULL) {
   with_frame_attrs(out, frame_attrs(orig))
 }
 
-# Upload for the "other side" of a two-table verb (join y, set-op y, a non-first
-# bind input). dplyr ignores y's grouping there, so a rowwise_df goes up
-# ungrouped (a rowwise tbl_gpu y is read for its columns only). Other data
-# frames are unchanged.
-# @keywords internal
+# Upload for the other side of a two-table verb (join y, set-op y, a non-first bind
+# input). dplyr ignores y's grouping there, so a rowwise_df goes up ungrouped.
 upload_other_side <- function(y, lazy = FALSE) {
   if (inherits(y, "rowwise_df")) y <- dplyr::ungroup(y)
   tbl_gpu(y, lazy = lazy)
 }
 
-# Data-frame attributes (F31). dplyr's dplyr_reconstruct() copies a template's
-# attributes (all but names/row.names/class) onto a verb's result. On a tbl_gpu
-# they are the object's own R attributes other than names/class, so that
-# `attr(gt, "foo")` works as on a data frame (attr() has no S3 dispatch, a list
-# field could never answer it). `groups` is the grouped_df structure, not a
-# user attribute. A bare `data.frame` class is the field `$bare_df` (see
-# new_tbl_gpu()). Metadata only: no GPU work.
-# @keywords internal
+# Data-frame attributes. dplyr_reconstruct() copies a template's attributes (all
+# but names/row.names/class) onto a verb's result. On a tbl_gpu they are the
+# object's own attributes, so that `attr(gt, "foo")` works as on a data frame
+# (attr() has no S3 dispatch, a list field could never answer it). `groups` is the
+# grouped_df structure, not a user attribute.
 frame_attrs <- function(x) {
   a <- attributes(x)
   a[!names(a) %in% c("names", "row.names", "class", "groups")]
 }
 
-# `x` with exactly the attributes `attrs` added (existing ones are replaced).
-# @keywords internal
+# `x` with the attributes `attrs` added (existing ones are replaced).
 with_frame_attrs <- function(x, attrs) {
   for (nm in names(attrs)) {
     attr(x, nm) <- attrs[[nm]]
@@ -324,7 +311,6 @@ with_frame_attrs <- function(x, attrs) {
 }
 
 # `x` without its data-frame attributes (summarise() rebuilds the frame).
-# @keywords internal
 strip_frame_attrs <- function(x) {
   for (nm in names(frame_attrs(x))) {
     attr(x, nm) <- NULL
@@ -335,10 +321,9 @@ strip_frame_attrs <- function(x) {
 # What a verb result inherits from its input `from` (a tbl_gpu, or a data
 # frame for the binds): its attributes, whether it is a bare data.frame, and
 # whether it is grouped.
-# @keywords internal
 frame_meta <- function(from) {
   # A rowwise table counts as grouped here: dplyr_reconstruct.rowwise_df()
-  # rebuilds with rowwise_df(), so it hands over nothing either (F49).
+  # rebuilds with rowwise_df(), so it hands over nothing either.
   if (is_tbl_gpu(from)) {
     list(attrs = frame_attrs(from), bare = isTRUE(.subset2(from, "bare_df")),
          grouped = length(.subset2(from, "groups")) > 0L || is_rowwise_gpu(from))
@@ -348,10 +333,9 @@ frame_meta <- function(from) {
   }
 }
 
-# Copy `from`'s attributes and bare class onto the verb result `out` verbatim
-# (compute(), group_by(), ...: verbs that rebuild a table but whose result
-# dplyr leaves as is). `bare` is dropped when `out` is grouped.
-# @keywords internal
+# Copy `from`'s attributes and bare class onto the verb result `out` verbatim, for
+# verbs whose result dplyr leaves as is (compute(), group_by(), ...). `bare` is
+# dropped when `out` is grouped.
 copy_frame_meta <- function(out, from, attrs = TRUE, bare = TRUE) {
   meta <- frame_meta(from)
   if (attrs) {
@@ -363,16 +347,13 @@ copy_frame_meta <- function(out, from, attrs = TRUE, bare = TRUE) {
   out
 }
 
-# dplyr's rule for a verb's result (dplyr_reconstruct() of the input): an
-# UNGROUPED input hands its attributes (unless `attrs = FALSE`: summarise()
-# and tally() rebuild the frame) and its bare data.frame class to the result;
-# a GROUPED input hands over nothing, since dplyr_reconstruct.grouped_df()
-# rebuilds with grouped_df().
-# @keywords internal
+# dplyr_reconstruct()'s rule for a verb's result: an UNGROUPED input hands over
+# its attributes (unless `attrs = FALSE`: summarise() and tally() rebuild the
+# frame) and its bare data.frame class; a GROUPED input hands over nothing, since
+# dplyr_reconstruct.grouped_df() rebuilds with grouped_df().
 carry_frame_meta <- function(out, from, attrs = TRUE) {
-  # A table with only its names and class as attributes (the usual one) has no
-  # attributes to hand over; all that is left is the bare data.frame class,
-  # which an ungrouped input gives to an ungrouped result.
+  # The usual table has only its names and class as attributes: all that is left to
+  # hand over is the bare data.frame class.
   if (is_tbl_gpu(from) && identical(names(attributes(from)), c("names", "class"))) {
     if (isTRUE(.subset2(from, "bare_df")) && length(.subset2(from, "groups")) == 0L &&
         !is_rowwise_gpu(from) && length(.subset2(out, "groups")) == 0L && !is_rowwise_gpu(out)) {
@@ -389,17 +370,13 @@ carry_frame_meta <- function(out, from, attrs = TRUE) {
 # `out` with `from`'s attributes and class instead of its own: for results
 # assembled from pieces that may carry other tables' attributes (set operations,
 # column assignment). Same rule as carry_frame_meta().
-# @keywords internal
 reset_frame_meta <- function(out, from) {
   carry_frame_meta(set_tbl_gpu_field(strip_frame_attrs(out), "bare_df", NULL), from)
 }
 
-# The one warning for a fractional Date column floored to whole days (a GPU
-# Date holds whole days): raised by the upload (tbl_gpu(), so also every CPU
-# fallback result) and by mutate()/transmute() when they build a column-free
-# fractional Date constant natively (parse_mutate_dots()). `cols` names the
-# columns.
-# @keywords internal
+# The warning for Date columns `cols` floored to whole days: raised by the upload
+# (so also for a CPU fallback's result) and by mutate()/transmute() when they build
+# a column-free fractional Date constant natively (parse_mutate_dots()).
 warn_fractional_dates <- function(cols) {
   if (length(cols) == 0L) {
     return(invisible())
@@ -414,15 +391,10 @@ warn_fractional_dates <- function(cols) {
   )
 }
 
-# The warnings for Date/POSIXct values the GPU type can't hold, which an upload
-# turned into NA: `cuplyr_warning_infinite_timestamp` (+-Inf) and
-# `cuplyr_warning_timestamp_out_of_range` (finite, beyond int32 days / int64
-# microseconds), both also `cuplyr_warning_timestamp_unrepresentable`. One
-# warning per class per upload, listing every affected column with its count.
-# `ptr` carries the flags df_to_gpu() set; `col_names` are the uploaded columns'
-# names (the user's output names, so a constant uploaded under a temp name
-# passes the real ones).
-# @keywords internal
+# The warnings for Date/POSIXct values the GPU type can't hold, which the upload
+# turned into NA: one per class per upload, listing every affected column with its
+# count. `ptr` carries the flags df_to_gpu() set; `col_names` are the user's output
+# names (a constant uploaded under a temp name passes the real ones).
 warn_unrepresentable_timestamps <- function(col_names, ptr) {
   warn_timestamp_counts(
     col_names,
@@ -434,25 +406,19 @@ warn_unrepresentable_timestamps <- function(col_names, ptr) {
 # The warnings of warn_unrepresentable_timestamps() from the counts: `inf` and
 # `oor` are the (1-based) indices into `col_names` of the columns with +-Inf /
 # out-of-range values (`NULL` for none), `inf_n` and `oor_n` their counts.
-# @keywords internal
 warn_timestamp_counts <- function(col_names, inf, inf_n, oor, oor_n) {
   kinds <- list(
-    list(idx = inf, n = inf_n, attr = "infinite_timestamps", class = "cuplyr_warning_infinite_timestamp"),
-    list(idx = oor, n = oor_n, attr = "out_of_range_timestamps", class = "cuplyr_warning_timestamp_out_of_range")
+    list(idx = inf, n = inf_n, class = "cuplyr_warning_infinite_timestamp",
+         msg = "A GPU Date or POSIXct cannot hold +-Inf: replaced with NA in "),
+    list(idx = oor, n = oor_n, class = "cuplyr_warning_timestamp_out_of_range",
+         msg = "A GPU Date holds int32 days and a POSIXct int64 microseconds: values beyond that were replaced with NA in ")
   )
   for (k in kinds) {
-    idx <- k$idx
-    if (is.null(idx)) next
-    n <- k$n
-    listed <- paste0("`", col_names[as.integer(idx)], "` (", format(n, scientific = FALSE, trim = TRUE),
-                     ifelse(n == 1, " value)", " values)"), collapse = ", ")
-    msg <- if (identical(k$attr, "infinite_timestamps")) {
-      "A GPU Date or POSIXct cannot hold +-Inf: replaced with NA in "
-    } else {
-      "A GPU Date holds int32 days and a POSIXct int64 microseconds: values beyond that were replaced with NA in "
-    }
+    if (is.null(k$idx)) next
+    listed <- paste0("`", col_names[as.integer(k$idx)], "` (", format(k$n, scientific = FALSE, trim = TRUE),
+                     ifelse(k$n == 1, " value)", " values)"), collapse = ", ")
     rlang::warn(
-      paste0(msg, listed, "."),
+      paste0(k$msg, listed, "."),
       class = c(k$class, "cuplyr_warning_timestamp_unrepresentable")
     )
   }
@@ -460,12 +426,10 @@ warn_timestamp_counts <- function(col_names, inf, inf_n, oor, oor_n) {
 }
 
 # What the upload would change in a Date/POSIXct vector (the tests of
-# date_to_gpu()/posixct_to_gpu(), src/transfer_io.cpp): `frac` (a Date with a
-# fractional day in range, floored), `inf` (+-Inf) and `oor` (finite, beyond
-# int32 days / int64 microseconds) counts. NA and NaN are not lossy: they are NA
-# on the GPU, as in R. `lossy` is TRUE for any of them. A vector of another
-# class loses nothing.
-# @keywords internal
+# date_to_gpu()/posixct_to_gpu() in the binding): `frac` (a Date with a fractional
+# day in range, floored), and the counts `inf` (+-Inf) and `oor` (finite, beyond
+# int32 days / int64 microseconds). NA and NaN are not lossy: they are NA on the
+# GPU, as in R. A vector of another class loses nothing.
 timestamp_vector_loss <- function(value) {
   none <- list(lossy = FALSE, frac = FALSE, inf = 0, oor = 0)
   is_date <- inherits(value, "Date")
@@ -485,14 +449,12 @@ timestamp_vector_loss <- function(value) {
   list(lossy = frac || inf > 0 || oor > 0, frac = frac, inf = inf, oor = oor)
 }
 
-# The warnings for the Date/POSIXct vector constants of a mutate()/transmute()
-# call that the GPU can't hold exactly (the same ones, in the same order, as
-# the upload gives), raised once for the call, when it is made. The caller
-# checks `attr(expressions, "has_vec")` first. lower_mutate() uploads them and
-# mutes its own, so a lazy plan doesn't repeat them at every run. A vector
-# staged by across() (`skip`: the temp names) is warned for under the user
-# column the temp is copied to.
-# @keywords internal
+# The warnings for the Date/POSIXct vector constants of a mutate()/transmute() call
+# that the GPU can't hold exactly (the ones the upload gives, in the same order),
+# raised once, when the call is made: lower_mutate() uploads the constants and mutes
+# its own, so a lazy plan doesn't repeat them at every run. The caller checks
+# `attr(expressions, "has_vec")` first. A vector staged by across() (`skip`: the
+# temp names) is warned for under the user column the temp is copied to.
 warn_vector_constant_timestamps <- function(expressions, skip = character()) {
   nms <- character()
   loss <- list()
@@ -529,7 +491,6 @@ warn_vector_constant_timestamps <- function(expressions, skip = character()) {
 # For each staged temp of a mutate()/transmute() (across() computes into temps
 # and then copies them): the output column that is a bare copy of it, named by
 # the temp. A temp nothing copies is `NA`.
-# @keywords internal
 staged_copy_names <- function(expressions, temps) {
   out <- stats::setNames(rep(NA_character_, length(temps)), temps)
   for (e in expressions) {
@@ -543,18 +504,15 @@ staged_copy_names <- function(expressions, temps) {
 }
 
 # Drop the flags warn_unrepresentable_timestamps() reads from the pointer.
-# @keywords internal
 strip_timestamp_flags <- function(ptr) {
   attr(ptr, "infinite_timestamps") <- NULL
   attr(ptr, "out_of_range_timestamps") <- NULL
   ptr
 }
 
-# Internal: classes a column may carry and still have a GPU representation.
-# Anything else (ts, difftime, hms, IDate, AsIs, POSIXlt, S4, ...) would upload
-# as its bare storage type and silently change what later verbs return, so it
-# is an error.
-# @keywords internal
+# An error for a column whose class has no GPU representation (ts, difftime, hms,
+# IDate, AsIs, POSIXlt, S4, ...): it would upload as its bare storage type and
+# silently change what later verbs return.
 check_supported_column_classes <- function(data) {
   bad <- unsupported_column_labels(data)
   if (length(bad) == 0L) {
@@ -572,10 +530,8 @@ check_supported_column_classes <- function(data) {
 }
 
 # The columns of `data` whose class has no GPU representation, each as
-# "`name` <class>" (character(0) when every column can be uploaded). The one
-# class rule, shared by the upload check above and gpu_fallback()'s check of
-# a CPU result.
-# @keywords internal
+# "`name` <class>" (character(0) when every column can be uploaded). The one class
+# rule, shared by the upload check above and gpu_fallback()'s check of a CPU result.
 unsupported_column_labels <- function(data) {
   ok <- list(c("factor"), c("ordered", "factor"), "Date", c("POSIXct", "POSIXt"), "integer64")
   bad <- character()
@@ -620,7 +576,6 @@ unsupported_column_labels <- function(data) {
 
 # The fix to suggest for the labels `unsupported_column_labels()` returned,
 # one sentence per kind of column present.
-# @keywords internal
 unsupported_column_hint <- function(bad) {
   kinds <- unique(attr(bad, "kinds"))
   hint <- c(
@@ -637,51 +592,34 @@ unsupported_column_hint <- function(bad) {
 #' @rdname tbl_gpu
 #' @export
 tbl_gpu.tbl_gpu <- function(data, ..., lazy = NULL) {
-  # If lazy is specified, potentially change execution mode
-  if (!is.null(lazy)) {
-    exec_mode <- resolve_exec_mode(lazy)
-    if (identical(exec_mode, "eager")) {
-      return(as_eager(data))
-    }
-    return(as_lazy(data))
+  if (is.null(lazy)) {
+    return(data)
   }
-  data
+  if (identical(resolve_exec_mode(lazy), "eager")) as_eager(data) else as_lazy(data)
 }
 
-# Internal constructor for tbl_gpu objects
+# The constructor of tbl_gpu objects.
 #
-# Creates the S3 structure for a GPU-backed table. This is an internal
-# function and should not be called directly by users.
+# schema       list(names, types, factor_levels, tz)
+# lazy_ops     AST root node of the pending operations, NULL if none
+# nrow         row count of a ZERO-column table (cudf can't represent rows without
+#              columns); NULL otherwise. dim(), collect(), print() and compute()
+#              honour it, and push_op() refuses verbs on such a table when it has
+#              rows (check_zero_column_input()).
+# fixed_keys   a tibble of group keys (the columns of `groups`, in order) that
+#              dplyr's `slice(.preserve = TRUE)` fixes on a grouped table, else
+#              NULL. Dropped unless it matches `groups`. See fixed_keys_of()
+#              (R/group-by.R).
+# unspecified  names of BOOL8 columns that were `vctrs::unspecified()` at upload and
+#              are still the original column. Only push_op()/push_join() carry it,
+#              through row-only nodes and semi/anti joins.
+# bare_df      TRUE for an ungrouped table that came from a plain `data.frame`: it
+#              collects as one.
+# rowwise      TRUE for a rowwise table: `groups` then holds the rowwise vars
+#              (possibly none), which are NOT groups for any computation.
 #
-# @param ptr External pointer to cudf::table on GPU
-# @param schema List with `names` (character) and `types` (character)
-# @param lazy_ops AST root node for pending operations (NULL if none)
-# @param groups Character vector of grouping columns
-# @param exec_mode Execution mode: "lazy" or "eager"
-# @param nrow Row count of a ZERO-column table (cudf cannot represent rows
-#   without columns, so it lives here as `$nrow`); `NULL` otherwise. dim(),
-#   collect(), print() and compute() honour it, and push_op() refuses verbs
-#   on such a table when it has rows (check_zero_column_input()).
-# @param fixed_keys A tibble of group keys (one column per entry of `groups`,
-#   same names and order) that dplyr's `slice(.preserve = TRUE)` fixes on a
-#   grouped table, or `NULL` (the default, and the only value any constructor
-#   gets unless it passes it on purpose). Dropped unless it matches `groups`.
-#   See `fixed_keys_of()` (R/group-by.R).
-# @param unspecified Names of BOOL8 columns that were `vctrs::unspecified()`
-#   at upload and are still the original column (see tbl_gpu.data.frame()).
-#   Only push_op()/push_join() carry it, through row-only nodes and semi/anti
-#   joins; collect_frame() restores the class.
-# @param bare_df `TRUE` for a table that came from a plain `data.frame` (not a
-#   tibble) and is ungrouped: it collects as a bare data.frame (F31). Only
-#   present on the object when set, and dropped for a grouped table.
-# @param rowwise `TRUE` for a rowwise table (F49): `groups` then holds the
-#   rowwise vars (possibly none), which are NOT groups for any computation, and
-#   the object carries `$rowwise = TRUE`. The field exists only on rowwise
-#   tables (the conformance harness recognises an uploaded fixture by its
-#   fields), see is_rowwise_gpu() in R/rowwise.R. A rowwise table is never a
-#   bare data.frame.
-# @return A tbl_gpu S3 object
-# @keywords internal
+# `$bare_df` and `$rowwise` exist on the object only when TRUE: the conformance
+# harness recognises an uploaded fixture by its fields.
 new_tbl_gpu <- function(ptr = NULL,
                         schema = list(names = character(), types = character()),
                         lazy_ops = NULL,
@@ -743,13 +681,9 @@ new_tbl_gpu <- function(ptr = NULL,
   out
 }
 
-#' Resolve execution mode from explicit value, option, or environment variable
-#'
-#' @param explicit Explicit value passed to tbl_gpu() or NULL
-#' @return "lazy" or "eager"
-#' @keywords internal
+# "lazy" or "eager": from tbl_gpu()'s `lazy =` (`explicit`), else the session
+# option, else the environment variable, else the default.
 resolve_exec_mode <- function(explicit = NULL) {
-  # Explicit parameter validation and handling (highest priority)
   if (!is.null(explicit)) {
     if (isTRUE(explicit) || identical(explicit, "lazy")) {
       return("lazy")
@@ -761,10 +695,9 @@ resolve_exec_mode <- function(explicit = NULL) {
     }
   }
 
-  # Session option (second priority), then the environment variable (third).
-  # The valid path is one getOption() and at most one Sys.getenv(); anything
-  # else goes to the registry (R/options.R), which warns once about an invalid
-  # value and gives the default, "lazy".
+  # The valid path is one getOption() and at most one Sys.getenv(); anything else
+  # goes to the registry (R/options.R), which warns once about an invalid value and
+  # gives the default, "lazy".
   opt <- getOption("cuplyr.exec_mode")
   if (is.null(opt)) {
     env <- Sys.getenv("CUPLYR_EXEC_MODE", unset = "")
@@ -851,7 +784,7 @@ dim.tbl_gpu <- function(x) {
         return(c(NA_integer_, length(current_schema(x)$names)))
       }
     }
-    # a bare parquet scan knows its rows from the footer (F85)
+    # a bare parquet scan knows its rows from the footer
     if (!is.null(scan <- bare_scan_of(x))) {
       if (!identical(scan$format, "csv")) {
         return(c(as.integer(parquet_nrow(scan$paths)), length(current_schema(x)$names)))
@@ -867,19 +800,16 @@ dim.tbl_gpu <- function(x) {
   gpu_dim(x$ptr)
 }
 
-# Zero-column table: cudf always reports 0 rows for it, so only the R-side
-# count (`$nrow`, see new_tbl_gpu()) is trustworthy. `NA` (never 0) when
-# nobody recorded one. No plan is run: the verbs that keep a zero-column
-# table carry the count through push_op().
+# Zero-column table: cudf always reports 0 rows for it, so only the R-side count
+# (`$nrow`) is trustworthy. `NA` (never 0) when nobody recorded one.
 zero_column_dim <- function(x) {
   c(x[["nrow"]] %||% NA_integer_, 0L)
 }
 
-# Dimensions of the table `x$ptr` points at, WITHOUT running pending lazy
-# operations (so for a lazy table with pending ops this is the size of its
-# base table, not of its result). For cheap estimates (printing, memory
-# accounting, join-size warnings) that must never execute a plan, which
-# `dim()` does.
+# Dimensions of the table `x$ptr` points at, WITHOUT running pending operations
+# (for a lazy table: the size of its base table, not of its result). For cheap
+# estimates (printing, memory accounting, join-size warnings) that must never
+# execute a plan, as `dim()` does.
 base_dim <- function(x) {
   # (.subset2(): no `$` dispatch, verbs ask this on their hot path)
   n_cols <- length(.subset2(.subset2(x, "schema"), "names"))
@@ -934,10 +864,9 @@ dimnames.tbl_gpu <- function(x) {
 #' @export
 names.tbl_gpu <- function(x) {
   if (called_from_vctrs(sys.parent())) {
-    # vctrs asks `names(x)` for the names of the ROWS of a vector (a data
-    # frame's row names, which tbl_gpu doesn't have). Answering with the
-    # column names would make `vec_slice(x, "colname")` silently pick a row
-    # and mis-name `vec_c()` results.
+    # vctrs asks `names(x)` for the names of the ROWS (a data frame's row names,
+    # which tbl_gpu doesn't have). The column names would make
+    # `vec_slice(x, "colname")` silently pick a row and mis-name `vec_c()` results.
     return(NULL)
   }
   x$schema$names
@@ -987,10 +916,9 @@ called_from_vctrs <- function(p) {
   # Refuse before any state changes: a grouped table can't carry duplicates.
   check_dup_names_ungrouped(value, x$groups)
 
-  # Pending lazy ops: the new names have to go through the AST, because
-  # `current_schema()` is inferred from it and ignores the base schema's names.
-  # A rename by name can't address (or produce) duplicated names, so those go
-  # through a positional rename node.
+  # Pending lazy ops: the new names have to go through the AST, from which
+  # `current_schema()` is inferred. A rename by name can't address (or produce)
+  # duplicated names, so those go through a positional rename node.
   if (has_pending_ops(x)) {
     old <- current_schema(x)$names
     if (!anyDuplicated(old) && !anyDuplicated(value) && !anyNA(c(old, value)) &&
@@ -1005,9 +933,9 @@ called_from_vctrs <- function(p) {
                                  positions = which(changed))))
   }
 
-  # Keep the name-keyed metadata (grouping, factor levels) in step. Factor
-  # levels are re-laid out by position: a by-name list keeps whatever order
-  # earlier ops left it in, which stops being enough once a name repeats.
+  # Keep the name-keyed metadata (grouping, factor levels) in step. Factor levels
+  # are re-laid out by position: a by-name list keeps whatever order earlier ops
+  # left it in, which stops being enough once a name repeats.
   old <- x$schema$names
   if (length(x$groups) > 0) {
     x$groups <- value[match(x$groups, old)]

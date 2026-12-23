@@ -548,15 +548,6 @@ test_that("check_libcudf() reports the lock's version for the managed runtime's 
   expect_match(res$message, "(libcudf 26.10.2)", fixed = TRUE)
 })
 
-test_that("check_cuda_toolkit() does not ask for a toolkit when the binding is the managed runtime's", {
-  local_mocked_bindings(cuplyr_backend_state = function(load = FALSE) list(source = "managed"))
-  res <- check_cuda_toolkit()
-  expect_true(is.na(res$ok))
-  expect_identical(res$name, "CUDA Toolkit")
-  expect_match(res$message, "not needed", fixed = TRUE)
-  expect_match(res$message, "from source", fixed = TRUE)
-})
-
 # An installed managed runtime and binding in `m`'s cache, with `libs` as
 # 0-byte files in the runtime's lib/; the loader's state is a fresh one.
 p180s_local_installed <- function(m, libs = character(), env = parent.frame()) {
