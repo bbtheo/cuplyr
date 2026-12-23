@@ -1,30 +1,20 @@
-# R gives a logical operand a numeric type the GPU evaluator used to keep or
-# reject: window max()/min() and unary `-` of a logical are integers, round()
+# R gives a logical operand a numeric type where the GPU evaluator would keep or
+# reject BOOL8: window max()/min() and unary `-` of a logical are integers, round()
 # of a logical is a double (cuDF's round rejects BOOL8), summarise()'s
 # max()/min() of a logical is an integer. The parse hooks in R/ir.R
 # (ir_parse_bool8_cast(), ir_parse_ts_arith("-")) cast a BOOL8 operand first, so
 # the plain verbs, and everything that rewrites into them (colwise verbs,
-# across()), give R's type natively. Also F19 round-1 B3 (summarise
-# quantile(type != 7) goes to the CPU).
+# across()), give R's type natively. Also: summarise(quantile(type != 7)) goes to
+# the CPU.
 
 b8_df <- function() {
   data.frame(g = c(1L, 1L, 2L), b = c(FALSE, FALSE, TRUE), bn = c(TRUE, NA, FALSE),
              i = c(1L, 2L, 3L), x = c(1.5, 2, 3))
 }
 
-# `pipeline` on a tibble and on an eager and a lazy tbl_gpu, with any CPU
-# fallback an error (the native path must produce it); values and column
-# classes must match exactly.
+# Matches dplyr eager and lazy, with any CPU fallback an error when `native`.
 b8_check <- function(df, pipeline, native = TRUE) {
-  withr::local_options(cuplyr.fallback = if (native) "error" else "silent")
-  oracle <- dplyr::ungroup(tibble::as_tibble(pipeline(tibble::as_tibble(df))))
-  for (lazy in c(FALSE, TRUE)) {
-    label <- if (lazy) "lazy" else "eager"
-    gpu <- dplyr::ungroup(tibble::as_tibble(collect(pipeline(tbl_gpu(df, lazy = lazy)))))
-    expect_identical(names(gpu), names(oracle), info = label)
-    expect_identical(lapply(gpu, class), lapply(oracle, class), info = label)
-    expect_equal(gpu, oracle, info = label)
-  }
+  if (native) expect_native_both_modes(df, pipeline) else expect_same_both_modes(df, pipeline)
 }
 
 test_that("mutate(): max/min/unary minus of a logical are integers, round() is double", {
@@ -72,7 +62,7 @@ test_that("the lazy schema matches the collected column types", {
                    c(m = "integer", k = "integer", r = "double"))
 })
 
-test_that("the colwise and across() forms of the same shapes (F19 round-1 B1/B2)", {
+test_that("the colwise and across() forms of the same shapes", {
   skip_if_no_gpu()
   df <- b8_df()
   b8_check(df, function(d) dplyr::mutate_at(d, dplyr::vars(b), max))
@@ -85,7 +75,7 @@ test_that("the colwise and across() forms of the same shapes (F19 round-1 B1/B2)
   b8_check(df, function(d) mutate(d, dplyr::across(c(b, bn), list(mx = max, ng = ~ -.x, rd = round))))
 })
 
-test_that("summarise quantile() with type != 7 goes to the CPU and gives dplyr's value (F19 round-1 B3)", {
+test_that("summarise quantile() with type != 7 goes to the CPU and gives dplyr's value", {
   skip_if_no_gpu()
   dq <- data.frame(x = c(1, 2, 3, 4, 10), y = c(5, 1, 4, 2, 3))
   b8_check(dq, function(d) summarise(d, q = quantile(x, probs = 0.5, type = 6, names = FALSE)), native = FALSE)
@@ -96,7 +86,7 @@ test_that("summarise quantile() with type != 7 goes to the CPU and gives dplyr's
   expect_error(summarise(tbl_gpu(dq), q = quantile(x, probs = 2)))
 })
 
-test_that("an earlier colwise dot named like a placeholder shadows it (F19 round-1 B4)", {
+test_that("an earlier colwise dot named like a placeholder shadows it", {
   skip_if_no_gpu()
   df <- data.frame(x = c(1.5, 2, NA, 4))
   b8_check(df, function(d) dplyr::mutate_at(d, dplyr::vars(x), list(.x = ~ 1, y = ~ .x + 1)), native = FALSE)

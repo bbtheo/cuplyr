@@ -1,5 +1,4 @@
-# F10 acceptance tests: pick() indirection (gap A6h + Tier 3 "group_by()'s own
-# dots don't expand pick()").
+# pick() inside group_by(), arrange() and the other verbs.
 #
 # Contract:
 # - group_by()/arrange() with a top-level pick(<selection>) stay on the GPU
@@ -20,16 +19,9 @@ f10_df <- function() {
   )
 }
 
-f10_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
+f10_both <- expect_same_both_modes
 
-# Same pipeline, GPU forced native (any CPU fallback is an error).
-f10_native <- function(df, pipeline, ...) {
-  withr::local_options(cuplyr.fallback = "error")
-  f10_both(df, pipeline, ...)
-}
+f10_native <- expect_native_both_modes
 
 # dplyr and cuplyr (eager and lazy) both error, with the same message.
 f10_same_error <- function(df, pipeline) {
@@ -52,9 +44,7 @@ f10_pick_of <- function(x) dplyr::pick(tidyselect::all_of(x))
 f10_where <- function(fn) dplyr::pick(tidyselect::where(fn))
 f10_my_n <- function() dplyr::n()
 
-# =============================================================================
 # group_by(): native pick()
-# =============================================================================
 
 test_that("group_by(pick()) groups by the picked columns on the GPU", {
   skip_if_no_gpu()
@@ -121,9 +111,7 @@ test_that("group_by(pick()) keeps .drop, mixes with named dots, handles 0 rows",
   f10_native(f10_df()[0, ], function(d) dplyr::group_by(d, pick(a, b)))
 })
 
-# =============================================================================
 # group_by(): shapes that may fall back, but must match dplyr
-# =============================================================================
 
 test_that("group_by() with pick() wrapped in a user function", {
   skip_if_no_gpu()
@@ -147,9 +135,7 @@ test_that("group_by() pick() errors are dplyr's own", {
   f10_same_error(f10_df(), function(d) dplyr::group_by(d, pick()))
 })
 
-# =============================================================================
 # arrange(): native pick()
-# =============================================================================
 
 test_that("arrange(pick()) sorts by the picked columns on the GPU", {
   skip_if_no_gpu()
@@ -176,9 +162,7 @@ test_that("arrange(pick()) on grouped data and in lazy chains", {
   f10_native(f10_df(), function(d) sort_by(d, c(c, a)))
 })
 
-# =============================================================================
 # arrange(): shapes that may fall back, but must match dplyr
-# =============================================================================
 
 test_that("arrange() with wrapped, transformed or constant pick() dots", {
   skip_if_no_gpu()
@@ -199,9 +183,7 @@ test_that("arrange() pick() errors are dplyr's own", {
   f10_same_error(f10_df(), function(d) dplyr::arrange(d, pick(q = a)))
 })
 
-# =============================================================================
 # mutate()/transmute()/summarise(): pick() inside user functions
-# =============================================================================
 
 test_that("mutate() with pick() inside a column-free user-function call", {
   skip_if_no_gpu()
@@ -243,9 +225,7 @@ test_that("mutate()/summarise() wrapped-pick() errors are dplyr's own", {
   f10_same_error(f10_df(), function(d) dplyr::mutate(d, y = f10_undefined_fn()))
 })
 
-# =============================================================================
 # filter(): pick() literal, wrapped, and column-free
-# =============================================================================
 
 test_that("filter() with pick() (literal, wrapped, column-free wrapper)", {
   skip_if_no_gpu()
@@ -267,9 +247,7 @@ test_that("filter() pick() errors are dplyr's own", {
   f10_same_error(f10_df(), function(d) dplyr::filter(d, f10_my_pick()))
 })
 
-# =============================================================================
 # reframe(): stays on the CPU path, must work with pick()
-# =============================================================================
 
 test_that("reframe() with pick() and wrapped pick()", {
   skip_if_no_gpu()
@@ -278,10 +256,6 @@ test_that("reframe() with pick() and wrapped pick()", {
   f10_both(f10_df(), function(d) dplyr::reframe(d, f10_pw(a, b)))
   f10_both(f10_df(), function(d) dplyr::reframe(d, n = nrow(pick(tidyselect::everything()))))
 })
-
-# =============================================================================
-# Round 1 review additions
-# =============================================================================
 
 f10_strs <- function() {
   tibble::tibble(x = c("b", "A", "a", "B", "ø", "o", "z"), n = 1:7)
@@ -335,10 +309,6 @@ test_that("arrange(.by_group = TRUE) with an empty pick() sorts by the groups", 
   f10_both(f10_df(), function(d) dplyr::arrange(dplyr::group_by(d, g), pick(NULL), .by_group = FALSE))
 })
 
-# =============================================================================
-# Round 2 review additions
-# =============================================================================
-
 test_that("pick() with a bare or injected predicate matches dplyr", {
   skip_if_no_gpu()
   withr::local_options(lifecycle_verbosity = "quiet")
@@ -357,25 +327,15 @@ test_that("lazy .by_group arrange followed by a join that drops the group column
   skip_if_no_gpu()
   x <- tibble::tibble(g = c(2, 1, 2, 1), k = 1:4, v = c(10, 20, 30, 40))
   y <- tibble::tibble(k = 1:4, w = c("a", "b", "c", "d"))
-  pipes <- list(
-    function(x, y) {
-      x |> dplyr::group_by(g) |> dplyr::arrange(.by_group = TRUE) |> dplyr::ungroup() |>
-        dplyr::left_join(y, by = "k") |> dplyr::select(k, v, w)
-    },
-    function(x, y) {
-      x |> dplyr::group_by(g) |> dplyr::arrange(dplyr::desc(v), .by_group = TRUE) |> dplyr::ungroup() |>
-        dplyr::left_join(y, by = "k") |> dplyr::select(k, v, w)
-    },
-    function(x, y) {
-      x |> dplyr::group_by(g) |> dplyr::arrange(pick(v), .by_group = TRUE) |> dplyr::ungroup() |>
-        dplyr::left_join(y, by = "k") |> dplyr::select(k, v, w)
-    }
+  sorts <- list(
+    function(d) dplyr::arrange(d, .by_group = TRUE),
+    function(d) dplyr::arrange(d, dplyr::desc(v), .by_group = TRUE),
+    function(d) dplyr::arrange(d, pick(v), .by_group = TRUE)
   )
-  for (f in pipes) {
-    expected <- f(x, y)
-    eager <- dplyr::collect(f(tbl_gpu(x, lazy = FALSE), tbl_gpu(y, lazy = FALSE)))
-    lazy <- dplyr::collect(f(tbl_gpu(x, lazy = TRUE), tbl_gpu(y, lazy = TRUE)))
-    expect_equal(tibble::as_tibble(eager), expected)
-    expect_equal(tibble::as_tibble(lazy), expected)
+  for (sort in sorts) {
+    f10_both(x, function(d) {
+      sort(dplyr::group_by(d, g)) |> dplyr::ungroup() |>
+        dplyr::left_join(like_table(d, y), by = "k") |> dplyr::select(k, v, w)
+    })
   }
 })

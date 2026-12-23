@@ -1,4 +1,4 @@
-# F03 acceptance tests: 2-d `[` indexing on tbl_gpu with tibble semantics.
+# 2-d `[` indexing on tbl_gpu with tibble semantics.
 #
 # Each case runs the same function on a plain tibble (the tibble/dplyr oracle)
 # and on a tbl_gpu, eager and lazy. A data-frame result must come back as a
@@ -82,15 +82,14 @@ f03_expect_same_error <- function(fn, df = f03_df(), lazy_at_call = TRUE, prep =
 
 f03_no_transfer <- function(expr) {
   testthat::local_mocked_bindings(
-    gpu_collect = function(...) stop("F03: unexpected gpu_collect()"),
-    gpu_head = function(...) stop("F03: unexpected gpu_head()"),
-    df_to_gpu = function(...) stop("F03: unexpected df_to_gpu()"),
+    gpu_collect = function(...) stop("unexpected gpu_collect()"),
+    gpu_head = function(...) stop("unexpected gpu_head()"),
+    df_to_gpu = function(...) stop("unexpected df_to_gpu()"),
     .package = "cuplyr"
   )
   force(expr)
 }
 
-# ---------------------------------------------------------------------------
 # rows
 
 test_that("x[i, ] with positive, duplicated and reordered positions", {
@@ -177,7 +176,6 @@ test_that("lazy row subscripts after pending ops resolve against the post-op row
   f03_expect_same_error(function(t) after_filter(t)[c(TRUE, FALSE, TRUE, FALSE), ], lazy_at_call = FALSE)
 })
 
-# ---------------------------------------------------------------------------
 # columns and combined
 
 test_that("x[, j] and 1-d x[j] select columns by name, position, negation and mask", {
@@ -210,7 +208,6 @@ test_that("x[i, j] combines row and column selection", {
   f03_both(function(t) t[c(1, 1), "x"])
 })
 
-# ---------------------------------------------------------------------------
 # drop
 
 test_that("drop = TRUE with one column returns the column vector", {
@@ -252,7 +249,6 @@ test_that("drop= in the 1-d form x[j] warns like tibble and is ignored", {
   }
 })
 
-# ---------------------------------------------------------------------------
 # grouped input
 
 test_that("grouped x[i, ] keeps the groups and regroups the surviving rows", {
@@ -313,7 +309,6 @@ test_that("grouped x[i, ] preserves .drop = FALSE", {
   }
 })
 
-# ---------------------------------------------------------------------------
 # errors
 
 test_that("invalid row subscripts raise tibble's error classes", {
@@ -356,7 +351,6 @@ test_that("unsupported shapes error loudly instead of returning something wrong"
   expect_error(gt[1, "x"] <- 5L)
 })
 
-# ---------------------------------------------------------------------------
 # laziness and GPU residency
 
 test_that("x[i, j] on a lazy table stays lazy and resolves rows after pending ops", {

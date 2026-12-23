@@ -1,6 +1,6 @@
-# #77: glimpse() of a tbl_gpu matches glimpse() of the tibble.
+# glimpse() of a tbl_gpu matches glimpse() of the tibble.
 #
-# Contract (scratchpad/parity/features/77.md, ## Design):
+# Contract:
 # - glimpse() of an eager tbl_gpu writes exactly what pillar's glimpse() writes
 #   for the collected tibble: Rows/Columns, the Groups/Rowwise line (the group
 #   count of tbl_sum(), so `.drop = FALSE` groups and keys kept by
@@ -10,27 +10,9 @@
 # - The width is pillar's glimpse width: the `width` argument, else
 #   pillar.width / tibble.width when finite, else getOption("width"); a
 #   non-finite `width` argument is pillar's error.
-# - A lazy table with pending operations: the same plus F80's one "Lazy:" line.
+# - A lazy table with pending operations: the same plus one "Lazy:" line.
 # - It transfers no more rows than pillar formats, and counts groups with
 #   count_groups() (no distinct()).
-
-p77g_snapshots_on <- function(envir = parent.frame()) {
-  withr::local_envvar(NOT_CRAN = "true", .local_envir = envir)
-}
-
-p77g_df <- function() {
-  tibble::tibble(
-    d = c(1.5, 2, NA, 3, NaN, -4.25, 10, 0.5, 7, 8, 9, 11),
-    i = c(1:11, NA),
-    s = c("a", NA, "NA", "say \"hi\"", "a\tb", strrep("long", 8), letters[1:6]),
-    l = c(TRUE, NA, FALSE, rep(TRUE, 9)),
-    dt = as.Date("2024-01-01") + c(0:10, NA),
-    ts = as.POSIXct("2024-01-01 10:00:00", tz = "America/New_York") + 3600 * c(0:10, NA),
-    f = factor(c("x", NA, "y", rep("x", 9)), levels = c("y", "x", "z")),
-    o = factor(rep(c("lo", "hi"), 6), levels = c("lo", "hi"), ordered = TRUE),
-    `a b` = 12:1
-  )
-}
 
 # 40 rows of values whose common format depends on how many rows are formatted
 # (row 30 is the first with three decimals).
@@ -54,13 +36,11 @@ p77g_expect_same <- function(gpu, tib, ..., label = "") {
   expect_identical(p77g_glimpse(gpu, ...), p77g_glimpse(tib, ...), info = label)
 }
 
-# ---------------------------------------------------------------------------
-# The whole output equals pillar's
-# ---------------------------------------------------------------------------
+# the whole output equals pillar's
 
 test_that("glimpse() of an eager tbl_gpu is glimpse() of the tibble", {
   skip_if_no_gpu()
-  df <- p77g_df()
+  df <- preview_df()
   p77g_expect_same(tbl_gpu(df, lazy = FALSE), df, label = "default")
   for (w in c(20, 30, 40, 60, 100)) {
     p77g_expect_same(tbl_gpu(df, lazy = FALSE), df, width = w, label = paste("width", w))
@@ -78,24 +58,16 @@ test_that("each width source of glimpse() is honored like pillar's", {
   skip_if_no_gpu()
   long <- p77g_long()
   gpu <- tbl_gpu(long, lazy = FALSE)
-  local({
-    withr::local_options(pillar.width = 40)
-    p77g_expect_same(gpu, long, label = "pillar.width")
-  })
-  local({
-    withr::local_options(tibble.width = 45)
-    p77g_expect_same(gpu, long, label = "tibble.width")
-  })
-  local({
-    withr::local_options(width = 50)
-    p77g_expect_same(gpu, long, label = "width option")
-  })
-  local({
-    withr::local_options(pillar.width = Inf, width = 40)
-    p77g_expect_same(gpu, long, label = "infinite pillar.width falls back to width")
-  })
-  local({
-    withr::local_options(pillar.width = 70)
+  sources <- list(
+    "pillar.width" = list(pillar.width = 40),
+    "tibble.width" = list(tibble.width = 45),
+    "width option" = list(width = 50),
+    "infinite pillar.width falls back to width" = list(pillar.width = Inf, width = 40)
+  )
+  for (nm in names(sources)) {
+    withr::with_options(sources[[nm]], p77g_expect_same(gpu, long, label = nm))
+  }
+  withr::with_options(list(pillar.width = 70), {
     p77g_expect_same(gpu, long, width = 33, label = "width argument first")
   })
 })
@@ -157,15 +129,12 @@ test_that("glimpse() counts groups with count_groups(), not a distinct()", {
 
 test_that("rowwise, zero-row, zero-column, wide and lazy tables glimpse like their tibbles", {
   skip_if_no_gpu()
-  df <- p77g_df()
+  df <- preview_df()
   p77g_expect_same(dplyr::rowwise(tbl_gpu(df, lazy = FALSE), s), dplyr::rowwise(df, s),
                    label = "rowwise")
   p77g_expect_same(tbl_gpu(df[0, ], lazy = FALSE), df[0, ], label = "zero rows")
   p77g_expect_same(tbl_gpu(df[, 0], lazy = FALSE), df[, 0], label = "zero columns")
-  wide <- tibble::as_tibble(stats::setNames(
-    lapply(1:30, function(k) seq(k + 0.25, by = 1000.5, length.out = 12)),
-    paste0("column_", 1:30)
-  ))
+  wide <- preview_wide_df()
   p77g_expect_same(tbl_gpu(wide, lazy = FALSE), wide, width = 40, label = "wide")
   # lazy with pending operations, grouped
   lz <- dplyr::group_by(dplyr::mutate(tbl_gpu(df, lazy = TRUE), z = d * 2), f)
@@ -177,13 +146,7 @@ test_that("rowwise, zero-row, zero-column, wide and lazy tables glimpse like the
 
 test_that("NA, empty and duplicated column names glimpse as collect() names them", {
   skip_if_no_gpu()
-  na <- data.frame(a = c(1.5, 2), b = 1:2)
-  names(na) <- c(NA, "b")
-  empty <- data.frame(a = c(1.5, 2), b = 1:2)
-  names(empty) <- c("", "b")
-  dup <- tibble::as_tibble(data.frame(a = c(1.5, 2), a = 1:2, check.names = FALSE),
-                           .name_repair = "minimal")
-  for (df in list(na, empty, dup)) {
+  for (df in preview_odd_names()) {
     x <- tbl_gpu(df, lazy = FALSE)
     expect_identical(p77g_glimpse(x), p77g_glimpse(collect(x)), info = paste(names(df), collapse = "|"))
   }
@@ -213,33 +176,11 @@ test_that("glimpse() of a .drop = FALSE table grouped by a factor transfers no r
     x = as.double(seq_len(n))
   )
   x <- dplyr::group_by(tbl_gpu(big, lazy = FALSE), f, .drop = FALSE)
-  rows <- integer()
-  rows_of <- function(res) if (length(res) == 0L) 0L else max(lengths(res), 0L)
-  real_head <- cuplyr:::gpu_head
-  real_collect <- cuplyr:::gpu_collect
-  real_group_info <- cuplyr:::gpu_group_info
-  testthat::local_mocked_bindings(
-    gpu_head = function(...) {
-      res <- real_head(...)
-      rows <<- c(rows, rows_of(res))
-      res
-    },
-    gpu_collect = function(...) {
-      res <- real_collect(...)
-      rows <<- c(rows, rows_of(res))
-      res
-    },
-    gpu_group_info = function(...) {
-      res <- real_group_info(...)
-      rows <<- c(rows, rows_of(res[c("offsets", "perm")]))
-      res
-    },
-    .package = "cuplyr"
-  )
+  log <- local_transfer_log()
   out <- p77g_glimpse(x, width = 60)
   expect_true("Groups: f [3]" %in% out)
   # the 20 preview rows and the (3) group keys at most
-  expect_lte(sum(rows), 23L)
+  expect_lte(sum(log$rows), 23L)
 })
 
 test_that("integer64 columns glimpse like pillar's", {
@@ -253,7 +194,7 @@ test_that("glimpse() with ANSI colours is pillar's coloured glimpse", {
   skip_if_no_gpu()
   testthat::local_reproducible_output(crayon = TRUE)
   p77g_refresh_colours()
-  df <- p77g_df()
+  df <- preview_df()
   want <- p77g_glimpse(df, width = 60)
   expect_true(any(grepl("\033[", want, fixed = TRUE)))
   p77g_expect_same(tbl_gpu(df, lazy = FALSE), df, width = 60, label = "ANSI")
@@ -263,42 +204,18 @@ test_that("glimpse() transfers no more rows than pillar formats", {
   skip_if_no_gpu()
   big <- tibble::tibble(a = as.double(seq_len(5000)), b = rep(c("x", "y"), 2500))
   x <- tbl_gpu(big, lazy = FALSE)
-  rows <- integer()
-  rows_of <- function(res) if (length(res) == 0L) 0L else max(lengths(res), 0L)
-  real_head <- cuplyr:::gpu_head
-  real_collect <- cuplyr:::gpu_collect
-  real_slice <- cuplyr:::gpu_collect_slice
-  testthat::local_mocked_bindings(
-    gpu_head = function(...) {
-      res <- real_head(...)
-      rows <<- c(rows, rows_of(res))
-      res
-    },
-    gpu_collect = function(...) {
-      res <- real_collect(...)
-      rows <<- c(rows, rows_of(res))
-      res
-    },
-    gpu_collect_slice = function(...) {
-      res <- real_slice(...)
-      rows <<- c(rows, rows_of(res))
-      res
-    },
-    .package = "cuplyr"
-  )
+  log <- local_transfer_log()
   utils::capture.output(dplyr::glimpse(x, width = 60))
-  expect_gt(length(rows), 0L)
-  expect_lte(sum(rows), 20L)  # as.integer(60 / 3)
+  expect_gt(length(log$rows), 0L)
+  expect_lte(sum(log$rows), 20L)  # as.integer(60 / 3)
 })
 
-# ---------------------------------------------------------------------------
-# Snapshots (recorded on the fixed code, reviewed against tibble's output)
-# ---------------------------------------------------------------------------
+# snapshots
 
 test_that("glimpse() snapshots", {
   skip_if_no_gpu()
-  p77g_snapshots_on()
-  df <- p77g_df()
+  local_snapshots_on()
+  df <- preview_df()
   eager <- tbl_gpu(df, lazy = FALSE)
   f3 <- tibble::tibble(f = factor(c("a", "a", "b"), levels = c("a", "b", "c")), x = 1:3)
   expect_snapshot({
@@ -314,9 +231,9 @@ test_that("glimpse() snapshots", {
 
 test_that("glimpse() snapshot with ANSI colours", {
   skip_if_no_gpu()
-  p77g_snapshots_on()
+  local_snapshots_on()
   testthat::local_reproducible_output(crayon = TRUE)
   p77g_refresh_colours()
-  eager <- tbl_gpu(p77g_df(), lazy = FALSE)
+  eager <- tbl_gpu(preview_df(), lazy = FALSE)
   expect_snapshot(dplyr::glimpse(eager, width = 60))
 })

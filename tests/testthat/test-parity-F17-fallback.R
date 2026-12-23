@@ -1,15 +1,10 @@
-# F17 acceptance tests: CPU-fallback wrapper fixes.
+# Verbs that run through the CPU fallback.
 #
-# 1. Extra `...` arguments of group_modify()/group_map()/group_walk() reach
-#    `.f` (regression cover; already matching dplyr on dev).
+# 1. Extra `...` arguments of group_modify()/group_map()/group_walk() reach `.f`.
 # 2. Preserved group keys (`$fixed_keys`, set by filter/slice(.preserve =
 #    TRUE)) survive a verb that runs through the CPU fallback exactly when
 #    dplyr's grouped_df keeps the empty groups, and are dropped when dplyr
 #    drops them.
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 f17_df <- function() {
   tibble::tibble(
@@ -60,16 +55,11 @@ f17_groups_parity <- function(df, pipeline) {
   }
 }
 
-f17_parity <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
+f17_parity <- expect_same_both_modes
 
 f17_keep_g <- function(d) filter(group_by(d, g), x > 3, .preserve = TRUE)
 
-# ---------------------------------------------------------------------------
-# 1. `...` forwarding (regression cover)
-# ---------------------------------------------------------------------------
+# 1. `...` forwarding
 
 test_that("group_modify() forwards extra arguments to .f (#4509)", {
   skip_if_no_gpu()
@@ -112,9 +102,7 @@ test_that("group_map() and group_walk() forward extra arguments to .f", {
   }
 })
 
-# ---------------------------------------------------------------------------
 # 2. Preserved keys through the CPU fallback
-# ---------------------------------------------------------------------------
 
 test_that("a fallback mutate() keeps the groups filter(.preserve = TRUE) emptied", {
   skip_if_no_gpu()
@@ -198,7 +186,6 @@ test_that("fallbacks without preserved keys keep their grouping unchanged", {
     filter(group_by(d, f, .drop = FALSE), x > 2, .preserve = TRUE) |>
       mutate(y = f17_twice(x))
   })
-  # (summarise() of `.drop = FALSE` empty groups is F33's, not tested here)
 })
 
 test_that("reframe() on a table with preserved keys sees the empty groups", {

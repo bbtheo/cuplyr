@@ -1,12 +1,12 @@
-# F26 acceptance tests: the copy = TRUE rule, in_place, dplyr's errors and
+# rows_*(): the copy = TRUE rule, in_place, dplyr's errors and
 # messages, and the shapes outside the native contract (which must still give
 # dplyr's result, through the CPU fallback if needed).
 #
-# dplyr 1.2.1 contract (dplyr R/rows.R, verified with tools/r):
+# dplyr 1.2.1 contract (dplyr R/rows.R):
 # - Every rows_*() data frame method calls auto_copy(x, y, copy). For a
 #   tbl_gpu x and a y that is not a tbl_gpu, copy = FALSE raises dplyr's
-#   "`x` and `y` must share the same src." rlang_error (as the GPU joins do
-#   since F05); copy = TRUE uploads y.
+#   "`x` and `y` must share the same src." rlang_error (as the GPU joins do);
+#   copy = TRUE uploads y.
 # - in_place = TRUE is an error for data frames ("Data frames only support
 #   `in_place = FALSE`.").
 # - Errors compared here by class vector and conditionMessage(), raised by the
@@ -211,7 +211,7 @@ test_that("date-time casts and time zones match dplyr (x's zone wins)", {
             function(x, y) rows_update(x, y, by = "id"), native = FALSE)
 })
 
-test_that("a duplicated `by` column matches dplyr (review B3)", {
+test_that("a duplicated `by` column matches dplyr", {
   skip_if_no_gpu()
   x <- f26_x()
   f26_check(x, tibble::tibble(id = 2L, dbl = 20), function(x, y) rows_update(x, y, by = c("id", "id")),
