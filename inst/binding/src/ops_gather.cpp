@@ -1,40 +1,26 @@
-// src/ops_gather.cpp
-//
-// Primitives behind the vctrs contract on tbl_gpu (R/vctrs.R, feature F02).
+// Primitives behind the vctrs contract on tbl_gpu (R/vctrs.R).
 //
 // - gpu_handle_src(): the `.src` column of the row-handle frame
-//   vec_proxy.tbl_gpu() returns (the `.row` column is R's own compact 1:n).
-//   It is the constant integer `id` repeated `n` times, as an ALTREP vector, so
-//   vec_size() on a table costs O(1) memory and nothing is materialized until
-//   something actually reads the elements (e.g. vec_slice() of the proxy). Once
+//   vec_proxy.tbl_gpu() returns: the integer `id` repeated `n` times, as an
+//   ALTREP vector, so vec_size() on a table costs O(1) memory. Once
 //   materialized (DATAPTR), element reads see the buffer, so a write through
 //   DATAPTR is never hidden by a stale Elt()/Get_region(). The ALTREP object
 //   also holds `keep`, an R object (the computed tbl_gpu a lazy table's proxy
-//   points at) that outlives the handles as long as this vector does.
+//   points at) that must outlive the handles.
 // - gpu_gather_rows(): gather rows addressed by (source, row) handles out of
-//   one or several tables of identical layout. Several sources are
-//   concatenated on the device and gathered once; NA indices yield all-null
-//   rows (cudf NULLIFY policy). gpu_slice_indices() can't be used for this: it
-//   has slice() semantics and drops NA.
+//   one or several tables of identical layout; an NA index gives an all-null
+//   row (gpu_slice_indices() drops NA, as slice() does).
 
 #include "gpu_table.hpp"
-#include "cuda_utils.hpp"
+#include "ops_common.hpp"
 
 #include <cudf/concatenate.hpp>
-#include <cudf/copying.hpp>
-#include <cudf/table/table.hpp>
-#include <cudf/table/table_view.hpp>
-#include <cudf/utilities/span.hpp>
-
-#include <rmm/device_uvector.hpp>
-#include <rmm/mr/per_device_resource.hpp>
 
 #include <R_ext/Altrep.h>
 #include <R_ext/Rdynload.h>
 #include <Rcpp.h>
 
 #include <algorithm>
-#include <cmath>
 #include <vector>
 
 using namespace Rcpp;
@@ -152,19 +138,6 @@ SEXP gpu_gather_rows(List table_ptrs, NumericVector idx) {
         }
     }
 
-    auto stream = cudf::get_default_stream();
-    auto mr = rmm::mr::get_current_device_resource_ref();
-
-    rmm::device_uvector<cudf::size_type> d_idx(host.size(), stream);
-    check_cuda(
-        cudaMemcpy(d_idx.data(), host.data(), host.size() * sizeof(cudf::size_type),
-                   cudaMemcpyHostToDevice),
-        "row gather-map upload");
-
-    cudf::column_view gather_map(
-        cudf::device_span<cudf::size_type const>(d_idx.data(), d_idx.size()));
-
-    auto result = cudf::gather(view, gather_map, cudf::out_of_bounds_policy::NULLIFY,
-                               stream, mr);
-    return make_gpu_table_xptr(std::move(result));
+    return make_gpu_table_xptr(gather_host_rows(
+        view, host.data(), host.size(), cudf::out_of_bounds_policy::NULLIFY, "row gather-map upload"));
 }

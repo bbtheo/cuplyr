@@ -47,7 +47,7 @@ test_that("a factor column is physically INT32 codes on the GPU, never a real di
   path <- pq_write(pq_sem_df())
   x <- read_parquet_gpu(path, lazy = FALSE)
   idx <- match("f", current_schema(x)$names) - 1L
-  expect_identical(gpu_column_type(x$ptr, idx), "INT32")
+  expect_identical(unname(gpu_col_types(x$ptr))[idx + 1L], "int")
 })
 
 test_that("integer64 round-trips exactly", {

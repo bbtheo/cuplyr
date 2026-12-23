@@ -239,8 +239,7 @@ test_that("bind_rows promotes logical to double", {
 # `cudf::strings::from_floats()`'s own "4.0" vs. R's "4" formatting
 # divergence (previously pinned in this file) is no longer reachable from
 # bind_rows() at all: no schema unification can produce a numeric-source/
-# STRING-target pair any more (see gpu_cast_to_string()'s updated header
-# comment, src/ops_bind.cpp).
+# STRING-target pair any more.
 # =============================================================================
 
 test_that("bind_rows errors identically to dplyr for integer + character", {
