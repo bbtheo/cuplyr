@@ -1,26 +1,6 @@
-# GPU-native relocate() (Phase 3, task 3)
-#
-# Column reorder, so it reuses the existing ast_select node (no new node
-# type needed for that part); relocate() can ALSO rename while relocating
-# (e.g. relocate(df, a = x) -- verified empirically against dplyr 1.2.1,
-# and mirrors dplyr's own relocate.data.frame(), which is built on the same
-# eval_relocate() (a copy of it, eval_relocate_dplyr()) used here), so
-# when the resolved positions carry a rename, an ast_rename node (R/ast.R,
-# R/rename.R) is stacked on top -- same pattern select.tbl_gpu() uses for
-# its own `new = old` rename fix (R/select.R).
-#
-# Semantics verified empirically before implementation:
-#   - Default (neither .before nor .after given): moves selected columns to
-#     the front.
-#   - .before=/.after=: moves selected columns to just before/after the
-#     target; both given at once errors ("Can't supply both `.before` and
-#     `.after`.").
-#   - tidyselect helpers (incl. everything()) work in all three slots
-#     (the `...` selection, `.before`, and `.after`).
-#   - Relocating a group column preserves it in $groups at its new
-#     position (position doesn't affect group membership); renaming one
-#     while relocating updates group_vars() (via the same ast_rename
-#     translation used by rename()).
+# relocate(): a select node, plus a rename node when the selection renames
+# (`relocate(df, a = x)`), as select(). eval_relocate_dplyr() is a
+# copy of dplyr's eval_relocate(), so the semantics are dplyr's.
 
 #' Reorder columns of a GPU table
 #'
@@ -72,8 +52,7 @@ relocate.tbl_gpu <- function(.data, ..., .before = NULL, .after = NULL) {
   .data <- sel$data
 
   if (length(schema$names) == 0L) {
-    # nothing to move (a zero-column table keeps its row count as is); the
-    # selection above was still validated
+    # nothing to move; the selection above was still validated
     return(.data)
   }
 

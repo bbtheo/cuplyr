@@ -1,45 +1,34 @@
-# =============================================================================
-# F19: superseded colwise verbs (`mutate_at()`, `summarise_all()`,
-# `filter_if()`, `arrange_at()`, ...) on the GPU
-# =============================================================================
+# dplyr's superseded colwise verbs (mutate_at(), summarise_all(), filter_if(),
+# ...)
 #
-# dplyr's colwise verbs are plain functions: they resolve the columns on the
-# CPU, then call the plain verb with one dot per (column, function) whose
-# expression is a call with a FUNCTION OBJECT as its head:
+# They are plain functions: they resolve the columns on the CPU, then call the
+# plain verb with one dot per (column, function) whose expression is a call with
+# a FUNCTION OBJECT as its head:
 #
 #   `<mean>(x, na.rm = TRUE)`          a function, with extra `...` arguments
 #   `<inline_colwise_function>(x)`     a formula (`~ . + y`)
 #   `<rlang_lambda_function>(x) & ...` filter_all()/_at()/_if() predicates
 #
 # The IR parses calls by name, so colwise_rewrite_dots() turns each such call
-# into the plain call dplyr would evaluate, per dot (dots stay separate, hence
-# sequential). Two scoping rules, both from dplyr:
+# into the plain call dplyr would evaluate. Two scoping rules, both from dplyr:
 #
 #   - an inline_colwise_function body is evaluated IN THE DATA MASK, with the
 #     formula's environment behind it: a free variable may be a column.
 #   - any other function is called as a value: its free variables must NOT be
 #     columns (across()'s VALUE rule, across_value_spec()).
 #
-# The rewrite only turns function-object heads into plain calls; it checks no
-# types. The plain verbs' type gate (ir_type_gate()) decides native vs CPU for
-# the rewritten dots, falling back with the user's original dots. A dot with
-# any call the rewrite can't reproduce exactly is returned untouched, and the
-# verb's CPU fallback then runs dplyr on the original dots.
+# The rewrite checks no types: the plain verbs' type gate (ir_type_gate()) decides
+# native vs CPU for the rewritten dots. A dot with a call the rewrite can't
+# reproduce exactly is returned untouched, and the verb's CPU fallback runs dplyr
+# on the original dots.
 #
-# Speed (F60): like across() with `.fns`, the rewrite resolves each distinct
-# function once per colwise_rewrite_dots() call (colwise_fn_plan()). Per dot
-# it only checks the call's shape and the column-dependent cases (desc() on a
-# string) and substitutes the column. dplyr's own wrappers run unchanged;
-# the `_if` verbs also pay dplyr's per-column predicate loop.
-# Under pkgload::load_all() cuplyr's R code isn't byte-compiled, so R's JIT
-# compiles it over a verb's first few calls, the same for across(). To time
-# a verb, make several warm-up calls first.
+# For wide calls each distinct function is resolved once per
+# colwise_rewrite_dots() call (colwise_fn_plan()); per dot only the call's shape
+# and the column-dependent cases are checked. Under pkgload::load_all() the R code
+# isn't byte-compiled: make several warm-up calls before timing a verb.
 
-# colwise_has_fn_head() of a dot's expression, reading a quosure's field
-# directly: anything but a call (a symbol, a constant, a missing argument) has no
-# function-object head, and a call is walked by colwise_call_has_fn_head() with
-# no rlang call per node (F110).
-# @keywords internal
+# colwise_has_fn_head() of a dot's expression, reading a quosure's field directly
+# and with no rlang call per node: this runs on every dot of every verb.
 colwise_dot_has_fn_head <- function(dot) {
   if (!inherits(dot, "quosure")) {
     return(colwise_has_fn_head(rlang::quo_get_expr(dot)))
@@ -52,7 +41,6 @@ colwise_dot_has_fn_head <- function(dot) {
 
 # colwise_has_fn_head() of the call `expr`. An embedded quosure (or any other
 # classed call) takes the general function.
-# @keywords internal
 colwise_call_has_fn_head <- function(expr) {
   if (is.function(.subset2(expr, 1L))) {
     return(TRUE)
@@ -70,20 +58,16 @@ colwise_call_has_fn_head <- function(expr) {
   FALSE
 }
 
-# Does `expr` contain a call whose head is a function object? (cheap scan)
-# @keywords internal
+# Does `expr` contain a call whose head is a function object?
 colwise_has_fn_head <- function(expr) {
   if (rlang::is_missing(expr)) return(FALSE)
   if (inherits(expr, "quosure")) return(colwise_has_fn_head(rlang::quo_get_expr(expr)))
   is.call(expr) && colwise_call_has_fn_head(expr)
 }
 
-# `dots` with every function-object-headed call rewritten to a plain call;
-# a dot that can't be rewritten exactly is kept as is. A no-op (returns
-# `dots` itself) when no dot has such a call.
-# @param dots Named list of quosures
-# @param schema The table's current schema
-# @keywords internal
+# `dots` with every function-object-headed call rewritten to a plain call; a dot
+# that can't be rewritten exactly is kept as is. Returns `dots` itself when no dot
+# has such a call.
 colwise_rewrite_dots <- function(dots, schema) {
   has_fn <- FALSE
   for (i in seq_along(dots)) {
@@ -97,10 +81,9 @@ colwise_rewrite_dots <- function(dots, schema) {
   }
   nms <- names(dots) %||% character(length(dots))
   scope <- c(schema$names, nms[nzchar(nms)])
-  # dplyr maps one function list over the columns (as_fun_list(),
-  # manip_apply_syms()), so the dots share their function objects, extra
-  # args and environment, and `scope` is fixed here: each distinct function
-  # is resolved once per call (colwise_fn_plan()), not once per dot.
+  # dplyr maps one function list over the columns, so the dots share their
+  # function objects, extra args and environment: each distinct function is
+  # resolved once per call (colwise_fn_plan()), not once per dot.
   memo <- new.env(parent = emptyenv())
   memo$plans <- list()
   # assigned into unclassed: rlang's `[[<-.quosures` is slow per element
@@ -131,10 +114,8 @@ colwise_giveup <- function() {
   rlang::abort("", class = "colwise_giveup")
 }
 
-# Rewrite `expr` (evaluated in `env`). A call that needs an environment of its
-# own comes back as a quosure, nested in the tree; the caller unwraps a
-# top-level one.
-# @keywords internal
+# Rewrite `expr` (evaluated in `env`). A call that needs an environment of its own
+# comes back as a quosure, nested in the tree.
 colwise_rewrite <- function(expr, env, schema, scope, memo) {
   if (rlang::is_missing(expr)) return(expr)
   if (rlang::is_quosure(expr)) {
@@ -155,7 +136,6 @@ colwise_rewrite <- function(expr, env, schema, scope, memo) {
 
 # One `<fn>(col, ...)` call, or NULL to give up: the argument shape and the
 # column-dependent checks per call, everything else from the function's plan
-# @keywords internal
 colwise_rewrite_call <- function(expr, fn, env, schema, scope, memo) {
   args <- as.list(expr)[-1L]
   if (length(args) < 1L || !is.symbol(args[[1L]]) || nzchar(names(args)[1L] %||% "")) {
@@ -166,8 +146,8 @@ colwise_rewrite_call <- function(expr, fn, env, schema, scope, memo) {
   if (is.null(plan)) return(NULL)
 
   if (identical(plan$kind, "desc")) {
-    # dplyr keeps `<desc>(s)` as a value (-xtfrm(s)), which sorts strings in
-    # the session collation; the GPU's desc(s) is the C locale.
+    # dplyr keeps `<desc>(s)` as a value (-xtfrm(s)), which sorts strings in the
+    # session collation; the GPU's desc(s) is the C locale.
     if (identical(unname(schema$types[match(as.character(col), schema$names)]), "STRING")) {
       return(NULL)
     }
@@ -179,15 +159,12 @@ colwise_rewrite_call <- function(expr, fn, env, schema, scope, memo) {
   rlang::new_quosure(body, plan$env)
 }
 
-# The plan for `fn` called with `extra` args from `env`, memoized in `memo`
-# (one colwise_rewrite_dots() call, so `scope` is fixed). The key is the
-# function by identical(), which compares closure environments too, plus
-# `env` and `extra`. The function and `extra` compare bitwise (F67): by
-# default identical() calls -0 and 0 equal, so `function(v) v / -0` with the
-# -0 a value in its body (built by bquote()) would share the plan of
-# `function(v) v / 0`. num.eq applies to formals, body and attributes.
-# NULL means every call to it gives up.
-# @keywords internal
+# The plan for `fn` called with `extra` args from `env`, memoized in `memo` for
+# one colwise_rewrite_dots() call; NULL means every call to it gives up.
+# identical() compares closure environments too, and num.eq = FALSE compares
+# bitwise: by default -0 and 0 are equal, so `function(v) v / -0` with the -0 a
+# value in its body (built by bquote()) would share the plan of `function(v) v /
+# 0`.
 colwise_fn_plan <- function(fn, env, extra, scope, memo) {
   for (entry in memo$plans) {
     if (identical(entry$fn, fn, num.eq = FALSE) && identical(entry$env, env) &&
@@ -202,11 +179,9 @@ colwise_fn_plan <- function(fn, env, extra, scope, memo) {
 
 # Resolve one function, independent of the column it's called on:
 #   list(kind = "desc"): a bare desc(), checked per column by the caller
-#   list(kind = "body", build, env, native): `build(col)` is the plain call;
-#     with an `env` it becomes a quosure there, after an across_expr_native()
-#     check per call unless `native` says the check passed once for all
-#     columns
-# @keywords internal
+#   list(kind = "body", build, env, native): `build(col)` is the plain call; with
+#     an `env` it becomes a quosure there, after an across_expr_native() check per
+#     call unless `native` says the check passed once for all columns
 colwise_fn_resolve <- function(fn, env, extra, scope) {
   placeholders <- c(".", ".x")
 
@@ -248,12 +223,11 @@ colwise_fn_resolve <- function(fn, env, extra, scope) {
   colwise_body_plan(build, spec$env)
 }
 
-# A "body" plan. `build(col)` runs once, on a probe column; per call the
-# column is substituted into that body, when that reproduces build() exactly
-# (checked with a second probe). The body must use only calls the IR lowers
-# by name: checked once too, unless the column lands in a call head (`~
-# .x(1)`), where the answer depends on the column's name: then per call.
-# @keywords internal
+# A "body" plan. `build(col)` runs once, on a probe column; per call the column
+# is substituted into that body, when that reproduces build() exactly (checked
+# with a second probe). The body must use only calls the IR lowers by name:
+# checked once too, unless the column lands in a call head (`~ .x(1)`), where
+# the answer depends on the column's name.
 colwise_body_plan <- function(build, env) {
   p1 <- as.name("..cuplyr_colwise_col1..")
   p2 <- as.name("..cuplyr_colwise_col2..")
@@ -263,22 +237,20 @@ colwise_body_plan <- function(build, env) {
   }
   native <- !colwise_sym_is_head(body1, p1)
   if (native && !across_expr_native(body1)) colwise_giveup()
-  # (F77) dplyr calls the function, so a head of its body resolves from the
-  # function's environment: a function of the user's there that shadows a
-  # native op wins. The dot keeps its function-object head, which the IR
-  # does not parse, so the verb's CPU fallback runs dplyr on the user's dots.
+  # dplyr calls the function, so a head of its body resolves from the function's
+  # environment: a function of the user's there that shadows a native op wins. The
+  # dot keeps its function-object head, which the IR does not parse, so the verb's
+  # CPU fallback runs dplyr on the user's dots.
   if (ir_shadow_hit(body1, env)) colwise_giveup()
   list(kind = "body", build = build, env = env, native = native)
 }
 
 # `expr` with every `sym` replaced by `col` (base substitute(), in C)
-# @keywords internal
 colwise_subst_col <- function(expr, sym, col) {
   do.call(substitute, list(expr, stats::setNames(list(col), as.character(sym))))
 }
 
 # Is `sym` the head of any call in `expr`?
-# @keywords internal
 colwise_sym_is_head <- function(expr, sym) {
   if (rlang::is_missing(expr)) return(FALSE)
   if (rlang::is_quosure(expr)) return(colwise_sym_is_head(rlang::quo_get_expr(expr), sym))
@@ -291,20 +263,17 @@ colwise_sym_is_head <- function(expr, sym) {
 }
 
 # Does `expr` call a `cur_*()` context function? (call heads only)
-# @keywords internal
 colwise_calls_cur <- function(expr) {
   if (rlang::is_missing(expr) || !is.call(expr)) return(FALSE)
   if (startsWith(call_head_name(expr) %||% "", "cur_")) return(TRUE)
   any(vapply(as.list(expr), colwise_calls_cur, logical(1)))
 }
 
-# =============================================================================
 # tbl_ptype(): dplyr's `_if` verbs pull every column to test `.p` on it
-# =============================================================================
 
-# TRUE iff frame `n` is dplyr's internal `tbl_if_vars()`: a closure of dplyr's
-# namespace that was called by that name (dplyr's other caller of tbl_ptype(),
-# `with_groups()`, and a user's own function of that name, don't qualify).
+# Is frame `n` dplyr's internal `tbl_if_vars()`: a closure of dplyr's namespace
+# called by that name? (dplyr's other caller of tbl_ptype(), `with_groups()`,
+# and a user's own function of that name don't qualify.)
 colwise_called_by_tbl_if_vars <- function(n) {
   if (n < 1L) return(FALSE)
   fn <- sys.function(n)
