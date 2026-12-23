@@ -2,17 +2,13 @@
 # moved to RMM's resource_ref model and dropped 25.12). The declared ranges must
 # say so, and configure must reject an unsupported libcudf before the compiler
 # does. test-parity-94-rapids26-build.R covers the same ground from the other
-# side; this file keeps the configure behaviour #61 introduced.
+# side.
 #
 # None of these tests need a GPU. The configure tests run configure against
 # fake prefixes in a scratch copy of the package (as test-configure.R does).
 
-pkg_root <- function() {
-  normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
-}
-
 pkg_file <- function(...) {
-  file.path(pkg_root(), ...)
+  file.path(normalizePath(testthat::test_path("..", ".."), mustWork = FALSE), ...)
 }
 
 skip_if_no_pkg_file <- function(...) {
@@ -51,14 +47,22 @@ test_that("DESCRIPTION SystemRequirements gives libcudf a lower bound and no upp
   expect_no_match(sysreq, "libcudf[^)]*<")
 })
 
-test_that("the README requirements table states the lower bound for libcudf", {
-  skip_if_no_pkg_file("README.md")
-  lines <- readLines(pkg_file("README.md"), warn = FALSE)
-  row <- grep("^\\|\\s*RAPIDS libcudf\\s*\\|", lines, value = TRUE)
-
+# The one line of `file` that matches `pattern` names 26.02 and not 25.12
+expect_line_names_lower_bound <- function(file, pattern) {
+  row <- grep(pattern, readLines(file, warn = FALSE), value = TRUE)
   expect_length(row, 1L)
   expect_match(row, "26\\.02")
   expect_no_match(row, "25\\.12")
+}
+
+test_that("the README requirements table states the lower bound for libcudf", {
+  skip_if_no_pkg_file("README.md")
+  expect_line_names_lower_bound(pkg_file("README.md"), "^\\|\\s*RAPIDS libcudf\\s*\\|")
+})
+
+test_that("the getting-started article's RAPIDS requirement names the lower bound", {
+  skip_if_no_pkg_file("vignettes", "getting-started.Rmd")
+  expect_line_names_lower_bound(pkg_file("vignettes", "getting-started.Rmd"), "^\\s*[-*]\\s*RAPIDS")
 })
 
 test_that("README and the articles never name RAPIDS 25.12 as supported", {
@@ -80,16 +84,6 @@ test_that("README and the articles never name RAPIDS 25.12 as supported", {
   }
 
   expect_identical(stale, character())
-})
-
-test_that("the getting-started article's RAPIDS requirement names the lower bound", {
-  skip_if_no_pkg_file("vignettes", "getting-started.Rmd")
-  lines <- readLines(pkg_file("vignettes", "getting-started.Rmd"), warn = FALSE)
-  row <- grep("^\\s*[-*]\\s*RAPIDS", lines, value = TRUE)
-
-  expect_length(row, 1L)
-  expect_match(row, "26\\.02")
-  expect_no_match(row, "25\\.12")
 })
 
 test_that("configure states a lower bound only", {
@@ -160,7 +154,7 @@ fake_nvcc <- function(path, release = "13.4") {
 # A conda/pixi environment holding CUDA and libcudf. `cudf_version` is
 # c(major, minor, patch) as strings, written to include/cudf/version_config.hpp
 # in the layout libcudf ships; NULL leaves the header out.
-fake_prefix <- function(root, cudf_version = c("26", "10", "2")) {
+fake_prefix <- function(root, cudf_version) {
   touch(file.path(root, "targets", "x86_64-linux", "include", "cuda.h"))
   touch(file.path(root, "targets", "x86_64-linux", "lib", "stubs", "libcuda.so"))
   fake_nvcc(file.path(root, "bin", "nvcc"))
@@ -184,6 +178,11 @@ fake_prefix <- function(root, cudf_version = c("26", "10", "2")) {
     )
   }
   root
+}
+
+# fake_prefix() in a directory that lives as long as the calling test
+local_prefix <- function(cudf_version, dir = "conda-env-", .local_envir = parent.frame()) {
+  fake_prefix(withr::local_tempdir(dir, .local_envir = .local_envir), cudf_version)
 }
 
 # Runs configure in a scratch package copy with the fake prefix as the conda
@@ -253,6 +252,8 @@ expect_rejected <- function(res, found) {
   expect_match(res$output, "libcudf", info = res$output)
   expect_match(res$output, found, info = res$output)
   expect_match(res$output, "26\\.02", info = res$output)
+  # install.sh no longer installs anything
+  expect_false(grepl("install.sh", res$output, fixed = TRUE), info = res$output)
   expect_no_match(res$output, shell_error)
   expect_pinned_install_hint(res$output)
 }
@@ -265,9 +266,7 @@ expect_accepted <- function(res) {
 
 test_that("configure accepts libcudf 26.02, the minimum", {
   skip_if_no_configure()
-  prefix <- fake_prefix(withr::local_tempdir("conda-env-"), c("26", "02", "0"))
-
-  res <- run_configure_with(prefix)
+  res <- run_configure_with(local_prefix(c("26", "02", "0")))
 
   expect_accepted(res)
   # configure reports the version it found
@@ -275,90 +274,43 @@ test_that("configure accepts libcudf 26.02, the minimum", {
   expect_no_match(res$output, "WARNING[^\n]*version", ignore.case = TRUE)
 })
 
-test_that("configure accepts a 26.02 patch release and the tested 26.10", {
+test_that("configure accepts later versions, including a major bump (no upper bound)", {
   skip_if_no_configure()
-  for (v in list(c("26", "02", "1"), c("26", "10", "2"))) {
-    prefix <- fake_prefix(withr::local_tempdir("conda-env-"), v)
-    expect_accepted(run_configure_with(prefix))
+  # (a 26.02 patch release, the tested 26.10, and "08" and "09", which are
+  # invalid octal in shell arithmetic)
+  for (v in list(c("26", "02", "1"), c("26", "10", "2"), c("26", "06", "0"), c("26", "08", "0"),
+                 c("26", "09", "0"), c("27", "0", "0"))) {
+    expect_accepted(run_configure_with(local_prefix(v)))
   }
 })
 
-test_that("configure rejects libcudf 25.12 early with a clear message", {
+test_that("configure rejects a libcudf older than 26.02 early with a clear message", {
   skip_if_no_configure()
-  prefix <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
-
-  res <- run_configure_with(prefix)
-
-  expect_rejected(res, "25\\.12")
-})
-
-test_that("configure reads zero-padded minor versions without shell arithmetic errors", {
-  skip_if_no_configure()
-  # "08" and "09" are invalid octal in shell arithmetic.
-  for (v in list(c("26", "08", "0"), c("26", "09", "0"))) {
-    prefix <- fake_prefix(withr::local_tempdir("conda-env-"), v)
-    expect_accepted(run_configure_with(prefix))
-  }
-  prefix <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "08", "0"))
-  expect_rejected(run_configure_with(prefix), "25\\.0?8")
-})
-
-test_that("configure rejects a libcudf older than 25.12", {
-  skip_if_no_configure()
-  prefix <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "10", "0"))
-
-  res <- run_configure_with(prefix)
-
-  expect_rejected(res, "25\\.10")
-})
-
-test_that("configure rejects an older libcudf whose minor has one digit", {
-  skip_if_no_configure()
+  expect_rejected(run_configure_with(local_prefix(c("25", "12", "0"))), "25\\.12")
+  expect_rejected(run_configure_with(local_prefix(c("25", "10", "0"))), "25\\.10")
+  expect_rejected(run_configure_with(local_prefix(c("25", "08", "0"))), "25\\.0?8")
   # CMake writes 25.08 as MINOR 8; a lexical comparison would accept "25.8".
-  prefix <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "8", "0"))
-
-  res <- run_configure_with(prefix)
-
-  expect_rejected(res, "25\\.0?8")
+  expect_rejected(run_configure_with(local_prefix(c("25", "8", "0"))), "25\\.0?8")
 })
 
-test_that("configure accepts a newer libcudf, including a major bump (no upper bound)", {
+test_that("configure warns and continues when the version header is missing or unparseable", {
   skip_if_no_configure()
-  for (v in list(c("26", "06", "0"), c("27", "0", "0"))) {
-    prefix <- fake_prefix(withr::local_tempdir("conda-env-"), v)
-    expect_accepted(run_configure_with(prefix))
+  missing <- local_prefix(NULL)
+  unparseable <- local_prefix(NULL)
+  writeLines("#pragma once", file.path(unparseable, "include", "cudf", "version_config.hpp"))
+
+  for (prefix in c(missing, unparseable)) {
+    res <- run_configure_with(prefix)
+    expect_accepted(res)
+    expect_match(res$output, "WARNING", info = res$output)
+    expect_match(res$output, "version_config\\.hpp", info = res$output)
   }
-})
-
-test_that("configure warns and continues when the libcudf version header is missing", {
-  skip_if_no_configure()
-  prefix <- fake_prefix(withr::local_tempdir("conda-env-"), NULL)
-
-  res <- run_configure_with(prefix)
-
-  expect_accepted(res)
-  expect_match(res$output, "WARNING", info = res$output)
-  expect_match(res$output, "version", ignore.case = TRUE, info = res$output)
-  expect_match(res$output, "version_config\\.hpp", info = res$output)
-})
-
-test_that("configure warns and continues when the version header is unparseable", {
-  skip_if_no_configure()
-  prefix <- fake_prefix(withr::local_tempdir("conda-env-"), NULL)
-  writeLines("#pragma once", file.path(prefix, "include", "cudf", "version_config.hpp"))
-
-  res <- run_configure_with(prefix)
-
-  expect_accepted(res)
-  expect_match(res$output, "WARNING", info = res$output)
-  expect_match(res$output, "version", ignore.case = TRUE, info = res$output)
-  expect_match(res$output, "version_config\\.hpp", info = res$output)
 })
 
 test_that("configure's libcudf-not-found hint installs the tested series", {
   skip_if_no_configure()
   # CUDA but no libcudf in the environment
-  prefix <- fake_prefix(withr::local_tempdir("conda-env-"))
+  prefix <- local_prefix(c("26", "10", "2"))
   unlink(file.path(prefix, "include", "cudf"), recursive = TRUE)
 
   res <- run_configure_with(prefix)
@@ -373,7 +325,9 @@ test_that("configure's libcudf-not-found hint installs the tested series", {
 })
 
 # ---------------------------------------------------------------------------
-# The rejection's CUDF_HOME note and other remedies
+# The rejection's CUDF_HOME note and its remedies, which never mix two RAPIDS
+# installs. Run with `stderr_only`, these also show that the rejection reaches
+# users whose tooling hides configure's stdout (a terminal, a CI log, a script).
 # ---------------------------------------------------------------------------
 
 # The rejection message after its ERROR line.
@@ -403,8 +357,8 @@ expect_cudf_home_note <- function(res, cudf_home, present) {
 test_that("a rejected libcudf from CUDF_HOME tells the user CUDF_HOME wins", {
   skip_if_no_configure()
   # the active env has a supported libcudf; CUDF_HOME points elsewhere at 25.12
-  env <- fake_prefix(withr::local_tempdir("conda-env-"), c("26", "10", "2"))
-  cudf_home <- fake_prefix(withr::local_tempdir("cudf-home-"), c("25", "12", "0"))
+  env <- local_prefix(c("26", "10", "2"))
+  cudf_home <- local_prefix(c("25", "12", "0"), "cudf-home-")
 
   res <- run_configure_with(env, cudf_home = cudf_home)
 
@@ -415,7 +369,7 @@ test_that("a rejected libcudf from CUDF_HOME tells the user CUDF_HOME wins", {
 
 test_that("a stale pip CUDF_HOME that configure skipped gets no CUDF_HOME note", {
   skip_if_no_configure()
-  env <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
+  env <- local_prefix(c("25", "12", "0"))
   stale <- file.path(
     withr::local_tempdir("gone-"),
     "lib", "python3.12", "site-packages", "libcudf"
@@ -427,47 +381,6 @@ test_that("a stale pip CUDF_HOME that configure skipped gets no CUDF_HOME note",
   expect_match(res$output, paste0("Found libcudf at: ", env), fixed = TRUE)
   expect_cudf_home_note(res, stale, present = FALSE)
 })
-
-test_that("CUDF_HOME equal to the active env gets no CUDF_HOME note", {
-  skip_if_no_configure()
-  # as inst/docker/Dockerfile does: CUDF_HOME=/opt/conda, the active env
-  env <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
-
-  res <- run_configure_with(env, cudf_home = env)
-
-  expect_rejected(res, "25\\.12")
-  expect_cudf_home_note(res, env, present = FALSE)
-})
-
-test_that("the rejection does not send the user to install.sh, which no longer installs anything", {
-  skip_if_no_configure()
-  env <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
-
-  res <- run_configure_with(env)
-
-  expect_rejected(res, "25\\.12")
-  expect_false(grepl("install.sh", res$output, fixed = TRUE), info = res$output)
-})
-
-# ---------------------------------------------------------------------------
-# The rejection reaches users whose tooling hides configure's stdout
-# ---------------------------------------------------------------------------
-
-test_that("configure prints the rejection on stderr", {
-  skip_if_no_configure()
-  # a caller that separates the streams (a terminal, a CI log, a script) shows
-  # errors from stderr
-  prefix <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
-
-  res <- run_configure_with(prefix, stderr_only = TRUE)
-
-  expect_rejected(res, "25\\.12")
-  expect_match(res$output, "ERROR", info = res$output)
-})
-
-# ---------------------------------------------------------------------------
-# The rejection's remedies never mix two RAPIDS installs
-# ---------------------------------------------------------------------------
 
 # The rejection after its ERROR line, split into blank-line separated
 # paragraphs.
@@ -501,24 +414,27 @@ expect_cudf_home_advice_leaves_env <- function(res) {
   }
 }
 
-test_that("with the rejected libcudf in the active env, CUDF_HOME advice says to leave it first", {
+test_that("configure prints the rejection on stderr, and its CUDF_HOME advice says to leave the env first", {
   skip_if_no_configure()
   # the active conda env resolved RAPIDS 25.12
-  env <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
+  env <- local_prefix(c("25", "12", "0"))
 
   res <- run_configure_with(env, stderr_only = TRUE)
 
   expect_rejected(res, "25\\.12")
+  expect_match(res$output, "ERROR", info = res$output)
   expect_cudf_home_advice_leaves_env(res)
 })
 
-test_that("CUDF_HOME advice says to leave the env when CUDF_HOME names the active env", {
+test_that("CUDF_HOME equal to the active env gets no CUDF_HOME note, and the advice says to leave the env", {
   skip_if_no_configure()
-  env <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
+  # as inst/docker/Dockerfile does: CUDF_HOME=/opt/conda, the active env
+  env <- local_prefix(c("25", "12", "0"))
 
   res <- run_configure_with(env, cudf_home = env, stderr_only = TRUE)
 
   expect_rejected(res, "25\\.12")
+  expect_cudf_home_note(res, env, present = FALSE)
   expect_cudf_home_advice_leaves_env(res)
 })
 
@@ -526,8 +442,8 @@ test_that("the CUDF_HOME note says to leave an active env that holds a libcudf t
   skip_if_no_configure()
   # CUDF_HOME supplied the rejected 25.12 prefix, and the active env holds
   # another libcudf
-  env <- fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
-  cudf_home <- fake_prefix(withr::local_tempdir("cudf-home-"), c("25", "12", "0"))
+  env <- local_prefix(c("25", "12", "0"))
+  cudf_home <- local_prefix(c("25", "12", "0"), "cudf-home-")
 
   res <- run_configure_with(env, cudf_home = cudf_home, stderr_only = TRUE)
 
@@ -544,7 +460,7 @@ test_that("with no active conda env the rejection doesn't refer to one", {
   touch(file.path(cuda, "lib64", "stubs", "libcuda.so"))
   touch(file.path(cuda, "lib64", "libcudart.so"))
   fake_nvcc(file.path(cuda, "bin", "nvcc"))
-  cudf_home <- fake_prefix(withr::local_tempdir("cudf-home-"), c("25", "12", "0"))
+  cudf_home <- local_prefix(c("25", "12", "0"), "cudf-home-")
 
   res <- run_configure_with(NULL, cudf_home = cudf_home, cuda_home = cuda,
                             stderr_only = TRUE)

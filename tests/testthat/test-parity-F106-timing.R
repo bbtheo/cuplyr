@@ -1,23 +1,10 @@
-# F106 acceptance tests: the shared timing helper behind the suite's
-# sub-millisecond timing tests (helper-timing.R).
-#
-# Three timing tests failed the suite and a merge gate at random on unchanged
-# code (scratchpad/parity/features/F106.md). Their causes differ:
-#   - F68a/F68b timed with proc.time(), which is rounded down to whole
-#     milliseconds (?proc.time), and sized each closure's batch from ONE call
-#     timed with it: a sub-ms call read 0 or 1 ticks, so batches came out at
-#     ~25 ms or ~250 ms instead of the documented 50 ms (F68b) and read in
-#     steps of up to 4%, and one slow probe call (a GC, a descheduling) made
-#     them shorter still (F68a's 2.22 ratio fits that);
-#   - F68b's eager verbs sit 2-5% under their 0.5 ms bound, so a run that is
-#     a few percent slow fails (handled by a bounded near-miss re-measure,
-#     timing_retry(); a sustained slowdown still fails);
-#   - F00's fixture was Sys.sleep(), whose overshoot is the kernel's; it is
-#     now a busy-wait on the wall clock (timing_spin()). perf_time() itself
-#     is unchanged.
+# F106: the shared timing helper behind the suite's sub-millisecond timing tests
+# (helper-timing.R). proc.time() is rounded down to whole milliseconds, a batch
+# sized from one probe call comes out too short after a slow call, and
+# Sys.sleep() overshoots by the kernel's choice.
 # The helper times with a sub-microsecond clock, sizes each batch from a probe
-# that itself lasts long enough to read, and re-sizes when the timed batches
-# come in short. The bounds of the tests that use it are unchanged.
+# that itself lasts long enough to read, re-sizes when the timed batches come in
+# short, and re-measures a near miss a bounded number of times (timing_retry()).
 
 test_that("timing_spin() busy-waits for the time it is given", {
   for (sec in c(2e-4, 2e-3)) {
@@ -92,29 +79,25 @@ test_that("timing_medians() sizes batches to their target despite slow first cal
 })
 
 test_that("timing_retry() re-measures only near misses, and a bounded number of times", {
-  seq_measure <- function(vals) {
+  # the values measured when the measurements would be `vals`
+  measured <- function(vals) {
     i <- 0L
-    function() {
+    measure <- function() {
       i <<- i + 1L
       vals[[i]]
     }
+    unlist(timing_retry(measure, ok = function(v) v < 0.5, retry_if = function(v) v < 0.55, attempts = 3L))
   }
-  ok <- function(v) v < 0.5
-  near <- function(v) v < 0.55
   # passes first time: one measurement
-  expect_equal(timing_retry(seq_measure(c(0.4, 0.1)), ok = ok, retry_if = near), list(0.4))
+  expect_equal(measured(c(0.4, 0.1)), 0.4)
   # near miss, then a pass: stops at the pass
-  expect_equal(timing_retry(seq_measure(c(0.52, 0.49, 0.1)), ok = ok, retry_if = near),
-               list(0.52, 0.49))
+  expect_equal(measured(c(0.52, 0.49, 0.1)), c(0.52, 0.49))
   # far over the bound (a real regression): no re-measurement
-  expect_equal(timing_retry(seq_measure(c(0.7, 0.1)), ok = ok, retry_if = near), list(0.7))
+  expect_equal(measured(c(0.7, 0.1)), 0.7)
   # near misses every time: at most `attempts` measurements
-  expect_equal(timing_retry(seq_measure(c(0.52, 0.53, 0.51, 0.1)), ok = ok, retry_if = near,
-                            attempts = 3L),
-               list(0.52, 0.53, 0.51))
+  expect_equal(measured(c(0.52, 0.53, 0.51, 0.1)), c(0.52, 0.53, 0.51))
   # a near miss followed by a far miss stops
-  expect_equal(timing_retry(seq_measure(c(0.52, 0.9, 0.1)), ok = ok, retry_if = near),
-               list(0.52, 0.9))
+  expect_equal(measured(c(0.52, 0.9, 0.1)), c(0.52, 0.9))
 })
 
 test_that("the sub-ms timing tests use the shared helper, not their own proc.time() timers", {

@@ -88,6 +88,15 @@ p66_row <- function(res, test) {
   row
 }
 
+# Every test of `tests` passed, on an uploaded table unless `exercised` is FALSE.
+p66_expect_pass <- function(res, tests, exercised = TRUE) {
+  for (t in tests) {
+    row <- p66_row(res, t)
+    expect_equal(row$raw_status, "pass", info = paste(t, row$message))
+    if (exercised) expect_true(row$exercised, info = t)
+  }
+}
+
 p66_run_vendored <- function(file, test, upload = TRUE, exclusions = NULL) {
   res <- p66_run(file, p66_vendored_block(file, test), upload = upload, exclusions = exclusions)
   p66_row(res, test)
@@ -197,11 +206,7 @@ test_that("prepending a class to an uploaded fixture keeps it a tbl_gpu", {
   ))
   # as on plain dplyr: a subclassed data.frame is not exactly a data.frame
   expect_equal(p66_row(res, "data.frame fixture subclass is not a bare data.frame")$raw_status, "fail")
-  for (t in c("fixture subclass", "data.frame fixture subclass")) {
-    row <- p66_row(res, t)
-    expect_equal(row$raw_status, "pass", info = paste(t, row$message))
-    expect_true(row$exercised, info = t)
-  }
+  p66_expect_pass(res, c("fixture subclass", "data.frame fixture subclass"))
 })
 
 test_that("several classes, a second prepend and a no-op assignment round-trip", {
@@ -229,11 +234,7 @@ test_that("several classes, a second prepend and a no-op assignment round-trip",
     '  expect_identical(base::class(gdf), c("p66a", "tbl_gpu", "tbl"))',
     '})'
   ))
-  for (t in c("several", "second prepend", "no-op")) {
-    row <- p66_row(res, t)
-    expect_equal(row$raw_status, "pass", info = paste(t, row$message))
-    expect_true(row$exercised, info = t)
-  }
+  p66_expect_pass(res, c("several", "second prepend", "no-op"))
 })
 
 test_that("expect_s3_class() sees a prepended class, as class() does", {
@@ -257,10 +258,8 @@ test_that("expect_s3_class() sees a prepended class, as class() does", {
     '  expect_s3_class(out, c("tbl_df", "tbl", "data.frame"), exact = TRUE)',
     '})'
   ))
-  expect_equal(p66_row(res, "with subclass")$raw_status, "pass", info = p66_row(res, "with subclass")$message)
+  p66_expect_pass(res, c("with subclass", "a verb result without the subclass"), exercised = FALSE)
   expect_equal(p66_row(res, "subclass is not ignored")$raw_status, "fail")
-  expect_equal(p66_row(res, "a verb result without the subclass")$raw_status, "pass",
-               info = p66_row(res, "a verb result without the subclass")$message)
 })
 
 test_that("prepending a class to a grouped result keeps it a grouped tbl_gpu", {
@@ -276,9 +275,7 @@ test_that("prepending a class to a grouped result keeps it a grouped tbl_gpu", {
     '  expect_s3_class(out, c("grouped_df", "tbl_df", "tbl", "data.frame"), exact = TRUE)',
     '})'
   ))
-  row <- p66_row(res, "grouped subclass")
-  expect_equal(row$raw_status, "pass", info = row$message)
-  expect_true(row$exercised)
+  p66_expect_pass(res, "grouped subclass")
 })
 
 test_that("a subclass slice() method is dispatched to on a converted table", {
@@ -297,9 +294,7 @@ test_that("a subclass slice() method is dispatched to on a converted table", {
     '  expect_equal(nrow(collect(out)), 4L)',
     '})'
   ))
-  row <- p66_row(res, "dispatch")
-  expect_equal(row$raw_status, "pass", info = row$message)
-  expect_true(row$exercised)
+  p66_expect_pass(res, "dispatch")
 })
 
 test_that("other class assignments behave as in base R", {
@@ -318,10 +313,7 @@ test_that("other class assignments behave as in base R", {
     '  expect_identical(base::class(df), "p66only")',
     '})'
   ))
-  for (t in c("plain objects", "a class that does not extend the reported one")) {
-    row <- p66_row(res, t)
-    expect_equal(row$raw_status, "pass", info = paste(t, row$message))
-  }
+  p66_expect_pass(res, c("plain objects", "a class that does not extend the reported one"), exercised = FALSE)
 })
 
 test_that("without uploads, prepending a class is base R's", {
@@ -333,8 +325,7 @@ test_that("without uploads, prepending a class is base R's", {
     '  expect_identical(base::class(df), c("p66cls", "tbl_df", "tbl", "data.frame"))',
     '})'
   ), upload = FALSE)
-  row <- p66_row(res, "control")
-  expect_equal(row$raw_status, "pass", info = row$message)
+  p66_expect_pass(res, "control", exercised = FALSE)
 })
 
 # ---------------------------------------------------------------------------
