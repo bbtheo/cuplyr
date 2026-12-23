@@ -1,4 +1,4 @@
-# Arithmetic around aggregates in summarise() (#22).
+# Arithmetic around aggregates in summarise().
 #
 # A dot such as `mean(x) + 1`, `sum(x) / n()` or `s / n()` (`s` an earlier
 # result) is not one reducer call. dplyr evaluates it once per group, where each
@@ -16,23 +16,8 @@
 # Whatever the plan can't classify declines (NULL) and the call takes the route
 # it always had, so dplyr gives the value or the error.
 
-# The function a call names (`pkg::fn` too), or NULL.
-# @keywords internal
-summarise_post_head <- function(expr) {
-  if (!is.call(expr)) {
-    return(NULL)
-  }
-  head <- .subset2(expr, 1L)
-  if (is.call(head) && length(head) == 3L && identical(.subset2(head, 1L), quote(`::`)) &&
-      is.symbol(.subset2(head, 3L))) {
-    head <- .subset2(head, 3L)
-  }
-  if (is.symbol(head)) as.character(head) else NULL
-}
-
 # Every name `expr` reads: its variables and what `.data$x` / `.data[["x"]]`
 # name. NA when a `.data[[k]]` subscript can't be resolved (it may name any).
-# @keywords internal
 summarise_post_reads <- function(expr) {
   pn <- expr_data_pronoun_names(expr)
   if (anyNA(pn)) {
@@ -45,18 +30,14 @@ summarise_post_reads <- function(expr) {
 #
 # @param dots Named quosures (expanded, silently named)
 # @param expanded The expanded dots, for their provenance (the user dot of each)
-# @param in_schema The input's schema
-# @param groups The grouping columns
 # @return NULL (the call has no composite dot, or one the plan can't classify), or
-#   `list(agg_dots, post, out_names, n_keys)`: `agg_dots` the quosures to
+#   `list(agg_dots, post, out_names, n_keys, why)`: `agg_dots` the quosures to
 #   aggregate (the plain reducer dots under their own names, the leaves as
-#   `.post_agg<k>`), carrying the `provenance` that maps each to its user dot
-#   (`origin`), the name of the dot it is part of (`label`) and, for a leaf, that
-#   dot's quosure (`dot`, NULL for a plain reducer dot); `post` the post dots
-#   `list(name, quo, origin)` in dot order; `out_names` the result's dot names in
-#   order; `why` an environment where summarise_post_apply() leaves the reason a
-#   rerun on the CPU has.
-# @keywords internal
+#   `.post_agg<k>`), whose `provenance` maps each to its user dot (`origin`), the
+#   name of the dot it is part of (`label`) and, for a leaf, that dot's quosure
+#   (`dot`); `post` the post dots `list(name, quo, origin)` in dot order;
+#   `out_names` the result's dot names in order; `why` an environment where
+#   summarise_post_apply() leaves the reason a rerun on the CPU has.
 summarise_post_split <- function(dots, expanded, in_schema, groups) {
   nms <- names(dots)
   n <- length(dots)
@@ -67,7 +48,7 @@ summarise_post_split <- function(dots, expanded, in_schema, groups) {
   # reducer calls (`m = mean(z), n = n()`) is not ours, and pays only this.
   composite <- FALSE
   for (i in seq_len(n)) {
-    head <- summarise_post_head(.subset2(.subset2(dots, i), 2L))
+    head <- call_head_name(.subset2(.subset2(dots, i), 2L))
     if (is.null(head) || match(head, agg_functions, 0L) == 0L) {
       composite <- TRUE
       break
@@ -86,11 +67,7 @@ summarise_post_split <- function(dots, expanded, in_schema, groups) {
   taken <- c(nms, col_names, groups,
              unlist(lapply(dots, function(q) all.vars(rlang::quo_get_expr(q))), use.names = FALSE))
 
-  agg_quos <- list()
-  agg_names <- character()
-  agg_origin <- integer()
-  agg_label <- character()
-  agg_src <- list()
+  aggs <- list()
   # shared leaves, by the reducer and its first argument when that is a name, else
   # by the call's hash (no deparse: a large constant inside a call costs little;
   # embedded quosures squashed, so no environment is serialized). A bucket holds
@@ -98,14 +75,6 @@ summarise_post_split <- function(dots, expanded, in_schema, groups) {
   leaves <- new.env(parent = emptyenv())
   post <- list()
   bail <- FALSE
-
-  add_agg <- function(name, quo, origin, label, src = NULL) {
-    agg_quos[[length(agg_quos) + 1L]] <<- quo
-    agg_names[[length(agg_names) + 1L]] <<- name
-    agg_origin[[length(agg_origin) + 1L]] <<- origin
-    agg_label[[length(agg_label) + 1L]] <<- label
-    agg_src[length(agg_src) + 1L] <<- list(src)
-  }
 
   for (i in seq_len(n)) {
     quo <- .subset2(dots, i)
@@ -118,13 +87,14 @@ summarise_post_split <- function(dots, expanded, in_schema, groups) {
       anyNA(r) || any(r %in% earlier)
     }
 
-    head <- summarise_post_head(expr)
+    head <- call_head_name(expr)
     if (!is.null(head) && head %in% agg_functions) {
       # a plain reducer dot. A dot reading an earlier result is sequential: dplyr's.
       if (identical(head, "count") || reads_earlier(expr)) {
         return(NULL)
       }
-      add_agg(nms[[i]], quo, origin_of[[i]], nms[[i]])
+      aggs[[length(aggs) + 1L]] <- list(name = nms[[i]], quo = quo, origin = origin_of[[i]],
+                                        label = nms[[i]], src = NULL)
       next
     }
 
@@ -144,7 +114,7 @@ summarise_post_split <- function(dots, expanded, in_schema, groups) {
         # (a quosure that was one reducer call is its leaf)
         return(if (is.symbol(new_inner)) new_inner else rlang::quo_set_expr(e, new_inner))
       }
-      h <- summarise_post_head(e)
+      h <- call_head_name(e)
       if (!is.null(h) && h %in% agg_functions) {
         if (identical(h, "count") || reads_earlier(e)) {
           bail <<- TRUE
@@ -170,12 +140,13 @@ summarise_post_split <- function(dots, expanded, in_schema, groups) {
         if (!is.null(share)) {
           return(as.name(share$name))
         }
-        name <- unique_temp_name(paste0(".post_agg", length(agg_quos) + 1L), taken)
+        name <- unique_temp_name(paste0(".post_agg", length(aggs) + 1L), taken)
         taken <<- c(taken, name)
         if (!is.null(key)) {
           leaves[[key]] <- c(leaves[[key]], list(list(expr = e, env = env, name = name)))
         }
-        add_agg(name, rlang::new_quosure(e, env), origin_of[[i]], nms[[i]], quo)
+        aggs[[length(aggs) + 1L]] <<- list(name = name, quo = rlang::new_quosure(e, env),
+                                           origin = origin_of[[i]], label = nms[[i]], src = quo)
         return(as.name(name))
       }
       # (only calls change; `e[k] <- list()` keeps a NULL argument, `round(m, NULL)`)
@@ -205,45 +176,42 @@ summarise_post_split <- function(dots, expanded, in_schema, groups) {
                                       origin = origin_of[[i]])
   }
 
-  if (length(post) == 0L || length(agg_quos) == 0L) {
+  if (length(post) == 0L || length(aggs) == 0L) {
     return(NULL)
   }
-  agg_dots <- rlang::new_quosures(stats::setNames(agg_quos, agg_names))
-  attr(agg_dots, "provenance") <- list(origin = agg_origin, kind = rep("dot", length(agg_quos)),
-                                       label = agg_label, dot = agg_src)
+  agg_dots <- rlang::new_quosures(stats::setNames(lapply(aggs, `[[`, "quo"),
+                                                  vapply(aggs, `[[`, "", "name")))
+  attr(agg_dots, "provenance") <- list(origin = vapply(aggs, `[[`, 1L, "origin"),
+                                       kind = rep("dot", length(aggs)),
+                                       label = vapply(aggs, `[[`, "", "label"),
+                                       dot = lapply(aggs, `[[`, "src"))
   list(agg_dots = agg_dots, post = post, out_names = nms, n_keys = length(groups),
        why = new.env(parent = emptyenv()))
 }
 
-# Why the GPU engine would give a value R does not, for a value an aggregate can
-# take (NA, or NaN: `mean()` of an empty group; -Inf: `max()` of one; -0), in post
-# expression `ir`; NULL when it gives R's. A reducer's result is one of these far
-# more often than a column value is, so these, which mutate() shares, are kept off
-# the post step. (`^` is not one: ir_bind() binds it as R's rules, R/pow.R, a power
-# of a reducer included.)
+# Why the GPU engine would give a value R does not in post expression `ir`, for a
+# value an aggregate can take (NA, NaN: `mean()` of an empty group, -Inf: `max()` of
+# one, -0); NULL when it gives R's. A reducer's result is one of these far more
+# often than a column value is, so these shapes, which mutate() runs, are kept off
+# the post step:
 # - `&`, `|`, `!` of anything but a logical or an integer: of a double R reads
 #   NaN as NA, the engine as TRUE; of a string R's error, the engine's failure.
 # - `if_else()`/`case_when()` with a condition that is not a logical expression:
 #   dplyr's error, where the engine fails at execution. An NA constant condition
-#   is dplyr's NA: kept on dplyr's route too (conservative: case_when() now
-#   types a bare NA condition BOOL8, but dplyr's route stays correct).
-# @keywords internal
+#   stays on dplyr's route too, to be safe.
+# (`^` needs no rule: ir_bind() gives it R's.)
 summarise_post_na_rule <- function(ir, schema) {
   if (!inherits(ir, "cuplyr_ir") || !identical(.subset2(ir, "kind"), "call")) {
     return(NULL)
   }
   op <- .subset2(ir, "op")
   args <- .subset2(ir, "args")
-  # (a bare NA literal adopts its sibling's type: never a double here)
-  type_of <- function(a) {
-    if (identical(.subset2(a, "kind"), "lit") && isTRUE(.subset2(a, "na"))) {
-      return("BOOL8")
-    }
-    tryCatch(unname(ir_infer_type(a, schema)), error = function(e) NA_character_)
-  }
+  is_na_lit <- function(a) identical(.subset2(a, "kind"), "lit") && isTRUE(.subset2(a, "na"))
+  type_of <- function(a) tryCatch(unname(ir_infer_type(a, schema)), error = function(e) NA_character_)
   if (match(op, c("&", "|", "!"), 0L) > 0L) {
     for (a in args) {
-      t <- type_of(a)
+      # (a bare NA literal adopts its sibling's type: never a double here)
+      t <- if (is_na_lit(a)) "BOOL8" else type_of(a)
       if (identical(t, "FLOAT64")) {
         return(paste0("`&`, `|` and `!` of a double around a reducer read NaN as TRUE on the GPU, ",
                       "where R gives NA; dplyr evaluates it."))
@@ -259,10 +227,8 @@ summarise_post_na_rule <- function(ir, schema) {
     } else {
       args[seq(1L, by = 2L, length.out = .subset2(.subset2(ir, "meta"), "n_when"))]
     }
-    # (an NA constant condition too, though if_else()'s parse types it logical)
     for (a in conds) {
-      if ((identical(.subset2(a, "kind"), "lit") && isTRUE(.subset2(a, "na"))) ||
-          !identical(tryCatch(unname(ir_infer_type(a, schema)), error = function(e) NA_character_), "BOOL8")) {
+      if (is_na_lit(a) || !identical(type_of(a), "BOOL8")) {
         return(sprintf("a condition of `%s()` that is not a logical expression has no GPU form; dplyr evaluates it.",
                        op))
       }
@@ -278,14 +244,11 @@ summarise_post_na_rule <- function(ir, schema) {
 }
 
 # Judge the post expressions of a split before any GPU work: each must parse, with
-# no window, against the schema the aggregated table will have (the keys are
-# unreadable, so it holds the aggregates and the earlier post results only). A
-# dot it declines is claimed for the F88 notice, by the user's dot it comes from.
-#
-# @param post The result of summarise_post_split()
+# no window, against the schema the aggregated table will have (the aggregates and
+# the earlier post results; the keys are unreadable). A dot it declines is claimed
+# for the fallback notice, by the user's dot it comes from.
 # @param simple_aggs The aggregations of the agg dots when they are all simple
 # @return `post`, or NULL to decline
-# @keywords internal
 summarise_post_screen <- function(post, in_schema, ir_cache, simple_aggs = NULL) {
   dots <- post$agg_dots
   origin <- attr(dots, "provenance")$origin
@@ -372,13 +335,11 @@ summarise_post_screen <- function(post, in_schema, ir_cache, simple_aggs = NULL)
 }
 
 # Run the post step on the aggregated table `res` (eager or lazy): one mutate of
-# every post expression in dot order (a later one reads an earlier one, as the
-# expressions of one mutate node do), then a select of the keys and the user's dot
-# names, which drops the temp aggregates. The expressions are parsed against the
-# real result (an INT32 sum that left the integer range is a double there). A
-# parse that fails now reruns the call on the CPU, as an integer overflow does,
-# with its own reason (left in `post$why` for the caller's CPU route).
-# @keywords internal
+# every post expression in dot order (a later one reads an earlier one), then a
+# select of the keys and the user's dot names, which drops the temp aggregates. The
+# expressions are parsed against the real result (an INT32 sum that left the integer
+# range is a double there). A parse that fails now reruns the call on the CPU, with
+# its own reason left in `post$why`.
 summarise_post_apply <- function(res, post) {
   schema <- current_schema(res)
   rerun <- function() {

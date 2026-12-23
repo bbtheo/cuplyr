@@ -1,32 +1,28 @@
-# reframe() (F22)
+# reframe()
 #
-# dplyr's reframe() returns any number of rows per group. The common shapes
-# are native without list-columns, in two steps that mirror dplyr's own
-# summarise_cols() / summarise_build():
+# dplyr's reframe() returns any number of rows per group. The common shapes are
+# native without list-columns, in two steps that mirror dplyr's summarise_cols() /
+# summarise_build():
 #
 #   1. WIDE: every size-k expression is rewritten into k scalar aggregations
 #      (`quantile(x, c(.1, .9))` -> `quantile(x, .1)`, `quantile(x, .9)`;
-#      `range(x)` -> `min(x)`, `max(x)`), and the ordinary summarise_impl()
-#      computes one row per group (keys, then the scalars).
+#      `range(x)` -> `min(x)`, `max(x)`), and summarise_impl() computes one row
+#      per group (keys, then the scalars).
 #   2. LONG: one `ast_reframe` node reshapes that table on the device
-#      (gpu_reframe_expand(), src/ops_reframe.cpp): keys and size-1 results
-#      are repeated k times, the k columns of a size-k result are interleaved,
-#      literal companions (`prob = c(.25, .5)`) are tiled.
+#      (ops_reframe.cpp): keys and size-1 results are repeated k times, the k
+#      columns of a size-k result are interleaved, literal companions
+#      (`prob = c(.25, .5)`) are tiled.
 #
-# This is only right where the size-k call is an element-wise bundle of
-# scalar aggregations (`quantile(x, p)[j] == quantile(x, p[j])`, `range(x) ==
-# c(min(x), max(x))`, NA handling, na.rm, empty-slice values and the NA error
-# included), and where summarise() computes every scalar exactly as R does, so
-# the plan below is a positive allowlist of call and argument shapes (see "The
-# native allowlist"). Everything else, and anything the plan is unsure about,
-# is dplyr's on the CPU (the whole-call fallback), decided before any GPU work.
+# This is only right where the size-k call is an element-wise bundle of scalar
+# aggregations (`quantile(x, p)[j] == quantile(x, p[j])`, NA handling, empty-slice
+# values and errors included) and summarise() computes every scalar exactly as R
+# does, so the plan is a positive allowlist (see "The native allowlist").
+# Everything else is dplyr's on the CPU, decided before any GPU work.
 
-# TRUE while the wide step of a native reframe() runs (see
-# notify_materialization()).
+# `wide` is TRUE while the wide step of a native reframe() runs (read by
+# summarise_impl() and notify_materialization()).
 reframe_state <- new.env(parent = emptyenv())
 
-# Internal: evaluate `expr` with the wide-step flag set.
-# @keywords internal
 with_reframe_wide <- function(expr) {
   old <- reframe_state$wide
   reframe_state$wide <- TRUE
@@ -89,7 +85,7 @@ reframe.tbl_gpu <- function(.data, ..., .by = NULL) {
   dots <- rlang::enquos(..., .ignore_empty = "all")
   by_quo <- rlang::enquo(.by)
   caller_env <- rlang::caller_env()
-  # (F88: the reasons this call's dots record for a CPU fallback, call-scoped)
+  # (the reasons this call's dots record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
   cpu <- function(reason) {
@@ -98,7 +94,7 @@ reframe.tbl_gpu <- function(.data, ..., .by = NULL) {
     }, reason = reason)
   }
 
-  # F77: a function of the user's with a native op's name runs in dplyr
+  # a function of the user's with a native op's name runs in dplyr
   shadowed <- shadow_screen_text(dots)
   if (!is.null(shadowed)) {
     return(cpu(shadowed))
@@ -106,12 +102,11 @@ reframe.tbl_gpu <- function(.data, ..., .by = NULL) {
 
   schema <- current_schema(.data)
   by_given <- !rlang::quo_is_null(by_quo)
-  if (!reframe_input_is_native(.data, schema) || (by_given && length(.data$groups) > 0L)) {
-    return(cpu(if (by_given && length(.data$groups) > 0L) {
-      "`.by` on a grouped table is an error dplyr raises itself."
-    } else {
-      "the input has fixed group keys, no columns or odd column names, which the native reframe() does not take."
-    }))
+  if (by_given && length(.data$groups) > 0L) {
+    return(cpu("`.by` on a grouped table is an error dplyr raises itself."))
+  }
+  if (!reframe_input_is_native(.data, schema)) {
+    return(cpu("the input has fixed group keys, no columns or odd column names, which the native reframe() does not take."))
   }
   plan <- reframe_native_plan(dots, schema)
   if (is.null(plan)) {
@@ -133,25 +128,16 @@ reframe.tbl_gpu <- function(.data, ..., .by = NULL) {
 
   # Step 1: the wide table, one row per group. `.groups = "drop"` (or `.by`)
   # gives the ungrouped, key-ordered result reframe() always returns.
-  # An INT32 sum() can leave R's integer range, where dplyr gives a double.
-  # A lazy plan would abort at collect(), so such a call runs now, eagerly
-  # (as summarise_run_now() does for integer min()/max()), and goes back to
-  # lazy at the end.
+  # An INT32 sum() is a double when it leaves R's integer range, which a lazy plan
+  # can't say: such a call runs now, eagerly, and its result goes back to lazy.
   run_now <- identical(.data$exec_mode, "lazy") && length(plan$int32_sum) > 0L
-  input <- .data
-  if (run_now) {
-    if (has_pending_ops(.data)) {
-      cuplyr_plan_break_notify(
-        "reframe",
-        paste0("an integer sum() (result type depends on the data): ",
-               paste(plan$int32_sum, collapse = ", ")),
-        data = .data
-      )
-    }
-    input <- compute(.data)
-    input$exec_mode <- "eager"
+  input <- if (run_now) {
+    plan_run_now(.data, "reframe", paste0("an integer sum() (result type depends on the data): ",
+                                          paste(plan$int32_sum, collapse = ", ")))
+  } else {
+    .data
   }
-  # (F124: a min()/max() warning names the user's dot a wide dot comes from)
+  # (a min()/max() warning names the user's dot a wide dot comes from)
   wide <- with_reframe_wide(summarise_impl(
     input, plan$wide_dots, if (by_given) NULL else "drop", by_quo, by_cols, by_given, caller_env,
     minmax_source = list(user_dots = dots, origin = plan$owner, ids = plan$owner,
@@ -160,7 +146,7 @@ reframe.tbl_gpu <- function(.data, ..., .by = NULL) {
 
   # The wide table is computed; the reshape below stays pending again.
   if (run_now) {
-    wide$exec_mode <- "lazy"
+    wide <- plan_back_to_lazy(wide)
   }
 
   # Step 2: reshape. With one row per group and nothing to tile, the wide
@@ -177,10 +163,8 @@ reframe.tbl_gpu <- function(.data, ..., .by = NULL) {
   result
 }
 
-# Internal: can reframe() of this input run natively at all? Fixed group keys
-# (slice(.preserve = TRUE)) and zero-column or oddly named tables are the
-# CPU's, as for summarise().
-# @keywords internal
+# Can reframe() of this input run natively at all? Fixed group keys and zero-column
+# or oddly named tables are the CPU's.
 reframe_input_is_native <- function(.data, schema) {
   nms <- schema$names
   is.null(fixed_keys_of(.data)) && length(nms) > 0L && !anyNA(nms) &&
@@ -193,11 +177,9 @@ reframe_constant_fns <- c("c", ":", "+", "-", "*", "/", "(", "rep", "rep_len", "
                           "seq_len", "rev", "as.integer", "as.numeric", "as.double",
                           "as.character", "paste", "paste0")
 
-# Internal: does the call head of `expr` mean `pkg::fn` when evaluated in
-# `env`? A bare `range` counts only if the lookup (functions only, like R's)
-# finds base's own, so a user's `range <- function(x, ...) ...` is not
-# rewritten; `pkg::fn` is that function by construction.
-# @keywords internal
+# Does the call head of `expr` mean `pkg::fn` when evaluated in `env`? A bare
+# `range` counts only if the lookup (functions only, like R's) finds base's own, so
+# a user's `range <- function(x, ...) ...` is not rewritten.
 reframe_head_is <- function(expr, env, pkg, fn) {
   head <- expr[[1]]
   if (is.call(head)) {
@@ -209,25 +191,17 @@ reframe_head_is <- function(expr, env, pkg, fn) {
               getExportedValue(pkg, fn))
 }
 
-# Internal: is `expr` a deterministic constant that reads no column? Symbols
-# are fine unless they name a column (they resolve in the quosure's environment
-# then); calls only to base's `reframe_constant_fns` (not a masked
+# Is `expr` a deterministic constant that reads no column? A symbol is one unless
+# it names a column; a call only of base's `reframe_constant_fns` (not a masked
 # redefinition); an injected atomic vector is a constant.
-# @keywords internal
 reframe_is_constant_expr <- function(expr, env, col_names) {
   if (is.symbol(expr)) {
     nm <- as.character(expr)
     return(nzchar(nm) && !nm %in% c(col_names, ".data", ".env"))
   }
   if (is.call(expr)) {
-    head <- expr[[1]]
-    fn <- if (is.call(head) && length(head) == 3L && identical(head[[1]], as.name("::"))) {
-      head[[3]]
-    } else {
-      head
-    }
-    if (!is.symbol(fn) || !as.character(fn) %in% reframe_constant_fns ||
-        !reframe_head_is(expr, env, "base", as.character(fn))) {
+    fn <- call_head_name(expr)
+    if (is.null(fn) || !fn %in% reframe_constant_fns || !reframe_head_is(expr, env, "base", fn)) {
       return(FALSE)
     }
     return(all(vapply(as.list(expr)[-1], reframe_is_constant_expr, logical(1), env, col_names)))
@@ -235,10 +209,9 @@ reframe_is_constant_expr <- function(expr, env, col_names) {
   is.atomic(expr) && !is.null(expr)
 }
 
-# Internal: the value of a constant expression, or NULL when it can't be
-# evaluated or isn't a plain atomic logical/integer/double/character vector
-# (no class, names or dim, no NaN, at least one element).
-# @keywords internal
+# The value of a constant expression, or NULL when it can't be evaluated or isn't a
+# plain atomic logical/integer/double/character vector (no class, names or dim, no
+# NaN, at least one element).
 reframe_constant_value <- function(expr, env, col_names) {
   if (!reframe_is_constant_expr(expr, env, col_names)) {
     return(NULL)
@@ -253,48 +226,14 @@ reframe_constant_value <- function(expr, env, col_names) {
   value
 }
 
-# Internal: `pkg::` stripped call head as a string, or NULL. Only `allowed`
-# namespaces count (`stats::quantile`, `base::range`).
-# @keywords internal
-reframe_call_name <- function(expr, ns) {
-  if (!is.call(expr)) {
-    return(NULL)
-  }
-  head <- expr[[1]]
-  if (is.call(head) && length(head) == 3L && identical(head[[1]], as.name("::"))) {
-    if (!is.symbol(head[[2]]) || !as.character(head[[2]]) %in% ns) {
-      return(NULL)
-    }
-    head <- head[[3]]
-  }
-  if (is.symbol(head)) as.character(head) else NULL
-}
-
-# Call head as a string whatever its namespace, or NULL.
-# @keywords internal
-reframe_head_name <- function(expr) {
-  if (!is.call(expr)) {
-    return(NULL)
-  }
-  head <- expr[[1]]
-  if (is.call(head) && length(head) == 3L && identical(head[[1]], as.name("::"))) {
-    head <- head[[3]]
-  }
-  if (is.symbol(head)) as.character(head) else NULL
-}
-
 # A literal TRUE/FALSE written in the call, else NULL.
-# @keywords internal
 reframe_lgl_literal <- function(expr) {
   if (is.logical(expr) && length(expr) == 1L && !is.na(expr)) expr else NULL
 }
 
-# Internal: the arguments of `quantile(x, probs, na.rm, names, type)` when the
-# call is one the rewrite is exact for, else NULL: `x`, the probabilities (a
-# column-free constant in [0, 1], no NA), a literal `na.rm`, a literal
+# `list(x, probs, na_rm, names)` of a quantile() call the rewrite is exact for, else
+# NULL: `probs` a column-free constant in [0, 1] with no NA, literal `na.rm` and
 # `names` (a single probability keeps its label), `type` absent or 7.
-# @return `list(x, probs, na_rm, names)` or NULL
-# @keywords internal
 reframe_parse_quantile <- function(expr, env, col_names) {
   proto <- function(x, probs = c(0, 0.25, 0.5, 0.75, 1), na.rm = FALSE,
                     names = TRUE, type = 7) NULL
@@ -308,14 +247,9 @@ reframe_parse_quantile <- function(expr, env, col_names) {
     return(NULL)
   }
   args <- as.list(matched)[-1]
-  if (is.null(args[["x"]]) || !all(names(args) %in% names(formals(proto)))) {
-    return(NULL)
-  }
   na_rm <- if (is.null(args[["na.rm"]])) FALSE else reframe_lgl_literal(args[["na.rm"]])
-  if (is.null(na_rm)) {
-    return(NULL)
-  }
-  if (!is.null(args[["names"]]) && is.null(reframe_lgl_literal(args[["names"]]))) {
+  names <- if (is.null(args[["names"]])) TRUE else reframe_lgl_literal(args[["names"]])
+  if (is.null(args[["x"]]) || is.null(na_rm) || is.null(names)) {
     return(NULL)
   }
   if (!is.null(args[["type"]]) && !(is.numeric(args[["type"]]) && length(args[["type"]]) == 1L &&
@@ -330,14 +264,11 @@ reframe_parse_quantile <- function(expr, env, col_names) {
   if (is.null(probs) || !is.numeric(probs) || anyNA(probs) || any(probs < 0 | probs > 1)) {
     return(NULL)
   }
-  names <- if (is.null(args[["names"]])) TRUE else reframe_lgl_literal(args[["names"]])
   list(x = args[["x"]], probs = as.double(probs), na_rm = na_rm, names = names)
 }
 
-# Internal: the argument of `range(x, na.rm =)` (one data argument, `finite=`
+# `list(x, na_rm)` of a `range(x, na.rm =)` call with one data argument (`finite=`
 # and the like are not ours), else NULL.
-# @return `list(x, na_rm)` or NULL
-# @keywords internal
 reframe_parse_range <- function(expr) {
   args <- as.list(expr)[-1]
   nms <- names(args) %||% rep("", length(args))
@@ -357,10 +288,10 @@ reframe_parse_range <- function(expr) {
 # --- The native allowlist ------------------------------------------------------
 #
 # A wide dot is native only in a shape listed here; everything else is dplyr's.
-# The list is positive on purpose: "whatever summarise() can parse" made
+# The list is positive on purpose: "whatever summarise() can parse" would make
 # reframe() inherit every divergence of the IR, window and summarise kernels
-# (string comparisons in byte order, a NaN that compares as a number, an
-# integer median() as double, ...) that the CPU path doesn't have.
+# (string comparisons in byte order, an integer median() as double, ...) that the
+# CPU path doesn't have.
 #
 # A wide dot is `n()` or one call `fn(arg, na.rm = <TRUE/FALSE literal>)` with
 # `fn` in `reframe_agg_ns` (its head resolving to that namespace's function).
@@ -382,12 +313,10 @@ reframe_agg_ns <- c(n = "dplyr", sum = "base", mean = "base", min = "base", max 
 reframe_arg_fns <- c("(", "+", "-", "*", "/", "%%", "%/%", "abs", "exp",
                      "==", "!=", "<", "<=", ">", ">=", "&", "|", "!", "is.na")
 
-# Internal: the argument types `fn` takes natively. median() of an INT32/BOOL8
-# is R's middle element (integer/logical) for an odd-sized group, so only a
-# double is native; quantile() of a logical is dplyr's; a timestamp, or a
-# string (bytes order, so only under a C collation), only as a bare min()/max()
-# argument.
-# @keywords internal
+# The argument types `fn` takes natively. median() of an INT32/BOOL8 is R's middle
+# element (integer/logical) for an odd-sized group, so only a double is native;
+# quantile() of a logical is dplyr's; a timestamp, or a string (byte order, so only
+# under a C collation), only as a bare min()/max() argument.
 reframe_agg_arg_types <- function(fn, bare) {
   num <- c("INT32", "FLOAT64", "BOOL8")
   switch(fn,
@@ -401,13 +330,12 @@ reframe_agg_arg_types <- function(fn, bare) {
   )
 }
 
-# Internal: `list(fn, arg)` of a wide dot in an allowlisted call shape (`arg`
-# NULL for n()), else NULL. `verified` dots come from the quantile()/range()
-# rewrite, whose head was resolved already (the rewrite writes `quantile`,
-# `min`, `max` bare); the user's own dots must resolve here.
-# @keywords internal
+# `list(fn, arg)` of a wide dot in an allowlisted call shape (`arg` NULL for n()),
+# else NULL. `verified` dots come from the quantile()/range() rewrite, whose head
+# was resolved already (the rewrite writes `quantile`, `min`, `max` bare); the
+# user's own dots must resolve here.
 reframe_agg_parts <- function(expr, env, verified) {
-  fn <- reframe_head_name(expr)
+  fn <- call_head_name(expr)
   if (is.null(fn) || !fn %in% names(reframe_agg_ns) ||
       (!verified && !reframe_head_is(expr, env, reframe_agg_ns[[fn]], fn))) {
     return(NULL)
@@ -437,18 +365,14 @@ reframe_agg_parts <- function(expr, env, verified) {
   list(fn = fn, arg = args[[which(!nzchar(nms))]])
 }
 
-# Internal: the R type of an allowlisted computed argument, walked on the R
-# expression, or NULL when the expression isn't on the list.
+# `list(type, nan_free, cols)` of an allowlisted computed argument, walked on the R
+# expression (`cols`: it reads a column), or NULL when it isn't on the list.
 #
-# `nan_free` tracks whether the value can be NaN. A NaN is a value on the GPU,
-# and since F55 is.na() and the comparisons read it as missing there, like R,
-# so this gate is no longer needed for correctness. It still keeps FLOAT64
-# comparisons and logic on the CPU route: comparisons, `!`, `&`, `|` and
-# is.na() only take operands that can't be NaN (INT32/BOOL8 columns, integer
-# arithmetic on them, literals). (A NaN reaching the aggregation itself is
-# fine: gpu_summarise() treats it as missing.)
-# @return `list(type, nan_free, cols)` (`cols`: reads a column) or NULL
-# @keywords internal
+# `nan_free`: whether the value can't be NaN. Comparisons, `!`, `&`, `|` and is.na()
+# only take operands that can't (INT32/BOOL8 columns, integer arithmetic on them,
+# literals). Not needed for correctness (the GPU reads a NaN there as missing, like
+# R), it keeps those of a FLOAT64 on the CPU route. (A NaN reaching the aggregation
+# itself is fine: gpu_summarise() treats it as missing.)
 reframe_arg_info <- function(expr, schema, env) {
   if (is.symbol(expr)) {
     nm <- as.character(expr)
@@ -466,7 +390,7 @@ reframe_arg_info <- function(expr, schema, env) {
     }
     return(list(type = type, nan_free = TRUE, cols = FALSE))
   }
-  fn <- reframe_head_name(expr)
+  fn <- call_head_name(expr)
   if (is.null(fn) || !fn %in% reframe_arg_fns || !reframe_head_is(expr, env, "base", fn)) {
     if (!is.null(fn)) {
       # (a function with no GPU handler at all is said so; a call that reads
@@ -539,13 +463,10 @@ reframe_arg_info <- function(expr, schema, env) {
   NULL
 }
 
-# Internal: the type of an aggregation argument and whether it is a bare
-# column, or NULL when the argument isn't allowlisted. A computed argument
-# must read a column (one that reads none is dplyr's: `quantile(v, p)`), parse
-# in the IR, and get from the IR the type R gives it (so the GPU result type
-# is dplyr's).
-# @return `list(type, bare)` or NULL
-# @keywords internal
+# `list(type, bare)` of an aggregation argument (`bare`: a column), or NULL when it
+# isn't allowlisted. A computed argument must read a column (one that reads none is
+# dplyr's), parse in the IR, and get from the IR the type R gives it (so the GPU
+# result type is dplyr's).
 reframe_agg_arg_type <- function(arg, schema, env) {
   if (is.symbol(arg)) {
     nm <- as.character(arg)
@@ -554,7 +475,7 @@ reframe_agg_arg_type <- function(arg, schema, env) {
     }
     return(list(type = unname(schema$types[match(nm, schema$names)]), bare = TRUE))
   }
-  # (F88: a new argument has no cause yet; reframe_arg_info() records one)
+  # (a new argument has no cause yet; reframe_arg_info() records one)
   col <- fallback_reasons$cur
   if (!is.null(col)) {
     col$cause <- NULL
@@ -571,18 +492,15 @@ reframe_agg_arg_type <- function(arg, schema, env) {
   list(type = info$type, bare = FALSE)
 }
 
-# Internal: is every wide dot an allowlisted aggregation (see above)? Also
-# requires summarise_dots_parseable(), so summarise() computes each dot
-# natively. Pure schema work, no GPU.
+# Is every wide dot an allowlisted aggregation, and one summarise() computes natively
+# (summarise_dots_parseable())? Pure schema work, no GPU.
 #
-# @param quos the wide dots
 # @param verified logical, per dot: produced by the quantile()/range() rewrite
 # @return NULL when a dot is off the list, else `list(int32_sum)`: the names of
 #   the dots that `sum()` an INT32 argument (bare or computed). Such a sum can
 #   leave R's integer range, which a lazy plan can't turn into a double.
-# @keywords internal
 reframe_wide_dots_ok <- function(quos, schema, verified) {
-  # (F88: the wide dot that is off the list is claimed; the caller re-indexes it)
+  # (the wide dot that is off the list is claimed; the caller re-indexes it)
   no <- function(i, reason = NULL) {
     fallback_dot_failed(i, reason)
     NULL
@@ -595,7 +513,7 @@ reframe_wide_dots_ok <- function(quos, schema, verified) {
       part <- reframe_agg_parts(rlang::quo_get_expr(quos[[i]]),
                                 rlang::quo_get_env(quos[[i]]), verified[[i]])
       if (is.null(part)) {
-        fn <- reframe_head_name(rlang::quo_get_expr(quos[[i]]))
+        fn <- call_head_name(rlang::quo_get_expr(quos[[i]]))
         return(no(i, if (!is.null(fn) && !fn %in% names(reframe_agg_ns)) {
           sprintf("`%s()` is not among the reducers reframe() runs on the GPU.", fn)
         } else if (!is.null(fn)) {
@@ -641,23 +559,17 @@ reframe_wide_dots_ok <- function(quos, schema, verified) {
   }, error = function(e) NULL)
 }
 
-# Internal: the native plan of a reframe() call, or NULL when dplyr must run
-# it. Touches no GPU data (schema only), so the caller can decide before any
-# work. See the file header for the approach.
+# The native plan of a reframe() call, or NULL when dplyr must run it. Touches no
+# GPU data (schema only), so the caller can decide before any work.
 #
-# @param dots enquos(...) of the call
-# @param schema the input's current schema
-# @return NULL, or `list(wide_dots, outputs, k, int32_sum, owner, first_k_name)`: the named
-#   quosures for summarise_impl(), the output columns after the keys in dot
-#   order (`list(name, kind = "rep"|"interleave"|"literal", src | value)`),
-#   the common size, the (user) names of the wide dots that sum an INT32
-#   argument (character(0) if none), the user's dot each wide dot comes from
-#   (`owner`), and the
-#   first dot of that size (for dplyr's recycling
-#   error on an empty table)
-# @keywords internal
+# @return NULL, or `list(wide_dots, outputs, k, int32_sum, owner, first_k_name)`: the
+#   named quosures for summarise_impl(), the output columns after the keys in dot
+#   order (`list(name, kind = "rep"|"interleave"|"literal", src | value)`), the
+#   common size, the names of the wide dots that sum an INT32 argument, the user's
+#   dot each wide dot comes from, and the first dot of that size (for dplyr's
+#   recycling error on an empty table)
 reframe_native_plan <- function(dots, schema) {
-  # (F88: the user's dot that is off the native shapes is claimed, with the
+  # (the user's dot that is off the native shapes is claimed, with the
   # reason found here or the cause its parse recorded)
   no <- function(i, reason = fallback_cause_take()) {
     fallback_dot_failed(i, reason)
@@ -706,10 +618,8 @@ reframe_native_plan <- function(dots, schema) {
 
     # The call must be the real stats::quantile / base::range, not a function
     # of that name in the caller's environment.
-    q_name <- reframe_call_name(expr, "stats")
-    r_name <- reframe_call_name(expr, "base")
-    is_quantile <- identical(q_name, "quantile") && reframe_head_is(expr, env, "stats", "quantile")
-    is_range <- identical(r_name, "range") && reframe_head_is(expr, env, "base", "range")
+    is_quantile <- is.call(expr) && reframe_head_is(expr, env, "stats", "quantile")
+    is_range <- is.call(expr) && reframe_head_is(expr, env, "base", "range")
     if (is_quantile) {
       parsed <- reframe_parse_quantile(expr, env, col_names)
       if (is.null(parsed)) {
@@ -735,37 +645,29 @@ reframe_native_plan <- function(dots, schema) {
                     rlang::call2("max", parsed$x, na.rm = parsed$na_rm))
     } else {
       # A multi-row call we don't rewrite (another namespace, ...) is dplyr's.
-      if (isTRUE(reframe_head_name(expr) %in% c("quantile", "range"))) {
+      if (isTRUE(call_head_name(expr) %in% c("quantile", "range"))) {
         return(no(i, sprintf("this `%s()` is not stats::quantile()/base::range(), which dplyr calls.",
-                             reframe_head_name(expr))))
+                             call_head_name(expr))))
       }
-      # Anything else must be an allowlisted scalar aggregation (checked
-      # below); it keeps the user's name.
-      wide_dots[[name]] <- quo
-      verified[[name]] <- FALSE
-      owner[[name]] <- i
-      outputs[[length(outputs) + 1L]] <- list(name = name, kind = "rep", src = name)
-      sizes[[i]] <- 1L
-      next
+      # Anything else must be an allowlisted scalar aggregation (checked below).
+      calls <- list(expr)
     }
 
-    sizes[[i]] <- length(calls)
-    if (length(calls) == 1L) {
-      wide_dots[[name]] <- rlang::new_quosure(calls[[1]], env)
-      verified[[name]] <- TRUE
-      owner[[name]] <- i
-      outputs[[length(outputs) + 1L]] <- list(name = name, kind = "rep", src = name)
-    } else {
-      temps <- character(length(calls))
-      for (j in seq_along(calls)) {
-        temps[[j]] <- unique_temp_name(sprintf(".reframe_%d_%d", i, j), reserved)
-        reserved <- c(reserved, temps[[j]])
-        wide_dots[[temps[[j]]]] <- rlang::new_quosure(calls[[j]], env)
-        verified[[temps[[j]]]] <- TRUE
-        owner[[temps[[j]]]] <- i
+    # One call keeps the user's name; the k of a size-k result get temp names.
+    k <- length(calls)
+    src <- if (k == 1L) name else character(k)
+    for (j in seq_len(k)) {
+      if (k > 1L) {
+        src[[j]] <- unique_temp_name(sprintf(".reframe_%d_%d", i, j), reserved)
+        reserved <- c(reserved, src[[j]])
       }
-      outputs[[length(outputs) + 1L]] <- list(name = name, kind = "interleave", src = temps)
+      wide_dots[[src[[j]]]] <- rlang::new_quosure(calls[[j]], env)
+      verified[[src[[j]]]] <- is_quantile || is_range
+      owner[[src[[j]]]] <- i
     }
+    outputs[[length(outputs) + 1L]] <- list(name = name, kind = if (k == 1L) "rep" else "interleave",
+                                            src = src)
+    sizes[[i]] <- k
   }
 
   # At least one aggregation to compute; the multi-row sizes must agree (the
@@ -778,11 +680,7 @@ reframe_native_plan <- function(dots, schema) {
       "the multi-row expressions have different sizes, which is dplyr's error."
     }))
   }
-  # Every wide dot must be an allowlisted scalar aggregation.
   wide_quos <- rlang::new_quosures(wide_dots)
-  if (summarise_dots_are_sequential(wide_quos)) {
-    return(no(NA_integer_, "a later expression reads or redefines the name an earlier one assigns; dplyr evaluates them in sequence."))
-  }
   wide_info <- reframe_wide_dots_ok(wide_quos, schema, unname(verified[names(wide_quos)]))
   if (is.null(wide_info)) {
     # (the claim names a wide dot: the user's dot is its owner)
