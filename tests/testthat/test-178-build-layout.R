@@ -1,11 +1,11 @@
-# #178: the pieces of the binding build and loader that the acceptance files
-# (test-parity-178-*.R) only exercise end to end: configure's Makevars is
-# rewritten only when its content changes (so a second tool start compiles
-# nothing), Rcpp's headers come from configure, the Makefile is plain make (R CMD
-# check reads it), the tools clear an old root src/, and the loader names what
-# differs between a binding and the manifest; build-tarball.sh leaves an old
-# root src/ out, the skip helpers fail rather than skip where the tools require
-# the binding, and diagnostics() says why a binding was refused. No GPU needed.
+# The pieces of the binding build and loader that test-parity-178-*.R only
+# exercise end to end: configure's Makevars is rewritten only when its content
+# changes (so a second tool start compiles nothing), Rcpp's headers come from
+# configure, the Makefile is plain make (R CMD check reads it), the tools clear
+# an old root src/, and the loader names what differs between a binding and the
+# manifest; build-tarball.sh leaves an old root src/ out, the skip helpers fail
+# rather than skip where the tools require the binding, and diagnostics() says
+# why a binding was refused. No GPU needed.
 
 b178_root <- function() {
   normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
