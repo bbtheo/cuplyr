@@ -174,6 +174,10 @@ gpu_decode_factor <- function(xptr, col_idx, levels) {
     .Call(.cuplyr_native$`_cuplyr_gpu_decode_factor`, xptr, col_idx, levels)
 }
 
+gpu_column_type <- function(xptr, col_idx) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_column_type`, xptr, col_idx)
+}
+
 gpu_distinct <- function(xptr, key_indices) {
     .Call(.cuplyr_native$`_cuplyr_gpu_distinct`, xptr, key_indices)
 }

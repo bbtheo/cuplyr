@@ -213,3 +213,11 @@ SEXP gpu_decode_factor(SEXP xptr, int col_idx, CharacterVector levels) {
     }
     return replace_column(ptr, col_idx, decode_codes_to_labels(codes_col, levels));
 }
+
+// Test hook: the exact libcudf type of a column. gpu_col_types() gives one label
+// to every decimal, timestamp and duration type.
+// [[Rcpp::export]]
+std::string gpu_column_type(SEXP xptr, int col_idx) {
+    Rcpp::XPtr<cuplyr::GpuTablePtr> ptr(xptr);
+    return cuplyr::type_name(cuplyr::get_shared_column(ptr, col_idx).view().type().id());
+}

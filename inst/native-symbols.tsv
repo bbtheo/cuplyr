@@ -42,6 +42,7 @@ _cuplyr_gpu_make_null_column	2
 _cuplyr_gpu_cast_column	3
 _cuplyr_gpu_remap_codes	3
 _cuplyr_gpu_decode_factor	3
+_cuplyr_gpu_column_type	2
 _cuplyr_gpu_distinct	2
 _cuplyr_gpu_cse_reuse_count	0
 _cuplyr_gpu_cse_enable	1

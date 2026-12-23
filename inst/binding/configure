@@ -771,8 +771,8 @@ fi
 # RUNPATH (their directories are added to it here), and the loader has them mapped
 # by the time it looks for libcudf's. --no-as-needed keeps the entries when the
 # toolchain links --as-needed by default (the binding calls no symbol of theirs).
-# A sed below puts the group after -lcudf, so the template and the default Makevars
-# are unchanged.
+# A sed below puts the group after -lcudf, so the template is not touched: the default
+# Makevars is unchanged, and so is the template's modification time.
 RAPIDS_DEP_LIBS=""
 for lib in librmm.so libkvikio.so librapids_logger.so; do
     [ -e "$CUDF_LIB/$lib" ] && continue

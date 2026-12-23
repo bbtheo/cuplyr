@@ -12,7 +12,8 @@ CCCL_INCLUDE=@CCCL_INCLUDE@
 RAPIDS_RPATHS=@RAPIDS_RPATHS@
 
 # LIBCUDACXX_ENABLE_EXPERIMENTAL_MEMORY_RESOURCE: RMM 26.02's headers refuse to compile
-# without it (26.10 ignores it).
+# without it (26.10 ignores it). cuplyr uses RMM's resource_ref model only, so the
+# legacy-interface switch is not defined.
 # The CUDF/RMM/CCCL includes MUST come before CUDA_INCLUDE to use matching CCCL headers
 PKG_CPPFLAGS=-DLIBCUDACXX_ENABLE_EXPERIMENTAL_MEMORY_RESOURCE -I@RCPP_INCLUDE@ $(if $(CCCL_INCLUDE),-I$(CCCL_INCLUDE),) -I$(CUDF_INCLUDE) -I$(RMM_INCLUDE) -I$(CUDA_INCLUDE)
 # The deprecation flag below is empty unless configure ran with

@@ -230,15 +230,16 @@ test_that("pull(), $ and [[ keep a vctrs::unspecified column's class", {
   }
 })
 
-test_that("gpu_col_types() labels every collectable type", {
+test_that("gpu_column_type() names every type and gpu_col_types() labels every collectable one", {
   skip_if_no_gpu()
   for (cs in cases) {
     scale <- cs$scale %||% 0L
     ptr <- typed_ptr(cs$type, cs$values, scale)
+    expect_identical(gpu_column_type(ptr, 0L), cs$type)
     expect_false(identical(unname(gpu_col_types(ptr)), "???"), info = case_label(cs))
   }
-  expect_identical(unname(gpu_col_types(typed_ptr("LIST", "1"))), "list")
-  expect_identical(unname(gpu_col_types(typed_ptr("STRUCT", "1"))), "struct")
+  expect_identical(gpu_column_type(typed_ptr("LIST", "1"), 0L), "LIST")
+  expect_identical(gpu_column_type(typed_ptr("STRUCT", "1"), 0L), "STRUCT")
 })
 
 test_that("gpu_head() and a sliced view read values and nulls at their offset", {
