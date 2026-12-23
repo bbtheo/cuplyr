@@ -559,24 +559,6 @@ test_that("ir_bind() leaves literal nodes untouched", {
 })
 
 # -----------------------------------------------------------------------------
-# ir_deparse()
-# -----------------------------------------------------------------------------
-
-test_that("ir_deparse() renders a readable expression", {
-  ir <- ir_call("+", list(ir_col("x"), ir_lit_from_r(5)))
-  text <- ir_deparse(ir)
-
-  expect_true(is.character(text))
-  expect_match(text, "x")
-  expect_match(text, "5")
-  expect_match(text, "\\+")
-})
-
-test_that("ir_deparse() renders NA literals as 'NA'", {
-  expect_equal(ir_deparse(ir_lit_from_r(NA)), "NA")
-})
-
-# -----------------------------------------------------------------------------
 # Phase 4: if_else()/case_when()/coalesce()/na_if() -- parse shapes and type
 # inference, pure R (no GPU). See test-dplyr-if-else.R/test-dplyr-case-when.R/
 # test-dplyr-coalesce.R/test-dplyr-na-if.R for the GPU oracle-parity coverage
@@ -889,7 +871,7 @@ test_that("when_any()'s size= is unsupported this wave (falls back)", {
 # yet (see test-window-plan.R for that machinery's own tests).
 # -----------------------------------------------------------------------------
 
-test_that("window-class registry entries exist with window non-NULL and lower NULL", {
+test_that("window-class registry entries exist with window non-NULL", {
   window_ops <- c(
     "lag", "lead", "row_number", "min_rank", "dense_rank", "percent_rank",
     "cume_dist", "cumsum", "cummax", "cummin", "cumprod",
@@ -899,7 +881,6 @@ test_that("window-class registry entries exist with window non-NULL and lower NU
     entry <- ir_call_registry[[op]]
     expect_false(is.null(entry), info = op)
     expect_false(is.null(entry$window), info = op)
-    expect_null(entry$lower, info = op)
   }
 })
 
@@ -928,7 +909,6 @@ test_that("desugar-only entries (cummean/cumall/cumany/consecutive_id) have wind
     entry <- ir_call_registry[[op]]
     expect_false(is.null(entry), info = op)
     expect_null(entry$window, info = op)
-    expect_null(entry$lower, info = op)
   }
   # ntile() never appears in the registry at all -- it's dispatched
   # directly from ir_parse_expr(), see ir_parse_ntile()'s own docs.
