@@ -211,7 +211,7 @@ pronoun_call_name <- function(expr, env = NULL, schema = NULL) {
     return(NULL)
   }
   nm <- as.character(idx)
-  if (identical(expr[[1L]], ir_dollar_sym)) {
+  if (identical(expr[[1L]], ir_sym_dollar)) {
     return(nm)
   }
   if (is.null(env) || is.null(schema) || nm %in% schema$names || nm %in% c(".data", ".env")) {
@@ -879,10 +879,6 @@ ir_impure_none <- function(expr, cols) {
   }
   reads
 }
-ir_sym_dollar <- as.name("$")
-ir_sym_bracket2 <- as.name("[[")
-ir_sym_tilde <- as.name("~")
-ir_sym_function <- as.name("function")
 
 # The text of the first dot that contains a column-free call whose head is not
 # known to be pure, or NULL. Evaluates nothing. `grouped` only words the text.
@@ -953,9 +949,8 @@ ir_fold_declined <- structure(class = c("cuplyr_fold_declined", "condition"),
                               list(message = "", call = NULL))
 
 # The cause a declined fold records where the parse gives the call up.
-ir_fold_declined_text <- paste0(
+ir_fold_declined_text <-
   "it raised a warning when evaluated once; dplyr evaluates it per group and reports the warning."
-)
 
 # User functions that shadow a native op ---------------------------------------
 #
@@ -1048,17 +1043,9 @@ ir_shadow_name_checked <- function(name) {
   length(ir_canonical_fns(name)) > 0L || name %in% ir_pure_names()
 }
 
-# The state of one screen (one verb call): the first shadowed head (`name`) and
-# the head memo, keyed by name (and package) and dropped when the env changes.
-ir_shadow_state <- function() {
-  st <- new.env(parent = emptyenv())
-  st$name <- NULL
-  st$env <- NULL
-  st$cache <- NULL
-  st
-}
-
-# Head lookup with the per-screen memo (`st`).
+# ir_head_is_shadowed() with the memo of one screen (one verb call). `st` is its
+# environment: `name`, the first shadowed head found, and `cache`, the answers
+# for `env`, dropped when the env changes.
 ir_shadow_check_head <- function(name, env, pkg, st, triple = FALSE) {
   if (!identical(env, st$env)) {
     st$env <- env
@@ -1072,9 +1059,6 @@ ir_shadow_check_head <- function(name, env, pkg, st, triple = FALSE) {
   }
   hit
 }
-
-ir_sym_colon2 <- as.name("::")
-ir_sym_colon3 <- as.name(":::")
 
 # The parts of a `pkg::name` / `pkg:::name` call, or NULL.
 ir_qualified_parts <- function(f) {
@@ -1205,7 +1189,7 @@ ir_shadow_walk_value_args <- function(expr, head_name, env, st) {
 # TRUE iff a call in `expr` (a formula right-hand side or a closure body) has a
 # shadowed head.
 ir_shadow_hit <- function(expr, env) {
-  st <- ir_shadow_state()
+  st <- new.env(parent = emptyenv())
   ir_shadow_walk(expr, env, st)
   !is.null(st$name)
 }
@@ -1315,7 +1299,7 @@ shadow_screen_text <- function(dots) {
       next
     }
     if (is.null(st)) {
-      st <- ir_shadow_state()
+      st <- new.env(parent = emptyenv())
     }
     ir_shadow_walk(expr, env, st)
     if (!is.null(st$name)) {
@@ -1353,8 +1337,7 @@ ir_pre_registry_fns <- c(
   ".cuplyr_rw", "&&", "||", "as.character", "as.integer", "as.numeric", "as.double",
   ir_foldable_window_fns,
   "case_when", "case_match", "recode_values", "recode", "replace_values",
-  "replace_when", "when_all", "when_any", "lag", "lead", "first", "last", "nth",
-  "ntile", "order_by", "with_order", "sum", "mean", "median",
+  "replace_when", "when_all", "when_any", "order_by", "with_order",
   "roll_mean", "roll_sum", "roll_min", "roll_max", "roll_sd", "roll_median",
   "frollmean", "frollsum", "frollmin", "frollmax", "frollsd", "frollmedian",
   "nchar", "substr", "trimws", "paste0", "paste", "grepl", "sub", "gsub",
@@ -1597,9 +1580,13 @@ ir_parse_pre_registry <- function(expr, env, schema, allow_vector, fn_name, head
 }
 
 # Symbols compared against call heads.
-ir_paren_sym <- as.name("(")
-ir_dollar_sym <- as.name("$")
-ir_bracket2_sym <- as.name("[[")
+ir_sym_paren <- as.name("(")
+ir_sym_dollar <- as.name("$")
+ir_sym_bracket2 <- as.name("[[")
+ir_sym_colon2 <- as.name("::")
+ir_sym_colon3 <- as.name(":::")
+ir_sym_tilde <- as.name("~")
+ir_sym_function <- as.name("function")
 
 # The recursive walker behind ir_parse_quo(). `allow_vector` is TRUE only for
 # the right-hand side of `%in%`, the one place a vector literal is legal.
@@ -1648,24 +1635,23 @@ ir_parse_expr <- function(expr, env, schema, allow_vector = FALSE) {
     if (is.atomic(expr) && length(expr) == 1) {
       return(ir_lit_or_unsupported(expr, allow_vector = allow_vector))
     }
-  } else if (is.object(expr) && inherits(expr, "quosure")) {
+    return(NULL)
+  }
+  if (is.object(expr) && inherits(expr, "quosure")) {
     return(ir_parse_expr(rlang::quo_get_expr(expr), rlang::quo_get_env(expr), schema, allow_vector))
   }
 
   # "(" is transparent. (A head that is not a symbol, e.g. a namespaced one,
   # takes rlang's matching.)
-  is_call <- is.call(expr)
-  if (is_call) {
-    head <- expr[[1L]]
-    is_paren <- if (is.symbol(head)) identical(head, ir_paren_sym) else rlang::is_call(expr, "(")
-    if (is_paren && length(expr) == 2) {
-      return(ir_parse_expr(expr[[2]], env, schema, allow_vector))
-    }
+  head <- expr[[1L]]
+  is_paren <- if (is.symbol(head)) identical(head, ir_sym_paren) else rlang::is_call(expr, "(")
+  if (is_paren && length(expr) == 2) {
+    return(ir_parse_expr(expr[[2]], env, schema, allow_vector))
   }
 
   # The `$` / `[[` calls of the `.data` / `.env` pronouns.
-  if (is_call && length(expr) == 3L &&
-        (identical(head, ir_dollar_sym) || identical(head, ir_bracket2_sym))) {
+  if (length(expr) == 3L &&
+        (identical(head, ir_sym_dollar) || identical(head, ir_sym_bracket2))) {
     if (is_data_pronoun_call(expr)) {
       nm <- pronoun_call_name(expr, env, schema)
       if (is.null(nm)) {
@@ -1699,156 +1685,142 @@ ir_parse_expr <- function(expr, env, schema, allow_vector = FALSE) {
     }
   }
 
-  # Case 5: literal constant (numeric/character/logical/NA/NULL).
-  if (is.null(expr)) {
-    return(ir_lit_or_unsupported(NULL))
+  if (is.call(head) && length(head) == 3 && identical(head[[1]], as.name("::"))) {
+    fn_name <- as.character(head[[3]])  # strip namespace: pkg::fn -> fn
+  } else if (is.symbol(head)) {
+    fn_name <- as.character(head)
+  } else {
+    return(NULL)  # exotic call head (e.g. a function literal): unsupported
   }
-  if (is.atomic(expr) && length(expr) == 1) {
-    return(ir_lit_or_unsupported(expr, allow_vector = allow_vector))
+
+  if (match(fn_name, ir_pre_registry_fns, 0L) > 0L) {
+    special <- ir_parse_pre_registry(expr, env, schema, allow_vector, fn_name, head)
+    if (!identical(special, ir_no_special)) {
+      if (is.null(special)) {
+        # (a cause recorded inside the parse is more precise and wins)
+        fallback_cause(fallback_no_gpu_text(fn_name))
+      }
+      return(special)
+    }
   }
 
-  if (is_call) {
-    head <- expr[[1]]
+  canonical <- ir_op_alias(fn_name)
+  args_raw <- as.list(expr)[-1]
 
-    if (is.call(head) && length(head) == 3 && identical(head[[1]], as.name("::"))) {
-      fn_name <- as.character(head[[3]])  # strip namespace: pkg::fn -> fn
-    } else if (is.symbol(head)) {
-      fn_name <- as.character(head)
-    } else {
-      return(NULL)  # exotic call head (e.g. a function literal): unsupported
-    }
-
-    if (match(fn_name, ir_pre_registry_fns, 0L) > 0L) {
-      special <- ir_parse_pre_registry(expr, env, schema, allow_vector, fn_name, head)
-      if (!identical(special, ir_no_special)) {
-        if (is.null(special)) {
-          # (a cause recorded inside the parse is more precise and wins)
-          fallback_cause(fallback_no_gpu_text(fn_name))
-        }
-        return(special)
-      }
-    }
-
-    canonical <- ir_op_alias(fn_name)
-    args_raw <- as.list(expr)[-1]
-
-    # The registry reads arguments by position, R binds names first.
-    entry <- ir_call_registry[[canonical]]
-    in_registry <- !is.null(entry) && match(canonical, ir_internal_ops, 0L) == 0L
-    if (in_registry && !ir_args_bind_by_position(fn_name, args_raw, entry$arity)) {
-      fallback_cause(sprintf("`%s()` is not on the GPU with these named arguments.", fn_name))
-      return(NULL)
-    }
-
-    # A rank call of `desc(e)` ranks `e` descending: the flag becomes the
-    # `order_desc` of R/window.R's spec. Any other `desc()` shape (nested, extra
-    # args) parses `desc` as an unknown call.
-    if (length(args_raw) == 1L && match(canonical, ir_rank_desc_fns, 0L) > 0L) {
-      # An unsupplied `{{ v }}`: dplyr raises its own "`x` must be a vector, not
-      # absent."
-      if (ir_has_missing_quosure(args_raw[[1]])) {
-        return(NULL)
-      }
-      inner <- ir_unwrap_desc(args_raw[[1]])
-      if (!is.null(inner)) {
-        parsed <- ir_parse_expr(inner, env, schema)
-        if (is.null(parsed)) {
-          return(NULL)
-        }
-        # dplyr's desc() is `-xtfrm(x)`. A string is ranked in the session
-        # collation, which the GPU (bytes) matches only under C; a bare
-        # min_rank(s) is vec_rank(), C-ordered, so stays native. An integer64
-        # has no xtfrm() method and is ranked by its raw bits read as doubles.
-        type <- unname(tryCatch(ir_infer_type(parsed, schema), error = function(e) NA_character_))
-        if (identical(type, "INT64")) {
-          fallback_cause("`desc()` of an integer64 is `-xtfrm()` of its bits in dplyr: not on the GPU.")
-          return(NULL)
-        }
-        if (!session_collation_is_c() && (is.na(type) || identical(type, "STRING"))) {
-          return(NULL)
-        }
-        node <- ir_call(canonical, list(parsed), meta = list(rank_desc = TRUE))
-        return(node)
-      }
-    }
-
-    if (in_registry) {
-      # `if_else(.., missing = NULL)`: a literal NULL is dplyr's default, not a
-      # NULL operand
-      if (identical(canonical, "if_else") && length(args_raw) == 4L &&
-            identical(names(args_raw)[4L], "missing") && is.null(.subset2(args_raw, 4L))) {
-        args_raw <- args_raw[1:3]
-      }
-      if (!is.na(entry$arity) && length(args_raw) != entry$arity) {
-        fallback_cause(sprintf("`%s()` is not on the GPU with %d arguments.", fn_name, length(args_raw)))
-        return(NULL)
-      }
-
-      parsed_args <- vector("list", length(args_raw))
-      is_in_op <- identical(canonical, "%in%")
-      all_lit <- TRUE
-      for (i in seq_along(args_raw)) {
-        arg_allow_vector <- is_in_op && i == 2L
-        parsed <- ir_parse_expr(args_raw[[i]], env, schema, allow_vector = arg_allow_vector)
-        if (is.null(parsed)) {
-          return(NULL)
-        }
-        parsed_args[[i]] <- parsed
-        if (!identical(.subset2(parsed, "kind"), "lit")) {
-          all_lit <- FALSE
-        }
-      }
-
-      # A pure op over literals (`k == ""` with `k` an R variable) is a scalar
-      # in R: fold it here, bottom-up, so no literal-only subtree reaches the
-      # evaluator.
-      if (all_lit) {
-        folded <- ir_fold_literal_call(canonical, parsed_args)
-        if (inherits(folded, "cuplyr_fold_declined")) {
-          fallback_cause(ir_fold_declined_text)
-          return(NULL)
-        }
-        if (!is.null(folded)) {
-          return(folded)
-        }
-      }
-
-      if (length(parsed_args) == 2L &&
-            (if (is.null(.subset2(schema, ".hash"))) match("INT64", .subset2(schema, "types"), 0L) > 0L
-             else ir_schema_has_type(schema, "INT64")) &&
-            match(canonical, ir_int64_cmp_ops, 0L) > 0L) {
-        parsed_args <- ir_int64_retype_cmp(parsed_args, schema)
-      }
-
-      if (!is.null(entry$parse)) {
-        return(entry$parse(parsed_args, schema))
-      }
-      return(ir_call(canonical, parsed_args))
-    }
-
-    # Not in the registry: constant-fold a call that reads no column (`c(4, 6)`,
-    # `nrow(df)`).
-    if (!expr_has_column_ref(expr, schema)) {
-      # (evaluated out here, `exists("ok")` would write FALSE into the dot for a
-      # column `ok`)
-      if (ir_fold_reaches_mask(expr, schema)) {
-        return(NULL)
-      }
-      # An error is NOT proof of a user error: pick(), n(), cur_*() and user
-      # functions that call them work inside the data mask only. NULL, so that
-      # dplyr reruns the call.
-      folded <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(expr, env)))
-      if (is.null(folded) || !is.null(folded$declined)) {
-        if (!is.null(folded)) fallback_cause(ir_fold_declined_text)
-        return(NULL)
-      }
-      return(ir_lit_or_unsupported(folded$value, allow_vector = allow_vector))
-    }
-
-    fallback_cause(fallback_no_gpu_text(fn_name))
+  # The registry reads arguments by position, R binds names first.
+  entry <- ir_call_registry[[canonical]]
+  in_registry <- !is.null(entry) && match(canonical, ir_internal_ops, 0L) == 0L
+  if (in_registry && !ir_args_bind_by_position(fn_name, args_raw, entry$arity)) {
+    fallback_cause(sprintf("`%s()` is not on the GPU with these named arguments.", fn_name))
     return(NULL)
   }
 
+  # A rank call of `desc(e)` ranks `e` descending: the flag becomes the
+  # `order_desc` of R/window.R's spec. Any other `desc()` shape (nested, extra
+  # args) parses `desc` as an unknown call.
+  if (length(args_raw) == 1L && match(canonical, ir_rank_desc_fns, 0L) > 0L) {
+    # An unsupplied `{{ v }}`: dplyr raises its own "`x` must be a vector, not
+    # absent."
+    if (ir_has_missing_quosure(args_raw[[1]])) {
+      return(NULL)
+    }
+    inner <- ir_unwrap_desc(args_raw[[1]])
+    if (!is.null(inner)) {
+      parsed <- ir_parse_expr(inner, env, schema)
+      if (is.null(parsed)) {
+        return(NULL)
+      }
+      # dplyr's desc() is `-xtfrm(x)`. A string is ranked in the session
+      # collation, which the GPU (bytes) matches only under C; a bare
+      # min_rank(s) is vec_rank(), C-ordered, so stays native. An integer64
+      # has no xtfrm() method and is ranked by its raw bits read as doubles.
+      type <- unname(tryCatch(ir_infer_type(parsed, schema), error = function(e) NA_character_))
+      if (identical(type, "INT64")) {
+        fallback_cause("`desc()` of an integer64 is `-xtfrm()` of its bits in dplyr: not on the GPU.")
+        return(NULL)
+      }
+      if (!session_collation_is_c() && (is.na(type) || identical(type, "STRING"))) {
+        return(NULL)
+      }
+      node <- ir_call(canonical, list(parsed), meta = list(rank_desc = TRUE))
+      return(node)
+    }
+  }
+
+  if (in_registry) {
+    # `if_else(.., missing = NULL)`: a literal NULL is dplyr's default, not a
+    # NULL operand
+    if (identical(canonical, "if_else") && length(args_raw) == 4L &&
+          identical(names(args_raw)[4L], "missing") && is.null(.subset2(args_raw, 4L))) {
+      args_raw <- args_raw[1:3]
+    }
+    if (!is.na(entry$arity) && length(args_raw) != entry$arity) {
+      fallback_cause(sprintf("`%s()` is not on the GPU with %d arguments.", fn_name, length(args_raw)))
+      return(NULL)
+    }
+
+    parsed_args <- vector("list", length(args_raw))
+    is_in_op <- identical(canonical, "%in%")
+    all_lit <- TRUE
+    for (i in seq_along(args_raw)) {
+      arg_allow_vector <- is_in_op && i == 2L
+      parsed <- ir_parse_expr(args_raw[[i]], env, schema, allow_vector = arg_allow_vector)
+      if (is.null(parsed)) {
+        return(NULL)
+      }
+      parsed_args[[i]] <- parsed
+      if (!identical(.subset2(parsed, "kind"), "lit")) {
+        all_lit <- FALSE
+      }
+    }
+
+    # A pure op over literals (`k == ""` with `k` an R variable) is a scalar
+    # in R: fold it here, bottom-up, so no literal-only subtree reaches the
+    # evaluator.
+    if (all_lit) {
+      folded <- ir_fold_literal_call(canonical, parsed_args)
+      if (inherits(folded, "cuplyr_fold_declined")) {
+        fallback_cause(ir_fold_declined_text)
+        return(NULL)
+      }
+      if (!is.null(folded)) {
+        return(folded)
+      }
+    }
+
+    if (length(parsed_args) == 2L &&
+          (if (is.null(.subset2(schema, ".hash"))) match("INT64", .subset2(schema, "types"), 0L) > 0L
+           else ir_schema_has_type(schema, "INT64")) &&
+          match(canonical, ir_int64_cmp_ops, 0L) > 0L) {
+      parsed_args <- ir_int64_retype_cmp(parsed_args, schema)
+    }
+
+    if (!is.null(entry$parse)) {
+      return(entry$parse(parsed_args, schema))
+    }
+    return(ir_call(canonical, parsed_args))
+  }
+
+  # Not in the registry: constant-fold a call that reads no column (`c(4, 6)`,
+  # `nrow(df)`).
+  if (!expr_has_column_ref(expr, schema)) {
+    # (evaluated out here, `exists("ok")` would write FALSE into the dot for a
+    # column `ok`)
+    if (ir_fold_reaches_mask(expr, schema)) {
+      return(NULL)
+    }
+    # An error is NOT proof of a user error: pick(), n(), cur_*() and user
+    # functions that call them work inside the data mask only. NULL, so that
+    # dplyr reruns the call.
+    folded <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(expr, env)))
+    if (is.null(folded) || !is.null(folded$declined)) {
+      if (!is.null(folded)) fallback_cause(ir_fold_declined_text)
+      return(NULL)
+    }
+    return(ir_lit_or_unsupported(folded$value, allow_vector = allow_vector))
+  }
+
+  fallback_cause(fallback_no_gpu_text(fn_name))
   NULL
 }
 
@@ -1932,12 +1904,6 @@ ir_fold_literal_call <- function(op, args) {
   if (!op %in% ir_foldable_pure_ops || length(args) == 0L) {
     return(NULL)
   }
-  # (only literal arguments have a value to fold)
-  for (i in seq_along(args)) {
-    if (!identical(.subset2(.subset2(args, i), "kind"), "lit")) {
-      return(NULL)
-    }
-  }
   # `-3` stays a unary minus of the literal (its IR shape is relied on)
   if (identical(op, "-") && length(args) == 1L) {
     return(NULL)
@@ -1999,10 +1965,6 @@ ir_infer_type_memo <- function(ir, schema) {
 # (mean, median, min, max, first, last, n_distinct, cummax, cummin, min_rank,
 # dense_rank, cume_dist) are left alone.
 
-# Window ops that reduce a group to one value whatever their argument.
-ir_group_scalar_aggs <- c("sum", "mean", "min", "max", "n", "sd", "var", "median",
-                          "n_distinct", "first", "last", "nth")
-
 # `cols`: the `..cur_group_id..` helper columns of the verb calls in progress,
 # by exact name (a user column with a similar name is a column); `post_cols`:
 # see ir_with_post_agg_cols().
@@ -2053,7 +2015,7 @@ ir_is_group_scalar <- function(node, post = FALSE) {
   args <- .subset2(node, "args")
   entry <- ir_call_registry[[op]]
   if (!is.null(entry) && !is.null(entry$window)) {
-    if (op %in% ir_group_scalar_aggs) {
+    if (identical(entry$window$kind, "agg")) {
       return(TRUE)
     }
     return(length(args) > 0L && ir_is_group_scalar(args[[1L]], post))
@@ -2241,7 +2203,7 @@ ir_simple_node <- function(expr, names, types) {
   n <- length(expr)
   if (n == 2L) {
     # `(` is transparent
-    return(if (identical(head, ir_paren_sym)) ir_simple_node(.subset2(expr, 2L), names, types))
+    return(if (identical(head, ir_sym_paren)) ir_simple_node(.subset2(expr, 2L), names, types))
   }
   op <- as.character(head)
   if (n != 3L || match(op, ir_simple_ops, 0L) == 0L) {
@@ -2716,9 +2678,9 @@ ir_parse_value_match_clauses <- function(expr, env, schema, default_key) {
 # length-1, attribute-free character, integer, double (not Inf or NaN) or
 # logical constant, or unary `-` on a number. NULL for anything else. Nothing is
 # evaluated.
-ir_recode_scalar <- function(a, env, schema) {
+ir_recode_scalar <- function(a) {
   if (is.call(a) && length(a) == 2L && identical(a[[1]], as.name("-"))) {
-    inner <- ir_recode_scalar(a[[2]], env, schema)
+    inner <- ir_recode_scalar(a[[2]])
     if (is.null(inner) || !inner$type %in% c("integer", "double") || is.na(inner$value)) {
       return(NULL)
     }
@@ -2728,10 +2690,7 @@ ir_recode_scalar <- function(a, env, schema) {
       !typeof(a) %in% c("character", "integer", "double", "logical")) {
     return(NULL)
   }
-  if (is.double(a) && !is.na(a) && !is.finite(a)) {
-    return(NULL)  # Inf
-  }
-  if (is.double(a) && is.nan(a)) {
+  if (is.double(a) && (is.infinite(a) || is.nan(a))) {
     return(NULL)
   }
   list(value = a, type = typeof(a))
@@ -2797,7 +2756,7 @@ ir_parse_recode <- function(expr, env, schema) {
 
   # Scalar-by-shape values; an empty argument (`recode(x, a = )`) is NULL.
   parse_val <- function(i) {
-    if (rlang::is_missing(rest[[i]])) NULL else ir_recode_scalar(rest[[i]], env, schema)
+    if (rlang::is_missing(rest[[i]])) NULL else ir_recode_scalar(rest[[i]])
   }
   rep_pos <- which(!is_ctl)
   rep_vals <- lapply(rep_pos, parse_val)
@@ -3613,12 +3572,10 @@ ir_parse_with_order <- function(order_ref, head, a1, rest, env, schema) {
   # place.
   for (i in seq_along(rest)) {
     got <- ir_fold_eval(rlang::eval_tidy(rest[[i]], data = list(), env = env))
-    value <- if (is.null(got) || !is.null(got$declined)) list(ok = FALSE, value = NULL) else
-      list(ok = TRUE, value = got$value)
-    if (!value$ok || !is.atomic(value$value) || length(value$value) != 1L) {
+    if (!is.atomic(got$value) || length(got$value) != 1L) {
       return(NULL)
     }
-    rest[i] <- list(value$value)
+    rest[i] <- list(got$value)
   }
 
   placeholder <- NULL
