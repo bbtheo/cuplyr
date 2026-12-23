@@ -3763,8 +3763,7 @@ ir_checked_int_types <- c("INT32", "BOOL8")
 # Visit call node `node` and everything below it; when `typed`, also return its
 # type (as ir_infer_type() would, errors included). Returns `ir_checked_found`
 # at once when a checked node turns up, else NULL (untyped) or the type. The two
-# operands are written out, not looped over: this runs for every optimized
-# mutate() and filter().
+# operands are written out: this runs for every optimized mutate() and filter().
 ir_checked_walk <- function(node, typed, schema) {
   args <- .subset2(node, "args")
   n <- length(args)
@@ -6342,8 +6341,8 @@ ir_call_registry <- list(
 
   # Aggregates broadcast to every row of the group, in mutate() and filter().
   # summarise() parses its own (parse_aggregations(), R/summarise.R).
-  # quantile(), any() and all() are not window ops: see is_agg_fn()
-  # (src/ops_window.cpp).
+  # quantile(), any() and all() are not window ops: gpu_window() does not take
+  # them (src/ops_window.cpp).
   "mean" = ir_op(1L, type_mean_median, window = "agg"),
   "sum" = ir_op(1L, type_window_int_sum, window = "agg"),
   "min" = ir_op(1L, type_arg1, parse = ir_parse_bool8_int("min"), window = "agg"),

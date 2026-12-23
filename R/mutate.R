@@ -1708,7 +1708,7 @@ mutate_needs_select <- function(orig_names, expressions, keep, before_quo, after
 
 # The running schema after mutate expression `expr`: a replaced column keeps its position
 # and gets a new type, a new one is appended. The one rule for the verbs and for
-# node_schema.ast_mutate() (R/ast.R).
+# node_schema() (R/ast.R).
 update_schema_for_expr <- function(schema, expr) {
   # (the usual output: no factor levels or zones to carry, neither a factor nor a POSIXct)
   plain <- is.null(schema$factor_levels) && is.null(schema$tz) &&

@@ -975,7 +975,7 @@ dim_desc_n <- function(nrow, ncol) {
          if (cli::is_utf8_output()) " \u00d7 " else " x ", count_label(ncol))
 }
 
-# "parquet[a.parquet; cols=x,y; filter=...]" for print.ast_node()/ast_to_string()
+# "parquet[a.parquet; cols=x,y; filter=...]" for print.ast_node()
 # (debugging text, not what explain()/show_query() print, see R/plan-text.R).
 scan_to_string <- function(scan, schema) {
   if (identical(scan$format, "csv")) {
