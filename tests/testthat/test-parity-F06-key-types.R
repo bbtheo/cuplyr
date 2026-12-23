@@ -173,7 +173,7 @@ test_that("Date x POSIXct keys join as POSIXct", {
   expect_dplyr_both(d, function(x) anti_join(x, table_like(x, p), by = "t"))
 })
 
-# --- Non-equi conditions: matched on the common type, output keeps original types 
+# --- Non-equi conditions: matched on the common type, output keeps original types
 
 test_that("keys of non-equi conditions are not coerced in the output (keep = NULL)", {
   skip_if_no_gpu()
@@ -241,7 +241,7 @@ test_that("explicit compute() of a coerced-key lazy join matches eager", {
   expect_equal(tibble::as_tibble(lazy), oracle)
 })
 
-# --- Incompatible types: dplyr_error_join_incompatible_type, raised at verb time 
+# --- Incompatible types: dplyr_error_join_incompatible_type, raised at verb time
 
 # The GPU call is NOT collected: the error must come from the verb itself in
 # both eager and lazy mode, with dplyr's classes and exact message.
