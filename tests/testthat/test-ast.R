@@ -173,10 +173,7 @@ test_that("make_mutate_expr handles scalar operations", {
 })
 
 test_that("make_mutate_expr copy operation preserves type", {
-  # A "copy" mutate (mutate(out = x)) is just a bare column-reference IR
-  # node now -- ir_infer_type() for a `col` node returns the schema's type
-  # directly, so copy-type preservation falls out of the general rule
-  # without a dedicated "copy" op.
+  # mutate(out = x) is a bare column reference: ir_infer_type() gives its schema type
   schema <- list(names = "x", types = "INT32")
   expr <- make_mutate_expr("out", ir_col("x"), schema)
 

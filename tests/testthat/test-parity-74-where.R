@@ -1,4 +1,4 @@
-# #74: a type-based across() selection (`where(is.integer)`, ...) after a dot
+# A type-based across() selection (`where(is.integer)`, ...) after a dot
 # of the same mutate() that computes n(), row_number(), ntile(), a lubridate
 # date part or roll_*() resolves on the GPU: cuplyr knows R's type for those
 # results. lubridate's year(), month(), yday() and wday() are doubles, and so

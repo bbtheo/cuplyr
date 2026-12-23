@@ -1,8 +1,8 @@
-# F121 rounds 2 to 4: tests of what the coder added to bench/ (the load columns of
-# pp_time_cell(), the read-back settings, data.table's two idioms on the join
-# pipeline, the cuplyr probe helpers, the rowwise chunk's cap, fallback watch and
-# cells, the idle probe, and the report's names and rendered method text). The PM's acceptance tests are in
-# test-parity-F121-lib.R and test-parity-F121-rowwise.R.
+# More of bench/parquet-lib.R and its report than test-parity-F121-lib.R and
+# test-parity-F121-rowwise.R cover: the load columns of pp_time_cell(), the read-back
+# settings, data.table's two idioms on the join pipeline, the cuplyr probe helpers, the
+# rowwise chunk's cap, fallback watch and cells, the idle probe, and the report's names
+# and rendered method text.
 
 test_that("pp_time_cell() records kernel load, the wait sample and the wait length per call", {
   pp <- f121_load(character())
@@ -19,7 +19,7 @@ test_that("pp_time_cell() records kernel load, the wait sample and the wait leng
   seen <- numeric()
   pp$pp_time_cell(fns, reps = 1L, busy_max = 0.2, busy_fn = busy_fn, wait = function(limit) { seen <<- c(seen, limit); 0 })
   expect_true(all(seen == 0.2))
-  # a load function without a kernel part (as in the older tests) leaves it missing
+  # a load function without a kernel part leaves it missing
   out2 <- pp$pp_time_cell(fns, reps = 1L, busy_fn = function(c0, c1) c(total = 0, own = 0, foreign = 0), wait = NULL)
   expect_true(all(is.na(out2$kernel)) && all(is.na(out2$wait_load)))
 })
@@ -81,7 +81,7 @@ test_that("the cuplyr probe helpers build the scan and the fact side the report 
   expect_lt(lr$row_groups_after_stats, lr$row_groups_total)
 })
 
-# ---- round 2b: the rowwise chunk (Theo's addition) and review N12 ----------------------------
+# --- the rowwise chunk ----------------------------------------------------------
 
 test_that("pp_rowwise_engine() names the engine each form needs", {
   pp <- f121_load(character())
@@ -136,7 +136,7 @@ test_that("a capped call is recorded as capped, with its error kept apart from o
   expect_identical(out$status[out$engine == "spin"], "capped")
   expect_identical(out$status[out$engine == "boom"], "error")
   expect_match(out$detail[out$engine == "spin"], "over 0.2 s", fixed = TRUE)
-  # the capped row keeps the elapsed time at the abort (review N27): at least the cap, far
+  # the capped row keeps the elapsed time at the abort: at least the cap, far
   # below the call's 4 s; it is not ok and not quiet, so no median can use it
   sp <- out[out$engine == "spin", ]
   expect_gte(sp$secs, 0.2)
@@ -150,7 +150,7 @@ test_that("a capped call is recorded as capped, with its error kept apart from o
   expect_no_error(while (proc.time()[["elapsed"]] - t0 < 0.5) NULL)
 })
 
-# ---- round 3: the fallback watch, the idle probe, dplyr rowwise in its own cells (review B1, N26, N27) ----
+# --- the fallback watch, the idle probe, dplyr rowwise in its own cells ---------
 
 f121_fake_fallback <- function(reason) {
   structure(class = c("cuplyr_cpu_fallback", "condition"),
@@ -198,7 +198,7 @@ test_that("pp_idle_probe() primes and then idles before every call, records the 
   st <- 0L
   state <- function() { st <<- st + 1L; list(pstate = paste0("P", st), sm_mhz = 1, mem_mhz = 100 * st) }
   # every timed call follows an untimed call of the same function and then the pause, so
-  # that the GPU has been idle for the pause whichever function ran before (review B1)
+  # that the GPU has been idle for the pause whichever function ran before
   seq_calls <- character()
   a <- function() { seq_calls <<- c(seq_calls, "a"); Sys.sleep(0.01) }
   out <- pp$pp_idle_probe(list(a = a, b = function() { seq_calls <<- c(seq_calls, "b"); stop("boom") }), idles = c(0, 0.2), reps = 2L,
@@ -313,10 +313,10 @@ test_that("the driver's rowwise steps check, probe, time and cap at a small scal
   dp <- tm[tm$form == "dplyr_rowwise", ]
   expect_true(all(dp$status[dp$rows == sizes[[1L]]] == "capped"))
   expect_true(all(dp$status[dp$rows == sizes[[2L]]] == "not_run"))
-  # a capped call keeps its elapsed time at the abort (review N27); a form not run has none
+  # a capped call keeps its elapsed time at the abort; a form not run has none
   expect_true(all(dp$secs[dp$status == "capped"] >= 1.5))
   expect_true(all(is.na(dp$secs[dp$status == "not_run"])))
-  # dplyr rowwise is timed in a cell of its own, the four other forms together (review B1):
+  # dplyr rowwise is timed in a cell of its own, the four other forms together:
   # no dplyr rowwise call starts while the shared cell runs
   fast <- setdiff(pp$pp_rowwise_forms(), "dplyr_rowwise")
   expect_true(all(dp$cell_forms[dp$status != "not_run"] == "dplyr_rowwise"))
@@ -327,7 +327,7 @@ test_that("the driver's rowwise steps check, probe, time and cap at a small scal
     own <- dp[dp$rows == sizes[[1L]] & dp$cache == cache & dp$status != "not_run", ]
     expect_false(any(ts(own$started) > min(ts(sh$started)) & ts(own$started) < max(ts(sh$started))), label = paste(cache, "no dplyr rowwise call inside the shared cell"))
   }
-  # every timed cuplyr call was watched for a fallback (review N26); the other forms were not
+  # every timed cuplyr call was watched for a fallback; the other forms were not
   expect_true(all(c("fallback", "fallback_reason") %in% names(tm)))
   cu <- tm[tm$form == "cuplyr_rowwise", ]
   expect_true(all(!is.na(cu$fallback)))
@@ -346,7 +346,7 @@ test_that("the driver's rowwise steps check, probe, time and cap at a small scal
   expect_true(all(c("rowwise_check", "rowwise", "idle") %in% pv$step))
 })
 
-# ---- round 4: the report's names, and what the method bullet renders to (review 3b B1, N41) ----
+# --- the report's names, and what the method bullet renders to ------------------
 
 # The names the executed chunks assign in the report's own environment, where every inline `r`
 # expression looks them up: assignments outside function bodies and local(), and for-loop variables.
@@ -378,7 +378,7 @@ test_that("the report assigns the method bullet's reps once and keeps the replic
   expect_match(bullet, "needs (`r rep_text`)", fixed = TRUE)
   # the replicate paragraph's working names stay inside its local()
   expect_false(any(c("rw_rep_text", "cur", "both", "side", "dk", "ex", "rp", "rpq", "lowest", "spread_text", "chance", "n_unmatched") %in% top))
-  # names that held two different things at the top level (review 3b N41 and the round-4 sweep)
+  # one top-level name means one thing
   for (nm in c("best_of", "g", "pt", "rsum", "nm")) expect_lte(sum(top == nm), 1L, label = nm)
 })
 

@@ -1,17 +1,8 @@
-# F52 acceptance tests: perf_time()'s batching guarantee must not depend on
-# the probe batch being representative.
-#
-# perf_time() sizes `reps` from a short probe run right after warmup (and after
-# gc_gpu(), which sleeps 100 ms). If the probe measures the call as slower than
-# the timed samples later see, `reps` comes out too small and every timed
-# sample is shorter than `min_sample_s`. The merge gate hit this twice with
-# Sys.sleep(0.0025): reps * median = 0.0440 < 0.045 (test-parity-F00-gate.R).
-#
-# These tests make the probe unrepresentative on purpose: the closure counts
-# its calls and sleeps longer for the first few (warmup + probe), then settles
-# to its steady per-call time. Whatever perf_time() does internally, the
-# samples it reports must each be about `min_sample_s` long at the steady
-# per-call time.
+# perf_time()'s batching guarantee does not depend on a representative probe batch.
+# `reps` is sized from a short probe run after warmup and gc_gpu(); if the probe reads
+# the call as slower than the timed samples later see, a plain estimate is too small
+# and every sample is shorter than `min_sample_s`. The closures here sleep longer for
+# their first calls (warmup + probe), then settle to a steady per-call time.
 
 # A closure that sleeps `slow_s` for its first `n_slow` calls, then `fast_s`.
 f52_slow_start <- function(n_slow, slow_s, fast_s) {
@@ -33,7 +24,7 @@ test_that("perf_time() keeps samples >= ~min_sample_s when the probe overestimat
   # The reported per-call time is the steady one, not the probe's.
   expect_lt(as.numeric(t), 0.0035)
   expect_gt(as.numeric(t), 0.0024)
-  # Same bound as the F00 gate test: one timed sample is ~50 ms.
+  # one timed sample is ~50 ms (the bound of test-parity-F00-gate.R)
   expect_gte(reps * as.numeric(t), 0.045)
 })
 
@@ -58,8 +49,7 @@ test_that("perf_time() honours a non-default min_sample_s", {
 test_that("perf_time() still times slow calls one per sample", {
   skip_timing_under_check()
   # The probe reads >= min_sample_s, so the call is not batched; it stays
-  # unbatched even if later calls come in faster (slow benchmarks must time
-  # exactly as before).
+  # unbatched even if later calls come in faster.
   fn <- f52_slow_start(n_slow = 1L, slow_s = 0.06, fast_s = 0.03)
   t <- perf_time(fn, iterations = 3, warmup = 0)
   expect_equal(attr(t, "reps"), 1)

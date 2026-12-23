@@ -1,4 +1,4 @@
-# #74: integer64 columns stay on the GPU for `%in%`, first()/last()/nth()/
+# Integer64 columns stay on the GPU for `%in%`, first()/last()/nth()/
 # n_distinct() in mutate(), percent_rank()/cume_dist()/ntile(), and
 # lag()/lead() with a non-NA default: all are exact on int64 values, including
 # those past 2^53 that a double can't hold. bit64 is used through `bit64::`

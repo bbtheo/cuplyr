@@ -1,6 +1,6 @@
-# #74, the coder's own cases next to the acceptance tests (test-parity-74-*.R):
-# the warning of min()/max(na.rm = TRUE) for several calls of one dot, the forms
-# that stay on the CPU, and the rank under an order. Helpers: helper-parity-74.R.
+# More of test-parity-74-*.R: the warning of min()/max(na.rm = TRUE) for several
+# calls of one dot, the forms that stay on the CPU, and the rank under an order.
+# Helpers: helper-parity-74.R.
 
 test_that("#74: a min()/max(na.rm = TRUE) call written twice in a dot warns for each", {
   skip_if_no_gpu()
@@ -145,7 +145,7 @@ test_that("#74: explain() shows the frame of a row_number(x) under order_by()", 
   expect_match(paste(utils::capture.output(show_query(q2)), collapse = "\n"), "max(v, na.rm = TRUE)", fixed = TRUE)
 })
 
-# ---- round 3: the verb dplyr's warning names, and the keys that stay native ----
+# --- the verb dplyr's warning names, and the keys that stay native ------------
 
 test_that("#74: an unsupplied {{ arg }} in a computed key or `wt` does not break the key check", {
   skip_if_no_gpu()
@@ -212,7 +212,7 @@ test_that("#74: a key's min()/max(na.rm = TRUE) on the CPU names the key in its 
   }
 })
 
-# ---- round 4: a column-free call runs as often as dplyr runs it ----
+# --- a column-free call runs as often as dplyr runs it ------------------------
 # A verb that parses a dot and then gives it to dplyr would run the dot's
 # column-free calls twice (the parse folds them, dplyr evaluates them again).
 # A call whose dots mention min()/max() with na.rm can be given up that way, so
