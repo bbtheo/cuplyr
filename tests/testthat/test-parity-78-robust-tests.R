@@ -176,7 +176,7 @@ p78_timer_allow <- c(
 p78_timer_converted <- list(
   c("test-parity-F61-group-split.R", "native group_split() at 10,000 groups on 1e6 rows reaches CPU parity"),
   c("test-parity-F59-rolling.R", "F59: narrow windows are no slower than dev, and wide windows cost about the same (ungrouped 1e7, grouped 2e6)"),
-  c("test-F93-options-extra.R", "F93x: the unset lookup of the per-group readers stays cheap"),
+  c("test-parity-F93-options.R", "F93x: the unset lookup of the per-group readers stays cheap"),
   c("test-parity-F18-factor-rule.R", "F18 rule: the factor check is linear in expression size (wide if_any)"),
   c("test-74-a2-cost.R", "expr_has_minmax_na_rm() is linear in a call's argument count"),
   # measured 2026-11-22: frollmedian at w = 1001 takes 0.74-0.79 s against its

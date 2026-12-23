@@ -38,6 +38,55 @@ bind_dplyr <- function(...) {
   for (f in c(...)) assign(f, getExportedValue("dplyr", f), envir = parent.frame())
 }
 
+# --- warnings -------------------------------------------------------------------
+
+# The value of `expr` and the messages of its warnings, which are muffled.
+value_and_warnings <- function(expr) {
+  messages <- character()
+  value <- withCallingHandlers(expr, warning = function(w) {
+    messages <<- c(messages, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  })
+  list(value = value, warnings = messages)
+}
+
+# --- the memory-resource switches -----------------------------------------------
+
+# Unset every option and environment variable that memory_resource_config() reads.
+local_memory_switches_unset <- function(env = parent.frame()) {
+  withr::local_options(
+    cuplyr.memory_resource = NULL, cuplyr.memory_pool = NULL,
+    cuplyr.pool_initial = NULL, cuplyr.release_threshold = NULL,
+    .local_envir = env
+  )
+  withr::local_envvar(
+    CUPLYR_MEMORY_RESOURCE = NA, CUPLYR_MEMORY_POOL = NA,
+    CUPLYR_POOL_INITIAL = NA, CUPLYR_RELEASE_THRESHOLD = NA,
+    .local_envir = env
+  )
+}
+
+# A gpu_mr_install() that creates every resource but the kinds in `fail`. Returns an
+# environment that records the calls: `kinds` and `enabled`.
+local_mock_mr_install <- function(fail = character(), env = parent.frame()) {
+  calls <- new.env()
+  calls$kinds <- character()
+  calls$enabled <- logical()
+  local_mocked_bindings(
+    gpu_mr_exists = function() FALSE,
+    gpu_mr_install = function(enabled, kind, initial, release_threshold) {
+      calls$kinds <- c(calls$kinds, kind)
+      calls$enabled <- c(calls$enabled, enabled)
+      # as the real one: switched off (and none to reuse) creates nothing
+      if (!enabled) return("cuda")
+      if (kind %in% fail) stop("could not create the ", kind, " memory resource: not supported")
+      kind
+    },
+    .env = env
+  )
+  calls
+}
+
 # --- the source checkout --------------------------------------------------------
 
 # A path in tools/; skips where tools/ is absent (it is not in the built package).
