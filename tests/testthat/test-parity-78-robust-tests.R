@@ -1,4 +1,4 @@
-# Issue 78: timing, memory and child-process tests that don't flake on a busy
+# Timing, memory and child-process tests that don't flake on a busy
 # machine.
 #
 # Three rules, checked over every tests/testthat/{test,helper}-*.R file:
@@ -287,8 +287,7 @@ p78_other_launchers <- list(
   c("test-parity-F121-smoke.R", "f121_run_driver"),
   c("test-parity-F121-extras.R", "the driver's rowwise steps check, probe, time and cap at a small scale"),
   c("test-parity-F121-lib.R", "pp_first_call() loads this checkout's cuplyr in the child"),
-  c("test-parity-32-bench-child.R", "mr32c_skip_unless_child_fits"),
-  c("test-bench-32-fragment.R", "mr32f_skip_unless_child_fits")
+  c("helper-cleanup-t1.R", "skip_unless_bench_child_fits")
 )
 
 # Other processx::run() callers, with why they don't need gpu_child_r(): none of

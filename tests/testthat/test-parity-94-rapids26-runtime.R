@@ -1,31 +1,29 @@
-# #94: cuplyr runs on RAPIDS 26.02 and later, with RMM's resource_ref model.
+# cuplyr runs on RAPIDS 26.02 and later, with RMM's resource_ref model.
 #
 # Contract (runtime):
 # - cuplyr is built against, and loads, libcudf and RMM >= 26.02; the loaded
 #   libcudf is the one it was built against. verify_installation() passes and
 #   reports that version.
-# - The memory resource cuplyr installs (async by default, or the pool) keeps
-#   its contract after the port: gpu_memory_state() reports it, its
-#   `pool_used_bytes` counts bytes allocated through it exactly (a column of n
-#   doubles adds at least 8n bytes; freeing it gives them back), gpu_gc()
-#   still works, and a second load_all() in the same process reuses it.
+# - The memory resource cuplyr installs (async by default, or the pool):
+#   gpu_memory_state() reports it, its `pool_used_bytes` counts bytes allocated
+#   through it exactly (a column of n doubles adds at least 8n bytes; freeing it
+#   gives them back), gpu_gc() works, and a second load_all() in the same process
+#   reuses it.
 # - gpu_alloc_tracking() windows count allocations, nest (an outer window
 #   counts the inner one), and leave the resource current as before.
-# - gpu_oom_inject(n) still makes the next n allocations fail: one failure is
-#   retried away, a persistent one raises cuplyr_error_gpu_oom; disarming
-#   leaves allocations working.
-# - Results of the verbs whose C++ had to change for libcudf 26.x (joins
-#   including semi/anti joins, n_distinct(), slice_*(), filter() literals,
-#   bind_rows(), every column type's transfer, parquet with a pushed-down
-#   filter) match dplyr, eager and lazy.
+# - gpu_oom_inject(n) makes the next n allocations fail: one failure is retried
+#   away, a persistent one raises cuplyr_error_gpu_oom; disarming leaves
+#   allocations working.
+# - The verbs whose C++ differs between libcudf versions (joins including
+#   semi/anti joins, n_distinct(), slice_*(), filter() literals, bind_rows(),
+#   every column type's transfer, parquet with a pushed-down filter) match dplyr,
+#   eager and lazy.
 
 p94_version_ok <- function(v) {
   !is.na(v) && numeric_version(v) >= numeric_version("26.02")
 }
 
-# ---------------------------------------------------------------------------
 # Versions
-# ---------------------------------------------------------------------------
 
 test_that("cuplyr is built against and loads libcudf and RMM 26.02 or later", {
   skip_if_no_gpu()
@@ -44,9 +42,7 @@ test_that("verify_installation() passes and reports the libcudf version", {
   expect_true(p94_version_ok(res$libcudf_version), info = res$libcudf_version)
 })
 
-# ---------------------------------------------------------------------------
 # The installed memory resource
-# ---------------------------------------------------------------------------
 
 p94_n <- 2e6  # 16 MB of doubles
 
@@ -113,37 +109,23 @@ p94_kind_probe <- function(kind, reload = !is.null(cuplyr_source_root())) {
   )
 }
 
-test_that("the async resource keeps its contract in a fresh process", {
-  skip_if_no_gpu()
-  r <- p94_kind_probe("async")
-  expect_identical(r$kind0, "async")
-  expect_gte(r$delta, 8 * p94_n)
-  expect_true(r$y_ok)
-  expect_gte(r$tracked, 8 * p94_n)
-  expect_lt(r$back, 2^20)
-  if (r$reloaded) {
-    expect_identical(r$kind2, "async")
-    expect_gte(r$after_reload, 8 * p94_n)
-  }
-})
+for (kind in c("async", "pool")) {
+  test_that(sprintf("the %s resource keeps its contract in a fresh process", kind), {
+    skip_if_no_gpu()
+    r <- p94_kind_probe(kind)
+    expect_identical(r$kind0, kind)
+    expect_gte(r$delta, 8 * p94_n)
+    expect_true(r$y_ok)
+    expect_gte(r$tracked, 8 * p94_n)
+    expect_lt(r$back, 2^20)
+    if (r$reloaded) {
+      expect_identical(r$kind2, kind)
+      expect_gte(r$after_reload, 8 * p94_n)
+    }
+  })
+}
 
-test_that("the pool resource keeps its contract in a fresh process", {
-  skip_if_no_gpu()
-  r <- p94_kind_probe("pool")
-  expect_identical(r$kind0, "pool")
-  expect_gte(r$delta, 8 * p94_n)
-  expect_true(r$y_ok)
-  expect_gte(r$tracked, 8 * p94_n)
-  expect_lt(r$back, 2^20)
-  if (r$reloaded) {
-    expect_identical(r$kind2, "pool")
-    expect_gte(r$after_reload, 8 * p94_n)
-  }
-})
-
-# ---------------------------------------------------------------------------
 # Allocation tracking windows
-# ---------------------------------------------------------------------------
 
 test_that("allocation tracking windows count allocations and nest", {
   skip_if_no_gpu()
@@ -186,9 +168,7 @@ test_that("a window freed after it closed does not break later allocations", {
   expect_identical(collect(arrange(tbl_gpu(df, lazy = FALSE), x))$x, c(1, 2, 3))
 })
 
-# ---------------------------------------------------------------------------
 # OOM injection
-# ---------------------------------------------------------------------------
 
 test_that("gpu_oom_inject() still makes allocations fail, and disarming restores them", {
   skip_if_no_gpu()
@@ -221,18 +201,9 @@ test_that("gpu_oom_inject() still makes allocations fail, and disarming restores
   expect_identical(collect(mutate(a, y = x - 1))$y, c(0, 1, 2))
 })
 
-# ---------------------------------------------------------------------------
-# dplyr parity on the code paths libcudf 26.x changed
-# ---------------------------------------------------------------------------
+# dplyr parity on the code paths that differ between libcudf versions
 
-p94_like <- function(d, other) {
-  if (inherits(d, "tbl_gpu")) tbl_gpu(other, lazy = identical(d$exec_mode, "lazy")) else other
-}
-
-p94_both <- function(df, pipeline, arrange_by = NULL) {
-  expect_same_as_dplyr(df, pipeline, arrange_by = arrange_by)
-  expect_same_as_dplyr_lazy(df, pipeline, arrange_by = arrange_by)
-}
+p94_both <- expect_same_both_modes
 
 p94_x <- function() {
   data.frame(k = c(1L, 2L, NA, 3L, 2L, 5L),
@@ -250,26 +221,26 @@ test_that("semi_join() and anti_join() match dplyr, NA keys included", {
   skip_if_no_gpu()
   y <- p94_y()
   for (na in c("na", "never")) {
-    p94_both(p94_x(), function(d) semi_join(d, p94_like(d, y), by = "k", na_matches = na))
-    p94_both(p94_x(), function(d) anti_join(d, p94_like(d, y), by = "k", na_matches = na))
-    p94_both(p94_x(), function(d) semi_join(d, p94_like(d, y), by = c("k", "s"), na_matches = na))
-    p94_both(p94_x(), function(d) anti_join(d, p94_like(d, y), by = "s", na_matches = na))
+    p94_both(p94_x(), function(d) semi_join(d, like_table(d, y), by = "k", na_matches = na))
+    p94_both(p94_x(), function(d) anti_join(d, like_table(d, y), by = "k", na_matches = na))
+    p94_both(p94_x(), function(d) semi_join(d, like_table(d, y), by = c("k", "s"), na_matches = na))
+    p94_both(p94_x(), function(d) anti_join(d, like_table(d, y), by = "s", na_matches = na))
   }
-  p94_both(p94_x()[0, ], function(d) semi_join(d, p94_like(d, y), by = "k"))
-  p94_both(p94_x(), function(d) anti_join(d, p94_like(d, y[0, ]), by = "k"))
+  p94_both(p94_x()[0, ], function(d) semi_join(d, like_table(d, y), by = "k"))
+  p94_both(p94_x(), function(d) anti_join(d, like_table(d, y[0, ]), by = "k"))
 })
 
 test_that("mutating joins match dplyr, NA keys and multiple matches included", {
   skip_if_no_gpu()
   y <- p94_y()
-  p94_both(p94_x(), function(d) inner_join(d, p94_like(d, y), by = "k", relationship = "many-to-many"),
+  p94_both(p94_x(), function(d) inner_join(d, like_table(d, y), by = "k", relationship = "many-to-many"),
            arrange_by = c("k", "s.x", "v", "w"))
-  p94_both(p94_x(), function(d) left_join(d, p94_like(d, y), by = "k", relationship = "many-to-many"),
+  p94_both(p94_x(), function(d) left_join(d, like_table(d, y), by = "k", relationship = "many-to-many"),
            arrange_by = c("k", "s.x", "v", "w"))
-  p94_both(p94_x(), function(d) full_join(d, p94_like(d, y), by = "s", na_matches = "never",
+  p94_both(p94_x(), function(d) full_join(d, like_table(d, y), by = "s", na_matches = "never",
                                           relationship = "many-to-many"),
            arrange_by = c("s", "k.x", "v", "w"))
-  p94_both(p94_x(), function(d) right_join(d, p94_like(d, y), by = c("k", "s")),
+  p94_both(p94_x(), function(d) right_join(d, like_table(d, y), by = c("k", "s")),
            arrange_by = c("k", "s", "w"))
 })
 
@@ -317,9 +288,9 @@ test_that("bind_rows() matches dplyr, with missing columns and empty inputs", {
   skip_if_no_gpu()
   a <- data.frame(x = c(1, 2), s = c("a", NA))
   b <- data.frame(x = 3, t = 1L)
-  p94_both(a, function(d) bind_rows(d, p94_like(d, b)))
-  p94_both(a, function(d) bind_rows(d, p94_like(d, a[0, ])))
-  p94_both(a[0, ], function(d) bind_rows(d, p94_like(d, b)))
+  p94_both(a, function(d) bind_rows(d, like_table(d, b)))
+  p94_both(a, function(d) bind_rows(d, like_table(d, a[0, ])))
+  p94_both(a[0, ], function(d) bind_rows(d, like_table(d, b)))
 })
 
 test_that("every column type round-trips and survives a verb", {

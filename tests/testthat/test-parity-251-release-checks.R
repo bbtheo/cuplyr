@@ -1,4 +1,4 @@
-# #251 and #259: the release checks around the first published binding.
+# The release checks around the first published binding.
 #
 #   - check-elf refuses a binding whose RMM per-device resource map is not a
 #     GNU-unique symbol (`nm` type `u`): with an ordinary global (`B`) the binding
@@ -14,54 +14,6 @@
 #     bot's lockfile pull request
 #
 # No GPU, no network. Source checkout only (tools/ and .github/ are not shipped).
-
-p251r_root <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, "DESCRIPTION")) ||
-      !dir.exists(file.path(root, ".github")) ||
-      !dir.exists(file.path(root, "tools", "binding"))) {
-    testthat::skip("not in a source checkout; .github/ and tools/ are not shipped")
-  }
-  normalizePath(root)
-}
-
-p251r_skip_unless <- function(tools) {
-  skip_if_not(identical(Sys.info()[["sysname"]], "Linux"), "Linux only")
-  for (tool in tools) {
-    skip_if(!nzchar(Sys.which(tool)), paste(tool, "not available"))
-  }
-}
-
-p251r_text <- function(path) paste(readLines(path, warn = FALSE), collapse = "\n")
-
-p251r_hash <- function(ch) strrep(ch, 64L)
-
-p251r_sha <- function(path) sub(" .*$", "", system2("sha256sum", shQuote(path), stdout = TRUE)[[1L]])
-
-# Run a bash command line: list(status, stdout, stderr). `env`: "NAME=value" strings.
-p251r_sh <- function(cmd, env = character(), dir = NULL) {
-  out <- tempfile("p251r-out-")
-  err <- tempfile("p251r-err-")
-  full <- paste(c(if (!is.null(dir)) paste("cd", shQuote(dir), "&&"), "umask 022;", env, cmd),
-                collapse = " ")
-  status <- suppressWarnings(system2("bash", c("-c", shQuote(full)), stdout = out, stderr = err))
-  list(status = as.integer(status),
-       stdout = readLines(out, warn = FALSE),
-       stderr = paste(readLines(err, warn = FALSE), collapse = "\n"))
-}
-
-p251r_script <- function(name) {
-  path <- file.path(p251r_root(), "tools", "binding", name)
-  if (!file.exists(path)) stop("tools/binding/", name, " does not exist", call. = FALSE)
-  path
-}
-
-p251r_run <- function(name, args = character(), env = character()) {
-  p251r_sh(paste("exec bash", shQuote(p251r_script(name)), paste(vapply(args, shQuote, ""), collapse = " ")),
-           env = env)
-}
-
-# --- check-elf: RMM's per-device resource map is GNU-unique ---------------------------
 
 # The mangled names of RMM's per-device resource map (a static local of
 # rmm::mr::detail::get_ref_map()) and of its guard variable, in RMM's inline
@@ -93,7 +45,7 @@ p251r_rmm_code <- function(map = "unique", guard = "unique", ns = "10_RMM_26_10"
     sprintf("int use_rmm_map(void) { return %s; }", use))
 }
 
-# Every binding needs libcudart.so.13 from the runtime (#313), so the library does,
+# Every binding needs libcudart.so.13 from the runtime, so the library does,
 # and its directory holds one.
 p251r_elf <- function(name, ...) {
   d <- tempfile("p251r-elf-")
@@ -104,7 +56,7 @@ p251r_elf <- function(name, ...) {
 }
 
 p251r_check_elf <- function(lib) {
-  p251r_run("check-elf", c("--max-glibc", "2.28", "--libs", dirname(lib), lib))
+  run_binding_script("check-elf", c("--max-glibc", "2.28", "--libs", dirname(lib), lib))
 }
 
 p251r_dynsyms <- function(lib) {
@@ -112,7 +64,7 @@ p251r_dynsyms <- function(lib) {
 }
 
 test_that("check-elf accepts a binding whose RMM resource map is GNU-unique, or only referenced", {
-  p251r_skip_unless(c("bash", "cc", "readelf"))
+  skip_unless_linux_with(c("bash", "cc", "readelf"))
   good <- p251r_elf("libgood")
   skip_if_not(grepl("UNIQUE", p251r_dynsyms(good), fixed = TRUE),
               "this toolchain does not make GNU-unique symbols")
@@ -129,7 +81,7 @@ test_that("check-elf accepts a binding whose RMM resource map is GNU-unique, or 
 })
 
 test_that("check-elf refuses a binding whose RMM resource map or its guard is an ordinary or weak symbol", {
-  p251r_skip_unless(c("bash", "cc", "readelf"))
+  skip_unless_linux_with(c("bash", "cc", "readelf"))
   skip_if_not(grepl("UNIQUE", p251r_dynsyms(p251r_elf("libprobe")), fixed = TRUE),
               "this toolchain does not make GNU-unique symbols")
   cases <- list(
@@ -148,35 +100,11 @@ test_that("check-elf refuses a binding whose RMM resource map or its guard is an
 })
 
 test_that("check-elf refuses a binding with no RMM resource map at all, so a rename can't pass unseen", {
-  p251r_skip_unless(c("bash", "cc", "readelf"))
+  skip_unless_linux_with(c("bash", "cc", "readelf"))
   res <- p251r_check_elf(p251r_elf("libnone", map = "none", guard = "none"))
   expect_false(res$status == 0L)
   expect_match(res$stderr, "device_id_to_resource", fixed = TRUE)
 })
-
-# --- tools/runtime-check: runtime libraries mapped from the cache ---------------------
-
-# The R code of a helper tools/runtime-check writes into DIR/r/ (a quoted heredoc).
-p251r_heredoc <- function(name) {
-  lines <- readLines(file.path(p251r_root(), "tools", "runtime-check"), warn = FALSE)
-  start <- which(lines == sprintf("  cat > \"$out/r/%s\" <<'R'", name))
-  expect_length(start, 1L)
-  end <- start + which(lines[-seq_len(start)] == "R")[[1L]]
-  lines[(start + 1L):(end - 1L)]
-}
-
-# mapped_outside_cache() as managed.R defines it, evaluated on its own.
-p251r_mapped_outside_cache <- function() {
-  code <- parse(text = p251r_heredoc("managed.R"), keep.source = FALSE)
-  def <- Filter(function(e) {
-    is.call(e) && (identical(e[[1L]], as.name("<-")) || identical(e[[1L]], as.name("="))) &&
-      identical(e[[2L]], as.name("mapped_outside_cache"))
-  }, as.list(code))
-  expect_length(def, 1L)
-  env <- new.env(parent = baseenv())
-  eval(def[[1L]], env)
-  env$mapped_outside_cache
-}
 
 # /proc/self/maps lines: three mappings of each file, and the anonymous ones.
 p251r_maps <- function(paths) {
@@ -208,15 +136,13 @@ p251r_good_paths <- c(file.path(p251r_runtime_lib, setdiff(p251r_libs, "cuplyr.s
                       file.path(p251r_binding_lib, "cuplyr.so"))
 
 test_that("mapped_outside_cache() passes a process whose runtime libraries all come from the cache", {
-  skip_if_not(file.exists(file.path(p251r_root(), "tools", "runtime-check")))
-  f <- p251r_mapped_outside_cache()
+  f <- runtime_check_mapped_outside_cache()
   got <- f(p251r_maps(c(p251r_system, p251r_good_paths)), p251r_cache, p251r_libs)
   expect_length(got, 0L)
 })
 
 test_that("mapped_outside_cache() names a runtime library mapped from outside the cache", {
-  skip_if_not(file.exists(file.path(p251r_root(), "tools", "runtime-check")))
-  f <- p251r_mapped_outside_cache()
+  f <- runtime_check_mapped_outside_cache()
   check <- function(extra) {
     f(p251r_maps(c(p251r_system, p251r_good_paths, extra)), p251r_cache, p251r_libs)
   }
@@ -237,22 +163,19 @@ test_that("mapped_outside_cache() names a runtime library mapped from outside th
 })
 
 test_that("the managed step checks every mapped runtime library with mapped_outside_cache()", {
-  skip_if_not(file.exists(file.path(p251r_root(), "tools", "runtime-check")))
-  code <- parse(text = p251r_heredoc("managed.R"), keep.source = FALSE)
+  code <- parse(text = runtime_check_heredoc("managed.R"), keep.source = FALSE)
   # called (not only defined) by the script, on /proc/self/maps
   calls <- Filter(function(e) {
     !(is.call(e) && identical(e[[1L]], as.name("<-")) && identical(e[[2L]], as.name("mapped_outside_cache"))) &&
       "mapped_outside_cache" %in% all.names(e)
   }, as.list(code))
   expect_gte(length(calls), 1L)
-  txt <- paste(p251r_heredoc("managed.R"), collapse = "\n")
+  txt <- paste(runtime_check_heredoc("managed.R"), collapse = "\n")
   expect_match(txt, "/proc/self/maps", fixed = TRUE)
   # the library names come from the installed runtime and binding
   expect_match(txt, "runtime_path", fixed = TRUE)
   expect_match(txt, "binding_path", fixed = TRUE)
 })
-
-# --- tools/binding/check-provenance ---------------------------------------------------
 
 p251r_columns <- c("platform", "r_version", "cuplyr_version", "source_sha256", "runtime_id",
                    "filename", "url", "size", "sha256", "members")
@@ -294,16 +217,16 @@ p251r_release <- function(minors = c("4.3", "4.4", "4.5", "4.6"), other_row = FA
     file <- sprintf("cuplyr-binding-0.3.0-r%s-linux-x86_64.zip", m)
     path <- file.path(zips, file)
     writeBin(as.raw(c(0x50, 0x4b, 0x03, 0x04, as.integer(charToRaw(m)), rep(0:255, 2L))), path)
-    rows <- c(rows, paste("linux-x86_64", m, "0.3.0", p251r_hash("a"), "0123456789abcdef", file,
+    rows <- c(rows, paste("linux-x86_64", m, "0.3.0", fake_sha256("a"), "0123456789abcdef", file,
                           paste0("https://github.com/o/r/releases/download/", p251r_tag, "/", file),
-                          sprintf("%.0f", file.size(path)), p251r_sha(path),
-                          paste0("cuplyr.so=", p251r_hash("c")), sep = "\t"))
+                          sprintf("%.0f", file.size(path)), sha256_of(path),
+                          paste0("cuplyr.so=", fake_sha256("c")), sep = "\t"))
   }
   if (other_row) {
     file <- "cuplyr-binding-0.3.0-r4.6-linux-aarch64.zip"
-    rows <- c(rows, paste("linux-aarch64", "4.6", "0.3.0", p251r_hash("a"), "0123456789abcdef", file,
+    rows <- c(rows, paste("linux-aarch64", "4.6", "0.3.0", fake_sha256("a"), "0123456789abcdef", file,
                           paste0("https://github.com/o/r/releases/download/binding-aarch64-0.3.0/", file),
-                          "123", p251r_hash("d"), paste0("cuplyr.so=", p251r_hash("c")), sep = "\t"))
+                          "123", fake_sha256("d"), paste0("cuplyr.so=", fake_sha256("c")), sep = "\t"))
   }
   tsv <- file.path(tempfile("p251r-lock-"), "binding.tsv")
   dir.create(dirname(tsv))
@@ -317,7 +240,7 @@ p251r_provenance <- function(rel, refuse = "", args = NULL) {
   file.create(log)
   args <- args %||% c("--repo", "o/r", "--tag", p251r_tag, "--commit", p251r_commit,
                       "--rows", rel$rows, rel$zips)
-  res <- p251r_run("check-provenance", args,
+  res <- run_binding_script("check-provenance", args,
                    env = c(paste0("PATH=", shQuote(gh), ":\"$PATH\""), paste0("FAKE_GH_LOG=", shQuote(log)),
                            paste0("FAKE_GH_REFUSE=", shQuote(refuse))))
   res$gh <- readLines(log, warn = FALSE)
@@ -325,7 +248,7 @@ p251r_provenance <- function(rel, refuse = "", args = NULL) {
 }
 
 test_that("check-provenance verifies every zip's attestation against the repository, the workflow, the tag and its commit", {
-  p251r_skip_unless(c("bash", "sha256sum"))
+  skip_unless_linux_with(c("bash", "sha256sum"))
   rel <- p251r_release(other_row = TRUE)
   res <- p251r_provenance(rel)
   expect_identical(res$status, 0L, info = paste(res$stdout, res$stderr, sep = "\n"))
@@ -342,7 +265,7 @@ test_that("check-provenance verifies every zip's attestation against the reposit
 })
 
 test_that("check-provenance fails when a zip has no valid attestation, and names it", {
-  p251r_skip_unless(c("bash", "sha256sum"))
+  skip_unless_linux_with(c("bash", "sha256sum"))
   rel <- p251r_release()
   res <- p251r_provenance(rel, refuse = "cuplyr-binding-0.3.0-r4.5-linux-x86_64.zip")
   expect_false(res$status == 0L)
@@ -350,7 +273,7 @@ test_that("check-provenance fails when a zip has no valid attestation, and names
 })
 
 test_that("check-provenance fails when the zips and the lockfile branch's rows don't match", {
-  p251r_skip_unless(c("bash", "sha256sum"))
+  skip_unless_linux_with(c("bash", "sha256sum"))
   # a zip whose bytes are not the ones its row pins
   rel <- p251r_release()
   z <- file.path(rel$zips, "cuplyr-binding-0.3.0-r4.4-linux-x86_64.zip")
@@ -384,7 +307,7 @@ test_that("check-provenance fails when the zips and the lockfile branch's rows d
 })
 
 test_that("check-provenance refuses incomplete or malformed arguments", {
-  p251r_skip_unless(c("bash", "sha256sum"))
+  skip_unless_linux_with(c("bash", "sha256sum"))
   rel <- p251r_release()
   base <- c("--repo", "o/r", "--tag", p251r_tag, "--commit", p251r_commit, "--rows", rel$rows, rel$zips)
   drop <- function(opt) {
@@ -407,7 +330,7 @@ test_that("check-provenance refuses incomplete or malformed arguments", {
 })
 
 test_that("tools/runtime-check --release checks the provenance after the download and before any install", {
-  root <- p251r_root()
+  root <- release_source_root()
   lines <- readLines(file.path(root, "tools", "runtime-check"), warn = FALSE)
   code <- !grepl("^\\s*#", lines)
   download <- which(code & grepl("^\\s*gh release download ", lines))
@@ -422,11 +345,11 @@ test_that("tools/runtime-check --release checks the provenance after the downloa
 })
 
 test_that("tools/runtime-check --dry-run --release plans the attestation check", {
-  root <- p251r_root()
+  root <- release_source_root()
   skip_unless_git_checkout(root)
-  p251r_skip_unless(c("bash", "git"))
+  skip_unless_linux_with(c("bash", "git"))
   out <- file.path(withr::local_tempdir("p251r-out-"), "check")
-  res <- p251r_sh(paste("env -u CUPLYR_BINDING bash", shQuote(file.path(root, "tools", "runtime-check")),
+  res <- run_bash(paste("env -u CUPLYR_BINDING bash", shQuote(file.path(root, "tools", "runtime-check")),
                         "--out", shQuote(out), "--release", p251r_tag, "--dry-run"), dir = root)
   expect_identical(res$status, 0L, info = paste(res$stdout, res$stderr, sep = "\n"))
   plan <- res$stdout[startsWith(res$stdout, "provenance ")]
@@ -438,9 +361,7 @@ test_that("tools/runtime-check --dry-run --release plans the attestation check",
   expect_false(dir.exists(out))
 })
 
-# --- RELEASING.md --------------------------------------------------------------------
-
-p251r_releasing <- function() readLines(file.path(p251r_root(), ".github", "RELEASING.md"), warn = FALSE)
+p251r_releasing <- function() readLines(file.path(release_source_root(), ".github", "RELEASING.md"), warn = FALSE)
 
 # The text of the section under the heading `heading` (exact line), up to the
 # next heading of the same or a higher level.

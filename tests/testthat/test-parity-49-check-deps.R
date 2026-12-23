@@ -1,6 +1,6 @@
 # check_deps(): driver version from both nvidia-smi header formats, libcudf
 # found through the loaded library and the pixi env, stale CUDF_HOME /
-# CONDA_PREFIX reported (#49).
+# CONDA_PREFIX reported.
 
 old_header <- c(
   "Fri Nov 21 10:00:00 2026",
@@ -16,17 +16,20 @@ new_header <- c(
   "|-----------------------------------------+------------------------+----------------------+"
 )
 
-# A cuDF prefix with headers and the shared library under `libdir`.
+# A cuDF prefix whose headers carry no version.
 make_cudf_prefix <- function(prefix, libdir = "lib") {
-  dir.create(file.path(prefix, "include", "cudf"), recursive = TRUE, showWarnings = FALSE)
-  dir.create(file.path(prefix, libdir), recursive = TRUE, showWarnings = FALSE)
-  file.create(file.path(prefix, "include", "cudf", "types.hpp"))
-  file.create(file.path(prefix, libdir, "libcudf.so"))
-  invisible(prefix)
+  fake_cudf(prefix, version = NULL, lib = libdir)
 }
 
 same_path <- function(a, b) {
   identical(normalizePath(a, mustWork = FALSE), normalizePath(b, mustWork = FALSE))
+}
+
+# The message names the stale variable `var`, its value and what is wrong with it.
+expect_stale_note <- function(res, var, stale) {
+  expect_match(res$message, var, fixed = TRUE)
+  expect_match(res$message, stale, fixed = TRUE)
+  expect_match(res$message, "does not exist", fixed = TRUE)
 }
 
 # Environment with no cuDF location configured.
@@ -87,6 +90,14 @@ test_that("parse_nvidia_smi_driver_version() returns NA when nothing parses", {
 
 # --- check_nvidia_driver() with nvidia-smi mocked -----------------------------
 
+# nvidia-smi answers the --query-gpu call with `query` and a plain call with `header`.
+local_nvidia_smi <- function(query, header, env = parent.frame()) {
+  testthat::local_mocked_bindings(
+    run_nvidia_smi = function(args = character()) if (length(args) > 0) query else header,
+    .env = env
+  )
+}
+
 test_that("check_nvidia_driver() uses the --query-gpu interface", {
   seen <- list()
   testthat::local_mocked_bindings(
@@ -111,11 +122,7 @@ test_that("check_nvidia_driver() uses the --query-gpu interface", {
 })
 
 test_that("check_nvidia_driver() falls back to the new header when the query fails", {
-  testthat::local_mocked_bindings(
-    run_nvidia_smi = function(args = character()) {
-      if (length(args) > 0) NULL else new_header
-    }
-  )
+  local_nvidia_smi(query = NULL, header = new_header)
   res <- check_nvidia_driver()
   expect_true(res$ok)
   expect_identical(res$value, "615.78.08")
@@ -123,24 +130,14 @@ test_that("check_nvidia_driver() falls back to the new header when the query fai
 })
 
 test_that("check_nvidia_driver() falls back to the old header when the query output is unusable", {
-  testthat::local_mocked_bindings(
-    run_nvidia_smi = function(args = character()) {
-      if (length(args) > 0) {
-        "Field \"driver_version\" is not a valid field to query."
-      } else {
-        old_header
-      }
-    }
-  )
+  local_nvidia_smi(query = "Field \"driver_version\" is not a valid field to query.", header = old_header)
   res <- check_nvidia_driver()
   expect_true(res$ok)
   expect_identical(res$value, "550.54.14")
 })
 
 test_that("check_nvidia_driver() fails when nvidia-smi is unavailable", {
-  testthat::local_mocked_bindings(
-    run_nvidia_smi = function(args = character()) NULL
-  )
+  local_nvidia_smi(query = NULL, header = NULL)
   res <- check_nvidia_driver()
   expect_false(res$ok)
   expect_identical(res$value, NA_character_)
@@ -148,11 +145,7 @@ test_that("check_nvidia_driver() fails when nvidia-smi is unavailable", {
 })
 
 test_that("check_nvidia_driver() still passes with an unparsable header", {
-  testthat::local_mocked_bindings(
-    run_nvidia_smi = function(args = character()) {
-      if (length(args) > 0) NULL else c("| NVIDIA-SMI something new |")
-    }
-  )
+  local_nvidia_smi(query = NULL, header = "| NVIDIA-SMI something new |")
   res <- check_nvidia_driver()
   expect_true(res$ok)
   expect_identical(res$value, NA_character_)
@@ -293,9 +286,7 @@ test_that("check_libcudf() reports a CUDF_HOME that does not exist, but stays ok
 
   res <- check_libcudf()
   expect_true(res$ok)
-  expect_match(res$message, "CUDF_HOME", fixed = TRUE)
-  expect_match(res$message, stale, fixed = TRUE)
-  expect_match(res$message, "does not exist", fixed = TRUE)
+  expect_stale_note(res, "CUDF_HOME", stale)
 })
 
 test_that("check_libcudf() reports a CUDF_HOME that does not exist when nothing is found", {
@@ -309,9 +300,7 @@ test_that("check_libcudf() reports a CUDF_HOME that does not exist when nothing 
 
   res <- check_libcudf()
   expect_false(res$ok)
-  expect_match(res$message, "CUDF_HOME", fixed = TRUE)
-  expect_match(res$message, stale, fixed = TRUE)
-  expect_match(res$message, "does not exist", fixed = TRUE)
+  expect_stale_note(res, "CUDF_HOME", stale)
 })
 
 test_that("check_libcudf() reports a stale CUDF_HOME when libcudf is found elsewhere", {
@@ -324,9 +313,7 @@ test_that("check_libcudf() reports a stale CUDF_HOME when libcudf is found elsew
   res <- check_libcudf()
   expect_true(res$ok)
   expect_true(same_path(res$value, pixi))
-  expect_match(res$message, "CUDF_HOME", fixed = TRUE)
-  expect_match(res$message, stale, fixed = TRUE)
-  expect_match(res$message, "does not exist", fixed = TRUE)
+  expect_stale_note(res, "CUDF_HOME", stale)
 })
 
 test_that("check_libcudf() reports a CONDA_PREFIX that does not exist", {
@@ -340,9 +327,7 @@ test_that("check_libcudf() reports a CONDA_PREFIX that does not exist", {
 
   res <- check_libcudf()
   expect_false(res$ok)
-  expect_match(res$message, "CONDA_PREFIX", fixed = TRUE)
-  expect_match(res$message, stale, fixed = TRUE)
-  expect_match(res$message, "does not exist", fixed = TRUE)
+  expect_stale_note(res, "CONDA_PREFIX", stale)
 })
 
 test_that("check_libcudf() says nothing about CUDF_HOME when it exists", {
@@ -387,8 +372,8 @@ test_that("check_libcudf(search_paths =) searches only the given paths", {
   expect_true(same_path(res$value, home))
 })
 
-# (source = TRUE: the libcudf search is a source-build check, #252; without a
-# loaded binding it would otherwise not be evaluated)
+# (source = TRUE: the libcudf search is a source-build check; without a loaded
+# binding it would otherwise not be evaluated)
 test_that("check_deps() JSON output carries the stale CUDF_HOME note", {
   local_no_cudf_env()
   stale <- file.path(withr::local_tempdir(), "old-env")
@@ -407,24 +392,12 @@ test_that("check_deps() JSON output carries the stale CUDF_HOME note", {
 
 # --- check_cuda_toolkit() finds nvcc in the pixi env --------------------------
 
-# An executable nvcc stub under `prefix/bin` that prints a release line.
-make_nvcc_stub <- function(prefix, release = "12.9") {
-  dir.create(file.path(prefix, "bin"), recursive = TRUE, showWarnings = FALSE)
-  nvcc <- file.path(prefix, "bin", "nvcc")
-  writeLines(c(
-    "#!/bin/sh",
-    sprintf("echo 'Cuda compilation tools, release %s, V%s.86'", release, release)
-  ), nvcc)
-  Sys.chmod(nvcc, "0755")
-  invisible(prefix)
-}
-
 test_that("check_cuda_toolkit() finds nvcc in a pixi env in the working directory", {
   skip_on_os("windows")
   local_no_cudf_env()
   withr::local_envvar(CUDA_HOME = NA)
   testthat::local_mocked_bindings(loaded_libcudf_path = function(...) NA_character_)
-  make_nvcc_stub(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
+  stub_nvcc(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
 
   res <- check_cuda_toolkit()
   expect_true(res$ok)
@@ -438,7 +411,7 @@ test_that("check_cuda_toolkit() finds nvcc in the pixi env named by PIXI_PROJECT
   root <- withr::local_tempdir()
   withr::local_envvar(CUDA_HOME = NA, PIXI_PROJECT_ROOT = root, PIXI_ENVIRONMENT_NAME = "cuda12")
   testthat::local_mocked_bindings(loaded_libcudf_path = function(...) NA_character_)
-  make_nvcc_stub(file.path(root, ".pixi", "envs", "cuda12"), release = "12.8")
+  stub_nvcc(file.path(root, ".pixi", "envs", "cuda12"), release = "12.8")
 
   res <- check_cuda_toolkit()
   expect_true(res$ok)
@@ -450,12 +423,14 @@ test_that("check_cuda_toolkit() prefers CUDA_HOME and CONDA_PREFIX over the pixi
   skip_on_os("windows")
   local_no_cudf_env()
   testthat::local_mocked_bindings(loaded_libcudf_path = function(...) NA_character_)
-  make_nvcc_stub(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
-  conda <- make_nvcc_stub(withr::local_tempdir(), release = "12.6")
+  stub_nvcc(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
+  conda <- withr::local_tempdir()
+  stub_nvcc(conda, release = "12.6")
   withr::local_envvar(CUDA_HOME = NA, CONDA_PREFIX = conda)
   expect_identical(check_cuda_toolkit()$value, "12.6")
 
-  home <- make_nvcc_stub(withr::local_tempdir(), release = "12.4")
+  home <- withr::local_tempdir()
+  stub_nvcc(home, release = "12.4")
   withr::local_envvar(CUDA_HOME = home)
   expect_identical(check_cuda_toolkit()$value, "12.4")
 })
@@ -464,7 +439,8 @@ test_that("check_cuda_toolkit() finds nvcc in the env whose libcudf cuplyr loade
   skip_on_os("windows")
   local_no_cudf_env()
   withr::local_envvar(CUDA_HOME = NA)
-  env <- make_nvcc_stub(withr::local_tempdir(), release = "12.7")
+  env <- withr::local_tempdir()
+  stub_nvcc(env, release = "12.7")
   testthat::local_mocked_bindings(
     loaded_libcudf_path = function(...) file.path(env, "lib", "libcudf.so")
   )
@@ -479,14 +455,16 @@ test_that("check_cuda_toolkit() puts the loaded env after CUDA_HOME/CONDA_PREFIX
   skip_on_os("windows")
   local_no_cudf_env()
   withr::local_envvar(CUDA_HOME = NA)
-  env <- make_nvcc_stub(withr::local_tempdir(), release = "12.7")
+  env <- withr::local_tempdir()
+  stub_nvcc(env, release = "12.7")
   testthat::local_mocked_bindings(
     loaded_libcudf_path = function(...) file.path(env, "lib", "libcudf.so")
   )
-  make_nvcc_stub(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
+  stub_nvcc(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
   expect_identical(check_cuda_toolkit()$value, "12.7")
 
-  conda <- make_nvcc_stub(withr::local_tempdir(), release = "12.6")
+  conda <- withr::local_tempdir()
+  stub_nvcc(conda, release = "12.6")
   withr::local_envvar(CONDA_PREFIX = conda)
   expect_identical(check_cuda_toolkit()$value, "12.6")
 })
@@ -499,7 +477,7 @@ test_that("check_cuda_toolkit() ignores a loaded env without nvcc", {
   testthat::local_mocked_bindings(
     loaded_libcudf_path = function(...) file.path(env, "lib", "libcudf.so")
   )
-  make_nvcc_stub(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
+  stub_nvcc(file.path(getwd(), ".pixi", "envs", "default"), release = "12.9")
   expect_identical(check_cuda_toolkit()$value, "12.9")
 })
 
@@ -529,7 +507,7 @@ test_that("check_deps() is ok on a working install without CONDA_PREFIX and with
   local_no_cudf_env()
   stale <- file.path(withr::local_tempdir(), "old-env")
   withr::local_envvar(CUDF_HOME = stale)
-  # The CUDA toolkit check is not part of this issue; keep it out of the result.
+  # The CUDA toolkit check is not what this test is about: keep it out of the result.
   testthat::local_mocked_bindings(
     check_cuda_toolkit = function() {
       list(ok = TRUE, name = "CUDA Toolkit", value = "13.0", message = "mocked")

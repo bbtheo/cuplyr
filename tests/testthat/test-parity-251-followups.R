@@ -1,4 +1,4 @@
-# #251 follow-ups. No GPU, no network; source checkout only.
+# Release tools, continued. No GPU, no network; source checkout only.
 #   - mapped_outside_cache() (tools/runtime-check's managed step) on a library
 #     whose file was deleted after it was mapped, which /proc/self/maps marks
 #     with a trailing " (deleted)";
@@ -10,35 +10,12 @@
 #     a blank line and a CRLF row), stale rows, a changed lock (also from a
 #     subdirectory), a moved branch.
 
-p251f_runtime_check <- function() {
-  path <- file.path(testthat::test_path("..", ".."), "tools", "runtime-check")
-  if (!file.exists(path)) testthat::skip("not in a source checkout; tools/ is not shipped")
-  path
-}
-
-# mapped_outside_cache() as the managed.R helper of tools/runtime-check defines it,
-# evaluated on its own.
-p251f_mapped_outside_cache <- function() {
-  lines <- readLines(p251f_runtime_check(), warn = FALSE)
-  start <- which(lines == "  cat > \"$out/r/managed.R\" <<'R'")
-  expect_length(start, 1L)
-  end <- start + which(lines[-seq_len(start)] == "R")[[1L]]
-  code <- parse(text = lines[(start + 1L):(end - 1L)], keep.source = FALSE)
-  def <- Filter(function(e) {
-    is.call(e) && identical(e[[1L]], as.name("<-")) && identical(e[[2L]], as.name("mapped_outside_cache"))
-  }, as.list(code))
-  expect_length(def, 1L)
-  env <- new.env(parent = baseenv())
-  eval(def[[1L]], env)
-  env$mapped_outside_cache
-}
-
 p251f_map_line <- function(path) {
   sprintf("7f0000001000-7f0000002000 r-xp 00000000 103:02 1000001                   %s", path)
 }
 
 test_that("mapped_outside_cache() reports a deleted library outside the cache, without the marker", {
-  f <- p251f_mapped_outside_cache()
+  f <- runtime_check_mapped_outside_cache()
   cache <- "/home/someone/cache/cuplyr"
   libs <- c("libcudf.so", "librmm.so", "cuplyr.so")
   outside <- "/opt/conda/envs/rapids/lib/libcudf.so"
@@ -57,7 +34,7 @@ test_that("mapped_outside_cache() reports a deleted library outside the cache, w
 # --- tools/runtime-check: the commit of the lock branch it read ---------------------
 
 test_that("tools/runtime-check records the lock-branch commit whose rows check-provenance read", {
-  lines <- readLines(p251f_runtime_check(), warn = FALSE)
+  lines <- readLines(file.path(release_source_root(), "tools", "runtime-check"), warn = FALSE)
   code <- !grepl("^\\s*#", lines)
   at <- function(pattern) which(code & grepl(pattern, lines, fixed = TRUE))
   # the rows come from the per-run ref of the lock branch ...
@@ -78,19 +55,7 @@ test_that("tools/runtime-check records the lock-branch commit whose rows check-p
 
 # --- RELEASING.md: the gating commands, run against a local origin -------------------
 
-p251f_root <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, ".github", "RELEASING.md")) ||
-      !file.exists(file.path(root, "tools", "binding", "merge-rows"))) {
-    testthat::skip("not in a source checkout; .github/ and tools/ are not shipped")
-  }
-  normalizePath(root)
-}
-
-p251f_skip_unless <- function(tools) {
-  skip_if_not(identical(Sys.info()[["sysname"]], "Linux"), "Linux only")
-  for (tool in tools) skip_if(!nzchar(Sys.which(tool)), paste(tool, "not available"))
-}
+p251f_skip_unless <- skip_unless_linux_with
 
 # Run a bash script text in `dir`, with a git identity and no user git config:
 # list(status, out), stdout and stderr together.
@@ -140,7 +105,7 @@ p251f_origin <- function(main_rows = character(), env = parent.frame()) {
   seed <- file.path(base, "seed")
   dir.create(file.path(seed, "inst", "runtime"), recursive = TRUE)
   dir.create(file.path(seed, "tools", "binding"), recursive = TRUE)
-  file.copy(file.path(p251f_root(), "tools", "binding", "merge-rows"), file.path(seed, "tools", "binding"))
+  file.copy(file.path(release_source_root(), "tools", "binding", "merge-rows"), file.path(seed, "tools", "binding"))
   Sys.chmod(file.path(seed, "tools", "binding", "merge-rows"), "755")
   writeLines(p251f_src, file.path(seed, "inst", "binding-source.sha256"))
   writeLines("a lock row", file.path(seed, "inst", "runtime", "linux-x86_64.tsv"))
@@ -166,7 +131,7 @@ p251f_on_main <- function(o, script) {
 
 # The fenced sh blocks of the gating section, in order.
 p251f_gating_blocks <- function() {
-  lines <- readLines(file.path(p251f_root(), ".github", "RELEASING.md"), warn = FALSE)
+  lines <- readLines(file.path(release_source_root(), ".github", "RELEASING.md"), warn = FALSE)
   at <- which(lines == "## Gating the lockfile pull request")
   expect_length(at, 1L)
   rest <- lines[-seq_len(at)]

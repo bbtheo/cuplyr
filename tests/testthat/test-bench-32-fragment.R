@@ -1,4 +1,4 @@
-# #32: the "fragment" unit of the memory-resource benchmark
+# The "fragment" unit of the memory-resource benchmark
 # (bench/memory-resource-lib.R, task "memory") sets up the pattern it claims
 # to measure, under both resources, at a small size (frag_mb = 16: six tables
 # of 16 MB and six of 48 MB, a 48 MB request).
@@ -6,8 +6,7 @@
 # The pattern: what the resource never handed out is less than the request,
 # the dropped tables leave holes that are each smaller than the request but
 # together larger. If the set-up drifts (filler that doesn't bring the unused
-# space under the request, holes that coalesce), the workload measures nothing,
-# which is the bug these tests guard against.
+# space under the request, holes that coalesce), the workload measures nothing.
 #
 # What each resource then does with the request is the measured result:
 # - pool: RMM's pool can't place the request in any free block (the unused tail
@@ -19,45 +18,14 @@
 #
 # bench/ is .Rbuildignore'd, so these skip outside a source checkout.
 
-mr32f_root <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, "DESCRIPTION"))) {
-    testthat::skip("not in a source checkout; bench/ is not shipped")
-  }
-  normalizePath(root, mustWork = TRUE)
-}
-
-mr32f_lib <- function() {
-  path <- file.path(mr32f_root(), "bench", "memory-resource-lib.R")
-  testthat::expect_true(file.exists(path), label = "bench/memory-resource-lib.R exists")
-  if (!file.exists(path)) testthat::skip("bench/memory-resource-lib.R missing (failure recorded)")
-  e <- new.env(parent = globalenv())
-  sys.source(path, envir = e)
-  e
-}
-
-# The child allocates from the device, not from this process's resource, so
-# this process hands its cached memory back first (gpu_free_for_child(),
-# helper-memory.R). The pool child reserves 1 GiB at load and doubles to 2 GiB
-# at the request, plus its CUDA context. The message starts like
-# skip_if_insufficient_gpu_memory()'s, so a skip next to the suite's parallel
-# shards counts as an error rather than vanishing.
-mr32f_skip_unless_child_fits <- function(bytes = 2.5e9) {
-  skip_if_no_gpu()
-  skip_if_not_installed("callr")
-  free <- gpu_free_for_child()
-  if (is.na(free) || free < bytes) {
-    skip(sprintf("Insufficient GPU memory: need %.1f GB free on the device for a child, have %.1f GB",
-                 bytes / 1e9, free / 1e9))
-  }
-}
-
 # The fragment readings of one memory child under `config`, as a named vector.
 mr32f_fragment <- function(config, frag_mb = 16) {
-  mr32f_skip_unless_child_fits()
-  mr <- mr32f_lib()
+  # The pool child reserves 1 GiB at load and doubles to 2 GiB at the request,
+  # plus its CUDA context.
+  skip_unless_bench_child_fits(2.5e9)
+  mr <- memory_bench_lib()
   res <- mr$mr_run_child("memory", config, sizes = mr$mr_sizes(frag_mb = frag_mb),
-                         root = mr32f_root(), workloads = "fragment", timeout = 600)
+                         root = bench_source_root(), workloads = "fragment", timeout = 600)
   expect_identical(res$resource, config)
   f <- res$fragment
   expect_s3_class(f, "data.frame")

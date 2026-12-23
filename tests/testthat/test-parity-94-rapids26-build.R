@@ -1,11 +1,10 @@
-# #94: cuplyr builds against RAPIDS 26.02 and later, and no longer against
-# 25.12.
+# cuplyr builds against RAPIDS 26.02 and later.
 #
 # Contract:
 # - Supported libcudf range everywhere it is declared (configure, DESCRIPTION,
-#   the install docs): >= 26.02, no upper bound. (A conda binary is pinned to
-#   the series it was built against; test-parity-135-conda-recipe.R.) 25.12 and
-#   older are rejected by configure before the compiler runs.
+#   the install docs): >= 26.02, no upper bound; configure rejects older ones
+#   before the compiler runs. (A conda binary is pinned to the series it was
+#   built against; test-parity-135-conda-recipe.R.)
 # - Development and the gates run on RAPIDS 26.10: pixi.toml's default
 #   environment pins the 26.10 series (CUDA 13), and a second environment,
 #   `rapids2602`, pins the declared minimum 26.02.
@@ -22,38 +21,28 @@
 #   checkout's pixi.toml and its default environment.
 #
 # Only the diagnostics test needs a GPU. The configure tests run configure
-# against fake prefixes in a scratch copy of the package.
+# against fake prefixes in a scratch copy (run_binding_configure(), helper-cleanup-t1.R).
 
-p94_root <- function() {
-  normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
+p94_file <- function(...) {
+  file.path(normalizePath(testthat::test_path("..", ".."), mustWork = FALSE), ...)
 }
-
-p94_file <- function(...) file.path(p94_root(), ...)
 
 p94_skip_if_no_file <- function(...) {
   skip_if_not(file.exists(p94_file(...)),
               message = paste(file.path(...), "not available in this test context"))
 }
 
-# The lines of a C/C++ source with comments removed (good enough for grepping
-# identifiers: // comments, and block-comment lines starting with /* or *).
-p94_code_lines <- function(f) {
-  lines <- readLines(f, warn = FALSE)
-  lines <- lines[!grepl("^\\s*(/\\*|\\*)", lines)]
-  sub("//.*$", "", lines)
-}
-
-# The same, after `filter(f, lines)` blanked exempt regions (it sees the raw
-# lines, comments included, so it can find marker comments).
-p94_code_lines_keep <- function(f, filter) {
+# The lines of a C/C++ source without comments (good enough for grepping
+# identifiers: // comments, and block-comment lines starting with /* or *), after
+# `filter(f, lines)` blanked exempt regions (it sees the raw lines, so it can find
+# marker comments).
+p94_code_lines <- function(f, filter) {
   lines <- filter(f, readLines(f, warn = FALSE))
   lines[grepl("^\\s*(/\\*|\\*)", lines)] <- ""
   sub("//.*$", "", lines)
 }
 
-# ---------------------------------------------------------------------------
 # Declared ranges
-# ---------------------------------------------------------------------------
 
 test_that("DESCRIPTION requires libcudf >= 26.02 with no upper bound", {
   p94_skip_if_no_file("DESCRIPTION")
@@ -64,10 +53,6 @@ test_that("DESCRIPTION requires libcudf >= 26.02 with no upper bound", {
   expect_no_match(sysreq, "25\\.12")
   expect_no_match(sysreq, "libcudf[^)]*<")
 })
-
-# conda/recipe.yaml: see test-parity-135-conda-recipe.R
-# (each binary is pinned to the series it is built against, and the recipe
-# builds nothing older than configure's minimum).
 
 test_that("pixi.toml pins 26.10 for the default environment and 26.02 for rapids2602", {
   p94_skip_if_no_file("pixi.toml")
@@ -117,12 +102,7 @@ test_that("NEWS records that RAPIDS 25.12 is no longer supported", {
   lines <- readLines(p94_file("NEWS.md"), warn = FALSE)
   heads <- grep("^# ", lines)
   expect_gt(length(heads), 0L)
-  # The change shipped in 0.2.0; before the release its section was the
-  # development version.
   start <- grep("^# cuplyr 0\\.2\\.0\\s*$", lines)
-  if (length(start) == 0L) {
-    start <- grep("^# cuplyr \\(development version\\)", lines)
-  }
   expect_length(start, 1L)
   end <- c(heads[heads > start], length(lines) + 1L)[1] - 1L
   section <- lines[seq(start, end)]
@@ -136,9 +116,7 @@ test_that("NEWS records that RAPIDS 25.12 is no longer supported", {
               info = paste(hit, collapse = "\n"))
 })
 
-# ---------------------------------------------------------------------------
 # The C++ uses the resource_ref model only
-# ---------------------------------------------------------------------------
 
 test_that("no build file turns on RMM's legacy memory-resource interface", {
   for (f in c(file.path("inst", "binding", "configure"), file.path("inst", "binding", "src", "Makevars.in"))) {
@@ -179,7 +157,7 @@ test_that("no C++ source uses rmm::mr::device_memory_resource or get_current_dev
 
   offenders <- character()
   for (f in files) {
-    code <- p94_code_lines_keep(f, drop_bridge)
+    code <- p94_code_lines(f, drop_bridge)
     hit <- grep(paste0("device_memory_resource|",
                        "get_current_device_resource\\s*\\(|",
                        "RMM_ENABLE_LEGACY_MR_INTERFACE"), code)
@@ -190,67 +168,21 @@ test_that("no C++ source uses rmm::mr::device_memory_resource or get_current_dev
   expect_identical(offenders, character())
 })
 
-# ---------------------------------------------------------------------------
 # configure's libcudf version check
-# ---------------------------------------------------------------------------
 
-p94_skip_if_no_configure <- function() {
-  skip_on_os("windows")
-  p94_skip_if_no_file("inst", "binding", "configure")
-  p94_skip_if_no_file("inst", "binding", "src", "Makevars.in")
-  skip_if(Sys.which("bash") == "", message = "bash not available")
-}
-
-p94_touch <- function(path) {
-  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-  file.create(path)
-}
-
-# A conda environment holding CUDA (nvcc `release`) and libcudf
-# `cudf_version` = c(major, minor, patch) as strings, in the layout libcudf
-# ships include/cudf/version_config.hpp.
-p94_fake_prefix <- function(root, cudf_version, release = "13.4") {
-  p94_touch(file.path(root, "targets", "x86_64-linux", "include", "cuda.h"))
-  p94_touch(file.path(root, "targets", "x86_64-linux", "lib", "stubs", "libcuda.so"))
-  nvcc <- file.path(root, "bin", "nvcc")
-  dir.create(dirname(nvcc), recursive = TRUE, showWarnings = FALSE)
-  writeLines(c("#!/usr/bin/env bash",
-               sprintf("echo 'Cuda compilation tools, release %s, V%s.0'", release, release)),
-             nvcc)
-  Sys.chmod(nvcc, "0755")
-  p94_touch(file.path(root, "lib", "libcudart.so"))
-  p94_touch(file.path(root, "include", "cudf", "types.hpp"))
-  p94_touch(file.path(root, "lib", "libcudf.so"))
-  writeLines(
-    c("#pragma once",
-      sprintf("#define CUDF_VERSION_MAJOR %s", cudf_version[[1]]),
-      sprintf("#define CUDF_VERSION_MINOR %s", cudf_version[[2]]),
-      sprintf("#define CUDF_VERSION_PATCH %s", cudf_version[[3]])),
-    file.path(root, "include", "cudf", "version_config.hpp")
-  )
+# A conda environment holding CUDA 13.4 and libcudf `version`.
+p94_fake_prefix <- function(version, env = parent.frame()) {
+  root <- withr::local_tempdir("conda-env-", .local_envir = env)
+  fake_cudf(root, version = version)
+  fake_toolkit(root, release = "13.4", layout = "conda")
+  touch_file(file.path(root, "targets", "x86_64-linux", "lib", "stubs", "libcuda.so"))
+  touch_file(file.path(root, "lib", "libcudart.so"))
   root
 }
 
-# configure in a scratch package copy, with `prefix` as the active conda
-# environment and no CUDF_HOME / CUDA_HOME.
-p94_run_configure <- function(prefix) {
-  pkg <- withr::local_tempdir("cuplyr-configure-", .local_envir = parent.frame())
-  dir.create(file.path(pkg, "src"))
-  file.copy(p94_file("inst", "binding", "configure"), pkg)
-  file.copy(p94_file("inst", "binding", "src", "Makevars.in"), file.path(pkg, "src"))
-  args <- c("-u", "CUDF_HOME", "-u", "CUDA_HOME", "-u", "CUPLYR_WHEEL_PREFIX",
-            sprintf("CONDA_PREFIX=%s", prefix), "CUPLYR_ALLOW_CUDA_STUBS=1",
-            "bash", "configure")
-  output <- withr::with_dir(pkg, suppressWarnings(
-    system2("env", args, stdout = TRUE, stderr = TRUE)
-  ))
-  status <- attr(output, "status")
-  makevars <- file.path(pkg, "src", "Makevars")
-  list(
-    status = if (is.null(status)) 0L else as.integer(status),
-    output = paste(output, collapse = "\n"),
-    makevars = if (file.exists(makevars)) readLines(makevars) else NULL
-  )
+# Runs configure with that environment active and no CUDF_HOME or CUDA_HOME.
+p94_configure <- function(version) {
+  run_binding_configure(c(paste0("CONDA_PREFIX=", p94_fake_prefix(version)), "CUPLYR_ALLOW_CUDA_STUBS=1"))
 }
 
 p94_shell_error <- "syntax error|value too great for base|integer expression expected|unbound variable|command not found"
@@ -291,62 +223,59 @@ p94_expect_rejected <- function(res, found) {
 }
 
 test_that("configure accepts libcudf 26.02, the declared minimum", {
-  p94_skip_if_no_configure()
-  for (v in list(c("26", "02", "0"), c("26", "2", "1"))) {
-    res <- p94_run_configure(p94_fake_prefix(withr::local_tempdir("conda-env-"), v))
+  skip_unless_configure()
+  for (v in c("26.02.0", "26.2.1")) {
+    res <- p94_configure(v)
     p94_expect_accepted(res)
     expect_match(res$output, "libcudf[^\n]*26\\.02", info = res$output)
   }
 })
 
 test_that("configure accepts libcudf 26.10 and later releases (no upper bound)", {
-  p94_skip_if_no_configure()
-  for (v in list(c("26", "10", "2"), c("26", "08", "0"), c("27", "02", "0"))) {
-    res <- p94_run_configure(p94_fake_prefix(withr::local_tempdir("conda-env-"), v))
+  skip_unless_configure()
+  for (v in c("26.10.2", "26.08.0", "27.02.0")) {
+    res <- p94_configure(v)
     p94_expect_accepted(res)
   }
 })
 
 test_that("configure rejects libcudf 25.12 and older with a message naming 26.02", {
-  p94_skip_if_no_configure()
-  res <- p94_run_configure(p94_fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0")))
+  skip_unless_configure()
+  res <- p94_configure("25.12.0")
   p94_expect_rejected(res, "25\\.12")
 
-  res <- p94_run_configure(p94_fake_prefix(withr::local_tempdir("conda-env-"), c("25", "8", "0")))
+  res <- p94_configure("25.8.0")
   p94_expect_rejected(res, "25\\.0?8")
 })
 
-# ---------------------------------------------------------------------------
 # check_deps() and diagnostics() know the minimum
-# ---------------------------------------------------------------------------
 
 test_that("check_deps()'s libcudf check fails below 26.02 and reports the version", {
-  old <- p94_fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
+  old <- p94_fake_prefix("25.12.0")
   res <- find_libcudf_in(old)
   expect_false(res$ok)
   expect_identical(res$version, "25.12.0")
   expect_match(res$message, "25.12.0", fixed = TRUE)
   expect_match(res$message, "26.02", fixed = TRUE)
 
-  for (v in list(c("26", "02", "1"), c("26", "10", "2"))) {
-    ok <- p94_fake_prefix(withr::local_tempdir("conda-env-"), v)
+  for (v in c("26.02.1", "26.10.2")) {
+    ok <- p94_fake_prefix(v)
     res <- find_libcudf_in(ok)
     expect_true(res$ok, info = res$message)
-    want <- sprintf("%s.%02d.%s", v[[1]], as.integer(v[[2]]), v[[3]])
-    expect_identical(res$version, want)
-    expect_match(res$message, want, fixed = TRUE)
+    expect_identical(res$version, v)
+    expect_match(res$message, v, fixed = TRUE)
   }
 })
 
 test_that("check_deps()'s libcudf check of the loaded library uses the same minimum", {
-  old <- p94_fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
+  old <- p94_fake_prefix("25.12.0")
   local_mocked_bindings(loaded_libcudf_path = function(...) file.path(old, "lib", "libcudf.so"))
   res <- check_libcudf()
   expect_false(res$ok)
   expect_identical(res$version, "25.12.0")
   expect_match(res$message, "26.02", fixed = TRUE)
 
-  new <- p94_fake_prefix(withr::local_tempdir("conda-env-"), c("26", "10", "2"))
+  new <- p94_fake_prefix("26.10.2")
   local_mocked_bindings(loaded_libcudf_path = function(...) file.path(new, "lib", "libcudf.so"))
   res <- check_libcudf()
   expect_true(res$ok, info = res$message)
@@ -355,20 +284,18 @@ test_that("check_deps()'s libcudf check of the loaded library uses the same mini
 
 test_that("diagnostics() warns when the loaded libcudf is older than 26.02", {
   skip_if_no_gpu()
-  old <- p94_fake_prefix(withr::local_tempdir("conda-env-"), c("25", "12", "0"))
+  old <- p94_fake_prefix("25.12.0")
   local_mocked_bindings(loaded_libcudf_path = function(...) file.path(old, "lib", "libcudf.so"))
   txt <- paste(utils::capture.output(diagnostics(redact = FALSE)), collapse = "\n")
   expect_match(txt, "WARNING[^\n]*26\\.02")
 
-  new <- p94_fake_prefix(withr::local_tempdir("conda-env-"), c("26", "10", "2"))
+  new <- p94_fake_prefix("26.10.2")
   local_mocked_bindings(loaded_libcudf_path = function(...) file.path(new, "lib", "libcudf.so"))
   txt <- paste(utils::capture.output(diagnostics(redact = FALSE)), collapse = "\n")
   expect_no_match(txt, "WARNING[^\n]*26\\.02")
 })
 
-# ---------------------------------------------------------------------------
 # The tools' environment selector (tools/lib.sh)
-# ---------------------------------------------------------------------------
 
 # A scratch git checkout holding a copy of tools/lib.sh, and a stub `pixi` on
 # PATH that records how `pixi shell-hook` was called. Returns a function that
