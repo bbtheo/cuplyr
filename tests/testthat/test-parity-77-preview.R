@@ -1,4 +1,4 @@
-# #77: the preview of print(), format() and glimpse() writes counts with
+# The preview of print(), format() and glimpse() writes counts with
 # pillar's thousands mark and names columns as collect() names them.
 
 test_that("a parquet preview of 100,000 rows uses pillar's thousands mark", {

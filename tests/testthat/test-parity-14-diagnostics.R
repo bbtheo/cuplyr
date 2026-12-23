@@ -1,4 +1,4 @@
-# Issue #14: diagnostics() reports the libcudf version, the active memory
+# diagnostics() reports the libcudf version, the active memory
 # resource and the effective cuplyr options, and can print JSON.
 #
 # None of these tests depend on this machine's exact versions: they check the
@@ -9,17 +9,13 @@ d14_version_re <- "^[0-9]+\\.[0-9]{2}\\.[0-9]+$"
 
 d14_root <- function() testthat::test_path("..", "..")
 
-# A fake RAPIDS prefix: <prefix>/lib/libcudf.so and
-# <prefix>/include/cudf/version_config.hpp holding `lines`.
-d14_fake_prefix <- function(lines, env = parent.frame()) {
-  prefix <- withr::local_tempdir(.local_envir = env)
-  dir.create(file.path(prefix, "lib"))
-  dir.create(file.path(prefix, "include", "cudf"), recursive = TRUE)
-  file.create(file.path(prefix, "lib", "libcudf.so"))
+# The libcudf.so of a fake prefix whose version header holds `lines` (NULL: none).
+d14_fake_lib <- function(lines, env = parent.frame()) {
+  prefix <- fake_cudf(withr::local_tempdir(.local_envir = env), version = NULL)
   if (!is.null(lines)) {
     writeLines(lines, file.path(prefix, "include", "cudf", "version_config.hpp"))
   }
-  prefix
+  file.path(prefix, "lib", "libcudf.so")
 }
 
 d14_header <- function(major, minor, patch = NULL) {
@@ -39,7 +35,6 @@ d14_json <- function(...) {
   list(text = paste(out, collapse = "\n"), value = res)
 }
 
-# ---------------------------------------------------------------------------
 # The new fields
 
 test_that("#14: diagnostics() takes format = c('text', 'json')", {
@@ -76,8 +71,7 @@ test_that("#14: diagnostics() reports the loaded libcudf and its version", {
 
 test_that("#14: the loaded version is read from the header beside the loaded library", {
   skip_if_no_gpu()
-  prefix <- d14_fake_prefix(d14_header(99, "04", 1))
-  lib <- file.path(prefix, "lib", "libcudf.so")
+  lib <- d14_fake_lib(d14_header(99, "04", 1))
   local_mocked_bindings(loaded_libcudf_path = function(...) lib)
   info <- d14_quiet(diagnostics(redact = FALSE))
   expect_identical(info$libcudf_path, lib)
@@ -91,8 +85,7 @@ test_that("#14: no loaded libcudf, or no readable header, gives NA and no error"
   expect_identical(info$libcudf_path, NA_character_)
   expect_identical(info$libcudf_loaded_version, NA_character_)
 
-  prefix <- d14_fake_prefix(NULL)
-  lib <- file.path(prefix, "lib", "libcudf.so")
+  lib <- d14_fake_lib(NULL)
   local_mocked_bindings(loaded_libcudf_path = function(...) lib)
   expect_no_error(info <- d14_quiet(diagnostics(redact = FALSE)))
   expect_identical(info$libcudf_path, lib)
@@ -100,7 +93,6 @@ test_that("#14: no loaded libcudf, or no readable header, gives NA and no error"
 })
 
 test_that("#14: read_cudf_version_header() formats versions as configure does", {
-  # pure R: runs without a GPU too
   check <- function(lines, expected) {
     f <- withr::local_tempfile()
     writeLines(lines, f)
@@ -160,7 +152,6 @@ test_that("#14: failing lookups don't stop diagnostics()", {
   expect_true(nzchar(js$text))
 })
 
-# ---------------------------------------------------------------------------
 # Options
 
 d14_option_cols <- c("option", "value", "default", "source", "env_var",
@@ -286,7 +277,6 @@ test_that("#14: cuplyr.topk_path keeps its routes; an unknown value warns and me
 })
 
 test_that("#14: the new options are documented on ?cuplyr-options", {
-  # pure R: runs without a GPU too
   rd_file <- file.path(d14_root(), "man", "cuplyr-options.Rd")
   skip_if_not(file.exists(rd_file))
   txt <- paste(readLines(rd_file), collapse = "\n")
@@ -295,7 +285,6 @@ test_that("#14: the new options are documented on ?cuplyr-options", {
   }
 })
 
-# ---------------------------------------------------------------------------
 # Text output
 
 test_that("#14: the text report shows the libcudf version, the resource and every option", {
@@ -316,8 +305,7 @@ test_that("#14: the text report shows the libcudf version, the resource and ever
 
 test_that("#14: built and loaded versions are reported apart, and a mismatch is flagged", {
   skip_if_no_gpu()
-  prefix <- d14_fake_prefix(d14_header(99, "04", 1))
-  lib <- file.path(prefix, "lib", "libcudf.so")
+  lib <- d14_fake_lib(d14_header(99, "04", 1))
   local_mocked_bindings(
     cuplyr_build_versions = function(...) c(libcudf = "25.12.0", rmm = "25.10.3"),
     loaded_libcudf_path = function(...) lib
@@ -332,8 +320,7 @@ test_that("#14: built and loaded versions are reported apart, and a mismatch is 
   expect_match(txt, "differs", ignore.case = TRUE)
 
   # matching versions: no mismatch line
-  same <- d14_fake_prefix(d14_header(25, 12, 0))
-  lib <- file.path(same, "lib", "libcudf.so")
+  lib <- d14_fake_lib(d14_header(25, 12, 0))
   out <- utils::capture.output(info <- diagnostics(redact = FALSE))
   expect_identical(info$libcudf_loaded_version, "25.12.0")
   expect_no_match(paste(out, collapse = "\n"), "differs", ignore.case = TRUE)
@@ -403,7 +390,6 @@ test_that("#14: no GPU memory information means an unknown resource", {
   expect_identical(info$memory$pool_bytes, NA_real_)
 })
 
-# ---------------------------------------------------------------------------
 # Redaction
 
 test_that("#14: redaction covers the libcudf path, in both formats", {
@@ -430,7 +416,6 @@ test_that("#14: redaction covers the libcudf path, in both formats", {
   expect_identical(info$libcudf_path, lib)
 })
 
-# ---------------------------------------------------------------------------
 # JSON output
 
 test_that("#14: format = 'json' prints one valid JSON object and returns the list", {
@@ -491,7 +476,6 @@ test_that("#14: JSON nulls stand in for NA fields", {
 })
 
 test_that("#14: to_json() writes valid JSON for every value diagnostics() holds", {
-  # pure R: runs without a GPU too
   skip_if_not_installed("jsonlite")
   rt <- function(x) {
     txt <- to_json(x)
@@ -542,11 +526,9 @@ test_that("#14: check_deps(format = 'json') still writes valid JSON", {
   expect_true(all(c("ok", "checks") %in% names(parsed)))
 })
 
-# ---------------------------------------------------------------------------
 # Bug report template and docs
 
 test_that("#14: the bug report template asks for diagnostics() output", {
-  # pure R: runs without a GPU too
   tdir <- file.path(d14_root(), ".github", "ISSUE_TEMPLATE")
   skip_if_not(dir.exists(tdir))
   files <- list.files(tdir, pattern = "\\.(md|ya?ml)$", full.names = TRUE)
@@ -559,7 +541,6 @@ test_that("#14: the bug report template asks for diagnostics() output", {
 })
 
 test_that("#14: ?diagnostics documents format and the new fields", {
-  # pure R: runs without a GPU too
   rd_file <- file.path(d14_root(), "man", "diagnostics.Rd")
   skip_if_not(file.exists(rd_file))
   txt <- paste(readLines(rd_file), collapse = "\n")

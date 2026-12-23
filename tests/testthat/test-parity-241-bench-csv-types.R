@@ -1,33 +1,7 @@
-# #241: the memory-resource benchmark reads its CSVs back with one fixed type
-# per column, whatever the values. utils::read.csv() types a column from the
-# values in the file, so `load1` (the load average) read as integer while
-# every recorded load was whole and as double once one was not, and the same
-# runs.csv read before and after an append gave different types (#219 fixed
-# this for the byte columns only). No GPU needed: the rows are written by hand.
-#
-# bench/ is .Rbuildignore'd, so these skip outside a source checkout.
-
-mr241_root <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, "DESCRIPTION"))) {
-    testthat::skip("not in a source checkout; bench/ is not shipped")
-  }
-  normalizePath(root, mustWork = TRUE)
-}
-
-mr241_lib <- function() {
-  path <- file.path(mr241_root(), "bench", "memory-resource-lib.R")
-  testthat::expect_true(file.exists(path), label = "bench/memory-resource-lib.R exists")
-  if (!file.exists(path)) testthat::skip("bench/memory-resource-lib.R missing (failure recorded)")
-  e <- new.env(parent = globalenv())
-  sys.source(path, envir = e)
-  testthat::expect_true(is.function(e$mr_read_csv), label = "mr_read_csv() is defined")
-  testthat::expect_true(is.function(e$mr_append_csv), label = "mr_append_csv() is defined")
-  if (!is.function(e$mr_read_csv) || !is.function(e$mr_append_csv)) {
-    testthat::skip("CSV helpers missing (failure recorded)")
-  }
-  e
-}
+# The memory-resource benchmark reads its CSVs back with one fixed type per
+# column, whatever the values: utils::read.csv() types a column from the values
+# in the file, so the same runs.csv read before and after an append could give
+# different types. No GPU needed: the rows are written by hand.
 
 # The type each column the driver (bench/memory-resource.R) writes must read
 # back as. Counts and identifiers are integer, every measured quantity double.
@@ -83,7 +57,7 @@ mr241_expect_types <- function(d) {
 }
 
 test_that("a fractional load1 appended to whole-number rows leaves the earlier rows identical", {
-  mr <- mr241_lib()
+  mr <- memory_bench_lib()
   f <- file.path(withr::local_tempdir(), "runs.csv")
 
   mr$mr_append_csv(mr241_run(1L, whole = TRUE), f)
@@ -104,7 +78,7 @@ test_that("a fractional load1 appended to whole-number rows leaves the earlier r
 })
 
 test_that("every runs.csv column reads with its own type, whatever its values", {
-  mr <- mr241_lib()
+  mr <- memory_bench_lib()
   f <- file.path(withr::local_tempdir(), "runs.csv")
 
   # whole numbers, all-NA counts and a git_head of digits only
@@ -128,7 +102,7 @@ test_that("every runs.csv column reads with its own type, whatever its values", 
 })
 
 test_that("an all-NA column of any declared type reads as NA of that type", {
-  mr <- mr241_lib()
+  mr <- memory_bench_lib()
   dir <- withr::local_tempdir()
   for (col in names(mr241_types)) {
     f <- file.path(dir, paste0(col, ".csv"))
@@ -142,7 +116,7 @@ test_that("an all-NA column of any declared type reads as NA of that type", {
 })
 
 test_that("timings.csv, memory.csv and warnings.csv read with fixed types too", {
-  mr <- mr241_lib()
+  mr <- memory_bench_lib()
   dir <- withr::local_tempdir()
 
   # timings.csv: a seconds value that happens to be whole, calls as a whole double
@@ -182,7 +156,7 @@ test_that("timings.csv, memory.csv and warnings.csv read with fixed types too", 
 })
 
 test_that("a column without a declared type is refused, on read and on append", {
-  mr <- mr241_lib()
+  mr <- memory_bench_lib()
   dir <- withr::local_tempdir()
 
   # append: nothing is written
@@ -199,7 +173,7 @@ test_that("a column without a declared type is refused, on read and on append", 
 })
 
 test_that("a value that does not fit its column's type is an error naming the column", {
-  mr <- mr241_lib()
+  mr <- memory_bench_lib()
   dir <- withr::local_tempdir()
   bad <- function(name, d) {
     f <- file.path(dir, name)
@@ -217,7 +191,7 @@ test_that("a value that does not fit its column's type is an error naming the co
 })
 
 test_that("an append with other declared columns than the file's is refused", {
-  mr <- mr241_lib()
+  mr <- memory_bench_lib()
   f <- file.path(withr::local_tempdir(), "runs.csv")
   mr$mr_append_csv(mr241_run(1L, whole = TRUE), f)
   lines <- readLines(f)
@@ -229,7 +203,7 @@ test_that("an append with other declared columns than the file's is refused", {
 })
 
 test_that("free text with quotes and commas reads back as written", {
-  mr <- mr241_lib()
+  mr <- memory_bench_lib()
   f <- file.path(withr::local_tempdir(), "warnings.csv")
   msgs <- c('a "b, c" d', 'say "x", then "y, z"', "plain")
   mr$mr_append_csv(data.frame(run = 1L, message = msgs[1], stringsAsFactors = FALSE), f)
@@ -240,7 +214,7 @@ test_that("free text with quotes and commas reads back as written", {
 })
 
 test_that("every column the driver writes has a declared type", {
-  driver <- file.path(mr241_root(), "bench", "memory-resource.R")
+  driver <- file.path(bench_source_root(), "bench", "memory-resource.R")
   expect_true(file.exists(driver), label = "bench/memory-resource.R exists")
   skip_if_not(file.exists(driver))
 
@@ -293,7 +267,7 @@ test_that("every column the driver writes has a declared type", {
                    label = "driver columns with no declared type in this test")
 
   # and the lib reads each of them with that type
-  mr <- mr241_lib()
+  mr <- memory_bench_lib()
   dir <- withr::local_tempdir()
   for (col in cols) {
     f <- file.path(dir, paste0(col, ".csv"))

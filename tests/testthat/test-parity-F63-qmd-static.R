@@ -1,13 +1,9 @@
-# F63: the rolling-window report as one Quarto document.
-#
-# bench/rolling-window.qmd holds the prose of the F54 report and the code
-# that produces every number, table and figure in it. These checks read the
-# document source (no render, no GPU): every number in the prose is an inline
-# R expression, the front matter declares a self-contained HTML output and
-# the run parameters, the timing chunks are cached with a cache key that
-# covers the helper code, cuplyr's sources, the package versions and the run
-# configuration. They also pin the cache-key helpers in bench/rolling-lib.R.
-# The render itself is test-parity-F63-qmd-render.R.
+# The source of the rolling-window report (bench/rolling-window.qmd; no render, no
+# GPU): every number in the prose is an inline R expression, the front matter
+# declares a self-contained HTML output and the run parameters, and the timing
+# chunks are cached with a key that covers the helper code, cuplyr's sources, the
+# package versions and the run configuration. The render itself is
+# test-parity-F63-qmd-render.R.
 
 test_that("the prose linter flags hand-typed numbers and exempts computed ones", {
   ok <- c(
@@ -43,12 +39,11 @@ test_that("bench/rolling-window.qmd exists and every number in its prose is comp
     label = paste0("prose lines with hand-typed numbers:\n",
                    paste0("  ", res$line, ": ", res$text, collapse = "\n"))
   )
-  # The F54 report had several hundred numbers in its prose; a document that
-  # passes the linter by dropping them has not ported the report.
+  # a document can't pass the linter by dropping its numbers
   expect_gte(f63_inline_r_count(lines), 150)
 })
 
-test_that("the document keeps the F54 report's sections", {
+test_that("the document has the report's sections", {
   lines <- f63_qmd_lines()
   p <- f63_parse_qmd(lines)
   heads <- trimws(sub("^#+\\s*", "", grep("^#{1,4}\\s", p$prose, value = TRUE)))
@@ -70,7 +65,7 @@ test_that("the document keeps the F54 report's sections", {
   }
 })
 
-test_that("front matter: self-contained HTML and the run parameters with the F54 defaults", {
+test_that("front matter: self-contained HTML and the run parameters with their defaults", {
   front <- f63_front(f63_qmd_lines())
   html <- front$format$html
   expect_true(is.list(html), label = "format: html is configured")
@@ -130,8 +125,8 @@ test_that("timing chunks are cached, keyed on code, versions and config, and loa
   expect_match(code, "params$lib", fixed = TRUE)
   expect_match(code, "rolling-lib.R", fixed = TRUE)
   expect_no_match(code, "install.packages", fixed = TRUE)
-  # amendment (Theo, 2026-10-22): cuplyr cells are probed for a CPU fallback
-  # before timing; the forced rerun is params$rebuild (B2: --cache-refresh re-ran nothing)
+  # cuplyr cells are probed for a CPU fallback before timing; the forced rerun is
+  # params$rebuild (quarto's --cache-refresh re-runs nothing)
   expect_match(code, "rw_native_probe(", fixed = TRUE)
   expect_match(code, "params$rebuild", fixed = TRUE)
   expect_match(code, "cache.rebuild", fixed = TRUE)
@@ -146,15 +141,6 @@ test_that("install-deps.R lists the render dependencies", {
   expect_match(txt, "\"knitr\"", fixed = TRUE)
   expect_match(txt, "\"rmarkdown\"", fixed = TRUE)
 })
-
-# ---- cache-key helpers in bench/rolling-lib.R --------------------------------------
-
-f63_lib_env <- function() {
-  path <- f63_require("bench/rolling-lib.R")
-  e <- new.env(parent = globalenv())
-  sys.source(path, envir = e)
-  e
-}
 
 test_that("rw_versions() reports installed versions and 'not installed'", {
   rw <- f63_lib_env()

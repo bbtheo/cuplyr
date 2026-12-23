@@ -1,7 +1,7 @@
-# F68a internals: schema inference from a known input schema, the per-compute
+# Schemas of lazy plans: inference from a known input schema, the per-compute
 # schema memo, the optimizer's pass skipping and set helpers, and the
-# current_schema() cache invariant. (The acceptance tests are
-# test-parity-F68a-*.R; these pin the pieces they rely on.)
+# current_schema() cache invariant. Their results are compared with dplyr in
+# test-parity-F68a-lazy-cache.R.
 
 f68_schema <- list(names = c("a", "b", "c", "d"), types = c("FLOAT64", "FLOAT64", "INT32", "STRING"))
 

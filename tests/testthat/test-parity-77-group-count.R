@@ -1,14 +1,12 @@
-# #77: the group count print(), format(), glimpse() and n_groups() show.
+# The group count print(), format(), glimpse() and n_groups() show is dplyr's
+# n_groups() of the same data, eager and lazy, for every `.drop` dplyr accepts:
+# TRUE, FALSE, and NA (dplyr's compute_groups() expands unused levels unless
+# `.drop` is TRUE, so NA expands like FALSE). NA and NaN keys count as dplyr
+# counts them.
 #
-# Contract (scratchpad/parity/features/77.md, ## Rounds, round 3):
-# - The count is dplyr's n_groups() of the same data, eager and lazy, for
-#   every `.drop` dplyr accepts: TRUE, FALSE, and NA (dplyr's compute_groups()
-#   expands unused levels unless `.drop` is TRUE, so NA expands like FALSE).
-# - NA and NaN keys count as dplyr counts them.
-# - The observed-key count is the hash count (`gpu_distinct_key_count()`), as
-#   glimpse()'s own count was before #77: the sorted groupby
-#   (`gpu_group_count()`) is about 14x slower on 1e6 string keys, a cost no
-#   perf case sees because nothing in the perf suite prints.
+# The observed-key count is the hash count (`gpu_distinct_key_count()`): the
+# sorted groupby (`gpu_group_count()`) is about 14x slower on 1e6 string keys, a
+# cost no perf case sees because nothing in the perf suite prints.
 
 p77c_groups_line <- function(x) {
   out <- utils::capture.output(print(x))

@@ -1,4 +1,4 @@
-# F63 round 3 (review N12, N13): render bench/rolling-window.qmd at smoke size
+# Render bench/rolling-window.qmd at smoke size
 # with probe outcomes injected into a copy of rolling-lib.R, so that the skip
 # paths other than the median's run end to end:
 #
@@ -16,45 +16,23 @@
 test_that("the report renders with non-median skips and a failed probe", {
   skip_if_no_gpu()
   skip_if(Sys.getenv("CUPLYR_BENCH_RENDER") != "1",
-          "set CUPLYR_BENCH_RENDER=1 to render the F63 report at smoke size")
-  qmd_src <- f63_require("bench/rolling-window.qmd")
-  lib_src <- f63_require("bench/rolling-lib.R")
-  skip_if(!nzchar(f63_quarto()), "quarto CLI not found")
-  lib <- f63_bench_lib()
-  withr::local_libpaths(lib, action = "prefix")
-  skip_if_not(requireNamespace("knitr", quietly = TRUE) &&
-                requireNamespace("rmarkdown", quietly = TRUE),
-              "knitr/rmarkdown not available")
-
-  tmp <- withr::local_tempdir("f63-skip-")
-  file.copy(c(qmd_src, lib_src), tmp)
-  qmd <- file.path(tmp, "rolling-window.qmd")
-  out_dir <- file.path(tmp, "out")
-  dir.create(out_dir)
-  params_file <- file.path(tmp, "smoke.yml")
-  writeLines(c(
-    sprintf("root: \"%s\"", f63_root()),
-    sprintf("lib: \"%s\"", lib),
-    sprintf("out_dir: \"%s\"", out_dir),
-    sprintf("cache_dir: \"%s\"", file.path(tmp, "knitr-cache")),
-    "n_rows: 5000", "widths: [11, 101, 1001]", "times: 2", "times_custom: 1",
-    "cell_budget: 1", "probe_limit: 5", "group_rows: 5000", "n_groups: 10",
-    "group_width: 101", "ext_rows: 20000", "ext_times: 2"
-  ), params_file)
+          "set CUPLYR_BENCH_RENDER=1 to render the report at smoke size")
+  copy <- f63_smoke_copy()
+  out_dir <- copy$out_dir
 
   # The injection: every probe call is identified by the closure it gets (its
   # body and the variables of the loop that built it); the rest go to the real
   # probe.
   cat('
-# ---- F63 skip-path test: injected probe outcomes ----
+# ---- skip-path test: injected probe outcomes ----
 .rw_probe_real <- rw_native_probe
 rw_native_probe <- function(call) {
   e <- environment(call)
   g <- function(nm) get0(nm, envir = e, inherits = FALSE)
   b <- paste(deparse(body(call)), collapse = " ")
   fb <- list(native = FALSE, fallback = TRUE,
-             reason = "cuplyr: mutate() fell back to CPU evaluation for: injected by the F63 skip test")
-  err <- list(native = FALSE, fallback = FALSE, reason = "injected by the F63 skip test: out_of_memory")
+             reason = "cuplyr: mutate() fell back to CPU evaluation for: injected by the skip test")
+  err <- list(native = FALSE, fallback = FALSE, reason = "injected by the skip test: out_of_memory")
   if (b == "cf(gt, width)") {
     lab <- g("v")$label; stat <- g("stat"); w <- g("width")
     if (stat == "sd" && lab == "cuplyr") return(fb)
@@ -67,12 +45,9 @@ rw_native_probe <- function(call) {
   if (b == "of(inp$g)" && identical(g("nm"), "window mutate(r = cumsum(x))")) return(fb)
   .rw_probe_real(call)
 }
-', file = file.path(tmp, "rolling-lib.R"), append = TRUE)
+', file = copy$lib, append = TRUE)
 
-  r <- f63_render(qmd, out_dir, params_file)
-  expect_equal(r$status, 0L, label = paste0("render exit status; log tail:\n",
-                                            paste(utils::tail(r$log, 40), collapse = "\n")))
-  if (r$status != 0L) return(invisible())
+  if (!f63_expect_rendered(f63_render(copy$qmd, out_dir, copy$params), "render")) return(invisible())
   html <- paste(readLines(file.path(out_dir, "rolling-window.html"), warn = FALSE), collapse = "\n")
   expect_no_match(html, "cell-output-error", fixed = TRUE)
   body <- gsub("(?s)<(script|style)[^>]*>.*?</\\1>", " ", html, perl = TRUE)

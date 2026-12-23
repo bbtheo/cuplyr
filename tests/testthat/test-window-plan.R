@@ -1,12 +1,4 @@
-# Tests for window-expression decomposition (R/window.R)
-#
-# Pure R: no skip_if_no_gpu(), no GPU calls anywhere in this file. Nothing
-# calls ir_extract_windows()/plan_window_stages() in production yet (W1 is
-# dormant, per scratchpad/phase5_window_design.md's sequencing table: no
-# verb is wired to window functions until W3/W5/W6/W7) -- these tests
-# exercise R/window.R's functions directly, self-sufficiently (this file
-# defines its own fixtures rather than relying on test-ir.R's, since
-# testthat doesn't share top-level test-*.R definitions across files).
+# Splitting window expressions into stages (R/window.R). Pure R, no GPU.
 
 schema_xyz <- list(names = c("x", "y", "z"), types = c("FLOAT64", "FLOAT64", "FLOAT64"))
 
@@ -19,10 +11,6 @@ new_window_state <- function(existing_names = schema_xyz$names) {
   state
 }
 
-# -----------------------------------------------------------------------------
-# unique_temp_name()
-# -----------------------------------------------------------------------------
-
 test_that("unique_temp_name() returns the bare base when free", {
   expect_equal(unique_temp_name("..win", c("x", "y")), "..win")
 })
@@ -31,10 +19,6 @@ test_that("unique_temp_name() appends an incrementing suffix on collision", {
   expect_equal(unique_temp_name("..win", c("..win")), "..win1")
   expect_equal(unique_temp_name("..win", c("..win", "..win1")), "..win2")
 })
-
-# -----------------------------------------------------------------------------
-# ir_extract_windows(): single spec, CSE, non-col args, two-pass nesting
-# -----------------------------------------------------------------------------
 
 test_that("ir_extract_windows() extracts one innermost window call: x - mean(x)", {
   ir <- ir_parse_quo(rlang::quo(x - mean(x)), schema_xyz)
@@ -48,7 +32,6 @@ test_that("ir_extract_windows() extracts one innermost window call: x - mean(x)"
   expect_equal(spec$value_col, "x")
   expect_equal(spec$output_col, "..win1..")
 
-  # post-expr is `x - ..win1..` (window-free)
   expect_equal(post$kind, "call")
   expect_equal(post$op, "-")
   expect_equal(post$args[[1]]$kind, "col")
@@ -114,7 +97,7 @@ test_that("ir_extract_windows() leaves a not-yet-innermost window call for a lat
   state <- new_window_state()
   post <- ir_extract_windows(ir, schema_xyz, state)
 
-  # Pass 1: only cumsum(x) is innermost; lag() itself is deferred.
+  # pass 1: only cumsum(x) is innermost
   expect_equal(length(state$specs), 1)
   expect_equal(state$specs[[1]]$fn, "cumsum")
   expect_equal(state$specs[[1]]$value_col, "x")
@@ -123,9 +106,9 @@ test_that("ir_extract_windows() leaves a not-yet-innermost window call for a lat
   expect_equal(post$op, "lag")
   expect_equal(post$args[[1]]$kind, "col")
   expect_equal(post$args[[1]]$name, state$specs[[1]]$output_col)
-  expect_true(ir_has_window(post))  # lag itself still unresolved
+  expect_true(ir_has_window(post))
 
-  # Pass 2: lag() is now innermost (its arg is a bare temp column).
+  # pass 2: lag()'s argument is a temp column now
   schema_after_pass1 <- list(
     names = c(schema_xyz$names, state$specs[[1]]$output_col),
     types = c(schema_xyz$types, state$specs[[1]]$output_type)
@@ -150,10 +133,6 @@ test_that("ir_extract_windows() passes a window-free tree through unchanged", {
   expect_identical(post, ir)
 })
 
-# -----------------------------------------------------------------------------
-# plan_window_stages()
-# -----------------------------------------------------------------------------
-
 test_that("plan_window_stages() on a window-free expr produces zero stages, untouched post", {
   exprs <- list(a = ir_parse_quo(rlang::quo(x + y), schema_xyz))
   plan <- plan_window_stages(exprs, schema_xyz, character())
@@ -163,7 +142,7 @@ test_that("plan_window_stages() on a window-free expr produces zero stages, unto
   expect_equal(plan$group_cols, character())
 })
 
-test_that("plan_window_stages() output shape matches section 1.2 exactly", {
+test_that("plan_window_stages() returns stages, post, schema and group_cols", {
   exprs <- list(a = ir_parse_quo(rlang::quo(x - mean(x)), schema_xyz))
   plan <- plan_window_stages(exprs, schema_xyz, "z")
 
@@ -180,14 +159,13 @@ test_that("plan_window_stages() output shape matches section 1.2 exactly", {
   expect_named(
     spec,
     c("output_col", "fn", "value_col", "order_cols", "order_desc",
-      "output_type", "n", "default", "na_rm", "input_type")  # (input_type: F80)
+      "output_type", "n", "default", "na_rm", "input_type")
   )
   expect_equal(spec$fn, "mean")
 
   expect_named(plan$post, "a")
   expect_false(ir_has_window(plan$post$a))
 
-  # schema grows to include the spec's temp output column
   expect_true(spec$output_col %in% plan$schema$names)
 })
 
@@ -199,7 +177,6 @@ test_that("plan_window_stages() on lag(cumsum(x)) produces two passes/stages", {
   expect_equal(plan$stages[[1]]$specs[[1]]$fn, "cumsum")
   expect_equal(plan$stages[[2]]$specs[[1]]$fn, "lag")
 
-  # the lag spec's value_col is exactly the cumsum spec's output_col
   expect_equal(plan$stages[[2]]$specs[[1]]$value_col, plan$stages[[1]]$specs[[1]]$output_col)
 
   expect_equal(plan$post$a$kind, "col")
@@ -213,8 +190,6 @@ test_that("plan_window_stages() batches independent window-bearing dots into one
   )
   plan <- plan_window_stages(exprs, schema_xyz, character())
 
-  # Neither dot's window-call args reference the other's output name, so
-  # both are decomposed in the SAME pass -> one stage with two specs.
   expect_equal(length(plan$stages), 1)
   expect_equal(length(plan$stages[[1]]$specs), 2)
 })
@@ -226,9 +201,7 @@ test_that("plan_window_stages() opens a new stage group when a dot references an
   )
   plan <- plan_window_stages(exprs, schema_xyz, character())
 
-  # dot b's `lag(a)` references dot a's own output name "a" -- not a real
-  # schema column at plan start -- so it must be a SEPARATE stage group,
-  # after "a" has been materialized into the running schema.
+  # "a" is not a column before the first stage has run
   expect_equal(length(plan$stages), 2)
   expect_equal(plan$stages[[1]]$specs[[1]]$fn, "cumsum")
   expect_equal(plan$stages[[2]]$specs[[1]]$fn, "lag")
@@ -253,13 +226,8 @@ test_that("plan_window_stages() requires a fully named exprs list", {
   )
 })
 
-# -----------------------------------------------------------------------------
-# window_arg_cols() -- the multi-dot chunking rule's own building block
-# -----------------------------------------------------------------------------
-
 test_that("window_arg_cols() collects columns referenced inside window-call args only", {
-  # `a + lag(b)`: "a" is an ordinary (non-window) reference, "b" is inside
-  # a window call's argument -- only "b" should be reported.
+  # `a + lag(b)`: only "b" is inside a window call
   ir <- ir_call("+", list(
     ir_col("a"),
     ir_call("lag", list(ir_col("b")), meta = list(n = 1L, default = NULL))

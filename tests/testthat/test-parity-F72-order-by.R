@@ -1,4 +1,5 @@
-# F72: order_by() / with_order() must never drop their order silently.
+# order_by(), with_order() and `order_by =` arguments must never drop their
+# order silently.
 #
 # dplyr 1.2.1 (R/order-by.R): `order_by(o, f(a1, ...))` is
 # `with_order(o, f, a1, ...)`, which evaluates `a1` and `...` in ROW order,
@@ -10,8 +11,7 @@
 #   - an elementwise `f` with another row-sized argument gives dplyr's odd
 #     `f(a1, b[inverse perm])` value (`cumsum(x) + lag(x)`);
 #   - windows inside `a1` itself run in row order (`lag(cumsum(x))`).
-# Every test compares against real dplyr, eager and lazy. `f72_native()` also
-# pins the shapes the GPU path must compute itself (no CPU fallback).
+# `f72_native()` pins the shapes the GPU path must compute itself.
 
 f72_df <- function() {
   tibble::tibble(
@@ -40,16 +40,8 @@ f72_big <- function() {
   )
 }
 
-f72_same <- function(df, pipeline, arrange_by = NULL) {
-  expect_same_as_dplyr(df, pipeline, arrange_by = arrange_by)
-  expect_same_as_dplyr_lazy(df, pipeline, arrange_by = arrange_by)
-}
-
-# Same as f72_same(), and neither run may fall back to the CPU.
-f72_native <- function(df, pipeline, arrange_by = NULL) {
-  withr::local_options(cuplyr.fallback = "error")
-  f72_same(df, pipeline, arrange_by = arrange_by)
-}
+f72_same <- expect_same_both_modes
+f72_native <- expect_native_both_modes
 
 # dplyr raises an error for this pipeline; the GPU table must raise an error
 # of the same class (eager and lazy), not return a value.
@@ -57,17 +49,10 @@ f72_same_error <- function(df, pipeline) {
   cpu <- tryCatch(pipeline(tibble::as_tibble(df)), error = identity)
   expect_s3_class(cpu, "error")
   for (lazy in c(FALSE, TRUE)) {
-    gpu <- tryCatch({
-      t <- tbl_gpu(df, lazy = lazy)
-      collect(pipeline(t))
-    }, error = identity)
+    gpu <- tryCatch(collect(pipeline(tbl_gpu(df, lazy = lazy))), error = identity)
     expect_s3_class(gpu, class(cpu)[[1]])
   }
 }
-
-# ---------------------------------------------------------------------------
-# Desugared window functions: every window the desugar builds runs in `o` order
-# ---------------------------------------------------------------------------
 
 test_that("order_by(o, cummean(x)) runs cummean in o order (native)", {
   skip_if_no_gpu()
@@ -134,10 +119,6 @@ test_that("desugared windows match dplyr on a larger table with many ties and NA
   })
 })
 
-# ---------------------------------------------------------------------------
-# The windows cuplyr maps natively, each directly wrapped (guards)
-# ---------------------------------------------------------------------------
-
 test_that("directly wrapped scan and shift windows stay native and ordered", {
   skip_if_no_gpu()
   df <- f72_df()
@@ -202,10 +183,6 @@ test_that("roll_*() under order_by match dplyr", {
   })
 })
 
-# ---------------------------------------------------------------------------
-# Compound calls: dplyr's with_order() permutes the first argument only
-# ---------------------------------------------------------------------------
-
 test_that("order_by(o, cumsum(x) + lag(x)) gives dplyr's value", {
   skip_if_no_gpu()
   df <- f72_df()
@@ -258,10 +235,6 @@ test_that("nested order_by() and with_order() with extra arguments match dplyr",
   f72_same(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::cumall, b)))
 })
 
-# ---------------------------------------------------------------------------
-# filter() and summarise() arguments
-# ---------------------------------------------------------------------------
-
 test_that("order_by() inside filter() keeps its order", {
   skip_if_no_gpu()
   df <- f72_df()
@@ -291,10 +264,6 @@ test_that("order_by() inside summarise() arguments keeps its order", {
   }, arrange_by = "g")
 })
 
-# ---------------------------------------------------------------------------
-# Shapes dplyr rejects: the GPU table raises the same error
-# ---------------------------------------------------------------------------
-
 test_that("order_by() shapes dplyr rejects raise dplyr's error", {
   skip_if_no_gpu()
   df <- f72_df()
@@ -316,10 +285,6 @@ test_that("order_by() shapes dplyr rejects raise dplyr's error", {
   f72_same_error(df, function(d) dplyr::mutate(d, r = dplyr::order_by(-dt, cumsum(x))))
   f72_same_error(df, function(d) dplyr::filter(d, dplyr::order_by(o, dplyr::row_number()) > 2))
 })
-
-# ---------------------------------------------------------------------------
-# Order keys: types, collation, expressions
-# ---------------------------------------------------------------------------
 
 test_that("order keys of other types match dplyr", {
   skip_if_no_gpu()
@@ -362,10 +327,6 @@ test_that("string order keys follow dplyr under C and non-C collations", {
   f72_same(df, function(d) dplyr::filter(d, dplyr::lag(x, order_by = dplyr::desc(s)) > 3))
 })
 
-# ---------------------------------------------------------------------------
-# Other order_by= arguments (guards)
-# ---------------------------------------------------------------------------
-
 test_that("lag/lead/first/last/nth order_by= arguments keep their order", {
   skip_if_no_gpu()
   df <- f72_df()
@@ -390,10 +351,6 @@ test_that("lag/lead/first/last/nth order_by= arguments keep their order", {
   f72_same(df, function(d) dplyr::arrange(d, o) |> dplyr::mutate(r = cumsum(x), .by = g))
 })
 
-# ---------------------------------------------------------------------------
-# Edge inputs
-# ---------------------------------------------------------------------------
-
 test_that("order_by() on 0-row and all-NA-order inputs matches dplyr", {
   skip_if_no_gpu()
   df <- f72_df()
@@ -417,4 +374,279 @@ test_that("a lazy order_by() plan survives compute()", {
     dplyr::compute() |>
     collect()
   expect_equal(tibble::as_tibble(got), tibble::as_tibble(expected))
+})
+
+test_that("order_by() with scalar extra arguments given as expressions stays native", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(o = c(3L, 1L, NA, 2L, 1L), x = c(1, 2, 3, 4, 5))
+  k <- 2L
+  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lead(x, default = -1))))
+  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, k))))
+})
+
+test_that("an extra argument is evaluated once on the native path", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  df <- tibble::tibble(o = c(3L, 1L, NA, 2L, 1L), x = c(1, 2, 3, 4, 5))
+  calls <- 0L
+  bump <- function() {
+    calls <<- calls + 1L
+    1L
+  }
+  dplyr::mutate(tbl_gpu(df), r = dplyr::order_by(o, dplyr::lag(x, bump())))
+  expect_identical(calls, 1L)
+})
+
+test_that("order_by() with a row-sized extra argument runs on the CPU, not unordered", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(o = c(3L, 1L, NA, 2L, 1L), x = c(1, 2, 3, 4, 5))
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) / sum(x))))
+})
+
+test_that("a NULL extra argument raises dplyr's error", {
+  skip_if_no_gpu()
+  df <- f72_df()
+  f72_same_error(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lag, x, NULL)))
+  f72_same_error(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lag, x, n = NULL)))
+  f72_same_error(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, n = NULL))))
+  f72_same_error(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + NULL)))
+})
+
+test_that("a NULL lag() default under order_by() gives dplyr's value", {
+  skip_if_no_gpu()
+  df <- f72_df()
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, default = NULL))))
+})
+
+test_that("order_by(o, rank(desc(x))) stays native", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  df <- f72_df()
+  f72_same(df, function(d) {
+    dplyr::mutate(d,
+      r1 = dplyr::order_by(o, dplyr::min_rank(dplyr::desc(x))),
+      r2 = dplyr::order_by(o, dplyr::dense_rank(dplyr::desc(y))),
+      r3 = dplyr::order_by(o, dplyr::percent_rank(dplyr::desc(y))),
+      r4 = dplyr::order_by(o, dplyr::cume_dist(dplyr::desc(x)))
+    )
+  })
+  f72_same(df, function(d) {
+    dplyr::mutate(d, r = dplyr::with_order(o, dplyr::min_rank, dplyr::desc(x)), .by = g)
+  })
+  # and the value is the one without order_by()
+  plain <- dplyr::mutate(df, r = dplyr::min_rank(dplyr::desc(y)))
+  gpu <- collect(dplyr::mutate(tbl_gpu(df), r = dplyr::order_by(o, dplyr::min_rank(dplyr::desc(y)))))
+  expect_equal(gpu$r, plain$r)
+})
+
+test_that("select()/filter() after an order_by() window mutate keep the order column alive", {
+  skip_if_no_gpu()
+  df <- f72_df()
+  f72_same(df, function(d) {
+    d |>
+      dplyr::mutate(r = dplyr::order_by(o, cumsum(x))) |>
+      dplyr::select(g, r) |>
+      dplyr::filter(r > 10)
+  })
+  f72_same(df, function(d) {
+    d |>
+      dplyr::select(o, x) |>
+      dplyr::mutate(r = dplyr::order_by(o, dplyr::lag(x))) |>
+      dplyr::select(r)
+  })
+})
+
+test_that("an order key created earlier in the same mutate() call is used", {
+  skip_if_no_gpu()
+  df <- f72_df()
+  f72_same(df, function(d) dplyr::mutate(d, k = o * 2L, r = dplyr::order_by(k, cumsum(x))))
+  f72_same(df, function(d) dplyr::mutate(d, o = -o, r = dplyr::order_by(o, cumsum(x)), .by = g))
+})
+
+test_that("wide roll_*() windows run in the order_by() order", {
+  skip_if_no_gpu()
+  set.seed(7201)
+  n <- 1500L
+  df <- tibble::tibble(
+    g = sample(c("p", "q"), n, replace = TRUE),
+    o = sample(c(1:50, NA), n, replace = TRUE),
+    x = round(stats::rnorm(n) * 10, 1)
+  )
+  for (path in c("auto", "scans", "cudf")) {
+    withr::local_options(cuplyr.roll_path = path)
+    f72_same(df, function(d) {
+      dplyr::mutate(d,
+        r1 = dplyr::order_by(o, roll_sum(x, 100)),
+        r2 = dplyr::order_by(o, roll_mean(x, 300)),
+        r3 = dplyr::order_by(dplyr::desc(o), roll_max(x, 150)),
+        r4 = dplyr::order_by(o, roll_sd(x, 64)),
+        .by = g
+      )
+    })
+  }
+})
+
+# Run `pipeline` on a tibble and on a GPU table (eager or lazy) with a fresh
+# counter each time; return both call counts and both results.
+f72_count <- function(df, pipeline, lazy = FALSE) {
+  calls <- 0L
+  bump <- function() {
+    calls <<- calls + 1L
+    calls
+  }
+  cpu <- pipeline(df, bump)
+  cpu_calls <- calls
+  calls <- 0L
+  t <- tbl_gpu(df, lazy = lazy)
+  gpu <- tibble::as_tibble(collect(pipeline(t, bump)))
+  list(cpu = tibble::as_tibble(cpu), cpu_calls = cpu_calls, gpu = gpu, gpu_calls = calls)
+}
+
+test_that("a column-free call inside the first argument runs once, natively (mutate, eager and lazy)", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  df <- tibble::tibble(o = c(3L, 1L, 2L, 1L), x = c(1, 2, 3, 4))
+  pipeline <- function(d, bump) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x + bump())))
+  for (lazy in c(FALSE, TRUE)) {
+    res <- f72_count(df, pipeline, lazy = lazy)
+    expect_identical(res$cpu_calls, 1L)
+    expect_identical(res$gpu_calls, 1L)
+    expect_equal(res$cpu$r, c(14, 3, 12, 8))
+    expect_equal(res$gpu, res$cpu)
+  }
+})
+
+test_that("a column-free call inside the first argument runs once (filter, with_order)", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  df <- tibble::tibble(o = c(3L, 1L, 2L, 1L), x = c(1, 2, 3, 4))
+  res <- f72_count(df, function(d, bump) dplyr::filter(d, dplyr::order_by(o, cumsum(x + bump())) > 8))
+  expect_identical(res$gpu_calls, 1L)
+  expect_identical(nrow(res$cpu), 2L)
+  expect_equal(res$gpu, res$cpu)
+  res <- f72_count(df, function(d, bump) dplyr::mutate(d, r = dplyr::with_order(o, cumsum, x + bump())))
+  expect_identical(res$gpu_calls, 1L)
+  expect_equal(res$gpu, res$cpu)
+  # a window inside the first argument, and a non-window head
+  res <- f72_count(df, function(d, bump) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(cumsum(x) * bump()))))
+  expect_identical(res$gpu_calls, 1L)
+  expect_equal(res$gpu, res$cpu)
+  res <- f72_count(df, function(d, bump) dplyr::mutate(d, r = dplyr::order_by(o, abs(x - bump()))))
+  expect_identical(res$gpu_calls, 1L)
+  expect_equal(res$gpu, res$cpu)
+})
+
+test_that("a random first argument draws once: the value is dplyr's under the same seed", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  df <- tibble::tibble(o = c(3L, 1L, 2L, 1L), x = c(1, 2, 3, 4))
+  withr::local_seed(1)
+  cpu <- dplyr::mutate(df, r = dplyr::order_by(o, cumsum(x + stats::runif(1))))
+  withr::local_seed(1)
+  gpu <- collect(dplyr::mutate(tbl_gpu(df), r = dplyr::order_by(o, cumsum(x + stats::runif(1)))))
+  expect_equal(gpu$r, cpu$r)
+  expect_equal(cpu$r, c(11.062035, 2.265509, 9.796526, 6.531017), tolerance = 1e-6)
+})
+
+test_that("first argument and extras are each evaluated once, the argument first", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  df <- tibble::tibble(o = c(3L, 1L, 2L, 1L), x = c(1, 2, 3, 4))
+  seen <- character()
+  note <- function(tag, value) {
+    seen <<- c(seen, tag)
+    value
+  }
+  pipeline <- function(d) {
+    dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x * note("a1", 2), note("n", 1L), default = note("def", 0))))
+  }
+  cpu <- pipeline(df)
+  cpu_seen <- seen
+  seen <- character()
+  gpu <- collect(pipeline(tbl_gpu(df)))
+  expect_identical(seen, cpu_seen)
+  expect_equal(tibble::as_tibble(gpu), cpu)
+})
+
+test_that("an extra that reads a column is found before any extra is evaluated", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(o = c(3L, 1L, 2L, 1L), x = c(1, 2, 3, 4), y = c(5, 6, 7, 8))
+  calls <- 0L
+  bump <- function() {
+    calls <<- calls + 1L
+    1
+  }
+  pipeline <- function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::if_else(cumsum(x) > 3, bump(), y)))
+  cpu <- pipeline(df)
+  expect_identical(calls, 1L)
+  calls <- 0L
+  gpu <- collect(pipeline(tbl_gpu(df)))
+  expect_identical(calls, 1L)  # the CPU run only
+  expect_equal(tibble::as_tibble(gpu), cpu)
+})
+
+test_that("a first argument of a classed type that is not a column stays native with dplyr's value", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  df <- tibble::tibble(
+    o = c(3L, 1L, NA, 2L, 1L),
+    t = as.POSIXct(c("2020-01-01 10:00", "2020-01-02 10:00", NA, "2020-01-04 10:00", "2020-01-05 10:00"),
+                   tz = "America/New_York"),
+    u = as.POSIXct(c("2021-01-01 10:00", "2021-01-02 10:00", "2021-01-03 10:00", NA, "2021-01-05 10:00"),
+                   tz = "Asia/Tokyo"),
+    d = as.Date(c("2020-01-01", NA, "2020-01-03", "2020-01-04", NA)),
+    d2 = as.Date("2021-05-05") + 0:4
+  )
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(t, u)))))
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(u, t)))))
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lead(dplyr::coalesce(d, d2)))))
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(dplyr::desc(o), dplyr::lag(.data$t))))
+  gpu <- collect(dplyr::mutate(tbl_gpu(df), r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(u, t)))))
+  expect_identical(attr(gpu$r, "tzone"), "Asia/Tokyo")
+})
+
+test_that("a factor first argument gives dplyr's value", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(
+    o = c(3L, 1L, NA, 2L, 1L),
+    f = factor(c("a", "b", NA, "a", "c")),
+    f2 = factor(c("b", "b", "a", "a", "c"))
+  )
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(.data$f))))
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(dplyr::coalesce(f, f2)))))
+})
+
+test_that("Date and POSIXct extras keep their class and zone, natively", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  df <- tibble::tibble(
+    o = c(3L, 1L, NA, 2L, 1L),
+    d = as.Date(c("2020-01-01", NA, "2020-01-03", "2020-01-04", "2020-01-05")),
+    t = as.POSIXct(c("2020-01-01 10:00", "2020-01-02 10:00", NA, "2020-01-04 10:00", "2020-01-05 10:00"),
+                   tz = "America/New_York")
+  )
+  dflt_d <- as.Date("1999-12-31")
+  dflt_t <- as.POSIXct("1999-12-31 23:00", tz = "Asia/Tokyo")
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(d, default = dflt_d))))
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lead(t, default = dflt_t))))
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lead, t, 1L, dflt_t)))
+  gpu <- collect(dplyr::mutate(tbl_gpu(df), r = dplyr::order_by(o, dplyr::lead(t, default = dflt_t))))
+  expect_identical(attr(gpu$r, "tzone"), "America/New_York")
+})
+
+test_that("an extra named like both a column and an environment variable reads the column", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(o = c(3L, 1L, NA, 2L, 1L), x = c(1, 2, 3, 4, 5), k = c(10L, 20L, 30L, 40L, 50L))
+  k <- 1L
+  f72_same(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) + k)))
+  f72_same_error(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, k))))
+})
+
+test_that("`.env$k` extras stay native and read the environment", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(o = c(3L, 1L, NA, 2L, 1L), x = c(1, 2, 3, 4, 5), k = c(10L, 20L, 30L, 40L, 50L))
+  k <- 2L
+  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, cumsum(x) * .env$k)))
+  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::order_by(o, dplyr::lag(x, .env$k))))
+  f72_native(df, function(d) dplyr::mutate(d, r = dplyr::with_order(o, dplyr::lag, x, .env[["k"]])))
 })

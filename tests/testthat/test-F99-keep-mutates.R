@@ -1,4 +1,4 @@
-# F99 round 3: under a barrier's narrower requirement the optimizer removes
+# Under a barrier's narrower requirement the optimizer removes
 # columns only. A mutate expression nothing reads stays (optimize_segment(
 # keep_mutates = TRUE)), and the settled-chain shortcut must give the plan the
 # full passes give.

@@ -1,14 +1,13 @@
-# F28 acceptance tests: group_nest() / nest_by() / nest_join() on tbl_gpu.
+# group_nest() / nest_by() / nest_join() on tbl_gpu.
 #
-# Contract (tier A, dplyr 1.2.1):
+# Contract (dplyr 1.2.1):
 # - group_nest() and nest_by() forward `...` (including `.drop`) to
 #   group_by() exactly as dplyr does, so `.drop = TRUE` drops empty factor
 #   levels (conformance: test-group-nest.R "group_nest() respects .drop").
-# - nest_join() accepts a host `y` with `copy = TRUE`; since F53 a host `y`
-#   with `copy = FALSE` raises the same auto_copy() error as the other GPU
-#   joins (the F05 copy rule, deferred from F28 and F49).
+# - nest_join() accepts a host `y` with `copy = TRUE`; a host `y` with
+#   `copy = FALSE` raises the same auto_copy() error as the other GPU joins.
 # - Everything else (name default, keep, na_matches, unmatched, the `...`
-#   check, by = NULL / character() / join_by()) keeps matching dplyr.
+#   check, by = NULL / character() / join_by()) matches dplyr.
 #
 # All three verbs return host objects (tibble / rowwise_df / x's class with a
 # list-column), never a tbl_gpu.
@@ -51,11 +50,7 @@ f28_y <- function() {
   )
 }
 
-# Run both the eager and the lazy oracle comparison.
-f28_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
+f28_both <- expect_same_both_modes
 
 # A pipeline that nest_joins its input with `y`: a tbl_gpu copy of `y` on the
 # GPU side (eager or lazy per `lazy_y`), the plain tibble on the oracle side.

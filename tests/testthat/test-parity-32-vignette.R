@@ -1,30 +1,10 @@
-# #32: the memory vignette reports the async-vs-pool measurement and gives a
-# recommendation that matches it and the package default.
-#
-# The measurement (bench/memory-resource.R, 2026-11-29, RAPIDS 26.10) found:
-# at real sizes (1e6-2.5e7 rows: pipelines, joins, group-by, arrange, parquet
-# read and write) async is a consistent 0.5-3% slower than pool; on 1,000-row
-# eager verbs async costs 3-8% more per call (select() ties); pool reserves well above its peak
-# and never gives memory back, while async (measured after a gpu_gc() had trimmed
-# its initial reservation) reserves close to its peak and gpu_gc() returns all
-# of it. With RAPIDS 26.10 a single parquet write and read moved no verb by
-# more than about 1%, with LIBCUDF_USE_DEBUG_STREAM_POOL set or not; after
-# cuplyr's parquet test files every verb but select() was 2-5% slower under both
-# resources and both settings, and with the switch off async lost a further
-# 0.5-1.5% (the pool 0-1%), so the switch stays. Async stays the default, and
-# the vignette may no longer say it is as fast as the pool without the
-# small-table caveat.
-
-mr32v_root <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, "DESCRIPTION"))) {
-    testthat::skip("not in a source checkout")
-  }
-  normalizePath(root, mustWork = TRUE)
-}
+# The memory vignette reports the async-vs-pool measurement
+# (bench/memory-resource.R) and gives a recommendation that matches it and the
+# package default: async costs a few percent more per call on small tables and
+# about nothing at real sizes, and gives memory back where the pool never does.
 
 mr32v_read <- function(name) {
-  path <- file.path(mr32v_root(), "vignettes", name)
+  path <- file.path(bench_source_root(), "vignettes", name)
   expect_true(file.exists(path), label = paste(name, "exists"))
   paste(readLines(path, warn = FALSE), collapse = "\n")
 }
@@ -88,7 +68,7 @@ test_that("the default memory resource is still async", {
 })
 
 test_that("NEWS points to the new measurement", {
-  news <- paste(readLines(file.path(mr32v_root(), "NEWS.md"), warn = FALSE), collapse = "\n")
+  news <- paste(readLines(file.path(bench_source_root(), "NEWS.md"), warn = FALSE), collapse = "\n")
   dev <- sub("(?s)\n# cuplyr [0-9]+\\.[0-9]+\\.[0-9]+\\s*\n.*$", "", news, perl = TRUE)
   expect_match(dev, "development version", fixed = TRUE)
   expect_match(dev, "(#32)", fixed = TRUE)

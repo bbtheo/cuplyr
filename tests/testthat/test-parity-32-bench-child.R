@@ -1,4 +1,4 @@
-# #32: the memory-resource benchmark's child processes and driver
+# The memory-resource benchmark's child processes and driver
 # (bench/memory-resource-lib.R, bench/memory-resource.R), run at tiny sizes.
 #
 # What matters most: every child really runs under the resource it is named
@@ -8,39 +8,9 @@
 #
 # bench/ is .Rbuildignore'd, so these skip outside a source checkout.
 
-mr32c_root <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, "DESCRIPTION"))) {
-    testthat::skip("not in a source checkout; bench/ is not shipped")
-  }
-  normalizePath(root, mustWork = TRUE)
-}
-
-mr32c_lib <- function() {
-  root <- mr32c_root()
-  path <- file.path(root, "bench", "memory-resource-lib.R")
-  testthat::expect_true(file.exists(path), label = "bench/memory-resource-lib.R exists")
-  if (!file.exists(path)) testthat::skip("bench/memory-resource-lib.R missing (failure recorded)")
-  e <- new.env(parent = globalenv())
-  sys.source(path, envir = e)
-  e
-}
-
-# The children allocate from the device, not from this process's resource,
-# which caches what earlier tests freed: hand it back first
-# (gpu_free_for_child(), helper-memory.R, returns the device's free bytes then).
 # A child needs its CUDA context and the resource's initial reservation (up to
-# 1 GiB). The message starts like skip_if_insufficient_gpu_memory()'s, so a skip
-# next to the suite's parallel shards counts as an error rather than vanishing.
-mr32c_skip_unless_child_fits <- function(bytes = 2e9) {
-  skip_if_no_gpu()
-  skip_if_not_installed("callr")
-  free <- gpu_free_for_child()
-  if (is.na(free) || free < bytes) {
-    skip(sprintf("Insufficient GPU memory: need %.1f GB free on the device for a child, have %.1f GB",
-                 bytes / 1e9, free / 1e9))
-  }
-}
+# 1 GiB).
+mr32c_child_bytes <- 2e9
 
 mr32c_tiny <- function(mr) {
   mr$mr_sizes(verb_rows = 100, io_rows = 1e4, pipeline_rows = 1e4,
@@ -72,20 +42,20 @@ mr32c_check_timings <- function(t, task, workloads, phases) {
 }
 
 test_that("a verbs child under pool runs the pool, with the debug stream pool, fresh and after IO", {
-  mr32c_skip_unless_child_fits()
-  mr <- mr32c_lib()
+  skip_unless_bench_child_fits(mr32c_child_bytes)
+  mr <- memory_bench_lib()
   res <- mr$mr_run_child("verbs", "pool", streams = "debug",
-                         sizes = mr32c_tiny(mr), root = mr32c_root())
+                         sizes = mr32c_tiny(mr), root = bench_source_root())
   expect_identical(res$resource, "pool")
   expect_true(isTRUE(res$debug_stream))
   mr32c_check_timings(res$timings, "verbs", mr32c_verbs, c("fresh", "after_io"))
 })
 
 test_that("a verbs child under async with forked streams runs async, without the debug stream pool", {
-  mr32c_skip_unless_child_fits()
-  mr <- mr32c_lib()
+  skip_unless_bench_child_fits(mr32c_child_bytes)
+  mr <- memory_bench_lib()
   res <- mr$mr_run_child("verbs", "async", streams = "forked",
-                         sizes = mr32c_tiny(mr), root = mr32c_root())
+                         sizes = mr32c_tiny(mr), root = bench_source_root())
   expect_identical(res$resource, "async")
   expect_false(isTRUE(res$debug_stream))
   expect_false(is.na(res$debug_stream))
@@ -93,24 +63,24 @@ test_that("a verbs child under async with forked streams runs async, without the
 })
 
 test_that("a child ignores the parent's memory-resource switches", {
-  mr32c_skip_unless_child_fits()
-  mr <- mr32c_lib()
+  skip_unless_bench_child_fits(mr32c_child_bytes)
+  mr <- memory_bench_lib()
   withr::local_envvar(CUPLYR_MEMORY_RESOURCE = "pool", CUPLYR_MEMORY_POOL = "0",
                       CUPLYR_RELEASE_THRESHOLD = "0")
-  res <- mr$mr_run_child("verbs", "async", sizes = mr32c_tiny(mr), root = mr32c_root())
+  res <- mr$mr_run_child("verbs", "async", sizes = mr32c_tiny(mr), root = bench_source_root())
   expect_identical(res$resource, "async")
-  res_cuda <- mr$mr_run_child("verbs", "cuda", sizes = mr32c_tiny(mr), root = mr32c_root())
+  res_cuda <- mr$mr_run_child("verbs", "cuda", sizes = mr32c_tiny(mr), root = bench_source_root())
   expect_identical(res_cuda$resource, "cuda")
   expect_error(mr$mr_run_child("verbs", "async", streams = "both",
-                               sizes = mr32c_tiny(mr), root = mr32c_root()))
+                               sizes = mr32c_tiny(mr), root = bench_source_root()))
   expect_error(mr$mr_run_child("nothing", "async",
-                               sizes = mr32c_tiny(mr), root = mr32c_root()))
+                               sizes = mr32c_tiny(mr), root = bench_source_root()))
 })
 
 test_that("a workloads child times every real workload", {
-  mr32c_skip_unless_child_fits()
-  mr <- mr32c_lib()
-  res <- mr$mr_run_child("workloads", "async", sizes = mr32c_tiny(mr), root = mr32c_root())
+  skip_unless_bench_child_fits(mr32c_child_bytes)
+  mr <- memory_bench_lib()
+  res <- mr$mr_run_child("workloads", "async", sizes = mr32c_tiny(mr), root = bench_source_root())
   expect_identical(res$resource, "async")
   expect_true(isTRUE(res$debug_stream))
   phases <- unique(res$timings$phase)
@@ -119,10 +89,10 @@ test_that("a workloads child times every real workload", {
 })
 
 test_that("a memory child reports peak, reservation and what gpu_gc() gives back", {
-  mr32c_skip_unless_child_fits()
-  mr <- mr32c_lib()
+  skip_unless_bench_child_fits(mr32c_child_bytes)
+  mr <- memory_bench_lib()
   sizes <- mr32c_tiny(mr)
-  root <- mr32c_root()
+  root <- bench_source_root()
   for (cfg in c("async", "pool")) {
     res <- mr$mr_run_child("memory", cfg, sizes = sizes, root = root)
     expect_identical(res$resource, cfg)
@@ -164,9 +134,9 @@ test_that("a memory child reports peak, reservation and what gpu_gc() gives back
 })
 
 test_that("the driver runs the configs in alternating order and writes runs, timings and summaries", {
-  mr32c_skip_unless_child_fits()
-  mr <- mr32c_lib()
-  root <- mr32c_root()
+  skip_unless_bench_child_fits(mr32c_child_bytes)
+  mr <- memory_bench_lib()
+  root <- bench_source_root()
   out <- withr::local_tempdir()
   driver <- file.path(root, "bench", "memory-resource.R")
   expect_true(file.exists(driver), label = "bench/memory-resource.R exists")
@@ -188,7 +158,7 @@ test_that("the driver runs the configs in alternating order and writes runs, tim
   }
   run_driver("verbs")
 
-  # mr_read_csv() reads every byte column as double (#219): read.csv() alone
+  # mr_read_csv() reads every byte column as double: read.csv() alone
   # types a column from its values, so one appended row above 2^31 - 1 bytes
   # would change the type of the rows read before it
   runs <- mr$mr_read_csv(file.path(out, "runs.csv"))
@@ -250,8 +220,8 @@ test_that("the driver runs the configs in alternating order and writes runs, tim
 })
 
 test_that("the driver refuses to start a child when the device has too little free memory", {
-  mr32c_skip_unless_child_fits()
-  root <- mr32c_root()
+  skip_unless_bench_child_fits(mr32c_child_bytes)
+  root <- bench_source_root()
   out <- withr::local_tempdir()
   driver <- file.path(root, "bench", "memory-resource.R")
   expect_true(file.exists(driver), label = "bench/memory-resource.R exists")

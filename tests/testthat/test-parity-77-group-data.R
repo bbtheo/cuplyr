@@ -1,4 +1,4 @@
-# #77: the group count (n_groups(), the print header, glimpse()) and the group
+# The group count (n_groups(), the print header, glimpse()) and the group
 # data of a table whose `.drop` is not TRUE are dplyr's for the same tibble,
 # and counting them downloads group keys, never row indices.
 
