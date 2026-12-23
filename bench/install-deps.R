@@ -1,11 +1,11 @@
-# Install the third-party packages of the rolling-window benchmark (F54) into
+# Install the third-party packages of the rolling-window benchmark into
 # a separate library. Base install.packages() only; never touches the default
 # library and never installs cuplyr. knitr and rmarkdown are there because the
-# benchmark is a Quarto document (bench/rolling-window.qmd, F63) and Quarto's
+# benchmark is a Quarto document (bench/rolling-window.qmd) and Quarto's
 # knitr engine needs them; packages already visible on the library path are
 # skipped, so a machine that has them installs nothing extra.
 #
-# polars and DuckDB (F73) are benchmark entries too. duckdb comes from CRAN as a
+# polars and DuckDB are benchmark entries too. duckdb comes from CRAN as a
 # C++ source build (several minutes; it compiles at R's Makeconf flags, not
 # DuckDB's own release flags). polars (r-polars) is not on CRAN: it comes from
 # R-multiverse, the repository its install vignette recommends, with
@@ -13,7 +13,8 @@
 # library instead of building it with cargo (LIBR_POLARS_BUILD=true forces the
 # cargo build). callr runs the polars cells in their own processes and DBI is
 # DuckDB's interface. arrow and nanoparquet are the two parquet readers of the
-# parquet-to-summary benchmark (F121, bench/parquet-pipeline.R). The summary table gives the elapsed `secs` of each install.
+# parquet-to-summary benchmark (bench/parquet-pipeline.R). The summary table
+# gives the elapsed `secs` of each install.
 #
 #   tools/r 'LIB <- "/path/to/rlib"; source("bench/install-deps.R")'
 #
