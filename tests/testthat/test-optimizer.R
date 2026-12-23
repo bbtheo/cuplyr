@@ -378,8 +378,11 @@ test_that("optimize_ast does not reorder across barriers", {
   optimized <- optimize_ast(filter2)
 
   # Verify barrier keeps the slice between the two filters (allow selects)
-  ast_str <- ast_to_string(optimized)
-  expect_true(grepl("slice\\[", ast_str))
-  expect_equal(length(gregexpr("filter\\[", ast_str, fixed = FALSE)[[1]]), 2)
-  expect_true(grepl("filter\\[.*slice\\[.*filter\\[", ast_str))
+  types <- character()
+  node <- optimized
+  while (!is.null(node)) {
+    types <- c(types, node$type)
+    node <- node$input
+  }
+  expect_identical(types[types != "select"], c("filter", "slice", "filter", "source"))
 })

@@ -140,8 +140,6 @@ test_that("make_predicate creates valid structure", {
   expect_equal(pred$ir, ir)
   expect_equal(pred$cols, "col")
   expect_equal(pred$estimated_cost, ir_cost(ir))
-  expect_true(pred$is_deterministic)
-  expect_true(pred$na_sensitive)
 })
 
 test_that("make_predicate handles column comparison", {
@@ -232,23 +230,6 @@ test_that("infer_mutate_output_type: integer scalar keeps INT32, double scalar p
 
 # Helper Function Tests
 
-test_that("find_calls extracts function names", {
-  expr <- quote(sqrt(x + log(y)))
-  calls <- find_calls(expr)
-
-  expect_true("sqrt" %in% calls)
-  expect_true("log" %in% calls)
-  expect_true("+" %in% calls)
-})
-
-test_that("is_opaque_expression detects unknown functions", {
-  expect_false(is_opaque_expression("x + y"))
-  expect_false(is_opaque_expression("sqrt(x)"))
-  expect_false(is_opaque_expression("log(x) + abs(y)"))
-  expect_true(is_opaque_expression("custom_fn(x)"))
-  expect_true(is_opaque_expression("my_func(x, y)"))
-})
-
 test_that("is_barrier identifies barrier nodes", {
   source <- ast_source(list(names = "x", types = "FLOAT64"))
   filter_node <- ast_filter(source, list())
@@ -261,38 +242,6 @@ test_that("is_barrier identifies barrier nodes", {
   expect_true(is_barrier(arrange_node))
   expect_true(is_barrier(summarise_node))
   expect_true(is_barrier(barrier_node))
-})
-
-test_that("ast_depth computes correct depth", {
-  source <- ast_source(list(names = "x", types = "FLOAT64"))
-  filter1 <- ast_filter(source, list())
-  filter2 <- ast_filter(filter1, list())
-  mutate_node <- ast_mutate(filter2, list())
-
-  expect_equal(ast_depth(source), 1L)
-  expect_equal(ast_depth(filter1), 2L)
-  expect_equal(ast_depth(filter2), 3L)
-  expect_equal(ast_depth(mutate_node), 4L)
-})
-
-test_that("ast_count counts nodes correctly", {
-  source <- ast_source(list(names = "x", types = "FLOAT64"))
-  filter_node <- ast_filter(source, list())
-  mutate_node <- ast_mutate(filter_node, list())
-
-  expect_equal(ast_count(source), 1L)
-  expect_equal(ast_count(filter_node), 2L)
-  expect_equal(ast_count(mutate_node), 3L)
-})
-
-test_that("ast_to_string produces readable output", {
-  schema <- list(names = c("x", "y"), types = c("FLOAT64", "INT32"))
-  source <- ast_source(schema)
-  filter_node <- ast_filter(source, list(make_predicate(ir_call(">", list(ir_col("x"), ir_lit(0, "FLOAT64"))), schema)))
-
-  str <- ast_to_string(filter_node)
-  expect_true(grepl("filter", str))
-  expect_true(grepl("source", str))
 })
 
 # Print method test
