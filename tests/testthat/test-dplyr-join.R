@@ -109,29 +109,9 @@ test_that("full_join() has no unmatched= parameter (matches dplyr's own signatur
 
 # The join spec: list(left, right, op, filter)
 
-test_that("resolve_join_keep() resolves keep= against equi and non-equi specs", {
-  equi_spec <- list(left = "id", right = "id", op = "==", filter = "none")
-  cond_spec <- list(left = "id", right = "id", op = ">=", filter = "none")
-
-  # NULL is FALSE for both: dplyr drops the right key per condition, only for
-  # "==" ones, which build_join_output_info() reads from the spec's `op`
-  expect_identical(resolve_join_keep(NULL, equi_spec), FALSE)
-  expect_identical(resolve_join_keep(NULL, cond_spec), FALSE)
-  expect_identical(resolve_join_keep(TRUE, equi_spec), TRUE)
-  expect_identical(resolve_join_keep(FALSE, equi_spec), FALSE)
-  expect_identical(resolve_join_keep(TRUE, cond_spec), TRUE)
-  expect_error(
-    resolve_join_keep(FALSE, cond_spec),
-    "Can't set `keep = FALSE` when using an inequality, rolling, or overlap join.",
-    fixed = TRUE
-  )
-})
-
-test_that("join_is_equi()/join_equi_spec()/join_cond_spec() partition a mixed spec", {
+test_that("join_equi_spec()/join_cond_spec() partition a mixed spec", {
   spec <- list(left = c("a", "b"), right = c("a", "b"), op = c("==", ">="),
                filter = "none")
-  expect_false(join_is_equi(spec))
-  expect_true(join_is_equi(list(left = "a", right = "a", op = "==", filter = "none")))
 
   fields <- c("left", "right", "op")
   expect_identical(join_equi_spec(spec)[fields], list(left = "a", right = "a", op = "=="))

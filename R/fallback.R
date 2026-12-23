@@ -437,7 +437,7 @@ nest_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE, keep = NULL,
   # A host `y` needs `copy = TRUE`, as in every GPU join. Only the check is wanted:
   # the pieces keep y's own class, so a host `y` is not uploaded.
   if (!is_tbl_gpu(y) && !isTRUE(copy)) {
-    join_coerce_y(x, y, copy)
+    dplyr::auto_copy(x, y, copy = copy)
   }
   # dplyr nests pieces of y's own class: a grouped or rowwise y is collected with
   # its grouping
