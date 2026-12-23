@@ -6521,6 +6521,21 @@ ir_constant_string <- function(raw_expr, env, schema) {
   value
 }
 
+# The `fixed` argument of grepl()/sub()/gsub(): FALSE when absent, or NULL unless it is one
+# non-NA logical constant. (Not ir_na_flag_value(): that gives up on a column reference
+# before the evaluation can record why the call goes to the CPU.)
+ir_constant_fixed <- function(raw_expr, env, schema) {
+  if (is.null(raw_expr)) {
+    return(FALSE)
+  }
+  evaluated <- ir_eval_constant(raw_expr, env, schema)
+  value <- evaluated$value
+  if (!evaluated$ok || !is.logical(value) || length(value) != 1L || is.na(value)) {
+    return(NULL)
+  }
+  value
+}
+
 # The parse hook of toupper()/tolower(): any other type is the CPU's.
 ir_parse_string_op <- function(op) {
   force(op)
@@ -6743,7 +6758,7 @@ ir_parse_grepl <- function(expr, env, schema) {
     return(NULL)
   }
 
-  fixed <- if (is.null(present_args$fixed)) FALSE else ir_na_flag_value(present_args$fixed, env, schema)
+  fixed <- ir_constant_fixed(present_args$fixed, env, schema)
   if (is.null(fixed)) {
     return(NULL)
   }
@@ -6799,7 +6814,7 @@ ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
     return(NULL)
   }
 
-  fixed <- if (is.null(present_args$fixed)) FALSE else ir_na_flag_value(present_args$fixed, env, schema)
+  fixed <- ir_constant_fixed(present_args$fixed, env, schema)
   if (is.null(fixed)) {
     return(NULL)
   }
