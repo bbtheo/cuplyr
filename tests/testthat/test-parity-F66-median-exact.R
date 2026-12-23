@@ -1,12 +1,10 @@
-# F66 acceptance tests: roll_median() is exact by default.
-#
-# Default engine: roll_median_sorted(), identical() to stats::median() per
-# right-aligned window (R averages the two middle values of an even window in
-# long double; data.table::frollmedian() averages in double and can be one
-# rounding step off). Opt-in: options(cuplyr.roll_median = "frollmedian") (or
-# CUPLYR_ROLL_MEDIAN) uses data.table::frollmedian() when data.table >= 1.18.4
-# is available, else falls back to the exact engine with a one-time message of
-# class "cuplyr_message_roll_median_exact".
+# F66: roll_median() is exact by default: identical() to stats::median() per
+# right-aligned window. R averages the two middle values of an even window in
+# long double, data.table::frollmedian() in double, at times one rounding step
+# off. options(cuplyr.roll_median = "frollmedian"), or CUPLYR_ROLL_MEDIAN, opts in
+# to data.table's engine when data.table >= 1.18.4 is there.
+
+use_dplyr("group_by", "mutate")
 
 f66_ref <- function(x, n, na.rm = FALSE) {
   n <- as.integer(n)
@@ -27,18 +25,17 @@ f66_ref <- function(x, n, na.rm = FALSE) {
   out
 }
 
-# Values whose pairwise midpoints round differently in double (data.table)
-# and in R's long-double mean(): data.table is off on 21/13/5 rows at
-# w = 2/4/6 on this vector (verified on data.table 1.18.4).
+# Values whose pairwise midpoints round differently in double (data.table) and in
+# long double (R's mean()): data.table is off on 21/13/5 rows at w = 2/4/6.
 f66_trap <- function(n = 400) {
   set.seed(66)
   sample(c(1, 2^-53 + 2^-70, 3, -2^-52 - 2^-71, 1e-300, 0.1), n, TRUE) *
     sample(c(1, 2, 0.5), n, TRUE)
 }
 
-# Default engine: no option, no env var.
-f66_local_default <- function(env = parent.frame()) {
-  withr::local_options(cuplyr.roll_median = NULL, .local_envir = env)
+# The engine the option asks for (NULL: the default), whatever the session sets.
+f66_local_engine <- function(option = NULL, env = parent.frame()) {
+  withr::local_options(cuplyr.roll_median = option, .local_envir = env)
   withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA, .local_envir = env)
 }
 
@@ -48,13 +45,21 @@ f66_local_reset_note <- function(env = parent.frame()) {
   withr::defer(roll_median_state$noted <- old, envir = env)
 }
 
-# -----------------------------------------------------------------------------
-# Default: exact
-# -----------------------------------------------------------------------------
+# --- Default: exact ---
+
+# roll_median() is f66_ref() for each window and na.rm.
+f66_expect_exact <- function(x, windows, info = "") {
+  for (w in windows) {
+    for (na_rm in c(FALSE, TRUE)) {
+      expect_identical(roll_median(x, w, na.rm = na_rm), f66_ref(x, w, na_rm),
+                       info = sprintf("w=%d na.rm=%s %s", w, na_rm, info))
+    }
+  }
+}
 
 test_that("F66: default roll_median() is R's median on the ulp-trap pair", {
   skip_if_no_binding()
-  f66_local_default()
+  f66_local_engine()
   x <- c(1, 2^-53 + 2^-70)
   expect_identical(roll_median(x, 2), c(NA, 0.5))
   expect_identical(roll_median(x, 2), f66_ref(x, 2))
@@ -62,20 +67,14 @@ test_that("F66: default roll_median() is R's median on the ulp-trap pair", {
 
 test_that("F66: default roll_median() never takes the data.table path", {
   skip_if_no_binding()
-  f66_local_default()
+  f66_local_engine()
   local_mocked_bindings(roll_median_dt = function(...) stop("data.table path used"))
-  x <- f66_trap()
-  for (w in c(1L, 2L, 3L, 4L, 6L, 10L)) {
-    for (na_rm in c(FALSE, TRUE)) {
-      expect_identical(roll_median(x, w, na.rm = na_rm), f66_ref(x, w, na_rm),
-                       info = sprintf("w=%d na.rm=%s", w, na_rm))
-    }
-  }
+  f66_expect_exact(f66_trap(), c(1L, 2L, 3L, 4L, 6L, 10L))
 })
 
 test_that("F66: default roll_median() is identical to the reference where data.table is not", {
   skip_if_no_binding()
-  f66_local_default()
+  f66_local_engine()
   skip_if_not_installed("data.table", "1.18.4")
   x <- f66_trap()
   for (w in c(2L, 4L, 6L)) {
@@ -88,7 +87,7 @@ test_that("F66: default roll_median() is identical to the reference where data.t
 
 test_that("F66: default roll_median() handles NA/NaN/Inf/int/lgl/empty exactly", {
   skip_if_no_binding()
-  f66_local_default()
+  f66_local_engine()
   set.seed(6601)
   cases <- list(
     c(NA, NA, NA, 1, NaN, NaN, 2, 3),
@@ -99,15 +98,8 @@ test_that("F66: default roll_median() handles NA/NaN/Inf/int/lgl/empty exactly",
     sample(c(f66_trap(60), NA, NaN, Inf), 80, TRUE)
   )
   for (y in cases) {
-    for (w in c(1L, 2L, 3L, 4L, 5L)) {
-      for (na_rm in c(FALSE, TRUE)) {
-        got <- roll_median(y, w, na.rm = na_rm)
-        expect_type(got, "double")
-        expect_identical(got, f66_ref(y, w, na_rm),
-                         info = sprintf("w=%d na.rm=%s x=%s", w, na_rm,
-                                        paste(utils::head(y, 8), collapse = ",")))
-      }
-    }
+    expect_type(roll_median(y, 2), "double")
+    f66_expect_exact(y, 1:5, info = paste(utils::head(y, 8), collapse = ","))
   }
   expect_identical(roll_median(numeric(0), 3), numeric(0))
   expect_identical(roll_median(integer(0), 1, na.rm = TRUE), numeric(0))
@@ -117,7 +109,7 @@ test_that("F66: default roll_median() handles NA/NaN/Inf/int/lgl/empty exactly",
 
 test_that("F66: default roll_median() in tbl_gpu pipelines (grouped/ungrouped, eager/lazy) is exact", {
   skip_if_no_gpu()
-  f66_local_default()
+  f66_local_engine()
   withr::local_options(cuplyr.fallback = "silent")
   n <- 600
   set.seed(6602)
@@ -129,10 +121,8 @@ test_that("F66: default roll_median() in tbl_gpu pipelines (grouped/ungrouped, e
     for (na_rm in c(FALSE, TRUE)) {
       for (w in c(2L, 4L)) {
         info <- sprintf("lazy=%s na.rm=%s w=%d", lazy, na_rm, w)
-        got <- tbl_gpu(df, lazy = lazy) |>
-          dplyr::group_by(g) |>
-          dplyr::mutate(m = roll_median(x, w, na.rm = na_rm)) |>
-          collect()
+        gt <- tbl_gpu(df, lazy = lazy)
+        got <- collect(mutate(group_by(gt, g), m = roll_median(x, w, na.rm = na_rm)))
         ref <- rep(NA_real_, n)
         for (idx in split(seq_len(n), factor(df$g, exclude = NULL))) {
           ref[idx] <- f66_ref(df$x[idx], w, na_rm)
@@ -140,19 +130,14 @@ test_that("F66: default roll_median() in tbl_gpu pipelines (grouped/ungrouped, e
         expect_identical(got$m, ref, info = paste("grouped", info))
         expect_identical(dplyr::group_vars(got), "g", info = info)
 
-        got_u <- tbl_gpu(df, lazy = lazy) |>
-          dplyr::mutate(m = roll_median(x, w, na.rm = na_rm)) |>
-          collect()
+        got_u <- collect(mutate(gt, m = roll_median(x, w, na.rm = na_rm)))
         expect_identical(got_u$m, f66_ref(df$x, w, na_rm), info = paste("ungrouped", info))
       }
     }
   }
   # zero rows
-  empty <- df[0, ]
   for (lazy in c(FALSE, TRUE)) {
-    got <- tbl_gpu(empty, lazy = lazy) |>
-      dplyr::mutate(m = roll_median(x, 3)) |>
-      collect()
+    got <- collect(mutate(tbl_gpu(df[0, ], lazy = lazy), m = roll_median(x, 3)))
     expect_identical(nrow(got), 0L)
     expect_type(got$m, "double")
   }
@@ -161,17 +146,15 @@ test_that("F66: default roll_median() in tbl_gpu pipelines (grouped/ungrouped, e
 test_that("F66: data.table::frollmedian() written in mutate() keeps data.table's own result", {
   skip_if_no_gpu()
   skip_if_not_installed("data.table", "1.18.4")
-  f66_local_default()
+  f66_local_engine()
   withr::local_options(cuplyr.fallback = "silent")
   df <- data.frame(g = rep(1:2, each = 200), x = f66_trap(400))
-  oracle <- tibble::as_tibble(df) |>
-    dplyr::group_by(g) |>
-    dplyr::mutate(b = data.table::frollmedian(x, 2), m = roll_median(x, 2))
+  both <- function(d) {
+    mutate(group_by(d, g), b = data.table::frollmedian(x, 2), m = roll_median(x, 2))
+  }
+  oracle <- both(tibble::as_tibble(df))
   for (lazy in c(FALSE, TRUE)) {
-    got <- tbl_gpu(df, lazy = lazy) |>
-      dplyr::group_by(g) |>
-      dplyr::mutate(b = data.table::frollmedian(x, 2), m = roll_median(x, 2)) |>
-      collect()
+    got <- collect(both(tbl_gpu(df, lazy = lazy)))
     expect_identical(got$b, oracle$b, info = sprintf("lazy=%s", lazy))
     expect_identical(got$m, oracle$m, info = sprintf("lazy=%s", lazy))
   }
@@ -179,15 +162,12 @@ test_that("F66: data.table::frollmedian() written in mutate() keeps data.table's
   expect_false(identical(oracle$b, oracle$m))
 })
 
-# -----------------------------------------------------------------------------
-# Opt-in: data.table::frollmedian()
-# -----------------------------------------------------------------------------
+# --- Opt-in: data.table::frollmedian() ---
 
 test_that("F66: cuplyr.roll_median = 'frollmedian' gives data.table's result", {
   skip_if_no_binding()
   skip_if_not_installed("data.table", "1.18.4")
-  withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
-  withr::local_options(cuplyr.roll_median = "frollmedian")
+  f66_local_engine("frollmedian")
   x <- c(1, 2^-53 + 2^-70)
   expect_identical(roll_median(x, 2), data.table::frollmedian(x, 2))
   expect_false(identical(roll_median(x, 2), f66_ref(x, 2)))
@@ -227,17 +207,15 @@ test_that("F66: CUPLYR_ROLL_MEDIAN selects the engine when the option is unset; 
 test_that("F66: the opt-in reaches tbl_gpu pipelines (grouped, eager and lazy)", {
   skip_if_no_gpu()
   skip_if_not_installed("data.table", "1.18.4")
-  withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
-  withr::local_options(cuplyr.roll_median = "frollmedian", cuplyr.fallback = "silent")
+  f66_local_engine("frollmedian")
+  withr::local_options(cuplyr.fallback = "silent")
   df <- data.frame(g = rep(c(2L, 1L), each = 200), x = f66_trap(400))
   df$x[c(7, 210, 211)] <- NA
+  ref <- c(data.table::frollmedian(df$x[1:200], 4, na.rm = TRUE),
+           data.table::frollmedian(df$x[201:400], 4, na.rm = TRUE))
   for (lazy in c(FALSE, TRUE)) {
-    got <- tbl_gpu(df, lazy = lazy) |>
-      dplyr::group_by(g) |>
-      dplyr::mutate(m = roll_median(x, 4, na.rm = TRUE)) |>
-      collect()
-    ref <- c(data.table::frollmedian(df$x[1:200], 4, na.rm = TRUE),
-             data.table::frollmedian(df$x[201:400], 4, na.rm = TRUE))
+    gt <- group_by(tbl_gpu(df, lazy = lazy), g)
+    got <- collect(mutate(gt, m = roll_median(x, 4, na.rm = TRUE)))
     expect_identical(got$m, ref, info = sprintf("lazy=%s", lazy))
   }
 })
@@ -245,8 +223,7 @@ test_that("F66: the opt-in reaches tbl_gpu pipelines (grouped, eager and lazy)",
 test_that("F66: opt-in without a usable data.table falls back to exact with a one-time message", {
   skip_if_no_binding()
   f66_local_reset_note()
-  withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
-  withr::local_options(cuplyr.roll_median = "frollmedian")
+  f66_local_engine("frollmedian")
   local_mocked_bindings(
     roll_has_frollmedian = function() FALSE,
     roll_median_dt = function(...) stop("data.table path used")
@@ -265,7 +242,7 @@ test_that("F66: opt-in without a usable data.table falls back to exact with a on
 test_that("F66: the default engine never shows the fallback message", {
   skip_if_no_binding()
   f66_local_reset_note()
-  f66_local_default()
+  f66_local_engine()
   local_mocked_bindings(roll_has_frollmedian = function() FALSE)
   expect_no_message(roll_median(c(1, 2, 3), 2))
   withr::local_options(cuplyr.roll_median = "exact")
@@ -274,7 +251,7 @@ test_that("F66: the default engine never shows the fallback message", {
 
 test_that("F66: an invalid cuplyr.roll_median value warns, naming the option, and the exact engine runs", {
   skip_if_no_binding()
-  withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
+  f66_local_engine()
   # An invalid value warns once per session; NA, 1 and TRUE may have been used
   # by another file, so forget what was warned about before each one.
   forget <- function() rm(list = ls(cuplyr_opt_state, all.names = TRUE), envir = cuplyr_opt_state)
@@ -293,13 +270,11 @@ test_that("F66: an invalid cuplyr.roll_median value warns, naming the option, an
   expect_identical(res, c(NA, 1.5, 2.5))
 })
 
-# -----------------------------------------------------------------------------
-# Cost of the exact default
-# -----------------------------------------------------------------------------
+# --- Cost of the exact default ---
 
 test_that("F66: the exact default stays fast at 1e6 rows for w = 11/101/1001", {
   skip_if_no_binding()
-  f66_local_default()
+  f66_local_engine()
   set.seed(6603)
   x <- rnorm(1e6)
   x[sample.int(1e6, 1e4)] <- NA
@@ -315,15 +290,11 @@ test_that("F66: the exact default stays fast at 1e6 rows for w = 11/101/1001", {
   }
 })
 
-# -----------------------------------------------------------------------------
-# Added after round-1 review B1: na.rm is coerced the way the reference
-# (roll_apply_generic(), `if (na.rm)`) and roll_mean() coerce it, on both
-# engines; a non-flag na.rm is an error, never a silent na.rm = FALSE.
-# -----------------------------------------------------------------------------
+# --- na.rm: coerced as `if (na.rm)` does, on both engines; not a flag is an error ---
 
 test_that("F66: roll_median() coerces na.rm like the reference and roll_mean()", {
   skip_if_no_binding()
-  f66_local_default()
+  f66_local_engine()
   x <- c(1, NA, 3, 4)
   for (v in list(1, "TRUE", 0, "FALSE", TRUE, FALSE)) {
     expect_identical(roll_median(x, 2, na.rm = v), f66_ref(x, 2, na.rm = if (v) TRUE else FALSE),
@@ -341,31 +312,25 @@ test_that("F66: roll_median() coerces na.rm like the reference and roll_mean()",
 
 test_that("F66: na.rm = 1 inside tbl_gpu mutate() agrees with roll_mean() (eager and lazy)", {
   skip_if_no_gpu()
-  f66_local_default()
+  f66_local_engine()
   withr::local_options(cuplyr.fallback = "silent")
   df <- data.frame(x = c(1, NA, 3, 4))
   for (lazy in c(FALSE, TRUE)) {
-    got <- tbl_gpu(df, lazy = lazy) |>
-      dplyr::mutate(a = roll_mean(x, 2, na.rm = 1), m = roll_median(x, 2, na.rm = 1)) |>
-      collect()
+    gt <- tbl_gpu(df, lazy = lazy)
+    got <- collect(mutate(gt, a = roll_mean(x, 2, na.rm = 1), m = roll_median(x, 2, na.rm = 1)))
     expect_identical(got$m, c(NA, 1, 3, 3.5), info = sprintf("lazy=%s", lazy))
     expect_identical(got$a, c(NA, 1, 3, 3.5), info = sprintf("lazy=%s", lazy))
   }
 })
 
-# -----------------------------------------------------------------------------
-# Added after round-2 review B1: on the opt-in, a window whose two middle
-# values overflow is recomputed exactly even when the window also holds +-Inf
-# (data.table returns +-Inf there; stats::median() is finite). Also pins the
-# na.rm = TRUE recompute on a window holding an NA, and that a non-flag na.rm
-# on short input returns all-NA like the reference.
-# -----------------------------------------------------------------------------
+# --- Overflowing midpoints on the opt-in ---
+# data.table returns +-Inf where the two middle values overflow; the window is
+# recomputed exactly, also when it holds +-Inf or an NA.
 
 test_that("F66: opt-in overflow recompute holds next to Inf and with NA in the window", {
   skip_if_no_binding()
   skip_if_not_installed("data.table", "1.18.4")
-  withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
-  withr::local_options(cuplyr.roll_median = "frollmedian")
+  f66_local_engine("frollmedian")
   expect_identical(roll_median(c(1, 1.5e308, 1.7e308, Inf), 4), c(NA, NA, NA, 1.6e308))
   expect_identical(roll_median(c(-1.5e308, -1.7e308, -Inf, 0), 4), c(NA, NA, NA, -1.6e308))
   expect_identical(roll_median(c(1, 1.5e308, NA, 1.7e308, Inf), 5, na.rm = TRUE),
@@ -375,28 +340,23 @@ test_that("F66: opt-in overflow recompute holds next to Inf and with NA in the w
   expect_identical(roll_median(c(Inf, Inf, 1, 2), 2), c(NA, Inf, Inf, 1.5))
   expect_identical(roll_median(c(Inf, -Inf, 1), 2), c(NA, NaN, -Inf))
   y <- c(1, 1.5e308, 1.7e308, Inf, -1.7e308, -1.5e308, -Inf, NA, 2, 1.6e308, 1.65e308)
-  for (w in 2:6) {
-    for (na_rm in c(FALSE, TRUE)) {
-      expect_identical(roll_median(y, w, na.rm = na_rm), f66_ref(y, w, na_rm),
-                       info = sprintf("w=%d na.rm=%s", w, na_rm))
-    }
-  }
+  f66_expect_exact(y, 2:6)
 })
 
 test_that("F66: opt-in overflow next to Inf inside tbl_gpu mutate() (eager and lazy)", {
   skip_if_no_gpu()
   skip_if_not_installed("data.table", "1.18.4")
-  withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
-  withr::local_options(cuplyr.roll_median = "frollmedian", cuplyr.fallback = "silent")
+  f66_local_engine("frollmedian")
+  withr::local_options(cuplyr.fallback = "silent")
   df <- data.frame(x = c(1, 1.5e308, 1.7e308, Inf))
   for (lazy in c(FALSE, TRUE)) {
-    got <- tbl_gpu(df, lazy = lazy) |> dplyr::mutate(m = roll_median(x, 4)) |> collect()
+    got <- tbl_gpu(df, lazy = lazy) |> mutate(m = roll_median(x, 4)) |> collect()
     expect_identical(got$m, c(NA, NA, NA, 1.6e308), info = sprintf("lazy=%s", lazy))
   }
 })
 
 test_that("F66: a non-flag na.rm on short input returns all-NA like the reference", {
-  f66_local_default()
+  f66_local_engine()
   expect_identical(roll_median(c(1, 2), 5, na.rm = NA), c(NA_real_, NA_real_))
   expect_identical(roll_mean(c(1, 2), 5, na.rm = NA), c(NA_real_, NA_real_))
 })

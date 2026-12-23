@@ -1,22 +1,14 @@
 # read_csv_gpu() beyond the readr comparison of test-parity-226-read-csv.R: the
 # conditions it raises, what it reads and when, previews, and the scan record.
 
-csv_file <- function(txt, env = parent.frame()) {
-  f <- withr::local_tempfile(fileext = ".csv", .local_envir = env)
-  writeBin(charToRaw(enc2utf8(txt)), f)
-  f
-}
-
 test_that("a value that is not of its column's type warns with its class and counts", {
   skip_if_no_gpu()
   f <- csv_file("a,b,c\n1,x,2020-01-01\nabc,y,not a date\n3,z,2020-01-03\n4,w,\n")
-  expect_warning(
+  w <- expect_warning(
     got <- collect(read_csv_gpu(f, col_types = c(a = "double", c = "Date"), lazy = FALSE)),
     class = "cuplyr_warning_csv_parse"
   )
   expect_identical(got$a, c(1, NA, 3, 4))
-  w <- tryCatch(read_csv_gpu(f, col_types = c(a = "double", c = "Date"), lazy = FALSE),
-                warning = function(w) w)
   expect_identical(w$columns, c("a", "c"))
   # (the empty last field of `c` is a missing value, not a failure)
   expect_match(conditionMessage(w), "`a` (1)", fixed = TRUE)
@@ -29,10 +21,11 @@ test_that("a value that is not of its column's type warns with its class and cou
 test_that("an integer past R's range warns and says so", {
   skip_if_no_gpu()
   f <- csv_file("a\n1\n2147483648\n-2147483648\n")
-  w <- tryCatch(read_csv_gpu(f, col_types = c(a = "integer"), lazy = FALSE), warning = function(w) w)
-  expect_s3_class(w, "cuplyr_warning_csv_parse")
+  w <- expect_warning(
+    got <- collect(read_csv_gpu(f, col_types = c(a = "integer"), lazy = FALSE)),
+    class = "cuplyr_warning_csv_parse"
+  )
   expect_match(conditionMessage(w), "integer", fixed = TRUE)
-  got <- suppressWarnings(collect(read_csv_gpu(f, col_types = c(a = "integer"), lazy = FALSE)))
   expect_identical(got$a, c(1L, NA, NA))
 })
 
@@ -186,16 +179,16 @@ test_that("a lazy table joined with itself reads the file once per use", {
 test_that("read_csv_gpu() checks its arguments", {
   skip_if_no_gpu()
   f <- csv_file("a,b\n1,x\n")
-  expect_error(read_csv_gpu(f, columns = character()), class = "cuplyr_error_csv")
-  expect_error(read_csv_gpu(f, columns = c("a", "a")), class = "cuplyr_error_csv")
-  expect_error(read_csv_gpu(f, col_names = NA), class = "cuplyr_error_csv")
-  expect_error(read_csv_gpu(f, na = NA_character_), class = "cuplyr_error_csv")
-  expect_error(read_csv_gpu(f, quote = "ab"), class = "cuplyr_error_csv")
-  expect_error(read_csv_gpu(f, guess_max = -1), class = "cuplyr_error_csv")
-  expect_error(read_csv_gpu(f, skip = 1.5), class = "cuplyr_error_csv")
-  expect_error(read_csv_gpu(f, col_types = list(a = 1)), class = "cuplyr_error_csv")
-  expect_error(read_csv_gpu(f, col_types = c(a = "integer", a = "double")), class = "cuplyr_error_csv")
-  expect_error(read_csv_gpu(f, delim = ""), class = "cuplyr_error_csv")
+  bad <- list(
+    list(columns = character()), list(columns = c("a", "a")), list(col_names = NA),
+    list(na = NA_character_), list(quote = "ab"), list(guess_max = -1), list(skip = 1.5),
+    list(col_types = list(a = 1)), list(col_types = c(a = "integer", a = "double")),
+    list(delim = "")
+  )
+  for (args in bad) {
+    expect_error(do.call(read_csv_gpu, c(list(f), args)), class = "cuplyr_error_csv",
+                 info = deparse(args))
+  }
   # the message names the argument
   expect_error(read_csv_gpu(f, skip = -1), "`skip`", class = "cuplyr_error_csv")
 })

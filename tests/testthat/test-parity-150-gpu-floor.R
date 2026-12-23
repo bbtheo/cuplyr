@@ -1,24 +1,18 @@
-# #150: the minimum GPU is stated the same way everywhere.
+# #150: the minimum GPU is stated the same way everywhere. Every supported route
+# installs a RAPIDS built for CUDA 13, whose libcudf ships machine code for sm_75
+# and newer only: the floor is compute capability 7.5 (Turing), not Volta. Volta
+# is mentioned, if at all, only to say it isn't supported or needs a source build
+# against a CUDA 12 RAPIDS.
 #
-# Every supported route (cuplyr_install(), the pixi environments and the conda
-# package) installs a RAPIDS built for CUDA 13, and CUDA 13 has
-# no code for Volta: the CUDA 13 libcudf ships machine code for sm_75 and
-# newer only. So the floor is compute capability 7.5 (Turing).
-#
-# Contract, for DESCRIPTION's SystemRequirements, README.md, the
-# getting-started vignette, CONTRIBUTING.md and conda/README.md:
-# - each states compute capability 7.5 as the minimum;
-# - none states a lower floor (7.0, "Volta or newer");
-# - Volta is mentioned, if at all, only to say it isn't supported, or that
-#   it needs a source build against a CUDA 12 RAPIDS; README says so;
-# - the same holds for the compute-capability list in ?gpu_details
-#   (R/gpu.R), and the GPU test checks for 7.5, not a lower floor.
-#
-# None of these tests need a GPU. Files absent from the test context (an
-# installed package has no conda/ or .github/) are skipped.
+# No GPU needed. A file absent from the test context is skipped (an installed
+# package has no conda/ or .github/).
 
-p150_root <- function() {
-  normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
+p150_file <- function(...) {
+  file.path(normalizePath(testthat::test_path("..", ".."), mustWork = FALSE), ...)
+}
+
+p150_sysreq <- function() {
+  gsub("\\s+", " ", read.dcf(p150_file("DESCRIPTION"), fields = "SystemRequirements")[[1]])
 }
 
 p150_docs <- function() {
@@ -28,13 +22,11 @@ p150_docs <- function() {
     CONTRIBUTING = file.path(".github", "CONTRIBUTING.md"),
     conda_README = file.path("conda", "README.md")
   )
-  paths <- file.path(p150_root(), files)
+  paths <- p150_file(files)
   names(paths) <- names(files)
   texts <- lapply(paths[file.exists(paths)], function(p) readLines(p, warn = FALSE))
-  desc <- file.path(p150_root(), "DESCRIPTION")
-  if (file.exists(desc)) {
-    sysreq <- read.dcf(desc, fields = "SystemRequirements")[[1]]
-    texts <- c(list(DESCRIPTION = strsplit(gsub("\\s+", " ", sysreq), ",\\s*")[[1]]), texts)
+  if (file.exists(p150_file("DESCRIPTION"))) {
+    texts <- c(list(DESCRIPTION = strsplit(p150_sysreq(), ",\\s*")[[1]]), texts)
   }
   texts
 }
@@ -87,7 +79,7 @@ test_that("no document states a lower GPU floor", {
 })
 
 test_that("README says plainly that Volta GPUs are not supported", {
-  readme <- file.path(p150_root(), "README.md")
+  readme <- p150_file("README.md")
   skip_if_not(file.exists(readme), "README.md not available")
   paras <- p150_paragraphs(readLines(readme, warn = FALSE))
   volta <- grep("Volta", paras, value = TRUE)
@@ -96,7 +88,7 @@ test_that("README says plainly that Volta GPUs are not supported", {
 })
 
 test_that("?gpu_details lists Volta only as unsupported", {
-  src <- file.path(p150_root(), "R", "gpu.R")
+  src <- p150_file("R", "gpu.R")
   skip_if_not(file.exists(src), "R/gpu.R not available")
   lines <- grep("^#'", readLines(src, warn = FALSE), value = TRUE)
   volta <- grep("Volta", lines, ignore.case = TRUE, value = TRUE)
@@ -107,7 +99,7 @@ test_that("?gpu_details lists Volta only as unsupported", {
 })
 
 test_that("the GPU test checks for compute capability 7.5", {
-  f <- file.path(p150_root(), "tests", "testthat", "test-gpu-info.R")
+  f <- p150_file("tests", "testthat", "test-gpu-info.R")
   skip_if_not(file.exists(f), "test-gpu-info.R not available")
   code <- sub("#.*$", "", readLines(f, warn = FALSE))
   code <- paste(code, collapse = "\n")
@@ -116,12 +108,10 @@ test_that("the GPU test checks for compute capability 7.5", {
 })
 
 test_that("DESCRIPTION and the README requirements table give 7.5", {
-  desc <- file.path(p150_root(), "DESCRIPTION")
-  skip_if_not(file.exists(desc), "DESCRIPTION not available")
-  sysreq <- gsub("\\s+", " ", read.dcf(desc, fields = "SystemRequirements")[[1]])
-  expect_match(sysreq, "Compute Capability >= 7\\.5", ignore.case = TRUE)
+  skip_if_not(file.exists(p150_file("DESCRIPTION")), "DESCRIPTION not available")
+  expect_match(p150_sysreq(), "Compute Capability >= 7\\.5", ignore.case = TRUE)
 
-  readme <- file.path(p150_root(), "README.md")
+  readme <- p150_file("README.md")
   skip_if_not(file.exists(readme), "README.md not available")
   row <- grep("^\\|\\s*NVIDIA GPU\\s*\\|", readLines(readme, warn = FALSE), value = TRUE)
   expect_length(row, 1L)

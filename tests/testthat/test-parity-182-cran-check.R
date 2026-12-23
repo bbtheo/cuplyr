@@ -1,12 +1,8 @@
 # 182: every pull request gets a network-free `R CMD check --as-cran` on Linux
-# (R release and R devel) and macOS, with nothing native installed: no CUDA,
-# no RAPIDS, no binding. It replaces the old install-matrix workflow, which
-# built against RAPIDS.
+# (R release and R devel) and macOS, with no CUDA, no RAPIDS and no binding.
 #
-# Static checks: no GPU, no network. They read the source checkout
-# (.github/, DESCRIPTION, README.md, cran-comments.md) and skip in an installed
-# package, where none of that is shipped. The CI runs themselves are the rest
-# of the acceptance.
+# Static checks of the source checkout: no GPU, no network. They skip in an
+# installed package, which ships none of those files.
 
 p182_root <- function() {
   root <- testthat::test_path("..", "..")
@@ -36,7 +32,6 @@ p182_workflow <- function() {
 }
 
 # The matrix entries of every job, each flattened to a named character vector.
-# Accepts `matrix: config: [...]` (the tidyverse layout) and `matrix: include:`.
 p182_matrix_entries <- function(wf) {
   out <- list()
   for (job in wf$jobs) {
@@ -64,6 +59,16 @@ p182_check_log_env <- function() {
   expect_true(is.function(env$check_log_problems),
               label = "check-log.R defines check_log_problems()")
   env
+}
+
+p182_problems <- function(log) p182_check_log_env()$check_log_problems(log)
+
+p182_expect_clean <- function(...) {
+  for (log in list(...)) expect_length(p182_problems(log), 0L)
+}
+
+p182_expect_problem <- function(...) {
+  for (log in list(...)) expect_gte(length(p182_problems(log)), 1L)
 }
 
 # --- Check-log fixtures (as R 4.6 prints them, with and without UTF-8 quotes) ---
@@ -264,134 +269,113 @@ test_that("the README badge points at the R CMD check workflow", {
 # --- The check-log judge ---
 
 test_that("a log with only the two expected NOTEs passes", {
-  env <- p182_check_log_env()
-  expect_identical(length(env$check_log_problems(p182_log())), 0L)
-  # ASCII quotes, as R prints them outside a UTF-8 locale.
-  ascii <- p182_log(incoming = p182_incoming_note(ascii = TRUE),
-                    ffc = p182_ffc_note(ascii = TRUE))
-  expect_identical(length(env$check_log_problems(ascii)), 0L)
-  # A release version has no version NOTE; a first submission says so.
-  inc <- p182_incoming_note(extra = c("New submission", ""))
-  expect_identical(length(env$check_log_problems(p182_log(incoming = inc))), 0L)
-  inc_no_version <- head(p182_incoming_note(), -1L)
-  expect_identical(length(env$check_log_problems(p182_log(incoming = inc_no_version))), 0L)
+  p182_expect_clean(
+    p182_log(),
+    # ASCII quotes, as R prints them outside a UTF-8 locale.
+    p182_log(incoming = p182_incoming_note(ascii = TRUE), ffc = p182_ffc_note(ascii = TRUE)),
+    # A first submission says so; a release version has no version NOTE.
+    p182_log(incoming = p182_incoming_note(extra = c("New submission", ""))),
+    p182_log(incoming = head(p182_incoming_note(), -1L))
+  )
 })
 
 test_that("a log without the expected NOTEs passes too", {
-  env <- p182_check_log_env()
-  clean <- p182_log(incoming = "* checking CRAN incoming feasibility ... OK",
-                    ffc = "* checking foreign function calls ... OK",
-                    status = "Status: OK")
-  expect_identical(length(env$check_log_problems(clean)), 0L)
+  p182_expect_clean(p182_log(incoming = "* checking CRAN incoming feasibility ... OK",
+                             ffc = "* checking foreign function calls ... OK",
+                             status = "Status: OK"))
 })
 
 test_that("any WARNING or ERROR fails", {
-  env <- p182_check_log_env()
-  warn <- p182_log(middle = c(
-    "* checking for unstated dependencies in 'tests' ... WARNING",
-    "'::' or ':::' imports not declared from:",
-    "  'purrr'"
-  ), status = "Status: 1 WARNING, 2 NOTEs")
-  expect_true(length(env$check_log_problems(warn)) >= 1L)
-  err <- p182_log(middle = c(
-    "* checking examples ... ERROR",
-    "Running examples in 'cuplyr-Ex.R' failed"
-  ), status = "Status: 1 ERROR, 2 NOTEs")
-  expect_true(length(env$check_log_problems(err)) >= 1L)
-  timed_warn <- p182_log(middle = "* checking R code for possible problems ... [5s/5s] WARNING")
-  expect_true(length(env$check_log_problems(timed_warn)) >= 1L)
+  p182_expect_problem(
+    p182_log(middle = c(
+      "* checking for unstated dependencies in 'tests' ... WARNING",
+      "'::' or ':::' imports not declared from:",
+      "  'purrr'"
+    ), status = "Status: 1 WARNING, 2 NOTEs"),
+    p182_log(middle = c(
+      "* checking examples ... ERROR",
+      "Running examples in 'cuplyr-Ex.R' failed"
+    ), status = "Status: 1 ERROR, 2 NOTEs"),
+    p182_log(middle = "* checking R code for possible problems ... [5s/5s] WARNING")
+  )
 })
 
 test_that("an unexplained NOTE fails, with its check named in the problem", {
-  env <- p182_check_log_env()
-  other <- p182_log(middle = c(
+  probs <- p182_problems(p182_log(middle = c(
     "* checking for non-standard things in the check directory ... NOTE",
     "Found the following files/directories:",
     "  'foo.csv'"
-  ), status = "Status: 3 NOTEs")
-  probs <- env$check_log_problems(other)
-  expect_true(length(probs) >= 1L)
+  ), status = "Status: 3 NOTEs"))
   expect_true(any(grepl("non-standard things", probs, fixed = TRUE)))
-  timed <- p182_log(middle = c(
+  p182_expect_problem(p182_log(middle = c(
     "* checking R code for possible problems ... [20s/20s] NOTE",
     "foo: no visible binding for global variable 'x'"
-  ))
-  expect_true(length(env$check_log_problems(timed)) >= 1L)
+  )))
 })
 
 test_that("an expected NOTE with something else in it fails", {
-  env <- p182_check_log_env()
-  # Another item in the incoming-feasibility NOTE.
-  spell <- p182_incoming_note(extra = c(
-    "Possibly misspelled words in DESCRIPTION:",
-    "  libcudf (3:40)",
-    ""
-  ))
-  expect_true(length(env$check_log_problems(p182_log(incoming = spell))) >= 1L)
-  # A foreign call into another package.
-  other_pkg <- p182_ffc_note(extra = c(
-    "Foreign function call to a different package:",
-    "  .Call(\"foo\", ..., PACKAGE = \"bar\")"
-  ))
-  expect_true(length(env$check_log_problems(p182_log(ffc = other_pkg))) >= 1L)
-  # A registration problem that is not one of the binding's wrappers.
-  other_sym <- p182_ffc_note(extra = c(
-    paste0("  Evaluating ", p182_q("my_symbol"), " during check gives error"),
-    paste0(p182_q("object 'my_symbol' not found"), ":"),
-    "   .Call(my_symbol, x)"
-  ))
-  expect_true(length(env$check_log_problems(p182_log(ffc = other_sym))) >= 1L)
-  unregistered <- p182_ffc_note(extra = c(
-    paste0("  symbol ", p182_q("foo"), " not in namespace:"),
-    "   .Call(\"foo\", x, PACKAGE = \"cuplyr\")"
-  ))
-  expect_true(length(env$check_log_problems(p182_log(ffc = unregistered))) >= 1L)
+  p182_expect_problem(
+    # Another item in the incoming-feasibility NOTE.
+    p182_log(incoming = p182_incoming_note(extra = c(
+      "Possibly misspelled words in DESCRIPTION:",
+      "  libcudf (3:40)",
+      ""
+    ))),
+    # A foreign call into another package.
+    p182_log(ffc = p182_ffc_note(extra = c(
+      "Foreign function call to a different package:",
+      "  .Call(\"foo\", ..., PACKAGE = \"bar\")"
+    ))),
+    # Registration problems that are not one of the binding's wrappers.
+    p182_log(ffc = p182_ffc_note(extra = c(
+      paste0("  Evaluating ", p182_q("my_symbol"), " during check gives error"),
+      paste0(p182_q("object 'my_symbol' not found"), ":"),
+      "   .Call(my_symbol, x)"
+    ))),
+    p182_log(ffc = p182_ffc_note(extra = c(
+      paste0("  symbol ", p182_q("foo"), " not in namespace:"),
+      "   .Call(\"foo\", x, PACKAGE = \"cuplyr\")"
+    )))
+  )
 })
 
 test_that("the 00check.log layout of the tests step is read too", {
-  env <- p182_check_log_env()
   # In 00check.log the status sits on the header line, then the runner line.
-  tests_ok <- c("* checking tests ... [85s/85s] OK", "  Running 'testthat.R' [85s/85s]")
   lg <- p182_log()
   i <- which(lg == "* checking tests ...")
-  log_layout <- c(lg[seq_len(i - 1L)], tests_ok, lg[-seq_len(i + 2L)])
-  expect_identical(length(env$check_log_problems(log_layout)), 0L)
-  tests_err <- c(
+  with_tests <- function(lines) c(lg[seq_len(i - 1L)], lines, lg[-seq_len(i + 2L)])
+  p182_expect_clean(with_tests(c("* checking tests ... [85s/85s] OK",
+                                 "  Running 'testthat.R' [85s/85s]")))
+  log_err <- with_tests(c(
     "* checking tests ... [85s/85s] ERROR",
     "  Running 'testthat.R' [85s/85s]",
     "Running the tests in 'tests/testthat.R' failed.",
     "Last 13 lines of output:",
     "  [ FAIL 1 | WARN 0 | SKIP 10 | PASS 100 ]"
-  )
-  log_err <- c(lg[seq_len(i - 1L)], tests_err, lg[-seq_len(i + 2L)])
+  ))
   log_err[length(log_err)] <- "Status: 1 ERROR, 2 NOTEs"
-  probs <- env$check_log_problems(log_err)
-  expect_true(length(probs) >= 1L)
-  expect_true(any(grepl("tests", probs, fixed = TRUE)))
+  expect_true(any(grepl("tests", p182_problems(log_err), fixed = TRUE)))
 })
 
 test_that("a Status line that counts more than the log shows fails", {
-  env <- p182_check_log_env()
   # The headers say 2 allowed NOTEs, the summary disagrees: something was missed.
-  expect_true(length(env$check_log_problems(p182_log(status = "Status: 1 WARNING, 2 NOTEs"))) >= 1L)
-  expect_true(length(env$check_log_problems(p182_log(status = "Status: 1 ERROR, 2 NOTEs"))) >= 1L)
-  expect_true(length(env$check_log_problems(p182_log(status = "Status: 3 NOTEs"))) >= 1L)
-  expect_identical(length(env$check_log_problems(p182_log(status = "Status: 2 NOTEs"))), 0L)
-  # Singular, as R prints one NOTE.
-  one <- p182_log(incoming = "* checking CRAN incoming feasibility ... OK",
-                  status = "Status: 1 NOTE")
-  expect_identical(length(env$check_log_problems(one)), 0L)
+  p182_expect_problem(p182_log(status = "Status: 1 WARNING, 2 NOTEs"),
+                      p182_log(status = "Status: 1 ERROR, 2 NOTEs"),
+                      p182_log(status = "Status: 3 NOTEs"))
   # A release version: the incoming check passes with a note to the CRAN
   # maintainers, which is not a NOTE.
-  rel <- c("* checking CRAN incoming feasibility ... [3s/3s] Note_to_CRAN_maintainers",
-           paste0("Maintainer: ", p182_q("Theo Blauberg <theo.blauberg@outlook.com>")))
-  expect_identical(length(env$check_log_problems(p182_log(incoming = rel, status = "Status: 1 NOTE"))), 0L)
+  release <- c("* checking CRAN incoming feasibility ... [3s/3s] Note_to_CRAN_maintainers",
+               paste0("Maintainer: ", p182_q("Theo Blauberg <theo.blauberg@outlook.com>")))
+  p182_expect_clean(
+    p182_log(status = "Status: 2 NOTEs"),
+    # Singular, as R prints one NOTE.
+    p182_log(incoming = "* checking CRAN incoming feasibility ... OK", status = "Status: 1 NOTE"),
+    p182_log(incoming = release, status = "Status: 1 NOTE")
+  )
 })
 
 test_that("a truncated or empty log fails", {
-  env <- p182_check_log_env()
-  expect_true(length(env$check_log_problems(p182_log(done = FALSE))) >= 1L)
-  expect_true(length(env$check_log_problems(character())) >= 1L)
+  p182_expect_problem(p182_log(done = FALSE), character())
 })
 
 # --- Package metadata the check reads ---

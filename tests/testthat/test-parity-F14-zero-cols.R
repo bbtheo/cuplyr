@@ -1,17 +1,6 @@
-# F14 acceptance tests: verbs that end with zero columns return a valid
-# zero-column tbl_gpu with dplyr's row count, eager and lazy.
-#
-# dplyr 1.2.1 contract (verified with real dplyr on plain tibbles):
-# - select(df, -everything()), select(df) -> n x 0
-# - transmute(df) -> n x 0; transmute(gdf) -> the grouping columns
-# - distinct(<n x 0>) -> 1 x 0, or 0 x 0 when n == 0
-# - distinct(df, NULL) -> 1 x 0 (NULL dots are dropped, leaving no key);
-#   grouped: the distinct grouping columns
-# - df[, 0], df[0], df[character()], df[integer()] -> n x 0; df[1:2, 0] -> 2 x 0;
-#   gdf[integer()] -> ungrouped n x 0
-# - select()/relocate()/distinct()/transmute() on an n x 0 input work
-# Verbs that still can't take a zero-column input with rows must raise a
-# clear error (F07's contract), never return a wrong row count.
+# Verbs that end with zero columns return a valid zero-column tbl_gpu with
+# dplyr's row count, eager and lazy; verbs that can't take a zero-column input with
+# rows raise a clear error, never return a wrong row count.
 
 f14z_df <- function() {
   data.frame(
@@ -42,9 +31,7 @@ f14z_expect_shape <- function(x, n) {
   expect_identical(dim(out), c(as.integer(n), 0L))
 }
 
-# =============================================================================
-# select()
-# =============================================================================
+# --- select() -----------------------------------------------------------------
 
 test_that("select() can drop every column and keeps the row count", {
   skip_if_no_gpu()
@@ -86,9 +73,14 @@ test_that("select()/relocate() on a zero-column table keep its rows", {
   f14z_parity(data.frame(row.names = 1:4), function(d) select(d, everything()))
 })
 
-# =============================================================================
-# transmute()
-# =============================================================================
+test_that("relocate() on a zero-column table still validates its selection", {
+  skip_if_no_gpu()
+  z <- tbl_gpu(data.frame(a = 1:3))[, 0]
+  expect_error(relocate(z, nope), class = "vctrs_error_subscript_oob")
+  expect_equal(nrow(collect(relocate(z))), 3L)
+})
+
+# --- transmute() --------------------------------------------------------------
 
 test_that("transmute() with no expressions keeps the row count", {
   skip_if_no_gpu()
@@ -118,9 +110,7 @@ test_that("the conformance transmute() no-args case works", {
   }
 })
 
-# =============================================================================
-# distinct()
-# =============================================================================
+# --- distinct() ---------------------------------------------------------------
 
 test_that("distinct() on a zero-column table gives one row (none if empty)", {
   skip_if_no_gpu()
@@ -163,25 +153,19 @@ test_that("unique() of a tbl_gpu is distinct() over all columns", {
   f14z_parity(df, function(d) d |> group_by(y) |> unique())
 })
 
-test_that("unique() arguments it doesn't support error instead of being ignored", {
-  # Added after round-1 review B2: base unique.data.frame() honours fromLast
-  # and rejects incomparables; matching it or erroring are both fine.
+test_that("unique() rejects the arguments it can't honour", {
   skip_if_no_gpu()
   u <- data.frame(k = c(1, 2, 1), w = c(5, 6, 5))
-  expected <- unique(tibble::as_tibble(u), fromLast = TRUE)
   for (lazy in c(FALSE, TRUE)) {
-    res <- tryCatch(collect(unique(tbl_gpu(u, lazy = lazy), fromLast = TRUE)),
-                    error = function(e) e)
-    if (!inherits(res, "error")) {
-      expect_equal(tibble::as_tibble(res), expected)
-    }
-    expect_error(unique(tbl_gpu(u, lazy = lazy), incomparables = 5))
+    g <- tbl_gpu(u, lazy = lazy)
+    expect_error(unique(g, fromLast = TRUE), "fromLast")
+    expect_error(unique(g, incomparables = 5), "incomparables")
+    expect_error(unique(g, bogus = 1), "only supports")
+    expect_equal(collect(unique(g, fromLast = FALSE)), unique(u))
   }
 })
 
-# =============================================================================
-# `[` with an empty column subscript
-# =============================================================================
+# --- `[` with an empty column subscript ---------------------------------------
 
 test_that("`[` can return zero columns", {
   skip_if_no_gpu()
@@ -197,34 +181,26 @@ test_that("`[` can return zero columns", {
   f14z_parity(df, function(d) d |> filter(v > 1) |> (\(t) t[, 0])())
 })
 
-test_that("`[` with a row subscript on a zero-column table counts the right rows", {
-  # Added after round-2 review B3: must match tibble or error, never a
-  # wrong row count.
+test_that("x[i, 0] counts the selected rows", {
   skip_if_no_gpu()
-  z_tbl <- tibble::tibble(.rows = 5)
-  cases <- list(
-    function(t) t[-1, 0],
-    function(t) t[-(1:2), character()],
-    function(t) t[c(TRUE, FALSE, TRUE, FALSE, TRUE), 0],
-    function(t) t[2:3, ]
-  )
-  for (p in cases) {
-    expected <- p(z_tbl)
-    for (lazy in c(FALSE, TRUE)) {
-      z <- select(tbl_gpu(data.frame(a = 1:5), lazy = lazy), -everything())
-      res <- tryCatch(collect(p(z)), error = function(e) e)
-      if (inherits(res, "error")) {
-        expect_match(conditionMessage(res), "no columns")
-      } else {
-        expect_identical(dim(res), dim(expected))
-      }
-    }
+  g <- tbl_gpu(data.frame(a = 1:5, b = letters[1:5]))
+  expect_equal(dim(collect(g[c(1, 3, 3, 9), 0])), dim(tibble::tibble(a = 1:5)[c(1, 3, 3, 9), 0]))
+  expect_equal(nrow(collect(g[c(TRUE, FALSE, TRUE, FALSE, TRUE), 0])), 3L)
+})
+
+test_that("x[i, ] on a zero-column table keeps the selected row count", {
+  skip_if_no_gpu()
+  for (lazy in c(FALSE, TRUE)) {
+    z <- select(tbl_gpu(data.frame(a = 1:5), lazy = lazy), -everything())
+    expect_identical(dim(collect(z[-1, 0])), c(4L, 0L))
+    expect_identical(dim(collect(z[-(1:2), character()])), c(3L, 0L))
+    expect_identical(dim(collect(z[c(TRUE, FALSE, TRUE, FALSE, TRUE), 0])), c(3L, 0L))
+    expect_identical(dim(collect(z[2:3, ])), c(2L, 0L))
+    expect_identical(dim(collect(z[TRUE, ])), c(5L, 0L))
   }
 })
 
-# =============================================================================
-# Verbs that don't support a zero-column input: error or correct, never wrong
-# =============================================================================
+# --- Verbs that don't support a zero-column input: error or correct, never wrong ---
 
 test_that("other verbs on a zero-column table with rows error clearly or match dplyr", {
   skip_if_no_gpu()

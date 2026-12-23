@@ -1,36 +1,19 @@
 # #166: the package passes R CMD check (0 errors, 0 warnings) on libcudf 26.10.
 #
-# The check itself (tools/check) is the acceptance test. These tests reproduce
-# the individual check findings with the same tools:: functions R CMD check
-# uses, so each one fails fast under tools/test-file instead of after a
-# 40-minute check. The ones that read the source tree (R/, man/, inst/binding/) skip
-# when it isn't there (under R CMD check, which runs the real checks itself);
-# the NAMESPACE ones also run against the installed package.
+# These tests reproduce individual check findings with the tools:: functions
+# R CMD check uses, so each one fails here instead of after a 40-minute check.
+# The ones that read the source tree skip under R CMD check, which runs the real
+# checks itself; the NAMESPACE ones also run against the installed package.
 
-p166_root <- function() {
-  normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
-}
+use_dplyr("arrange", "filter", "group_by", "mutate", "rowwise", "slice_max", "slice_min",
+          "summarise", "anti_join", "inner_join", "semi_join")
 
-p166_has_source_tree <- function() {
-  root <- p166_root()
-  file.exists(file.path(root, "DESCRIPTION")) &&
-    dir.exists(file.path(root, "R")) &&
-    dir.exists(file.path(root, "man")) &&
-    dir.exists(file.path(root, "inst", "binding", "src"))
-}
+# The source tree when there is one, else the installed package.
+p166_package <- function() cuplyr_source_root() %||% system.file(package = "cuplyr")
 
-p166_skip_if_no_source_tree <- function() {
-  skip_if_not(p166_has_source_tree(), "source tree not available in this test context")
-}
-
-# The package's NAMESPACE directives, from the source tree when there is one,
-# else from the installed package.
+# The package's NAMESPACE directives.
 p166_ns_info <- function() {
-  root <- p166_root()
-  if (!file.exists(file.path(root, "NAMESPACE"))) {
-    root <- system.file(package = "cuplyr")
-  }
-  skip_if_not(file.exists(file.path(root, "NAMESPACE")), "NAMESPACE not available")
+  root <- p166_package()
   parseNamespaceFile(basename(root), dirname(root))
 }
 
@@ -72,13 +55,7 @@ test_that("#166: every S3 method's generic is visible with only the stated impor
 test_that("#166: utils is a stated dependency whenever the namespace imports from it", {
   info <- p166_ns_info()
   imported <- unique(p166_imported(info))
-  root <- p166_root()
-  desc_path <- if (file.exists(file.path(root, "DESCRIPTION"))) {
-    file.path(root, "DESCRIPTION")
-  } else {
-    system.file("DESCRIPTION", package = "cuplyr")
-  }
-  desc <- read.dcf(desc_path, fields = c("Imports", "Depends"))
+  desc <- read.dcf(file.path(p166_package(), "DESCRIPTION"), fields = c("Imports", "Depends"))
   stated <- trimws(sub("\\(.*", "", unlist(strsplit(paste(desc[1, ], collapse = ","), ","))))
   stated <- stated[nzchar(stated) & !is.na(stated)]
   expect_true("head" %in% names(p166_imported(info)) &&
@@ -152,12 +129,10 @@ test_that("#166: rowwise.tbl_gpu() takes `data` like dplyr::rowwise() and still 
   expect_identical(names(formals(cuplyr:::rowwise.tbl_gpu))[1L],
                    names(formals(dplyr::rowwise))[1L])
   df <- tibble::tibble(g = c(1, 1, 2), a = c(1, 2, 3), b = c(4, 5, 6))
-  expect_same_as_dplyr(df, function(d) {
-    dplyr::summarise(dplyr::rowwise(d, g), t = a + b, .groups = "keep")
-  })
-  expect_same_as_dplyr(df, function(d) dplyr::mutate(dplyr::rowwise(d), t = max(a, b)))
-  expect_same_as_dplyr(df, function(d) dplyr::mutate(dplyr::rowwise(data = d), t = a - b))
-  expect_same_as_dplyr_lazy(df, function(d) dplyr::mutate(dplyr::rowwise(d, g), t = min(a, b)))
+  expect_same_as_dplyr(df, function(d) summarise(rowwise(d, g), t = a + b, .groups = "keep"))
+  expect_same_as_dplyr(df, function(d) mutate(rowwise(d), t = max(a, b)))
+  expect_same_as_dplyr(df, function(d) mutate(rowwise(data = d), t = a - b))
+  expect_same_as_dplyr_lazy(df, function(d) mutate(rowwise(d, g), t = min(a, b)))
 })
 
 test_that("#166: head() and tail() still dispatch to the tbl_gpu methods", {
@@ -169,43 +144,36 @@ test_that("#166: head() and tail() still dispatch to the tbl_gpu methods", {
   expect_same_as_dplyr(df[0, ], function(d) utils::head(d, 3))
 })
 
+# The check's own functions: each prints nothing when it finds nothing.
+p166_checks <- list(
+  "the code and the usage sections of the help pages agree" = tools::codoc,
+  "help pages link only to topics that exist" = tools:::.check_Rd_xrefs,
+  "every package the R code calls with :: is a stated dependency" = tools:::.check_packages_used
+)
+
+for (finding in names(p166_checks)) {
+  test_that(paste("#166:", finding), {
+    skip_if_no_source_tree()
+    res <- p166_checks[[finding]](dir = cuplyr_source_root())
+    expect_identical(utils::capture.output(print(res)), character())
+  })
+}
+
 test_that("#166: R code is ASCII outside comments", {
-  p166_skip_if_no_source_tree()
-  expect_identical(as.character(tools:::.check_package_ASCII_code(p166_root())),
+  skip_if_no_source_tree()
+  expect_identical(as.character(tools:::.check_package_ASCII_code(cuplyr_source_root())),
                    character())
 })
 
-test_that("#166: the code and the usage sections of the help pages agree", {
-  p166_skip_if_no_source_tree()
-  res <- tools::codoc(dir = p166_root())
-  expect_identical(utils::capture.output(print(res)), character())
-})
-
-test_that("#166: help pages link only to topics that exist", {
-  p166_skip_if_no_source_tree()
-  res <- tools:::.check_Rd_xrefs(dir = p166_root())
-  expect_identical(utils::capture.output(print(res)), character())
-})
-
-test_that("#166: every package the R code calls with :: is a stated dependency", {
-  p166_skip_if_no_source_tree()
-  res <- tools:::.check_packages_used(dir = p166_root())
-  expect_identical(utils::capture.output(print(res)), character())
-})
-
-# ---------------------------------------------------------------------------
-# libcudf 26.10 deprecations
-# ---------------------------------------------------------------------------
+# --- libcudf 26.10 deprecations -------------------------------------------------
 #
-# The source outside the two marked compatibility headers uses none of the
-# APIs libcudf 26.10 deprecates. Whatever differs between 26.02 (the minimum)
-# and 26.10 lives in inst/binding/src/cuplyr_compat.hpp (or the RMM block in
-# inst/binding/src/cuplyr_mr.hpp). The real criterion is a build with no
-# -Wdeprecated-declarations warnings; this catches a reintroduced call
-# without a compile.
+# Whatever differs between libcudf 26.02 (the minimum) and 26.10 lives in
+# inst/binding/src/cuplyr_compat.hpp, or the RMM block of cuplyr_mr.hpp. The real
+# criterion is a build with no -Wdeprecated-declarations warnings
+# (tools/check-deprecations); this catches a reintroduced call without a compile.
 
 p166_src_files <- function() {
-  src <- file.path(p166_root(), "inst", "binding", "src")
+  src <- file.path(cuplyr_source_root(), "inst", "binding", "src")
   files <- list.files(src, pattern = "\\.(cpp|hpp|h|cu|cuh)$", full.names = TRUE)
   files[!basename(files) %in% c("cuplyr_compat.hpp", "cuplyr_mr.hpp", "RcppExports.cpp")]
 }
@@ -219,48 +187,39 @@ p166_code <- function(path) {
   gsub("//[^\n]*", "", txt, perl = TRUE)
 }
 
-p166_offenders <- function(pattern) {
+# Source files whose code satisfies `is_offender`.
+p166_offenders <- function(is_offender) {
   files <- p166_src_files()
-  hit <- vapply(files, function(f) grepl(pattern, p166_code(f), perl = TRUE), logical(1))
-  basename(files[hit])
+  basename(files[vapply(files, function(f) is_offender(p166_code(f)), logical(1))])
 }
 
-test_that("#166: no deprecated cuda_stream_view outside the compatibility headers", {
-  p166_skip_if_no_source_tree()
-  expect_identical(p166_offenders("\\bcuda_stream_view\\b"), character())
-})
+p166_deprecated <- c(
+  "cuda_stream_view" = "\\bcuda_stream_view\\b",
+  "apply_boolean_mask()" = "(?<![\\w:])apply_boolean_mask\\s*\\(|cudf::apply_boolean_mask\\b",
+  "nans_to_nulls()" = "(?<![\\w:])nans_to_nulls\\s*\\(|cudf::nans_to_nulls\\b",
+  "parquet reader columns()" = "\\.columns\\s*\\("
+)
 
-test_that("#166: no deprecated apply_boolean_mask() outside the compatibility headers", {
-  p166_skip_if_no_source_tree()
-  expect_identical(p166_offenders("(?<![\\w:])apply_boolean_mask\\s*\\(|cudf::apply_boolean_mask\\b"),
-                   character())
-})
-
-test_that("#166: no deprecated nans_to_nulls() outside the compatibility headers", {
-  p166_skip_if_no_source_tree()
-  expect_identical(p166_offenders("(?<![\\w:])nans_to_nulls\\s*\\(|cudf::nans_to_nulls\\b"),
-                   character())
-})
-
-test_that("#166: no deprecated parquet reader columns() outside the compatibility headers", {
-  p166_skip_if_no_source_tree()
-  expect_identical(p166_offenders("\\.columns\\s*\\("), character())
-})
+for (api in names(p166_deprecated)) {
+  test_that(sprintf("#166: no deprecated %s outside the compatibility headers", api), {
+    skip_if_no_source_tree()
+    offenders <- p166_offenders(function(code) grepl(p166_deprecated[[api]], code, perl = TRUE))
+    expect_identical(offenders, character())
+  })
+}
 
 test_that("#166: no scalar slice_strings() overload outside the compatibility headers", {
-  p166_skip_if_no_source_tree()
-  files <- p166_src_files()
-  hit <- vapply(files, function(f) {
-    code <- p166_code(f)
+  skip_if_no_source_tree()
+  offenders <- p166_offenders(function(code) {
     calls <- regmatches(code, gregexpr("slice_strings\\s*\\([^;]*;", code, perl = TRUE))[[1]]
     any(grepl("scalar", calls))
-  }, logical(1))
-  expect_identical(basename(files[hit]), character())
+  })
+  expect_identical(offenders, character())
 })
 
 test_that("#166: NaN-to-NA conversion, filters and substr() still match dplyr", {
   skip_if_no_gpu()
-  # The call sites the port touches: nans_to_nulls (grouped aggregation,
+  # What the compatibility headers wrap: nans_to_nulls (grouped aggregation,
   # arrange/slice ordering, min/max), the retention mask (filter, joins,
   # slice_sample/slice_*), and the substr() slice.
   df <- tibble::tibble(
@@ -268,37 +227,34 @@ test_that("#166: NaN-to-NA conversion, filters and substr() still match dplyr", 
     x = c(NaN, 1.5, NA, 2, NaN, 0.5, 4),
     s = c("alpha", "be", NA, "", "gamma", "e", "delta")
   )
-  expect_same_as_dplyr(df, function(d) dplyr::filter(d, x > 1 | is.na(g)))
-  expect_same_as_dplyr(df, function(d) dplyr::filter(d, !is.na(x)))
+  expect_same_as_dplyr(df, function(d) filter(d, x > 1 | is.na(g)))
+  expect_same_as_dplyr(df, function(d) filter(d, !is.na(x)))
   expect_same_as_dplyr(df, function(d) {
-    dplyr::summarise(dplyr::group_by(d, g), m = mean(x, na.rm = TRUE),
-                     mx = max(x, na.rm = TRUE), n = sum(!is.na(x)))
+    summarise(group_by(d, g), m = mean(x, na.rm = TRUE), mx = max(x, na.rm = TRUE),
+              n = sum(!is.na(x)))
   }, arrange_by = "g")
-  expect_same_as_dplyr(df, function(d) dplyr::arrange(d, x, g))
-  expect_same_as_dplyr(df, function(d) dplyr::slice_max(d, x, n = 2))
-  expect_same_as_dplyr(df, function(d) dplyr::slice_min(d, x, n = 2, with_ties = FALSE))
-  expect_same_as_dplyr(df, function(d) dplyr::mutate(d, t = substr(s, 2, 4)))
+  expect_same_as_dplyr(df, function(d) arrange(d, x, g))
+  expect_same_as_dplyr(df, function(d) slice_max(d, x, n = 2))
+  expect_same_as_dplyr(df, function(d) slice_min(d, x, n = 2, with_ties = FALSE))
+  expect_same_as_dplyr(df, function(d) mutate(d, t = substr(s, 2, 4)))
   expect_same_as_dplyr_lazy(df, function(d) {
-    d |> dplyr::filter(!is.na(s)) |> dplyr::mutate(t = substr(s, 1, 2))
+    d |> filter(!is.na(s)) |> mutate(t = substr(s, 1, 2))
   })
   y <- tibble::tibble(g = c(1L, 3L, NA), w = c("a", "c", "n"))
   other <- function(d) if (inherits(d, "tbl_gpu")) tbl_gpu(y, lazy = is_lazy(d)) else y
-  expect_same_as_dplyr(df, function(d) dplyr::semi_join(d, other(d), by = "g"))
-  expect_same_as_dplyr(df, function(d) dplyr::anti_join(d, other(d), by = "g"))
-  expect_same_as_dplyr(df, function(d) dplyr::inner_join(d, other(d), by = "g"), arrange_by = c("g", "x", "s"))
-  expect_same_as_dplyr(df[0, ], function(d) dplyr::filter(d, x > 1))
+  expect_same_as_dplyr(df, function(d) semi_join(d, other(d), by = "g"))
+  expect_same_as_dplyr(df, function(d) anti_join(d, other(d), by = "g"))
+  expect_same_as_dplyr(df, function(d) inner_join(d, other(d), by = "g"),
+                       arrange_by = c("g", "x", "s"))
+  expect_same_as_dplyr(df[0, ], function(d) filter(d, x > 1))
 })
 
-# ---------------------------------------------------------------------------
-# dplyr's regroup message
-# ---------------------------------------------------------------------------
+# --- dplyr's regroup message ----------------------------------------------------
 #
-# dplyr (summarise.R, summarise_verbose()) prints "summarise() has regrouped
-# the output" only when the caller's top environment is the global
-# environment (or dplyr.summarise.inform is TRUE). Under R CMD check
-# testthat::test_check() evaluates the tests in a child of the package
-# namespace, so neither dplyr nor cuplyr prints it there; the tests that
-# expect the message must not depend on where they are evaluated.
+# dplyr prints "summarise() has regrouped the output" only when the caller's top
+# environment is the global environment, or dplyr.summarise.inform is TRUE.
+# testthat::test_check() evaluates the tests in a child of the package namespace,
+# so there neither dplyr nor cuplyr prints it.
 
 test_that("#166: the regroup message follows dplyr's caller-environment rule", {
   skip_if_no_gpu()

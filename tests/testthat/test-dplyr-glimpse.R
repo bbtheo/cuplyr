@@ -1,12 +1,6 @@
-# Tests for glimpse() (Phase 3, task 4) -- GPU-native, R/glimpse.R.
-#
-# Unlike most of this file's siblings, this is NOT an oracle-comparison
-# suite (expect_same_as_dplyr()): dplyr's own glimpse() formats through
-# pillar, and cuplyr's bounded-preview implementation deliberately doesn't
-# try to reproduce that formatting byte-for-byte (see glimpse.tbl_gpu()'s
-# roxygen "Details" in R/glimpse.R). Instead these tests pin the structural
-# facts via `expect_output()` regexes (row/column counts, grouping, column
-# names/types) plus a direct proof that no full gpu_collect() ever runs.
+# glimpse() of a tbl_gpu (R/glimpse.R) reads a bounded preview and doesn't copy
+# pillar's formatting, so these tests pin its structure (row and column counts,
+# grouping, names, types) and that no full gpu_collect() ever runs.
 
 glimpse_df <- function() {
   tibble::tibble(
@@ -17,71 +11,37 @@ glimpse_df <- function() {
   )
 }
 
+glimpse_lines <- function(x) capture.output(dplyr::glimpse(x))
+
 test_that("glimpse() prints Rows/Columns and returns its input invisibly", {
   skip_if_no_gpu()
   gt <- tbl_gpu(glimpse_df())
-
   out <- capture.output(result <- dplyr::glimpse(gt))
-
-  expect_true(any(grepl("^Rows: 3$", out)))
-  expect_true(any(grepl("^Columns: 4$", out)))
+  expect_true("Rows: 3" %in% out)
+  expect_true("Columns: 4" %in% out)
   expect_identical(result, gt)
 })
 
-test_that("glimpse() prints every column name and its type", {
+test_that("glimpse() prints every column name, its type (as dplyr labels it) and its values", {
   skip_if_no_gpu()
-  gt <- tbl_gpu(glimpse_df())
-
-  out <- capture.output(dplyr::glimpse(gt))
-
-  # gpu_col_types() (also used by print.tbl_gpu()) reports R-style
-  # abbreviations (<dbl>/<int>/<chr>), matching dplyr's own glimpse() type
-  # labels -- not the GPU-side type strings (FLOAT64/INT32/STRING).
-  expect_true(any(grepl("^\\$ g\\s+<dbl>", out)))
-  expect_true(any(grepl("^\\$ x\\s+<int>", out)))
-  expect_true(any(grepl("^\\$ y\\s+<dbl>", out)))
-  expect_true(any(grepl("^\\$ s\\s+<chr>", out)))
+  out <- glimpse_lines(tbl_gpu(glimpse_df()))
+  for (line in c("g\\s+<dbl>", "x\\s+<int>", "y\\s+<dbl>", "s\\s+<chr>.*\"a\".*\"b\".*\"c\"")) {
+    expect_length(grep(paste0("^\\$ ", line), out), 1L)
+  }
 })
 
-test_that("glimpse() prints a Groups line for a grouped table", {
-  skip_if_no_gpu()
-  gt <- tbl_gpu(glimpse_df()) |> dplyr::group_by(g)
-
-  out <- capture.output(dplyr::glimpse(gt))
-
-  expect_true(any(grepl("^Groups: g \\[2\\]$", out)))
-})
-
-test_that("glimpse() prints no Groups line for an ungrouped table", {
+test_that("glimpse() prints a Groups line for a grouped table only", {
   skip_if_no_gpu()
   gt <- tbl_gpu(glimpse_df())
-
-  out <- capture.output(dplyr::glimpse(gt))
-
-  expect_false(any(grepl("^Groups:", out)))
+  expect_true("Groups: g [2]" %in% glimpse_lines(dplyr::group_by(gt, g)))
+  expect_false(any(grepl("^Groups:", glimpse_lines(gt))))
 })
 
 test_that("glimpse() materializes pending lazy ops before reporting counts", {
   skip_if_no_gpu()
-  lazy_gt <- tbl_gpu(glimpse_df(), lazy = TRUE) |> dplyr::filter(g == 1)
-
-  out <- capture.output(dplyr::glimpse(lazy_gt))
-
-  expect_true(any(grepl("^Rows: 2$", out)))
-  expect_true(any(grepl("^Columns: 4$", out)))
-})
-
-test_that("glimpse() shows values from the actual data, not placeholders", {
-  skip_if_no_gpu()
-  gt <- tbl_gpu(glimpse_df())
-
-  out <- capture.output(dplyr::glimpse(gt))
-  s_line <- out[grepl("\\$ s\\b", out)]
-
-  expect_true(length(s_line) == 1)
-  expect_true(grepl('"a"', s_line))
-  expect_true(grepl('"b"', s_line))
-  expect_true(grepl('"c"', s_line))
+  out <- glimpse_lines(dplyr::filter(tbl_gpu(glimpse_df(), lazy = TRUE), g == 1))
+  expect_true("Rows: 2" %in% out)
+  expect_true("Columns: 4" %in% out)
 })
 
 test_that("glimpse() never triggers a fallback notification", {
