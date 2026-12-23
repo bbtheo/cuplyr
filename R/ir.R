@@ -4425,6 +4425,16 @@ ir_parse_with_order_call <- function(expr, env, schema) {
 #     entry's ddof choice).
 # -----------------------------------------------------------------------------
 
+# The arguments written in call `expr`, matched to the formals of `proto` as R
+# matches them and named by formal; NULL when they don't match.
+ir_match_args <- function(expr, proto) {
+  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
+  if (is.null(present)) {
+    return(NULL)
+  }
+  as.list(present)[-1]
+}
+
 #' Parse `roll_mean(x, n, na.rm = FALSE)` and its five siblings
 #'
 #' cuplyr's own rolling-window surface (RcppRoll/slider-adjacent naming --
@@ -4439,31 +4449,15 @@ ir_parse_with_order_call <- function(expr, env, schema) {
 #' @keywords internal
 ir_parse_roll_call <- function(expr, env, schema, fn_name) {
   proto <- function(x, n, na.rm = FALSE) NULL
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
   if (is.null(present_args$x) || is.null(present_args$n)) {
     return(NULL)
   }
 
-  x_ir <- ir_parse_expr(present_args$x, env, schema)
-  if (is.null(x_ir)) {
-    return(NULL)
-  }
-
-  n_value <- ir_parse_roll_window_width(present_args$n, env, schema)
-  if (is.null(n_value)) {
-    return(NULL)
-  }
-
-  na_rm <- ir_parse_roll_na_rm(present_args$na.rm, env, schema)
-  if (is.null(na_rm)) {
-    return(NULL)
-  }
-
-  ir_call(fn_name, list(x_ir), meta = list(n = n_value, na_rm = na_rm))
+  ir_roll_node(fn_name, present_args, env, schema)
 }
 
 #' Parse `data.table::frollmean(x, n, fill=, algo=, align=, na.rm=, hasNA=,
@@ -4499,11 +4493,10 @@ ir_parse_froll_call <- function(expr, env, schema, dt_fn_name) {
                      align = c("right", "left", "center"), na.rm = FALSE,
                      has.nf = NA, adaptive = FALSE, partial = FALSE,
                      give.names = FALSE, hasNA) NULL
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
   if (is.null(present_args$x) || is.null(present_args$n)) {
     return(NULL)
   }
@@ -4511,60 +4504,50 @@ ir_parse_froll_call <- function(expr, env, schema, dt_fn_name) {
   if (!is.null(present_args$align)) {
     align_eval <- ir_eval_constant(present_args$align, env, schema)
     if (!align_eval$ok || !identical(align_eval$value, "right")) {
-      return(NULL)  # align="left"/"center": not implemented this wave
+      return(NULL)
     }
   }
   if (!is.null(present_args$fill)) {
     fill_eval <- ir_eval_constant(present_args$fill, env, schema)
     if (!fill_eval$ok || length(fill_eval$value) != 1 || !is.na(fill_eval$value)) {
-      return(NULL)  # a non-NA fill: not implemented this wave
+      return(NULL)
     }
   }
-  if (!is.null(present_args$adaptive)) {
-    adaptive_eval <- ir_eval_constant(present_args$adaptive, env, schema)
-    if (!adaptive_eval$ok || !isFALSE(adaptive_eval$value)) {
-      return(NULL)  # adaptive=TRUE (per-row window vector): not implemented this wave
+  # adaptive: a width per row; partial: incomplete windows give a value;
+  # give.names: a named list instead of a vector
+  for (arg in c("adaptive", "partial", "give.names")) {
+    if (!is.null(present_args[[arg]])) {
+      flag <- ir_eval_constant(present_args[[arg]], env, schema)
+      if (!flag$ok || !isFALSE(flag$value)) {
+        return(NULL)
+      }
     }
   }
-  if (!is.null(present_args$partial)) {
-    partial_eval <- ir_eval_constant(present_args$partial, env, schema)
-    if (!partial_eval$ok || !isFALSE(partial_eval$value)) {
-      return(NULL)  # partial=TRUE: different windowing semantics, not implemented this wave
-    }
-  }
-  if (!is.null(present_args$give.names)) {
-    give_names_eval <- ir_eval_constant(present_args$give.names, env, schema)
-    if (!give_names_eval$ok || !isFALSE(give_names_eval$value)) {
-      return(NULL)  # give.names=TRUE: changes return shape entirely, not implemented this wave
-    }
-  }
-  # algo=/has.nf=/hasNA=: accepted, deliberately unread (see docs above).
 
+  ir_roll_node(canonical, present_args, env, schema)
+}
+
+# The window node of a rolling call from its matched arguments (`x`, `n`,
+# `na.rm`), or NULL.
+ir_roll_node <- function(fn_name, present_args, env, schema) {
   x_ir <- ir_parse_expr(present_args$x, env, schema)
   if (is.null(x_ir)) {
     return(NULL)
   }
-
-  n_value <- ir_parse_roll_window_width(present_args$n, env, schema)
+  n_value <- ir_constant_count(present_args$n, env, schema)
   if (is.null(n_value)) {
     return(NULL)
   }
-
-  na_rm <- ir_parse_roll_na_rm(present_args$na.rm, env, schema)
+  na_rm <- if (is.null(present_args$na.rm)) FALSE else ir_na_flag_value(present_args$na.rm, env, schema)
   if (is.null(na_rm)) {
     return(NULL)
   }
-
-  ir_call(canonical, list(x_ir), meta = list(n = n_value, na_rm = na_rm))
+  ir_call(fn_name, list(x_ir), meta = list(n = n_value, na_rm = na_rm))
 }
 
-# A rolling window width must be a positive whole-number CONSTANT (never a
-# column reference/vector of multiple sizes -- data.table's own "adaptive"
-# multi-window-size shape, rejected above via `adaptive=`, is the only
-# vector-`n` case that would otherwise reach here, and `length(...) != 1`
-# rejects it defensively too). Returns an integer scalar, or `NULL` (not
-# implemented this wave / not a constant).
-ir_parse_roll_window_width <- function(n_expr, env, schema) {
+# A constant, positive whole number as an integer, or NULL. (A Period/Duration
+# is numeric, but an error in dplyr: the CPU's.)
+ir_constant_count <- function(n_expr, env, schema) {
   n_eval <- ir_eval_constant(n_expr, env, schema)
   n_val <- n_eval$value
   if (!n_eval$ok || is_timespan_value(n_val) || !is.numeric(n_val) || length(n_val) != 1 ||
@@ -4572,16 +4555,6 @@ ir_parse_roll_window_width <- function(n_expr, env, schema) {
     return(NULL)
   }
   as.integer(n_val)
-}
-
-# `na.rm=` must be a constant TRUE/FALSE (absent -> FALSE, dplyr/data.table's
-# shared default). Returns a logical scalar, or `NULL` (not a constant; see
-# ir_na_flag_value()).
-ir_parse_roll_na_rm <- function(na_rm_expr, env, schema) {
-  if (is.null(na_rm_expr)) {
-    return(FALSE)
-  }
-  ir_na_flag_value(na_rm_expr, env, schema)
 }
 
 #' Parse `ntile(x = row_number(), n)`
@@ -4622,22 +4595,19 @@ ir_parse_roll_na_rm <- function(na_rm_expr, env, schema) {
 #' @keywords internal
 ir_parse_ntile <- function(expr, env, schema) {
   proto <- function(x = row_number(), n) NULL
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
 
   if (is.null(present_args$n)) {
     return(NULL)  # n is mandatory (no default); dplyr itself errors here
   }
-  n_eval <- ir_eval_constant(present_args$n, env, schema)
-  n_val <- n_eval$value
-  if (!n_eval$ok || is_timespan_value(n_val) || !is.numeric(n_val) || length(n_val) != 1 ||
-      is.na(n_val) || n_val != round(n_val) || n_val <= 0) {
-    return(NULL)  # a Period/Duration `n` is dplyr's error to raise (F48): CPU
+  n_value <- ir_constant_count(present_args$n, env, schema)
+  if (is.null(n_value)) {
+    return(NULL)
   }
-  n_lit <- ir_lit_from_r(as.integer(n_val))
+  n_lit <- ir_lit_from_r(n_value)
 
   x_supplied <- !is.null(present_args$x)
 
@@ -4767,26 +4737,36 @@ ir_parse_sum_call <- function(expr, env, schema) {
   ir_call("sum", list(x_ir))
 }
 
-# F41: `mean(x, na.rm = <literal>)` / `median(...)` in mutate()/filter(). The
-# window agg path has no na.rm argument, so the two-argument form is only
-# native for a Date/POSIXct x (where "all NA" is NA either way); it is carried
-# as `meta$na_rm` into the window spec. `na.rm = FALSE` is the one-argument
-# call. Any other shape is NULL (CPU), as before.
-ir_parse_mean_median_call <- function(expr, env, schema, fn_name) {
+# The arguments of `f(x, na.rm = <TRUE/FALSE>)`, written exactly so:
+# list(x = <IR>, na_rm = <flag>), or NULL.
+ir_parse_x_na_rm <- function(expr, env, schema) {
   args_raw <- as.list(expr)[-1]
-  arg_names <- names(args_raw)
-  if (is.null(arg_names) || !identical(arg_names, c("", "na.rm"))) {
+  if (!identical(names(args_raw), c("", "na.rm"))) {
     return(NULL)
   }
   x_ir <- ir_parse_expr(args_raw[[1]], env, schema)
   if (is.null(x_ir)) {
     return(NULL)
   }
-  na_rm_val <- ir_na_flag_value(args_raw[[2]], env, schema)
-  if (is.null(na_rm_val)) {
+  na_rm <- ir_na_flag_value(args_raw[[2]], env, schema)
+  if (is.null(na_rm)) {
     return(NULL)
   }
-  if (!na_rm_val) {
+  list(x = x_ir, na_rm = na_rm)
+}
+
+# F41: `mean(x, na.rm = <literal>)` / `median(...)` in mutate()/filter(). The
+# window agg path has no na.rm argument, so the two-argument form is only
+# native for a Date/POSIXct x (where "all NA" is NA either way); it is carried
+# as `meta$na_rm` into the window spec. `na.rm = FALSE` is the one-argument
+# call. Any other shape is NULL (CPU), as before.
+ir_parse_mean_median_call <- function(expr, env, schema, fn_name) {
+  got <- ir_parse_x_na_rm(expr, env, schema)
+  if (is.null(got)) {
+    return(NULL)
+  }
+  x_ir <- got$x
+  if (!got$na_rm) {
     return(ir_call(fn_name, list(x_ir)))
   }
   x_type <- tryCatch(unname(ir_infer_type(x_ir, schema)), error = function(e) NA_character_)
@@ -4805,21 +4785,13 @@ ir_parse_mean_median_call <- function(expr, env, schema, fn_name) {
 # logical one is a double in dplyr only when some group has nothing left, so its
 # type is the data's: NULL (CPU), as is any other type or shape.
 ir_parse_minmax_na_rm_call <- function(expr, env, schema, fn_name) {
-  args_raw <- as.list(expr)[-1]
-  arg_names <- names(args_raw)
-  if (is.null(arg_names) || !identical(arg_names, c("", "na.rm"))) {
+  got <- ir_parse_x_na_rm(expr, env, schema)
+  if (is.null(got)) {
     return(NULL)
   }
-  x_ir <- ir_parse_expr(args_raw[[1]], env, schema)
-  if (is.null(x_ir)) {
-    return(NULL)
-  }
-  na_rm_val <- ir_na_flag_value(args_raw[[2]], env, schema)
-  if (is.null(na_rm_val)) {
-    return(NULL)
-  }
-  if (!na_rm_val) {
-    return(ir_parse_minmax(fn_name)(list(x_ir), schema))
+  x_ir <- got$x
+  if (!got$na_rm) {
+    return(ir_call(fn_name, ir_cast_bool8_first(list(x_ir), schema, "cast_int32")))
   }
   x_type <- tryCatch(unname(ir_infer_type(x_ir, schema)), error = function(e) NA_character_)
   if (!identical(x_type, "FLOAT64") || ir_has_window(x_ir) || ir_is_group_scalar(x_ir)) {
@@ -5725,8 +5697,7 @@ ir_call_type <- function(ir, entry, arg_types, is_isolated_na) {
 #'   (no tzone attribute) or `"UTC"`
 #' @keywords internal
 ir_infer_tz <- function(ir, schema) {
-  zone <- ir_tz_of(ir, schema)
-  if (is.null(zone)) "UTC" else zone
+  ir_tz_of(ir, schema) %||% "UTC"
 }
 
 # F46: the native lubridate rounding ops, "<fn>_date_<unit>" (the unit is
@@ -5773,9 +5744,7 @@ ir_tz_rules <- list(
         "min", "max", "mean", "median", "roll_min", "roll_max",
         grep("^(floor|ceiling)_date_", ir_round_ops, value = TRUE)),
   common = c("if_else", "case_when", "coalesce"),
-  as_posixct = "as_posixct",
-  # F46: `t +/- n` keeps x's zone attribute as is (an absent one stays absent)
-  shift = c("ts_add_us", "ts_sub_us"),
+  as_is = c("ts_add_us", "ts_sub_us", "as_posixct"),
   # F46: timechange::time_round() takes the zone from lubridate's tz(), so a
   # local ("" / absent) zone comes back as the session zone's name, unlike
   # floor_date()/ceiling_date() which keep "".
@@ -5825,16 +5794,12 @@ ir_tz_of <- function(ir, schema) {
     }
     return(tz_localize(zone %||% "UTC"))
   }
-  if (op %in% ir_tz_rules$shift) {
+  if (op %in% ir_tz_rules$as_is) {
     return(ir_tz_of(ir$args[[1]], schema) %||% "UTC")
   }
   if (op %in% ir_tz_rules$round_date) {
     zone <- ir_tz_of(ir$args[[1]], schema) %||% "UTC"
     return(if (is.na(zone) || !nzchar(zone)) session_tz() else zone)
-  }
-  if (op %in% ir_tz_rules$as_posixct) {
-    # a Date becomes UTC midnight; a POSIXct keeps its zone
-    return(ir_tz_of(ir$args[[1]], schema) %||% "UTC")
   }
   stop_timestamp_needs_cpu(
     op, "() on a POSIXct value: no time zone rule on the GPU path."
@@ -5883,12 +5848,6 @@ ir_factor_col_levels <- function(node, schema) {
     return(NULL)
   }
   lv
-}
-
-# F50: `factor_codes(f)` for a bare factor column node.
-# @keywords internal
-ir_factor_codes <- function(col) {
-  ir_call("factor_codes", list(col))
 }
 
 # F50: the label a comparison operand stands for: a length-1 STRING literal
@@ -5946,7 +5905,7 @@ ir_parse_factor_cmp <- function(op) {
       code <- ir_lit(if (is.na(k)) 0L else k, "INT32")
     }
     new_args <- args
-    new_args[[f_pos]] <- ir_factor_codes(args[[f_pos]])
+    new_args[[f_pos]] <- ir_call("factor_codes", list(args[[f_pos]]))
     new_args[[3L - f_pos]] <- code
     ir_call(op, new_args)
   }
@@ -5990,7 +5949,7 @@ ir_parse_factor_in <- function(args, schema) {
   } else {
     ir_lit(as.integer(pos), "INT32")
   }
-  ir_call("%in%", list(ir_factor_codes(args[[1]]), codes))
+  ir_call("%in%", list(ir_call("factor_codes", args[1]), codes))
 }
 
 # F50: TRUE iff every string in `x` reaches the GPU as UTF-8. Strings are
@@ -6124,8 +6083,8 @@ ir_parse_factor_conversion <- function(expr, schema, fn_name) {
   }
   switch(fn_name,
     as.character = ir_call("factor_labels", list(col, ir_lit(as.character(lv), "STRING"))),
-    as.integer = ir_factor_codes(col),
-    ir_call("cast_float64", list(ir_factor_codes(col)))
+    as.integer = ir_call("factor_codes", list(col)),
+    ir_call("cast_float64", list(ir_call("factor_codes", list(col))))
   )
 }
 
@@ -6164,22 +6123,7 @@ ir_cast_bool8_first <- function(args, schema, cast_to) {
   args
 }
 
-ir_parse_bool8_cast <- function(op, cast_to) {
-  force(op)
-  force(cast_to)
-  function(args, schema) {
-    ir_call(op, ir_cast_bool8_first(args, schema, cast_to))
-  }
-}
-
-# The parse hook of min()/max() in mutate()/filter()/summarise() arguments: a
-# logical argument is an integer (dplyr). Over an empty group an INT32 argument
-# gives a double in dplyr, but that is the dot's TYPE, not its arithmetic (the
-# groups that have rows compute in integers, F42's rules included), so the call
-# stays integer here and the verb casts the dot's root (minmax_dot_root(),
-# R/minmax-warn.R).
-# @keywords internal
-ir_parse_minmax <- function(op) {
+ir_parse_bool8_int <- function(op) {
   force(op)
   function(args, schema) {
     ir_call(op, ir_cast_bool8_first(args, schema, "cast_int32"))
@@ -7074,9 +7018,9 @@ ir_parse_cumall_cumany <- function(args, schema, scan_op) {
   # type (F48), so the typed allowlist is checked here, where the op still
   # has its own name.
   x_type <- tryCatch(unname(ir_infer_type(x, schema)), error = function(e) NA_character_)
-  if (!is.na(x_type) && !ir_type_gate(if (scan_op == "cummin") "cumall" else "cumany", x_type)) {
-    stop_type_needs_cpu(if (scan_op == "cummin") "cumall" else "cumany",
-                        "() of a ", x_type, ": not on the GPU.")
+  fn_name <- if (scan_op == "cummin") "cumall" else "cumany"
+  if (!is.na(x_type) && !ir_type_gate(fn_name, x_type)) {
+    stop_type_needs_cpu(fn_name, "() of a ", x_type, ": not on the GPU.")
   }
   if (ir_is_group_scalar(x)) {
     return(x)  # F123: a running all/any of one value is that value
@@ -7196,6 +7140,25 @@ ir_is_string_type <- function(ir_node, schema) {
   identical(unname(ir_infer_type(ir_node, schema)), "STRING")
 }
 
+# Parse an argument that must be a STRING; NULL (the CPU) for any other type.
+ir_parse_string <- function(raw_expr, env, schema) {
+  ir <- ir_parse_expr(raw_expr, env, schema)
+  if (is.null(ir) || !ir_is_string_type(ir, schema)) {
+    return(NULL)
+  }
+  ir
+}
+
+# The value of an argument that must be one constant, non-NA string, or NULL.
+ir_constant_string <- function(raw_expr, env, schema) {
+  got <- ir_eval_constant(raw_expr, env, schema)
+  value <- got$value
+  if (!got$ok || !is.character(value) || length(value) != 1L || is.na(value)) {
+    return(NULL)
+  }
+  value
+}
+
 # The parse hook of toupper()/tolower(): any other type is the CPU's.
 ir_parse_string_op <- function(op) {
   force(op)
@@ -7219,11 +7182,10 @@ ir_parse_string_op <- function(op) {
 #' @keywords internal
 ir_parse_nchar <- function(expr, env, schema) {
   proto <- function(x, type = "chars", allowNA = FALSE, keepNA = NA) NULL
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
 
   if (ir_arg_supplied(present_args, "allowNA") || ir_arg_supplied(present_args, "keepNA")) {
     return(NULL)
@@ -7238,8 +7200,8 @@ ir_parse_nchar <- function(expr, env, schema) {
     return(NULL)
   }
 
-  x_ir <- ir_parse_expr(present_args$x, env, schema)
-  if (is.null(x_ir) || !ir_is_string_type(x_ir, schema)) {
+  x_ir <- ir_parse_string(present_args$x, env, schema)
+  if (is.null(x_ir)) {
     return(NULL)
   }
 
@@ -7263,17 +7225,16 @@ ir_parse_nchar <- function(expr, env, schema) {
 #' @keywords internal
 ir_parse_substr <- function(expr, env, schema) {
   proto <- function(x, start, stop) NULL
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
   if (is.null(present_args$x) || is.null(present_args$start) || is.null(present_args$stop)) {
     return(NULL)
   }
 
-  x_ir <- ir_parse_expr(present_args$x, env, schema)
-  if (is.null(x_ir) || !ir_is_string_type(x_ir, schema)) {
+  x_ir <- ir_parse_string(present_args$x, env, schema)
+  if (is.null(x_ir)) {
     return(NULL)
   }
 
@@ -7310,11 +7271,10 @@ ir_parse_substr <- function(expr, env, schema) {
 #' @keywords internal
 ir_parse_trimws <- function(expr, env, schema) {
   proto <- function(x, which = "both", whitespace = "[ \t\r\n]") NULL
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
 
   if (ir_arg_supplied(present_args, "whitespace")) {
     return(NULL)
@@ -7323,8 +7283,8 @@ ir_parse_trimws <- function(expr, env, schema) {
     return(NULL)
   }
 
-  x_ir <- ir_parse_expr(present_args$x, env, schema)
-  if (is.null(x_ir) || !ir_is_string_type(x_ir, schema)) {
+  x_ir <- ir_parse_string(present_args$x, env, schema)
+  if (is.null(x_ir)) {
     return(NULL)
   }
 
@@ -7385,11 +7345,10 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
   } else {
     function(..., sep = " ", collapse = NULL, recycle0 = FALSE) NULL
   }
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
 
   if (!is.null(present_args[["collapse"]])) {
     return(NULL)
@@ -7411,12 +7370,10 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
   if (!is_paste0) {
     controls <- c("sep", controls)
     if ("sep" %in% arg_names) {
-      sep_eval <- ir_eval_constant(present_args[["sep"]], env, schema)
-      if (!sep_eval$ok || !is.character(sep_eval$value) || length(sep_eval$value) != 1 ||
-          is.na(sep_eval$value)) {
+      sep_val <- ir_constant_string(present_args[["sep"]], env, schema)
+      if (is.null(sep_val)) {
         return(NULL)
       }
-      sep_val <- sep_eval$value
     }
   }
 
@@ -7427,9 +7384,9 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
 
   dot_irs <- vector("list", length(dots_raw))
   for (i in seq_along(dots_raw)) {
-    node <- ir_parse_expr(dots_raw[[i]], env, schema)
-    if (is.null(node) || !ir_is_string_type(node, schema)) {
-      return(NULL)  # non-STRING/unparseable arg: fall back (no as.character())
+    node <- ir_parse_string(dots_raw[[i]], env, schema)
+    if (is.null(node)) {
+      return(NULL)
     }
     dot_irs[[i]] <- node
   }
@@ -7467,45 +7424,37 @@ ir_parse_paste_call <- function(expr, env, schema, fn_name) {
 #' @keywords internal
 ir_parse_grepl <- function(expr, env, schema) {
   proto <- function(pattern, x, ignore.case = FALSE, perl = FALSE, fixed = FALSE, useBytes = FALSE) NULL
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
 
-  if (ir_arg_supplied(present_args, "ignore.case") || ir_arg_supplied(present_args, "perl") ||
-      ir_arg_supplied(present_args, "useBytes")) {
+  if (any(c("ignore.case", "perl", "useBytes") %in% names(present_args))) {
     return(NULL)
   }
   if (is.null(present_args$pattern) || is.null(present_args$x)) {
     return(NULL)
   }
 
-  pattern_eval <- ir_eval_constant(present_args$pattern, env, schema)
-  if (!pattern_eval$ok || !is.character(pattern_eval$value) ||
-      length(pattern_eval$value) != 1 || is.na(pattern_eval$value)) {
+  pattern <- ir_constant_string(present_args$pattern, env, schema)
+  if (is.null(pattern)) {
     return(NULL)
   }
 
-  fixed_val <- FALSE
-  if (!is.null(present_args$fixed)) {
-    fixed_eval <- ir_eval_constant(present_args$fixed, env, schema)
-    if (!fixed_eval$ok || !is.logical(fixed_eval$value) || length(fixed_eval$value) != 1 ||
-        is.na(fixed_eval$value)) {
-      return(NULL)
-    }
-    fixed_val <- fixed_eval$value
-  }
-
-  x_ir <- ir_parse_expr(present_args$x, env, schema)
-  if (is.null(x_ir) || !ir_is_string_type(x_ir, schema)) {
+  fixed <- if (is.null(present_args$fixed)) FALSE else ir_na_flag_value(present_args$fixed, env, schema)
+  if (is.null(fixed)) {
     return(NULL)
   }
 
-  run_pattern <- pattern_eval$value
+  x_ir <- ir_parse_string(present_args$x, env, schema)
+  if (is.null(x_ir)) {
+    return(NULL)
+  }
+
+  run_pattern <- pattern
   dotall <- FALSE
-  if (!fixed_val) {
-    plan <- regex_gpu_plan(pattern_eval$value, "grepl")
+  if (!fixed) {
+    plan <- regex_gpu_plan(pattern, "grepl")
     if (!plan$ok) {
       fallback_cause(plan$reason)
       return(NULL)
@@ -7514,7 +7463,7 @@ ir_parse_grepl <- function(expr, env, schema) {
     dotall <- plan$dotall
   }
 
-  ir_call("grepl", list(x_ir, ir_lit_from_r(pattern_eval$value), ir_lit_from_r(fixed_val),
+  ir_call("grepl", list(x_ir, ir_lit_from_r(pattern), ir_lit_from_r(fixed),
                         ir_lit_from_r(run_pattern), ir_lit_from_r(dotall)))
 }
 
@@ -7540,14 +7489,12 @@ ir_parse_grepl <- function(expr, env, schema) {
 ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
   proto <- function(pattern, replacement, x, ignore.case = FALSE, perl = FALSE,
                      fixed = FALSE, useBytes = FALSE) NULL
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
 
-  if (ir_arg_supplied(present_args, "ignore.case") || ir_arg_supplied(present_args, "perl") ||
-      ir_arg_supplied(present_args, "useBytes")) {
+  if (any(c("ignore.case", "perl", "useBytes") %in% names(present_args))) {
     return(NULL)
   }
   if (is.null(present_args$pattern) || is.null(present_args$replacement) ||
@@ -7555,43 +7502,36 @@ ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
     return(NULL)
   }
 
-  pattern_eval <- ir_eval_constant(present_args$pattern, env, schema)
-  if (!pattern_eval$ok || !is.character(pattern_eval$value) ||
-      length(pattern_eval$value) != 1 || is.na(pattern_eval$value)) {
+  pattern <- ir_constant_string(present_args$pattern, env, schema)
+  if (is.null(pattern)) {
     return(NULL)
   }
-  repl_eval <- ir_eval_constant(present_args$replacement, env, schema)
-  if (!repl_eval$ok || !is.character(repl_eval$value) ||
-      length(repl_eval$value) != 1 || is.na(repl_eval$value)) {
-    return(NULL)
-  }
-
-  fixed_val <- FALSE
-  if (!is.null(present_args$fixed)) {
-    fixed_eval <- ir_eval_constant(present_args$fixed, env, schema)
-    if (!fixed_eval$ok || !is.logical(fixed_eval$value) || length(fixed_eval$value) != 1 ||
-        is.na(fixed_eval$value)) {
-      return(NULL)
-    }
-    fixed_val <- fixed_eval$value
-  }
-
-  x_ir <- ir_parse_expr(present_args$x, env, schema)
-  if (is.null(x_ir) || !ir_is_string_type(x_ir, schema)) {
+  repl <- ir_constant_string(present_args$replacement, env, schema)
+  if (is.null(repl)) {
     return(NULL)
   }
 
-  run_pattern <- pattern_eval$value
-  run_repl <- repl_eval$value
+  fixed <- if (is.null(present_args$fixed)) FALSE else ir_na_flag_value(present_args$fixed, env, schema)
+  if (is.null(fixed)) {
+    return(NULL)
+  }
+
+  x_ir <- ir_parse_string(present_args$x, env, schema)
+  if (is.null(x_ir)) {
+    return(NULL)
+  }
+
+  run_pattern <- pattern
+  run_repl <- repl
   dotall <- FALSE
-  if (fixed_val) {
+  if (fixed) {
     if (!nzchar(run_pattern)) {
       # dplyr raises "zero-length pattern"
       fallback_cause(sprintf("`%s()` with an empty `fixed = TRUE` pattern: R raises an error.", fn_name))
       return(NULL)
     }
   } else {
-    plan <- regex_gpu_plan(pattern_eval$value, fn_name, repl_eval$value)
+    plan <- regex_gpu_plan(pattern, fn_name, repl)
     if (!plan$ok) {
       fallback_cause(plan$reason)
       return(NULL)
@@ -7601,8 +7541,8 @@ ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
     dotall <- plan$dotall
   }
 
-  ir_call(fn_name, list(x_ir, ir_lit_from_r(pattern_eval$value),
-                        ir_lit_from_r(repl_eval$value), ir_lit_from_r(fixed_val),
+  ir_call(fn_name, list(x_ir, ir_lit_from_r(pattern),
+                        ir_lit_from_r(repl), ir_lit_from_r(fixed),
                         ir_lit_from_r(run_pattern), ir_lit_from_r(run_repl),
                         ir_lit_from_r(dotall)))
 }
@@ -7619,35 +7559,27 @@ ir_parse_sub_gsub <- function(expr, env, schema, fn_name) {
 #' which needs an explicit NA-to-FALSE fixup.
 #' @keywords internal
 ir_parse_starts_ends_with <- function(expr, env, schema, fn_name) {
-  proto <- if (identical(fn_name, "startsWith")) {
-    function(x, prefix) NULL
-  } else {
-    function(x, suffix) NULL
-  }
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  starts <- identical(fn_name, "startsWith")
+  proto <- if (starts) function(x, prefix) NULL else function(x, suffix) NULL
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
-  target_name <- if (identical(fn_name, "startsWith")) "prefix" else "suffix"
-
+  target_name <- if (starts) "prefix" else "suffix"
   if (is.null(present_args$x) || is.null(present_args[[target_name]])) {
     return(NULL)
   }
 
-  x_ir <- ir_parse_expr(present_args$x, env, schema)
-  if (is.null(x_ir) || !ir_is_string_type(x_ir, schema)) {
+  x_ir <- ir_parse_string(present_args$x, env, schema)
+  if (is.null(x_ir)) {
     return(NULL)
   }
 
-  target_eval <- ir_eval_constant(present_args[[target_name]], env, schema)
-  if (!target_eval$ok || !is.character(target_eval$value) ||
-      length(target_eval$value) != 1 || is.na(target_eval$value)) {
+  target <- ir_constant_string(present_args[[target_name]], env, schema)
+  if (is.null(target)) {
     return(NULL)
   }
-
-  op <- if (identical(fn_name, "startsWith")) "starts_with" else "ends_with"
-  ir_call(op, list(x_ir, ir_lit_from_r(target_eval$value)))
+  ir_call(if (starts) "starts_with" else "ends_with", list(x_ir, ir_lit_from_r(target)))
 }
 
 # -----------------------------------------------------------------------------
@@ -7775,11 +7707,10 @@ ir_parse_lubridate_accessor <- function(expr, env, schema, fn_name) {
                      week_start = getOption("lubridate.week.start", 7),
                      locale = Sys.getlocale("LC_TIME")) NULL
   )
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
 
   if (length(set_diff(names(present_args), "x")) > 0) {
     return(NULL)  # any optional control present at all: not implemented this wave
@@ -7842,11 +7773,10 @@ ir_parse_lubridate_rounding <- function(expr, env, schema, fn_name) {
                             week_start = getOption("lubridate.week.start", 7)) NULL,
     round_date = function(x, unit = "second", week_start = getOption("lubridate.week.start", 7)) NULL
   )
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
+  present_args <- ir_match_args(expr, proto)
+  if (is.null(present_args)) {
     return(NULL)
   }
-  present_args <- as.list(present)[-1]
   if (length(set_diff(names(present_args), c("x", "unit"))) > 0 || is.null(present_args$x)) {
     return(NULL)
   }
@@ -8003,7 +7933,7 @@ ir_call_registry <- list(
   }),
 
   "exp" = ir_op(1L, type_float64),
-  "abs" = ir_op(1L, type_abs, parse = ir_parse_bool8_cast("abs", "cast_int32")),
+  "abs" = ir_op(1L, type_abs, parse = ir_parse_bool8_int("abs")),
   "floor" = ir_op(1L, type_float64),
   "ceil" = ir_op(1L, type_float64),
   "sin" = ir_op(1L, type_float64),
@@ -8129,8 +8059,8 @@ ir_call_registry <- list(
   # (src/ops_window.cpp).
   "mean" = ir_op(1L, type_mean_median, window = "agg"),
   "sum" = ir_op(1L, type_window_int_sum, window = "agg"),
-  "min" = ir_op(1L, type_arg1, parse = ir_parse_minmax("min"), window = "agg"),
-  "max" = ir_op(1L, type_arg1, parse = ir_parse_minmax("max"), window = "agg"),
+  "min" = ir_op(1L, type_arg1, parse = ir_parse_bool8_int("min"), window = "agg"),
+  "max" = ir_op(1L, type_arg1, parse = ir_parse_bool8_int("max"), window = "agg"),
   "n" = ir_op(0L, type_int32, window = "agg"),
   "sd" = ir_op(1L, type_float64, window = "agg"),
   "var" = ir_op(1L, type_float64, window = "agg"),
