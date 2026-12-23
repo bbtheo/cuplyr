@@ -57,12 +57,14 @@ resolve_grouping_dots <- function(.data, dots, call = rlang::caller_env(),
 # @param call,verb As resolve_grouping_dots()'s `call` and `notice_verb`
 # @param factor_reason,window_reason The verb's fallback reasons for a factor
 #   expression, and for window keys mutate() could not build
+# @param screen_named Are the dots named before narm_screen()? It words its reason for an
+#   unnamed across() differently, and distinct() has always named its dots first.
 # @return As resolve_grouping_dots()
 compute_key_dots <- function(.data, dots, call = rlang::caller_env(), verb,
-                             factor_reason, window_reason) {
+                             factor_reason, window_reason, screen_named = FALSE) {
   schema <- current_schema(.data)
   # (the loop below may give a key up after parsing it)
-  impure <- narm_screen(dots, schema)
+  impure <- narm_screen(if (screen_named) name_dots_silently(dots) else dots, schema)
   if (!is.null(impure)) {
     fallback_dot_failed(attr(impure, "expr"), as.character(impure))
     return(NULL)

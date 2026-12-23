@@ -681,6 +681,11 @@ reframe_native_plan <- function(dots, schema) {
     }))
   }
   wide_quos <- rlang::new_quosures(wide_dots)
+  # (the check of the user's dots can't see this one: it never judges dot 1, whose
+  # `.data[[k]]` may name anything once it has become several wide dots)
+  if (summarise_dots_are_sequential(wide_quos)) {
+    return(no(NA_integer_, "a later expression reads or redefines the name an earlier one assigns; dplyr evaluates them in sequence."))
+  }
   wide_info <- reframe_wide_dots_ok(wide_quos, schema, unname(verified[names(wide_quos)]))
   if (is.null(wide_info)) {
     # (the claim names a wide dot: the user's dot is its owner)

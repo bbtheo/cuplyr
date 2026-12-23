@@ -134,7 +134,8 @@ distinct.tbl_gpu <- function(.data, ..., .keep_all = FALSE) {
   keyed <- compute_key_dots(
     .data, dots, verb = "distinct",
     factor_reason = "a factor key outside the places the GPU handles is resolved through its labels by dplyr.",
-    window_reason = "the computed keys could not be built on the GPU."
+    window_reason = "the computed keys could not be built on the GPU.",
+    screen_named = TRUE
   )
   if (is.null(keyed)) {
     return(distinct_fallback(
