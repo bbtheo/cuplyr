@@ -288,8 +288,7 @@ col_attrs_rebuilt_keys <- function(col_attrs, x, keys, schema) {
     e$names_const <- NULL
     out[nm] <- list(if (length(e) > 0L) e)
   }
-  out <- out[!vapply(out, is.null, logical(1))]
-  if (length(out) > 0L) out
+  col_attrs_compact(out)
 }
 
 # The keys among `keys` whose names a summarise() of `x` can't give natively:
@@ -330,8 +329,13 @@ col_attrs_drop_names <- function(out) {
     e$names_const <- NULL
     ca[nm] <- list(if (length(e) > 0L) e)
   }
-  ca <- ca[!vapply(ca, is.null, logical(1))]
-  set_tbl_gpu_field(out, "col_attrs", if (length(ca) > 0L) ca)
+  set_tbl_gpu_field(out, "col_attrs", col_attrs_compact(ca))
+}
+
+# `col_attrs` without its NULL entries; NULL when none is left.
+col_attrs_compact <- function(col_attrs) {
+  col_attrs <- col_attrs[!vapply(col_attrs, is.null, logical(1))]
+  if (length(col_attrs) > 0L) col_attrs
 }
 
 # Does a join of type `join_type` of `x` and `y` (a tbl_gpu) meet element names
@@ -361,14 +365,12 @@ join_names_cols <- function(x, y, join_type) {
   unique(c(named(x, join_type %in% c("right", "full")), named(y, join_type %in% c("left", "full"))))
 }
 
-# Does a column hold what a row bind must combine by dplyr's own rules (names
-# of any kind, which vctrs concatenates with `""` for an input without; a
+# Does a column's entry hold what a row bind must combine by dplyr's own rules
+# (names of any kind, which vctrs concatenates with `""` for an input without; a
 # one-column matrix, which it stacks)? Constant attributes are dropped by a
 # bind, which is what the GPU bind does.
-# @keywords internal
-col_binds_by_rule <- function(col) {
-  e <- col_attrs_entry(col)
-  !is.null(e) && (!is.null(e[["names"]]) || !is.null(e$names_const) || isTRUE(e$matrix))
+col_entry_binds_by_rule <- function(e) {
+  !is.null(e[["names"]]) || !is.null(e$names_const) || isTRUE(e$matrix)
 }
 
 # The reason a bind/set operation/rows_*() of these inputs (tbl_gpus and data
@@ -378,11 +380,12 @@ col_bind_reason <- function(dots) {
   for (d in dots) {
     cols <- if (is_tbl_gpu(d)) {
       if (is.null(.subset2(d, "col_attrs"))) next
-      names(Filter(function(e) !is.null(e[["names"]]) || !is.null(e$names_const) || isTRUE(e$matrix),
-                   .subset2(d, "col_attrs")))
+      names(Filter(col_entry_binds_by_rule, .subset2(d, "col_attrs")))
     } else if (is.data.frame(d)) {
       nms <- names(d)
-      nms[vapply(d, function(col) !is.null(attributes(col)) && col_binds_by_rule(col), logical(1))]
+      nms[vapply(d, function(col) {
+        !is.null(attributes(col)) && col_entry_binds_by_rule(col_attrs_entry(col))
+      }, logical(1))]
     } else {
       next
     }
@@ -448,8 +451,7 @@ join_col_attrs <- function(join_type, x, y, join_spec, suffix, keep, new_schema)
     ya[[info$source_names[[i]]]]
   })
   names(out) <- info$names
-  out <- out[!vapply(out, is.null, logical(1))]
-  if (length(out) > 0L) out
+  col_attrs_compact(out)
 }
 
 # Has a constant value (a mutate() dot that read no column) attributes besides
@@ -515,8 +517,7 @@ col_attrs_without_names <- function(col_attrs) {
       col_attrs[nm] <- list(if (length(e) > 0L) e)
     }
   }
-  col_attrs <- col_attrs[!vapply(col_attrs, is.null, logical(1))]
-  if (length(col_attrs) > 0L) col_attrs
+  col_attrs_compact(col_attrs)
 }
 
 # For each output column of `node`, which entry it takes: the position of the

@@ -160,7 +160,7 @@ expr_has_rewritten_formula <- function(expr, .scan = TRUE) {
 # @param col_name Character scalar, this column's name (for `cur_column()`)
 # @return `expr` with every substitution applied
 # @keywords internal
-substitute_across_placeholders <- function(expr, replacement, col_name, subst_dot = TRUE) {
+substitute_across_placeholders <- function(expr, replacement, col_name, syms = c(".x", ".")) {
   # An empty/missing argument slot (e.g. the elided row-index in `x[, 1]`,
   # which as.list()/recursion below can surface as one of `expr`'s own
   # "parts") is a special R sentinel: FORCING it (is.symbol()/is.call()/
@@ -174,10 +174,7 @@ substitute_across_placeholders <- function(expr, replacement, col_name, subst_do
     return(expr)
   }
   if (is.symbol(expr)) {
-    if (subst_dot && (identical(expr, as.symbol(".x")) || identical(expr, as.symbol(".")))) {
-      return(replacement)
-    }
-    return(expr)
+    return(if (as.character(expr) %in% syms) replacement else expr)
   }
   if (is.call(expr)) {
     if (identical(call_head_name(expr), "cur_column") && length(expr) == 1) {
@@ -185,8 +182,7 @@ substitute_across_placeholders <- function(expr, replacement, col_name, subst_do
     }
     parts <- as.list(expr)
     parts <- lapply(parts, substitute_across_placeholders,
-                     replacement = replacement, col_name = col_name,
-                     subst_dot = subst_dot)
+                    replacement = replacement, col_name = col_name, syms = syms)
     return(call_with_attrs_of(as.call(parts), expr))
   }
   expr
@@ -420,33 +416,13 @@ expr_fallback_shape <- function(expr, extra_names, top_level = FALSE) {
 # error, since dplyr itself supports it).
 # @keywords internal
 across_call_has_unpack <- function(expr) {
-  proto <- function(.cols, .fns, ..., .names = NULL, .unpack = FALSE) NULL
-  matched <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
+  matched <- tryCatch(rlang::call_match(expr, across_proto, defaults = FALSE), error = function(e) NULL)
   if (is.null(matched) || !".unpack" %in% names(matched)) {
     return(FALSE)
   }
   # Anything but a literal FALSE (TRUE, a glue string, a variable, an invalid
   # value dplyr must reject) goes to dplyr.
   !identical(matched$.unpack, FALSE)
-}
-
-# Internal: run the real dplyr verb on the CPU, for a call whose dots
-# contain a deferred across()-family shape (dots_need_fallback() == TRUE).
-# A thin wrapper over gpu_fallback() (R/fallback.R) -- the exact same
-# "materialize, collect, restore group_by(), re-run the real verb, re-
-# upload" primitive every other CPU-fallback verb in this package already
-# uses.
-#
-# @param verb_name Character, for the fallback notification
-# @param .data A tbl_gpu
-# @param call_fn A function of one argument (a tibble, already grouped if
-#   `.data` was grouped) that calls the real dplyr verb with the ORIGINAL
-#   (pre-expansion) dots and every other original argument
-# @return A new tbl_gpu (see gpu_fallback())
-# @keywords internal
-verb_across_fallback <- function(verb_name, .data, call_fn,
-                                 reason = "an across()-family call is used in a shape the GPU does not support.") {
-  gpu_fallback(verb_name, .data, call_fn, reason = reason)
 }
 
 # =============================================================================
@@ -628,8 +604,7 @@ substitute_cur_group_id <- function(.data, dots, group_cols, by = FALSE, rowwise
     }
     # Keep every field of `.data` (group_drop, fixed_keys, frame meta, ...);
     # only the data and its schema change.
-    new_data <- .data
-    new_data <- set_tbl_gpu_field(new_data, "ptr", joined$ptr)
+    new_data <- set_tbl_gpu_field(.data, "ptr", joined$ptr)
     new_data <- set_tbl_gpu_field(new_data, "schema", joined$schema)
     new_data <- set_tbl_gpu_field(new_data, "lazy_ops", NULL)
     new_data <- set_tbl_gpu_field(new_data, "exec_mode", joined$exec_mode)
@@ -902,23 +877,13 @@ make_fn_spec <- function(label, build, env = NULL) {
   list(label = label, build = build, env = env)
 }
 
-# Function names the IR / aggregation layer can lower natively. A `.fns`
-# VALUE identical to one of these is emitted as a plain `name(col)` call.
-# @keywords internal
-across_known_fn_names <- function() {
-  across_registry_names()$known
-}
-
-# Call heads an inlined VALUE body may use: everything the IR lowers by name.
-# A body with any other call (UseMethod, missing, sapply, a nested function,
-# `{`, `pkg::fn`, ...) is not inlined, since dplyr calls the value in a real
-# frame instead.
-# @keywords internal
-across_native_heads <- function() {
-  across_registry_names()$heads
-}
-
-# Both name sets above derive only from the IR registry, which is built when
+# `known`: the function names the IR / aggregation layer lowers natively (a
+# `.fns` VALUE identical to one of these is emitted as a plain `name(col)`
+# call); `candidates`: those plus identity(). `heads`: the call heads an inlined
+# VALUE body may use, everything the IR lowers by name. A body with any other
+# call (UseMethod, missing, sapply, a nested function, `{`, `pkg::fn`, ...) is
+# not inlined, since dplyr calls the value in a real frame instead.
+# The sets derive only from the IR registry, which is built when
 # the namespace loads, so they're computed once per session. The cache is
 # keyed on the registry's names and ir_internal_ops (identical() is a pointer
 # check while they're unchanged), so a test that mocks the registry still
@@ -955,7 +920,7 @@ across_expr_native <- function(expr) {
     return(TRUE)
   }
   head <- expr[[1]]
-  if (!is.symbol(head) || !as.character(head) %in% across_native_heads()) {
+  if (!is.symbol(head) || !as.character(head) %in% across_registry_names()$heads) {
     return(FALSE)
   }
   all(vapply(as.list(expr)[-1], across_expr_native, logical(1)))
@@ -1051,10 +1016,7 @@ across_formula_build <- function(rhs) {
 # Build spec for an inlined one-formal lambda body.
 # @keywords internal
 across_lambda_build <- function(formal, body_expr) {
-  function(col_sym, col_name) {
-    substituted <- substitute_across_placeholders(body_expr, col_sym, col_name, subst_dot = FALSE)
-    substitute_symbol(substituted, formal, col_sym)
-  }
+  function(col_sym, col_name) substitute_across_placeholders(body_expr, col_sym, col_name, syms = formal)
 }
 
 # `spec` when its instantiated body is fully native, else NULL.
@@ -1168,14 +1130,15 @@ parse_single_fn <- function(fn_expr, env, scope, extra_args = list()) {
       return(make_fn_spec(NULL, across_lambda_build(names(formals_pairlist)[1], body_expr), env = env))
     }
   }
-  value <- tryCatch(
-    if (is.language(fn_expr) && !inherits(fn_expr, "formula")) eval(fn_expr, env) else fn_expr,
+  across_value_spec(across_eval_fns(fn_expr, env), fn_expr, env, scope, extra_args)
+}
+
+# The value of a `.fns` expression (NULL when evaluating it fails).
+across_eval_fns <- function(fns_expr, env) {
+  tryCatch(
+    if (is.language(fns_expr) && !inherits(fns_expr, "formula")) eval(fns_expr, env) else fns_expr,
     error = function(e) NULL
   )
-  if (is.null(value)) {
-    return(NULL)
-  }
-  across_value_spec(value, fn_expr, env, scope, extra_args)
 }
 
 # Parse across()'s `.fns` argument into `list(specs, is_list)`, where
@@ -1207,57 +1170,44 @@ parse_across_fns <- function(fns_expr, env, scope, extra_args = list()) {
   }
 
   if (identical(call_head_name(fns_expr), "list") && !inherits(fns_expr, "formula")) {
-    elts <- as.list(fns_expr)[-1]
-    if (length(elts) == 0) {
-      return(NULL)
-    }
-    elt_names <- names(elts)
-    if (is.null(elt_names)) elt_names <- rep("", length(elts))
-    specs <- vector("list", length(elts))
-    for (i in seq_along(elts)) {
-      one <- parse_single_fn(elts[[i]], env, scope, extra_args)
-      if (is.null(one)) return(NULL)
-      one$label <- if (nzchar(elt_names[i])) elt_names[i] else as.character(i)
-      specs[[i]] <- one
-    }
-    return(list(specs = specs, is_list = TRUE))
+    return(across_fns_list(as.list(fns_expr)[-1], TRUE, env, scope, extra_args))
   }
 
-  # A literal function/formula
-  if (!inherits(fns_expr, "formula") && (is_formula_expr(fns_expr) || is_lambda_expr(fns_expr))) {
-    one <- parse_single_fn(fns_expr, env, scope, extra_args)
-    if (is.null(one)) return(NULL)
-    one$label <- "1"
-    return(list(specs = list(one), is_list = FALSE))
-  }
-
-  # Anything else is a value: evaluate once, dispatch on its type
-  value <- tryCatch(
-    if (is.language(fns_expr) && !inherits(fns_expr, "formula")) eval(fns_expr, env) else fns_expr,
-    error = function(e) NULL
-  )
-  if (is.null(value)) {
-    return(NULL)
-  }
-  if (is.list(value) && !inherits(value, "formula") && !is.data.frame(value)) {
-    if (length(value) == 0) {
-      return(NULL)
+  one <- if (!inherits(fns_expr, "formula") && (is_formula_expr(fns_expr) || is_lambda_expr(fns_expr))) {
+    parse_single_fn(fns_expr, env, scope, extra_args)
+  } else {
+    # Anything else is a value: evaluate once, dispatch on its type
+    value <- across_eval_fns(fns_expr, env)
+    if (is.list(value) && !inherits(value, "formula") && !is.data.frame(value)) {
+      return(across_fns_list(value, FALSE, env, scope, extra_args))
     }
-    vnames <- names(value)
-    if (is.null(vnames)) vnames <- rep("", length(value))
-    specs <- vector("list", length(value))
-    for (i in seq_along(value)) {
-      one <- across_value_spec(value[[i]], NULL, env, scope, extra_args)
-      if (is.null(one)) return(NULL)
-      one$label <- if (nzchar(vnames[i])) vnames[i] else as.character(i)
-      specs[[i]] <- one
-    }
-    return(list(specs = specs, is_list = TRUE))
+    across_value_spec(value, fns_expr, env, scope, extra_args)
   }
-  one <- across_value_spec(value, fns_expr, env, scope, extra_args)
   if (is.null(one)) return(NULL)
   one$label <- "1"
   list(specs = list(one), is_list = FALSE)
+}
+
+# parse_across_fns() of a list `.fns`: `elts` are its element expressions
+# (`literal`, a `list(...)` call) or its values. Unnamed ones are labelled by
+# position.
+across_fns_list <- function(elts, literal, env, scope, extra_args) {
+  if (length(elts) == 0) {
+    return(NULL)
+  }
+  elt_names <- names(elts) %||% rep("", length(elts))
+  specs <- vector("list", length(elts))
+  for (i in seq_along(elts)) {
+    one <- if (literal) {
+      parse_single_fn(elts[[i]], env, scope, extra_args)
+    } else {
+      across_value_spec(elts[[i]], NULL, env, scope, extra_args)
+    }
+    if (is.null(one)) return(NULL)
+    one$label <- if (nzchar(elt_names[i])) elt_names[i] else as.character(i)
+    specs[[i]] <- one
+  }
+  list(specs = specs, is_list = TRUE)
 }
 
 # TRUE for a numeric constant expression such as `-1` or `1/3`.
@@ -1299,29 +1249,6 @@ across_extra_args <- function(args, env, scope) {
   out
 }
 
-# Recursively substitute every bare occurrence of symbol named `sym_name`
-# with `replacement` -- used for a lambda's own (arbitrarily-named) formal
-# parameter, distinct from substitute_across_placeholders()'s fixed `.x`/
-# `.`/`cur_column()` handling.
-# @keywords internal
-substitute_symbol <- function(expr, sym_name, replacement) {
-  if (rlang::is_missing(expr)) {
-    return(expr)
-  }
-  if (is.symbol(expr)) {
-    if (identical(as.character(expr), sym_name)) {
-      return(replacement)
-    }
-    return(expr)
-  }
-  if (is.call(expr)) {
-    parts <- as.list(expr)
-    parts <- lapply(parts, substitute_symbol, sym_name = sym_name, replacement = replacement)
-    return(call_with_attrs_of(as.call(parts), expr))
-  }
-  expr
-}
-
 # =============================================================================
 # .names glue substitution -- across() only ever exposes `{.col}`/`{.fn}`
 # in this position (verified empirically; no arbitrary glue expressions),
@@ -1343,6 +1270,8 @@ apply_names_template <- function(template, col, fn_label) {
 # @keywords internal
 across_proto <- function(.cols, .fns, ..., .names = NULL, .unpack = FALSE) NULL
 if_any_all_proto <- function(.cols, .fns, ..., .names = NULL) NULL
+across_arg_names <- c(".cols", ".fns", ".names", ".unpack")
+if_any_all_arg_names <- c(".cols", ".fns", ".names")
 
 # Expand one top-level `across(.cols, .fns, ..., .names=, .unpack=)` dot
 # into a named list of ordinary quosures, one per (selected column x
@@ -1376,8 +1305,7 @@ expand_one_across <- function(expr, env, schema, group_cols, scope = schema$name
   # expands before the groups run, as `across()`)
   select_call <- if (across_expands(present)) call("across") else as.call(list(expr[[1L]]))
   cols <- across_resolve_or_fns_first(
-    cols_expr, env, schema, group_cols, select_call, present, scope,
-    c(".cols", ".fns", ".names", ".unpack")
+    cols_expr, env, schema, group_cols, select_call, present, scope, across_arg_names
   )
   if (isFALSE(cols)) {
     return(across_fallback_result(fallback_cause_take()))
@@ -1397,18 +1325,7 @@ expand_one_across <- function(expr, env, schema, group_cols, scope = schema$name
     across_fallback_result(reason)
   }
 
-  extra_args <- across_extra_args(
-    present[!names(present) %in% c(".cols", ".fns", ".names", ".unpack")], env, scope
-  )
-  if (is.null(extra_args)) {
-    return(fallback())
-  }
-
-  fns_given <- ".fns" %in% names(present)
-  if (fns_given && is.null(present[[".fns"]])) {
-    return(fallback())
-  }
-  parsed <- parse_across_fns(if (fns_given) present[[".fns"]] else NULL, env, scope, extra_args)
+  parsed <- across_parse_call_fns(present, env, scope, across_arg_names)
   if (is.null(parsed)) {
     return(fallback())
   }
@@ -1479,7 +1396,7 @@ expand_one_across <- function(expr, env, schema, group_cols, scope = schema$name
 # @keywords internal
 across_expands <- function(present) {
   nms <- names(present)
-  all(nms %in% c(".cols", ".fns", ".names", ".unpack")) &&
+  all(nms %in% across_arg_names) &&
     (!".unpack" %in% nms || isFALSE(present[[".unpack"]]))
 }
 
@@ -1497,7 +1414,7 @@ across_resolve_or_fns_first <- function(cols_expr, env, schema, group_cols, sele
     withCallingHandlers(
       resolve_across_cols(cols_expr, env, schema, group_cols, error_call = select_call),
       error = function(e) {
-        if (across_fns_first_fallback(present, env, scope, known)) {
+        if (is.null(across_parse_call_fns(present, env, scope, known))) {
           invokeRestart("cuplyr_across_fns_first")
         }
       }
@@ -1512,24 +1429,20 @@ across_resolve_or_fns_first <- function(cols_expr, env, schema, group_cols, sele
   )
 }
 
-# TRUE iff the `.fns` of an across()/if_any() whose `.cols` selection raised an
-# error can't be taken natively (its extra arguments, a value that is not a
-# function, one that raises): dplyr evaluates `.fns` first, so the call is its to
-# run and to report. FALSE: `.fns` is fine, the selection error stands.
+# The `.fns` and extra arguments of an across()/if_any()/if_all() call, parsed
+# (parse_across_fns()); NULL when they can't be taken natively.
 # @param present The call's matched arguments
-# @param env,scope As in expand_one_across()
 # @param known The argument names that are not `...`
-# @keywords internal
-across_fns_first_fallback <- function(present, env, scope, known) {
+across_parse_call_fns <- function(present, env, scope, known) {
   extra_args <- across_extra_args(present[!names(present) %in% known], env, scope)
   if (is.null(extra_args)) {
-    return(TRUE)
+    return(NULL)
   }
   fns_given <- ".fns" %in% names(present)
   if (fns_given && is.null(present[[".fns"]])) {
-    return(TRUE)
+    return(NULL)
   }
-  is.null(parse_across_fns(if (fns_given) present[[".fns"]] else NULL, env, scope, extra_args))
+  parse_across_fns(if (fns_given) present[[".fns"]] else NULL, env, scope, extra_args)
 }
 
 # An empty expansion flagged for the whole-call CPU fallback.
@@ -1601,16 +1514,21 @@ stage_across_expansion <- function(expanded, taken) {
 # @keywords internal
 expr_reads_active_binding <- function(expr, cols, env) {
   for (v in setdiff(all.vars(expr), cols)) {
-    e <- env
-    while (!identical(e, emptyenv())) {
-      if (exists(v, envir = e, inherits = FALSE)) {
-        if (bindingIsActive(v, e)) {
-          return(TRUE)
-        }
-        break
-      }
-      e <- parent.env(e)
+    if (is_active_from(v, env)) {
+      return(TRUE)
     }
+  }
+  FALSE
+}
+
+# Is the binding of `name` seen from `env` an active one? (found in its own
+# frame; nothing is read or forced)
+is_active_from <- function(name, env) {
+  while (!identical(env, emptyenv())) {
+    if (exists(name, envir = env, inherits = FALSE)) {
+      return(bindingIsActive(name, env))
+    }
+    env <- parent.env(env)
   }
   FALSE
 }
@@ -1624,7 +1542,7 @@ expr_reads_active_binding <- function(expr, cols, env) {
 # @return `TRUE` when dplyr must run the call (a piece of known non-logical
 #   type is dplyr's error to raise), otherwise invisibly `FALSE`
 # @keywords internal
-check_across_predicate_piece <- function(piece, col, env, schema) {
+check_across_predicate_piece <- function(piece, env, schema) {
   # mutate() expands before substituting cur_group_id(), so a piece may still
   # contain the call; type it as the INT32 helper it will become.
   if (expr_contains_zero_arg_call(piece, "cur_group_id")) {
@@ -1657,12 +1575,9 @@ check_across_predicate_piece <- function(piece, col, env, schema) {
     ir <- ir_parse_quo(rlang::new_quosure(piece, env), schema)
     if (is.null(ir)) NULL else ir_infer_type(ir, schema)
   }), error = function(e) NULL))
-  if (is.null(type) || identical(unname(type), "BOOL8")) {
-    return(invisible(FALSE))
-  }
   # Known non-logical (or an NA type): dplyr raises the error itself, with
   # its own class, call and group context, from the CPU fallback.
-  TRUE
+  !is.null(type) && !identical(unname(type), "BOOL8")
 }
 
 # TRUE iff an if_any()/if_all() piece is NULL: the literal, or a column-free
@@ -1709,11 +1624,13 @@ expand_if_any_all <- function(expr, env, schema, group_cols, mode, verb = "filte
   select_call <- if (verb %in% c("mutate", "transmute")) as.call(list(expr[[1L]])) else call(mode)
   # (as in expand_one_across(): an error of `.fns` comes before the selection's)
   cols <- across_resolve_or_fns_first(
-    cols_expr, env, schema, group_cols, select_call, present, scope,
-    c(".cols", ".fns", ".names")
+    cols_expr, env, schema, group_cols, select_call, present, scope, if_any_all_arg_names
   )
+  fallback <- function() {
+    structure(rlang::new_quosure(FALSE, env), needs_fallback = TRUE)
+  }
   if (is.null(cols) || isFALSE(cols)) {
-    return(structure(rlang::new_quosure(FALSE, env), needs_fallback = TRUE))
+    return(fallback())
   }
   cols <- unname(cols)
   if (length(cols) == 0) {
@@ -1734,21 +1651,7 @@ expand_if_any_all <- function(expr, env, schema, group_cols, mode, verb = "filte
     return(rlang::new_quosure(value, env))
   }
 
-  fallback <- function() {
-    structure(rlang::new_quosure(FALSE, env), needs_fallback = TRUE)
-  }
-
-  extra_args <- across_extra_args(
-    present[!names(present) %in% c(".cols", ".fns", ".names")], env, scope
-  )
-  if (is.null(extra_args)) {
-    return(fallback())
-  }
-  fns_given <- ".fns" %in% names(present)
-  if (fns_given && is.null(present[[".fns"]])) {
-    return(fallback())
-  }
-  parsed <- parse_across_fns(if (fns_given) present[[".fns"]] else NULL, env, scope, extra_args)
+  parsed <- across_parse_call_fns(present, env, scope, if_any_all_arg_names)
   if (is.null(parsed)) {
     return(fallback())
   }
@@ -1776,7 +1679,7 @@ expand_if_any_all <- function(expr, env, schema, group_cols, mode, verb = "filte
         fallback_cause(spliced_rewritten_reason)
         return(fallback())
       }
-      if (check_across_predicate_piece(piece, col, piece_env, schema)) {
+      if (check_across_predicate_piece(piece, piece_env, schema)) {
         return(fallback())
       }
       # dplyr's combine raises for a NULL piece (also on zero rows), with its own
@@ -1924,11 +1827,10 @@ expand_across_dots <- function(dots, schema, group_cols, verb) {
       # The outputs' types come from the expansion as written, against the
       # columns before this dot
       if (track && !needs_fallback) {
-        after <- run
+        run_next <- run
         for (k in seq_along(expanded)) {
-          after <- across_run_set_inferred(after, names(expanded)[k], expanded[[k]], run, verb)
+          run_next <- across_run_set_inferred(run_next, names(expanded)[k], expanded[[k]], run, verb)
         }
-        run_next <- after
       }
       if (isTRUE(attr(expanded, "hazard"))) {
         if (mutating) {
@@ -2184,16 +2086,7 @@ across_is_plain_read <- function(e, schema, env, pure) {
       return(FALSE)
     }
     name <- as.character(e[[3L]])
-    if (!nzchar(name)) {
-      return(FALSE)
-    }
-    while (!identical(env, emptyenv())) {
-      if (exists(name, envir = env, inherits = FALSE)) {
-        return(!bindingIsActive(name, env))
-      }
-      env <- parent.env(env)
-    }
-    return(TRUE)
+    return(nzchar(name) && !is_active_from(name, env))
   }
   if (is.null(across_plain_value(obj, env))) {
     return(FALSE)

@@ -76,7 +76,7 @@ test_that("a function that can't be rewritten leaves every dot untouched", {
 })
 
 test_that("the registry name cache follows a mocked registry", {
-  expect_false("f60_bogus" %in% across_known_fn_names())
+  expect_false("f60_bogus" %in% across_registry_names()$known)
   local({
     testthat::local_mocked_bindings(
       ir_call_registry = local({
@@ -86,11 +86,11 @@ test_that("the registry name cache follows a mocked registry", {
       }),
       .package = "cuplyr"
     )
-    expect_true("f60_bogus" %in% across_known_fn_names())
-    expect_true("f60_bogus" %in% across_native_heads())
+    expect_true("f60_bogus" %in% across_registry_names()$known)
+    expect_true("f60_bogus" %in% across_registry_names()$heads)
   })
-  expect_false("f60_bogus" %in% across_known_fn_names())
-  expect_false("f60_bogus" %in% across_native_heads())
+  expect_false("f60_bogus" %in% across_registry_names()$known)
+  expect_false("f60_bogus" %in% across_registry_names()$heads)
 })
 
 # The per-dot screens before across() expansion skip their walk when

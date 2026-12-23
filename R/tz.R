@@ -216,25 +216,13 @@ append_schema_cols <- function(schema, names, types, tz = rep("UTC", length(name
 #' @return A `schema$tz` value
 #' @keywords internal
 propagate_tz <- function(node, input_schema, new_schema) {
-  if (is.null(input_schema$tz) && !identical(node$type, "mutate")) {
+  # Without a zone to carry and no POSIXct output there is nothing to track.
+  if (is.null(input_schema$tz) && !node_outputs_posixct(node)) {
     return(NULL)
   }
   nms <- input_schema$names
 
   if (identical(node$type, "mutate")) {
-    # Without a zone to carry and no POSIXct output there is nothing to track.
-    if (is.null(input_schema$tz)) {
-      posixct_out <- FALSE
-      for (e in node$expressions) {
-        if (identical(unname(e$output_type), "TIMESTAMP_MICROSECONDS")) {
-          posixct_out <- TRUE
-          break
-        }
-      }
-      if (!posixct_out) {
-        return(NULL)
-      }
-    }
     s <- input_schema
     for (expr in node$expressions) {
       s <- update_schema_for_expr(s, expr)

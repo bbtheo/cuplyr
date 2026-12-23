@@ -75,14 +75,7 @@ colwise_call_has_fn_head <- function(expr) {
 colwise_has_fn_head <- function(expr) {
   if (rlang::is_missing(expr)) return(FALSE)
   if (inherits(expr, "quosure")) return(colwise_has_fn_head(rlang::quo_get_expr(expr)))
-  if (!is.call(expr)) return(FALSE)
-  if (is.function(expr[[1L]])) return(TRUE)
-  # (only a call part can have a function-object head; reading the part inline
-  # keeps an empty argument slot, `x[, 1]`, from being forced)
-  for (i in seq_along(expr)) {
-    if (is.call(expr[[i]]) && colwise_has_fn_head(expr[[i]])) return(TRUE)
-  }
-  FALSE
+  is.call(expr) && colwise_call_has_fn_head(expr)
 }
 
 # `dots` with every function-object-headed call rewritten to a plain call;
@@ -301,9 +294,7 @@ colwise_sym_is_head <- function(expr, sym) {
 # @keywords internal
 colwise_calls_cur <- function(expr) {
   if (rlang::is_missing(expr) || !is.call(expr)) return(FALSE)
-  head <- expr[[1L]]
-  if (is.call(head) && length(head) == 3L && identical(head[[1L]], as.name("::"))) head <- head[[3L]]
-  if (is.symbol(head) && startsWith(as.character(head), "cur_")) return(TRUE)
+  if (startsWith(call_head_name(expr) %||% "", "cur_")) return(TRUE)
   any(vapply(as.list(expr), colwise_calls_cur, logical(1)))
 }
 

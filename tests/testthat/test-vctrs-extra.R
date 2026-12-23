@@ -36,7 +36,7 @@ test_that("a collected source's handles never resolve to another table", {
 
 test_that("running out of source ids is a loud error", {
   skip_if_no_gpu()
-  st <- vctrs_state_init()
+  st <- vctrs_state
   withr::defer(st$next_id <- saved)
   saved <- st$next_id
   st$next_id <- vctrs_max_source_id + 1
@@ -62,7 +62,7 @@ test_that("multi-table combines are stable under natural garbage collection", {
 
 test_that("pins taken for a vctrs call are released when it returns", {
   skip_if_no_gpu()
-  st <- vctrs_state_init()
+  st <- vctrs_state
   gi <- tbl_gpu(data.frame(x = 1:3))
   gd <- tbl_gpu(data.frame(x = c(1.5, 2.5)))
   lz <- tbl_gpu(data.frame(x = c(NA, 2, 3)), lazy = TRUE) |> dplyr::filter(x > 0 | is.na(x))

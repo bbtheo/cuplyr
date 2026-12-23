@@ -9,14 +9,11 @@
 # measured against R on this machine (see "Regular expressions" in
 # .claude/reference/architecture.md).
 
-# R's own whitespace set (`\s` and `[:space:]`; U+00A0 is not in it)
-regex_space_cps <- c(0x09:0x0D, 0x20, 0x1680, 0x2000:0x2006, 0x2008:0x200A, 0x2028, 0x2029,
-                     0x205F, 0x3000)
-# `[:blank:]`, `[:cntrl:]`, `[:xdigit:]`, `[:digit:]`: exact code point sets
-# (glibc's UTF-8 tables; under another LC_CTYPE nothing here holds, see
-# regex_utf8_locale())
+# The POSIX classes as exact code point sets (glibc's UTF-8 tables; under
+# another LC_CTYPE nothing here holds, see regex_utf8_locale()). `space` is
+# also R's `\s`; U+00A0 is not in it.
 regex_posix_cps <- list(
-  space = regex_space_cps,
+  space = c(0x09:0x0D, 0x20, 0x1680, 0x2000:0x2006, 0x2008:0x200A, 0x2028, 0x2029, 0x205F, 0x3000),
   blank = c(0x09, 0x20, 0x1680, 0x2000:0x2006, 0x2008:0x200A, 0x205F, 0x3000),
   cntrl = c(0x01:0x1F, 0x7F:0x9F, 0x2028, 0x2029),
   xdigit = c(0x30:0x39, 0x41:0x46, 0x61:0x66),

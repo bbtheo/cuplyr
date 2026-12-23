@@ -51,19 +51,19 @@
 
 vctrs_max_source_id <- .Machine$integer.max
 
-vctrs_state <- new.env(parent = emptyenv())
-
-vctrs_state_init <- function() {
-  if (is.null(vctrs_state$refs)) {
-    vctrs_state$refs <- new.env(parent = emptyenv())      # id -> entry
-    vctrs_state$by_addr <- new.env(parent = emptyenv())   # pointer address -> id
-    vctrs_state$pins <- new.env(parent = emptyenv())      # id -> list(tbl, n)
-    vctrs_state$next_id <- 1
-    vctrs_state$n_entries <- 0L
-    vctrs_state$sweep_at <- 256L
-  }
-  invisible(vctrs_state)
-}
+vctrs_state <- list2env(
+  list(
+    refs = new.env(parent = emptyenv()),        # id -> entry
+    by_addr = new.env(parent = emptyenv()),     # pointer address -> id
+    pins = new.env(parent = emptyenv()),        # id -> list(tbl, n)
+    memo = new.env(parent = emptyenv()),        # vctrs_computed()'s results
+    delegating = new.env(parent = emptyenv()),  # binder frames being delegated
+    next_id = 1,
+    n_entries = 0L,
+    sweep_at = 256L
+  ),
+  parent = emptyenv()
+)
 
 # Structural identity of a schema for gather purposes: column types and
 # factor levels by position (names are irrelevant to the physical gather).
@@ -77,7 +77,7 @@ vctrs_schema_sig <- function(schema) {
 # Drop registry entries whose source table has been garbage collected. Ids are
 # NOT recycled: a stale handle must never resolve to a different table.
 vctrs_sweep <- function() {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   for (key in ls(st$refs, all.names = TRUE)) {
     entry <- st$refs[[key]]
     if (is.null(rlang::wref_key(entry$wref)) && is.null(st$pins[[key]])) {
@@ -93,7 +93,7 @@ vctrs_sweep <- function() {
 }
 
 vctrs_new_id <- function() {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   if (st$n_entries >= st$sweep_at) {
     vctrs_sweep()
   }
@@ -110,7 +110,7 @@ vctrs_new_id <- function() {
 
 # Register a materialized table (non-NULL `ptr`) and return its source id.
 vctrs_register_source <- function(tbl) {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   ptr <- tbl$ptr
   addr <- rlang::obj_address(ptr)
   sig <- vctrs_schema_sig(tbl$schema)
@@ -141,7 +141,7 @@ vctrs_register_source <- function(tbl) {
 # key is cleared one collection later), so liveness is checked on the pointer
 # itself, and callers use the returned reference, never the weak one again.
 vctrs_lookup_source <- function(id) {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   entry <- st$refs[[as.character(id)]]
   ptr <- if (is.null(entry)) NULL else rlang::wref_key(entry$wref)
   dims <- if (is.null(ptr)) NULL else tryCatch(gpu_dim(ptr), error = function(e) NULL)
@@ -204,7 +204,7 @@ vctrs_entry_frame <- function(from) {
 }
 
 vctrs_unpin <- function(id) {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   key <- as.character(id)
   pin <- st$pins[[key]]
   if (is.null(pin)) {
@@ -222,7 +222,7 @@ vctrs_unpin <- function(id) {
 # Hold `tbl` strongly until frame `frame` (an environment from sys.frame())
 # returns, on any exit path.
 vctrs_pin_until_exit <- function(id, tbl, frame) {
-  st <- vctrs_state_init()
+  st <- vctrs_state
   key <- as.character(id)
   pin <- st$pins[[key]]
   st$pins[[key]] <- list(tbl = tbl, n = if (is.null(pin)) 1L else pin$n + 1L)
@@ -323,10 +323,7 @@ vctrs_computed <- function(x, entry) {
   if (entry <= 0L) {
     return(compute(x))
   }
-  st <- vctrs_state_init()
-  if (is.null(st$memo)) {
-    st$memo <- new.env(parent = emptyenv())
-  }
+  st <- vctrs_state
   frame <- sys.frame(entry)
   key <- paste(
     rlang::obj_address(frame), rlang::obj_address(x$ptr),
@@ -345,7 +342,7 @@ vctrs_computed <- function(x, entry) {
 
 vctrs_memo_drop <- function(key) {
   memo <- vctrs_state$memo
-  if (!is.null(memo) && exists(key, envir = memo, inherits = FALSE)) {
+  if (exists(key, envir = memo, inherits = FALSE)) {
     rm(list = key, envir = memo)
   }
   invisible(NULL)
@@ -373,14 +370,11 @@ vctrs_delegate_dplyr_binder <- function(x, entry) {
   if (is.null(found)) {
     return(invisible(NULL))
   }
-  st <- vctrs_state_init()
+  st <- vctrs_state
   key <- rlang::obj_address(found$env)
   # recursion guard: a proxy taken inside the delegated bind is a normal one
   if (!is.null(st$delegating[[key]])) {
     return(invisible(NULL))
-  }
-  if (is.null(st$delegating)) {
-    st$delegating <- new.env(parent = emptyenv())
   }
   st$delegating[[key]] <- TRUE
   on.exit(rm(list = key, envir = st$delegating), add = TRUE)
@@ -423,7 +417,7 @@ vctrs_delegate_dplyr_binder <- function(x, entry) {
 vctrs_dplyr_binder <- function(x, entry) {
   vns <- asNamespace("vctrs")
   entry_fn <- sys.function(entry)
-  direct <- identical(entry_fn, vns$vec_rbind) || identical(entry_fn, vns$vec_cbind)
+  direct <- is_vctrs_bind_entry(entry_fn)
   rows_entry <- identical(entry_fn, vns$vec_is) || identical(entry_fn, vns$obj_is_vector) ||
     identical(entry_fn, vns$vec_rbind)
   cols_entry <- identical(entry_fn, vns$vec_cbind)
@@ -490,10 +484,7 @@ ir_sym_dataframe_ish <- as.name("dataframe_ish")
 
 # TRUE iff the symbol `sym` is the head of `call` or one of its arguments.
 call_names_symbol <- function(call, sym) {
-  if (identical(call[[1L]], sym)) {
-    return(TRUE)
-  }
-  for (i in seq_along(call)[-1L]) {
+  for (i in seq_along(call)) {
     if (identical(call[[i]], sym)) {
       return(TRUE)
     }
@@ -628,16 +619,11 @@ groups_of <- function(x) {
   }
 }
 
-mode_of <- function(x) {
-  if (is_tbl_gpu(x) && identical(x$exec_mode, "lazy")) "lazy" else "eager"
-}
-
 ptype2_tbl_gpu <- function(x, y, ..., x_arg = "", y_arg = "", call = rlang::caller_env()) {
   proto <- vctrs::vec_ptype2(
     proto_of(x), proto_of(y), x_arg = x_arg, y_arg = y_arg, call = call
   )
-  lazy <- identical(mode_of(x), "lazy") || identical(mode_of(y), "lazy")
-  out <- tbl_gpu(tibble::as_tibble(proto), lazy = lazy)
+  out <- tbl_gpu(tibble::as_tibble(proto), lazy = is_lazy(x) || is_lazy(y))
   out$groups <- intersect(union(groups_of(x), groups_of(y)), out$schema$names)
   # a rowwise side keeps the result rowwise (F49): its vars are never real groups
   if (is_rowwise_gpu(x) || is_rowwise_gpu(y)) {

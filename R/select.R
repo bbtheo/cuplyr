@@ -103,16 +103,6 @@ select.tbl_gpu <- function(.data, ...) {
     return(zero_column_result(.data, "select"))
   }
 
-  # `names(vars)` are the OUTPUT names tidyselect resolved -- for a plain
-  # selection these are identical to the selected columns' own names, but
-  # for `select(new = old)` they carry the rename. Uniqueness of the
-  # renamed set is already validated by eval_select() itself (unlike
-  # rename()'s partial-touch case, select()'s output IS the full result,
-  # so there's no separate untouched-column collision to check -- see
-  # R/rename.R's check_rename_unique() doc comment for the contrast).
-  selected_cols <- schema$names[vars]
-  output_names <- names(vars)
-
   out <- push_select_rename(.data, schema$names, vars)
 
   if (length(groups) > 0L) {
