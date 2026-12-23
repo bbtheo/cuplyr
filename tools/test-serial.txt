@@ -24,7 +24,7 @@ test-parity-78-robust-tests.R   # a 1 GB table and "needs 3 GB free"; scans ever
 test-parity-F58-free.R          # skips below 2 GB free: a skip next to the shards would hide a result
 test-parity-F61-group-split-memory.R  # skips below 1.5 GB free
 test-parity-50-memory.R         # skips below 1 GB free; memory-bound timings
-test-F58-scope.R                # skips below 1 GB free; bounds a call at 1 s
+test-F58-scope.R                # bounds a call at 1 s
 
 # --- reads the memory-resource configuration of its own process -------------------
 test-parity-F93-options.R       # option parsing at load, the computed pool_initial default

@@ -1,24 +1,17 @@
-# #332 acceptance tests: the type labels in the incompatible-type errors of
-# bind_rows(), the set operations and the joins are dplyr's own.
+# #332: the errors of bind_rows(), the set operations and the joins on
+# incompatible inputs are dplyr's own.
 #
-# dplyr builds every label with vctrs::vec_ptype_full(): a plain factor reads
-# `factor<hash>`, an ordered one `ordered<hash>` (the hash is taken from the
-# level vector, an NA level and duplicated levels included), a POSIXct
-# `datetime<zone>`. Each case compares the GPU error's whole message (and its
-# first class) with dplyr's error on the same call, eager and lazy, and for
-# bind_rows() and the set operations also with a plain data frame as the
-# second input.
+# dplyr builds every type label with vctrs::vec_ptype_full(): a plain factor
+# reads `factor<hash>`, an ordered one `ordered<hash>` (the hash is taken from
+# the level vector, an NA level and duplicated levels included), a POSIXct
+# `datetime<zone>`.
 
+# The second and later data frames of `tables` stay plain in the mixed modes.
 p332_inputs <- function(tables, mode) {
   lapply(seq_along(tables), function(k) {
     t <- tables[[k]]
-    switch(mode,
-      dplyr = t,
-      eager = tbl_gpu(t, lazy = FALSE),
-      lazy = tbl_gpu(t, lazy = TRUE),
-      # only the first input is a GPU table
-      mixed = if (k == 1L) tbl_gpu(t, lazy = TRUE) else t
-    )
+    if (mode == "dplyr" || !is.data.frame(t) || (k > 1L && startsWith(mode, "mixed"))) return(t)
+    tbl_gpu(t, lazy = mode %in% c("lazy", "mixed"))
   })
 }
 
@@ -29,10 +22,11 @@ p332_catch <- function(expr) {
   }, error = identity)
 }
 
-# `fn` is called with the tables as its arguments; the GPU result is collected
-# so a lazy plan that only errors when run is caught too.
+# `fn` called with the tables as its arguments raises dplyr's error: the whole
+# message, its first class and, if `verb` is given, a call to `verb`. The GPU
+# result is collected so a lazy plan that only errors when run is caught too.
 p332_same_error <- function(tables, fn, modes = c("eager", "lazy", "mixed"),
-                            info = NULL) {
+                            info = NULL, verb = NULL) {
   want <- p332_catch(do.call(fn, p332_inputs(tables, "dplyr")))
   expect_s3_class(want, "error")
   if (is.null(want)) {
@@ -47,13 +41,26 @@ p332_same_error <- function(tables, fn, modes = c("eager", "lazy", "mixed"),
     expect_true(inherits(got, class(want)[[1]]),
                 info = sprintf("%s: class %s, got %s", lbl, class(want)[[1]],
                                paste(class(got), collapse = "/")))
+    if (!is.null(verb)) {
+      expect_identical(rlang::call_name(conditionCall(want)), verb, info = lbl)
+      expect_identical(rlang::call_name(conditionCall(got)), verb, info = lbl)
+    }
   }
 }
 
+p332_same_join_error <- function(tables, join, info) {
+  p332_same_error(tables, function(x, y) join(x, y, by = "x"), modes = c("eager", "lazy"),
+                  info = info)
+}
+
+# Wrappers, so that an error's call names the verb.
 p332_set_ops <- list(
-  union = dplyr::union, union_all = dplyr::union_all,
-  intersect = dplyr::intersect, setdiff = dplyr::setdiff,
-  symdiff = dplyr::symdiff, setequal = dplyr::setequal
+  union = function(x, y) dplyr::union(x, y),
+  union_all = function(x, y) dplyr::union_all(x, y),
+  intersect = function(x, y) dplyr::intersect(x, y),
+  setdiff = function(x, y) dplyr::setdiff(x, y),
+  symdiff = function(x, y) dplyr::symdiff(x, y),
+  setequal = function(x, y) dplyr::setequal(x, y)
 )
 
 p332_bind <- function(...) bind_rows(...)
@@ -62,6 +69,8 @@ plain_ab <- function() tibble::tibble(x = factor(c("a", "b")))
 plain_c <- function() tibble::tibble(x = factor("c"))
 ordered_ab <- function() tibble::tibble(x = factor(c("a", "b"), ordered = TRUE))
 int_col <- function() tibble::tibble(x = 1:2)
+dbl_col <- function() tibble::tibble(x = c(1.5, 2))
+date_col <- function() tibble::tibble(x = as.Date(c("2020-01-01", "2020-01-02")))
 # a plain factor with an NA level: factor() would drop that level
 na_level <- function() tibble::tibble(x = factor(c("a", NA), exclude = NULL))
 # a malformed ordered factor with a duplicated level: factor() refuses it
@@ -69,9 +78,7 @@ dup_ordered <- function() {
   tibble::tibble(x = structure(1:2, levels = c("a", "a"), class = c("ordered", "factor")))
 }
 
-# -----------------------------------------------------------------------------
-# bind_rows()
-# -----------------------------------------------------------------------------
+# --- bind_rows() ----------------------------------------------------------------
 
 test_that("bind_rows(): a plain factor next to an ordered one", {
   skip_if_no_gpu()
@@ -83,19 +90,13 @@ test_that("bind_rows(): a plain factor next to an ordered one", {
   # a plain factor with no levels
   p332_same_error(list(tibble::tibble(x = factor(NA)), ordered_ab()), p332_bind,
                   info = "zero-level plain, ordered")
-  # zero rows
-  p332_same_error(list(plain_ab()[0, ], ordered_ab()[0, ]), p332_bind,
-                  info = "zero rows")
+  p332_same_error(list(plain_ab()[0, ], ordered_ab()[0, ]), p332_bind, info = "zero rows")
 })
 
 test_that("bind_rows(): a factor next to another type", {
   skip_if_no_gpu()
-  others <- list(
-    integer = int_col(),
-    double = tibble::tibble(x = c(1.5, 2)),
-    logical = tibble::tibble(x = c(TRUE, NA)),
-    date = tibble::tibble(x = as.Date("2020-01-01"))
-  )
+  others <- list(integer = int_col(), double = dbl_col(), date = date_col(),
+                 logical = tibble::tibble(x = c(TRUE, NA)))
   for (nm in names(others)) {
     p332_same_error(list(plain_ab(), others[[nm]]), p332_bind, info = paste("factor,", nm))
     p332_same_error(list(others[[nm]], plain_ab()), p332_bind, info = paste(nm, ", factor"))
@@ -113,9 +114,7 @@ test_that("bind_rows(): datetime labels carry the time zone", {
   }
 })
 
-# -----------------------------------------------------------------------------
-# Set operations
-# -----------------------------------------------------------------------------
+# --- Set operations -------------------------------------------------------------
 
 test_that("set operations: a plain factor next to an ordered one", {
   skip_if_no_gpu()
@@ -128,11 +127,7 @@ test_that("set operations: a plain factor next to an ordered one", {
 
 test_that("set operations: a factor next to another type", {
   skip_if_no_gpu()
-  others <- list(
-    integer = int_col(),
-    double = tibble::tibble(x = c(1.5, 2)),
-    date = tibble::tibble(x = as.Date(c("2020-01-01", "2020-01-02")))
-  )
+  others <- list(integer = int_col(), double = dbl_col(), date = date_col())
   for (op in c("union", "intersect", "setequal")) {
     fn <- p332_set_ops[[op]]
     for (nm in names(others)) {
@@ -161,9 +156,7 @@ test_that("set operations name every incompatible column, as dplyr does", {
   }
 })
 
-# -----------------------------------------------------------------------------
-# Unusual level sets: an NA level, a duplicated level
-# -----------------------------------------------------------------------------
+# --- Unusual level sets: an NA level, a duplicated level ------------------------
 
 test_that("a factor with an NA level is labelled by its own levels", {
   skip_if_no_gpu()
@@ -173,10 +166,8 @@ test_that("a factor with an NA level is labelled by its own levels", {
   p332_same_error(list(ordered_ab(), na_level()), dplyr::intersect, info = "intersect, ordered")
   for (join in list(inner_join = dplyr::inner_join, left_join = dplyr::left_join,
                     semi_join = dplyr::semi_join)) {
-    p332_same_error(list(na_level(), int_col()), function(x, y) join(x, y, by = "x"),
-                    modes = c("eager", "lazy"), info = "join, integer")
-    p332_same_error(list(ordered_ab(), na_level()), function(x, y) join(x, y, by = "x"),
-                    modes = c("eager", "lazy"), info = "join, ordered")
+    p332_same_join_error(list(na_level(), int_col()), join, info = "join, integer")
+    p332_same_join_error(list(ordered_ab(), na_level()), join, info = "join, ordered")
   }
 })
 
@@ -187,52 +178,39 @@ test_that("a malformed ordered factor with a duplicated level gets dplyr's error
   p332_same_error(list(plain_ab(), dup_ordered()), dplyr::union, info = "union, plain")
   p332_same_error(list(dup_ordered(), int_col()), dplyr::setdiff, info = "setdiff, integer")
   for (join in list(inner_join = dplyr::inner_join, anti_join = dplyr::anti_join)) {
-    p332_same_error(list(plain_ab(), dup_ordered()), function(x, y) join(x, y, by = "x"),
-                    modes = c("eager", "lazy"), info = "join, plain")
-    p332_same_error(list(dup_ordered(), int_col()), function(x, y) join(x, y, by = "x"),
-                    modes = c("eager", "lazy"), info = "join, integer")
+    p332_same_join_error(list(plain_ab(), dup_ordered()), join, info = "join, plain")
+    p332_same_join_error(list(dup_ordered(), int_col()), join, info = "join, integer")
   }
 })
 
-# -----------------------------------------------------------------------------
-# Joins: the factor labels were already dplyr's; keep them
-# -----------------------------------------------------------------------------
+# --- Joins ----------------------------------------------------------------------
 
 test_that("joins label a plain factor next to an ordered key as dplyr does", {
   skip_if_no_gpu()
   for (join in list(dplyr::inner_join, dplyr::full_join, dplyr::anti_join)) {
-    p332_same_error(list(plain_ab(), ordered_ab()), function(x, y) join(x, y, by = "x"),
-                    modes = c("eager", "lazy"), info = "plain, ordered")
-    p332_same_error(list(ordered_ab(), plain_ab()), function(x, y) join(x, y, by = "x"),
-                    modes = c("eager", "lazy"), info = "ordered, plain")
+    p332_same_join_error(list(plain_ab(), ordered_ab()), join, info = "plain, ordered")
+    p332_same_join_error(list(ordered_ab(), plain_ab()), join, info = "ordered, plain")
   }
 })
 
-# -----------------------------------------------------------------------------
-# The success path is unchanged
-# -----------------------------------------------------------------------------
+# --- The success path is unchanged ----------------------------------------------
 
 test_that("factors with different level sets still bind and combine natively", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error")
   x <- tibble::tibble(x = factor(c("a", "b", NA)), n = 1:3)
   y <- tibble::tibble(x = factor(c("c", "a")), n = 4:5)
-  pipe_bind <- function(t) bind_rows(t, if (inherits(t, "tbl_gpu")) tbl_gpu(y, lazy = identical(t$exec_mode, "lazy")) else y)
-  expect_same_as_dplyr(x, pipe_bind)
-  expect_same_as_dplyr_lazy(x, pipe_bind)
-  pipe_union <- function(t) dplyr::union(t, if (inherits(t, "tbl_gpu")) tbl_gpu(y, lazy = identical(t$exec_mode, "lazy")) else y)
-  expect_same_as_dplyr(x, pipe_union)
-  expect_same_as_dplyr_lazy(x, pipe_union)
   o <- tibble::tibble(x = factor(c("b", "a"), levels = c("b", "a"), ordered = TRUE), n = 1:2)
-  pipe_ord <- function(t) bind_rows(t, if (inherits(t, "tbl_gpu")) tbl_gpu(o, lazy = identical(t$exec_mode, "lazy")) else o)
-  expect_same_as_dplyr(o, pipe_ord)
-  expect_same_as_dplyr_lazy(o, pipe_ord)
+  # `df` as the same kind of table as `t`
+  like <- function(df, t) {
+    if (is_tbl_gpu(t)) tbl_gpu(df, lazy = identical(t$exec_mode, "lazy")) else df
+  }
+  expect_dplyr_both(x, function(t) bind_rows(t, like(y, t)))
+  expect_dplyr_both(x, function(t) dplyr::union(t, like(y, t)))
+  expect_dplyr_both(o, function(t) bind_rows(t, like(o, t)))
 })
 
-# -----------------------------------------------------------------------------
-# Added after the first review: layout at a narrow console, the other set-op
-# messages, the call the set-op error names, more zones
-# -----------------------------------------------------------------------------
+# --- Layout, calls, zones -------------------------------------------------------
 
 test_that("bind_rows() keeps vctrs' one-line message at a narrow console", {
   skip_if_no_gpu()
@@ -249,42 +227,22 @@ test_that("bind_rows() keeps vctrs' one-line message at a narrow console", {
                   info = "set operation at a narrow console")
 })
 
-test_that("the other set-operation messages are dplyr's", {
+test_that("every error of a set operation is dplyr's and names the verb", {
   skip_if_no_gpu()
-  for (op in c("union", "union_all", "setdiff", "setequal")) {
-    fn <- p332_set_ops[[op]]
-    p332_same_error(list(tibble::tibble(a = 1L), tibble::tibble(a = 1L, b = 2L)), fn,
-                    info = paste(op, "column count"))
-    p332_same_error(list(tibble::tibble(a = 1L), tibble::tibble(b = 1L)), fn,
-                    info = paste(op, "column names"))
-    p332_same_error(list(tibble::tibble(a = 1L, c = 2L), tibble::tibble(b = 1L, c = 2L)), fn,
-                    info = paste(op, "one name each side"))
-  }
-  want <- p332_catch(dplyr::union(tibble::tibble(a = 1L), 1:3))
-  for (lazy in c(FALSE, TRUE)) {
-    got <- p332_catch(dplyr::union(tbl_gpu(tibble::tibble(a = 1L), lazy = lazy), 1:3))
-    expect_identical(conditionMessage(got), conditionMessage(want), info = paste("y not a data frame, lazy =", lazy))
-  }
-})
-
-test_that("set-operation errors name the verb, as dplyr's do", {
-  skip_if_no_gpu()
-  x <- tibble::tibble(a = factor("a"))
-  y <- tibble::tibble(a = 1L)
-  calls <- list(
-    union = function(x, y) dplyr::union(x, y),
-    union_all = function(x, y) dplyr::union_all(x, y),
-    intersect = function(x, y) dplyr::intersect(x, y),
-    setdiff = function(x, y) dplyr::setdiff(x, y),
-    symdiff = function(x, y) dplyr::symdiff(x, y),
-    setequal = function(x, y) dplyr::setequal(x, y)
+  tbl <- tibble::tibble
+  cases <- list(
+    "column type" = list(tbl(a = factor("a")), tbl(a = 1L)),
+    "more columns in y" = list(tbl(a = 1L), tbl(a = 1L, b = 2L)),
+    "more columns in x" = list(tbl(a = 1L, b = 2L), tbl(a = 1L)),
+    "column names" = list(tbl(a = 1L), tbl(b = 1L)),
+    "one name each side" = list(tbl(a = 1L, c = 2L), tbl(b = 1L, c = 2L)),
+    "last name each side" = list(tbl(a = 1L, b = 2L), tbl(a = 1L, c = 2L)),
+    "y not a data frame" = list(tbl(a = 1L), 1:3)
   )
-  for (op in names(calls)) {
-    want <- p332_catch(calls[[op]](x, y))
-    for (lazy in c(FALSE, TRUE)) {
-      got <- p332_catch(calls[[op]](tbl_gpu(x, lazy = lazy), tbl_gpu(y, lazy = lazy)))
-      expect_identical(rlang::call_name(conditionCall(got)), rlang::call_name(conditionCall(want)),
-                       info = paste(op, "lazy =", lazy))
+  for (op in names(p332_set_ops)) {
+    for (case in names(cases)) {
+      p332_same_error(cases[[case]], p332_set_ops[[op]], info = paste(op, case), verb = op,
+                      modes = c("eager", "lazy", "mixed", "mixed eager"))
     }
   }
 })

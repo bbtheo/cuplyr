@@ -20,14 +20,6 @@ p177_skip_if_no_readelf <- function() {
   skip_if(!nzchar(Sys.which("readelf")), "readelf not available")
 }
 
-p177_dynamic <- function(path) {
-  system2("readelf", c("-d", shQuote(path)), stdout = TRUE, stderr = TRUE)
-}
-
-p177_dyn_field <- function(lines, tag) {
-  sub(".*\\[(.*)\\].*", "\\1", grep(paste0("\\(", tag, "\\)"), lines, value = TRUE))
-}
-
 p177_mapped_files <- function() {
   maps <- readLines("/proc/self/maps")
   paths <- regmatches(maps, regexpr("/[^ ]+$", maps))
@@ -45,10 +37,6 @@ p177_system_libs <- c(
   "ld-linux-x86-64.so.2", "libstdc++.so.6", "libgcc_s.so.1", "libz.so.1", "libcuda.so.1"
 )
 
-p177_sha256 <- function(path) {
-  sub(" .*", "", system2("sha256sum", shQuote(path), stdout = TRUE)[[1]])
-}
-
 # Work that touches the GPU kernels, nvcomp (compressed Parquet) and kvikio.
 p177_exercise <- function() {
   df <- data.frame(g = c("a", "b", "a", NA, "c"), x = c(1.5, NA, 3, 4, 5),
@@ -64,9 +52,8 @@ test_that("the loaded cuplyr library was linked against the wheel prefix only", 
   prefix <- p177_wheel_prefix()
   p177_skip_if_no_readelf()
   dll <- getLoadedDLLs()[["cuplyr"]][["path"]]
-  dyn <- p177_dynamic(dll)
 
-  rpath <- p177_dyn_field(dyn, "RPATH")
+  rpath <- fw_dyn_field(dll, "RPATH")
   expect_length(rpath, 1L)
   dirs <- strsplit(rpath, ":", fixed = TRUE)[[1]]
   expect_gt(length(dirs), 0L)
@@ -74,9 +61,9 @@ test_that("the loaded cuplyr library was linked against the wheel prefix only", 
     expect_identical(normalizePath(d, mustWork = FALSE), file.path(prefix, "lib"), info = rpath)
   }
   # DT_RPATH, not DT_RUNPATH, so LD_LIBRARY_PATH can't override the prefix.
-  expect_length(p177_dyn_field(dyn, "RUNPATH"), 0L)
+  expect_length(fw_dyn_field(dll, "RUNPATH"), 0L)
 
-  needed <- p177_dyn_field(dyn, "NEEDED")
+  needed <- fw_dyn_field(dll, "NEEDED")
   expect_true("libcudf.so" %in% needed, info = needed)
   # The CUDA runtime is the wheel's shared libcudart.so.13; it finds the
   # driver at run time, so libcuda is never NEEDED.
@@ -134,21 +121,14 @@ test_that("the wheel prefix's libraries are patched, closed and audited", {
   # The driver and cuFile are never bundled; the CUDA runtime is.
   expect_false(any(grepl("^libcuda\\.so|^libcufile", files)), info = files)
   expect_true("libcudart.so.13" %in% files, info = files)
-  for (so in sos) {
-    dyn <- p177_dynamic(file.path(lib, so))
-    expect_identical(p177_dyn_field(dyn, "RPATH"), "$ORIGIN", info = so)
-    expect_length(p177_dyn_field(dyn, "RUNPATH"), 0L)
-    needed <- p177_dyn_field(dyn, "NEEDED")
-    unresolved <- setdiff(needed, c(sos, p177_system_libs))
+  for (so in file.path(lib, sos)) {
+    expect_identical(fw_dyn_field(so, "RPATH"), "$ORIGIN", info = so)
+    expect_length(fw_dyn_field(so, "RUNPATH"), 0L)
+    unresolved <- setdiff(fw_dyn_field(so, "NEEDED"), c(sos, p177_system_libs))
     expect_length(unresolved, 0L)
   }
 
-  inv <- utils::read.delim(file.path(prefix, "inventory.tsv"), colClasses = "character")
-  expect_setequal(inv$file, file.path("lib", files))
-  for (i in seq_len(nrow(inv))) {
-    expect_identical(inv$sha256[[i]], p177_sha256(file.path(prefix, inv$file[[i]])),
-                     info = inv$file[[i]])
-  }
+  fw_expect_inventory(prefix)
 })
 
 test_that("the build reports the pinned libcudf and RMM", {
@@ -181,8 +161,7 @@ test_that("grouped pipelines run on this GPU with the wheel's kernels (eager and
       arrange(g)
   }
 
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
+  expect_dplyr_both(df, pipeline)
 })
 
 test_that("joins, distinct and sorting run on the wheel build (eager and lazy)", {
@@ -190,8 +169,7 @@ test_that("joins, distinct and sorting run on the wheel build (eager and lazy)",
   p177_wheel_prefix()
   df <- data.frame(k = c(3L, 1L, 2L, 1L, NA, 3L), v = c(10, 20, 30, 20, 50, 60))
 
-  expect_same_as_dplyr(df, function(d) d |> distinct() |> arrange(k, desc(v)))
-  expect_same_as_dplyr_lazy(df, function(d) d |> distinct() |> arrange(k, desc(v)))
+  expect_dplyr_both(df, function(d) d |> distinct() |> arrange(k, desc(v)))
 
   x <- data.frame(k = c(1L, 2L, 3L, NA), a = c("p", "q", "r", "s"), stringsAsFactors = FALSE)
   y <- data.frame(k = c(1L, 3L, 3L, 4L), b = c(TRUE, FALSE, NA, TRUE))
@@ -211,8 +189,7 @@ test_that("an empty table and an all-NA column work on the wheel build", {
   }
 
   expect_same_as_dplyr(empty, pipeline)
-  expect_same_as_dplyr(allna, pipeline)
-  expect_same_as_dplyr_lazy(allna, pipeline)
+  expect_dplyr_both(allna, pipeline)
 })
 
 test_that("compressed Parquet round-trips through nvcomp and kvikio on the wheel build", {
