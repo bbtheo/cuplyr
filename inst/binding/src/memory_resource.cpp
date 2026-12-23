@@ -1,7 +1,4 @@
-// src/memory_resource.cpp
-//
-// The RMM device memory resource cuplyr installs at load time (F57), and
-// gpu_sync().
+// The RMM device memory resource cuplyr installs at load time, and gpu_sync().
 //
 // Without one, every device allocation is a raw cudaMalloc/cudaFree
 // (rmm's default cuda_memory_resource). cuplyr allocates many short-lived
@@ -9,8 +6,7 @@
 //   "pool":  pool_memory_resource over a cuplyr-owned cuda_memory_resource, or
 //   "async": cuda_async_memory_resource (cudaMallocAsync's own pool; the default),
 // wrapped in a counting node (cuplyr_mr.hpp's StatsNode) so `used` (bytes
-// currently allocated from it) is exact and cheap to read. cuplyr's resources
-// follow RMM's resource_ref model, on RMM 26.02 and later; cuplyr_mr.hpp
+// currently allocated from it) is exact and cheap to read. cuplyr_mr.hpp
 // explains the handle/node scheme and how the two RMM generations differ.
 //
 // Lifetime: one resource per process, never freed. device_buffer deallocates
@@ -31,9 +27,8 @@
 // walks the loaded objects (dl_iterate_phdr()) for other `cuplyr.so` files and
 // asks them. What it gets back is checked by magic number, layout version and
 // size before use (a copy built from other sources may be loaded too). Nothing
-// in the R session can forge, clobber or carry over such a pointer (round 2's
-// R option could be all three), and copies are never unmapped (below), so a
-// pointer returned is always live.
+// in the R session can forge, clobber or carry over such a pointer, and copies
+// are never unmapped (below), so a pointer returned is always live.
 //
 // Every copy of the library is pinned (RTLD_NODELETE) at its first install
 // call: the resource's vtables, the map libcudf is bound to, and the finalizers
@@ -47,11 +42,11 @@
 // first load that creates the resource; a later load reuses whatever exists
 // (.onLoad asks gpu_mr_exists() first and then doesn't read them at all).
 //
-// Giving memory back (F65). RMM's pool never shrinks, so under "pool" memory it
-// grew to is held until the process exits. The async resource's cudaMemPool_t
-// has a release threshold, and by default cuplyr leaves it at "the whole card"
-// (nullopt: RMM then uses the device total), so the async pool caches freed
-// memory for reuse exactly like the pool does, at every data size.
+// Giving memory back. RMM's pool never shrinks, so under "pool" memory it grew
+// to is held until the process exits. The async resource's cudaMemPool_t has a
+// release threshold; by default cuplyr passes none (nullopt), and RMM then sets
+// one that is never reached (26.02: the device's total memory; 26.10: the
+// largest uint64), so the async pool caches freed memory at every data size.
 // gpu_mr_release() (gpu_gc()) syncs and trims the pool to zero on demand.
 //
 // An opt-in threshold exists too (cuplyr.release_threshold). CUDA applies it to
@@ -60,9 +55,11 @@
 // memory is released until the reservation is at or below the threshold. A
 // session that holds more than the threshold therefore keeps nothing cached and
 // every allocation goes to the driver, at about plain-cudaMalloc speed. A
-// threshold of 0 must be an explicit optional(0), since nullopt means "the whole
-// card". The initial size only primes the pool (allocate and free that much once).
+// threshold of 0 must be an explicit optional(0), since nullopt means no
+// automatic release. The initial size only primes the pool (allocate and free
+// that much once).
 
+#include "cuda_utils.hpp"
 #include "cuplyr_mr.hpp"
 
 #include <rmm/cuda_device.hpp>
@@ -156,9 +153,8 @@ Installed* find_in_other_copies() {
   return nullptr;
 }
 
-// `release_threshold`: NaN or negative = none (nullopt: the device total, so no
-// automatic release); otherwise the async pool's release threshold in bytes, 0
-// included. Ignored under "pool".
+// `release_threshold`: NaN or negative = none (no automatic release); otherwise
+// the async pool's release threshold in bytes, 0 included. Ignored under "pool".
 Installed* create(const std::string& kind, double initial, double release_threshold) {
   if (kind != "pool" && kind != "async") {
     Rcpp::stop("gpu_mr_install(): unknown resource kind '%s'", kind.c_str());
@@ -179,9 +175,8 @@ Installed* create(const std::string& kind, double initial, double release_thresh
       inst->pool = cuplyr::mr::make_pool(*inst->cuda, init);
       top.emplace(*inst->pool);
     } else {
-      // The initial size only primes the pool (0: no priming). The release
-      // threshold is nullopt (RMM: the device total, no automatic release)
-      // unless one was configured; a configured 0 stays an explicit optional(0).
+      // nullopt means no automatic release, so a configured 0 stays an
+      // explicit optional(0)
       std::optional<std::size_t> threshold;
       if (!std::isnan(release_threshold) && release_threshold >= 0) {
         threshold = static_cast<std::size_t>(std::min(release_threshold, 9e18));
@@ -254,14 +249,8 @@ Rcpp::NumericVector gpu_mr_state() {
 // [[Rcpp::export]]
 void gpu_mr_release() {
   if (g_inst == nullptr || !g_inst->async) return;
-  cudaError_t err = cudaDeviceSynchronize();
-  if (err != cudaSuccess) {
-    Rcpp::stop("CUDA error (gpu_mr_release): %s", cudaGetErrorString(err));
-  }
-  err = cudaMemPoolTrimTo(g_inst->async->pool_handle(), 0);
-  if (err != cudaSuccess) {
-    Rcpp::stop("CUDA error (gpu_mr_release): %s", cudaGetErrorString(err));
-  }
+  cuplyr::check_cuda(cudaDeviceSynchronize(), "gpu_mr_release");
+  cuplyr::check_cuda(cudaMemPoolTrimTo(g_inst->async->pool_handle(), 0), "gpu_mr_release");
 }
 
 // The async pool's current release threshold in bytes
@@ -297,8 +286,5 @@ std::string gpu_mr_kind() {
 // Wait until all work queued on the device has finished.
 // [[Rcpp::export]]
 void gpu_sync_device() {
-  cudaError_t err = cudaDeviceSynchronize();
-  if (err != cudaSuccess) {
-    Rcpp::stop("CUDA error (gpu_sync): %s", cudaGetErrorString(err));
-  }
+  cuplyr::check_cuda(cudaDeviceSynchronize(), "gpu_sync");
 }

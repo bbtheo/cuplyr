@@ -1,6 +1,4 @@
-// src/gpu_scope.cpp
-//
-// Release scopes (F58): an eager call's intermediate tables are freed when the
+// Release scopes: an eager call's intermediate tables are freed when the
 // call returns instead of at R's next GC. Two kinds of scope share one stack:
 //
 // - A step scope, opened by wrap_gpu_call() (R/utils.R) around every GPU step.
@@ -21,11 +19,11 @@
 // Only tables a step created are ever released, so a table the user holds (an
 // input, a lazy source, the table filter(TRUE) hands back) is never touched.
 // Released = the table drops its column references (a column shared with a
-// surviving table lives on, F57 ownership rule) and is flagged, so a stale
+// surviving table lives on) and is flagged, so a stale
 // XPtr raises an error from get_table_view() rather than look empty.
 //
 // Scopes record weak_ptr<GpuTable>: if R finalizes an intermediate's XPtr
-// mid-scope its memory is freed then, as before, and nothing dangles.
+// mid-scope its memory is freed then, and nothing dangles.
 
 // The package supports R >= 4.3.0; R_mapAttrib() is new in R 4.6.0 and
 // R_getVarEx() in R 4.5.0. Older R gets the fallbacks below (R_mapAttrib's is
@@ -113,6 +111,14 @@ std::int64_t g_next_scope_id = 0;
 SEXP call_scope_sym() {
   static SEXP sym = Rf_install(".__cuplyr_call_scope__");
   return sym;
+}
+
+// The id of the call scope of the call running in `frame`, 0 (never an id)
+// when it has none.
+double call_scope_id(SEXP frame) {
+  if (TYPEOF(frame) != ENVSXP) return 0;
+  SEXP v = frame_get(call_scope_sym(), frame);
+  return TYPEOF(v) == REALSXP && Rf_xlength(v) == 1 ? REAL(v)[0] : 0;
 }
 
 void push_child(std::vector<SEXP>& stack, SEXP x) {
@@ -262,9 +268,7 @@ void gpu_scope_close(double id, SEXP keep) {
 // Does the call running in `frame` have an open call scope?
 // [[Rcpp::export(rng = false)]]
 bool gpu_call_scope_active(SEXP frame) {
-  if (TYPEOF(frame) != ENVSXP) return false;
-  SEXP v = frame_get(call_scope_sym(), frame);
-  return TYPEOF(v) == REALSXP && Rf_xlength(v) == 1 && is_open(REAL(v)[0]);
+  return is_open(call_scope_id(frame));
 }
 
 // Open a call scope for the call running in `frame` and store its id there,
@@ -282,19 +286,16 @@ double gpu_call_scope_open(SEXP frame) {
 // keeping `keep`: the call's return value, NULL when it failed.
 // [[Rcpp::export(rng = false)]]
 void gpu_call_scope_exit(SEXP frame, SEXP keep) {
-  if (TYPEOF(frame) != ENVSXP) return;
-  SEXP v = frame_get(call_scope_sym(), frame);
-  if (TYPEOF(v) == REALSXP && Rf_xlength(v) == 1) close_scope(REAL(v)[0], keep);
+  close_scope(call_scope_id(frame), keep);
 }
 
 // The running frame, below frame `p`, that is the environment `env`: the
 // highest j < p with frames[[j]] identical to `env`, 0 when there is none.
 // `frames` is what sys.frames() returns: a pairlist of environments (NULL at
-// top level). gpu_frame_kind() (R/utils.R) asks for the maker of a closure; the
-// same search as a loop of identical(frames[[j]], env) in R costs 0.3 us a
-// frame (and `[[` on a pairlist walks it again). The frame's function is not
-// read here: an eval() context is a frame whose function is a builtin, and
-// only sys.function() tells it from a closure's frame.
+// top level). In C++ because a loop of identical(frames[[j]], env) in R costs
+// 0.3 us a frame. The frame's function is not read here: an eval() context is a
+// frame whose function is a builtin, and only sys.function() tells it from a
+// closure's frame.
 // [[Rcpp::export(rng = false)]]
 int gpu_frame_find(SEXP env, SEXP frames, int p) {
   int found = 0;
@@ -308,7 +309,7 @@ int gpu_frame_find(SEXP env, SEXP frames, int p) {
 // The kind of code a closure environment `env` stands for, when `env` alone
 // settles it: 1 cuplyr's namespace `ns`, 2 base's namespace, 0 the global
 // environment or no environment (a builtin), -1 any other environment (only
-// the running frames can tell). Three identical() calls in R cost 1 us each.
+// the running frames can tell). An identical() call in R costs 1 us.
 // [[Rcpp::export(rng = false)]]
 int gpu_env_kind(SEXP env, SEXP ns) {
   if (TYPEOF(env) != ENVSXP) return 0;

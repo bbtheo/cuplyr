@@ -1,4 +1,3 @@
-// src/gpu_info.cpp
 #include <cuda_runtime.h>
 
 #include <string>
@@ -9,7 +8,7 @@ using namespace Rcpp;
 
 namespace {
 
-// Test hook (#76): while nonzero, the device-memory query below reports this
+// Test hook: while nonzero, the device-memory query below reports this
 // CUDA error instead of calling cudaMemGetInfo(), the way a device that is
 // found but can't be used (exclusive mode, busy, out of memory) does.
 int g_query_error = 0;

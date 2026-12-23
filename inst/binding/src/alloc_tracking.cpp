@@ -1,7 +1,5 @@
-// src/alloc_tracking.cpp
-//
-// Allocation tracking windows (F56, test infrastructure; off unless a window
-// is open). A window installs a fresh counting node (cuplyr_mr.hpp's
+// Allocation tracking windows (test infrastructure; off unless a window is
+// open). A window installs a fresh counting node (cuplyr_mr.hpp's
 // StatsNode) as the current device resource, with a copy of the resource that
 // was current at window start as its upstream, so windows nest and an outer
 // window counts the inner one.

@@ -19,24 +19,19 @@ CONDA_PREFIX="${CONDA_PREFIX:-}"
 # The oldest CUDA toolkit configure accepts. RAPIDS 26.x is tested with CUDA 13
 # (what the installers and pixi install); this is a floor, not the tested one.
 CUDA_MIN_VERSION="${CUPLYR_CUDA_MIN_VERSION:-12.2}"
-# Supported libcudf: CUDF_MIN_VERSION and later, with no upper bound. cuplyr
-# uses RMM's cuda::mr::resource_ref model (RMM 26.02 and later); 25.12 and
-# older are rejected below, before the compiler runs. CUDF_INSTALL_VERSION is
-# the series cuplyr is developed and tested on, and the one install hints name.
+# Supported libcudf: CUDF_MIN_VERSION and later (RMM's cuda::mr::resource_ref
+# model), with no upper bound. CUDF_INSTALL_VERSION is the series cuplyr is
+# developed and tested on, and the one install hints name.
 CUDF_MIN_VERSION="26.02"
 CUDF_INSTALL_VERSION="26.10"
 
-# The conda command that installs the tested series. One definition, so the
-# "not found" and "unsupported version" messages can't drift. Strict channel
-# priority makes the pinned solve fail, so it is turned off; the cuda-version
-# pin selects the CUDA 13 builds (the spec is quoted for the shell).
+# The conda command that installs the tested series. Strict channel priority
+# makes the pinned solve fail, so it is turned off; the cuda-version pin selects
+# the CUDA 13 builds (the spec is quoted for the shell).
 CONDA_INSTALL_CMD="mamba install --no-channel-priority -c rapidsai -c conda-forge -c nvidia libcudf=$CUDF_INSTALL_VERSION librmm=$CUDF_INSTALL_VERSION libkvikio=$CUDF_INSTALL_VERSION \"cuda-version>=13,<14\""
 
-# Allow CUDA stub linking in non-GPU builder environments.
-# Modes:
-#   - explicit on: CUPLYR_ALLOW_CUDA_STUBS=1/true/yes
-#   - explicit off: CUPLYR_ALLOW_CUDA_STUBS=0/false/no
-#   - auto (default): enabled on common CI/builder environments
+# Allow CUDA stub linking in non-GPU builder environments:
+# CUPLYR_ALLOW_CUDA_STUBS=1 or 0, by default on in common CI/builder environments.
 allow_cuda_stubs() {
     local mode="${CUPLYR_ALLOW_CUDA_STUBS:-auto}"
     case "$mode" in
@@ -62,10 +57,8 @@ force_cuda_stubs() {
 }
 
 # Opt-in: compile with -Werror=deprecated-declarations
-# (CUPLYR_WERROR_DEPRECATED=1/true/yes/on), so a call to a deprecated
-# declaration (libcudf, RMM, ...) fails the build. Off by default: a new RAPIDS
-# release must not break an install. Used by tools/check-deprecations, the
-# pre-merge gate and tools/check.
+# (CUPLYR_WERROR_DEPRECATED=1/true/yes/on), as tools/check-deprecations does. Off
+# by default: a new RAPIDS release must not break an install.
 werror_deprecated() {
     case "${CUPLYR_WERROR_DEPRECATED:-}" in
         1|true|TRUE|yes|YES|on|ON) return 0 ;;
@@ -73,15 +66,15 @@ werror_deprecated() {
     return 1
 }
 
-# Compare semantic versions (major.minor), returns true if current >= required.
+# Is version $1 (major.minor) at least $2?
 version_at_least() {
     local current="$1"
     local required="$2"
     [ "$(printf '%s\n%s\n' "$required" "$current" | sort -V | head -n1)" = "$required" ]
 }
 
-# Rcpp's include directory, which the package used to get from LinkingTo.
-# RCPP_INCLUDE in the environment wins (a build without the R tooling on PATH).
+# Rcpp's include directory. RCPP_INCLUDE in the environment wins (a build without
+# the R tooling on PATH).
 find_rcpp_include() {
     if [ -n "${RCPP_INCLUDE:-}" ]; then
         echo "$RCPP_INCLUDE"
@@ -122,8 +115,7 @@ detect_distro() {
 }
 DISTRO=$(detect_distro)
 
-# Read the libcudf version (X.YY.Z) from its version_config.hpp. Defined up here
-# so the wheel mode below and the default path share one check.
+# Read the libcudf version (X.YY.Z) from its version_config.hpp.
 read_cudf_version() {
     local header="$1"
     [ -f "$header" ] || return 1
@@ -143,14 +135,13 @@ series_key() {
     echo "$((10#$major * 1000 + 10#$minor))"
 }
 
-# Opt-in wheel mode (#177): CUPLYR_WHEEL_PREFIX names a prefix laid out by
+# Opt-in wheel mode: CUPLYR_WHEEL_PREFIX names a prefix laid out by
 # tools/binding/fetch-wheels --build from the RAPIDS/CUDA wheels on PyPI
 # (headers in include/, libraries in lib/). The binding is compiled and linked
 # against that prefix alone, with the CUDA runtime linked dynamically
-# (lib/libcudart.so.13, from the nvidia-cuda-runtime wheel; it finds the driver,
-# libcuda.so.1, when it starts), so there is no CUDA toolkit, nvcc,
-# conda environment, CUDF_HOME or CUDA_HOME in play. The prefix goes on DT_RPATH
-# (--disable-new-dtags), so LD_LIBRARY_PATH cannot swap a library under it.
+# (lib/libcudart.so.13; it finds the driver, libcuda.so.1, when it starts), so no
+# CUDA toolkit, conda environment, CUDF_HOME or CUDA_HOME is in play. The prefix goes
+# on DT_RPATH (--disable-new-dtags), so LD_LIBRARY_PATH cannot swap a library under it.
 if [ -n "${CUPLYR_WHEEL_PREFIX:-}" ]; then
     # The path goes unquoted into the sed replacements below and into src/Makevars,
     # where & | \ newline (sed), # $ (make), a space (word splitting) and , :
@@ -297,9 +288,8 @@ cudf_home_prefix() {
     return 1
 }
 
-# Function to find libcudf
+# The libcudf prefix: CUDF_HOME, the conda environment, then common paths.
 find_cudf() {
-    # Check if CUDF_HOME is set first (for pip installs)
     if [ -n "$CUDF_HOME" ]; then
         if cudf_home_prefix; then
             return 0
@@ -310,13 +300,11 @@ find_cudf() {
         echo "         If CUDF_HOME is stale, unset it and rely on CONDA_PREFIX." >&2
     fi
 
-    # Try conda environment (check for types.hpp - the main cudf header in RAPIDS 25.x+)
     if [ -n "$CONDA_PREFIX" ] && [ -f "$CONDA_PREFIX/include/cudf/types.hpp" ]; then
         echo "$CONDA_PREFIX"
         return 0
     fi
 
-    # Try common installation paths
     for path in /usr/local /opt/rapids /opt/conda /usr; do
         if [ -f "$path/include/cudf/types.hpp" ]; then
             echo "$path"
@@ -327,8 +315,6 @@ find_cudf() {
     return 1
 }
 
-# Detect CUDA.
-#
 # A system toolkit keeps everything under one CUDA_HOME. A conda or pixi
 # environment splits it: headers in $CONDA_PREFIX/targets/<arch>/include,
 # nvcc in $CONDA_PREFIX/bin. Prefer the environment's toolkit so the build
@@ -423,14 +409,13 @@ fi
 is_real_libcuda() {
     local lib_path="$1"
 
-    # Reject known stub/compat locations.
     case "$lib_path" in
         *"/stubs/"*|*"/compat/"*|*"/targets/"*)
             return 1
             ;;
     esac
 
-    # Real driver libraries are typically much larger than stubs.
+    # a real driver library is much larger than a stub
     local size
     size=$(stat -Lc%s "$lib_path" 2>/dev/null || echo 0)
     if [ "$size" -lt 1000000 ]; then
@@ -467,7 +452,7 @@ find_cuda_driver_lib() {
     return 1
 }
 
-# Find CUDA stub libcuda for build-time linking when no real driver is available.
+# The directory of the stub libcuda, for build-time linking without a driver.
 find_cuda_stub_lib() {
     local candidates=(
         "$CUDA_HOME/lib64/stubs"
@@ -495,7 +480,7 @@ find_cuda_stub_lib() {
     return 1
 }
 
-# Find CUDA runtime library path (libcudart)
+# The directory of libcudart.
 find_cuda_runtime_lib() {
     local candidates=("$CUDA_HOME/lib64" "$CUDA_HOME/lib")
     if [ -n "$CONDA_PREFIX" ]; then
@@ -604,7 +589,6 @@ else
 fi
 echo "Using CUDA runtime lib path: $CUDA_RUNTIME_LIB"
 
-# Detect libcudf
 CUDF_PREFIX=$(find_cudf)
 if [ -z "$CUDF_PREFIX" ]; then
     {
@@ -635,7 +619,6 @@ fi
 
 CUDF_INCLUDE="$CUDF_PREFIX/include"
 
-# Handle both lib and lib64 directories (FIX: check BEFORE using variable)
 if [ -d "$CUDF_PREFIX/lib64" ] && [ -f "$CUDF_PREFIX/lib64/libcudf.so" ]; then
     CUDF_LIB="$CUDF_PREFIX/lib64"
 else
@@ -652,8 +635,6 @@ if CUDF_VERSION=$(read_cudf_version "$CUDF_VERSION_HEADER"); then
     if [ "$(series_key "$CUDF_SERIES")" -ge "$(series_key "$CUDF_MIN_VERSION")" ]; then
         echo "Found libcudf version: $CUDF_VERSION"
     else
-        # On stderr, where a terminal, a CI log or any script that separates the
-        # streams shows errors
         {
             echo "ERROR: libcudf $CUDF_VERSION found at $CUDF_PREFIX, but cuplyr needs"
             echo "       RAPIDS libcudf >=$CUDF_MIN_VERSION."
@@ -710,20 +691,18 @@ else
     } >&2
 fi
 
-# Find RMM headers - check both locations
+# RMM: in the libcudf prefix, or a sibling package directory (pip layout)
 if [ -f "$CUDF_PREFIX/include/rmm/rmm.hpp" ]; then
     RMM_INCLUDE="$CUDF_PREFIX/include"
     RMM_LIB="$CUDF_LIB"
 elif [ -d "$(dirname "$CUDF_PREFIX")/librmm/include" ]; then
     RMM_INCLUDE="$(dirname "$CUDF_PREFIX")/librmm/include"
-    # Check for lib64 vs lib
     if [ -d "$(dirname "$CUDF_PREFIX")/librmm/lib64" ] && [ -f "$(dirname "$CUDF_PREFIX")/librmm/lib64/librmm.so" ]; then
         RMM_LIB="$(dirname "$CUDF_PREFIX")/librmm/lib64"
     else
         RMM_LIB="$(dirname "$CUDF_PREFIX")/librmm/lib"
     fi
 else
-    # Fallback to libcudf paths
     RMM_INCLUDE="$CUDF_PREFIX/include"
     RMM_LIB="$CUDF_LIB"
 fi
@@ -731,7 +710,7 @@ fi
 echo "Found RMM headers at: $RMM_INCLUDE"
 echo "Found RMM library at: $RMM_LIB"
 
-# Find CCCL (CUDA Core Compute Libraries) headers - needed for cuda/stream_ref
+# CCCL (CUDA Core Compute Libraries) headers, for cuda/stream_ref
 CCCL_INCLUDE=""
 if [ -f "$CUDF_PREFIX/include/rapids/cuda/stream_ref" ]; then
     CCCL_INCLUDE="$CUDF_PREFIX/include/rapids"
@@ -741,7 +720,7 @@ elif [ -f "$CUDF_PREFIX/include/cuda/stream_ref" ]; then
     echo "Found CCCL headers at: $CCCL_INCLUDE (standard location)"
 fi
 
-# Find all RAPIDS library directories (for transitive dependencies)
+# All RAPIDS library directories (for transitive dependencies)
 RAPIDS_BASE="$(dirname "$CUDF_PREFIX")"
 RAPIDS_RPATHS=""
 
@@ -780,7 +759,6 @@ for pkg in librmm libkvikio rapids_logger; do
     done
 done
 
-# Verify libcudf shared library exists
 if [ ! -f "$CUDF_LIB/libcudf.so" ]; then
     echo "WARNING: libcudf.so not found in $CUDF_LIB"
     echo "         Package may fail to load at runtime."
@@ -788,15 +766,13 @@ fi
 
 # libcudf's own runpath is $ORIGIN, which finds librmm, libkvikio and
 # librapids_logger only when they sit next to it (a conda prefix). In a pip-style
-# layout they are in sibling package directories. Instead of linking them into
-# the prefix (which a source build must not write to), the binding names them on
-# its own link line: it then has its own NEEDED entries for them, found through
-# the directories on its RUNPATH (each library's own directory is added to it
-# here), and the loader has them mapped by the time it looks for libcudf's.
-# --no-as-needed keeps the entries when the toolchain links --as-needed by
-# default (the binding calls no symbol of theirs). The group goes into the link
-# line after -lcudf by a sed below, so the template is not touched: the default
-# Makevars is unchanged, and so is the template's modification time.
+# layout they are in sibling package directories, so the binding names them on its
+# own link line: it then has its own NEEDED entries for them, found through its
+# RUNPATH (their directories are added to it here), and the loader has them mapped
+# by the time it looks for libcudf's. --no-as-needed keeps the entries when the
+# toolchain links --as-needed by default (the binding calls no symbol of theirs).
+# A sed below puts the group after -lcudf, so the template and the default Makevars
+# are unchanged.
 RAPIDS_DEP_LIBS=""
 for lib in librmm.so libkvikio.so librapids_logger.so; do
     [ -e "$CUDF_LIB/$lib" ] && continue
@@ -831,8 +807,7 @@ fi
 # (--push-state/--pop-state restore the default for the libraries after it).
 # cuplyr calls only the CUDA runtime API, so libcuda.so.1 is then not NEEDED
 # and the package loads on a machine without a driver; libcudart finds the
-# user's driver at run time. The template is not touched: the default Makevars
-# is unchanged.
+# user's driver at run time.
 LINK_CUDA_EXPR=()
 if force_cuda_stubs; then
     LINK_CUDA_EXPR=(-e "s| -lcuda | -Wl,--push-state,--as-needed -lcuda -Wl,--pop-state |")
@@ -851,7 +826,6 @@ if werror_deprecated; then
     echo "CUPLYR_WERROR_DEPRECATED is set: deprecated declarations are compile errors."
 fi
 
-# Generate Makevars from template
 resolve_rcpp_include
 
 # Every path below goes unquoted into the sed replacements and into
@@ -926,9 +900,8 @@ sed "${LINK_CUDA_EXPR[@]}" "${LINK_DEPS_EXPR[@]}" \
     -e "s|@RCPP_INCLUDE@|$RCPP_INCLUDE|g" \
     src/Makevars.in > src/Makevars.new
 
-# The substitution above matches the spacing around -lcuda in the template. If
-# the template is reformatted, forced mode would silently link libcuda
-# normally, so fail rather than build a package that needs a driver to load.
+# The substitution above matches the spacing around -lcuda in the template: without
+# a match libcuda would be linked normally, a package that needs a driver to load.
 if force_cuda_stubs && ! grep -q -- '--as-needed -lcuda' src/Makevars.new; then
     rm -f src/Makevars src/Makevars.new
     {
@@ -938,8 +911,7 @@ if force_cuda_stubs && ! grep -q -- '--as-needed -lcuda' src/Makevars.new; then
     exit 1
 fi
 
-# Likewise for the sibling libraries: no ' -lcudf ' in the template to anchor on
-# would silently build a binding that cannot load, so fail instead.
+# Likewise for the sibling libraries: without them the binding cannot load.
 if [ -n "$RAPIDS_DEP_LIBS" ] && ! grep -qF -- "-lcudf$RAPIDS_DEP_LIBS " src/Makevars.new; then
     rm -f src/Makevars src/Makevars.new
     {
