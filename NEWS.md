@@ -1,5 +1,10 @@
 # cuplyr (development version)
 
+* `mutate()` and `transmute()` on a `tbl_gpu` that fall back to the CPU, and
+  `add_tally()` whose `wt` calls `min()` or `max()`, no longer hang when called
+  in a magrittr `%>%` pipe, inside another verb's argument or through
+  `rlang::eval_tidy()` (#375).
+
 * `cuplyr_install(source = TRUE)` reads the libcudf version in `prefix` and
   stops before building when it is older than the build accepts (26.02),
   naming the version found and the floor (#306).
