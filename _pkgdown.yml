@@ -5,6 +5,9 @@ navbar:
   structure:
     left: [intro, installation, reference, articles, news]
   components:
+    intro:
+      text: Get started
+      href: articles/getting-started.html
     installation:
       text: Installation
       href: articles/installation.html

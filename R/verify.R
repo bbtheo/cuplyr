@@ -1,8 +1,8 @@
 #' Verify cuplyr installation
 #'
 #' Performs a post-install runtime verification by running a small GPU
-#' round-trip: creates a GPU table, performs a filter, and collects back
-#' to R. This confirms that the package loads, GPU is accessible, and
+#' round-trip: uploads a small data frame, filters it on the GPU, and collects
+#' it back to R. This confirms that the package loads, GPU is accessible, and
 #' basic operations work.
 #'
 #' @return Invisibly returns a list with:
@@ -23,14 +23,15 @@
 #' @details
 #' This function runs five checks in sequence:
 #' \enumerate{
-#'   \item **Package load**: `library(cuplyr)` succeeds
+#'   \item **Package load**: the cuplyr namespace loads
 #'   \item **GPU binding**: the GPU binding loads (when it can't, the message
 #'     says what to do, such as running [cuplyr_install()])
 #'   \item **libcudf version**: the libcudf cuplyr was built against is
 #'     26.02 or newer (an unknown version passes)
 #'   \item **GPU detection**: `gpu_details()` shows an available GPU
-#'   \item **Round-trip**: `tbl_gpu(mtcars) |> filter(mpg > 20) |> collect()`
-#'     returns correct results
+#'   \item **Round-trip**: a data frame of five rows is uploaded with
+#'     [tbl_gpu()], filtered with `filter(x > 2)` and collected, and the three
+#'     rows that remain are the right ones
 #' }
 #'
 #' @seealso [check_deps()] for pre-install dependency checks,
@@ -106,7 +107,6 @@ verify_installation <- function() {
     cat(cli::col_red("FAILED"), "\n")
     cat("No GPU detected. Possible causes:\n")
     cat("  - NVIDIA driver not installed or not loaded\n")
-    cat("  - CUDA stub libraries masking real driver (cloud environments)\n")
     cat("  - GPU in exclusive mode\n")
     cat("\nRun: diagnostics() for details.\n")
     return(invisible(result))
