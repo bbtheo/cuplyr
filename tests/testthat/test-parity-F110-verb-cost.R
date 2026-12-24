@@ -71,9 +71,8 @@
 #
 # 2026-12-24 (#379): the select bound went from 0.345 to 0.42. Since the test
 # machine's 2026-12-19 system and BIOS update select read 0.353-0.375 in six
-# full suite runs (the package did not change; the machine is slower, and
-# select, the cheapest verb, moves most against ref_filter). 0.42 is the
-# highest plus ~12%. To put it back, restore 0.345.
+# full suite runs (the package did not change; the machine is slower). 0.42
+# is the highest plus ~12%. To put it back, restore 0.345.
 
 f110_df <- function(n) {
   set.seed(1)

@@ -12,14 +12,13 @@
 # Timings are medians of interleaved, gpu_sync()-fenced batches
 # (timing_medians(), helper-timing.R): each sample is a batch of calls lasting
 # about `target` seconds, timed with the wall clock (proc.time() reads whole
-# ms) and sized from a probe that lasts long enough to read. The bounds are
-# unchanged. Batches are now ~50 ms as this method always documented (the old
+# ms) and sized from a probe that lasts long enough to read. That timer change
+# left the bounds as they were. Batches are now ~50 ms as this method always documented (the old
 # timer gave ~25 or ~250 ms); on the same code the 50 ms reading is ~2% below
-# the old 250 ms mode (F106 round-1 review probe), so the 0.5 ms bound is read
-# slightly more leniently than in the old 500-rep runs (that was the 0.5 ms
-# bound; see `f68b_verb_limit`). A run that misses a bound by under 10% is measured again (up to 3
-# attempts, 1 s apart; timing_retry()); a larger miss fails at once, and the
-# failure label lists every attempt.
+# the old 250 ms mode (F106 round-1 review probe), so a bound is read slightly
+# more leniently than in the old 500-rep runs. A run that misses a bound by
+# under 10% is measured again (up to 3 attempts, 1 s apart; timing_retry()); a
+# larger miss fails at once, and the failure label lists every attempt.
 
 # Limits, raised on 2026-12-24 (#379): the test machine has been slower since
 # its 2026-12-19 system and BIOS update; the package did not change. To put
