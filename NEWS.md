@@ -2,8 +2,8 @@
 
 * `mutate()` and `transmute()` on a `tbl_gpu` that fall back to the CPU, and
   `add_tally()` whose `wt` calls `min()` or `max()`, no longer hang when called
-  at the end of a magrittr `%>%` pipe, inside another verb's argument or
-  through `rlang::eval_tidy()` (#375).
+  in a magrittr `%>%` pipe, inside another verb's argument or through
+  `rlang::eval_tidy()` (#375).
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda

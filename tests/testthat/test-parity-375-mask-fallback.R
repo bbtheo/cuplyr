@@ -326,7 +326,7 @@ test_that("#375: add_tally()'s min()/max(na.rm = TRUE) warning in a data mask", 
 test_that("#375: add_tally() with min()/max() in a data mask, whatever the data", {
   skip_if_no_gpu()
   # (the warning's call is looked up when the plan is built, also when no
-  # group is all NA)
+  # group is all NA; for max() without na.rm, only a lazy plan builds one)
   df <- tibble::tibble(g = c(1L, 1L, 2L, 2L, 3L), v = c(1, 2, 3, 4, 5))
   p375_same(function(d) {
     p375_limit(rlang::eval_tidy(rlang::quo(add_tally(group_by(d, g), wt = v / max(v, na.rm = TRUE)))))
@@ -336,7 +336,7 @@ test_that("#375: add_tally() with min()/max() in a data mask, whatever the data"
   }, df = df, info = "max() after a filter()")
 })
 
-test_that("#375: at the end of a magrittr %>% pipe", {
+test_that("#375: in a magrittr %>% pipe", {
   skip_if_no_gpu()
   `%>%` <- magrittr::`%>%`
   # magrittr evaluates the call on the right in an environment that no running
