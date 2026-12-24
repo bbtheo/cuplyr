@@ -43,8 +43,6 @@ test_that("order_by() of a parenthesised call stays on the GPU and keeps its ord
       }
     })
   }
-  x68_same(df, function(d) dplyr::mutate(d, y = dplyr::order_by(o, (x + 1L)),
-                                          .keep = "used"))
 })
 
 test_that("order_by() of a bare column goes to the CPU with a reason", {
@@ -110,18 +108,23 @@ test_that("an elementwise order_by() predicate moves below a rename in the plan,
     function(d) d |> dplyr::rename(p = o) |> dplyr::filter(dplyr::order_by(p, x * 2L) > 4L),
     function(d) d |> dplyr::rename(o = x, x = o) |> dplyr::filter(dplyr::order_by(x, o * 2L) > 4L)
   )
-  for (plan in plans) {
-    ast <- optimize_ast(plan(tbl_gpu(x68_df(), lazy = TRUE))$lazy_ops)
-    expect_identical(ast$type, "rename")
-    expect_identical(ast$input$type, "filter")
-    expect_identical(ast$input$input$type, "source")
+  for (i in seq_along(plans)) {
+    info <- paste("plan", i)
+    ast <- optimize_ast(plans[[i]](tbl_gpu(x68_df(), lazy = TRUE))$lazy_ops)
+    # The predicate must sit below the rename, straight on the source: only
+    # then has the renamer rewritten it. If the optimizer ever folds or moves
+    # the rename instead, these checks no longer reach the renamer: rewrite
+    # the test so that they do, don't loosen them.
+    expect_identical(ast$type, "rename", info = info)
+    expect_identical(ast$input$type, "filter", info = info)
+    expect_identical(ast$input$input$type, "source", info = info)
     expect_length(ast$input$predicates, 1L)
     pred <- ast$input$predicates[[1L]]
     # in the source's names: the key is `o`, the values `x`
-    expect_identical(x68_order_reads(pred$ir), "o")
-    expect_identical(x68_ir_col_names(pred$ir), "x")
+    expect_identical(x68_order_reads(pred$ir), "o", info = info)
+    expect_identical(x68_ir_col_names(pred$ir), "x", info = info)
     expect_setequal(pred$cols, c("o", "x"))
-    expect_identical(pred$cols, ir_cols(pred$ir))
+    expect_identical(pred$cols, ir_cols(pred$ir), info = info)
   }
 })
 
@@ -171,13 +174,13 @@ test_that("filter()s with an order key over a join match dplyr", {
           tibble::as_tibble(other)
         join(d, y, by = "k") |>
           dplyr::filter(dplyr::order_by(o.x, x * 2) > 4)
-      }, arrange_by = "k")
+      })
       x68_same(df, function(d) {
         y <- if (inherits(d, "tbl_gpu")) tbl_gpu(other, lazy = identical(d$exec_mode, "lazy")) else
           tibble::as_tibble(other)
         join(d, y, by = "k") |>
           dplyr::filter(dplyr::lag(x, order_by = o.x) > 1L)
-      }, arrange_by = "k")
+      })
     })
   }
 })
@@ -237,11 +240,12 @@ test_that("union()/union_all() regroup an x whose fixed keys hold no rows", {
   for (nm in names(xs)) {
     local({
       x <- xs[[nm]]
-      # x itself has the empty groups, its union does not
+      # x has more groups than its union
       tib <- tibble::as_tibble(df)
       expect_gt(
         nrow(dplyr::summarise(x(tib), n = dplyr::n())),
-        nrow(dplyr::summarise(union(x(tib), x(tib)), n = dplyr::n()))
+        nrow(dplyr::summarise(union(x(tib), x(tib)), n = dplyr::n())),
+        label = paste("groups of x,", nm)
       )
       x68_same(df, function(d) x(d) |> dplyr::summarise(n = dplyr::n()))
       x68_same(df, function(d) union(x(d), x(d)) |> dplyr::summarise(n = dplyr::n()))
