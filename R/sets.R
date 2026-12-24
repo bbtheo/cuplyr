@@ -378,7 +378,8 @@ zero_set_op_result <- function(x, y, verb, keep_one) {
 #'   (uploaded automatically via [tbl_gpu()]) -- unlike the join verbs,
 #'   these generics have no `copy=` argument.
 #' @param ... Not used; must be empty (dplyr itself requires this too).
-#' @return A `tbl_gpu` with `x`'s column order and grouping, with the rows in
+#' @return A `tbl_gpu` with `x`'s column order and grouping (`.drop`
+#'   included, also for `union()` and `union_all()`), with the rows in
 #'   the order described above, except `setequal()`, which returns `TRUE` or
 #'   `FALSE`.
 #' @name set-ops
@@ -411,8 +412,7 @@ union.tbl_gpu <- function(x, y, ...) {
 
   # bind_rows() keeps x's groups; distinct() runs on the ungrouped rows.
   combined <- dplyr::ungroup(bind_rows(x_aligned, y_aligned))
-  result <- dplyr::distinct(combined)
-  result$groups <- x$groups
+  result <- regroup_set_op(dplyr::distinct(combined), x)
   set_op_mode(
     reset_frame_meta(restore_set_op_factor_levels(result, chk$target_schema), x),
     x, y
@@ -443,8 +443,7 @@ union_all.tbl_gpu <- function(x, y, ...) {
   x_aligned <- align_set_op_side(x, chk$target_schema, groups = x$groups)
   y_aligned <- align_set_op_side(y, chk$target_schema, groups = character())
 
-  result <- bind_rows(x_aligned, y_aligned)
-  result$groups <- x$groups
+  result <- regroup_set_op(dplyr::ungroup(bind_rows(x_aligned, y_aligned)), x)
   set_op_mode(
     reset_frame_meta(restore_set_op_factor_levels(result, chk$target_schema), x),
     x, y

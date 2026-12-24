@@ -4140,7 +4140,7 @@ ir_parse_with_order <- function(order_ref, head, a1, rest, env, schema) {
     if (!is.null(plain) && identical(plain$kind, "call") &&
         identical(ir_call_registry[[plain$op]]$window$kind, "rank") &&
         ir_is_row_sized(plain$args[[1]])) {
-      return(plain)
+      return(ir_record_order_read(plain, order_ref))
     }
     return(NULL)
   }
@@ -4227,10 +4227,27 @@ ir_parse_with_order <- function(order_ref, head, a1, rest, env, schema) {
     call_ir$meta$rank_desc <- TRUE
   }
   call_ir <- ir_order_windows(call_ir, order_ref)
+  if (is.null(call_ir)) {
+    return(NULL)
+  }
+  # (with_order() evaluates the key whether or not it changes the value)
+  call_ir <- ir_record_order_read(call_ir, order_ref)
   if (is.null(call_ir) || is.null(placeholder)) {
     return(call_ir)
   }
   ir_subst_col(call_ir, placeholder, a1_ir)
+}
+
+# `ir` with the order key's columns in `meta$order_reads`, which ir_cols()
+# reports (`.keep = "used"` counts a column read only as an order key). A node
+# that cannot carry meta (a column, a literal: `NULL`) goes to the CPU.
+# @keywords internal
+ir_record_order_read <- function(ir, order_ref) {
+  if (!identical(ir$kind, "call")) {
+    return(NULL)
+  }
+  ir$meta$order_reads <- unique(c(ir$meta$order_reads, order_ref$col))
+  ir
 }
 
 # Bind the arguments of `with_order(order_by, fun, x, ...)` the way R does
@@ -4850,16 +4867,26 @@ ir_cols <- function(ir) {
     vec = character(),
     call = {
       args <- .subset2(ir, "args")
-      # no arguments: unique(unlist(list())), which is NULL
-      if (length(args) == 0L) {
-        NULL
-      } else {
-        cols <- ir_arg_cols(args)
-        # (unique() of at most one name is that name)
-        if (length(cols) <= 1L) cols else unique.default(cols)
-      }
+      # the order columns of an order_by()/order_by = read (see ir_order_cols())
+      cols <- c(if (length(args) > 0L) ir_arg_cols(args), ir_order_cols(ir))
+      # (unique() of at most one name is that name; no column at all: NULL)
+      if (length(cols) <= 1L) cols else unique.default(cols)
     }
   )
+}
+
+# The columns a call node reads as an order key and not through `args`: the
+# `order_override` of a window `order_by =`/`order_by()` and `order_reads`, the
+# key of an `order_by()`/`with_order()` whose order has no effect on the value
+# (`order_by(o, min_rank(x))`, `order_by(o, x * 2)`), which dplyr still reads
+# (`.keep = "used"`). `meta` is NULL on most nodes: one lookup then.
+# @keywords internal
+ir_order_cols <- function(node) {
+  meta <- .subset2(node, "meta")
+  if (is.null(meta)) {
+    return(NULL)
+  }
+  c(.subset2(.subset2(meta, "order_override"), "col"), .subset2(meta, "order_reads"))
 }
 
 # The columns every argument of a call reads, in order and with repeats (the
@@ -4874,7 +4901,7 @@ ir_arg_cols <- function(args) {
     out <- c(out, if (identical(kind, "col")) {
       .subset2(arg, "name")
     } else if (identical(kind, "call")) {
-      ir_arg_cols(.subset2(arg, "args"))
+      c(ir_arg_cols(.subset2(arg, "args")), ir_order_cols(arg))
     } else if (identical(kind, "lit")) {
       .subset2(arg, "reads") %||% character()
     } else if (identical(kind, "vec") || is.null(arg)) {
@@ -5132,7 +5159,7 @@ ir_is_const <- function(ir) {
           return(FALSE)
         }
       }
-      TRUE
+      length(ir_order_cols(ir)) == 0L
     },
     TRUE
   )

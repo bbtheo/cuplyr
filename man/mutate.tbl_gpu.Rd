@@ -59,7 +59,8 @@ non-grouping) columns of \code{.data} are kept alongside them:
 \itemize{
 \item \code{"all"} (default): every other column.
 \item \code{"used"}: other columns that are referenced as an \emph{input} to any
-of \code{...}'s expressions (union across all dots).
+of \code{...}'s expressions (union across all dots), a column read only as
+an \code{order_by()} / \verb{order_by =} key included.
 \item \code{"unused"}: other columns not referenced as an input to any
 expression -- the complement of \code{"used"}.
 \item \code{"none"}: no other columns at all.

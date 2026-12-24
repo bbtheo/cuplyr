@@ -30,7 +30,8 @@ these generics have no \verb{copy=} argument.}
 \item{...}{Not used; must be empty (dplyr itself requires this too).}
 }
 \value{
-A \code{tbl_gpu} with \code{x}'s column order and grouping, with the rows in
+A \code{tbl_gpu} with \code{x}'s column order and grouping (\code{.drop}
+included, also for \code{union()} and \code{union_all()}), with the rows in
 the order described above, except \code{setequal()}, which returns \code{TRUE} or
 \code{FALSE}.
 }

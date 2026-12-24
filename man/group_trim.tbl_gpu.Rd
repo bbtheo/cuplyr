@@ -9,7 +9,9 @@
 \arguments{
 \item{.tbl}{A \code{tbl_gpu} object.}
 
-\item{.drop}{Whether the regroup drops empty groups.}
+\item{.drop}{Whether the regroup drops empty groups. As in dplyr, any value
+\verb{if (.drop)} accepts counts (\code{1} is \code{TRUE}, \code{0} is \code{FALSE}); \code{NA} and
+\code{NULL} fail with R's own error from \code{if}.}
 }
 \value{
 A \code{tbl_gpu}.

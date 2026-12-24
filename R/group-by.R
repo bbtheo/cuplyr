@@ -603,7 +603,9 @@ group_by_drop_default.tbl_gpu <- function(.tbl) {
 #' on the CPU.
 #'
 #' @param .tbl A `tbl_gpu` object.
-#' @param .drop Whether the regroup drops empty groups.
+#' @param .drop Whether the regroup drops empty groups. As in dplyr, any value
+#'   `if (.drop)` accepts counts (`1` is `TRUE`, `0` is `FALSE`); `NA` and
+#'   `NULL` fail with R's own error from `if`.
 #' @return A `tbl_gpu`.
 #' @export
 #' @importFrom dplyr group_trim
@@ -615,9 +617,9 @@ group_trim.tbl_gpu <- function(.tbl, .drop = dplyr::group_by_drop_default(.tbl))
   if (length(.tbl$groups) == 0L) {
     return(.tbl)
   }
-  if (!rlang::is_bool(.drop)) {
-    rlang::abort("`.drop` must be `TRUE` or `FALSE`.")
-  }
+  # dplyr tests `if (.drop)`: any truthy value is TRUE, and the others fail
+  # with R's own error from `if`
+  .drop <- if (.drop) TRUE else FALSE
 
   fallback <- function(reason) {
     gpu_fallback("group_trim", .tbl, function(tbl) {

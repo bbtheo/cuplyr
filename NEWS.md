@@ -1,5 +1,19 @@
 # cuplyr (development version)
 
+* `union()` and `union_all()` on a table grouped with `.drop = FALSE` keep that
+  setting (`union_all()` of tables whose factor levels differ lost it, `union()`
+  always), so a following `summarise()` or `count()` has a row for each empty
+  group, as in dplyr (#68).
+
+* `mutate(.keep = "used")` and `.keep = "unused"` count a column read only as
+  an order key (`order_by()`, `with_order()`, `order_by =` of `lag()`, `lead()`,
+  `first()`, `last()` and `nth()`) as used, as dplyr does (#68).
+
+* `group_trim()` takes any `.drop` that `if (.drop)` accepts, as dplyr does
+  (`1` is `TRUE`, `0` is `FALSE`), and fails with R's own error from `if` for
+  `NA`, `NULL` and a vector of length 2, instead of its own `is_bool()` error
+  (#68).
+
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda
