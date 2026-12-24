@@ -1,7 +1,7 @@
-# Round 2 of #68: the order keys of order_by()/with_order()/order_by = are
-# read by ir_cols() (`meta$order_reads`), also where the optimizer renames a
-# predicate; union()/union_all() of an x with fixed group keys; group_trim()
-# of a lazy table and its error call.
+# The order keys of order_by()/with_order()/order_by = are read by ir_cols()
+# (`meta$order_reads`), also where the optimizer renames a predicate;
+# union()/union_all() of an x with fixed group keys; group_trim() of a lazy
+# table and its error call.
 
 x68_df <- function() {
   data.frame(
@@ -23,7 +23,7 @@ x68_notices <- function(df, make, lazy) {
   got$fallback
 }
 
-# ---- N1: the read is recorded after the placeholder is replaced ----
+# ---- order_by() of a parenthesised call records its order key ----
 
 test_that("order_by() of a parenthesised call stays on the GPU and keeps its order key", {
   skip_if_no_gpu()
@@ -58,9 +58,30 @@ test_that("order_by() of a bare column goes to the CPU with a reason", {
   }
 })
 
-# ---- N2: a pushed predicate renames the order keys with its columns ----
+# ---- a pushed predicate renames the order keys with its columns ----
 
-test_that("a filter() with an order key crosses rename() and renames the key", {
+# the `meta$order_reads` and the column names of an IR tree
+x68_order_reads <- function(ir) {
+  if (!is.list(ir)) {
+    return(character())
+  }
+  here <- if (is.list(ir$meta)) as.character(ir$meta$order_reads) else character()
+  unique(c(here, unlist(lapply(ir$args, x68_order_reads))))
+}
+x68_ir_col_names <- function(ir) {
+  if (!is.list(ir)) {
+    return(character())
+  }
+  if (identical(ir$kind, "col")) {
+    return(ir$name)
+  }
+  unique(unlist(lapply(ir$args, x68_ir_col_names)))
+}
+
+# (only the elementwise predicate moves below the rename(); the rank, lag and
+# cumsum ones are window steps that stay above it, so for them this is a plain
+# comparison with dplyr)
+test_that("filter()s with an order key after rename() match dplyr", {
   skip_if_no_gpu()
   df <- x68_df()
   preds <- list(
@@ -84,20 +105,24 @@ test_that("a filter() with an order key crosses rename() and renames the key", {
 
 test_that("an elementwise order_by() predicate moves below a rename in the plan, renamed", {
   skip_if_no_gpu()
-  p <- tbl_gpu(x68_df(), lazy = TRUE) |>
-    dplyr::rename(p = o) |>
-    dplyr::filter(dplyr::order_by(p, x * 2L) > 4L)
-  ast <- optimize_ast(p$lazy_ops)
-  pred <- NULL
-  node <- ast
-  while (!is.null(node)) {
-    if (identical(node$type, "filter")) pred <- node$predicates[[1L]]
-    node <- node$input
+  # the renamed key, then a swap that reads each column under the other's name
+  plans <- list(
+    function(d) d |> dplyr::rename(p = o) |> dplyr::filter(dplyr::order_by(p, x * 2L) > 4L),
+    function(d) d |> dplyr::rename(o = x, x = o) |> dplyr::filter(dplyr::order_by(x, o * 2L) > 4L)
+  )
+  for (plan in plans) {
+    ast <- optimize_ast(plan(tbl_gpu(x68_df(), lazy = TRUE))$lazy_ops)
+    expect_identical(ast$type, "rename")
+    expect_identical(ast$input$type, "filter")
+    expect_identical(ast$input$input$type, "source")
+    expect_length(ast$input$predicates, 1L)
+    pred <- ast$input$predicates[[1L]]
+    # in the source's names: the key is `o`, the values `x`
+    expect_identical(x68_order_reads(pred$ir), "o")
+    expect_identical(x68_ir_col_names(pred$ir), "x")
+    expect_setequal(pred$cols, c("o", "x"))
+    expect_identical(pred$cols, ir_cols(pred$ir))
   }
-  expect_false(is.null(pred))
-  expect_true("o" %in% pred$cols)
-  expect_false("p" %in% pred$cols)
-  expect_identical(pred$cols, ir_cols(pred$ir))
 })
 
 # the predicates of every filter node of an AST, joins' other sides included
@@ -116,15 +141,23 @@ test_that("a join's pushed predicate renames the order key to the side's own nam
   other <- data.frame(k = c(1L, 2L, 3L), o = c(9L, 8L, 7L), z = c(1, 2, 3))
   p <- dplyr::inner_join(tbl_gpu(df, lazy = TRUE), tbl_gpu(other, lazy = TRUE), by = "k") |>
     dplyr::filter(dplyr::order_by(o.x, x * 2) > 4)
-  preds <- x68_filter_preds(optimize_ast(p$lazy_ops))
-  expect_gte(length(preds), 1L)
-  for (pred in preds) {
-    expect_false("o.x" %in% pred$cols)
-    expect_identical(pred$cols, ir_cols(pred$ir))
-  }
+  ast <- optimize_ast(p$lazy_ops)
+  # the whole predicate went to x's side: nothing is left above the join
+  expect_identical(ast$type, "join")
+  expect_length(x68_filter_preds(ast$right), 0L)
+  preds <- x68_filter_preds(ast$left)
+  expect_length(preds, 1L)
+  pred <- preds[[1L]]
+  # `o.x` over the join is x's own `o` below it
+  expect_identical(x68_order_reads(pred$ir), "o")
+  expect_identical(x68_ir_col_names(pred$ir), "x")
+  expect_setequal(pred$cols, c("o", "x"))
+  expect_identical(pred$cols, ir_cols(pred$ir))
 })
 
-test_that("a filter() with an order key crosses a join and renames the key", {
+# (as after rename(): only the elementwise predicate is pushed into the join's
+# x side, the lag() one stays above the join)
+test_that("filter()s with an order key over a join match dplyr", {
   skip_if_no_gpu()
   df <- x68_df()
   other <- data.frame(k = c(1L, 2L, 3L, 4L, 6L, 7L), o = c(9L, 8L, 7L, 6L, 5L, 4L),
@@ -149,11 +182,11 @@ test_that("a filter() with an order key crosses a join and renames the key", {
   }
 })
 
-# ---- N10: union()/union_all() of an x with fixed group keys ----
+# ---- union()/union_all() of an x with fixed group keys ----
 
 x68_fixed_df <- function() {
   data.frame(g = factor(c("a", "a", "b", NA), levels = c("a", "b", "c")),
-             v = c(1, 2, 3, 4))
+             h = c(1L, 1L, 2L, 3L), v = c(1, 2, 3, 4))
 }
 
 test_that("union()/union_all() of an x with fixed keys keep .drop = FALSE", {
@@ -185,7 +218,41 @@ test_that("union()/union_all() of an x with fixed keys keep .drop = FALSE", {
   }
 })
 
-# ---- N10, N8: group_trim() of a lazy table with pending steps ----
+# A set operation regroups its result, as dplyr_reconstruct() does: a fixed
+# key that no row holds is gone afterwards, unless `.drop = FALSE` keeps it as
+# a factor level. (With a factor key, `.drop = FALSE` and no NA emptied, the
+# regrouped keys equal the fixed ones, so these inputs are the ones that tell
+# stale fixed keys apart.)
+test_that("union()/union_all() regroup an x whose fixed keys hold no rows", {
+  skip_if_no_gpu()
+  df <- x68_fixed_df()
+  xs <- list(
+    # the NA group is emptied, and NA is no factor level
+    factor_na = function(d) d |> dplyr::group_by(g, .drop = FALSE) |>
+      dplyr::filter(!is.na(g), .preserve = TRUE),
+    # groups 1 and 2 are emptied, and an integer key has no levels
+    integer = function(d) d |> dplyr::group_by(h) |>
+      dplyr::filter(v > 3, .preserve = TRUE)
+  )
+  for (nm in names(xs)) {
+    local({
+      x <- xs[[nm]]
+      # x itself has the empty groups, its union does not
+      tib <- tibble::as_tibble(df)
+      expect_gt(
+        nrow(dplyr::summarise(x(tib), n = dplyr::n())),
+        nrow(dplyr::summarise(union(x(tib), x(tib)), n = dplyr::n()))
+      )
+      x68_same(df, function(d) x(d) |> dplyr::summarise(n = dplyr::n()))
+      x68_same(df, function(d) union(x(d), x(d)) |> dplyr::summarise(n = dplyr::n()))
+      x68_same(df, function(d) union_all(x(d), x(d)) |> dplyr::summarise(n = dplyr::n()))
+      x68_same(df, function(d) union(x(d), x(d)) |> dplyr::count())
+      x68_same(df, function(d) union_all(x(d), x(d)) |> dplyr::count())
+    })
+  }
+})
+
+# ---- group_trim() of a lazy table with pending steps ----
 
 x68_trim_df <- function() {
   data.frame(g = factor(c("a", "a", "b"), levels = c("a", "b", "c")),
