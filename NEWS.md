@@ -2,7 +2,7 @@
 
 * The C++ binding compiles on RAPIDS 26.02, the documented minimum, again:
   `gpu_regex_fast_path()`, the test hook for libcudf's literal regex fast path,
-  used a call that only 26.10 has. It now answers `NA` for the kind and the
+  used a call that 26.02 lacks. It now answers `NA` for the kind and the
   literal where the release lacks it. The pre-merge gate compiles the sources
   against 26.02 beside the deprecation check
   (`tools/check-deprecations --env rapids2602 --compile-only`), so a later

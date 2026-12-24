@@ -320,7 +320,9 @@ It prints `build: PASS (...)` or `build: FAIL (...)` with the compiler errors.
 `--env` activates that environment even from inside another one. If the
 environment is not installed (no `.pixi/envs/rapids2602` next to the main
 `pixi.toml`) it fails and says so, before it compiles anything; it installs
-nothing. `--compile-only` leaves out `-Werror=deprecated-declarations`: a
+nothing. An environment that is installed but out of date with `pixi.lock` is
+updated by pixi when it is activated, as for the default environment, so the
+first run after a lock change can download packages. `--compile-only` leaves out `-Werror=deprecated-declarations`: a
 declaration deprecated on 26.02 is either deprecated or gone on 26.10 (the 26.10
 check catches it), or its replacement exists only on 26.10 and
 `cuplyr_compat.hpp` calls it on 26.02 on purpose.

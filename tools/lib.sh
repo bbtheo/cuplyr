@@ -64,6 +64,20 @@ cuplyr_activate_env() {
   fi
 }
 
+# Compiler diagnostics for a text that is posted publicly (the merge gate's
+# summary): reads stdin, drops the directory in front of a header under
+# .../include/ and in front of inst/binding/ (the environment's and the build
+# copy's absolute paths), then the user's home directory. A line without an
+# absolute path comes out unchanged.
+cuplyr_scrub_paths() {
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="$(sed -E -e 's#/[^ :]*/include/#.../include/#g' -e 's#/[^ :]*/inst/binding/##g' <<< "$line")"
+    if [[ -n "${HOME:-}" && "$HOME" != / ]]; then line="${line//"$HOME"/\~}"; fi
+    printf '%s\n' "$line"
+  done
+}
+
 # Compiles are CPU-only and happen outside the GPU lock where possible
 # (tools/build); parallelize them.
 export MAKEFLAGS="${MAKEFLAGS:--j8}"

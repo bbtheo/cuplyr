@@ -54,12 +54,13 @@ summary="$out/summary.txt"
 : > "$summary"
 
 # The 26.10 deprecation check and the 26.02 build run at the same time: both are
-# CPU-only compiles of a copy of the sources (#373).
+# CPU-only compiles of a copy of the sources (#373). Each gets half of make's
+# default -j8, so the two together stay at 8 compiler processes, not 16.
 build_log="$out/build-rapids2602.log"
-tools/check-deprecations --env rapids2602 --compile-only > "$build_log" 2>&1 &
+MAKEFLAGS="-j4" tools/check-deprecations --env rapids2602 --compile-only > "$build_log" 2>&1 &
 build_pid=$!
 dep_rc=0
-tools/check-deprecations > "$out/deprecations.log" 2>&1 || dep_rc=$?
+MAKEFLAGS="-j4" tools/check-deprecations > "$out/deprecations.log" 2>&1 || dep_rc=$?
 build_rc=0
 wait "$build_pid" || build_rc=$?
 
@@ -73,20 +74,27 @@ else
     || echo "deprecations: FAIL (no verdict; see deprecations.log)" >> "$summary"
   # The call sites, so the posted result names them (capped for a long port).
   grep -E ': error: .*\[-Werror=deprecated-declarations\]' "$out/deprecations.log" \
-    | awk '!seen[$0]++' | head -n 20 >> "$summary" || true
+    | cuplyr_scrub_paths | awk '!seen[$0]++' | head -n 20 >> "$summary" || true
 fi
 
-# The 26.02 build's verdict line, copied. Only a `build: PASS` line with exit 0
-# passes: a missing environment, a compile error and a run that printed no verdict
-# all fail, and the last one says so.
+# The 26.02 build's verdict line, copied (the check keeps local paths out of it).
+# Only a `build: PASS` line with exit 0 passes: a missing environment, a compile
+# error, a PASS line with a non-zero exit and a run that printed no verdict all
+# fail, and the last two say so.
 if [[ $build_rc -eq 0 ]] && grep -qE '^build: PASS' "$build_log"; then
   grep -E '^build: PASS' "$build_log" >> "$summary"
 else
   ok=0
-  grep -E '^build: FAIL' "$build_log" >> "$summary" \
-    || echo "build: FAIL (no verdict; see build-rapids2602.log)" >> "$summary"
-  # The errors, so the posted result names them (no compile command lines).
-  grep -E ': error:' "$build_log" | awk '!seen[$0]++' | head -n 20 >> "$summary" || true
+  if grep -qE '^build: FAIL' "$build_log"; then
+    grep -E '^build: FAIL' "$build_log" >> "$summary"
+  elif [[ $build_rc -ne 0 ]] && grep -qE '^build: PASS' "$build_log"; then
+    echo "build: FAIL (the check printed PASS but exited $build_rc; see build-rapids2602.log)" >> "$summary"
+  else
+    echo "build: FAIL (no verdict; see build-rapids2602.log)" >> "$summary"
+  fi
+  # The errors, so the posted result names them (no compile command lines, no
+  # local paths).
+  grep -E ': error:' "$build_log" | cuplyr_scrub_paths | awk '!seen[$0]++' | head -n 20 >> "$summary" || true
 fi
 
 if Rscript tools/run-tests.R suite --out "$out/suite.tsv" > "$out/suite.log" 2>&1; then

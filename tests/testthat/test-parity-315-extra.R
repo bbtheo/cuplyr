@@ -224,7 +224,10 @@ e315_sandbox <- function(gate = c("stub", "real"), frame = parent.frame()) {
   stopifnot(all(file.copy(tools_src, file.path(main, "tools"), copy.mode = TRUE)))
   e315_exec(file.path(main, "tools", "gpu-run"), e315_gpu_run_stub)
   e315_exec(file.path(main, "tools", "check-deprecations"),
-            c("#!/usr/bin/env bash", 'echo "deprecations: PASS (fixture)"'))
+            c("#!/usr/bin/env bash",
+              # the gate also runs it with --compile-only, which has its own verdict (#373)
+              'for a in "$@"; do if [[ "$a" == --compile-only ]]; then echo "build: PASS (fixture)"; exit 0; fi; done',
+              'echo "deprecations: PASS (fixture)"'))
   e315_exec(file.path(main, "tools", "perf-ratchet"),
             c("#!/usr/bin/env bash", 'echo "perf-ratchet $*" >> "$S315_FIX/ratchet.log"'))
   if (gate == "stub") e315_exec(file.path(main, "tools", "merge-gate"), e315_gate_stub)
@@ -965,6 +968,57 @@ test_that("#315 extra, gate: a renamed benchmark passes the real gate script and
   expect_identical(r2$status, 0L, info = paste(c(r2$summary, r2$output), collapse = "\n"))
   expect_true(any(grepl("^perf: PASS.*retired: bench_gone", r2$summary)), info = paste(r2$summary, collapse = "\n"))
   expect_identical(readLines(file.path(r2$out, "perf_retired.txt")), "bench_gone")
+})
+
+# #373: what the real gate script writes to the public summary for the 26.02
+# build. `out` is what the stubbed `--compile-only` check prints, `rc` its exit.
+e373_gate_with_build <- function(out, rc) {
+  sb <- e315_sandbox("real", frame = parent.frame())
+  e315_write_tsv(e315_suite_rows[, c("file", "test", "status")], e315_record(sb))
+  stub <- file.path(sb$main, "tools", "check-deprecations")
+  e315_exec(stub, c(
+    "#!/usr/bin/env bash",
+    'for a in "$@"; do if [[ "$a" == --compile-only ]]; then cat "$0.out"; exit "$(cat "$0.rc")"; fi; done',
+    'echo "deprecations: PASS (fixture)"'
+  ))
+  writeLines(out, paste0(stub, ".out"))
+  writeLines(as.character(rc), paste0(stub, ".rc"))
+  gate_out <- file.path(sb$parity, "gates", "demo-20990101T000000")
+  r <- e315_run(sb, "tools/merge-gate", gate_out)
+  sp <- file.path(gate_out, "summary.txt")
+  r$summary <- if (file.exists(sp)) readLines(sp, warn = FALSE) else character()
+  r$info <- paste(c(r$summary, "----", r$output), collapse = "\n")
+  r
+}
+
+test_that("#373 extra, gate: a build line that says PASS with a non-zero exit is reported as that", {
+  e315_skip()
+  r <- e373_gate_with_build("build: PASS (compiled against libcudf 26.02.1)", 3L)
+  expect_false(r$status == 0L, info = r$info)
+  expect_true("build: FAIL (the check printed PASS but exited 3; see build-rapids2602.log)" %in% r$summary,
+              info = r$info)
+  expect_false(any(grepl("no verdict", r$summary, fixed = TRUE)), info = r$info)
+  expect_false(any(startsWith(r$summary, "build: PASS")), info = r$info)
+})
+
+test_that("#373 extra, gate: the compiler errors in the summary carry no local path", {
+  e315_skip()
+  home <- Sys.getenv("HOME")
+  skip_if(!nzchar(home) || identical(home, "/"), "no home directory to hide")
+  r <- e373_gate_with_build(c(
+    "/srv/ci/cuplr/.pixi/envs/rapids2602/include/cudf/strings/regex/regex_program.hpp:77:3: error: boom",
+    paste0(home, "/scratch/inst/binding/src/ops_expr.cpp:146:34: error: no member named 'x'"),
+    "ops_expr.cpp:9:1: error: already short",
+    "build: FAIL (the build failed with 3 compiler errors; see the output above)"
+  ), 2L)
+  expect_false(r$status == 0L, info = r$info)
+  expect_true(".../include/cudf/strings/regex/regex_program.hpp:77:3: error: boom" %in% r$summary, info = r$info)
+  expect_true("src/ops_expr.cpp:146:34: error: no member named 'x'" %in% r$summary, info = r$info)
+  expect_true("ops_expr.cpp:9:1: error: already short" %in% r$summary, info = r$info)
+  expect_true("build: FAIL (the build failed with 3 compiler errors; see the output above)" %in% r$summary,
+              info = r$info)
+  expect_false(any(grepl(home, r$summary, fixed = TRUE)), info = r$info)
+  expect_false(any(grepl("/srv/ci", r$summary, fixed = TRUE)), info = r$info)
 })
 
 test_that("#315 extra, tools/perf: runs the gate's perf check after the run, and retires an id with the same rule", {

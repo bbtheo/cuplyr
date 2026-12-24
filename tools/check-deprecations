@@ -33,7 +33,10 @@
 # silently check 26.10 again). An environment that is not installed
 # (<manifest dir>/.pixi/envs/NAME/conda-meta is missing) is a FAIL that says so,
 # before the environment manager is called and before anything compiles:
-# nothing is installed here.
+# nothing is installed here. An environment that is installed but out of date with
+# pixi.lock is brought up to date by pixi when it is activated (`pixi shell-hook`
+# does that for the default environment too), so after a lock change that touches
+# NAME the first run can download packages; no flag here prevents it.
 #
 # --compile-only builds without -Werror=deprecated-declarations and reports
 # `build: PASS|FAIL (...)`: any compile error fails, a deprecation is only listed
@@ -75,9 +78,13 @@ fi
 
 env_dir=""
 if [[ -n "$env_name" ]]; then
-  env_dir="$(dirname "$CUPLYR_PIXI_MANIFEST")/.pixi/envs/$env_name"
+  env_rel=".pixi/envs/$env_name"
+  env_dir="$(dirname "$CUPLYR_PIXI_MANIFEST")/$env_rel"
   if [[ ! -d "$env_dir/conda-meta" ]]; then
-    echo "$verdict: FAIL (environment $env_name is not installed at $env_dir; nothing is installed here, install it first)"
+    # The verdict line is copied into the gate's public summary: the path is
+    # relative to the manifest directory, the absolute one is on its own line.
+    echo "environment directory: $env_dir"
+    echo "$verdict: FAIL (environment $env_name is not installed at $env_rel next to the manifest; nothing is installed here, install it first)"
     exit 1
   fi
   # Afresh: an inherited activation (the gate runs inside the default one) would
@@ -132,7 +139,17 @@ fi
 
 if [[ $rc -ne 0 && $compile_only -eq 1 ]]; then
   n_errors="$(grep -cE ': error:' "$build_log" || true)"
-  echo "build: FAIL (the build failed with $n_errors compiler errors; see the output above)"
+  if [[ $n_errors -eq 0 ]]; then
+    # configure prints "Found libcudf at" once it has chosen; a missing line
+    # means it stopped first.
+    if [[ -z "$cudf_prefix" ]]; then
+      echo "build: FAIL (configure failed; see the output above)"
+    else
+      echo "build: FAIL (the build failed without a compiler error; see the output above)"
+    fi
+  else
+    echo "build: FAIL (the build failed with $n_errors compiler errors; see the output above)"
+  fi
   exit "$rc"
 fi
 if [[ $rc -ne 0 ]]; then
