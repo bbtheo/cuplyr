@@ -322,3 +322,45 @@ test_that("#375: add_tally()'s min()/max(na.rm = TRUE) warning in a data mask", 
     out$r[[1L]]
   }, df = df, info = "result"))
 })
+
+test_that("#375: add_tally() with min()/max() in a data mask, whatever the data", {
+  skip_if_no_gpu()
+  # (the warning's call is looked up when the plan is built, also when no
+  # group is all NA)
+  df <- tibble::tibble(g = c(1L, 1L, 2L, 2L, 3L), v = c(1, 2, 3, 4, 5))
+  p375_same(function(d) {
+    p375_limit(rlang::eval_tidy(rlang::quo(add_tally(group_by(d, g), wt = v / max(v, na.rm = TRUE)))))
+  }, df = df, info = "max(na.rm = TRUE)")
+  p375_same(function(d) {
+    p375_limit(rlang::eval_tidy(rlang::quo(add_tally(group_by(filter(d, v > 1), g), wt = max(v)))))
+  }, df = df, info = "max() after a filter()")
+})
+
+test_that("#375: at the end of a magrittr %>% pipe", {
+  skip_if_no_gpu()
+  `%>%` <- magrittr::`%>%`
+  # magrittr evaluates the call on the right in an environment that no running
+  # frame owns: the method's frame is its own parent, as from a data mask
+  for (verb in p375_verbs) {
+    v <- function(fn) p375_verb(fn, verb)
+    p375_same(v(function(d) {
+      p375_limit(d %>% .verb(y = p375_cpu(x)) %>% collect())
+    }), info = paste(verb, "%>%"))
+    p375_same(v(function(d) {
+      p375_limit(d %>% group_by(k) %>% .verb(y = p375_cpu(x) + sum(i, na.rm = TRUE)))
+    }), info = paste(verb, "grouped %>%"))
+    p375_same_error(v(function(d) {
+      p375_limit(d %>% .verb(y = p375_bad(x)) %>% collect())
+    }), info = paste(verb, "%>% error"))
+    p375_same_warnings(v(function(d) {
+      p375_limit(d %>% .verb(y = p375_warn(x)) %>% collect())
+    }), info = paste(verb, "%>% warning"))
+  }
+  df <- tibble::tibble(g = c(1L, 1L, 2L, 2L, 3L), v = c(1, 2, NA, NaN, 5))
+  p375_same_warnings(function(d) {
+    p375_limit(d %>% group_by(g) %>% add_tally(wt = v / max(v, na.rm = TRUE)) %>% collect())
+  }, df = df, info = "add_tally() %>%")
+  suppressWarnings(p375_same(function(d) {
+    p375_limit(d %>% group_by(g) %>% add_tally(wt = v / max(v, na.rm = TRUE)))
+  }, df = df, info = "add_tally() %>% result"))
+})
