@@ -494,3 +494,79 @@ test_that("the help page says what check_deps(verbose = TRUE) prints", {
     expect_match(entry, word, fixed = TRUE)
   }
 })
+
+# --- each place once, and the test a check failed on ---------------------------
+
+# No line repeats in any check's block of `lines`.
+p374_expect_no_repeats <- function(lines) {
+  for (name in p374_names) {
+    block <- p374_block(lines, name)
+    expect_identical(block[duplicated(block)], character(),
+                     label = paste("repeated detail lines under", name), info = p374_show(lines))
+  }
+}
+
+test_that("check_deps(verbose = TRUE) lists each place once when CONDA_PREFIX is not a directory", {
+  e <- p374_local_env()
+  # the search finds a libcudf (and a toolkit) in the pixi environment
+  root <- file.path(e$base, "project")
+  pixi <- file.path(root, ".pixi", "envs", "default")
+  p374_toolkit(pixi, release = "12.9")
+  p374_cudf(pixi)
+  withr::local_envvar(CONDA_PREFIX = file.path(e$base, "no-such-env"), PIXI_PROJECT_ROOT = root)
+  r <- p374_run(source = TRUE, verbose = TRUE)
+  expect_true(isTRUE(r$res$checks$cudf$ok), info = p374_show(r$lines))
+  p374_expect_no_repeats(r$lines)
+
+  # the search finds it in CUDF_HOME, CONDA_PREFIX not set
+  home <- file.path(e$base, "cudf-home")
+  p374_cudf(home)
+  withr::local_envvar(CONDA_PREFIX = NA, PIXI_PROJECT_ROOT = NA, CUDF_HOME = home)
+  r <- p374_run(source = TRUE, verbose = TRUE)
+  expect_true(isTRUE(r$res$checks$cudf$ok), info = p374_show(r$lines))
+  expect_identical(p374_mark(p374_block(r$lines, "libcudf"),
+                             file.path(home, "include", "cudf", "types.hpp")), "exists")
+  p374_expect_no_repeats(r$lines)
+})
+
+test_that("check_deps(source = TRUE, verbose = TRUE) with a loaded binding lists each place once", {
+  e <- p374_local_env()
+  so <- file.path(e$base, "pkg", "binding", "cuplyr.so")
+  p374_touch(so)
+  rapids <- file.path(e$base, "loaded-rapids")
+  p374_cudf(rapids)
+  lib <- file.path(rapids, "lib", "libcudf.so")
+  home <- file.path(e$base, "cuda")
+  p374_toolkit(home, release = "12.8")
+  withr::local_envvar(CUDA_HOME = home)
+  testthat::local_mocked_bindings(
+    cuplyr_backend_state = p374_state(loaded = TRUE, source = "package", path = so),
+    loaded_libcudf_path = function(...) lib,
+    has_gpu = function() TRUE,
+    gpu_details = function() list(available = TRUE, name = "Fake GPU")
+  )
+  r <- p374_run(source = TRUE, verbose = TRUE)
+  info <- p374_show(r$lines)
+  expect_true(isTRUE(r$res$checks$cudf$ok), info = info)
+  expect_true(any(grepl(lib, p374_block(r$lines, "libcudf"), fixed = TRUE)), info = info)
+  p374_expect_no_repeats(r$lines)
+})
+
+test_that("check_deps(verbose = TRUE) says when the nvcc a toolkit check tested is not executable", {
+  e <- p374_local_env()
+  home <- file.path(e$base, "cuda")
+  p374_toolkit(home)
+  nvcc <- file.path(home, "bin", "nvcc")
+  Sys.chmod(nvcc, "0644")
+  skip_if(file.access(nvcc, 1L) == 0L, "this file system reports every file as executable")
+  withr::local_envvar(CUDA_HOME = home)
+
+  r <- p374_run(source = TRUE, verbose = TRUE)
+  info <- p374_show(r$lines)
+  expect_false(isTRUE(r$res$checks$cuda$ok))
+  cuda <- p374_block(r$lines, "CUDA Toolkit")
+  expect_identical(p374_mark(cuda, nvcc), "exists", info = info)
+  line <- cuda[startsWith(cuda, paste0(nvcc, " ("))]
+  expect_true(length(line) >= 1L && all(grepl("not executable", line, fixed = TRUE)), info = info)
+  expect_identical(p374_mark(cuda, file.path(home, "include", "cuda.h")), "exists", info = info)
+})
