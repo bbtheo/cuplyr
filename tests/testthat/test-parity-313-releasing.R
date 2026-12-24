@@ -87,21 +87,23 @@ p313r_origin <- function(main_rows = character(), env = parent.frame()) {
   writeLines("Minimum-glibc: 2.28", file.path(seed, "inst", "runtime", "runtime.dcf"))
   writeLines(c(p313r_header, main_rows), file.path(seed, "inst", "runtime", "binding.tsv"))
   writeLines(p313r_row("linux-x86_64", c("4.4", "4.5")), file.path(base, "rows.tsv"))
-  p313r_ok(paste(sep = "\n",
-    "git init -q -b main && git add -A && git commit -q -m init && git tag binding-0.3.0",
-    "git init -q --bare -b main ../origin.git && git remote add origin ../origin.git",
+  # one command per line under `set -e` (which ignores a failing command that is
+  # not the last of an && list), so a failing step stops the fixture
+  p313r_ok(paste(sep = "\n", "set -e",
+    "git init -q -b main", "git add -A", "git commit -q -m init", "git tag binding-0.3.0",
+    "git init -q --bare -b main ../origin.git", "git remote add origin ../origin.git",
     "git push -q origin main binding-0.3.0",
     "git checkout -q -b feat/lock-binding-0.3.0",
     "tools/binding/merge-rows inst/runtime/binding.tsv ../rows.tsv > /dev/null",
-    "git commit -q -am rows && git push -q origin feat/lock-binding-0.3.0",
+    "git commit -q -am rows", "git push -q origin feat/lock-binding-0.3.0",
     "git checkout -q main"), seed)
   rows <- p313r_ok("git rev-parse feat/lock-binding-0.3.0", seed)
   list(base = base, seed = seed, origin = file.path(base, "origin.git"), rows = rows)
 }
 
 p313r_on_main <- function(o, script, message = "change") {
-  p313r_ok(paste(script, sprintf("git add -A && git commit -q -m %s && git push -q origin main", shQuote(message)),
-                 sep = "\n"), o$seed)
+  p313r_ok(paste("set -e", script, "git add -A", sprintf("git commit -q -m %s", shQuote(message)),
+                 "git push -q origin main", sep = "\n"), o$seed)
 }
 
 p313r_section <- function() {

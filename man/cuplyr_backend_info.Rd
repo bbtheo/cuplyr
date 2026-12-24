@@ -72,9 +72,11 @@ every installed file against the inventory written at install time.
 }
 \section{Which binding is used}{
 
-Loading cuplyr loads no native code. The first call that needs the GPU
-(\code{library(cuplyr)} is one, and so is any verb, but \code{\link[=has_gpu]{has_gpu()}} under
-\code{CUPLYR_DISABLE_GPU} is not) loads the GPU binding, the first of:
+Attaching cuplyr (\code{library(cuplyr)}) loads the GPU binding, unless
+\code{CUPLYR_DISABLE_GPU} is \code{"true"} or \code{"1"} (see \code{\link[=has_gpu]{has_gpu()}}). Loading only
+its namespace (\verb{cuplyr::}, \code{loadNamespace()}) loads no native code; then the
+first call that needs the GPU (any verb, or \code{\link[=has_gpu]{has_gpu()}} unless that switch
+is on) loads the GPU binding. The binding is the first of:
 \enumerate{
 \item the file named by the environment variable \code{CUPLYR_BINDING} (a missing
 file is an error naming it; there is no fallback),
@@ -123,6 +125,16 @@ loads, run \code{cuplyr_install(source = TRUE, reinstall = TRUE)}.
 older copy on \code{LD_LIBRARY_PATH}).
 \item Another libcudf already in the process
 (\code{cuplyr_error_backend_libcudf_conflict}): restart R.
+\item Another CUDA runtime already in the process
+(\code{cuplyr_error_backend_cudart_conflict}): a \code{libcudart.so.13} mapped from
+outside the downloaded runtime, by another package or \code{LD_PRELOAD}.
+Restart R and load cuplyr first, or remove it from \code{LD_PRELOAD} and
+\code{LD_LIBRARY_PATH}. When cuplyr's own load pulled the other copy in (the
+message says so), loading cuplyr first does not help: remove what leads
+the dynamic linker to it (\code{LD_PRELOAD}, \code{LD_LIBRARY_PATH} or another CUDA
+installation on the library path) and restart R. Only the downloaded
+runtime is checked: the conda package, a source build and a development
+build use the CUDA runtime of their own environment.
 }
 
 A failure that happened after a library was loaded is kept for the session,
