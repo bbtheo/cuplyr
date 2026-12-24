@@ -95,8 +95,9 @@ minmax_verb_head <- function(default, frame = NA_integer_) {
 # mutate(), add_count() calling add_tally()), followed while the frame it points
 # at has a caller with one. The call of the frame it ends at (of its generic,
 # for an S3 method), or the bound call itself; NULL when nothing is bound.
-# A frame called from a data mask is its own parent in sys.parents(), and
-# add_tally() binds the marker to its own frame: the walk stops unless the
+# A frame called from an environment that is no running frame's (a data mask,
+# magrittr's `%>%`) is its own parent in sys.parents(), and add_tally() binds
+# the marker to its own frame: the walk stops unless the
 # parent is a smaller frame number, so each hop strictly decreases `k` (the
 # frame found below is at most `p`) and it cannot loop (#375).
 # @keywords internal

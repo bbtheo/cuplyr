@@ -255,9 +255,10 @@ cpu_verb_call <- function(expr, verb) {
 
 # The frame of the innermost mutate.tbl_gpu()/transmute.tbl_gpu() call on the
 # stack (of the outermost of a method calling itself, the user's call), or NULL.
-# A call evaluated in a data mask (eval_tidy(), another verb's argument) has
-# its own frame number as its parent in sys.parents(), so the walk goes on only
-# while the parent is a smaller frame number: otherwise it never ends (#375).
+# A call evaluated in an environment that is no running frame's (a data mask:
+# eval_tidy(), another verb's argument; magrittr's `%>%`) has its own frame
+# number as its parent in sys.parents(), so the walk goes on only while the
+# parent is a smaller frame number: otherwise it never ends (#375).
 # @keywords internal
 cpu_verb_frame <- function() {
   parents <- sys.parents()

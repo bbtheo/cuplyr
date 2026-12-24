@@ -1,9 +1,9 @@
 # cuplyr (development version)
 
-* `mutate()`, `transmute()` and `add_tally()` on a `tbl_gpu` return when they
-  run inside another verb's argument or `rlang::eval_tidy()` and fall back to
-  the CPU (or, for `add_tally()`, warn about `min()`/`max(na.rm = TRUE)` of an
-  all-`NA` group), instead of never finishing (#375).
+* `mutate()` and `transmute()` on a `tbl_gpu` that fall back to the CPU, and
+  `add_tally()` whose `wt` calls `min()` or `max()`, no longer hang when called
+  at the end of a magrittr `%>%` pipe, inside another verb's argument or
+  through `rlang::eval_tidy()` (#375).
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda
