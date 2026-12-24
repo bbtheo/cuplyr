@@ -149,7 +149,8 @@ test_that("#373: --env rapids2602 without --compile-only still fails on a deprec
   dir <- p373_mini_pkg(list(probe.cpp = p373_probe_2602))
   res <- p373_run_check(c("--env", "rapids2602"), dir = dir)
   expect_false(identical(res$status, 0L), label = paste("exit status\n", res$output))
-  expect_match(res$output, "deprecations: FAIL[^\n]*deprecated declaration", perl = TRUE)
+  # the verdict counts the deprecated call (not "... and no call to a deprecated declaration")
+  expect_match(res$output, "deprecations: FAIL \\([1-9][0-9]* calls? to deprecated declaration", perl = TRUE)
   expect_match(res$output, "probe\\.cpp:[0-9]+:[0-9]+: error: [^\n]*cuplyr_probe373_old", perl = TRUE)
   expect_false(grepl("probe373: these are not the RAPIDS 26.02 headers", res$output, fixed = TRUE),
                info = res$output)
