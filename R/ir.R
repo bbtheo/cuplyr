@@ -2660,6 +2660,70 @@ ir_parse_quo <- function(quo, schema) {
   ir
 }
 
+#' Drop the empty arguments dplyr ignores from a `case_when()`-family call
+#'
+#' dplyr reads the arguments as the controls named in `formals` (the ones
+#' after its `...`, matched by exact name) and the dots. A control left empty
+#' (`.default = `) is R's missing argument, so the control keeps its default:
+#' dropped here. `rlang::list2()` ignores the LAST dot when it is unnamed and
+#' empty (a trailing comma); any other empty dot is dplyr's error ("can't be
+#' empty", or "must be passed by position" for a named one where dplyr calls
+#' `check_dots_unnamed()` first). A control named twice is R's "matched by
+#' multiple actual arguments" error. Both errors are dplyr's to raise: `NULL`,
+#' with the reason recorded, so the CPU route runs dplyr.
+#'
+#' @param args,arg_names The raw arguments the dots and controls are read from
+#'   (for the functions with a leading `x`, the ones after it) and their names
+#'   (`""` where unnamed)
+#' @param formals The names of the function's arguments after its dots
+#' @return `list(args, names)` with the empty arguments removed, or `NULL`
+#' @keywords internal
+ir_dots_drop_empty <- function(args, arg_names, formals) {
+  n <- length(args)
+  if (n == 0L) {
+    return(list(args = args, names = arg_names))
+  }
+  is_empty <- logical(n)
+  for (i in seq_len(n)) {
+    is_empty[[i]] <- identical(args[[i]], quote(expr = ))
+  }
+  is_formal <- arg_names %in% formals
+  twice <- arg_names[is_formal][duplicated(arg_names[is_formal])]
+  if (length(twice) > 0L) {
+    fallback_cause(paste0("`", twice[[1]], "` is given more than once; R reports it."))
+    return(NULL)
+  }
+  keep <- !(is_empty & is_formal)
+  # the dots are the arguments that are not a control, in call order
+  dots <- which(!is_formal)
+  if (length(dots) > 0L) {
+    last <- dots[[length(dots)]]
+    if (is_empty[[last]] && !nzchar(arg_names[[last]])) {
+      keep[[last]] <- FALSE
+    }
+  }
+  if (any(is_empty & keep)) {
+    fallback_cause(ir_empty_arg_reason)
+    return(NULL)
+  }
+  list(args = args[keep], names = arg_names[keep])
+}
+
+# dplyr accepts some empty arguments (`case_match(x, 1 ~ 2, . = )`) and rejects
+# others, so the reason holds for both.
+ir_empty_arg_reason <- "an empty argument; dplyr evaluates the call."
+
+# True when the call's leading `x` is empty (`case_match(, 1 ~ 2)`): dplyr's
+# own error, so the reason is recorded and the CPU route runs it.
+# @keywords internal
+ir_leading_x_empty <- function(x_raw) {
+  if (!identical(x_raw, quote(expr = ))) {
+    return(FALSE)
+  }
+  fallback_cause(ir_empty_arg_reason)
+  TRUE
+}
+
 #' Parse a `case_when()` call into IR
 #'
 #' `case_when(cond1 ~ val1, cond2 ~ val2, ..., .default = val)` dots are
@@ -2671,8 +2735,11 @@ ir_parse_quo <- function(quo, schema) {
 #' `cond ~ value` clauses, plus an optional `.default = value` named
 #' argument. Returns `NULL` (unsupported, caller falls back per the normal
 #' contract) for anything else, which isn't supported:
-#' `.ptype=`, `.size=`, `.unmatched=`, one-sided formulas, non-formula dots,
-#' or zero clauses. Two more shapes return `NULL` so dplyr gives its own
+#' a given `.ptype=`, `.size=` or `.unmatched=`, one-sided formulas,
+#' non-formula dots, or zero clauses. A trailing comma and an empty control
+#' (`.default = `) are dplyr's own no-ops and are dropped first, see
+#' [ir_dots_drop_empty()]; an empty dot elsewhere and a control given twice
+#' are dplyr's errors, so they return `NULL` too. Two more shapes return `NULL` so dplyr gives its own
 #' result: a literal condition that isn't logical (dplyr's "must be a logical
 #' vector" error), and the size rule -- every condition has one value
 #' ([ir_is_group_scalar()]) while some value or the `.default` has another size
@@ -2709,6 +2776,13 @@ ir_parse_case_when <- function(expr, env, schema) {
   if (is.null(arg_names)) {
     arg_names <- rep("", length(args_raw))
   }
+  cleaned <- ir_dots_drop_empty(args_raw, arg_names,
+                                c(".default", ".unmatched", ".ptype", ".size"))
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  args_raw <- cleaned$args
+  arg_names <- cleaned$names
 
   # .ptype=/.size=/.unmatched=/etc.: not implemented this wave -- fall back.
   unsupported_named <- set_diff(arg_names[nzchar(arg_names)], ".default")
@@ -2835,9 +2909,11 @@ ir_parse_case_when <- function(expr, env, schema) {
 # named argument this wave doesn't implement (recode_values()'s
 # `from=`/`to=`/`unmatched=`/`ptype=`, case_match()'s `.ptype=`,
 # replace_values()'s `from=`/`to=`, when_all()/when_any()'s `size=`) being
-# present at all makes the parse function return `NULL` (caller falls
+# given a value makes the parse function return `NULL` (caller falls
 # back/errors), exactly like case_when()'s own `.ptype=`/`.size=`/
-# `.unmatched=` handling above.
+# `.unmatched=` handling above. A control left empty (`.default = `) is R's
+# missing argument, so it is dropped, and so is a trailing comma, before that
+# check: ir_dots_drop_empty() (#372).
 # -----------------------------------------------------------------------------
 
 # na_if()'s output keeps `x`'s own type; replace_when()/replace_values() are
@@ -3011,8 +3087,9 @@ ir_value_cast_cpu_reason <- function(what, x_type, val_ir, schema) {
 #' Only the two-sided-formula clause interface is supported:
 #' recode_values()'s `from=`/`to=`/`unmatched=`/`ptype=` vector-lookup-table
 #' interface, and case_match()'s `.ptype=`, are NOT supported -- ANY named
-#' argument other than `default_key` present in the call makes this return
-#' `NULL` (caller falls back).
+#' argument other than `default_key` given a value makes this return
+#' `NULL` (caller falls back). A trailing comma and an empty control
+#' (`default = `) are dropped first ([ir_dots_drop_empty()]).
 #'
 #' A clause's LHS ("old value(s)") must resolve to a literal (a constant, a
 #' `c(...)` vector, or an environment lookup) -- an LHS referencing a column
@@ -3027,9 +3104,11 @@ ir_value_cast_cpu_reason <- function(what, x_type, val_ir, schema) {
 #' @param schema List with `names`/`types`
 #' @param default_key `".default"` (case_match) or `"default"`
 #'   (recode_values) -- the one named control argument supported
+#' @param formals The names of the function's arguments after its dots, for
+#'   [ir_dots_drop_empty()]
 #' @return An `ir_call("case_when", ...)` node, or `NULL` if unsupported
 #' @keywords internal
-ir_parse_value_match_clauses <- function(expr, env, schema, default_key) {
+ir_parse_value_match_clauses <- function(expr, env, schema, default_key, formals) {
   args_raw <- as.list(expr)[-1]
   if (length(args_raw) < 1) {
     return(NULL)  # need at least `.x`/`x`
@@ -3046,9 +3125,16 @@ ir_parse_value_match_clauses <- function(expr, env, schema, default_key) {
   if (nzchar(arg_names[1])) {
     return(NULL)
   }
+  if (ir_leading_x_empty(args_raw[[1]])) {
+    return(NULL)
+  }
   x_raw <- args_raw[[1]]
-  rest_raw <- args_raw[-1]
-  rest_names <- arg_names[-1]
+  cleaned <- ir_dots_drop_empty(args_raw[-1], arg_names[-1], formals)
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  rest_raw <- cleaned$args
+  rest_names <- cleaned$names
 
   unsupported_named <- set_diff(rest_names[nzchar(rest_names)], default_key)
   if (length(unsupported_named) > 0) {
@@ -3317,17 +3403,19 @@ ir_parse_recode <- function(expr, env, schema) {
 #'
 #' @keywords internal
 ir_parse_case_match <- function(expr, env, schema) {
-  ir_parse_value_match_clauses(expr, env, schema, default_key = ".default")
+  ir_parse_value_match_clauses(expr, env, schema, default_key = ".default",
+                               formals = c(".default", ".ptype"))
 }
 
 #' Parse `recode_values(x, old_values ~ new_value, ..., default=, unmatched=, ptype=)`
 #'
 #' See [ir_parse_value_match_clauses()]. `from=`/`to=`/`unmatched=`/`ptype=`
-#' are not supported.
+#' are not supported when given a value; an empty one is dropped.
 #'
 #' @keywords internal
 ir_parse_recode_values <- function(expr, env, schema) {
-  ir_parse_value_match_clauses(expr, env, schema, default_key = "default")
+  ir_parse_value_match_clauses(expr, env, schema, default_key = "default",
+                               formals = c("from", "to", "default", "unmatched", "ptype"))
 }
 
 #' Parse `replace_values(x, old_values ~ new_value, ..., from=, to=)`
@@ -3341,8 +3429,9 @@ ir_parse_recode_values <- function(expr, env, schema) {
 #' common-type-unify rule is wrong here.
 #'
 #' Only the two-sided-formula clause interface is supported:
-#' `from=`/`to=` (the vector-lookup-table interface) being present at all
-#' makes this return `NULL` (fall back).
+#' `from=`/`to=` (the vector-lookup-table interface) given a value makes this
+#' return `NULL` (fall back). An empty `from = `/`to = ` and a trailing comma
+#' are dropped first ([ir_dots_drop_empty()]).
 #'
 #' @keywords internal
 ir_parse_replace_values <- function(expr, env, schema) {
@@ -3357,12 +3446,21 @@ ir_parse_replace_values <- function(expr, env, schema) {
   if (nzchar(arg_names[1])) {
     return(NULL)
   }
-  if (any(nzchar(arg_names[-1]))) {
+  if (ir_leading_x_empty(args_raw[[1]])) {
+    return(NULL)
+  }
+  x_raw <- args_raw[[1]]
+  cleaned <- ir_dots_drop_empty(args_raw[-1], arg_names[-1], c("from", "to"))
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  if (any(nzchar(cleaned$names))) {
     return(NULL)  # from=/to=: not implemented this wave
   }
-
-  x_raw <- args_raw[[1]]
-  clause_raw <- args_raw[-1]
+  clause_raw <- cleaned$args
+  if (length(clause_raw) == 0) {
+    return(NULL)  # need at least one clause
+  }
 
   x_ir <- ir_parse_expr(x_raw, env, schema)
   if (is.null(x_ir)) {
@@ -3457,12 +3555,21 @@ ir_parse_replace_when <- function(expr, env, schema) {
   if (nzchar(arg_names[1])) {
     return(NULL)
   }
-  if (any(nzchar(arg_names[-1]))) {
+  if (ir_leading_x_empty(args_raw[[1]])) {
+    return(NULL)
+  }
+  x_raw <- args_raw[[1]]
+  cleaned <- ir_dots_drop_empty(args_raw[-1], arg_names[-1], character())
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  if (any(nzchar(cleaned$names))) {
     return(NULL)  # no named controls supported this wave
   }
-
-  x_raw <- args_raw[[1]]
-  clause_raw <- args_raw[-1]
+  clause_raw <- cleaned$args
+  if (length(clause_raw) == 0) {
+    return(NULL)  # need at least one clause
+  }
 
   x_ir <- ir_parse_expr(x_raw, env, schema)
   if (is.null(x_ir)) {
@@ -3517,7 +3624,9 @@ ir_parse_replace_when <- function(expr, env, schema) {
 #' `|`/`&` ops -- no new IR op, registry entry, or C++ handler needed.
 #'
 #' `size=` (only meaningful for the zero-input edge case) is NOT supported
-#' -- its presence, or zero dots, makes this return `NULL`.
+#' -- giving it a value, or zero dots, makes this return `NULL`. A trailing
+#' comma and an empty `na_rm = `/`size = ` are dropped first
+#' ([ir_dots_drop_empty()]).
 #'
 #' @param fn_name `"when_all"` or `"when_any"`
 #' @keywords internal
@@ -3527,16 +3636,19 @@ ir_parse_when_reduce <- function(expr, env, schema, fn_name) {
   if (is.null(arg_names)) {
     arg_names <- rep("", length(args_raw))
   }
+  cleaned <- ir_dots_drop_empty(args_raw, arg_names, c("na_rm", "size"))
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  args_raw <- cleaned$args
+  arg_names <- cleaned$names
 
   unsupported_named <- set_diff(arg_names[nzchar(arg_names)], "na_rm")
   if (length(unsupported_named) > 0) {
     return(NULL)  # size=: not implemented this wave
   }
 
-  na_rm_pos <- which(arg_names == "na_rm")
-  if (length(na_rm_pos) > 1) {
-    return(NULL)  # dplyr's own "matched by multiple actual arguments" error
-  }
+  na_rm_pos <- which(arg_names == "na_rm")  # at most one: the helper rejects a repeat
   na_rm <- FALSE
   if (length(na_rm_pos) == 1) {
     na_rm <- ir_na_flag_value(args_raw[[na_rm_pos]], env, schema)

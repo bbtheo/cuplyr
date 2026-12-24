@@ -106,6 +106,9 @@ jobs:
       - name: Install the R packages
         run: Rscript tools/binding/install-r-packages.R "$P3M_DATE" "$OUT/rpkgs"
 
+      - name: Check the Rcpp file against its pin
+        run: tools/binding/ci-build check-rcpp
+
       - name: Check the binding source record
         run: tools/binding/ci-build check-source
 
@@ -131,6 +134,11 @@ jobs:
 
       - name: Compile the binding
         run: tools/binding/ci-build compile
+
+      # inst/COPYRIGHTS says which headers the binding does not compile; the
+      # compile step's dependency files show it
+      - name: Check the headers the binding compiled
+        run: tools/binding/ci-build check-headers
 
       - name: Check, pack and describe the binding
         env:

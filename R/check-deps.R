@@ -374,18 +374,11 @@ cuda_toolkit_result <- function(nvcc, required = "12.2") {
 
 # The libcudf shared library mapped into this R process (cuplyr.so links it,
 # so once the package DLL is loaded this is the library cuplyr really uses).
-# NA_character_ when none is mapped or the maps file can't be read.
-loaded_libcudf_path <- function(maps_file = "/proc/self/maps") {
-  lines <- tryCatch(
-    suppressWarnings(readLines(maps_file, warn = FALSE)),
-    error = function(e) character()
-  )
-  # address perms offset dev inode  pathname (the path may contain spaces)
-  # useBytes: a path with a non-UTF-8 byte must not raise a warning.
-  has_path <- grepl("^\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+/", lines, useBytes = TRUE)
-  paths <- sub("^\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+", "",
-               lines[has_path], useBytes = TRUE)
-  hits <- paths[grepl("/libcudf\\.so(\\.[0-9]+)*$", paths, useBytes = TRUE)]
+# NA_character_ when none is mapped or the maps file can't be read. `mapped`:
+# the mapped files when the caller has read them (cuplyr_mapped_files(), R/binding.R).
+loaded_libcudf_path <- function(maps_file = "/proc/self/maps",
+                                mapped = cuplyr_mapped_files(maps_file)) {
+  hits <- mapped[grepl("/libcudf\\.so(\\.[0-9]+)*$", mapped, useBytes = TRUE)]
   if (length(hits) == 0) NA_character_ else hits[1]
 }
 
