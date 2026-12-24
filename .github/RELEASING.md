@@ -430,6 +430,17 @@ git grep -ni "until cuplyr 0.3.0"
 
 which, once all are gone, finds only this page.
 
+Until 0.3.0 is on CRAN, the README and the installation and getting-started
+vignettes put building the binding from source ahead of downloading it,
+because the development version from GitHub usually has no published binding.
+At the release, put the download route (the section "When a binding is
+published: download it") back ahead of the source build in each of them.
+`tests/testthat/test-parity-306-install-docs.R` checks the current order and
+the "Until cuplyr 0.3.0" sentences. In the same pull request, delete its test
+of those sentences, with the comment above it, and change its three order
+tests (the README, the installation vignette and getting-started) to check
+the new order.
+
 Some of these sentences are in the vignettes, which ship precomputed. Edit
 `vignettes/<name>.Rmd.orig`, never the generated `vignettes/<name>.Rmd`. Then
 re-knit with `tools/vignettes-knit <name>` (on a GPU machine) and commit both

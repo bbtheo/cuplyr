@@ -1,5 +1,20 @@
 # cuplyr (development version)
 
+* `cuplyr_install(source = TRUE)` reads the libcudf version in `prefix` and
+  stops before building when it is older than the build accepts (26.02),
+  naming the version found and the floor (#306).
+
+* The installation docs start with the route that works for the development
+  version, as commands (a RAPIDS environment, then `pak::pak("bbtheo/cuplyr")`
+  and `cuplyr_install(source = TRUE, prefix = ...)`), and say how to tell
+  whether a binding is published (`cuplyr_backend_info()$binding_available`).
+  They state the libcudf and CUDA toolkit floors of a source build, the disk
+  the runtime takes and how to remove it, that an R upgrade needs
+  `cuplyr_install()` again, and that downloads follow R's proxy settings.
+  `?verify_installation` describes the round trip it runs, and
+  `?cuplyr_backend_info` and `?has_gpu` tell attaching cuplyr from loading its
+  namespace. The site's "Get started" link has a target (#306).
+
 * Loading the downloaded GPU binding in an R process that already holds another
   `libcudart.so.13` (loaded by reticulate and a CUDA Python library, a conda
   runtime or `LD_PRELOAD`) now stops with the error
