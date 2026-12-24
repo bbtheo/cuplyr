@@ -21,9 +21,10 @@ dplyr reads the arguments as the controls named in \code{formals} (the ones
 after its \code{...}, matched by exact name) and the dots. A control left empty
 (\verb{.default = }) is R's missing argument, so the control keeps its default:
 dropped here. \code{rlang::list2()} ignores the LAST dot when it is unnamed and
-empty (a trailing comma); any other empty dot, named or not, is dplyr's
-"can't be empty" error. A control named twice is R's "matched by multiple
-actual arguments" error. Both errors are dplyr's to raise: \code{NULL}, with the
-reason recorded, so the CPU route runs dplyr.
+empty (a trailing comma); any other empty dot is dplyr's error ("can't be
+empty", or "must be passed by position" for a named one where dplyr calls
+\code{check_dots_unnamed()} first). A control named twice is R's "matched by
+multiple actual arguments" error. Both errors are dplyr's to raise: \code{NULL},
+with the reason recorded, so the CPU route runs dplyr.
 }
 \keyword{internal}
