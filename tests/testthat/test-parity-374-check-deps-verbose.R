@@ -570,3 +570,20 @@ test_that("check_deps(verbose = TRUE) says when the nvcc a toolkit check tested 
   expect_true(length(line) >= 1L && all(grepl("not executable", line, fixed = TRUE)), info = info)
   expect_identical(p374_mark(cuda, file.path(home, "include", "cuda.h")), "exists", info = info)
 })
+
+test_that("check_deps(verbose = TRUE) prints a path with a non-ASCII or non-UTF-8 byte as it was set", {
+  skip_if(!l10n_info()[["UTF-8"]])
+  p374_local_env()
+  for (prefix in c("/opt/caf\xff-issue374", "/opt/zo\u00eb-374")) {
+    withr::local_envvar(CONDA_PREFIX = prefix)
+    lines <- NULL
+    expect_no_warning(lines <- utils::capture.output(check_deps(source = TRUE, verbose = TRUE)))
+    # the env var line under CUDA Toolkit and libcudf, and the nvcc candidate
+    expect_gte(sum(grepl(paste0("CONDA_PREFIX: ", prefix), lines, fixed = TRUE, useBytes = TRUE)), 2L)
+    expect_true(any(grepl(paste0(prefix, "/bin/nvcc ("), lines, fixed = TRUE, useBytes = TRUE)))
+    expect_false(any(trimws(lines) == "NA"))
+    # the status lines are still the default output
+    default <- utils::capture.output(check_deps(source = TRUE))
+    expect_identical(lines[!grepl("^\\s", lines, useBytes = TRUE)], default)
+  }
+})
