@@ -15,6 +15,12 @@
   `?cuplyr_backend_info` and `?has_gpu` tell attaching cuplyr from loading its
   namespace. The site's "Get started" link has a target (#306).
 
+* Loading the downloaded GPU binding in an R process that already holds another
+  `libcudart.so.13` (loaded by reticulate and a CUDA Python library, a conda
+  runtime or `LD_PRELOAD`) now stops with the error
+  `cuplyr_error_backend_cudart_conflict`, which names the file and says what
+  to do (#358).
+
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda

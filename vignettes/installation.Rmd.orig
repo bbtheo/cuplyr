@@ -301,6 +301,15 @@ case, so follow it; the list says what each class covers.
 - `cuplyr_error_backend_libcudf_conflict`: another copy of libcudf is already
   loaded in this R process, by another package. Restart R and load cuplyr
   first.
+- `cuplyr_error_backend_cudart_conflict`: another `libcudart.so.13` (the CUDA
+  runtime) is already mapped in this R process from outside the downloaded
+  runtime, by another package (reticulate with a CUDA Python library, say) or
+  `LD_PRELOAD`. Restart R and load cuplyr first, or remove it from
+  `LD_PRELOAD` and `LD_LIBRARY_PATH`. When the message says cuplyr's own load
+  pulled the other copy in, loading cuplyr first does not help: remove what
+  leads the dynamic linker to it (`LD_PRELOAD`, `LD_LIBRARY_PATH` or another
+  CUDA installation on the library path) and restart R. Only the downloaded
+  runtime is checked.
 
 A failure that happened after a library was loaded is kept for the session:
 restart R once the cause is fixed. Failures before that are checked again on

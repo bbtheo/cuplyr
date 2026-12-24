@@ -163,7 +163,7 @@ test_that("the installation vignette says what each loader error means", {
   txt <- paste(p184_read(path), collapse = "\n")
   classes <- paste0("cuplyr_error_backend_", c(
     "not_installed", "r_version", "platform", "no_driver", "old_driver",
-    "corrupt", "system_library", "libcudf_conflict"
+    "corrupt", "system_library", "libcudf_conflict", "cudart_conflict"
   ))
   for (cls in classes) {
     expect_true(grepl(cls, txt, fixed = TRUE), label = paste("the vignette explains", cls))

@@ -20,7 +20,9 @@
 #
 # On success the rows, sorted by R minor, go to FILE (or stdout) as one file
 # merge-rows takes. On a failure every reason is printed on stderr, nothing is
-# written, and the exit status is 1. Needs sha256sum and unzip.
+# written, and the exit status is 1. An unreadable row file, zip or directory is
+# a reason too (check-rows: <artifact>: cannot read <file>). Needs sha256sum and
+# unzip.
 set -euo pipefail
 
 die() { echo "check-rows: error: $*" >&2; exit 1; }
@@ -49,6 +51,7 @@ for m in $minors; do [[ "$m" =~ ^[0-9]+\.[0-9]+$ ]] || die "--minors must list R
 [[ "$src" =~ ^[0-9a-f]{64}$ ]] || die "--source-sha256 must be 64 lower-case hex digits"
 [[ "$rid" =~ ^[0-9a-f]{16}$ ]] || die "--runtime-id must be 16 lower-case hex digits (tools/binding/runtime-id)"
 [ -n "$dir" ] && [ -d "$dir" ] || die "--artifacts must name a directory"
+[ -r "$dir" ] && [ -x "$dir" ] || die "cannot read --artifacts $dir (the directory itself)"
 for tool in sha256sum unzip; do command -v "$tool" >/dev/null || die "$tool is required"; done
 
 problems=()
@@ -60,11 +63,21 @@ expected_zips=0
 
 shopt -s nullglob
 rowfiles=("$dir"/*/binding.tsv)
-[ "${#rowfiles[@]}" -gt 0 ] || die "$dir holds no */binding.tsv"
+# a directory the glob can't look into hides its rows and zips
+for d in "$dir"/*/; do
+    if [ ! -r "$d" ] || [ ! -x "$d" ]; then
+        problems+=("$(basename "$d"): cannot read directory $d")
+    fi
+done
+[ "${#rowfiles[@]}" -gt 0 ] || [ "${#problems[@]}" -gt 0 ] || die "$dir holds no */binding.tsv"
 
 for rowfile in "${rowfiles[@]}"; do
     art="$(dirname "$rowfile")"
     name="$(basename "$art")"
+    if [ ! -r "$rowfile" ]; then
+        problems+=("$name: cannot read $rowfile")
+        continue
+    fi
     lines=()
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
@@ -117,8 +130,14 @@ for rowfile in "${rowfiles[@]}"; do
         continue
     fi
     expected_zips=$((expected_zips + 1))
-    actual_size="$(stat -c %s "$zip")"
-    actual_sha="$(sha256sum "$zip" | cut -d' ' -f1)"
+    if [ ! -r "$zip" ]; then
+        problems+=("$name: cannot read $zip")
+        continue
+    fi
+    if ! actual_size="$(stat -c %s "$zip")" || ! actual_sha="$(sha256sum "$zip" | cut -d' ' -f1)"; then
+        problems+=("$name: cannot read $zip")
+        continue
+    fi
     [ "$actual_size" = "$f_size" ] || problems+=("$name: the row says $f_file is $f_size bytes, it is $actual_size")
     [ "$actual_sha" = "$f_sha" ] || problems+=("$name: the row says $f_file has sha256 $f_sha, it has $actual_sha")
 
@@ -156,7 +175,7 @@ want="$(for m in $minors; do echo "$m"; done | LC_ALL=C sort -V | tr '\n' ' ')"
 [ "$(wc -w <<<"$versions")" -le 1 ] || problems+=("the rows are for different cuplyr versions: ${versions% }")
 
 # one zip per row, and no other
-nzips="$(find "$dir" -type f -name '*.zip' | wc -l)"
+nzips="$(find "$dir" -type f -name '*.zip' 2>/dev/null | wc -l || true)"
 [ "$nzips" -eq "$nrows" ] || problems+=("$dir holds $nzips zips for $nrows rows")
 
 if [ "${#problems[@]}" -gt 0 ]; then

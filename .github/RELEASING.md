@@ -15,13 +15,17 @@ For R 4.3, 4.4, 4.5 and 4.6 (one job each, `fail-fast` off) it runs in the
 1. installs R from Posit's RPM (checked against the sha256 recorded in
    `tools/binding/r-rpms.sha256` before it is installed) and the package's
    imports from a dated Posit Package Manager snapshot (the sha256 of the Rcpp
-   file it served is recorded in the binding's `binding.dcf`);
+   file it served must be the one `tools/binding/rcpp.sha256` pins for that R,
+   and is recorded in the binding's `binding.dcf`);
 2. checks that `inst/binding-source.sha256` is the hash of `inst/binding/`;
 3. downloads the wheels pinned in `inst/runtime/linux-x86_64.tsv` with
    cuplyr's own code (`R/runtime.R`), checking every size and sha256, and lays
    out a prefix from them;
 4. compiles `inst/binding/` against that prefix (the CUDA runtime linked
-   dynamically: `libcudart.so.13`), strips it, sets RPATH `$ORIGIN` and checks it with
+   dynamically: `libcudart.so.13`), checks from the compile's dependency lists
+   that it read no `thrust/detail/complex/` and no `cudf/hashing/` header (the
+   ones `inst/COPYRIGHTS` says it does not compile), strips it, sets RPATH
+   `$ORIGIN` and checks it with
    `tools/binding/check-elf`: no glibc symbol version above the runtime's
    `Minimum-glibc` (and no non-numbered one such as `GLIBC_ABI_DT_RELR`), no
    executable stack, only the libraries the runtime ships or the system
@@ -358,14 +362,20 @@ fi
 rm -f "$changes" "$current"
 ```
 
-If it prints MERGE FAILED, `merge-rows` found something wrong in `main`'s file
-or in the rows (it prints what) and left the file as it was, or the checkout
-of the branch failed: the first diff is empty for that reason too (the second
-diff and the log still show what `main` changed after the publish job), and
-the last command prints NOT CHECKED. Do not close the bot's pull request on
-that account: fix the file on `main` first, then start again from the top.
-Otherwise the commands show what the merge changes and what `main` did to the
-file after the publish job cut the bot's branch from it.
+If it prints MERGE FAILED, one of two things failed, and the fix differs; the
+last command prints NOT CHECKED either way. Do not close the bot's pull request
+on either account. (1) The checkout failed: `git checkout -B` printed why, for
+example local changes it would overwrite. Nothing was merged and the branch is
+not `origin/main`, so the first diff compares whatever is checked out: ignore
+it, fix the clone (commit, stash or discard what git names) and start again
+from the top; `main` needs nothing (the second diff and the log compare
+commits, so they still show what `main` changed after the publish job). (2)
+`merge-rows` failed: it found something wrong in `main`'s file or in the rows
+(it prints what) and left the file as it was, so the first diff is empty (the
+second diff and the log still show what `main` changed after the publish job):
+fix the file on `main` first, then start again from the top. When nothing
+printed MERGE FAILED, the commands show what the merge changes and what `main`
+did to the file after the publish job cut the bot's branch from it.
 
 The first diff adds the release's rows, and removes only the rows that
 `merge-rows` drops: a row of another binding source, a row of the release's
@@ -512,9 +522,36 @@ third deletes the tag in your clone. If the job could not open the pull request
   `MINORS` list in its top-level `env`, the lines of
   `tools/binding/r-rpms.sha256` (`sha256sum` of each RPM, in
   `sha256sum -c` format; download it once and record it) and the `Depends`
-  floor of `DESCRIPTION` move together.
+  floor of `DESCRIPTION` move together, and so do the lines of
+  `tools/binding/rcpp.sha256` (one per minor of the matrix, see the next item).
 - **R packages**: `P3M_DATE` in `binding.yaml` is the Package Manager snapshot
-  the build installs Rcpp and the imports from.
+  the build installs Rcpp and the imports from. The Rcpp file it serves is
+  pinned in `tools/binding/rcpp.sha256` (`sha256sum` format, the R minor as
+  directory: `<sha256>  4.6/Rcpp_1.1.2.tar.gz`, one line per minor of the
+  matrix), and `tools/binding/ci-build check-rcpp` stops the build when the
+  file differs; `pack` checks it again. When `P3M_DATE` moves, run the
+  workflow on a test tag: the check of each R minor fails and prints the line
+  to put in the pin file (`<sha256>  <minor>/<file>`, ready to paste;
+  `pack` does not run after a failed check, so no `binding.dcf` has the hash
+  yet). Only Rcpp is pinned: the binding is
+  compiled against Rcpp's headers alone, and the other imports are installed
+  for the smoke test, so their bytes never reach a zip.
+- **Compiled headers and `inst/COPYRIGHTS`**: the paragraph of
+  `inst/COPYRIGHTS` that starts "The licences above" says the binding includes
+  neither the `thrust::complex` headers nor libcudf's hashing headers. The
+  build checks it: the "Compile the binding" step compiles with `-MD`, so every
+  source leaves a `src/*.d` list of the headers it read, and the next step,
+  "Check the headers the binding compiled" (`tools/binding/ci-build
+  check-headers`), stops the build when a source has no list or a list holds a
+  `thrust/detail/complex/` or `cudf/hashing/` header. Its message says which.
+  When it says "not checked" (a source has no list, or a list could not be
+  read), nothing was checked and the build needs fixing: the compile step
+  must pass `-MD` to every compile and leave the lists in `inst/binding/src/`.
+  When it names sources and headers, the claim no longer holds (the wheel lock
+  or the binding sources moved): add the licences of those headers to the
+  licence list of `inst/COPYRIGHTS` and change that paragraph, add their texts
+  to `tools/binding/licenses/` (what `pack-binding` copies into the zip's
+  `THIRD-PARTY-LICENSES.txt`) if they are not there, and run the build again.
 - **RAPIDS and CUDA wheels**: `tools/binding/lock-wheels` writes
   `inst/runtime/linux-x86_64.tsv`; the bindings are compiled against the
   locked headers, so a new lock needs a new binding release. A row records the
