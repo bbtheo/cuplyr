@@ -135,6 +135,8 @@ test_that("a trailing comma or an empty control in recode_values() is ignored, o
   p372_both(df, function(d) mutate(d, y = recode_values(s, "p" ~ "P", "q" ~ "Q", )))
   p372_both(df, function(d) d |> group_by(g) |> mutate(y = recode_values(x, 1 ~ 10, default = 0, )))
   p372_both(df, function(d) filter(d, recode_values(s, "p" ~ TRUE, default = FALSE, )))
+  # the empty one is the last dot when `default` comes after it: dropped
+  p372_both(df, function(d) filter(d, recode_values(s, "p" ~ TRUE, , default = FALSE)))
   p372_both(df, function(d) d |> group_by(g) |> summarise(y = sum(recode_values(x, 1 ~ 10, default = 0, ))),
             arrange_by = "g")
 })
@@ -217,7 +219,7 @@ test_that("an empty argument case_match() or recode_values() rejects gives dplyr
   p372_same_error(df, function(d) mutate(d, y = recode_values(x, )))
   p372_same_error(df, function(d) mutate(d, y = recode_values(x, 1 ~ 2, foo = )))
   p372_same_error(df, function(d) mutate(d, y = recode_values(x, 1 ~ 2, default = , default = 0)))
-  p372_same_error(df, function(d) filter(d, recode_values(s, "p" ~ TRUE, , default = FALSE) ))
+  p372_same_error(df, function(d) filter(d, recode_values(s, "p" ~ TRUE, , "q" ~ FALSE, default = FALSE)))
 })
 
 test_that("an empty argument replace_values() or replace_when() rejects gives dplyr's error", {
