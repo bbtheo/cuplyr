@@ -139,11 +139,13 @@ test_that("check_deps(source = TRUE) with a CUDA_HOME that does not exist report
   withr::local_envvar(CUDA_HOME = gone)
 
   # the second system directory holds a toolkit: configure uses it
-  sys_toolkit <- p334d_toolkit(e$sys[[2]], release = "12.6")
+  p334d_toolkit(e$sys[[2]], release = "12.6")
   res <- p334d_run(source = TRUE)$res
   expect_true(isTRUE(res$checks$cuda$ok), info = res$checks$cuda$message)
   expect_identical(res$checks$cuda$value, "12.6")
-  expect_match(res$checks$cuda$message, sys_toolkit, fixed = TRUE)
+  # check_deps() reports the directory exactly as configure's mocked list handed
+  # it over; p334d_toolkit()'s return value is normalized (/var -> /private/var on macOS)
+  expect_match(res$checks$cuda$message, e$sys[[2]], fixed = TRUE)
 
   # with no system toolkit the build has none: the check fails and names CUDA_HOME
   unlink(e$sys[[2]], recursive = TRUE)

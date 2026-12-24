@@ -24,21 +24,22 @@ against (such as \code{"26.10.2"}), or \code{NA} when it is unknown}
 }
 \description{
 Performs a post-install runtime verification by running a small GPU
-round-trip: creates a GPU table, performs a filter, and collects back
-to R. This confirms that the package loads, GPU is accessible, and
+round-trip: uploads a small data frame, filters it on the GPU, and collects
+it back to R. This confirms that the package loads, GPU is accessible, and
 basic operations work.
 }
 \details{
 This function runs five checks in sequence:
 \enumerate{
-\item \strong{Package load}: \code{library(cuplyr)} succeeds
+\item \strong{Package load}: the cuplyr namespace loads
 \item \strong{GPU binding}: the GPU binding loads (when it can't, the message
 says what to do, such as running \code{\link[=cuplyr_install]{cuplyr_install()}})
 \item \strong{libcudf version}: the libcudf cuplyr was built against is
 26.02 or newer (an unknown version passes)
 \item \strong{GPU detection}: \code{gpu_details()} shows an available GPU
-\item \strong{Round-trip}: \code{tbl_gpu(mtcars) |> filter(mpg > 20) |> collect()}
-returns correct results
+\item \strong{Round-trip}: a data frame of five rows is uploaded with
+\code{\link[=tbl_gpu]{tbl_gpu()}}, filtered with \code{filter(x > 2)} and collected, and the three
+rows that remain are the right ones
 }
 }
 \examples{

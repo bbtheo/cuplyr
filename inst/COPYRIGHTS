@@ -23,8 +23,8 @@ links none of them statically.
 
   libcudf 26.10.2        RAPIDS libcudf (C++ library of the cuDF project)
                          Copyright (c) NVIDIA CORPORATION & AFFILIATES
-                         Apache-2.0 (two snippets of its hashing headers:
-                         MIT and BSL-1.0)
+                         Apache-2.0 (three snippets of its hashing headers:
+                         two BSL-1.0 and one MIT)
 
   RMM 26.10.0            RAPIDS Memory Manager
                          Copyright (c) NVIDIA CORPORATION & AFFILIATES
@@ -36,7 +36,9 @@ links none of them statically.
 
   CCCL 3.5.0             CUDA C++ Core Libraries: Thrust, CUB and libcu++, as
                          shipped under include/rapids/ of the libcudf package
-                         Copyright (c) NVIDIA CORPORATION & AFFILIATES
+                         Copyright (c) NVIDIA CORPORATION & AFFILIATES, and
+                         others (the headers also name, among others, the
+                         authors of CUB, libcu++ and Thrust)
                          libcu++: Apache-2.0 WITH LLVM-exception
                          Thrust: Apache-2.0 (some files Apache-2.0 WITH
                          LLVM-exception, BSD-3-Clause or BSL-1.0, the Boost
@@ -45,7 +47,9 @@ links none of them statically.
                          CUB: BSD-3-Clause (newer files Apache-2.0 WITH
                          LLVM-exception)
                          CCCL's LICENSE covers all three, but for the
-                         SunPro notice, which only its header holds
+                         SunPro notice and the FreeBSD authors' copyright
+                         lines of thrust::complex, which only its headers
+                         hold
 
   NVTX 3                 NVIDIA Tools Extension headers (nvtx3), as shipped by
                          the RMM package
