@@ -581,7 +581,7 @@ test_that("check_deps(verbose = TRUE) prints a path with a non-ASCII or non-UTF-
     # the env var line under CUDA Toolkit and libcudf, and the nvcc candidate
     expect_gte(sum(grepl(paste0("CONDA_PREFIX: ", prefix), lines, fixed = TRUE, useBytes = TRUE)), 2L)
     expect_true(any(grepl(paste0(prefix, "/bin/nvcc ("), lines, fixed = TRUE, useBytes = TRUE)))
-    expect_false(any(trimws(lines) == "NA"))
+    expect_false(any(grepl("^\\s*NA$", lines, useBytes = TRUE)))
     # the status lines are still the default output
     default <- utils::capture.output(check_deps(source = TRUE))
     expect_identical(lines[!grepl("^\\s", lines, useBytes = TRUE)], default)
