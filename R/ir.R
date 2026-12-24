@@ -2660,6 +2660,53 @@ ir_parse_quo <- function(quo, schema) {
   ir
 }
 
+#' Drop the empty arguments dplyr ignores from a `case_when()`-family call
+#'
+#' dplyr reads the arguments after the leading `x` as the controls named in
+#' `formals` (the ones after its `...`) and the dots. A control left empty
+#' (`.default = `) is R's missing argument, so the control keeps its default:
+#' dropped here. `rlang::list2()` ignores the LAST dot when it is unnamed and
+#' empty (a trailing comma); any other empty dot, named or not, is dplyr's
+#' "can't be empty" error. A control named twice is R's "matched by multiple
+#' actual arguments" error. Both errors are dplyr's to raise: `NULL`, with the
+#' reason recorded, so the CPU route runs dplyr.
+#'
+#' @param args,arg_names The raw arguments after `x` and their names (`""`
+#'   where unnamed)
+#' @param formals The names of the function's arguments after its dots
+#' @return `list(args, names)` with the empty arguments removed, or `NULL`
+#' @keywords internal
+ir_dots_drop_empty <- function(args, arg_names, formals) {
+  n <- length(args)
+  if (n == 0L) {
+    return(list(args = args, names = arg_names))
+  }
+  is_empty <- logical(n)
+  for (i in seq_len(n)) {
+    is_empty[[i]] <- identical(args[[i]], quote(expr = ))
+  }
+  is_formal <- arg_names %in% formals
+  if (anyDuplicated(arg_names[is_formal]) > 0L) {
+    fallback_cause("an empty argument; dplyr reports it.")
+    return(NULL)
+  }
+  keep <- !(is_empty & is_formal)
+  idx <- which(keep)
+  # the dots are the arguments that are not a control, in call order
+  dots <- idx[!is_formal[idx]]
+  if (length(dots) > 0L) {
+    last <- dots[[length(dots)]]
+    if (is_empty[[last]] && !nzchar(arg_names[[last]])) {
+      keep[[last]] <- FALSE
+    }
+  }
+  if (any(is_empty & keep)) {
+    fallback_cause("an empty argument; dplyr reports it.")
+    return(NULL)
+  }
+  list(args = args[keep], names = arg_names[keep])
+}
+
 #' Parse a `case_when()` call into IR
 #'
 #' `case_when(cond1 ~ val1, cond2 ~ val2, ..., .default = val)` dots are
@@ -2709,6 +2756,13 @@ ir_parse_case_when <- function(expr, env, schema) {
   if (is.null(arg_names)) {
     arg_names <- rep("", length(args_raw))
   }
+  cleaned <- ir_dots_drop_empty(args_raw, arg_names,
+                                c(".default", ".unmatched", ".ptype", ".size"))
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  args_raw <- cleaned$args
+  arg_names <- cleaned$names
 
   # .ptype=/.size=/.unmatched=/etc.: not implemented this wave -- fall back.
   unsupported_named <- set_diff(arg_names[nzchar(arg_names)], ".default")
@@ -3046,9 +3100,24 @@ ir_parse_value_match_clauses <- function(expr, env, schema, default_key) {
   if (nzchar(arg_names[1])) {
     return(NULL)
   }
+  if (identical(args_raw[[1]], quote(expr = ))) {
+    fallback_cause("an empty argument; dplyr reports it.")
+    return(NULL)
+  }
   x_raw <- args_raw[[1]]
-  rest_raw <- args_raw[-1]
-  rest_names <- arg_names[-1]
+  cleaned <- ir_dots_drop_empty(
+    args_raw[-1], arg_names[-1],
+    if (identical(default_key, "default")) {
+      c("from", "to", "default", "unmatched", "ptype")
+    } else {
+      c(".default", ".ptype")
+    }
+  )
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  rest_raw <- cleaned$args
+  rest_names <- cleaned$names
 
   unsupported_named <- set_diff(rest_names[nzchar(rest_names)], default_key)
   if (length(unsupported_named) > 0) {
@@ -3357,12 +3426,22 @@ ir_parse_replace_values <- function(expr, env, schema) {
   if (nzchar(arg_names[1])) {
     return(NULL)
   }
-  if (any(nzchar(arg_names[-1]))) {
+  if (identical(args_raw[[1]], quote(expr = ))) {
+    fallback_cause("an empty argument; dplyr reports it.")
+    return(NULL)
+  }
+  x_raw <- args_raw[[1]]
+  cleaned <- ir_dots_drop_empty(args_raw[-1], arg_names[-1], c("from", "to"))
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  if (any(nzchar(cleaned$names))) {
     return(NULL)  # from=/to=: not implemented this wave
   }
-
-  x_raw <- args_raw[[1]]
-  clause_raw <- args_raw[-1]
+  clause_raw <- cleaned$args
+  if (length(clause_raw) == 0) {
+    return(NULL)  # need at least one clause
+  }
 
   x_ir <- ir_parse_expr(x_raw, env, schema)
   if (is.null(x_ir)) {
@@ -3457,12 +3536,22 @@ ir_parse_replace_when <- function(expr, env, schema) {
   if (nzchar(arg_names[1])) {
     return(NULL)
   }
-  if (any(nzchar(arg_names[-1]))) {
+  if (identical(args_raw[[1]], quote(expr = ))) {
+    fallback_cause("an empty argument; dplyr reports it.")
+    return(NULL)
+  }
+  x_raw <- args_raw[[1]]
+  cleaned <- ir_dots_drop_empty(args_raw[-1], arg_names[-1], character())
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  if (any(nzchar(cleaned$names))) {
     return(NULL)  # no named controls supported this wave
   }
-
-  x_raw <- args_raw[[1]]
-  clause_raw <- args_raw[-1]
+  clause_raw <- cleaned$args
+  if (length(clause_raw) == 0) {
+    return(NULL)  # need at least one clause
+  }
 
   x_ir <- ir_parse_expr(x_raw, env, schema)
   if (is.null(x_ir)) {
@@ -3527,6 +3616,12 @@ ir_parse_when_reduce <- function(expr, env, schema, fn_name) {
   if (is.null(arg_names)) {
     arg_names <- rep("", length(args_raw))
   }
+  cleaned <- ir_dots_drop_empty(args_raw, arg_names, c("na_rm", "size"))
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  args_raw <- cleaned$args
+  arg_names <- cleaned$names
 
   unsupported_named <- set_diff(arg_names[nzchar(arg_names)], "na_rm")
   if (length(unsupported_named) > 0) {

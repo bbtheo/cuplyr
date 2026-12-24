@@ -1,5 +1,11 @@
 # cuplyr (development version)
 
+* `case_when()`, `case_match()`, `recode_values()`, `replace_values()`,
+  `replace_when()`, `when_any()` and `when_all()` accept a trailing comma and an
+  empty control argument (`.default = `, `from = `, `na_rm = `) as dplyr does,
+  without a CPU fallback for the trailing comma, and an empty argument dplyr
+  rejects now gives dplyr's error instead of an internal one (#372).
+
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda
