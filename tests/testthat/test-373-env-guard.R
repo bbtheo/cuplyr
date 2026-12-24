@@ -9,10 +9,15 @@
 #   summary; the absolute path is on a line of its own;
 # - cuplyr_scrub_paths() (tools/lib.sh), which the gate applies to the compiler
 #   errors it copies, drops the environment's, the build copy's and the home
-#   directory's absolute paths.
+#   directory's absolute paths;
+# - a compiler error line is one pattern for the check and the gate
+#   (cuplyr_compiler_errors() in tools/lib.sh): a `fatal error:` (a header the
+#   release lacks, a compiler killed for lack of memory) counts, so a header
+#   only 26.10 has fails the 26.02 build as a compiler error;
+# - a relative CUPLYR_PIXI_MANIFEST still passes the environment guard.
 #
-# CPU only; the guard test compiles one trivial file and skips without a
-# libcudf in the active environment.
+# CPU only; the compiling tests build one small file and skip without a
+# libcudf in the active environment or without the rapids2602 environment.
 
 g373_root <- function() {
   normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
@@ -31,8 +36,8 @@ g373_skip_if_no_source_tree <- function() {
 }
 
 # A one-file binding: the real configure, Makefile and src/Makevars.in and a
-# probe that includes no libcudf header.
-g373_mini_pkg <- function(env = parent.frame()) {
+# probe.cpp (by default one that includes no libcudf header).
+g373_mini_pkg <- function(probe = 'extern "C" int cuplyr_probe373g() { return 0; }', env = parent.frame()) {
   root <- g373_root()
   dir <- withr::local_tempdir("cuplyr373g-", .local_envir = env)
   binding <- file.path(dir, "inst", "binding")
@@ -49,16 +54,52 @@ g373_mini_pkg <- function(env = parent.frame()) {
     "License: GPL-3"
   ), file.path(dir, "DESCRIPTION"))
   writeLines("# probe", file.path(dir, "NAMESPACE"))
-  writeLines('extern "C" int cuplyr_probe373g() { return 0; }', file.path(binding, "src", "probe.cpp"))
+  writeLines(probe, file.path(binding, "src", "probe.cpp"))
   dir
 }
 
-g373_run_check <- function(args, dir, env = character()) {
+# `wd`: the directory to run it in (the script's path is taken first: the
+# package root is relative to the test directory).
+g373_run_check <- function(args, dir, env = character(), wd = NULL) {
   script <- file.path(g373_root(), "tools", "check-deprecations")
+  if (!is.null(wd)) withr::local_dir(wd)
   out <- withr::with_envvar(c(CUPLYR_WHEEL_PREFIX = NA, CUDF_HOME = NA, env), suppressWarnings(
     system2(script, c("--src", shQuote(dir), args), stdout = TRUE, stderr = TRUE)
   ))
   list(status = as.integer(attr(out, "status") %||% 0L), output = out)
+}
+
+# The pixi manifest the tools use (CUPLYR_PIXI_MANIFEST, else the main
+# checkout's pixi.toml), and a skip without its rapids2602 environment.
+g373_manifest <- function() {
+  m <- Sys.getenv("CUPLYR_PIXI_MANIFEST")
+  if (nzchar(m)) return(normalizePath(m, mustWork = FALSE))
+  common <- suppressWarnings(system2("git", c("-C", shQuote(g373_root()), "rev-parse",
+                                              "--path-format=absolute", "--git-common-dir"),
+                                     stdout = TRUE, stderr = FALSE))
+  file.path(dirname(common[1L]), "pixi.toml")
+}
+
+g373_skip_if_no_2602 <- function() {
+  skip_if_not(dir.exists(file.path(dirname(g373_manifest()), ".pixi", "envs", "rapids2602", "conda-meta")),
+              "pixi environment rapids2602 is not installed")
+}
+
+g373_skip_if_no_active_libcudf <- function() {
+  prefix <- Sys.getenv("CONDA_PREFIX")
+  skip_if_not(nzchar(prefix) && file.exists(file.path(prefix, "include", "cudf", "types.hpp")),
+              "no libcudf in the active environment")
+}
+
+# Runs `cuplyr_compiler_errors` of tools/lib.sh on `lines` (as a file).
+g373_compiler_errors <- function(lines) {
+  f <- withr::local_tempfile(lines = lines)
+  out <- suppressWarnings(system2(
+    "bash", c("-c", shQuote(sprintf("source %s; cuplyr_compiler_errors %s",
+                                    shQuote(file.path(g373_root(), "tools", "lib.sh")), shQuote(f)))),
+    stdout = TRUE, stderr = TRUE))
+  stopifnot(is.null(attr(out, "status")))
+  out
 }
 
 # A manifest directory with a `pixi` on PATH that logs its calls and, as a
@@ -111,6 +152,8 @@ test_that("#373: the verdict of a missing environment is relative to the manifes
     line <- grep(paste0("^", verdict, ": FAIL"), res$output, value = TRUE)
     expect_length(line, 1L)
     expect_match(line, "nope373 is not installed at .pixi/envs/nope373", fixed = TRUE)
+    # how to install it, without a path
+    expect_match(line, "`pixi install -e nope373`", fixed = TRUE)
     expect_false(grepl(fake$dir, line, fixed = TRUE), info = info)
     expect_true(file.path(fake$dir, ".pixi", "envs", "nope373") %in%
                   sub("^environment directory: ", "", grep("^environment directory: ", res$output, value = TRUE)),
@@ -152,4 +195,93 @@ test_that("#373: cuplyr_scrub_paths drops the environment's, the build copy's an
   )
   expect_identical(scrub(same), same)
   expect_identical(scrub(character()), character())
+})
+
+test_that("#373: the environment directory of a relative CUPLYR_PIXI_MANIFEST is absolute", {
+  g373_skip_if_no_source_tree()
+  fake <- g373_fake_pixi("nope373", installed = FALSE)
+  dir <- g373_mini_pkg()
+  env <- fake$env
+  env[["CUPLYR_PIXI_MANIFEST"]] <- "pixi.toml"
+  res <- g373_run_check(c("--env", "nope373", "--compile-only"), dir, env, wd = fake$dir)
+  info <- paste(res$output, collapse = "\n")
+  expect_false(identical(res$status, 0L), label = info)
+  expect_true(file.path(normalizePath(fake$dir), ".pixi", "envs", "nope373") %in%
+                sub("^environment directory: ", "", grep("^environment directory: ", res$output, value = TRUE)),
+              info = info)
+})
+
+test_that("#373: a relative CUPLYR_PIXI_MANIFEST passes the guard on a correct 26.02 build", {
+  g373_skip_if_no_source_tree()
+  g373_skip_if_no_2602()
+  manifest <- g373_manifest()
+  dir <- g373_mini_pkg()
+  # the guard compares configure's libcudf with the environment directory after
+  # the check has changed into the build copy
+  res <- g373_run_check(c("--env", "rapids2602", "--compile-only"), dir,
+                        c(CUPLYR_PIXI_MANIFEST = basename(manifest), CUPLYR_ENV_ACTIVE = NA),
+                        wd = dirname(manifest))
+  info <- paste(res$output, collapse = "\n")
+  expect_identical(res$status, 0L, label = paste("exit status\n", info))
+  expect_true(any(grepl("^build: PASS \\(compiled against libcudf 26\\.02", res$output)), info = info)
+})
+
+test_that("#373: cuplyr_compiler_errors counts fatal errors, once each, and no warning or command line", {
+  g373_skip_if_no_source_tree()
+  expect_identical(
+    g373_compiler_errors(c(
+      "g++ -std=gnu++20 -Werror=deprecated-declarations -c probe.cpp -o probe.o",
+      "probe.cpp:1:10: fatal error: cudf/reduction/distinct_count.hpp: No such file or directory",
+      "    1 | #include <cudf/reduction/distinct_count.hpp>",
+      "compilation terminated.",
+      "probe.cpp:3:5: warning: 'f' is deprecated [-Wdeprecated-declarations]",
+      "probe.cpp:4:5: error: 'g' was not declared in this scope",
+      "probe.cpp:1:10: fatal error: cudf/reduction/distinct_count.hpp: No such file or directory",
+      "g++: fatal error: Killed signal terminated program cc1plus",
+      "make[1]: *** [/usr/lib64/R/etc/Makeconf:199: probe.o] Error 1",
+      "make: *** [Makefile:27: all] Error 1"
+    )),
+    c(
+      "probe.cpp:1:10: fatal error: cudf/reduction/distinct_count.hpp: No such file or directory",
+      "probe.cpp:4:5: error: 'g' was not declared in this scope",
+      "g++: fatal error: Killed signal terminated program cc1plus"
+    )
+  )
+  expect_identical(g373_compiler_errors(c("make: Nothing to be done for 'all'.", "")), character())
+})
+
+test_that("#373: a header only 26.10 has fails the 26.02 build as a compiler error", {
+  g373_skip_if_no_source_tree()
+  g373_skip_if_no_2602()
+  # 26.10 has this header, 26.02 does not (cuplyr_compat.hpp guards it)
+  dir <- g373_mini_pkg(c(
+    "#include <cudf/reduction/distinct_count.hpp>",
+    'extern "C" int cuplyr_probe373g() { return 0; }'
+  ))
+  res <- g373_run_check(c("--env", "rapids2602", "--compile-only"), dir)
+  info <- paste(res$output, collapse = "\n")
+  expect_false(identical(res$status, 0L), label = paste("exit status\n", info))
+  expect_true(any(grepl("probe\\.cpp:1:10: fatal error: cudf/reduction/distinct_count\\.hpp", res$output)),
+              info = info)
+  line <- grep("^build: FAIL", res$output, value = TRUE)
+  expect_identical(line, "build: FAIL (the build failed with 1 compiler error; see the build log)", info = info)
+  expect_false(any(grepl("build: PASS", res$output, fixed = TRUE)), info = info)
+})
+
+test_that("#373: the 26.10 check names a failed build's compiler errors when no deprecation is among them", {
+  g373_skip_if_no_source_tree()
+  g373_skip_if_no_active_libcudf()
+  dir <- g373_mini_pkg(c(
+    "#include <cuplyr_probe373g_no_such_header.hpp>",
+    'extern "C" int cuplyr_probe373g() { return 0; }'
+  ))
+  res <- g373_run_check(character(), dir)
+  info <- paste(res$output, collapse = "\n")
+  expect_false(identical(res$status, 0L), label = paste("exit status\n", info))
+  line <- grep("^deprecations: FAIL", res$output, value = TRUE)
+  expect_identical(
+    line,
+    "deprecations: FAIL (the build failed with 1 compiler error and no call to a deprecated declaration; see the build log)",
+    info = info
+  )
 })

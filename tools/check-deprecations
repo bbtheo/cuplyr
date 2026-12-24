@@ -23,7 +23,10 @@
 # CONDA_PREFIX, which would check another RAPIDS release).
 #
 # The summary after the build output lists the compiler's deprecation warnings
-# and errors. --log FILE also gets the full compiler output. Runs in the pixi
+# and errors; a failed build also lists its compiler errors (`: error:` and
+# `: fatal error:` lines, cuplyr_compiler_errors in tools/lib.sh, the lines the
+# merge gate posts) and counts them in its verdict. --log FILE also gets the
+# full compiler output. Runs in the pixi
 # environment CUPLYR_PIXI_ENV selects, so
 # `CUPLYR_PIXI_ENV=rapids2602 tools/check-deprecations` checks RAPIDS 26.02.
 #
@@ -79,12 +82,14 @@ fi
 env_dir=""
 if [[ -n "$env_name" ]]; then
   env_rel=".pixi/envs/$env_name"
-  env_dir="$(dirname "$CUPLYR_PIXI_MANIFEST")/$env_rel"
+  # Absolute: the guard below compares it with configure's libcudf after the
+  # `cd` into the build copy, where a relative CUPLYR_PIXI_MANIFEST means nothing.
+  env_dir="$(realpath -ms -- "$(dirname "$CUPLYR_PIXI_MANIFEST")/$env_rel")"
   if [[ ! -d "$env_dir/conda-meta" ]]; then
     # The verdict line is copied into the gate's public summary: the path is
     # relative to the manifest directory, the absolute one is on its own line.
     echo "environment directory: $env_dir"
-    echo "$verdict: FAIL (environment $env_name is not installed at $env_rel next to the manifest; nothing is installed here, install it first)"
+    echo "$verdict: FAIL (environment $env_name is not installed at $env_rel next to the manifest; nothing is installed here: install it with \`pixi install -e $env_name\` in the manifest's directory)"
     exit 1
   fi
   # Afresh: an inherited activation (the gate runs inside the default one) would
@@ -137,18 +142,29 @@ if [[ -n "$env_dir" && -n "$cudf_prefix" ]] && ! [[ "$cudf_prefix" -ef "$env_dir
   exit 1
 fi
 
+# A failed build: its compiler errors (tools/lib.sh's pattern, the one the gate
+# posts, so `fatal error:` lines count), once each. The verdicts point at the
+# build log, not at "the output above": the gate posts them without it.
+if [[ $rc -ne 0 ]]; then
+  errors="$(cuplyr_compiler_errors "$build_log")"
+  n_errors=0
+  [[ -z "$errors" ]] || n_errors="$(wc -l <<< "$errors")"
+  errors_text="$n_errors compiler errors"
+  [[ $n_errors -ne 1 ]] || errors_text="1 compiler error"
+fi
 if [[ $rc -ne 0 && $compile_only -eq 1 ]]; then
-  n_errors="$(grep -cE ': error:' "$build_log" || true)"
+  echo "--- compiler errors ---"
+  if [[ -n "$errors" ]]; then echo "$errors"; else echo "(none)"; fi
   if [[ $n_errors -eq 0 ]]; then
     # configure prints "Found libcudf at" once it has chosen; a missing line
     # means it stopped first.
     if [[ -z "$cudf_prefix" ]]; then
-      echo "build: FAIL (configure failed; see the output above)"
+      echo "build: FAIL (configure failed; see the build log)"
     else
-      echo "build: FAIL (the build failed without a compiler error; see the output above)"
+      echo "build: FAIL (the build failed without a compiler error; see the build log)"
     fi
   else
-    echo "build: FAIL (the build failed with $n_errors compiler errors; see the output above)"
+    echo "build: FAIL (the build failed with $errors_text; see the build log)"
   fi
   exit "$rc"
 fi
@@ -156,8 +172,12 @@ if [[ $rc -ne 0 ]]; then
   n_calls="$(grep -ciE ': error: .*deprecated' <<< "$diagnostics" || true)"
   if [[ $n_calls -gt 0 ]]; then
     echo "deprecations: FAIL ($n_calls calls to deprecated declarations, listed under 'deprecation diagnostics')"
+  elif [[ $n_errors -gt 0 ]]; then
+    echo "--- compiler errors ---"
+    echo "$errors"
+    echo "deprecations: FAIL (the build failed with $errors_text and no call to a deprecated declaration; see the build log)"
   else
-    echo "deprecations: FAIL (the build failed; see the output above)"
+    echo "deprecations: FAIL (the build failed; see the build log)"
   fi
   exit "$rc"
 fi

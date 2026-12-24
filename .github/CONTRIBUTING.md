@@ -316,11 +316,12 @@ only builds on 26.10 fails it:
 tools/check-deprecations --env rapids2602 --compile-only
 ```
 
-It prints `build: PASS (...)` or `build: FAIL (...)` with the compiler errors.
+It prints `build: PASS (...)` or `build: FAIL (...)` with the compiler errors
+(`error:` and `fatal error:` lines, which the gate also posts).
 `--env` activates that environment even from inside another one. If the
 environment is not installed (no `.pixi/envs/rapids2602` next to the main
 `pixi.toml`) it fails and says so, before it compiles anything; it installs
-nothing. An environment that is installed but out of date with `pixi.lock` is
+nothing: run `pixi install -e rapids2602` in the main checkout first. An environment that is installed but out of date with `pixi.lock` is
 updated by pixi when it is activated, as for the default environment, so the
 first run after a lock change can download packages. `--compile-only` leaves out `-Werror=deprecated-declarations`: a
 declaration deprecated on 26.02 is either deprecated or gone on 26.10 (the 26.10
