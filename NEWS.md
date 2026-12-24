@@ -1,5 +1,13 @@
 # cuplyr (development version)
 
+* The C++ binding compiles on RAPIDS 26.02, the documented minimum, again:
+  `gpu_regex_fast_path()`, the test hook for libcudf's literal regex fast path,
+  used a call that only 26.10 has. It now answers `NA` for the kind and the
+  literal where the release lacks it. The pre-merge gate compiles the sources
+  against 26.02 beside the deprecation check
+  (`tools/check-deprecations --env rapids2602 --compile-only`), so a later
+  break of that build fails the gate (#373).
+
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda

@@ -6,7 +6,11 @@
 #
 # Passes only if ALL of:
 #   0. tools/check-deprecations: a fresh build with calls to any deprecated
-#      declaration as errors compiles (CPU-only, runs first)
+#      declaration as errors compiles (CPU-only, runs first), and, at the same
+#      time, tools/check-deprecations --env rapids2602 --compile-only: the
+#      sources compile against the minimum RAPIDS release (26.02). Only a compile
+#      error fails there, not a deprecation; a missing rapids2602 environment is
+#      a FAIL that says so (#373)
 #   1. the testthat suite has no fail/error, and no test that passed in the
 #      suite record (scratchpad/parity/suite_baseline.tsv, written by
 #      tools/merge-queue after a merged gate) has started to skip or vanished
@@ -49,8 +53,18 @@ ok=1
 summary="$out/summary.txt"
 : > "$summary"
 
+# The 26.10 deprecation check and the 26.02 build run at the same time: both are
+# CPU-only compiles of a copy of the sources (#373).
+build_log="$out/build-rapids2602.log"
+tools/check-deprecations --env rapids2602 --compile-only > "$build_log" 2>&1 &
+build_pid=$!
+dep_rc=0
+tools/check-deprecations > "$out/deprecations.log" 2>&1 || dep_rc=$?
+build_rc=0
+wait "$build_pid" || build_rc=$?
+
 # The check's own verdict line says why (and which libcudf it compiled against).
-if tools/check-deprecations > "$out/deprecations.log" 2>&1; then
+if [[ $dep_rc -eq 0 ]]; then
   grep -E '^deprecations: PASS' "$out/deprecations.log" >> "$summary" \
     || echo "deprecations: PASS" >> "$summary"
 else
@@ -60,6 +74,19 @@ else
   # The call sites, so the posted result names them (capped for a long port).
   grep -E ': error: .*\[-Werror=deprecated-declarations\]' "$out/deprecations.log" \
     | awk '!seen[$0]++' | head -n 20 >> "$summary" || true
+fi
+
+# The 26.02 build's verdict line, copied. Only a `build: PASS` line with exit 0
+# passes: a missing environment, a compile error and a run that printed no verdict
+# all fail, and the last one says so.
+if [[ $build_rc -eq 0 ]] && grep -qE '^build: PASS' "$build_log"; then
+  grep -E '^build: PASS' "$build_log" >> "$summary"
+else
+  ok=0
+  grep -E '^build: FAIL' "$build_log" >> "$summary" \
+    || echo "build: FAIL (no verdict; see build-rapids2602.log)" >> "$summary"
+  # The errors, so the posted result names them (no compile command lines).
+  grep -E ': error:' "$build_log" | awk '!seen[$0]++' | head -n 20 >> "$summary" || true
 fi
 
 if Rscript tools/run-tests.R suite --out "$out/suite.tsv" > "$out/suite.log" 2>&1; then

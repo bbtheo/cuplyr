@@ -49,6 +49,27 @@
 
 namespace cuplyr {
 
+// The literal fast path libcudf compiled a regex_program to (#265): the kind
+// ("LITERAL_ONLY", "STARTS_WITH", "ENDS_WITH" or "NONE") and the literal.
+// regex_program::get_literal_fast_path() exists on 26.10 only; 26.02 has neither
+// it nor cudf::strings::literal_fast_path, so the member is detected, not a
+// version, and the enumerators are named through the returned type, which a
+// release without the member never instantiates. nullopt where it is missing.
+template <class Program>
+inline std::optional<std::pair<std::string, std::string>> regex_literal_fast_path(Program const& prog) {
+  if constexpr (requires { prog.get_literal_fast_path(); }) {
+    auto [kind, literal] = prog.get_literal_fast_path();
+    using Kind = decltype(kind);
+    std::string name = "NONE";
+    if (kind == Kind::LITERAL_ONLY) name = "LITERAL_ONLY";
+    else if (kind == Kind::STARTS_WITH) name = "STARTS_WITH";
+    else if (kind == Kind::ENDS_WITH) name = "ENDS_WITH";
+    return std::make_pair(std::move(name), std::move(literal));
+  } else {
+    return std::nullopt;
+  }
+}
+
 // The raw CUDA stream behind what cudf::get_default_stream() returns:
 // rmm::cuda_stream_view on 26.02 (`value()`), cuda::stream_ref on 26.10 (`get()`).
 template <class Stream>
