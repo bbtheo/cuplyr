@@ -343,7 +343,7 @@ check_build_toolkit <- function() {
     deps_env_lines(c("CUDA_HOME", "CONDA_PREFIX")),
     paste0("judged as the source build's configure would, for the prefix: ",
            if (is.null(prefix)) "none" else prefix),
-    toolkit$tested
+    deps_tested_lines(toolkit$tested)
   )
   if (!is.null(toolkit$problem)) {
     problem <- paste0(toupper(substr(toolkit$problem, 1L, 1L)), substring(toolkit$problem, 2L))
@@ -373,7 +373,7 @@ find_cuda_toolkit <- function() {
     pixi_env_prefixes(),
     "/usr/local/cuda", "/opt/cuda", "/usr/lib/cuda"
   )
-  candidates <- file.path(homes[nzchar(homes)], "bin", "nvcc")
+  candidates <- unique(file.path(homes[nzchar(homes)], "bin", "nvcc"))
   found <- file.exists(candidates)
   on_path <- unname(Sys.which("nvcc"))
   nvcc <- c(candidates[found], on_path)[1]
@@ -407,8 +407,10 @@ cuda_toolkit_result <- function(nvcc, required = "12.2") {
   )
 
   version <- if (!is.null(version_out)) parse_cuda_release_version(version_out) else NA_character_
+  status <- attr(version_out, "status")
   ran <- paste0(nvcc, " --version: ", if (is.null(version_out)) "failed" else
-    if (is.na(version)) "ran, no CUDA release in its output" else paste0("ran, CUDA ", version))
+    if (!is.na(version)) paste0("ran, CUDA ", version) else
+    if (!is.null(status)) paste0("exited with status ", status) else "ran, no CUDA release in its output")
 
   if (is.na(version)) {
     return(list(
@@ -531,9 +533,8 @@ check_libcudf <- function(search_paths = NULL, build = FALSE) {
     return(find_libcudf_in(search_paths))
   }
 
-  # the variables the check reads, for verbose output (the pixi one when set)
-  env_lines <- deps_env_lines(c("CUDF_HOME", "CONDA_PREFIX",
-                                if (nzchar(Sys.getenv("PIXI_PROJECT_ROOT", ""))) "PIXI_PROJECT_ROOT"))
+  # the variables the check itself reads, for verbose output
+  env_lines <- deps_env_lines(c("CUDF_HOME", "CONDA_PREFIX"))
   notes <- character()
   for (var in c("CUDF_HOME", "CONDA_PREFIX")) {
     value <- Sys.getenv(var, "")
@@ -553,10 +554,10 @@ check_libcudf <- function(search_paths = NULL, build = FALSE) {
                      res$details)
   } else {
     res <- check_found_libcudf(build)
-    if (build && isTRUE(res$ok) && !is.na(res$value)) {
-      searched <- res$details
-      res <- refused_libcudf_result(res$value) %||% res
-      res$details <- c(searched, res$details)
+    refused <- if (build && isTRUE(res$ok) && !is.na(res$value)) refused_libcudf_result(res$value)
+    if (!is.null(refused)) {
+      refused$details <- c(res$details, refused$details)
+      res <- refused
     }
   }
   res$details <- c(env_lines, res$details)
@@ -590,7 +591,9 @@ check_found_libcudf <- function(build) {
     ), prefix, version = if (is.na(managed)) libcudf_version_in(prefix) else managed)
   } else {
     res <- find_libcudf_in(default_cudf_search_paths())
-    res$details <- c(loaded_line,
+    # the search reads the pixi project root (when set) besides CUDF_HOME and CONDA_PREFIX
+    res$details <- c(if (nzchar(Sys.getenv("PIXI_PROJECT_ROOT", ""))) deps_env_lines("PIXI_PROJECT_ROOT"),
+                     loaded_line,
                      if (!is.na(lib)) "the loaded libcudf has no headers to build against: searched instead",
                      res$details)
     res
@@ -733,7 +736,8 @@ check_r_packages <- function() {
       missing <- c(missing, pkg)
       details <- c(details, paste(pkg, "not installed"))
     } else {
-      details <- c(details, paste(pkg, as.character(utils::packageVersion(pkg))))
+      version <- tryCatch(as.character(utils::packageVersion(pkg)), error = function(e) "version unknown")
+      details <- c(details, paste(pkg, version))
     }
   }
 
@@ -760,12 +764,12 @@ check_r_packages <- function() {
 
 check_gpu_binding <- function() {
   state <- cuplyr_backend_state(load = TRUE)
+  # (the reason it is not loaded is the status line: not repeated here)
   details <- c(
     deps_env_lines("CUPLYR_BINDING", dir = FALSE),
     paste0("loaded: ", if (state$loaded) "yes" else "no"),
     paste0("source: ", if (is.na(state$source)) "unknown" else state$source),
-    paste0("path: ", if (is.na(state$path)) "none" else state$path),
-    if (!state$loaded && !is.na(state$problem)) paste0("problem: ", state$problem)
+    paste0("path: ", if (is.na(state$path)) "none" else state$path)
   )
   if (state$loaded) {
     return(list(
@@ -796,8 +800,12 @@ check_gpu_access <- function() {
     ))
   }
 
-  available <- tryCatch(cuplyr::has_gpu(), error = function(e) FALSE)
-  asked <- paste0("has_gpu(): ", available)
+  failure <- NULL
+  available <- tryCatch(cuplyr::has_gpu(), error = function(e) {
+    failure <<- conditionMessage(e)
+    FALSE
+  })
+  asked <- if (is.null(failure)) paste0("has_gpu(): ", available) else paste0("has_gpu() failed: ", failure)
 
   if (available) {
     info <- tryCatch(cuplyr::gpu_details(), error = function(e) list())
@@ -841,7 +849,9 @@ print_deps_text <- function(result, verbose = FALSE, details = list()) {
 
     cat(status, " ", check$name, ": ", check$message, "\n", sep = "")
     if (isTRUE(verbose) && length(details[[key]]) > 0L) {
-      cat(paste0("    ", details[[key]], "\n"), sep = "")
+      # every physical line of a detail (a message may hold newlines) is indented
+      lines <- unlist(strsplit(details[[key]], "\n", fixed = TRUE))
+      cat(paste0("    ", lines, "\n"), sep = "")
     }
   }
 
@@ -873,6 +883,27 @@ deps_env_lines <- function(vars, dir = TRUE) {
     gone <- if (dir) !dir.exists(value) else !file.exists(value)
     paste0(var, ": ", value, if (gone) " (does not exist)")
   }, character(1), USE.NAMES = FALSE)
+}
+
+# `<path> (exists)` / `<path> (exists, executable)` / `<path> (exists, not
+# executable)` / `<path> (missing)` lines for what cuplyr_source_toolkit() tested
+# (`tested`: path, exists, and whether it is executable where that was tested),
+# each path once, in the order first tested.
+deps_tested_lines <- function(tested) {
+  path <- unique(tested$path)
+  if (length(path) == 0L) {
+    return(character())
+  }
+  first <- match(path, tested$path)
+  # a path tested for existing and, elsewhere, for being executable: the latter says more
+  executable <- vapply(path, function(p) {
+    x <- tested$executable[tested$path == p]
+    if (all(is.na(x))) NA else x[!is.na(x)][[1L]]
+  }, logical(1), USE.NAMES = FALSE)
+  state <- ifelse(!tested$exists[first], "missing",
+                  ifelse(is.na(executable), "exists",
+                         ifelse(executable, "exists, executable", "exists, not executable")))
+  paste0(path, " (", state, ")")
 }
 
 # Why a check that needs a source build was not evaluated.
