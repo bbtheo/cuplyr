@@ -16,6 +16,8 @@ Fully desugars at parse time into a right-folded chain of the existing
 }
 \details{
 \verb{size=} (only meaningful for the zero-input edge case) is NOT supported
--- its presence, or zero dots, makes this return \code{NULL}.
+-- giving it a value, or zero dots, makes this return \code{NULL}. A trailing
+comma and an empty \verb{na_rm = }/\verb{size = } are dropped first
+(\code{\link[=ir_dots_drop_empty]{ir_dots_drop_empty()}}).
 }
 \keyword{internal}

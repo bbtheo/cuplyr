@@ -21,6 +21,15 @@
   `cuplyr_error_backend_cudart_conflict`, which names the file and says what
   to do (#358).
 
+* `case_when()`, `case_match()`, `recode_values()`, `replace_values()` and
+  `replace_when()` no longer stop with an internal error on a trailing comma
+  or an empty `.default = ` (`default = ` in `recode_values()`): both give
+  dplyr's result on the GPU. Their other empty options (`.ptype = `,
+  `from = `), and a trailing comma or an empty `na_rm = ` in `when_any()` and
+  `when_all()`, now stay on the GPU too instead of falling back to the CPU. An
+  empty argument that dplyr rejects (`case_when(x > 1 ~ 2, , x < 2 ~ 3)`)
+  gives dplyr's error instead of an internal one (#372).
+
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda

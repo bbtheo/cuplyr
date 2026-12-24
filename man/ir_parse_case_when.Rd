@@ -27,8 +27,11 @@ generic per-arg parse loop. Recognizes exactly: any number of two-sided
 \code{cond ~ value} clauses, plus an optional \code{.default = value} named
 argument. Returns \code{NULL} (unsupported, caller falls back per the normal
 contract) for anything else, which isn't supported:
-\verb{.ptype=}, \verb{.size=}, \verb{.unmatched=}, one-sided formulas, non-formula dots,
-or zero clauses. Two more shapes return \code{NULL} so dplyr gives its own
+a given \verb{.ptype=}, \verb{.size=} or \verb{.unmatched=}, one-sided formulas,
+non-formula dots, or zero clauses. A trailing comma and an empty control
+(\verb{.default = }) are dplyr's own no-ops and are dropped first, see
+\code{\link[=ir_dots_drop_empty]{ir_dots_drop_empty()}}; an empty dot elsewhere and a control given twice
+are dplyr's errors, so they return \code{NULL} too. Two more shapes return \code{NULL} so dplyr gives its own
 result: a literal condition that isn't logical (dplyr's "must be a logical
 vector" error), and the size rule -- every condition has one value
 (\code{\link[=ir_is_group_scalar]{ir_is_group_scalar()}}) while some value or the \code{.default} has another size
