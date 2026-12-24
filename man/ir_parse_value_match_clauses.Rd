@@ -4,7 +4,7 @@
 \alias{ir_parse_value_match_clauses}
 \title{Shared clause-parsing helper for case_match()/recode_values()}
 \usage{
-ir_parse_value_match_clauses(expr, env, schema, default_key)
+ir_parse_value_match_clauses(expr, env, schema, default_key, formals)
 }
 \arguments{
 \item{expr}{The raw \code{case_match(...)}/\code{recode_values(...)} call}
@@ -15,6 +15,9 @@ ir_parse_value_match_clauses(expr, env, schema, default_key)
 
 \item{default_key}{\code{".default"} (case_match) or \code{"default"}
 (recode_values) -- the one named control argument supported}
+
+\item{formals}{The names of the function's arguments after its dots, for
+\code{\link[=ir_dots_drop_empty]{ir_dots_drop_empty()}}}
 }
 \value{
 An \code{ir_call("case_when", ...)} node, or \code{NULL} if unsupported
@@ -30,8 +33,9 @@ IR level, indistinguishable from case_when() once desugared this way.
 Only the two-sided-formula clause interface is supported:
 recode_values()'s \verb{from=}/\verb{to=}/\verb{unmatched=}/\verb{ptype=} vector-lookup-table
 interface, and case_match()'s \verb{.ptype=}, are NOT supported -- ANY named
-argument other than \code{default_key} present in the call makes this return
-\code{NULL} (caller falls back).
+argument other than \code{default_key} given a value makes this return
+\code{NULL} (caller falls back). A trailing comma and an empty control
+(\verb{default = }) are dropped first (\code{\link[=ir_dots_drop_empty]{ir_dots_drop_empty()}}).
 
 A clause's LHS ("old value(s)") must resolve to a literal (a constant, a
 \code{c(...)} vector, or an environment lookup) -- an LHS referencing a column

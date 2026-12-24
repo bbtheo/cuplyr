@@ -78,8 +78,9 @@ test_that("the sentence scan flags an unconditional toolkit claim", {
 test_that("each source-build passage names the CUDA compiler and headers it needs", {
   skip_if_no_source_tree()
   passages <- list(
-    "README.md ### Building from source" = p184t_section(
-      p184t_read(p184t_root("README.md")), "### Building from source"),
+    "README.md ### The development version: build the binding from source" = p184t_section(
+      p184t_read(p184t_root("README.md")),
+      "### The development version: build the binding from source"),
     "getting-started.Rmd.orig ## Installation" = p184t_section(
       p184t_read(p184t_root("vignettes", "getting-started.Rmd.orig")), "## Installation"),
     "getting-started.Rmd ## Installation" = p184t_section(

@@ -265,15 +265,19 @@ test_that("5000-key recode() on 1e6 rows takes well under a second", {
     string = function() dplyr::mutate(gt, z = recode(s, !!!lut_s)),
     double = function() dplyr::mutate(gt, z = recode(d, !!!lut_d, .default = -1))
   )
+  # Limit raised on 2026-12-24 (#379) from 0.5 s: measured 0.49-0.58 s over six
+  # full suite runs on the test machine, slower since its 2026-12-19 system and
+  # BIOS update; the package did not change.
+  limit <- 0.66
   runs <- timing_retry(
     function() timing_medians(fns, samples = 5L, warmup = 1L, label = "F61 recode 5000 keys 1e6 rows"),
-    ok = function(m) all(m < 0.5),
-    retry_if = function(m) all(m < 0.5 * 1.25),
+    ok = function(m) all(m < limit),
+    retry_if = function(m) all(m < limit * 1.25),
     attempts = 3L
   )
   m <- runs[[length(runs)]]
   for (v in names(fns)) {
-    expect_lt(m[[v]], 0.5, label = sprintf("recode (%s) median at 1e6 rows (attempts: %s s)", v,
+    expect_lt(m[[v]], limit, label = sprintf("recode (%s) median at 1e6 rows (attempts: %s s)", v,
                                            f61r_attempts(runs, v)))
   }
 })
