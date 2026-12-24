@@ -1,5 +1,12 @@
 # cuplyr (development version)
 
+* `check_deps(verbose = TRUE)` prints under each check the environment variables
+  it read (`CUDA_HOME`, `CUDF_HOME`, `CONDA_PREFIX`, `CUPLYR_BINDING`, or "not
+  set"), the files and directories it tested in order and whether each exists,
+  the `nvidia-smi` and `nvcc` commands it ran, the loaded libcudf and the R
+  package versions, and why a check that was not evaluated searched nothing; the
+  default output, the JSON and the returned list are unchanged (#374).
+
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda

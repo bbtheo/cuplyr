@@ -10,7 +10,17 @@ check_deps(format = c("text", "json"), verbose = FALSE, source = FALSE)
 \item{format}{Output format: \code{"text"} for human-readable console output,
 \code{"json"} for machine-readable JSON string.}
 
-\item{verbose}{If \code{TRUE}, print additional details about each check.}
+\item{verbose}{If \code{TRUE}, print under each check's line what the check
+looked at: the environment variables it read (\code{CUDA_HOME}, \code{CUDF_HOME},
+\code{CONDA_PREFIX}, \code{CUPLYR_BINDING} and, where the search used it,
+\code{PIXI_PROJECT_ROOT}, each as \code{NAME: value} or \verb{NAME: not set}), the files
+and directories it tested in the order it tested them and whether each
+exists, the commands it ran (\code{nvidia-smi}, \code{nvcc --version}) and what they
+gave, the libcudf cuplyr has loaded, the version of each required R
+package, and, for a check that was not evaluated, why nothing was
+searched. It is the same information the checks used for their result:
+nothing is run for it. The default output, \code{format = "json"} and the
+returned list are the same with or without it.}
 
 \item{source}{If \code{TRUE}, also check what building the binding from source
 (\code{cuplyr_install(source = TRUE)}) needs: the CUDA toolkit, and a libcudf
