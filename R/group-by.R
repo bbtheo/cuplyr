@@ -619,7 +619,12 @@ group_trim.tbl_gpu <- function(.tbl, .drop = dplyr::group_by_drop_default(.tbl))
   }
   # dplyr tests `if (.drop)`: any truthy value is TRUE, and the others fail
   # with R's own error from `if`
-  .drop <- if (.drop) TRUE else FALSE
+  # (the braces make the condition's call print as dplyr's `if (.drop) {`)
+  .drop <- if (.drop) {
+    TRUE
+  } else {
+    FALSE
+  }
 
   fallback <- function(reason) {
     gpu_fallback("group_trim", .tbl, function(tbl) {

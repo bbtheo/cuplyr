@@ -379,7 +379,7 @@ zero_set_op_result <- function(x, y, verb, keep_one) {
 #'   these generics have no `copy=` argument.
 #' @param ... Not used; must be empty (dplyr itself requires this too).
 #' @return A `tbl_gpu` with `x`'s column order and grouping (`.drop`
-#'   included, also for `union()` and `union_all()`), with the rows in
+#'   included, whichever the operation), with the rows in
 #'   the order described above, except `setequal()`, which returns `TRUE` or
 #'   `FALSE`.
 #' @name set-ops
@@ -407,11 +407,12 @@ union.tbl_gpu <- function(x, y, ...) {
     }, reason = chk$fallback_reason, also = y), x, y))
   }
 
-  x_aligned <- align_set_op_side(x, chk$target_schema, groups = x$groups)
+  # (both sides ungrouped: distinct() runs on the rows, and regroup_set_op()
+  # puts x's groups back)
+  x_aligned <- align_set_op_side(x, chk$target_schema, groups = character())
   y_aligned <- align_set_op_side(y, chk$target_schema, groups = character())
 
-  # bind_rows() keeps x's groups; distinct() runs on the ungrouped rows.
-  combined <- dplyr::ungroup(bind_rows(x_aligned, y_aligned))
+  combined <- bind_rows(x_aligned, y_aligned)
   result <- regroup_set_op(dplyr::distinct(combined), x)
   set_op_mode(
     reset_frame_meta(restore_set_op_factor_levels(result, chk$target_schema), x),
@@ -440,10 +441,10 @@ union_all.tbl_gpu <- function(x, y, ...) {
     }, reason = chk$fallback_reason, also = y), x, y))
   }
 
-  x_aligned <- align_set_op_side(x, chk$target_schema, groups = x$groups)
+  x_aligned <- align_set_op_side(x, chk$target_schema, groups = character())
   y_aligned <- align_set_op_side(y, chk$target_schema, groups = character())
 
-  result <- regroup_set_op(dplyr::ungroup(bind_rows(x_aligned, y_aligned)), x)
+  result <- regroup_set_op(bind_rows(x_aligned, y_aligned), x)
   set_op_mode(
     reset_frame_meta(restore_set_op_factor_levels(result, chk$target_schema), x),
     x, y

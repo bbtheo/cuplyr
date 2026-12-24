@@ -31,7 +31,7 @@ these generics have no \verb{copy=} argument.}
 }
 \value{
 A \code{tbl_gpu} with \code{x}'s column order and grouping (\code{.drop}
-included, also for \code{union()} and \code{union_all()}), with the rows in
+included, whichever the operation), with the rows in
 the order described above, except \code{setequal()}, which returns \code{TRUE} or
 \code{FALSE}.
 }

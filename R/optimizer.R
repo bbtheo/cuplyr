@@ -1238,6 +1238,25 @@ join_keep_a_column <- function(ast, side, needed) {
 # Pass 4: Filter Pushdown
 # -----------------------------------------------------------------------------
 
+# A call node with the columns it reads as an order key renamed by `rename()`
+# (a function of a character vector): `meta$order_reads` and the `col` of
+# `meta$order_override`, which ir_cols() reports like the `col` nodes of the
+# arguments. A predicate renamer calls it on every call node.
+# @keywords internal
+ir_rename_order_cols <- function(node, rename) {
+  meta <- .subset2(node, "meta")
+  if (length(meta) == 0L) {
+    return(node)
+  }
+  if (!is.null(meta[["order_reads"]])) {
+    node$meta$order_reads <- rename(meta[["order_reads"]])
+  }
+  if (!is.null(meta[["order_override"]])) {
+    node$meta$order_override$col <- rename(meta[["order_override"]]$col)
+  }
+  node
+}
+
 #' Rewrite a predicate pushed below a join to the side's source names
 #'
 #' A predicate is written against the join's OUTPUT names (`v.x`, `k.y`), but
@@ -1252,6 +1271,11 @@ join_source_predicate <- function(pred, info, side) {
       if (ir$name %in% names(map)) ir$name <- unname(map[[ir$name]])
     } else if (ir$kind == "call") {
       ir$args <- lapply(ir$args, rename_ir)
+      ir <- ir_rename_order_cols(ir, function(nm) {
+        hit <- nm %in% names(map)
+        nm[hit] <- unname(map[nm[hit]])
+        nm
+      })
     }
     ir
   }
@@ -1674,9 +1698,10 @@ barrier_crossing_types <- c("arrange", "rename", "summarise", "window")
 barrier_exact_types <- c("INT32", "INT64", "BOOL8", "STRING", "TIMESTAMP_DAYS",
                          "TIMESTAMP_MICROSECONDS", "DICTIONARY32")
 
-# Does an IR read only what `ir_cols()` reports: columns, literals without
-# `reads`, and calls whose `meta` is plain values (no IR or list that could name
-# a column, as a window call's `order_by` does)?
+# Does an IR read only what `ir_cols()` reports and the predicate renamers
+# rename: columns, literals without `reads`, and calls whose `meta` is plain
+# values (no IR or list that could name a column, as a window call's `order_by`
+# does; `meta$order_reads` is a character vector the renamers do rename)?
 # @keywords internal
 ir_is_plain <- function(ir) {
   switch(.subset2(ir, "kind"),
@@ -1775,6 +1800,10 @@ rename_predicate_below <- function(pred, barrier) {
       if (!is.na(hit)) ir$name <- old_names[[hit]]
     } else if (ir$kind == "call") {
       ir$args <- lapply(ir$args, back)
+      ir <- ir_rename_order_cols(ir, function(nm) {
+        hit <- match(nm, new_names)
+        ifelse(is.na(hit), nm, old_names[hit])
+      })
     }
     ir
   }

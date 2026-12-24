@@ -4089,7 +4089,10 @@ ir_subst_col <- function(ir, name, repl) {
 #' exactly (`row_number(x)`/`ntile(x)` tie-breaking by the order,
 #' `first`/`last`/`nth`, a nested `order_by()`) returns `NULL`, so the verb's
 #' whole-call CPU fallback gives dplyr's value or error: never an unordered
-#' native result.
+#' native result. So does a result that is a bare column (`order_by(o, (x))`)
+#' or a literal: the order key is still read (`.keep = "used"` counts it) and
+#' only a call node carries that read (`meta$order_reads`, reported by
+#' [ir_cols()]); the notice names this as the reason.
 #'
 #' Every user sub-expression is evaluated at most once, in dplyr's order:
 #' the first argument, then the others. The first argument is parsed once;
@@ -4230,20 +4233,27 @@ ir_parse_with_order <- function(order_ref, head, a1, rest, env, schema) {
   if (is.null(call_ir)) {
     return(NULL)
   }
-  # (with_order() evaluates the key whether or not it changes the value)
-  call_ir <- ir_record_order_read(call_ir, order_ref)
-  if (is.null(call_ir) || is.null(placeholder)) {
-    return(call_ir)
+  # The placeholder goes first: `order_by(o, (x + 1L))` parses to a bare
+  # column over the placeholder, which is a call once `x + 1L` replaces it.
+  if (!is.null(placeholder)) {
+    call_ir <- ir_subst_col(call_ir, placeholder, a1_ir)
   }
-  ir_subst_col(call_ir, placeholder, a1_ir)
+  # (with_order() evaluates the key whether or not it changes the value)
+  ir_record_order_read(call_ir, order_ref)
 }
 
 # `ir` with the order key's columns in `meta$order_reads`, which ir_cols()
 # reports (`.keep = "used"` counts a column read only as an order key). A node
-# that cannot carry meta (a column, a literal: `NULL`) goes to the CPU.
+# that cannot carry meta (a column, a literal) is `NULL`: the call goes to the
+# CPU, for a recorded reason.
 # @keywords internal
 ir_record_order_read <- function(ir, order_ref) {
   if (!identical(ir$kind, "call")) {
+    fallback_cause(if (identical(ir$kind, "col")) {
+      "`order_by()` of a bare column: dplyr still evaluates the order key (`.keep = \"used\"` counts it), which the GPU has no node to record on."
+    } else {
+      "`order_by()` of a call that is a constant: dplyr permutes it and fails for more than one row, or gives its own result."
+    })
     return(NULL)
   }
   ir$meta$order_reads <- unique(c(ir$meta$order_reads, order_ref$col))
@@ -4879,11 +4889,12 @@ ir_cols <- function(ir) {
 # `order_override` of a window `order_by =`/`order_by()` and `order_reads`, the
 # key of an `order_by()`/`with_order()` whose order has no effect on the value
 # (`order_by(o, min_rank(x))`, `order_by(o, x * 2)`), which dplyr still reads
-# (`.keep = "used"`). `meta` is NULL on most nodes: one lookup then.
+# (`.keep = "used"`). `meta` is empty on most nodes: one lookup then.
 # @keywords internal
 ir_order_cols <- function(node) {
   meta <- .subset2(node, "meta")
-  if (is.null(meta)) {
+  # (ir_call() defaults `meta` to list(): most calls have an empty one)
+  if (length(meta) == 0L) {
     return(NULL)
   }
   c(.subset2(.subset2(meta, "order_override"), "col"), .subset2(meta, "order_reads"))
