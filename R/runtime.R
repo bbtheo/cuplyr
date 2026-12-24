@@ -1548,23 +1548,25 @@ cuplyr_configure_cuda_dirs <- function() {
 # CUDA_HOME and no prefix yet) there is no prefix toolkit: configure's choice is
 # CUDA_HOME, else the system directories, and the messages name no prefix. Only
 # reads; check_deps(source = TRUE) reports it too, and `tested` is, in order,
-# every file and directory looked at, as list(path, exists, executable) of
-# parallel vectors (`executable` NA where only existing was tested), for
-# check_deps(verbose = TRUE) to print.
+# every file and directory looked at, as list(path, dir, exists, executable) of
+# parallel vectors (`dir`: tested with dir.exists(), else file.exists();
+# `executable` NA where only existing was tested), for check_deps(verbose =
+# TRUE) to print.
 cuplyr_source_toolkit <- function(prefix = NULL) {
   dirs <- cuplyr_configure_cuda_dirs()
   home <- Sys.getenv("CUDA_HOME", "")
   from_user <- nzchar(home)
-  tested <- list(path = character(), exists = logical(), executable = logical())
-  note <- function(paths, exists, executable = NA) {
+  tested <- list(path = character(), dir = logical(), exists = logical(), executable = logical())
+  note <- function(paths, exists, executable = NA, dir = FALSE) {
     tested$path <<- c(tested$path, paths)
+    tested$dir <<- c(tested$dir, rep_len(dir, length(paths)))
     tested$exists <<- c(tested$exists, exists)
     tested$executable <<- c(tested$executable, rep_len(executable, length(paths)))
   }
   # file.exists()/dir.exists() that records what it tested
   probe <- function(paths, dir = FALSE) {
     ok <- if (dir) dir.exists(paths) else file.exists(paths)
-    note(paths, ok)
+    note(paths, ok, dir = dir)
     ok
   }
   # exists and can be run: records both tests

@@ -109,7 +109,8 @@ test_that("an nvcc that exits with a status is reported with it", {
   home <- file.path(e$base, "cuda")
   d374_toolkit(home, body = "echo broken; exit 3")
   withr::local_envvar(CUDA_HOME = home)
-  r <- d374_lines(source = TRUE, verbose = TRUE)
+  # (system2() warns about the status, as it does without verbose)
+  expect_warning(r <- d374_lines(source = TRUE, verbose = TRUE), "had status 3")
   cuda <- d374_block(r$lines, "CUDA Toolkit")
   expect_false(isTRUE(r$res$checks$cuda$ok))
   expect_true(any(grepl("--version: exited with status 3", cuda, fixed = TRUE)), info = paste(r$lines, collapse = "\n"))
@@ -151,4 +152,129 @@ test_that("a place two variables point at is listed once", {
   details <- find_cuda_toolkit()$details
   expect_identical(details[duplicated(details)], character())
   expect_identical(sum(startsWith(details, paste0(home, "/bin/nvcc ("))), 1L)
+})
+
+# Whether each of `lines` holds `text`, byte for byte.
+d374_has <- function(lines, text) grepl(text, lines, fixed = TRUE, useBytes = TRUE)
+
+test_that("a path with a non-UTF-8 byte is printed byte for byte, with no warning", {
+  skip_if(!l10n_info()[["UTF-8"]])
+  bad <- "/opt/caf\xff-374"
+  d374_env(state = d374_state(FALSE, problem = paste0("could not load ", bad, "/cuplyr.so:\nundefined symbol")))
+  withr::local_envvar(CONDA_PREFIX = bad)
+  lines <- NULL
+  expect_no_warning(lines <- utils::capture.output(check_deps(source = TRUE, verbose = TRUE)))
+  expect_false(any(lines == "    NA"))
+  # under CUDA Toolkit and libcudf, and the nvcc candidate of the search
+  expect_identical(sum(d374_has(lines, paste0("    CONDA_PREFIX: ", bad, " (does not exist)"))), 2L)
+  expect_true(any(d374_has(lines, paste0("    ", bad, "/bin/nvcc (missing)"))))
+  # the default output is the status lines, with no warning either
+  plain <- NULL
+  expect_no_warning(plain <- utils::capture.output(check_deps(source = TRUE)))
+  expect_identical(lines[!grepl("^\\s", lines, useBytes = TRUE)], plain)
+})
+
+test_that("a detail with a newline and a non-UTF-8 byte keeps the byte on indented lines", {
+  skip_if(!l10n_info()[["UTF-8"]])
+  d374_env()
+  res <- list(ok = FALSE, checks = list(binding = list(ok = FALSE, name = "GPU Binding", message = "m")))
+  # (R does not allow \x and \u escapes in one string literal)
+  details <- list(binding = c(paste0("a /opt/caf\xff\nb ", "/opt/zo\u00eb"), "/opt/caf\xff/c (missing)"))
+  lines <- NULL
+  expect_no_warning(lines <- utils::capture.output(print_deps_text(res, verbose = TRUE, details = details)))
+  # the header, the rule and the status line, then the three detail lines
+  expect_true(d374_has(lines[[4]], "    a /opt/caf\xff"))
+  expect_identical(lines[[5]], "    b /opt/zo\u00eb")
+  expect_true(d374_has(lines[[6]], "    /opt/caf\xff/c (missing)"))
+})
+
+test_that("a working directory with a non-UTF-8 byte is printed as it is", {
+  skip_if(!l10n_info()[["UTF-8"]])
+  e <- d374_env()
+  wd <- file.path(e$base, "w\xffd")
+  skip_if_not(dir.create(wd), "the file system refuses the name")
+  withr::local_dir(wd)
+  lines <- NULL
+  expect_no_warning(lines <- utils::capture.output(check_deps(source = TRUE, verbose = TRUE)))
+  expect_false(any(lines == "    NA"))
+  env <- file.path(getwd(), ".pixi", "envs", "default")
+  # the nvcc candidate under CUDA Toolkit and the header under libcudf
+  expect_true(any(d374_has(lines, paste0("    ", env, "/bin/nvcc (missing)"))))
+  expect_true(any(d374_has(lines, paste0("    ", env, "/include/cudf/types.hpp (missing)"))))
+})
+
+test_that("the prefix a source build refuses is printed byte for byte", {
+  skip_if(!l10n_info()[["UTF-8"]])
+  e <- d374_env()
+  # an existing prefix with a space (configure cannot write it) and a non-UTF-8 byte
+  prefix <- file.path(e$base, "caf\xff x")
+  skip_if_not(dir.create(prefix), "the file system refuses the name")
+  d374_cudf(prefix)
+  d374_toolkit(file.path(e$base, "cuda"))
+  withr::local_envvar(CONDA_PREFIX = prefix, CUDA_HOME = file.path(e$base, "cuda"))
+  r <- NULL
+  expect_no_warning(r <- d374_lines(source = TRUE, verbose = TRUE))
+  expect_false(isTRUE(r$res$checks$cudf$ok))
+  expect_false(any(r$lines == "    NA"))
+  expect_true(any(d374_has(r$lines, paste0("    the source build refuses the prefix: ", prefix))))
+})
+
+test_that("a path tested as a file and as a directory says what each test found", {
+  e <- d374_env()
+  prefix <- file.path(e$base, "env")
+  d374_toolkit(prefix)
+  nvcc <- file.path(prefix, "bin", "nvcc")
+  # CUDA_HOME names the prefix's nvcc, a file: the build wants a directory there
+  withr::local_envvar(CONDA_PREFIX = prefix, CUDA_HOME = nvcc)
+  r <- d374_lines(source = TRUE, verbose = TRUE)
+  cuda <- d374_block(r$lines, "CUDA Toolkit")
+  info <- paste(r$lines, collapse = "\n")
+  expect_false(isTRUE(r$res$checks$cuda$ok))
+  expect_identical(sum(startsWith(cuda, paste0(nvcc, " ("))), 1L, info = info)
+  expect_true(paste0(nvcc, " (exists, executable, not a directory)") %in% cuda, info = info)
+  expect_true(paste0("CUDA_HOME: ", nvcc, " (not a directory)") %in% cuda, info = info)
+  # a directory that is not there is missing
+  gone <- file.path(e$base, "no-cuda")
+  withr::local_envvar(CUDA_HOME = gone)
+  cuda <- d374_block(d374_lines(source = TRUE, verbose = TRUE)$lines, "CUDA Toolkit")
+  expect_true(paste0(gone, " (missing)") %in% cuda)
+  expect_true(paste0("CUDA_HOME: ", gone, " (does not exist)") %in% cuda)
+})
+
+test_that("PIXI_ENVIRONMENT_NAME is listed wherever PIXI_PROJECT_ROOT is", {
+  e <- d374_env()
+  root <- file.path(e$base, "project")
+  dir.create(root)
+  withr::local_envvar(PIXI_PROJECT_ROOT = root)
+  lines <- d374_lines(source = TRUE, verbose = TRUE)$lines
+  for (name in c("CUDA Toolkit", "libcudf")) {
+    block <- d374_block(lines, name)
+    expect_true(paste0("PIXI_PROJECT_ROOT: ", root) %in% block)
+    expect_true("PIXI_ENVIRONMENT_NAME: not set" %in% block)
+  }
+  withr::local_envvar(PIXI_ENVIRONMENT_NAME = "cuda12")
+  lines <- d374_lines(source = TRUE, verbose = TRUE)$lines
+  for (name in c("CUDA Toolkit", "libcudf")) {
+    block <- d374_block(lines, name)
+    expect_true("PIXI_ENVIRONMENT_NAME: cuda12" %in% block)
+    expect_true(any(startsWith(block, file.path(root, ".pixi", "envs", "cuda12"))))
+  }
+  # neither is listed when the project root is not set
+  withr::local_envvar(PIXI_PROJECT_ROOT = NA)
+  lines <- d374_lines(source = TRUE, verbose = TRUE)$lines
+  expect_false(any(grepl("PIXI_", lines, fixed = TRUE)))
+})
+
+test_that("the loaded libcudf beside a build judged against CONDA_PREFIX is worded for both cases", {
+  e <- d374_env()
+  prefix <- file.path(e$base, "env")
+  d374_cudf(prefix)
+  d374_toolkit(prefix)
+  lib <- file.path(prefix, "lib", "libcudf.so")
+  withr::local_envvar(CONDA_PREFIX = prefix)
+  testthat::local_mocked_bindings(loaded_libcudf_path = function(...) lib)
+  cudf <- d374_block(d374_lines(source = TRUE, verbose = TRUE)$lines, "libcudf")
+  expect_true(paste0("libcudf loaded in this process: ", lib,
+                     " (the build is judged against CONDA_PREFIX, not against the loaded libcudf)") %in% cudf)
+  expect_false(any(grepl("not used", cudf, fixed = TRUE)))
 })

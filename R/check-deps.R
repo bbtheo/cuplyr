@@ -8,15 +8,15 @@
 #'   `"json"` for machine-readable JSON string.
 #' @param verbose If `TRUE`, print under each check's line what the check
 #'   looked at: the environment variables it read (`CUDA_HOME`, `CUDF_HOME`,
-#'   `CONDA_PREFIX`, `CUPLYR_BINDING` and, where the search used it,
-#'   `PIXI_PROJECT_ROOT`, each as `NAME: value` or `NAME: not set`), the files
-#'   and directories it tested in the order it tested them and whether each
-#'   exists, the commands it ran (`nvidia-smi`, `nvcc --version`) and what they
-#'   gave, the libcudf cuplyr has loaded, the version of each required R
-#'   package, and, for a check that was not evaluated, why nothing was
-#'   searched. It is the same information the checks used for their result:
-#'   nothing is run for it. The default output, `format = "json"` and the
-#'   returned list are the same with or without it.
+#'   `CONDA_PREFIX`, `CUPLYR_BINDING` and, where the search used them,
+#'   `PIXI_PROJECT_ROOT` and `PIXI_ENVIRONMENT_NAME`, each as `NAME: value` or
+#'   `NAME: not set`), the files and directories it tested in the order it
+#'   tested them and whether each exists, the commands it ran (`nvidia-smi`,
+#'   `nvcc --version`) and what they gave, the libcudf cuplyr has loaded, the
+#'   version of each required R package, and, for a check that was not
+#'   evaluated, why nothing was searched. It is the same information the
+#'   checks used for their result: nothing is run for it. The default output,
+#'   `format = "json"` and the returned list are the same with or without it.
 #' @param source If `TRUE`, also check what building the binding from source
 #'   (`cuplyr_install(source = TRUE)`) needs: the CUDA toolkit, and a libcudf
 #'   with headers to build against. Without it, the toolkit is checked only
@@ -379,7 +379,8 @@ find_cuda_toolkit <- function() {
   nvcc <- c(candidates[found], on_path)[1]
 
   details <- c(
-    deps_env_lines(c("CUDA_HOME", "CONDA_PREFIX", if (nzchar(Sys.getenv("PIXI_PROJECT_ROOT", ""))) "PIXI_PROJECT_ROOT")),
+    deps_env_lines(c("CUDA_HOME", "CONDA_PREFIX")),
+    deps_pixi_lines(),
     paste0("libcudf loaded in this process: ", if (is.na(lib)) "none" else lib),
     deps_mark(candidates, found, used = which(found)[1L]),
     paste0("nvcc on PATH: ", if (nzchar(on_path)) on_path else "none")
@@ -550,7 +551,7 @@ check_libcudf <- function(search_paths = NULL, build = FALSE) {
     res <- check_build_libcudf(path.expand(conda))
     loaded_lib <- loaded_libcudf_path()
     res$details <- c(paste0("libcudf loaded in this process: ", if (is.na(loaded_lib)) "none" else loaded_lib,
-                            " (not used: the build is judged against CONDA_PREFIX)"),
+                            " (the build is judged against CONDA_PREFIX, not against the loaded libcudf)"),
                      res$details)
   } else {
     res <- check_found_libcudf(build)
@@ -591,8 +592,8 @@ check_found_libcudf <- function(build) {
     ), prefix, version = if (is.na(managed)) libcudf_version_in(prefix) else managed)
   } else {
     res <- find_libcudf_in(default_cudf_search_paths())
-    # the search reads the pixi project root (when set) besides CUDF_HOME and CONDA_PREFIX
-    res$details <- c(if (nzchar(Sys.getenv("PIXI_PROJECT_ROOT", ""))) deps_env_lines("PIXI_PROJECT_ROOT"),
+    # the search reads the pixi project (when set) besides CUDF_HOME and CONDA_PREFIX
+    res$details <- c(deps_pixi_lines(),
                      loaded_line,
                      if (!is.na(lib)) "the loaded libcudf has no headers to build against: searched instead",
                      res$details)
@@ -766,7 +767,7 @@ check_gpu_binding <- function() {
   state <- cuplyr_backend_state(load = TRUE)
   # (the reason it is not loaded is the status line: not repeated here)
   details <- c(
-    deps_env_lines("CUPLYR_BINDING", dir = FALSE),
+    deps_env_lines("CUPLYR_BINDING", kind = "file"),
     paste0("loaded: ", if (state$loaded) "yes" else "no"),
     paste0("source: ", if (is.na(state$source)) "unknown" else state$source),
     paste0("path: ", if (is.na(state$path)) "none" else state$path)
@@ -849,8 +850,12 @@ print_deps_text <- function(result, verbose = FALSE, details = list()) {
 
     cat(status, " ", check$name, ": ", check$message, "\n", sep = "")
     if (isTRUE(verbose) && length(details[[key]]) > 0L) {
-      # every physical line of a detail (a message may hold newlines) is indented
-      lines <- unlist(strsplit(details[[key]], "\n", fixed = TRUE))
+      # every physical line of a detail (a message may hold newlines) is
+      # indented. Bytewise, and only where there is a newline: a path with a
+      # byte that is invalid in the locale prints as it was set.
+      lines <- details[[key]]
+      nl <- grepl("\n", lines, fixed = TRUE, useBytes = TRUE)
+      lines[nl] <- gsub("\n", "\n    ", lines[nl], fixed = TRUE, useBytes = TRUE)
       cat(paste0("    ", lines, "\n"), sep = "")
     }
   }
@@ -873,37 +878,50 @@ deps_mark <- function(paths, ok, used = NULL) {
   paste0(paths, " (", state, ")")
 }
 
-# `<VAR>: <value>` as set (with a note when it names nothing), or `<VAR>: not set`.
-deps_env_lines <- function(vars, dir = TRUE) {
+# `<VAR>: <value>` as set, or `<VAR>: not set`. `kind`: what the value names, a
+# directory or a file (a value that names none is followed by ` (does not
+# exist)`, or ` (not a directory)` for a file where a directory is meant), or
+# only a name (nothing follows it).
+deps_env_lines <- function(vars, kind = c("dir", "file", "name")) {
+  kind <- match.arg(kind)
   vapply(vars, function(var) {
     value <- Sys.getenv(var, "")
     if (!nzchar(value)) {
       return(paste0(var, ": not set"))
     }
-    gone <- if (dir) !dir.exists(value) else !file.exists(value)
-    paste0(var, ": ", value, if (gone) " (does not exist)")
+    note <- if (kind == "name") "" else if (!file.exists(value)) " (does not exist)" else
+      if (kind == "dir" && !dir.exists(value)) " (not a directory)" else ""
+    paste0(var, ": ", value, note)
   }, character(1), USE.NAMES = FALSE)
 }
 
-# `<path> (exists)` / `<path> (exists, executable)` / `<path> (exists, not
-# executable)` / `<path> (missing)` lines for what cuplyr_source_toolkit() tested
-# (`tested`: path, exists, and whether it is executable where that was tested),
-# each path once, in the order first tested.
-deps_tested_lines <- function(tested) {
-  path <- unique(tested$path)
-  if (length(path) == 0L) {
+# The pixi project variables, where a search read them: PIXI_ENVIRONMENT_NAME
+# is read whenever PIXI_PROJECT_ROOT is set (pixi_env_prefixes()).
+deps_pixi_lines <- function() {
+  if (!nzchar(Sys.getenv("PIXI_PROJECT_ROOT", ""))) {
     return(character())
   }
-  first <- match(path, tested$path)
-  # a path tested for existing and, elsewhere, for being executable: the latter says more
-  executable <- vapply(path, function(p) {
-    x <- tested$executable[tested$path == p]
-    if (all(is.na(x))) NA else x[!is.na(x)][[1L]]
-  }, logical(1), USE.NAMES = FALSE)
-  state <- ifelse(!tested$exists[first], "missing",
-                  ifelse(is.na(executable), "exists",
-                         ifelse(executable, "exists, executable", "exists, not executable")))
-  paste0(path, " (", state, ")")
+  c(deps_env_lines("PIXI_PROJECT_ROOT"), deps_env_lines("PIXI_ENVIRONMENT_NAME", kind = "name"))
+}
+
+# One line per path cuplyr_source_toolkit() tested (`tested`: path, whether it
+# was tested as a directory, exists, and whether it is executable where that
+# was tested), in the order first tested: `<path> (missing)` when no test found
+# it, else `<path> (exists...)` followed by what its other tests found,
+# `executable` / `not executable`, and `not a directory` where a directory was
+# looked for.
+deps_tested_lines <- function(tested) {
+  vapply(unique(tested$path), function(p) {
+    at <- tested$path == p
+    if (!any(tested$exists[at])) {
+      return(paste0(p, " (missing)"))
+    }
+    runs <- tested$executable[at & !is.na(tested$executable)]
+    state <- c("exists",
+               if (length(runs) > 0L) if (runs[[1L]]) "executable" else "not executable",
+               if (any(tested$dir[at] & !tested$exists[at])) "not a directory")
+    paste0(p, " (", paste(state, collapse = ", "), ")")
+  }, character(1), USE.NAMES = FALSE)
 }
 
 # Why a check that needs a source build was not evaluated.
