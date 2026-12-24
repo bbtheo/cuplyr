@@ -159,9 +159,12 @@ test_that("a trailing comma in replace_values() and replace_when() is ignored, o
   p372_both(df, function(d) d |> group_by(g) |> filter(replace_values(x, NA ~ 0, ) > 1))
   p372_both(df, function(d) d |> group_by(g) |> summarise(y = sum(replace_when(x, is.na(x) ~ 0, ))),
             arrange_by = "g")
+  # no clause left after the trailing comma: dplyr returns `x` (CPU route allowed)
+  p372_both(df, function(d) mutate(d, y = replace_values(x, )), native = FALSE)
+  p372_both(df, function(d) mutate(d, y = replace_when(s, )), native = FALSE)
 })
 
-# --- when_any() / when_all() ---------------------------------------------------
+# --- when_any() / when_all()---------------------------------------------------
 
 test_that("a trailing comma or an empty control in when_any()/when_all() is ignored, on the GPU", {
   skip_if_no_gpu()
