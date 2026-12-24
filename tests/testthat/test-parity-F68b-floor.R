@@ -4,21 +4,22 @@
 # metadata bookkeeping, wrapping): the GPU part of a filter()/mutate() is under
 # 0.1 ms. These tests hold the eager verbs and F62's 5-verb pipeline to
 # bounds (`f68b_verb_limit`, `f68b_pipeline_limit` below). The original
-# targets were 0.5 ms per verb and the pipeline's times before F62 (3.1 ms
-# eager, 3.0 ms lazy at 1e3 rows; 3.25 / 3.13 ms at 1e6 on the old reference
-# machine); both bounds were raised on 2026-12-24 for the slower test machine
-# (#379).
+# bounds were 0.5 ms per verb and 2.8 ms for the pipeline, below the times it
+# had before F68b (3.1 ms eager, 3.0 ms lazy at 1e3 rows; 3.25 / 3.13 ms at
+# 1e6); both were raised on 2026-12-24, when the test machine had become
+# slower (#379).
 #
 # Timings are medians of interleaved, gpu_sync()-fenced batches
 # (timing_medians(), helper-timing.R): each sample is a batch of calls lasting
-# about `target` seconds, timed with the wall clock (proc.time() reads whole
-# ms) and sized from a probe that lasts long enough to read. That timer change
-# left the bounds as they were. Batches are now ~50 ms as this method always documented (the old
-# timer gave ~25 or ~250 ms); on the same code the 50 ms reading is ~2% below
-# the old 250 ms mode (F106 round-1 review probe), so a bound is read slightly
-# more leniently than in the old 500-rep runs. A run that misses a bound by
-# under 10% is measured again (up to 3 attempts, 1 s apart; timing_retry()); a
-# larger miss fails at once, and the failure label lists every attempt.
+# about `target` seconds, timed with the wall clock (proc.time() reads whole ms)
+# and sized from a probe that lasts long enough to read. F106's switch to this
+# method left the bounds as they were. Batches are now ~50 ms as this method
+# always documented (the old timer gave ~25 or ~250 ms); on the same code the
+# 50 ms reading is ~2% below the old 250 ms mode (F106 round-1 review probe), so
+# a bound is read slightly more leniently than in the old 500-rep runs. A run that
+# misses a bound by under 10% is measured again (up to 3 attempts, 1 s apart;
+# timing_retry()); a larger miss fails at once, and the failure label lists
+# every attempt.
 
 # Limits, raised on 2026-12-24 (#379): the test machine has been slower since
 # its 2026-12-19 system and BIOS update; the package did not change. To put

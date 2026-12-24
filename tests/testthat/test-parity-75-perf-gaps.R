@@ -16,7 +16,8 @@
 #
 # Each speed bound is a ratio between two calls timed in the same interleaved
 # rounds (timing_medians(), helper-timing.R), so a slower or busier machine
-# moves both sides. A near miss is measured again (timing_retry()).
+# moves both sides, though not always by the same factor (#379 raised two).
+# A near miss is measured again (timing_retry()).
 
 p75_ratio_check <- function(fns, num, den, bound, label, samples = 9L) {
   runs <- timing_retry(
@@ -257,8 +258,9 @@ test_that("101 quantile() probabilities over 1e4 groups cost at most 7.5x one (r
     wide101 = function() summarise(g, !!!wide)
   )
   # Bounds raised on 2026-12-24 (#379) from 5 and 5: measured 6.3-6.7x (reframe)
-  # and 5.7-6.1x (summarise) over six full suite runs on the test machine, slower
-  # since its 2026-12-19 system and BIOS update; the package did not change.
+  # and 5.7-6.1x (summarise) in five of six full suite runs on the test
+  # machine, slower since its 2026-12-19 system and BIOS update; the package
+  # did not change.
   reframe_bound <- 7.5
   summarise_bound <- 6.8
   p75_ratio_check(fns, "long101", "one", reframe_bound, "reframe(quantile(x, <101 probs>))", samples = 5L)

@@ -8,13 +8,13 @@
 # verb got slower by the same amounts.
 #
 # Absolute floors fail under CPU load (F106), so each verb is timed against a
-# plain dplyr call on a tibble of the same data, in the same interleaved
-# rounds (timing_medians(), helper-timing.R). That cancels a slower machine
-# but not a busy one: with other threads running (the F110 PM and reviewer
-# measured 8, 24 and 48 spinning processes on 24 threads) a ratio moves +-10%
-# or more between attempts, in both directions and stably within an attempt,
-# so no statistic of one attempt's samples recovers the quiet value. Only a
-# quiet attempt can judge a bound, so:
+# plain dplyr call on a tibble of the same data, in the same interleaved rounds
+# (timing_medians(), helper-timing.R). That mostly cancels a slower machine
+# (#379 still raised select's bound) but not a busy one: with other threads
+# running (the F110 PM and reviewer measured 8, 24 and 48 spinning processes on
+# 24 threads) a ratio moves +-10% or more between attempts, in both directions
+# and stably within an attempt, so no statistic of one attempt's samples
+# recovers the quiet value. Only a quiet attempt can judge a bound, so:
 #   - an attempt is quiet when under `busy_limit` of all CPUs were busy during
 #     it (/proc/stat; a quiet run reads about 5%). Where /proc/stat can't be
 #     read every attempt counts as quiet;
@@ -44,7 +44,8 @@
 # (dplyr's filter() and mutate() took 0.35 and 0.39 ms.) "file" is one fresh
 # tools/test-file process; "suite" is a full tools/test. The filter, mutate,
 # summarise and floor5 bounds stay below what dev reads in a fresh process.
-# select and arrange did not regress; their bounds keep them there. `floor5` is the
+# select and arrange did not regress; their bounds keep them there (select's
+# was raised for the slower machine, see 2026-12-24 below). `floor5` is the
 # perf gate's eager_verb_floor_1e3 workload. The lazy rows (recording a verb;
 # lazy5 also runs it) are a no-regression guard.
 #
