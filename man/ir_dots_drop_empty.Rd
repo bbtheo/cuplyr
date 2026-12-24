@@ -7,8 +7,9 @@
 ir_dots_drop_empty(args, arg_names, formals)
 }
 \arguments{
-\item{args, arg_names}{The raw arguments after \code{x} and their names (\code{""}
-where unnamed)}
+\item{args, arg_names}{The raw arguments the dots and controls are read from
+(for the functions with a leading \code{x}, the ones after it) and their names
+(\code{""} where unnamed)}
 
 \item{formals}{The names of the function's arguments after its dots}
 }
@@ -16,8 +17,8 @@ where unnamed)}
 \code{list(args, names)} with the empty arguments removed, or \code{NULL}
 }
 \description{
-dplyr reads the arguments after the leading \code{x} as the controls named in
-\code{formals} (the ones after its \code{...}) and the dots. A control left empty
+dplyr reads the arguments as the controls named in \code{formals} (the ones
+after its \code{...}, matched by exact name) and the dots. A control left empty
 (\verb{.default = }) is R's missing argument, so the control keeps its default:
 dropped here. \code{rlang::list2()} ignores the LAST dot when it is unnamed and
 empty (a trailing comma); any other empty dot, named or not, is dplyr's

@@ -15,7 +15,8 @@ common-type-unify rule is wrong here.
 }
 \details{
 Only the two-sided-formula clause interface is supported:
-\verb{from=}/\verb{to=} (the vector-lookup-table interface) being present at all
-makes this return \code{NULL} (fall back).
+\verb{from=}/\verb{to=} (the vector-lookup-table interface) given a value makes this
+return \code{NULL} (fall back). An empty \verb{from = }/\verb{to = } and a trailing comma
+are dropped first (\code{\link[=ir_dots_drop_empty]{ir_dots_drop_empty()}}).
 }
 \keyword{internal}
