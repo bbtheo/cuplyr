@@ -338,9 +338,10 @@ test_that("#375: add_tally() with min()/max() in a data mask, whatever the data"
 
 test_that("#375: in a magrittr %>% pipe", {
   skip_if_no_gpu()
-  `%>%` <- magrittr::`%>%`
-  # magrittr evaluates the call on the right in an environment that no running
-  # frame owns: the method's frame is its own parent, as from a data mask
+  # (dplyr's re-export of magrittr's pipe: magrittr is no declared dependency)
+  `%>%` <- dplyr::`%>%`
+  # magrittr evaluates every step in an environment that no running frame
+  # owns: the method's frame is its own parent, as from a data mask
   for (verb in p375_verbs) {
     v <- function(fn) p375_verb(fn, verb)
     p375_same(v(function(d) {
