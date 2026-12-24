@@ -278,3 +278,13 @@ test_that("the loaded libcudf beside a build judged against CONDA_PREFIX is word
                      " (the build is judged against CONDA_PREFIX, not against the loaded libcudf)") %in% cudf)
   expect_false(any(grepl("not used", cudf, fixed = TRUE)))
 })
+
+test_that("indenting a detail with a newline keeps its declared encoding", {
+  utf8 <- enc2utf8(paste0("a\n", "zo\u00eb"))
+  latin <- iconv(paste0("b\n", "zo\u00eb"), "UTF-8", "latin1")
+  out <- deps_indent(c(utf8, latin, "c (missing)", "d\ne"))
+  expect_identical(Encoding(out), c("UTF-8", "latin1", "unknown", "unknown"))
+  expect_identical(charToRaw(out[[1L]]), charToRaw(enc2utf8(paste0("a\n    ", "zo\u00eb"))))
+  expect_identical(charToRaw(out[[2L]]), charToRaw(iconv(paste0("b\n    ", "zo\u00eb"), "UTF-8", "latin1")))
+  expect_identical(out[3:4], c("c (missing)", "d\n    e"))
+})

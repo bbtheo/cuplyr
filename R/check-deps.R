@@ -850,13 +850,7 @@ print_deps_text <- function(result, verbose = FALSE, details = list()) {
 
     cat(status, " ", check$name, ": ", check$message, "\n", sep = "")
     if (isTRUE(verbose) && length(details[[key]]) > 0L) {
-      # every physical line of a detail (a message may hold newlines) is
-      # indented. Bytewise, and only where there is a newline: a path with a
-      # byte that is invalid in the locale prints as it was set.
-      lines <- details[[key]]
-      nl <- grepl("\n", lines, fixed = TRUE, useBytes = TRUE)
-      lines[nl] <- gsub("\n", "\n    ", lines[nl], fixed = TRUE, useBytes = TRUE)
-      cat(paste0("    ", lines, "\n"), sep = "")
+      cat(paste0("    ", deps_indent(details[[key]]), "\n"), sep = "")
     }
   }
 
@@ -869,6 +863,21 @@ print_deps_text <- function(result, verbose = FALSE, details = list()) {
 }
 
 # --- Details recorded by the checks (verbose output) ---
+
+# `x` with every newline followed by the indent of a detail line (a message may
+# hold newlines). Bytewise, and only where there is a newline: a path with a
+# byte that is invalid in the locale is printed as it was set. gsub() drops a
+# UTF-8 or latin1 mark from the strings it changes: only ASCII was added, so
+# the mark is put back.
+deps_indent <- function(x) {
+  nl <- grepl("\n", x, fixed = TRUE, useBytes = TRUE)
+  if (any(nl)) {
+    out <- gsub("\n", "\n    ", x[nl], fixed = TRUE, useBytes = TRUE)
+    Encoding(out) <- Encoding(x[nl])
+    x[nl] <- out
+  }
+  x
+}
 
 # `<path> (exists)` / `<path> (missing)` lines for `paths` as tested (`ok`); the
 # `used` one reads `(exists, used)`.
