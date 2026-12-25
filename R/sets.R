@@ -46,9 +46,18 @@ resolve_set_op_other_side <- function(y, call) {
 
 # dplyr's column checks for a set operation (is_compatible()): the same number of
 # columns, the same names in any order, and a common type for each. Returns
-# `target_schema`, the schema both sides are aligned to (`x`'s column order), and
-# `fallback_reason`, non-NULL when dplyr has to run the call on the CPU.
-check_set_op_compatible <- function(x_schema, y_schema, call) {
+# `target_schema`, the schema both sides are aligned to (`x`'s column order),
+# `fallback_reason`, non-NULL when dplyr has to run the call on the CPU, and `x`
+# and `y`, the tables to align.
+#
+# A logical column against a character, factor, Date or POSIXct one is compatible
+# when it is all NA (vctrs' "unspecified"), which only its values say. Only then a
+# side with pending ops is computed here, as dplyr raises its error at the verb
+# (plan-break notice as joins do); `x` and `y` are the computed sides, so the
+# alignment does not compute them again.
+check_set_op_compatible <- function(x, y, call, verb = "union") {
+  x_schema <- current_schema(x)
+  y_schema <- current_schema(y)
   names_x <- x_schema$names
   names_y <- y_schema$names
   # dplyr runs the whole call (union_all() repairs the names, the others keep them)
@@ -93,6 +102,24 @@ check_set_op_compatible <- function(x_schema, y_schema, call) {
     fy <- !is.null(lvls_y)
 
     res <- resolve_common_col_type(tx, ty, fx, fy, lvls_x, lvls_y)
+    if (!isTRUE(res$ok) && (identical(tx, "BOOL8") || identical(ty, "BOOL8"))) {
+      bool_x <- identical(tx, "BOOL8")
+      if (unspecified_partner_type(if (bool_x) ty else tx, if (bool_x) lvls_y else lvls_x)) {
+        if (bool_x) {
+          x <- set_op_side_computed(x, "x", verb)
+          unspecified <- bool_column_unspecified(
+            x$ptr, i - 1L, nm %in% .subset2(x, "unspecified"))
+        } else {
+          y <- set_op_side_computed(y, "y", verb)
+          unspecified <- bool_column_unspecified(
+            y$ptr, j - 1L, nm %in% .subset2(y, "unspecified"))
+        }
+        if (unspecified) {
+          res <- list(ok = TRUE, type = if (bool_x) ty else tx,
+                      factor_levels = if (bool_x) lvls_y else lvls_x)
+        }
+      }
+    }
     if (!isTRUE(res$ok)) {
       incompatible <- c(incompatible, x = sprintf(
         "Incompatible types for column `%s`: %s vs %s.", nm,
@@ -130,8 +157,24 @@ check_set_op_compatible <- function(x_schema, y_schema, call) {
       factor_levels = if (length(factor_levels) > 0) factor_levels else NULL,
       tz = tz_from_positions(names_x, promoted_types, tz_localize(zones))
     ),
-    fallback_reason = fallback_reason
+    fallback_reason = fallback_reason,
+    x = x,
+    y = y
   )
+}
+
+# `tbl` computed, with a plan-break notice when it has pending ops. A computed
+# table is returned as is, with its `$unspecified`.
+set_op_side_computed <- function(tbl, side, verb) {
+  if (!has_pending_ops(tbl)) {
+    return(tbl)
+  }
+  cuplyr_plan_break_notify(
+    verb,
+    sprintf("a logical column of `%s` against a column of another type is only compatible when it is all NA, which dplyr checks at the verb", side),
+    data = tbl
+  )
+  compute(tbl)
 }
 
 # `tbl` with `target_schema` and no groups. Its pending plan is computed (which
@@ -182,7 +225,7 @@ zero_set_op_has_rows <- function(x, y, verb) {
 # lazy when `x` or `y` is.
 run_set_op <- function(verb, x, y, native, zero = NULL, call = rlang::caller_env()) {
   y <- resolve_set_op_other_side(y, call)
-  chk <- check_set_op_compatible(current_schema(x), current_schema(y), call)
+  chk <- check_set_op_compatible(x, y, call, verb)
 
   if (!is.null(chk$fallback_reason)) {
     y <- fallback_materialize(y)
@@ -200,8 +243,8 @@ run_set_op <- function(verb, x, y, native, zero = NULL, call = rlang::caller_env
       result <- zero_column_result(x, verb, n = as.integer(result))
     }
   } else {
-    result <- native(align_set_op_side(x, chk$target_schema),
-                     align_set_op_side(y, chk$target_schema),
+    result <- native(align_set_op_side(chk$x, chk$target_schema),
+                     align_set_op_side(chk$y, chk$target_schema),
                      chk$target_schema$names)
   }
   result_mode_of_inputs(result, list(x, y))
@@ -241,7 +284,10 @@ regroup_set_op <- function(result, x) {
 #' with different levels combine to a factor with the union of the levels,
 #' and a factor next to a character column gives a character column. A
 #' column-type mix that dplyr refuses (integer vs. character, factor vs.
-#' integer, ...) is an error naming the column and both types.
+#' integer, ...) is an error naming the column and both types. A logical
+#' column that is all `NA` (or a `vctrs::unspecified()` one) is compatible with a
+#' character, factor, `Date` or `POSIXct` column and takes its type; a
+#' logical column with a `TRUE` or `FALSE`, or with no rows, is not.
 #'
 #' These run in dplyr on the CPU: tables with duplicated column names; a
 #' `Date` column next to a `POSIXct` column in a zone other than UTC (the
