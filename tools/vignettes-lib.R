@@ -397,9 +397,10 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
 # (the binding the tools export), CUPLYR_DISABLE_GPU (an explicit no-GPU
 # switch, which makes the knit refuse) and CUPLYR_CACHE_DIR (the cache the
 # runtime is found in, e.g. the release check's, made absolute against the
-# caller's working directory because the knit changes it). These decide only
-# where the binding comes from, and no vignette prints a cache path, so they
-# can't change the shipped text. What else a shell exports (CUDA_HOME, the
+# caller's working directory because the knit changes it). CUPLYR_BINDING and
+# CUPLYR_CACHE_DIR decide only where the binding comes from, and no vignette
+# prints a cache path, so they can't change the shipped text; CUPLYR_DISABLE_GPU
+# can only make the knit refuse. What else a shell exports (CUDA_HOME, the
 # pixi activation, the library paths) still reaches the session, and some of it
 # can change the text: TZ how a POSIXct prints; LANG, LC_* and LANGUAGE the
 # characters tibble prints and the language of R's messages. The session loads
@@ -426,7 +427,8 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
     "  keep <- c(\"CUPLYR_BINDING\", \"CUPLYR_DISABLE_GPU\", \"CUPLYR_CACHE_DIR\")",
     "  Sys.unsetenv(setdiff(vars, keep))",
     "  # The knit runs in the vignette's directory, so a relative cache is made",
-    "  # absolute here, the way cuplyr_cache_dir() reads it, against the caller's.",
+    "  # absolute here, the way cuplyr_cache_dir() (R/runtime.R) reads it, against",
+    "  # the caller's. Keep the two in step.",
     "  cache <- path.expand(Sys.getenv(\"CUPLYR_CACHE_DIR\", \"\"))",
     "  if (nzchar(cache)) {",
     "    if (!grepl(\"^([A-Za-z]:)?[/\\\\\\\\]\", cache)) cache <- file.path(getwd(), cache)",
