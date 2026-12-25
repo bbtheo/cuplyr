@@ -524,3 +524,21 @@ test_that("named bind_cols() pieces of every kind leave schema names plain", {
   expect_null(names(out$schema$names))
   expect_identical(colnames(out), c("a", "p", "q", "r", "s"))
 })
+
+test_that("bind_rows() and bind_cols() take an input named `call`, as in dplyr", {
+  skip_if_no_gpu()
+  x <- data.frame(k = 1:2, v = c(1.5, 2.5))
+  y <- data.frame(k = 3L, v = 3.5)
+  z <- data.frame(w = c("a", "b"))
+  for (lazy in c(FALSE, TRUE)) {
+    up <- function(d) tbl_gpu(d, lazy = lazy)
+    rows <- bind_rows(first = up(x), call = up(y), .id = "source")
+    cols <- bind_cols(up(x), call = up(z))
+    expect_s3_class(rows, "tbl_gpu")
+    expect_s3_class(cols, "tbl_gpu")
+    expect_equal(tibble::as_tibble(collect(rows)),
+                 tibble::as_tibble(dplyr::bind_rows(first = x, call = y, .id = "source")), info = paste("lazy =", lazy))
+    expect_equal(tibble::as_tibble(collect(cols)),
+                 tibble::as_tibble(suppressMessages(dplyr::bind_cols(x, call = z))), info = paste("lazy =", lazy))
+  }
+})
