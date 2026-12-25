@@ -89,7 +89,6 @@ p341_cache_only <- function(env = parent.frame()) {
   }
   withr::local_envvar(CUPLYR_BINDING = NA, CUPLYR_CACHE_DIR = out$cache,
                       R_USER_CACHE_DIR = user, .local_envir = env)
-  out$base <- base
   out$root <- p341_root()
   out
 }
@@ -151,5 +150,6 @@ test_that("without CUPLYR_CACHE_DIR the session looks in the default cache, not 
   # the knit fails for want of a GPU.
   x <- p341_cache_only()
   withr::local_envvar(CUPLYR_CACHE_DIR = NA)
-  expect_error(p341_knit("cuplyr::has_gpu()", x), "p341")
+  # (the session's log is part of the error)
+  expect_error(p341_knit("cuplyr::has_gpu()", x), "has_gpu\\(\\) is FALSE")
 })
