@@ -3293,7 +3293,9 @@ ir_subst_col <- function(ir, name, repl) {
 # Everything dplyr rejects (a scalar `a1`, an aggregate `f`) and everything the
 # frame can't do exactly (`ntile(x)`'s ties, `first`/`last`/`nth`, a nested
 # `order_by()`) is NULL, so dplyr gives its value or error: never an unordered
-# native result.
+# native result. So is a result that is a bare column (`order_by(o, (x))`) or a
+# literal: the key is still read, and only a call node can carry that read
+# (`meta$order_reads`, which ir_cols() reports).
 #
 # Every user sub-expression is evaluated at most once, in dplyr's order: `a1`,
 # then the others. So `a1` is parsed once: when it is not a plain column, `f` is
@@ -3333,7 +3335,7 @@ ir_parse_with_order <- function(order_ref, head, a1, rest, env, schema) {
     if (!is.null(plain) && identical(plain$kind, "call") &&
         identical(ir_call_registry[[plain$op]]$window$kind, "rank") &&
         ir_is_row_sized(plain$args[[1]])) {
-      return(plain)
+      return(ir_record_order_read(plain, order_ref))
     }
     return(NULL)
   }
@@ -3417,10 +3419,31 @@ ir_parse_with_order <- function(order_ref, head, a1, rest, env, schema) {
     call_ir$meta$rank_desc <- TRUE
   }
   call_ir <- ir_order_windows(call_ir, order_ref)
-  if (is.null(call_ir) || is.null(placeholder)) {
-    return(call_ir)
+  if (is.null(call_ir)) {
+    return(NULL)
   }
-  ir_subst_col(call_ir, placeholder, a1_ir)
+  # The placeholder goes first: `order_by(o, (x + 1L))` parses to a bare
+  # column over the placeholder, which is a call once `x + 1L` replaces it.
+  if (!is.null(placeholder)) {
+    call_ir <- ir_subst_col(call_ir, placeholder, a1_ir)
+  }
+  # (with_order() evaluates the key whether or not it changes the value)
+  ir_record_order_read(call_ir, order_ref)
+}
+
+# `ir` with the order key's columns in `meta$order_reads`. A node that can't carry
+# `meta` (a column, a literal) is NULL: the call goes to the CPU, with a reason.
+ir_record_order_read <- function(ir, order_ref) {
+  if (!identical(ir$kind, "call")) {
+    fallback_cause(if (identical(ir$kind, "col")) {
+      "`order_by()` of a bare column: dplyr still evaluates the order key (`.keep = \"used\"` counts it), which the GPU has no node to record on."
+    } else {
+      "`order_by()` of a call that is a constant: dplyr permutes it and fails for more than one row, or gives its own result."
+    })
+    return(NULL)
+  }
+  ir$meta$order_reads <- unique(c(ir$meta$order_reads, order_ref$col))
+  ir
 }
 
 # `order_by(order_by, call)`, which dplyr rewrites to
@@ -3766,15 +3789,24 @@ ir_cols <- function(ir) {
     vec = character(),
     call = {
       args <- .subset2(ir, "args")
-      if (length(args) == 0L) {
-        NULL
-      } else {
-        cols <- ir_arg_cols(args)
-        # (unique() of at most one name is that name)
-        if (length(cols) <= 1L) cols else unique.default(cols)
-      }
+      # the order columns of an order_by()/order_by = read (see ir_order_cols())
+      cols <- c(if (length(args) > 0L) ir_arg_cols(args), ir_order_cols(ir))
+      # (unique() of at most one name is that name; no column at all: NULL)
+      if (length(cols) <= 1L) cols else unique.default(cols)
     }
   )
+}
+
+# The columns a call node reads as an order key and not through `args`: the
+# `order_override` of a window, and `order_reads`, the key of an `order_by()` whose
+# order can't change the value (`order_by(o, x * 2)`), which dplyr still reads
+# (`.keep = "used"`). `meta` is empty on most nodes: one lookup then.
+ir_order_cols <- function(node) {
+  meta <- .subset2(node, "meta")
+  if (length(meta) == 0L) {
+    return(NULL)
+  }
+  c(.subset2(.subset2(meta, "order_override"), "col"), .subset2(meta, "order_reads"))
 }
 
 # The columns the arguments of a call read, in order and with repeats: the walk
@@ -3787,7 +3819,7 @@ ir_arg_cols <- function(args) {
     out <- c(out, if (identical(kind, "col")) {
       .subset2(arg, "name")
     } else if (identical(kind, "call")) {
-      ir_arg_cols(.subset2(arg, "args"))
+      c(ir_arg_cols(.subset2(arg, "args")), ir_order_cols(arg))
     } else if (identical(kind, "lit")) {
       .subset2(arg, "reads") %||% character()
     } else if (identical(kind, "vec") || is.null(arg)) {
@@ -4016,7 +4048,7 @@ ir_is_const <- function(ir) {
           return(FALSE)
         }
       }
-      TRUE
+      length(ir_order_cols(ir)) == 0L
     },
     TRUE
   )

@@ -421,7 +421,7 @@ It moves whole or stays: a second filter costs a second mask and a full gather.
 | Barrier | A predicate crosses iff |
 |---|---|
 | `arrange` | always (the sort is stable) |
-| `rename` | it isn't positional and the predicate is a plain expression; names are mapped back |
+| `rename` | it isn't positional and the predicate is a plain expression; names are mapped back, the order keys in a call's `meta` too |
 | `summarise` | it reads only group keys of an exact type that the node doesn't recompute, it doesn't warn by its rows, and there is no `min`/`max`/`quantile` |
 | `window` | the same rule on the window's group columns, and no `min`/`max`/`quantile`, no planned warning, and no `cumsum()` over an integer |
 
@@ -569,6 +569,12 @@ group and order keys, computes, and scatters back to the input order.
 - dplyr folds the "no non-missing arguments" warnings of `min()`/`max()` into one condition.
   `R/minmax-warn.R` builds it, and a verb that can't plan the warning sends the call to the CPU.
 - `row_number(x)` under `order_by()` ranks `x` and breaks its ties by the order.
+- `order_by(o, f(x))` reads `o` even when the order can't change the value, and `.keep = "used"`
+  counts it. The key's columns are in the call's `meta$order_reads`; `ir_cols()` reports them and
+  `meta$order_override$col` through `ir_order_cols()`, so pruning, pushdown, `.keep` and
+  `ir_is_const()` see them. A bare column or a literal has no node to carry the read: CPU.
+- The window CSE key hashes `meta`, so `lag(x, order_by = o)` and `order_by(o, lag(x))` are two
+  window specs.
 - `roll_*()` run in time independent of the width (`ops_rolling.cpp`). Below measured widths
   libcudf's own rolling is used. `roll_median()` is a CPU algorithm. `cuplyr.roll_path` forces a
   path in tests.

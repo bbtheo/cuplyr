@@ -253,7 +253,8 @@ regroup_set_op <- function(result, x) {
 #'   (uploaded automatically via [tbl_gpu()]) -- unlike the join verbs,
 #'   these generics have no `copy=` argument.
 #' @param ... Not used; must be empty (dplyr itself requires this too).
-#' @return A `tbl_gpu` with `x`'s column order and grouping, with the rows in
+#' @return A `tbl_gpu` with `x`'s column order and grouping (`.drop`
+#'   included, whichever the operation), with the rows in
 #'   the order described above, except `setequal()`, which returns `TRUE` or
 #'   `FALSE`.
 #' @name set-ops
@@ -269,9 +270,7 @@ union.tbl_gpu <- function(x, y, ...) {
   }
   rlang::check_dots_empty()
   run_set_op("union", x, y, function(xa, ya, by) {
-    result <- dplyr::distinct(bind_rows(xa, ya))
-    result$groups <- x$groups
-    reset_frame_meta(result, x)
+    regroup_set_op(dplyr::distinct(bind_rows(xa, ya)), x)
   })
 }
 
@@ -284,10 +283,7 @@ union_all.tbl_gpu <- function(x, y, ...) {
   }
   rlang::check_dots_empty()
   run_set_op("union_all", x, y, function(xa, ya, by) {
-    result <- bind_rows(xa, ya)
-    result$groups <- x$groups
-    if (length(x$groups) > 0L) result$group_drop <- xa$group_drop
-    reset_frame_meta(result, x)
+    regroup_set_op(bind_rows(xa, ya), x)
   })
 }
 

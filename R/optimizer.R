@@ -883,6 +883,22 @@ join_keep_a_column <- function(ast, side, needed) {
 # Pass 4: Filter Pushdown
 # -----------------------------------------------------------------------------
 
+# A call node with its order keys renamed by `rename()` (a function of a character
+# vector): the columns ir_order_cols() reports.
+ir_rename_order_cols <- function(node, rename) {
+  meta <- .subset2(node, "meta")
+  if (length(meta) == 0L) {
+    return(node)
+  }
+  if (!is.null(meta[["order_reads"]])) {
+    node$meta$order_reads <- rename(meta[["order_reads"]])
+  }
+  if (!is.null(meta[["order_override"]])) {
+    node$meta$order_override$col <- rename(meta[["order_override"]]$col)
+  }
+  node
+}
+
 # A predicate as it reads below a join or rename: every column named in `from` gets
 # the name in `to`, in one lookup (a swap works). The checked-integer cell keeps its
 # own copy of the IR and schema, so record_checked_int() answers the same later.
@@ -893,6 +909,10 @@ rename_predicate_cols <- function(pred, from, to) {
       if (!is.na(hit)) ir$name <- to[[hit]]
     } else if (ir$kind == "call") {
       ir$args <- lapply(ir$args, rename_ir)
+      ir <- ir_rename_order_cols(ir, function(nm) {
+        hit <- match(nm, from)
+        ifelse(is.na(hit), nm, to[hit])
+      })
     }
     ir
   }
@@ -1183,9 +1203,9 @@ barrier_crossing_types <- c("arrange", "rename", "summarise", "window")
 barrier_exact_types <- c("INT32", "INT64", "BOOL8", "STRING", "TIMESTAMP_DAYS",
                          "TIMESTAMP_MICROSECONDS", "DICTIONARY32")
 
-# Does an IR read only what `ir_cols()` reports: columns, literals without
-# `reads`, and calls whose `meta` is plain values (a window call's `order_by`
-# could name a column)?
+# Does an IR read only what `ir_cols()` reports and rename_predicate_cols() renames:
+# columns, literals without `reads`, and calls whose `meta` is plain values (a window
+# call's `order_by` list could name a column; `order_reads` is a character vector)?
 ir_is_plain <- function(ir) {
   switch(.subset2(ir, "kind"),
     col = TRUE,
