@@ -111,6 +111,11 @@ it, so check that \code{nvidia-smi} works) or one too old for CUDA 13
 (\code{cuplyr_error_backend_old_driver}; the message gives the CUDA version the
 driver supports, or the driver version when the library failed to load):
 install, repair or update the driver.
+\item A GPU older than compute capability 7.5, Turing
+(\code{cuplyr_error_backend_unsupported_gpu}): CUDA 13 has no kernels for it.
+\item The cache, or the directory of the binding, on a filesystem mounted
+\code{noexec} (\code{cuplyr_error_backend_noexec}): set \code{CUPLYR_CACHE_DIR} to a
+directory where files can be executed, and install again.
 \item A binding or runtime that cannot be used (\code{cuplyr_error_backend_corrupt}).
 The message says which, and the fix depends on it. For a damaged or
 mismatched managed runtime or binding, run \code{cuplyr_runtime_audit()}, then
@@ -119,7 +124,9 @@ is missing or not called \code{cuplyr.so}, fix or unset the variable. When
 cuplyr's lock files cannot be read, reinstall cuplyr. When a binding
 shipped in the package (the conda package carries one) does not load or
 does not match, reinstall that package. When a source build no longer
-loads, run \code{cuplyr_install(source = TRUE, reinstall = TRUE)}.
+loads, run \code{cuplyr_install(source = TRUE, reinstall = TRUE)}. A binding
+built from other sources than this version of cuplyr's (its hash differs)
+is refused too: rebuild it.
 \item A system library older than the binding needs
 (\code{cuplyr_error_backend_system_library}, such as \verb{libstdc++} shadowed by an
 older copy on \code{LD_LIBRARY_PATH}).

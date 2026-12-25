@@ -1,5 +1,15 @@
 # cuplyr (development version)
 
+* `cuplyr_install()` warns before it downloads anything when no NVIDIA driver
+  is found or the driver is older than the runtime needs (the install goes on),
+  and stops before the download when the cache is on a `noexec` filesystem.
+  Before R 4.5 it checks glibc and the published bindings before it asks to
+  install digest. Loading refuses a GPU below compute capability 7.5 and a
+  binding built from other sources than the package's, and names a `noexec`
+  cache as such instead of calling the runtime damaged; an interactive session
+  is told when the downloaded or source-built runtime loads. A failed source
+  build's log stays in the cache as `source-build-failed.log` (#309).
+
 * A join on a `tbl_gpu` with a named `unmatched` value, such as
   `unmatched = c(x = "error")`, raises dplyr's error for unmatched rows. The
   value was ignored (#385).

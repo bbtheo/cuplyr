@@ -25,7 +25,8 @@
 #
 # Every way it can fail is an error of class cuplyr_binding_error and one of
 # cuplyr_error_backend_{not_installed, r_version, platform, no_driver,
-# old_driver, corrupt, system_library, libcudf_conflict, cudart_conflict}, with
+# old_driver, unsupported_gpu, noexec, corrupt, system_library, libcudf_conflict,
+# cudart_conflict}, with
 # a message that names the fix. A failure before anything was dyn.load()ed (not
 # installed, no binding for this R or platform, another libcudf or (managed
 # runtime only) another libcudart in the process, a missing file) is checked
@@ -53,8 +54,9 @@
 # session.
 #
 # Seams the tests replace: cuplyr_package_binding_path(), cuplyr_dyn_load(),
-# cuplyr_nvidia_driver_version(), and, from R/runtime.R, cuplyr_runtime_lock_dir(),
-# cuplyr_platform() and cuplyr_glibc_probe().
+# cuplyr_nvidia_driver_version(), cuplyr_device_compute_capability(), and, from
+# R/runtime.R, cuplyr_runtime_lock_dir(), cuplyr_platform(), cuplyr_glibc_probe() and
+# cuplyr_cache_can_execute().
 
 # NativeSymbolInfo objects by symbol name. Active bindings (see above) until the
 # binding is accepted, then the plain objects.
@@ -471,6 +473,28 @@ cuplyr_nvidia_driver_version <- function(path = "/proc/driver/nvidia/version") {
   if (length(hit) == 0L) NA_character_ else trimws(hit[[1L]])
 }
 
+# The oldest compute capability CUDA 13 supports (Turing); the binding is built for it.
+cuplyr_min_compute_capability <- "7.5"
+
+# The compute capability of the current device ("8.9") as the loaded binding's gpu_info()
+# reports it, NA_character_ when there is no device, the call fails or it returns
+# anything else (the loader's tests load fakes). `routines` is the library's .Call table:
+# the symbols of `.cuplyr_native` are not in place yet while the binding is being checked.
+cuplyr_device_compute_capability <- function(routines) {
+  info <- tryCatch(cuplyr_call_routine(routines[["_cuplyr_gpu_info"]]), error = function(e) NULL)
+  cc <- if (is.list(info)) info[["compute_capability"]] else NULL
+  if (is.character(cc) && length(cc) == 1L && grepl("^[0-9]+\\.[0-9]+$", cc)) cc else NA_character_
+}
+
+# What to do about files that can't be executed in `dir`: the mount is noexec.
+cuplyr_noexec_fix <- function(dir) {
+  paste0(
+    "The filesystem holding ", dir, " is mounted noexec, so the libraries cuplyr keeps there ",
+    "can't be mapped into R. Set CUPLYR_CACHE_DIR to a directory on a filesystem that allows ",
+    "executing files (some systems mount /tmp noexec), then install again."
+  )
+}
+
 # " (<driver> or newer, for CUDA <cuda>)", or "" when either is unknown. Said
 # only of what is known: the managed runtime's lock, or a binding whose CUDA
 # major is the lock's (the lock's minimum driver is for the lock's CUDA).
@@ -536,6 +560,25 @@ cuplyr_load_failure <- function(res, path, what) {
       "system one. Remove it from LD_LIBRARY_PATH or update ", which, ".",
       cuplyr_restart_note
     ), sticky = TRUE))
+  }
+  # dlopen's two ways of saying the file can't be mapped executable: a noexec mount
+  if (grepl("failed to map segment from shared object|Operation not permitted", text)) {
+    msg <- paste0(
+      if (managed) {
+        paste0("the GPU runtime in ", res$runtime, " could not be loaded: ", text, ". ",
+               cuplyr_noexec_fix(cuplyr_cache_dir()))
+      } else if (identical(res$source, "source")) {
+        paste0("the GPU binding ", path, " (from a source build) could not be loaded: ", text, ". ",
+               cuplyr_noexec_fix(cuplyr_cache_dir()))
+      } else {
+        paste0("the GPU binding ", path, " (from ", res$source, ") could not be loaded: ", text, ". ",
+               "Its directory is probably on a filesystem mounted noexec: move the file to one that ",
+               "allows executing files. Set CUPLYR_CACHE_DIR to such a directory for what cuplyr ",
+               "installs itself.")
+      },
+      cuplyr_restart_note
+    )
+    return(cuplyr_backend_fail("cuplyr_error_backend_noexec", msg, sticky = TRUE))
   }
   if (managed) {
     msg <- paste0(
@@ -690,6 +733,20 @@ cuplyr_check_loaded <- function(dll, res, path) {
     ), sticky = TRUE)
   }
 
+  # built from other sources than this package's (a stale development build, a
+  # CUPLYR_BINDING from another checkout); NA (a binding from before it was recorded, or a
+  # fake) is accepted
+  built_from <- ver("source_sha256")
+  want_hash <- cuplyr_source_hash()
+  if (!is.na(built_from) && !is.na(want_hash) && !identical(built_from, want_hash)) {
+    cuplyr_backend_fail("cuplyr_error_backend_corrupt", paste0(
+      "the GPU binding ", path, " (from ", res$source, ") was built from other binding sources ",
+      "(hash ", substr(built_from, 1L, 12L), ") than this version of cuplyr's (hash ",
+      substr(want_hash, 1L, 12L), "): rebuild it from this version's sources.", advice,
+      cuplyr_restart_note
+    ), sticky = TRUE)
+  }
+
   # the pin first: a refusal for the driver below then means the routines, the R
   # version and libcudf were all checked
   if (managed) {
@@ -763,6 +820,18 @@ cuplyr_check_loaded <- function(dll, res, path) {
     }
   }
 
+  # the device itself: CUDA 13 (the floor of the binding) has no kernels below Turing
+  if (!gpu_disabled()) {
+    cc <- cuplyr_device_compute_capability(routines)
+    if (!is.na(cc) && utils::compareVersion(cc, cuplyr_min_compute_capability) < 0L) {
+      cuplyr_backend_fail("cuplyr_error_backend_unsupported_gpu", paste0(
+        "this GPU has compute capability ", cc, ", and cuplyr's GPU binding needs ",
+        cuplyr_min_compute_capability, " or newer (Turing, such as an RTX 20 series or a T4). ",
+        "Use a newer GPU.", cuplyr_restart_note
+      ), sticky = TRUE)
+    }
+  }
+
   routines
 }
 
@@ -790,6 +859,13 @@ cuplyr_backend_load <- function() {
     cuplyr_backend_fail(plan$problem$class, plan$problem$message, sticky = !is.null(dll))
   }
   if (is.null(dll)) {
+    # the managed runtime and a source build are 650 MB or more of libraries: a first load
+    # takes a moment, and an interactive user sees why
+    if (res$source %in% c("managed", "source") && rlang::is_interactive()) {
+      packageStartupMessage("Loading cuplyr's GPU runtime from ",
+                            if (identical(res$source, "managed")) res$runtime else dirname(dirname(res$path)),
+                            " ...")
+    }
     dll <- cuplyr_load_files(plan)
     loaded_path <- res$path
     # before anything calls into the binding: a libcudart the load itself pulled

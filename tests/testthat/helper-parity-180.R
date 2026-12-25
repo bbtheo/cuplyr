@@ -17,14 +17,14 @@ read_native_manifest <- function(path) {
 }
 
 # The source hash of a binding directory, computed without the package's code:
-# every non-hidden file except build outputs (*.o, *.so, *.d, src/Makevars),
-# relative paths in C-locale order, "<sha256>  <path>\n" per file, and the
-# sha256 of that text.
+# every non-hidden file except build outputs (*.o, *.so, *.d, src/Makevars) and
+# the generated src/source_hash.cpp that holds the hash, relative paths in C-locale
+# order, "<sha256>  <path>\n" per file, and the sha256 of that text.
 binding_dir_hash <- function(dir) {
   skip_if_not(exists("sha256sum", envir = asNamespace("tools"), inherits = FALSE),
               "tools::sha256sum() needs R >= 4.5")
   files <- list.files(dir, recursive = TRUE)
-  files <- files[!grepl("\\.(o|so|d)$", files) & files != "src/Makevars"]
+  files <- files[!grepl("\\.(o|so|d)$", files) & !files %in% c("src/Makevars", "src/source_hash.cpp")]
   files <- files[order(files, method = "radix")]
   sums <- unname(tools::sha256sum(file.path(dir, files)))
   tmp <- withr::local_tempfile()

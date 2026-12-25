@@ -203,7 +203,11 @@ first GPU call.
   `R/native.R` unchanged), then `cuplyr_backend_setup()` runs the set-up `.onLoad` used to do
   (option `cuplyr.gpu_available`, `memory_resource_install()`; neither under the switch).
   Failures are classed `cuplyr_error_backend_{not_installed,r_version,platform,no_driver,
-  old_driver,corrupt,system_library,libcudf_conflict,cudart_conflict}` (all also
+  old_driver,unsupported_gpu,noexec,corrupt,system_library,libcudf_conflict,cudart_conflict}`
+  (`unsupported_gpu`: `cuplyr_device_compute_capability()`, the `gpu_info` routine's capability,
+  below 7.5; `noexec`: dlopen could not map a library; a source hash the binding reports
+  (`cuplyr_build_versions()$source_sha256`, from the generated `src/source_hash.cpp`, which the
+  hash leaves out) that differs from `cuplyr_source_hash()` is `corrupt`) (all also
   `cuplyr_binding_error`), each message naming the fix. Failures before any `dyn.load` are
   re-checked on every call; those after one are kept in `.cuplyr_binding$failure` (no second
   dlopen). `.cuplyr_binding` holds `loaded`, `path`, `source`, `error` and `failure`. The two
