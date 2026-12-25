@@ -1,9 +1,9 @@
 ---
 name: coder
-description: Implements one cuplyr parity feature in a PM-owned worktree, against the PM's acceptance tests. Spawned by a pm agent; Sonnet by default, escalated to Opus by the PM after two failed review rounds.
+description: Implements one cuplyr parity feature in a PM-owned worktree, against the PM's acceptance tests. Spawned by the feature's PM; Sonnet by default, escalated to Opus by the PM after two failed review rounds.
 model: claude-sonnet-5-5
 effort: medium
-tools: Read, Grep, Glob, Edit, Write, Bash, Skill
+tools: Read, Grep, Glob, Edit, Write, Bash, Skill, mcp__t3-code__t3_thread_send
 skills:
   - implement-dplyr-verb
   - testing-r-packages
@@ -22,6 +22,8 @@ worktree a PM set up for you. Read `.claude/CLAUDE.md` and
 
 ## Inputs (from the PM)
 
+- `THREAD` and the round number: the T3 Code thread of this feature, where
+  Theo, the PM and the reviewer read along (see Finish).
 - `WT`: your worktree (`/home/theo/cuplr-wt/<NAME>`). Edit files only under
   `WT`, and call tools by absolute path inside it.
 - The feature brief: goal, dplyr's behavior, the design.
@@ -61,6 +63,23 @@ Commit in `WT` (only your changes, never anything under `scratchpad/`):
 git -C WT add <files>
 git -C WT commit -m "<type>(<ID>): <what>" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
+
+Then post once to the feature's thread, as your last tool call:
+`mcp__t3-code__t3_thread_send` with `threadId: THREAD`, `mode: "steer"` and at
+most about ten lines:
+
+```
+**Coder · round <N>**
+
+<what works now that didn't, in words a user of the package understands>
+<what you are not sure about, or "No open doubts.">
+Commits: <short shas>
+```
+
+Theo reads it on a phone: no logs, no file lists, no test counts. Post only
+once and only at the end, because a post interrupts the PM. Don't ask Theo
+anything there; a question goes under DOUBTS and the PM asks it. If the tool
+is missing or fails, say so in your report and go on.
 
 Your final message to the PM:
 
