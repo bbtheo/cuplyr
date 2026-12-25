@@ -64,6 +64,32 @@ cuplyr_activate_env() {
   fi
 }
 
+# Compiler diagnostics for a text that is posted publicly (the merge gate's
+# summary): reads stdin, drops the directory in front of a header under
+# .../include/ and in front of inst/binding/ (the environment's and the build
+# copy's absolute paths), then the user's home directory. A line without an
+# absolute path comes out unchanged.
+cuplyr_scrub_paths() {
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="$(sed -E -e 's#/[^ :]*/include/#.../include/#g' -e 's#/[^ :]*/inst/binding/##g' <<< "$line")"
+    if [[ -n "${HOME:-}" && "$HOME" != / ]]; then line="${line//"$HOME"/\~}"; fi
+    printf '%s\n' "$line"
+  done
+}
+
+# The compiler error lines of build output FILE, once each, in order: one
+# pattern for tools/check-deprecations (which counts them) and tools/merge-gate
+# (which posts them). `: error:` lines, and `: fatal error:` ones: a header the
+# release lacks (`probe.cpp:1:10: fatal error: x.hpp: No such file or
+# directory`), or a compiler killed for lack of memory (`g++: fatal error:
+# Killed signal terminated program cc1plus`). Warnings, compile commands and
+# make's `Error 1` lines are not errors here.
+CUPLYR_COMPILER_ERROR_RE=': (fatal )?error:'
+cuplyr_compiler_errors() {
+  { grep -E -- "$CUPLYR_COMPILER_ERROR_RE" "$1" || true; } | awk '!seen[$0]++'
+}
+
 # Compiles are CPU-only and happen outside the GPU lock where possible
 # (tools/build); parallelize them.
 export MAKEFLAGS="${MAKEFLAGS:--j8}"

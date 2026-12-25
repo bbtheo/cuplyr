@@ -35,6 +35,14 @@
   empty argument that dplyr rejects (`case_when(x > 1 ~ 2, , x < 2 ~ 3)`)
   gives dplyr's error instead of an internal one (#372).
 
+* `cuplyr_install(source = TRUE)` builds against RAPIDS 26.02, the documented
+  minimum, again: the C++ binding no longer calls a libcudf function that 26.02
+  lacks (the test hook `gpu_regex_fast_path()` answers `NA` for the kind and the
+  literal there). The pre-merge gate now compiles the sources against 26.02
+  beside the deprecation check (`tools/check-deprecations --env rapids2602
+  --compile-only`), so a later break of the minimum release fails before a
+  merge (#373).
+
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda

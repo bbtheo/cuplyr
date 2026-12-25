@@ -252,7 +252,7 @@ if tools/gpu-run --gate --label "gate:$name" -- tools/merge-gate "$out"; then
     printf '%s\n' "$ci_out" | grep -E '^ci-checks: accepted ' || true
   } >> "$out/summary.txt"
   success_standing=1
-  report success "passed on $gated (deprecations, suite, perf, conformance, ci checks)"
+  report success "passed on $gated (deprecations, RAPIDS 26.02 build, suite, perf, conformance, ci checks)"
   # GitHub takes a moment to register the gpu-gate status just posted (#90):
   # wait while the required check is unseen (BLOCKED/UNKNOWN) on the gated
   # head, then retry a refused merge a few times. A moved head fails each try.

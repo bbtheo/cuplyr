@@ -32,12 +32,14 @@
 
 // libcudf 26.10 moved distinct_count() out of cudf/stream_compaction.hpp into
 // its own header; 26.02 still declares it in stream_compaction.hpp. The new
-// header is also the marker for CUPLYR_CUDF_NEW_API, the one macro for every
-// 26.02/26.10 difference below: filtered_join's constructor, apply_retention_mask(),
+// header is also the marker for CUPLYR_CUDF_NEW_API, the macro for most of the
+// 26.02/26.10 differences below: filtered_join's constructor, apply_retention_mask(),
 // the NaN-as-null mask, slice_strings() and the parquet reader's column_names().
 // The two series are the only ones supported (26.02 is the declared minimum, 26.10
-// the default), so one marker is enough; a series that splits these APIs apart
-// would need one macro per API.
+// the default), so one marker is enough for those; a series that splits these APIs
+// apart would need one macro per API. A difference that is a single member of a
+// class (regex_literal_fast_path(), raw_stream()) is detected on that member, not
+// by version.
 #if __has_include(<cudf/reduction/distinct_count.hpp>)
 #include <cudf/reduction/distinct_count.hpp>
 #include <cudf/reduction/unique_count.hpp>  // 26.10 moved unique_count() here too
@@ -48,6 +50,27 @@
 #endif
 
 namespace cuplyr {
+
+// The literal fast path libcudf compiled a regex_program to (#265): the kind
+// ("LITERAL_ONLY", "STARTS_WITH", "ENDS_WITH" or "NONE") and the literal.
+// regex_program::get_literal_fast_path() is missing on 26.02, which has neither
+// it nor cudf::strings::literal_fast_path (26.10 has both), so the member is detected, not a
+// version, and the enumerators are named through the returned type, which a
+// release without the member never instantiates. nullopt where it is missing.
+template <class Program>
+inline std::optional<std::pair<std::string, std::string>> regex_literal_fast_path(Program const& prog) {
+  if constexpr (requires { prog.get_literal_fast_path(); }) {
+    auto [kind, literal] = prog.get_literal_fast_path();
+    using Kind = decltype(kind);
+    std::string name = "NONE";
+    if (kind == Kind::LITERAL_ONLY) name = "LITERAL_ONLY";
+    else if (kind == Kind::STARTS_WITH) name = "STARTS_WITH";
+    else if (kind == Kind::ENDS_WITH) name = "ENDS_WITH";
+    return std::make_pair(std::move(name), std::move(literal));
+  } else {
+    return std::nullopt;
+  }
+}
 
 // The raw CUDA stream behind what cudf::get_default_stream() returns:
 // rmm::cuda_stream_view on 26.02 (`value()`), cuda::stream_ref on 26.10 (`get()`).
