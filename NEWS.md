@@ -1,5 +1,10 @@
 # cuplyr (development version)
 
+* `mutate()` and `transmute()` on a `tbl_gpu` that fall back to the CPU, and
+  `add_tally()` whose `wt` calls `min()` or `max()`, no longer hang when called
+  in a magrittr `%>%` pipe, inside another verb's argument or through
+  `rlang::eval_tidy()` (#375).
+
 * `check_deps(verbose = TRUE)` prints under each check the environment variables
   it read (`CUDA_HOME`, `CUDF_HOME`, `CONDA_PREFIX`, `CUPLYR_BINDING`, or "not
   set"), the files and directories it tested in order and whether each exists,
@@ -36,6 +41,14 @@
   `when_all()`, now stay on the GPU too instead of falling back to the CPU. An
   empty argument that dplyr rejects (`case_when(x > 1 ~ 2, , x < 2 ~ 3)`)
   gives dplyr's error instead of an internal one (#372).
+
+* `cuplyr_install(source = TRUE)` builds against RAPIDS 26.02, the documented
+  minimum, again: the C++ binding no longer calls a libcudf function that 26.02
+  lacks (the test hook `gpu_regex_fast_path()` answers `NA` for the kind and the
+  literal there). The pre-merge gate now compiles the sources against 26.02
+  beside the deprecation check (`tools/check-deprecations --env rapids2602
+  --compile-only`), so a later break of the minimum release fails before a
+  merge (#373).
 
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the

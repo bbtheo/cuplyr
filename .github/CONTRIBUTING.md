@@ -128,11 +128,12 @@ issue before you start so two people don't do the same work (see
 
 Most tests need a CUDA GPU, and GitHub's free runners have none. A
 maintainer runs the gate on a workstation GPU instead, against your branch
-merged into the current default branch. All four parts must pass:
+merged into the current default branch. All five parts must pass:
 
 | Part | What it checks | Run it yourself |
 |---|---|---|
 | Deprecations | The C++ compiles with deprecated declarations as errors (no GPU needed) | `tools/check-deprecations` |
+| RAPIDS 26.02 build | The C++ compiles against the minimum supported release, in the `rapids2602` environment (no GPU needed; it runs at the same time as the deprecation check, and only a compile error fails) | `tools/check-deprecations --env rapids2602 --compile-only` |
 | Test suite | Every testthat file, no failures or errors, and no test that passed on the default branch now skipped or gone (a per-test record of the suite). It runs in parallel shards (see below) | `pixi run test` |
 | Performance | No benchmark is more than 1.5x slower than the recorded baseline, and every benchmark in the baseline ran (a skipped one fails) | `pixi run perf` |
 | dplyr conformance | dplyr's own test suite, run against GPU tables. A test that passes today must still pass | `pixi run conformance` |
@@ -307,7 +308,25 @@ rapids2602 ...` wins over a `.cuplyr-env` that pins another series.
 The tools rebuild the C++ when the active RAPIDS changes (they record what
 `inst/binding/src/` was built against in `inst/binding/src/.cuplyr-build-env`), so you can switch back and
 forth in one checkout. The release check runs the dplyr conformance suite on
-26.02 as well as 26.10; see the release checklist.
+26.02 as well as 26.10; see the release checklist. The pre-merge gate compiles
+the sources against 26.02 beside the 26.10 deprecation check, so a change that
+only builds on 26.10 fails it:
+
+```bash
+tools/check-deprecations --env rapids2602 --compile-only
+```
+
+It prints `build: PASS (...)` or `build: FAIL (...)` with the compiler errors
+(`error:` and `fatal error:` lines, which the gate also posts).
+`--env` activates that environment even from inside another one. If the
+environment is not installed (no `.pixi/envs/rapids2602` next to the main
+`pixi.toml`) it fails and says so, before it compiles anything; it installs
+nothing: run `pixi install -e rapids2602` in the main checkout first. An environment that is installed but out of date with `pixi.lock` is
+updated by pixi when it is activated, as for the default environment, so the
+first run after a lock change can download packages. `--compile-only` leaves out `-Werror=deprecated-declarations`: a
+declaration deprecated on 26.02 is either deprecated or gone on 26.10 (the 26.10
+check catches it), or its replacement exists only on 26.10 and
+`cuplyr_compat.hpp` calls it on 26.02 on purpose.
 
 The test commands load the package from the source tree with
 `pkgload::load_all()`, so you don't need to install it. They also take a file
@@ -370,7 +389,8 @@ Three things to know about what it reports:
   than the active environment's (a valid `CUDF_HOME` takes precedence over
   `CONDA_PREFIX`).
 
-The pre-merge gate runs it first. `tools/check` compiles nothing (the tarball has
+The pre-merge gate runs it first, together with the 26.02 compile (`--env
+rapids2602 --compile-only`, above). `tools/check` compiles nothing (the tarball has
 no `src/`), so it has no such switch.
 
 ## Code guidelines

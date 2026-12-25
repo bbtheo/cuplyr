@@ -184,6 +184,36 @@ s315_gate_stub <- c(
   'exit "$(cat "$fix/gate.rc" 2>/dev/null || echo 0)"'
 )
 
+# #373: tools/check-deprecations in the sandbox. Every call's arguments go to
+# <fix>/checks.log. A call with --compile-only is the minimum-RAPIDS build
+# (mode "build"), any other the deprecation check (mode "deprecations"); each
+# prints <fix>/<mode>-check.out and exits with <fix>/<mode>-check.rc when
+# present, a PASS line and 0 otherwise. With <fix>/overlap-check present, each
+# mode marks its start and waits (up to 10 s, with the real sleep) for the
+# other's, then writes "saw" or "alone" to <fix>/overlap-<mode>: run one after
+# the other, the first one finds itself alone.
+s315_check_stub <- c(
+  "#!/usr/bin/env bash",
+  "# sandbox stub of tools/check-deprecations: the fixture's verdict per mode",
+  'fix="$S315_FIX"',
+  'echo "$*" >> "$fix/checks.log"',
+  'mode=deprecations',
+  'for a in "$@"; do if [[ "$a" == --compile-only ]]; then mode=build; fi; done',
+  'if [[ -f "$fix/overlap-check" ]]; then',
+  '  other=build; if [[ $mode == build ]]; then other=deprecations; fi',
+  '  touch "$fix/started-$mode"; seen=alone',
+  '  for i in $(seq 1 100); do',
+  '    if [[ -f "$fix/started-$other" ]]; then seen=saw; break; fi',
+  '    command -p sleep 0.1',
+  '  done',
+  '  echo "$seen" > "$fix/overlap-$mode"',
+  'fi',
+  'if [[ -f "$fix/$mode-check.out" ]]; then cat "$fix/$mode-check.out"',
+  'elif [[ $mode == build ]]; then echo "build: PASS (fixture)"',
+  'else echo "deprecations: PASS (fixture)"; fi',
+  'exit "$(cat "$fix/$mode-check.rc" 2>/dev/null || echo 0)"'
+)
+
 s315_suite_rows <- data.frame(
   file = c("test-a.R", "test-a.R", "test-b.R", "test-a.R@sorted0"),
   test = c("a1", "a2", "b1", "a1"),
@@ -241,8 +271,7 @@ s315_sandbox <- function(gate = c("stub", "real"), frame = parent.frame()) {
   ok <- file.copy(tools_src, file.path(main, "tools"), copy.mode = TRUE)
   stopifnot(all(ok))
   s315_exec(file.path(main, "tools", "gpu-run"), s315_gpu_run_stub)
-  s315_exec(file.path(main, "tools", "check-deprecations"),
-            c("#!/usr/bin/env bash", 'echo "deprecations: PASS (fixture)"'))
+  s315_exec(file.path(main, "tools", "check-deprecations"), s315_check_stub)
   s315_exec(file.path(main, "tools", "perf-ratchet"),
             c("#!/usr/bin/env bash", 'echo "perf-ratchet $*" >> "$S315_FIX/ratchet.log"'))
   if (gate == "stub") s315_exec(file.path(main, "tools", "merge-gate"), s315_gate_stub)
@@ -756,4 +785,76 @@ test_that("#315 gate: the gate never writes the suite record or the perf baselin
   expect_identical(r$status, 0L, info = s315_sinfo(r))
   expect_identical(readLines(s315_record(sb)), rec)
   expect_identical(readLines(b), perf)
+})
+
+# =============================================================================
+# tools/merge-gate: the minimum-RAPIDS build (#373)
+# =============================================================================
+
+test_that("#373 gate: the gate compiles against RAPIDS 26.02 beside the deprecation check, at the same time", {
+  s315_skip()
+  sb <- s315_gate_sandbox()
+  file.create(file.path(sb$fix, "overlap-check"))
+  r <- s315_gate(sb)
+  expect_identical(r$status, 0L, info = s315_sinfo(r))
+  expect_true("deprecations: PASS (fixture)" %in% r$summary, info = s315_sinfo(r))
+  expect_true("build: PASS (fixture)" %in% r$summary, info = s315_sinfo(r))
+  calls <- readLines(file.path(sb$fix, "checks.log"))
+  expect_length(calls, 2L)
+  min_call <- grep("--compile-only", calls, fixed = TRUE, value = TRUE)
+  expect_length(min_call, 1L)
+  expect_match(min_call, "--env rapids2602", fixed = TRUE)
+  # the deprecation check itself is unchanged: no arguments, the active (26.10) environment
+  expect_true("" %in% calls, info = paste(calls, collapse = "\n"))
+  for (mode in c("deprecations", "build")) {
+    f <- file.path(sb$fix, paste0("overlap-", mode))
+    expect_true(file.exists(f), label = paste(mode, "check ran"))
+    if (file.exists(f)) {
+      expect_identical(readLines(f), "saw", label = paste("the", mode, "check overlapped the other"))
+    }
+  }
+})
+
+test_that("#373 gate: a failed 26.02 build fails the gate with its own line and its errors", {
+  s315_skip()
+  sb <- s315_gate_sandbox()
+  err <- paste0("ops_expr.cpp:146:34: error: 'struct cudf::strings::regex_program' has no member ",
+                "named 'get_literal_fast_path'")
+  writeLines(c("g++ ... -c ops_expr.cpp -o ops_expr.o", err,
+               "build: FAIL (the build failed; libcudf 26.02.1, pixi environment rapids2602)"),
+             file.path(sb$fix, "build-check.out"))
+  writeLines("2", file.path(sb$fix, "build-check.rc"))
+  r <- s315_gate(sb)
+  expect_false(r$status == 0L, info = s315_sinfo(r))
+  expect_true("build: FAIL (the build failed; libcudf 26.02.1, pixi environment rapids2602)" %in% r$summary,
+              info = s315_sinfo(r))
+  expect_true(err %in% r$summary, info = s315_sinfo(r))
+  expect_false(any(grepl("-c ops_expr.cpp", r$summary, fixed = TRUE)), info = s315_sinfo(r))
+  # the rest of the gate still ran and reported
+  expect_true("deprecations: PASS (fixture)" %in% r$summary, info = s315_sinfo(r))
+  expect_true("suite: PASS" %in% r$summary, info = s315_sinfo(r))
+})
+
+test_that("#373 gate: a missing rapids2602 environment fails the gate and says so", {
+  s315_skip()
+  sb <- s315_gate_sandbox()
+  line <- "build: FAIL (pixi environment rapids2602 is not installed at /nowhere/.pixi/envs/rapids2602)"
+  writeLines(line, file.path(sb$fix, "build-check.out"))
+  writeLines("1", file.path(sb$fix, "build-check.rc"))
+  r <- s315_gate(sb)
+  expect_false(r$status == 0L, info = s315_sinfo(r))
+  expect_true(line %in% r$summary, info = s315_sinfo(r))
+})
+
+test_that("#373 gate: a 26.02 build without a verdict fails the gate, whatever its exit status", {
+  s315_skip()
+  for (rc in c("0", "1")) {
+    sb <- s315_gate_sandbox()
+    writeLines("make: something happened", file.path(sb$fix, "build-check.out"))
+    writeLines(rc, file.path(sb$fix, "build-check.rc"))
+    r <- s315_gate(sb)
+    expect_false(r$status == 0L, info = paste("rc", rc, s315_sinfo(r)))
+    expect_true(any(startsWith(r$summary, "build: FAIL")), info = paste("rc", rc, s315_sinfo(r)))
+    expect_false(any(startsWith(r$summary, "build: PASS")), info = paste("rc", rc, s315_sinfo(r)))
+  }
 })
