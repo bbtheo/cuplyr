@@ -1,29 +1,26 @@
-# F58: OOM safety net.
-#
-# Contract (scratchpad/parity/features/F58.md, Design):
-# - `wrap_gpu_call()` (every eager GPU entry point goes through it) retries an
-#   out-of-memory failure exactly once, after one `gc()` + `gpu_gc()`. A second
-#   OOM raises `cuplyr_error_gpu_oom`, whose message says a retry after garbage
-#   collection was attempted and keeps the original error text.
-# - It never retries anything else, never loops (a nested wrap that already
-#   gave up passes its `cuplyr_error_gpu_oom` through untouched), and a warning
-#   the failed attempt signalled is not signalled a second time by the retry.
-# - Test hook: `gpu_oom_inject(n)` makes the next `n` RMM device allocations
-#   throw `rmm::out_of_memory` (`n = 0` disarms); `gpu_oom_inject_remaining()`
-#   is how many armed failures have not fired yet. One failed attempt consumes
-#   one armed failure, so after `gpu_oom_inject(3)` a call that retries exactly
-#   once and then gives up leaves 1.
+# F58: the OOM safety net.
+# - wrap_gpu_call(), which every eager GPU entry point goes through, retries an
+#   out-of-memory failure exactly once, after one gc() + gpu_gc(). A second OOM
+#   raises `cuplyr_error_gpu_oom`, which says so and keeps the original text.
+# - It retries nothing else and never loops: a nested wrap that already gave up
+#   passes its error through, and a warning of the failed attempt is signalled once.
+# - gpu_oom_inject(n) makes the next `n` RMM device allocations throw
+#   rmm::out_of_memory (0 disarms). One failed attempt consumes one, so after
+#   gpu_oom_inject(3) a call that retries once and gives up leaves 1.
 
-f58_oom_condition <- function(msg = "std::bad_alloc: out_of_memory: RMM failure at: arena.hpp:42: Maximum pool size exceeded") {
+use_dplyr("filter", "mutate", "summarise", "group_by", "arrange", "desc", "left_join", "distinct",
+          "slice", "slice_sample", "union", "compute", "row_number", "n")
+
+f58_oom_condition <- function() {
   structure(
     class = c("rmm::out_of_memory", "C++Error", "error", "condition"),
-    list(message = msg, call = NULL)
+    list(message = paste("std::bad_alloc: out_of_memory: RMM failure at: arena.hpp:42:",
+                         "Maximum pool size exceeded"),
+         call = NULL)
   )
 }
 
-# -----------------------------------------------------------------------------
-# wrap_gpu_call(): retry policy (no GPU needed)
-# -----------------------------------------------------------------------------
+# --- wrap_gpu_call(): retry policy (no GPU needed) ---
 
 test_that("a non-OOM error is not retried and keeps its message", {
   skip_if_no_binding()
@@ -149,9 +146,7 @@ test_that("passthrough classes are still not reworded or retried", {
   expect_identical(k, 1L)
 })
 
-# -----------------------------------------------------------------------------
-# End to end, with OOMs injected at the RMM allocator
-# -----------------------------------------------------------------------------
+# --- End to end, with OOMs injected at the RMM allocator ---
 
 f58_df <- function(n = 2000L) {
   set.seed(58)
@@ -175,104 +170,55 @@ f58_disarm <- function(env = parent.frame()) {
   withr::defer(gpu_oom_inject(0L), envir = env)
 }
 
-f58_same <- function(gpu, expected) {
-  expect_equal(tibble::as_tibble(collect(gpu)), tibble::as_tibble(expected))
+# `call()` absorbs one injected OOM, and raises cuplyr_error_gpu_oom on a
+# persistent one after exactly one retry. Returns the first call's value.
+f58_expect_retry <- function(call, label) {
+  gpu_oom_inject(1L)
+  res <- call()
+  expect_identical(gpu_oom_inject_remaining(), 0L, label = paste(label, "remaining"))
+  gpu_oom_inject(3L)
+  expect_error(call(), class = "cuplyr_error_gpu_oom", label = label)
+  expect_identical(gpu_oom_inject_remaining(), 1L, label = paste(label, "remaining"))
+  gpu_oom_inject(0L)
+  res
 }
 
-# Each case: the GPU call on prebuilt inputs, and the dplyr result to match.
-f58_cases <- function() {
+f58_cases <- list(
+  filter = function(a, b) filter(a, x > 0.5, g != 3L),
+  mutate = function(a, b) mutate(a, y = x * 2 + k),
+  mutate_window = function(a, b) {
+    mutate(group_by(a, g), r = row_number(), m = x - mean(x, na.rm = TRUE))
+  },
+  summarise = function(a, b) summarise(group_by(a, g), m = mean(x, na.rm = TRUE), n = n()),
+  arrange = function(a, b) arrange(a, g, desc(x)),
+  left_join = function(a, b) left_join(a, b, by = "k"),
+  distinct = function(a, b) distinct(a, g, k),
+  slice = function(a, b) slice(a, c(10:20, 400L)),
+  bind_rows = function(a, b) dplyr::bind_rows(a, a)
+)
+
+test_that("every eager verb retries an injected OOM once, then raises cuplyr_error_gpu_oom", {
+  skip_if_no_gpu()
+  f58_disarm()
   df <- f58_df()
   dfy <- f58_dfy()
-  list(
-    filter = list(
-      gpu = function(a, b) dplyr::filter(a, x > 0.5, g != 3L),
-      cpu = function() dplyr::filter(df, x > 0.5, g != 3L)
-    ),
-    mutate = list(
-      gpu = function(a, b) dplyr::mutate(a, y = x * 2 + k),
-      cpu = function() dplyr::mutate(df, y = x * 2 + k)
-    ),
-    mutate_window = list(
-      gpu = function(a, b) dplyr::mutate(dplyr::group_by(a, g), r = dplyr::row_number(), m = x - mean(x, na.rm = TRUE)),
-      cpu = function() dplyr::mutate(dplyr::group_by(df, g), r = dplyr::row_number(), m = x - mean(x, na.rm = TRUE))
-    ),
-    summarise = list(
-      gpu = function(a, b) dplyr::summarise(dplyr::group_by(a, g), m = mean(x, na.rm = TRUE), n = dplyr::n()),
-      cpu = function() dplyr::summarise(dplyr::group_by(df, g), m = mean(x, na.rm = TRUE), n = dplyr::n())
-    ),
-    arrange = list(
-      gpu = function(a, b) dplyr::arrange(a, g, dplyr::desc(x)),
-      cpu = function() dplyr::arrange(df, g, dplyr::desc(x))
-    ),
-    left_join = list(
-      gpu = function(a, b) dplyr::left_join(a, b, by = "k"),
-      cpu = function() dplyr::left_join(df, dfy, by = "k")
-    ),
-    distinct = list(
-      gpu = function(a, b) dplyr::distinct(a, g, k),
-      cpu = function() dplyr::distinct(df, g, k)
-    ),
-    slice = list(
-      gpu = function(a, b) dplyr::slice(a, c(10:20, 400L)),
-      cpu = function() dplyr::slice(df, c(10:20, 400L))
-    ),
-    bind_rows = list(
-      gpu = function(a, b) dplyr::bind_rows(a, a),
-      cpu = function() dplyr::bind_rows(df, df)
-    )
-  )
-}
-
-test_that("one injected OOM is absorbed by the retry, for every eager verb", {
-  skip_if_no_gpu()
-  f58_disarm()
-  df <- f58_df()
-  cases <- f58_cases()
   a <- tbl_gpu(df, lazy = FALSE)
-  b <- tbl_gpu(f58_dfy(), lazy = FALSE)
-  for (nm in names(cases)) {
-    gpu_oom_inject(1L)
-    res <- cases[[nm]]$gpu(a, b)
-    expect_identical(gpu_oom_inject_remaining(), 0L, label = paste(nm, "remaining"))
-    gpu_oom_inject(0L)
-    f58_same(res, cases[[nm]]$cpu())
+  b <- tbl_gpu(dfy, lazy = FALSE)
+  for (name in names(f58_cases)) {
+    verb <- f58_cases[[name]]
+    expect_collects(f58_expect_retry(function() verb(a, b), name), verb(df, dfy), info = name)
   }
-  # The inputs are untouched by the failed attempts.
-  f58_same(a, df)
-})
-
-test_that("a persistent OOM raises cuplyr_error_gpu_oom after one retry, for every eager verb", {
-  skip_if_no_gpu()
-  f58_disarm()
-  df <- f58_df()
-  cases <- f58_cases()
-  a <- tbl_gpu(df, lazy = FALSE)
-  b <- tbl_gpu(f58_dfy(), lazy = FALSE)
-  for (nm in names(cases)) {
-    gpu_oom_inject(3L)
-    expect_error(cases[[nm]]$gpu(a, b), class = "cuplyr_error_gpu_oom", label = nm)
-    expect_identical(gpu_oom_inject_remaining(), 1L, label = paste(nm, "remaining"))
-    gpu_oom_inject(0L)
-  }
-  # Nothing the user holds was freed or changed.
-  f58_same(a, df)
-  f58_same(b, f58_dfy())
-  f58_same(dplyr::filter(a, x > 0.5), dplyr::filter(df, x > 0.5))
+  # Nothing the user holds was freed or changed by the failed attempts.
+  expect_collects(a, df)
+  expect_collects(b, dfy)
+  expect_collects(filter(a, x > 0.5), filter(df, x > 0.5))
 })
 
 test_that("the upload in tbl_gpu() is covered", {
   skip_if_no_gpu()
   f58_disarm()
   df <- f58_df()
-  gpu_oom_inject(1L)
-  a <- tbl_gpu(df, lazy = FALSE)
-  expect_identical(gpu_oom_inject_remaining(), 0L)
-  gpu_oom_inject(0L)
-  f58_same(a, df)
-
-  gpu_oom_inject(3L)
-  expect_error(tbl_gpu(df, lazy = FALSE), class = "cuplyr_error_gpu_oom")
-  expect_identical(gpu_oom_inject_remaining(), 1L)
+  expect_collects(f58_expect_retry(function() tbl_gpu(df, lazy = FALSE), "tbl_gpu()"), df)
 })
 
 test_that("compute() of a lazy pipeline is covered, and the lazy input survives", {
@@ -283,33 +229,19 @@ test_that("compute() of a lazy pipeline is covered, and the lazy input survives"
   la <- tbl_gpu(df, lazy = TRUE)
   lb <- tbl_gpu(dfy, lazy = TRUE)
   pipe <- function(x, y) {
-    x |>
-      dplyr::filter(x > 0.2) |>
-      dplyr::mutate(z = x + k) |>
-      dplyr::left_join(y, by = "k") |>
-      dplyr::arrange(z)
+    x |> filter(x > 0.2) |> mutate(z = x + k) |> left_join(y, by = "k") |> arrange(z)
   }
-  expected <- pipe(df, dfy)
-
-  gpu_oom_inject(1L)
-  res <- dplyr::compute(pipe(la, lb))
-  expect_identical(gpu_oom_inject_remaining(), 0L)
-  gpu_oom_inject(0L)
-  f58_same(res, expected)
-
-  gpu_oom_inject(3L)
-  expect_error(dplyr::compute(pipe(la, lb)), class = "cuplyr_error_gpu_oom")
-  expect_identical(gpu_oom_inject_remaining(), 1L)
-  gpu_oom_inject(0L)
+  res <- f58_expect_retry(function() compute(pipe(la, lb)), "compute()")
+  expect_collects(res, pipe(df, dfy))
 
   # collect() of the lazy plan runs it too.
   gpu_oom_inject(1L)
-  out <- dplyr::collect(pipe(la, lb))
+  out <- collect(pipe(la, lb))
   gpu_oom_inject(0L)
-  expect_equal(tibble::as_tibble(out), tibble::as_tibble(expected))
+  expect_equal(tibble::as_tibble(out), tibble::as_tibble(pipe(df, dfy)))
 
-  f58_same(la, df)
-  f58_same(pipe(la, lb), expected)
+  expect_collects(la, df)
+  expect_collects(pipe(la, lb), pipe(df, dfy))
 })
 
 test_that("no OOM: injection disarmed means nothing is consumed or retried", {
@@ -318,7 +250,7 @@ test_that("no OOM: injection disarmed means nothing is consumed or retried", {
   a <- tbl_gpu(df, lazy = FALSE)
   gpu_oom_inject(0L)
   expect_identical(gpu_oom_inject_remaining(), 0L)
-  f58_same(dplyr::arrange(a, x), dplyr::arrange(df, x))
+  expect_collects(arrange(a, x), arrange(df, x))
 })
 
 test_that("GPU work outside the node pipeline is covered too", {
@@ -329,52 +261,27 @@ test_that("GPU work outside the node pipeline is covered too", {
 
   # slice_sample(): the rows are drawn once, so a retried call returns what the
   # seed gives without an OOM and leaves the RNG where it would have.
-  set.seed(7)
-  ref <- tibble::as_tibble(collect(dplyr::slice_sample(a, n = 5)))
-  ref_next <- runif(1)
-  set.seed(7)
-  gpu_oom_inject(1L)
-  res <- dplyr::slice_sample(a, n = 5)
-  expect_identical(gpu_oom_inject_remaining(), 0L)
-  gpu_oom_inject(0L)
-  expect_identical(runif(1), ref_next)
-  expect_equal(tibble::as_tibble(collect(res)), ref)
-
-  gpu_oom_inject(3L)
-  expect_error(dplyr::slice_sample(a, n = 5), class = "cuplyr_error_gpu_oom")
-  expect_identical(gpu_oom_inject_remaining(), 1L)
-  gpu_oom_inject(0L)
+  draw <- function() {
+    set.seed(7)
+    list(rows = slice_sample(a, n = 5), next_draw = runif(1))
+  }
+  want <- draw()
+  got <- f58_expect_retry(draw, "slice_sample()")
+  expect_identical(got$next_draw, want$next_draw)
+  expect_collects(got$rows, collect(want$rows))
 
   # A set operation that aligns column types (INT32 with FLOAT64).
   di <- data.frame(x = c(1L, 2L, 700L))
   dd <- data.frame(x = c(2, 3.5))
   bi <- tbl_gpu(di, lazy = FALSE)
   bd <- tbl_gpu(dd, lazy = FALSE)
-  gpu_oom_inject(1L)
-  res <- dplyr::union(bi, bd)
-  expect_identical(gpu_oom_inject_remaining(), 0L)
-  gpu_oom_inject(0L)
-  f58_same(res, dplyr::union(di, dd))
-
-  gpu_oom_inject(3L)
-  expect_error(dplyr::union(bi, bd), class = "cuplyr_error_gpu_oom")
-  expect_identical(gpu_oom_inject_remaining(), 1L)
-  gpu_oom_inject(0L)
+  expect_collects(f58_expect_retry(function() union(bi, bd), "union()"), union(di, dd))
 
   # summarise() of a `.drop = FALSE` grouping with an empty group.
   df2 <- data.frame(f = factor(c("a", "a", "c"), levels = c("a", "b", "c")), x = c(1, 2, 5))
   t2 <- tbl_gpu(df2, lazy = FALSE)
-  gpu_oom_inject(1L)
-  res <- dplyr::summarise(dplyr::group_by(t2, f, .drop = FALSE), n = dplyr::n(), s = sum(x))
-  expect_identical(gpu_oom_inject_remaining(), 0L)
-  gpu_oom_inject(0L)
-  f58_same(res, dplyr::summarise(dplyr::group_by(df2, f, .drop = FALSE), n = dplyr::n(), s = sum(x)))
+  empty_group <- function(d) summarise(group_by(d, f, .drop = FALSE), n = n(), s = sum(x))
+  expect_collects(f58_expect_retry(function() empty_group(t2), "summarise()"), empty_group(df2))
 
-  gpu_oom_inject(3L)
-  expect_error(dplyr::summarise(dplyr::group_by(t2, f, .drop = FALSE), n = dplyr::n(), s = sum(x)),
-               class = "cuplyr_error_gpu_oom")
-  expect_identical(gpu_oom_inject_remaining(), 1L)
-  gpu_oom_inject(0L)
-
-  f58_same(a, df)
+  expect_collects(a, df)
 })

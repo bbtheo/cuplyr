@@ -1,4 +1,4 @@
-# #126: summarise_simple_plan() takes a bare `n()` dot next to the `fn(<column>)`
+# summarise_simple_plan() takes a bare `n()` dot next to the `fn(<column>)`
 # dots, so `summarise(m = mean(x), n = n())` skips the general steps. It must
 # build what those steps build, and fall to them for any other `n` call.
 
@@ -53,16 +53,13 @@ test_that("summarise() with n() matches dplyr, eager and lazy", {
       summarise(m = mean(z), n = n()) |> arrange(desc(m)),
     function(d) d |> group_by(h) |> summarise(n = dplyr::n(), m = mean(x))
   )
-  for (i in seq_along(pipelines)) {
-    expect_same_as_dplyr(df, pipelines[[i]], arrange_by = NULL)
-    expect_same_as_dplyr_lazy(df, pipelines[[i]])
-  }
+  for (pipeline in pipelines) expect_dplyr_both(df, pipeline)
 })
 
-# ---- fn(<column>) dots: the shortcuts of #126 ---------------------------------
+# ---- fn(<column>) dots -------------------------------------------------------
 
-test_that("summarise_simple_cpu() answers a double column without the gate, and as before otherwise", {
-  # the function as it was before the FLOAT64 shortcut
+test_that("summarise_simple_cpu() answers what the type gate does, a double column included", {
+  # the rule without the FLOAT64 shortcut
   ref_cpu <- function(simple, schema) {
     type <- .subset2(schema, "types")[.subset2(simple, "idx")]
     fn <- .subset2(simple, "fn")
@@ -119,14 +116,10 @@ test_that("summarise() of fn(<column>) dots matches dplyr, and its errors are dp
     function(d) d |> summarise(m = mean(y), v = var(y), s = sd(y)),
     function(d) d |> summarise(mean(y), sum(k))
   )
-  for (i in seq_along(pipelines)) {
-    expect_same_as_dplyr(df, pipelines[[i]])
-    expect_same_as_dplyr_lazy(df, pipelines[[i]])
-  }
-  # a dot that reads a column the table lacks is dplyr's error, as before
-  gpu <- tbl_gpu(df, lazy = FALSE)
-  cpu_err <- tryCatch(dplyr::summarise(df, m = mean(nope)), error = function(e) e)
-  gpu_err <- tryCatch(dplyr::summarise(gpu, m = mean(nope)), error = function(e) e)
-  expect_identical(class(gpu_err), class(cpu_err))
-  expect_identical(conditionMessage(gpu_err), conditionMessage(cpu_err))
+  for (pipeline in pipelines) expect_dplyr_both(df, pipeline)
+  # a dot that reads a column the table lacks
+  pipeline <- function(d) dplyr::summarise(d, m = mean(nope))
+  oracle_same_error(df, pipeline)
+  error_class <- function(d) class(rlang::catch_cnd(pipeline(d), "error"))
+  expect_identical(error_class(tbl_gpu(df, lazy = FALSE)), error_class(df))
 })

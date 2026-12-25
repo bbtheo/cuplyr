@@ -1,22 +1,7 @@
-test_that("verify_installation() returns expected structure", {
+test_that("verify_installation() reports a working installation", {
   skip_if_no_gpu()
-
   result <- verify_installation()
-
   expect_type(result, "list")
-  expect_true("ok" %in% names(result))
-  expect_true("package_loaded" %in% names(result))
-  expect_true("gpu_available" %in% names(result))
-  expect_true("gpu_name" %in% names(result))
-  expect_true("roundtrip_ok" %in% names(result))
-  expect_true("time_seconds" %in% names(result))
-})
-
-test_that("verify_installation() passes on working system", {
-  skip_if_no_gpu()
-
-  result <- verify_installation()
-
   expect_true(result$ok)
   expect_true(result$package_loaded)
   expect_true(result$gpu_available)

@@ -1,4 +1,4 @@
-# #126: ir_parse_quo() answers a plain arithmetic/comparison dot through
+# ir_parse_quo() answers a plain arithmetic/comparison dot through
 # ir_parse_simple() (R/ir.R). It must give the IR, the type and the fallback
 # state the general parse (ir_parse_expr() + ir_infer_type() + the checks) gives,
 # and only answer what it can prove that for.
@@ -159,8 +159,7 @@ expect_plain_path_pipeline <- function(df, plain) {
       expect_identical(fast$hits, 0L, info = shown)
     }
   }
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
+  expect_dplyr_both(df, pipeline)
 }
 
 test_that("a POSIXct column turns the plain path off, a factor column doesn't; results match dplyr", {

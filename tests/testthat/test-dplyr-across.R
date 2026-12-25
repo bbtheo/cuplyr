@@ -1,524 +1,192 @@
-# Oracle parity tests for Phase 10: across()/if_any()/if_all() and the
-# tidy-eval context functions (cur_column()/cur_group_id()/cur_group()/
-# cur_group_rows()), plus fallback pins for the deliberately-deferred
-# shapes (pick()-as-data-frame, cur_group()/cur_group_rows()/cur_data()/
-# cur_data_all()/c_across(), nested across()/if_any()/if_all(),
-# `across(.unpack = TRUE)`).
-#
-# Mirrors the core semantics of dplyr's own installed test-across.R/
-# test-context.R (~/R/*/dplyr/tests/testthat/, read directly) adapted to
-# this package's tbl_gpu/oracle conventions -- see R/across.R for the
-# implementation notes and scratchpad/workflow_state.md's Phase 10 entry
-# for the full empirical-verification ledger this file's expectations are
-# drawn from.
+# across()/if_any()/if_all() and the context functions (cur_column(),
+# cur_group_id(), cur_group(), cur_group_rows(), n()) against dplyr, including the
+# shapes that run on the CPU (pick() as a data frame, cur_group(),
+# cur_group_rows(), across() nested in another call, `.unpack = TRUE`).
+# test-parity-F08-across.R covers named across() dots, empty and missing `.cols`
+# and renames inside `.cols`.
+
+across_xy <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
+across_gxy <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), y = c(10, 20, 30))
+across_gx <- tibble::tibble(g = c(1, 1, 2), x = 1:3)
 
 # =============================================================================
-# across(): single fn (bare / formula / lambda), named/unnamed list,
-# .names glue, everything()-excludes-groups, zero-match no-op
+# across()
 # =============================================================================
 
-test_that("across() with a single bare function overwrites in place ({.col} default)", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(c(x, y), mean))
-
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
-})
-
-test_that("across() with a formula (~ .x)", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(c(x, y), ~ .x * 2))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() with a `\\(x)` lambda", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(c(x, y), \(v) v + 1))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() with a `function(x)` lambda", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(c(x, y), function(v) v * 10))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() with a named list of functions: {.col}_{.name}", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) {
+across_mutate_cases <- list(
+  "a formula (~ .x)" = function(d) dplyr::mutate(d, dplyr::across(c(x, y), ~ .x * 2)),
+  "a `\\(x)` lambda" = function(d) dplyr::mutate(d, dplyr::across(c(x, y), \(v) v + 1)),
+  "a `function(x)` lambda" = function(d) dplyr::mutate(d, dplyr::across(c(x, y), function(v) v * 10)),
+  "a named list of functions: {.col}_{.name}" = function(d) {
     dplyr::mutate(d, dplyr::across(c(x, y), list(avg = mean, sdv = sd)))
-  }
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() with an unnamed list of functions: {.col}_{position}", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(c(x, y), list(mean, sd)))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() `.names=` glue template", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) {
+  },
+  "an unnamed list of functions: {.col}_{position}" = function(d) {
+    dplyr::mutate(d, dplyr::across(c(x, y), list(mean, sd)))
+  },
+  "a `.names=` glue template" = function(d) {
     dplyr::mutate(d, dplyr::across(c(x, y), mean, .names = "mean_{.col}"))
-  }
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() `.names=` with both {.col} and {.fn}", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) {
+  },
+  "`.names=` with both {.col} and {.fn}" = function(d) {
     dplyr::mutate(d, dplyr::across(c(x, y), list(avg = mean), .names = "{.fn}_{.col}"))
-  }
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() with `.fns` omitted entirely is identity", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(c(x, y)))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() with the deprecated `...`-extra-args-to-a-bare-fn form", {
-  skip_if_no_gpu()
-
-  # `round(x, digits)` is a GPU-native two-arg mutate() shape (unlike
-  # `mean(x, na.rm=)`, which mutate()'s IR doesn't accept at all -- that's
-  # an existing IR limitation unrelated to across() itself, see
-  # R/mutate.R's own "Supported expressions" docs), so this exercises the
-  # deprecated `...`-forwarding mechanism without tripping over it.
-  df <- tibble::tibble(x = c(1.23, 4.56, 7.89))
-  pipeline <- function(d) suppressWarnings(dplyr::mutate(d, dplyr::across(x, round, 1)))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across(everything()) excludes grouping columns (grouped mutate)", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) {
-    dplyr::group_by(d, g) |> dplyr::mutate(dplyr::across(dplyr::everything(), mean))
-  }
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across(everything()) excludes grouping columns (grouped summarise)", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) {
-    dplyr::group_by(d, g) |> dplyr::summarise(dplyr::across(dplyr::everything(), mean))
-  }
-
-  expect_same_as_dplyr(df, pipeline, arrange_by = "g")
-})
-
-test_that("across(everything()) includes every column when ungrouped", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(dplyr::everything(), ~ .x + 100))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() explicitly referencing a group column is a real tidyselect error", {
-  skip_if_no_gpu()
-
-  gt <- tbl_gpu(tibble::tibble(g = 1, x = 2)) |> dplyr::group_by(g)
-  expect_error(dplyr::mutate(gt, dplyr::across(c(g, x), mean)))
-})
-
-test_that("across() with `where(is.numeric)`", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30), s = c("a", "b", "c"))
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(dplyr::where(is.numeric), ~ .x + 1))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() matching zero columns is a silent no-op", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = 1:3)
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(dplyr::starts_with("zzz"), mean))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() with cur_column() inside its function", {
-  skip_if_no_gpu()
-
-  # `paste()` isn't a mutate()-IR-supported shape at all (string
-  # concatenation is out of scope, see R/mutate.R's own docs) -- this
-  # exercises cur_column()'s own textual substitution (a whole-body
-  # literal-string replacement) with a shape the IR DOES support (a plain
-  # string-literal column), rather than conflating an IR limitation with
-  # an across()/cur_column() one.
-  df <- tibble::tibble(x = c(1, 2), y = c(10, 20))
-  pipeline <- function(d) dplyr::mutate(d, dplyr::across(c(x, y), ~ dplyr::cur_column()))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("across() works inside summarise() with a named-list of fns", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) {
-    dplyr::group_by(d, g) |>
-      dplyr::summarise(dplyr::across(c(x, y), list(avg = mean, mx = max)))
-  }
-
-  expect_same_as_dplyr(df, pipeline, arrange_by = "g")
-})
-
-test_that("across() a later dot in the same mutate() can reference an across()-generated column", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) {
+  },
+  "`.fns` omitted entirely (identity)" = function(d) dplyr::mutate(d, dplyr::across(c(x, y))),
+  "everything() on an ungrouped table (every column)" = function(d) {
+    dplyr::mutate(d, dplyr::across(dplyr::everything(), ~ .x + 100))
+  },
+  "zero matching columns (a silent no-op)" = function(d) {
+    dplyr::mutate(d, dplyr::across(dplyr::starts_with("zzz"), mean))
+  },
+  "cur_column() inside its function" = function(d) {
+    dplyr::mutate(d, dplyr::across(c(x, y), ~ dplyr::cur_column()))
+  },
+  "a later dot that reads an across()-generated column" = function(d) {
     dplyr::mutate(d, dplyr::across(c(x, y), ~ .x + 1), total = x + y)
   }
+)
+for (nm in names(across_mutate_cases)) {
+  test_dplyr_both(paste("across() with", nm), across_xy, across_mutate_cases[[nm]])
+}
 
-  expect_same_as_dplyr(df, pipeline)
-})
+test_dplyr_both("across() with a single bare function overwrites in place ({.col} default)",
+                across_gxy, function(d) dplyr::mutate(d, dplyr::across(c(x, y), mean)))
 
-# =============================================================================
-# across() disallowed in filter() (real dplyr 1.2.1 also rejects this,
-# pointing at if_any()/if_all() instead -- verified empirically)
-# =============================================================================
+test_dplyr_both("across() with the deprecated `...`-extra-args-to-a-bare-fn form",
+                tibble::tibble(x = c(1.23, 4.56, 7.89)),
+                function(d) suppressWarnings(dplyr::mutate(d, dplyr::across(x, round, 1))))
 
-test_that("across() is rejected inside filter() with a message pointing at if_any()/if_all()", {
+test_dplyr_both("across() with `where(is.numeric)`",
+                tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30), s = c("a", "b", "c")),
+                function(d) dplyr::mutate(d, dplyr::across(dplyr::where(is.numeric), ~ .x + 1)))
+
+test_dplyr_both("across(everything()) excludes grouping columns (grouped mutate)",
+                across_gxy,
+                function(d) dplyr::group_by(d, g) |> dplyr::mutate(dplyr::across(dplyr::everything(), mean)))
+
+test_dplyr_both("across(everything()) excludes grouping columns (grouped summarise)",
+                across_gxy,
+                function(d) dplyr::group_by(d, g) |> dplyr::summarise(dplyr::across(dplyr::everything(), mean)),
+                arrange_by = "g")
+
+test_dplyr_both("across() works inside summarise() with a named-list of fns",
+                across_gxy,
+                function(d) {
+                  dplyr::group_by(d, g) |>
+                    dplyr::summarise(dplyr::across(c(x, y), list(avg = mean, mx = max)))
+                },
+                arrange_by = "g")
+
+test_that("across() and if_any() that name a group column are real tidyselect errors", {
   skip_if_no_gpu()
-
-  gt <- tbl_gpu(tibble::tibble(x = c(1, 2), y = c(3, 4)))
-  expect_error(
-    dplyr::filter(gt, dplyr::across(c(x, y), ~ .x > 1)),
-    "if_any"
-  )
-})
-
-# =============================================================================
-# if_any() / if_all(): filter(), mutate(), NA propagation, group exclusion
-# =============================================================================
-
-test_that("if_any() in filter()", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 5, 10), y = c(2, 6, 20))
-  pipeline <- function(d) dplyr::filter(d, dplyr::if_any(c(x, y), ~ .x > 5))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("if_all() in filter()", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, 5, 10), y = c(2, 6, 20))
-  pipeline <- function(d) dplyr::filter(d, dplyr::if_all(c(x, y), ~ .x > 1))
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("if_any()/if_all() in mutate() produce a logical column with NA propagation", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(x = c(1, NA, 3), y = c(NA, 5, 6))
-  pipeline_any <- function(d) dplyr::mutate(d, flag = dplyr::if_any(c(x, y), ~ .x > 2))
-  pipeline_all <- function(d) dplyr::mutate(d, flag = dplyr::if_all(c(x, y), ~ .x > 2))
-
-  expect_same_as_dplyr(df, pipeline_any)
-  expect_same_as_dplyr(df, pipeline_all)
-})
-
-test_that("if_any()/if_all() exclude grouping columns from `.cols`", {
-  skip_if_no_gpu()
-
-  gt <- tbl_gpu(tibble::tibble(g = 1, x = 2, y = 3)) |> dplyr::group_by(g)
+  gt <- tbl_gpu(across_gxy) |> dplyr::group_by(g)
+  expect_error(dplyr::mutate(gt, dplyr::across(c(g, x), mean)))
   expect_error(dplyr::mutate(gt, z = dplyr::if_any(c(g, x), ~ .x > 1)))
 })
 
-test_that("if_any()/if_all() with everything() (grouped mutate)", {
+test_that("across() is rejected inside filter() with a message pointing at if_any()/if_all()", {
   skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), y = c(4, 5, 6))
-  pipeline <- function(d) {
-    dplyr::group_by(d, g) |> dplyr::mutate(z = dplyr::if_any(dplyr::everything(), ~ .x > 1))
-  }
-
-  expect_same_as_dplyr(df, pipeline)
+  expect_error(dplyr::filter(tbl_gpu(across_xy), dplyr::across(c(x, y), ~ .x > 1)), "if_any")
 })
 
 # =============================================================================
-# cur_column(): only meaningful inside across() -- covered above; a
-# standalone cur_column() call (outside across()) is a real dplyr error
-# too (no per-dot "current column" context exists), so cuplyr's own
-# "unrecognized expression" error for it is a legitimate (non-fallback)
-# divergence in MESSAGE text only, not behavior -- not pinned here.
+# if_any() / if_all()
 # =============================================================================
 
-# =============================================================================
-# cur_group_id(): GPU-native (mutate()/filter()), deferred (summarise())
-# =============================================================================
+if_any_df <- tibble::tibble(x = c(1, 5, 10), y = c(2, 6, 20))
 
-test_that("cur_group_id() in mutate() on an ungrouped table is always 1", {
-  skip_if_no_gpu()
+test_dplyr_both("if_any() in filter()", if_any_df,
+                function(d) dplyr::filter(d, dplyr::if_any(c(x, y), ~ .x > 5)))
 
-  df <- tibble::tibble(x = 1:3)
-  pipeline <- function(d) dplyr::mutate(d, gid = dplyr::cur_group_id())
+test_dplyr_both("if_all() in filter()", if_any_df,
+                function(d) dplyr::filter(d, dplyr::if_all(c(x, y), ~ .x > 1)))
 
-  expect_same_as_dplyr(df, pipeline)
-})
+test_dplyr_both("if_any()/if_all() in mutate() produce a logical column with NA propagation",
+                tibble::tibble(x = c(1, NA, 3), y = c(NA, 5, 6)),
+                function(d) {
+                  dplyr::mutate(d, any = dplyr::if_any(c(x, y), ~ .x > 2),
+                                all = dplyr::if_all(c(x, y), ~ .x > 2))
+                })
 
-test_that("cur_group_id() in mutate() on a group_by()-grouped table", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2, 2, 3), x = 1:5)
-  pipeline <- function(d) dplyr::group_by(d, g) |> dplyr::mutate(gid = dplyr::cur_group_id())
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("cur_group_id() in mutate() with multi-key grouping", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g1 = c(1, 1, 2, 2), g2 = c("a", "b", "a", "b"), x = 1:4)
-  pipeline <- function(d) {
-    dplyr::group_by(d, g1, g2) |> dplyr::mutate(gid = dplyr::cur_group_id())
-  }
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("cur_group_id() in mutate() with `.by=`", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = 1:3)
-  pipeline <- function(d) dplyr::mutate(d, gid = dplyr::cur_group_id(), .by = g)
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("cur_group_id() nested inside a comparison in filter()", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = 1:3)
-  pipeline <- function(d) dplyr::group_by(d, g) |> dplyr::filter(dplyr::cur_group_id() == 1)
-
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("cur_group_id() in mutate() never triggers the CPU fallback", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "error")
-
-  gt <- tbl_gpu(tibble::tibble(g = c(1, 1, 2), x = 1:3)) |> dplyr::group_by(g)
-  expect_no_error(dplyr::mutate(gt, gid = dplyr::cur_group_id()))
-})
-
-test_that("cur_group_id() in filter() never triggers the CPU fallback", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "error")
-
-  gt <- tbl_gpu(tibble::tibble(g = c(1, 1, 2), x = 1:3)) |> dplyr::group_by(g)
-  expect_no_error(dplyr::filter(gt, dplyr::cur_group_id() == 1))
-})
-
-test_that("cur_group_id() inside a longer summarise() expression falls back", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn")
-
-  gt <- tbl_gpu(tibble::tibble(g = c(1, 1, 2), x = 1:3)) |> dplyr::group_by(g)
-  expect_warning(dplyr::summarise(gt, gid = dplyr::cur_group_id() * 2L), "fell back to CPU evaluation")
-})
-
-test_that("cur_group_id()'s hidden helper column never leaks into the mutate() output", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = 1:3)
-  gt <- tbl_gpu(df) |> dplyr::group_by(g)
-  result <- dplyr::mutate(gt, gid = dplyr::cur_group_id()) |> collect()
-  expect_false(any(grepl("cur_group_id", names(result), fixed = TRUE)))
-})
-
-test_that("cur_group_id()'s hidden helper column never leaks into the filter() output", {
-  skip_if_no_gpu()
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = 1:3)
-  gt <- tbl_gpu(df) |> dplyr::group_by(g)
-  result <- dplyr::filter(gt, dplyr::cur_group_id() == 1) |> collect()
-  expect_equal(names(result), names(df))
-})
+test_dplyr_both("if_any() with everything() (grouped mutate)",
+                tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3), y = c(4, 5, 6)),
+                function(d) {
+                  dplyr::group_by(d, g) |>
+                    dplyr::mutate(z = dplyr::if_any(dplyr::everything(), ~ .x > 1))
+                })
 
 # =============================================================================
-# Deferred shapes: whole-call CPU fallback, with correct results and the
-# expected notification (pick()-as-data-frame, cur_group()/
-# cur_group_rows()/cur_data()/cur_data_all(), nested across()/if_any()/
-# if_all(), across(.unpack = TRUE))
+# cur_group_id() and n(): on the GPU in mutate() and filter()
 # =============================================================================
 
-test_that("pick()-as-data-frame (rowSums(pick(...))) falls back with correct results", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn")
+test_dplyr_native("cur_group_id() in mutate() on an ungrouped table is always 1",
+                  tibble::tibble(x = 1:3), function(d) dplyr::mutate(d, gid = dplyr::cur_group_id()))
 
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) dplyr::mutate(d, total = rowSums(dplyr::pick(x, y)))
+test_dplyr_native("cur_group_id() in mutate() on a group_by()-grouped table",
+                  tibble::tibble(g = c(1, 1, 2, 2, 3), x = 1:5),
+                  function(d) dplyr::group_by(d, g) |> dplyr::mutate(gid = dplyr::cur_group_id()))
 
-  expect_warning(
-    result <- tbl_gpu(df) |> pipeline() |> collect(),
-    "fell back to CPU evaluation"
-  )
-  expect_equal(result, pipeline(df))
-})
+test_dplyr_native("cur_group_id() in mutate() with multi-key grouping",
+                  tibble::tibble(g1 = c(1, 1, 2, 2), g2 = c("a", "b", "a", "b"), x = 1:4),
+                  function(d) dplyr::group_by(d, g1, g2) |> dplyr::mutate(gid = dplyr::cur_group_id()))
 
-test_that("cur_group() falls back with correct results", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn")
+test_dplyr_native("cur_group_id() in mutate() with `.by=`", across_gx,
+                  function(d) dplyr::mutate(d, gid = dplyr::cur_group_id(), .by = g))
 
-  df <- tibble::tibble(g = c(1, 1, 2), x = 1:3)
-  pipeline <- function(d) {
-    dplyr::group_by(d, g) |> dplyr::mutate(k = nrow(dplyr::cur_group()))
-  }
+test_dplyr_native("cur_group_id() nested inside a comparison in filter()", across_gx,
+                  function(d) dplyr::group_by(d, g) |> dplyr::filter(dplyr::cur_group_id() == 1))
 
-  expect_warning(
-    result <- tbl_gpu(df) |> pipeline() |> collect(),
-    "fell back to CPU evaluation"
-  )
-  expect_equal(as.data.frame(result), as.data.frame(dplyr::ungroup(pipeline(df))))
-})
+test_dplyr_native("n() works (and never falls back) inside mutate()", across_gx,
+                  function(d) dplyr::group_by(d, g) |> dplyr::mutate(cnt = dplyr::n()))
 
-test_that("cur_group_rows() falls back with correct results", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn")
+test_dplyr_native("n() works (and never falls back) inside filter()", across_gx,
+                  function(d) dplyr::group_by(d, g) |> dplyr::filter(dplyr::row_number() <= dplyr::n()))
 
-  df <- tibble::tibble(g = c(1, 1, 2), x = 1:3)
-  pipeline <- function(d) {
+# =============================================================================
+# Shapes that run on the CPU
+# =============================================================================
+
+across_fallback_cases <- list(
+  "cur_group_id() inside a longer summarise() expression" = function(d) {
+    dplyr::summarise(dplyr::group_by(d, g), gid = dplyr::cur_group_id() * 2L)
+  },
+  "pick()-as-data-frame (rowSums(pick(...)))" = function(d) {
+    dplyr::mutate(d, total = rowSums(dplyr::pick(x, y)))
+  },
+  "cur_group()" = function(d) dplyr::group_by(d, g) |> dplyr::mutate(k = nrow(dplyr::cur_group())),
+  "cur_group_rows()" = function(d) {
     dplyr::group_by(d, g) |> dplyr::mutate(k = sum(dplyr::cur_group_rows()))
+  },
+  "across() nested inside another call (not the whole dot)" = function(d) {
+    dplyr::mutate(d, total = rowSums(dplyr::across(c(x, y))))
   }
-
-  expect_warning(
-    result <- tbl_gpu(df) |> pipeline() |> collect(),
-    "fell back to CPU evaluation"
-  )
-  expect_equal(as.data.frame(result), as.data.frame(dplyr::ungroup(pipeline(df))))
-})
-
-test_that("across() nested inside another call (not the whole dot) falls back", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn")
-
-  df <- tibble::tibble(x = c(1, 2, 3), y = c(10, 20, 30))
-  pipeline <- function(d) dplyr::mutate(d, total = rowSums(dplyr::across(c(x, y))))
-
-  expect_warning(
-    result <- tbl_gpu(df) |> pipeline() |> collect(),
-    "fell back to CPU evaluation"
-  )
-  expect_equal(result, pipeline(df))
-})
+)
+for (nm in names(across_fallback_cases)) {
+  test_that(paste(nm, "falls back with correct results"), {
+    skip_if_no_gpu()
+    expect_dplyr_on_cpu(across_gxy, across_fallback_cases[[nm]])
+  })
+}
 
 test_that("across(.unpack = TRUE) falls back rather than erroring or silently ignoring it", {
   skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "warn")
-
-  df <- tibble::tibble(x = c(1, 2), y = c(3, 4))
-  pipeline <- function(d) {
+  expect_dplyr_on_cpu(tibble::tibble(x = c(1, 2), y = c(3, 4)), function(d) {
     dplyr::mutate(d, dplyr::across(c(x, y), ~ list(lo = min(.x), hi = max(.x)), .unpack = TRUE))
-  }
-
-  expect_warning(
-    result <- tbl_gpu(df) |> pipeline() |> collect(),
-    "fell back to CPU evaluation"
-  )
-  expect_equal(result, pipeline(df))
+  })
 })
 
 # =============================================================================
-# n(): already GPU-native in summarise(); pinned here for mutate()/filter()
-# too (Phase 10 brief: "extend to mutate/filter", already implemented via
-# the window registry -- this is a coverage pin, not new behavior)
+# rowwise() and c_across(); the full coverage is in test-parity-F49-rowwise.R and
+# test-parity-F49-rowwise-rewrites.R
 # =============================================================================
 
-test_that("n() works (and never falls back) inside mutate()", {
+test_that("rowwise() is a native rowwise tbl_gpu and c_across() composes with it", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error")
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = 1:3)
-  pipeline <- function(d) dplyr::group_by(d, g) |> dplyr::mutate(cnt = dplyr::n())
-
-  expect_no_error(tbl_gpu(df) |> pipeline() |> collect())
-  expect_same_as_dplyr(df, pipeline)
-})
-
-test_that("n() works (and never falls back) inside filter()", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "error")
-
-  df <- tibble::tibble(g = c(1, 1, 2), x = 1:3)
-  pipeline <- function(d) dplyr::group_by(d, g) |> dplyr::filter(dplyr::row_number() <= dplyr::n())
-
-  expect_no_error(tbl_gpu(df) |> pipeline() |> collect())
-  expect_same_as_dplyr(df, pipeline)
-})
-
-# =============================================================================
-# c_across(): rowwise()'s own companion. Since F49 rowwise() of a tbl_gpu is a
-# native rowwise tbl_gpu (no CPU fallback), and c_across() aggregates inside a
-# rowwise mutate() are rewritten into horizontal GPU expressions. Full
-# coverage: test-parity-F49-rowwise.R and test-parity-F49-rowwise-rewrites.R.
-# =============================================================================
-
-test_that("rowwise() returns a native rowwise tbl_gpu (F49)", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "error")
-
-  gt <- tbl_gpu(tibble::tibble(x = c(1, 2), y = c(3, 4)))
-  expect_no_error(rt <- dplyr::rowwise(gt))
+  expect_no_error(rt <- dplyr::rowwise(tbl_gpu(across_xy)))
   expect_true(is_tbl_gpu(rt))
   expect_s3_class(collect(rt), "rowwise_df")
-})
 
-test_that("c_across() composes with rowwise() on the GPU", {
-  skip_if_no_gpu()
-  withr::local_options(cuplyr.fallback = "error")
-
-  df <- tibble::tibble(x = c(1, 2), y = c(3, 4))
-  gt <- tbl_gpu(df)
-
-  result <- dplyr::rowwise(gt) |> dplyr::mutate(total = sum(dplyr::c_across(c(x, y))))
-
+  row_sums <- function(d) dplyr::mutate(d, total = sum(dplyr::c_across(c(x, y))))
+  result <- row_sums(rt)
   expect_true(is_tbl_gpu(result))
-  expect_equal(as.data.frame(dplyr::ungroup(collect(result))), as.data.frame(dplyr::ungroup(
-    dplyr::rowwise(df) |> dplyr::mutate(total = sum(dplyr::c_across(c(x, y))))
-  )))
+  expect_equal(dplyr::ungroup(collect(result)), dplyr::ungroup(row_sums(dplyr::rowwise(across_xy))))
 })

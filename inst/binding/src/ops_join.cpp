@@ -1,145 +1,205 @@
-// src/ops_join.cpp
-// GPU join implementations using cuDF
+// The joins. cudf returns a pair of index maps in no particular order; every
+// mutating join (equi, non-equi, rolling) hands its maps to
+// build_join_result(), which orders, filters and gathers them as dplyr does.
 #include <variant>  // libcudf 26.10's cudf/ast/expressions.hpp uses std::variant without including it
-#include <cudf/utilities/default_stream.hpp>
 #include <Rcpp.h>
 
-#include "cuda_utils.hpp"
 #include "gpu_table.hpp"
+#include "ops_common.hpp"
 #include "expr_eval.hpp"
-
-#if __has_include(<cudf/join/join.hpp>)
-#include <cudf/join/join.hpp>
-#elif __has_include(<cudf/join.hpp>)
-#include <cudf/join.hpp>
-#else
-#error "cuDF join headers not found (expected cudf/join/join.hpp or cudf/join.hpp)"
-#endif
-#include <cudf/join/filtered_join.hpp>
 #include "cuplyr_compat.hpp"
-#include <cudf/join/mixed_join.hpp>
-#include <cudf/join/conditional_join.hpp>
+
 #include <cudf/aggregation.hpp>
 #include <cudf/ast/expressions.hpp>
-#include <cudf/binaryop.hpp>
 #include <cudf/column/column_factories.hpp>
 #include <cudf/concatenate.hpp>
-#include <cudf/copying.hpp>
 #include <cudf/filling.hpp>
 #include <cudf/groupby.hpp>
-#include <cudf/reduction.hpp>
-#include <cudf/scalar/scalar.hpp>
-#include <cudf/scalar/scalar_factories.hpp>
-#include <cudf/stream_compaction.hpp>
-#include <cudf/transform.hpp>
-#include <cudf/table/table.hpp>
-#include <cudf/table/table_view.hpp>
-#include <cudf/column/column_view.hpp>
-#include <cudf/null_mask.hpp>
+#include <cudf/join/conditional_join.hpp>
+#include <cudf/join/filtered_join.hpp>
+#include <cudf/join/join.hpp>
+#include <cudf/join/mixed_join.hpp>
 #include <cudf/replace.hpp>
-#include <cudf/unary.hpp>
-#include <cudf/utilities/span.hpp>
-#include <cudf/sorting.hpp>
 #include <cudf/search.hpp>
-#include <rmm/mr/per_device_resource.hpp>
-#include <rmm/device_uvector.hpp>
+#include <cudf/sorting.hpp>
+#include <cudf/stream_compaction.hpp>
 
+#include <algorithm>
 #include <limits>
-#include <set>
 #include <string>
 #include <tuple>
-#include <utility>
 #include <vector>
 
 namespace {
 
-std::vector<cudf::size_type> to_index_vec(const Rcpp::IntegerVector& r_idx) {
-    std::vector<cudf::size_type> out;
-    out.reserve(r_idx.size());
-    for (int i = 0; i < r_idx.size(); ++i) {
-        out.push_back(static_cast<cudf::size_type>(r_idx[i]));
-    }
-    return out;
+using ColPtr = std::unique_ptr<cudf::column>;
+using JoinMap = rmm::device_uvector<cudf::size_type>;
+
+cudf::table_view view_of(SEXP xptr) {
+    Rcpp::XPtr<cuplyr::GpuTablePtr> ptr(xptr);
+    return cuplyr::get_table_view(ptr);
 }
 
-cudf::table_view select_table_view(const cudf::table_view& view,
-                                   const std::vector<cudf::size_type>& indices) {
-    std::vector<cudf::column_view> cols;
-    cols.reserve(indices.size());
-    for (auto idx : indices) {
-        cols.push_back(view.column(idx));
-    }
-    return cudf::table_view(cols);
+std::vector<cudf::size_type> to_index_vec(const Rcpp::IntegerVector& idx) {
+    return std::vector<cudf::size_type>(idx.begin(), idx.end());
 }
 
-// F55: equi keys of a join. Under na_matches = "never" (`nulls_equal` false) a
-// floating NaN is incomplete like an NA, so it must not match: its key is read
-// with NaN as null. Under the default na_matches = "na" NaN matches NaN only
-// (vec_locate_matches(nan_distinct = TRUE)), which cudf's row equality already
-// does, so the keys are used as is. Only the key view changes; the output is
-// gathered from the original tables.
-cudf::table_view select_join_keys(const cudf::table_view& view,
-                                  const std::vector<cudf::size_type>& indices,
-                                  bool nulls_equal,
-                                  std::vector<std::unique_ptr<cudf::column>>& keepalive) {
-    std::vector<cudf::column_view> cols;
-    cols.reserve(indices.size());
-    for (auto idx : indices) {
-        cudf::column_view key = view.column(idx);
-        if (!nulls_equal) {
-            if (auto nulled = cuplyr::nan_nulled_copy(key)) {
-                keepalive.push_back(std::move(nulled));
-                key = keepalive.back()->view();
+// What R passes to a join: the tables, the equi keys, and the right key columns
+// to leave out of the result (keep = FALSE; empty for keep = TRUE).
+struct JoinInput {
+    cudf::table_view left, right;
+    std::vector<cudf::size_type> left_keys, right_keys;
+    std::vector<cudf::size_type> right_drop;
+
+    JoinInput(SEXP xptr_left, SEXP xptr_right, const Rcpp::IntegerVector& left_key_cols,
+              const Rcpp::IntegerVector& right_key_cols,
+              const Rcpp::IntegerVector& right_drop_cols = Rcpp::IntegerVector())
+        : left(view_of(xptr_left)), right(view_of(xptr_right)),
+          left_keys(to_index_vec(left_key_cols)), right_keys(to_index_vec(right_key_cols)),
+          right_drop(to_index_vec(right_drop_cols)) {}
+};
+
+// The equi keys as cudf compares them. Under na_matches = "never" (`nulls_equal`
+// false) a floating NaN is incomplete like an NA, so its key is read with NaN as
+// null. Under the default NaN matches NaN only (vctrs: nan_distinct = TRUE), which
+// cudf's row equality already does. Must outlive the join call.
+struct EquiKeys {
+    std::vector<ColPtr> nan_nulled;
+    cudf::table_view left, right;
+    cudf::null_equality nulls;
+
+    EquiKeys(const JoinInput& in, bool nulls_equal)
+        : left(key_view(in.left, in.left_keys, nulls_equal)),
+          right(key_view(in.right, in.right_keys, nulls_equal)),
+          nulls(nulls_equal ? cudf::null_equality::EQUAL : cudf::null_equality::UNEQUAL) {}
+
+private:
+    cudf::table_view key_view(const cudf::table_view& view,
+                              const std::vector<cudf::size_type>& indices, bool nulls_equal) {
+        std::vector<cudf::column_view> cols;
+        cols.reserve(indices.size());
+        for (auto idx : indices) {
+            cudf::column_view key = view.column(idx);
+            if (auto nulled = nulls_equal ? nullptr : cuplyr::nan_nulled_copy(key)) {
+                nan_nulled.push_back(std::move(nulled));
+                key = nan_nulled.back()->view();
             }
+            cols.push_back(key);
         }
-        cols.push_back(key);
+        return cudf::table_view(cols);
     }
-    return cudf::table_view(cols);
-}
+};
 
-// Wrap a raw join-map device_uvector<size_type> as a column_view (no copy).
-cudf::column_view map_as_column_view(const rmm::device_uvector<cudf::size_type>& map) {
-    cudf::device_span<cudf::size_type const> span(map.data(), map.size());
-    return cudf::column_view(span);
-}
+// Column operations on row indices and flags, all on one stream and resource.
+struct MapOps {
+    cuda::stream_ref stream = cudf::get_default_stream();
+    rmm::device_async_resource_ref mr = rmm::mr::get_current_device_resource_ref();
 
-// -----------------------------------------------------------------------
-// Device-side join-map sanitization (Phase 7 J4 pipeline restructure).
-//
-// cuDF's join primitives (left_join/full_join, and this file's own
-// right_join/semi/anti assembly below) report an unmatched row via a
-// negative sentinel (cudf::JoinNoMatch == numeric_limits<size_type>::min(),
-// per cudf/join/join.hpp). The OLD implementation round-tripped the entire
-// map to the host, remapped negatives to `nrows` there, and copied it back
-// -- two D2H/H2D transfers per join, on the map's full row count. This does
-// the equivalent remap entirely on-device via one compute_column() (an AST
-// boolean mask: `v < 0 || v >= nrows`) and one copy_if_else() (replace
-// flagged entries with the literal `nrows`), with zero host round-trips.
-//
-// The `>= nrows` half of the check is a real (if latent) gap the old code
-// never had: it only ever checked `v < 0`. cudf's own join primitives never
-// emit an out-of-range *positive* sentinel today, but gpu_right_join()
-// below deliberately constructs its assembled map using `nrows` itself as
-// the sentinel for unmatched-right rows (see there for why) -- so any
-// consumer of a join map, this function included, needs to treat both
-// "negative" and "already exactly nrows" (or beyond) as the canonical
-// out-of-bounds marker uniformly. After this function, every join map in
-// the pipeline uses exactly one canonical sentinel value (`nrows`), which
-// both (a) makes cudf::gather()'s out_of_bounds_policy::NULLIFY behave
-// correctly and (b) sorts strictly after every real index [0, nrows) in the
-// ascending stable sort build_join_result() performs -- the mechanism
-// gpu_right_join() relies on to reproduce dplyr's row-order contract.
-std::unique_ptr<cudf::column> sanitize_join_map(
-    const cudf::column_view& map_col,
-    cudf::size_type nrows,
-    cuda::stream_ref stream,
-    rmm::device_async_resource_ref mr) {
+    // n rows whose values are not set
+    ColPtr no_ints(cudf::size_type n) const {
+        return cudf::make_numeric_column(cudf::data_type(cudf::type_id::INT32), n,
+                                         cudf::mask_state::UNALLOCATED, stream, mr);
+    }
 
-    cudf::numeric_scalar<cudf::size_type> zero_scalar(0, true, stream);
-    cudf::numeric_scalar<cudf::size_type> nrows_scalar(nrows, true, stream);
+    ColPtr ints(cudf::size_type v, cudf::size_type n) const {
+        if (n == 0) return no_ints(0);
+        cudf::numeric_scalar<cudf::size_type> s(v, true, stream);
+        return cudf::make_column_from_scalar(s, n, stream, mr);
+    }
+
+    ColPtr flags(bool v, cudf::size_type n) const {
+        cudf::numeric_scalar<bool> s(v, true, stream);
+        return cudf::make_column_from_scalar(s, n, stream, mr);
+    }
+
+    // 0, 1, ..., n - 1
+    ColPtr seq(cudf::size_type n) const {
+        if (n == 0) return ints(0, 0);
+        cudf::numeric_scalar<cudf::size_type> zero(0, true, stream);
+        return cudf::sequence(n, zero, stream, mr);
+    }
+
+    // a <op> b as INT32 (arith) or BOOL8 (test); b is a column or an integer
+    ColPtr arith(const cudf::column_view& a, const cudf::column_view& b,
+                 cudf::binary_operator op) const {
+        return cudf::binary_operation(a, b, op, cudf::data_type(cudf::type_id::INT32), stream, mr);
+    }
+
+    ColPtr arith(const cudf::column_view& a, cudf::size_type b, cudf::binary_operator op) const {
+        cudf::numeric_scalar<cudf::size_type> s(b, true, stream);
+        return cudf::binary_operation(a, s, op, cudf::data_type(cudf::type_id::INT32), stream, mr);
+    }
+
+    ColPtr test(const cudf::column_view& a, const cudf::column_view& b,
+                cudf::binary_operator op) const {
+        return cudf::binary_operation(a, b, op, cudf::data_type(cudf::type_id::BOOL8), stream, mr);
+    }
+
+    ColPtr test(const cudf::column_view& a, cudf::size_type b, cudf::binary_operator op) const {
+        cudf::numeric_scalar<cudf::size_type> s(b, true, stream);
+        return cudf::binary_operation(a, s, op, cudf::data_type(cudf::type_id::BOOL8), stream, mr);
+    }
+
+    ColPtr both(const cudf::column_view& a, const cudf::column_view& b) const {
+        return test(a, b, cudf::binary_operator::LOGICAL_AND);
+    }
+
+    ColPtr negate(const cudf::column_view& a) const {
+        return cudf::unary_operation(a, cudf::unary_operator::NOT, stream, mr);
+    }
+
+    // True where a floating value is NaN. A null is not NaN (the data under a
+    // null can hold NA_real_'s NaN payload, so is_nan() alone is wrong).
+    ColPtr is_nan(const cudf::column_view& col) const {
+        auto nan = cudf::is_nan(col, stream, mr);
+        auto valid = cudf::is_valid(col, stream, mr);
+        return both(nan->view(), valid->view());
+    }
+
+    std::unique_ptr<cudf::table> filter(const cudf::table_view& tbl,
+                                        const cudf::column_view& mask) const {
+        return cuplyr::apply_retention_mask(tbl, mask, stream, mr);
+    }
+
+    std::unique_ptr<cudf::table> gather(const cudf::table_view& tbl, const cudf::column_view& map,
+                                        cudf::out_of_bounds_policy policy =
+                                            cudf::out_of_bounds_policy::DONT_CHECK) const {
+        return cudf::gather(tbl, map, policy, stream, mr);
+    }
+
+    ColPtr gather_column(const cudf::column_view& col, const cudf::column_view& map) const {
+        return std::move(gather(cudf::table_view({col}), map)->release().front());
+    }
+
+    ColPtr append(const cudf::column_view& a, const cudf::column_view& b) const {
+        return cudf::concatenate(std::vector<cudf::column_view>{a, b}, stream, mr);
+    }
+
+    int host_int(const cudf::scalar& s) const {
+        if (!s.is_valid(stream)) return -1;
+        return static_cast<const cudf::numeric_scalar<cudf::size_type>&>(s).value(stream);
+    }
+
+    // The smallest value on the host, -1 for an empty column.
+    int min(const cudf::column_view& col) const {
+        if (col.size() == 0) return -1;
+        return host_int(*cudf::reduce(col, *cudf::make_min_aggregation<cudf::reduce_aggregation>(),
+                                      cudf::data_type(cudf::type_id::INT32), stream, mr));
+    }
+};
+
+// A join map with every "no match" entry replaced by the one canonical sentinel
+// `nrows`. cudf marks an unmatched row with a negative value (JoinNoMatch);
+// gpu_right_join() and the rolling join mark it with `nrows` itself. `nrows`
+// makes cudf::gather()'s NULLIFY policy work and sorts after every real index,
+// which is how the unmatched right rows end up last.
+ColPtr sanitize_join_map(const cudf::column_view& map_col, cudf::size_type nrows,
+                         const MapOps& ops) {
+    cudf::numeric_scalar<cudf::size_type> zero_scalar(0, true, ops.stream);
+    cudf::numeric_scalar<cudf::size_type> nrows_scalar(nrows, true, ops.stream);
 
     cudf::ast::tree tree;
-    auto const& col_ref  = tree.emplace<cudf::ast::column_reference>(0);
+    auto const& col_ref   = tree.emplace<cudf::ast::column_reference>(0);
     auto const& lit_zero  = tree.emplace<cudf::ast::literal>(zero_scalar);
     auto const& lit_nrows = tree.emplace<cudf::ast::literal>(nrows_scalar);
     auto const& is_neg    = tree.emplace<cudf::ast::operation>(
@@ -149,20 +209,31 @@ std::unique_ptr<cudf::column> sanitize_join_map(
     auto const& invalid   = tree.emplace<cudf::ast::operation>(
         cudf::ast::ast_operator::LOGICAL_OR, is_neg, is_oob);
 
-    cudf::table_view single_col_tbl({map_col});
-    auto mask = cudf::compute_column(single_col_tbl, invalid, stream, mr);
-
-    return cudf::copy_if_else(nrows_scalar, map_col, mask->view(), stream, mr);
+    auto mask = cudf::compute_column(cudf::table_view({map_col}), invalid, ops.stream, ops.mr);
+    return cudf::copy_if_else(nrows_scalar, map_col, mask->view(), ops.stream, ops.mr);
 }
 
-// Which of join_map_stats()'s multiplicity rows the R side will read, from the
-// `relationship` (empty: none stated) and `multiple` it validated: only
-// check_join_cardinality() reads them. `left`: x rows with several matches;
-// `right`: the y row vctrs names for a y row matched by several x rows (it
-// costs a hash of the matched pairs); `right_if_left`: the many-to-many
-// warning, which needs the y row only when an x row has several matches too.
-// A default left_join() of facts onto a dimension table (y rows matched many
-// times, no x row matched twice) therefore pays for the y row not at all.
+// The (left, right) pairs in ascending order.
+std::unique_ptr<cudf::table> sort_pairs(const cudf::table_view& pairs, const MapOps& ops) {
+    auto order = cudf::stable_sorted_order(
+        pairs, {cudf::order::ASCENDING, cudf::order::ASCENDING});
+    return ops.gather(pairs, order->view());
+}
+
+// The rows of `view` a semi/anti join returned, in row order (cudf's is unspecified).
+SEXP gather_in_row_order(const cudf::table_view& view, const JoinMap& rows, const MapOps& ops) {
+    auto sorted = cudf::sort(cudf::table_view({cuplyr::map_as_column_view(rows)}),
+                             {cudf::order::ASCENDING}, {}, ops.stream, ops.mr);
+    return cuplyr::make_gpu_table_xptr(ops.gather(view, sorted->view().column(0)));
+}
+
+// Which of join_map_stats()'s multiplicity rows check_join_cardinality()
+// (R/join.R) will read, from the `relationship` (empty: none stated) and
+// `multiple` it validated. `left`: x rows with several matches; `right`: the y
+// row vctrs names for a y row matched by several x rows (it costs a hash of the
+// matched pairs); `right_if_left`: the many-to-many warning, which needs the y
+// row only when an x row has several matches too. A default left_join() of facts
+// onto a dimension table therefore never pays for the y row.
 struct JoinMultiNeed {
     bool left = false;
     bool right = false;
@@ -183,222 +254,128 @@ JoinMultiNeed join_multi_need(const std::string& relationship, const std::string
     return need;
 }
 
-// -----------------------------------------------------------------------
-// join_map_stats(): the "first offender" diagnostics over an already-
-// sanitized pair of join maps (see sanitize_join_map() above -- both maps
-// use exactly one canonical sentinel value, `n_left`/`n_right`
-// respectively, for "no match").
+// The first rows that violate relationship= / unmatched=, for
+// check_join_cardinality() (R/join.R), over maps in canonical form. Each is -1
+// when there is none, and reaches the host as one scalar.
 //
-//   - left_multi_first: the smallest left row index that appears more than
-//     once among the MATCHED (non-sentinel) entries -- the first x row whose
-//     key had more than one match in y. -1 if no such row exists.
-//   - right_multi_at / right_multi_first (#263): where vctrs reports a y row
-//     that more than one x row matches. vctrs visits the x rows in increasing
-//     order, and at each one its (kept) matches in y's key order; the first y
-//     row it meets that an EARLIER x row already matched is the one named
-//     (the "y" error of one-to-one / one-to-many, and the y row of the
-//     many-to-many warning). So right_multi_at is the minimum, over the y
-//     rows with at least two kept matchers, of their second-smallest
-//     matching x row, and right_multi_first is, among the y rows whose second
-//     matcher is that x row, the first in y's key order then row index:
-//     the smallest row for an equi or rolling join (one x row's matches share
-//     a key), or ordered by `y_order` (the y condition columns, in `by`
-//     order) for a non-equi join. -1 / -1 if no y row is matched twice.
-//     This is vctrs' rule when y's keys fall into ONE nesting container
-//     (equi, rolling, one inequality next to equalities written before it).
-//     vctrs splits them into several when more than one key column remains
-//     from the first non-equi condition onward (between(), overlaps(), an
-//     inequality before an ==), and then meets an x row's matches container
-//     by container, each with its own size and order: for such a join only
-//     the existence of a violation is read from here, and R/join.R
-//     (join_relationship_recheck()) has dplyr name the row.
-//   - left_unmatched_first / right_unmatched_first: the smallest left/right
-//     row index in [0, n_left)/[0, n_right) that never appears among that
-//     map's matched entries at all -- the first row with no match on the
-//     other side. -1 if every row matched at least once.
-//
-// check_join_cardinality() (R/join.R) reads them for `relationship=`, the
-// many-to-many warning and `unmatched = "error"`. Each one reaches the host
-// as a single scalar (`scalar::value()`); no map is copied to host memory.
-// The multiplicity ones run only when `need` (join_multi_need()) asks for
-// them, and the y row pair only when some y row is matched twice.
-Rcpp::List join_map_stats(
-    const cudf::column_view& left_map,
-    const cudf::column_view& right_map,
-    cudf::size_type n_left,
-    cudf::size_type n_right,
-    cuda::stream_ref stream,
-    rmm::device_async_resource_ref mr,
-    JoinMultiNeed need,
-    cudf::table_view const& y_order) {
+//   - left_multi_first: the smallest x row with more than one match.
+//   - right_multi_at / right_multi_first: where vctrs reports a y row that more
+//     than one x row matches. vctrs visits the x rows in increasing order, and
+//     at each one its (kept) matches in y's key order; the first y row it meets
+//     that an EARLIER x row already matched is the one named. So right_multi_at
+//     is the minimum, over the y rows with at least two matchers, of their
+//     second-smallest matching x row, and right_multi_first is, among the y rows
+//     whose second matcher is that x row, the first in y's key order then row
+//     index: the smallest row for an equi or rolling join (one x row's matches
+//     share a key), or ordered by `y_order` (the y condition columns, in `by`
+//     order) for a non-equi join.
+//     This is vctrs' rule when y's keys fall into ONE nesting container (equi,
+//     rolling, one inequality next to equalities written before it). vctrs
+//     splits them into several when more than one key column remains from the
+//     first non-equi condition onward (between(), overlaps(), an inequality
+//     before an ==): for such a join only the existence of a violation is read
+//     from here, and join_relationship_recheck() (R/join.R) has dplyr name the
+//     row.
+//   - left_unmatched_first / right_unmatched_first: the smallest row with no
+//     match on the other side.
+Rcpp::List join_map_stats(const cudf::column_view& left_map, const cudf::column_view& right_map,
+                          cudf::size_type n_left, cudf::size_type n_right, JoinMultiNeed need,
+                          const cudf::table_view& y_order, const MapOps& ops) {
+    // The entries of `map` that are real matches (not the sentinel `n`).
+    auto matched_only = [&](const cudf::column_view& map, cudf::size_type n) {
+        auto is_match = ops.test(map, n, cudf::binary_operator::NOT_EQUAL);
+        return ops.filter(cudf::table_view({map}), is_match->view());
+    };
 
-    // Smallest value that appears more than once in `map_col`'s entries
-    // that are NOT equal to `sentinel` (i.e. among real matches only).
-    // -1 if there is no such duplicated value.
-    auto first_multi = [&](const cudf::column_view& map_col,
-                           cudf::size_type sentinel) -> int {
-        cudf::numeric_scalar<cudf::size_type> sentinel_scalar(sentinel, true, stream);
-        auto valid_mask = cudf::binary_operation(
-            map_col, sentinel_scalar, cudf::binary_operator::NOT_EQUAL,
-            cudf::data_type(cudf::type_id::BOOL8), stream, mr);
+    // Smallest row matched more than once.
+    auto first_multi = [&](const cudf::column_view& map, cudf::size_type n) -> int {
+        auto matched = matched_only(map, n);
+        if (matched->num_rows() == 0) return -1;
 
-        cudf::table_view map_tbl({map_col});
-        auto valid_tbl = cuplyr::apply_retention_mask(map_tbl, valid_mask->view(), stream, mr);
-        auto valid_col = valid_tbl->view().column(0);
-        if (valid_col.size() == 0) return -1;
-
-        cudf::groupby::groupby gb(cudf::table_view({valid_col}));
+        cudf::groupby::groupby gb(matched->view());
         std::vector<cudf::groupby::aggregation_request> requests(1);
-        requests[0].values = valid_col;
+        requests[0].values = matched->view().column(0);
         requests[0].aggregations.push_back(
             cudf::make_count_aggregation<cudf::groupby_aggregation>());
-        auto agg_result = gb.aggregate(requests, stream, mr);
-        auto& keys_tbl = agg_result.first;
-        auto& counts_col = agg_result.second[0].results[0];
-
-        auto counts_i32 = cudf::cast(
-            counts_col->view(), cudf::data_type(cudf::type_id::INT32), stream, mr);
-        cudf::numeric_scalar<cudf::size_type> one_scalar(1, true, stream);
-        auto dup_mask = cudf::binary_operation(
-            counts_i32->view(), one_scalar, cudf::binary_operator::GREATER,
-            cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-
-        cudf::table_view keys_view({keys_tbl->view().column(0)});
-        auto dup_keys_tbl = cuplyr::apply_retention_mask(keys_view, dup_mask->view(), stream, mr);
-        auto dup_keys = dup_keys_tbl->view().column(0);
-        if (dup_keys.size() == 0) return -1;
-
-        auto min_scalar = cudf::reduce(
-            dup_keys, *cudf::make_min_aggregation<cudf::reduce_aggregation>(),
-            cudf::data_type(cudf::type_id::INT32), stream, mr);
-        if (!min_scalar->is_valid(stream)) return -1;
-        return static_cast<cudf::numeric_scalar<cudf::size_type> const&>(*min_scalar)
-            .value(stream);
+        auto [rows, counts] = gb.aggregate(requests, ops.stream, ops.mr);
+        auto counts_i32 = cudf::cast(counts[0].results[0]->view(),
+                                     cudf::data_type(cudf::type_id::INT32), ops.stream, ops.mr);
+        auto is_multi = ops.test(counts_i32->view(), 1, cudf::binary_operator::GREATER);
+        return ops.min(ops.filter(rows->view(), is_multi->view())->view().column(0));
     };
 
-    // Smallest value in [0, n) that never appears among `map_col`'s
-    // non-sentinel entries. -1 if every value in [0, n) is matched (or
-    // n == 0).
-    auto first_unmatched = [&](const cudf::column_view& map_col,
-                               cudf::size_type sentinel,
-                               cudf::size_type n) -> int {
+    // Smallest row in [0, n) that is never matched.
+    auto first_unmatched = [&](const cudf::column_view& map, cudf::size_type n) -> int {
         if (n == 0) return -1;
-
-        cudf::numeric_scalar<cudf::size_type> sentinel_scalar(sentinel, true, stream);
-        auto valid_mask = cudf::binary_operation(
-            map_col, sentinel_scalar, cudf::binary_operator::NOT_EQUAL,
-            cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-        cudf::table_view map_tbl({map_col});
-        auto valid_tbl = cuplyr::apply_retention_mask(map_tbl, valid_mask->view(), stream, mr);
-        auto valid_col = valid_tbl->view().column(0);
-
-        cudf::numeric_scalar<cudf::size_type> zero_scalar(0, true, stream);
-        auto seq = cudf::sequence(n, zero_scalar, stream, mr);
-
-        cudf::table_view build_tbl({valid_col});
-        auto joiner = cuplyr::make_filtered_join(build_tbl, cudf::null_equality::EQUAL, stream);
-        cudf::table_view probe_tbl({seq->view()});
-        auto unmatched_idx = joiner->anti_join(probe_tbl, stream, mr);
-        if (unmatched_idx->size() == 0) return -1;
-
-        cudf::column_view idx_view(cudf::device_span<cudf::size_type const>(
-            unmatched_idx->data(), unmatched_idx->size()));
-        auto min_scalar = cudf::reduce(
-            idx_view, *cudf::make_min_aggregation<cudf::reduce_aggregation>(),
-            cudf::data_type(cudf::type_id::INT32), stream, mr);
-        if (!min_scalar->is_valid(stream)) return -1;
-        return static_cast<cudf::numeric_scalar<cudf::size_type> const&>(*min_scalar)
-            .value(stream);
+        auto matched = matched_only(map, n);
+        auto all_rows = ops.seq(n);
+        auto joiner = cuplyr::make_filtered_join(matched->view(), cudf::null_equality::EQUAL,
+                                                 ops.stream);
+        auto unmatched = joiner->anti_join(cudf::table_view({all_rows->view()}), ops.stream, ops.mr);
+        return ops.min(cuplyr::map_as_column_view(*unmatched));
     };
 
-    auto host_int = [&](std::unique_ptr<cudf::scalar> const& sc) -> int {
-        if (!sc->is_valid(stream)) return -1;
-        return static_cast<cudf::numeric_scalar<cudf::size_type> const&>(*sc).value(stream);
-    };
-
-    // The x row at which vctrs first meets a y row an earlier x row matched,
-    // and that y row (see the header comment). Only called when first_multi()
-    // finds a y row twice in the right map, so it never runs for a join whose
-    // y rows are matched once.
-    auto right_repeat = [&](int& at, int& first) {
-        at = -1;
-        first = -1;
-        auto i32 = cudf::data_type(cudf::type_id::INT32);
+    int right_multi_at = -1;
+    int right_multi_first = -1;
+    // Sets the two above. Only called when some y row is in the right map twice.
+    auto find_right_repeat = [&]() {
         // the kept pairs: neither side is a sentinel (right_join / full_join
         // tail rows carry the left sentinel, unmatched x rows the right one)
-        cudf::numeric_scalar<cudf::size_type> ls(n_left, true, stream);
-        cudf::numeric_scalar<cudf::size_type> rs(n_right, true, stream);
-        auto l_ok = cudf::binary_operation(left_map, ls, cudf::binary_operator::NOT_EQUAL,
-                                           cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-        auto r_ok = cudf::binary_operation(right_map, rs, cudf::binary_operator::NOT_EQUAL,
-                                           cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-        auto ok = cudf::binary_operation(l_ok->view(), r_ok->view(), cudf::binary_operator::NULL_LOGICAL_AND,
-                                         cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-        cudf::table_view pairs({left_map, right_map});
-        auto kept = cuplyr::apply_retention_mask(pairs, ok->view(), stream, mr);
+        auto l_ok = ops.test(left_map, n_left, cudf::binary_operator::NOT_EQUAL);
+        auto r_ok = ops.test(right_map, n_right, cudf::binary_operator::NOT_EQUAL);
+        auto ok = ops.test(l_ok->view(), r_ok->view(), cudf::binary_operator::NULL_LOGICAL_AND);
+        auto kept = ops.filter(cudf::table_view({left_map, right_map}), ok->view());
         if (kept->num_rows() < 2) return;
         // (l, r) arrive sorted by (l, r), so the first row of each y row r is
         // its smallest matching x row and every later row of r is a repeat:
-        // the second matcher of r is the smallest l among r's repeats, and the
-        // x row `at` where vctrs first meets a repeat is the smallest l over
-        // all repeat rows. No sort: the first rows come from a hash.
-        cudf::table_view kept_view = kept->view();
-        auto firsts = cudf::distinct_indices(cudf::table_view({kept_view.column(1)}),
+        // the second matcher of r is the smallest l among r's repeats, and
+        // right_multi_at is the smallest l over all repeat rows. No sort: the
+        // first rows come from a hash.
+        auto firsts = cudf::distinct_indices(cudf::table_view({kept->view().column(1)}),
                                              cudf::duplicate_keep_option::KEEP_FIRST,
                                              cudf::null_equality::EQUAL,
-                                             cudf::nan_equality::ALL_EQUAL, stream, mr);
-        if (firsts->size() == kept_view.num_rows()) return;  // no y row twice
-        auto is_repeat = cudf::make_column_from_scalar(
-            cudf::numeric_scalar<bool>(true, true, stream), kept_view.num_rows(), stream, mr);
-        cudf::numeric_scalar<bool> not_repeat(false, true, stream);
+                                             cudf::nan_equality::ALL_EQUAL, ops.stream, ops.mr);
+        if (firsts->size() == kept->num_rows()) return;  // no y row twice
+        auto is_repeat = ops.flags(true, kept->num_rows());
+        cudf::numeric_scalar<bool> not_repeat(false, true, ops.stream);
         auto marked = cudf::scatter(
             std::vector<std::reference_wrapper<cudf::scalar const>>{not_repeat}, firsts->view(),
-            cudf::table_view({is_repeat->view()}), stream, mr);
-        auto cand = cuplyr::apply_retention_mask(kept_view, marked->view().column(0), stream, mr);
-        if (cand->num_rows() == 0) return;
-        auto cl = cand->view().column(0);
-        auto cr = cand->view().column(1);
-        auto min_l = cudf::reduce(cl, *cudf::make_min_aggregation<cudf::reduce_aggregation>(), i32,
-                                  stream, mr);
-        at = host_int(min_l);
-        if (at < 0) return;
-        cudf::numeric_scalar<cudf::size_type> at_scalar(at, true, stream);
-        auto at_mask = cudf::binary_operation(cl, at_scalar, cudf::binary_operator::EQUAL,
-                                              cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-        auto at_rows = cuplyr::apply_retention_mask(cudf::table_view({cr}), at_mask->view(), stream, mr);
+            cudf::table_view({is_repeat->view()}), ops.stream, ops.mr);
+        auto repeats = ops.filter(kept->view(), marked->view().column(0));
+        auto repeat_l = repeats->view().column(0);
+        right_multi_at = ops.min(repeat_l);
+        if (right_multi_at < 0) return;
+
+        auto is_at = ops.test(repeat_l, right_multi_at, cudf::binary_operator::EQUAL);
+        auto at_rows = ops.filter(cudf::table_view({repeats->view().column(1)}), is_at->view());
         auto rows = at_rows->view().column(0);
         if (y_order.num_columns() == 0 || rows.size() == 1) {
-            first = host_int(cudf::reduce(
-                rows, *cudf::make_min_aggregation<cudf::reduce_aggregation>(), i32, stream, mr));
+            right_multi_first = ops.min(rows);
             return;
         }
         // non-equi: the first of those y rows in the order of its condition
         // columns (nulls last), then row
-        auto ycols = cudf::gather(y_order, rows, cudf::out_of_bounds_policy::DONT_CHECK, stream, mr);
-        std::vector<cudf::column_view> key_cols;
-        for (cudf::size_type c = 0; c < ycols->num_columns(); ++c) key_cols.push_back(ycols->view().column(c));
+        auto ycols = ops.gather(y_order, rows);
+        const cudf::table_view yview = ycols->view();
+        std::vector<cudf::column_view> key_cols(yview.begin(), yview.end());
         key_cols.push_back(rows);
         auto ord = cudf::stable_sorted_order(
             cudf::table_view(key_cols),
             std::vector<cudf::order>(key_cols.size(), cudf::order::ASCENDING),
-            std::vector<cudf::null_order>(key_cols.size(), cudf::null_order::AFTER), stream, mr);
-        auto top = cudf::get_element(ord->view(), 0, stream, mr);
-        auto pick = cudf::get_element(rows, static_cast<cudf::numeric_scalar<cudf::size_type>&>(*top).value(stream),
-                                      stream, mr);
-        first = host_int(pick);
+            std::vector<cudf::null_order>(key_cols.size(), cudf::null_order::AFTER), ops.stream,
+            ops.mr);
+        auto top = cudf::get_element(ord->view(), 0, ops.stream, ops.mr);
+        right_multi_first =
+            ops.host_int(*cudf::get_element(rows, ops.host_int(*top), ops.stream, ops.mr));
     };
 
     int left_multi_first = -1;
-    int right_multi_at = -1;
-    int right_multi_first = -1;
     if (need.left || need.right_if_left) left_multi_first = first_multi(left_map, n_left);
     if (need.right || (need.right_if_left && left_multi_first >= 0)) {
-        // a y row matched twice at all? one count over the right map;
-        // right_repeat() is for the joins that have one
-        if (first_multi(right_map, n_right) >= 0) right_repeat(right_multi_at, right_multi_first);
+        if (first_multi(right_map, n_right) >= 0) find_right_repeat();
     }
-    int left_unmatched_first = first_unmatched(left_map, n_left, n_left);
-    int right_unmatched_first = first_unmatched(right_map, n_right, n_right);
+    const int left_unmatched_first = first_unmatched(left_map, n_left);
+    const int right_unmatched_first = first_unmatched(right_map, n_right);
 
     return Rcpp::List::create(
         Rcpp::Named("left_multi_first") = left_multi_first,
@@ -409,323 +386,132 @@ Rcpp::List join_map_stats(
     );
 }
 
-// -----------------------------------------------------------------------
-// `multiple=` device-side filtering (Phase 7 J5, scratchpad/
-// phase7_joins_design.md section 1.3 steps 4-5).
+// multiple = "first"/"any"/"last" on pairs sorted by (left, right), so every x
+// row's matches are one contiguous run ("any" is "first", as in dplyr's own
+// backend). dplyr groups by x whatever the join type. Rows with the left
+// sentinel (the unmatched y rows) are no x row's matches and always stay.
 //
-// dplyr's `multiple=` semantics group by LEFT (x/"needles") regardless of
-// join type -- empirically verified (a right_join(x, y, multiple = "first")
-// still caps the number of Y rows per X row, not the reverse) -- so this
-// operates on `left_map` alone, and is called AFTER build_join_result()'s
-// stable sort (map rows are already ascending by (left_map, right_map),
-// which makes every left-value's matches a contiguous run: "first"/"last"
-// per group is just "first/last row of each run").
-//
-// Sentinel-left rows (`left_map == n_left`, the unmatched-right tail
-// gpu_full_join()/gpu_right_join() assemble) are EXEMPT from grouping --
-// they don't represent any real x row's multiplicity, and multiple of them
-// legitimately share the same sentinel value without being "the same
-// group" -- so they must never be collapsed down to one row.
-//
-// `reclassify_excess`: false for left_join/inner_join -- their contract
-// never surfaces an "extra" row for a capped-out match (verified
-// empirically: left_join(multiple = "first") returns exactly one row per
-// left row, no phantom row for the dropped match), so excess rows are
-// simply DROPPED via a boolean mask. true for full_join/right_join --
-// their contract is that EVERY right row survives regardless of `multiple=`
-// capping (verified empirically: the capped-out right row reappears as an
-// additional unmatched-right row, left columns NA) -- so excess rows are
-// RECLASSIFIED (one sentinel row per y row no kept pair uses) rather than
-// dropped, which requires a second stable sort afterward to relocate them
-// into the unmatched-right tail (in right_map order, same contract as any
-// other unmatched-right row).
-std::pair<std::unique_ptr<cudf::column>, std::unique_ptr<cudf::column>> apply_multiple_filter(
-    cudf::column_view left_map_view,
-    cudf::column_view right_map_view,
-    const std::string& multiple,
-    cudf::size_type n_left,
-    bool reclassify_excess,
-    cuda::stream_ref stream,
-    rmm::device_async_resource_ref mr) {
-
-    // "any" behaves like "first" in this backend -- verified empirically
-    // against dplyr 1.2.1 (both pick the smallest matching right-row index
-    // deterministically on the data.frame/vctrs backend dplyr itself uses),
-    // so no separate code path is needed. Anything else is a caller bug: R
-    // validates `multiple`, and "error"/"warning" never get this far.
-    if (multiple != "all" && multiple != "any" && multiple != "first" &&
-        multiple != "last") {
+// `keep_right` (right/full joins): every y row survives the capping, so a y row
+// that only occurs in dropped pairs comes back as ONE unmatched row. A y row
+// some kept pair uses does not. Otherwise the dropped pairs are just gone.
+std::unique_ptr<cudf::table> apply_multiple_filter(const cudf::table_view& pairs,
+                                                   const std::string& multiple,
+                                                   cudf::size_type n_left, bool keep_right,
+                                                   const MapOps& ops) {
+    // R validates `multiple`; "error"/"warning" never get this far.
+    if (multiple != "any" && multiple != "first" && multiple != "last") {
         Rcpp::stop("internal error: unsupported multiple = \"%s\"", multiple);
     }
-    if (multiple == "all") {
-        return {std::make_unique<cudf::column>(left_map_view, stream, mr),
-                std::make_unique<cudf::column>(right_map_view, stream, mr)};
-    }
 
-    // Never a real left index (>= 0) or the sentinel (== n_left): safe as a
-    // shift boundary-fill value so the first/last row of the whole array is
-    // always its own "edge", regardless of what real value it holds.
-    cudf::numeric_scalar<cudf::size_type> boundary_scalar(-1, true, stream);
-    cudf::size_type offset = (multiple == "last") ? -1 : 1;
-    auto neighbor = cudf::shift(left_map_view, offset, boundary_scalar, stream, mr);
+    // A pair is its run's first (last) when the left value before (after) it
+    // differs; -1 past the ends is never a real index nor the sentinel.
+    auto left_map = pairs.column(0);
+    cudf::numeric_scalar<cudf::size_type> boundary_scalar(-1, true, ops.stream);
+    auto neighbor = cudf::shift(left_map, multiple == "last" ? -1 : 1, boundary_scalar, ops.stream,
+                                ops.mr);
+    auto is_edge = ops.test(left_map, neighbor->view(), cudf::binary_operator::NOT_EQUAL);
+    auto is_sentinel = ops.test(left_map, n_left, cudf::binary_operator::EQUAL);
+    auto keep_mask = ops.test(is_edge->view(), is_sentinel->view(), cudf::binary_operator::LOGICAL_OR);
 
-    // is_edge: this row's left_map differs from its "previous" (multiple =
-    // "first"/"any", offset = 1) or "next" (multiple = "last", offset = -1)
-    // neighbor -- i.e. it is the first/last row of its contiguous run of
-    // equal left_map values (guaranteed contiguous by the caller's ascending
-    // sort on (left_map, right_map)).
-    auto is_edge = cudf::binary_operation(
-        left_map_view, neighbor->view(), cudf::binary_operator::NOT_EQUAL,
-        cudf::data_type(cudf::type_id::BOOL8), stream, mr);
+    auto kept = ops.filter(pairs, keep_mask->view());
+    if (!keep_right) return kept;
 
-    cudf::numeric_scalar<cudf::size_type> n_left_scalar(n_left, true, stream);
-    auto is_sentinel = cudf::binary_operation(
-        left_map_view, n_left_scalar, cudf::binary_operator::EQUAL,
-        cudf::data_type(cudf::type_id::BOOL8), stream, mr);
+    auto excess_mask = ops.negate(keep_mask->view());
+    auto excess_right = ops.filter(cudf::table_view({pairs.column(1)}), excess_mask->view());
+    if (excess_right->num_rows() == 0) return kept;
 
-    // keep_mask: the chosen edge of each real group, OR any sentinel row
-    // (always kept, never collapsed with its sentinel-sharing neighbors).
-    auto keep_mask = cudf::binary_operation(
-        is_edge->view(), is_sentinel->view(), cudf::binary_operator::LOGICAL_OR,
-        cudf::data_type(cudf::type_id::BOOL8), stream, mr);
-
-    if (!reclassify_excess) {
-        cudf::table_view map_tbl({left_map_view, right_map_view});
-        auto filtered = cuplyr::apply_retention_mask(map_tbl, keep_mask->view(), stream, mr);
-        auto cols = filtered->release();
-        return {std::move(cols[0]), std::move(cols[1])};
-    }
-
-    // Excess rows: a y row that only appears in capped-out pairs becomes ONE
-    // unmatched-y row (left sentinel `n_left`); a y row that survives in some
-    // kept pair is not unmatched at all (dplyr: the remaining y rows are the
-    // ones no kept pair uses, each once -- a tied/duplicated match used to
-    // reappear once per capped-out pair).
-    auto excess_mask = cudf::unary_operation(keep_mask->view(), cudf::unary_operator::NOT, stream, mr);
-    cudf::table_view map_tbl({left_map_view, right_map_view});
-    auto kept = cuplyr::apply_retention_mask(map_tbl, keep_mask->view(), stream, mr);
-    cudf::table_view excess_right_in({right_map_view});
-    auto excess_right = cuplyr::apply_retention_mask(excess_right_in, excess_mask->view(), stream, mr);
-    if (excess_right->num_rows() == 0) {
-        auto cols = kept->release();
-        return {std::move(cols[0]), std::move(cols[1])};
-    }
     auto distinct_excess = cudf::distinct(excess_right->view(), {0},
                                           cudf::duplicate_keep_option::KEEP_ANY,
                                           cudf::null_equality::EQUAL,
-                                          cudf::nan_equality::ALL_EQUAL, stream, mr);
-    cudf::table_view kept_right({kept->view().column(1)});
-    auto used = cuplyr::make_filtered_join(kept_right, cudf::null_equality::EQUAL, stream);
-    auto unused_idx = used->anti_join(distinct_excess->view(), stream, mr);
-    cudf::column_view unused_idx_view(cudf::device_span<cudf::size_type const>(
-        unused_idx->data(), unused_idx->size()));
-    auto tail_right = cudf::gather(distinct_excess->view(), unused_idx_view,
-                                   cudf::out_of_bounds_policy::DONT_CHECK, stream, mr);
-    auto tail_left = cudf::make_column_from_scalar(n_left_scalar, tail_right->num_rows(), stream, mr);
+                                          cudf::nan_equality::ALL_EQUAL, ops.stream, ops.mr);
+    auto used = cuplyr::make_filtered_join(cudf::table_view({kept->view().column(1)}),
+                                           cudf::null_equality::EQUAL, ops.stream);
+    auto unused_idx = used->anti_join(distinct_excess->view(), ops.stream, ops.mr);
+    auto tail_right = ops.gather(distinct_excess->view(), cuplyr::map_as_column_view(*unused_idx));
+    auto tail_left = ops.ints(n_left, tail_right->num_rows());
 
-    auto new_left_map = cudf::concatenate(
-        std::vector<cudf::column_view>{kept->view().column(0), tail_left->view()}, stream, mr);
-    auto new_right_map = cudf::concatenate(
-        std::vector<cudf::column_view>{kept->view().column(1), tail_right->view().column(0)},
-        stream, mr);
-
-    // Re-sort: the tail rows must land in the unmatched-right tail, in
-    // right_map order, like any other unmatched-right row (same mechanism
-    // gpu_right_join() itself relies on for its own sentinel-tagged rows).
-    cudf::table_view remapped_tbl({new_left_map->view(), new_right_map->view()});
-    std::vector<cudf::order> order_cols = {cudf::order::ASCENDING, cudf::order::ASCENDING};
-    auto order = cudf::stable_sorted_order(remapped_tbl, order_cols);
-    auto resorted = cudf::gather(remapped_tbl, order->view(),
-                                 cudf::out_of_bounds_policy::DONT_CHECK, stream, mr);
-    auto cols = resorted->release();
-    return {std::move(cols[0]), std::move(cols[1])};
+    auto new_left_map = ops.append(kept->view().column(0), tail_left->view());
+    auto new_right_map = ops.append(kept->view().column(1), tail_right->view().column(0));
+    return sort_pairs(cudf::table_view({new_left_map->view(), new_right_map->view()}), ops);
 }
 
-struct JoinBuildResult {
-    std::unique_ptr<cudf::table> table;
-    Rcpp::List diag;
-};
+// From a pair of raw join maps to the result: list(ptr, diag). Sorting the pairs
+// by (left, right) IS dplyr's row order (x order, y matches in y order, then the
+// unmatched y rows). `keep_right`: every y row is in the result (right/full).
+// `y_order_cols`: see join_map_stats().
+Rcpp::List build_join_result(const JoinInput& in, const cudf::column_view& left_map_in,
+                             const cudf::column_view& right_map_in, bool keep_right,
+                             const std::string& multiple, const std::string& relationship,
+                             const std::vector<cudf::size_type>& y_order_cols = {}) {
+    const MapOps ops{};
+    const cudf::size_type n_left = in.left.num_rows();
+    const cudf::size_type n_right = in.right.num_rows();
 
-// The seven-step join-map pipeline (Phase 7 J4/J5, scratchpad/
-// phase7_joins_design.md section 1.3): device sanitize (incl. the >= nrows
-// sentinel gap) -> diag stats -> stable sort (this IS dplyr's row-order
-// contract) -> multiple= filter (J5) -> gather/coalesce. Applied uniformly
-// to left/inner/full/right -- semi/anti/cross never call this (they have no
-// multiple=/unmatched=/relationship= in dplyr's own signatures, so no
-// diagnostics/filtering are needed there).
-//
-// `multiple`/`reclassify_excess`: see apply_multiple_filter()'s own comment.
-// `reclassify_excess` is meaningless (never read) when `multiple == "all"`,
-// so callers may pass either value in that case -- gpu_left_join()/
-// gpu_inner_join() pass `false` (their own contract) unconditionally.
-JoinBuildResult build_join_result(
-    const cudf::table_view& left_view,
-    const cudf::table_view& right_view,
-    const cudf::column_view& left_map_in,
-    const cudf::column_view& right_map_in,
-    const std::vector<cudf::size_type>& right_keep_cols,
-    const std::vector<cudf::size_type>& left_key_cols = {},
-    const std::vector<cudf::size_type>& right_key_cols = {},
-    const std::string& multiple = "all",
-    bool reclassify_excess = false,
-    const std::string& relationship = "",
-    const std::vector<cudf::size_type>& y_order_cols = {}) {
-
-    auto stream = cudf::get_default_stream();
-    auto mr = rmm::mr::get_current_device_resource_ref();
-
-    // Step 1: device-side sanitize (replaces the old host round-trip;
-    // fixes the latent >= nrows sentinel gap). Every join map downstream of
-    // this point uses exactly one canonical sentinel value per side
-    // (left_view.num_rows() / right_view.num_rows()).
-    auto left_map_col = sanitize_join_map(left_map_in, left_view.num_rows(), stream, mr);
-    auto right_map_col = sanitize_join_map(right_map_in, right_view.num_rows(), stream, mr);
-
-    cudf::column_view left_map_view = left_map_col->view();
-    cudf::column_view right_map_view = right_map_col->view();
-
-    // Step 3: stable sort by (left_map, right_map) -- KEEP, this IS the
-    // dplyr row-order contract (left/inner/full: left-row order, right
-    // matches in right-index order; right: x-matched order then unmatched-y
-    // tail, since gpu_right_join() below assembles its map so unmatched-y
-    // rows carry the sentinel n_left as their left_map value, which sorts
-    // strictly after every real left index).
-    cudf::table_view map_tbl({left_map_view, right_map_view});
-    std::vector<cudf::order> order_cols = {cudf::order::ASCENDING, cudf::order::ASCENDING};
-    auto order = cudf::stable_sorted_order(map_tbl, order_cols);
-    auto sorted_maps = cudf::gather(map_tbl, order->view(),
-                                    cudf::out_of_bounds_policy::DONT_CHECK,
-                                    stream, mr);
-    auto sorted_view = sorted_maps->view();
-    left_map_view = sorted_view.column(0);
-    right_map_view = sorted_view.column(1);
-
-    // Step 3.5 (Phase 7 J5): multiple= filtering, on the now-sorted maps
-    // (see apply_multiple_filter()'s own comment for the grouping/
-    // sentinel-exemption/reclassification rules). Skipped entirely -- no
-    // extra allocation, no extra kernel launch -- when multiple == "all"
-    // (the overwhelmingly common case, and the only value every join call
-    // site used before Phase 7 J5), so a default-argument join call pays
-    // exactly the same cost it did before this filtering step existed.
-    // `filtered_left`/`filtered_right` hold ownership so the views below
-    // stay valid for the rest of this function when filtering did run.
-    std::unique_ptr<cudf::column> filtered_left;
-    std::unique_ptr<cudf::column> filtered_right;
+    auto left_clean = sanitize_join_map(left_map_in, n_left, ops);
+    auto right_clean = sanitize_join_map(right_map_in, n_right, ops);
+    auto pairs = sort_pairs(cudf::table_view({left_clean->view(), right_clean->view()}), ops);
     if (multiple != "all") {
-        std::tie(filtered_left, filtered_right) = apply_multiple_filter(
-            left_map_view, right_map_view, multiple,
-            left_view.num_rows(), reclassify_excess, stream, mr);
-        left_map_view = filtered_left->view();
-        right_map_view = filtered_right->view();
+        pairs = apply_multiple_filter(pairs->view(), multiple, n_left, keep_right, ops);
     }
+    const cudf::column_view left_map = pairs->view().column(0);
+    const cudf::column_view right_map = pairs->view().column(1);
 
-    // Step 3.6: first-offender diagnostics (Phase 7 J5: consumed by
-    // check_join_cardinality() in R, R/join.R), computed on the maps the
-    // result is gathered from, i.e. AFTER the multiple= filter: vctrs
-    // resolves `multiple` before it checks `relationship=` and before it
-    // decides which y rows are "remaining" for `unmatched = "error"`
-    // (verified against dplyr 1.2.1: y rows capped out by
-    // multiple = "first" make `unmatched = "error"` fail, and a
-    // many-to-one relationship passes once each x row keeps one match).
-    // Only individual scalars are transferred to the host (see
-    // join_map_stats()'s own comment), never the full map. For right/full
-    // joins the capped-out y rows are the reclassified unmatched-y tail.
-    // (#263) The y row of a relationship check or of the many-to-many warning
-    // is only worked out when the R side will read it (join_multi_need()).
-    Rcpp::List diag = join_map_stats(left_map_view, right_map_view,
-                                     left_view.num_rows(), right_view.num_rows(),
-                                     stream, mr, join_multi_need(relationship, multiple),
-                                     select_table_view(right_view, y_order_cols));
+    // After the multiple= filter: vctrs resolves `multiple` before it checks
+    // `relationship` and before it decides which y rows are left over for
+    // unmatched = "error" (y rows capped out by multiple = "first" fail it, and
+    // many-to-one passes once each x row keeps one match).
+    Rcpp::List diag = join_map_stats(left_map, right_map, n_left, n_right,
+                                     join_multi_need(relationship, multiple),
+                                     in.right.select(y_order_cols), ops);
 
-    auto right_subview = select_table_view(right_view, right_keep_cols);
+    std::vector<cudf::size_type> right_keep;
+    for (cudf::size_type i = 0; i < in.right.num_columns(); ++i) {
+        if (std::find(in.right_drop.begin(), in.right_drop.end(), i) == in.right_drop.end()) {
+            right_keep.push_back(i);
+        }
+    }
+    auto left_gathered = ops.gather(in.left, left_map, cudf::out_of_bounds_policy::NULLIFY);
+    auto right_gathered = ops.gather(in.right.select(right_keep), right_map,
+                                     cudf::out_of_bounds_policy::NULLIFY);
 
-    // Step 4/6: gather + key coalescing.
-    auto left_gathered = cudf::gather(
-        left_view, left_map_view,
-        cudf::out_of_bounds_policy::NULLIFY,
-        stream, mr
-    );
-
-    auto right_gathered = cudf::gather(
-        right_subview, right_map_view,
-        cudf::out_of_bounds_policy::NULLIFY,
-        stream, mr
-    );
-
-    // Join-key coalescing (scratchpad/unification_design.md Part C, P1):
-    // right-only rows (full_join) or unmatched-right rows (right_join) have
-    // no left source row, so left_map points out of bounds and
-    // left_gathered's key columns come back NULL for them, even though the
-    // right table's own key columns (which this function's caller has NOT
-    // included in right_keep_cols, since keep = FALSE drops them) hold the
-    // real values for those exact rows. Gather the right table's raw key
-    // columns via the same right_map (before they were dropped) and
-    // coalesce them into the left-gathered key columns so those rows get
-    // the key filled in from the right side, matching dplyr's full_join()/
-    // right_join() contract. Only full_join()/right_join() pass non-empty
-    // left_key_cols/right_key_cols; left/inner joins are unaffected (and
-    // for those join types every left-gathered key value is already
-    // non-null, so this would be a no-op anyway).
-    std::vector<std::unique_ptr<cudf::column>> coalesced_keys;
-    if (!left_key_cols.empty()) {
-        auto right_key_view = select_table_view(right_view, right_key_cols);
-        auto right_key_gathered = cudf::gather(
-            right_key_view, right_map_view,
-            cudf::out_of_bounds_policy::NULLIFY,
-            stream, mr
-        );
-        auto right_key_cols_vec = right_key_gathered->release();
-        coalesced_keys.reserve(left_key_cols.size());
-        for (size_t i = 0; i < left_key_cols.size(); ++i) {
+    // keep = FALSE: an unmatched y row has no x row to take the key from, so its
+    // key values come from the dropped y key columns. With keep = TRUE both key
+    // columns are in the result and x's stays NA. All replacements are computed
+    // before any is stored: join_by(a == b, a == c) names a left key twice.
+    std::vector<ColPtr> coalesced_keys;
+    if (keep_right && !in.right_drop.empty() && !in.left_keys.empty()) {
+        auto right_key_cols = ops.gather(in.right.select(in.right_keys), right_map,
+                                         cudf::out_of_bounds_policy::NULLIFY)->release();
+        for (size_t i = 0; i < in.left_keys.size(); ++i) {
             coalesced_keys.push_back(cudf::replace_nulls(
-                left_gathered->view().column(left_key_cols[i]),
-                right_key_cols_vec[i]->view(),
-                stream, mr));
+                left_gathered->view().column(in.left_keys[i]), right_key_cols[i]->view(),
+                ops.stream, ops.mr));
         }
     }
 
-    auto left_cols = left_gathered->release();
-    auto right_cols = right_gathered->release();
-
-    for (size_t i = 0; i < left_key_cols.size(); ++i) {
-        left_cols[left_key_cols[i]] = std::move(coalesced_keys[i]);
+    auto cols = left_gathered->release();
+    for (size_t i = 0; i < coalesced_keys.size(); ++i) {
+        cols[in.left_keys[i]] = std::move(coalesced_keys[i]);
     }
-
-    std::vector<std::unique_ptr<cudf::column>> result_cols;
-    result_cols.reserve(left_cols.size() + right_cols.size());
-
-    for (auto& col : left_cols) {
-        result_cols.push_back(std::move(col));
+    for (auto& col : right_gathered->release()) {
+        cols.push_back(std::move(col));
     }
-    for (auto& col : right_cols) {
-        result_cols.push_back(std::move(col));
-    }
-
-    return JoinBuildResult{
-        std::make_unique<cudf::table>(std::move(result_cols)),
-        diag
-    };
-}
-
-std::vector<cudf::size_type> compute_right_keep_cols(
-    const cudf::table_view& right_view,
-    const std::vector<cudf::size_type>& right_drop_cols) {
-    std::set<cudf::size_type> drop_set(right_drop_cols.begin(), right_drop_cols.end());
-    std::vector<cudf::size_type> keep;
-    keep.reserve(right_view.num_columns() - drop_set.size());
-    for (cudf::size_type i = 0; i < right_view.num_columns(); ++i) {
-        if (drop_set.count(i) == 0) {
-            keep.push_back(i);
-        }
-    }
-    return keep;
-}
-
-SEXP wrap_join_build_result(JoinBuildResult&& build) {
     return Rcpp::List::create(
-        Rcpp::Named("ptr") = cuplyr::make_gpu_table_xptr(std::move(build.table)),
-        Rcpp::Named("diag") = build.diag
+        Rcpp::Named("ptr") =
+            cuplyr::make_gpu_table_xptr(std::make_unique<cudf::table>(std::move(cols))),
+        Rcpp::Named("diag") = diag
     );
+}
+
+// left/inner/full equi join: `join(left_keys, right_keys, null_equality)` is cudf's.
+template <typename JoinFn>
+Rcpp::List equi_join(const JoinInput& in, bool nulls_equal, bool keep_right,
+                     const std::string& multiple, const std::string& relationship, JoinFn join) {
+    EquiKeys keys(in, nulls_equal);
+    auto [left_map, right_map] = join(keys.left, keys.right, keys.nulls);
+    return build_join_result(in, cuplyr::map_as_column_view(*left_map),
+                             cuplyr::map_as_column_view(*right_map), keep_right, multiple,
+                             relationship);
 }
 
 } // namespace
@@ -739,38 +525,9 @@ SEXP gpu_left_join(SEXP xptr_left,
                    bool nulls_equal = true,
                    std::string multiple = "all",
                    std::string relationship = "") {
-    using namespace cuplyr;
-
-    Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
-    Rcpp::XPtr<GpuTablePtr> right_ptr(xptr_right);
-
-    cudf::table_view left_view = get_table_view(left_ptr);
-    cudf::table_view right_view = get_table_view(right_ptr);
-
-    auto left_keys = to_index_vec(left_key_cols);
-    auto right_keys = to_index_vec(right_key_cols);
-    auto right_drop = to_index_vec(right_drop_cols);
-
-    std::vector<std::unique_ptr<cudf::column>> nan_nulled_keys;
-    auto left_key_view = select_join_keys(left_view, left_keys, nulls_equal, nan_nulled_keys);
-    auto right_key_view = select_join_keys(right_view, right_keys, nulls_equal, nan_nulled_keys);
-
-    auto null_equality = nulls_equal ? cudf::null_equality::EQUAL
-                                     : cudf::null_equality::UNEQUAL;
-    auto [left_map, right_map] = cudf::left_join(
-        left_key_view, right_key_view, null_equality);
-
-    auto right_keep = compute_right_keep_cols(right_view, right_drop);
-    // reclassify_excess = false: left_join never surfaces a capped-out
-    // right match as its own row (verified empirically, Phase 7 J5) -- an
-    // excess match beyond multiple = "first"/"last"'s pick is dropped
-    // outright, not reclassified.
-    auto build = build_join_result(left_view, right_view,
-                                   map_as_column_view(*left_map),
-                                   map_as_column_view(*right_map),
-                                   right_keep, {}, {}, multiple, false, relationship);
-
-    return wrap_join_build_result(std::move(build));
+    JoinInput in(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols);
+    return equi_join(in, nulls_equal, false, multiple, relationship,
+                     [](const auto&... keys) { return cudf::left_join(keys...); });
 }
 
 // [[Rcpp::export]]
@@ -782,37 +539,9 @@ SEXP gpu_inner_join(SEXP xptr_left,
                     bool nulls_equal = true,
                     std::string multiple = "all",
                     std::string relationship = "") {
-    using namespace cuplyr;
-
-    Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
-    Rcpp::XPtr<GpuTablePtr> right_ptr(xptr_right);
-
-    cudf::table_view left_view = get_table_view(left_ptr);
-    cudf::table_view right_view = get_table_view(right_ptr);
-
-    auto left_keys = to_index_vec(left_key_cols);
-    auto right_keys = to_index_vec(right_key_cols);
-    auto right_drop = to_index_vec(right_drop_cols);
-
-    std::vector<std::unique_ptr<cudf::column>> nan_nulled_keys;
-    auto left_key_view = select_join_keys(left_view, left_keys, nulls_equal, nan_nulled_keys);
-    auto right_key_view = select_join_keys(right_view, right_keys, nulls_equal, nan_nulled_keys);
-
-    auto null_equality = nulls_equal ? cudf::null_equality::EQUAL
-                                     : cudf::null_equality::UNEQUAL;
-    auto [left_map, right_map] = cudf::inner_join(
-        left_key_view, right_key_view, null_equality);
-
-    auto right_keep = compute_right_keep_cols(right_view, right_drop);
-    // reclassify_excess = false: same rationale as gpu_left_join() above --
-    // inner_join never surfaces unmatched rows of either side at all, so a
-    // capped-out excess match is dropped outright.
-    auto build = build_join_result(left_view, right_view,
-                                   map_as_column_view(*left_map),
-                                   map_as_column_view(*right_map),
-                                   right_keep, {}, {}, multiple, false, relationship);
-
-    return wrap_join_build_result(std::move(build));
+    JoinInput in(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols);
+    return equi_join(in, nulls_equal, false, multiple, relationship,
+                     [](const auto&... keys) { return cudf::inner_join(keys...); });
 }
 
 // [[Rcpp::export]]
@@ -824,54 +553,15 @@ SEXP gpu_full_join(SEXP xptr_left,
                    bool nulls_equal = true,
                    std::string multiple = "all",
                    std::string relationship = "") {
-    using namespace cuplyr;
-
-    Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
-    Rcpp::XPtr<GpuTablePtr> right_ptr(xptr_right);
-
-    cudf::table_view left_view = get_table_view(left_ptr);
-    cudf::table_view right_view = get_table_view(right_ptr);
-
-    auto left_keys = to_index_vec(left_key_cols);
-    auto right_keys = to_index_vec(right_key_cols);
-    auto right_drop = to_index_vec(right_drop_cols);
-
-    std::vector<std::unique_ptr<cudf::column>> nan_nulled_keys;
-    auto left_key_view = select_join_keys(left_view, left_keys, nulls_equal, nan_nulled_keys);
-    auto right_key_view = select_join_keys(right_view, right_keys, nulls_equal, nan_nulled_keys);
-
-    auto null_equality = nulls_equal ? cudf::null_equality::EQUAL
-                                     : cudf::null_equality::UNEQUAL;
-    auto [left_map, right_map] = cudf::full_join(
-        left_key_view, right_key_view, null_equality);
-
-    auto right_keep = compute_right_keep_cols(right_view, right_drop);
-
-    // Only coalesce when the right table's key columns were actually dropped
-    // (i.e. `keep = FALSE`, dplyr's default). With `keep = TRUE` both tables'
-    // raw key columns survive uncombined in the output, and the left copy
-    // must stay exactly as gathered (NA for right-only rows) -- coalescing
-    // it would silently corrupt the `keep = TRUE` contract.
-    std::vector<cudf::size_type> coalesce_left_keys;
-    std::vector<cudf::size_type> coalesce_right_keys;
-    if (!right_drop.empty()) {
-        coalesce_left_keys = left_keys;
-        coalesce_right_keys = right_keys;
-    }
-
-    // reclassify_excess = true: full_join always keeps every right row --
-    // a capped-out excess match (multiple = "first"/"last") reappears as
-    // an additional unmatched-right row (verified empirically, Phase 7 J5),
-    // rather than being dropped.
-    auto build = build_join_result(left_view, right_view,
-                                   map_as_column_view(*left_map),
-                                   map_as_column_view(*right_map),
-                                   right_keep, coalesce_left_keys, coalesce_right_keys,
-                                   multiple, true, relationship);
-
-    return wrap_join_build_result(std::move(build));
+    JoinInput in(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols);
+    return equi_join(in, nulls_equal, true, multiple, relationship,
+                     [](const auto&... keys) { return cudf::full_join(keys...); });
 }
 
+// dplyr's right_join() puts the matched rows first, in x order, then the
+// unmatched y rows in y order; a swapped left_join(y, x) would give y's order.
+// So: the inner join's pairs, plus every unmatched y row paired with the left
+// sentinel n_left, which build_join_result() sorts last.
 // [[Rcpp::export]]
 SEXP gpu_right_join(SEXP xptr_left,
                     SEXP xptr_right,
@@ -881,136 +571,27 @@ SEXP gpu_right_join(SEXP xptr_left,
                     bool nulls_equal = true,
                     std::string multiple = "all",
                     std::string relationship = "") {
-    using namespace cuplyr;
+    JoinInput in(xptr_left, xptr_right, left_key_cols, right_key_cols, right_drop_cols);
+    EquiKeys keys(in, nulls_equal);
+    const MapOps ops{};
 
-    // Native right_join (Phase 7 J4 -- see scratchpad/phase7_joins_design.md
-    // section 2). The OLD implementation ran a swapped left_join(y, x) and
-    // reordered columns after the fact, which put unmatched-y rows in
-    // *y's own row order* (cudf::left_join's left-table-order contract,
-    // applied to the swapped call where y played the "left" role). dplyr's
-    // actual right_join() contract is different: x-matched rows in
-    // x('s left_join-style) order FIRST, then unmatched-y rows appended
-    // LAST -- i.e. the same shape as build_join_result()'s existing stable
-    // sort already produces for left_join, just with the roles of "which
-    // side always survives" swapped.
-    //
-    // This reproduces that contract directly: cudf::inner_join(x, y) gives
-    // every MATCHED (x, y) index pair (unspecified order -- the stable sort
-    // below fixes that). Every remaining y row (no x match at all) is found
-    // via a filtered_join anti-join built from x's keys and probed with y's
-    // keys, which returns Y-side (probe-side) indices per the same
-    // build/probe contract gpu_semi_anti_join() above already established --
-    // here the build/probe roles are just swapped (x is the build/filter
-    // side) so the returned indices are into y instead of x. Those
-    // unmatched-y rows are assigned the sentinel `n_left` (one past x's
-    // last valid row index) as their LEFT map value: build_join_result()'s
-    // ascending stable sort on (left_map, right_map) then places every real
-    // left index [0, n_left) -- i.e. every matched row, in x order -- before
-    // the sentinel-tagged unmatched-y rows, which is exactly dplyr's
-    // x-matched-then-unmatched-y-tail contract. (Empirically verified: see
-    // tests/testthat/test-dplyr-join.R's right_join order-pin tests.)
-    Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
-    Rcpp::XPtr<GpuTablePtr> right_ptr(xptr_right);
-
-    cudf::table_view left_view = get_table_view(left_ptr);
-    cudf::table_view right_view = get_table_view(right_ptr);
-
-    auto left_keys = to_index_vec(left_key_cols);
-    auto right_keys = to_index_vec(right_key_cols);
-    auto right_drop = to_index_vec(right_drop_cols);
-
-    std::vector<std::unique_ptr<cudf::column>> nan_nulled_keys;
-    auto left_key_view = select_join_keys(left_view, left_keys, nulls_equal, nan_nulled_keys);
-    auto right_key_view = select_join_keys(right_view, right_keys, nulls_equal, nan_nulled_keys);
-
-    auto null_equality = nulls_equal ? cudf::null_equality::EQUAL
-                                     : cudf::null_equality::UNEQUAL;
-
-    auto stream = cudf::get_default_stream();
-    auto mr = rmm::mr::get_current_device_resource_ref();
-
-    auto [inner_left_map, inner_right_map] = cudf::inner_join(
-        left_key_view, right_key_view, null_equality);
-
-    // Build the hash table from x's keys, probe with y's keys, so the
-    // returned indices are PROBE-side (y) indices with no match in the
-    // build (x) table -- the mirror image of gpu_semi_anti_join()'s
-    // build=right/probe=left arrangement above (there, build=y/probe=x
-    // returns x-side unmatched/matched indices; here it's flipped).
-    //
-    // libcudf 26.02's `set_as_build_table` is passed RIGHT here even though x
-    // (this call's build table) is NOT this join's right-hand table --
-    // verified empirically (filtered_join.cu) that `set_as_build_table::LEFT`
-    // is simply unimplemented ("Left table reuse is yet to be implemented.
-    // Filtered join requires the right table to be the build table"), so
-    // RIGHT is the only supported value regardless of which real table is
-    // passed as `build` (26.10 dropped the argument; make_filtered_join()
-    // hides the difference). It only selects the underlying hash structure
-    // (`cuco::static_set`, a plain membership set -- exactly what an
-    // anti-join's "is this key present at all" check needs); it does not
-    // change which table is `build` vs which is the `probe` argument to
-    // anti_join() below.
-    auto x_filter = cuplyr::make_filtered_join(left_key_view, null_equality, stream);
-    auto unmatched_y = x_filter->anti_join(right_key_view, stream, mr);
-
-    cudf::size_type n_left = left_view.num_rows();
-
-    cudf::column_view inner_left_view = map_as_column_view(*inner_left_map);
-    cudf::column_view inner_right_view = map_as_column_view(*inner_right_map);
-    cudf::column_view unmatched_y_view = map_as_column_view(*unmatched_y);
-
-    // Sentinel column: n_left, repeated once per unmatched-y row. This is
-    // deliberately NOT a negative JoinNoMatch-style sentinel -- it needs to
-    // sort strictly after every real left index [0, n_left) in the
-    // ascending stable sort build_join_result() performs, and `n_left`
-    // itself already is (and is also the same canonical sentinel
-    // sanitize_join_map() would have produced for a genuine negative
-    // sentinel, so this assembled map is already in "sanitized" form for
-    // the left side -- sanitize_join_map() is still applied uniformly
-    // below, but is a no-op for these particular entries).
-    auto sentinel_col = cudf::make_numeric_column(
-        cudf::data_type(cudf::type_to_id<cudf::size_type>()),
-        unmatched_y->size(),
-        cudf::mask_state::UNALLOCATED, stream, mr);
-    if (unmatched_y->size() > 0) {
-        cudf::numeric_scalar<cudf::size_type> sentinel_scalar(n_left, true, stream);
-        cudf::mutable_column_view sentinel_mview = sentinel_col->mutable_view();
-        cudf::fill_in_place(sentinel_mview, 0, unmatched_y->size(), sentinel_scalar, stream);
+    auto [left_map, right_map] = cudf::inner_join(keys.left, keys.right, keys.nulls);
+    // Built from x and probed with y, so the indices are y rows without a match.
+    auto x_filter = cuplyr::make_filtered_join(keys.left, keys.nulls, ops.stream);
+    auto unmatched_y = x_filter->anti_join(keys.right, ops.stream, ops.mr);
+    const auto n_unmatched = static_cast<cudf::size_type>(unmatched_y->size());
+    auto sentinels = ops.no_ints(n_unmatched);
+    if (n_unmatched > 0) {
+        cudf::numeric_scalar<cudf::size_type> n_left(in.left.num_rows(), true, ops.stream);
+        auto view = sentinels->mutable_view();
+        cudf::fill_in_place(view, 0, n_unmatched, n_left, ops.stream);
     }
 
-    auto full_left_map = cudf::concatenate(
-        std::vector<cudf::column_view>{inner_left_view, sentinel_col->view()}, stream, mr);
-    auto full_right_map = cudf::concatenate(
-        std::vector<cudf::column_view>{inner_right_view, unmatched_y_view}, stream, mr);
-
-    auto right_keep = compute_right_keep_cols(right_view, right_drop);
-
-    // keep = FALSE key coalescing: right_join's single output key column
-    // displays under x's name (dplyr's by = c(x_col = y_col) convention,
-    // handled entirely R-side by build_join_output_info()) but its VALUES
-    // must come from y, since right_join is driven by y (every y row
-    // survives; the rows needing coalescing here are exactly the
-    // unmatched-y ones, whose left_map is the sentinel above -- the same
-    // shape of gap full_join()'s coalescing already handles for its
-    // right-only rows). Reuse that exact machinery: pass the same
-    // left_keys/right_keys full_join() does when keep = FALSE.
-    std::vector<cudf::size_type> coalesce_left_keys;
-    std::vector<cudf::size_type> coalesce_right_keys;
-    if (!right_drop.empty()) {
-        coalesce_left_keys = left_keys;
-        coalesce_right_keys = right_keys;
-    }
-
-    // reclassify_excess = true: same rationale as gpu_full_join() above --
-    // right_join always keeps every right (y) row, so a capped-out excess
-    // match reappears as an additional unmatched-right row rather than
-    // being dropped.
-    auto build = build_join_result(left_view, right_view,
-                                   full_left_map->view(), full_right_map->view(),
-                                   right_keep, coalesce_left_keys, coalesce_right_keys,
-                                   multiple, true, relationship);
-
-    return wrap_join_build_result(std::move(build));
+    auto full_left_map = ops.append(cuplyr::map_as_column_view(*left_map), sentinels->view());
+    auto full_right_map = ops.append(cuplyr::map_as_column_view(*right_map),
+                                     cuplyr::map_as_column_view(*unmatched_y));
+    return build_join_result(in, full_left_map->view(), full_right_map->view(), true, multiple,
+                             relationship);
 }
 
 // [[Rcpp::export]]
@@ -1020,120 +601,42 @@ SEXP gpu_semi_anti_join(SEXP xptr_left,
                         Rcpp::IntegerVector right_key_cols,
                         bool is_anti,
                         bool nulls_equal = true) {
-    using namespace cuplyr;
+    JoinInput in(xptr_left, xptr_right, left_key_cols, right_key_cols);
+    EquiKeys keys(in, nulls_equal);
+    const MapOps ops{};
 
-    Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
-    Rcpp::XPtr<GpuTablePtr> right_ptr(xptr_right);
-
-    cudf::table_view left_view = get_table_view(left_ptr);
-    cudf::table_view right_view = get_table_view(right_ptr);
-
-    auto left_keys = to_index_vec(left_key_cols);
-    auto right_keys = to_index_vec(right_key_cols);
-
-    std::vector<std::unique_ptr<cudf::column>> nan_nulled_keys;
-    auto left_key_view = select_join_keys(left_view, left_keys, nulls_equal, nan_nulled_keys);
-    auto right_key_view = select_join_keys(right_view, right_keys, nulls_equal, nan_nulled_keys);
-
-    auto null_equality = nulls_equal ? cudf::null_equality::EQUAL
-                                     : cudf::null_equality::UNEQUAL;
-
-    auto stream = cudf::get_default_stream();
-    auto mr = rmm::mr::get_current_device_resource_ref();
-
-    // Build the hash table from the right/filter table (scratchpad/
-    // phase7_joins_design.md J2's verified fact); probe with the left table.
-    // Returned indices are UNORDERED left-table row indices with no
-    // duplication -- even when multiple right rows match the same left key,
-    // a left row appears at most once.
-    auto joiner = cuplyr::make_filtered_join(right_key_view, null_equality, stream);
-
-    auto indices = is_anti ? joiner->anti_join(left_key_view, stream, mr)
-                           : joiner->semi_join(left_key_view, stream, mr);
-
-    // Sort the index vector ascending before gathering, to reproduce dplyr's
-    // left-row-order contract (filtered_join's result order is unspecified).
-    cudf::device_span<cudf::size_type const> idx_span(indices->data(), indices->size());
-    cudf::column_view idx_col_view(idx_span);
-    cudf::table_view idx_tbl({idx_col_view});
-    auto sorted_idx_tbl = cudf::sort(idx_tbl, {cudf::order::ASCENDING},
-                                     {}, stream, mr);
-    auto sorted_idx_view = sorted_idx_tbl->view().column(0);
-
-    auto result = cudf::gather(left_view, sorted_idx_view,
-                               cudf::out_of_bounds_policy::DONT_CHECK,
-                               stream, mr);
-
-    return make_gpu_table_xptr(std::move(result));
+    // Built from y and probed with x: each x row at most once, however many y
+    // rows match it.
+    auto joiner = cuplyr::make_filtered_join(keys.right, keys.nulls, ops.stream);
+    auto rows = is_anti ? joiner->anti_join(keys.left, ops.stream, ops.mr)
+                        : joiner->semi_join(keys.left, ops.stream, ops.mr);
+    return gather_in_row_order(in.left, *rows, ops);
 }
 
 // [[Rcpp::export]]
 SEXP gpu_cross_join(SEXP xptr_left, SEXP xptr_right) {
-    using namespace cuplyr;
+    cudf::table_view left_view = view_of(xptr_left);
+    cudf::table_view right_view = view_of(xptr_right);
 
-    Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
-    Rcpp::XPtr<GpuTablePtr> right_ptr(xptr_right);
-
-    cudf::table_view left_view = get_table_view(left_ptr);
-    cudf::table_view right_view = get_table_view(right_ptr);
-
-    // 0-column guard: cudf::cross_join() throws cudf::logic_error if either
-    // side has 0 columns (scratchpad/phase7_joins_design.md J3 spec, verified
-    // against the cudf/join/join.hpp doc comment). The R side
-    // (cross_join.tbl_gpu(), R/join.R) already stops with a clearer,
-    // dplyr-flavored message before this is ever called; this is a
-    // defensive backstop against any other caller reaching this entry point
-    // directly with a malformed/empty table.
+    // cudf::cross_join() throws on a table without columns; cross_join.tbl_gpu()
+    // stops first with a dplyr-style message.
     if (left_view.num_columns() == 0 || right_view.num_columns() == 0) {
         Rcpp::stop("cross_join() requires both tables to have at least one column.");
     }
-
-    // No keys, no drops: cudf::cross_join() returns the full cartesian
-    // product with left's columns first (in their original order) followed
-    // by right's columns (in their original order) -- exactly the column
-    // order build_join_output_info() produces for an empty spec with
-    // keep = TRUE (every common name suffixed, nothing dropped), so no
-    // further reordering/selecting is needed here. 0-row inputs on either
-    // side are handled natively by cudf (empty cartesian product, no error);
-    // only the 0-column case above needs a guard.
-    auto result = cudf::cross_join(left_view, right_view);
-
-    return make_gpu_table_xptr(std::move(result));
+    return cuplyr::make_gpu_table_xptr(cudf::cross_join(left_view, right_view));
 }
 
-// -----------------------------------------------------------------------
-// gpu_cond_join(): Phase 7 J7 (scratchpad/phase7_joins_design.md section
-// 1.4/2), the native non-equi join_by() entry point -- one condition IR
-// (already `&`-folded across every non-equi entry and bound to per-side
-// 0-based indices by R/join.R's join_cond_ir_from_spec() + ir_bind_join())
-// dispatched through cuDF's mixed_join (equality keys + AST residual
-// condition) whenever the spec has >= 1 equi condition alongside the
-// non-equi one(s), or conditional_join (pure AST predicate, no equality
-// keys at all) otherwise -- exactly the split R/join.R's
-// join_equi_spec()/join_cond_spec() already compute.
+// A non-equi join_by(). `cond_ir` is the one condition IR R/join.R folds the
+// non-equi conditions into, bound to 0-based column indices per side. It runs as
+// a mixed join when there are equi keys too, else as a conditional join.
 //
-// Every mutating result (left/inner/full/right) is fed through the SAME
-// build_join_result() pipeline every equi join uses (device sanitize ->
-// diag -> stable sort -> multiple= filter -> gather), so
-// check_join_cardinality()'s multiple=/relationship=/unmatched= behavior
-// (R/join.R) applies identically whether the by= spec was equi or non-equi
-// -- verified empirically against dplyr 1.2.1 that these arguments are
-// independent of join_by()'s condition shape. `keep` is always forced
-// TRUE for a non-equi spec (resolve_join_keep(), R/join.R), so there is no
-// join-key column to drop or coalesce on either side: every column of both
-// tables survives untouched, hence the empty `right_drop_cols`/
-// `left_key_cols`/`right_key_cols` arguments to build_join_result() below.
+// `keep`'s NULL default is per condition: only the equi keys' right copies are
+// in `right_drop_cols`, never a non-equi condition's column.
 //
-// right_join() DECISION (see the "right" branch's own comment): cuDF has
-// no mixed_right_join/conditional_right_join at all. Rather than punting
-// non-equi right_join() to the CPU fallback, this reframes it as a LEFT
-// join with x and y's PHYSICAL roles swapped (every y row kept, matched
-// against x), then swaps the two returned index maps back into this
-// package's x-is-left/y-is-right convention before handing them to
-// build_join_result() -- whose own ascending stable sort on (left_map,
-// right_map) then reproduces dplyr's right_join() row-order contract
-// (x-matched order, then unmatched-y tail) exactly the way gpu_right_join()
-// does for the equi case.
+// cudf has no mixed/conditional right join, so right_join() runs as a left join
+// with the PHYSICAL roles swapped (every y row kept, matched against x;
+// build_join_ast()'s `swap_sides` tags the columns to match) and the two maps
+// are swapped back.
 // [[Rcpp::export]]
 SEXP gpu_cond_join(SEXP xptr_left,
                    SEXP xptr_right,
@@ -1146,213 +649,77 @@ SEXP gpu_cond_join(SEXP xptr_left,
                    std::string multiple,
                    std::string relationship,
                    Rcpp::IntegerVector y_order_cols) {
-    using namespace cuplyr;
+    JoinInput in(xptr_left, xptr_right, equi_left_keys, equi_right_keys, right_drop_cols);
+    const bool has_equi = !in.left_keys.empty();
+    const MapOps ops{};
 
-    Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
-    Rcpp::XPtr<GpuTablePtr> right_ptr(xptr_right);
-
-    cudf::table_view left_view = get_table_view(left_ptr);
-    cudf::table_view right_view = get_table_view(right_ptr);
-
-    auto equi_left = to_index_vec(equi_left_keys);
-    auto equi_right = to_index_vec(equi_right_keys);
-    bool has_equi = !equi_left.empty();
-    // (#263) y's condition columns, in `by` order: the order in which vctrs
-    // visits the y rows one x row matched
-    auto order_cols_vec = to_index_vec(y_order_cols);
-    // F55: the equi keys read a NaN as null under na_matches = "never"
-    // (select_join_keys()); the copies must outlive the join calls below.
-    std::vector<std::unique_ptr<cudf::column>> nan_nulled_keys;
-
-    // Phase 7 J7 finding: `keep`'s real `NULL` default is PER CONDITION,
-    // not a whole-join TRUE/FALSE (see resolve_join_keep()'s/
-    // build_join_output_info()'s own R-side docs) -- `right_drop_cols` (R:
-    // lower_join()) only ever names the EQUI subset's right-side columns.
-    // Dropping (right_keep) applies uniformly to every mutating join kind,
-    // exactly like gpu_left_join()/gpu_inner_join()/gpu_full_join() already
-    // drop a redundant right key column whenever keep = FALSE. Coalescing
-    // (filling a right-only/unmatched-right row's null left-gathered key
-    // from the right table) is a DIFFERENT question, gated by join_kind
-    // below (only "full"/"right" can ever produce such a row -- inner/left
-    // never do, same rationale as the equi paths' own {}, {} for those two).
-    auto right_drop = to_index_vec(right_drop_cols);
-    auto right_keep = compute_right_keep_cols(right_view, right_drop);
-
-    auto null_equality = nulls_equal ? cudf::null_equality::EQUAL
-                                     : cudf::null_equality::UNEQUAL;
-
-    auto stream = cudf::get_default_stream();
-    auto mr = rmm::mr::get_current_device_resource_ref();
-
-    // #67: build_join_ast() adds its "both NaN" branch only for a pair of key
-    // columns that both hold a NaN (one host-side scan each, no copy).
+    // build_join_ast() adds its "both NaN" branch only for a pair of key columns
+    // that both hold a NaN (one scan each, no copy).
     auto holds_nan = [](cudf::column_view const& col) {
         return col.size() > 0 && cuplyr::nan_null_mask(col).second > col.null_count();
     };
     cuplyr::join_nan_pair_fn nan_pair = [&](cudf::column_view const& a, cudf::column_view const& b) {
         return nulls_equal && holds_nan(a) && holds_nan(b);
     };
-
-    if (join_kind == "right") {
-        // See this function's own file-level comment for the full
-        // derivation. build_join_ast()'s `swap_sides = true` tags x's
-        // columns as the physical RIGHT table and y's as the physical LEFT
-        // table (the same logical predicate join_by()'s x/y columns always
-        // mean -- only the AST's table_reference tagging changes), matching
-        // the argument order below: y plays the "left" role (every row
-        // kept), x plays the "right" role (matched-or-sentinel).
-        cudf::ast::tree tree;
-        cudf::ast::expression const& predicate =
-            build_join_ast(cond_ir, tree, left_view, right_view, /*swap_sides=*/true, nulls_equal, &nan_pair);
-
-        std::unique_ptr<rmm::device_uvector<cudf::size_type>> y_map;
-        std::unique_ptr<rmm::device_uvector<cudf::size_type>> x_map;
-
-        if (has_equi) {
-            auto x_equi_view = select_join_keys(left_view, equi_left, nulls_equal, nan_nulled_keys);
-            auto y_equi_view = select_join_keys(right_view, equi_right, nulls_equal, nan_nulled_keys);
-            std::tie(y_map, x_map) = cudf::mixed_left_join(
-                y_equi_view, x_equi_view, right_view, left_view,
-                predicate, null_equality, {}, stream, mr);
-        } else {
-            std::tie(y_map, x_map) = cudf::conditional_left_join(
-                right_view, left_view, predicate, {}, stream, mr);
-        }
-
-        // Coalescing: right_join can produce unmatched-y rows (left_map ==
-        // sentinel), same shape of gap gpu_right_join()/gpu_full_join()
-        // already coalesce for -- gated on right_drop non-empty exactly
-        // like those two.
-        std::vector<cudf::size_type> coalesce_left_keys;
-        std::vector<cudf::size_type> coalesce_right_keys;
-        if (!right_drop.empty()) {
-            coalesce_left_keys = equi_left;
-            coalesce_right_keys = equi_right;
-        }
-
-        // reclassify_excess = true: right_join always keeps every y row
-        // regardless of multiple= capping (same rationale as
-        // gpu_right_join()/gpu_full_join() above).
-        auto build = build_join_result(left_view, right_view,
-                                       map_as_column_view(*x_map),
-                                       map_as_column_view(*y_map),
-                                       right_keep,
-                                       coalesce_left_keys, coalesce_right_keys,
-                                       multiple, true, relationship, order_cols_vec);
-        return wrap_join_build_result(std::move(build));
-    }
-
     cudf::ast::tree tree;
-    cudf::ast::expression const& predicate =
-        build_join_ast(cond_ir, tree, left_view, right_view, /*swap_sides=*/false, nulls_equal, &nan_pair);
+    cudf::ast::expression const& predicate = cuplyr::build_join_ast(
+        cond_ir, tree, in.left, in.right, /*swap_sides=*/join_kind == "right", nulls_equal, &nan_pair);
+    // after the condition: an error in it copies no key
+    EquiKeys keys(in, nulls_equal);
 
-    if (join_kind == "semi" || join_kind == "anti") {
-        std::unique_ptr<rmm::device_uvector<cudf::size_type>> idx;
-        if (has_equi) {
-            auto left_equi_view = select_join_keys(left_view, equi_left, nulls_equal, nan_nulled_keys);
-            auto right_equi_view = select_join_keys(right_view, equi_right, nulls_equal, nan_nulled_keys);
-            idx = (join_kind == "anti")
-                ? cudf::mixed_left_anti_join(left_equi_view, right_equi_view,
-                                             left_view, right_view,
-                                             predicate, null_equality, stream, mr)
-                : cudf::mixed_left_semi_join(left_equi_view, right_equi_view,
-                                             left_view, right_view,
-                                             predicate, null_equality, stream, mr);
-        } else {
-            idx = (join_kind == "anti")
-                ? cudf::conditional_left_anti_join(left_view, right_view, predicate, {}, stream, mr)
-                : cudf::conditional_left_semi_join(left_view, right_view, predicate, {}, stream, mr);
-        }
-
-        // Same left-row-order contract as gpu_semi_anti_join() above: the
-        // returned index vector's order is unspecified, so sort ascending
-        // before gathering.
-        cudf::device_span<cudf::size_type const> idx_span(idx->data(), idx->size());
-        cudf::column_view idx_col_view(idx_span);
-        cudf::table_view idx_tbl({idx_col_view});
-        auto sorted_idx_tbl = cudf::sort(idx_tbl, {cudf::order::ASCENDING},
-                                         {}, stream, mr);
-        auto sorted_idx_view = sorted_idx_tbl->view().column(0);
-
-        auto result = cudf::gather(left_view, sorted_idx_view,
-                                   cudf::out_of_bounds_policy::DONT_CHECK,
-                                   stream, mr);
-        return make_gpu_table_xptr(std::move(result));
+    if (join_kind == "semi") {
+        auto rows = has_equi
+            ? cudf::mixed_left_semi_join(keys.left, keys.right, in.left, in.right, predicate,
+                                         keys.nulls, ops.stream, ops.mr)
+            : cudf::conditional_left_semi_join(in.left, in.right, predicate, {}, ops.stream, ops.mr);
+        return gather_in_row_order(in.left, *rows, ops);
+    }
+    if (join_kind == "anti") {
+        auto rows = has_equi
+            ? cudf::mixed_left_anti_join(keys.left, keys.right, in.left, in.right, predicate,
+                                         keys.nulls, ops.stream, ops.mr)
+            : cudf::conditional_left_anti_join(in.left, in.right, predicate, {}, ops.stream, ops.mr);
+        return gather_in_row_order(in.left, *rows, ops);
     }
 
-    std::unique_ptr<rmm::device_uvector<cudf::size_type>> left_map;
-    std::unique_ptr<rmm::device_uvector<cudf::size_type>> right_map;
-
-    if (has_equi) {
-        auto left_equi_view = select_join_keys(left_view, equi_left, nulls_equal, nan_nulled_keys);
-        auto right_equi_view = select_join_keys(right_view, equi_right, nulls_equal, nan_nulled_keys);
-
-        if (join_kind == "inner") {
-            std::tie(left_map, right_map) = cudf::mixed_inner_join(
-                left_equi_view, right_equi_view, left_view, right_view,
-                predicate, null_equality, {}, stream, mr);
-        } else if (join_kind == "left") {
-            std::tie(left_map, right_map) = cudf::mixed_left_join(
-                left_equi_view, right_equi_view, left_view, right_view,
-                predicate, null_equality, {}, stream, mr);
-        } else if (join_kind == "full") {
-            std::tie(left_map, right_map) = cudf::mixed_full_join(
-                left_equi_view, right_equi_view, left_view, right_view,
-                predicate, null_equality, {}, stream, mr);
-        } else {
-            Rcpp::stop("internal: unknown mutating non-equi join kind '%s'", join_kind.c_str());
-        }
+    std::unique_ptr<JoinMap> left_map, right_map;
+    if (join_kind == "inner") {
+        std::tie(left_map, right_map) = has_equi
+            ? cudf::mixed_inner_join(keys.left, keys.right, in.left, in.right, predicate,
+                                     keys.nulls, {}, ops.stream, ops.mr)
+            : cudf::conditional_inner_join(in.left, in.right, predicate, {}, ops.stream, ops.mr);
+    } else if (join_kind == "left") {
+        std::tie(left_map, right_map) = has_equi
+            ? cudf::mixed_left_join(keys.left, keys.right, in.left, in.right, predicate,
+                                    keys.nulls, {}, ops.stream, ops.mr)
+            : cudf::conditional_left_join(in.left, in.right, predicate, {}, ops.stream, ops.mr);
+    } else if (join_kind == "right") {
+        std::tie(right_map, left_map) = has_equi
+            ? cudf::mixed_left_join(keys.right, keys.left, in.right, in.left, predicate,
+                                    keys.nulls, {}, ops.stream, ops.mr)
+            : cudf::conditional_left_join(in.right, in.left, predicate, {}, ops.stream, ops.mr);
+    } else if (join_kind == "full") {
+        std::tie(left_map, right_map) = has_equi
+            ? cudf::mixed_full_join(keys.left, keys.right, in.left, in.right, predicate,
+                                    keys.nulls, {}, ops.stream, ops.mr)
+            : cudf::conditional_full_join(in.left, in.right, predicate, ops.stream, ops.mr);
     } else {
-        if (join_kind == "inner") {
-            std::tie(left_map, right_map) = cudf::conditional_inner_join(
-                left_view, right_view, predicate, {}, stream, mr);
-        } else if (join_kind == "left") {
-            std::tie(left_map, right_map) = cudf::conditional_left_join(
-                left_view, right_view, predicate, {}, stream, mr);
-        } else if (join_kind == "full") {
-            std::tie(left_map, right_map) = cudf::conditional_full_join(
-                left_view, right_view, predicate, stream, mr);
-        } else {
-            Rcpp::stop("internal: unknown mutating non-equi join kind '%s'", join_kind.c_str());
-        }
+        Rcpp::stop("internal: unknown mutating non-equi join kind '%s'", join_kind.c_str());
     }
 
-    // reclassify_excess: false for inner/left (a capped-out match is simply
-    // dropped, never surfaced as its own row -- same contract as the equi
-    // paths above), true for full (every row of both sides always survives
-    // regardless of multiple= capping) -- identical rationale to
-    // gpu_left_join()/gpu_inner_join()/gpu_full_join().
-    bool reclassify_excess = (join_kind == "full");
-
-    // Coalescing: only full_join() can produce BOTH a left-unmatched
-    // (right-only) row -- inner/left never do (every output row has a real
-    // left source), same rationale as gpu_inner_join()/gpu_left_join()
-    // passing {}, {} unconditionally.
-    std::vector<cudf::size_type> coalesce_left_keys;
-    std::vector<cudf::size_type> coalesce_right_keys;
-    if (join_kind == "full" && !right_drop.empty()) {
-        coalesce_left_keys = equi_left;
-        coalesce_right_keys = equi_right;
-    }
-
-    auto build = build_join_result(left_view, right_view,
-                                   map_as_column_view(*left_map),
-                                   map_as_column_view(*right_map),
-                                   right_keep,
-                                   coalesce_left_keys, coalesce_right_keys,
-                                   multiple, reclassify_excess, relationship, order_cols_vec);
-
-    return wrap_join_build_result(std::move(build));
+    return build_join_result(in, cuplyr::map_as_column_view(*left_map),
+                             cuplyr::map_as_column_view(*right_map),
+                             join_kind == "right" || join_kind == "full", multiple, relationship,
+                             to_index_vec(y_order_cols));
 }
 
-// -----------------------------------------------------------------------
-// Rolling (closest()) joins, F24.
+// Rolling (closest()) joins.
 //
 // dplyr's join_by(closest(x$t >= y$s)) keeps, per x row, the matching y rows
 // (equi keys equal, inequality true) whose rolling value is the max (`>=`,
-// `>`) or min (`<=`, `<`) -- ALL y rows tied at that value, in y order. Built
-// as a conditional join plus a per-row filter that is O(n*m) pairs, so this is
-// a sort + binary search (the pandas/cuDF merge_asof idea):
+// `>`) or min (`<=`, `<`): ALL y rows tied at that value, in y order. A
+// conditional join plus a per-row filter would be O(n*m) pairs, so this is a
+// sort + binary search:
 //
 //   1. sort y by (equi keys, rolling key), nulls first, stable (ties keep y
 //      order): Ys, with the order map `yo`;
@@ -1365,89 +732,12 @@ SEXP gpu_cond_join(SEXP xptr_left,
 //      handed to build_join_result(), so multiple=/unmatched=/relationship=
 //      act on the post-filter matches like dplyr's.
 //
-// Missing values: a non-missing x rolling value needs a non-missing candidate
-// (nulls sort first, so the candidate can be a null below the group's values);
-// a missing x rolling value matches only a missing candidate, and only for
-// `>=`/`<=` under na_matches = "na". na_matches = "never": any missing key in
-// the x row (equi or rolling) matches nothing. Equi group bounds treat null as
-// equal to null (cudf's row order), which is exactly na_matches = "na".
-// NaN: a NaN, uploaded (F55 keeps it) or computed on the GPU (`0 / 0`), is a
-// real NaN, which dplyr (nan_distinct = TRUE) treats as a missing value
-// distinct from NA. cudf sorts NaN after +Inf and compares NaN equal to
-// NaN, so a FLOAT64 rolling value has three kinds (present, null, NaN): a
-// candidate must have the x row's kind, a missing kind (null or NaN) matches
-// only for `>=`/`<=` under "na", and under "never" a NaN in any FLOAT64 key
-// of the x row means no match, like a null.
-// -----------------------------------------------------------------------
-namespace {
-
-using ColPtr = std::unique_ptr<cudf::column>;
-
-ColPtr roll_i32_const(cudf::size_type v, cudf::size_type n,
-                      cuda::stream_ref stream, rmm::device_async_resource_ref mr) {
-    cudf::numeric_scalar<cudf::size_type> s(v, true, stream);
-    return cudf::make_column_from_scalar(s, n, stream, mr);
-}
-
-ColPtr roll_bool_const(bool v, cudf::size_type n,
-                       cuda::stream_ref stream, rmm::device_async_resource_ref mr) {
-    cudf::numeric_scalar<bool> s(v, true, stream);
-    return cudf::make_column_from_scalar(s, n, stream, mr);
-}
-
-ColPtr roll_seq(cudf::size_type n, cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr) {
-    if (n == 0) {
-        return cudf::make_numeric_column(cudf::data_type(cudf::type_id::INT32), 0,
-                                         cudf::mask_state::UNALLOCATED, stream, mr);
-    }
-    cudf::numeric_scalar<cudf::size_type> zero(0, true, stream);
-    return cudf::sequence(n, zero, stream, mr);
-}
-
-ColPtr roll_binop(const cudf::column_view& a, const cudf::column_view& b,
-                  cudf::binary_operator op, cudf::type_id out,
-                  cuda::stream_ref stream, rmm::device_async_resource_ref mr) {
-    return cudf::binary_operation(a, b, op, cudf::data_type(out), stream, mr);
-}
-
-ColPtr roll_binop_s(const cudf::column_view& a, cudf::size_type v, cudf::binary_operator op,
-                    cudf::type_id out, cuda::stream_ref stream,
-                    rmm::device_async_resource_ref mr) {
-    cudf::numeric_scalar<cudf::size_type> s(v, true, stream);
-    return cudf::binary_operation(a, s, op, cudf::data_type(out), stream, mr);
-}
-
-ColPtr roll_and(const cudf::column_view& a, const cudf::column_view& b,
-                cuda::stream_ref stream, rmm::device_async_resource_ref mr) {
-    return roll_binop(a, b, cudf::binary_operator::LOGICAL_AND, cudf::type_id::BOOL8, stream, mr);
-}
-
-ColPtr roll_not(const cudf::column_view& a, cuda::stream_ref stream,
-                rmm::device_async_resource_ref mr) {
-    return cudf::unary_operation(a, cudf::unary_operator::NOT, stream, mr);
-}
-
-bool roll_is_float(const cudf::column_view& col) {
-    return col.type().id() == cudf::type_id::FLOAT64 || col.type().id() == cudf::type_id::FLOAT32;
-}
-
-// BOOL8, true where a floating-point value is NaN. A null is not NaN (the data
-// under a null slot can hold NA_real_'s NaN payload, so is_nan alone is wrong).
-ColPtr roll_is_nan(const cudf::column_view& col, cuda::stream_ref stream,
-                   rmm::device_async_resource_ref mr) {
-    auto nan = cudf::is_nan(col, stream, mr);
-    auto valid = cudf::is_valid(col, stream, mr);
-    return roll_and(nan->view(), valid->view(), stream, mr);
-}
-
-ColPtr roll_one_col(std::unique_ptr<cudf::table> t) {
-    auto cols = t->release();
-    return std::move(cols[0]);
-}
-
-}  // namespace
-
+// Missing values: a rolling value is present, null or NaN (a missing value
+// distinct from NA to dplyr). cudf sorts nulls first and NaN after +Inf, so a
+// candidate can be of another kind than the x row: it must have the same one.
+// Two missing values match only for `>=`/`<=` under na_matches = "na". Under
+// "never" any null or NaN key in the x row (equi or rolling) matches nothing.
+// Equi group bounds treat null as equal to null, which is na_matches = "na".
 // [[Rcpp::export]]
 SEXP gpu_rolling_join(SEXP xptr_left,
                       SEXP xptr_right,
@@ -1461,17 +751,10 @@ SEXP gpu_rolling_join(SEXP xptr_left,
                       bool nulls_equal = true,
                       std::string multiple = "all",
                       std::string relationship = "") {
-    using namespace cuplyr;
+    using cudf::binary_operator;
 
-    Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
-    Rcpp::XPtr<GpuTablePtr> right_ptr(xptr_right);
-    cudf::table_view left_view = get_table_view(left_ptr);
-    cudf::table_view right_view = get_table_view(right_ptr);
-
-    auto equi_left = to_index_vec(equi_left_keys);
-    auto equi_right = to_index_vec(equi_right_keys);
-    auto right_drop = to_index_vec(right_drop_cols);
-    const size_t nE = equi_left.size();
+    JoinInput in(xptr_left, xptr_right, equi_left_keys, equi_right_keys, right_drop_cols);
+    const size_t nE = in.left_keys.size();
 
     if (op != ">=" && op != ">" && op != "<=" && op != "<") {
         Rcpp::stop("internal: unsupported rolling operator '%s'", op.c_str());
@@ -1481,65 +764,57 @@ SEXP gpu_rolling_join(SEXP xptr_left,
     // `>=` and `<` search with upper_bound, `>` and `<=` with lower_bound.
     const bool use_upper = (below == inclusive);
 
-    auto stream = cudf::get_default_stream();
-    auto mr = rmm::mr::get_current_device_resource_ref();
+    const MapOps ops{};
+    const auto stream = ops.stream;
+    const auto mr = ops.mr;
 
-    const cudf::size_type nx = left_view.num_rows();
-    const cudf::size_type ny = right_view.num_rows();
+    const cudf::size_type nx = in.left.num_rows();
+    const cudf::size_type ny = in.right.num_rows();
 
     // Key tables: [equi keys..., rolling key].
-    std::vector<cudf::column_view> xk_cols, yk_cols;
-    for (size_t i = 0; i < nE; ++i) {
-        xk_cols.push_back(left_view.column(equi_left[i]));
-        yk_cols.push_back(right_view.column(equi_right[i]));
-    }
-    xk_cols.push_back(left_view.column(roll_left));
-    yk_cols.push_back(right_view.column(roll_right));
-    cudf::table_view x_keys(xk_cols);
-    cudf::table_view y_keys(yk_cols);
+    std::vector<cudf::size_type> x_idx = in.left_keys;
+    std::vector<cudf::size_type> y_idx = in.right_keys;
+    x_idx.push_back(roll_left);
+    y_idx.push_back(roll_right);
+    cudf::table_view x_keys = in.left.select(x_idx);
+    cudf::table_view y_keys = in.right.select(y_idx);
 
     std::vector<cudf::order> asc_all(nE + 1, cudf::order::ASCENDING);
     std::vector<cudf::null_order> nb_all(nE + 1, cudf::null_order::BEFORE);
-    std::vector<cudf::order> asc_e(nE, cudf::order::ASCENDING);
-    std::vector<cudf::null_order> nb_e(nE, cudf::null_order::BEFORE);
 
     // 1. y sorted by (equi, rolling), nulls first, stable.
     auto yo = cudf::stable_sorted_order(y_keys, asc_all, nb_all, stream, mr);
-    auto ys = cudf::gather(y_keys, yo->view(), cudf::out_of_bounds_policy::DONT_CHECK, stream, mr);
+    auto ys = ops.gather(y_keys, yo->view());
     cudf::table_view ys_view = ys->view();
 
     // 2./3. `valid` (an x row has a closest match), `start` (first sorted
     // position of its tie block, `ny` when none), `cnt` (block size, 0 when none).
     ColPtr valid, start, cnt;
     if (nx == 0 || ny == 0) {
-        valid = roll_bool_const(false, nx, stream, mr);
-        start = roll_i32_const(ny, nx, stream, mr);
-        cnt = roll_i32_const(0, nx, stream, mr);
+        valid = ops.flags(false, nx);
+        start = ops.ints(ny, nx);
+        cnt = ops.ints(0, nx);
     } else {
         ColPtr g_lo, g_hi;
         if (nE > 0) {
-            std::vector<cudf::size_type> e_idx(nE);
-            for (size_t i = 0; i < nE; ++i) e_idx[i] = static_cast<cudf::size_type>(i);
-            cudf::table_view ys_e = ys_view.select(e_idx);
-            cudf::table_view x_e = x_keys.select(e_idx);
+            std::vector<cudf::order> asc_e(nE, cudf::order::ASCENDING);
+            std::vector<cudf::null_order> nb_e(nE, cudf::null_order::BEFORE);
+            cudf::table_view ys_e(std::vector<cudf::column_view>(ys_view.begin(), ys_view.end() - 1));
+            cudf::table_view x_e = in.left.select(in.left_keys);
             g_lo = cudf::lower_bound(ys_e, x_e, asc_e, nb_e, stream, mr);
             g_hi = cudf::upper_bound(ys_e, x_e, asc_e, nb_e, stream, mr);
         } else {
-            g_lo = roll_i32_const(0, nx, stream, mr);
-            g_hi = roll_i32_const(ny, nx, stream, mr);
+            g_lo = ops.ints(0, nx);
+            g_hi = ops.ints(ny, nx);
         }
 
         auto p = use_upper ? cudf::upper_bound(ys_view, x_keys, asc_all, nb_all, stream, mr)
                            : cudf::lower_bound(ys_view, x_keys, asc_all, nb_all, stream, mr);
-        ColPtr c = below ? roll_binop_s(p->view(), 1, cudf::binary_operator::SUB,
-                                        cudf::type_id::INT32, stream, mr)
-                         : std::move(p);
+        ColPtr c = below ? ops.arith(p->view(), 1, binary_operator::SUB) : std::move(p);
 
-        auto ge_lo = roll_binop(c->view(), g_lo->view(), cudf::binary_operator::GREATER_EQUAL,
-                                cudf::type_id::BOOL8, stream, mr);
-        auto lt_hi = roll_binop(c->view(), g_hi->view(), cudf::binary_operator::LESS,
-                                cudf::type_id::BOOL8, stream, mr);
-        valid = roll_and(ge_lo->view(), lt_hi->view(), stream, mr);
+        auto ge_lo = ops.test(c->view(), g_lo->view(), binary_operator::GREATER_EQUAL);
+        auto lt_hi = ops.test(c->view(), g_hi->view(), binary_operator::LESS);
+        valid = ops.both(ge_lo->view(), lt_hi->view());
 
         // Keep the candidate index inside [0, ny) for the gathers below; the
         // range test above already used the raw value.
@@ -1547,60 +822,45 @@ SEXP gpu_rolling_join(SEXP xptr_left,
         cudf::numeric_scalar<cudf::size_type> hi_s(ny - 1, true, stream);
         auto cc = cudf::clamp(c->view(), lo_s, hi_s, stream, mr);
 
-        // Missing-value rules for the rolling key.
-        auto x_rnull = cudf::is_null(x_keys.column(nE), stream, mr);
-        cudf::table_view cand_in({ys_view.column(nE)});
-        auto cand_r = roll_one_col(cudf::gather(cand_in, cc->view(),
-                                                cudf::out_of_bounds_policy::DONT_CHECK, stream, mr));
-        auto c_rnull = cudf::is_null(cand_r->view(), stream, mr);
-        auto same_null = roll_binop(x_rnull->view(), c_rnull->view(), cudf::binary_operator::EQUAL,
-                                    cudf::type_id::BOOL8, stream, mr);
-        valid = roll_and(valid->view(), same_null->view(), stream, mr);
-
-        // A FLOAT64 rolling value is present, null or NaN (dplyr: NaN is a
-        // missing value distinct from NA). A candidate must be of the x row's
-        // kind; NaN sorts after +Inf, so a NaN candidate is reached only when
-        // no present value qualifies, or from a NaN x row.
-        const bool roll_float = roll_is_float(x_keys.column(nE));
-        ColPtr x_rmissing;  // null or NaN
-        if (roll_float) {
-            auto x_rnan = roll_is_nan(x_keys.column(nE), stream, mr);
-            auto c_rnan = roll_is_nan(cand_r->view(), stream, mr);
-            auto same_nan = roll_binop(x_rnan->view(), c_rnan->view(), cudf::binary_operator::EQUAL,
-                                       cudf::type_id::BOOL8, stream, mr);
-            valid = roll_and(valid->view(), same_nan->view(), stream, mr);
-            x_rmissing = roll_binop(x_rnull->view(), x_rnan->view(), cudf::binary_operator::LOGICAL_OR,
-                                    cudf::type_id::BOOL8, stream, mr);
-        } else {
-            x_rmissing = std::make_unique<cudf::column>(x_rnull->view(), stream, mr);
+        // The candidate must be of the x row's kind: present, null or NaN.
+        const cudf::column_view x_roll = x_keys.column(nE);
+        auto is_float = [](const cudf::column_view& col) {
+            return col.type().id() == cudf::type_id::FLOAT64 ||
+                   col.type().id() == cudf::type_id::FLOAT32;
+        };
+        auto cand_roll = ops.gather_column(ys_view.column(nE), cc->view());
+        auto x_missing = cudf::is_null(x_roll, stream, mr);
+        auto c_null = cudf::is_null(cand_roll->view(), stream, mr);
+        auto same_null = ops.test(x_missing->view(), c_null->view(), binary_operator::EQUAL);
+        valid = ops.both(valid->view(), same_null->view());
+        if (is_float(x_roll)) {
+            auto x_nan = ops.is_nan(x_roll);
+            auto c_nan = ops.is_nan(cand_roll->view());
+            auto same_nan = ops.test(x_nan->view(), c_nan->view(), binary_operator::EQUAL);
+            valid = ops.both(valid->view(), same_nan->view());
+            x_missing = ops.test(x_missing->view(), x_nan->view(), binary_operator::LOGICAL_OR);
         }
 
-        // A missing x value matches a missing candidate only for `>=`/`<=`
-        // under na_matches = "na".
         if (!(inclusive && nulls_equal)) {
-            auto x_rpresent = roll_not(x_rmissing->view(), stream, mr);
-            valid = roll_and(valid->view(), x_rpresent->view(), stream, mr);
+            auto x_present = ops.negate(x_missing->view());
+            valid = ops.both(valid->view(), x_present->view());
         }
-        // na_matches = "never": a missing (null or NaN) key in the x row, equi
-        // or rolling, matches nothing.
         if (!nulls_equal) {
             for (size_t i = 0; i < nE; ++i) {
-                auto nn = cudf::is_valid(x_keys.column(i), stream, mr);
-                valid = roll_and(valid->view(), nn->view(), stream, mr);
-                if (roll_is_float(x_keys.column(i))) {
-                    auto not_nan = roll_not(roll_is_nan(x_keys.column(i), stream, mr)->view(), stream, mr);
-                    valid = roll_and(valid->view(), not_nan->view(), stream, mr);
+                auto not_null = cudf::is_valid(x_keys.column(i), stream, mr);
+                valid = ops.both(valid->view(), not_null->view());
+                if (is_float(x_keys.column(i))) {
+                    auto not_nan = ops.negate(ops.is_nan(x_keys.column(i))->view());
+                    valid = ops.both(valid->view(), not_nan->view());
                 }
             }
         }
 
         // Tie block of the candidate row.
-        auto cand_rows = cudf::gather(ys_view, cc->view(),
-                                      cudf::out_of_bounds_policy::DONT_CHECK, stream, mr);
+        auto cand_rows = ops.gather(ys_view, cc->view());
         auto first = cudf::lower_bound(ys_view, cand_rows->view(), asc_all, nb_all, stream, mr);
         auto last = cudf::upper_bound(ys_view, cand_rows->view(), asc_all, nb_all, stream, mr);
-        auto width = roll_binop(last->view(), first->view(), cudf::binary_operator::SUB,
-                                cudf::type_id::INT32, stream, mr);
+        auto width = ops.arith(last->view(), first->view(), binary_operator::SUB);
         cudf::numeric_scalar<cudf::size_type> zero_s(0, true, stream);
         cudf::numeric_scalar<cudf::size_type> ny_s(ny, true, stream);
         cnt = cudf::copy_if_else(width->view(), zero_s, valid->view(), stream, mr);
@@ -1609,15 +869,10 @@ SEXP gpu_rolling_join(SEXP xptr_left,
 
     // semi/anti: x rows with / without a closest match, in x order.
     if (join_kind == "semi" || join_kind == "anti") {
-        ColPtr mask = (join_kind == "semi")
-            ? std::make_unique<cudf::column>(valid->view(), stream, mr)
-            : roll_not(valid->view(), stream, mr);
-        auto xseq = roll_seq(nx, stream, mr);
-        cudf::table_view seq_tbl({xseq->view()});
-        auto kept = cuplyr::apply_retention_mask(seq_tbl, mask->view(), stream, mr);
-        auto result = cudf::gather(left_view, kept->view().column(0),
-                                   cudf::out_of_bounds_policy::DONT_CHECK, stream, mr);
-        return make_gpu_table_xptr(std::move(result));
+        if (join_kind == "anti") valid = ops.negate(valid->view());
+        auto x_rows = ops.seq(nx);
+        auto kept = ops.filter(cudf::table_view({x_rows->view()}), valid->view());
+        return cuplyr::make_gpu_table_xptr(ops.gather(in.left, kept->view().column(0)));
     }
     if (join_kind != "left" && join_kind != "inner" && join_kind != "right" &&
         join_kind != "full") {
@@ -1630,8 +885,7 @@ SEXP gpu_rolling_join(SEXP xptr_left,
     const bool keep_y = (join_kind == "right" || join_kind == "full");
     ColPtr out_cnt;
     if (keep_x) {
-        auto is_zero = roll_binop_s(cnt->view(), 0, cudf::binary_operator::EQUAL,
-                                    cudf::type_id::BOOL8, stream, mr);
+        auto is_zero = ops.test(cnt->view(), 0, binary_operator::EQUAL);
         cudf::numeric_scalar<cudf::size_type> one_s(1, true, stream);
         out_cnt = cudf::copy_if_else(one_s, cnt->view(), is_zero->view(), stream, mr);
     } else {
@@ -1649,99 +903,68 @@ SEXP gpu_rolling_join(SEXP xptr_left,
         Rcpp::stop("The rolling join result has more than 2^31 - 1 rows.");
     }
 
+    // `yo` with the right sentinel at position `ny`, where `start` points
+    // for an x row without a match
+    ColPtr yo_ext = ops.append(yo->view(), ops.ints(ny, 1)->view());
     ColPtr left_map, right_map;
-    ColPtr yo_ext;
-    {
-        std::vector<cudf::column_view> parts{yo->view()};
-        auto sent = roll_i32_const(ny, 1, stream, mr);
-        parts.push_back(sent->view());
-        yo_ext = cudf::concatenate(parts, stream, mr);
-    }
     ColPtr ypos;  // sorted positions of the right side of every pair
     if (total == 0) {
-        left_map = roll_i32_const(0, 0, stream, mr);
-        right_map = roll_i32_const(0, 0, stream, mr);
-        ypos = roll_i32_const(0, 0, stream, mr);
+        left_map = ops.ints(0, 0);
+        right_map = ops.ints(0, 0);
+        ypos = ops.ints(0, 0);
     } else {
-        cudf::numeric_scalar<cudf::size_type> zero_s(0, true, stream);
         auto offsets = cudf::scan(out_cnt->view(),
                                   *cudf::make_sum_aggregation<cudf::scan_aggregation>(),
                                   cudf::scan_type::EXCLUSIVE, cudf::null_policy::EXCLUDE, stream, mr);
-        auto xseq = roll_seq(nx, stream, mr);
-        cudf::table_view per_x({xseq->view(), offsets->view(), start->view()});
+        auto x_rows = ops.seq(nx);
+        cudf::table_view per_x({x_rows->view(), offsets->view(), start->view()});
         auto rep = cudf::repeat(per_x, out_cnt->view(), stream, mr)->release();
         left_map = std::move(rep[0]);
-        auto gseq = roll_seq(static_cast<cudf::size_type>(total), stream, mr);
-        auto local = roll_binop(gseq->view(), rep[1]->view(), cudf::binary_operator::SUB,
-                                cudf::type_id::INT32, stream, mr);
-        ypos = roll_binop(rep[2]->view(), local->view(), cudf::binary_operator::ADD,
-                          cudf::type_id::INT32, stream, mr);
-        cudf::table_view yo_tbl({yo_ext->view()});
-        right_map = roll_one_col(cudf::gather(yo_tbl, ypos->view(),
-                                              cudf::out_of_bounds_policy::DONT_CHECK, stream, mr));
+        auto pair_no = ops.seq(static_cast<cudf::size_type>(total));
+        auto local = ops.arith(pair_no->view(), rep[1]->view(), binary_operator::SUB);
+        ypos = ops.arith(rep[2]->view(), local->view(), binary_operator::ADD);
+        right_map = ops.gather_column(yo_ext->view(), ypos->view());
     }
 
     // right/full: y rows that are nobody's closest match, after the x rows,
     // with the left sentinel `nx` (sorted after every real x index).
     if (keep_y && ny > 0) {
-        ColPtr hit = roll_bool_const(false, ny + 1, stream, mr);
+        ColPtr hit = ops.flags(false, ny + 1);
         if (total > 0) {
             cudf::numeric_scalar<bool> t_s(true, true, stream);
             std::vector<std::reference_wrapper<cudf::scalar const>> src{t_s};
-            cudf::table_view tgt({hit->view()});
-            hit = roll_one_col(cudf::scatter(src, ypos->view(), tgt, stream, mr));
+            auto scattered = cudf::scatter(src, ypos->view(), cudf::table_view({hit->view()}),
+                                           stream, mr);
+            hit = std::move(scattered->release().front());
         }
         auto hit_y = cudf::slice(hit->view(), std::vector<cudf::size_type>{0, ny}, stream)[0];
-        auto miss = roll_not(hit_y, stream, mr);
-        auto pos_seq = roll_seq(ny, stream, mr);
-        cudf::table_view pos_tbl({pos_seq->view()});
-        auto miss_pos = cuplyr::apply_retention_mask(pos_tbl, miss->view(), stream, mr);
+        auto miss = ops.negate(hit_y);
+        auto miss_pos = ops.filter(cudf::table_view({ops.seq(ny)->view()}), miss->view());
         if (miss_pos->num_rows() > 0) {
-            cudf::table_view yo_only({yo->view()});
-            auto miss_y = roll_one_col(cudf::gather(yo_only, miss_pos->view().column(0),
-                                                    cudf::out_of_bounds_policy::DONT_CHECK, stream, mr));
-            auto tail_left = roll_i32_const(nx, miss_y->size(), stream, mr);
-            left_map = cudf::concatenate(
-                std::vector<cudf::column_view>{left_map->view(), tail_left->view()}, stream, mr);
-            right_map = cudf::concatenate(
-                std::vector<cudf::column_view>{right_map->view(), miss_y->view()}, stream, mr);
+            auto miss_y = ops.gather_column(yo->view(), miss_pos->view().column(0));
+            left_map = ops.append(left_map->view(), ops.ints(nx, miss_y->size())->view());
+            right_map = ops.append(right_map->view(), miss_y->view());
         }
     }
 
-    auto right_keep = compute_right_keep_cols(right_view, right_drop);
-    std::vector<cudf::size_type> coalesce_left_keys;
-    std::vector<cudf::size_type> coalesce_right_keys;
-    if (keep_y && !right_drop.empty()) {
-        coalesce_left_keys = equi_left;
-        coalesce_right_keys = equi_right;
-    }
-
-    auto build = build_join_result(left_view, right_view, left_map->view(), right_map->view(),
-                                   right_keep, coalesce_left_keys, coalesce_right_keys,
-                                   multiple, keep_y, relationship);
-    return wrap_join_build_result(std::move(build));
+    return build_join_result(in, left_map->view(), right_map->view(), keep_y, multiple,
+                             relationship);
 }
 
 // Two STRING columns as INT32 codes of ONE order (dense rank of the two
 // together, bytewise UTF-8 like vctrs' C-locale comparison; nulls stay null),
-// so a non-equi STRING condition can run on the AST evaluator (F24).
+// so a non-equi STRING condition can run on the AST evaluator.
 // Returns list(left = 1-column table, right = 1-column table).
 // [[Rcpp::export]]
 SEXP gpu_string_codes(SEXP xptr_left, int left_idx, SEXP xptr_right, int right_idx) {
-    using namespace cuplyr;
-
-    Rcpp::XPtr<GpuTablePtr> left_ptr(xptr_left);
-    Rcpp::XPtr<GpuTablePtr> right_ptr(xptr_right);
-    cudf::table_view left_view = get_table_view(left_ptr);
-    cudf::table_view right_view = get_table_view(right_ptr);
+    cudf::table_view left_view = view_of(xptr_left);
+    cudf::table_view right_view = view_of(xptr_right);
     if (left_idx < 0 || left_idx >= left_view.num_columns() ||
         right_idx < 0 || right_idx >= right_view.num_columns()) {
         Rcpp::stop("Column index out of bounds in gpu_string_codes()");
     }
 
-    auto stream = cudf::get_default_stream();
-    auto mr = rmm::mr::get_current_device_resource_ref();
-
+    const MapOps ops{};
     auto lcol = left_view.column(left_idx);
     auto rcol = right_view.column(right_idx);
     const cudf::size_type nl = lcol.size();
@@ -1749,21 +972,18 @@ SEXP gpu_string_codes(SEXP xptr_left, int left_idx, SEXP xptr_right, int right_i
 
     ColPtr codes;
     if (nl + nr == 0) {
-        codes = cudf::make_numeric_column(cudf::data_type(cudf::type_id::INT32), 0,
-                                          cudf::mask_state::UNALLOCATED, stream, mr);
+        codes = ops.ints(0, 0);
     } else {
-        auto both = cudf::concatenate(std::vector<cudf::column_view>{lcol, rcol}, stream, mr);
+        auto both = ops.append(lcol, rcol);
         auto ranks = cudf::rank(both->view(), cudf::rank_method::DENSE, cudf::order::ASCENDING,
                                 cudf::null_policy::EXCLUDE, cudf::null_order::AFTER,
-                                false, stream, mr);
-        codes = cudf::cast(ranks->view(), cudf::data_type(cudf::type_id::INT32), stream, mr);
+                                false, ops.stream, ops.mr);
+        codes = cudf::cast(ranks->view(), cudf::data_type(cudf::type_id::INT32), ops.stream, ops.mr);
     }
 
     auto part = [&](cudf::size_type begin, cudf::size_type end) {
-        auto v = cudf::slice(codes->view(), std::vector<cudf::size_type>{begin, end}, stream)[0];
-        std::vector<std::unique_ptr<cudf::column>> cols;
-        cols.push_back(std::make_unique<cudf::column>(v, stream, mr));
-        return make_gpu_table_xptr(std::make_unique<cudf::table>(std::move(cols)));
+        auto v = cudf::slice(codes->view(), std::vector<cudf::size_type>{begin, end}, ops.stream)[0];
+        return cuplyr::make_gpu_column_xptr(std::make_unique<cudf::column>(v, ops.stream, ops.mr));
     };
     return Rcpp::List::create(Rcpp::Named("left") = part(0, nl),
                               Rcpp::Named("right") = part(nl, nl + nr));

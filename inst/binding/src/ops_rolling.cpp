@@ -1,115 +1,83 @@
-// src/ops_rolling.cpp
+// ops_rolling.cpp: rolling windows whose cost does not depend on the window width.
 //
-// F59: rolling windows whose cost does not depend on the window width.
+// cudf::grouped_rolling_window() rescans every window, which past about a hundred rows loses
+// to a constant number of passes over the column: all five functions are computed here from
+// segmented scans. roll_native() holds the measured crossovers. roll_sd always comes from
+// here: libcudf's STD loses more than 1e-8 on data with a large offset, at every width.
+// Elementwise steps are compute_column ASTs (a cudf::binary_operation costs about three small
+// ones); an AST over a nullable input costs three times as much, so every AST input here is
+// null-free, and long formulas are split where a subexpression repeats.
 //
-// cudf::grouped_rolling_window() rescans every window: about 0.04 ms x w per
-// 1e7 rows for mean/sum/min/max, 0.5 ms x w for std. Past a few hundred rows
-// that loses to a constant number of passes over the column, so this file
-// computes all five from segmented scans. src/ops_window.cpp keeps cudf's
-// kernel for the narrow windows where it is the faster of the two
-// (roll_native() holds the measured crossovers). roll_sd always comes from
-// here: cudf's STD loses more than 1e-8 on data with a large offset, at every
-// width.
-// Everything uses cudf host APIs (groupby::scan, cudf::scan, shift, gather,
-// compute_column, copy_if_else): no device code. Elementwise steps are
-// compute_column ASTs (a cudf::binary_operation costs about three small
-// ASTs). Per 1e7 rows an AST costs about 0.35 ms plus 0.08 ms per operator,
-// and three times that over a nullable input, so every AST input here is
-// null-free and long formulas are split where a subexpression repeats.
+// Input: the frame's sorted order, with NaN already read as null. A window is the w rows
+// ending at row i. It never crosses a group once r[i] >= w - 1 (r = 0-based row in the
+// group); the other rows are NA.
 //
-// Input: the frame's `work` order (sorted by group keys, original order inside
-// a group), with NaN already read as null (F55). A window is the w rows
-// ending at row i. It never crosses a group once r[i] >= w - 1 (r = 0-based
-// row in the group); the other rows are NA.
+// Float sums (sum, mean, sd). A prefix sum over the whole column loses precision (a long
+// series, or a group at 1e9 before a group at 1e-3), so each group is cut into segments of w
+// rows. A window [s, i] is the head [j0, i] of row i's segment plus the tail [s, e] of the
+// previous one (e = j0 - 1), or exactly one segment when r % w == w - 1 (the "gate" is then
+// 0):
+//     head = a forward segmented scan;
+//     tail = a suffix sum of a segment, read at s = i - w + 1. A forward scan of the
+//            "mirrored" column (row j0 + k replaced by row j0 + w - 1 - k) is a suffix scan,
+//            so head and tail share one sorted groupby, whose labels are computed once per
+//            width.
+// Both parts are sums of window members only, so every row is accurate relative to its own
+// window however large its neighbours are. A tail is always a complete segment. Ungrouped,
+// the per-row columns (segment key, gate, mirror) are tiles and repeats of a few values.
 //
-// Float sums (sum, mean, sd). A prefix sum over the whole column loses
-// precision (a long series, or a group at 1e9 following a group at 1e-3), so
-// each group is cut into segments of w rows (segment k starts at the rows with
-// row-in-group % w == 0). A window [s, i] is the head [j0, i] of row i's
-// segment plus the tail [s, e] of the previous one (e = j0 - 1), or exactly
-// one segment when r % w == w - 1 (the "gate" is then 0):
-//     head = a forward segmented scan (it restarts at every segment);
-//     tail = a segmented scan read at s = i - w + 1, a suffix sum. A forward
-//            scan of the "mirrored" column (row j0 + k replaced by row
-//            j0 + w - 1 - k, a within-segment reversal) is a suffix scan, so
-//            head and tail share one sorted groupby, whose labels are
-//            computed once per width.
-// Both parts are sums of window members only, so every row is accurate
-// relative to its own window however large its neighbours are. A tail is
-// always a complete segment (a row with r >= w - 1 and r % w < w - 1 has
-// r >= w). Ungrouped, segments are aligned multiples of w, so the per-row
-// columns (segment key, gate, mirror and read offsets, first values) are
-// tiles and repeats of a few values.
-//
-// Missing and infinite values. x0 is the value column with every NA, NaN and
-// +-Inf replaced by 0. A window holding none of them only reads present
-// values, so three computations cover every request:
-//   C  mean / sum: plain head and tail sums of x0. A filled 0 adds nothing,
-//      so one pass serves both na.rm settings; mean divides by w, or by the
-//      window's count of finite values under na.rm = TRUE.
-//   A  sd whose valid windows hold no NA (na.rm = FALSE, or a column without
-//      NA): both parts centred on x0[j0], the first value of row i's segment
-//      (the tail of segment k - 1 on the first value of segment k), a member
-//      of every window ending in segment k. A window holding a filled value
-//      also holds the filled row, so it is masked or overridden by the Inf
-//      rule.
-//   B  sd under na.rm = TRUE on a column with NA: a part's first or last
-//      value may be missing, so each part is centred on its own finite
-//      member, the head on cH (the first finite value of its segment), the
-//      tail on cT (the last finite value of its segment), and the tail is
-//      moved onto cH by dd = cT - cH (Chan's merge as a recentring) where the
-//      head has a finite value; a window without one is the tail alone, about
-//      cT. The centred value at a segment's last row is 0 (it is cT itself,
-//      or missing), so the mirrored scan is exactly 0 at a segment's first
-//      row: a row whose window is its own segment reads its tail there, and B
-//      needs no gate.
+// Missing and infinite values. x0 is the value column with every NA, NaN and +-Inf replaced
+// by 0. Three computations cover every request:
+//   C  mean / sum: plain head and tail sums of x0. A filled 0 adds nothing, so one pass
+//      serves both na.rm settings; mean divides by w, or by the window's count of finite
+//      values under na.rm = TRUE.
+//   A  sd whose valid windows hold no NA (na.rm = FALSE, or a column without NA): both parts
+//      centred on x0[j0], the first value of row i's segment (the tail of segment k - 1 on
+//      the first value of segment k), a member of every window ending in segment k. A window
+//      holding a filled value is masked, or overridden by the Inf rule.
+//   B  sd under na.rm = TRUE on a column with NA: a part's first or last value may be
+//      missing, so each part is centred on its own finite member, the head on cH (the first
+//      finite value of its segment), the tail on cT (the last of its segment), and the tail
+//      is moved onto cH by dd = cT - cH (Chan's merge as a recentring) where the head has a
+//      finite value; a window without one is the tail alone, about cT. The centred value at a
+//      segment's last row is 0, so the mirrored scan is exactly 0 at a segment's first row: a
+//      row whose window is its own segment reads its tail there, and B needs no gate.
 // The references are members of the window, so |y| <= the window's range and
-// M2 = S2 - S1 (S1 / n) loses at most log10(n) digits; |S1 / n| is at most
-// the range too, so no term is larger than S2. A variance that rounding left
-// slightly negative is clamped to 0.
+// M2 = S2 - S1 (S1 / n) loses at most log10(n) digits. A variance that rounding left slightly
+// negative is clamped to 0.
 //
-// Invariant: every sum, difference and square a valid window's result is
-// built from involves only members of the window. The column's range bounds
-// those and nothing else: a value read from outside the window (the next
-// segment's first value, the next group's first row, a filled 0, the
-// reference of an empty part) may be arbitrarily far from them, and its
-// square or its difference with a member may overflow. So no such value is
-// ever discarded by multiplying it by a 0 gate or a zero count (0 * Inf is
-// NaN): it is selected away with copy_if_else (A's tail on gate-0 rows, B's
-// merge offset e). The only products with a 0 factor left multiply a single
-// finite input value, exactly 0: C's gate times x0[e] (plain_sums()) and B's
-// reference times a missing row's validity (general_sd()).
+// Invariant: every sum, difference and square a valid window's result is built from involves
+// only members of the window. A value read from outside it (the next segment's or group's
+// first value, a filled 0, the reference of an empty part) may be arbitrarily far from them,
+// and its square or its difference with a member may overflow. So no such value is ever
+// discarded by multiplying it by 0 (0 * Inf is NaN): it is selected away with copy_if_else.
+// The only products with a 0 factor left multiply a single finite input value: C's gate times
+// x0[e] (plain_sums()) and B's reference times a missing row's validity (general_sd()).
 //
-// Overflow. When the column's finite range r satisfies 8 w r^2 <= DBL_MAX no
-// sum A or B forms can overflow (by the invariant they are sums over window
-// members). Otherwise A's mean / sum come from C instead, and a window whose
-// sums of squares overflow comes out non-finite and is recomputed by B on
-// x * 2^-k (exact), its variance
-// scaled back by 2^k twice before the sqrt: R's var() accumulates in long
-// double and is +Inf exactly when the variance itself leaves the double range
-// (sd(c(3, 1e200)) is Inf, the sd of +-1e152 over 1000 rows is 1e152).
+// Overflow. When the column's finite range r satisfies 8 w r^2 <= DBL_MAX no sum A or B forms
+// can overflow. Otherwise A's mean / sum come from C instead, and a window whose sums of
+// squares overflow comes out non-finite and is recomputed by B on x * 2^-k (exact), its
+// variance scaled back by 2^k twice before the sqrt: R's var() accumulates in long double and
+// is +Inf exactly when the variance itself leaves the double range (sd(c(3, 1e200)) is Inf,
+// the sd of +-1e152 over 1000 rows is 1e152).
 //
-// NA / Inf rules follow R/roll.R (the reference): a NaN is missing (null);
-// na.rm = FALSE gives NA for a window holding a null, na.rm = TRUE drops nulls
-// and gives NA for a window without a valid value (sd: fewer than two); an
-// Inf is a value (sum/mean: +-Inf, or NaN for both signs; sd: NaN), kept out
-// of the sums and counted separately. Window counts (present values, finite
-// values, +Inf, -Inf) come from ordinary (ungrouped) inclusive INT32 prefix
-// counts C: count over [s, i] = C[i] - C[s - 1], with C[s - 1] = shift(C, w)[i].
-// Integer sums cannot lose precision, so they use the same prefix trick on the
-// values (INT64).
+// NA / Inf rules follow R/roll.R: na.rm = FALSE gives NA for a window holding a null, na.rm =
+// TRUE drops nulls and gives NA for a window without a valid value (sd: fewer than two); an
+// Inf is a value (sum/mean: +-Inf, or NaN for both signs; sd: NaN), kept out of the sums and
+// counted separately. Window counts come from ungrouped INT32 prefix counts C: the count over
+// [s, i] is C[i] - C[s - 1]. Integer sums cannot lose precision, so they use the same trick
+// on the values, in INT64.
 //
-// Min / max (van Herk / Gil-Werman): the same head and mirrored tail scans
-// with MIN / MAX instead of SUM; a missing value is the type's extreme on the
-// losing side, and its windows are masked by the same counts as the sums'.
+// Min / max (van Herk / Gil-Werman): the same head and mirrored tail scans with MIN / MAX; a
+// missing value is the type's extreme on the losing side.
 //
-// Memory: each N-row temporary is freed after its last use.
+// Each N-row temporary is freed after its last use.
 
-#include <variant>  // libcudf 26.10's cudf/ast/expressions.hpp uses std::variant without including it
+#include "ast_builder.hpp"
+#include "column_utils.hpp"
 #include "ops_rolling.hpp"
 
 #include <cudf/aggregation.hpp>
-#include <cudf/ast/expressions.hpp>
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
 #include <cudf/filling.hpp>
@@ -129,7 +97,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <deque>
 #include <limits>
 #include <map>
 
@@ -137,8 +104,8 @@ namespace cuplyr {
 
 namespace {
 using col_ptr = std::unique_ptr<cudf::column>;
-using Op = cudf::ast::ast_operator;
-using Expr = cudf::ast::expression;
+using Op = AstBuilder::Op;
+using Expr = AstBuilder::Expr;
 
 const cudf::data_type kInt32{cudf::type_id::INT32};
 const cudf::data_type kInt64{cudf::type_id::INT64};
@@ -151,31 +118,6 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 double safe_range(int w) {
     return std::sqrt(std::numeric_limits<double>::max() / (8.0 * w));
 }
-
-// Small expression-tree helper: keeps literals alive next to the tree. A node
-// used twice is evaluated twice (the AST has no common subexpressions), so a
-// value needed more than once and costing more than a few operations is
-// materialised by a separate eval().
-struct AstBuilder {
-    cudf::ast::tree tree;
-    std::deque<cudf::numeric_scalar<double>> dlits;
-    std::deque<cudf::numeric_scalar<int32_t>> ilits;
-
-    const Expr& col(int i) { return tree.emplace<cudf::ast::column_reference>(i); }
-    const Expr& lit(double v) {
-        dlits.emplace_back(v, true);
-        return tree.emplace<cudf::ast::literal>(dlits.back());
-    }
-    const Expr& ilit(int32_t v) {
-        ilits.emplace_back(v, true);
-        return tree.emplace<cudf::ast::literal>(ilits.back());
-    }
-    const Expr& op(Op o, const Expr& a) { return tree.emplace<cudf::ast::operation>(o, a); }
-    const Expr& op(Op o, const Expr& a, const Expr& b) {
-        return tree.emplace<cudf::ast::operation>(o, a, b);
-    }
-    const Expr& to_f64(const Expr& a) { return op(Op::CAST_TO_FLOAT64, a); }
-};
 
 col_ptr eval(const std::vector<cudf::column_view>& cols, const Expr& e) {
     return cudf::compute_column(cudf::table_view(cols), e);
@@ -196,11 +138,6 @@ col_ptr scan_sum(cudf::column_view c) {
                       cudf::scan_type::INCLUSIVE, cudf::null_policy::EXCLUDE);
 }
 
-col_ptr as_type(col_ptr c, cudf::data_type t) {
-    if (c->type().id() == t.id()) return c;
-    return cudf::cast(c->view(), t);
-}
-
 // Inclusive prefix count (INT32) of the rows where `ind` (BOOL8, no nulls) is true.
 col_ptr prefix_count(cudf::column_view ind_bool) {
     auto as_int = cudf::cast(ind_bool, kInt32);
@@ -208,8 +145,7 @@ col_ptr prefix_count(cudf::column_view ind_bool) {
 }
 
 col_ptr window_count(cudf::column_view prefix, cudf::size_type w) {
-    cudf::numeric_scalar<int32_t> zero(0, true);
-    auto sh = shift_col(prefix, w, zero);
+    auto sh = shift_col(prefix, w, cudf::numeric_scalar<int32_t>(0, true));
     AstBuilder a;
     return eval({prefix, sh->view()}, a.op(Op::SUB, a.col(0), a.col(1)));
 }
@@ -285,10 +221,7 @@ public:
     // xd with every missing and infinite value replaced by 0 (see the header)
     cudf::column_view x0() {
         if (!has_null() && !has_inf()) return xd();
-        if (!x0_own_) {
-            cudf::numeric_scalar<double> zero(0.0, true);
-            x0_own_ = cudf::replace_nulls(xf(), zero);
-        }
+        if (!x0_own_) x0_own_ = cudf::replace_nulls(xf(), cudf::numeric_scalar<double>(0.0, true));
         return x0_own_->view();
     }
     void release_x0() { x0_own_.reset(); }
@@ -385,15 +318,13 @@ col_ptr int_sum(RollRows& rows, XCol& X, const RollReq& rq) {
     auto xi = cudf::cast(X.x(), kInt64);
     col_ptr v;
     if (xi->view().has_nulls()) {
-        cudf::numeric_scalar<int64_t> zero(0, true);
-        v = cudf::replace_nulls(xi->view(), zero);
+        v = cudf::replace_nulls(xi->view(), cudf::numeric_scalar<int64_t>(0, true));
     } else {
         v = std::move(xi);
     }
     auto P = scan_sum(v->view());
     v.reset();
-    cudf::numeric_scalar<int64_t> zero64(0, true);
-    auto Psh = shift_col(P->view(), w, zero64);
+    auto Psh = shift_col(P->view(), w, cudf::numeric_scalar<int64_t>(0, true));
     AstBuilder a;
     auto res = eval({P->view(), Psh->view()}, a.op(Op::SUB, a.col(0), a.col(1)));
     P.reset();
@@ -464,22 +395,24 @@ private:
     cudf::groupby::groupby gb_;
 };
 
-// Infinite values: sum/mean +-Inf or NaN (both signs); sd NaN. `np`/`nn` are
-// the window counts of +Inf / -Inf.
+// The Inf rule: a sum or mean is +-Inf, or NaN with both signs in the window; an sd is NaN.
+// `np`/`nn` are the window counts of +Inf / -Inf.
 col_ptr apply_inf(col_ptr res, const col_ptr& np, const col_ptr& nn, bool is_sd) {
-    AstBuilder b2;
-    std::vector<cudf::column_view> ic = {np->view(), nn->view()};
+    AstBuilder b;
+    std::vector<cudf::column_view> counts = {np->view(), nn->view()};
     cudf::numeric_scalar<double> nan(std::numeric_limits<double>::quiet_NaN(), true);
     if (is_sd) {
-        auto any = eval(ic, b2.op(Op::GREATER, b2.op(Op::ADD, b2.col(0), b2.col(1)), b2.ilit(0)));
+        auto any = eval(counts, b.op(Op::GREATER, b.op(Op::ADD, b.col(0), b.col(1)), b.ilit(0)));
         return cudf::copy_if_else(nan, res->view(), any->view());
     }
-    auto pos = eval(ic, b2.op(Op::LOGICAL_AND, b2.op(Op::GREATER, b2.col(0), b2.ilit(0)),
-                               b2.op(Op::EQUAL, b2.col(1), b2.ilit(0))));
-    auto neg = eval(ic, b2.op(Op::LOGICAL_AND, b2.op(Op::EQUAL, b2.col(0), b2.ilit(0)),
-                               b2.op(Op::GREATER, b2.col(1), b2.ilit(0))));
-    auto both = eval(ic, b2.op(Op::LOGICAL_AND, b2.op(Op::GREATER, b2.col(0), b2.ilit(0)),
-                                b2.op(Op::GREATER, b2.col(1), b2.ilit(0))));
+    // the windows whose counts of +Inf and -Inf compare as asked with 0
+    auto rows_with = [&](Op pos, Op neg) {
+        return eval(counts, b.op(Op::LOGICAL_AND, b.op(pos, b.col(0), b.ilit(0)),
+                                 b.op(neg, b.col(1), b.ilit(0))));
+    };
+    auto pos = rows_with(Op::GREATER, Op::EQUAL);
+    auto neg = rows_with(Op::EQUAL, Op::GREATER);
+    auto both = rows_with(Op::GREATER, Op::GREATER);
     cudf::numeric_scalar<double> pinf(kInf, true), ninf(-kInf, true);
     res = cudf::copy_if_else(pinf, res->view(), pos->view());
     res = cudf::copy_if_else(ninf, res->view(), neg->view());
@@ -508,11 +441,12 @@ Col first_rows(col_ptr c, cudf::size_type n) {
     return r;
 }
 
-// A column of n rows repeating the w host values `pattern` (w * size_of(t) bytes).
-Col tile_pattern(const std::vector<char>& pattern, cudf::data_type t, cudf::size_type n) {
-    const int w = static_cast<int>(pattern.size() / cudf::size_of(t));
+// A column of n rows repeating the w host values `pattern` of type `t`.
+template <typename T>
+Col tile_pattern(const std::vector<T>& pattern, cudf::data_type t, cudf::size_type n) {
+    const int w = static_cast<int>(pattern.size());
     auto pat = cudf::make_numeric_column(t, w, cudf::mask_state::UNALLOCATED);
-    auto rc = cudaMemcpy(pat->mutable_view().head<char>(), pattern.data(), pattern.size(),
+    auto rc = cudaMemcpy(pat->mutable_view().head(), pattern.data(), pattern.size() * sizeof(T),
                          cudaMemcpyHostToDevice);
     if (rc != cudaSuccess) Rcpp::stop("roll_columns: cudaMemcpy failed: %s", cudaGetErrorString(rc));
     return first_rows(std::move(cudf::tile(cudf::table_view({pat->view()}), num_segments(n, w))->release()[0]), n);
@@ -530,8 +464,7 @@ col_ptr squared(cudf::column_view y) {
 // the column with its nulls (if any) as 0
 Col zero_nulls(Col c) {
     if (!c.v.has_nulls()) return c;
-    cudf::numeric_scalar<double> zero(0.0, true);
-    return own_col(cudf::replace_nulls(c.v, zero));
+    return own_col(cudf::replace_nulls(c.v, cudf::numeric_scalar<double>(0.0, true)));
 }
 
 // The segment structure of one frame for one width w: every group is cut into
@@ -561,14 +494,13 @@ public:
             // columns are repeats / tiles of a few values
             auto seg_id = cudf::sequence(ns, zero, one);
             keys_ = first_rows(std::move(cudf::repeat(cudf::table_view({seg_id->view()}), w)->release()[0]), n_);
-            std::vector<char> g(static_cast<size_t>(w), 1);
+            std::vector<int8_t> g(static_cast<size_t>(w), 1);
             g.back() = 0;
             gate_ = tile_pattern(g, kBool, n_);
             // row i = j0 + q mirrors to j0 + w - 1 - q = i + w - 1 - 2 q
-            std::vector<char> host(static_cast<size_t>(w) * sizeof(int32_t));
-            auto* d = reinterpret_cast<int32_t*>(host.data());
-            for (int q = 0; q < w; ++q) d[q] = w - 1 - 2 * q;
-            Col off = tile_pattern(host, kInt32, n_);
+            std::vector<int32_t> to_mirror(static_cast<size_t>(w));
+            for (int q = 0; q < w; ++q) to_mirror[q] = w - 1 - 2 * q;
+            Col off = tile_pattern(to_mirror, kInt32, n_);
             auto idx = cudf::sequence(n_, zero, one);  // (not kept: rows.idx() lives on)
             AstBuilder a;
             mirror_ = own_col(eval({idx->view(), off.v}, a.op(Op::ADD, a.col(0), a.col(1))));
@@ -606,13 +538,11 @@ public:
         if (--mirrors_left_ == 0) mirror_ = Col{};
         return out;
     }
-    // The scan results of mirrored columns, read at each row's window start:
-    // the sum of its tail [s, e]. A row whose window is exactly its own
-    // segment (gate 0) reads the first row of its own mirrored segment
-    // instead, which holds the segment's last centred value. That is 0 in
-    // B's columns and x0[e] (a member) in C's and D's, but x0[e] - x0[e + 1]
-    // in A's, and x0[e + 1] is outside the window: A selects it away (see
-    // the invariant in the header).
+    // The scan results of mirrored columns, read at each row's window start: the sum of its
+    // tail [s, e]. A row whose window is exactly its own segment (gate 0) reads the first row
+    // of its own mirrored segment instead, which holds the segment's last centred value: 0 in
+    // B's columns and x0[e] (a member) in C's and the min/max's, but x0[e] - x0[e + 1] in A's,
+    // where x0[e + 1] is outside the window: A selects it away.
     std::vector<col_ptr> tails(std::vector<col_ptr>& scanned) const {
         std::vector<cudf::column_view> views;
         for (auto& c : scanned) views.push_back(c->view());
@@ -637,7 +567,7 @@ public:
         return repeat(next->view());
     }
 
-    // B's references (see the header), per row and 0 where there is none:
+    // B's references, per row and 0 where there is none:
     //   cH = the first finite value of the row's segment,
     //   cT = the last finite value of the row's segment,
     //   dd = cT of the previous segment - cH.
@@ -646,7 +576,6 @@ public:
     // that reference is never used. Ungrouped, dd is kept per segment until
     // expand_dd() (it is read only after the scans).
     void refs(cudf::column_view xf, Col& cH, Col& cT, Col& dd) {
-        cudf::numeric_scalar<double> zero_d(0.0, true);
         const bool fill = xf.has_nulls();
         if (grouped_) {
             {
@@ -672,7 +601,8 @@ public:
             col_ptr ff = fill ? cudf::replace_nulls(xf, cudf::replace_policy::PRECEDING) : nullptr;
             ts = zero_nulls(own_col(per_segment(fill ? ff->view() : xf, ends()->view())));
         }
-        auto prev = shift_col(ts.v, 1, zero_d);  // cT of the previous segment
+        // cT of the previous segment
+        auto prev = shift_col(ts.v, 1, cudf::numeric_scalar<double>(0.0, true));
         dd = own_col(minus(prev->view(), hs.v));
         cH = repeat(hs.v);
         cT = repeat(ts.v);
@@ -828,10 +758,7 @@ CleanSd clean_sd(Width& W, cudf::column_view x0, bool keep_ms, bool release_x0) 
         }
         T = W.sg.tails(tail_in);
         W.scans_done();
-        // A row whose window is its own segment (gate 0) read x0[e] -
-        // x0[e + 1] there, and x0[e + 1] is outside its window (the next
-        // segment, or the next group): selected away, never multiplied by 0,
-        // whose product with an overflowed square is NaN.
+        // (gate 0: see tails())
         cudf::numeric_scalar<double> zero(0.0, true);
         for (auto& t : T) t = cudf::copy_if_else(t->view(), zero, W.sg.gate());
     }
@@ -902,11 +829,8 @@ col_ptr general_sd(Width& W, cudf::column_view xf, cudf::column_view x0, bool re
         T2 = std::move(T[1]);
     }
     cudf::column_view nf = W.nf();
-    // e = dd where both parts hold a finite value, else 0 (a window without
-    // a finite head value is the tail alone, about cT; one without a finite
-    // tail value is the head alone). Only then are cH and cT both members of
-    // the window: elsewhere dd may come from outside it, so it is selected
-    // away rather than multiplied by a zero count (0 * Inf is NaN).
+    // e = dd where both parts hold a finite value, else 0. Only then are cH and cT both
+    // members of the window, so elsewhere dd is selected away.
     col_ptr e_col;
     {
         dd = W.sg.expand_dd(std::move(dd));
@@ -940,7 +864,7 @@ col_ptr general_sd(Width& W, cudf::column_view xf, cudf::column_view x0, bool re
     return sd_from_m2(m2->view(), &nf, 0.0);
 }
 
-// ---- overflow: B on x 2^-k, scaled back (see the header) -------------------
+// ---- overflow: B on x 2^-k, scaled back ------------------------------------
 col_ptr scaled_sd(Width& W) {
     auto ext = W.X.finite_extremes();
     const double m = std::max(std::fabs(ext.first), std::fabs(ext.second));
@@ -968,13 +892,9 @@ col_ptr keep_finite(col_ptr sd, cudf::column_view big) {
     return cudf::copy_if_else(sd->view(), big, fin->view());
 }
 
-// ---- D: min / max (van Herk / Gil-Werman) --------------------------------
-// The head's running min and the tail's suffix min, from the same segments
-// and mirrored scans as the sums. A row whose window is its own segment reads
-// its segment's last value as the tail, a member of the window: no gate. A
-// missing value becomes the type's extreme on the losing side, which never
-// wins over a present value; a window holding only missing values is masked
-// by its count.
+// ---- min / max -------------------------------------------------------------
+// A row whose window is its own segment reads its segment's last value as the tail, a member
+// of the window: no gate. A window holding only missing values is masked by its count.
 std::unique_ptr<cudf::scalar> losing_extreme(cudf::data_type t, bool is_min) {
     switch (t.id()) {
         case cudf::type_id::INT32:
@@ -1165,8 +1085,7 @@ cudf::column_view RollRows::r() {
 
 cudf::column_view RollRows::idx() {
     if (!idx_) {
-        cudf::numeric_scalar<int32_t> zero(0, true);
-        idx_ = cudf::sequence(n_, zero);
+        idx_ = cudf::sequence(n_, cudf::numeric_scalar<int32_t>(0, true));
     }
     return idx_->view();
 }
@@ -1183,15 +1102,11 @@ cudf::size_type RollRows::weighted_group_size() {
     return wgs_;
 }
 
-// Crossover widths: the window width above which the scans beat cudf's
-// kernel, measured at 1e6 and 1e7 rows, ungrouped and in 1e3 groups, clean
-// and with 1% NA, for na.rm = FALSE / TRUE (cudf needs a second pass for
-// TRUE), the lower of the 1e6 and 1e7 values (scratchpad, F59 round 3,
-// cross.txt). cudf costs about 0.04 ms x min(w, group size) per 1e7 rows on
-// top of the common window overhead; the scans cost a constant (1e7 rows,
-// mean / sum / min / max alike: 6.1 ms clean and 8.0 ms with NA ungrouped,
-// 18.4 and 19.9 ms in 1e3 groups, whose row numbers and segment indexes take
-// longer to build).
+// The window width above which the scans beat libcudf's kernel, measured at 1e6 and 1e7 rows
+// (the lower of the two), ungrouped and in 1e3 groups, clean and with 1% NA, for na.rm =
+// FALSE / TRUE (libcudf needs a second pass for TRUE). Per 1e7 rows libcudf costs about
+// 0.04 ms x min(w, group size); the scans cost a constant, 6 to 8 ms ungrouped and 18 to
+// 20 ms in 1e3 groups, whose row numbers and segment indexes take longer to build.
 struct Crossover {
     cudf::size_type clean, clean_na_rm, nulls, nulls_na_rm;
 };
@@ -1200,27 +1115,16 @@ constexpr Crossover kGrouped{128, 96, 160, 128};
 
 bool roll_native(const std::string& fn, cudf::type_id t, cudf::size_type w, bool na_rm,
                  const RollShape& shape) {
-    // the internal switch cuplyr.roll_path (R/roll.R) forces the choice
-    // (tests and benchmarks; roll_sd and the integer sum have no cudf
-    // alternative worth forcing)
-    if (shape.path == RollPath::Cudf && fn != "roll_sd") return false;
-    if (shape.path == RollPath::Scans && is_numeric_id(t)) {
-        return !(fn == "roll_min" || fn == "roll_max") ||
-               t == cudf::type_id::INT32 || t == cudf::type_id::INT64 ||
-               t == cudf::type_id::FLOAT32 || t == cudf::type_id::FLOAT64;
-    }
-    if (fn == "roll_min" || fn == "roll_max") {
-        // the scans keep the value type: integers and floats only
-        if (!(t == cudf::type_id::INT32 || t == cudf::type_id::INT64 ||
-              t == cudf::type_id::FLOAT32 || t == cudf::type_id::FLOAT64)) {
-            return false;
-        }
-    } else {
-        if (!is_numeric_id(t)) return false;
-        if (fn == "roll_sd") return true;
-        // an integer sum is one exact INT64 scan at any width
-        if (fn == "roll_sum" && (t == cudf::type_id::INT32 || t == cudf::type_id::BOOL8)) return true;
-    }
+    // The min/max scans keep the value type: integers and floats only.
+    const bool covered = fn == "roll_min" || fn == "roll_max"
+        ? t == cudf::type_id::INT32 || t == cudf::type_id::INT64 ||
+          t == cudf::type_id::FLOAT32 || t == cudf::type_id::FLOAT64
+        : is_numeric_id(t);
+    if (!covered) return false;
+    if (fn == "roll_sd") return true;
+    if (shape.path != RollPath::Auto) return shape.path == RollPath::Scans;
+    // an integer sum is one exact INT64 scan at any width
+    if (fn == "roll_sum" && (t == cudf::type_id::INT32 || t == cudf::type_id::BOOL8)) return true;
     const Crossover& c = shape.grouped ? kGrouped : kUngrouped;
     const cudf::size_type limit = shape.has_nulls ? (na_rm ? c.nulls_na_rm : c.nulls)
                                                   : (na_rm ? c.clean_na_rm : c.clean);
@@ -1238,8 +1142,7 @@ std::vector<std::unique_ptr<cudf::column>> roll_columns(
     const bool int_input = tid == cudf::type_id::INT32 || tid == cudf::type_id::BOOL8;
 
     auto out_type = [&](const RollReq& rq) {
-        if (rq.fn == "roll_min" || rq.fn == "roll_max") return x.type();
-        return kFloat64;
+        return rq.fn == "roll_min" || rq.fn == "roll_max" ? x.type() : kFloat64;
     };
 
     XCol X(x);

@@ -21,11 +21,6 @@ p179_skip_unless_tools <- function() {
   }
 }
 
-p179_sha256 <- function(path) {
-  out <- system2("sha256sum", shQuote(path), stdout = TRUE)
-  sub(" .*", "", out[[1]])
-}
-
 p179_r_minor <- function() {
   v <- getRversion()
   paste(v$major, v$minor, sep = ".")
@@ -146,8 +141,8 @@ p179_row <- function(role, component, package, version, whl, files, members) {
   data.frame(
     role = role, component = component, package = package, version = version,
     filename = basename(whl), url = paste0("file://", whl),
-    size = as.character(file.size(whl)), sha256 = p179_sha256(whl),
-    members = paste(paste0(members, "=", vapply(files[members], p179_sha256, "")),
+    size = as.character(file.size(whl)), sha256 = sha256_of(whl),
+    members = paste(paste0(members, "=", vapply(files[members], sha256_of, "")),
                     collapse = ","),
     stringsAsFactors = FALSE
   )
@@ -177,9 +172,9 @@ p179_binding_row <- function(whl, so, r_version = p179_r_minor(),
     cuplyr_version = as.character(utils::packageVersion("cuplyr")),
     source_sha256 = source_sha256, runtime_id = runtime_id, filename = basename(whl),
     url = paste0("file://", whl), size = as.character(file.size(whl)),
-    sha256 = p179_sha256(whl),
-    members = paste0("cuplyr.so=", p179_sha256(so),
-                     if (!is.null(licence)) paste0(",THIRD-PARTY-LICENSES.txt=", p179_sha256(licence))),
+    sha256 = sha256_of(whl),
+    members = paste0("cuplyr.so=", sha256_of(so),
+                     if (!is.null(licence)) paste0(",THIRD-PARTY-LICENSES.txt=", sha256_of(licence))),
     stringsAsFactors = FALSE
   )
 }
@@ -289,4 +284,71 @@ p179_readelf <- function(path) {
 
 p179_readelf_field <- function(lines, tag) {
   sub(".*\\[(.*)\\].*", "\\1", grep(paste0("\\(", tag, "\\)"), lines, value = TRUE))
+}
+
+# How an installer test starts: the fake runtime, a temporary cache and, unless
+# `lock = FALSE`, a lock with the fixture's rows in use. Returns the fields of
+# p179_fixture() and p179_local_env() in one list.
+p179_start <- function(lock = TRUE, env = parent.frame()) {
+  p179_skip_unless_tools()
+  fx <- c(p179_fixture(env), p179_local_env(env))
+  if (lock) p179_use_lock(p179_lock_dir(fx, env = env), env)
+  fx
+}
+
+# No scratch directory, no lock and no installed marker left in the cache.
+p179_expect_nothing_installed <- function(cache) {
+  left <- p179_tree(cache)
+  expect_false(any(grepl("^\\.cuplyr-(staging|trash)-|install\\.lock|COMPLETE", left)),
+               info = paste(left, collapse = ", "))
+}
+
+# cuplyr_install() stops with the installer's error and leaves nothing behind.
+p179_expect_refused <- function(fx, regexp, fixed = FALSE) {
+  expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error",
+               regexp = regexp, fixed = fixed)
+  p179_expect_nothing_installed(fx$cache)
+}
+
+# The fixture's wheel rows with another libbar version: another runtime id.
+p179_old_rows <- function(fx, version = "0.9.0") {
+  rows <- fx$rows
+  rows$version[rows$package == "libbar-cu13"] <- version
+  rows
+}
+
+# A lock whose URLs lead nowhere: only a mirror serves its files.
+p179_unreachable_lock <- function(fx, env = parent.frame()) {
+  rows <- fx$rows
+  rows$url <- paste0("https://files.invalid/x/", rows$filename)
+  brows <- fx$binding_rows
+  brows$url <- paste0("https://files.invalid/y/", brows$filename)
+  p179_lock_dir(fx, rows = rows, binding_rows = brows, env = env)
+}
+
+# Make `dir` read-only until the caller returns; root can write anyway, so skip then.
+p179_read_only <- function(dir, env = parent.frame()) {
+  Sys.chmod(dir, "555")
+  withr::defer(Sys.chmod(dir, "755"), envir = env)
+  skip_if(file.access(dir, 2L) == 0L, "the directory is writable anyway (running as root?)")
+}
+
+# Replace the libbar wheel by one holding `lib` as libbar/lib64/libbar.so.
+p179_swap_bar <- function(fx, lib) {
+  files <- c("libbar/lib64/libbar.so" = lib)
+  whl <- p179_make_zip(file.path(fx$srv, "libbar_cu13-1.0.0-py3-none-manylinux_2_28_x86_64.whl"),
+                       files, "libbar_cu13-1.0.0.dist-info", "fake licence for libbar")
+  rows <- fx$rows
+  rows[1, ] <- p179_row("runtime", "bar", "libbar-cu13", "1.0.0", whl, files, "libbar/lib64/libbar.so")
+  rows
+}
+
+# The process id of a process that has ended.
+p179_dead_pid <- function() as.integer(system("sh -c 'echo $$'", intern = TRUE))
+
+# Write the owner file of an install lock directory held by process `pid`.
+p179_own_lock <- function(lock, pid = Sys.getpid(), extra = character()) {
+  dir.create(lock, recursive = TRUE, showWarnings = FALSE)
+  writeLines(c(paste("PID:", pid), paste("Host:", Sys.info()[["nodename"]]), extra),
+             file.path(lock, "owner"))
 }

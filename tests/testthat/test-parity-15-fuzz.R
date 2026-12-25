@@ -1,10 +1,10 @@
-# #15: a seeded fuzz of the filter pushdown past arrange(), rename(),
+# A seeded fuzz of the filter pushdown past arrange(), rename(),
 # summarise() and window mutate(). Random short lazy pipelines that end in (or
 # hold) a filter must give dplyr's rows, groups and order, with the pushdown on
 # and off (barrier_filter_pushdown(), internal), and the fuzz must actually
-# move filters. A filter after one of its distinct() steps no longer moves
-# (the acceptance file pins that in the plan); here those results must still
-# agree.
+# move filters. A filter after one of its distinct() steps does not move
+# (test-parity-15-barrier-pushdown.R pins that in the plan); its results must
+# agree all the same.
 
 # (dplyr is not attached under load_all())
 desc <- dplyr::desc

@@ -1,4 +1,4 @@
-# #10: explain() and show_query() print a readable plan: the steps as R code,
+# explain() and show_query() print a readable plan: the steps as R code,
 # the columns each scan reads ("5 of 41"), the steps that fell back to the CPU
 # and why, and the plan as written with `optimized = FALSE`.
 #
@@ -56,12 +56,6 @@ f10_df <- function() {
   )
 }
 
-# expect_snapshot() skips itself unless NOT_CRAN is set, and the test runner
-# doesn't set it: these snapshots are the contract, so they always run.
-f10_snapshots_on <- function(envir = parent.frame()) {
-  withr::local_envvar(NOT_CRAN = "true", .local_envir = envir)
-}
-
 f10_lines <- function(x, optimized = FALSE) {
   utils::capture.output(show_query(x, optimized = optimized))
 }
@@ -84,25 +78,25 @@ f10_holds_ref <- function(v) {
   FALSE
 }
 
-# --- the issue's pipeline: parquet scan, fused mutate()/filter(), CPU step ---
+# --- a whole pipeline: parquet scan, fused mutate()/filter(), CPU step ---
 
 test_that("explain() shows the optimized plan with the scan's columns and the CPU step", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   q <- f10_pipeline(f10_path())
   expect_snapshot(explain(q))
 })
 
 test_that("explain(optimized = FALSE) shows the plan as written", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   q <- f10_pipeline(f10_path())
   expect_snapshot(explain(q, optimized = FALSE))
 })
 
 test_that("show_query() prints the same plan as explain()", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   q <- f10_pipeline(f10_path())
   expect_snapshot(show_query(q))
   expect_snapshot(show_query(q, optimized = FALSE))
@@ -113,7 +107,7 @@ test_that("show_query() prints the same plan as explain()", {
 
 test_that("the plan before the CPU step is shown, fused and pruned, while it is pending", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   q <- f10_pipeline_head(f10_path())
   expect_snapshot({
     explain(q)
@@ -157,7 +151,7 @@ test_that("printing the plan does not change the result", {
 
 test_that("each step prints as the dplyr call, with its expressions as R code", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   q <- tbl_gpu(f10_df(), lazy = TRUE) |>
     filter(!is.na(x), x %in% c(1, 3) | y == "q") |>
     mutate(r = if_else(x > 1, 10, 20), l = log(x) + 1, k = -i) |>
@@ -169,7 +163,7 @@ test_that("each step prints as the dplyr call, with its expressions as R code", 
 
 test_that("a step longer than 80 characters is split one argument per line", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   q <- tbl_gpu(f10_df(), lazy = TRUE) |>
     mutate(first_long_name = x * 2 + 1, second_long_name = log(x) - 3, third_long_name = -i)
   expect_snapshot(show_query(q, optimized = FALSE))
@@ -215,7 +209,7 @@ test_that("the optimizer's top-k slice shows where it came from", {
 
 test_that("a join shows its right side as `y` under the join", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   x <- tbl_gpu(tibble::tibble(k = 1:3, a = c(1, 2, 3)), lazy = TRUE)
   y <- tbl_gpu(tibble::tibble(k = 2:4, b = c("p", "q", "r")), lazy = TRUE) |>
     filter(b != "q")
@@ -307,7 +301,7 @@ test_that("a step that runs per row is marked rowwise", {
 
 test_that("a CPU step on a table with nothing pending is still shown", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   withr::local_options(cuplyr.fallback = "silent")
   q <- tbl_gpu(f10_df(), lazy = TRUE) |> mutate(z = pnorm(x))
   expect_false(has_pending_ops(q))
@@ -316,7 +310,7 @@ test_that("a CPU step on a table with nothing pending is still shown", {
 
 test_that("CPU steps nest: the input of a CPU step can hold an earlier one", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   withr::local_options(cuplyr.fallback = "silent")
   q <- tbl_gpu(f10_df(), lazy = TRUE) |>
     mutate(z = pnorm(x)) |>
@@ -417,7 +411,7 @@ test_that("compute() drops the history", {
 
 test_that("an eager table and a lazy table with nothing pending", {
   skip_if_no_gpu()
-  f10_snapshots_on()
+  local_snapshots_on()
   df <- f10_df()
   expect_snapshot({
     explain(tbl_gpu(df, lazy = FALSE))

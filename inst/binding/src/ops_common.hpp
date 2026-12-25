@@ -12,6 +12,11 @@
 #include <cudf/column/column_view.hpp>
 #include <cudf/transform.hpp>
 #include <cudf/types.hpp>
+#include <cudf/utilities/default_stream.hpp>
+#include <cudf/utilities/span.hpp>
+#include <rmm/device_uvector.hpp>
+#include <rmm/mr/per_device_resource.hpp>
+#include "cuda_utils.hpp"
 #include "cuplyr_compat.hpp"
 
 #include <cmath>
@@ -30,18 +35,12 @@ inline cudf::binary_operator get_compare_op(const std::string& op) {
     Rcpp::stop("Unknown comparison operator: %s", op.c_str());
 }
 
-// Shared by gpu_slice_head()/gpu_slice_tail()/gpu_slice_rank() (src/ops_slice.cpp):
-// dplyr's slice_head()/slice_tail()/slice_min()/slice_max() all resolve their
-// n=/prop= argument through the exact same rule (dplyr:::get_slice_size(),
-// verified empirically against dplyr 1.2.1):
-//   - type "n":    amount >= 0 -> clamp(0, floor(amount), nrow)
-//                  amount <  0 -> clamp(0, ceiling(nrow + amount), nrow)
-//   - type "prop": same, with `amount * nrow` substituted for `amount` in the
-//                  floor/ceiling step (so a negative `prop` follows the same
-//                  "ceiling(nrow + amount*nrow)" shape as a negative `n`).
-// `nrow` can only be known once the input table actually exists (it may
-// depend on upstream lazy ops), so this resolution happens here at lowering
-// time rather than at R-side parse time -- see R/slice.R's module doc.
+// The row count n= / prop= of slice_head()/slice_tail()/slice_min()/slice_max()
+// asks for, by dplyr's rule (dplyr:::get_slice_size()):
+//   amount >= 0 -> clamp(0, floor(amount), nrow)
+//   amount <  0 -> clamp(0, ceiling(nrow + amount), nrow)
+// with `amount * nrow` in place of `amount` for prop=. Resolved here because
+// a lazy table's `nrow` is only known once its upstream ops have run.
 inline cudf::size_type compute_slice_size(double amount, bool is_prop, cudf::size_type nrow) {
     double raw = is_prop ? amount * static_cast<double>(nrow) : amount;
     double size = (amount >= 0)
@@ -53,15 +52,11 @@ inline cudf::size_type compute_slice_size(double amount, bool is_prop, cudf::siz
     return static_cast<cudf::size_type>(size);
 }
 
-// F55: a floating column read with NaN as null (the evaluator's
-// eval_ctx::nan_as_null() has a cheaper view route over the same mask; every
-// other site uses this copy). If `col` is FLOAT64/
-// FLOAT32 and holds a NaN (the mask from cuplyr::nan_null_mask(), built
-// without copying the column, grew the null count), returns a copy that owns
-// the NaN-nulled mask; otherwise nullptr (no copy is made), so the caller keeps
-// `col` (and a non-nullable column stays non-nullable). The data is untouched:
-// only the mask differs, so the NaN value survives wherever the original column
-// is gathered or returned.
+// A floating column read with NaN as null: a copy of `col` whose mask also
+// nulls its NaNs, or nullptr (no copy is made) when `col` is not floating or
+// holds none, so the caller keeps `col` and a non-nullable column stays so. The
+// data is untouched. The expression evaluator has a cheaper view route over the
+// same mask (eval_ctx::nan_as_null()).
 inline std::unique_ptr<cudf::column> nan_nulled_copy(cudf::column_view col) {
     if (col.type().id() != cudf::type_id::FLOAT64 &&
         col.type().id() != cudf::type_id::FLOAT32) {
@@ -75,11 +70,28 @@ inline std::unique_ptr<cudf::column> nan_nulled_copy(cudf::column_view col) {
     return copy;
 }
 
+// Row indices on the device (a join map, a gather map) as a column view, no copy.
+inline cudf::column_view map_as_column_view(const rmm::device_uvector<cudf::size_type>& map) {
+    return cudf::column_view(cudf::device_span<cudf::size_type const>(map.data(), map.size()));
+}
+
+// The rows of `view` at the `n` row indices in host memory at `idx`; `what`
+// names the upload in a CUDA error.
+inline std::unique_ptr<cudf::table> gather_host_rows(const cudf::table_view& view,
+                                                     const cudf::size_type* idx, size_t n,
+                                                     cudf::out_of_bounds_policy policy,
+                                                     const char* what) {
+    auto stream = cudf::get_default_stream();
+    rmm::device_uvector<cudf::size_type> map(n, stream);
+    check_cuda(cudaMemcpy(map.data(), idx, n * sizeof(cudf::size_type), cudaMemcpyHostToDevice), what);
+    return cudf::gather(view, map_as_column_view(map), policy, stream,
+                        rmm::mr::get_current_device_resource_ref());
+}
+
 // Day bounds for a Date -> POSIXct cast (days since 1970-01-01).
 // kVctrsMinDay..kVctrsMaxDay is 0000-01-01..9999-12-31, the range vctrs' cast
-// keeps (bind_rows(), set ops, join keys, rows_*()); kMicrosMaxDays is what a
-// GPU int64-microsecond timestamp holds (+-106751991 days), the bound of the
-// base-R as.POSIXct() cast, whose value R's double never overflows.
+// keeps (bind_rows(), set ops, join keys, rows_*()); kMicrosMaxDays is what an
+// int64-microsecond timestamp holds, the bound of the base-R as.POSIXct() cast.
 constexpr int32_t kVctrsMinDay = -719528;
 constexpr int32_t kVctrsMaxDay = 2932896;
 constexpr int32_t kMicrosMaxDays = 106751991;
@@ -88,10 +100,8 @@ constexpr int32_t kMicrosMaxDays = 106751991;
 // outside [lo, hi] made NA first (a plain cast wraps or keeps them). One
 // minmax reduction decides; only a column with a day out of bounds pays for
 // the nulling. `out_of_range`, when given, is set when it nulled something.
-// as_posixct() passes [-kMicrosMaxDays, kMicrosMaxDays] and warns; the vctrs
-// cast passes [kVctrsMinDay, kVctrsMaxDay] and is silent, as vctrs is.
-// Only the microsecond target is bounded: gpu_cast_column() sends a Date to
-// the other TIMESTAMP_* targets through a plain cudf::cast.
+// as_posixct() passes +-kMicrosMaxDays and warns; the vctrs cast passes
+// [kVctrsMinDay, kVctrsMaxDay] and is silent, as vctrs is.
 inline std::unique_ptr<cudf::column> days_to_micros(cudf::column_view x_col, int32_t lo, int32_t hi,
                                                     bool* out_of_range = nullptr) {
     const cudf::data_type micros{cudf::type_id::TIMESTAMP_MICROSECONDS};

@@ -1,33 +1,15 @@
-# F73: polars and DuckDB in the rolling-window benchmark (bench/rolling-lib.R).
-#
-# Pins the helpers that decide whether the polars and DuckDB numbers are fair
-# and correct: data loaded once into each engine, the timed call leaves its
-# result inside the engine, the untimed reset between calls, the thread count
-# actually in effect, and results equal to data.table's (NA padding included).
-# CPU only: no GPU is touched. bench/ is .Rbuildignore'd, so these tests skip
-# outside a source checkout. On a machine with the benchmark library, a
-# missing polars or duckdb there is a failure, not a skip.
-
-f73_lib_file <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, "DESCRIPTION"))) {
-    testthat::skip("not in a source checkout; bench/ is not shipped")
-  }
-  path <- file.path(root, "bench", "rolling-lib.R")
-  testthat::expect_true(file.exists(path), label = "bench/rolling-lib.R exists")
-  if (!file.exists(path)) testthat::skip("bench/rolling-lib.R missing (failure recorded)")
-  normalizePath(path)
-}
-
-f73_bench_lib <- function() {
-  Sys.getenv("CUPLYR_BENCH_LIB", "/home/theo/cuplr/scratchpad/benchmarks/rlib")
-}
+# polars and DuckDB in the rolling-window benchmark (bench/rolling-lib.R): the helpers that
+# decide whether their numbers are fair and correct. The data is loaded once into each
+# engine, the timed call leaves its result inside the engine, the reset between calls is not
+# timed, the thread count is the one in effect, and the results equal data.table's (NA
+# padding included). CPU only. On a machine with the benchmark library, a missing polars or
+# duckdb there is a failure, not a skip.
 
 # Source rolling-lib.R with the benchmark library first on the path (for the
 # caller's frame), and require the packages the test needs.
 f73_load <- function(pkgs = character(), env = parent.frame()) {
-  path <- f73_lib_file()
-  lib <- f73_bench_lib()
+  path <- f63_require("bench/rolling-lib.R")
+  lib <- f63_bench_lib()
   if (dir.exists(lib)) {
     withr::local_libpaths(lib, action = "prefix", .local_envir = env)
     for (p in pkgs) {
@@ -61,7 +43,7 @@ test_that("rw_time() calls reset before every call, outside the timed region", {
   expect_length(ms, 3)
   expect_identical(log, rep(c("r", "f"), 5))
   expect_true(all(ms < 40), label = "the 50 ms reset is outside every timed sample")
-  # the default keeps the F54 behaviour
+  # no reset by default
   log <- character()
   expect_length(rw$rw_time(fn, times = 2, warmup = 1), 2)
   expect_identical(log, rep("f", 3))

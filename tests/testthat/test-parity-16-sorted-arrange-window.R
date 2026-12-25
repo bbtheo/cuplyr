@@ -1,78 +1,17 @@
-# Acceptance tests for #16 (part 1 of 2): sorted input skips work, and the
-# result is still exactly dplyr's.
+# arrange() and grouped windows on sorted input (#16): cuplyr checks on the device
+# whether the rows an operation would sort are in that order already, and skips
+# the sort if so; tables below a per-route row threshold skip the check. The
+# result is dplyr's either way: arrange() is stable with NA (and NaN, tied with
+# NA) last in both directions, and a grouped window sees a group's rows in their
+# original order.
 #
-# Contract. cuplyr checks, at run time and on the device (cudf::is_sorted()),
-# whether the rows an operation would sort are already in that order, and if
-# so skips the sort. There is no "sorted" flag on the table: the check reads
-# the data each time, so it can't go stale. Tables with fewer rows than a
-# per-route threshold skip the check (below it the check costs more than it
-# saves; each route's default is measured).
-#
-# Two internal hooks make the fast paths testable:
-#   gpu_sorted_min_rows(n)  the row thresholds, a named integer vector with one
-#                           entry per route ("arrange", "window", "summarise",
-#                           "distinct", "n_distinct"; more entries are allowed).
-#                           `n` NA reads them; a single number sets every
-#                           route's threshold; a named vector sets those
-#                           routes. Returns the thresholds as they were, so
-#                           passing the result back restores them.
-#   gpu_sorted_hits()       named counts of how often each fast path ran in
-#                           this process: "arrange", "window", "summarise",
-#                           "distinct", "n_distinct".
-# (Round 1 of #16 also tried a sort-merge join for sorted join keys; it was
-# measured slower than the hash join on realistic shapes and dropped. The join
-# tests in part 2 keep checking results on sorted keys.)
-#
-# This file: arrange() (a stable sort of rows already in order is the
-# identity) and grouped window functions (mutate()/filter() on a grouped
-# table, whose per-group sort is skipped the same way), plus the threshold.
-# dplyr references: arrange() is a stable sort with NA (and NaN, tied with NA)
-# last in either direction (R/arrange.R, vec_order_radix()); grouped windows
-# see rows in their original order within a group.
+# Hooks: gpu_sorted_min_rows(n) sets the thresholds (NA reads them, one number sets
+# every route, a named vector sets those) and returns the old ones;
+# gpu_sorted_hits() counts how often each fast path ran in this process.
 
-# The test process does not attach dplyr: bind the window helpers the
-# pipelines use (`lag` would otherwise be stats::lag()).
-for (.p16f in c("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")) {
-  assign(.p16f, getExportedValue("dplyr", .p16f))
-}
-rm(.p16f)
+use_dplyr("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")
 
-p16_sorted_on <- function(env = parent.frame()) {
-  old <- gpu_sorted_min_rows(0L)
-  withr::defer(gpu_sorted_min_rows(old), envir = env)
-  invisible(old)
-}
-
-# How many times fast path `site` ran while `code` ran.
-p16_hits <- function(site, code) {
-  before <- gpu_sorted_hits()[[site]]
-  force(code)
-  gpu_sorted_hits()[[site]] - before
-}
-
-# Run `pipeline` eagerly and lazily against dplyr; return the hits at `site`
-# for each mode.
-p16_both <- function(df, pipeline, site, ...) {
-  c(
-    eager = p16_hits(site, expect_same_as_dplyr(df, pipeline, ...)),
-    lazy = p16_hits(site, expect_same_as_dplyr_lazy(df, pipeline, ...))
-  )
-}
-
-p16_sorted_df <- function(n = 40L) {
-  set.seed(16)
-  data.frame(
-    k = rep(1:8, each = n / 8L),
-    v = round(runif(n) * 100, 2),
-    w = sample.int(1000L, n),
-    s = sprintf("s%03d", sample.int(999L, n)),
-    stringsAsFactors = FALSE
-  )
-}
-
-# ---------------------------------------------------------------------------
-# The hooks
-# ---------------------------------------------------------------------------
+# --- The hooks -------------------------------------------------------------------
 
 test_that("gpu_sorted_hits() names every fast path", {
   skip_if_no_gpu()
@@ -148,9 +87,7 @@ test_that("at the default thresholds a large sorted table takes the grouped rout
   }
 })
 
-# ---------------------------------------------------------------------------
-# arrange()
-# ---------------------------------------------------------------------------
+# --- arrange() -------------------------------------------------------------------
 
 test_that("arrange() on rows already in order skips the sort", {
   skip_if_no_gpu()
@@ -270,8 +207,7 @@ test_that("arrange() and grouped windows on an all-NA key", {
   expect_true(all(p16_both(df, function(d) arrange(d, k), "arrange") == 1))
   expect_true(all(p16_both(df, function(d) arrange(d, desc(s), v), "arrange") == 0))
   expect_true(all(p16_both(df, function(d) mutate(group_by(d, k), cs = cumsum(v)), "window") >= 1))
-  expect_same_as_dplyr(df, function(d) mutate(group_by(d, s), r = row_number(v), lg = lag(v)))
-  expect_same_as_dplyr_lazy(df, function(d) mutate(group_by(d, s), r = row_number(v), lg = lag(v)))
+  expect_dplyr_both(df, function(d) mutate(group_by(d, s), r = row_number(v), lg = lag(v)))
 })
 
 test_that("arrange() on 0 and 1 rows", {
@@ -306,21 +242,17 @@ test_that("arrange() then more verbs, eager and lazy", {
   skip_if_no_gpu()
   p16_sorted_on()
   df <- p16_sorted_df()
-  pipe <- function(d) {
+  expect_dplyr_both(df, function(d) {
     d |>
       arrange(k) |>
       mutate(z = v * 2) |>
       filter(w > 100L) |>
       arrange(k, desc(z)) |>
       select(k, z, s)
-  }
-  expect_same_as_dplyr(df, pipe)
-  expect_same_as_dplyr_lazy(df, pipe)
+  })
 })
 
-# ---------------------------------------------------------------------------
-# grouped window functions
-# ---------------------------------------------------------------------------
+# --- grouped window functions ----------------------------------------------------
 
 test_that("grouped mutate() windows on rows sorted by the groups skip the sort", {
   skip_if_no_gpu()
@@ -374,8 +306,7 @@ test_that("a window with an order: the order column is part of the sort", {
   expect_true(all(p16_both(df, pipe, "window") >= 1))
   # rows sorted by k only: rank by v needs a sort, and gets it right
   pipe2 <- function(d) mutate(group_by(d, k), r = min_rank(v), d = dense_rank(desc(v)))
-  expect_same_as_dplyr(df, pipe2)
-  expect_same_as_dplyr_lazy(df, pipe2)
+  expect_dplyr_both(df, pipe2)
 })
 
 test_that("grouped filter() with a window on sorted groups", {
@@ -384,9 +315,7 @@ test_that("grouped filter() with a window on sorted groups", {
   df <- p16_sorted_df()
   pipe <- function(d) filter(group_by(d, k), v == max(v) | row_number() == 1L)
   expect_true(all(p16_both(df, pipe, "window") >= 1))
-  pipe2 <- function(d) filter(d, w > mean(w), .by = k)
-  expect_same_as_dplyr(df, pipe2)
-  expect_same_as_dplyr_lazy(df, pipe2)
+  expect_dplyr_both(df, function(d) filter(d, w > mean(w), .by = k))
 })
 
 test_that("grouped windows on 0 rows and on one group", {
@@ -396,6 +325,5 @@ test_that("grouped windows on 0 rows and on one group", {
   expect_same_as_dplyr(df0, function(d) mutate(group_by(d, k), cs = cumsum(v)))
   expect_same_as_dplyr_lazy(df0, function(d) mutate(group_by(d, k), m = mean(v)))
   one <- data.frame(k = rep(1L, 6), v = c(3, 1, 2, NA, 5, 4))
-  expect_same_as_dplyr(one, function(d) mutate(group_by(d, k), cs = cumsum(v), lg = lag(v)))
-  expect_same_as_dplyr_lazy(one, function(d) mutate(group_by(d, k), cs = cumsum(v), lg = lag(v)))
+  expect_dplyr_both(one, function(d) mutate(group_by(d, k), cs = cumsum(v), lg = lag(v)))
 })

@@ -1,52 +1,41 @@
-# F35 acceptance tests: lazy filter pushdown below a join must not change the
-# result. Pushdown is unsafe when the join's `multiple=`, `unmatched=` or a
-# constraining `relationship=` looks at rows the filter would remove, and a
-# predicate on a suffixed column must still find its column after pushdown.
-# Helpers are in helper-parity-F35.R.
+# Lazy filter pushdown below a join does not change the result. Pushdown is unsafe
+# when the join's `multiple=`, `unmatched=` or a constraining `relationship=` looks at
+# rows the filter would remove, and a predicate on a suffixed column must still find
+# its column after pushdown. Helpers are in helper-parity-F35.R.
 
 px <- tibble::tibble(k = c(1L, 2L, 3L, 4L, NA), a = c(10, 20, 30, 40, 50),
                      v = c(1, 2, 3, 4, 5))
 py <- tibble::tibble(k = c(1L, 1L, 2L, 5L, NA), b = c("p", "q", "r", "s", "t"),
                      v = c(11, 12, 13, 14, 15))
 
-# ---- multiple = "first" / "last": a y-side filter changes which match wins --
+# --- multiple = "first" / "last": a y-side filter changes which match wins ------
 
-test_that("inner_join(multiple = 'last') then a y-side filter", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(px, py), function(x, y) {
-    x |> inner_join(y, by = "k", multiple = "last") |> filter(b != "q")
-  })
+test_f35_parity("inner_join(multiple = 'last') then a y-side filter",
+                list(px, py), function(x, y) {
+  x |> inner_join(y, by = "k", multiple = "last") |> filter(b != "q")
 })
 
-test_that("inner_join(multiple = 'first') then a y-side filter", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(px, py), function(x, y) {
-    x |> inner_join(y, by = "k", multiple = "first") |> filter(v.y > 11)
-  })
+test_f35_parity("inner_join(multiple = 'first') then a y-side filter",
+                list(px, py), function(x, y) {
+  x |> inner_join(y, by = "k", multiple = "first") |> filter(v.y > 11)
 })
 
-test_that("right_join(multiple = 'first') then a y-side filter", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(px, py), function(x, y) {
-    x |> right_join(y, by = "k", multiple = "first") |> filter(b != "p")
-  })
+test_f35_parity("right_join(multiple = 'first') then a y-side filter",
+                list(px, py), function(x, y) {
+  x |> right_join(y, by = "k", multiple = "first") |> filter(b != "p")
 })
 
-test_that("left_join(multiple = 'last') with filters on both sides", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(px, py), function(x, y) {
-    x |> left_join(y, by = "k", multiple = "last") |> filter(a > 5, b != "q")
-  })
+test_f35_parity("left_join(multiple = 'last') with filters on both sides",
+                list(px, py), function(x, y) {
+  x |> left_join(y, by = "k", multiple = "last") |> filter(a > 5, b != "q")
 })
 
-test_that("multiple = 'first' with an x-side filter stays correct", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(px, py), function(x, y) {
-    x |> inner_join(y, by = "k", multiple = "first") |> filter(a > 15)
-  })
+test_f35_parity("multiple = 'first' with an x-side filter stays correct",
+                list(px, py), function(x, y) {
+  x |> inner_join(y, by = "k", multiple = "first") |> filter(a > 15)
 })
 
-# ---- unmatched = "error": pushdown can hide, create or reclassify the error -
+# --- unmatched = "error": pushdown can hide, create or reclassify the error -----
 
 test_that("left_join(unmatched = 'error'): x-side filter must not create an error", {
   skip_if_no_gpu()
@@ -102,7 +91,7 @@ test_that("inner_join(unmatched = c('drop', 'error')) then an x-side filter", {
   })
 })
 
-# ---- relationship = constraining values: pushdown can hide the error --------
+# --- relationship = constraining values: pushdown can hide the error ------------
 
 test_that("relationship = 'one-to-one': y-side filter must not hide the error", {
   skip_if_no_gpu()
@@ -120,35 +109,25 @@ test_that("relationship = 'one-to-many': x-side filter must not hide the error",
   }, class = "dplyr_error_join_relationship_one_to_many", regexp = "Row 1 of `y`")
 })
 
-test_that("relationship = 'many-to-many' with filters on both sides", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(py, py), function(x, y) {
-    x |> inner_join(y, by = "k", relationship = "many-to-many") |>
-      filter(b.x != "p", v.y > 11)
-  })
+test_f35_parity("relationship = 'many-to-many' with filters on both sides",
+                list(py, py), function(x, y) {
+  x |> inner_join(y, by = "k", relationship = "many-to-many") |>
+    filter(b.x != "p", v.y > 11)
 })
 
-# ---- predicates on suffixed columns -----------------------------------------
+# --- predicates on suffixed columns ---------------------------------------------
 
-test_that("filter on suffixed columns from both sides after inner_join", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(px, py), function(x, y) {
-    x |> inner_join(y, by = "k") |> filter(v.x > 1, v.y < 15)
-  })
+test_f35_parity("filter on suffixed columns from both sides after inner_join",
+                list(px, py), function(x, y) {
+  x |> inner_join(y, by = "k") |> filter(v.x > 1, v.y < 15)
 })
 
-test_that("filter on a suffixed x column after left_join", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(px, py), function(x, y) {
-    x |> left_join(y, by = "k") |> filter(v.x > 2)
-  })
+test_f35_parity("filter on a suffixed x column after left_join", list(px, py), function(x, y) {
+  x |> left_join(y, by = "k") |> filter(v.x > 2)
 })
 
-test_that("filter on a suffixed y column after right_join", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(px, py), function(x, y) {
-    x |> right_join(y, by = "k") |> filter(v.y > 11)
-  })
+test_f35_parity("filter on a suffixed y column after right_join", list(px, py), function(x, y) {
+  x |> right_join(y, by = "k") |> filter(v.y > 11)
 })
 
 test_that("filter on keep = TRUE keys and custom suffixes", {
@@ -161,23 +140,19 @@ test_that("filter on keep = TRUE keys and custom suffixes", {
   })
 })
 
-test_that("filter on suffixed columns of a self-join", {
-  skip_if_no_gpu()
-  f35_expect_parity(list(py), function(y) {
-    y |> inner_join(y, by = "k", relationship = "many-to-many") |>
-      filter(v.x > 11, b.y != "q")
-  })
+test_f35_parity("filter on suffixed columns of a self-join", list(py), function(y) {
+  y |> inner_join(y, by = "k", relationship = "many-to-many") |>
+    filter(v.x > 11, b.y != "q")
 })
 
-# ---- pushdown stays narrow: the safe cases still push -----------------------
+# --- pushdown stays narrow: the safe cases still push ---------------------------
 
 test_that("a join with a data-reading check stays in the plan and raises at collect()", {
   skip_if_no_gpu()
   lx <- tbl_gpu(px, lazy = TRUE)
   ly <- tbl_gpu(py, lazy = TRUE)
 
-  # data that fails the check: dplyr's error, when the plan runs (#112; it was
-  # raised at the verb while such a join ran there)
+  # data that fails the check: dplyr's error, when the plan runs
   for (join in list(
     function() inner_join(lx, ly, by = "k", unmatched = "error"),
     function() left_join(lx, ly, by = "k", unmatched = "error"),
@@ -210,7 +185,7 @@ test_that("pushdown is blocked only where it is unsafe", {
 
   # default inner join (relationship = NULL, multiple = "all"): it may raise
   # dplyr's many-to-many warning, which looks at the FULL inputs. Both sides
-  # still receive their conditions (#112): the join records its check on the
+  # still receive their conditions: the join records its check on the
   # unfiltered keys and itself checks nothing.
   p <- f35_plan(both(inner_join(lx, ly, by = "k")))
   expect_equal(p, list(above = FALSE, left = TRUE, right = TRUE))
@@ -227,9 +202,8 @@ test_that("pushdown is blocked only where it is unsafe", {
   }
 
   # unmatched = "error" and a constraining relationship check the keys of the
-  # full inputs: the join stays in the plan (#112, it ran at the verb before
-  # F80 and #112), pushes like any join and records the user's check. (A node
-  # built with the check set by hand, off a many-to-many join:)
+  # full inputs: the join stays in the plan, pushes like any join and records the
+  # user's check. (A node built with the check set by hand, off a many-to-many join:)
   checked <- function(field, value) {
     ops <- .subset2(lx |> inner_join(ly, by = "k", relationship = "many-to-many") |>
                       filter(a > 15, b != "q"), "lazy_ops")

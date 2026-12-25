@@ -1,26 +1,16 @@
-# F00 acceptance tests: merge-gate stability.
-#
-# These test the perf harness logic (helper-perf.R) and the build it runs
-# against. They do not time real GPU pipelines; the real evidence for F00 is
-# three consecutive green full gate runs.
+# The perf harness (helper-perf.R) and the build it runs against. No real GPU pipeline
+# is timed here.
 
-# -----------------------------------------------------------------------------
-# Timing resolution: perf_time() must resolve per-call times well below the
-# 1 ms proc.time() tick, by timing samples that each run long enough.
-# -----------------------------------------------------------------------------
+# --- timing resolution: perf_time() resolves per-call times well below 1 ms -----
 
 test_that("perf_time() resolves sub-millisecond differences between calls", {
   skip_timing_under_check()
   # The fixture busy-waits on the wall clock, so each call lasts its time on any
-  # core at any speed; only a descheduling across the deadline overshoots. It
-  # replaces Sys.sleep(), whose overshoot is the kernel's (timer slack and
-  # wake-up latency), differs between the two closures and between their two
-  # sequential measurements: solo dev runs read a long - short difference of
-  # 0.748 and 0.727 ms against the 0.75 ms cap (F106). The pair is measured 3
-  # times, interleaved, and the median difference is asserted: a single-call
-  # 1 ms timer reports 0.002 vs 0.003 here (difference 1 ms) or two equal
-  # values (difference 0), and a constant per-call overhead in perf_time()
-  # shows in `short`.
+  # core at any speed; only a descheduling across the deadline overshoots
+  # (Sys.sleep()'s overshoot is the kernel's, and differs between the two closures).
+  # The pair is measured 3 times, interleaved, and the median difference is asserted:
+  # a single-call 1 ms timer reports a difference of 1 ms or 0, and a constant
+  # per-call overhead in perf_time() shows in `short`.
   short <- numeric(3)
   long <- numeric(3)
   raw <- perf_time(function() timing_spin(0.0022), iterations = 5, warmup = 1)
@@ -67,15 +57,12 @@ test_that("perf_time() still validates its arguments", {
   expect_error(perf_time(function() NULL, warmup = -1))
 })
 
-# -----------------------------------------------------------------------------
-# Calibration scale bounds.
-# -----------------------------------------------------------------------------
+# --- calibration scale bounds ---------------------------------------------------
 
 test_that("a faster calibration session never tightens the threshold", {
-  # 2026-10-09: the kernel probe measured 0.046 s against a 0.065 s
-  # baseline (raw scale 0.708, identical in three runs) while every
-  # benchmark's raw ratio was 0.93-1.11. Scaling by 0.708 pushed
-  # filter_chain_* over 1.5x on unchanged code.
+  # The kernel probe can read 0.046 s against a 0.065 s baseline (raw scale 0.708)
+  # while every benchmark's raw ratio is about 1: scaling by it would fail unchanged
+  # code.
   expect_identical(perf_effective_scale(0.708), 1)
   expect_identical(perf_effective_scale(0.1), 1)
   expect_identical(perf_effective_scale(1), 1)
@@ -101,7 +88,6 @@ test_that("invalid calibration scales are errors", {
 })
 
 test_that("perf_threshold() is baseline * effective scale * max_ratio", {
-  # The 2026-10-09 failure: baseline 0.010 s, raw kernel scale 0.708.
   expect_equal(perf_threshold(0.010, 0.708), 0.015)
   expect_equal(perf_threshold(0.010, 1.2), 0.018)
   expect_equal(perf_threshold(0.010, 1, max_ratio = 2), 0.020)
@@ -113,26 +99,22 @@ test_that("the gate's max ratio stays 1.5", {
   expect_identical(eval(formals(perf_threshold)$max_ratio), 1.5)
 })
 
-# -----------------------------------------------------------------------------
-# Build: perf numbers from an unoptimized (-O0) build are meaningless.
-# -----------------------------------------------------------------------------
+# --- the build: perf numbers from an unoptimized (-O0) build are meaningless ----
 
 test_that("the loaded cuplyr build is optimized", {
   skip_if_no_binding()
   # the released binding is stripped: it records no compiler flags to read
   skip_if_managed_binding()
-  # tools/wt-new and tools/build used pkgbuild's debug default, which adds
-  # -O0: every worktree and the integration worktree ran 2.5-5x slower
-  # than the -O2 build the perf baseline was recorded with.
+  # pkgbuild's debug default adds -O0, which runs 2.5-5x slower than the -O2 build the
+  # perf baseline is recorded with
   opt <- perf_build_is_optimized()
   expect_true(is.logical(opt) && length(opt) == 1 && !is.na(opt))
   expect_true(opt)
 })
 
 test_that("perf_build_is_optimized() scans the producer flags of the file it is given", {
-  # Round-2 review N1/N2: the scan itself must be tested, and a file with no
-  # compiler producer strings at all (no -g, clang, compressed debug info)
-  # must not pass vacuously.
+  # A file with no compiler producer strings at all (no -g, clang, compressed debug
+  # info) must not pass vacuously.
   write_fake_so <- function(text) {
     path <- withr::local_tempfile(fileext = ".so", .local_envir = parent.frame())
     writeBin(c(as.raw(c(0x7f, 0x45, 0x4c, 0x46, 0x00)), charToRaw(text), as.raw(0x00)), path)
@@ -152,8 +134,8 @@ test_that("perf_build_is_optimized() scans the producer flags of the file it is 
 })
 
 test_that("perf_loaded_dll_path() picks the most recently loaded cuplyr DLL", {
-  # Round-2 review B3: after an in-process load_all() reload, pkgload keeps
-  # the old DLL loaded and getLoadedDLLs()[["cuplyr"]] returns the stale one.
+  # After an in-process load_all() reload, pkgload keeps the old DLL loaded and
+  # getLoadedDLLs()[["cuplyr"]] returns the stale one.
   fake_dll <- function(name, path) {
     structure(list(name = name, path = path, dynamicLookup = FALSE), class = "DLLInfo")
   }
@@ -173,11 +155,10 @@ test_that("perf_check_build() refuses an unoptimized build", {
   expect_no_error(perf_check_build(optimized = TRUE))
 })
 
-# -----------------------------------------------------------------------------
-# End to end through expect_no_perf_regression(), with a fake baseline file
-# and mocked probes (no GPU timing): the bounds above must actually be what
-# the gate applies, and bad states must error, never skip (round-1 review N4).
-# -----------------------------------------------------------------------------
+# --- end to end through expect_no_perf_regression() -----------------------------
+#
+# With a fake baseline file and mocked probes: the bounds above are what the gate
+# applies, and bad states error, never skip.
 
 local_fake_perf <- function(calib_s, transfer_s = calib_s, optimized = TRUE,
                             frame = parent.frame()) {
@@ -201,7 +182,7 @@ local_fake_perf <- function(calib_s, transfer_s = calib_s, optimized = TRUE,
     perf_build_is_optimized = function(...) optimized,
     # these tests are about the flag check of a development build: a session on the
     # managed binding (tools/runtime-check) would skip it (the managed branch is
-    # pinned in test-parity-185-runtime-check-r2.R)
+    # pinned in test-parity-185-runtime-check.R)
     perf_binding_is_managed = function() FALSE,
     .env = environment(expect_no_perf_regression),
     .frame = frame
@@ -235,10 +216,9 @@ test_that("gate: a moderately slow transfer probe widens the transfer threshold"
 
 test_that("gate: the kernel probe never widens kernel thresholds", {
   skip_timing_under_check()
-  # Round-2 review B2 option (b): the kernel probe is bimodal by R process
-  # state (~0.71 in the gate, 1.185-1.26 standalone or on a second
-  # measurement), so it must not widen anything. A 1.6x regression with
-  # the probe reading 1.3 fails as a plain perf failure, and does not error.
+  # The kernel probe is bimodal by R process state (~0.71 in the gate, 1.185-1.26
+  # standalone or on a second measurement), so it must not widen anything. A 1.6x
+  # regression with the probe reading 1.3 is a plain perf failure, not an error.
   local_fake_perf(calib_s = 0.013)
   expect_failure(suppressMessages(
     expect_no_perf_regression("bench_k", function() Sys.sleep(0.016), calibration = "kernel")

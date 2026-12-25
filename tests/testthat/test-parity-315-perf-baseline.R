@@ -173,3 +173,160 @@ test_that("#315: every perf benchmark sits in a test named `perf: <id>`, so the 
   }
   expect_gt(n, 50L)
 })
+
+# =============================================================================
+# tools/perf-gate.R: perf ids retired with a renamed or removed benchmark
+# =============================================================================
+
+s315_perf_gate <- function(repo, ids, rows, args = character()) {
+  files <- withr::local_tempdir("cuplyr315p-")
+  b <- file.path(files, "perf_baseline.json")
+  s315_write_perf_baseline(b, ids)
+  p <- file.path(files, "perf.tsv")
+  s315_write_tsv(data.frame(file = "test-perf-regression.R", test = paste0("perf: ", rows$id),
+                            status = rows$status, stringsAsFactors = FALSE), p)
+  out <- file.path(files, "out")
+  dir.create(out)
+  r <- s315_rscript(repo, "perf-gate.R", c("--baseline", b, "--perf", p, "--out", out, args))
+  r["retired"] <- list(s315_read_list(out, "perf_retired.txt"))
+  r
+}
+
+s315_perf_repo <- function(frame = parent.frame()) {
+  dir <- normalizePath(withr::local_tempdir("cuplyr315q-", .local_envir = frame))
+  s315_git_init(dir)
+  s315_write(dir, "tests/testthat/test-perf-regression.R", 'test_that("perf: a", { })')
+  s315_commit(dir, "base")
+  dir
+}
+
+s315_perf_rows <- data.frame(id = c("a", "b"), status = c("pass", "pass"), stringsAsFactors = FALSE)
+
+test_that("#315 extra, perf-gate: an id with no row is retired when the benchmarks file changes, else a failure", {
+  s315_skip()
+  repo <- s315_perf_repo()
+  # the benchmarks file is as on main: a vanished id fails and is named
+  r0 <- s315_perf_gate(repo, c("a", "b", "gone"), s315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r0$status, 3L, info = s315_info(r0))
+  expect_true(any(grepl("^perf: FAIL.*gone", r0$output)), info = s315_info(r0))
+  expect_identical(r0$retired, character())
+
+  # the candidate changes it (a renamed or removed benchmark): retired, listed
+  writeLines('test_that("perf: b", { })', file.path(repo, "tests", "testthat", "test-perf-regression.R"))
+  r1 <- s315_perf_gate(repo, c("a", "b", "gone"), s315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r1$status, 0L, info = s315_info(r1))
+  expect_true(any(grepl("^perf: PASS.*retired: gone", r1$output)), info = s315_info(r1))
+  expect_identical(r1$retired, "gone")
+
+  # no base ref, no retirement
+  r2 <- s315_perf_gate(repo, c("a", "b", "gone"), s315_perf_rows)
+  expect_identical(r2$status, 3L, info = s315_info(r2))
+
+  # a benchmark that is still there but skipped (or failed) is never retired
+  skipped <- data.frame(id = c("a", "b", "gone"), status = c("pass", "pass", "skip"), stringsAsFactors = FALSE)
+  r3 <- s315_perf_gate(repo, c("a", "b", "gone"), skipped, c("--base-ref", "main"))
+  expect_identical(r3$status, 3L, info = s315_info(r3))
+  expect_true(any(grepl("^perf: FAIL.*gone", r3$output)), info = s315_info(r3))
+
+  # an unchanged baseline: no list
+  r4 <- s315_perf_gate(repo, c("a", "b"), s315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r4$status, 0L, info = s315_info(r4))
+  expect_identical(r4$retired, character())
+  expect_identical(r4$output, "perf: PASS")
+})
+
+test_that("#315 extra, perf-gate: only an id the change removed from the benchmarks file is retired", {
+  s315_skip()
+  repo <- s315_perf_repo()
+  s315_perf_file(repo, c("a", "b", "gone"))
+  s315_commit(repo, "three benchmarks")
+  ids <- c("a", "b", "gone")
+
+  # removed by the candidate: retired
+  s315_perf_file(repo, c("a", "b"))
+  r1 <- s315_perf_gate(repo, ids, s315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r1$status, 0L, info = s315_info(r1))
+  expect_identical(r1$retired, "gone")
+
+  # still defined, but behind an `if` that is false: the file changed, the
+  # benchmark did not run, and it is not retired
+  s315_perf_file(repo, c("a", "b", "gone"), wrap = "gone")
+  r2 <- s315_perf_gate(repo, ids, s315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r2$status, 3L, info = s315_info(r2))
+  expect_identical(r2$retired, character())
+  expect_true(any(grepl("^perf: FAIL \\(1 baseline id\\(s\\) without a pass row: gone;.*still defined.*did not run.*: gone\\)",
+                        r2$output)), info = s315_info(r2))
+
+  # the test renamed away but the call left behind: still defined
+  writeLines(c('test_that("perf: a", { })', 'test_that("perf: b", { })',
+               'test_that("perf: other", { expect_no_perf_regression("gone", function() NULL) })'),
+             file.path(repo, "tests", "testthat", "test-perf-regression.R"))
+  r3 <- s315_perf_gate(repo, ids, s315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r3$status, 3L, info = s315_info(r3))
+  expect_identical(r3$retired, character())
+
+  # an id that is a prefix of a defined one is not "defined" by it
+  s315_perf_file(repo, c("a", "b", "gone_too"))
+  r4 <- s315_perf_gate(repo, ids, s315_perf_rows, c("--base-ref", "main"))
+  expect_identical(r4$status, 0L, info = s315_info(r4))
+  expect_identical(r4$retired, "gone")
+})
+
+test_that("#315 extra, perf-gate: --main-ref lists a benchmark main added after the merge base, neither retired nor failed", {
+  s315_skip()
+  repo <- s315_perf_repo()
+  s315_perf_file(repo, c("a", "b"))
+  s315_commit(repo, "the branch point")
+  base <- s315_git(repo, "rev-parse", "HEAD")
+  s315_perf_file(repo, c("a", "b", "on_main"))
+  s315_commit(repo, "main adds a benchmark")
+  s315_git(repo, "checkout", "-q", "--detach", base)
+  ids <- c("a", "b", "on_main")
+
+  r <- s315_perf_gate(repo, ids, s315_perf_rows, c("--base-ref", base, "--main-ref", "main"))
+  expect_identical(r$status, 0L, info = s315_info(r))
+  expect_identical(r$retired, character())
+  expect_true(any(grepl("^perf: 1 baseline id\\(s\\) added on main after this branch.*merge origin/main.*: on_main$",
+                        r$output)), info = s315_info(r))
+  expect_true("perf: PASS" %in% r$output, info = s315_info(r))
+
+  # the branch edits the file too: still not retired
+  s315_perf_file(repo, c("a", "b", "c"))
+  r2 <- s315_perf_gate(repo, ids, s315_perf_rows, c("--base-ref", base, "--main-ref", "main"))
+  expect_identical(r2$status, 0L, info = s315_info(r2))
+  expect_identical(r2$retired, character())
+
+  # without --main-ref (the gate's call) the same run retires it, as an id
+  # defined nowhere in a changed file
+  r3 <- s315_perf_gate(repo, ids, s315_perf_rows, c("--base-ref", base))
+  expect_identical(r3$retired, "on_main")
+})
+
+test_that("#315 extra, perf ratchet: retired ids leave the baseline, observed ids and the calibration never do", {
+  s315_skip()
+  lib <- new.env()
+  sys.source(file.path(s315_root(), "tools", "perf-ratchet-lib.R"), envir = lib)
+  dir <- withr::local_tempdir("cuplyr315k-")
+  b <- file.path(dir, "baseline.json")
+  s315_write_perf_baseline(b, c("a", "gone", "kept"))
+  obs <- file.path(dir, "obs.tsv")
+  writeLines(c("id\tcalibration\tcurrent_s\traw_scale\tscale\tobserved_s\titerations\treps",
+               "a\tkernel\t0.01\t1\t1\t0.01\t5\t1"), obs)
+  summ <- file.path(dir, "summary.txt")
+  writeLines(c("suite: PASS", "perf: PASS", "conformance: PASS"), summ)
+  out <- file.path(dir, "out")
+  dir.create(out)
+  # `a` was observed this gate, so it can't be retired even if listed
+  lib$perf_ratchet_run(b, obs, summ, out, commit = "abc", retired = c("gone", "a", "_calibration", "nope"))
+  after <- jsonlite::fromJSON(paste(readLines(b), collapse = "\n"), simplifyVector = FALSE)
+  expect_false("gone" %in% names(after))
+  expect_true(all(c("a", "kept", "_calibration", "_calibration_transfer") %in% names(after)))
+  expect_true("gone retired" %in% readLines(file.path(out, "perf_ratchet.txt")))
+  expect_true("perf baseline: gone retired" %in% readLines(summ))
+
+  # a gate that did not pass changes nothing
+  s315_write_perf_baseline(b, c("a", "gone"))
+  writeLines(c("suite: PASS", "perf: FAIL", "conformance: PASS"), summ)
+  expect_null(lib$perf_ratchet_run(b, obs, summ, out, commit = "abc", retired = "gone"))
+  expect_true("gone" %in% names(jsonlite::fromJSON(paste(readLines(b), collapse = "\n"), simplifyVector = FALSE)))
+})

@@ -23,10 +23,6 @@
 # - The messages are covered by snapshot tests (run with NOT_CRAN set, so they
 #   run under tools/test and the merge gate, see issue #86).
 
-p13_snapshots_on <- function(envir = parent.frame()) {
-  withr::local_envvar(NOT_CRAN = "true", .local_envir = envir)
-}
-
 p13_state <- function(resource = "async") {
   list(
     available = TRUE,
@@ -59,15 +55,18 @@ p13_local_oom <- function(state = p13_state(), envir = parent.frame()) {
   withr::defer(gpu_oom_inject(0L), envir = envir)
 }
 
+# The error `expr` raises while every allocation fails.
+p13_oom_error <- function(expr, state = p13_state()) {
+  p13_local_oom(state)
+  tryCatch(expr, error = function(e) e)
+}
+
 p13_eager <- function() tbl_gpu(data.frame(x = c(0.25, 0.75, 1.5)), lazy = FALSE)
 
 test_that("an OOM after the retry is a classed error with the memory state, the advice and the original error", {
   skip_if_no_gpu()
   d <- p13_eager()
-  err <- local({
-    p13_local_oom()
-    tryCatch(filter(d, x > 0.5), error = function(e) e)
-  })
+  err <- p13_oom_error(filter(d, x > 0.5))
   expect_s3_class(err, "cuplyr_error_gpu_oom")
   expect_s3_class(err, "rlang_error")
   expect_identical(err$memory, p13_state())
@@ -95,10 +94,7 @@ test_that("an OOM after the retry is a classed error with the memory state, the 
 test_that("under the pool resource the OOM error names cuplyr.memory_resource", {
   skip_if_no_gpu()
   d <- p13_eager()
-  err <- local({
-    p13_local_oom(p13_state("pool"))
-    tryCatch(filter(d, x > 0.5), error = function(e) e)
-  })
+  err <- p13_oom_error(filter(d, x > 0.5), p13_state("pool"))
   expect_s3_class(err, "cuplyr_error_gpu_oom")
   msg <- conditionMessage(err)
   expect_match(msg, "pool", fixed = TRUE)
@@ -109,10 +105,7 @@ test_that("under the pool resource the OOM error names cuplyr.memory_resource", 
 test_that("an OOM error with an unreadable memory state says so and shows no NA", {
   skip_if_no_gpu()
   d <- p13_eager()
-  err <- local({
-    p13_local_oom(p13_state_unavailable())
-    tryCatch(filter(d, x > 0.5), error = function(e) e)
-  })
+  err <- p13_oom_error(filter(d, x > 0.5), p13_state_unavailable())
   expect_s3_class(err, "cuplyr_error_gpu_oom")
   expect_identical(err$memory, p13_state_unavailable())
   msg <- conditionMessage(err)
@@ -123,25 +116,16 @@ test_that("an OOM error with an unreadable memory state says so and shows no NA"
 test_that("the OOM error reports the user's call: collect(), compute(), tbl_gpu()", {
   skip_if_no_gpu()
   l <- filter(tbl_gpu(data.frame(x = c(0.25, 0.75, 1.5)), lazy = TRUE), x > 0.5)
-  err <- local({
-    p13_local_oom()
-    tryCatch(collect(l), error = function(e) e)
-  })
+  err <- p13_oom_error(collect(l))
   expect_s3_class(err, "cuplyr_error_gpu_oom")
   expect_identical(rlang::format_error_call(err$call), "`collect()`")
   expect_identical(err$memory, p13_state())
 
-  err <- local({
-    p13_local_oom()
-    tryCatch(compute(l), error = function(e) e)
-  })
+  err <- p13_oom_error(compute(l))
   expect_s3_class(err, "cuplyr_error_gpu_oom")
   expect_identical(rlang::format_error_call(err$call), "`compute()`")
 
-  err <- local({
-    p13_local_oom()
-    tryCatch(tbl_gpu(data.frame(x = 1:3), lazy = FALSE), error = function(e) e)
-  })
+  err <- p13_oom_error(tbl_gpu(data.frame(x = 1:3), lazy = FALSE))
   expect_s3_class(err, "cuplyr_error_gpu_oom")
   expect_identical(rlang::format_error_call(err$call), "`tbl_gpu()`")
 })
@@ -155,10 +139,7 @@ test_that("mutate() and filter() pass the OOM error through unwrapped", {
     function(d) filter(d, x > 0.5),
     function(d) filter(d, x > mean(x))
   )) {
-    err <- local({
-      p13_local_oom()
-      tryCatch(pipeline(d), error = function(e) e)
-    })
+    err <- p13_oom_error(pipeline(d))
     expect_s3_class(err, "cuplyr_error_gpu_oom")
     expect_false(inherits(err, "dplyr:::mutate_error"))
     expect_null(err$parent$parent)
@@ -168,16 +149,13 @@ test_that("mutate() and filter() pass the OOM error through unwrapped", {
 test_that("the session works again after an OOM error", {
   skip_if_no_gpu()
   d <- p13_eager()
-  local({
-    p13_local_oom()
-    expect_error(filter(d, x > 0.5), class = "cuplyr_error_gpu_oom")
-  })
+  expect_s3_class(p13_oom_error(filter(d, x > 0.5)), "cuplyr_error_gpu_oom")
   expect_identical(collect(filter(d, x > 0.5))$x, c(0.75, 1.5))
 })
 
 test_that("OOM error messages (snapshot)", {
   skip_if_no_gpu()
-  p13_snapshots_on()
+  withr::local_envvar(NOT_CRAN = "true")
   d <- p13_eager()
   l <- filter(tbl_gpu(data.frame(x = c(0.25, 0.75, 1.5)), lazy = TRUE), x > 0.5)
   local({

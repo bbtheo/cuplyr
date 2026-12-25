@@ -3,42 +3,31 @@
 # bench/ is .Rbuildignore'd, so these tests skip when the file isn't there
 # (an installed/built package). They pin the parts of the benchmark that
 # decide whether its numbers are fair and its correctness table is right:
-# the comparator, the padding normalizer, the timing harness, and the cuplyr
-# timed closure (GPU-native, no collect, finished on return).
+# the comparator, the padding normalizer, the timing harness (gc() before every
+# call and outside the timed region, the cut logic, the thread controls), and the
+# cuplyr timed closure (GPU-native, no collect, finished on return).
 
-rw_lib_path <- function() {
-  testthat::test_path("..", "..", "bench", "rolling-lib.R")
-}
-
-# Skip only outside a source checkout (bench/ is not shipped); in the source
-# tree a missing bench/rolling-lib.R is a failure.
-rw_require_lib <- function() {
-  path <- rw_lib_path()
-  in_source_tree <- file.exists(testthat::test_path("..", "..", "DESCRIPTION"))
-  if (!in_source_tree) skip("not in a source checkout; bench/ is not shipped")
-  expect_true(file.exists(path), label = "bench/rolling-lib.R exists")
-  if (!file.exists(path)) skip("bench/rolling-lib.R missing (failure recorded)")
-  path
-}
-
-rw_bench_lib <- function() {
-  Sys.getenv("CUPLYR_BENCH_LIB", "/home/theo/cuplr/scratchpad/benchmarks/rlib")
-}
-
-load_rw_lib <- function(env = parent.frame()) {
-  path <- rw_require_lib()
-  lib <- rw_bench_lib()
-  if (dir.exists(lib)) withr::local_libpaths(lib, action = "prefix", .local_envir = env)
+# Skips only outside a source checkout; in the source tree a missing
+# bench/rolling-lib.R is an error.
+rw_source_lib <- function() {
+  if (!file.exists(testthat::test_path("..", "..", "DESCRIPTION"))) {
+    skip("not in a source checkout; bench/ is not shipped")
+  }
   e <- new.env(parent = globalenv())
-  sys.source(path, envir = e)
+  sys.source(testthat::test_path("..", "..", "bench", "rolling-lib.R"), envir = e)
   e
 }
 
+# With the benchmark's package library first in .libPaths()
+load_rw_lib <- function(env = parent.frame()) {
+  lib <- Sys.getenv("CUPLYR_BENCH_LIB", "/home/theo/cuplr/scratchpad/benchmarks/rlib")
+  if (dir.exists(lib)) withr::local_libpaths(lib, action = "prefix", .local_envir = env)
+  rw_source_lib()
+}
+
 test_that("sourcing rolling-lib.R has no side effects on .libPaths()", {
-  path <- rw_require_lib()
   before <- .libPaths()
-  e <- new.env(parent = globalenv())
-  sys.source(path, envir = e)
+  e <- rw_source_lib()
   expect_identical(.libPaths(), before)
   expect_true(is.function(e$rw_compare))
 })
@@ -47,10 +36,7 @@ test_that("rw_data() reproduces the post's data", {
   rw <- load_rw_lib()
   d <- rw$rw_data(1000)
   set.seed(12345)
-  expected <- rnorm(1000)
-  expect_s3_class(d, "data.frame")
-  expect_identical(names(d), "x")
-  expect_identical(d$x, expected)
+  expect_identical(d, data.frame(x = rnorm(1000)))
 })
 
 test_that("rw_normalize() left-pads with NA and strips attributes", {
@@ -58,10 +44,8 @@ test_that("rw_normalize() left-pads with NA and strips attributes", {
   expect_identical(rw$rw_normalize(c(1, 2, 3), 5), c(NA, NA, 1, 2, 3))
   expect_identical(rw$rw_normalize(c(NA, 1, 2), 3), c(NA, 1, 2))
   expect_identical(rw$rw_normalize(1:3, 3), c(1, 2, 3))
-  m <- matrix(c(NA, 1, 2), ncol = 1)
-  expect_identical(rw$rw_normalize(m, 3), c(NA, 1, 2))
-  named <- c(a = 1, b = 2)
-  expect_identical(rw$rw_normalize(named, 3), c(NA, 1, 2))
+  expect_identical(rw$rw_normalize(matrix(c(NA, 1, 2), ncol = 1), 3), c(NA, 1, 2))
+  expect_identical(rw$rw_normalize(c(a = 1, b = 2), 3), c(NA, 1, 2))
 })
 
 test_that("rw_compare() checks length, NA positions and tolerance", {
@@ -73,8 +57,7 @@ test_that("rw_compare() checks length, NA positions and tolerance", {
   expect_identical(as.integer(same$n_na_mismatch), 0L)
   expect_equal(same$max_abs_diff, 0)
 
-  tiny <- rw$rw_compare(ref + c(0, 0, 1e-12, 0, 0), ref)
-  expect_true(tiny$ok)
+  expect_true(rw$rw_compare(ref + c(0, 0, 1e-12, 0, 0), ref)$ok)
 
   off <- rw$rw_compare(ref + c(0, 0, 1e-3, 0, 0), ref)
   expect_false(off$ok)
@@ -85,8 +68,7 @@ test_that("rw_compare() checks length, NA positions and tolerance", {
   expect_false(partial$ok)
   expect_identical(as.integer(partial$n_na_mismatch), 1L)
 
-  short <- rw$rw_compare(c(1, 2, 3), ref)
-  expect_false(short$ok)
+  expect_false(rw$rw_compare(c(1, 2, 3), ref)$ok)
 
   # All-NA on both sides is equal, not an error.
   expect_true(rw$rw_compare(c(NA_real_, NA_real_), c(NA_real_, NA_real_))$ok)
@@ -107,15 +89,52 @@ test_that("rw_time() warms up, times every sample, returns ms", {
   expect_true(all(t >= 9 & t < 1000))
 })
 
+test_that("rw_time() runs gc() before every call and keeps it out of the timed region", {
+  rw <- load_rw_lib()
+  events <- character()
+  # rw_time() looks gc up in its enclosing environment: shadow it there.
+  rw$gc <- function(...) {
+    events <<- c(events, "gc")
+    Sys.sleep(0.05)
+    invisible(NULL)
+  }
+  f <- function() events <<- c(events, "fn")
+  t <- rw$rw_time(f, times = 3, warmup = 2)
+  expect_identical(events, rep(c("gc", "fn"), 5))
+  # 50 ms per gc: none of it lands in a sample.
+  expect_true(all(t < 40), info = paste(round(t, 1), collapse = ", "))
+})
+
+test_that("rw_plan_cell() records exactly what it says it times", {
+  rw <- load_rw_lib()
+  expect_plan <- function(cold_s, k, warmup, probe_is_sample, note = NULL) {
+    plan <- rw$rw_plan_cell(cold_s, times = 20, cell_budget = 20, probe_limit = 60)
+    expect_identical(plan$k, k, info = cold_s)
+    if (!is.null(warmup)) expect_identical(plan$warmup, warmup, info = cold_s)
+    expect_identical(plan$probe_is_sample, probe_is_sample, info = cold_s)
+    for (text in note) expect_match(plan$note, text)
+    plan
+  }
+  fast <- expect_plan(0.01, k = 20, warmup = 2, probe_is_sample = FALSE)
+  expect_identical(fast$note, "")
+  # A 6.2 s call: 3 samples fit in a 20 s budget, one warmup.
+  expect_plan(6.2, k = 3, warmup = 1, probe_is_sample = FALSE,
+              note = c("times cut 20 -> 3", "cold probe call 6.2 s, not recorded", "1 untimed warmup", "3 timed"))
+  # A 32 s call (under the probe limit): one timed sample, no warmup.
+  expect_plan(32, k = 1, warmup = 0, probe_is_sample = FALSE)
+  # Over the limit: the cold call itself is the sample, and says so.
+  expect_plan(90, k = 1, warmup = NULL, probe_is_sample = TRUE, note = "cold first call")
+})
+
 test_that("rw_reference() is data.table's right-aligned froll*", {
   rw <- load_rw_lib()
   skip_if_not_installed("data.table")
   x <- c(1, 4, 2, 8, 5, 7)
   expect_equal(rw$rw_reference("mean", x, 3), data.table::frollmean(x, 3))
-  expect_equal(rw$rw_reference("sum", x, 3), c(NA, NA, 7, 14, 15, 20))
-  expect_equal(rw$rw_reference("min", x, 3), c(NA, NA, 1, 2, 2, 5))
-  expect_equal(rw$rw_reference("max", x, 3), c(NA, NA, 4, 8, 8, 8))
-  expect_equal(rw$rw_reference("median", x, 3), c(NA, NA, 2, 4, 5, 7))
+  want <- list(sum = c(7, 14, 15, 20), min = c(1, 2, 2, 5), max = c(4, 8, 8, 8), median = c(2, 4, 5, 7))
+  for (stat in names(want)) {
+    expect_equal(rw$rw_reference(stat, x, 3), c(NA, NA, want[[stat]]), info = stat)
+  }
   expect_equal(rw$rw_reference("sd", x, 3)[3], sd(c(1, 4, 2)))
 })
 
@@ -157,6 +176,61 @@ test_that("rw_functions() covers the post's statistics and returns full-length o
                    info = paste("custom", fn_name, n))
     }
   }
+})
+
+test_that("runstats closures only tag; rw_normalize() shifts outside timing", {
+  rw <- load_rw_lib()
+  skip_if_not_installed("runstats")
+  skip_if_not_installed("data.table")
+  fns <- rw$rw_functions()
+  set.seed(7)
+  x <- rnorm(500)
+  n <- 11
+  for (stat in c("mean", "sd")) {
+    raw <- fns[[stat]]$runstats(x, n)
+    expect_identical(attr(raw, "rw_align"), "left")
+    expect_identical(attr(raw, "rw_window"), n)
+    # Left-aligned as the package returns it: the last n - 1 values are NA.
+    expect_true(all(is.na(utils::tail(as.numeric(raw), n - 1))))
+    expect_false(anyNA(as.numeric(raw)[seq_len(length(x) - n + 1)]))
+    out <- rw$rw_normalize(raw, length(x))
+    expect_null(attributes(out))
+    expect_true(all(is.na(out[seq_len(n - 1)])))
+    expect_true(rw$rw_compare(out, rw$rw_reference(stat, x, n))$ok, info = stat)
+  }
+  # Untagged output is not shifted.
+  expect_identical(rw$rw_normalize(c(1, 2, 3, NA, NA), 5), c(1, 2, 3, NA, NA))
+})
+
+test_that("thread controls set and restore data.table and RcppRoll, and label twins", {
+  rw <- load_rw_lib()
+  skip_if_not_installed("data.table")
+  before <- data.table::getDTthreads()
+  restore <- rw$rw_set_threads("data.table", 1)
+  expect_identical(data.table::getDTthreads(), 1L)
+  restore()
+  expect_identical(data.table::getDTthreads(), before)
+
+  skip_if_not_installed("RcppRoll")
+  before_opt <- getOption("RcppRoll.threads")
+  restore <- rw$rw_set_threads("RcppRoll", 1)
+  expect_identical(as.integer(RcppRoll::roll_threads()), 1L)
+  restore()
+  expect_identical(getOption("RcppRoll.threads"), before_opt)
+
+  expect_error(rw$rw_set_threads("slider", 1), "no thread control")
+
+  pkg <- c("data.table" = "data.table", "data.table (exact)" = "data.table",
+           "data.table::frollapply" = "data.table", "RcppRoll" = "RcppRoll", "roll" = "roll",
+           "slider" = NA, "RollingWindow" = NA)
+  for (nm in names(pkg)) {
+    expect_identical(as.character(rw$rw_threaded_pkg(nm)), pkg[[nm]], info = nm)
+  }
+  for (nm in c("RcppRoll", "data.table (exact)", "data.table (by = g)")) {
+    expect_identical(rw$rw_base_label(rw$rw_one_thread_label(nm)), nm)
+  }
+  expect_identical(rw$rw_one_thread_label("RcppRoll"), "RcppRoll (1 thread)")
+  expect_identical(rw$rw_one_thread_label("data.table (exact)"), "data.table (exact, 1 thread)")
 })
 
 test_that("rw_cuplyr_fun() runs natively on the GPU, never collects, matches data.table", {

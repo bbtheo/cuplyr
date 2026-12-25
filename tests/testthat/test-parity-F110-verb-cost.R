@@ -1,74 +1,35 @@
-# F110 acceptance: the per-call R cost of one verb at 1e3 rows, back near the
-# level F68b left it at.
+# F110: the per-call R cost of one verb at 1e3 rows.
 #
-# Between F68b (80c3a81) and dev c56ffb6 one eager verb at 1e3 rows got ~20%
-# slower (filter 0.34 -> 0.41 ms, mutate 0.38 -> 0.45, grouped summarise 0.38
-# -> 0.45 on the reference machine), a few microseconds per merged
-# correctness check (the bisect table is in the F110 brief). Recording a lazy
-# verb got slower by the same amounts.
-#
-# Absolute floors fail under CPU load (F106), so each verb is timed against a
-# plain dplyr call on a tibble of the same data, in the same interleaved rounds
-# (timing_medians(), helper-timing.R). That mostly cancels a slower machine
-# (#379 still raised select's bound) but not a busy one: with other threads
-# running (the F110 PM and reviewer measured 8, 24 and 48 spinning processes on
-# 24 threads) a ratio moves +-10% or more between attempts, in both directions
-# and stably within an attempt, so no statistic of one attempt's samples
-# recovers the quiet value. Only a quiet attempt can judge a bound, so:
-#   - an attempt is quiet when under `busy_limit` of all CPUs were busy during
-#     it (/proc/stat; a quiet run reads about 5%). Where /proc/stat can't be
-#     read every attempt counts as quiet;
+# Absolute floors fail under CPU load, so each verb is timed against a plain dplyr
+# call on a tibble of the same data, in the same interleaved rounds
+# (timing_medians()). That mostly cancels a slower machine (#379 still raised
+# select's bound) but not a busy one: with other threads running, the ratio moves by
+# 10% or more between attempts, stably within one. So:
+#   - an attempt is quiet when under `busy_limit` of all CPUs were busy during it
+#     (/proc/stat; a quiet run reads about 5%); where that can't be read every
+#     attempt counts as quiet;
 #   - a verb is judged by its best ratio over the quiet attempts only;
-#   - a miss is measured again (up to 5 attempts, 2 s apart), except that a
-#     miss of over 10% on a quiet attempt fails at once;
-#   - with no quiet attempt the test skips and says so: that run judged nothing.
+#   - a miss is measured again (up to 5 attempts, 2 s apart), except that a miss
+#     of over 10% on a quiet attempt fails at once;
+#   - with no quiet attempt the test skips and says so.
 #
-# Bounds come from the context that judges them: a full tools/test, which runs
-# every file in one R process. The verb is dearer there than in a fresh process
-# under tools/test-file (summarise reads 1.09 fresh, 1.11-1.13 in the suite;
-# filter 1.10 and 1.12-1.14). The F110 gate failure showed it; a top-level
-# probe puts grouped summarise's ratio up 3-5% from data.table and lubridate
-# being loaded or a heap 1.5x larger (the suite's is 2.3x, with both loaded).
-# Measured ratios, the suite column over two full runs:
-#   verb            reference   F68b (file)  dev (file)  feature file / suite   bound
-#   filter          ref_filter  1.04         1.19-1.22   1.10 / 1.12-1.14       1.16
-#   mutate          ref_mutate  1.02         1.19-1.21   1.09 / 1.08-1.10       1.12
-#   summarise (g)   ref_mutate  1.03         1.20-1.22   1.09 / 1.11-1.13       1.16
-#   select          ref_filter  0.31         0.32        0.32 / 0.31-0.32       0.42 (was 0.345)
-#   arrange         ref_filter  0.45         0.45        0.46 / 0.46            0.49
-#   floor5          ref_filter  4.72         5.22-5.30   4.91 / 4.87-4.97       5.10
-#   lazy filter     ref_filter  0.47         0.63        0.54 / 0.52-0.53       0.645
-#   lazy mutate     ref_mutate  0.56         0.72        0.62 / 0.61            0.745
-#   lazy summ. (g)  ref_mutate  0.29         0.43        0.32 / 0.33            0.44
-#   lazy5           ref_filter  5.13         5.70        5.55 / 5.52-5.61       5.87
-# (dplyr's filter() and mutate() took 0.35 and 0.39 ms.) "file" is one fresh
-# tools/test-file process; "suite" is a full tools/test. The filter, mutate,
-# summarise and floor5 bounds stay below what dev reads in a fresh process.
-# select and arrange did not regress; their bounds keep them there (select's
-# was raised for the slower machine, see 2026-12-24 below). `floor5` is the
-# perf gate's eager_verb_floor_1e3 workload. The lazy rows (recording a verb;
-# lazy5 also runs it) are a no-regression guard.
-#
-# 2026-11: the filter, mutate, summarise and lazy5 bounds were raised to
-# 1.22, 1.18, 1.22 and 6.15 (from 1.16, 1.12, 1.16 and 5.87). Correctness
-# fixes since then each added a few microseconds per call, and main read
-# about 1.13 (mutate), 1.16 (summarise) and 5.92 (lazy5) in full runs, so the
-# check failed on unrelated changes. #126 won that time back and put the
-# bounds back at 1.16, 1.12, 1.16 and 5.87.
-#
-# 2026-12: grouped summarise read 1.161-1.170 on main in full runs (the
-# merge gates of #183 and #184 and a #185 test run) and alone, so the check
-# failed most merge gates by about 0.5%; its bound went to 1.20 while #245
-# looked for the cause. A bisect (each commit's own build, tools/r under
-# test_that()) found it: #229's overflow check of a double sum()/mean() (a
-# device reduction of the per-group result and a host sync) added ~25 us per
-# call, 424 -> 450 us, and nothing merged after it added more. #245 makes
-# that check a host read of a small result: 431 us. Over two days the file
-# then read 1.115-1.136 alone (five runs) and 1.126 and 1.140 in full runs.
-# The bound is 1.18: the highest of those plus ~3.5%, about what the same
-# code moves between sessions (dplyr's mutate() read 384-406 us on identical
-# builds). In a full run it catches a regression of about +0.06 (some 25 us
-# per call, #229's size) or more.
+# The bounds are set from full tools/test runs, where the verbs are dearer than in
+# a fresh process (grouped summarise by 3-5%: more packages loaded, a larger
+# heap), and catch a regression of about 0.06, some 25 us per call:
+#   verb            measured in a full run      bound
+#   filter          1.12-1.14                   1.16
+#   mutate          1.08-1.10                   1.12
+#   summarise (g)   1.115-1.140                 1.18
+#   select          0.31-0.32                   0.42 (was 0.345)
+#   arrange         0.46                        0.49
+#   floor5          4.87-4.97                   5.10
+#   lazy filter     0.52-0.53                   0.645
+#   lazy mutate     0.61                        0.745
+#   lazy summ. (g)  0.33                        0.44
+#   lazy5           5.52-5.61                   5.87
+# (dplyr's filter() and mutate() took 0.35 and 0.39 ms.) `floor5` is the perf
+# gate's eager_verb_floor_1e3 workload; the lazy rows time recording a verb, and
+# lazy5 also runs the plan.
 #
 # 2026-12-24 (#379): the select bound went from 0.345 to 0.42. Since the test
 # machine's 2026-12-19 system and BIOS update select read 0.353-0.375 in six
@@ -87,7 +48,8 @@ f110_attempts <- function(runs, v) {
 
 # Total and idle jiffies of all CPUs so far; NULL where /proc/stat can't be read.
 f110_cpu_times <- function() {
-  line <- tryCatch(readLines("/proc/stat", n = 1L), error = function(e) NULL, warning = function(w) NULL)
+  line <- tryCatch(readLines("/proc/stat", n = 1L), error = function(e) NULL,
+                   warning = function(w) NULL)
   if (is.null(line)) {
     return(NULL)
   }

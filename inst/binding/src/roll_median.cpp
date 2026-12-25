@@ -1,20 +1,15 @@
-// src/roll_median.cpp
+// roll_median.cpp: the CPU sliding-window median behind R/roll.R's roll_median_sorted(), with
+// the semantics of roll_apply_generic(x, n, stats::median, na.rm): right-aligned windows of n
+// rows; a NaN is missing; na.rm = FALSE gives NA for a window holding a missing value, na.rm =
+// TRUE drops them (an empty window is NA).
 //
-// F59: CPU sliding-window median behind R/roll.R's roll_median_sorted() (the
-// default, exact engine of roll_median(); F66). Same semantics as
-// roll_apply_generic(x, n, stats::median, na.rm): right-aligned windows of n
-// rows, a NaN is missing (F55), na.rm = FALSE gives NA for a window holding
-// any missing value, na.rm = TRUE drops them (an empty window is NA).
+// Every non-missing value gets a unique rank (stable sort by value, then position), and a
+// Fenwick tree over the ranks counts the window's members: one insert, one delete and one or
+// two k-th element descents per row, O(n log n) whatever the width.
 //
-// Algorithm: every non-missing value gets a unique rank (stable sort by
-// value, then position); a Fenwick tree over the ranks counts the window's
-// members, so each row costs one insert, one delete and one or two k-th
-// element descents: O(n log n) overall, independent of the window width.
-//
-// The median of an even count is R's mean() of the two middle values, in
-// long double, with R's own refinement pass (src/main/summary.c real_mean()),
-// so the result is identical() to the reference, including the Inf + -Inf =
-// NaN case and midpoints that would overflow a double sum.
+// The median of an even count is R's mean() of the two middle values, in long double with R's
+// own refinement pass (src/main/summary.c real_mean()), so the result is identical() to the
+// reference, including Inf + -Inf = NaN and midpoints that would overflow a double sum.
 
 #include <Rcpp.h>
 

@@ -511,18 +511,6 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
-// gpu_cast_to_string
-SEXP gpu_cast_to_string(SEXP xptr, int col_idx);
-RcppExport SEXP _cuplyr_gpu_cast_to_string(SEXP xptrSEXP, SEXP col_idxSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
-    Rcpp::traits::input_parameter< int >::type col_idx(col_idxSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_cast_to_string(xptr, col_idx));
-    return rcpp_result_gen;
-END_RCPP
-}
 // gpu_column_type
 std::string gpu_column_type(SEXP xptr, int col_idx);
 RcppExport SEXP _cuplyr_gpu_column_type(SEXP xptrSEXP, SEXP col_idxSEXP) {
@@ -1358,7 +1346,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_cast_column", (DL_FUNC) &_cuplyr_gpu_cast_column, 3},
     {"_cuplyr_gpu_remap_codes", (DL_FUNC) &_cuplyr_gpu_remap_codes, 3},
     {"_cuplyr_gpu_decode_factor", (DL_FUNC) &_cuplyr_gpu_decode_factor, 3},
-    {"_cuplyr_gpu_cast_to_string", (DL_FUNC) &_cuplyr_gpu_cast_to_string, 2},
     {"_cuplyr_gpu_column_type", (DL_FUNC) &_cuplyr_gpu_column_type, 2},
     {"_cuplyr_gpu_distinct", (DL_FUNC) &_cuplyr_gpu_distinct, 2},
     {"_cuplyr_gpu_cse_reuse_count", (DL_FUNC) &_cuplyr_gpu_cse_reuse_count, 0},

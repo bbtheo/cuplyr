@@ -1,29 +1,16 @@
-# #50: summarise(.by =) memory and speed against
-# group_by() |> summarise(.groups = "drop"), and a cheap ungrouped row_number().
+# summarise(.by =) memory and speed against group_by() |> summarise(.groups = "drop"), and a
+# cheap ungrouped row_number() (#50).
 #
-# Memory is measured with gpu_alloc_tracking() (F56): an RMM statistics adaptor
-# counts every byte allocated while the call runs (`allocated_bytes`) and the
-# most held at once (`peak_bytes`), excluding the resident input. These counts
-# are exact and do not depend on other processes, so the bounds are tight.
-#
-# Before #50 the `.by` form added a whole-table `row_number()` column through
-# the window machinery, then ran a grouped summarise with a `min()` of it, an
-# arrange() and a select(): four verb calls, 2-3x the group_by form's time up to
-# 1e6 rows and 1.2-2.3x at 1e7 with numeric keys. Its peak was the group_by
-# form's plus 4 bytes/row on the issue's pipelines (1.14-1.20x) and up to about
-# 10 bytes/row on narrow summaries.
-#
-# The contract (decided for #50): the first-appearance position is a MIN over a
-# row position inside the one groupby. At libcudf's hash-groupby peak that is
-# at most three INT32 columns: the n-row position, the n-row sparse MIN
-# intermediate and its k-row dense result. Measured over group_by: about 4
-# bytes/row on the issue's pipelines, about 8 on a one-aggregation summary with
-# many groups, up to 12 with all-unique keys and logical key columns; never
-# more than the .by peak before #50 on any of these shapes:
-#   peak(.by) <= 1.2 x peak(group_by)         on the issue's pipelines
+# The first-appearance position is a MIN over a row position inside the one groupby. At
+# libcudf's hash-groupby peak that is at most three INT32 columns: the n-row position, the
+# n-row sparse MIN intermediate and its k-row dense result. So
+#   peak(.by) <= 1.2 x peak(group_by)          on the issue's pipelines
 #   peak(.by) <= peak(group_by) + 12 bytes/row on any summary
-#   time(.by) no worse than before #50, and <= 1.3 x group_by at 1e3-1e6 rows
 # and an ungrouped bare row_number() allocates about its own INT32 column.
+#
+# Memory is measured with gpu_alloc_tracking(): exact counts of the bytes allocated while
+# the call runs (`allocated_bytes`) and held at once (`peak_bytes`), without the resident
+# input. They do not depend on other processes, so the bounds are tight.
 
 mem50_n <- 2e6
 mem50_slack <- 1024^2 # bytes, for the k-row results and cudf's small scratch
@@ -79,6 +66,45 @@ mem50_measure <- function(gt, pipeline) {
   list(peak = tr$peak_bytes, allocated = tr$allocated_bytes)
 }
 
+# One summary as group_by() |> summarise(.groups = "drop") and as summarise(.by =), each
+# the call a user would write (`.by = k`, `.by = c(s, k)`).
+mem50_forms <- function(keys, ...) {
+  dots <- rlang::enexprs(...)
+  keys <- rlang::syms(keys)
+  by <- if (length(keys) == 1L) keys[[1L]] else rlang::call2("c", !!!keys)
+  rlang::inject(list(
+    gb = function(d) dplyr::group_by(d, !!!keys) |> dplyr::summarise(!!!dots, .groups = "drop"),
+    by = function(d) dplyr::summarise(d, !!!dots, .by = !!by)
+  ))
+}
+
+# The .by / group_by() time ratio of `forms` on `gt` is at most `bound`; a ratio up to
+# `retry` is measured again.
+mem50_expect_ratio <- function(gt, forms, bound, retry, label, samples = 7L, digits = 2L,
+                               finish = compute) {
+  fns <- lapply(forms, function(form) {
+    force(form)
+    function() {
+      r <- finish(form(gt))
+      gpu_sync()
+      r
+    }
+  })
+  attempts <- timing_retry(
+    measure = function() {
+      m <- timing_medians(fns, samples = samples)
+      m[["by"]] / m[["gb"]]
+    },
+    ok = function(v) v <= bound,
+    retry_if = function(v) v <= retry
+  )
+  expect_lte(
+    attempts[[length(attempts)]], bound,
+    label = sprintf("%s: .by / group_by time ratio (attempts: %s)", label,
+                    paste(sprintf("%.*f", digits, unlist(attempts)), collapse = ", "))
+  )
+}
+
 test_that("summarise(.by) on the issue's pipelines peaks within 1.2x of group_by()", {
   skip_if_no_gpu()
   testthat::skip_on_ci()
@@ -86,31 +112,11 @@ test_that("summarise(.by) on the issue's pipelines peaks within 1.2x of group_by
 
   df <- mem50_task_df(mem50_n)
   cases <- list(
-    lowcard = list(
-      gb = function(d) d |> dplyr::group_by(g_low) |>
-        dplyr::summarise(n = dplyr::n(), mean_x = mean(x), sum_y = sum(y), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(n = dplyr::n(), mean_x = mean(x), sum_y = sum(y), .by = g_low)
-    ),
-    highcard = list(
-      gb = function(d) d |> dplyr::group_by(g_high) |>
-        dplyr::summarise(n = dplyr::n(), mean_x = mean(x), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(n = dplyr::n(), mean_x = mean(x), .by = g_high)
-    ),
-    skew = list(
-      gb = function(d) d |> dplyr::group_by(g_skew) |>
-        dplyr::summarise(n = dplyr::n(), sum_x = sum(x), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(n = dplyr::n(), sum_x = sum(x), .by = g_skew)
-    ),
-    across = list(
-      gb = function(d) d |> dplyr::group_by(g_low) |>
-        dplyr::summarise(dplyr::across(c(x, y), list(mean = mean, sd = sd)), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(dplyr::across(c(x, y), list(mean = mean, sd = sd)), .by = g_low)
-    ),
-    na = list(
-      gb = function(d) d |> dplyr::group_by(g_low) |>
-        dplyr::summarise(mean_z = mean(z, na.rm = TRUE), n_na = sum(is.na(z)), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(mean_z = mean(z, na.rm = TRUE), n_na = sum(is.na(z)), .by = g_low)
-    )
+    lowcard = mem50_forms("g_low", n = dplyr::n(), mean_x = mean(x), sum_y = sum(y)),
+    highcard = mem50_forms("g_high", n = dplyr::n(), mean_x = mean(x)),
+    skew = mem50_forms("g_skew", n = dplyr::n(), sum_x = sum(x)),
+    across = mem50_forms("g_low", dplyr::across(c(x, y), list(mean = mean, sd = sd))),
+    na = mem50_forms("g_low", mean_z = mean(z, na.rm = TRUE), n_na = sum(is.na(z)))
   )
   for (lazy in c(FALSE, TRUE)) {
     gt <- compute(tbl_gpu(df, lazy = lazy))
@@ -135,58 +141,18 @@ test_that("summarise(.by) peaks at most three INT32 columns above group_by()", {
   n <- mem50_n
   df <- mem50_df(n)
   cases <- list(
-    int_key = list(
-      gb = function(d) d |> dplyr::group_by(k) |>
-        dplyr::summarise(m = mean(x), s = sum(y), n = dplyr::n(), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(m = mean(x), s = sum(y), n = dplyr::n(), .by = k)
-    ),
-    string_key = list(
-      gb = function(d) d |> dplyr::group_by(s) |>
-        dplyr::summarise(m = mean(x), n = dplyr::n(), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(m = mean(x), n = dplyr::n(), .by = s)
-    ),
-    two_keys = list(
-      gb = function(d) d |> dplyr::group_by(s, k) |>
-        dplyr::summarise(s_y = sum(y), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(s_y = sum(y), .by = c(s, k))
-    ),
+    int_key = mem50_forms("k", m = mean(x), s = sum(y), n = dplyr::n()),
+    string_key = mem50_forms("s", m = mean(x), n = dplyr::n()),
+    two_keys = mem50_forms(c("s", "k"), s_y = sum(y)),
     # every row its own group: the reorder of the k-row result is the peak
-    unique_strings = list(
-      gb = function(d) d |> dplyr::group_by(su) |>
-        dplyr::summarise(s_x = sum(x), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(s_x = sum(x), .by = su)
-    ),
-    half_strings = list(
-      gb = function(d) d |> dplyr::group_by(s2) |>
-        dplyr::summarise(s_x = sum(x), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(s_x = sum(x), .by = s2)
-    ),
-    half_long_strings = list(
-      gb = function(d) d |> dplyr::group_by(l2) |>
-        dplyr::summarise(s_x = sum(x), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(s_x = sum(x), .by = l2)
-    ),
-    half_plus_strings = list(
-      gb = function(d) d |> dplyr::group_by(s2p) |>
-        dplyr::summarise(s_x = sum(x), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(s_x = sum(x), .by = s2p)
-    ),
+    unique_strings = mem50_forms("su", s_x = sum(x)),
+    half_strings = mem50_forms("s2", s_x = sum(x)),
+    half_long_strings = mem50_forms("l2", s_x = sum(x)),
+    half_plus_strings = mem50_forms("s2p", s_x = sum(x)),
     # a count over narrow keys keeps the groupby's own peak low
-    unique_pairs_count = list(
-      gb = function(d) d |> dplyr::group_by(iu, ib) |>
-        dplyr::summarise(n = dplyr::n(), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(n = dplyr::n(), .by = c(iu, ib))
-    ),
-    unique_int_count = list(
-      gb = function(d) d |> dplyr::group_by(iu) |>
-        dplyr::summarise(n = dplyr::n(), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(n = dplyr::n(), .by = iu)
-    ),
-    unique_logical_pairs_count = list(
-      gb = function(d) d |> dplyr::group_by(iu, lb) |>
-        dplyr::summarise(n = dplyr::n(), .groups = "drop"),
-      by = function(d) d |> dplyr::summarise(n = dplyr::n(), .by = c(iu, lb))
-    )
+    unique_pairs_count = mem50_forms(c("iu", "ib"), n = dplyr::n()),
+    unique_int_count = mem50_forms("iu", n = dplyr::n()),
+    unique_logical_pairs_count = mem50_forms(c("iu", "lb"), n = dplyr::n())
   )
   for (lazy in c(FALSE, TRUE)) {
     gt <- compute(tbl_gpu(df, lazy = lazy))
@@ -239,25 +205,9 @@ test_that("summarise(.by) costs about what group_by() |> summarise() costs", {
     )
     for (lazy in c(FALSE, TRUE)) {
       gt <- compute(tbl_gpu(df, lazy = lazy))
-      fns <- list(
-        gb = function() collect(gt |> dplyr::group_by(grp) |>
-          dplyr::summarise(m = mean(x), s = sum(y), n = dplyr::n(), .groups = "drop")),
-        by = function() collect(gt |> dplyr::summarise(m = mean(x), s = sum(y), n = dplyr::n(), .by = grp))
-      )
-      attempts <- timing_retry(
-        measure = function() {
-          m <- timing_medians(fns)
-          m[["by"]] / m[["gb"]]
-        },
-        ok = function(v) v <= 1.3,
-        retry_if = function(v) v <= 1.6
-      )
-      ratio <- attempts[[length(attempts)]]
-      expect_lte(
-        ratio, 1.3,
-        label = sprintf("n=%g %s: .by / group_by time ratio (attempts: %s)",
-                        n, if (lazy) "lazy" else "eager",
-                        paste(sprintf("%.2f", unlist(attempts)), collapse = ", "))
+      mem50_expect_ratio(
+        gt, mem50_forms("grp", m = mean(x), s = sum(y), n = dplyr::n()), bound = 1.3, retry = 1.6,
+        label = sprintf("n=%g %s", n, if (lazy) "lazy" else "eager"), samples = 15L, finish = collect
       )
     }
   }
@@ -269,10 +219,8 @@ test_that("summarise(.by) on input sorted by the key costs no more than it used 
   testthat::skip_on_ci()
   skip_if_insufficient_gpu_memory(1024^3)
 
-  # Before #50 the `.by` form took 1.6-1.8x the group_by() form's time on
-  # key-sorted input (a row-number window plus the summarise). Every group
-  # starts where the previous one ends, so the first rows are the k run
-  # starts: finding them must not cost several hash passes over the table.
+  # every group starts where the previous one ends, so the first rows are the k
+  # run starts: finding them must not cost several hash passes over the table
   n <- 1e7
   set.seed(5003)
   df <- data.frame(
@@ -283,43 +231,11 @@ test_that("summarise(.by) on input sorted by the key costs no more than it used 
   )
   for (lazy in c(FALSE, TRUE)) {
     gt <- compute(tbl_gpu(df, lazy = lazy))
-    pipes <- list(
-      s = list(
-        gb = function() gt |> dplyr::group_by(s) |>
-          dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .groups = "drop"),
-        by = function() gt |> dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .by = s)
-      ),
-      k = list(
-        gb = function() gt |> dplyr::group_by(k) |>
-          dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .groups = "drop"),
-        by = function() gt |> dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .by = k)
-      )
-    )
-    # today: 1.68-2.07 for the string key, 1.40-1.57 for the integer key
     bound <- c(s = 1.6, k = 1.35)
-    for (key in names(pipes)) {
-      fns <- lapply(pipes[[key]], function(p) {
-        force(p)
-        function() {
-          r <- compute(p())
-          gpu_sync()
-          r
-        }
-      })
-      attempts <- timing_retry(
-        measure = function() {
-          m <- timing_medians(fns, samples = 9L)
-          m[["by"]] / m[["gb"]]
-        },
-        ok = function(v) v <= bound[[key]],
-        retry_if = function(v) v <= 2
-      )
-      ratio <- attempts[[length(attempts)]]
-      expect_lte(
-        ratio, bound[[key]],
-        label = sprintf("sorted key %s (%s): .by / group_by time ratio (attempts: %s)",
-                        key, if (lazy) "lazy" else "eager",
-                        paste(sprintf("%.2f", unlist(attempts)), collapse = ", "))
+    for (key in names(bound)) {
+      mem50_expect_ratio(
+        gt, mem50_forms(key, n = dplyr::n(), m = mean(x), sy = sum(y)), bound = bound[[key]], retry = 2,
+        label = sprintf("sorted key %s (%s)", key, if (lazy) "lazy" else "eager"), samples = 9L
       )
     }
     rm(gt)
@@ -332,11 +248,8 @@ test_that("summarise(.by) with high-cardinality string keys costs less than grou
   testthat::skip_on_ci()
   skip_if_insufficient_gpu_memory(1024^3)
 
-  # The group_by() form sorts its k-row result by the string keys (F33), which
-  # dominates its time at high cardinality; the `.by` order is by first
-  # appearance, and before #50 `.by` never sorted the keys (0.17-0.25x of the
-  # group_by() form at 1e7 rows). A `.by` that pays that sort, and more, is a
-  # regression.
+  # the group_by() form sorts its k-row result by the string keys, which dominates
+  # its time at high cardinality; the first-appearance order needs no such sort
   n <- 4e6
   set.seed(5004)
   df <- data.frame(
@@ -347,41 +260,10 @@ test_that("summarise(.by) with high-cardinality string keys costs less than grou
   )
   for (lazy in c(FALSE, TRUE)) {
     gt <- compute(tbl_gpu(df, lazy = lazy))
-    pipes <- list(
-      su = list(
-        gb = function() gt |> dplyr::group_by(su) |>
-          dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .groups = "drop"),
-        by = function() gt |> dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .by = su)
-      ),
-      s2 = list(
-        gb = function() gt |> dplyr::group_by(s2) |>
-          dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .groups = "drop"),
-        by = function() gt |> dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .by = s2)
-      )
-    )
-    for (key in names(pipes)) {
-      fns <- lapply(pipes[[key]], function(p) {
-        force(p)
-        function() {
-          r <- compute(p())
-          gpu_sync()
-          r
-        }
-      })
-      attempts <- timing_retry(
-        measure = function() {
-          m <- timing_medians(fns, samples = 7L)
-          m[["by"]] / m[["gb"]]
-        },
-        ok = function(v) v <= 0.8,
-        retry_if = function(v) v <= 1.0
-      )
-      ratio <- attempts[[length(attempts)]]
-      expect_lte(
-        ratio, 0.8,
-        label = sprintf("high-cardinality key %s (%s): .by / group_by time ratio (attempts: %s)",
-                        key, if (lazy) "lazy" else "eager",
-                        paste(sprintf("%.2f", unlist(attempts)), collapse = ", "))
+    for (key in c("su", "s2")) {
+      mem50_expect_ratio(
+        gt, mem50_forms(key, n = dplyr::n(), m = mean(x), sy = sum(y)), bound = 0.8, retry = 1,
+        label = sprintf("high-cardinality key %s (%s)", key, if (lazy) "lazy" else "eager")
       )
     }
     rm(gt)
@@ -394,10 +276,8 @@ test_that("summarise(.by) with shuffled keys is no slower than before #50", {
   testthat::skip_on_ci()
   skip_if_insufficient_gpu_memory(1024^3)
 
-  # `bound` is the .by / group_by time ratio of the row-number desugar before
-  # #50, measured on main (af9714b) at 1e7 rows with these keys, eager, plus 5%
-  # for timing noise. The group_by() form is the same code on both builds, so
-  # a ratio above it means `.by` got slower. A first-appearance pass that hashes
+  # `bound` is the ratio measured with a row_number() column in place of the MIN over
+  # the row position (5% is added for timing noise). A first-appearance pass that hashes
   # every key a second time shows up as string keys over this bound.
   n <- 1e7
   specs <- list(
@@ -414,33 +294,10 @@ test_that("summarise(.by) with shuffled keys is no slower than before #50", {
     gt <- tbl_gpu(df, lazy = FALSE)
     rm(df)
     invisible(gc())
-    fns <- list(
-      gb = function() {
-        r <- gt |> dplyr::group_by(k) |>
-          dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .groups = "drop")
-        gpu_sync()
-        r
-      },
-      by = function() {
-        r <- gt |> dplyr::summarise(n = dplyr::n(), m = mean(x), sy = sum(y), .by = k)
-        gpu_sync()
-        r
-      }
-    )
     bound <- 1.05 * specs[[key]]$bound
-    attempts <- timing_retry(
-      measure = function() {
-        m <- timing_medians(fns, samples = 7L)
-        m[["by"]] / m[["gb"]]
-      },
-      ok = function(v) v <= bound,
-      retry_if = function(v) v <= 2 * bound
-    )
-    ratio <- attempts[[length(attempts)]]
-    expect_lte(
-      ratio, bound,
-      label = sprintf("shuffled key %s: .by / group_by time ratio (attempts: %s)",
-                      key, paste(sprintf("%.3f", unlist(attempts)), collapse = ", "))
+    mem50_expect_ratio(
+      gt, mem50_forms("k", n = dplyr::n(), m = mean(x), sy = sum(y)), bound = bound, retry = 2 * bound,
+      label = sprintf("shuffled key %s", key), digits = 3L
     )
     rm(gt)
     invisible(gc())

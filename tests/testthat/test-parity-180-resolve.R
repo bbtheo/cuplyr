@@ -1,65 +1,35 @@
-# #180: choosing a binding without loading it (cuplyr_resolve_binding()), the
-# conflict check and the version helpers. No GPU and no child process: the
-# session's own binding stays as it is, and the seams (lock directory, platform,
-# package binding) are mocked. The loading cases are in test-parity-180-load.R.
+# Choosing a binding without loading it (cuplyr_resolve_binding()), the conflict
+# check, the version helpers, what the loader's refusals say, and the redaction
+# of diagnostics(). No GPU and no child process: the session's own binding stays
+# as it is, and the seams (lock directory, platform, package binding) are
+# mocked. The loading cases are in test-parity-180-load.R.
 
-p180s_minor <- function() {
-  v <- getRversion()
-  paste(v$major, v$minor, sep = ".")
-}
-
-# A lock directory with a 400 MB runtime and a 35 MB binding for this R minor.
-p180s_lock <- function(env = parent.frame()) {
-  dir <- withr::local_tempdir("p180s-lock-", .local_envir = env)
-  hex <- function(ch) strrep(ch, 64L)
-  writeLines(c("Schema: 1", "RAPIDS: 26.10.2", "CUDA: 13.3", "Minimum-Driver: 580.65.06",
-               "Minimum-glibc: 2.28", "Platforms: linux-x86_64"),
-             file.path(dir, "runtime.dcf"))
-  rows <- data.frame(role = "runtime", component = "libcudf", package = "libcudf-cu13",
-                     version = "26.10.2", filename = "libcudf.whl", url = "file:///nonexistent/a.whl",
-                     size = "400000000", sha256 = hex("a"),
-                     members = paste0("libcudf/lib64/libcudf.so=", hex("b")), stringsAsFactors = FALSE)
-  utils::write.table(rows, file.path(dir, "linux-x86_64.tsv"), sep = "\t", quote = FALSE,
-                     row.names = FALSE)
-  utils::write.table(
-    data.frame(platform = "linux-x86_64", r_version = p180s_minor(),
-               cuplyr_version = "0.0.0", source_sha256 = cuplyr_source_hash(),
-               runtime_id = p179_runtime_id(rows), filename = "b.zip", url = "file:///nonexistent/b.zip", size = "35000000",
-               sha256 = hex("c"), members = paste0("cuplyr.so=", hex("d")),
-               stringsAsFactors = FALSE),
-    file.path(dir, "binding.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
-  dir
-}
-
-p180s_local_managed <- function(env = parent.frame()) {
-  lock_dir <- p180s_lock(env)
-  cache <- file.path(withr::local_tempdir("p180s-", .local_envir = env), "cache")
-  withr::local_envvar(CUPLYR_BINDING = NA, CUPLYR_CACHE_DIR = cache, .local_envir = env)
-  local_mocked_bindings(cuplyr_runtime_lock_dir = function() lock_dir,
-                        cuplyr_package_binding_path = function() "",
-                        .env = env)
-  lock <- cuplyr_runtime_lock(lock_dir, "linux-x86_64")
-  row <- cuplyr_binding_row(lock, p180s_minor())
-  list(lock = lock, row = row, cache = cache,
-       runtime = cuplyr_runtime_dir(cache, lock),
-       binding = cuplyr_binding_dir(cache, lock, row, p180s_minor()))
+# The lock and cache of p180_managed() as this session's, on a supported platform;
+# no binding in the package.
+p180s_local_managed <- function(install = FALSE, ..., env = parent.frame()) {
+  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
+  m <- p180_managed(install = install, ..., env = env)
+  withr::local_envvar(CUPLYR_BINDING = NA, CUPLYR_CACHE_DIR = m$cache, .local_envir = env)
+  local_mocked_bindings(
+    cuplyr_runtime_lock_dir = function() m$lock_dir,
+    cuplyr_package_binding_path = function() "",
+    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"),
+    .env = env
+  )
+  m
 }
 
 test_that("the download size is of what is missing, and the check reads the cache without writing", {
-  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
   m <- p180s_local_managed()
-  local_mocked_bindings(cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"))
 
   none <- cuplyr_resolve_binding()
   expect_true(is.na(none$source))
-  expect_identical(none$problem$class, "cuplyr_error_backend_not_installed")
-  expect_match(none$problem$message, "about 435 MB", fixed = TRUE)
+  p180_expect_problem(none$problem, "cuplyr_error_backend_not_installed", "about 455 MB")
 
   dir.create(file.path(m$runtime, "lib"), recursive = TRUE)
   writeLines("x", file.path(m$runtime, "COMPLETE"))
   part <- cuplyr_resolve_binding()
-  expect_identical(part$problem$class, "cuplyr_error_backend_not_installed")
-  expect_match(part$problem$message, "about 35 MB", fixed = TRUE)
+  p180_expect_problem(part$problem, "cuplyr_error_backend_not_installed", "about 35 MB")
 
   dir.create(file.path(m$binding, "lib"), recursive = TRUE)
   writeLines("x", file.path(m$binding, "COMPLETE"))
@@ -153,14 +123,9 @@ p180s_local_empty_memo <- function(env = parent.frame()) {
 }
 
 test_that("without a way to hash in memory, the managed runtime counts as not installed and the message names the fix", {
-  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
-  m <- p180s_local_managed()
+  p180s_local_managed()
   p180s_local_empty_memo()
-  local_mocked_bindings(
-    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"),
-    cuplyr_tools_sha256 = function() NULL,
-    cuplyr_has_digest = function() FALSE
-  )
+  local_mocked_bindings(cuplyr_tools_sha256 = function() NULL, cuplyr_has_digest = function() FALSE)
   asked <- 0L
   local_mocked_bindings(
     check_installed = function(...) {
@@ -176,9 +141,8 @@ test_that("without a way to hash in memory, the managed runtime counts as not in
 
   res <- cuplyr_resolve_binding()
   expect_true(is.na(res$source))
-  expect_identical(res$problem$class, "cuplyr_error_backend_not_installed")
-  expect_match(res$problem$message, "install.packages(\"digest\")", fixed = TRUE)
-  expect_match(res$problem$message, "cuplyr_install()", fixed = TRUE)
+  p180_expect_problem(res$problem, "cuplyr_error_backend_not_installed", "install.packages(\"digest\")",
+                      "cuplyr_install()")
 
   # the reports read the same lock, and none of it asks for a package or fails
   info <- cuplyr_backend_info()
@@ -189,14 +153,9 @@ test_that("without a way to hash in memory, the managed runtime counts as not in
 })
 
 test_that("without a way to hash in memory, a lock with no binding for this R says so, not to install digest", {
-  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
-  m <- p180s_local_managed()
+  p180s_local_managed()
   p180s_local_empty_memo()
-  local_mocked_bindings(
-    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"),
-    cuplyr_tools_sha256 = function() NULL,
-    cuplyr_has_digest = function() FALSE
-  )
+  local_mocked_bindings(cuplyr_tools_sha256 = function() NULL, cuplyr_has_digest = function() FALSE)
   binding_tsv <- file.path(cuplyr_runtime_lock_dir(), "binding.tsv")
   rows <- utils::read.delim(binding_tsv, colClasses = "character")
   write_rows <- function(x) {
@@ -209,55 +168,38 @@ test_that("without a way to hash in memory, a lock with no binding for this R sa
   write_rows(rows)
   res <- cuplyr_resolve_binding()
   expect_true(is.na(res$source))
-  expect_identical(res$problem$class, "cuplyr_error_backend_r_version")
-  expect_match(res$problem$message, paste0("no GPU binding for R ", p180s_minor()), fixed = TRUE)
-  expect_match(res$problem$message, "published for R 3.9", fixed = TRUE)
-  expect_no_match(res$problem$message, "digest", fixed = TRUE)
+  p180_expect_problem(res$problem, "cuplyr_error_backend_r_version",
+                      paste0("no GPU binding for R ", p179_r_minor()), "published for R 3.9", not = "digest")
 
   # none at all: the package's own binding.tsv today, a header and no rows
   write_rows(rows[0L, , drop = FALSE])
   res <- cuplyr_resolve_binding()
-  expect_identical(res$problem$class, "cuplyr_error_backend_r_version")
-  expect_match(res$problem$message, "none is published for this version of cuplyr yet", fixed = TRUE)
-  expect_no_match(res$problem$message, "digest", fixed = TRUE)
+  p180_expect_problem(res$problem, "cuplyr_error_backend_r_version",
+                      "none is published for this version of cuplyr yet", not = "digest")
 })
 
 test_that("with the lock's id available, the published-for-R list leaves out the rows of another runtime", {
-  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
-  m <- p180s_local_managed()
-  local_mocked_bindings(cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"))
+  p180s_local_managed()
   binding_tsv <- file.path(cuplyr_runtime_lock_dir(), "binding.tsv")
   rows <- utils::read.delim(binding_tsv, colClasses = "character")
   expect_false(isTRUE(cuplyr_runtime_lock(quiet = TRUE)$id_unavailable))
 
   # R 3.9 built against this lock; R 3.8 against another runtime, R 3.7 for another
   # platform and R 3.6 for another binding source
-  mine <- rows
-  mine$r_version <- "3.9"
-  other_runtime <- rows
-  other_runtime$r_version <- "3.8"
-  other_runtime$runtime_id <- strrep("0", 16L)
-  other_platform <- rows
-  other_platform$r_version <- "3.7"
-  other_platform$platform <- "linux-aarch64"
-  other_source <- rows
-  other_source$r_version <- "3.6"
-  other_source$source_sha256 <- strrep("0", 64L)
+  mine <- transform(rows, r_version = "3.9")
+  other_runtime <- transform(rows, r_version = "3.8", runtime_id = strrep("0", 16L))
+  other_platform <- transform(rows, r_version = "3.7", platform = "linux-aarch64")
+  other_source <- transform(rows, r_version = "3.6", source_sha256 = strrep("0", 64L))
   utils::write.table(rbind(mine, other_runtime, other_platform, other_source), binding_tsv,
                      sep = "\t", quote = FALSE, row.names = FALSE)
 
   res <- cuplyr_resolve_binding()
-  expect_identical(res$problem$class, "cuplyr_error_backend_r_version")
-  expect_match(res$problem$message, "published for R 3.9)", fixed = TRUE)
-  for (left_out in c("3.8", "3.7", "3.6")) {
-    expect_no_match(res$problem$message, left_out, fixed = TRUE)
-  }
+  p180_expect_problem(res$problem, "cuplyr_error_backend_r_version", "published for R 3.9)",
+                      not = c("3.8", "3.7", "3.6"))
 })
 
 test_that("the load path never asks for a package, with or without tools::sha256sum", {
-  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
-  m <- p180s_local_managed()
-  local_mocked_bindings(cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"))
+  p180s_local_managed()
   local_mocked_bindings(
     check_installed = function(...) stop("rlang::check_installed() was reached from the load path"),
     .package = "rlang"
@@ -396,6 +338,23 @@ test_that("a libcudf that is a link in the runtime is the same library as the fi
   expect_match(cuplyr_libcudf_conflict(managed), "/opt/other/libcudf.so.26", fixed = TRUE)
 })
 
+test_that("an ELF file that can't be opened is one error naming the file, and no warning", {
+  f <- withr::local_tempfile(fileext = ".so")
+  writeLines("x", f)
+  Sys.chmod(f, "000")
+  skip_if(file.access(f, 4L) == 0L, "a mode-000 file is readable here (running as root)")
+
+  err <- NULL
+  expect_no_warning(err <- tryCatch(cuplyr_elf_dynamic(f), error = function(e) e))
+  expect_s3_class(err, "error")
+  expect_match(conditionMessage(err), f, fixed = TRUE)
+  expect_match(conditionMessage(err), "Permission denied", fixed = TRUE)
+  # the libcudf lookup treats it as "unknown", silently
+  expect_no_warning(expect_null(cuplyr_binding_libcudf_file(f)))
+  # a file that isn't there is an error too
+  expect_error(cuplyr_elf_dynamic(file.path(dirname(f), "absent.so")), "no such file", fixed = TRUE)
+})
+
 # --- what a failed dyn.load() says -----------------------------------------------------------
 
 # Keep the loader's error and failure as they were: cuplyr_load_one() makes a
@@ -424,28 +383,19 @@ test_that("a library that needs a driver function libcuda.so.1 lacks is an old d
 
   local_mocked_bindings(cuplyr_nvidia_driver_version = function() NA_character_)
   err <- p180s_load_error(p180s_managed_res, "/r/rt/lib/libcudf.so", text)
-  expect_s3_class(err, "cuplyr_error_backend_old_driver")
-  expect_s3_class(err, "cuplyr_binding_error")
-  expect_match(conditionMessage(err), "cuLibraryGetKernel", fixed = TRUE)
-  expect_match(conditionMessage(err), "580.65.06 or newer", fixed = TRUE)
-  expect_match(conditionMessage(err), "CUDA 13.3", fixed = TRUE)
-  expect_match(conditionMessage(err), "could not be read", fixed = TRUE)
-  expect_match(conditionMessage(err), "restart R", fixed = TRUE)
-  expect_no_match(conditionMessage(err), "cuplyr_runtime_audit", fixed = TRUE)
+  p180_expect_problem(err, c("cuplyr_error_backend_old_driver", "cuplyr_binding_error"), "cuLibraryGetKernel",
+                      "580.65.06 or newer", "CUDA 13.3", "could not be read", "restart R",
+                      not = "cuplyr_runtime_audit")
   # kept: a load was attempted
   expect_identical(.cuplyr_binding$failure, err)
 
   local_mocked_bindings(cuplyr_nvidia_driver_version = function() "535.104.05")
   err <- p180s_load_error(p180s_managed_res, "/r/rt/lib/libcudf.so", text)
-  expect_s3_class(err, "cuplyr_error_backend_old_driver")
-  expect_match(conditionMessage(err), "535.104.05", fixed = TRUE)
+  p180_expect_problem(err, "cuplyr_error_backend_old_driver", "535.104.05")
 
   # a binding of the package or CUPLYR_BINDING: its CUDA is not known before it loads
   err <- p180s_load_error(p180s_package_res, p180s_package_res$path, text)
-  expect_s3_class(err, "cuplyr_error_backend_old_driver")
-  expect_match(conditionMessage(err), "535.104.05", fixed = TRUE)
-  expect_no_match(conditionMessage(err), "580.65.06", fixed = TRUE)
-  expect_no_match(conditionMessage(err), "CUDA 1", fixed = TRUE)
+  p180_expect_problem(err, "cuplyr_error_backend_old_driver", "535.104.05", not = c("580.65.06", "CUDA 1"))
 
   # a missing runtime-API or libcudf symbol is no driver's
   # (cuFile is libcufile's API, not the driver's)
@@ -453,7 +403,7 @@ test_that("a library that needs a driver function libcuda.so.1 lacks is an old d
                 "cuFileDriverOpen")) {
     err <- p180s_load_error(p180s_managed_res, "/r/rt/lib/libcudf.so",
                             paste0("/r/rt/lib/libcudf.so: undefined symbol: ", sym))
-    expect_s3_class(err, "cuplyr_error_backend_corrupt")
+    p180_expect_problem(err, "cuplyr_error_backend_corrupt")
   }
 })
 
@@ -463,14 +413,11 @@ test_that("a missing libcuda.so.1 names the CUDA and driver only for the managed
                  "  libcuda.so.1: cannot open shared object file: No such file or directory")
 
   err <- p180s_load_error(p180s_managed_res, "/x/cuplyr.so", text)
-  expect_s3_class(err, "cuplyr_error_backend_no_driver")
-  expect_match(conditionMessage(err), "580.65.06 or newer, for CUDA 13.3", fixed = TRUE)
+  p180_expect_problem(err, "cuplyr_error_backend_no_driver", "580.65.06 or newer, for CUDA 13.3")
 
   err <- p180s_load_error(p180s_package_res, "/x/cuplyr.so", text)
-  expect_s3_class(err, "cuplyr_error_backend_no_driver")
-  expect_match(conditionMessage(err), "Install the NVIDIA driver", fixed = TRUE)
-  expect_no_match(conditionMessage(err), "CUDA 1", fixed = TRUE)
-  expect_no_match(conditionMessage(err), "580.65.06", fixed = TRUE)
+  p180_expect_problem(err, "cuplyr_error_backend_no_driver", "Install the NVIDIA driver",
+                      not = c("CUDA 1", "580.65.06"))
 })
 
 test_that("the driver version is read from the kernel module's report, NA when there is none", {
@@ -486,6 +433,55 @@ test_that("the driver version is read from the kernel module's report, NA when t
   writeLines("something else", f)
   expect_true(is.na(cuplyr_nvidia_driver_version(f)))
   expect_true(is.na(cuplyr_nvidia_driver_version(file.path(dir, "absent"))))
+})
+
+# --- what the check of a loaded binding says ------------------------------------------------
+
+# cuplyr_check_loaded() for a "loaded" DLL whose routines are mocked: the first
+# routine called is the version report, the second the driver's CUDA version.
+p180s_check_loaded <- function(driver, proc = NA_character_, built_cudf = "26.10.2", env = parent.frame()) {
+  p180s_local_binding_state(env)
+  calls <- 0L
+  local_mocked_bindings(
+    cuplyr_binding_differences = function(...) character(),
+    cuplyr_nvidia_driver_version = function(...) proc,
+    cuplyr_call_routine = function(routine) {
+      calls <<- calls + 1L
+      if (calls == 1L) {
+        c(r = as.character(getRversion()), cuda_runtime = "13.3", libcudf = built_cudf, rmm = "26.10.0")
+      } else {
+        driver
+      }
+    },
+    .env = env
+  )
+  res <- list(source = "managed", runtime = "/runtime", problem = NULL,
+              lock = list(min_driver = "580.65.06", cuda = "13.3", rapids = "26.10.2"))
+  tryCatch(cuplyr_check_loaded(getLoadedDLLs()[["stats"]], res, "/bindings/cuplyr.so"),
+           error = function(e) e)
+}
+
+test_that("a driver that reports no CUDA version: no driver found, with the container hint", {
+  err <- p180s_check_loaded(driver = 0L, proc = NA_character_)
+  # libcuda.so.1 may be absent: it is not said to "report" anything
+  p180_expect_problem(err, "cuplyr_error_backend_no_driver", "no working NVIDIA driver",
+                      "Install the NVIDIA driver (580.65.06 or newer, for CUDA 13.3)", "--gpus all",
+                      "restart R", not = "reports")
+})
+
+test_that("a driver the kernel module has but the CUDA runtime can't use is said to be installed", {
+  err <- p180s_check_loaded(driver = 0L, proc = "580.65.06")
+  p180_expect_problem(err, "cuplyr_error_backend_no_driver",
+                      "an NVIDIA driver (580.65.06) is installed, but cuplyr cannot use it", "nvidia-smi",
+                      "--gpus all", "restart R")
+})
+
+test_that("the libcudf pin is checked before the driver", {
+  err <- p180s_check_loaded(driver = 0L, built_cudf = "26.8.0")
+  p180_expect_problem(err, "cuplyr_error_backend_corrupt", "26.8", "cuplyr_runtime_audit()")
+  # the same binding with the right libcudf and a working driver is accepted
+  ok <- p180s_check_loaded(driver = 13030L)
+  expect_false(inherits(ok, "error"))
 })
 
 # --- the managed runtime's libcudf in the reports ----------------------------------------
@@ -514,7 +510,6 @@ test_that("the libcudf row of the shipped lock gives the version of the runtime'
 })
 
 test_that("the runtime's libcudf is found by the file it resolves to, not by its directory", {
-  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
   m <- p180s_local_managed()
   lib <- file.path(m$runtime, "lib")
   dir.create(lib, recursive = TRUE)
@@ -533,7 +528,6 @@ test_that("the runtime's libcudf is found by the file it resolves to, not by its
 })
 
 test_that("check_libcudf() reports the lock's version for the managed runtime's libcudf", {
-  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
   m <- p180s_local_managed()
   withr::local_envvar(CUDF_HOME = NA, CONDA_PREFIX = NA)
   so <- file.path(m$runtime, "lib", "libcudf.so")
@@ -548,38 +542,17 @@ test_that("check_libcudf() reports the lock's version for the managed runtime's 
   expect_match(res$message, "(libcudf 26.10.2)", fixed = TRUE)
 })
 
-test_that("check_cuda_toolkit() does not ask for a toolkit when the binding is the managed runtime's", {
-  local_mocked_bindings(cuplyr_backend_state = function(load = FALSE) list(source = "managed"))
-  res <- check_cuda_toolkit()
-  expect_true(is.na(res$ok))
-  expect_identical(res$name, "CUDA Toolkit")
-  expect_match(res$message, "not needed", fixed = TRUE)
-  expect_match(res$message, "from source", fixed = TRUE)
-})
-
-# An installed managed runtime and binding in `m`'s cache, with `libs` as
-# 0-byte files in the runtime's lib/; the loader's state is a fresh one.
-p180s_local_installed <- function(m, libs = character(), env = parent.frame()) {
-  local_mocked_bindings(
-    cuplyr_platform = function() list(os = "Linux", arch = "x86_64", glibc = "2.35"),
-    loaded_libcudf_path = function(...) NA_character_,
-    cuplyr_loaded_dll = function(path) NULL,
-    .cuplyr_binding = new.env(),
-    .env = env
-  )
-  dir.create(file.path(m$runtime, "lib"), recursive = TRUE)
-  for (f in libs) file.create(file.path(m$runtime, "lib", f))
-  writeLines("x", file.path(m$runtime, "COMPLETE"))
-  dir.create(file.path(m$binding, "lib"), recursive = TRUE)
-  file.create(file.path(m$binding, "lib", "cuplyr.so"))
-  writeLines("x", file.path(m$binding, "COMPLETE"))
-  invisible(m)
+# The loader's state as in a new session, with no libcudf in the process.
+p180s_local_new_loader <- function(env = parent.frame()) {
+  local_mocked_bindings(loaded_libcudf_path = function(...) NA_character_,
+                        cuplyr_loaded_dll = function(path) NULL,
+                        .cuplyr_binding = new.env(),
+                        .env = env)
 }
 
 test_that("the state reports no libcudf conflict when the cuplyr DLL for the chosen path is already loaded", {
-  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
-  m <- p180s_local_managed()
-  p180s_local_installed(m)
+  p180s_local_managed(install = TRUE)
+  p180s_local_new_loader()
   foreign <- file.path(withr::local_tempdir("p180s-"), "libcudf.so")
   local_mocked_bindings(loaded_libcudf_path = function(...) foreign)
 
@@ -600,15 +573,12 @@ test_that("the state reports no libcudf conflict when the cuplyr DLL for the cho
 })
 
 test_that("the plan's problem and the loader's error are the same for a runtime library that can't be read", {
-  skip_if(!identical(Sys.info()[["sysname"]], "Linux"), "the managed runtime is Linux only")
-  m <- p180s_local_managed()
-  p180s_local_installed(m, libs = "librmm.so")
+  p180s_local_managed(install = TRUE, empty_libs = "librmm.so")
+  p180s_local_new_loader()
 
   plan <- cuplyr_backend_plan()
-  expect_identical(plan$problem$class, "cuplyr_error_backend_corrupt")
-  expect_match(plan$problem$message, "could not be read", fixed = TRUE)
-  expect_match(plan$problem$message, "cuplyr_runtime_audit()", fixed = TRUE)
-  expect_match(plan$problem$message, "reinstall = TRUE", fixed = TRUE)
+  p180_expect_problem(plan$problem, "cuplyr_error_backend_corrupt", "could not be read",
+                      "cuplyr_runtime_audit()", "reinstall = TRUE")
 
   err <- tryCatch(cuplyr_backend_load(), error = function(e) e)
   expect_s3_class(err, plan$problem$class)
@@ -618,4 +588,46 @@ test_that("the plan's problem and the loader's error are the same for a runtime 
   expect_identical(state$problem, plan$problem$message)
   expect_identical(state$class, plan$problem$class)
   expect_identical(cuplyr_backend_info()$binding_error, plan$problem$message)
+})
+
+# --- redaction ------------------------------------------------------------------------------
+
+test_that("a short user name is redacted only as a path segment", {
+  red <- cuplyr_redactor(home = "/home/zed", user = "a")
+  expect_identical(red("/home/a/.cache/cuplyr"), "/home/<user>/.cache/cuplyr")
+  expect_identical(red("cannot open '/srv/a'"), "cannot open '/srv/<user>'")
+  expect_identical(red("/srv/a"), "/srv/<user>")
+  # nothing that is not a path
+  for (x in c("26.10.2", "NVIDIA GeForce RTX 5070", "cuplyr.pool_initial", "a GPU was found",
+              "driver 580.65.06 (CUDA 13.3)", "a_b", "/srv/abc/data", "/srv/data/abc")) {
+    expect_identical(red(x), x)
+  }
+  expect_identical(red(NA_character_), NA_character_)
+  expect_identical(red(12L), 12L)
+
+  # a name with regex characters is taken literally
+  red <- cuplyr_redactor(home = "/home/zed", user = "j.o+e")
+  expect_identical(red("/home/j.o+e/x /home/jxoe/x"), "/home/<user>/x /home/jxoe/x")
+  # no user name, an empty one
+  expect_identical(cuplyr_redactor(home = "/home/zed", user = "")("/home/zed/a"), "~/a")
+  expect_identical(cuplyr_redactor(home = "/home/zed", user = NA_character_)("/home/zed/a"), "~/a")
+})
+
+test_that("HOME is redacted as given and as it resolves, longest first; HOME = / and empty are left alone", {
+  base <- normalizePath(withr::local_tempdir("p180s-home-"))
+  real <- file.path(base, "real", "me")
+  dir.create(real, recursive = TRUE)
+  link <- file.path(base, "link")
+  skip_if(!file.symlink(real, link), "no symlinks here")
+
+  red <- cuplyr_redactor(home = link, user = "")
+  expect_identical(red(file.path(link, ".cache", "x")), "~/.cache/x")
+  expect_identical(red(file.path(real, ".cache", "x")), "~/.cache/x")
+  expect_identical(red(paste0("a ", real, " and ", link, "/y")), "a ~ and ~/y")
+  # the longer one first: HOME inside the other must not leave a half-rewritten path
+  nested <- cuplyr_redactor(home = file.path(base, "real"), user = "")
+  expect_identical(nested(file.path(real, "x")), "~/me/x")
+
+  expect_identical(cuplyr_redactor(home = "/", user = "")("/usr/lib"), "/usr/lib")
+  expect_identical(cuplyr_redactor(home = "", user = "")("/usr/lib"), "/usr/lib")
 })

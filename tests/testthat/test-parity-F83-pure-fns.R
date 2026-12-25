@@ -1,15 +1,11 @@
-# F83 acceptance: more deterministic base/stats functions count as pure, so a
-# grouped verb folds a column-free call to them (qnorm(.975), choose(5, 2),
-# class(1)) on the GPU instead of sending the whole call to dplyr. And a `wt`
-# column named like a mask function (pick, c_across, cur_*) is a column.
+# Deterministic base/stats functions that count as pure, so a grouped verb folds a
+# column-free call to them (qnorm(.975), choose(5, 2)) on the GPU instead of sending the
+# whole call to dplyr. And a `wt` column named like a mask function (pick, c_across,
+# cur_*) is a column.
 #
-# Note on the brief's example, summarise(g, mean(x) - qnorm(.975) * sd(x) /
-# sqrt(n())): summarise() runs one reducer per expression, so arithmetic around
-# reducers is the CPU's whether or not qnorm() is pure (summarise(mean(x) + 1)
-# falls back too). The same expression is native in a grouped mutate(), tested
-# below; the summarise form is only compared with dplyr.
-#
-# Tests marked "guard" already pass on dev: the feature must not break them.
+# summarise() runs one reducer per expression, so arithmetic around reducers is the CPU's
+# whether or not qnorm() is pure; the same expression is native in a grouped mutate().
+# Tests marked "guard" check what the allowlist must not break.
 
 f83_df <- function() {
   tibble::tibble(
@@ -23,7 +19,7 @@ f83_mutate <- function(cl) {
   eval(bquote(function(d) dplyr::mutate(dplyr::group_by(d, g), v = x * .(cl))))
 }
 
-# --- the families -------------------------------------------------------------
+# --- the families ---
 
 f83_dist_args <- list(
   norm = list(), t = list(3), chisq = list(2), f = list(2, 3), binom = list(3, 0.5),
@@ -91,37 +87,29 @@ test_that("F83: the mean/qnorm interval expression is native in a grouped mutate
 test_that("F83: the summarise() interval expression equals dplyr", {
   skip_if_no_gpu()
   df <- f83_df()
-  p <- function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(dplyr::group_by(d, g),
       ci = mean(x, na.rm = TRUE) - qnorm(0.975) * sd(x, na.rm = TRUE) / sqrt(n())
     )
-  }
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
+  })
 })
 
 test_that("F83: each distribution function folds in a grouped mutate()", {
   skip_if_no_gpu()
   df <- f83_df()
-  for (cl in f83_dist_calls()) {
-    f48_native(df, f83_mutate(cl))
-  }
+  for (cl in f83_dist_calls()) f48_native(df, f83_mutate(cl))
 })
 
 test_that("F83: each math function folds in a grouped mutate()", {
   skip_if_no_gpu()
   df <- f83_df()
-  for (cl in f83_math_calls) {
-    f48_native(df, f83_mutate(cl))
-  }
+  for (cl in f83_math_calls) f48_native(df, f83_mutate(cl))
 })
 
 test_that("F83: each helper folds in a grouped mutate()", {
   skip_if_no_gpu()
   df <- f83_df()
-  for (cl in f83_helper_calls) {
-    f48_native(df, f83_mutate(cl))
-  }
+  for (cl in f83_helper_calls) f48_native(df, f83_mutate(cl))
 })
 
 test_that("F83: families stay native in filter(), summarise(), .by and transmute-free shapes", {
@@ -139,9 +127,7 @@ test_that("F83: families stay native in filter(), summarise(), .by and transmute
     function(d) dplyr::summarise(d, v = sum(x * sign(-2), na.rm = TRUE)),
     function(d) dplyr::mutate(d, v = x * pchisq(1, 2), .by = g)
   )
-  for (p in pipes) {
-    f48_native(df, p)
-  }
+  for (p in pipes) f48_native(df, p)
 })
 
 test_that("F83: ungrouped calls stay native (guard)", {
@@ -160,9 +146,7 @@ test_that("F83: a whole column-free dot keeps its value and type", {
     function(d) dplyr::mutate(dplyr::group_by(d, g), v = sign(-2L)),
     function(d) dplyr::mutate(dplyr::group_by(d, g), v = NROW(1:3))
   )
-  for (p in pipes) {
-    f48_native(df, p)
-  }
+  for (p in pipes) f48_native(df, p)
 })
 
 test_that("F83: integer folds keep integer columns", {
@@ -196,7 +180,7 @@ test_that("F83: pkg::fn resolves to the same function", {
   f48_native(df, function(d) dplyr::mutate(dplyr::group_by(d, g), v = x * base::choose(5, 2)))
 })
 
-# --- what must keep running in dplyr ------------------------------------------
+# --- what must keep running in dplyr ---
 
 test_that("F83: a user function shadowing a new name is called, as in dplyr (guard)", {
   skip_if_no_gpu()
@@ -223,8 +207,7 @@ test_that("F83: a user function shadowing a new name is called, as in dplyr (gua
   withr::local_options(cuplyr.fallback = "silent")
   for (p in pipes) {
     want <- p(df)
-    want_calls <- calls
-    expect_equal(want_calls, 3L)
+    expect_equal(calls, 3L)
     for (lazy in c(FALSE, TRUE)) {
       calls <- 0L
       got <- dplyr::collect(p(tbl_gpu(df, lazy = lazy)))
@@ -239,26 +222,17 @@ test_that("F83: random draws stay on the CPU and match dplyr with a seed (guard)
   skip_if_no_gpu()
   df <- f83_df()
   pipes <- list(
-    function(d) {
-      set.seed(83)
-      dplyr::summarise(dplyr::group_by(d, g), v = sum(x * rnorm(1), na.rm = TRUE))
-    },
-    function(d) {
-      set.seed(83)
-      dplyr::summarise(dplyr::group_by(d, g), v = mean(x, na.rm = TRUE) + runif(1))
-    },
-    function(d) {
-      set.seed(83)
-      dplyr::summarise(dplyr::group_by(d, g), v = sample(1:100, 1))
-    },
-    function(d) {
-      set.seed(83)
-      dplyr::mutate(dplyr::group_by(d, g), v = x * runif(1))
-    }
+    function(d) dplyr::summarise(dplyr::group_by(d, g), v = sum(x * rnorm(1), na.rm = TRUE)),
+    function(d) dplyr::summarise(dplyr::group_by(d, g), v = mean(x, na.rm = TRUE) + runif(1)),
+    function(d) dplyr::summarise(dplyr::group_by(d, g), v = sample(1:100, 1)),
+    function(d) dplyr::mutate(dplyr::group_by(d, g), v = x * runif(1))
   )
-  for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+  for (draw in pipes) {
+    p <- function(d) {
+      set.seed(83)
+      draw(d)
+    }
+    expect_dplyr_both(df, p)
     expect_error(
       withr::with_options(list(cuplyr.fallback = "error"), p(tbl_gpu(df))),
       class = "cuplyr_error_fallback"
@@ -286,14 +260,11 @@ test_that("F83: a function that takes a function stays on the CPU (guard)", {
 test_that("F83: a call reading a column is not folded (guard)", {
   skip_if_no_gpu()
   df <- f83_df()
-  p <- function(d) dplyr::mutate(dplyr::group_by(d, g), v = qnorm(x / 10))
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
+  expect_dplyr_both(df, function(d) dplyr::mutate(dplyr::group_by(d, g), v = qnorm(x / 10)))
 })
 
 # A fold that warns must leave the warning to dplyr, which reports it per group
-# and names the argument. Passes on dev through the CPU route; the allowlist
-# must not turn it into one bare "NaNs produced".
+# and names the argument, not one bare "NaNs produced".
 test_that("F83: a pure call that warns keeps dplyr's warning", {
   skip_if_no_gpu()
   df <- f83_df()
@@ -406,10 +377,7 @@ test_that("F83: a vector-valued fold inside a reducer equals dplyr", {
     function(d) dplyr::summarise(d, v = sum(x * dnorm(c(0, 1)), na.rm = TRUE)),
     function(d) dplyr::summarise(dplyr::group_by(d, g), v = sum(x * rev(c(1, 2)), na.rm = TRUE))
   )
-  for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
-  }
+  for (p in pipes) expect_dplyr_both(df, p)
 })
 
 test_that("F83: a string-valued fold in arithmetic keeps dplyr's error", {
@@ -483,9 +451,7 @@ test_that("F83: strings already native stay native (guard)", {
     function(d) dplyr::mutate(dplyr::group_by(d, g), v = dplyr::if_else(g > 1L, .env$label, "b")),
     function(d) dplyr::mutate(d, v = dplyr::coalesce(s, .env$label))
   )
-  for (p in pipes) {
-    f48_native(df, p)
-  }
+  for (p in pipes) f48_native(df, p)
 })
 
 test_that("F83: an ungrouped top_n() with a pure wt that warns keeps dplyr's warning", {
@@ -571,9 +537,7 @@ test_that("F83: a string-valued call in an unscreened verb runs once (guard)", {
 test_that("F83: a string-returning call on the left of %in% equals dplyr (guard)", {
   skip_if_no_gpu()
   df <- tibble::tibble(g = c(1L, 1L, 2L), s = c("numeric", "b", "numeric"))
-  p <- function(d) dplyr::mutate(dplyr::group_by(d, g), v = class(1) %in% s)
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
+  expect_dplyr_both(df, function(d) dplyr::mutate(dplyr::group_by(d, g), v = class(1) %in% s))
 })
 
 test_that("F83: a pure call that fails keeps dplyr's error (guard)", {
@@ -590,7 +554,7 @@ test_that("F83: a pure call that fails keeps dplyr's error (guard)", {
   }
 })
 
-# --- the wt column name -------------------------------------------------------
+# --- the wt column name ---
 
 test_that("F83: a wt column named like a mask function stays native", {
   skip_if_no_gpu()
@@ -618,11 +582,175 @@ test_that("F83: a wt that calls a mask function still goes to dplyr (guard)", {
     function(d) dplyr::top_n(dplyr::group_by(d, g), 1, wt = dplyr::cur_group_rows())
   )
   for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
+    expect_dplyr_both(df, p)
     expect_error(
       withr::with_options(list(cuplyr.fallback = "error"), p(tbl_gpu(df))),
       class = "cuplyr_error_fallback"
     )
   }
+})
+
+# --- the screened mark and the decline reasons ---
+
+f83x_df <- function() {
+  tibble::tibble(g = c(1L, 1L, 2L, 2L), x = c(1, 2, 3, 4), s = c("a", "b", "c", "d"))
+}
+
+# The CPU-fallback reasons `expr` signals (warnings muffled)
+f83x_reasons <- function(expr) {
+  got <- list()
+  tryCatch(
+    withCallingHandlers(
+      expr,
+      cuplyr_cpu_fallback = function(c) got[[length(got) + 1L]] <<- c,
+      warning = function(w) invokeRestart("muffleWarning")
+    ),
+    error = function(e) NULL # (dplyr's own error: the reason was signalled before it)
+  )
+  vapply(got, function(c) c$reason, "")
+}
+
+test_that("F83: an ungrouped fold that warns keeps one bare warning, as on dev", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  for (lazy in c(FALSE, TRUE)) {
+    t <- tbl_gpu(f83x_df(), lazy = lazy)
+    expect_warning(
+      out <- dplyr::collect(dplyr::mutate(t, v = x * qnorm(2))),
+      "NaNs produced",
+      class = "simpleWarning"
+    )
+    expect_equal(out$v, rep(NA_real_, 4L))
+  }
+})
+
+test_that("F83: the screened mark ends with the call", {
+  skip_if_no_gpu()
+  expect_false(cuplyr:::fallback_is_screened())
+  t <- tbl_gpu(f83x_df())
+  invisible(suppressWarnings(dplyr::mutate(dplyr::group_by(t, g), v = x * qnorm(2))))
+  expect_false(cuplyr:::fallback_is_screened())
+  invisible(dplyr::summarise(t, v = sum(x)))
+  expect_false(cuplyr:::fallback_is_screened())
+})
+
+test_that("F83: a declined fold says why", {
+  skip_if_no_gpu()
+  t <- dplyr::group_by(tbl_gpu(f83x_df()), g)
+  declined <- "raised a warning"
+  expect_match(f83x_reasons(dplyr::collect(dplyr::mutate(t, v = x * qnorm(2)))), declined)
+  expect_match(f83x_reasons(dplyr::collect(dplyr::mutate(t, v = qnorm(2)))), declined)
+  expect_match(f83x_reasons(dplyr::collect(dplyr::filter(t, x > qnorm(2)))), declined)
+  expect_match(f83x_reasons(dplyr::collect(dplyr::filter(t, qnorm(2) > 0))), declined)
+  expect_match(
+    f83x_reasons(dplyr::collect(dplyr::summarise(t, v = sum(x * dnorm(c(0, 1)))))),
+    "vector constant"
+  )
+  expect_match(
+    f83x_reasons(dplyr::collect(dplyr::mutate(t, v = x + class(1)))),
+    "`class(1)` is not known to be pure",
+    fixed = TRUE
+  )
+})
+
+test_that("F83: class() is off the list: the parsers with their own dispatch give dplyr's error", {
+  skip_if_no_gpu()
+  df <- f83x_df()
+  withr::local_options(cuplyr.fallback = "silent")
+  g <- function(d) dplyr::group_by(d, g)
+  pipes <- list(
+    function(d) dplyr::mutate(g(d), v = dplyr::case_match(x, 1 ~ class(1), .default = x)),
+    function(d) dplyr::mutate(g(d), v = dplyr::case_match(x, class(1) ~ 1, .default = x)),
+    function(d) dplyr::mutate(g(d), v = dplyr::replace_when(x, x > 1 ~ class(1))),
+    function(d) dplyr::mutate(g(d), v = dplyr::replace_values(x, 1 ~ class(1))),
+    function(d) dplyr::mutate(g(d), v = dplyr::when_any(x > 0, class(1))),
+    function(d) dplyr::mutate(g(d), v = dplyr::lag(x, default = class(1)))
+  )
+  for (p in pipes) {
+    want <- tryCatch(p(df), error = function(e) e)
+    got <- tryCatch(dplyr::collect(p(tbl_gpu(df))), error = function(e) e)
+    expect_s3_class(want, "error")
+    expect_identical(class(got)[[1L]], class(want)[[1L]])
+  }
+})
+
+test_that("F83: a string through {{ }} or a variable stays native", {
+  skip_if_no_gpu()
+  df <- f83x_df()
+  wrap <- function(d, a) dplyr::mutate(d, v = dplyr::if_else(x > 0, {{ a }}, "b"))
+  lab <- "lit"
+  withr::local_options(cuplyr.fallback = "error")
+  expect_no_error(dplyr::collect(wrap(tbl_gpu(df), "lit")))
+  expect_no_error(dplyr::collect(dplyr::mutate(tbl_gpu(df), v = dplyr::if_else(x > 0, lab, "b"))))
+})
+
+test_that("F83: an ungrouped top_n() with a column-free wt that warns keeps dplyr's warning", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "silent")
+  expect_warning(
+    dplyr::collect(dplyr::top_n(tbl_gpu(f83x_df()), 2, wt = qnorm(2))),
+    "There was 1 warning",
+    class = "rlang_warning"
+  )
+})
+
+test_that("F83: only a top_n_rank() call marks an ungrouped filter()", {
+  skip_if_no_gpu()
+  t <- tbl_gpu(f83x_df())
+  prev <- cuplyr:::fallback_reasons_open()
+  on.exit(cuplyr:::fallback_reasons_close(prev), add = TRUE)
+  cuplyr:::top_n_rank_mark_screened(rlang::quos(base::is.na(x * qnorm(0.5))), t)
+  expect_false(cuplyr:::fallback_is_screened())
+})
+
+test_that("F83: an impure n leaves an ungrouped top_n() evaluated once", {
+  skip_if_no_gpu()
+  count <- 0L
+  n_fn <- function() {
+    count <<- count + 1L
+    2
+  }
+  withr::local_options(cuplyr.fallback = "silent")
+  res <- dplyr::collect(dplyr::top_n(tbl_gpu(f83x_df()), n_fn(), x))
+  expect_identical(count, 1L)
+  expect_equal(nrow(res), 2L)
+})
+
+test_that("F83: string arithmetic: a column or a written string raises dplyr's own error", {
+  skip_if_no_gpu()
+  t <- tbl_gpu(f83x_df())
+  expect_error(
+    dplyr::mutate(t, v = s + 1),
+    "non-numeric argument to binary operator",
+    class = "dplyr:::mutate_error"
+  )
+  expect_error(
+    dplyr::mutate(t, v = x + "ten"),
+    "non-numeric argument to binary operator",
+    class = "dplyr:::mutate_error"
+  )
+})
+
+test_that("F83: ir_fold_eval() declines a plain warning only under the mark", {
+  prev <- cuplyr:::fallback_reasons_open()
+  on.exit(cuplyr:::fallback_reasons_close(prev), add = TRUE)
+  plain <- function() {
+    warning("plain")
+    1
+  }
+  classed <- function() {
+    rlang::warn("classed", class = "f83x_warning")
+    1
+  }
+  # not marked: the fold keeps its value, the warning goes on
+  expect_warning(got <- cuplyr:::ir_fold_eval(plain()), "plain")
+  expect_identical(got$value, 1)
+  cuplyr:::fallback_mark_screened()
+  expect_true(cuplyr:::fallback_is_screened())
+  expect_identical(cuplyr:::ir_fold_eval(plain()), list(declined = TRUE))
+  # a classed warning passes through, an error is no value
+  expect_warning(got <- cuplyr:::ir_fold_eval(classed()), class = "f83x_warning")
+  expect_identical(got$value, 1)
+  expect_null(cuplyr:::ir_fold_eval(stop("boom")))
+  expect_identical(names(cuplyr:::ir_fold_eval(stop("boom"), keep_error = TRUE)), "error")
 })

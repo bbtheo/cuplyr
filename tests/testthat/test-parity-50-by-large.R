@@ -1,6 +1,6 @@
 # #50: summarise(.by =) puts each group's first row in the one groupby as a MIN
 # over the row position and sorts the k-row result by it
-# (src/ops_groupby.cpp, group_order = "first"), at every size. These inputs of
+# (inst/binding/src/ops_groupby.cpp, group_order = "first"), at every size. These inputs of
 # 2^17 rows and more must give dplyr's first-appearance order:
 #  - shuffled keys of every type;
 #  - a group that first appears late (in a later part of the table);
@@ -9,11 +9,6 @@
 # test-parity-50-by-order.R covers the small cases.
 
 by50l_n <- 131072L + 4001L
-
-by50l_expect <- function(df, pipeline) {
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
-}
 
 # a large test leaves R's heap and string cache bigger than it found them, which
 # the timing tests that run after it (test-parity-F110-verb-cost.R) notice
@@ -41,13 +36,13 @@ test_that("a large shuffled summarise(.by) keeps first-appearance order for ever
     stringsAsFactors = FALSE
   )
   for (key in c("g", "k", "d", "f", "dt", "ts", "b")) {
-    by50l_expect(df, function(d) {
+    expect_dplyr_both(df, function(d) {
       dplyr::summarise(d, n = dplyr::n(), s = sum(y), m = mean(x, na.rm = TRUE),
                        .by = dplyr::all_of(key))
     })
   }
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(y), .by = c(g, d)))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(f, k, b)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(y), .by = c(g, d)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(f, k, b)))
   by50l_release()
 })
 
@@ -63,7 +58,7 @@ test_that("a large summarise(.by) still reads min/max/mean of every column type"
     i = by50l_pick(c(4L, NA, -9L, 12L)),
     stringsAsFactors = FALSE
   )
-  by50l_expect(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(d, lo = min(flag, na.rm = TRUE), hi = max(z, na.rm = TRUE),
                      md = max(dt, na.rm = TRUE), mz = mean(z, na.rm = TRUE),
                      mi = median(i, na.rm = TRUE), n = dplyr::n(), .by = g)
@@ -85,9 +80,9 @@ test_that("a large summarise(.by) finds groups that first appear late", {
   k <- by50l_pick(c(1L, 2L))
   k[(n - 3L):n] <- c(30L, NA, 20L, 10L)
   df <- data.frame(s = s, k = k, x = runif(n), stringsAsFactors = FALSE)
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = s))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = k))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(s, k)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = s))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = k))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(s, k)))
   by50l_release()
 })
 
@@ -105,20 +100,20 @@ test_that("a large summarise(.by) on sorted or clustered keys keeps first-appear
     stringsAsFactors = FALSE
   )
   for (key in c("s", "k", "d")) {
-    by50l_expect(sorted, function(d) {
+    expect_dplyr_both(sorted, function(d) {
       dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = dplyr::all_of(key))
     })
   }
-  by50l_expect(sorted, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(s, k)))
+  expect_dplyr_both(sorted, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(s, k)))
 
   # runs of a few thousand rows that revisit earlier groups, so a group's first
   # row is not the start of its latest run
   runs <- rep(rep(c("r3", "r1", "r3", "r2", NA, "r1", "r4", "r2"), each = 2000L), length.out = n)
   df <- data.frame(s = runs, k = rep(c(2L, 2L, 1L, NA, 1L, 3L, 3L, 2L), each = 1999L, length.out = n),
                    x = runif(n), stringsAsFactors = FALSE)
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), s2 = sum(x), .by = s))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = k))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(s, k)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s2 = sum(x), .by = s))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = k))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(s, k)))
   by50l_release()
 })
 
@@ -137,12 +132,12 @@ test_that("a large summarise(.by) with many groups keeps first-appearance order"
     stringsAsFactors = FALSE
   )
   for (key in c("u", "su", "q", "sq")) {
-    by50l_expect(df, function(d) {
+    expect_dplyr_both(df, function(d) {
       dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = dplyr::all_of(key))
     })
   }
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(sq, h)))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(h, q)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(sq, h)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(h, q)))
   by50l_release()
 })
 
@@ -156,8 +151,8 @@ test_that("summarise(.by) around 2^17 rows keeps first-appearance order", {
       x = runif(n),
       stringsAsFactors = FALSE
     )
-    by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = g))
-    by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(g, k)))
+    expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = g))
+    expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(g, k)))
   }
   by50l_release()
 })
@@ -167,8 +162,8 @@ test_that("a large summarise(.by) with a single group, or only NA keys, is one r
   n <- by50l_n
   df <- data.frame(g = rep("only", n), na = rep(NA_character_, n), x = seq_len(n) * 1.5,
                    stringsAsFactors = FALSE)
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = g))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = na))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = g))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = na))
   by50l_release()
 })
 
@@ -193,11 +188,11 @@ test_that("a large summarise(.by) on clustered keys that revisit groups keeps fi
     x = runif(n),
     stringsAsFactors = FALSE
   )
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = cs))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = cd))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = ci))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = c(cs, cj)))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(cd, ci, cs)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = cs))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = cd))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = ci))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = c(cs, cj)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(cd, ci, cs)))
   by50l_release()
 })
 
@@ -213,8 +208,8 @@ test_that("a large summarise(.by) finds a one-row group in the middle and one in
   both <- mid
   both[n] <- "end"
   df <- data.frame(mid = mid, both = both, x = runif(n), stringsAsFactors = FALSE)
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = mid))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = both))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = mid))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), m = mean(x), .by = both))
   by50l_release()
 })
 
@@ -232,8 +227,8 @@ test_that("a large summarise(.by) with n/2 groups keeps first-appearance order",
     x = runif(n),
     stringsAsFactors = FALSE
   )
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = s2))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = d))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = s2))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = d))
   by50l_release()
 })
 
@@ -252,8 +247,8 @@ test_that("a large summarise(.by) on short runs finds groups that first appear l
   ip <- sample.int(2L, n, replace = TRUE)
   ip[sample.int(n, n / 100)] <- NA
   df <- data.frame(rs = rep(rl, each = 10L), ip = ip, x = runif(n), stringsAsFactors = FALSE)
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = rs))
-  by50l_expect(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(rs, ip)))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), s = sum(x), .by = rs))
+  expect_dplyr_both(df, function(d) dplyr::summarise(d, n = dplyr::n(), .by = c(rs, ip)))
   by50l_release()
 })
 
@@ -277,11 +272,11 @@ test_that("summarise(.by) after arrange, join and filter keeps first-appearance 
     d |> dplyr::arrange(dplyr::desc(x)) |> dplyr::left_join(lookup, by = "k") |>
       dplyr::filter(w != 2L)
   }
-  by50l_expect(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(prep(d), n = dplyr::n(), lo = min(y), nd = dplyr::n_distinct(k),
                      md = median(x), nt = dplyr::nth(x, 2), .by = c(g, w))
   })
-  by50l_expect(df, function(d) {
+  expect_dplyr_both(df, function(d) {
     dplyr::summarise(prep(d), n = dplyr::n(), hi = max(x), nd = dplyr::n_distinct(k),
                      md = median(x), nt = dplyr::nth(x, 2), .by = c(g, w))
   })

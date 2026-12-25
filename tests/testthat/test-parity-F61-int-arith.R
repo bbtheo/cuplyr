@@ -10,26 +10,19 @@
 
 M <- .Machine$integer.max
 
+# dplyr's result without a CPU fallback, and the overflow warning (`warn`:
+# whether it is raised, NA not checked), eager and lazy.
 f61i_parity <- function(df, pipeline, warn = NA) {
-  for (fun in list(expect_same_as_dplyr, expect_same_as_dplyr_lazy)) {
-    r <- suppressWarnings(fun(df, pipeline))
-    expect_identical(lapply(r$gpu, class), lapply(r$oracle, class))
-  }
-  gt <- tbl_gpu(df)
-  if (isTRUE(warn)) {
-    expect_warning(dplyr::collect(pipeline(gt)), "NAs produced by integer overflow")
-    expect_warning(dplyr::collect(pipeline(as_lazy(gt))), "NAs produced by integer overflow")
-  } else if (identical(warn, FALSE)) {
-    expect_no_warning(dplyr::collect(pipeline(gt)))
-    expect_no_warning(dplyr::collect(pipeline(as_lazy(gt))))
+  suppressWarnings(expect_dplyr_native(df, pipeline))
+  if (is.na(warn)) return(invisible())
+  for (lazy in c(FALSE, TRUE)) {
+    run <- function() dplyr::collect(pipeline(tbl_gpu(df, lazy = lazy)))
+    if (warn) expect_warning(run(), "NAs produced by integer overflow") else expect_no_warning(run())
   }
 }
 
-gpu_only <- function() withr::local_options(cuplyr.fallback = "error", .local_envir = parent.frame())
-
 test_that("column ranges that could overflow, rows that don't: no NA, no warning", {
   skip_if_no_gpu()
-  gpu_only()
   # max(x) + max(y) and min(x) * max(y) leave the range, but no single row does.
   df <- data.frame(x = c(M, -M, 5L, 0L), y = c(-M, M, -5L, 0L))
   f61i_parity(df, function(d) dplyr::mutate(d, a = x + y, s = x - x, m = (x + y) * 1000L),
@@ -40,7 +33,6 @@ test_that("column ranges that could overflow, rows that don't: no NA, no warning
 
 test_that("an inner node overflows while the final result is back in range", {
   skip_if_no_gpu()
-  gpu_only()
   df <- data.frame(x = c(M, 3L, -M, NA), y = c(2L, 4L, 2L, 1L))
   # (x * y) %/% y and x + x - x are in range only if the inner node wraps.
   f61i_parity(df, function(d) dplyr::mutate(d, a = x * y - x * y, b = x + x - x,
@@ -49,7 +41,6 @@ test_that("an inner node overflows while the final result is back in range", {
 
 test_that("only one row of many overflows, at either end of the table", {
   skip_if_no_gpu()
-  gpu_only()
   n <- 200000L
   x <- rep(7L, n)
   x[1L] <- M
@@ -61,7 +52,6 @@ test_that("only one row of many overflows, at either end of the table", {
 
 test_that("rows nulled by an earlier overflow don't leak wrapped values", {
   skip_if_no_gpu()
-  gpu_only()
   df <- data.frame(x = c(M, 2L, -M, 4L), y = c(M, 3L, M, NA))
   f61i_parity(df, function(d) {
     d |>
@@ -72,7 +62,6 @@ test_that("rows nulled by an earlier overflow don't leak wrapped values", {
 
 test_that("all-NA and zero-row integer columns: no warning, integer type", {
   skip_if_no_gpu()
-  gpu_only()
   na <- data.frame(x = rep(NA_integer_, 5), y = c(1L, M, -M, 0L, 2L))
   f61i_parity(na, function(d) dplyr::mutate(d, a = x + y, b = x * y, c = y - x), warn = FALSE)
   f61i_parity(na[0, ], function(d) dplyr::mutate(d, a = x + y, b = x * 2L), warn = FALSE)
@@ -80,7 +69,6 @@ test_that("all-NA and zero-row integer columns: no warning, integer type", {
 
 test_that("literal-only bounds: boundary literals in range and just out of range", {
   skip_if_no_gpu()
-  gpu_only()
   df <- data.frame(x = c(0L, 1L, -1L, NA))
   f61i_parity(df, function(d) dplyr::mutate(d, a = x + (M - 1L), b = x - (M - 1L)),
               warn = FALSE)
@@ -90,7 +78,6 @@ test_that("literal-only bounds: boundary literals in range and just out of range
 
 test_that("grouped mutate, filter and logical operands keep the checked semantics", {
   skip_if_no_gpu()
-  gpu_only()
   df <- data.frame(g = c(1L, 1L, 2L, 2L, 3L), x = c(M, 1L, -M, 5L, NA),
                    l = c(TRUE, FALSE, TRUE, NA, TRUE))
   f61i_parity(df, function(d) dplyr::mutate(dplyr::group_by(d, g), a = x + l, b = x * 2L),

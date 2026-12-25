@@ -1,17 +1,13 @@
-# #197: lubridate::second() on the GPU gives lubridate's value and type: a
-# double that keeps the fractional seconds (`as.POSIXlt(x)$sec`), not the
-# whole second as an integer.
+# lubridate::second() on the GPU gives lubridate's value and type (#197): a double that
+# keeps the fractional seconds (`as.POSIXlt(x)$sec`), not the whole second as an integer.
 #
-# p74_native() (helper-parity-74.R -> f124_check()) runs each pipeline on a
-# tibble (the oracle) and on a tbl_gpu, eager and lazy, and checks the
-# collected column types exactly, the values, the group vars, the lazy schema
-# before collect() and that nothing fell back to the CPU.
-# p197_exact() adds a bit-for-bit comparison of the values (expect_identical,
-# no tolerance), eager and lazy.
+# p74_native() (helper-parity-74.R) also checks the types, the group vars, the lazy schema
+# before collect() and that nothing fell back to the CPU; p197_exact() compares the values
+# bit for bit.
 #
-# The inputs are built from whole microsecond counts (`.POSIXct(us / 1e6)`):
-# that double is exactly what collect() gives back for the column the GPU
-# holds, so lubridate's value on the input is the value to reproduce exactly.
+# The inputs are built from whole microsecond counts (`.POSIXct(us / 1e6)`): that double is
+# exactly what collect() gives back for the column the GPU holds, so lubridate's value on
+# the input is the value to reproduce exactly.
 
 p197_t <- function(us, tz = "UTC") .POSIXct(us / 1e6, tz)
 
@@ -55,9 +51,13 @@ p197_exact <- function(df, pipeline) {
   }
 }
 
-# -----------------------------------------------------------------------------
-# The issue's example
-# -----------------------------------------------------------------------------
+p197_check <- function(df, pipeline) {
+  expect_dplyr_both(df, pipeline)
+  p74_native(df, pipeline)
+  p197_exact(df, pipeline)
+}
+
+# --- The issue's example ---
 
 test_that("#197: second() keeps the fraction of the issue's example", {
   skip_if_no_gpu()
@@ -70,13 +70,10 @@ test_that("#197: second() keeps the fraction of the issue's example", {
     expect_type(out$s, "double")
     expect_identical(out$s, 59.25)
   }
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
+  expect_dplyr_both(df, pipeline)
 })
 
-# -----------------------------------------------------------------------------
-# Values: fractions, NA, before 1970, far dates
-# -----------------------------------------------------------------------------
+# --- Values: fractions, NA, before 1970, far dates ---
 
 test_that("#197: second() matches lubridate on sub-second POSIXct values and NA", {
   skip_if_no_gpu()
@@ -84,10 +81,7 @@ test_that("#197: second() matches lubridate on sub-second POSIXct values and NA"
   df <- p197_df()
   pipeline <- function(d) mutate(d, s = lubridate::second(t))
 
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
-  p74_native(df, pipeline)
-  p197_exact(df, pipeline)
+  p197_check(df, pipeline)
 
   for (lazy in c(FALSE, TRUE)) {
     out <- collect(pipeline(tbl_gpu(df, lazy = lazy)))
@@ -116,10 +110,7 @@ test_that("#197: second() of an all-NA and of an empty POSIXct column", {
   empty <- tibble::tibble(t = p197_t(numeric(0)))
   pipeline <- function(d) mutate(d, s = lubridate::second(t))
   for (df in list(all_na, empty)) {
-    expect_same_as_dplyr(df, pipeline)
-    expect_same_as_dplyr_lazy(df, pipeline)
-    p74_native(df, pipeline)
-    p197_exact(df, pipeline)
+    p197_check(df, pipeline)
   }
 })
 
@@ -128,15 +119,12 @@ test_that("#197: second() of a Date is a double 0", {
   skip_if_not_installed("lubridate")
   df <- tibble::tibble(d = as.Date(c("2024-03-01", NA, "1965-07-04", "2100-01-01")))
   pipeline <- function(x) mutate(x, s = lubridate::second(d))
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
+  expect_dplyr_both(df, pipeline)
   p74_native(df, pipeline)
   p197_exact(df, pipeline)
 })
 
-# -----------------------------------------------------------------------------
-# second() inside expressions and other verbs
-# -----------------------------------------------------------------------------
+# --- second() inside expressions and other verbs ---
 
 test_that("#197: second() in arithmetic and with the other accessors", {
   skip_if_no_gpu()
@@ -219,10 +207,7 @@ test_that("#197: second() in a lazy plan with other steps", {
   p197_exact(df, pipeline)
 })
 
-# -----------------------------------------------------------------------------
-# Time zones: a POSIXct in another zone has the same second as in UTC for
-# whole-minute offsets; whatever path it takes, the value is lubridate's.
-# -----------------------------------------------------------------------------
+# --- Time zones: whole-minute offsets keep the second of UTC ---
 
 test_that("#197: second() of a sub-second POSIXct in other time zones", {
   skip_if_no_gpu()
@@ -231,16 +216,12 @@ test_that("#197: second() of a sub-second POSIXct in other time zones", {
   for (tz in c("America/New_York", "Asia/Kolkata", "Etc/GMT+5")) {
     df <- p197_df()
     attr(df$t, "tzone") <- tz
-    expect_same_as_dplyr(df, pipeline)
-    expect_same_as_dplyr_lazy(df, pipeline)
+    expect_dplyr_both(df, pipeline)
     p197_exact(df, pipeline)
   }
 })
 
-# -----------------------------------------------------------------------------
-# Other parse sites: around a reducer in summarise(), on a summarise() output,
-# on a rowwise table
-# -----------------------------------------------------------------------------
+# --- Other parse sites: around a reducer, on a summarise() output, on a rowwise table ---
 
 test_that("#197: second() around a reducer and on a summarise() output", {
   skip_if_no_gpu()

@@ -1,18 +1,9 @@
-# Issue #133 acceptance tests: a Date cast to a date-time by vctrs' common-type
-# rules (bind_rows(), the set operations, join keys, rows_*()) never wraps.
-#
-# Contract (dplyr 1.2.1, vctrs 0.7.3, checked with tools/r):
-# - `vctrs::vec_cast(<Date>, <POSIXct>)` is `days * 86400` for a Date from
-#   0000-01-01 (day -719528) to 9999-12-31 (day 2932896), and NA outside that
-#   range, silently, whatever the zone. So dplyr's bind_rows(), set operations
-#   and join key casts give NA there, and a join matches that NA like any other
-#   NA key (`na_matches = "na"` pairs it with y's NA keys; "never" does not).
-# - The GPU cast gives the same: NA outside the range, never a wrapped value,
-#   and no warning (dplyr gives none). A Date beyond the int64-microsecond range
-#   (+-106751991 days) is just one more Date outside vctrs' range.
-# - base `as.POSIXct()` is a different cast: it keeps the value, so its own
-#   range check (#122: NA with `cuplyr_warning_timestamp_out_of_range` only
-#   beyond +-106751991 days) is unchanged.
+# A Date cast to a date-time by vctrs' common-type rules (bind_rows(), the set
+# operations, join keys, rows_*()) never wraps. As in dplyr, a Date outside years
+# 0000 to 9999 (days -719528 to 2932896) becomes NA with no warning, in every zone,
+# and a join matches that NA like any other. Base R's as.POSIXct() is a different
+# cast: it keeps the value and warns only beyond the int64-microsecond range
+# (+-106751991 days).
 
 # The dplyr side evaluates these by name, as in a session with dplyr attached.
 coalesce <- dplyr::coalesce
@@ -39,28 +30,15 @@ p133_y <- function(tz = "UTC") {
 }
 
 # f(x, y) on tibbles (dplyr) and on GPU tables (both eager, then both lazy).
-# `native = TRUE` runs the GPU side with cuplyr.fallback = "error", so a CPU
-# route fails the test. No warning is allowed: dplyr gives none.
+# `native`: a CPU fallback is an error.
 p133_check <- function(x, y, f, arrange_by = NULL, native = TRUE) {
   want <- oracle_normalize(f(x, y), arrange_by)
+  if (native) withr::local_options(cuplyr.fallback = "error")
   for (lz in p133_modes) {
-    run <- function() collect(f(tbl_gpu(x, lazy = lz), tbl_gpu(y, lazy = lz)))
-    opts <- if (native) list(cuplyr.fallback = "error") else list()
-    expect_no_warning(got <- withr::with_options(opts, run()))
-    got <- oracle_normalize(got, arrange_by)
-    expect_equal(got, want, info = paste("lazy =", lz))
-    # never a wrapped value: every non-NA POSIXct is a real instant within years 0-9999
-    for (nm in names(got)) {
-      if (inherits(got[[nm]], "POSIXct")) {
-        v <- unclass(got[[nm]])
-        expect_true(all(is.na(v) | (v >= -719528 * 86400 & v <= 2932897 * 86400)),
-                    info = paste(nm, "lazy =", lz))
-      }
-    }
+    expect_no_warning(got <- collect(f(tbl_gpu(x, lazy = lz), tbl_gpu(y, lazy = lz))))
+    expect_equal(oracle_normalize(got, arrange_by), want, info = paste("lazy =", lz))
   }
 }
-
-# --- the reprex ---------------------------------------------------------------
 
 test_that("the issue's reprex: bind_rows() gives NA, not a wrapped date", {
   skip_if_no_gpu()
@@ -173,7 +151,104 @@ test_that("joins with zero rows and an all-NA Date key", {
   p133_check(tibble::tibble(k = as.Date(c(NA, NA)), a = 1:2), y, function(x, y) left_join(x, y, by = "k"))
 })
 
-# --- routes that already run vctrs' cast in dplyr -------------------------------
+# --- mixed, rolling and non-equi joins, setequal() and filters on the cast key ----
+
+x133_x <- function() {
+  tibble::tibble(
+    k = as.Date(c(3e6, 1.1e8, -1e6, 0, 19000, 2932896, 2932897, -719528, -719529, NA)),
+    a = 1:10
+  )
+}
+
+# keys: day 0, day 19000, a non-midnight instant, years 9999 and 0, NA twice
+x133_y <- function() {
+  tibble::tibble(
+    k = p133_utc(c("1970-01-01 00:00:00", "2022-01-08 00:00:00", "2022-01-08 12:00:00",
+                   "9999-12-31 00:00:00", "0000-01-01 00:00:00", NA, NA)),
+    b = c(0L, 1L, 3L, 5L, 6L, 2L, 7L)
+  )
+}
+
+test_that("mixed equi + range joins on a Date and a POSIXct key match dplyr", {
+  skip_if_no_gpu()
+  x <- x133_x()
+  y <- x133_y()
+  ab <- c("a", "b")
+  by <- dplyr::join_by(k == k, a >= b)
+  for (j in list(inner_join, left_join, right_join, full_join)) {
+    p133_check(x, y, function(x, y) j(x, y, by = by), ab)
+    p133_check(x, y, function(x, y) j(x, y, by = by, na_matches = "never"), ab)
+  }
+  p133_check(x, y, function(x, y) full_join(y, x, by = dplyr::join_by(k == k, b <= a)), ab)
+  p133_check(x, y, function(x, y) left_join(x, y, by = by, keep = TRUE), ab)
+  p133_check(x, y, function(x, y) semi_join(x, y, by = by), "a")
+  p133_check(x, y, function(x, y) anti_join(x, y, by = by), "a")
+})
+
+test_that("rolling joins on a Date and a POSIXct equi key match dplyr", {
+  skip_if_no_gpu()
+  x <- x133_x()
+  y <- x133_y()
+  ab <- c("a", "b")
+  by <- dplyr::join_by(k == k, closest(a >= b))
+  for (j in list(inner_join, left_join, right_join, full_join)) {
+    p133_check(x, y, function(x, y) j(x, y, by = by), ab)
+  }
+  p133_check(x, y, function(x, y) left_join(x, y, by = by, na_matches = "never"), ab)
+  p133_check(x, y, function(x, y) left_join(y, x, by = dplyr::join_by(k == k, closest(b <= a))), ab)
+  p133_check(x, y, function(x, y) semi_join(x, y, by = by), "a")
+  p133_check(x, y, function(x, y) anti_join(x, y, by = by), "a")
+})
+
+test_that("right, full and anti non-equi joins and between() on a Date/POSIXct pair match dplyr", {
+  skip_if_no_gpu()
+  x <- x133_x()
+  y <- x133_y()
+  ab <- c("a", "b")
+  p133_check(x, y, function(x, y) right_join(x, y, by = dplyr::join_by(k >= k)), ab)
+  p133_check(x, y, function(x, y) full_join(x, y, by = dplyr::join_by(k <= k)), ab)
+  p133_check(x, y, function(x, y) anti_join(x, y, by = dplyr::join_by(k > k)), "a")
+  p133_check(x, y, function(x, y) anti_join(x, y, by = dplyr::join_by(k >= k), na_matches = "never"), "a")
+  y2 <- dplyr::mutate(y, lo = k - 86400 * 400, hi = k + 86400)
+  p133_check(x, y2, function(x, y) inner_join(x, y, by = dplyr::join_by(between(k, lo, hi))), ab)
+  p133_check(x, y2, function(x, y) left_join(x, y, by = dplyr::join_by(between(k, lo, hi))), ab)
+  p133_check(x, y2, function(x, y) full_join(x, y, by = dplyr::join_by(between(k, lo, hi))), ab)
+})
+
+test_that("setequal() of a Date and a POSIXct column matches dplyr, both orders", {
+  skip_if_no_gpu()
+  xs <- tibble::tibble(t = as.Date(c(3e6, 0, 19000)))
+  yt <- tibble::tibble(t = p133_utc(c(NA, "1970-01-01 00:00:00", "2022-01-08 00:00:00")))
+  yf <- tibble::tibble(t = p133_utc(c("1970-01-01 00:00:00", "2022-01-08 00:00:00")))
+  withr::local_options(cuplyr.fallback = "error")
+  # day 3e6 is past 9999-12-31, so it is NA once cast: equal to yt (which has an NA) but not yf
+  for (yy in list(yt, yf)) {
+    for (lz in p133_modes) {
+      gx <- tbl_gpu(xs, lazy = lz)
+      gy <- tbl_gpu(yy, lazy = lz)
+      expect_identical(setequal(gx, gy), dplyr::setequal(xs, yy), info = paste("lazy =", lz))
+      expect_identical(setequal(gy, gx), dplyr::setequal(yy, xs), info = paste("lazy =", lz))
+    }
+  }
+})
+
+test_that("a filter on the cast merged join key, lazy and eager, matches dplyr", {
+  skip_if_no_gpu()
+  x <- x133_x()
+  y <- x133_y()
+  mm <- "many-to-many"
+  p133_check(x, y, function(x, y) filter(left_join(x, y, by = "k", relationship = mm), is.na(k)))
+  p133_check(x, y, function(x, y) filter(inner_join(x, y, by = "k", relationship = mm), is.na(k)))
+  p133_check(x, y, function(x, y) filter(right_join(y, x, by = "k", relationship = mm), is.na(k)))
+  p133_check(x, y, function(x, y) filter(left_join(x, y, by = "k", relationship = mm), is.na(k) | a == 4L))
+  p133_check(x, y, function(x, y) filter(inner_join(x, y, by = "k", relationship = mm), is.na(k), a > 1L))
+  p133_check(x, y, function(x, y) filter(bind_rows(rename(x, t = k), rename(y, t = k)), is.na(t)))
+  p133_check(x, y, function(x, y) {
+    filter(union_all(select(rename(x, t = k), t), select(rename(y, t = k), t)), is.na(t))
+  })
+})
+
+# --- routes that run vctrs' cast in dplyr ---------------------------------------
 
 test_that("a Date next to a non-UTC POSIXct: bind_rows() and joins give dplyr's NA", {
   skip_if_no_gpu()
@@ -205,8 +280,7 @@ test_that("coalesce(), if_else() and case_when() mixing a Date and a POSIXct giv
     function(t) mutate(t, q = case_when(is.na(p) ~ d, .default = p))
   )
   for (f in pipes) {
-    expect_same_as_dplyr(z, f)
-    expect_same_as_dplyr_lazy(z, f)
+    expect_dplyr_both(z, f)
   }
 })
 

@@ -1030,9 +1030,6 @@ range_ms <- function(v) {
   paste(if (a == b) a else paste0(a, "-", b), unit)
 }
 slash <- function(v) paste(fmt_ms(v), collapse = " / ")
-cmp_than <- function(r, hi = 1 + th_level) {      # r = a / b, a and b both times
-  if (r >= hi) "slower than" else if (r <= 1 / hi) "faster than" else "level with"
-}
 
 # Lookups into the main results
 cell_i <- function(stat, fn, width) match(paste(stat, fn, width, sep = "\r"), cells_key)
@@ -1042,7 +1039,6 @@ trip <- function(stat, fn, width) {
   i <- cell_i(stat, fn, width)
   c(med = cells$med[i], q25 = cells$q25[i], q75 = cells$q75[i])
 }
-nsamp <- function(stat, fn, width) cells$n[cell_i(stat, fn, width)]
 has_cell <- function(stat, fn, width) !is.na(cell_i(stat, fn, width))
 ext_i <- function(experiment, fn, width) which(ext$experiment == experiment & ext$fn == fn & ext$width == width)[1]
 ext_med <- function(experiment, fn, width) ext$median_ms[ext_i(experiment, fn, width)]
@@ -1120,12 +1116,8 @@ ln_window <- grep_lines("R/mutate.R", "push_op(result, ast_window(")[1]
 ln_mutate <- grep_lines("R/mutate.R", "push_op(result, ast_mutate(input_node(result), batch_plan$expressions)")[1]
 ln_select <- { l <- grep_lines("R/mutate.R", "push_op(result, select_node"); l[l > ln_mutate][1] }
 ln_copy <- grep_lines("inst/binding/src/ops_window.cpp", "get_shared_column(ptr, i)")[1]
-src_files <- list.files(file.path(root, "inst", "binding", "src"), pattern = "\\.(cpp|cu|cuh|h|hpp)$", full.names = TRUE)
-# F57: cuplyr exports gpu_sync() (cudaDeviceSynchronize in src/memory_resource.cpp)
-has_sync <- "gpu_sync" %in% getNamespaceExports("cuplyr")
-n_sync <- sum(vapply(src_files, function(f) sum(grepl("cudaDeviceSynchronize|cudaStreamSynchronize|synchronize\\(", readLines(f, warn = FALSE))), 0))
-sync_txt <- if (has_sync) paste("cuplyr exports", code("gpu_sync()"), "(a device-wide wait), but the verbs return once their work is queued") else if (n_sync == 0) paste("no synchronization call in", code("src/")) else paste("synchronization calls were found in", code("src/"))
-f5_sync <- if (has_sync) paste("Since F57 there is a documented", code("gpu_sync()"), "that waits for the device; the verbs themselves still return once their work is queued") else if (n_sync == 0) paste("Nothing in", code("src/"), "synchronizes") else paste("Some code in", code("src/"), "synchronizes (not audited here)")
+sync_txt <- paste("cuplyr exports", code("gpu_sync()"), "(a device-wide wait), but the verbs return once their work is queued")
+f5_sync <- paste("Since F57 there is a documented", code("gpu_sync()"), "that waits for the device; the verbs themselves still return once their work is queued")
 # does `$ptr` on a tbl_gpu from outside the namespace return NULL?
 ptr_probe <- local({
   g <- cuplyr::tbl_gpu(data.frame(x = 1))
@@ -1172,7 +1164,7 @@ wall_origin_txt <- if (all(chunk_ran)) {
 cold_work_txt <- if (all(chunk_ran) || rt_ok) sprintf("A cold run (empty cache) took %s of timed work on this machine", fmt_dur(wall_secs)) else
   "How much timed work a cold run (empty cache) of this code takes is not known from this render (see the render time above)"
 
-# ---- which entries a statement counts (F73) --------------------------------------------
+# ---- which entries a statement counts --------------------------------------------
 # polars and DuckDB are added entries; the post compared its own packages. Every
 # statement about who is fastest in the post (cpu_bases and what is built on it:
 # the headline verdict, RcppRoll's lead, the one-thread exceptions), about roll,
@@ -1330,7 +1322,6 @@ dt_flat <- dt_rows[dt_rows$class == "flat", ]
 dt_scale <- dt_rows[dt_rows$class == "scales", ]
 dt_weak <- dt_rows[dt_rows$class == "weak", ]
 dt_by <- thr[thr$kind == "grouped" & grepl("^data\\.table", thr$entry), ]
-dt_ung <- thr[thr$kind == "ungrouped" & thr$entry == "data.table", ]
 by_flat <- nrow(dt_by) > 0 && all(dt_by$class == "flat")
 dt_within <- within_pct(c(dt_flat$ratio, if (by_flat) dt_by$ratio))
 dt_lead <- if (nrow(dt_flat)) sprintf("data.table's %s%s ran effectively on one thread", froll_group(dt_flat),
@@ -1580,7 +1571,6 @@ g_cup <- ext_med(grp_lab, "cuplyr", group_width); g_dt <- ext_med(grp_lab, "data
 g_sl <- ext_med(grp_lab, "slider (grouped_df)", group_width); g_dt1 <- ext_med(grp_lab, "data.table (by = g, 1 thread)", group_width)
 g_dir <- function(r) if (is.na(r)) "not comparable with" else if (r >= 1 + th_level) sprintf("about %s faster than", fmt_xr(r)) else if (r <= 1 / (1 + th_level)) sprintf("about %s slower than", fmt_xr(1 / r)) else "level with"
 g_pl <- ext_med(grp_lab, "polars", group_width); g_dd <- ext_med(grp_lab, "DuckDB", group_width)
-g_pl1 <- ext_med(grp_lab, "polars (1 thread)", group_width); g_dd1 <- ext_med(grp_lab, "DuckDB (1 thread)", group_width)
 g_txt <- if (is.na(g_cup)) sprintf("cuplyr was not timed (%s), so there is no grouped comparison; data.table by group took %s ms, slider %s ms, polars %s ms and DuckDB %s ms",
                                    if (any(sk$chunk == "bench-ext" & sk$stat == "grouped mean")) "its probe call fell back to the CPU" else "its cell failed",
                                    fmt_ms(g_dt), fmt_ms(g_sl), fmt_ms(g_pl), fmt_ms(g_dd)) else
@@ -1686,7 +1676,7 @@ mem_na <- function(lab) data.frame(call = lab, n_rows = ext_rows, x_column_bytes
                                    held_after_call_bytes = NA_real_, peak_bytes = NA_real_, held_after_gc_bytes = NA_real_)
 mb <- mem_breakdown
 mem_get <- function(lab) if (!is.null(mb) && any(mb$call == lab)) mb[mb$call == lab, ][1, ] else mem_na(lab)
-mb_roll <- mem_get(lab_roll); mb_plain <- mem_get(lab_plain); mb_cum <- mem_get(lab_cum)
+mb_roll <- mem_get(lab_roll); mb_plain <- mem_get(lab_plain)
 n_mem <- mb_roll$n_rows
 mask_bytes <- function(n) ceiling(n / 512) * 64
 col_b <- mb_roll$x_column_bytes
@@ -1778,7 +1768,7 @@ f1_oom_txt <- if (!is.na(failed_at)) sprintf("%s back-to-back calls without %s r
 # where cuplyr's dropped tables go in that gc(): the memory resource cuplyr runs on
 # (read at render time; the timings ran under the same package defaults)
 mr_kind <- tryCatch(cuplyr:::gpu_memory_state()$resource, error = function(e) NA_character_)
-mr_release <- tryCatch(cuplyr:::memory_resource_release_threshold(), error = function(e) NA_real_)
+mr_release <- tryCatch(cuplyr:::cuplyr_opt("release_threshold"), error = function(e) NA_real_)
 free_txt <- switch(if (is.na(mr_kind)) "unknown" else mr_kind,
   async = paste0(sprintf("cuplyr's GPU tables go back to CUDA's asynchronous memory pool, cuplyr's default memory resource, with %s inside that untimed %s", code("cudaFreeAsync"), code("gc()")),
                  if (is.na(mr_release)) ", and the pool keeps the memory for reuse (no release threshold is set)" else
@@ -1907,7 +1897,7 @@ core_effect_txt <- if (!core_ok) "" else if (!core_clean) {
          ", so the measurement is quoted: ",
          if (core_matters) sprintf("over all the samples of each kind, landing on a slow core costs this single-threaded call %s.", fmt_x(core_ratio)) else
            "over all the samples of each kind, core placement does not matter measurably for that call.",
-         # what the check cannot see (N18): it compares two CPUs of one kind only
+         # what the check cannot see: it compares two CPUs of one kind only
          if (length(core_unchecked) < 2L) " The check compares the two CPUs of a kind with each other, so it cannot detect load that slows both of them alike; the machine's load during the chunk was not recorded, so such load is not ruled out." else "")
 }
 
@@ -2015,7 +2005,6 @@ log_table <- data.frame(log = logs, failed = vapply(log_failed, function(z) if (
                         note = ifelse(logs %in% names(log_notes), log_notes[logs], ""), stringsAsFactors = FALSE)
 all_installed <- all(ver[bench_pkgs] != "not installed")
 missing_pkgs <- names(ver)[ver == "not installed"]
-last_clean <- length(logs) > 0 && length(log_failed[[length(logs)]]) == 0
 install_lead <- if (all_installed) "Everything the benchmark needs is installed; nothing is \"not run: install failed\"" else
   sprintf("These packages are not installed, so their entries are missing: %s", join_and(missing_pkgs))
 knitr_dir <- dirname(find.package("knitr")); rmd_dir <- dirname(find.package("rmarkdown"))
@@ -2044,7 +2033,7 @@ f3_lead <- if (median_skipped) sprintf("%s's CPU fallback is an R loop, not meas
 ```{r}
 #| label: claims-engines
 #| include: false
-# polars and DuckDB (F73): the install record, the thread counts read back from
+# polars and DuckDB: the install record, the thread counts read back from
 # the engines, and every statement about where cuplyr wins and loses against
 # them. These count every entry (the post's packages and both engines); the
 # statements about the post's own packages are in the chunk above and stay
@@ -2139,35 +2128,31 @@ win_row <- function(where, cup, others) {
   v <- if (have) vapply(others, function(o) verdict(cup, o), "") else rep(NA_character_, length(others))
   fastest <- if (any(!is.na(meds))) names(which.min(meds)) else NA_character_
   list_or <- function(keep, lab) if (!have) "-" else if (!any(keep)) "none" else join_and(lab[keep])
-  list(row = data.frame(
+  data.frame(
     where = where, cuplyr_ms = if (have) fmt_ms(cup[["med"]]) else "not timed",
     fastest_other = if (is.na(fastest)) "-" else sprintf("%s (%s)", fastest, fmt_ms(min(meds, na.rm = TRUE))),
     cuplyr_loses_to = list_or(is_slower(v), mark_slightly(names(others), v)),
     cuplyr_level_with = list_or(v %in% "level", names(others)),
     cuplyr_beats = if (!have) "-" else sprintf("%s of %s", sum(is_faster(v)), length(v)),
-    stringsAsFactors = FALSE),
-    long = data.frame(entry = names(others), v = v, stringsAsFactors = FALSE))
+    stringsAsFactors = FALSE)
 }
 win_parts <- list()
-add_win <- function(kind, stat, width, where, cup, others) {
-  w <- win_row(where, cup, others)
-  w$long$kind <- kind; w$long$stat <- stat; w$long$width <- width
-  win_parts[[length(win_parts) + 1]] <<- w
+add_win <- function(where, cup, others) {
+  win_parts[[length(win_parts) + 1]] <<- win_row(where, cup, others)
 }
 for (s in stats_main) for (w in widths) {
   fs <- others_at(s, w)
-  add_win("main", s, w, sprintf("%s, w=%s", s, w), trip(s, "cuplyr", w), stats::setNames(lapply(fs, function(f) trip(s, f, w)), fs))
+  add_win(sprintf("%s, w=%s", s, w), trip(s, "cuplyr", w), stats::setNames(lapply(fs, function(f) trip(s, f, w)), fs))
 }
 g_fs <- setdiff(unique(ext$fn[ext$experiment == grp_lab]), "cuplyr"); g_fs <- g_fs[!grepl("1 thread", g_fs)]
-add_win("grouped", "mean", group_width, sprintf("%s, %s rows, %s groups, w=%s", grp_lab, grp_rows_txt, groups_txt, group_width),
+add_win(sprintf("%s, %s rows, %s groups, w=%s", grp_lab, grp_rows_txt, groups_txt, group_width),
         ext_trip(grp_lab, "cuplyr", group_width), stats::setNames(lapply(g_fs, function(f) ext_trip(grp_lab, f, group_width)), g_fs))
 u_fs <- setdiff(ung_fns, "cuplyr"); u_fs <- u_fs[!grepl("1 thread", u_fs)]
 for (w in widths) {
-  add_win("ungrouped", "mean", w, sprintf("%s, w=%s", ung_lab, w), ext_trip("ungrouped mean", "cuplyr", w),
+  add_win(sprintf("%s, w=%s", ung_lab, w), ext_trip("ungrouped mean", "cuplyr", w),
           stats::setNames(lapply(u_fs, function(f) ext_trip("ungrouped mean", f, w)), u_fs))
 }
-win_tab <- do.call(rbind, lapply(win_parts, `[[`, "row"))
-win_long <- do.call(rbind, lapply(win_parts, `[[`, "long"))
+win_tab <- do.call(rbind, win_parts)
 rownames(win_tab) <- NULL
 
 # ---- each engine against cuplyr: ratio = engine median / cuplyr median -------------------
@@ -2326,8 +2311,6 @@ eng_rng <- function(e) {
   r <- r[!is.na(r)]
   if (!length(r)) "not compared" else range_x(r, 2)
 }
-cup_beats_any_eng <- any(is_faster(eng_cmp$v[eng_cmp$engine %in% eng_base & eng_cmp$kind == "main"]))
-cup_loses_any_eng <- any(is_slower(eng_cmp$v[eng_cmp$engine %in% eng_base & eng_cmp$kind == "main"]))
 eng_u_txt <- function(e) single_kind(e, "ungrouped")
 # the same words for both engines are said once
 eng_core <- function(e) sprintf("%s; by statistic, %s. Grouped: cuplyr is %s. At %s rows (one size): %s.",
@@ -2501,7 +2484,7 @@ So there is no blanket "GPU against N CPU threads" framing in this report: the c
 ## Method
 
 - Data: `rw_data(n)` (`set.seed(12345)` by default, then `rnorm(n)`) with n = `r rows_txt`, no NAs, widths `r widths_slash`, right-aligned, output the same length as the input, `NA` padded. Same functions and arguments as the post (see `rw_functions()` in `bench/rolling-lib.R`), `times` = `r times`, `times` = `r times_c` for the custom function.
-- **Deviation 1, one harness for everyone.** The post used `microbenchmark(times = 20)`, which interleaves expressions and does not force a GC. Here every function (CPU packages, polars, DuckDB and cuplyr) goes through `rw_time()`: untimed warmup calls, then `times` samples; an untimed `gc()` runs before every call with the previous result already dropped; each sample is timed with `microbenchmark::get_nanotime()`. `r gc_lead`: `r gc_why_txt` (finding F1), and `r gc_need_txt`. Applying the same `gc()` to everyone keeps the comparison symmetric. Consequence: no GC ever lands inside a timed region, which in the post's interleaved harness it sometimes did, and deallocation of each result is untimed for every engine (`r free_txt`; the CPU packages' vectors and polars' DataFrames likewise; DuckDB's result table is dropped by the untimed `reset`). A test (`tests/testthat/test-bench-F54-harness-extra.R`) pins that `gc()` runs before every call and outside the timed region.
+- **Deviation 1, one harness for everyone.** The post used `microbenchmark(times = 20)`, which interleaves expressions and does not force a GC. Here every function (CPU packages, polars, DuckDB and cuplyr) goes through `rw_time()`: untimed warmup calls, then `times` samples; an untimed `gc()` runs before every call with the previous result already dropped; each sample is timed with `microbenchmark::get_nanotime()`. `r gc_lead`: `r gc_why_txt` (finding F1), and `r gc_need_txt`. Applying the same `gc()` to everyone keeps the comparison symmetric. Consequence: no GC ever lands inside a timed region, which in the post's interleaved harness it sometimes did, and deallocation of each result is untimed for every engine (`r free_txt`; the CPU packages' vectors and polars' DataFrames likewise; DuckDB's result table is dropped by the untimed `reset`). A test (`tests/testthat/test-parity-F54-bench-helpers.R`) pins that `gc()` runs before every call and outside the timed region.
 - **Deviation 2, GPU completion.** cuplyr's API gives no "work finished" guarantee (`r sync_txt`). The timed closure ends with `cuplyr::gpu_sync()`, which waits for all queued GPU work (no copy back to the host). The fence adds `r fence_cost` (chunk `bench-fence` timed `r fence_txt`); the call without the fence returns once the work is queued, so it times the launch only, and the difference is the GPU time the fence waits for.
 - **Deviation 3, slow cells get fewer samples** (`cell_budget` = `r cell_budget` s of timed work per cell). Each cell starts with one cold probe call; its duration sets the sample count through `rw_plan_cell()` (`bench/rolling-lib.R`). A cuplyr cell has one more untimed call before that one, the native probe of the fallback check below, so its "cold" call is its second call and it gets one more warm-up call than the CPU packages. The probe call is *not* a recorded sample (unless it alone exceeds `probe_limit` = `r probe_limit` s, `r probe_txt`); warmup calls (`r warmup_txt`) and then `k` timed calls follow, and the `note` column of `timings.csv` records exactly this per cell. Every cut is listed in the `times` cuts table.
 - **Deviation 4, runstats alignment moved out of timing.** `runstats::RunningMean/RunningSd` return left-aligned windows (the window starts at i; the last `n - 1` values are `NA`). The timed closure returns that raw result and only tags it in place (`attr(out, "rw_align") <- "left"`, plus the window width in `rw_window`, on the local fresh vector: no copy). `rw_normalize()` shifts tagged output to right-aligned, outside timing, before the correctness check. So runstats is timed as the package returns it: mean `r fmt_ms(rs_main[["mean"]])` ms, sd `r fmt_ms(rs_main[["sd"]])` ms at w=`r w_mid` in the results tables. `r rs_txt` `r rs_agree_txt`

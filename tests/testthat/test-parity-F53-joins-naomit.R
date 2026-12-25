@@ -1,12 +1,9 @@
-# F53 items 6-8 acceptance tests.
+# Lazy joins under a later filter(), na.omit(<tbl_gpu>), and nest_join()'s copy
+# rule.
 #
-# 6. A lazy mutating join followed by filter() must raise dplyr's advisory
-#    many-to-many warning exactly as dplyr does (dplyr checks the FULL join
-#    inputs, before the filter), with identical rows.
-# 7. stats::na.omit(<tbl_gpu>) drops rows with any NA, like
-#    na.omit.data.frame(). A tbl_gpu does not carry the `na.action` attribute.
-# 8. nest_join() with a plain data frame `y` and `copy = FALSE` errors like the
-#    other GPU joins; `copy = TRUE` works.
+# dplyr checks for a many-to-many relationship on the full join inputs, so its
+# warning must survive a filter() pushed below the join. na.omit() drops rows
+# with any NA like na.omit.data.frame(), without the `na.action` attribute.
 
 f53j_x <- function() tibble::tibble(k = c(1, 1, 2, 3), a = 1:4)
 f53j_y <- function() tibble::tibble(k = c(1, 1, 2, 4), b = 5:8)
@@ -36,8 +33,6 @@ f53j_expect_join_parity <- function(pipeline) {
                      info = paste("lazy =", lazy))
   }
 }
-
-# ---- item 6: relationship warning survives a later filter -----------------------
 
 test_that("inner_join() + filter keeps dplyr's many-to-many warning", {
   skip_if_no_gpu()
@@ -73,8 +68,6 @@ test_that("joins that can't warn keep their results under a later filter", {
     filter(semi_join(x, y, by = "k"), a > 1)
   })
 })
-
-# ---- item 7: na.omit() ------------------------------------------------------------
 
 f53j_strip_na_action <- function(df) {
   attr(df, "na.action") <- NULL
@@ -130,8 +123,6 @@ test_that("na.omit() keeps an addNA() level element (it is not NA)", {
   want <- f53j_strip_na_action(na.omit(d))
   expect_equal(collect(na.omit(tbl_gpu(d))), want)
 })
-
-# ---- item 8: nest_join() copy rule --------------------------------------------------
 
 test_that("nest_join() with a host y and copy = FALSE errors like the other joins", {
   skip_if_no_gpu()

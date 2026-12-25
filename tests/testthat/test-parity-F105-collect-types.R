@@ -1,10 +1,9 @@
-# F105: collect() returns every GPU column type correctly.
+# collect() returns every GPU column type correctly.
 #
-# dplyr has no equivalent of these column types, so the oracle here is the
-# contract of the F105 mapping (brief + ## Design): an explicit expected R
-# vector for each libcudf type. Columns are built with the test hook
-# gpu_test_make_column() (src/test_fixture_column.cpp), since nothing in cuplyr
-# uploads these types.
+# dplyr has no equivalent of these column types, so the oracle here is an
+# explicit expected R vector for each libcudf type. Columns are built with the
+# test hook gpu_test_make_column() (inst/binding/src/test_fixture_column.cpp),
+# since nothing in cuplyr uploads these types.
 
 typed_ptr <- function(type, values, scale = 0L) {
   gpu_test_make_column(type, values, scale)
@@ -218,8 +217,8 @@ test_that("the unsupported-type error does not name an internal helper", {
   expect_false(grepl("abort_unsupported_gpu_type", format(err), fixed = TRUE))
 })
 
-# Regression (F105 review, B1): pull()/`$`/`[[` fetch one column, and that
-# column's vctrs::unspecified marker must come with it, as in dplyr.
+# pull()/`$`/`[[` fetch one column, and that column's vctrs::unspecified marker
+# must come with it, as in dplyr.
 test_that("pull(), $ and [[ keep a vctrs::unspecified column's class", {
   skip_if_no_gpu()
   df <- tibble::tibble(x = vctrs::unspecified(2), y = 1:2)

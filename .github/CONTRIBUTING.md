@@ -64,8 +64,10 @@ In scope:
 
 Out of scope for now:
 
-- General lubridate parity. lubridate functions run through the CPU fallback,
-  apart from fixed-unit `floor_date()`, `ceiling_date()` and `round_date()`.
+- General lubridate parity. The date parts (`year()`, `month()`, `hour()` and
+  so on; those of a POSIXct in zones equivalent to UTC) and fixed-unit
+  `floor_date()`, `ceiling_date()` and `round_date()` run on the GPU, the rest
+  through the CPU fallback.
 - Multi-GPU execution.
 - A GPU version of `do()`. `do()` works on a GPU table through the CPU
   fallback and stays there: it is superseded in dplyr, and it runs arbitrary
@@ -81,8 +83,8 @@ These differences are deliberate, not bugs:
 - A `Date` with a fractional day is floored at upload, with a
   `cuplyr_warning_fractional_date` warning.
 - Duplicated column names are allowed only on ungrouped tables.
-- `integer64` columns are stored as doubles and lose precision above 2^53,
-  with a warning.
+- Without the bit64 package an `integer64` column collects as a double, with a
+  warning when a value is past 2^53. On the GPU it is exact.
 
 ## Reporting a bug
 
@@ -152,129 +154,83 @@ merge. If the gate fails, the maintainer posts the failing tests or benchmarks
 on the pull request.
 
 Every pull request, drafts included, also runs `R CMD check --as-cran` on
-GitHub Actions: Linux with R release and R devel, and macOS. These runs have no
-GPU and nothing native installed, and the package is built and checked with the
-network cut off (the dependencies are installed first, with the network on).
-They must finish with no errors, no warnings and no notes beyond the two the
-package is known to have; a script reads the check log to enforce that.
+GitHub Actions: Linux with R release and R devel, and macOS, with no GPU,
+nothing native installed and the network cut off. An error, a warning or a note
+beyond the two the package is known to have fails the run. These runs skip the
+PDF manual and the parts of CRAN's incoming check that need the network, so run
+`urlchecker::url_check()` before a release.
 
-They differ from the check CRAN runs. They skip the PDF manual (`--no-manual`),
-so the Rd files are not validated as HTML, and they switch off the remote part
-of CRAN's incoming check (URL validity, what CRAN already holds under this
-name), because that part needs the network. Run `urlchecker::url_check()`
-before a release; it finds the links that have moved.
+`tools/check --no-gpu --as-cran` is the closest local equivalent. It differs in
+four ways:
 
-`tools/check --no-gpu --as-cran` is the closest local equivalent, not the same
-check. It differs in four ways:
-
-- the network is on, where CI cuts it;
-- no script reads the log, so a warning or a new note doesn't fail the run (to
-  judge a log yourself, run
+- the network is on;
+- a warning or a new note doesn't fail it (judge the log with
   `Rscript .github/scripts/check-log.R <dir>/cuplyr.Rcheck/00check.log`);
-- Suggests packages are not forced (`_R_CHECK_FORCE_SUGGESTS_=false`), where CI
-  insists on them on R release;
-- `NOT_CRAN` is unset, so the tests that call `skip_on_cran()` are skipped
-  locally and run in CI.
+- Suggests packages may be missing, where CI insists on them on R release;
+- tests that call `skip_on_cran()` are skipped, where CI runs them.
 
 You can contribute without a GPU. Say so in the pull request and a maintainer
 runs the tests for you. This takes longer.
 
 ### How the suite runs
 
-The full suite takes about 52 minutes in one R process (about 42 for the
-files themselves and 9 to 10 for the zero-threshold reruns below), so `pixi run test`
-splits it over several R processes that run at once under the same GPU lock.
-It still takes 25 to 30 minutes, most of it the serial phase below: run it in
-the background.
+The full suite takes about 52 minutes in one R process, so `pixi run test`
+splits it over several that run at once under the same GPU lock. It still takes
+25 to 30 minutes: run it in the background.
 
-- The test files are dealt out to the shards by how long they took last time
-  (`tools/test-durations.tsv`, longest first, each to the least loaded shard),
-  so the same commit always gets the same split.
-- Files listed in `tools/test-serial.txt` run afterwards, alone, one after
-  another, each in a fresh R process (so what a timing-sensitive file runs
-  after does not depend on which other files are on the list). A file goes
-  on that list when its result depends on what else is running: it asserts a
-  wall-clock time (`timing_medians()`, a bound on elapsed time), asserts GPU
-  memory amounts or needs gigabytes free (a test that skips for lack of memory
-  would skip silently beside the shards), or reads the memory-resource
-  configuration of its own process. Add new files of that kind to the list,
-  with a comment saying why. The list is not for a file that only passes in a
-  particular order; fix that file.
-- The parallel shards use a smaller memory pool than a normal session (no
-  initial reservation, and unused memory goes back to the driver above
-  512 MiB), so several of them fit on one card. Only the serial files run
-  under the default memory configuration that users get. A test in a parallel
-  shard that skips for lack of GPU memory (`skip_if_insufficient_gpu_memory()`)
-  is reported as an error, because the card is fuller next to other shards:
-  move that file to the serial list or free the GPU.
-- The files that compare with dplyr, directly or through a helper
-  (`expect_same_as_dplyr()`, its lazy twin, `oracle_expect_exact()`, or a
-  function in a helper or setup file that reaches one of them, such as
-  `f124_check()`),
-  and the fuzzer's file also run a second time in one more process,
-  the `sorted0` shard, with the row threshold of every sorted fast path at 0
-  (the internal option `cuplyr.sorted_min_rows`, or the environment variable
-  `CUPLYR_SORTED_MIN_ROWS`, read once when the GPU binding loads). The routes
-  otherwise only run on large tables, so the parity tests would never reach
-  them. Its rows are named `<file>@sorted0`, and a failure there fails the
-  run. Files on `tools/test-serial.txt` are not repeated, and a file that
-  legitimately differs at 0 (it asserts that a route did not run or the
-  default thresholds, or measures time or memory) goes on
-  `tools/test-sorted0-exclude.txt` with a `# reason`; never use that list to
-  hide a wrong result. `tools/test-file --sorted0` runs the shard alone (or
-  the named files at 0). A test that fails only there has found a bug in a
-  sorted route.
-- The library is compiled once, before anything starts; the shards and the
-  runs that tests start themselves only load it. If `inst/binding/cuplyr.so` changes
-  while the suite runs, the run reports an error.
-- The run prints `[k] started <file>` as each shard begins a file, then each
-  process's output, then the slowest files, a `PEAK:` line with the GPU and
-  host memory in use before the first child starts and at the busiest moment of
-  each phase (the GPU is not sampled during the serial phase), and the usual
-  `RESULT:` line. A shard that crashes or stops early fails the run: the file
-  it was running and the files it had not started get an `error` row, and its
-  output is kept. A process still running after an hour is stopped and
-  reported the same way, so a hung test can't hold the GPU indefinitely;
-  `CUPLYR_TEST_CHILD_TIMEOUT=<seconds>` changes the limit.
-- Measured with the default 3 shards and the `sorted0` process on a 12 GB
-  card: at the busiest moment of the parallel phase the GPU had about 4.7 GiB
-  in use (0.6 GiB before the first child), and the suite added about 8 GiB of
-  host memory to what the machine was already using; the serial phase peaked
-  lower (about 9 GiB of host memory in use). More
-  shards would save little time, because the serial phase and the longest
-  shard take most of it.
+- **Shards.** The test files are dealt out by how long they took last time
+  (`tools/test-durations.tsv`), so the same commit always gets the same split.
+  The default is 3 shards, or a third of the cores when that is fewer. Set it
+  with `--shards N` or `CUPLYR_TEST_SHARDS=N`. `--shards 1` runs everything in
+  one process: use it to see whether a failure comes from running in parallel.
+- **Serial files.** Files on `tools/test-serial.txt` run afterwards, each alone
+  in a fresh process. A file belongs there when its result depends on what else
+  is running: it asserts a wall-clock time or an amount of GPU memory, needs
+  gigabytes free, or reads the memory-resource configuration of its process.
+  Add it with a comment saying why. A file that passes only in a particular
+  order has a bug to fix instead.
+- **Memory.** The parallel shards use a smaller memory pool than a normal
+  session. Only the serial files run under the configuration users get. A test
+  in a shard that skips for lack of GPU memory is reported as an error: move
+  the file to the serial list or free the GPU.
+- **The `sorted0` shard.** Some routes run only on large sorted tables. The
+  files that compare with dplyr, and the fuzzer, therefore run a second time
+  with those row thresholds at 0. Rows are named `<file>@sorted0`, and
+  `tools/test-file --sorted0` runs this shard or the files you name. A test
+  that fails only there has found a bug. A file that legitimately differs at 0
+  goes on `tools/test-sorted0-exclude.txt` with a reason.
+- **One build.** The library is compiled once, before anything starts. The run
+  reports an error if `inst/binding/cuplyr.so` changes while it goes.
+- **Output.** The run prints each file as it starts, then each process's
+  output, the slowest files, a `PEAK:` line with GPU and host memory (about
+  5 GiB of GPU memory and 8 GiB of host memory with the defaults) and a
+  `RESULT:` line. If a shard crashes, or runs for more than an hour
+  (`CUPLYR_TEST_CHILD_TIMEOUT`, in seconds), its unfinished files get an
+  `error` row. The `--out` table has the time of every file and test.
 
-Set the number of shards with `CUPLYR_TEST_SHARDS=N` or `--shards N`
-(`pixi run test --shards 2`). The default is 3, or a third of the cores when
-that is fewer; an explicit count is used as given. `--shards 1` runs
-everything in one process in byte order of the file names, whatever the
-locale (the order may differ from earlier runs, which sorted in the session's
-locale): use it to check whether a failure comes from running in parallel. Every file's wall
-time, and every test's, is in the `--out` table (`seconds`, `file_seconds`
-and `shard` columns).
-
-`tools/test-durations.tsv` only steers the split; a file missing from it gets
-the median duration. To refresh it after the suite has changed a lot, run
+To refresh the durations after the suite has changed a lot, run
 `pixi run test --shards 1 --record-durations tools/test-durations.tsv` on a
 quiet machine and commit the result.
 
 ## Developer setup
 
-You need Linux, an NVIDIA GPU with compute capability 7.5 (Turing) or
-newer, a system CUDA toolkit (`inst/binding/configure` accepts 12.2 or newer, but
-RAPIDS 26.x is tested with CUDA 13, which pixi and the installers use; it
-finds the toolkit through `CUDA_HOME` or `/usr/local/cuda`), and
-[pixi](https://pixi.prefix.dev/). pixi installs R, RAPIDS libcudf and every R package
-into the project directory. The default pixi environment is RAPIDS 26.10, the
-series cuplyr is developed, tested and gated on. It carries no CUDA compiler:
-`nvcc` and the CUDA headers come from the system toolkit.
+You need Linux, an NVIDIA GPU with compute capability 7.5 (Turing) or newer,
+[pixi](https://pixi.prefix.dev/), and R with the packages listed in
+`DESCRIPTION`, Suggests included, plus roxygen2 for `pixi run document`.
+
+pixi installs the libraries, not R: RAPIDS libcudf, the CUDA 13 build tools
+(`nvcc` and the headers) and pandoc go into the project directory, and every
+task uses the `R` on your `PATH`. You don't need a system CUDA toolkit. When
+`CUDA_HOME` is set, `inst/binding/configure` uses that toolkit instead (12.2 or
+newer; RAPIDS 26.x is tested with CUDA 13). The default pixi environment is
+RAPIDS 26.10, the series cuplyr is developed, tested and gated on.
 
 ```bash
 curl -fsSL https://pixi.sh/install.sh | bash   # once
 git clone https://github.com/<you>/cuplyr.git
 cd cuplyr
 pixi run build-dll                              # compile the C++ in place
-pixi run check-deps                             # confirm the GPU and libraries are found
+tools/r 'check_deps()'                          # confirm the GPU and libraries are found
 ```
 
 Daily commands:
@@ -285,7 +241,7 @@ Daily commands:
 | Run one or more test files | `pixi run test-file tests/testthat/test-filter.R` |
 | Run the full suite, in parallel shards | `pixi run test` (`--shards N` or `CUPLYR_TEST_SHARDS=N` sets the count) |
 | Regenerate `NAMESPACE`, `man/` and the Rcpp exports | `pixi run document` |
-| Start R with the package environment | `pixi run r`, then `pkgload::load_all()` |
+| Start R with the RAPIDS libraries | `pixi run r`, then `pkgload::load_all()` |
 | Build the pkgdown site into `docs/` | `pixi run pkgdown` |
 
 ### Checking against RAPIDS 26.02
@@ -299,34 +255,29 @@ pixi run -e rapids2602 conformance
 ```
 
 or select it for one command with `CUPLYR_PIXI_ENV=rapids2602 tools/conformance`.
-The `tools/` scripts pick their environment (`CUPLYR_PIXI_MANIFEST` and
-`CUPLYR_PIXI_ENV`) from the first of these that sets it: the `CUPLYR_PIXI_*`
-variable itself; the environment `pixi run -e <env>` or `pixi shell -e <env>`
-activated; a worktree's untracked `.cuplyr-env` file (`KEY=VALUE` lines); the
-main checkout's `pixi.toml` and its default environment. So `pixi run -e
-rapids2602 ...` wins over a `.cuplyr-env` that pins another series.
-The tools rebuild the C++ when the active RAPIDS changes (they record what
-`inst/binding/src/` was built against in `inst/binding/src/.cuplyr-build-env`), so you can switch back and
-forth in one checkout. The release check runs the dplyr conformance suite on
-26.02 as well as 26.10; see the release checklist. The pre-merge gate compiles
-the sources against 26.02 beside the 26.10 deprecation check, so a change that
-only builds on 26.10 fails it:
+A worktree can pin it in an untracked `.cuplyr-env` file (`KEY=VALUE` lines),
+which the other two ways override. The tools rebuild the C++ when the active
+RAPIDS changes, so you can switch back and forth in one checkout.
+
+The merge gate compiles the sources against 26.02 as well, so a change that only
+builds on 26.10 fails it:
 
 ```bash
 tools/check-deprecations --env rapids2602 --compile-only
 ```
 
 It prints `build: PASS (...)` or `build: FAIL (...)` with the compiler errors
-(`error:` and `fatal error:` lines, which the gate also posts).
-`--env` activates that environment even from inside another one. If the
-environment is not installed (no `.pixi/envs/rapids2602` next to the main
-`pixi.toml`) it fails and says so, before it compiles anything; it installs
-nothing: run `pixi install -e rapids2602` in the main checkout first. An environment that is installed but out of date with `pixi.lock` is
-updated by pixi when it is activated, as for the default environment, so the
-first run after a lock change can download packages. `--compile-only` leaves out `-Werror=deprecated-declarations`: a
-declaration deprecated on 26.02 is either deprecated or gone on 26.10 (the 26.10
-check catches it), or its replacement exists only on 26.10 and
-`cuplyr_compat.hpp` calls it on 26.02 on purpose.
+(`error:` and `fatal error:` lines), which the gate also posts. `--env` activates
+that environment even from inside another one. It installs nothing: if the
+environment is missing (no `.pixi/envs/rapids2602` next to the main `pixi.toml`)
+it fails and says so before it compiles anything, and you run
+`pixi install -e rapids2602` in the main checkout first. An environment
+that is out of date with `pixi.lock` is updated by pixi when it is activated, so
+the first run after a lock change can download packages. `--compile-only` leaves
+out `-Werror=deprecated-declarations`: a declaration deprecated on 26.02 is
+either deprecated or gone on 26.10 (the 26.10 check catches it), or its
+replacement exists only on 26.10 and `cuplyr_compat.hpp` calls it on 26.02 on
+purpose.
 
 The test commands load the package from the source tree with
 `pkgload::load_all()`, so you don't need to install it. They also take a file
@@ -334,15 +285,13 @@ lock so two runs never share the GPU. The memory tests need that to stay
 stable.
 
 cuplyr itself is pure R. Its C++ is the *binding*, a separate library built from
-`inst/binding/` (`tools/build`, or `make -C inst/binding`) as
-`inst/binding/cuplyr.so`, which the package loads with `dyn.load()`. The `tools/`
-scripts point the package at your worktree's own build (`CUPLYR_BINDING`, set in
-`tools/lib.sh`); to load the source tree by hand with `devtools::load_all()` the
-package also finds `inst/binding/cuplyr.so` without the variable.
+`inst/binding/` as `inst/binding/cuplyr.so`, which the package loads at the
+first GPU call. The `tools/` scripts point the package at your worktree's own
+build (`CUPLYR_BINDING`), and `load_all()` finds the same file without the
+variable.
 
-`pixi run install` builds the binding and installs the package into the pixi
-environment; the install carries the built library as `binding/cuplyr.so`. Use
-it to try cuplyr as a user would.
+`pixi run install` builds the binding and installs the package, with the
+library in it, for the `R` on your `PATH`. Use it to try cuplyr as a user would.
 
 `.claude/reference/architecture.md` explains how the code works: the AST and
 optimizer, joins, factors and the libcudf calls to be careful with. Read it
@@ -350,48 +299,26 @@ before a larger change.
 
 ### Deprecated libcudf and RMM calls
 
-RAPIDS deprecates APIs a release or two before it removes them. Setting
-`CUPLYR_WERROR_DEPRECATED=1` (also `true`, `yes`, `on`) when
-`inst/binding/configure` runs adds `-Werror=deprecated-declarations` to the compile flags, so a call to
-a deprecated declaration fails the build with its file and line. It is off by
-default, so a new RAPIDS release never breaks an ordinary build. cuplyr's
-sources never silence a deprecation (no `#pragma GCC diagnostic ignored`, no
-`-Wno-deprecated`); a test fails on either. Port the call instead, with a
-wrapper in `inst/binding/src/cuplyr_compat.hpp` when 26.02 lacks the replacement.
-
-`tools/check-deprecations` compiles a fresh copy of the sources with the switch
-on, with no GPU, no lock and nothing installed or written into your checkout.
-It builds with `make -k`, so one run lists every call site, and it ends with a
-summary of the compiler's deprecation warnings and errors. Run it on either
-series:
+RAPIDS deprecates APIs a release or two before it removes them.
+`tools/check-deprecations` compiles a fresh copy of the C++ with every call to a
+deprecated declaration as an error, and lists all of them. It needs no GPU and
+writes nothing into your checkout. The merge gate runs it first, together with
+the 26.02 compile above. Run it on either series:
 
 ```bash
 tools/check-deprecations
 CUPLYR_PIXI_ENV=rapids2602 tools/check-deprecations
 ```
 
-Three things to know about what it reports:
-
-- It fails on any deprecated declaration reached from a non-system header, not
-  only libcudf and RMM ones: an R, Rcpp or CUDA header deprecating something
-  cuplyr calls turns it red as well. The fix is the same, move to the
-  replacement (or, if only one RAPIDS series has it, a wrapper in
-  `inst/binding/src/cuplyr_compat.hpp`).
-- A deprecated *header* (a `#pragma GCC warning`, such as CCCL's
-  `<cuda/stream_ref>` that RMM's headers include on RAPIDS 26.02) is listed in
-  the summary but never fails the check, even when cuplyr includes that header
-  directly. So whoever moves cuplyr to a new RAPIDS release should read the
-  list and replace any header cuplyr includes itself before it is removed.
-- A pass means the check really ran: it fails if a compile command lacks
-  `-Werror=deprecated-declarations`, if a later flag cancels it (`-w`,
-  `-Wno-deprecated-declarations`, `-Wno-error=deprecated-declarations` and the
-  like, say from `~/.R/Makevars`), or if `configure` found a libcudf other
-  than the active environment's (a valid `CUDF_HOME` takes precedence over
-  `CONDA_PREFIX`).
-
-The pre-merge gate runs it first, together with the 26.02 compile (`--env
-rapids2602 --compile-only`, above). `tools/check` compiles nothing (the tarball has
-no `src/`), so it has no such switch.
+- Port the call. When 26.02 lacks the replacement, add a wrapper to
+  `inst/binding/src/cuplyr_compat.hpp`. Never silence a deprecation: a test
+  fails on a `#pragma GCC diagnostic ignored` or a `-Wno-deprecated`.
+- The check covers every non-system header, so a deprecation in R, Rcpp or CUDA
+  fails it too.
+- A deprecated *header* is listed but doesn't fail the check. Whoever moves
+  cuplyr to a new RAPIDS release should read that list.
+- An ordinary build has the switch off, so a new RAPIDS release never breaks it.
+  `CUPLYR_WERROR_DEPRECATED=1` turns it on when `inst/binding/configure` runs.
 
 ## Code guidelines
 
@@ -400,11 +327,10 @@ no `src/`), so it has no such switch.
 Never edit `NAMESPACE` or the generated binding files by hand. Add roxygen tags
 (`@export`, `@importFrom`) and run `pixi run document`. It also regenerates
 `inst/binding/src/RcppExports.cpp`, `R/native.R` (the R wrappers),
-`inst/native-symbols.tsv` (the list of routines the package expects from the
-binding) and `inst/binding-source.sha256` (a hash of `inst/binding/`). Run it
-after every C++ change and commit the regenerated files with it: a test
-compares the recorded hash with the sources, so a C++ change can't be
-published without the record changing.
+`inst/native-symbols.tsv` (the routines the package expects from the binding)
+and `inst/binding-source.sha256` (a hash of `inst/binding/`). Run it after every
+C++ change and commit what it regenerates: a test compares the hash with the
+sources.
 
 ### Tests
 

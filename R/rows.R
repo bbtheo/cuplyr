@@ -1,10 +1,6 @@
 # rows_insert()/rows_append()/rows_update()/rows_patch()/rows_upsert()/
-# rows_delete() for tbl_gpu (F26).
-#
-# dplyr's recipe is key matching (vec_match/vec_in), row slicing, column
-# patching and vec_rbind, so each verb is composed from native primitives:
-# bind_rows, semi/anti/left joins, distinct, mutate(if_else/coalesce). One
-# shared driver, rows_run():
+# rows_delete() for tbl_gpu, composed from bind_rows, anti/left joins, distinct
+# and mutate(if_else). One shared driver, rows_run():
 #   1. dplyr's own check order (dots, in_place, auto_copy);
 #   2. the real dplyr verb on 0-row prototypes of x and y: every schema-level
 #      error and message comes from dplyr itself. Its messages are held back
@@ -41,11 +37,8 @@ NULL
 #' @importFrom dplyr rows_insert
 rows_insert.tbl_gpu <- function(x, y, by = NULL, ..., conflict = c("error", "ignore"),
                                 copy = FALSE, in_place = FALSE) {
-  if (is_rowwise_gpu(x)) {
-    return(rowwise_cpu(x, "rows_insert", tables = "y"))
-  }
-  if (!is.null(reason <- col_bind_reason(list(x, y)))) {
-    return(rowwise_cpu(x, "rows_insert", tables = "y", reason = reason, values = list(y = y)))
+  if (!is.null(route <- two_table_cpu_route(x, y))) {
+    return(rowwise_cpu(x, "rows_insert", tables = "y", reason = route$reason, values = list(y = y)))
   }
   rlang::check_dots_empty()
   rows_run("rows_insert", x, y, by, copy, in_place, list(conflict = conflict))
@@ -55,11 +48,8 @@ rows_insert.tbl_gpu <- function(x, y, by = NULL, ..., conflict = c("error", "ign
 #' @export
 #' @importFrom dplyr rows_append
 rows_append.tbl_gpu <- function(x, y, ..., copy = FALSE, in_place = FALSE) {
-  if (is_rowwise_gpu(x)) {
-    return(rowwise_cpu(x, "rows_append", tables = "y"))
-  }
-  if (!is.null(reason <- col_bind_reason(list(x, y)))) {
-    return(rowwise_cpu(x, "rows_append", tables = "y", reason = reason, values = list(y = y)))
+  if (!is.null(route <- two_table_cpu_route(x, y))) {
+    return(rowwise_cpu(x, "rows_append", tables = "y", reason = route$reason, values = list(y = y)))
   }
   rlang::check_dots_empty()
   rows_run("rows_append", x, y, NULL, copy, in_place, list())
@@ -70,11 +60,8 @@ rows_append.tbl_gpu <- function(x, y, ..., copy = FALSE, in_place = FALSE) {
 #' @importFrom dplyr rows_update
 rows_update.tbl_gpu <- function(x, y, by = NULL, ..., unmatched = c("error", "ignore"),
                                 copy = FALSE, in_place = FALSE) {
-  if (is_rowwise_gpu(x)) {
-    return(rowwise_cpu(x, "rows_update", tables = "y"))
-  }
-  if (!is.null(reason <- col_bind_reason(list(x, y)))) {
-    return(rowwise_cpu(x, "rows_update", tables = "y", reason = reason, values = list(y = y)))
+  if (!is.null(route <- two_table_cpu_route(x, y))) {
+    return(rowwise_cpu(x, "rows_update", tables = "y", reason = route$reason, values = list(y = y)))
   }
   rlang::check_dots_empty()
   rows_run("rows_update", x, y, by, copy, in_place, list(unmatched = unmatched))
@@ -85,11 +72,8 @@ rows_update.tbl_gpu <- function(x, y, by = NULL, ..., unmatched = c("error", "ig
 #' @importFrom dplyr rows_patch
 rows_patch.tbl_gpu <- function(x, y, by = NULL, ..., unmatched = c("error", "ignore"),
                                copy = FALSE, in_place = FALSE) {
-  if (is_rowwise_gpu(x)) {
-    return(rowwise_cpu(x, "rows_patch", tables = "y"))
-  }
-  if (!is.null(reason <- col_bind_reason(list(x, y)))) {
-    return(rowwise_cpu(x, "rows_patch", tables = "y", reason = reason, values = list(y = y)))
+  if (!is.null(route <- two_table_cpu_route(x, y))) {
+    return(rowwise_cpu(x, "rows_patch", tables = "y", reason = route$reason, values = list(y = y)))
   }
   rlang::check_dots_empty()
   rows_run("rows_patch", x, y, by, copy, in_place, list(unmatched = unmatched))
@@ -99,11 +83,8 @@ rows_patch.tbl_gpu <- function(x, y, by = NULL, ..., unmatched = c("error", "ign
 #' @export
 #' @importFrom dplyr rows_upsert
 rows_upsert.tbl_gpu <- function(x, y, by = NULL, ..., copy = FALSE, in_place = FALSE) {
-  if (is_rowwise_gpu(x)) {
-    return(rowwise_cpu(x, "rows_upsert", tables = "y"))
-  }
-  if (!is.null(reason <- col_bind_reason(list(x, y)))) {
-    return(rowwise_cpu(x, "rows_upsert", tables = "y", reason = reason, values = list(y = y)))
+  if (!is.null(route <- two_table_cpu_route(x, y))) {
+    return(rowwise_cpu(x, "rows_upsert", tables = "y", reason = route$reason, values = list(y = y)))
   }
   rlang::check_dots_empty()
   rows_run("rows_upsert", x, y, by, copy, in_place, list())
@@ -114,11 +95,8 @@ rows_upsert.tbl_gpu <- function(x, y, by = NULL, ..., copy = FALSE, in_place = F
 #' @importFrom dplyr rows_delete
 rows_delete.tbl_gpu <- function(x, y, by = NULL, ..., unmatched = c("error", "ignore"),
                                 copy = FALSE, in_place = FALSE) {
-  if (is_rowwise_gpu(x)) {
-    return(rowwise_cpu(x, "rows_delete", tables = "y"))
-  }
-  if (!is.null(reason <- col_bind_reason(list(x, y)))) {
-    return(rowwise_cpu(x, "rows_delete", tables = "y", reason = reason, values = list(y = y)))
+  if (!is.null(route <- two_table_cpu_route(x, y))) {
+    return(rowwise_cpu(x, "rows_delete", tables = "y", reason = route$reason, values = list(y = y)))
   }
   rlang::check_dots_empty()
   rows_run("rows_delete", x, y, by, copy, in_place, list(unmatched = unmatched))
@@ -126,7 +104,6 @@ rows_delete.tbl_gpu <- function(x, y, by = NULL, ..., unmatched = c("error", "ig
 
 # The shared driver. `opts` holds the verb's own `conflict`/`unmatched`
 # argument exactly as the user gave it (dplyr validates it on the prototypes).
-# @keywords internal
 rows_run <- function(verb, x, y, by, copy, in_place, opts) {
   has_by <- !identical(verb, "rows_append")
   verb_args <- function(extra) {
@@ -182,14 +159,11 @@ rows_run <- function(verb, x, y, by, copy, in_place, opts) {
     return(fallback(paste0(verb, "() with these key or column types has no native GPU form.")))
   }
 
-  mode <- if (!has_by || identical(verb, "rows_upsert")) {
-    NULL
-  } else {
-    # the proto call validated the argument, so the default vector means "error"
-    (opts$conflict %||% opts$unmatched)[[1L]]
-  }
+  # `conflict` or `unmatched`, NULL for a verb with neither (the proto call
+  # validated it, so the default vector means "error")
+  mode <- if (length(opts) > 0L) opts[[1L]][[1L]]
   xe <- as_eager(x)
-  res <- rows_native(verb, dplyr::ungroup(xe), rows_eager(y), by_cols, mode)
+  res <- rows_native(verb, dplyr::ungroup(xe), dplyr::ungroup(as_eager(y)), by_cols, mode)
   if (is.null(res)) {
     return(fallback("the keys conflict, repeat or are missing in a way dplyr reports itself (an error or its own result)."))
   }
@@ -198,16 +172,11 @@ rows_run <- function(verb, x, y, by, copy, in_place, opts) {
   rows_finish(res, x, rows_delete_keys(verb, xe, res))
 }
 
-# dplyr_row_slice() keeps a `.drop = FALSE` table's whole group structure
-# when rows_delete() slices it, so a group whose rows all went stays in
-# group_data(). Those keys are fixed on the result (as filter() does), but
-# only when a group was actually lost: otherwise a plain regroup gives the
-# same groups and fixed keys would only push later verbs onto the CPU (the
-# rule of result_fixed_keys(), R/fallback.R). The allowlist keeps factor
-# group columns off this path, so x's keys are its observed groups and
-# counting distinct keys on both sides tells whether one was lost. `xe` is
-# eager and grouped, `res` ungrouped.
-# @keywords internal
+# The group keys to fix on the result of rows_delete(), or NULL. dplyr keeps a
+# `.drop = FALSE` table's group whose rows all went; fixed keys push later verbs
+# onto the CPU, so they are set only when a group was lost. (No factor group
+# column gets here, so x's keys are its observed groups.) `xe` is eager and
+# grouped, `res` ungrouped.
 rows_delete_keys <- function(verb, xe, res) {
   groups <- xe$groups
   if (!identical(verb, "rows_delete") || length(groups) == 0L || !isFALSE(xe$group_drop)) {
@@ -226,7 +195,6 @@ rows_delete_keys <- function(verb, xe, res) {
 # binds the verb, `x`, `y` and each argument by name, so an error reads "Error
 # in `rows_insert()`:" and its call neither embeds the data nor the verb
 # function.
-# @keywords internal
 rows_call <- function(verb, x, y, args) {
   env <- rlang::new_environment(c(
     stats::setNames(list(getExportedValue("dplyr", verb)), verb),
@@ -239,7 +207,6 @@ rows_call <- function(verb, x, y, args) {
 
 # Does y have a logical column that x holds as something a logical does not
 # widen into (character, Date, POSIXct)?
-# @keywords internal
 rows_has_logical_y <- function(x, y) {
   xs <- current_schema(x)
   ys <- current_schema(y)
@@ -260,12 +227,10 @@ rows_native_types <- c("BOOL8", "INT32", "FLOAT64", "STRING", "TIMESTAMP_DAYS",
 # y type -> x types it widens into without loss
 rows_widenings <- list(INT32 = "FLOAT64", BOOL8 = c("INT32", "FLOAT64"))
 
-# The positive allowlist (see the file header and the architecture notes): x
-# and y columns of plain GPU types, each y column x's type or a lossless
-# widening of it, POSIXct zones equal and named (or UTC), no duplicated names,
-# x without fixed (empty) groups, no repeated `by` column. `by` is resolved.
+# The shapes that run natively: x and y columns of plain GPU types, each y column
+# x's type or a lossless widening of it, POSIXct zones equal and named (or UTC),
+# no duplicated names, x without fixed (empty) groups, no repeated `by` column.
 # rows_delete() looks at the key columns only (dplyr ignores the others).
-# @keywords internal
 rows_native_ok <- function(verb, x, y, by) {
   if (!is.null(fixed_keys_of(x))) {
     return(FALSE)
@@ -311,50 +276,22 @@ rows_native_ok <- function(verb, x, y, by) {
 
 # --- native composition ------------------------------------------------------
 
-# An eager, ungrouped table (groups are metadata; x's are put back at the end).
-# @keywords internal
-rows_eager <- function(t) {
-  dplyr::ungroup(as_eager(t))
-}
-
 # `y`'s columns cast to the types of the same-named columns of `x` (x's type
 # always wins; the allowlist only lets lossless widenings through).
-# @keywords internal
 rows_cast_y <- function(y, x) {
-  tz <- y$schema$tz
   for (nm in y$schema$names) {
     want <- x$schema$types[[match(nm, x$schema$names)]]
-    if (!identical(unname(y$schema$types[[match(nm, y$schema$names)]]), unname(want))) {
-      y <- cast_column(y, nm, unname(want))
+    if (!identical(y$schema$types[[match(nm, y$schema$names)]], want)) {
+      y <- cast_column(y, nm, want)
     }
   }
-  y$schema$tz <- tz
   y
-}
-
-# A column name not in `taken`.
-# @keywords internal
-rows_temp_name <- function(taken, stem) {
-  nm <- stem
-  i <- 0L
-  while (nm %in% taken) {
-    i <- i + 1L
-    nm <- paste0(stem, i)
-  }
-  nm
-}
-
-# Rows of `a` (already cast to x's types) appended below `x`, x's columns.
-# @keywords internal
-rows_bind <- function(x, a) {
-  bind_rows_gpu(list(x, a))
 }
 
 # x's rows with the matched ones patched from `y` (keys unique in y, same
 # types as x): left join of x with y's value columns under temp names, then
 # update takes y's value on a matched row (marker), patch only fills x's
 # missing value (NA or NaN) on a matched row.
-# @keywords internal
 rows_patch_from <- function(x, y, by, update) {
   vals <- setdiff(y$schema$names, by)
   if (length(vals) == 0L) {
@@ -369,9 +306,9 @@ rows_patch_from <- function(x, y, by, update) {
   taken <- c(x$schema$names, y$schema$names)
   tmp <- character(length(vals))
   for (i in seq_along(vals)) {
-    tmp[[i]] <- rows_temp_name(c(taken, tmp), paste0(".cuplyr_rows_v", i))
+    tmp[[i]] <- unique_temp_name(paste0(".cuplyr_rows_v", i), c(taken, tmp))
   }
-  marker <- rows_temp_name(c(taken, tmp), ".cuplyr_rows_m")
+  marker <- unique_temp_name(".cuplyr_rows_m", c(taken, tmp))
   yt <- dplyr::select(y, !!!rlang::syms(by), !!!stats::setNames(rlang::syms(vals), tmp))
   yt <- dplyr::mutate(yt, !!marker := TRUE)
   j <- dplyr::left_join(x, yt, by = by)
@@ -382,7 +319,7 @@ rows_patch_from <- function(x, y, by, update) {
     if (update) {
       rlang::expr(if_else(is.na(!!m), !!v, !!t))
     } else {
-      # "missing" is NA or NaN, as for vctrs, and is.na() sees both (F55).
+      # "missing" is NA or NaN, as for vctrs, and is.na() sees both.
       missing <- rlang::expr(is.na(!!v))
       # dplyr's coalesce() gives NA, never NaN, where x and y are both
       # missing, so a FLOAT64 y value that is itself missing is taken as NA.
@@ -403,18 +340,17 @@ rows_patch_from <- function(x, y, by, update) {
 
 # Returns the result table, or NULL to run the CPU fallback (a data-dependent
 # error dplyr must raise itself). `x`, `y` eager and ungrouped.
-# @keywords internal
 rows_native <- function(verb, x, y, by, mode) {
   n_rows <- function(t) base_dim(t)[[1L]]
   switch(verb,
-    rows_append = rows_bind(x, rows_cast_y(y, x)),
+    rows_append = bind_rows_gpu(list(x, rows_cast_y(y, x))),
     rows_insert = {
       yc <- rows_cast_y(y, x)
       new <- dplyr::anti_join(yc, x, by = by)
       if (identical(mode, "error") && n_rows(new) != n_rows(yc)) {
         return(NULL)
       }
-      rows_bind(x, new)
+      bind_rows_gpu(list(x, new))
     },
     rows_delete = {
       yk <- rows_cast_y(dplyr::select(y, !!!rlang::syms(by)), x)
@@ -433,7 +369,7 @@ rows_native <- function(verb, x, y, by, mode) {
       }
       if (identical(verb, "rows_upsert")) {
         out <- rows_patch_from(x, yc, by, update = TRUE)
-        rows_bind(out, dplyr::anti_join(yc, x, by = by))
+        bind_rows_gpu(list(out, dplyr::anti_join(yc, x, by = by)))
       } else {
         if (identical(mode, "error") && n_rows(dplyr::anti_join(keys, x, by = by)) > 0L) {
           return(NULL)
@@ -446,7 +382,6 @@ rows_native <- function(verb, x, y, by, mode) {
 
 # x's groups (and, for a `.drop = FALSE` rows_delete(), its full group keys),
 # `.drop`, frame class and attributes, and exec mode on the result.
-# @keywords internal
 rows_finish <- function(res, x, keys = NULL) {
   res <- reset_frame_meta(res, x)
   groups <- .subset2(x, "groups")

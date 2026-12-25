@@ -1,9 +1,8 @@
 # The frame walk of wrap_gpu_call() (gpu_entry_frame() / gpu_frame_kind(),
-# R/utils.R) must name the same user-level call as F58's original algorithm,
-# whatever the stack: the search for a closure's maker is now C++
-# (gpu_frame_find()), and this compares the whole walk with the old loop.
+# R/utils.R) searches for a closure's maker in C++ (gpu_frame_find()). It must
+# name the same user-level call as the plain loop below, whatever the stack.
 
-# ---- the original algorithm, kept as the reference -------------------------
+# ---- the reference walk -----------------------------------------------------
 ref_frame_kind <- function(p, ns, frames = sys.frames(), env = environment(sys.function(p))) {
   repeat {
     if (is.null(env)) {
@@ -120,7 +119,7 @@ test_that("the C++ frame search finds the highest running frame below p", {
   expect_identical(r[[1]]$first, 0L)
 })
 
-test_that("the walk matches the original: top level and test_that", {
+test_that("the walk matches the reference: top level and test_that", {
   skip_if_no_binding()
   expect_same_walk(probe())
   expect_same_walk(inner_ns())
@@ -130,7 +129,7 @@ test_that("the walk matches the original: top level and test_that", {
   expect_lt(res$entry_new, res$n - 1L)
 })
 
-test_that("the walk matches the original: closures and base closures", {
+test_that("the walk matches the reference: closures and base closures", {
   skip_if_no_binding()
   # a user closure calling cuplyr code, called by lapply()
   expect_same_walk(lapply(1:2, function(i) inner_ns())[[1L]])
@@ -157,7 +156,7 @@ test_that("the walk matches the original: closures and base closures", {
   expect_same_walk(do.call(outer_ns, list()))
 })
 
-test_that("the walk matches the original: data masks and eval()", {
+test_that("the walk matches the reference: data masks and eval()", {
   skip_if_no_binding()
   expect_same_walk(eval(quote(inner_ns()), new.env()))
   expect_same_walk(eval(quote(inner_ns()), list(a = 1), environment()))
@@ -176,7 +175,7 @@ test_that("the walk matches the original: data masks and eval()", {
   expect_same_walk((function() g())())
 })
 
-test_that("the walk matches the original: purrr-style closures", {
+test_that("the walk matches the reference: purrr-style closures", {
   skip_if_no_binding()
   skip_if_not_installed("purrr")
   res <- purrr::map(1:2, function(i) inner_ns())
@@ -186,7 +185,7 @@ test_that("the walk matches the original: purrr-style closures", {
   expect_same_walk(purrr::reduce(1:2, function(a, b) inner_ns(), .init = NULL))
 })
 
-test_that("the walk matches the original: a closure from a loaded namespace's own env", {
+test_that("the walk matches the reference: a closure from a loaded namespace's own env", {
   skip_if_no_binding()
   # a closure of the namespace's child (like a test env under load_all())
   child <- new.env(parent = asNamespace("cuplyr"))

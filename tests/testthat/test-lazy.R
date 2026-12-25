@@ -18,28 +18,28 @@ test_that("resolve_exec_mode rejects invalid values", {
 })
 
 test_that("resolve_exec_mode uses option when explicit is NULL", {
-  old_opt <- getOption("cuplyr.exec_mode")
-  on.exit(options(cuplyr.exec_mode = old_opt))
-
-  options(cuplyr.exec_mode = "lazy")
+  withr::local_options(cuplyr.exec_mode = "lazy")
   expect_equal(resolve_exec_mode(NULL), "lazy")
 
-  options(cuplyr.exec_mode = "eager")
+  withr::local_options(cuplyr.exec_mode = "eager")
   expect_equal(resolve_exec_mode(NULL), "eager")
 })
 
-test_that("grouping metadata verbs preserve exec_mode", {
-  old_opt <- getOption("cuplyr.exec_mode")
-  on.exit(options(cuplyr.exec_mode = old_opt))
-  options(cuplyr.exec_mode = "lazy")
-
-  tbl <- new_tbl_gpu(
+# A tbl_gpu with one integer column and no data.
+pointerless_tbl <- function(lazy_ops, exec_mode) {
+  new_tbl_gpu(
     ptr = NULL,
     schema = list(names = "a", types = "INT32"),
-    lazy_ops = NULL,
+    lazy_ops = lazy_ops,
     groups = character(),
-    exec_mode = "eager"
+    exec_mode = exec_mode
   )
+}
+
+test_that("grouping metadata verbs preserve exec_mode", {
+  withr::local_options(cuplyr.exec_mode = "lazy")
+
+  tbl <- pointerless_tbl(NULL, "eager")
 
   grouped <- group_by(tbl, a)
   expect_identical(grouped$exec_mode, "eager")
@@ -49,38 +49,20 @@ test_that("grouping metadata verbs preserve exec_mode", {
 })
 
 test_that("has_pending_ops treats empty list lazy_ops as no pending ops", {
-  tbl <- new_tbl_gpu(
-    ptr = NULL,
-    schema = list(names = "a", types = "INT32"),
-    lazy_ops = list(),
-    groups = character(),
-    exec_mode = "eager"
-  )
+  tbl <- pointerless_tbl(list(), "eager")
 
   expect_false(has_pending_ops(tbl))
 })
 
 test_that("compute accepts legacy empty-list lazy_ops", {
-  tbl <- new_tbl_gpu(
-    ptr = NULL,
-    schema = list(names = "a", types = "INT32"),
-    lazy_ops = list(),
-    groups = character(),
-    exec_mode = "lazy"
-  )
+  tbl <- pointerless_tbl(list(), "lazy")
 
   out <- compute(tbl)
   expect_null(out$lazy_ops)
 })
 
 test_that("compute validates non-empty invalid lazy_ops shape", {
-  tbl <- new_tbl_gpu(
-    ptr = NULL,
-    schema = list(names = "a", types = "INT32"),
-    lazy_ops = list(invalid = TRUE),
-    groups = character(),
-    exec_mode = "lazy"
-  )
+  tbl <- pointerless_tbl(list(invalid = TRUE), "lazy")
 
   expect_error(compute(tbl), "lazy_ops.*AST|Invalid lazy_ops")
 })
@@ -213,25 +195,25 @@ test_that("lazy pipeline chains correctly", {
     select(mpg, kpl, hp)
 
   expect_true(has_pending_ops(result))
-  expect_equal(ast_depth(result$lazy_ops), 4)  # source -> filter -> mutate -> select
+  expect_equal(ast_count_ops(result$lazy_ops), 3L)  # filter -> mutate -> select
 })
 
 # Lazy vs Eager Equivalence Tests
+
+# Returns the collected lazy result.
+expect_lazy_equals_eager <- function(df, pipeline) {
+  eager_result <- collect(pipeline(tbl_gpu(df, lazy = FALSE)))
+  lazy_result <- collect(pipeline(tbl_gpu(df, lazy = TRUE)))
+  expect_equal(eager_result, lazy_result)
+  invisible(lazy_result)
+}
 
 test_that("lazy and eager filter produce same results", {
   skip_if_no_gpu()
 
   df <- data.frame(x = 1:10, y = 10:1)
 
-  eager_result <- tbl_gpu(df, lazy = FALSE) |>
-    filter(x > 5) |>
-    collect()
-
-  lazy_result <- tbl_gpu(df, lazy = TRUE) |>
-    filter(x > 5) |>
-    collect()
-
-  expect_equal(eager_result, lazy_result)
+  expect_lazy_equals_eager(df, function(d) filter(d, x > 5))
 })
 
 test_that("lazy and eager mutate produce same results", {
@@ -239,29 +221,13 @@ test_that("lazy and eager mutate produce same results", {
 
   df <- data.frame(x = 1:10, y = 10:1)
 
-  eager_result <- tbl_gpu(df, lazy = FALSE) |>
-    mutate(z = x + y) |>
-    collect()
-
-  lazy_result <- tbl_gpu(df, lazy = TRUE) |>
-    mutate(z = x + y) |>
-    collect()
-
-  expect_equal(eager_result, lazy_result)
+  expect_lazy_equals_eager(df, function(d) mutate(d, z = x + y))
 })
 
 test_that("lazy and eager select produce same results", {
   skip_if_no_gpu()
 
-  eager_result <- tbl_gpu(mtcars, lazy = FALSE) |>
-    select(mpg, cyl) |>
-    collect()
-
-  lazy_result <- tbl_gpu(mtcars, lazy = TRUE) |>
-    select(mpg, cyl) |>
-    collect()
-
-  expect_equal(eager_result, lazy_result)
+  expect_lazy_equals_eager(mtcars, function(d) select(d, mpg, cyl))
 })
 
 test_that("lazy and eager arrange produce same results", {
@@ -269,15 +235,7 @@ test_that("lazy and eager arrange produce same results", {
 
   df <- data.frame(x = c(3, 1, 2), y = c("c", "a", "b"))
 
-  eager_result <- tbl_gpu(df, lazy = FALSE) |>
-    arrange(x) |>
-    collect()
-
-  lazy_result <- tbl_gpu(df, lazy = TRUE) |>
-    arrange(x) |>
-    collect()
-
-  expect_equal(eager_result, lazy_result)
+  expect_lazy_equals_eager(df, function(d) arrange(d, x))
 })
 
 test_that("lazy and eager complex pipeline produces same results", {
@@ -289,23 +247,14 @@ test_that("lazy and eager complex pipeline produces same results", {
     g = rep(1:10, each = 10)
   )
 
-  eager_result <- tbl_gpu(df, lazy = FALSE) |>
-    filter(x > 0.3) |>
-    mutate(z = x + y) |>
-    mutate(w = z * 2) |>
-    select(g, z, w) |>
-    arrange(desc(w)) |>
-    collect()
-
-  lazy_result <- tbl_gpu(df, lazy = TRUE) |>
-    filter(x > 0.3) |>
-    mutate(z = x + y) |>
-    mutate(w = z * 2) |>
-    select(g, z, w) |>
-    arrange(desc(w)) |>
-    collect()
-
-  expect_equal(eager_result, lazy_result)
+  expect_lazy_equals_eager(df, function(d) {
+    d |>
+      filter(x > 0.3) |>
+      mutate(z = x + y) |>
+      mutate(w = z * 2) |>
+      select(g, z, w) |>
+      arrange(desc(w))
+  })
 })
 
 # Compute and Collapse Tests
@@ -380,10 +329,14 @@ test_that("show_query handles eager tables", {
   expect_output(show_query(tbl), "No pending operations")
 })
 
-# Phase 12: show_query() rendering coverage for every node type added since
-# it was last touched (distinct/slice*/rename/window/join incl. non-equi,
-# semi/anti/cross) -- each step prints as the dplyr call it stands for
-# (R/plan-text.R).
+# Each step prints as the dplyr call it stands for (R/plan-text.R).
+
+expect_query <- function(tbl, ...) {
+  for (text in c(...)) expect_output(show_query(tbl), text, fixed = TRUE)
+}
+
+join_x <- data.frame(k = 1:3, a = 1:3)
+join_y <- data.frame(k = 1:3, b = 4:6)
 
 test_that("show_query renders distinct's key columns and keep_all", {
   skip_if_no_gpu()
@@ -391,7 +344,7 @@ test_that("show_query renders distinct's key columns and keep_all", {
   df <- data.frame(a = c(1, 2, 2, 3), b = c(1, 2, 3, 4))
   tbl <- tbl_gpu(df, lazy = TRUE) |> dplyr::distinct(a, .keep_all = TRUE)
 
-  expect_output(show_query(tbl), "distinct(a, .keep_all = TRUE)", fixed = TRUE)
+  expect_query(tbl, "distinct(a, .keep_all = TRUE)")
 })
 
 test_that("show_query renders slice_min's rank detail (order_by/desc/n/with_ties)", {
@@ -400,7 +353,7 @@ test_that("show_query renders slice_min's rank detail (order_by/desc/n/with_ties
   df <- data.frame(a = c(3, 1, 2), b = 1:3)
   tbl <- tbl_gpu(df, lazy = TRUE) |> dplyr::slice_min(a, n = 1)
 
-  expect_output(show_query(tbl), "slice_min(a, n = 1)", fixed = TRUE)
+  expect_query(tbl, "slice_min(a, n = 1)")
 })
 
 test_that("show_query renders slice_head's n", {
@@ -409,7 +362,7 @@ test_that("show_query renders slice_head's n", {
   df <- data.frame(a = 1:5)
   tbl <- tbl_gpu(df, lazy = TRUE) |> dplyr::slice_head(n = 2)
 
-  expect_output(show_query(tbl), "slice_head(n = 2)", fixed = TRUE)
+  expect_query(tbl, "slice_head(n = 2)")
 })
 
 test_that("show_query renders rename's old -> new map", {
@@ -418,7 +371,7 @@ test_that("show_query renders rename's old -> new map", {
   df <- data.frame(a = 1:3)
   tbl <- tbl_gpu(df, lazy = TRUE) |> dplyr::rename(new_a = a)
 
-  expect_output(show_query(tbl), "rename(new_a = a)", fixed = TRUE)
+  expect_query(tbl, "rename(new_a = a)")
 })
 
 test_that("show_query renders window specs and group_cols", {
@@ -429,49 +382,38 @@ test_that("show_query renders window specs and group_cols", {
     dplyr::group_by(g) |>
     dplyr::mutate(rn = dplyr::row_number())
 
-  expect_output(show_query(tbl), "row_number()", fixed = TRUE)
-  expect_output(show_query(tbl), ".by = g", fixed = TRUE)
+  expect_query(tbl, "row_number()", ".by = g")
 })
 
 test_that("show_query renders an equi join's type and condition", {
   skip_if_no_gpu()
 
-  df1 <- data.frame(k = 1:3, a = 1:3)
-  df2 <- data.frame(k = 1:3, b = 4:6)
-  tbl <- dplyr::inner_join(tbl_gpu(df1, lazy = TRUE), tbl_gpu(df2, lazy = TRUE), by = "k")
+  x <- tbl_gpu(join_x, lazy = TRUE)
+  y <- tbl_gpu(join_y, lazy = TRUE)
+  tbl <- dplyr::inner_join(x, y, by = "k")
 
-  expect_output(show_query(tbl), "inner_join(y, by = join_by(k))", fixed = TRUE)
+  expect_query(tbl, "inner_join(y, by = join_by(k))")
 })
 
 test_that("show_query renders semi/anti/cross join types", {
   skip_if_no_gpu()
 
-  df1 <- data.frame(k = 1:3, a = 1:3)
-  df2 <- data.frame(k = 1:3, b = 4:6)
+  x <- tbl_gpu(join_x, lazy = TRUE)
+  y <- tbl_gpu(join_y, lazy = TRUE)
 
-  expect_output(
-    show_query(dplyr::semi_join(tbl_gpu(df1, lazy = TRUE), tbl_gpu(df2, lazy = TRUE), by = "k")),
-    "semi_join(y, by = join_by(k))", fixed = TRUE
-  )
-  expect_output(
-    show_query(dplyr::anti_join(tbl_gpu(df1, lazy = TRUE), tbl_gpu(df2, lazy = TRUE), by = "k")),
-    "anti_join(y, by = join_by(k))", fixed = TRUE
-  )
-  expect_output(
-    show_query(dplyr::cross_join(tbl_gpu(df1, lazy = TRUE), tbl_gpu(df2, lazy = TRUE))),
-    "cross_join(y)", fixed = TRUE
-  )
+  expect_query(dplyr::semi_join(x, y, by = "k"), "semi_join(y, by = join_by(k))")
+  expect_query(dplyr::anti_join(x, y, by = "k"), "anti_join(y, by = join_by(k))")
+  expect_query(dplyr::cross_join(x, y), "cross_join(y)")
 })
 
 test_that("show_query renders a non-equi join's condition operator", {
   skip_if_no_gpu()
 
-  df1 <- data.frame(k = 1:3, a = 1:3)
-  df2 <- data.frame(k = 1:3, b = 4:6)
-  tbl <- dplyr::inner_join(tbl_gpu(df1, lazy = TRUE), tbl_gpu(df2, lazy = TRUE),
-                           by = dplyr::join_by(k >= k))
+  x <- tbl_gpu(join_x, lazy = TRUE)
+  y <- tbl_gpu(join_y, lazy = TRUE)
+  tbl <- dplyr::inner_join(x, y, by = dplyr::join_by(k >= k))
 
-  expect_output(show_query(tbl), "inner_join(y, by = join_by(k >= k))", fixed = TRUE)
+  expect_query(tbl, "inner_join(y, by = join_by(k >= k))")
 })
 
 # Edge Cases
@@ -501,15 +443,7 @@ test_that("column replacement works in lazy mode", {
 
   df <- data.frame(x = 1:5, y = 6:10)
 
-  eager_result <- tbl_gpu(df, lazy = FALSE) |>
-    mutate(x = x * 2) |>
-    collect()
-
-  lazy_result <- tbl_gpu(df, lazy = TRUE) |>
-    mutate(x = x * 2) |>
-    collect()
-
-  expect_equal(eager_result, lazy_result)
+  lazy_result <- expect_lazy_equals_eager(df, function(d) mutate(d, x = x * 2))
   expect_equal(lazy_result$x, c(2, 4, 6, 8, 10))
 })
 
@@ -525,4 +459,18 @@ test_that("chained mutations with dependencies work", {
 
   expect_equal(result$y, 2:6)
   expect_equal(result$z, (2:6) * 2)
+})
+
+test_that("lazy constant mutate keeps the row count when all inputs are pruned", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1, 1, 2), x = c(1, NA, 3), y = c(TRUE, FALSE, NA))
+  pipelines <- list(
+    function(d) dplyr::transmute(d, a = TRUE),
+    function(d) dplyr::mutate(d, a = TRUE, .keep = "none"),
+    function(d) dplyr::mutate(d, a = FALSE, .keep = "used"),
+    function(d) dplyr::mutate(d, a = 1L) |> dplyr::select(a)
+  )
+  for (p in pipelines) {
+    expect_same_as_dplyr_lazy(df, p)
+  }
 })

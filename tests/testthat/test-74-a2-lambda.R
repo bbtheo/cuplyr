@@ -1,28 +1,23 @@
-# (#74) A lambda whose formals have no default (a missing arg in the formals
-# pairlist) and whose body names min()/max() went through every verb that
-# screens its dots for min()/max(na.rm =), and stopped them with
-# `argument "el" is missing, with no default`.
+# A lambda whose formals have no default (a missing arg in the formals pairlist) and
+# whose body names min()/max(), in every verb that screens its dots for
+# min()/max(na.rm =).
 
 lambda_df <- function() tibble::tibble(x = c(1, 5, 3), g = c(1L, 1L, 2L))
 
 test_that("mutate() and transmute() with a lambda naming min()/max() match dplyr", {
   skip_if_no_gpu()
   df <- lambda_df()
-  expect_same_as_dplyr(df, \(d) mutate(d, z = sapply(x, function(v) min(v, 2))))
-  expect_same_as_dplyr_lazy(df, \(d) mutate(d, z = sapply(x, function(v) min(v, 2))))
-  expect_same_as_dplyr(df, \(d) transmute(d, z = sapply(x, function(v) max(v, 2))))
-  expect_same_as_dplyr_lazy(df, \(d) transmute(d, z = sapply(x, function(v) max(v, 2))))
+  expect_dplyr_both(df, \(d) mutate(d, z = sapply(x, function(v) min(v, 2))))
+  expect_dplyr_both(df, \(d) transmute(d, z = sapply(x, function(v) max(v, 2))))
   # a formal with a default, and a body that calls max(na.rm = TRUE)
   expect_same_as_dplyr(df, \(d) mutate(d, z = sapply(x, function(v, w = 2) max(v, w))))
-  expect_same_as_dplyr(df, \(d) mutate(d, z = sapply(x, function(v) max(v, 2, na.rm = TRUE))))
-  expect_same_as_dplyr_lazy(df, \(d) mutate(d, z = sapply(x, function(v) max(v, 2, na.rm = TRUE))))
+  expect_dplyr_both(df, \(d) mutate(d, z = sapply(x, function(v) max(v, 2, na.rm = TRUE))))
 })
 
 test_that("filter() with a lambda naming min()/max() matches dplyr", {
   skip_if_no_gpu()
   df <- lambda_df()
-  expect_same_as_dplyr(df, \(d) filter(d, sapply(x, function(v) max(v, 2)) > 2))
-  expect_same_as_dplyr_lazy(df, \(d) filter(d, sapply(x, function(v) max(v, 2)) > 2))
+  expect_dplyr_both(df, \(d) filter(d, sapply(x, function(v) max(v, 2)) > 2))
   expect_same_as_dplyr(df, \(d) filter(d, sapply(x, function(v, w = 2) min(v, w)) > 1))
 })
 
@@ -43,12 +38,7 @@ test_that("add_count()'s notice says how often dplyr evaluates the keys and `wt`
   df <- tibble::tibble(g = c(1, 1, 2), x = c(1, 2, 3))
   f <- function() 1
   reason <- function(expr) {
-    got <- list()
-    withCallingHandlers(
-      expr,
-      cuplyr_cpu_fallback = function(c) got[[length(got) + 1L]] <<- c,
-      warning = function(w) invokeRestart("muffleWarning")
-    )
+    got <- suppressWarnings(conditions_of(expr, "cuplyr_cpu_fallback"))
     expect_length(got, 1L)
     got[[1L]]$reason
   }

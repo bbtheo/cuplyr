@@ -240,3 +240,71 @@ run_with_pool_off <- function(fn, ...) {
     env = c(CUPLYR_MEMORY_POOL = "0")
   )
 }
+
+# Rows each transfer from the GPU returned (`rows` of the result), recorded
+# through the native calls.
+local_transfer_log <- function(env = parent.frame()) {
+  log <- new.env()
+  log$rows <- integer()
+  logged <- function(real, columns = identity) {
+    force(real)
+    function(...) {
+      res <- real(...)
+      log$rows <- c(log$rows, max(lengths(columns(res)), 0L))
+      res
+    }
+  }
+  testthat::local_mocked_bindings(
+    gpu_head = logged(gpu_head),
+    gpu_collect = logged(gpu_collect),
+    gpu_collect_slice = logged(gpu_collect_slice),
+    # the group data (keys pointer, offsets, row permutation)
+    gpu_group_info = logged(gpu_group_info, function(res) res[c("offsets", "perm")]),
+    .package = "cuplyr",
+    .env = env
+  )
+  log
+}
+
+# Unset every option and environment variable that memory_resource_config() reads.
+local_memory_switches_unset <- function(env = parent.frame()) {
+  withr::local_options(
+    cuplyr.memory_resource = NULL, cuplyr.memory_pool = NULL,
+    cuplyr.pool_initial = NULL, cuplyr.release_threshold = NULL,
+    .local_envir = env
+  )
+  withr::local_envvar(
+    CUPLYR_MEMORY_RESOURCE = NA, CUPLYR_MEMORY_POOL = NA,
+    CUPLYR_POOL_INITIAL = NA, CUPLYR_RELEASE_THRESHOLD = NA,
+    .local_envir = env
+  )
+}
+
+# A gpu_mr_install() that creates every resource but the kinds in `fail`. Returns an
+# environment that records the calls: `kinds` and `enabled`.
+local_mock_mr_install <- function(fail = character(), env = parent.frame()) {
+  calls <- new.env()
+  calls$kinds <- character()
+  calls$enabled <- logical()
+  local_mocked_bindings(
+    gpu_mr_exists = function() FALSE,
+    gpu_mr_install = function(enabled, kind, initial, release_threshold) {
+      calls$kinds <- c(calls$kinds, kind)
+      calls$enabled <- c(calls$enabled, enabled)
+      # as the real one: switched off (and none to reuse) creates nothing
+      if (!enabled) return("cuda")
+      if (kind %in% fail) stop("could not create the ", kind, " memory resource: not supported")
+      kind
+    },
+    .env = env
+  )
+  calls
+}
+
+# Sets the staging chunk size of GPU transfers until `env` exits. Returns the
+# size it replaced.
+local_chunk_bytes <- function(bytes, env = parent.frame()) {
+  old <- gpu_transfer_set_chunk_bytes(bytes)
+  withr::defer(gpu_transfer_set_chunk_bytes(old), envir = env)
+  invisible(old)
+}

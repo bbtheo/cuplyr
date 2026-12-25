@@ -1,4 +1,4 @@
-# #15: a lazy plan's filter() moves below arrange() and rename(), and below a
+# A lazy plan's filter() moves below arrange() and rename(), and below a
 # grouped summarise() and a grouped window mutate() when it reads only their
 # key columns. It stays after distinct() (by decision: no gain measured, a loss
 # when the filter keeps everything). The results must stay dplyr's; the plan
@@ -7,23 +7,12 @@
 # plans without the change.
 
 # (dplyr is not attached under load_all(): the helpers the pipelines call)
-first <- dplyr::first
-nth <- dplyr::nth
-lag <- dplyr::lag
-lead <- dplyr::lead
-min_rank <- dplyr::min_rank
-row_number <- dplyr::row_number
-desc <- dplyr::desc
-if_any <- dplyr::if_any
-if_all <- dplyr::if_all
-cur_group_id <- dplyr::cur_group_id
-n <- dplyr::n
-count <- dplyr::count
-add_count <- dplyr::add_count
-rename_with <- dplyr::rename_with
-relocate <- dplyr::relocate
+for (p15_fn in c("first", "nth", "lag", "lead", "min_rank", "row_number", "desc", "if_any", "if_all",
+                 "cur_group_id", "n", "count", "add_count", "rename_with", "relocate")) {
+  assign(p15_fn, getExportedValue("dplyr", p15_fn))
+}
 
-df15 <-tibble::tibble(
+df15 <- tibble::tibble(
   g = c(1L, 1L, 2L, 2L, 3L, NA, 3L, 1L, 2L, NA),
   h = c("a", "b", "a", "b", "a", "b", NA, "a", "c", "a"),
   f = factor(c("u", "v", "u", "w", "v", "u", "w", NA, "u", "v"), levels = c("u", "v", "w", "z")),
@@ -43,33 +32,30 @@ p15_at <- function(lines, text, start = FALSE) {
   which(hit)[1L]
 }
 
-p15_order <- function(p, filter_prefix, step_text) {
-  l <- p15_lines(p)
-  list(f = p15_at(l, filter_prefix, start = TRUE), s = p15_at(l, step_text), text = paste(l, collapse = "\n"))
+# The first filter line starting with `filter_prefix` runs before (`below`) or
+# after the first line holding `step_text`.
+expect_filter_order <- function(p, filter_prefix, step_text, below) {
+  lines <- p15_lines(p)
+  text <- paste(lines, collapse = "\n")
+  filter_at <- p15_at(lines, filter_prefix, start = TRUE)
+  step_at <- p15_at(lines, step_text)
+  expect_false(is.na(filter_at), info = paste0("no line starting with ", filter_prefix, " in:\n", text))
+  expect_false(is.na(step_at), info = paste0("no line holding ", step_text, " in:\n", text))
+  if (!is.na(filter_at) && !is.na(step_at)) {
+    expect_true(if (below) filter_at < step_at else filter_at > step_at,
+                info = paste0(filter_prefix, " and ", step_text, ":\n", text))
+  }
 }
 
-# The first filter line starting with `filter_prefix` runs before the first
-# line holding `step_text`.
 expect_filter_below <- function(p, filter_prefix, step_text) {
-  o <- p15_order(p, filter_prefix, step_text)
-  expect_false(is.na(o$f), info = paste0("no line starting with ", filter_prefix, " in:\n", o$text))
-  expect_false(is.na(o$s), info = paste0("no line holding ", step_text, " in:\n", o$text))
-  if (!is.na(o$f) && !is.na(o$s)) {
-    expect_true(o$f < o$s, info = paste0(filter_prefix, " should run before ", step_text, ":\n", o$text))
-  }
+  expect_filter_order(p, filter_prefix, step_text, below = TRUE)
 }
 
-# ... and the opposite: the filter stays after the step.
 expect_filter_above <- function(p, filter_prefix, step_text) {
-  o <- p15_order(p, filter_prefix, step_text)
-  expect_false(is.na(o$f), info = paste0("no line starting with ", filter_prefix, " in:\n", o$text))
-  expect_false(is.na(o$s), info = paste0("no line holding ", step_text, " in:\n", o$text))
-  if (!is.na(o$f) && !is.na(o$s)) {
-    expect_true(o$f > o$s, info = paste0(filter_prefix, " should run after ", step_text, ":\n", o$text))
-  }
+  expect_filter_order(p, filter_prefix, step_text, below = FALSE)
 }
 
-# `code` with the barrier pushdown switched off (main's plans).
+# `code` with the barrier pushdown switched off.
 with_barrier_pushdown_off <- function(code) {
   old <- barrier_filter_pushdown(FALSE)
   on.exit(barrier_filter_pushdown(old), add = TRUE)
@@ -78,21 +64,20 @@ with_barrier_pushdown_off <- function(code) {
 
 lazy15 <- function(df = df15) tbl_gpu(df, lazy = TRUE)
 
-# Collect `p` and dplyr's `want`, recording the warnings of each.
-warnings_of <- function(expr) {
-  msgs <- character()
-  value <- withCallingHandlers(expr, warning = function(w) {
-    msgs <<- c(msgs, conditionMessage(w))
-    invokeRestart("muffleWarning")
-  })
-  list(value = value, warnings = msgs)
+# `pipe` gives dplyr's rows on a lazy table, and both sides warn with `text`.
+expect_same_warning <- function(df, pipe, text) {
+  want <- value_and_warnings(pipe(df))
+  got <- value_and_warnings(collect(pipe(lazy15(df))))
+  expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
+  expect_true(any(grepl(text, want$warnings)))
+  expect_true(any(grepl(text, got$warnings)), info = paste(got$warnings, collapse = "; "))
 }
 
 # -----------------------------------------------------------------------------
 # The switch
 # -----------------------------------------------------------------------------
 
-test_that("barrier_filter_pushdown() reads and sets the switch, and FALSE keeps main's plans", {
+test_that("barrier_filter_pushdown() reads and sets the switch, and FALSE keeps every filter where it is written", {
   skip_if_no_gpu()
   expect_true(barrier_filter_pushdown())
   old <- barrier_filter_pushdown(FALSE)
@@ -125,13 +110,11 @@ test_that("a filter after arrange() runs before the sort and keeps dplyr's rows 
     function(d) d |> arrange(desc(x)) |> filter(y > 2L) |> head(3L),
     function(d) d |> filter(y > 1L) |> arrange(x) |> filter(g != 2L) |> select(g, x)
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("arrange case", i))
-  }
+  oracle_lazy_each(df15, pipes)
   expect_filter_below(lazy15() |> arrange(x) |> filter(y > 2L), "filter(", "arrange(")
   expect_filter_below(lazy15() |> arrange(x) |> mutate(z = y * 2) |> filter(y > 3L), "filter(", "arrange(")
   # (an integer product is checked for overflow on every row dplyr's mutate()
-  # sees, F70: the filter stays above that mutate, so it never reaches the sort)
+  # sees: the filter stays above that mutate, so it never reaches the sort)
   expect_filter_above(lazy15() |> arrange(x) |> mutate(z = y * 2L) |> filter(y > 3L), "filter(", "mutate(z")
   expect_filter_below(lazy15() |> arrange(desc(h), x) |> filter(h != "a" | is.na(x)), "filter(", "arrange(")
 })
@@ -157,9 +140,7 @@ test_that("predicates that depend on row order or position stay after arrange()"
     function(d) d |> group_by(g) |> arrange(x) |> filter(n() > 2L),
     function(d) d |> group_by(h) |> arrange(y) |> filter(lead(x) > x)
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("order case", i))
-  }
+  oracle_lazy_each(df15, pipes)
   # the window step that computes the position stays above the sort
   l <- p15_lines(lazy15() |> arrange(x) |> filter(row_number() <= 3L))
   expect_true(p15_at(l, "arrange(") < p15_at(l, "row_number()"), info = paste(l, collapse = "\n"))
@@ -170,11 +151,7 @@ test_that("predicates that depend on row order or position stay after arrange()"
 test_that("an integer-overflow predicate moved below arrange() still warns as dplyr does", {
   skip_if_no_gpu()
   pipe <- function(d) d |> arrange(x) |> filter(y * 1000000000L > 0L)
-  want <- warnings_of(pipe(df15))
-  got <- warnings_of(collect(pipe(lazy15())))
-  expect_equal(tibble::as_tibble(got$value), want$value)
-  expect_true(any(grepl("integer overflow", want$warnings)))
-  expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
+  expect_same_warning(df15, pipe, "integer overflow")
 })
 
 test_that("arrange() then filter() on zero rows", {
@@ -199,9 +176,7 @@ test_that("a filter after rename() reads the old names below it", {
     function(d) d |> rename(ff = f) |> filter(ff == "u"),
     function(d) d |> rename(day = dt) |> filter(day >= as.Date("2020-01-03"))
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("rename case", i))
-  }
+  oracle_lazy_each(df15, pipes)
   p <- lazy15() |> rename(z = x) |> filter(z > 2)
   expect_filter_below(p, "filter(x", "rename(")
   expect_filter_below(lazy15() |> rename(z = x) |> filter(.data$z > 2), "filter(x", "rename(")
@@ -235,12 +210,8 @@ test_that("rename_with(), a renaming select() and relocate() take the same route
     function(d) d |> select(z = x, y, g) |> filter(z > 2),
     function(d) d |> relocate(z = x, .after = y) |> filter(z > 0)
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("rename-like case", i))
-  }
-  expect_filter_below(pipes[[1]](lazy15()), "filter(x", "rename(")
-  expect_filter_below(pipes[[2]](lazy15()), "filter(x", "rename(")
-  expect_filter_below(pipes[[3]](lazy15()), "filter(x", "rename(")
+  oracle_lazy_each(df15, pipes)
+  for (pipe in pipes) expect_filter_below(pipe(lazy15()), "filter(x", "rename(")
 })
 
 # -----------------------------------------------------------------------------
@@ -259,13 +230,8 @@ test_that("a filter on the group keys runs before a grouped summarise()", {
     function(d) d |> count(g, h) |> filter(h == "a"),
     function(d) d |> filter(y > 1L) |> group_by(g) |> summarise(m = mean(x)) |> filter(g < 3L) |> arrange(desc(m))
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("summarise case", i))
-  }
-  expect_filter_below(pipes[[1]](lazy15()), "filter(", "summarise(")
-  expect_filter_below(pipes[[4]](lazy15()), "filter(", "summarise(")
-  expect_filter_below(pipes[[5]](lazy15()), "filter(", "summarise(")
-  expect_filter_below(pipes[[7]](lazy15()), "filter(", "summarise(")
+  oracle_lazy_each(df15, pipes)
+  for (pipe in pipes[c(1L, 4L, 5L, 7L)]) expect_filter_below(pipe(lazy15()), "filter(", "summarise(")
 })
 
 test_that(".groups and .by: the result's groups and row order are dplyr's", {
@@ -277,9 +243,7 @@ test_that(".groups and .by: the result's groups and row order are dplyr's", {
     function(d) d |> summarise(m = mean(x), .by = c(h, g)) |> filter(g == 1L | is.na(g)),
     function(d) d |> summarise(n = n(), .by = f) |> filter(!is.na(f))
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste(".groups/.by case", i))
-  }
+  oracle_lazy_each(df15, pipes)
   expect_filter_below(pipes[[1]](lazy15()), "filter(", "summarise(")
   expect_filter_below(pipes[[4]](lazy15()), "filter(", "summarise(")
 })
@@ -302,9 +266,7 @@ test_that("an ungrouped summarise() keeps the filter after it", {
     function(d) d |> summarise(n = n(), s = sum(x, na.rm = TRUE)) |> filter(FALSE),
     function(d) d |> summarise(n = n()) |> filter(n > 3L)
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("ungrouped case", i))
-  }
+  oracle_lazy_each(df15, pipes)
   expect_filter_above(pipes[[1]](lazy15()), "filter(", "summarise(")
   # grouped, a constant predicate keeps or drops every group either way
   expect_same_as_dplyr_lazy(df15, function(d) d |> group_by(g) |> summarise(n = n()) |> filter(FALSE))
@@ -317,9 +279,7 @@ test_that("a key the summarise() recomputes is not a key for the filter", {
     function(d) d |> group_by(g, h) |> summarise(h = first(x)) |> filter(h > 2),
     function(d) d |> group_by(r = y %% 2L) |> summarise(g = max(g, na.rm = TRUE)) |> filter(g > 1L)
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("recomputed key case", i))
-  }
+  oracle_lazy_each(df15, pipes)
 })
 
 test_that("factor keys with .drop = FALSE keep dplyr's empty groups", {
@@ -329,9 +289,7 @@ test_that("factor keys with .drop = FALSE keep dplyr's empty groups", {
     function(d) d |> group_by(f, .drop = FALSE) |> summarise(n = n()) |> filter(f %in% c("u", "z")),
     function(d) d |> group_by(f, h, .drop = FALSE) |> summarise(n = n(), .groups = "drop") |> filter(f == "z" | h == "a")
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste(".drop = FALSE case", i))
-  }
+  oracle_lazy_each(df15, pipes)
 })
 
 test_that("summaries around the reducers, temp columns and cur_group_id() stay dplyr's", {
@@ -343,9 +301,7 @@ test_that("summaries around the reducers, temp columns and cur_group_id() stay d
     function(d) d |> group_by(g) |> summarise(m = mean(x)) |> filter(runif(n()) < 2),
     function(d) d |> group_by(g) |> summarise(m = mean(x)) |> filter(runif(n()) > 2)
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("reducer case", i))
-  }
+  oracle_lazy_each(df15, pipes)
   expect_filter_below(pipes[[1]](lazy15()), "filter(", "summarise(")
   expect_filter_below(pipes[[2]](lazy15()), "filter(g", "summarise(")
 })
@@ -361,9 +317,7 @@ test_that("a double key is never filtered before the summarise(): 0 and -0 share
     function(d) d |> distinct(k, .keep_all = TRUE) |> filter(1 / k > 0),
     function(d) d |> distinct(k) |> filter(is.nan(k))
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(dk, pipes[[i]], info = paste("double key case", i))
-  }
+  oracle_lazy_each(dk, pipes)
   # -0 first: distinct() keeps the -0 row, whose 1/k is -Inf
   dk2 <- tibble::tibble(k = c(-0, 0, 1), v = 1:3)
   expect_same_as_dplyr_lazy(dk2, function(d) d |> distinct(k, .keep_all = TRUE) |> filter(1 / k > 0))
@@ -377,21 +331,14 @@ test_that("min()/max() that warn for a dropped group still warn", {
     function(d) d |> group_by(g) |> summarise(m = min(x, na.rm = TRUE)) |> filter(g != 2L),
     function(d) d |> group_by(g) |> mutate(m = max(x, na.rm = TRUE)) |> filter(g != 2L)
   )) {
-    want <- warnings_of(pipe(dw))
-    got <- warnings_of(collect(pipe(tbl_gpu(dw, lazy = TRUE))))
-    expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
-    expect_true(any(grepl("no non-missing arguments", want$warnings)))
-    expect_true(any(grepl("no non-missing arguments", got$warnings)), info = paste(got$warnings, collapse = "; "))
+    expect_same_warning(dw, pipe, "no non-missing arguments")
   }
 })
 
 test_that("an integer-overflow key predicate keeps dplyr's rows and warning", {
   skip_if_no_gpu()
   pipe <- function(d) d |> group_by(g) |> summarise(m = mean(x)) |> filter(g * 1500000000L > 0L)
-  want <- warnings_of(pipe(df15))
-  got <- warnings_of(collect(pipe(lazy15())))
-  expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
-  expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
+  expect_same_warning(df15, pipe, "integer overflow")
 })
 
 # -----------------------------------------------------------------------------
@@ -409,9 +356,7 @@ test_that("a key filter after a grouped window mutate() runs before the window",
     function(d) d |> add_count(g) |> filter(g >= 2L),
     function(d) d |> group_by(g) |> filter(y > mean(y)) |> filter(g != 1L)
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("window case", i))
-  }
+  oracle_lazy_each(df15, pipes)
   expect_filter_below(pipes[[1]](lazy15()), "filter(g", "cumsum(x)")
   expect_filter_below(pipes[[2]](lazy15()), "filter(g", "cumsum(x)")
   expect_filter_below(pipes[[3]](lazy15()), "filter(g", "lag(")
@@ -428,9 +373,7 @@ test_that("ungrouped windows and predicates on window outputs keep the filter af
     function(d) d |> group_by(g) |> mutate(c = cumsum(x)) |> filter(g > 1L, c > 3),
     function(d) d |> group_by(g) |> mutate(id = cur_group_id()) |> filter(g > 1L)
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("window stays case", i))
-  }
+  oracle_lazy_each(df15, pipes)
   expect_filter_above(pipes[[1]](lazy15()), "filter(g", "row_number()")
   expect_filter_above(pipes[[2]](lazy15()), "filter(c", "cumsum(x)")
   expect_filter_below(pipes[[3]](lazy15()), "filter(g", "cumsum(x)")
@@ -441,10 +384,7 @@ test_that("an integer cumsum() that overflows in a dropped group still warns", {
   skip_if_no_gpu()
   dw <- tibble::tibble(g = c(1L, 1L, 2L, 2L, 3L), big = c(1L, 1L, 2000000000L, 2000000000L, 1L))
   pipe <- function(d) d |> group_by(g) |> mutate(c = cumsum(big)) |> filter(g != 2L)
-  want <- warnings_of(pipe(dw))
-  got <- warnings_of(collect(pipe(tbl_gpu(dw, lazy = TRUE))))
-  expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
-  expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
+  expect_same_warning(dw, pipe, "integer overflow")
 })
 
 # -----------------------------------------------------------------------------
@@ -465,14 +405,10 @@ test_that("a filter on the distinct columns stays after distinct()", {
     function(d) d |> distinct(z = y %% 3L) |> filter(z == 1L),
     function(d) d |> distinct() |> filter(g > 1L)
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(df15, pipes[[i]], info = paste("distinct case", i))
-  }
+  oracle_lazy_each(df15, pipes)
   # a key predicate, with and without .keep_all = TRUE, a grouped distinct()
   # (on the group key and on the distinct column) and distinct() of every column
-  for (i in c(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L)) {
-    expect_filter_above(pipes[[i]](lazy15()), "filter(", "distinct(")
-  }
+  for (pipe in pipes) expect_filter_above(pipe(lazy15()), "filter(", "distinct(")
 })
 
 test_that("distinct(.keep_all = TRUE): a predicate on another column stays after it", {
@@ -483,11 +419,9 @@ test_that("distinct(.keep_all = TRUE): a predicate on another column stays after
     function(d) d |> distinct(k, .keep_all = TRUE) |> filter(s == "q"),
     function(d) d |> distinct(k, .keep_all = TRUE) |> filter(k == 2L, s == "q")
   )
-  for (i in seq_along(pipes)) {
-    expect_same_as_dplyr_lazy(dd, pipes[[i]], info = paste("keep_all case", i))
-  }
-  expect_filter_above(pipes[[1]](tbl_gpu(dd, lazy = TRUE)), "filter(", "distinct(")
-  expect_filter_above(pipes[[2]](tbl_gpu(dd, lazy = TRUE)), "filter(", "distinct(")
+  oracle_lazy_each(dd, pipes)
+  expect_filter_above(pipes[[1]](lazy15(dd)), "filter(", "distinct(")
+  expect_filter_above(pipes[[2]](lazy15(dd)), "filter(", "distinct(")
 })
 
 # -----------------------------------------------------------------------------
@@ -548,29 +482,21 @@ test_that("eager tables are unchanged: each verb runs where it is written", {
 })
 
 # -----------------------------------------------------------------------------
-# Guards (review of round 1): every predicate of one filter() sees the same rows
+# Guards: every predicate of one filter() sees the same rows
 # -----------------------------------------------------------------------------
 
 test_that("a key predicate stays with a sibling that warns by its rows (summarise)", {
   skip_if_no_gpu()
   a <- tibble::tibble(g = c(1L, 1L, 2L), x = c(1, 2, 3))
   pipe <- function(d) d |> group_by(g) |> summarise(n = n()) |> filter(g > 1L, n * 1500000000L > 0L)
-  want <- warnings_of(pipe(a))
-  got <- warnings_of(collect(pipe(tbl_gpu(a, lazy = TRUE))))
-  expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
-  expect_true(any(grepl("integer overflow", want$warnings)))
-  expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
+  expect_same_warning(a, pipe, "integer overflow")
 })
 
 test_that("a filter split over a mutate keeps a sibling that warns by its rows", {
   skip_if_no_gpu()
   b <- tibble::tibble(x = c(1, 2), y = c(2000000000L, 1L))
   pipe <- function(d) d |> mutate(z = abs(y)) |> filter(x > 1, z * 2L > 0L)
-  want <- warnings_of(pipe(b))
-  got <- warnings_of(collect(pipe(tbl_gpu(b, lazy = TRUE))))
-  expect_equal(tibble::as_tibble(got$value), tibble::as_tibble(want$value))
-  expect_true(any(grepl("integer overflow", want$warnings)))
-  expect_true(any(grepl("integer overflow", got$warnings)), info = paste(got$warnings, collapse = "; "))
+  expect_same_warning(b, pipe, "integer overflow")
 })
 
 test_that("quantile() over a group with NA errors even when the filter drops that group", {

@@ -1,18 +1,12 @@
-# F68a acceptance tests: making lazy verb calls cheap must not change what a
-# lazy plan computes, which schema it reports, or when it raises errors.
-#
-# F68a caches the schema/IR work that recording and lowering used to redo
-# (current_schema() re-inferred the whole pending AST on every verb; lowering
-# and the optimizer re-inferred every node's input schema). These tests pin the
-# contract the caches have to keep:
-# - the schema a lazy table reports is exactly what the pending AST infers
-#   (names, types, factor levels, time zones), for every verb that records a
-#   node, so a cached schema can stand in for the inference;
-# - results equal dplyr's and the eager path's, also when plans share
-#   prefixes, are collected twice, are extended after a collect, or are built
-#   from same-named sources whose types differ;
-# - every user-facing error still comes from the verb call, not collect(), and
-#   is the eager path's error.
+# The schema a lazy table carries is a cache of what its pending AST infers.
+# These tests pin the contract of the cache:
+# - the stored schema is exactly the inferred one (names, types, factor levels,
+#   time zones) for every verb that records a node;
+# - results equal dplyr's and the eager path's, also when plans share prefixes,
+#   are collected twice, are extended after a collect, or are built from
+#   same-named sources whose types differ;
+# - every user-facing error comes from the verb call, not collect(), and is the
+#   eager path's error.
 
 f68_df <- function(n = 40L) {
   set.seed(68L)
@@ -27,15 +21,6 @@ f68_df <- function(n = 40L) {
     t = as.POSIXct("2024-03-10 12:00:00", tz = "America/New_York") + 3600 * seq_len(n),
     stringsAsFactors = FALSE
   )
-}
-
-f68_pipeline <- function(d) {
-  d |>
-    filter(x > 0.1) |>
-    mutate(z = x * y + w) |>
-    group_by(g) |>
-    summarise(m = mean(z), n = n()) |>
-    arrange(desc(m))
 }
 
 # The schema a lazy table carries must be what its pending AST infers.
@@ -54,18 +39,17 @@ f68_expect_lazy_is_eager <- function(df, pipeline, label) {
   invisible(lz)
 }
 
-test_that("F62's pipeline matches dplyr lazily: plain, NA, grouped input, zero rows", {
+test_that("a 5-verb pipeline matches dplyr lazily: plain, NA, grouped input, zero rows", {
   skip_if_no_gpu()
   df <- f68_df()
-  expect_same_as_dplyr_lazy(df[c("g", "x", "y", "w")], f68_pipeline)
-  expect_same_as_dplyr(df[c("g", "x", "y", "w")], f68_pipeline)
+  expect_dplyr_both(df[c("g", "x", "y", "w")], pipeline5)
   # every row filtered out: an empty summarise
   expect_same_as_dplyr_lazy(df[c("g", "x", "y", "w")], function(d) {
     d |> filter(x > 2) |> mutate(z = x * y + w) |> group_by(g) |>
       summarise(m = mean(z), n = n()) |> arrange(desc(m))
   })
   # zero-row input
-  expect_same_as_dplyr_lazy(df[0, c("g", "x", "y", "w")], f68_pipeline)
+  expect_same_as_dplyr_lazy(df[0, c("g", "x", "y", "w")], pipeline5)
   # grouped before the pipeline, .groups kept
   expect_same_as_dplyr_lazy(df[c("g", "x", "y", "w", "s")], function(d) {
     d |> group_by(s) |> filter(x > 0.1) |> mutate(z = x * y + w) |>

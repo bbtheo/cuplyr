@@ -1,27 +1,6 @@
-# Issue #19 acceptance tests: a table with rows but no columns (N x 0) keeps
-# its row count through verbs, collect() and print(), eager and lazy.
-#
-# dplyr 1.2.1 contract (verified with real dplyr on plain tibbles):
-# - mutate() that leaves no column (`col = NULL` for every column, `.keep =
-#   "none"`/"used"` with nothing left, with or without `.by`) -> n x 0,
-#   ungrouped; dropping a group_by() column with NULL is an error.
-# - filter()/filter_out() on n x 0: any mask (literal, env vector,
-#   row_number(), n()) selects rows of the n.
-# - cross_join(): n x 0 by m x 0 -> (n * m) x 0; n x 0 by y -> y repeated n
-#   times (vec_rep(y, n)); x by m x 0 -> each x row m times (vec_rep_each),
-#   x's groups kept; a 0-row side gives 0 rows.
-# - `by = character()` joins (deprecated cross spelling) with an n x 0 side:
-#   mutating joins are cross joins; semi_join() keeps all of x when y has rows,
-#   none otherwise; anti_join() the reverse.
-# - Set operations of two zero-column tables: intersect() -> 1 x 0 when both
-#   have rows; setdiff() -> 1 x 0 when only x has rows; symdiff() -> 1 x 0 when
-#   exactly one has rows; union() -> 1 x 0 unless both are empty; union_all()
-#   adds the counts; setequal() compares "has rows". A zero-column and a
-#   non-zero-column table are incompatible (error).
-# - vctrs: vec_size()/vec_slice()/vec_rep()/vec_ptype() of an n x 0 table.
-# - reframe() with a named zero-column data frame result recycles it like any
-#   other result (dplyr #6509), also when that data frame is a tbl_gpu.
-# - print(): the header shows the n x 0 dimensions.
+# A table with rows but no columns (n x 0) keeps its row count through verbs,
+# collect() and print(), eager and lazy, as in dplyr. Its joins are cross joins,
+# and its set operations compare only whether the tables have rows.
 
 p19_df <- function() {
   tibble::tibble(
@@ -32,16 +11,6 @@ p19_df <- function() {
 }
 
 p19_zero <- function(n) tibble::new_tibble(list(), nrow = n)
-
-# A second table for a two-table pipeline, in the same form as `d` (a tibble
-# for the dplyr oracle, a tbl_gpu in d's exec mode on the GPU side).
-p19_like <- function(d, y) {
-  if (is_tbl_gpu(d)) {
-    tbl_gpu(y, lazy = identical(.subset2(d, "exec_mode"), "lazy"))
-  } else {
-    tibble::as_tibble(y)
-  }
-}
 
 # Parity eager and lazy, plus dim(): expect_equal() is lax about the row count
 # of zero-column tibbles, so it is checked on its own.
@@ -73,9 +42,7 @@ p19_expect_shape <- function(x, n) {
   expect_identical(dim(collect(x)), c(as.integer(n), 0L))
 }
 
-# =============================================================================
-# mutate() / transmute() that leave no column
-# =============================================================================
+# --- mutate() / transmute() that leave no column --------------------------------
 
 test_that("mutate() can drop every column and keeps the row count", {
   skip_if_no_gpu()
@@ -152,9 +119,7 @@ test_that("transmute() that leaves no column keeps the row count", {
   p19_parity(df, function(d) d |> filter(!is.na(g)) |> transmute(v = NULL))
 })
 
-# =============================================================================
-# filter() / filter_out() on a zero-column table
-# =============================================================================
+# --- filter() / filter_out() on a zero-column table -----------------------------
 
 test_that("filter() on a zero-column table selects rows of its count", {
   skip_if_no_gpu()
@@ -182,17 +147,15 @@ test_that("filter() on a zero-column table rejects a mask of the wrong size", {
   }
 })
 
-# =============================================================================
-# cross_join()
-# =============================================================================
+# --- cross_join() ---------------------------------------------------------------
 
 test_that("cross_join() of zero-column tables multiplies their row counts", {
   skip_if_no_gpu()
   z <- p19_zero(3)
   p19_parity(z, function(d) cross_join(d, d))
-  p19_parity(z, function(d) cross_join(d, p19_like(d, p19_zero(2))))
-  p19_parity(z, function(d) cross_join(d, p19_like(d, p19_zero(0))))
-  p19_parity(p19_zero(0), function(d) cross_join(d, p19_like(d, p19_zero(3))))
+  p19_parity(z, function(d) cross_join(d, table_like(d, p19_zero(2))))
+  p19_parity(z, function(d) cross_join(d, table_like(d, p19_zero(0))))
+  p19_parity(p19_zero(0), function(d) cross_join(d, table_like(d, p19_zero(3))))
 })
 
 test_that("cross_join() of a zero-column x repeats y once per row of x", {
@@ -203,24 +166,24 @@ test_that("cross_join() of a zero-column x repeats y once per row of x", {
     dt = as.Date(c("2024-01-02", NA, "1999-12-31")),
     s = c("p", "q", NA)
   )
-  p19_parity(p19_zero(3), function(d) cross_join(d, p19_like(d, y)))
-  p19_parity(p19_zero(1), function(d) cross_join(d, p19_like(d, y)))
-  p19_parity(p19_zero(0), function(d) cross_join(d, p19_like(d, y)))
-  p19_parity(p19_zero(2), function(d) cross_join(d, p19_like(d, y[0, ])))
+  p19_parity(p19_zero(3), function(d) cross_join(d, table_like(d, y)))
+  p19_parity(p19_zero(1), function(d) cross_join(d, table_like(d, y)))
+  p19_parity(p19_zero(0), function(d) cross_join(d, table_like(d, y)))
+  p19_parity(p19_zero(2), function(d) cross_join(d, table_like(d, y[0, ])))
 })
 
 test_that("cross_join() with a zero-column y repeats each row of x", {
   skip_if_no_gpu()
   df <- p19_df()
-  p19_parity(df, function(d) cross_join(d, p19_like(d, p19_zero(3))))
-  p19_parity(df, function(d) cross_join(d, p19_like(d, p19_zero(1))))
-  p19_parity(df, function(d) cross_join(d, p19_like(d, p19_zero(0))))
-  p19_parity(df[0, ], function(d) cross_join(d, p19_like(d, p19_zero(3))))
-  p19_parity(df, function(d) cross_join(d, p19_like(d, p19_zero(2)), suffix = c("_l", "_r")))
+  p19_parity(df, function(d) cross_join(d, table_like(d, p19_zero(3))))
+  p19_parity(df, function(d) cross_join(d, table_like(d, p19_zero(1))))
+  p19_parity(df, function(d) cross_join(d, table_like(d, p19_zero(0))))
+  p19_parity(df[0, ], function(d) cross_join(d, table_like(d, p19_zero(3))))
+  p19_parity(df, function(d) cross_join(d, table_like(d, p19_zero(2)), suffix = c("_l", "_r")))
   # x's groups survive, as in dplyr
-  p19_parity(df, function(d) cross_join(group_by(d, g), p19_like(d, p19_zero(2))))
+  p19_parity(df, function(d) cross_join(group_by(d, g), table_like(d, p19_zero(2))))
   # pending lazy ops on x, and a zero-column side made by select()
-  p19_parity(df, function(d) d |> filter(!is.na(x)) |> cross_join(p19_like(d, p19_zero(2))))
+  p19_parity(df, function(d) d |> filter(!is.na(x)) |> cross_join(table_like(d, p19_zero(2))))
   p19_parity(df, function(d) cross_join(select(d, -everything()), d))
   p19_parity(df, function(d) cross_join(d, select(d, -everything())))
 })
@@ -254,39 +217,34 @@ test_that("cross_join() with a zero-column side still validates its arguments", 
   expect_error(cross_join(tbl_gpu(z), tbl_gpu(d), 1), class = "rlib_error_dots_nonempty")
 })
 
-# =============================================================================
-# `by = character()` joins with a zero-column side (dplyr's deprecated cross
-# spelling; the deprecation warning is not under test)
-# =============================================================================
+# --- `by = character()` joins: the deprecated spelling of a cross join ----------
 
 test_that("mutating joins with `by = character()` and a zero-column side are cross joins", {
   skip_if_no_gpu()
   df <- p19_df()
-  p19_parity(df, function(d) suppressWarnings(left_join(d, p19_like(d, p19_zero(3)), by = character())))
-  p19_parity(df, function(d) suppressWarnings(inner_join(d, p19_like(d, p19_zero(2)), by = character())))
-  p19_parity(df, function(d) suppressWarnings(full_join(d, p19_like(d, p19_zero(2)), by = character())))
-  p19_parity(df, function(d) suppressWarnings(right_join(d, p19_like(d, p19_zero(2)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(left_join(d, table_like(d, p19_zero(3)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(inner_join(d, table_like(d, p19_zero(2)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(full_join(d, table_like(d, p19_zero(2)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(right_join(d, table_like(d, p19_zero(2)), by = character())))
   z <- p19_zero(3)
-  p19_parity(z, function(d) suppressWarnings(inner_join(d, p19_like(d, p19_df()), by = character())))
+  p19_parity(z, function(d) suppressWarnings(inner_join(d, table_like(d, p19_df()), by = character())))
   p19_parity(z, function(d) suppressWarnings(left_join(d, d, by = character())))
 })
 
 test_that("filtering joins with `by = character()` and a zero-column side keep all rows or none", {
   skip_if_no_gpu()
   df <- p19_df()
-  p19_parity(df, function(d) suppressWarnings(semi_join(d, p19_like(d, p19_zero(3)), by = character())))
-  p19_parity(df, function(d) suppressWarnings(semi_join(d, p19_like(d, p19_zero(0)), by = character())))
-  p19_parity(df, function(d) suppressWarnings(anti_join(d, p19_like(d, p19_zero(3)), by = character())))
-  p19_parity(df, function(d) suppressWarnings(anti_join(d, p19_like(d, p19_zero(0)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(semi_join(d, table_like(d, p19_zero(3)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(semi_join(d, table_like(d, p19_zero(0)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(anti_join(d, table_like(d, p19_zero(3)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(anti_join(d, table_like(d, p19_zero(0)), by = character())))
   z <- p19_zero(3)
-  p19_parity(z, function(d) suppressWarnings(semi_join(d, p19_like(d, p19_df()), by = character())))
-  p19_parity(z, function(d) suppressWarnings(anti_join(d, p19_like(d, p19_zero(0)), by = character())))
+  p19_parity(z, function(d) suppressWarnings(semi_join(d, table_like(d, p19_df()), by = character())))
+  p19_parity(z, function(d) suppressWarnings(anti_join(d, table_like(d, p19_zero(0)), by = character())))
   p19_parity(z, function(d) suppressWarnings(anti_join(d, d, by = character())))
 })
 
-# =============================================================================
-# Set operations of zero-column tables
-# =============================================================================
+# --- Set operations of zero-column tables ---------------------------------------
 
 test_that("set operations of zero-column tables follow dplyr", {
   skip_if_no_gpu()
@@ -294,11 +252,11 @@ test_that("set operations of zero-column tables follow dplyr", {
     for (ny in c(2L, 0L)) {
       x <- p19_zero(nx)
       yy <- p19_zero(ny)
-      p19_parity(x, function(d) intersect(d, p19_like(d, yy)))
-      p19_parity(x, function(d) setdiff(d, p19_like(d, yy)))
-      p19_parity(x, function(d) symdiff(d, p19_like(d, yy)))
-      p19_parity(x, function(d) union(d, p19_like(d, yy)))
-      p19_parity(x, function(d) union_all(d, p19_like(d, yy)))
+      p19_parity(x, function(d) intersect(d, table_like(d, yy)))
+      p19_parity(x, function(d) setdiff(d, table_like(d, yy)))
+      p19_parity(x, function(d) symdiff(d, table_like(d, yy)))
+      p19_parity(x, function(d) union(d, table_like(d, yy)))
+      p19_parity(x, function(d) union_all(d, table_like(d, yy)))
       for (lazy in c(FALSE, TRUE)) {
         expect_identical(
           setequal(tbl_gpu(x, lazy = lazy), tbl_gpu(yy, lazy = lazy)),
@@ -320,9 +278,7 @@ test_that("set operations between a zero-column and a non-zero-column table erro
   }
 })
 
-# =============================================================================
-# vctrs on a zero-column tbl_gpu
-# =============================================================================
+# --- vctrs on a zero-column tbl_gpu ---------------------------------------------
 
 test_that("vctrs sizes, slices and repeats a zero-column tbl_gpu by its row count", {
   skip_if_no_gpu()
@@ -343,9 +299,7 @@ test_that("vctrs sizes, slices and repeats a zero-column tbl_gpu by its row coun
   }
 })
 
-# =============================================================================
-# reframe() with zero-column data frame results (dplyr #6509)
-# =============================================================================
+# --- reframe() with zero-column data frame results (dplyr #6509) ----------------
 
 test_that("reframe() recycles a named zero-column data frame result", {
   skip_if_no_gpu()
@@ -385,9 +339,7 @@ test_that("reframe() takes a zero-column tbl_gpu as a data frame result", {
   }
 })
 
-# =============================================================================
-# print(), collect() and the row count through other verbs
-# =============================================================================
+# --- print(), collect() and the row count through other verbs -------------------
 
 test_that("print() of a zero-column tbl_gpu shows its n x 0 dimensions", {
   skip_if_no_gpu()
@@ -443,55 +395,50 @@ test_that("distinct() of a zero-column table has no columns (dplyr #1437)", {
   }
 })
 
-# =============================================================================
-# Rowwise inputs keep their class (dplyr keeps rowwise_df on every zero-column
-# result), and edge cases added after review
-# =============================================================================
-
-# `pipeline` on the plain tibble (dplyr) and on a tbl_gpu (eager and lazy):
-# same class (rowwise_df or not), dim and rowwise vars after collect().
-p19_rowwise_parity <- function(df, pipeline) {
-  oracle <- pipeline(tibble::as_tibble(df))
-  for (lazy in c(FALSE, TRUE)) {
-    gpu <- collect(pipeline(tbl_gpu(df, lazy = lazy)))
-    info <- paste("lazy =", lazy)
-    expect_identical(inherits(gpu, "rowwise_df"), inherits(oracle, "rowwise_df"), info = info)
-    expect_identical(dim(gpu), dim(oracle), info = info)
-    expect_identical(dplyr::group_vars(gpu), dplyr::group_vars(oracle), info = info)
-    expect_equal(tibble::as_tibble(dplyr::ungroup(gpu)), tibble::as_tibble(dplyr::ungroup(oracle)),
-                 info = info)
-  }
-}
+# --- rowwise tables without columns ---------------------------------------------
 
 test_that("a rowwise table stays rowwise when no column is left", {
   skip_if_no_gpu()
-  df <- p19_df()
-  p19_rowwise_parity(df, function(d) rowwise(d) |> mutate(x = NULL, g = NULL, v = NULL))
-  p19_rowwise_parity(df, function(d) rowwise(d) |> mutate(.keep = "none"))
-  p19_rowwise_parity(df, function(d) rowwise(d) |> mutate(x = NULL, g = NULL, v = NULL) |>
-    summarise(n = n()))
-  p19_rowwise_parity(df, function(d) rowwise(d) |> select(-everything()))
-  p19_rowwise_parity(df, function(d) rowwise(d) |> transmute(x = NULL))
-  p19_rowwise_parity(df, function(d) rowwise(d, g) |> mutate(x = NULL, v = NULL))
+  drop_all <- function(d) mutate(d, x = NULL, g = NULL, v = NULL)
+  pipes <- list(
+    function(d) drop_all(rowwise(d)),
+    function(d) drop_all(rowwise(d)) |> summarise(n = n()),
+    function(d) rowwise(d) |> mutate(.keep = "none"),
+    function(d) rowwise(d) |> mutate(.keep = "none") |> summarise(n = n()),
+    function(d) rowwise(d) |> select(-everything()),
+    function(d) rowwise(d) |> transmute(x = NULL),
+    function(d) rowwise(d, g) |> mutate(x = NULL, v = NULL)
+  )
+  for (pipe in pipes) {
+    expect_rowwise(p19_df(), pipe, native = FALSE)
+  }
 })
 
 test_that("joins and verbs on a rowwise zero-column table stay rowwise", {
   skip_if_no_gpu()
   z <- p19_zero(2)
   y <- tibble::tibble(k = 1:3)
-  p19_rowwise_parity(z, function(d) cross_join(rowwise(d), p19_like(d, y)))
-  p19_rowwise_parity(z, function(d) suppressWarnings(semi_join(rowwise(d), p19_like(d, y), by = character())))
-  p19_rowwise_parity(z, function(d) filter(rowwise(d), TRUE))
-  p19_rowwise_parity(z, function(d) distinct(rowwise(d)))
-  p19_rowwise_parity(p19_df(), function(d) cross_join(rowwise(d), p19_like(d, z)))
+  pipes <- list(
+    function(d) cross_join(rowwise(d), table_like(d, y)),
+    function(d) cross_join(rowwise(d), d),
+    function(d) suppressWarnings(semi_join(rowwise(d), table_like(d, y), by = character())),
+    function(d) filter(rowwise(d), TRUE),
+    function(d) distinct(rowwise(d))
+  )
+  for (pipe in pipes) {
+    expect_rowwise(z, pipe, native = FALSE)
+  }
+  expect_rowwise(p19_df(), function(d) cross_join(rowwise(d), table_like(d, z)), native = FALSE)
 })
 
 test_that("`by = character()` joins with an empty zero-column side match dplyr", {
   skip_if_no_gpu()
   df <- p19_df()
-  p19_parity(df, function(d) suppressWarnings(left_join(d, p19_like(d, p19_zero(0)), by = character())))
-  p19_parity(df, function(d) suppressWarnings(right_join(p19_like(d, p19_zero(0)), d, by = character())))
-  p19_parity(p19_zero(3), function(d) suppressWarnings(full_join(d, p19_like(d, p19_zero(0)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(left_join(d, table_like(d, p19_zero(0)), by = character())))
+  p19_parity(df, function(d) suppressWarnings(right_join(table_like(d, p19_zero(0)), d, by = character())))
+  p19_parity(p19_zero(3), function(d) {
+    suppressWarnings(full_join(d, table_like(d, p19_zero(0)), by = character()))
+  })
 })
 
 test_that("vctrs combines and NA-slices zero-column tables by their row counts", {
@@ -501,4 +448,55 @@ test_that("vctrs combines and NA-slices zero-column tables by their row counts",
     expect_identical(collect(vctrs::vec_c(z, z)), vctrs::vec_c(p19_zero(3), p19_zero(3)))
     expect_identical(collect(vctrs::vec_slice(z, NA)), vctrs::vec_slice(p19_zero(3), NA))
   }
+})
+
+test_that("filter() with no dots on a zero-column table is the identity, no fallback", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  for (lazy in c(FALSE, TRUE)) {
+    g <- tbl_gpu(p19_zero(3), lazy = lazy)
+    expect_no_error(out <- filter(g))
+    expect_identical(out, g)
+    expect_equal(dim(collect(out)), c(3L, 0L))
+  }
+})
+
+test_that("joins of two zero-column tables follow dplyr's counts", {
+  skip_if_no_gpu()
+  joins <- list(dplyr::left_join, dplyr::full_join, dplyr::semi_join, dplyr::anti_join)
+  for (nx in c(0L, 1L, 3L)) {
+    for (ny in c(0L, 1L, 3L)) {
+      p19_parity(p19_zero(nx), function(d) cross_join(d, table_like(d, p19_zero(ny))))
+      for (join in joins) {
+        p19_parity(p19_zero(nx), function(d) {
+          suppressWarnings(join(d, table_like(d, p19_zero(ny)), by = character()))
+        })
+      }
+    }
+  }
+})
+
+test_that("a cardinality argument on a zero-column join is still checked", {
+  skip_if_no_gpu()
+  join <- function(x) {
+    y <- table_like(x, p19_zero(3))
+    suppressWarnings(left_join(x, y, by = character(), relationship = "one-to-one"))
+  }
+  expect_identical(is.null(error_of(join(tbl_gpu(p19_zero(2))))), is.null(error_of(join(p19_zero(2)))))
+})
+
+test_that("the lazy mode of a zero-column join follows either side", {
+  skip_if_no_gpu()
+  out <- cross_join(tbl_gpu(p19_zero(2), lazy = FALSE), tbl_gpu(p19_zero(2), lazy = TRUE))
+  expect_identical(.subset2(out, "exec_mode"), "lazy")
+  expect_equal(dim(collect(out)), c(4L, 0L))
+})
+
+test_that("vec_restore() of a rowwise zero-column table keeps the class", {
+  skip_if_no_gpu()
+  g <- rowwise(tbl_gpu(p19_zero(3)))
+  out <- vctrs::vec_slice(g, c(1L, 1L, 2L))
+  expect_true(isTRUE(.subset2(out, "rowwise")))
+  expect_s3_class(collect(out), "rowwise_df")
+  expect_equal(dim(collect(out)), c(3L, 0L))
 })

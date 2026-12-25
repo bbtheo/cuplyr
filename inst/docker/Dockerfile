@@ -51,9 +51,3 @@ ENV LD_LIBRARY_PATH=/opt/conda/lib:${LD_LIBRARY_PATH}
 WORKDIR /cuplyr
 
 COPY . /cuplyr
-
-#RUN chmod +x configure && \
-#    ./configure && \
-#    R CMD INSTALL .
-
-#CMD ["R", "-e", "testthat::test_package('cuplyr')"]

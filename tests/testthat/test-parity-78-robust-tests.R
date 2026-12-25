@@ -1,4 +1,4 @@
-# Issue 78: timing, memory and child-process tests that don't flake on a busy
+# Timing, memory and child-process tests that don't flake on a busy
 # machine.
 #
 # Three rules, checked over every tests/testthat/{test,helper}-*.R file:
@@ -150,9 +150,9 @@ p78_timer_allow <- c(
   # not speed checks
   "helper-parity-F63.R :: f63_render" =
     "reports how long a render took; no bound",
-  "test-F75-extra.R :: F75: the classifier allows pure shapes and flags the rest" =
+  "test-parity-F75-eval-once.R :: F75: the classifier allows pure shapes and flags the rest" =
     "Sys.time() is an expression under test",
-  "test-F82-round4-extra.R :: F82: an if_any() lambda with a clock read stays native; a user today() goes to dplyr" =
+  "test-parity-F82-filter-once.R :: F82: an if_any() lambda with a clock read stays native; a user today() goes to dplyr" =
     "a clock read as data",
   "test-bench-F73-lib-extra.R :: rw_polars_child() does not busy-wait while the child has an unfinished output line" =
     "this process's CPU time while a child sleeps (spinning vs waiting)",
@@ -176,7 +176,7 @@ p78_timer_allow <- c(
 p78_timer_converted <- list(
   c("test-parity-F61-group-split.R", "native group_split() at 10,000 groups on 1e6 rows reaches CPU parity"),
   c("test-parity-F59-rolling.R", "F59: narrow windows are no slower than dev, and wide windows cost about the same (ungrouped 1e7, grouped 2e6)"),
-  c("test-F93-options-extra.R", "F93x: the unset lookup of the per-group readers stays cheap"),
+  c("test-parity-F93-options.R", "F93x: the unset lookup of the per-group readers stays cheap"),
   c("test-parity-F18-factor-rule.R", "F18 rule: the factor check is linear in expression size (wide if_any)"),
   c("test-74-a2-cost.R", "expr_has_minmax_na_rm() is linear in a call's argument count"),
   # measured 2026-11-22: frollmedian at w = 1001 takes 0.74-0.79 s against its
@@ -204,11 +204,11 @@ test_that("the timing tests with little headroom time through timing_medians()",
 # Device-wide readings that stay, with why. helper-memory.R holds the readers
 # themselves and isn't scanned.
 p78_device_allow <- c(
-  "test-F57-round2.R :: gpu_allocatable_bytes() adds the unused part of the memory resource" =
+  "test-parity-F57-pool.R :: gpu_allocatable_bytes() adds the unused part of the memory resource" =
     "the real state is compared with itself",
-  "test-F57-round2.R :: a join does not warn about free memory the pool holds (real pool)" =
+  "test-parity-F57-pool.R :: a join does not warn about free memory the pool holds (real pool)" =
     "device free memory sizes the set-up, which is skipped when it isn't the bug's",
-  "test-F57-round2.R :: CUPLYR_MEMORY_RESOURCE=async runs a pipeline and reports its allocations" =
+  "test-parity-F57-pool.R :: CUPLYR_MEMORY_RESOURCE=async runs a pipeline and reports its allocations" =
     "allocatable vs free of one reading",
   "test-gpu-helpers.R :: gpu_memory_state() returns expected structure with GPU" =
     "tests the device-level fields themselves",
@@ -240,7 +240,7 @@ p78_device_allow <- c(
     "field checks and identities within one reading",
   "test-parity-F65-async.R :: gpu_allocatable_bytes() counts the async pool's cached memory" =
     "allocatable vs free of one reading",
-  "test-parity-F80-round3.R :: gpu_memory_state() reads the device's memory without gpu_info()" =
+  "test-parity-F80-default.R :: gpu_memory_state() reads the device's memory without gpu_info()" =
     "field checks within one reading"
 )
 
@@ -255,9 +255,8 @@ p78_alloc_converted <- list(
 p78_own_converted <- list(
   c("test-gpu-memory.R", "tbl_gpu() raises device-level GPU memory use"),
   c("test-parity-F56-alloc-tracking.R", "large columns raise device usage even with half-used pages"),
-  c("test-F57-round2.R", "reloading with live tables reuses the memory resource instead of orphaning a pool"),
-  c("test-F57-round2.R", "f57r3_probe"),
-  c("test-F57-round2.R", "no value of the old hand-over option crashes a load or adds a resource"),
+  c("test-parity-F57-pool.R", "reloading with live tables reuses the memory resource instead of orphaning a pool"),
+  c("test-parity-F57-pool.R", "f57_probe"),
   c("test-parity-F65-async.R", "under async, a dropped 1 GB table goes back to the device after gpu_gc()"),
   c("test-parity-F65-async.R", "with cuplyr.release_threshold set, async gives memory back at the next sync without gpu_gc()"),
   c("test-parity-F65-async.R", "under pool, gpu_gc() frees at the allocator but the pool keeps its pages")
@@ -287,23 +286,18 @@ p78_other_launchers <- list(
   c("test-parity-F121-smoke.R", "f121_run_driver"),
   c("test-parity-F121-extras.R", "the driver's rowwise steps check, probe, time and cap at a small scale"),
   c("test-parity-F121-lib.R", "pp_first_call() loads this checkout's cuplyr in the child"),
-  c("test-parity-32-bench-child.R", "mr32c_skip_unless_child_fits"),
-  c("test-bench-32-fragment.R", "mr32f_skip_unless_child_fits")
+  c("helper-tools.R", "skip_unless_bench_child_fits")
 )
 
 # Other processx::run() callers, with why they don't need gpu_child_r(): none of
 # them holds device memory the child could be waiting for.
 p78_process_allow <- c(
   "test-parity-185-runtime-check.R :: p185_run" =
-    "bash, running tools/runtime-check --help or --dry-run: no R, no GPU",
+    "bash (tools/runtime-check --help or --dry-run) or an Rscript runner that refuses before it loads the package: no GPU work",
   "test-parity-185-runtime-check.R :: tools/runtime-check is an executable bash script that parses" =
     "bash -n and git: no R, no GPU",
-  "test-parity-185-runtime-check-r2.R :: p185b_run" =
-    "bash (tools/runtime-check --dry-run) or an Rscript runner that refuses before it loads the package: no GPU work",
-  "test-parity-185-runtime-check-r2.R :: p185b_mini_checkout" =
-    "git: makes a throwaway checkout, no R, no GPU",
-  "test-parity-185-runtime-check.R :: p185_managed_run" =
-    "a runner that refuses before it loads the package, so before any CUDA context or GPU work"
+  "test-parity-185-runtime-check.R :: p185_mini_checkout" =
+    "git: makes a throwaway checkout, no R, no GPU"
 )
 
 test_that("every child R process in the tests is started by gpu_child_r()", {

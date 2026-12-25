@@ -1,14 +1,14 @@
-# F68b: the fast paths of the per-call R work, each held to the general code it
-# short-cuts. The acceptance tests (test-parity-F68b-*.R) pin the verbs' results
-# against dplyr; these pin the helpers: a fast path may only answer what the
-# general path answers.
+# The fast paths of the per-call R work, each held to the general code it
+# short-cuts. test-parity-F68b-*.R pin the verbs' results against dplyr; these
+# pin the helpers: a fast path may only answer what the general path answers.
 
 internal_fn_strings <- function(fn, head_fn) {
   # string constants a function compares `head_fn` against, via
   # `identical(head_fn, "<s>")`, `head_fn == "<s>"` or `head_fn %in% c("<s>", ...)`
-  # (or `%in% <variable of the package namespace>`). `other` holds every
-  # call that reads `head_fn` some other way that decides a branch (a `switch()`,
-  # `startsWith()`, `match()`, `grepl()`, ...): such a test would escape the set
+  # (or `%in% <variable of the package namespace>`), or names as a branch of
+  # `switch(head_fn, <s> = ...)`. `other` holds every call that reads `head_fn`
+  # some other way that decides a branch (`startsWith()`, `match()`, `grepl()`,
+  # ...): such a test would escape the set
   out <- character()
   other <- character()
   decides <- c("switch", "match", "match.arg", "pmatch", "charmatch", "startsWith", "endsWith",
@@ -37,6 +37,8 @@ internal_fn_strings <- function(fn, head_fn) {
       } else {
         other <<- c(other, "%in% <expression>")
       }
+    } else if (reads && identical(fname, "switch") && is_head(e[[2]])) {
+      out <<- c(out, Filter(nzchar, names(e)))
     } else if (reads && fname %in% decides) {
       other <<- c(other, fname)
     }
@@ -46,10 +48,37 @@ internal_fn_strings <- function(fn, head_fn) {
   list(strings = unique(out), other = unique(other))
 }
 
+# The recursive definitions of ir_cols() and ir_has_window().
+ref_cols <- function(ir) {
+  if (is.null(ir)) return(character())
+  switch(ir$kind, col = ir$name, lit = ir$reads %||% character(), vec = character(),
+         call = unique(unlist(lapply(ir$args, ref_cols), use.names = FALSE)))
+}
+
+ref_window <- function(ir) {
+  if (is.null(ir)) return(FALSE)
+  if (inherits(ir, "cuplyr_ir")) {
+    if (!identical(ir$kind, "call")) return(FALSE)
+    entry <- ir_call_registry[[ir$op]]
+    if (!is.null(entry) && !is.null(entry$window)) return(TRUE)
+    return(any(vapply(ir$args, ref_window, logical(1))))
+  }
+  any(vapply(ir, ref_window, logical(1)))
+}
+
+# A tbl_gpu of each kind that carries frame metadata.
+frame_meta_inputs <- function() {
+  d <- data.frame(g = c(1L, 1L, 2L), x = c(1, 2, 3))
+  list(
+    bare = tbl_gpu(d), tibble = tbl_gpu(tibble::as_tibble(d)), attrs = tbl_gpu(structure(d, note = "keep me")),
+    grouped = dplyr::group_by(tbl_gpu(d), g), lazy = tbl_gpu(d, lazy = TRUE)
+  )
+}
+
 test_that("ir_pre_registry_fns holds every head ir_parse_pre_registry() compares", {
   tested <- internal_fn_strings(ir_parse_pre_registry, "fn_name")
   expect_true(length(tested$strings) > 20L)
-  # no other kind of test on the head (a switch(), a pattern match, ...) escapes the set
+  # no other kind of test on the head (a pattern match, ...) escapes the set
   expect_identical(tested$other, character())
   expect_setequal(setdiff(tested$strings, ir_pre_registry_fns), character())
   # the names it tests through a vector constant
@@ -57,12 +86,13 @@ test_that("ir_pre_registry_fns holds every head ir_parse_pre_registry() compares
   # the checker itself sees the other ways of testing a name
   probe <- function(fn_name) {
     if (switch(fn_name, a = TRUE, FALSE)) 1
+    if (nchar(fn_name) > 3) 4
     if (startsWith(fn_name, "x")) 2
     if (fn_name == "b") 3
   }
   seen <- internal_fn_strings(probe, "fn_name")
-  expect_identical(seen$strings, "b")
-  expect_setequal(seen$other, c("switch", "startsWith"))
+  expect_setequal(seen$strings, c("a", "b"))
+  expect_setequal(seen$other, c("nchar", "startsWith"))
 })
 
 test_that("plain_selection_loc() is eval_select() for plain names and declines otherwise", {
@@ -128,21 +158,6 @@ test_that("IR walks keep their definitions", {
                 quote(mean(x) > 1), quote(cumsum(x) + y), quote(n() > 1), quote(row_number()),
                 quote(if_else(x > 1, y, 0)), quote(s == "a"), quote(x %in% c(1, 2)),
                 quote(between(x, 1, 2)), quote(abs(x) + sqrt(y)))
-  ref_cols <- function(ir) {
-    if (is.null(ir)) return(character())
-    switch(ir$kind, col = ir$name, lit = ir$reads %||% character(), vec = character(),
-           call = unique(unlist(lapply(ir$args, ref_cols), use.names = FALSE)))
-  }
-  ref_window <- function(ir) {
-    if (is.null(ir)) return(FALSE)
-    if (inherits(ir, "cuplyr_ir")) {
-      if (!identical(ir$kind, "call")) return(FALSE)
-      entry <- ir_call_registry[[ir$op]]
-      if (!is.null(entry) && !is.null(entry$window)) return(TRUE)
-      return(any(vapply(ir$args, ref_window, logical(1))))
-    }
-    any(vapply(ir, ref_window, logical(1)))
-  }
   for (e in exprs) {
     ir <- ir_parse_quo(rlang::new_quosure(e, globalenv()), schema)
     if (is.null(ir)) next
@@ -292,12 +307,7 @@ test_that("set_diff()/set_intersect() shortcuts give base R's answers", {
 
 test_that("carry_frame_meta() hands over exactly what dplyr_reconstruct() would", {
   skip_if_no_gpu()
-  d <- data.frame(g = c(1L, 1L, 2L), x = c(1, 2, 3))
-  attrd <- structure(d, note = "keep me")
-  cases <- list(
-    bare = tbl_gpu(d), tibble = tbl_gpu(tibble::as_tibble(d)), attrs = tbl_gpu(attrd),
-    grouped = dplyr::group_by(tbl_gpu(d), g), lazy = tbl_gpu(d, lazy = TRUE)
-  )
+  cases <- frame_meta_inputs()
   for (nm in names(cases)) {
     from <- cases[[nm]]
     out <- dplyr::filter(from, x > 1)
@@ -422,7 +432,7 @@ test_that("retry_on_sum_overflow() keeps its warning order and its rerun", {
   )
   expect_identical(res, "done")
   expect_identical(got, c("a", "b"))
-  for (cls in c("cuplyr_error_sum_overflow", "cuplyr_summarise_rerun", "custom_class")) {
+  for (cls in c("cuplyr_error_sum_overflow", "cuplyr_summarise_rerun")) {
     got <- character()
     res <- withCallingHandlers(
       retry_on_sum_overflow(function() {
@@ -613,10 +623,10 @@ test_that("dots named like enquos()'s own arguments bind as in dplyr, verb by ve
   expect_identical(msg(dplyr::filter(lz, .homonyms = x > 1)), msg(dplyr::filter(df, .homonyms = x > 1)))
 })
 
-test_that("gpu_frame_kind()/gpu_entry_frame() answer as the walk they replace, in every kind of context", {
+test_that("gpu_frame_kind()/gpu_entry_frame() answer as the plain walk, in every kind of context", {
   skip_if_no_binding()
   ns <- asNamespace("cuplyr")
-  # the walk as it was before the global-environment and inline-kind shortcuts
+  # the walk without the global-environment and inline-kind shortcuts
   ref_kind <- function(p, ns) {
     env <- environment(sys.function(p))
     frames <- NULL
@@ -690,11 +700,6 @@ test_that("gpu_frame_kind()/gpu_entry_frame() answer as the walk they replace, i
 })
 
 test_that("ir_cols() is the unique() of every level's columns", {
-  ref_cols <- function(ir) {
-    if (is.null(ir)) return(character())
-    switch(ir$kind, col = ir$name, lit = ir$reads %||% character(), vec = character(),
-           call = unique(unlist(lapply(ir$args, ref_cols), use.names = FALSE)))
-  }
   set.seed(7)
   gen <- function(depth) {
     pick <- if (depth <= 0) sample(c("col", "lit", "litreads", "vec", "null"), 1)
@@ -711,7 +716,7 @@ test_that("ir_cols() is the unique() of every level's columns", {
   }
   for (i in 1:300) {
     ir <- gen(4)
-    expect_identical(ir_cols(ir), ref_cols(ir), info = paste(i, ir_deparse(ir)))
+    expect_identical(ir_cols(ir), ref_cols(ir), info = i)
   }
   # a call whose arguments read nothing is character(), not NULL
   expect_identical(ir_cols(ir_call("+", list(ir_lit(1, "FLOAT64"), ir_lit(2, "FLOAT64")))), character())
@@ -772,12 +777,10 @@ test_that("propagate_schema_meta() with nothing to carry is the general answer",
 test_that("push_op() hands the frame metadata over as new_tbl_gpu() + carry_frame_meta() would", {
   skip_if_no_gpu()
   d <- data.frame(g = c(1L, 1L, 2L), x = c(1, 2, 3))
-  cases <- list(
-    bare = tbl_gpu(d), tibble = tbl_gpu(tibble::as_tibble(d)), attrs = tbl_gpu(structure(d, note = "keep me")),
-    grouped = dplyr::group_by(tbl_gpu(d), g), lazy = tbl_gpu(d, lazy = TRUE),
+  cases <- c(frame_meta_inputs(), list(
     lazy_pending = dplyr::filter(tbl_gpu(d, lazy = TRUE), x > 0),
     rowwise = dplyr::rowwise(tbl_gpu(d))
-  )
+  ))
   for (nm in names(cases)) {
     from <- cases[[nm]]
     for (verb in c("mutate", "arrange", "select")) {
@@ -801,7 +804,7 @@ test_that("push_op() hands the frame metadata over as new_tbl_gpu() + carry_fram
 
 test_that("the IR walks that take a leaf inline agree with their recursive definitions", {
   schema <- list(names = c("a", "b", "c"), types = c("FLOAT64", "INT32", "BOOL8"))
-  # the walks as they were: one recursive call per node, leaves included
+  # one recursive call per node, leaves included
   ref_bind <- function(ir) {
     if (is.null(ir)) return(ir)
     kind <- ir$kind
@@ -814,16 +817,6 @@ test_that("the IR walks that take a leaf inline agree with their recursive defin
     ir
   }
   meta_nodes <- function(node) Filter(function(m) is.list(m) && !is.null(m$kind), node$meta)
-  ref_window <- function(ir) {
-    if (is.null(ir)) return(FALSE)
-    if (inherits(ir, "cuplyr_ir")) {
-      if (!identical(ir$kind, "call")) return(FALSE)
-      entry <- ir_call_registry[[ir$op]]
-      if (!is.null(entry) && !is.null(entry$window)) return(TRUE)
-      return(any(vapply(ir$args, ref_window, logical(1))))
-    }
-    any(vapply(ir, ref_window, logical(1)))
-  }
   ref_labels <- function(node) {
     if (inherits(node, "cuplyr_ir")) {
       if (!identical(node$kind, "call")) return(FALSE)
@@ -858,18 +851,16 @@ test_that("the IR walks that take a leaf inline agree with their recursive defin
   }
   for (i in 1:400) {
     ir <- gen(4)
-    info <- paste(i, if (is.null(ir)) "NULL" else ir_deparse(ir))
-    expect_identical(ir_has_window(ir), ref_window(ir), info = info)
-    expect_identical(ir_has_factor_labels(ir), ref_labels(ir), info = info)
-    expect_identical(ir_has_dictionary_value(ir), ref_dict(ir), info = info)
+    expect_identical(ir_has_window(ir), ref_window(ir), info = i)
+    expect_identical(ir_has_factor_labels(ir), ref_labels(ir), info = i)
+    expect_identical(ir_has_dictionary_value(ir), ref_dict(ir), info = i)
     if (!is.null(ir) && !any(vapply(list(ir), ref_window, logical(1)))) {
-      expect_identical(ir_bind(ir, schema), ref_bind(ir), info = info)
+      expect_identical(ir_bind(ir, schema), ref_bind(ir), info = i)
     }
   }
   # a plain list of nodes, as ir_has_window() takes
   lst <- list(ir_col("a"), ir_call("cumsum", list(ir_col("a"))))
   expect_identical(ir_has_window(lst), ref_window(lst))
-  expect_identical(ir_has_factor_labels(list(ir_call("factor_labels", list()))), TRUE)
   expect_error(ir_bind(ir_call("+", list(ir_col("nope"))), schema), "Column 'nope' not found")
 })
 

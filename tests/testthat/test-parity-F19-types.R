@@ -1,10 +1,9 @@
-# F19 attempt 2 acceptance tests: colwise verbs over columns whose type the
-# GPU can't reduce or scan the way R does keep dplyr's results, types and
-# warnings (attempt 1 round-4 review B1/B2). The colwise rewrite emits plain
-# calls; the plain verbs' type gate (F48, ir_type_gate()) decides native vs
-# CPU, so these shapes go to the CPU and the all-numeric ones stay native.
+# Colwise verbs over columns whose type the GPU can't reduce or scan the way R
+# does keep dplyr's results, types and warnings. The colwise rewrite emits plain
+# calls; the plain verbs' type gate (ir_type_gate()) decides native vs CPU, so
+# these shapes go to the CPU and the all-numeric ones stay native.
 #
-# dplyr 1.2.1, verified on plain tibbles (scratchpad F19-a2/probe1.R):
+# dplyr 1.2.1, verified on plain tibbles:
 # - summarise_all(<x dbl, s chr>, mean): x = 2, s = NA_real_ + warning
 #   "argument is not numeric or logical: returning NA"; sd: s = NA_real_ +
 #   "NAs introduced by coercion"; median: s = "b" (character), no warning.
@@ -14,54 +13,34 @@
 # - mutate_at(<s chr>, vars(s), cummax): s = NA_real_ + "NAs introduced by
 #   coercion"; cummax() of a logical is integer.
 
-for (f19t_fn in c("vars", "mutate_at", "mutate_all", "summarise_all", "summarise_at")) {
+# dplyr is imported, not attached, in the test environment; colwise verbs
+# know a function value by its name in the caller's environment
+for (f19t_fn in c("vars", "mutate_at", "mutate_all", "mutate_if", "summarise_all", "summarise_at",
+                  "between", "if_else", "near", "coalesce")) {
   assign(f19t_fn, getExportedValue("dplyr", f19t_fn))
 }
 rm(f19t_fn)
 
 f19t_mixed <- function() {
-  data.frame(g = c(1, 1, 2), x = c(1, 2, 3), s = c("a", "b", "c"), stringsAsFactors = FALSE)
+  data.frame(g = c(1, 1, 2), x = c(1, 2, 3), s = c("a", "b", "c"))
 }
 
 f19t_lgl_int <- function() {
   data.frame(b = c(TRUE, FALSE, TRUE), i = c(1L, 5L, 3L))
 }
 
-# Run `pipeline` on a tibble and on a tbl_gpu (eager and lazy). Values,
-# column names, column classes and grouping must match exactly (the oracle
-# helpers let integer vs double through), and so must the warnings' text
-# when `warn` is given (each side must warn with a message matching it).
+# expect_dplyr_both(), and as many warnings as dplyr gives; with `warn`, warnings on
+# both sides that contain that text.
 f19t_check <- function(df, pipeline, warn = NULL) {
-  run <- function(input) {
-    msgs <- character()
-    res <- withCallingHandlers(
-      {
-        out <- pipeline(input)
-        groups <- if (is_tbl_gpu(out)) out$groups else dplyr::group_vars(out)
-        list(data = dplyr::ungroup(tibble::as_tibble(collect(out))), groups = groups)
-      },
-      warning = function(w) {
-        msgs <<- c(msgs, conditionMessage(w))
-        invokeRestart("muffleWarning")
-      },
-      message = function(m) invokeRestart("muffleMessage")
-    )
-    res$warnings <- msgs
-    res
-  }
-  oracle <- run(tibble::as_tibble(df))
+  suppressWarnings(expect_dplyr_both(df, pipeline))
+  oracle <- value_and_warnings(pipeline(tibble::as_tibble(df)))$warnings
+  if (!is.null(warn)) expect_match(paste(oracle, collapse = "\n"), warn, fixed = TRUE, info = "oracle")
   for (lazy in c(FALSE, TRUE)) {
-    label <- if (lazy) "lazy" else "eager"
-    gpu <- run(tbl_gpu(df, lazy = lazy))
-    expect_identical(gpu$groups, oracle$groups, info = label)
-    expect_identical(names(gpu$data), names(oracle$data), info = label)
-    expect_identical(lapply(gpu$data, class), lapply(oracle$data, class), info = label)
-    expect_equal(gpu$data, oracle$data, info = label)
+    gpu <- value_and_warnings(collect(pipeline(tbl_gpu(df, lazy = lazy))))$warnings
     if (is.null(warn)) {
-      expect_length(gpu$warnings, length(oracle$warnings))
+      expect_length(gpu, length(oracle))
     } else {
-      expect_match(paste(oracle$warnings, collapse = "\n"), warn, fixed = TRUE, info = "oracle")
-      expect_match(paste(gpu$warnings, collapse = "\n"), warn, fixed = TRUE, info = label)
+      expect_match(paste(gpu, collapse = "\n"), warn, fixed = TRUE, info = paste("lazy =", lazy))
     }
   }
 }
@@ -95,10 +74,10 @@ test_that("grouped summarise_all() over a character column matches dplyr", {
 
 test_that("mutate_all(mean) over a character column gives dplyr's NA and warning", {
   skip_if_no_gpu()
-  dm <- data.frame(x = c(1, 2, 3), s = c("b", "a", "c"), stringsAsFactors = FALSE)
+  dm <- data.frame(x = c(1, 2, 3), s = c("b", "a", "c"))
   f19t_check(dm, function(d) mutate_all(d, mean), warn = f19t_not_numeric)
   f19t_check(dm, function(d) mutate_at(d, vars(x, s), list(m = mean)), warn = f19t_not_numeric)
-  dg <- data.frame(g = c(1, 1, 2), x = c(1, 2, 3), s = c("b", "a", "c"), stringsAsFactors = FALSE)
+  dg <- data.frame(g = c(1, 1, 2), x = c(1, 2, 3), s = c("b", "a", "c"))
   f19t_check(dg, function(d) suppressMessages(mutate_all(dplyr::group_by(d, g), mean)),
              warn = f19t_not_numeric)
 })
@@ -117,7 +96,7 @@ test_that("min/max/sum/median of logical and integer columns keep dplyr's types"
 
 test_that("cummax()/cummin() of a character or logical column keep dplyr's result", {
   skip_if_no_gpu()
-  dm <- data.frame(x = c(1, 2, 3), s = c("b", "a", "c"), stringsAsFactors = FALSE)
+  dm <- data.frame(x = c(1, 2, 3), s = c("b", "a", "c"))
   f19t_check(dm, function(d) mutate_at(d, vars(s), cummax), warn = f19t_coercion)
   f19t_check(dm, function(d) mutate_at(d, vars(s), cummin), warn = f19t_coercion)
   f19t_check(f19t_lgl_int(), function(d) mutate_at(d, vars(b), cummax))
@@ -135,8 +114,8 @@ test_that("the same reducers over numeric columns stay on the GPU", {
   f19t_check(dg, function(d) summarise_all(dplyr::group_by(d, g), list(m = mean, s = sum), na.rm = TRUE))
 })
 
-# Round 1 review (F19-a2/reviews/round-1.md) B1-B4. In R, max()/min() and
-# unary minus of a logical are integer, round() of a logical is double.
+# In R, max()/min() and unary minus of a logical are integer, round() of a
+# logical is double.
 
 test_that("window max()/min() and unary minus of a logical column are integer like dplyr", {
   skip_if_no_gpu()
@@ -172,19 +151,10 @@ test_that("an earlier dot named like a formula placeholder shadows it, as in dpl
   f19t_check(df, function(d) mutate_at(d, vars(x), list(. = ~ 2, y = ~ . * 3)))
 })
 
-# Round 2 review (F19-a2/reviews/round-2.md) B1 and N1: each reducer takes
-# only its own spelling of the NA flag (na.rm for base R's, na_rm for
-# dplyr's first()/last()/nth()). The other spelling is one more `...`
+# Each reducer takes only its own spelling of the NA flag (na.rm for base R's,
+# na_rm for dplyr's first()/last()/nth()). The other spelling is one more `...`
 # value for sum()/max()/min() (TRUE counts as 1), swallowed by mean(), and
 # an "unused argument" error for sd() and first().
-
-f19t_both_error <- function(df, pipeline, pattern) {
-  expect_error(pipeline(tibble::as_tibble(df)), pattern, info = "oracle")
-  for (lazy in c(FALSE, TRUE)) {
-    expect_error(collect(pipeline(tbl_gpu(df, lazy = lazy))), pattern,
-                 info = if (lazy) "lazy" else "eager")
-  }
-}
 
 test_that("a reducer given the other spelling of the NA flag computes what dplyr computes", {
   skip_if_no_gpu()
@@ -207,21 +177,13 @@ test_that("na.rm given as a number is base R's, not an error", {
 test_that("an NA flag a reducer doesn't take is dplyr's error", {
   skip_if_no_gpu()
   df <- data.frame(x = c(1, 2, NA), y = c(1L, 2L, 3L))
-  f19t_both_error(df, function(d) dplyr::summarise_if(d, is.numeric, sd, na_rm = TRUE), "unused argument")
-  f19t_both_error(df, function(d) summarise_at(d, vars(x), dplyr::first, na.rm = TRUE), "unused argument")
+  oracle_both_error(df, function(d) dplyr::summarise_if(d, is.numeric, sd, na_rm = TRUE), "unused argument")
+  oracle_both_error(df, function(d) summarise_at(d, vars(x), dplyr::first, na.rm = TRUE), "unused argument")
 })
 
-# Round 3 review (F19-a2/reviews/round-3.md) B1: R matches named arguments
-# by name, so extra arguments given out of formal order (or a name that
-# belongs after `...`, like coalesce()'s .ptype) must not be read by
-# position.
-
-# dplyr is imported, not attached, in the test environment; colwise verbs
-# know a function value by its name in the caller's environment
-for (f19t_fn in c("between", "if_else", "near", "coalesce", "mutate_if")) {
-  assign(f19t_fn, getExportedValue("dplyr", f19t_fn))
-}
-rm(f19t_fn)
+# R matches named arguments by name, so extra arguments given out of formal
+# order (or a name that belongs after `...`, like coalesce()'s .ptype) must not
+# be read by position.
 
 f19t_args_df <- function() {
   data.frame(g = c(1L, 1L, 2L, 2L, 3L, 3L), x = c(0.5, 1, 2, 3, 4, NA),

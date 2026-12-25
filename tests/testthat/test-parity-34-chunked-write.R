@@ -4,7 +4,7 @@
 # counts, statistics, schema and footer key-values are those of a single write
 # (the pages of a string column can be cut at other rows).
 #
-# Internal hooks these tests rely on (see the #34 design):
+# Internal hooks these tests rely on:
 #   parquet_write_slice_bytes(bytes)  the slice budget (bytes of table data per
 #       slice); no argument returns it, a positive number (Inf = one slice) sets
 #       it and returns the previous value invisibly.
@@ -13,7 +13,7 @@
 #   parquet_footer_layout(path)       the parsed footer: num_rows, kv, schema,
 #       row_groups, chunks (statistics as lowercase hex).
 
-# --- helpers -----------------------------------------------------------------
+# --- helpers ---
 
 # Write `x` (a data frame or a tbl_gpu) with slice budget `bytes`; the file is
 # deleted with the calling frame. Returns list(path, write = parquet_last_write()).
@@ -33,7 +33,7 @@ cw_read <- function(path, lazy = FALSE) {
 }
 
 # The layout fields a sliced write must keep. Byte sizes only when asked: the
-# pages of a string column may be cut at other rows (see the design).
+# pages of a string column may be cut at other rows.
 cw_layout <- function(path, bytes = FALSE) {
   lay <- parquet_footer_layout(path)
   keep <- c("row_group", "column", "codec", "num_values", "null_count",
@@ -89,7 +89,7 @@ cw_fixed_df <- function(n = 10007L, seed = 7L) {
   )
 }
 
-# --- slicing -----------------------------------------------------------------
+# --- slicing ---
 
 test_that("a write is cut into slices of whole row groups", {
   skip_if_no_gpu()
@@ -208,7 +208,7 @@ test_that("the slice budget is finite by default and can be set", {
   expect_identical(parquet_write_slice_bytes(), b)
 })
 
-# --- the file is the file a single write gives --------------------------------
+# --- the file is the file a single write gives ---
 
 test_that("every type round-trips through a sliced write, eager and lazy read", {
   skip_if_no_gpu()
@@ -313,7 +313,7 @@ test_that("a one-row table writes one row group", {
   expect_identical(cw_read(w$path), df)
 })
 
-# --- inputs ------------------------------------------------------------------
+# --- inputs ---
 
 test_that("a lazy plan and a grouped table are written in slices too", {
   skip_if_no_gpu()
@@ -334,7 +334,7 @@ test_that("a lazy plan and a grouped table are written in slices too", {
   expect_identical(cw_read(wg$path), df)
 })
 
-# --- readers -----------------------------------------------------------------
+# --- readers ---
 
 test_that("pushdown over a sliced file skips the same row groups", {
   skip_if_no_gpu()
@@ -368,7 +368,7 @@ test_that("arrow reads a sliced file", {
   expect_identical(a$s, df$s)
 })
 
-# --- memory ------------------------------------------------------------------
+# --- memory ---
 
 test_that("a sliced write needs far less GPU memory than a single write", {
   skip_if_no_gpu()
@@ -402,7 +402,7 @@ test_that("a sliced write needs far less GPU memory than a single write", {
   expect_lt(sliced, single)
 })
 
-# --- failures ----------------------------------------------------------------
+# --- failures ---
 
 test_that("a failed write leaves the existing file and no temporary file", {
   skip_if_no_gpu()
@@ -425,4 +425,20 @@ test_that("a failed write leaves the existing file and no temporary file", {
   expect_identical(readBin(path, "raw", file.size(path)), before)
   expect_identical(list.files(dir, all.files = TRUE, no.. = TRUE), "out.parquet")
   expect_null(parquet_last_write())
+})
+
+test_that("parquet_footer_layout() marks footer strings as UTF-8", {
+  skip_if_no_gpu()
+  nm <- "café"
+  df <- tibble::tibble(!!nm := factor(c("a", "b")), x = 1:2)
+  path <- withr::local_tempfile(fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(df), path)
+  lay <- parquet_footer_layout(path)
+
+  expect_identical(lay$schema$name, c(nm, "x"))
+  expect_identical(Encoding(lay$schema$name[[1]]), "UTF-8")
+  expect_identical(Encoding(lay$chunks$column[lay$chunks$column != "x"]), "UTF-8")
+  key <- paste0("cuplyr.levels.", nm)
+  expect_true(key %in% names(lay$kv))
+  expect_identical(Encoding(names(lay$kv)[names(lay$kv) == key]), "UTF-8")
 })

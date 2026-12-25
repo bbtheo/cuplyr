@@ -1,14 +1,8 @@
-# F68b acceptance tests: the cheaper verb front ends behave exactly as before.
-#
-# F68b removes R work from the verbs that eager and lazy share (selection
-# resolution, IR walks, dots screening, summarise screening, schema/metadata
-# bookkeeping). These tests pin the shapes those shortcuts touch against
-# dplyr on plain tibbles, eagerly and lazily: plain and renamed selections,
-# env-shadowed symbols, missing columns, namespaced aggregates, factor/POSIXct/
-# Date metadata, frame attributes, groups, and errors raised at the verb.
-# They also pin that nothing is cached across calls: a changed environment
-# value, a different quosure environment, the session collation and options
-# are read on every call.
+# The fast paths of the verb front ends (selection resolution, IR walks, dots and
+# summarise screening, schema and metadata bookkeeping) give what dplyr gives on
+# plain tibbles, eagerly and lazily, and cache nothing across calls: a changed
+# environment value, a different quosure environment, the session collation and
+# options are read on every call.
 
 f68b_tbl <- function() {
   tibble::tibble(
@@ -25,10 +19,6 @@ f68b_tbl <- function() {
   )
 }
 
-f68b_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
 
 # The condition `expr` signals (or NULL), for class/message comparisons.
 f68b_cnd <- function(expr, type = "error") {
@@ -71,27 +61,27 @@ test_that("plain and renamed selections match dplyr", {
   df <- f68b_tbl()
   x <- "y"  # a variable named like a column: the column wins
   vars <- c("g", "x")
-  f68b_both(df, function(d) select(d, g, x))
-  f68b_both(df, function(d) select(d, x, g))
-  f68b_both(df, function(d) select(d, x))
-  f68b_both(df, function(d) select(d, x, x))
-  f68b_both(df, function(d) select(d, "x", "g"))
-  f68b_both(df, function(d) select(d, a = x))
-  f68b_both(df, function(d) select(d, x, a = x))
-  f68b_both(df, function(d) select(d, a = x, x))
-  f68b_both(df, function(d) select(d, f, t, d))
-  f68b_both(df, function(d) select(d, -x))
-  f68b_both(df, function(d) select(d, 1:2))
-  f68b_both(df, function(d) select(d, all_of(vars)))
-  f68b_both(df, function(d) select(d, starts_with("g"), everything()))
-  f68b_both(df, function(d) select(d, where(is.numeric)))
-  f68b_both(df, function(d) select(group_by(d, g), g, x))
-  f68b_both(df, function(d) select(group_by(d, g, h), y))
-  f68b_both(df, function(d) relocate(d, y))
-  f68b_both(df, function(d) relocate(d, y, x, .before = g))
-  f68b_both(df, function(d) rename(d, a = x))
-  f68b_both(df, function(d) rename(d, a = x, b = g))
-  f68b_both(df, function(d) select(filter(d, y > 2), x, y))
+  expect_dplyr_both(df, function(d) select(d, g, x))
+  expect_dplyr_both(df, function(d) select(d, x, g))
+  expect_dplyr_both(df, function(d) select(d, x))
+  expect_dplyr_both(df, function(d) select(d, x, x))
+  expect_dplyr_both(df, function(d) select(d, "x", "g"))
+  expect_dplyr_both(df, function(d) select(d, a = x))
+  expect_dplyr_both(df, function(d) select(d, x, a = x))
+  expect_dplyr_both(df, function(d) select(d, a = x, x))
+  expect_dplyr_both(df, function(d) select(d, f, t, d))
+  expect_dplyr_both(df, function(d) select(d, -x))
+  expect_dplyr_both(df, function(d) select(d, 1:2))
+  expect_dplyr_both(df, function(d) select(d, all_of(vars)))
+  expect_dplyr_both(df, function(d) select(d, starts_with("g"), everything()))
+  expect_dplyr_both(df, function(d) select(d, where(is.numeric)))
+  expect_dplyr_both(df, function(d) select(group_by(d, g), g, x))
+  expect_dplyr_both(df, function(d) select(group_by(d, g, h), y))
+  expect_dplyr_both(df, function(d) relocate(d, y))
+  expect_dplyr_both(df, function(d) relocate(d, y, x, .before = g))
+  expect_dplyr_both(df, function(d) rename(d, a = x))
+  expect_dplyr_both(df, function(d) rename(d, a = x, b = g))
+  expect_dplyr_both(df, function(d) select(filter(d, y > 2), x, y))
 })
 
 test_that("selection errors and messages are dplyr's", {
@@ -109,75 +99,75 @@ test_that("filter() shapes match dplyr", {
   skip_if_no_gpu()
   df <- f68b_tbl()
   thr <- 0.4
-  f68b_both(df, function(d) filter(d, x > 0.5))
-  f68b_both(df, function(d) filter(d, x > 0.5, y < 7))
-  f68b_both(df, function(d) filter(d, x > thr & !is.na(x)))
-  f68b_both(df, function(d) filter(d, .data$x > .env$thr))
-  f68b_both(df, function(d) filter(d, is.na(x) | y == 4))
-  f68b_both(df, function(d) filter(d, dplyr::between(y, 2, 6)))
-  f68b_both(df, function(d) filter(d, g %in% c(1L, 3L)))
-  f68b_both(df, function(d) filter(d, i * 2L > 6L))
-  f68b_both(df, function(d) filter(d, f == "b"))
-  f68b_both(df, function(d) filter(d, d > as.Date("2020-01-03")))
-  f68b_both(df, function(d) filter(d, TRUE))
-  f68b_both(df, function(d) filter(d, FALSE))
-  f68b_both(df, function(d) filter(group_by(d, g), y > mean(y)))
-  f68b_both(df, function(d) filter(d, y > mean(y), .by = g))
-  f68b_both(df, function(d) filter(d, if_any(c(x, y), ~ .x > 0.8)))
-  f68b_both(df, function(d) filter(d, if_all(c(x, y), ~ !is.na(.x))))
-  f68b_both(df, function(d) filter(filter(d, y > 1), x < 0.8))
-  f68b_both(df[0, ], function(d) filter(d, x > 0.5))
+  expect_dplyr_both(df, function(d) filter(d, x > 0.5))
+  expect_dplyr_both(df, function(d) filter(d, x > 0.5, y < 7))
+  expect_dplyr_both(df, function(d) filter(d, x > thr & !is.na(x)))
+  expect_dplyr_both(df, function(d) filter(d, .data$x > .env$thr))
+  expect_dplyr_both(df, function(d) filter(d, is.na(x) | y == 4))
+  expect_dplyr_both(df, function(d) filter(d, dplyr::between(y, 2, 6)))
+  expect_dplyr_both(df, function(d) filter(d, g %in% c(1L, 3L)))
+  expect_dplyr_both(df, function(d) filter(d, i * 2L > 6L))
+  expect_dplyr_both(df, function(d) filter(d, f == "b"))
+  expect_dplyr_both(df, function(d) filter(d, d > as.Date("2020-01-03")))
+  expect_dplyr_both(df, function(d) filter(d, TRUE))
+  expect_dplyr_both(df, function(d) filter(d, FALSE))
+  expect_dplyr_both(df, function(d) filter(group_by(d, g), y > mean(y)))
+  expect_dplyr_both(df, function(d) filter(d, y > mean(y), .by = g))
+  expect_dplyr_both(df, function(d) filter(d, if_any(c(x, y), ~ .x > 0.8)))
+  expect_dplyr_both(df, function(d) filter(d, if_all(c(x, y), ~ !is.na(.x))))
+  expect_dplyr_both(df, function(d) filter(filter(d, y > 1), x < 0.8))
+  expect_dplyr_both(df[0, ], function(d) filter(d, x > 0.5))
 })
 
 test_that("mutate() shapes match dplyr", {
   skip_if_no_gpu()
   df <- f68b_tbl()
   k <- 3
-  f68b_both(df, function(d) mutate(d, z = x * 2 + y))
-  f68b_both(df, function(d) mutate(d, z = y * k, w = z + 1))
-  f68b_both(df, function(d) mutate(d, z = 1L, n = NA))
-  f68b_both(df, function(d) mutate(d, x = NULL))
-  f68b_both(df, function(d) mutate(d, z = x + y, .keep = "used"))
-  f68b_both(df, function(d) mutate(d, z = x + y, .keep = "none"))
-  f68b_both(df, function(d) mutate(d, z = y, .before = 1))
-  f68b_both(df, function(d) mutate(d, z = dplyr::if_else(y > 4, "hi", "lo")))
-  f68b_both(df, function(d) mutate(d, z = i * 2L, q = i %/% 2L))
-  f68b_both(df, function(d) mutate(d, across(c(x, y), ~ .x * 2)))
-  f68b_both(df, function(d) mutate(d, t2 = t, f2 = f, d2 = d + 1L))
-  f68b_both(df, function(d) mutate(d, l = as.character(f)))
-  f68b_both(df, function(d) mutate(d, cs = cumsum(y), r = roll_mean(y, 3)))
-  f68b_both(df, function(d) mutate(group_by(d, g), m = mean(y), n = n()))
-  f68b_both(df, function(d) mutate(d, m = mean(y), .by = g))
-  f68b_both(df[0, ], function(d) mutate(d, z = x * 2))
+  expect_dplyr_both(df, function(d) mutate(d, z = x * 2 + y))
+  expect_dplyr_both(df, function(d) mutate(d, z = y * k, w = z + 1))
+  expect_dplyr_both(df, function(d) mutate(d, z = 1L, n = NA))
+  expect_dplyr_both(df, function(d) mutate(d, x = NULL))
+  expect_dplyr_both(df, function(d) mutate(d, z = x + y, .keep = "used"))
+  expect_dplyr_both(df, function(d) mutate(d, z = x + y, .keep = "none"))
+  expect_dplyr_both(df, function(d) mutate(d, z = y, .before = 1))
+  expect_dplyr_both(df, function(d) mutate(d, z = dplyr::if_else(y > 4, "hi", "lo")))
+  expect_dplyr_both(df, function(d) mutate(d, z = i * 2L, q = i %/% 2L))
+  expect_dplyr_both(df, function(d) mutate(d, across(c(x, y), ~ .x * 2)))
+  expect_dplyr_both(df, function(d) mutate(d, t2 = t, f2 = f, d2 = d + 1L))
+  expect_dplyr_both(df, function(d) mutate(d, l = as.character(f)))
+  expect_dplyr_both(df, function(d) mutate(d, cs = cumsum(y), r = roll_mean(y, 3)))
+  expect_dplyr_both(df, function(d) mutate(group_by(d, g), m = mean(y), n = n()))
+  expect_dplyr_both(df, function(d) mutate(d, m = mean(y), .by = g))
+  expect_dplyr_both(df[0, ], function(d) mutate(d, z = x * 2))
 })
 
 test_that("summarise() shapes match dplyr, namespaced aggregates included", {
   skip_if_no_gpu()
   df <- f68b_tbl()
-  f68b_both(df, function(d) summarise(group_by(d, g), m = mean(y)))
-  f68b_both(df, function(d) summarise(group_by(d, g), n = n(), m = mean(x, na.rm = TRUE)))
-  f68b_both(df, function(d) summarise(group_by(d, g), k = dplyr::n(), m = base::mean(y),
+  expect_dplyr_both(df, function(d) summarise(group_by(d, g), m = mean(y)))
+  expect_dplyr_both(df, function(d) summarise(group_by(d, g), n = n(), m = mean(x, na.rm = TRUE)))
+  expect_dplyr_both(df, function(d) summarise(group_by(d, g), k = dplyr::n(), m = base::mean(y),
                                       s = stats::sd(y)))
-  f68b_both(df, function(d) summarise(group_by(d, g), s = sum(i, na.rm = TRUE), mx = max(t)))
-  f68b_both(df, function(d) summarise(group_by(d, f), m = mean(y * 2), fi = dplyr::first(y),
+  expect_dplyr_both(df, function(d) summarise(group_by(d, g), s = sum(i, na.rm = TRUE), mx = max(t)))
+  expect_dplyr_both(df, function(d) summarise(group_by(d, f), m = mean(y * 2), fi = dplyr::first(y),
                                       nd = dplyr::n_distinct(h)))
-  f68b_both(df, function(d) summarise(group_by(d, g, h), m = mean(y), .groups = "drop"))
-  f68b_both(df, function(d) summarise(d, m = mean(y), n = n()))
-  f68b_both(df, function(d) summarise(d, m = mean(y), .by = g))
-  f68b_both(df, function(d) summarise(group_by(d, g), across(c(x, y), mean)))
-  f68b_both(df[0, ], function(d) summarise(d, m = mean(y), n = n()))
+  expect_dplyr_both(df, function(d) summarise(group_by(d, g, h), m = mean(y), .groups = "drop"))
+  expect_dplyr_both(df, function(d) summarise(d, m = mean(y), n = n()))
+  expect_dplyr_both(df, function(d) summarise(d, m = mean(y), .by = g))
+  expect_dplyr_both(df, function(d) summarise(group_by(d, g), across(c(x, y), mean)))
+  expect_dplyr_both(df[0, ], function(d) summarise(d, m = mean(y), n = n()))
 })
 
 test_that("arrange() shapes match dplyr", {
   skip_if_no_gpu()
   df <- f68b_tbl()
-  f68b_both(df, function(d) arrange(d, x))
-  f68b_both(df, function(d) arrange(d, desc(x), y))
-  f68b_both(df, function(d) arrange(d, g, desc(y)))
-  f68b_both(df, function(d) arrange(d, s))
-  f68b_both(df, function(d) arrange(d, desc(t)))
-  f68b_both(df, function(d) arrange(d, f, d))
-  f68b_both(df, function(d) arrange(group_by(d, g), desc(y), .by_group = TRUE))
+  expect_dplyr_both(df, function(d) arrange(d, x))
+  expect_dplyr_both(df, function(d) arrange(d, desc(x), y))
+  expect_dplyr_both(df, function(d) arrange(d, g, desc(y)))
+  expect_dplyr_both(df, function(d) arrange(d, s))
+  expect_dplyr_both(df, function(d) arrange(d, desc(t)))
+  expect_dplyr_both(df, function(d) arrange(d, f, d))
+  expect_dplyr_both(df, function(d) arrange(group_by(d, g), desc(y), .by_group = TRUE))
 })
 
 test_that("factor levels, time zones, groups and frame attributes survive every verb", {

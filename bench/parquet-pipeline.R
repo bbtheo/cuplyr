@@ -1,4 +1,4 @@
-# Driver of the parquet-to-summary pipeline benchmark (F121): data, correctness,
+# Driver of the parquet-to-summary pipeline benchmark: data, correctness,
 # timings, first calls, probes, and the report. Run from the checkout through
 # tools/r (every R process holds the GPU lock):
 #
@@ -526,7 +526,7 @@ local({
   # and an idle GPU drops its clocks (the idle step measures what that costs). The other
   # forms are timed together, interleaved, in one cell. Each cell's forms are warmed up
   # on the small file (cfg$rowwise_warm_rows), untimed, right before the cell. Every
-  # timed cuplyr call is watched for F88's cuplyr_cpu_fallback condition
+  # timed cuplyr call is watched for the cuplyr_cpu_fallback condition
   # (pp_fallback_watch(); columns `fallback` and `fallback_reason`). `cell_forms` names
   # the forms that shared a row's cell.
   step_rowwise <- function() {

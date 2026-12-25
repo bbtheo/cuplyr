@@ -1,40 +1,12 @@
-# F24 acceptance tests, tier A: native closest() rolling joins.
-#
-# dplyr 1.2.1 semantics (R/join-by.R parse_join_by_closest(), R/join-rows.R
-# join_rows() -> vctrs::vec_locate_matches(filter = "max"/"min")), verified
-# with tools/r (scratchpad/parity/features/F24/probe/p1.R, p2.R):
-#   - per x row, keep the matching y rows whose rolling value is the max
-#     (`>=`, `>`) or min (`<=`, `<`); every tied y row is returned, in y order;
-#   - multiple=/unmatched=/relationship= act on those post-filter matches;
-#   - na_matches = "na": a missing x rolling value matches a missing y rolling
-#     value for `>=`/`<=` only; "never": rows with a missing key never match;
-#   - no many-to-many warning (inequality joins never check for it).
-# cuplyr uploads NaN as NA, so NaN is only tested where GPU arithmetic
-# produces it ("NaN computed on the GPU in a rolling key is a missing value").
-#
-# "Native" is pinned with options(cuplyr.fallback = "error"): any CPU
-# fallback inside these pipelines raises.
-
-join_by <- dplyr::join_by
-
-# `df` as the same kind of table as `d`: a tibble for the dplyr oracle, a
-# tbl_gpu (lazy if `d` is lazy) for the GPU side.
-f24_like <- function(d, df) {
-  if (!is_tbl_gpu(d)) {
-    return(tibble::as_tibble(df))
-  }
-  tbl_gpu(df, lazy = identical(d$exec_mode, "lazy"))
-}
-
-f24_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
-
-f24_native <- function(df, pipeline, ...) {
-  withr::local_options(cuplyr.fallback = "error")
-  f24_both(df, pipeline, ...)
-}
+# Native closest() rolling joins, STRING join conditions, and degenerate `suffix =`
+# values, against dplyr 1.2.1 (R/join-by.R, vctrs::vec_locate_matches()):
+#   - per x row, keep the matching y rows whose rolling value is the max (`>=`, `>`) or
+#     min (`<=`, `<`); every tied y row is returned, in y order;
+#   - multiple= / unmatched= / relationship= act on those post-filter matches;
+#   - na_matches = "na": a missing x rolling value matches a missing y one for `>=`/`<=`
+#     only; "never": rows with a missing key never match;
+#   - no many-to-many warning (inequality joins never check for it);
+#   - strings are ordered bytewise on UTF-8 (the C locale).
 
 # join_by(<prefix>closest(<lhs> <op> <rhs>)<suffix>) for one operator.
 f24_by <- function(op, lhs = "t", rhs = "ty", before = "id, ", after = "") {
@@ -78,16 +50,14 @@ f24_y <- data.frame(
 f24_x2 <- data.frame(t = c(NA, 2, Inf, -Inf, 5.5, 5, 0), xv = 1:7)
 f24_y2 <- data.frame(t = c(1, NA, Inf, 5, 5, -Inf, 3), yv = 1:7)
 
-# -----------------------------------------------------------------------------
-# Operators x join types
-# -----------------------------------------------------------------------------
+# --- operators x join types ---
 
 test_that("closest() with an equi key matches dplyr for every operator and mutating join", {
   skip_if_no_gpu()
   for (op in f24_ops) {
     by <- f24_by(op)
     for (join in f24_mutating) {
-      f24_native(f24_x, function(d) join(d, f24_like(d, f24_y), by = by))
+      expect_dplyr_native(f24_x, function(d) join(d, table_like(d, f24_y), by = by))
     }
   }
 })
@@ -97,7 +67,7 @@ test_that("closest() with no equi key handles ties, NA and +/-Inf", {
   for (op in f24_ops) {
     by <- f24_by(op, lhs = "t", rhs = "t", before = "")
     for (join in f24_mutating) {
-      f24_native(f24_x2, function(d) join(d, f24_like(d, f24_y2), by = by))
+      expect_dplyr_native(f24_x2, function(d) join(d, table_like(d, f24_y2), by = by))
     }
   }
 })
@@ -108,11 +78,11 @@ test_that("na_matches = 'never' drops missing keys for every operator and mutati
     by <- f24_by(op)
     by2 <- f24_by(op, lhs = "t", rhs = "t", before = "")
     for (join in f24_mutating) {
-      f24_native(f24_x, function(d) {
-        join(d, f24_like(d, f24_y), by = by, na_matches = "never")
+      expect_dplyr_native(f24_x, function(d) {
+        join(d, table_like(d, f24_y), by = by, na_matches = "never")
       })
-      f24_native(f24_x2, function(d) {
-        join(d, f24_like(d, f24_y2), by = by2, na_matches = "never")
+      expect_dplyr_native(f24_x2, function(d) {
+        join(d, table_like(d, f24_y2), by = by2, na_matches = "never")
       })
     }
   }
@@ -125,20 +95,18 @@ test_that("semi_join()/anti_join() accept closest()", {
     by2 <- f24_by(op, lhs = "t", rhs = "t", before = "")
     for (join in f24_filtering) {
       for (na in c("na", "never")) {
-        f24_native(f24_x, function(d) {
-          join(d, f24_like(d, f24_y), by = by, na_matches = na)
+        expect_dplyr_native(f24_x, function(d) {
+          join(d, table_like(d, f24_y), by = by, na_matches = na)
         })
-        f24_native(f24_x2, function(d) {
-          join(d, f24_like(d, f24_y2), by = by2, na_matches = na)
+        expect_dplyr_native(f24_x2, function(d) {
+          join(d, table_like(d, f24_y2), by = by2, na_matches = na)
         })
       }
     }
   }
 })
 
-# -----------------------------------------------------------------------------
-# Equi keys and key types
-# -----------------------------------------------------------------------------
+# --- equi keys and key types ---
 
 test_that("several equi keys of mixed types, in any condition order", {
   skip_if_no_gpu()
@@ -167,7 +135,7 @@ test_that("several equi keys of mixed types, in any condition order", {
   )
   for (by in bys) {
     for (join in c(f24_mutating, f24_filtering)) {
-      f24_native(x, function(d) join(d, f24_like(d, y), by = by))
+      expect_dplyr_native(x, function(d) join(d, table_like(d, y), by = by))
     }
   }
 })
@@ -189,9 +157,9 @@ test_that("rolling keys of type integer, Date and POSIXct (with a time zone)", {
     by_i <- f24_by(op, lhs = "t", rhs = "s")
     by_0 <- f24_by(op, lhs = "t", rhs = "s", before = "")
     for (join in f24_mutating) {
-      f24_native(xi, function(d) join(d, f24_like(d, yi), by = by_i))
-      f24_native(xd, function(d) join(d, f24_like(d, yd), by = by_0))
-      f24_native(xp, function(d) join(d, f24_like(d, yp), by = by_0))
+      expect_dplyr_native(xi, function(d) join(d, table_like(d, yi), by = by_i))
+      expect_dplyr_native(xd, function(d) join(d, table_like(d, yd), by = by_0))
+      expect_dplyr_native(xp, function(d) join(d, table_like(d, yp), by = by_0))
     }
   }
 })
@@ -205,27 +173,25 @@ test_that("integer and double rolling keys are compared in their common type", {
   for (op in f24_ops) {
     by <- f24_by(op, lhs = "t", rhs = "s", before = "")
     for (join in f24_mutating) {
-      f24_native(xi, function(d) join(d, f24_like(d, yd), by = by))
-      f24_native(xd, function(d) join(d, f24_like(d, yi), by = by))
+      expect_dplyr_native(xi, function(d) join(d, table_like(d, yd), by = by))
+      expect_dplyr_native(xd, function(d) join(d, table_like(d, yi), by = by))
     }
   }
 })
 
-# -----------------------------------------------------------------------------
-# Output columns
-# -----------------------------------------------------------------------------
+# --- output columns ---
 
 test_that("column naming: shared rolling name, keep = TRUE, custom suffix", {
   skip_if_no_gpu()
   x <- data.frame(id = c(1, 1, 2), t = c(1, 5, 2), v = 1:3)
   y <- data.frame(id = c(1, 1, 2), t = c(0, 3, 5), v = 4:6)
   for (join in f24_mutating) {
-    f24_native(x, function(d) join(d, f24_like(d, y), by = dplyr::join_by(id, closest(t >= t))))
-    f24_native(x, function(d) {
-      join(d, f24_like(d, y), by = dplyr::join_by(id, closest(t >= t)), keep = TRUE)
+    expect_dplyr_native(x, function(d) join(d, table_like(d, y), by = dplyr::join_by(id, closest(t >= t))))
+    expect_dplyr_native(x, function(d) {
+      join(d, table_like(d, y), by = dplyr::join_by(id, closest(t >= t)), keep = TRUE)
     })
-    f24_native(x, function(d) {
-      join(d, f24_like(d, y), by = dplyr::join_by(id, closest(t <= t)), suffix = c("_x", "_y"))
+    expect_dplyr_native(x, function(d) {
+      join(d, table_like(d, y), by = dplyr::join_by(id, closest(t <= t)), suffix = c("_x", "_y"))
     })
   }
 })
@@ -250,9 +216,7 @@ test_that("keep = FALSE raises dplyr's error", {
   }
 })
 
-# -----------------------------------------------------------------------------
-# multiple= / relationship= / unmatched=
-# -----------------------------------------------------------------------------
+# --- multiple= / relationship= / unmatched= ---
 
 # x rows 1 and 2 share the tied closest pair (ty = 4, rows 2 and 3); y row 1
 # matches before the filter but is nobody's closest row.
@@ -265,8 +229,8 @@ test_that("multiple = 'first'/'last'/'any' pick among the tied closest rows", {
     for (op in c(">=", "<")) {
       by <- f24_by(op)
       for (join in f24_mutating) {
-        f24_native(f24_tx, function(d) {
-          join(d, f24_like(d, f24_ty), by = by, multiple = m)
+        expect_dplyr_native(f24_tx, function(d) {
+          join(d, table_like(d, f24_ty), by = by, multiple = m)
         })
       }
     }
@@ -312,11 +276,8 @@ f24_warning_classes <- function(expr) {
   classes
 }
 
-# multiple = "error"/"warning" are undocumented in dplyr 1.2.1 (NEWS lists
-# them as defunct) but still reach vctrs and work. cuplyr may run them on
-# the CPU fallback; the conditions and data must match dplyr whatever the
-# route (round-1 review B1/B3: a native "warning" dropped rows on a non-equi
-# join and lost the many-to-many warning on an equi join).
+# multiple = "error"/"warning" are undocumented in dplyr 1.2.1 but still reach vctrs and
+# work. cuplyr may run them on the CPU fallback.
 test_that("multiple = 'error'/'warning' match dplyr (CPU fallback allowed)", {
   skip_if_no_gpu()
   by <- f24_by(">=")
@@ -330,12 +291,12 @@ test_that("multiple = 'error'/'warning' match dplyr (CPU fallback allowed)", {
   xa <- data.frame(a = c(1, 5), xv = 1:2)
   ya <- data.frame(b = c(0, 2, 3), yv = 1:3)
   suppressWarnings({
-    f24_both(f24_tx, function(d) {
-      dplyr::left_join(d, f24_like(d, f24_ty), by = by, multiple = "warning")
+    expect_dplyr_both(f24_tx, function(d) {
+      dplyr::left_join(d, table_like(d, f24_ty), by = by, multiple = "warning")
     })
     for (join in f24_mutating) {
-      f24_both(xa, function(d) {
-        join(d, f24_like(d, ya), by = dplyr::join_by(a >= b), multiple = "warning")
+      expect_dplyr_both(xa, function(d) {
+        join(d, table_like(d, ya), by = dplyr::join_by(a >= b), multiple = "warning")
       })
     }
   })
@@ -357,7 +318,7 @@ test_that("multiple = 'error'/'warning' match dplyr (CPU fallback allowed)", {
 
 test_that("unmatched = 'error' counts y rows that multiple = 'first'/'last' capped out", {
   skip_if_no_gpu()
-  # Round-1 review B2: vctrs decides the remaining y rows after `multiple`.
+  # vctrs decides the remaining y rows after `multiple`.
   x <- data.frame(t = 5, xv = 1L)
   y <- data.frame(ty = c(4, 4), yv = 1:2)
   by <- dplyr::join_by(closest(t >= ty))
@@ -374,16 +335,14 @@ test_that("unmatched = 'error' counts y rows that multiple = 'first'/'last' capp
   y1 <- data.frame(ty = c(4, 1), yv = 1:2)
   x1 <- data.frame(t = c(5, 2), xv = 1:2)
   for (m in c("first", "last", "any")) {
-    f24_native(x1, function(d) {
-      dplyr::left_join(d, f24_like(d, y1), by = by, multiple = m, unmatched = "error")
+    expect_dplyr_native(x1, function(d) {
+      dplyr::left_join(d, table_like(d, y1), by = by, multiple = m, unmatched = "error")
     })
   }
 })
 
-# cuplyr uploads NaN as NA, but GPU arithmetic produces real NaN. dplyr
-# (vctrs, nan_distinct = TRUE) treats NaN as a missing value distinct from
-# NA: it never matches a number, and matches NaN only for `>=`/`<=` under
-# na_matches = "na" (scratchpad/parity/features/F24/probe/p4.R).
+# cuplyr uploads NaN as NA, but GPU arithmetic produces real NaN: a missing value
+# distinct from NA, which matches NaN only for `>=`/`<=` under na_matches = "na".
 test_that("NaN computed on the GPU in a rolling key is a missing value", {
   skip_if_no_gpu()
   x <- data.frame(id = c(1, 1, 1, 1, 2, 2, 2), t = c(0, 5, 3, 0, 0, 7, NA),
@@ -394,8 +353,8 @@ test_that("NaN computed on the GPU in a rolling key is a missing value", {
     by <- f24_by(op)
     for (na in c("na", "never")) {
       for (join in c(f24_mutating, f24_filtering)) {
-        f24_native(x, function(d) {
-          join(dplyr::mutate(d, t = t / dv), dplyr::mutate(f24_like(d, y), ty = ty / e),
+        expect_dplyr_native(x, function(d) {
+          join(dplyr::mutate(d, t = t / dv), dplyr::mutate(table_like(d, y), ty = ty / e),
                by = by, na_matches = na)
         })
       }
@@ -416,7 +375,7 @@ test_that("relationship= checks run on the closest matches only", {
   x <- data.frame(id = c(1, 1), t = c(3, 9), xv = 1:2)
   y <- data.frame(id = c(1, 1), ty = c(2, 8), yv = 1:2)
   for (rel in c("one-to-one", "one-to-many", "many-to-one", "many-to-many")) {
-    f24_native(x, function(d) dplyr::left_join(d, f24_like(d, y), by = by, relationship = rel))
+    expect_dplyr_native(x, function(d) dplyr::left_join(d, table_like(d, y), by = by, relationship = rel))
   }
 })
 
@@ -439,8 +398,8 @@ test_that("unmatched = 'error' sees x rows without a closest match and y rows no
     dplyr::right_join(x, y, by = by, unmatched = "error")
   })
   # Every x row has a match: no error, and the data matches.
-  f24_native(f24_tx, function(d) {
-    dplyr::inner_join(d, f24_like(d, f24_ty), by = by, unmatched = c("error", "drop"))
+  expect_dplyr_native(f24_tx, function(d) {
+    dplyr::inner_join(d, table_like(d, f24_ty), by = by, unmatched = c("error", "drop"))
   })
 })
 
@@ -456,9 +415,7 @@ test_that("tied closest rows don't raise the many-to-many warning", {
   }
 })
 
-# -----------------------------------------------------------------------------
-# Empty inputs, groups, lazy pipelines
-# -----------------------------------------------------------------------------
+# --- empty inputs, groups, lazy pipelines ---
 
 test_that("0-row x and/or y", {
   skip_if_no_gpu()
@@ -467,9 +424,9 @@ test_that("0-row x and/or y", {
   for (op in c(">=", "<")) {
     by <- f24_by(op)
     for (join in c(f24_mutating, f24_filtering)) {
-      f24_native(x0, function(d) join(d, f24_like(d, f24_y), by = by))
-      f24_native(f24_x, function(d) join(d, f24_like(d, y0), by = by))
-      f24_native(x0, function(d) join(d, f24_like(d, y0), by = by))
+      expect_dplyr_native(x0, function(d) join(d, table_like(d, f24_y), by = by))
+      expect_dplyr_native(f24_x, function(d) join(d, table_like(d, y0), by = by))
+      expect_dplyr_native(x0, function(d) join(d, table_like(d, y0), by = by))
     }
   }
 })
@@ -478,8 +435,8 @@ test_that("a grouped x keeps its groups", {
   skip_if_no_gpu()
   by <- f24_by(">=")
   for (join in c(f24_mutating, f24_filtering)) {
-    f24_native(f24_x, function(d) {
-      join(dplyr::group_by(d, id), f24_like(d, f24_y), by = by)
+    expect_dplyr_native(f24_x, function(d) {
+      join(dplyr::group_by(d, id), table_like(d, f24_y), by = by)
     })
   }
 })
@@ -491,23 +448,23 @@ test_that("lazy pipelines: a filter on y columns is never pushed below a closest
   x <- data.frame(id = c(1, 1, 2), t = c(5, 3, 1), xv = 1:3)
   y <- data.frame(id = c(1, 1, 2), ty = c(4, 2, 0), yv = c("a", "b", "c"))
   by <- f24_by(">=")
-  f24_native(x, function(d) {
-    dplyr::inner_join(d, f24_like(d, y), by = by) |> dplyr::filter(yv != "a")
+  expect_dplyr_native(x, function(d) {
+    dplyr::inner_join(d, table_like(d, y), by = by) |> dplyr::filter(yv != "a")
   })
-  f24_native(x, function(d) {
-    dplyr::right_join(d, f24_like(d, y), by = by) |> dplyr::filter(ty < 4)
+  expect_dplyr_native(x, function(d) {
+    dplyr::right_join(d, table_like(d, y), by = by) |> dplyr::filter(ty < 4)
   })
-  f24_native(x, function(d) {
-    dplyr::left_join(d, f24_like(d, y), by = by) |>
+  expect_dplyr_native(x, function(d) {
+    dplyr::left_join(d, table_like(d, y), by = by) |>
       dplyr::filter(yv != "a" | is.na(yv), xv > 1)
   })
   # Filtering y before the join is a different query, and also native.
-  f24_native(x, function(d) {
-    dplyr::inner_join(d, dplyr::filter(f24_like(d, y), yv != "a"), by = by)
+  expect_dplyr_native(x, function(d) {
+    dplyr::inner_join(d, dplyr::filter(table_like(d, y), yv != "a"), by = by)
   })
   # A longer chain: x-side filter (pushable), mutate, arrange, select.
-  f24_native(x, function(d) {
-    dplyr::left_join(dplyr::filter(d, xv < 3), f24_like(d, y), by = by) |>
+  expect_dplyr_native(x, function(d) {
+    dplyr::left_join(dplyr::filter(d, xv < 3), table_like(d, y), by = by) |>
       dplyr::filter(t > 2) |>
       dplyr::mutate(gap = t - ty) |>
       dplyr::arrange(dplyr::desc(gap)) |>
@@ -515,9 +472,7 @@ test_that("lazy pipelines: a filter on y columns is never pushed below a closest
   })
 })
 
-# -----------------------------------------------------------------------------
-# Scale
-# -----------------------------------------------------------------------------
+# --- scale ---
 
 test_that("random data with ties and NAs: exact rows and row order", {
   skip_if_no_gpu()
@@ -536,12 +491,12 @@ test_that("random data with ties and NAs: exact rows and row order", {
   )
   for (op in f24_ops) {
     by <- f24_by(op)
-    f24_native(x, function(d) dplyr::left_join(d, f24_like(d, y), by = by))
+    expect_dplyr_native(x, function(d) dplyr::left_join(d, table_like(d, y), by = by))
   }
   by <- f24_by(">=")
   for (join in list(dplyr::inner_join, dplyr::right_join, dplyr::full_join,
                     dplyr::semi_join, dplyr::anti_join)) {
-    f24_native(x, function(d) join(d, f24_like(d, y), by = by))
+    expect_dplyr_native(x, function(d) join(d, table_like(d, y), by = by))
   }
 })
 
@@ -555,12 +510,173 @@ test_that("a rolling join with no equi key scales without materialising the ineq
   y <- data.frame(ty = round(runif(n, 0, 1e6)), yv = seq_len(n))
   by <- dplyr::join_by(closest(t >= ty))
   withr::local_options(cuplyr.fallback = "error")
-  expect_same_as_dplyr(x, function(d) dplyr::left_join(d, f24_like(d, y), by = by))
+  expect_same_as_dplyr(x, function(d) dplyr::left_join(d, table_like(d, y), by = by))
 })
 
-# -----------------------------------------------------------------------------
-# Outside the native allowlist: CPU fallback, still exact
-# -----------------------------------------------------------------------------
+# --- STRING conditions ---
+
+f24s_by <- function(fmt, op) {
+  eval(parse(text = sprintf(fmt, op)))
+}
+
+# Case, a leading space, the empty string, a shared prefix, non-ASCII UTF-8,
+# NA on both sides, and ties.
+f24s_x <- data.frame(
+  g = c(1, 1, 1, 1, 2, 2, 2, 1),
+  s = c("b", "B", "a ", "é", NA, "", "ab", "zz"),
+  xv = 1:8,
+  stringsAsFactors = FALSE
+)
+f24s_y <- data.frame(
+  g = c(1, 1, 1, 1, 1, 2, 2, 2, 2),
+  r = c("a", "B", "c", "Z", "e", NA, "", "a", "a"),
+  yv = 1:9,
+  stringsAsFactors = FALSE
+)
+
+test_that("closest() on STRING rolling keys uses the C-locale order", {
+  skip_if_no_gpu()
+  for (op in f24_ops) {
+    by_g <- f24s_by("dplyr::join_by(g, closest(s %s r))", op)
+    by_0 <- f24s_by("dplyr::join_by(closest(s %s r))", op)
+    for (join in c(f24_mutating, f24_filtering)) {
+      expect_dplyr_native(f24s_x, function(d) join(d, table_like(d, f24s_y), by = by_g))
+      expect_dplyr_native(f24s_x, function(d) join(d, table_like(d, f24s_y), by = by_0))
+    }
+    for (join in f24_mutating) {
+      expect_dplyr_native(f24s_x, function(d) {
+        join(d, table_like(d, f24s_y), by = by_g, na_matches = "never")
+      })
+    }
+  }
+})
+
+test_that("plain STRING inequality conditions, with and without an equi key", {
+  skip_if_no_gpu()
+  for (op in f24_ops) {
+    by_0 <- f24s_by("dplyr::join_by(s %s r)", op)
+    by_g <- f24s_by("dplyr::join_by(g, s %s r)", op)
+    for (join in c(f24_mutating, f24_filtering)) {
+      expect_dplyr_native(f24s_x, function(d) join(d, table_like(d, f24s_y), by = by_0))
+      expect_dplyr_native(f24s_x, function(d) join(d, table_like(d, f24s_y), by = by_g))
+      expect_dplyr_native(f24s_x, function(d) {
+        join(d, table_like(d, f24s_y), by = by_g, na_matches = "never")
+      })
+    }
+  }
+})
+
+test_that("between() and two STRING conditions on the same columns", {
+  skip_if_no_gpu()
+  x <- data.frame(s = c("apple", "banana", "cherry", NA, "Banana", "date"),
+                  xv = 1:6, stringsAsFactors = FALSE)
+  y <- data.frame(lo = c("a", "b", "c", NA, "B"),
+                  hi = c("azz", "c", "cherry", "z", "b"),
+                  yv = 1:5, stringsAsFactors = FALSE)
+  bys <- list(
+    dplyr::join_by(between(s, lo, hi)),
+    dplyr::join_by(s > lo, s < hi),
+    dplyr::join_by(within(s, s, lo, hi))
+  )
+  for (by in bys) {
+    for (join in c(f24_mutating, f24_filtering)) {
+      expect_dplyr_native(x, function(d) join(d, table_like(d, y), by = by))
+    }
+  }
+})
+
+test_that("same-named STRING columns on both sides are suffixed", {
+  skip_if_no_gpu()
+  x <- data.frame(id = c(1, 1, 2), s = c("m", "a", "q"), stringsAsFactors = FALSE)
+  y <- data.frame(id = c(1, 1, 2), s = c("b", "n", "p"), stringsAsFactors = FALSE)
+  for (join in f24_mutating) {
+    expect_dplyr_native(x, function(d) join(d, table_like(d, y), by = dplyr::join_by(id, s >= s)))
+    expect_dplyr_native(x, function(d) join(d, table_like(d, y), by = dplyr::join_by(id, closest(s >= s))))
+    expect_dplyr_native(x, function(d) {
+      join(d, table_like(d, y), by = dplyr::join_by(id, closest(s < s)), keep = TRUE)
+    })
+  }
+})
+
+test_that("multiple= and lazy filters on top of a STRING inequality join", {
+  skip_if_no_gpu()
+  by <- dplyr::join_by(g, s >= r)
+  for (m in c("first", "last")) {
+    for (join in f24_mutating) {
+      expect_dplyr_native(f24s_x, function(d) {
+        join(d, table_like(d, f24s_y), by = by, multiple = m)
+      })
+    }
+  }
+  expect_dplyr_native(f24s_x, function(d) {
+    dplyr::inner_join(d, table_like(d, f24s_y), by = by) |>
+      dplyr::filter(r != "a", xv > 1) |>
+      dplyr::select(xv, s, r, yv)
+  })
+  expect_dplyr_native(f24s_x, function(d) {
+    dplyr::left_join(d, table_like(d, f24s_y), by = dplyr::join_by(g, closest(s >= r))) |>
+      dplyr::filter(is.na(r) | r != "a")
+  })
+})
+
+test_that("0-row inputs with STRING conditions", {
+  skip_if_no_gpu()
+  for (join in c(f24_mutating, f24_filtering)) {
+    expect_dplyr_native(f24s_x[0, ], function(d) join(d, table_like(d, f24s_y), by = dplyr::join_by(s >= r)))
+    expect_dplyr_native(f24s_x, function(d) join(d, table_like(d, f24s_y[0, ]), by = dplyr::join_by(g, s < r)))
+    expect_dplyr_native(f24s_x, function(d) {
+      join(d, table_like(d, f24s_y[0, ]), by = dplyr::join_by(g, closest(s < r)))
+    })
+  }
+})
+
+test_that("factor against STRING in an inequality stays correct", {
+  skip_if_no_gpu()
+  x <- data.frame(f = factor(c("b", "a", "c"), levels = c("c", "b", "a")), xv = 1:3)
+  y <- data.frame(r = c("a", "b", "bb"), yv = 1:3, stringsAsFactors = FALSE)
+  for (join in list(dplyr::left_join, dplyr::inner_join)) {
+    expect_dplyr_both(x, function(d) join(d, table_like(d, y), by = dplyr::join_by(f >= r)))
+    expect_dplyr_both(x, function(d) join(d, table_like(d, y), by = dplyr::join_by(closest(f >= r))))
+  }
+})
+
+# --- degenerate suffixes ---
+
+# With one empty suffix the other side is suffixed against the first side's names until
+# unique, so the output names never collide.
+test_that("one empty suffix never collides and runs natively", {
+  skip_if_no_gpu()
+  x <- data.frame(id = c(1, 2, 3), a = c(1, 2, 3), a.y = c(7, 8, 9))
+  y <- data.frame(id = c(2, 3, 4), a = c(20, 30, 40), a.x = c(5, 6, 0))
+  for (join in f24_mutating) {
+    for (sfx in list(c("", ".y"), c(".x", ""))) {
+      expect_dplyr_native(x, function(d) join(d, table_like(d, y), by = "id", suffix = sfx))
+      expect_dplyr_native(x, function(d) {
+        join(d, table_like(d, y), by = "id", suffix = sfx, keep = TRUE)
+      })
+    }
+  }
+})
+
+# y's column overwrites the same-named x column in place: fewer columns.
+test_that("suffix = c('', '') overwrites x's same-named columns like dplyr", {
+  skip_if_no_gpu()
+  x <- data.frame(k = c(1, 2, 3), id = c(1L, 2L, 3L), z = c("p", "q", "r"), w = 1:3,
+                  stringsAsFactors = FALSE)
+  y <- data.frame(k = c(2, 3, 4), id = c(20L, 30L, 40L), z = c("Q", "R", "S"),
+                  stringsAsFactors = FALSE)
+  for (join in f24_mutating) {
+    expect_dplyr_both(x, function(d) join(d, table_like(d, y), by = "k", suffix = c("", "")))
+    expect_dplyr_both(x, function(d) {
+      join(d, table_like(d, y), by = "k", suffix = c("", ""), keep = TRUE)
+    })
+    expect_dplyr_both(x, function(d) {
+      join(d, table_like(d, y), by = dplyr::join_by(k, closest(id >= id)), suffix = c("", ""))
+    })
+  }
+})
+
+# --- outside the native allowlist: CPU fallback, still exact ---
 
 test_that("two closest() conditions, or closest() with another inequality, fall back and stay correct", {
   skip_if_no_gpu()
@@ -573,7 +689,7 @@ test_that("two closest() conditions, or closest() with another inequality, fall 
   for (by in bys) {
     expect_true(f24_fell_back(collect(dplyr::left_join(tbl_gpu(x), tbl_gpu(y), by = by))))
     for (join in f24_mutating) {
-      f24_both(x, function(d) join(d, f24_like(d, y), by = by))
+      expect_dplyr_both(x, function(d) join(d, table_like(d, y), by = by))
     }
   }
 })
@@ -589,9 +705,9 @@ test_that("factor, logical and Date-vs-POSIXct rolling keys stay correct", {
   yd <- data.frame(e = as.POSIXct(c("2024-01-02", "2024-01-04"), tz = "UTC"), v = 1:2)
   for (op in c(">=", "<")) {
     for (join in list(dplyr::left_join, dplyr::full_join)) {
-      f24_both(xf, function(d) join(d, f24_like(d, yf), by = f24_by(op, "f", "g", "")))
-      f24_both(xl, function(d) join(d, f24_like(d, yl), by = f24_by(op, "f", "g", "")))
-      f24_both(xd, function(d) join(d, f24_like(d, yd), by = f24_by(op, "d", "e", "")))
+      expect_dplyr_both(xf, function(d) join(d, table_like(d, yf), by = f24_by(op, "f", "g", "")))
+      expect_dplyr_both(xl, function(d) join(d, table_like(d, yl), by = f24_by(op, "f", "g", "")))
+      expect_dplyr_both(xd, function(d) join(d, table_like(d, yd), by = f24_by(op, "d", "e", "")))
     }
   }
 })

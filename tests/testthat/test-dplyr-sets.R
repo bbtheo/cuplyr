@@ -1,42 +1,9 @@
-# Oracle parity tests for Phase 8: set operations (union(), union_all(),
-# intersect(), setdiff(), symdiff(), setequal()).
-#
-# Mirrors dplyr's own test-sets.R (installed package source, see
-# scratchpad/workflow_state.md Phase 8 kickoff note) section by section,
-# adapted to this package's oracle-test conventions, plus a matrix of
-# cuplyr-specific empirically-verified semantics (type promotion strictness,
-# NA-row matching, column-order tolerance, factor handling, error text) the
-# task called out as needing verification against dplyr 1.2.1 directly.
+# Set operations: union(), union_all(), intersect(), setdiff(), symdiff(), setequal().
+# The first part follows dplyr's own test-sets.R section by section.
 
-# =============================================================================
-# Shared helper: run `op_fn` eagerly AND lazily on tbl_gpu, compare both
-# against the dplyr-on-data.frame oracle. Mirrors test-dplyr-join-by.R's own
-# `compare_join_by()` (self-sufficient per this project's testthat
-# conventions, rather than reaching into another test file).
-# =============================================================================
-
-compare_set_op <- function(x_df, y_df, op_fn, ..., arrange_by = NULL) {
-  expected <- op_fn(x_df, y_df, ...)
-
-  eager <- op_fn(tbl_gpu(x_df, lazy = FALSE), tbl_gpu(y_df, lazy = FALSE), ...) |> collect()
-  lazy <- op_fn(tbl_gpu(x_df, lazy = TRUE), tbl_gpu(y_df, lazy = TRUE), ...) |> collect()
-
-  expected_df <- as.data.frame(expected)
-  eager_df <- as.data.frame(eager)
-  lazy_df <- as.data.frame(lazy)
-
-  if (!is.null(arrange_by)) {
-    ord <- function(df) do.call(order, c(as.list(df[arrange_by]), list(na.last = TRUE)))
-    expected_df <- expected_df[ord(expected_df), , drop = FALSE]
-    eager_df <- eager_df[ord(eager_df), , drop = FALSE]
-    lazy_df <- lazy_df[ord(lazy_df), , drop = FALSE]
-    rownames(expected_df) <- NULL
-    rownames(eager_df) <- NULL
-    rownames(lazy_df) <- NULL
-  }
-
-  expect_equal(eager_df, expected_df)
-  expect_equal(lazy_df, expected_df)
+# `op` on two tables, eager and lazy, against dplyr.
+compare_set_op <- function(x_df, y_df, op, arrange_by = NULL) {
+  expect_dplyr_both(x_df, function(x) op(x, table_like(x, y_df)), arrange_by = arrange_by)
 }
 
 set_op_fns <- list(
@@ -45,21 +12,18 @@ set_op_fns <- list(
   symdiff = dplyr::symdiff
 )
 
-# =============================================================================
-# 1. Mirrors dplyr's own test-sets.R directly (section names kept close to
-#    the original so a diff against dplyr's file stays legible).
-# =============================================================================
+compare_set_ops <- function(x_df, y_df) {
+  for (op in set_op_fns) compare_set_op(x_df, y_df, op)
+}
+
+# --- dplyr's test-sets.R --------------------------------------------------------
 
 test_that("x used as basis of output (dplyr #3839)", {
   skip_if_no_gpu()
   df1 <- tibble::tibble(x = 1:4, y = 1)
   df2 <- tibble::tibble(y = 1, x = c(4, 2))
 
-  compare_set_op(df1, df2, dplyr::intersect)
-  compare_set_op(df1, df2, dplyr::union)
-  compare_set_op(df1, df2, dplyr::union_all)
-  compare_set_op(df1, df2, dplyr::setdiff)
-  compare_set_op(df1, df2, dplyr::symdiff)
+  compare_set_ops(df1, df2)
 })
 
 test_that("set operations (apart from union_all) remove duplicates", {
@@ -67,41 +31,19 @@ test_that("set operations (apart from union_all) remove duplicates", {
   df1 <- tibble::tibble(x = c(1, 1, 2))
   df2 <- tibble::tibble(x = 2)
 
-  compare_set_op(df1, df2, dplyr::intersect)
-  compare_set_op(df1, df2, dplyr::union)
-  compare_set_op(df1, df2, dplyr::union_all)
-  compare_set_op(df1, df2, dplyr::setdiff)
-  compare_set_op(df1, df2, dplyr::symdiff)
+  compare_set_ops(df1, df2)
 })
 
 test_that("standard coercion rules are used (dplyr #799)", {
   skip_if_no_gpu()
-  df1 <- tibble::tibble(x = 1:2, y = c(1, 1))
-  df2 <- tibble::tibble(x = 1:2, y = 1:2)
-
-  gx <- tbl_gpu(df1)
-  gy <- tbl_gpu(df2)
-
-  expect_equal(nrow(collect(dplyr::intersect(gx, gy))), 1)
-  expect_equal(nrow(collect(dplyr::union(gx, gy))), 3)
-  expect_equal(nrow(collect(dplyr::union_all(gx, gy))), 4)
-  expect_equal(nrow(collect(dplyr::setdiff(gx, gy))), 1)
-  expect_equal(nrow(collect(dplyr::symdiff(gx, gy))), 2)
+  compare_set_ops(tibble::tibble(x = 1:2, y = c(1, 1)), tibble::tibble(x = 1:2, y = 1:2))
 })
 
 test_that("grouping metadata is reconstructed (dplyr #3587)", {
   skip_if_no_gpu()
   df1 <- tibble::tibble(x = 1:4, g = rep(1:2, each = 2))
   df2 <- tibble::tibble(x = 3:6, g = rep(2:3, each = 2))
-
-  gx <- tbl_gpu(df1) |> dplyr::group_by(g)
-  gy <- tbl_gpu(df2)
-
-  expect_equal(dplyr::group_vars(dplyr::intersect(gx, gy)), "g")
-  expect_equal(dplyr::group_vars(dplyr::union(gx, gy)), "g")
-  expect_equal(dplyr::group_vars(dplyr::union_all(gx, gy)), "g")
-  expect_equal(dplyr::group_vars(dplyr::setdiff(gx, gy)), "g")
-  expect_equal(dplyr::group_vars(dplyr::symdiff(gx, gy)), "g")
+  for (op in set_op_fns) compare_set_op(df1, df2, function(x, y) op(dplyr::group_by(x, g), y))
 })
 
 test_that("extra arguments in ... error", {
@@ -127,7 +69,7 @@ test_that("incompatible data frames error (dplyr #903): different column count",
   }
 })
 
-# --- setequal --------------------------------------------------------------
+# --- setequal -------------------------------------------------------------------
 
 test_that("setequal ignores column and row order", {
   skip_if_no_gpu()
@@ -186,11 +128,7 @@ test_that("setequal checks for extra arguments", {
   expect_error(dplyr::setequal(gt, gt, z = 2), "must be empty")
 })
 
-# =============================================================================
-# 2. cuplyr-specific semantics matrix (empirically verified against dplyr
-#    1.2.1 directly, see R/sets.R's own header comment / roxygen for the
-#    full write-up).
-# =============================================================================
+# --- types, names and rows ------------------------------------------------------
 
 test_that("y may be a plain data.frame (auto-uploaded, no copy= needed)", {
   skip_if_no_gpu()
@@ -206,11 +144,7 @@ test_that("column order may differ between x and y (matched by name)", {
   df1 <- tibble::tibble(a = 1:3, b = c("x", "y", "z"))
   df2 <- tibble::tibble(b = c("y", "w"), a = c(2L, 4L))
 
-  compare_set_op(df1, df2, dplyr::union)
-  compare_set_op(df1, df2, dplyr::union_all)
-  compare_set_op(df1, df2, dplyr::intersect)
-  compare_set_op(df1, df2, dplyr::setdiff)
-  compare_set_op(df1, df2, dplyr::symdiff)
+  compare_set_ops(df1, df2)
 })
 
 test_that("missing/extra column names error, naming the offending columns", {
@@ -252,23 +186,11 @@ test_that("numeric type promotion: logical < integer < double", {
 
 test_that("Date vs. POSIXct promotes to POSIXct natively (Phase 11 L3, no fallback)", {
   skip_if_no_gpu()
-  # Was a CPU fallback before Phase 11 L3 (no native TIMESTAMP_DAYS ->
-  # TIMESTAMP_MICROSECONDS cast existed yet); gpu_cast_column() gained the
-  # 5 timestamp targets, so check_set_op_compatible()'s `$needs_fallback`
-  # never fires for this combination any more -- asserting `"error"` below
-  # would itself fail loudly if a fallback were ever (re-)triggered.
-  df1 <- tibble::tibble(a = as.Date("2020-01-01"))
-  df2 <- tibble::tibble(a = as.POSIXct("2020-01-02", tz = "UTC"))
-  gx <- tbl_gpu(df1)
-  gy <- tbl_gpu(df2)
-
-  oracle <- dplyr::union(df1, df2)
-
   withr::local_options(cuplyr.fallback = "error")
-  result <- dplyr::union(gx, gy)
-  result_df <- collect(result)
-  expect_s3_class(result_df$a, "POSIXct")
-  expect_equal(sort(as.numeric(result_df$a)), sort(as.numeric(oracle$a)))
+  compare_set_op(
+    tibble::tibble(a = as.Date("2020-01-01")), tibble::tibble(a = as.POSIXct("2020-01-02", tz = "UTC")),
+    dplyr::union
+  )
 })
 
 test_that("NA rows count as matching for intersect()/setdiff()", {
@@ -304,56 +226,22 @@ test_that("factor columns with identical levels are GPU-native (no fallback)", {
 
   df1 <- tibble::tibble(a = factor(c("a", "b"), levels = c("a", "b", "c")))
   df2 <- tibble::tibble(a = factor(c("b", "c"), levels = c("a", "b", "c")))
-  gx <- tbl_gpu(df1)
-  gy <- tbl_gpu(df2)
-
-  result <- expect_no_error(dplyr::union(gx, gy) |> collect())
-  expect_s3_class(result$a, "factor")
-  expect_equal(levels(result$a), c("a", "b", "c"))
-  expect_equal(sort(as.character(result$a)), c("a", "b", "c"))
-
-  expect_no_error(dplyr::union_all(gx, gy))
-  expect_no_error(dplyr::intersect(gx, gy))
-  expect_no_error(dplyr::setdiff(gx, gy))
-  expect_no_error(dplyr::symdiff(gx, gy))
-  expect_no_error(dplyr::setequal(gx, gy))
+  compare_set_ops(df1, df2)
+  expect_no_error(dplyr::setequal(tbl_gpu(df1), tbl_gpu(df2)))
 })
 
 test_that("factor columns with different levels are GPU-native as of Phase 11 L2 (level union)", {
   skip_if_no_gpu()
-  df1 <- tibble::tibble(a = factor(c("a", "b")))
-  df2 <- tibble::tibble(a = factor(c("b", "c")))
-  gx <- tbl_gpu(df1)
-  gy <- tbl_gpu(df2)
-
-  oracle <- dplyr::union(df1, df2)
-
-  # gpu_remap_codes() (src/ops_bind.cpp) makes this native now -- no fallback.
   withr::local_options(cuplyr.fallback = "error")
-  result <- dplyr::union(gx, gy)
-  result_df <- collect(result)
-
-  expect_s3_class(result_df$a, "factor")
-  expect_equal(levels(result_df$a), levels(oracle$a))
-  expect_equal(sort(as.character(result_df$a)), sort(as.character(oracle$a)))
+  compare_set_op(
+    tibble::tibble(a = factor(c("a", "b"))), tibble::tibble(a = factor(c("b", "c"))), dplyr::union
+  )
 })
 
 test_that("factor vs. character columns are GPU-native as of Phase 11 L2 (decode to character)", {
   skip_if_no_gpu()
-  df1 <- tibble::tibble(a = factor(c("a", "b")))
-  df2 <- tibble::tibble(a = c("b", "c"))
-  gx <- tbl_gpu(df1)
-  gy <- tbl_gpu(df2)
-
-  oracle <- dplyr::union(df1, df2)
-
-  # gpu_decode_factor() (src/ops_bind.cpp) makes this native now -- no fallback.
   withr::local_options(cuplyr.fallback = "error")
-  result <- dplyr::union(gx, gy)
-  result_df <- collect(result)
-
-  expect_type(result_df$a, "character")
-  expect_equal(sort(result_df$a), sort(oracle$a))
+  compare_set_op(tibble::tibble(a = factor(c("a", "b"))), tibble::tibble(a = c("b", "c")), dplyr::union)
 })
 
 test_that("factor vs. numeric columns is a genuine incompatible-type error", {
@@ -361,9 +249,9 @@ test_that("factor vs. numeric columns is a genuine incompatible-type error", {
   x <- tibble::tibble(a = factor(c("a", "b")))
   y <- tibble::tibble(a = 1:2)
 
-  # dplyr labels the factor `factor<hash>` (vctrs::vec_ptype_full(), #332)
-  oracle_err <- tryCatch(dplyr::union(x, y), error = identity)
-  gpu_err <- tryCatch(dplyr::union(tbl_gpu(x), tbl_gpu(y)), error = identity)
+  # dplyr labels the factor `factor<hash>` (vctrs::vec_ptype_full())
+  oracle_err <- error_of(dplyr::union(x, y))
+  gpu_err <- error_of(dplyr::union(tbl_gpu(x), tbl_gpu(y)))
   expect_match(conditionMessage(gpu_err), "Incompatible types for column `a`: factor<", fixed = TRUE)
   expect_identical(conditionMessage(gpu_err), conditionMessage(oracle_err))
 })
@@ -371,20 +259,15 @@ test_that("factor vs. numeric columns is a genuine incompatible-type error", {
 test_that("set ops are GPU-native and never trigger a fallback notification (happy path)", {
   skip_if_no_gpu()
   withr::local_options(cuplyr.fallback = "error")
-
-  gx <- tbl_gpu(tibble::tibble(a = 1:3, b = c("x", "y", "z")))
-  gy <- tbl_gpu(tibble::tibble(a = c(2L, 4L), b = c("y", "w")))
+  x_df <- tibble::tibble(a = 1:3, b = c("x", "y", "z"))
   y_df <- tibble::tibble(a = c(2L, 4L), b = c("y", "w"))
+  compare_set_ops(x_df, y_df)
 
-  expect_no_error(dplyr::union(gx, gy))
-  expect_no_error(dplyr::union_all(gx, gy))
-  expect_no_error(dplyr::intersect(gx, gy))
-  expect_no_error(dplyr::setdiff(gx, gy))
-  expect_no_error(dplyr::symdiff(gx, gy))
+  gx <- tbl_gpu(x_df)
+  gy <- tbl_gpu(y_df)
   expect_no_error(dplyr::setequal(gx, gy))
-  # A plain data.frame `y` (auto-uploaded) is native too.
+  # a plain data.frame `y` is uploaded
   expect_no_error(dplyr::union(gx, y_df))
-  # Lazy inputs stay native.
+  # one lazy input
   expect_no_error(dplyr::union(as_lazy(gx), gy) |> collect())
-  expect_no_error(dplyr::intersect(as_lazy(gx), as_lazy(gy)) |> collect())
 })

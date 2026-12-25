@@ -1,7 +1,7 @@
-# F26 acceptance tests: rows_insert/append/update/patch/upsert/delete run
+# rows_insert/append/update/patch/upsert/delete run
 # natively (no CPU fallback) for the supported shapes.
 #
-# dplyr 1.2.1 contract (dplyr R/rows.R, verified with tools/r on tibbles):
+# dplyr 1.2.1 contract (dplyr R/rows.R):
 # - Row order: x's rows keep their order; rows added from y (append, insert,
 #   upsert's unmatched rows) follow, in y's order. update/patch keep x's row
 #   count; delete returns the unmatched x rows in x order.
@@ -290,9 +290,7 @@ test_that("a bare data.frame x keeps its class and attributes", {
   f26_check(x, y, function(x, y) rows_delete(x, y, by = "id", unmatched = "ignore"))
 })
 
-# --- added after review round 1 ----------------------------------------------
-
-test_that("rows_delete() on a .drop = FALSE grouped x keeps the groups it empties (review B1)", {
+test_that("rows_delete() on a .drop = FALSE grouped x keeps the groups it empties", {
   skip_if_no_gpu()
   x <- f26_x()
   # deleting id 2 empties group "b"; dplyr_row_slice() keeps it when .drop = FALSE
@@ -302,7 +300,7 @@ test_that("rows_delete() on a .drop = FALSE grouped x keeps the groups it emptie
             function(x, y) rows_delete(group_by(x, k2, .drop = FALSE), y, by = "id",
                                        unmatched = "ignore"))
   # summarise() of a table with preserved empty groups runs on the CPU by
-  # design (F33, summarise_impl()), so only the result is checked here
+  # design (summarise_impl()), so only the result is checked here
   f26_check(x, tibble::tibble(id = 2L),
             function(x, y) summarise(rows_delete(group_by(x, k2, .drop = FALSE), y, by = "id"),
                                      n = n()),
@@ -312,7 +310,7 @@ test_that("rows_delete() on a .drop = FALSE grouped x keeps the groups it emptie
             function(x, y) rows_delete(group_by(x, k2), y, by = "id"))
 })
 
-test_that("rows_patch() fills a NaN computed on the GPU, like dplyr's coalesce() (review B2)", {
+test_that("rows_patch() fills a NaN computed on the GPU, like dplyr's coalesce()", {
   skip_if_no_gpu()
   x <- tibble::tibble(id = 1:4, v = c(0, 1, NA, 0))
   # x's v becomes NaN, 1, NA, NaN: rows 1 and 3 are matched and filled, row 4
@@ -320,7 +318,7 @@ test_that("rows_patch() fills a NaN computed on the GPU, like dplyr's coalesce()
   f26_check(x, tibble::tibble(id = c(1L, 3L), v = c(5, 6)),
             function(x, y) rows_patch(mutate(x, v = v / v), y, by = "id"))
   # a NaN in y is missing too: dplyr's coalesce() gives NA (not NaN) where
-  # both x and y are missing (review round 2), and x's NaN with y's NA is NA
+  # both x and y are missing, and x's NaN with y's NA is NA
   f26_check(x, tibble::tibble(id = c(3L, 2L), v = c(0, 7)),
             function(x, y) rows_patch(x, mutate(y, v = v / v), by = "id"))
   f26_check(x, tibble::tibble(id = c(1L, 2L, 3L), v = c(NA, 0, 0)),

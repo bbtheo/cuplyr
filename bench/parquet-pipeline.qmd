@@ -158,7 +158,6 @@ first0 <- tm[tm$rep == 0L & tm$ok, ]
 first0 <- first0[order(first0$started), ]
 rep_n <- tapply(tm$rep[tm$rep >= 1L], tm$rows[tm$rep >= 1L], function(r) max(r))
 n_calls <- nrow(tm); n_busy <- sum(tm$rep >= 1L & tm$ok & !tm$quiet)
-n_rep0 <- sum(tm$rep == 0L)
 n_cpu_num <- as.numeric(setting("machine", "logical_cpus"))
 busy_max <- as.numeric(setting("harness", "busy_max"))
 busy_max_rows <- sort(unique(tm$busy_max))   # the limit recorded on each call

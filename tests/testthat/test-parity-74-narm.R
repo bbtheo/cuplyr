@@ -1,4 +1,4 @@
-# #74: window mean()/min()/max() with `na.rm = TRUE` in mutate() (grouped,
+# Window mean()/min()/max() with `na.rm = TRUE` in mutate() (grouped,
 # `.by =` and ungrouped) run on the GPU. dplyr drops NA and NaN (is.na()) from
 # each group: mean() of nothing left is NaN, max()/min() of nothing left is
 # -Inf/Inf with one folded dplyr warning ("There were N warnings in

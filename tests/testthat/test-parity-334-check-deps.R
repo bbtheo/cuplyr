@@ -1,4 +1,4 @@
-# #334: check_deps(source = TRUE) reports the CUDA toolkit and the libcudf that
+# check_deps(source = TRUE) reports the CUDA toolkit and the libcudf that
 # a source build would use.
 #
 # cuplyr_install(source = TRUE) builds against `prefix`, CONDA_PREFIX by
@@ -9,8 +9,9 @@
 # system toolkit directory with include/cuda.h, whatever the prefix.
 #
 # The binding state, the driver query and the system toolkit directories are
-# mocked; prefixes and toolkits are fake directories in temporary directories.
-# Nothing is loaded, built, installed or downloaded, and no GPU is needed.
+# mocked; prefixes and toolkits are fake directories in temporary directories
+# (helper-configure.R). Nothing is loaded, built, installed or downloaded, and no
+# GPU is needed.
 
 # A binding state as cuplyr_backend_state() returns it.
 p334d_state <- function(loaded, source = NA_character_, path = NA_character_,
@@ -21,57 +22,6 @@ p334d_state <- function(loaded, source = NA_character_, path = NA_character_,
   }
 }
 
-p334d_touch <- function(path) {
-  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-  file.create(path)
-}
-
-p334d_nvcc <- function(dir, release) {
-  dir.create(file.path(dir, "bin"), recursive = TRUE, showWarnings = FALSE)
-  writeLines(c("#!/bin/sh", sprintf("echo 'Cuda compilation tools, release %s, V%s.88'", release, release)),
-             file.path(dir, "bin", "nvcc"))
-  Sys.chmod(file.path(dir, "bin", "nvcc"), "0755")
-}
-
-# A CUDA toolkit at `dir`: `layout` "system" (bin/nvcc, include/cuda.h) or
-# "conda" (bin/nvcc, targets/x86_64-linux/include/cuda.h, no include/cuda.h).
-p334d_toolkit <- function(dir, release = "13.0", layout = c("system", "conda")) {
-  layout <- match.arg(layout)
-  p334d_nvcc(dir, release)
-  if (layout == "system") {
-    p334d_touch(file.path(dir, "include", "cuda.h"))
-  } else {
-    p334d_touch(file.path(dir, "targets", "x86_64-linux", "include", "cuda.h"))
-  }
-  normalizePath(dir)
-}
-
-# A RAPIDS prefix at `dir` with libcudf `version`'s headers (unless `headers`
-# is FALSE) and libcudf.so in `lib` ("lib", "lib64" or "none").
-p334d_cudf <- function(dir, version = "26.10", lib = "lib", headers = TRUE) {
-  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
-  if (headers) {
-    p334d_touch(file.path(dir, "include", "cudf", "types.hpp"))
-    v <- strsplit(version, ".", fixed = TRUE)[[1]]
-    writeLines(c("#pragma once", paste("#define CUDF_VERSION_MAJOR", v[[1]]),
-                 paste("#define CUDF_VERSION_MINOR", v[[2]]), "#define CUDF_VERSION_PATCH 0"),
-               file.path(dir, "include", "cudf", "version_config.hpp"))
-  }
-  if (lib != "none") p334d_touch(file.path(dir, lib, "libcudf.so"))
-  normalizePath(dir)
-}
-
-# A pip-installed libcudf in a virtual environment under `root`; returns the
-# libcudf directory.
-p334d_pip <- function(root) {
-  site <- file.path(root, "venv", "lib", "python3.12", "site-packages")
-  prefix <- p334d_cudf(file.path(site, "libcudf"), lib = "lib64")
-  p334d_touch(file.path(site, "librmm", "lib64", "librmm.so"))
-  p334d_touch(file.path(site, "nvidia", "libnvcomp", "lib64", "libnvcomp.so.5"))
-  p334d_touch(file.path(site, "nvidia", "cu13", "lib", "libnvrtc.so.13"))
-  p334d_touch(file.path(site, "libcudf_cu13-26.10.0.dist-info", "METADATA"))
-  prefix
-}
 
 # No binding installed, a working driver, no CUDA_HOME, CONDA_PREFIX or
 # CUDF_HOME, no pixi environment, no libcudf loaded, and system toolkit
@@ -111,7 +61,7 @@ test_that("check_deps(source = TRUE) with CUDA_HOME and no CONDA_PREFIX fails a 
   e <- p334d_local_env()
   # a conda-layout toolkit: nvcc, but cuda.h under targets/ where configure
   # does not look for it in CUDA_HOME
-  home <- p334d_toolkit(file.path(e$base, "conda-cuda"), layout = "conda")
+  home <- fake_toolkit(file.path(e$base, "conda-cuda"), layout = "conda")
   withr::local_envvar(CUDA_HOME = home)
 
   res <- p334d_run(source = TRUE)$res
@@ -124,7 +74,7 @@ test_that("check_deps(source = TRUE) with CUDA_HOME and no CONDA_PREFIX fails a 
 
 test_that("check_deps(source = TRUE) with a complete CUDA_HOME and no CONDA_PREFIX reports that toolkit", {
   e <- p334d_local_env()
-  home <- p334d_toolkit(file.path(e$base, "cuda"), release = "12.8")
+  home <- fake_toolkit(file.path(e$base, "cuda"), release = "12.8")
   withr::local_envvar(CUDA_HOME = home)
 
   res <- p334d_run(source = TRUE)$res
@@ -139,12 +89,12 @@ test_that("check_deps(source = TRUE) with a CUDA_HOME that does not exist report
   withr::local_envvar(CUDA_HOME = gone)
 
   # the second system directory holds a toolkit: configure uses it
-  p334d_toolkit(e$sys[[2]], release = "12.6")
+  fake_toolkit(e$sys[[2]], release = "12.6")
   res <- p334d_run(source = TRUE)$res
   expect_true(isTRUE(res$checks$cuda$ok), info = res$checks$cuda$message)
   expect_identical(res$checks$cuda$value, "12.6")
   # check_deps() reports the directory exactly as configure's mocked list handed
-  # it over; p334d_toolkit()'s return value is normalized (/var -> /private/var on macOS)
+  # it over; fake_toolkit()'s return value is normalized (/var -> /private/var on macOS)
   expect_match(res$checks$cuda$message, e$sys[[2]], fixed = TRUE)
 
   # with no system toolkit the build has none: the check fails and names CUDA_HOME
@@ -156,7 +106,7 @@ test_that("check_deps(source = TRUE) with a CUDA_HOME that does not exist report
 
 test_that("check_deps(source = TRUE) with CONDA_PREFIX and a stale CUDA_HOME says to unset it", {
   e <- p334d_local_env()
-  conda <- p334d_toolkit(file.path(e$base, "env"), layout = "conda")
+  conda <- fake_toolkit(file.path(e$base, "env"), layout = "conda")
   bare <- file.path(e$base, "bare-cuda")
   dir.create(bare)
   withr::local_envvar(CONDA_PREFIX = conda, CUDA_HOME = bare)
@@ -171,8 +121,8 @@ test_that("check_deps(source = TRUE) with CONDA_PREFIX and a stale CUDA_HOME say
 
 test_that("check_deps(source = TRUE) reports CONDA_PREFIX's libcudf, not CUDF_HOME's, as the build does", {
   e <- p334d_local_env()
-  conda <- p334d_cudf(file.path(e$base, "env"))
-  other <- p334d_cudf(file.path(e$base, "other"))
+  conda <- fake_cudf(file.path(e$base, "env"))
+  other <- fake_cudf(file.path(e$base, "other"))
   withr::local_envvar(CONDA_PREFIX = conda, CUDF_HOME = other)
 
   res <- p334d_run(source = TRUE)$res
@@ -185,8 +135,8 @@ test_that("check_deps(source = TRUE) reports CONDA_PREFIX's libcudf, not CUDF_HO
 
 test_that("check_deps(source = TRUE) reports CONDA_PREFIX's libcudf, not a loaded one from elsewhere", {
   e <- p334d_local_env()
-  conda <- p334d_cudf(file.path(e$base, "env"))
-  loaded_env <- p334d_cudf(file.path(e$base, "loaded-env"))
+  conda <- fake_cudf(file.path(e$base, "env"))
+  loaded_env <- fake_cudf(file.path(e$base, "loaded-env"))
   local_mocked_bindings(loaded_libcudf_path = function(...) file.path(loaded_env, "lib", "libcudf.so"))
   withr::local_envvar(CONDA_PREFIX = conda)
 
@@ -197,8 +147,8 @@ test_that("check_deps(source = TRUE) reports CONDA_PREFIX's libcudf, not a loade
 
 test_that("check_deps(source = TRUE) fails when CONDA_PREFIX has no libcudf headers, even with a CUDF_HOME that has", {
   e <- p334d_local_env()
-  conda <- p334d_cudf(file.path(e$base, "env"), headers = FALSE)
-  other <- p334d_cudf(file.path(e$base, "other"))
+  conda <- fake_cudf(file.path(e$base, "env"), headers = FALSE)
+  other <- fake_cudf(file.path(e$base, "other"))
   withr::local_envvar(CONDA_PREFIX = conda, CUDF_HOME = other)
 
   res <- p334d_run(source = TRUE)$res
@@ -210,13 +160,13 @@ test_that("check_deps(source = TRUE) fails when CONDA_PREFIX has no libcudf head
 test_that("check_deps(source = TRUE) needs libcudf.so in CONDA_PREFIX's lib64 or lib", {
   e <- p334d_local_env()
 
-  conda <- p334d_cudf(file.path(e$base, "env-nolib"), lib = "none")
+  conda <- fake_cudf(file.path(e$base, "env-nolib"), lib = NULL)
   withr::local_envvar(CONDA_PREFIX = conda)
   res <- p334d_run(source = TRUE)$res
   expect_false(isTRUE(res$checks$cudf$ok), info = res$checks$cudf$message)
   expect_match(res$checks$cudf$message, "libcudf.so", fixed = TRUE)
 
-  conda <- p334d_cudf(file.path(e$base, "env-lib64"), lib = "lib64")
+  conda <- fake_cudf(file.path(e$base, "env-lib64"), lib = "lib64")
   withr::local_envvar(CONDA_PREFIX = conda)
   res <- p334d_run(source = TRUE)$res
   expect_true(isTRUE(res$checks$cudf$ok), info = res$checks$cudf$message)
@@ -225,7 +175,7 @@ test_that("check_deps(source = TRUE) needs libcudf.so in CONDA_PREFIX's lib64 or
 
 test_that("check_deps(source = TRUE) fails a CONDA_PREFIX libcudf older than 26.02", {
   e <- p334d_local_env()
-  conda <- p334d_cudf(file.path(e$base, "env-old"), version = "25.12")
+  conda <- fake_cudf(file.path(e$base, "env-old"), version = "25.12.0")
   withr::local_envvar(CONDA_PREFIX = conda)
   res <- p334d_run(source = TRUE)$res
   expect_false(isTRUE(res$checks$cudf$ok), info = res$checks$cudf$message)
@@ -234,7 +184,7 @@ test_that("check_deps(source = TRUE) fails a CONDA_PREFIX libcudf older than 26.
 
 test_that("check_deps(source = TRUE) refuses a pip-installed libcudf as the source build does", {
   e <- p334d_local_env()
-  pip <- p334d_pip(e$base)
+  pip <- fake_pip_cudf(file.path(e$base, "venv", "lib", "python3.12", "site-packages"))
 
   # as the build's prefix
   withr::local_envvar(CONDA_PREFIX = pip)
@@ -253,8 +203,8 @@ test_that("check_deps(source = TRUE) refuses a pip-installed libcudf as the sour
 
 test_that("without source = TRUE a loaded binding's libcudf is still what is reported", {
   e <- p334d_local_env()
-  conda <- p334d_cudf(file.path(e$base, "env"))
-  loaded_env <- p334d_cudf(file.path(e$base, "loaded-env"))
+  conda <- fake_cudf(file.path(e$base, "env"))
+  loaded_env <- fake_cudf(file.path(e$base, "loaded-env"))
   local_mocked_bindings(
     loaded_libcudf_path = function(...) file.path(loaded_env, "lib", "libcudf.so"),
     cuplyr_backend_state = p334d_state(loaded = TRUE, source = "package", path = "/lib/cuplyr/cuplyr.so"),
@@ -267,4 +217,85 @@ test_that("without source = TRUE a loaded binding's libcudf is still what is rep
   expect_true(isTRUE(res$checks$cudf$ok), info = res$checks$cudf$message)
   expect_identical(normalizePath(res$checks$cudf$value), loaded_env)
   expect_match(res$checks$cudf$message, "loaded", fixed = TRUE)
+})
+
+# --- the path rule: byte-wise, as in configure --------------------------------------------
+
+test_that("cuplyr_makevars_bad_chars() reads bytes, so a non-ASCII path passes in the C locale", {
+  # "/tmp/jos" and an e-acute in UTF-8, as native bytes without a declared encoding
+  bytes <- as.raw(c(0x2f, 0x74, 0x6d, 0x70, 0x2f, 0x6a, 0x6f, 0x73, 0xc3, 0xa9))
+  withr::local_locale(c(LC_CTYPE = "C"))
+  expect_identical(Sys.getlocale("LC_CTYPE"), "C")
+
+  # no re-encoding turns the high bytes into "<c3><a9>"
+  expect_identical(cuplyr_makevars_bad_chars(rawToChar(bytes)), character(0))
+  # the characters that matter are still named
+  expect_identical(cuplyr_makevars_bad_chars(rawToChar(c(bytes, as.raw(c(0x20, 0x24))))),
+                   c("space", "$"))
+})
+
+test_that("cuplyr_makevars_bad_chars() passes a path that is marked UTF-8 in a UTF-8 session", {
+  path <- paste0("/tmp/jos", intToUtf8(0xe9))
+  expect_identical(cuplyr_makevars_bad_chars(path), character(0))
+})
+
+# --- check_deps(source = TRUE) judges the prefix's path as the build does -------------------
+
+test_that("check_deps(source = TRUE) fails a CONDA_PREFIX whose path the build refuses", {
+  e <- p334d_local_env()
+  bad <- fake_cudf(file.path(e$base, "my envs", "rapids"))
+  withr::local_envvar(CONDA_PREFIX = bad)
+
+  res <- p334d_run(source = TRUE)$res$checks$cudf
+  expect_false(isTRUE(res$ok), info = res$message)
+  expect_match(res$message, "space", fixed = TRUE)
+  expect_match(res$message, "Makevars", fixed = TRUE)
+  expect_match(res$message, bad, fixed = TRUE)
+
+  # the same layout at a path the build accepts passes
+  good <- fake_cudf(file.path(e$base, "my-envs", "rapids"))
+  withr::local_envvar(CONDA_PREFIX = good)
+  res <- p334d_run(source = TRUE)$res$checks$cudf
+  expect_true(isTRUE(res$ok), info = res$message)
+  expect_match(res$message, "26.10", fixed = TRUE)
+})
+
+test_that("check_deps(source = TRUE) fails a libcudf it finds by searching when the build refuses its path", {
+  e <- p334d_local_env()
+  bad <- fake_cudf(file.path(e$base, "my envs", "rapids"))
+  # no CONDA_PREFIX: the search takes CUDF_HOME
+  withr::local_envvar(CUDF_HOME = bad)
+
+  res <- p334d_run(source = TRUE)$res$checks$cudf
+  expect_false(isTRUE(res$ok), info = res$message)
+  expect_match(res$message, "space", fixed = TRUE)
+  expect_match(res$message, "Makevars", fixed = TRUE)
+})
+
+test_that("check_deps(source = TRUE) keeps the note on a CUDF_HOME that does not exist", {
+  e <- p334d_local_env()
+  conda <- fake_cudf(file.path(e$base, "rapids"))
+  gone <- file.path(e$base, "no-such-cudf-home")
+  withr::local_envvar(CONDA_PREFIX = conda, CUDF_HOME = gone)
+
+  res <- p334d_run(source = TRUE)$res$checks$cudf
+  expect_true(isTRUE(res$ok), info = res$message)
+  expect_match(res$message, "CUDF_HOME is set to", fixed = TRUE)
+  expect_match(res$message, "does not exist", fixed = TRUE)
+})
+
+# --- the pip rule for a directory beside a libcudf .dist-info -------------------------------
+
+test_that("a prefix beside a libcudf .dist-info is a pip install only when it is the wheel's libcudf directory", {
+  root <- withr::local_tempdir("p334d-pip-")
+  pylibs <- file.path(root, "pylibs")
+  touch_file(file.path(pylibs, "libcudf_cu13-26.10.0.dist-info", "METADATA"))
+
+  # pip install --target: libcudf/ beside its .dist-info
+  wheel <- fake_cudf(file.path(pylibs, "libcudf"))
+  expect_true(cuplyr_pip_libcudf(wheel))
+
+  # a conda environment that happens to sit in the same directory is not
+  conda <- fake_cudf(file.path(pylibs, "my-conda-env"))
+  expect_false(cuplyr_pip_libcudf(conda))
 })

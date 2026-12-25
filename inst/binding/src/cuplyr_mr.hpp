@@ -1,20 +1,17 @@
-// src/cuplyr_mr.hpp
-//
 // cuplyr's own device memory resources, on RMM's `cuda::mr::resource_ref`
-// model (RMM 26.02 and later). The same source builds against RMM 26.02 and
-// 26.10, whose APIs differ
-// in how a resource is installed and what the stock adaptors look like, so the
-// resources cuplyr needs are written once here instead of using RMM's adaptors:
+// model. RMM 26.02 and 26.10 differ in how a resource is installed and what the
+// stock adaptors look like, so the resources cuplyr needs are written once here
+// instead of using RMM's adaptors:
 //
 //   StatsNode: forwards to an upstream and counts the bytes/allocations that
 //              pass through it (the installed resource's `used` figure, and
-//              every allocation tracking window, src/alloc_tracking.cpp).
-//   OomNode:   (src/oom_inject.cpp) fails allocations on demand.
+//              every allocation tracking window, alloc_tracking.cpp).
+//   OomNode:   (oom_inject.cpp) fails allocations on demand.
 //
 // Model. A resource is a `Node`: a heap object that is never destroyed (a
 // device_buffer deallocates through the resource it came from, long after any
 // window or injector that was current at the time; see memory_resource.cpp and
-// alloc_tracking.cpp for the lifetime rules, which are unchanged). What RMM
+// alloc_tracking.cpp for the lifetime rules). What RMM
 // stores and hands out is a `Handle`: a copyable, pointer-sized value that
 // satisfies `cuda::mr::resource_with<device_accessible>` and forwards to its
 // node. A node forwards to an upstream, held either as a non-owning ref (the
@@ -55,7 +52,6 @@
 #include <rmm/mr/callback_memory_resource.hpp>
 // RMM 26.02 legacy-map bridge: end
 #endif
-#include <rmm/version_config.hpp>
 
 #include <cuda/memory_resource>
 #include <cuda_runtime.h>

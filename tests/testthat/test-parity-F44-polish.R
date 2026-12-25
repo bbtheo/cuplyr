@@ -1,6 +1,6 @@
-# F44 acceptance tests: empty/NA column names, dplyr's informational
-# messages (count name bump, colwise grouping vars, join dots), and constant
-# mutate()/transmute() on zero-column tables with rows.
+# Empty/NA column names, dplyr's informational messages (count name
+# bump, colwise grouping vars, join dots), and constant mutate()/transmute() on
+# zero-column tables with rows.
 
 # Runs `f()` and returns list(value, msg): `msg` is the first message
 # condition signalled (muffled), or NULL.
@@ -51,19 +51,18 @@ test_that("tbl_gpu() keeps empty/NA names and select() picks named columns (eage
   }
 })
 
-test_that("colnames<- and names<- accept empty and NA names (conformance #3601)", {
+test_that("colnames<- and names<- accept empty and NA names", {
   skip_if_no_gpu()
   for (nm in names(f44_name_cases)) {
     nms <- f44_name_cases[[nm]]
     df <- data.frame(x = 1, y = 2, z = 3)
+    g <- g2 <- tbl_gpu(df)
     colnames(df) <- nms
 
-    g <- tbl_gpu(data.frame(x = 1, y = 2, z = 3))
     colnames(g) <- nms
     expect_identical(names(g), names(df), info = nm)
     expect_identical(collect(select(g, y))$y, select(df, y)$y, info = nm)
 
-    g2 <- tbl_gpu(data.frame(x = 1, y = 2, z = 3))
     names(g2) <- nms
     expect_identical(names(g2), names(df), info = nm)
     expect_identical(collect(select(g2, y))$y, 2)
@@ -197,8 +196,7 @@ test_that("mutate_all/mutate_if/transmute_all/transmute_if inform about ignored 
       expect_match(conditionMessage(got$msg), "ignored the following grouping variables",
                    info = info)
     }
-    expect_same_as_dplyr(df, function(d) suppressMessages(f(d)))
-    expect_same_as_dplyr_lazy(df, function(d) suppressMessages(f(d)))
+    expect_dplyr_both(df, function(d) suppressMessages(f(d)))
   }
 })
 
@@ -273,20 +271,14 @@ test_that("constant mutate() on a zero-column table with rows recycles to nrow",
     function(d) mutate(select(filter(d, a > 1), -a), b = "k"),
     function(d) filter(mutate(select(d, -a), b = 1), b > 0)
   )
-  for (p in pipes) {
-    expect_same_as_dplyr(df, p)
-    expect_same_as_dplyr_lazy(df, p)
-  }
+  for (p in pipes) expect_dplyr_both(df, p)
 })
 
 test_that("constant mutate() on a zero-column, zero-row table", {
   skip_if_no_gpu()
   df <- data.frame(a = integer())
-  p <- function(d) mutate(select(d, -a), b = 1)
-  expect_same_as_dplyr(df, p)
-  expect_same_as_dplyr_lazy(df, p)
-  p2 <- function(d) transmute(select(d, -a), b = "x")
-  expect_same_as_dplyr(df, p2)
+  expect_dplyr_both(df, function(d) mutate(select(d, -a), b = 1))
+  expect_same_as_dplyr(df, function(d) transmute(select(d, -a), b = "x"))
 })
 
 test_that("mutate() of a wrong-length vector on a zero-column table errors", {

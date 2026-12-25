@@ -1,56 +1,17 @@
-# F01 acceptance tests: the dplyr conformance harness's own logic.
-#
-# The harness lives in tools/ (build-ignored), so these tests skip when
-# tools/ is absent (R CMD check). When tools/ is present the harness library
-# tools/conformance-lib.R must exist and expose:
-#
-#   conformance_run_file(path, exclusions = NULL)
-#     Runs one vendored-style test file under the shim. Returns a list with
-#     `ids` (data.frame; columns include file, test, status, raw_status,
-#     exercised, uploads, item) and `unmatched_exclusions` (data.frame with
-#     at least a `test` column: manifest rows for this file that matched no
-#     test).
-#   conformance_load_exclusions(path)
-#     Reads and validates the exclusion manifest (file, test, item, reason).
-#   conformance_write_ids(ids, path)
-#     Writes the per-test TSV read by the merge gate (file, test, status
-#     first).
-#   conformance_compare(old_ids, new_ids)
-#     Per-file pass counts and the pass -> non-pass transitions.
+# The dplyr conformance harness's own logic, on fake test files: which fixtures are
+# uploaded, how results are normalized and classified, the exclusion manifest, and
+# the files the merge gate reads. The library is tools/conformance-lib.R.
 #
 # Status vocabulary: pass, fail, error, skip, not_exercised, excluded.
 
-f01_tools_dir <- function() {
-  normalizePath(testthat::test_path("..", "..", "tools"), mustWork = FALSE)
-}
-
-f01_lib_cache <- new.env(parent = emptyenv())
-
-f01_lib <- function() {
-  tools_dir <- f01_tools_dir()
-  if (!dir.exists(tools_dir)) {
-    testthat::skip("tools/ is not present (build-ignored); harness tests need a checkout")
-  }
-  if (is.null(f01_lib_cache$env)) {
-    lib_path <- file.path(tools_dir, "conformance-lib.R")
-    if (!file.exists(lib_path)) {
-      stop("tools/conformance-lib.R does not exist")
-    }
-    env <- new.env(parent = globalenv())
-    sys.source(lib_path, envir = env)
-    f01_lib_cache$env <- env
-  }
-  f01_lib_cache$env
-}
+f01_lib <- function() repo_tool_lib("conformance-lib.R")
 
 # Writes `code` as tests/<name> in a fresh temp dir (plus an optional
 # _snaps/<stem>.md) and runs it through the harness.
 f01_run_fake <- function(code, name = "test-fake.R", snaps = NULL,
                          exclusions = NULL, dir = NULL) {
   lib <- f01_lib()
-  if (is.null(dir)) {
-    dir <- tempfile("f01-fake-")
-  }
+  dir <- dir %||% tempfile("f01-fake-")
   dir.create(dir, showWarnings = FALSE, recursive = TRUE)
   writeLines(code, file.path(dir, name))
   if (!is.null(snaps)) {
@@ -74,9 +35,7 @@ f01_status <- function(res, test) f01_row(res, test)$status
 f01_raw <- function(res, test) f01_row(res, test)$raw_status
 f01_uploads <- function(res, test) as.integer(f01_row(res, test)$uploads)
 
-# ---------------------------------------------------------------------------
-# Fake file A: shim scoping (C1), normalization (C7, grouping), exercised /
-# not_exercised classification (C5), stable ids.
+# --- shim scoping (C1), normalization (C7), classification (C5), ids ----------
 
 f01_fake_a <- r"---(
 df_file <- data.frame(x = 1:3)
@@ -409,8 +368,7 @@ test_that("F01: running a file leaves no instrumentation or state behind", {
   expect_equal(Sys.getenv("NOT_CRAN"), "sentinel")
 })
 
-# ---------------------------------------------------------------------------
-# Snapshots (C4): wording is never compared; whether the code errors is.
+# --- Snapshots (C4): wording is never compared; whether the code errors is. ----
 
 f01_fake_snap <- r"---(
 test_that("snap error with different wording passes", {
@@ -470,8 +428,7 @@ test_that("F01 C4: error snapshots check that an error happens, not its wording"
   )
 })
 
-# ---------------------------------------------------------------------------
-# Exclusion manifest (C2-C8 bookkeeping)
+# --- Exclusion manifest (C2-C8 bookkeeping) ------------------------------------
 
 f01_write_manifest <- function(rows, path) {
   lines <- c(
@@ -552,12 +509,9 @@ test_that("F01: excluded tests get status excluded, keep their raw outcome, and 
   expect_equal(res$unmatched_exclusions$test, "no such test")
 })
 
-# ---------------------------------------------------------------------------
-# The real manifest (tools/conformance-exclusions.tsv)
+# --- The real manifest (tools/conformance-exclusions.tsv) ----------------------
 
-f01_vendored_dir <- function() {
-  normalizePath(testthat::test_path("..", "..", "inst", "dplyr-conformance", "tests"), mustWork = FALSE)
-}
+f01_vendored_dir <- function() repo_tool("..", "inst", "dplyr-conformance", "tests")
 
 # Literal test_that() names per vendored file, with the harness's " #k"
 # suffix for repeats, plus the set of function names each body calls.
@@ -579,7 +533,7 @@ f01_vendored_tests <- function(path) {
 
 test_that("F01: the real exclusion manifest is valid and every entry names a real test", {
   lib <- f01_lib()
-  path <- file.path(f01_tools_dir(), "conformance-exclusions.tsv")
+  path <- repo_tool("conformance-exclusions.tsv")
   expect_true(file.exists(path))
   m <- lib$conformance_load_exclusions(path)
   expect_gt(nrow(m), 0L)
@@ -598,7 +552,7 @@ test_that("F01: the real exclusion manifest is valid and every entry names a rea
 
 test_that("F01 C2/C3/C6: tests of dplyr internals and the unruly-class tests are excluded", {
   lib <- f01_lib()
-  m <- lib$conformance_load_exclusions(file.path(f01_tools_dir(), "conformance-exclusions.tsv"))
+  m <- lib$conformance_load_exclusions(repo_tool("conformance-exclusions.tsv"))
   key <- paste(m$file, m$test, sep = "::")
   item_of <- stats::setNames(m$item, key)
 
@@ -625,8 +579,7 @@ test_that("F01 C2/C3/C6: tests of dplyr internals and the unruly-class tests are
   }
 })
 
-# ---------------------------------------------------------------------------
-# Output for the merge gate and the before/after comparison
+# --- Output for the merge gate and the before/after comparison -----------------
 
 test_that("F01: per-test TSV keeps file, test, status as its first columns", {
   lib <- f01_lib()

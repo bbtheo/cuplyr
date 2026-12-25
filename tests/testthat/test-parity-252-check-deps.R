@@ -1,4 +1,4 @@
-# #252: check_deps() reports the source-build checks (the CUDA toolkit and
+# check_deps() reports the source-build checks (the CUDA toolkit and
 # libcudf) only when they apply. A machine with no runtime gets one failure,
 # the GPU binding check, whose fix is cuplyr_install(); a session with any
 # binding loaded needs no CUDA toolkit; check_deps(source = TRUE) asks for the
@@ -7,19 +7,22 @@
 # loads, downloads, builds or installs anything, and only the last test needs
 # a GPU.
 
-# A binding state as cuplyr_backend_state() returns it.
+# A mock of cuplyr_backend_state() that returns this state.
 p252_state <- function(loaded, source = NA_character_, path = NA_character_,
                        problem = NA_character_, class = NA_character_) {
-  force(loaded); force(source); force(path); force(problem); force(class)
-  function(load = FALSE) {
-    list(loaded = loaded, source = source, path = path, problem = problem, class = class)
-  }
+  state <- list(loaded = loaded, source = source, path = path, problem = problem, class = class)
+  function(load = FALSE) state
 }
 
-p252_no_runtime_problem <- paste0(
-  "cuplyr's GPU runtime is not installed (looked in /tmp/p252-cache). ",
-  "Run cuplyr_install() to download it once: about 1234 MB."
+p252_not_installed <- p252_state(
+  loaded = FALSE, class = "cuplyr_error_backend_not_installed",
+  problem = paste0("cuplyr's GPU runtime is not installed (looked in /tmp/p252-cache). ",
+                   "Run cuplyr_install() to download it once: about 1234 MB.")
 )
+
+p252_gpu_accessible <- function(...) {
+  list(ok = TRUE, name = "GPU Access", value = "Fake GPU", message = "GPU accessible: Fake GPU")
+}
 
 # An executable nvcc stub under `prefix/bin` that prints a release line.
 p252_nvcc_stub <- function(prefix, release = "12.9") {
@@ -41,7 +44,7 @@ p252_nvcc_stub <- function(prefix, release = "12.9") {
 p252_local_env <- function(env = parent.frame()) {
   base <- withr::local_tempdir("p252-", .local_envir = env)
   home <- p252_nvcc_stub(file.path(base, "cuda"))
-  # configure also needs include/cuda.h in a CUDA_HOME toolkit (#334)
+  # configure also needs include/cuda.h in a CUDA_HOME toolkit
   dir.create(file.path(home, "include"))
   file.create(file.path(home, "include", "cuda.h"))
   empty <- file.path(base, "empty")
@@ -76,9 +79,7 @@ p252_failed <- function(res) {
 
 test_that("check_deps() with no runtime installed reports one failure, the binding, fixed by cuplyr_install()", {
   p252_local_env()
-  local_mocked_bindings(cuplyr_backend_state = p252_state(
-    loaded = FALSE, problem = p252_no_runtime_problem, class = "cuplyr_error_backend_not_installed"
-  ))
+  local_mocked_bindings(cuplyr_backend_state = p252_not_installed)
 
   r <- p252_run()
   res <- r$res
@@ -136,9 +137,7 @@ test_that("check_deps() with no binding for this R or platform also leaves the s
 
 test_that("check_deps(format = 'json') with no runtime has null for the checks it did not evaluate", {
   p252_local_env()
-  local_mocked_bindings(cuplyr_backend_state = p252_state(
-    loaded = FALSE, problem = p252_no_runtime_problem, class = "cuplyr_error_backend_not_installed"
-  ))
+  local_mocked_bindings(cuplyr_backend_state = p252_not_installed)
   r <- p252_run(format = "json")
   expect_false(r$res$ok)
   expect_match(r$out, '"ok": false', fixed = TRUE)
@@ -170,9 +169,7 @@ test_that("check_deps() evaluates the source-build checks when the binding to lo
 
 test_that("check_deps(source = TRUE) evaluates the source-build checks with no binding loaded", {
   p252_local_env()
-  local_mocked_bindings(cuplyr_backend_state = p252_state(
-    loaded = FALSE, problem = p252_no_runtime_problem, class = "cuplyr_error_backend_not_installed"
-  ))
+  local_mocked_bindings(cuplyr_backend_state = p252_not_installed)
   res <- p252_run(source = TRUE)$res
   expect_identical(res$checks$cuda$value, "12.9")
   expect_true(isTRUE(res$checks$cuda$ok), info = res$checks$cuda$message)
@@ -184,8 +181,7 @@ test_that("check_deps(source = TRUE) checks the toolkit also when a binding is l
   p252_local_env()
   local_mocked_bindings(
     cuplyr_backend_state = p252_state(loaded = TRUE, source = "package", path = "/lib/cuplyr/cuplyr.so"),
-    check_gpu_access = function(...) list(ok = TRUE, name = "GPU Access", value = "Fake GPU",
-                                          message = "GPU accessible: Fake GPU")
+    check_gpu_access = p252_gpu_accessible
   )
   res <- p252_run(source = TRUE)$res
   expect_identical(res$checks$cuda$value, "12.9")
@@ -198,8 +194,7 @@ test_that("check_deps(source = TRUE) with the managed runtime checks the toolkit
   runtime_lib <- file.path(e$base, "runtime", "lib", "libcudf.so")
   local_mocked_bindings(
     cuplyr_managed_libcudf_version = function(...) "26.10.02",
-    check_gpu_access = function(...) list(ok = TRUE, name = "GPU Access", value = "Fake GPU",
-                                          message = "GPU accessible: Fake GPU")
+    check_gpu_access = p252_gpu_accessible
   )
   # loaded, and installed but failed to load
   for (loaded in c(TRUE, FALSE)) {
@@ -242,9 +237,7 @@ test_that("check_deps(source = TRUE) judges the toolkit of an active conda prefi
   withr::local_envvar(CUDA_HOME = NA)
   local_mocked_bindings(
     cuplyr_configure_cuda_dirs = function() file.path(e$base, c("usr-local-cuda", "opt-cuda")),
-    cuplyr_backend_state = p252_state(
-      loaded = FALSE, problem = p252_no_runtime_problem, class = "cuplyr_error_backend_not_installed"
-    )
+    cuplyr_backend_state = p252_not_installed
   )
 
   # cuda-nvcc but no cuda-cudart-dev: nvcc is there, cuda.h is not, so the
@@ -269,9 +262,7 @@ test_that("check_deps(source = TRUE) judges the toolkit of an active conda prefi
 
 test_that("check_deps() takes `source` as TRUE or FALSE only", {
   p252_local_env()
-  local_mocked_bindings(cuplyr_backend_state = p252_state(
-    loaded = FALSE, problem = p252_no_runtime_problem, class = "cuplyr_error_backend_not_installed"
-  ))
+  local_mocked_bindings(cuplyr_backend_state = p252_not_installed)
   expect_no_error(utils::capture.output(check_deps(source = FALSE)))
   expect_error(utils::capture.output(check_deps(source = "yes")))
   expect_error(utils::capture.output(check_deps(source = NA)))
@@ -288,8 +279,7 @@ test_that("check_deps() with a binding loaded and no nvcc on any searched path n
   withr::local_envvar(CUDA_HOME = e$empty, CONDA_PREFIX = e$empty, PATH = e$empty)
   local_mocked_bindings(
     loaded_libcudf_path = function(...) file.path(e$empty, "lib", "libcudf.so"),
-    check_gpu_access = function(...) list(ok = TRUE, name = "GPU Access", value = "Fake GPU",
-                                          message = "GPU accessible: Fake GPU")
+    check_gpu_access = p252_gpu_accessible
   )
   # the managed runtime, the conda package's own binding, CUPLYR_BINDING, a source build
   for (source in c("managed", "package", "CUPLYR_BINDING", "source")) {

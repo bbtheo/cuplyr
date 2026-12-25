@@ -1,5 +1,4 @@
-# Shared helpers for the F26 acceptance tests (test-parity-F26-*.R):
-# native rows_insert/append/update/patch/upsert/delete.
+# Shared helpers for the rows_*() tests (test-parity-F26-*.R).
 
 # A table covering every plain GPU type, with an NA key (row 4) and an NA in
 # every other column.
@@ -109,7 +108,7 @@ f26_check <- function(x, y, fn, native = TRUE) {
                      info = paste0(label, ": group_vars differ"))
     expect_identical(dplyr::group_by_drop_default(got), dplyr::group_by_drop_default(want),
                      info = paste0(label, ": .drop differs"))
-    # the full group structure, empty groups included (review round 1, B1)
+    # the full group structure, empty groups included
     expect_equal(dplyr::group_data(got), dplyr::group_data(want),
                  info = paste0(label, ": group_data differs"))
     expect_identical(f26_user_attrs(got), f26_user_attrs(want),

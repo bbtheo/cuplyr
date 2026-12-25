@@ -1,8 +1,6 @@
 # Both pixi environments carry the CUDA 13 build tools, so `pixi run install`
 # works on a machine with no system CUDA toolkit (the install-check workflow's
-# pixi job, a new contributor following the README). Regression test for the
-# move to RAPIDS 26.x, which left only the runtime libraries in the
-# environments and broke that route.
+# pixi job, a new contributor following the README).
 
 test_that("each pixi feature with libcudf also lists the CUDA 13 build tools", {
   path <- testthat::test_path("..", "..", "pixi.toml")

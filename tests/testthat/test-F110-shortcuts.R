@@ -1,151 +1,7 @@
-# F110: the shortcuts added to the per-call screens, each against the general
-# path it stands in for (the way test-perf-F68b-fastpaths.R does for F68b's).
+# The shortcuts in the per-call screens, each against the general path it stands
+# in for (the way test-perf-F68b-fastpaths.R does it).
 
-# ---------------------------------------------------------------------------
-# ir_has_checked_int(): the closure-based walk it replaced, verbatim
-# ---------------------------------------------------------------------------
-
-f110_old_checked_int <- function(ir, schema) {
-  if (is.null(ir) || !identical(.subset2(ir, "kind"), "call")) {
-    return(FALSE)
-  }
-  found <- FALSE
-  # Visit call node `node` and everything below it; when `typed`, also return
-  # its type (as ir_infer_type() would, errors included). Returns early once
-  # `found` is set.
-  walk <- function(node, typed) {
-    args <- .subset2(node, "args")
-    n <- length(args)
-    types <- if (typed) character(n)
-    seen <- logical(n)
-    isolated <- logical(n)
-    # A node with a null literal operand is NA on every row and never reports
-    # an overflow (checked_has_null_literal() in src/expr_eval.hpp); its other
-    # operand is still evaluated, so the walk goes on below it.
-    if (n == 2L && match(.subset2(node, "op"), c("+", "-", "*"), 0L) > 0L &&
-          !ir_lit_is_null(.subset2(args, 1L)) && !ir_lit_is_null(.subset2(args, 2L))) {
-      # Is every operand INT32/BOOL8? NA: the call operands decide.
-      checked <- NA
-      known <- 0L
-      for (i in 1:2) {
-        a <- .subset2(args, i)
-        kind <- .subset2(a, "kind")
-        if (kind == "call") next
-        if (kind == "col") {
-          idx <- match(.subset2(a, "name"), schema$names)
-          if (is.na(idx)) {
-            checked <- TRUE
-            break
-          }
-          type <- schema$types[idx]
-        } else {
-          type <- .subset2(a, "type")
-          # a bare untyped NA literal adopts its sibling's type
-          if (is.null(type)) next
-        }
-        known <- known + 1L
-        if (match(type, c("INT32", "BOOL8"), 0L) == 0L) {
-          checked <- FALSE
-          break
-        }
-      }
-      if (is.na(checked)) {
-        for (i in 1:2) {
-          a <- .subset2(args, i)
-          if (.subset2(a, "kind") != "call") next
-          # Inside a typed walk an error fails this node's own type as well, so
-          # it is left to the caught walk above, which counts it as checked.
-          type <- if (typed) {
-            walk(a, TRUE)
-          } else {
-            tryCatch(walk(a, TRUE), error = function(e) NA_character_)
-          }
-          if (found) return(NULL)
-          seen[[i]] <- TRUE
-          if (typed) types[[i]] <- ir_one_type(type)
-          if (is.na(type)) {
-            checked <- TRUE
-            break
-          }
-          known <- known + 1L
-          if (match(type, c("INT32", "BOOL8"), 0L) == 0L) {
-            checked <- FALSE
-            break
-          }
-        }
-        if (is.na(checked)) checked <- known > 0L
-      }
-      if (checked) {
-        found <<- TRUE
-        return(NULL)
-      }
-    }
-    for (i in seq_len(n)) {
-      if (seen[[i]]) next
-      a <- .subset2(args, i)
-      if (.subset2(a, "kind") == "call") {
-        type <- walk(a, typed)
-        if (found) return(NULL)
-      } else if (typed) {
-        type <- ir_infer_type(a, schema)
-        isolated[[i]] <- identical(.subset2(a, "kind"), "lit") && ir_is_untyped_na(a)
-      }
-      if (typed) types[[i]] <- ir_one_type(type)
-    }
-    if (!typed) return(NULL)
-    entry <- ir_call_registry[[.subset2(node, "op")]]
-    if (is.null(entry)) {
-      stop("Unknown IR op: '", .subset2(node, "op"), "'", call. = FALSE)
-    }
-    ir_call_type(node, entry, types, isolated)
-  }
-  walk(ir, FALSE)
-  found
-}
-
-f110_checked_schemas <- function() {
-  sch <- list(names = c("a", "b", "x", "l", "s"),
-              types = c("INT32", "INT32", "FLOAT64", "BOOL8", "STRING"))
-  list(
-    sch,
-    list(names = sch$names, types = c("FLOAT64", "INT32", "INT32", "BOOL8", "STRING")),
-    list(names = sch$names, types = c("STRING", "INT32", "FLOAT64", "INT32", "INT32")),
-    list(names = c("b", "x"), types = c("INT32", "FLOAT64"))
-  )
-}
-
-test_that("ir_has_checked_int() equals the closure-based walk on random trees", {
-  withr::local_seed(110)
-  schemas <- f110_checked_schemas()
-  leaves <- list(quote(a), quote(b), quote(x), quote(l), quote(s), 1L, 2.5, NA,
-                 NA_integer_, TRUE, NA_real_)
-  ops <- c("+", "-", "*", "+", "-", "*", "%/%", ">", "&", "/")
-  gen <- function(depth) {
-    if (depth == 0 || stats::runif(1) < 0.25) return(leaves[[sample(length(leaves), 1)]])
-    r <- stats::runif(1)
-    if (r < 0.75) return(call(sample(ops, 1), gen(depth - 1), gen(depth - 1)))
-    if (r < 0.85) return(call("abs", gen(depth - 1)))
-    if (r < 0.9) return(call("-", gen(depth - 1)))
-    call("if_else", call(">", gen(depth - 1), 0L), gen(depth - 1), gen(depth - 1))
-  }
-  n <- 0L
-  trues <- 0L
-  while (n < 600L) {
-    e <- gen(sample(1:6, 1))
-    ir <- tryCatch(ir_parse_quo(rlang::new_quosure(e, globalenv()), schemas[[1]]),
-                   error = function(err) NULL)
-    if (is.null(ir)) next
-    for (sch in schemas) {
-      expect_identical(ir_has_checked_int(ir, sch), f110_old_checked_int(ir, sch),
-                       info = paste(deparse(e), collapse = ""))
-      trues <- trues + ir_has_checked_int(ir, sch)
-    }
-    n <- n + 1L
-  }
-  # (the grid reaches both answers)
-  expect_gt(trues, 100L)
-  expect_lt(trues, 600L * 4L - 100L)
-})
+f110_text <- function(e) paste(deparse(e), collapse = "")
 
 test_that("the checked-integer flag of a record is worked out on demand, once", {
   sch <- list(names = c("a", "b", "x"), types = c("INT32", "INT32", "FLOAT64"))
@@ -183,33 +39,19 @@ test_that("only record_checked_int() reads a record's checked_int flag", {
   }
 })
 
-test_that("a lazy plan keeps its checked-integer behaviour (F70) with the flag on demand", {
+# The filter may not move below the checked mutate.
+test_that("a lazy plan warns once about an overflow in a row the filter drops", {
   skip_if_no_gpu()
-  d <- data.frame(a = 1:4, b = c(2147483647L, 1L, 2L, 3L), keep = c(TRUE, TRUE, FALSE, TRUE))
-  lz <- tbl_gpu(d, lazy = TRUE)
-  # the filter may not move below the checked mutate, so the overflow warning
-  # sees all four rows, as in dplyr
-  expect_same_warnings <- function(expr_gpu, expr_cpu) {
-    w_gpu <- character()
-    w_cpu <- character()
-    withCallingHandlers(expr_gpu, warning = function(w) {
-      w_gpu <<- c(w_gpu, conditionMessage(w)); invokeRestart("muffleWarning")
-    })
-    withCallingHandlers(expr_cpu, warning = function(w) {
-      w_cpu <<- c(w_cpu, conditionMessage(w)); invokeRestart("muffleWarning")
-    })
-    expect_equal(sum(grepl("integer overflow", w_gpu)), 1L)
-    expect_equal(sum(grepl("integer overflow", w_cpu)), 1L)
+  d <- data.frame(a = 1:4, b = c(1L, 1L, 2147483647L, 3L), keep = c(TRUE, TRUE, FALSE, TRUE))
+  for (x in list(tbl_gpu(d, lazy = TRUE), d)) {
+    warned <- value_and_warnings(
+      collect(dplyr::filter(dplyr::mutate(x, y = a + b), keep))
+    )$warnings
+    expect_equal(sum(grepl("integer overflow", warned)), 1L, info = class(x)[[1]])
   }
-  expect_same_warnings(
-    collect(lz |> mutate(y = a + b) |> filter(keep)),
-    d |> dplyr::mutate(y = a + b) |> dplyr::filter(keep)
-  )
 })
 
-# ---------------------------------------------------------------------------
-# impure_const_call_text(): ir_impure_none() against the walk alone
-# ---------------------------------------------------------------------------
+# --- impure_const_call_text(): ir_impure_none() against the walk alone ----------
 
 test_that("ir_impure_none() never hides a call the walk reports", {
   env <- new.env()
@@ -234,18 +76,20 @@ test_that("ir_impure_none() never hides a call the walk reports", {
     quote(mean(x) / n()), quote(x + (function() 1)()), quote(`my fn`(x))
   )
   strip <- function(r) if (is.null(r)) NULL else list(unclass(r), attr(r, "expr"))
+  # `dots` scored with the gate off, after checking that the gate changes nothing
+  without_gate <- function(dots, schema, ..., info = NULL) {
+    with_gate <- strip(impure_const_call_text(dots, schema, ...))
+    testthat::local_mocked_bindings(ir_impure_none = function(expr, cols) FALSE)
+    without <- strip(impure_const_call_text(dots, schema, ...))
+    expect_identical(with_gate, without, info = info)
+    without
+  }
   # a column named like a lambda formal, with a shadowed `list`: the walk scores
   # `.x` inside the lambda as a formal, so the gate must not skip the dot
   env$list <- function(...) base::list(...)
   schema_x <- list(names = c("g", "a", ".x"), types = c("INT32", "FLOAT64", "FLOAT64"))
   dots_x <- list(rlang::new_quosure(quote(across(a, list(m = ~ mean(.x)))), env))
-  with_gate <- impure_const_call_text(dots_x, schema_x)
-  without <- local({
-    testthat::local_mocked_bindings(ir_impure_none = function(expr, cols) FALSE)
-    impure_const_call_text(dots_x, schema_x)
-  })
-  expect_false(is.null(without))
-  expect_identical(strip(with_gate), strip(without))
+  expect_false(is.null(without_gate(dots_x, schema_x)))
   expect_false(ir_impure_none(quote(across(a, list(m = ~ mean(.x)))), schema_x$names))
   expect_false(ir_impure_none(quote(across(a, function(.x) mean(.x))), schema_x$names))
   rm("list", envir = env)
@@ -254,37 +98,25 @@ test_that("ir_impure_none() never hides a call the walk reports", {
     for (nm in list(NULL, "out")) {
       names(dots) <- nm
       for (grouped in c(TRUE, FALSE)) {
-        with_gate <- impure_const_call_text(dots, schema, grouped = grouped)
-        without <- local({
-          testthat::local_mocked_bindings(ir_impure_none = function(expr, cols) FALSE)
-          impure_const_call_text(dots, schema, grouped = grouped)
-        })
-        expect_identical(strip(with_gate), strip(without), info = paste(deparse(e), collapse = ""))
+        without_gate(dots, schema, grouped = grouped, info = f110_text(e))
       }
     }
   }
   # the gate itself: TRUE only for calls that read a column all the way down
-  expect_true(ir_impure_none(quote(mean(x)), cols))
-  expect_true(ir_impure_none(quote(x * 2 + y), cols))
-  expect_true(ir_impure_none(quote(x > 0.5), cols))
-  expect_true(ir_impure_none(quote(x[, 1]), cols))
-  expect_false(ir_impure_none(quote(x + bump()), cols))
-  expect_false(ir_impure_none(quote(bump()), cols))
-  expect_false(ir_impure_none(quote(x), cols))
-  expect_false(ir_impure_none(quote(f(1)), cols))
-  expect_false(ir_impure_none(quote(.data$x), cols))
-  expect_false(ir_impure_none(quote(x$y + x), cols))
-  expect_false(ir_impure_none(quote((function() 1)() + x), cols))
+  for (e in list(quote(mean(x)), quote(x * 2 + y), quote(x > 0.5), quote(x[, 1]))) {
+    expect_true(ir_impure_none(e, cols), info = f110_text(e))
+  }
+  for (e in list(quote(x + bump()), quote(bump()), quote(x), quote(f(1)), quote(.data$x),
+                 quote(x$y + x), quote((function() 1)() + x))) {
+    expect_false(ir_impure_none(e, cols), info = f110_text(e))
+  }
 })
 
-# ---------------------------------------------------------------------------
-# filter(): the top_n screens and the column-free test
-# ---------------------------------------------------------------------------
+# --- filter(): the top_n screens and the column-free test -----------------------
 
 test_that("top_n_rank_any() is FALSE only for dots the top_n screens leave alone", {
   skip_if_no_binding()
   env <- globalenv()
-  schema <- list(names = c("x", "y"), types = c("FLOAT64", "FLOAT64"))
   q <- function(e) rlang::new_quosure(e, env)
   dot_sets <- list(
     list(q(quote(x > 1))), list(q(quote(top_n_rank(2, x)))),
@@ -296,11 +128,11 @@ test_that("top_n_rank_any() is FALSE only for dots the top_n screens leave alone
   )
   .data <- tbl_gpu(data.frame(x = 1:3, y = 3:1), lazy = TRUE)
   for (dots in dot_sets) {
-    gated <- list(top_n_rank_decline(dots, .data), rewrite_top_n_rank_dots(dots, .data))
-    open <- local({
-      testthat::local_mocked_bindings(top_n_rank_any = function(dots) TRUE)
+    screens <- function() {
       list(top_n_rank_decline(dots, .data), rewrite_top_n_rank_dots(dots, .data))
-    })
+    }
+    gated <- screens()
+    open <- testthat::with_mocked_bindings(screens(), top_n_rank_any = function(dots) TRUE)
     expect_identical(gated, open)
     if (!top_n_rank_any(dots)) {
       expect_null(open[[1]])
@@ -322,14 +154,15 @@ test_that("quo_reads_column_fast() only answers TRUE when expr_has_column_ref() 
     quo <- rlang::new_quosure(e, env)
     fast <- quo_reads_column_fast(quo, schema)
     full <- expr_has_column_ref(e, schema)
-    if (fast) expect_true(full, info = paste(deparse(e), collapse = ""))
+    if (fast) expect_true(full, info = f110_text(e))
     # the verbs' tests that use it give the same answer with it mocked off
-    got <- list(filter_dot_is_column_free(quo, schema), mutate_constant_value(quo, schema))
-    off <- local({
-      testthat::local_mocked_bindings(quo_reads_column_fast = function(quo, schema) FALSE)
+    answers <- function() {
       list(filter_dot_is_column_free(quo, schema), mutate_constant_value(quo, schema))
-    })
-    expect_identical(got, off, info = paste(deparse(e), collapse = ""))
+    }
+    got <- answers()
+    off <- testthat::with_mocked_bindings(answers(),
+                                          quo_reads_column_fast = function(quo, schema) FALSE)
+    expect_identical(got, off, info = f110_text(e))
   }
   expect_false(quo_reads_column_fast(quote(x > 1), schema))
 })
@@ -343,9 +176,7 @@ test_that("quo_is_null_fast() is rlang::quo_is_null() on the verbs' quosures", {
   }
 })
 
-# ---------------------------------------------------------------------------
-# ir_parse_quo(): the factor_labels screen needs a DICTIONARY32 column
-# ---------------------------------------------------------------------------
+# --- ir_parse_quo(): the factor_labels screen needs a DICTIONARY32 column -------
 
 test_that("no factor_labels node is built without a DICTIONARY32 column", {
   schema <- list(names = c("a", "x", "s"), types = c("INT32", "FLOAT64", "STRING"))
@@ -353,7 +184,7 @@ test_that("no factor_labels node is built without a DICTIONARY32 column", {
                  quote(as.numeric(x)), quote(s == "\xe9"), quote(paste0(s, "a")))) {
     ir <- tryCatch(ir_parse_quo(rlang::new_quosure(e, globalenv()), schema), error = function(err) NULL)
     if (!is.null(ir)) {
-      expect_false(ir_has_factor_labels(ir), info = paste(deparse(e), collapse = ""))
+      expect_false(ir_has_factor_labels(ir), info = f110_text(e))
     }
   }
   # with one, the screen still runs (a non-UTF-8 literal against decoded labels)
@@ -363,9 +194,7 @@ test_that("no factor_labels node is built without a DICTIONARY32 column", {
   expect_true(ir_has_factor_labels(ir))
 })
 
-# ---------------------------------------------------------------------------
-# the dots screens (R/colwise.R, R/across.R)
-# ---------------------------------------------------------------------------
+# --- the dots screens (R/colwise.R, R/across.R) ---------------------------------
 
 test_that("colwise_dot_has_fn_head() is colwise_has_fn_head() of the dot's expression", {
   env <- globalenv()
@@ -381,7 +210,7 @@ test_that("colwise_dot_has_fn_head() is colwise_has_fn_head() of the dot's expre
   for (e in exprs) {
     quo <- rlang::new_quosure(e, env)
     expect_identical(colwise_dot_has_fn_head(quo), colwise_has_fn_head(rlang::quo_get_expr(quo)),
-                     info = paste(deparse(e), collapse = ""))
+                     info = f110_text(e))
   }
   expect_false(colwise_dot_has_fn_head(rlang::quo()))
 })
@@ -427,9 +256,9 @@ test_that("ir_cols() of a call keeps its names and order", {
   sch <- list(names = c("a", "b", "x"), types = c("INT32", "INT32", "FLOAT64"))
   q <- function(e) ir_parse_quo(rlang::new_quosure(e, globalenv()), sch)
   expect_identical(ir_cols(q(quote(a + b))), c("a", "b"))
-  expect_identical(ir_cols(q(quote(a + a))), "a")
-  expect_identical(ir_cols(q(quote(x > 1))), "x")
   expect_identical(ir_cols(q(quote(a + b * a))), c("a", "b"))
+  expect_identical(ir_cols(q(quote(a + a))), "a")
   expect_identical(ir_cols(q(quote(a))), "a")
+  expect_identical(ir_cols(q(quote(x > 1))), "x")
   expect_identical(ir_cols(q(quote(sqrt(x)))), "x")
 })

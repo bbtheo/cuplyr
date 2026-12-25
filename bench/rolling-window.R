@@ -1,6 +1,5 @@
-# Render the rolling-window benchmark report (F54, rewritten as a Quarto
-# document in F63): bench/rolling-window.qmd runs the benchmark and holds all
-# the prose. This file is only the command that renders it.
+# Render the rolling-window benchmark report: bench/rolling-window.qmd runs the
+# benchmark and holds all the prose. This file is only the command that renders it.
 #
 #   tools/r 'source("bench/rolling-window.R")'
 #

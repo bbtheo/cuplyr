@@ -1,8 +1,6 @@
-# #76: DESCRIPTION states the dplyr version cuplyr really needs.
-#
-# cuplyr imports dplyr::filter_out() (and registers a filter_out() method),
-# which first appeared in dplyr 1.2.0. With a lower floor, installing next to
-# dplyr 1.1.x succeeds and loading then fails.
+# DESCRIPTION states the dplyr version cuplyr really needs: it imports
+# dplyr::filter_out(), which first appeared in dplyr 1.2.0, so loading fails next to
+# an older one.
 
 p76_description <- function() {
   path <- system.file("DESCRIPTION", package = "cuplyr")

@@ -1,68 +1,28 @@
 # Join operations for tbl_gpu
 
-#' Is a `join_by()` object non-equi?
-#'
-#' `TRUE` only for a real `dplyr_join_by` object (class from `dplyr::join_by()`)
-#' with at least one condition other than `"=="` (an inequality/rolling
-#' condition, e.g. `join_by(a >= b)`, `join_by(between(...))`) or any
-#' `filter` other than `"none"` (a `closest()` join). Empirically verified
-#' against dplyr 1.2.1 (`str(join_by(...))` for `join_by(a)`, `join_by(a ==
-#' b, c >= d)`, `join_by(x$a == y$b)`, `join_by(between(a, lo, hi))`,
-#' `join_by(closest(a >= b))`, `join_by(within(...))`, `join_by(overlaps(...))`):
-#' the object is a PRE-NORMALIZED `list(exprs, condition, filter, x, y)`
-#' where `condition`/`filter`/`x`/`y` are already parallel, per-condition
-#' character vectors (NOT a single scalar `filter` -- `between()`/`within()`/
-#' `overlaps()` each pre-expand to two `condition` entries with `filter =
-#' c("none", "none")`, and mixing `closest()` with a plain equi condition in
-#' the same call, e.g. `join_by(closest(a >= b), c == d)`, produces `filter =
-#' c("max", "none")`). This function's "any" check is deliberate: a `join_by()`
-#' call mixing an equi condition with even ONE non-equi/closest condition
-#' must route the WHOLE join to the CPU fallback (see the callers in this
-#' file), since there is no such thing as a partially-equi join in this
-#' package's hash-join path.
-#' @keywords internal
+# Does this `join_by()` object have a condition other than `==`, or a filter
+# (`closest()`)? The object holds parallel per-condition vectors `condition`,
+# `filter`, `x` and `y`; `between()`, `within()` and `overlaps()` each expand to
+# two conditions with the filter "none".
 join_by_is_non_equi <- function(by) {
   inherits(by, "dplyr_join_by") &&
     (any(by$condition != "==") || any(by$filter != "none"))
 }
 
-#' The non-equi operators the native `mixed_join`/`conditional_join`
-#' lowering understands
-#'
-#' `join_by()`'s own infix parser only ever produces one of these five for
-#' a condition (verified empirically: `==`, `>=`, `>`, `<=`, `<`; `!=` isn't
-#' reachable via any of `join_by()`'s own helpers -- `between()`/`within()`/
-#' `overlaps()` all pre-expand to `>=`/`<=` pairs, `closest()` wraps one of
-#' the five -- but is included here defensively since `ast_op_from_name()`
-#' (`src/expr_eval.hpp`) already has an entry for it and nothing about this
-#' set is dplyr-specific).
-#' @keywords internal
+# The condition operators the native join lowering understands. (`join_by()`
+# never produces "!=" itself.)
 join_native_non_equi_ops <- c("==", "!=", ">=", ">", "<=", "<")
 
-#' Is this `by=` spec natively lowerable end to end?
-#'
-#' `TRUE` for everything [join_by_is_non_equi()] already called equi (no
-#' change there -- the native hash-join path). For a genuinely non-equi
-#' `join_by()` object, native lowering additionally requires one of:
-#'   * A plain non-equi join (every condition's `filter` is `"none"`): every
-#'     operator is one this package's AST lowering understands
-#'     ([join_native_non_equi_ops]). A non-equi condition comparing two STRING
-#'     columns is native too: `lower_join()` maps both sides onto INT32
-#'     codes of one shared order (`apply_join_key_casts()`), because cudf's
-#'     AST evaluator can't compare strings. A STRING against anything else
-#'     stays on the CPU fallback.
-#'   * A rolling join ([join_by_rolling_native()]): exactly one
-#'     `closest()` condition plus `==` conditions.
-#' A missing/misspelled column name is NOT checked here -- left to
-#' `validate_join_cols()`'s own proper error downstream on the native path
-#' (safer than silently routing an outright user typo to a fallback that
-#' would just re-raise the same error one layer later).
-#' @keywords internal
+# Can the join run on the GPU? Every equi join can. A non-equi `join_by()` can
+# when it is a rolling join join_by_rolling_native() accepts, or has only known
+# operators and compares string columns with string columns only (such a pair is
+# compared through INT32 codes, `apply_join_key_casts()`: cudf's AST evaluator
+# can't compare strings). check_join_cols_unique() has already checked that the
+# columns exist.
 join_by_natively_supported <- function(by, x, y) {
   if (!join_by_is_non_equi(by)) {
     return(TRUE)
   }
-
   if (any(by$filter != "none")) {
     return(join_by_rolling_native(by, x, y))
   }
@@ -70,26 +30,14 @@ join_by_natively_supported <- function(by, x, y) {
     return(FALSE)
   }
 
-  is_non_equi <- by$condition != "=="
-  if (!any(is_non_equi)) {
-    return(TRUE)
-  }
-
-  left_idx <- match(by$x[is_non_equi], x$schema$names)
-  right_idx <- match(by$y[is_non_equi], y$schema$names)
-  if (anyNA(left_idx) || anyNA(right_idx)) {
-    return(TRUE)  # let validate_join_cols() raise its own error natively
-  }
-
-  left_types <- x$schema$types[left_idx]
-  right_types <- y$schema$types[right_idx]
-  is_str <- left_types == "STRING" | right_types == "STRING"
-  all(left_types[is_str] == "STRING" & right_types[is_str] == "STRING")
+  non_equi <- by$condition != "=="
+  left_types <- x$schema$types[match(by$x[non_equi], x$schema$names)]
+  right_types <- y$schema$types[match(by$y[non_equi], y$schema$names)]
+  all((left_types == "STRING") == (right_types == "STRING"))
 }
 
-# Why join_by_natively_supported() said no (F88): the reason of the CPU
-# fallback notice. Runs on the fallback path only.
-# @keywords internal
+# Why join_by_natively_supported() said no: the reason of the CPU fallback
+# notice.
 join_by_fallback_reason <- function(by, x, y) {
   if (any(by$filter != "none")) {
     return("this join_by() has a `closest()`, `overlaps()` or `within()` filter outside the native rolling shape (one `closest()` plus `==` conditions on searchable key types).")
@@ -104,7 +52,6 @@ join_by_fallback_reason <- function(by, x, y) {
 # Does the join have to read its data to be right (an all-NA check on a logical
 # key against a string/Date/POSIXct/factor one), so dplyr's error is the verb's?
 # A `vctrs::unspecified()` key is known all-NA and needs none.
-# @keywords internal
 join_key_check_reads_data <- function(join_spec) {
   !is.null(join_spec$key_abort) ||
     any(vapply(join_spec$key_casts, function(cast) {
@@ -113,8 +60,7 @@ join_key_check_reads_data <- function(join_spec) {
 }
 
 # The reason a join's resolved keys go to the CPU (factor levels that differ, a
-# Date against a POSIXct), or NULL (F88).
-# @keywords internal
+# Date against a POSIXct), or NULL.
 join_key_fallback_reason <- function(x_schema, y_schema, join_spec) {
   # A logical key against a string/Date/POSIXct/factor key in a non-equi or
   # rolling condition: whether it is "unspecified" (all NA) is a matter of its
@@ -139,147 +85,72 @@ join_key_fallback_reason <- function(x_schema, y_schema, join_spec) {
 join_rolling_types <- c("INT32", "FLOAT64", "TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS",
                         "STRING")
 
-#' Can this `closest()` join run on `gpu_rolling_join()`?
-#'
-#' A POSITIVE allowlist; everything else (several `closest()`, `closest()`
-#' next to another inequality, an unknown operator, factor/logical/Date-vs-
-#' POSIXct rolling keys) takes the CPU fallback:
-#'   * exactly one condition has `filter != "none"`, its operator is one of
-#'     `>=`, `>`, `<=`, `<`, and every other condition is `==` with
-#'     `filter == "none"`;
-#'   * the rolling pair is two columns of one type in `join_rolling_types`, or
-#'     INT32 against FLOAT64 (compared as FLOAT64 through `key_casts`).
-#' A column missing from a schema is left to `validate_join_cols()`.
-#' @keywords internal
+# Can this `closest()` join run on `gpu_rolling_join()`? A positive allowlist:
+# exactly one condition with a filter, its operator `>=`, `>`, `<=` or `<`, next
+# to `==` conditions only; its two columns of one type in `join_rolling_types`,
+# or INT32 against FLOAT64 (compared as FLOAT64 through `key_casts`).
 join_by_rolling_native <- function(by, x, y) {
   rolling <- which(by$filter != "none")
   if (length(rolling) != 1L || !by$condition[rolling] %in% c(">=", ">", "<=", "<")) {
     return(FALSE)
   }
-  if (!all(by$condition[-rolling] == "==" & by$filter[-rolling] == "none")) {
+  if (!all(by$condition[-rolling] == "==")) {
     return(FALSE)
   }
-  li <- match(by$x[rolling], x$schema$names)
-  ri <- match(by$y[rolling], y$schema$names)
-  if (anyNA(li) || anyNA(ri)) {
-    return(TRUE)
-  }
-  lt <- unname(x$schema$types[li])
-  rt <- unname(y$schema$types[ri])
+  lt <- unname(x$schema$types[match(by$x[rolling], x$schema$names)])
+  rt <- unname(y$schema$types[match(by$y[rolling], y$schema$names)])
   (identical(lt, rt) && lt %in% join_rolling_types) ||
     setequal(c(lt, rt), c("INT32", "FLOAT64"))
 }
 
-#' Parse a join specification into a 4-vector spec
-#'
-#' Returns `list(left, right, op, filter)`: four parallel character vectors,
-#' one entry per key/condition pair. `op` is each condition's operator
-#' (`"=="` for every key of a character/`NULL` `by`), `filter` its `join_by()`
-#' filter: `"none"`, or `"max"`/`"min"` for a `closest()` condition.
-#' Callers run [join_by_natively_supported()] first, so a `join_by()` that
-#' reaches here is one the native lowering handles: [join_equi_spec()] and
-#' [join_cond_spec()] split it into its equi/non-equi halves at lowering time
-#' (`R/lower.R::lower_join()`), and a `closest()` condition goes to
-#' `gpu_rolling_join()`.
-#' @keywords internal
+# The join spec of a `by`: `list(left, right, op, filter)`, parallel character
+# vectors with one entry per condition. `filter` is "none", or "max"/"min" for a
+# `closest()` condition. `x` and `y` are read only for `by = NULL`.
 parse_join_by <- function(by, x, y) {
-  if (is.null(by)) {
-    common <- intersect(x$schema$names, y$schema$names)
-    if (length(common) == 0) {
-      stop("No common columns for natural join. Specify `by` argument.",
-           call. = FALSE)
-    }
-    return(list(left = common, right = common,
-                op = rep("==", length(common)),
-                filter = rep("none", length(common))))
-  }
-
   if (inherits(by, "dplyr_join_by")) {
     return(list(left = by$x, right = by$y,
                 op = by$condition, filter = by$filter))
   }
 
-  if (is.character(by) && is.null(names(by))) {
-    return(list(left = by, right = by,
-                op = rep("==", length(by)), filter = rep("none", length(by))))
+  if (is.null(by)) {
+    by <- intersect(x$schema$names, y$schema$names)
+    if (length(by) == 0) {
+      stop("No common columns for natural join. Specify `by` argument.",
+           call. = FALSE)
+    }
+  }
+  if (!is.character(by)) {
+    stop("Invalid `by` specification. Use NULL, character vector, or named vector.",
+         call. = FALSE)
   }
 
-  if (is.character(by) && !is.null(names(by))) {
-    left_cols <- names(by)
-    right_cols <- unname(by)
-    empty_names <- left_cols == ""
-    left_cols[empty_names] <- right_cols[empty_names]
-    return(list(left = left_cols, right = right_cols,
-                op = rep("==", length(left_cols)),
-                filter = rep("none", length(left_cols))))
-  }
-
-  stop("Invalid `by` specification. Use NULL, character vector, or named vector.",
-       call. = FALSE)
+  right <- unname(by)
+  left <- names(by) %||% right
+  left[left == ""] <- right[left == ""]
+  list(left = left, right = right,
+       op = rep("==", length(by)), filter = rep("none", length(by)))
 }
 
-#' Is a join spec entirely equi (`==`)?
-#'
-#' A spec with no condition pairs at all (`length(spec$op) == 0`) counts as
-#' equi -- vacuously true, and matches `join_is_equi()`'s only current caller
-#' ([resolve_join_keep()]) needing a sensible answer for the natural-join
-#' (`by = NULL`, zero common columns already rejected earlier) edge case.
-#' @keywords internal
-join_is_equi <- function(spec) {
-  length(spec$op) == 0 || all(spec$op == "==")
-}
-
-#' The equi (`==`) subset of a join spec
-#'
-#' The `==` entries of `spec` (all of it for a plain equi join): the
-#' hash-join keys of a mixed join. Kept as a named subsetting helper (rather
-#' than inlining `spec$op == "=="` at call sites) so the hash-join key
-#' selection has one place to read the equi subset from.
-#' @keywords internal
+# The `==` conditions of a join spec (the hash keys of a mixed join), and the
+# others (the residual condition `gpu_cond_join()` evaluates).
 join_equi_spec <- function(spec) {
   is_eq <- spec$op == "=="
   list(left = spec$left[is_eq], right = spec$right[is_eq],
        op = spec$op[is_eq], filter = spec$filter[is_eq])
 }
 
-#' The non-equi subset of a join spec
-#'
-#' Feeds `join_cond_ir_from_spec()` below: the residual AST condition
-#' `gpu_cond_join()` (`src/ops_join.cpp`) evaluates via `mixed_join`'s
-#' `binary_predicate` argument (equi entries are handled entirely by
-#' `mixed_join`'s own equality-key hashing, via [join_equi_spec()] instead --
-#' re-including them in the AST condition too would be redundant, not
-#' wrong, but this package's `gpu_cond_join()` never does).
-#' @keywords internal
 join_cond_spec <- function(spec) {
   is_eq <- spec$op == "=="
   list(left = spec$left[!is_eq], right = spec$right[!is_eq],
        op = spec$op[!is_eq], filter = spec$filter[!is_eq])
 }
 
-#' Build a single, `&`-folded IR condition tree from a join spec's non-equi
-#' subset
-#'
-#' One `ir_call(op, list(x_col, y_col))` comparison node per condition
-#' entry (`cond_spec$left[i] <op> cond_spec$right[i]`), each column tagged
-#' with its side via [ir_col_join()] (`0L` = left/x, `1L` = right/y --
-#' straight from `cond_spec`'s own parallel `left`/`right` vectors, which
-#' `parse_join_by()` populated from `join_by()`'s own `x`/`y` fields; see
-#' [ir_bind_join()]'s docs for why this explicit tag -- not a lookup-order
-#' convention -- is required for a self-join to bind correctly), folded
-#' together with `"&"` exactly like `lower_filter()` folds a filter node's
-#' predicate list into one expression. `cond_spec` must be non-empty
-#' (callers only invoke this when `length(cond_spec$op) > 0`, i.e. the
-#' join_by() has at least one genuinely non-equi condition -- see
-#' `lower_join()`, R/lower.R).
-#' @param cond_spec The non-equi subset of a join spec, as returned by
-#'   [join_cond_spec()]
-#' @return An unbound IR node (run [ir_bind_join()] before lowering)
-#' @keywords internal
+# The conditions of a non-empty join_cond_spec() as one unbound IR tree, folded
+# with `&`. Every column is tagged with its side (0L = x, 1L = y): in a self-join
+# both sides have the same names, so ir_bind_join() can't tell them apart by name.
 join_cond_ir_from_spec <- function(cond_spec) {
-  n <- length(cond_spec$op)
   combined <- NULL
-  for (i in seq_len(n)) {
+  for (i in seq_along(cond_spec$op)) {
     node <- ir_call(cond_spec$op[i], list(
       ir_col_join(cond_spec$left[i], 0L),
       ir_col_join(cond_spec$right[i], 1L)
@@ -289,104 +160,23 @@ join_cond_ir_from_spec <- function(cond_spec) {
   combined
 }
 
-#' Resolve `keep`'s `NULL` default against a join spec
-#'
-#' Ported directly from dplyr's internal `join_cols()` (checked via `body()` against
-#' dplyr 1.2.1): `keep = NULL`'s real resolution is not a single whole-join
-#' TRUE/FALSE decision -- it is per condition.
-#' `join_cols()`'s own `is_null(keep)` branch drops the right key column
-#' (and coalesces, no suffix distinction) only for conditions whose
-#' `by$condition == "=="`; a genuinely non-equi condition (`join_by(a >=
-#' b)`) always keeps BOTH sides' key columns, suffixed like any other
-#' colliding column: `join_by(c == d, a >= b)` drops `d` (the equi pair)
-#' but keeps both `a` and `b` (the non-equi pair). An all-equi spec's
-#' per-condition resolution collapses to "drop every right key" (the `FALSE`
-#' result); an all-non-equi spec's collapses to "keep every column, suffixed
-#' uniformly" (the `TRUE` result) -- only a mixed equi/non-equi spec needs
-#' the per-condition machinery to differ from either extreme.
-#'
-#' Both `NULL` and a *legal* explicit `FALSE` resolve to the same
-#' `FALSE` return value here: `build_join_output_info()`'s own `keep !=
-#' TRUE` branch always applies the per-condition (`join_spec$op == "=="`)
-#' logic, which -- per dplyr's internal `join_cols()`'s own `is_null`/`is_false`
-#' branches -- are byte-identical whenever `is_false(keep)` is even legal
-#' (i.e. an all-equi spec, where `by$x[equi] == by$x` and `by$y[equi] ==
-#' by$y` make the two branches' cross-sets identical); explicit `keep =
-#' FALSE` on any spec with a genuinely non-equi condition is a hard error
-#' with dplyr's own text.
-#' @param keep `NULL`, `TRUE`, or `FALSE`, as passed by the user
-#' @param spec A join spec as returned by [parse_join_by()]
-#' @return `TRUE`/`FALSE`
-#' @keywords internal
-resolve_join_keep <- function(keep, spec) {
-  if (is.null(keep)) {
-    return(FALSE)
-  }
-
-  if (isFALSE(keep) && !join_is_equi(spec)) {
-    stop("Can't set `keep = FALSE` when using an inequality, rolling, or overlap join.",
-         call. = FALSE)
-  }
-
-  keep
-}
-
-#' Validate a join spec's per-side column list exists in that side's schema
-#'
-#' Deliberately does not require `cols` to be unique: a
-#' repeated column IS a legitimate non-equi shape --
-#' `join_by(between(a, lo, hi))` compares the SAME left column `a` against
-#' TWO different right columns (`lo` via `>=`, `hi` via `<=`), so
-#' `join_spec$left` is `c("a", "a")` by construction (`within()`/
-#' `overlaps()` similarly duplicate a column across their pre-expanded
-#' condition pairs) -- this is exactly what `between()`/`within()`/
-#' `overlaps()` need on the native path, not a user error to reject.
-#' @keywords internal
-validate_join_cols <- function(cols, tbl, side) {
-  missing <- setdiff(cols, tbl$schema$names)
-  if (length(missing) > 0) {
-    stop(side, " join columns not found: ", paste(missing, collapse = ", "),
-         call. = FALSE)
-  }
-}
-
-#' dplyr's "Join columns must be unique" check (`check_join_vars()`)
-#'
-#' Per side, equi columns plus the UNIQUE non-equi columns must not repeat: a
-#' column may appear in several non-equi conditions
-#' (`join_by(a >= lo, a <= hi)`) but not twice among the equi ones, nor in both
-#' an equi and a non-equi condition. dplyr raises a plain `rlang_error`; x is
-#' checked before y. Runs on the raw `by` at the verb call (before routing to
-#' the fallback), so eager, lazy and fallback joins all fail the same way.
-#' Also raises dplyr's `keep = FALSE` + non-equi error first, and, per side after
-#' its duplicates, dplyr's "Join columns in `x` must be present in the data." (so
-#' x's missing column precedes y's duplicates, as in dplyr's `join_cols()`).
-#' @param by The user's `by=` (`NULL`, character, `join_by()`)
-#' @param x The left table
-#' @param y The right table, or `NULL` to leave its columns unchecked
-#' @param keep The user's `keep=` (`NULL` for filtering joins)
-#' @param call The verb's frame, reported as the error call
-#' @keywords internal
+# dplyr's checks of the join columns (`join_cols()`, `check_join_vars()`), on the
+# raw `by` at the verb call and before routing to the fallback, so eager, lazy
+# and fallback joins fail the same way. In dplyr's order: `keep = FALSE` with a
+# non-equi condition, then per side (all of x before y) no repeated column, then
+# no missing one. A column may be in several non-equi conditions
+# (`join_by(a >= lo, a <= hi)`), but not twice among the equi ones, nor in both
+# kinds.
+# @param y The right table, or `NULL` to leave its columns unchecked
+# @param call The verb's frame, reported as the error call
 check_join_cols_unique <- function(by, x, keep = NULL, call = rlang::caller_env(), y = NULL) {
-  if (is.null(by) || is_cross_by(by)) {
+  if (is.null(by) || is_cross_by(by) ||
+      !(is.character(by) || inherits(by, "dplyr_join_by"))) {
     return(invisible())
   }
-  if (inherits(by, "dplyr_join_by")) {
-    cols <- list(x = by$x, y = by$y)
-    op <- by$condition
-  } else if (is.character(by)) {
-    right <- unname(by)
-    left <- names(by) %||% right
-    left[left == ""] <- right[left == ""]
-    cols <- list(x = left, y = right)
-    op <- rep("==", length(by))
-  } else {
-    return(invisible())
-  }
-  non_equi <- op != "=="
-  # dplyr's join_cols() order: `keep = FALSE` with a non-equi condition first,
-  # then per side unique-then-present (all of x before y). The errors report the
-  # join verb the user called, as dplyr's do.
+  spec <- parse_join_by(by)
+  cols <- list(x = spec$left, y = spec$right)
+  non_equi <- spec$op != "=="
   if (isFALSE(keep) && any(non_equi)) {
     rlang::abort(
       "Can't set `keep = FALSE` when using an inequality, rolling, or overlap join.",
@@ -426,17 +216,11 @@ check_join_cols_unique <- function(by, x, keep = NULL, call = rlang::caller_env(
   invisible()
 }
 
-#' Is a mutating join's default `relationship` allowed to warn?
-#'
-#' dplyr's `compute_join_relationship()` returns "none" (no advisory
-#' many-to-many warning) when any condition is not `==` (inequality, overlap,
-#' mixed equi + non-equi), for `by = character()`, and when the verb was not
-#' called directly (`is_direct(user_env)`: the caller's top env is the global
-#' env, or the package under test). Decided at the verb call; a lazy node
-#' carries the decision as `relationship = "many-to-many"` (a no-op check).
-#' @param spec Parsed `join_by` spec (`op`)
-#' @param user_env The environment that called the join verb
-#' @keywords internal
+# May a mutating join with the default `relationship` warn about many-to-many
+# matches? As in dplyr's compute_join_relationship(): only for `==` conditions,
+# not for `by = character()`, and only when the verb was called directly.
+# Decided at the verb call; a lazy node carries a "no" as `relationship =
+# "many-to-many"`, whose check does nothing.
 join_may_warn_many_to_many <- function(spec, user_env) {
   length(spec$op) > 0L && all(spec$op == "==") && join_is_direct(user_env)
 }
@@ -456,11 +240,8 @@ join_is_direct <- function(env) {
   nzchar(tested) && isNamespace(top) && identical(rlang::ns_env_name(top), tested)
 }
 
-#' Is `by` one of the three spellings dplyr treats as a cross join?
-#'
-#' Mirrors dplyr's internal `is_cross_by()`: `character()`, a named `character(0)`, or
-#' `list(x = character(), y = character())`.
-#' @keywords internal
+# Is `by` one of the three spellings dplyr treats as a cross join: `character()`,
+# a named `character(0)`, or `list(x = character(), y = character())`?
 is_cross_by <- function(by) {
   if (is.character(by) && length(by) == 0L) {
     return(TRUE)
@@ -470,20 +251,15 @@ is_cross_by <- function(by) {
     is.character(by[["y"]]) && length(by[["y"]]) == 0L
 }
 
-#' The empty join spec used by `by = character()` cross joins
-#' @keywords internal
+# The empty join spec of a cross join.
 join_cross_spec <- function() {
   list(left = character(0), right = character(0), op = character(0),
        filter = character(0))
 }
 
-#' dplyr's lifecycle warning for `by = character()`
-#'
-#' `lifecycle` derives the package named in "was deprecated in dplyr 1.1.0"
-#' from `env`, so `env` is dplyr's namespace (not cuplyr's), the same call
-#' dplyr's internal `warn_join_cross_by()` makes. `user_env` is the user's calling
-#' frame (the frame that called the join verb).
-#' @keywords internal
+# dplyr's lifecycle warning for `by = character()`. `env` is dplyr's namespace:
+# lifecycle takes the package named in "was deprecated in dplyr 1.1.0" from it.
+# `user_env` is the frame that called the join verb.
 warn_join_cross_by <- function(user_env) {
   lifecycle::deprecate_warn(
     when = "1.1.0",
@@ -495,16 +271,12 @@ warn_join_cross_by <- function(user_env) {
   )
 }
 
-#' vctrs-style type label for a join key, as in dplyr's incompatible-type error
-#'
-#' Built from `vctrs::vec_ptype_full()` on a zero-length prototype so labels
-#' (including the levels hash in `<factor<4d52a>>`) match dplyr's exactly.
-#' `tz` is a POSIXct key's zone (`""` is local time, as vctrs labels it).
-#'
-#' The hash covers the levels as stored: `tbl_gpu()` converts them to UTF-8
-#' (R/tbl-gpu.R), so levels marked "unknown" or latin1 in the source factor
-#' hash differently from dplyr's label of the original column.
-#' @keywords internal
+# The type label dplyr and vctrs print in an incompatible-type error (joins,
+# bind_rows(), set operations): vctrs::vec_ptype_full() of a zero-length
+# prototype, so `<datetime<UTC>>` and the levels hash of `<factor<4d52a>>` match.
+# `tz` is a POSIXct column's zone (`""` is local time). The hash covers the
+# levels as stored: tbl_gpu() converts them to UTF-8, so levels that were
+# "unknown" or latin1 hash differently from dplyr's label of the original column.
 join_key_type_label <- function(type, levels = NULL, tz = "UTC") {
   if (identical(type, "INT64")) {
     return("integer64")  # vctrs' label for bit64::integer64()
@@ -534,8 +306,6 @@ join_key_type_label <- function(type, levels = NULL, tz = "UTC") {
   vctrs::vec_ptype_full(proto)
 }
 
-#' Raise dplyr's `dplyr_error_join_incompatible_type`
-#' @keywords internal
 abort_join_incompatible_type <- function(x_name, y_name, x_type, y_type,
                                          x_levels = NULL, y_levels = NULL,
                                          x_tz = "UTC", y_tz = "UTC") {
@@ -558,59 +328,40 @@ join_unspecified_partner_types <- c("STRING", "DICTIONARY32", "TIMESTAMP_DAYS",
 # (src/expr_eval.hpp, `ast_cast_op_for_type()`).
 join_ast_numeric_types <- c("INT32", "INT64", "FLOAT64")
 
-#' Resolve every join key pair's common type
-#'
-#' Schema-only (no GPU work). dplyr casts each key pair to its common type
-#' (`vctrs::vec_ptype2()`) before matching and errors when a pair has none;
-#' the ladder is `resolve_common_col_type()` (R/bind.R), shared with
-#' `bind_rows()` and the set operations. Walks equi AND non-equi pairs so an
-#' incompatible pair raises at verb time, in eager and lazy mode.
-#'
-#' Pairs whose types already match (the common, benchmarked case) cost one
-#' vector comparison and leave `join_spec` untouched. Equi pairs with
-#' compatible-but-different types are recorded in `join_spec$key_casts`:
-#' `idx` (position in the spec), `type` (the common type), `cast_left`/
-#' `cast_right`, the source types, and a factor side's levels (needed to
-#' decode it to `STRING`). Non-equi numeric pairs are only validated (the
-#' expression evaluator widens their operands itself); a rolling INT32/FLOAT64
-#' pair is recorded (it is searched, not evaluated) and so is a non-equi
-#' STRING pair (`string_codes = TRUE`, see below).
-#'
-#' A BOOL8 key against a STRING, factor, Date or POSIXct key is not an error
-#' here: dplyr (vctrs) gives an all-`NA` logical the other side's type, but
-#' only the data can say whether the column is one. Such a pair is recorded
-#' with `unspecified = TRUE`; `apply_join_key_casts()` checks the values when
-#' the join runs and raises the incompatible-type error then. A verb that
-#' records one without `marker` computes the join at once (a plan break in
-#' lazy mode, see `join_key_check_reads_data()`), so dplyr's error is raised
-#' at the verb. `marker` is `TRUE` for a `vctrs::unspecified()` column (named
-#' in the tbl's `$unspecified`): known all-`NA`, no data check.
-#'
-#' A pair that has no common type and comes after such an unchecked pair is
-#' not raised at once: dplyr names the first bad pair in `by` order, and the
-#' earlier one is only known from the data. The resolver stores it as
-#' `join_spec$key_abort` (the arguments of the error) and stops; the join
-#' raises it after the earlier pairs' checks.
-#'
-#' `lower_join()` applies the plan; `build_join_output_info()` reads it for
-#' the merged key's output type.
-#' @param x_schema,y_schema Schemas of the two inputs
-#' @param x_unspecified,y_unspecified Names of each side's `vctrs::unspecified()`
-#'   columns (the tbls' `$unspecified`)
-#' @param join_spec A join spec from [parse_join_by()]
-#' @return `join_spec`, with `key_casts` set when any equi pair needs a cast
-#'   (and `key_abort`, see above)
-#' @keywords internal
+# Resolve the common type of every join key pair, equi and non-equi, from the
+# schemas alone, so an incompatible pair raises dplyr's error at the verb in
+# eager and lazy mode. The rule is resolve_common_col_type() (R/bind.R).
+#
+# Returns `join_spec`. Pairs of one type (the common case) leave it untouched. A
+# pair that needs a cast is recorded in `$key_casts`: `idx` (its position in the
+# spec), `type` (the common type), `cast_left`/`cast_right`, the source types and
+# a factor side's levels. lower_join() applies the casts, and
+# build_join_output_info() reads a merged key's output type from them. Recorded
+# apart from equi pairs: a rolling INT32/FLOAT64 pair (it is searched, not
+# evaluated) and a non-equi STRING pair (`string_codes`). Other non-equi numeric
+# pairs are only validated: the expression evaluator widens its operands itself.
+#
+# A logical key against a string, factor, Date or POSIXct key is no error yet:
+# vctrs gives an all-NA logical the other side's type, and only the data can say
+# whether the column is one. The pair is recorded with `unspecified = TRUE`;
+# apply_join_key_casts() checks the values, and the verb computes the join at
+# once (join_key_check_reads_data()) so that dplyr's error is the verb's.
+# `marker` is TRUE for a column known to be all NA (a `vctrs::unspecified()` one,
+# named in the tbl's `$unspecified`: `x_unspecified`, `y_unspecified`), which
+# needs no check.
+#
+# dplyr names the first bad pair in `by` order. A pair with no common type after
+# an unchecked logical one is therefore stored as `$key_abort` (the arguments of
+# its error), raised by the join after the earlier pairs' checks.
 resolve_join_key_types <- function(x_schema, y_schema, join_spec,
                                    x_unspecified = NULL, y_unspecified = NULL) {
   lt <- unname(x_schema$types[match(join_spec$left, x_schema$names)])
   rt <- unname(y_schema$types[match(join_spec$right, y_schema$names)])
   mismatch <- which(lt != rt)
 
-  # Non-equi STRING pairs (F24): cudf's AST evaluator can't compare strings,
-  # so both sides are replaced by INT32 codes of one shared order
-  # (`apply_join_key_casts()`). A closest() pair is searched on the strings
-  # themselves and needs no codes.
+  # cudf's AST evaluator can't compare strings, so both sides of a non-equi
+  # STRING pair are replaced by INT32 codes of one shared order. A closest()
+  # pair is searched on the strings themselves.
   casts <- list()
   for (i in which(lt == "STRING" & rt == "STRING" & join_spec$op != "==" &
                   join_spec$filter == "none")) {
@@ -641,11 +392,6 @@ resolve_join_key_types <- function(x_schema, y_schema, join_spec,
     lvls_y <- if (fy) y_schema$factor_levels[[join_spec$right[i]]]
     res <- resolve_common_col_type(lt[i], rt[i], fx, fy, lvls_x, lvls_y)
     if (!isTRUE(res$ok)) {
-      # A logical key against a string / Date / POSIXct / factor key: dplyr
-      # joins it when the logical side is all NA ("unspecified" to vctrs, which
-      # is a matter of the VALUES). That is decided when the join runs
-      # (`apply_join_key_casts()`); a `vctrs::unspecified()` column is known to
-      # be one.
       other <- if (identical(lt[i], "BOOL8")) rt[i] else if (identical(rt[i], "BOOL8")) lt[i]
       tz_x <- zone_of(x_schema, lt[i], join_spec$left[i])
       tz_y <- zone_of(y_schema, rt[i], join_spec$right[i])
@@ -675,7 +421,6 @@ resolve_join_key_types <- function(x_schema, y_schema, join_spec,
       join_spec$key_abort <- args
       break
     }
-    # (A rolling pair is searched, not evaluated as an AST: it needs the copy.)
     if (join_spec$op[i] != "==" && join_spec$filter[i] == "none" &&
         lt[i] %in% join_ast_numeric_types && rt[i] %in% join_ast_numeric_types) {
       next
@@ -694,37 +439,12 @@ resolve_join_key_types <- function(x_schema, y_schema, join_spec,
   join_spec
 }
 
-#' Port of dplyr's internal `add_suffixes()`
-#'
-#' The real column-naming primitive behind every dplyr join's suffix
-#' handling (verified via the body of dplyr's internal `add_suffixes()` against dplyr 1.2.1)
-#' -- not a one-shot "does this name collide with the other side" check.
-#' `x` is the set of
-#' names to (maybe) suffix; `y` is the "cross" name set to disambiguate
-#' against (the other side's names, plus, for the ignore-aware caller below,
-#' this side's own ignored/key names); `suffix` is appended to any entry of
-#' `x` that collides with `c(y, x)`, and the check is REPEATED (each
-#' iteration re-checks the whole combined vector for duplicates) until every
-#' entry is unique -- so an "already-taken suffixed name" (e.g. left already
-#' has a literal `val.y` column when `val` needs a `.y` suffix from a
-#' collision with the right table) gets a SECOND suffix (`val.y.y`),
-#' matching dplyr exactly rather than silently producing a duplicate output
-#' column name. `suffix` equal to the literal empty string `""` is dplyr's
-#' own escape hatch: `identical(suffix, "")` short-circuits to `x`
-#' unchanged, even when that leaves a genuine name collision -- dplyr
-#' resolves that downstream via a name-keyed column *overwrite*
-#' (`join_mutate()`'s `out[names(y_out)] <- vec_slice(y_out, ...)`, which
-#' replaces same-named columns in place rather than erroring or renaming);
-#' see `join_output_would_collide()` below for how cuplyr detects
-#' this specific degenerate case and routes around it (CPU fallback) instead
-#' of trying to reproduce a column-count-changing overwrite in the native
-#' gather path.
-#' @keywords internal
+# Port of dplyr's add_suffixes(): `suffix` is appended to every name of `x` that
+# is in `y` or repeated, again and again until all are unique (so `val` becomes
+# `val.y.y` when `val.y` is taken). `suffix = ""` leaves `x` alone, even with a
+# collision: see join_output_would_collide().
 add_suffixes <- function(x, y, suffix) {
-  if (length(x) == 0) {
-    return(x)
-  }
-  if (identical(suffix, "")) {
+  if (length(x) == 0 || identical(suffix, "")) {
     return(x)
   }
 
@@ -739,44 +459,17 @@ add_suffixes <- function(x, y, suffix) {
   combined[seq.int(n_y + 1L, n_y + length(x))]
 }
 
-#' Compute a join's output column names/types/origin, mirroring
-#' dplyr's internal `join_cols()` exactly
-#'
-#' Ported directly from dplyr 1.2.1's own `join_cols()` (verified via
-#' the body of dplyr's internal `join_cols()`), specialized to this package's always-resolved
-#' `keep` (never `NULL` here -- every join verb calls `resolve_join_keep()`
-#' first, which returns `FALSE` for both the real
-#' `NULL` default AND a legal explicit `FALSE`; see its own roxygen for why
-#' those two collapse to one value here).
-#'
-#' `keep = TRUE`: every column on both sides is suffixed uniformly via
-#' `add_suffixes()` (no column is "ignored"), and nothing is dropped from
-#' the right table -- reproduces e.g. `join_by(a)` + `keep = TRUE` giving
-#' `a.x`/`a.y` for BOTH copies of the shared key.
-#'
-#' `keep != TRUE` (the `NULL`-default/legal-`FALSE` case): PER CONDITION,
-#' mirroring dplyr's internal `join_cols()`'s own `is_null(keep)` branch exactly
-#' (this branch, not a whole-join TRUE/FALSE collapse, governs the real
-#' `keep = NULL` default in dplyr 1.2.1: `join_by(c == d, a >= b)` drops `d`
-#' but keeps both `a` and `b`). `is_eq <- join_spec$op == "=="` selects which condition PAIRS
-#' collapse to one coalesced column (the join KEY columns for those pairs
-#' specifically are excluded from suffixing -- they keep their bare
-#' original name -- and the right table's key column for that pair is
-#' dropped from the output) versus which pairs are kept verbatim on BOTH
-#' sides, suffixed like any other colliding column (a genuinely non-equi
-#' condition, e.g. `join_by(a >= b)`, has no single shared key value to
-#' collapse to -- there IS no "coalesced" column for it). An all-equi spec
-#' (`is_eq` all `TRUE`) collapses to the `keep = FALSE` output exactly; an
-#' all-non-equi spec (`is_eq` all `FALSE`)
-#' collapses to byte-identical output to the `keep = TRUE` branch above
-#' (every column suffixed against the full cross set, nothing dropped) --
-#' verified algebraically: `x_ignore`/`y_ignore` are both `character(0)`,
-#' so `y_aux` becomes all of `right_names` and every column check is
-#' unconditional, exactly reproducing `add_suffixes(left_names,
-#' right_names, ...)`/`add_suffixes(right_names, left_names, ...)`. Only a
-#' MIXED equi/non-equi spec actually needs this per-condition machinery to
-#' diverge from either extreme.
-#' @keywords internal
+# A join's output columns: `names`, `types`, the side each comes from (`origin`)
+# and its name there (`source_names`), `factor_levels`, `tz`, and `cast_keys`
+# (merged keys whose two sides had different types). A port of dplyr's
+# join_cols().
+#
+# `keep = TRUE` keeps every column of both sides and suffixes every shared name.
+# `keep = FALSE` stands for dplyr's `NULL` default too, which is decided per
+# condition, not for the whole join: an `==` condition merges its two key columns
+# into the left one under its bare name, and any other condition keeps both of
+# its columns, suffixed like the rest. So `join_by(c == d, a >= b)` drops `d` and
+# keeps `a` and `b`.
 build_join_output_info <- function(left_schema, right_schema, join_spec,
                                    suffix = c(".x", ".y"), keep = FALSE) {
   left_names <- left_schema$names
@@ -812,10 +505,8 @@ build_join_output_info <- function(left_schema, right_schema, join_spec,
   factor_levels <- join_output_factor_levels(left_schema, right_schema,
                                              out_names, origin, source_names)
 
-  # A merged equi key (keep != TRUE) whose two sides had different types
-  # leaves the join as ONE column of the common type (A3, `key_casts`
-  # recorded by resolve_join_key_types()); a factor + character key becomes
-  # plain STRING. With keep = TRUE both originals survive untouched.
+  # A merged equi key whose two sides had different types leaves the join as one
+  # column of the common type; a factor + character key becomes plain STRING.
   cast_keys <- character(0)
   if (!isTRUE(keep) && !is.null(join_spec$key_casts)) {
     for (cast in join_spec$key_casts) {
@@ -835,18 +526,17 @@ build_join_output_info <- function(left_schema, right_schema, join_spec,
     if (length(factor_levels) == 0) factor_levels <- NULL
   }
 
-  # POSIXct zones (F32): every column keeps its own side's zone; a merged
-  # equi key takes vctrs' common tzone of the two sides (a Date side has none).
+  # POSIXct zones: every column keeps its own side's zone; a merged equi key
+  # takes vctrs' common tzone of the two sides (a Date side has none).
   zones <- c(tz_by_position(left_schema),
              tz_by_position(right_schema)[match(right_keep, right_names)])
   if (!isTRUE(keep)) {
     for (i in which(is_eq)) {
-      pos <- match(join_spec$left[i], left_names)
-      if (!identical(unname(types[pos]), "TIMESTAMP_MICROSECONDS")) next
-      lpos <- pos
+      lpos <- match(join_spec$left[i], left_names)
+      if (!identical(unname(types[lpos]), "TIMESTAMP_MICROSECONDS")) next
       rpos <- match(join_spec$right[i], right_names)
-      zones[pos] <- tz_fold(
-        if (identical(unname(left_schema$types[lpos]), "TIMESTAMP_MICROSECONDS")) zones[pos],
+      zones[lpos] <- tz_fold(
+        if (identical(unname(left_schema$types[lpos]), "TIMESTAMP_MICROSECONDS")) zones[lpos],
         if (identical(unname(right_schema$types[rpos]), "TIMESTAMP_MICROSECONDS")) {
           tz_by_position(right_schema)[[rpos]]
         }
@@ -865,33 +555,9 @@ build_join_output_info <- function(left_schema, right_schema, join_spec,
   )
 }
 
-#' Propagate `factor_levels` through a join's output-name mapping
-#'
-#' `build_join_schema()`/`build_join_output_info()` compute each output
-#' column's post-suffix NAME and which side's SOURCE column it came from
-#' (`origin`/`source_names`, parallel to `names`) -- this reattaches
-#' `factor_levels`, keyed by that post-suffix output name, by looking up
-#' each output column's own origin schema's `factor_levels` under its
-#' pre-suffix source name. Without it, `build_join_schema()` returns only
-#' `names`/`types`, so every mutating join (`left_join()`/`inner_join()`/
-#' `full_join()`/`right_join()`, and `cross_join()`) would drop the factor
-#' metadata and `collect()` would show a factor column as raw integer codes.
-#'
-#' A coalesced equi-join KEY column (kept unsuffixed under `keep = FALSE`,
-#' see `build_join_output_info()`'s `is_eq` branch) always has `origin ==
-#' "left"` here (the right-side copy of that key is dropped, never part of
-#' `out_names`) -- correct, since the join's native gather always keeps the
-#' LEFT key column's own physical data for a coalesced key (see
-#' `src/ops_join.cpp`), so its levels are always the left side's.
-#' `join_factor_key_levels_conflict()` (below) is the correctness guard for
-#' the case this alone can't resolve: an equi key that's factor-typed on
-#' BOTH sides with DIFFERENT level sets would still coalesce to "the left
-#' side's levels" here, but the native GPU join itself compares the two
-#' sides' raw INT32 codes directly -- which would silently mismatch two
-#' logically-equal labels encoded under different codes. That case is
-#' caught and routed to the CPU fallback before ever reaching this
-#' function (every join verb calls it right after `resolve_join_key_types()`).
-#' @keywords internal
+# The input schemas' factor levels under the join's output names. A merged equi
+# key takes the left side's levels: its two level sets are the same
+# (join_factor_key_levels_conflict()).
 join_output_factor_levels <- function(left_schema, right_schema, out_names, origin, source_names) {
   factor_levels <- list()
   for (i in seq_along(out_names)) {
@@ -904,58 +570,24 @@ join_output_factor_levels <- function(left_schema, right_schema, out_names, orig
   if (length(factor_levels) == 0) NULL else factor_levels
 }
 
-#' Would this join's equi keys compare two factor columns with different
-#' level sets?
-#'
-#' Native GPU joins match equi keys by comparing their PHYSICAL INT32 codes
-#' directly (`resolve_join_key_types()` only checks `identical()`/numeric-
-#' compatible type strings, never level compatibility) -- if both sides of
-#' an equi condition are factor columns whose level VECTORS differ, two
-#' logically-equal labels can be encoded under different codes (e.g. `"a"`
-#' is code 1 on the left but code 2 on the right), so comparing raw codes
-#' would silently produce wrong matches. This is detectable from schemas
-#' alone, before any GPU op runs -- every join verb (`left_join()`/
-#' `inner_join()`/`full_join()`/`right_join()`/`semi_join()`/`anti_join()`)
-#' calls this right after `resolve_join_key_types()` and routes the WHOLE join
-#' to the CPU fallback when it's `TRUE`, mirroring
-#' `join_output_would_collide()`'s existing pattern.
-#' Both-factor-with-IDENTICAL-levels keys compare correctly natively (same
-#' code domain) and are not flagged here.
-#' @keywords internal
+# Does an equi condition compare two factor columns with different levels? The
+# GPU matches their INT32 codes, which mean different labels then, so the whole
+# join goes to the CPU.
 join_factor_key_levels_conflict <- function(x_schema, y_schema, join_spec) {
-  if (length(join_spec$op) == 0) {
-    return(FALSE)
-  }
-  is_eq <- join_spec$op == "=="
-  if (!any(is_eq)) {
-    return(FALSE)
-  }
-
-  left_keys <- join_spec$left[is_eq]
-  right_keys <- join_spec$right[is_eq]
-
-  for (i in seq_along(left_keys)) {
-    lvls_x <- x_schema$factor_levels[[left_keys[i]]]
-    lvls_y <- y_schema$factor_levels[[right_keys[i]]]
+  for (i in which(join_spec$op == "==")) {
+    lvls_x <- x_schema$factor_levels[[join_spec$left[i]]]
+    lvls_y <- y_schema$factor_levels[[join_spec$right[i]]]
     if (!is.null(lvls_x) && !is.null(lvls_y) && !identical(lvls_x, lvls_y)) {
       return(TRUE)
     }
   }
-
   FALSE
 }
 
-#' Does a key pair unify a Date with a non-UTC POSIXct?
-#'
-#' dplyr casts such a Date to local midnight of the POSIXct's zone
-#' (`vec_cast(<Date>, <POSIXct tz>)`), which moves with DST. The native cast
-#' is the UTC midnight, exact only for a UTC-equivalent zone; any other pair
-#' (equi or non-equi) routes the whole join to the CPU.
-#' @keywords internal
+# Does a key pair (equi or not) unify a Date with a non-UTC POSIXct? dplyr casts
+# such a Date to local midnight of that zone, which moves with DST; the native
+# cast is UTC midnight, exact only for a UTC-equivalent zone.
 join_date_posixct_needs_cpu <- function(x_schema, y_schema, join_spec) {
-  if (length(join_spec$left) == 0L) {
-    return(FALSE)
-  }
   li <- match(join_spec$left, x_schema$names)
   ri <- match(join_spec$right, y_schema$names)
   lt <- unname(x_schema$types[li])
@@ -970,22 +602,10 @@ join_date_posixct_needs_cpu <- function(x_schema, y_schema, join_spec) {
   any(pair & !vapply(zone, tz_is_utc, logical(1)))
 }
 
-#' Would this join's output have a duplicate column name?
-#'
-#' With the `add_suffixes()` port above, this can only happen when at least
-#' one `suffix` element is the literal empty string `""` AND that side's
-#' would-be-suffixed name genuinely collides with the other side (see
-#' `add_suffixes()`'s own roxygen for why `""` is special: dplyr itself
-#' resolves the resulting name clash via a name-keyed column *overwrite*
-#' downstream in `join_mutate()`, not a rename or an error) -- with any
-#' other suffix value, `add_suffixes()`'s iterate-until-unique loop
-#' guarantees `build_join_output_info()`'s `names` has no duplicates.
-#' Callers use this to detect the degenerate case up front (computable from
-#' schemas alone, no GPU work needed) and route the whole join to the CPU
-#' fallback instead, since cuplyr's fixed-column-count gather has no native
-#' way to reproduce "the later column's data silently replaces the earlier
-#' same-named column, and the total column count drops by one".
-#' @keywords internal
+# Would the join's output have a duplicated column name? Only possible with a
+# `suffix` element of "" (see add_suffixes()). dplyr then overwrites the earlier
+# column with the later one, which leaves one column fewer; the GPU gather can't
+# do that, so the callers send the join to the CPU.
 join_output_would_collide <- function(left_schema, right_schema, join_spec,
                                       suffix, keep) {
   info <- build_join_output_info(left_schema, right_schema, join_spec,
@@ -997,28 +617,13 @@ build_join_schema <- function(left_schema, right_schema, join_spec,
                               suffix = c(".x", ".y"), keep = FALSE) {
   info <- build_join_output_info(left_schema, right_schema, join_spec,
                                  suffix = suffix, keep = keep)
-  list(names = info$names, types = info$types, factor_levels = info$factor_levels,
-       tz = info$tz)
+  info[c("names", "types", "factor_levels", "tz")]
 }
 
 estimate_gpu_bytes <- function(nrow, types) {
-  bytes_per_type <- vapply(types, function(type) {
-    switch(type,
-      "FLOAT64" = 8,
-      "FLOAT32" = 4,
-      "INT64" = 8,
-      "INT32" = 4,
-      "INT16" = 2,
-      "INT8" = 1,
-      "BOOL8" = 1,
-      "STRING" = 32,
-      "TIMESTAMP_DAYS" = 4,
-      "TIMESTAMP_MICROSECONDS" = 8,
-      "TIMESTAMP_NANOSECONDS" = 8,
-      "DICTIONARY32" = 4,
-      8
-    )
-  }, numeric(1))
+  bytes_per_type <- c(FLOAT32 = 4, INT32 = 4, INT16 = 2, INT8 = 1, BOOL8 = 1,
+                      STRING = 32, TIMESTAMP_DAYS = 4, DICTIONARY32 = 4)[types]
+  bytes_per_type[is.na(bytes_per_type)] <- 8
 
   data_bytes <- sum(nrow * bytes_per_type)
   mask_bytes <- ceiling(nrow / 8) * length(types)
@@ -1037,20 +642,14 @@ warn_if_join_too_large <- function(join_type, x, y, join_spec, suffix, keep) {
   n_right <- dims_y[1]
 
   est_rows <- switch(join_type,
-    "left" = n_left,
     "right" = n_right,
     "inner" = min(n_left, n_right),
     "full" = n_left + n_right,
-    "semi" = n_left,
-    "anti" = n_left,
     "cross" = n_left * n_right,
     n_left
   )
 
-  # semi/anti never merge columns (output is x's own schema verbatim, see
-  # node_schema.ast_join's semi/anti branch) -- build_join_output_info()'s
-  # merged-schema estimate would be wrong here (and keep/suffix are unused
-  # for these join types), so estimate straight from x's own schema.
+  # semi/anti joins return x's columns only
   schema <- if (join_type %in% c("semi", "anti")) {
     x$schema
   } else {
@@ -1081,26 +680,8 @@ warn_if_join_too_large <- function(join_type, x, y, join_spec, suffix, keep) {
   }
 }
 
-#' Format a scalar value for a "not one of ..." style error message
-#'
-#' Strings render quoted (`"bogus"`); anything else falls back to `deparse()`
-#' so the message stays readable without crashing on non-character input.
-#' @keywords internal
-format_join_arg_value <- function(value) {
-  if (is.character(value) && length(value) == 1) {
-    return(paste0('"', value, '"'))
-  }
-  paste(deparse(value), collapse = " ")
-}
-
-#' Validate `multiple=`, replicating dplyr's exact bad-value text
-#'
-#' Note dplyr's own message (from `vctrs::vec_locate_matches()`) omits the
-#' offending value for this argument specifically (unlike `unmatched=`/
-#' `relationship=`/`na_matches=`, which all name it) -- this is dplyr's
-#' actual behavior, verified empirically against dplyr 1.2.1, not an
-#' oversight here.
-#' @keywords internal
+# The validate_join_*() functions raise dplyr's own text for a bad argument
+# value. (dplyr's message for `multiple` does not name the value.)
 validate_join_multiple <- function(multiple) {
   if (!is.character(multiple) || length(multiple) != 1) {
     stop("`multiple` must be a string.", call. = FALSE)
@@ -1112,17 +693,11 @@ validate_join_multiple <- function(multiple) {
   multiple
 }
 
-#' Validate `unmatched=`, replicating dplyr's exact bad-value text
-#'
-#' `max_length` is 2 only for `inner_join()` (independent x-side/y-side
-#' checks); every other join type allows length 1 only. `full_join()` has no
-#' `unmatched=` parameter at all in dplyr (it never drops rows), so it never
-#' calls this.
-#' @keywords internal
+# `max_length` is 2 for inner_join() (separate values for x and y), 1 otherwise.
 validate_join_unmatched <- function(unmatched, max_length = 1L) {
   if (!is.character(unmatched)) {
     stop(sprintf("`unmatched` must be a character vector, not %s.",
-                 format_join_arg_value(unmatched)), call. = FALSE)
+                 paste(deparse(unmatched), collapse = " ")), call. = FALSE)
   }
   if (length(unmatched) < 1 || length(unmatched) > max_length) {
     expected <- if (max_length == 1L) "length 1" else paste0("length 1 or ", max_length)
@@ -1137,8 +712,6 @@ validate_join_unmatched <- function(unmatched, max_length = 1L) {
   unmatched
 }
 
-#' Validate `relationship=`, replicating dplyr's exact bad-value text
-#' @keywords internal
 validate_join_relationship <- function(relationship) {
   if (is.null(relationship)) {
     return(relationship)
@@ -1156,8 +729,6 @@ validate_join_relationship <- function(relationship) {
   relationship
 }
 
-#' Validate `na_matches=`, replicating dplyr's exact bad-value text
-#' @keywords internal
 validate_join_na_matches <- function(na_matches) {
   if (!is.character(na_matches) || length(na_matches) != 1) {
     stop("`na_matches` must be a string or character vector.", call. = FALSE)
@@ -1169,23 +740,13 @@ validate_join_na_matches <- function(na_matches) {
   na_matches
 }
 
-#' Describe a `suffix=` value the way dplyr's own bad-value message would
-#'
-#' A minimal, purpose-built port of just enough of dplyr's
-#' `obj_type_friendly()`-driven text (walked via
-#' the body of dplyr's internal `standardise_join_suffix()`, empirically verified against
-#' dplyr 1.2.1's actual message for `character(0)`/a length-1 string/a
-#' length-3 vector/a bare `NA`) to reproduce `validate_join_suffix()`'s
-#' messages exactly -- not a general-purpose friendly-type formatter.
-#' @keywords internal
+# A bad `suffix` value as dplyr's message describes it.
 describe_suffix_value <- function(x) {
   if (!is.character(x)) {
     if (length(x) == 1 && is.na(x)) {
       return("`NA`")
     }
-    kind <- if (is.logical(x)) "logical" else if (is.integer(x)) "integer" else
-      if (is.double(x)) "double" else typeof(x)
-    return(sprintf("a %s vector", kind))
+    return(sprintf("a %s vector", typeof(x)))
   }
   if (length(x) == 0) {
     return("an empty character vector")
@@ -1196,14 +757,7 @@ describe_suffix_value <- function(x) {
   "a character vector"
 }
 
-#' Validate `suffix=`, replicating dplyr's exact bad-value text
-#'
-#' Mirrors dplyr's internal `standardise_join_suffix()` exactly (verified empirically
-#' against dplyr 1.2.1): must be a length-2 character vector with no `NA`
-#' element. A single literal `""` element is legal (it means "don't suffix
-#' this side at all" -- see `add_suffixes()`'s own roxygen) and is NOT
-#' rejected here.
-#' @keywords internal
+# (An element of "" is legal: that side gets no suffix.)
 validate_join_suffix <- function(suffix) {
   if (!is.character(suffix) || length(suffix) != 2) {
     rlang::abort(sprintf(
@@ -1218,130 +772,47 @@ validate_join_suffix <- function(suffix) {
 }
 
 # =============================================================================
-# check_join_cardinality(): multiple=/relationship=/unmatched= activation
-# (Phase 7 J5, scratchpad/phase7_joins_design.md).
+# The conditions of `multiple =`, `relationship =` and `unmatched =`
 #
-# Every rlang class + message/bullet text below was empirically transcribed
-# against dplyr 1.2.1 (`Rscript`, system R, dplyr 1.2.1/rlang 1.2.0 --
-# matches this package's declared dependency) by walking dplyr's own
-# internal condition-building functions (dplyr's internal `stop_join_matches_multiple`,
-# dplyr's internal `rethrow_error_join_relationship_one_to_one`/`_one_to_many`/
-# `_many_to_one`, dplyr's internal `rethrow_warning_join_relationship_many_to_many`,
-# dplyr's internal `rethrow_error_join_matches_nothing`/`_remaining`, dplyr's internal `warn_join`/
-# `stop_join`/`warn_dplyr`/`stop_dplyr` for the class-vector assembly) and
-# cross-checking every text/class/first-offender-row claim against live
-# `left_join()`/`inner_join()`/`full_join()`/`right_join()` calls (see
-# tests/testthat/test-dplyr-join-rows.R for the pinned expect_snapshot()
-# comparisons). dplyr's own machinery ultimately delegates to
-# `vctrs::vec_locate_matches()`, which this package does not reimplement --
-# only the four first-offender diagnostics `join_map_stats()`
-# (src/ops_join.cpp) already computes are needed to reconstruct dplyr's
-# exact observable behavior (message text, class, offending row number).
+# dplyr gets them from vctrs::vec_locate_matches(). Here their classes, texts and
+# reported rows are rebuilt from `diag`, the first-offender rows join_map_stats()
+# (src/ops_join.cpp) finds in the join maps: `left_multi_first`,
+# `right_multi_first` and `right_multi_at` (the y row, and the x row at which it
+# is met; worked out only when a check will read them), `left_unmatched_first`
+# and `right_unmatched_first`. All are 0-based, -1 for none.
 #
-# `diag` (`list(left_multi_first, right_multi_at, right_multi_first,
-# left_unmatched_first, right_unmatched_first)`, all 0-based C++ row indices
-# with -1 meaning "no such row"; the y row `right_multi_first` and the x row
-# `right_multi_at` where it is met are only worked out when the relationship
-# or the many-to-many warning will read them) is computed by `join_map_stats()` on the sanitized join maps
-# AFTER the `multiple=` filter (vctrs resolves `multiple` first, so
-# `relationship=` and the "remaining y rows" of `unmatched = "error"` see
-# only the matches `multiple` kept; empirically verified: with y = (1, 1) and
-# x = 1, `multiple = "first"` still fails `unmatched = "error"` for y row 2
-# and passes `relationship = "many-to-one"`). "x" always means
-# `ast$left`/left_map and "y" always means `ast$right`/right_map here,
-# regardless of `join_type` -- dplyr's own `join_rows()` never swaps the
-# x/y ("needles"/"haystack") roles based on join type either, including for
-# `right_join()` (verified: `gpu_right_join()`'s own diag is computed with
-# left_view = x, right_view = y, same as every other join type).
-#
-# Precedence (empirically verified, all four combinations of "does a
-# multiplicity violation exist" x "does an unmatched violation exist"):
-# multiplicity (relationship=/auto many-to-many) always checked BEFORE
-# unmatched=, and within unmatched=, x-side (no_match) always checked before
-# y-side (remaining).
+# The maps are read after the `multiple =` filter, as vctrs resolves `multiple`
+# first: the other two see only the matches it kept. "left" is always x and
+# "right" always y, for right_join() too.
 # =============================================================================
 
-#' Raise a `dplyr_error_join*` condition with dplyr's own class-vector shape
-#'
-#' Mirrors dplyr's internal `stop_join()`/dplyr's internal `stop_dplyr()`: the final class
-#' vector is `c(class, "dplyr_error_join", "dplyr_error")`, with
-#' `rlang::abort()` appending `"rlang_error"`/`"error"`/`"condition"`.
-#' No `call` is threaded through (unlike dplyr's own `error_call` -- the
-#' user's `left_join()`/etc. call) -- this package's `lower_join()` call
-#' chain doesn't preserve that frame the way dplyr's own `error_call =
-#' caller_env()` threading does, and `rlang::abort()`'s own default (`call =
-#' NULL`, no call shown) is fine here: `conditionMessage()`/`cnd_message()`
-#' (what every test in test-dplyr-join-rows.R compares) are unaffected
-#' either way -- the call only ever shows in the *printed* "Error in ...:"
-#' header, never the message text itself.
-#' @keywords internal
+# dplyr's stop_join() and warn_join(). No call is given: lower_join() doesn't
+# know the verb's frame.
 abort_join <- function(message, class) {
   rlang::abort(message, class = c(class, "dplyr_error_join", "dplyr_error"))
 }
 
-#' Raise a `dplyr_warning_join*` condition with dplyr's own class-vector shape
-#'
-#' Mirrors dplyr's internal `warn_join()`/dplyr's internal `warn_dplyr()`: the final class
-#' vector is `c(class, "dplyr_warning_join", "dplyr_warning")`, with
-#' `rlang::warn()` appending `"rlang_warning"`/`"warning"`/`"condition"`.
-#' `rlang::warn()` has no `call` parameter at all (unlike `rlang::abort()`),
-#' so there's nothing to suppress here.
-#' @keywords internal
 warn_join <- function(message, class) {
   rlang::warn(message, class = c(class, "dplyr_warning_join", "dplyr_warning"))
 }
 
-#' The shared "Each row in X must match at most 1 row in Y" error
-#'
-#' Mirrors dplyr's internal `stop_join_matches_multiple()` exactly -- the single
-#' message-template function backing all three relationship-cardinality
-#' violations below (one-to-one's two directions, one-to-many, many-to-one)
-#' plus the (unreachable from any join verb this package implements --
-#' dplyr's own `multiple=` never resolves to `vctrs::vec_locate_matches()`'s
-#' "error"/"warning" values from any join verb; confirmed empirically by
-#' grepping dplyr's whole namespace source for a literal `multiple =
-#' "error"`/`"warning"`, found only in `rows_*()`, out of scope here)
-#' `dplyr_error_join_matches_multiple` class dplyr itself defines for the
-#' same template.
-#' @param i 1-based row number to report
-#' @param x_name,y_name Which table name each half of the message names
-#' @param class The specific `dplyr_error_join_relationship_*` class
-#' @keywords internal
-stop_join_matches_multiple <- function(i, x_name, y_name, class) {
-  abort_join(
-    c(
-      sprintf("Each row in `%s` must match at most 1 row in `%s`.", x_name, y_name),
-      i = sprintf("Row %d of `%s` matches multiple rows in `%s`.", i, x_name, y_name)
-    ),
-    class = class
-  )
-}
-
-#' May vctrs split a join's y keys into several nesting containers? (#263)
-#'
-#' `vctrs::vec_locate_matches()` (compute_nesting_container_info(), `src/match.c`)
-#' orders y's keys into containers of nested ranges whenever more than one key
-#' column remains from the first condition that is not `==` onward: two
-#' inequalities (`between()`, `within()`, `overlaps()`), an inequality written
-#' before an equality, `closest()` written before one. A row's matches are then visited
-#' container by container, which the first-offender rule of `join_map_stats()`
-#' (one ordering of y's keys) doesn't follow. `TRUE` is the conservative answer.
-#' @param by A join spec as returned by [parse_join_by()]
-#' @keywords internal
+# May vctrs split a join's y keys into several nesting containers?
+#
+# vctrs::vec_locate_matches() (compute_nesting_container_info(), src/match.c)
+# orders y's keys into containers of nested ranges whenever more than one key
+# column remains from the first condition that is not `==` onward: two
+# inequalities (`between()`, `within()`, `overlaps()`), an inequality or a
+# `closest()` written before an equality. A row's matches are then visited
+# container by container, which the first-offender rule of join_map_stats() (one
+# ordering of y's keys) doesn't follow. TRUE is the conservative answer.
 join_by_may_split <- function(by) {
   first <- which(by$op != "==" | by$filter != "none")
   length(first) > 0L && length(by$op) - first[[1L]] >= 1L
 }
 
-#' Does the GPU's diag say a `relationship` is violated?
-#'
-#' Only the existence of a violation, which doesn't depend on the order vctrs
-#' visits the rows in: `many-to-one` is exact on any shape (the first x row with
-#' more than one match in total) and `many-to-many` raises nothing, so neither
-#' needs a second opinion.
-#' @param diag The diag of `join_map_stats()`
-#' @param relationship The validated `relationship`, or `NULL`
-#' @keywords internal
+# Does the GPU's diag say a `relationship` is violated in a way whose reported
+# row depends on the order vctrs visits the rows in? `many-to-one` doesn't (the
+# first x row with more than one match), and `many-to-many` raises nothing.
 join_relationship_violated <- function(diag, relationship) {
   switch(relationship %||% "",
     "one-to-one" = diag$left_multi_first >= 0 || diag$right_multi_first >= 0,
@@ -1350,12 +821,8 @@ join_relationship_violated <- function(diag, relationship) {
   )
 }
 
-#' The `join_by()` of a join spec
-#'
-#' Rebuilt from its conditions: `between()` and the like expand to the same
-#' `>=`/`<=` pairs in dplyr, so vctrs sees what the user's call gave it.
-#' @param by A join spec as returned by [parse_join_by()]
-#' @keywords internal
+# The `join_by()` of a join spec. `between()` and the like come back as the
+# conditions dplyr expands them to, so vctrs sees what the user's call gave it.
 join_by_from_spec <- function(by) {
   conds <- lapply(seq_along(by$op), function(i) {
     cond <- rlang::call2(by$op[[i]],
@@ -1367,28 +834,17 @@ join_by_from_spec <- function(by) {
   rlang::inject(dplyr::join_by(!!!conds))
 }
 
-#' Raise dplyr's own relationship error for a join the GPU found one in
-#'
-#' Collects the key columns of the two input tables the join ran on and joins
-#' them with the real dplyr verb, the user's `by`, `multiple`, `na_matches` and
-#' `relationship` and `unmatched = "drop"`: dplyr stops at the first violation,
-#' in vctrs' order, and its relationship error (class, message) is raised again
-#' here without a call, as the GPU's own are.
-#'
-#' Nothing is raised when dplyr raises no relationship error: it finds no
-#' violation (the GPU kept other matches than vctrs would, e.g. with
-#' `multiple = "any"`, whose pick dplyr leaves unspecified), or it fails for
-#' another reason. The caller's GPU check then raises the GPU's own error,
-#' naming the GPU's row.
-#'
-#' Cost, on this error path only: both inputs' full key columns are copied to
-#' the host, and vctrs computes and allocates all the matches of the join
-#' before it raises (when it finds no violation, dplyr builds the whole joined
-#' key table, which is then dropped).
-#' @param ast The join node
-#' @param input_ptrs `list(left, right)`: the input tables
-#' @param relationship The validated `relationship`
-#' @keywords internal
+# Have dplyr raise the relationship error of a join the GPU found one in, for the
+# joins whose reported row depends on vctrs' order: the real verb runs on the key
+# columns of the two input tables (`input_ptrs`, `list(left, right)`), and its
+# error is raised again here without a call, as the GPU's own are.
+#
+# Nothing is raised when dplyr finds no violation (with `multiple = "any"` the GPU
+# may keep other matches) or fails for another reason: the caller's check then
+# raises the GPU's own error, naming the GPU's row.
+#
+# On this error path only, both inputs' key columns are copied to the host and
+# vctrs computes all the matches of the join.
 join_relationship_recheck <- function(ast, input_ptrs, relationship) {
   by <- ast$by
   keys <- function(side) {
@@ -1418,71 +874,46 @@ join_relationship_recheck <- function(ast, input_ptrs, relationship) {
   invisible(NULL)
 }
 
-#' `relationship = "one-to-one"` violation
-#'
-#' Checks BOTH directions (unlike one-to-many/many-to-one, which each check
-#' only one), in the order `vctrs::vec_locate_matches()` meets them (#263): it
-#' visits the x rows in increasing order, and at x row i the x check comes
-#' first (i has more than one match: the "x" error at i); only then are i's
-#' matches taken in y's key order, and the first y row an earlier x row already
-#' matched is the "y" error. So the "x" error wins when the first x row with
-#' several matches (`left_multi`) is not after the x row at which a y row is
-#' first seen matched twice (`right_multi_at`); otherwise the "y" error names
-#' the y row met there (`right_multi_first`). All 0-based, -1 for none.
-#' This is vctrs' order when y's keys fall into one nesting container. For a
-#' join they can split into several (`join_by_may_split()`),
-#' `check_nonequi_cardinality()` has dplyr raise the error first; such a join
-#' gets here with a violation only when dplyr raises none
-#' (`join_relationship_recheck()`), and then names the GPU's row.
-#' @keywords internal
-check_relationship_one_to_one <- function(left_multi, right_multi_at, right_multi_first) {
-  if (left_multi < 0 && right_multi_first < 0) {
-    return(invisible(NULL))
+# @param i 1-based row of the table `x_name`
+stop_join_matches_multiple <- function(i, x_name, y_name, relationship) {
+  abort_join(
+    c(
+      sprintf("Each row in `%s` must match at most 1 row in `%s`.", x_name, y_name),
+      i = sprintf("Row %d of `%s` matches multiple rows in `%s`.", i, x_name, y_name)
+    ),
+    class = paste0("dplyr_error_join_relationship_", gsub("-", "_", relationship, fixed = TRUE))
+  )
+}
+
+# Raise the error of a violated `relationship`.
+#
+# "one-to-one" checks both directions, in the order vctrs meets them: it visits
+# the x rows in increasing order, and at each one looks first for several matches
+# of the x row, then for a y row an earlier x row already matched. So x is
+# reported when its first row with several matches is not after the x row at
+# which a y row is first matched twice. This is vctrs' order when y's keys fall
+# into one nesting container; for the joins where they may not
+# (join_by_may_split()), check_nonequi_cardinality() has dplyr raise the error
+# first.
+check_join_relationship <- function(diag, relationship) {
+  x_multi <- diag$left_multi_first
+  y_multi <- diag$right_multi_first
+  report_x <- x_multi >= 0 && switch(relationship,
+    "one-to-one" = y_multi < 0 || x_multi <= diag$right_multi_at,
+    "many-to-one" = TRUE,
+    FALSE
+  )
+  if (report_x) {
+    stop_join_matches_multiple(x_multi + 1L, "x", "y", relationship)
   }
-  left_wins <- right_multi_first < 0 ||
-    (left_multi >= 0 && left_multi <= right_multi_at)
-  if (left_wins) {
-    stop_join_matches_multiple(left_multi + 1L, "x", "y",
-                               "dplyr_error_join_relationship_one_to_one")
-  } else {
-    stop_join_matches_multiple(right_multi_first + 1L, "y", "x",
-                               "dplyr_error_join_relationship_one_to_one")
+  if (y_multi >= 0 && relationship %in% c("one-to-one", "one-to-many")) {
+    stop_join_matches_multiple(y_multi + 1L, "y", "x", relationship)
   }
+  invisible(NULL)
 }
 
-#' `relationship = "one-to-many"` violation: forbids a `y` row matching
-#' multiple `x` rows -- the y row vctrs meets again (`right_multi_first`, see
-#' `check_relationship_one_to_one()`) -- ALWAYS reported as
-#' "y matches multiple in x", regardless of any `x`-side duplication that
-#' may also exist (dplyr's own `rethrow_error_join_relationship_one_to_many()`
-#' hardcodes this direction, no `which`-based branch, unlike one-to-one).
-#' @keywords internal
-check_relationship_one_to_many <- function(right_multi_first) {
-  if (right_multi_first < 0) return(invisible(NULL))
-  stop_join_matches_multiple(right_multi_first + 1L, "y", "x",
-                             "dplyr_error_join_relationship_one_to_many")
-}
-
-#' `relationship = "many-to-one"` violation: forbids an `x` row matching
-#' multiple `y` rows (i.e. `left_multi_first`) -- ALWAYS reported as
-#' "x matches multiple in y" (mirror image of one-to-many above).
-#' @keywords internal
-check_relationship_many_to_one <- function(left_multi) {
-  if (left_multi < 0) return(invisible(NULL))
-  stop_join_matches_multiple(left_multi + 1L, "x", "y",
-                             "dplyr_error_join_relationship_many_to_one")
-}
-
-#' The many-to-many auto-warning (`relationship = NULL`, the default)
-#'
-#' Fires only when BOTH directions have a genuine duplicate (an x row
-#' matching multiple y rows, AND a y row matching multiple x rows) --
-#' verified empirically: a one-directional duplication pattern (e.g. many
-#' x-rows sharing a key that matches a single y-row) is a many-to-one
-#' pattern, not many-to-many, and does NOT warn. Mirrors
-#' dplyr's internal `rethrow_warning_join_relationship_many_to_many()`'s exact
-#' message (3 `i` bullets) and class.
-#' @keywords internal
+# dplyr's many-to-many warning of the default `relationship`: only when both
+# directions have a row with several matches.
 warn_relationship_many_to_many <- function(left_multi, right_multi_first) {
   if (left_multi < 0 || right_multi_first < 0) return(invisible(NULL))
   warn_join(
@@ -1497,150 +928,51 @@ warn_relationship_many_to_many <- function(left_multi, right_multi_first) {
   )
 }
 
-#' `unmatched = "error"`, x-side: "Each row of x must have a match in y"
-#'
-#' Mirrors dplyr's internal `rethrow_error_join_matches_nothing()` exactly (also the
-#' handler for `na_matches`-driven "incomplete" x-side violations --
-#' `rethrow_error_join_matches_incomplete()` just delegates to this same
-#' function, so no separate na_matches-specific class/text is needed here).
-#' @keywords internal
-abort_join_matches_nothing <- function(left_unmatched) {
-  abort_join(
-    c(
-      "Each row of `x` must have a match in `y`.",
-      i = sprintf("Row %d of `x` does not have a match.", left_unmatched + 1L)
-    ),
-    class = "dplyr_error_join_matches_nothing"
-  )
-}
-
-#' `unmatched = "error"`, y-side: "Each row of y must be matched by x"
-#'
-#' Mirrors dplyr's internal `rethrow_error_join_matches_remaining()` exactly.
-#' @keywords internal
-abort_join_matches_remaining <- function(right_unmatched) {
-  abort_join(
-    c(
-      "Each row of `y` must be matched by `x`.",
-      i = sprintf("Row %d of `y` was not matched.", right_unmatched + 1L)
-    ),
-    class = "dplyr_error_join_matches_remaining"
-  )
-}
-
-#' Split a validated `unmatched=` value into its x-side/y-side components
-#'
-#' Mirrors dplyr's internal `check_unmatched()`'s own splitting (validation itself
-#' already happened in `validate_join_unmatched()`): length 1 applies
-#' identically to both sides (even though, per join type, only one side may
-#' ever actually be consulted -- see `check_join_cardinality()`); length 2
-#' (only ever passed for `inner_join()`) assigns positionally, `c(x, y)`.
-#' @keywords internal
+# A validated `unmatched` per side: one value for both, or `c(x, y)`.
 resolve_unmatched_sides <- function(unmatched) {
-  if (length(unmatched) == 1) {
-    list(x = unmatched, y = unmatched)
-  } else {
-    list(x = unmatched[[1]], y = unmatched[[2]])
-  }
+  list(x = unmatched[[1L]], y = unmatched[[length(unmatched)]])
 }
 
-#' Raise dplyr's exact `multiple=`/`relationship=`/`unmatched=` conditions
-#'
-#' Called from `lower_join()` (R/lower.R)
-#' immediately after a mutating join (`left`/`inner`/`full`/`right`) returns
-#' its `list(ptr, diag)` result, using the `diag` from `join_map_stats()`
-#' (`src/ops_join.cpp`), computed after the `multiple=` filter. Never called for
-#' `semi`/`anti`/`cross` -- those join types have no `multiple=`/
-#' `unmatched=`/`relationship=` in dplyr's own signatures at all.
-#'
-#' Precedence (empirically verified against dplyr 1.2.1, all pairwise
-#' combinations of "multiplicity violation present" x "unmatched violation
-#' present"): multiplicity (`relationship=` or the auto many-to-many
-#' warning) is ALWAYS evaluated before `unmatched=`, and within
-#' `unmatched=`, the x-side check (`no_match`, "each row of x must have a
-#' match") always fires before the y-side check (`remaining`, "each row of
-#' y must be matched"). Per-join-type applicability of the unmatched checks
-#' mirrors dplyr's internal `standardise_join_no_match()`/
-#' `standardise_join_remaining()`: x-side applies to `inner`/`right` (the
-#' join types where a genuinely-unmatched x row can be silently dropped),
-#' y-side applies to `inner`/`left` (where a genuinely-unmatched y row can
-#' be silently dropped); `full` never reaches either branch in practice
-#' since `full_join()` doesn't expose `unmatched=` at all (always passes
-#' `"drop"`/`"drop"` from `full_join.tbl_gpu()`, R/join.R).
-#'
-#' The many-to-many auto-warning only fires when `relationship` is `NULL`
-#' AND `multiple` is `"all"` (both defaults) -- explicitly verified against
-#' dplyr 1.2.1: passing any non-default `multiple=` (the user is already
-#' handling duplicates deliberately) or any explicit `relationship=`
-#' suppresses the auto-warning entirely (an explicit `relationship=` runs
-#' its own check instead, which may itself pass silently, e.g.
-#' `relationship = "many-to-many"`).
-#' @param diag `list(left_multi_first, right_multi_at, right_multi_first,
-#'   left_unmatched_first, right_unmatched_first)` from `join_map_stats()`
-#' @param join_type One of `"left"`, `"inner"`, `"full"`, `"right"`
-#' @param multiple,relationship,unmatched As validated by
-#'   `validate_join_multiple()`/`validate_join_relationship()`/
-#'   `validate_join_unmatched()`
-#' @return `invisible(NULL)`; called for its error/warning side effects only
-#' @keywords internal
+# Raise dplyr's conditions for `relationship =` and `unmatched =` from a mutating
+# join's `diag` (see above). In dplyr's order: the relationship check first (or,
+# with both defaults `relationship = NULL` and `multiple = "all"`, the
+# many-to-many warning), then unmatched rows of x, then of y. Unmatched rows are
+# an error only where the join would drop them: x's in an inner or right join,
+# y's in an inner or left one.
 check_join_cardinality <- function(diag, join_type, multiple, relationship, unmatched) {
-  left_multi <- diag$left_multi_first
-  right_multi_at <- diag$right_multi_at
-  right_multi_first <- diag$right_multi_first
-  left_unmatched <- diag$left_unmatched_first
-  right_unmatched <- diag$right_unmatched_first
-
-  # ---- 1. multiplicity: relationship= (if set) or the auto many-to-many
-  # warning (relationship = NULL, multiple = "all" only) -- always evaluated
-  # ahead of any unmatched= check below.
   if (!is.null(relationship)) {
-    switch(relationship,
-      "one-to-one" = check_relationship_one_to_one(left_multi, right_multi_at, right_multi_first),
-      "one-to-many" = check_relationship_one_to_many(right_multi_first),
-      "many-to-one" = check_relationship_many_to_one(left_multi),
-      "many-to-many" = invisible(NULL)
-    )
+    check_join_relationship(diag, relationship)
   } else if (identical(multiple, "all")) {
-    warn_relationship_many_to_many(left_multi, right_multi_first)
+    warn_relationship_many_to_many(diag$left_multi_first, diag$right_multi_first)
   }
 
-  # ---- 2. unmatched= (x-side before y-side, applicability per join type).
   sides <- resolve_unmatched_sides(unmatched)
-  check_x <- join_type %in% c("inner", "right")
-  check_y <- join_type %in% c("inner", "left")
-
-  if (check_x && identical(sides$x, "error") && left_unmatched >= 0) {
-    abort_join_matches_nothing(left_unmatched)
+  left_unmatched <- diag$left_unmatched_first
+  if (join_type %in% c("inner", "right") && identical(sides$x, "error") && left_unmatched >= 0) {
+    abort_join(
+      c(
+        "Each row of `x` must have a match in `y`.",
+        i = sprintf("Row %d of `x` does not have a match.", left_unmatched + 1L)
+      ),
+      class = "dplyr_error_join_matches_nothing"
+    )
   }
-  if (check_y && identical(sides$y, "error") && right_unmatched >= 0) {
-    abort_join_matches_remaining(right_unmatched)
+  right_unmatched <- diag$right_unmatched_first
+  if (join_type %in% c("inner", "left") && identical(sides$y, "error") && right_unmatched >= 0) {
+    abort_join(
+      c(
+        "Each row of `y` must be matched by `x`.",
+        i = sprintf("Row %d of `y` was not matched.", right_unmatched + 1L)
+      ),
+      class = "dplyr_error_join_matches_remaining"
+    )
   }
-
   invisible(NULL)
 }
 
-#' Route a join call to the transparent CPU fallback
-#'
-#' Shared by every join verb for the shapes the native GPU path doesn't
-#' handle, among them:
-#'   1. A `join_by()` that [join_by_natively_supported()] rejects (several
-#'      `closest()` conditions, a string compared with a non-string, ...):
-#'      collect the other table, then run the real dplyr verb on `.data`'s
-#'      own materialized/grouped tibble via `gpu_fallback()` (the same
-#'      two-table shape as `nest_join()`'s fallback, `R/fallback.R`).
-#'   2. The `suffix = c("", ...)` degenerate name-collision case detected by
-#'      `join_output_would_collide()` -- dplyr resolves this via a
-#'      name-keyed column overwrite this package's fixed-column-count gather
-#'      can't reproduce natively; falls back rather than emitting a wrong or
-#'      duplicate-named result.
-#' `args` is the full named-argument list the corresponding `dplyr::<verb>()`
-#' call needs (using the ORIGINAL, not yet `resolve_join_keep()`-resolved,
-#' user-facing values where relevant, e.g. `by`/`keep`, so dplyr's own
-#' defaulting/validation runs exactly as it would for a bare call) --
-#' `y_tbl` is collected once and reused across every retry-shaped caller.
-#' @keywords internal
-join_route_to_fallback <- function(verb_name, verb_fn, x, y, args, user_env = NULL,
-                                   reason = "this join has a shape the GPU join does not support.") {
+# Run a join in dplyr on the CPU: `verb_fn(x, y, !!!args)`. `args` holds the
+# user's own values (`by`, `keep`, ...), so dplyr's defaults and checks apply.
+join_route_to_fallback <- function(verb_name, verb_fn, x, y, args, user_env = NULL, reason) {
   y_plan <- y
   y <- fallback_materialize(y)
   y_tbl <- collect_other_side(y)
@@ -1666,15 +998,13 @@ join_route_to_fallback <- function(verb_name, verb_fn, x, y, args, user_env = NU
       mute_cross_by_warning = mute_cross_by_warning
     )
   }
-  # (x the same table as y: it runs once, #110)
+  # (x the same table as y: it runs once)
   gpu_fallback(verb_name, x, run, reason = reason, also = y,
                computed = fallback_same_side(x, y_plan, y))
 }
 
-#' Evaluate `expr`, muting dplyr's `by = character()` deprecation warning
-#' @param expr Evaluated lazily, inside the handler.
-#' @param mute When `FALSE`, `expr` is just evaluated.
-#' @keywords internal
+# Evaluate `expr` (lazily, inside the handler), muting dplyr's `by =
+# character()` deprecation warning.
 mute_cross_by_warning <- function(expr, mute = TRUE) {
   if (!mute) {
     return(expr)
@@ -1684,31 +1014,15 @@ mute_cross_by_warning <- function(expr, mute = TRUE) {
   })
 }
 
-#' Coerce `y` to a `tbl_gpu` (shared by every join verb)
-#'
-#' Goes through [dplyr::auto_copy()]: a `tbl_gpu` `y` is returned as is, a
-#' non-GPU `y` is uploaded when `copy = TRUE`, and with `copy = FALSE` dplyr's
-#' "`x` and `y` must share the same src" error is raised.
-#' @keywords internal
-join_coerce_y <- function(x, y, copy) {
-  dplyr::auto_copy(x, y, copy = copy)
-}
-
-#' Shared body of `left_join()`/`inner_join()`/`full_join()`/`right_join()`
-#'
-#' `unmatched = NULL` means the verb has no `unmatched=` argument
-#' (`full_join()`): it is not validated, not forwarded to the CPU fallback,
-#' and the node gets `"drop"`.
-#'
-#' Order of checks: the unsupported-`by` CPU fallback; argument validation;
-#' key-type resolution (raises `dplyr_error_join_incompatible_type`);
-#' the factor-level-conflict and suffix-collision fallbacks; then, for
-#' `by = character()` only, dplyr's deprecation warning (emitted last so a
-#' fallback, whose dplyr call warns by itself, never warns twice).
-#' @keywords internal
+# Shared body of left_join(), inner_join(), full_join() and right_join().
+# `unmatched = NULL` means the verb has no such argument (full_join()): it is not
+# validated and not forwarded to dplyr, and the node gets "drop".
+#
+# The `by = character()` warning comes last, so a fallback, which warns by
+# itself, never warns twice.
 mutating_join <- function(join_type, x, y, by, copy, suffix, keep, na_matches,
                           multiple, unmatched, relationship, user_env) {
-  y <- join_coerce_y(x, y, copy)
+  y <- dplyr::auto_copy(x, y, copy = copy)
   check_unique_join_inputs(x, y, call = rlang::caller_env())
   check_join_cols_unique(by, x, keep = keep, call = rlang::caller_env(), y = y)
   verb <- paste0(join_type, "_join")
@@ -1754,10 +1068,8 @@ mutating_join <- function(join_type, x, y, by, copy, suffix, keep, na_matches,
   if (is.null(relationship) && !join_may_warn_many_to_many(join_spec, user_env)) {
     relationship <- "many-to-many"
   }
-  validate_join_cols(join_spec$left, x, "Left")
-  validate_join_cols(join_spec$right, y, "Right")
   join_spec <- resolve_join_key_types(x$schema, y$schema, join_spec,
-                                        x$unspecified, y$unspecified)
+                                      x$unspecified, y$unspecified)
 
   key_reason <- join_key_fallback_reason(x$schema, y$schema, join_spec)
   if (!is.null(key_reason)) {
@@ -1765,8 +1077,9 @@ mutating_join <- function(join_type, x, y, by, copy, suffix, keep, na_matches,
   }
 
   # `by = character()` suffixes every common name whatever `keep` says, which
-  # is what an empty spec with keep = TRUE does.
-  keep_resolved <- if (cross_by) TRUE else resolve_join_keep(keep, join_spec)
+  # is what an empty spec with keep = TRUE does. A `NULL` is resolved per
+  # condition where `keep = FALSE` is (build_join_output_info()).
+  keep_resolved <- if (cross_by) TRUE else keep %||% FALSE
 
   if (join_output_would_collide(x$schema, y$schema, join_spec, suffix, keep_resolved)) {
     return(fallback_args("`suffix` would give two output columns the same name; dplyr resolves the clash."))
@@ -1782,10 +1095,9 @@ mutating_join <- function(join_type, x, y, by, copy, suffix, keep, na_matches,
             cross_by = cross_by)
 }
 
-#' Shared body of `semi_join()`/`anti_join()` (see [mutating_join()])
-#' @keywords internal
+# Shared body of semi_join() and anti_join() (see mutating_join()).
 filtering_join <- function(join_type, x, y, by, copy, na_matches, user_env) {
-  y <- join_coerce_y(x, y, copy)
+  y <- dplyr::auto_copy(x, y, copy = copy)
   check_unique_join_inputs(x, y, call = rlang::caller_env())
   check_join_cols_unique(by, x, call = rlang::caller_env(), y = y)
   verb <- paste0(join_type, "_join")
@@ -1808,10 +1120,8 @@ filtering_join <- function(join_type, x, y, by, copy, na_matches, user_env) {
 
   cross_by <- is_cross_by(by)
   join_spec <- if (cross_by) join_cross_spec() else parse_join_by(by, x, y)
-  validate_join_cols(join_spec$left, x, "Left")
-  validate_join_cols(join_spec$right, y, "Right")
   join_spec <- resolve_join_key_types(x$schema, y$schema, join_spec,
-                                        x$unspecified, y$unspecified)
+                                      x$unspecified, y$unspecified)
 
   key_reason <- join_key_fallback_reason(x$schema, y$schema, join_spec)
   if (!is.null(key_reason)) {
@@ -1976,12 +1286,6 @@ right_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE,
                                na_matches = "na", multiple = "all",
                                unmatched = "drop", relationship = NULL) {
   rlang::check_dots_empty0(...)
-  # right_join(x, y) is native (Phase 7 J4): gpu_right_join()
-  # (src/ops_join.cpp) computes matched (x, y) pairs via cudf::inner_join()
-  # plus unmatched-y rows via a filtered_join anti-join, assembled so the
-  # shared stable-sort/gather/coalesce pipeline (build_join_result(), used
-  # by every mutating join type) reproduces dplyr's row-order contract:
-  # x-matched rows in x's order, then unmatched-y rows appended last.
   mutating_join("right", x, y, by, copy, suffix, keep, na_matches, multiple,
                 unmatched, relationship, user_env = rlang::caller_env())
 }
@@ -2073,29 +1377,23 @@ anti_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE, ...,
 #' @importFrom dplyr cross_join
 cross_join.tbl_gpu <- function(x, y, ..., copy = FALSE, suffix = c(".x", ".y")) {
   rlang::check_dots_empty0(...)
-  y <- join_coerce_y(x, y, copy)
+  y <- dplyr::auto_copy(x, y, copy = copy)
   check_unique_join_inputs(x, y)
+  fallback <- function(reason) {
+    join_route_to_fallback("cross_join", dplyr::cross_join, x, y, list(suffix = suffix),
+                           reason = reason)
+  }
 
   if (join_names_need_cpu(x, y, "cross")) {
-    return(join_route_to_fallback("cross_join", dplyr::cross_join, x, y, list(suffix = suffix),
-                                  reason = join_names_reason(x, y, "cross")))
+    return(fallback(join_names_reason(x, y, "cross")))
   }
 
   suffix <- validate_join_suffix(suffix)
 
-  # No keys at all -- an empty spec, `keep = TRUE` so build_join_output_info()
-  # suffixes every common name (see roxygen above).
-  join_spec <- list(left = character(0), right = character(0),
-                    op = character(0), filter = character(0))
-
-  # Phase 7 J6: the same `suffix = c("", ...)` degenerate name-collision
-  # case the mutating joins guard against (see `join_output_would_collide()`)
-  # -- computable from schemas alone, routed to the CPU fallback rather than
-  # emitting a wrong/duplicate-named result.
+  # (an empty spec with `keep = TRUE` suffixes every common name)
+  join_spec <- join_cross_spec()
   if (join_output_would_collide(x$schema, y$schema, join_spec, suffix, TRUE)) {
-    return(join_route_to_fallback("cross_join", dplyr::cross_join, x, y, list(
-      suffix = suffix
-    ), reason = "`suffix` would give two output columns the same name; dplyr resolves the clash."))
+    return(fallback("`suffix` would give two output columns the same name; dplyr resolves the clash."))
   }
 
   push_join("cross", x, y, join_spec, suffix = suffix, keep = TRUE,

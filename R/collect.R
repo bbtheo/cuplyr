@@ -85,17 +85,14 @@
 collect.tbl_gpu <- function(x, ...) {
   out <- collect_frame(x)
 
-  # A rowwise table comes back as dplyr's rowwise_df, built by dplyr itself so
-  # it is identical to `dplyr::rowwise(<tibble>, vars)`, for a table from a
-  # plain data.frame too (F49).
+  # dplyr itself builds the rowwise_df, from a tibble even when the table was
+  # uploaded from a plain data.frame, so it is identical to dplyr's
   if (is_rowwise_gpu(x)) {
     out <- with_frame_attrs(tibble::as_tibble(out), frame_attrs(x))
     return(dplyr::rowwise(out, dplyr::all_of(set_intersect(x$groups, names(out)))))
   }
 
-  # dplyr's contract (`collect.data.frame()` is the identity, dbplyr ends with
-  # `grouped_df(out, intersect(op_grps(x), names(out)))`): a grouped table
-  # comes back grouped, with the same `.drop`.
+  # A grouped table comes back grouped, with the same `.drop`
   groups <- set_intersect(x$groups, names(out))
   if (length(groups) > 0L) {
     drop <- isTRUE(x$group_drop %||% TRUE)
@@ -109,10 +106,8 @@ collect.tbl_gpu <- function(x, ...) {
   restore_frame_meta(out, x)
 }
 
-# The data-frame attributes and the bare data.frame class of the input table
-# `x` (F31) put back on a collected frame: what dplyr's data frame carries
-# through every verb that keeps its class. Metadata only.
-# @keywords internal
+# The data-frame attributes and the bare data.frame class of the input table `x`
+# put back on a collected frame, as dplyr's verbs carry them
 restore_frame_meta <- function(frame, x) {
   frame <- with_frame_attrs(frame, frame_attrs(x))
   # a stale flag must never strip a grouped_df's (or rowwise_df's) class
@@ -123,25 +118,21 @@ restore_frame_meta <- function(frame, x) {
   frame
 }
 
-# restore_frame_meta() for as_tibble()/as.data.frame(): a grouped table is
-# rebuilt from its bare data there (as_tibble.grouped_df() drops attributes).
-# @keywords internal
+# restore_frame_meta() for as_tibble()/as.data.frame(): a grouped table loses its
+# attributes there, as in as_tibble.grouped_df()
 ungrouped_frame_meta <- function(frame, x) {
   if (length(.subset2(x, "groups")) > 0L || is_rowwise_gpu(x)) frame else restore_frame_meta(frame, x)
 }
 
-# The data of a tbl_gpu as an UNGROUPED tibble. This is what every internal
-# caller that needs the rows (fallbacks, joins, sets, vctrs, `$`) wants;
-# `collect()` is this plus the group structure.
+# The data of a tbl_gpu as an UNGROUPED tibble, for every internal caller that
+# needs the rows. collect() adds the group structure.
 collect_frame <- function(x, call = rlang::caller_env()) {
-  # Handle lazy evaluation: compute first if there are pending ops
   if (is_tbl_gpu(x) && identical(.subset2(x, "exec_mode"), "lazy") && has_pending_ops(x)) {
     plan <- compute_plan(x)
     ptr <- plan$ptr
     final_schema <- plan$schema
   } else {
     ptr <- .subset2(x, "ptr")
-    # Get final schema (might have been updated by lazy ops)
     final_schema <- .subset2(x, "schema")
   }
 
@@ -152,8 +143,8 @@ collect_frame <- function(x, call = rlang::caller_env()) {
   }
 
   if (length(final_schema$names) == 0L) {
-    # Zero-column table: the row count lives on the R side (new_tbl_gpu()).
-    # cudf would say 0, so a missing count is an error, not an empty table.
+    # Zero-column table: the row count lives on the R side (new_tbl_gpu()). cudf
+    # would say 0, so a missing count is an error.
     if (is.null(x[["nrow"]])) {
       stop("Cannot collect: this tbl_gpu has no columns and its row count ",
            "is unknown.", call. = FALSE)
@@ -166,17 +157,14 @@ collect_frame <- function(x, call = rlang::caller_env()) {
   finish_collected_frame(df, final_schema, x[["unspecified"]], .subset2(x, "col_attrs"))
 }
 
-# What the C++ transfer hands back (gpu_collect() or gpu_head(): a list of R
-# vectors) as the tibble collect() returns: factor labels, POSIXct zones,
-# vctrs::unspecified() columns, integer64, element names and attributes. The one
-# place both collect() and the print/glimpse previews (preview_frame()) get
+# What gpu_collect() or gpu_head() hands back (a list of R vectors) as the tibble
+# collect() returns. The one place collect() and the print/glimpse previews get
 # their R types from.
-# @keywords internal
 finish_collected_frame <- function(df, final_schema, unspecified = NULL, col_attrs = NULL) {
-  # "minimal": a relocate()/rename() result may carry duplicated names
+  # "minimal": relocate()/rename() can duplicate names
   result <- tibble::as_tibble(df, .name_repair = "minimal")
 
-  # Restore factor columns using stored levels
+  # Factor columns
   if (!is.null(final_schema$factor_levels) &&
         (anyDuplicated(final_schema$names) > 0L || any(final_schema$names == ""))) {
     # duplicated or blank names: by position, and only the columns that are factors
@@ -194,11 +182,11 @@ finish_collected_frame <- function(df, final_schema, unspecified = NULL, col_att
     }
   }
 
-  # POSIXct columns come back from the GPU as UTC; give them their zone.
+  # POSIXct columns come back from the GPU as UTC
   result <- restore_tz(result, final_schema)
 
-  # Columns that were vctrs::unspecified() at upload and went through row-only
-  # verbs / filtering joins only (tbl_gpu.data.frame()). All NA by construction.
+  # Columns that were vctrs::unspecified() at upload and only went through verbs
+  # that keep it: all NA by construction
   for (nm in unspecified) {
     col <- result[[nm]]
     if (is.logical(col) && all(is.na(col))) {
@@ -208,7 +196,7 @@ finish_collected_frame <- function(df, final_schema, unspecified = NULL, col_att
 
   result <- int64_columns_to_r(result, final_schema)
 
-  # element names, extra attributes and one-column matrices (#21)
+  # element names, extra attributes and one-column matrices
   if (!is.null(col_attrs)) {
     result <- col_attrs_restore(result, col_attrs)
   }
@@ -216,14 +204,10 @@ finish_collected_frame <- function(df, final_schema, unspecified = NULL, col_att
   result
 }
 
-# The conditions of a collect (F105), raised in this one place. The C++ collect
-# marks what it could not hold with attributes on the column list:
-# `cuplyr_unholdable` (1-based columns that came back NULL: a LIST, a UINT64 past
-# INT64_MAX, a DECIMAL past the double range, a dictionary with non-string keys)
-# is the classed error; `cuplyr_lossy` (columns whose values were rounded) is one
-# classed warning naming all of them. Previews read gpu_head() directly and never
-# come through here.
-# @keywords internal
+# The conditions of a collect. The C++ collect marks what it could not hold with
+# attributes on the column list: `cuplyr_unholdable` (1-based columns that came
+# back NULL) is an error, `cuplyr_lossy` (columns whose values were rounded) one
+# warning naming all of them. Previews never come through here.
 raise_collect_issues <- function(df, schema, call = rlang::caller_env()) {
   bad <- attr(df, "cuplyr_unholdable", exact = TRUE)
   lossy <- attr(df, "cuplyr_lossy", exact = TRUE)
@@ -266,20 +250,18 @@ unholdable_reason <- function(type) {
   )
 }
 
-# The R class of an INT64 column follows the schema: INT64 is integer64. The
-# C++ collect hands every physical INT64 column back as integer64; without
-# bit64 that class has no methods, so such a column becomes a double (exact up
-# to 2^53) with one warning naming the columns that hold a larger value. A
-# physical INT64 under another schema type is a producer bug; it is returned
-# as a double so it is not mistaken for integer64.
-# @keywords internal
+# INT64 is integer64. The C++ collect hands back every physical INT64 column as
+# integer64; without bit64 that class has no methods, so such a column becomes a
+# double, with one warning naming the columns that hold a value past 2^53. A
+# physical INT64 under another schema type is a producer bug, returned as a double
+# so it is not mistaken for integer64.
 int64_columns_to_r <- function(result, schema) {
   is64 <- vapply(result, inherits, logical(1), what = "integer64", USE.NAMES = FALSE)
   if (!any(is64)) {
     return(result)
   }
   types <- unname(schema$types)
-  is_int64 <- types == "INT64" | types == "UINT64"  # UINT64 arrives as integer64 bits too (F105)
+  is_int64 <- types == "INT64" | types == "UINT64"  # UINT64 arrives as integer64 bits too
   keep <- is64 & is_int64 & bit64_available()
   big <- character()
   for (j in which(is64 & !keep)) {
@@ -358,11 +340,9 @@ as.matrix.tbl_gpu <- function(x, ...) {
   as.matrix(collect_frame(x), ...)
 }
 
-# A factor from 1-based codes and a schema level vector, honoring the `ordered`
-# attribute upload put on it (see tbl_gpu.data.frame()). Built from the codes,
-# not by matching labels, so an explicit NA level (addNA()) keeps its own code;
-# a missing or out-of-range code is a real NA.
-# @keywords internal
+# A factor from 1-based codes and the schema's levels (with their `ordered`
+# attribute). Built from the codes, not by matching labels, so an explicit NA
+# level (addNA()) keeps its own code; an out-of-range code is NA.
 factor_from_codes <- function(codes, lvls) {
   # one pass in C++ (the range check, the copy and the attributes)
   factor_from_codes_cpp(as.integer(codes), as.vector(lvls), isTRUE(attr(lvls, "ordered")))

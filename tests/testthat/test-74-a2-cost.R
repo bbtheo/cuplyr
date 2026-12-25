@@ -1,4 +1,4 @@
-# (#74) The min()/max(na.rm =) screens must stay linear in the size of a call.
+# The min()/max(na.rm =) screens must stay linear in the size of a call.
 
 test_that("expr_has_minmax_na_rm() is linear in a call's argument count", {
   big <- function(n, tail) {
@@ -10,8 +10,8 @@ test_that("expr_has_minmax_na_rm() is linear in a call's argument count", {
   expect_true(expr_has_minmax_na_rm(hit$n20k))
   expect_false(expr_has_minmax_na_rm(miss$n20k))
   skip_timing_under_check()
-  # (a walk that indexes the call per argument, or prunes at every node, grows
-  # ~16x for 4x the size; linear is ~4x. 20000 arguments took 10.6 s that way.)
+  # a walk that indexes the call per argument, or prunes at every node, grows ~16x
+  # for 4x the size; linear is ~4x
   tm <- timing_medians(list(
     hit5k = function() expr_has_minmax_na_rm(hit$n5k),
     hit20k = function() expr_has_minmax_na_rm(hit$n20k),

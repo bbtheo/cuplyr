@@ -1,69 +1,16 @@
-# #280: the binding's configure must not write into the RAPIDS prefix it builds
-# against, and must print its error blocks on stderr.
+# #280: configure must not write into the RAPIDS prefix it builds against, and
+# must print its error blocks on stderr.
 #
-# cuplyr_install(source = TRUE, prefix = ...) runs configure with CUDF_HOME and
-# CONDA_PREFIX set to the prefix. For a pip-style prefix
-# (.../site-packages/libcudf) the RAPIDS libraries libcudf needs (librmm,
-# libkvikio, rapids_logger) live in sibling package directories. configure used
-# to link them into the prefix's own lib64/ so libcudf's $ORIGIN runpath found
-# them; now the binding finds them through its own link line and runtime path,
-# and the prefix is left as it was.
+# In a pip-style prefix (.../site-packages/libcudf) the libraries libcudf needs
+# (librmm, libkvikio, rapids_logger) live in sibling package directories.
+# configure leaves the prefix as it is and adds them to the binding's own link
+# line, as a group after -lcudf, and to its runtime path. In a conda prefix they
+# sit next to libcudf, whose $ORIGIN runtime path finds them, and the link line
+# is the template's.
 #
-# Everything runs in scratch directories: configure is copied with its
-# Makevars.in and run against fake prefixes and a fake CUDA toolkit. The link
-# test builds tiny stand-in shared libraries with the C compiler (no CUDA, no
-# RAPIDS) and checks with ldd how the loader resolves them. No GPU.
-
-p280c_skip <- function() {
-  skip_on_os("windows")
-  skip_if_no_source_tree()
-  skip_if_not(file.exists(file.path(cuplyr_source_root(), "inst", "binding", "configure")), "configure not available")
-  skip_if(Sys.which("bash") == "", "bash not available")
-}
-
-p280c_touch <- function(path) {
-  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-  file.create(path)
-}
-
-p280c_nvcc <- function(path, text = "Cuda compilation tools, release 13.4, V13.4.0") {
-  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-  writeLines(c("#!/bin/sh", sprintf("echo '%s'", text)), path)
-  Sys.chmod(path, "0755")
-}
-
-# A CUDA toolkit under `root`: the parts configure looks for, each optional.
-p280c_cuda <- function(root, header = TRUE, nvcc = "Cuda compilation tools, release 13.4, V13.4.0",
-                       cudart = TRUE, stub = TRUE) {
-  dir.create(root, recursive = TRUE, showWarnings = FALSE)
-  if (header) p280c_touch(file.path(root, "include", "cuda.h"))
-  if (!is.null(nvcc)) p280c_nvcc(file.path(root, "bin", "nvcc"), nvcc)
-  if (cudart) p280c_touch(file.path(root, "lib64", "libcudart.so"))
-  if (stub) p280c_touch(file.path(root, "lib64", "stubs", "libcuda.so"))
-  root
-}
-
-# A pip-style RAPIDS: site-packages/{libcudf,librmm,libkvikio,rapids_logger}.
-# Returns the site-packages directory; the prefix is <site>/libcudf.
-p280c_pip_site <- function(root) {
-  site <- file.path(root, "lib", "python3.12", "site-packages")
-  p280c_touch(file.path(site, "libcudf", "include", "cudf", "types.hpp"))
-  writeLines(c("#pragma once", "#define CUDF_VERSION_MAJOR 26", "#define CUDF_VERSION_MINOR 10",
-               "#define CUDF_VERSION_PATCH 2"),
-             file.path(site, "libcudf", "include", "cudf", "version_config.hpp"))
-  p280c_touch(file.path(site, "libcudf", "lib64", "libcudf.so"))
-  p280c_touch(file.path(site, "librmm", "include", "rmm", "rmm.hpp"))
-  p280c_touch(file.path(site, "librmm", "lib64", "librmm.so"))
-  p280c_touch(file.path(site, "libkvikio", "lib64", "libkvikio.so"))
-  p280c_touch(file.path(site, "rapids_logger", "lib64", "librapids_logger.so"))
-  site
-}
-
-# Rcpp's headers as configure checks for them, so it starts no R process.
-p280c_rcpp <- function(root) {
-  p280c_touch(file.path(root, "rcpp", "Rcpp.h"))
-  file.path(root, "rcpp")
-}
+# Fake prefixes and the scratch run: cfg_*() in helper-configure.R. The link test
+# builds tiny stand-in shared libraries with the C compiler and checks with ldd
+# how the loader resolves them.
 
 # Every path under `dir` with its link target ("" for a plain file or directory).
 p280c_tree <- function(dir) {
@@ -71,87 +18,141 @@ p280c_tree <- function(dir) {
   sort(paste(f, Sys.readlink(file.path(dir, f)), sep = " -> "))
 }
 
-# Runs configure from a scratch copy of inst/binding with the environment
-# `env` (NAME=value strings; every variable configure reads is unset first).
-# Returns the status, stdout and stderr (separately) and the generated Makevars.
-p280c_configure <- function(env) {
-  pkg <- withr::local_tempdir("p280c-pkg-", .local_envir = parent.frame())
-  dir.create(file.path(pkg, "src"))
-  bdir <- file.path(cuplyr_source_root(), "inst", "binding")
-  file.copy(file.path(bdir, "configure"), pkg)
-  file.copy(file.path(bdir, "src", "Makevars.in"), file.path(pkg, "src"))
-  out <- withr::local_tempfile(fileext = ".out", .local_envir = parent.frame())
-  err <- withr::local_tempfile(fileext = ".err", .local_envir = parent.frame())
-  unset <- c("CUPLYR_WHEEL_PREFIX", "CUDF_HOME", "CUDA_HOME", "CONDA_PREFIX", "CUPLYR_FORCE_CUDA_STUBS",
-             "CUPLYR_ALLOW_CUDA_STUBS", "CUPLYR_WERROR_DEPRECATED", "RCPP_INCLUDE", "CUPLYR_CUDA_MIN_VERSION")
-  args <- c(as.vector(rbind("-u", unset)), env, "bash", "configure")
-  status <- withr::with_dir(pkg, suppressWarnings(
-    system2("env", shQuote(args), stdout = out, stderr = err)
-  ))
-  read <- function(f) if (file.exists(f)) readLines(f, warn = FALSE) else character()
-  mv <- file.path(pkg, "src", "Makevars")
-  list(
-    status = as.integer(status),
-    stdout = read(out),
-    stderr = read(err),
-    makevars = if (file.exists(mv)) mv else NA_character_,
-    dir = pkg
-  )
+# Runs configure as cuplyr_install(source = TRUE, prefix = ) does, with a CUDA
+# toolkit and Rcpp's headers under `root` (so it starts no R process).
+p280c_configure <- function(prefix, root, cuda = cfg_cuda(file.path(root, "cuda")), ...) {
+  cfg_touch(root, "rcpp/Rcpp.h")
+  cfg_run(c(CONDA_PREFIX = prefix, CUDF_HOME = prefix, CUDA_HOME = cuda,
+            RCPP_INCLUDE = file.path(root, "rcpp")), ...)
 }
 
-p280c_info <- function(res) {
-  paste(c("--- stdout", res$stdout, "--- stderr", res$stderr), collapse = "\n")
+p280c_line <- function(lines, name) {
+  hit <- grep(paste0("^", name, "="), lines, value = TRUE)
+  expect_length(hit, 1L)
+  hit
 }
 
-# The environment cuplyr_install(source = TRUE, prefix = <site>/libcudf) gives
-# configure, with the fake toolkit and Rcpp.
-p280c_source_build_env <- function(site, cuda, rcpp) {
-  prefix <- file.path(site, "libcudf")
-  c(paste0("CONDA_PREFIX=", prefix), paste0("CUDF_HOME=", prefix), paste0("CUDA_HOME=", cuda),
-    "CUPLYR_ALLOW_CUDA_STUBS=1", paste0("RCPP_INCLUDE=", rcpp))
-}
+# A template with no ' -lcudf ' for configure to anchor the siblings on.
+p280c_no_anchor <- function(lines) sub(" -lcudf ", " -lcudf\t", lines, fixed = TRUE)
 
-# --- the prefix is left alone ------------------------------------------------------------
+# --- the prefix is left alone ---------------------------------------------------
 
 test_that("configure against a pip-style prefix leaves the prefix and its siblings untouched", {
-  p280c_skip()
+  cfg_skip()
   root <- withr::local_tempdir("p280c-")
-  site <- p280c_pip_site(root)
-  cuda <- p280c_cuda(file.path(root, "cuda"))
-  before <- p280c_tree(site)
+  prefix <- cfg_pip_prefix(root)
+  before <- p280c_tree(dirname(prefix))
 
-  res <- p280c_configure(p280c_source_build_env(site, cuda, p280c_rcpp(root)))
+  res <- p280c_configure(prefix, root)
 
   # configure ran to the end, past the step that used to link into the prefix
-  expect_identical(res$status, 0L, info = p280c_info(res))
-  expect_false(is.na(res$makevars), info = p280c_info(res))
-  expect_identical(p280c_tree(site), before)
-  expect_identical(list.files(file.path(site, "libcudf", "lib64"), all.files = TRUE, no.. = TRUE), "libcudf.so")
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(is.null(res$makevars), info = res$output)
+  expect_identical(p280c_tree(dirname(prefix)), before)
+  expect_identical(list.files(file.path(prefix, "lib64"), all.files = TRUE, no.. = TRUE), "libcudf.so")
 })
 
 test_that("configure keeps the sibling RAPIDS library directories on the binding's runtime path", {
-  p280c_skip()
+  cfg_skip()
   root <- withr::local_tempdir("p280c-")
-  site <- p280c_pip_site(root)
-  cuda <- p280c_cuda(file.path(root, "cuda"))
-  res <- p280c_configure(p280c_source_build_env(site, cuda, p280c_rcpp(root)))
-  expect_identical(res$status, 0L, info = p280c_info(res))
-  skip_if(is.na(res$makevars))
-  mv <- readLines(res$makevars, warn = FALSE)
-  rpaths <- sub("^RAPIDS_RPATHS=", "", grep("^RAPIDS_RPATHS=", mv, value = TRUE))
-  expect_length(rpaths, 1L)
-  dirs <- strsplit(rpaths, ":", fixed = TRUE)[[1]]
+  prefix <- cfg_pip_prefix(root)
+
+  res <- p280c_configure(prefix, root)
+
+  expect_identical(res$status, 0L, info = res$output)
+  dirs <- strsplit(res$vars[["RAPIDS_RPATHS"]], ":", fixed = TRUE)[[1]]
   for (pkg in c("libcudf", "librmm", "libkvikio", "rapids_logger")) {
-    expect_true(file.path(site, pkg, "lib64") %in% dirs, label = paste(pkg, "lib64 on RAPIDS_RPATHS"))
+    expect_true(file.path(dirname(prefix), pkg, "lib64") %in% dirs,
+                label = paste(pkg, "lib64 on RAPIDS_RPATHS"))
   }
 })
 
-# --- the binding finds the sibling libraries itself ------------------------------------------
+test_that("a library found in lib/ while lib64/ exists puts its own directory on the runtime path", {
+  cfg_skip()
+  root <- withr::local_tempdir("p280c-")
+  prefix <- cfg_pip_prefix(root, librmm = "lib")
+  site <- dirname(prefix)
+  # librmm also has an (empty) lib64/, which the runtime-path loop prefers
+  dir.create(file.path(site, "librmm", "lib64"))
 
-p280c_skip_no_toolchain <- function() {
-  skip_on_os("mac")
-  for (tool in c("cc", "make", "ldd")) skip_if(Sys.which(tool) == "", paste(tool, "not available"))
-}
+  res <- p280c_configure(prefix, root)
+
+  expect_identical(res$status, 0L, info = res$output)
+  dirs <- strsplit(res$vars[["RAPIDS_RPATHS"]], ":", fixed = TRUE)[[1]]
+  expect_true(file.path(site, "librmm", "lib") %in% dirs, info = res$output)
+  expect_true(file.path(site, "libkvikio", "lib64") %in% dirs, info = res$output)
+})
+
+# --- the link line --------------------------------------------------------------
+
+test_that("the template has no placeholder for the sibling libraries", {
+  cfg_skip()
+  # editing the template would leave the built library older than its sources
+  template <- readLines(cfg_file("src", "Makevars.in"), warn = FALSE)
+  expect_false(any(grepl("RAPIDS_DEP_LIBS", template, fixed = TRUE)))
+  expect_match(p280c_line(template, "PKG_LIBS"), " -lcudf ", fixed = TRUE)
+})
+
+test_that("a conda-style prefix gets the template's PKG_LIBS, no link group", {
+  cfg_skip()
+  root <- withr::local_tempdir("p280c-")
+  prefix <- cfg_conda_prefix(file.path(root, "env"))
+
+  res <- p280c_configure(prefix, root)
+
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(p280c_line(res$makevars, "PKG_LIBS"), p280c_line(res$template, "PKG_LIBS"))
+  expect_false(any(grepl("push-state|no-as-needed", res$makevars)), info = res$output)
+  expect_false(any(grepl("^Linking ", res$stdout)), info = res$output)
+})
+
+test_that("a pip-style prefix gets the three libraries as one group right after -lcudf", {
+  cfg_skip()
+  root <- withr::local_tempdir("p280c-")
+  prefix <- cfg_pip_prefix(root)
+  site <- dirname(prefix)
+
+  res <- p280c_configure(prefix, root)
+
+  expect_identical(res$status, 0L, info = res$output)
+  group <- paste(c("-Wl,--push-state,--no-as-needed",
+                   file.path(site, "librmm", "lib64", "librmm.so"),
+                   file.path(site, "libkvikio", "lib64", "libkvikio.so"),
+                   file.path(site, "rapids_logger", "lib64", "librapids_logger.so"),
+                   "-Wl,--pop-state"), collapse = " ")
+  expected <- sub(" -lcudf ", paste0(" -lcudf ", group, " "), p280c_line(res$template, "PKG_LIBS"),
+                  fixed = TRUE)
+  expect_identical(p280c_line(res$makevars, "PKG_LIBS"), expected)
+  # the rest of the file is the template with the prefix filled in
+  expect_identical(length(res$makevars), length(res$template))
+  expect_false(any(grepl("@[A-Za-z_]+@", res$makevars)), info = res$output)
+})
+
+test_that("a conda-style prefix is not affected by a template that has no ' -lcudf ' to anchor on", {
+  cfg_skip()
+  root <- withr::local_tempdir("p280c-")
+  prefix <- cfg_conda_prefix(file.path(root, "env"))
+
+  res <- p280c_configure(prefix, root, edit = p280c_no_anchor, seed = "PKG_LIBS=stale")
+
+  expect_identical(res$status, 0L, info = res$output)
+})
+
+test_that("a template with no ' -lcudf ' fails on stderr, and leaves no Makevars, when libraries must be added", {
+  cfg_skip()
+  root <- withr::local_tempdir("p280c-")
+  prefix <- cfg_pip_prefix(root)
+
+  # a Makevars left by an earlier configure run must be removed, not reused
+  res <- p280c_configure(prefix, root, edit = p280c_no_anchor, seed = "PKG_LIBS=stale")
+
+  expect_false(res$status == 0L, info = res$output)
+  expect_true(any(grepl("^ERROR: .*-lcudf", res$stderr)), info = res$output)
+  expect_false(any(grepl("ERROR", res$stdout, fixed = TRUE)), info = res$output)
+  expect_null(res$makevars)
+})
+
+# --- the binding finds the sibling libraries itself ------------------------------
 
 # Builds a shared library `path` from C `code` with soname `soname`; `libs`
 # are extra linker arguments. Fails the test when the compiler fails.
@@ -168,13 +169,13 @@ p280c_shlib <- function(path, code, soname = basename(path), libs = character())
   path
 }
 
-# The PKG_LIBS of a generated Makevars, with its make variables expanded.
+# The PKG_LIBS of the generated Makevars (its lines), as make expands it.
 p280c_pkg_libs <- function(makevars) {
-  mk <- tempfile("p280c-", fileext = ".mk")
-  on.exit(unlink(mk))
-  writeLines(c("$(info P280LIBS=$(PKG_LIBS))", "p280-print: ; @:"), mk)
+  mk <- withr::local_tempfile(lines = c(
+    makevars, "$(info P280LIBS=$(PKG_LIBS))", "p280-print: ; @:"
+  ))
   out <- suppressWarnings(system2(
-    "env", shQuote(c("-u", "MAKEFLAGS", "-u", "MFLAGS", "make", "-s", "-f", makevars, "-f", mk, "p280-print")),
+    "env", shQuote(c("-u", "MAKEFLAGS", "-u", "MFLAGS", "make", "-s", "-f", mk, "p280-print")),
     stdout = TRUE, stderr = TRUE
   ))
   line <- grep("^P280LIBS=", out, value = TRUE)
@@ -183,10 +184,12 @@ p280c_pkg_libs <- function(makevars) {
 }
 
 test_that("a binding linked with configure's flags loads the pip-style RAPIDS libraries from their own directories", {
-  p280c_skip()
-  p280c_skip_no_toolchain()
+  cfg_skip()
+  skip_on_os("mac")
+  for (tool in c("cc", "make", "ldd")) skip_if(Sys.which(tool) == "", paste(tool, "not available"))
   root <- withr::local_tempdir("p280c-")
-  site <- file.path(root, "lib", "python3.12", "site-packages")
+  prefix <- cfg_pip_prefix(root)
+  site <- dirname(prefix)
   lib <- function(pkg, name) file.path(site, pkg, "lib64", name)
 
   # Stand-ins with the wheels' dependency chain: libcudf -> librmm, libkvikio;
@@ -204,20 +207,14 @@ test_that("a binding linked with configure's flags loads the pip-style RAPIDS li
               libs = c(paste0("-L", dirname(lib("librmm", "x"))), "-lrmm",
                        paste0("-L", dirname(lib("libkvikio", "x"))), "-lkvikio",
                        paste0("-Wl,-rpath-link,", dirname(lib("rapids_logger", "x"))), "-Wl,-rpath,$ORIGIN"))
-  p280c_touch(file.path(site, "libcudf", "include", "cudf", "types.hpp"))
-  writeLines(c("#pragma once", "#define CUDF_VERSION_MAJOR 26", "#define CUDF_VERSION_MINOR 10",
-               "#define CUDF_VERSION_PATCH 2"),
-             file.path(site, "libcudf", "include", "cudf", "version_config.hpp"))
-  p280c_touch(file.path(site, "librmm", "include", "rmm", "rmm.hpp"))
-  cuda <- p280c_cuda(file.path(root, "cuda"), cudart = FALSE, stub = FALSE)
+  cuda <- cfg_cuda(file.path(root, "cuda"))
   p280c_shlib(file.path(cuda, "lib64", "libcudart.so"), "int p280_cudart(void) { return 0; }")
   p280c_shlib(file.path(cuda, "lib64", "stubs", "libcuda.so"), "int p280_cuda(void) { return 0; }",
               soname = "libcuda.so.1")
   before <- p280c_tree(site)
 
-  res <- p280c_configure(p280c_source_build_env(site, cuda, p280c_rcpp(root)))
-  expect_identical(res$status, 0L, info = p280c_info(res))
-  skip_if(is.na(res$makevars))
+  res <- p280c_configure(prefix, root, cuda)
+  expect_identical(res$status, 0L, info = res$output)
   expect_identical(p280c_tree(site), before)
 
   # Link a stand-in binding that calls into libcudf, the way the build does:
@@ -247,13 +244,14 @@ test_that("a binding linked with configure's flags loads the pip-style RAPIDS li
   }
 })
 
-# --- errors on stderr ---------------------------------------------------------------------------
+# --- errors on stderr -----------------------------------------------------------
 
-# Expects configure to fail with the error `error` (start of the ERROR line)
-# and the hint `hint` from the same block on stderr, and nothing of either on
-# stdout.
-p280c_expect_stderr_error <- function(res, error, hint) {
-  info <- p280c_info(res)
+# Expects configure, run with `env`, to fail with the error `error` (start of the
+# ERROR line) and the hint `hint` from the same block on stderr, and nothing of
+# either on stdout.
+p280c_expect_stderr_error <- function(env, error, hint) {
+  res <- cfg_run(env, stubs = FALSE)
+  info <- res$output
   expect_false(res$status == 0L, info = info)
   expect_true(any(startsWith(res$stderr, paste("ERROR:", error))), label = paste("stderr has", error), info = info)
   expect_true(any(grepl(hint, res$stderr, fixed = TRUE)), label = paste("stderr has", hint), info = info)
@@ -262,50 +260,40 @@ p280c_expect_stderr_error <- function(res, error, hint) {
 }
 
 test_that("configure's toolkit errors go to stderr", {
-  p280c_skip()
+  cfg_skip()
   root <- withr::local_tempdir("p280c-")
-  rcpp <- paste0("RCPP_INCLUDE=", p280c_rcpp(root))
-  home <- function(dir) paste0("CUDA_HOME=", dir)
+  cfg_touch(root, "rcpp/Rcpp.h")
+  env <- function(name, ...) {
+    c(CUDA_HOME = cfg_cuda(file.path(root, name), ...), RCPP_INCLUDE = file.path(root, "rcpp"))
+  }
 
-  empty <- file.path(root, "empty")
-  dir.create(empty)
-  p280c_expect_stderr_error(p280c_configure(c(home(empty), rcpp)),
+  p280c_expect_stderr_error(env("empty", header = FALSE, nvcc = NULL, cudart = FALSE, stub = FALSE),
                             "CUDA toolkit not found", "export CUDA_HOME=/path/to/cuda")
-
-  no_nvcc <- p280c_cuda(file.path(root, "no-nvcc"), nvcc = NULL)
-  p280c_expect_stderr_error(p280c_configure(c(home(no_nvcc), rcpp)),
-                            "nvcc not found", "Install a full toolkit")
-
-  odd <- p280c_cuda(file.path(root, "odd"), nvcc = "nvcc: some other output")
-  p280c_expect_stderr_error(p280c_configure(c(home(odd), rcpp)),
+  p280c_expect_stderr_error(env("no-nvcc", nvcc = NULL), "nvcc not found", "Install a full toolkit")
+  p280c_expect_stderr_error(env("odd", nvcc = "nvcc: some other output"),
                             "Could not parse CUDA version", "Expected a 'release X.Y' entry")
-
-  old <- p280c_cuda(file.path(root, "old"), nvcc = "Cuda compilation tools, release 11.8, V11.8.89")
-  p280c_expect_stderr_error(p280c_configure(c(home(old), rcpp)),
+  p280c_expect_stderr_error(env("old", nvcc = "Cuda compilation tools, release 11.8, V11.8.89"),
                             "CUDA 11.8 found", "with RAPIDS libcudf")
 })
 
 test_that("configure's driver, runtime and libcudf errors go to stderr", {
-  p280c_skip()
+  cfg_skip()
   root <- withr::local_tempdir("p280c-")
-  rcpp <- paste0("RCPP_INCLUDE=", p280c_rcpp(root))
-  home <- function(dir) paste0("CUDA_HOME=", dir)
-  force <- "CUPLYR_FORCE_CUDA_STUBS=1"
+  cfg_touch(root, "rcpp/Rcpp.h")
+  env <- function(name, ...) {
+    c(CUDA_HOME = cfg_cuda(file.path(root, name), ...), CUPLYR_FORCE_CUDA_STUBS = "1",
+      RCPP_INCLUDE = file.path(root, "rcpp"))
+  }
 
-  no_stub <- p280c_cuda(file.path(root, "no-stub"), stub = FALSE)
-  p280c_expect_stderr_error(p280c_configure(c(home(no_stub), force, rcpp)),
+  p280c_expect_stderr_error(env("no-stub", stub = FALSE),
                             "CUPLYR_FORCE_CUDA_STUBS is set, but no CUDA stub", "Unset CUPLYR_FORCE_CUDA_STUBS")
-
-  no_cudart <- p280c_cuda(file.path(root, "no-cudart"), cudart = FALSE)
-  p280c_expect_stderr_error(p280c_configure(c(home(no_cudart), force, rcpp)),
+  p280c_expect_stderr_error(env("no-cudart", cudart = FALSE),
                             "libcudart.so not found", "Reinstall the CUDA toolkit")
 
   # configure also looks in a few system paths for libcudf
   defaults <- file.path(c("/usr/local", "/opt/rapids", "/opt/conda", "/usr"), "include", "cudf", "types.hpp")
   skip_if(any(file.exists(defaults)), "a system libcudf is installed")
-  cuda <- p280c_cuda(file.path(root, "cuda"))
-  p280c_expect_stderr_error(p280c_configure(c(home(cuda), force, rcpp)),
-                            "libcudf not found", "export CUDF_HOME=/path/to/cudf")
+  p280c_expect_stderr_error(env("cuda"), "libcudf not found", "export CUDF_HOME=/path/to/cudf")
 })
 
 # Line numbers of `echo` lines of an error block that print on stdout. An error
@@ -366,8 +354,8 @@ test_that("the error-block scan finds blocks printed on stdout", {
 })
 
 test_that("every error block in configure prints on stderr", {
-  p280c_skip()
-  lines <- readLines(file.path(cuplyr_source_root(), "inst", "binding", "configure"), warn = FALSE)
+  cfg_skip()
+  lines <- readLines(cfg_file("configure"), warn = FALSE)
   bad <- p280c_stdout_error_lines(lines)
   expect_identical(sprintf("configure:%d: %s", bad, trimws(lines[bad])), character())
 })

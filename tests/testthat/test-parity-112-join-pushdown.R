@@ -1,13 +1,11 @@
 # #112: a filter above a join pushes its side-only conditions into the join's
-# inputs for every relationship, not only `relationship = "many-to-many"`.
-# dplyr checks the relationship (its many-to-many warning, the one-to-one /
-# one-to-many / many-to-one errors) and `unmatched = "error"` on the join keys
-# of the full inputs, before the filter runs, so the warning or error must stay
-# exactly dplyr's (text, row numbers, class) on inputs where the filter would
-# remove the offending rows. A join that states a relationship or
-# `unmatched = "error"` stays in the lazy plan instead of running at the verb.
-# Helpers f35_inputs()/f35_expect_parity() are in helper-parity-F35.R,
-# pq_write() in helper-parity-F85.R.
+# inputs for every relationship.
+#
+# dplyr checks the relationship and `unmatched = "error"` on the join keys of the
+# full inputs, before the filter runs, so the warning or error must stay exactly
+# dplyr's (text, row numbers, class) on inputs where the filter would remove the
+# offending rows. A join that states a relationship or `unmatched = "error"`
+# stays in the lazy plan instead of running at the verb.
 
 # x: key 1 twice (rows 1-2), an unmatched key 3 (row 4) and an NA key (row 5).
 # y: key 1 twice (rows 2-3), an unmatched key 4 (row 4).
@@ -17,6 +15,9 @@ p112_x <- tibble::tibble(k = c(1L, 1L, 2L, 3L, NA), a = c(1, 2, 30, 40, 50),
                          g = c("u", "u", "v", "v", "w"))
 p112_y <- tibble::tibble(k = c(2L, 1L, 1L, 4L), b = c("p", "q", "r", "s"),
                          w = c(10, 20, 30, 40))
+
+p112_lazy_x <- function() tbl_gpu(p112_x, lazy = TRUE)
+p112_lazy_y <- function() tbl_gpu(p112_y, lazy = TRUE)
 
 # Every condition an expression signals, the value or the error.
 p112_conditions <- function(expr) {
@@ -44,8 +45,7 @@ p112_join_class <- function(cnd) {
 # error (class and message), the same warnings (count; class and message of
 # dplyr's join warnings; message of the others) and, without an error, the
 # same result.
-p112_expect_same_conditions <- function(tables, fn, modes = c("lazy", "mixed", "eager"),
-                                        arrange_by = NULL) {
+p112_expect_same_conditions <- function(tables, fn) {
   want <- p112_conditions(do.call(fn, unname(f35_inputs(tables, "dplyr"))))
   # an error of dplyr's that is not a join condition (a function the test run
   # can't see, a typo) would be matched by the identical error on the GPU side
@@ -55,7 +55,7 @@ p112_expect_same_conditions <- function(tables, fn, modes = c("lazy", "mixed", "
                  info = paste("dplyr's error is not a join condition:",
                               conditionMessage(want$error)))
   }
-  for (m in modes) {
+  for (m in c("lazy", "mixed", "eager")) {
     got <- p112_conditions(collect(do.call(fn, unname(f35_inputs(tables, m)))))
     if (is.null(want$error)) {
       expect_null(got$error, info = paste("error", m))
@@ -83,8 +83,7 @@ p112_expect_same_conditions <- function(tables, fn, modes = c("lazy", "mixed", "
       }
     }
     if (is.null(want$error) && is.null(got$error)) {
-      expect_equal(oracle_normalize(got$value, arrange_by),
-                   oracle_normalize(want$value, arrange_by),
+      expect_equal(oracle_normalize(got$value), oracle_normalize(want$value),
                    info = paste("values", m))
     }
   }
@@ -113,36 +112,42 @@ p112_plan <- function(tbl) {
        right = has_filter(node$right))
 }
 
+# After optimize_ast(), filters sit `above` the join and/or in its `left` and
+# `right` inputs.
+p112_expect_plan <- function(tbl, above, left, right, info = NULL) {
+  expect_equal(p112_plan(tbl), list(above = above, left = left, right = right), info = info)
+}
+
 # ---- the plan: side-only conditions go into each input ----------------------
 
 test_that("a default inner_join() pushes each side's conditions into its input", {
   skip_if_no_gpu()
-  lx <- tbl_gpu(p112_x, lazy = TRUE)
-  ly <- tbl_gpu(p112_y, lazy = TRUE)
-  p <- p112_plan(inner_join(lx, ly, by = "k") |> filter(a > 5, b != "q"))
-  expect_equal(p, list(above = FALSE, left = TRUE, right = TRUE))
+  lx <- p112_lazy_x()
+  ly <- p112_lazy_y()
+  p112_expect_plan(inner_join(lx, ly, by = "k") |> filter(a > 5, b != "q"),
+                   above = FALSE, left = TRUE, right = TRUE)
   # a condition on both sides stays above, the side-only ones still move
-  p <- p112_plan(inner_join(lx, ly, by = "k") |> filter(a > 5, a < w))
-  expect_equal(p, list(above = TRUE, left = TRUE, right = FALSE))
+  p112_expect_plan(inner_join(lx, ly, by = "k") |> filter(a > 5, a < w),
+                   above = TRUE, left = TRUE, right = FALSE)
 })
 
 test_that("a default left_join() pushes its x-side conditions, right_join() its y-side ones", {
   skip_if_no_gpu()
-  lx <- tbl_gpu(p112_x, lazy = TRUE)
-  ly <- tbl_gpu(p112_y, lazy = TRUE)
-  p <- p112_plan(left_join(lx, ly, by = "k") |> filter(a > 5, b != "q"))
-  expect_equal(p, list(above = TRUE, left = TRUE, right = FALSE))
-  p <- p112_plan(right_join(lx, ly, by = "k") |> filter(a > 5, b != "q"))
-  expect_equal(p, list(above = TRUE, left = FALSE, right = TRUE))
+  lx <- p112_lazy_x()
+  ly <- p112_lazy_y()
+  p112_expect_plan(left_join(lx, ly, by = "k") |> filter(a > 5, b != "q"),
+                   above = TRUE, left = TRUE, right = FALSE)
+  p112_expect_plan(right_join(lx, ly, by = "k") |> filter(a > 5, b != "q"),
+                   above = TRUE, left = FALSE, right = TRUE)
   # full_join(): nothing is pushed
-  p <- p112_plan(full_join(lx, ly, by = "k") |> filter(a > 5, b != "q"))
-  expect_equal(p, list(above = TRUE, left = FALSE, right = FALSE))
+  p112_expect_plan(full_join(lx, ly, by = "k") |> filter(a > 5, b != "q"),
+                   above = TRUE, left = FALSE, right = FALSE)
 })
 
 test_that("a stated relationship or unmatched = 'error' stays lazy and pushes too", {
   skip_if_no_gpu()
-  lx <- tbl_gpu(p112_x, lazy = TRUE)
-  ly <- tbl_gpu(p112_y, lazy = TRUE)
+  lx <- p112_lazy_x()
+  ly <- p112_lazy_y()
   joins <- list(
     function() inner_join(lx, ly, by = "k", relationship = "one-to-one"),
     function() inner_join(lx, ly, by = "k", relationship = "one-to-many"),
@@ -155,32 +160,30 @@ test_that("a stated relationship or unmatched = 'error' stays lazy and pushes to
     expect_no_condition(j <- joins[[i]](), class = "cuplyr_plan_break")
     expect_true(has_pending_ops(j), info = i)
     expect_true(is_lazy(j), info = i)
-    p <- p112_plan(filter(j, a > 5, b != "q"))
-    expect_equal(p, list(above = FALSE, left = TRUE, right = TRUE), info = i)
+    p112_expect_plan(filter(j, a > 5, b != "q"), above = FALSE, left = TRUE, right = TRUE, info = i)
   }
   # the left join's check moves no y-side condition
   j <- left_join(lx, ly, by = "k", relationship = "many-to-one")
   expect_true(has_pending_ops(j))
-  expect_equal(p112_plan(filter(j, a > 5, b != "q")),
-               list(above = TRUE, left = TRUE, right = FALSE))
+  p112_expect_plan(filter(j, a > 5, b != "q"), above = TRUE, left = TRUE, right = FALSE)
 })
 
 test_that("multiple = 'first' with a stated relationship keeps the y side whole", {
   skip_if_no_gpu()
-  lx <- tbl_gpu(p112_x, lazy = TRUE)
-  ly <- tbl_gpu(p112_y, lazy = TRUE)
-  p <- p112_plan(inner_join(lx, ly, by = "k", multiple = "first", relationship = "one-to-many") |>
-                   filter(a > 5, b != "q"))
-  expect_equal(p, list(above = TRUE, left = TRUE, right = FALSE))
+  lx <- p112_lazy_x()
+  ly <- p112_lazy_y()
+  p112_expect_plan(inner_join(lx, ly, by = "k", multiple = "first", relationship = "one-to-many") |>
+                     filter(a > 5, b != "q"),
+                   above = TRUE, left = TRUE, right = FALSE)
 })
 
 test_that("relationship = 'many-to-many' still pushes both sides", {
   skip_if_no_gpu()
-  lx <- tbl_gpu(p112_x, lazy = TRUE)
-  ly <- tbl_gpu(p112_y, lazy = TRUE)
-  p <- p112_plan(inner_join(lx, ly, by = "k", relationship = "many-to-many") |>
-                   filter(a > 5, b != "q"))
-  expect_equal(p, list(above = FALSE, left = TRUE, right = TRUE))
+  lx <- p112_lazy_x()
+  ly <- p112_lazy_y()
+  p112_expect_plan(inner_join(lx, ly, by = "k", relationship = "many-to-many") |>
+                     filter(a > 5, b != "q"),
+                   above = FALSE, left = TRUE, right = TRUE)
 })
 
 test_that("a side built with steps the check can read twice still receives its conditions", {
@@ -188,8 +191,8 @@ test_that("a side built with steps the check can read twice still receives its c
   lx <- tbl_gpu(p112_x, lazy = TRUE) |> mutate(a2 = a * 2) |> select(k, a, a2) |>
     rename(kk = k)
   ly <- tbl_gpu(p112_y, lazy = TRUE) |> filter(w > 0)
-  p <- p112_plan(inner_join(lx, ly, by = c(kk = "k")) |> filter(a2 > 5, b != "q"))
-  expect_equal(p, list(above = FALSE, left = TRUE, right = TRUE))
+  p112_expect_plan(inner_join(lx, ly, by = c(kk = "k")) |> filter(a2 > 5, b != "q"),
+                   above = FALSE, left = TRUE, right = TRUE)
 })
 
 # ---- the warning and the errors are dplyr's, from the full inputs -----------
@@ -209,8 +212,8 @@ test_that("the many-to-many warning names the full inputs' rows", {
 
 test_that("the warning comes once, with the result dplyr gives", {
   skip_if_no_gpu()
-  lx <- tbl_gpu(p112_x, lazy = TRUE)
-  ly <- tbl_gpu(p112_y, lazy = TRUE)
+  lx <- p112_lazy_x()
+  ly <- p112_lazy_y()
   got <- p112_conditions(collect(inner_join(lx, ly, by = "k") |> filter(a > 5, b != "q")))
   expect_length(got$warnings, 1L)
   expect_s3_class(got$warnings[[1L]], "dplyr_warning_join_relationship_many_to_many")
@@ -386,14 +389,10 @@ test_that("a side whose steps warn when run still warns once", {
   x <- tibble::tibble(k = c(1L, 1L, 2L), i = c(.Machine$integer.max, 1L, 2L),
                       a = c(1, 2, 30))
   y <- p112_y
-  want <- p112_conditions(
-    x |> mutate(s = i + 1L) |> inner_join(y, by = "k") |> filter(a > 5)
-  )
-  got <- p112_conditions(collect(
-    tbl_gpu(x, lazy = TRUE) |> mutate(s = i + 1L) |> inner_join(tbl_gpu(y, lazy = TRUE), by = "k") |>
-      filter(a > 5)
-  ))
-  overflow <- function(ws) sum(vapply(ws, function(w) grepl("integer overflow", conditionMessage(w)), NA))
+  query <- function(x, y) mutate(x, s = i + 1L) |> inner_join(y, by = "k") |> filter(a > 5)
+  want <- p112_conditions(query(x, y))
+  got <- p112_conditions(collect(query(tbl_gpu(x, lazy = TRUE), tbl_gpu(y, lazy = TRUE))))
+  overflow <- function(ws) sum(grepl("integer overflow", vapply(ws, conditionMessage, "")))
   m2m <- function(ws) sum(vapply(ws, inherits, NA, "dplyr_warning_join_relationship_many_to_many"))
   expect_identical(overflow(got$warnings), overflow(want$warnings))
   expect_identical(m2m(got$warnings), m2m(want$warnings))
@@ -412,8 +411,8 @@ test_that("a self-join warns once", {
 
 test_that("a stated relationship's error comes at collect() with dplyr's text", {
   skip_if_no_gpu()
-  lx <- tbl_gpu(p112_x, lazy = TRUE)
-  ly <- tbl_gpu(p112_y, lazy = TRUE)
+  lx <- p112_lazy_x()
+  ly <- p112_lazy_y()
   j <- inner_join(lx, ly, by = "k", relationship = "many-to-one")
   want <- tryCatch(inner_join(p112_x, p112_y, by = "k", relationship = "many-to-one"),
                    error = identity)
@@ -481,27 +480,19 @@ test_that("parquet inputs give dplyr's result, warning and errors", {
   f1 <- pq_write(d$fl, row_group_size = 2000L)
   f2 <- pq_write(d$cr)
   f3 <- pq_write(cr_dup)
-  want_ok <- dplyr::inner_join(tibble::as_tibble(d$fl), tibble::as_tibble(d$cr), by = "carrier") |>
-    dplyr::filter(distance > 2800L, founded < 1925L)
   for (rel in list(NULL, "many-to-one")) {
-    got <- read_parquet_gpu(f1, lazy = TRUE) |>
-      inner_join(read_parquet_gpu(f2, lazy = TRUE), by = "carrier", relationship = rel) |>
-      filter(distance > 2800L, founded < 1925L) |>
-      collect()
-    expect_equal(oracle_normalize(got), oracle_normalize(want_ok))
-  }
-  for (rel in list(NULL, "many-to-one")) {
-    want <- p112_conditions(
-      dplyr::inner_join(tibble::as_tibble(d$fl), tibble::as_tibble(cr_dup), by = "carrier",
-                        relationship = rel) |>
-        dplyr::filter(distance > 2800L, founded < 1925L)
-    )
-    got <- p112_conditions(
-      read_parquet_gpu(f1, lazy = TRUE) |>
-        inner_join(read_parquet_gpu(f3, lazy = TRUE), by = "carrier", relationship = rel) |>
-        filter(distance > 2800L, founded < 1925L) |>
-        collect()
-    )
+    query <- function(x, y) {
+      inner_join(x, y, by = "carrier", relationship = rel) |>
+        filter(distance > 2800L, founded < 1925L)
+    }
+    gpu_query <- function(y_file) {
+      query(read_parquet_gpu(f1, lazy = TRUE), read_parquet_gpu(y_file, lazy = TRUE))
+    }
+    expect_equal(oracle_normalize(collect(gpu_query(f2))),
+                 oracle_normalize(query(tibble::as_tibble(d$fl), tibble::as_tibble(d$cr))))
+
+    want <- p112_conditions(query(tibble::as_tibble(d$fl), tibble::as_tibble(cr_dup)))
+    got <- p112_conditions(collect(gpu_query(f3)))
     if (is.null(want$error)) {
       expect_null(got$error)
       expect_identical(length(got$warnings), length(want$warnings))

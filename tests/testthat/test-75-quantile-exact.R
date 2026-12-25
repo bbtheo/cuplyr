@@ -1,4 +1,4 @@
-# #75: a grouped quantile() is R's type 7 to the bit. The interpolation
+# A grouped quantile() is R's type 7 to the bit. The interpolation
 # (1 - h) * x[lo] + h * x[hi] is written out from cudf's LOWER and HIGHER
 # elements, each step its own operation, instead of cudf's LINEAR (a few ulps off).
 
@@ -235,14 +235,14 @@ test_that("the label worked out for a probability is quantile()'s own", {
     for (p in probs) {
       for (expr in list(rlang::expr(quantile(x, !!p)), rlang::expr(quantile(x, probs = !!p)),
                         rlang::expr(quantile(x, probs = !!p, type = 7)))) {
-        got <- extract_quantile_probs(expr, globalenv(), rlang::new_quosure(expr))$qnames
+        got <- extract_quantile_probs(expr, globalenv())$qnames
         expect_identical(got, names(stats::quantile(0, p)))
       }
     }
     for (digits in c(1, 2, 3, 7, 10, 15, 17)) {
       for (p in probs) {
         expr <- rlang::expr(quantile(x, !!p, digits = !!digits))
-        got <- extract_quantile_probs(expr, globalenv(), rlang::new_quosure(expr))$qnames
+        got <- extract_quantile_probs(expr, globalenv())$qnames
         expect_identical(got, names(stats::quantile(0, p, digits = digits)))
       }
     }

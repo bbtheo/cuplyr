@@ -1,14 +1,13 @@
-# F28 acceptance tests: group_nest() / nest_by() / nest_join() on tbl_gpu.
+# group_nest() / nest_by() / nest_join() on tbl_gpu.
 #
-# Contract (tier A, dplyr 1.2.1):
+# Contract (dplyr 1.2.1):
 # - group_nest() and nest_by() forward `...` (including `.drop`) to
 #   group_by() exactly as dplyr does, so `.drop = TRUE` drops empty factor
 #   levels (conformance: test-group-nest.R "group_nest() respects .drop").
-# - nest_join() accepts a host `y` with `copy = TRUE`; since F53 a host `y`
-#   with `copy = FALSE` raises the same auto_copy() error as the other GPU
-#   joins (the F05 copy rule, deferred from F28 and F49).
+# - nest_join() accepts a host `y` with `copy = TRUE`; a host `y` with
+#   `copy = FALSE` raises the same auto_copy() error as the other GPU joins.
 # - Everything else (name default, keep, na_matches, unmatched, the `...`
-#   check, by = NULL / character() / join_by()) keeps matching dplyr.
+#   check, by = NULL / character() / join_by()) matches dplyr.
 #
 # All three verbs return host objects (tibble / rowwise_df / x's class with a
 # list-column), never a tbl_gpu.
@@ -51,11 +50,6 @@ f28_y <- function() {
   )
 }
 
-# Run both the eager and the lazy oracle comparison.
-f28_both <- function(df, pipeline, ...) {
-  expect_same_as_dplyr(df, pipeline, ...)
-  expect_same_as_dplyr_lazy(df, pipeline, ...)
-}
 
 # A pipeline that nest_joins its input with `y`: a tbl_gpu copy of `y` on the
 # GPU side (eager or lazy per `lazy_y`), the plain tibble on the oracle side.
@@ -77,25 +71,25 @@ test_that("group_nest() respects .drop = TRUE (conformance case)", {
     nested <- dplyr::group_nest(tbl_gpu(df, lazy = lazy), f, .drop = TRUE)
     expect_equal(nrow(nested), 1L)
   }
-  f28_both(df, function(t) dplyr::group_nest(t, f, .drop = TRUE))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, f, .drop = TRUE))
 })
 
 test_that("group_nest() .drop matches dplyr on factor, NA and multi-column keys", {
   skip_if_no_gpu()
   df <- f28_fct()
-  f28_both(df, function(t) dplyr::group_nest(t, f, .drop = TRUE))
-  f28_both(df, function(t) dplyr::group_nest(t, f, .drop = FALSE))
-  f28_both(df, function(t) dplyr::group_nest(t, f))
-  f28_both(df, function(t) dplyr::group_nest(t, f, g, .drop = TRUE))
-  f28_both(df, function(t) dplyr::group_nest(t, f, g, .drop = FALSE))
-  f28_both(df, function(t) dplyr::group_nest(t, f, .drop = TRUE, keep = TRUE))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, f, .drop = TRUE))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, f, .drop = FALSE))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, f))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, f, g, .drop = TRUE))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, f, g, .drop = FALSE))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, f, .drop = TRUE, keep = TRUE))
 })
 
 test_that("group_nest() evaluates .drop in the caller's environment", {
   skip_if_no_gpu()
   df <- f28_fct()
   drop_it <- TRUE
-  f28_both(df, function(t) dplyr::group_nest(t, f, .drop = drop_it))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, f, .drop = drop_it))
   res <- dplyr::group_nest(tbl_gpu(df), f, .drop = drop_it)
   expect_equal(as.character(res$f), c("b", "d", NA))
 })
@@ -103,22 +97,22 @@ test_that("group_nest() evaluates .drop in the caller's environment", {
 test_that("group_nest() on grouped input keeps the grouping's .drop", {
   skip_if_no_gpu()
   df <- f28_fct()
-  f28_both(df, function(t) dplyr::group_nest(dplyr::group_by(t, f, .drop = FALSE)))
-  f28_both(df, function(t) dplyr::group_nest(dplyr::group_by(t, f, .drop = TRUE)))
-  f28_both(df, function(t) dplyr::group_nest(dplyr::group_by(t, f, .drop = FALSE), keep = TRUE))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(dplyr::group_by(t, f, .drop = FALSE)))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(dplyr::group_by(t, f, .drop = TRUE)))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(dplyr::group_by(t, f, .drop = FALSE), keep = TRUE))
 })
 
 test_that("group_nest() options, computed keys, empty and ungrouped input match dplyr", {
   skip_if_no_gpu()
   df <- f28_types()
-  f28_both(df, function(t) dplyr::group_nest(t, k))
-  f28_both(df, function(t) dplyr::group_nest(t, chr, lg, .key = "rows"))
-  f28_both(df, function(t) dplyr::group_nest(t, dt, keep = TRUE))
-  f28_both(df, function(t) dplyr::group_nest(t, fct))
-  f28_both(df, function(t) dplyr::group_nest(t, odd = k %% 2L))
-  f28_both(df, function(t) dplyr::group_nest(t))
-  f28_both(df[0, ], function(t) dplyr::group_nest(t, k))
-  f28_both(df[0, ], function(t) dplyr::group_nest(t, fct, .drop = FALSE))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, k))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, chr, lg, .key = "rows"))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, dt, keep = TRUE))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, fct))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t, odd = k %% 2L))
+  expect_dplyr_both(df, function(t) dplyr::group_nest(t))
+  expect_dplyr_both(df[0, ], function(t) dplyr::group_nest(t, k))
+  expect_dplyr_both(df[0, ], function(t) dplyr::group_nest(t, fct, .drop = FALSE))
 })
 
 test_that("group_nest() returns a tibble whose list-column holds tibbles", {
@@ -149,10 +143,10 @@ test_that("group_nest() on grouped input warns about `...` like dplyr", {
 test_that("nest_by() respects .drop = TRUE", {
   skip_if_no_gpu()
   df <- f28_fct()
-  f28_both(df, function(t) dplyr::nest_by(t, f, .drop = TRUE))
-  f28_both(df, function(t) dplyr::nest_by(t, f, g, .drop = TRUE))
-  f28_both(df, function(t) dplyr::nest_by(t, f, .drop = FALSE))
-  f28_both(df, function(t) dplyr::nest_by(t, f))
+  expect_dplyr_both(df, function(t) dplyr::nest_by(t, f, .drop = TRUE))
+  expect_dplyr_both(df, function(t) dplyr::nest_by(t, f, g, .drop = TRUE))
+  expect_dplyr_both(df, function(t) dplyr::nest_by(t, f, .drop = FALSE))
+  expect_dplyr_both(df, function(t) dplyr::nest_by(t, f))
   res <- dplyr::nest_by(tbl_gpu(df), f, .drop = TRUE)
   expect_equal(as.character(res$f), c("b", "d", NA))
 })
@@ -160,10 +154,10 @@ test_that("nest_by() respects .drop = TRUE", {
 test_that("nest_by() options and grouped input match dplyr and return a rowwise_df", {
   skip_if_no_gpu()
   df <- f28_types()
-  f28_both(df, function(t) dplyr::nest_by(t, k, .key = "rows", .keep = TRUE))
-  f28_both(df, function(t) dplyr::nest_by(t, odd = k %% 2L))
-  f28_both(df, function(t) dplyr::nest_by(dplyr::group_by(t, fct, .drop = FALSE)))
-  f28_both(df[0, ], function(t) dplyr::nest_by(t, chr))
+  expect_dplyr_both(df, function(t) dplyr::nest_by(t, k, .key = "rows", .keep = TRUE))
+  expect_dplyr_both(df, function(t) dplyr::nest_by(t, odd = k %% 2L))
+  expect_dplyr_both(df, function(t) dplyr::nest_by(dplyr::group_by(t, fct, .drop = FALSE)))
+  expect_dplyr_both(df[0, ], function(t) dplyr::nest_by(t, chr))
   for (lazy in c(FALSE, TRUE)) {
     res <- dplyr::nest_by(tbl_gpu(df, lazy = lazy), chr)
     expect_false(is_tbl_gpu(res))
@@ -191,11 +185,11 @@ test_that("nest_join() with copy = TRUE matches dplyr (eager and lazy x)", {
   y <- f28_y()
   y_df <- as.data.frame(y)
   y0 <- y[0, ]
-  f28_both(f28_x(), function(t) dplyr::nest_join(t, y, by = "k", copy = TRUE))
+  expect_dplyr_both(f28_x(), function(t) dplyr::nest_join(t, y, by = "k", copy = TRUE))
   # a base data.frame y nests base data frames, exactly as on host data
-  f28_both(f28_x(), function(t) dplyr::nest_join(t, y_df, by = "k", copy = TRUE))
-  f28_both(f28_x(), function(t) dplyr::nest_join(t, y0, by = "k", copy = TRUE))
-  f28_both(f28_x(), function(t) {
+  expect_dplyr_both(f28_x(), function(t) dplyr::nest_join(t, y_df, by = "k", copy = TRUE))
+  expect_dplyr_both(f28_x(), function(t) dplyr::nest_join(t, y0, by = "k", copy = TRUE))
+  expect_dplyr_both(f28_x(), function(t) {
     dplyr::nest_join(dplyr::group_by(t, g), y, by = "k", copy = TRUE)
   })
   res <- dplyr::nest_join(tbl_gpu(f28_x()), y, by = "k", copy = TRUE)
@@ -209,12 +203,12 @@ test_that("nest_join() with a tbl_gpu y matches dplyr (eager and lazy, both side
   skip_if_no_gpu()
   y <- f28_y()
   for (lazy_y in c(FALSE, TRUE)) {
-    f28_both(f28_x(), f28_nest_join_pipe(y, by = "k", lazy_y = lazy_y))
-    f28_both(f28_x(), f28_nest_join_pipe(y, by = "k", keep = TRUE, lazy_y = lazy_y))
-    f28_both(f28_x(), f28_nest_join_pipe(y, by = "k", na_matches = "never", lazy_y = lazy_y))
-    f28_both(f28_x(), f28_nest_join_pipe(y, by = "k", name = "m", lazy_y = lazy_y))
-    f28_both(f28_x(), f28_nest_join_pipe(y, by = dplyr::join_by(k >= k), lazy_y = lazy_y))
-    f28_both(f28_x(), f28_nest_join_pipe(y[0, ], by = "k", lazy_y = lazy_y))
+    expect_dplyr_both(f28_x(), f28_nest_join_pipe(y, by = "k", lazy_y = lazy_y))
+    expect_dplyr_both(f28_x(), f28_nest_join_pipe(y, by = "k", keep = TRUE, lazy_y = lazy_y))
+    expect_dplyr_both(f28_x(), f28_nest_join_pipe(y, by = "k", na_matches = "never", lazy_y = lazy_y))
+    expect_dplyr_both(f28_x(), f28_nest_join_pipe(y, by = "k", name = "m", lazy_y = lazy_y))
+    expect_dplyr_both(f28_x(), f28_nest_join_pipe(y, by = dplyr::join_by(k >= k), lazy_y = lazy_y))
+    expect_dplyr_both(f28_x(), f28_nest_join_pipe(y[0, ], by = "k", lazy_y = lazy_y))
   }
 })
 
@@ -232,7 +226,7 @@ test_that("nest_join() default name comes from the y expression", {
 test_that("nest_join() keeps grouped x grouped and handles pending lazy ops on both sides", {
   skip_if_no_gpu()
   y <- f28_y()
-  f28_both(f28_x(), function(t) {
+  expect_dplyr_both(f28_x(), function(t) {
     yy <- if (is_tbl_gpu(t)) dplyr::filter(tbl_gpu(y, lazy = TRUE), !is.na(b)) else dplyr::filter(y, !is.na(b))
     dplyr::nest_join(dplyr::group_by(dplyr::mutate(t, k2 = k), g), yy, by = "k")
   })
@@ -275,10 +269,10 @@ test_that("nest_join() nests every column type of y", {
   ty <- f28_types()
   tx <- tibble::tibble(k = c(1L, 2L, 3L, NA, 7L), z = 1:5)
   for (lazy_y in c(FALSE, TRUE)) {
-    f28_both(tx, f28_nest_join_pipe(ty, by = "k", lazy_y = lazy_y))
-    f28_both(tx, f28_nest_join_pipe(ty, by = "k", keep = TRUE, lazy_y = lazy_y))
+    expect_dplyr_both(tx, f28_nest_join_pipe(ty, by = "k", lazy_y = lazy_y))
+    expect_dplyr_both(tx, f28_nest_join_pipe(ty, by = "k", keep = TRUE, lazy_y = lazy_y))
   }
   # keys of other types
-  f28_both(ty, f28_nest_join_pipe(ty, by = c("chr", "dt")))
-  f28_both(ty, f28_nest_join_pipe(ty, by = "fct"))
+  expect_dplyr_both(ty, f28_nest_join_pipe(ty, by = c("chr", "dt")))
+  expect_dplyr_both(ty, f28_nest_join_pipe(ty, by = "fct"))
 })

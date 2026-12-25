@@ -58,8 +58,6 @@ unlink(
       "AGENTS.md",
       "CLAUDE.html",
       "CLAUDE.md",
-      "DEVELOPER_GUIDE.html",
-      "DEVELOPER_GUIDE.md",
       "PULL_REQUEST_TEMPLATE.html",
       "PULL_REQUEST_TEMPLATE.md"
     )

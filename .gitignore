@@ -42,8 +42,6 @@ scratchpad/
 .github/pkg.lock
 .github/pkg.lock.key
 
-#becnhmark data
-benchmark_data/
 /.quarto/
 docs
 .cuplyr-env

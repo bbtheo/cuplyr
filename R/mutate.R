@@ -416,19 +416,14 @@
 mutate.tbl_gpu <- function(.data, ..., .by = NULL,
                            .keep = c("all", "used", "unused", "none"),
                            .before = NULL, .after = NULL) {
-  # (the default is the first choice; an argument forwarded from a caller's
-  # missing one goes through match.arg(), whose error it keeps)
+  # (an argument forwarded from a caller's missing one keeps match.arg()'s error)
   .keep <- if (missing(.keep) && is.call(substitute(.keep))) "all" else match.arg(.keep)
   p <- sys.parent()
   caller_fn <- if (p > 0L) sys.function(p)
   inform_colwise_grouped(.data, "mutate", caller_fn)
-  # (F88: dplyr's add_tally() builds this mutate() from its `wt`, so a fallback
-  # of it is add_tally()'s, for that wt. `wt` is read only once add_tally() has
-  # turned it into a quosure: a still-lazy binding is the user's promise, which
-  # reading here would force.)
-  # (dplyr's add_tally() lives in dplyr's namespace: a caller that does not is
-  # not it, which spares the `::` lookup on the usual call from a test or a
-  # user's function)
+  # dplyr's add_tally() builds this mutate() from its `wt`, so a fallback is reported
+  # as add_tally()'s, for that wt. A still-lazy `wt` binding is the user's promise,
+  # which reading would force. (The namespace test spares other callers the `::`.)
   if (p > 0L && identical(environmentName(environment(caller_fn)), "dplyr") &&
       identical(caller_fn, dplyr::add_tally)) {
     wt_env <- sys.frame(p)
@@ -443,21 +438,16 @@ mutate.tbl_gpu <- function(.data, ..., .by = NULL,
   }
   check_unique_input_names(.data)
 
-  # quos(...) of the method's own dots is what enquos(...) returns (the same
-  # quosures, names and unquoting), at a seventh of the cost of enquos()'s
-  # argument matching, except for dots named like enquos()'s own arguments
-  # (see the "Capture" bullet in .claude/reference/architecture.md); dplyr's
-  # dplyr_quosures() captures mutate()'s dots with quos() too.
+  # quos(...) gives what enquos(...) does at a seventh of its cost, except for dots
+  # named like enquos()'s own arguments, where dplyr's dplyr_quosures() uses quos() too.
   dots <- rlang::quos(..., .ignore_empty = "all")
-  # (an argument that wasn't given is the NULL quosure; skips three enquo()s.
-  # missing() is also TRUE for an argument forwarded from a caller's missing
-  # one, whose substitute() is that caller's symbol rather than the NULL
-  # default: that one goes through enquo(), so dplyr's error stays.)
+  # (a missing argument is the NULL quosure, which skips an enquo(). One forwarded from
+  # a caller's missing argument is missing() too, but its substitute() is a symbol:
+  # enquo() then keeps dplyr's error.)
   by_quo <- if (missing(.by) && is.null(substitute(.by))) null_quo else rlang::enquo(.by)
   before_quo <- if (missing(.before) && is.null(substitute(.before))) null_quo else rlang::enquo(.before)
   after_quo <- if (missing(.after) && is.null(substitute(.after))) null_quo else rlang::enquo(.after)
 
-  # (F88: the reasons this call's dots record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
   if (is_rowwise_gpu(.data)) {
@@ -466,22 +456,18 @@ mutate.tbl_gpu <- function(.data, ..., .by = NULL,
   mutate_run(.data, dots, by_quo, .keep, before_quo, after_quo)
 }
 
-# mutate() of a rowwise table (F49). Elementwise expressions are the
-# vectorised mutate() (every column is one value per row), so the native path is
-# the ordinary one run with the rowwise vars as protected columns instead of
-# groups (mutate_run(rowwise = TRUE)), after rowwise_rewrite_dots() turned the
-# row aggregates into horizontal GPU ops. The attempt is all-or-nothing
-# (rowwise_attempt()): `.by` (an error in dplyr), a shape the rewrite or the
-# parser does not know, a window call, anything that would fall back or fail
-# natively reruns the WHOLE call in dplyr with the user's dots, so dplyr
-# produces its own result or error.
-# @keywords internal
+# mutate() of a rowwise table. Elementwise expressions are the vectorised mutate(), so
+# the native path is mutate_run(rowwise = TRUE) (the rowwise vars are columns to keep,
+# not groups) on dots whose row aggregates rowwise_rewrite_dots() turned into
+# horizontal GPU ops. It is all-or-nothing (rowwise_attempt()): `.by` (an error in
+# dplyr), a shape the rewrite or the parser does not know, a window call or any native
+# failure reruns the whole call in dplyr with the user's dots.
 mutate_rowwise <- function(.data, dots, by_quo, keep, before_quo, after_quo) {
-  cpu <- function(detail = NULL) mutate_expr_fallback(.data, dots, keep, before_quo, after_quo, by_quo, detail = detail)
+  cpu <- function(reason = NULL) mutate_expr_fallback(.data, dots, keep, before_quo, after_quo, by_quo, reason = reason)
   if (!quo_is_null_fast(by_quo)) {
     return(cpu())
   }
-  # F77: a function of the user's with a native op's name runs in dplyr
+  # a function of the user's with a native op's name runs in dplyr
   shadowed <- shadow_screen_text(dots)
   if (!is.null(shadowed)) {
     return(cpu(shadowed))
@@ -500,24 +486,14 @@ mutate_rowwise <- function(.data, dots, by_quo, keep, before_quo, after_quo) {
   if (is.null(res)) rowwise_rerun(cpu, dots) else rowwise_column_order(res)
 }
 
-# mutate.tbl_gpu()'s body on captured arguments. `rowwise = TRUE` (a rowwise
-# `.data`, whose dots rowwise_rewrite_dots() has rewritten): the table's groups
-# are the rowwise vars, which this treats as columns to keep, never as groups
-# to compute over; the checks of rowwise_expressions_ok() bail out of the call.
+# mutate.tbl_gpu()'s body on captured arguments. With `rowwise = TRUE` the dots are
+# rowwise_rewrite_dots()'s, and the table's groups are the rowwise vars: kept, never
+# computed over. An error in a dot loop reads `user_dots`, `.data`, `fallback_data`,
+# `verb_groups`, `by_given` and `rowwise` from this frame (R/mutate-errors.R).
 mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwise = FALSE) {
-
-  # Phase 5, task W6: `.by=` resolution. resolve_by() (R/execute.R) errors
-  # immediately if `.data` is already grouped (matching dplyr's own
-  # "Can't supply `.by`..." message verbatim) -- checked up front, before
-  # any dots-related early return, since dplyr raises this error even for
-  # a zero-dot call (verified empirically). `verb_groups` is what actually
-  # drives the window-function machinery below: `by_cols` when `.by=` was
-  # supplied, `.data$groups` otherwise (identical to `group_by()`-driven
-  # mutate). The result is ALWAYS ungrouped when `.by=` was used -- this
-  # falls out automatically, with no special-casing needed, because
-  # resolve_by() already guarantees `.data` itself is ungrouped in that
-  # case, and push_op()'s propagate_groups() only ever propagates
-  # `.data$groups` (never `verb_groups`) into the result.
+  # `.by` is resolved before any early return: dplyr raises its error on grouped data
+  # even for a call without dots. A `.by` result is ungrouped because `.data` is:
+  # push_op() propagates `.data$groups`, never `verb_groups`.
   by_given <- !quo_is_null_fast(by_quo)
   # (its errors report mutate(), the method's frame, as dplyr's do)
   by_cols <- if (rowwise || !by_given) {
@@ -526,12 +502,10 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
     resolve_by(.data, by_quo, ".by", call = parent.frame(), verb = "mutate")
   }
   verb_groups <- if (by_given) by_cols else if (rowwise) character() else .subset2(.data, "groups")
+  ungrouped <- !rowwise && length(verb_groups) == 0L
 
-  # (`.before` and `.after` together are an error of the relocation that follows
-  # the dots: mutate_keep_select_node())
-
-  # Zero-column table with rows: after the arguments are validated against
-  # `.data` (an invalid `.by` must still error), dplyr runs the call.
+  # dplyr runs a zero-column table with rows, once the arguments are validated against
+  # `.data` (an invalid `.by` must still error).
   if (length(dots) > 0L && is_zero_column_with_rows(.data)) {
     return(mutate_expr_fallback(.data, dots, .keep, before_quo, after_quo, by_quo,
                                 reason = "the table has no columns but has rows."))
@@ -546,9 +520,8 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
   orig_names <- orig_schema$names
   orig_groups <- if (rowwise) .subset2(.data, "groups") else verb_groups
 
-  # F77: a call whose head resolves to a function of the user's rather than the
-  # native op (a local `abs()`) is dplyr's to run, whole, before any rewrite.
-  # (A rowwise call was screened by mutate_rowwise(); its dots are rewritten.)
+  # A call to a function of the user's with a native op's name (a local `abs()`) sends
+  # the whole call to dplyr, before any rewrite. (mutate_rowwise() has screened its dots.)
   if (!rowwise) {
     shadowed <- shadow_screen_text(dots)
     if (!is.null(shadowed)) {
@@ -556,63 +529,46 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
     }
   }
 
-  # F75: dplyr evaluates a dot once per group, the native path folds a
-  # column-free call once. Only a pure call is the same either way
-  # (impure_const_call_text()): any other call in a grouped or `.by`
-  # call sends the whole call to dplyr, before any rewrite or parse.
+  # dplyr evaluates a dot once per group, the native path folds a column-free call once:
+  # only a pure call is the same either way, so any other sends the call to dplyr.
   if (!rowwise && length(verb_groups) > 0L) {
     impure <- impure_const_call_text(dots, orig_schema)
     if (!is.null(impure)) {
       return(mutate_expr_fallback(.data, dots, .keep, before_quo, after_quo, by_quo, reason = impure))
     }
-    # (F83: every column-free call is pure, so a fold that warns may be given up)
+    # (every column-free call is pure, so a fold that warns may be given up)
     fallback_mark_screened()
   }
 
-  # Phase 10: across()/if_any()/if_all()/pick()/cur_*() -- see R/across.R's
-  # own module docs for the full design. Anything genuinely unsupported
-  # (pick()-as-data-frame, cur_group()/cur_group_rows()/cur_data()/
-  # cur_data_all()/c_across(), a nested (non-top-level) across()/if_any()/
-  # if_all(), or `across(.unpack = TRUE)`) routes the WHOLE mutate() call
-  # through the CPU fallback below -- checked BEFORE cur_group_id()
-  # substitution/materialization, so a call that's going to fall back
-  # anyway never pays for that materialization first.
-  # cur_group()$key and length(cur_group_rows()) are plain expressions; the
-  # CPU fallbacks keep the dots as the user wrote them.
-  # (#30: an error in a dot loop names `user_dots`, `.data`/`fallback_data`,
-  # `verb_groups` and `by_given` of this frame, see R/mutate-errors.R)
+  # across()-family calls (R/across.R): a shape with no GPU form sends the whole call to
+  # dplyr, checked before cur_group_id() is materialized.
   user_dots <- dots
   dots <- colwise_rewrite_dots(dots, orig_schema)
-  # (dots that mention none of the names the next screens look for pass them
-  # all unchanged: dots_scan(), which also says whether one names min() or max(),
-  # F124)
+  # (0L or 1L: the dots mention none of the names the next screens look for, which
+  # would leave them unchanged; 1L: one names min() or max())
   scan <- if (length(dots) > 0L) dots_scan(dots) else 2L
   plain <- scan < 2L
   if (!plain) {
     dots <- rewrite_context_dots(dots, verb_groups, sequential = TRUE, name_unnamed = TRUE)
     if (dots_need_fallback(dots)) {
-      return(mutate_across_fallback(.data, user_dots, .keep, before_quo, after_quo, by_quo))
+      return(mutate_expr_fallback(.data, user_dots, .keep, before_quo, after_quo, by_quo,
+                                  reason = fallback_failed_reason(user_dots, across_fallback_default)))
     }
   }
 
-  # Expand before cur_group_id() substitution, so a call that falls back
-  # never pays for the substitution's GPU work and the helper column is never
-  # in `.cols`'s selectable universe.
+  # Expanded before cur_group_id()'s substitution, so a call that falls back never pays
+  # for its GPU work and `.cols` can't select the helper column.
   expanded <- if (plain) expand_plain_dots(dots) else expand_across_dots(dots, orig_schema, verb_groups, "mutate")
   if (isTRUE(attr(expanded, "needs_fallback"))) {
-    return(mutate_across_fallback(.data, user_dots, .keep, before_quo, after_quo, by_quo))
+    return(mutate_expr_fallback(.data, user_dots, .keep, before_quo, after_quo, by_quo,
+                                reason = fallback_failed_reason(user_dots, across_fallback_default)))
   }
-  # The CPU fallbacks below re-run dplyr on the table and the ORIGINAL user
-  # dots as they were BEFORE across() expansion and cur_group_id()
-  # substitution. dplyr then computes cur_group_id() itself (the helper column
-  # never reaches the result), does its own pre-dot evaluation for a staged
-  # across() (the temps never exist there), and calls `.fns` values with
-  # their own environment: an inlined body would instead read any column an
-  # earlier dot creates, including ones an unnamed data-frame dot splices in.
+  # The CPU fallbacks below run dplyr on the table and dots as the user wrote them: no
+  # helper column or staged temp can leak, and `.fns` values keep their environment (an
+  # inlined body would read the columns an earlier dot creates).
   staged_temps <- attr(expanded, "staged_temps")
   provenance <- attr(expanded, "provenance")
   fallback_data <- .data
-  fallback_dots <- user_dots
   cgid <- if (plain) {
     list(data = .data, dots = expanded, used = FALSE)
   } else {
@@ -621,45 +577,23 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
   .data <- cgid$data
   if (isTRUE(cgid$used)) orig_schema <- current_schema(.data)
   dots <- cgid$dots
-  # (#74) a min()/max(na.rm = TRUE) whose type is the data's, or whose warning
-  # the window plan can't name, sends the call to dplyr after the parse, which
-  # has folded the column-free calls of every dot by then (a grouped call was
-  # screened above): narm_screen()
-  # (the one scan of min()/max() mentions, F124's below too: a plain call was
-  # scanned above, an expanded one is scanned here)
+  # A min()/max(na.rm = TRUE) may send the call to dplyr after the parse, which has
+  # folded the column-free calls of every dot by then: narm_screen() (a grouped call was
+  # screened above).
   mentions_minmax <- if (plain) scan == 1L else minmax_dots_mention(dots)
-  if (!rowwise && length(verb_groups) == 0L) {
+  if (ungrouped) {
     impure <- narm_screen(dots, orig_schema, mentions = mentions_minmax)
     if (!is.null(impure)) {
-      return(mutate_expr_fallback(fallback_data, fallback_dots, .keep, before_quo, after_quo, by_quo,
+      return(mutate_expr_fallback(fallback_data, user_dots, .keep, before_quo, after_quo, by_quo,
                                   reason = impure))
     }
   }
 
-  # Phase 11, task L1: universal expression-level CPU fallback. Every dot is
-  # parsed via the SAME ir_parse_quo()-driven parser as before -- the only
-  # change is what happens when a dot's shape isn't recognized at all
-  # (`ir_parse_quo()` returns NULL, as opposed to throwing a genuine parse
-  # error like "column not found"): instead of parse_mutate_dots()'s old
-  # hard stop() (now a defensive, internal-only fallback -- see that
-  # function's `stop_on_unparseable` docs), it signals NULL back here, and
-  # the WHOLE mutate() call is re-run on the CPU via mutate_expr_fallback(),
-  # on the pre-substitution table with the original dots re-injected.
-  # A genuine THROWN error (e.g. an undefined column/environment variable)
-  # is NOT caught here -- it propagates normally, preserving every existing
-  # pinned error-message test (scratchpad/phase11_design.md's "NULL-vs-throw
-  # trigger rule").
-  # Vector literals (`y = 1:5`) are native only for an ungrouped, no-`.by`
-  # call; per-group evaluation is dplyr's job (CPU fallback).
   evaluated <- new.env(parent = emptyenv())
-  # F124: a window min()/max() over an empty group (a zero-row table, the empty
-  # groups of a `.drop = FALSE` grouping) is a double in dplyr whatever the
-  # argument's type. The empty groups of the call are read before its dots are
-  # parsed when the table can say (minmax_window_setup()); none empty, nothing
-  # more is done (minmax_win_open() gives NULL). A lazy table whose pending steps
-  # change the rows is parsed as if none were empty, and runs them below if a
-  # parsed call needs the answer (minmax_win_needs_run()). Every exit after a
-  # run goes back to lazy (mutate_done()).
+  # A window min()/max() over an empty group is a double in dplyr whatever the argument's
+  # type. The empty groups are found before the parse when the table can say
+  # (minmax_win_open(), NULL when none is empty). A lazy table whose pending steps change
+  # the rows is parsed as if none were, and asked below if a parsed call needs it.
   mm <- NULL
   back_to_lazy <- FALSE
   if (!rowwise && mentions_minmax) {
@@ -667,15 +601,11 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
     verb_frame <- sys.parent()
     mm <- minmax_win_open(.data, by_given, "mutate", verb_frame,
                           user_dots, dots, provenance$origin)
-    # A column-free call that is not known to be pure (`max(x + runif(1))` in
-    # an ungrouped call; a grouped or `.by` one went to dplyr above, F75) must
-    # be evaluated once, so it is not parsed twice: the facts are found before
-    # the one parse, by running the steps (an in-memory plan) or, for a plan
-    # over a parquet scan, which is never run whole, by a pruned query
-    # (minmax_scan_resolve()). Only a dot that calls min() or max() can need a
-    # second parse (a column named `max` does not), and on a parquet plan none
-    # that is the same type whatever the data (a double min()/max() of a
-    # column, minmax_dots_type_fixed(): nothing is asked at the verb).
+    # A column-free call not known to be pure (`max(x + runif(1))`) must be evaluated
+    # once, so the dots can't be parsed twice: the facts are found before the one parse,
+    # by running the steps (an in-memory plan) or by a pruned query (a parquet scan,
+    # never run whole). Only a dot that calls min()/max() can need a second parse, and on
+    # a scan none whose type is the same whatever the data.
     if (!is.null(mm) && is.null(mm$facts) && identical(.subset2(.data, "exec_mode"), "lazy") &&
         !is.null(impure_const_call_text(dots, orig_schema, grouped = FALSE)) &&
         minmax_dots_call(dots)) {
@@ -694,26 +624,18 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
       }
     }
   }
-  # (A rowwise call evaluates each dot once per row: no vector literals, and
-  # no constant is evaluated once for the CPU route to inline.)
-  expressions <- parse_mutate_dots(dots, orig_schema, "mutate", stop_on_unparseable = FALSE,
-                                   vector_literals = length(verb_groups) == 0 && !rowwise,
-                                   ungrouped = length(verb_groups) == 0 && !rowwise,
+  expressions <- parse_mutate_dots(dots, orig_schema, "mutate", ungrouped = ungrouped,
                                    evaluated = evaluated, provenance = provenance, minmax = mm)
   if (rowwise && !rowwise_expressions_ok(expressions)) {
     rowwise_bail("a window call or vector literal in a rowwise mutate()")
   }
-  # F124: a lazy table that could not say whether a group is empty asks the data
-  # when the PARSED min()/max() calls need the answer: a dot whose type depends
-  # on it (an integer argument; F80's rule for an integer sum()), or a grouping
-  # that keeps empty groups the pending steps may leave (their warning names
-  # them). An in-memory plan runs its steps now and the result goes back to
-  # lazy; a plan over a parquet scan is never run (that reads the whole file):
-  # a pruned query answers and the plan stays lazy. The call is parsed again
-  # only if the data has an empty group, which casts the dots' roots; that parse
-  # may route differently (a double the GPU can't take there), and then takes
-  # the CPU route below. Its warnings were the first parse's already (a fold
-  # that warns, F83): dplyr evaluates each dot once.
+  # A lazy table that could not say whether a group is empty is asked when a parsed
+  # min()/max() needs the answer: a dot whose type depends on it, or a grouping that
+  # keeps empty groups the pending steps may leave (their warning names them). An
+  # in-memory plan runs its steps now and the result goes back to lazy; a parquet plan
+  # is answered by a pruned query and stays lazy. With an empty group the dots are parsed
+  # again, which casts their roots to double and may route differently. That parse is
+  # quiet: its warnings were the first one's, and dplyr evaluates each dot once.
   if (!is.null(mm) && !is.null(expressions) && minmax_win_needs_run(mm) && identical(.subset2(.data, "exec_mode"), "lazy")) {
     if (isTRUE(mm$scan)) {
       minmax_scan_resolve(mm, .data, by_given)
@@ -729,42 +651,34 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
     if (isTRUE(mm$double)) {
       mm$records <- list()
       expressions <- withCallingHandlers(
-        parse_mutate_dots(dots, orig_schema, "mutate", stop_on_unparseable = FALSE,
-                          vector_literals = length(verb_groups) == 0 && !rowwise,
-                          ungrouped = length(verb_groups) == 0 && !rowwise,
+        parse_mutate_dots(dots, orig_schema, "mutate", ungrouped = ungrouped,
                           evaluated = evaluated, provenance = provenance, minmax = mm),
         warning = function(w) tryInvokeRestart("muffleWarning"),
         message = function(m) tryInvokeRestart("muffleMessage")
       )
     }
   }
-  # A dot's type was decided from a parquet file's footer count (rows, so
-  # integer): the scan is marked, and the file is refused if it has no row when
-  # the plan reads it (lower_scan()).
+  # A type decided from a parquet footer's row count: the scan is marked, and the file is
+  # refused if it has no row when the plan reads it (lower_scan()).
   if (!is.null(mm) && isTRUE(mm$footer) && minmax_win_type_decided(mm) && !isTRUE(mm$double)) {
     .data <- minmax_mark_scan(.data)
   }
-  if (is.null(expressions)) {
-    return(mutate_done(mutate_expr_fallback(fallback_data, fallback_dots, .keep, before_quo, after_quo, by_quo,
-                                            consts = evaluated$consts, provenance = provenance,
-                                            reason = fallback_failed_reason(
-                                              fallback_dots, "an expression has a form the GPU engine does not support."
-                                            )), back_to_lazy))
+  # (a dot that reads a column with names or attributes: R decides what its result keeps)
+  reason <- if (is.null(expressions)) {
+    fallback_failed_reason(user_dots, "an expression has a form the GPU engine does not support.")
+  } else if (!is.null(.subset2(.data, "col_attrs")) || isTRUE(attr(expressions, "const_names"))) {
+    col_attrs_read_reason(names(.subset2(.data, "col_attrs")), expressions)
   }
-  # a dot that reads a column with names or attributes: R decides what its
-  # result keeps (#21)
-  if ((!is.null(.subset2(.data, "col_attrs")) || isTRUE(attr(expressions, "const_names"))) &&
-      !is.null(reason <- col_attrs_read_reason(names(.subset2(.data, "col_attrs")), expressions))) {
-    return(mutate_done(mutate_expr_fallback(fallback_data, fallback_dots, .keep, before_quo, after_quo, by_quo,
+  if (!is.null(reason)) {
+    return(mutate_done(mutate_expr_fallback(fallback_data, user_dots, .keep, before_quo, after_quo, by_quo,
                                             consts = evaluated$consts, provenance = provenance,
                                             reason = reason), back_to_lazy))
   }
-  # A vector literal next to a window call isn't planned together: let dplyr
-  # run the whole call. So does a constant with names (#21): the window stages
-  # rebuild the table in batches.
+  # A vector literal or a constant with names next to a window call isn't planned: the
+  # window stages rebuild the table in batches.
   if (isTRUE(attr(expressions, "has_window")) &&
       (isTRUE(attr(expressions, "has_vec")) || isTRUE(attr(expressions, "const_names")))) {
-    return(mutate_done(mutate_expr_fallback(fallback_data, fallback_dots, .keep, before_quo, after_quo, by_quo,
+    return(mutate_done(mutate_expr_fallback(fallback_data, user_dots, .keep, before_quo, after_quo, by_quo,
                                             reason = if (isTRUE(attr(expressions, "has_vec"))) {
                                               "a vector literal next to a window call in one mutate() is not planned together."
                                             } else {
@@ -778,37 +692,22 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
     rowwise_bail("a rowwise var is dropped")
   }
   check_droppable_groups(dropped, if (by_given) character() else verb_groups)
-  # Floored fractional Date constants (parse_mutate_dots()); staged temps
-  # aren't output columns. Warned once the native call has run (eager) or
-  # been planned (lazy); a CPU fallback's upload warns by itself.
+  # Floored fractional Date constants, warned once the native call has run (eager) or
+  # been planned (lazy): a CPU fallback's upload warns by itself.
   fractional <- set_diff(attr(expressions, "fractional_dates"), staged_temps)
 
-  # Phase 5, task W3: any dot containing a window-function call (row_number(),
-  # lag()/lead(), cumsum()/cummax()/cummin()/cumprod(), and their R desugars
-  # cummean()/cumall()/cumany()/consecutive_id()) routes the WHOLE mutate()
-  # call through mutate_window() instead of the plain single-ast_mutate path
-  # below -- see that function's own docs and
-  # scratchpad/phase5_window_design.md section 1.3.
   if (isTRUE(attr(expressions, "has_window"))) {
     return(mutate_done(mutate_window(
-      .data, fallback_dots, expressions, orig_schema, orig_names, orig_groups,
+      .data, user_dots, expressions, orig_schema, orig_names, orig_groups,
       .keep, before_quo, after_quo, by_quo, fallback_data = fallback_data,
       drop = staged_temps, dropped = dropped, fractional = fractional, minmax = mm,
       origin = provenance$origin
     ), back_to_lazy))
   }
 
-  # One ast_mutate node carries every expression from every dot -- lowered
-  # to a single gpu_mutate_expr() call by lower_mutate() (R/lower.R), and a
-  # fusion target for fuse_mutates() (R/optimizer.R)
-  # across consecutive mutate() calls in lazy mode. Skipped entirely when
-  # there are no expressions (e.g. `mutate(gdf, .keep = "none")`) -- an
-  # ast_mutate with zero expressions would be a pure no-op anyway (see
-  # R/ast.R::is_barrier()'s "empty mutate nodes are eliminated" comment on
-  # the optimizer side), so there's nothing to gain by building one here.
-  # The mutate alone when no select can follow it (the common `.keep = "all"`
-  # call: mutate_needs_select()); otherwise an eager call runs the mutate and
-  # the `.keep`/`.before`/`.after` select as one execution, push_chain().
+  # One ast_mutate node carries every expression (none for `mutate(gdf, .keep = "none")`).
+  # An eager call that also needs the `.keep`/`.before`/`.after` select runs both as one
+  # execution, push_chain().
   if (!mutate_needs_select(orig_names, expressions, .keep, before_quo, after_quo,
                            staged_temps, dropped, helper = isTRUE(cgid$used))) {
     result <- .data
@@ -848,19 +747,15 @@ mutate_run <- function(.data, dots, by_quo, .keep, before_quo, after_quo, rowwis
   if (back_to_lazy) plan_back_to_lazy(result) else result
 }
 
-# The result of a mutate() that ran its plan early (a min()/max() that needed the
-# data, F124) goes back to lazy.
-# @keywords internal
+# `result`, back to lazy when the verb ran the pending steps early.
 mutate_done <- function(result, back_to_lazy) {
   if (back_to_lazy) plan_back_to_lazy(result) else result
 }
 
-# A vector constant (`y = 1:4`) must be the table's row count (dplyr: "Can't
-# recycle"). A lazy table would only fail at collect(), so it is checked at the
-# verb against the row count: known for a table with nothing pending, otherwise
-# the plan runs first (a plan break). An eager table is checked here too, so the
-# error names the user's verb. Returns `.data`, the computed table in that case.
-# @keywords internal
+# A vector constant (`y = 1:4`) must be the table's row count (dplyr: "Can't recycle").
+# Checked here so that the error names the user's verb and a lazy table does not fail
+# only at collect(); pending steps that decide the row count run first (a plan break).
+# Returns `.data`, the computed table in that case.
 check_vector_constant_sizes <- function(.data, expressions, verb) {
   if (!isTRUE(attr(expressions, "has_vec"))) {
     return(.data)
@@ -891,77 +786,22 @@ check_vector_constant_sizes <- function(.data, expressions, verb) {
   .data
 }
 
-# Internal: window-bearing mutate() dispatch (Phase 5, task W3)
+# mutate() with at least one window call. For each batch of dots (window_batches()): a
+# pre-mutate and an ast_window per stage, then the batch's own ast_mutate, since a later
+# batch's window arguments may read an earlier batch's output; at the end a select drops
+# the temporaries. Everything is planned, and checked for lowerability, before the first
+# push_op(), which executes at once on an eager table and can't be undone.
 #
-# Called from mutate.tbl_gpu() whenever at least one dot's parsed IR
-# contains a window-function call. Implements
-# scratchpad/phase5_window_design.md section 1.3's AST emission sequence
-# (pre-mutate -> ast_window per stage -> the verb's own node -> trailing
-# select dropping temps), generalized to interleave per BATCH (see
-# window_batches()/plan_mutate_window_batches() below) rather than emitting
-# every stage before a single combined final ast_mutate: a later batch's
-# window-call arguments may reference an EARLIER batch's own dot output by
-# name (e.g. `mutate(a = cumsum(x), b = lag(a))` -- this is exactly what
-# forces "b" into its own batch, per window_batches()'s chunking rule), which
-# requires "a" to already be a REAL materialized column (not just a schema
-# entry) by the time "b"'s own window stage runs -- so each batch's own dots
-# must be materialized via their own ast_mutate node before the NEXT batch's
-# stages are pushed. Section 1.3's pseudocode is the correct picture for the
-# (overwhelmingly common) single-batch case; interleaving generalizes it
-# correctly for the cross-batch case without changing behavior when there is
-# only one batch.
-#
-# Two-pass structure (plan, then emit) is mandatory, not just tidy: emitting
-# AST nodes via push_op() executes immediately in eager mode, so we cannot
-# discover mid-emission that some spec isn't lowerable yet and "undo" partial
-# GPU work -- every spec across every batch must be validated BEFORE any
-# push_op() call (see plan_mutate_window_batches()/window_spec_lowerable(),
-# R/lower.R). This is the "detect at plan time... never half-lower"
-# requirement from the design doc.
-#
-# @param .data The tbl_gpu to compute on (with cur_group_id()'s helper
-#   column, if this call substituted one)
-# @param dots The user's ORIGINAL dots (before across() expansion and
-#   cur_group_id() substitution) -- only used by the CPU fallback path,
-#   which re-runs the real dplyr::mutate() call on `fallback_data`
-# @param expressions parse_mutate_dots()'s result: one make_mutate_expr()
-#   struct per dot, built from the RAW (window-containing) per-dot IR,
-#   parsed against `orig_schema` with the usual left-to-right dot-visibility
-#   schema threading. Used here only as the source of per-dot raw IR (via
-#   `$ir`) -- and, unchanged, handed straight to mutate_keep_select_node()
-#   for `.keep`/`.before`/`.after` accounting, exactly as the non-window
-#   path does: `$output_col`/`$input_cols` (dot output names / the USER's
-#   own referenced columns, e.g. "x" for `cumsum(x)`) are identical whether
-#   or not the dot happens to contain a window call, so no separate
-#   accounting is needed for `.keep="used"` to correctly count "x" as used
-#   even though the actual GPU computation reads a `..win*..` temp column,
-#   never "x" directly, once decomposed
-# @param orig_schema,orig_names `.data`'s schema/names before this call
-# @param orig_groups The EFFECTIVE group columns to window over -- Phase 5
-#   task W6's `verb_groups`: `by_cols` when `.by=` was supplied,
-#   `.data$groups` otherwise (mutate.tbl_gpu() already resolved this before
-#   calling here). Threaded straight into every ast_window() stage's
-#   group_cols argument below, and into mutate_keep_select_node()'s
-#   always-keep set (an on-the-fly `.by=` column is always kept in the
-#   output, exactly like a `group_by()` column, verified empirically)
-# @param keep,before_quo,after_quo As in mutate.tbl_gpu()
-# @param by_quo The `.by=` quosure, as captured by mutate.tbl_gpu()
-#   (`rlang::enquo(.by)`) -- only used if this call's plan turns out
-#   unlowerable and we must re-run the original `dplyr::mutate()` call on
-#   the CPU (mutate_window_fallback()), so that fallback re-run honors
-#   `.by=` too
-# @param fallback_data The tbl_gpu as it was before cur_group_id()
-#   substitution; the CPU fallback runs on it so no helper column leaks
-# @param drop Staged across() temp columns, removed from the result
-# @param dropped Columns set to `NULL` by a dot (and not re-added), removed
-#   from the result
-# @param fractional Columns built from a floored fractional Date constant:
-#   warned about only if the call stays native (the CPU fallback's upload
-#   warns itself)
-# @param origin The user dot each parsed dot comes from (the `provenance` of
-#   expand_across_dots()), for the label of a min()/max(na.rm = TRUE) warning
-# @return A new tbl_gpu
-# @keywords internal
+# @param dots,fallback_data The dots and the table as the user gave them, for a CPU rerun
+# @param expressions parse_mutate_dots()'s result: the source of each dot's IR, and the
+#   `output_col`/`input_cols` that `.keep` goes by (the user's columns, not temporaries)
+# @param orig_groups The groups to compute over: the `.by` columns, or the table's
+# @param drop Staged across() temporaries, removed from the result
+# @param dropped Columns set to `NULL` by a dot (and not re-added)
+# @param fractional Columns of a floored fractional Date constant, warned about only if
+#   the call stays native (a CPU rerun's upload warns itself)
+# @param minmax The window min()/max() state (minmax_win_open())
+# @param origin The user dot each parsed dot comes from
 mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, orig_groups,
                            keep, before_quo, after_quo, by_quo, fallback_data = .data,
                            drop = character(), dropped = character(),
@@ -979,16 +819,18 @@ mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, ori
   all_lowerable <- !is.null(plan) &&
     all(vapply(plan$all_specs, window_spec_lowerable, logical(1)))
 
+  # (roll_median() has no GPU form)
   if (!all_lowerable) {
-    return(mutate_window_fallback(fallback_data, dots, keep, before_quo, after_quo, by_quo))
+    return(mutate_expr_fallback(
+      fallback_data, dots, keep, before_quo, after_quo, by_quo,
+      reason = "a window call in this mutate() has no GPU plan (its stages cannot be lowered)."
+    ))
   }
 
-  # F80: a lazy table runs a call with an integer sum() now, as an eager one
-  # does (the type of the column is the data's to decide; see below), and the
-  # result goes back to lazy with nothing pending. With cur_group_id()'s helper
-  # column on `.data`, the notice counts the user's steps and a CPU rerun
-  # starts from the computed table without the helper (not from the lazy
-  # input, which would run the user's plan again).
+  # The type of an integer sum() is the data's to decide (see below), so a lazy table
+  # runs such a call now, as an eager one, and the result goes back to lazy. The notice
+  # counts the user's steps, and a CPU rerun starts from the computed table, both without
+  # cur_group_id()'s helper column.
   if (identical(.subset2(.data, "exec_mode"), "lazy") &&
       any(vapply(plan$all_specs, window_spec_int_sum, logical(1)))) {
     same <- identical(fallback_data, .data)
@@ -1002,22 +844,19 @@ mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, ori
     )))
   }
 
-  # (#74) min()/max(na.rm = TRUE) over a group with no value left warns, once
-  # for the verb: the stage that holds those calls signals it when it runs
+  # min()/max(na.rm = TRUE) over a group with no value left warns, once for the verb: the
+  # stage that holds those calls signals it when it runs
   narm <- narm_warn_plan(expressions, plan, dots, origin, !quo_is_null_fast(by_quo), minmax)
   if (isFALSE(narm)) {
-    return(mutate_window_fallback(
+    return(mutate_expr_fallback(
       fallback_data, dots, keep, before_quo, after_quo, by_quo,
       reason = "a min()/max() with na.rm = TRUE whose warning the GPU plan can't name (several stages, or empty groups too)."
     ))
   }
 
-  # (#267) dplyr keeps the input's groups for the whole call and regroups only
-  # at the end. The window stages after a batch that reassigned a group column
-  # would find the groups by name and see the new values, so such a call (more
-  # than one batch) copies each reassigned key to a temporary column first,
-  # groups every window stage by the copies and drops them in the final select.
-  # (one batch: its stages all run before its assignments, nothing to do)
+  # dplyr keeps the input's groups for the whole call and regroups at the end. The window
+  # stages after a batch that reassigned a group column would see its new values, so a
+  # call of several batches groups every stage by a copy of each reassigned key.
   reassigned <- orig_groups[orig_groups %in% names(exprs_raw)]
   win_groups <- orig_groups
   group_copies <- NULL
@@ -1030,18 +869,17 @@ mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, ori
     }
     names(group_copies) <- reassigned
     win_groups[match(reassigned, orig_groups)] <- group_copies
-    # the min()/max(na.rm = TRUE) warning names its groups: with the user's names
+    # (the min()/max(na.rm = TRUE) warning names the groups as the user does)
     if (!is.null(narm)) {
       narm$group_labels <- orig_groups
     }
   }
 
-  # F124: a lazy plan that cannot know its row count carries the warning of an
-  # empty input in its first window node (it fires when that node runs on none)
+  # A lazy plan that cannot know its row count carries the warning of an empty input in
+  # its first window node.
   minmax_prep <- minmax_win_lazy_prep(minmax)
 
-  # Each push is handed the schema the previous one produced, so none of them
-  # re-derives it from the pending chain.
+  # (each push is handed the schema the previous one produced, not re-derived)
   no_columns <- FALSE
   # (a result that keeps no column is n x 0 with the input's count)
   chain <- function(data) {
@@ -1089,26 +927,20 @@ mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, ori
     result
   }
 
-  # F42: an integer/logical window sum() is declared INT32, but dplyr returns a
-  # double when a sum leaves the integer range (one overflowing group makes the
-  # whole column double, and `sum(x) + 1L` follows). The eager schema is only
-  # known after the fact, so such a call is rerun whole by dplyr; overflow is
-  # rare, so the CPU path costs nothing in the common case. A lazy table with
-  # such a sum is run as an eager one above (F80), so a lazy plan reaching here
-  # holds no integer sum (a BOOL8 sum is the exception: it can only overflow
-  # with 2^31 TRUE rows in a group, and raises `cuplyr_error_sum_overflow`).
+  # A window sum() of an integer is declared INT32, but in dplyr one overflowing group
+  # makes the whole column double, and `sum(x) + 1L` follows: such an eager call is rerun
+  # whole by dplyr. A lazy plan reaching here holds at most a logical sum, which
+  # overflows only past 2^31 TRUE rows and then raises `cuplyr_error_sum_overflow`.
   if (identical(.subset2(.data, "exec_mode"), "eager")) {
     # The CPU rerun's upload warns about fractional dates itself.
     return(retry_on_sum_overflow(
       function() {
-        # The whole chain (window stages, mutates, trailing select) runs as one
-        # execution and builds one table.
         result <- chain(.data)
         warn_fractional_dates(fractional)
         minmax_win_emit(minmax)
         result
       },
-      function() mutate_window_fallback(
+      function() mutate_expr_fallback(
         fallback_data, dots, keep, before_quo, after_quo, by_quo,
         reason = "an integer sum() overflowed in a window call; dplyr widens only the overflowing groups."
       )
@@ -1122,7 +954,6 @@ mutate_window <- function(.data, dots, expressions, orig_schema, orig_names, ori
 
 # Every column name a window plan introduces (the temporaries of its stages and
 # the outputs of its mutates), for choosing a name that collides with none.
-# @keywords internal
 mutate_window_plan_names <- function(plan) {
   unlist(lapply(plan$batch_plans, function(bp) {
     c(unlist(lapply(bp$stages, function(st) {
@@ -1132,33 +963,15 @@ mutate_window_plan_names <- function(plan) {
   }), use.names = FALSE) %||% character()
 }
 
-# Internal: pure planning pass for mutate_window() -- no push_op()/GPU work
+# The plan of mutate_window(): per batch (window_batches()) the window stages of
+# decompose_window_group() and the dots' own expressions without window calls, typed
+# against a schema threaded across the dots as parse_mutate_dots() does. The counters of
+# the temporaries' names run across batches, so the names don't collide.
 #
-# Splits `exprs` into window_batches() and, for each batch in order, drives
-# decompose_window_group() (R/window.R) to a fixed point, then builds that
-# batch's OWN final expressions (make_mutate_expr() per dot, from the
-# batch's window-free "post" IR) threading the schema across the batch's
-# dots exactly as mutate()'s own non-window loop does (parse_mutate_dots()/
-# update_schema_for_expr()) -- so a later dot in the SAME batch that plainly
-# references an earlier dot's output (no window call of its own, e.g.
-# `mutate(a = cumsum(x), c = a * 2)`) resolves correctly.
-#
-# `..win<k>..`/`..winarg<k>..` temp name counters (`win_n`/`winarg_n`) are
-# threaded across batches (not reset per batch) so names stay sequential
-# and collision-free across the whole plan, mirroring plan_window_stages()'s
-# own single-call threading.
-#
-# @param exprs A named list of per-dot RAW (window-containing) IR, in
-#   verb-call order (see window_batches()'s own docs for the naming
-#   requirement)
-# @param schema `.data`'s schema before any dot of this mutate() call
-# @return `list(batch_plans, all_specs)`: `batch_plans` is a list (one per
-#   batch, in order) of `list(stages = <window_spec()-bearing stage list,
-#   from decompose_window_group()>, expressions = <list of
-#   make_mutate_expr() structs, one per dot in this batch>)`; `all_specs` is
-#   the flat list of every window_spec() produced across every stage of
-#   every batch, for window_spec_lowerable() validation
-# @keywords internal
+# @param exprs A named list of the dots' IR, in call order
+# @param schema The table's schema before the call
+# @return `list(batch_plans, all_specs)`: a `list(stages, expressions)` per batch, and
+#   every window_spec() of the plan
 plan_mutate_window_batches <- function(exprs, schema) {
   batches <- window_batches(exprs)
 
@@ -1189,8 +1002,8 @@ plan_mutate_window_batches <- function(exprs, schema) {
       batch_schema <- update_schema_for_expr(batch_schema, step)
     }
 
-    # F41: a window spec that IS a dot's whole value carries the dot's name, so
-    # a fractional Date warning can name the output column.
+    # A window spec that is a dot's whole value carries the dot's name, so a fractional
+    # Date warning can name the output column.
     for (k in seq_along(batch_idx)) {
       post <- decomposed$post[[k]]
       if (!identical(post$kind, "col")) next
@@ -1210,69 +1023,11 @@ plan_mutate_window_batches <- function(exprs, schema) {
   list(batch_plans = batch_plans, all_specs = all_specs)
 }
 
-# Internal: CPU fallback for a window-bearing mutate() call whose plan isn't
-# (yet) fully lowerable. As of Phase 5 task W4, every window kind (shift/
-# rank/scan/agg) has C++ support (see window_spec_lowerable(), R/lower.R),
-# so what reaches it is a window spec that is still unlowerable: today
-# roll_median() (CPU-only, window_spec_lowerable() excludes it), including
-# one under order_by()/with_order(). An order_by()/with_order()-wrapped
-# agg-kind call, the other way a window spec used to become unlowerable, now
-# returns NULL from the parser -- see ir_parse_with_order(), R/ir.R -- so the
-# whole call runs on the CPU, which raises dplyr's own error. Re-injects
-# `.by=` (Phase 5 task W6) so the CPU re-run
-# honors on-the-fly grouping too, exactly as the real call would have.
-#
-# @param .data The original tbl_gpu
-# @param dots The original (already rlang::enquos()'d) dots
-# @param keep,before_quo,after_quo As in mutate.tbl_gpu()
-# @param by_quo The `.by=` quosure, as captured by mutate.tbl_gpu()
-# @return A new tbl_gpu (via gpu_fallback(), which also emits the
-#   cuplyr_fallback_notify() notification)
-# @keywords internal
-mutate_window_fallback <- function(.data, dots, keep, before_quo, after_quo, by_quo,
-                                   reason = "a window call in this mutate() has no GPU plan (its stages cannot be lowered).") {
-  gpu_fallback("mutate", .data, function(tbl) {
-    cpu_verb_call(dplyr::mutate(
-      .data = tbl, !!!dots, .by = !!by_quo, .keep = keep,
-      .before = !!before_quo, .after = !!after_quo
-    ), "mutate")
-  }, reason = reason)
-}
-
-# Internal: whole-call CPU fallback for a mutate() call whose dots contain
-# a deferred across()-family shape (Phase 10; dots_need_fallback(),
-# R/across.R) -- pick()-as-data-frame, cur_group()/cur_group_rows()/
-# cur_data()/cur_data_all()/c_across(), a nested (non-top-level) across()/
-# if_any()/if_all(), or `across(.unpack = TRUE)`. Mirrors
-# mutate_window_fallback() exactly (re-runs the real dplyr::mutate() call
-# with the ORIGINAL dots, before any Phase 10 substitution/expansion).
-# @keywords internal
-mutate_across_fallback <- function(.data, dots, keep, before_quo, after_quo, by_quo) {
-  gpu_fallback("mutate", .data, function(tbl) {
-    cpu_verb_call(dplyr::mutate(
-      .data = tbl, !!!dots, .by = !!by_quo, .keep = keep,
-      .before = !!before_quo, .after = !!after_quo
-    ), "mutate")
-  }, reason = fallback_failed_reason(dots, across_fallback_default))
-}
-
-# Internal: whole-call CPU fallback for a mutate() call with at least one dot
-# whose shape the expression IR doesn't recognize at all (Phase 11, task L1
-# -- the "universal expression-level CPU fallback"; see
-# scratchpad/phase11_design.md). Mirrors mutate_window_fallback()/
-# mutate_across_fallback() exactly (same re-injection pattern). The caller
-# passes the table and the ORIGINAL dots from BEFORE across() expansion and
-# cur_group_id() substitution, so dplyr evaluates across() and
-# cur_group_id() itself and the helper column never appears in the result.
-# `consts`/`provenance` (parse_mutate_dots()'s recorded values) are inlined
-# by inline_evaluated_dots() so dot values aren't computed twice.
-# This is what subsumes identity()/ifelse()/scale()/lengths()/
-# toupper()/local-closure mutate dots -- and, more generally, ANY
-# unrecognized shape, not just window/across-family ones.
-# @keywords internal
+# The whole mutate() call in dplyr on the CPU, on the table and the dots as the user wrote
+# them. `consts`/`provenance`: the values parse_mutate_dots() already computed, inlined
+# so that dplyr does not evaluate those dots again.
 mutate_expr_fallback <- function(.data, dots, keep, before_quo, after_quo, by_quo,
-                                consts = NULL, provenance = NULL, detail = NULL,
-                                reason = detail) {
+                                 consts = NULL, provenance = NULL, reason = NULL) {
   gpu_fallback("mutate", .data, function(tbl) {
     # Inlined here, where the row count is known (see inline_evaluated_dots()).
     dots <- inline_evaluated_dots(dots, consts, provenance, nrow(tbl))
@@ -1283,113 +1038,53 @@ mutate_expr_fallback <- function(.data, dots, keep, before_quo, after_quo, by_qu
   }, reason = reason)
 }
 
-# Parse mutate()/transmute()'s `...` dots into a list of mutate expression
-# structures (see make_mutate_expr(), R/ast.R). Shared by both verbs: they
-# differ only in what they do with the finished `expressions` list
-# afterwards (mutate.tbl_gpu() computes a `.keep`/`.before`/`.after`
-# column set; transmute.tbl_gpu() always keeps just the dot outputs, in dot
-# order, plus any un-dotted group columns prepended).
+# Parse the dots of mutate()/transmute() into mutate expressions (make_mutate_expr()),
+# each typed against the schema the dots before it leave. NULL as soon as a dot has no GPU
+# form: the caller then runs the whole call in dplyr (fallback_failed_reason() says why).
+# An error the parser throws (an unknown column) propagates.
 #
-# @param dots A list of quosures, as returned by rlang::enquos(...)
-#   (NOT yet auto-named -- this function names unnamed dots itself)
-# @param schema The schema to parse/type expressions against (before this
-#   call's dots -- i.e. .data's current schema)
-# @param verb Character, the verb name for auto_name_dots()'s warning and
-#   the unrecognized-expression error message
-# @param warn_unnamed Logical, `TRUE` to warn on unnamed dots (mutate()'s
-#   existing behavior, see auto_name_dots()), `FALSE` to silently name them
-#   from their deparsed text instead -- transmute() passes `FALSE`, matching
-#   real `dplyr::transmute()` (verified empirically: dplyr never warns for
-#   an unnamed transmute dot, not even a bare column reference, which is
-#   transmute's single most common idiom, e.g. `transmute(df, a = x + 1, y)`)
-# @param stop_on_unparseable Logical (Phase 11, task L1). `TRUE` (default):
-#   the historical behavior -- a dot whose expression `ir_parse_quo()`
-#   doesn't recognize at all (returns `NULL`, as opposed to throwing a
-#   genuine parse error) is a hard `stop()`. `FALSE`: instead of stopping,
-#   the WHOLE FUNCTION returns `NULL` immediately (abandoning whatever
-#   dots have already been parsed) the moment such a dot is found --
-#   `mutate.tbl_gpu()`/`transmute.tbl_gpu()` read this `NULL` as "route the
-#   whole call to the CPU fallback" (`mutate_expr_fallback()`). Either way,
-#   a genuinely THROWN error from `ir_parse_quo()` (e.g. "object ... not
-#   found") is never caught here -- it always propagates, which is exactly
-#   the "NULL-vs-throw trigger rule" scratchpad/phase11_design.md specifies:
-#   an unrecognized *shape* falls back, a genuine user error stays fast.
-#   With `stop_on_unparseable = FALSE`, the old hard `stop()` becomes
-#   unreachable from any real mutate()/transmute() call (both callers pass
-#   `FALSE`) -- kept only as a defensive, internal-only safety net.
-# @param ungrouped `TRUE` for a call with no groups and no `.by`. Only then
-#   are evaluated constants recorded in `evaluated`.
-# @param evaluated Optional environment. Each column-free dot (scalar, vector
-#   or NULL) this function evaluates in an ungrouped call
-#   (see mutate_constant_value()) is stored in `evaluated$consts`, a list
-#   keyed by the dot's position (as.character(i)), as list(value). When the
-#   function returns `NULL` the caller hands those values to the CPU route
-#   (inline_evaluated_dots()) so dplyr doesn't evaluate the dot a second time.
-# @param provenance Optional `"provenance"` attribute of expand_across_dots()
-#   for `dots`: which user dot each expanded dot came from, and whether it is
-#   an across()/if_any()/if_all() expansion (see the reader rule below).
-# @param minmax Optional window min()/max() state of the verb call
-#   (minmax_win_open(), R/minmax-warn.R): the parsed dots' min()/max() calls are
-#   recorded in it, and its `double` casts the root of a dot whose type depends
-#   on an empty group to a double.
+# dplyr evaluates each dot once, so a column-free dot is evaluated here
+# (mutate_constant_value()) and becomes a literal. A fractional Date can't be a
+# TIMESTAMP_DAYS literal: its floored value is used, which is what the upload of dplyr's
+# column gives, and the caller warns (warn_fractional_dates()). That holds only while
+# nothing in the call reads the fraction, so a later dot that may read the column
+# (expr_may_read_cols()) sends the call to the CPU. Any expansion of a later
+# across()/if_any()/if_all() counts as a reader, because its `.cols` was resolved before
+# the column existed; a bare copy does not, its output is floored too. The same rule
+# holds for a lossy vector constant (its upload floors it and warns) and for a dot that
+# is a mean()/median() of a Date/POSIXct (rounded on the GPU, a double in dplyr).
+# Known limits: a zero-row table warns with nothing floored; in a call that goes to the
+# CPU dplyr evaluates again what wasn't inlined (across() bodies, constants of a grouped
+# call, column-free calls inside other dots).
 #
-# Evaluate-once and fractional Dates (F37). dplyr evaluates each dot once. A
-# column-free dot is evaluated here (mutate_constant_value()) and becomes a
-# literal, so the native path evaluates it once too. A fractional Date value
-# can't be a TIMESTAMP_DAYS literal (ir_check_ts_lit()); it is built from its
-# floored value instead, which is the column the CPU route would give after
-# the upload floor, and its name is listed in the `"fractional_dates"`
-# attribute: the caller raises `cuplyr_warning_fractional_date` once it has
-# committed to the native path (warn_fractional_dates()). That only holds
-# while nothing in the call sees the fraction, so a later dot that may read
-# the column (expr_may_read_cols(); a bare copy `b = dd` copies the floored
-# column and isn't a reader, its output is floored too) sends the call to
-# the CPU, where dplyr computes it from the real value. The same goes for the
-# output of a whole-value mean()/median() of a Date/POSIXct (rounded to the
-# column type on the GPU, dplyr's is a double). Any expansion of a
-# later user dot's across()/if_any()/if_all() counts as a reader (its `.cols`
-# was resolved before this call's columns existed, so it can't be checked
-# by name); expansions of the across() that floored the value don't. A
-# fractional Date vector constant is floored by its upload (lower_mutate(),
-# which warns itself) and follows the same reader rule. Known limit: on a
-# zero-row table nothing is floored, but the native path still warns.
-# Accepted limit: in a call that takes the CPU route for any reason, dplyr
-# evaluates again what wasn't inlined -- column-free across() bodies (passed
-# to dplyr as written, so it resolves `.cols` against the columns earlier
-# dots create), constants of a grouped or `.by` call, and column-free
-# sub-calls folded inside other dots (`runif(1)` in `x + runif(1)`).
-# @return A list of expression structures, one per dot (or `NULL`, only
-#   possible when `stop_on_unparseable = FALSE`, see above). Carries an extra
-#   `"has_window"` attribute (Phase 5, task W3): `TRUE` iff any dot's parsed
-#   IR contains a window-function call anywhere (`ir_has_window()`) --
-#   `mutate.tbl_gpu()` reads this to decide whether to route the whole call
-#   through `mutate_window()` instead of pushing `expressions` straight into
-#   a single `ast_mutate()` node (which would later hit `ir_bind()`'s window
-#   guard at lowering time). `transmute.tbl_gpu()` ignores the attribute --
-#   window-function support inside `transmute()` is not yet wired (W3 scope
-#   is `mutate()` only, per `scratchpad/phase5_window_design.md` section 8's
-#   W3 row). Also carries `"fractional_dates"`: the output names whose
-#   final value is a floored fractional Date constant (see above).
-# @keywords internal
-parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
-                               stop_on_unparseable = TRUE, vector_literals = FALSE,
-                               ungrouped = FALSE, evaluated = NULL, provenance = NULL,
-                               minmax = NULL) {
-  # (the unnamed-expression warning waits until every dot ran: a dot that errors
-  # is dplyr's error, with nothing said about its name first)
-  # (all named, the common case: nothing to name or warn about)
+# @param dots A list of quosures; unnamed ones are named here
+# @param schema The table's schema before the call
+# @param verb "mutate", which warns about unnamed dots, or "transmute", which as in
+#   dplyr does not
+# @param ungrouped `TRUE` for a call with no groups, no `.by` and not rowwise. Only then
+#   are vector literals native and evaluated constants recorded: dplyr evaluates other
+#   calls per group or row
+# @param evaluated Environment whose `consts` gets `list(value)` of each dot evaluated
+#   here, keyed by its position, for inline_evaluated_dots()
+# @param provenance The `"provenance"` attribute of expand_across_dots() for `dots`
+# @param minmax The window min()/max() state (minmax_win_open()): the calls are recorded in
+#   it, and a dot whose type depends on an empty group gets its root cast to double
+# @return A list of expressions with the attributes `has_window`, `has_vec`,
+#   `const_names`, `dropped`, `dot_order` and `fractional_dates` (the outputs that are a
+#   floored fractional Date constant)
+parse_mutate_dots <- function(dots, schema, verb, ungrouped = FALSE, evaluated = NULL,
+                              provenance = NULL, minmax = NULL) {
+  # (the unnamed-expression warning waits until every dot ran: a dot that errors is
+  # dplyr's error, with nothing said about its name first)
   dot_nms <- names(dots)
   unnamed_dots <- NULL
   if (is.null(dot_nms) || anyNA(dot_nms) || !all(nzchar(dot_nms))) {
-    unnamed_dots <- if (warn_unnamed) dots
+    unnamed_dots <- if (identical(verb, "mutate")) dots
     dots <- name_dots_silently(dots)
   }
-  # F124: the verb's window min()/max() state (minmax_win_open()): its calls are
-  # counted per dot, and with an empty group a dot whose type depends on the
-  # data gets its root cast to the double dplyr gives it (minmax_dot_root()).
 
-  # (#75) a call of many dots looks names and types up in hashes, not by scanning
-  # (an output name that can't key an environment is not hashed either)
+  # A call of many dots looks names and types up in hashes, not by scanning. (An output
+  # name that can't key an environment is not hashed.)
   if (length(dots) >= MUTATE_HASH_MIN && names_hashable(names(dots))) schema <- schema_hash_new(schema)
   # (the type counts of a hash a NULL dot dropped, while a rebuild is due)
   rehash <- NULL
@@ -1404,13 +1099,9 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
   dot_order <- names(dots)
   if (length(dot_order) > 1L) dot_order <- unique.default(dot_order)
 
-  # Record the value of the column-free dot at position `j`, so the CPU route
-  # inlines it instead of evaluating it again. Only for an ungrouped call
-  # (dplyr evaluates a grouped call per group, so a value computed once would
-  # change what the CPU route does). A vector is recorded too;
-  # inline_evaluated_dots() skips one whose vec_size() can't match the data. A
-  # name an earlier `col = NULL` dot removed is NULL in dplyr's mask,
-  # but was read from the environment here: dplyr must evaluate such a dot.
+  # Record the value of the column-free dot at position `j` for the CPU route. A name an
+  # earlier `col = NULL` dot removed is NULL in dplyr's mask but was read from the
+  # environment here: dplyr must evaluate such a dot.
   # (A dot that can see the mask without naming a column, `exists("x")`, is
   # never a constant: mutate_constant_value() says "none" for it.)
   record_const <- function(j, const, quo) {
@@ -1421,9 +1112,9 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
     }
   }
 
-  # Names whose column holds a floored fractional Date constant, in order,
-  # with the user dot each came from (`provenance`) and whether it is a
-  # vector constant (floored, and warned, when lower_mutate() uploads it).
+  # Names whose column holds a floored value, in order, with the user dot each came from
+  # and whether its warning is raised elsewhere (a vector constant's upload, the window
+  # lowering of a mean()/median()).
   frac <- character()
   frac_origin <- integer()
   frac_vec <- logical()
@@ -1436,31 +1127,24 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
     frac_origin <<- frac_origin[keep]
     frac_vec <<- frac_vec[keep]
   }
-  # The user dot an expanded dot came from (read only when a floored value is
-  # in play).
+  # The user dot an expanded dot came from.
   origin_of <- function(i) if (is.null(provenance)) i else provenance$origin[i]
-  # (F88: the user dot that goes to the CPU, and why: the parser's cause, or
-  # `reason`; read by the caller's fallback, fallback_failed_reason())
+  # (records the user dot that goes to the CPU, and why: the parser's cause by default)
   fail <- function(i, reason = fallback_cause_take()) {
     fallback_dot_failed(origin_of(i), reason)
     NULL
   }
   dot_names <- names(dots)
 
-  # (#30: an error a dot raises is dplyr's `dplyr:::mutate_error`: the handler
-  # reads the dot's index `i` from this frame, see R/mutate-errors.R)
+  # (an error a dot raises is dplyr's `dplyr:::mutate_error`: the handler reads the dot's
+  # index `i` from this frame, see R/mutate-errors.R)
   withCallingHandlers(for (i in seq_along(dots)) {
     fallback_dot_begin()
     new_name <- dot_names[i]
     expr <- dots[[i]]
 
-    # A dot that may read a floored fractional Date column must see the
-    # fraction: CPU route. Checked before evaluating anything of this dot.
-    # An across()/if_any()/if_all() expansion resolved `.cols` against the
-    # running schema, which doesn't know which names an earlier user dot
-    # floored, so it may read one without naming it (dplyr would select it):
-    # conservatively a reader.
-    # Expansions of the across() that floored the value don't read it.
+    # A dot that may read a floored value goes to the CPU, before anything of it is
+    # evaluated. (Expansions of the across() that floored the value don't read it.)
     copied <- NA_integer_
     if (length(frac) > 0) {
       origin <- origin_of(i)
@@ -1471,11 +1155,7 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
       }
       if (is.na(copied) &&
           (expr_may_read_cols(e, frac) || (from_across && any(frac_origin != origin)))) {
-        if (!stop_on_unparseable) {
-          return(fail(i, "it reads a fractional Date value an earlier expression made, which the GPU holds floored."))
-        }
-        stop(verb, "() can't read a fractional Date value on the GPU.\n",
-             "Expression: ", rlang::quo_text(expr), call. = FALSE)
+        return(fail(i, "it reads a fractional Date value an earlier expression made, which the GPU holds floored."))
       }
     }
 
@@ -1485,24 +1165,19 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
 
     # `col = NULL` (or a constant that evaluates to NULL) drops the column:
     # later dots no longer see it, and a later dot of the same name re-adds it.
-    # An if_any()/if_all() over one column collapses to its bare predicate, so
-    # a NULL there is not a dropped column but dplyr's error, which it raises.
-    if (identical(const$kind, "null") && !is.null(provenance) &&
-        identical(provenance$kind[i], "combined")) {
-      if (!stop_on_unparseable) {
+    if (identical(const$kind, "null")) {
+      # An if_any()/if_all() over one column collapses to its bare predicate, so
+      # a NULL there is not a dropped column but dplyr's error, which it raises.
+      if (!is.null(provenance) && identical(provenance$kind[i], "combined")) {
         return(fail(i, "an if_any()/if_all() predicate that is NULL; dplyr reports the error."))
       }
-      stop(verb, "() can't use an if_any()/if_all() predicate that is NULL.\n",
-           "Expression: ", rlang::quo_text(expr), call. = FALSE)
-    }
-    if (identical(const$kind, "null")) {
       dropped <- set_union(dropped, new_name)
       keep_idx <- schema$names != new_name
       if (!isTRUE(all(keep_idx))) {
         schema$names <- schema$names[keep_idx]
         schema$types <- schema$types[keep_idx]
-        # (#75: positions moved; the hash is built again before the next dot
-        # that isn't NULL, so a run of NULL dots costs one build)
+        # (positions moved; the hash is built again before the next dot that isn't NULL,
+        # so a run of NULL dots costs one build)
         if (!is.null(.subset2(schema, ".hash"))) {
           rehash <- .subset2(schema, ".hash")[["tcount"]]
           schema$.hash <- NULL
@@ -1520,47 +1195,38 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
     floored <- NULL
     floored_vec <- FALSE
     if (identical(const$kind, "scalar")) {
-      # Build the literal from the value already computed: evaluating the
-      # dot again (ir_parse_quo()) would run RNG/side effects twice. A
-      # fractional Date is built floored (see this function's docs).
+      # Built from the value already computed: evaluating the dot again
+      # (ir_parse_quo()) would run RNG/side effects twice.
       floored <- floor_fractional_date(const$value)
+      type_to_cpu <- function(e) {
+        fallback_cause(fallback_type_text(e))
+        NULL
+      }
       ir <- tryCatch(
         {
           lit <- ir_lit_or_unsupported(floored %||% const$value)
           if (!is.null(lit)) {
             ir_check_ts_lit(lit)
-            # A Period/Duration/difftime value is the CPU's (F48); the signal
-            # must not reach make_mutate_expr()'s ir_infer_type().
+            # A Period/Duration/difftime value is the CPU's; the signal must not
+            # reach make_mutate_expr()'s ir_infer_type().
             ir_check_timespan_lit(lit$value)
           }
           lit
         },
-        cuplyr_timestamp_needs_cpu = function(e) {
-          fallback_cause(fallback_type_text(e))
-          NULL
-        },
-        cuplyr_type_needs_cpu = function(e) {
-          fallback_cause(fallback_type_text(e))
-          NULL
-        }
+        cuplyr_timestamp_needs_cpu = type_to_cpu,
+        cuplyr_type_needs_cpu = type_to_cpu
       )
     } else if (identical(const$kind, "vector")) {
-      if (!vector_literals || !const$supported) {
-        if (!stop_on_unparseable) {
-          return(fail(i, if (!const$supported) {
-            "a vector constant of this type cannot be uploaded as a column."
-          } else {
-            "a vector constant is recycled per group (or per row) by dplyr."
-          }))
-        }
-        stop(verb, "() can't use a vector literal here.\n",
-             "Expression: ", rlang::quo_text(expr), call. = FALSE)
+      if (!const$supported) {
+        return(fail(i, "a vector constant of this type cannot be uploaded as a column."))
+      }
+      if (!ungrouped) {
+        return(fail(i, "a vector constant is recycled per group (or per row) by dplyr."))
       }
       loss <- timestamp_vector_loss(const$value)
       ir <- ir_vec(const$value, gpu_type_from_r(const$value), expr, new_name, loss = loss)
       has_vec <- TRUE
-      # a lossy Date/POSIXct vector (fractional, +-Inf, out of range) is
-      # stored floored or NA, so a later reader needs dplyr's value: CPU route
+      # (a fractional, +-Inf or out-of-range value is stored floored or NA)
       floored_vec <- loss$lossy
     } else if (identical(const$kind, "attributed")) {
       fallback_cause("a constant with names or attributes, which dplyr keeps on the column.")
@@ -1585,52 +1251,13 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
     }
 
     if (is.null(ir)) {
-      if (!stop_on_unparseable) {
-        # Phase 11, task L1: signal "route the whole call to the CPU
-        # fallback" instead of erroring -- see this function's own
-        # `stop_on_unparseable` docs.
-        return(fail(i))
-      }
-
-      # Defensive, internal-only path (Phase 11, task L1): both real
-      # callers (mutate.tbl_gpu()/transmute.tbl_gpu()) pass
-      # `stop_on_unparseable = FALSE`, so this stop() is unreachable from
-      # any dplyr-facing call -- kept only as a safety net for any future
-      # internal caller that doesn't want the fallback behavior.
-      stop(
-        verb, "() only supports column copies, arithmetic (+, -, *, /, ^, ",
-        "%%, %/%), comparisons (==, !=, <, <=, >, >=), logical operators ",
-        "(&, |, !, xor), is.na(), between(), near(), %in%, sqrt()/log()/log2()/",
-        "log10()/exp()/abs()/floor()/ceiling()/sin()/cos()/tan()/round(), ",
-        "if_else()/case_when()/coalesce()/na_if()/case_match()/recode_values()/",
-        "replace_values()/replace_when()/when_all()/when_any(), or window ",
-        "functions (row_number()/lag()/lead()/cumsum()/cummax()/cummin()/",
-        "cumprod()/cummean()/cumall()/cumany()/consecutive_id(), ",
-        "min_rank()/dense_rank()/percent_rank()/cume_dist()/ntile(), ",
-        "mean()/sum()/min()/max()/n()/sd()/var()/median()/n_distinct()/",
-        "first()/last()/nth(), ",
-        "order_by()/with_order(), roll_mean()/roll_sum()/roll_min()/",
-        "roll_max()/roll_sd() (data.table::frollmean()/frollsum()/frollmin()/",
-        "frollmax()/frollsd() also accepted, align=\"right\" only)) ",
-        "(some named arguments of these are not yet supported -- see ",
-        "?mutate.tbl_gpu).\n",
-        "Expression: ", rlang::quo_text(expr),
-        call. = FALSE
-      )
+      return(fail(i))
     }
 
-    # A factor outside the places F18's rule allows (ir_factor_rule(): bare
-    # copy, is.na()/n_distinct(), identical-level comparison) needs dplyr's
-    # labels, warnings and errors. Same CPU route as an unparseable dot.
+    # A factor outside the places ir_factor_rule() allows needs dplyr's labels, warnings
+    # and errors.
     if (ir_factor_rule(ir, schema) == "cpu") {
-      if (!stop_on_unparseable) {
-        return(fail(i, "a factor in this expression needs its labels, which dplyr combines (the GPU holds codes)."))
-      }
-      stop(
-        verb, "() can't use a factor in this expression on the GPU.\n",
-        "Expression: ", rlang::quo_text(expr),
-        call. = FALSE
-      )
+      return(fail(i, "a factor in this expression needs its labels, which dplyr combines (the GPU holds codes)."))
     }
 
     if (ir_has_window(ir)) {
@@ -1639,11 +1266,7 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
     if (!is.null(minmax)) {
       ir <- minmax_dot_root(minmax, i, ir, schema)
       if (is.null(ir)) {
-        if (!stop_on_unparseable) {
-          return(fail(i, "a min()/max() that is a double when a group is empty, in an expression whose type the GPU can't follow."))
-        }
-        stop(verb, "() can't type this min()/max() expression on the GPU.\n",
-             "Expression: ", rlang::quo_text(expr), call. = FALSE)
+        return(fail(i, "a min()/max() that is a double when a group is empty, in an expression whose type the GPU can't follow."))
       }
     }
 
@@ -1661,14 +1284,7 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
     # (if_else()/coalesce()/case_when()/lag() over factors) would compute on
     # the codes and lose or mislabel the levels.
     if (identical(unname(step$output_type), "DICTIONARY32") && !identical(ir$kind, "col")) {
-      if (!stop_on_unparseable) {
-        return(fail(i, "a factor-valued expression needs dplyr's levels (the GPU holds codes)."))
-      }
-      stop(
-        verb, "() can't compute a factor-valued expression on the GPU.\n",
-        "Expression: ", rlang::quo_text(expr),
-        call. = FALSE
-      )
+      return(fail(i, "a factor-valued expression needs dplyr's levels (the GPU holds codes)."))
     }
 
     expressions[[length(expressions) + 1L]] <- step
@@ -1676,10 +1292,8 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
       dropped <- set_diff(dropped, new_name)
     }
     copied_vec <- !is.na(copied) && frac_vec[copied]
-    # F41: a native mean()/median() of a Date/POSIXct is rounded to the column
-    # type (a fractional Date mean is floored, lower_window() warns), where
-    # dplyr's value is a double. Same reader rule as a floored constant; the
-    # warning comes from the window lowering, so it isn't in `fractional`.
+    # A native mean()/median() of a Date/POSIXct is rounded to the column type (the window
+    # lowering warns), so it follows the reader rule of a floored constant.
     ts_mean <- identical(.subset2(ir, "kind"), "call") && .subset2(ir, "op") %in% c("mean", "median") &&
       unname(step$output_type) %in% c("TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS")
     forget_frac(new_name)
@@ -1689,11 +1303,10 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
       frac_vec <- c(frac_vec, floored_vec || ts_mean || copied_vec)
     }
 
-    # Update the running schema so subsequent dots see this dot's output.
-    # (#75) A many-dot call's simple step is done here, without the call and
-    # the c() of update_schema_for_expr(), which is the rule. The append still
-    # copies `names`/`types` (the step's checked-int cell and the type memo
-    # hold the schema it was typed against), a plain copy per dot.
+    # The running schema for the dots that follow. A many-dot call's simple step is done
+    # here, without the call and the c() of update_schema_for_expr(), which is the rule.
+    # The append still copies `names`/`types`: the step's checked-int cell and the type
+    # memo hold the schema it was typed against.
     if (!is.null(.subset2(schema, ".hash")) && is.null(.subset2(schema, "factor_levels")) &&
           is.null(.subset2(schema, "tz")) &&
           !(unname(step$output_type) %in% c("TIMESTAMP_MICROSECONDS", "DICTIONARY32"))) {
@@ -1713,7 +1326,7 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
   }, error = function(cnd) {
     # `&&`/`||` of a column: one value per call, so dplyr gives the result of a
     # length-one one and its own error for a vector. Its to evaluate, whole.
-    if (!stop_on_unparseable && inherits(cnd, "cuplyr_error_short_circuit")) {
+    if (inherits(cnd, "cuplyr_error_short_circuit")) {
       rlang::return_from(parent.env(environment()), fail(i, "`&&`/`||` of a column is evaluated by dplyr."))
     }
     mutate_dot_error(cnd, i, "eval", provenance, dot_names, verb)
@@ -1731,21 +1344,18 @@ parse_mutate_dots <- function(dots, schema, verb, warn_unnamed = TRUE,
   expressions
 }
 
-# Classify a mutate()/transmute() dot that reads no column: `kind` is
-# "null" (the dot is, or evaluates to, NULL), "vector" (an atomic vector of
-# length != 1; `supported` says whether it can be uploaded as a column),
-# "failed" (a call whose evaluation raised, with every name in it bound),
-# "scalar" (an evaluated call/symbol with a length-1 atomic value, returned
-# as `value` so the caller doesn't evaluate the dot a second time; a "null"
-# also says, in `evaluated`, whether evaluating the dot was needed), or
-# "none" (everything else). Evaluated in R, in the dot's environment,
-# with an empty data mask so `.env` works. A call that needs the mask
-# (`n()`, `ntile(n = 2)`, `exists("x")`) is "none" without being evaluated; so
-# is a symbol or a call with an unbound name, which the parser reports.
-# @keywords internal
+# Classify a mutate()/transmute() dot that reads no column, evaluated in R, in the dot's
+# environment, with an empty data mask so `.env` works. `kind` is
+# - "null": the dot is, or evaluates to, NULL (`evaluated`: evaluating it was needed)
+# - "scalar": an evaluated length-1 atomic `value`; a bare literal is "none"
+# - "vector": an atomic vector of length != 1; `supported`: it can be uploaded
+# - "attributed": a value with attributes the GPU can't hold
+# - "failed": a call that raised, with every name in it bound
+# - "none": everything else. A call that needs the mask (`n()`, `exists("x")`) is not
+#   evaluated; a symbol or call with an unbound name is the parser's to report.
 mutate_constant_value <- function(quo, schema) {
   none <- list(kind = "none")
-  # (F110) a call that provably reads a column is not a constant
+  # a call that provably reads a column is not a constant
   if (quo_reads_column_fast(quo, schema)) {
     return(none)
   }
@@ -1760,17 +1370,16 @@ mutate_constant_value <- function(quo, schema) {
       return(none)
     }
     got <- ir_fold_eval(rlang::eval_tidy(quo, data = list()))
-    # (F83: a call that warned, with the dots screened, is dplyr's, as a failed fold is)
+    # (a call that warned, with the dots screened, is dplyr's, as a failed fold is)
     if (!is.null(got$declined)) {
       return(list(kind = "failed", declined = TRUE))
     }
     if (is.null(got)) {
-      # A call that raised is dplyr's to run (only it can wrap the error, and
-      # the failure out here is no proof it fails inside the mask). The parser
-      # would fold it a second time, so the caller skips it. A bare symbol
-      # keeps the parser's own error.
-      # An unbound name in it is the typo error the parser raises natively.
-      # (`$`/`@` operands and `pkg::` names are not variables here)
+      # A call that raised is dplyr's to run: only it can wrap the error, and the failure
+      # out here is no proof it fails inside the mask. The caller skips the parser, which
+      # would fold it a second time. An unbound name in it is the typo error the parser
+      # raises (`$`/`@` operands and `pkg::` names are not variables here), and a bare
+      # symbol keeps the parser's own error.
       bound <- is.call(expr) &&
         !expr_has_unbound_symbol(expr, rlang::quo_get_env(quo), schema)
       return(if (bound) list(kind = "failed") else none)
@@ -1788,8 +1397,8 @@ mutate_constant_value <- function(quo, schema) {
   if (!is.atomic(value)) {
     return(none)
   }
-  # Names stay on the column (the entry follows the table, R/col-attrs.R) and so
-  # do other attributes, which the GPU can't hold: dplyr's (#21)
+  # Names stay on the column (the entry follows the table, R/col-attrs.R); other
+  # attributes are dplyr's, the GPU can't hold them.
   nms <- if (ran) names(value)
   if (ran && col_value_has_attrs(value)) {
     return(list(kind = "attributed"))
@@ -1808,41 +1417,25 @@ mutate_constant_value <- function(quo, schema) {
   supported <- (is.logical(value) || is.integer(value) || is.double(value) || is.character(value)) &&
     (!is.object(value) || identical(class(value), "Date")) &&
     is.null(dim(value))
-  # `value` is unnamed for ir_vec(); `raw` keeps the names a CPU-route
-  # recorded constant (record_const()) must still carry (`names(v)`).
+  # `value` is unnamed for ir_vec(); `raw` keeps the names for the CPU route.
   list(kind = "vector", value = if (supported) unname(value) else value,
        raw = if (!is.null(nms)) value_raw else value, supported = supported, names = nms)
 }
 
-# The CPU route must not evaluate again a column-free dot that
-# parse_mutate_dots() already evaluated (RNG, counters, side effects).
-# `dots` are the user's dots from before across() expansion; `consts` holds
-# the values recorded per EXPANDED dot position, and `provenance` (see
-# expand_across_dots()) says which original dot each expanded dot came from.
-# A dot passed through unchanged ("dot") whose value was recorded is
-# replaced by that value, under the name dplyr gives the original
-# expression. Everything else stays as written for dplyr; in particular an
-# across() dot, which dplyr resolves against the columns earlier dots
-# create (its column-free bodies run again there, see parse_mutate_dots()).
-# A recorded non-NULL value is inlined only if its vctrs::vec_size() is 1 or
-# `n` (dplyr's own constant size rule): otherwise dplyr's size error would
-# name the value ("<date>") instead of the user's expression, so the dot
-# stays as written (and is evaluated again before the error). NULL is always
-# inlined (dplyr doesn't size-check it). A value vec_size() errors on stays
-# as written.
-# @param dots list of quosures (user dots, before expansion)
-# @param consts named list keyed by expanded-dot position, each list(value), or NULL
-# @param provenance the `"provenance"` attribute of expand_across_dots()
-# @param n row count of the data the CPU route runs on
-# @keywords internal
-inline_evaluated_dots <- function(dots, consts, provenance, n) {
+# The user's `dots` for the CPU route, with the column-free ones already evaluated
+# replaced by their value (RNG, counters and side effects must run once). `consts` holds
+# the values by EXPANDED dot position, `list(value)` each, and `provenance` says which
+# user dot each expanded dot came from. An across() dot stays as written: dplyr resolves
+# it against the columns earlier dots create. So does a value whose vctrs::vec_size() is
+# neither 1 nor `n`, the data's row count: dplyr's size error would name the value
+# ("<date>") instead of the expression. `filter = TRUE`: only a logical without dim is
+# inlined, and it stays unnamed (dplyr rejects a named filter input); a mutate() dot gets
+# the name dplyr gives the original expression.
+inline_evaluated_dots <- function(dots, consts, provenance, n, filter = FALSE) {
   if (length(consts) == 0) {
     return(dots)
   }
-  dot_names <- names(dots)
-  if (is.null(dot_names)) {
-    dot_names <- rep("", length(dots))
-  }
+  dot_names <- names(dots) %||% rep("", length(dots))
   for (d in seq_along(dots)) {
     idx <- which(provenance$origin == d)
     if (length(idx) != 1L || !identical(provenance$kind[idx], "dot") ||
@@ -1850,6 +1443,10 @@ inline_evaluated_dots <- function(dots, consts, provenance, n) {
       next
     }
     value <- consts[[as.character(idx)]]$value
+    if (filter && !(is.logical(value) && is.null(dim(value)))) {
+      next
+    }
+    # (dplyr doesn't size-check a NULL)
     if (!is.null(value)) {
       size <- tryCatch(vctrs::vec_size(value), error = function(e) NA_integer_)
       if (!size %in% c(1L, n)) {
@@ -1857,8 +1454,7 @@ inline_evaluated_dots <- function(dots, consts, provenance, n) {
       }
     }
     quo <- dots[[d]]
-    if (is.na(dot_names[d]) || dot_names[d] == "") {
-      # dplyr's own rule for an unnamed dot
+    if (!filter && (is.na(dot_names[d]) || dot_names[d] == "")) {
       dot_names[d] <- dot_label(quo)
     }
     dots[[d]] <- rlang::new_quosure(value, rlang::quo_get_env(quo))
@@ -1867,10 +1463,8 @@ inline_evaluated_dots <- function(dots, consts, provenance, n) {
   dots
 }
 
-# The floored value of a column-free Date constant that isn't a whole day,
-# or NULL for anything else. Floored like the upload (date_to_gpu()):
-# -0.5 -> -1. Non-finite or out-of-int32 values keep going to the CPU.
-# @keywords internal
+# The floored value of a column-free Date constant that isn't a whole day, or NULL for
+# anything else. Non-finite or out-of-int32 values keep going to the CPU.
 floor_fractional_date <- function(value) {
   if (!inherits(value, "Date") || length(value) != 1L) {
     return(NULL)
@@ -1882,25 +1476,19 @@ floor_fractional_date <- function(value) {
   structure(floor(v), class = "Date")
 }
 
-# TRUE iff dot expression `expr` may read a column named in `cols` when
-# dplyr evaluates it. Syntactic and conservative: the names as symbols
-# anywhere (also under `.env$`), the `.data` pronoun, or a call that can
-# reach a mask column without naming it (expr_reaches_mask()). A top-level
-# across()/if_any()/if_all() dot is already expanded when this runs (its
-# `.cols` resolved against the pre-call columns, so the expansion never
-# names a column an earlier dot of the call creates): parse_mutate_dots()
-# treats those expansions as readers through their provenance instead.
-# Not detected: a user function that calls pick()/cur_data() itself.
-# @keywords internal
+# TRUE iff dot expression `expr` may read a column named in `cols` when dplyr evaluates
+# it. Syntactic and conservative: the names as symbols anywhere (also under `.env$`), the
+# `.data` pronoun, or a call that can reach the mask without naming a column
+# (expr_reaches_mask()). A top-level across()/if_any()/if_all() is already expanded here:
+# parse_mutate_dots() counts its expansions as readers through their provenance.
+# Not detected: a user function that calls pick() itself.
 expr_may_read_cols <- function(expr, cols) {
   any(all.vars(expr) %in% c(cols, ".data")) || expr_reaches_mask(expr)
 }
 
-# The functions expr_reaches_mask() looks for. parse(), str2lang() and
-# str2expression() are not among them: they only build language objects, and
-# what evaluates one (eval(), do.call(), exec()...) is. match.fun() is: it can
-# hand back exists() or get(), which read the calling frame, the mask, when the
-# result is called in the dot (`match.fun("exists")("x")`).
+# The functions expr_reaches_mask() looks for. parse(), str2lang() and str2expression()
+# only build language objects; what evaluates one (eval(), do.call(), exec()...) is
+# listed. match.fun() can hand back exists() or get(), which read the calling frame.
 mask_wide_fns <- c(
   "pick", "across", "c_across", "if_any", "if_all", "cur_data", "cur_data_all",
   "cur_group", "get", "get0", "mget", "exists", "dynGet", "eval", "evalq",
@@ -1909,9 +1497,7 @@ mask_wide_fns <- c(
   "as.environment", "ls", "objects", "do.call", "exec", "match.fun"
 )
 
-# The function name the head of call `e` reads as: call_head_name(), and also
-# `pkg:::fn`, which call_head_name() leaves alone for its other callers.
-# @keywords internal
+# call_head_name(e), and also the `fn` of `pkg:::fn`.
 mask_call_head_name <- function(e) {
   head <- e[[1L]]
   if (is.call(head) && length(head) == 3L && identical(head[[1L]], as.name(":::")) &&
@@ -1921,14 +1507,10 @@ mask_call_head_name <- function(e) {
   call_head_name(e)
 }
 
-# `get("thr")`, `get0("thr")` and `exists("thr")`, given the running schema: one
-# unnamed string literal and no other argument, naming something that is not a
-# column of the schema (nor a mask binding such as `.data`, `.env`). dplyr
-# looks the name up in the mask first, so it finds the environment's value:
-# the call reaches no mask column and folds like any column-free call. Without
-# a schema (the callers that don't know the running columns) the answer is
-# FALSE, the conservative one.
-# @keywords internal
+# `get("thr")`, `get0("thr")`, `exists("thr")`: one unnamed string literal and no other
+# argument, naming no column of the running schema (nor a mask binding: `.data`, `.env`).
+# dplyr then finds the environment's value, so the call folds like any column-free call.
+# FALSE without a schema, the conservative answer.
 is_env_lookup_of_non_column <- function(e, head, schema) {
   if (is.null(schema) || !head %in% c("get", "get0", "exists") || length(e) != 2L ||
       !is.null(names(e)) && any(nzchar(names(e)))) {
@@ -1939,21 +1521,14 @@ is_env_lookup_of_non_column <- function(e, head, schema) {
     !startsWith(name, ".") && !name %in% schema$names
 }
 
-# TRUE iff `expr` calls something that can reach dplyr's data mask without
-# naming a column as a symbol: pick(), a nested across() and friends,
-# cur_data(), get()/mget()/exists(), eval(), environment()... Such a dot's
-# value depends on the mask, so it can't be computed outside it either.
-# (`local()`, `with()` and `within()` are not: their body sees the mask as
-# plain symbols, which the column tests find, and any of these calls inside it
-# is found by the walk.)
-# Syntactic: only a call spelled with one of these names counts (bare, `::` or
-# `:::`). Not detected: an alias (`ex <- exists; ex("x")`), a function passed
-# as a value, and a user function that makes such a call itself; those still
-# run without a mask wherever a column-free piece is evaluated.
-# @keywords internal
+# TRUE iff `expr` calls something that can reach dplyr's data mask without naming a column
+# as a symbol (mask_wide_fns), so it can't be computed outside it. (Not `local()`, `with()`
+# and `within()`: the column tests and this walk see their body.) Syntactic: not detected
+# are an alias (`ex <- exists; ex("x")`), a function passed as a value, and a user
+# function that makes such a call.
 expr_reaches_mask <- function(expr, schema = NULL) {
-  # (all.names() is a C walk over every symbol, call heads and embedded
-  # quosures included, so a dot with none of the names costs no R-level walk)
+  # (all.names() is a C walk, embedded quosures included, so a dot with none of the
+  # names costs no R-level walk)
   if (rlang::is_missing(expr) || !is.call(expr) || !any(all.names(expr) %in% mask_wide_fns)) {
     return(FALSE)
   }
@@ -1975,13 +1550,10 @@ expr_reaches_mask <- function(expr, schema = NULL) {
   walk(expr)
 }
 
-# TRUE iff `expr` calls a function that only works inside dplyr's data mask
-# (n(), zero-arg row_number(), cur_*(), pick(), across()...). Such a dot
-# can't be pre-evaluated out here: evaluation would run its column-free
-# sub-calls (`runif(1)` in `runif(1) + n()`) and then fail on the mask-only
-# call, and ir_parse_quo() would run them a second time. A user function
-# that calls n() internally is not detected (it double-evaluates as before).
-# @keywords internal
+# TRUE iff `expr` calls a function that only works inside dplyr's data mask (n(), cur_*(),
+# across()...). Evaluated out here, such a dot would run its column-free sub-calls
+# (`runif(1)` in `runif(1) + n()`), fail on the mask-only call, and run them again in
+# the parser. A user function that calls n() is not detected.
 expr_has_mask_only_call <- function(expr) {
   zero_arg <- c("n", "row_number", "cur_group_id", "cur_group_rows", "cur_column",
                 "cur_group", "cur_data", "cur_data_all")
@@ -2016,7 +1588,6 @@ expr_has_mask_only_call <- function(expr) {
 }
 
 # dplyr refuses to drop a grouping column of a grouped table (`.by` allows it).
-# @keywords internal
 check_droppable_groups <- function(dropped, groups) {
   if (length(dropped) == 0L) {
     return(invisible(NULL))
@@ -2029,15 +1600,10 @@ check_droppable_groups <- function(dropped, groups) {
   invisible(NULL)
 }
 
-# Fill in unnamed dots' names from their deparsed expression text, with no
-# warning -- the silent counterpart to auto_name_dots() (R/execute.R), used
-# by parse_mutate_dots(warn_unnamed = FALSE) for transmute().
-# @keywords internal
+# Fill in unnamed dots' names from their expression: auto_name_dots() (R/execute.R)
+# without the warning.
 name_dots_silently <- function(dots) {
-  dot_names <- names(dots)
-  if (is.null(dot_names)) {
-    dot_names <- rep("", length(dots))
-  }
+  dot_names <- names(dots) %||% rep("", length(dots))
 
   for (i in seq_along(dots)) {
     if (is.na(dot_names[i]) || dot_names[i] == "") {
@@ -2049,40 +1615,16 @@ name_dots_silently <- function(dots) {
   dots
 }
 
-# Build the ast_select node (if any) implementing mutate()'s `.keep`/
-# `.before`/`.after` controls, per the empirically-verified rule (see
-# mutate.tbl_gpu()'s roxygen "`.keep` semantics" section):
+# The ast_select node of mutate()'s `.keep`/`.before`/`.after`; NULL when nothing changes;
+# "zero_columns" when no column is kept (the caller builds the n x 0 result). Columns a
+# dot made or modified and group columns are always kept, `.keep` says which other
+# original columns are. Original columns keep their position, new ones come at the end or
+# where `.before`/`.after` puts them.
 #
-#   - Columns created or modified by any dot (`expr$output_col`, whether a
-#     brand new name or an existing one being replaced), and every group
-#     column, are ALWAYS kept.
-#   - `.keep` controls which *other* original columns additionally survive
-#     ("all" = all of them, "used" = ones referenced as an input to any
-#     dot's expression, "unused" = the complement of "used", "none" =
-#     none).
-#   - Column order: original columns keep their original relative
-#     position; genuinely new columns are appended at the end (or moved
-#     via `.before`/`.after`, using the same tidyselect machinery as
-#     relocate.tbl_gpu()); the final kept set is filtered down from that
-#     ordered list, preserving relative order.
-#
-# @param result The tbl_gpu AFTER the mutate node has been pushed (or
-#   .data unchanged if there were no expressions)
-# @param orig_names Character vector, .data's column names BEFORE this
-#   mutate() call
-# @param orig_groups Character vector, .data's group columns
-# @param expressions The finished expressions list (see parse_mutate_dots())
-# @param keep One of "all"/"used"/"unused"/"none"
-# @param before_quo,after_quo Quosures for `.before`/`.after` (already
-#   checked not to be BOTH non-NULL)
-# @param drop Temp columns (staged across() expansions) the result must not
-#   keep: they are not new columns, but their inputs still count as used
+# @param result The tbl_gpu after the mutate node (`.data` without expressions)
+# @param orig_names,orig_groups The columns and groups before the call
+# @param drop Staged across() temporaries: not new columns, but their inputs count as used
 # @param dropped Columns a dot set to `NULL` (and no later dot re-added)
-# @return An ast_select node to stack on `result` via push_op(), the string
-#   `"zero_columns"` when no column is kept, or `NULL`
-#   if no select node is needed (the "all", no `.before`/`.after` case is
-#   always a pure identity and is skipped to avoid an unnecessary AST node)
-# @keywords internal
 mutate_keep_select_node <- function(result, orig_names, orig_groups,
                                      expressions, keep, before_quo, after_quo,
                                      drop = character(), dropped = character(),
@@ -2134,8 +1676,6 @@ mutate_keep_select_node <- function(result, orig_names, orig_groups,
   final_order <- full_names[full_names %in% set_union(kept_orig_names, new_cols)]
   final_order <- final_order[!final_order %in% dropped]
   if (length(final_order) == 0L) {
-    # nothing is kept (every column set to NULL, or `.keep` leaving none): the
-    # caller builds the n x 0 result with zero_column_result()
     return("zero_columns")
   }
 
@@ -2146,14 +1686,11 @@ mutate_keep_select_node <- function(result, orig_names, orig_groups,
   ast_select(input_node(result), final_order)
 }
 
-# TRUE unless mutate_keep_select_node() is certain to find nothing to select:
-# `.keep = "all"` with no `.before`/`.after`, no staged temp and no dropped
-# column keeps every original column where it is, and the new columns land at
-# the end in the order the dots introduced them, which is the order the mutate
-# node appends them in; the one exception is a `col = NULL` dot that a later dot
-# re-fills (dplyr puts the column where its NAME first appeared). `helper`: the
-# input carries a cur_group_id() helper column, which the select drops.
-# @keywords internal
+# FALSE when mutate_keep_select_node() is certain to find nothing to select. With `.keep =
+# "all"`, no `.before`/`.after` and nothing to drop, the mutate node leaves the columns in
+# dplyr's order, except when a `col = NULL` dot is re-filled by a later one (dplyr puts
+# the column where its name first appeared). `helper`: the input carries a cur_group_id()
+# helper column, which the select drops.
 mutate_needs_select <- function(orig_names, expressions, keep, before_quo, after_quo,
                                 drop, dropped, helper = FALSE) {
   if (helper || !identical(keep, "all") || length(drop) > 0L || length(dropped) > 0L ||
@@ -2170,82 +1707,50 @@ mutate_needs_select <- function(orig_names, expressions, keep, before_quo, after
   !is.null(dot_order) && !identical(dot_order[dot_order %in% new_cols], new_cols)
 }
 
-# Update the running schema after adding a mutate expression: a replacement
-# keeps its existing position and just gets a new type; a new output column
-# is appended. Shared by mutate.tbl_gpu()'s per-dot loop and (independently)
-# by node_schema.ast_mutate() (R/ast.R), which recomputes the same result
-# from a finished `expressions` list.
-#
-# @param schema List with names/types
-# @param expr A mutate expression structure (see make_mutate_expr())
-# @return Updated schema
-# @keywords internal
+# The running schema after mutate expression `expr`: a replaced column keeps its position
+# and gets a new type, a new one is appended. The one rule for the verbs and for
+# node_schema() (R/ast.R).
 update_schema_for_expr <- function(schema, expr) {
-  # Nothing to carry (no factor levels, no zones) and an output that is neither
-  # a factor nor a POSIXct: only the name and type change.
-  if (is.null(schema$factor_levels) && is.null(schema$tz) &&
-      !(unname(expr$output_type) %in% c("TIMESTAMP_MICROSECONDS", "DICTIONARY32"))) {
-    hashed <- !is.null(.subset2(schema, ".hash"))
-    existing_idx <- if (hashed) ir_schema_pos(schema, expr$output_col) else match(expr$output_col, schema$names)
-    if (!is.na(existing_idx)) {
-      if (hashed) schema_hash_retype(schema, existing_idx, expr$output_type)
-      schema$types[existing_idx] <- expr$output_type
+  # (the usual output: no factor levels or zones to carry, neither a factor nor a POSIXct)
+  plain <- is.null(schema$factor_levels) && is.null(schema$tz) &&
+    !(unname(expr$output_type) %in% c("TIMESTAMP_MICROSECONDS", "DICTIONARY32"))
+  if (!plain) {
+    # Both are read before the output name is overwritten: `f = f` and `t = t + 1` are
+    # their own source.
+    schema <- set_schema_factor_levels(
+      schema, expr$output_col, mutate_output_levels(schema$factor_levels, expr)
+    )
+    zone <- if (identical(unname(expr$output_type), "TIMESTAMP_MICROSECONDS")) {
+      ir_infer_tz(expr$ir, schema)
     } else {
-      schema$names <- c(schema$names, expr$output_col)
-      schema$types <- c(schema$types, expr$output_type)
-      if (hashed) schema_hash_append(schema, expr$output_col, expr$output_type)
+      "UTC"
     }
-    return(schema)
   }
 
-  # The output name's levels, read BEFORE writing (`f = f` is its own
-  # source). ir_factor_rule() reads these for the dots that follow.
-  schema <- set_schema_factor_levels(
-    schema, expr$output_col, mutate_output_levels(schema$factor_levels, expr)
-  )
-
-  # F32: a POSIXct output takes the zone of its expression (read before the
-  # output name is overwritten, `t = t + 1` is its own source); anything else
-  # has no zone.
-  zone <- if (identical(unname(expr$output_type), "TIMESTAMP_MICROSECONDS")) {
-    ir_infer_tz(expr$ir, schema)
-  } else {
-    "UTC"
-  }
-
-  existing_idx <- ir_schema_pos(schema, expr$output_col)
-
+  hashed <- !is.null(.subset2(schema, ".hash"))
+  existing_idx <- if (hashed) ir_schema_pos(schema, expr$output_col) else match(expr$output_col, schema$names)
   if (!is.na(existing_idx)) {
-    schema_hash_retype(schema, existing_idx, expr$output_type)
+    if (hashed) schema_hash_retype(schema, existing_idx, expr$output_type)
     schema$types[existing_idx] <- expr$output_type
   } else {
     schema$names <- c(schema$names, expr$output_col)
     schema$types <- c(schema$types, expr$output_type)
-    schema_hash_append(schema, expr$output_col, expr$output_type)
+    if (hashed) schema_hash_append(schema, expr$output_col, expr$output_type)
   }
 
-  set_schema_tz(schema, expr$output_col, zone)
+  if (plain) schema else set_schema_tz(schema, expr$output_col, zone)
 }
 
-# The factor levels one mutate output takes: a bare copy of a factor column
-# takes its source's levels; anything else (including a copy whose source
-# has no recorded levels) is not a known factor, so the output name's old
-# entry must go (NULL). The one rule for update_schema_for_expr() and
-# propagate_factor_levels()'s mutate branch.
-# @param factor_levels The running `factor_levels` list (before this output)
-# @param expr A mutate expression (output_col, output_type, ir)
-# @keywords internal
+# The factor levels one mutate output takes: a bare copy of a factor column takes its
+# source's; anything else is not a known factor, so the output name's old entry goes (NULL).
 mutate_output_levels <- function(factor_levels, expr) {
   if (identical(unname(expr$output_type), "DICTIONARY32") && identical(expr$ir$kind, "col")) {
     factor_levels[[expr$ir$name]]
-  } else {
-    NULL
   }
 }
 
 # Set (or, with NULL, drop) one column's entry in a running schema's
 # `factor_levels`, leaving no empty list behind.
-# @keywords internal
 set_schema_factor_levels <- function(schema, name, levels) {
   fl <- schema$factor_levels %||% list()
   fl[[name]] <- levels
@@ -2253,13 +1758,11 @@ set_schema_factor_levels <- function(schema, name, levels) {
   schema
 }
 
-# dplyr's transmute.data.frame() starts with check_transmute_args(...), which
-# rejects mutate()'s `.keep`, `.before` and `.after`, in that order, by the
-# names written in the call (one spliced with `!!!` is a column there). The
-# same check at entry, forcing no dot: native transmute would make a column of
-# them, and the CPU route's direct splice hides the names from dplyr's own
-# check (the splice rule after pronoun_call_name(), R/ir.R).
-# @keywords internal
+# dplyr's transmute.data.frame() starts with check_transmute_args(...), which rejects
+# mutate()'s `.keep`, `.before` and `.after`, in that order, by the names written in the
+# call (one spliced with `!!!` is a column there). The same check at entry, forcing no
+# dot: native transmute would make a column of them, and the CPU route's splice hides the
+# names from dplyr's own check.
 check_transmute_dots <- function(..., .keep, .before, .after, error_call = rlang::caller_env()) {
   if (!missing(.keep)) {
     rlang::abort("The `.keep` argument is not supported.", call = error_call)
@@ -2318,18 +1821,11 @@ transmute.tbl_gpu <- function(.data, ...) {
   # (`.homonyms`, ...) binds to that argument here too.
   dots <- rlang::enquos(...)
 
-  # (F88: the reasons this call's dots record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
   if (is_rowwise_gpu(.data)) {
-    # as mutate_rowwise(): rewrite the row aggregates, attempt the native path,
-    # else the whole call in dplyr
-    cpu <- function(detail = NULL) {
-      gpu_fallback("transmute", .data, function(tbl) {
-        cpu_verb_call(dplyr::transmute(.data = tbl, !!!dots), "transmute")
-      }, reason = detail)
-    }
-    # F77: a function of the user's with a native op's name runs in dplyr
+    # as mutate_rowwise()
+    cpu <- function(reason = NULL) transmute_fallback(.data, dots, reason)
     shadowed <- shadow_screen_text(dots)
     if (!is.null(shadowed)) {
       return(cpu(shadowed))
@@ -2352,17 +1848,24 @@ transmute.tbl_gpu <- function(.data, ...) {
   transmute_run(.data, dots)
 }
 
-# transmute.tbl_gpu()'s body on captured dots; `rowwise = TRUE` as in
-# mutate_run(): the rowwise vars are the columns kept in front, not groups.
+# The whole transmute() call in dplyr on the CPU, as mutate_expr_fallback().
+transmute_fallback <- function(.data, dots, reason = NULL, consts = NULL, provenance = NULL) {
+  gpu_fallback("transmute", .data, function(tbl) {
+    dots <- inline_evaluated_dots(dots, consts, provenance, nrow(tbl))
+    cpu_verb_call(dplyr::transmute(.data = tbl, !!!dots), "transmute")
+  }, reason = reason)
+}
+
+# transmute.tbl_gpu()'s body on captured dots; `rowwise`, the screens and the variables an
+# error reads from this frame are as in mutate_run(), whose comments give the reasons.
 transmute_run <- function(.data, dots, rowwise = FALSE) {
-  orig_dots <- dots
+  user_dots <- dots
   # the groups every window/cur_group/vector-literal decision is made over
-  eff_groups <- if (rowwise) character() else .subset2(.data, "groups")
+  verb_groups <- if (rowwise) character() else .subset2(.data, "groups")
+  ungrouped <- !rowwise && length(verb_groups) == 0L
 
   if (length(dots) > 0L && is_zero_column_with_rows(.data)) {
-    return(gpu_fallback("transmute", .data, function(tbl) {
-      cpu_verb_call(dplyr::transmute(.data = tbl, !!!dots), "transmute")
-    }, reason = "the table has no columns but has rows."))
+    return(transmute_fallback(.data, dots, "the table has no columns but has rows."))
   }
 
   # No expressions on an ungrouped table: every column goes (n x 0 result).
@@ -2370,104 +1873,65 @@ transmute_run <- function(.data, dots, rowwise = FALSE) {
     return(zero_column_result(.data, "transmute"))
   }
 
-  # F77: as mutate_run(): a shadowed head runs the whole call in dplyr.
-  # (A rowwise call was screened by transmute.tbl_gpu(); its dots are rewritten.)
   if (!rowwise) {
     shadowed <- shadow_screen_text(dots)
     if (!is.null(shadowed)) {
-      return(gpu_fallback("transmute", .data, function(tbl) {
-        cpu_verb_call(dplyr::transmute(.data = tbl, !!!dots), "transmute")
-      }, reason = shadowed))
+      return(transmute_fallback(.data, dots, shadowed))
     }
   }
 
-  # F75: as mutate_run(), a grouped call with an impure column-free call runs
-  # whole in dplyr.
-  if (!rowwise && length(eff_groups) > 0L) {
+  if (!rowwise && length(verb_groups) > 0L) {
     impure <- impure_const_call_text(dots, current_schema(.data))
     if (!is.null(impure)) {
-      return(gpu_fallback("transmute", .data, function(tbl) {
-        cpu_verb_call(dplyr::transmute(.data = tbl, !!!dots), "transmute")
-      }, reason = impure))
+      return(transmute_fallback(.data, dots, impure))
     }
     fallback_mark_screened()
   }
 
-  # Phase 10: across()/if_any()/if_all()/pick()/cur_*() -- see R/across.R
-  # and mutate.tbl_gpu()'s own identical handling.
-  # (#30: as in mutate_run(), an error in a dot loop reads `user_dots`,
-  # `.data`/`fallback_data` and `eff_groups` of this frame)
-  user_dots <- dots
   dots <- colwise_rewrite_dots(dots, current_schema(.data))
-  dots <- rewrite_context_dots(dots, eff_groups, sequential = TRUE, name_unnamed = TRUE)
+  dots <- rewrite_context_dots(dots, verb_groups, sequential = TRUE, name_unnamed = TRUE)
   if (dots_need_fallback(dots)) {
-    return(gpu_fallback("transmute", .data, function(tbl) {
-      cpu_verb_call(dplyr::transmute(.data = tbl, !!!user_dots), "transmute")
-    }, reason = fallback_failed_reason(user_dots, across_fallback_default)))
+    return(transmute_fallback(.data, user_dots, fallback_failed_reason(user_dots, across_fallback_default)))
   }
-  expanded <- expand_across_dots(dots, current_schema(.data), eff_groups, "transmute")
+  expanded <- expand_across_dots(dots, current_schema(.data), verb_groups, "transmute")
   if (isTRUE(attr(expanded, "needs_fallback"))) {
-    return(gpu_fallback("transmute", .data, function(tbl) {
-      cpu_verb_call(dplyr::transmute(.data = tbl, !!!user_dots), "transmute")
-    }, reason = fallback_failed_reason(user_dots, across_fallback_default)))
+    return(transmute_fallback(.data, user_dots, fallback_failed_reason(user_dots, across_fallback_default)))
   }
-  # As in mutate.tbl_gpu(): the CPU fallback runs on the pre-substitution
-  # table with the ORIGINAL dots, so cur_group_id()'s helper column and the
-  # staged temps can't leak and `.fns` values keep their own environment.
   staged_temps <- attr(expanded, "staged_temps")
   provenance <- attr(expanded, "provenance")
   fallback_data <- .data
-  fallback_dots <- orig_dots
-  cgid <- substitute_cur_group_id(.data, expanded, eff_groups, rowwise = rowwise)
+  cgid <- substitute_cur_group_id(.data, expanded, verb_groups, rowwise = rowwise)
   .data <- cgid$data
   schema <- current_schema(.data)
   dots <- cgid$dots
-  # (#74) as mutate_run(): a window call sends the call to dplyr after the
-  # parse below, and a min()/max(na.rm = TRUE) parses as one (narm_screen())
-  if (!rowwise && length(eff_groups) == 0L) {
+  if (ungrouped) {
     impure <- narm_screen(dots, schema)
     if (!is.null(impure)) {
-      return(gpu_fallback("transmute", fallback_data, function(tbl) {
-        cpu_verb_call(dplyr::transmute(.data = tbl, !!!fallback_dots), "transmute")
-      }, reason = impure))
+      return(transmute_fallback(fallback_data, user_dots, impure))
     }
   }
 
-  # Phase 11, task L1: same universal expression-level CPU fallback as
-  # mutate.tbl_gpu() -- see mutate_expr_fallback()'s own docs for the full
-  # "NULL-vs-throw trigger rule" derivation.
   evaluated <- new.env(parent = emptyenv())
-  expressions <- parse_mutate_dots(dots, schema, "transmute", warn_unnamed = FALSE,
-                                    stop_on_unparseable = FALSE,
-                                    vector_literals = length(eff_groups) == 0 && !rowwise,
-                                    ungrouped = length(eff_groups) == 0 && !rowwise,
-                                    evaluated = evaluated, provenance = provenance)
-  # A window call (mean()/cumsum()/lag()/..., also a timestamp mean()/median())
-  # needs the staged plan of mutate_window(), which transmute() doesn't use:
-  # without this the call died at lowering ("window op reached lowering").
+  expressions <- parse_mutate_dots(dots, schema, "transmute", ungrouped = ungrouped,
+                                   evaluated = evaluated, provenance = provenance)
   if (rowwise && !rowwise_expressions_ok(expressions)) {
     rowwise_bail("a window call or vector literal in a rowwise transmute()")
   }
-  # a dot that reads a column with names or attributes: R decides what it keeps (#21)
-  attrs_reason <- if (!is.null(expressions) &&
-                      (!is.null(.subset2(.data, "col_attrs")) || isTRUE(attr(expressions, "const_names")))) {
-    col_attrs_read_reason(names(.subset2(.data, "col_attrs")), expressions)
+  reason <- NULL
+  if (is.null(expressions)) {
+    reason <- fallback_failed_reason(user_dots, "an expression has a form the GPU engine does not support.")
+  } else {
+    # (a dot that reads a column with names or attributes: R decides what it keeps)
+    if (!is.null(.subset2(.data, "col_attrs")) || isTRUE(attr(expressions, "const_names"))) {
+      reason <- col_attrs_read_reason(names(.subset2(.data, "col_attrs")), expressions)
+    }
+    # A window call needs mutate_window()'s staged plan, which transmute() doesn't use.
+    if (is.null(reason) && isTRUE(attr(expressions, "has_window"))) {
+      reason <- "a window call in transmute() is planned by mutate() only."
+    }
   }
-  if (!is.null(attrs_reason)) {
-    return(gpu_fallback("transmute", fallback_data, function(tbl) {
-      dots_cpu <- inline_evaluated_dots(fallback_dots, evaluated$consts, provenance, nrow(tbl))
-      cpu_verb_call(dplyr::transmute(.data = tbl, !!!dots_cpu), "transmute")
-    }, reason = attrs_reason))
-  }
-  if (is.null(expressions) || isTRUE(attr(expressions, "has_window"))) {
-    return(gpu_fallback("transmute", fallback_data, function(tbl) {
-      dots_cpu <- inline_evaluated_dots(fallback_dots, evaluated$consts, provenance, nrow(tbl))
-      cpu_verb_call(dplyr::transmute(.data = tbl, !!!dots_cpu), "transmute")
-    }, reason = if (is.null(expressions)) {
-      fallback_failed_reason(fallback_dots, "an expression has a form the GPU engine does not support.")
-    } else {
-      "a window call in transmute() is planned by mutate() only."
-    }))
+  if (!is.null(reason)) {
+    return(transmute_fallback(fallback_data, user_dots, reason, evaluated$consts, provenance))
   }
 
   .data <- check_vector_constant_sizes(.data, expressions, "transmute")
@@ -2475,11 +1939,9 @@ transmute_run <- function(.data, dots, rowwise = FALSE) {
   if (rowwise && any(dropped %in% .subset2(.data, "groups"))) {
     rowwise_bail("a rowwise var is dropped")
   }
-  check_droppable_groups(dropped, eff_groups)
+  check_droppable_groups(dropped, verb_groups)
 
-  # Order: literal dot order (whether bare-column or newly computed), with
-  # any un-dotted group column prepended -- see the roxygen "Details" above
-  # for how this differs from mutate(.keep = "none")'s ordering rule.
+  # Dot order, after the group columns no dot names (see the "Details" above).
   dot_output_cols <- set_diff(
     attr(expressions, "dot_order"), c(staged_temps, dropped)
   )
@@ -2502,35 +1964,29 @@ transmute_run <- function(.data, dots, rowwise = FALSE) {
   if (length(final_order) == 0L) {
     return(zero_column_result(result, "transmute"))
   }
-  # As in mutate.tbl_gpu(): floored fractional Date constants, warned now
-  # that the call is native.
   warn_fractional_dates(set_diff(attr(expressions, "fractional_dates"), staged_temps))
   if (isTRUE(attr(expressions, "has_vec"))) warn_vector_constant_timestamps(expressions, staged_temps)
   result
 }
 
-# dplyr's own (non-generic) colwise verbs and add_tally() reach the tbl_gpu
-# methods through dplyr's generics; imported so they resolve inside the package
-# (inform_colwise_grouped() compares against them, and the tests call them).
+# dplyr's own (non-generic) colwise verbs and add_tally() reach the tbl_gpu methods
+# through its generics; imported so they resolve inside the package.
 #' @importFrom dplyr mutate_all mutate_if mutate_at transmute_all transmute_if summarise_all add_tally
 #' @name colwise-imports
 #' @keywords internal
 #' @noRd
 NULL
 
-# dplyr's check_grouped() for mutate_all()/mutate_if()/transmute_all()/
-# transmute_if(): they inform that the grouping variables are ignored, but test
-# is_grouped_df(), which is FALSE for a tbl_gpu. `caller` is the function that
-# called the mutate()/transmute() generic (with UseMethod() dispatch the
-# method's parent frame is the generic's caller), so only the colwise verbs
-# trigger it.
+# dplyr's check_grouped() for mutate_all()/mutate_if()/transmute_all()/transmute_if():
+# they inform that the grouping variables are ignored, but test is_grouped_df(), which is
+# FALSE for a tbl_gpu. `caller` is the function that called the generic, so only the
+# colwise verbs trigger it.
 inform_colwise_grouped <- function(.data, verb, caller) {
   # (dplyr's check_grouped() tests is_grouped_df(): a rowwise_df is not)
   if (length(.subset2(.data, "groups")) == 0L || is_rowwise_gpu(.data) || !is.function(caller)) {
     return(invisible())
   }
-  # (the colwise verbs are dplyr's own: a caller from another namespace is
-  # neither, without the two getExportedValue() lookups below; F110)
+  # (a caller from another namespace is none of them: spares the lookups below)
   if (!identical(environmentName(environment(caller)), "dplyr")) {
     return(invisible())
   }
@@ -2554,15 +2010,10 @@ inform_colwise_grouped <- function(.data, verb, caller) {
   invisible()
 }
 
-# A zero-column table with rows: dplyr recycles a constant `mutate(b = 1)` to
-# the row count, but there is no column to size a constant against (and
-# push_op() refuses the input, check_zero_column_input()). mutate() and
-# transmute() hand such a call to dplyr on the CPU: there is no data to move,
-# and dplyr's tidyselect then sees exactly the columns the user has (none),
-# so if_all() over nothing is TRUE, if_any() FALSE and an empty across() adds
-# nothing. FALSE when `.data` has columns, no rows, or an unknown row count
-# (the usual checks then apply).
-# @keywords internal
+# A zero-column table with rows: there is no column to size a constant `mutate(b = 1)`
+# against, so mutate() and transmute() hand the call to dplyr (no data moves), whose
+# tidyselect then sees exactly the user's columns: if_all() over nothing is TRUE,
+# if_any() FALSE.
 is_zero_column_with_rows <- function(.data) {
   n <- .subset2(.data, "nrow")
   length(current_schema(.data)$names) == 0L && !is.null(n) && !is.na(n) && n > 0L

@@ -1,6 +1,5 @@
-# F00 harness details not covered by the PM's acceptance file: the build-state
-# scan in tools/ensure-optimized.R and the kernel/transfer bound arithmetic at
-# whole-tick readings. No GPU needed.
+# The build-state scan in tools/ensure-optimized.R, and the kernel/transfer bound
+# arithmetic of the perf calibration at whole-tick readings. No GPU needed.
 
 local_fake_root <- function(text, frame = parent.frame()) {
   root <- withr::local_tempdir(.local_envir = frame)
@@ -61,9 +60,8 @@ test_that("a reading on the cap up to floating-point noise is accepted", {
 })
 
 test_that("the kernel probe error names the benchmark, probe, timings and bound", {
-  err <- tryCatch(
-    perf_effective_scale(3, list(id = "bench_k", probe = "kernel", current_s = 0.195, baseline_s = 0.065)),
-    error = function(e) e
+  err <- error_of(
+    perf_effective_scale(3, list(id = "bench_k", probe = "kernel", current_s = 0.195, baseline_s = 0.065))
   )
   expect_s3_class(err, "cuplyr_perf_calibration_error")
   # rlang wraps long bullets; compare with whitespace collapsed.

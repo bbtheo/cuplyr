@@ -1,20 +1,8 @@
-# F74 acceptance tests: summarise()/count()/tally() on a grouped table whose
-# group keys are fixed (`$fixed_keys`: a `.drop = FALSE` table after
-# semi_join()/anti_join()/filter()/slice*(), or `.preserve = TRUE` slices).
-#
-# dplyr 1.2.1 (R/summarise.R, summarise_build()/summarise_cols()): summarise()
-# evaluates every expression once per group of group_data(), empty groups
-# included, so an emptied group gets one row with the expression's value on a
-# zero-length slice: n() 0L, sum() 0 (0L for integers/logicals), mean() NaN,
-# min()/max() Inf/-Inf (double, with base R's warning), median()/sd()/var()/
-# quantile() NA, n_distinct() 0L, first()/last()/nth() NA of the column's
-# type, any() FALSE, all() TRUE. Rows come in group_data() order. The result
-# is regrouped with `.drop = group_by_drop_default(.data)`.
-#
-# The contract checked here: identical values (classes, NaN positions), row
-# order, group_vars, .drop and group_data() of the result, eager and lazy, and
-# (for the common aggregates) that the GPU computes it: no CPU fallback under
-# options(cuplyr.fallback = "error").
+# summarise()/count()/tally() of a grouped table with fixed group keys
+# (`$fixed_keys`: a `.drop = FALSE` table after semi_join()/anti_join()/filter()/
+# slice*(), or `.preserve = TRUE`). dplyr evaluates every expression once per group
+# of group_data(), so an emptied group gets a row with the expression's value on a
+# zero-length slice, in group_data() order.
 
 f74_df <- data.frame(
   g = c("b", "a", "b", "c", NA, "c", "B", "d", "a", "e"),
@@ -41,45 +29,25 @@ f74_rows_of <- function(gd) {
   list(keys = keys, rows = lapply(gd$.rows, as.integer))
 }
 
-# Run `f()` and return its value plus the messages of every warning it raised
-# (muffled).
-f74_capture <- function(f) {
-  msgs <- character()
-  value <- withCallingHandlers(f(), warning = function(w) {
-    msgs <<- c(msgs, conditionMessage(w))
-    invokeRestart("muffleWarning")
-  })
-  list(value = value, warnings = msgs)
-}
-
-# Eager and lazy against dplyr: values in exact row order, column classes,
-# NaN positions, group_vars, .drop, group_data(). Warnings: when `warns` is
-# empty neither side may warn; otherwise both must warn and some GPU message
-# must contain one of the `warns` strings (dplyr wraps base R's messages in
-# "There were N warnings ... The first warning was:", so only the first is
-# visible in its text). With `native = TRUE` the GPU pipeline (verb and
-# collect) must not fall back to the CPU. Names on result columns (quantile()'s
-# "25%") are compared too (#21).
-f74_strict <- function(pipeline, df = f74_df, warns = character(), native = FALSE,
-                       modes = c("eager", "lazy")) {
-  exp_cap <- f74_capture(function() pipeline(tibble::as_tibble(df)))
+# Eager and lazy against dplyr: values in exact row order, column classes, NaN
+# positions, group_vars, .drop, group_data(). Without `warns` neither side may
+# warn; with it both must, and a GPU message has one of its strings (dplyr's text
+# shows only the first warning). `native` forbids a CPU fallback.
+f74_strict <- function(pipeline, df = f74_df, warns = character(), native = FALSE) {
+  if (native) withr::local_options(cuplyr.fallback = "error")
+  exp_cap <- value_and_warnings(pipeline(tibble::as_tibble(df)))
   expected <- exp_cap$value
   if (length(warns) == 0L) {
     expect_identical(exp_cap$warnings, character(), info = "dplyr warned unexpectedly")
   } else {
     expect_true(length(exp_cap$warnings) > 0L, info = "dplyr did not warn")
   }
-  for (mode in modes) {
-    lazy <- identical(mode, "lazy")
-    run <- function() {
+  for (lazy in c(FALSE, TRUE)) {
+    mode <- if (lazy) "lazy" else "eager"
+    cap <- value_and_warnings({
       res <- pipeline(tbl_gpu(df, lazy = lazy))
       list(res = res, collected = collect(res))
-    }
-    cap <- if (native) {
-      withr::with_options(list(cuplyr.fallback = "error"), f74_capture(run))
-    } else {
-      f74_capture(run)
-    }
+    })
     got_tbl <- cap$value$res
     got <- cap$value$collected
     if (length(warns) == 0L) {
@@ -124,9 +92,7 @@ f74_semi <- function(d, ...) {
   semi_join(group_by(d, ..., .drop = FALSE), f74_as(d, f74_y), by = "g")
 }
 
-# ---------------------------------------------------------------------------
-# A. The tables under test really carry fixed keys and empty groups
-# ---------------------------------------------------------------------------
+# --- The tables under test really carry fixed keys and empty groups -------------
 
 test_that("the semi_join() prefix keeps empty groups (precondition)", {
   skip_if_no_gpu()
@@ -138,9 +104,7 @@ test_that("the semi_join() prefix keeps empty groups (precondition)", {
   }
 })
 
-# ---------------------------------------------------------------------------
-# B. Common aggregates: exact and native
-# ---------------------------------------------------------------------------
+# --- Common aggregates: exact and native ----------------------------------------
 
 test_that("n()/sum()/mean() fill empty groups natively (character key, NA key)", {
   skip_if_no_gpu()
@@ -186,9 +150,7 @@ test_that("first()/last()/nth() are a typed NA on empty groups", {
 
 test_that("first()/last() of factor and Date columns on empty groups", {
   skip_if_no_gpu()
-  f74_strict(function(d) {
-    f74_semi(d, g) |> summarise(ff = dplyr::first(f), ld = dplyr::last(d))
-  })
+  f74_strict(function(d) f74_semi(d, g) |> summarise(ff = dplyr::first(f), ld = dplyr::last(d)))
 })
 
 test_that("any()/all() are FALSE/TRUE on empty groups", {
@@ -220,9 +182,7 @@ test_that("expressions inside aggregates and across() on empty groups", {
   f74_strict(function(d) {
     f74_semi(d, g) |> summarise(a = sum(x * 2), b = mean(i > 3L), c = sum(is.na(x)))
   }, native = TRUE)
-  f74_strict(function(d) {
-    f74_semi(d, g) |> summarise(across(c(x, i), mean))
-  }, native = TRUE)
+  f74_strict(function(d) f74_semi(d, g) |> summarise(across(c(x, i), mean)), native = TRUE)
   f74_strict(function(d) {
     f74_semi(d, g) |> summarise(across(c(x, i), list(s = sum, m = mean)), n = n())
   }, native = TRUE)
@@ -230,9 +190,7 @@ test_that("expressions inside aggregates and across() on empty groups", {
 
 test_that("cur_group_id() numbers the empty groups too", {
   skip_if_no_gpu()
-  f74_strict(function(d) {
-    f74_semi(d, g) |> summarise(id = dplyr::cur_group_id(), n = n())
-  })
+  f74_strict(function(d) f74_semi(d, g) |> summarise(id = dplyr::cur_group_id(), n = n()))
 })
 
 test_that("zero-dot summarise() returns every fixed key", {
@@ -241,9 +199,7 @@ test_that("zero-dot summarise() returns every fixed key", {
   f74_strict(function(d) summarise(f74_semi(d, g, h), .groups = "keep"), native = TRUE)
 })
 
-# ---------------------------------------------------------------------------
-# C. count() / tally()
-# ---------------------------------------------------------------------------
+# --- count() / tally() ----------------------------------------------------------
 
 test_that("count() and tally() give zero counts for the emptied groups", {
   skip_if_no_gpu()
@@ -268,9 +224,7 @@ test_that("add_count()/add_tally() on a fixed-keys table are unchanged", {
   f74_strict(function(d) add_tally(f74_semi(d, g), wt = x))
 })
 
-# ---------------------------------------------------------------------------
-# D. Grouping of the result: .groups and .drop
-# ---------------------------------------------------------------------------
+# --- Grouping of the result: .groups and .drop ----------------------------------
 
 test_that("two keys: every .groups value, and the result's .drop", {
   skip_if_no_gpu()
@@ -313,14 +267,10 @@ test_that(".preserve = TRUE on a .drop = TRUE table: rows for the kept empty gro
     group_by(d, g, h) |> slice(1, .preserve = TRUE) |> filter(i > 4L, .preserve = TRUE) |>
       summarise(n = n(), m = mean(x))
   })
-  f74_strict(function(d) {
-    group_by(d, g) |> filter(x > 3.5, .preserve = TRUE) |> count()
-  }, native = TRUE)
+  f74_strict(function(d) group_by(d, g) |> filter(x > 3.5, .preserve = TRUE) |> count(), native = TRUE)
 })
 
-# ---------------------------------------------------------------------------
-# E. Other verbs that fix keys
-# ---------------------------------------------------------------------------
+# --- Other verbs that fix keys --------------------------------------------------
 
 test_that("anti_join(), filter(), filter_out() and the slice family", {
   skip_if_no_gpu()
@@ -354,9 +304,7 @@ test_that("every group emptied: one row per fixed key", {
     filter(group_by(d, g, .drop = FALSE), x > 100) |>
       summarise(n = n(), s = sum(x), m = mean(x), si = sum(i))
   }, native = TRUE)
-  f74_strict(function(d) {
-    filter(group_by(d, g, .drop = FALSE), x > 100) |> count()
-  }, native = TRUE)
+  f74_strict(function(d) filter(group_by(d, g, .drop = FALSE), x > 100) |> count(), native = TRUE)
 })
 
 test_that("lazy key capture with no group lost stays native and exact", {
@@ -376,19 +324,10 @@ test_that("a lazy pipeline with pending ops before and after the key capture", {
   }, warns = "no non-missing arguments to max", native = TRUE)
 })
 
-# ---------------------------------------------------------------------------
-# F. Shapes that need dplyr: still exact
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# F2. Timestamps (round 1 review: B1, N3, N4)
-# ---------------------------------------------------------------------------
-# dplyr: min()/max() of an empty Date/POSIXct is Inf/-Inf of that class (plus
-# the warning), mean() is a NaN Date. A GPU timestamp column can hold neither
-# (every route re-uploads the result), so cuplyr gives NA there: a documented
-# divergence, but never a garbage date (INT_MIN days, LLONG_MIN micros).
-# median()/first()/last()/nth() of an empty Date/POSIXct are a typed NA in
-# dplyr, which the GPU gives exactly.
+# --- Timestamps, and shapes that need dplyr -------------------------------------
+# dplyr gives Inf/-Inf (min()/max()) or NaN (mean()) of the class for an empty
+# Date/POSIXct. A GPU timestamp can hold neither, so cuplyr gives NA there (a
+# documented divergence), never a garbage date.
 
 f74_ts_df <- data.frame(
   g = c("a", "a", "a", "b", "c", "c", "d"),
@@ -404,15 +343,14 @@ f74_ts_y <- data.frame(g = c("a", "c"), stringsAsFactors = FALSE)
 # its values) must be NA in `ts_cols`; everything else, classes and zones
 # included, equals dplyr. Native, eager and lazy, warns.
 f74_ts_minmax <- function(pipeline, key, empty_keys, ts_cols) {
+  withr::local_options(cuplyr.fallback = "error")
   expected <- suppressWarnings(pipeline(tibble::as_tibble(f74_ts_df)))
   e <- dplyr::ungroup(tibble::as_tibble(expected))
   empty <- as.character(e[[key]]) %in% empty_keys
   expect_true(any(empty))
   for (lazy in c(FALSE, TRUE)) {
     label <- if (lazy) "lazy" else "eager"
-    cap <- withr::with_options(list(cuplyr.fallback = "error"), f74_capture(function() {
-      collect(pipeline(tbl_gpu(f74_ts_df, lazy = lazy)))
-    }))
+    cap <- value_and_warnings(collect(pipeline(tbl_gpu(f74_ts_df, lazy = lazy))))
     g <- dplyr::ungroup(tibble::as_tibble(cap$value))
     expect_true(any(grepl("no non-missing arguments", cap$warnings, fixed = TRUE)), info = label)
     expect_identical(names(g), names(e), info = label)
@@ -434,7 +372,7 @@ test_that("Date/POSIXct min()/max() of an empty group are NA, never a garbage da
     semi_join(group_by(d, g, .drop = FALSE), f74_as(d, f74_ts_y), by = "g") |>
       summarise(lo = min(d), hi = max(t), n = n())
   }, key = "g", empty_keys = c("b", "d"), ts_cols = c("lo", "hi"))
-  # F33 factor path (no fixed keys): unchanged from before F74
+  # a factor key (no fixed keys)
   f74_ts_minmax(function(d) {
     group_by(d, f, .drop = FALSE) |> summarise(lo = min(d), hi = max(t), n = n())
   }, key = "f", empty_keys = "v", ts_cols = c("lo", "hi"))
@@ -476,8 +414,7 @@ test_that("min() of a character column on an empty factor level (F33 path)", {
 test_that("list() and multi-row results on empty groups", {
   skip_if_no_gpu()
   f74_strict(function(d) f74_semi(d, g) |> summarise(v = list(x), n = n()))
-  f74_strict(function(d) f74_semi(d, g) |> reframe(v = range(i)),
-             warns = "no non-missing arguments")
+  f74_strict(function(d) f74_semi(d, g) |> reframe(v = range(i)), warns = "no non-missing arguments")
 })
 
 test_that("an aggregate named like a key", {
@@ -487,8 +424,6 @@ test_that("an aggregate named like a key", {
 
 test_that("min() of a character column is NA on empty groups, with R's warning", {
   skip_if_no_gpu()
-  # dplyr 1.2.1 / R 4.6: min(character()) is NA_character_ with the warning
-  # "no non-missing arguments, returning NA".
   f74_strict(function(d) f74_semi(d, g) |> summarise(lo = min(s), hi = max(s)),
              warns = "no non-missing arguments")
 })
@@ -511,9 +446,7 @@ test_that("more native shapes: rowwise output, double and POSIXct keys, window a
   }, warns = "no non-missing arguments to max", native = TRUE)
 })
 
-# ---------------------------------------------------------------------------
-# G. Larger data: GPU sort order of many keys, C-locale strings
-# ---------------------------------------------------------------------------
+# --- Larger data: GPU sort order of many keys, C-locale strings -----------------
 
 test_that("many groups, half emptied, match dplyr natively", {
   skip_if_no_gpu()
@@ -530,4 +463,204 @@ test_that("many groups, half emptied, match dplyr natively", {
   f74_strict(function(d) {
     semi_join(group_by(d, k, .drop = FALSE), f74_as(d, yk), by = "k") |> count()
   }, df = big, native = TRUE)
+})
+
+# --- the CPU route is chosen before the summarise runs --------------------------
+# (one set of warnings, and one run of a lazy plan)
+
+f74r_df <- data.frame(
+  g = c("a", "a", "b", "c", "d"),
+  s = c(NA, NA, "x", "y", "z"),
+  d = as.Date("2020-01-01") + 0:4,
+  x = c(NA, NA, 3, 4, 5),
+  stringsAsFactors = FALSE
+)
+f74r_y <- data.frame(g = c("a", "c"), stringsAsFactors = FALSE)
+
+test_that("a CPU-routed aggregate warns once, like dplyr (no GPU warning first)", {
+  skip_if_no_gpu()
+  pipeline <- function(d, y) {
+    semi_join(group_by(d, g, .drop = FALSE), y, by = "g") |>
+      summarise(lo = min(s, na.rm = TRUE), hx = min(x, na.rm = TRUE), n = n())
+  }
+  expected <- value_and_warnings(pipeline(tibble::as_tibble(f74r_df), f74r_y))
+  expect_length(expected$warnings, 1L)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- value_and_warnings({
+      collect(pipeline(tbl_gpu(f74r_df, lazy = lazy), tbl_gpu(f74r_y)))
+    })
+    # (group "a" is all NA: the observed GPU summarise would warn for hx
+    # before the CPU route took over)
+    expect_length(got$warnings, length(expected$warnings))
+    expect_equal(got$value, expected$value, ignore_attr = TRUE)
+  }
+})
+
+test_that("a CPU-routed aggregate with no empty group stays native", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  for (lazy in c(FALSE, TRUE)) {
+    got <- tbl_gpu(f74r_df, lazy = lazy) |>
+      group_by(g, .drop = FALSE) |>
+      filter(g != "zzz") |>
+      summarise(lo = min(s), n = n()) |>
+      collect()
+    expect_equal(got$n, c(2L, 1L, 1L, 1L))
+  }
+})
+
+test_that("timestamp aggregates other than min()/max() are native on empty groups", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  for (lazy in c(FALSE, TRUE)) {
+    got <- suppressWarnings(
+      semi_join(group_by(tbl_gpu(f74r_df, lazy = lazy), g, .drop = FALSE),
+                tbl_gpu(f74r_y), by = "g") |>
+        summarise(m = mean(d), md = median(d), lo = min(d)) |>
+        collect()
+    )
+    expect_identical(is.na(got$m), c(FALSE, TRUE, FALSE, TRUE))
+    expect_identical(is.na(got$md), c(FALSE, TRUE, FALSE, TRUE))
+    expect_identical(is.na(got$lo), c(FALSE, TRUE, FALSE, TRUE))
+  }
+})
+
+test_that("keys that do not hold the observed groups are never silently lost", {
+  skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "error")
+  base <- tbl_gpu(f74r_df, lazy = FALSE) |> group_by(g, .drop = FALSE)
+  with_keys <- function(keys) cuplyr:::set_tbl_gpu_field(base, "fixed_keys", keys)
+  # more observed groups than keys
+  broken <- with_keys(tibble::tibble(g = c("b", "c")))
+  expect_error(summarise(broken, n = n()), "fell back to CPU")
+  # an observed key missing from a longer key set
+  broken <- with_keys(tibble::tibble(g = c("b", "c", "e", "f", "h")))
+  expect_error(summarise(broken, n = n(), m = max(d)), "fell back to CPU")
+  # the invariant holding keeps it native
+  ok <- with_keys(tibble::tibble(g = c("a", "b", "c", "d", "e")))
+  got <- collect(summarise(ok, n = n()))
+  expect_identical(got$g, c("a", "b", "c", "d", "e"))
+  expect_identical(got$n, c(2L, 1L, 1L, 1L, 0L))
+})
+
+test_that("a factor-key empty level has NA for Date/POSIXct min()/max(), eager and lazy", {
+  skip_if_no_gpu()
+  df <- data.frame(
+    f = factor(c("a", "a", "c"), levels = c("a", "b", "c")),
+    d = as.Date(c("2020-01-01", "2020-01-05", "2021-03-03")),
+    t = as.POSIXct(c("2020-01-01 10:00:00", "2020-01-02 10:00:00", "2020-01-03 10:00:00"),
+                   tz = "UTC")
+  )
+  withr::local_options(cuplyr.fallback = "error")
+  for (lazy in c(FALSE, TRUE)) {
+    cap <- value_and_warnings({
+      tbl_gpu(df, lazy = lazy) |> group_by(f, .drop = FALSE) |>
+        summarise(lo = min(d), hi = max(t)) |> collect()
+    })
+    expect_identical(is.na(unclass(cap$value$lo)), c(FALSE, TRUE, FALSE))
+    expect_identical(is.na(unclass(cap$value$hi)), c(FALSE, TRUE, FALSE))
+    expect_equal(cap$value$lo[c(1, 3)], as.Date(c("2020-01-01", "2021-03-03")))
+    expect_true(any(grepl("no non-missing arguments", cap$warnings)))
+  }
+})
+
+test_that("a Date/POSIXct non-finite value stays NA through filter and arrange", {
+  skip_if_no_gpu()
+  df <- data.frame(g = c("a", "b"), x = 1:2)
+  df$d <- structure(c(Inf, 18262), class = "Date")
+  expect_warning(got <- tbl_gpu(df) |> arrange(d) |> collect(),
+                 class = "cuplyr_warning_infinite_timestamp")
+  expect_identical(got$g, c("b", "a"))
+  expect_identical(is.na(unclass(got$d)), c(FALSE, TRUE))
+  expect_warning(kept <- tbl_gpu(df) |> filter(d < as.Date("2000-01-01") | is.na(d)) |> collect(),
+                 class = "cuplyr_warning_infinite_timestamp")
+  expect_identical(kept$g, "a")
+})
+
+f74r3_df <- data.frame(
+  g = c("a", "a", "b", "c", "d", "a"),
+  s = c("x", "y", "z", "w", "v", "u"),
+  l = c(TRUE, FALSE, TRUE, TRUE, FALSE, TRUE),
+  xn = c(NA, NA, 3, 4, 5, NA),
+  stringsAsFactors = FALSE
+)
+
+test_that("the pre-check types an expression argument of a character min()/max() through the IR", {
+  schema <- list(names = c("s", "l", "x"), types = c("STRING", "BOOL8", "FLOAT64"))
+  expect_true(cuplyr:::summarise_empty_value_on_cpu(rlang::quos(lo = min(toupper(s))), schema))
+  expect_true(cuplyr:::summarise_empty_value_on_cpu(
+    rlang::quos(hi = max(if_else(l, s, "zz"), na.rm = TRUE)), schema
+  ))
+  expect_false(cuplyr:::summarise_empty_value_on_cpu(rlang::quos(lo = min(x * 2)), schema))
+})
+
+test_that("a character min() of an expression routes to the CPU before the observed summarise", {
+  skip_if_no_gpu()
+  # character min()/max() are native only under C collation; elsewhere the
+  # whole call is CPU before the empty-group path and this pins nothing
+  withr::local_collate("C")
+  pipeline <- function(d, y) {
+    semi_join(group_by(d, g, .drop = FALSE), y, by = "g") |>
+      summarise(lo = min(toupper(s)), xx = min(xn, na.rm = TRUE), n = n())
+  }
+  expected <- value_and_warnings(pipeline(tibble::as_tibble(f74r3_df), f74r_y))
+  for (lazy in c(FALSE, TRUE)) {
+    got <- value_and_warnings({
+      collect(pipeline(tbl_gpu(f74r3_df, lazy = lazy), tbl_gpu(f74r_y)))
+    })
+    # (group "a" has no non-missing xn: an observed GPU summarise would warn
+    # for xx before the CPU route took over)
+    expect_length(got$warnings, length(expected$warnings))
+    expect_equal(got$value, expected$value, ignore_attr = TRUE)
+  }
+  # with no empty group the same call stays native
+  withr::local_options(cuplyr.fallback = "error")
+  y_all <- data.frame(g = c("a", "b", "c", "d"), stringsAsFactors = FALSE)
+  got <- suppressWarnings(collect(pipeline(tbl_gpu(f74r3_df, lazy = TRUE), tbl_gpu(y_all))))
+  expect_identical(got$lo, c("U", "Z", "W", "V"))
+})
+
+test_that("the lazy CPU route runs the pending plan once", {
+  skip_if_no_gpu()
+  withr::local_collate("C")
+  plans <- count_calls("optimize_ast")
+  lz <- tbl_gpu(f74r3_df, lazy = TRUE) |>
+    group_by(g, .drop = FALSE) |>
+    semi_join(tbl_gpu(f74r_y), by = "g") |>
+    mutate(x2 = xn * 2)
+  plans$n <- 0L
+  res <- suppressWarnings(summarise(lz, lo = min(s), n = n()))
+  expect_identical(plans$n, 1L)
+  expect_true(is_lazy(res))
+  expected <- suppressWarnings(
+    semi_join(group_by(tibble::as_tibble(f74r3_df), g, .drop = FALSE), f74r_y, by = "g") |>
+      summarise(lo = min(s), n = n())
+  )
+  expect_equal(collect(res), expected, ignore_attr = TRUE)
+  # the native route as well
+  plans$n <- 0L
+  res <- summarise(lz, n = n(), s = sum(x2, na.rm = TRUE))
+  expect_identical(plans$n, 1L)
+})
+
+test_that("factor .drop = FALSE expansion: group order, NA keys and multiple keys", {
+  skip_if_no_gpu()
+  df <- data.frame(
+    f = factor(c("b", NA, "b", "d", NA, "b"), levels = c("a", "b", "c", "d")),
+    h = factor(c("y", "x", NA, "x", "x", "y"), levels = c("x", "y", "z")),
+    k = c(2L, 1L, 1L, NA, 3L, 2L),
+    x = c(1, 2, 3, 4, 5, 6)
+  )
+  withr::local_options(cuplyr.fallback = "error")
+  expect_dplyr_both(df, function(d) group_by(d, f, .drop = FALSE) |> summarise(n = n(), s = sum(x)))
+  expect_dplyr_both(df, function(d) group_by(d, f, h, .drop = FALSE) |> summarise(n = n(), m = mean(x)))
+  expect_dplyr_both(df, function(d) group_by(d, k, f, .drop = FALSE) |> summarise(n = n(), s = sum(x)))
+  expect_dplyr_both(df, function(d) {
+    group_by(d, f, k, .drop = FALSE) |> filter(x > 1) |> summarise(n = n(), s = sum(x))
+  })
+  # every level observed: the plain summarise
+  full <- data.frame(f = factor(c("a", "b"), levels = c("a", "b")), x = 1:2)
+  expect_dplyr_both(full, function(d) group_by(d, f, .drop = FALSE) |> summarise(n = n()))
+  # zero rows: every level is an empty group
+  expect_dplyr_both(df[0, ], function(d) group_by(d, f, .drop = FALSE) |> summarise(n = n(), s = sum(x)))
 })

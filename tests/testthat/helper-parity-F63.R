@@ -1,7 +1,6 @@
-# F63 helpers: read bench/rolling-window.qmd and lint its prose.
-#
-# Shared by test-parity-F63-qmd-static.R and test-parity-F63-qmd-render.R.
-# bench/ is .Rbuildignore'd, so the tests skip outside a source checkout.
+# Helpers for the tests of the benchmark reports: read bench/rolling-window.qmd,
+# lint its prose, render it. bench/ is .Rbuildignore'd, so the tests skip outside
+# a source checkout.
 
 f63_root <- function() {
   normalizePath(testthat::test_path("..", ".."), mustWork = TRUE)
@@ -21,6 +20,13 @@ f63_require <- function(rel) {
 
 f63_qmd_lines <- function() {
   readLines(f63_require("bench/rolling-window.qmd"), warn = FALSE)
+}
+
+# The functions of bench/rolling-lib.R.
+f63_lib_env <- function() {
+  e <- new.env(parent = globalenv())
+  sys.source(f63_require("bench/rolling-lib.R"), envir = e)
+  e
 }
 
 f63_bench_lib <- function() {
@@ -214,4 +220,41 @@ f63_render <- function(qmd, out_dir, params_file) {
     stdout = TRUE, stderr = TRUE))
   list(status = attr(out, "status") %||% 0L, log = out,
        secs = proc.time()[["elapsed"]] - t0)
+}
+
+# A copy of the rolling-window report and its library in a temporary directory,
+# with a parameter file for a smoke-size run; skips where it can't be rendered.
+# The library with the render's packages stays on .libPaths() until `env` ends.
+f63_smoke_copy <- function(env = parent.frame()) {
+  qmd_src <- f63_require("bench/rolling-window.qmd")
+  lib_src <- f63_require("bench/rolling-lib.R")
+  testthat::skip_if(!nzchar(f63_quarto()), "quarto CLI not found")
+  lib <- f63_bench_lib()
+  withr::local_libpaths(lib, action = "prefix", .local_envir = env)
+  testthat::skip_if_not(requireNamespace("knitr", quietly = TRUE) &&
+                          requireNamespace("rmarkdown", quietly = TRUE),
+                        "knitr/rmarkdown not available")
+  dir <- withr::local_tempdir("f63-render-", .local_envir = env)
+  file.copy(c(qmd_src, lib_src), dir)
+  paths <- list(dir = dir, qmd = file.path(dir, "rolling-window.qmd"),
+                lib = file.path(dir, "rolling-lib.R"), out_dir = file.path(dir, "out"),
+                cache_dir = file.path(dir, "knitr-cache"), params = file.path(dir, "smoke.yml"))
+  dir.create(paths$out_dir)
+  writeLines(c(
+    sprintf("root: \"%s\"", f63_root()),
+    sprintf("lib: \"%s\"", lib),
+    sprintf("out_dir: \"%s\"", paths$out_dir),
+    sprintf("cache_dir: \"%s\"", paths$cache_dir),
+    "n_rows: 5000", "widths: [11, 101, 1001]", "times: 2", "times_custom: 1",
+    "cell_budget: 1", "probe_limit: 5", "group_rows: 5000", "n_groups: 10",
+    "group_width: 101", "ext_rows: 20000", "ext_times: 2"
+  ), paths$params)
+  paths
+}
+
+# TRUE when f63_render() succeeded; else FALSE, with the failure recorded.
+f63_expect_rendered <- function(r, what) {
+  testthat::expect_equal(r$status, 0L, label = paste0(what, " exit status; log tail:\n",
+                                                      paste(utils::tail(r$log, 40), collapse = "\n")))
+  r$status == 0L
 }

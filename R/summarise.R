@@ -343,21 +343,15 @@
 #'   ) |>
 #'   collect()
 summarise.tbl_gpu <- function(.data, ..., .groups = NULL, .by = NULL) {
-  # Captured at this call depth so it matches exactly what dplyr's own
-  # `summarise.grouped_df()` captures via its own `caller_env()` call --
-  # needed by `resolve_summarise_groups()`'s regroup-message default (see
-  # `summarise_should_inform()` below). Note: dplyr's exported `summarise()`
-  # generic itself already rejects supplying BOTH `.by` and `.groups`
-  # (checked before `UseMethod()` dispatch, so it applies to `tbl_gpu`
-  # automatically -- verified empirically, no code needed here for that
-  # specific conflict).
+  # (captured here, as dplyr's method does: it decides the regroup message,
+  # summarise_should_inform(). `.by` with `.groups` is refused by the generic.)
   caller_env <- rlang::caller_env()
   check_unique_input_names(.data)
-  # (F88: the reasons this call's dots record for a CPU fallback, call-scoped)
+  # (the reasons this call's dots record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
   on.exit(fallback_reasons_close(prev), add = TRUE)
 
-  # A rowwise table summarises once per row (F49, R/rowwise.R).
+  # A rowwise table summarises once per row (R/rowwise.R).
   if (is_rowwise_gpu(.data)) {
     return(summarise_rowwise(.data, rlang::quos(..., .ignore_empty = "all"), .groups, rlang::enquo(.by), caller_env))
   }
@@ -366,12 +360,7 @@ summarise.tbl_gpu <- function(.data, ..., .groups = NULL, .by = NULL) {
   # `.by` forwarded from a caller's missing one is not NULL here and takes it)
   by_quo <- if (missing(.by) && is.null(substitute(.by))) null_quo else rlang::enquo(.by)
 
-  # Phase 5, task W9: `.by=` resolution -- checked up front (before the
-  # zero-dots branch just below), matching mutate()/filter()'s own `.by=`
-  # resolution order: resolve_by() (R/execute.R) errors immediately if
-  # `.data` is already grouped, and this must fire even when `...` is empty
-  # (verified empirically: `summarise(group_by(df, g), .by = g)` raises the
-  # grouped-`.data` error).
+  # First, as in dplyr: `.by` on a grouped table is an error even with no dots.
   by_cols <- resolve_by(.data, by_quo, ".by", verb = "summarise")
   by_given <- !quo_is_null_fast(by_quo)
 
@@ -384,9 +373,8 @@ summarise.tbl_gpu <- function(.data, ..., .groups = NULL, .by = NULL) {
   }
 
   dots <- rlang::quos(..., .ignore_empty = "all")
-  # `.groups = "rowwise"`: summarise keeping every group, then the result is
-  # rowwise by those groups (F49: a rowwise tbl_gpu; collect() gives dplyr's
-  # rowwise_df). The host rowwise_df of a CPU route is rowwise already.
+  # `.groups = "rowwise"`: summarise keeping every group, then mark the result
+  # rowwise by those groups.
   rowwise <- identical(.groups, "rowwise")
   out <- summarise_impl(.data, dots, if (rowwise) "keep" else .groups, by_quo, by_cols, by_given, caller_env)
   # (a plain data.frame's summary is as.data.frame()d by dplyr, before
@@ -401,15 +389,11 @@ summarise.tbl_gpu <- function(.data, ..., .groups = NULL, .by = NULL) {
   dplyr::rowwise(dplyr::ungroup(out), dplyr::all_of(dplyr::group_vars(out)))
 }
 
-# Internal: the notice for a summarise step that computes the pending lazy ops
+# The plan-break notice of a summarise step that computes the pending lazy ops
 # early (a window argument holding an integer sum(), an integer min()/max() or
-# sum()). A temp column is no reason: it is a plan mutate (F101). It is
-# reported as a plan break (`cuplyr.plan_break`, F88: it runs on the GPU, nothing
-# is collected), except inside the wide step of a native reframe()
-# (`with_reframe_wide()`), whose caller never wanted laziness there: the wide
-# table is computed right away anyway. Call it BEFORE the plan is computed: it
-# counts the pending steps of `data`.
-# @keywords internal
+# sum()). None inside the wide step of a native reframe(), which computes the
+# wide table right away anyway. Call it BEFORE the plan is computed: it counts
+# the pending steps of `data`.
 notify_materialization <- function(verb, reason, expr = NA_character_, data) {
   if (!isTRUE(reframe_state$wide)) {
     cuplyr_plan_break_notify(verb, reason, expr, data)
@@ -417,160 +401,128 @@ notify_materialization <- function(verb, reason, expr = NA_character_, data) {
   invisible(NULL)
 }
 
-# Internal: the body of summarise.tbl_gpu() on captured dots, so the
-# cur_group_id() path can run it again on a reduced set of dots.
-# @keywords internal
+# The body of summarise.tbl_gpu() on captured dots, so the cur_group_id() path
+# can run it again on a reduced set of dots.
 summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, caller_env,
                            minmax_source = NULL) {
-  # F07: zero dots is a valid call (dplyr returns the group keys).
+  # Zero dots is a valid call (dplyr returns the group keys).
   if (length(dots) == 0) {
     return(summarise_zero_dots(.data, by_cols, by_given, .groups, caller_env))
   }
 
-  # F07: a zero-column table has rows but no cudf column to count them with,
-  # so even n() can't run on the GPU. The CPU fallback sees the real row
-  # count (collect() honours `$nrow`).
+  # The whole call in dplyr, on the dots as the user wrote them: the
+  # across()-expanded, auto-named ones would lose dplyr's unnamed data-frame
+  # splice and evaluate across() lambdas in sequence. `tbl` is the table to run
+  # on: the empty-group path hands over the pending ops it has computed. The
+  # default reason is a rerun's (a post step that failed on the real result left
+  # its own).
+  user_dots <- dots
+  post <- NULL
+  cpu <- function(reason = .subset2(.subset2(post, "why"), "reason") %||%
+                    "an integer sum() inside an aggregation overflowed in some group; dplyr widens only those.",
+                  tbl = .data) {
+    gpu_fallback("summarise", tbl, function(tbl) {
+      # (the bare name: dplyr's warnings name the call as written)
+      summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
+    }, reason = reason)
+  }
+
+  # A zero-column table has rows but no cudf column to count them with. The CPU
+  # sees the real row count (collect() honours `$nrow`).
   in_schema <- current_schema(.data)
   if (length(in_schema$names) == 0L) {
-    return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
-    }, reason = "the table has no columns but has rows, so even n() has nothing to count on the GPU."))
+    return(cpu("the table has no columns but has rows, so even n() has nothing to count on the GPU."))
   }
 
-  # F77: a call whose head resolves to a function of the user's rather than the
-  # native op (a local `mean()`) is dplyr's to run, whole, before anything is
-  # rewritten or parsed. (A rowwise table screens in summarise_rowwise(), and a
-  # native reframe() in reframe.tbl_gpu(); its rewritten dots, which come here with
-  # `wide` set, are not the user's and are skipped.)
-  shadowed <- if (!isTRUE(reframe_state$wide)) shadow_screen_text(dots)
+  # A call whose head resolves to a function of the user's rather than the native
+  # op (a local `mean()`) is dplyr's to run, whole, before anything is rewritten
+  # or parsed. (Not for the wide step of a native reframe(), whose rewritten dots
+  # are not the user's: reframe.tbl_gpu() screened those.)
+  wide <- isTRUE(reframe_state$wide)
+  shadowed <- if (!wide) shadow_screen_text(dots)
   if (!is.null(shadowed)) {
-    return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
-    }, reason = shadowed))
+    return(cpu(shadowed))
   }
 
-  # (#126) `fn(<column>)` dots only: each reads a column of the table, and its
-  # head is a symbol, so the three screens below, which look for a dot that
-  # reads a name that is no column, a column-free call that isn't known to be
-  # pure, and a function-object head, have nothing to find
+  # `fn(<column>)` dots only: each reads a column of the table and has a symbol
+  # head, so the next three screens have nothing to find.
   lean <- summarise_dots_all_simple(dots, in_schema)
 
   # A dot that reads a column the table lacks is dplyr's error, before any CPU route.
-  if (!lean && !isTRUE(reframe_state$wide)) {
+  if (!lean && !wide) {
     summarise_missing_column_check(dots, in_schema)
   }
 
-  # F75: dplyr evaluates every dot once per group, in group order, and the
-  # native path folds a column-free call once. That is the same only for a
-  # deterministic call without side effects, which is decided from the syntax
-  # (impure_const_call_text()); any other call (a user function, runif(),
-  # ...) sends the whole call to dplyr before anything is parsed, so no
-  # later CPU exit evaluates it a second time.
+  # dplyr evaluates every dot once per group, the native path folds a column-free
+  # call once: the same only for a deterministic call without side effects. Any
+  # other (a user function, runif(), ...) sends the whole call to dplyr before
+  # anything is parsed, so no later CPU exit evaluates it a second time.
   impure <- if (!lean) {
     impure_const_call_text(dots, in_schema, grouped = by_given || length(.subset2(.data, "groups")) > 0L)
   }
   if (!is.null(impure)) {
-    return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!dots, .groups = .groups, .by = !!by_quo)
-    }, reason = impure))
+    return(cpu(impure))
   }
   fallback_mark_screened()
 
-  # Phase 10: across()/if_any()/if_all()/pick()/cur_*() -- see R/across.R's
-  # own module docs. Must run on the ORIGINAL (not yet auto_name_dots()'d)
-  # dots: a top-level `across(...)` dot is unnamed by construction, and
-  # auto_name_dots() would otherwise stamp it with its own deparsed text as
-  # a "name", which expand_across_dots() would then (wrongly) treat as a
-  # user-supplied name. Other uses of `cur_group_id()` are deferred shapes
-  # here (unlike mutate()/filter()): summarise()'s per-GROUP (not per-row)
-  # shape means the row-level join-based substitution those two verbs use
-  # doesn't produce a valid `fn(col)` aggregation dot on its own (see
-  # substitute_cur_group_id()'s own docs) -- routed to the whole-call CPU
-  # fallback instead, which real dplyr already handles correctly. The one
-  # native shape, a dot that is exactly `cur_group_id()`, is handled just above.
-  # length(cur_group_rows()) is n(); the CPU fallbacks keep the user's dots.
-  user_dots <- dots
+  # across()/if_any()/if_all()/pick()/cur_*() (R/across.R). The dots are not named
+  # yet: expand_across_dots() would take the text auto_name_dots() gives an
+  # unnamed `across(...)` for a name of the user's.
   if (!lean) {
     dots <- colwise_rewrite_dots(dots, in_schema)
   }
-  # (dots that mention none of the names the next screens look for pass them
-  # all unchanged: dots_are_plain())
+  # (plain dots mention none of the names these screens look for)
   plain <- dots_are_plain(dots)
   if (!plain) {
     dots <- rewrite_context_dots(dots, character(), name_unnamed = TRUE)
-  }
-  # A dot that is exactly cur_group_id() is the output row number: the rows of
-  # a summarise result are in group_data() order. Anything more involved with
-  # cur_group_id() (or a reduced call that would reach the CPU) stays on dplyr.
-  if (!plain && summarise_has_cur_group_id(dots)) {
-    reduced <- summarise_group_id_split(.data, dots, by_cols, by_given)
-    if (inherits(reduced, "summarise_group_id_decline")) {
-      return(gpu_fallback("summarise", .data, function(tbl) {
-        dplyr::summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
-      }, reason = structure(reduced$reason, expr = notice_expr_text(user_dots[[reduced$dot]]))))
-    }
-    if (!is.null(reduced)) {
-      res <- summarise_with_group_id(
-        .data, dots, reduced, .groups, by_quo, by_cols, by_given, caller_env
-      )
-      if (inherits(res, "summarise_group_id_cpu")) {
-        # (F88: the reduced call's own dot and reason, not the id dot's)
-        return(gpu_fallback("summarise", .data, function(tbl) {
-          dplyr::summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
-        }, reason = attr(res, "reason")))
+    # A dot that is exactly cur_group_id() is the output row number: the rows of
+    # a summarise result are in group_data() order. Anything more involved with
+    # cur_group_id() (or a reduced call that would reach the CPU) stays on dplyr.
+    if (summarise_has_cur_group_id(dots)) {
+      reduced <- summarise_group_id_split(.data, dots, by_cols, by_given)
+      if (inherits(reduced, "summarise_group_id_decline")) {
+        return(cpu(structure(reduced$reason, expr = notice_expr_text(user_dots[[reduced$dot]]))))
       }
-      if (!is.null(res)) return(res)
+      if (!is.null(reduced)) {
+        res <- summarise_with_group_id(
+          .data, dots, reduced, .groups, by_quo, by_cols, by_given, caller_env
+        )
+        if (inherits(res, "summarise_group_id_cpu")) {
+          # (the reduced call's own dot and reason, not the id dot's)
+          return(cpu(attr(res, "reason")))
+        }
+        if (!is.null(res)) return(res)
+      }
+    }
+    if (dots_need_fallback(dots, treat_cur_group_id_as_deferred = TRUE)) {
+      return(cpu(fallback_failed_reason(user_dots, across_fallback_default)))
     }
   }
-
-  if (!plain && dots_need_fallback(dots, treat_cur_group_id_as_deferred = TRUE)) {
-    return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
-    }, reason = fallback_failed_reason(user_dots, across_fallback_default)))
-  }
-
-  # F34: the fallbacks below must re-run what the user wrote, not the
-  # across()-expanded, auto-named dots (that would drop dplyr's unnamed
-  # data-frame splice and evaluate across() lambdas sequentially).
-  orig_dots <- user_dots
 
   summarise_groups <- if (by_given) by_cols else .subset2(.data, "groups")
   expanded <- if (plain) expand_plain_dots(dots) else expand_across_dots(dots, in_schema, summarise_groups, "summarise")
   if (isTRUE(attr(expanded, "needs_fallback"))) {
-    return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
-    }, reason = fallback_failed_reason(user_dots, across_fallback_default)))
+    return(cpu(fallback_failed_reason(user_dots, across_fallback_default)))
   }
-  # Named silently here: the "will use expression as column name" warning is
-  # only true on the GPU path, so it is raised below, after the fallback
-  # checks (dplyr itself does not warn for an unnamed splice or expression).
+  # Named silently here: the "will use expression as column name" warning is only
+  # true on the GPU path (dplyr gives none), so it comes after the CPU exits.
   dots <- name_dots_silently(expanded)
 
-  # F53: a reducer whose arguments read no column (`sum(1L)`, `max(th)`) has
-  # the same value in every group, but how often dplyr evaluates it (once per
-  # group), and what it warns, is observable. The call goes to dplyr
-  # unevaluated; it is never evaluated here.
-  # `fn(<column>)` dots (summarise_simple_aggregations()) read a column, so they
-  # are no constant reducers; summarise_core() reuses the aggregations built here.
+  # `fn(<column>)` dots: summarise_core() reuses the aggregations built here.
   simple_plan <- summarise_simple_plan(dots, in_schema)
-  # quantile() names its result, and R decides what arithmetic around it keeps
-  # (#21): a bare quantile() dot keeps its name natively, anything else goes to
-  # dplyr. (A `fn(<column>)` dot is never a quantile(): it takes a `probs`.)
-  quantile_reason <- if (is.null(simple_plan) && !isTRUE(reframe_state$wide) &&
-                         dots_mention(dots, "quantile")) {
+  # quantile() names its result, and R decides what arithmetic around it keeps: a
+  # bare quantile() dot keeps its name natively, anything else goes to dplyr.
+  quantile_reason <- if (is.null(simple_plan) && !wide && dots_mention(dots, "quantile")) {
     summarise_quantile_names_reason(dots)
   }
   if (!is.null(quantile_reason)) {
-    return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!orig_dots, .groups = .groups, .by = !!by_quo)
-    }, reason = quantile_reason))
+    return(cpu(quantile_reason))
   }
-  # #22: a dot with arithmetic around reducers (`mean(x) + 1`, `sum(x) / n()`, a later
+  # A dot with arithmetic around reducers (`mean(x) + 1`, `sum(x) / n()`, a later
   # dot reading an earlier result) splits into the reducer calls, aggregated as
   # temp aggregates, and a mutate on the result (R/summarise-post.R). The split
   # only reads the syntax; what it can't classify leaves the call as it was.
-  post <- NULL
-  if (is.null(simple_plan) && !isTRUE(reframe_state$wide)) {
+  if (is.null(simple_plan) && !wide) {
     post <- summarise_post_split(dots, expanded, in_schema, summarise_groups)
     if (!is.null(post)) {
       dots <- post$agg_dots
@@ -578,112 +530,74 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
     }
   }
   simple_aggs <- .subset2(simple_plan, "aggregations")
+  # How often dplyr evaluates a reducer that reads no column (`sum(1L)`, `max(th)`),
+  # and what it warns, is observable: dplyr's, and never evaluated here.
   if (is.null(simple_aggs) && summarise_has_constant_agg(dots, in_schema)) {
-    return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!user_dots, .groups = .groups, .by = !!by_quo)
-    }, reason = "a reducer whose arguments read no column is evaluated once per group by dplyr, and that is observable."))
+    return(cpu("a reducer whose arguments read no column is evaluated once per group by dplyr, and that is observable."))
   }
 
-  # Phase 11, task L1: universal expression-level CPU fallback. Runs AFTER
-  # across()-expansion/auto_name_dots() (so an ordinary, expandable
-  # across() dot is screened normally, as its expanded per-column dots --
-  # never mistaken for an unrecognized shape) but BEFORE any GPU work at
-  # all (summarise_dots_parseable() touches no GPU pointer, only the
-  # schema) -- "never half-lower". A dot whose aggregation shape
-  # parse_aggregations() would eventually reject as "Invalid aggregation
-  # expression"/"Unsupported aggregation function" (an unknown reducer
-  # like cor()/weighted.mean(), or an unrecognized sub-expression like
-  # sum(paste0(x))) now falls back to real dplyr::summarise() instead of
-  # hard-erroring -- see summarise_dots_parseable()'s own docs for exactly
-  # which cases trigger this vs. propagate a genuine error.
-  # F07: dots that redefine a name another dot assigned, or reference one
-  # (`summarise(x = max(x), m = mean(x))`: the second dot sees the NEW x), are
-  # evaluated sequentially by dplyr. The GPU path computes every aggregate
-  # from the input columns at once, so these go to the CPU fallback.
-  # (the IR the pre-pass parses is kept in `ir_cache`: every later stage reuses
-  # it, so each aggregate argument is parsed, and evaluated, once)
+  # A later dot sees the NEW value of a name an earlier one assigned
+  # (`summarise(x = max(x), m = mean(x))`); the GPU path computes every aggregate
+  # from the input columns at once.
+  if (summarise_dots_are_sequential(dots)) {
+    return(cpu("a later expression reads or redefines the name an earlier one assigns; dplyr evaluates them in sequence."))
+  }
+
+  # What the pre-pass parses is kept in `ir_cache` for every later stage, so each
+  # aggregate argument is parsed, and evaluated, once.
   ir_cache <- new.env(parent = emptyenv())
-  # (F124: the aggregations built from these dots say which of the user's dots a
-  # min()/max() warning belongs to; reframe() gives the source of its wide dots.
-  # Built only when an aggregation can hit, minmax_dot_info(); the frame is the
-  # method's, for the verb's call head.)
+  # Which of the user's dots a min()/max() warning belongs to (minmax_dot_info());
+  # reframe() gives the source of its wide dots, a split call the split's own
+  # provenance. The frame is the method's, for the verb's call head.
   verb_frame <- sys.parent()
-  # (a split call's aggregations map to the user's dots through the split's provenance)
   ir_cache$.minmax_src <- list(minmax_source, user_dots, if (is.null(post)) expanded else dots, verb_frame)
-  sequential <- summarise_dots_are_sequential(dots)
-  if (sequential ||
-      !(if (is.null(simple_plan)) summarise_dots_parseable(dots, in_schema, ir_cache) else simple_plan$parseable)) {
-    # (F88: the judge claimed the expanded dot that is not parseable; the notice
-    # names the user's dot it comes from)
-    if (!sequential) {
-      fallback_failed_remap(attr(if (is.null(post)) expanded else dots, "provenance")$origin)
-    }
-    return(gpu_fallback("summarise", .data, function(tbl) {
-      dplyr::summarise(.data = tbl, !!!orig_dots, .groups = .groups, .by = !!by_quo)
-    }, reason = if (sequential) {
-      "a later expression reads or redefines the name an earlier one assigns; dplyr evaluates them in sequence."
-    } else {
-      fallback_failed_reason(orig_dots, "an aggregation has a form the GPU engine does not support.")
-    }))
+  # A dot of a shape the GPU can't take (an unknown reducer, `sum(paste0(x))`) is
+  # dplyr's, decided from the schema alone before any GPU work.
+  parseable <- if (is.null(simple_plan)) {
+    summarise_dots_parseable(dots, in_schema, ir_cache)
+  } else {
+    simple_plan$parseable
+  }
+  if (!parseable) {
+    # (the judge claimed the expanded dot: the notice names the user's)
+    fallback_failed_remap(attr(if (is.null(post)) expanded else dots, "provenance")$origin)
+    return(cpu(fallback_failed_reason(user_dots, "an aggregation has a form the GPU engine does not support.")))
   }
 
-  # #22: the arithmetic around the reducers is judged before any GPU work too. A
-  # post step that can't run on the GPU leaves the call to dplyr; the screen claims
-  # the user's dot it stopped at (and why) for the notice.
+  # The arithmetic around the reducers is judged before any GPU work too.
   if (!is.null(post)) {
     post <- summarise_post_screen(post, in_schema, ir_cache, simple_aggs)
     if (is.null(post)) {
-      return(gpu_fallback("summarise", .data, function(tbl) {
-        dplyr::summarise(.data = tbl, !!!orig_dots, .groups = .groups, .by = !!by_quo)
-      }, reason = fallback_failed_reason(orig_dots, "an aggregation has a form the GPU engine does not support.")))
+      return(cpu(fallback_failed_reason(user_dots, "an aggregation has a form the GPU engine does not support.")))
     }
   }
 
-  # (only for its unnamed-expression warning. A split call gives none, as it gave none
-  # when dplyr ran it: dplyr doesn't warn for an unnamed expression)
+  # (only for its unnamed-expression warning, which a split call doesn't give)
   if (is.null(post)) auto_name_dots(expanded, "summarise")
 
-  # (`tbl`: the table to run on; the empty-group path hands over the pending
-  # ops it has already computed. A post step that failed on the real result
-  # left its own reason, #22.)
-  cpu <- function(tbl = .data, reason = .subset2(.subset2(post, "why"), "reason") %||%
-                    "an integer sum() inside an aggregation overflowed in some group; dplyr widens only those.") {
-    gpu_fallback("summarise", tbl, function(tbl) {
-      # (the bare name: dplyr's warnings name the call as written, F124)
-      summarise(.data = tbl, !!!orig_dots, .groups = .groups, .by = !!by_quo)
-    }, reason = reason)
-  }
-  # F42: an integer window sum() in an aggregation's argument that overflows
-  # in some group reruns the whole call on the CPU, as the window stages run
-  # at summarise(): resolve_deferred_agg_windows() raises it on a lazy table,
-  # resolve_agg_window_arg() on an eager one (a lazy call that may add empty
-  # groups, see summarise_wants_empty_groups(), is computed first and takes the
-  # eager route), each as the condition `cuplyr_summarise_rerun`. The GPU
-  # attempt's warnings are dropped then: dplyr raises its own.
-  gpu_or_cpu <- function(attempt) {
-    retry_on_sum_overflow(attempt, function() cpu(), class = "cuplyr_summarise_rerun")
-  }
-
+  # An integer window sum() in an aggregation's argument that overflows in some
+  # group reruns the whole call on the CPU: the window stages run at summarise()
+  # and raise it as the condition `cuplyr_summarise_rerun`. The GPU attempt's
+  # warnings are dropped then: dplyr raises its own.
   if (by_given) {
-    # `.by=` summarise is always ungrouped (Phase 5, task W9); `.groups=`
-    # can never reach here alongside `.by=` (dplyr's own generic already
-    # rejects that combination before this method is even dispatched to).
-    return(gpu_or_cpu(function() {
+    # (always ungrouped; dplyr's generic has refused `.groups` with `.by`)
+    return(retry_on_sum_overflow(function() {
       res <- summarise_by_desugar(.data, dots, by_cols, ir_cache, simple_aggs)
       if (is.null(post)) res else summarise_post_apply(res, post)
-    }))
+    }, cpu, class = "cuplyr_summarise_rerun"))
   }
 
   retained_groups <- resolve_summarise_groups(.subset2(.data, "groups"), .groups, caller_env)
 
-  # F33: a `.drop = FALSE` grouping with a factor key also emits the empty
-  # groups. The test reads the schema only, so the default path pays nothing.
+  # A `.drop = FALSE` grouping with a factor key also emits the empty groups.
   if (summarise_wants_empty_groups(.data)) {
     # An aggregate named like a key replaces it; rare enough for the CPU.
     if (any(names(dots) %in% .subset2(.data, "groups"))) {
-      return(cpu(reason = "an output column has the name of a group column; dplyr resolves the clash."))
+      return(cpu("an output column has the name of a group column; dplyr resolves the clash."))
     }
-    return(gpu_or_cpu(function() summarise_with_empty_groups(.data, dots, retained_groups, cpu, ir_cache, post)))
+    return(retry_on_sum_overflow(function() {
+      summarise_with_empty_groups(.data, dots, retained_groups, cpu, ir_cache, post)
+    }, cpu, class = "cuplyr_summarise_rerun"))
   }
 
   retry_on_sum_overflow(function() {
@@ -692,20 +606,14 @@ summarise_impl <- function(.data, dots, .groups, by_quo, by_cols, by_given, call
   }, cpu, class = "cuplyr_summarise_rerun")
 }
 
-# Internal (F53): TRUE iff some dot is a reducer call (`sum(1L)`, `max(th)`)
-# with no column reference. dplyr evaluates such a dot once per group, so its
-# side effects and warnings are per group; the caller sends the whole call to
-# dplyr without evaluating anything. Nothing is evaluated here. A reducer
-# over a context call (`max(row_number())`, `sum(n())`) is not constant and
-# keeps its native route.
-# @keywords internal
+# TRUE iff some dot is a reducer call (`sum(1L)`, `max(th)`) with no column
+# reference; nothing is evaluated here. A reducer over a context call
+# (`max(row_number())`, `sum(n())`) is not constant and keeps its native route.
 summarise_has_constant_agg <- function(dots, schema) {
-  reducers <- c("sum", "mean", "min", "max", "sd", "var", "median", "quantile",
-                "n_distinct", "first", "last", "nth", "any", "all")
   for (i in seq_along(dots)) {
     expr <- rlang::quo_get_expr(dots[[i]])
     head <- call_head_name(expr)
-    if (!is.null(head) && head %in% reducers && length(expr) >= 2L &&
+    if (!is.null(head) && head %in% names(summarise_na_flag) && length(expr) >= 2L &&
         !expr_has_column_ref(expr, schema) && !expr_has_mask_only_call(expr)) {
       return(TRUE)
     }
@@ -713,11 +621,10 @@ summarise_has_constant_agg <- function(dots, schema) {
   FALSE
 }
 
-# Internal: TRUE iff summarise() of `.data` has to add rows for empty groups:
-# the table has fixed group keys (F74: a `.drop = FALSE` table after a filter,
-# semi_join(), slice(), ...; or a `.preserve = TRUE` slice), or (F33)
-# `group_by(.drop = FALSE)` with some factor key. Metadata checks only.
-# @keywords internal
+# TRUE iff summarise() of `.data` has to add rows for empty groups: the table has
+# fixed group keys (a `.drop = FALSE` table after a filter, semi_join(), slice(),
+# ..., or a `.preserve = TRUE` slice), or `group_by(.drop = FALSE)` with some
+# factor key. Metadata checks only.
 summarise_wants_empty_groups <- function(.data) {
   length(.subset2(.data, "groups")) > 0L &&
     (!is.null(fixed_keys_of(.data)) ||
@@ -725,32 +632,25 @@ summarise_wants_empty_groups <- function(.data) {
           any(.subset2(.data, "groups") %in% names(current_schema(.data)$factor_levels))))
 }
 
-# Internal: grouped summarise() whose groups include empty ones (F33, F74). The
-# observed groups are summarised as usual; every other group of group_data()
-# (the fixed keys, or the unused factor-level combinations) takes the values of
-# the same aggregations over an empty slice (F07's ungrouped 0-row summarise:
-# n() 0, sum() 0, mean() NaN, min() Inf, ...). The table is assembled on the
-# GPU (one gather over [observed; empty-slice row] plus the uploaded key
-# columns), so aggregate values never pass through R (they keep exactly what the
-# GPU computed). Needs the data's row layout, so a lazy input's pending ops are
-# computed first. Added work over a plain summarise: the observed keys are
-# downloaded and matched once, and one gather.
+# Grouped summarise() whose groups include empty ones. The observed groups are
+# summarised as usual; every other group of group_data() (the fixed keys, or the
+# unused factor-level combinations) takes the values of the same aggregations over
+# an empty slice (an ungrouped 0-row summarise: n() 0, sum() 0, mean() NaN, min()
+# Inf, ...). The table is assembled on the GPU (one gather over [observed;
+# empty-slice row] plus the uploaded key columns), so aggregate values never pass
+# through R. Needs the data's row layout, so a lazy input's pending ops are
+# computed first.
 #
-# A timestamp min()/max() of an empty group is NA here, where dplyr has
-# Inf/-Inf (no GPU timestamp holds those, and uploading them gives NA as
-# well); the other timestamp aggregates (mean(), median(), first(), ...) have
-# a null identity value too. A STRING min()/max() of an empty group is NA with
-# dplyr's warning, which the identity row doesn't reproduce: the call goes to
-# `fallback` (on the already computed table), decided before the observed
-# summarise runs whenever the aggregates are known from the schema.
-# @param dots auto_name_dots()'d aggregation quosures
-# @param fallback Function taking the computed table and running the whole call
-#   on the CPU, for the aggregates whose empty-group value the identity row
-#   can't give exactly
+# A timestamp min()/max() of an empty group is NA here, where dplyr has Inf/-Inf
+# (no GPU timestamp holds those); the other timestamp aggregates have a null
+# identity value too. A STRING min()/max() of an empty group is NA with dplyr's
+# warning, which the identity row doesn't reproduce: the call goes to `fallback`
+# (on the already computed table), decided before the observed summarise runs
+# whenever the aggregates are known from the schema.
+# @param fallback summarise_impl()'s `cpu(reason, tbl)`
 # @param post NULL, or the split of a call with arithmetic around its reducers
-#   (summarise_post_split(), #22): applied once to the table of every group, so the
+#   (summarise_post_split()): applied once to the table of every group, so the
 #   empty groups' aggregate values feed the arithmetic
-# @keywords internal
 summarise_with_empty_groups <- function(.data, dots, retained_groups, fallback, ir_cache = NULL,
                                         post = NULL) {
   was_lazy <- identical(.subset2(.data, "exec_mode"), "lazy")
@@ -772,7 +672,7 @@ summarise_with_empty_groups <- function(.data, dots, retained_groups, fallback, 
   }
   cpu_route <- function(reason = paste0("an empty group of a `.drop = FALSE` grouping meets an aggregate ",
                                         "with no exact empty-group value (a string or timestamp min()/max(), ...).")) {
-    finish_cpu(fallback(base, reason))
+    finish_cpu(fallback(reason, base))
   }
 
   # Every group of group_data(), keys only (no `.rows` needed): the fixed keys
@@ -799,7 +699,7 @@ summarise_with_empty_groups <- function(.data, dots, retained_groups, fallback, 
   }
 
   agg_info <- new.env(parent = emptyenv())
-  # (F124: the min()/max() hits of the observed groups and of the empty ones are
+  # (the min()/max() hits of the observed groups and of the empty ones are
   # one warning, signalled below once the call stays on the GPU)
   n_in <- dim(base)[[1L]]
   collected <- minmax_collect(
@@ -863,7 +763,7 @@ summarise_with_empty_groups <- function(.data, dots, retained_groups, fallback, 
 
   agg_ptr <- wrap_gpu_call("summarise", gpu_gather_rows(list(casted$obs, casted$id), as.numeric(idx0)))
   # dplyr's one warning for the min()/max() of the observed groups that had no
-  # value and of every empty group (F124)
+  # value and of every empty group
   summarise_empty_hits_emit(collected$items, identity_collected$items, full_keys, idx, n_in)
   key_tbl <- tbl_gpu(strip_frame_attrs(tibble::as_tibble(full_keys)), lazy = FALSE)
   obs_levels <- observed$schema$factor_levels
@@ -885,16 +785,14 @@ summarise_with_empty_groups <- function(.data, dots, retained_groups, fallback, 
   ))
 }
 
-# Internal (F124): the folded min()/max() warning of summarise_with_empty_groups().
-# `observed`/`empty` are the hit reports lower_summarise_hits() collected for the
-# observed groups and for the one empty slice every empty group takes its values
-# from (`items` lists, one entry per gpu_summarise() call); `idx` is the row of
-# each group_data() group in the observed result, NA for an empty group (NULL:
-# there is none, the observed rows are the groups). A hit of the observed groups
-# is at its group_data() position; an aggregation that hits on the empty slice
-# hits in every empty group. A zero-row input has no group line (dplyr's mask is
-# ungrouped there).
-# @keywords internal
+# The folded min()/max() warning of summarise_with_empty_groups(). `observed` and
+# `empty` are the hit reports lower_summarise_hits() collected for the observed
+# groups and for the one empty slice every empty group takes its values from (one
+# entry per gpu_summarise() call); `idx` is the row of each group_data() group in
+# the observed result, NA for an empty group (NULL: the observed rows are the
+# groups). A hit of the observed groups is at its group_data() position; an
+# aggregation that hits on the empty slice hits in every empty group. A zero-row
+# input has no group line (dplyr's mask is ungrouped there).
 summarise_empty_hits_emit <- function(observed, empty, full_keys, idx, n_in) {
   obs <- if (length(observed) > 0L) observed[[1L]]
   emp <- if (length(empty) > 0L) empty[[1L]]
@@ -929,20 +827,16 @@ summarise_empty_hits_emit <- function(observed, empty, full_keys, idx, n_in) {
   minmax_emit(records)
 }
 
-# Internal: TRUE iff a parsed aggregation's value over an empty group is one
-# the identity row can't give: a STRING min()/max() (NA with dplyr's "no
-# non-missing arguments, returning NA" warning).
-# @keywords internal
+# TRUE iff a parsed aggregation's value over an empty group is one the identity
+# row can't give: a STRING min()/max() (NA with dplyr's "no non-missing arguments,
+# returning NA" warning).
 summarise_agg_empty_on_cpu <- function(agg) {
   agg$fn %in% c("min", "max") && identical(unname(agg$input_type %||% ""), "STRING")
 }
 
-# Internal: summarise_agg_empty_on_cpu() decided from the dots and the schema
-# alone, before anything runs: TRUE if some aggregate is one (a bare column or
-# an expression whose type the IR infers), NA if some aggregate's argument type
-# can't be told without lowering, else FALSE. The dots have passed
-# summarise_dots_parseable(), so each is `fn(arg)` once its flags are stripped.
-# @keywords internal
+# summarise_agg_empty_on_cpu() decided from the dots and the schema alone, before
+# anything runs: TRUE if some aggregate is one, NA if some argument's type can't be
+# told without lowering, else FALSE. The dots have passed summarise_dots_parseable().
 summarise_empty_value_on_cpu <- function(dots, schema, ir_cache = NULL) {
   unknown <- FALSE
   for (i in seq_along(dots)) {
@@ -969,20 +863,12 @@ summarise_empty_value_on_cpu <- function(dots, schema, ir_cache = NULL) {
   if (unknown) NA else FALSE
 }
 
-# Internal: summarise() with no dots (F07), as dplyr's summarise.data.frame()
-# / summarise.grouped_df() do it:
-#   - ungrouped: a 1 x 0 table. It does not depend on the input's data, so it
-#     is uploaded fresh (a lazy join result has no pointer to read); `$nrow`
-#     carries the 1. A lazy input's pending ops are computed (and discarded)
-#     first, since they can error.
-#   - grouped: one row per group holding only the grouping columns, in
-#     group_by()'s canonical order (ascending, NA last; gpu_summarise() sorts
-#     the keys). A `.drop = FALSE` grouping with a factor key also emits its
-#     empty groups, built from group_data()'s keys. `.groups` is resolved and
-#     validated like every other summarise().
-#   - `.by=`: the distinct `.by` combinations in first-appearance order,
-#     ungrouped.
-# @keywords internal
+# summarise() with no dots, as dplyr does it:
+#   - ungrouped: a 1 x 0 table, uploaded fresh (a lazy join result has no pointer
+#     to read); `$nrow` carries the 1.
+#   - grouped: one row per group holding only the grouping columns, in group_by()'s
+#     order, a `.drop = FALSE` grouping's empty groups included.
+#   - `.by=`: the distinct `.by` combinations in first-appearance order, ungrouped.
 summarise_zero_dots <- function(.data, by_cols, by_given, groups_arg, caller_env) {
   if (by_given && length(by_cols) > 0) {
     return(strip_frame_attrs(dplyr::distinct(.data, !!!rlang::syms(by_cols))))
@@ -991,9 +877,8 @@ summarise_zero_dots <- function(.data, by_cols, by_given, groups_arg, caller_env
   retained_groups <- resolve_summarise_groups(.subset2(.data, "groups"), groups_arg, caller_env)
 
   if (length(.subset2(.data, "groups")) == 0) {
-    # The result is always the same 1 x 0 table, uploaded fresh (a lazy join
-    # result has no `$ptr` to build on). Pending ops still run first, as in
-    # dplyr, so their errors (`unmatched = "error"`, ...) surface.
+    # Pending ops still run first, as in dplyr, so their errors
+    # (`unmatched = "error"`, ...) surface.
     if (has_pending_ops(.data)) {
       cuplyr_plan_break_notify("summarise", "summarise() without expressions returns one empty row; the pending steps run first (their errors must surface)", data = .data)
       compute(.data)
@@ -1008,23 +893,20 @@ summarise_zero_dots <- function(.data, by_cols, by_given, groups_arg, caller_env
     return(summarise_group_keys(.data, retained_groups))
   }
 
-  # gpu_summarise() sorts the keys itself (F33).
+  # gpu_summarise() sorts the keys itself.
   push_op(.data, ast_summarise(input_node(.data), list(), .subset2(.data, "groups"), retained_groups))
 }
 
-# Internal: zero-dots summarise() with empty groups (F33, F74): the keys of
-# every group_data() group, empty ones included, uploaded as the result -- the
-# fixed keys as they are, else the factor expansion. Needs the data's row
-# layout for the latter, so a lazy input's pending ops are computed first on
-# the GPU (not a CPU fallback: no notice).
-# @keywords internal
+# Zero-dots summarise() with empty groups: the keys of every group_data() group,
+# uploaded as the result: the fixed keys as they are, else the factor expansion.
+# The latter needs the data's row layout, so a lazy input's pending ops are
+# computed first.
 summarise_group_keys <- function(.data, retained_groups) {
   was_lazy <- identical(.subset2(.data, "exec_mode"), "lazy")
   base <- compute(.data)
   base$exec_mode <- "eager"
-  # The keys of every group: the fixed keys, else the observed ones (the keys
-  # of the plain GPU summarise, k rows; no row indices) with the factor levels
-  # of a `.drop = FALSE` grouping added.
+  # The fixed keys, else the observed ones (the plain GPU summarise's, k rows) with
+  # the factor levels of a `.drop = FALSE` grouping added.
   all_keys <- fixed_keys_of(base)
   if (is.null(all_keys)) {
     observed <- push_op(base, ast_summarise(input_node(base), list(), .subset2(base, "groups"), retained_groups))
@@ -1047,9 +929,8 @@ summarise_group_keys <- function(.data, retained_groups) {
     }
   }
   keys <- tbl_gpu(strip_frame_attrs(tibble::as_tibble(all_keys)), lazy = FALSE)
-  # the keys' constant attributes as dplyr's group data has them (#21): no
-  # row-aligned names (a key with them took the CPU route), and none of a
-  # rebuilt key's (col_attrs_rebuilt_keys())
+  # the keys' constant attributes as dplyr's group data has them: no row-aligned
+  # names (a key with them took the CPU route), and none of a rebuilt key's
   ca <- .subset2(base, "col_attrs")
   ca <- col_attrs_without_names(ca[intersect(base$groups, names(ca))])
   if (!is.null(ca)) {
@@ -1061,20 +942,19 @@ summarise_group_keys <- function(.data, retained_groups) {
   keys
 }
 
-# Internal: TRUE iff the dots must be evaluated one after another (F07): a
-# name is assigned twice, or a dot mentions a name an EARLIER dot assigned
-# (dplyr's later dot then sees the new value, for a grouping column as well as
-# any other). Names are collected with `all.vars()` (deliberately generous: it
-# also reports `.data$x`'s `x`) plus the string in `.data[["x"]]`, which
-# `all.vars()` does not see. A false positive only costs the CPU fallback.
-# @param dots auto_name_dots()'d quosures
-# @keywords internal
+# TRUE iff the dots must be evaluated one after another: a name is assigned twice,
+# or a dot mentions a name an EARLIER dot assigned (dplyr's later dot then sees the
+# new value, for a grouping column as well as any other). Names are collected with
+# `all.vars()` (deliberately generous: it also reports `.data$x`'s `x`) plus the
+# string in `.data[["x"]]`, which `all.vars()` does not see. A false positive only
+# costs the CPU fallback.
+# @param dots Named quosures
 summarise_dots_are_sequential <- function(dots) {
   nms <- names(dots)
   if (anyDuplicated(nms) > 0) {
     return(TRUE)
   }
-  # (#75) the names assigned so far in an environment, so a call of many dots
+  # the names assigned so far in an environment, so a call of many dots
   # (a wide quantile()) doesn't search a growing vector per dot
   seen <- NULL
   # (only names an environment can key, names_hashable(); a read name that
@@ -1104,9 +984,8 @@ summarise_dots_are_sequential <- function(dots) {
   FALSE
 }
 
-# Internal: every name read through `.data$name` / `.data[["name"]]` anywhere
-# in `expr`.
-# @keywords internal
+# Every name read through `.data$name` / `.data[["name"]]` anywhere in `expr` (NA
+# for a subscript that can't be resolved).
 expr_data_pronoun_names <- function(expr) {
   # An empty argument slot (`x[, 1]`) errors when forced: it names nothing.
   tryCatch({
@@ -1120,49 +999,21 @@ expr_data_pronoun_names <- function(expr) {
   }, error = function(e) character())
 }
 
-# Internal: resolve `.groups=` into the retained group-column set, and fire
-# dplyr's own conditional "has regrouped the output" message (Phase 6, task
-# 3).
+# The group columns `.groups =` retains, with dplyr's "has regrouped the output"
+# message when it is not given and there is more than one group column.
 #
-# Mirrors dplyr 1.2.1's own `summarise.data.frame()`/`summarise.grouped_df()`
-# split EXACTLY (verified empirically):
-#   - Ungrouped `.data` (`orig_groups` empty): `.groups=` is NOT VALIDATED AT
-#     ALL except the `"rowwise"` special-case -- any value, including a
-#     typo, is silently a no-op (verified: `df |> summarise(x, .groups =
-#     "bogus")` on an ungrouped tibble does NOT error in real dplyr, while
-#     the identical call on a grouped tibble does). The result is always
-#     ungrouped, matching the fact that there's nothing to "keep"/
-#     "drop_last"/"drop" from an empty group set.
-#   - Grouped `.data`: `.groups=` IS validated (`NULL`/`"drop_last"`/
-#     `"drop"`/`"keep"`/`"rowwise"` only, else a hard error naming the bad
-#     value); the "has regrouped the output" message fires ONLY when
-#     `.groups` is unset (`NULL`, the default) AND there is more than one
-#     grouping column -- gated the same way dplyr gates it, see
-#     `summarise_should_inform()`.
-#
-# `.groups = "rowwise"` never reaches this function: summarise.tbl_gpu()
-# summarises with "keep" and marks the result rowwise (rowwise_mark()).
-#
-# @param orig_groups Character vector, `.data$groups` BEFORE this summarise
-# @param groups_arg The raw `.groups=` value as passed by the caller (may be
-#   `NULL`)
-# @param caller_env The environment that called `summarise()` (captured via
-#   `rlang::caller_env()` at the top of `summarise.tbl_gpu()`, the same call
-#   depth dplyr's own method captures its own `caller_env()` at)
-# @return Character vector, the retained group columns
-# @keywords internal
+# As in dplyr, `.groups` is not validated for an ungrouped table: any value, a
+# typo included, is a no-op there and an error on a grouped one. `"rowwise"` never
+# gets here (summarise.tbl_gpu() passes "keep").
+# @param caller_env The environment that called `summarise()`
 resolve_summarise_groups <- function(orig_groups, groups_arg, caller_env) {
-  if (length(orig_groups) == 0) {
-    # Ungrouped input: dplyr's summarise.data.frame() never validates
-    # `.groups=` (any non-"rowwise" value, valid or not, is a silent no-op)
-    # and always returns ungrouped -- verified empirically, see this
-    # function's own docs.
+  n <- length(orig_groups)
+  if (n == 0) {
     return(character())
   }
 
-  valid_values <- c("drop_last", "drop", "keep")
   if (!is.null(groups_arg) && !identical(groups_arg, character(0)) &&
-      !groups_arg %in% valid_values) {
+      !groups_arg %in% c("drop_last", "drop", "keep")) {
     stop(
       "`.groups` can't be \"", groups_arg, "\"\n",
       "Possible values are NULL (default), \"drop_last\", \"drop\", ",
@@ -1170,39 +1021,24 @@ resolve_summarise_groups <- function(orig_groups, groups_arg, caller_env) {
       call. = FALSE
     )
   }
-
-  effective <- if (is.null(groups_arg)) "drop_last" else groups_arg
-
-  if (identical(effective, "keep")) {
+  if (identical(groups_arg, "keep")) {
     return(orig_groups)
   }
-  if (identical(effective, "drop")) {
+  if (identical(groups_arg, "drop")) {
     return(character())
   }
 
-  # "drop_last" (either explicit, or the NULL default's effective value):
-  # peel the LAST grouping variable, keeping the rest; with only one
-  # grouping variable, the whole result is ungrouped.
-  n <- length(orig_groups)
-  retained <- if (n > 1) orig_groups[-n] else character()
-
+  retained <- orig_groups[-n]
   if (is.null(groups_arg) && n > 1 && summarise_should_inform(caller_env)) {
     inform_regrouped_output(orig_groups, retained)
   }
-
   retained
 }
 
-# Internal: dplyr's own `summarise_verbose()` rule (Phase 6, task 3) --
-# whether the "has regrouped the output" message should fire, verified
-# empirically against dplyr 1.2.1's own (unexported) `summarise_verbose()`:
-# an explicit `options(dplyr.summarise.inform = TRUE/FALSE)` always wins;
-# otherwise the message only fires when the CALLER's top environment is the
-# global environment (i.e. top-level/interactive use -- e.g. `Rscript -e`
-# or a script sourced at top level) and is silent when `summarise()` is
-# called from inside a function/package's own code (a `testthat` test, or
-# one cuplyr verb calling another internally, e.g. `tally.tbl_gpu()`).
-# @keywords internal
+# dplyr's (unexported) `summarise_verbose()` rule for the message: an explicit
+# `options(dplyr.summarise.inform = TRUE/FALSE)` wins, otherwise only a caller
+# whose top environment is the global one sees it (not a function of a package, a
+# test, or a verb that calls summarise()).
 summarise_should_inform <- function(caller_env) {
   inform <- getOption("dplyr.summarise.inform")
   if (isTRUE(inform) || isFALSE(inform)) {
@@ -1211,59 +1047,33 @@ summarise_should_inform <- function(caller_env) {
   identical(topenv(caller_env), globalenv())
 }
 
-# Internal: emit (a loose paraphrase of) dplyr's own "has regrouped the
-# output" message -- informational text, not a value under parity test
-# (scratchpad/todo.md Phase 6, task 3 asked to "match message text loosely").
-# @keywords internal
+# A paraphrase of dplyr's "has regrouped the output" message.
 inform_regrouped_output <- function(old_groups, new_groups) {
-  new_desc <- if (length(new_groups) == 0) "no groups (ungrouped)" else paste(new_groups, collapse = ", ")
   message(
     "`summarise()` has regrouped the output by dropping the last grouping ",
     "variable.\n",
     "Summaries were computed grouped by ", paste(old_groups, collapse = ", "), ".\n",
-    "Output is grouped by ", new_desc, ".\n",
+    "Output is grouped by ", paste(new_groups, collapse = ", "), ".\n",
     "Use `summarise(.groups = \"drop_last\")` to silence this message, or ",
     "`.groups = \"keep\"`/`\"drop\"` to retain/drop every grouping level."
   )
 }
 
-# Internal: L1 pre-pass (Phase 11) -- TRUE iff every dot in `dots` (already
-# across()-expanded/auto_name_dots()'d) is a shape parse_aggregations()
-# will accept, checked WITHOUT any GPU side effects, so it's safe to call
-# before touching `.data` at all ("never half-lower").
+# TRUE iff every dot is a shape the GPU path takes, from the quosures and the
+# schema alone, so it is safe before any GPU work. It makes the decisions of
+# preprocess_agg_expressions() in the same order, without that function's side
+# effects (temp columns, computing a lazy table).
 #
-# Deliberately mirrors preprocess_agg_expressions()'s own decision tree
-# exactly (same extract_na_rm()/extract_agg_shape_param()/
-# decompose_agg_call()/ir_parse_quo() calls, same
-# ir_has_window()-before-ir_is_const() ordering), rather than reusing that
-# function directly, since preprocess_agg_expressions() has real
-# side-effects (a temp column pushes a node or mutates a GPU pointer, compute()
-# materializes a lazy table) this pre-pass must never trigger -- this is a
-# pure, repeatable dry run over quosures/schema only.
+# FALSE is a CPU fallback: a dot that is no `fn(<one argument>)` or whose argument
+# doesn't parse, a function that is no reducer (cor(), weighted.mean()), a type the
+# GPU doesn't aggregate, an NA flag or shape argument the native path can't take
+# exactly. A user mistake (a missing column inside the argument) is not caught: it
+# raises its own error here or later.
 #
-# Returns `FALSE` (a fallback trigger) for exactly the two shapes that
-# would otherwise reach parse_aggregations()'s "Invalid aggregation
-# expression" (decompose_agg_call() fails, or its arg doesn't parse at
-# all) or "Unsupported aggregation function" (a function name outside the
-# fixed cudf-backed list, e.g. cor()/weighted.mean()/an unknown reducer)
-# errors -- i.e. "this SHAPE isn't understood" -- and for an NA flag the
-# native path can't take exactly (the other spelling, a value that isn't a
-# single TRUE/FALSE, see extract_na_rm()), which dplyr evaluates. A dot
-# that's a genuine user mistake FLOWS THROUGH unchanged (not caught here)
-# and still errors normally at column-not-found checks, or ir_parse_quo()
-# throwing (e.g. a missing column inside the aggregation argument) --
-# matching the "NULL-vs-throw trigger rule".
-#
-# @param dots Quosures from summarise(), already across()-expanded and
-#   auto_name_dots()'d (exactly what summarise.tbl_gpu() itself is about to
-#   hand to summarise_core()/summarise_by_desugar())
-# @param schema `.data`'s current schema (list(names=, types=))
-# @return Logical scalar
-# @keywords internal
+# @param dots The expanded, named dots summarise_core() is to get
 summarise_dots_parseable <- function(dots, schema, ir_cache = NULL) {
-  known_agg_fns <- agg_functions
-  # (F88: the dot that is not, claimed with the reason this judge found, or
-  # the cause its argument's parse recorded)
+  # (claims the dot that is not, with the reason this judge found, or the cause
+  # its argument's parse recorded)
   no <- function(i, reason = fallback_cause_take()) {
     fallback_dot_failed(i, reason)
     FALSE
@@ -1273,8 +1083,7 @@ summarise_dots_parseable <- function(dots, schema, ir_cache = NULL) {
 
   for (i in seq_along(dots)) {
     fallback_dot_begin()
-    # A `fn(<column>)` dot is decided by the column's type alone: the rules
-    # below for a bare column argument (timestamp, factor, typed allowlist).
+    # A `fn(<column>)` dot is decided by the column's type alone.
     simple <- summarise_simple_dot(dots[[i]], schema)
     if (!is.null(simple)) {
       if (summarise_simple_cpu(simple, schema)) {
@@ -1282,12 +1091,8 @@ summarise_dots_parseable <- function(dots, schema, ir_cache = NULL) {
       }
       next
     }
-    # An NA flag the reducer doesn't take, or a value the native path can't
-    # take exactly (extract_na_rm()), is dplyr's to evaluate: CPU.
-    # A shape the native path can't take (quantile() with type != 7 or a
-    # probs it can't evaluate, a Period/Duration `n`/`probs` (F48), an nth()
-    # it can't position) is not a user mistake until dplyr says so: CPU,
-    # where dplyr gives its value or its own error.
+    # A flag or shape argument the native path can't take is not a user mistake
+    # until dplyr says so: the CPU gives its value or its own error.
     parts <- tryCatch(agg_dot_parts(ir_cache, i, dots[[i]], schema), error = function(e) NULL)
     if (is.null(parts)) {
       head <- call_head_name(rlang::quo_get_expr(dots[[i]]))
@@ -1296,30 +1101,27 @@ summarise_dots_parseable <- function(dots, schema, ir_cache = NULL) {
       }))
     }
     quo <- parts$quo
-
-    expr <- rlang::quo_get_expr(quo)
-    env <- rlang::quo_get_env(quo)
-
     if (summarise_is_bare_n(quo)) {
-      next  # bare n(): always valid, no column argument to check
+      next
     }
 
+    expr <- rlang::quo_get_expr(quo)
     decomposed <- decompose_agg_call(expr)
     if (is.null(decomposed) || is.null(decomposed$arg)) {
       # not a `fn(single_arg)` shape (and not bare n())
       head <- call_head_name(expr)
       return(no(i, if (is.null(head)) {
         NULL
-      } else if (!head %in% known_agg_fns) {
+      } else if (!head %in% agg_functions) {
         summarise_shape_reason(expr, head)
       } else {
         fn_says(head, "is not on the GPU with these arguments.")
       }))
     }
-    if (!decomposed$fn_name %in% known_agg_fns) {
-      # not a reducer: an unknown one (cor()/weighted.mean()), or a function
-      # around one (`sqrt(mean(x))`)
-      return(no(i, summarise_shape_reason(expr, decomposed$fn_name)))
+    fn <- decomposed$fn_name
+    if (!fn %in% agg_functions) {
+      # an unknown reducer, or a function around one (`sqrt(mean(x))`)
+      return(no(i, summarise_shape_reason(expr, fn)))
     }
     # n() takes no argument (`n(na.rm = TRUE)` is dplyr's "unused argument"),
     # and the one argument left must be the data: unnamed or `x =`, not a
@@ -1327,45 +1129,33 @@ summarise_dots_parseable <- function(dots, schema, ir_cache = NULL) {
     # data in `...` and rejects any name there (dplyr's check_dots_unnamed()),
     # where the base reducers' `...` ignore one.
     arg_name <- if (is.null(names(expr))) "" else names(expr)[[2]]
-    if (identical(decomposed$fn_name, "n") || !arg_name %in% c("", "x") ||
-        (identical(decomposed$fn_name, "n_distinct") && nzchar(arg_name))) {
-      return(no(i, fn_says(decomposed$fn_name, "is not on the GPU with this argument.")))
+    if (identical(fn, "n") || !arg_name %in% c("", "x") ||
+        (identical(fn, "n_distinct") && nzchar(arg_name))) {
+      return(no(i, fn_says(fn, "is not on the GPU with this argument.")))
     }
 
     arg_expr <- decomposed$arg
-    # F37/F41: of these, only min/max/first/last/nth/n_distinct and
-    # mean/median take a timestamp on the GPU (the same set as
-    # ir_ts_native_ops; mean/median compute on the integer rep and convert
-    # back, ts_agg.hpp). cudf has no sd/var/sum/quantile over one, and dplyr
-    # gives an error for sum/quantile/any/all: CPU, bare or computed.
-    ts_agg <- !decomposed$fn_name %in% c("min", "max", "first", "last", "nth", "n_distinct",
-                                         "mean", "median")
-    if (ts_agg && is.symbol(arg_expr) && as.character(arg_expr) %in% schema$names &&
-        unname(schema$types[match(as.character(arg_expr), schema$names)]) %in% cuplyr_timestamp_types) {
-      return(no(i, fn_says(decomposed$fn_name, sprintf(
-        "of a %s column is not on the GPU.", schema$types[[match(as.character(arg_expr), schema$names)]]
-      ))))
-    }
+    # cudf has no sd/var/sum/quantile over a timestamp, and dplyr gives an error
+    # for sum/quantile/any/all: these alone take one (the set of ir_ts_native_ops;
+    # mean/median compute on the integer rep and convert back, ts_agg.hpp).
+    ts_cpu <- !fn %in% c("min", "max", "first", "last", "nth", "n_distinct", "mean", "median")
     if (is.symbol(arg_expr) && as.character(arg_expr) %in% schema$names) {
-      # A bare factor column only aggregates natively under n_distinct();
-      # first()/max()/sum()/... need dplyr's factor semantics (CPU)
+      # first()/max()/sum()/... of a bare factor need dplyr's factor semantics
       if (identical(ir_factor_rule(ir_col(as.character(arg_expr)), schema), "bare") &&
-          !identical(decomposed$fn_name, "n_distinct")) {
-        return(no(i, fn_says(decomposed$fn_name, "of a factor column is not on the GPU.")))
+          !identical(fn, "n_distinct")) {
+        return(no(i, fn_says(fn, "of a factor column is not on the GPU.")))
       }
-      # F48: the typed allowlist (ir_native_arg_types) judges the column's type
-      type <- schema$types[[match(as.character(arg_expr), schema$names)]]
-      if (!ir_type_gate(decomposed$fn_name, type)) {
-        return(no(i, fn_says(decomposed$fn_name, sprintf("of a %s column is not on the GPU.", type))))
+      type <- unname(schema$types[[match(as.character(arg_expr), schema$names)]])
+      if ((ts_cpu && type %in% cuplyr_timestamp_types) || !ir_type_gate(fn, type)) {
+        return(no(i, fn_says(fn, sprintf("of a %s column is not on the GPU.", type))))
       }
-      next  # bare column reference: always valid, no temp column needed
+      next
     }
 
-    arg_quo <- rlang::new_quosure(arg_expr, env)
-    # (may throw a genuine error -- propagates; a vector constant inside the
+    # (may throw a genuine error, which propagates; a vector constant inside the
     # argument (`x * dnorm(c(0, 1))`) is dplyr's elementwise job, as in mutate())
     ir <- tryCatch(
-      ir_parse_quo(arg_quo, schema),
+      ir_parse_quo(rlang::new_quosure(arg_expr, rlang::quo_get_env(quo)), schema),
       cuplyr_vector_literal = function(e) {
         fallback_cause("a vector constant inside a larger expression is recycled by dplyr.")
         NULL
@@ -1376,59 +1166,45 @@ summarise_dots_parseable <- function(dots, schema, ir_cache = NULL) {
     }
 
     status <- ir_factor_rule(ir, schema)
-    if (status == "cpu" || (status == "bare" && !identical(decomposed$fn_name, "n_distinct"))) {
-      # a factor outside the allowed places (F18's rule): CPU
+    if (status == "cpu" || (status == "bare" && !identical(fn, "n_distinct"))) {
       return(no(i, "a factor in this aggregation's argument needs its labels, which dplyr combines (the GPU holds codes)."))
     }
     if (is.null(ir)) {
-      return(no(i))  # sub-expression shape not understood at all: the parse's cause
+      return(no(i))
     }
-    if (ts_agg && ir_type_is_timestamp(ir, schema)) {
-      return(no(i, fn_says(decomposed$fn_name, "of a timestamp expression is not on the GPU.")))
+    if (ts_cpu && ir_type_is_timestamp(ir, schema)) {
+      return(no(i, fn_says(fn, "of a timestamp expression is not on the GPU.")))
     }
-    # F48: the same typed allowlist for a computed argument
     arg_type <- tryCatch(ir_infer_type(ir, schema), error = function(e) NA_character_)
-    if (!is.na(arg_type) && !ir_type_gate(decomposed$fn_name, arg_type)) {
-      return(no(i, fn_says(decomposed$fn_name, sprintf("of a %s value is not on the GPU.", arg_type))))
+    if (!is.na(arg_type) && !ir_type_gate(fn, arg_type)) {
+      return(no(i, fn_says(fn, sprintf("of a %s value is not on the GPU.", arg_type))))
     }
-    # F34: dplyr evaluates the argument once per group. A length-1 argument
-    # that contains a reducer (`sum(mean(n))`, `sum(n())`) is a reduction of a
-    # scalar, which the broadcast-then-reduce window path would get wrong.
+    # dplyr evaluates the argument once per group. A length-1 argument that
+    # contains a reducer (`sum(mean(n))`, `sum(n())`) is a reduction of a scalar,
+    # which the broadcast-then-reduce window path would get wrong.
     if (ir_agg_arg_is_scalar_reduction(ir)) {
       return(no(i, "a reducer of a one-value argument (`sum(mean(x))`, `sum(n())`) is evaluated per group by dplyr."))
     }
-    # (#74) a min()/max() with na.rm = TRUE warns for a group with no value left,
-    # naming this dot; the window plan doesn't carry that warning: dplyr's call
+    # A min()/max() with na.rm = TRUE warns for a group with no value left, naming
+    # this dot; the window plan doesn't carry that warning.
     if (ir_has_narm_minmax(ir)) {
-      return(no(i, fn_says(decomposed$fn_name, "of an expression with a min()/max() with na.rm = TRUE is evaluated per group by dplyr, which warns for a group with no value left.")))
+      return(no(i, fn_says(fn, "of an expression with a min()/max() with na.rm = TRUE is evaluated per group by dplyr, which warns for a group with no value left.")))
     }
-    if (ir_has_window(ir)) {
-      next  # windows-inside-summarise: always valid (Phase 6, task 4)
-    }
-    # ir_is_const(ir) (e.g. sum(5)): left alone here, exactly like
-    # preprocess_agg_expressions() -- not a "shape not understood" case,
-    # so not a fallback trigger; parse_aggregations() raises its own
-    # diagnosable error for this rare/degenerate shape.
   }
 
   TRUE
 }
 
-# Internal: the reason summarise_simple_cpu() gives for a `fn(<column>)` dot.
-# @keywords internal
+# The reason summarise_simple_cpu() gives for a `fn(<column>)` dot.
 summarise_simple_cpu_reason <- function(simple, schema) {
   type <- unname(schema$types[[simple$idx]])
   sprintf("`%s()` of a %s column is not on the GPU.", simple$fn,
           if (identical(type, "DICTIONARY32")) "factor" else type)
 }
 
-# Internal: is the dot exactly `n()` (also `pkg::n()`)? The test the screening
-# makes on the dot's text, `^n\\(\\)$` on `strip_ns_prefix(quo_text())`, answered
-# from the expression when it can be: a call with no argument and the head `n`
-# is bare n(), any other call or non-call (no argument, a different symbol
-# head, a constant) is not, and only a head that is itself a call
-# (`dplyr::n()`) or a quosure inside the dot takes the text test.
-# @keywords internal
+# Is the dot exactly `n()` (also `pkg::n()`)? The text test `^n\\(\\)$` on the dot
+# without its namespace, answered from the expression when it can be; only a head
+# that is itself a call or a quosure inside the dot takes the text test.
 summarise_is_bare_n <- function(quo) {
   expr <- rlang::quo_get_expr(quo)
   if (!is.call(expr)) {
@@ -1454,25 +1230,21 @@ summarise_is_bare_n <- function(quo) {
 }
 summarise_n_sym <- as.name("n")
 
-# Internal: per-group length analysis of an aggregate's argument (F34).
-# dplyr evaluates `sum(<arg>)` once per group, so `<arg>` is either a
-# length-n vector (n = the group's rows) or a length-1 value. A column is
-# length n, a literal length 1; a reducing call (mean(), n(), sum(), ...)
-# returns length 1; a row-level window call (cumsum(), lag(), rank family,
-# rolling) takes its first argument's length (a bare `row_number()` is n);
-# anything element-wise is n if some child is n (recycling).
+# Per-group length analysis of an aggregate's argument. dplyr evaluates
+# `sum(<arg>)` once per group, so `<arg>` is either a length-n vector (n = the
+# group's rows) or a length-1 value. A column is length n, a literal length 1; a
+# reducing call (mean(), n(), sum(), ...) returns length 1; a row-level window call
+# (cumsum(), lag(), rank family, rolling) takes its first argument's length (a bare
+# `row_number()` is n); anything element-wise is n if some child is n (recycling).
 #
-# The GPU path broadcasts a reducer's result to n copies. That is harmless
-# while the length-1 value is used element-wise, but wrong once it feeds a
-# window (agg or row-level): dplyr runs the window over ONE value, the GPU
-# over n copies (`cumsum(mean(n))`, `sum(mean(n))`, `lag(mean(n))`). The
-# desugars of cummean()/consecutive_id() add a bare `row_number()` (length n)
-# next to the user's argument; they are judged by the window that wraps the
-# user's argument (cumsum()/lag()), so that injected node never hides the
-# length-1 argument.
+# The GPU path broadcasts a reducer's result to n copies. That is harmless while
+# the length-1 value is used element-wise, but wrong once it feeds a window: dplyr
+# runs the window over ONE value, the GPU over n copies (`cumsum(mean(n))`,
+# `sum(mean(n))`, `lag(mean(n))`). The desugars of cummean()/consecutive_id() add a
+# bare `row_number()` (length n) next to the user's argument, but are judged by the
+# window that wraps the user's argument, so it never hides a length-1 one.
 # @return `list(len = "1"|"n", reducer = <a reducer occurs inside>,
 #   unsafe = <a window inside takes a length-1 value containing a reducer>)`
-# @keywords internal
 ir_agg_length <- function(ir) {
   kind <- ir$kind
   if (identical(kind, "lit")) {
@@ -1503,7 +1275,6 @@ ir_agg_length <- function(ir) {
 # TRUE iff the broadcast-then-reduce path would get the aggregate's argument
 # wrong: it is itself a length-1 value built from a reducer, or some window
 # inside it takes one.
-# @keywords internal
 ir_agg_arg_is_scalar_reduction <- function(ir) {
   info <- ir_agg_length(ir)
   isTRUE(info$unsafe) || (identical(info$len, "1") && isTRUE(info$reducer))
@@ -1514,15 +1285,12 @@ ir_agg_arg_is_scalar_reduction <- function(ir) {
 # n_distinct()/first()/last()/any()/all() rules).
 summarise_simple_fns <- c("sum", "mean", "min", "max", "sd", "var", "median")
 
-# Internal: is `quo` a `fn(<column>)` dot: a call with a symbol head from
-# summarise_simple_fns and one unnamed argument, a symbol naming a column of
-# `schema`? For such a dot extract_na_rm() and extract_agg_shape_param() return
-# it unchanged, preprocess_agg_expressions() adds no temp column, and
-# parse_aggregations() makes exactly the aggregation summarise_simple_aggregations()
-# builds. NULL for any other dot (and for a median() of a STRING column, whose
-# error parse_aggregations() raises), which takes the general steps.
-# @return `list(fn, col, idx)` (`idx`: the column's position), or NULL
-# @keywords internal
+# `list(fn, col, idx)` when `quo` is a `fn(<column>)` dot: a call with a symbol head
+# from summarise_simple_fns and one unnamed argument, a symbol naming a column of
+# `schema` (`idx` its position). The general steps leave such a dot unchanged and
+# parse_aggregations() makes exactly the aggregation summarise_simple_plan() builds.
+# NULL for any other dot, and for a median() of a STRING column, whose error
+# parse_aggregations() raises.
 summarise_simple_dot <- function(quo, schema) {
   expr <- if (inherits(quo, "quosure")) .subset2(quo, 2L) else rlang::quo_get_expr(quo)
   # (the argument is read in place: an empty slot can't be bound to a variable)
@@ -1540,8 +1308,7 @@ summarise_simple_dot <- function(quo, schema) {
   list(fn = fn, col = col, idx = idx)
 }
 
-# Internal: is every dot a `fn(<column>)` (summarise_simple_dot()) quosure?
-# @keywords internal
+# Is every dot a `fn(<column>)` (summarise_simple_dot()) quosure?
 summarise_dots_all_simple <- function(dots, schema) {
   n <- length(dots)
   for (i in seq_len(n)) {
@@ -1553,30 +1320,22 @@ summarise_dots_all_simple <- function(dots, schema) {
   n > 0L
 }
 
-# Internal: is `quo` exactly `n()`, the symbol `n` called with no argument?
-# (summarise_is_bare_n() also takes `pkg::n()`, which stays on the general steps.)
-# @keywords internal
+# Is `quo` exactly `n()`? (`pkg::n()` stays on the general steps.)
 summarise_dot_is_plain_n <- function(quo) {
   expr <- if (inherits(quo, "quosure")) .subset2(quo, 2L) else rlang::quo_get_expr(quo)
   is.call(expr) && length(expr) == 1L && is.null(names(expr)) &&
     identical(.subset2(expr, 1L), summarise_n_sym)
 }
 
-# Internal: parse_aggregations() of dots that are all summarise_simple_dot()s (or
-# a bare `n()`), or NULL when some dot is not.
-# @param dots Named quosures (after auto_name_dots())
-# @param schema The input's schema
-# @keywords internal
+# summarise_simple_plan()'s aggregations, or NULL.
 summarise_simple_aggregations <- function(dots, schema) {
   .subset2(summarise_simple_plan(dots, schema), "aggregations")
 }
 
-# Internal: summarise_simple_aggregations() together with the verdict of
-# summarise_dots_parseable() on the same dots, in one pass over them: for dots
-# that are all summarise_simple_dot()s or a bare `n()`, `parseable` is what that
-# function says (TRUE iff none is summarise_simple_cpu()).
-# @return `list(aggregations =, parseable =)`, or NULL when some dot is neither
-# @keywords internal
+# For named dots that are all summarise_simple_dot()s or a bare `n()`, in one pass:
+# `aggregations`, what parse_aggregations() makes of them, and `parseable`, what
+# summarise_dots_parseable() says (TRUE iff none is summarise_simple_cpu()). NULL
+# when some dot is neither.
 summarise_simple_plan <- function(dots, schema) {
   n <- length(dots)
   dot_names <- names(dots)
@@ -1598,7 +1357,7 @@ summarise_simple_plan <- function(dots, schema) {
     }
     if (parseable && summarise_simple_cpu(simple, schema)) {
       parseable <- FALSE
-      # (F88: the dot that goes to the CPU, and why)
+      # (the dot that goes to the CPU, and why)
       fallback_dot_failed(i, summarise_simple_cpu_reason(simple, schema))
     }
     aggregations[[i]] <- make_aggregation(
@@ -1609,10 +1368,8 @@ summarise_simple_plan <- function(dots, schema) {
   list(aggregations = aggregations, parseable = parseable)
 }
 
-# Internal: does a `fn(<column>)` dot (summarise_simple_dot()) go to the CPU?
-# The rules for a bare column argument: a timestamp under a reducer that has
-# no timestamp form, a factor, a type the typed allowlist refuses.
-# @keywords internal
+# Does a `fn(<column>)` dot go to the CPU? A timestamp under a reducer that has no
+# timestamp form, a factor, a type the typed allowlist refuses.
 summarise_simple_cpu <- function(simple, schema) {
   type <- .subset2(schema, "types")[.subset2(simple, "idx")]
   # (a double column: no timestamp or factor, and every reducer of
@@ -1626,96 +1383,51 @@ summarise_simple_cpu <- function(simple, schema) {
 }
 summarise_ts_ok_fns <- c("min", "max", "mean", "median")
 
-# Internal: the shared aggregation pipeline -- temp-column preprocessing,
-# aggregation parsing, one ast_summarise push -- used both by the ordinary
-# group_by()-or-ungrouped path and by summarise_by_desugar()'s own internal
-# grouped summarise call.
+# The aggregation pipeline: temp columns for expression arguments, parsing, one
+# ast_summarise push. The table's own `$groups` drive the aggregation.
 #
-# @param .data A tbl_gpu (its own `$groups` drive the aggregation)
-# @param dots Already auto_name_dots()'d aggregation quosures
-# @param retained_groups Character vector (Phase 6, task 3), the group
-#   columns to retain on the OUTPUT's `$groups` -- as computed by
-#   `resolve_summarise_groups()` for the ordinary `.groups=`-driven path, or
-#   `character()` (the default -- always ungrouped) for
-#   `summarise_by_desugar()`'s own internal grouped summarise call, which is
-#   a pure computation device unrelated to user-visible `.groups=` semantics
-#   (`.by=` summarise is always ungrouped, matching dplyr).
+# @param dots Named aggregation quosures that passed summarise_dots_parseable()
+# @param retained_groups The group columns the result keeps on its `$groups`
+#   (resolve_summarise_groups()); none for `.by`, whose result is ungrouped
+# @param group_order `"keys"` (rows sorted by the group keys) or `"first"`
+#   (groups in order of first appearance, what `.by =` gives)
 # @param agg_info `NULL`, or an environment that receives the parsed
 #   `aggregations` (summarise_with_empty_groups() reads their functions and types)
 # @param simple_aggs `NULL`, or `summarise_simple_aggregations(dots, schema)` when
 #   the caller has already built it
-# @param group_order `"keys"` (rows sorted by the group keys, F33) or `"first"`
-#   (groups in order of first appearance, what `.by =` gives; #50)
-# @param notice_data The table a plan-break notice counts the pending steps of.
-#   It is `.data` by default; a caller whose `.data` holds helper steps of its
-#   own would pass the user's input instead, so the notice counts only the
-#   user's steps. No caller does so today.
-# @return A new tbl_gpu, grouped by `retained_groups` (see
-#   propagate_groups(), R/execute.R, which reads `node$result_groups`)
-# @keywords internal
 summarise_core <- function(.data, dots, retained_groups = character(),
                            group_order = "keys",
-                           agg_info = NULL, simple_aggs = NULL, ir_cache = NULL,
-                           notice_data = .data) {
-  # No wrapper of its own (F58): the work below is R logic (quosure parsing,
-  # which may evaluate a `probs =`/`n =` argument) around wrapped GPU steps, so
-  # a retry belongs to each step, not to a rerun of this parsing. The tables
-  # its steps create are freed when the user-level call returns.
-  # The common dots, `fn(<column>)` with nothing else in the call, go straight
-  # to their aggregations (summarise_simple_aggregations()); anything else
-  # takes the general steps below.
+                           agg_info = NULL, simple_aggs = NULL, ir_cache = NULL) {
+  # `fn(<column>)` dots go straight to their aggregations; any other call takes
+  # the general steps below.
   aggregations <- simple_aggs %||% summarise_simple_aggregations(dots, current_schema(.data))
   dot_names <- names(dots)
-  # (#22: set on a split call's temp aggregates: the name and the quosure of the
+  # (set on a split call's temp aggregates: the name and the quosure of the
   # user's dot each leaf comes from)
   provenance <- attr(dots, "provenance")
   dot_labels <- provenance$label
   working_data <- .data
+  notice_data <- .data  # the table a plan-break notice counts the pending steps of
   bool_temps <- character()
   user_dots <- NULL  # the dots as written, for a verb-time notice's expression
   if (is.null(aggregations)) {
-    # Phase 6, task 6.1 (Fix A): extract and strip any `na.rm = <literal>`
-    # named argument BEFORE temp-column preprocessing -- this must happen
-    # first so a sub-expression call like `sum(sqrt(x), na.rm = TRUE)` is
-    # reduced to the `fn(single_arg)` shape preprocess_agg_expressions() (and
-    # parse_aggregations()'s own regex) already understand, with na.rm
-    # tracked out-of-band per dot instead of embedded in the call shape.
-    # Each reducer's own spelling only (`na_rm` for first()/last()/nth()) --
-    # see extract_na_rm()'s docs.
-    # (agg_dot_parts() reuses what the pre-pass took from each dot)
+    # The NA flag and quantile()'s `probs` / nth()'s `n` are taken out first, so
+    # every dot is the `fn(single_arg)` the next steps understand. (The pre-pass
+    # left them in `ir_cache`.)
     in_schema <- current_schema(.data)
     parts <- lapply(seq_along(dots), function(i) agg_dot_parts(ir_cache, i, dots[[i]], in_schema))
     names(parts) <- names(dots)
-    if (any(vapply(parts, is.null, logical(1)))) {
-      # Unreachable from summarise(): summarise_dots_parseable() sends these
-      # dots to the CPU first.
-      stop("internal error: summarise_core() given an NA flag the native path can't take",
-           call. = FALSE)
-    }
     na_rm_flags <- vapply(parts, `[[`, logical(1), "na_rm")
-    # Phase 6, task 6.2: quantile()'s `probs=` / nth()'s `n=` scalar shape
-    # parameter is taken out the same way, after the NA flag (so the argument
-    # matching never has to understand that control), reducing both to the
-    # same single-argument `fn(x)` shape every other aggregation produces.
     agg_extra <- vapply(parts, `[[`, numeric(1), "extra")
     user_dots <- dots
     dots <- lapply(parts, `[[`, "quo")
 
-    # Pre-process: create temporary columns for expressions inside agg functions
-    # (e.g. sum(carb == 4)). On a lazy table the call's temps go in one plan
-    # mutate (F101), so nothing computes here, except that a window argument
-    # holding an integer sum() makes the call compute its pending ops and every
-    # window stage.
-    preprocess_result <- preprocess_agg_expressions(.data, dots, ir_cache, notice_data, provenance$dot)
+    preprocess_result <- preprocess_agg_expressions(.data, dots, ir_cache, provenance$dot)
     working_data <- preprocess_result$data
-    processed_dots <- preprocess_result$dots
     bool_temps <- preprocess_result$bool_temps
     notice_data <- preprocess_result$notice_data
 
-    # Parse the aggregation expressions (now with simple column refs), emitting
-    # aggregation structs that carry the cudf-accepted function name (fixes
-    # lazy sd()/var(), which used to reach C++ as "sd"/"var" and error out).
-    aggregations <- parse_aggregations(current_schema(working_data), processed_dots,
+    aggregations <- parse_aggregations(current_schema(working_data), preprocess_result$dots,
                                        na_rm_flags, agg_extra)
     # quantile()'s names ride on its output column (R/col-attrs.R)
     for (i in seq_along(aggregations)) {
@@ -1724,22 +1436,17 @@ summarise_core <- function(.data, dots, retained_groups = character(),
     }
   }
 
-  # F124: dplyr's warning for an empty min()/max() names the dot it came from
+  # dplyr's warning for an empty min()/max() names the dot it came from
   aggregations <- minmax_attach_dots(aggregations, ir_cache, .data)
 
-  # (F74) the caller wants to see which aggregations ran
   if (!is.null(agg_info)) agg_info$aggregations <- aggregations
 
-  # F07: an INT32 min()/max() turns the WHOLE result column into FLOAT64
-  # (Inf/-Inf) iff some group is empty -- a property of the data, which a
-  # schema inferred before running can't know. Such a summarise runs right
-  # away (a lazy table first materializes its pending ops) and the schema is
-  # corrected from the real result.
-  # F80: so does an INT32 sum() on a lazy table: it is a double when a group's
-  # sum leaves R's integer range, which a plan with a fixed schema can't say.
-  # (BOOL8 sums stay lazy: they overflow only past 2^31 TRUE rows in a group.
-  # So does a sum() of a temp column built from a logical expression, F101:
-  # its INT32 is a cast of BOOL8.)
+  # An INT32 min()/max() is a double column (Inf/-Inf) iff some group is empty,
+  # and an INT32 sum() is one when a group's sum leaves R's integer range:
+  # properties of the data, which a lazy plan's fixed schema can't say. Such a
+  # summarise runs now and its schema is read off the result. (A BOOL8 sum
+  # overflows only past 2^31 TRUE rows in a group: it stays lazy, and so does the
+  # sum() of a temp column built from a logical expression, a cast of BOOL8.)
   eager <- !identical(.subset2(working_data, "exec_mode"), "lazy")
   # (one loop over the aggregations, not three vapply() closures)
   min_max_now <- sum_now <- logical(length(aggregations))
@@ -1752,9 +1459,9 @@ summarise_core <- function(.data, dots, retained_groups = character(),
     }
   }
   if (any(min_max_now | sum_now)) {
-    # (the notice names the user's columns that need it, never an internal one)
+    # (the notice names the user's columns that need it: a leaf of a dot with
+    # arithmetic around reducers is named by that dot)
     named <- vapply(aggregations[min_max_now | sum_now], `[[`, character(1), "output_col")
-    # (a leaf of a dot with arithmetic around reducers is named by that dot)
     if (!is.null(dot_labels)) {
       hit <- match(named, dot_names)
       named <- unique(ifelse(is.na(hit), named, dot_labels[hit]))
@@ -1768,10 +1475,8 @@ summarise_core <- function(.data, dots, retained_groups = character(),
                              notice_data = notice_data, expr = expr))
   }
 
-  # F34: an integer sum() that overflows is a double in dplyr. An eager
-  # table reconciles its schema from the result; a lazy plan only gets here
-  # for a BOOL8 sum (see above), which keeps INT32 and errors at execution
-  # (see ast_summarise(on_sum_overflow=)).
+  # (a lazy plan only gets here with a BOOL8 sum, which keeps INT32 and errors at
+  # execution if it overflows; an eager table reads the type off the result)
   result <- push_op(working_data, ast_summarise(
     input_node(working_data), aggregations, .subset2(working_data, "groups"), retained_groups,
     on_sum_overflow = if (eager) "double" else "error", group_order = group_order
@@ -1779,13 +1484,11 @@ summarise_core <- function(.data, dots, retained_groups = character(),
   if (eager) reconcile_summarise_types(result) else result
 }
 
-# Internal: the text a verb-time notice shows: the first of the `forcing` dots
-# whose argument is an expression (`fn(<expression>)`), as the user wrote it,
-# flags included; NA when `user_dots` is NULL or none is. A leaf of a dot with
-# arithmetic around its reducers (#22, `sources[[i]]` its user dot) is always an
-# expression the user wrote: that dot. Called only when a notice can fire, so a
-# call that never notifies deparses nothing.
-# @keywords internal
+# The text a verb-time notice shows: the first of the `forcing` dots whose argument
+# is an expression, as the user wrote it, flags included; NA when `user_dots` is
+# NULL or none is. A leaf of a dot with arithmetic around its reducers
+# (`sources[[i]]` its user dot) shows that dot. Called only when a notice can fire,
+# so a call that never notifies deparses nothing.
 summarise_notice_expr <- function(dots, user_dots, forcing, sources = NULL) {
   for (i in forcing) {
     src <- if (i <= length(sources)) sources[[i]]
@@ -1801,10 +1504,9 @@ summarise_notice_expr <- function(dots, user_dots, forcing, sources = NULL) {
   NA_character_
 }
 
-# Internal: run a summarise node immediately, then reconcile the schema with
-# the result's real column types (F07, see summarise_core()). Returns a table
-# in the input's exec_mode with no pending ops.
-# @keywords internal
+# Run a summarise node immediately, then correct the schema from the result's real
+# column types (see summarise_core()). Returns a table in the input's exec_mode with
+# no pending ops.
 summarise_run_now <- function(.data, aggregations, retained_groups, group_order = "keys", reason,
                               notice_data = .data, expr = NA_character_) {
   was_lazy <- identical(.subset2(.data, "exec_mode"), "lazy")
@@ -1814,7 +1516,7 @@ summarise_run_now <- function(.data, aggregations, retained_groups, group_order 
     notify_materialization("summarise", reason, expr = expr, data = notice_data)
   }
   # (the summarise reads its groups and aggregation inputs: a parquet scan
-  # underneath reads just those columns, F85)
+  # underneath reads just those columns)
   inputs <- unlist(lapply(aggregations, `[[`, "input_col"), use.names = FALSE)
   base <- compute(plan_keep_columns(.data, c(.subset2(.data, "groups"), inputs[!is.na(inputs)])))
   base$exec_mode <- "eager"
@@ -1830,11 +1532,8 @@ summarise_run_now <- function(.data, aggregations, retained_groups, group_order 
   result
 }
 
-# Internal: correct an executed summarise result's schema from its real
-# column types. The only possible drift is an INT32 column that came back
-# double: an INT32 min()/max() promoted to FLOAT64 (F07), or an integer sum()
-# that overflowed R's integer range (F34).
-# @keywords internal
+# An executed summarise result with its schema corrected from its real column types.
+# The only possible drift is an INT32 min()/max()/sum() that came back double.
 reconcile_summarise_types <- function(result) {
   actual <- gpu_col_types(.subset2(result, "ptr"))
   promoted <- .subset2(result, "schema")$types == "INT32" & actual == "dbl"  # gpu_col_types() spelling
@@ -1844,10 +1543,9 @@ reconcile_summarise_types <- function(result) {
   result
 }
 
-# The NA flag each native reducer takes, by its exact name: base R's
-# reducers and dplyr's n_distinct() spell it `na.rm`, dplyr's first()/last()/
-# nth() `na_rm` (dplyr 1.2.1: `first(x, order_by = NULL, default = NULL,
-# na_rm = FALSE)`, `n_distinct(..., na.rm = FALSE)`). n() takes none.
+# The NA flag each native reducer takes, by its exact name: base R's reducers and
+# dplyr's n_distinct() spell it `na.rm`, dplyr's first()/last()/nth() `na_rm`.
+# n() takes none.
 summarise_na_flag <- c(
   sum = "na.rm", mean = "na.rm", min = "na.rm", max = "na.rm", sd = "na.rm",
   var = "na.rm", median = "na.rm", quantile = "na.rm", n_distinct = "na.rm",
@@ -1855,56 +1553,29 @@ summarise_na_flag <- c(
   first = "na_rm", last = "na_rm", nth = "na_rm"
 )
 
-# Internal: Extract and strip the NA flag from a single summarise()
-# aggregation dot (Phase 6, task 6.1, Fix A; task 6.2 for first()/last()/
-# nth(); per function since F19-a2)
+# Take the NA flag out of one summarise() dot: `list(quo, na_rm)`, or NULL when the
+# flag is not one the native path takes (the call is then dplyr's).
 #
-# Only the reducer's own spelling (`summarise_na_flag`) is a flag. The other
-# one is left in the call, where it is an extra argument the native shape
-# doesn't take, so summarise_dots_parseable() sends the call to dplyr, which
-# gives what R gives: one more `...` value for sum()/min()/max()/any()/all()
-# (TRUE counts as 1), swallowed by mean()/median(), an "unused argument" error
-# for sd()/var()/first()/last()/nth(). A partially matched name
-# (`mean(x, na = TRUE)`) is left in the same way.
+# Only the reducer's own spelling is a flag. The other one, or a partial name, is
+# left in the call as an argument the native shape doesn't take, so dplyr gives
+# what R gives: one more `...` value for sum()/min()/max()/any()/all() (TRUE counts
+# as 1), swallowed by mean()/median(), an "unused argument" error for the others.
+# The value must be a single TRUE/FALSE that doesn't read the data mask
+# (ir_na_flag_value()); `na.rm = 1`, `NA`, a column or the flag given twice is NULL.
 #
-# Both defaults are `FALSE`, matching R's own `na.rm = FALSE` default: any NA
-# in a group makes the WHOLE group's aggregation result NA for the mean/sum/
-# .../median family. cudf's own groupby aggregations always exclude nulls, so
-# this default requires an extra whole-group-null propagation step in
-# `gpu_summarise()` (`src/ops_groupby.cpp`) for that family -- `na_rm = FALSE`
-# requests that step; `na_rm = TRUE` opts back into cudf's native
-# (NA-excluding) behavior directly. `n_distinct()`/`first()`/`last()`/`nth()`
-# interpret the SAME flag differently (selecting cudf's own `null_policy`
-# directly -- see `make_aggregation()`'s own docs), and `any()`/`all()`
-# implement R's three-valued logic with it.
-#
-# The value must be one ir_na_flag_value() accepts (a single TRUE/FALSE that
-# doesn't read the data mask). Anything else -- `na.rm = 1` (which base R
-# coerces), `NA`, a vector, a column, the flag given twice -- returns NULL:
-# not native, so summarise_dots_parseable() hands the user's dots to dplyr,
-# which computes the value or raises its own error.
-#
-# @param quo A quosure, one summarise() dot (post `auto_name_dots()`)
-# @param schema The input's schema (for the column-reference check)
-# @return `list(quo = <possibly rewritten quosure, flag stripped>,
-#   na_rm = logical(1))`, or NULL when the flag isn't native
-# @keywords internal
+# gpu_summarise() reads the flag per function: cudf's aggregations always skip
+# nulls, so `na_rm = FALSE` asks for a whole-group NA in the mean/sum/... family,
+# selects cudf's null_policy for n_distinct()/first()/last()/nth(), and is R's
+# three-valued logic in any()/all().
 extract_na_rm <- function(quo, schema) {
   expr <- rlang::quo_get_expr(quo)
-  env <- rlang::quo_get_env(quo)
   unchanged <- list(quo = quo, na_rm = FALSE)
 
   if (!is.call(expr) || is.null(names(expr))) {
     return(unchanged)
   }
-  head <- expr[[1]]
-  if (is.call(head) && length(head) == 3 && identical(head[[1]], as.name("::"))) {
-    head <- head[[3]]  # strip namespace: pkg::fn -> fn
-  }
-  if (!is.symbol(head)) {
-    return(unchanged)
-  }
-  flag <- summarise_na_flag[as.character(head)]
+  head <- call_head_name(expr)
+  flag <- if (is.null(head)) NA else summarise_na_flag[head]
   if (is.na(flag)) {
     return(unchanged)  # n(), an unknown reducer: any flag stays an argument
   }
@@ -1916,6 +1587,7 @@ extract_na_rm <- function(quo, schema) {
   if (length(flag_pos) > 1) {
     return(NULL)  # R's "matched by multiple actual arguments"
   }
+  env <- rlang::quo_get_env(quo)
   na_rm_val <- ir_na_flag_value(expr[[flag_pos]], env, schema)
   if (is.null(na_rm_val)) {
     return(NULL)
@@ -1926,7 +1598,6 @@ extract_na_rm <- function(quo, schema) {
 
 # TRUE iff `x` calls one of the functions `fns` (`fn(...)` or `pkg::fn(...)`, at
 # any depth, inside a nested quosure too); a symbol of that name is no call.
-# @keywords internal
 expr_calls_any <- function(x, fns) {
   if (!is.call(x)) {
     return(FALSE)
@@ -1952,12 +1623,10 @@ expr_calls_any <- function(x, fns) {
   FALSE
 }
 
-# Internal (#21): why a summarise() with `quantile()` in a dot that is not the
-# whole dot, or read by a later dot, runs on dplyr: R's own rules decide whether
-# the result keeps quantile()'s name (`quantile(x, .5) + 1` does, `[[1]]` doesn't).
-# NULL when every dot that mentions it is a bare `quantile(...)` that no other
-# dot reads.
-# @keywords internal
+# Why a summarise() with `quantile()` in a dot that is not the whole dot, or read
+# by a later dot, runs on dplyr: R's own rules decide whether the result keeps
+# quantile()'s name (`quantile(x, .5) + 1` does, `[[1]]` doesn't). NULL when every
+# dot that calls it is a bare `quantile(...)` that no other dot reads.
 summarise_quantile_names_reason <- function(dots) {
   exprs <- lapply(dots, rlang::quo_get_expr)
   # (a call: a column named `quantile` is no reason)
@@ -1972,254 +1641,147 @@ summarise_quantile_names_reason <- function(dots) {
   NULL
 }
 
-# Internal: Extract and strip `quantile()`'s `probs=` / `nth()`'s `n=`
-# scalar shape parameter from a single summarise() aggregation dot (Phase
-# 6, task 6.2)
-#
-# Both `quantile(x, probs)` and `nth(x, n)` are two-(or-more)-argument
-# calls whose SECOND argument is a scalar "which one" parameter, not a
-# data column -- `decompose_agg_call()`'s generic 0-or-1-arg shape (used
-# by every other aggregation) can't represent this, so it's extracted
-# out-of-band here, run AFTER `extract_na_rm()` (so any na.rm=/na_rm=
-# has already been stripped and doesn't need to be understood by this
-# function's own argument matching), reducing the call to the same
-# single-argument `fn(x)` shape every other aggregation produces --
-# `preprocess_agg_expressions()`/`parse_aggregations()` need no
-# quantile()/nth()-specific handling at all past this point.
-#
-# @param quo A quosure, one summarise() dot (post `extract_na_rm()`)
-# @param schema The input's schema: a shape argument that reads one of its
-#   columns is dplyr's (NULL: not checked)
-# @return `list(quo = <possibly rewritten quosure>, extra = <numeric
-#   scalar, NA_real_ if not applicable>)`
-# @keywords internal
+# Take quantile()'s `probs =` / nth()'s `n =` (a scalar that says which one, not
+# data) out of a dot that has been through extract_na_rm(), leaving the `fn(x)`
+# every other aggregation is: `list(quo, extra)` (`extra` NA for any other
+# function; quantile() adds `qnames`), or NULL when the native path can't take the
+# call as written.
+# @param schema A shape argument that reads one of its columns is dplyr's (NULL:
+#   not checked)
 extract_agg_shape_param <- function(quo, schema = NULL) {
   expr <- rlang::quo_get_expr(quo)
-  env <- rlang::quo_get_env(quo)
-
-  if (!is.call(expr)) {
-    return(list(quo = quo, extra = NA_real_))
-  }
-
-  head <- expr[[1]]
-  if (is.call(head) && length(head) == 3 && identical(head[[1]], as.name("::"))) {
-    head <- head[[3]]  # strip namespace: pkg::fn -> fn
-  }
-  if (!is.symbol(head)) {
-    return(list(quo = quo, extra = NA_real_))
-  }
-  fn_name <- as.character(head)
-
-  if (identical(fn_name, "quantile")) {
-    return(extract_quantile_probs(expr, env, quo, schema))
-  }
-  if (identical(fn_name, "nth")) {
-    return(extract_nth_position(expr, env, quo, schema))
-  }
-
-  list(quo = quo, extra = NA_real_)
+  switch(call_head_name(expr) %||% "",
+    quantile = extract_quantile_probs(expr, rlang::quo_get_env(quo), schema),
+    nth = extract_nth_position(expr, rlang::quo_get_env(quo), schema),
+    list(quo = quo, extra = NA_real_)
+  )
 }
 
-# Internal: `quantile()`'s own argument-matching, called from
-# `extract_agg_shape_param()`
-#
-# Only a SINGLE probability is supported (scratchpad/todo.md's explicit
-# scope cut for this wave): `probs=` must evaluate to one value in `[0,
-# 1]`. `type=` (R's own quantile "algorithm" selector, default `7`) is
-# validated but never threaded through -- cuplyr computes R's own default
-# `type = 7` (the order statistics and R's own interpolation arithmetic,
-# `type7()` in `src/ops_groupby.cpp`) -- so a `type=` OTHER than `7` is
-# rejected outright (no silent divergence) rather than silently computing the
-# wrong thing. `names=`/`digits=` only
-# affect the OUTPUT NAME's label/rounding in real R (never the value
-# itself), so both are accepted and ignored.
-#
-# @keywords internal
-extract_quantile_probs <- function(expr, env, quo, schema = NULL) {
-  # (#75) `quantile(x, <number>)`, the shape a wide quantile() expands to, is
-  # matched by position: no call_match(), and a literal probability needs no
-  # evaluation.
-  # (reframe() writes `quantile(x, probs = p, names = FALSE)`, na.rm taken, by
-  # position too)
+# extract_agg_shape_param() for a quantile() call: one probability in [0, 1] and
+# R's default `type = 7` only; NULL for anything else.
+extract_quantile_probs <- function(expr, env, schema = NULL) {
+  # `quantile(x, <number>)`, the shape a wide quantile() expands to, and
+  # reframe()'s `quantile(x, probs = p, names = FALSE)` are matched by position: no
+  # call_match(), and a literal probability needs no evaluation.
   plain <- length(expr) == 3L && is.null(names(expr))
   no_names <- !plain && length(expr) == 4L && identical(names(expr), c("", "", "probs", "names")) &&
     identical(expr[[4L]], FALSE)
   if (plain) {
-    present_args <- list(x = expr[[2L]], probs = expr[[3L]])
+    args <- list(x = expr[[2L]], probs = expr[[3L]])
   } else if (no_names) {
-    present_args <- list(x = expr[[2L]], probs = expr[[3L]], names = FALSE)
+    args <- list(x = expr[[2L]], probs = expr[[3L]], names = FALSE)
   } else {
     proto <- function(x, probs = c(0, 0.25, 0.5, 0.75, 1), na.rm = FALSE,
                        names = TRUE, type = 7, digits = 7) NULL
-    present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-    if (is.null(present)) {
-      stop("Invalid quantile() call in aggregation expression: ",
-           rlang::quo_text(quo), call. = FALSE)
-    }
-    present_args <- as.list(present)[-1]
+    args <- as.list(rlang::call_match(expr, proto, defaults = FALSE))[-1]
   }
 
-  if (is.null(present_args$x)) {
-    stop("quantile() requires an `x` argument: ", rlang::quo_text(quo), call. = FALSE)
+  # (extract_na_rm() took an exact `na.rm =`: one left here was partially matched
+  # (`na = TRUE`), and the rewrite below would drop it)
+  if (is.null(args$x) || is.null(args$probs) || !is.null(args[["na.rm"]])) {
+    return(NULL)
   }
-  # extract_na_rm() already took an exact `na.rm =`; one left here was
-  # partially matched (`na = TRUE`), and the rewrite below would drop it.
-  if (!is.null(present_args[["na.rm"]])) {
-    stop("summarise()'s quantile() takes na.rm only by its full name: ",
-         rlang::quo_text(quo), call. = FALSE)
-  }
-  # (#75) `probs`, `names`, `digits` and `type` are evaluated here, outside the
-  # data mask: one that reads a column (`quantile(x, p)` with a column `p`) is
-  # dplyr's to evaluate, per group, in the mask.
+  # These are evaluated here, outside the data mask: one that reads a column
+  # (`quantile(x, p)` with a column `p`) is dplyr's, per group, in the mask.
   if (!is.null(schema)) {
-    for (a in present_args[c("probs", "names", "type", "digits")]) {
+    for (a in args[c("probs", "names", "type", "digits")]) {
       if (is.language(a) && expr_has_column_ref(a, schema)) {
-        stop("summarise()'s quantile() takes no column in `probs`, `names`, `digits` or `type`: ",
-             rlang::quo_text(quo), call. = FALSE)
+        return(NULL)
       }
     }
   }
+  # (a value that warns is dplyr's too: ir_fold_eval() gives NULL)
+  value <- function(arg) ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(arg, env)))$value
 
-  if (!is.null(present_args$type)) {
-    # (F83: a value that warns is dplyr's, ir_fold_eval(): NULL, so the CPU)
-    type_val <- ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(present_args$type, env)))$value
+  if (!is.null(args$type)) {
+    type_val <- value(args$type)
     if (is.null(type_val) || !is.numeric(type_val) || length(type_val) != 1 || type_val != 7) {
-      stop("summarise()'s quantile() only supports type = 7 (R's own default): ",
-           rlang::quo_text(quo), call. = FALSE)
+      return(NULL)
     }
   }
 
-  if (is.null(present_args$probs)) {
-    stop("summarise()'s quantile() requires a single `probs` value: ",
-         rlang::quo_text(quo), call. = FALSE)
-  }
-  probs_val <- if ((plain || no_names) && is.double(present_args$probs) && length(present_args$probs) == 1L &&
-                   is.null(attributes(present_args$probs))) {
-    present_args$probs
+  probs_val <- if ((plain || no_names) && is.double(args$probs) && length(args$probs) == 1L &&
+                   is.null(attributes(args$probs))) {
+    args$probs
   } else {
-    ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(present_args$probs, env)))$value
+    value(args$probs)
   }
-  ir_check_timespan_lit(probs_val)  # F48: a Period/Duration `probs`: CPU
+  ir_check_timespan_lit(probs_val)  # a Period/Duration `probs`: CPU
   if (is.null(probs_val) || !is.numeric(probs_val) || inherits(probs_val, "integer64") ||
       length(probs_val) != 1 || is.na(probs_val) || probs_val < 0 || probs_val > 1) {
-    stop("summarise()'s quantile() requires a single probability in [0, 1]: ",
-         rlang::quo_text(quo), call. = FALSE)
+    return(NULL)
   }
 
-  # quantile() names its result ("50%"): the name of the output (#21). A
+  # quantile() names its result ("50%"): the name of the output. A
   # `names`/`digits` that isn't a plain value is dplyr's to evaluate.
-  qnames <- NULL
-  names_val <- if (is.null(present_args$names)) TRUE else
-    if (is.logical(present_args$names) && length(present_args$names) == 1L) present_args$names else
-    ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(present_args$names, env)))$value
-  digits_val <- if (is.null(present_args$digits)) 7 else
-    ir_fold_eval(rlang::eval_tidy(rlang::new_quosure(present_args$digits, env)))$value
+  names_val <- if (is.null(args$names)) TRUE else
+    if (is.logical(args$names) && length(args$names) == 1L) args$names else value(args$names)
+  digits_val <- if (is.null(args$digits)) 7 else value(args$digits)
   if (!(isTRUE(names_val) || isFALSE(names_val)) ||
       !(is.numeric(digits_val) && length(digits_val) == 1L && !is.na(digits_val))) {
-    stop("summarise()'s quantile() takes a plain `names` and `digits`: ",
-         rlang::quo_text(quo), call. = FALSE)
+    return(NULL)
   }
+  qnames <- NULL
   if (isTRUE(names_val)) {
     # quantile()'s own label, worked out on every call (it follows
-    # getOption("OutDec"), so none is kept). With the default digits it is
-    # stats' internal `format_perc()` of one probability, written out; a given `digits`
-    # goes through quantile() itself, whose checks (`digits >= 1`) then raise
-    # the error that sends the call to dplyr, which raises its own; so does a
-    # warning (`digits` past 50), which dplyr then gives.
-    qnames <- if (is.null(present_args$digits)) {
+    # getOption("OutDec")). With the default digits it is stats' internal
+    # `format_perc()` of one probability, written out. A given `digits` goes through
+    # quantile() itself: an error (`digits < 1`) or a warning (`digits` past 50)
+    # sends the call to dplyr, which raises its own.
+    qnames <- if (is.null(args$digits)) {
       paste0(formatC(100 * probs_val, format = "fg", width = 1, digits = 7), "%")
     } else {
-      names(withCallingHandlers(
-        stats::quantile(0, probs_val, digits = digits_val),
-        warning = function(w) {
-          stop("summarise()'s quantile() label warns: ", rlang::quo_text(quo), call. = FALSE)
-        }
-      ))
+      tryCatch(names(stats::quantile(0, probs_val, digits = digits_val)),
+               warning = function(w) NULL)
+    }
+    if (is.null(qnames)) {
+      return(NULL)
     }
   }
 
   list(
-    quo = rlang::new_quosure(rlang::call2("quantile", present_args$x), env),
+    quo = rlang::new_quosure(rlang::call2("quantile", args$x), env),
     extra = as.double(probs_val),
     qnames = qnames
   )
 }
 
-# Internal: `nth()`'s own argument-matching, called from
-# `extract_agg_shape_param()`
-#
-# `order_by=`/`default=` are rejected outright (not implemented this
-# wave, mirroring `ir_parse_first_last_nth()`'s identical cut for the
-# window-function `nth()` -- R/ir.R); `n` must be a single non-zero
-# integer (dplyr's own 1-based/negative convention, translated to cudf's
-# `NTH_ELEMENT` convention in `gpu_summarise()`, mirroring
-# `src/ops_window.cpp`'s existing translation for the window path).
-#
-# @keywords internal
-extract_nth_position <- function(expr, env, quo, schema = NULL) {
+# extract_agg_shape_param() for an nth() call: `n` a single non-zero integer
+# (1-based, negative from the end; gpu_summarise() translates it to cudf's
+# NTH_ELEMENT), no `order_by`/`default`; NULL for anything else.
+extract_nth_position <- function(expr, env, schema = NULL) {
   proto <- function(x, n, order_by = NULL, default = NULL, na_rm = FALSE) NULL
-  present <- tryCatch(rlang::call_match(expr, proto, defaults = FALSE), error = function(e) NULL)
-  if (is.null(present)) {
-    stop("Invalid nth() call in aggregation expression: ", rlang::quo_text(quo), call. = FALSE)
-  }
-  present_args <- as.list(present)[-1]
+  args <- as.list(rlang::call_match(expr, proto, defaults = FALSE))[-1]
 
-  if (!is.null(present_args$order_by) || !is.null(present_args$default)) {
-    stop("summarise()'s nth() does not support order_by=/default=: ",
-         rlang::quo_text(quo), call. = FALSE)
+  # (an `na_rm` left here was partially matched, as in extract_quantile_probs())
+  if (!is.null(args$order_by) || !is.null(args$default) || !is.null(args[["na_rm"]]) ||
+      is.null(args[["x"]]) || is.null(args[["n"]])) {
+    return(NULL)
   }
-  # extract_na_rm() already took an exact `na_rm =`; one left here was
-  # partially matched (`na = TRUE`), and the rewrite below would drop it.
-  if (!is.null(present_args[["na_rm"]])) {
-    stop("summarise()'s nth() takes na_rm only by its full name: ",
-         rlang::quo_text(quo), call. = FALSE)
+  # `n` is evaluated here, outside the data mask: one that reads a column is dplyr's.
+  if (!is.null(schema) && is.language(args$n) && expr_has_column_ref(args$n, schema)) {
+    return(NULL)
   }
-  if (is.null(present_args[["x"]]) || is.null(present_args[["n"]])) {
-    stop("nth() requires `x` and `n` arguments: ", rlang::quo_text(quo), call. = FALSE)
-  }
-
-  # (#223) `n` is evaluated here, outside the data mask: one that reads a
-  # column is dplyr's to evaluate, in the mask.
-  if (!is.null(schema) && is.language(present_args$n) && expr_has_column_ref(present_args$n, schema)) {
-    stop("summarise()'s nth() takes no column in `n`: ", rlang::quo_text(quo), call. = FALSE)
-  }
-  n_val <- ir_fold_eval(rlang::eval_tidy(present_args$n, data = list(), env = env))$value
-  ir_check_timespan_lit(n_val)  # F48: a Period/Duration `n`: CPU (parseable pre-pass)
+  n_val <- ir_fold_eval(rlang::eval_tidy(args$n, data = list(), env = env))$value
+  ir_check_timespan_lit(n_val)  # a Period/Duration `n`: CPU
   if (is.null(n_val) || !is.numeric(n_val) || inherits(n_val, "integer64") ||
       length(n_val) != 1 || is.na(n_val) || n_val != round(n_val) || n_val == 0) {
-    stop("nth() requires a single non-zero integer position: ",
-         rlang::quo_text(quo), call. = FALSE)
+    return(NULL)
   }
 
   list(
-    quo = rlang::new_quosure(rlang::call2("nth", present_args$x), env),
+    quo = rlang::new_quosure(rlang::call2("nth", args$x), env),
     extra = as.double(n_val)
   )
 }
 
-# Internal: `.by=` desugar for summarise() (Phase 5, task W9; #50)
-#
-# Groups `.data` by `by_cols` and runs ONE summarise with
-# `group_order = "first"`: gpu_summarise() puts the groups in order of first
-# appearance, dplyr's `.by=` order (vctrs::vec_group_loc()): each group's
-# first row is a MIN over the row position in the same groupby, and the k-row
-# result is sorted by it; the keys are never sorted. No row-id column, no
-# arrange(), no select(). The result is ungrouped (summarise_core() is called
-# with its default `retained_groups = character()`: the grouping is a pure
-# computation device, unrelated to `.groups=`), matching dplyr's `.by=`.
-#
-# @param .data A tbl_gpu, confirmed ungrouped by resolve_by() before this is
-#   ever called
-# @param dots The already-auto_name_dots()'d aggregation quosures (`...`)
-# @param by_cols Character vector, the resolved `.by=` columns
-# @param ir_cache,simple_aggs What summarise_impl() already built for the dots,
-#   passed on to summarise_core()
-# @return A new (ungrouped) tbl_gpu, one row per distinct `by_cols`
-#   combination, in first-appearance order
-# @keywords internal
+# summarise(.by =): one summarise grouped by `by_cols` with `group_order = "first"`.
+# gpu_summarise() puts the groups in order of first appearance (each group's first
+# row is a MIN over the row position in the same groupby, and the k-row result is
+# sorted by it): no row-id column, arrange or select. The result is ungrouped.
+# @param .data An ungrouped tbl_gpu (resolve_by() has checked)
+# @param ir_cache,simple_aggs Passed on to summarise_core()
 summarise_by_desugar <- function(.data, dots, by_cols, ir_cache = NULL, simple_aggs = NULL) {
-  # Set groups directly (equivalent to group_by(by_cols), but avoids a
-  # round trip through the group_by() generic for a purely internal step).
   grouped <- new_tbl_gpu(
     ptr = .subset2(.data, "ptr"),
     schema = .subset2(.data, "schema"),
@@ -2239,59 +1801,24 @@ summarise_by_desugar <- function(.data, dots, by_cols, ir_cache = NULL, simple_a
 #' @export
 summarize.tbl_gpu <- summarise.tbl_gpu
 
-# Internal: Strip a leading `pkg::` qualifier from an aggregation call's
-# text (e.g. `dplyr::n()` -> `n()`, `stats::sd(mpg)` -> `sd(mpg)`), so the
-# shape-matching regexes below (and in parse_aggregations()) see the bare
-# call regardless of how the user namespaced it.
-#
-# @param expr_text Character, expression text from rlang::quo_text()
-# @return Character, with any leading `identifier::` removed
-# @keywords internal
+# `expr_text` without a leading `pkg::` (`dplyr::n()` -> `n()`).
 strip_ns_prefix <- function(expr_text) {
   sub("^[a-zA-Z_][a-zA-Z0-9_.]*::", "", trimws(expr_text))
 }
 
-# Internal: decompose an aggregation dot's raw expression into a bare
-# `fn(arg)` (or no-arg `fn()`) shape, stripping one leading `pkg::`
-# qualifier from the call head, e.g. `dplyr::n()` -> list(fn_name = "n",
-# arg = NULL), `stats::sd(mpg)` -> list(fn_name = "sd", arg = quote(mpg)).
-# Returns `NULL` if `expr` isn't a call, its head isn't a (possibly
-# namespaced) bare symbol, or it has more than one argument (multi-arg
-# aggregations like `quantile(x, 0.5)` aren't supported -- left alone here,
-# parse_aggregations() raises the actual diagnosable error for these).
-#
-# @param expr A language object (rlang::quo_get_expr() of a summarise() dot)
-# @return `list(fn_name, arg)` (`arg` is `NULL` for a no-arg call), or `NULL`
-# @keywords internal
+# `list(fn_name, arg)` of a `fn(arg)` or `fn()` call (`arg` NULL then), a leading
+# `pkg::` stripped; NULL for anything else, more than one argument included.
 decompose_agg_call <- function(expr) {
-  if (!is.call(expr)) {
+  fn <- call_head_name(expr)
+  if (is.null(fn) || length(expr) > 2L) {
     return(NULL)
   }
-
-  head <- expr[[1]]
-  if (is.call(head) && length(head) == 3 && identical(head[[1]], as.name("::"))) {
-    head <- head[[3]]  # strip namespace: pkg::fn -> fn
-  }
-  if (!is.symbol(head)) {
-    return(NULL)
-  }
-
-  n_args <- length(expr) - 1L
-  if (n_args == 0) {
-    return(list(fn_name = as.character(head), arg = NULL))
-  }
-  if (n_args == 1) {
-    return(list(fn_name = as.character(head), arg = expr[[2]]))
-  }
-  NULL
+  list(fn_name = fn, arg = if (length(expr) == 2L) expr[[2]])
 }
 
-# Internal (F88): why summarise() leaves dot `expr`, whose head `head` is not
-# one of its reducers, to dplyr. A head with no GPU handler anywhere is said to
-# have none (cor(), weighted.mean()); any other breaks summarise()'s own rule:
-# reducer calls, with GPU arithmetic on their results (#22) and GPU expressions of
-# columns inside them (`max(x) - min(x)`, `sqrt(mean(x))`, `mean(x * y)`).
-# @keywords internal
+# Why summarise() leaves dot `expr`, whose head `head` is not one of its reducers,
+# to dplyr: the head has no GPU handler anywhere (cor(), weighted.mean()), or the
+# dot breaks summarise()'s own rule.
 summarise_shape_reason <- function(expr, head) {
   rule <- "summarise() runs reducer calls on the GPU, with arithmetic around them or inside them (such as `mean(x * y) + 1`)"
   inner <- unlist(lapply(as.list(expr)[-1L], rowwise_call_heads), use.names = FALSE)
@@ -2303,11 +1830,10 @@ summarise_shape_reason <- function(expr, head) {
   fallback_no_gpu_text(head, shape)
 }
 
-# Internal (F75): the IR of aggregate argument `arg_quo` of dot `i`: the one
-# the pre-pass (summarise_dots_parseable()) parsed and kept in `ir_cache` when it
-# is for the same argument, else a fresh parse. Parsing evaluates the column-free
-# calls it folds (and warns for them), so a dot is parsed once per summarise().
-# @keywords internal
+# The IR of aggregate argument `arg_quo` of dot `i`: the one the pre-pass
+# (summarise_dots_parseable()) kept in `ir_cache` when it is for the same argument,
+# else a fresh parse. Parsing evaluates the column-free calls it folds (and warns
+# for them), so a dot is parsed once per summarise().
 agg_arg_ir <- function(ir_cache, i, arg_quo, schema) {
   if (!is.null(ir_cache)) {
     hit <- ir_cache[[as.character(i)]]
@@ -2318,15 +1844,11 @@ agg_arg_ir <- function(ir_cache, i, arg_quo, schema) {
   ir_parse_quo(arg_quo, schema)
 }
 
-# Internal (F75): dot `i` of summarise() with its `na.rm =` flag and its
-# `probs =`/`n =` value taken out (extract_na_rm(), extract_agg_shape_param()):
-# `list(quo, na_rm, extra)`, or NULL when the NA flag is not one the native path
-# takes. Both extractions evaluate the value they read, so the first call keeps
-# the answer in `ir_cache` and every later stage (summarise_core(), the
-# empty-value screen) reuses it: a dot's flag and shape value are evaluated, and
-# warn, once per summarise(). An error of the shape extraction propagates (and
-# is not cached).
-# @keywords internal
+# Dot `i` of summarise() with its NA flag and its `probs =`/`n =` value taken out:
+# `list(quo, na_rm, extra, qnames)`, or NULL when the native path can't take one of
+# them. Both extractions evaluate the value they read (which can raise its own
+# error), so the answer is kept in `ir_cache`: a dot's flag and shape value are
+# evaluated, and warn, once per summarise().
 agg_dot_parts <- function(ir_cache, i, dot, schema) {
   key <- paste0("parts", i)
   if (!is.null(ir_cache)) {
@@ -2340,6 +1862,9 @@ agg_dot_parts <- function(ir_cache, i, dot, schema) {
     return(NULL)
   }
   shaped <- extract_agg_shape_param(stripped$quo, schema)
+  if (is.null(shaped)) {
+    return(NULL)
+  }
   parts <- list(quo = shaped$quo, na_rm = stripped$na_rm, extra = shaped$extra,
                 qnames = shaped$qnames)
   if (!is.null(ir_cache)) {
@@ -2348,41 +1873,26 @@ agg_dot_parts <- function(ir_cache, i, dot, schema) {
   parts
 }
 
-# Internal: Pre-process aggregation expressions
+# Give every aggregation argument that is an expression (`sum(carb == 4)`,
+# `mean(sqrt(x))`, `last(cumsum(v))`) a temp column, so each dot is `fn(<column>)`.
 #
-# Detects expressions inside aggregation functions (e.g., sum(carb == 4),
-# mean(sqrt(x)), sum(x %% 2 == 0)) and creates temporary columns for them
-# via the expression IR (R/ir.R) -- the same evaluator filter()/mutate()
-# use. Since the aggregation's argument is parsed with `ir_parse_quo()`,
-# any expression shape the IR understands is now a valid aggregation
-# sub-expression (T7 widens this from the previous single-operator-only
-# regex whitelist to "ir_parse_quo() succeeds").
+# On a lazy table the loop only classifies: the window arguments are planned
+# together and every temp column of the call goes in one plan mutate below the
+# summarise node, so nothing computes here and the plan's depth follows the
+# windows' nesting, not the number of dots (a plan walker recurses once per
+# node). The exception is an integer window sum(), see
+# resolve_deferred_agg_windows(). An eager table builds each dot's temp column as
+# the loop reaches it.
 #
-# On a lazy table (F101) the loop only classifies: every window argument is
-# planned together and every temp column of the call goes in one plan mutate
-# below the summarise node (`push_agg_temps()`), so nothing computes here, the
-# optimizer sees the whole plan, and the plan's depth follows the windows'
-# nesting, not the number of dots (a plan walker recurses once per node). The
-# one exception is a window argument holding an integer sum(): the call computes
-# (and notifies) first, because an overflow must raise here, where the call
-# reruns on the CPU (F42). See resolve_deferred_agg_windows(). An eager table
-# builds each dot's temp column as the loop reaches it.
-#
-# @param .data A tbl_gpu object
-# @param dots Quosures from summarise()
-# @param notice_data The table a notice counts the pending steps of (see
-#   summarise_core())
-# @param sources NULL, or per dot the user's dot it is a leaf of (#22: a split
-#   call's provenance `dot`; NULL entries for plain dots), for a notice's expression
-# @return List with modified data, simplified dots, `bool_temps`: the names
-#   of the temp columns built from a logical expression (declared INT32), whose
-#   sum() cannot change type (summarise_core()), and `notice_data`: the table
-#   later notices count the pending steps of (the input after a compute here,
-#   which ran the user's steps)
-# @keywords internal
-preprocess_agg_expressions <- function(.data, dots, ir_cache = NULL, notice_data = .data,
-                                       sources = NULL) {
+# @param sources NULL, or per dot the user's dot it is a leaf of (a split call's
+#   provenance `dot`), for a notice's expression
+# @return `list(data, dots, bool_temps, notice_data)`: `bool_temps` names the temp
+#   columns built from a logical expression (declared INT32), whose sum() cannot
+#   change type; `notice_data` is the table later plan-break notices count the
+#   pending steps of (the input, computed if a window sum() ran the user's steps)
+preprocess_agg_expressions <- function(.data, dots, ir_cache = NULL, sources = NULL) {
   working_data <- .data
+  notice_data <- .data
   new_dots <- vector("list", length(dots))
   names(new_dots) <- names(dots)
   temp_cols <- list()
@@ -2398,66 +1908,42 @@ preprocess_agg_expressions <- function(.data, dots, ir_cache = NULL, notice_data
 
   for (i in seq_along(dots)) {
     quo <- dots[[i]]
-    raw_expr <- rlang::quo_get_expr(quo)
-    env <- rlang::quo_get_env(quo)
-
-    decomposed <- decompose_agg_call(raw_expr)
-
-    if (is.null(decomposed) || is.null(decomposed$arg)) {
-      # Not a `fn(single_arg)` shape (includes bare `n()`), or not a call
-      # at all: nothing to preprocess. parse_aggregations() validates the
-      # shape (and raises its own diagnosable error) from here.
-      new_dots[[i]] <- quo
-      next
-    }
-
+    decomposed <- decompose_agg_call(rlang::quo_get_expr(quo))
     arg_expr <- decomposed$arg
 
-    # A bare column reference (the common case, e.g. sum(mpg)) needs no
-    # temp column -- and is safe to check even while lazy ops are still
-    # pending, since it's a pure schema lookup with no GPU work involved.
-    if (is.symbol(arg_expr) && as.character(arg_expr) %in% current_schema(working_data)$names) {
+    # A bare `n()` has no argument, and a bare column reference needs no temp column.
+    if (is.null(arg_expr) ||
+        (is.symbol(arg_expr) && as.character(arg_expr) %in% current_schema(working_data)$names)) {
       new_dots[[i]] <- quo
       next
     }
 
-    arg_quo <- rlang::new_quosure(arg_expr, env)
-    ir <- agg_arg_ir(ir_cache, i, arg_quo, current_schema(working_data))
+    ir <- agg_arg_ir(ir_cache, i, rlang::new_quosure(arg_expr, rlang::quo_get_env(quo)),
+                     current_schema(working_data))
 
     # A factor column spelled through the pronoun or parentheses (`.data$f`,
-    # `.data[["f"]]`, `(f)`) parses to a bare `col` node: rewrite to fn(<f>)
-    # like the bare-symbol branch above, so n_distinct() of a factor stays
-    # native (F18's rule) instead of copying DICTIONARY32 into a temp column.
-    # Limited to factors so every other type keeps its existing path.
+    # `.data[["f"]]`, `(f)`) parses to a bare `col` node: rewritten to fn(<f>), so
+    # n_distinct() of a factor stays native instead of copying DICTIONARY32 into a
+    # temp column.
     if (!is.null(ir) && identical(ir$kind, "col") &&
         identical(decomposed$fn_name, "n_distinct") &&
         identical(ir_factor_rule(ir, current_schema(working_data)), "bare")) {
-      new_dots[[i]] <- rlang::new_quosure(
-        as.call(list(as.name(decomposed$fn_name), as.name(ir$name))),
-        rlang::base_env()
-      )
+      new_dots[[i]] <- agg_temp_dot(decomposed$fn_name, ir$name)
       next
     }
 
-    # any()/all()/first()/last()/nth(): keep a BOOL8-inferred sub-expression
-    # (e.g. `any(x > 3)`) as BOOL8 rather than the sum()-oriented INT32
-    # promotion every other aggregation wants -- see agg_keeps_bool().
     keep_bool <- agg_keeps_bool(decomposed$fn_name)
 
-    # F22: dots that aggregate the same expression (reframe()'s k quantiles
-    # of `x * 2` or `cumsum(x)`) share one temp column: the parsed IR already
-    # holds any value the expression took from the environment, so equal IR is
-    # an equal column. A window argument's column depends on the IR plus
-    # working_data's groups and row order, which no dot changes. Each temp
-    # column (and each window stage) copies the whole table, so k of them cost
-    # k times the table. The IR is compared bitwise (num.eq = FALSE): by
-    # default identical() calls 0 and -0 equal, and `x / 0` and `x / -0` are
-    # different columns (F67). A window argument that resolved to a bare column
-    # (`lag(b)`) is the window's own output whatever `keep_bool` is, so any
-    # later dot shares it. (On a lazy table a window argument's column isn't
-    # known yet: a sharing dot records which queued argument it follows. Whether
-    # it is bare isn't known either, so two `keep_bool`s queue two arguments,
-    # and the plan's CSE gives both the one window column when it is bare.)
+    # Dots that aggregate the same expression (reframe()'s k quantiles of `x * 2`)
+    # share one temp column: each one, and each window stage, copies the whole
+    # table. Equal IR is an equal column (it holds any value taken from the
+    # environment; a window's column depends on the groups and row order too, which
+    # no dot changes), compared bitwise (num.eq = FALSE): identical() calls 0 and
+    # -0 equal, and `x / 0` and `x / -0` differ. A window argument that resolved to
+    # a bare column (`lag(b)`) is the window's own output whatever `keep_bool` is.
+    # (On a lazy table neither that nor the column is known yet: a sharing dot
+    # records the queued argument it follows, and two `keep_bool`s queue two
+    # arguments, which the plan's CSE gives the one window column when it is bare.)
     if (!is.null(ir)) {
       shared <- Find(function(t) {
         (isTRUE(t$bare) || identical(t$keep_bool, keep_bool)) &&
@@ -2474,12 +1960,8 @@ preprocess_agg_expressions <- function(.data, dots, ir_cache = NULL, notice_data
       }
     }
 
-    # Phase 6, task 4: windows-inside-summarise (`sum(cumsum(v))`,
-    # `last(cumsum(v))`, ...) -- checked BEFORE the ir_is_const() check below,
-    # since a window call with no column argument at all (e.g. bare
-    # `row_number()`) has no ir_cols() of its own and would otherwise be
-    # (wrongly) treated as a constant subtree. See resolve_agg_window_arg()'s
-    # own docs for the full derivation and scope boundary.
+    # (before the ir_is_const() check: a window call with no column argument, a
+    # bare `row_number()`, would look like a constant)
     if (!is.null(ir) && ir_has_window(ir)) {
       if (lazy) {
         window_args[[length(window_args) + 1L]] <- list(i = i, ir = ir, keep_bool = keep_bool)
@@ -2492,54 +1974,45 @@ preprocess_agg_expressions <- function(.data, dots, ir_cache = NULL, notice_data
 
       win_plan <- plan_window_stages(stats::setNames(list(ir), "..agg_arg.."),
                                      current_schema(working_data), working_data$groups)
-      resolved <- resolve_agg_window_arg(working_data, win_plan, decomposed$fn_name, i)
+      resolved <- resolve_agg_window_arg(working_data, win_plan, keep_bool, i)
       working_data <- resolved$data
       if (isTRUE(resolved$bool_origin)) bool_temps <- c(bool_temps, resolved$col_name)
       temp_cols[[length(temp_cols) + 1L]] <- list(ir = ir, keep_bool = keep_bool,
                                                   name = resolved$col_name,
-                                                  bare = isTRUE(resolved$bare))
+                                                  bare = resolved$bare)
 
       new_dots[[i]] <- agg_temp_dot(decomposed$fn_name, resolved$col_name)
       next
     }
 
     if (is.null(ir) || ir_is_const(ir)) {
-      # Either genuinely unparseable by the expression IR, or a constant
-      # subtree with no column reference at all (e.g. `sum(5)`): neither is
-      # a temp-column shape. Leave the dot untouched -- parse_aggregations()
-      # raises the actual diagnosable error for these rare/degenerate
-      # shapes (a literal that isn't a valid column reference).
+      # not a temp-column shape: parse_aggregations() raises the error
       new_dots[[i]] <- quo
       next
     }
 
-    # Create a temporary column name (index-based, so it stays unique even
-    # though not every dot ends up needing one; unique against the table, so a
-    # plan mutate never overwrites a user column of that name, and against the
-    # names already queued: `.temp_agg_1` can become `.temp_agg_11`).
+    # (unique against the table, so a plan mutate never overwrites a user column
+    # of that name, and against the names already queued: `.temp_agg_1` can become
+    # `.temp_agg_11`)
+    temp_col_name <- unique_temp_name(paste0(".temp_agg_", i),
+                                      c(current_schema(working_data)$names, reserved))
     if (lazy) {
-      temp_col_name <- unique_temp_name(paste0(".temp_agg_", i),
-                                        c(current_schema(working_data)$names, reserved))
       reserved <- c(reserved, temp_col_name)
       plain_temps[[length(plain_temps) + 1L]] <- list(name = temp_col_name, ir = ir,
                                                       keep_bool = keep_bool)
     } else {
-      temp_col_name <- unique_temp_name(paste0(".temp_agg_", i), current_schema(working_data)$names)
       if (temp_is_bool_origin(ir, current_schema(working_data), keep_bool)) {
         bool_temps <- c(bool_temps, temp_col_name)
       }
       working_data <- create_temp_column(working_data, temp_col_name, ir, keep_bool = keep_bool)
     }
     temp_cols[[length(temp_cols) + 1L]] <- list(ir = ir, keep_bool = keep_bool, name = temp_col_name)
-
-    # Create a new quosure with the temp column name, e.g. `sum(.temp_agg_3)`.
     new_dots[[i]] <- agg_temp_dot(decomposed$fn_name, temp_col_name)
   }
 
   if (lazy) {
     if (length(window_args) > 0L) {
-      resolved <- resolve_deferred_agg_windows(working_data, window_args, dots, notice_data, reserved,
-                                                sources)
+      resolved <- resolve_deferred_agg_windows(working_data, window_args, dots, reserved, sources)
       working_data <- resolved$data
       notice_data <- resolved$notice_data
       plain_temps <- c(plain_temps, resolved$temps)
@@ -2555,31 +2028,25 @@ preprocess_agg_expressions <- function(.data, dots, ir_cache = NULL, notice_data
   list(data = working_data, dots = new_dots, bool_temps = bool_temps, notice_data = notice_data)
 }
 
-# Internal: the dot `fn(col)` an aggregation becomes once its argument is a column
-# @keywords internal
+# The dot `fn(col)` an aggregation becomes once its argument is a column.
 agg_temp_dot <- function(fn_name, col_name) {
   rlang::new_quosure(as.call(list(as.name(fn_name), as.name(col_name))), rlang::base_env())
 }
 
-# Internal (F101): plan every window argument a lazy summarise() queued in one
-# plan_window_stages() call, so the same stage holds the specs of every dot and
-# the stage count follows the nesting depth. The stages stay in the plan, unless
-# a spec is an integer window sum(): then the pending ops compute first (one
-# notice, naming the first dot that holds one) and the stages run here, so an
-# overflow reruns the call on the CPU where it is caught (F42).
+# Plan every window argument a lazy summarise() queued in one
+# plan_window_stages() call, so the stage count follows the nesting depth. The
+# stages stay in the plan, unless a spec is an integer window sum(): then the
+# pending ops compute first (one notice, naming the first dot that holds one) and
+# the stages run here, so an overflow reruns the call on the CPU where it is caught.
 #
-# @param working_data A lazy tbl_gpu
+# @param working_data The lazy input, only the user's steps pending
 # @param window_args Queued arguments, `list(i, ir, keep_bool)` in dot order
-# @param dots The dots, for the notice's expression
-# @param notice_data The table a notice counts the pending steps of
 # @param reserved Temp names already taken by the call's plain temps
-# @param sources As preprocess_agg_expressions()'s
+# @param dots,sources As preprocess_agg_expressions()'s, for the notice
 # @return `list(data, notice_data, cols, temps)`: `cols` is each argument's
 #   column; `temps` is `list(name, ir, keep_bool)` for the arguments that are not
 #   a bare window output and still need a temp column
-# @keywords internal
-resolve_deferred_agg_windows <- function(working_data, window_args, dots, notice_data, reserved,
-                                         sources = NULL) {
+resolve_deferred_agg_windows <- function(working_data, window_args, dots, reserved, sources = NULL) {
   schema <- current_schema(working_data)
   groups <- .subset2(working_data, "groups")
   # (not a name a window call could read, which would start a new batch)
@@ -2588,22 +2055,19 @@ resolve_deferred_agg_windows <- function(working_data, window_args, dots, notice
   }, character(1))
   plan <- plan_window_stages(stats::setNames(lapply(window_args, `[[`, "ir"), arg_names),
                              schema, groups)
-  all_specs <- unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE)
-  check_agg_window_specs(all_specs)
+  check_agg_window_specs(plan)
 
-  int_sum <- any(vapply(all_specs, window_spec_int_sum, logical(1)))
+  int_sum <- agg_plan_int_sum(plan)
   if (int_sum && has_pending_ops(working_data)) {
-    if (has_pending_ops(notice_data)) {
-      first <- first_agg_int_sum_dot(window_args, schema, groups)
-      # (a leaf of a dot with arithmetic around its reducers shows that dot)
-      src <- if (first <= length(sources)) sources[[first]]
-      notify_materialization("summarise", "a window call inside an aggregation needs its input computed",
-                             notice_expr_text(src %||% dots[[first]]), data = notice_data)
-    }
+    first <- first_agg_int_sum_dot(window_args, schema, groups)
+    # (a leaf of a dot with arithmetic around its reducers shows that dot)
+    src <- if (first <= length(sources)) sources[[first]]
+    notify_materialization("summarise", "a window call inside an aggregation needs its input computed",
+                           notice_expr_text(src %||% dots[[first]]), data = working_data)
     working_data <- compute(working_data)
-    # (the user's steps have run: a later site counts none of them)
-    notice_data <- working_data
   }
+  # (the user's steps, computed or not: none of the window stages below)
+  notice_data <- working_data
   working_data <- agg_window_rerun_on_overflow(
     push_agg_window_stages(working_data, plan$stages, run_now = int_sum)
   )
@@ -2625,27 +2089,33 @@ resolve_deferred_agg_windows <- function(working_data, window_args, dots, notice
   list(data = working_data, notice_data = notice_data, cols = cols, temps = temps)
 }
 
-# Internal: the first queued window argument that holds an integer window sum()
-# on its own (the joint plan's CSE can't say which dot a spec came from). Only
-# reached when the call is about to compute anyway.
-# @keywords internal
+# The window specs of a plan_window_stages() plan.
+agg_plan_specs <- function(plan) {
+  unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE)
+}
+
+# Does the plan hold an integer window sum()?
+agg_plan_int_sum <- function(plan) {
+  any(vapply(agg_plan_specs(plan), window_spec_int_sum, logical(1)))
+}
+
+# The first queued window argument that holds an integer window sum() on its own
+# (the joint plan's CSE can't say which dot a spec came from). Only reached when
+# the call is about to compute anyway.
 first_agg_int_sum_dot <- function(window_args, schema, groups) {
   for (w in window_args) {
-    plan <- plan_window_stages(list(..agg_arg.. = w$ir), schema, groups)
-    specs <- unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE)
-    if (any(vapply(specs, window_spec_int_sum, logical(1)))) {
+    if (agg_plan_int_sum(plan_window_stages(list(..agg_arg.. = w$ir), schema, groups))) {
       return(w$i)
     }
   }
   window_args[[1L]]$i
 }
 
-# Internal (F101): push the single mutate holding every temp column of a lazy
-# summarise(), each `list(name, ir, keep_bool)`, typed against the table after the
-# window stages. Declared INT32 under create_temp_column()'s rule; the temps read
-# only the input and the window columns, never each other. Nothing to add: no node.
-# @return `list(data, bool_temps)`, `bool_temps` as preprocess_agg_expressions()
-# @keywords internal
+# Push the one mutate holding every temp column of a lazy summarise(), each
+# `list(name, ir, keep_bool)`, typed against the table after the window stages
+# (INT32 under create_temp_column()'s rule). The temps read only the input and the
+# window columns, never each other.
+# @return `list(data, bool_temps)`, as preprocess_agg_expressions()
 push_agg_temps <- function(working_data, temps) {
   if (length(temps) == 0L) {
     return(list(data = working_data, bool_temps = character()))
@@ -2663,82 +2133,41 @@ push_agg_temps <- function(working_data, temps) {
        bool_temps = vapply(temps[bool_origin], `[[`, character(1), "name"))
 }
 
-# Internal: windows-inside-summarise (Phase 6, task 4) -- resolve an
-# aggregation's OWN argument tree, already confirmed to contain a window-
-# function call (`ir_has_window(ir)`), into a plain materialized column
-# reference, by reusing the exact window-decomposition machinery
-# `mutate()`'s own window path drives (`plan_window_stages()`/
-# `decompose_window_group()`, `R/window.R`, Phase 5): `summarise(z =
-# last(cumsum(v)))` verified empirically against dplyr 1.2.1 to compute
-# `cumsum(v)` PER GROUP first (over each group's own row order), THEN
-# reduce that per-row result with `last()` -- exactly the two-step shape
-# `plan_window_stages()` (window stage(s) materializing a temp column) +
-# the aggregation's OWN reduction (parse_aggregations(), unchanged) already
-# gives for free once the window stages are pushed onto `working_data`
-# BEFORE the enclosing `summarise()` node.
+# A window function inside an aggregation's argument on an eager table
+# (`last(cumsum(v))`, `mean(cumsum(v) - lag(cumsum(v)))`): dplyr computes it per
+# group first and reduces the per-row result, so the window stages mutate() would
+# run are pushed under the table's own `$groups`, the ones the aggregation reduces
+# over, and the argument becomes a column. (A lazy table queues its window
+# arguments: resolve_deferred_agg_windows().)
 #
-# Windowing happens against `working_data`'s OWN current `$groups` -- the
-# SAME grouping `gpu_summarise()` will reduce over moments later (whether
-# real `group_by()` columns or, for `summarise(.by=)`, the internal
-# `summarise_by_desugar()` call's own `by_cols` grouping) -- so the window
-# "sees" exactly the rows/groups the aggregation itself will reduce.
+# An integer window sum() is INT32 here and arithmetic on it is checked like
+# dplyr's. It can't become a double mid-plan, and dplyr makes only the overflowing
+# groups' sums doubles, so an overflow reruns the whole call on the CPU.
 #
-# Scope boundary (documented, not a silent gap): only ONE aggregation's OWN
-# argument tree is decomposed at a time. Arbitrary window nesting WITHIN
-# that one argument is fully supported (same machinery `mutate()` uses for
-# one dot) -- `sum(cumsum(x))`, `last(cumsum(v))`, `sum(v - lag(v, default =
-# 0))`, `mean(cumsum(v) - lag(cumsum(v)))` (two window calls sharing a
-# CSE'd subexpression, deduplicated by `ir_extract_windows()`'s own hash-
-# keyed cache) all work. Combining TWO SEPARATE aggregation calls at the
-# DOT level (`summarise(z = sum(cumsum(x)) - mean(y))`) is not done here
-# either: summarise_post_split() (R/summarise-post.R, #22) cuts such a dot
-# into its reducer calls first, each of which comes here as a dot of its own
-# (a temp aggregate), and the arithmetic around them runs on the aggregated
-# table afterwards.
-#
-# An unlowerable window spec inside the argument (currently only
-# `roll_median()`, per `window_spec_lowerable()`) is rejected with a clear,
-# summarise()-specific error BEFORE any stage is pushed (mirroring
-# `mutate_window()`'s own "validate every spec before executing any of
-# them" discipline, R/mutate.R) -- summarise() has no CPU fallback to drop
-# back to the way `mutate_window_fallback()` can, so this is a hard error
-# rather than a silent re-route.
-#
-# Eager tables only: a lazy table queues its window arguments and takes
-# resolve_deferred_agg_windows() (F101).
-#
-# @param working_data An eager tbl_gpu
-# @param plan `plan_window_stages()` of the aggregation's argument (named
-#   `..agg_arg..`), planned by the caller against `working_data`'s schema
-# @param fn_name Character scalar, the aggregation function's OWN name
-#   (e.g. `"sum"`, `"last"`) -- used only to decide `keep_bool` (see
-#   `agg_keeps_bool()`: any/all/first/last/nth), if the post-decomposition
-#   expression still needs its own temp-column computation
-# @param dot_index Integer, this dot's 1-based position in the summarise()
-#   call -- used only for a readable temp column name if a temp column step
-#   ends up needed
-# @return `list(data = <tbl_gpu, with every window stage already pushed>,
-#   col_name = <character scalar, a real column name in the returned
-#   data's schema, safe to reference directly as the aggregation's own
-#   argument>, bare = <TRUE when col_name is the window's own output column,
-#   whose type does not depend on `fn_name`>)`
-# @keywords internal
-resolve_agg_window_arg <- function(working_data, plan, fn_name, dot_index) {
-  # F42: an integer window sum() inside the aggregation's argument is INT32, so
-  # arithmetic on it is checked like dplyr's (`x * sum(x)`, also under a
-  # row-level window: `last(cumsum(x * sum(x)))`). Such a sum can't become a
-  # double mid-plan (later stages and the temp column below are typed from the
-  # INT32), and dplyr makes only the overflowing groups' sums doubles: the
-  # others stay integers, and arithmetic on them still overflows to NA. So an
-  # overflow asks summarise.tbl_gpu() to rerun the whole call on the CPU.
-  agg_window_rerun_on_overflow(
-    resolve_agg_window_plan(working_data, plan, fn_name, dot_index)
-  )
+# @param plan `plan_window_stages()` of the argument, named `..agg_arg..`
+# @param dot_index The dot's position, for the temp column's name
+# @return `list(data, col_name, bare, bool_origin)`: `col_name` is the argument's
+#   column in `data`; `bare` when it is the window's own output, whose type does
+#   not depend on `keep_bool`; `bool_origin` as temp_is_bool_origin()
+resolve_agg_window_arg <- function(working_data, plan, keep_bool, dot_index) {
+  agg_window_rerun_on_overflow({
+    check_agg_window_specs(plan)
+    working_data <- push_agg_window_stages(working_data, plan$stages)
+    post_ir <- plan$post[["..agg_arg.."]]
+    if (identical(post_ir$kind, "col")) {
+      list(data = working_data, col_name = post_ir$name, bare = TRUE)
+    } else {
+      schema <- current_schema(working_data)
+      temp_col_name <- unique_temp_name(paste0(".temp_agg_win_", dot_index), schema$names)
+      list(data = create_temp_column(working_data, temp_col_name, post_ir, keep_bool = keep_bool),
+           col_name = temp_col_name, bare = FALSE,
+           bool_origin = temp_is_bool_origin(post_ir, schema, keep_bool))
+    }
+  })
 }
 
-# Internal: an integer window sum()'s overflow during `expr` reruns the summarise
-# on the CPU (F42)
-# @keywords internal
+# Evaluate `expr`; an integer window sum()'s overflow in it reruns the summarise on
+# the CPU.
 agg_window_rerun_on_overflow <- function(expr) {
   tryCatch(
     expr,
@@ -2749,10 +2178,9 @@ agg_window_rerun_on_overflow <- function(expr) {
   )
 }
 
-# Internal: reject a window spec summarise() can't lower, before any stage is pushed
-# @keywords internal
-check_agg_window_specs <- function(all_specs) {
-  unlowerable <- Filter(Negate(window_spec_lowerable), all_specs)
+# Reject a window spec summarise() can't lower, before any stage is pushed.
+check_agg_window_specs <- function(plan) {
+  unlowerable <- Filter(Negate(window_spec_lowerable), agg_plan_specs(plan))
   if (length(unlowerable) > 0) {
     stop(
       "summarise() does not support ", unlowerable[[1]]$fn,
@@ -2760,12 +2188,10 @@ check_agg_window_specs <- function(all_specs) {
       call. = FALSE
     )
   }
-  invisible(TRUE)
 }
 
-# Internal: push a window plan's stages. `run_now` also executes them (silently:
-# the caller has reported its own materialization), for an integer window sum().
-# @keywords internal
+# Push a window plan's stages. `run_now` also executes them (silently: the caller
+# has reported its own materialization), for an integer window sum().
 push_agg_window_stages <- function(working_data, stages, run_now = FALSE) {
   for (stage in stages) {
     if (length(stage$pre) > 0) {
@@ -2781,81 +2207,26 @@ push_agg_window_stages <- function(working_data, stages, run_now = FALSE) {
   working_data
 }
 
-# Internal: run a planned window decomposition for resolve_agg_window_arg()
-# @keywords internal
-resolve_agg_window_plan <- function(working_data, plan, fn_name, dot_index) {
-  all_specs <- unlist(lapply(plan$stages, `[[`, "specs"), recursive = FALSE)
-  check_agg_window_specs(all_specs)
-  working_data <- push_agg_window_stages(working_data, plan$stages)
-
-  post_ir <- plan$post[["..agg_arg.."]]
-
-  if (identical(post_ir$kind, "col")) {
-    return(list(data = working_data, col_name = post_ir$name, bare = TRUE))
-  }
-
-  temp_col_name <- unique_temp_name(paste0(".temp_agg_win_", dot_index),
-                                    current_schema(working_data)$names)
-  keep_bool <- agg_keeps_bool(fn_name)
-  bool_origin <- temp_is_bool_origin(post_ir, current_schema(working_data), keep_bool)
-  working_data <- create_temp_column(working_data, temp_col_name, post_ir, keep_bool = keep_bool)
-  list(data = working_data, col_name = temp_col_name, bare = FALSE, bool_origin = bool_origin)
-}
-
-# Internal: is this temp column built from a logical expression that is
-# declared INT32 (the cast create_temp_column() documents)?
-# @keywords internal
+# Is this temp column built from a logical expression that is declared INT32 (the
+# cast create_temp_column() documents)?
 temp_is_bool_origin <- function(ir, schema, keep_bool) {
   !keep_bool && identical(ir_infer_type(ir, schema), "BOOL8")
 }
 
-# Internal: does this aggregation keep a BOOL8 argument BOOL8?
-#
-# any()/all() work on the logical values directly, and first()/last()/nth()
-# return an element of their argument, so (like dplyr's `vec_slice2()`) the
-# result has the argument's type. Everything else (sum, mean, min, max,
-# n_distinct, ...) sees a logical as an integer, as R does.
-# @keywords internal
+# Does this aggregation keep a BOOL8 argument BOOL8? any()/all() work on the
+# logical values, and first()/last()/nth() return an element of their argument.
+# Every other one sees a logical as an integer, as R does.
 agg_keeps_bool <- function(fn_name) {
   fn_name %in% c("any", "all", "first", "last", "nth")
 }
 
-# Internal: Create a temporary column from a parsed IR expression
-#
-# One IR-based implementation for every aggregation sub-expression shape
-# (comparison, arithmetic, logical, math function, arbitrarily nested) --
-# built via a single `ir_call`-equivalent step through `gpu_mutate_expr()`,
-# the same evaluator entry point `mutate()` uses.
-#
-# @param .data A tbl_gpu object (already materialized -- no pending lazy
-#   ops; called only for an eager table, see preprocess_agg_expressions())
-# @param col_name Name for the new column
-# @param ir A parsed (not yet bound) IR node, non-const (references at
-#   least one column)
-# @param keep_bool Logical scalar (Phase 6, task 6.2). `FALSE` (default)
-#   matches the original sum()-oriented behavior: a BOOL8-inferred
-#   sub-expression is declared INT32. `any()`/`all()` need the OPPOSITE --
-#   their argument (e.g. `any(x > 3)`) must stay BOOL8, as must that of
-#   `first()`/`last()`/`nth()`, which return the argument's type (see
-#   `agg_keeps_bool()`). The any()/all() three-valued-logic implementation
-#   (`gpu_summarise()`) dispatches on the aggregation's own MIN/MAX-of-BOOL8
-#   semantics, not a sum-style integer promotion.
-# @return Modified tbl_gpu with the new column appended
-# @keywords internal
+# `.data` (eager) with the parsed, not constant expression `ir` as a new column. A
+# logical expression is declared INT32, R's coercion of a logical in arithmetic
+# (`sum(c(TRUE, TRUE))` is `2L`), and gpu_mutate_expr() casts it; not with
+# `keep_bool` (agg_keeps_bool()).
 create_temp_column <- function(.data, col_name, ir, keep_bool = FALSE) {
   schema <- .subset2(.data, "schema")
   inferred_type <- ir_infer_type(ir, schema)
-
-  # A boolean-producing expression (comparisons, &/|/!, is.na(), between(),
-  # %in%, ...) is declared as INT32 here, matching R's own coercion of
-  # logical values in arithmetic contexts (`sum(c(TRUE, TRUE))` is `2L`, an
-  # integer, not logical) -- exactly what sum() (the overwhelmingly common
-  # aggregation over a comparison, e.g. `sum(carb > 3)`) expects downstream
-  # via make_aggregation()'s INT32->INT64 promotion rule. gpu_mutate_expr()
-  # performs the actual GPU-side cast (BOOL8 -> INT32) since the declared
-  # output type differs from the computed one (src/ops_expr.cpp). Skipped
-  # for `agg_keeps_bool()` reducers (`keep_bool = TRUE`), which need the
-  # argument to stay logical -- see this function's own `keep_bool` docs.
   new_type <- if (identical(inferred_type, "BOOL8") && !keep_bool) "INT32" else inferred_type
 
   bound_ir <- ir_bind(ir, schema)
@@ -2880,112 +2251,41 @@ create_temp_column <- function(.data, col_name, ir, keep_bool = FALSE) {
   ), .data)
 }
 
-# dplyr-facing aggregation function names (order matches the historical
-# error message from parse_agg_expressions()) and their cudf-accepted
-# equivalents (src/ops_groupby.cpp::get_groupby_agg(), plus the
-# dedicated non-get_groupby_agg() handling gpu_summarise() gives
-# quantile()/n_distinct()/first()/last()/nth()/any()/all() -- Phase 6,
-# task 6.2).
-agg_functions <- c("sum", "mean", "min", "max", "n", "sd", "var", "count",
-                    "median", "quantile", "n_distinct", "first", "last", "nth",
-                    "any", "all")
+# The aggregations summarise() runs on the GPU, and the name gpu_summarise()
+# (ops_groupby.cpp) takes for each.
 agg_fn_map <- c(
   sum = "sum", mean = "mean", min = "min", max = "max",
   n = "n", sd = "std", var = "variance", count = "n",
   median = "median", quantile = "quantile", n_distinct = "n_distinct",
   first = "first", last = "last", nth = "nth", any = "any", all = "all"
 )
+agg_functions <- names(agg_fn_map)
 
-# Internal: Parse aggregation expressions into make_aggregation() structs
-#
-# The one parser used by both eager and lazy scheduling (D1): given a
-# schema and quosures already simplified by preprocess_agg_expressions()
-# (so every dot's argument is either a bare column name or the no-arg
-# n()), validates function/column names -- raising the same three
-# diagnosable errors the pre-unification eager parser did, verbatim -- and
-# emits aggregation structs (via make_aggregation(), which also folds in
-# former get_agg_result_type()'s result-type inference) carrying the
-# *cudf*-accepted function name. This is the fix for lazy sd()/var(),
-# which used to reach C++ as "sd"/"var" (gpu_summarise()/get_groupby_agg()
-# in src/ops_groupby.cpp only accept "std"/"variance") and error out with
-# "Unknown aggregation type"; the eager path already translated these
-# names and continues to do so here.
-#
-# A leading `pkg::` qualifier (`dplyr::n()`, `stats::sd(mpg)`, ...) is
-# stripped before shape-matching so namespaced aggregation calls resolve
-# the same way as their bare equivalents.
-#
-# @param schema Current schema (list(names=, types=))
-# @param dots Quosures from summarise(), already temp-column-preprocessed
-# @param na_rm_flags Logical vector, same length/order as `dots` (Phase 6,
-#   task 6.1; extended 6.2 for the new functions): each dot's
-#   already-extracted `na.rm`/`na_rm` value (see `extract_na_rm()`),
-#   `FALSE` when not supplied by the user, matching R's own default
-# @param agg_extra Numeric vector, same length/order as `dots` (Phase 6,
-#   task 6.2): each dot's already-extracted shape parameter (see
-#   `extract_agg_shape_param()`) -- `quantile()`'s probability, `nth()`'s
-#   position, `NA_real_` for every other function
-# @return List of aggregation structs (see make_aggregation())
-# @keywords internal
+# The make_aggregation() structs of dots whose argument is a column (or that are
+# `n()`), after preprocess_agg_expressions().
+# @param dots Dots that passed summarise_dots_parseable(): each is `n()` or
+#   `fn(arg)` with `fn` in `agg_functions`
+# @param na_rm_flags,agg_extra Per dot, what agg_dot_parts() took out of it: the NA
+#   flag, and quantile()'s probability or nth()'s position (NA for the others)
 parse_aggregations <- function(schema, dots, na_rm_flags = rep(FALSE, length(dots)),
                                agg_extra = rep(NA_real_, length(dots))) {
-  # Aggregations restricted to a numeric-ish input (median()/quantile(): a
-  # STRING column has no well-defined median/quantile) vs. restricted to a
-  # logical input (any()/all(): dplyr's own three-valued-logic contract is
-  # defined over logical vectors; a numeric/string column here would be a
-  # user mistake this catches early with a clear message rather than a raw
-  # cudf type error later). n_distinct()/first()/last()/nth() accept any
-  # type (matching dplyr, which places no type restriction on these).
-  numeric_only_fns <- c("median", "quantile")
-  logical_only_fns <- c("any", "all")
-
   aggregations <- vector("list", length(dots))
 
   for (i in seq_along(dots)) {
-    expr <- dots[[i]]
-
-    # F34: read the call off the expression, not its deparsed text (a
-    # backticked name like `my x` has no usable text form). A one-argument
-    # call whose argument isn't a name keeps the old "Column '<text>' not
-    # found" diagnosis.
-    decomposed <- decompose_agg_call(rlang::quo_get_expr(expr))
-
-    # n() has no column argument
-    if (!is.null(decomposed) && identical(decomposed$fn_name, "n") && is.null(decomposed$arg)) {
+    # (off the expression, not its text: a backticked name like `my x` has no
+    # usable text form)
+    decomposed <- decompose_agg_call(rlang::quo_get_expr(dots[[i]]))
+    func_name <- decomposed$fn_name
+    if (identical(func_name, "n")) {
       aggregations[[i]] <- make_aggregation(names(dots)[i], NA_character_, "n")
       next
     }
 
-    if (is.null(decomposed) || is.null(decomposed$arg)) {
-      # Defensive, internal-only path (Phase 11, task L1): every real
-      # summarise() call is screened by summarise_dots_parseable() before
-      # reaching here, which already routes this exact shape to the CPU
-      # fallback -- unreachable from any dplyr-facing call, kept only as a
-      # safety net.
-      stop("Invalid aggregation expression: ", rlang::quo_text(expr),
-           "\nExpected format: function(column), e.g., mean(mpg)",
-           call. = FALSE)
-    }
-
-    func_name <- decomposed$fn_name
     col_name <- if (is.symbol(decomposed$arg)) {
       as.character(decomposed$arg)
     } else {
       paste(deparse(decomposed$arg), collapse = "")
     }
-
-    # Validate function
-    if (!func_name %in% agg_functions) {
-      # Defensive, internal-only path (Phase 11, task L1): same as above --
-      # summarise_dots_parseable()'s `known_agg_fns` check already routes an
-      # unknown reducer (e.g. cor()/weighted.mean()) to the CPU fallback
-      # before this is ever reached.
-      stop("Unsupported aggregation function: ", func_name,
-           "\nSupported functions: ", paste(agg_functions, collapse = ", "),
-           call. = FALSE)
-    }
-
-    # Validate column
     col_idx <- match(col_name, schema$names)
     if (is.na(col_idx)) {
       stop("Column '", col_name, "' not found.",
@@ -2994,35 +2294,25 @@ parse_aggregations <- function(schema, dots, na_rm_flags = rep(FALSE, length(dot
     }
 
     input_type <- schema$types[col_idx]
-
-    # unname(): schema$types is a NAMED vector (named by column), and
-    # identical() treats a "names" attribute as significant (identical(c(x =
-    # "BOOL8"), "BOOL8") is FALSE even though the values are equal) -- same
-    # landmine, same fix, as ir_check_type_operands()'s and na_if()'s
-    # (R/ir.R) unname() calls.
-    input_type_bare <- unname(input_type)
-
-    if (func_name %in% numeric_only_fns && identical(input_type_bare, "STRING")) {
+    type <- unname(input_type)
+    if (func_name %in% c("median", "quantile") && identical(type, "STRING")) {
       stop(func_name, "() requires a numeric column; '", col_name,
            "' is STRING.", call. = FALSE)
     }
-    if (func_name %in% logical_only_fns && !identical(input_type_bare, "BOOL8")) {
+    if (func_name %in% c("any", "all") && !identical(type, "BOOL8")) {
       stop(func_name, "() requires a logical column; '", col_name,
-           "' is ", input_type_bare, ".", call. = FALSE)
+           "' is ", type, ".", call. = FALSE)
     }
 
-    cudf_fn <- unname(agg_fn_map[func_name])
-
-    aggregations[[i]] <- make_aggregation(names(dots)[i], col_name, cudf_fn, input_type,
-                                          na_rm = isTRUE(na_rm_flags[i]),
+    aggregations[[i]] <- make_aggregation(names(dots)[i], col_name, unname(agg_fn_map[func_name]),
+                                          input_type, na_rm = isTRUE(na_rm_flags[i]),
                                           extra = agg_extra[i])
   }
 
   aggregations
 }
 
-# Internal: TRUE iff some dot of a summarise() mentions cur_group_id().
-# @keywords internal
+# TRUE iff some dot of a summarise() mentions cur_group_id().
 summarise_has_cur_group_id <- function(dots) {
   dots_mention(dots, "cur_group_id") && any(vapply(
     dots, function(q) expr_contains_zero_arg_call(rlang::quo_get_expr(q), "cur_group_id"),
@@ -3030,17 +2320,13 @@ summarise_has_cur_group_id <- function(dots) {
   ))
 }
 
-# Internal: split the dots of a summarise() with cur_group_id() into the dots
-# that are exactly `cur_group_id()` and the rest. When the call is not of that
-# shape the whole call goes to dplyr: an id mentioned inside a longer
-# expression returns `NULL` (dots_need_fallback() says why), every other
-# decline returns a `summarise_group_id_decline` (an unnamed or clashing id
-# dot, a later dot reading an id name, an unnamed dot beside the id, or an
-# ungrouped call with nothing else to summarise) carrying the reason and the
-# index of the dot it is about.
+# Split the dots of a summarise() with cur_group_id() into the dots that are exactly
+# `cur_group_id()` and the rest. When the call is not of that shape the whole call
+# goes to dplyr: an id mentioned inside a longer expression returns `NULL`
+# (dots_need_fallback() says why), every other decline a
+# `summarise_group_id_decline` with the reason and the index of the dot it is about.
 # @return `NULL`, a `summarise_group_id_decline` (`list(reason, dot)`), or
 #   `list(is_id = , rest = <dots>, keys = )`
-# @keywords internal
 summarise_group_id_split <- function(.data, dots, by_cols, by_given) {
   nms <- names(dots) %||% rep("", length(dots))
   decline <- function(dot, reason) {
@@ -3104,18 +2390,14 @@ summarise_group_id_split <- function(.data, dots, by_cols, by_given) {
   list(is_id = is_id, rest = rest, keys = keys)
 }
 
-# Internal: run a summarise() whose id dots are `cur_group_id()` on the
-# remaining dots, then append the row number under each id name. When the
-# reduced call would reach the CPU (a "cuplyr_cpu_fallback" signal from
-# gpu_fallback()), a `summarise_group_id_cpu` object whose `reason` attribute
-# carries that notice's reason and expr: the caller sends the whole original
-# call there instead (a fallback result may have several rows per group).
-# NULL when the result is not a GPU table.
-# @keywords internal
+# Run a summarise() whose id dots are `cur_group_id()` on the remaining dots, then
+# append the row number under each id name. When the reduced call would reach the
+# CPU, a `summarise_group_id_cpu` object whose `reason` attribute carries that
+# notice's reason and expr: the caller sends the whole original call there instead
+# (a fallback result may have several rows per group). NULL when the result is not
+# a GPU table.
 summarise_with_group_id <- function(.data, dots, split, .groups, by_quo, by_cols, by_given,
                                     caller_env) {
-  # (F88: when the reduced call would reach the CPU, its notice names the dot
-  # and the reason; the caller's whole-call fallback reports them)
   cpu <- NULL
   res <- tryCatch(
     summarise_impl(.data, split$rest, .groups, by_quo, by_cols, by_given, caller_env),
@@ -3146,11 +2428,10 @@ summarise_with_group_id <- function(.data, dots, split, .groups, by_quo, by_cols
   set_tbl_gpu_field(flat, "group_drop", out_drop)
 }
 
-# The number of groups whose double sum() or mean() has been added again on the
-# host since the session started, as a double: the replay of a group of finite
-# values whose plain GPU sum came out +-Inf or NaN (zero_sign.hpp). A group that
-# holds an Inf or NaN is settled on the device and is not counted. Tests read it.
-# @keywords internal
+# Test hook: the number of groups whose double sum() or mean() has been added again
+# on the host since the session started, i.e. groups of finite values whose plain
+# GPU sum came out +-Inf or NaN (zero_sign.hpp). A group that holds an Inf or NaN is
+# settled on the device and is not counted.
 sum_replay_groups <- function() {
   gpu_sum_replay_groups()
 }

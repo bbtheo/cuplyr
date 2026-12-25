@@ -18,24 +18,17 @@ test_that("a chunk works as input to every kind of verb, before any other access
   oracle <- dplyr::group_split(df, k)
   res <- dplyr::group_split(tbl_gpu(df), k)
   # a different first access per chunk
+  verbs <- list(
+    identity,
+    function(d) dplyr::mutate(d, y = x * 2),
+    function(d) dplyr::arrange(d, x),
+    function(d) dplyr::summarise(d, m = max(x)),
+    function(d) dplyr::inner_join(d, d[0, ], by = "k"),
+    function(d) dplyr::bind_rows(d, d)
+  )
   for (i in seq_along(res)) {
-    ch <- res[[i]]
-    got <- switch(i %% 6L + 1L,
-      dplyr::collect(ch),
-      dplyr::collect(dplyr::mutate(ch, y = x * 2)),
-      dplyr::collect(dplyr::arrange(ch, x)),
-      dplyr::collect(dplyr::summarise(ch, m = max(x))),
-      dplyr::collect(dplyr::inner_join(ch, ch[0, ], by = "k")),
-      dplyr::collect(dplyr::bind_rows(ch, ch)))
-    exp <- oracle[[i]]
-    got_exp <- switch(i %% 6L + 1L,
-      exp,
-      dplyr::mutate(exp, y = x * 2),
-      dplyr::arrange(exp, x),
-      dplyr::summarise(exp, m = max(x)),
-      dplyr::inner_join(exp, exp[0, ], by = "k"),
-      dplyr::bind_rows(exp, exp))
-    expect_identical(got, got_exp)
+    verb <- verbs[[i %% length(verbs) + 1L]]
+    expect_identical(dplyr::collect(verb(res[[i]])), verb(oracle[[i]]))
   }
 })
 
@@ -45,8 +38,7 @@ test_that("dim() of a chunk and a repeated collect agree", {
   oracle <- dplyr::group_split(df, k)
   res <- dplyr::group_split(tbl_gpu(df), k)
   expect_identical(lapply(res, dim), lapply(oracle, dim))
-  expect_identical(dplyr::collect(res[[3]]), oracle[[3]])
-  expect_identical(dplyr::collect(res[[3]]), oracle[[3]])
+  for (i in 1:2) expect_identical(dplyr::collect(res[[3]]), oracle[[3]])
   expect_identical(lapply(res, nrow), lapply(oracle, nrow))
 })
 

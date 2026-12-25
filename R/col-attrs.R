@@ -1,29 +1,28 @@
 # Per-column R metadata that has no GPU form: element names, extra attributes
-# (`label`, `scaled:center`, ...) and the shape of a one-column matrix (#21).
+# (`label`, `scaled:center`, ...) and the shape of a one-column matrix.
 #
 # `$col_attrs` on a tbl_gpu is a named list keyed by column name, present only
-# when some column has any of it (like `$unspecified`), so a table without names
-# or extra attributes pays one NULL test per verb. One entry per column:
+# when some column has any of it, so a table without pays one NULL test per
+# verb. One entry per column:
 #   attrs        the constant attributes, put back verbatim at collect (all but
 #                names/dim/dimnames and what the column's class owns: class,
 #                levels, tzone)
 #   names        row-aligned element names (or a matrix's rownames), one per row
-#   names_const  ONE name repeated on every row (quantile()'s "50%", or
-#                upload of a column whose names are all the same); it needs no
-#                row tracking, so it carries like an attribute
+#   names_const  ONE name repeated on every row (quantile()'s "50%", or an upload
+#                whose names are all the same); it needs no row tracking, so it
+#                carries like an attribute
 #   matrix       TRUE for a one-column matrix; `dim` is c(nrow, 1) at collect
 #   colnames     its column name, when it has one
 #
-# vctrs slices names with the rows and keeps every other attribute
-# (vec_restore_default()), so `names` is the only part tied to rows. The safety
-# rule: row-aligned `names` are carried only through nodes that cannot move rows
-# (select, rename, mutate, window, barrier); a verb that moves rows and should
-# keep them takes its CPU route first (`col_names_move()` and `rowwise_cpu()` with a `reason`). A
-# node that forgets this loses the names, it never puts them on the wrong rows.
+# vctrs slices names with the rows and keeps every other attribute, so `names` is
+# the only part tied to rows. The safety rule: it is carried only through nodes
+# that cannot move rows (select, rename, mutate, window, barrier); a verb that
+# moves rows and should keep it takes its CPU route first (`col_names_move()` and
+# `rowwise_cpu()` with a `reason`). A node that forgets this loses the names, it
+# never puts them on the wrong rows.
 
 # The entries for the columns of `data` that have metadata, as `$col_attrs`
-# (NULL when none). O(ncol); a column with no attributes is one NULL test.
-# @keywords internal
+# (NULL when none). A column with no attributes is one NULL test.
 col_attrs_extract <- function(data) {
   cols <- unclass(data)
   has <- !vapply(cols, has_no_attributes, logical(1), USE.NAMES = FALSE)
@@ -44,7 +43,6 @@ col_attrs_extract <- function(data) {
 has_no_attributes <- function(col) is.null(attributes(col))
 
 # The entry of one column (NULL when everything it has is owned by its type).
-# @keywords internal
 col_attrs_entry <- function(col) {
   a <- attributes(col)
   drop <- c("names", "dim", "dimnames", "class")
@@ -76,12 +74,10 @@ col_attrs_entry <- function(col) {
   if (length(entry) > 0L) entry
 }
 
-# A zero-length copy of `col` that holds its constant attributes (no names,
-# shape, class, levels or zone: the type owns those). vctrs copies attributes
-# onto a result without checking them, which `attr<-` can't do for one R
-# validates against the length (`tsp`); this is what col_attrs_restore() copies
-# from. NULL when vctrs can't slice the column.
-# @keywords internal
+# A zero-length copy of `col` that holds its constant attributes. vctrs copies
+# attributes onto a result without checking them, which `attr<-` can't do for
+# one R validates against the length (`tsp`); col_attrs_put() copies from this.
+# NULL when vctrs can't slice the column.
 col_attrs_ptype <- function(col) {
   p <- tryCatch(vctrs::vec_slice(col, 0L), error = function(e) NULL)
   if (is.null(p)) {
@@ -93,7 +89,6 @@ col_attrs_ptype <- function(col) {
 
 # `col` with the constant attributes of entry `e` on it, as vec_slice() would
 # leave them; what the type owns (class, levels, zone) stays the column's own.
-# @keywords internal
 col_attrs_put <- function(col, e) {
   ptype <- .subset2(e, "ptype")
   if (is.null(ptype)) {
@@ -107,7 +102,6 @@ col_attrs_put <- function(col, e) {
 }
 
 # Put the metadata back on a collected frame (`result`, a tibble).
-# @keywords internal
 col_attrs_restore <- function(result, col_attrs) {
   n <- nrow(result)
   cl <- oldClass(result)
@@ -139,10 +133,8 @@ col_attrs_restore <- function(result, col_attrs) {
   cols
 }
 
-# Does any of `cols` (default: every column with an entry) carry row-aligned
-# names (`names`: one per row, which a verb that moves rows has to move with
-# them)? `cols = NULL` is no column.
-# @keywords internal
+# Does any of `cols` (default: every column with an entry; NULL: none) carry
+# row-aligned names, which a verb that moves rows has to move with them?
 col_names_move <- function(x, cols = names(.subset2(x, "col_attrs"))) {
   ca <- .subset2(x, "col_attrs")
   for (nm in cols) {
@@ -151,53 +143,46 @@ col_names_move <- function(x, cols = names(.subset2(x, "col_attrs"))) {
   FALSE
 }
 
-# "column `b` has" / "columns `b`, `d` have", for the reasons below.
-# @keywords internal
+# "column `b` has" / "columns `b`, `d` have", for the CPU-route reasons below.
 col_list_phrase <- function(cols) {
   paste0(if (length(cols) == 1L) "column " else "columns ",
          paste0("`", cols, "`", collapse = ", "),
          if (length(cols) == 1L) " has" else " have")
 }
 
-# Can the row subscript `i` of `[` add rows (an NA or out-of-range position,
-# which gets NA for a name), on a table of `n` rows (NA: not known yet)?
-# @keywords internal
+# Can the row subscript `i` of `[` add rows (an NA or out-of-range position, which
+# gets NA for a name), on a table of `n` rows (NA: not known yet)?
 bracket_may_pad <- function(i, n) {
   is.na(n) || is.character(i) || anyNA(i) || (is.numeric(i) && any(i > n))
 }
 
-# The CPU-route reason for a `[` that may add rows to a table whose columns
-# have element names: the added rows' names are NA, which no entry says.
-# @keywords internal
+# For a `[` that may add rows to a table whose columns have a constant name: the
+# added rows' names are NA, which no entry says.
 col_names_pad_reason <- function(x) {
   nms <- names(Filter(function(e) !is.null(.subset2(e, "names_const")), .subset2(x, "col_attrs")))
   paste0(col_list_phrase(nms), " element names, which are NA on a row the subscript adds.")
 }
 
-# The CPU-route reason for a table whose columns have row-aligned names: the
-# columns of `cols` (default: all) that do.
-# @keywords internal
+# For a table whose columns `cols` (default: all) include some with row-aligned
+# names.
 col_names_reason <- function(x, cols = names(.subset2(x, "col_attrs"))) {
   ca <- .subset2(x, "col_attrs")
   nms <- cols[vapply(cols, function(nm) !is.null(.subset2(.subset2(ca, nm), "names")), logical(1))]
   paste0(col_list_phrase(nms), " element names, which dplyr moves with the rows.")
 }
 
-# The CPU-route reason of a join of type `join_type` whose inputs have element
-# names it can't give (`join_names_need_cpu()`).
-# @keywords internal
+# For a join whose inputs have element names it can't give
+# (join_names_need_cpu()).
 join_names_reason <- function(x, y, join_type) {
   paste0(col_list_phrase(join_names_cols(x, y, join_type)), " element names, which dplyr gathers with the rows.")
 }
 
-# Does dplyr rebuild the group keys of `x` (compute_groups(), for group_data(),
-# group_keys(), summarise() and count())? Only for a `.drop = FALSE` grouping
-# with a factor key: a factor key is then made from its codes and levels alone
-# (no other attribute, no names), any other key from its unique values
-# (attributes kept, the names of the first group in key order with that value;
-# `""` on a row under a parent key with no rows, which slices it with NA).
-# Without a factor key, `.drop = FALSE` keys are those of `.drop = TRUE`.
-# @keywords internal
+# Does dplyr rebuild the group keys of `x` (for group_data(), group_keys(),
+# summarise() and count())? Only for a `.drop = FALSE` grouping with a factor
+# key: a factor key is then made from its codes and levels alone (no other
+# attribute, no names), any other key from its unique values (attributes kept,
+# the names of the first group in key order with that value; `""` on a row under
+# a parent key with no rows).
 group_keys_rebuilt <- function(x, schema = current_schema(x)) {
   isFALSE(.subset2(x, "group_drop")) &&
     any(match(.subset2(x, "groups"), names(.subset2(schema, "factor_levels")), 0L) > 0L)
@@ -205,11 +190,9 @@ group_keys_rebuilt <- function(x, schema = current_schema(x)) {
 
 # The group data `gd` of `x` (a table with `$col_attrs`, no pending steps) with
 # the attributes of its key columns on them. A key's names are those of its
-# group's first row (`group_keys_rebuilt()`: dplyr's rebuilt keys). Fixed keys
+# group's first row, or dplyr's rebuilt ones (group_keys_rebuilt()). Fixed keys
 # (`fixed`: a `.drop = FALSE` table that lost a group, slice(.preserve = TRUE))
-# get no names; a rebuilt factor key no attributes, fixed or not (dplyr's
-# row slice keeps the group data group_by() rebuilt).
-# @keywords internal
+# get no names; a rebuilt factor key no attributes, fixed or not.
 group_keys_col_attrs <- function(gd, x, fixed) {
   keys <- .subset2(x, "groups")
   ca <- .subset2(x, "col_attrs")[keys]
@@ -242,11 +225,9 @@ group_keys_col_attrs <- function(gd, x, fixed) {
 }
 
 # The entry `e` of the key at position `p` of `keys` (not a factor) as dplyr's
-# rebuilt keys name it (`group_keys_rebuilt()`): each row takes the names of the
-# first row of the first observed group (in key order) with its value, and a row
-# under a parent key with no rows `""`. `first` is each group's first row (NA
-# for an empty group).
-# @keywords internal
+# rebuilt keys name it: each row takes the names of the first row of the first
+# observed group (in key order) with its value, and a row under a parent key
+# with no rows `""`. `first` is each group's first row (NA for an empty group).
 group_key_rebuilt_names <- function(e, gd, p, keys, first) {
   obs <- !is.na(first)
   n <- length(first)
@@ -269,14 +250,12 @@ group_key_rebuilt_names <- function(e, gd, p, keys, first) {
   e
 }
 
-# `col_attrs` (a summarise's result) as dplyr's rebuilt keys have them
-# (`group_keys_rebuilt()` of `x`, the summarise's input), for the keys among
-# `keys`: a rebuilt factor has no attributes beyond its levels, and any other
-# key loses a constant name, which dplyr leaves `""` on a row under an empty
-# parent key. (summarise() and reframe() send such a key to the CPU first
-# (`summarise_key_names_cols()`); a path that misses that loses the name, it
-# never puts it on the wrong rows.)
-# @keywords internal
+# `col_attrs` (a summarise's result) as dplyr's rebuilt keys
+# (group_keys_rebuilt() of `x`, the summarise's input) have them: a rebuilt
+# factor has no attributes beyond its levels, and any other key loses a constant
+# name, which dplyr leaves `""` on a row under an empty parent key. (summarise()
+# and reframe() send such a key to the CPU first, summarise_key_names_cols(); a
+# path that misses that loses the name, it never puts it on the wrong rows.)
 col_attrs_rebuilt_keys <- function(col_attrs, x, keys, schema) {
   if (!group_keys_rebuilt(x, schema)) {
     return(col_attrs)
@@ -288,15 +267,13 @@ col_attrs_rebuilt_keys <- function(col_attrs, x, keys, schema) {
     e$names_const <- NULL
     out[nm] <- list(if (length(e) > 0L) e)
   }
-  out <- out[!vapply(out, is.null, logical(1))]
-  if (length(out) > 0L) out
+  col_attrs_compact(out)
 }
 
 # The keys among `keys` whose names a summarise() of `x` can't give natively:
-# row-aligned names (a group's first row is dplyr's to pick), and, with keys
-# dplyr rebuilds (`group_keys_rebuilt()`), a constant name on a key that isn't a
-# factor (the rows under an empty parent get `""`).
-# @keywords internal
+# row-aligned names (a group's first row is dplyr's to pick), and, with rebuilt
+# keys, a constant name on a key that isn't a factor (rows under an empty parent
+# get `""`).
 summarise_key_names_cols <- function(x, keys) {
   ca <- .subset2(x, "col_attrs")
   rebuilt <- group_keys_rebuilt(x)
@@ -308,8 +285,7 @@ summarise_key_names_cols <- function(x, keys) {
   }, logical(1))]
 }
 
-# The CPU-route reason for the keys `summarise_key_names_cols()` found.
-# @keywords internal
+# For the keys summarise_key_names_cols() found.
 key_names_reason <- function(keys) {
   paste0(col_list_phrase(keys), " element names, which dplyr gives the group keys by its own rules.")
 }
@@ -317,7 +293,6 @@ key_names_reason <- function(keys) {
 # `out` (a summarise() or reframe() result of a plain data.frame) without any
 # element names: dplyr's methods for a data.frame end with as.data.frame(),
 # which drops them (a matrix's rownames too) and keeps the other attributes.
-# @keywords internal
 col_attrs_drop_names <- function(out) {
   # (a CPU result that stays on the host, a list column's, is dplyr's own)
   ca <- if (is_tbl_gpu(out)) .subset2(out, "col_attrs")
@@ -330,17 +305,19 @@ col_attrs_drop_names <- function(out) {
     e$names_const <- NULL
     ca[nm] <- list(if (length(e) > 0L) e)
   }
-  ca <- ca[!vapply(ca, is.null, logical(1))]
-  set_tbl_gpu_field(out, "col_attrs", if (length(ca) > 0L) ca)
+  set_tbl_gpu_field(out, "col_attrs", col_attrs_compact(ca))
 }
 
-# Does a join of type `join_type` of `x` and `y` (a tbl_gpu) meet element names
-# the GPU join can't give? Row-aligned names on either side (dplyr gathers them
-# with the rows); a constant name (`names_const`) only on a side whose rows the
-# join can null-extend (y's in left and full joins, x's in right and full
-# joins), where dplyr gives the added rows `""`. Elsewhere every row of the
-# column comes from a row of its side, which has the one name.
-# @keywords internal
+# `col_attrs` without its NULL entries; NULL when none is left.
+col_attrs_compact <- function(col_attrs) {
+  col_attrs <- col_attrs[!vapply(col_attrs, is.null, logical(1))]
+  if (length(col_attrs) > 0L) col_attrs
+}
+
+# Does this join meet element names the GPU join can't give? Row-aligned names
+# on either side (dplyr gathers them with the rows); a constant name only on a
+# side whose rows the join can null-extend (y's in left and full joins, x's in
+# right and full joins), where dplyr gives the added rows `""`.
 join_names_need_cpu <- function(x, y, join_type) {
   if ((!is_tbl_gpu(x) || is.null(.subset2(x, "col_attrs"))) &&
       (!is_tbl_gpu(y) || is.null(.subset2(y, "col_attrs")))) {
@@ -349,9 +326,7 @@ join_names_need_cpu <- function(x, y, join_type) {
   length(join_names_cols(x, y, join_type)) > 0L
 }
 
-# The columns of `x` and `y` whose names send a join of type `join_type` to
-# dplyr (`join_names_need_cpu()`).
-# @keywords internal
+# The columns of `x` and `y` with such names.
 join_names_cols <- function(x, y, join_type) {
   named <- function(t, null_extended) {
     ca <- if (is_tbl_gpu(t)) .subset2(t, "col_attrs")
@@ -361,28 +336,26 @@ join_names_cols <- function(x, y, join_type) {
   unique(c(named(x, join_type %in% c("right", "full")), named(y, join_type %in% c("left", "full"))))
 }
 
-# Does a column hold what a row bind must combine by dplyr's own rules (names
-# of any kind, which vctrs concatenates with `""` for an input without; a
+# Does a column's entry hold what a row bind must combine by dplyr's own rules
+# (names of any kind, which vctrs concatenates with `""` for an input without; a
 # one-column matrix, which it stacks)? Constant attributes are dropped by a
 # bind, which is what the GPU bind does.
-# @keywords internal
-col_binds_by_rule <- function(col) {
-  e <- col_attrs_entry(col)
-  !is.null(e) && (!is.null(e[["names"]]) || !is.null(e$names_const) || isTRUE(e$matrix))
+col_entry_binds_by_rule <- function(e) {
+  !is.null(e[["names"]]) || !is.null(e$names_const) || isTRUE(e$matrix)
 }
 
 # The reason a bind/set operation/rows_*() of these inputs (tbl_gpus and data
 # frames) runs on the CPU for a column's names or matrix shape; NULL if none.
-# @keywords internal
 col_bind_reason <- function(dots) {
   for (d in dots) {
     cols <- if (is_tbl_gpu(d)) {
       if (is.null(.subset2(d, "col_attrs"))) next
-      names(Filter(function(e) !is.null(e[["names"]]) || !is.null(e$names_const) || isTRUE(e$matrix),
-                   .subset2(d, "col_attrs")))
+      names(Filter(col_entry_binds_by_rule, .subset2(d, "col_attrs")))
     } else if (is.data.frame(d)) {
       nms <- names(d)
-      nms[vapply(d, function(col) !is.null(attributes(col)) && col_binds_by_rule(col), logical(1))]
+      nms[vapply(d, function(col) {
+        !is.null(attributes(col)) && col_entry_binds_by_rule(col_attrs_entry(col))
+      }, logical(1))]
     } else {
       next
     }
@@ -394,9 +367,8 @@ col_bind_reason <- function(dots) {
   NULL
 }
 
-# bind_cols(): each piece's entries under its columns' repaired names (the
-# rows are every piece's own, in order).
-# @keywords internal
+# bind_cols(): each piece's entries under its columns' repaired names (the rows
+# are every piece's own, in order).
 bind_cols_col_attrs <- function(pieces, repaired_names, at) {
   out <- list()
   for (j in seq_along(pieces)) {
@@ -410,15 +382,13 @@ bind_cols_col_attrs <- function(pieces, repaired_names, at) {
   if (length(out) > 0L) out
 }
 
-# A join's `$col_attrs`: x's columns keep x's constant entries, y's kept
-# columns y's. A merged key is dplyr's vec_cast() of x's key to the common
-# type: it keeps x's entry when x's key already has that type (only y's side
-# was cast), and has none when x's key was cast or is a factor (vctrs makes
-# a new factor, even with the same levels). A join with row-aligned names,
-# or a constant name on a side it null-extends, is routed to the CPU before
-# it gets here (`join_names_need_cpu()`), so those are dropped, never carried.
-# @keywords internal
-join_col_attrs <- function(join_type, x, y, join_spec, suffix, keep, new_schema) {
+# A join's `$col_attrs`: x's columns keep x's constant entries, y's kept columns
+# y's. A merged key is dplyr's vec_cast() of x's key to the common type: it
+# keeps x's entry when x's key already has that type, and has none when x's key
+# was cast or is a factor (vctrs makes a new factor, even with the same levels).
+# Names a join can't give went to the CPU before this (join_names_need_cpu()),
+# so row-aligned ones are dropped.
+join_col_attrs <- function(join_type, x, y, join_spec, suffix, keep) {
   xa <- col_attrs_without_names(.subset2(x, "col_attrs"))
   if (join_type %in% c("semi", "anti")) {
     return(xa)
@@ -448,16 +418,13 @@ join_col_attrs <- function(join_type, x, y, join_spec, suffix, keep, new_schema)
     ya[[info$source_names[[i]]]]
   })
   names(out) <- info$names
-  out <- out[!vapply(out, is.null, logical(1))]
-  if (length(out) > 0L) out
+  col_attrs_compact(out)
 }
 
 # Has a constant value (a mutate() dot that read no column) attributes besides
-# names that its column would keep in dplyr? (Its names go with the column,
-# see the `const_names` of the mutate expression.) Only a class a column can
-# hold counts: the `units` of a difftime belong to its class, and a value of
-# a class the GPU has no type for is the type check's to report.
-# @keywords internal
+# names that its column would keep in dplyr? Only a class a column can hold
+# counts: the `units` of a difftime belong to its class, and a value of a class
+# the GPU has no type for is the type check's to report.
 col_value_has_attrs <- function(value) {
   a <- attributes(value)
   if (is.null(a)) {
@@ -467,13 +434,11 @@ col_value_has_attrs <- function(value) {
   all(oldClass(value) %in% holdable) && any(!names(a) %in% c("names", "class", "levels", "tzone"))
 }
 
-# Why a mutate()/transmute() whose `expressions` (the parsed dots) read a
-# column of `attributed` (the names of columns with `$col_attrs` entries) in
-# anything but a bare copy runs on dplyr: R's own rules decide what the result
-# keeps. NULL when none does. A bare copy keeps the entry, so its output is
-# attributed too; so is a constant with names (`const_names`), for the dots
-# after it; any other output isn't.
-# @keywords internal
+# Why a mutate()/transmute() whose `expressions` (the parsed dots) read a column
+# of `attributed` (names of columns with `$col_attrs` entries) in anything but a
+# bare copy runs on dplyr: R's own rules decide what the result keeps. NULL when
+# none does. For the dots after it, a bare copy and a constant with names are
+# attributed too, any other output isn't.
 col_attrs_read_reason <- function(attributed, expressions) {
   for (e in expressions) {
     ir <- .subset2(e, "ir")
@@ -497,7 +462,6 @@ col_attrs_read_reason <- function(attributed, expressions) {
 }
 
 # Does any column have element names of any kind (row-aligned or constant)?
-# @keywords internal
 col_names_any <- function(x) {
   for (e in .subset2(x, "col_attrs")) {
     if (!is.null(.subset2(e, "names")) || !is.null(.subset2(e, "names_const"))) return(TRUE)
@@ -506,7 +470,6 @@ col_names_any <- function(x) {
 }
 
 # `col_attrs` without the row-aligned names (what a row-moving node may carry).
-# @keywords internal
 col_attrs_without_names <- function(col_attrs) {
   for (nm in names(col_attrs)) {
     e <- col_attrs[[nm]]
@@ -515,18 +478,15 @@ col_attrs_without_names <- function(col_attrs) {
       col_attrs[nm] <- list(if (length(e) > 0L) e)
     }
   }
-  col_attrs <- col_attrs[!vapply(col_attrs, is.null, logical(1))]
-  if (length(col_attrs) > 0L) col_attrs
+  col_attrs_compact(col_attrs)
 }
 
-# For each output column of `node`, which entry it takes: the position of the
-# input column it is an unchanged copy of (a bare `b = a` copy included), or,
-# for a mutate dot that makes a constant with names, `length(old_names)` plus
-# that dot's index (the entry the node builds itself, `col_attrs_made()`); NA
-# for a new or recomputed column, or a node that gives no column its input's
-# values. The one column-origin map the per-column metadata and
-# `$unspecified` ride on.
-# @keywords internal
+# For each output column of `node`, the position of the input column it is an
+# unchanged copy of, or, for a mutate dot that makes a constant with names,
+# `length(old_names)` plus that dot's index (the entry the node builds itself,
+# const_names_entry()); NA for a new or recomputed column, or a node that gives
+# no column its input's values. The one column-origin map the per-column
+# metadata and `$unspecified` ride on.
 col_origin <- function(node, old_names, new_names) {
   none <- rep(NA_integer_, length(new_names))
   switch(.subset2(node, "type"),
@@ -535,10 +495,10 @@ col_origin <- function(node, old_names, new_names) {
       if (length(pos) == length(new_names)) as.integer(pos) else none
     },
     rename = {
-      # the columns keep their places; the node's new names map back to its old
-      # ones (select(x = y) is one rename node over a fresh select, where `y`
-      # is the column the output `x` is). A positional rename (duplicated
-      # names) renames in place.
+      # the columns keep their places; the new names map back to the old ones
+      # (select(x = y) is one rename node over a fresh select, where `y` is the
+      # column the output `x` is). A positional rename (duplicated names)
+      # renames in place.
       if (!is.null(.subset2(node, "positions"))) {
         if (length(old_names) == length(new_names)) seq_along(new_names) else none
       } else {
@@ -588,15 +548,13 @@ col_origin <- function(node, old_names, new_names) {
 }
 
 # The output names of a summarise node's aggregations.
-# @keywords internal
 summarise_output_names <- function(node) {
   vapply(.subset2(node, "aggregations"), function(a) .subset2(a, "output_col") %||% NA_character_, "")
 }
 
-# The entry a mutate dot that makes a constant with names gives its column:
-# one name for every row when the constant is a scalar literal, one per row
+# The entry a mutate dot that makes a constant with names gives its column: one
+# name for every row when the constant is a scalar literal, one per row
 # otherwise (a vector constant is the table's length). NULL for any other dot.
-# @keywords internal
 const_names_entry <- function(e) {
   cn <- .subset2(e, "const_names")
   if (is.null(cn)) {
@@ -610,10 +568,9 @@ const_names_entry <- function(e) {
 }
 
 # `$col_attrs` of the output of `node`: each output column takes the entry of
-# the column it is an unchanged copy of (`col_origin()`); the row-aligned names
-# go only through the nodes that cannot move rows. A mutate adds the entries of
-# its constants with names, a summarise those of quantile()'s names.
-# @keywords internal
+# the column it is an unchanged copy of (col_origin()); row-aligned names go
+# only through the nodes that cannot move rows. A mutate adds the entries of its
+# constants with names, a summarise those of quantile()'s names.
 carry_col_attrs <- function(node, col_attrs, old_names, new_names) {
   type <- .subset2(node, "type")
   made <- switch(type,

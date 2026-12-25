@@ -1,38 +1,15 @@
-# F68a acceptance tests: lazy verb calls are cheap.
+# Lazy verb calls are cheap: recording a verb and lowering a plan must not infer
+# the schema of the whole pending plan again, which grows with the square of its
+# depth.
 #
-# Before F68a, recording a verb on a lazy table re-inferred the schema of the
-# whole pending AST (current_schema() -> infer_schema_full(), itself calling
-# the recursive node_schema() at every level), and lowering/optimizing
-# re-inferred each node's input schema the same way: both grow with the square
-# of the plan's depth. On F62's 5-verb pipeline that made lazy ~1 ms slower
-# than eager at 1e3 and 1e6 rows (F62/measure/summary.txt).
-#
-# Timings are medians of interleaved, gpu_sync()-fenced batches
-# (timing_medians(), helper-timing.R), and the checks are ratios on the same
-# machine, so they don't depend on the GPU's absolute speed. Batches are timed
-# with the wall clock (proc.time() reads whole ms) and sized from a probe that
-# lasts long enough to read. A ratio over its bound is measured again only
-# when it is under 2x that bound (3 for 1.5, 12 for 6; up to 3 attempts,
-# timing_retry()); a real regression reads the same all three times and fails.
-# The bounds are unchanged, and the failure label lists every attempt.
+# Timings are medians of interleaved batches (timing_medians(), helper-timing.R),
+# and the checks are ratios on the same machine, so they don't depend on the
+# GPU's absolute speed. A ratio over its bound is measured again (up to 3
+# attempts) only when it is under 2x that bound.
 
 # every attempt's ratio num/den, e.g. "1.62 / 1.12"
 f68s_ratios <- function(runs, num, den) {
   paste(sprintf("%.2f", vapply(runs, function(r) r[[num]] / r[[den]], numeric(1))), collapse = " / ")
-}
-
-f68s_df <- function(n) {
-  set.seed(1)
-  data.frame(g = sample.int(100L, n, TRUE), x = runif(n), y = runif(n), w = rnorm(n))
-}
-
-f68s_pipeline <- function(d) {
-  d |>
-    filter(x > 0.1) |>
-    mutate(z = x * y + w) |>
-    group_by(g) |>
-    summarise(m = mean(z), n = n()) |>
-    arrange(desc(m))
 }
 
 f68s_chain <- function(d, k) {
@@ -45,7 +22,7 @@ f68s_chain <- function(d, k) {
 test_that("recording a verb costs the same on a deep pending plan as on a shallow one", {
   skip_timing_under_check()
   skip_if_no_gpu()
-  lz <- tbl_gpu(f68s_df(1000L), lazy = TRUE)
+  lz <- tbl_gpu(pipeline5_df(1000L), lazy = TRUE)
   shallow <- f68s_chain(lz, 1L)   # 3 pending nodes
   deep <- f68s_chain(lz, 40L)     # 120 pending nodes
   ratios <- function(t) {
@@ -53,7 +30,6 @@ test_that("recording a verb costs the same on a deep pending plan as on a shallo
       mutate = t[["mutate_deep"]] / t[["mutate_shallow"]],
       summarise = t[["summarise_deep"]] / t[["summarise_shallow"]])
   }
-  # Before F68a the deep plan made each call ~40-100x slower.
   runs <- timing_retry(
     function() {
       timing_medians(list(
@@ -78,11 +54,11 @@ test_that("recording a verb costs the same on a deep pending plan as on a shallo
 
 test_that("collecting a plan costs time linear in its depth", {
   skip_if_no_gpu()
-  lz <- tbl_gpu(f68s_df(1000L), lazy = TRUE)
+  lz <- tbl_gpu(pipeline5_df(1000L), lazy = TRUE)
   p10 <- f68s_chain(lz, 10L)   # 30 pending nodes
   p40 <- f68s_chain(lz, 40L)   # 120 pending nodes
-  expect_equal(collect(p40), collect(f68s_chain(tbl_gpu(f68s_df(1000L), lazy = FALSE), 40L)))
-  # 4x the nodes: linear work is ~4x; the quadratic schema re-inference was far more.
+  expect_equal(collect(p40), collect(f68s_chain(tbl_gpu(pipeline5_df(1000L), lazy = FALSE), 40L)))
+  # 4x the nodes: linear work is ~4x.
   skip_timing_under_check()
   runs <- timing_retry(
     function() {
@@ -97,19 +73,19 @@ test_that("collecting a plan costs time linear in its depth", {
             label = sprintf("collect c40/c10: %s (attempts)", f68s_ratios(runs, "c40", "c10")))
 })
 
-test_that("F62's 5-verb pipeline is no slower lazy than eager at 1e3 and 1e6 rows", {
+test_that("a 5-verb pipeline is no slower lazy than eager at 1e3 and 1e6 rows", {
   skip_if_no_gpu()
   for (n in c(1e3, 1e6)) {
-    df <- f68s_df(n)
+    df <- pipeline5_df(n)
     eg <- tbl_gpu(df, lazy = FALSE)
     lz <- tbl_gpu(df, lazy = TRUE)
-    expect_equal(collect(f68s_pipeline(lz)), collect(f68s_pipeline(eg)))
+    expect_equal(collect(pipeline5(lz)), collect(pipeline5(eg)))
     if (!timing_enabled()) next
     runs <- timing_retry(
       function() {
         timing_medians(list(
-          eager = function() collect(f68s_pipeline(eg)),
-          lazy = function() collect(f68s_pipeline(lz))
+          eager = function() collect(pipeline5(eg)),
+          lazy = function() collect(pipeline5(lz))
         ), samples = 11L, target = 0.15, label = sprintf("F68a lazy vs eager n=%g", n))
       },
       ok = function(t) t[["lazy"]] <= t[["eager"]],
@@ -126,21 +102,7 @@ test_that("F62's 5-verb pipeline is no slower lazy than eager at 1e3 and 1e6 row
 })
 
 test_that("the perf gate times lazy recording + collect of a 5-verb pipeline at 1e3 rows", {
-  path <- test_path("test-perf-regression.R")
-  found <- list()
-  walk <- function(e) {
-    if (is.call(e)) {
-      if (identical(e[[1]], as.name("expect_no_perf_regression"))) {
-        found[[length(found) + 1L]] <<- e
-      }
-      for (a in as.list(e)[-1]) if (!missing(a)) walk(a)
-    }
-  }
-  for (e in parse(path, keep.source = FALSE)) walk(e)
-  ids <- vapply(found, function(cl) as.character(cl[[2]]), character(1))
-  expect_true("lazy_pipeline5_1e3" %in% ids)
-  expect_false(anyDuplicated(ids) > 0L)
-  cl <- found[[match("lazy_pipeline5_1e3", ids)]]
+  cl <- perf_gate_call("lazy_pipeline5_1e3")
   expect_identical(cl$calibration, "kernel")
   # the timed closure records the plan inside the call (not a prebuilt plan)
   body_txt <- paste(deparse(cl[[3]]), collapse = " ")

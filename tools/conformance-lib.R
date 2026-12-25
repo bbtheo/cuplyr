@@ -26,30 +26,21 @@
 #
 # Status vocabulary: pass, fail, error, skip, not_exercised, excluded.
 #   raw_status is what the test did (pass/fail/error/skip); status is what the
-#   ledger counts. status differs from raw_status only for
+#   ledger counts. They differ only for
 #     excluded       the test is in tools/conformance-exclusions.tsv
 #     not_exercised  raw pass, but the test built a table with a shimmed
-#                    constructor and no tbl_gpu was ever created or uploaded
-#                    (the fixture silently fell back to a plain tibble, so a
-#                    "pass" says nothing about cuplyr)
+#                    constructor and no tbl_gpu was ever created or uploaded, so
+#                    the "pass" says nothing about cuplyr
 #
 # ---------------------------------------------------------------------------
-# HOW THE SHIM WORKS (and why it changed in F01)
+# HOW THE SHIM WORKS
 #
-# dplyr's own tests build fixtures with bare tibble()/data.frame()/tribble()
-# and never mention a backend. To run them against tbl_gpu the harness evals
-# each test file in a clone of dplyr's test environment in which those three
-# constructors are masked (so dplyr's internals, which call tibble::tibble()
-# from their own namespace, are untouched). The old shim uploaded EVERY value
-# those masks returned, so tables built inside helper closures, nested column
-# constructors (tibble(z = data.frame(...))), verb dot expressions and the
-# expected values of expectations all became tbl_gpu. That tested the shim
-# rather than cuplyr (C1), and round-tripped expected values through the GPU,
-# which hides upload bugs.
-#
-# Now the masks return plain objects and only the CONSTRUCTION SITES that feed
-# cuplyr are wrapped in an upload helper, by rewriting the test file's AST
-# before testthat sees it:
+# dplyr's tests build fixtures with bare tibble()/data.frame()/tribble() and
+# never mention a backend. Each test file is evaluated in a clone of dplyr's test
+# environment in which those three constructors are masked (dplyr's internals call
+# tibble::tibble() from their own namespace and are untouched). The masks return
+# plain objects; only the CONSTRUCTION SITES that feed cuplyr are wrapped in an
+# upload helper, by rewriting the test file's AST before testthat sees it:
 #   U1  right-hand side of an assignment to a name at statement level (the
 #       top level of the file, or any statement of a `{` block, which includes
 #       test_that() bodies and nested blocks);
@@ -59,90 +50,72 @@
 #       bind_cols();
 #   everything else stays plain: function bodies and lambdas, nested column
 #   constructors, verb dot expressions, arguments of non-verb helpers,
-#   expected values inside expectations, quote()d code and formulas.
-# Why an AST rewrite instead of a call-frame check: a masked tibble() cannot
-# tell `x <- tibble()` from `list(tibble())` or `helper(tibble())` by looking
-# at its frames (arguments are promises evaluated in the caller's frame), and
-# it cannot see file-level code at all. The rewritten file is deparsed into a
-# temporary copy of the tests directory (helpers and _snaps are copied
-# alongside), so nothing is ever written into the vendored tree and testthat
-# still runs the file unchanged otherwise. Wrapping is the ONLY change; the
-# identity of everything else is checked by test-parity-F01-rewrite.R
-# (parse(deparse(x)) round-trips for every vendored file).
+#   expected values inside expectations (round-tripping those through the GPU
+#   would hide upload bugs), quote()d code and formulas.
+# A call-frame check in the masks can't do this: a masked tibble() cannot tell
+# `x <- tibble()` from `list(tibble())` by its frames (arguments are promises
+# evaluated in the caller's frame), and it cannot see file-level code at all.
+# The rewritten file goes into a temporary copy of the tests directory, so the
+# vendored tree is never written. Wrapping is the ONLY change:
+# test-parity-F01-rewrite.R checks that parse(deparse(x)) round-trips for every
+# vendored file.
 #
 # Comparisons: expect_equal()/expect_identical()/expect_s3_class() collect a
-# tbl_gpu with its grouping restored (so grouped vs ungrouped now differs, as in
-# dplyr; a rowwise tbl_gpu, F49, is collected as dplyr's rowwise_df), recurse
-# into plain lists and list-columns (C7), and, only when exactly one side came
-# from a tbl_gpu and the other is a bare data.frame,
-# compare the collected side as a bare data.frame (the harness turned that
-# data.frame fixture into a tbl_gpu; the tibble class is its artifact). Data,
-# names, types, row count and grouping are always compared.
-# expect_s3_class(<tbl_gpu result>, "data.frame", exact = TRUE) follows the same
-# rule (review N6): it is a HARNESS RELAXATION, and it turns e.g. arrange's
-# "preserves input class" into a pass. With a subclass in front (see `class<-`)
-# the relaxed class is c(<subclass>, "data.frame"), as class() reports it.
-# expect_s3_class() also puts the tbl_gpu's extra classes in front of the
-# collected class, as class() does (collect() never carries them), so a test
-# that prepended a subclass sees it, and one that doesn't expect it fails.
+# tbl_gpu with its grouping (or rowwise vars) restored and recurse into plain
+# lists and list-columns. HARNESS RELAXATION: when exactly one side came from a
+# tbl_gpu and the other is a bare data.frame, the collected side is compared as a
+# bare data.frame (the harness turned that data.frame fixture into a tbl_gpu; the
+# tibble class is its artifact). Data, names, types, row count and grouping are
+# always compared. expect_s3_class(<tbl_gpu result>, "data.frame", exact = TRUE)
+# follows the same rule, which turns e.g. arrange's "preserves input class" into
+# a pass. A test's own subclass is put in front of the collected class, as
+# class() does (collect() never carries it).
 #
-# class() in the shim env reports the class collect() gives a tbl_gpu (a bare
-# data.frame stays one; grouped_df when grouped), or the class of the fixture for
-# the uploaded object itself, so `expect_s3_class(out, class(df), exact = TRUE)`
-# keeps its meaning. A result that collects to a tibble from a bare data.frame
-# fixture fails such a test honestly.
-#
-# `class<-` in the shim env is the inverse of that class(): a test that writes
-# `class(x) <- c("myclass", class(x))` on a tbl_gpu means "add a subclass", so
-# the classes in front of what class() reported go in front of the tbl_gpu's own
-# class (c("myclass", "tbl_gpu", "tbl")), and class() then reports them in front
-# of its previous report. Without it the assignment would write the collected
-# class (grouped_df, ...) onto the tbl_gpu and corrupt it. Any other assignment
-# (a plain object, NULL, a value that doesn't end with the reported class) is
-# base R's.
+# class() in the shim env reports the class collect() gives a tbl_gpu, or the
+# class of the fixture for the uploaded object itself, so
+# `expect_s3_class(out, class(df), exact = TRUE)` keeps its meaning. `class<-` is
+# its inverse: `class(x) <- c("myclass", class(x))` on a tbl_gpu puts the new
+# classes in front of the tbl_gpu's own class; assigning the reported class
+# (grouped_df, ...) literally would corrupt it. Any other assignment is base R's.
 #
 # expect_warning()/expect_no_warning() compute a lazy tbl_gpu value inside the
 # expectation, so a warning raised when the result is computed (the many-to-many
 # join warning) is seen. The run uses testthat's package = "dplyr", so
 # TESTTHAT_PKG is "dplyr" in test bodies as in dplyr's own run.
 #
-# Snapshots (C4): the run is pinned to CRAN-mode snapshot semantics
-# (NOT_CRAN=false) and testthat edition 3, whatever the caller's environment
-# (restored afterwards). expect_snapshot() code still runs and the output is
-# never compared, as on CRAN. An `error = TRUE` snapshot is credited (a
-# success, "relaxed") only when, statement by statement, cuplyr errors exactly
-# where dplyr's reference in _snaps errors (a statement the reference shows
-# succeeding must not error, one it shows erroring must), and no credited error
-# is an infrastructure or missing-feature error. A credited message is that
-# only when cf_infra_error_pattern matches it (libcudf failures, "must be a
-# vector, not a <tbl_gpu>", missing methods/functions, R-level programming
-# errors, cuplyr's own unsupported-expression errors, rlang machinery errors
-# cuplyr triggers by not validating as dplyr does) AND the matched text is
-# absent from the reference error lines of the SAME statement: "unused argument
-# (1)" is dplyr's own error in join_by(closest(a >= b, 1)) and is credited
-# there. Messages are taken with their parent chain (rlang::cnd_message()).
-# A reference block that cannot be found or parsed credits nothing: the
-# snapshot records a skip expectation without unwinding the test (later
-# assertions still run; the test is `skip` only if nothing else in it passed
-# or failed) and is counted per test in snapshots_uncredited. No error at all,
-# a disagreement on a statement or an infrastructure error is a failure. Every
-# credited snapshot is recorded per test (snapshots_relaxed) with ALL of
-# cuplyr's messages next to dplyr's reference error lines, plus a flag when
-# the final "!" line (innermost error) differs from the reference's, so the
-# report can be audited. Wording is never compared.
-
-# Instrumentation (C5): per test the harness counts successful uploads, failed
+# Snapshots: the run is pinned to CRAN-mode snapshot semantics (NOT_CRAN=false)
+# and testthat edition 3, whatever the caller's environment. expect_snapshot()
+# code runs and the output is never compared, as on CRAN. An `error = TRUE`
+# snapshot is credited (a success, "relaxed") only when, statement by statement,
+# cuplyr errors exactly where dplyr's reference in _snaps errors, and no credited
+# error is an infrastructure or missing-feature error: one that
+# cf_infra_error_pattern matches with text absent from the reference error lines
+# of the SAME statement ("unused argument (1)" is dplyr's own error in
+# join_by(closest(a >= b, 1)) and is credited there). A reference block that
+# cannot be found or parsed credits nothing: the snapshot records a skip
+# expectation without unwinding the test, counted in snapshots_uncredited. No
+# error at all, a disagreement on a statement or an infrastructure error is a
+# failure. Wording is never compared; every credited snapshot is recorded with
+# all of cuplyr's messages next to dplyr's reference error lines, and a flag when
+# the final "!" line (innermost error) differs, so the report can be audited.
+#
+# Instrumentation: per test the harness counts successful uploads, failed
 # uploads, shim constructor calls and tbl_gpu objects created (cuplyr:::
 # new_tbl_gpu is wrapped for the duration of a file and restored on exit).
 # exercised = a tbl_gpu was created or uploaded during the test.
 #
-# Exclusions (C2/C3/C6/C8...): tools/conformance-exclusions.tsv lists tests
-# that cannot measure cuplyr, each with a C-item and a one-line reason.
+# Exclusions: tools/conformance-exclusions.tsv lists tests that cannot measure
+# cuplyr, each with a one-line reason and an item:
+#   C1  the shim uploads a table that the test then hands to vctrs/tibble code
+#   C2  asserts dplyr-internal instrumentation (count_regroups())
+#   C3  calls non-exported dplyr functions directly
+#   C5  the fixture cannot be uploaded
+#   C6  uploading the fixture would invalidate the test (user S3 subclass)
+#   C8  builds or corrupts dplyr's grouped_df/rowwise_df structures by hand
 # Excluded tests still run; their status is `excluded` and raw_status keeps the
 # real outcome. A genuine cuplyr gap is never excluded.
 
-cf_or <- function(x, y) if (is.null(x)) y else x
-`%||%` <- cf_or
+`%||%` <- function(x, y) if (is.null(x)) y else x
 
 # ---- Exclusion manifest ------------------------------------------------------
 
@@ -182,7 +155,7 @@ conformance_load_exclusions <- function(path) {
   m
 }
 
-# ---- Source rewriting (C1 construction sites) --------------------------------
+# ---- Source rewriting --------------------------------------------------------
 
 cf_ctor_names <- c("tibble", "data.frame", "tribble")
 
@@ -444,8 +417,8 @@ cf_collect <- function(x) {
   }
   groups <- .subset2(x, "groups")
   if (isTRUE(.subset2(x, "rowwise"))) {
-    # a rowwise tbl_gpu (F49) is dplyr's rowwise_df of its vars, which collect()
-    # builds itself: only the as_tibble() above is undone
+    # collect() gives a rowwise tbl_gpu as dplyr's rowwise_df of its vars; the
+    # as_tibble() above dropped that
     rw <- tryCatch(dplyr::rowwise(out, dplyr::all_of(groups)), error = function(e) NULL)
     return(if (is.null(rw)) out else rw)
   }
@@ -477,7 +450,7 @@ cf_contains_gpu <- function(x, depth = 0L) {
 }
 
 # tbl_gpu -> collected (grouped) tibble; recurse into plain lists and into
-# list-columns of data frames (C7). Everything else is returned untouched.
+# list-columns of data frames. Everything else is returned untouched.
 cf_normalize <- function(x) {
   if (inherits(x, "tbl_gpu")) {
     return(cf_collect(x))
@@ -661,10 +634,9 @@ cf_make_shim_env <- function(state, upload = TRUE) {
     }
     state$uploads <- state$uploads + 1L
     # class(df) in a test means "the class of this fixture", see `class` below.
-    # Recorded in the state, not as attributes of `res`: a tbl_gpu's extra R
-    # attributes are its data-frame attributes (F31), which verbs carry and
-    # collect() returns, so harness bookkeeping stored there would show up in
-    # results and attributes() of derived tables.
+    # Recorded in the state, not as attributes of `res`: verbs carry a tbl_gpu's
+    # extra R attributes and collect() returns them, so harness bookkeeping
+    # stored there would show up in results.
     state$fixtures[[length(state$fixtures) + 1L]] <- list(fields = cf_fixture_fields(res), class = class(x))
     res
   }
@@ -705,8 +677,8 @@ cf_make_shim_env <- function(state, upload = TRUE) {
     base::`class<-`(x, value)
   }
 
-  # Harness-only column accessors (dplyr tests extract columns with `$`/`[[`
-  # in plain test-body code). NOT part of the cuplyr package.
+  # Column accessors on the collected table; in test bodies they shadow the
+  # package's own `$`/`[[` methods.
   env$`$.tbl_gpu` <- function(x, name) {
     tibble::as_tibble(dplyr::collect(x))[[name]]
   }
@@ -1068,11 +1040,11 @@ cf_file_result <- function(fname, ids, file_error = NA_character_, unmatched = N
     file_error = file_error,
     reasons = ids$message[ids$status %in% c("fail", "error") & !is.na(ids$message)],
     ids = ids,
-    unmatched_exclusions = cf_or(unmatched, data.frame(file = character(), test = character(),
-      item = character(), reason = character(), stringsAsFactors = FALSE)),
-    relaxed_snapshots = cf_or(relaxed, data.frame(file = character(), test = character(),
+    unmatched_exclusions = unmatched %||% data.frame(file = character(), test = character(),
+      item = character(), reason = character(), stringsAsFactors = FALSE),
+    relaxed_snapshots = relaxed %||% data.frame(file = character(), test = character(),
       cuplyr_message = character(), reference = character(), final_line_differs = logical(),
-      stringsAsFactors = FALSE))
+      stringsAsFactors = FALSE)
   )
 }
 
@@ -1270,13 +1242,13 @@ conformance_compare <- function(old_ids, new_ids) {
 # baseline. A baseline `pass` that is no longer `pass` is a regression unless:
 #   reclassified  now `excluded` (always: it needs a manifest row, which the
 #                 diff shows), or now `not_exercised` AND the candidate changes
-#                 the harness relative to dev (harness_changed). On a
+#                 the harness relative to main (harness_changed). On a
 #                 package-only merge the harness is identical, so a fixture
 #                 that stops uploading means cuplyr broke an upload: that stays
 #                 a regression.
 #   accepted      now `fail` or `error` and listed in
 #                 tools/conformance-known-failures.tsv (the candidate's or
-#                 dev's copy). skip and missing are never accepted.
+#                 main's copy). skip and missing are never accepted.
 # Known-failure rows are owned by a feature. When the owner merges, every row
 # it owns (in either copy) must pass, and its branch must have deleted them
 # from the candidate's copy; otherwise the gate fails. A listed id that passes
@@ -1285,7 +1257,7 @@ conformance_compare <- function(old_ids, new_ids) {
 conformance_known_failures_cols <- c("file", "test", "owner", "reason")
 
 # Reads and validates tools/conformance-known-failures.tsv. NULL or a missing
-# path is an empty list (dev predates the file).
+# path is an empty list.
 conformance_load_known_failures <- function(path) {
   empty <- as.data.frame(stats::setNames(rep(list(character()), 4), conformance_known_failures_cols),
     stringsAsFactors = FALSE)
@@ -1335,7 +1307,7 @@ conformance_read_gate_ids <- function(path) {
 }
 
 # Informational NOTE lines for known-failure rows and exclusions the candidate
-# adds relative to dev. Arguments are data frames with file and test columns
+# adds relative to main. Arguments are data frames with file and test columns
 # (known failures also owner, exclusions also item).
 conformance_gate_added <- function(known_candidate, known_base, excl_candidate, excl_base) {
   key <- function(d) paste(d$file, d$test, sep = "\t")
@@ -1351,14 +1323,11 @@ conformance_gate_added <- function(known_candidate, known_base, excl_candidate, 
   )
 }
 
-# Feature name from the gate's output dir. tools/merge-queue creates it as
-# gates/<name>-$(date +%Y%m%dT%H%M%S), where <name> is the branch suffix
-# (feat/<name>), e.g. F07 or F07-a2 for a second attempt. The timestamp has a
-# fixed shape, so stripping exactly one trailing -YYYYmmddTHHMMSS recovers
-# <name> even when it contains dashes. Only the candidate's copy of the gate
-# runs (the orchestrator's merge-queue passes nothing else), so the name has
-# to come from here; anything that doesn't fit the pattern is an error rather
-# than a guess, because a wrong name would silently skip the owner checks.
+# Feature name from the gate's output dir, which tools/merge-queue creates as
+# gates/<name>-$(date +%Y%m%dT%H%M%S), <name> being the branch suffix
+# (feat/<name>), e.g. F07 or F07-a2 for a second attempt. Merge-queue passes the
+# name nowhere else. Anything that doesn't fit the pattern is an error rather
+# than a guess: a wrong name would silently skip the owner checks.
 conformance_gate_feature_name <- function(out_dir) {
   b <- basename(sub("/+$", "", out_dir))
   pat <- "^([A-Za-z0-9][A-Za-z0-9._-]*)-[0-9]{8}T[0-9]{6}$"
@@ -1446,7 +1415,7 @@ conformance_gate_summary <- function(res) {
     tag("conformance: WARNING: ", res$warnings))
 }
 
-# ---- Reason classification (heuristic, for the report's honesty mandate) -----
+# ---- Reason classification (heuristic) ---------------------------------------
 
 conformance_classify_reason <- function(msg) {
   if (is.na(msg) || !nzchar(msg)) {
@@ -1454,9 +1423,6 @@ conformance_classify_reason <- function(msg) {
   }
   if (grepl("not an exported object|dplyr:::|:::.*dplyr|non-exported|could not find function", msg, ignore.case = TRUE)) {
     return("dplyr-internal usage")
-  }
-  if (grepl("only failed with a missing-feature error", msg, fixed = TRUE)) {
-    return("genuine cuplyr gap: verb/function missing for tbl_gpu (snapshot error is a missing-method error)")
   }
   if (grepl("to have class \"data.frame\"|to have class \"tbl_df\"", msg)) {
     return("genuine cuplyr design gap: bare data.frame input comes back as a tibble (a result that collects to a tibble where dplyr keeps the data.frame)")
@@ -1564,7 +1530,7 @@ conformance_report <- function(results, exclusions = NULL, cmp = NULL, header = 
     reason_of <- if (is.null(exclusions)) NULL else
       stats::setNames(exclusions$reason, paste(exclusions$file, exclusions$test, sep = "\t"))
     for (i in seq_len(nrow(excl))) {
-      rs <- if (is.null(reason_of)) "" else cf_or(unname(reason_of[paste(excl$file[i], excl$test[i], sep = "\t")]), "")
+      rs <- if (is.null(reason_of)) "" else unname(reason_of[paste(excl$file[i], excl$test[i], sep = "\t")]) %||% ""
       lines <- c(lines, sprintf("| %s | %s | %s | %s | %s |", excl$item[i], excl$file[i],
         cf_md(excl$test[i]), excl$raw_status[i], cf_md(rs)))
     }

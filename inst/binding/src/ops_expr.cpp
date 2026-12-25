@@ -1,10 +1,5 @@
-// src/ops_expr.cpp
-//
-// The three expression-engine entry points (section 2.2). Fully dormant in
-// task T2: nothing in R/filter.R or R/mutate.R calls these yet. IR nodes
-// arrive as nested Rcpp::List with `col` nodes carrying 0-based `index`
-// fields -- ir_bind() is expected to have already run on the R side (T3/T5
-// wire this up; T2's tests hand-build already-bound IR directly).
+// ops_expr.cpp: the entry points of the expression evaluator (expr_eval.hpp). The IR
+// arrives bound: ir_bind() gave every `col` node its 0-based column index.
 #include "cuplyr_compat.hpp"
 #include "expr_cse.hpp"
 #include "expr_eval.hpp"
@@ -24,30 +19,11 @@
 
 using namespace Rcpp;
 
-// Remaps a "virtual" col-node index (an R-side ir_bind() index >= n_input,
-// assuming expression k's output always lands at ctx slot n_input+k with no
-// gaps -- see gpu_mutate_expr()'s own doc comment below) to the REAL ctx
-// index that expression k's output actually landed at, as recorded by
-// gpu_mutate_expr()'s main loop in `logical_to_real`.
-//
-// That "no gaps" assumption is only true when an expression's own
-// evaluation pushes EXACTLY one ctx entry (its own final result). It breaks
-// whenever an earlier expression's evaluation pushes extra internal scratch
-// columns before its own top-level result -- e.g. a nested `%in%` or
-// `if_else()`/`case_when()`/`coalesce()` handler materializing a
-// sub-argument, or build_ast()'s rare column-level-cast fallback (see
-// src/expr_eval.hpp). A concrete repro that predates Phase 4 and was caught
-// by its oracle tests: `mutate(z = (x %in% c(1,2)) & (y > 3), w = z)` --
-// evaluating `z` pushes ONE scratch column (the materialized `%in%`
-// sub-result) before `z`'s own final AST result, so `z` actually lands at
-// ctx index n_input+1, not n_input+0 as `w = z`'s R-bound `col` node
-// (n_input + 0, since `z` is the first appended schema column) assumes.
-// Without this remap, `w` would read the scratch `%in%` column instead of
-// `z`'s real value.
-//
-// Returns a NEW Rcpp::List tree (never mutates `node` in place -- IR nodes
-// are ordinary R lists, and the R side keeps its own references to the same
-// objects across this call).
+// R binds a column made by expression k of a mutate() to index n_input + k, as if every
+// expression left exactly one column behind. An evaluation can push scratch columns before
+// its result (a nested %in%, if_else(), case_when() or column cast), so the indices of the
+// later expressions are mapped here to the slots the results really landed in
+// (`logical_to_real`). Returns a new tree: the R side still holds `node`.
 static Rcpp::List remap_virtual_col_indices(Rcpp::List node,
                                              int n_input,
                                              const std::vector<cudf::size_type>& logical_to_real) {
@@ -82,51 +58,43 @@ static Rcpp::List remap_virtual_col_indices(Rcpp::List node,
     return new_node;
 }
 
-// F42: the result pointer carries an "int_overflow" attribute when a checked
-// integer +, -, * left R's integer range (the value became NA). The R side
-// signals the warning (never from here: a warning turned into an error by
-// options(warn = 2) would longjmp past C++ destructors).
-static SEXP finish_expr_result(std::unique_ptr<cudf::table> tbl, bool int_overflow,
-                               int rw_flags = 0, bool ts_out_of_range = false) {
-    SEXP out = cuplyr::make_gpu_table_xptr(std::move(tbl));
+// Attaches what the evaluation has to tell R to the result pointer: "int_overflow" (a
+// checked integer +, -, * became NA), "ts_out_of_range" and "rw_flags" (see eval_ctx). The R
+// side signals the warnings: one turned into an error by options(warn = 2) would longjmp
+// past C++ destructors here.
+static SEXP finish_expr_result(SEXP out, cuplyr::eval_ctx const& ctx) {
     Rcpp::Shield<SEXP> keep(out);
-    if (int_overflow) {
-        Rcpp::LogicalVector flag(1, true);
-        Rf_setAttrib(out, Rf_install("int_overflow"), flag);
-    }
-    if (ts_out_of_range) {
-        Rcpp::LogicalVector flag(1, true);
-        Rf_setAttrib(out, Rf_install("ts_out_of_range"), flag);
-    }
-    // F49: the rowwise horizontal aggregates' flags (rw_agg_* in expr_eval.hpp).
-    if (rw_flags != 0) {
-        Rcpp::IntegerVector flags(1, rw_flags);
-        Rf_setAttrib(out, Rf_install("rw_flags"), flags);
-    }
+    auto set_flag = [&](const char* name, SEXP value) {
+        Rcpp::Shield<SEXP> keep_value(value);
+        Rf_setAttrib(out, Rf_install(name), value);
+    };
+    if (ctx.int_overflow) set_flag("int_overflow", Rf_ScalarLogical(TRUE));
+    if (ctx.ts_out_of_range) set_flag("ts_out_of_range", Rf_ScalarLogical(TRUE));
+    if (ctx.rw_flags != 0) set_flag("rw_flags", Rf_ScalarInteger(ctx.rw_flags));
     return out;
 }
 
-// #17: hand the marked trees of one evaluation to its context (they stay
-// alive in the caller for the whole evaluation). Returns whether anything is
-// tagged.
-static bool cse_begin(cuplyr::eval_ctx& ctx, Rcpp::List const& marked, bool tagged, bool single) {
-    ctx.cse_on = tagged;
-    if (tagged) {
+// Hands the trees marked by expr_cse.hpp to the context of their evaluation (the caller
+// keeps `marked` alive). Returns whether any subtree is tagged: marking returns its input
+// when nothing repeats.
+static bool cse_begin(cuplyr::eval_ctx& ctx, Rcpp::List const& marked, SEXP unmarked, bool single) {
+    ctx.cse_on = SEXP(marked) != unmarked;
+    if (ctx.cse_on) {
         ctx.cse_roots = marked;
         ctx.cse_single = single;
     }
-    return tagged;
+    return ctx.cse_on;
 }
 
-// #17 test hook: how many times a memoized common subexpression was reused,
-// cumulative over the session.
+// Test hook: how many times a memoized common subexpression was reused, cumulative over the
+// session.
 // [[Rcpp::export]]
 double gpu_cse_reuse_count() {
     return cuplyr::cse_reuse_counter();
 }
 
-// #17 measurement hook: switch the memo off (nothing is tagged) to time a
-// build without it. Returns the previous setting.
+// Measurement hook: switches the memo off (nothing is tagged) to time a build without it.
+// Returns the previous setting.
 // [[Rcpp::export]]
 bool gpu_cse_enable(bool on) {
     bool& flag = cuplyr::cse::enabled();
@@ -135,10 +103,9 @@ bool gpu_cse_enable(bool on) {
     return previous;
 }
 
-// #265 test hook: compile a translated R regex on the host with the flags the
-// grepl/sub/gsub handlers use (r_regex_flags()) and report libcudf's literal
-// fast path for it. No kernel runs; libcudf's compile does, so only call it
-// with patterns R/regex.R admits.
+// Test hook: compiles a translated R regex on the host with the flags of the grepl/sub/gsub
+// handlers and reports libcudf's literal fast path for it. No kernel runs; libcudf's compile
+// does, so only call it with patterns R/regex.R admits.
 // [[Rcpp::export]]
 Rcpp::List gpu_regex_fast_path(SEXP pattern, bool dotall) {
     auto prog = cudf::strings::regex_program::create(cuplyr::r_scalar_utf8(pattern),
@@ -166,25 +133,20 @@ SEXP gpu_compute_column(SEXP xptr, Rcpp::List ir) {
     cudf::table_view view = get_table_view(ptr);
 
     eval_ctx ctx;
-    for (int i = 0; i < view.num_columns(); ++i) {
-        ctx.cols.push_back(view.column(i));
-    }
+    ctx.cols.assign(view.begin(), view.end());
 
     Rcpp::List marked = cse::mark_one(ir);
-    cse_begin(ctx, marked, SEXP(marked) != SEXP(ir), /*single=*/true);
+    cse_begin(ctx, marked, ir, /*single=*/true);
+    // (materialize_top_level() always pushes a fresh entry, never an alias of an input)
     cudf::size_type idx = materialize_top_level(marked, ctx);
-    // materialize_top_level() always pushes a fresh entry, so idx is always
-    // within ctx.owned's range (never a bare alias into the input view).
     size_t owned_idx = static_cast<size_t>(idx - view.num_columns());
     if (!ctx.owned[owned_idx]) {
         Rcpp::stop("internal: top-level result is a NaN-as-null view, not an owned column");
     }
-    std::unique_ptr<cudf::column> result_col = std::move(ctx.owned[owned_idx]);
 
     std::vector<std::unique_ptr<cudf::column>> cols;
-    cols.push_back(std::move(result_col));
-    auto tbl = std::make_unique<cudf::table>(std::move(cols));
-    return finish_expr_result(std::move(tbl), ctx.int_overflow, ctx.rw_flags, ctx.ts_out_of_range);
+    cols.push_back(std::move(ctx.owned[owned_idx]));
+    return finish_expr_result(make_gpu_table_xptr(std::make_unique<cudf::table>(std::move(cols))), ctx);
 }
 
 // [[Rcpp::export]]
@@ -195,12 +157,10 @@ SEXP gpu_filter_expr(SEXP xptr, Rcpp::List ir) {
     cudf::table_view view = get_table_view(ptr);
 
     eval_ctx ctx;
-    for (int i = 0; i < view.num_columns(); ++i) {
-        ctx.cols.push_back(view.column(i));
-    }
+    ctx.cols.assign(view.begin(), view.end());
 
     Rcpp::List marked = cse::mark_one(ir);
-    cse_begin(ctx, marked, SEXP(marked) != SEXP(ir), /*single=*/true);
+    cse_begin(ctx, marked, ir, /*single=*/true);
     cudf::size_type idx = materialize(marked, ctx);
     cudf::column_view mask = ctx.cols[idx];
 
@@ -208,8 +168,7 @@ SEXP gpu_filter_expr(SEXP xptr, Rcpp::List ir) {
         Rcpp::stop("filter() expressions must be logical");
     }
 
-    auto result = cuplyr::apply_retention_mask(view, mask);
-    return finish_expr_result(std::move(result), ctx.int_overflow, ctx.rw_flags, ctx.ts_out_of_range);
+    return finish_expr_result(make_gpu_table_xptr(cuplyr::apply_retention_mask(view, mask)), ctx);
 }
 
 // [[Rcpp::export]]
@@ -234,39 +193,16 @@ SEXP gpu_mutate_expr(SEXP xptr,
     }
 
     eval_ctx ctx;
-    for (int i = 0; i < n_input; ++i) {
-        ctx.cols.push_back(view.column(i));
-    }
+    ctx.cols.assign(view.begin(), view.end());
 
-    // Sequential evaluation with append-and-remap (section 2.2): each
-    // expression's IR was bound (ir_bind(), R side) against a running schema
-    // where a replaced name's index points at the *appended* position, not
-    // the original column's position -- i.e. R ASSUMES every expression's
-    // top-level result lands at ctx index (n_input + i), with no gaps.
-    //
-    // That assumption holds whenever an expression's own evaluation pushes
-    // EXACTLY one ctx entry, which is the common case -- but NOT always: a
-    // nested handler op (`%in%`, `if_else()`/`case_when()`/`coalesce()`, or
-    // build_ast()'s rare column-cast fallback) can push extra internal
-    // scratch columns into ctx before an expression's own top-level result,
-    // shifting every SUBSEQUENT expression's real index away from what R
-    // assumed. `logical_to_real[k]` records expression k's REAL final ctx
-    // index (after materialize_top_level() and any output-type cast) as
-    // each is evaluated; `remap_virtual_col_indices()` rewrites any `col`
-    // node in a LATER expression's IR that refers to an earlier expression's
-    // (virtual, R-assumed) appended position to that real index before
-    // materializing it. See remap_virtual_col_indices()'s own doc comment
-    // for a concrete repro this fixes.
     std::map<std::string, cudf::size_type> output_col_indices;
-    std::vector<cudf::size_type> logical_to_real;
+    std::vector<cudf::size_type> logical_to_real;   // see remap_virtual_col_indices()
     logical_to_real.reserve(static_cast<size_t>(n_expr));
 
-    // #17: tag the call subtrees that repeat anywhere in `exprs`. The tag is on
-    // copies, and remap_virtual_col_indices() carries it into its clones. The
-    // types of the indices they bind are the input columns' and then the dots'
-    // declared output types (each dot's result is cast to it below).
+    // The indices in `marked` bind the input columns and then the expressions' results, whose
+    // types are the declared ones (each result is cast to its own below).
     Rcpp::List marked = cse::mark_list(exprs);
-    if (cse_begin(ctx, marked, SEXP(marked) != SEXP(exprs), /*single=*/false)) {
+    if (cse_begin(ctx, marked, exprs, /*single=*/false)) {
         ctx.cse_types.reserve(static_cast<size_t>(n_input + n_expr));
         for (int i = 0; i < n_input; ++i) ctx.cse_types.push_back(view.column(i).type());
         for (int i = 0; i < n_expr; ++i) {
@@ -278,26 +214,20 @@ SEXP gpu_mutate_expr(SEXP xptr,
         Rcpp::List node = remap_virtual_col_indices(marked[i], n_input, logical_to_real);
         cudf::size_type idx = materialize_top_level(node, ctx, /*alias_ok=*/true);
 
-        std::string out_type_str = Rcpp::as<std::string>(out_types[i]);
-        cudf::data_type want = expr_type_from_str(out_type_str);
-        // The R schema is authoritative: cast if the computed type differs
-        // from the declared output type (section 2.2).
+        // The R schema is authoritative: a result of another type is cast to it.
+        cudf::data_type want = expr_type_from_str(Rcpp::as<std::string>(out_types[i]));
         if (ctx.cols[idx].type().id() != want.id()) {
-            auto casted = cudf::cast(ctx.cols[idx], want);
-            idx = ctx.push(std::move(casted));
+            idx = ctx.push(cudf::cast(ctx.cols[idx], want));
         }
 
         logical_to_real.push_back(idx);
         output_col_indices[Rcpp::as<std::string>(out_names[i])] = idx;
     }
 
-    // Final assembly (replace-in-place, then append new), lifted from
-    // ops_mutate_batch.cpp:141-202.
-    //
-    // F57: columns are shared, never copied. An output that is an unmodified
-    // input (or a bare copy of one, `a = x`) shares the input table's column;
-    // a computed one moves into a shared pointer once (two names that end up
-    // on the same computed slot share it too).
+    // Replaced columns keep their position, new ones follow. Columns are shared, never
+    // copied: an unmodified input (or a bare copy of one, `a = x`) shares the input table's
+    // column, and a computed slot moves into one shared pointer, whatever number of names
+    // end up on it.
     std::map<size_t, SharedColumn> taken;
     auto take_col = [&](cudf::size_type idx) -> SharedColumn {
         for (auto a = ctx.alias_of.find(idx); a != ctx.alias_of.end();
@@ -341,19 +271,5 @@ SEXP gpu_mutate_expr(SEXP xptr,
         }
     }
 
-    SEXP out = make_gpu_table_xptr(std::move(final_columns));
-    Rcpp::Shield<SEXP> keep(out);
-    if (ctx.int_overflow) {
-        Rcpp::LogicalVector flag(1, true);
-        Rf_setAttrib(out, Rf_install("int_overflow"), flag);
-    }
-    if (ctx.ts_out_of_range) {
-        Rcpp::LogicalVector flag(1, true);
-        Rf_setAttrib(out, Rf_install("ts_out_of_range"), flag);
-    }
-    if (ctx.rw_flags != 0) {
-        Rcpp::IntegerVector flags(1, ctx.rw_flags);
-        Rf_setAttrib(out, Rf_install("rw_flags"), flags);
-    }
-    return out;
+    return finish_expr_result(make_gpu_table_xptr(std::move(final_columns)), ctx);
 }

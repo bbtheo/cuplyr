@@ -1,5 +1,13 @@
 # cuplyr (development version)
 
+* A join on a `tbl_gpu` with a named `unmatched` value, such as
+  `unmatched = c(x = "error")`, raises dplyr's error for unmatched rows. The
+  value was ignored (#385).
+
+* `bind_rows()` and `bind_cols()` accept an input named `call`, as in
+  `bind_rows(first = x, call = y, .id = "source")`, instead of stopping with
+  "formal argument "call" matched by multiple actual arguments" (#385).
+
 * `mutate()` and `transmute()` on a `tbl_gpu` that fall back to the CPU, and
   `add_tally()` whose `wt` calls `min()` or `max()`, no longer hang when called
   in a magrittr `%>%` pipe, inside another verb's argument or through

@@ -19,15 +19,11 @@ csv_plain <- function(x) {
   tibble::as_tibble(x)
 }
 
+# readr::read_csv(), or read_delim() when `delim` is given.
 csv_readr <- function(f, ...) {
+  read <- if ("delim" %in% ...names()) readr::read_delim else readr::read_csv
   csv_plain(suppressWarnings(suppressMessages(
-    readr::read_csv(f, show_col_types = FALSE, progress = FALSE, ...)
-  )))
-}
-
-csv_readr_delim <- function(f, ...) {
-  csv_plain(suppressWarnings(suppressMessages(
-    readr::read_delim(f, show_col_types = FALSE, progress = FALSE, ...)
+    read(f, show_col_types = FALSE, progress = FALSE, ...)
   )))
 }
 
@@ -65,13 +61,26 @@ expect_csv_both <- function(f, want, ...) {
   expect_csv_identical(collect(lazy), want, "lazy")
 }
 
+# A file holding `txt` reads as readr reads it with the same arguments. Returns
+# readr's table.
+expect_csv_like_readr <- function(txt, ...) {
+  f <- csv_write(txt)
+  want <- csv_readr(f, ...)
+  expect_csv_both(f, want, ...)
+  invisible(want)
+}
+
+skip_if_no_readr <- function() {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+}
+
 # -----------------------------------------------------------------------------
 # Type guessing, as readr guesses
 # -----------------------------------------------------------------------------
 
 test_that("read_csv_gpu() guesses logical, double, character, Date and POSIXct like readr", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write(paste0(
     "lgl,int,dbl,chr,date,dttm\n",
     "TRUE,1,2.5,x,2020-01-01,2020-01-01 10:00:00\n",
@@ -88,51 +97,39 @@ test_that("read_csv_gpu() guesses logical, double, character, Date and POSIXct l
 })
 
 test_that("read_csv_gpu() reads ISO 8601 date-times with T, Z and fractional seconds as UTC", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write(paste0(
+  skip_if_no_readr()
+  expect_csv_like_readr(paste0(
     "a,b,c\n",
     "2020-01-01T10:00:00Z,2020-01-01T10:00:00,2020-01-01 10:00:00.5\n",
     "2021-06-01T00:00:01Z,2021-06-01T23:59:59,2021-06-01 00:00:00.25\n"
   ))
-  expect_csv_both(f, csv_readr(f))
 })
 
 test_that("read_csv_gpu() guesses a column of only missing values as logical", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a,b,c\nNA,,1\nNA,,2\n")
-  want <- csv_readr(f)
+  skip_if_no_readr()
+  want <- expect_csv_like_readr("a,b,c\nNA,,1\nNA,,2\n")
   expect_type(want$a, "logical")
   expect_type(want$b, "logical")
-  expect_csv_both(f, want)
 })
 
 test_that("read_csv_gpu() reads Inf, -Inf and NaN in a double column", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a\n1.5\nInf\n-Inf\nNaN\nNA\n")
-  want <- csv_readr(f)
+  skip_if_no_readr()
+  want <- expect_csv_like_readr("a\n1.5\nInf\n-Inf\nNaN\nNA\n")
   expect_true(is.nan(want$a[[4L]]))
   expect_true(is.na(want$a[[5L]]) && !is.nan(want$a[[5L]]))
-  expect_csv_both(f, want)
 })
 
 test_that("read_csv_gpu() parses doubles to the same bits as readr", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   set.seed(226)
   x <- c(0.1, 0.2, 0.3, 1 / 3, 2 / 3, pi, exp(1), 1e-300, 1.7976931348623157e308, 4.9e-324,
          123456789.123456789, -0.000123456789, runif(200, -1e6, 1e6), rnorm(200))
   txt <- paste0("x\n", paste(sprintf("%.17g", x), collapse = "\n"), "\n")
-  f <- csv_write(txt)
-  want <- csv_readr(f)
-  expect_csv_both(f, want)
+  expect_csv_like_readr(txt)
 })
 
 test_that("read_csv_gpu() guesses from the rows readr samples (guess_max)", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   # readr (vroom 1.7) guesses from guess_max rows: rows 0, step, 2 * step, ...
   # (step = n %/% guess_max, 0-based) and always the last row. 3000 rows and
   # guess_max = 10: step 300.
@@ -157,13 +154,10 @@ test_that("read_csv_gpu() guesses from the rows readr samples (guess_max)", {
 })
 
 test_that("read_csv_gpu() follows readr's guessing rules for leading zeros and empty columns", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   # "007" is not a number to readr; "0.5" is; an empty file body is character
-  f <- csv_write("a,b,c\n007,0.5,x\n010,0,y\n")
-  expect_csv_both(f, csv_readr(f))
-  g <- csv_write("a,b\n1,x\n2,y\n")
-  expect_csv_both(g, csv_readr(g, n_max = 0), n_max = 0)
+  expect_csv_like_readr("a,b,c\n007,0.5,x\n010,0,y\n")
+  expect_csv_like_readr("a,b\n1,x\n2,y\n", n_max = 0)
 })
 
 # -----------------------------------------------------------------------------
@@ -171,9 +165,8 @@ test_that("read_csv_gpu() follows readr's guessing rules for leading zeros and e
 # -----------------------------------------------------------------------------
 
 test_that("read_csv_gpu() reads NA and empty fields as missing by default, quoted or not", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write(paste0(
+  skip_if_no_readr()
+  expect_csv_like_readr(paste0(
     "num,chr,lgl\n",
     "1,a,TRUE\n",
     "NA,NA,NA\n",
@@ -181,13 +174,10 @@ test_that("read_csv_gpu() reads NA and empty fields as missing by default, quote
     "\"NA\",\"\",\"NA\"\n",
     "4,d,FALSE\n"
   ))
-  want <- csv_readr(f)
-  expect_csv_both(f, want)
 })
 
 test_that("read_csv_gpu(na =) takes the missing-value strings, and not libcudf's defaults", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   # strings libcudf (like pandas) would read as missing by default stay strings
   f <- csv_write("a,b,c\n1,x,NULL\n-,missing,n/a\n3,NA,#N/A\n")
   expect_csv_both(f, csv_readr(f, na = c("-", "missing")), na = c("-", "missing"))
@@ -195,12 +185,9 @@ test_that("read_csv_gpu(na =) takes the missing-value strings, and not libcudf's
 })
 
 test_that("read_csv_gpu(na = character()) keeps empty strings in a character column", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a,b\nx,1\n,2\n\"\",3\nNA,4\n")
-  want <- csv_readr(f, na = character())
+  skip_if_no_readr()
+  want <- expect_csv_like_readr("a,b\nx,1\n,2\n\"\",3\nNA,4\n", na = character())
   expect_identical(want$a, c("x", "", "", "NA"))
-  expect_csv_both(f, want, na = character())
 })
 
 # -----------------------------------------------------------------------------
@@ -208,9 +195,8 @@ test_that("read_csv_gpu(na = character()) keeps empty strings in a character col
 # -----------------------------------------------------------------------------
 
 test_that("read_csv_gpu() reads quoted fields with delimiters, doubled quotes and newlines", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write(paste0(
+  skip_if_no_readr()
+  want <- expect_csv_like_readr(paste0(
     "id,text,n\n",
     "1,\"a, b\",10\n",
     "2,\"she said \"\"hi\"\"\",20\n",
@@ -218,81 +204,56 @@ test_that("read_csv_gpu() reads quoted fields with delimiters, doubled quotes an
     "4,plain,40\n",
     "5,\"été 中文\",50\n"
   ))
-  want <- csv_readr(f)
   expect_identical(want$text[[3L]], "line one\nline two")
-  expect_csv_both(f, want)
 })
 
 test_that("read_csv_gpu(quote =) takes another quote character", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a,b\n'x, y',1\n'z',2\n")
-  expect_csv_both(f, csv_readr(f, quote = "'"), quote = "'")
+  skip_if_no_readr()
+  expect_csv_like_readr("a,b\n'x, y',1\n'z',2\n", quote = "'")
 })
 
 test_that("read_csv_gpu() reads Windows line endings and skips blank lines", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a,b\r\n1,x\r\n2,y\r\n")
-  expect_csv_both(f, csv_readr(f))
-  g <- csv_write("a,b\n1,x\n\n2,y\n")
-  expect_csv_both(g, csv_readr(g))
+  skip_if_no_readr()
+  expect_csv_like_readr("a,b\r\n1,x\r\n2,y\r\n")
+  expect_csv_like_readr("a,b\n1,x\n\n2,y\n")
 })
 
 test_that("read_csv_gpu() reads a last line without a newline", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a,b\n1,x\n2,y")
-  expect_csv_both(f, csv_readr(f))
+  skip_if_no_readr()
+  expect_csv_like_readr("a,b\n1,x\n2,y")
 })
 
 test_that("read_csv_gpu() trims spaces around unquoted fields, like readr", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a,b,c\n 1 , x ,2020-01-01\n2,  y,  2020-01-02  \n")
-  expect_csv_both(f, csv_readr(f))
+  skip_if_no_readr()
+  expect_csv_like_readr("a,b,c\n 1 , x ,2020-01-01\n2,  y,  2020-01-02  \n")
 })
 
 test_that("read_csv_gpu() reads a quoted field with spaces outside its quotes like readr", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a,b\n1, \"x\"\n2, \"NA\"\n3,\"y\" \n")
-  want <- csv_readr(f)
+  skip_if_no_readr()
+  want <- expect_csv_like_readr("a,b\n1, \"x\"\n2, \"NA\"\n3,\"y\" \n")
   expect_identical(want$b, c("x", NA, "y"))
-  expect_csv_both(f, want)
-  g <- csv_write("a,b\n1, \"2.5\"\n2, \"3\"\n")
-  want_g <- csv_readr(g)
+  want_g <- expect_csv_like_readr("a,b\n1, \"2.5\"\n2, \"3\"\n")
   expect_identical(want_g$b, c(2.5, 3))
-  expect_csv_both(g, want_g)
 })
 
 test_that("read_csv_gpu() skips lines of only spaces, before the header and between rows", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a,b\n1,x\n   \n2,y\n")
-  want <- csv_readr(f)
+  skip_if_no_readr()
+  want <- expect_csv_like_readr("a,b\n1,x\n   \n2,y\n")
   expect_identical(nrow(want), 2L)
-  expect_csv_both(f, want)
-  g <- csv_write("   \na,b\n1,x\n")
-  want_g <- csv_readr(g)
+  want_g <- expect_csv_like_readr("   \na,b\n1,x\n")
   expect_identical(names(want_g), c("a", "b"))
-  expect_csv_both(g, want_g)
 })
 
 test_that("read_csv_gpu(delim =) reads other delimiters", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a\tb\tc\n1\tx\t2.5\n2\ty\t3.5\n")
-  expect_csv_both(f, csv_readr_delim(f, delim = "\t"), delim = "\t")
-  g <- csv_write("a|b\n1|x\n2|y\n")
-  expect_csv_both(g, csv_readr_delim(g, delim = "|"), delim = "|")
+  skip_if_no_readr()
+  expect_csv_like_readr("a\tb\tc\n1\tx\t2.5\n2\ty\t3.5\n", delim = "\t")
+  expect_csv_like_readr("a|b\n1|x\n2|y\n", delim = "|")
 })
 
 test_that("read_csv_gpu(decimal_mark =) reads a comma decimal mark", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("a;b;c\n1,5;x;3\n-2,25;y;4\n")
-  want <- csv_readr_delim(f, delim = ";", locale = readr::locale(decimal_mark = ","))
+  want <- csv_readr(f, delim = ";", locale = readr::locale(decimal_mark = ","))
   expect_identical(want$a, c(1.5, -2.25))
   expect_csv_both(f, want, delim = ";", decimal_mark = ",")
 })
@@ -302,36 +263,27 @@ test_that("read_csv_gpu(decimal_mark =) reads a comma decimal mark", {
 # -----------------------------------------------------------------------------
 
 test_that("read_csv_gpu(col_names = FALSE) names the columns X1, X2, ... like readr", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("1,x,2020-01-01\n2,y,2020-01-02\n")
-  want <- csv_readr(f, col_names = FALSE)
+  skip_if_no_readr()
+  want <- expect_csv_like_readr("1,x,2020-01-01\n2,y,2020-01-02\n", col_names = FALSE)
   expect_identical(names(want), c("X1", "X2", "X3"))
-  expect_csv_both(f, want, col_names = FALSE)
 })
 
 test_that("read_csv_gpu(col_names = <names>) reads the first line as data", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("1,x\n2,y\n")
-  expect_csv_both(f, csv_readr(f, col_names = c("p", "q")), col_names = c("p", "q"))
+  skip_if_no_readr()
+  expect_csv_like_readr("1,x\n2,y\n", col_names = c("p", "q"))
 })
 
 test_that("read_csv_gpu(skip =) skips lines before the header", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("a note\nanother note\na,b\n1,x\n2,y\n")
   expect_csv_both(f, csv_readr(f, skip = 2), skip = 2)
   expect_csv_both(f, csv_readr(f, skip = 3, col_names = FALSE), skip = 3, col_names = FALSE)
 })
 
 test_that("read_csv_gpu(skip =) counts a quoted field across lines as one record, and is fast", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("\"note\nmore\",z\na,b\n1,2\n")
-  want <- csv_readr(f, skip = 1)
+  skip_if_no_readr()
+  want <- expect_csv_like_readr("\"note\nmore\",z\na,b\n1,2\n", skip = 1)
   expect_identical(names(want), c("a", "b"))
-  expect_csv_both(f, want, skip = 1)
   # a quote inside an unquoted header field is a plain character. (readr 2.2.0
   # toggles its quote state there while finding the header line and returns 7
   # columns and no rows, though it reads such a quote in a data row as text;
@@ -354,8 +306,7 @@ test_that("read_csv_gpu(skip =) counts a quoted field across lines as one record
 })
 
 test_that("read_csv_gpu(n_max =) reads at most that many data rows", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("a,b\n1,x\n2,y\n3,z\n4,w\n")
   expect_csv_both(f, csv_readr(f, n_max = 2), n_max = 2)
   expect_csv_both(f, csv_readr(f, n_max = 0), n_max = 0)
@@ -365,8 +316,7 @@ test_that("read_csv_gpu(n_max =) reads at most that many data rows", {
 })
 
 test_that("read_csv_gpu() reads a file with a header and no rows", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("a,b,c\n")
   want <- csv_readr(f)
   expect_identical(nrow(want), 0L)
@@ -378,17 +328,13 @@ test_that("read_csv_gpu() reads a file with a header and no rows", {
 })
 
 test_that("read_csv_gpu() repairs duplicate and empty column names like readr", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a,a,\n1,2,3\n")
-  want <- csv_readr(f)
+  skip_if_no_readr()
+  want <- expect_csv_like_readr("a,a,\n1,2,3\n")
   expect_identical(names(want), c("a...1", "a...2", "...3"))
-  expect_csv_both(f, want)
 })
 
 test_that("read_csv_gpu() drops a UTF-8 byte order mark", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- withr::local_tempfile(fileext = ".csv")
   writeBin(c(as.raw(c(0xef, 0xbb, 0xbf)), charToRaw("a,b\n1,x\n")), f)
   want <- csv_readr(f)
@@ -401,8 +347,7 @@ test_that("read_csv_gpu() drops a UTF-8 byte order mark", {
 # -----------------------------------------------------------------------------
 
 test_that("read_csv_gpu(col_types =) declares types by R type name; the rest are guessed", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write(paste0(
     "i,d,c,l,dt,ts,g\n",
     "1,1,001,TRUE,2020-01-01,2020-01-01 10:00:00,7\n",
@@ -423,8 +368,7 @@ test_that("read_csv_gpu(col_types =) declares types by R type name; the rest are
 })
 
 test_that("read_csv_gpu() reads integers past 2^31 - 1 as readr does", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("a,b\n2147483647,1\n2147483648,2\n-2147483649,3\n3000000000,4\n9007199254740993,5\n")
   # guessed: a double, as in readr (9007199254740993 rounds to the nearest double)
   expect_csv_both(f, csv_readr(f))
@@ -435,8 +379,7 @@ test_that("read_csv_gpu() reads integers past 2^31 - 1 as readr does", {
 })
 
 test_that("read_csv_gpu(col_types = c(x = 'integer64')) keeps 64-bit integers exact", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   skip_if_not_installed("bit64")
   skip_if_not_installed("vroom")
   f <- csv_write("a,b\n9223372036854775807,x\n-9223372036854775807,y\n9007199254740993,z\nNA,w\n")
@@ -446,8 +389,7 @@ test_that("read_csv_gpu(col_types = c(x = 'integer64')) keeps 64-bit integers ex
 })
 
 test_that("read_csv_gpu() reads a value that doesn't parse as its declared type as NA", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("a,b,c,d\n1,1,TRUE,2020-01-01\nabc,x,maybe,not a date\n3,2.5,FALSE,2020-01-03\n")
   want <- csv_readr(f, col_types = readr::cols(a = readr::col_double(), b = readr::col_integer(),
                                                 c = readr::col_logical(), d = readr::col_date()))
@@ -460,8 +402,7 @@ test_that("read_csv_gpu() reads a value that doesn't parse as its declared type 
 })
 
 test_that("read_csv_gpu() reads logical values as readr does", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   # guessed: T/F/t/f/TRUE/... are logical, 1/0 are numbers
   f <- csv_write("a,b,c\nT,TRUE,1\nF,FALSE,0\nt,True,1\nf,false,0\n")
   want <- csv_readr(f)
@@ -473,8 +414,7 @@ test_that("read_csv_gpu() reads logical values as readr does", {
 })
 
 test_that("read_csv_gpu() reads strings as character, never factor", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("g\na\nb\na\n")
   got <- collect(read_csv_gpu(f, lazy = FALSE))
   expect_type(got$g, "character")
@@ -486,8 +426,7 @@ test_that("read_csv_gpu() reads strings as character, never factor", {
 # -----------------------------------------------------------------------------
 
 test_that("read_csv_gpu(columns =) reads only those columns, in the order given", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("a,b,c,d\n1,x,2020-01-01,TRUE\n2,y,2020-01-02,FALSE\n")
   want <- csv_readr(f, col_select = c("d", "b"))
   expect_csv_both(f, want, columns = c("d", "b"))
@@ -498,8 +437,7 @@ test_that("read_csv_gpu(columns =) reads only those columns, in the order given"
 })
 
 test_that("a lazy read_csv_gpu() is a scan that verbs build on, and explain() shows it", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("a,b,c\n1,x,10\n2,y,20\n3,z,30\n")
   lazy <- read_csv_gpu(f, lazy = TRUE)
   expect_identical(names(lazy), c("a", "b", "c"))
@@ -530,8 +468,7 @@ test_that("column pruning from later verbs reaches the CSV reader", {
 })
 
 test_that("a lazy CSV scan joins, groups and summarises like the readr table", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write("k,v\na,1\nb,2\na,3\nc,NA\n")
   g <- csv_write("k,w\na,x\nb,y\n")
   got <- read_csv_gpu(f, lazy = TRUE) |>
@@ -578,8 +515,7 @@ expect_gpu_alive <- function() {
 }
 
 test_that("read_csv_gpu() reads a lone quote between spaces like readr, and the GPU keeps working", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   cases <- c(
     mid = "a,b\n1, \" \n2,x\n",
     mid_tab = "a,b,c\n1,\t\"\t,z\n2,x,y\n",
@@ -597,8 +533,7 @@ test_that("read_csv_gpu() reads a lone quote between spaces like readr, and the 
 })
 
 test_that("a file ending in an opening quote reads like readr or is a classed error, never a GPU fault", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   for (txt in c("a,b\n1,x\n2,\"", "a,b\n1,x\n2,\" ")) {
     f <- csv_write(txt)
     want <- csv_readr(f)
@@ -613,8 +548,7 @@ test_that("a file ending in an opening quote reads like readr or is a classed er
 })
 
 test_that("the rows of a CSV read don't depend on the columns read", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   # a row whose first field is spaces and whose data is in a later column
   f <- csv_write("a,b,c,d\n1,2,3,4\n  ,,9,\n5,6,7,8\n")
   want <- csv_readr(f)
@@ -640,18 +574,15 @@ test_that("the rows of a CSV read don't depend on the columns read", {
 })
 
 test_that("a line of only delimiters and spaces or tabs reads like readr", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
-  f <- csv_write("a\tb\tc\n1\t2\t3\n\t\t\n4\t5\t6\n")
-  expect_csv_both(f, csv_readr_delim(f, delim = "\t"), delim = "\t")
+  skip_if_no_readr()
+  expect_csv_like_readr("a\tb\tc\n1\t2\t3\n\t\t\n4\t5\t6\n", delim = "\t")
   g <- csv_write("a,b\nx,1\n  ,\ny,2\n")
   expect_csv_both(g, csv_readr(g))
   expect_csv_both(g, csv_readr(g, na = character()), na = character())
 })
 
 test_that("read_csv_gpu(n_max =) stays fast past many blank-looking lines", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   f <- csv_write(paste0(paste(c("a,b", "1,x", rep("   ", 8000), paste0(2:10, ",y")), collapse = "\n"), "\n"))
   want <- csv_readr(f, n_max = 3)
   elapsed <- system.time(got <- collect(read_csv_gpu(f, n_max = 3, lazy = FALSE)))[["elapsed"]]
@@ -662,8 +593,7 @@ test_that("read_csv_gpu(n_max =) stays fast past many blank-looking lines", {
 })
 
 test_that("quotes inside values written by write.csv() and write_csv() are kept", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   x <- data.frame(id = 1:5, txt = c('"Yes" ', ' "a" and "b"', '"He said "hi" to me" ', "plain",
                                      '"to be" or not "to be" '))
   f <- withr::local_tempfile(fileext = ".csv")
@@ -685,8 +615,7 @@ test_that("quotes inside values written by write.csv() and write_csv() are kept"
 })
 
 test_that("with na = character(), a field a short row doesn't have is an empty string, as in readr", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   types <- c(a = "character", b = "character", c = "character")
   for (eol in c("\n", "\r\n")) {
     f <- csv_write(paste0("a,b,c", eol, "x,y,z", eol, "w", eol))
@@ -700,8 +629,7 @@ test_that("with na = character(), a field a short row doesn't have is an empty s
 })
 
 test_that("n_max doesn't bring back a short last line without a line end", {
-  skip_if_no_gpu()
-  skip_if_not_installed("readr")
+  skip_if_no_readr()
   types <- c(a = "character", b = "character")
   for (txt in c("a,b\n1,x\n\n2,y\n3", "a,b\n1,x\n   \n2,y\n3", "a,b\r\n1,x\r\n\r\n2,y\r\n3")) {
     f <- csv_write(txt)
@@ -712,8 +640,7 @@ test_that("n_max doesn't bring back a short last line without a line end", {
                        nrow(want))
     }
   }
-  g <- csv_write("a,b\n1,2\n\n3,4\nx")
-  expect_csv_both(g, csv_readr(g, n_max = 3), n_max = 3)
+  expect_csv_like_readr("a,b\n1,2\n\n3,4\nx", n_max = 3)
 })
 
 # -----------------------------------------------------------------------------

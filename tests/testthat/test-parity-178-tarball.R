@@ -1,30 +1,13 @@
-# Acceptance tests for #178, the built package: the source tarball has no src/
-# and nothing to compile, it installs with every compiler disabled and no CUDA
-# in sight, and the installed package loads without a binding (no GPU, and a
-# native call says the binding is missing) or with the development binding
-# named by CUPLYR_BINDING (pipelines run on the GPU). A binding whose
-# registered routines differ from the installed manifest is refused, naming the
-# routine that differs.
+# The built package: the source tarball has no src/ and nothing to compile, it
+# installs with every compiler disabled and no CUDA in sight, and the installed
+# package loads without a binding (no GPU, and a native call says the binding is
+# missing) or with the development binding named by CUPLYR_BINDING (pipelines run
+# on the GPU). A binding whose registered routines differ from the installed
+# manifest is refused, naming the routine that differs.
 #
 # The tarball is built once for the file (scripts/build-tarball.sh, as
 # tools/check does) and installed once into a temporary library; nothing is
 # installed anywhere else.
-
-p178t_root <- function() {
-  root <- normalizePath(testthat::test_path("..", ".."), mustWork = FALSE)
-  if (file.exists(file.path(root, "DESCRIPTION")) && dir.exists(file.path(root, "R")) &&
-      file.exists(file.path(root, "scripts", "build-tarball.sh"))) {
-    root
-  } else {
-    NULL
-  }
-}
-
-p178t_skip_if_no_source <- function() {
-  root <- p178t_root()
-  skip_if(is.null(root), "package source tree not available in this test context")
-  root
-}
 
 # Build and install state shared by the tests of this file.
 p178t_state <- new.env(parent = emptyenv())
@@ -37,11 +20,11 @@ p178t_dir <- function() {
   p178t_state$dir
 }
 
-p178t_r <- function() file.path(R.home("bin"), "R")
-
 p178t_tarball <- function() {
   if (!is.null(p178t_state$tarball)) return(p178t_state$tarball)
-  root <- p178t_skip_if_no_source()
+  root <- cuplyr_source_root()
+  skip_if(is.null(root) || !file.exists(file.path(root, "scripts", "build-tarball.sh")),
+          "package source tree not available in this test context")
   out <- file.path(p178t_dir(), "out")
   stage <- file.path(p178t_dir(), "stage")
   dir.create(out)
@@ -70,7 +53,8 @@ p178t_install <- function() {
   env <- c(R_MAKEVARS_USER = makevars, CUPLYR_BINDING = "", CUDA_HOME = "", CUDF_HOME = "",
            CUPLYR_WHEEL_PREFIX = "", CUDA_VISIBLE_DEVICES = "")
   log <- suppressWarnings(system2(
-    p178t_r(), c("CMD", "INSTALL", "--no-docs", paste0("--library=", shQuote(lib)), shQuote(tarball)),
+    file.path(R.home("bin"), "R"),
+    c("CMD", "INSTALL", "--no-docs", paste0("--library=", shQuote(lib)), shQuote(tarball)),
     stdout = TRUE, stderr = TRUE, env = paste0(names(env), "=", shQuote(env))
   ))
   p178t_state$install_log <- log
@@ -79,32 +63,12 @@ p178t_install <- function() {
   lib
 }
 
-p178t_read_manifest <- function(path) {
-  m <- utils::read.delim(path, colClasses = "character", quote = "", comment.char = "")
-  m$nargs <- as.integer(m$nargs)
-  m
-}
-
-p178t_source_hash <- function(dir) {
-  files <- list.files(dir, recursive = TRUE)
-  files <- files[!grepl("\\.(o|so|d)$", files) & files != "src/Makevars"]
-  files <- files[order(files, method = "radix")]
-  sums <- unname(tools::sha256sum(file.path(dir, files)))
-  txt <- paste0(sums, "  ", files, "\n", collapse = "")
-  tmp <- tempfile("p178t-hash-")
-  on.exit(unlink(tmp), add = TRUE)
-  writeBin(charToRaw(txt), tmp)
-  unname(tools::sha256sum(tmp))
-}
-
-p178t_dev_binding <- function() {
-  b <- Sys.getenv("CUPLYR_BINDING")
-  if (!nzchar(b)) {
-    root <- p178t_root()
-    if (!is.null(root)) b <- file.path(root, "inst", "binding", "cuplyr.so")
-  }
-  skip_if(!nzchar(b) || !file.exists(b), "no built binding (run tools/build)")
-  normalizePath(b)
+# The library of the installed package; a skip when the install failed (its own
+# test fails then).
+p178t_lib <- function() {
+  lib <- p178t_install()
+  skip_if(p178t_state$install_status != 0L, "the install failed (see the install test)")
+  lib
 }
 
 # In a fresh session: the installed package from `lib`, then the state below.
@@ -169,18 +133,14 @@ test_that("the tarball installs with every compiler disabled and no CUDA, compil
 })
 
 test_that("the installed binding sources hash to the recorded value", {
-  skip_if_not(exists("sha256sum", envir = asNamespace("tools"), inherits = FALSE),
-              "tools::sha256sum() needs R >= 4.5")
-  lib <- p178t_install()
-  skip_if(p178t_state$install_status != 0L, "the install failed (see the install test)")
+  lib <- p178t_lib()
   pkg <- file.path(lib, "cuplyr")
   recorded <- trimws(readLines(file.path(pkg, "binding-source.sha256"), n = 1L, warn = FALSE))
-  expect_identical(p178t_source_hash(file.path(pkg, "binding")), recorded)
+  expect_identical(binding_dir_hash(file.path(pkg, "binding")), recorded)
 })
 
 test_that("without a binding the installed package loads, has no GPU, and native calls say why", {
-  lib <- p178t_install()
-  skip_if(p178t_state$install_status != 0L, "the install failed (see the install test)")
+  lib <- p178t_lib()
   # an empty cache of its own: a managed runtime in the user's cache, or in the
   # one tools/runtime-check names, would be a binding this child can find
   cache <- withr::local_tempdir("p178t-cache-")
@@ -201,9 +161,8 @@ test_that("without a binding the installed package loads, has no GPU, and native
 
 test_that("with CUPLYR_BINDING the installed package runs pipelines on the development binding", {
   skip_if_no_gpu()
-  lib <- p178t_install()
-  skip_if(p178t_state$install_status != 0L, "the install failed (see the install test)")
-  dev <- p178t_dev_binding()
+  lib <- p178t_lib()
+  dev <- built_binding()
 
   res <- gpu_child_r(function(lib, probe) {
     state <- probe(lib)
@@ -231,13 +190,12 @@ test_that("with CUPLYR_BINDING the installed package runs pipelines on the devel
 })
 
 test_that("a binding whose routines differ from the installed manifest is refused, naming the routine", {
-  lib <- p178t_install()
-  skip_if(p178t_state$install_status != 0L, "the install failed (see the install test)")
-  dev <- p178t_dev_binding()
+  lib <- p178t_lib()
+  dev <- built_binding()
   path <- file.path(lib, "cuplyr", "native-symbols.tsv")
   original <- readLines(path, warn = FALSE)
   withr::defer(writeLines(original, path))
-  m <- p178t_read_manifest(path)
+  m <- read_native_manifest(path)
 
   # A routine the manifest expects and the binding doesn't register.
   writeLines(c(original, "_cuplyr_no_such_routine\t0"), path)

@@ -1,6 +1,6 @@
-# #109: a filter() on a lazy parquet scan whose conditions are only partly
-# pushed into the reader keeps above the scan only the conditions that weren't
-# pushed. The whole filter stays (as before) when a remaining condition could
+# A filter() on a lazy parquet scan whose conditions are only partly pushed into
+# the reader keeps above the scan only the conditions that weren't pushed (#109).
+# The whole filter stays when a remaining condition could
 # take its type from a sibling (a missing literal such as a bare `NA` or
 # `if_else(l, NA, NA)`) or when the filter holds a checked-integer predicate.
 # The rows never change: they are dplyr's, with pushdown on or off.

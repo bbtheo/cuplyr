@@ -1,13 +1,12 @@
-# F118: the quick, fixed-seed slice of the randomized differential test.
+# The quick, fixed-seed slice of the randomized differential test.
 #
 # Each seed builds a random table and a random dplyr pipeline (helper-fuzz.R),
 # runs it on a tibble and on a tbl_gpu, eager and lazy, and compares values,
 # types, row order, grouping, errors and warnings. The seeds are fixed so this
 # is deterministic; `tools/fuzz` runs the same cases by the thousand.
 #
-# A seed that exposes a bug is skipped with the finding it belongs to
-# (fuzz_quick_skips(): seed -> finding id), so it can be turned on as each bug
-# is fixed. A new bug found by a changed seed list is a finding, not a skip.
+# A seed that exposes a known bug is skipped with the finding it belongs to
+# (fuzz_quick_skips()). A new bug found by a changed seed list is not a skip.
 
 skips <- fuzz_quick_skips()
 

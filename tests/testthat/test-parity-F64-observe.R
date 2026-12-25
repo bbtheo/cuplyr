@@ -1,17 +1,12 @@
-# F64 acceptance tests (PM-owned): the perf harness records the gate's
-# observations for the merge-queue ratchet.
+# The perf harness records the gate's observations for the merge-queue ratchet: with
+# CUPLYR_PERF_OBSERVATIONS=<path>, expect_no_perf_regression() appends one TSV row per
+# benchmark. observed_s = current_s / scale is the value the 1.5x check compares with
+# the baseline. An id with no baseline entry is timed and recorded too (then skipped),
+# so new benchmarks can enter the baseline.
 #
-# With CUPLYR_PERF_OBSERVATIONS=<path>, expect_no_perf_regression() appends
-# one TSV row per benchmark: id, calibration, current_s, raw_scale, scale,
-# observed_s, iterations, reps. observed_s = current_s / scale is the value
-# the 1.5x check compares against the baseline (the calibrated median), so it
-# is what the ratchet may store. An id with no baseline entry is timed and
-# recorded too (then still skipped), so new benchmarks can enter the baseline.
-#
-# Temp baselines only: CUPLYR_PERF_BASELINE points at a tempfile. The
-# calibration entries are set from this process's own (cached) probe readings,
-# so the kernel raw scale is exactly 1 and the transfer raw scale is exactly
-# the factor chosen below.
+# CUPLYR_PERF_BASELINE points at a tempfile. Its calibration entries are set from this
+# process's own (cached) probe readings, so the kernel raw scale is exactly 1 and the
+# transfer raw scale exactly the factor chosen below.
 
 f64o_transfer_factor <- 1.1
 
@@ -51,11 +46,15 @@ f64o_read <- function(path) {
   utils::read.delim(path, sep = "\t", stringsAsFactors = FALSE)
 }
 
+f64o_check <- function(id, ...) {
+  suppressMessages(expect_no_perf_regression(id, f64o_fn(), ...))
+}
+
 f64o_cols <- c("id", "calibration", "current_s", "raw_scale", "scale", "observed_s", "iterations", "reps")
 
 test_that("F64 observe: a kernel benchmark records its median with scale 1", {
   ws <- f64o_setup()
-  suppressMessages(expect_no_perf_regression("f64_existing_kernel", f64o_fn()))
+  f64o_check("f64_existing_kernel")
   expect_true(file.exists(ws$obs))
   o <- f64o_read(ws$obs)
   expect_true(all(f64o_cols %in% names(o)))
@@ -72,7 +71,7 @@ test_that("F64 observe: a kernel benchmark records its median with scale 1", {
 
 test_that("F64 observe: a transfer benchmark divides its ambient scale out", {
   ws <- f64o_setup()
-  suppressMessages(expect_no_perf_regression("f64_existing_transfer", f64o_fn(), calibration = "transfer"))
+  f64o_check("f64_existing_transfer", calibration = "transfer")
   o <- f64o_read(ws$obs)
   expect_equal(nrow(o), 1)
   expect_identical(o$calibration, "transfer")
@@ -84,10 +83,7 @@ test_that("F64 observe: a transfer benchmark divides its ambient scale out", {
 
 test_that("F64 observe: a benchmark with no baseline entry is timed, recorded and still skipped", {
   ws <- f64o_setup()
-  res <- tryCatch(
-    suppressMessages(expect_no_perf_regression("f64_brand_new", f64o_fn())),
-    skip = function(e) e
-  )
+  res <- tryCatch(f64o_check("f64_brand_new"), skip = identity)
   expect_s3_class(res, "skip")
   expect_match(conditionMessage(res), "f64_brand_new")
   o <- f64o_read(ws$obs)
@@ -99,8 +95,8 @@ test_that("F64 observe: a benchmark with no baseline entry is timed, recorded an
 
 test_that("F64 observe: rows append under a single header", {
   ws <- f64o_setup()
-  suppressMessages(expect_no_perf_regression("f64_existing_kernel", f64o_fn()))
-  suppressMessages(expect_no_perf_regression("f64_existing_transfer", f64o_fn(), calibration = "transfer"))
+  f64o_check("f64_existing_kernel")
+  f64o_check("f64_existing_transfer", calibration = "transfer")
   lines <- readLines(ws$obs)
   expect_equal(sum(startsWith(lines, "id\t")), 1)
   o <- f64o_read(ws$obs)
@@ -109,18 +105,15 @@ test_that("F64 observe: rows append under a single header", {
 
 test_that("F64 observe: nothing is recorded without CUPLYR_PERF_OBSERVATIONS", {
   ws <- f64o_setup(observations = FALSE)
-  suppressMessages(expect_no_perf_regression("f64_existing_kernel", f64o_fn()))
-  res <- tryCatch(
-    suppressMessages(expect_no_perf_regression("f64_brand_new", f64o_fn())),
-    skip = function(e) e
-  )
+  f64o_check("f64_existing_kernel")
+  res <- tryCatch(f64o_check("f64_brand_new"), skip = identity)
   expect_s3_class(res, "skip")
   expect_false(file.exists(ws$obs))
 })
 
 test_that("F64 observe: a failing benchmark is still recorded", {
   ws <- f64o_setup()
-  suppressMessages(expect_failure(expect_no_perf_regression("f64_too_slow", f64o_fn())))
+  expect_failure(f64o_check("f64_too_slow"))
   o <- f64o_read(ws$obs)
   expect_identical(o$id, "f64_too_slow")
   expect_true(o$observed_s > 1e-9)
@@ -130,19 +123,13 @@ test_that("F64 observe: a new id without a calibration entry is an error when ob
   # The gate and tools/perf set CUPLYR_PERF_OBSERVATIONS: a baseline they can't
   # use must not pass as a skip (#315).
   ws <- f64o_setup(calibration = FALSE)
-  expect_error(
-    suppressMessages(expect_no_perf_regression("f64_brand_new", f64o_fn())),
-    class = "cuplyr_perf_baseline_error"
-  )
+  expect_error(f64o_check("f64_brand_new"), class = "cuplyr_perf_baseline_error")
   expect_false(file.exists(ws$obs))
 })
 
 test_that("F64 observe: without observations a new id with no calibration entry is still skipped", {
   ws <- f64o_setup(observations = FALSE, calibration = FALSE)
-  res <- tryCatch(
-    suppressMessages(expect_no_perf_regression("f64_brand_new", f64o_fn())),
-    skip = function(e) e
-  )
+  res <- tryCatch(f64o_check("f64_brand_new"), skip = identity)
   expect_s3_class(res, "skip")
   expect_false(file.exists(ws$obs))
 })

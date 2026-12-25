@@ -1,8 +1,7 @@
-# F68b round 3: the lazy-only shortcuts (compute()/collect() of a pending plan).
-# Each must give exactly what the general code gives: the optimizer's
-# settled-chain path (settled_chain()/settled_prune(), R/optimizer.R) is
-# compared with the passes it stands for, and with optimize_ast() run with the
-# shortcut switched off (settled_chain() mocked to "not settled").
+# The shortcuts of a pending plan's compute()/collect() must give exactly what the general
+# code gives: the optimizer's settled-chain path (settled_chain()/settled_prune(),
+# R/optimizer.R) is compared with the passes it stands for, and with optimize_ast() run with
+# settled_chain() mocked to "not settled".
 
 f68b_schema <- list(names = c("a", "b", "c", "d"), types = c("FLOAT64", "FLOAT64", "INT32", "STRING"))
 

@@ -1,4 +1,4 @@
-# F67: round(x, digits) on the GPU equals R's round() exactly.
+# round(x, digits) on the GPU equals R's round() exactly.
 #
 # R >= 4.0.0 (src/nmath/fround.c, R 4.6.1): for digits != 0 R computes the two
 # candidates xd = floor(|x| * 10^d) / 10^d and xu = ceil(|x| * 10^d) / 10^d
@@ -140,6 +140,14 @@ test_that("round() of integer and logical columns is a double", {
   })
 })
 
+test_that("round() of integer and logical columns is a double that keeps x", {
+  skip_if_no_gpu()
+  df <- data.frame(i = c(5L, -12L, 0L, NA, 1234L), l = c(TRUE, FALSE, NA, TRUE, FALSE))
+  f67_check(df, function(d) mutate(d, a = round(i, 2), b = round(i, 0), c = round(i, -1),
+                                   e = round(l, 1), f = round(i, 1.5), g = round(i, 400)))
+  f67_check(df, function(d) mutate(d, a = round(i, -400), b = round(l, -2), c = round(i, -2.4)))
+})
+
 test_that("round(x, digits) is native and exact in filter, grouped mutate and summarise", {
   skip_if_no_gpu()
   v <- (0:1999) / 100
@@ -160,8 +168,7 @@ test_that("round(x, digits) is native and exact in filter, grouped mutate and su
 test_that("group_by() on a round() expression gives R's groups", {
   skip_if_no_gpu()
   # No value rounds to zero: a group holding both +0 and -0 keys takes the
-  # sign of its first row in dplyr, while cudf's groupby picks any row (a
-  # separate group-key bug, on dev before F67 too, reported by the F67 PM).
+  # sign of its first row in dplyr, while cudf's groupby picks any row.
   v <- (6:2999) / 100
   df <- data.frame(x = c(v, -v))
   f67_check(df, function(d) d |> group_by(r = round(x, 1)) |> summarise(n = n()))
@@ -184,8 +191,7 @@ test_that("the digits argument: named, integer, environment values and folded co
       f = round(x, k + 1), h = round(x, -(2))
     )
   })
-  # Reordered named arguments take the CPU route by design (F19-a2); the
-  # result must still be R's.
+  # Reordered named arguments take the CPU route by design.
   f67_check(df, function(d) mutate(d, i = round(digits = 1, x = x)), native = FALSE)
 })
 
@@ -212,13 +218,44 @@ test_that("signif() matches R", {
 
 test_that("round(x, digits) holds a bounded amount of GPU memory", {
   skip_if_no_gpu()
-  # Dev's cudf::round allocated only its output; R's rule needs a few
-  # intermediates, but not one live column per step (a 1.2e8-row round(x, 2)
-  # ran out of memory in round 1). Peak at most 4 FLOAT64 columns of x's size.
+  # R's rule needs a few intermediates, but not one live column per step: at
+  # most 4 FLOAT64 columns of x's size.
   n <- 1e7
   g <- tbl_gpu(data.frame(x = runif(n, -100, 100)))
   for (dg in c(2, -1, 310)) {
     tr <- gpu_alloc_tracking(mutate(g, r = round(x, !!dg)))
     expect_lte(tr$peak_bytes, 4 * 8 * n, label = sprintf("peak bytes of round(x, %s)", dg))
   }
+})
+
+test_that("round() with a logical digits value and a folded constant digits", {
+  skip_if_no_gpu()
+  df <- data.frame(x = c(1.05, 7.55, 0.15, -1.05, 1250, NA))
+  f67_check(df, function(d) dplyr::mutate(d, a = round(x, TRUE), b = round(x, 2 - 3), c = round(x, 3 %/% 2)))
+})
+
+test_that("round() with three arguments is dplyr's error", {
+  skip_if_no_gpu()
+  df <- data.frame(x = c(1.5, 2.5))
+  # dplyr's error, caused by R's own error from round()
+  want <- tryCatch(dplyr::mutate(tibble::as_tibble(df), r = round(x, 1, 2)), error = identity)
+  expect_s3_class(want, "dplyr:::mutate_error")
+  msg <- conditionMessage(want$parent)
+  expect_error(dplyr::mutate(tbl_gpu(df), r = round(x, 1, 2)) |> dplyr::collect(), msg, fixed = TRUE)
+  expect_error(dplyr::mutate(tbl_gpu(df, lazy = TRUE), r = round(x, 1, 2)) |> dplyr::collect(),
+               msg, fixed = TRUE)
+})
+
+test_that("round() of a string is dplyr's error", {
+  skip_if_no_gpu()
+  g <- tbl_gpu(data.frame(s = c("a", "b")))
+  expect_error(collect(mutate(g, r = round(s, 1))), "non-numeric")
+  expect_error(collect(mutate(as_lazy(g), r = round(s))), "non-numeric")
+})
+
+test_that("round() keeps nulls, non-finite rows and an empty table", {
+  skip_if_no_gpu()
+  df <- data.frame(x = c(1.25, NA, -3.35, NaN, Inf, 0.5))
+  f67_check(df, function(d) mutate(d, a = round(x, 1), b = round(x, -1), c = round(x, 320)))
+  f67_check(df[0, , drop = FALSE], function(d) mutate(d, a = round(x, 1)))
 })

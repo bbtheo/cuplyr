@@ -1,6 +1,5 @@
-# Data-frame attributes and the bare data.frame class (F31), coder checks.
-# The PM's acceptance tests are in test-parity-F31-attributes.R; these cover
-# the carry sites individually against dplyr.
+# Data-frame attributes and the bare data.frame class: each place that carries
+# them, against dplyr (the contract as a whole is test-parity-F31-attributes.R).
 
 fm_df <- function() {
   df <- data.frame(g = c(1, 1, 2, 3), x = c(4, 2, 3, 1))

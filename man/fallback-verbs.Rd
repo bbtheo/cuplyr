@@ -60,7 +60,7 @@ A GPU key match for \code{nest_join()}/\code{group_nest()}/\code{nest_by()} was 
 does not pay (the time is building the nested tibbles on the host), so they
 stay CPU fallbacks.
 
-Every fallback calls \code{\link[=cuplyr_fallback_notify]{cuplyr_fallback_notify()}}, so
+Every fallback calls \code{cuplyr_fallback_notify()}, so
 \code{options(cuplyr.fallback = "warn")} (or \code{"error"}) can be used to surface
 (or forbid) accidental fallbacks in code that's expected to stay fully
 GPU-native. The notice names the verb, the expression, the reason and the

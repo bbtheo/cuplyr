@@ -1,4 +1,4 @@
-# Help pages are written for users (#159): no development-tracking ids
+# Help pages are written for users: no development-tracking ids
 # ("Phase 5, task W6", "F24", "Phase 7 J2"), no pointers into design notes,
 # and the exported pages don't send a reader to source files or libcudf
 # function names. The checks read the source tree (R/, man/, NEWS.md), so
@@ -46,8 +46,17 @@ p159_rd_files <- function() {
   list.files(file.path(p159_root(), "man"), pattern = "\\.Rd$", full.names = TRUE)
 }
 
-p159_is_internal <- function(f) {
-  any(grepl("\\keyword{internal}", readLines(f, warn = FALSE), fixed = TRUE))
+p159_exported_rd_files <- function() {
+  is_internal <- function(f) any(grepl("\\keyword{internal}", readLines(f, warn = FALSE), fixed = TRUE))
+  Filter(Negate(is_internal), p159_rd_files())
+}
+
+# Every line of an Rd file but the "% Please edit documentation in R/x.R" header.
+p159_rd_body <- function(lines) !grepl("^%", lines)
+
+p159_expect_none <- function(bad, what) {
+  expect(length(bad) == 0L,
+         paste0(length(bad), " ", what, ":\n", paste(utils::head(bad, 40L), collapse = "\n")))
 }
 
 test_that("no roxygen comment in R/ carries a development id", {
@@ -56,36 +65,27 @@ test_that("no roxygen comment in R/ carries a development id", {
   expect_gt(length(files), 0L)
   roxygen <- function(lines) grepl("^\\s*#'", lines)
   bad <- p159_offenders(files, p159_id_patterns, keep = roxygen)
-  expect(length(bad) == 0L,
-         paste0(length(bad), " roxygen line(s) carry a development id:\n",
-                paste(utils::head(bad, 40L), collapse = "\n")))
+  p159_expect_none(bad, "roxygen line(s) carry a development id")
 })
 
 test_that("no help page in man/ carries a development id", {
   p159_skip_if_no_dir("man")
   files <- p159_rd_files()
   expect_gt(length(files), 0L)
-  # skip the "% Please edit documentation in R/x.R" header
-  body <- function(lines) !grepl("^%", lines)
-  bad <- p159_offenders(files, p159_id_patterns, keep = body)
-  expect(length(bad) == 0L,
-         paste0(length(bad), " Rd line(s) carry a development id:\n",
-                paste(utils::head(bad, 40L), collapse = "\n")))
+  bad <- p159_offenders(files, p159_id_patterns, keep = p159_rd_body)
+  p159_expect_none(bad, "Rd line(s) carry a development id")
 })
 
 test_that("exported help pages don't point at source files or libcudf functions", {
   p159_skip_if_no_dir("man")
-  files <- Filter(Negate(p159_is_internal), p159_rd_files())
+  files <- p159_exported_rd_files()
   expect_gt(length(files), 20L)
   patterns <- c(
     source_file = "\\b(R|src)/[A-Za-z0-9_.-]+\\.(R|cpp|hpp|cu|cuh|h)\\b",
     libcudf_function = "cudf::"
   )
-  body <- function(lines) !grepl("^%", lines)
-  bad <- p159_offenders(files, patterns, keep = body)
-  expect(length(bad) == 0L,
-         paste0(length(bad), " exported Rd line(s) cite internals:\n",
-                paste(utils::head(bad, 40L), collapse = "\n")))
+  bad <- p159_offenders(files, patterns, keep = p159_rd_body)
+  p159_expect_none(bad, "exported Rd line(s) cite internals")
 })
 
 test_that("exported help pages don't name cuplyr's internal functions or fields", {
@@ -109,31 +109,25 @@ test_that("exported help pages don't name cuplyr's internal functions or fields"
   # a call `fn()`, or a link `\\link[=fn]{...}`
   call_pattern <- paste0("(?<![A-Za-z0-9_.])(", alts, ")\\(")
   link_pattern <- paste0("\\[=(", alts, ")\\]")
-  files <- Filter(Negate(p159_is_internal), p159_rd_files())
-  body <- function(lines) !grepl("^%", lines)
+  files <- p159_exported_rd_files()
   fields <- "lazy_ops|(?<![.\\w])exec_mode\\b|\\$group_drop|\\$fixed_keys"
   bad <- p159_offenders(files, c(internal_function = call_pattern, internal_link = link_pattern,
-                          internal_field = fields),
-                        keep = body)
-  expect(length(bad) == 0L,
-         paste0(length(bad), " exported Rd line(s) name an internal function, field or link:\n",
-                paste(utils::head(bad, 40L), collapse = "\n")))
+                                 internal_field = fields),
+                        keep = p159_rd_body)
+  p159_expect_none(bad, "exported Rd line(s) name an internal function, field or link")
 })
 
 test_that("exported help pages carry no development history", {
   p159_skip_if_no_dir("man")
-  files <- Filter(Negate(p159_is_internal), p159_rd_files())
+  files <- p159_exported_rd_files()
   patterns <- c(
     history = paste0("(?i)\\b(fixed in|older versions of this package|now-removed|",
                      "previously (a |CPU )?fallback|planned for a later phase|",
                      "as of (this|the) (phase|wave|task)|this wave|",
                      "historical(ly)?|verified empirically|not assumed|checked on \\d+)\\b")
   )
-  body <- function(lines) !grepl("^%", lines)
-  bad <- p159_offenders(files, patterns, keep = body)
-  expect(length(bad) == 0L,
-         paste0(length(bad), " exported Rd line(s) narrate development history:\n",
-                paste(utils::head(bad, 40L), collapse = "\n")))
+  bad <- p159_offenders(files, patterns, keep = p159_rd_body)
+  p159_expect_none(bad, "exported Rd line(s) narrate development history")
 })
 
 test_that("?tbl_gpu describes what a user can do with a GPU table, not its fields", {

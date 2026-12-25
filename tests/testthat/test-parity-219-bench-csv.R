@@ -1,21 +1,12 @@
-# #219: the memory-resource benchmark reads its CSVs back with fixed column
-# types. utils::read.csv() types a column from the values in the file, so a
-# byte count above 2^31 - 1 in a later row used to turn an integer column into
-# a double one, and the same file read before and after an append gave
-# different types. No GPU needed: the rows are written by hand.
-#
-# bench/ is .Rbuildignore'd, so these skip outside a source checkout.
-
-mr219_root <- function() {
-  root <- testthat::test_path("..", "..")
-  if (!file.exists(file.path(root, "DESCRIPTION"))) {
-    testthat::skip("not in a source checkout; bench/ is not shipped")
-  }
-  normalizePath(root, mustWork = TRUE)
-}
+# The memory-resource benchmark reads its CSVs back with fixed column types:
+# utils::read.csv() types a column from the values in the file, so a byte count
+# above 2^31 - 1 in a later row would change the type of the earlier ones.
+# No GPU: the rows are written by hand. bench/ is not shipped with the package.
 
 mr219_lib <- function() {
-  path <- file.path(mr219_root(), "bench", "memory-resource-lib.R")
+  root <- cuplyr_source_root()
+  skip_if(is.null(root), "not in a source checkout; bench/ is not shipped")
+  path <- file.path(root, "bench", "memory-resource-lib.R")
   testthat::expect_true(file.exists(path), label = "bench/memory-resource-lib.R exists")
   if (!file.exists(path)) testthat::skip("bench/memory-resource-lib.R missing (failure recorded)")
   e <- new.env(parent = globalenv())
@@ -111,7 +102,9 @@ test_that("mr_read_csv() gives NULL for a missing file and mr_append_csv() keeps
 })
 
 test_that("the driver reads its CSVs back only through mr_read_csv()", {
-  driver <- file.path(mr219_root(), "bench", "memory-resource.R")
+  root <- cuplyr_source_root()
+  skip_if(is.null(root), "not in a source checkout; bench/ is not shipped")
+  driver <- file.path(root, "bench", "memory-resource.R")
   expect_true(file.exists(driver), label = "bench/memory-resource.R exists")
   skip_if_not(file.exists(driver))
   src <- readLines(driver)

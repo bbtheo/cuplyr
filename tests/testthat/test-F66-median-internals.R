@@ -1,5 +1,5 @@
-# F66 round 2: details of roll_median()'s engine selection that the
-# acceptance tests (test-parity-F66-median-exact.R) do not pin.
+# F66: details of roll_median()'s engine selection; the results are in
+# test-parity-F66-median-exact.R.
 
 test_that("F66: an invalid cuplyr.roll_median warns on short and empty input too", {
   withr::local_envvar(CUPLYR_ROLL_MEDIAN = NA)
@@ -74,9 +74,8 @@ test_that("F66: the opt-in keeps data.table's value wherever it is finite", {
 
 test_that("F66: roll_median_sorted() rejects a non-flag na.rm", {
   skip_if_no_binding()
-  expect_error(roll_median_sorted(c(1, 2, 3), 2, NA), "must be TRUE or FALSE", fixed = TRUE)
-  expect_error(roll_median_sorted(c(1, 2, 3), 2, 1), "must be TRUE or FALSE", fixed = TRUE)
-  expect_error(roll_median_sorted(c(1, 2, 3), 2, c(TRUE, TRUE)), "must be TRUE or FALSE",
-               fixed = TRUE)
+  for (bad in list(NA, 1, c(TRUE, TRUE))) {
+    expect_error(roll_median_sorted(c(1, 2, 3), 2, bad), "must be TRUE or FALSE", fixed = TRUE)
+  }
   expect_identical(roll_median_sorted(c(1, NA, 3), 2, TRUE), c(NA, 1, 3))
 })

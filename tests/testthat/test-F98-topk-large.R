@@ -1,4 +1,4 @@
-# F98: the top-k route on tables big enough to have real cuts, ties across the
+# The top-k route on tables big enough to have real cuts, ties across the
 # cut, -0/+0, NaN and Inf, against dplyr.
 
 test_that("top-k route matches dplyr at a few thousand rows", {
@@ -22,13 +22,7 @@ test_that("top-k route matches dplyr at a few thousand rows", {
     function(d) head(dplyr::arrange(d, dplyr::desc(x)), 40),
     function(d) head(dplyr::arrange(d, dplyr::desc(i)), 300)
   )
-  for (p in c("auto", "topk", "sort")) {
-    withr::local_options(cuplyr.topk_path = p)
-    for (pipe in pipes) {
-      expect_same_as_dplyr(df, pipe)
-      expect_same_as_dplyr_lazy(df, pipe)
-    }
-  }
+  oracle_topk(df, pipes)
 })
 
 test_that("a FLOAT32 key takes the top-k route and orders like its doubles", {
@@ -54,12 +48,9 @@ test_that("a cut at exactly the number of valid rows matches dplyr", {
   df <- tibble::tibble(i = 1:4000,
                        x = ifelse(runif(4000) < 0.3, NA, sample(1:50, 4000, replace = TRUE)))
   n_valid <- sum(!is.na(df$x))
-  for (p in c("auto", "topk", "sort")) {
-    withr::local_options(cuplyr.topk_path = p)
-    for (ties in c(FALSE, TRUE)) {
-      expect_same_as_dplyr(df, function(d) dplyr::slice_min(d, x, n = n_valid, with_ties = ties))
-      expect_same_as_dplyr(df, function(d) dplyr::slice_max(d, x, n = n_valid, with_ties = ties))
-    }
+  for (ties in c(FALSE, TRUE)) {
+    oracle_topk(df, function(d) dplyr::slice_min(d, x, n = n_valid, with_ties = ties))
+    oracle_topk(df, function(d) dplyr::slice_max(d, x, n = n_valid, with_ties = ties))
   }
 })
 
@@ -70,13 +61,10 @@ test_that("a cut inside a block of -0/+0 values matches dplyr on every route", {
   df <- tibble::tibble(i = seq_len(n),
                        x = sample(c(-0, 0, -1, 1, 2, NA), n, replace = TRUE,
                                   prob = c(0.3, 0.3, 0.1, 0.1, 0.1, 0.1)))
-  for (p in c("topk", "sort")) {
-    withr::local_options(cuplyr.topk_path = p)
-    for (k in c(1, 50, 900, 1500)) {
-      for (ties in c(FALSE, TRUE)) {
-        expect_same_as_dplyr(df, function(d) dplyr::slice_min(d, x, n = k, with_ties = ties))
-        expect_same_as_dplyr(df, function(d) dplyr::slice_max(d, x, n = k, with_ties = ties))
-      }
+  for (k in c(1, 50, 900, 1500)) {
+    for (ties in c(FALSE, TRUE)) {
+      oracle_topk(df, function(d) dplyr::slice_min(d, x, n = k, with_ties = ties), paths = c("topk", "sort"))
+      oracle_topk(df, function(d) dplyr::slice_max(d, x, n = k, with_ties = ties), paths = c("topk", "sort"))
     }
   }
 })

@@ -46,29 +46,20 @@ test_that("F50: shapes outside the allowlist still go through F18's rule", {
 test_that("F50: a column named like a called function does not block constant folding", {
   skip_if_no_gpu()
   df <- data.frame(f = factor(c("a", "b", NA)), c = 1:3)
-  withr::with_options(list(cuplyr.fallback = "error"), {
-    res <- dplyr::collect(dplyr::mutate(tbl_gpu(df), y = f %in% c("a", "b")))
-  })
-  expect_identical(res$y, c(TRUE, TRUE, FALSE))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, y = f %in% c("a", "b")))
 })
 
 test_that("F50: as.integer(lim) with a constant still folds in a filter", {
   skip_if_no_gpu()
   df <- data.frame(f = factor(c("a", "b", NA)), x = c(1, 5, 9))
   lim <- 4.9
-  withr::with_options(list(cuplyr.fallback = "error"), {
-    res <- dplyr::collect(dplyr::filter(tbl_gpu(df), x > as.integer(lim)))
-  })
-  expect_identical(res$x, c(5, 9))
+  expect_dplyr_native(df, function(d) dplyr::filter(d, x > as.integer(lim)))
 })
 
 test_that("F50: a later dot sees the as.character() result as a string, not the factor", {
   skip_if_no_gpu()
   df <- data.frame(f = factor(c("b", "a", NA)), x = 1:3)
-  withr::with_options(list(cuplyr.fallback = "error"), {
-    res <- dplyr::collect(dplyr::mutate(tbl_gpu(df), f = as.character(f), z = f == "a"))
-  })
-  expect_identical(res$z, c(FALSE, TRUE, NA))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, f = as.character(f), z = f == "a"))
 })
 
 # ---------------------------------------------------------------------------
@@ -82,7 +73,7 @@ test_that("F50: expr_has_column_ref() looks through an embedded quosure", {
   e <- rlang::call2("f13_ignore", missing_quo)
   expect_false(expr_has_column_ref(e, sch))
   expect_false(expr_has_column_ref(missing_quo, sch))
-  # `{{ col }}` carries a column reference, as dev's walker reported for it
+  # `{{ col }}` carries a column reference
   col_quo <- rlang::new_quosure(quote(x), globalenv())
   expect_true(expr_has_column_ref(rlang::call2("f13_ignore", col_quo), sch))
   expect_true(expr_has_column_ref(col_quo, sch))
@@ -99,11 +90,9 @@ test_that("F50: an unsupplied {{ arg }} inside a mutate/group_by call does not c
   df <- data.frame(g1 = c(2L, 1L, 2L, 1L), a = c(1, 2, 3, 2))
   ignore <- function(x) 1
   named <- function(d, var) dplyr::group_by(d, g = ignore({{ var }}))
-  res <- dplyr::collect(named(tbl_gpu(df)))
-  expect_identical(res$g, rep(1, 4))
+  expect_dplyr_both(df, function(d) named(d))
   via_mutate <- function(d, var) dplyr::mutate(d, g = ignore({{ var }}))
-  res <- dplyr::collect(via_mutate(tbl_gpu(df)))
-  expect_identical(res$g, rep(1, 4))
+  expect_dplyr_both(df, function(d) via_mutate(d))
 })
 
 # ---------------------------------------------------------------------------
@@ -111,41 +100,20 @@ test_that("F50: an unsupplied {{ arg }} inside a mutate/group_by call does not c
 # (or mix native and CPU) and must still see labels, not codes.
 # ---------------------------------------------------------------------------
 
-f50g_df <- function() {
-  tibble::tibble(
-    f = factor(c("1", "2", "10", NA, "2", "1", "10", "2"),
-               levels = c("10", "1", "2", "unused")),
-    o = factor(c("lo", "mid", "hi", "mid", NA, "lo", "hi", "mid"),
-               levels = c("lo", "mid", "hi"), ordered = TRUE),
-    x = c(1.5, 2, 3, 4, 5, NA, 7, 8)
-  )
-}
+test_dplyr_both("F50: as.numeric(as.character(f)) is the label's number, not the code",
+  f50_df, function(d) dplyr::mutate(d, n = as.numeric(as.character(f))))
 
-f50g_both <- function(df, pipeline) {
-  expect_same_as_dplyr(df, pipeline)
-  expect_same_as_dplyr_lazy(df, pipeline)
-}
+test_dplyr_both("F50: between() on an ordered factor compares labels as character, like dplyr (vctrs)",
+  f50_df, function(d) dplyr::mutate(d, b = dplyr::between(o, "hi", "mid")))
 
-test_that("F50: as.numeric(as.character(f)) is the label's number, not the code", {
-  skip_if_no_gpu()
-  f50g_both(f50g_df(), function(d) dplyr::mutate(d, n = as.numeric(as.character(f))))
-})
-
-test_that("F50: between() on an ordered factor compares labels as character, like dplyr (vctrs)", {
-  skip_if_no_gpu()
-  f50g_both(f50g_df(), function(d) dplyr::mutate(d, b = dplyr::between(o, "hi", "mid")))
-})
-
-test_that("F50: case_match() on a factor matches labels", {
-  skip_if_no_gpu()
-  f50g_both(f50g_df(), function(d) suppressWarnings(dplyr::mutate(
+test_dplyr_both("F50: case_match() on a factor matches labels",
+  f50_df, function(d) suppressWarnings(dplyr::mutate(
     d, z = dplyr::case_match(f, "1" ~ "one", c("2", "10") ~ "many", .default = "other")
   )))
-})
 
 # ---------------------------------------------------------------------------
 # Non-UTF-8 levels: the GPU compares bytes, so as.character(f) of a factor
-# whose levels aren't UTF-8 must not decode natively (round-2 B1).
+# whose levels aren't UTF-8 must not decode natively.
 # ---------------------------------------------------------------------------
 
 f50g_latin1_df <- function() {
@@ -158,11 +126,11 @@ test_that("F50: as.character() of latin1 levels compared with a UTF-8 or latin1 
   df <- f50g_latin1_df()
   lv <- levels(df$f)
   expect_identical(Encoding(lv[1]), "latin1")
-  f50g_both(df, function(d) dplyr::mutate(
+  expect_dplyr_both(df, function(d) dplyr::mutate(
     d, e = as.character(f) == "\u00e9t\u00e9", e2 = as.character(f) == lv[1]
   ))
-  f50g_both(df, function(d) dplyr::filter(d, as.character(f) == "\u00e9t\u00e9"))
-  f50g_both(df, function(d) dplyr::filter(d, as.character(f) == lv[1]))
+  expect_dplyr_both(df, function(d) dplyr::filter(d, as.character(f) == "\u00e9t\u00e9"))
+  expect_dplyr_both(df, function(d) dplyr::filter(d, as.character(f) == lv[1]))
 })
 
 test_that("F50: ==/%in% on latin1 levels with a UTF-8 literal stay native and match dplyr", {
@@ -171,12 +139,7 @@ test_that("F50: ==/%in% on latin1 levels with a UTF-8 literal stay native and ma
   pipe <- function(d) dplyr::mutate(
     d, q = f == "\u00e9t\u00e9", r = f %in% c("\u00e9t\u00e9", "zz"), n = f != "b"
   )
-  f50g_both(df, pipe)
-  withr::with_options(list(cuplyr.fallback = "error"), {
-    res <- dplyr::collect(pipe(tbl_gpu(df)))
-  })
-  expect_identical(res$q, c(TRUE, FALSE, NA, TRUE))
-  expect_identical(res$r, c(TRUE, FALSE, FALSE, TRUE))
+  expect_dplyr_native(df, pipe)
 })
 
 test_that("F50: as.character() of UTF-8 levels compared with a latin1 literal matches dplyr", {
@@ -185,15 +148,12 @@ test_that("F50: as.character() of UTF-8 levels compared with a latin1 literal ma
   df <- tibble::tibble(f = factor(c(utf8, "b", NA, utf8), levels = c(utf8, "b")), x = 1:4)
   lit <- iconv(utf8, "UTF-8", "latin1")
   expect_identical(Encoding(lit), "latin1")
-  f50g_both(df, function(d) dplyr::mutate(
+  expect_dplyr_both(df, function(d) dplyr::mutate(
     d, e = as.character(f) == lit, i = as.character(f) %in% c(lit, "zz")
   ))
-  f50g_both(df, function(d) dplyr::filter(d, as.character(f) == lit))
+  expect_dplyr_both(df, function(d) dplyr::filter(d, as.character(f) == lit))
   # the UTF-8 literal still decodes natively
-  withr::with_options(list(cuplyr.fallback = "error"), {
-    res <- dplyr::collect(dplyr::mutate(tbl_gpu(df), e = as.character(f) == utf8))
-  })
-  expect_identical(res$e, c(TRUE, FALSE, NA, TRUE))
+  expect_dplyr_native(df, function(d) dplyr::mutate(d, e = as.character(f) == utf8))
 })
 
 test_that("F50: as.character() decodes natively only for ASCII or UTF-8 levels", {
@@ -216,7 +176,7 @@ test_that("F50: as.character() decodes natively only for ASCII or UTF-8 levels",
 })
 
 # ---------------------------------------------------------------------------
-# Internal op names are not user-callable (round-2 N3)
+# Internal op names are not user-callable
 # ---------------------------------------------------------------------------
 
 test_that("F50: user functions named like internal ops run as the user's functions", {
@@ -235,23 +195,14 @@ test_that("F50: user functions named like internal ops run as the user's functio
     d, a = factor_labels(i, "a"), b = factor_codes(i), c = cast_float64(i),
     d = cast_int32(x), k = factor_codes(3L)
   )
-  f50g_both(df, pipe)
-  res <- dplyr::collect(pipe(tbl_gpu(df)))
-  expect_identical(res$a, c("a1", "a5", "a100"))
-  expect_identical(res$k, rep(6L, 3))
+  expect_dplyr_both(df, pipe)
 })
 
 test_that("F50: as.character({{ v }}) of a factor column decodes natively", {
   skip_if_no_gpu()
   df <- tibble::tibble(f = factor(c("b", "a", NA)), x = 1:3)
   decode <- function(d, v) dplyr::mutate(d, s = as.character({{ v }}), e = as.character({{ v }}) == "a")
-  withr::with_options(list(cuplyr.fallback = "error"), {
-    res <- dplyr::collect(decode(tbl_gpu(df), f))
-    lazy <- dplyr::collect(decode(as_lazy(tbl_gpu(df)), f))
-  })
-  expect_identical(res$s, c("b", "a", NA))
-  expect_identical(res$e, c(FALSE, TRUE, NA))
-  expect_identical(tibble::as_tibble(lazy), tibble::as_tibble(res))
+  expect_dplyr_native(df, function(d) decode(d, f))
 })
 
 test_that("F50: factor_labels decodes out-of-range codes to NA instead of reading past the levels", {
@@ -263,7 +214,7 @@ test_that("F50: factor_labels decodes out-of-range codes to NA instead of readin
 })
 
 # ---------------------------------------------------------------------------
-# An unsupplied {{ v }} inside as.character() (round-3 B1): dplyr evaluates
+# An unsupplied {{ v }} inside as.character(): dplyr evaluates
 # as.character() of the missing argument to "", whatever the verb.
 # ---------------------------------------------------------------------------
 
@@ -272,22 +223,19 @@ test_that("F50: as.character() of an unsupplied {{ v }} folds to \"\" in every v
   df <- tibble::tibble(f = factor(c("a", "b", NA)), x = 1:3)
   w_filter <- function(d, v) dplyr::filter(d, as.character({{ v }}) == "a")
   w_count <- function(d, v) dplyr::count(d, k = as.character({{ v }}))
-  # `x + nchar()`: a column-free aggregation argument (`sum(1L)`) and a
-  # comparison of two string literals next to a column (`k == "" & x > 0`)
-  # both fail on dev, unrelated to factors; this argument reaches the factor
-  # conversion and runs natively.
+  # (`x +`, so that the argument reads a column and reaches the factor conversion)
   w_summ <- function(d, v) dplyr::summarise(d, n = sum(x + nchar(as.character({{ v }}))))
   w_dist <- function(d, v) dplyr::distinct(d, k = as.character({{ v }}))
   w_mut <- function(d, v) dplyr::mutate(d, s = as.character({{ v }}))
   w_paren <- function(d, v) dplyr::filter(d, as.character(({{ v }})) == "")
   w_slice <- function(d, v) dplyr::slice_min(d, nchar(as.character({{ v }})) + x, n = 1)
-  f50g_both(df, function(d) w_filter(d))
-  f50g_both(df, function(d) w_count(d))
-  f50g_both(df, function(d) w_summ(d))
-  f50g_both(df, function(d) w_dist(d))
-  f50g_both(df, function(d) w_mut(d))
-  f50g_both(df, function(d) w_paren(d))
-  f50g_both(df, function(d) w_slice(d))
+  expect_dplyr_both(df, function(d) w_filter(d))
+  expect_dplyr_both(df, function(d) w_count(d))
+  expect_dplyr_both(df, function(d) w_summ(d))
+  expect_dplyr_both(df, function(d) w_dist(d))
+  expect_dplyr_both(df, function(d) w_mut(d))
+  expect_dplyr_both(df, function(d) w_paren(d))
+  expect_dplyr_both(df, function(d) w_slice(d))
 })
 
 test_that("F50: ir_parse_factor_conversion() declines a missing argument however it is wrapped", {
@@ -315,7 +263,7 @@ test_that("F50: a latin1 lag() default next to the decode falls back and matches
   df <- tibble::tibble(f = factor(c(utf8, "b", NA, utf8), levels = c(utf8, "b")), x = 1:4)
   lit <- iconv(utf8, "UTF-8", "latin1")
   expect_identical(Encoding(lit), "latin1")
-  f50g_both(df, function(d) dplyr::mutate(
+  expect_dplyr_both(df, function(d) dplyr::mutate(
     d, y = dplyr::lag(as.character(f), default = lit) == "été"
   ))
 })

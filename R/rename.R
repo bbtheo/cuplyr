@@ -1,41 +1,9 @@
-# GPU-native rename()/rename_with() (Phase 3, task 3)
-#
-# Both verbs are pure schema operations: renaming never touches GPU column
-# data (column names live entirely in the R-side schema, see ast_rename()'s
-# doc comment in R/ast.R), so both build a single ast_rename node and hand
-# it to push_op() -- no C++ binding needed at all, matching the "schema-only
-# batch" scope for this task (see scratchpad/todo.md Phase 3).
-#
-# Semantics verified empirically against dplyr 1.2.1 before implementation:
-#   - rename(df, new = old): only names change, positions/values untouched;
-#     renaming a grouped column updates group_vars(); tidyselect-style
-#     rename(df, all_of(c(new = "old"))) works (same tidyselect::eval_rename()
-#     dplyr's own rename.data.frame() uses).
-#   - Renaming to a name that collides with an EXISTING, un-renamed column
-#     errors ("Names must be unique.") -- but a same-call swap
-#     (rename(df, x = y, y = x)) is valid, since both original names are
-#     replaced simultaneously. tidyselect::eval_rename() itself only
-#     catches collisions among the renamed dots (e.g. two dots targeting the
-#     same new name); it does NOT check the renamed names against
-#     surviving un-renamed columns (verified: eval_rename(c(y = x), ...)
-#     alone raises nothing even when the input has an untouched `y`), so
-#     check_rename_unique() below does that final check explicitly, exactly
-#     the way dplyr::rename_with.data.frame() does with
-#     vctrs::vec_as_names(repair = "check_unique").
-#   - rename_with(df, .fn, .cols=, ...): .fn is applied ONCE to the vector
-#     of selected (old) names (not per-name), and must return a same-length
-#     character vector; duplicate results in the final (renamed + untouched)
-#     name set error the same way. `.cols` selection does not itself permit
-#     renaming (`allow_rename = FALSE`, matching dplyr's own contract).
+# rename()/rename_with(): one ast_rename node, no GPU work (column names live in
+# the R-side schema).
 
-# Check that a full (renamed + untouched) name vector has no duplicates,
-# throwing the same vctrs "Names must be unique." error dplyr's own
-# rename()/rename_with() raise (they both ultimately go through
-# vctrs::vec_as_names(repair = "check_unique")).
-#
-# @param names Character vector of the full post-rename column name set
-# @return `invisible(NULL)`, or throws
-# @keywords internal
+# Raise dplyr's "Names must be unique." when the full (renamed + untouched) name
+# vector has a duplicate. tidyselect only catches collisions among the renamed
+# dots, not with an un-renamed column; a same-call swap (`x = y, y = x`) is valid.
 check_rename_unique <- function(names) {
   vctrs::vec_as_names(names, repair = "check_unique")
   invisible(NULL)
@@ -83,9 +51,7 @@ rename.tbl_gpu <- function(.data, ...) {
   .data <- sel$data
 
   if (length(loc) == 0) {
-    # No dots: dplyr's own rename() is a no-op in this case -- return .data
-    # unchanged rather than pushing a needless (barrier) rename node that
-    # would only block lazy optimization for nothing.
+    # (a rename node would only block lazy optimization for nothing)
     return(.data)
   }
 
@@ -101,9 +67,8 @@ rename.tbl_gpu <- function(.data, ...) {
   push_op(.data, node)
 }
 
-# Positions a rename node must use, or `NULL` for the by-name rule. Only a
-# table with duplicated names needs them (a name would be ambiguous).
-# @keywords internal
+# Positions a rename node must use, or `NULL` for the by-name rule: only a table
+# with duplicated names needs them.
 rename_positions <- function(names, loc) {
   if (anyDuplicated(names) > 0L) unname(loc) else NULL
 }

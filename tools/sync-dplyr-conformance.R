@@ -1,40 +1,23 @@
 #!/usr/bin/env Rscript
 # Vendor dplyr's own testthat suite into inst/dplyr-conformance/tests/.
 #
-# Phase 13 (dplyr-parity roadmap, scratchpad/todo.md) needs dplyr's *actual*
-# test-*.R files, not hand-copied excerpts, so the conformance harness
-# (tools/run-dplyr-conformance.R) is running the real oracle. Installed CRAN
-# binaries normally strip the tests/ directory entirely, but this machine
-# happens to have a source/full install of dplyr that still ships it
-# (see below) -- this script prefers that copy and only falls back to a
-# network clone when no local copy is available, so a re-sync never
-# silently requires network access if it doesn't have to.
-#
 # Usage:
 #   Rscript tools/sync-dplyr-conformance.R
 #
 # What it does:
-#   1. Locate a source of dplyr's tests/testthat/*.R files:
-#      a. Any installed dplyr under .libPaths() (or common ~/R/*/... library
-#         roots) that still ships tests/testthat/ (source installs, and some
-#         non-CRAN-binary installs, do) -- preferred, no network needed.
-#      b. Else, shallow git clone of tidyverse/dplyr at a pinned tag to a
-#         temp dir and read tests/testthat/ from there.
-#   2. Copy every test-*.R and helper-*.R file into
-#      inst/dplyr-conformance/tests/ (overwriting any previous vendor drop).
-#   3. Regenerate inst/dplyr-conformance/PROVENANCE.txt recording the exact
-#      version/source/commit and date, so `git diff` shows what changed on
-#      a re-sync.
+#   1. Find dplyr's tests/testthat/: an installed dplyr that still ships it
+#      (source installs do, CRAN binaries strip tests/), else a shallow git clone
+#      of tidyverse/dplyr at the tag below.
+#   2. Copy its test files, helpers, _snaps/ and fixture files into
+#      inst/dplyr-conformance/tests/, replacing the previous copy.
+#   3. Regenerate inst/dplyr-conformance/PROVENANCE.txt (version, source, commit,
+#      date).
 #
-# dplyr is MIT licensed (2026 dplyr authors) -- see
-# inst/dplyr-conformance/README.md for the attribution note required by
-# vendoring MIT-licensed source files verbatim.
+# dplyr is MIT licensed: inst/dplyr-conformance/README.md holds the attribution
+# note that copying its files verbatim requires.
 
-pinned_tag <- "v1.2.1" # dplyr version cuplyr's DESCRIPTION currently targets
+pinned_tag <- "v1.2.1"
 
-# Robustly locate the package root regardless of how the script is invoked
-# (Rscript tools/sync-dplyr-conformance.R from repo root is the documented
-# usage, but don't assume a working directory).
 find_pkg_root <- function() {
   args <- commandArgs(trailingOnly = FALSE)
   file_arg <- grep("^--file=", args, value = TRUE)
@@ -58,11 +41,7 @@ candidate_test_dirs <- function() {
     d <- file.path(lib, "dplyr", "tests", "testthat")
     if (dir.exists(d)) candidates <- c(candidates, d)
   }
-  # Also probe common ~/R/*/... library roots directly, in case dplyr is
-  # installed for a different R minor version than the one currently
-  # running this script (exactly the situation on this machine: R 4.6 is
-  # the active version but only the R 4.5 library still ships dplyr's
-  # tests/ directory).
+  # Also the user libraries of other R versions than the one running this.
   home_r_glob <- Sys.glob(file.path(Sys.getenv("HOME"), "R", "*", "*"))
   for (lib in home_r_glob) {
     d <- file.path(lib, "dplyr", "tests", "testthat")
@@ -80,8 +59,6 @@ dplyr_version_at <- function(lib_dplyr_dir) {
 }
 
 installed_candidates <- candidate_test_dirs()
-# Prefer a candidate whose tests/testthat actually has test-*.R files (an
-# empty/placeholder tests dir shouldn't count).
 installed_candidates <- Filter(function(d) {
   length(Sys.glob(file.path(d, "test-*.R"))) > 0
 }, installed_candidates)
@@ -157,10 +134,8 @@ if (dir.exists(old_snaps)) unlink(old_snaps, recursive = TRUE)
 invisible(file.copy(src_files, dest_dir, overwrite = TRUE))
 message("Vendored ", length(src_files), " files into ", dest_dir)
 
-# Also vendor _snaps/ (expect_snapshot() reference output) and any fixture
-# data files (e.g. utf-8.txt used by helper-encoding.R) so expect_snapshot()
-# comparisons are meaningful (mismatches are a real, informative conformance
-# signal) rather than silently auto-recording "new" snapshots every run.
+# _snaps/ decides which statements of an error snapshot must error
+# (tools/conformance-lib.R); fixture data files (utf-8.txt) are read by helpers.
 snaps_src <- file.path(source_dir, "_snaps")
 if (dir.exists(snaps_src)) {
   invisible(file.copy(snaps_src, dest_dir, recursive = TRUE, overwrite = TRUE))
