@@ -67,9 +67,10 @@ p341_source_build_cache <- function(dir, so) {
 }
 
 # Where a knit session can find a binding only through CUPLYR_CACHE_DIR:
-# list(pkg, cache, source), `source` being the binding_source the session
-# should report. Sets CUPLYR_BINDING unset, CUPLYR_CACHE_DIR and an empty
-# R_USER_CACHE_DIR for the calling test.
+# list(pkg, cache, source, root), `source` being the binding_source the session
+# should report and `root` this source tree. For the calling test, unsets
+# CUPLYR_BINDING, sets CUPLYR_CACHE_DIR to `cache` and points R_USER_CACHE_DIR
+# at an empty directory.
 p341_cache_only <- function(env = parent.frame()) {
   p341_skip_if_no_source_tree()
   skip_if_no_gpu()
