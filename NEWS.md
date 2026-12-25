@@ -5,6 +5,13 @@
   in a magrittr `%>%` pipe, inside another verb's argument or through
   `rlang::eval_tidy()` (#375).
 
+* `check_deps(verbose = TRUE)` prints under each check the environment variables
+  it read (`CUDA_HOME`, `CUDF_HOME`, `CONDA_PREFIX`, `CUPLYR_BINDING`, or "not
+  set"), the files and directories it tested in order and whether each exists,
+  the `nvidia-smi` and `nvcc` commands it ran, the loaded libcudf and the R
+  package versions, and why a check that was not evaluated searched nothing; the
+  default output, the JSON and the returned list are unchanged (#374).
+
 * `cuplyr_install(source = TRUE)` reads the libcudf version in `prefix` and
   stops before building when it is older than the build accepts (26.02),
   naming the version found and the floor (#306).

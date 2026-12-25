@@ -1553,18 +1553,41 @@ cuplyr_configure_cuda_dirs <- function() {
 # executable bin/nvcc. With `prefix = NULL` (check_deps(source = TRUE) with a
 # CUDA_HOME and no prefix yet) there is no prefix toolkit: configure's choice is
 # CUDA_HOME, else the system directories, and the messages name no prefix. Only
-# reads; check_deps(source = TRUE) reports it too.
+# reads; check_deps(source = TRUE) reports it too, and `tested` is, in order,
+# every file and directory looked at, as list(path, dir, exists, executable) of
+# parallel vectors (`dir`: tested with dir.exists(), else file.exists();
+# `executable` NA where only existing was tested), for check_deps(verbose =
+# TRUE) to print.
 cuplyr_source_toolkit <- function(prefix = NULL) {
   dirs <- cuplyr_configure_cuda_dirs()
   home <- Sys.getenv("CUDA_HOME", "")
   from_user <- nzchar(home)
-  executable <- function(f) file.exists(f) && file.access(f, 1L) == 0L
+  tested <- list(path = character(), dir = logical(), exists = logical(), executable = logical())
+  note <- function(paths, exists, executable = NA, dir = FALSE) {
+    tested$path <<- c(tested$path, paths)
+    tested$dir <<- c(tested$dir, rep_len(dir, length(paths)))
+    tested$exists <<- c(tested$exists, exists)
+    tested$executable <<- c(tested$executable, rep_len(executable, length(paths)))
+  }
+  # file.exists()/dir.exists() that records what it tested
+  probe <- function(paths, dir = FALSE) {
+    ok <- if (dir) dir.exists(paths) else file.exists(paths)
+    note(paths, ok, dir = dir)
+    ok
+  }
+  # exists and can be run: records both tests
+  executable <- function(f) {
+    present <- file.exists(f)
+    runs <- present && file.access(f, 1L) == 0L
+    note(f, present, if (present) runs else NA)
+    runs
+  }
   has_prefix <- !is.null(prefix)
   prefix_headers <- if (has_prefix) {
     file.path(prefix, c("targets/x86_64-linux/include", "targets/sbsa-linux/include", "include"), "cuda.h")
   }
   prefix_nvcc <- if (has_prefix) file.path(prefix, "bin", "nvcc")
-  prefix_complete <- has_prefix && executable(prefix_nvcc) && any(file.exists(prefix_headers))
+  prefix_complete <- has_prefix && executable(prefix_nvcc) && any(probe(prefix_headers))
 
   # The way out. configure ignores the prefix's toolkit whenever CUDA_HOME is
   # set (even to a directory that does not exist), so then the fix is to unset
@@ -1586,7 +1609,7 @@ cuplyr_source_toolkit <- function(prefix = NULL) {
     paste0("To build with the prefix's own toolkit, install it there with ", conda, " and ", unset,
            "; or point CUDA_HOME at ", toolkit, ".")
   }
-  fail <- function(problem) list(nvcc = NULL, problem = problem, fix = fix)
+  fail <- function(problem) list(nvcc = NULL, problem = problem, fix = fix, tested = tested)
 
   # which toolkit configure ends up with: where, its headers, and what it is called
   if (!from_user && prefix_complete) {
@@ -1598,15 +1621,15 @@ cuplyr_source_toolkit <- function(prefix = NULL) {
     # that leads each message; none without a prefix)
     prefix_lacks <- if (has_prefix) paste0("the prefix ", prefix, " lacks ", paste(c(
       if (!executable(prefix_nvcc)) paste0("the CUDA compiler (", prefix_nvcc, ")"),
-      if (!any(file.exists(prefix_headers))) "the CUDA headers (cuda.h)"
+      if (!any(probe(prefix_headers))) "the CUDA headers (cuda.h)"
     ), collapse = " and "))
     lead <- function(joint) if (has_prefix) paste0(prefix_lacks, joint) else ""
     root <- if (from_user) home else dirs[[1L]]
     what <- if (from_user) paste0("CUDA_HOME is set to ", home, ", which the build uses, but it")
             else paste0(lead(", so "), "the build uses the system toolkit at ", root, ", which")
-    if (!dir.exists(root)) {
+    if (!probe(root, dir = TRUE)) {
       # configure looks through its list for one with headers, and fails when none has
-      found <- dirs[dir.exists(dirs) & file.exists(file.path(dirs, "include", "cuda.h"))]
+      found <- dirs[probe(dirs, dir = TRUE) & probe(file.path(dirs, "include", "cuda.h"))]
       if (length(found) == 0L) {
         return(fail(paste0(
           if (from_user) paste0("CUDA_HOME is set to ", home, ", which does not exist, and the ")
@@ -1625,12 +1648,12 @@ cuplyr_source_toolkit <- function(prefix = NULL) {
   nvcc <- file.path(root, "bin", "nvcc")
   missing <- c(
     if (!executable(nvcc)) paste0("the CUDA compiler (", nvcc, ")"),
-    if (!file.exists(headers)) paste0("the CUDA headers (", headers, ")")
+    if (!probe(headers)) paste0("the CUDA headers (", headers, ")")
   )
   if (length(missing) > 0L) {
     return(fail(paste0(what, " lacks ", paste(missing, collapse = " and "), ".")))
   }
-  list(nvcc = nvcc, problem = NULL, fix = NULL)
+  list(nvcc = nvcc, problem = NULL, fix = NULL, tested = tested)
 }
 
 # The source preflight's toolkit check: stops, with the way out, where the
