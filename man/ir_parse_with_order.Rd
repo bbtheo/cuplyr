@@ -43,7 +43,10 @@ name \code{with_order()} would capture) and everything the frame cannot do
 exactly (\code{row_number(x)}/\code{ntile(x)} tie-breaking by the order,
 \code{first}/\code{last}/\code{nth}, a nested \code{order_by()}) returns \code{NULL}, so the verb's
 whole-call CPU fallback gives dplyr's value or error: never an unordered
-native result.
+native result. So does a result that is a bare column (\code{order_by(o, (x))})
+or a literal: the order key is still read (\code{.keep = "used"} counts it) and
+only a call node carries that read (\code{meta$order_reads}, reported by
+\code{\link[=ir_cols]{ir_cols()}}); the notice names this as the reason.
 }
 \details{
 Every user sub-expression is evaluated at most once, in dplyr's order:

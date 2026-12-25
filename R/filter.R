@@ -444,9 +444,10 @@ filter_run <- function(.data, dots, by_quo, .preserve, complement, call) {
   # know, before touching `.data` at all, whether any dot needs the window
   # path below. Doing this classification BEFORE the per-dot loop's
   # ir_is_const() check (further down) matters, not just for staging: a
-  # bare window call like `n()` has zero column ARGUMENTS of its own
-  # (ir_cols() only walks `$args`), so `ir_is_const(ir_parse_quo(quo(n() >
-  # 2)))` would itself read TRUE -- without routing window calls through
+  # bare window call like `n()` reads no column (ir_cols() walks `$args`
+  # and a call's order-key reads in `meta`, and `n()` has neither), so
+  # `ir_is_const(ir_parse_quo(quo(n() > 2)))` would itself read TRUE --
+  # without routing window calls through
   # this dedicated path first, `filter(n() > 2)` fell into the
   # constant-expression branch instead (evaluating `n() > 2` with no
   # table in scope, which either errors or silently misbehaves) rather than

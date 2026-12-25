@@ -53,6 +53,20 @@
   would pick with a `CUDA_HOME` and no `CONDA_PREFIX`, and the libcudf of
   `CONDA_PREFIX` as the build would, not a loaded one or `CUDF_HOME` (#334).
 
+* `union()` and `union_all()` on a table grouped with `.drop = FALSE` keep that
+  setting (`union_all()` of tables whose factor levels differ lost it, `union()`
+  always), so a following `summarise()` or `count()` has a row for each empty
+  group, as in dplyr (#68).
+
+* `mutate(.keep = "used")` and `.keep = "unused"` count a column read only as
+  an order key (`order_by()`, `with_order()`, `order_by =` of `lag()`, `lead()`,
+  `first()`, `last()` and `nth()`) as used, as dplyr does (#68).
+
+* `group_trim()` takes any `.drop` that `if (.drop)` accepts, as dplyr does
+  (`1` is `TRUE`, `0` is `FALSE`), and fails with R's own error from `if` for
+  `NA`, `NULL` and a vector of length 2, instead of its own `is_bool()` error
+  (#68).
+
 * `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
   `symdiff()`, `setequal()` and the joins on a `tbl_gpu` label factor and
   date-time columns in their incompatible-type errors as dplyr does, the set

@@ -38,7 +38,8 @@
 #' \itemize{
 #'   \item `"all"` (default): every other column.
 #'   \item `"used"`: other columns that are referenced as an *input* to any
-#'     of `...`'s expressions (union across all dots).
+#'     of `...`'s expressions (union across all dots), a column read only as
+#'     an `order_by()` / `order_by =` key included.
 #'   \item `"unused"`: other columns not referenced as an input to any
 #'     expression -- the complement of `"used"`.
 #'   \item `"none"`: no other columns at all.
