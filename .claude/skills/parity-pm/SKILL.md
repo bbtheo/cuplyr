@@ -145,7 +145,9 @@ The orchestrator has created `WT` and started this thread in it. Work only in
 
 ## 2. Understand the gap, then design
 
-- Read the issue with `gh issue view <ISSUE> --comments`. Comments from
+- Read the issue with
+  `gh issue view <ISSUE> --json title,body,comments --jq '.title, .body, (.comments[] | .author.login + ": " + .body)'`
+  (piped, `--comments` leaves the issue's own text out). Comments from
   maintainers or outside contributors can change the agreed approach; the brief
   wins where they conflict, and you say so in your design note.
 - Read the gap entries the brief points to in

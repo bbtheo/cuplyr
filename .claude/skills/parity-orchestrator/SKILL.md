@@ -162,8 +162,8 @@ If any of these fails, tell Theo and dispatch nothing:
 | failed, interrupted | a crash, a reboot, a session limit | message it to carry on; it still has its context |
 
 "Message a PM" always means its own thread: `t3_thread_send` with
-`mode: "auto"`, and `t3_thread_organize` with `action: "unsettle"` first when
-it is settled. Write what happened and what you need, with paths to the logs.
+`mode: "auto"`. A settled thread reopens by itself when a message arrives, and
+the PM settles it again when it is done. Write what happened and what you need, with paths to the logs.
 Never answer a PM's question for Theo, and don't pass on "Theo said"; he
 answers in the PM's thread.
 
@@ -283,7 +283,8 @@ the vctrs contract) that would conflict with anything else. Two issues that
 are one fix go to one PM; name both.
 
 To dispatch:
-1. Read the issue and its comments (`gh issue view <n> --comments`). Write
+1. Read the issue and its comments (`gh issue view <n> --json title,body,comments`;
+   piped, `--comments` leaves the issue's own text out). Write
    or refresh the brief `P/features/<NAME>.md`: the goal, the issue's Done
    when, the conformance files expected to flip, constraints, the
    likely-touched files, `serial`, and the post-mortem if it's attempt 2.
