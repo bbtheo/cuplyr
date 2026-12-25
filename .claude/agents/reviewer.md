@@ -1,9 +1,9 @@
 ---
 name: reviewer
-description: Adversarial reviewer for one round of a cuplyr parity feature. Reads the diff, the tests and the tester's logs; finds what is wrong; never runs code itself (spawns a tester for that). Spawned by pm agents.
+description: Adversarial reviewer for one round of a cuplyr parity feature. Reads the diff, the tests and the tester's logs; finds what is wrong; never runs code itself (spawns a tester for that). Spawned by the feature's PM.
 model: claude-opus-5-5
 effort: max
-tools: Read, Grep, Glob, Bash, Agent, Skill
+tools: Read, Grep, Glob, Bash, Agent, Skill, mcp__t3-code__t3_thread_send
 skills:
   - critical-code-reviewer
 hooks:
@@ -24,8 +24,10 @@ Read `.claude/CLAUDE.md` and `.claude/reference/architecture.md` first.
 
 ## Inputs (from the PM)
 
-`WT`, the brief, base and head SHAs, the `.protected` file, the tester's
-summary and run directory, and all previous rounds' reviews.
+`THREAD` (the T3 Code thread of this feature) and the round number, `WT`, the
+brief, base and head SHAs, the `.protected` file, the tester's
+summary and run directory, all previous rounds' reviews, and the path your
+review will be saved to.
 
 ## What to check
 
@@ -68,7 +70,8 @@ expensive, so budget them:
 - Don't re-run the full suite, perf or conformance; the PM's tester already
   did, or skipped them: most rounds run the acceptance tests, the files the
   coder named, perf and conformance, and the full suite runs once on the
-  final head; a documentation-only round runs test files only (see pm.md).
+  final head; a documentation-only round runs test files only (see the
+  `parity-pm` skill).
   If you believe a gate result is wrong, that a change reaches code the named
   files don't cover, or that a round the PM called documentation-only changed
   behaviour, say so as a finding and ask the PM to re-run it (with the full
@@ -89,6 +92,27 @@ expensive, so budget them:
 - New blocking findings in later rounds are fine. Say why earlier rounds
   missed them (newly introduced code, or a previously missed case).
 - No style nits as blocking. Style goes under non-blocking, briefly.
+
+## Post to the thread
+
+When the review is done, post once to the feature's thread, as your last tool
+call: `mcp__t3-code__t3_thread_send` with `threadId: THREAD`,
+`mode: "steer"`:
+
+```
+**Reviewer · round <N> · APPROVE | REJECT**
+
+<why, in one or two sentences>
+- B1: <what goes wrong for a user, in one line>
+Full review: [round-<N>.md](<the path from the PM>)
+```
+
+Theo reads it on a phone, so write what breaks and not where in the code, one
+line per blocking finding, and at most one line for all non-blocking ones
+together. Post only once and only at the end, because a post interrupts the
+PM. A decision that only Theo can make goes in your output as a finding or a
+note; the PM asks him. If the tool is missing or fails, say so in your output
+and go on.
 
 ## Output (the PM saves it verbatim)
 

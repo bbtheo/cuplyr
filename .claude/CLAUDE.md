@@ -113,7 +113,7 @@ work around a block; if a rule stops legitimate work, say so in your report.
 | `tools/conformance [files] [--ids f.tsv] [--report f.md]` | yes | dplyr's own vendored test suite run against `tbl_gpu`. Tester agents only. |
 | `tools/site` | yes | Build the pkgdown site into `docs/` (vignettes and examples run on the GPU). |
 | `tools/site-publish [--no-push]` | yes | Build the site from `origin/main` and push it to `gh-pages`. Theo only. |
-| `tools/wt-new <id> [attempt]` | no | Create feature worktree `../cuplr-wt/<id>` on branch `feat/<id>` off `origin/main`. PM only. |
+| `tools/wt-new <id> [attempt]` | no | Create feature worktree `../cuplr-wt/<id>` on branch `feat/<id>` off `origin/main`. Orchestrator only. |
 | `tools/merge-queue [--no-merge] <name>` | gate | Run the full gate on `main` + the squashed `feat/<name>`, post the result on its pull request (comment and `gpu-gate` commit status), then, once the pull request's other checks are green (`tools/ci-checks`), squash-merge it. The `gpu-gate` status names the gated main (`main@<sha>`); `--no-merge` posts `pending`, never `success`. A merged gate ratchets the conformance baseline, the per-test suite record (`scratchpad/parity/suite_baseline.tsv`) and the perf baseline. Orchestrator only. |
 | `tools/board list\|next\|show\|add\|status ...` | no | Read the roadmap board and set an issue's status. Orchestrator only; moving an item to Approved or reordering is a maintainer's. |
 
@@ -147,16 +147,23 @@ terminal in the main checkout.
 
 ## Parity workflow
 
-Roles (definitions in `.claude/agents/`, orchestrator procedure in
-`.claude/skills/parity-orchestrator/SKILL.md`):
+The work runs in T3 Code threads. One thread is the orchestrator; it opens a
+thread for each approved issue, and that issue's PM works there, in the
+feature's worktree. Theo follows a feature and answers its questions in its
+thread, where the PM, the coder and the reviewer all write. The PM settles the
+thread when the pull request can be merged.
+
+The orchestrator and the PM are skills
+(`.claude/skills/parity-orchestrator/`, `.claude/skills/parity-pm/`); the
+others are subagents of the PM (`.claude/agents/`):
 
 | Role | Model | Does |
 |---|---|---|
-| Orchestrator | Opus (main session) | Dispatches PMs in board order, keeps the board status and the local run state, opens follow-up issues, writes post-mortems, runs the merge queue. |
-| `pm` | Opus | One feature in its own worktree. Writes the acceptance tests, then drives coder -> tester -> reviewer rounds. |
-| `coder` | Sonnet (rounds 1-2), Opus (rounds 3-4) | Writes the code. Can't touch the PM's acceptance tests. Runs only targeted test files. |
+| Orchestrator | Opus (its own thread) | Opens PM threads in board order, keeps the board status and the local run state, opens follow-up issues, writes post-mortems, runs the merge queue. |
+| PM | Opus (one thread per feature) | One feature in its own worktree. Writes the acceptance tests, then drives coder -> tester -> reviewer rounds. Asks Theo in the thread when a decision is his. |
+| `coder` | Sonnet (rounds 1-2), Opus (rounds 3-4) | Writes the code. Can't touch the PM's acceptance tests. Runs only targeted test files. Posts once per round to the PM's thread. |
 | `tester` | Haiku | Runs the test files, perf and conformance the PM lists, and the full suite once on the final head; writes logs; reports facts only. |
-| `reviewer` | Opus | Adversarial review of diff and logs. Never runs code; asks a tester instead. |
+| `reviewer` | Opus | Adversarial review of diff and logs. Never runs code; asks a tester instead. Posts its verdict to the PM's thread. |
 
 How one feature moves:
 
@@ -172,12 +179,13 @@ How one feature moves:
 3. **Ready for review.** When the reviewer approves, the PM merges
    `origin/main` into the branch, has a tester run the full suite once on
    that head (most rounds run only targeted test files), pushes it, completes
-   the description and marks the pull request ready. `tools/merge-queue`
-   refuses drafts.
+   the description, marks the pull request ready, reports to the orchestrator
+   and settles its thread. `tools/merge-queue` refuses drafts.
 4. **Gate and merge.** The orchestrator moves the issue to In review and
    runs `tools/merge-queue <name>`. The gate result is posted on the pull
    request; on a pass the pull request is squash-merged, which closes the
-   issue (Done).
+   issue (Done). On a failure the orchestrator writes to the PM's thread,
+   which reopens until it is fixed.
 
 Labels follow the tidyverse set (`bug`, `feature`, `upkeep`, `documentation`,
 `breaking change ☠️`, `reprex`, `good first issue ❤️`, `help wanted ❤️`) plus
@@ -193,9 +201,10 @@ and a **Done when** line. Internal detail (round logs, reviews,
 post-mortems) stays in `scratchpad/`.
 
 Local state lives in `scratchpad/parity/` in the main checkout:
-`state.md` (runs in flight, merge queue, capacity), `log.md` (tick log),
+`state.md` (the orchestrator's thread, runs in flight and their threads, merge
+queue, capacity), `log.md` (tick log),
 `ledger.md` (frozen history up to 2026-11-21), `features/<name>.md` (brief,
-design, round history),
+design, decisions, round history),
 `features/<name>/` (test runs, reviews),
 `features/<name>.protected` and `.commit.txt` (read by `tools/merge-queue`),
 `gates/` (merge gate artifacts), `conformance_baseline.tsv`,
