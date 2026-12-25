@@ -652,6 +652,173 @@ test_that("#315 extra, gate: a renamed benchmark passes the real gate script and
 })
 
 # =============================================================================
+# tools/merge-gate: the minimum-RAPIDS build (#373)
+# =============================================================================
+
+test_that("#373 gate: the gate compiles against RAPIDS 26.02 beside the deprecation check, at the same time", {
+  s315_skip()
+  sb <- s315_gate_sandbox()
+  file.create(file.path(sb$fix, "overlap-check"))
+  r <- s315_gate(sb)
+  expect_identical(r$status, 0L, info = s315_sinfo(r))
+  expect_true("deprecations: PASS (fixture)" %in% r$summary, info = s315_sinfo(r))
+  expect_true("build: PASS (fixture)" %in% r$summary, info = s315_sinfo(r))
+  calls <- readLines(file.path(sb$fix, "checks.log"))
+  expect_length(calls, 2L)
+  min_call <- grep("--compile-only", calls, fixed = TRUE, value = TRUE)
+  expect_length(min_call, 1L)
+  expect_match(min_call, "--env rapids2602", fixed = TRUE)
+  # the deprecation check itself is unchanged: no arguments, the active (26.10) environment
+  expect_true("" %in% calls, info = paste(calls, collapse = "\n"))
+  for (mode in c("deprecations", "build")) {
+    f <- file.path(sb$fix, paste0("overlap-", mode))
+    expect_true(file.exists(f), label = paste(mode, "check ran"))
+    if (file.exists(f)) {
+      expect_identical(readLines(f), "saw", label = paste("the", mode, "check overlapped the other"))
+    }
+  }
+})
+
+test_that("#373 gate: a failed 26.02 build fails the gate with its own line and its errors", {
+  s315_skip()
+  sb <- s315_gate_sandbox()
+  err <- paste0("ops_expr.cpp:146:34: error: 'struct cudf::strings::regex_program' has no member ",
+                "named 'get_literal_fast_path'")
+  writeLines(c("g++ ... -c ops_expr.cpp -o ops_expr.o", err,
+               "build: FAIL (the build failed; libcudf 26.02.1, pixi environment rapids2602)"),
+             file.path(sb$fix, "build-check.out"))
+  writeLines("2", file.path(sb$fix, "build-check.rc"))
+  r <- s315_gate(sb)
+  expect_false(r$status == 0L, info = s315_sinfo(r))
+  expect_true("build: FAIL (the build failed; libcudf 26.02.1, pixi environment rapids2602)" %in% r$summary,
+              info = s315_sinfo(r))
+  expect_true(err %in% r$summary, info = s315_sinfo(r))
+  expect_false(any(grepl("-c ops_expr.cpp", r$summary, fixed = TRUE)), info = s315_sinfo(r))
+  # the rest of the gate still ran and reported
+  expect_true("deprecations: PASS (fixture)" %in% r$summary, info = s315_sinfo(r))
+  expect_true("suite: PASS" %in% r$summary, info = s315_sinfo(r))
+})
+
+test_that("#373 gate: a missing rapids2602 environment fails the gate and says so", {
+  s315_skip()
+  sb <- s315_gate_sandbox()
+  line <- "build: FAIL (pixi environment rapids2602 is not installed at /nowhere/.pixi/envs/rapids2602)"
+  writeLines(line, file.path(sb$fix, "build-check.out"))
+  writeLines("1", file.path(sb$fix, "build-check.rc"))
+  r <- s315_gate(sb)
+  expect_false(r$status == 0L, info = s315_sinfo(r))
+  expect_true(line %in% r$summary, info = s315_sinfo(r))
+})
+
+test_that("#373 gate: a 26.02 build without a verdict fails the gate, whatever its exit status", {
+  s315_skip()
+  for (rc in c("0", "1")) {
+    sb <- s315_gate_sandbox()
+    writeLines("make: something happened", file.path(sb$fix, "build-check.out"))
+    writeLines(rc, file.path(sb$fix, "build-check.rc"))
+    r <- s315_gate(sb)
+    expect_false(r$status == 0L, info = paste("rc", rc, s315_sinfo(r)))
+    expect_true(any(startsWith(r$summary, "build: FAIL")), info = paste("rc", rc, s315_sinfo(r)))
+    expect_false(any(startsWith(r$summary, "build: PASS")), info = paste("rc", rc, s315_sinfo(r)))
+  }
+})
+
+# The real gate with these outputs and exit statuses of the 26.02 build (`out`,
+# `rc`) and of the 26.10 deprecation check (`dep_out`, `dep_rc`).
+s373_gate_with_build <- function(out, rc, dep_out = "deprecations: PASS (fixture)", dep_rc = 0L) {
+  sb <- s315_gate_sandbox(benchmarks = TRUE, frame = parent.frame())
+  writeLines(out, file.path(sb$fix, "build-check.out"))
+  writeLines(as.character(rc), file.path(sb$fix, "build-check.rc"))
+  writeLines(dep_out, file.path(sb$fix, "deprecations-check.out"))
+  writeLines(as.character(dep_rc), file.path(sb$fix, "deprecations-check.rc"))
+  r <- s315_gate(sb)
+  r$info <- s315_sinfo(r)
+  r
+}
+
+test_that("#373 extra, gate: a build line that says PASS with a non-zero exit is reported as that", {
+  s315_skip()
+  r <- s373_gate_with_build("build: PASS (compiled against libcudf 26.02.1)", 3L)
+  expect_false(r$status == 0L, info = r$info)
+  expect_true("build: FAIL (the check printed PASS but exited 3; see build-rapids2602.log)" %in% r$summary,
+              info = r$info)
+  expect_false(any(grepl("no verdict", r$summary, fixed = TRUE)), info = r$info)
+  expect_false(any(startsWith(r$summary, "build: PASS")), info = r$info)
+})
+
+test_that("#373 extra, gate: the compiler errors in the summary carry no local path", {
+  s315_skip()
+  home <- Sys.getenv("HOME")
+  skip_if(!nzchar(home) || identical(home, "/"), "no home directory to hide")
+  r <- s373_gate_with_build(c(
+    "/srv/ci/cuplr/.pixi/envs/rapids2602/include/cudf/strings/regex/regex_program.hpp:77:3: error: boom",
+    paste0(home, "/scratch/inst/binding/src/ops_expr.cpp:146:34: error: no member named 'x'"),
+    "ops_expr.cpp:9:1: error: already short",
+    "build: FAIL (the build failed with 3 compiler errors; see the build log)"
+  ), 2L)
+  expect_false(r$status == 0L, info = r$info)
+  expect_true(".../include/cudf/strings/regex/regex_program.hpp:77:3: error: boom" %in% r$summary, info = r$info)
+  expect_true("src/ops_expr.cpp:146:34: error: no member named 'x'" %in% r$summary, info = r$info)
+  expect_true("ops_expr.cpp:9:1: error: already short" %in% r$summary, info = r$info)
+  expect_true("build: FAIL (the build failed with 3 compiler errors; see the build log)" %in% r$summary,
+              info = r$info)
+  expect_false(any(grepl(home, r$summary, fixed = TRUE)), info = r$info)
+  expect_false(any(grepl("/srv/ci", r$summary, fixed = TRUE)), info = r$info)
+})
+
+test_that("#373 extra, gate: a fatal compiler error of the 26.02 build reaches the summary", {
+  s315_skip()
+  # a header only 26.10 has, and a compiler killed for lack of memory
+  r <- s373_gate_with_build(c(
+    "g++ -std=gnu++20 -c probe.cpp -o probe.o",
+    "/tmp/tmp.Xy1/inst/binding/src/probe.cpp:1:10: fatal error: cudf/reduction/distinct_count.hpp: No such file or directory",
+    "    1 | #include <cudf/reduction/distinct_count.hpp>",
+    "compilation terminated.",
+    "g++: fatal error: Killed signal terminated program cc1plus",
+    "make: *** [Makefile:27: all] Error 1",
+    "build: FAIL (the build failed with 2 compiler errors; see the build log)"
+  ), 2L)
+  expect_false(r$status == 0L, info = r$info)
+  expect_true("build: FAIL (the build failed with 2 compiler errors; see the build log)" %in% r$summary,
+              info = r$info)
+  expect_true("src/probe.cpp:1:10: fatal error: cudf/reduction/distinct_count.hpp: No such file or directory" %in%
+                r$summary, info = r$info)
+  expect_true("g++: fatal error: Killed signal terminated program cc1plus" %in% r$summary, info = r$info)
+  expect_false(any(grepl("-c probe.cpp|compilation terminated|Error 1|#include", r$summary)), info = r$info)
+  expect_false(any(grepl("/tmp/tmp.Xy1", r$summary, fixed = TRUE)), info = r$info)
+})
+
+test_that("#373 extra, gate: a 26.10 check that fails without a deprecation call posts its compiler errors", {
+  s315_skip()
+  dep_line <- paste("deprecations: FAIL (the build failed with 1 compiler error and no call to a",
+                    "deprecated declaration; see the build log)")
+  r <- s373_gate_with_build("build: PASS (fixture)", 0L, dep_rc = 2L, dep_out = c(
+    "/tmp/tmp.Xy2/inst/binding/src/ops_join.cpp:3:10: fatal error: cudf/join/mark_join.hpp: No such file or directory",
+    "compilation terminated.",
+    dep_line
+  ))
+  expect_false(r$status == 0L, info = r$info)
+  expect_true(dep_line %in% r$summary, info = r$info)
+  expect_true("src/ops_join.cpp:3:10: fatal error: cudf/join/mark_join.hpp: No such file or directory" %in%
+                r$summary, info = r$info)
+  expect_true("build: PASS (fixture)" %in% r$summary, info = r$info)
+  expect_false(any(grepl("/tmp/tmp.Xy2", r$summary, fixed = TRUE)), info = r$info)
+})
+
+test_that("#373 extra, gate: a 26.10 check with deprecation calls posts only the call sites", {
+  s315_skip()
+  call <- "ops_a.cpp:5:3: error: 'f' is deprecated [-Werror=deprecated-declarations]"
+  r <- s373_gate_with_build("build: PASS (fixture)", 0L, dep_rc = 2L, dep_out = c(
+    call,
+    "ops_b.cpp:9:1: error: 'g' was not declared in this scope",
+    "deprecations: FAIL (1 calls to deprecated declarations, listed under 'deprecation diagnostics')"
+  ))
+  expect_false(r$status == 0L, info = r$info)
+  expect_true(call %in% r$summary, info = r$info)
+  expect_false(any(grepl("ops_b.cpp", r$summary, fixed = TRUE)), info = r$info)
+})
+
+# =============================================================================
 # tools/perf
 # =============================================================================
 

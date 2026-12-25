@@ -6,12 +6,22 @@
 # A run that misses a bound by under 10% is measured again (up to 3 attempts, 1 s
 # apart); a larger miss fails at once, and the failure label lists every attempt.
 
+# Limits, raised on 2026-12-24 (#379): the test machine has been slower since
+# its 2026-12-19 system and BIOS update; the package did not change. To put
+# them back, restore the old values below.
+# Eager verb: was 0.5 ms; measured 0.65-0.67 (filter), 0.71-0.72 (mutate),
+# 0.73-0.75 ms (summarise) over six full suite runs.
+f68b_verb_limit <- 0.85e-3
+# 5-verb pipeline: was 2.8 ms; measured 3.3-3.7 ms (1e3 and 1e6 rows) over the
+# same runs.
+f68b_pipeline_limit <- 4.2e-3
+
 # every attempt's values, e.g. "0.512 / 0.498 ms"
 f68b_attempts <- function(runs, v) {
   paste(sprintf("%.3f", vapply(runs, function(r) 1e3 * r[[v]], numeric(1))), collapse = " / ")
 }
 
-test_that("one eager verb on 1e3 rows takes under 0.5 ms", {
+test_that("one eager verb on 1e3 rows takes under 0.85 ms", {
   skip_if_no_gpu()
   df <- pipeline5_df(1000L)
   eg <- tbl_gpu(df, lazy = FALSE)
@@ -34,18 +44,18 @@ test_that("one eager verb on 1e3 rows takes under 0.5 ms", {
   )
   runs <- timing_retry(
     function() timing_medians(fns, label = "F68b eager verbs 1e3"),
-    ok = function(t) all(t < 0.5e-3),
-    retry_if = function(t) all(t < 0.55e-3),
+    ok = function(t) all(t < f68b_verb_limit),
+    retry_if = function(t) all(t < f68b_verb_limit * 1.1),
     pause = 1
   )
   t <- runs[[length(runs)]]
   for (v in names(t)) {
-    expect_lt(t[[v]], 0.5e-3,
+    expect_lt(t[[v]], f68b_verb_limit,
               label = sprintf("eager %s() at 1e3 rows: %s ms (attempts)", v, f68b_attempts(runs, v)))
   }
 })
 
-test_that("a 5-verb pipeline takes under 2.8 ms in both modes", {
+test_that("a 5-verb pipeline takes under 4.2 ms in both modes", {
   skip_if_no_gpu()
   for (n in c(1e3, 1e6)) {
     df <- pipeline5_df(n)
@@ -62,13 +72,13 @@ test_that("a 5-verb pipeline takes under 2.8 ms in both modes", {
           lazy = function() collect(pipeline5(lz))
         ), samples = 11L, target = 0.15, label = sprintf("F68b pipeline n=%g", n))
       },
-      ok = function(t) all(t < 2.8e-3),
-      retry_if = function(t) all(t < 2.8e-3 * 1.1),
+      ok = function(t) all(t < f68b_pipeline_limit),
+      retry_if = function(t) all(t < f68b_pipeline_limit * 1.1),
       pause = 1
     )
     t <- runs[[length(runs)]]
     for (m in names(t)) {
-      expect_lt(t[[m]], 2.8e-3,
+      expect_lt(t[[m]], f68b_pipeline_limit,
                 label = sprintf("%s pipeline at n = %g: %s ms (attempts)", m, n,
                                 f68b_attempts(runs, m)))
     }

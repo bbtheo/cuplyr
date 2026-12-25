@@ -203,12 +203,28 @@ first GPU call.
   `R/native.R` unchanged), then `cuplyr_backend_setup()` runs the set-up `.onLoad` used to do
   (option `cuplyr.gpu_available`, `memory_resource_install()`; neither under the switch).
   Failures are classed `cuplyr_error_backend_{not_installed,r_version,platform,no_driver,
-  old_driver,corrupt,system_library,libcudf_conflict}` (all also `cuplyr_binding_error`), each
-  message naming the fix. Failures before any `dyn.load` are re-checked on every call; those
-  after one are kept in `.cuplyr_binding$failure` (no second dlopen). `.cuplyr_binding` holds
-  `loaded`, `path`, `source`, `error` and `failure`. The rule for who reads what: the loader's
+  old_driver,corrupt,system_library,libcudf_conflict,cudart_conflict}` (all also
+  `cuplyr_binding_error`), each message naming the fix. Failures before any `dyn.load` are
+  re-checked on every call; those after one are kept in `.cuplyr_binding$failure` (no second
+  dlopen). `.cuplyr_binding` holds `loaded`, `path`, `source`, `error` and `failure`. The two
+  process checks read the mapped files through one parser, `cuplyr_mapped_files()`
+  (`/proc/self/maps`: unique paths, ` (deleted)` removed), which `loaded_libcudf_path()` also
+  uses. Before loading, for the managed runtime only (the dev build, the conda package, a
+  source build and `CUPLYR_BINDING` take their libcudart from their own environment, and cuplyr
+  has no copy of its own to compare with), `cuplyr_cudart_conflict()` refuses any mapped
+  `libcudart.so.<N>` (the soname major of the runtime's copy; another major is no conflict)
+  that is not the runtime's file: the downloaded binding has `NEEDED libcudart.so.13` and the
+  dynamic linker binds it to the first object of that soname in the process. After loading,
+  and before anything calls into the binding (`cuplyr_check_loaded()`), the same check runs on
+  a fresh read for a copy the load itself pulled in: a sticky failure, whose message says to
+  look at `LD_PRELOAD` / `LD_LIBRARY_PATH` (loading cuplyr first is what the user did). The DLL
+  stays loaded and bound to the wrong runtime, so that refusal is also recorded in the option
+  `cuplyr.binding_refusal` (the DLL's path, class, message), which outlives the namespace: a
+  namespace reload (`unloadNamespace()`, `load_all()`) finds the DLL again and the plan reports
+  the recorded problem for it (a copy another package maps after cuplyr loaded cleanly refuses
+  nothing). The rule for who reads what: the loader's
   decisions before any `dyn.load` are `cuplyr_backend_plan()` (`cuplyr_resolve_binding()`, the
-  libcudf conflict, the runtime's load order; read-only); `cuplyr_backend_load()` fails with
+  libcudf and libcudart conflicts, the runtime's load order; read-only); `cuplyr_backend_load()` fails with
   the plan's `problem` exactly. Every report (`cuplyr_backend_info()`, `check_deps()`,
   `verify_installation()`, `diagnostics()`) reads only `cuplyr_backend_state()` (loaded, else
   the failure kept for the session, else the plan's problem; `load = TRUE` first tries to
@@ -903,7 +919,9 @@ would keep a GPU table alive.
 
 - Every difference between 26.02 and 26.10 goes through `cuplyr_compat.hpp`. Deprecated functions
   are replaced there, and nothing in the sources may silence a deprecation:
-  `tools/check-deprecations` turns one into an error.
+  `tools/check-deprecations` turns one into an error. `regex_literal_fast_path()` detects the
+  member `regex_program::get_literal_fast_path()`, not the version: 26.02 lacks it, and the call
+  answers `nullopt` there.
 - **Joins** are in `cudf/join/`: `join.hpp` (inner, left, full, cross), `filtered_join.hpp` (semi
   and anti, a class built once and probed), `mixed_join.hpp` (equality keys and a predicate),
   `conditional_join.hpp` (a predicate only).

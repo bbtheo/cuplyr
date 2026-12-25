@@ -1,6 +1,7 @@
-# #184: the installation docs lead with `install.packages("cuplyr")` followed
-# by `cuplyr_install()`, and no documented install path compiles C++ unless it
-# is in a section that says it is a source build.
+# #184: the installation docs show `install.packages("cuplyr")` followed by
+# `cuplyr_install()` (since #306 after the development-version route, which is
+# a source build), and no documented install path compiles C++ unless it is in
+# a section that says it is a source build.
 #
 # Files scanned: README.md and every vignette (the .Rmd.orig sources and the
 # knitted .Rmd files). A "section" is the text under a Markdown heading
@@ -95,7 +96,10 @@ p184_readme_install <- function() {
   rest
 }
 
-test_that("the README installs with install.packages() and then cuplyr_install()", {
+# #306 moved the development-version route (a source build) ahead of the
+# release route in the README, so the order checked is only that
+# install.packages("cuplyr") is followed by cuplyr_install(), not that it leads.
+test_that("the README installs a release with install.packages() and then cuplyr_install()", {
   skip_if_no_source_tree()
   sec <- p184_readme_install()
   txt <- paste(sec, collapse = "\n")
@@ -104,7 +108,7 @@ test_that("the README installs with install.packages() and then cuplyr_install()
   expect_true(length(first_pkg) >= 1L)
   expect_true(length(first_rt) >= 1L)
   if (length(first_pkg) && length(first_rt)) {
-    expect_lt(first_pkg[[1]], first_rt[[1]])
+    expect_true(any(first_rt > first_pkg[[1]]))
   }
   # the alternatives are still there, and the full guide is linked
   expect_match(txt, "r-cuplyr", fixed = TRUE)
@@ -136,7 +140,7 @@ test_that("the installation vignette covers the install, the cache, the platform
   pkg <- grep("install.packages(\"cuplyr\")", lines, fixed = TRUE)
   rt <- grep("cuplyr_install()", lines, fixed = TRUE)
   expect_true(length(pkg) >= 1L && length(rt) >= 1L)
-  if (length(pkg) && length(rt)) expect_lt(pkg[[1]], rt[[1]])
+  if (length(pkg) && length(rt)) expect_true(any(rt > pkg[[1]]))
   for (needle in c(
     # where the download goes and how to move it
     "R_user_dir", "CUPLYR_CACHE_DIR", "CUPLYR_BACKEND_MIRROR", "435 MB",
@@ -159,7 +163,7 @@ test_that("the installation vignette says what each loader error means", {
   txt <- paste(p184_read(path), collapse = "\n")
   classes <- paste0("cuplyr_error_backend_", c(
     "not_installed", "r_version", "platform", "no_driver", "old_driver",
-    "corrupt", "system_library", "libcudf_conflict"
+    "corrupt", "system_library", "libcudf_conflict", "cudart_conflict"
   ))
   for (cls in classes) {
     expect_true(grepl(cls, txt, fixed = TRUE), label = paste("the vignette explains", cls))

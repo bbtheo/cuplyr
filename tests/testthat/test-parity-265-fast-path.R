@@ -22,8 +22,18 @@ p265f_expect_fast <- function(pattern, kind, literal, fn = "grepl") {
   expect_false(fp$dotall, info = paste(fn, pattern))
 }
 
+# libcudf 26.02 has no regex_program::get_literal_fast_path(); the hook then
+# answers kind = NA (#373). Skip with that reason, never on 26.10.
+p265f_skip_if_no_fast_path <- function() {
+  if (is.na(gpu_regex_fast_path("abc", FALSE)$kind)) {
+    skip(paste0("libcudf ", cuplyr_build_versions()[["libcudf"]],
+                " has no regex literal fast path (regex_program::get_literal_fast_path)"))
+  }
+}
+
 test_that("literal patterns keep libcudf's literal fast path", {
   skip_if_no_gpu()
+  p265f_skip_if_no_fast_path()
   for (fn in c("grepl", "sub", "gsub")) {
     p265f_expect_fast("abc", "LITERAL_ONLY", "abc", fn)
   }
@@ -40,11 +50,12 @@ test_that("literal patterns keep libcudf's literal fast path", {
 
 test_that("only a pattern with `.` outside brackets is compiled with DOTALL", {
   skip_if_no_gpu()
+  has_fast_path <- !is.na(gpu_regex_fast_path("abc", FALSE)$kind)
   for (fn in c("grepl", "sub", "gsub")) {
     fp <- p265f_fast("a.c", fn)
     expect_true(fp$plan_dotall, info = fn)
     expect_true(fp$dotall, info = fn)
-    expect_identical(fp$kind, "NONE", info = fn)
+    if (has_fast_path) expect_identical(fp$kind, "NONE", info = fn)
   }
   for (p in c("[.]", "\\.", "a[.]c", "\\d+", "\\w\\s", "x$", "a+b")) {
     expect_false(regex_gpu_plan(p, "grepl")$dotall, info = p)

@@ -1,5 +1,48 @@
 # cuplyr (development version)
 
+* `mutate()` and `transmute()` on a `tbl_gpu` that fall back to the CPU, and
+  `add_tally()` whose `wt` calls `min()` or `max()`, no longer hang when called
+  in a magrittr `%>%` pipe, inside another verb's argument or through
+  `rlang::eval_tidy()` (#375).
+
+* `cuplyr_install(source = TRUE)` reads the libcudf version in `prefix` and
+  stops before building when it is older than the build accepts (26.02),
+  naming the version found and the floor (#306).
+
+* The installation docs start with the route that works for the development
+  version, as commands (a RAPIDS environment, then `pak::pak("bbtheo/cuplyr")`
+  and `cuplyr_install(source = TRUE, prefix = ...)`), and say how to tell
+  whether a binding is published (`cuplyr_backend_info()$binding_available`).
+  They state the libcudf and CUDA toolkit floors of a source build, the disk
+  the runtime takes and how to remove it, that an R upgrade needs
+  `cuplyr_install()` again, and that downloads follow R's proxy settings.
+  `?verify_installation` describes the round trip it runs, and
+  `?cuplyr_backend_info` and `?has_gpu` tell attaching cuplyr from loading its
+  namespace. The site's "Get started" link has a target (#306).
+
+* Loading the downloaded GPU binding in an R process that already holds another
+  `libcudart.so.13` (loaded by reticulate and a CUDA Python library, a conda
+  runtime or `LD_PRELOAD`) now stops with the error
+  `cuplyr_error_backend_cudart_conflict`, which names the file and says what
+  to do (#358).
+
+* `case_when()`, `case_match()`, `recode_values()`, `replace_values()` and
+  `replace_when()` no longer stop with an internal error on a trailing comma
+  or an empty `.default = ` (`default = ` in `recode_values()`): both give
+  dplyr's result on the GPU. Their other empty options (`.ptype = `,
+  `from = `), and a trailing comma or an empty `na_rm = ` in `when_any()` and
+  `when_all()`, now stay on the GPU too instead of falling back to the CPU. An
+  empty argument that dplyr rejects (`case_when(x > 1 ~ 2, , x < 2 ~ 3)`)
+  gives dplyr's error instead of an internal one (#372).
+
+* `cuplyr_install(source = TRUE)` builds against RAPIDS 26.02, the documented
+  minimum, again: the C++ binding no longer calls a libcudf function that 26.02
+  lacks (the test hook `gpu_regex_fast_path()` answers `NA` for the kind and the
+  literal there). The pre-merge gate now compiles the sources against 26.02
+  beside the deprecation check (`tools/check-deprecations --env rapids2602
+  --compile-only`), so a later break of the minimum release fails before a
+  merge (#373).
+
 * `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
   with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
   binding could not load) and says to use `cuplyr_install()` or a conda

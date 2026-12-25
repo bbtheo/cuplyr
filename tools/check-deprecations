@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fail if the C++ sources call a deprecated declaration (no GPU, no lock).
 #
-#   tools/check-deprecations [--src DIR] [--log FILE]
+#   tools/check-deprecations [--src DIR] [--log FILE] [--env NAME] [--compile-only]
 #
 # Copies DIR's binding sources (inst/binding) (default: this worktree) to a temp dir and
 # compiles every translation unit from scratch with CUPLYR_WERROR_DEPRECATED=1,
@@ -23,21 +23,49 @@
 # CONDA_PREFIX, which would check another RAPIDS release).
 #
 # The summary after the build output lists the compiler's deprecation warnings
-# and errors. --log FILE also gets the full compiler output. Runs in the pixi
+# and errors; a failed build also lists its compiler errors (`: error:` and
+# `: fatal error:` lines, cuplyr_compiler_errors in tools/lib.sh, the lines the
+# merge gate posts) and counts them in its verdict. --log FILE also gets the
+# full compiler output. Runs in the pixi
 # environment CUPLYR_PIXI_ENV selects, so
 # `CUPLYR_PIXI_ENV=rapids2602 tools/check-deprecations` checks RAPIDS 26.02.
+#
+# --env NAME compiles against environment NAME of CUPLYR_PIXI_MANIFEST,
+# activated afresh even when the caller already runs in another environment (the
+# merge gate runs inside the default one, where CUPLYR_PIXI_ENV alone would
+# silently check 26.10 again). An environment that is not installed
+# (<manifest dir>/.pixi/envs/NAME/conda-meta is missing) is a FAIL that says so,
+# before the environment manager is called and before anything compiles:
+# nothing is installed here. An environment that is installed but out of date with
+# pixi.lock is brought up to date by pixi when it is activated (`pixi shell-hook`
+# does that for the default environment too), so after a lock change that touches
+# NAME the first run can download packages; no flag here prevents it.
+#
+# --compile-only builds without -Werror=deprecated-declarations and reports
+# `build: PASS|FAIL (...)`: any compile error fails, a deprecation is only listed
+# as a warning. The gate runs
+# `tools/check-deprecations --env rapids2602 --compile-only` beside the default
+# check (#373): a declaration deprecated on 26.02 and gone on 26.10 is already
+# caught by the 26.10 compile, and one whose replacement only 26.10 has is called
+# on 26.02 on purpose (cuplyr_compat.hpp), so -Werror there would add only false
+# failures. The other proofs stay: a compile command ran and configure's libcudf
+# is the active environment's.
 # The pre-merge gate runs this.
 source "$(dirname "$0")/lib.sh"
 
-usage() { echo "usage: tools/check-deprecations [--src DIR] [--log FILE]" >&2; exit 2; }
+usage() { echo "usage: tools/check-deprecations [--src DIR] [--log FILE] [--env NAME] [--compile-only]" >&2; exit 2; }
+# The verdict's prefix: `deprecations` by default, `build` with --compile-only.
+verdict="deprecations"
 # Bad input: say so in the verdict's own words, and exit 2.
-bad_input() { echo "deprecations: FAIL ($1)"; exit 2; }
+bad_input() { echo "$verdict: FAIL ($1)"; exit 2; }
 
-src="$CUPLYR_WT_ROOT"; log=""
+src="$CUPLYR_WT_ROOT"; log=""; env_name=""; compile_only=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --src) [[ $# -ge 2 ]] || usage; src="$2"; shift 2 ;;
     --log) [[ $# -ge 2 ]] || usage; log="$2"; shift 2 ;;
+    --env) [[ $# -ge 2 ]] || usage; env_name="$2"; shift 2 ;;
+    --compile-only) compile_only=1; verdict="build"; shift ;;
     *) usage ;;
   esac
 done
@@ -50,6 +78,25 @@ if [[ -n "$log" ]]; then
   log="$(realpath -m "$log")"
   : > "$log" || bad_input "cannot write --log $log"
 fi
+
+env_dir=""
+if [[ -n "$env_name" ]]; then
+  env_rel=".pixi/envs/$env_name"
+  # Absolute: the guard below compares it with configure's libcudf after the
+  # `cd` into the build copy, where a relative CUPLYR_PIXI_MANIFEST means nothing.
+  env_dir="$(realpath -ms -- "$(dirname "$CUPLYR_PIXI_MANIFEST")/$env_rel")"
+  if [[ ! -d "$env_dir/conda-meta" ]]; then
+    # The verdict line is copied into the gate's public summary: the path is
+    # relative to the manifest directory, the absolute one is on its own line.
+    echo "environment directory: $env_dir"
+    echo "$verdict: FAIL (environment $env_name is not installed at $env_rel next to the manifest; nothing is installed here: install it with \`pixi install -e $env_name\` in the manifest's directory)"
+    exit 1
+  fi
+  # Afresh: an inherited activation (the gate runs inside the default one) would
+  # make cuplyr_activate_env a no-op and check the wrong release.
+  CUPLYR_PIXI_ENV="$env_name"; export CUPLYR_PIXI_ENV
+  unset CUPLYR_ENV_ACTIVE
+fi
 cuplyr_activate_env
 
 tmp="$(mktemp -d)"
@@ -58,7 +105,11 @@ tar -C "$src" -cf - --exclude='*.o' --exclude='*.so' --exclude='*.d' --exclude=i
   --exclude=inst/binding/src/.cuplyr-build-env DESCRIPTION NAMESPACE inst/binding | tar -C "$tmp" -xf -
 
 # The Makefile runs ./configure itself (src/Makevars is missing), with this switch.
-export CUPLYR_WERROR_DEPRECATED=1
+if [[ $compile_only -eq 1 ]]; then
+  unset CUPLYR_WERROR_DEPRECATED
+else
+  export CUPLYR_WERROR_DEPRECATED=1
+fi
 export MAKEFLAGS="$MAKEFLAGS -k"
 build_log="$tmp/build.log"
 
@@ -82,21 +133,56 @@ if [[ -n "$diagnostics" ]]; then echo "$diagnostics"; else echo "(none)"; fi
 cudf_prefix="$(sed -n 's/^Found libcudf at: //p' "$build_log" | tail -n 1)"
 if [[ -n "$cudf_prefix" && -n "${CONDA_PREFIX:-}" ]] && ! [[ "$cudf_prefix" -ef "$CONDA_PREFIX" ]]; then
   echo "configure used the libcudf at $cudf_prefix; the active environment is $CONDA_PREFIX."
-  echo "deprecations: FAIL (configure used a libcudf outside the active environment; a valid CUDF_HOME takes precedence, so unset it)"
+  echo "$verdict: FAIL (configure used a libcudf outside the active environment; a valid CUDF_HOME takes precedence, so unset it)"
+  exit 1
+fi
+if [[ -n "$env_dir" && -n "$cudf_prefix" ]] && ! [[ "$cudf_prefix" -ef "$env_dir" ]]; then
+  echo "configure used the libcudf at $cudf_prefix; --env $env_name is $env_dir."
+  echo "$verdict: FAIL (configure used a libcudf outside the environment $env_name, so the release checked is not that environment's)"
   exit 1
 fi
 
+# A failed build: its compiler errors (tools/lib.sh's pattern, the one the gate
+# posts, so `fatal error:` lines count), once each. The verdicts point at the
+# build log, not at "the output above": the gate posts them without it.
+if [[ $rc -ne 0 ]]; then
+  errors="$(cuplyr_compiler_errors "$build_log")"
+  n_errors=0
+  [[ -z "$errors" ]] || n_errors="$(wc -l <<< "$errors")"
+  errors_text="$n_errors compiler errors"
+  [[ $n_errors -ne 1 ]] || errors_text="1 compiler error"
+fi
+if [[ $rc -ne 0 && $compile_only -eq 1 ]]; then
+  echo "--- compiler errors ---"
+  if [[ -n "$errors" ]]; then echo "$errors"; else echo "(none)"; fi
+  if [[ $n_errors -eq 0 ]]; then
+    # configure prints "Found libcudf at" once it has chosen; a missing line
+    # means it stopped first.
+    if [[ -z "$cudf_prefix" ]]; then
+      echo "build: FAIL (configure failed; see the build log)"
+    else
+      echo "build: FAIL (the build failed without a compiler error; see the build log)"
+    fi
+  else
+    echo "build: FAIL (the build failed with $errors_text; see the build log)"
+  fi
+  exit "$rc"
+fi
 if [[ $rc -ne 0 ]]; then
   n_calls="$(grep -ciE ': error: .*deprecated' <<< "$diagnostics" || true)"
   if [[ $n_calls -gt 0 ]]; then
     echo "deprecations: FAIL ($n_calls calls to deprecated declarations, listed under 'deprecation diagnostics')"
+  elif [[ $n_errors -gt 0 ]]; then
+    echo "--- compiler errors ---"
+    echo "$errors"
+    echo "deprecations: FAIL (the build failed with $errors_text and no call to a deprecated declaration; see the build log)"
   else
-    echo "deprecations: FAIL (the build failed; see the output above)"
+    echo "deprecations: FAIL (the build failed; see the build log)"
   fi
   exit "$rc"
 fi
 if [[ -z "$cudf_prefix" ]]; then
-  echo "deprecations: FAIL (configure did not say which libcudf it found, so the RAPIDS release checked is unknown)"
+  echo "$verdict: FAIL (configure did not say which libcudf it found, so the RAPIDS release checked is unknown)"
   exit 1
 fi
 
@@ -105,8 +191,13 @@ fi
 # overrides the flags), the run proved nothing.
 compile_lines="$(grep -E ' -c [^ ]+\.(cpp|cc|cxx) ' "$build_log" || true)"
 if [[ -z "$compile_lines" ]]; then
-  echo "deprecations: FAIL (no compile command in the build output, so nothing was checked)"
+  echo "$verdict: FAIL (no compile command in the build output, so nothing was checked)"
   exit 1
+fi
+if [[ $compile_only -eq 1 ]]; then
+  cudf_version="$(sed -n 's/^Found libcudf version: //p' "$build_log" | tail -n 1)"
+  echo "build: PASS (compiled against libcudf ${cudf_version:-version unknown}${env_name:+, environment $env_name}; deprecations are only listed)"
+  exit 0
 fi
 if grep -qvF -- '-Werror=deprecated-declarations' <<< "$compile_lines"; then
   echo "deprecations: FAIL (a compile command lacks -Werror=deprecated-declarations: configure, inst/binding/src/Makevars.in or a user Makevars dropped the switch)"

@@ -6,7 +6,11 @@
 #
 # Passes only if ALL of:
 #   0. tools/check-deprecations: a fresh build with calls to any deprecated
-#      declaration as errors compiles (CPU-only, runs first)
+#      declaration as errors compiles (CPU-only, runs first), and, at the same
+#      time, tools/check-deprecations --env rapids2602 --compile-only: the
+#      sources compile against the minimum RAPIDS release (26.02). Only a compile
+#      error fails there, not a deprecation; a missing rapids2602 environment is
+#      a FAIL that says so (#373)
 #   1. the testthat suite has no fail/error, and no test that passed in the
 #      suite record (scratchpad/parity/suite_baseline.tsv, written by
 #      tools/merge-queue after a merged gate) has started to skip or vanished
@@ -49,17 +53,55 @@ ok=1
 summary="$out/summary.txt"
 : > "$summary"
 
+# The 26.10 deprecation check and the 26.02 build run at the same time: both are
+# CPU-only compiles of a copy of the sources (#373). Each gets half of make's
+# default -j8, so the two together stay at 8 compiler processes, not 16.
+build_log="$out/build-rapids2602.log"
+MAKEFLAGS="-j4" tools/check-deprecations --env rapids2602 --compile-only > "$build_log" 2>&1 &
+build_pid=$!
+dep_rc=0
+MAKEFLAGS="-j4" tools/check-deprecations > "$out/deprecations.log" 2>&1 || dep_rc=$?
+build_rc=0
+wait "$build_pid" || build_rc=$?
+
 # The check's own verdict line says why (and which libcudf it compiled against).
-if tools/check-deprecations > "$out/deprecations.log" 2>&1; then
+if [[ $dep_rc -eq 0 ]]; then
   grep -E '^deprecations: PASS' "$out/deprecations.log" >> "$summary" \
     || echo "deprecations: PASS" >> "$summary"
 else
   ok=0
   grep -E '^deprecations: FAIL' "$out/deprecations.log" >> "$summary" \
     || echo "deprecations: FAIL (no verdict; see deprecations.log)" >> "$summary"
-  # The call sites, so the posted result names them (capped for a long port).
-  grep -E ': error: .*\[-Werror=deprecated-declarations\]' "$out/deprecations.log" \
-    | awk '!seen[$0]++' | head -n 20 >> "$summary" || true
+  # The call sites, so the posted result names them (capped for a long port);
+  # a build that failed without one (a missing header, say) posts its compiler
+  # errors instead (cuplyr_compiler_errors, tools/lib.sh).
+  calls="$(grep -E ': error: .*\[-Werror=deprecated-declarations\]' "$out/deprecations.log" || true)"
+  if [[ -n "$calls" ]]; then
+    cuplyr_scrub_paths <<< "$calls" | awk '!seen[$0]++' | head -n 20 >> "$summary" || true
+  else
+    cuplyr_compiler_errors "$out/deprecations.log" | cuplyr_scrub_paths | awk '!seen[$0]++' \
+      | head -n 20 >> "$summary" || true
+  fi
+fi
+
+# The 26.02 build's verdict line, copied (the check keeps local paths out of it).
+# Only a `build: PASS` line with exit 0 passes: a missing environment, a compile
+# error, a PASS line with a non-zero exit and a run that printed no verdict all
+# fail, and the last two say so.
+if [[ $build_rc -eq 0 ]] && grep -qE '^build: PASS' "$build_log"; then
+  grep -E '^build: PASS' "$build_log" >> "$summary"
+else
+  ok=0
+  if grep -qE '^build: FAIL' "$build_log"; then
+    grep -E '^build: FAIL' "$build_log" >> "$summary"
+  elif [[ $build_rc -ne 0 ]] && grep -qE '^build: PASS' "$build_log"; then
+    echo "build: FAIL (the check printed PASS but exited $build_rc; see build-rapids2602.log)" >> "$summary"
+  else
+    echo "build: FAIL (no verdict; see build-rapids2602.log)" >> "$summary"
+  fi
+  # The errors, `fatal error:` lines included, so the posted result names them
+  # (no compile command lines, no local paths; the check counts the same lines).
+  cuplyr_compiler_errors "$build_log" | cuplyr_scrub_paths | awk '!seen[$0]++' | head -n 20 >> "$summary" || true
 fi
 
 if Rscript tools/run-tests.R suite --out "$out/suite.tsv" > "$out/suite.log" 2>&1; then

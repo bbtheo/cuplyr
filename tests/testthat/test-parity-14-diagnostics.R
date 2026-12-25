@@ -194,6 +194,12 @@ test_that("#14: every cuplyr option read in R/ appears in diagnostics()", {
   # the scan really finds the options (it would pass vacuously otherwise)
   expect_true(all(c("cuplyr.exec_mode", "cuplyr.fallback", "cuplyr.parquet_pushdown",
                     "cuplyr.topk_path") %in% read))
+  # load state kept in an option because it has to outlive the namespace, not
+  # settings a user makes: whether the GPU loaded, and a refusal of the loaded
+  # binding (R/binding.R). They are not in the option registry.
+  load_state <- c("cuplyr.gpu_available", "cuplyr.binding_refusal")
+  expect_true("cuplyr.binding_refusal" %in% read)
+  read <- setdiff(read, load_state)
   opts <- d14_quiet(diagnostics(redact = FALSE))$options
   for (o in unique(read)) {
     expect_true(o %in% opts$option, info = o)

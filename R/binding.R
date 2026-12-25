@@ -25,13 +25,21 @@
 #
 # Every way it can fail is an error of class cuplyr_binding_error and one of
 # cuplyr_error_backend_{not_installed, r_version, platform, no_driver,
-# old_driver, corrupt, system_library, libcudf_conflict}, with a message that
-# names the fix. A failure before anything was dyn.load()ed (not installed, no
-# binding for this R or platform, another libcudf in the process, a missing
-# file) is checked again on every call, so a cuplyr_install() in the session is
-# picked up. A failure after a load attempt is kept for the session: dlopen is
-# not repeated, and the message says to restart R after the fix.
-# .cuplyr_binding$error holds the last message either way.
+# old_driver, corrupt, system_library, libcudf_conflict, cudart_conflict}, with
+# a message that names the fix. A failure before anything was dyn.load()ed (not
+# installed, no binding for this R or platform, another libcudf or (managed
+# runtime only) another libcudart in the process, a missing file) is checked
+# again on every call, so a cuplyr_install() in the session is picked up. A
+# failure after a load attempt is kept for the session: dlopen is not repeated,
+# and the message says to restart R after the fix. .cuplyr_binding$error holds
+# the last message either way.
+#
+# The one kept failure that must also outlive the namespace is a libcudart the
+# load itself pulled in (cuplyr_cudart_conflict() after the load): the DLL stays
+# in the process, bound to the wrong runtime, and a fresh namespace
+# (unloadNamespace() and library(), load_all()) would otherwise accept it. It is
+# recorded in the option cuplyr.binding_refusal (the DLL's path and the error) and
+# signalled again whenever that DLL is the one in use.
 #
 # Before it is used, the routines the library registers are compared with the
 # manifest the package ships (inst/native-symbols.tsv): same names, same number
@@ -343,9 +351,10 @@ cuplyr_binding_libcudf_file <- function(path) {
 }
 
 # A libcudf already mapped into the process that is not the one the binding
-# would use: a message, or NULL (also when it can't be told).
-cuplyr_libcudf_conflict <- function(res) {
-  lib <- loaded_libcudf_path()
+# would use: a message, or NULL (also when it can't be told). `mapped` is the
+# process's mapped files, read once for this and the libcudart check.
+cuplyr_libcudf_conflict <- function(res, mapped = cuplyr_mapped_files()) {
+  lib <- loaded_libcudf_path(mapped = mapped)
   if (length(lib) != 1L || is.na(lib)) {
     return(NULL)
   }
@@ -367,6 +376,86 @@ cuplyr_libcudf_conflict <- function(res) {
     "not supported. Restart R and load cuplyr before the package that loads the other ",
     "libcudf, or remove it from LD_LIBRARY_PATH."
   )
+}
+
+# The files mapped into this process (the paths of /proc/self/maps, unique, a
+# trailing " (deleted)" removed): character() when the file can't be read.
+cuplyr_mapped_files <- function(maps_file = "/proc/self/maps") {
+  lines <- tryCatch(
+    suppressWarnings(readLines(maps_file, warn = FALSE)),
+    error = function(e) character()
+  )
+  # address perms offset dev inode  pathname (the path may contain spaces)
+  # useBytes: a path with a non-UTF-8 byte must not raise a warning.
+  has_path <- grepl("^\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+/", lines, useBytes = TRUE)
+  paths <- sub("^\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+", "",
+               lines[has_path], useBytes = TRUE)
+  unique(sub(" \\(deleted\\)$", "", paths, useBytes = TRUE))
+}
+
+# Another libcudart of the managed runtime's soname mapped into the process,
+# one that is not the runtime's own file: a message, or NULL. The downloaded
+# binding has NEEDED libcudart.so.<N>, and the dynamic linker takes the first
+# object of that soname already loaded, so a copy mapped from elsewhere
+# (reticulate and a CUDA Python wheel, a conda runtime, LD_PRELOAD) would serve
+# libcudf and the binding instead of the runtime's. Only the managed runtime is
+# checked: the other sources take their libcudart from the environment they
+# were built against, and cuplyr has no copy of its own to compare with. Another
+# soname major never satisfies the NEEDED, so it is no conflict.
+# `after_load`: the check after the binding was loaded. The copy is then one cuplyr's
+# own load pulled in, so "load cuplyr first" would not help and the advice differs.
+cuplyr_cudart_conflict <- function(res, mapped = cuplyr_mapped_files(), after_load = FALSE) {
+  if (!identical(res$source, "managed")) {
+    return(NULL)
+  }
+  dir <- file.path(res$runtime, "lib")
+  files <- list.files(dir, pattern = "^libcudart\\.so\\.[0-9]+$")
+  if (length(files) == 0L) {
+    return(NULL)
+  }
+  file <- files[[1L]]
+  major <- sub("^libcudart\\.so\\.", "", file)
+  own <- normalizePath(file.path(dir, file), mustWork = FALSE)
+  # the file name by bytes, as the maps parser reads it: a path that is not valid
+  # in this locale must not warn or give NA
+  base <- sub("^.*/", "", mapped, useBytes = TRUE)
+  cand <- mapped[grepl(paste0("^libcudart\\.so\\.", major, "(\\.|$)"), base, useBytes = TRUE)]
+  other <- cand[normalizePath(cand, mustWork = FALSE) != own]
+  if (length(other) == 0L) {
+    return(NULL)
+  }
+  if (after_load) {
+    return(paste0(
+      "loading cuplyr's GPU binding mapped another CUDA runtime into this R process (",
+      other[[1L]], "); the binding needs its own, ", own, ". Two copies of libcudart in a ",
+      "process are not supported. cuplyr's own load pulled it in, so loading cuplyr first does ",
+      "not help: find what leads the dynamic linker to it (LD_PRELOAD, LD_LIBRARY_PATH, or the ",
+      "directory of another CUDA installation on the library path) and remove that."
+    ))
+  }
+  paste0(
+    "another CUDA runtime is already loaded in this R process (", other[[1L]],
+    "), and cuplyr's GPU binding needs its own, ", own, ". Two copies of libcudart in a ",
+    "process are not supported. Restart R and load cuplyr (any GPU call, or has_gpu()) before ",
+    "the package that loads the other CUDA runtime, or remove it from LD_PRELOAD and ",
+    "LD_LIBRARY_PATH."
+  )
+}
+
+# The refusal of a binding bound to another libcudart outlives the namespace (see
+# the top of this file): the option cuplyr.binding_refusal holds the DLL's path
+# and the error. Like cuplyr.gpu_available it is load state that has to outlive
+# the namespace, not an option a user sets, so it is not in the option registry
+# (the diagnostics test's scan of option reads excludes both by name).
+cuplyr_record_refusal <- function(path, class, message) {
+  rec <- list(path = normalizePath(path, mustWork = FALSE), class = class, message = message)
+  options(cuplyr.binding_refusal = rec)
+}
+
+# The recorded refusal when `path` is the DLL it was recorded for, else NULL.
+cuplyr_recorded_refusal <- function(path) {
+  rec <- getOption("cuplyr.binding_refusal")
+  if (is.list(rec) && identical(rec$path, normalizePath(path, mustWork = FALSE))) rec else NULL
 }
 
 # --- loading -------------------------------------------------------------------------
@@ -484,10 +573,13 @@ cuplyr_load_one <- function(res, path, local) {
 
 # What the loader finds out before it loads anything, read-only (loads nothing,
 # writes nothing, keeps no failure): the source chosen, the cuplyr DLL already
-# loaded for its path (then nothing else is looked at), else the problem that
-# stands in the way (the resolution's, another libcudf in the process, a
-# runtime library that can't be read) and for the managed runtime the order its
-# libraries load in. list(res, dll, order, problem = NULL | list(class, message)).
+# loaded for its path (then nothing else is looked at, but the refusal an earlier
+# namespace recorded for that DLL, see the top of this file), else the problem
+# that stands in the way (the resolution's, another libcudf or, for the managed
+# runtime, another libcudart in the process, a runtime library that can't be
+# read) and for the managed runtime the order its libraries load in. The
+# process's mapped files are read once for both checks.
+# list(res, dll, order, problem = NULL | list(class, message)).
 # cuplyr_backend_load() fails with `problem`; the reports read it through
 # cuplyr_backend_state(), so they can't disagree with the loader about it.
 cuplyr_backend_plan <- function() {
@@ -495,15 +587,26 @@ cuplyr_backend_plan <- function() {
   dll <- cuplyr_loaded_dll(if (is.na(res$path)) "" else res$path)
   plan <- list(res = res, dll = dll, order = NULL, problem = NULL)
   if (!is.null(dll)) {
+    # a DLL an earlier namespace of this session found bound to another libcudart
+    refusal <- cuplyr_recorded_refusal(unclass(dll)[["path"]])
+    if (!is.null(refusal)) {
+      plan$problem <- list(class = refusal$class, message = refusal$message)
+    }
     return(plan)
   }
   if (!is.null(res$problem)) {
     plan$problem <- list(class = res$problem$class, message = res$problem$message)
     return(plan)
   }
-  conflict <- cuplyr_libcudf_conflict(res)
+  mapped <- cuplyr_mapped_files()
+  conflict <- cuplyr_libcudf_conflict(res, mapped)
   if (!is.null(conflict)) {
     plan$problem <- list(class = "cuplyr_error_backend_libcudf_conflict", message = conflict)
+    return(plan)
+  }
+  conflict <- cuplyr_cudart_conflict(res, mapped)
+  if (!is.null(conflict)) {
+    plan$problem <- list(class = "cuplyr_error_backend_cudart_conflict", message = conflict)
     return(plan)
   }
   if (identical(res$source, "managed")) {
@@ -681,12 +784,22 @@ cuplyr_backend_load <- function() {
   plan <- cuplyr_backend_plan()
   res <- plan$res
   dll <- plan$dll
+  # a problem of a plan with no DLL is the plan's (nothing was loaded: not kept); with
+  # one it is a refusal recorded by an earlier namespace, kept again
+  if (!is.null(plan$problem)) {
+    cuplyr_backend_fail(plan$problem$class, plan$problem$message, sticky = !is.null(dll))
+  }
   if (is.null(dll)) {
-    if (!is.null(plan$problem)) {
-      cuplyr_backend_fail(plan$problem$class, plan$problem$message)
-    }
     dll <- cuplyr_load_files(plan)
     loaded_path <- res$path
+    # before anything calls into the binding: a libcudart the load itself pulled
+    # in from elsewhere would already serve it
+    conflict <- cuplyr_cudart_conflict(res, after_load = TRUE)
+    if (!is.null(conflict)) {
+      msg <- paste0(conflict, cuplyr_restart_note)
+      cuplyr_record_refusal(loaded_path, "cuplyr_error_backend_cudart_conflict", msg)
+      cuplyr_backend_fail("cuplyr_error_backend_cudart_conflict", msg, sticky = TRUE)
+    }
   } else {
     loaded_path <- unclass(dll)[["path"]]
   }

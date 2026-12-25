@@ -194,6 +194,36 @@ s315_gate_stub <- c(
   'exit "$(cat "$fix/gate.rc" 2>/dev/null || echo 0)"'
 )
 
+# #373: tools/check-deprecations in the sandbox. Every call's arguments go to
+# <fix>/checks.log. A call with --compile-only is the minimum-RAPIDS build
+# (mode "build"), any other the deprecation check (mode "deprecations"); each
+# prints <fix>/<mode>-check.out and exits with <fix>/<mode>-check.rc when
+# present, a PASS line and 0 otherwise. With <fix>/overlap-check present, each
+# mode marks its start and waits (up to 10 s, with the real sleep) for the
+# other's, then writes "saw" or "alone" to <fix>/overlap-<mode>: run one after
+# the other, the first one finds itself alone.
+s315_check_stub <- c(
+  "#!/usr/bin/env bash",
+  "# sandbox stub of tools/check-deprecations: the fixture's verdict per mode",
+  'fix="$S315_FIX"',
+  'echo "$*" >> "$fix/checks.log"',
+  'mode=deprecations',
+  'for a in "$@"; do if [[ "$a" == --compile-only ]]; then mode=build; fi; done',
+  'if [[ -f "$fix/overlap-check" ]]; then',
+  '  other=build; if [[ $mode == build ]]; then other=deprecations; fi',
+  '  touch "$fix/started-$mode"; seen=alone',
+  '  for i in $(seq 1 100); do',
+  '    if [[ -f "$fix/started-$other" ]]; then seen=saw; break; fi',
+  '    command -p sleep 0.1',
+  '  done',
+  '  echo "$seen" > "$fix/overlap-$mode"',
+  'fi',
+  'if [[ -f "$fix/$mode-check.out" ]]; then cat "$fix/$mode-check.out"',
+  'elif [[ $mode == build ]]; then echo "build: PASS (fixture)"',
+  'else echo "deprecations: PASS (fixture)"; fi',
+  'exit "$(cat "$fix/$mode-check.rc" 2>/dev/null || echo 0)"'
+)
+
 s315_suite_rows <- data.frame(
   file = c("test-a.R", "test-a.R", "test-b.R", "test-a.R@sorted0"),
   test = c("a1", "a2", "b1", "a1"),
@@ -244,8 +274,7 @@ s315_sandbox <- function(gate = c("stub", "real"), benchmarks = TRUE, frame = pa
   dir.create(file.path(main, "tools"))
   stopifnot(all(file.copy(tools_src, file.path(main, "tools"), copy.mode = TRUE)))
   s315_exec(main, "tools/gpu-run", s315_gpu_run_stub)
-  s315_exec(main, "tools/check-deprecations",
-            c("#!/usr/bin/env bash", 'echo "deprecations: PASS (fixture)"'))
+  s315_exec(main, "tools/check-deprecations", s315_check_stub)
   s315_exec(main, "tools/perf-ratchet",
             c("#!/usr/bin/env bash", 'echo "perf-ratchet $*" >> "$S315_FIX/ratchet.log"'))
   if (gate == "stub") s315_exec(main, "tools/merge-gate", s315_gate_stub)
@@ -408,6 +437,8 @@ s315_gate <- function(sb, env = character()) {
   r$out <- out
   r
 }
+
+s315_sinfo <- function(r) paste(c(r$summary, "----", r$output), collapse = "\n")
 
 s315_gate_sandbox <- function(benchmarks = FALSE, frame = parent.frame()) {
   sb <- s315_sandbox("real", benchmarks = benchmarks, frame = frame)

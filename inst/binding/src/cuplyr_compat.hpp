@@ -28,9 +28,11 @@
 #include <vector>
 
 // libcudf 26.10 moved distinct_count() out of cudf/stream_compaction.hpp into its
-// own header, which is also the marker for CUPLYR_CUDF_NEW_API, the one macro for
-// every difference below. One marker is enough for the two supported series; a
-// series that splits these APIs apart would need one macro per API.
+// own header, which is also the marker for CUPLYR_CUDF_NEW_API, the macro for most
+// of the differences below. One marker is enough for the two supported series; a
+// series that splits these APIs apart would need one macro per API. A difference
+// that is a single member of a class (regex_literal_fast_path(), raw_stream()) is
+// detected on that member, not by version.
 #if __has_include(<cudf/reduction/distinct_count.hpp>)
 #include <cudf/reduction/distinct_count.hpp>
 #include <cudf/reduction/unique_count.hpp>  // 26.10 moved unique_count() here too
@@ -40,6 +42,27 @@
 #endif
 
 namespace cuplyr {
+
+// The literal fast path libcudf compiled a regex_program to (#265): the kind
+// ("LITERAL_ONLY", "STARTS_WITH", "ENDS_WITH" or "NONE") and the literal.
+// regex_program::get_literal_fast_path() is missing on 26.02, which has neither
+// it nor cudf::strings::literal_fast_path (26.10 has both), so the member is detected, not a
+// version, and the enumerators are named through the returned type, which a
+// release without the member never instantiates. nullopt where it is missing.
+template <class Program>
+inline std::optional<std::pair<std::string, std::string>> regex_literal_fast_path(Program const& prog) {
+  if constexpr (requires { prog.get_literal_fast_path(); }) {
+    auto [kind, literal] = prog.get_literal_fast_path();
+    using Kind = decltype(kind);
+    std::string name = "NONE";
+    if (kind == Kind::LITERAL_ONLY) name = "LITERAL_ONLY";
+    else if (kind == Kind::STARTS_WITH) name = "STARTS_WITH";
+    else if (kind == Kind::ENDS_WITH) name = "ENDS_WITH";
+    return std::make_pair(std::move(name), std::move(literal));
+  } else {
+    return std::nullopt;
+  }
+}
 
 // The raw CUDA stream behind what cudf::get_default_stream() returns:
 // rmm::cuda_stream_view on 26.02 (`value()`), cuda::stream_ref on 26.10 (`get()`).

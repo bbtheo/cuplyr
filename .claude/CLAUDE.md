@@ -102,7 +102,7 @@ work around a block; if a rule stops legitimate work, say so in your report.
 | Command | Lock | Use |
 |---|---|---|
 | `tools/build` | no | Compile this worktree's C++ binding, `inst/binding/cuplyr.so` (`make -C inst/binding`, which runs `configure` first if needed; nothing is recompiled when nothing changed). Do this after C++ edits so locked runs don't compile. |
-| `tools/check-deprecations [--src DIR] [--log f]` | no | Compile a fresh copy of the binding sources with `CUPLYR_WERROR_DEPRECATED=1` (a call to a deprecated declaration is an error; the summary lists them). The merge gate runs it. |
+| `tools/check-deprecations [--src DIR] [--log f] [--env NAME] [--compile-only]` | no | Compile a fresh copy of the binding sources with `CUPLYR_WERROR_DEPRECATED=1` (a call to a deprecated declaration is an error; the summary lists them). `--env NAME` compiles against pixi environment NAME (e.g. `rapids2602`); `--compile-only` drops the deprecation error and fails only on a compile error. The merge gate runs it plain and with `--env rapids2602 --compile-only`. |
 | `tools/test-file <file>... [--out f.tsv]` | yes | Run specific test files. `--sorted0` runs them with every sorted-route threshold at 0 (rows `<file>@sorted0`); naming none runs the whole zero shard (the oracle tests and the fuzzer, minus `tools/test-sorted0-exclude.txt`). |
 | `tools/r '<R expr>'` | yes | Ad-hoc R with the package loaded and dplyr attached. |
 | `tools/document` | yes | Regenerate the binding's generated files (`R/native.R`, `inst/native-symbols.tsv`, `inst/binding-source.sha256`, `inst/binding/src/RcppExports.cpp`), build the binding, then NAMESPACE and man/. Two runs in a row change nothing. |

@@ -1405,8 +1405,10 @@ ir_parse_pre_registry <- function(expr, env, schema, allow_vector, fn_name, head
 
   switch(fn_name,
     case_when = ir_parse_case_when(expr, env, schema),
-    case_match = ir_parse_case_match(expr, env, schema, default_key = ".default"),
-    recode_values = ir_parse_case_match(expr, env, schema, default_key = "default"),
+    case_match = ir_parse_case_match(expr, env, schema, default_key = ".default",
+                                     formals = c(".default", ".ptype")),
+    recode_values = ir_parse_case_match(expr, env, schema, default_key = "default",
+                                        formals = c("from", "to", "default", "unmatched", "ptype")),
     recode = ir_parse_recode(expr, env, schema),
     replace_values = , replace_when = ir_parse_replace(expr, env, schema, fn_name),
     when_all = , when_any = ir_parse_when_reduce(expr, env, schema, fn_name),
@@ -2176,12 +2178,69 @@ ir_parse_quo <- function(quo, schema) {
   ir
 }
 
+# Drop the empty arguments dplyr ignores from a case_when()-like call. `args` are
+# the arguments its controls and dots are read from (for a function with a leading
+# `x`, the ones after it), `arg_names` their names ("" where unnamed) and `formals`
+# the names of the function's arguments after its dots, matched by exact name.
+# A control left empty (`.default = `) is R's missing argument, so it keeps its
+# default. rlang::list2() ignores the LAST dot when it is unnamed and empty (a
+# trailing comma). Any other empty dot is dplyr's error ("can't be empty", or
+# "must be passed by position" for a named one where dplyr calls
+# check_dots_unnamed() first), and a control named twice is R's ("matched by
+# multiple actual arguments"): NULL, with the reason recorded. Otherwise
+# `list(args =, names =)`.
+ir_dots_drop_empty <- function(args, arg_names, formals) {
+  n <- length(args)
+  if (n == 0L) {
+    return(list(args = args, names = arg_names))
+  }
+  is_empty <- logical(n)
+  for (i in seq_len(n)) {
+    is_empty[[i]] <- identical(args[[i]], quote(expr = ))
+  }
+  is_formal <- arg_names %in% formals
+  twice <- arg_names[is_formal][duplicated(arg_names[is_formal])]
+  if (length(twice) > 0L) {
+    fallback_cause(paste0("`", twice[[1]], "` is given more than once; R reports it."))
+    return(NULL)
+  }
+  keep <- !(is_empty & is_formal)
+  # the dots are the arguments that are not a control, in call order
+  dots <- which(!is_formal)
+  if (length(dots) > 0L) {
+    last <- dots[[length(dots)]]
+    if (is_empty[[last]] && !nzchar(arg_names[[last]])) {
+      keep[[last]] <- FALSE
+    }
+  }
+  if (any(is_empty & keep)) {
+    fallback_cause(ir_empty_arg_reason)
+    return(NULL)
+  }
+  list(args = args[keep], names = arg_names[keep])
+}
+
+# dplyr accepts some empty arguments (`case_match(x, 1 ~ 2, . = )`) and rejects
+# others, so the reason holds for both.
+ir_empty_arg_reason <- "an empty argument; dplyr evaluates the call."
+
+# TRUE, with the cause recorded, when the call's leading `x` is empty
+# (`case_match(, 1 ~ 2)`): dplyr's own error.
+ir_leading_x_empty <- function(x_raw) {
+  if (!identical(x_raw, quote(expr = ))) {
+    return(FALSE)
+  }
+  fallback_cause(ir_empty_arg_reason)
+  TRUE
+}
+
 # `case_when(cond1 ~ val1, ..., .default = val)` as one flat node: its arguments
 # are cond1, val1, ..., condN, valN, default, the default being an untyped NA
-# when none is given. NULL for any other named argument, a dot that is not a
-# two-sided formula and for no clause at all.
+# when none is given. NULL for any other named argument with a value, a dot that
+# is not a two-sided formula and for no clause at all.
 ir_parse_case_when <- function(expr, env, schema) {
-  split <- ir_split_clauses(as.list(expr)[-1], ".default")
+  split <- ir_split_clauses(as.list(expr)[-1], ".default",
+                            formals = c(".default", ".unmatched", ".ptype", ".size"))
   if (is.null(split)) {
     return(NULL)
   }
@@ -2242,10 +2301,16 @@ ir_parse_case_when <- function(expr, env, schema) {
   ir_case_when_node(conds, values)
 }
 
-# The arguments of a case_when()-like call as `list(clauses =, default =)`. NULL
+# The arguments of a case_when()-like call as `list(clauses =, default =)`, without
+# the empty ones dplyr ignores (ir_dots_drop_empty(), which takes `formals`). NULL
 # without a clause, or with a named argument other than `default_key`.
-ir_split_clauses <- function(args_raw, default_key) {
-  arg_names <- names(args_raw) %||% rep("", length(args_raw))
+ir_split_clauses <- function(args_raw, default_key, formals) {
+  cleaned <- ir_dots_drop_empty(args_raw, names(args_raw) %||% rep("", length(args_raw)), formals)
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  args_raw <- cleaned$args
+  arg_names <- cleaned$names
   if (!all(arg_names %in% c("", default_key))) {
     return(NULL)
   }
@@ -2436,15 +2501,19 @@ ir_value_cast_cpu_reason <- function(what, x_type, val_ir, schema) {
 }
 
 # `case_match(.x, old_values ~ new_value, ..., .default =)` and
-# `recode_values(x, ..., default =)`, whose default is named `default_key`. NULL
-# for any other named argument, `x` included.
-ir_parse_case_match <- function(expr, env, schema, default_key) {
+# `recode_values(x, ..., default =)`, whose default is named `default_key` and
+# whose arguments after the dots are `formals`. NULL for any other named argument
+# with a value, `x` included.
+ir_parse_case_match <- function(expr, env, schema, default_key, formals) {
   args_raw <- as.list(expr)[-1]
   if (length(args_raw) < 1 || (!is.null(names(args_raw)) && nzchar(names(args_raw)[1]))) {
     return(NULL)
   }
+  if (ir_leading_x_empty(args_raw[[1]])) {
+    return(NULL)
+  }
   x_raw <- args_raw[[1]]
-  split <- ir_split_clauses(args_raw[-1], default_key)
+  split <- ir_split_clauses(args_raw[-1], default_key, formals)
   if (is.null(split)) {
     return(NULL)
   }
@@ -2677,14 +2746,23 @@ ir_parse_recode <- function(expr, env, schema) {
 # `replace_values(x, old_values ~ new_value, ...)` and
 # `replace_when(x, cond ~ new_value, ...)` as one "replace_when" node, whose
 # arguments are x, cond1, val1, ..., condN, valN. NULL for any named argument
-# (`from=`/`to=`).
+# with a value (`from=`/`to=`).
 ir_parse_replace <- function(expr, env, schema, fn_name) {
   args_raw <- as.list(expr)[-1]
-  if (length(args_raw) < 2 || any(nzchar(names(args_raw)))) {
+  if (length(args_raw) < 2 || (!is.null(names(args_raw)) && nzchar(names(args_raw)[1]))) {
+    return(NULL)
+  }
+  if (ir_leading_x_empty(args_raw[[1]])) {
     return(NULL)
   }
   x_raw <- args_raw[[1]]
-  clause_raw <- args_raw[-1]
+  rest_raw <- args_raw[-1]
+  formals <- if (identical(fn_name, "replace_values")) c("from", "to") else character()
+  cleaned <- ir_dots_drop_empty(rest_raw, names(rest_raw) %||% rep("", length(rest_raw)), formals)
+  if (is.null(cleaned) || any(nzchar(cleaned$names)) || length(cleaned$args) == 0) {
+    return(NULL)
+  }
+  clause_raw <- cleaned$args
 
   x_ir <- ir_parse_expr(x_raw, env, schema)
   if (is.null(x_ir)) {
@@ -2742,18 +2820,21 @@ ir_parse_replace <- function(expr, env, schema, fn_name) {
 
 # when_all()/when_any() as a chain of `&`/`|`. `na_rm = TRUE` treats an NA as
 # the operator's identity element (`when_any(NA, na_rm = TRUE)` is FALSE); it
-# does not drop NAs from the result. NULL for `size=` or no dots at all.
+# does not drop NAs from the result. NULL for `size=` with a value or no dots at all.
 ir_parse_when_reduce <- function(expr, env, schema, fn_name) {
   dot_raw <- as.list(expr)[-1]
-  arg_names <- names(dot_raw) %||% rep("", length(dot_raw))
+  cleaned <- ir_dots_drop_empty(dot_raw, names(dot_raw) %||% rep("", length(dot_raw)),
+                                c("na_rm", "size"))
+  if (is.null(cleaned)) {
+    return(NULL)
+  }
+  dot_raw <- cleaned$args
+  arg_names <- cleaned$names
   if (!all(arg_names %in% c("", "na_rm"))) {
     return(NULL)
   }
 
-  na_rm_pos <- which(arg_names == "na_rm")
-  if (length(na_rm_pos) > 1) {
-    return(NULL)  # dplyr's own "matched by multiple actual arguments" error
-  }
+  na_rm_pos <- which(arg_names == "na_rm")  # at most one: the helper rejects a repeat
   na_rm <- FALSE
   if (length(na_rm_pos) == 1) {
     na_rm <- ir_na_flag_value(dot_raw[[na_rm_pos]], env, schema)
