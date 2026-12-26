@@ -555,9 +555,9 @@ cuplyr_load_failure <- function(res, path, what) {
     ), sticky = TRUE))
   }
   if (grepl("libR.so", text, fixed = TRUE)) {
-    why <- cuplyr_libr_explanation(rebuild = identical(res$source, "source"))
+    why <- cuplyr_libr_explanation(res$source)
     return(cuplyr_backend_fail("cuplyr_error_backend_platform", paste0(
-      "the GPU binding ", path, " could not be loaded: ", why[[1L]], " ", why[[2L]],
+      "the GPU binding ", path, " could not be loaded: ", text, ". ", why[[1L]], " ", why[[2L]],
       cuplyr_restart_note
     ), sticky = TRUE))
   }

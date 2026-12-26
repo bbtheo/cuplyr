@@ -821,8 +821,9 @@ cuplyr_check_load <- function(res, what, state, lock) {
     return("driver")
   }
   if (grepl("libR.so", message, fixed = TRUE)) {
-    cuplyr_install_abort(c(paste0("the test-load of ", what, " failed:"),
-                           x = cuplyr_libr_explanation()[[1L]], cuplyr_libr_explanation()[-1L]))
+    why <- cuplyr_libr_explanation()
+    cuplyr_install_abort(c(paste0("the test-load of ", what, " failed:"), x = message,
+                           x = why[[1L]], why[-1L]))
   }
   cuplyr_install_abort(c(paste0("the test-load of ", what, " failed:"), x = message))
 }
@@ -1119,18 +1120,35 @@ cuplyr_r_shared_library <- function(maps = cuplyr_mapped_files(), lib_dir = R.ho
 }
 
 # The explanation of a libR.so failure, for the preflight, the install's test-load and
-# the loader: the cause, and the way out (`rebuild`: the binding was a source build).
-cuplyr_libr_explanation <- function(rebuild = FALSE) {
-  c(paste0("this R has no shared library libR.so: it was built without R's configure ",
-           "option --enable-R-shlib, and the prebuilt binding links to libR.so."),
-    i = paste0(
-      if (rebuild) {
-        "Rebuild the binding with cuplyr_install(source = TRUE, reinstall = TRUE), whose "
-      } else {
-        "Build it against your own RAPIDS with cuplyr_install(source = TRUE, prefix = ...), whose "
-      },
-      "R CMD SHLIB links no libR on such an R, or use an R built with --enable-R-shlib, ",
-      "as the distributions', Posit's and conda-forge's builds are."))
+# the loader: c(the cause, i = the way out). `source` is where the binding that links
+# libR.so came from (the loader's res$source): "source", "CUPLYR_BINDING" or "package"
+# say what to do with that one; anything else is the prebuilt binding cuplyr_install()
+# downloads. A source build does not need libR.so.
+cuplyr_libr_explanation <- function(source = NA_character_) {
+  source <- if (length(source) == 1L && !is.na(source)) source else "managed"
+  no_libr <- paste0("this R has no shared library libR.so: it was built without R's configure ",
+                    "option --enable-R-shlib, and ")
+  or_shlib <- "or use an R built with --enable-R-shlib, as the distributions', Posit's and conda-forge's builds are."
+  switch(
+    source,
+    source = c(
+      paste0(no_libr, "the binding, a source build, links to libR.so."),
+      i = paste0("Rebuild it on this R with cuplyr_install(source = TRUE, reinstall = TRUE), ",
+                 "which does not need libR.so, ", or_shlib)),
+    CUPLYR_BINDING = c(
+      paste0(no_libr, "the binding named by CUPLYR_BINDING links to libR.so."),
+      i = paste0("Unset CUPLYR_BINDING and build the binding on this R with ",
+                 "cuplyr_install(source = TRUE, prefix = ...), which does not need libR.so, ",
+                 "or point CUPLYR_BINDING at a cuplyr.so that does not link it, ", or_shlib)),
+    package = c(
+      paste0(no_libr, "the binding that comes with the installed cuplyr package links to libR.so."),
+      i = paste0("That binding is used before a source build, so cuplyr_install(source = TRUE) ",
+                 "would not replace it: install a cuplyr that carries no binding of its own or one ",
+                 "built for this R, ", or_shlib)),
+    c(paste0(no_libr, "the prebuilt binding links to libR.so."),
+      i = paste0("Build one against your own RAPIDS with cuplyr_install(source = TRUE, prefix = ...), ",
+                 "which does not need libR.so, ", or_shlib))
+  )
 }
 
 # The checks that need nothing from the lockfiles: Linux, x86_64, glibc, libR.so.
