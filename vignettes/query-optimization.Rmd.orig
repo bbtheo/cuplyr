@@ -227,9 +227,9 @@ tbl_gpu(mtcars) |>
 
 ### Past a select
 
-A filter moves below a `select()` that keeps every column the filter reads.
+A filter can move below a `select()` that keeps every column the filter reads.
 Here projection pruning drops `c` at the source, and the filter moves below
-the pipeline's `select()` but not below the pruning:
+the pipeline's `select()`:
 
 ```{r pushdown-select}
 tbl_gpu(data.frame(a = 1:20, b = 1, c = 2)) |>
@@ -543,7 +543,7 @@ tbl_gpu(d) |>
 A filter stays above `distinct()`, `head()`, `collapse()` and a `summarise()`
 without groups. A predicate stays above the step that computes a column it
 reads, as `total > 5` does here. A filter also stays above any step where
-moving it could change the rows, their order or the warnings dplyr gives, and
+moving it could change the rows, their order or the warnings you get, and
 sometimes above a step it could safely cross. `explain()` shows where each
 filter ended up.
 
