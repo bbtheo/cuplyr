@@ -1935,8 +1935,10 @@ across_r_typed <- function(expr, env, run) {
     ok <- if (identical(fn, "median")) {
       isTRUE(type %in% c("FLOAT64", "TIMESTAMP_DAYS", "TIMESTAMP_MICROSECONDS"))
     } else if (fn %in% c("roll_min", "roll_max")) {
-      # R gives a double, the GPU keeps an integer argument's type
-      isTRUE(unname(type) == "FLOAT64")
+      # the input's type on both sides; a type that is no plain R class (a factor,
+      # a string) is the CPU's
+      isTRUE(unname(type) %in% c("FLOAT64", "INT32", "BOOL8", "TIMESTAMP_DAYS",
+                                 "TIMESTAMP_MICROSECONDS"))
     } else {
       !is.na(type) && type != "BOOL8"
     }

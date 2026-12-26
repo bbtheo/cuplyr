@@ -73,9 +73,7 @@ test_that("#74: where() after roll_*() in the same mutate()", {
   p74_native(df, function(d) mutate(d, r = roll_sd(v, 3), across(where(is.numeric), ~ .x - 1)))
   p74_native(df, function(d) mutate(d, r = roll_max(v, 2), across(where(is.numeric), ~ -.x), .by = g))
   p74_native(df, function(d) mutate(d, r = roll_min(v, 2, na.rm = TRUE), across(where(is.integer), ~ .x)))
-  # roll_max() of an integer keeps the integer type on the GPU (R gives a
-  # double), so a type-based selection after it is dplyr's to resolve
-  p74_parity(df, function(d) mutate(d, r = roll_max(i, 2), across(where(is.double), ~ .x + 1)))
+  p74_native(no_t, function(d) mutate(d, r = roll_max(i, 2), across(where(is.double), ~ .x + 1)))
 })
 
 test_that("#74: where() in a later verb after these columns stays on the GPU", {

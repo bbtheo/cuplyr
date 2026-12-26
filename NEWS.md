@@ -39,6 +39,15 @@
   `?tbl_gpu` documents saving and corrects which verbs keep a
   `vctrs::unspecified()` column (#285).
 
+* `roll_min()` and `roll_max()` return the type of their input (integer,
+  logical, double, `Date`, `POSIXct` with its time zone, or an exact
+  `integer64`) on a plain vector, on the GPU and in a `mutate()` that runs on
+  the CPU; the type used to depend on where the call ran. data.table's
+  `frollmin()` and `frollmax()` return a double on the GPU, as data.table does,
+  and with `na.rm = TRUE` give `Inf` or `-Inf` for a complete window of only
+  missing values; without `na.rm` they read `NaN` as missing, where data.table
+  keeps it (#171).
+
 * A join on a `tbl_gpu` with a named `unmatched` value, such as
   `unmatched = c(x = "error")`, raises dplyr's error for unmatched rows. The
   value was ignored (#385).
