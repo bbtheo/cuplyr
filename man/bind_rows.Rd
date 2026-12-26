@@ -31,4 +31,9 @@ and \code{purrr::map_dfr()} on a \code{tbl_gpu} input are handed to this functio
 give the same result; \code{vctrs::vec_rbind()} and \code{purrr::list_rbind()} can't
 be intercepted and raise an error for a \code{tbl_gpu} (use
 \code{dplyr::bind_rows(list)} instead of \code{list_rbind()}).
+
+As in dplyr, a logical column that is all \code{NA} (or a
+\code{vctrs::unspecified()} one) takes the type of the same column in the other
+inputs, whether character, factor, \code{Date} or \code{POSIXct}; a logical column with
+a \code{TRUE} or \code{FALSE}, or with no rows, is an error next to those types.
 }

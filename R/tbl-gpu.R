@@ -123,8 +123,8 @@
 #' or factor key, as in dplyr: a merged key takes that key's type; with
 #' `keep = TRUE`, in a non-equi condition and in `semi_join()`/`anti_join()`
 #' each key column keeps its own type. A logical key with a value in it
-#' errors. Bound to a character column in `bind_rows()`, an unspecified
-#' column errors.
+#' errors. In `bind_rows()` and the set operations an unspecified column takes
+#' the type of the character, factor, `Date` or `POSIXct` column it meets.
 #'
 #' A matrix column with more than one column (or more than two dimensions), a
 #' list column, a data frame column and a complex or raw column have no GPU

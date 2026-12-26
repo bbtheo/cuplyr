@@ -3,7 +3,8 @@
 # package, so it takes the GPU lock).
 #
 # tools/binding/generate.R writes inst/binding/src/RcppExports.cpp, R/native.R,
-# inst/native-symbols.tsv and inst/binding-source.sha256 (each only when its
+# inst/native-symbols.tsv, inst/binding-source.sha256 and
+# inst/binding/src/source_hash.cpp (each only when its
 # content changes); then the binding is built (it must match the sources just
 # generated), and roxygen loads the package on it. Run it after every change to
 # inst/binding/: the recorded source hash is part of the tests.

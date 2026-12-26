@@ -49,6 +49,15 @@ separate R process. It needs Linux on x86_64 with glibc 2.28 or newer; the
 GPU itself needs an NVIDIA driver, which is never downloaded.
 }
 \details{
+Before it downloads anything it looks for the driver (in
+\verb{/proc/driver/nvidia/version}, or \code{nvidia-smi} where that file doesn't exist,
+as on WSL2). With none, or one older than the runtime needs, it gives one
+warning (class \code{cuplyr_install_warning}) and goes on, so that an image can be
+built on a machine without a GPU; the GPU can't be used until the driver is
+fixed. It also stops, before downloading, when files in the cache directory
+can't be executed (a filesystem mounted \code{noexec}, as \verb{/tmp} sometimes is):
+set \code{CUPLYR_CACHE_DIR} to a directory on one that allows it.
+
 With \code{source = TRUE} it builds the binding on this machine instead, against
 a RAPIDS you already have (see the section on source builds).
 }
@@ -129,7 +138,9 @@ its makefile, and the call stops before building for any other character.
 
 The build is made in a scratch directory in the cache and its log is kept
 in the result; when it fails the error shows the end of the log and where
-the whole log was saved, and nothing is installed. The finished binding is
+the whole log was saved (\code{source-build-failed.log} in the cache directory,
+replaced by the next failure and removed by a successful build or
+\code{cuplyr_cache_clean(all = TRUE)}), and nothing is installed. The finished binding is
 test-loaded in a separate R process and checked against the routines this
 version of cuplyr expects, like a downloaded one, and goes to
 \verb{source-builds-v1/<platform>/r-<R version>/<source id>/} in the cache.

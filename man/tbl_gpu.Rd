@@ -144,8 +144,8 @@ An all-\code{NA} logical or unspecified column joins a string, \code{Date}, \cod
 or factor key, as in dplyr: a merged key takes that key's type; with
 \code{keep = TRUE}, in a non-equi condition and in \code{semi_join()}/\code{anti_join()}
 each key column keeps its own type. A logical key with a value in it
-errors. Bound to a character column in \code{bind_rows()}, an unspecified
-column errors.
+errors. In \code{bind_rows()} and the set operations an unspecified column takes
+the type of the character, factor, \code{Date} or \code{POSIXct} column it meets.
 
 A matrix column with more than one column (or more than two dimensions), a
 list column, a data frame column and a complex or raw column have no GPU

@@ -87,7 +87,11 @@ operations and join keys, and it is vctrs' rule: logical < integer < double, log
 widen to INT64, a factor with a character is a character, two factors union their levels.
 Everything else has no common type and raises dplyr's error: a number with a string, INT64 with a
 double, an ordered factor with a plain one or with other levels. A Date next to a POSIXct becomes
-a POSIXct.
+a POSIXct. One exception, shared by joins, `bind_rows()` and the set operations: a logical column
+that is all NA (vctrs' "unspecified") takes the type of a character, factor, `Date` or `POSIXct`
+partner (`unspecified_partner_type()`, `R/bind.R`). Only the values say whether a column is one, so
+the pair is checked on the data (`bool_column_unspecified()`); a `vctrs::unspecified()` column is
+known (`$unspecified`) and needs no check.
 
 **Factors.** cuplyr does not use libcudf's dictionary columns. A factor is an INT32 column of R's
 codes, and `"DICTIONARY32"` exists only in the schema. `gpu_physical_type()` converts between the
@@ -184,8 +188,11 @@ first GPU call.
   object when a header or Makevars is newer than one.
 - **Generated, by `tools/document`** (`tools/binding/generate.R`; never by hand):
   `inst/binding/src/RcppExports.cpp`, `R/native.R` (the wrappers), `inst/native-symbols.tsv` (the
-  routines the package expects, with their argument counts) and `inst/binding-source.sha256` (the
-  hash of the sources, which a test recomputes). Two runs in a row change nothing.
+  routines the package expects, with their argument counts), `inst/binding-source.sha256` (the
+  hash of the sources, which a test recomputes) and `inst/binding/src/source_hash.cpp` (that hash
+  as a constant the binding reports in `cuplyr_build_versions()`; the hash leaves this one file
+  out, as do `cuplyr_binding_tree_files()` and the test helpers that hash). Two runs in a row
+  change nothing.
 - **Loading** (`R/binding.R`). `.onLoad` loads no native code and creates nothing: every entry of
   `.cuplyr_native` gets an active binding whose getter runs `cuplyr_require_backend()`. The first
   wrapper call, `has_gpu()` (unless `CUPLYR_DISABLE_GPU`) or `library(cuplyr)` (`.onAttach`) loads
@@ -203,7 +210,11 @@ first GPU call.
   `R/native.R` unchanged), then `cuplyr_backend_setup()` runs the set-up `.onLoad` used to do
   (option `cuplyr.gpu_available`, `memory_resource_install()`; neither under the switch).
   Failures are classed `cuplyr_error_backend_{not_installed,r_version,platform,no_driver,
-  old_driver,corrupt,system_library,libcudf_conflict,cudart_conflict}` (all also
+  old_driver,unsupported_gpu,noexec,corrupt,system_library,libcudf_conflict,cudart_conflict}`
+  (`unsupported_gpu`: `cuplyr_device_compute_capability()`, the `gpu_info` routine's capability,
+  below `cuplyr_min_compute_capability()`: 7.5 for a binding built with CUDA 13, else 7.0; `noexec`: dlopen could not map a library; a source hash the binding reports
+  (`cuplyr_build_versions()$source_sha256`, from the generated `src/source_hash.cpp`, which the
+  hash leaves out) that differs from `cuplyr_source_hash()` is `corrupt`) (all also
   `cuplyr_binding_error`), each message naming the fix. Failures before any `dyn.load` are
   re-checked on every call; those after one are kept in `.cuplyr_binding$failure` (no second
   dlopen). `.cuplyr_binding` holds `loaded`, `path`, `source`, `error` and `failure`. The two
@@ -346,6 +357,10 @@ steps were pending. The cases:
 - **A logical join key against another type**, joinable only when it is all NA, and a
   `by = character()` join with a cardinality check. Every other cardinality check stays in the
   plan.
+- **A logical column of a set operation against a character, factor, `Date` or `POSIXct` one**
+  (`check_set_op_compatible()`): compatible only when it is all NA, so a lazy side with such a
+  plain logical column is computed at the verb. `bind_rows()` has no break (it computes its
+  inputs anyway).
 - A result with no columns (only its row count is left), and `summarise()` with no dots.
 
 A notice counts and names the user's steps and columns only: a verb that put helper columns on
