@@ -1,5 +1,12 @@
 # cuplyr (development version)
 
+* `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern that compiles to
+  a GPU program of about 2,048 bytes on the CPU, with the usual notice. A plain
+  pattern such as `^a{118}$` is one of them, and so is a shorter one with many
+  bracket expressions such as `[a-c]`. libcudf's regex kernel writes past its
+  shared memory for a program of exactly that size, which can make the GPU
+  unusable (#330).
+
 * `cuplyr_install()` stops before it downloads anything on an R built without
   `--enable-R-shlib` (no `libR.so`, which the prebuilt binding links to), and
   names the source build as the way out. A binding that fails to load on
@@ -39,6 +46,15 @@
   for such a table, and `valid = FALSE` for a lazy plan that reads one.
   `?tbl_gpu` documents saving and corrects which verbs keep a
   `vctrs::unspecified()` column (#285).
+
+* `roll_min()` and `roll_max()` return the type of their input (integer,
+  logical, double, `Date`, `POSIXct` with its time zone, or an exact
+  `integer64`) on a plain vector, on the GPU and in a `mutate()` that runs on
+  the CPU; the type used to depend on where the call ran. data.table's
+  `frollmin()` and `frollmax()` return a double on the GPU, as data.table does,
+  and with `na.rm = TRUE` give `Inf` or `-Inf` for a complete window of only
+  missing values; without `na.rm` they read `NaN` as missing, where data.table
+  keeps it (#171).
 
 * A join on a `tbl_gpu` with a named `unmatched` value, such as
   `unmatched = c(x = "error")`, raises dplyr's error for unmatched rows. The
