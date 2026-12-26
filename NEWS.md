@@ -5,8 +5,9 @@
   `integer64`) on a plain vector, on the GPU and in a `mutate()` that runs on
   the CPU; the type used to depend on where the call ran. data.table's
   `frollmin()` and `frollmax()` return a double on the GPU, as data.table does,
-  and with `na.rm = TRUE` give `Inf` or `-Inf` for a window of only missing
-  values; they still read `NaN` as missing (#171).
+  and with `na.rm = TRUE` give `Inf` or `-Inf` for a complete window of only
+  missing values; without `na.rm` they read `NaN` as missing, where data.table
+  keeps it (#171).
 
 * A join on a `tbl_gpu` with a named `unmatched` value, such as
   `unmatched = c(x = "error")`, raises dplyr's error for unmatched rows. The

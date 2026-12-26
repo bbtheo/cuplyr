@@ -37,8 +37,9 @@ and \code{roll_max()}, a double for the others. See "Result types".
 Compute a right-aligned rolling (moving) aggregate over a numeric
 vector: \code{n}-wide windows ending at (and including) each element. The
 leading \code{n - 1} elements have no complete window and are always \code{NA}.
-Matches \code{data.table::frollmean()}/\code{frollsum()}/etc.'s own
-\code{align = "right"} default exactly (see \code{Details}).
+The windows and the \code{NA} rules are those of \code{data.table::frollmean()}/
+\code{frollsum()}/etc. with their own \code{align = "right"} default (see \code{Details};
+"Result types" lists where the results differ).
 }
 \details{
 \code{na.rm = FALSE} (the default): any window containing at least one \code{NA}
@@ -77,14 +78,16 @@ empty vector of that type; \code{NaN} reads as missing. Any other input (a facto
 say) gives a double, and a logical of any class a plain logical.
 \code{roll_mean()}, \code{roll_sum()}, \code{roll_sd()} and \code{roll_median()} always return a
 double. data.table's \code{frollmin()} and \code{frollmax()} return a double for every
-non-empty input, as data.table does (a \code{Date} or \code{POSIXct} is then a day or
-second count, and runs on the CPU), and a zero-length input unchanged.
+non-empty input, and so do they on the GPU (a \code{Date} or \code{POSIXct} is then a
+day or second count; those run on the CPU). With \code{na.rm = TRUE} they give
+\code{Inf} (\code{frollmin()}) or \code{-Inf} (\code{frollmax()}) for a complete window of
+nothing but \code{NA} or \code{NaN}, on the GPU as in data.table (the leading \code{n - 1}
+rows of each group stay \code{NA}), where \code{roll_min()}/\code{roll_max()} give \code{NA}.
 Two differences remain between \code{frollmin()}/\code{frollmax()} on the GPU and
-data.table. The GPU reads \code{NaN} as missing, where data.table keeps \code{NaN} in
-the windows around it. And \code{roll_min()}/\code{roll_max()} give \code{NA} for a window
-with nothing but missing values, where \code{frollmin(x, n, na.rm = TRUE)} and
-\code{frollmax(x, n, na.rm = TRUE)} give \code{Inf} and \code{-Inf} (as data.table does,
-for a complete window of \code{NA} or \code{NaN}; the leading \code{n - 1} rows stay \code{NA}).
+data.table. Without \code{na.rm}, the GPU reads \code{NaN} as missing (\code{NA}), where
+data.table keeps \code{NaN} in the windows around it. And on zero rows the GPU
+gives a double, where data.table returns its zero-length input unchanged
+(an \code{integer(0)} for an integer column, say).
 
 \strong{Median engines.} By default \code{roll_median()} uses a built-in exact
 engine that returns exactly \code{stats::median()} of each window converted to

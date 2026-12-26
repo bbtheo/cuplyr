@@ -273,3 +273,24 @@ test_that("#171: frollmin()/frollmax() with na.rm = TRUE give data.table's Inf f
   # cuplyr's own roll_min()/roll_max() keep NA for an all-NA window
   p171_native(df, function(d) mutate(d, a = roll_max(x, 2, na.rm = TRUE), b = roll_min(i, 2, na.rm = TRUE)))
 })
+
+test_that("#171: frollmin()/frollmax() with na.rm = TRUE under order_by(), across() and on 0 rows", {
+  skip_if_no_gpu()
+  skip_if_not_installed("data.table")
+  df <- tibble::tibble(
+    g = c(1L, 1L, 1L, 1L, 2L, 2L, 2L),
+    o = c(4L, 2L, 3L, 1L, 3L, 1L, 2L),
+    x = c(NA, 1, NA, NA, NA, NA, 2.5),
+    i = c(NA, NA, 1L, NA, NA, 3L, NA)
+  )
+  p171_native(df, function(d) {
+    mutate(d, a = dplyr::order_by(o, data.table::frollmax(x, 2, na.rm = TRUE)))
+  })
+  p171_native(df, function(d) {
+    mutate(d, a = dplyr::order_by(dplyr::desc(o), data.table::frollmin(i, 2, na.rm = TRUE)), .by = g)
+  })
+  p171_native(df, function(d) {
+    mutate(d, across(c(x, i), ~ data.table::frollmax(.x, 2, na.rm = TRUE), .names = "{.col}_hi"))
+  })
+  p171_native(df[0, ], function(d) mutate(d, a = data.table::frollmax(x, 2, na.rm = TRUE)))
+})

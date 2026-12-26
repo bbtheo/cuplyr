@@ -11,8 +11,9 @@
 #' Compute a right-aligned rolling (moving) aggregate over a numeric
 #' vector: `n`-wide windows ending at (and including) each element. The
 #' leading `n - 1` elements have no complete window and are always `NA`.
-#' Matches `data.table::frollmean()`/`frollsum()`/etc.'s own
-#' `align = "right"` default exactly (see `Details`).
+#' The windows and the `NA` rules are those of `data.table::frollmean()`/
+#' `frollsum()`/etc. with their own `align = "right"` default (see `Details`;
+#' "Result types" lists where the results differ).
 #'
 #' @details
 #' `na.rm = FALSE` (the default): any window containing at least one `NA`
@@ -51,14 +52,16 @@
 #' say) gives a double, and a logical of any class a plain logical.
 #' `roll_mean()`, `roll_sum()`, `roll_sd()` and `roll_median()` always return a
 #' double. data.table's `frollmin()` and `frollmax()` return a double for every
-#' non-empty input, as data.table does (a `Date` or `POSIXct` is then a day or
-#' second count, and runs on the CPU), and a zero-length input unchanged.
+#' non-empty input, and so do they on the GPU (a `Date` or `POSIXct` is then a
+#' day or second count; those run on the CPU). With `na.rm = TRUE` they give
+#' `Inf` (`frollmin()`) or `-Inf` (`frollmax()`) for a complete window of
+#' nothing but `NA` or `NaN`, on the GPU as in data.table (the leading `n - 1`
+#' rows of each group stay `NA`), where `roll_min()`/`roll_max()` give `NA`.
 #' Two differences remain between `frollmin()`/`frollmax()` on the GPU and
-#' data.table. The GPU reads `NaN` as missing, where data.table keeps `NaN` in
-#' the windows around it. And `roll_min()`/`roll_max()` give `NA` for a window
-#' with nothing but missing values, where `frollmin(x, n, na.rm = TRUE)` and
-#' `frollmax(x, n, na.rm = TRUE)` give `Inf` and `-Inf` (as data.table does,
-#' for a complete window of `NA` or `NaN`; the leading `n - 1` rows stay `NA`).
+#' data.table. Without `na.rm`, the GPU reads `NaN` as missing (`NA`), where
+#' data.table keeps `NaN` in the windows around it. And on zero rows the GPU
+#' gives a double, where data.table returns its zero-length input unchanged
+#' (an `integer(0)` for an integer column, say).
 #'
 #' **Median engines.** By default `roll_median()` uses a built-in exact
 #' engine that returns exactly `stats::median()` of each window converted to
