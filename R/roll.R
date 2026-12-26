@@ -32,17 +32,26 @@
 #' except that `roll_sum()` and `roll_mean()` of values near the double limit
 #' (about 1e308) can overflow to `Inf` on the GPU where R's long double
 #' arithmetic gives a finite result.
-#' The result types differ in one place: `roll_min()` and `roll_max()` of an
-#' integer, logical, `Date` or `POSIXct` column keep that type on the GPU,
-#' while the R functions return a double, and so do dplyr on a data frame and
-#' a `mutate()` on a `tbl_gpu` that runs on the CPU. The GPU library has no
-#' rolling median, so a `mutate()` or `filter()` with `roll_median()` runs in
-#' dplyr on the CPU (see "Median engines").
+#' The GPU library has no rolling median, so a `mutate()` or `filter()` with
+#' `roll_median()` runs in dplyr on the CPU (see "Median engines").
 #' `data.table::frollmean(x, n)` (and its siblings `frollsum()`,
 #' `frollmin()`, `frollmax()` and `frollsd()`) run on the GPU inside
 #' `mutate()`/`filter()` too, as long as `align`, `fill`, `adaptive`,
 #' `partial` and `give.names` keep their defaults (`"right"`, `NA`, `FALSE`,
 #' `FALSE`, `FALSE`); any other value runs in dplyr on the CPU.
+#'
+#' **Result types.** `roll_min()` and `roll_max()` return the type of `x`:
+#' integer, logical, double, `Date`, `POSIXct` (with the same time zone) and
+#' `bit64::integer64` (exact), on a vector, in dplyr on a data frame, on the
+#' GPU and in a `mutate()` that runs on the CPU. A leading incomplete window,
+#' an all-`NA` window, `n` longer than `x` and a zero-length `x` give a typed
+#' `NA` or an empty vector of that type; `NaN` reads as missing. Any other
+#' class gives a double. `roll_mean()`, `roll_sum()`, `roll_sd()` and
+#' `roll_median()` always return a double. data.table's `frollmin()` and
+#' `frollmax()` return a double for every input, as data.table does (a `Date`
+#' or `POSIXct` is then a day or second count, and runs on the CPU).
+#' One difference remains: `frollmin()` and `frollmax()` on the GPU read
+#' `NaN` as missing, where data.table keeps `NaN` in the windows around it.
 #'
 #' **Median engines.** By default `roll_median()` uses a built-in exact
 #' engine that returns exactly `stats::median()` of each window converted to
@@ -78,7 +87,8 @@
 #' @param x A numeric vector.
 #' @param n A single positive whole number: the window width.
 #' @param na.rm Logical scalar, default `FALSE`. See Details.
-#' @return A numeric vector the same length as `x`.
+#' @return A vector the same length as `x`: of the type of `x` for `roll_min()`
+#'   and `roll_max()`, a double for the others. See "Result types".
 #' @name roll
 NULL
 
@@ -97,13 +107,13 @@ roll_sum <- function(x, n, na.rm = FALSE) {
 #' @rdname roll
 #' @export
 roll_min <- function(x, n, na.rm = FALSE) {
-  roll_apply_generic(x, n, base::min, na.rm)
+  roll_extreme(x, n, base::min, na.rm)
 }
 
 #' @rdname roll
 #' @export
 roll_max <- function(x, n, na.rm = FALSE) {
-  roll_apply_generic(x, n, base::max, na.rm)
+  roll_extreme(x, n, base::max, na.rm)
 }
 
 #' @rdname roll
@@ -236,6 +246,51 @@ roll_check_n <- function(n) {
     stop("`n` must be a single positive whole number.", call. = FALSE)
   }
   invisible(n)
+}
+
+# roll_min()/roll_max(): the input's type back (integer, logical, double, Date, POSIXct with
+# its tzone, integer64), the values those of roll_apply_generic(). An integer64 selects its
+# elements, as a double would lose its low bits. Any other class gives a double.
+roll_extreme <- function(x, n, stat_fn, na.rm = FALSE) {
+  if (inherits(x, "integer64")) {
+    return(roll_extreme_int64(x, n, stat_fn, na.rm))
+  }
+  out <- roll_apply_generic(x, n, stat_fn, na.rm)
+  if (is.logical(x)) {
+    as.logical(out)
+  } else if (is.integer(x) && !is.object(x)) {
+    as.integer(out)
+  } else if (inherits(x, c("Date", "POSIXct"))) {
+    keep <- intersect(c("class", "tzone"), names(attributes(x)))
+    attributes(out) <- attributes(x)[keep]
+    out
+  } else {
+    out
+  }
+}
+
+roll_extreme_int64 <- function(x, n, stat_fn, na.rm) {
+  roll_check_n(n)
+  n <- as.integer(n)
+  nx <- length(x)
+  out <- x[rep(NA_integer_, nx)]
+  if (nx == 0 || n > nx) {
+    return(out)
+  }
+  for (i in seq_len(nx - n + 1L)) {
+    w <- x[i:(i + n - 1L)]
+    if (anyNA(w)) {
+      if (!na.rm) {
+        next
+      }
+      w <- w[!is.na(w)]
+      if (length(w) == 0) {
+        next
+      }
+    }
+    out[i + n - 1L] <- stat_fn(w)
+  }
+  out
 }
 
 # The plain R engine of roll_mean/sum/min/max/sd, O(n * width). `stat_fn` takes a numeric

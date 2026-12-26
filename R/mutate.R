@@ -191,9 +191,7 @@
 #'         `roll_sd()`, and data.table's `frollmean()`, `frollsum()`,
 #'         `frollmin()`, `frollmax()` and `frollsd()` with their default
 #'         `align`, `fill`, `adaptive`, `partial` and `give.names`;
-#'         `roll_median()` runs on the CPU. `roll_min()`/`roll_max()` of an
-#'         integer, logical, `Date` or `POSIXct` column keep its type, where
-#'         dplyr returns a double
+#'         `roll_median()` runs on the CPU
 #'       \item `mean()`/`sum()`/`min()`/`max()`/`n()`/`sd()`/`var()`/
 #'         `median()`/`n_distinct()` -- one aggregate broadcast to every row
 #'         of its group (or the whole table, ungrouped);

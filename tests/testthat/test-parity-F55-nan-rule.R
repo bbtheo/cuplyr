@@ -517,17 +517,10 @@ test_that("F55 r3: roll_*() leave a NaN-free double and an integer column as the
   f55_same(df, function(d) {
     dplyr::mutate(d,
       a = roll_mean(x, 2, na.rm = TRUE), b = roll_max(x, 2),
-      c = roll_sum(i, 2),
+      c = roll_sum(i, 2), e = roll_min(i, 2, na.rm = TRUE),
       .by = g
     )
   })
-  # only `e` differs, so it gets its own call and the types above stay exact
-  f55_same(df, function(d) {
-    dplyr::mutate(d, e = roll_min(i, 2, na.rm = TRUE), .by = g, .keep = "none")
-  }, ignore_col_types = paste(
-    "documented divergence (?roll): roll_min()/roll_max() of an integer",
-    "column (`e`) keep the integer type on the GPU, where the R function returns a double"
-  ))
 })
 
 test_that("F55 r3: roll_sd() of a window with fewer than two values is NA, not NaN", {

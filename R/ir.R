@@ -3560,7 +3560,23 @@ ir_parse_froll_call <- function(expr, env, schema, dt_fn_name) {
     }
   }
 
-  ir_roll_node(canonical, present_args, env, schema)
+  node <- ir_roll_node(canonical, present_args, env, schema)
+  if (is.null(node) || !canonical %in% c("roll_min", "roll_max")) {
+    return(node)
+  }
+  # data.table returns a double for every input; the GPU keeps the input's type
+  x_type <- tryCatch(unname(ir_infer_type(node$args[[1]], schema)), error = function(e) NULL)
+  if (is.null(x_type)) {
+    return(NULL)
+  }
+  if (x_type %in% c("INT32", "BOOL8")) {
+    return(ir_call("cast_float64", list(node)))
+  }
+  # a Date or POSIXct is a day or second count there: the CPU's
+  if (x_type %in% c(cuplyr_timestamp_types, "INT64")) {
+    return(NULL)
+  }
+  node
 }
 
 # The window node of a rolling call from its matched arguments (`x`, `n`,
