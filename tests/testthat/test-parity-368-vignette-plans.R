@@ -32,6 +32,9 @@ p368_lib <- function() {
 test_that("the shipped query-optimization article matches a fresh knit", {
   skip_if_no_gpu()
   p368_skip_if_no_source_tree()
+  # the shipped text is English R messages and UTF-8 tibble output
+  skip_if_not(isTRUE(l10n_info()[["UTF-8"]]), "the shipped vignette is knitted in a UTF-8 locale")
+  withr::local_envvar(LANGUAGE = "en")
   root <- p368_root()
   lib <- p368_lib()
   # the knit session is a GPU child: hand this process's cached memory back
