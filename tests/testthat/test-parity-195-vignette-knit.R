@@ -331,7 +331,8 @@ test_that("a contributor's .Rprofile or .Renviron doesn't reach a knit session",
 
 test_that("cuplyr's environment variables in the caller's shell don't reach a session", {
   # They change what the package does (lazy or eager plans, the memory pool). The
-  # binding the tools export still does.
+  # binding the tools export still does, and so does
+  # CUPLYR_CACHE_DIR (where the runtime is found; #341).
   skip_if_no_gpu()
   code <- c("Sys.getenv('CUPLYR_EXEC_MODE')", "Sys.getenv('CUPLYR_P195_SETTING')",
             "nzchar(Sys.getenv('CUPLYR_BINDING'))", "cuplyr::has_gpu()")

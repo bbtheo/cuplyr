@@ -58,7 +58,10 @@ and double have no common type: an error, as in dplyr), a \code{Date} and a
 with different levels combine to a factor with the union of the levels,
 and a factor next to a character column gives a character column. A
 column-type mix that dplyr refuses (integer vs. character, factor vs.
-integer, ...) is an error naming the column and both types.
+integer, ...) is an error naming the column and both types. A logical
+column that is all \code{NA} (or a \code{vctrs::unspecified()} one) is compatible with a
+character, factor, \code{Date} or \code{POSIXct} column and takes its type; a
+logical column with a \code{TRUE} or \code{FALSE}, or with no rows, is not.
 }
 \details{
 These run in dplyr on the CPU: tables with duplicated column names; a

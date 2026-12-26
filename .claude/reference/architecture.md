@@ -87,7 +87,11 @@ operations and join keys, and it is vctrs' rule: logical < integer < double, log
 widen to INT64, a factor with a character is a character, two factors union their levels.
 Everything else has no common type and raises dplyr's error: a number with a string, INT64 with a
 double, an ordered factor with a plain one or with other levels. A Date next to a POSIXct becomes
-a POSIXct.
+a POSIXct. One exception, shared by joins, `bind_rows()` and the set operations: a logical column
+that is all NA (vctrs' "unspecified") takes the type of a character, factor, `Date` or `POSIXct`
+partner (`unspecified_partner_type()`, `R/bind.R`). Only the values say whether a column is one, so
+the pair is checked on the data (`bool_column_unspecified()`); a `vctrs::unspecified()` column is
+known (`$unspecified`) and needs no check.
 
 **Factors.** cuplyr does not use libcudf's dictionary columns. A factor is an INT32 column of R's
 codes, and `"DICTIONARY32"` exists only in the schema. `gpu_physical_type()` converts between the
@@ -353,6 +357,10 @@ steps were pending. The cases:
 - **A logical join key against another type**, joinable only when it is all NA, and a
   `by = character()` join with a cardinality check. Every other cardinality check stays in the
   plan.
+- **A logical column of a set operation against a character, factor, `Date` or `POSIXct` one**
+  (`check_set_op_compatible()`): compatible only when it is all NA, so a lazy side with such a
+  plain logical column is computed at the verb. `bind_rows()` has no break (it computes its
+  inputs anyway).
 - A result with no columns (only its row count is left), and `summarise()` with no dots.
 
 A notice counts and names the user's steps and columns only: a verb that put helper columns on

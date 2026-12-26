@@ -1,5 +1,12 @@
 # cuplyr (development version)
 
+* `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
+  `symdiff()` and `setequal()` on `tbl_gpu` tables accept a logical column that
+  is all `NA` (or `vctrs::unspecified()`) next to a character, factor, `Date` or
+  `POSIXct` column, in either order, and give it that type, as dplyr does. A
+  logical column with a `TRUE` or `FALSE` still raises dplyr's error, and with
+  `.id` the `bind_rows()` error names the inputs by their names (#274, #363).
+
 * `cuplyr_install()` warns before it downloads anything when no NVIDIA driver
   is found or the driver is older than the runtime needs (the install goes on),
   and stops before the download when the cache is on a `noexec` filesystem.
