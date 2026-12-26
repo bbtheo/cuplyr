@@ -112,18 +112,71 @@ test_that("the installer's system-changing helpers are no longer in the package"
   expect_identical(p280_old_installer_present(), character())
 })
 
+# The value of each R string token in `text`.
+p280_str_value <- function(text) {
+  vapply(text, function(t) eval(parse(text = t)), character(1), USE.NAMES = FALSE)
+}
+
+# The one exception: cuplyr_ldconfig_libs() (R/runtime.R) runs `ldconfig -p`,
+# which prints the dynamic linker's cache and writes nothing; it is how
+# cuplyr_install() learns that the linker finds a libR.so (#310). The exception
+# is safe because it is this narrow: a top-level `cuplyr_ldconfig_libs <-
+# function()` with no arguments (a caller cannot pass ldconfig an option)
+# whose string constants are the three places ldconfig lives and its one
+# option `-p`, all of them, and besides them at most "status" (the attribute
+# system2() sets on a failure, which the function reads). Any other string in
+# its body (another ldconfig option, a path) makes every ldconfig in it a hit
+# again, and ldconfig anywhere else is always a hit.
+p280_ldconfig_reader_strings <- c("ldconfig", "/sbin/ldconfig", "/usr/sbin/ldconfig", "-p")
+
+# The parse-data ids of every token inside a qualifying cuplyr_ldconfig_libs()
+# definition in `pd` (one file's getParseData()); integer() when there is none.
+p280_ldconfig_reader_ids <- function(pd) {
+  kids <- split(pd$id, pd$parent)
+  descendants <- function(id) {
+    out <- todo <- id
+    while (length(todo)) {
+      todo <- unlist(kids[as.character(todo)], use.names = FALSE)
+      out <- c(out, todo)
+    }
+    out
+  }
+  ids <- integer()
+  for (sym in pd$id[pd$token == "SYMBOL" & pd$text == "cuplyr_ldconfig_libs"]) {
+    lhs <- pd$parent[pd$id == sym]
+    top <- pd[pd$id == pd$parent[pd$id == lhs], , drop = FALSE]
+    if (nrow(top) != 1L || top$parent > 0L) next          # not a top-level expression
+    parts <- pd[pd$parent == top$id, , drop = FALSE]
+    parts <- parts[order(parts$line1, parts$col1), , drop = FALSE]
+    if (nrow(parts) != 3L || parts$id[[1]] != lhs ||
+        !parts$token[[2]] %in% c("LEFT_ASSIGN", "EQ_ASSIGN")) next
+    fn <- parts$id[[3]]
+    if (!"FUNCTION" %in% pd$token[pd$parent == fn]) next  # not `<- function(...)`
+    inside <- pd[pd$id %in% descendants(fn), , drop = FALSE]
+    strings <- unique(p280_str_value(inside$text[inside$token == "STR_CONST"]))
+    # Its own arguments only: a handler such as function(e) inside is no way in.
+    if (any(pd$token[pd$parent == fn] == "SYMBOL_FORMALS") ||
+        !all(p280_ldconfig_reader_strings %in% strings) ||
+        !all(strings %in% c(p280_ldconfig_reader_strings, "status"))) next
+    ids <- c(ids, inside$id)
+  }
+  ids
+}
+
 # The string constants and argument names of R code, comments (roxygen
-# included) left out: one row per token, with the file it came from.
+# included) left out: one row per token, with the file it came from. `reader`
+# is TRUE for a token inside a qualifying cuplyr_ldconfig_libs().
 p280_code_tokens <- function(files) {
   rows <- lapply(files, function(f) {
     pd <- utils::getParseData(parse(f, keep.source = TRUE), includeText = TRUE)
-    pd <- pd[pd$token %in% c("STR_CONST", "SYMBOL_SUB"), c("line1", "token", "text")]
+    reader <- p280_ldconfig_reader_ids(pd)
+    pd <- pd[pd$token %in% c("STR_CONST", "SYMBOL_SUB"), c("id", "line1", "token", "text")]
     if (nrow(pd) == 0L) return(NULL)
     pd$file <- basename(f)
+    pd$reader <- pd$id %in% reader
     pd$value <- pd$text
     str <- pd$token == "STR_CONST"
-    pd$value[str] <- vapply(pd$text[str], function(t) eval(parse(text = t)), character(1),
-                            USE.NAMES = FALSE)
+    pd$value[str] <- p280_str_value(pd$text[str])
     pd
   })
   do.call(rbind, rows)
@@ -143,6 +196,7 @@ p280_system_writes <- function(files) {
                    tok$value %in% c("INSTALL", "clone") |
                    (grepl("^/etc/", tok$value) & tok$value != "/etc/os-release"))) |
     (!str & tok$value %in% c("LD_LIBRARY_PATH", "R_LD_LIBRARY_PATH"))
+  bad <- bad & !(str & tok$reader & tok$value %in% p280_ldconfig_reader_strings)
   sprintf("%s:%d: %s", tok$file[bad], tok$line1[bad], tok$value[bad])
 }
 
@@ -164,6 +218,35 @@ test_that("the scan finds every kind of system change it looks for", {
   expect_length(hits, 7L)
   expect_false(any(grepl("os-release", hits, fixed = TRUE)))
   expect_false(any(grepl(":9:", hits, fixed = TRUE)))
+})
+
+test_that("the scan lets only an argument-free `ldconfig -p` reader name ldconfig", {
+  scan <- function(...) {
+    f <- withr::local_tempfile(fileext = ".R")
+    writeLines(c(...), f)
+    p280_system_writes(f)
+  }
+  reader <- function(args, formals = "") c(
+    sprintf("cuplyr_ldconfig_libs <- function(%s) {", formals),
+    "  exe <- Sys.which('ldconfig')",
+    "  if (!nzchar(exe)) exe <- Sys.glob(c('/sbin/ldconfig', '/usr/sbin/ldconfig'))[1L]",
+    sprintf("  out <- tryCatch(system2(exe, %s, stdout = TRUE), error = function(e) character())", args),
+    "  if (!is.null(attr(out, 'status'))) character() else out",
+    "}"
+  )
+  # The reader as R/runtime.R has it: nothing flagged.
+  expect_identical(scan(reader("'-p'")), character())
+  # Another argument to ldconfig: all three ldconfig strings are hits again.
+  expect_length(scan(reader("c('-p', '-X')")), 3L)
+  # No -p: a bare ldconfig rebuilds the cache, so hits.
+  expect_length(scan(reader("character()")), 3L)
+  # An argument a caller could set: hits too.
+  expect_length(scan(reader("args", formals = "args = '-p'")), 3L)
+  # The same body under another name, and ldconfig anywhere else: hits.
+  expect_length(scan(sub("cuplyr_ldconfig_libs", "other_libs", reader("'-p'"))), 3L)
+  hits <- scan(reader("'-p'"), "b <- function() system2('ldconfig')")
+  expect_length(hits, 1L)
+  expect_match(hits, ":7: ldconfig$")
 })
 
 test_that("no R code in the package writes system files, installs packages or changes the loader path", {

@@ -554,6 +554,13 @@ cuplyr_load_failure <- function(res, path, what) {
       ". Update the NVIDIA driver.", cuplyr_restart_note
     ), sticky = TRUE))
   }
+  if (grepl("libR.so", text, fixed = TRUE)) {
+    why <- cuplyr_libr_explanation(res$source)
+    return(cuplyr_backend_fail("cuplyr_error_backend_platform", paste0(
+      "the GPU binding ", path, " could not be loaded: ", text, ". ", why[[1L]], " ", why[[2L]],
+      cuplyr_restart_note
+    ), sticky = TRUE))
+  }
   if (grepl("libcuda\\.so", text)) {
     return(cuplyr_backend_fail("cuplyr_error_backend_no_driver", paste0(
       "cuplyr could not find the NVIDIA driver (libcuda.so.1 failed to load: ", text, "). ",
@@ -849,13 +856,14 @@ cuplyr_check_loaded <- function(dll, res, path) {
         "this GPU has compute capability ", cc, ", and cuplyr's GPU binding needs ", min_cc,
         " or newer (",
         if (identical(min_cc, "7.5")) {
-          paste0("Turing, such as an RTX 20 series or a T4: CUDA 13 dropped Volta). ",
-                 "The prebuilt GPU runtime that cuplyr_install() downloads uses CUDA 13 and ",
-                 "needs compute capability 7.5; use a GPU of 7.5 or newer")
+          paste0("Turing, such as an RTX 20 series or a T4: CUDA 13 dropped Volta",
+                 if (identical(res$source, "managed")) {
+                   "). The prebuilt GPU runtime that cuplyr_install() downloads uses CUDA 13"
+                 } else ")")
         } else {
-          "Volta, such as a V100: RAPIDS needs Volta or newer). Use a newer GPU"
+          "Volta, such as a V100: RAPIDS needs Volta or newer)"
         },
-        ".", cuplyr_restart_note
+        ". Use a newer GPU.", cuplyr_restart_note
       ), sticky = TRUE)
     }
   }

@@ -24,6 +24,12 @@ and the GPU runtime" shows how to tell which case you are in.
   Windows. That driver is the one WSL2 uses; do not install a Linux driver
   inside WSL2. macOS can install the R package, but cuplyr has no GPU binding
   for it.
+- For the download, an R built with `--enable-R-shlib`, so that it has a shared
+  library, `libR.so`: the prebuilt binding links to it. Most packaged R builds
+  have one (Debian, Ubuntu, Fedora, Arch, Posit's and conda-forge's); R built
+  from source with its default options does not. `cuplyr_install()` checks
+  this before it downloads anything. A binding you build yourself (see
+  "Building the binding from source" below) does not need it.
 - An NVIDIA GPU with compute capability 7.5 (Turing) or newer. Volta (7.0)
   GPUs are not supported. A binding you build yourself against a CUDA 12
   RAPIDS is not refused on a Volta GPU, but it is untested there.
@@ -268,7 +274,10 @@ case, so follow it; the list says what each class covers.
   binding yourself (see "Building the binding from source" above).
 - `cuplyr_error_backend_platform`: this is not Linux on x86_64 with glibc 2.28
   or newer. Use a supported machine, or on another Linux machine build the
-  binding yourself (see above). macOS ends up here.
+  binding yourself (see above). macOS ends up here. Also an R without a shared
+  library, `libR.so` (built without `--enable-R-shlib`): the prebuilt binding
+  links to it, so build the binding yourself (see "Building the binding from
+  source" above), or use an R built with that option.
 - `cuplyr_error_backend_no_driver`: cuplyr found no working NVIDIA driver.
   Either `libcuda.so.1` is missing, so install the driver, or a driver is
   installed but the CUDA runtime cannot use it: check that the NVIDIA kernel

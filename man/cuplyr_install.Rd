@@ -45,8 +45,11 @@ letters, digits and \verb{. _ / + - @ ~}.}
 (the PyPI wheels pinned in the package's lockfiles) and a prebuilt binding
 for your R version, checks every file against the pinned size and sha256,
 relinks the libraries so they find each other, and test-loads them in a
-separate R process. It needs Linux on x86_64 with glibc 2.28 or newer; the
-GPU itself needs an NVIDIA driver, which is never downloaded.
+separate R process. It needs Linux on x86_64 with glibc 2.28 or newer and an
+R built with \code{--enable-R-shlib} (one that has a shared library, \code{libR.so},
+which the binding links to; it stops before the download on another R, and
+\code{source = TRUE} is the way out); the GPU itself needs an NVIDIA driver, which
+is never downloaded.
 }
 \details{
 Before it downloads anything it looks for the driver (in

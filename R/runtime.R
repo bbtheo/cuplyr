@@ -820,6 +820,11 @@ cuplyr_check_load <- function(res, what, state, lock) {
     }
     return("driver")
   }
+  if (grepl("libR.so", message, fixed = TRUE)) {
+    why <- cuplyr_libr_explanation()
+    cuplyr_install_abort(c(paste0("the test-load of ", what, " failed:"), x = message,
+                           x = why[[1L]], why[-1L]))
+  }
   cuplyr_install_abort(c(paste0("the test-load of ", what, " failed:"), x = message))
 }
 
@@ -1073,7 +1078,80 @@ cuplyr_source_build_hint <- function() {
          "cuplyr_install(source = TRUE, prefix = ...).")
 }
 
-# The checks that need nothing from the lockfiles: Linux, x86_64, glibc.
+# The lines of `ldconfig -p` (the dynamic linker's cache): character() when ldconfig
+# is missing or fails. A seam.
+cuplyr_ldconfig_libs <- function() {
+  exe <- Sys.which("ldconfig")
+  if (!nzchar(exe)) {
+    exe <- Sys.glob(c("/sbin/ldconfig", "/usr/sbin/ldconfig"))[1L]
+  }
+  if (is.na(exe) || !nzchar(exe)) {
+    return(character())
+  }
+  out <- tryCatch(suppressWarnings(system2(exe, "-p", stdout = TRUE, stderr = FALSE)),
+                  error = function(e) character())
+  if (!is.null(attr(out, "status"))) character() else as.character(out)
+}
+
+# Does this R have a shared library, libR.so, which the prebuilt binding links to?
+# An R built without --enable-R-shlib has none. The evidence, in order: a file named
+# libR.so mapped into this process (R's executable is linked to it on every R built
+# with the option, wherever the file lives); R.home("lib"); a directory of
+# LD_LIBRARY_PATH; ldconfig's cache. No maps (unreadable) is no evidence: TRUE. The
+# later arguments are promises, so ldconfig runs only when the rest found nothing.
+cuplyr_r_shared_library <- function(maps = cuplyr_mapped_files(), lib_dir = R.home("lib"),
+                                    ld_library_path = Sys.getenv("LD_LIBRARY_PATH"),
+                                    ldconfig = cuplyr_ldconfig_libs()) {
+  if (any(basename(maps) == "libR.so")) {
+    return(TRUE)
+  }
+  if (file.exists(file.path(lib_dir, "libR.so"))) {
+    return(TRUE)
+  }
+  dirs <- strsplit(ld_library_path, ":", fixed = TRUE)[[1L]]
+  dirs <- dirs[nzchar(dirs)]
+  if (any(file.exists(file.path(dirs, "libR.so")))) {
+    return(TRUE)
+  }
+  if (any(grepl("^\\s*libR\\.so[ \t]", ldconfig))) {
+    return(TRUE)
+  }
+  length(maps) == 0L
+}
+
+# The explanation of a libR.so failure, for the preflight, the install's test-load and
+# the loader: c(the cause, i = the way out). `source` is where the binding that links
+# libR.so came from (the loader's res$source): "source", "CUPLYR_BINDING" or "package"
+# say what to do with that one; anything else is the prebuilt binding cuplyr_install()
+# downloads. A source build does not need libR.so.
+cuplyr_libr_explanation <- function(source = NA_character_) {
+  source <- if (length(source) == 1L && !is.na(source)) source else "managed"
+  no_libr <- paste0("this R has no shared library libR.so: it was built without R's configure ",
+                    "option --enable-R-shlib, and ")
+  or_shlib <- "or use an R built with --enable-R-shlib, as the distributions', Posit's and conda-forge's builds are."
+  switch(
+    source,
+    source = c(
+      paste0(no_libr, "the binding, a source build, links to libR.so."),
+      i = paste0("Rebuild it on this R with cuplyr_install(source = TRUE, reinstall = TRUE), ",
+                 "which does not need libR.so, ", or_shlib)),
+    CUPLYR_BINDING = c(
+      paste0(no_libr, "the binding named by CUPLYR_BINDING links to libR.so."),
+      i = paste0("Unset CUPLYR_BINDING and build the binding on this R with ",
+                 "cuplyr_install(source = TRUE, prefix = ...), which does not need libR.so, ",
+                 "or point CUPLYR_BINDING at a cuplyr.so that does not link it, ", or_shlib)),
+    package = c(
+      paste0(no_libr, "the binding that comes with the installed cuplyr package links to libR.so."),
+      i = paste0("That binding is used before a source build, so cuplyr_install(source = TRUE) ",
+                 "would not replace it: install a cuplyr that carries no binding of its own or one ",
+                 "built for this R, ", or_shlib)),
+    c(paste0(no_libr, "the prebuilt binding links to libR.so."),
+      i = paste0("Build one against your own RAPIDS with cuplyr_install(source = TRUE, prefix = ...), ",
+                 "which does not need libR.so, ", or_shlib))
+  )
+}
+
+# The checks that need nothing from the lockfiles: Linux, x86_64, glibc, libR.so.
 cuplyr_preflight_platform <- function() {
   p <- cuplyr_platform()
   if (!identical(p$os, "Linux")) {
@@ -1087,6 +1165,9 @@ cuplyr_preflight_platform <- function() {
   }
   if (is.na(p$glibc)) {
     cuplyr_install_abort("cuplyr_install() needs glibc; this system doesn't use it.")
+  }
+  if (!cuplyr_r_shared_library()) {
+    cuplyr_install_abort(cuplyr_libr_explanation())
   }
   p
 }
@@ -1269,8 +1350,11 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' (the PyPI wheels pinned in the package's lockfiles) and a prebuilt binding
 #' for your R version, checks every file against the pinned size and sha256,
 #' relinks the libraries so they find each other, and test-loads them in a
-#' separate R process. It needs Linux on x86_64 with glibc 2.28 or newer; the
-#' GPU itself needs an NVIDIA driver, which is never downloaded.
+#' separate R process. It needs Linux on x86_64 with glibc 2.28 or newer and an
+#' R built with `--enable-R-shlib` (one that has a shared library, `libR.so`,
+#' which the binding links to; it stops before the download on another R, and
+#' `source = TRUE` is the way out); the GPU itself needs an NVIDIA driver, which
+#' is never downloaded.
 #'
 #' Before it downloads anything it looks for the driver (in
 #' `/proc/driver/nvidia/version`, or `nvidia-smi` where that file doesn't exist,
@@ -2120,7 +2204,10 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
 #'   build one with `cuplyr_install(source = TRUE, prefix = )`.
 #' * Not Linux x86_64 with a recent enough glibc
 #'   (`cuplyr_error_backend_platform`): a source build is the way out on other
-#'   Linux machines.
+#'   Linux machines. Also an R without a shared library, `libR.so` (built
+#'   without R's `--enable-R-shlib`): the prebuilt binding links to it, so the
+#'   way out is `cuplyr_install(source = TRUE, prefix = )` or an R built with
+#'   that option.
 #' * No NVIDIA driver (`cuplyr_error_backend_no_driver`: `libcuda.so.1` is
 #'   missing, or a driver is installed but the CUDA runtime gets nothing from
 #'   it, so check that `nvidia-smi` works) or one too old for CUDA 13

@@ -7,6 +7,14 @@
   shared memory for a program of exactly that size, which can make the GPU
   unusable (#330).
 
+* `cuplyr_install()` stops before it downloads anything on an R built without
+  `--enable-R-shlib` (no `libR.so`, which the prebuilt binding links to), and
+  names the source build as the way out. A binding that fails to load on
+  `libR.so` is a `cuplyr_error_backend_platform` error that gives the same
+  cause and the way out for where that binding came from. The
+  refusal of a GPU below compute capability 7.5 says its floor once and names
+  the downloaded runtime only when that is what is loaded (#310).
+
 * `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
   `symdiff()` and `setequal()` on `tbl_gpu` tables accept a logical column that
   is all `NA` (or `vctrs::unspecified()`) next to a character, factor, `Date` or
