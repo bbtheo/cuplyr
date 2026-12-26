@@ -9,7 +9,9 @@
 #' @param data A data frame or tibble to transfer to GPU memory. Supported
 #'   column types are double, integer, `bit64::integer64`, character,
 #'   logical, factor, `Date` and `POSIXct` (see "Column types" below).
-#' @param ... Additional arguments passed to methods (currently unused).
+#' @param ... Must be empty. `lazy` has to be named; a misspelled or unnamed
+#'   argument is an error. `tbl_gpu()` takes data frames only: for a matrix or a
+#'   list use [as_tbl_gpu()].
 #' @param lazy Logical or character. Controls execution mode:
 #'   \itemize{
 #'     \item `TRUE` or `"lazy"` - Operations are deferred until collect()/compute()
@@ -226,9 +228,37 @@ check_string_columns_fit <- function(upload) {
   )
 }
 
+# `tbl_gpu()` takes only `data` and `lazy`: anything else in `...` is an error of
+# the user's call (`call`, the function's own environment), with a reminder that
+# `lazy` has to be named when an unnamed argument came along.
+check_tbl_gpu_dots <- function(..., call) {
+  unnamed <- !all(nzchar(rlang::names2(list(...))))
+  tryCatch(
+    rlang::check_dots_empty(call = call),
+    rlib_error_dots_nonempty = function(e) {
+      if (!unnamed) rlang::cnd_signal(e)
+      e$footer <- c(e$footer, i = "`lazy` has to be named: `lazy = TRUE` or `lazy = FALSE`.")
+      rlang::cnd_signal(e)
+    }
+  )
+  invisible()
+}
+
+#' @rdname tbl_gpu
+#' @export
+tbl_gpu.default <- function(data, ..., lazy = NULL) {
+  rlang::abort(
+    c("`data` must be a data frame.",
+      x = paste0("It is of class `", class(data)[[1L]], "`."),
+      i = "Use `as_tbl_gpu()` to upload a matrix, a list or another object a tibble can be made from."),
+    call = rlang::current_env()
+  )
+}
+
 #' @rdname tbl_gpu
 #' @export
 tbl_gpu.data.frame <- function(data, ..., lazy = NULL) {
+  if (...length() > 0L) check_tbl_gpu_dots(..., call = rlang::current_env())
   # A rowwise_df uploads ungrouped, its rowwise vars as the `$groups` of a table
   # flagged `$rowwise` (see new_tbl_gpu()).
   orig <- data
@@ -615,6 +645,7 @@ unsupported_column_hint <- function(bad) {
 #' @rdname tbl_gpu
 #' @export
 tbl_gpu.tbl_gpu <- function(data, ..., lazy = NULL) {
+  if (...length() > 0L) check_tbl_gpu_dots(..., call = rlang::current_env())
   if (is.null(lazy)) {
     return(data)
   }
@@ -759,7 +790,15 @@ is_tbl_gpu <- function(x) {
 #' transferring data to GPU memory.
 #'
 #' @param x A data frame or object coercible to a data frame.
-#' @param ... Additional arguments passed to `tbl_gpu()`.
+#' @param ... Must be empty: `lazy` has to be named, and any other argument is
+#'   an error.
+#' @param lazy Passed to [tbl_gpu()]: `TRUE` for a lazy table, `FALSE` for an
+#'   eager one, `NULL` (the default) for the `cuplyr.exec_mode` option.
+#'
+#' @details
+#' Anything that is not a data frame or a `tbl_gpu` (a matrix, a list of
+#' columns) is made into a tibble with [tibble::as_tibble()] first, with its
+#' warnings and errors. [tbl_gpu()] itself takes data frames only.
 #'
 #' @return A `tbl_gpu` object with data stored on the GPU.
 #'
@@ -769,8 +808,14 @@ is_tbl_gpu <- function(x) {
 #' @examplesIf has_gpu()
 #' gpu_df <- as_tbl_gpu(iris)
 #' print(gpu_df)
-as_tbl_gpu <- function(x, ...) {
-  tbl_gpu(x, ...)
+as_tbl_gpu <- function(x, ..., lazy = NULL) {
+  if (...length() > 0L) check_tbl_gpu_dots(..., call = rlang::current_env())
+  if (!is.data.frame(x) && !is_tbl_gpu(x)) {
+    # (run in the caller's frame, so a lifecycle warning of tibble's, such as the one
+    # for a matrix without column names, is attributed to the user's call)
+    x <- rlang::inject(tibble::as_tibble(!!x), env = rlang::caller_env())
+  }
+  tbl_gpu(x, lazy = lazy)
 }
 
 #' Get dimensions of a GPU table

@@ -2,11 +2,14 @@
 % Please edit documentation in R/tbl-gpu.R
 \name{tbl_gpu}
 \alias{tbl_gpu}
+\alias{tbl_gpu.default}
 \alias{tbl_gpu.data.frame}
 \alias{tbl_gpu.tbl_gpu}
 \title{Create a GPU table: a data frame in GPU memory}
 \usage{
 tbl_gpu(data, ..., lazy = NULL)
+
+\method{tbl_gpu}{default}(data, ..., lazy = NULL)
 
 \method{tbl_gpu}{data.frame}(data, ..., lazy = NULL)
 
@@ -17,7 +20,9 @@ tbl_gpu(data, ..., lazy = NULL)
 column types are double, integer, \code{bit64::integer64}, character,
 logical, factor, \code{Date} and \code{POSIXct} (see "Column types" below).}
 
-\item{...}{Additional arguments passed to methods (currently unused).}
+\item{...}{Must be empty. \code{lazy} has to be named; a misspelled or unnamed
+argument is an error. \code{tbl_gpu()} takes data frames only: for a matrix or a
+list use \code{\link[=as_tbl_gpu]{as_tbl_gpu()}}.}
 
 \item{lazy}{Logical or character. Controls execution mode:
 \itemize{

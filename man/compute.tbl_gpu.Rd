@@ -9,7 +9,7 @@
 \arguments{
 \item{x}{A \code{tbl_gpu} object.}
 
-\item{...}{Additional arguments (unused, for compatibility).}
+\item{...}{Must be empty: an unknown or misspelled argument is an error.}
 
 \item{name}{Ignored (included for dplyr compatibility).}
 }

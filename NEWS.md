@@ -1,5 +1,28 @@
 # cuplyr (development version)
 
+* `tbl_gpu()`, `as_tbl_gpu()`, `collect()` and `compute()` on a `tbl_gpu` stop
+  with an error naming the call when given an argument they don't know
+  (`tbl_gpu(df, lazzy = FALSE)`, `tbl_gpu(df, FALSE)`, `compute(x, nme = "a")`);
+  for an unnamed argument the error says that `lazy` has to be named. `compute(name = )`
+  is still accepted (#286).
+
+* `collect(x, n = )` brings back only the first `n` rows of the result, cut on
+  the GPU before the copy, as dbplyr does; the table keeps its groups and its
+  rowwise-ness. `n` must be one number of at least 0 (#286).
+
+* `print()` and `format()` of a `tbl_gpu` take `n =` for the number of rows
+  shown per column (default 10), and accept `max_extra_cols` and
+  `max_footer_lines` as tibble does (#286).
+
+* `as_tbl_gpu()` turns a matrix, a list of columns or anything else
+  `tibble::as_tibble()` accepts into a GPU table, as its help page says;
+  `tbl_gpu()` of such an object is an error that says to use `as_tbl_gpu()`
+  (#286).
+
+* `summarise(.groups = )` on a grouped or rowwise `tbl_gpu` rejects a value
+  that is not one of the allowed strings, with dplyr's message, at the verb in
+  eager and lazy mode alike (#286).
+
 * `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
   `symdiff()` and `setequal()` on `tbl_gpu` tables accept a logical column that
   is all `NA` (or `vctrs::unspecified()`) next to a character, factor, `Date` or

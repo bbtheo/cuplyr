@@ -41,7 +41,8 @@ refresh_pillar_colours <- function() {
 }
 
 #' @export
-format.tbl_gpu <- function(x, width = NULL, ...) {
+format.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL,
+                           max_footer_lines = NULL) {
   refresh_pillar_colours()
 
   # the header wraps at the print width; the body follows glimpse()'s rule, which
@@ -49,6 +50,8 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
   body_w <- body_width(width)
   if (!is.finite(body_w)) body_w <- getOption("width", 80)
   width <- print_width(width)
+  # the rows the body shows: glimpse() keeps `as.integer(width / 3)` of them at most
+  n <- preview_rows(n, body_w)
 
   # A lazy table with pending operations runs its plan once and shows the result.
   # Nothing is kept: `res` is freed when format() returns, and `x` stays as it is.
@@ -63,7 +66,7 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
     if (identical(kind, "projection")) {
       res <- tryCatch(
         {
-          preview <- scan_preview_table(x, 10L)
+          preview <- scan_preview_table(x, n)
           if (!is.null(preview)) list(table = preview, nrow = scan_footer_nrow(x))
         },
         error = function(e) e
@@ -74,7 +77,7 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
       if (inherits(res, "error")) {
         return(lazy_failure_lines(x, res, width))
       }
-      return(c(tbl_gpu_body_lines(res$table, width, body_w, "A tbl_gpu [lazy]",
+      return(c(tbl_gpu_body_lines(res$table, width, body_w, "A tbl_gpu [lazy]", n,
                                   dims = dim_desc_n(res$nrow, length(res$table$schema$names))),
                lazy_footer(width)))
     }
@@ -82,7 +85,7 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
     if (inherits(res, "error")) {
       return(lazy_failure_lines(x, res, width))
     }
-    return(c(tbl_gpu_body_lines(res, width, body_w, "A tbl_gpu [lazy]"), lazy_footer(width)))
+    return(c(tbl_gpu_body_lines(res, width, body_w, "A tbl_gpu [lazy]", n), lazy_footer(width)))
   }
 
   if (is.null(.subset2(x, "ptr"))) {
@@ -90,7 +93,7 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
   }
 
   # The data of a table restored from disk is gone: the message in place of the rows
-  res <- tryCatch(tbl_gpu_body_lines(x, width, body_w, "A tbl_gpu"), error = function(e) e)
+  res <- tryCatch(tbl_gpu_body_lines(x, width, body_w, "A tbl_gpu", n), error = function(e) e)
   if (inherits(res, "error")) {
     if (is_table_gone(res)) {
       return(lazy_failure_lines(x, table_gone_condition(), width, lazy = FALSE))
@@ -101,8 +104,10 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
 }
 
 #' @export
-print.tbl_gpu <- function(x, ..., width = NULL) {
-  writeLines(format(x, ..., width = width))
+print.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL,
+                          max_footer_lines = NULL) {
+  writeLines(format(x, width = width, ..., n = n, max_extra_cols = max_extra_cols,
+                    max_footer_lines = max_footer_lines))
   invisible(x)
 }
 
@@ -239,7 +244,7 @@ schema_type_abbr <- function(schema, unspecified = NULL, lvls = levels_by_positi
 # The header and the glimpse()-style body of a table with nothing pending.
 # `dims` replaces the dimensions in the header (a preview of a file knows its row
 # count from the footer).
-tbl_gpu_body_lines <- function(x, width, body_w, name, dims = NULL) {
+tbl_gpu_body_lines <- function(x, width, body_w, name, n = 10L, dims = NULL) {
   if (is.null(dims)) {
     header <- tbl_gpu_header(x, width, name = name)
   } else {
@@ -247,8 +252,20 @@ tbl_gpu_body_lines <- function(x, width, body_w, name, dims = NULL) {
     sum[[1L]] <- dims
     header <- tbl_gpu_header(x, width, sum, name = name)
   }
-  # the first 10 rows, as pillar's glimpse() lays them out
-  c(header, glimpse_body_lines(preview_frame(x, 10L), body_w))
+  # the first `n` rows, as pillar's glimpse() lays them out
+  c(header, glimpse_body_lines(preview_frame(x, n), body_w))
+}
+
+# The number of rows a print() shows: `n` (NULL or NA: 10, tibble's default),
+# at most the `as.integer(width / 3)` rows pillar's glimpse() keeps, so `n = Inf`
+# never copies a large table.
+preview_rows <- function(n, width, call = rlang::caller_env()) {
+  if (is.null(n) || (length(n) == 1L && is.na(n))) {
+    n <- 10L
+  } else if (!is.numeric(n) || length(n) != 1L || n < 0) {
+    rlang::abort("`n` must be a single number of at least 0.", call = call)
+  }
+  as.integer(min(n, as.integer(width / 3)))
 }
 
 # pillar's own glimpse() of the preview tibble, without its "Rows:" and "Columns:"

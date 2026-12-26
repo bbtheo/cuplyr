@@ -346,6 +346,8 @@ summarise.tbl_gpu <- function(.data, ..., .groups = NULL, .by = NULL) {
   # (captured here, as dplyr's method does: it decides the regroup message,
   # summarise_should_inform(). `.by` with `.groups` is refused by the generic.)
   caller_env <- rlang::caller_env()
+  # A malformed `.groups` is refused here, eager or lazy, before any step runs
+  if (!is.null(.groups)) check_summarise_groups_arg(.data, .groups)
   check_unique_input_names(.data)
   # (the reasons this call's dots record for a CPU fallback, call-scoped)
   prev <- fallback_reasons_open()
@@ -997,6 +999,28 @@ expr_data_pronoun_names <- function(expr) {
       character()
     }
   }, error = function(e) character())
+}
+
+# dplyr's check of `.groups` (summarise.grouped_df() / summarise.rowwise_df()): the
+# same message, raised as `summarise()`. An ungrouped table checks nothing.
+check_summarise_groups_arg <- function(.data, .groups, call = rlang::caller_env()) {
+  rowwise <- is_rowwise_gpu(.data)
+  if (!rowwise && length(.subset2(.data, "groups")) == 0L) {
+    return(invisible())
+  }
+  ok <- if (rowwise) c("drop", "keep", "rowwise") else c("drop_last", "drop", "keep", "rowwise")
+  if (is.character(.groups) && length(.groups) == 1L && !is.na(.groups) && .groups %in% ok) {
+    return(invisible())
+  }
+  rlang::abort(
+    c(paste0("`.groups` can't be ", rlang::as_label(.groups)),
+      i = if (rowwise) {
+        'Possible values are NULL (default), "drop", "keep", and "rowwise"'
+      } else {
+        'Possible values are NULL (default), "drop_last", "drop", "keep", and "rowwise"'
+      }),
+    call = call
+  )
 }
 
 # The group columns `.groups =` retains, with dplyr's "has regrouped the output"

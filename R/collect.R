@@ -5,7 +5,12 @@
 #' mutating, and selecting the data you need.
 #'
 #' @param x A `tbl_gpu` object created by [tbl_gpu()].
-#' @param ... Additional arguments (ignored, included for compatibility).
+#' @param ... Must be empty: an unknown or misspelled argument is an error.
+#' @param n The number of rows to bring back: the first `n` rows of the whole
+#'   result (in its row order, not per group), cut on the GPU before the
+#'   copy. `Inf` (the default) takes every row. It must be a single number of
+#'   at least 0, and is truncated to a whole number (2.7 gives 2), as in
+#'   dbplyr. The table keeps its grouping, rowwise-ness and attributes.
 #'
 #' @return A [tibble::tibble] containing the data from the GPU table (a
 #'   `grouped_df`, with the same `.drop`, when `x` is grouped, as for
@@ -82,8 +87,9 @@
 #' # Result is a regular tibble
 #' class(result)
 #' print(result)
-collect.tbl_gpu <- function(x, ...) {
-  out <- collect_frame(x)
+collect.tbl_gpu <- function(x, ..., n = Inf) {
+  if (...length() > 0L) rlang::check_dots_empty()
+  out <- if (identical(n, Inf)) collect_frame(x) else collect_frame(x, n = check_collect_n(n))
 
   # dplyr itself builds the rowwise_df, from a tibble even when the table was
   # uploaded from a plain data.frame, so it is identical to dplyr's
@@ -106,6 +112,15 @@ collect.tbl_gpu <- function(x, ...) {
   restore_frame_meta(out, x)
 }
 
+# `n` of collect() as dbplyr's head() reads it: one number >= 0, truncated. An
+# error naming `collect()` and `n` otherwise (NA included).
+check_collect_n <- function(n, call = rlang::caller_env()) {
+  if (!is.numeric(n) || length(n) != 1L || is.na(n) || n < 0) {
+    rlang::abort("`n` must be a non-negative integer.", call = call)
+  }
+  trunc(n)
+}
+
 # The data-frame attributes and the bare data.frame class of the input table `x`
 # put back on a collected frame, as dplyr's verbs carry them
 restore_frame_meta <- function(frame, x) {
@@ -126,7 +141,7 @@ ungrouped_frame_meta <- function(frame, x) {
 
 # The data of a tbl_gpu as an UNGROUPED tibble, for every internal caller that
 # needs the rows. collect() adds the group structure.
-collect_frame <- function(x, call = rlang::caller_env()) {
+collect_frame <- function(x, call = rlang::caller_env(), n = Inf) {
   if (is_tbl_gpu(x) && identical(.subset2(x, "exec_mode"), "lazy") && has_pending_ops(x)) {
     plan <- compute_plan(x)
     ptr <- plan$ptr
@@ -149,9 +164,13 @@ collect_frame <- function(x, call = rlang::caller_env()) {
       stop("Cannot collect: this tbl_gpu has no columns and its row count ",
            "is unknown.", call. = FALSE)
     }
-    return(tibble::tibble(.rows = x[["nrow"]]))
+    return(tibble::tibble(.rows = min(x[["nrow"]], n)))
   }
 
+  # collect(n = ): the first `n` rows are cut on the GPU, before the copy
+  if (n < Inf) {
+    ptr <- gpu_slice_head(ptr, n, FALSE)
+  }
   df <- wrap_gpu_call("collect", gpu_collect(ptr, final_schema$names))
   df <- raise_collect_issues(df, final_schema, call = call)
   finish_collected_frame(df, final_schema, x[["unspecified"]], .subset2(x, "col_attrs"))

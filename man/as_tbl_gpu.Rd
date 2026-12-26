@@ -4,12 +4,16 @@
 \alias{as_tbl_gpu}
 \title{Coerce to a GPU table}
 \usage{
-as_tbl_gpu(x, ...)
+as_tbl_gpu(x, ..., lazy = NULL)
 }
 \arguments{
 \item{x}{A data frame or object coercible to a data frame.}
 
-\item{...}{Additional arguments passed to \code{tbl_gpu()}.}
+\item{...}{Must be empty: \code{lazy} has to be named, and any other argument is
+an error.}
+
+\item{lazy}{Passed to \code{\link[=tbl_gpu]{tbl_gpu()}}: \code{TRUE} for a lazy table, \code{FALSE} for an
+eager one, \code{NULL} (the default) for the \code{cuplyr.exec_mode} option.}
 }
 \value{
 A \code{tbl_gpu} object with data stored on the GPU.
@@ -17,6 +21,11 @@ A \code{tbl_gpu} object with data stored on the GPU.
 \description{
 Converts a data frame or compatible object to a \code{tbl_gpu} object,
 transferring data to GPU memory.
+}
+\details{
+Anything that is not a data frame or a \code{tbl_gpu} (a matrix, a list of
+columns) is made into a tibble with \code{\link[tibble:as_tibble]{tibble::as_tibble()}} first, with its
+warnings and errors. \code{\link[=tbl_gpu]{tbl_gpu()}} itself takes data frames only.
 }
 \examples{
 \dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
