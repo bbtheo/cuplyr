@@ -103,9 +103,11 @@ The optimizer runs these passes in order:
 2. Mutate fusion merges a `mutate()` with the `mutate()` directly below it.
 3. Dead-column pruning drops `mutate()` expressions and `select()` columns that
    nothing above uses.
-4. Filter pushdown moves a `filter()` down for as long as it can: below the
-   `mutate()` and `select()` steps under it, into the inputs of a join, and
-   below some barriers (see "Barriers").
+4. Filter pushdown moves a `filter()` down for as long as it can: through the
+   `mutate()` and `select()` steps under it and below some barriers (see
+   "Barriers"). A filter directly above a join moves into the join's inputs and
+   stops at the top of each. A filter that reaches a join on its way down stays
+   above it.
 5. Filter reordering merges consecutive `filter()` steps into one and sorts the
    predicates by estimated cost.
 6. Scan pushdown hands a filter on a lazy `read_parquet_gpu()` table to the
@@ -365,8 +367,11 @@ tbl_gpu(mtcars) |>
 
 ### Into a join
 
-What moves depends on the join type and its arguments. The examples use two
-small tables:
+Only a filter directly above a join moves into it. A filter written higher up,
+above a `mutate()` over the join, sinks to the join and stays above it. A
+filter that enters an input stops at the top of that input and doesn't sink
+below its steps. What moves depends on the join type and its arguments. The
+examples use two small tables:
 
 
 ``` r
@@ -721,24 +726,37 @@ still a barrier.
 
 ### Filters below a barrier
 
-A filter just above a barrier can move below it, when that gives the same rows.
-It crosses:
+A filter just above a barrier can move below it in the cases listed here, and
+on past the next barrier when that crosses too. It crosses:
 
-- `arrange()` always. The sort keeps the order of equal rows, so filtering
-  before or after it keeps the same rows in the same order.
+- `arrange()`. The sort keeps the order of equal rows, so filtering before or
+  after it keeps the same rows in the same order.
 - `rename()`, or a `select()` that renames, with the old name put in the
-  predicate.
+  predicate. A rename that goes by position isn't crossed; that is any
+  `select()` on a table with repeated names.
 - a grouped `summarise()` or window step, when the predicate reads only
   grouping columns, which have the same value in every row of a group. The
   columns must be integer, integer64, logical, string, factor, Date or POSIXct:
   not double, because `0` and `-0` share a group. The step must not hold
-  `min()`, `max()` or `quantile()`, and a predicate must not read a column the
-  step computes.
+  `min()`, `max()` or `quantile()` or, in a window step, the `cumsum()` of an
+  integer or logical column (it warns on overflow), and a predicate must not
+  read a column the step computes.
 
 It doesn't cross `distinct()`, `slice()` and `head()`, `collapse()`,
-`reframe()`, an ungrouped `summarise()` or a filter on a rowwise table. A
-predicate that could warn about the rows it sees (checked integer arithmetic)
-crosses an `arrange()` or a `rename()` only.
+`reframe()` or an ungrouped `summarise()`. A filter above `distinct()` would
+give the same rows below it, but moving it there was no faster. A filter on a
+rowwise table crosses no barrier. Inside the input of a join, a filter
+stays above every barrier.
+
+A predicate that could warn about the rows it sees (checked integer arithmetic
+or a call of `as.POSIXct()`) crosses an `arrange()` or a `rename()` only. When
+one stays above a `summarise()` or window step, the rest of its `filter()` call
+stays with it, because dplyr evaluates all the predicates of a call on the same
+rows. Otherwise each predicate is judged alone, so one `filter()` call can come
+apart: in `filter(k > 1L, total > 5)` the `k > 1L` goes below a `summarise()`
+and `total > 5` stays above. Over an `arrange()` or a window step, a filter
+that sits on a `mutate()` comes apart the same way: the predicates that don't
+read the `mutate()`'s columns go below the barrier, the rest stay above it.
 
 Here the filter on the key `k` runs before the `summarise()`, so only the rows
 of groups 2, 3 and 4 are summed. The filter on `total` can't, because `total`
@@ -804,7 +822,7 @@ explain(q)
 
 A join and its two inputs form one segment, together with the steps above it up
 to the next barrier. The passes don't split a join's inputs at barriers, so
-column pruning can reach below a barrier there. Projection pruning drops `b`
+column pruning can reach below a barrier there, though a filter can't. Projection pruning drops `b`
 below `arrange()` in the left input:
 
 
