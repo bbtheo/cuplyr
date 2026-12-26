@@ -252,6 +252,35 @@ test_that("verbs that read the row count first raise the same error", {
   p285_expect_gone(eager["x"], "eager [j]")
 })
 
+test_that("set operations with an all-NA logical column on the restored side raise the same error", {
+  skip_if_no_gpu()
+  # an all-NA logical column meeting a character or Date column is checked before
+  # the set operation runs
+  partners <- list(
+    chr = tibble::tibble(u = c("a", "b"), k = 3:4),
+    date = tibble::tibble(u = as.Date(c("2024-01-01", "2024-01-02")), k = 3:4)
+  )
+  ops <- list(
+    union_all = dplyr::union_all, union = dplyr::union, intersect = dplyr::intersect,
+    setdiff = dplyr::setdiff, symdiff = dplyr::symdiff, setequal = dplyr::setequal
+  )
+  for (lazy in c(FALSE, TRUE)) {
+    gone <- p285_restore_raw(tbl_gpu(tibble::tibble(u = c(NA, NA), k = 1:2), lazy = lazy))
+    for (pn in names(partners)) {
+      live <- tbl_gpu(partners[[pn]], lazy = lazy)
+      for (op in names(ops)) {
+        lab <- paste0(op, " with ", pn, " (lazy = ", lazy, ")")
+        run <- function(expr) {
+          out <- expr
+          if (inherits(out, "tbl_gpu")) collect(out) else out
+        }
+        p285_expect_gone(run(ops[[op]](gone, live)), paste(lab, "restored first"))
+        p285_expect_gone(run(ops[[op]](live, gone)), paste(lab, "restored second"))
+      }
+    }
+  }
+})
+
 test_that("write_parquet_gpu() of a restored table raises the same error", {
   skip_if_no_gpu()
   for (lazy in c(FALSE, TRUE)) {
