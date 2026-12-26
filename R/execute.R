@@ -1033,16 +1033,27 @@ gpu_type_bytes <- function(types) {
 
 # What a CPU fallback collects: rows, columns and estimated bytes of the tables in `...`,
 # summed, from metadata alone. A table with pending ops counts 0 rows (callers compute first).
+# A table restored from disk raises its error here, before any notice.
 fallback_size <- function(...) {
+  fallback_size_of(list(...))
+}
+
+# fallback_size() of a list of tables. (Never do.call(fallback_size, tables): the call
+# would hold the tables themselves, and an error's backtrace sizes up every value in a
+# call on the stack with dim(), which raises again for a restored table.)
+fallback_size_of <- function(tbls) {
   rows <- 0
   cols <- 0
   bytes <- 0
-  for (tbl in list(...)) {
+  for (tbl in tbls) {
     if (!is_tbl_gpu(tbl)) {
       next
     }
     types <- current_schema(tbl)$types
-    n <- if (has_pending_ops(tbl)) NA_real_ else tryCatch(base_dim(tbl)[1L], error = function(e) NA_real_)
+    n <- if (has_pending_ops(tbl)) NA_real_ else tryCatch(
+      base_dim(tbl)[1L],
+      error = function(e) if (is_table_gone(e)) stop(e) else NA_real_
+    )
     if (is.na(n)) {
       n <- 0
     }

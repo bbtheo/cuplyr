@@ -350,6 +350,18 @@ gpu_dim <- function(xptr) {
     .Call(.cuplyr_native$`_cuplyr_gpu_dim`, xptr)
 }
 
+gpu_dim_or_gone <- function(xptr) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_dim_or_gone`, xptr)
+}
+
+gpu_table_usable <- function(xptr) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_table_usable`, xptr)
+}
+
+gpu_table_gone <- function(xptr) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_table_gone`, xptr)
+}
+
 gpu_head <- function(xptr, n, col_names) {
     .Call(.cuplyr_native$`_cuplyr_gpu_head`, xptr, n, col_names)
 }
