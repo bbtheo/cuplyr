@@ -9,7 +9,8 @@
 #' @param n The number of rows to bring back: the first `n` rows of the whole
 #'   result (in its row order, not per group), as `collect(head(x, n))`. The
 #'   GPU cuts them before the copy, and on a lazy table the limit is part of the
-#'   plan (an `arrange()` before it becomes a top-k). `Inf` (the default) takes
+#'   plan (an `arrange()` before it becomes a top-k); a scan of a CSV or parquet
+#'   file is still read in full first. `Inf` (the default) takes
 #'   every row. It must be a single number of at least 0, and is truncated to a
 #'   whole number (2.7 gives 2), as in dbplyr; it is checked before anything
 #'   runs. The rows kept are regrouped, as `head()` regroups a grouped data
@@ -140,7 +141,21 @@ collect_head <- function(x, n) {
     return(x)
   }
   # (a table holds at most .Machine$integer.max rows)
-  utils::head(as_lazy(x), min(n, .Machine$integer.max))
+  n <- min(n, .Machine$integer.max)
+  ca <- .subset2(x, "col_attrs")
+  if (is.null(ca) || !col_names_move(x)) {
+    return(utils::head(as_lazy(x), n))
+  }
+  # Element names would send the slice to its CPU route. The first `n` rows have
+  # the first `n` names, so the GPU cuts the rows without them and the names are
+  # cut here.
+  out <- utils::head(as_lazy(set_tbl_gpu_field(x, "col_attrs", col_attrs_without_names(ca))), n)
+  kept <- .subset2(out, "col_attrs")
+  for (nm in names(ca)) {
+    row_names <- .subset2(ca[[nm]], "names")
+    if (!is.null(row_names)) kept[[nm]] <- c(kept[[nm]], list(names = utils::head(row_names, n)))
+  }
+  set_tbl_gpu_field(out, "col_attrs", kept)
 }
 
 # The data-frame attributes and the bare data.frame class of the input table `x`

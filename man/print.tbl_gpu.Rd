@@ -31,11 +31,13 @@ uses the \code{width} option.}
 
 \item{...}{Not used.}
 
-\item{n}{The number of rows shown for each column: one number of at least 0.
-\code{NULL} (the default), \code{NA}, a negative number or anything else that is not
-one number gives 10, as printing a tibble does. At most one third of the
-width of the output is shown, as \code{glimpse()} does, so \code{Inf} is safe on a
-large table. \code{n = 0} shows the column names and no values.}
+\item{n}{The number of rows shown for each column: one number of at least 0,
+truncated to a whole number. \code{NULL} (the default) gives 10, as for a
+tibble. \code{print()} never fails on \code{n}: anything that is not one number of
+at least 0 also gives 10. For a negative number a tibble does the same,
+but it errors on \code{NA} and shows 1 row for \code{TRUE}. At most one
+third of the width of the output is shown, as \code{glimpse()} does, so \code{Inf}
+is safe on a large table. \code{n = 0} shows the column names and no values.}
 
 \item{max_extra_cols, max_footer_lines}{Accepted so that a call written for a
 tibble works, and ignored: every column of the preview is shown and there

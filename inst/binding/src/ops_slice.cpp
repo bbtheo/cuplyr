@@ -48,8 +48,15 @@ namespace {
 
 using ColumnPtr = std::unique_ptr<cudf::column>;
 
-// A table of the rows [begin, end) of `view`.
-SEXP copy_rows(const cudf::table_view& view, cudf::size_type begin, cudf::size_type end) {
+// A table of the rows [begin, end) of the table behind `xptr`. Every row is the
+// input itself, its columns shared instead of copied (head(x, n) with n past the
+// row count, collect(x, n = )).
+SEXP copy_rows(Rcpp::XPtr<cuplyr::GpuTablePtr> xptr, cudf::size_type begin,
+               cudf::size_type end) {
+    cudf::table_view view = cuplyr::get_table_view(xptr);
+    if (begin == 0 && end == view.num_rows()) {
+        return cuplyr::share_table(xptr);
+    }
     std::vector<cudf::table_view> parts = cudf::slice(view, {begin, end});
     return cuplyr::make_gpu_table_xptr(std::make_unique<cudf::table>(parts[0]));
 }
@@ -103,8 +110,8 @@ SEXP gpu_slice_head(SEXP xptr, double amount, bool is_prop) {
     using namespace cuplyr;
 
     Rcpp::XPtr<GpuTablePtr> ptr(xptr);
-    cudf::table_view view = get_table_view(ptr);
-    return copy_rows(view, 0, compute_slice_size(amount, is_prop, view.num_rows()));
+    cudf::size_type nrow = get_table_view(ptr).num_rows();
+    return copy_rows(ptr, 0, compute_slice_size(amount, is_prop, nrow));
 }
 
 // [[Rcpp::export]]
@@ -112,9 +119,8 @@ SEXP gpu_slice_tail(SEXP xptr, double amount, bool is_prop) {
     using namespace cuplyr;
 
     Rcpp::XPtr<GpuTablePtr> ptr(xptr);
-    cudf::table_view view = get_table_view(ptr);
-    cudf::size_type nrow = view.num_rows();
-    return copy_rows(view, nrow - compute_slice_size(amount, is_prop, nrow), nrow);
+    cudf::size_type nrow = get_table_view(ptr).num_rows();
+    return copy_rows(ptr, nrow - compute_slice_size(amount, is_prop, nrow), nrow);
 }
 
 // slice(df, <indices>) by dplyr's rule: NA and 0 are dropped; negative indices

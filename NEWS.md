@@ -9,10 +9,15 @@
 * `collect(x, n = )` brings back only the first `n` rows of the result, cut on
   the GPU before the copy: it collects `head(x, n)`, as dbplyr does. On a lazy
   table the limit is part of the plan, so `arrange(x, k) |> collect(n = 10)` is
-  a top-k and a scan of a file is not read in full. The rows kept are regrouped
-  and keep their element names, and a rowwise table stays rowwise. `n` must be
-  one number of at least 0, and is truncated to a whole number; it is checked
-  before anything runs (#286).
+  a top-k; a scan of a file is still read in full before the cut. The rows
+  kept are regrouped and keep their element names, and a rowwise table stays
+  rowwise. `n` must be one number of at least 0, and is truncated to a whole
+  number; it is checked before anything runs (#286).
+
+* `head()` and `tail()` of a grouped `tbl_gpu` keep a `vctrs::unspecified()`
+  column unspecified instead of making it logical. `head()`, `tail()`,
+  `slice_head()` and `slice_tail()` that keep every row no longer copy the table
+  on the GPU (#286).
 
 * `print()` and `format()` of a `tbl_gpu` take `n =` for the number of rows
   shown per column (default 10; an unusable `n`, such as a negative one, gives

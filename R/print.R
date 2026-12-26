@@ -116,11 +116,13 @@ format.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL
 #' @param width The width of the output in characters. `NULL` (the default)
 #'   uses the `width` option.
 #' @param ... Not used.
-#' @param n The number of rows shown for each column: one number of at least 0.
-#'   `NULL` (the default), `NA`, a negative number or anything else that is not
-#'   one number gives 10, as printing a tibble does. At most one third of the
-#'   width of the output is shown, as `glimpse()` does, so `Inf` is safe on a
-#'   large table. `n = 0` shows the column names and no values.
+#' @param n The number of rows shown for each column: one number of at least 0,
+#'   truncated to a whole number. `NULL` (the default) gives 10, as for a
+#'   tibble. `print()` never fails on `n`: anything that is not one number of
+#'   at least 0 also gives 10. For a negative number a tibble does the same,
+#'   but it errors on `NA` and shows 1 row for `TRUE`. At most one
+#'   third of the width of the output is shown, as `glimpse()` does, so `Inf`
+#'   is safe on a large table. `n = 0` shows the column names and no values.
 #' @param max_extra_cols,max_footer_lines Accepted so that a call written for a
 #'   tibble works, and ignored: every column of the preview is shown and there
 #'   is no footer to cut.
@@ -282,9 +284,10 @@ tbl_gpu_body_lines <- function(x, width, body_w, name, n = 10L, dims = NULL) {
 }
 
 # The number of rows a print() shows: `n` when it is one number of at least 0, else
-# 10, tibble's default (as pillar, print() never fails on an unusable `n`: NULL, NA,
-# a negative number, a string). At most the `as.integer(width / 3)` rows pillar's
-# glimpse() keeps, so `n = Inf` never copies a large table.
+# 10, tibble's default. print() never fails on an unusable `n` (NULL, NA, a negative
+# number, a string, a logical), where tibble may error or read it differently. At
+# most the `as.integer(width / 3)` rows pillar's glimpse() keeps, so `n = Inf`
+# never copies a large table.
 preview_rows <- function(n, width) {
   if (!is.numeric(n) || length(n) != 1L || is.na(n) || n < 0) {
     n <- 10L
