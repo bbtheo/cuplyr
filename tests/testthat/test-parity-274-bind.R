@@ -241,3 +241,14 @@ test_that("a bind whose column types already agree reads no null counts", {
                                       tbl_gpu(tibble::tibble(d = factor("q")), lazy = lazy))))
   }
 })
+
+test_that("a zero-column input between an all-NA piece and its partner, with .id", {
+  skip_if_no_gpu()
+  zero <- tibble::tibble(.rows = 2)
+  expect_dplyr_native(p274b_na, function(t) {
+    bind_rows(a = t, b = table_like(t, zero), c = table_like(t, p274b_date), .id = "id")
+  })
+  expect_dplyr_native(p274b_fct, function(t) {
+    bind_rows(t, table_like(t, zero), table_like(t, p274b_na2), .id = "id")
+  })
+})

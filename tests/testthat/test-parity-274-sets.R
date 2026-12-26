@@ -201,3 +201,51 @@ test_that("a set operation whose column types already agree reads no null counts
     }
   }
 })
+
+# --- when a lazy side is computed at the verb ----------------------------------
+
+# The value of `expr` and the number of cuplyr_plan_break notices it signalled.
+p274s_breaks <- function(expr) {
+  n <- 0L
+  value <- withCallingHandlers(expr, cuplyr_plan_break = function(c) n <<- n + 1L)
+  list(value = value, n = n)
+}
+
+test_that("a lazy side is computed at the verb only when a plain logical column needs the all-NA check", {
+  skip_if_no_gpu()
+  chr <- p274s_partners$character
+  lazy_side <- function(df) dplyr::filter(tbl_gpu(df, lazy = TRUE), k > 0L)
+  for (vn in names(p274s_verbs)) {
+    verb <- p274s_verbs[[vn]]
+    # the types agree, or logical widens to a number: no plan break
+    r <- p274s_breaks(verb(lazy_side(chr), lazy_side(chr)))
+    expect_identical(r$n, 0L, info = paste(vn, "agreeing types"))
+    r <- p274s_breaks(verb(lazy_side(p274s_lgl), lazy_side(tibble::tibble(d = c(1.5, 2), k = 1:2))))
+    expect_identical(r$n, 0L, info = paste(vn, "logical vs double"))
+    # a vctrs::unspecified() column is known to be all NA: no plan break
+    u <- tibble::tibble(d = vctrs::unspecified(2), k = 1:2)
+    r <- p274s_breaks(verb(lazy_side(u), tbl_gpu(chr, lazy = TRUE)))
+    expect_identical(r$n, 0L, info = paste(vn, "unspecified() side"))
+    expect_identical(tibble::as_tibble(collect(r$value)), verb(dplyr::filter(u, k > 0L), chr),
+                     info = paste(vn, "unspecified() side"))
+    # a plain all-NA logical column with pending steps: its side, once
+    r <- p274s_breaks(verb(lazy_side(p274s_na), lazy_side(chr)))
+    expect_identical(r$n, 1L, info = paste(vn, "all-NA x"))
+    expect_identical(tibble::as_tibble(collect(r$value)), verb(p274s_na, chr), info = paste(vn, "all-NA x"))
+  }
+})
+
+test_that("both sides can need the all-NA check at once, with y's columns in another order", {
+  skip_if_no_gpu()
+  x <- tibble::tibble(d = c(NA, NA), e = c("p", "q"), k = 1:2)
+  y <- tibble::tibble(k = 2:3, e = c(NA, NA), d = as.Date(c("2024-01-01", NA)))
+  for (vn in names(p274s_verbs)) {
+    verb <- p274s_verbs[[vn]]
+    expect_dplyr_native(x, function(t) verb(dplyr::filter(t, k > 0L), dplyr::filter(table_like(t, y), k > 0L)),
+                        info = vn)
+    expect_dplyr_native(y, function(t) verb(t, table_like(t, x)), info = paste(vn, "swapped"))
+  }
+  for (lazy in c(FALSE, TRUE)) {
+    expect_identical(dplyr::setequal(tbl_gpu(x, lazy = lazy), tbl_gpu(y, lazy = lazy)), dplyr::setequal(x, y))
+  }
+})
