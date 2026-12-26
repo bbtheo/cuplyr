@@ -21,7 +21,8 @@ set -euo pipefail
 # calling /path/to/cuplr-wt/<id>/tools/test-file always tests <id>, wherever
 # its shell happens to be.
 CUPLYR_WT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ -e "$CUPLYR_WT_ROOT/.git" ]]; then
+# -L too: a dangling .git link is a broken checkout (git stops it), not an export
+if [[ -e "$CUPLYR_WT_ROOT/.git" || -L "$CUPLYR_WT_ROOT/.git" ]]; then
   CUPLYR_CHECKOUT=1
   _common="$(git -C "$CUPLYR_WT_ROOT" rev-parse --path-format=absolute --git-common-dir)"
   CUPLYR_MAIN="$(dirname "$_common")"
@@ -74,14 +75,14 @@ export CUPLYR_PIXI_MANIFEST CUPLYR_PIXI_ENV
 # export, before anything else runs. Call it right after sourcing this file.
 cuplyr_require_checkout() {
   [[ "$CUPLYR_CHECKOUT" == 1 ]] && return 0
-  echo "tools/$(basename "$0"): needs a git checkout (its locks and state live in the main checkout); $CUPLYR_WT_ROOT is not one" >&2
+  echo "tools/$(basename "$0"): needs a git checkout (it works on the main checkout, its locks or GitHub); $CUPLYR_WT_ROOT is not one" >&2
   exit 1
 }
 
 cuplyr_activate_env() {
   if [[ -z "${CUPLYR_ENV_ACTIVE:-}" ]]; then
     if [[ -z "$CUPLYR_PIXI_MANIFEST" ]]; then
-      echo "tools: no pixi manifest: $CUPLYR_WT_ROOT is not a git checkout, so there is no default one (set CUPLYR_PIXI_MANIFEST, or run inside an active environment with CUPLYR_ENV_ACTIVE=1)" >&2
+      echo "tools/$(basename "$0"): no pixi manifest: $CUPLYR_WT_ROOT is not a git checkout, so there is no default one (set CUPLYR_PIXI_MANIFEST, or run inside an active environment with CUPLYR_ENV_ACTIVE=1)" >&2
       exit 1
     fi
     # conda activation scripts reference unset variables; relax -u for them.

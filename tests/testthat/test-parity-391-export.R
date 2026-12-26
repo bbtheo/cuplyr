@@ -103,6 +103,8 @@ p391_source_lib <- function(ex, vars, env = character(), lib = file.path(ex$tree
   p391_bash(ex, c("-c", shQuote(paste0('source "$1"; ', show)), "p391", shQuote(lib)), env = env)
 }
 
+p391_vars <- c("CUPLYR_MAIN", "CUPLYR_LOCK_DIR", "CUPLYR_PARITY_DIR", "CUPLYR_WT_PARENT")
+
 # ---- an export ---------------------------------------------------------------
 
 test_that("#391: tools/lib.sh loads in a copy of the sources that is not a git repository", {
@@ -122,7 +124,44 @@ test_that("#391: tools/lib.sh loads in a copy of the sources that is not a git r
   expect_true("CUPLYR_TRUNK=main" %in% r$output, info = info)
   # nothing was created: no lock directory beside or inside the copy, nothing in the decoy
   expect_identical(p391_snapshot(ex), before)
-  expect_false(any(grepl("^(pixi|gh|R|Rscript|flock) ", p391_calls(ex))), info = info)
+  # git is not asked about an export at all
+  expect_false(any(grepl("^(git|pixi|gh|R|Rscript|flock) ", p391_calls(ex))), info = info)
+})
+
+test_that("#391: an export inside some other git repository never borrows its lock directory", {
+  # no GIT_CEILING_DIRECTORIES: git would find the outer repository
+  p391_skip()
+  ex <- p391_export()
+  outer <- file.path(ex$base, "outer")
+  dir.create(file.path(outer, "sub"), recursive = TRUE)
+  s315_git_init(outer)
+  stopifnot(file.copy(ex$tree, file.path(outer, "sub"), recursive = TRUE, copy.mode = TRUE))
+  lib <- file.path(outer, "sub", "tree", "tools", "lib.sh")
+  r <- p391_source_lib(ex, c("CUPLYR_CHECKOUT", p391_vars), lib = lib, env = c(GIT_CEILING_DIRECTORIES = NA))
+  info <- p391_info(r, ex)
+  expect_identical(r$status, 0L, info = info)
+  expect_identical(r$output, c("CUPLYR_CHECKOUT=0", paste0(p391_vars, "<unset>")), info = info)
+  expect_false(dir.exists(file.path(outer, ".git", "cuplyr-locks")))
+  expect_false(any(grepl("^git ", p391_calls(ex))), info = info)
+})
+
+test_that("#391: under a held lock with no environment active, an export with no pixi manifest refuses", {
+  # pixi.toml is tracked, so an export has one at its root: it must not be
+  # taken as the default (pixi would build a whole environment in the export)
+  p391_skip()
+  ex <- p391_export()
+  writeLines("[workspace]", file.path(ex$tree, "pixi.toml"))
+  marker <- file.path(ex$base, "ran")
+  before <- p391_snapshot(ex)
+  r <- p391_bash(ex, c(shQuote(file.path(ex$tree, "tools", "gpu-run")), "--label", "p391", "--",
+                       "touch", shQuote(marker)),
+                 env = c(CUPLYR_GPU_LOCK_HELD = "1"))
+  info <- p391_info(r, ex)
+  expect_false(identical(r$status, 0L), info = info)
+  expect_true(any(grepl("no pixi manifest", r$output, fixed = TRUE)), info = info)
+  expect_false(file.exists(marker))
+  expect_identical(p391_snapshot(ex), before)
+  expect_false(any(grepl("^(pixi|flock|R|Rscript) ", p391_calls(ex))), info = info)
 })
 
 test_that("#391: in an export the main checkout's paths are unset, whatever the caller inherited", {
@@ -252,8 +291,6 @@ p391_checkout <- function(frame = parent.frame()) {
   c(ex, list(main = normalizePath(main), wt = normalizePath(wt)))
 }
 
-p391_vars <- c("CUPLYR_MAIN", "CUPLYR_LOCK_DIR", "CUPLYR_PARITY_DIR", "CUPLYR_WT_PARENT")
-
 test_that("#391: in a checkout and its worktree, lib.sh finds the main checkout and its lock as before", {
   p391_skip()
   co <- p391_checkout()
@@ -316,6 +353,14 @@ test_that("#391: a checkout git can't read still stops lib.sh, with no lock made
   dir.create(file.path(broken, ".git"), recursive = TRUE)
   stopifnot(file.copy(file.path(co$tree, "tools"), broken, recursive = TRUE, copy.mode = TRUE))
   check_stops(co, broken, "empty .git directory")
+
+  # a dangling .git link
+  co <- p391_checkout()
+  dangling <- file.path(co$base, "dangling")
+  dir.create(dangling)
+  stopifnot(file.copy(file.path(co$tree, "tools"), dangling, recursive = TRUE, copy.mode = TRUE))
+  file.symlink(file.path(co$base, "gone"), file.path(dangling, ".git"))
+  check_stops(co, dangling, "dangling .git link")
 
   # a git that can't run at all
   co <- p391_checkout()

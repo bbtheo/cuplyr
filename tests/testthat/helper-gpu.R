@@ -130,7 +130,7 @@ binding_under_test <- function(info = cuplyr_backend_info()) {
 #' @param root The source tree the wrapper lives in.
 skip_unless_git_checkout <- function(root) {
   if (!file.exists(file.path(root, ".git"))) {
-    skip("runs a tools/ wrapper, which sources tools/lib.sh and so needs a git checkout")
+    skip("runs a tools/ wrapper that needs a git checkout (the pixi environment and the GPU lock are found from it)")
   }
 }
 
