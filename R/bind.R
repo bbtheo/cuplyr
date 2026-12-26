@@ -758,7 +758,26 @@ compute_unified_schema <- function(tables, positions, call, labels = NULL) {
   name_factor_levels <- list()   # nm -> current level vector (only set while DICTIONARY32)
   name_tz <- list()              # nm -> vctrs' common tzone of its POSIXct occurrences
   name_has_date <- character()   # names with a Date occurrence
-  name_bool_occ <- list()        # nm -> the BOOL8 occurrences, while its type is BOOL8
+  # The BOOL8 occurrences in order of appearance (preallocated: one slot per
+  # column). While a name's accumulated type is BOOL8, all its earlier
+  # occurrences are BOOL8 ones, so the name selects them.
+  n_cols <- sum(vapply(tables, function(tb) length(tb$schema$names), integer(1)))
+  occ_nm <- character(n_cols)
+  occ_t <- integer(n_cols)
+  occ_idx <- integer(n_cols)
+  occ_marker <- logical(n_cols)
+  n_occ <- 0L
+  occ_unspecified <- function(k) {
+    bool_column_unspecified(tables[[occ_t[[k]]]]$ptr, occ_idx[[k]], occ_marker[[k]])
+  }
+  # Are the BOOL8 occurrences before the current one all unspecified? Stops at the
+  # first one that has a value.
+  earlier_unspecified <- function(nm) {
+    for (k in which(occ_nm[seq_len(n_occ)] == nm)) {
+      if (!occ_unspecified(k)) return(FALSE)
+    }
+    TRUE
+  }
 
   for (t in seq_along(tables)) {
     schema <- tables[[t]]$schema
@@ -772,8 +791,12 @@ compute_unified_schema <- function(tables, positions, call, labels = NULL) {
       lvls <- if (is_factor) schema$factor_levels[[nm]] else NULL
       ty_tz <- if (identical(ty, "TIMESTAMP_MICROSECONDS")) tbl_tz[[i]]
       if (identical(ty, "TIMESTAMP_DAYS")) name_has_date <- c(name_has_date, nm)
-      occurrence <- if (identical(ty, "BOOL8")) {
-        list(list(t = t, idx = i - 1L, marker = nm %in% tables[[t]]$unspecified))
+      if (identical(ty, "BOOL8")) {
+        n_occ <- n_occ + 1L
+        occ_nm[[n_occ]] <- nm
+        occ_t[[n_occ]] <- t
+        occ_idx[[n_occ]] <- i - 1L
+        occ_marker[[n_occ]] <- nm %in% tables[[t]]$unspecified
       }
 
       if (!(nm %in% all_names)) {
@@ -781,7 +804,6 @@ compute_unified_schema <- function(tables, positions, call, labels = NULL) {
         name_types[[nm]] <- ty
         name_factor_levels[[nm]] <- lvls
         name_tz[nm] <- list(ty_tz)
-        name_bool_occ[nm] <- list(occurrence)
         next
       }
       acc_tz <- name_tz[[nm]]  # the accumulated side's zone, for an error label
@@ -793,14 +815,14 @@ compute_unified_schema <- function(tables, positions, call, labels = NULL) {
                                      is_factor, acc_lvls, lvls)
       if (!isTRUE(res$ok)) {
         # an unspecified logical takes the other side's type
-        occ <- if (identical(acc_type, "BOOL8") && unspecified_partner_type(ty, lvls)) {
-          name_bool_occ[[nm]]
+        unspecified <- if (identical(acc_type, "BOOL8") && unspecified_partner_type(ty, lvls)) {
+          earlier_unspecified(nm)
         } else if (identical(ty, "BOOL8") && unspecified_partner_type(acc_type, acc_lvls)) {
-          occurrence
+          occ_unspecified(n_occ)
+        } else {
+          FALSE
         }
-        if (length(occ) > 0L && all(vapply(occ, function(o) {
-          bool_column_unspecified(tables[[o$t]]$ptr, o$idx, o$marker)
-        }, logical(1)))) {
+        if (unspecified) {
           from_acc <- identical(ty, "BOOL8")
           res <- list(ok = TRUE, type = if (from_acc) acc_type else ty,
                       factor_levels = if (from_acc) acc_lvls else lvls)
@@ -813,7 +835,6 @@ compute_unified_schema <- function(tables, positions, call, labels = NULL) {
       }
       name_types[[nm]] <- res$type
       name_factor_levels[[nm]] <- res$factor_levels
-      name_bool_occ[nm] <- list(if (identical(res$type, "BOOL8")) c(name_bool_occ[[nm]], occurrence))
     }
   }
 

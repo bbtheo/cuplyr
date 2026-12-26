@@ -55,7 +55,7 @@ resolve_set_op_other_side <- function(y, call) {
 # side with pending ops is computed here, as dplyr raises its error at the verb
 # (plan-break notice as joins do); `x` and `y` are the computed sides, so the
 # alignment does not compute them again.
-check_set_op_compatible <- function(x, y, call, verb = "union") {
+check_set_op_compatible <- function(x, y, call, verb) {
   x_schema <- current_schema(x)
   y_schema <- current_schema(y)
   names_x <- x_schema$names
@@ -105,14 +105,14 @@ check_set_op_compatible <- function(x, y, call, verb = "union") {
     if (!isTRUE(res$ok) && (identical(tx, "BOOL8") || identical(ty, "BOOL8"))) {
       bool_x <- identical(tx, "BOOL8")
       if (unspecified_partner_type(if (bool_x) ty else tx, if (bool_x) lvls_y else lvls_x)) {
-        if (bool_x) {
-          x <- set_op_side_computed(x, "x", verb)
-          unspecified <- bool_column_unspecified(
-            x$ptr, i - 1L, nm %in% .subset2(x, "unspecified"))
-        } else {
-          y <- set_op_side_computed(y, "y", verb)
-          unspecified <- bool_column_unspecified(
-            y$ptr, j - 1L, nm %in% .subset2(y, "unspecified"))
+        # a `vctrs::unspecified()` column is known to be all NA: no values to read
+        side <- if (bool_x) x else y
+        idx <- if (bool_x) i else j
+        unspecified <- nm %in% .subset2(side, "unspecified")
+        if (!unspecified) {
+          side <- set_op_side_computed(side, if (bool_x) "x" else "y", verb)
+          unspecified <- bool_column_unspecified(side$ptr, idx - 1L, FALSE)
+          if (bool_x) x <- side else y <- side
         }
         if (unspecified) {
           res <- list(ok = TRUE, type = if (bool_x) ty else tx,
@@ -228,11 +228,14 @@ run_set_op <- function(verb, x, y, native, zero = NULL, call = rlang::caller_env
   chk <- check_set_op_compatible(x, y, call, verb)
 
   if (!is.null(chk$fallback_reason)) {
-    y <- fallback_materialize(y)
+    # a side the check computed is not computed again
+    x_computed <- chk$x
+    y <- fallback_materialize(chk$y %||% y)
     dplyr_call <- rlang::call2(verb, quote(tbl), quote(collect_other_side(y)), .ns = "dplyr")
     result <- gpu_fallback(verb, x, function(tbl) eval(dplyr_call),
                            as_is = identical(verb, "setequal"),
-                           reason = chk$fallback_reason, also = y)
+                           reason = chk$fallback_reason, also = y,
+                           computed = if (!is.null(x_computed) && !has_pending_ops(x_computed)) x_computed)
     return(result_mode_of_inputs(result, list(x, y)))
   }
 
