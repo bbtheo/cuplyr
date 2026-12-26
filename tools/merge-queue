@@ -71,6 +71,7 @@
 #
 # Gate artifacts land in scratchpad/parity/gates/<name>-<timestamp>/.
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 do_merge=1
 if [[ "${1:-}" == "--no-merge" ]]; then do_merge=0; shift; fi

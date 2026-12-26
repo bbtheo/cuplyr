@@ -29,6 +29,7 @@
 # CUPLYR_SORTED_MIN_ROWS=0 tools/fuzz ... fuzzes with every sorted fast path's
 # row threshold at 0, so the routes run on the fuzzer's small tables (#317).
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 cd "$CUPLYR_WT_ROOT"
 
 seeds=1000; start=1; out=""; batch=250; tmo=300; stmo=300; shrink=1

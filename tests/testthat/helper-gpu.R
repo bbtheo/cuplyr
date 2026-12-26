@@ -121,15 +121,16 @@ binding_under_test <- function(info = cuplyr_backend_info()) {
 
 #' Skip test unless `root` is a git checkout
 #'
-#' For a test that runs a tools/ bash wrapper: they all source tools/lib.sh, which
-#' asks git for the checkout's common directory (locks, pixi manifest) and stops
-#' outside one. tools/runtime-check runs the suite in a `git archive` export with
-#' git kept from looking above it, so there they skip. `.git` is a directory in a
+#' For a test that runs a tools/ bash wrapper through the real pixi environment
+#' and the machine's GPU lock: both are found from the main checkout, which an
+#' export has no way to name (tools/lib.sh loads there, but tools/gpu-run only
+#' passes a command through under a lock a caller already holds). tools/runtime-check
+#' runs the suite in a `git archive` export, so those tests skip there. `.git` is a directory in a
 #' clone and a file in a worktree; an export has neither.
 #' @param root The source tree the wrapper lives in.
 skip_unless_git_checkout <- function(root) {
   if (!file.exists(file.path(root, ".git"))) {
-    skip("runs a tools/ wrapper, which sources tools/lib.sh and so needs a git checkout")
+    skip("runs a tools/ wrapper that needs a git checkout (the pixi environment and the GPU lock are found from it)")
   }
 }
 

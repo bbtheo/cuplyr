@@ -44,6 +44,7 @@
 #      candidate's copy no longer lists them. A listed test that passes on
 #      another feature's merge only warns. Any script error fails the gate.
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 cd "$CUPLYR_WT_ROOT"
 out="$1"; mkdir -p "$out"
 baseline="$CUPLYR_PARITY_DIR/conformance_baseline.tsv"

@@ -8,6 +8,7 @@
 # scratchpad/perf_baseline.json. _calibration entries cannot be set (re-record
 # instead). Takes merge.lock without waiting, so it never races a ratchet.
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 exec 7>"$CUPLYR_LOCK_DIR/merge.lock"
 flock -n 7 || { echo "a merge is running (merge.lock is held); try again when it finishes" >&2; exit 1; }
 export CUPLYR_MAIN

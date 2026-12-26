@@ -147,8 +147,8 @@ them and opens a pull request that adds the rows to
 
    - the test suite, with two kinds of test skipped: those that check the
      development build itself, and those that run the maintainers' scripts in
-     `tools/`, which need a git checkout (the check runs on an exported copy of
-     the tree, not a checkout);
+     `tools/` that need a git checkout for the pixi environment or the GPU lock
+     (the check runs on an exported copy of the tree, not a checkout);
    - dplyr's own test suite: no test that passes in the maintainers' baseline
      may fail here;
    - the perf gate, against the maintainers' baseline;

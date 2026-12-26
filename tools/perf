@@ -17,6 +17,7 @@
 # is listed as such ("merge origin/main to run it"), neither retired nor a
 # failure. The exit status is the test run's, or the check's when the run passed.
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 cd "$CUPLYR_WT_ROOT"
 export CUPLYR_PERF_BASELINE="$CUPLYR_MAIN/scratchpad/perf_baseline.json"
 tmp_files=()

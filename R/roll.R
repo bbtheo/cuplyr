@@ -11,8 +11,9 @@
 #' Compute a right-aligned rolling (moving) aggregate over a numeric
 #' vector: `n`-wide windows ending at (and including) each element. The
 #' leading `n - 1` elements have no complete window and are always `NA`.
-#' Matches `data.table::frollmean()`/`frollsum()`/etc.'s own
-#' `align = "right"` default exactly (see `Details`).
+#' The windows and the `NA` rules are those of `data.table::frollmean()`/
+#' `frollsum()`/etc. with their own `align = "right"` default (see `Details`;
+#' "Result types" lists where the results differ).
 #'
 #' @details
 #' `na.rm = FALSE` (the default): any window containing at least one `NA`
@@ -20,7 +21,8 @@
 #' `na.rm = TRUE`: a window is only ever `NA` because it doesn't yet have
 #'   `n` physical elements available (the leading `n - 1` positions,
 #'   always). Once a window has `n` elements, `NA`s within it are dropped
-#'   before computing (an all-`NA` window still yields `NA`). This is what
+#'   before computing (an all-`NA` window still yields `NA`, but see "Result
+#'   types" for `frollmin()`/`frollmax()`). This is what
 #'   `data.table::frollmean(x, n, na.rm = TRUE)` does: the leading
 #'   incomplete positions stay `NA` even with `na.rm = TRUE`.
 #'
@@ -32,17 +34,34 @@
 #' except that `roll_sum()` and `roll_mean()` of values near the double limit
 #' (about 1e308) can overflow to `Inf` on the GPU where R's long double
 #' arithmetic gives a finite result.
-#' The result types differ in one place: `roll_min()` and `roll_max()` of an
-#' integer, logical, `Date` or `POSIXct` column keep that type on the GPU,
-#' while the R functions return a double, and so do dplyr on a data frame and
-#' a `mutate()` on a `tbl_gpu` that runs on the CPU. The GPU library has no
-#' rolling median, so a `mutate()` or `filter()` with `roll_median()` runs in
-#' dplyr on the CPU (see "Median engines").
+#' The GPU library has no rolling median, so a `mutate()` or `filter()` with
+#' `roll_median()` runs in dplyr on the CPU (see "Median engines").
 #' `data.table::frollmean(x, n)` (and its siblings `frollsum()`,
 #' `frollmin()`, `frollmax()` and `frollsd()`) run on the GPU inside
 #' `mutate()`/`filter()` too, as long as `align`, `fill`, `adaptive`,
 #' `partial` and `give.names` keep their defaults (`"right"`, `NA`, `FALSE`,
 #' `FALSE`, `FALSE`); any other value runs in dplyr on the CPU.
+#'
+#' **Result types.** `roll_min()` and `roll_max()` return the type of `x`:
+#' integer, logical, double, `Date`, `POSIXct` (with the same time zone; one
+#' without a `tzone` attribute gets `""`, the local zone) and `bit64::integer64`
+#' (exact), on a vector, in dplyr on a data frame, on the GPU and in a
+#' `mutate()` that runs on the CPU. A leading incomplete window, an all-`NA`
+#' window, `n` longer than `x` and a zero-length `x` give a typed `NA` or an
+#' empty vector of that type; `NaN` reads as missing. Any other input (a factor,
+#' say) gives a double, and a logical of any class a plain logical.
+#' `roll_mean()`, `roll_sum()`, `roll_sd()` and `roll_median()` always return a
+#' double. data.table's `frollmin()` and `frollmax()` return a double for every
+#' non-empty input, and so do they on the GPU (a `Date` or `POSIXct` is then a
+#' day or second count; those run on the CPU). With `na.rm = TRUE` they give
+#' `Inf` (`frollmin()`) or `-Inf` (`frollmax()`) for a complete window of
+#' nothing but `NA` or `NaN`, on the GPU as in data.table (the leading `n - 1`
+#' rows of each group stay `NA`), where `roll_min()`/`roll_max()` give `NA`.
+#' Two differences remain between `frollmin()`/`frollmax()` on the GPU and
+#' data.table. Without `na.rm`, the GPU reads `NaN` as missing (`NA`), where
+#' data.table keeps `NaN` in the windows around it. And on zero rows the GPU
+#' gives a double, where data.table returns its zero-length input unchanged
+#' (an `integer(0)` for an integer column, say).
 #'
 #' **Median engines.** By default `roll_median()` uses a built-in exact
 #' engine that returns exactly `stats::median()` of each window converted to
@@ -75,10 +94,11 @@
 #' of `"auto"` (the default), `"scans"` or `"cudf"`, forces one of them. It
 #' exists for tests and benchmarks and changes speed, not results.
 #'
-#' @param x A numeric vector.
+#' @param x A logical, numeric, `Date`, `POSIXct` or `bit64::integer64` vector.
 #' @param n A single positive whole number: the window width.
 #' @param na.rm Logical scalar, default `FALSE`. See Details.
-#' @return A numeric vector the same length as `x`.
+#' @return A vector the same length as `x`: of the type of `x` for `roll_min()`
+#'   and `roll_max()`, a double for the others. See "Result types".
 #' @name roll
 NULL
 
@@ -97,13 +117,13 @@ roll_sum <- function(x, n, na.rm = FALSE) {
 #' @rdname roll
 #' @export
 roll_min <- function(x, n, na.rm = FALSE) {
-  roll_apply_generic(x, n, base::min, na.rm)
+  roll_extreme(x, n, base::min, na.rm)
 }
 
 #' @rdname roll
 #' @export
 roll_max <- function(x, n, na.rm = FALSE) {
-  roll_apply_generic(x, n, base::max, na.rm)
+  roll_extreme(x, n, base::max, na.rm)
 }
 
 #' @rdname roll
@@ -236,6 +256,50 @@ roll_check_n <- function(n) {
     stop("`n` must be a single positive whole number.", call. = FALSE)
   }
   invisible(n)
+}
+
+# roll_min()/roll_max(): the input's type back (integer, logical, double, Date, POSIXct with
+# its tzone, integer64), the values those of roll_apply_generic(). An integer64 selects its
+# elements, as a double would lose its low bits. Any other class gives a double. A POSIXct
+# without a tzone attribute gets "" (the local zone), as the GPU does and as dplyr's grouped
+# roll_max() does.
+roll_extreme <- function(x, n, stat_fn, na.rm = FALSE) {
+  if (inherits(x, "integer64")) {
+    return(roll_extreme_int64(x, n, stat_fn, na.rm))
+  }
+  out <- roll_apply_generic(x, n, stat_fn, na.rm)
+  if (is.logical(x)) {
+    as.logical(out)
+  } else if (is.integer(x) && !is.object(x)) {
+    as.integer(out)
+  } else if (inherits(x, "Date")) {
+    attributes(out) <- attributes(x)["class"]
+    out
+  } else if (inherits(x, "POSIXct")) {
+    attributes(out) <- list(class = attr(x, "class"), tzone = attr(x, "tzone") %||% "")
+    out
+  } else {
+    out
+  }
+}
+
+# The extreme of an integer64 window is one of its elements. The values are mapped to their
+# ranks among the distinct values (bit64's own sort/unique/match: base match() compares the
+# bits as doubles, and a negative int64 can have a NaN bit pattern), the windows run on those
+# integer codes, and the result is gathered once. A per-row `out[i] <- ` would copy the whole
+# vector in bit64's `[<-` every time.
+roll_extreme_int64 <- function(x, n, stat_fn, na.rm) {
+  roll_check_n(n)
+  nx <- length(x)
+  out <- rep(bit64::NA_integer64_, nx)
+  if (nx == 0 || n > nx) {
+    return(out)
+  }
+  distinct <- sort(unique(x[!is.na(x)]))
+  hit <- roll_apply_generic(bit64::match(x, distinct), n, stat_fn, na.rm)
+  at <- which(!is.na(hit))
+  out[at] <- distinct[hit[at]]
+  out
 }
 
 # The plain R engine of roll_mean/sum/min/max/sd, O(n * width). `stat_fn` takes a numeric
