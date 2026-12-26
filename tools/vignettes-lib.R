@@ -394,8 +394,13 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
 # R's own Renviron), nor the package's settings in the caller's shell: the
 # script unsets every CUPLYR_* variable (CUPLYR_EXEC_MODE, CUPLYR_MEMORY_RESOURCE,
 # CUPLYR_POOL_INITIAL, ...) before it loads the package, except CUPLYR_BINDING
-# (the binding the tools export) and CUPLYR_DISABLE_GPU (an explicit no-GPU
-# switch, which makes the knit refuse). What else a shell exports (CUDA_HOME, the
+# (the binding the tools export), CUPLYR_DISABLE_GPU (an explicit no-GPU
+# switch, which makes the knit refuse) and CUPLYR_CACHE_DIR (the cache the
+# runtime is found in, e.g. the release check's, made absolute against the
+# caller's working directory because the knit changes it). CUPLYR_BINDING and
+# CUPLYR_CACHE_DIR decide only where the binding comes from, and no vignette
+# prints a cache path, so they can't change the shipped text; CUPLYR_DISABLE_GPU
+# can only make the knit refuse. What else a shell exports (CUDA_HOME, the
 # pixi activation, the library paths) still reaches the session, and some of it
 # can change the text: TZ how a POSIXct prints; LANG, LC_* and LANGUAGE the
 # characters tibble prints and the language of R's messages. The session loads
@@ -419,7 +424,16 @@ cuplyr_knit_vignette <- function(input, output, check = FALSE) {
     "local({",
     "  args <- commandArgs(trailingOnly = TRUE)",
     "  vars <- grep(\"^CUPLYR_\", names(Sys.getenv()), value = TRUE)",
-    "  Sys.unsetenv(setdiff(vars, c(\"CUPLYR_BINDING\", \"CUPLYR_DISABLE_GPU\")))",
+    "  keep <- c(\"CUPLYR_BINDING\", \"CUPLYR_DISABLE_GPU\", \"CUPLYR_CACHE_DIR\")",
+    "  Sys.unsetenv(setdiff(vars, keep))",
+    "  # The knit runs in the vignette's directory, so a relative cache is made",
+    "  # absolute here, the way cuplyr_cache_dir() (R/runtime.R) reads it, against",
+    "  # the caller's. Keep the two in step.",
+    "  cache <- path.expand(Sys.getenv(\"CUPLYR_CACHE_DIR\", \"\"))",
+    "  if (nzchar(cache)) {",
+    "    if (!grepl(\"^([A-Za-z]:)?[/\\\\\\\\]\", cache)) cache <- file.path(getwd(), cache)",
+    "    Sys.setenv(CUPLYR_CACHE_DIR = cache)",
+    "  }",
     "  pkgload::load_all(args[[1]], quiet = TRUE, debug = FALSE, compile = FALSE,",
     "                    export_all = FALSE, helpers = FALSE)",
     "  lib <- new.env(parent = globalenv())",
