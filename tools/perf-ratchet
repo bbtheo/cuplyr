@@ -11,5 +11,6 @@
 # take merge.lock: merge-queue already holds it when it calls this.
 # Rules: tools/perf-ratchet-lib.R. Agents never run this on the real baseline.
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 cuplyr_activate_env
 exec Rscript "$(dirname "$0")/perf-ratchet.R" ratchet "$@"
