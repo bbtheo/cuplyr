@@ -232,7 +232,7 @@ check_string_columns_fit <- function(upload) {
 # the user's call (`call`, the function's own environment), with a reminder that
 # `lazy` has to be named when an unnamed argument came along.
 check_tbl_gpu_dots <- function(..., call) {
-  unnamed <- !all(nzchar(rlang::names2(list(...))))
+  unnamed <- !all(nzchar(...names() %||% character(...length())))
   tryCatch(
     rlang::check_dots_empty(call = call),
     rlib_error_dots_nonempty = function(e) {
@@ -811,9 +811,10 @@ is_tbl_gpu <- function(x) {
 as_tbl_gpu <- function(x, ..., lazy = NULL) {
   if (...length() > 0L) check_tbl_gpu_dots(..., call = rlang::current_env())
   if (!is.data.frame(x) && !is_tbl_gpu(x)) {
-    # (run in the caller's frame, so a lifecycle warning of tibble's, such as the one
-    # for a matrix without column names, is attributed to the user's call)
-    x <- rlang::inject(tibble::as_tibble(!!x), env = rlang::caller_env())
+    # (run in a child of the caller's frame, so a lifecycle warning of tibble's, such as
+    # the one for a matrix without column names, is attributed to the user's call; `x`
+    # is bound there, not spliced into the code, so a language object is not evaluated)
+    x <- rlang::eval_bare(quote(tibble::as_tibble(x)), rlang::env(rlang::caller_env(), x = x))
   }
   tbl_gpu(x, lazy = lazy)
 }

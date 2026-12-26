@@ -7,10 +7,13 @@
 #' @param x A `tbl_gpu` object created by [tbl_gpu()].
 #' @param ... Must be empty: an unknown or misspelled argument is an error.
 #' @param n The number of rows to bring back: the first `n` rows of the whole
-#'   result (in its row order, not per group), cut on the GPU before the
-#'   copy. `Inf` (the default) takes every row. It must be a single number of
-#'   at least 0, and is truncated to a whole number (2.7 gives 2), as in
-#'   dbplyr. The table keeps its grouping, rowwise-ness and attributes.
+#'   result (in its row order, not per group), as `collect(head(x, n))`. The
+#'   GPU cuts them before the copy, and on a lazy table the limit is part of the
+#'   plan (an `arrange()` before it becomes a top-k). `Inf` (the default) takes
+#'   every row. It must be a single number of at least 0, and is truncated to a
+#'   whole number (2.7 gives 2), as in dbplyr; it is checked before anything
+#'   runs. The rows kept are regrouped, as `head()` regroups a grouped data
+#'   frame, and the result keeps its rowwise-ness and attributes.
 #'
 #' @return A [tibble::tibble] containing the data from the GPU table (a
 #'   `grouped_df`, with the same `.drop`, when `x` is grouped, as for
@@ -89,7 +92,12 @@
 #' print(result)
 collect.tbl_gpu <- function(x, ..., n = Inf) {
   if (...length() > 0L) rlang::check_dots_empty()
-  out <- if (identical(n, Inf)) collect_frame(x) else collect_frame(x, n = check_collect_n(n))
+  # (checked before any plan runs)
+  if (!identical(n, Inf)) {
+    n <- check_collect_n(n)
+    x <- collect_head(x, n)
+  }
+  out <- collect_frame(x)
 
   # dplyr itself builds the rowwise_df, from a tibble even when the table was
   # uploaded from a plain data.frame, so it is identical to dplyr's
@@ -121,6 +129,20 @@ check_collect_n <- function(n, call = rlang::caller_env()) {
   trunc(n)
 }
 
+# collect(n = ): `head(x, n)`, as dbplyr's collect() collects head(x, n). The
+# first `n` rows of the whole result (not per group), planned as a lazy limit so
+# the GPU cuts them, and an `arrange()` before it becomes a top-k, before
+# anything is copied. The rows kept are regrouped and keep their element names.
+collect_head <- function(x, n) {
+  if (length(current_schema(x)$names) == 0L) {
+    # (the row count of a zero-column table lives on the R side)
+    if (!is.null(x[["nrow"]])) x[["nrow"]] <- min(x[["nrow"]], n)
+    return(x)
+  }
+  # (a table holds at most .Machine$integer.max rows)
+  utils::head(as_lazy(x), min(n, .Machine$integer.max))
+}
+
 # The data-frame attributes and the bare data.frame class of the input table `x`
 # put back on a collected frame, as dplyr's verbs carry them
 restore_frame_meta <- function(frame, x) {
@@ -141,7 +163,7 @@ ungrouped_frame_meta <- function(frame, x) {
 
 # The data of a tbl_gpu as an UNGROUPED tibble, for every internal caller that
 # needs the rows. collect() adds the group structure.
-collect_frame <- function(x, call = rlang::caller_env(), n = Inf) {
+collect_frame <- function(x, call = rlang::caller_env()) {
   if (is_tbl_gpu(x) && identical(.subset2(x, "exec_mode"), "lazy") && has_pending_ops(x)) {
     plan <- compute_plan(x)
     ptr <- plan$ptr
@@ -164,13 +186,9 @@ collect_frame <- function(x, call = rlang::caller_env(), n = Inf) {
       stop("Cannot collect: this tbl_gpu has no columns and its row count ",
            "is unknown.", call. = FALSE)
     }
-    return(tibble::tibble(.rows = min(x[["nrow"]], n)))
+    return(tibble::tibble(.rows = x[["nrow"]]))
   }
 
-  # collect(n = ): the first `n` rows are cut on the GPU, before the copy
-  if (n < Inf) {
-    ptr <- gpu_slice_head(ptr, n, FALSE)
-  }
   df <- wrap_gpu_call("collect", gpu_collect(ptr, final_schema$names))
   df <- raise_collect_issues(df, final_schema, call = call)
   finish_collected_frame(df, final_schema, x[["unspecified"]], .subset2(x, "col_attrs"))

@@ -1009,7 +1009,8 @@ check_summarise_groups_arg <- function(.data, .groups, call = rlang::caller_env(
     return(invisible())
   }
   ok <- if (rowwise) c("drop", "keep", "rowwise") else c("drop_last", "drop", "keep", "rowwise")
-  if (is.character(.groups) && length(.groups) == 1L && !is.na(.groups) && .groups %in% ok) {
+  # (identical(), as dplyr's own tests: a named or classed string is refused)
+  if (any(vapply(ok, identical, logical(1), .groups))) {
     return(invisible())
   }
   rlang::abort(

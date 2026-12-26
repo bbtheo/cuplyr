@@ -12,10 +12,13 @@
 \item{...}{Must be empty: an unknown or misspelled argument is an error.}
 
 \item{n}{The number of rows to bring back: the first \code{n} rows of the whole
-result (in its row order, not per group), cut on the GPU before the
-copy. \code{Inf} (the default) takes every row. It must be a single number of
-at least 0, and is truncated to a whole number (2.7 gives 2), as in
-dbplyr. The table keeps its grouping, rowwise-ness and attributes.}
+result (in its row order, not per group), as \code{collect(head(x, n))}. The
+GPU cuts them before the copy, and on a lazy table the limit is part of the
+plan (an \code{arrange()} before it becomes a top-k). \code{Inf} (the default) takes
+every row. It must be a single number of at least 0, and is truncated to a
+whole number (2.7 gives 2), as in dbplyr; it is checked before anything
+runs. The rows kept are regrouped, as \code{head()} regroups a grouped data
+frame, and the result keeps its rowwise-ness and attributes.}
 }
 \value{
 A \link[tibble:tibble]{tibble::tibble} containing the data from the GPU table (a

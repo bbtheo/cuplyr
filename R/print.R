@@ -40,6 +40,7 @@ refresh_pillar_colours <- function() {
   invisible(format(tibble::tibble()))
 }
 
+#' @rdname print.tbl_gpu
 #' @export
 format.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL,
                            max_footer_lines = NULL) {
@@ -103,6 +104,30 @@ format.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL
   res
 }
 
+#' Print a GPU table
+#'
+#' `print()` and `format()` of a `tbl_gpu` show a tibble's header (class,
+#' dimensions, groups) and, in place of the table, a [glimpse()][glimpse.tbl_gpu]-style
+#' preview of the first rows of each column. Only those rows are copied from the
+#' GPU, never the whole table. A lazy table with pending steps is run to show it
+#' (see [tbl_gpu()]).
+#'
+#' @param x A `tbl_gpu`.
+#' @param width The width of the output in characters. `NULL` (the default)
+#'   uses the `width` option.
+#' @param ... Not used.
+#' @param n The number of rows shown for each column: one number of at least 0.
+#'   `NULL` (the default), `NA`, a negative number or anything else that is not
+#'   one number gives 10, as printing a tibble does. At most one third of the
+#'   width of the output is shown, as `glimpse()` does, so `Inf` is safe on a
+#'   large table. `n = 0` shows the column names and no values.
+#' @param max_extra_cols,max_footer_lines Accepted so that a call written for a
+#'   tibble works, and ignored: every column of the preview is shown and there
+#'   is no footer to cut.
+#'
+#' @return `print()` returns `x`, invisibly; `format()` the lines of the output,
+#'   as a character vector.
+#' @seealso [glimpse.tbl_gpu()] for the preview `print()` uses.
 #' @export
 print.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL,
                           max_footer_lines = NULL) {
@@ -256,14 +281,13 @@ tbl_gpu_body_lines <- function(x, width, body_w, name, n = 10L, dims = NULL) {
   c(header, glimpse_body_lines(preview_frame(x, n), body_w))
 }
 
-# The number of rows a print() shows: `n` (NULL or NA: 10, tibble's default),
-# at most the `as.integer(width / 3)` rows pillar's glimpse() keeps, so `n = Inf`
-# never copies a large table.
-preview_rows <- function(n, width, call = rlang::caller_env()) {
-  if (is.null(n) || (length(n) == 1L && is.na(n))) {
+# The number of rows a print() shows: `n` when it is one number of at least 0, else
+# 10, tibble's default (as pillar, print() never fails on an unusable `n`: NULL, NA,
+# a negative number, a string). At most the `as.integer(width / 3)` rows pillar's
+# glimpse() keeps, so `n = Inf` never copies a large table.
+preview_rows <- function(n, width) {
+  if (!is.numeric(n) || length(n) != 1L || is.na(n) || n < 0) {
     n <- 10L
-  } else if (!is.numeric(n) || length(n) != 1L || n < 0) {
-    rlang::abort("`n` must be a single number of at least 0.", call = call)
   }
   as.integer(min(n, as.integer(width / 3)))
 }
