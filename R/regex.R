@@ -55,6 +55,31 @@ regex_cps_body <- function(cps) {
 regex_posix_body <- lapply(regex_posix_cps, regex_cps_body)
 regex_space_body <- regex_posix_body[["space"]]
 
+# How many ranges libcudf stores for a bracket expression: `lo`/`hi` are the
+# code point ends of its items. libcudf sorts them and merges overlapping or
+# adjacent ones (in packed UTF-8, a finer order than code points, so it merges
+# no more than this does).
+regex_merged_ranges <- function(lo, hi) {
+  o <- order(lo)
+  lo <- lo[o]
+  hi <- hi[o]
+  count <- 0L
+  top <- -Inf
+  for (i in seq_along(lo)) {
+    if (lo[i] > top + 1) count <- count + 1L
+    top <- max(top, hi[i])
+  }
+  count
+}
+# The runs of consecutive code points in a set, as their ends.
+regex_cps_runs <- function(cps) {
+  cps <- sort(unique(cps))
+  starts <- c(1L, which(diff(cps) != 1L) + 1L)
+  list(lo = cps[starts], hi = cps[c(starts[-1L] - 1L, length(cps))])
+}
+# `\s` (and `\S`) is a bracket of eight ranges
+regex_space_runs <- regex_cps_runs(regex_posix_cps[["space"]])
+
 # A function so a test can stand in for it.
 regex_utf8_locale <- function() isTRUE(l10n_info()[["UTF-8"]])
 
@@ -145,6 +170,16 @@ regex_parse <- function(pattern) {
   seen$wordb <- FALSE
   seen$dot <- FALSE
   seen$cost <- 0
+  # What the program's size in libcudf's shared memory depends on besides the
+  # instructions (regex_shmem_decline()): `classes` bracket expressions (each one
+  # class, however often a count repeats it), `l_hi`/`l_lo` their ranges as
+  # written / after libcudf merges them, `w`/`W` for `\w` and `\W` (one class
+  # each, shared by every use).
+  seen$classes <- 0L
+  seen$l_hi <- 0L
+  seen$l_lo <- 0L
+  seen$w <- FALSE
+  seen$W <- FALSE
   peek <- function(k = 0L) if (pos + k <= n) ch[pos + k] else NA_character_
   class_esc <- function(x) if (x %in% regex_class_meta) paste0("\\", x) else x
   # `cost`: the instructions the emitted `s` compiles to (about). `poison`:
@@ -166,20 +201,45 @@ regex_parse <- function(pattern) {
                    list(message = reason, call = NULL, cost = seen$cost)))
   }
 
+  # one emitted bracket expression of `hi_items` items that merge to `lo_items`
+  count_class <- function(hi_items, lo_items) {
+    seen$classes <- seen$classes + 1L
+    seen$l_hi <- seen$l_hi + hi_items
+    seen$l_lo <- seen$l_lo + lo_items
+  }
+
   parse_escape <- function() {
     # the backslash is at `pos`
     if (pos >= n) regex_stop("the pattern ends in a lone backslash")
     esc <- ch[pos + 1L]
     pos <<- pos + 2L
     switch(esc,
-      d = node("[0-9]", FALSE, 1),
-      D = node("[^0-9]", FALSE, 1, poison = TRUE),
-      s = node(paste0("[", regex_space_body, "]"), FALSE, 1),
-      S = node(paste0("[^", regex_space_body, "]"), FALSE, 1, poison = TRUE),
-      w = node("\\w", FALSE, 1, word = TRUE),
+      d = {
+        count_class(1L, 1L)
+        node("[0-9]", FALSE, 1)
+      },
+      D = {
+        count_class(1L, 1L)
+        node("[^0-9]", FALSE, 1, poison = TRUE)
+      },
+      s = {
+        count_class(length(regex_space_runs$lo), length(regex_space_runs$lo))
+        node(paste0("[", regex_space_body, "]"), FALSE, 1)
+      },
+      S = {
+        count_class(length(regex_space_runs$lo), length(regex_space_runs$lo))
+        node(paste0("[^", regex_space_body, "]"), FALSE, 1, poison = TRUE)
+      },
+      w = {
+        seen$w <- TRUE
+        node("\\w", FALSE, 1, word = TRUE)
+      },
       # cuDF's `\W` misses a newline, and `[^\w]` is wrong there
-      W = node("(?:\\W|\\n)", FALSE, 3, poison = TRUE,
-               eps = list(ep = 0, es = 2, oa = 2, ob = 0)),
+      W = {
+        seen$W <- TRUE
+        node("(?:\\W|\\n)", FALSE, 3, poison = TRUE,
+             eps = list(ep = 0, es = 2, oa = 2, ob = 0))
+      },
       # TRE's `\b` also holds at both ends of the string, next to anything
       b = {
         seen$wordb <- TRUE
@@ -221,6 +281,9 @@ regex_parse <- function(pattern) {
     neg <- identical(peek(), "^")
     if (neg) pos <<- pos + 1L
     parts <- character(0)
+    # code point ends of the items, and how many items as written
+    rlo <- rhi <- integer(0)
+    items <- 0L
     has_class <- FALSE
     first <- TRUE
     repeat {
@@ -251,6 +314,11 @@ regex_parse <- function(pattern) {
           regex_stop(sprintf("the POSIX class `[:%s:]`, whose non-ASCII members the GPU engine can't reproduce", name))
         }
         parts <- c(parts, body)
+        runs <- regex_cps_runs(regex_posix_cps[[name]])
+        rlo <- c(rlo, runs$lo)
+        rhi <- c(rhi, runs$hi)
+        # a run of two is written as two characters
+        items <- items + sum(ifelse(runs$hi == runs$lo + 1L, 2L, 1L))
         has_class <- TRUE
         pos <<- close + 2L
         if (identical(peek(), "-") && !identical(peek(1L), "]")) {
@@ -268,14 +336,21 @@ regex_parse <- function(pattern) {
         }
         if (utf8ToInt(hi) < utf8ToInt(lo)) regex_stop("a bracket range that runs backwards")
         parts <- c(parts, paste0(class_esc(lo), "-", class_esc(hi)))
+        rlo <- c(rlo, utf8ToInt(lo))
+        rhi <- c(rhi, utf8ToInt(hi))
+        items <- items + 1L
         pos <<- pos + 2L
       } else {
         if (lo == "-" && !identical(peek(), "]") && length(parts) > 0L) {
           regex_stop("a `-` in the middle of a bracket expression")
         }
         parts <- c(parts, class_esc(lo))
+        rlo <- c(rlo, utf8ToInt(lo))
+        rhi <- c(rhi, utf8ToInt(lo))
+        items <- items + 1L
       }
     }
+    count_class(items, regex_merged_ranges(rlo, rhi))
     node(paste0("[", if (neg) "^", paste(parts, collapse = ""), "]"), FALSE, 1,
          poison = neg && has_class)
   }
@@ -438,8 +513,15 @@ regex_parse <- function(pattern) {
   out <- parse_alt()
   if (pos <= n) regex_stop("an unbalanced parenthesis")
   # from an OR, the walk ends at END after the pattern: one more path
+  # `\W` is the shared class of `\w` plus one range (`\n`)
   c(out, list(paths = out$oa + out$ob, alt = seen$alt, group = seen$group, lazy = seen$lazy,
-              wordb = seen$wordb, dot = seen$dot))
+              wordb = seen$wordb, dot = seen$dot,
+              classes = seen$classes + seen$w + seen$W,
+              ranges_hi = seen$l_hi + seen$W, ranges_lo = seen$l_lo + seen$W,
+              # libcudf's start ids (leaves of the ORs at the start, one more
+              # for the terminator): at most the paths counted for the empty-path
+              # rule, which count anchors and capture markers it doesn't
+              starts_hi = out$es + out$ep + 1))
 }
 
 # A replacement string with R's escapes resolved: `\c` is `c`, a lone trailing
@@ -461,6 +543,40 @@ regex_replacement <- function(replacement) {
     }
   }
   paste(out, collapse = "")
+}
+
+# libcudf (26.02 to 26.10, still so on main) launches its regex kernel with
+# dynamic shared memory only when the compiled program is smaller than 2,048
+# bytes (reprog_device::compute_shared_memory_size(), regexec.cpp: `<`), yet the
+# kernel's store()/load() (regex.inl: `>`) use shared memory when it is at most
+# 2,048. A program of exactly 2,048 bytes makes thread 0 write 2,048 bytes into
+# a buffer of zero: a memory fault that makes the GPU unusable. This rule can go
+# once the minimum supported libcudf compares the same way in both places.
+#
+# The size is H + 16 I + 16 ceiling(S / 4) + 16 C + 8 L: the instructions I (the
+# public instructions_count()), S start ids (with the -1 terminator), C classes
+# and their L ranges; H is sizeof(reprog_device), 80 on 26.02 and 96 on 26.10.
+# C, L and S aren't public, so regex_parse() bounds them (S from above, the
+# merged L from below) and the pattern is declined when 2,048 lies within 16
+# bytes of the resulting band (a release whose struct grows by one block). For a
+# plain pattern that is 120 to 123 instructions. A pattern libcudf answers
+# without the kernel (its literal fast path, 26.10 and up) is not declined.
+# Returns the reason for declining, or NULL.
+regex_shmem_decline <- function(parsed, fn, call_text) {
+  fp <- tryCatch(gpu_regex_fast_path(parsed$s, parsed$dot), error = function(e) NULL)
+  if (is.null(fp)) {
+    return(sprintf("%s with a pattern whose GPU program could not be sized: not on the GPU.", call_text))
+  }
+  kind <- fp$kind
+  literal <- if (fn == "grepl") c("LITERAL_ONLY", "STARTS_WITH", "ENDS_WITH") else "LITERAL_ONLY"
+  if (!is.na(kind) && kind %in% literal) return(NULL)
+  i <- fp$instructions
+  size_lo <- 80 + 16 * (i + 1 + parsed$classes) + 8 * parsed$ranges_lo
+  size_hi <- 96 + 16 * (i + ceiling(parsed$starts_hi / 4) + parsed$classes) + 8 * parsed$ranges_hi
+  if (size_lo - 16 <= 2048 && 2048 <= size_hi + 16) {
+    return(sprintf("%s with a pattern whose compiled GPU program could be 2,048 bytes, the size at which libcudf's regex kernel writes past its shared memory.", call_text))
+  }
+  NULL
 }
 
 # Can this regular expression (`fixed = FALSE`) run on the GPU with R's result?
@@ -515,6 +631,7 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
     return(no(sprintf("%s with a pattern whose optional parts and alternatives chain into more than %d paths that match nothing: the GPU engine's compiler walks each one.",
                       call_text, as.integer(regex_max_paths))))
   }
+  # the last rule: every other one has said ok
   if (fn != "grepl") {
     if (parsed$alt) {
       return(no(sprintf("%s with `|` in the pattern: R takes the longest alternative, the GPU the first.", call_text)))
@@ -535,7 +652,11 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
     if (is.null(repl)) {
       return(no(sprintf("%s with a back-reference (`\\1` to `\\9`) in the replacement: the GPU has no group substitution here.", call_text)))
     }
+    bad <- regex_shmem_decline(parsed, fn, call_text)
+    if (!is.null(bad)) return(no(bad))
     return(list(ok = TRUE, pattern = parsed$s, replacement = repl, dotall = parsed$dot))
   }
+  bad <- regex_shmem_decline(parsed, fn, call_text)
+  if (!is.null(bad)) return(no(bad))
   list(ok = TRUE, pattern = parsed$s, replacement = NULL, dotall = parsed$dot)
 }

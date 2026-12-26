@@ -1,5 +1,11 @@
 # cuplyr (development version)
 
+* `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern whose compiled GPU
+  program is about 2,048 bytes (for a plain pattern 120 to 123 instructions) on
+  the CPU, with the usual notice. libcudf's regex kernel writes past its shared
+  memory for a program of exactly that size, which can make the GPU unusable
+  (#330).
+
 * `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
   `symdiff()` and `setequal()` on `tbl_gpu` tables accept a logical column that
   is all `NA` (or `vctrs::unspecified()`) next to a character, factor, `Date` or
