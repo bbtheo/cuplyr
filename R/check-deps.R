@@ -204,11 +204,29 @@ dep_check <- function(name, ok, value, message, details) {
   list(ok = ok, name = name, value = value, message = message, details = details)
 }
 
+# Where nvidia-smi is: on the PATH, else where WSL2 puts it (/usr/lib/wsl/lib, which
+# the PATH of a service or a non-login shell may lack). NULL when neither has it.
+nvidia_smi_command <- function() {
+  cmd <- unname(Sys.which("nvidia-smi"))
+  if (nzchar(cmd)) {
+    return(cmd)
+  }
+  wsl <- nvidia_smi_wsl_path()
+  if (file.exists(wsl) && file.access(wsl, 1L) == 0L) wsl else NULL
+}
+
+# WSL2's nvidia-smi (a seam: tests point it elsewhere).
+nvidia_smi_wsl_path <- function() "/usr/lib/wsl/lib/nvidia-smi"
+
 # The one place that shells out to nvidia-smi (tests mock it). NULL when the
 # command is missing, errors, times out or exits non-zero.
 run_nvidia_smi <- function(args = character()) {
+  cmd <- nvidia_smi_command()
+  if (is.null(cmd)) {
+    return(NULL)
+  }
   out <- tryCatch(
-    suppressWarnings(system2("nvidia-smi", args, stdout = TRUE, stderr = TRUE,
+    suppressWarnings(system2(cmd, args, stdout = TRUE, stderr = TRUE,
                              timeout = 30)),
     error = function(e) NULL
   )

@@ -25,10 +25,10 @@ p183_skip_unless_tools <- function() {
 }
 
 # The source hash of a binding directory: sha256 of one "<sha256>  <path>\n"
-# line per file (non-hidden, not *.o/*.so/*.d, not src/Makevars), C order.
+# line per file (non-hidden, not *.o/*.so/*.d, not src/Makevars or src/source_hash.cpp), C order.
 p183_source_hash <- function(dir) {
   files <- list.files(dir, recursive = TRUE)
-  files <- files[!grepl("\\.(o|so|d)$", files) & files != "src/Makevars"]
+  files <- files[!grepl("\\.(o|so|d)$", files) & !files %in% c("src/Makevars", "src/source_hash.cpp")]
   files <- files[order(files, method = "radix")]
   sums <- vapply(file.path(dir, files), sha256_of, "", USE.NAMES = FALSE)
   txt <- tempfile()
@@ -75,6 +75,8 @@ p183_fake_sources <- function(drop = character(), stale = TRUE, code = NULL,
   ), file.path(dir, "Makefile"))
   writeLines(code %||% p179_binding_code(drop = drop), file.path(dir, "src", "fake.c"))
   writeLines("# fake Makevars.in", file.path(dir, "src", "Makevars.in"))
+  # the generated file that holds the hash in a real binding: copied, never hashed
+  writeLines("// fake source_hash.cpp", file.path(dir, "src", "source_hash.cpp"))
   if (stale) {
     writeLines("not an object", file.path(dir, "src", "stale.o"))
     writeLines("stale.o: fake.c", file.path(dir, "src", "stale.d"))

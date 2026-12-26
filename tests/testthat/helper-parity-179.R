@@ -253,7 +253,8 @@ p179_lock_dir <- function(fx, rows = fx$rows, binding_rows = fx$binding_rows,
 
 # A temporary cache (CUPLYR_CACHE_DIR), a temporary R user cache (so the
 # default location can be checked without touching the real one), no mirror,
-# the fake patchelf's log, and a short install-lock timeout.
+# the fake patchelf's log, a short install-lock timeout and an NVIDIA driver at the
+# fixture's minimum (Linux CI has none, and an install warns about that).
 p179_local_env <- function(env = parent.frame()) {
   base <- withr::local_tempdir("p179-env-", .local_envir = env)
   cache <- file.path(base, "cache")
@@ -264,6 +265,7 @@ p179_local_env <- function(env = parent.frame()) {
                       CUPLYR_BACKEND_MIRROR = "", CUPLYR_FAKE_PATCHELF_LOG = log,
                       .local_envir = env)
   withr::local_options(cuplyr.install_lock_timeout = 2, .local_envir = env)
+  testthat::local_mocked_bindings(cuplyr_nvidia_driver_version = function(...) "580.65.06", .env = env)
   list(base = base, cache = cache, user = user, log = log)
 }
 

@@ -114,7 +114,9 @@ test_that("the smoke test installs from a file:// mirror and checks the load wit
   txt <- b181_text(b181_script("smoke-test.R"))
   for (needle in c("cuplyr_install(", "file://", "reinstall = TRUE", "cuplyr_install_warning",
                    "has_gpu()", "cuplyr_build_versions", "cuplyr_runtime_audit",
-                   "CUPLYR_BINDING")) {
+                   "CUPLYR_BINDING",
+                   # the install's test-load, run again: the driver warning hides its failure (#309)
+                   "cuplyr_child_load(", "cuplyr_binding_differences(")) {
     expect_true(grepl(needle, txt, fixed = TRUE), info = needle)
   }
 })
