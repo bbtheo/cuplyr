@@ -105,7 +105,10 @@ when a binding was built for another R: use an R version it exists for, or
 build one with \code{cuplyr_install(source = TRUE, prefix = )}.
 \item Not Linux x86_64 with a recent enough glibc
 (\code{cuplyr_error_backend_platform}): a source build is the way out on other
-Linux machines.
+Linux machines. Also an R without a shared library, \code{libR.so} (built
+without R's \code{--enable-R-shlib}): the prebuilt binding links to it, so the
+way out is \code{cuplyr_install(source = TRUE, prefix = )} or an R built with
+that option.
 \item No NVIDIA driver (\code{cuplyr_error_backend_no_driver}: \code{libcuda.so.1} is
 missing, or a driver is installed but the CUDA runtime gets nothing from
 it, so check that \code{nvidia-smi} works) or one too old for CUDA 13
