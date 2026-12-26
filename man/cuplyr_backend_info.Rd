@@ -14,7 +14,8 @@ cuplyr_cache_clean(all = FALSE, quiet = FALSE)
 }
 \arguments{
 \item{all}{Remove everything cuplyr keeps in the cache (the runtime and
-binding directories, the source builds and the leftovers of killed
+binding directories, the source builds, the log of a failed source build
+and the leftovers of killed
 installs, which are the
 \verb{.cuplyr-staging-*}, \verb{.cuplyr-trash-*} and \verb{.cuplyr-lock-*} directories;
 a \verb{.cuplyr-lock-*} directory younger than 60 seconds may be another
@@ -111,6 +112,15 @@ it, so check that \code{nvidia-smi} works) or one too old for CUDA 13
 (\code{cuplyr_error_backend_old_driver}; the message gives the CUDA version the
 driver supports, or the driver version when the library failed to load):
 install, repair or update the driver.
+\item A GPU below the oldest the binding's CUDA supports
+(\code{cuplyr_error_backend_unsupported_gpu}): compute capability 7.5, Turing,
+for a binding built with CUDA 13 (the downloaded runtime), which dropped
+Volta. 7.5 is the supported minimum; a binding built from source against
+CUDA 12 is refused only below Volta (7.0, the oldest RAPIDS supports), and
+is untested on a Volta GPU.
+\item The cache, or the directory of the binding, on a filesystem mounted
+\code{noexec} (\code{cuplyr_error_backend_noexec}): set \code{CUPLYR_CACHE_DIR} to a
+directory where files can be executed, and install again.
 \item A binding or runtime that cannot be used (\code{cuplyr_error_backend_corrupt}).
 The message says which, and the fix depends on it. For a damaged or
 mismatched managed runtime or binding, run \code{cuplyr_runtime_audit()}, then
@@ -119,7 +129,9 @@ is missing or not called \code{cuplyr.so}, fix or unset the variable. When
 cuplyr's lock files cannot be read, reinstall cuplyr. When a binding
 shipped in the package (the conda package carries one) does not load or
 does not match, reinstall that package. When a source build no longer
-loads, run \code{cuplyr_install(source = TRUE, reinstall = TRUE)}.
+loads, run \code{cuplyr_install(source = TRUE, reinstall = TRUE)}. A binding
+built from other sources than this version of cuplyr's (its hash differs)
+is refused too: rebuild it.
 \item A system library older than the binding needs
 (\code{cuplyr_error_backend_system_library}, such as \verb{libstdc++} shadowed by an
 older copy on \code{LD_LIBRARY_PATH}).

@@ -328,7 +328,9 @@ Never edit `NAMESPACE` or the generated binding files by hand. Add roxygen tags
 (`@export`, `@importFrom`) and run `pixi run document`. It also regenerates
 `inst/binding/src/RcppExports.cpp`, `R/native.R` (the R wrappers),
 `inst/native-symbols.tsv` (the routines the package expects from the binding)
-and `inst/binding-source.sha256` (a hash of `inst/binding/`). Run it after every
+`inst/binding-source.sha256` (a hash of `inst/binding/`) and
+`inst/binding/src/source_hash.cpp` (that hash, compiled into the binding, so a
+stale build is refused at load; the hash leaves it out). Run it after every
 C++ change and commit what it regenerates: a test compares the hash with the
 sources.
 

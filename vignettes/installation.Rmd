@@ -25,7 +25,8 @@ and the GPU runtime" shows how to tell which case you are in.
   inside WSL2. macOS can install the R package, but cuplyr has no GPU binding
   for it.
 - An NVIDIA GPU with compute capability 7.5 (Turing) or newer. Volta (7.0)
-  GPUs are not supported.
+  GPUs are not supported. A binding you build yourself against a CUDA 12
+  RAPIDS is not refused on a Volta GPU, but it is untested there.
 - An NVIDIA driver for CUDA 13, version 580.65.06 or newer. The driver is never
   downloaded; on Linux, install it with your system's package manager or from
   NVIDIA.
@@ -277,6 +278,18 @@ case, so follow it; the list says what each class covers.
   libraries need (580.65.06 or newer for the downloaded runtime). The message
   gives the CUDA version the driver supports, or, when the library failed to
   load, the driver version it found. Update the driver.
+- `cuplyr_error_backend_unsupported_gpu`: the GPU is older than the binding's
+  CUDA supports. The downloaded runtime uses CUDA 13, which has no code for
+  Volta, and needs compute capability 7.5 (Turing) or newer, the supported
+  minimum. Use a newer GPU. A binding you build yourself against a CUDA 12
+  RAPIDS is not refused on a Volta GPU, but it is untested there.
+- `cuplyr_error_backend_noexec`: the binding's directory is on a filesystem
+  mounted `noexec` (some systems mount `/tmp` that way), where libraries cannot
+  be loaded. For the downloaded runtime or a source build, set
+  `CUPLYR_CACHE_DIR` to a directory on a filesystem that allows executing
+  files and install again; `cuplyr_install()` checks this before it downloads
+  anything. For a file `CUPLYR_BINDING` names, move it to such a filesystem;
+  for a binding inside the package, install cuplyr into a library on one.
 - `cuplyr_error_backend_corrupt`: cuplyr found a binding or runtime it cannot
   use. The message says which, and the fix depends on it:
   - A file of the downloaded runtime or binding is damaged, missing or does
@@ -286,6 +299,9 @@ case, so follow it; the list says what each class covers.
     `cuplyr.so`: fix the variable, or unset it. Reinstalling the runtime
     changes nothing here, because `CUPLYR_BINDING` is used before it.
   - cuplyr's own lock files cannot be read: reinstall the cuplyr package.
+  - The binding was built from other binding sources than this version of
+    cuplyr's (the message gives both source hashes), for example a development
+    build from an older checkout: rebuild it from this version's sources.
   - A binding that ships inside the package (the conda package `r-cuplyr`
     carries one; the message says it is "from package") does not load or does
     not match: reinstall that package. Reinstalling the runtime changes
