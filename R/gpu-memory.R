@@ -72,8 +72,10 @@ gpu_memory_usage <- function(x) {
 #' @return A list with the following components:
 #' \describe{
 #'   \item{valid}{Logical: TRUE if the object is a valid tbl_gpu with GPU data;
-#'     FALSE when its GPU data is gone (see `pointer_valid`; a table with no
-#'     columns has none to lose)}
+#'     FALSE when its GPU data, or that of a table its lazy plan reads, is gone
+#'     (see `pointer_valid`). A lazy plan over a parquet or CSV file reads no GPU
+#'     data and stays valid; so does a table with no columns, which has none to
+#'     lose}
 #'   \item{nrow}{Number of rows}
 #'   \item{ncol}{Number of columns}
 #'   \item{column_names}{Character vector of column names}
@@ -86,7 +88,10 @@ gpu_memory_usage <- function(x) {
 #'     data. FALSE for a table restored by `readRDS()`, `load()` or `unserialize()`
 #'     (its pointer has a NULL address, see the section "Saving a tbl_gpu" of
 #'     [tbl_gpu()]) and for a released table; `nrow` is then `NA` and
-#'     `data_on_gpu` `FALSE`, and no error is raised}
+#'     `data_on_gpu` `FALSE`, and no error is raised. A table with no columns
+#'     keeps its row count in R: restored, it reports `pointer_valid = FALSE`
+#'     with its `nrow`, `valid = TRUE` and `data_on_gpu = TRUE`. FALSE also for
+#'     a lazy plan with no table of its own (a join, a file scan)}
 #' }
 #'
 #' @seealso
@@ -118,18 +123,19 @@ gpu_object_info <- function(x) {
     return(result)
   }
 
-  result$valid <- TRUE
   # (the column count is in the schema, whatever became of the data)
   result$ncol <- length(x$schema$names)
+  # Every in-memory table the table or its lazy plan reads is there (a plan over a file
+  # reads none); a zero-column table keeps its rows in R: nothing of it is gone
+  result$valid <- result$ncol == 0L ||
+    all(vapply(plan_table_ptrs(x), gpu_table_usable, logical(1)))
 
   if (!is.null(x$ptr) && inherits(x$ptr, "externalptr")) {
     # FALSE for a table restored from disk (NULL address) or a released one
     result$pointer_valid <- gpu_table_usable(x$ptr)
-    # a zero-column table keeps its rows in R: nothing of it is gone
-    result$valid <- result$pointer_valid || length(x$schema$names) == 0L
 
     # base_dim(): a zero-column table's rows live on the R side.
-    dims <- if (result$valid) tryCatch(base_dim(x), error = function(e) NULL)
+    dims <- if (result$pointer_valid || result$ncol == 0L) tryCatch(base_dim(x), error = function(e) NULL)
     if (!is.null(dims)) {
       result$nrow <- dims[1]
       result$ncol <- dims[2]

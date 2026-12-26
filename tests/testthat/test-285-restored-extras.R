@@ -81,11 +81,27 @@ test_that("uses that read the size first and the min()/max() planners name the u
 
 test_that("rowwise() of a restored table raises its error, with no CPU rerun", {
   skip_if_no_gpu()
+  withr::local_options(cuplyr.fallback = "warn")
   h <- restored_285()
-  expect_no_message(
+  expect_no_warning(
     err <- tryCatch(mutate(rowwise(h), t = x + 1), error = function(e) e)
   )
   expect_s3_class(err, "cuplyr_error_table_invalid")
+})
+
+test_that("the binding's own restored-table error is never a reason to rerun on the CPU", {
+  skip_if_no_gpu()
+  # (what a native call outside wrap_gpu_call() raises for a NULL address)
+  raw <- tryCatch(gpu_dim(unserialize(serialize(tbl_gpu(tibble::tibble(x = 1), lazy = FALSE), NULL))$ptr),
+                  error = function(e) e)
+  expect_true(is_table_gone_error(raw))
+  expect_true(inherits(raw, mutate_error_passthrough))
+  err <- tryCatch(rowwise_attempt(function() stop(raw)), error = function(e) e)
+  expect_true(is_table_gone(err))
+  local_mocked_bindings(rowwise_rewrite_dots_ = function(...) stop(raw))
+  live <- tbl_gpu(tibble::tibble(x = c(1, 2)), lazy = FALSE)
+  err <- tryCatch(rowwise_rewrite_dots(rowwise(live), list()), error = function(e) e)
+  expect_true(is_table_gone(err))
 })
 
 test_that("nrow() of a restored lazy plan names nrow()", {
@@ -124,4 +140,74 @@ test_that("write_parquet_gpu() of a restored table names write_parquet_gpu()", {
   expect_s3_class(err, "cuplyr_error_table_invalid")
   expect_identical(conditionCall(err)[[1L]], quote(write_parquet_gpu))
   expect_false(file.exists(path))
+})
+
+test_that("a restored table raises its error before any fallback notice", {
+  skip_if_no_gpu()
+  f2 <- function(v) v * 2
+  g2 <- function(v) sum(v)
+  for (mode in c("error", "warn")) {
+    withr::local_options(cuplyr.fallback = mode)
+    for (lazy in c(FALSE, TRUE)) {
+      h <- restored_285(lazy)
+      for (f in list(
+        function(d) mutate(d, y = f2(x)),
+        function(d) filter(d, f2(x) > 1),
+        function(d) summarise(d, m = g2(x))
+      )) {
+        expect_no_warning(err <- tryCatch(collect(f(h)), error = function(e) e))
+        expect_s3_class(err, "cuplyr_error_table_invalid")
+        expect_false(inherits(err, "cuplyr_error_fallback"))
+        expect_false(is.null(conditionCall(err)))
+      }
+    }
+  }
+  withr::local_options(cuplyr.fallback = "error")
+  err <- tryCatch(mutate(restored_285(), y = f2(x)), error = function(e) e)
+  expect_identical(conditionCall(err)[[1L]], quote(mutate))
+})
+
+test_that("vec_slice() of a restored lazy plan with steps names vec_slice()", {
+  skip_if_no_gpu()
+  plan <- unserialize(serialize(
+    arrange(tbl_gpu(tibble::tibble(k = 1:3, x = c(3, 1, 2)), lazy = TRUE), x), NULL))
+  err <- tryCatch(vctrs::vec_slice(plan, 1:2), error = function(e) e)
+  expect_s3_class(err, "cuplyr_error_table_invalid")
+  expect_identical(conditionCall(err)[[1L]], quote(vctrs::vec_slice))
+  # a live plan still slices
+  live <- arrange(tbl_gpu(tibble::tibble(k = 1:3, x = c(3, 1, 2)), lazy = TRUE), x)
+  expect_identical(collect(vctrs::vec_slice(live, 1:2))$k, c(2L, 3L))
+})
+
+test_that("dim() of a restored table names dim() when called at top level", {
+  skip_if_no_gpu()
+  h <- restored_285()
+  l2 <- unserialize(serialize(arrange(tbl_gpu(tibble::tibble(x = c(2, 1)), lazy = TRUE), x), NULL))
+  for (t in list(h, l2)) {
+    err <- tryCatch(dim(t), error = function(e) e)
+    expect_s3_class(err, "cuplyr_error_table_invalid")
+    expect_identical(conditionCall(err)[[1L]], quote(dim))
+  }
+  err <- tryCatch(ncol(h), error = function(e) e)
+  expect_identical(conditionCall(err)[[1L]], quote(ncol))
+})
+
+test_that("gpu_object_info() of a lazy plan is valid only while every table it reads is there", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(k = c(1L, 2L), x = c(1, 2))
+  other <- tibble::tibble(k = 1:2, z = c(10, 20))
+  j <- left_join(tbl_gpu(df, lazy = TRUE), tbl_gpu(other, lazy = TRUE), by = "k")
+  expect_true(gpu_object_info(j)$valid)
+  info <- gpu_object_info(unserialize(serialize(j, NULL)))
+  expect_false(info$valid)
+  expect_false(info$pointer_valid)
+  expect_false(info$data_on_gpu)
+  # one restored side is enough
+  half <- left_join(tbl_gpu(df, lazy = TRUE), unserialize(serialize(tbl_gpu(other, lazy = TRUE), NULL)), by = "k")
+  expect_false(gpu_object_info(half)$valid)
+  # a plan over a file holds no GPU data: it stays valid
+  path <- withr::local_tempfile(fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path)
+  scan <- unserialize(serialize(filter(read_parquet_gpu(path, lazy = TRUE), x > 1), NULL))
+  expect_true(gpu_object_info(scan)$valid)
 })

@@ -147,8 +147,8 @@
 #' reports `pointer_valid = FALSE`. `collect()` the table before saving or
 #' sending it, and call `tbl_gpu()` on the data frame where it is needed. This
 #' is what a PSOCK worker (`parallel::makeCluster()`) or a `future::multisession`
-#' worker gets; a forked worker (`parallel::mclapply()`, `future::multicore`)
-#' does not serialize its input.
+#' worker gets. A forked worker (`parallel::mclapply()`, `future::multicore`)
+#' can't use the GPU either, and a `tbl_gpu` it returns comes back serialized.
 #'
 #' A lazy table that reads a parquet or CSV file ([read_parquet_gpu()],
 #' [read_csv_gpu()]) holds no GPU data until it runs. It survives saving and
@@ -792,7 +792,6 @@ as_tbl_gpu <- function(x, ...) {
 #' @examplesIf has_gpu()
 #' dim(tbl_gpu(mtcars))
 dim.tbl_gpu <- function(x) {
-  frame <- parent.frame()
   if (length(x$schema$names) == 0L) {
     return(zero_column_dim(x))
   }
@@ -816,20 +815,34 @@ dim.tbl_gpu <- function(x) {
       # a CSV file has no footer: its rows are known once it is read, and counting them needs
       # one column, a text one if there is one (nothing is converted, nothing warns)
       keep <- scan_row_count_column(.subset2(x, "lazy_ops"))
-      rows <- tryCatch(
-        gpu_dim(compute(dplyr::select(x, dplyr::all_of(keep)))$ptr)[[1L]],
-        cuplyr_error_table_invalid = function(e) table_gone_abort(frame)
-      )
+      rows <- gpu_dim(compute(dplyr::select(x, dplyr::all_of(keep)))$ptr)[[1L]]
       return(c(rows, length(current_schema(x)$names)))
     }
-    # (running a plan whose source was restored from disk: the error names this call)
+    # (running a plan whose source was restored from disk: the error names the call
+    # that asked, or dim() itself)
+    n <- sys.nframe()
     return(tryCatch(
       gpu_dim(compute(x)$ptr),
-      cuplyr_error_table_invalid = function(e) table_gone_abort(frame)
+      cuplyr_error_table_invalid = function(e) table_gone_abort(NULL, call = dim_error_call(n))
     ))
   }
-  # (a restored table's error names the call that asked: nrow(), a join, ...)
-  gpu_dim_live(x$ptr, frame)
+  # (a restored table's error names the call that asked: nrow(), a join, ..., or dim()
+  # itself; `call` is a promise, evaluated only then)
+  gpu_dim_live(x$ptr, call = dim_error_call(sys.nframe()))
+}
+
+# The call a restored table's error names when dim() (frame `n`) finds it: that of the
+# base or cuplyr function that asked (nrow(), a verb), else dim()'s own (typed at top
+# level, in user code, under eval()), as the user wrote it: `dim(h)`, not the method's
+# `dim.tbl_gpu(h)`.
+dim_error_call <- function(n) {
+  p <- sys.parents()[[n]]
+  if (p > 0L && gpu_frame_kind(p, environment(dim_error_call)) > 0L) {
+    return(verb_error_call(sys.frame(p)))
+  }
+  call <- sys.call(n)
+  call[[1L]] <- quote(dim)
+  call
 }
 
 # Zero-column table: cudf always reports 0 rows for it, so only the R-side count

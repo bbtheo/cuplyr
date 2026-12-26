@@ -321,6 +321,9 @@ vctrs_computed <- function(x, entry) {
   if (!is.null(hit)) {
     return(hit$m)
   }
+  # (a plan over a table restored from disk: the error names the vctrs function the user
+  # called, not vec_proxy())
+  if (plan_table_gone(x)) table_gone_abort(NULL, call = sys.call(entry))
   m <- compute(x)
   st$memo[[key]] <- list(m = m, ptr = x$ptr, ops = x$lazy_ops, frame = frame)
   release <- as.call(list(vctrs_memo_drop, key))

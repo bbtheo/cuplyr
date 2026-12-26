@@ -1029,6 +1029,13 @@ bool gpu_table_usable(SEXP xptr) {
     return p != nullptr && *p && !(*p)->released;
 }
 
+// Is the external pointer's address NULL (a table restored by readRDS()/unserialize())?
+// FALSE for a released table, which keeps its own error.
+// [[Rcpp::export]]
+bool gpu_table_gone(SEXP xptr) {
+    return TYPEOF(xptr) == EXTPTRSXP && R_ExternalPtrAddr(xptr) == nullptr;
+}
+
 // [[Rcpp::export]]
 List gpu_head(SEXP xptr, int n, CharacterVector col_names) {
     using namespace cuplyr;

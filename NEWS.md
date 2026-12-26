@@ -7,7 +7,8 @@
   and to `collect()` before saving, instead of "GPU table pointer is NULL" in
   different classes. `print()` and `glimpse()` show that message in place of the
   rows. `gpu_object_info()` reports `pointer_valid = FALSE` and `valid = FALSE`
-  for such a table. `?tbl_gpu` documents saving and corrects which verbs keep a
+  for such a table, and `valid = FALSE` for a lazy plan that reads one.
+  `?tbl_gpu` documents saving and corrects which verbs keep a
   `vctrs::unspecified()` column (#285).
 
 * A join on a `tbl_gpu` with a named `unmatched` value, such as

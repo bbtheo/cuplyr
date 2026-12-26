@@ -169,8 +169,8 @@ of the data (a verb, \code{collect()}, \code{dim()}, \code{nrow()}, a join, ...,
 reports \code{pointer_valid = FALSE}. \code{collect()} the table before saving or
 sending it, and call \code{tbl_gpu()} on the data frame where it is needed. This
 is what a PSOCK worker (\code{parallel::makeCluster()}) or a \code{future::multisession}
-worker gets; a forked worker (\code{parallel::mclapply()}, \code{future::multicore})
-does not serialize its input.
+worker gets. A forked worker (\code{parallel::mclapply()}, \code{future::multicore})
+can't use the GPU either, and a \code{tbl_gpu} it returns comes back serialized.
 
 A lazy table that reads a parquet or CSV file (\code{\link[=read_parquet_gpu]{read_parquet_gpu()}},
 \code{\link[=read_csv_gpu]{read_csv_gpu()}}) holds no GPU data until it runs. It survives saving and
