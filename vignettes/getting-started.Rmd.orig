@@ -176,7 +176,7 @@ final result is copied back to R.
 - `vignette("performance")` has timings and memory use for lazy and eager mode,
   and shows where the GPU is slower.
 - `vignette("memory")` covers GPU memory resources and when memory is freed.
-- See also `?tbl_gpu`, `?compute` and `?gpu_memory_state`.
+- See also `?tbl_gpu`, `?compute.tbl_gpu` and `?gpu_memory_state`.
 
 ## Installation
 
