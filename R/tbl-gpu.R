@@ -113,11 +113,12 @@
 #' }
 #'
 #' A `vctrs::unspecified()` column (all `NA`, no type yet) is stored as BOOL8.
-#' It collects back as `vctrs::unspecified()` only while it passes through
-#' `filter()`, `arrange()`, `slice()` and `semi_join()`/`anti_join()` (as a
-#' column of `x`, as in dplyr); every other verb (`select()`, `mutate()`,
-#' `group_by()` with computed expressions, `slice_min()`/`slice_max()`, a
-#' mutating join, `vctrs::vec_slice()`) returns it as a plain logical column.
+#' It collects back as `vctrs::unspecified()` through most verbs, as in dplyr:
+#' `select()`, `rename()`, `relocate()`, `mutate()` (a copy of it too),
+#' `filter()`, `arrange()`, `group_by()`, `slice()`, `slice_min()`/`slice_max()`,
+#' `semi_join()`/`anti_join()` and `vctrs::vec_slice()`. `distinct()` and a
+#' mutating join (`left_join()` and the others) return it as a plain logical
+#' column, where dplyr keeps `vctrs::unspecified()`.
 #' An all-`NA` logical or unspecified column joins a string, `Date`, `POSIXct`
 #' or factor key, as in dplyr: a merged key takes that key's type; with
 #' `keep = TRUE`, in a non-equi condition and in `semi_join()`/`anti_join()`
@@ -131,6 +132,24 @@
 #' A verb that ran on the CPU and returned a matrix or array raises
 #' `cuplyr_error_unsupported_result_class` the same way; one that returned a
 #' list or data frame column hands back a plain tibble.
+#'
+#' ## Saving a tbl_gpu
+#'
+#' The data of a `tbl_gpu` lives in GPU memory of the R session that made it, so
+#' it can't be saved or sent to another process. `saveRDS()`, `save()` and
+#' `serialize()` (and with them `targets`, and `future` or `parallel` workers)
+#' keep the table's R side only: after `readRDS()`, `load()` or `unserialize()`
+#' the table still has its names and schema, but its GPU data is gone. Every use
+#' of the data (a verb, `collect()`, `compute()`, `dim()`, `nrow()`, a join, ...)
+#' then raises the error `cuplyr_error_table_invalid`, whose message says so;
+#' `print()` and `glimpse()` show the message in place of the rows, and
+#' [gpu_object_info()] reports `pointer_valid = FALSE`. `collect()` the table
+#' before saving or sending it, and call `tbl_gpu()` on the data frame where it
+#' is needed.
+#'
+#' A lazy table that reads a parquet or CSV file ([read_parquet_gpu()],
+#' [read_csv_gpu()]) holds no GPU data until it runs, so it, with the steps added
+#' to it, survives saving and restoring and collects as before.
 #'
 #' ## Dates and times the GPU can't hold
 #'
@@ -769,6 +788,7 @@ as_tbl_gpu <- function(x, ...) {
 #' @examplesIf has_gpu()
 #' dim(tbl_gpu(mtcars))
 dim.tbl_gpu <- function(x) {
+  frame <- parent.frame()
   if (length(x$schema$names) == 0L) {
     return(zero_column_dim(x))
   }
@@ -797,7 +817,11 @@ dim.tbl_gpu <- function(x) {
     }
     return(gpu_dim(compute(x)$ptr))
   }
-  gpu_dim(x$ptr)
+  # (a restored table's error names the call that asked: nrow(), a join, ...)
+  tryCatch(
+    gpu_dim(x$ptr),
+    error = function(e) if (is_table_gone_error(e)) table_gone_abort(frame) else stop(e)
+  )
 }
 
 # Zero-column table: cudf always reports 0 rows for it, so only the R-side count

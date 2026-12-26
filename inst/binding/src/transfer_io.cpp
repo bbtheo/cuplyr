@@ -1006,6 +1006,16 @@ IntegerVector gpu_dim(SEXP xptr) {
     return IntegerVector::create(view.num_rows(), view.num_columns());
 }
 
+// Does the external pointer hold a usable table? FALSE for a NULL address (what
+// readRDS()/unserialize() leave of a saved table) and for a released one.
+// [[Rcpp::export]]
+bool gpu_table_usable(SEXP xptr) {
+    using namespace cuplyr;
+    if (TYPEOF(xptr) != EXTPTRSXP) return false;
+    auto* p = static_cast<GpuTablePtr*>(R_ExternalPtrAddr(xptr));
+    return p != nullptr && *p && !(*p)->released;
+}
+
 // [[Rcpp::export]]
 List gpu_head(SEXP xptr, int n, CharacterVector col_names) {
     using namespace cuplyr;

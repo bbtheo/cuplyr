@@ -319,9 +319,13 @@ bind_cols_gpu <- function(dots, .name_repair, call) {
     if (is_tbl_gpu(x)) length(x$schema$names) == 0L
     else is.data.frame(x) && ncol(x) == 0L
   }, logical(1))
-  sizes <- vapply(dots, function(x) {
-    as.integer(if (is_tbl_gpu(x) || is.data.frame(x)) nrow(x) else vctrs::vec_size(x))
-  }, integer(1))
+  # (vctrs calls this from its own frames: a table whose data is gone names `call`)
+  sizes <- tryCatch(
+    vapply(dots, function(x) {
+      as.integer(if (is_tbl_gpu(x) || is.data.frame(x)) nrow(x) else vctrs::vec_size(x))
+    }, integer(1)),
+    error = function(e) if (is_table_gone(e)) table_gone_abort(NULL, call) else stop(e)
+  )
   if (anyNA(sizes)) {
     stop("`bind_cols()` of tables with no columns needs a known number of rows.",
          call. = FALSE)

@@ -71,7 +71,8 @@ gpu_memory_usage <- function(x) {
 #'
 #' @return A list with the following components:
 #' \describe{
-#'   \item{valid}{Logical: TRUE if the object is a valid tbl_gpu with GPU data}
+#'   \item{valid}{Logical: TRUE if the object is a valid tbl_gpu with GPU data;
+#'     FALSE when its GPU data is gone (see `pointer_valid`)}
 #'   \item{nrow}{Number of rows}
 #'   \item{ncol}{Number of columns}
 #'   \item{column_names}{Character vector of column names}
@@ -80,7 +81,11 @@ gpu_memory_usage <- function(x) {
 #'   \item{estimated_gpu_mb}{Estimated GPU memory usage in megabytes}
 #'   \item{r_object_bytes}{Size of the R object (should be small)}
 #'   \item{data_on_gpu}{Logical: TRUE if data is verified to be on GPU}
-#'   \item{pointer_valid}{Logical: TRUE if the external pointer is valid}
+#'   \item{pointer_valid}{Logical: TRUE if the external pointer points at GPU
+#'     data. FALSE for a table restored by `readRDS()`, `load()` or `unserialize()`
+#'     (its pointer has a NULL address, see the section "Saving a tbl_gpu" of
+#'     [tbl_gpu()]) and for a released table; `nrow` is then `NA` and
+#'     `data_on_gpu` `FALSE`, and no error is raised}
 #' }
 #'
 #' @seealso
@@ -115,10 +120,12 @@ gpu_object_info <- function(x) {
   result$valid <- TRUE
 
   if (!is.null(x$ptr) && inherits(x$ptr, "externalptr")) {
-    result$pointer_valid <- TRUE
+    # FALSE for a table restored from disk (NULL address) or a released one
+    result$pointer_valid <- gpu_table_usable(x$ptr)
+    result$valid <- result$pointer_valid
 
     # base_dim(): a zero-column table's rows live on the R side.
-    dims <- tryCatch(base_dim(x), error = function(e) NULL)
+    dims <- if (result$pointer_valid) tryCatch(base_dim(x), error = function(e) NULL)
     if (!is.null(dims)) {
       result$nrow <- dims[1]
       result$ncol <- dims[2]

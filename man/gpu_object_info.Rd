@@ -12,7 +12,8 @@ gpu_object_info(x)
 \value{
 A list with the following components:
 \describe{
-\item{valid}{Logical: TRUE if the object is a valid tbl_gpu with GPU data}
+\item{valid}{Logical: TRUE if the object is a valid tbl_gpu with GPU data;
+FALSE when its GPU data is gone (see \code{pointer_valid})}
 \item{nrow}{Number of rows}
 \item{ncol}{Number of columns}
 \item{column_names}{Character vector of column names}
@@ -21,7 +22,11 @@ A list with the following components:
 \item{estimated_gpu_mb}{Estimated GPU memory usage in megabytes}
 \item{r_object_bytes}{Size of the R object (should be small)}
 \item{data_on_gpu}{Logical: TRUE if data is verified to be on GPU}
-\item{pointer_valid}{Logical: TRUE if the external pointer is valid}
+\item{pointer_valid}{Logical: TRUE if the external pointer points at GPU
+data. FALSE for a table restored by \code{readRDS()}, \code{load()} or \code{unserialize()}
+(its pointer has a NULL address, see the section "Saving a tbl_gpu" of
+\code{\link[=tbl_gpu]{tbl_gpu()}}) and for a released table; \code{nrow} is then \code{NA} and
+\code{data_on_gpu} \code{FALSE}, and no error is raised}
 }
 }
 \description{

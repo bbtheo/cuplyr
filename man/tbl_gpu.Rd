@@ -134,11 +134,12 @@ zone back.
 }
 
 A \code{vctrs::unspecified()} column (all \code{NA}, no type yet) is stored as BOOL8.
-It collects back as \code{vctrs::unspecified()} only while it passes through
-\code{filter()}, \code{arrange()}, \code{slice()} and \code{semi_join()}/\code{anti_join()} (as a
-column of \code{x}, as in dplyr); every other verb (\code{select()}, \code{mutate()},
-\code{group_by()} with computed expressions, \code{slice_min()}/\code{slice_max()}, a
-mutating join, \code{vctrs::vec_slice()}) returns it as a plain logical column.
+It collects back as \code{vctrs::unspecified()} through most verbs, as in dplyr:
+\code{select()}, \code{rename()}, \code{relocate()}, \code{mutate()} (a copy of it too),
+\code{filter()}, \code{arrange()}, \code{group_by()}, \code{slice()}, \code{slice_min()}/\code{slice_max()},
+\code{semi_join()}/\code{anti_join()} and \code{vctrs::vec_slice()}. \code{distinct()} and a
+mutating join (\code{left_join()} and the others) return it as a plain logical
+column, where dplyr keeps \code{vctrs::unspecified()}.
 An all-\code{NA} logical or unspecified column joins a string, \code{Date}, \code{POSIXct}
 or factor key, as in dplyr: a merged key takes that key's type; with
 \code{keep = TRUE}, in a non-equi condition and in \code{semi_join()}/\code{anti_join()}
@@ -152,6 +153,25 @@ form: \code{tbl_gpu()} raises \code{cuplyr_error_unsupported_class} naming the c
 A verb that ran on the CPU and returned a matrix or array raises
 \code{cuplyr_error_unsupported_result_class} the same way; one that returned a
 list or data frame column hands back a plain tibble.
+}
+
+\subsection{Saving a tbl_gpu}{
+
+The data of a \code{tbl_gpu} lives in GPU memory of the R session that made it, so
+it can't be saved or sent to another process. \code{saveRDS()}, \code{save()} and
+\code{serialize()} (and with them \code{targets}, and \code{future} or \code{parallel} workers)
+keep the table's R side only: after \code{readRDS()}, \code{load()} or \code{unserialize()}
+the table still has its names and schema, but its GPU data is gone. Every use
+of the data (a verb, \code{collect()}, \code{compute()}, \code{dim()}, \code{nrow()}, a join, ...)
+then raises the error \code{cuplyr_error_table_invalid}, whose message says so;
+\code{print()} and \code{glimpse()} show the message in place of the rows, and
+\code{\link[=gpu_object_info]{gpu_object_info()}} reports \code{pointer_valid = FALSE}. \code{collect()} the table
+before saving or sending it, and call \code{tbl_gpu()} on the data frame where it
+is needed.
+
+A lazy table that reads a parquet or CSV file (\code{\link[=read_parquet_gpu]{read_parquet_gpu()}},
+\code{\link[=read_csv_gpu]{read_csv_gpu()}}) holds no GPU data until it runs, so it, with the steps added
+to it, survives saving and restoring and collects as before.
 }
 
 \subsection{Dates and times the GPU can't hold}{
