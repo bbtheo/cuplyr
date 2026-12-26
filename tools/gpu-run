@@ -12,6 +12,10 @@
 #              no NEW normal job can start ahead of it.
 #   gpu.lock   the actual GPU mutex.
 #
+# In an export (no .git at the tree's root) there is no lock directory: it
+# passes a command through when CUPLYR_GPU_LOCK_HELD says a caller holds the
+# lock, and refuses otherwise.
+#
 # Each run appends a row to stats.tsv (start, label, wt, wait_s, hold_s, exit)
 # so the orchestrator can measure lock contention.
 
@@ -29,6 +33,19 @@ while [[ $# -gt 0 ]]; do
 done
 [[ $# -gt 0 ]] || { echo "usage: tools/gpu-run [--gate] [--label NAME] -- CMD..." >&2; exit 2; }
 label="${label:-$(basename "$1")}"
+
+# An export (a tree without .git, #391) has no lock directory and takes no lock
+# of its own, so it could run beside the gate unnoticed. It runs a command only
+# under a lock a caller already holds (tools/runtime-check's GPU phase exports
+# CUPLYR_GPU_LOCK_HELD) and refuses otherwise, before activating pixi.
+if [[ "$CUPLYR_CHECKOUT" == 0 ]]; then
+  [[ -n "${CUPLYR_GPU_LOCK_HELD:-}" ]] || {
+    echo "tools/gpu-run: needs a git checkout (the GPU lock lives in the main checkout) or a lock already held; $CUPLYR_WT_ROOT is not a checkout and no lock is held" >&2
+    exit 1
+  }
+  cuplyr_activate_env
+  exec "$@"
+fi
 
 cuplyr_activate_env
 

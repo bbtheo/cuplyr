@@ -4,6 +4,16 @@
 # one set of GPU locks, both anchored at the MAIN checkout. Worktrees never run
 # `pixi` themselves: the env's metadata pins the main pixi.toml path, so a
 # `pixi run` from a worktree risks re-installing into the shared env.
+#
+# One exception: a tree without a `.git` (file or directory) at its root is an
+# export, a copy of the sources such as tools/runtime-check tests (#391). Git is
+# not asked about it (a copy nested in some other repository must never borrow
+# that repository's lock directory); CUPLYR_CHECKOUT is 0, the four variables
+# below that name the main checkout are UNSET (an inherited value must not point
+# an export at the real one), nothing is created, and there is no default pixi
+# manifest. An export never takes a lock of its own: tools/gpu-run runs a
+# command there only under a lock a caller already holds, and the tools whose
+# state lives in the main checkout call cuplyr_require_checkout and refuse.
 
 set -euo pipefail
 
@@ -11,15 +21,21 @@ set -euo pipefail
 # calling /path/to/cuplr-wt/<id>/tools/test-file always tests <id>, wherever
 # its shell happens to be.
 CUPLYR_WT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-_common="$(git -C "$CUPLYR_WT_ROOT" rev-parse --path-format=absolute --git-common-dir)"
-CUPLYR_MAIN="$(dirname "$_common")"
-CUPLYR_LOCK_DIR="$_common/cuplyr-locks"
-CUPLYR_PARITY_DIR="$CUPLYR_MAIN/scratchpad/parity"
-CUPLYR_WT_PARENT="$(dirname "$CUPLYR_MAIN")/cuplr-wt"
+if [[ -e "$CUPLYR_WT_ROOT/.git" ]]; then
+  CUPLYR_CHECKOUT=1
+  _common="$(git -C "$CUPLYR_WT_ROOT" rev-parse --path-format=absolute --git-common-dir)"
+  CUPLYR_MAIN="$(dirname "$_common")"
+  CUPLYR_LOCK_DIR="$_common/cuplyr-locks"
+  CUPLYR_PARITY_DIR="$CUPLYR_MAIN/scratchpad/parity"
+  CUPLYR_WT_PARENT="$(dirname "$CUPLYR_MAIN")/cuplr-wt"
+else
+  CUPLYR_CHECKOUT=0
+  unset CUPLYR_MAIN CUPLYR_LOCK_DIR CUPLYR_PARITY_DIR CUPLYR_WT_PARENT
+fi
 # The one long-lived branch. Feature branches start from origin's copy and
 # land on it through a pull request (tools/merge-queue).
 CUPLYR_TRUNK="main"
-mkdir -p "$CUPLYR_LOCK_DIR"
+[[ "$CUPLYR_CHECKOUT" == 0 ]] || mkdir -p "$CUPLYR_LOCK_DIR"
 
 # Which pixi environment the tools run in. Default: the main checkout's
 # pixi.toml, default environment (what every worktree and the merge gate use).
@@ -50,12 +66,24 @@ if [[ -n "${PIXI_PROJECT_MANIFEST:-}" && -n "${PIXI_ENVIRONMENT_NAME:-}" ]]; the
   _pixi_manifest="$PIXI_PROJECT_MANIFEST"
   _pixi_env="$PIXI_ENVIRONMENT_NAME"
 fi
-CUPLYR_PIXI_MANIFEST="${CUPLYR_PIXI_MANIFEST:-${_pixi_manifest:-${_file_manifest:-$CUPLYR_MAIN/pixi.toml}}}"
+CUPLYR_PIXI_MANIFEST="${CUPLYR_PIXI_MANIFEST:-${_pixi_manifest:-${_file_manifest:-${CUPLYR_MAIN:+$CUPLYR_MAIN/pixi.toml}}}}"
 CUPLYR_PIXI_ENV="${CUPLYR_PIXI_ENV:-${_pixi_env:-${_file_env:-default}}}"
 export CUPLYR_PIXI_MANIFEST CUPLYR_PIXI_ENV
 
+# For a tool whose state lives in the main checkout or on GitHub: stop in an
+# export, before anything else runs. Call it right after sourcing this file.
+cuplyr_require_checkout() {
+  [[ "$CUPLYR_CHECKOUT" == 1 ]] && return 0
+  echo "tools/$(basename "$0"): needs a git checkout (its locks and state live in the main checkout); $CUPLYR_WT_ROOT is not one" >&2
+  exit 1
+}
+
 cuplyr_activate_env() {
   if [[ -z "${CUPLYR_ENV_ACTIVE:-}" ]]; then
+    if [[ -z "$CUPLYR_PIXI_MANIFEST" ]]; then
+      echo "tools: no pixi manifest: $CUPLYR_WT_ROOT is not a git checkout, so there is no default one (set CUPLYR_PIXI_MANIFEST, or run inside an active environment with CUPLYR_ENV_ACTIVE=1)" >&2
+      exit 1
+    fi
     # conda activation scripts reference unset variables; relax -u for them.
     set +u
     eval "$(pixi shell-hook --manifest-path "$CUPLYR_PIXI_MANIFEST" -e "$CUPLYR_PIXI_ENV")"

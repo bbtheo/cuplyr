@@ -6,6 +6,7 @@
 # Branch feat/<id> (attempt 1) or feat/<id>-a<N>; path ../cuplr-wt/<same>.
 # Prints the worktree path on the last line of stdout.
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 id="$1"; attempt="${2:-1}"
 name="$id"; [[ "$attempt" == 1 ]] || name="$id-a$attempt"
 path="$CUPLYR_WT_PARENT/$name"
