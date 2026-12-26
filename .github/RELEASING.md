@@ -42,8 +42,10 @@ For R 4.3, 4.4, 4.5 and 4.6 (one job each, `fail-fast` off) it runs in the
 6. smoke-tests it with no GPU: installs the package with that row, runs
    `cuplyr_install()` from a `file://` mirror (exactly one warning, the
    install's own, that the machine has no NVIDIA driver, with no
-   `libcuda.so.1` and with a stand-in one: the libraries load without a
-   driver), and loads the binding in a fresh R in both cases (`has_gpu()` is
+   `libcuda.so.1` and with a stand-in one; that warning would hide a failed
+   test-load, so the install's test-load is run again and must load the
+   libraries without a driver, with the binding's routines matching the
+   manifest), and loads the binding in a fresh R in both cases (`has_gpu()` is
    `FALSE`, the binding loads and is refused for the missing driver with the
    no-driver message, which the startup message shows instead of "No GPU
    detected", the versions and the installed files check out, and the stand-in

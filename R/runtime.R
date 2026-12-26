@@ -1474,6 +1474,14 @@ cuplyr_check_cache_executes <- function(dir) {
     return(invisible())
   }
   cache <- cuplyr_cache_dir()
+  if (isTRUE(attr(ok, "chmod_failed"))) {
+    cuplyr_install_abort(c(
+      paste0("cuplyr could not make a test file in the cache directory ", cache, " executable ",
+             "(chmod failed)."),
+      i = paste0("Check that the filesystem holding the directory allows setting file permissions, ",
+                 "or set CUPLYR_CACHE_DIR to another directory, then install again.")
+    ))
+  }
   why <- attr(ok, "write_error")
   if (!is.null(why)) {
     cuplyr_install_abort(c(
@@ -1491,7 +1499,8 @@ cuplyr_check_cache_executes <- function(dir) {
 # Whether a script written in `dir` runs. FALSE on a noexec mount, where the libraries
 # the install would put there could not be loaded. A script that can't be written
 # (quota, full disk, permissions) is FALSE too, with the reason in the attribute
-# "write_error": that is not a noexec mount, and is said as what it is.
+# "write_error", and one whose mode can't be set has the attribute "chmod_failed":
+# neither is a noexec mount, and each is said as what it is.
 cuplyr_cache_can_execute <- function(dir) {
   if (.Platform$OS.type != "unix") {
     return(TRUE)
@@ -1502,7 +1511,7 @@ cuplyr_cache_can_execute <- function(dir) {
   tryCatch({
     writeLines(c("#!/bin/sh", "exit 0"), script)
     if (!isTRUE(Sys.chmod(script, "755"))) {
-      stop("could not make it executable")
+      return(structure(FALSE, chmod_failed = TRUE))
     }
     identical(suppressWarnings(system2(script, stdout = FALSE, stderr = FALSE)), 0L)
   }, warning = failed, error = failed)
@@ -2120,8 +2129,10 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
 #'   install, repair or update the driver.
 #' * A GPU below the oldest the binding's CUDA supports
 #'   (`cuplyr_error_backend_unsupported_gpu`): compute capability 7.5, Turing,
-#'   for a binding built with CUDA 13, which dropped Volta; 7.0, Volta, for one
-#'   built with CUDA 12 (a source build), the oldest RAPIDS supports.
+#'   for a binding built with CUDA 13 (the downloaded runtime), which dropped
+#'   Volta. 7.5 is the supported minimum; a binding built from source against
+#'   CUDA 12 is refused only below Volta (7.0, the oldest RAPIDS supports), and
+#'   is untested on a Volta GPU.
 #' * The cache, or the directory of the binding, on a filesystem mounted
 #'   `noexec` (`cuplyr_error_backend_noexec`): set `CUPLYR_CACHE_DIR` to a
 #'   directory where files can be executed, and install again.

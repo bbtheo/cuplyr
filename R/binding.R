@@ -478,16 +478,10 @@ cuplyr_nvidia_driver_version <- function(path = "/proc/driver/nvidia/version") {
   if (length(hit) == 0L) NA_character_ else trimws(hit[[1L]])
 }
 
-# The driver version nvidia-smi reports (the query form first, then its header, as
-# check_nvidia_driver() asks), NA_character_ when it is missing or fails.
+# The driver version nvidia-smi reports, as check_deps() reads it (the query form
+# first, then its header), NA_character_ when it is missing or fails.
 cuplyr_nvidia_smi_driver_version <- function() {
-  out <- run_nvidia_smi(c("--query-gpu=driver_version", "--format=csv,noheader"))
-  version <- if (is.null(out)) NA_character_ else parse_nvidia_smi_driver_version(out)
-  if (is.na(version)) {
-    out <- run_nvidia_smi()
-    if (!is.null(out)) version <- parse_nvidia_smi_driver_version(out)
-  }
-  version
+  check_nvidia_driver()$value
 }
 
 # The oldest compute capability the binding's CUDA supports: Turing (7.5) from CUDA 13,
@@ -849,17 +843,19 @@ cuplyr_check_loaded <- function(dll, res, path) {
   # below Turing, and RAPIDS needs Volta or newer)
   if (!gpu_disabled()) {
     cc <- cuplyr_device_compute_capability(routines)
-    floor <- cuplyr_min_compute_capability(needs)
-    if (!is.na(cc) && utils::compareVersion(cc, floor) < 0L) {
+    min_cc <- cuplyr_min_compute_capability(needs)
+    if (!is.na(cc) && utils::compareVersion(cc, min_cc) < 0L) {
       cuplyr_backend_fail("cuplyr_error_backend_unsupported_gpu", paste0(
-        "this GPU has compute capability ", cc, ", and cuplyr's GPU binding needs ", floor,
+        "this GPU has compute capability ", cc, ", and cuplyr's GPU binding needs ", min_cc,
         " or newer (",
-        if (identical(floor, "7.5")) {
-          "Turing, such as an RTX 20 series or a T4: CUDA 13 dropped Volta"
+        if (identical(min_cc, "7.5")) {
+          paste0("Turing, such as an RTX 20 series or a T4: CUDA 13 dropped Volta). ",
+                 "The prebuilt GPU runtime that cuplyr_install() downloads uses CUDA 13 and ",
+                 "needs compute capability 7.5; use a GPU of 7.5 or newer")
         } else {
-          "Volta, such as a V100: RAPIDS needs Volta or newer"
+          "Volta, such as a V100: RAPIDS needs Volta or newer). Use a newer GPU"
         },
-        "). Use a newer GPU.", cuplyr_restart_note
+        ".", cuplyr_restart_note
       ), sticky = TRUE)
     }
   }

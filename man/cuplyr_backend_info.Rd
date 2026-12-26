@@ -114,8 +114,10 @@ driver supports, or the driver version when the library failed to load):
 install, repair or update the driver.
 \item A GPU below the oldest the binding's CUDA supports
 (\code{cuplyr_error_backend_unsupported_gpu}): compute capability 7.5, Turing,
-for a binding built with CUDA 13, which dropped Volta; 7.0, Volta, for one
-built with CUDA 12 (a source build), the oldest RAPIDS supports.
+for a binding built with CUDA 13 (the downloaded runtime), which dropped
+Volta. 7.5 is the supported minimum; a binding built from source against
+CUDA 12 is refused only below Volta (7.0, the oldest RAPIDS supports), and
+is untested on a Volta GPU.
 \item The cache, or the directory of the binding, on a filesystem mounted
 \code{noexec} (\code{cuplyr_error_backend_noexec}): set \code{CUPLYR_CACHE_DIR} to a
 directory where files can be executed, and install again.

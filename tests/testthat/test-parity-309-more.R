@@ -1,18 +1,20 @@
-# #309, round 2: what the first round's review found, pinned.
+# #309: what the reviews of the first rounds found, pinned.
 #   - the driver version is found through nvidia-smi where the kernel module has
 #     no report file (WSL2), and only by the install and the failure messages,
-#     never on the load path
+#     never on the load path; nvidia-smi is looked for on the PATH, then in
+#     /usr/lib/wsl/lib
 #   - the compute-capability floor follows the binding's CUDA (7.5 for CUDA 13,
 #     7.0 before it)
 #   - a source build says nothing about the driver, and needs source_hash.cpp
 #   - the noexec messages name the cache and the right fix for each binding, and
-#     a probe file that can't be written is not called noexec
+#     a probe file that can't be written or made executable is not called noexec
 #   - cuplyr_backend_state() reports the new refusals
 #   - cuplyr_cache_clean(all = TRUE) removes the log of a failed source build,
 #     and a successful build removes it too
 #
 # Nothing here downloads anything or touches the real cache: installs run on the
-# fixtures of helper-parity-179.R and -183.R, loads in child processes.
+# fixtures of helper-parity-179.R and -183.R, loads in child processes of the
+# source tree (skipped where there is none, as under R CMD check).
 
 # --- helpers ---------------------------------------------------------------------------
 
@@ -26,9 +28,20 @@ m309_keep_state <- function(env = parent.frame()) {
   }, envir = env)
 }
 
+# The child loads below run load_all() on the source tree, which only exists in a
+# checkout (the check runs the tests from <pkg>.Rcheck/tests/testthat), and need
+# callr and pkgload; the fake binding needs cc on Linux. Skip before compiling.
+m309_skip_unless_child_load <- function() {
+  skip_if_no_source_tree()
+  skip_if_not_installed("pkgload")
+  skip_if_not_installed("callr")
+  p179_skip_unless_linux_cc()
+}
+
 # A fake binding that loads all the way, reporting `versions` from
 # cuplyr_build_versions(), in a new temporary directory.
 m309_fake_binding <- function(versions, env = parent.frame()) {
+  m309_skip_unless_child_load()
   dir <- withr::local_tempdir("m309-so-", .local_envir = env)
   p179_cc(file.path(dir, "cuplyr.so"), "cuplyr.so", code = p183_loadable_code(versions = versions),
           extra = shQuote(paste0("-I", R.home("include"))))
@@ -40,19 +53,20 @@ m309_versions <- function(cuda = "13.3", ...) {
   v
 }
 
-# Load the binding `so` in a fresh child process, as CUPLYR_BINDING or, with
-# `via = "package"`, as the package's own, with the device's compute capability `cc`
-# faked, `hash` as this package's source hash, `dyn_fail` as the message dlopen
-# fails with. nvidia-smi must not be asked on the way (the child fails if it is).
+# Load the binding `so` in a fresh child process as CUPLYR_BINDING, with the
+# device's compute capability `cc` faked, `hash` as this package's source hash,
+# `dyn_fail` as the message dlopen fails with. nvidia-smi must not be asked on the
+# way (the child fails if it is).
 # list(err = NULL | list(message, class), state = cuplyr_backend_state()).
-m309_child_load <- function(so, cc = NULL, hash = NULL, dyn_fail = NULL, via = "CUPLYR_BINDING") {
-  gpu_child_r(function(root, so, cc, hash, dyn_fail, via) {
+m309_child_load <- function(so, cc = NULL, hash = NULL, dyn_fail = NULL) {
+  m309_skip_unless_child_load()
+  gpu_child_r(function(root, so, cc, hash, dyn_fail) {
     suppressMessages(pkgload::load_all(root, quiet = TRUE, compile = FALSE, attach = FALSE,
                                        export_all = TRUE, helpers = FALSE,
                                        attach_testthat = FALSE))
     ns <- asNamespace("cuplyr")
     mocks <- list(
-      cuplyr_package_binding_path = function() if (identical(via, "package")) so else "",
+      cuplyr_package_binding_path = function() "",
       run_nvidia_smi = function(...) stop("nvidia-smi was asked on the load path")
     )
     if (!is.null(cc)) mocks$cuplyr_device_compute_capability <- function(...) cc
@@ -64,9 +78,9 @@ m309_child_load <- function(so, cc = NULL, hash = NULL, dyn_fail = NULL, via = "
       NULL
     }, error = function(e) list(message = conditionMessage(e), class = class(e)))
     list(err = err, state = ns$cuplyr_backend_state())
-  }, args = list(root = cuplyr_source_root(), so = so, cc = cc, hash = hash, dyn_fail = dyn_fail, via = via),
-  env = c(CUPLYR_BINDING = if (identical(via, "CUPLYR_BINDING")) so else "",
-          CUPLYR_CACHE_DIR = withr::local_tempdir("m309-cache-"), CUPLYR_DISABLE_GPU = ""))
+  }, args = list(root = cuplyr_source_root(), so = so, cc = cc, hash = hash, dyn_fail = dyn_fail),
+  env = c(CUPLYR_BINDING = so, CUPLYR_CACHE_DIR = withr::local_tempdir("m309-cache-"),
+          CUPLYR_DISABLE_GPU = ""))
 }
 
 # A source build of fake sources against a fake prefix, in a temporary cache.
@@ -113,6 +127,37 @@ test_that("a file that is there is the answer, and nvidia-smi is not asked", {
   expect_identical(cuplyr_nvidia_driver_version(f), "535.104.05")
   writeLines("something else", f)
   expect_true(is.na(cuplyr_nvidia_driver_version(f)))
+})
+
+# A fake nvidia-smi in a new directory that prints `lines` (any arguments).
+m309_fake_smi <- function(lines, env = parent.frame()) {
+  skip_on_os("windows")
+  dir <- withr::local_tempdir("m309-smi-", .local_envir = env)
+  smi <- file.path(dir, "nvidia-smi")
+  writeLines(c("#!/bin/sh", paste0("echo ", shQuote(lines))), smi)
+  Sys.chmod(smi, "755")
+  smi
+}
+
+test_that("nvidia-smi is looked for on the PATH, then where WSL2 keeps it", {
+  wsl <- m309_fake_smi("580.65.06")
+  withr::local_envvar(PATH = withr::local_tempdir("m309-path-"))
+
+  local_mocked_bindings(nvidia_smi_wsl_path = function() wsl)
+  expect_identical(nvidia_smi_command(), wsl)
+  # and it is run from there: the driver version of a WSL2 machine whose PATH lacks it
+  expect_identical(cuplyr_nvidia_driver_version(file.path(dirname(wsl), "no-report-file")), "580.65.06")
+
+  # one on the PATH comes first
+  on_path <- m309_fake_smi("575.51.03")
+  withr::local_envvar(PATH = dirname(on_path))
+  expect_identical(normalizePath(nvidia_smi_command()), normalizePath(on_path))
+
+  # neither
+  withr::local_envvar(PATH = withr::local_tempdir("m309-path-"))
+  local_mocked_bindings(nvidia_smi_wsl_path = function() file.path(dirname(wsl), "absent"))
+  expect_null(nvidia_smi_command())
+  expect_null(run_nvidia_smi())
 })
 
 test_that("on WSL2 (no report file, nvidia-smi works) an install gives no driver warning", {
@@ -293,6 +338,23 @@ test_that("the install says a probe file that can't be written is a write failur
   expect_match(msg, "could not write", fixed = TRUE)
   expect_match(msg, "Disk quota exceeded", fixed = TRUE)
   expect_match(msg, cuplyr_cache_dir(), fixed = TRUE)
+  expect_no_match(msg, "noexec", fixed = TRUE)
+  p179_expect_nothing_installed(fx$cache)
+})
+
+test_that("the install says a probe file whose mode can't be set is a chmod failure", {
+  fx <- p179_start()
+  local_mocked_bindings(
+    cuplyr_cache_can_execute = function(...) structure(FALSE, chmod_failed = TRUE),
+    cuplyr_download_file = function(...) stop("no download expected")
+  )
+
+  err <- expect_error(cuplyr_install(quiet = TRUE), class = "cuplyr_install_error")
+
+  msg <- paste(conditionMessage(err), collapse = "\n")
+  expect_match(msg, "executable (chmod failed)", fixed = TRUE)
+  expect_match(msg, cuplyr_cache_dir(), fixed = TRUE)
+  expect_no_match(msg, "could not write", fixed = TRUE)
   expect_no_match(msg, "noexec", fixed = TRUE)
   p179_expect_nothing_installed(fx$cache)
 })

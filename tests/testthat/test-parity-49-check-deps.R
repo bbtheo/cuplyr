@@ -153,6 +153,8 @@ test_that("check_nvidia_driver() still passes with an unparsable header", {
 
 test_that("run_nvidia_smi() returns NULL when the command is missing", {
   withr::local_envvar(PATH = withr::local_tempdir())
+  # nor where WSL2 keeps it (#309)
+  local_mocked_bindings(nvidia_smi_wsl_path = function() file.path(tempdir(), "no-such-nvidia-smi"))
   # quiet: a missing command is a check result, not a warning
   expect_no_warning(expect_null(run_nvidia_smi()))
   expect_no_warning(expect_null(
