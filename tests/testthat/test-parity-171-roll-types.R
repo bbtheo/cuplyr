@@ -47,7 +47,8 @@ test_that("#171: roll_min()/roll_max() on a plain vector keep the input's type",
     t <- as.POSIXct("2020-01-01 00:00:00", tz = tz) + c(3, 1, NA, 4, 2)
     got <- roll_max(t, 2)
     expect_s3_class(got, "POSIXct")
-    expect_identical(attr(got, "tzone"), attr(t, "tzone"), info = tz)
+    # an absent zone comes back as "", as on the GPU and in grouped dplyr
+    expect_identical(attr(got, "tzone"), attr(t, "tzone") %||% "", info = tz)
     expect_identical(as.numeric(got), as.numeric(t)[c(NA, 1L, NA, NA, 4L)], info = tz)
   }
 })
