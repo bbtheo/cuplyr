@@ -1,5 +1,12 @@
 # cuplyr (development version)
 
+* `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
+  `symdiff()` and `setequal()` on `tbl_gpu` tables accept a logical column that
+  is all `NA` (or `vctrs::unspecified()`) next to a character, factor, `Date` or
+  `POSIXct` column, in either order, and give it that type, as dplyr does. A
+  logical column with a `TRUE` or `FALSE` still raises dplyr's error, and with
+  `.id` the `bind_rows()` error names the inputs by their names (#274, #363).
+
 * A join on a `tbl_gpu` with a named `unmatched` value, such as
   `unmatched = c(x = "error")`, raises dplyr's error for unmatched rows. The
   value was ignored (#385).

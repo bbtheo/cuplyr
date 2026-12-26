@@ -815,16 +815,26 @@ cast_join_key_column <- function(ptr, idx, from_type, to_type, levels) {
   }
 }
 
+# Is the BOOL8 column `idx` (0-based) of the computed table `ptr` "unspecified" in
+# vctrs' sense: a logical that is all NA with at least one row, or known to be
+# (`marker`: a `vctrs::unspecified()` column, named in the tbl's `$unspecified`,
+# which counts with no rows too)? The one rule of joins, bind_rows() and the set
+# operations. It reads the column's null count, so callers ask only where the
+# answer decides between a result and dplyr's incompatible-type error.
+bool_column_unspecified <- function(ptr, idx, marker = FALSE) {
+  if (isTRUE(marker)) {
+    return(TRUE)
+  }
+  n_rows <- gpu_dim(ptr)[1]
+  n_rows > 0L && gpu_null_counts(ptr, idx)[[1]] == n_rows
+}
+
 # dplyr gives a logical key that is all NA (vctrs "unspecified") the type of the
 # key it is joined to. That depends on the values, so it is checked when the join
 # runs: all null with rows, or a `vctrs::unspecified()` column (`cast$marker`),
 # passes; anything else is an incompatible-type error.
 check_unspecified_join_key <- function(ptr, idx, cast, by) {
-  if (isTRUE(cast$marker)) {
-    return(invisible())
-  }
-  n_rows <- gpu_dim(ptr)[1]
-  if (n_rows == 0L || gpu_null_counts(ptr, idx)[[1]] != n_rows) {
+  if (!bool_column_unspecified(ptr, idx, cast$marker)) {
     abort_join_incompatible_type(by$left[cast$idx], by$right[cast$idx],
                                  cast$left_type, cast$right_type,
                                  cast$left_levels, cast$right_levels,
@@ -833,17 +843,22 @@ check_unspecified_join_key <- function(ptr, idx, cast, by) {
   invisible()
 }
 
-# Replace a checked all-NA logical join key with a null column of the other
-# side's physical type
-cast_unspecified_join_key <- function(ptr, idx, cast) {
+# Replace the checked all-NA logical column `idx` (0-based) of `ptr` with a null
+# column of `type`'s physical type, in the same position.
+null_column_in_place <- function(ptr, idx, type) {
   n_rows <- gpu_dim(ptr)[1]
   n_col <- gpu_dim(ptr)[2]
   bound <- gpu_bind_cols_impl(list(
-    ptr, gpu_make_null_column(n_rows, gpu_physical_type(cast$type))
+    ptr, gpu_make_null_column(n_rows, gpu_physical_type(type))
   ))
   order <- seq_len(n_col) - 1L
   order[idx + 1L] <- n_col
   gpu_select(bound, order)
+}
+
+# A checked all-NA logical join key becomes a null column of the other side's type
+cast_unspecified_join_key <- function(ptr, idx, cast) {
+  null_column_in_place(ptr, idx, cast$type)
 }
 
 # One side of a key-cast pair, cast to the pair's common type.
