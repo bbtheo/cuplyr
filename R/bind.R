@@ -589,7 +589,17 @@ bind_rows_gpu_run <- function(dots, .id, call) {
   # Zero-column tables carry their row count on the R side (new_tbl_gpu()),
   # which the concatenation can't see.
   no_cols <- vapply(dots, function(x) length(x$schema$names) == 0L, logical(1))
-  row_counts <- vapply(dots, function(x) as.integer(nrow(x)), integer(1))
+  row_counts <- vapply(seq_along(dots), function(i) {
+    x <- dots[[i]]
+    if (!no_cols[[i]] && !is.null(ptr <- .subset2(x, "ptr"))) {
+      # (dplyr's own bind_rows() reaches here from vctrs' frames: a table whose data
+      # is gone names `call`)
+      n <- gpu_dim_or_gone(ptr)[[1L]]
+      if (is.na(n)) table_gone_abort(NULL, call)
+      return(n)
+    }
+    as.integer(nrow(x))
+  }, integer(1))
   if (anyNA(row_counts)) {
     stop("`bind_rows()` of tables with no columns needs known row counts.",
          call. = FALSE)

@@ -211,3 +211,33 @@ test_that("gpu_object_info() of a lazy plan is valid only while every table it r
   scan <- unserialize(serialize(filter(read_parquet_gpu(path, lazy = TRUE), x > 1), NULL))
   expect_true(gpu_object_info(scan)$valid)
 })
+
+test_that("dplyr's own bind_rows() of a restored table names dplyr's call", {
+  skip_if_no_gpu()
+  h <- restored_285()
+  live <- tbl_gpu(tibble::tibble(k = 1:2, x = c(1, 2)), lazy = FALSE)
+  # (vctrs hands the bind to cuplyr from inside vec_proxy())
+  errs <- list(
+    tryCatch(dplyr::bind_rows(live, h), error = function(e) e),
+    tryCatch(dplyr::bind_rows(h, live), error = function(e) e)
+  )
+  for (err in errs) {
+    expect_s3_class(err, "cuplyr_error_table_invalid")
+    expect_identical(conditionCall(err)[[1L]], quote(dplyr::bind_rows))
+  }
+})
+
+test_that("a set operation that checks a restored all-NA logical column names the set operation", {
+  skip_if_no_gpu()
+  gone <- unserialize(serialize(tbl_gpu(tibble::tibble(u = c(NA, NA), k = 1:2), lazy = FALSE), NULL))
+  live <- tbl_gpu(tibble::tibble(u = c("a", "b"), k = 3:4), lazy = FALSE)
+  err <- tryCatch(union_all(gone, live), error = function(e) e)
+  expect_s3_class(err, "cuplyr_error_table_invalid")
+  expect_identical(conditionCall(err)[[1L]], quote(union_all))
+  err <- tryCatch(setdiff(live, gone), error = function(e) e)
+  expect_s3_class(err, "cuplyr_error_table_invalid")
+  expect_identical(conditionCall(err)[[1L]], quote(setdiff))
+  # a live all-NA logical column still takes the other side's type
+  ok <- union_all(tbl_gpu(tibble::tibble(u = c(NA, NA), k = 1:2), lazy = FALSE), live)
+  expect_identical(collect(ok)$u, c(NA, NA, "a", "b"))
+})
