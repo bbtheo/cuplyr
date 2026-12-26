@@ -1006,6 +1006,36 @@ IntegerVector gpu_dim(SEXP xptr) {
     return IntegerVector::create(view.num_rows(), view.num_columns());
 }
 
+// gpu_dim() that does not throw for a NULL address (what readRDS()/unserialize() leave of
+// a saved table): both counts are NA, which no table has, and the caller raises its own
+// error. Everything else behaves as gpu_dim() does. Verbs read a size on their way in, so
+// one cheap test here beats a tryCatch() there.
+// [[Rcpp::export]]
+IntegerVector gpu_dim_or_gone(SEXP xptr) {
+    using namespace cuplyr;
+    if (TYPEOF(xptr) == EXTPTRSXP && R_ExternalPtrAddr(xptr) == nullptr) {
+        return IntegerVector::create(NA_INTEGER, NA_INTEGER);
+    }
+    return gpu_dim(xptr);
+}
+
+// Does the external pointer hold a usable table? FALSE for a NULL address (what
+// readRDS()/unserialize() leave of a saved table) and for a released one.
+// [[Rcpp::export]]
+bool gpu_table_usable(SEXP xptr) {
+    using namespace cuplyr;
+    if (TYPEOF(xptr) != EXTPTRSXP) return false;
+    auto* p = static_cast<GpuTablePtr*>(R_ExternalPtrAddr(xptr));
+    return p != nullptr && *p && !(*p)->released;
+}
+
+// Is the external pointer's address NULL (a table restored by readRDS()/unserialize())?
+// FALSE for a released table, which keeps its own error.
+// [[Rcpp::export]]
+bool gpu_table_gone(SEXP xptr) {
+    return TYPEOF(xptr) == EXTPTRSXP && R_ExternalPtrAddr(xptr) == nullptr;
+}
+
 // [[Rcpp::export]]
 List gpu_head(SEXP xptr, int n, CharacterVector col_names) {
     using namespace cuplyr;

@@ -52,7 +52,8 @@ parquet_files_label <- function(paths) {
 # for wrap_gpu_call() (retry, then `cuplyr_error_gpu_oom`), with the file added
 # to the message that wrap_gpu_call() quotes.
 parquet_cpp_error <- function(e, path, kind = "invalid", what = "read", pushed = character()) {
-  if (inherits(e, "cuplyr_error_parquet") || is_gpu_fatal_error(e)) {
+  # (a table restored from disk: wrap_gpu_call() raises its own error, with the user's call)
+  if (inherits(e, "cuplyr_error_parquet") || is_gpu_fatal_error(e) || is_table_gone(e)) {
     stop(e)
   }
   if (is_gpu_oom_error(e)) {
