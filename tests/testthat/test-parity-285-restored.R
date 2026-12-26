@@ -217,6 +217,50 @@ test_that("joins, binds and set operations with one restored side raise the erro
   }
 })
 
+# --- uses that read the table's size before any GPU step ----------------------
+#
+# min()/max() planning, vector constants, zero-column results, rowwise, `[`,
+# `[[`, slice_sample() and vctrs read the row count first: the same error there.
+
+test_that("verbs that read the row count first raise the same error", {
+  skip_if_no_gpu()
+  df <- p285_df()
+  eager <- p285_restore_raw(tbl_gpu(df, lazy = FALSE))
+  lazy0 <- p285_restore_raw(tbl_gpu(df, lazy = TRUE))
+  lazy2 <- p285_restore_raw(arrange(tbl_gpu(df, lazy = TRUE), x))
+  run <- function(expr) {
+    out <- expr
+    if (inherits(out, "tbl_gpu")) collect(out) else out
+  }
+  for (nm in c("eager", "lazy0", "lazy2")) {
+    h <- list(eager = eager, lazy0 = lazy0, lazy2 = lazy2)[[nm]]
+    lab <- function(what) paste0(what, " (", nm, ")")
+    p285_expect_gone(run(summarise(h, m = min(x))), lab("summarise(min())"))
+    p285_expect_gone(run(summarise(h, m = max(x, na.rm = TRUE))), lab("summarise(max(na.rm))"))
+    p285_expect_gone(run(mutate(h, m = max(x))), lab("mutate(max())"))
+    p285_expect_gone(run(filter(h, x == max(x))), lab("filter(max())"))
+    p285_expect_gone(run(mutate(h, y = 1:4)), lab("mutate(vector constant)"))
+    p285_expect_gone(run(transmute(h)), lab("transmute()"))
+    p285_expect_gone(run(select(h, !everything())), lab("select(nothing)"))
+    p285_expect_gone(run(slice_sample(h, n = 2)), lab("slice_sample()"))
+    p285_expect_gone(run(mutate(rowwise(h), t = x + 1)), lab("rowwise mutate()"))
+    p285_expect_gone(run(h[1:2, ]), lab("[i, ]"))
+    p285_expect_gone(run(h[["x"]]), lab("[[name]]"))
+    p285_expect_gone(run(h[[1, "x"]]), lab("[[i, j]]"))
+    p285_expect_gone(run(vctrs::vec_slice(h, 1:2)), lab("vec_slice()"))
+  }
+  p285_expect_gone(eager["x"], "eager [j]")
+})
+
+test_that("write_parquet_gpu() of a restored table raises the same error", {
+  skip_if_no_gpu()
+  for (lazy in c(FALSE, TRUE)) {
+    h <- p285_restore_raw(tbl_gpu(p285_df(), lazy = lazy))
+    path <- withr::local_tempfile(fileext = ".parquet")
+    p285_expect_gone(write_parquet_gpu(h, path), paste("write_parquet_gpu, lazy =", lazy))
+  }
+})
+
 # --- gpu_object_info() and verify_gpu_data() ----------------------------------
 
 test_that("gpu_object_info() reports a restored table's pointer as invalid", {
