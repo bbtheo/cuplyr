@@ -48,7 +48,7 @@ test_that("#171: roll_min()/roll_max() on a plain vector keep the input's type",
     got <- roll_max(t, 2)
     expect_s3_class(got, "POSIXct")
     expect_identical(attr(got, "tzone"), attr(t, "tzone"), info = tz)
-    expect_identical(unclass(got), unclass(t)[c(NA, 1L, NA, NA, 4L)], info = tz)
+    expect_identical(as.numeric(got), as.numeric(t)[c(NA, 1L, NA, NA, 4L)], info = tz)
   }
 })
 
@@ -168,7 +168,10 @@ test_that("#171: frollmin()/frollmax() on the GPU are doubles, as data.table giv
   }
   p171_native(df, pipe)
   p171_native(df, function(d) mutate(group_by(d, g), a = data.table::frollmax(i, 2)))
-  p171_native(df[0, ], function(d) mutate(d, a = data.table::frollmin(i, 2)))
+  # data.table returns a 0-length input as it is (an integer(0) here) and a double for any
+  # other length; a plan can't know the row count, so only the 0-row type differs
+  p171_native(df[0, ], function(d) mutate(d, a = data.table::frollmin(i, 2)),
+              ignore_col_types = "data.table::frollmin() returns a 0-length input unchanged")
   # dates and date-times give data.table's day and second counts; the GPU may send them to
   # the CPU, so only the result is pinned here
   expect_same_as_dplyr(df, function(d) {
