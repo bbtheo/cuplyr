@@ -325,6 +325,12 @@ bind_cols_gpu <- function(dots, .name_repair, call) {
     else is.data.frame(x) && ncol(x) == 0L
   }, logical(1))
   sizes <- vapply(dots, function(x) {
+    if (is_tbl_gpu(x) && !is.null(ptr <- .subset2(x, "ptr")) && length(x$schema$names) > 0L) {
+      # (vctrs calls this from its own frames: a table whose data is gone names `call`)
+      n <- gpu_dim_or_gone(ptr)[[1L]]
+      if (is.na(n)) table_gone_abort(NULL, call)
+      return(n)
+    }
     as.integer(if (is_tbl_gpu(x) || is.data.frame(x)) nrow(x) else vctrs::vec_size(x))
   }, integer(1))
   if (anyNA(sizes)) {
@@ -511,7 +517,7 @@ bind_list_column_reason <- function(dots) {
 bind_on_cpu <- function(verb, dots, ..., reason, reupload, rowwise_from) {
   # (computed first, so the notice can size what is collected)
   dots <- lapply(dots, fallback_materialize)
-  size <- do.call(fallback_size, unname(dots))
+  size <- fallback_size_of(unname(dots))
   cuplyr_fallback_notify(verb, reason = reason,
                          rows = size$rows, cols = size$cols, bytes = size$bytes)
   was_lazy <- reupload && any(vapply(dots, is_lazy, logical(1)))
@@ -583,7 +589,17 @@ bind_rows_gpu_run <- function(dots, .id, call) {
   # Zero-column tables carry their row count on the R side (new_tbl_gpu()),
   # which the concatenation can't see.
   no_cols <- vapply(dots, function(x) length(x$schema$names) == 0L, logical(1))
-  row_counts <- vapply(dots, function(x) as.integer(nrow(x)), integer(1))
+  row_counts <- vapply(seq_along(dots), function(i) {
+    x <- dots[[i]]
+    if (!no_cols[[i]] && !is.null(ptr <- .subset2(x, "ptr"))) {
+      # (dplyr's own bind_rows() reaches here from vctrs' frames: a table whose data
+      # is gone names `call`)
+      n <- gpu_dim_or_gone(ptr)[[1L]]
+      if (is.na(n)) table_gone_abort(NULL, call)
+      return(n)
+    }
+    as.integer(nrow(x))
+  }, integer(1))
   if (anyNA(row_counts)) {
     stop("`bind_rows()` of tables with no columns needs known row counts.",
          call. = FALSE)
@@ -608,7 +624,7 @@ bind_rows_gpu_run <- function(dots, .id, call) {
                                     labels = if (!is.null(.id)) source_names)
 
   if (isTRUE(unified$cpu_tz)) {
-    size <- do.call(fallback_size, unname(dots))
+    size <- fallback_size_of(unname(dots))
     cuplyr_fallback_notify(
       "bind_rows",
       reason = "a Date next to a non-UTC POSIXct is cast to local midnight of that zone, which R computes exactly (DST included).",

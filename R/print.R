@@ -89,7 +89,15 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
     return(unmaterialized_lines(x, width))
   }
 
-  tbl_gpu_body_lines(x, width, body_w, "A tbl_gpu")
+  # The data of a table restored from disk is gone: the message in place of the rows
+  res <- tryCatch(tbl_gpu_body_lines(x, width, body_w, "A tbl_gpu"), error = function(e) e)
+  if (inherits(res, "error")) {
+    if (is_table_gone(res)) {
+      return(lazy_failure_lines(x, table_gone_condition(), width, lazy = FALSE))
+    }
+    stop(res)
+  }
+  res
 }
 
 #' @export
@@ -115,23 +123,32 @@ unmaterialized_lines <- function(x, width) {
 }
 
 # A lazy table whose plan failed: the header with unknown rows, the schema, the
-# plan size and the condition's message. print() never re-raises it.
-lazy_failure_lines <- function(x, err, width) {
+# plan size and the condition's message. print() never re-raises it. `lazy = FALSE`:
+# an eager table whose data is gone, without the plan lines.
+lazy_failure_lines <- function(x, err, width, lazy = TRUE) {
   ncols <- length(.subset2(x, "schema")$names)
   dims <- sub("^1", "??", pillar::dim_desc(matrix(0L, 1L, ncols)))
   sum <- c(dims, lazy_grouping_sum(x))
   msg <- strsplit(conditionMessage(err), "\n", fixed = TRUE)[[1L]]
   if (length(msg) == 0L) msg <- ""
+  if (is_table_gone(err)) {
+    # (rlang wrapped the message at the console width: wrap its paragraphs at `width`)
+    paras <- table_gone_text()
+    msg <- paste0(c("", rep(paste0(cli::symbol$info, " "), length(paras) - 1L)), paras)
+  }
   failed <- unlist(lapply(seq_along(msg), function(k) {
-    wrap_text(msg[[k]], width, if (k == 1L) "# Plan failed: " else "#   ")
+    wrap_text(msg[[k]], width, if (k == 1L) (if (lazy) "# Plan failed: " else "# ") else "#   ")
   }))
   c(
-    tbl_gpu_header(x, width, sum, name = "A tbl_gpu [lazy]"),
+    tbl_gpu_header(x, width, sum, name = if (lazy) "A tbl_gpu [lazy]" else "A tbl_gpu"),
     pillar::style_subtle(schema_line(.subset2(x, "schema"), width, .subset2(x, "unspecified"))),
-    pillar::style_subtle(wrap_text(
-      paste0("Operations pending: ", ast_count_ops(.subset2(x, "lazy_ops"))), width, "# ")),
+    if (lazy) {
+      pillar::style_subtle(wrap_text(
+        paste0("Operations pending: ", ast_count_ops(.subset2(x, "lazy_ops"))), width, "# "))
+    },
     pillar::style_subtle(failed),
-    lazy_footer(width)
+    # (the hint to collect() would contradict "the GPU data is gone")
+    if (lazy && !is_table_gone(err)) lazy_footer(width)
   )
 }
 

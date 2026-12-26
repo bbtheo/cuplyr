@@ -83,25 +83,39 @@ glimpse.tbl_gpu <- function(x, width = NULL, ...) {
     materialized <- res
   }
 
-  dims <- dim(materialized)
+  # Everything that reads the data comes before the first line is written. A table
+  # whose data is gone (restored from disk) shows the message in place of the rows.
+  shown <- tryCatch(
+    list(
+      dims = dim(materialized),
+      grouping = tbl_sum(materialized)[-1L],
+      body = glimpse_body_lines(preview_frame(materialized, rows), width)
+    ),
+    error = function(e) e
+  )
+  if (inherits(shown, "error")) {
+    if (!is_table_gone(shown)) stop(shown)
+    glimpse_lazy_failure(x, table_gone_condition(), lazy_line, failed = "")
+    return(invisible(x))
+  }
+  dims <- shown$dims
   if (!is.null(scan_rows)) dims[1L] <- scan_rows
 
   cat("Rows: ", if (is.na(dims[1])) "??" else count_label(dims[1]), "\n", sep = "")
   cat("Columns: ", count_label(dims[2]), "\n", sep = "")
   cat(lazy_line)
 
-  grouping <- tbl_sum(materialized)[-1L]
-  if (length(grouping) > 0L) {
-    cat(names(grouping), ": ", grouping, "\n", sep = "")
+  if (length(shown$grouping) > 0L) {
+    cat(names(shown$grouping), ": ", shown$grouping, "\n", sep = "")
   }
 
-  writeLines(glimpse_body_lines(preview_frame(materialized, rows), width))
+  writeLines(shown$body)
   invisible(x)
 }
 
 # glimpse() of a lazy table whose plan failed or was not run: unknown rows, the
 # stored schema, and the condition's message
-glimpse_lazy_failure <- function(x, err, lazy_line) {
+glimpse_lazy_failure <- function(x, err, lazy_line, failed = "Plan failed: ") {
   schema <- .subset2(x, "schema")
   col_names <- display_names(schema$names)
   cat("Rows: ??\n")
@@ -109,7 +123,7 @@ glimpse_lazy_failure <- function(x, err, lazy_line) {
   cat(lazy_line)
   if (!is.null(err)) {
     msg <- strsplit(conditionMessage(err), "\n", fixed = TRUE)[[1L]]
-    cat(paste0(c("Plan failed: ", rep("  ", max(length(msg), 1L) - 1L)), msg), sep = "\n")
+    cat(paste0(c(failed, rep("  ", max(length(msg), 1L) - 1L)), msg), sep = "\n")
   }
   grouping <- lazy_grouping_sum(x)
   if (length(grouping) > 0L) {

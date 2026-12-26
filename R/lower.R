@@ -820,12 +820,14 @@ cast_join_key_column <- function(ptr, idx, from_type, to_type, levels) {
 # (`marker`: a `vctrs::unspecified()` column, named in the tbl's `$unspecified`,
 # which counts with no rows too)? The one rule of joins, bind_rows() and the set
 # operations. It reads the column's null count, so callers ask only where the
-# answer decides between a result and dplyr's incompatible-type error.
+# answer decides between a result and dplyr's incompatible-type error. (The set
+# operations ask before any wrap_gpu_call(): a table restored from disk raises its
+# own error there, with the user's call.)
 bool_column_unspecified <- function(ptr, idx, marker = FALSE) {
   if (isTRUE(marker)) {
     return(TRUE)
   }
-  n_rows <- gpu_dim(ptr)[1]
+  n_rows <- gpu_dim_live(ptr)[1]
   n_rows > 0L && gpu_null_counts(ptr, idx)[[1]] == n_rows
 }
 

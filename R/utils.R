@@ -238,6 +238,82 @@ is_gpu_fatal_error <- function(e) {
        !is.null(gpu_fatal_marker(conditionMessage(e))))
 }
 
+# The binding's error for a table whose external pointer has a NULL address, what
+# readRDS(), load() and unserialize() leave of a tbl_gpu (gpu_table.hpp).
+is_table_gone_error <- function(e) {
+  inherits(e, "cuplyr::TableGoneError")
+}
+
+# The message of table_gone_abort(): what happened, why, what to do.
+table_gone_text <- function() {
+  c(
+    "The GPU data of this tbl_gpu is gone: it was saved and restored (`saveRDS()`, `save()`, `serialize()`) or sent to another R process.",
+    i = "GPU data lives only in the R session that made it, so a tbl_gpu can't be saved or sent to a worker.",
+    i = "`collect()` it before saving or sending it, and call `tbl_gpu()` on the data frame where it is needed."
+  )
+}
+
+# The error every use of such a table raises, with the user's call: that of `frame`,
+# a frame of the user's call, or `call` itself.
+table_gone_abort <- function(frame = parent.frame(),
+                             call = if (!is.null(frame)) verb_error_call(frame)) {
+  rlang::abort(
+    table_gone_text(),
+    class = "cuplyr_error_table_invalid",
+    call = call
+  )
+}
+
+# gpu_dim() of a table's pointer; a NULL address raises the restored-table error with the
+# user's call (that of `frame`, or `call`, a promise evaluated only then) instead of the
+# binding's. For reads that come before any wrap_gpu_call(): the binding returns NA for
+# such a pointer, so a table that is there costs one test and no tryCatch().
+gpu_dim_live <- function(ptr, frame = parent.frame(), call = verb_error_call(frame)) {
+  d <- gpu_dim_or_gone(ptr)
+  if (is.na(.subset(d, 1L))) table_gone_abort(NULL, call = call)
+  d
+}
+
+# The error table_gone_abort() raises, for print() and glimpse() to show the message
+table_gone_condition <- function() {
+  tryCatch(table_gone_abort(NULL), error = function(e) e)
+}
+
+# Does `e` say that a table's GPU data is gone (raised by the binding, or already
+# classed by an inner wrapper)?
+is_table_gone <- function(e) {
+  is_table_gone_error(e) || inherits(e, "cuplyr_error_table_invalid")
+}
+
+# The in-memory tables the plan of `x` reads: its own pointer (what a source node with
+# none falls back to) and those its nodes hold (a source's, a join side's). A walk of
+# `lazy_ops` in R, no GPU work; a plan over a file holds none.
+plan_table_ptrs <- function(x) {
+  ptrs <- list()
+  add <- function(p) if (inherits(p, "externalptr")) ptrs[[length(ptrs) + 1L]] <<- p
+  walk <- function(node) {
+    while (inherits(node, "ast_node")) {
+      add(.subset2(node, "source_ptr"))
+      add(.subset2(node, "left_ptr"))
+      add(.subset2(node, "right_ptr"))
+      if (identical(.subset2(node, "type"), "join")) {
+        walk(.subset2(node, "left"))
+        node <- .subset2(node, "right")
+      } else {
+        node <- .subset2(node, "input")
+      }
+    }
+  }
+  add(.subset2(x, "ptr"))
+  walk(.subset2(x, "lazy_ops"))
+  ptrs
+}
+
+# Does the plan of `x` read a table restored from disk (a NULL address)?
+plan_table_gone <- function(x) {
+  any(vapply(plan_table_ptrs(x), gpu_table_gone, logical(1)))
+}
+
 wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   state <- gpu_wrap_state
   depth <- state$depth
@@ -274,6 +350,12 @@ wrap_gpu_call <- function(op_name, expr, reword = TRUE) {
   gpu_scope_close(scope, NULL)
   scope <- NULL
 
+  # A table restored from disk has no GPU data: its own error, never retried or
+  # reworded (the classed error passes the outer wrappers)
+  if (is_table_gone_error(err)) {
+    table_gone_abort(parent.frame())
+  }
+  if (inherits(err, "cuplyr_error_table_invalid")) stop(err)
   # A sticky CUDA error is raised at once, by the innermost wrapper (the
   # classed error passes the outer ones): no gc(), no retry
   if (is_gpu_fatal_error(err)) {

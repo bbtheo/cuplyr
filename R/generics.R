@@ -550,7 +550,7 @@ is_tbl_gpu_field <- function(name) {
   # is the row numbers (one compact sequence), then one row of the column is
   # gathered on the GPU.
   m <- if (has_pending_ops(x)) compute(x) else x
-  n <- gpu_dim(.subset2(m, "ptr"))[[1L]]
+  n <- gpu_dim_live(.subset2(m, "ptr"))[[1L]]
   rows <- seq_len(n)
   row_stub <- tibble::new_tibble(stats::setNames(rep(list(rows), length(nms)), nms), nrow = n)
   row <- with_user_call(`[[`(row_stub, ...), this_call)
