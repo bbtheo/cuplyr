@@ -71,6 +71,34 @@ test_that("a pattern whose program can be 2,048 bytes is declined in every funct
   p330_expect_declined(p330_spaces)
 })
 
+# Each term of the size, pinned by a pattern exactly 2,048 bytes on 26.10:
+# nine start leaves (S = 10, three 16-byte blocks of start ids), I = 119
+p330_starts <- paste0("a{102}|", paste(letters[2:9], collapse = "|"))
+# fifty `\w` share one class with no ranges: I = 120, C = 1, L = 0
+p330_word <- paste0("^", strrep("\\w", 50), strrep("a", 67), "$")
+# a POSIX class written as nine items that libcudf merges to eight ranges
+p330_posix <- paste0("^", strrep("[[:space:]]", 10), strrep("a", 58), "$")
+# a keyword list between `\b`s: three start leaves (BOW, BOL, EOL, before the
+# capture group), so one block of start ids. Twenty 4-letter words: I = 112,
+# 1,904 bytes on 26.10. With one word 9 letters longer: I = 121, 2,048 bytes.
+p330_words <- sprintf("wd%02d", 1:20)
+p330_keywords <- paste0("\\b(", paste(p330_words, collapse = "|"), ")\\b")
+p330_keywords_2048 <- paste0("\\b(", paste(c(p330_words[-20], "wd20abcdefghi"), collapse = "|"), ")\\b")
+
+test_that("every term of the size counts: start ids, shared classes, merged ranges", {
+  skip_if_no_gpu()
+  expect_identical(p330_instructions(p330_starts), 119L)
+  expect_identical(p330_instructions(p330_word), 120L)
+  expect_identical(p330_instructions(p330_posix), 71L)
+  expect_identical(p330_instructions(p330_keywords), 112L)
+  expect_identical(p330_instructions(p330_keywords_2048), 121L)
+  p330_expect_declined(p330_starts, "grepl")
+  p330_expect_declined(c(p330_word, p330_posix))
+  p330_expect_declined(p330_keywords_2048, "grepl")
+  # a keyword list well below the size stays on the GPU (plan only)
+  p265_expect_plan(p330_keywords, TRUE)
+})
+
 test_that("patterns well away from 2,048 bytes stay on the GPU", {
   skip_if_no_gpu()
   p265_expect_plan(c(p330_plain(110L), p330_plain(115L), p330_plain(130L), p330_plain(140L)),
