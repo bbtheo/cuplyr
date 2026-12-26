@@ -1,10 +1,11 @@
 # cuplyr (development version)
 
-* `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern whose compiled GPU
-  program is about 2,048 bytes (for a plain pattern 120 to 123 instructions) on
-  the CPU, with the usual notice. libcudf's regex kernel writes past its shared
-  memory for a program of exactly that size, which can make the GPU unusable
-  (#330).
+* `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern that compiles to
+  a GPU program of about 2,048 bytes on the CPU, with the usual notice. A plain
+  pattern such as `^a{118}$` is one of them, and so is a shorter one with many
+  bracket expressions such as `[a-c]`. libcudf's regex kernel writes past its
+  shared memory for a program of exactly that size, which can make the GPU
+  unusable (#330).
 
 * `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
   `symdiff()` and `setequal()` on `tbl_gpu` tables accept a logical column that

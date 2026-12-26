@@ -612,9 +612,14 @@ and gives either the cuDF pattern or a reason for the CPU.
 - **A program that could be exactly 2,048 bytes is declined** (`regex_shmem_decline()`, the last rule
   of `regex_gpu_plan()`): libcudf asks for shared memory when the program is smaller than 2,048 bytes
   but uses it up to and including 2,048, so the kernel writes into a zero-byte buffer. The size is
-  bounded from the host-compiled instruction count plus the classes, class ranges and start ids that
-  `regex_parse()` counts; a pattern within 16 bytes of 2,048 goes to the CPU, unless libcudf's literal
-  fast path answers it without the kernel. The rule can go once the minimum libcudf has the fix.
+  `H + 16 I + 16 ceiling(S/4) + 16 C + 8 L`; `I` (instructions) comes from a host compile
+  (`gpu_regex_fast_path()`), and `regex_parse()` counts the rest: `C` exactly, `L` from both sides
+  (exact for a bracket of ASCII only), and `S` (start ids: the leaves of `build_start_ids()`, which
+  walks ORs only, so an anchor or a capture marker is a leaf, `regex_leaf_seq()`) from above. A
+  pattern within 16 bytes of 2,048 goes to the CPU: 120 to 123 instructions for a pattern with at
+  most three start ids (`^a{118}$`, `\b(foo|bar)\b`), wider with more. A pattern libcudf's literal
+  fast path answers without the kernel stays, on the releases read (26.04 to 26.12,
+  `regex_fast_path_read()`). The rule can go once the minimum libcudf has the fix.
 - **Patterns where the engines disagree are declined**: `{,m}`, which TRE misreads, and a counted
   repetition of a negated class, for which TRE's answer on a row depends on the other rows.
   `sub()`/`gsub()` also decline `|`, groups, lazy quantifiers and patterns that match the empty

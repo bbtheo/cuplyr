@@ -77,7 +77,10 @@ regex_cps_runs <- function(cps) {
   starts <- c(1L, which(diff(cps) != 1L) + 1L)
   list(lo = cps[starts], hi = cps[c(starts[-1L] - 1L, length(cps))])
 }
-# `\s` (and `\S`) is a bracket of eight ranges
+# A bracket body writes a run of two code points as two characters, any other
+# run as one item (regex_cps_body()).
+regex_runs_items <- function(runs) sum(ifelse(runs$hi == runs$lo + 1L, 2L, 1L))
+# `\s` (and `\S`) is a bracket of eight runs, written as nine items
 regex_space_runs <- regex_cps_runs(regex_posix_cps[["space"]])
 
 # A function so a test can stand in for it.
@@ -114,6 +117,46 @@ regex_eps_alt <- function(branches) {
   list(ep = ep, es = es,
        oa = max(es, vapply(branches, `[[`, 0, "oa")),
        ob = max(ep, vapply(branches, `[[`, 0, "ob")))
+}
+
+# Start ids, for the size of libcudf's program (regex_shmem_decline()).
+# reprog::build_start_ids() walks from the first instruction through OR
+# instructions only, without remembering where it has been, and every other
+# instruction it reaches is one id: a character, a class, `.`, an anchor, a
+# capturing group's opening marker, END. A non-capturing group is a NOP
+# (collapse_nops()), so it is not a leaf. Each parsed piece carries `lv` (the
+# ids reached from its start, one per path) and `sk` (the paths through ORs
+# alone that leave it, to what follows). Unlike the empty-path counts above,
+# an anchor or a capture marker stops the walk: one id and no way past.
+regex_leaf_seq <- function(items) {
+  lv <- 0
+  sk <- 1
+  for (it in rev(items)) {
+    lv <- it$lv + it$sk * lv
+    sk <- it$sk * sk
+  }
+  list(lv = regex_eps_cap(lv), sk = regex_eps_cap(sk))
+}
+
+# the OR instructions of an alternation reach every branch
+regex_leaf_alt <- function(branches) {
+  if (length(branches) == 1L) return(branches[[1L]][c("lv", "sk")])
+  list(lv = regex_eps_cap(sum(vapply(branches, `[[`, 0, "lv"))),
+       sk = regex_eps_cap(sum(vapply(branches, `[[`, 0, "sk"))))
+}
+
+# `x` repeated `lo` to `hi` times: one OR in front of an optional (`lo` = 0)
+# piece leads to the first copy, which is all the walk sees of the others
+# (regcomp.cpp: `?`, `*` and `{0,m}` are an OR in front of the copy, `+` and
+# `{n,}` an OR after it, and `{n,m}` writes the copies out, the optional ones
+# nested). Only the first copy of a capture group repeated more than once is
+# written without its marker (expand_counted_items()), so the walk reaches the
+# body's ids instead of the marker.
+regex_leaf_repeat <- function(x, lo, counted) {
+  # a body that can match nothing never gets here (regex_parse() declines it)
+  if (x$sk > 0) return(list(lv = 1e15, sk = 1e15))
+  body <- counted && lo > 1 && identical(x$kind, "group")
+  list(lv = if (body) x$blv else x$lv, sk = if (lo == 0) 1 else 0)
 }
 
 # `lo` to `hi` repeats of piece `x`: libcudf unrolls a count into copies, each
@@ -172,9 +215,9 @@ regex_parse <- function(pattern) {
   seen$cost <- 0
   # What the program's size in libcudf's shared memory depends on besides the
   # instructions (regex_shmem_decline()): `classes` bracket expressions (each one
-  # class, however often a count repeats it), `l_hi`/`l_lo` their ranges as
-  # written / after libcudf merges them, `w`/`W` for `\w` and `\W` (one class
-  # each, shared by every use).
+  # class, however often a count repeats it), `l_hi`/`l_lo` bounds of their
+  # ranges (count_class()), `w`/`W` for `\w` and `\W` (one class each, shared
+  # by every use).
   seen$classes <- 0L
   seen$l_hi <- 0L
   seen$l_lo <- 0L
@@ -187,11 +230,14 @@ regex_parse <- function(pattern) {
   # `[^[:digit:]]`...), which TRE reads differently under a count. `eps`: the
   # empty-path counts (regex_eps_seq()); by default one character, or for a
   # zero-width piece one path through it.
+  # `lf`: the start-id counts (regex_leaf_seq()); by default one instruction
+  # that stops the walk, a character, a class or an anchor.
   node <- function(s, null, cost, kind = "char", word = FALSE, bneg = FALSE, poison = FALSE,
-                   eps = if (null) list(ep = 1, es = 0, oa = 0, ob = 0) else list(ep = 0, es = 1, oa = 0, ob = 0)) {
+                   eps = if (null) list(ep = 1, es = 0, oa = 0, ob = 0) else list(ep = 0, es = 1, oa = 0, ob = 0),
+                   lf = list(lv = 1, sk = 0)) {
     seen$cost <- max(seen$cost, cost)
     c(list(s = s, null = null, cost = cost, kind = kind, word = word, bneg = bneg, poison = poison),
-      eps)
+      eps, lf)
   }
   # A parse error regex_gpu_plan() turns into "not ok" with this reason; `cost`
   # tells it whether R's own compile of the pattern is cheap enough to ask for
@@ -201,11 +247,19 @@ regex_parse <- function(pattern) {
                    list(message = reason, call = NULL, cost = seen$cost)))
   }
 
-  # one emitted bracket expression of `hi_items` items that merge to `lo_items`
-  count_class <- function(hi_items, lo_items) {
+  # One emitted bracket expression: `items` as written, `rlo`/`rhi` the code
+  # point ends of them. libcudf sorts them and merges the overlapping and the
+  # adjacent ones in packed UTF-8, where adjacent packed values are adjacent
+  # code points but not the other way round (U+07FF and U+0800). So the merge
+  # by code point is a lower bound of its range count, and the items an upper
+  # bound; for ASCII only, where packed UTF-8 is the code point, the merge is
+  # exact. A bracket with other characters counts its items, so the bound does
+  # not depend on libcudf merging those.
+  count_class <- function(items, rlo, rhi) {
+    merged <- regex_merged_ranges(rlo, rhi)
     seen$classes <- seen$classes + 1L
-    seen$l_hi <- seen$l_hi + hi_items
-    seen$l_lo <- seen$l_lo + lo_items
+    seen$l_lo <- seen$l_lo + merged
+    seen$l_hi <- seen$l_hi + if (all(rhi < 128L)) merged else items
   }
 
   parse_escape <- function() {
@@ -215,19 +269,19 @@ regex_parse <- function(pattern) {
     pos <<- pos + 2L
     switch(esc,
       d = {
-        count_class(1L, 1L)
+        count_class(1L, 0x30L, 0x39L)
         node("[0-9]", FALSE, 1)
       },
       D = {
-        count_class(1L, 1L)
+        count_class(1L, 0x30L, 0x39L)
         node("[^0-9]", FALSE, 1, poison = TRUE)
       },
       s = {
-        count_class(length(regex_space_runs$lo), length(regex_space_runs$lo))
+        count_class(regex_runs_items(regex_space_runs), regex_space_runs$lo, regex_space_runs$hi)
         node(paste0("[", regex_space_body, "]"), FALSE, 1)
       },
       S = {
-        count_class(length(regex_space_runs$lo), length(regex_space_runs$lo))
+        count_class(regex_runs_items(regex_space_runs), regex_space_runs$lo, regex_space_runs$hi)
         node(paste0("[^", regex_space_body, "]"), FALSE, 1, poison = TRUE)
       },
       w = {
@@ -238,13 +292,13 @@ regex_parse <- function(pattern) {
       W = {
         seen$W <- TRUE
         node("(?:\\W|\\n)", FALSE, 3, poison = TRUE,
-             eps = list(ep = 0, es = 2, oa = 2, ob = 0))
+             eps = list(ep = 0, es = 2, oa = 2, ob = 0), lf = list(lv = 2, sk = 0))
       },
       # TRE's `\b` also holds at both ends of the string, next to anything
       b = {
         seen$wordb <- TRUE
         node("(?:\\b|^|\\Z)", TRUE, 5, kind = "anchor",
-             eps = list(ep = 3, es = 0, oa = 0, ob = 3))
+             eps = list(ep = 3, es = 0, oa = 0, ob = 3), lf = list(lv = 3, sk = 0))
       },
       # TRE's `\B` never holds at an end of the string; cuDF's does next to a
       # non-word character. They agree when a word character is the neighbour
@@ -317,8 +371,7 @@ regex_parse <- function(pattern) {
         runs <- regex_cps_runs(regex_posix_cps[[name]])
         rlo <- c(rlo, runs$lo)
         rhi <- c(rhi, runs$hi)
-        # a run of two is written as two characters
-        items <- items + sum(ifelse(runs$hi == runs$lo + 1L, 2L, 1L))
+        items <- items + regex_runs_items(runs)
         has_class <- TRUE
         pos <<- close + 2L
         if (identical(peek(), "-") && !identical(peek(1L), "]")) {
@@ -350,7 +403,7 @@ regex_parse <- function(pattern) {
         items <- items + 1L
       }
     }
-    count_class(items, regex_merged_ranges(rlo, rhi))
+    count_class(items, rlo, rhi)
     node(paste0("[", if (neg) "^", paste(parts, collapse = ""), "]"), FALSE, 1,
          poison = neg && has_class)
   }
@@ -383,8 +436,11 @@ regex_parse <- function(pattern) {
       depth <<- depth - 1L
       seen$group <- TRUE
       # the capture group's two marker instructions
+      # the opening marker stops the start walk; `blv` is what it reaches when
+      # a count writes the first copy without the marker
       return(node(paste0("(", body$s, ")"), body$null, body$cost + 2, kind = "group",
-                  poison = body$poison, eps = body[c("ep", "es", "oa", "ob")]))
+                  poison = body$poison, eps = body[c("ep", "es", "oa", "ob")],
+                  lf = list(lv = 1, sk = 0, blv = body$lv)))
     }
     if (cur == "[") {
       parse_bracket()
@@ -461,7 +517,7 @@ regex_parse <- function(pattern) {
     }
     node(paste0(atom$s, q, if (lazy) "?"), atom$null || lo == 0,
          regex_repeat_cost(atom$cost, lo, hi), word = atom$word && lo >= 1, poison = atom$poison,
-         eps = regex_eps_repeat(atom, lo, hi))
+         eps = regex_eps_repeat(atom, lo, hi), lf = regex_leaf_repeat(atom, lo, counted))
   }
 
   parse_seq <- function() {
@@ -498,14 +554,14 @@ regex_parse <- function(pattern) {
              null = all(vapply(items, `[[`, NA, "null")),
              cost = sum(vapply(items, `[[`, 0, "cost")),
              poison = any(vapply(items, `[[`, NA, "poison"))),
-        regex_eps_seq(items))
+        regex_eps_seq(items), regex_leaf_seq(items))
     })
     out <- c(list(s = paste(vapply(parts, `[[`, "", "s"), collapse = "|"),
                   null = any(vapply(parts, `[[`, NA, "null")),
                   # one split instruction between neighbouring alternatives
                   cost = sum(vapply(parts, `[[`, 0, "cost")) + length(parts) - 1L,
                   poison = any(vapply(parts, `[[`, NA, "poison"))),
-             regex_eps_alt(parts))
+             regex_eps_alt(parts), regex_leaf_alt(parts))
     seen$cost <- max(seen$cost, out$cost)
     out
   }
@@ -518,10 +574,9 @@ regex_parse <- function(pattern) {
               wordb = seen$wordb, dot = seen$dot,
               classes = seen$classes + seen$w + seen$W,
               ranges_hi = seen$l_hi + seen$W, ranges_lo = seen$l_lo + seen$W,
-              # libcudf's start ids (leaves of the ORs at the start, one more
-              # for the terminator): at most the paths counted for the empty-path
-              # rule, which count anchors and capture markers it doesn't
-              starts_hi = out$es + out$ep + 1))
+              # libcudf's start ids: the leaves of the ORs at the start, END
+              # where the whole pattern can be skipped, and the terminator
+              starts_hi = regex_eps_cap(out$lv + out$sk + 1)))
 }
 
 # A replacement string with R's escapes resolved: `\c` is `c`, a lone trailing
@@ -554,22 +609,33 @@ regex_replacement <- function(replacement) {
 # once the minimum supported libcudf compares the same way in both places.
 #
 # The size is H + 16 I + 16 ceiling(S / 4) + 16 C + 8 L: the instructions I (the
-# public instructions_count()), S start ids (with the -1 terminator), C classes
-# and their L ranges; H is sizeof(reprog_device), 80 on 26.02 and 96 on 26.10.
-# C, L and S aren't public, so regex_parse() bounds them (S from above, the
-# merged L from below) and the pattern is declined when 2,048 lies within 16
-# bytes of the resulting band (a release whose struct grows by one block). For a
-# plain pattern that is 120 to 123 instructions. A pattern libcudf answers
-# without the kernel (its literal fast path, 26.10 and up) is not declined.
+# public instructions_count(), from a host compile), S start ids (with the -1
+# terminator), C classes and their L ranges; H is sizeof(reprog_device), 80 on
+# 26.02 and 96 on 26.10. C, L and S aren't public, so regex_parse() counts them:
+# C exactly, L from both sides (exact for a bracket of ASCII only, see
+# count_class()) and S from above (regex_leaf_seq()). The pattern is declined
+# when 2,048 lies within 16 bytes of the resulting band (a release whose struct
+# grows by one block). For a pattern with at most three start ids, which is
+# most (`^a{118}$`, `\b(foo|bar)\b`), that is 120 to 123 instructions; one with
+# more start ids has a wider band.
+#
+# A pattern libcudf answers without the kernel (get_literal_fast_path(), which
+# contains_re() uses for all three kinds and replace_re() for LITERAL_ONLY) is
+# not declined. That was read in the sources of 26.10, and 26.04 to 26.12 are
+# taken to be the same (regex_fast_path_read()); a release beyond them may use
+# the kernel for it, so there a literal of that size is declined like any other
+# pattern.
 # Returns the reason for declining, or NULL.
 regex_shmem_decline <- function(parsed, fn, call_text) {
-  fp <- tryCatch(gpu_regex_fast_path(parsed$s, parsed$dot), error = function(e) NULL)
-  if (is.null(fp)) {
-    return(sprintf("%s with a pattern whose GPU program could not be sized: not on the GPU.", call_text))
+  fp <- tryCatch(gpu_regex_fast_path(parsed$s, parsed$dot), error = function(e) e)
+  if (inherits(fp, "error")) {
+    # libcudf rejects a pattern R accepts; running it would fail there too
+    return(sprintf("%s with a pattern libcudf could not compile (%s): not on the GPU.",
+                   call_text, sub("\n.*$", "", conditionMessage(fp))))
   }
   kind <- fp$kind
   literal <- if (fn == "grepl") c("LITERAL_ONLY", "STARTS_WITH", "ENDS_WITH") else "LITERAL_ONLY"
-  if (!is.na(kind) && kind %in% literal) return(NULL)
+  if (!is.na(kind) && kind %in% literal && regex_fast_path_read()) return(NULL)
   i <- fp$instructions
   size_lo <- 80 + 16 * (i + 1 + parsed$classes) + 8 * parsed$ranges_lo
   size_hi <- 96 + 16 * (i + ceiling(parsed$starts_hi / 4) + parsed$classes) + 8 * parsed$ranges_hi
@@ -577,6 +643,24 @@ regex_shmem_decline <- function(parsed, fn, call_text) {
     return(sprintf("%s with a pattern whose compiled GPU program could be 2,048 bytes, the size at which libcudf's regex kernel writes past its shared memory.", call_text))
   }
   NULL
+}
+
+# Whether the literal fast path of the libcudf this binding was built against is
+# one whose contains_re() and replace_re() were read: 26.04 to 26.12, where a
+# program with a kind other than NONE never reaches the kernel. Read once.
+regex_fast_path_cache <- new.env(parent = emptyenv())
+regex_fast_path_read <- function() {
+  known <- regex_fast_path_cache$known
+  if (is.null(known)) {
+    known <- regex_fast_path_release(tryCatch(cuplyr_build_versions()[["libcudf"]], error = function(e) NA_character_))
+    regex_fast_path_cache$known <- known
+  }
+  known
+}
+regex_fast_path_release <- function(version) {
+  if (length(version) != 1L || is.na(version)) return(FALSE)
+  v <- tryCatch(numeric_version(version), error = function(e) NULL)
+  !is.null(v) && v >= "26.04" && v < "27"
 }
 
 # Can this regular expression (`fixed = FALSE`) run on the GPU with R's result?
@@ -631,7 +715,8 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
     return(no(sprintf("%s with a pattern whose optional parts and alternatives chain into more than %d paths that match nothing: the GPU engine's compiler walks each one.",
                       call_text, as.integer(regex_max_paths))))
   }
-  # the last rule: every other one has said ok
+  # sub() and gsub() decline more
+  repl <- NULL
   if (fn != "grepl") {
     if (parsed$alt) {
       return(no(sprintf("%s with `|` in the pattern: R takes the longest alternative, the GPU the first.", call_text)))
@@ -652,11 +737,9 @@ regex_gpu_plan <- function(pattern, fn, replacement = NULL) {
     if (is.null(repl)) {
       return(no(sprintf("%s with a back-reference (`\\1` to `\\9`) in the replacement: the GPU has no group substitution here.", call_text)))
     }
-    bad <- regex_shmem_decline(parsed, fn, call_text)
-    if (!is.null(bad)) return(no(bad))
-    return(list(ok = TRUE, pattern = parsed$s, replacement = repl, dotall = parsed$dot))
   }
+  # the last rule: every other one has said ok
   bad <- regex_shmem_decline(parsed, fn, call_text)
   if (!is.null(bad)) return(no(bad))
-  list(ok = TRUE, pattern = parsed$s, replacement = NULL, dotall = parsed$dot)
+  list(ok = TRUE, pattern = parsed$s, replacement = repl, dotall = parsed$dot)
 }
