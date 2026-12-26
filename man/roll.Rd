@@ -23,7 +23,7 @@ roll_sd(x, n, na.rm = FALSE)
 roll_median(x, n, na.rm = FALSE)
 }
 \arguments{
-\item{x}{A numeric vector.}
+\item{x}{A logical, numeric, \code{Date}, \code{POSIXct} or \code{bit64::integer64} vector.}
 
 \item{n}{A single positive whole number: the window width.}
 
@@ -46,7 +46,8 @@ produces \code{NA} for that position ("NA poisoning").
 \code{na.rm = TRUE}: a window is only ever \code{NA} because it doesn't yet have
 \code{n} physical elements available (the leading \code{n - 1} positions,
 always). Once a window has \code{n} elements, \code{NA}s within it are dropped
-before computing (an all-\code{NA} window still yields \code{NA}). This is what
+before computing (an all-\code{NA} window still yields \code{NA}, but see "Result
+types" for \code{frollmin()}/\code{frollmax()}). This is what
 \code{data.table::frollmean(x, n, na.rm = TRUE)} does: the leading
 incomplete positions stay \code{NA} even with \code{na.rm = TRUE}.
 
@@ -67,17 +68,23 @@ The GPU library has no rolling median, so a \code{mutate()} or \code{filter()} w
 \code{FALSE}, \code{FALSE}); any other value runs in dplyr on the CPU.
 
 \strong{Result types.} \code{roll_min()} and \code{roll_max()} return the type of \code{x}:
-integer, logical, double, \code{Date}, \code{POSIXct} (with the same time zone) and
-\code{bit64::integer64} (exact), on a vector, in dplyr on a data frame, on the
-GPU and in a \code{mutate()} that runs on the CPU. A leading incomplete window,
-an all-\code{NA} window, \code{n} longer than \code{x} and a zero-length \code{x} give a typed
-\code{NA} or an empty vector of that type; \code{NaN} reads as missing. Any other
-class gives a double. \code{roll_mean()}, \code{roll_sum()}, \code{roll_sd()} and
-\code{roll_median()} always return a double. data.table's \code{frollmin()} and
-\code{frollmax()} return a double for every input, as data.table does (a \code{Date}
-or \code{POSIXct} is then a day or second count, and runs on the CPU).
-One difference remains: \code{frollmin()} and \code{frollmax()} on the GPU read
-\code{NaN} as missing, where data.table keeps \code{NaN} in the windows around it.
+integer, logical, double, \code{Date}, \code{POSIXct} (with the same time zone; one
+without a \code{tzone} attribute gets \code{""}, the local zone) and \code{bit64::integer64}
+(exact), on a vector, in dplyr on a data frame, on the GPU and in a
+\code{mutate()} that runs on the CPU. A leading incomplete window, an all-\code{NA}
+window, \code{n} longer than \code{x} and a zero-length \code{x} give a typed \code{NA} or an
+empty vector of that type; \code{NaN} reads as missing. Any other input (a factor,
+say) gives a double, and a logical of any class a plain logical.
+\code{roll_mean()}, \code{roll_sum()}, \code{roll_sd()} and \code{roll_median()} always return a
+double. data.table's \code{frollmin()} and \code{frollmax()} return a double for every
+non-empty input, as data.table does (a \code{Date} or \code{POSIXct} is then a day or
+second count, and runs on the CPU), and a zero-length input unchanged.
+Two differences remain between \code{frollmin()}/\code{frollmax()} on the GPU and
+data.table. The GPU reads \code{NaN} as missing, where data.table keeps \code{NaN} in
+the windows around it. And \code{roll_min()}/\code{roll_max()} give \code{NA} for a window
+with nothing but missing values, where \code{frollmin(x, n, na.rm = TRUE)} and
+\code{frollmax(x, n, na.rm = TRUE)} give \code{Inf} and \code{-Inf} (as data.table does,
+for a complete window of \code{NA} or \code{NaN}; the leading \code{n - 1} rows stay \code{NA}).
 
 \strong{Median engines.} By default \code{roll_median()} uses a built-in exact
 engine that returns exactly \code{stats::median()} of each window converted to

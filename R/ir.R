@@ -3569,14 +3569,29 @@ ir_parse_froll_call <- function(expr, env, schema, dt_fn_name) {
   if (is.null(x_type)) {
     return(NULL)
   }
-  if (x_type %in% c("INT32", "BOOL8")) {
-    return(ir_call("cast_float64", list(node)))
-  }
-  # a Date or POSIXct is a day or second count there: the CPU's
-  if (x_type %in% c(cuplyr_timestamp_types, "INT64")) {
+  out <- if (identical(x_type, "FLOAT64")) {
+    node
+  } else if (x_type %in% c("INT32", "BOOL8")) {
+    ir_call("cast_float64", list(node))
+  } else {
+    # a Date or POSIXct is a day or second count there, and an integer64 a double: the CPU's
+    fallback_cause(sprintf(
+      "`%s()` of this type returns a double in data.table, which the GPU doesn't compute.", dt_fn_name))
     return(NULL)
   }
-  node
+  if (!isTRUE(node$meta$na_rm)) {
+    return(out)
+  }
+  # With na.rm = TRUE data.table gives +Inf (min) or -Inf (max) for a window of w rows that
+  # holds nothing but NA/NaN, where the GPU's aggregate is null. The first w - 1 rows of a
+  # group have no complete window and stay NA. (roll_min()/roll_max() keep the null: this is
+  # frollmin()/frollmax() only.)
+  complete <- ir_call(">=", list(ir_call("row_number", list()), ir_lit_from_r(node$meta$n)))
+  ir_call("if_else", list(
+    ir_call("&", list(ir_call("is.na", list(out)), complete)),
+    ir_lit_from_r(if (identical(canonical, "roll_min")) Inf else -Inf),
+    out
+  ))
 }
 
 # The window node of a rolling call from its matched arguments (`x`, `n`,
