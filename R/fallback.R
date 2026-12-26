@@ -47,7 +47,7 @@ gpu_fallback <- function(verb_name, .data, expr_fn, ..., as_is = FALSE, reason =
   if (is_rowwise_gpu(materialized)) {
     reason <- paste0("rowwise table: ", reason %||% "this call has no native rowwise form.")
   }
-  size <- do.call(fallback_size, c(list(materialized), if (is_tbl_gpu(also)) list(also) else unname(also)))
+  size <- fallback_size_of(c(list(materialized), if (is_tbl_gpu(also)) list(also) else unname(also)))
   note <- cuplyr_fallback_notify(verb_name, expr, reason,
                                  rows = size$rows, cols = size$cols, bytes = size$bytes)
 

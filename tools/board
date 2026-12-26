@@ -12,6 +12,7 @@
 # item to Approved is a maintainer's decision; this script does it only when
 # asked by name. Needs a gh login with the `project` scope.
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 
 owner="${CUPLYR_BOARD_OWNER:-bbtheo}"
 number="${CUPLYR_BOARD_NUMBER:-1}"

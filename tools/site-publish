@@ -8,6 +8,7 @@
 # Refuses to run unless the checkout is clean and HEAD is origin/main, so the
 # site always documents a commit that is on main.
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 push=1
 if [[ "${1:-}" == "--no-push" ]]; then push=0; shift; fi
 cd "$CUPLYR_WT_ROOT"

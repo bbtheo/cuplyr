@@ -101,7 +101,8 @@ gpu_disabled <- function() {
 #' ## Compute capability
 #' The compute capability indicates the GPU architecture and supported features:
 #' \itemize{
-#'   \item 7.0 - Volta (V100): not supported (CUDA 13 has no Volta code)
+#'   \item 7.0 - Volta (V100): not supported (CUDA 13 has no Volta code; a
+#'     binding built from source against CUDA 12 is not refused, but untested)
 #'   \item 7.5 - Turing (T4, RTX 20 series): the oldest supported
 #'   \item 8.x - Ampere (A100, RTX 30 series)
 #'   \item 8.9 - Ada Lovelace (RTX 40 series)

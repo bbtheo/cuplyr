@@ -4,6 +4,7 @@
 #   - records the conformance baseline from the trunk (only if none exists)
 # The trunk must not be checked out anywhere else (the integration worktree owns it).
 source "$(dirname "$0")/lib.sh"
+cuplyr_require_checkout
 integ="$CUPLYR_WT_PARENT/_integration"
 mkdir -p "$CUPLYR_PARITY_DIR/features" "$CUPLYR_PARITY_DIR/gates"
 

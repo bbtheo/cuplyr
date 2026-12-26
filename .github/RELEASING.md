@@ -40,9 +40,12 @@ For R 4.3, 4.4, 4.5 and 4.6 (one job each, `fail-fast` off) it runs in the
    `tools/binding/runtime-id`; it names the runtime's directory in the user's
    cache too);
 6. smoke-tests it with no GPU: installs the package with that row, runs
-   `cuplyr_install()` from a `file://` mirror (no warning, with no
-   `libcuda.so.1` and with a stand-in one: the libraries load without a
-   driver), and loads the binding in a fresh R in both cases (`has_gpu()` is
+   `cuplyr_install()` from a `file://` mirror (exactly one warning, the
+   install's own, that the machine has no NVIDIA driver, with no
+   `libcuda.so.1` and with a stand-in one; that warning would hide a failed
+   test-load, so the install's test-load is run again and must load the
+   libraries without a driver, with the binding's routines matching the
+   manifest), and loads the binding in a fresh R in both cases (`has_gpu()` is
    `FALSE`, the binding loads and is refused for the missing driver with the
    no-driver message, which the startup message shows instead of "No GPU
    detected", the versions and the installed files check out, and the stand-in
@@ -144,8 +147,8 @@ them and opens a pull request that adds the rows to
 
    - the test suite, with two kinds of test skipped: those that check the
      development build itself, and those that run the maintainers' scripts in
-     `tools/`, which need a git checkout (the check runs on an exported copy of
-     the tree, not a checkout);
+     `tools/` that need a git checkout for the pixi environment or the GPU lock
+     (the check runs on an exported copy of the tree, not a checkout);
    - dplyr's own test suite: no test that passes in the maintainers' baseline
      may fail here;
    - the perf gate, against the maintainers' baseline;

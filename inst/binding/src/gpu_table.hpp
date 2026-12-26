@@ -15,6 +15,7 @@
 #include <cudf/table/table.hpp>
 #include <cudf/table/table_view.hpp>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 namespace cuplyr {
@@ -103,9 +104,21 @@ inline Rcpp::XPtr<GpuTablePtr> make_gpu_column_xptr(std::unique_ptr<cudf::column
     return make_gpu_table_xptr(std::move(columns));
 }
 
+// A table whose external pointer has a NULL address: what readRDS(), load() and
+// unserialize() leave of a tbl_gpu, since GPU memory is not serialized. Its own type
+// so that R can tell it from other errors: Rcpp classes the condition by the
+// demangled type name, `cuplyr::TableGoneError`.
+class TableGoneError : public std::runtime_error {
+public:
+    TableGoneError() : std::runtime_error("GPU table pointer is NULL") {}
+};
+
 // The table behind an XPtr; an error when it is NULL or was released.
 inline const GpuTable& get_gpu_table(const Rcpp::XPtr<GpuTablePtr>& xptr) {
-    if (!xptr || !(*xptr)) {
+    if (!xptr) {
+        throw TableGoneError();
+    }
+    if (!(*xptr)) {
         Rcpp::stop("GPU table pointer is NULL");
     }
     if ((*xptr)->released) {

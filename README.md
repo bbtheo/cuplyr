@@ -139,7 +139,7 @@ cuplyr needs Linux on x86_64 (Windows works through WSL2). The download and the 
 | RAPIDS libcudf | 26.02 or newer, only for a source build (developed and tested on 26.10) |
 | CUDA toolkit | 12.2 or newer, only for a source build (the conda packages `cuda-nvcc` and `cuda-cudart-dev` provide one) |
 
-Volta GPUs are not supported: the CUDA 13 libraries have no code for them.
+Volta GPUs are not supported: the CUDA 13 libraries have no code for them. A binding built from source against a CUDA 12 RAPIDS is not refused on a Volta GPU, but it is untested there.
 
 `cuplyr_install()` downloads a binding only when one is published for your cuplyr and R. After installing cuplyr, `cuplyr::cuplyr_backend_info()$binding_available` says whether one is. Until cuplyr 0.3.0 is on CRAN, install the development version from GitHub. It usually has no published binding, so the commands below build one from source. When `binding_available` is `TRUE`, `cuplyr::cuplyr_install()` downloads the binding instead (see "When a binding is published: download it").
 

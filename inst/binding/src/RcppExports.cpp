@@ -1109,6 +1109,39 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_dim_or_gone
+IntegerVector gpu_dim_or_gone(SEXP xptr);
+RcppExport SEXP _cuplyr_gpu_dim_or_gone(SEXP xptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_dim_or_gone(xptr));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_table_usable
+bool gpu_table_usable(SEXP xptr);
+RcppExport SEXP _cuplyr_gpu_table_usable(SEXP xptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_table_usable(xptr));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_table_gone
+bool gpu_table_gone(SEXP xptr);
+RcppExport SEXP _cuplyr_gpu_table_gone(SEXP xptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_table_gone(xptr));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_head
 List gpu_head(SEXP xptr, int n, CharacterVector col_names);
 RcppExport SEXP _cuplyr_gpu_head(SEXP xptrSEXP, SEXP nSEXP, SEXP col_namesSEXP) {
@@ -1390,6 +1423,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_sorted_hits", (DL_FUNC) &_cuplyr_gpu_sorted_hits, 0},
     {"_cuplyr_gpu_test_make_column", (DL_FUNC) &_cuplyr_gpu_test_make_column, 3},
     {"_cuplyr_gpu_dim", (DL_FUNC) &_cuplyr_gpu_dim, 1},
+    {"_cuplyr_gpu_dim_or_gone", (DL_FUNC) &_cuplyr_gpu_dim_or_gone, 1},
+    {"_cuplyr_gpu_table_usable", (DL_FUNC) &_cuplyr_gpu_table_usable, 1},
+    {"_cuplyr_gpu_table_gone", (DL_FUNC) &_cuplyr_gpu_table_gone, 1},
     {"_cuplyr_gpu_head", (DL_FUNC) &_cuplyr_gpu_head, 3},
     {"_cuplyr_gpu_string_offsets_width", (DL_FUNC) &_cuplyr_gpu_string_offsets_width, 2},
     {"_cuplyr_gpu_col_types", (DL_FUNC) &_cuplyr_gpu_col_types, 1},

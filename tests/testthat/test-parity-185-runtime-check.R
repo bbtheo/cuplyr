@@ -640,7 +640,7 @@ test_that("every R process tools/runtime-check starts runs through scrubbed()", 
 test_that("skip_unless_git_checkout() skips outside a clone or a worktree, and only there", {
   export <- withr::local_tempdir("p185-export-")
   res <- tryCatch({ skip_unless_git_checkout(export); "ran" }, skip = function(e) conditionMessage(e))
-  expect_match(res, "tools/lib.sh", fixed = TRUE)
+  expect_match(res, "tools/ wrapper", fixed = TRUE)
   expect_match(res, "git checkout", fixed = TRUE)
   # a clone has a .git directory, a worktree a .git file
   dir.create(file.path(export, ".git"))

@@ -395,9 +395,7 @@ resolve_join_key_types <- function(x_schema, y_schema, join_spec,
       other <- if (identical(lt[i], "BOOL8")) rt[i] else if (identical(rt[i], "BOOL8")) lt[i]
       tz_x <- zone_of(x_schema, lt[i], join_spec$left[i])
       tz_y <- zone_of(y_schema, rt[i], join_spec$right[i])
-      if (!is.null(other) && other %in% join_unspecified_partner_types &&
-          !(identical(other, "DICTIONARY32") &&
-            is.null(if (fx) lvls_x else lvls_y))) {
+      if (!is.null(other) && unspecified_partner_type(other, if (fx) lvls_x else lvls_y)) {
         left_unspec <- identical(lt[i], "BOOL8")
         marker <- if (left_unspec) join_spec$left[i] %in% x_unspecified
                   else join_spec$right[i] %in% y_unspecified

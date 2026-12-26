@@ -931,7 +931,7 @@ slice_sample_native <- function(.data, gm, amount, is_prop, replace, fallback) {
 slice_sample_groups <- function(materialized, gm) {
   schema <- materialized$schema
   if (identical(gm$mode, "none")) {
-    return(list(rows = list(seq_len(gpu_dim(materialized$ptr)[1])), keys = NULL))
+    return(list(rows = list(seq_len(gpu_dim_live(materialized$ptr)[1])), keys = NULL))
   }
   if (identical(gm$mode, "group_by")) {
     gd <- compute_group_data(materialized)

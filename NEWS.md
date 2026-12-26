@@ -1,5 +1,37 @@
 # cuplyr (development version)
 
+* `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
+  `symdiff()` and `setequal()` on `tbl_gpu` tables accept a logical column that
+  is all `NA` (or `vctrs::unspecified()`) next to a character, factor, `Date` or
+  `POSIXct` column, in either order, and give it that type, as dplyr does. A
+  logical column with a `TRUE` or `FALSE` still raises dplyr's error, and with
+  `.id` the `bind_rows()` error names the inputs by their names (#274, #363).
+
+* `cuplyr_install()` warns before it downloads anything when no NVIDIA driver
+  is found or the driver is older than the runtime needs (the install goes on),
+  and stops before the download when the cache is on a `noexec` filesystem.
+  Before R 4.5 it checks glibc and the published bindings before it asks to
+  install digest. The driver is also found through `nvidia-smi` where the
+  kernel module has no report (WSL2), on the `PATH` or in `/usr/lib/wsl/lib`.
+  Loading refuses a GPU below compute capability 7.5, the supported minimum (a
+  binding built from source against CUDA 12 is not refused on a Volta GPU, but
+  it is untested there), and a binding built from other sources than the
+  package's, and names a `noexec` cache as such instead of calling the runtime
+  damaged; an interactive session is told when the downloaded or source-built
+  runtime loads. A failed source build's log stays in the cache as
+  `source-build-failed.log` (#309).
+
+* A `tbl_gpu` restored by `readRDS()`, `load()` or `unserialize()` has lost its
+  GPU data, and every use of it (a verb, `collect()`, `dim()`, `nrow()`, a
+  join, `bind_rows()`, a set operation, `compute()` of a lazy plan; eager or
+  lazy) now raises one error of class `cuplyr_error_table_invalid` that says so
+  and to `collect()` before saving, instead of "GPU table pointer is NULL" in
+  different classes. `print()` and `glimpse()` show that message in place of the
+  rows. `gpu_object_info()` reports `pointer_valid = FALSE` and `valid = FALSE`
+  for such a table, and `valid = FALSE` for a lazy plan that reads one.
+  `?tbl_gpu` documents saving and corrects which verbs keep a
+  `vctrs::unspecified()` column (#285).
+
 * `roll_min()` and `roll_max()` return the type of their input (integer,
   logical, double, `Date`, `POSIXct` with its time zone, or an exact
   `integer64`) on a plain vector, on the GPU and in a `mutate()` that runs on

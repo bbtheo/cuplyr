@@ -17,12 +17,19 @@
 #      header and the row, so the row tested is the row the lockfile pull request
 #      adds, into a library of its own
 #   2. cuplyr_install(mirror = "file://...") on a mirror of the wheels and the
-#      zip, with no libcuda.so.1: no warning at all (none of the runtime's
-#      libraries needs the driver to load), and the runtime and the binding are
-#      installed
-#   3. with the stub libcuda.so.1 on LD_LIBRARY_PATH, cuplyr_install(reinstall =
-#      TRUE) must finish with no warning: the child test-load ran, and the
-#      binding's routines matched inst/native-symbols.tsv
+#      zip, with no libcuda.so.1 and no NVIDIA driver: exactly one warning, the
+#      install's own, of class cuplyr_install_warning and naming the driver (the
+#      machine has none, and the install says so before it downloads). The runtime
+#      and the binding are installed. That warning would hide a test-load that
+#      failed on libcuda.so.1 (the install warns about the driver once), so the
+#      install's test-load is run again here, as the install runs it
+#      (cuplyr_child_load() on the runtime's libraries and the installed binding):
+#      it must succeed, since none of the runtime's libraries needs the driver to
+#      load, and the binding's routines must match inst/native-symbols.tsv
+#   3. the same with the stub libcuda.so.1 on LD_LIBRARY_PATH and
+#      cuplyr_install(reinstall = TRUE): the one warning about the driver and no
+#      other (a stub is no driver, the machine still has none), and the test-load
+#      run again succeeds with matching routines
 #   4. a fresh R, with CUPLYR_BINDING empty (so the loader has to find the
 #      installed binding itself), loads cuplyr, once with no libcuda.so.1 and
 #      once with the stub. Neither has a driver, and none of the runtime's
@@ -148,33 +155,62 @@ install_collecting <- function(...) {
 
 # None of the runtime's libraries links libcuda.so.1 (libcudart.so.13 opens it lazily,
 # the driver is looked up at run time), so the child test-load succeeds without a
-# driver and the install gives no warning.
-step("cuplyr_install() with no libcuda.so.1: no warning")
+# driver. The install itself warns once, before the download, that there is no driver
+# (this machine has none, and a build on one is fine); that is the only warning.
+only_driver_warning <- function(warned, what) {
+  said <- paste(vapply(warned, `[[`, "", "message"), collapse = " | ")
+  check(length(warned) == 1L, what, " should give exactly one warning (about the driver), got ",
+        length(warned), if (length(warned) > 0L) paste0(": ", said))
+  check("cuplyr_install_warning" %in% warned[[1L]]$class,
+        what, " warned, but not with class cuplyr_install_warning: ", said)
+  check(grepl("NVIDIA driver", warned[[1L]]$message, fixed = TRUE),
+        what, " warned, but not about the NVIDIA driver: ", said)
+}
+
+# The install's child test-load of the runtime's libraries and the installed
+# binding, run again: it must load (no library needs the driver) and the binding
+# must register the routines of the package's manifest.
+test_load_installed <- function(what) {
+  info <- cuplyr::cuplyr_backend_info()
+  rlib <- file.path(info$runtime_path, "lib")
+  so <- file.path(info$binding_path, "lib", "cuplyr.so")
+  check(dir.exists(rlib) && file.exists(so), what, ": the installed runtime or binding is missing")
+  res <- cuplyr:::cuplyr_child_load(file.path(rlib, cuplyr:::cuplyr_load_order(rlib)), binding = so)
+  check(isTRUE(res$ok), what, ": the test-load of the installed binding failed: ",
+        paste(res$message, collapse = " "))
+  routines <- stats::setNames(lapply(res$routines$nargs, function(n) list(numParameters = n)),
+                              res$routines$name)
+  differences <- cuplyr:::cuplyr_binding_differences(routines, cuplyr:::cuplyr_read_manifest())
+  check(length(differences) == 0L, what, ": the binding's routines do not match inst/native-symbols.tsv: ",
+        paste(differences, collapse = "; "))
+  cat(what, ": test-load ok, ", nrow(res$routines), " routines as in the manifest\n", sep = "")
+}
+
+step("cuplyr_install() with no libcuda.so.1 and no driver: one warning, about the driver")
 check(!nzchar(Sys.which("ldconfig")) ||
         !any(grepl("libcuda\\.so\\.1", system2("ldconfig", "-p", stdout = TRUE, stderr = FALSE))),
       "this machine has a libcuda.so.1; the smoke test needs one without")
+check(is.na(cuplyr:::cuplyr_nvidia_driver_version()),
+      "this machine has an NVIDIA driver; the smoke test needs one without")
 warned <- install_collecting(mirror = mirror)
-check(!any(vapply(warned, function(w) "cuplyr_install_warning" %in% w$class, logical(1))),
-      "the install without a driver gave a cuplyr_install_warning: ",
-      paste(vapply(warned, `[[`, "", "message"), collapse = " | "))
-check(length(warned) == 0L, "the install without a driver warned (expected no warning), got ",
-      length(warned), ": ", paste(vapply(warned, `[[`, "", "message"), collapse = " | "))
+only_driver_warning(warned, "the install without a driver")
 info <- cuplyr::cuplyr_backend_info()
 check(info$runtime_installed && info$binding_installed, "the runtime and the binding are not both installed")
+test_load_installed("the install without a driver")
 
 # --- 3. with the stub driver -----------------------------------------------------------
 
-step("cuplyr_install(reinstall = TRUE) with the stub libcuda.so.1: no warning")
+step("cuplyr_install(reinstall = TRUE) with the stub libcuda.so.1: still the one warning about the driver")
 ld <- Sys.getenv("LD_LIBRARY_PATH", "")
 ld_stub <- paste(c(stub_dir, if (nzchar(ld)) ld), collapse = ":")
 Sys.setenv(LD_LIBRARY_PATH = ld_stub)
 warned <- install_collecting(mirror = mirror, reinstall = TRUE)
-check(length(warned) == 0L, "the install with the stub driver warned: ",
-      paste(vapply(warned, `[[`, "", "message"), collapse = " | "))
+only_driver_warning(warned, "the install with the stub driver")
 info <- cuplyr::cuplyr_backend_info()
 check(info$runtime_installed && info$binding_installed, "the runtime and the binding are not both installed")
 binding <- file.path(info$binding_path, "lib", "cuplyr.so")
 check(file.exists(binding), binding, " does not exist")
+test_load_installed("the install with the stub driver")
 Sys.setenv(LD_LIBRARY_PATH = ld)
 
 # --- 4. a fresh R loads it ---------------------------------------------------------------

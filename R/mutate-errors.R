@@ -28,7 +28,8 @@
 # user's dot threw.
 mutate_error_passthrough <- c(
   "cuplyr_error_gpu", "cuplyr_error_gpu_oom", "cuplyr_error_gpu_fatal", "cuplyr_error_fallback",
-  "cuplyr_error_internal", "cuplyr_error_unsupported_class", "cuplyr_error_sum_overflow"
+  "cuplyr_error_internal", "cuplyr_error_unsupported_class", "cuplyr_error_sum_overflow",
+  "cuplyr_error_table_invalid", "cuplyr::TableGoneError"
 )
 
 # The `error =` handler of a dot loop, called from a closure defined in the loop's

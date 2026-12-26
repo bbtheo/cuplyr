@@ -190,7 +190,9 @@ toolkit).
 System requirements:
 
 - Linux on x86_64 (Windows through WSL2)
-- NVIDIA GPU with compute capability 7.5 (Turing) or newer; Volta is not supported
+- NVIDIA GPU with compute capability 7.5 (Turing) or newer; Volta is not
+  supported (a binding built from source against CUDA 12 is not refused on a
+  Volta GPU, but it is untested there)
 - NVIDIA driver that supports CUDA 13 (580.65.06 or newer)
 - RAPIDS libcudf 26.02 or newer and a CUDA toolkit 12.2 or newer, only when you
   build the binding yourself

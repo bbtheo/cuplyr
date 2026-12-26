@@ -87,17 +87,21 @@ test_that("#315: with the GPU switched off, skip_if_no_gpu() is an error row and
   p315r_skip()
   f <- p315r_fixture()
   helper <- file.path(s315_root(), "tests", "testthat", "helper-gpu.R")
+  # CUPLYR_DISABLE_GPU stands in for a device that is gone: has_gpu() is FALSE.
+  # It is switched on inside the test (gpu_disabled() reads it on every call),
+  # not for the whole runner: under tools/runtime-check the child inherits
+  # CUPLYR_TEST_MANAGED=1, and a managed runner refuses to start at all when
+  # no binding is loaded, before any test (#391).
   writeLines(c(
     sprintf("source(%s, local = TRUE)", deparse(helper)),
     'test_that("needs the GPU", {',
+    '  withr::local_envvar(CUPLYR_DISABLE_GPU = "true")',
     '  skip_if_no_gpu()',
     '  expect_true(TRUE)',
     '})'
   ), file.path(f$fix, "test-lost.R"))
   out <- file.path(f$dir, "results.tsv")
-  # CUPLYR_DISABLE_GPU stands in for a device that is gone: has_gpu() is FALSE.
-  r <- p315r_run(c("file", file.path(f$fix, "test-lost.R"), "--out", out),
-                 env = c(CUPLYR_DISABLE_GPU = "true"))
+  r <- p315r_run(c("file", file.path(f$fix, "test-lost.R"), "--out", out))
   info <- paste(r$output, collapse = "\n")
   expect_identical(r$status, 1L, info = info)
   res <- s315_read_tsv(out)

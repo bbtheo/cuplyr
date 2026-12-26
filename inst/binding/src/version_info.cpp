@@ -15,6 +15,11 @@
 #include <Rcpp.h>
 #include <Rversion.h>
 
+// The hash of the binding's sources (inst/binding-source.sha256), defined in the generated
+// source_hash.cpp, which the hash leaves out. The loader compares it with the package's
+// own record, so a binding built from other sources is refused.
+extern const char cuplyr_source_sha256[];
+
 // "MAJOR.MM.PATCH" with the minor zero-padded to two digits, as RAPIDS writes
 // it (26.02.0, not 26.2.0) and as configure formats it.
 static std::string format_version(int major, int minor, int patch) {
@@ -29,7 +34,8 @@ Rcpp::CharacterVector cuplyr_build_versions() {
         Rcpp::Named("libcudf") = NA_STRING,
         Rcpp::Named("rmm") = NA_STRING,
         Rcpp::Named("cuda_runtime") = NA_STRING,
-        Rcpp::Named("r") = NA_STRING);
+        Rcpp::Named("r") = NA_STRING,
+        Rcpp::Named("source_sha256") = NA_STRING);
 #ifdef CUPLYR_HAVE_CUDF_VERSION
     out["libcudf"] =
         format_version(CUDF_VERSION_MAJOR, CUDF_VERSION_MINOR, CUDF_VERSION_PATCH);
@@ -39,5 +45,6 @@ Rcpp::CharacterVector cuplyr_build_versions() {
     out["cuda_runtime"] = std::to_string(CUDART_VERSION / 1000) + "." +
                           std::to_string((CUDART_VERSION % 1000) / 10);
     out["r"] = std::string(R_MAJOR) + "." + R_MINOR;
+    out["source_sha256"] = std::string(cuplyr_source_sha256);
     return out;
 }
