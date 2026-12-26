@@ -67,6 +67,12 @@ test_that("as_tbl_gpu() refuses a misspelled argument, naming as_tbl_gpu()", {
   p286_expect_dots_error(p286_err(as_tbl_gpu(gt, lazzy = FALSE)), "as_tbl_gpu", "lazzy")
 })
 
+test_that("the dots check does not evaluate the arguments", {
+  skip_if_no_gpu()
+  p286_expect_dots_error(p286_err(tbl_gpu(p286_df, lazzy = stop("evaluated"))), "tbl_gpu", "lazzy")
+  p286_expect_dots_error(p286_err(as_tbl_gpu(p286_df, lazzy = stop("evaluated"))), "as_tbl_gpu", "lazzy")
+})
+
 test_that("tbl_gpu() and as_tbl_gpu() still take `lazy` by name", {
   skip_if_no_gpu()
   expect_false(is_lazy(tbl_gpu(p286_df, lazy = FALSE)))
@@ -167,6 +173,75 @@ test_that("collect(n = ) refuses a value that is not one number >= 0, as dbplyr 
   }
 })
 
+test_that("collect(n = ) checks n before a lazy plan runs", {
+  skip_if_no_gpu()
+  # the plan would warn about an integer overflow if it ran
+  lz <- dplyr::mutate(tbl_gpu(data.frame(a = .Machine$integer.max), lazy = TRUE), b = a + 1L)
+  warned <- NULL
+  e <- tryCatch(
+    withCallingHandlers(collect(lz, n = -1), warning = function(w) {
+      warned <<- conditionMessage(w)
+      invokeRestart("muffleWarning")
+    }),
+    error = identity
+  )
+  expect_s3_class(e, "error")
+  expect_match(rlang::cnd_message(e), "`n`", fixed = TRUE)
+  expect_null(warned)
+})
+
+test_that("collect(n = ) on a restored table raises the table-gone error", {
+  skip_if_no_gpu()
+  for (lazy in c(FALSE, TRUE)) {
+    h <- unserialize(serialize(tbl_gpu(p286_df, lazy = lazy), NULL))
+    e <- p286_err(collect(h, n = 2))
+    info <- paste("lazy =", lazy)
+    expect_s3_class(e, "cuplyr_error_table_invalid")
+    expect_identical(p286_call(e), "`collect()`", info = info)
+    # the same error as collect() without n
+    expect_identical(conditionMessage(e), conditionMessage(p286_err(collect(h))), info = info)
+  }
+})
+
+test_that("collect(n = ) regroups the rows it keeps after slice() or filter() with .preserve", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1L, 1L, 2L, 3L), x = 1:4)
+  pipelines <- list(
+    function(d) dplyr::filter(dplyr::group_by(d, g), g != 2L, .preserve = TRUE),
+    function(d) dplyr::slice(dplyr::group_by(d, g), 1, .preserve = TRUE)
+  )
+  for (pipeline in pipelines) {
+    # dplyr's head() of a grouped_df regroups the rows it keeps
+    want <- utils::head(pipeline(df), 2)
+    for (lazy in c(FALSE, TRUE)) {
+      got <- collect(pipeline(tbl_gpu(df, lazy = lazy)), n = 2)
+      info <- paste("lazy =", lazy, deparse1(body(pipeline)))
+      expect_identical(dplyr::group_data(got), dplyr::group_data(want), info = info)
+      expect_identical(dplyr::ungroup(got), dplyr::ungroup(want), info = info)
+    }
+  }
+})
+
+test_that("collect(n = ) keeps the element names of the rows it keeps", {
+  skip_if_no_gpu()
+  dn <- tibble::tibble(x = c(a = 1, b = 2, c = 3), y = 1:3)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- collect(tbl_gpu(dn, lazy = lazy), n = 2)
+    expect_identical(got, utils::head(dn, 2), info = paste("lazy =", lazy))
+  }
+})
+
+test_that("collect(n = ) on a lazy CSV scan gives the first n rows", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(x = 1:30, y = as.double(30:1))
+  f <- withr::local_tempfile(fileext = ".csv")
+  utils::write.csv(df, f, row.names = FALSE)
+  all <- collect(read_csv_gpu(f))
+  expect_identical(collect(read_csv_gpu(f), n = 3), utils::head(all, 3))
+  expect_identical(collect(dplyr::arrange(read_csv_gpu(f), y), n = 3),
+                   utils::head(dplyr::arrange(all, y), 3))
+})
+
 test_that("collect() and compute() refuse a misspelled argument", {
   skip_if_no_gpu()
   for (lazy in c(FALSE, TRUE)) {
@@ -251,6 +326,12 @@ test_that("print(n = ) applies to the preview of a lazy CSV scan", {
   }
 })
 
+test_that("print(n = ) falls back to the default for a negative n, as tibble does", {
+  skip_if_no_gpu()
+  gpu <- tbl_gpu(mtcars[1:3], lazy = FALSE)
+  expect_identical(p286_print(gpu, n = -1, width = 60), p286_print(gpu, width = 60))
+})
+
 test_that("print() takes tibble's other layout arguments without failing", {
   skip_if_no_gpu()
   gpu <- tbl_gpu(mtcars[1:3], lazy = FALSE)
@@ -297,6 +378,12 @@ test_that("as_tbl_gpu() of an object as_tibble() can't take is an error, not a d
   expect_false(grepl("no applicable method", conditionMessage(e), fixed = TRUE))
 })
 
+test_that("as_tbl_gpu() does not evaluate a language object", {
+  skip_if_no_gpu()
+  expect_error(tibble::as_tibble(quote(p286_df)))
+  expect_error(as_tbl_gpu(quote(p286_df)))
+})
+
 test_that("tbl_gpu() of a non-data-frame is a clear error that names tbl_gpu()", {
   skip_if_no_gpu()
   for (x in list(matrix(1:4, 2), list(a = 1:3), 1:3)) {
@@ -320,7 +407,8 @@ p286_sdf <- tibble::tibble(
   mpg = c(21, 22.8, 21.4, 18.7, 18.1, 14.3)
 )
 
-p286_bad_groups <- list(c("drop", "keep"), character(0), NA, NA_character_, "dorp", 1, TRUE)
+p286_bad_groups <- list(c("drop", "keep"), character(0), NA, NA_character_, "dorp", 1, TRUE,
+                        c(a = "drop"), structure("drop", class = "p286_str"))
 
 # (the parity helpers upload `df` as given and give dplyr `as_tibble(df)`, which
 # drops groups: so every pipeline groups the table itself)
