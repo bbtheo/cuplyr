@@ -72,7 +72,8 @@ gpu_memory_usage <- function(x) {
 #' @return A list with the following components:
 #' \describe{
 #'   \item{valid}{Logical: TRUE if the object is a valid tbl_gpu with GPU data;
-#'     FALSE when its GPU data is gone (see `pointer_valid`)}
+#'     FALSE when its GPU data is gone (see `pointer_valid`; a table with no
+#'     columns has none to lose)}
 #'   \item{nrow}{Number of rows}
 #'   \item{ncol}{Number of columns}
 #'   \item{column_names}{Character vector of column names}
@@ -118,14 +119,17 @@ gpu_object_info <- function(x) {
   }
 
   result$valid <- TRUE
+  # (the column count is in the schema, whatever became of the data)
+  result$ncol <- length(x$schema$names)
 
   if (!is.null(x$ptr) && inherits(x$ptr, "externalptr")) {
     # FALSE for a table restored from disk (NULL address) or a released one
     result$pointer_valid <- gpu_table_usable(x$ptr)
-    result$valid <- result$pointer_valid
+    # a zero-column table keeps its rows in R: nothing of it is gone
+    result$valid <- result$pointer_valid || length(x$schema$names) == 0L
 
     # base_dim(): a zero-column table's rows live on the R side.
-    dims <- if (result$pointer_valid) tryCatch(base_dim(x), error = function(e) NULL)
+    dims <- if (result$valid) tryCatch(base_dim(x), error = function(e) NULL)
     if (!is.null(dims)) {
       result$nrow <- dims[1]
       result$ncol <- dims[2]

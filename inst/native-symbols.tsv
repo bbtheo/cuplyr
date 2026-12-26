@@ -86,6 +86,7 @@ _cuplyr_gpu_sorted_min_rows	1
 _cuplyr_gpu_sorted_hits	0
 _cuplyr_gpu_test_make_column	3
 _cuplyr_gpu_dim	1
+_cuplyr_gpu_dim_or_gone	1
 _cuplyr_gpu_table_usable	1
 _cuplyr_gpu_head	3
 _cuplyr_gpu_string_offsets_width	2

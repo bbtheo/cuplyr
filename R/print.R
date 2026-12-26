@@ -147,7 +147,8 @@ lazy_failure_lines <- function(x, err, width, lazy = TRUE) {
         paste0("Operations pending: ", ast_count_ops(.subset2(x, "lazy_ops"))), width, "# "))
     },
     pillar::style_subtle(failed),
-    if (lazy) lazy_footer(width)
+    # (the hint to collect() would contradict "the GPU data is gone")
+    if (lazy && !is_table_gone(err)) lazy_footer(width)
   )
 }
 

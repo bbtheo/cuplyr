@@ -264,6 +264,16 @@ table_gone_abort <- function(frame = parent.frame(),
   )
 }
 
+# gpu_dim() of a table's pointer; a NULL address raises the restored-table error with the
+# user's call (that of `frame`) instead of the binding's. For reads that come before any
+# wrap_gpu_call(): the binding returns NA for such a pointer, so a table that is there
+# costs one test and no tryCatch().
+gpu_dim_live <- function(ptr, frame = parent.frame()) {
+  d <- gpu_dim_or_gone(ptr)
+  if (is.na(.subset(d, 1L))) table_gone_abort(frame)
+  d
+}
+
 # The error table_gone_abort() raises, for print() and glimpse() to show the message
 table_gone_condition <- function() {
   tryCatch(table_gone_abort(NULL), error = function(e) e)

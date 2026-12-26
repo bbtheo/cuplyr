@@ -115,9 +115,9 @@
 #' A `vctrs::unspecified()` column (all `NA`, no type yet) is stored as BOOL8.
 #' It collects back as `vctrs::unspecified()` through most verbs, as in dplyr:
 #' `select()`, `rename()`, `relocate()`, `mutate()` (a copy of it too),
-#' `filter()`, `arrange()`, `group_by()`, `slice()`, `slice_min()`/`slice_max()`,
-#' `semi_join()`/`anti_join()` and `vctrs::vec_slice()`. `distinct()` and a
-#' mutating join (`left_join()` and the others) return it as a plain logical
+#' `filter()`, `arrange()`, `group_by()`, `slice()`, `slice_min()`/`slice_max()`
+#' and `semi_join()`/`anti_join()`. `distinct()`, a mutating join (`left_join()`
+#' and the others) and `vctrs::vec_slice()` return it as a plain logical
 #' column, where dplyr keeps `vctrs::unspecified()`.
 #' An all-`NA` logical or unspecified column joins a string, `Date`, `POSIXct`
 #' or factor key, as in dplyr: a merged key takes that key's type; with
@@ -140,16 +140,20 @@
 #' `serialize()` (and with them `targets`, and `future` or `parallel` workers)
 #' keep the table's R side only: after `readRDS()`, `load()` or `unserialize()`
 #' the table still has its names and schema, but its GPU data is gone. Every use
-#' of the data (a verb, `collect()`, `compute()`, `dim()`, `nrow()`, a join, ...)
-#' then raises the error `cuplyr_error_table_invalid`, whose message says so;
-#' `print()` and `glimpse()` show the message in place of the rows, and
-#' [gpu_object_info()] reports `pointer_valid = FALSE`. `collect()` the table
-#' before saving or sending it, and call `tbl_gpu()` on the data frame where it
-#' is needed.
+#' of the data (a verb, `collect()`, `dim()`, `nrow()`, a join, ..., and
+#' `compute()` of a lazy plan) then raises the error
+#' `cuplyr_error_table_invalid`, whose message says so; `print()` and
+#' `glimpse()` show the message in place of the rows, and [gpu_object_info()]
+#' reports `pointer_valid = FALSE`. `collect()` the table before saving or
+#' sending it, and call `tbl_gpu()` on the data frame where it is needed. This
+#' is what a PSOCK worker (`parallel::makeCluster()`) or a `future::multisession`
+#' worker gets; a forked worker (`parallel::mclapply()`, `future::multicore`)
+#' does not serialize its input.
 #'
 #' A lazy table that reads a parquet or CSV file ([read_parquet_gpu()],
-#' [read_csv_gpu()]) holds no GPU data until it runs, so it, with the steps added
-#' to it, survives saving and restoring and collects as before.
+#' [read_csv_gpu()]) holds no GPU data until it runs. It survives saving and
+#' restoring, with the steps added to it, and collects as before, as long as no
+#' step joins or binds an in-memory `tbl_gpu` and the file is still there.
 #'
 #' ## Dates and times the GPU can't hold
 #'
@@ -812,16 +816,20 @@ dim.tbl_gpu <- function(x) {
       # a CSV file has no footer: its rows are known once it is read, and counting them needs
       # one column, a text one if there is one (nothing is converted, nothing warns)
       keep <- scan_row_count_column(.subset2(x, "lazy_ops"))
-      rows <- gpu_dim(compute(dplyr::select(x, dplyr::all_of(keep)))$ptr)[[1L]]
+      rows <- tryCatch(
+        gpu_dim(compute(dplyr::select(x, dplyr::all_of(keep)))$ptr)[[1L]],
+        cuplyr_error_table_invalid = function(e) table_gone_abort(frame)
+      )
       return(c(rows, length(current_schema(x)$names)))
     }
-    return(gpu_dim(compute(x)$ptr))
+    # (running a plan whose source was restored from disk: the error names this call)
+    return(tryCatch(
+      gpu_dim(compute(x)$ptr),
+      cuplyr_error_table_invalid = function(e) table_gone_abort(frame)
+    ))
   }
   # (a restored table's error names the call that asked: nrow(), a join, ...)
-  tryCatch(
-    gpu_dim(x$ptr),
-    error = function(e) if (is_table_gone_error(e)) table_gone_abort(frame) else stop(e)
-  )
+  gpu_dim_live(x$ptr, frame)
 }
 
 # Zero-column table: cudf always reports 0 rows for it, so only the R-side count
@@ -843,7 +851,10 @@ base_dim <- function(x) {
   } else if (is.null(ptr)) {
     c(NA_integer_, n_cols)
   } else {
-    gpu_dim(ptr)
+    # (a restored table's error names the verb that asked)
+    d <- gpu_dim_or_gone(ptr)
+    if (is.na(d[[1L]])) table_gone_abort(parent.frame())
+    d
   }
 }
 

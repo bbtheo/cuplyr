@@ -1109,6 +1109,17 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_dim_or_gone
+IntegerVector gpu_dim_or_gone(SEXP xptr);
+RcppExport SEXP _cuplyr_gpu_dim_or_gone(SEXP xptrSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_dim_or_gone(xptr));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_table_usable
 bool gpu_table_usable(SEXP xptr);
 RcppExport SEXP _cuplyr_gpu_table_usable(SEXP xptrSEXP) {
@@ -1401,6 +1412,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_sorted_hits", (DL_FUNC) &_cuplyr_gpu_sorted_hits, 0},
     {"_cuplyr_gpu_test_make_column", (DL_FUNC) &_cuplyr_gpu_test_make_column, 3},
     {"_cuplyr_gpu_dim", (DL_FUNC) &_cuplyr_gpu_dim, 1},
+    {"_cuplyr_gpu_dim_or_gone", (DL_FUNC) &_cuplyr_gpu_dim_or_gone, 1},
     {"_cuplyr_gpu_table_usable", (DL_FUNC) &_cuplyr_gpu_table_usable, 1},
     {"_cuplyr_gpu_head", (DL_FUNC) &_cuplyr_gpu_head, 3},
     {"_cuplyr_gpu_string_offsets_width", (DL_FUNC) &_cuplyr_gpu_string_offsets_width, 2},

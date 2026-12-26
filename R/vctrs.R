@@ -288,7 +288,9 @@ vec_proxy.tbl_gpu <- function(x, ...) {
   if (is.null(m$ptr)) {
     rlang::abort("Cannot take the vctrs proxy of a tbl_gpu with no GPU table.")
   }
-  n <- gpu_dim(m$ptr)[[1L]]
+  n <- gpu_dim_or_gone(m$ptr)[[1L]]
+  # (the call is the vctrs function the user called: vec_slice(), vec_c(), ...)
+  if (is.na(n)) table_gone_abort(NULL, call = if (entry > 0L) sys.call(entry))
   id <- vctrs_register_source(m)
   if (entry > 0L) {
     vctrs_pin_until_exit(id, m, sys.frame(entry))

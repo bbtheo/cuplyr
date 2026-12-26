@@ -136,9 +136,9 @@ zone back.
 A \code{vctrs::unspecified()} column (all \code{NA}, no type yet) is stored as BOOL8.
 It collects back as \code{vctrs::unspecified()} through most verbs, as in dplyr:
 \code{select()}, \code{rename()}, \code{relocate()}, \code{mutate()} (a copy of it too),
-\code{filter()}, \code{arrange()}, \code{group_by()}, \code{slice()}, \code{slice_min()}/\code{slice_max()},
-\code{semi_join()}/\code{anti_join()} and \code{vctrs::vec_slice()}. \code{distinct()} and a
-mutating join (\code{left_join()} and the others) return it as a plain logical
+\code{filter()}, \code{arrange()}, \code{group_by()}, \code{slice()}, \code{slice_min()}/\code{slice_max()}
+and \code{semi_join()}/\code{anti_join()}. \code{distinct()}, a mutating join (\code{left_join()}
+and the others) and \code{vctrs::vec_slice()} return it as a plain logical
 column, where dplyr keeps \code{vctrs::unspecified()}.
 An all-\code{NA} logical or unspecified column joins a string, \code{Date}, \code{POSIXct}
 or factor key, as in dplyr: a merged key takes that key's type; with
@@ -162,16 +162,20 @@ it can't be saved or sent to another process. \code{saveRDS()}, \code{save()} an
 \code{serialize()} (and with them \code{targets}, and \code{future} or \code{parallel} workers)
 keep the table's R side only: after \code{readRDS()}, \code{load()} or \code{unserialize()}
 the table still has its names and schema, but its GPU data is gone. Every use
-of the data (a verb, \code{collect()}, \code{compute()}, \code{dim()}, \code{nrow()}, a join, ...)
-then raises the error \code{cuplyr_error_table_invalid}, whose message says so;
-\code{print()} and \code{glimpse()} show the message in place of the rows, and
-\code{\link[=gpu_object_info]{gpu_object_info()}} reports \code{pointer_valid = FALSE}. \code{collect()} the table
-before saving or sending it, and call \code{tbl_gpu()} on the data frame where it
-is needed.
+of the data (a verb, \code{collect()}, \code{dim()}, \code{nrow()}, a join, ..., and
+\code{compute()} of a lazy plan) then raises the error
+\code{cuplyr_error_table_invalid}, whose message says so; \code{print()} and
+\code{glimpse()} show the message in place of the rows, and \code{\link[=gpu_object_info]{gpu_object_info()}}
+reports \code{pointer_valid = FALSE}. \code{collect()} the table before saving or
+sending it, and call \code{tbl_gpu()} on the data frame where it is needed. This
+is what a PSOCK worker (\code{parallel::makeCluster()}) or a \code{future::multisession}
+worker gets; a forked worker (\code{parallel::mclapply()}, \code{future::multicore})
+does not serialize its input.
 
 A lazy table that reads a parquet or CSV file (\code{\link[=read_parquet_gpu]{read_parquet_gpu()}},
-\code{\link[=read_csv_gpu]{read_csv_gpu()}}) holds no GPU data until it runs, so it, with the steps added
-to it, survives saving and restoring and collects as before.
+\code{\link[=read_csv_gpu]{read_csv_gpu()}}) holds no GPU data until it runs. It survives saving and
+restoring, with the steps added to it, and collects as before, as long as no
+step joins or binds an in-memory \code{tbl_gpu} and the file is still there.
 }
 
 \subsection{Dates and times the GPU can't hold}{

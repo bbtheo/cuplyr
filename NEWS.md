@@ -1,10 +1,10 @@
 # cuplyr (development version)
 
 * A `tbl_gpu` restored by `readRDS()`, `load()` or `unserialize()` has lost its
-  GPU data, and every use of it (a verb, `collect()`, `compute()`, `dim()`,
-  `nrow()`, a join, `bind_rows()`, a set operation, eager or lazy) now raises
-  one error of class `cuplyr_error_table_invalid` that says so and to
-  `collect()` before saving, instead of "GPU table pointer is NULL" in
+  GPU data, and every use of it (a verb, `collect()`, `dim()`, `nrow()`, a
+  join, `bind_rows()`, a set operation, `compute()` of a lazy plan; eager or
+  lazy) now raises one error of class `cuplyr_error_table_invalid` that says so
+  and to `collect()` before saving, instead of "GPU table pointer is NULL" in
   different classes. `print()` and `glimpse()` show that message in place of the
   rows. `gpu_object_info()` reports `pointer_valid = FALSE` and `valid = FALSE`
   for such a table. `?tbl_gpu` documents saving and corrects which verbs keep a

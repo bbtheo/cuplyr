@@ -13,7 +13,8 @@ gpu_object_info(x)
 A list with the following components:
 \describe{
 \item{valid}{Logical: TRUE if the object is a valid tbl_gpu with GPU data;
-FALSE when its GPU data is gone (see \code{pointer_valid})}
+FALSE when its GPU data is gone (see \code{pointer_valid}; a table with no
+columns has none to lose)}
 \item{nrow}{Number of rows}
 \item{ncol}{Number of columns}
 \item{column_names}{Character vector of column names}
