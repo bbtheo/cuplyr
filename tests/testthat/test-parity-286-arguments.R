@@ -242,6 +242,31 @@ test_that("collect(n = ) on a lazy CSV scan gives the first n rows", {
                    utils::head(dplyr::arrange(all, y), 3))
 })
 
+test_that("collect(n = ) copies only the n rows from the GPU", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(a = as.double(1:1000), g = rep(1:4, 250))
+  for (lazy in c(FALSE, TRUE)) {
+    info <- paste("lazy =", lazy)
+    gt <- tbl_gpu(df, lazy = lazy)
+    log <- local_transfer_log()
+    collect(gt, n = 5)
+    collect(dplyr::arrange(gt, dplyr::desc(a)), n = 5)
+    collect(dplyr::group_by(gt, g), n = 5)
+    expect_true(length(log$rows) > 0L, info = info)
+    expect_true(all(log$rows <= 5L), info = paste(info, "rows:", paste(log$rows, collapse = ",")))
+  }
+})
+
+test_that("collect(n = ) on a grouped table keeps an unspecified column unspecified", {
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1L, 1L, 2L), u = vctrs::unspecified(3))
+  want <- utils::head(dplyr::group_by(df, g), 2)
+  for (lazy in c(FALSE, TRUE)) {
+    got <- collect(dplyr::group_by(tbl_gpu(df, lazy = lazy), g), n = 2)
+    expect_identical(got, want, info = paste("lazy =", lazy))
+  }
+})
+
 test_that("collect() and compute() refuse a misspelled argument", {
   skip_if_no_gpu()
   for (lazy in c(FALSE, TRUE)) {
