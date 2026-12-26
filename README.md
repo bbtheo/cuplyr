@@ -135,7 +135,7 @@ cuplyr needs Linux on x86_64 (Windows works through WSL2). The download and the 
 | NVIDIA GPU | compute capability 7.5 (Turing) or newer |
 | NVIDIA driver | one that supports CUDA 13 (580.65.06 or newer) |
 | glibc | 2.28 or newer |
-| R | 4.3 or newer; on 4.3 and 4.4 also the digest package |
+| R | 4.3 or newer; on 4.3 and 4.4 also the digest package. The download needs an R built with `--enable-R-shlib` (it has a `libR.so`; most packaged R builds do) |
 | RAPIDS libcudf | 26.02 or newer, only for a source build (developed and tested on 26.10) |
 | CUDA toolkit | 12.2 or newer, only for a source build (the conda packages `cuda-nvcc` and `cuda-cudart-dev` provide one) |
 

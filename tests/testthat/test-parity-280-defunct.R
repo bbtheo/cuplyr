@@ -112,18 +112,77 @@ test_that("the installer's system-changing helpers are no longer in the package"
   expect_identical(p280_old_installer_present(), character())
 })
 
+# The value of each R string token in `text`.
+p280_str_value <- function(text) {
+  vapply(text, function(t) eval(parse(text = t)), character(1), USE.NAMES = FALSE)
+}
+
+# The one exception: cuplyr_ldconfig_libs() (R/runtime.R) runs `ldconfig -p`,
+# which prints the dynamic linker's cache and writes nothing; it is how
+# cuplyr_install() learns that the linker finds a libR.so (#310). The exception
+# is pinned to the reviewed code: a top-level expression in a scanned file is
+# exempt only when, parsed, it is identical to this copy (whitespace and
+# comments make no difference, anything else does). Any other edit to the
+# reader, another ldconfig run beside the `-p` one included, makes its ldconfig
+# strings hits again, and ldconfig anywhere else is always a hit. Whoever
+# changes the reader updates this copy in the same change, where review sees it.
+p280_ldconfig_reader_pin <- c(
+  'cuplyr_ldconfig_libs <- function() {',
+  '  exe <- Sys.which("ldconfig")',
+  '  if (!nzchar(exe)) {',
+  '    exe <- Sys.glob(c("/sbin/ldconfig", "/usr/sbin/ldconfig"))[1L]',
+  '  }',
+  '  if (is.na(exe) || !nzchar(exe)) {',
+  '    return(character())',
+  '  }',
+  '  out <- tryCatch(suppressWarnings(system2(exe, "-p", stdout = TRUE, stderr = FALSE)),',
+  '                  error = function(e) character())',
+  '  if (!is.null(attr(out, "status"))) character() else as.character(out)',
+  '}'
+)
+
+# Parsed without source references, so that only the code is compared.
+p280_parse_code <- function(text) {
+  tryCatch(parse(text = text, keep.source = FALSE), error = function(e) NULL)
+}
+
+# The parse-data ids of every token inside a top-level expression of `pd` (one
+# file's getParseData(), with text) that is the pinned reader; integer() when
+# there is none.
+p280_ldconfig_reader_ids <- function(pd) {
+  pin <- p280_parse_code(p280_ldconfig_reader_pin)
+  kids <- split(pd$id, pd$parent)
+  descendants <- function(id) {
+    out <- todo <- id
+    while (length(todo)) {
+      todo <- unlist(kids[as.character(todo)], use.names = FALSE)
+      out <- c(out, todo)
+    }
+    out
+  }
+  ids <- integer()
+  for (top in pd$id[pd$parent == 0L & pd$token != "COMMENT"]) {
+    text <- pd$text[pd$id == top]
+    if (!grepl("cuplyr_ldconfig_libs", text, fixed = TRUE)) next
+    if (identical(p280_parse_code(text), pin)) ids <- c(ids, descendants(top))
+  }
+  ids
+}
+
 # The string constants and argument names of R code, comments (roxygen
-# included) left out: one row per token, with the file it came from.
+# included) left out: one row per token, with the file it came from. `reader`
+# is TRUE for a token inside the pinned cuplyr_ldconfig_libs().
 p280_code_tokens <- function(files) {
   rows <- lapply(files, function(f) {
     pd <- utils::getParseData(parse(f, keep.source = TRUE), includeText = TRUE)
-    pd <- pd[pd$token %in% c("STR_CONST", "SYMBOL_SUB"), c("line1", "token", "text")]
+    reader <- p280_ldconfig_reader_ids(pd)
+    pd <- pd[pd$token %in% c("STR_CONST", "SYMBOL_SUB"), c("id", "line1", "token", "text")]
     if (nrow(pd) == 0L) return(NULL)
     pd$file <- basename(f)
+    pd$reader <- pd$id %in% reader
     pd$value <- pd$text
     str <- pd$token == "STR_CONST"
-    pd$value[str] <- vapply(pd$text[str], function(t) eval(parse(text = t)), character(1),
-                            USE.NAMES = FALSE)
+    pd$value[str] <- p280_str_value(pd$text[str])
     pd
   })
   do.call(rbind, rows)
@@ -143,6 +202,7 @@ p280_system_writes <- function(files) {
                    tok$value %in% c("INSTALL", "clone") |
                    (grepl("^/etc/", tok$value) & tok$value != "/etc/os-release"))) |
     (!str & tok$value %in% c("LD_LIBRARY_PATH", "R_LD_LIBRARY_PATH"))
+  bad <- bad & !tok$reader
   sprintf("%s:%d: %s", tok$file[bad], tok$line1[bad], tok$value[bad])
 }
 
@@ -164,6 +224,47 @@ test_that("the scan finds every kind of system change it looks for", {
   expect_length(hits, 7L)
   expect_false(any(grepl("os-release", hits, fixed = TRUE)))
   expect_false(any(grepl(":9:", hits, fixed = TRUE)))
+})
+
+test_that("the scan lets only the pinned `ldconfig -p` reader name ldconfig", {
+  scan_lines <- function(...) {
+    f <- withr::local_tempfile(fileext = ".R")
+    writeLines(c(...), f)
+    p280_system_writes(f)
+  }
+  pin <- p280_ldconfig_reader_pin
+  # The reader as reviewed: nothing flagged.
+  expect_identical(scan_lines(pin), character())
+  # Whitespace and comments only: still the reviewed code, nothing flagged.
+  reflowed <- gsub(" <- ", "  <-  ", sub("^ +", "\t", pin))
+  reflowed[[1]] <- paste(reflowed[[1]], "# a comment after the brace")
+  reflowed <- append(reflowed, c("", "  # a comment inside the body"), after = 1L)
+  expect_identical(scan_lines("# a comment before it", reflowed), character())
+  # The reader plus a bare ldconfig run, which rebuilds the cache: hits.
+  bare <- append(pin, "  system2(exe)", after = grep("out <- tryCatch", pin, fixed = TRUE) - 1L)
+  expect_length(scan_lines(bare), 3L)
+  # No -p: a bare ldconfig, so hits.
+  expect_length(scan_lines(sub('"-p"', "character()", pin, fixed = TRUE)), 3L)
+  # Another argument to ldconfig: hits.
+  expect_length(scan_lines(sub('"-p"', 'c("-p", "-X")', pin, fixed = TRUE)), 3L)
+  # An argument a caller could set: hits.
+  settable <- sub("function()", 'function(args = "-p")', sub('"-p"', "args", pin, fixed = TRUE),
+                  fixed = TRUE)
+  expect_length(scan_lines(settable), 3L)
+  # The same body under another name: hits.
+  expect_length(scan_lines(sub("cuplyr_ldconfig_libs", "other_libs", pin, fixed = TRUE)), 3L)
+  # ldconfig anywhere else, beside the pinned reader: a hit.
+  hits <- scan_lines(pin, "b <- function() system2('ldconfig')")
+  expect_length(hits, 1L)
+  expect_match(hits, sprintf(":%d: ldconfig$", length(pin) + 1L))
+})
+
+test_that("the pinned reader is the one R/runtime.R has", {
+  skip_if_no_source_tree()
+  code <- parse(file.path(cuplyr_source_root(), "R", "runtime.R"), keep.source = FALSE)
+  pin <- p280_parse_code(p280_ldconfig_reader_pin)
+  expect_true(any(vapply(code, identical, logical(1), pin[[1]])),
+              label = "R/runtime.R defines cuplyr_ldconfig_libs() exactly as pinned")
 })
 
 test_that("no R code in the package writes system files, installs packages or changes the loader path", {
