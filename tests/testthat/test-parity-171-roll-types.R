@@ -208,3 +208,67 @@ test_that("#171: ?roll documents the result types and the NaN rule", {
   expect_true(grepl("frollmin", txt, fixed = TRUE))
   expect_true(grepl("NaN", txt, fixed = TRUE))
 })
+
+# --- added after the first review ------------------------------------------------------
+
+test_that("#171: an integer64 column keeps its type through a tbl_gpu mutate()", {
+  skip_if_no_gpu()
+  skip_if_not_installed("bit64")
+  df <- tibble::tibble(
+    g = c(1L, 1L, 1L, 2L, 2L, 2L),
+    v = bit64::as.integer64(c("9007199254740993", "-5", NA, "9007199254740995", "-9007199254740997", "7"))
+  )
+  for (lazy in c(FALSE, TRUE)) {
+    got <- withr::with_options(list(cuplyr.fallback = "silent"), {
+      tbl_gpu(df, lazy = lazy) |>
+        mutate(a = roll_max(v, 2), b = roll_min(v, 2, na.rm = TRUE), .by = g) |>
+        collect()
+    })
+    want <- mutate(df, a = roll_max(v, 2), b = roll_min(v, 2, na.rm = TRUE), .by = g)
+    expect_s3_class(got$a, "integer64")
+    expect_identical(as.character(got$a), c(NA, "9007199254740993", NA, NA, "9007199254740995", "7"))
+    expect_identical(as.character(got$b), c(NA, "-5", "-5", NA, "-9007199254740997", "-9007199254740997"))
+    expect_identical(as.character(got$a), as.character(want$a))
+    expect_identical(as.character(got$b), as.character(want$b))
+  }
+})
+
+test_that("#171: a date-time without a tzone attribute gives the same zone everywhere", {
+  t0 <- .POSIXct(c(0, 3600, NA, 7200, 10800))
+  expect_identical(attr(roll_max(t0, 2), "tzone"), "")
+  expect_identical(attr(roll_min(t0[0], 2), "tzone"), "")
+  skip_if_no_gpu()
+  df <- tibble::tibble(g = c(1L, 1L, 2L, 2L, 2L), t = t0)
+  p171_native(df, function(d) mutate(d, r = roll_max(t, 2)))
+  p171_native(df, function(d) mutate(d, r = roll_min(t, 2, na.rm = TRUE), .by = g))
+  ident <- function(v) v
+  cpu <- withr::with_options(list(cuplyr.fallback = "silent"), {
+    collect(mutate(tbl_gpu(df), r = roll_max(t, 2), z = ident(g)))
+  })
+  gpu <- collect(mutate(tbl_gpu(df), r = roll_max(t, 2)))
+  expect_identical(cpu$r, gpu$r)
+})
+
+test_that("#171: frollmin()/frollmax() with na.rm = TRUE give data.table's Inf for an all-NA window", {
+  skip_if_no_gpu()
+  skip_if_not_installed("data.table")
+  df <- tibble::tibble(
+    g = c(1L, 1L, 1L, 1L, 1L, 2L, 2L, 2L),
+    x = c(NA, NA, 1, NA, NA, NA, NA, 2.5),
+    i = c(NA, NA, 1L, NA, NA, NA, NA, 3L),
+    l = c(NA, NA, TRUE, NA, NA, NA, NA, FALSE)
+  )
+  pipe <- function(d) {
+    mutate(d, a = data.table::frollmax(x, 2, na.rm = TRUE), b = data.table::frollmin(i, 2, na.rm = TRUE),
+           e = data.table::frollmax(l, 2, na.rm = TRUE), f = data.table::frollmin(x, 3, na.rm = TRUE))
+  }
+  p171_native(df, pipe)
+  p171_native(df, function(d) pipe(group_by(d, g)))
+  # without na.rm an NA window stays NA; a window longer than the data stays NA
+  p171_native(df, function(d) {
+    mutate(d, a = data.table::frollmax(x, 2), b = data.table::frollmin(i, 20, na.rm = TRUE))
+  })
+  p171_native(df, function(d) filter(d, data.table::frollmax(x, 2, na.rm = TRUE) < 0))
+  # cuplyr's own roll_min()/roll_max() keep NA for an all-NA window
+  p171_native(df, function(d) mutate(d, a = roll_max(x, 2, na.rm = TRUE), b = roll_min(i, 2, na.rm = TRUE)))
+})
