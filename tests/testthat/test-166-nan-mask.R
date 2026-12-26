@@ -65,9 +65,9 @@ test_that("a double column read as NaN-is-missing keeps nulls null and turns NaN
   }
 })
 
-# slice_head()/slice_tail() copy the rows they keep into a new table, so this
-# reads columns that start at row 0; no verb hands nan_null_mask() a column view
-# with an offset.
+# slice_head()/slice_tail() copy the rows they keep into a new table, or share
+# the input's own columns when they keep every row, so this reads columns that
+# start at row 0; no verb hands nan_null_mask() a column view with an offset.
 test_that("a double column cut by slice_head()/slice_tail() is read the same way", {
   skip_if_no_gpu()
   for (nm in c("nan", "na", "both", "neither")) {

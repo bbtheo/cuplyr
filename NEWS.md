@@ -22,9 +22,9 @@
   number; it is checked before anything runs (#286).
 
 * `head()` and `tail()` of a grouped `tbl_gpu` keep a `vctrs::unspecified()`
-  column unspecified instead of making it logical. `head()`, `tail()`,
-  `slice_head()` and `slice_tail()` that keep every row no longer copy the table
-  on the GPU (#286).
+  column unspecified instead of making it logical. `head()` and `tail()`, and
+  an ungrouped `slice_head()` or `slice_tail()`, that keep every row no longer
+  copy the table on the GPU (#286).
 
 * `print()` and `format()` of a `tbl_gpu` take `n =` for the number of rows
   shown per column (default 10; an unusable `n`, such as a negative one, gives
