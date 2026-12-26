@@ -213,9 +213,7 @@ rank; \code{percent_rank()} is \code{(min_rank(x) - 1) / (n_non_NA - 1)},
 \code{roll_sd()}, and data.table's \code{frollmean()}, \code{frollsum()},
 \code{frollmin()}, \code{frollmax()} and \code{frollsd()} with their default
 \code{align}, \code{fill}, \code{adaptive}, \code{partial} and \code{give.names};
-\code{roll_median()} runs on the CPU. \code{roll_min()}/\code{roll_max()} of an
-integer, logical, \code{Date} or \code{POSIXct} column keep its type, where
-dplyr returns a double
+\code{roll_median()} runs on the CPU
 \item \code{mean()}/\code{sum()}/\code{min()}/\code{max()}/\code{n()}/\code{sd()}/\code{var()}/
 \code{median()}/\code{n_distinct()} -- one aggregate broadcast to every row
 of its group (or the whole table, ungrouped);
