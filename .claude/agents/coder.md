@@ -41,8 +41,9 @@ worktree a PM set up for you. Read `.claude/CLAUDE.md` and
   parallel paths. Match the surrounding style and comment density.
 - After C++ changes: `WT/tools/build` (outside the GPU lock), and before
   committing them `WT/tools/document`, which regenerates `R/native.R`,
-  `inst/binding/src/RcppExports.cpp`, the manifest `inst/native-symbols.tsv`
-  and `inst/binding-source.sha256`; commit those with the change. After
+  `inst/binding/src/RcppExports.cpp`, the manifest `inst/native-symbols.tsv`,
+  `inst/binding-source.sha256` and `inst/binding/src/source_hash.cpp`; commit
+  those with the change. After
   roxygen or export changes: `WT/tools/document`.
 - Test with `WT/tools/test-file <files>`: the acceptance tests, plus the
   existing test files for the code you touched. You may add tests in new

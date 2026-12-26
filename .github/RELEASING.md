@@ -40,7 +40,8 @@ For R 4.3, 4.4, 4.5 and 4.6 (one job each, `fail-fast` off) it runs in the
    `tools/binding/runtime-id`; it names the runtime's directory in the user's
    cache too);
 6. smoke-tests it with no GPU: installs the package with that row, runs
-   `cuplyr_install()` from a `file://` mirror (no warning, with no
+   `cuplyr_install()` from a `file://` mirror (exactly one warning, the
+   install's own, that the machine has no NVIDIA driver, with no
    `libcuda.so.1` and with a stand-in one: the libraries load without a
    driver), and loads the binding in a fresh R in both cases (`has_gpu()` is
    `FALSE`, the binding loads and is refused for the missing driver with the

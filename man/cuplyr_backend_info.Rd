@@ -14,7 +14,8 @@ cuplyr_cache_clean(all = FALSE, quiet = FALSE)
 }
 \arguments{
 \item{all}{Remove everything cuplyr keeps in the cache (the runtime and
-binding directories, the source builds and the leftovers of killed
+binding directories, the source builds, the log of a failed source build
+and the leftovers of killed
 installs, which are the
 \verb{.cuplyr-staging-*}, \verb{.cuplyr-trash-*} and \verb{.cuplyr-lock-*} directories;
 a \verb{.cuplyr-lock-*} directory younger than 60 seconds may be another
@@ -111,8 +112,10 @@ it, so check that \code{nvidia-smi} works) or one too old for CUDA 13
 (\code{cuplyr_error_backend_old_driver}; the message gives the CUDA version the
 driver supports, or the driver version when the library failed to load):
 install, repair or update the driver.
-\item A GPU older than compute capability 7.5, Turing
-(\code{cuplyr_error_backend_unsupported_gpu}): CUDA 13 has no kernels for it.
+\item A GPU below the oldest the binding's CUDA supports
+(\code{cuplyr_error_backend_unsupported_gpu}): compute capability 7.5, Turing,
+for a binding built with CUDA 13, which dropped Volta; 7.0, Volta, for one
+built with CUDA 12 (a source build), the oldest RAPIDS supports.
 \item The cache, or the directory of the binding, on a filesystem mounted
 \code{noexec} (\code{cuplyr_error_backend_noexec}): set \code{CUPLYR_CACHE_DIR} to a
 directory where files can be executed, and install again.

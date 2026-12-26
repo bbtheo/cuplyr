@@ -463,18 +463,39 @@ cuplyr_recorded_refusal <- function(path) {
 # --- loading -------------------------------------------------------------------------
 
 # The installed NVIDIA driver's version as the kernel module reports it
-# ("580.65.06"), NA_character_ when there is no report (no driver, or not
-# Linux). Read when libcuda.so.1 can't tell: it did not load.
+# ("580.65.06"); where the module has no report file (WSL2 serves the GPU through
+# /dev/dxg, with no nvidia.ko), what nvidia-smi says, as check_deps() reads it.
+# NA_character_ when neither tells (no driver, or not Linux). Read only where
+# libcuda.so.1 can't tell (it did not load) and by the install, never to load.
 cuplyr_nvidia_driver_version <- function(path = "/proc/driver/nvidia/version") {
   lines <- tryCatch(suppressWarnings(readLines(path, n = 1L, warn = FALSE)),
-                    error = function(e) character())
+                    error = function(e) NULL)
+  if (is.null(lines)) {
+    return(cuplyr_nvidia_smi_driver_version())
+  }
   line <- lines[grepl("^NVRM version:", lines)]
   hit <- regmatches(line, regexpr("\\s[0-9]+\\.[0-9]+(\\.[0-9]+)?\\s", line))
   if (length(hit) == 0L) NA_character_ else trimws(hit[[1L]])
 }
 
-# The oldest compute capability CUDA 13 supports (Turing); the binding is built for it.
-cuplyr_min_compute_capability <- "7.5"
+# The driver version nvidia-smi reports (the query form first, then its header, as
+# check_nvidia_driver() asks), NA_character_ when it is missing or fails.
+cuplyr_nvidia_smi_driver_version <- function() {
+  out <- run_nvidia_smi(c("--query-gpu=driver_version", "--format=csv,noheader"))
+  version <- if (is.null(out)) NA_character_ else parse_nvidia_smi_driver_version(out)
+  if (is.na(version)) {
+    out <- run_nvidia_smi()
+    if (!is.null(out)) version <- parse_nvidia_smi_driver_version(out)
+  }
+  version
+}
+
+# The oldest compute capability the binding's CUDA supports: Turing (7.5) from CUDA 13,
+# which dropped Volta, and Volta (7.0, what RAPIDS needs) before it. `cuda_major` is
+# the binding's CUDA runtime major, NA when it doesn't say.
+cuplyr_min_compute_capability <- function(cuda_major) {
+  if (!is.na(cuda_major) && cuda_major >= 13L) "7.5" else "7.0"
+}
 
 # The compute capability of the current device ("8.9") as the loaded binding's gpu_info()
 # reports it, NA_character_ when there is no device, the call fails or it returns
@@ -571,10 +592,14 @@ cuplyr_load_failure <- function(res, path, what) {
         paste0("the GPU binding ", path, " (from a source build) could not be loaded: ", text, ". ",
                cuplyr_noexec_fix(cuplyr_cache_dir()))
       } else {
+        # not in the cache: CUPLYR_CACHE_DIR would change nothing for it
         paste0("the GPU binding ", path, " (from ", res$source, ") could not be loaded: ", text, ". ",
-               "Its directory is probably on a filesystem mounted noexec: move the file to one that ",
-               "allows executing files. Set CUPLYR_CACHE_DIR to such a directory for what cuplyr ",
-               "installs itself.")
+               "Its directory is probably on a filesystem mounted noexec: ",
+               if (identical(res$source, "CUPLYR_BINDING")) {
+                 "move the file to one that allows executing files, and point CUPLYR_BINDING at it."
+               } else {
+                 "install cuplyr into a library on one that allows executing files."
+               })
       },
       cuplyr_restart_note
     )
@@ -820,14 +845,21 @@ cuplyr_check_loaded <- function(dll, res, path) {
     }
   }
 
-  # the device itself: CUDA 13 (the floor of the binding) has no kernels below Turing
+  # the device itself: below the floor of the binding's CUDA (CUDA 13 has no kernels
+  # below Turing, and RAPIDS needs Volta or newer)
   if (!gpu_disabled()) {
     cc <- cuplyr_device_compute_capability(routines)
-    if (!is.na(cc) && utils::compareVersion(cc, cuplyr_min_compute_capability) < 0L) {
+    floor <- cuplyr_min_compute_capability(needs)
+    if (!is.na(cc) && utils::compareVersion(cc, floor) < 0L) {
       cuplyr_backend_fail("cuplyr_error_backend_unsupported_gpu", paste0(
-        "this GPU has compute capability ", cc, ", and cuplyr's GPU binding needs ",
-        cuplyr_min_compute_capability, " or newer (Turing, such as an RTX 20 series or a T4). ",
-        "Use a newer GPU.", cuplyr_restart_note
+        "this GPU has compute capability ", cc, ", and cuplyr's GPU binding needs ", floor,
+        " or newer (",
+        if (identical(floor, "7.5")) {
+          "Turing, such as an RTX 20 series or a T4: CUDA 13 dropped Volta"
+        } else {
+          "Volta, such as a V100: RAPIDS needs Volta or newer"
+        },
+        "). Use a newer GPU.", cuplyr_restart_note
       ), sticky = TRUE)
     }
   }

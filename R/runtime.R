@@ -1272,6 +1272,15 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #' separate R process. It needs Linux on x86_64 with glibc 2.28 or newer; the
 #' GPU itself needs an NVIDIA driver, which is never downloaded.
 #'
+#' Before it downloads anything it looks for the driver (in
+#' `/proc/driver/nvidia/version`, or `nvidia-smi` where that file doesn't exist,
+#' as on WSL2). With none, or one older than the runtime needs, it gives one
+#' warning (class `cuplyr_install_warning`) and goes on, so that an image can be
+#' built on a machine without a GPU; the GPU can't be used until the driver is
+#' fixed. It also stops, before downloading, when files in the cache directory
+#' can't be executed (a filesystem mounted `noexec`, as `/tmp` sometimes is):
+#' set `CUPLYR_CACHE_DIR` to a directory on one that allows it.
+#'
 #' With `source = TRUE` it builds the binding on this machine instead, against
 #' a RAPIDS you already have (see the section on source builds).
 #'
@@ -1344,7 +1353,9 @@ cuplyr_install_binding <- function(lock, row, root, staging, mirror, reinstall, 
 #'
 #' The build is made in a scratch directory in the cache and its log is kept
 #' in the result; when it fails the error shows the end of the log and where
-#' the whole log was saved, and nothing is installed. The finished binding is
+#' the whole log was saved (`source-build-failed.log` in the cache directory,
+#' replaced by the next failure and removed by a successful build or
+#' `cuplyr_cache_clean(all = TRUE)`), and nothing is installed. The finished binding is
 #' test-loaded in a separate R process and checked against the routines this
 #' version of cuplyr expects, like a downloaded one, and goes to
 #' `source-builds-v1/<platform>/r-<R version>/<source id>/` in the cache.
@@ -1454,30 +1465,47 @@ cuplyr_warn_driver <- function(lock, state) {
   ), class = "cuplyr_install_warning")
 }
 
-# Stop when files can't be executed in `dir`, a directory of the cache (a noexec mount).
+# Stop when files can't be executed in `dir`, a directory of the cache (a noexec mount),
+# or when the test file can't be written there (said as that, not as noexec). The
+# messages name the cache: `dir` is a staging directory that is gone when they are read.
 cuplyr_check_cache_executes <- function(dir) {
-  if (!isTRUE(cuplyr_cache_can_execute(dir))) {
+  ok <- cuplyr_cache_can_execute(dir)
+  if (isTRUE(ok)) {
+    return(invisible())
+  }
+  cache <- cuplyr_cache_dir()
+  why <- attr(ok, "write_error")
+  if (!is.null(why)) {
     cuplyr_install_abort(c(
-      paste0("files in ", dir, " can't be executed."),
-      i = cuplyr_noexec_fix(cuplyr_cache_dir())
+      paste0("cuplyr could not write a test file in the cache directory ", cache, ": ", why, "."),
+      i = paste0("Check that the directory is writable and its disk has room, or set CUPLYR_CACHE_DIR ",
+                 "to another directory, then install again.")
     ))
   }
-  invisible()
+  cuplyr_install_abort(c(
+    paste0("files in the cache directory ", cache, " can't be executed."),
+    i = cuplyr_noexec_fix(cache)
+  ))
 }
 
 # Whether a script written in `dir` runs. FALSE on a noexec mount, where the libraries
-# the install would put there could not be loaded.
+# the install would put there could not be loaded. A script that can't be written
+# (quota, full disk, permissions) is FALSE too, with the reason in the attribute
+# "write_error": that is not a noexec mount, and is said as what it is.
 cuplyr_cache_can_execute <- function(dir) {
   if (.Platform$OS.type != "unix") {
     return(TRUE)
   }
   script <- tempfile(".cuplyr-exec-", tmpdir = dir)
   on.exit(unlink(script), add = TRUE)
+  failed <- function(e) structure(FALSE, write_error = conditionMessage(e))
   tryCatch({
     writeLines(c("#!/bin/sh", "exit 0"), script)
-    Sys.chmod(script, "755")
+    if (!isTRUE(Sys.chmod(script, "755"))) {
+      stop("could not make it executable")
+    }
     identical(suppressWarnings(system2(script, stdout = FALSE, stderr = FALSE)), 0L)
-  }, error = function(e) FALSE)
+  }, warning = failed, error = failed)
 }
 
 # The install: preflight, then the work. The preflight runs first on a lock made without
@@ -1895,12 +1923,16 @@ cuplyr_build_step <- function(dir, command, log, prefix) {
   suppressWarnings(system2("sh", shQuote(c("-c", script, "sh", dir, log, env, command))))
 }
 
+# The kept log of a failed source build, in the cache root (outside what leftover
+# cleaning removes); a successful build and cuplyr_cache_clean(all = TRUE) remove it.
+cuplyr_failed_log_name <- "source-build-failed.log"
+
 # A failed step as an error: the end of the log, and a copy of the whole log kept
 # outside the staging directory (which is removed), in the cache root under a fixed
 # name that no leftover cleaning matches. The next failure replaces it.
 cuplyr_build_failed <- function(what, status, log) {
   lines <- if (file.exists(log)) readLines(log, warn = FALSE) else character()
-  kept <- file.path(cuplyr_cache_dir(), "source-build-failed.log")
+  kept <- file.path(cuplyr_cache_dir(), cuplyr_failed_log_name)
   if (file.exists(log)) file.copy(log, kept, overwrite = TRUE)
   cuplyr_install_abort(c(
     paste0(what, " failed (exit status ", status, "). The end of the build log:"),
@@ -1949,10 +1981,14 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
   # Makevars stay behind, so configure runs and nothing stale is linked.
   src <- cuplyr_binding_source_dir()
   # plus the generated file that records the hash in the binding, which the hash leaves out
-  files <- cuplyr_binding_tree_files(src)
-  if (file.exists(file.path(src, cuplyr_hash_source_file))) {
-    files <- c(files, cuplyr_hash_source_file)
+  if (!file.exists(file.path(src, cuplyr_hash_source_file))) {
+    cuplyr_install_abort(c(
+      paste0("the binding sources in ", src, " lack ", cuplyr_hash_source_file,
+             ", the generated file that records their hash in the binding."),
+      i = "Reinstall cuplyr, or run tools/document in the checkout."
+    ))
   }
+  files <- c(cuplyr_binding_tree_files(src), cuplyr_hash_source_file)
   for (d in unique(dirname(files))) dir.create(file.path(copy, d), recursive = TRUE, showWarnings = FALSE)
   if (!all(file.copy(file.path(src, files), file.path(copy, files)))) {
     cuplyr_install_abort(paste0("could not copy the binding sources from ", src, " to ", copy))
@@ -1994,6 +2030,8 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
   write.dcf(info, file.path(work, "build.dcf"), keep.white = colnames(info))
   writeLines(paste("cuplyr source build", hash), file.path(work, "COMPLETE"))
   cuplyr_move_into_place(work, final, root)
+  # a build that works makes the kept log of an earlier failure stale
+  unlink(file.path(root, cuplyr_failed_log_name))
   cuplyr_say(quiet, paste0("Installed the binding in ", final))
   # a source build comes after these two in the loader's order
   if (nzchar(Sys.getenv("CUPLYR_BINDING", ""))) {
@@ -2080,8 +2118,10 @@ cuplyr_install_source <- function(prefix, reinstall, quiet) {
 #'   (`cuplyr_error_backend_old_driver`; the message gives the CUDA version the
 #'   driver supports, or the driver version when the library failed to load):
 #'   install, repair or update the driver.
-#' * A GPU older than compute capability 7.5, Turing
-#'   (`cuplyr_error_backend_unsupported_gpu`): CUDA 13 has no kernels for it.
+#' * A GPU below the oldest the binding's CUDA supports
+#'   (`cuplyr_error_backend_unsupported_gpu`): compute capability 7.5, Turing,
+#'   for a binding built with CUDA 13, which dropped Volta; 7.0, Volta, for one
+#'   built with CUDA 12 (a source build), the oldest RAPIDS supports.
 #' * The cache, or the directory of the binding, on a filesystem mounted
 #'   `noexec` (`cuplyr_error_backend_noexec`): set `CUPLYR_CACHE_DIR` to a
 #'   directory where files can be executed, and install again.
@@ -2334,7 +2374,8 @@ cuplyr_say_unused <- function(root, lock, minor, quiet) {
 
 #' @rdname cuplyr_backend_info
 #' @param all Remove everything cuplyr keeps in the cache (the runtime and
-#'   binding directories, the source builds and the leftovers of killed
+#'   binding directories, the source builds, the log of a failed source build
+#'   and the leftovers of killed
 #'   installs, which are the
 #'   `.cuplyr-staging-*`, `.cuplyr-trash-*` and `.cuplyr-lock-*` directories;
 #'   a `.cuplyr-lock-*` directory younger than 60 seconds may be another
@@ -2408,7 +2449,7 @@ cuplyr_cache_clean <- function(all = FALSE, quiet = FALSE) {
   }
   empty <- function(dir) dir.exists(dir) && length(list.files(dir, all.files = TRUE, no.. = TRUE)) == 0L
   if (all) {
-    drop(file.path(root, c("runtime-v1", "bindings-v1", "source-builds-v1")))
+    drop(file.path(root, c("runtime-v1", "bindings-v1", "source-builds-v1", cuplyr_failed_log_name)))
     # Our own lock last, then the directory itself if nothing else is in it. A
     # root named through a symlink stays: removing the link's target would leave
     # the link dangling.

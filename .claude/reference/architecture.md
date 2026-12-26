@@ -184,8 +184,11 @@ first GPU call.
   object when a header or Makevars is newer than one.
 - **Generated, by `tools/document`** (`tools/binding/generate.R`; never by hand):
   `inst/binding/src/RcppExports.cpp`, `R/native.R` (the wrappers), `inst/native-symbols.tsv` (the
-  routines the package expects, with their argument counts) and `inst/binding-source.sha256` (the
-  hash of the sources, which a test recomputes). Two runs in a row change nothing.
+  routines the package expects, with their argument counts), `inst/binding-source.sha256` (the
+  hash of the sources, which a test recomputes) and `inst/binding/src/source_hash.cpp` (that hash
+  as a constant the binding reports in `cuplyr_build_versions()`; the hash leaves this one file
+  out, as do `cuplyr_binding_tree_files()` and the test helpers that hash). Two runs in a row
+  change nothing.
 - **Loading** (`R/binding.R`). `.onLoad` loads no native code and creates nothing: every entry of
   `.cuplyr_native` gets an active binding whose getter runs `cuplyr_require_backend()`. The first
   wrapper call, `has_gpu()` (unless `CUPLYR_DISABLE_GPU`) or `library(cuplyr)` (`.onAttach`) loads
@@ -205,7 +208,7 @@ first GPU call.
   Failures are classed `cuplyr_error_backend_{not_installed,r_version,platform,no_driver,
   old_driver,unsupported_gpu,noexec,corrupt,system_library,libcudf_conflict,cudart_conflict}`
   (`unsupported_gpu`: `cuplyr_device_compute_capability()`, the `gpu_info` routine's capability,
-  below 7.5; `noexec`: dlopen could not map a library; a source hash the binding reports
+  below `cuplyr_min_compute_capability()`: 7.5 for a binding built with CUDA 13, else 7.0; `noexec`: dlopen could not map a library; a source hash the binding reports
   (`cuplyr_build_versions()$source_sha256`, from the generated `src/source_hash.cpp`, which the
   hash leaves out) that differs from `cuplyr_source_hash()` is `corrupt`) (all also
   `cuplyr_binding_error`), each message naming the fix. Failures before any `dyn.load` are

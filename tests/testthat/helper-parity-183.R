@@ -75,6 +75,8 @@ p183_fake_sources <- function(drop = character(), stale = TRUE, code = NULL,
   ), file.path(dir, "Makefile"))
   writeLines(code %||% p179_binding_code(drop = drop), file.path(dir, "src", "fake.c"))
   writeLines("# fake Makevars.in", file.path(dir, "src", "Makevars.in"))
+  # the generated file that holds the hash in a real binding: copied, never hashed
+  writeLines("// fake source_hash.cpp", file.path(dir, "src", "source_hash.cpp"))
   if (stale) {
     writeLines("not an object", file.path(dir, "src", "stale.o"))
     writeLines("stale.o: fake.c", file.path(dir, "src", "stale.d"))

@@ -4,7 +4,9 @@
   is found or the driver is older than the runtime needs (the install goes on),
   and stops before the download when the cache is on a `noexec` filesystem.
   Before R 4.5 it checks glibc and the published bindings before it asks to
-  install digest. Loading refuses a GPU below compute capability 7.5 and a
+  install digest. The driver is also found through `nvidia-smi` where the
+  kernel module has no report (WSL2). Loading refuses a GPU below compute
+  capability 7.5 (7.0 for a CUDA 12 source build) and a
   binding built from other sources than the package's, and names a `noexec`
   cache as such instead of calling the runtime damaged; an interactive session
   is told when the downloaded or source-built runtime loads. A failed source

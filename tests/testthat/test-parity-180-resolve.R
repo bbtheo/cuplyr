@@ -432,6 +432,8 @@ test_that("the driver version is read from the kernel module's report, NA when t
   expect_identical(cuplyr_nvidia_driver_version(f), "535.104.05")
   writeLines("something else", f)
   expect_true(is.na(cuplyr_nvidia_driver_version(f)))
+  # with no report file nvidia-smi is asked (see test-parity-309-more.R); here it has nothing
+  local_mocked_bindings(run_nvidia_smi = function(...) NULL)
   expect_true(is.na(cuplyr_nvidia_driver_version(file.path(dir, "absent"))))
 })
 
