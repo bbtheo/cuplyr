@@ -81,8 +81,9 @@ The optimizer runs these passes in order:
 2. Mutate fusion merges a `mutate()` with the `mutate()` directly below it.
 3. Dead-column pruning drops `mutate()` expressions and `select()` columns that
    nothing above uses.
-4. Filter pushdown moves a `filter()` below the `mutate()` or `select()` under
-   it, or into the inputs of a join.
+4. Filter pushdown moves a `filter()` down for as long as it can: below the
+   `mutate()` and `select()` steps under it, into the inputs of a join, and
+   below some barriers (see "Barriers").
 5. Filter reordering merges consecutive `filter()` steps into one and sorts the
    predicates by estimated cost.
 6. Scan pushdown hands a filter on a lazy `read_parquet_gpu()` table to the
@@ -238,13 +239,14 @@ tbl_gpu(data.frame(a = 1:20, b = 1, c = 2)) |>
 
 A filter never moves below the pruning of a source or a `select()` that
 projection pruning added. A `select()` that renames a column, such as
-`select(b2 = b, a)`, shows a `rename()` step, which is a barrier, so a filter
-after it stays put.
+`select(b2 = b, a)`, shows a `rename()` step. A filter moves below a
+`rename()` too, and reads the old name there (see "Barriers").
 
-### One step per filter
+### Through several steps
 
-Pushdown moves each filter below at most one step. Here the filter passes the
-`select()` but stops above the `mutate()`, even though it could pass that too:
+A filter keeps moving down through every `mutate()` and `select()` it can
+pass. Here it passes the `select()` and the `mutate()`, and ends up at the
+source, so `mutate()` only sees the rows that stay:
 
 ```{r pushdown-one-step}
 tbl_gpu(data.frame(k = 1:20, a = 1, b = 2)) |>
@@ -254,19 +256,8 @@ tbl_gpu(data.frame(k = 1:20, a = 1, b = 2)) |>
   explain()
 ```
 
-This is where fusion matters. Two mutates that fused count as one step, so the
-filter gets below both:
-
-```{r pushdown-fused}
-tbl_gpu(mtcars) |>
-  mutate(a = hp + 10) |>
-  mutate(b = wt * 2) |>
-  filter(mpg > 20) |>
-  explain()
-```
-
-With the 5 + 4 expressions from above, the mutates don't fuse and the filter
-gets below the top one only:
+Fusion makes no difference to this. With the 5 + 4 expressions from above, the
+mutates don't fuse, and the filter still gets below both:
 
 ```{r pushdown-unfused}
 tbl_gpu(mtcars) |>
@@ -480,7 +471,8 @@ anything.
 ## Barriers
 
 The optimizer splits the plan at barrier steps and optimizes each part on its
-own, so no pass moves a step across a barrier. These steps are barriers:
+own. A `mutate()`, a `select()` or a join never moves across a barrier. A filter
+does in the cases under "Filters below a barrier". These steps are barriers:
 
 | Step | Recorded by |
 |------|-------------|
@@ -494,8 +486,8 @@ own, so no pass moves a step across a barrier. These steps are barriers:
 | `collapse()` | `collapse()` |
 | a `select()` by position | a `select()` that picks a column twice, or any `select()` on a table with repeated names |
 
-`head()` shows why. Filtering the first four rows is not the same as taking the
-first four rows that pass the filter:
+`head()` shows why a filter can't always cross one. Filtering the first four
+rows is not the same as taking the first four rows that pass the filter:
 
 ```{r barrier-head}
 d <- data.frame(x = 1:10, y = c(-1, 2, -3, 4, -5, 6, -7, 8, -9, 10))
@@ -520,13 +512,54 @@ slice, which picks the rows without sorting the whole table. It prints as
 `slice_min(x, n = 4, with_ties = FALSE)  # top-k: arrange() |> head()`, and is
 still a barrier.
 
+### Filters below a barrier
+
+A filter just above a barrier can move below it, when that gives the same rows.
+It crosses:
+
+- `arrange()` always. The sort keeps the order of equal rows, so filtering
+  before or after it keeps the same rows in the same order.
+- `rename()`, or a `select()` that renames, with the old name put in the
+  predicate.
+- a grouped `summarise()` or window step, when the predicate reads only
+  grouping columns, which have the same value in every row of a group. The
+  columns must be integer, integer64, logical, string, factor, Date or POSIXct:
+  not double, because `0` and `-0` share a group. The step must not hold
+  `min()`, `max()` or `quantile()`, and a predicate must not read a column the
+  step computes.
+
+It doesn't cross `distinct()`, `slice()` and `head()`, `collapse()`,
+`reframe()`, an ungrouped `summarise()` or a filter on a rowwise table. A
+predicate that could warn about the rows it sees (checked integer arithmetic)
+crosses an `arrange()` or a `rename()` only.
+
+Here the filter on the key `k` runs before the `summarise()`, so only the rows
+of groups 2, 3 and 4 are summed. The filter on `total` can't, because `total`
+doesn't exist yet:
+
+```{r barrier-cross}
+d <- data.frame(k = c(1L, 2L, 3L, 1L, 2L, 3L, 4L), v = c(1, 2, 3, 4, 5, 6, 7))
+
+tbl_gpu(d) |>
+  group_by(k) |>
+  summarise(total = sum(v)) |>
+  filter(k > 1L) |>
+  explain()
+
+tbl_gpu(d) |>
+  group_by(k) |>
+  summarise(total = sum(v)) |>
+  filter(total > 5) |>
+  explain()
+```
+
 ### Segments
 
 Each part between barriers is a segment. The optimizer works from the top
 down. A segment below a barrier keeps only the columns that the barrier and
 everything above it read, but it keeps every `mutate` expression, because dplyr
-would compute them. Here each filter moves below its own mutate, and
-`arrange()` stays between them:
+would compute them. Here the second filter crosses `arrange()` and joins the
+first at the source, and the two mutates stay on either side of the sort:
 
 ```{r segments}
 d <- data.frame(a = c(5, 12, 20, 30), c = c(1, 6, 7, 8))
@@ -600,4 +633,4 @@ still sat between them.
 - `vignette("getting-started", package = "cuplyr")` covers basic use.
 - `vignette("performance", package = "cuplyr")` measures eager and lazy
   timings and memory.
-- `?optimize_ast` is the optimizer's internal entry point.
+- `?explain.tbl_gpu` and `?show_query.tbl_gpu` describe the plan printouts.
