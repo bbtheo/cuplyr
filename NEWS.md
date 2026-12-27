@@ -15,6 +15,40 @@
   refusal of a GPU below compute capability 7.5 says its floor once and names
   the downloaded runtime only when that is what is loaded (#310).
 
+* `tbl_gpu()`, `as_tbl_gpu()`, `collect()` and `compute()` on a `tbl_gpu` stop
+  with an error naming the call when given an argument they don't know
+  (`tbl_gpu(df, lazzy = FALSE)`, `compute(x, nme = "a")`); `compute(name = )` is
+  still accepted. For an unnamed argument to `tbl_gpu()` or `as_tbl_gpu()`
+  (`tbl_gpu(df, FALSE)`) the error says that `lazy` has to be named (#286).
+
+* `collect(x, n = )` brings back only the first `n` rows of the result, cut on
+  the GPU before the copy: it collects `head(x, n)`, as dbplyr does. On a lazy
+  table the limit is part of the plan, so `arrange(x, k) |> collect(n = 10)` is
+  a top-k; a scan of a file is still read in full before the cut. The rows
+  kept are regrouped and keep their element names, and a rowwise table stays
+  rowwise. `n` must be one number of at least 0, and is truncated to a whole
+  number; it is checked before anything runs (#286).
+
+* `head()` and `tail()` of a grouped `tbl_gpu` keep a `vctrs::unspecified()`
+  column unspecified instead of making it logical. `head()` and `tail()`, and
+  an ungrouped `slice_head()` or `slice_tail()`, that keep every row no longer
+  copy the table on the GPU (#286).
+
+* `print()` and `format()` of a `tbl_gpu` take `n =` for the number of rows
+  shown per column (default 10; an unusable `n`, such as a negative one, gives
+  the default, as for a tibble). They also accept tibble's `max_extra_cols` and
+  `max_footer_lines` and ignore them. `?print.tbl_gpu` documents the arguments
+  (#286).
+
+* `as_tbl_gpu()` turns a matrix, a list of columns or anything else
+  `tibble::as_tibble()` accepts into a GPU table, as its help page says;
+  `tbl_gpu()` of such an object is an error that says to use `as_tbl_gpu()`
+  (#286).
+
+* `summarise(.groups = )` on a grouped or rowwise `tbl_gpu` rejects a value
+  that is not one of the allowed strings, with dplyr's message, at the verb in
+  eager and lazy mode alike (#286).
+
 * `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
   `symdiff()` and `setequal()` on `tbl_gpu` tables accept a logical column that
   is all `NA` (or `vctrs::unspecified()`) next to a character, factor, `Date` or

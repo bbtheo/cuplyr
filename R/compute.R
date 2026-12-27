@@ -7,7 +7,7 @@
 #' table. Data remains on the GPU (unlike `collect()` which transfers to R).
 #'
 #' @param x A `tbl_gpu` object.
-#' @param ... Additional arguments (unused, for compatibility).
+#' @param ... Must be empty: an unknown or misspelled argument is an error.
 #' @param name Ignored (included for dplyr compatibility).
 #'
 #' @return A `tbl_gpu` whose pending steps have all run, holding the result in
@@ -49,6 +49,7 @@
 #' analysis1 <- gpu_result |> filter(cyl == 4) |> collect()
 #' analysis2 <- gpu_result |> filter(cyl == 6) |> collect()
 compute.tbl_gpu <- function(x, ..., name = NULL) {
+  if (...length() > 0L) rlang::check_dots_empty()
   if (!is_tbl_gpu(x)) {
     stop("compute() requires a tbl_gpu object", call. = FALSE)
   }

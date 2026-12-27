@@ -40,8 +40,10 @@ refresh_pillar_colours <- function() {
   invisible(format(tibble::tibble()))
 }
 
+#' @rdname print.tbl_gpu
 #' @export
-format.tbl_gpu <- function(x, width = NULL, ...) {
+format.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL,
+                           max_footer_lines = NULL) {
   refresh_pillar_colours()
 
   # the header wraps at the print width; the body follows glimpse()'s rule, which
@@ -49,6 +51,8 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
   body_w <- body_width(width)
   if (!is.finite(body_w)) body_w <- getOption("width", 80)
   width <- print_width(width)
+  # the rows the body shows: glimpse() keeps `as.integer(width / 3)` of them at most
+  n <- preview_rows(n, body_w)
 
   # A lazy table with pending operations runs its plan once and shows the result.
   # Nothing is kept: `res` is freed when format() returns, and `x` stays as it is.
@@ -63,7 +67,7 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
     if (identical(kind, "projection")) {
       res <- tryCatch(
         {
-          preview <- scan_preview_table(x, 10L)
+          preview <- scan_preview_table(x, n)
           if (!is.null(preview)) list(table = preview, nrow = scan_footer_nrow(x))
         },
         error = function(e) e
@@ -74,7 +78,7 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
       if (inherits(res, "error")) {
         return(lazy_failure_lines(x, res, width))
       }
-      return(c(tbl_gpu_body_lines(res$table, width, body_w, "A tbl_gpu [lazy]",
+      return(c(tbl_gpu_body_lines(res$table, width, body_w, "A tbl_gpu [lazy]", n,
                                   dims = dim_desc_n(res$nrow, length(res$table$schema$names))),
                lazy_footer(width)))
     }
@@ -82,7 +86,7 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
     if (inherits(res, "error")) {
       return(lazy_failure_lines(x, res, width))
     }
-    return(c(tbl_gpu_body_lines(res, width, body_w, "A tbl_gpu [lazy]"), lazy_footer(width)))
+    return(c(tbl_gpu_body_lines(res, width, body_w, "A tbl_gpu [lazy]", n), lazy_footer(width)))
   }
 
   if (is.null(.subset2(x, "ptr"))) {
@@ -90,7 +94,7 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
   }
 
   # The data of a table restored from disk is gone: the message in place of the rows
-  res <- tryCatch(tbl_gpu_body_lines(x, width, body_w, "A tbl_gpu"), error = function(e) e)
+  res <- tryCatch(tbl_gpu_body_lines(x, width, body_w, "A tbl_gpu", n), error = function(e) e)
   if (inherits(res, "error")) {
     if (is_table_gone(res)) {
       return(lazy_failure_lines(x, table_gone_condition(), width, lazy = FALSE))
@@ -100,9 +104,37 @@ format.tbl_gpu <- function(x, width = NULL, ...) {
   res
 }
 
+#' Print a GPU table
+#'
+#' `print()` and `format()` of a `tbl_gpu` show a tibble's header (class,
+#' dimensions, groups) and, in place of the table, a [glimpse()][glimpse.tbl_gpu]-style
+#' preview of the first rows of each column. Only those rows are copied from the
+#' GPU, never the whole table. A lazy table with pending steps is run to show it
+#' (see [tbl_gpu()]).
+#'
+#' @param x A `tbl_gpu`.
+#' @param width The width of the output in characters. `NULL` (the default)
+#'   uses the `width` option.
+#' @param ... Not used.
+#' @param n The number of rows shown for each column: one number of at least 0,
+#'   truncated to a whole number. `NULL` (the default) gives 10, as for a
+#'   tibble. `print()` never fails on `n`: anything that is not one number of
+#'   at least 0 also gives 10. For a negative number a tibble does the same,
+#'   but it errors on `NA` and shows 1 row for `TRUE`. At most one
+#'   third of the width of the output is shown, as `glimpse()` does, so `Inf`
+#'   is safe on a large table. `n = 0` shows the column names and no values.
+#' @param max_extra_cols,max_footer_lines Accepted so that a call written for a
+#'   tibble works, and ignored: every column of the preview is shown and there
+#'   is no footer to cut.
+#'
+#' @return `print()` returns `x`, invisibly; `format()` the lines of the output,
+#'   as a character vector.
+#' @seealso [glimpse.tbl_gpu()] for the preview `print()` uses.
 #' @export
-print.tbl_gpu <- function(x, ..., width = NULL) {
-  writeLines(format(x, ..., width = width))
+print.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL,
+                          max_footer_lines = NULL) {
+  writeLines(format(x, width = width, ..., n = n, max_extra_cols = max_extra_cols,
+                    max_footer_lines = max_footer_lines))
   invisible(x)
 }
 
@@ -239,7 +271,7 @@ schema_type_abbr <- function(schema, unspecified = NULL, lvls = levels_by_positi
 # The header and the glimpse()-style body of a table with nothing pending.
 # `dims` replaces the dimensions in the header (a preview of a file knows its row
 # count from the footer).
-tbl_gpu_body_lines <- function(x, width, body_w, name, dims = NULL) {
+tbl_gpu_body_lines <- function(x, width, body_w, name, n = 10L, dims = NULL) {
   if (is.null(dims)) {
     header <- tbl_gpu_header(x, width, name = name)
   } else {
@@ -247,8 +279,20 @@ tbl_gpu_body_lines <- function(x, width, body_w, name, dims = NULL) {
     sum[[1L]] <- dims
     header <- tbl_gpu_header(x, width, sum, name = name)
   }
-  # the first 10 rows, as pillar's glimpse() lays them out
-  c(header, glimpse_body_lines(preview_frame(x, 10L), body_w))
+  # the first `n` rows, as pillar's glimpse() lays them out
+  c(header, glimpse_body_lines(preview_frame(x, n), body_w))
+}
+
+# The number of rows a print() shows: `n` when it is one number of at least 0, else
+# 10, tibble's default. print() never fails on an unusable `n` (NULL, NA, a negative
+# number, a string, a logical), where tibble may error or read it differently. At
+# most the `as.integer(width / 3)` rows pillar's glimpse() keeps, so `n = Inf`
+# never copies a large table.
+preview_rows <- function(n, width) {
+  if (!is.numeric(n) || length(n) != 1L || is.na(n) || n < 0) {
+    n <- 10L
+  }
+  as.integer(min(n, as.integer(width / 3)))
 }
 
 # pillar's own glimpse() of the preview tibble, without its "Rows:" and "Columns:"

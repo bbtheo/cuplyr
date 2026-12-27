@@ -5,7 +5,16 @@
 #' mutating, and selecting the data you need.
 #'
 #' @param x A `tbl_gpu` object created by [tbl_gpu()].
-#' @param ... Additional arguments (ignored, included for compatibility).
+#' @param ... Must be empty: an unknown or misspelled argument is an error.
+#' @param n The number of rows to bring back: the first `n` rows of the whole
+#'   result (in its row order, not per group), as `collect(head(x, n))`. The
+#'   GPU cuts them before the copy, and on a lazy table the limit is part of the
+#'   plan (an `arrange()` before it becomes a top-k); a scan of a CSV or parquet
+#'   file is still read in full first. `Inf` (the default) takes
+#'   every row. It must be a single number of at least 0, and is truncated to a
+#'   whole number (2.7 gives 2), as in dbplyr; it is checked before anything
+#'   runs. The rows kept are regrouped, as `head()` regroups a grouped data
+#'   frame, and the result keeps its rowwise-ness and attributes.
 #'
 #' @return A [tibble::tibble] containing the data from the GPU table (a
 #'   `grouped_df`, with the same `.drop`, when `x` is grouped, as for
@@ -82,7 +91,13 @@
 #' # Result is a regular tibble
 #' class(result)
 #' print(result)
-collect.tbl_gpu <- function(x, ...) {
+collect.tbl_gpu <- function(x, ..., n = Inf) {
+  if (...length() > 0L) rlang::check_dots_empty()
+  # (checked before any plan runs)
+  if (!identical(n, Inf)) {
+    n <- check_collect_n(n)
+    x <- collect_head(x, n)
+  }
   out <- collect_frame(x)
 
   # dplyr itself builds the rowwise_df, from a tibble even when the table was
@@ -104,6 +119,43 @@ collect.tbl_gpu <- function(x, ...) {
     }
   }
   restore_frame_meta(out, x)
+}
+
+# `n` of collect() as dbplyr's head() reads it: one number >= 0, truncated. An
+# error naming `collect()` and `n` otherwise (NA included).
+check_collect_n <- function(n, call = rlang::caller_env()) {
+  if (!is.numeric(n) || length(n) != 1L || is.na(n) || n < 0) {
+    rlang::abort("`n` must be a non-negative integer.", call = call)
+  }
+  trunc(n)
+}
+
+# collect(n = ): `head(x, n)`, as dbplyr's collect() collects head(x, n). The
+# first `n` rows of the whole result (not per group), planned as a lazy limit so
+# the GPU cuts them, and an `arrange()` before it becomes a top-k, before
+# anything is copied. The rows kept are regrouped and keep their element names.
+collect_head <- function(x, n) {
+  if (length(current_schema(x)$names) == 0L) {
+    # (the row count of a zero-column table lives on the R side)
+    if (!is.null(x[["nrow"]])) x[["nrow"]] <- min(x[["nrow"]], n)
+    return(x)
+  }
+  # (a table holds at most .Machine$integer.max rows)
+  n <- min(n, .Machine$integer.max)
+  ca <- .subset2(x, "col_attrs")
+  if (is.null(ca) || !col_names_move(x)) {
+    return(utils::head(as_lazy(x), n))
+  }
+  # Element names would send the slice to its CPU route. The first `n` rows have
+  # the first `n` names, so the GPU cuts the rows without them and the names are
+  # cut here.
+  out <- utils::head(as_lazy(set_tbl_gpu_field(x, "col_attrs", col_attrs_without_names(ca))), n)
+  kept <- .subset2(out, "col_attrs")
+  for (nm in names(ca)) {
+    row_names <- .subset2(ca[[nm]], "names")
+    if (!is.null(row_names)) kept[[nm]] <- c(kept[[nm]], list(names = utils::head(row_names, n)))
+  }
+  set_tbl_gpu_field(out, "col_attrs", kept)
 }
 
 # The data-frame attributes and the bare data.frame class of the input table `x`

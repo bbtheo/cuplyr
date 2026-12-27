@@ -877,6 +877,7 @@ head_tail_ungrouped <- function(x, n, slicer) {
     group_drop = drop,
     exec_mode = out$exec_mode,
     nrow = out[["nrow"]],
+    unspecified = out[["unspecified"]],
     col_attrs = out[["col_attrs"]]
   ), x, bare = FALSE)
 }

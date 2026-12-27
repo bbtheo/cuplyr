@@ -688,8 +688,8 @@ rowwise_with_row_ids <- function(.data, helper) {
 # vars first, then one column per dot (each must have one value per row). That
 # is transmute() of the rewritten dots, followed by dplyr's `.groups` rules for a
 # rowwise input: NULL/"keep" group by the vars (with a message when summarise()
-# was not told `.groups`), "drop" ungroups, "rowwise" stays rowwise; anything
-# else is dplyr's error.
+# was not told `.groups`), "drop" ungroups, "rowwise" stays rowwise. (Any other
+# `.groups` was refused by summarise() before this runs.)
 summarise_rowwise <- function(.data, dots, .groups, by_quo, caller_env) {
   cpu <- function(reason = NULL) {
     gpu_fallback("summarise", .data, function(tbl) {
@@ -704,8 +704,6 @@ summarise_rowwise <- function(.data, dots, .groups, by_quo, caller_env) {
   vars <- .subset2(.data, "groups")
   nms <- names(dots) %||% rep("", length(dots))
   if (!rlang::quo_is_null(by_quo) ||
-      !(is.null(.groups) || (is.character(.groups) && length(.groups) == 1L &&
-                              .groups %in% c("keep", "drop", "rowwise"))) ||
       (length(dots) == 0L && length(vars) == 0L) ||
       !all(nzchar(nms)) || anyDuplicated(nms) > 0L || any(nms %in% vars)) {
     return(cpu())
