@@ -556,9 +556,7 @@ test_that("an absent tzone becomes \"\" exactly where dplyr/vctrs make it so", {
     window_max = function(d) dplyr::mutate(d, m = max(t)),
     left_join = function(d) dplyr::left_join(d, table_like(d, df), by = "g", relationship = "many-to-many"),
     join_key = function(d) dplyr::inner_join(d, table_like(d, df), by = "t"),
-    bind_rows = function(d) {
-      if (is_tbl_gpu(d)) dplyr::bind_rows(d, table_like(d, df)) else dplyr::bind_rows(d, table_like(d, df))
-    },
+    bind_rows = function(d) dplyr::bind_rows(d, table_like(d, df)),
     union_all = function(d) dplyr::union_all(d, table_like(d, df)),
     intersect = function(d) dplyr::intersect(d, table_like(d, df)),
     semi_join = function(d) dplyr::semi_join(d, table_like(d, df), by = "v"),

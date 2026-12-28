@@ -183,7 +183,9 @@
 #' \code{\link{explain.tbl_gpu}} and \code{\link{show_query.tbl_gpu}} to see
 #' the plan,
 #' \code{\link{filter.tbl_gpu}}, \code{\link{mutate.tbl_gpu}},
-#' \code{\link{select.tbl_gpu}} for data manipulation
+#' \code{\link{select.tbl_gpu}} for data manipulation,
+#' \code{\link{tbl_gpu-rbind}} for binding tables with
+#' \code{dplyr::bind_rows()} and \code{dplyr::bind_cols()}
 #'
 #' @export
 #' @examplesIf has_gpu()

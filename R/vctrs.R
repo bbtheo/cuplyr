@@ -261,7 +261,7 @@ vec_proxy.tbl_gpu <- function(x, ...) {
     rlang::abort(
       c(
         "Can't combine a tbl_gpu with `vec_rbind()`/`vec_cbind()`.",
-        i = "Use `dplyr::bind_rows()` / `dplyr::bind_cols()`, which stay on the GPU for a tbl_gpu.",
+        i = "Use `dplyr::bind_rows()` / `dplyr::bind_cols()`, which stay on the GPU for a tbl_gpu (see ?`tbl_gpu-rbind`).",
         i = "`purrr::map_dfr()` works too; `purrr::list_rbind()` / `list_cbind()` can't (they reject a tbl_gpu), so use `dplyr::bind_rows(list)` instead of `list_rbind()` and `dplyr::bind_cols(list)` instead of `list_cbind()`."
       ),
       class = "cuplyr_error_vctrs_bind_unsupported"

@@ -6,25 +6,30 @@
 #' @importFrom dplyr bind_rows bind_cols
 NULL
 
-# The GPU path of dplyr::bind_cols(), which reaches it through vec_proxy.tbl_gpu()
-# (R/vctrs.R) and rbind()/cbind() on a tbl_gpu. Not exported and not named like
-# dplyr's: a bare bind_cols() is dplyr's. See ?`tbl_gpu-bind` for what a user sees.
+# The direct bind of tables: cbind() on a tbl_gpu, and the internal callers (the
+# set operations, rowwise helpers). dplyr::bind_cols() does not come here: it
+# enters bind_cols_flat() from vec_proxy.tbl_gpu() (R/vctrs.R) with its own
+# flattened inputs. Not exported and not named like dplyr's: a bare bind_cols()
+# is dplyr's. `.call` is the call an error names (the user's), default the
+# caller. See ?`tbl_gpu-rbind` for what a user sees.
 gpu_bind_cols <- function(..., .name_repair = c("unique", "universal",
-                                                 "check_unique", "minimal")) {
+                                                 "check_unique", "minimal"),
+                          .call = rlang::caller_env()) {
   .name_repair <- match.arg(.name_repair)
   args <- rlang::list2(...)
-  bind_cols_flat(bind_cols_inputs(args), args, .name_repair, call = rlang::current_env())
+  bind_cols_flat(bind_cols_inputs(args), args, .name_repair, call = .call)
 }
 
-# Like dplyr's own, `bind_cols()`/`bind_rows()` (here gpu_bind_*()) are plain functions, not S3
-# generics: UseMethod() would force the first `...` element for dispatch and
+# Like dplyr's own, `bind_cols()`/`bind_rows()` (and so gpu_bind_*()) are plain
+# functions, not S3 generics: UseMethod() would force the first `...` element for dispatch and
 # so evaluate a spliced `!!!list` as a plain `!`. Any tbl_gpu among dplyr's
 # flattened inputs (`dots`) sends the call to the GPU, anything else goes to
 # dplyr unchanged (and so raises dplyr's own errors), as the already captured
 # `args`, so a spliced `!!!f()` is evaluated once. `call` is the user's call, for
 # errors raised on the GPU path. dplyr::bind_cols() and dplyr::bind_rows() enter
 # here with their own flattened `dots` (vec_proxy.tbl_gpu(), R/vctrs.R): never
-# flatten those again, dplyr's flattening is not idempotent.
+# flatten those again, dplyr's flattening is not idempotent. Only the direct
+# route (gpu_bind_*()) flattens, with bind_rows_inputs()/bind_cols_inputs().
 bind_cols_flat <- function(dots, args, .name_repair, call) {
   if (any(vapply(dots, is_tbl_gpu, logical(1)))) {
     if (bind_first_is_rowwise(dots)) {
@@ -47,10 +52,10 @@ bind_cols_flat <- function(dots, args, .name_repair, call) {
   dplyr::bind_cols(!!!args, .name_repair = .name_repair)
 }
 
-# The GPU path of dplyr::bind_rows(), see gpu_bind_cols().
-gpu_bind_rows <- function(..., .id = NULL) {
+# The direct bind of tables by rows, see gpu_bind_cols().
+gpu_bind_rows <- function(..., .id = NULL, .call = rlang::caller_env()) {
   args <- rlang::list2(...)
-  bind_rows_flat(bind_rows_inputs(args), args, .id, call = rlang::current_env())
+  bind_rows_flat(bind_rows_inputs(args), args, .id, call = .call)
 }
 
 #' Binding GPU tables
@@ -70,7 +75,9 @@ gpu_bind_rows <- function(..., .id = NULL) {
 #' @section Rows:
 #' `dplyr::bind_rows()` takes `tbl_gpu`s, data frames or lists of these,
 #' flattened as dplyr flattens them; `NULL`s are dropped, `.id` names the
-#' source of each row. The result has the first input's class and groups.
+#' source of each row. The result is a `tbl_gpu` that takes the groups of the
+#' first input, and collects to the class of the first input when that is a
+#' data frame (a tibble, a plain data frame).
 #'
 #' A data frame input with a list column or a data frame column has no GPU
 #' form: dplyr then binds the inputs on the CPU and the result is its data
@@ -109,13 +116,13 @@ gpu_bind_rows <- function(..., .id = NULL) {
 #' @aliases tbl_gpu-bind
 #' @export
 rbind.tbl_gpu <- function(..., deparse.level = 1) {
-  gpu_bind_rows(...)
+  gpu_bind_rows(..., .call = rlang::current_env())
 }
 
 #' @rdname tbl_gpu-rbind
 #' @export
 cbind.tbl_gpu <- function(..., deparse.level = 1) {
-  gpu_bind_cols(...)
+  gpu_bind_cols(..., .call = rlang::current_env())
 }
 
 # See bind_cols_flat(). The inputs are checked the way dplyr::bind_rows() checks

@@ -97,17 +97,19 @@
 #' @section Clash with RcppRoll:
 #' The RcppRoll package also exports `roll_mean()`, `roll_sum()`, `roll_min()`,
 #' `roll_max()`, `roll_sd()` and `roll_median()`, and the two do not agree.
-#' By RcppRoll's documentation its defaults are `align = "center"` and
-#' `fill = numeric(0)`: it returns a shorter, centred result. These functions
-#' are right-aligned and return `length(x)` values, the first `n - 1` of them
-#' `NA`. On a plain vector the package attached last wins.
+#' Going by RcppRoll's documentation, its defaults are `align = "center"` and
+#' `fill = numeric(0)`: the result is `n - 1` values shorter than `x`, and
+#' `align` only takes effect once `fill` is given. These functions are
+#' right-aligned and return `length(x)` values, the first `n - 1` of them `NA`.
+#' On a plain vector the package attached last wins.
 #'
 #' Inside `mutate()` or `filter()` on a `tbl_gpu`, when another `roll_mean()`
 #' (say RcppRoll's) is in front of cuplyr's, cuplyr notices and runs that
-#' function in dplyr on the CPU. The result is right for that function, but
-#' the GPU path is lost without a word, unless
-#' `options(cuplyr.fallback = "warn")`. Write `cuplyr::roll_mean()` (and so on)
-#' to be sure which one runs.
+#' function in dplyr on the CPU, and the GPU path is lost without a word
+#' unless `options(cuplyr.fallback = "warn")`. With RcppRoll's default `fill`
+#' its result is shorter than the table, so `mutate()` stops with dplyr's size
+#' error until `fill` is given. Write `cuplyr::roll_mean()` (and so on) to be
+#' sure which one runs.
 #'
 #' @param x A logical, numeric, `Date`, `POSIXct` or `bit64::integer64` vector.
 #' @param n A single positive whole number: the window width.

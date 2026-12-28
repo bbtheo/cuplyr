@@ -298,6 +298,9 @@ regroup_set_op <- function(result, x) {
 #' or a one-column matrix column, which dplyr combines by its own rules
 #' (except in `setequal()`); and a rowwise `x`.
 #'
+#' @seealso [tbl_gpu-rbind] for `dplyr::bind_rows()` and `dplyr::bind_cols()`
+#'   on GPU tables.
+#'
 #' @param x,y `tbl_gpu` objects. `y` may also be a plain `data.frame`
 #'   (uploaded automatically via [tbl_gpu()]) -- unlike the join verbs,
 #'   these generics have no `copy=` argument.
@@ -318,8 +321,9 @@ union.tbl_gpu <- function(x, y, ...) {
     return(rowwise_cpu(x, "union", tables = "y", reason = route$reason, values = list(y = y)))
   }
   rlang::check_dots_empty()
+  call <- rlang::current_env()
   run_set_op("union", x, y, function(xa, ya, by) {
-    regroup_set_op(dplyr::distinct(gpu_bind_rows(xa, ya)), x)
+    regroup_set_op(dplyr::distinct(gpu_bind_rows(xa, ya, .call = call)), x)
   })
 }
 
@@ -331,8 +335,9 @@ union_all.tbl_gpu <- function(x, y, ...) {
     return(rowwise_cpu(x, "union_all", tables = "y", reason = route$reason, values = list(y = y)))
   }
   rlang::check_dots_empty()
+  call <- rlang::current_env()
   run_set_op("union_all", x, y, function(xa, ya, by) {
-    regroup_set_op(gpu_bind_rows(xa, ya), x)
+    regroup_set_op(gpu_bind_rows(xa, ya, .call = call), x)
   })
 }
 
@@ -370,10 +375,11 @@ symdiff.tbl_gpu <- function(x, y, ...) {
     return(rowwise_cpu(x, "symdiff", tables = "y", reason = route$reason, values = list(y = y)))
   }
   rlang::check_dots_empty()
+  call <- rlang::current_env()
   run_set_op("symdiff", x, y, function(xa, ya, by) {
     x_minus_y <- dplyr::distinct(dplyr::anti_join(xa, ya, by = by, na_matches = "na"))
     y_minus_x <- dplyr::distinct(dplyr::anti_join(ya, xa, by = by, na_matches = "na"))
-    regroup_set_op(gpu_bind_rows(x_minus_y, y_minus_x), x)
+    regroup_set_op(gpu_bind_rows(x_minus_y, y_minus_x, .call = call), x)
   }, zero = function(x_has_rows, y_has_rows) x_has_rows != y_has_rows)
 }
 

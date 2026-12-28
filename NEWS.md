@@ -6,7 +6,7 @@
   `dplyr::bind_rows()` / `dplyr::bind_cols()` (or attach dplyr): they bind a
   `tbl_gpu` on the GPU as before. `rbind()` and `cbind()` on a `tbl_gpu` still
   work. Binds of plain data frames are now dplyr's alone, so every
-  `.name_repair` dplyr accepts works. `?tbl_gpu-rbind` holds what the two help
+  `.name_repair` dplyr accepts works. ``?`tbl_gpu-rbind` `` holds what the two help
   pages said about binding a `tbl_gpu`. `?roll` now states that RcppRoll also
   exports `roll_mean()` and the like with different defaults, and says to write
   `cuplyr::roll_mean()` to be sure (#304).

@@ -38,7 +38,9 @@ applies when a \code{tbl_gpu} comes first (or no argument is a plain
 
 \code{dplyr::bind_rows()} takes \code{tbl_gpu}s, data frames or lists of these,
 flattened as dplyr flattens them; \code{NULL}s are dropped, \code{.id} names the
-source of each row. The result has the first input's class and groups.
+source of each row. The result is a \code{tbl_gpu} that takes the groups of the
+first input, and collects to the class of the first input when that is a
+data frame (a tibble, a plain data frame).
 
 A data frame input with a list column or a data frame column has no GPU
 form: dplyr then binds the inputs on the CPU and the result is its data

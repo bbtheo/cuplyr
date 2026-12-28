@@ -148,8 +148,8 @@ apply_col_changes <- function(x, m, final_names, new_cols) {
   }
 
   if (length(new_cols) > 0L) {
-    # This package's own gpu_bind_cols() (R/bind.R), not dplyr's: that one would
-    # treat a tbl_gpu as a plain vctrs value.
+    # The package's direct bind (R/bind.R): no detour through dplyr's binder and
+    # vec_proxy.tbl_gpu() for tables this function already holds.
     upload <- tbl_gpu(tibble::as_tibble(new_cols, .name_repair = "minimal"), lazy = FALSE)
     # "minimal": the names are validated already, and "unique" would rewrite a
     # legal `...N` name.
