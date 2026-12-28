@@ -1283,6 +1283,7 @@ filter_eval_mask <- function(.data, quo, keep) {
 #' @importFrom stats na.omit
 #'
 #' @examplesIf has_gpu()
+#' library(dplyr)
 #' df <- data.frame(x = c(1, NA, 3), y = c("a", "b", NA))
 #' na.omit(tbl_gpu(df)) |> collect()
 na.omit.tbl_gpu <- function(object, ...) {

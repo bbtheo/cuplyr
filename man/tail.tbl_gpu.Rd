@@ -28,6 +28,7 @@ back on the result.
 }
 \examples{
 \dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
 gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8, 21.4, 18.7, 18.1), cyl = c(6, 4, 6, 8, 6)))
 tail(gpu_cars, 2) |> collect()
 # a negative n drops rows from the start

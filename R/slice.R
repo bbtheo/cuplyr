@@ -394,7 +394,7 @@ slice_zero_column <- function(.data, fn) {
 #' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
 #' gpu_df <- tbl_gpu(df)
 #' slice(gpu_df, 2, 4) |> collect()
-#' # rows counted from the end
+#' # a negative position drops that row
 #' slice(gpu_df, -1) |> collect()
 #' # the first row of each group
 #' gpu_df |> group_by(g) |> slice(1) |> collect()
@@ -849,6 +849,7 @@ slice_rank <- function(.data, gm, order_quo, amt, descending, with_ties, na_rm) 
 #' @export
 #'
 #' @examplesIf has_gpu()
+#' library(dplyr)
 #' gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8, 21.4, 18.7, 18.1), cyl = c(6, 4, 6, 8, 6)))
 #' head(gpu_cars, 2) |> collect()
 #' # a negative n drops rows from the end
@@ -880,6 +881,7 @@ head.tbl_gpu <- function(x, n = 6L, ...) {
 #' @export
 #'
 #' @examplesIf has_gpu()
+#' library(dplyr)
 #' gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8, 21.4, 18.7, 18.1), cyl = c(6, 4, 6, 8, 6)))
 #' tail(gpu_cars, 2) |> collect()
 #' # a negative n drops rows from the start

@@ -37,6 +37,9 @@
 optionally a plain \code{data.frame}).}
 
 \item{...}{Passed through to the corresponding dplyr verb.}
+
+\item{by, copy, keep, name, na_matches, unmatched, .f, .keep, .key}{As in the dplyr
+verb of the same name.}
 }
 \value{
 What the dplyr verb returns for the same input. A result that is a

@@ -941,7 +941,9 @@ stop_defunct_group_dots <- function(verb) {
 #' @param ... For `group_keys()`/`group_indices()`: no longer accepted
 #'   (matching dplyr 1.0.0+, where the `...` argument of both was
 #'   deprecated then made defunct -- passing anything here is an error).
-#' @return `group_data()` and `group_keys()` return a tibble. `group_rows()`
+#' @return `group_data()` returns a data frame: a tibble, or a plain
+#'   `data.frame` for an ungrouped table made from one, as in dplyr.
+#'   `group_keys()` returns a tibble. `group_rows()`
 #'   returns a list of integer row positions, one element per group.
 #'   `group_indices()` returns an integer vector with one group number per row.
 #'   `group_size()` returns an integer vector with one row count per group, and
@@ -952,6 +954,7 @@ stop_defunct_group_dots <- function(verb) {
 #'
 #' group_data(g)
 #' group_keys(g)
+#' group_rows(g)
 #' group_indices(g)
 #' group_size(g)
 #' n_groups(g)

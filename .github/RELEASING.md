@@ -243,9 +243,9 @@ branch requires the `gpu-gate` status that only the GPU merge gate posts, so
 the merge button alone is refused; the gate does not read the GitHub Actions
 checks, and the bot's pull request starts none (see the note on `GITHUB_TOKEN`
 below). So that the rows go through the gate like every other change
-and the commit has a maintainer as its author, a maintainer adds the
-release's rows, once the release check above has passed and the draft is
-published, to `main`'s current `inst/runtime/binding.tsv`, on a branch of their own cut
+and the commit has a maintainer as its author: once the release check above
+has passed and the draft is published, a maintainer adds the release's rows
+to `main`'s current `inst/runtime/binding.tsv`, on a branch of their own cut
 from `origin/main`, with `tools/binding/merge-rows` (the script the publish
 job merges them with).
 

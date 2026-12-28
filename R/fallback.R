@@ -408,6 +408,8 @@ collect_other_side <- function(y) {
 #' @param .data,x,y,tbl,.tbl A `tbl_gpu` object (or, for `y`/two-table verbs,
 #'   optionally a plain `data.frame`).
 #' @param ... Passed through to the corresponding dplyr verb.
+#' @param by,copy,keep,name,na_matches,unmatched,.f,.keep,.key As in the dplyr
+#'   verb of the same name.
 #' @return What the dplyr verb returns for the same input. A result that is a
 #'   plain table goes back to the GPU as a `tbl_gpu`. A result with list columns
 #'   (`nest_join()`, `nest_by()`, `group_nest()`) or one that is not a table
@@ -490,7 +492,7 @@ nest_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE, keep = NULL,
 #' @examplesIf has_gpu()
 #' library(dplyr)
 #' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
-#' # a list with one data frame per group; it runs in dplyr on the CPU
+#' # a list with one GPU table per group
 #' tbl_gpu(df) |> group_by(g) |> group_split()
 group_split.tbl_gpu <- function(.tbl, ..., .keep = TRUE, keep = lifecycle::deprecated()) {
   if (lifecycle::is_present(keep)) {

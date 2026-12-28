@@ -9,11 +9,11 @@
 #' * \code{\link{tbl_gpu}} uploads a data frame, and \code{\link{as_tbl_gpu}}
 #'   converts other tables. \code{\link{read_parquet_gpu}} and
 #'   \code{\link{read_csv_gpu}} read a file straight to the GPU.
-#' * The dplyr verbs work on a GPU table. By default a table is lazy: the verbs
-#'   build a plan, and nothing runs until you ask for the result.
-#' * \code{\link{collect.tbl_gpu}} brings the result back to R as a tibble.
-#'   \code{\link{compute.tbl_gpu}} runs the plan and keeps the result on the
-#'   GPU.
+#' * The dplyr verbs work on a GPU table. By default a table is lazy: most verbs
+#'   only add a step to the plan.
+#' * \code{\link{collect.tbl_gpu}} runs the plan and brings the result back to R
+#'   as a data frame. \code{\link{compute.tbl_gpu}} runs the plan and keeps the
+#'   result on the GPU.
 #' * \code{\link{show_query.tbl_gpu}} and \code{\link{explain.tbl_gpu}} print the
 #'   plan without running it.
 #' * \code{\link{has_gpu}} tells you whether a usable GPU is there.

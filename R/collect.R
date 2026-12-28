@@ -88,7 +88,7 @@
 #'   select(mpg, kpl, hp) |>
 #'   collect()
 #'
-#' # Result is a regular tibble
+#' # the result is a regular R data frame
 #' class(result)
 #' print(result)
 collect.tbl_gpu <- function(x, ..., n = Inf) {

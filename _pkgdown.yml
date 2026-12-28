@@ -28,8 +28,8 @@ reference:
       - pull.tbl_gpu
       - tbl_gpu-coerce
 
-  - title: Reading files
-    desc: Read a file straight to the GPU.
+  - title: Reading and writing files
+    desc: Read a file straight to the GPU, and write a table to a file.
     contents:
       - read_parquet_gpu
       - read_csv_gpu
@@ -134,9 +134,7 @@ reference:
     desc: How a GPU table answers `print()`, `names()`, `dim()`, `[` and similar.
     contents:
       - print.tbl_gpu
-      - tbl_sum.tbl_gpu
       - summary.tbl_gpu
-      - glimpse.tbl_gpu
       - dim.tbl_gpu
       - names.tbl_gpu
       - "names<-.tbl_gpu"
@@ -145,9 +143,15 @@ reference:
       - "[.tbl_gpu"
       - unique.tbl_gpu
       - na.omit.tbl_gpu
+
+  - title: Methods for tibble, pillar and dplyr generics
+    desc: How a GPU table answers `glimpse()`, `tbl_sum()` and `same_src()`.
+    contents:
+      - glimpse.tbl_gpu
+      - tbl_sum.tbl_gpu
       - same_src.tbl_gpu
 
-  - title: Deprecated
+  - title: Deprecated and defunct
     desc: These only raise an error that says what to use instead.
     contents:
       - install_cuplyr

@@ -299,6 +299,7 @@ dplyr_reconstruct.tbl_gpu <- function(data, template) {
 #' @export
 #'
 #' @examplesIf has_gpu()
+#' library(dplyr)
 #' gpu_df <- tbl_gpu(data.frame(a = 1:4, b = c("w", "x", "y", "z"), c = c(2.5, 3.5, 4.5, 5.5)))
 #' gpu_df[1:2, ] |> collect()
 #' gpu_df[, c("a", "c")] |> collect()

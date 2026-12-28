@@ -32,7 +32,7 @@ class of the ungrouped input, and the \code{list_of} prototype is a 0-row
 \dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
 library(dplyr)
 df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
-# a list with one data frame per group; it runs in dplyr on the CPU
+# a list with one GPU table per group
 tbl_gpu(df) |> group_by(g) |> group_split()
 \dontshow{\}) # examplesIf}
 }

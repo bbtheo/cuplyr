@@ -185,6 +185,7 @@ distinct_fallback <- function(.data, dots, .keep_all, reason) {
 #' @export
 #'
 #' @examplesIf has_gpu()
+#' library(dplyr)
 #' gpu_df <- tbl_gpu(data.frame(x = c(1, 1, 2), y = c("a", "a", "b")))
 #' unique(gpu_df) |> collect()
 unique.tbl_gpu <- function(x, incomparables = FALSE, ...) {

@@ -27,7 +27,9 @@
 deprecated then made defunct -- passing anything here is an error).}
 }
 \value{
-\code{group_data()} and \code{group_keys()} return a tibble. \code{group_rows()}
+\code{group_data()} returns a data frame: a tibble, or a plain
+\code{data.frame} for an ungrouped table made from one, as in dplyr.
+\code{group_keys()} returns a tibble. \code{group_rows()}
 returns a list of integer row positions, one element per group.
 \code{group_indices()} returns an integer vector with one group number per row.
 \code{group_size()} returns an integer vector with one row count per group, and
@@ -56,6 +58,7 @@ g <- tbl_gpu(data.frame(g = c("b", "a", "b"), v = 1:3)) |> group_by(g)
 
 group_data(g)
 group_keys(g)
+group_rows(g)
 group_indices(g)
 group_size(g)
 n_groups(g)

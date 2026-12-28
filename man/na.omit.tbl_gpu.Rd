@@ -28,6 +28,7 @@ pass over the table and a transfer to the host just to be computed.
 }
 \examples{
 \dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
 df <- data.frame(x = c(1, NA, 3), y = c("a", "b", NA))
 na.omit(tbl_gpu(df)) |> collect()
 \dontshow{\}) # examplesIf}

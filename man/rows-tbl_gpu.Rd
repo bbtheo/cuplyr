@@ -88,7 +88,7 @@ y <- data.frame(id = c(2L, 4L), v = c(21, 40))
 
 x |> rows_update(y[1, ], by = "id", copy = TRUE) |> collect()
 x |> rows_upsert(y, by = "id", copy = TRUE) |> collect()
-x |> rows_delete(y[1, "id", drop = FALSE], by = "id", copy = TRUE,
-                 unmatched = "ignore") |> collect()
+# id 4 is not in x: with unmatched = "ignore" it is skipped, not an error
+x |> rows_delete(y["id"], by = "id", copy = TRUE, unmatched = "ignore") |> collect()
 \dontshow{\}) # examplesIf}
 }
