@@ -48,3 +48,13 @@ does (what runs on the GPU, \code{order_by}, \code{with_ties}, \code{na_rm}), ex
 the ranking direction and the result's row order, which is descending
 here.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+gpu_df <- tbl_gpu(df)
+slice_max(gpu_df, x, n = 2) |> collect()
+# the largest x in each group
+gpu_df |> group_by(g) |> slice_max(x, n = 1) |> collect()
+\dontshow{\}) # examplesIf}
+}

@@ -172,6 +172,18 @@ compute_plan <- function(x, ops = .subset2(x, "lazy_ops")) {
 #'
 #' @export
 #' @importFrom dplyr collapse
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' lazy <- tbl_gpu(df, lazy = TRUE)
+#'
+#' # collapse() ends one stage of the plan, so the filter is not moved past it
+#' lazy |>
+#'   mutate(z = x * 2) |>
+#'   collapse() |>
+#'   filter(z > 5) |>
+#'   explain()
 collapse.tbl_gpu <- function(x, ...) {
   if (!is_tbl_gpu(x)) {
     stop("collapse() requires a tbl_gpu object", call. = FALSE)
@@ -276,6 +288,17 @@ is_lazy <- function(.data) {
 #' @return Logical. `TRUE` if there are pending operations.
 #'
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(x = 1:3)
+#' has_pending_ops(tbl_gpu(df))
+#'
+#' lazy <- tbl_gpu(df, lazy = TRUE) |> filter(x > 1)
+#' has_pending_ops(lazy)
+#'
+#' # compute() runs the plan
+#' has_pending_ops(compute(lazy))
 has_pending_ops <- function(.data) {
   # (is_tbl_gpu() inline: verbs ask this several times per call)
   inherits(.data, "tbl_gpu") && inherits(.subset2(.data, "lazy_ops"), "ast_node")
@@ -372,6 +395,20 @@ dplyr::show_query
 #'
 #' @export
 #' @importFrom dplyr explain
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' plan <- tbl_gpu(df, lazy = TRUE) |>
+#'   filter(x > 2) |>
+#'   mutate(z = x * 2) |>
+#'   select(g, z)
+#'
+#' # prints the optimized plan; nothing runs on the GPU
+#' explain(plan)
+#'
+#' # the plan as written, before the optimizer
+#' explain(plan, optimized = FALSE)
 explain.tbl_gpu <- function(x, ..., optimized = TRUE) {
   rlang::check_dots_empty()
   check_plan_optimized(optimized)
@@ -400,6 +437,14 @@ check_plan_optimized <- function(optimized, call = rlang::caller_env()) {
 #'
 #' @export
 #' @importFrom dplyr same_src
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' gpu_df <- tbl_gpu(data.frame(x = 1:3))
+#' same_src(gpu_df, gpu_df)
+#' same_src(gpu_df, data.frame(x = 1:3))
+#' # auto_copy() uploads a data frame so that it can be joined to a GPU table
+#' auto_copy(gpu_df, data.frame(x = 1:3), copy = TRUE)
 same_src.tbl_gpu <- function(x, y) {
   is_tbl_gpu(y)
 }

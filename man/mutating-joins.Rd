@@ -184,3 +184,19 @@ on the CPU: its result holds a list column, which a GPU table can't hold.
 }
 }
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+orders <- tbl_gpu(data.frame(id = c(1L, 2L, 3L, 4L), item = c("pen", "ink", "pad", "cap")))
+prices <- tbl_gpu(data.frame(item = c("pen", "ink", "pad"), price = c(1.5, 4, 2.25)))
+
+# every order, with its price where there is one
+left_join(orders, prices, by = "item") |> collect()
+# only the orders that have a price
+inner_join(orders, prices, by = "item") |> collect()
+# every price, with the orders that match
+right_join(orders, prices, by = "item") |> collect()
+# every row of both
+full_join(orders, prices, by = "item") |> collect()
+\dontshow{\}) # examplesIf}
+}

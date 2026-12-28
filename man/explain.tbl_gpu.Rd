@@ -22,3 +22,19 @@
 language apart from the plan, so it prints the same text as \code{\link[=show_query.tbl_gpu]{show_query()}};
 see there for the format. Nothing is executed.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+plan <- tbl_gpu(df, lazy = TRUE) |>
+  filter(x > 2) |>
+  mutate(z = x * 2) |>
+  select(g, z)
+
+# prints the optimized plan; nothing runs on the GPU
+explain(plan)
+
+# the plan as written, before the optimizer
+explain(plan, optimized = FALSE)
+\dontshow{\}) # examplesIf}
+}

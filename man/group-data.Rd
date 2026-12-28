@@ -26,6 +26,13 @@
 (matching dplyr 1.0.0+, where the \code{...} argument of both was
 deprecated then made defunct -- passing anything here is an error).}
 }
+\value{
+\code{group_data()} and \code{group_keys()} return a tibble. \code{group_rows()}
+returns a list of integer row positions, one element per group.
+\code{group_indices()} returns an integer vector with one group number per row.
+\code{group_size()} returns an integer vector with one row count per group, and
+\code{n_groups()} returns the number of groups as one integer.
+}
 \description{
 \code{group_data()} (and the queries derived from it below) report the
 \emph{grouping structure} that dplyr's \code{grouped_df} carries as an attribute.
@@ -42,4 +49,15 @@ returns a single row whose \code{.rows} holds every row, in original order.
 \code{group_data()}'s row order); \code{group_size()} is the per-group row count
 (\code{group_data()} order); \code{n_groups()} is the group count.
 }
-\keyword{internal}
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+g <- tbl_gpu(data.frame(g = c("b", "a", "b"), v = 1:3)) |> group_by(g)
+
+group_data(g)
+group_keys(g)
+group_indices(g)
+group_size(g)
+n_groups(g)
+\dontshow{\}) # examplesIf}
+}

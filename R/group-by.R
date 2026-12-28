@@ -554,7 +554,7 @@ groups.tbl_gpu <- function(x) {
 #'
 #' @export
 #' @importFrom dplyr tbl_vars
-#' @keywords internal
+#' @noRd
 tbl_vars.tbl_gpu <- function(x) {
   current_schema(x)$names
 }
@@ -575,7 +575,7 @@ tbl_vars.tbl_gpu <- function(x) {
 #'
 #' @export
 #' @importFrom dplyr group_by_drop_default
-#' @keywords internal
+#' @noRd
 group_by_drop_default.tbl_gpu <- function(.tbl) {
   # dplyr reports TRUE for any ungrouped table; a stale `$group_drop` left on
   # one must not leak into the next group_by().
@@ -604,6 +604,16 @@ group_by_drop_default.tbl_gpu <- function(.tbl) {
 #' @return A `tbl_gpu`.
 #' @export
 #' @importFrom dplyr group_trim
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = factor(c("a", "a", "b"), levels = c("a", "b", "c")), x = 1:3)
+#' gpu_df <- tbl_gpu(df) |> group_by(g, .drop = FALSE)
+#'
+#' # three groups, one of them empty
+#' n_groups(gpu_df)
+#' # group_trim() drops the empty one
+#' gpu_df |> group_trim() |> n_groups()
 group_trim.tbl_gpu <- function(.tbl, .drop = dplyr::group_by_drop_default(.tbl)) {
   # (a rowwise table has no groups to trim either)
   if (is_rowwise_gpu(.tbl) || length(.tbl$groups) == 0L) {
@@ -931,8 +941,21 @@ stop_defunct_group_dots <- function(verb) {
 #' @param ... For `group_keys()`/`group_indices()`: no longer accepted
 #'   (matching dplyr 1.0.0+, where the `...` argument of both was
 #'   deprecated then made defunct -- passing anything here is an error).
+#' @return `group_data()` and `group_keys()` return a tibble. `group_rows()`
+#'   returns a list of integer row positions, one element per group.
+#'   `group_indices()` returns an integer vector with one group number per row.
+#'   `group_size()` returns an integer vector with one row count per group, and
+#'   `n_groups()` returns the number of groups as one integer.
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' g <- tbl_gpu(data.frame(g = c("b", "a", "b"), v = 1:3)) |> group_by(g)
+#'
+#' group_data(g)
+#' group_keys(g)
+#' group_indices(g)
+#' group_size(g)
+#' n_groups(g)
 #' @name group-data
-#' @keywords internal
 NULL
 
 #' @rdname group-data

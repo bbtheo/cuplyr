@@ -25,3 +25,11 @@ A \code{tbl_gpu} object with the first \code{n} rows.
 ungrouped table (see \code{\link[=slice_head.tbl_gpu]{slice_head.tbl_gpu()}}), with the grouping put back
 on the result.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8, 21.4, 18.7, 18.1), cyl = c(6, 4, 6, 8, 6)))
+head(gpu_cars, 2) |> collect()
+# a negative n drops rows from the end
+head(gpu_cars, -3) |> collect()
+\dontshow{\}) # examplesIf}
+}

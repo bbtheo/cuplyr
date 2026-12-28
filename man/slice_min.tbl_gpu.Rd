@@ -52,3 +52,13 @@ group, as for \code{\link[=slice_head.tbl_gpu]{slice_head.tbl_gpu()}}: in ascend
 \code{group_by()}, and in the order each group first appears in \code{.data} with
 \code{by}.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+gpu_df <- tbl_gpu(df)
+slice_min(gpu_df, x, n = 2) |> collect()
+# the smallest x in each group
+gpu_df |> group_by(g) |> slice_min(x, n = 1) |> collect()
+\dontshow{\}) # examplesIf}
+}

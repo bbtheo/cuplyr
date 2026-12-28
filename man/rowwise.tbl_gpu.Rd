@@ -39,3 +39,13 @@ logical, integer and double columns take part. Everything else (a function
 that needs the row as a vector, list-columns, window functions, \code{.by}) runs
 the whole call in dplyr on the CPU and comes back as a rowwise \code{tbl_gpu}.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(a = c(1, 2, 3), b = c(10, 20, 30))
+tbl_gpu(df) |>
+  rowwise() |>
+  mutate(biggest = max(a, b)) |>
+  collect()
+\dontshow{\}) # examplesIf}
+}

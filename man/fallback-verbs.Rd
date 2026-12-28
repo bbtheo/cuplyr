@@ -38,6 +38,12 @@ optionally a plain \code{data.frame}).}
 
 \item{...}{Passed through to the corresponding dplyr verb.}
 }
+\value{
+What the dplyr verb returns for the same input. A result that is a
+plain table goes back to the GPU as a \code{tbl_gpu}. A result with list columns
+(\code{nest_join()}, \code{nest_by()}, \code{group_nest()}) or one that is not a table
+comes back as a plain R object.
+}
 \description{
 \code{cuplyr} implements every dplyr generic on \code{tbl_gpu}, but not every one of
 them runs natively on the GPU. The methods documented here provide a
@@ -60,10 +66,19 @@ A GPU key match for \code{nest_join()}/\code{group_nest()}/\code{nest_by()} was 
 does not pay (the time is building the nested tibbles on the host), so they
 stay CPU fallbacks.
 
-Every fallback calls \code{cuplyr_fallback_notify()}, so
+Every fallback sends a notice, so
 \code{options(cuplyr.fallback = "warn")} (or \code{"error"}) can be used to surface
 (or forbid) accidental fallbacks in code that's expected to stay fully
 GPU-native. The notice names the verb, the expression, the reason and the
 size collected; see \link{cuplyr-fallback}.
 }
-\keyword{internal}
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+x <- tbl_gpu(data.frame(g = c("a", "a", "b"), v = 1:3))
+y <- data.frame(g = c("a", "b"), w = c(10, 20))
+
+# runs in dplyr on the CPU; the nested column has no GPU form
+x |> nest_join(y, by = "g", copy = TRUE)
+\dontshow{\}) # examplesIf}
+}

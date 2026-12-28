@@ -11,3 +11,145 @@ navbar:
     installation:
       text: Installation
       href: articles/installation.html
+
+reference:
+  - title: Package overview
+    desc: Start here.
+    contents:
+      - cuplyr-package
+
+  - title: Creating GPU tables and moving data
+    desc: Upload a data frame, bring a result back to R, and check what you have.
+    contents:
+      - tbl_gpu
+      - as_tbl_gpu
+      - is_tbl_gpu
+      - collect.tbl_gpu
+      - pull.tbl_gpu
+      - tbl_gpu-coerce
+
+  - title: Reading files
+    desc: Read a file straight to the GPU.
+    contents:
+      - read_parquet_gpu
+      - read_csv_gpu
+
+  - title: Verbs
+    desc: The dplyr verbs that run on a GPU table.
+    contents:
+      - filter.tbl_gpu
+      - filter_out.tbl_gpu
+      - select.tbl_gpu
+      - rename.tbl_gpu
+      - rename_with.tbl_gpu
+      - relocate.tbl_gpu
+      - mutate.tbl_gpu
+      - transmute.tbl_gpu
+      - arrange.tbl_gpu
+      - summarise.tbl_gpu
+      - reframe.tbl_gpu
+      - count.tbl_gpu
+      - add_count.tbl_gpu
+      - tally.tbl_gpu
+      - distinct.tbl_gpu
+      - slice.tbl_gpu
+      - slice_head.tbl_gpu
+      - slice_tail.tbl_gpu
+      - slice_min.tbl_gpu
+      - slice_max.tbl_gpu
+      - slice_sample.tbl_gpu
+      - sample_n.tbl_gpu
+      - head.tbl_gpu
+      - tail.tbl_gpu
+
+  - title: Grouping
+    desc: Group a table, ask about its groups, and work row by row.
+    contents:
+      - group_by.tbl_gpu
+      - ungroup.tbl_gpu
+      - groups.tbl_gpu
+      - group_vars.tbl_gpu
+      - group-data
+      - group_split.tbl_gpu
+      - group_trim.tbl_gpu
+      - rowwise.tbl_gpu
+
+  - title: Joins, set operations and combining tables
+    contents:
+      - mutating-joins
+      - semi-anti-joins
+      - cross_join.tbl_gpu
+      - set-ops
+      - rows-tbl_gpu
+      - bind_cols
+      - bind_rows
+      - tbl_gpu-rbind
+
+  - title: Rolling windows
+    contents:
+      - roll
+
+  - title: Lazy plans
+    desc: Build a plan, look at it, and run it.
+    contents:
+      - as_lazy
+      - as_eager
+      - is_lazy
+      - has_pending_ops
+      - collapse.tbl_gpu
+      - compute.tbl_gpu
+      - show_query.tbl_gpu
+      - explain.tbl_gpu
+
+  - title: GPU memory and device
+    desc: Find the card, see what cuplyr holds on it, and give memory back.
+    contents:
+      - has_gpu
+      - gpu_memory_state
+      - gpu_memory_usage
+      - gpu_gc
+      - gpu_sync
+      - gpu_details
+      - show_gpu
+      - gpu_object_info
+      - gpu_size_comparison
+      - verify_gpu_data
+
+  - title: Installation and diagnostics
+    contents:
+      - cuplyr_install
+      - cuplyr_backend_info
+      - check_deps
+      - verify_installation
+      - diagnostics
+
+  - title: Options and messages
+    desc: The cuplyr options, and what cuplyr says when a verb runs on the CPU.
+    contents:
+      - cuplyr-options
+      - cuplyr-fallback
+      - fallback-verbs
+
+  - title: Methods for base R generics
+    desc: How a GPU table answers `print()`, `names()`, `dim()`, `[` and similar.
+    contents:
+      - print.tbl_gpu
+      - tbl_sum.tbl_gpu
+      - summary.tbl_gpu
+      - glimpse.tbl_gpu
+      - dim.tbl_gpu
+      - names.tbl_gpu
+      - "names<-.tbl_gpu"
+      - dimnames.tbl_gpu
+      - "dimnames<-.tbl_gpu"
+      - "[.tbl_gpu"
+      - unique.tbl_gpu
+      - na.omit.tbl_gpu
+      - same_src.tbl_gpu
+
+  - title: Deprecated
+    desc: These only raise an error that says what to use instead.
+    contents:
+      - install_cuplyr
+      - detect_environment
+      - diagnose_loader

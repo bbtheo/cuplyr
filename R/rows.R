@@ -28,8 +28,19 @@
 #' @param y A `tbl_gpu`, or a data frame with `copy = TRUE`.
 #' @param by,conflict,unmatched,copy,in_place As in [dplyr::rows_insert()].
 #' @param ... Must be empty.
+#' @return A `tbl_gpu`: `x` with the rows of `y` inserted, updated, patched,
+#'   upserted or deleted. The result is a new table; `x` is not changed
+#'   (`in_place = TRUE` is an error, as for any table that is not a database).
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' x <- tbl_gpu(data.frame(id = 1:3, v = c(10, 20, 30)))
+#' y <- data.frame(id = c(2L, 4L), v = c(21, 40))
+#'
+#' x |> rows_update(y[1, ], by = "id", copy = TRUE) |> collect()
+#' x |> rows_upsert(y, by = "id", copy = TRUE) |> collect()
+#' x |> rows_delete(y[1, "id", drop = FALSE], by = "id", copy = TRUE,
+#'                  unmatched = "ignore") |> collect()
 #' @name rows-tbl_gpu
-#' @keywords internal
 NULL
 
 #' @rdname rows-tbl_gpu

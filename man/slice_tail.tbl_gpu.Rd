@@ -33,3 +33,13 @@ Keeps the last \code{n} (or \code{prop} fraction of) rows of a GPU table, as
 \code{group_by()} and with \code{by}; see \code{\link[=slice_head.tbl_gpu]{slice_head.tbl_gpu()}} for the order of
 the groups in the result.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+gpu_df <- tbl_gpu(df)
+slice_tail(gpu_df, n = 2) |> collect()
+# the last row of each group
+gpu_df |> group_by(g) |> slice_tail(n = 1) |> collect()
+\dontshow{\}) # examplesIf}
+}

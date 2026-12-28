@@ -27,3 +27,15 @@ the data. An ungrouped table is returned unchanged, without looking at
 \code{.drop}, as in dplyr. A table with duplicated column names runs in dplyr
 on the CPU.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = factor(c("a", "a", "b"), levels = c("a", "b", "c")), x = 1:3)
+gpu_df <- tbl_gpu(df) |> group_by(g, .drop = FALSE)
+
+# three groups, one of them empty
+n_groups(gpu_df)
+# group_trim() drops the empty one
+gpu_df |> group_trim() |> n_groups()
+\dontshow{\}) # examplesIf}
+}

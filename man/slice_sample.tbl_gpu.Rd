@@ -44,3 +44,12 @@ rows are then gathered on the GPU. This works ungrouped, after
 the draw needs the row count. \code{weight_by} runs in dplyr on the CPU (see
 \link{cuplyr-fallback}), since the weights are values of the data.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+gpu_df <- tbl_gpu(data.frame(x = 1:10))
+set.seed(1)
+slice_sample(gpu_df, n = 3) |> collect()
+slice_sample(gpu_df, prop = 0.2) |> collect()
+\dontshow{\}) # examplesIf}
+}

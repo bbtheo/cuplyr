@@ -36,3 +36,12 @@ numbers, and any call dplyr would raise an error for (e.g. a \code{size} larger
 than a group without \code{replace}) run in dplyr on the CPU (see \link{cuplyr-fallback}),
 where dplyr raises the error and consumes the RNG itself.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+gpu_df <- tbl_gpu(data.frame(x = 1:10))
+set.seed(1)
+sample_n(gpu_df, 3) |> collect()
+sample_frac(gpu_df, 0.2) |> collect()
+\dontshow{\}) # examplesIf}
+}

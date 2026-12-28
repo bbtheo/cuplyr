@@ -925,6 +925,11 @@ base_dim <- function(x) {
 #' @param x A `tbl_gpu` object.
 #' @return `list(NULL, <column names>)`.
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8), cyl = c(6, 4)))
+#' dimnames(gpu_cars)
+#' colnames(gpu_cars)
 dimnames.tbl_gpu <- function(x) {
   list(NULL, current_schema(x)$names)
 }
@@ -938,6 +943,11 @@ dimnames.tbl_gpu <- function(x) {
 #' @param value `list(NULL, <column names>)`.
 #' @return The modified `tbl_gpu` object.
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8), cyl = c(6, 4)))
+#' colnames(gpu_cars) <- c("miles_per_gallon", "cylinders")
+#' colnames(gpu_cars)
 `dimnames<-.tbl_gpu` <- function(x, value) {
   if (!is.list(value) || length(value) != 2L) {
     stop("`value` must be a list of length 2 (row names, column names).",
@@ -956,6 +966,10 @@ dimnames.tbl_gpu <- function(x) {
 #' @param x A `tbl_gpu` object.
 #' @return A character vector of column names.
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8), cyl = c(6, 4)))
+#' names(gpu_cars)
 names.tbl_gpu <- function(x) {
   if (called_from_vctrs(sys.parent())) {
     # vctrs asks `names(x)` for the names of the ROWS (a data frame's row names,
@@ -981,6 +995,11 @@ called_from_vctrs <- function(p) {
 #'   data frame (data-masking verbs then refuse the table, like dplyr).
 #' @return The modified `tbl_gpu` object.
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8), cyl = c(6, 4)))
+#' names(gpu_cars) <- c("miles_per_gallon", "cylinders")
+#' names(gpu_cars)
 `names<-.tbl_gpu` <- function(x, value) {
   # vctrs sets ROW names (`vec_set_names(x, NULL)`, `vec_c(a = x)`); a GPU
   # table has none, so this is a no-op there (see `names.tbl_gpu()`).

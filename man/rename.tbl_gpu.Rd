@@ -23,6 +23,9 @@ entirely as a schema-only operation -- no GPU work at all, since column
 names are R-side metadata, never part of the underlying GPU table data.
 }
 \details{
+Like \code{\link[=select.tbl_gpu]{select.tbl_gpu()}} and \code{\link[=relocate.tbl_gpu]{relocate.tbl_gpu()}}, \code{rename()} shares the
+input's columns: it allocates no new column data.
+
 Renaming a column to a name already used by a different, un-renamed
 column errors, matching \code{dplyr::rename()}. A same-call swap (e.g.
 \code{rename(df, x = y, y = x)}) is valid, since both original names are

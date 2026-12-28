@@ -120,7 +120,8 @@ group_by(cyl, gear) |>
 | `logical` | BOOL8 | |
 | `Date` | TIMESTAMP_DAYS | |
 | `POSIXct` | TIMESTAMP_MICROSECONDS | |
-| `factor` | INT32 | Integer codes on the GPU, levels kept in R. The schema labels it DICTIONARY32 |
+| `factor` | DICTIONARY32 | Levels kept in R |
+| `integer64` | INT64 | Exact. `collect()` gives `bit64::integer64` |
 
 ## Lazy and eager execution
 

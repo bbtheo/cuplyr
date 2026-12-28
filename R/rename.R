@@ -15,6 +15,9 @@ check_rename_unique <- function(names) {
 #' entirely as a schema-only operation -- no GPU work at all, since column
 #' names are R-side metadata, never part of the underlying GPU table data.
 #'
+#' Like [select.tbl_gpu()] and [relocate.tbl_gpu()], `rename()` shares the
+#' input's columns: it allocates no new column data.
+#'
 #' @param .data A `tbl_gpu` object created by [tbl_gpu()].
 #' @param ... Use `new_name = old_name` to rename columns. Supports
 #'   tidyselect renaming helpers, e.g. `rename(df, all_of(c(a = "x")))`.

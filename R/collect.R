@@ -351,6 +351,10 @@ int64_columns_to_r <- function(result, schema) {
 #' @return What `summary()` returns for a data frame: a `table`.
 #' @name summary.tbl_gpu
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' gpu_df <- tbl_gpu(data.frame(x = c(1, 2, 3, 4), y = c(10, 20, 30, 40)))
+#' summary(gpu_df)
 summary.tbl_gpu <- function(object, ...) {
   summary(dplyr::collect(object), ...)
 }
@@ -368,6 +372,13 @@ summary.tbl_gpu <- function(object, ...) {
 #' @return A `data.frame`, `tibble`, `list` or `matrix`.
 #' @name tbl_gpu-coerce
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' gpu_df <- tbl_gpu(data.frame(x = 1:3, y = c(2.5, 3.5, 4.5)))
+#' as.data.frame(gpu_df)
+#' tibble::as_tibble(gpu_df)
+#' as.list(gpu_df)
+#' as.matrix(gpu_df)
 as.data.frame.tbl_gpu <- function(x, row.names = NULL, optional = FALSE, ...) {
   as.data.frame(ungrouped_frame_meta(collect_frame(x), x), row.names = row.names,
                 optional = optional, ...)

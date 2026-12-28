@@ -47,3 +47,13 @@ per row it has, and two such tables give a table of
 \code{nrow(x) * nrow(y)} rows and no columns.
 }
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+sizes <- tbl_gpu(data.frame(size = c("S", "M", "L")))
+colours <- tbl_gpu(data.frame(colour = c("red", "blue")))
+
+# every size with every colour: 3 * 2 rows
+cross_join(sizes, colours) |> collect()
+\dontshow{\}) # examplesIf}
+}

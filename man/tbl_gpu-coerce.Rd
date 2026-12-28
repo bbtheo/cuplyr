@@ -32,3 +32,12 @@ the result as the corresponding method for a tibble does: groups are dropped
 (as for a \code{grouped_df}), and \code{\link[=as.list]{as.list()}} gives a plain named list of the
 columns, so \code{lapply()}/\code{sapply()} over a \code{tbl_gpu} iterate the columns.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+gpu_df <- tbl_gpu(data.frame(x = 1:3, y = c(2.5, 3.5, 4.5)))
+as.data.frame(gpu_df)
+tibble::as_tibble(gpu_df)
+as.list(gpu_df)
+as.matrix(gpu_df)
+\dontshow{\}) # examplesIf}
+}

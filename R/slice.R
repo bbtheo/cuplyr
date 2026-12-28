@@ -388,6 +388,16 @@ slice_zero_column <- function(.data, fn) {
 #'
 #' @export
 #' @importFrom dplyr slice
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' gpu_df <- tbl_gpu(df)
+#' slice(gpu_df, 2, 4) |> collect()
+#' # rows counted from the end
+#' slice(gpu_df, -1) |> collect()
+#' # the first row of each group
+#' gpu_df |> group_by(g) |> slice(1) |> collect()
 slice.tbl_gpu <- function(.data, ..., .by = NULL, .preserve = FALSE) {
   # dplyr's slice.data.frame() starts with this, on the names written in the
   # call; here it covers the native route too, and the CPU route's direct
@@ -579,6 +589,14 @@ slice_group_keys_of <- function(gd) {
 #'
 #' @export
 #' @importFrom dplyr slice_head
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' gpu_df <- tbl_gpu(df)
+#' slice_head(gpu_df, n = 2) |> collect()
+#' # the first row of each group
+#' gpu_df |> group_by(g) |> slice_head(n = 1) |> collect()
 slice_head.tbl_gpu <- function(.data, ..., n, prop, by = NULL) {
   if (!is.null(route <- row_verb_cpu_route(.data))) {
     return(rowwise_cpu(.data, "slice_head", reason = route$reason))
@@ -602,6 +620,14 @@ slice_head.tbl_gpu <- function(.data, ..., n, prop, by = NULL) {
 #'
 #' @export
 #' @importFrom dplyr slice_tail
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' gpu_df <- tbl_gpu(df)
+#' slice_tail(gpu_df, n = 2) |> collect()
+#' # the last row of each group
+#' gpu_df |> group_by(g) |> slice_tail(n = 1) |> collect()
 slice_tail.tbl_gpu <- function(.data, ..., n, prop, by = NULL) {
   if (!is.null(route <- row_verb_cpu_route(.data))) {
     return(rowwise_cpu(.data, "slice_tail", reason = route$reason))
@@ -677,6 +703,14 @@ slice_head_tail <- function(verb, .data, n, prop, dots, by_quo, call) {
 #'
 #' @export
 #' @importFrom dplyr slice_min
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' gpu_df <- tbl_gpu(df)
+#' slice_min(gpu_df, x, n = 2) |> collect()
+#' # the smallest x in each group
+#' gpu_df |> group_by(g) |> slice_min(x, n = 1) |> collect()
 slice_min.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
                                with_ties = TRUE, na_rm = FALSE) {
   if (!is.null(route <- row_verb_cpu_route(.data))) {
@@ -704,6 +738,14 @@ slice_min.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
 #'
 #' @export
 #' @importFrom dplyr slice_max
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' gpu_df <- tbl_gpu(df)
+#' slice_max(gpu_df, x, n = 2) |> collect()
+#' # the largest x in each group
+#' gpu_df |> group_by(g) |> slice_max(x, n = 1) |> collect()
 slice_max.tbl_gpu <- function(.data, order_by, ..., n, prop, by = NULL,
                                with_ties = TRUE, na_rm = FALSE) {
   if (!is.null(route <- row_verb_cpu_route(.data))) {
@@ -805,6 +847,12 @@ slice_rank <- function(.data, gm, order_quo, amt, descending, with_ties, na_rm) 
 #' @return A `tbl_gpu` object with the first `n` rows.
 #'
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8, 21.4, 18.7, 18.1), cyl = c(6, 4, 6, 8, 6)))
+#' head(gpu_cars, 2) |> collect()
+#' # a negative n drops rows from the end
+#' head(gpu_cars, -3) |> collect()
 head.tbl_gpu <- function(x, n = 6L, ...) {
   # base keeps floor(min(n, nrow)) rows for n >= 0 and floor(max(nrow + n, 0))
   # for n < 0, i.e. min(floor(n), nrow) and max(nrow + floor(n), 0): exactly
@@ -830,6 +878,12 @@ head.tbl_gpu <- function(x, n = 6L, ...) {
 #' @return A `tbl_gpu` object with the last `n` rows.
 #'
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8, 21.4, 18.7, 18.1), cyl = c(6, 4, 6, 8, 6)))
+#' tail(gpu_cars, 2) |> collect()
+#' # a negative n drops rows from the start
+#' tail(gpu_cars, -3) |> collect()
 tail.tbl_gpu <- function(x, n = 6L, ...) {
   # base keeps length.out = min(n, nrow) rows for n >= 0 and max(nrow + n, 0)
   # for n < 0, and seq.int() rounds length.out up: min(ceiling(n), nrow) and
@@ -1058,6 +1112,13 @@ sample_rows_impl <- function(tbl, size_quo, replace, weight_quo, env, frac, fall
 #' @name sample_n.tbl_gpu
 #' @export
 #' @importFrom dplyr sample_n
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' gpu_df <- tbl_gpu(data.frame(x = 1:10))
+#' set.seed(1)
+#' sample_n(gpu_df, 3) |> collect()
+#' sample_frac(gpu_df, 0.2) |> collect()
 sample_n.tbl_gpu <- function(tbl, size, replace = FALSE, weight = NULL,
                               .env = NULL, ...) {
   if (!is.null(route <- row_verb_cpu_route(tbl))) {
@@ -1118,6 +1179,13 @@ sample_frac.tbl_gpu <- function(tbl, size = 1, replace = FALSE, weight = NULL,
 #'
 #' @export
 #' @importFrom dplyr slice_sample
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' gpu_df <- tbl_gpu(data.frame(x = 1:10))
+#' set.seed(1)
+#' slice_sample(gpu_df, n = 3) |> collect()
+#' slice_sample(gpu_df, prop = 0.2) |> collect()
 slice_sample.tbl_gpu <- function(.data, ..., n, prop, by = NULL,
                                   weight_by = NULL, replace = FALSE) {
   if (!is.null(route <- row_verb_cpu_route(.data))) {

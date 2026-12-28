@@ -85,6 +85,14 @@ rowwise_to_grouped <- function(x, vars) {
 #' @return A rowwise `tbl_gpu`.
 #' @export
 #' @importFrom dplyr rowwise
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(a = c(1, 2, 3), b = c(10, 20, 30))
+#' tbl_gpu(df) |>
+#'   rowwise() |>
+#'   mutate(biggest = max(a, b)) |>
+#'   collect()
 rowwise.tbl_gpu <- function(data, ...) {
   dots <- rlang::enquos(...)
   cpu <- function() {

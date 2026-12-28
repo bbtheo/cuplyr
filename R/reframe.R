@@ -67,6 +67,14 @@ with_reframe_wide <- function(expr) {
 #' @return An ungrouped `tbl_gpu` (lazy if `.data` is lazy).
 #' @export
 #' @importFrom dplyr reframe
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' # reframe() may return any number of rows per group
+#' tbl_gpu(df) |>
+#'   reframe(range = range(x), .by = g) |>
+#'   collect()
 reframe.tbl_gpu <- function(.data, ..., .by = NULL) {
   if (!is.null(.subset2(.data, "col_attrs"))) {
     if (col_names_move(.data)) {

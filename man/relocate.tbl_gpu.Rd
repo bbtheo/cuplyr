@@ -25,7 +25,8 @@ columns renamed).
 Moves columns of a GPU table to a new position, similar to
 \code{dplyr::relocate()}. The reorder runs on the GPU as a column selection,
 like \code{\link[=select.tbl_gpu]{select.tbl_gpu()}}; a rename (\code{relocate(df, a = x)}) only changes the
-column names, like \code{\link[=rename.tbl_gpu]{rename.tbl_gpu()}}.
+column names, like \code{\link[=rename.tbl_gpu]{rename.tbl_gpu()}}. Like \code{select()} and \code{rename()},
+\code{relocate()} shares the input's columns: it allocates no new column data.
 }
 \examples{
 \dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
