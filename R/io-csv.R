@@ -751,10 +751,10 @@ csv_small_file_bytes <- function(bytes) {
 #'   at microseconds, which is what a GPU `POSIXct` holds.
 #' * An `integer64` text of more than 19 digits (past 64 bits) is `NA`; readr's
 #'   parser wraps it around to some other number.
-#' * A double with a written exponent of 19 or more digits
-#'   (`55e17591458947326880999`) is read like any other large exponent (`Inf`,
-#'   or 0 for a negative one); readr's exponent overflows and gives some other
-#'   number.
+#' * A double with a written exponent of more than 18 significant digits (zeros
+#'   in front of them don't count; `55e17591458947326880999`) is read like any
+#'   other large exponent (`Inf`, or 0 for a negative one); readr's exponent
+#'   overflows and gives some other number.
 #' * `trim_ws`, `escape_backslash`, `comment`, `skip_empty_rows` and `locale`
 #'   have no argument: spaces and tabs around a field are always trimmed (a
 #'   quoted field too), backslash escapes and comments are not read, blank

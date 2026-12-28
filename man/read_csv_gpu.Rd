@@ -122,10 +122,10 @@ too; with \code{col_types = "POSIXct"} they are \code{NA}.
 at microseconds, which is what a GPU \code{POSIXct} holds.
 \item An \code{integer64} text of more than 19 digits (past 64 bits) is \code{NA}; readr's
 parser wraps it around to some other number.
-\item A double with a written exponent of 19 or more digits
-(\code{55e17591458947326880999}) is read like any other large exponent (\code{Inf},
-or 0 for a negative one); readr's exponent overflows and gives some other
-number.
+\item A double with a written exponent of more than 18 significant digits (zeros
+in front of them don't count; \code{55e17591458947326880999}) is read like any
+other large exponent (\code{Inf}, or 0 for a negative one); readr's exponent
+overflows and gives some other number.
 \item \code{trim_ws}, \code{escape_backslash}, \code{comment}, \code{skip_empty_rows} and \code{locale}
 have no argument: spaces and tabs around a field are always trimmed (a
 quoted field too), backslash escapes and comments are not read, blank

@@ -840,10 +840,12 @@ optional.
   the rest through `integer_any()` (a regex, the range, and the count of values too large for
   the type), scattered back. The fast class is decided from `count_bytes()` and `starts_with()`,
   not from `is_integer()` alone, which takes `+5` and a lone `-` (readr reads `+5` as NA and a
-  lone `-` as 0), so those two are excluded in the AST whatever the libcudf version. Date-times: `to_datetime()`
-  reads the shape of the first text on the host, parses the column by that format and keeps the rows that write back to their text, then
-  goes round again on the rows left (a few shapes at most); what is left after that goes to
-  `datetime_any()`, which relies on `to_timestamps()` reading a clock that stops early (`10:30`
+  lone `-` as 0), so those two are excluded in the AST whatever the libcudf version. A written
+  exponent is read from its digits after the sign and the zeros in front of them (the first 18, more
+  being a huge exponent). Date-times: `to_datetime()` reads the shape of the first text that has
+  one on the host, parses the column by that format and keeps the rows that write back to their
+  text, then goes round again on the rows left (a few shapes at most); what is left after that goes
+  to `datetime_any()`, which relies on `to_timestamps()` reading a clock that stops early (`10:30`
   against `%S`) as zeros for the rest: libcudf's header leaves that undefined, and
   `test-parity-401-datetimes.R` ("a clock cut short") is the check when libcudf moves.
 - An eager read whose types are guessed parses the file once: `gpu_csv_sample(keep = )` keeps

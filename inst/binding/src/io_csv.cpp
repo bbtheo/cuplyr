@@ -329,15 +329,24 @@ Converted parse_double(const cudf::column_view& in, char decimal) {
     const cudf::strings_column_view txt(filled ? filled->view() : in);
 
     // the mantissa's text and the written exponent
-    ColPtr cut, e;
+    ColPtr cut, e, e_neg;
     auto e_at = cudf::strings::find_re(txt, *cudf::strings::regex_program::create("[eEsSfFdDlL]"));  // -1: none
     auto no_e = compare(e_at->view(), Op::LESS, i32scalar(0));
     if (count_true(no_e->view()) < n) {
         cut = cudf::strings::slice_strings(txt, i32_const(n, 0)->view(), e_at->view());  // (to the end for -1)
         auto from = pick(i32scalar(1 << 30), int32_op(e_at->view(), Op::ADD, i32scalar(1))->view(), no_e->view());
-        auto to = int32_op(from->view(), Op::ADD, i32scalar(18));  // (what INT64 holds)
-        auto written = cudf::strings::slice_strings(txt, from->view(), to->view());
-        e = cudf::strings::to_integers(cudf::strings_column_view(written->view()), dt(cudf::type_id::INT64));
+        auto written = cudf::strings::slice_strings(txt, from->view(), i32_const(n, std::numeric_limits<int32_t>::max())->view());
+        e_neg = cudf::strings::starts_with(cudf::strings_column_view(written->view()), cudf::string_scalar("-"));
+        // the sign apart, then the zeros in front: they are not digits of the exponent. The first 18
+        // digits left (what INT64 holds) make a number past 1e17 when there are more: a huge exponent
+        auto digits_of = cudf::strings::filter_characters(
+            cudf::strings_column_view(written->view()), std::vector<std::pair<cudf::char_utf8, cudf::char_utf8>>{{'0', '9'}},
+            cudf::strings::filter_type::KEEP);
+        auto stripped = cudf::strings::strip(cudf::strings_column_view(digits_of->view()), cudf::strings::side_type::LEFT,
+                                             cudf::string_scalar("0"));
+        auto head = cudf::strings::slice_strings(cudf::strings_column_view(stripped->view()), i32_const(n, 0)->view(),
+                                                 i32_const(n, 18)->view());
+        e = cudf::strings::to_integers(cudf::strings_column_view(head->view()), dt(cudf::type_id::INT64));
     }
     const cudf::strings_column_view mant(cut ? cut->view() : txt.parent());
     auto digits = cudf::strings::filter_characters(
@@ -363,8 +372,10 @@ Converted parse_double(const cudf::column_view& in, char decimal) {
     const AstExpr* ex = &a.op(AstOp::SUB, over(i64(a.col(0)), 18), after);
     std::vector<cudf::column_view> cols{n_digits->view(), n_mant->view(), point->view()};
     if (e) {
-        ex = &a.op(AstOp::ADD, *ex, a.col(3));
+        const auto& sign_of_e = a.op(AstOp::SUB, a.llit(1), a.op(AstOp::MUL, a.llit(2), i64(a.col(4))));
+        ex = &a.op(AstOp::ADD, *ex, a.op(AstOp::MUL, a.col(3), sign_of_e));
         cols.push_back(e->view());
+        cols.push_back(e_neg->view());
     }
     const auto& top = a.op(AstOp::SUB, *ex, over(*ex, 307));
     const auto& row = a.op(AstOp::ADD, a.op(AstOp::ADD, top, over(a.op(AstOp::SUB, a.llit(0), top), 307)), a.llit(307));
@@ -545,9 +556,11 @@ Converted to_date(const cudf::column_view& txt) {
 // at most 23, the minute 59, the second 60; that the day exists is for the caller to
 // check. Groups: the clock (all but the offset), the offset.
 // (The compact 20200101T100000 is not read.)
-constexpr const char* kDatetime =
-    "^([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ](?:[01][0-9]|2[0-3])(?::[0-5][0-9](?::(?:[0-5][0-9]|60)(?:[.][0-9]+)?)?)?)?)"
-    "(Z|[+-][0-9]{2}(?::?[0-9]{2})?)?$";
+std::string datetime_pattern(const std::string& fraction) {
+    return "^([0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ](?:[01][0-9]|2[0-3])(?::[0-5][0-9](?::(?:[0-5][0-9]|60)(?:[.][0-9]" +
+           fraction + ")?)?)?)?)(Z|[+-][0-9]{2}(?::?[0-9]{2})?)?$";
+}
+const std::string kDatetime = datetime_pattern("+");
 
 ColPtr parse_time(const cudf::column_view& txt, cudf::type_id unit, const std::string& format) {
     return cudf::strings::to_timestamps(cudf::strings_column_view(txt), dt(unit), format);
@@ -597,6 +610,8 @@ struct DatetimeShape {
 // nullopt for a text that is no date-time, or has more than nine fraction digits.
 std::optional<DatetimeShape> datetime_shape(const std::string& s) {
     static const std::regex re(kDatetime);
+    // (35 characters are the longest: the day, T, the clock to 9 fraction digits, +HH:MM)
+    if (s.size() > 35) return std::nullopt;
     std::smatch m;
     if (!std::regex_match(s, m, re)) return std::nullopt;
     const auto clock = m[1].length();  // 10, 13, 16, 19, or 20 + the digits of the fraction
@@ -628,9 +643,22 @@ std::optional<DatetimeShape> datetime_shape(const std::string& s) {
 Converted to_datetime(const cudf::column_view& txt, std::vector<std::string> tried = {}) {
     constexpr size_t rounds = 3;
     if (valid_count(txt) == 0 || tried.size() == rounds) return datetime_any(txt);
-    auto first = cudf::reduce(txt, *cudf::make_nth_element_aggregation<cudf::reduce_aggregation>(
-                                       0, cudf::null_policy::EXCLUDE), dt(cudf::type_id::STRING));
-    const auto shape = datetime_shape(static_cast<cudf::string_scalar*>(first.get())->to_string());
+    const auto first_of = [](const cudf::column_view& c) {
+        auto first = cudf::reduce(c, *cudf::make_nth_element_aggregation<cudf::reduce_aggregation>(
+                                         0, cudf::null_policy::EXCLUDE), dt(cudf::type_id::STRING));
+        return static_cast<cudf::string_scalar*>(first.get())->to_string();
+    };
+    auto shape = datetime_shape(first_of(txt));
+    if (!shape) {
+        // the first text is not a date-time (or has a fraction of over 9 digits): the rounds start from
+        // the first text that has a shape, if there is one
+        static const std::string capped = datetime_pattern("{1,9}");
+        auto has = matches(txt, capped);
+        if (count_true(has->view()) > 0) {
+            auto firsts = cuplyr::apply_retention_mask(cudf::table_view({txt}), has->view());
+            shape = datetime_shape(first_of(firsts->view().column(0)));
+        }
+    }
     if (!shape || std::find(tried.begin(), tried.end(), shape->format) != tried.end()) return datetime_any(txt);
 
     auto utc = parse_time(txt, cudf::type_id::TIMESTAMP_MICROSECONDS, shape->format);
