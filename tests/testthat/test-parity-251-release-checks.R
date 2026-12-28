@@ -10,7 +10,7 @@
 #     `gh attestation verify` (a stand-in gh here) and ties the zips to the rows
 #     of the lockfile pull request; tools/runtime-check --release runs it before
 #     it installs anything
-#   - RELEASING.md carries the attestation step and the proposed gating of the
+#   - RELEASING.md carries the attestation step and the agreed gating of the
 #     bot's lockfile pull request
 #
 # No GPU, no network. Source checkout only (tools/ and .github/ are not shipped).
@@ -388,12 +388,14 @@ test_that("RELEASING.md verifies the zips' attestations as a step of cutting a r
   expect_true(at_verify > 0L && at_check > 0L)
 })
 
-test_that("RELEASING.md proposes how the bot's lockfile pull request is gated", {
+test_that("RELEASING.md says how the bot's lockfile pull request is gated, as the agreed procedure", {
   lines <- p251r_releasing()
   sec <- p251r_section(lines, "## Gating the lockfile pull request")
-  for (needle in c("proposed", "github-actions[bot]", "GPU merge gate", "feat/lock-binding-0.3.0")) {
+  for (needle in c("github-actions[bot]", "GPU merge gate", "feat/lock-binding-0.3.0")) {
     expect_match(sec, needle, fixed = TRUE, info = needle)
   }
+  # the maintainers accepted it (#251): no longer a proposal
+  expect_false(grepl("(?i)propos|not decided", sec, perl = TRUE))
   # a maintainer re-commits the rows on a branch of their own, cut from main
   expect_match(sec, "origin/main", fixed = TRUE)
   expect_match(sec, "git commit", fixed = TRUE)
