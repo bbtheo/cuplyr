@@ -70,7 +70,7 @@ test_that("a read of the mixed file costs at most 2.5 times its read as text and
   ok <- function(m) m[["declared"]] < bound(m) && m[["guessed"]] < bound(m) &&
     m[["declared"]] < 1.1 * m[["guessed"]] + 1e-3
   m <- p401c_medians(fns, ok, "401 mixed 2e5")
-  # (main at 79ea4886 on an RTX 5070: text 9.2 ms, declared 35, guessed 68)
+  # (main at 79ea4886 on an RTX 5070: text 6.0 ms, declared 29.2, guessed 50.3)
   expect_lt(m[["declared"]], bound(m), label = paste("declared, mixed:", attr(m, "seen")))
   expect_lt(m[["guessed"]], bound(m), label = paste("guessed, mixed:", attr(m, "seen")))
   # declaring the types is not slower than guessing them
