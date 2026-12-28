@@ -49,7 +49,7 @@ vctrs_state <- list2env(
     by_addr = new.env(parent = emptyenv()),     # pointer address -> id
     pins = new.env(parent = emptyenv()),        # id -> list(tbl, n)
     memo = new.env(parent = emptyenv()),        # vctrs_computed()'s results
-    delegating = new.env(parent = emptyenv()),  # binder frames being delegated
+    delegating = new.env(parent = emptyenv()),  # address -> binder frame being delegated
     next_id = 1,
     n_entries = 0L,
     sweep_at = 256L
@@ -365,10 +365,12 @@ vctrs_delegate_dplyr_binder <- function(x, entry) {
   if (!is.null(st$delegating[[key]])) {
     return(invisible(NULL))
   }
-  st$delegating[[key]] <- TRUE
+  # (the binder's frame: cuplyr's errors raised while it is delegated name it,
+  # verb_error_call())
+  env <- found$env
+  st$delegating[[key]] <- env
   on.exit(rm(list = key, envir = st$delegating), add = TRUE)
 
-  env <- found$env
   dots <- found$dots
   out <- if (found$verb == "bind_rows") {
     bind_rows_flat(dots, dots, get0(".id", env, inherits = FALSE), env)

@@ -323,7 +323,7 @@ union.tbl_gpu <- function(x, y, ...) {
   rlang::check_dots_empty()
   call <- rlang::current_env()
   run_set_op("union", x, y, function(xa, ya, by) {
-    regroup_set_op(dplyr::distinct(gpu_bind_rows(xa, ya, .call = call)), x)
+    regroup_set_op(dplyr::distinct(bind_rows_list(list(xa, ya), call = call)), x)
   })
 }
 
@@ -337,7 +337,7 @@ union_all.tbl_gpu <- function(x, y, ...) {
   rlang::check_dots_empty()
   call <- rlang::current_env()
   run_set_op("union_all", x, y, function(xa, ya, by) {
-    regroup_set_op(gpu_bind_rows(xa, ya, .call = call), x)
+    regroup_set_op(bind_rows_list(list(xa, ya), call = call), x)
   })
 }
 
@@ -379,7 +379,7 @@ symdiff.tbl_gpu <- function(x, y, ...) {
   run_set_op("symdiff", x, y, function(xa, ya, by) {
     x_minus_y <- dplyr::distinct(dplyr::anti_join(xa, ya, by = by, na_matches = "na"))
     y_minus_x <- dplyr::distinct(dplyr::anti_join(ya, xa, by = by, na_matches = "na"))
-    regroup_set_op(gpu_bind_rows(x_minus_y, y_minus_x, .call = call), x)
+    regroup_set_op(bind_rows_list(list(x_minus_y, y_minus_x), call = call), x)
   }, zero = function(x_has_rows, y_has_rows) x_has_rows != y_has_rows)
 }
 

@@ -133,9 +133,11 @@ On a plain vector the package attached last wins.
 Inside \code{mutate()} or \code{filter()} on a \code{tbl_gpu}, when another \code{roll_mean()}
 (say RcppRoll's) is in front of cuplyr's, cuplyr notices and runs that
 function in dplyr on the CPU, and the GPU path is lost without a word
-unless \code{options(cuplyr.fallback = "warn")}. With RcppRoll's default \code{fill}
-its result is shorter than the table, so \code{mutate()} stops with dplyr's size
-error until \code{fill} is given. Write \code{cuplyr::roll_mean()} (and so on) to be
-sure which one runs.
+unless \code{options(cuplyr.fallback = "warn")}. Going by RcppRoll's
+documentation, with its default \code{fill} the result has \code{n - 1} values fewer
+than the table (or group), so \code{mutate()} stops with dplyr's size error until
+\code{fill} is given; a window as wide as the table (or group) gives one value,
+which \code{mutate()} recycles to every row without a word. Write
+\code{cuplyr::roll_mean()} (and so on) to be sure which one runs.
 }
 
