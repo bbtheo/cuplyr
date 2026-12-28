@@ -832,6 +832,32 @@ optional.
   parse differs from readr's. Doubles have the bits of `bsd_strtod()`, which isn't correctly
   rounded: `to_double()` takes libcudf's `to_floats()` where the two agree (at most 18 digits, a
   decimal exponent of -28 to 28) and repeats the arithmetic in `parse_double()` elsewhere.
+- Each type has a fast path for the ordinary text and a general path for the rest, and the
+  results are the same (`test-parity-401-*.R`). Doubles: see above; a row with more than 18
+  digits (zeros in front count, so `0.000123456789012345` too) or a decimal exponent past 28
+  either way goes to `parse_double()`. Integers (INT32 and INT64): `to_integer()` takes a row
+  that is an optional `-` and 1 to 9 digits (18 for INT64) straight from `to_integers()`, and
+  the rest through `integer_any()` (a regex, the range, and the count of values too large for
+  the type), scattered back. The fast class is decided from `count_bytes()` and `starts_with()`,
+  not from `is_integer()` alone, which takes `+5` and a lone `-` (readr reads `+5` as NA and a
+  lone `-` as 0), so those two are excluded in the AST whatever the libcudf version. Date-times: `to_datetime()`
+  reads the shape of the first text on the host, parses the column by that format and keeps the rows that write back to their text, then
+  goes round again on the rows left (a few shapes at most); what is left after that goes to
+  `datetime_any()`, which relies on `to_timestamps()` reading a clock that stops early (`10:30`
+  against `%S`) as zeros for the rest: libcudf's header leaves that undefined, and
+  `test-parity-401-datetimes.R` ("a clock cut short") is the check when libcudf moves.
+- An eager read whose types are guessed parses the file once: `gpu_csv_sample(keep = )` keeps
+  the text of every column the read returns, `csv_make_scan()` puts it in `scan$text` and
+  `csv_lower_scan()` converts it with `gpu_csv_convert()`. A lazy table keeps no text (the plan
+  reads the file as it is when it runs). The kept text is a table of the `read_csv` call's
+  release scope, so an out-of-memory retry (which repeats the call) frees the first attempt's text
+  before it parses the file again; `test-parity-401-reads.R` and `-cost.R` inject the error into
+  `gpu_csv_convert()` for that.
+- Two hooks for tests, like `parquet_write_slice_bytes()`: `csv_slice_rows()` (the rows
+  converted at a time, `2^20`) and `csv_small_file_bytes()` (a file up to this size, `4 MiB`, is
+  read into host memory and its bytes looked at, to skip the trimming and the quote pass on the
+  GPU; 0 turns that off). With no argument they return the setting; with one they set it and
+  return the old value invisibly. Both are arguments of the binding, not C++ state.
 - **Two inputs fault the GPU inside libcudf**: `detect_whitespace_around_quotes`, which must stay
   off, and a file whose last byte opens a quoted field, which `csv_check_tail()` refuses first.
 - Which lines count as blank or short depends on the line alone, never on the columns the plan

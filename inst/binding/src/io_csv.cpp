@@ -226,10 +226,11 @@ Converted finish(ColPtr col, const cudf::column_view& txt, const cudf::column_vi
 Converted to_logical(const cudf::column_view& txt) {
     AstBuilder b;
     const auto& is_true = text_in(b, {"T", "t", "True", "TRUE", "true", "1"});
-    const auto& is_false = text_in(b, {"F", "f", "False", "FALSE", "false", "0"});
-    const cudf::table_view table({txt});
-    auto yes = cudf::compute_column(table, is_true);
-    auto ok = cudf::compute_column(table, b.op(AstOp::LOGICAL_OR, is_true, is_false));
+    auto yes = cudf::compute_column(cudf::table_view({txt}), is_true);
+    // (ok: true, or false; the true texts are not compared again)
+    AstBuilder f;
+    const auto& is_false = text_in(f, {"F", "f", "False", "FALSE", "false", "0"});
+    auto ok = cudf::compute_column(cudf::table_view({txt, yes->view()}), f.op(AstOp::LOGICAL_OR, f.col(1), is_false));
     return finish(std::move(yes), txt, ok->view());
 }
 
