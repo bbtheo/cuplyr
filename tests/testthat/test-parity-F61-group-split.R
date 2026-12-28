@@ -89,7 +89,7 @@ test_that("many-group chunks own their data: they outlive the input and each oth
   sums <- vapply(keep, function(ch) dplyr::pull(dplyr::summarise(ch, s = sum(x))), numeric(1))
   expect_equal(sums, vapply(as.list(oracle)[c(1L, 500L, length(oracle))],
                             function(ch) sum(ch$x), numeric(1)))
-  both <- dplyr::collect(cuplyr::bind_rows(keep[[1]], keep[[3]]))
+  both <- dplyr::collect(dplyr::bind_rows(keep[[1]], keep[[3]]))
   expect_identical(both, dplyr::bind_rows(oracle[[1]], oracle[[length(oracle)]]))
 })
 

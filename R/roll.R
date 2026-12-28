@@ -94,6 +94,21 @@
 #' of `"auto"` (the default), `"scans"` or `"cudf"`, forces one of them. It
 #' exists for tests and benchmarks and changes speed, not results.
 #'
+#' @section Clash with RcppRoll:
+#' The RcppRoll package also exports `roll_mean()`, `roll_sum()`, `roll_min()`,
+#' `roll_max()`, `roll_sd()` and `roll_median()`, and the two do not agree.
+#' By RcppRoll's documentation its defaults are `align = "center"` and
+#' `fill = numeric(0)`: it returns a shorter, centred result. These functions
+#' are right-aligned and return `length(x)` values, the first `n - 1` of them
+#' `NA`. On a plain vector the package attached last wins.
+#'
+#' Inside `mutate()` or `filter()` on a `tbl_gpu`, when another `roll_mean()`
+#' (say RcppRoll's) is in front of cuplyr's, cuplyr notices and runs that
+#' function in dplyr on the CPU. The result is right for that function, but
+#' the GPU path is lost without a word, unless
+#' `options(cuplyr.fallback = "warn")`. Write `cuplyr::roll_mean()` (and so on)
+#' to be sure which one runs.
+#'
 #' @param x A logical, numeric, `Date`, `POSIXct` or `bit64::integer64` vector.
 #' @param n A single positive whole number: the window width.
 #' @param na.rm Logical scalar, default `FALSE`. See Details.

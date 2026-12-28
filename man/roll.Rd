@@ -120,3 +120,20 @@ which is faster on narrow windows (and also used for \code{roll_min()} and
 of \code{"auto"} (the default), \code{"scans"} or \code{"cudf"}, forces one of them. It
 exists for tests and benchmarks and changes speed, not results.
 }
+\section{Clash with RcppRoll}{
+
+The RcppRoll package also exports \code{roll_mean()}, \code{roll_sum()}, \code{roll_min()},
+\code{roll_max()}, \code{roll_sd()} and \code{roll_median()}, and the two do not agree.
+By RcppRoll's documentation its defaults are \code{align = "center"} and
+\code{fill = numeric(0)}: it returns a shorter, centred result. These functions
+are right-aligned and return \code{length(x)} values, the first \code{n - 1} of them
+\code{NA}. On a plain vector the package attached last wins.
+
+Inside \code{mutate()} or \code{filter()} on a \code{tbl_gpu}, when another \code{roll_mean()}
+(say RcppRoll's) is in front of cuplyr's, cuplyr notices and runs that
+function in dplyr on the CPU. The result is right for that function, but
+the GPU path is lost without a word, unless
+\code{options(cuplyr.fallback = "warn")}. Write \code{cuplyr::roll_mean()} (and so on)
+to be sure which one runs.
+}
+

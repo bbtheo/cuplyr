@@ -211,7 +211,7 @@ test_that("every other verb on a rowwise table matches dplyr (class, vars, data)
     function(x) dplyr::inner_join(x, side(x, y), by = "g"),
     function(x) dplyr::semi_join(x, side(x, y), by = "g"),
     function(x) dplyr::anti_join(x, side(x, y), by = "g"),
-    function(x) cuplyr::bind_rows(x, side(x, more)),
+    function(x) dplyr::bind_rows(x, side(x, more)),
     function(x) dplyr::union_all(x, side(x, more)),
     function(x) dplyr::union(x, side(x, more))
   )

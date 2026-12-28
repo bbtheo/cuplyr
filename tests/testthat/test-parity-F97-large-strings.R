@@ -227,10 +227,10 @@ test_that("bind_rows() concatenates INT64 and INT32 string columns", {
   gb <- upload_width(b, "s", 32L, lazy = TRUE)
   gc0 <- tbl_gpu(c0)
 
-  expect_equal(collect(cuplyr::bind_rows(ga, gb, gc0)), dplyr::bind_rows(a, b, c0))
-  expect_equal(collect(cuplyr::bind_rows(gb, ga)), dplyr::bind_rows(b, a))
+  expect_equal(collect(dplyr::bind_rows(ga, gb, gc0)), dplyr::bind_rows(a, b, c0))
+  expect_equal(collect(dplyr::bind_rows(gb, ga)), dplyr::bind_rows(b, a))
   local_large_strings()
-  expect_equal(collect(cuplyr::bind_rows(gc0, ga, gb)), dplyr::bind_rows(c0, a, b))
+  expect_equal(collect(dplyr::bind_rows(gc0, ga, gb)), dplyr::bind_rows(c0, a, b))
 })
 
 test_that("every path that brings strings back to R reads INT64 offsets", {

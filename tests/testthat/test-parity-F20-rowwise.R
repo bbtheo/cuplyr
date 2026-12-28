@@ -105,8 +105,8 @@ test_that("a rowwise_df on the other side is uploaded silently and the result ma
   expect_silent_ungrouped(function(x) dplyr::left_join(x, join_y, by = "g", copy = TRUE), f20_df)
   expect_silent_ungrouped(function(x) dplyr::inner_join(x, join_y, by = "g", copy = TRUE), f20_df)
   expect_silent_ungrouped(function(x) dplyr::union(x, row_y), isg)
-  expect_silent_ungrouped(function(x) cuplyr::bind_rows(x, row_y), isg)
-  expect_silent_ungrouped(function(x) cuplyr::bind_cols(x, col_y), isg)
+  expect_silent_ungrouped(function(x) dplyr::bind_rows(x, row_y), isg)
+  expect_silent_ungrouped(function(x) dplyr::bind_cols(x, col_y), isg)
 })
 
 # ---------------------------------------------------------------------------
@@ -120,8 +120,8 @@ test_that("bind_rows() and bind_cols() with a rowwise_df first input return dply
   more_cols <- tibble::tibble(k = 5:1, w = c(0.5, 1.5, NA, 3.5, 4.5))
 
   for (lazy in c(FALSE, TRUE)) {
-    expect_rowwise_equal(cuplyr::bind_rows(x, tbl_gpu(more_rows, lazy = lazy)), dplyr::bind_rows(x, more_rows))
-    expect_rowwise_equal(cuplyr::bind_cols(x, tbl_gpu(more_cols, lazy = lazy)), dplyr::bind_cols(x, more_cols))
+    expect_rowwise_equal(dplyr::bind_rows(x, tbl_gpu(more_rows, lazy = lazy)), dplyr::bind_rows(x, more_rows))
+    expect_rowwise_equal(dplyr::bind_cols(x, tbl_gpu(more_cols, lazy = lazy)), dplyr::bind_cols(x, more_cols))
   }
 })
 

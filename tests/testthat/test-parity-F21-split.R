@@ -172,7 +172,7 @@ test_that("native group_split() chunks are independent GPU tables usable by verb
   sums <- vapply(res, function(ch) dplyr::pull(dplyr::summarise(ch, s = sum(v))), numeric(1))
   expect_equal(sums, vapply(oracle, function(ch) sum(ch$v), numeric(1)))
   expect_identical(
-    dplyr::collect(cuplyr::bind_rows(res)),
+    dplyr::collect(dplyr::bind_rows(res)),
     dplyr::bind_rows(oracle)
   )
   rm(res)

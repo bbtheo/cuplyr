@@ -416,15 +416,15 @@ test_that("bind_rows() and bind_cols() handle tbl_gpu inputs passed in lists or 
   d2 <- data.frame(x = 4:6, s = c("d", "e", "f"))
   d3 <- data.frame(y = 7:9)
 
-  f02_both(function(a, b) cuplyr::bind_rows(list(a, b)), d1, d2)
-  f02_both(function(a) cuplyr::bind_rows(NULL, a), d1)
-  f02_both(function(a, b) cuplyr::bind_rows(NULL, a, NULL, b), d1, d2)
-  f02_both(function(b) cuplyr::bind_rows(tibble::tibble(x = 0L, s = "z"), b), d2)
-  f02_both(function(a, c) cuplyr::bind_cols(NULL, a, c), d1, d3)
-  f02_both(function(a, c) cuplyr::bind_cols(list(a, c)), d1, d3)
+  f02_both(function(a, b) dplyr::bind_rows(list(a, b)), d1, d2)
+  f02_both(function(a) dplyr::bind_rows(NULL, a), d1)
+  f02_both(function(a, b) dplyr::bind_rows(NULL, a, NULL, b), d1, d2)
+  f02_both(function(b) dplyr::bind_rows(tibble::tibble(x = 0L, s = "z"), b), d2)
+  f02_both(function(a, c) dplyr::bind_cols(NULL, a, c), d1, d3)
+  f02_both(function(a, c) dplyr::bind_cols(list(a, c)), d1, d3)
 
   acc <- NULL
-  for (d in list(d1, d2)) acc <- cuplyr::bind_rows(acc, tbl_gpu(d))
+  for (d in list(d1, d2)) acc <- dplyr::bind_rows(acc, tbl_gpu(d))
   expect_true(is_tbl_gpu(acc))
   expect_identical(collect(acc), dplyr::bind_rows(d1, d2))
 })

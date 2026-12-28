@@ -261,8 +261,8 @@ vec_proxy.tbl_gpu <- function(x, ...) {
     rlang::abort(
       c(
         "Can't combine a tbl_gpu with `vec_rbind()`/`vec_cbind()`.",
-        i = "Use `cuplyr::bind_rows()` / `cuplyr::bind_cols()`, which stay on the GPU.",
-        i = "`dplyr::bind_rows()`, `dplyr::bind_cols()` and `purrr::map_dfr()` work too; `purrr::list_rbind()` / `list_cbind()` can't (they reject a tbl_gpu), so use `dplyr::bind_rows(list)` instead of `list_rbind()` and `dplyr::bind_cols(list)` instead of `list_cbind()`."
+        i = "Use `dplyr::bind_rows()` / `dplyr::bind_cols()`, which stay on the GPU for a tbl_gpu.",
+        i = "`purrr::map_dfr()` works too; `purrr::list_rbind()` / `list_cbind()` can't (they reject a tbl_gpu), so use `dplyr::bind_rows(list)` instead of `list_rbind()` and `dplyr::bind_cols(list)` instead of `list_cbind()`."
       ),
       class = "cuplyr_error_vctrs_bind_unsupported"
     )
@@ -376,7 +376,7 @@ vctrs_delegate_dplyr_binder <- function(x, entry) {
     # dplyr leaves the default choice vector for vec_cbind() to match
     repair <- get0(".name_repair", env, inherits = FALSE)
     if (is.character(repair) && length(repair) > 1L) repair <- repair[[1L]]
-    # cuplyr::bind_cols() takes only dplyr's four documented strings
+    # a tbl_gpu takes only dplyr's four documented strings
     if (!(is.character(repair) && length(repair) == 1L &&
           repair %in% c("unique", "universal", "check_unique", "minimal"))) {
       rlang::abort(

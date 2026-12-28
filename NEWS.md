@@ -1,5 +1,16 @@
 # cuplyr (development version)
 
+* Breaking: `bind_rows()` and `bind_cols()` are no longer exported, so loading
+  cuplyr after dplyr no longer masks dplyr's two functions, and
+  `cuplyr::bind_rows()` / `cuplyr::bind_cols()` no longer exist. Write
+  `dplyr::bind_rows()` / `dplyr::bind_cols()` (or attach dplyr): they bind a
+  `tbl_gpu` on the GPU as before. `rbind()` and `cbind()` on a `tbl_gpu` still
+  work. Binds of plain data frames are now dplyr's alone, so every
+  `.name_repair` dplyr accepts works. `?tbl_gpu-rbind` holds what the two help
+  pages said about binding a `tbl_gpu`. `?roll` now states that RcppRoll also
+  exports `roll_mean()` and the like with different defaults, and says to write
+  `cuplyr::roll_mean()` to be sure (#304).
+
 * `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern that compiles to
   a GPU program of about 2,048 bytes on the CPU, with the usual notice. A plain
   pattern such as `^a{118}$` is one of them, and so is a shorter one with many

@@ -720,7 +720,10 @@ and gives either the cuDF pattern or a reason for the CPU.
 
 ### Binds, set operations, rows_*()
 
-- `bind_rows()` and `bind_cols()` are plain functions, so that `!!!` works. They flatten their
+- cuplyr exports neither `bind_rows()` nor `bind_cols()` (#304): `dplyr::bind_rows()`/`bind_cols()` reach
+  the GPU through `vec_proxy.tbl_gpu()` (`R/vctrs.R`), and `rbind()`/`cbind()` call `gpu_bind_rows()`/
+  `gpu_bind_cols()` (`R/bind.R`; internal callers use these, never dplyr's). They are plain functions,
+  so that `!!!` works, and flatten their
   arguments as dplyr does, compute lazy inputs first, find each column's type by the rule under
   "Common types", and fill missing columns with nulls. A list or data frame column sends the call
   to dplyr.

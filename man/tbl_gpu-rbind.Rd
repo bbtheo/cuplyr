@@ -3,28 +3,73 @@
 \name{tbl_gpu-rbind}
 \alias{tbl_gpu-rbind}
 \alias{rbind.tbl_gpu}
+\alias{tbl_gpu-bind}
 \alias{cbind.tbl_gpu}
-\title{Base \code{rbind()} / \code{cbind()} for GPU tables}
+\title{Binding GPU tables}
 \usage{
 \method{rbind}{tbl_gpu}(..., deparse.level = 1)
 
 \method{cbind}{tbl_gpu}(..., deparse.level = 1)
 }
 \arguments{
-\item{...}{\code{tbl_gpu}s, data frames and vectors, as for \code{\link[=bind_rows]{bind_rows()}} /
-\code{\link[=bind_cols]{bind_cols()}}.}
+\item{...}{\code{tbl_gpu}s, data frames and vectors, as for
+\code{dplyr::bind_rows()} / \code{dplyr::bind_cols()}.}
 
 \item{deparse.level}{Ignored.}
 }
 \value{
 A \code{tbl_gpu}; a data frame when an input has a list or data frame
-column (see \code{\link[=bind_rows]{bind_rows()}}).
+column.
 }
 \description{
-\code{rbind(gt, ...)} is \code{\link[=bind_rows]{bind_rows()}} (keeping the first table's groups) and
-\code{cbind(gt, ...)} is \code{\link[=bind_cols]{bind_cols()}}, so
-the result is a \code{tbl_gpu} built on the GPU (base R would otherwise bind the
-internal fields of the list). Base R picks the method from the arguments, so
-this applies when a \code{tbl_gpu} comes first (or no argument is a plain
+\code{dplyr::bind_rows()} and \code{dplyr::bind_cols()} bind a \code{tbl_gpu} on the GPU:
+if any input (including one inside a list) is a \code{tbl_gpu}, the result is a
+\code{tbl_gpu}, wherever it sits in the arguments. cuplyr has no \code{bind_rows()} or
+\code{bind_cols()} of its own; write \code{dplyr::bind_rows()} or attach dplyr.
+\code{purrr::map_dfr()} works the same way. Binds of plain data frames are
+dplyr's alone. \code{rbind(gt, ...)} and \code{cbind(gt, ...)} bind the same way
+(keeping the first table's groups for \code{rbind()}), so the result is a
+\code{tbl_gpu} built on the GPU (base R would otherwise bind the internal
+fields of the list). Base R picks the method from the arguments, so this
+applies when a \code{tbl_gpu} comes first (or no argument is a plain
 \code{data.frame}).
 }
+\section{Rows}{
+
+\code{dplyr::bind_rows()} takes \code{tbl_gpu}s, data frames or lists of these,
+flattened as dplyr flattens them; \code{NULL}s are dropped, \code{.id} names the
+source of each row. The result has the first input's class and groups.
+
+A data frame input with a list column or a data frame column has no GPU
+form: dplyr then binds the inputs on the CPU and the result is its data
+frame, with the first input's class and groups and the \code{.id} column. A
+matrix column with more than one column raises an error that names it.
+
+As in dplyr, a logical column that is all \code{NA} (or a \code{vctrs::unspecified()}
+one) takes the type of the same column in the other inputs, whether
+character, factor, \code{Date} or \code{POSIXct}; a logical column with a \code{TRUE} or
+\code{FALSE}, or with no rows, is an error next to those types.
+}
+
+\section{Columns}{
+
+\code{dplyr::bind_cols()} takes \code{tbl_gpu}s, data frames, vectors or lists of
+these, flattened recursively; a vector becomes one column named by its
+argument name, \code{NULL}s are dropped. The same list column and data frame
+column rule applies: such an input is bound by dplyr on the CPU.
+
+\code{.name_repair} takes dplyr's four strings for a \code{tbl_gpu}: \code{"unique"},
+\code{"universal"}, \code{"check_unique"} and \code{"minimal"}. Any other value (a
+\verb{*_quiet} string, a function or a formula) is an error of class
+\code{cuplyr_error_bind_unsupported} for a \code{tbl_gpu}; plain data frames accept
+every value dplyr does.
+}
+
+\section{Functions that can't bind a tbl_gpu}{
+
+\code{vctrs::vec_rbind()}, \code{vctrs::vec_cbind()}, \code{purrr::list_rbind()} and
+\code{purrr::list_cbind()} can't be intercepted and raise an error for a
+\code{tbl_gpu}. Use \code{dplyr::bind_rows(list)} instead of \code{list_rbind()} and
+\code{dplyr::bind_cols(list)} instead of \code{list_cbind()}.
+}
+
