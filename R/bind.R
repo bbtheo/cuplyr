@@ -539,15 +539,21 @@ bind_on_cpu <- function(verb, dots, ..., call, reason, reupload, rowwise_from) {
     }
   })
   # dplyr's errors name its own frame (`dplyr::bind_rows(<df>, ...)`, with the
-  # collected inputs inlined): they are raised again with the user's call.
-  out <- tryCatch(
+  # collected inputs inlined): a copy with the user's call is signalled in their
+  # place, from where they were raised, so outer handlers see only the copy. An
+  # rlang error goes through rlang again (cnd_signal()), which keeps its class,
+  # backtrace and printed format.
+  out <- withCallingHandlers(
     switch(verb,
       bind_rows = rlang::inject(dplyr::bind_rows(!!!dots, ...)),
       bind_cols = rlang::inject(dplyr::bind_cols(!!!dots, ...))
     ),
     error = function(e) {
-      if (!is.null(conditionCall(e))) e$call <- rlang::frame_call(call)
-      stop(e)
+      if (is.null(conditionCall(e))) {
+        return()
+      }
+      e$call <- rlang::frame_call(call)
+      if (inherits(e, "rlang_error")) rlang::cnd_signal(e) else stop(e)
     }
   )
   if (reupload && is.data.frame(out) && !has_list_column(out)) {

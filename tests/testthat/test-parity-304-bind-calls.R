@@ -166,3 +166,68 @@ test_that("rbind() and cbind() with a rowwise first input name rbind() and cbind
     p304c_expect_head(dplyr::bind_rows(a, b), "dplyr::bind_rows", "vctrs_error_ptype2")
   }
 })
+
+# The heads of the calls on the stack when the error of `expr` reaches a calling
+# handler around it, and the error. rlang raises its errors through signal_abort(),
+# which prints them in rlang's format with a backtrace; base::stop() prints base R's.
+p304c_signal_heads <- function(expr) {
+  heads <- NULL
+  err <- tryCatch(
+    withCallingHandlers(expr, error = function(e) {
+      heads <<- vapply(sys.calls(), function(cl) {
+        paste(deparse(cl[[1L]], nlines = 1L), collapse = "")
+      }, character(1))
+    }),
+    error = function(e) e
+  )
+  list(err = err, heads = heads)
+}
+
+p304c_expect_rlang_signal <- function(expr, head, class) {
+  got <- p304c_signal_heads(expr)
+  testthat::expect_s3_class(got$err, class)
+  testthat::expect_s3_class(got$err, "rlang_error")
+  testthat::expect_identical(deparse(conditionCall(got$err)[[1L]]), head)
+  testthat::expect_false("stop" %in% got$heads)
+  testthat::expect_true(any(grepl("signal_abort", got$heads, fixed = TRUE)))
+  invisible(got$err)
+}
+
+test_that("dplyr's errors on the CPU route of a bind keep rlang's format", {
+  skip_if_no_gpu()
+  for (lazy in c(FALSE, TRUE)) {
+    a <- dplyr::rowwise(tbl_gpu(data.frame(x = c(1, 2, 3)), lazy = lazy))
+    b <- tbl_gpu(data.frame(x = c("a", "b")), lazy = lazy)
+    p304c_expect_rlang_signal(dplyr::bind_rows(a, b), "dplyr::bind_rows", "vctrs_error_ptype2")
+    p304c_expect_rlang_signal(purrr::map_dfr(list(a, b), identity), "dplyr::bind_rows",
+                              "vctrs_error_ptype2")
+    p304c_expect_rlang_signal(rbind(a, b), "rbind", "vctrs_error_ptype2")
+    p304c_expect_rlang_signal(cbind(a, b), "cbind", "vctrs_error_incompatible_size")
+    p304c_expect_rlang_signal(dplyr::bind_cols(a, b), "dplyr::bind_cols",
+                              "vctrs_error_incompatible_size")
+    # a vector first, a rowwise input later
+    p304c_expect_rlang_signal(dplyr::bind_cols(z = 1:2, a), "dplyr::bind_cols",
+                              "vctrs_error_incompatible_size")
+    # a list column sends the bind to the CPU
+    g <- tbl_gpu(data.frame(x = c(1, 2)), lazy = lazy)
+    l <- tibble::tibble(x = "a", l = list(1))
+    p304c_expect_rlang_signal(dplyr::bind_rows(g, l), "dplyr::bind_rows", "vctrs_error_ptype2")
+    p304c_expect_rlang_signal(rbind(g, l), "rbind", "vctrs_error_ptype2")
+  }
+  # the delegation registry holds nothing once the failing binds are over
+  expect_length(ls(vctrs_state$delegating, all.names = TRUE), 0L)
+})
+
+test_that("a GPU verb run during a delegated bind names its own call", {
+  skip_if_no_gpu()
+  r <- dplyr::rowwise(tbl_gpu(data.frame(x = c(1, 2)), lazy = FALSE))
+  other <- tbl_gpu(data.frame(y = 1), lazy = FALSE)
+  p304c_expect_head(
+    withCallingHandlers(
+      dplyr::bind_rows(r, r),
+      cuplyr_cpu_fallback = function(cnd) dplyr::filter(other, nope > 0)
+    ),
+    "dplyr::filter"
+  )
+  expect_length(ls(vctrs_state$delegating, all.names = TRUE), 0L)
+})

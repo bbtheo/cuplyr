@@ -42,27 +42,20 @@ verb_error_call <- function(frame = parent.frame()) {
 
 # The frame of the user-level call that frame `n` (cuplyr code) works for, as its errors
 # name it: gpu_entry_frame()'s. While dplyr::bind_rows()/bind_cols() hands a bind to
-# cuplyr (vctrs_delegate_dplyr_binder()), the entry is vec_proxy.tbl_gpu(), which vctrs
-# called for dplyr: then it is dplyr's binder frame, the innermost one below the entry.
+# cuplyr (vctrs_delegate_dplyr_binder()), the entry is the vec_proxy.tbl_gpu() call that
+# vctrs made for dplyr: then it is dplyr's binder frame. Any other entry (a verb that user
+# code runs during the bind, from a condition handler) names itself.
 # (The release scope stays with gpu_entry_frame().)
 error_entry_frame <- function(n) {
-  entry <- gpu_entry_frame(n)
+  entry <- sys.frame(gpu_entry_frame(n))
   delegating <- vctrs_state$delegating
-  if (length(delegating) > 0L) {
-    binder <- NULL
-    at <- 0L
-    for (key in names(delegating)) {
-      k <- frame_number(delegating[[key]])
-      if (k > at && k < entry) {
-        binder <- delegating[[key]]
-        at <- k
-      }
-    }
-    if (!is.null(binder)) {
-      return(binder)
+  for (key in names(delegating)) {
+    d <- delegating[[key]]
+    if (identical(d$proxy, entry)) {
+      return(d$binder)
     }
   }
-  sys.frame(entry)
+  entry
 }
 
 # `expr_fn`, the function a CPU fallback runs dplyr's verb in, with the frame of the user's
