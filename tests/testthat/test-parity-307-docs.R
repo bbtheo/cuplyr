@@ -95,6 +95,12 @@ test_that("every cross-reference in man/ resolves", {
   expect_identical(length(unlist(bad)), 0L, info = paste(utils::capture.output(print(bad)), collapse = "\n"))
 })
 
+test_that("every public page documents all the arguments in its usage (the usage-section check)", {
+  skip_if_no_source_tree()
+  res <- tools::checkDocFiles(dir = p307_root())
+  expect_identical(length(res), 0L, info = paste(utils::capture.output(print(res)), collapse = "\n"))
+})
+
 # --- examples -----------------------------------------------------------------------
 
 # The pages that need no example: defunct functions (they only raise an error),
@@ -140,10 +146,16 @@ test_that("every help-page example runs on the GPU and writes only to tempfile()
   skip_if_no_source_tree()
   root <- p307_root()
   res <- gpu_child_r(
-    function(root, load) {
-      load(root)
+    function(root) {
+      # Only the NAMESPACE exports are visible, as under R CMD check, example()
+      # and pkgdown: dplyr's imports (collect(), filter()) are not, so an
+      # example has to attach dplyr itself.
+      suppressMessages(pkgload::load_all(root, quiet = TRUE, compile = FALSE,
+                                         export_all = FALSE, helpers = FALSE,
+                                         attach_testthat = FALSE))
       rds <- list.files(file.path(root, "man"), pattern = "[.]Rd$", full.names = TRUE)
       attached <- search()
+      clean_start <- !"package:dplyr" %in% attached && !exists("collect", mode = "function")
       failed <- character()
       wrote <- character()
       n <- 0L
@@ -172,12 +184,13 @@ test_that("every help-page example runs on the GPU and writes only to tempfile()
         left <- list.files(wd, all.files = TRUE, no.. = TRUE, recursive = TRUE)
         if (length(left) > 0L) wrote <- c(wrote, paste0(basename(rd), ": ", paste(left, collapse = ", ")))
       }
-      list(n = n, failed = failed, wrote = wrote, has_gpu = has_gpu())
+      list(n = n, failed = failed, wrote = wrote, has_gpu = has_gpu(), clean_start = clean_start)
     },
-    args = list(root = root, load = cuplyr_child_loader()),
+    args = list(root = root),
     timeout = 900
   )
   expect_true(res$has_gpu)
+  expect_true(res$clean_start)
   expect_gte(res$n, 70L)
   expect_identical(res$failed, character())
   expect_identical(res$wrote, character())
