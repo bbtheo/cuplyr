@@ -98,6 +98,11 @@ test_that("a file reads the same whether or not it is small enough to be looked 
     as.data.frame(collect(suppressWarnings(read_csv_gpu(f, col_types = types, na = na, lazy = FALSE),
                                            classes = "cuplyr_warning_csv_parse")))
   }
+  read_off <- function(...) {
+    old <- csv_small_file_bytes(0)
+    on.exit(csv_small_file_bytes(old))
+    read(...)
+  }
   plain <- c("x,two words,TRUE", "NA,,0", "\"say \"\"hi\"\"\",\"p,q\",no", "short", ",,", "\"\",y,T")
   padded <- c(" x ,\" y \",TRUE", "q, \"z\" ,F ", "NA, NA ,1", "\ttab\t,\" \", f", "  ", " \" ,5\" pipe,T",
               "\"\"\"Yes\"\" \",v,F", "a\t,b ,  T")
@@ -108,10 +113,7 @@ test_that("a file reads the same whether or not it is small enough to be looked 
       big <- read(c(rows, filler), na)
       expect_identical(big[seq_len(nrow(small)), ], small)
       expect_identical(nrow(big), nrow(small) + length(filler))
-      old <- csv_small_file_bytes(0)
-      off <- read(rows, na)
-      csv_small_file_bytes(old)
-      expect_identical(off, small)
+      expect_identical(read_off(rows, na), small)
     }
   }
   # guessed types too

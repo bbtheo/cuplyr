@@ -53,6 +53,21 @@ test_that("the rows on both sides of the fast path's limits have readr's bits", 
   expect_doubles_like_readr(chartr(".", ",", txt), decimal = ",")
 })
 
+test_that("a long written exponent, zero-padded or not, has readr's value on every path", {
+  skip_if_no_gpu()
+  skip_if_not_installed("readr")
+  # the letter, its case and the mantissa decide the path a row takes: each exponent is
+  # written after a mantissa that fits the fast path and after one that does not
+  z <- function(k) strrep("0", k)
+  exps <- c(paste0("-", z(17), "5"), paste0("+", z(17), "5"), paste0(z(18), "5"), paste0("-", z(20), "40"),
+            paste0("-", z(17), "5"), paste0("-", z(16), "5"), "-5", paste0(z(30), "300"), paste0("-", z(30), "300"),
+            paste0("+", z(25), "28"), paste0("-", z(25), "29"), "000000000000000000", paste0("-", z(40)))
+  mant <- c("1", "1.5", "-7.25", "123456789012345678901", "0.00000000000000000001234")
+  txt <- c(outer(mant, paste0(rep(c("e", "E", "d", "D", "s", "f", "l"), each = length(exps)), exps), paste0))
+  expect_doubles_like_readr(txt)
+  expect_doubles_like_readr(chartr(".", ",", txt), decimal = ",")
+})
+
 test_that("doubles of any length and shape have readr's bits", {
   skip_if_no_gpu()
   skip_if_not_installed("readr")

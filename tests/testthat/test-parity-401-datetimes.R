@@ -76,7 +76,7 @@ test_that("rows left after the shapes, with a clock cut short, read like readr's
              "2020-01-05 07:08:09.25Z")
   short <- c("2020-03-01T07", "2020-03-02 23", "2020-03-03T07:08", "2020-03-04 00:00", "2020-03-05T07Z",
              "2020-03-06 07:08+02:00", "2020-03-07T07+0530", "2020-03-08 07:08:09-11", "1969-12-31T23:59",
-             "0001-01-01T00", "9999-12-31 23:59Z")
+             "0001-01-01T00", "9999-12-31 23:59Z", "2020-03-09", "0001-01-01", "9999-12-31")
   expect_datetimes_like_readr(c(first, short))
   expect_datetimes_like_readr(c(first, rev(short), "NA", short))
   # and a bad one among them

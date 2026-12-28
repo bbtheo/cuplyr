@@ -1,7 +1,8 @@
 # #401: what a read_csv_gpu() read costs. Times are bounded against the read of the same file
 # as text (all columns `character`), on the same GPU in the same process, so the bounds
 # hold on a slow and a fast card alike; GPU memory is read from the allocator's counters.
-# Before #401 the conversions took 4 to 9 times the text read on an RTX 5070 and the peak of
+# Before #401 the conversions took 4 to 11 times the text read on an RTX 5070 (main at 79ea4886:
+# mixed 2e5 text 6.0 ms, declared 29.2, guessed 50.3; dbl4 5e5 about 15 against 2) and the peak of
 # a double or date-time column 9 to 13 times that of the text. On tools/test-serial.txt.
 
 p401c_dir <- withr::local_tempdir(.local_envir = testthat::teardown_env())
@@ -56,32 +57,38 @@ p401c_medians <- function(fns, ok, label) {
   m
 }
 
-test_that("a read of the mixed file costs at most 2.5 times its read as text, declared or guessed", {
+test_that("a read of the mixed file costs at most 2.5 times its read as text and 3 ms, declared or guessed", {
   skip_if_no_gpu()
   skip_timing_under_check()
   skip_if_not_installed("data.table")
   f <- p401c_file("mixed", 2e5)
   fns <- list(text = p401c_reader(f, p401c_text("mixed")), declared = p401c_reader(f, p401c_types$mixed),
               guessed = p401c_reader(f, NULL))
-  ok <- function(m) m[["declared"]] < 2.5 * m[["text"]] && m[["guessed"]] < 2.5 * m[["text"]] &&
+  # (the 3 ms are what a call costs apart from the rows: the guess's sample, its collect and the
+  # guess in R; on an RTX 5070 a guessed read costs 2.2 ms more than a declared one at 1e3 rows)
+  bound <- function(m) 2.5 * m[["text"]] + 3e-3
+  ok <- function(m) m[["declared"]] < bound(m) && m[["guessed"]] < bound(m) &&
     m[["declared"]] < 1.1 * m[["guessed"]] + 1e-3
   m <- p401c_medians(fns, ok, "401 mixed 2e5")
   # (main at 79ea4886 on an RTX 5070: text 9.2 ms, declared 35, guessed 68)
-  expect_lt(m[["declared"]], 2.5 * m[["text"]], label = paste("declared, mixed:", attr(m, "seen")))
-  expect_lt(m[["guessed"]], 2.5 * m[["text"]], label = paste("guessed, mixed:", attr(m, "seen")))
+  expect_lt(m[["declared"]], bound(m), label = paste("declared, mixed:", attr(m, "seen")))
+  expect_lt(m[["guessed"]], bound(m), label = paste("guessed, mixed:", attr(m, "seen")))
   # declaring the types is not slower than guessing them
   expect_lt(m[["declared"]], 1.1 * m[["guessed"]] + 1e-3, label = paste("declared vs guessed:", attr(m, "seen")))
 })
 
-test_that("a double or date-time column costs at most twice its read as text", {
+test_that("a double or date-time column costs at most twice its read as text and 1.5 ms", {
   skip_if_no_gpu()
   skip_timing_under_check()
   skip_if_not_installed("data.table")
   for (kind in c("dbl4", "dbl15", "dttm")) {
     f <- p401c_file(kind, 5e5)
     fns <- list(text = p401c_reader(f, p401c_text(kind)), declared = p401c_reader(f, p401c_types[[kind]]))
-    m <- p401c_medians(fns, function(m) m[["declared"]] < 2 * m[["text"]], paste("401", kind, "5e5"))
-    expect_lt(m[["declared"]], 2 * m[["text"]], label = paste0(kind, ": ", attr(m, "seen")))
+    # (the 1.5 ms: a slice with any row off the fast path, here the 15-digit doubles below 1e-3,
+    # costs about 1 to 2 ms of small kernels whatever the number of those rows)
+    bound <- function(m) 2 * m[["text"]] + 1.5e-3
+    m <- p401c_medians(fns, function(m) m[["declared"]] < bound(m), paste("401", kind, "5e5"))
+    expect_lt(m[["declared"]], bound(m), label = paste0(kind, ": ", attr(m, "seen")))
   }
 })
 
