@@ -65,7 +65,8 @@ test_that("an out-of-memory error in the conversion is retried from the parse an
   skip_if_no_gpu()
   withr::defer(gpu_oom_inject(0L))
   f <- csv_file("a,b,c,d\n1,x,2020-01-01T07:08:09Z,1.5\n2,y,2020-01-02,oops\n3,z,NA,2.25\n")
-  want <- suppressWarnings(collect(read_csv_gpu(f, lazy = TRUE)))
+  # (`d` is declared: guessed, its bad value would make it a text column; the others are guessed)
+  want <- suppressWarnings(collect(read_csv_gpu(f, col_types = c(d = "double"), lazy = TRUE)))
   convert <- gpu_csv_convert
   calls <- 0L
   testthat::local_mocked_bindings(gpu_csv_convert = function(...) {
@@ -75,7 +76,7 @@ test_that("an out-of-memory error in the conversion is retried from the parse an
   })
   n <- p401r_counting()
   w <- 0L
-  got <- withCallingHandlers(collect(read_csv_gpu(f, lazy = FALSE)), cuplyr_warning_csv_parse = function(c) {
+  got <- withCallingHandlers(collect(read_csv_gpu(f, col_types = c(d = "double"), lazy = FALSE)), cuplyr_warning_csv_parse = function(c) {
     w <<- w + 1L
     invokeRestart("muffleWarning")
   })
