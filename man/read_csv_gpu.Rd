@@ -92,15 +92,19 @@ that is not of the guessed type is \code{NA}, with a warning of class
 first and a whole number outside R's integer range (\code{-2147483647} to
 \code{2147483647}) is \code{NA} with that warning; \code{integer64} columns are exact.
 
-Doubles are parsed with the arithmetic of readr's parser, so they have the
-same bits as readr's, which for numbers written with 16 or 17 digits is not
-always the nearest double.
+Doubles have the same bits as readr's, which for numbers written with 16 or
+17 digits are not always the nearest double: the parser is readr's, written
+out on the GPU, except where libcudf's own gives the same bits (a text of at
+most 18 digits and a decimal exponent of -28 to 28, nearly every number).
 
 The types are decided when \code{read_csv_gpu()} is called, by parsing the file
 once (as text, the columns that \code{col_types} does not declare) to find the
-rows readr samples. When \code{col_types} declares every column that is read, only
-the header is read then and nothing else until the plan runs. The plan reads
-the file again every time it runs, with the types that were decided.
+rows readr samples. An eager read keeps the text of that parse and converts
+it, so a file is parsed once. For a lazy table, the parse for the types is
+the only one at the call, and only if \code{col_types} leaves a column to guess;
+otherwise only the header is read then. The plan reads the file again every
+time it runs, with the types that were decided, and the lazy table holds no
+text meanwhile.
 }
 
 \subsection{Differences from readr}{
@@ -118,6 +122,10 @@ too; with \code{col_types = "POSIXct"} they are \code{NA}.
 at microseconds, which is what a GPU \code{POSIXct} holds.
 \item An \code{integer64} text of more than 19 digits (past 64 bits) is \code{NA}; readr's
 parser wraps it around to some other number.
+\item A double with a written exponent of 19 or more digits
+(\code{55e17591458947326880999}) is read like any other large exponent (\code{Inf},
+or 0 for a negative one); readr's exponent overflows and gives some other
+number.
 \item \code{trim_ws}, \code{escape_backslash}, \code{comment}, \code{skip_empty_rows} and \code{locale}
 have no argument: spaces and tabs around a field are always trimmed (a
 quoted field too), backslash escapes and comments are not read, blank

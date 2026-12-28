@@ -6,6 +6,8 @@
 # as readr does; io_csv.cpp has the libcudf glue and the parsing by readr's rules.
 
 csv_state <- new.env(parent = emptyenv())
+csv_state$slice_rows <- 2^20
+csv_state$small_file_bytes <- 4 * 2^20
 
 # -----------------------------------------------------------------------------
 # Errors
@@ -201,7 +203,7 @@ csv_head <- function(path, skip, delim, quote) {
   if (skip > .Machine$integer.max) {
     return(NULL)
   }
-  window <- 2^16  # (grown at every pass: a header is found in the first one)
+  window <- 2^12  # (grown at every pass: most headers are found in the first one)
   seen <- 0
   repeat {
     seek(con, pos, rw = "read")
@@ -375,17 +377,26 @@ csv_re_datetime <- paste0(
 
 # Is each text a date-time vroom's ISO 8601 parser accepts (and that exists)?
 csv_is_datetime <- function(x) {
-  m <- regmatches(x, regexec(csv_re_datetime, x, perl = TRUE))
-  vapply(m, function(g) {
-    if (length(g) == 0L) {
-      return(FALSE)
-    }
-    day <- sprintf("%s-%s-%s", g[[2L]], g[[3L]], g[[4L]])
-    parsed <- suppressWarnings(as.Date(day, format = "%Y-%m-%d"))
-    num <- function(i) if (nzchar(g[[i]])) as.integer(g[[i]]) else 0L
-    !is.na(parsed) && identical(format(parsed, "%Y-%m-%d"), day) &&
-      num(5L) <= 23L && num(6L) <= 59L && num(7L) <= 60L
-  }, logical(1))
+  ok <- grepl(csv_re_datetime, x, perl = TRUE)
+  y <- x[ok]
+  if (length(y) == 0L) {
+    return(ok)
+  }
+  # (the regex fixes the positions: YYYY-MM-DD, then T or a space, HH, :MM, :SS)
+  day <- substr(y, 1L, 10L)
+  parsed <- suppressWarnings(as.Date(day, format = "%Y-%m-%d"))
+  has_h <- substr(y, 11L, 11L) %in% c("T", " ")
+  has_m <- has_h & substr(y, 14L, 14L) == ":"
+  has_s <- has_m & substr(y, 17L, 17L) == ":"
+  part <- function(has, at, most) {
+    fine <- rep(TRUE, length(y))
+    fine[has] <- as.integer(substr(y[has], at, at + 1L)) <= most
+    fine
+  }
+  good <- !is.na(parsed)
+  good[good] <- format(parsed[good], "%Y-%m-%d") == day[good]
+  ok[ok] <- good & part(has_h, 12L, 23L) & part(has_m, 15L, 59L) & part(has_s, 18L, 60L)
+  ok
 }
 
 # The type R reads a column of these texts as: `x` is the sampled texts, NA where
@@ -402,16 +413,25 @@ csv_guess_type <- function(x, decimal = ".") {
   if (all(v %in% c("T", "t", "True", "TRUE", "true", "F", "f", "False", "FALSE", "false"))) {
     return("logical")
   }
-  # a leading zero not followed by the decimal mark is not a number
-  zero <- startsWith(v, "0") & nchar(v) > 1L & substr(v, 2L, 2L) != decimal
-  if (!any(zero) && all(grepl(csv_re_double(decimal), v, perl = TRUE) |
-                        grepl("^[+-]?(?:[iI][nN][fF]|[nN][aA][nN])$", v, perl = TRUE))) {
+  # (every check is made on the first value alone first: a column that is not of the type
+  # mostly fails there, and the rows are not looked at)
+  all_are <- function(is) is(v[[1L]]) && all(is(v))
+  is_double <- function(v) {
+    # a leading zero not followed by the decimal mark is not a number
+    zero <- startsWith(v, "0") & nchar(v) > 1L & substr(v, 2L, 2L) != decimal
+    ok <- grepl(csv_re_double(decimal), v, perl = TRUE)
+    if (!all(ok)) {
+      ok[!ok] <- grepl("^[+-]?(?:[iI][nN][fF]|[nN][aA][nN])$", v[!ok], perl = TRUE)
+    }
+    ok & !zero
+  }
+  if (all_are(is_double)) {
     return("double")
   }
-  if (all(grepl("^[0-9]{4}[-/][0-9]{2}[-/][0-9]{2}$", v, perl = TRUE))) {
+  if (all_are(function(v) grepl("^[0-9]{4}[-/][0-9]{2}[-/][0-9]{2}$", v, perl = TRUE))) {
     return("Date")
   }
-  if (all(csv_is_datetime(v))) {
+  if (all_are(csv_is_datetime)) {
     return("POSIXct")
   }
   "character"
@@ -430,20 +450,24 @@ csv_nrows <- function(n_max, limit = NULL) {
 # The types of the columns `cols` that `col_types` doesn't declare, guessed from
 # the rows vroom samples (see gpu_csv_sample()): one parse of those columns as
 # text, the whole file (after `skip`, up to `n_max`) because the rows sampled
-# depend on how many there are; only the sampled rows are collected.
-csv_guess_columns <- function(path, opts, head, file_names, cols, guess_max) {
+# depend on how many there are; only the sampled rows are collected. An eager read
+# names in `keep` every column it returns: the parse is of those, and its text is
+# returned too (`text`, NULL otherwise), for csv_lower_scan() to convert.
+csv_guess_columns <- function(path, opts, head, file_names, cols, guess_max, keep = character()) {
   ptr <- tryCatch(
-    gpu_csv_sample(path, file_names, cols, opts$header, head$skiprows, csv_nrows(opts$n_max), opts$delim,
-                   opts$quote, opts$na, guess_max, head$crlf, head$open_end),
+    gpu_csv_sample(path, file_names, cols, keep, opts$header, head$skiprows, csv_nrows(opts$n_max), opts$delim,
+                   opts$quote, opts$na, guess_max, head$crlf, head$open_end, csv_state$small_file_bytes),
     error = function(e) csv_cpp_error(e, path)
   )
+  text <- attr(ptr, "text", exact = TRUE)
   if (attr(ptr, "rows", exact = TRUE) == 0) {
-    return(rep("STRING", length(cols)))
+    return(list(types = rep("STRING", length(cols)), text = text))
   }
   sample <- gpu_collect(ptr, cols)
-  vapply(cols, function(nm) {
+  types <- vapply(cols, function(nm) {
     csv_gpu_types[[csv_guess_type(sample[[nm]], opts$decimal_mark)]]
   }, character(1), USE.NAMES = FALSE)
+  list(types = types, text = text)
 }
 
 # The R-facing schema of the columns `cols` of a CSV scan.
@@ -458,8 +482,10 @@ csv_schema_for <- function(cols, scan) {
 }
 
 # The scan record of a file: its header read, the columns checked, the types of
-# the columns it reads decided. Returns it with its R-facing `schema`.
-csv_make_scan <- function(path, columns, declared, col_names, opts, guess_max) {
+# the columns it reads decided. Returns it with its R-facing `schema`. With `eager`
+# the read follows at once: when types were guessed, the scan has the text of its
+# columns in `text`, so that csv_lower_scan() does not parse the file again.
+csv_make_scan <- function(path, columns, declared, col_names, opts, guess_max, eager = FALSE) {
   head <- csv_head(path, opts$skip, opts$delim, opts$quote)
   if (is.null(head)) {
     abort_csv("invalid", sprintf("CSV file '%s' has no columns: it is empty after `skip`.", path), path)
@@ -488,8 +514,11 @@ csv_make_scan <- function(path, columns, declared, col_names, opts, guess_max) {
   types <- stats::setNames(rep(NA_character_, length(file_names)), file_names)
   types[names(declared)[names(declared) %in% used]] <- declared[names(declared) %in% used]
   guess <- used[is.na(types[used])]
+  text <- NULL
   if (length(guess) > 0L) {
-    types[guess] <- csv_guess_columns(path, opts, head, file_names, guess, guess_max)
+    guessed <- csv_guess_columns(path, opts, head, file_names, guess, guess_max, if (eager) used else character())
+    types[guess] <- guessed$types
+    text <- guessed$text
   }
   scan <- list(
     format = "csv",
@@ -501,14 +530,17 @@ csv_make_scan <- function(path, columns, declared, col_names, opts, guess_max) {
     csv = c(opts, list(col_names = if (is.character(col_names)) "given" else if (isTRUE(col_names)) "header" else "none"))
   )
   scan$schema <- csv_schema_for(used, scan)
+  if (eager) {
+    # (the read follows at once: a lazy plan reads the file as it is when it runs)
+    scan$text <- text
+    scan$head <- head
+  }
   scan
 }
 
-# Read a CSV scan: the header again, compared with the scan's, one read, the
-# conditions raised. `schema` is the R-facing schema of the columns the read
-# returns. `scan$limit` (a preview) reads only that many rows. Returns the pointer
-# to the GPU table.
-csv_lower_scan <- function(scan, schema) {
+# The header of a lazy scan's file as it is when the plan runs, compared with the scan's:
+# csv_head()'s value.
+csv_reread_head <- function(scan) {
   path <- scan$paths
   opts <- scan$csv
   check_csv_exists(path)
@@ -523,15 +555,32 @@ csv_lower_scan <- function(scan, schema) {
                                         paste0("`", now, "`", collapse = ", ")),
                           i = "Call `read_csv_gpu()` again."))
   }
+  head
+}
+
+# Read a CSV scan: the conditions raised, `schema` the R-facing schema of the columns the
+# read returns, `scan$limit` (a preview) reading only that many rows. An eager scan was
+# made a moment ago, so it has its header (`scan$head`), and, when types were guessed, the
+# text of its parse (`scan$text`), of which only the conversion is left; a lazy one reads
+# the header again and compares it with its own. Returns the pointer to the GPU table.
+csv_lower_scan <- function(scan, schema) {
+  path <- scan$paths
+  opts <- scan$csv
+  text <- scan$text
+  head <- if (is.null(text)) scan$head %||% csv_reread_head(scan)
   cols <- scan$columns %||% scan$file_names
   if (!identical(cols, schema$names)) {
     rlang::abort("Internal error: the scan's columns differ from its schema.", class = "cuplyr_error_internal")
   }
   types <- scan$file_types[match(cols, scan$file_names)]
   ptr <- tryCatch(
-    gpu_csv_read(path, scan$file_names, cols, types, opts$header, head$skiprows,
-                 csv_nrows(opts$n_max, scan$limit), opts$delim, opts$quote, opts$na,
-                 opts$decimal_mark, head$crlf, head$open_end),
+    if (is.null(text)) {
+      gpu_csv_read(path, scan$file_names, cols, types, opts$header, head$skiprows,
+                   csv_nrows(opts$n_max, scan$limit), opts$delim, opts$quote, opts$na,
+                   opts$decimal_mark, head$crlf, head$open_end, csv_state$slice_rows, csv_state$small_file_bytes)
+    } else {
+      gpu_csv_convert(text, types, opts$na, opts$decimal_mark, opts$quote, csv_state$slice_rows)
+    },
     error = function(e) csv_cpp_error(e, path)
   )
   # (a preview shows what is there: it does not warn)
@@ -577,6 +626,37 @@ csv_last_read <- function(reset = FALSE) {
     return(invisible(out))
   }
   out
+}
+
+# Test hooks, like parquet_write_slice_bytes(): with no argument they return the setting, with
+# one they set it and return the old value invisibly.
+
+# The rows a column is converted at a time (a conversion holds dozens of columns the length
+# of what it converts, so this bounds its memory); a test sets a few to make slices join up.
+csv_slice_rows <- function(rows) {
+  if (missing(rows)) {
+    return(csv_state$slice_rows)
+  }
+  if (!is.numeric(rows) || length(rows) != 1L || is.na(rows) || rows < 1 || rows != round(rows)) {
+    abort_csv(NULL, "`rows` must be a single positive whole number.")
+  }
+  old <- csv_state$slice_rows
+  csv_state$slice_rows <- as.double(rows)
+  invisible(old)
+}
+
+# The size up to which a file is read into host memory and its bytes looked at, which can
+# save the trimming and the quote pass on the GPU; 0 turns that off.
+csv_small_file_bytes <- function(bytes) {
+  if (missing(bytes)) {
+    return(csv_state$small_file_bytes)
+  }
+  if (!is.numeric(bytes) || length(bytes) != 1L || is.na(bytes) || bytes < 0) {
+    abort_csv(NULL, "`bytes` must be a single non-negative number.")
+  }
+  old <- csv_state$small_file_bytes
+  csv_state$small_file_bytes <- as.double(bytes)
+  invisible(old)
 }
 
 # -----------------------------------------------------------------------------
@@ -643,15 +723,19 @@ csv_last_read <- function(reset = FALSE) {
 #' first and a whole number outside R's integer range (`-2147483647` to
 #' `2147483647`) is `NA` with that warning; `integer64` columns are exact.
 #'
-#' Doubles are parsed with the arithmetic of readr's parser, so they have the
-#' same bits as readr's, which for numbers written with 16 or 17 digits is not
-#' always the nearest double.
+#' Doubles have the same bits as readr's, which for numbers written with 16 or
+#' 17 digits are not always the nearest double: the parser is readr's, written
+#' out on the GPU, except where libcudf's own gives the same bits (a text of at
+#' most 18 digits and a decimal exponent of -28 to 28, nearly every number).
 #'
 #' The types are decided when `read_csv_gpu()` is called, by parsing the file
 #' once (as text, the columns that `col_types` does not declare) to find the
-#' rows readr samples. When `col_types` declares every column that is read, only
-#' the header is read then and nothing else until the plan runs. The plan reads
-#' the file again every time it runs, with the types that were decided.
+#' rows readr samples. An eager read keeps the text of that parse and converts
+#' it, so a file is parsed once. For a lazy table, the parse for the types is
+#' the only one at the call, and only if `col_types` leaves a column to guess;
+#' otherwise only the header is read then. The plan reads the file again every
+#' time it runs, with the types that were decided, and the lazy table holds no
+#' text meanwhile.
 #'
 #' ## Differences from readr
 #' * One file only, not a vector of files or a URL. A compressed file (gzip,
@@ -667,6 +751,10 @@ csv_last_read <- function(reset = FALSE) {
 #'   at microseconds, which is what a GPU `POSIXct` holds.
 #' * An `integer64` text of more than 19 digits (past 64 bits) is `NA`; readr's
 #'   parser wraps it around to some other number.
+#' * A double with a written exponent of 19 or more digits
+#'   (`55e17591458947326880999`) is read like any other large exponent (`Inf`,
+#'   or 0 for a negative one); readr's exponent overflows and gives some other
+#'   number.
 #' * `trim_ws`, `escape_backslash`, `comment`, `skip_empty_rows` and `locale`
 #'   have no argument: spaces and tabs around a field are always trimmed (a
 #'   quoted field too), backslash escapes and comments are not read, blank
@@ -807,7 +895,7 @@ read_csv_gpu <- function(path, columns = NULL, col_types = NULL, col_names = TRU
                na = na, decimal_mark = decimal_mark)
 
   wrap_gpu_call("read_csv", {
-    scan <- csv_make_scan(path, columns, declared, col_names, opts, guess_max)
+    scan <- csv_make_scan(path, columns, declared, col_names, opts, guess_max, eager = identical(mode, "eager"))
     # No header and no rows: readr's table has no columns either (0 x 0). It is the
     # value of this expression, not a return(): a non-local return would close the
     # step scope with nothing kept and release it.

@@ -829,8 +829,9 @@ optional.
 - libcudf's CSV reader takes no predicate.
 - Every column is read as a string. `R/io-csv.R` guesses the types with a port of vroom's guesser,
   on the rows vroom would sample, and `io_csv.cpp` converts with readr's rules. libcudf's typed
-  parse differs from readr's. Doubles repeat the arithmetic of `bsd_strtod()`, which isn't
-  correctly rounded, so that the bits match.
+  parse differs from readr's. Doubles have the bits of `bsd_strtod()`, which isn't correctly
+  rounded: `to_double()` takes libcudf's `to_floats()` where the two agree (at most 18 digits, a
+  decimal exponent of -28 to 28) and repeats the arithmetic in `parse_double()` elsewhere.
 - **Two inputs fault the GPU inside libcudf**: `detect_whitespace_around_quotes`, which must stay
   off, and a file whose last byte opens a quoted field, which `csv_check_tail()` refuses first.
 - Which lines count as blank or short depends on the line alone, never on the columns the plan
