@@ -34,6 +34,7 @@
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
+#include <cudf/filling.hpp>
 #include <cudf/io/csv.hpp>
 #include <cudf/io/types.hpp>
 #include <cudf/null_mask.hpp>
@@ -239,6 +240,15 @@ int64_t count_true(const cudf::column_view& b) {
     if (b.size() == 0) return 0;
     auto n = cudf::reduce(b, *cudf::make_sum_aggregation<cudf::reduce_aggregation>(), dt(cudf::type_id::INT64));
     return static_cast<cudf::numeric_scalar<int64_t>*>(n.get())->value();
+}
+
+// The first true row of `b` (no nulls), or `b.size()` when none is.
+cudf::size_type first_true(const cudf::column_view& b) {
+    const auto n = b.size();
+    if (n == 0) return 0;
+    auto at = pick(cudf::sequence(n, i32scalar(0))->view(), i32scalar(n), b);
+    auto lo = cudf::reduce(at->view(), *cudf::make_min_aggregation<cudf::reduce_aggregation>(), dt(cudf::type_id::INT32));
+    return static_cast<cudf::numeric_scalar<int32_t>*>(lo.get())->value();
 }
 
 // readr's integer, of any text: [-]digits that fit R's integer (INT32 without its NA, INT_MIN),
@@ -573,6 +583,14 @@ ColPtr parse_time(const cudf::column_view& txt, cudf::type_id unit, const std::s
 Converted datetime_any(const cudf::column_view& in) {
     const auto n = in.size();
     auto shape = matches(in, kDatetime);
+    if (count_true(shape->view()) == 0) {
+        // no row is a date-time (a lone bad text left after the shape rounds, say): all null
+        const cudf::timestamp_scalar<cudf::timestamp_us> none(cudf::timestamp_us{}, false);
+        Converted out;
+        out.col = cudf::make_column_from_scalar(none, n);
+        out.bad = valid_count(in);
+        return out;
+    }
     // (a text that is no date-time is replaced, so that the steps below see date-times only)
     auto safe = pick(in, cudf::string_scalar("1970-01-01"), shape->view());
     const cudf::strings_column_view txt(safe->view());
@@ -643,20 +661,17 @@ std::optional<DatetimeShape> datetime_shape(const std::string& s) {
 Converted to_datetime(const cudf::column_view& txt, std::vector<std::string> tried = {}) {
     constexpr size_t rounds = 3;
     if (valid_count(txt) == 0 || tried.size() == rounds) return datetime_any(txt);
-    const auto first_of = [](const cudf::column_view& c) {
-        auto first = cudf::reduce(c, *cudf::make_nth_element_aggregation<cudf::reduce_aggregation>(
-                                         0, cudf::null_policy::EXCLUDE), dt(cudf::type_id::STRING));
-        return static_cast<cudf::string_scalar*>(first.get())->to_string();
-    };
-    auto shape = datetime_shape(first_of(txt));
+    auto first = cudf::reduce(txt, *cudf::make_nth_element_aggregation<cudf::reduce_aggregation>(
+                                       0, cudf::null_policy::EXCLUDE), dt(cudf::type_id::STRING));
+    auto shape = datetime_shape(static_cast<cudf::string_scalar*>(first.get())->to_string());
     if (!shape) {
         // the first text is not a date-time (or has a fraction of over 9 digits): the rounds start from
         // the first text that has a shape, if there is one
         static const std::string capped = datetime_pattern("{1,9}");
-        auto has = matches(txt, capped);
-        if (count_true(has->view()) > 0) {
-            auto firsts = cuplyr::apply_retention_mask(cudf::table_view({txt}), has->view());
-            shape = datetime_shape(first_of(firsts->view().column(0)));
+        const auto at = first_true(matches(txt, capped)->view());
+        if (at < txt.size()) {
+            auto text = cudf::get_element(txt, at);
+            shape = datetime_shape(static_cast<cudf::string_scalar*>(text.get())->to_string());
         }
     }
     if (!shape || std::find(tried.begin(), tried.end(), shape->format) != tried.end()) return datetime_any(txt);
