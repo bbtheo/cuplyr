@@ -148,6 +148,27 @@ test_that("the distinct limit: mostly repeated text is ranked, mostly distinct t
   }
 })
 
+test_that("a text key after keys with few ties is not ranked", {
+  skip_if_no_gpu()
+  t409_defaults()
+  # The sort never compares the text when the keys before it have (almost) no ties:
+  # ranking it would cost time for nothing.
+  d <- t409_frame(20000L, seed = 12)
+  d$id <- sample.int(20000L)
+  d$t <- d$y + d$i / 1e6
+  expect_equal(p16_both(d, function(x) arrange(x, i, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) arrange(x, desc(id), desc(g), h), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) arrange(x, t, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, id, g), r = dplyr::row_number())),
+                        "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, i), r = dplyr::min_rank(g))),
+                        "text_rank"), c(eager = 0, lazy = 0))
+  # keys before it with many ties: the text still decides most of the order
+  expect_equal(p16_both(d, function(x) arrange(x, k, g), "text_rank"), c(eager = 1, lazy = 1))
+  t409_ranked(p16_both(d, function(x) ungroup(mutate(group_by(x, k, g), r = dplyr::row_number())),
+                       "text_rank"))
+})
+
 test_that("all-NA, constant, one-value and empty-string text keys", {
   skip_if_no_gpu()
   t409_defaults()
