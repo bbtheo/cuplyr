@@ -16,7 +16,8 @@ use_dplyr("lag", "lead", "first", "last", "nth", "min_rank", "dense_rank")
 test_that("gpu_sorted_hits() names every fast path", {
   skip_if_no_gpu()
   h <- gpu_sorted_hits()
-  expect_setequal(names(h), c("arrange", "window", "summarise", "distinct", "n_distinct", "text_rank"))
+  expect_setequal(names(h), c("arrange", "window", "summarise", "distinct", "n_distinct", "collect_text",
+                             "text_rank"))
   expect_true(all(h >= 0))
 })
 

@@ -481,6 +481,17 @@
   provide page-locked memory still transfers, through ordinary memory and more
   slowly (#8).
 
+* `collect()` of a text column whose values repeat makes each distinct string
+  once instead of one per row, so it returns sooner: 1e6 rows of 50,000
+  distinct strings take a quarter of the time they did. From 50,000 rows on,
+  when at most about 70% of the values (not counting `NA`) differ, the GPU
+  encodes the column and R looks up only the distinct strings; the vector is
+  the same, `NA`, `""` and encodings included, and `pull()`, `group_split()`
+  and group keys gain the same way. Columns that hardly repeat, and factor
+  levels, keep the old route. `vignette("performance")` explains when R's own
+  garbage collector takes much of the time, and what postponing it with
+  `R_VSIZE` costs in memory (#410).
+
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
   `summarise()` skip work when the rows are already in the order they need, for
@@ -512,8 +523,8 @@
 * `arrange()` and the window functions (`row_number()`, `lag()`, `min_rank()`,
   `cumsum()`, ... under `group_by()` or `order_by`) are much faster when a text
   column leads the sort and its values repeat, from 10,000 rows on: the
-  distinct strings are sorted once and the rows by that rank, so a 4e6-row
-  table with 500 distinct values sorts several times faster. The text key that
+  distinct strings are sorted once and the rows by that rank, so 1e6 rows with
+  50,000 distinct values sort in about a fifth of the time. The text key that
   leads is `arrange()`'s first key, a window function's first group key, or
   its first order key when it is not grouped; later text keys sort as before.
   The row order is unchanged (bytes of the UTF-8 text, `NA` last, ties in input
@@ -548,9 +559,10 @@
   `unmatched = c(x = "error")`, raises dplyr's error for unmatched rows. The
   value was ignored (#385).
 
-* `bind_rows()` and `bind_cols()` accept an input named `call`, as in
-  `bind_rows(first = x, call = y, .id = "source")`, instead of stopping with
-  "formal argument "call" matched by multiple actual arguments" (#385).
+* `dplyr::bind_rows()` and `dplyr::bind_cols()` on a `tbl_gpu` accept an input
+  named `call`, as in `dplyr::bind_rows(first = x, call = y, .id = "source")`,
+  instead of stopping with "formal argument "call" matched by multiple actual
+  arguments" (#385).
 
 * `mutate()` and `transmute()` on a `tbl_gpu` that fall back to the CPU, and
   `add_tally()` whose `wt` calls `min()` or `max()`, no longer hang when called
@@ -767,6 +779,21 @@
   reference index of the website is grouped by topic. The type table in
   `vignette("getting-started")` and the memory notes in `vignette("memory")`
   are corrected (#307).
+
+* The timings in the README, `vignette("performance")` and `?collect.tbl_gpu`
+  come from one new benchmark run (2026-12-29, cuplyr 0.2.0.9000, RTX 5070),
+  and the pages name the card, version and date. `vignette("performance")`
+  also reports a same-day check of the collect time with a different memory
+  allocator setting, and two figures from an earlier run that keep that run's
+  date. The README, `vignette("getting-started")`,
+  `vignette("complex-analysis")` and `vignette("performance")` say in the same
+  words when the GPU pays off: for a five-verb pipeline, from the smallest
+  table measured (10 rows), with the data on the GPU and with the upload
+  counted. The README, `vignette("performance")` and
+  `?collect.tbl_gpu` say that most of the 75.2 ms to collect 1e7 rows is R
+  getting memory for the result, not the copy from the GPU. In
+  `vignette("query-optimization")`, "below" always means closer to the source
+  and "above" closer to the result (#404).
 
 # cuplyr 0.2.0
 

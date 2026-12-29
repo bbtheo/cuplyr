@@ -448,7 +448,7 @@ rd317_hits_lines <- function(output) grep("^sorted0 route hits: ", output, value
 test_that("#317: every way to run the zero shard ends with its route totals", {
   rd317_skip()
   f <- rd317_hits_fixture(withr::local_tempdir("cuplyr317h-"))
-  want <- "sorted0 route hits: arrange=1 window=0 summarise=0 distinct=0 n_distinct=0 text_rank=0"
+  want <- "sorted0 route hits: arrange=1 window=0 summarise=0 distinct=0 n_distinct=0 collect_text=0 text_rank=0"
 
   # a sharded suite: the zero child prints it, the parent shows the child's log
   r <- rd317_run(rd317_suite_args(f, "2"))
