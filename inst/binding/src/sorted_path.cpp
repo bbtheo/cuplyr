@@ -16,13 +16,13 @@ namespace sorted_path {
 
 namespace {
 
-constexpr int kRoutes = 6;
-constexpr int kSites = 5;
+constexpr int kRoutes = 7;
+constexpr int kSites = 6;
 
 const char* const kRouteNames[kRoutes] = {
-    "arrange", "arrange_string", "window", "summarise", "distinct", "n_distinct"};
+    "arrange", "arrange_string", "window", "summarise", "distinct", "n_distinct", "collect_text"};
 const char* const kSiteNames[kSites] = {
-    "arrange", "window", "summarise", "distinct", "n_distinct"};
+    "arrange", "window", "summarise", "distinct", "n_distinct", "collect_text"};
 
 // Below these many rows no check runs. The check is one launch and a host sync (~0.045 ms
 // end to end whatever the size: random data fails early), so a default is the size from which
@@ -34,6 +34,7 @@ std::array<std::atomic<int>, kRoutes> g_min_rows = {{
     {100000},    // summarise
     {3000000},   // distinct
     {10000},     // n_distinct
+    {50000},     // collect_text: rows from which collect() may encode a text column first
 }};
 
 std::atomic<long long> g_hits[kSites];
@@ -61,6 +62,10 @@ bool switch_key_type(const cudf::column_view& col, bool allow_string) {
 
 void hit(Site site) {
     g_hits[static_cast<int>(site)].fetch_add(1, std::memory_order_relaxed);
+}
+
+int min_rows(Route route) {
+    return g_min_rows[static_cast<int>(route)].load(std::memory_order_relaxed);
 }
 
 bool check(Route route,

@@ -358,6 +358,10 @@ gpu_test_make_column <- function(type, values, scale = 0L) {
     .Call(.cuplyr_native$`_cuplyr_gpu_test_make_column`, type, values, scale)
 }
 
+gpu_collect_text_max_share <- function(x) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_collect_text_max_share`, x)
+}
+
 gpu_dim <- function(xptr) {
     .Call(.cuplyr_native$`_cuplyr_gpu_dim`, xptr)
 }

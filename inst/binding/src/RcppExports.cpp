@@ -1142,6 +1142,17 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_collect_text_max_share
+double gpu_collect_text_max_share(double x);
+RcppExport SEXP _cuplyr_gpu_collect_text_max_share(SEXP xSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< double >::type x(xSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_collect_text_max_share(x));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_dim
 IntegerVector gpu_dim(SEXP xptr);
 RcppExport SEXP _cuplyr_gpu_dim(SEXP xptrSEXP) {
@@ -1469,6 +1480,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_sorted_min_rows", (DL_FUNC) &_cuplyr_gpu_sorted_min_rows, 1},
     {"_cuplyr_gpu_sorted_hits", (DL_FUNC) &_cuplyr_gpu_sorted_hits, 0},
     {"_cuplyr_gpu_test_make_column", (DL_FUNC) &_cuplyr_gpu_test_make_column, 3},
+    {"_cuplyr_gpu_collect_text_max_share", (DL_FUNC) &_cuplyr_gpu_collect_text_max_share, 1},
     {"_cuplyr_gpu_dim", (DL_FUNC) &_cuplyr_gpu_dim, 1},
     {"_cuplyr_gpu_dim_or_gone", (DL_FUNC) &_cuplyr_gpu_dim_or_gone, 1},
     {"_cuplyr_gpu_table_usable", (DL_FUNC) &_cuplyr_gpu_table_usable, 1},

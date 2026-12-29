@@ -251,6 +251,21 @@ the process instead of handing it back to the system. Upload took 37.7 to
 38.5 ms with the defaults and 39.2 to 39.6 ms with the changed setting. The
 tables show the default settings, which is what you get.
 
+A large result can also set off R's own garbage collector, a cost that belongs
+to R and not to the transfer. In a separate check on 2026-12-29 we collected a
+table of 4e6 rows and seven columns, one of them text with 500 distinct values,
+nine times in a row in one R session. At R's default settings the calls took
+82 to 85 ms once the first two were done (148 and 166 ms), and the process
+peaked at 871 MB. Started with the environment variable `R_VSIZE=3G`, which
+lets R's vector memory grow to 3 GB before its first collection, the same calls
+took 55 to 58 ms, but the process peaked at 2060 MB: R postpones the
+collection and keeps the unused results until then. Collecting a one-column
+table of 2e6 strings, all distinct, took the same time either way (354 and
+356 ms). R reads
+`R_VSIZE` only when it starts, so cuplyr can't set it for you. If your session
+collects large tables whose text repeats and has memory to spare, you can put
+it in `~/.Renviron`.
+
 ### A case built for the optimizer
 
 A 21-column table (`g` plus `x1` to `x20`) and a query that computes columns it
