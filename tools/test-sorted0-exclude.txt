@@ -15,3 +15,4 @@
 # report).
 
 test-parity-16-sorted-arrange-window.R   # two tests assert the built-in default thresholds (above 1000 rows; a table below them never runs a check), which are false by construction with every threshold at 0; the large-table test runs at the defaults and would pass at 0, but the other tests set the thresholds themselves, so a second run adds nothing
+test-parity-410-collect-text.R   # one test asserts the built-in defaults of the text route (a row threshold above 0, a share below 1), false by construction with every threshold at 0; every other test sets the route's threshold and share itself, so a second run adds nothing
