@@ -546,9 +546,10 @@
   `unmatched = c(x = "error")`, raises dplyr's error for unmatched rows. The
   value was ignored (#385).
 
-* `bind_rows()` and `bind_cols()` accept an input named `call`, as in
-  `bind_rows(first = x, call = y, .id = "source")`, instead of stopping with
-  "formal argument "call" matched by multiple actual arguments" (#385).
+* `dplyr::bind_rows()` and `dplyr::bind_cols()` on a `tbl_gpu` accept an input
+  named `call`, as in `dplyr::bind_rows(first = x, call = y, .id = "source")`,
+  instead of stopping with "formal argument "call" matched by multiple actual
+  arguments" (#385).
 
 * `mutate()` and `transmute()` on a `tbl_gpu` that fall back to the CPU, and
   `add_tally()` whose `wt` calls `min()` or `max()`, no longer hang when called
@@ -765,6 +766,21 @@
   reference index of the website is grouped by topic. The type table in
   `vignette("getting-started")` and the memory notes in `vignette("memory")`
   are corrected (#307).
+
+* The timings in the README, `vignette("performance")` and `?collect.tbl_gpu`
+  come from one new benchmark run (2026-12-29, cuplyr 0.2.0.9000, RTX 5070),
+  and the pages name the card, version and date. `vignette("performance")`
+  also reports a same-day check of the collect time with a different memory
+  allocator setting, and two figures from an earlier run that keep that run's
+  date. The README, `vignette("getting-started")`,
+  `vignette("complex-analysis")` and `vignette("performance")` say in the same
+  words when the GPU pays off: for a five-verb pipeline, from the smallest
+  table measured (10 rows), with the data on the GPU and with the upload
+  counted. The README, `vignette("performance")` and
+  `?collect.tbl_gpu` say that most of the 75.2 ms to collect 1e7 rows is R
+  getting memory for the result, not the copy from the GPU. In
+  `vignette("query-optimization")`, "below" always means closer to the source
+  and "above" closer to the result (#404).
 
 # cuplyr 0.2.0
 

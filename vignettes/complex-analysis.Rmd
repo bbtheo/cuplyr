@@ -493,22 +493,22 @@ gpu_memory_state()
 #> [1] TRUE
 #> 
 #> $total_bytes
-#> [1] 12433162240
+#> [1] 12385648640
 #> 
 #> $free_bytes
-#> [1] 10514857984
+#> [1] 9953280000
 #> 
 #> $used_bytes
-#> [1] 1918304256
+#> [1] 2432368640
 #> 
 #> $total_gb
-#> [1] 12.43316
+#> [1] 12.38565
 #> 
 #> $free_gb
-#> [1] 10.51486
+#> [1] 9.95328
 #> 
 #> $used_gb
-#> [1] 1.918304
+#> [1] 2.432369
 #> 
 #> $resource
 #> [1] "async"
@@ -521,8 +521,16 @@ gpu_memory_state()
 gpu_gc()
 ```
 
-On a table this small, plain dplyr is often faster because the data has to
-reach the GPU first. The GPU pays off at millions of rows.
+The GPU pays off from the smallest table we measured, 10 rows, for a pipeline of
+five verbs. dplyr was slower at every size up to 1e7 rows. That holds with the
+data already on the GPU and with the upload counted. Up to 1e4 rows the gain is
+under 2 ms, so it rarely matters. On a small table, one `filter()` or `mutate()`
+takes about as long as in dplyr, and a `filter()` with the upload and the
+collect counted is slower. All figures are from warm runs, not from the first
+call of a session, on 2026-12-29 on an RTX 5070.
+
+`vignette("performance", package = "cuplyr")` has the method, the tables behind
+these figures and the cases where dplyr is faster.
 
 ## See also
 
