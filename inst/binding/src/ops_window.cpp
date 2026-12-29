@@ -338,7 +338,10 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
                 // check above, which looked at the strings: a sorted table encodes nothing.
                 // That position is only read, after this point, for which rows are equal and
                 // in what order, and ranks give both exactly as the strings do (equal
-                // strings, equal ranks; byte order, rank order; nulls kept):
+                // strings, equal ranks; byte order, rank order; NA rows equal to each other
+                // and last). As a group key (ASCENDING, nulls AFTER) a NA row takes the rank
+                // past the others and the rank has no nulls; as an order key it keeps them,
+                // for the rank scans and percent_rank's count:
                 //  - the sort and the gather below (the gather carries the rank column);
                 //  - as the first group key: the groupby's keys (sorted::YES, equality only)
                 //    and `n`, COUNT_ALL and the group sizes, which count rows through key
@@ -351,7 +354,7 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
                 // A value column is its own entry of `needed` (value_pos), copied from the
                 // table's original column: lag(g) grouped by g still reads strings.
                 const std::size_t lead = group_indices.size() == 0 ? 1 : 0;
-                if ((rank = text_rank(needed[lead]))) needed[lead] = rank->view();
+                if ((rank = text_rank(needed[lead], lead == 0 ? RankNulls::Last : RankNulls::Keep))) needed[lead] = rank->view();
                 const cudf::table_view ranked_keys(
                     std::vector<cudf::column_view>(needed.begin(), needed.begin() + n_sort_keys));
                 perm = cudf::stable_sorted_order(ranked_keys, orders, null_precs);

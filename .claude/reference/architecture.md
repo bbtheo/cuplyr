@@ -787,8 +787,14 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   is a possible follow-up). It runs after the sorted check, which sees the strings, and only
   when a sort is needed. Threshold 10,000 rows (`gpu_sorted_min_rows()["text_rank"]`; 0 also
   skips the estimate and ranks a leading text key with a value, which is what the `sorted0`
-  shard exercises). Above it the key is ranked when its `approx_distinct_count()` is at most
-  80 % of its rows. One hit per key ranked. Only a lack of GPU memory (`rmm::out_of_memory`)
+  shard exercises). Above it the key is ranked when at least 20 % of its rows are not NA and
+  its `approx_distinct_count()` (which leaves NA out) is at most 80 % of its non-NA rows. The
+  string sort passes over NA rows cheaply while the rank costs the same on every row, so a
+  mostly NA key lost (99 % NA, a quarter of the rest distinct: 1.1-1.3x). In `arrange()` and as a window's group key a NA
+  row takes a rank past the others on the side the key sorts last (the number of distinct
+  strings ascending, -1 descending), so the rank has no null mask and the INT32 sort takes
+  libcudf's radix path; an ungrouped window's order key keeps its nulls, which the rank scans
+  and `percent_rank()`'s count read. One hit per key ranked. Only a lack of GPU memory (`rmm::out_of_memory`)
   inside the route is absorbed (the string sort runs, no hit); the OOM retry is not involved.
   `arrange()` frees the rank before its gather. In a window the value columns keep their
   strings; `ops_window.cpp` lists the readers of the ranked key position.

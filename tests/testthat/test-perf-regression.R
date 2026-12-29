@@ -1213,6 +1213,22 @@ test_that("perf: arrange_text_after_key_eager", {
   }, calibration = "kernel")
 })
 
+# A quarter NA, every other value distinct: the estimate leaves NA out and is held against
+# the non-NA rows, so this is the string sort plus the estimate's own cost.
+test_that("perf: arrange_text_na_distinct_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  g <- rep(NA_character_, 1e6)
+  g[sample.int(1e6, 7.5e5)] <- sprintf("%08d", sample.int(1e8, 7.5e5))
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(1e6)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_na_distinct_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
 test_that("perf: summarise_sorted_keys_eager", {
   skip_if_no_gpu()
   gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)

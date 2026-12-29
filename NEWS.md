@@ -528,7 +528,8 @@
   leads is `arrange()`'s first key, a window function's first group key, or
   its first order key when it is not grouped; later text keys sort as before.
   The row order is unchanged (bytes of the UTF-8 text, `NA` last, ties in input
-  order). Text that is mostly distinct keeps the string sort (#409).
+  order). Text that is mostly `NA`, or whose other values are mostly
+  distinct, keeps the string sort (#409).
 
 ## Minor improvements and bug fixes
 
