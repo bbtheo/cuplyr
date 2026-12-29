@@ -108,7 +108,7 @@ test_that("a lazy result, a sliced view and a grouped table come back the same",
 
 test_that("large fixed-width columns are advised, small ones and text are not", {
   skip_if_no_gpu()
-  skip_if_not(p417_thp(), "no transparent huge pages on this system")
+  skip_if_not(p417_thp(), "no huge pages here, or THP defrag is not defer or never")
   p417_advice(TRUE)
   big <- tbl_gpu(p417_frame(), lazy = FALSE)
   before <- gpu_collect_hugepage_count()

@@ -478,10 +478,11 @@
   for pieces of 2 MB. It also asks where the setting is `never`, which we did
   not measure. With any other setting nothing changes, and that includes
   `madvise`, the usual one, because asking could then make the system stop to
-  clear space. The file `/sys/kernel/mm/transparent_hugepage/defrag` shows the
-  setting in square brackets. The gain is for large numeric, integer, logical,
-  Date, POSIXct and `integer64` columns. Text columns, factors and date-times
-  in a time zone other than UTC gain little or nothing (#417).
+  clear space. Nothing changes either where Linux already gives every program
+  such pages (its `enabled` setting is `always`). Both settings are files in
+  `/sys/kernel/mm/transparent_hugepage/`, and the word in square brackets is the
+  one in use. Factors and date-times in a time zone other than UTC gain less,
+  because R copies them once more. Text columns gain nothing (#417).
 
 * `tbl_gpu()` and `collect()` move data between R and the GPU about twice as
   fast: a 1e7-row data frame with integer, double, logical, Date, POSIXct,

@@ -94,12 +94,13 @@ differ. \code{vignette("performance", package = "cuplyr")} gives the method and
 the other timings.
 
 These times were measured without 2 MB memory pages (large blocks that Linux
-can hand out faster), which is what a system with the usual Linux setting,
-\code{madvise}, gets. Where the setting is \code{defer}, \code{collect()} asks for 2 MB
-pages and the same 1e7 rows take 40.9 ms (measured on 2026-12-29 on the same
-machine). \code{collect()} also asks for them where the setting is \code{never}, which
-we did not measure. The file \verb{/sys/kernel/mm/transparent_hugepage/defrag}
-shows your setting in square brackets.
+can hand out faster). \code{collect()} is faster where Linux gives such pages to
+every program (its \code{enabled} setting is \code{always}), or where its \code{defrag}
+setting is \code{defer} and \code{collect()} asks for them: the same 1e7 rows took
+40.9 ms with \code{defer} (measured on 2026-12-29 on the same machine).
+\code{collect()} also asks for them where \code{defrag} is \code{never}, which we did not
+measure. Both settings are files in \verb{/sys/kernel/mm/transparent_hugepage/},
+and the word in square brackets is the one in use.
 }
 }
 \examples{

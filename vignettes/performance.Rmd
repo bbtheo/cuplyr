@@ -267,6 +267,11 @@ square brackets is the setting in use.
   `defer`).
 - With `never`, `collect()` asks too. We did not measure that setting.
 
+This list is for systems where the file `enabled`, in the same folder, says
+`madvise`. Where it says `always`, Linux gives `collect()` these pages without
+being asked. We did not measure such a system, but expect times close to the
+`defer` case.
+
 A large result can also set off R's own garbage collector, a cost that belongs
 to R and not to the transfer. In a separate check on 2026-12-29 we collected a
 table of 4e6 rows and seven columns, one of them text with 500 distinct values,

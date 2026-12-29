@@ -78,12 +78,13 @@
 #' the other timings.
 #'
 #' These times were measured without 2 MB memory pages (large blocks that Linux
-#' can hand out faster), which is what a system with the usual Linux setting,
-#' `madvise`, gets. Where the setting is `defer`, `collect()` asks for 2 MB
-#' pages and the same 1e7 rows take 40.9 ms (measured on 2026-12-29 on the same
-#' machine). `collect()` also asks for them where the setting is `never`, which
-#' we did not measure. The file `/sys/kernel/mm/transparent_hugepage/defrag`
-#' shows your setting in square brackets.
+#' can hand out faster). `collect()` is faster where Linux gives such pages to
+#' every program (its `enabled` setting is `always`), or where its `defrag`
+#' setting is `defer` and `collect()` asks for them: the same 1e7 rows took
+#' 40.9 ms with `defer` (measured on 2026-12-29 on the same machine).
+#' `collect()` also asks for them where `defrag` is `never`, which we did not
+#' measure. Both settings are files in `/sys/kernel/mm/transparent_hugepage/`,
+#' and the word in square brackets is the one in use.
 #'
 #' @seealso
 #' \code{\link{tbl_gpu}} for creating GPU tables,
