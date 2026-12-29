@@ -14,8 +14,9 @@
 # group key, or an ungrouped window's first order key. A text key after another key
 # keeps the string sort, which then compares it only within the earlier keys' ties
 # (a maintainers' decision: ranking it there was slower than main in many cases).
-# From the row threshold on, a leading key whose estimated distinct values are more
-# than 80 % of its rows keeps the string sort.
+# From the row threshold on, a leading key keeps the string sort when fewer than 20 %
+# of its rows have a value, or when its estimated distinct values are more than 80 %
+# of the rows that have one.
 
 # The default thresholds of the routes these tests assert on, whatever the process
 # set (the sorted0 shard sets them all to 0), until the caller returns.
@@ -237,8 +238,12 @@ test_that("all-NA, constant, one-value and empty-string text keys", {
   # an all-NA key has nothing to rank
   expect_equal(p16_both(all_na, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
   expect_equal(p16_both(constant, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
+  # one value among NA: too few values to repay a rank, except at threshold 0
+  expect_equal(p16_both(one_value, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+  old <- gpu_sorted_min_rows(c(text_rank = 0L))
   expect_equal(p16_both(one_value, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
   expect_equal(p16_both(one_value, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
+  gpu_sorted_min_rows(old)
   expect_equal(p16_both(blanks, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
   expect_equal(p16_both(blanks, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
   expect_same_as_dplyr(tibble::tibble(i = integer(), g = character()), function(x) arrange(x, g))
