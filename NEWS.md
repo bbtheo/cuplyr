@@ -110,6 +110,20 @@
   still accepted. For an unnamed argument to `tbl_gpu()` or `as_tbl_gpu()`
   (`tbl_gpu(df, FALSE)`) the error says that `lazy` has to be named (#286).
 
+* tidyr verbs (`pivot_longer()`, `pivot_wider()`, `drop_na()`, `fill()`,
+  `unite()`, `separate()`, `complete()`, `expand()`, `nest()`, `uncount()`,
+  `gather()`, `spread()`, `unnest()` with `cols`, and the others that dispatch
+  on the data) on a `tbl_gpu` now stop with a `cuplyr_error_unsupported_tidyr`
+  error that says to `collect()` first. Where a dplyr verb does the same job
+  on the GPU, the message names it. Before, they failed with "no applicable
+  method", and `tidyr::replace_na()` returned the table unchanged. tidyr is a
+  suggested package (#305).
+
+* `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a `tbl_gpu` now
+  stop with a `cuplyr_error_unsupported_base` error and a hint, where they ran
+  on the table's internal fields and answered wrongly. `summary()` collects the
+  table once and returns the summary of the result (#284).
+
 ## Installation and requirements
 
 * `cuplyr_install()` is the installer for the runtime that cuplyr will run on
@@ -440,20 +454,6 @@
   `?tbl_gpu` documents saving and corrects which verbs keep a
   `vctrs::unspecified()` column (#285).
 
-* tidyr verbs (`pivot_longer()`, `pivot_wider()`, `drop_na()`, `fill()`,
-  `unite()`, `separate()`, `complete()`, `expand()`, `nest()`, `uncount()`,
-  `gather()`, `spread()`, `unnest()` with `cols`, and the others that dispatch
-  on the data) on a `tbl_gpu` now stop with a `cuplyr_error_unsupported_tidyr`
-  error that says to `collect()` first. Where a dplyr verb does the same job
-  on the GPU, the message names it. Before, they failed with "no applicable
-  method", and `tidyr::replace_na()` returned the table unchanged. tidyr is a
-  suggested package (#305).
-
-* `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a `tbl_gpu` now
-  stop with a `cuplyr_error_unsupported_base` error and a hint, where they ran
-  on the table's internal fields and answered wrongly. `summary()` collects the
-  table once and returns the summary of the result (#284).
-
 * The errors for tidyr verbs and for base functions with no `tbl_gpu` method
   (`cuplyr_error_unsupported_tidyr`, `cuplyr_error_unsupported_base`) both
   inherit from `cuplyr_error_unsupported_generic`, so one class catches them
@@ -752,7 +752,8 @@
   a GPU are skipped on a machine without one (#138).
 
 * `?cuplyr` is a new help page that lists where to start. Every help page of
-  an exported function now has an example, except the defunct ones. The
+  an exported function now has an example, except the defunct and deprecated
+  ones. The
   reference index of the website is grouped by topic. The type table in
   `vignette("getting-started")` and the memory notes in `vignette("memory")`
   are corrected (#307).
