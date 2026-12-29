@@ -6,6 +6,7 @@
 // pointer. libcudf's own exceptions pass through as C++ errors and R maps them.
 
 #include "cuplyr_compat.hpp"
+#include "arrow_schema.hpp"
 #include <variant>  // libcudf 26.10's cudf/ast/expressions.hpp uses std::variant without including it
 #include "gpu_table.hpp"
 #include "io_common.hpp"
@@ -19,7 +20,9 @@
 #include <cudf/binaryop.hpp>
 #include <cudf/column/column.hpp>
 #include <cudf/column/column_factories.hpp>
+#include <cudf/concatenate.hpp>
 #include <cudf/copying.hpp>
+#include <cudf/io/datasource.hpp>
 #include <cudf/io/parquet.hpp>
 #include <cudf/io/parquet_metadata.hpp>
 #include <cudf/io/types.hpp>
@@ -40,6 +43,7 @@
 #include <Rcpp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -48,9 +52,14 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <sys/mman.h>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 using namespace Rcpp;
+using cuplyr::base64_decode;
+using cuplyr::Fb;
 using cuplyr::has_nul;
 using cuplyr::kvikio_defaults;
 using cuplyr::map_as_column_view;
@@ -62,11 +71,6 @@ namespace {
 
 std::string path_at(const CharacterVector& paths, R_xlen_t i) {
     return cuplyr::r_string_utf8(STRING_ELT(paths, i));
-}
-
-cudf::io::source_info make_source(const CharacterVector& paths) {
-    kvikio_defaults();
-    return cudf::io::source_info(utf8_vector(paths));
 }
 
 // The column's bits under another fixed-width type of the same size.
@@ -142,6 +146,7 @@ std::unique_ptr<cudf::column> strings_to_codes(const cudf::column_view& col,
 template <typename T>
 std::unique_ptr<cudf::column> null_int_min(std::unique_ptr<cudf::column> col) {
     if (col->size() == 0 || col->null_count() == col->size()) return col;
+    cuplyr::parquet_counts().int_min_reduce.fetch_add(1, std::memory_order_relaxed);
     auto mn = cudf::reduce(col->view(), *cudf::make_min_aggregation<cudf::reduce_aggregation>(),
                            col->type());
     constexpr T lowest = std::numeric_limits<T>::min();
@@ -170,10 +175,11 @@ struct Flags {
 };
 
 std::unique_ptr<cudf::column> normalise(std::unique_ptr<cudf::column> col, const std::string& target,
-                                        SEXP levels, int idx1, Flags& fl) {
+                                        SEXP levels, int idx1, bool no_int_min, Flags& fl) {
     const cudf::type_id from = col->type().id();
     const char* from_name = type_name(from);
     if (target == from_name) {
+        if (no_int_min) return col;
         if (from == cudf::type_id::INT32) return null_int_min<int32_t>(std::move(col));
         if (from == cudf::type_id::INT64) return null_int_min<int64_t>(std::move(col));
         return col;
@@ -233,6 +239,157 @@ std::unique_ptr<cudf::column> normalise(std::unique_ptr<cudf::column> col, const
     Rcpp::stop("parquet column %d: no conversion from %s to %s", idx1, from_name, target.c_str());
 }
 
+using FileMetaData = cudf::io::parquet::FileMetaData;
+
+// Do the statistics of a chunk say that it holds no INT_MIN (INT64_MIN)? `width` is the
+// type's. Bounds the format can't have given (another width, a min above the max, a null
+// count past the values) say nothing.
+template <typename T>
+bool chunk_above_min(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t rows) {
+    const auto& st = m.statistics;
+    auto get = [](const auto& cur, const auto& old, bool& have, T& v) {
+        const auto& b = cur.has_value() ? cur : old;
+        have = b.has_value();
+        if (!have) return true;
+        if (b->size() != sizeof(T)) return false;
+        std::memcpy(&v, b->data(), sizeof(T));
+        return true;
+    };
+    bool has_lo = false, has_hi = false;
+    T lo{}, hi{};
+    if (!get(st.min_value, st.min, has_lo, lo) || !get(st.max_value, st.max, has_hi, hi)) return false;
+    if (st.null_count.has_value() && (*st.null_count < 0 || *st.null_count > m.num_values)) return false;
+    if (!has_lo) {
+        return !has_hi && st.null_count.has_value() && *st.null_count == m.num_values && m.num_values == rows;
+    }
+    return !(has_hi && lo > hi) && lo > std::numeric_limits<T>::min();
+}
+
+// The top-level columns of `names` for which no file can hold the value null_int_min()
+// looks for, going by the statistics of the metadata the read itself uses.
+//
+// This trusts the footer's statistics, as the filter pushed into a read does: a chunk is
+// cleared when its min is above the sentinel, it has the physical type of the schema, the
+// column's order is TYPE_ORDER (a signed comparison) and the bounds and the null count are
+// consistent (chunk_above_min()). `stats_bad` are the columns the walk of parquet_footer.cpp
+// found malformed in some other way (an annotation that asks for another physical type,
+// say); they are never cleared. What can't be seen is a min that is false: a file that
+// writes one AND holds the sentinel as a value keeps it as a number here, where the
+// reduction found it. The sentinel is R's NA, which only R's own writers produce.
+std::vector<char> int_min_ruled_out(const std::vector<FileMetaData>& md, const std::vector<std::string>& names,
+                                    const std::vector<std::string>& stats_bad) {
+    using cudf::io::parquet::Type;
+    std::vector<char> ok(names.size(), 1);
+    std::unordered_map<std::string, int> want;
+    for (size_t j = 0; j < names.size(); ++j) want.emplace(names[j], static_cast<int>(j));
+    for (const auto& b : stats_bad) {
+        auto it = want.find(b);
+        if (it != want.end()) ok[it->second] = 0;
+    }
+    for (const auto& f : md) {
+        // schema element -> column asked for
+        std::vector<int> col(f.schema.size(), -1);
+        std::vector<int> leaf;  // chunk position -> schema element
+        for (size_t e = 1; e < f.schema.size(); ++e) {
+            if (f.schema[e].num_children != 0) continue;
+            leaf.push_back(static_cast<int>(e));
+            if (f.schema[e].parent_idx != 0) continue;
+            auto it = want.find(f.schema[e].name);
+            if (it != want.end()) col[e] = it->second;
+        }
+        std::vector<int> seen(names.size(), 0);
+        for (const auto& rg : f.row_groups) {
+            for (size_t k = 0; k < rg.columns.size(); ++k) {
+                const auto& c = rg.columns[k];
+                if (c.schema_idx < 0 || static_cast<size_t>(c.schema_idx) >= col.size()) continue;
+                const int j = col[c.schema_idx];
+                if (j < 0) continue;
+                ++seen[j];
+                if (!ok[j]) continue;
+                const auto& e = f.schema[c.schema_idx];
+                const bool order = !f.column_orders.has_value() ||
+                                   (k < leaf.size() && leaf[k] == c.schema_idx && k < f.column_orders->size() &&
+                                    (*f.column_orders)[k].type == cudf::io::parquet::ColumnOrder::TYPE_ORDER);
+                ok[j] = order && c.meta_data.type == e.type &&
+                        ((e.type == Type::INT32 && chunk_above_min<int32_t>(c.meta_data, rg.num_rows)) ||
+                         (e.type == Type::INT64 && chunk_above_min<int64_t>(c.meta_data, rg.num_rows)));
+            }
+        }
+        for (size_t j = 0; j < names.size(); ++j) {
+            if (seen[j] != static_cast<int>(f.row_groups.size())) ok[j] = 0;
+        }
+    }
+    return ok;
+}
+
+// The min() of null_int_min() for many short columns at once: they are laid end to end and
+// reduced together, one round trip to the device instead of one per column. A column of
+// more rows than this is reduced on its own: copying it costs more than the round trip.
+constexpr cudf::size_type kBatchRows = 1 << 18;
+constexpr int64_t kBatchTotal = int64_t(1) << 23;  // rows of one concatenation
+
+template <typename T>
+void batch_int_min(const std::vector<std::unique_ptr<cudf::column>>& cols, cudf::type_id id, std::vector<char>& ok) {
+    std::vector<size_t> at;
+    std::vector<cudf::column_view> views;
+    int64_t total = 0;
+    auto flush = [&] {
+        if (at.size() > 1) try {
+            auto all = cudf::concatenate(views);
+            cuplyr::parquet_counts().int_min_reduce.fetch_add(1, std::memory_order_relaxed);
+            auto mn = cudf::reduce(all->view(), *cudf::make_min_aggregation<cudf::reduce_aggregation>(), all->type());
+            if (!mn->is_valid() ||
+                static_cast<cudf::numeric_scalar<T>*>(mn.get())->value() != std::numeric_limits<T>::min()) {
+                for (size_t j : at) ok[j] = 1;
+            }
+        } catch (const std::bad_alloc&) {  // (no room for the copy: each column on its own)
+        }
+        at.clear();
+        views.clear();
+        total = 0;
+    };
+    for (size_t j = 0; j < cols.size(); ++j) {
+        if (ok[j] || cols[j]->type().id() != id || cols[j]->size() == 0 || cols[j]->size() > kBatchRows) continue;
+        if (total + cols[j]->size() > kBatchTotal) flush();
+        at.push_back(j);
+        views.push_back(cols[j]->view());
+        total += cols[j]->size();
+    }
+    flush();
+}
+
+// Calls f(0) ... f(n - 1), on up to 8 threads when there are many. `f` runs plain C++ only
+// (no R API, no R error): an exception in an item is dropped, and an item whose result
+// stays as it was made means "not known", which the caller hands to libcudf.
+template <class F>
+void in_threads(size_t n, F&& f) {
+    // (they wait for a disk more than they compute, but a small machine gets no more
+    // threads than cores)
+    const size_t cores = std::max(1u, std::thread::hardware_concurrency());
+    const size_t threads = std::min({size_t(8), n / 4, cores});
+    auto item = [&](size_t i) {
+        try {
+            f(i);
+        } catch (...) {
+        }
+    };
+    if (threads < 2) {
+        for (size_t i = 0; i < n; ++i) item(i);
+        return;
+    }
+    std::atomic<size_t> next{0};
+    auto work = [&] {
+        for (size_t i; (i = next.fetch_add(1)) < n;) item(i);
+    };
+    std::vector<std::thread> ts;
+    try {
+        for (size_t k = 1; k < threads; ++k) ts.emplace_back(work);
+    } catch (...) {  // (no more threads: the others do it)
+    }
+    work();
+    for (auto& t : ts) t.join();
+}
+
 // libcudf erases ARROW:schema from the key-values it reports, so read it from
 // the footer itself. The footer is thrift-compact; the KeyValue struct holds the
 // key as field 1 (0x18, length, bytes) and the value as field 2 (0x18, varint
@@ -259,11 +416,7 @@ std::string footer_arrow_schema(const std::string& buf) {
         }
         if (!ok || len == 0 || len > buf.size() - p) continue;
         std::string v = buf.substr(p, static_cast<size_t>(len));
-        bool b64 = true;
-        for (unsigned char c : v) {
-            if (!(std::isalnum(c) || c == '+' || c == '/' || c == '=')) { b64 = false; break; }
-        }
-        if (b64) return v;
+        if (cuplyr::all_base64(v)) return v;
     }
     return "";
 }
@@ -276,6 +429,8 @@ std::string footer_arrow_schema(const std::string& buf) {
 // read, so they are the reader's own. `stats_bad` names the columns whose footer
 // statistics must not reach the reader's row-group filter (parquet_footer.cpp):
 // every column when the footer can't be read or parsed.
+// This is the slow way, by libcudf: gpu_parquet_open() takes it for the files its own walk
+// does not know.
 // [[Rcpp::export]]
 List gpu_parquet_probe(CharacterVector paths) {
     kvikio_defaults();
@@ -283,6 +438,7 @@ List gpu_parquet_probe(CharacterVector paths) {
     for (R_xlen_t i = 0; i < paths.size(); ++i) {
         cudf::io::source_info src(path_at(paths, i));
         auto md = cudf::io::read_parquet_metadata(src);
+        cuplyr::parquet_counts().libcudf_footer.fetch_add(1, std::memory_order_relaxed);
 
         // pandas metadata off: with it on the reader puts a pandas index column
         // first and returns it next to a selection, which is not the file's columns
@@ -291,11 +447,13 @@ List gpu_parquet_probe(CharacterVector paths) {
                         .num_rows(0)
                         .build();
         auto res = cudf::io::read_parquet(opts);
+        cuplyr::parquet_counts().libcudf_footer.fetch_add(1, std::memory_order_relaxed);
+        cuplyr::parquet_counts().probe_read.fetch_add(1, std::memory_order_relaxed);
         const auto& info = res.metadata.schema_info;
         std::vector<std::string> nm, ty;
         for (size_t j = 0; j < info.size(); ++j) {
             nm.push_back(info[j].name);
-            ty.push_back(type_name(res.tbl->view().column(static_cast<cudf::size_type>(j)).type().id()));
+            ty.push_back(type_name(res.tbl->get_column(static_cast<cudf::size_type>(j)).type().id()));
         }
 
         std::vector<std::string> kk, kvv;
@@ -332,6 +490,187 @@ List gpu_parquet_probe(CharacterVector paths) {
 }
 
 namespace {
+
+// Do two files give the same answer to R (their columns, types, key-values, untrusted statistics)?
+bool same_answer(const cuplyr::FooterInfo& a, const cuplyr::FooterInfo& b) {
+    return a.names == b.names && a.types == b.types && a.verdict.untrusted == b.verdict.untrusted && a.kv == b.kv;
+}
+
+}  // namespace
+
+// The facts of gpu_parquet_probe() for all files of a scan, without a libcudf call for the
+// files whose footer the walk of parquet_footer.cpp knows. `infos` has one entry per
+// distinct answer (names, types, kv, stats_bad), in the order they first appear, `which`
+// the entry of each file, `nrow` and `row_groups` each file's own. `fail` is the first file
+// that can't be opened this way (0: none); nothing is said of it or the files after it:
+// R/io.R raises its error through gpu_parquet_probe().
+// [[Rcpp::export]]
+List gpu_parquet_open(CharacterVector paths_) {
+    const std::vector<std::string> paths = utf8_vector(paths_);
+    const size_t n = paths.size();
+    std::vector<cuplyr::FooterInfo> got(n);
+    in_threads(n, [&](size_t i) { got[i] = cuplyr::parquet_open_footer(paths[i]); });
+
+    IntegerVector which(n), row_groups(n);
+    NumericVector nrow(n);
+    int fail = 0;
+    std::vector<List> out;
+    std::vector<size_t> shown;  // the file an entry of `out` was made from; n for one libcudf gave
+    for (size_t i = 0; i < n; ++i) {
+        const cuplyr::FooterInfo& in = got[i];
+        if (!in.regular) {
+            fail = static_cast<int>(i) + 1;
+            break;
+        }
+        if (!in.known) {
+            List one;
+            try {
+                one = gpu_parquet_probe(CharacterVector::create(paths_[i]))[0];
+            } catch (const std::exception&) {
+                fail = static_cast<int>(i) + 1;
+                break;
+            }
+            out.push_back(one);
+            shown.push_back(n);
+            which[i] = static_cast<int>(out.size());
+            nrow[i] = as<double>(one["nrow"]);
+            row_groups[i] = as<int>(one["row_groups"]);
+            continue;
+        }
+        size_t s = 0;
+        while (s < shown.size() && !(shown[s] < n && same_answer(got[shown[s]], in))) ++s;
+        if (s == shown.size()) {
+            CharacterVector kv(in.kv.size());
+            std::vector<std::string> kk;
+            for (size_t j = 0; j < in.kv.size(); ++j) {
+                kv[j] = in.kv[j].second;
+                kk.push_back(in.kv[j].first);
+            }
+            kv.names() = utf8_strsxp(kk);
+            out.push_back(List::create(_["nrow"] = in.nrow, _["row_groups"] = in.row_groups,
+                                       _["names"] = utf8_strsxp(in.names), _["types"] = utf8_strsxp(in.types),
+                                       _["kv"] = kv, _["stats_bad"] = utf8_strsxp(in.verdict.untrusted)));
+            shown.push_back(i);
+        }
+        which[i] = static_cast<int>(s) + 1;
+        nrow[i] = in.nrow;
+        row_groups[i] = in.row_groups;
+    }
+    return List::create(_["infos"] = List(out.begin(), out.end()), _["which"] = which, _["nrow"] = nrow,
+                        _["row_groups"] = row_groups, _["fail"] = fail);
+}
+
+// What the reader has done since the last reset (the hooks of the footer tests):
+// footers parsed by the walk and by libcudf, zero-row reads, device reductions of the
+// INT_MIN check, and reads that were given a file's page index alone.
+// [[Rcpp::export]]
+NumericVector gpu_parquet_counts(bool reset) {
+    auto& c = cuplyr::parquet_counts();
+    auto take = [reset](std::atomic<uint64_t>& a) {
+        return static_cast<double>(reset ? a.exchange(0) : a.load());
+    };
+    NumericVector out = NumericVector::create(take(c.walk), take(c.libcudf_footer), take(c.probe_read),
+                                              take(c.int_min_reduce), take(c.page_index_only));
+    out.names() = CharacterVector::create("walk", "libcudf_footer", "probe_read", "int_min_reduce",
+                                          "page_index_only");
+    return out;
+}
+
+namespace {
+
+// libcudf 26.02 to 26.10 read the page index of a file with strings from the first column's
+// column index on. A file without statistics has no column index, only offset indexes, and is
+// then read whole (its offset is 0). For such a read this source gives memory of that size
+// with only the page index in it; it passes on everything else.
+class FooterSource : public cudf::io::datasource {
+    struct Pages : buffer {
+        void* at;
+        size_t n;
+        explicit Pages(size_t size) : at(::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                                                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)), n(size) {}
+        Pages(const Pages&) = delete;
+        Pages& operator=(const Pages&) = delete;
+        ~Pages() override { if (at != MAP_FAILED) ::munmap(at, n); }
+        size_t size() const override { return n; }
+        const uint8_t* data() const override { return static_cast<const uint8_t*>(at); }
+    };
+    cudf::io::datasource& file_;
+
+    // The page index alone, at its place in memory for `size` bytes; null: can't tell where it is.
+    std::unique_ptr<buffer> page_index(size_t size) {
+        const size_t all = file_.size();
+        uint8_t e[8];
+        if (all < 12 || file_.host_read(all - 8, 8, e) != 8) return nullptr;
+        const size_t len = size_t(e[0]) | size_t(e[1]) << 8 | size_t(e[2]) << 16 | size_t(e[3]) << 24;
+        if (len == 0 || len > all - 12 || len > (256u << 20)) return nullptr;
+        const auto footer = file_.host_read(all - 8 - len, len);
+        if (footer->size() != len) return nullptr;
+        const cuplyr::FooterInfo in = cuplyr::parquet_footer_info(footer->data(), len, all);
+        if (!in.known || in.index_from >= in.index_to || in.index_to != size) return nullptr;
+        auto pages = std::make_unique<Pages>(size);
+        if (pages->at == MAP_FAILED) return nullptr;
+        const size_t n = size - in.index_from;
+        if (file_.host_read(in.index_from, n, static_cast<uint8_t*>(pages->at) + in.index_from) != n) return nullptr;
+        cuplyr::parquet_counts().page_index_only.fetch_add(1, std::memory_order_relaxed);
+        return pages;
+    }
+
+public:
+    explicit FooterSource(cudf::io::datasource& file) : file_(file) {}
+    size_t size() const override { return file_.size(); }
+    size_t host_read(size_t offset, size_t size, uint8_t* dst) override { return file_.host_read(offset, size, dst); }
+    std::unique_ptr<buffer> host_read(size_t offset, size_t size) override {
+        if (offset == 0 && size > 65536) {
+            if (auto pages = page_index(size)) return pages;
+        }
+        return file_.host_read(offset, size);
+    }
+};
+
+// The chunk's first byte: the dictionary page when it has one, else the first data page.
+int64_t chunk_start(const cudf::io::parquet::ColumnChunkMetaData& m) {
+    const bool dict = m.dictionary_page_offset > 0 && m.dictionary_page_offset < m.data_page_offset;
+    return dict ? m.dictionary_page_offset : m.data_page_offset;
+}
+
+// Does the offset index of a chunk fit its footer entry? Its data pages lie one after the
+// other and end where the chunk does, the rows they start at begin with 0, never go back and
+// stay within the row group. libcudf goes by the index without a check, and an index that
+// does not fit (zeroed, say) ends in an illegal address on the device, which breaks the GPU
+// for the rest of the session.
+bool index_fits(const cudf::io::parquet::ColumnChunk& c, int64_t rows) {
+    const auto& pages = c.offset_index->page_locations;
+    const auto& m = c.meta_data;
+    const int64_t start = chunk_start(m), size = m.total_compressed_size;
+    if (start < 0 || size < 0 || size > std::numeric_limits<int64_t>::max() - start) return false;
+    const int64_t end = start + size;
+    if (pages.empty()) return rows == 0;
+    int64_t at = pages[0].offset, row = 0;
+    if (at < start || pages[0].first_row_index != 0) return false;
+    for (const auto& p : pages) {
+        // (a writer may start its data pages after the dictionary page the footer points at)
+        if (p.offset != at || p.compressed_page_size <= 0 || p.first_row_index < row ||
+            p.first_row_index >= std::max<int64_t>(rows, 1)) {
+            return false;
+        }
+        if (p.compressed_page_size > end - at) return false;
+        at += p.compressed_page_size;
+        row = p.first_row_index;
+    }
+    return at == end;
+}
+
+void check_page_index(const std::vector<FileMetaData>& md, const std::vector<std::string>& files) {
+    for (size_t i = 0; i < md.size() && i < files.size(); ++i) {
+        for (const auto& rg : md[i].row_groups) {
+            for (const auto& c : rg.columns) {
+                if (c.offset_index && !index_fits(c, rg.num_rows)) {
+                    Rcpp::stop("the page index of '%s' does not fit its column chunks", files[i].c_str());
+                }
+            }
+        }
+    }
+}
 
 // The filter of a read: AST atoms from R, ANDed. Every atom is
 // `col <op> literal`, the literal already converted to the column's file type by
@@ -410,8 +749,9 @@ void build_filter(const List& atoms, ReadFilter& f) {
 
 // Read `paths` (in order). `columns` NULL = every column; `num_rows` < 0 = all
 // rows. `expect` is the name of each output column, in order: the reader's
-// answer is checked against it. `targets` is the R-facing GPU type of each
-// output column, `levels` the level vector of a factor column (NULL elsewhere),
+// answer is checked against it, and `expect_types` the reader's type of each (from the
+// scan's footers). `stats_bad` are the columns whose footer statistics aren't trusted. `targets`
+// is the R-facing GPU type of each output column, `levels` the level vector of a factor column (NULL elsewhere),
 // `filters` the atoms of the pushed predicate (see build_filter()). Flags for R
 // are attributes on the returned pointer: rows_read, row_groups_total,
 // row_groups_after_stats and row_groups_after_bloom (NA when that stage did not
@@ -419,25 +759,40 @@ void build_filter(const List& atoms, ReadFilter& f) {
 // [[Rcpp::export]]
 SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
                       CharacterVector targets, List levels, List filters,
-                      CharacterVector expect) {
+                      CharacterVector expect, CharacterVector expect_types, CharacterVector stats_bad) {
     using namespace cuplyr;
 
     ReadFilter filter;
     build_filter(filters, filter);
 
     // pandas metadata off (see gpu_parquet_probe())
-    auto builder = cudf::io::parquet_reader_options::builder(make_source(paths)).use_pandas_metadata(false);
+    auto builder = cudf::io::parquet_reader_options::builder().use_pandas_metadata(false);
     if (!Rf_isNull(columns)) {
         parquet_builder_column_names(builder, utf8_vector(CharacterVector(columns)));
     }
     if (num_rows >= 0) builder.num_rows(static_cast<int64_t>(num_rows));
     if (filter.root) builder.filter(*filter.root);
-    auto res = cudf::io::read_parquet(builder.build());
+    const auto options = builder.build();
+    kvikio_defaults();
+    const std::vector<std::string> files = utf8_vector(paths);
+
+    // libcudf parses each footer here, once, and the read goes by that parse
+    auto sources = cudf::io::make_datasources(cudf::io::source_info(files));
+    std::vector<FileMetaData> footers;
+    {
+        std::vector<std::unique_ptr<cudf::io::datasource>> parse;
+        for (auto& src : sources) parse.push_back(std::make_unique<FooterSource>(*src));
+        footers = cudf::io::read_parquet_footers(parse);
+    }
+    parquet_counts().libcudf_footer.fetch_add(files.size(), std::memory_order_relaxed);
+    check_page_index(footers, files);
+    std::vector<char> no_int_min = int_min_ruled_out(footers, utf8_vector(expect), utf8_vector(stats_bad));
+    auto res = cudf::io::read_parquet(std::move(sources), std::move(footers), options);
 
     const auto& info = res.metadata.schema_info;
     auto cols = res.tbl->release();
     if (cols.size() != static_cast<size_t>(targets.size()) || info.size() != cols.size() ||
-        cols.size() != static_cast<size_t>(expect.size())) {
+        cols.size() != static_cast<size_t>(expect.size()) || cols.size() != static_cast<size_t>(expect_types.size())) {
         Rcpp::stop("parquet read returned %d columns, expected %d", static_cast<int>(cols.size()),
                    static_cast<int>(expect.size()));
     }
@@ -447,14 +802,23 @@ SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
             Rcpp::stop("parquet read returned column '%s' where '%s' was expected", info[j].name.c_str(),
                        want.c_str());
         }
+        // (the types of a scan come from cuplyr's own reading of the footer)
+        const char* got_type = type_name(cols[j]->type().id());
+        if (as<std::string>(expect_types[j]) != got_type) {
+            Rcpp::stop("parquet read returned column '%s' as %s where %s was expected", want.c_str(), got_type,
+                       as<std::string>(expect_types[j]).c_str());
+        }
     }
+    batch_int_min<int32_t>(cols, cudf::type_id::INT32, no_int_min);
+    batch_int_min<int64_t>(cols, cudf::type_id::INT64, no_int_min);
     Flags fl;
     std::vector<SharedColumn> out_cols;
     out_cols.reserve(cols.size());
     double rows = cols.empty() ? 0.0 : static_cast<double>(cols[0]->size());
     for (size_t j = 0; j < cols.size(); ++j) {
         out_cols.push_back(share_column(normalise(std::move(cols[j]), as<std::string>(targets[j]),
-                                                  levels[j], static_cast<int>(j) + 1, fl)));
+                                                  levels[j], static_cast<int>(j) + 1,
+                                                  no_int_min[j] != 0, fl)));
     }
     auto xp = make_gpu_table_xptr(std::move(out_cols));
     SEXP out = xp;
@@ -630,86 +994,6 @@ SEXP parquet_decode_netstrings(std::string x) {
     return utf8_strsxp(parts);
 }
 
-namespace {
-
-// Standard base64; whitespace and padding are skipped, anything else fails.
-bool base64_decode(const std::string& in, std::vector<uint8_t>& out) {
-    uint32_t val = 0;
-    int bits = -8;
-    for (unsigned char c : in) {
-        int d;
-        if (c >= 'A' && c <= 'Z') d = c - 'A';
-        else if (c >= 'a' && c <= 'z') d = c - 'a' + 26;
-        else if (c >= '0' && c <= '9') d = c - '0' + 52;
-        else if (c == '+') d = 62;
-        else if (c == '/') d = 63;
-        else if (c == '=' || c == '\n' || c == '\r' || c == ' ') continue;
-        else return false;
-        val = (val << 6) | static_cast<uint32_t>(d);
-        bits += 6;
-        if (bits >= 0) {
-            out.push_back(static_cast<uint8_t>((val >> bits) & 0xFF));
-            bits -= 8;
-        }
-    }
-    return true;
-}
-
-// A bounds-checked reader over a flatbuffer. Every accessor says false instead
-// of reading outside the buffer; nothing here is trusted.
-struct Fb {
-    const std::vector<uint8_t>& b;
-    bool u8(size_t p, uint8_t& v) const {
-        if (p >= b.size()) return false;
-        v = b[p];
-        return true;
-    }
-    bool u16(size_t p, uint16_t& v) const {
-        if (p > b.size() || b.size() - p < 2) return false;
-        v = static_cast<uint16_t>(b[p] | (b[p + 1] << 8));
-        return true;
-    }
-    bool u32(size_t p, uint32_t& v) const {
-        if (p > b.size() || b.size() - p < 4) return false;
-        v = static_cast<uint32_t>(b[p]) | (static_cast<uint32_t>(b[p + 1]) << 8) |
-            (static_cast<uint32_t>(b[p + 2]) << 16) | (static_cast<uint32_t>(b[p + 3]) << 24);
-        return true;
-    }
-    // Position of field `idx` of the table at `t`; false when the field is absent.
-    bool field(size_t t, int idx, size_t& pos) const {
-        uint32_t soff;
-        if (!u32(t, soff)) return false;
-        int64_t vt = static_cast<int64_t>(t) - static_cast<int32_t>(soff);
-        if (vt < 0) return false;
-        uint16_t vt_size;
-        if (!u16(static_cast<size_t>(vt), vt_size)) return false;
-        if (4 + 2 * (idx + 1) > vt_size) return false;
-        uint16_t off;
-        if (!u16(static_cast<size_t>(vt) + 4 + 2 * idx, off) || off == 0) return false;
-        if (t + off >= b.size()) return false;
-        pos = t + off;
-        return true;
-    }
-    // The object an offset field at `p` points to.
-    bool indirect(size_t p, size_t& target) const {
-        uint32_t off;
-        if (!u32(p, off)) return false;
-        if (static_cast<uint64_t>(p) + off >= b.size()) return false;
-        target = p + off;
-        return true;
-    }
-    bool string(size_t p, std::string& s) const {
-        size_t sp;
-        uint32_t len;
-        if (!indirect(p, sp) || !u32(sp, len)) return false;
-        if (sp + 4 > b.size() || len > b.size() - sp - 4) return false;
-        s.assign(reinterpret_cast<const char*>(&b[sp + 4]), len);
-        return true;
-    }
-};
-
-}  // namespace
-
 // The time zone of every top-level Timestamp field in an ARROW:schema value
 // (base64 of an Arrow IPC schema message). Returns list(names, tz) where tz is
 // NA for a timestamp with no zone (isAdjustedToUTC = false). Anything that
@@ -769,9 +1053,17 @@ List parquet_arrow_tz(std::string b64) {
 // [[Rcpp::export]]
 double gpu_parquet_nrow(CharacterVector paths) {
     kvikio_defaults();
+    const std::vector<std::string> files = utf8_vector(paths);
+    std::vector<cuplyr::FooterInfo> infos(files.size());
+    in_threads(files.size(), [&](size_t i) { infos[i] = cuplyr::parquet_open_footer(files[i]); });
     double n = 0;
-    for (R_xlen_t i = 0; i < paths.size(); ++i) {
-        n += static_cast<double>(cudf::io::read_parquet_metadata(cudf::io::source_info(path_at(paths, i))).num_rows());
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (infos[i].known) {
+            n += infos[i].nrow;
+        } else {
+            n += static_cast<double>(cudf::io::read_parquet_metadata(cudf::io::source_info(files[i])).num_rows());
+            cuplyr::parquet_counts().libcudf_footer.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     return n;
 }
@@ -787,6 +1079,7 @@ double gpu_parquet_preview_rows(CharacterVector paths, double n, double max_byte
     double need = n, widest = 0;
     for (R_xlen_t i = 0; i < paths.size() && need > 0; ++i) {
         auto md = cudf::io::read_parquet_metadata(cudf::io::source_info(path_at(paths, i)));
+        cuplyr::parquet_counts().libcudf_footer.fetch_add(1, std::memory_order_relaxed);
         for (const auto& rg : md.rowgroup_metadata()) {
             if (need <= 0) break;
             auto it = rg.find("num_rows");

@@ -134,6 +134,9 @@ file, corrupt footer), \verb{_unsupported_type}, \verb{_schema_changed},
 (\verb{columns =} names no column or is empty), \verb{_file_emptied} (a file emptied
 after a \code{min()}/\code{max()} typed a plan from its footer), \verb{_write} and
 \verb{_compression}.
+A file whose page index alone is damaged (its footer is intact) opens without
+an error and fails at the read with \code{cuplyr_error_parquet_invalid}, not when
+a lazy table is made.
 Several files are read by one libcudf call that doesn't say which file a
 problem is in, so those messages say "one of the parquet files". Running out
 of GPU memory is \code{cuplyr_error_gpu_oom}, with the file in the message; a sticky

@@ -3,9 +3,11 @@
 #ifndef CUPLYR_PARQUET_FOOTER_HPP
 #define CUPLYR_PARQUET_FOOTER_HPP
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cuplyr {
@@ -23,6 +25,37 @@ struct FooterVerdict {
 // and never throws: whatever does not parse (a truncated footer, a wrong wire
 // type, a count past the end, too deep a nesting) gives parsed = false.
 FooterVerdict parquet_footer_verdict(const uint8_t* buf, size_t n);
+
+// What a footer says of its table: the top-level columns with the type libcudf's reader
+// gives them, the row count, the key-values R reads (ARROW:schema and cuplyr.*).
+// `known` is false for a file the walk does not fully understand (a nested column, an
+// annotation or a wire type it has no rule for, row counts that disagree): ask libcudf.
+struct FooterInfo {
+    bool regular = false;  // parquet_open_footer(): the path is a regular file that opened
+    bool known = false;
+    double nrow = 0;
+    int row_groups = 0;
+    uint64_t index_from = 0, index_to = 0;  // the page index in the file; equal: none
+    std::vector<std::string> names, types;
+    std::vector<std::pair<std::string, std::string>> kv;
+    FooterVerdict verdict;
+};
+FooterInfo parquet_footer_info(const uint8_t* buf, size_t n, uint64_t file_size);
+
+// Open `path` and walk its footer, with one or two reads and no libcudf call. Safe to call
+// from several threads: plain C++ only, nothing thrown.
+FooterInfo parquet_open_footer(const std::string& path);
+
+// How often the reader did what the tests count (parquet_footer_counts() in R). Counted
+// where it happens; atomic because the walk runs in threads.
+struct ParquetCounts {
+    std::atomic<uint64_t> walk{0};            // footers parsed by the walk
+    std::atomic<uint64_t> libcudf_footer{0};  // footers parsed by libcudf
+    std::atomic<uint64_t> probe_read{0};      // zero-row reads
+    std::atomic<uint64_t> int_min_reduce{0};  // device reductions of the INT_MIN check
+    std::atomic<uint64_t> page_index_only{0}; // reads that got a file's page index alone
+};
+ParquetCounts& parquet_counts();
 
 }  // namespace cuplyr
 
