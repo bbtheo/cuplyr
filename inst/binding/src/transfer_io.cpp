@@ -3,27 +3,34 @@
 #include "cuda_utils.hpp"
 #include "r_strings.hpp"
 #include "r_to_column.hpp"
+#include "sorted_path.hpp"
 #include "transfer_staging.hpp"
 #include "type_names.hpp"
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
 #include <cudf/dictionary/dictionary_column_view.hpp>
+#include <cudf/dictionary/encode.hpp>
 #include <cudf/null_mask.hpp>
+#include <cudf/reduction/approx_distinct_count.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/strings/utilities.hpp>
+#include <cudf/table/table_view.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <rmm/device_buffer.hpp>
 #include <rmm/mr/per_device_resource.hpp>
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -475,6 +482,16 @@ static void download_convert(const T* dev, size_type n, Out* out, Conv conv) {
         });
 }
 
+// ... handed to f(host values, first row, count) chunk by chunk.
+template <typename T, typename F>
+static void download_chunks_of(const T* dev, size_type n, F f) {
+    staging::download_chunks(dev, static_cast<size_t>(n) * sizeof(T), sizeof(T),
+        [&](const char* host, size_t off, size_t nbytes) {
+            f(reinterpret_cast<const T*>(host), static_cast<size_type>(off / sizeof(T)),
+              static_cast<size_type>(nbytes / sizeof(T)));
+        });
+}
+
 // The same bytes, unconverted.
 template <typename T>
 static void download_copy(const T* dev, size_type n, T* out) {
@@ -636,20 +653,219 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
     set_nulls();
 }
 
-// Copy string column (either offset width, possibly a sliced view) from GPU to R
-CharacterVector gpu_to_character(const cudf::column_view& col) {
-    size_type n = col.size();
-    CharacterVector result(n);
-
-    if (n == 0) return result;
-
+// Fill `result` from a strings view, each row's string looked up on its own; either
+// offset width.
+static void fill_text(const cudf::column_view& col, CharacterVector& result) {
     if (col.child(0).type().id() == type_id::INT64) {
         fill_strings<int64_t>(col, result);
     } else {
         fill_strings<int32_t>(col, result);
     }
+}
 
+// Above this share of distinct values the strings themselves are the whole cost
+// (the share of the non-null rows; test hook gpu_collect_text_max_share()). A value
+// >= 1 forces the route: the estimate is not made. A value <= 0 never takes it.
+static std::atomic<double> g_collect_text_max_share{0.7};
+
+// R_UnwindProtect() with a continuation token made in advance.
+//
+// The route holds a device dictionary while R makes the keys' strings. An R error
+// there (R out of memory) is a longjmp, which skips C++ destructors: the dictionary
+// would stay allocated for the session. So every R allocation made while it is held
+// runs under run_protected(), where R_UnwindProtect stops the longjmp and this frame throws
+// it on as Rcpp::LongjumpException: the C++ frames above unwind (the dictionary is
+// freed) and Rcpp's END_RCPP resumes R's error. Rcpp::unwindProtect() does the same
+// but makes its token, itself an R allocation, on entry, while the dictionary would
+// be held; this token is made before the encode. It stays preserved until R's error
+// has resumed (END_RCPP releases it) or, without a jump, until the destructor.
+//
+// The function under run_protected() must not throw and must hold nothing with a
+// destructor: a C++ exception must not cross R_UnwindProtect's C frames, and an R
+// error skips that function's own frame.
+class UnwindToken {
+public:
+    UnwindToken() {
+        token_ = PROTECT(R_MakeUnwindCont());
+        R_PreserveObject(token_);
+        UNPROTECT(1);
+    }
+    ~UnwindToken() {
+        if (!jumped_) R_ReleaseObject(token_);
+    }
+    UnwindToken(const UnwindToken&) = delete;
+    UnwindToken& operator=(const UnwindToken&) = delete;
+
+    // f() under R_UnwindProtect, once per token. Its value is kept in the token, so it
+    // stays protected while the token lives.
+    template <typename F>
+    SEXP run_protected(F& f) {
+        Jump jump;
+        if (setjmp(jump.buf)) {
+            jumped_ = true;
+            throw Rcpp::LongjumpException(token_);
+        }
+        return R_UnwindProtect(&call<F>, &f, &jump_back, &jump, token_);
+    }
+
+private:
+    struct Jump { std::jmp_buf buf; };
+    template <typename F>
+    static SEXP call(void* f) { return (*static_cast<F*>(f))(); }
+    // R calls this once the region is left; after an R error, back to run_protected()
+    static void jump_back(void* data, Rboolean jump) {
+        if (jump) std::longjmp(static_cast<Jump*>(data)->buf, 1);
+    }
+
+    SEXP token_;
+    bool jumped_ = false;
+};
+
+// Fill `result` from a dictionary with string keys (offsets OffT wide) and INT32
+// indices: every key becomes one CHARSXP and every row a pointer to it. False, with
+// `result` untouched, when a key holds a NUL byte or is longer than R can hold: the
+// caller then takes today's route, which raises today's error for the first such
+// string in row order.
+//
+// The keys' offsets and bytes come down to host buffers first, and the NUL and
+// length checks run on them (check_cuda and `new` throw C++ exceptions, which must
+// stay out of the region). The R strings are then made under `token`: the only R
+// allocations of the route while the dictionary is held (see UnwindToken). The codes
+// stream through the staging pool afterwards; that loop allocates no R memory.
+template <typename OffT>
+static bool fill_from_dictionary(const cudf::column_view& dict, UnwindToken& token,
+                                 CharacterVector& result) {
+    const cudf::column_view keys = cudf::dictionary_column_view(dict).keys();
+    const size_type nkeys = keys.size();
+    std::unique_ptr<OffT[]> off(new OffT[static_cast<size_t>(nkeys) + 1]);
+    off[0] = 0;
+    std::unique_ptr<char[]> bytes;
+    int64_t base = 0;
+    if (nkeys > 0) {
+        cudf::strings_column_view sv(keys);
+        download_copy<OffT>(sv.offsets().data<OffT>() + keys.offset(), nkeys + 1, off.get());
+        base = static_cast<int64_t>(off[0]);
+        const size_t total = static_cast<size_t>(static_cast<int64_t>(off[nkeys]) - base);
+        bytes.reset(new char[total + 1]);
+        if (total > 0) {
+            staging::download_chunks(sv.chars_begin(cudf::get_default_stream()) + base, total, 1,
+                [&](const char* host, size_t at, size_t nb) { std::memcpy(bytes.get() + at, host, nb); });
+            if (std::memchr(bytes.get(), 0, total) != nullptr) return false;
+        }
+        for (size_type i = 0; i < nkeys; ++i) {
+            if (static_cast<int64_t>(off[i + 1]) - static_cast<int64_t>(off[i]) >
+                static_cast<int64_t>(std::numeric_limits<int>::max())) return false;
+        }
+    }
+    const HostValidity key_nulls(keys);   // encode() makes no null keys; a null one is NA
+
+    // Only R's own calls and plain loops in here (see UnwindToken).
+    const char* chars = bytes.get();
+    const OffT* o = off.get();
+    const HostValidity* kv = &key_nulls;
+    auto make_keys = [=]() -> SEXP {
+        SEXP ks = PROTECT(Rf_allocVector(STRSXP, nkeys));   // every element ""
+        for (size_type i = 0; i < nkeys; ++i) {
+            const int len = static_cast<int>(static_cast<int64_t>(o[i + 1]) - static_cast<int64_t>(o[i]));
+            if (len > 0) {
+                SET_STRING_ELT(ks, i, Rf_mkCharLenCE(chars + (static_cast<int64_t>(o[i]) - base),
+                                                     len, CE_UTF8));
+            }
+        }
+        kv->for_each_null(nkeys, [ks](size_type i) { SET_STRING_ELT(ks, i, NA_STRING); });
+        UNPROTECT(1);
+        return ks;
+    };
+    const SEXP key_strings = token.run_protected(make_keys);   // protected by the token
+    // Nothing below allocates R memory, so the pointers stay valid.
+    const SEXP* key = STRING_PTR_RO(key_strings);
+
+    HostValidity v(dict);
+    const bool nulls = v.any();
+    bool out_of_range = false;
+    download_chunks_of<int32_t>(dict.child(0).data<int32_t>() + dict.offset(), dict.size(),
+        [&](const int32_t* code, size_type at, size_type cnt) {
+            // the index under a null row can be anything: never looked at
+            for (size_type j = 0; j < cnt; ++j) {
+                if (nulls && v.is_null(at + j)) {
+                    SET_STRING_ELT(result, at + j, NA_STRING);
+                } else if (code[j] < 0 || code[j] >= nkeys) {
+                    out_of_range = true;
+                    SET_STRING_ELT(result, at + j, NA_STRING);
+                } else {
+                    SET_STRING_ELT(result, at + j, key[code[j]]);
+                }
+            }
+        });
+    if (out_of_range) Rcpp::stop("collect(): a dictionary code is outside its keys");
+    return true;
+}
+
+// Text whose values repeat, encoded on the GPU first: R then looks up each
+// distinct string once instead of once per row. False, with `result` untouched,
+// when the route would not pay or cannot run: the values hardly repeat (looking up
+// the strings is the whole cost then), the GPU has no room for the sketch or the
+// codes, or a key has a NUL byte (today's route then raises today's error).
+//
+// The rule counts the non-null rows only: a null row costs no lookup on either
+// route, and cudf's sketch leaves nulls out, so the route is taken when the estimate
+// of distinct values is at most `share` of the non-null rows. A column with no
+// non-null row has nothing to gain and never takes it (unless forced).
+static bool fill_encoded(const cudf::column_view& col, CharacterVector& result) {
+    const double share = g_collect_text_max_share.load(std::memory_order_relaxed);
+    if (share <= 0) return false;
+    try {
+        if (share < 1.0) {
+            const size_type non_null = col.size() - col.null_count();
+            if (non_null == 0) return false;
+            const cudf::approx_distinct_count sketch(cudf::table_view({col}));
+            if (static_cast<double>(sketch.estimate()) > share * static_cast<double>(non_null)) return false;
+        }
+    } catch (const std::bad_alloc&) {   // rmm::out_of_memory is one
+        return false;
+    }
+    UnwindToken token;   // an R allocation: made while the route holds no device memory
+    std::unique_ptr<cudf::column> dict;
+    try {
+        dict = cudf::dictionary::encode(col);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    const cudf::column_view dv = dict->view();
+    if (dv.num_children() != 2 || dv.child(0).type().id() != type_id::INT32) return false;
+    // an empty key set (every row null) may have no offsets child
+    const cudf::column_view keys = cudf::dictionary_column_view(dv).keys();
+    const bool wide = keys.num_children() > 0 && keys.child(0).type().id() == type_id::INT64;
+    const bool filled = wide ? fill_from_dictionary<int64_t>(dv, token, result)
+                             : fill_from_dictionary<int32_t>(dv, token, result);
+    if (!filled) return false;
+    cuplyr::sorted_path::hit(cuplyr::sorted_path::Site::CollectText);
+    return true;
+}
+
+// Text of a column: encoded first when it has at least the route's row threshold
+// (sorted_path.hpp) and few distinct values; else every row's string is looked up.
+static CharacterVector text_to_character(const cudf::column_view& col, bool may_encode) {
+    const size_type n = col.size();
+    CharacterVector result(n);
+    if (n == 0) return result;
+    if (may_encode && n >= cuplyr::sorted_path::min_rows(cuplyr::sorted_path::Route::CollectText) &&
+        fill_encoded(col, result)) {
+        return result;
+    }
+    fill_text(col, result);
     return result;
+}
+
+// Copy string column (either offset width, possibly a sliced view) from GPU to R
+CharacterVector gpu_to_character(const cudf::column_view& col) {
+    return text_to_character(col, true);
+}
+
+// The keys of a dictionary (the levels of a factor) are distinct by definition:
+// the sketch would be pure cost, so they never take the encoded route.
+static CharacterVector keys_to_character(const cudf::column_view& keys) {
+    return text_to_character(keys, false);
 }
 
 // INT64 column to a bit64::integer64 vector: the int64 bits in a REALSXP with
@@ -885,7 +1101,7 @@ static SEXP dictionary_to_factor(const cudf::column_view& col) {
             dv.keys().size() >= std::numeric_limits<int32_t>::max()) {
             return R_NilValue;  // codes are R integers
         }
-        levels = gpu_to_character(dv.keys());
+        levels = keys_to_character(dv.keys());
         switch (index_type) {
             case type_id::INT8:   codes = dictionary_codes<int8_t>(col); break;
             case type_id::INT16:  codes = dictionary_codes<int16_t>(col); break;
@@ -996,6 +1212,18 @@ static List collect_view(const cudf::table_view& view, CharacterVector col_names
 }
 
 } // namespace cuplyr
+
+// Test hook: the share of rows up to which collect() encodes a text column first.
+// `x` NA reads it; a number sets it (0 never takes the route, >= 1 always does, skipping
+// the estimate). Returns the old value, so passing it back restores it.
+// [[Rcpp::export]]
+double gpu_collect_text_max_share(double x) {
+    const double old = cuplyr::g_collect_text_max_share.load();
+    if (ISNAN(x)) return old;
+    if (x < 0) Rcpp::stop("gpu_collect_text_max_share(): `x` must not be negative");
+    cuplyr::g_collect_text_max_share.store(x);
+    return old;
+}
 
 // [[Rcpp::export]]
 IntegerVector gpu_dim(SEXP xptr) {

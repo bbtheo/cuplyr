@@ -767,7 +767,8 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
 
 - The check costs about 0.045 ms and one host sync, so each route has a row threshold: `arrange`
   4,000,000, `arrange_string` 10,000, `window` 100,000, `summarise` 100,000, `distinct` 3,000,000,
-  `n_distinct` 10,000.
+  `n_distinct` 10,000, `collect_text` 50,000 (not a sortedness check: the row threshold of
+  `collect()`'s text route, see "Transfers and streams").
 - **Exact class** (`arrange`, `window`): the check uses the sort's own comparator, orders and null
   order, so the stable permutation would be the identity. Any key type may take it.
 - **Switching class** (`summarise`, `distinct`, `n_distinct`): another algorithm with its own
@@ -937,6 +938,34 @@ switches, which are read only by the load that creates the resource.
 - The buffer pool is never destroyed by a static destructor: CUDA may be gone at exit.
 - A verb returns when its work is queued. A timing needs `gpu_sync()`. `collect()` and `print()`
   wait by themselves.
+- **Text to R** (`gpu_to_character()`, `transfer_io.cpp`): R's lookup of one string per row is
+  most of a `collect()` of text. From `collect_text` rows (the sorted-path threshold, so
+  `gpu_sorted_min_rows()` and `cuplyr.sorted_min_rows` reach it) the column is encoded with
+  `cudf::dictionary::encode()` when `cudf::approx_distinct_count` is at most a share (0.7) of its
+  **non-null** rows: a null row costs no lookup on either route and the sketch leaves nulls out,
+  so nulls count neither for nor against; a column with no non-null row never takes it, a share
+  of 0 or less never, a share >= 1 always (no sketch). R then makes one string per key and every
+  row gets its key by its code (null rows are NA; the index under a null is never read).
+  `std::bad_alloc` in the sketch or the encode gives today's route, as does a column that does not
+  qualify or whose keys hold a NUL byte (or a string past R's limit): today's route then raises
+  today's error, naming the first such string in row order. A wrong estimate costs time, never a
+  value. Every path to R takes it (`collect()`, `pull()`, group keys, `group_split()`, CPU
+  fallbacks); factor levels never do (`keys_to_character()`: keys are distinct by definition).
+  Two rules hold while the route holds the device dictionary (`fill_from_dictionary()`). An R
+  allocation is made only inside an `R_UnwindProtect` region: an R memory error is a longjmp past
+  C++ destructors and would leave the dictionary allocated for the session. `UnwindToken` runs the
+  region with a continuation token made *before* the encode (`Rcpp::unwindProtect()` makes its
+  token, an R allocation, on entry) and rethrows a jump as `Rcpp::LongjumpException` from a C++
+  frame, so the dictionary is freed and `END_RCPP` resumes R's error. And a C++ exception never
+  crosses the region's C frames: the keys' offsets and bytes (64-bit offsets possible) come down
+  to host buffers first, the NUL / length check runs on them, and the region holds only R's calls
+  (`Rf_allocVector`, `Rf_mkCharLenCE`, `SET_STRING_ELT`) and plain loops. The codes stream
+  afterwards into a loop that allocates no R memory. Keep anything that can throw or has a
+  destructor out of the region, and any new R allocation in it (`test-parity-410-r-memory.R`
+  makes R's allocations fail with `mem.maxVSize()` at the result vector, the key vector and the
+  strings). Test hooks:
+  `gpu_collect_text_max_share(x)` (NA reads) and `gpu_sorted_hits()[["collect_text"]]`, one hit per
+  column filled from codes.
 
 ## Per-call cost
 

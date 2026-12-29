@@ -481,6 +481,17 @@
   provide page-locked memory still transfers, through ordinary memory and more
   slowly (#8).
 
+* `collect()` of a text column whose values repeat makes each distinct string
+  once instead of one per row, so it returns sooner: 1e6 rows of 50,000
+  distinct strings take a quarter of the time they did. From 50,000 rows on,
+  when at most about 70% of the values (not counting `NA`) differ, the GPU
+  encodes the column and R looks up only the distinct strings; the vector is
+  the same, `NA`, `""` and encodings included, and `pull()`, `group_split()`
+  and group keys gain the same way. Columns that hardly repeat, and factor
+  levels, keep the old route. `vignette("performance")` explains when R's own
+  garbage collector takes much of the time, and what postponing it with
+  `R_VSIZE` costs in memory (#410).
+
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
   `summarise()` skip work when the rows are already in the order they need, for
