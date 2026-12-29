@@ -520,7 +520,8 @@ static void download_copy(const T* dev, size_type n, T* out) {
 // table's external pointer is never collected and its finalizer never frees the
 // table), a std::vector or an rmm buffer is never freed, and the table's shared_ptr
 // keeps its count. So, on the routes behind gpu_collect(), gpu_collect_slice() and
-// gpu_head() (and so collect(), pull() and print()):
+// gpu_head() (and so collect(), pull() and print()), and in the exports R calls to
+// finish what they return (factor_from_codes_cpp(), int64_bits_to_double(), gpu_dim()):
 //
 //  1. Nothing Rcpp-preserved and no copy of the table's shared_ptr is alive at an
 //     R call that can jump. The exports take SEXP (not CharacterVector), reach the
@@ -1501,6 +1502,14 @@ static SEXP collect_view(const cudf::table_view& view, SEXP names, UnwindToken& 
 
 } // namespace cuplyr
 
+// An integer vector of two elements.
+static SEXP int_pair(int a, int b) {
+    SEXP out = Rf_allocVector(INTSXP, 2);
+    INTEGER(out)[0] = a;
+    INTEGER(out)[1] = b;
+    return out;
+}
+
 // Test hook: the share of rows up to which collect() encodes a text column first.
 // `x` NA reads it; a number sets it (0 never takes the route, >= 1 always does, skipping
 // the estimate). Returns the old value, so passing it back restores it.
@@ -1531,24 +1540,29 @@ double gpu_collect_hugepage_count() {
     return static_cast<double>(cuplyr::g_collect_hugepage_count.load());
 }
 
-// [[Rcpp::export]]
-IntegerVector gpu_dim(SEXP xptr) {
+// Row and column count of a table. print() asks for it on its way, so the rules above the
+// download code apply: no named XPtr, a plain vector, rng = false.
+// [[Rcpp::export(rng = false)]]
+SEXP gpu_dim(SEXP xptr) {
     using namespace cuplyr;
-    Rcpp::XPtr<GpuTablePtr> ptr(xptr);
-    cudf::table_view view = get_table_view(ptr);
-
-    return IntegerVector::create(view.num_rows(), view.num_columns());
+    int nrow, ncol;
+    {
+        cudf::table_view view = get_table_view_raw(xptr);
+        nrow = view.num_rows();
+        ncol = view.num_columns();
+    }   // the view (it holds a std::vector) is gone before R allocates
+    return int_pair(nrow, ncol);
 }
 
 // gpu_dim() that does not throw for a NULL address (what readRDS()/unserialize() leave of
 // a saved table): both counts are NA, which no table has, and the caller raises its own
 // error. Everything else behaves as gpu_dim() does. Verbs read a size on their way in, so
 // one cheap test here beats a tryCatch() there.
-// [[Rcpp::export]]
-IntegerVector gpu_dim_or_gone(SEXP xptr) {
+// [[Rcpp::export(rng = false)]]
+SEXP gpu_dim_or_gone(SEXP xptr) {
     using namespace cuplyr;
     if (TYPEOF(xptr) == EXTPTRSXP && R_ExternalPtrAddr(xptr) == nullptr) {
-        return IntegerVector::create(NA_INTEGER, NA_INTEGER);
+        return int_pair(NA_INTEGER, NA_INTEGER);
     }
     return gpu_dim(xptr);
 }
@@ -1644,12 +1658,19 @@ SEXP first_string_column_over(List cols, double limit) {
 // The values of an integer64 vector (REALSXP holding int64 bits) as doubles,
 // NA for INT64_MIN. Used when bit64 is not installed, to collect and print an
 // INT64 column. Exact up to 2^53: the "beyond_2_53" attribute is TRUE when a
-// value is larger in magnitude (the conversion rounds it).
-// [[Rcpp::export]]
-NumericVector int64_bits_to_double(NumericVector x) {
-    const R_xlen_t n = x.size();
-    NumericVector out(n);
+// value is larger in magnitude (the conversion rounds it). It finishes a column
+// of collect() and print(), so the rules above the download code apply: a SEXP
+// argument, no Rcpp vector (an R error would keep `x` for the session), rng = false.
+// [[Rcpp::export(rng = false)]]
+SEXP int64_bits_to_double(SEXP x) {
+    if (TYPEOF(x) != REALSXP) {
+        Rcpp::stop("int64_bits_to_double(): `x` must be a double vector, not %s",
+                   Rf_type2char(TYPEOF(x)));
+    }
+    const R_xlen_t n = Rf_xlength(x);
+    Rcpp::Shield<SEXP> res(Rf_allocVector(REALSXP, n));
     const int64_t* src = reinterpret_cast<const int64_t*>(REAL(x));
+    double* out = REAL(res);
     const int64_t lim = static_cast<int64_t>(1) << 53;
     bool beyond = false;
     for (R_xlen_t i = 0; i < n; ++i) {
@@ -1660,8 +1681,9 @@ NumericVector int64_bits_to_double(NumericVector x) {
             if (src[i] > lim || src[i] < -lim) beyond = true;
         }
     }
-    out.attr("beyond_2_53") = beyond;
-    return out;
+    Rcpp::Shield<SEXP> flag(Rf_ScalarLogical(beyond));
+    Rf_setAttrib(res, Rf_install("beyond_2_53"), flag);
+    return res;
 }
 
 // 1-based column indices, each with a count.
@@ -1764,10 +1786,15 @@ SEXP gpu_collect_slice(SEXP xptr, SEXP col_names, int begin, int end) {
 
 // The factor of 1-based `codes` over `levels` (a character vector), built in one
 // pass: a code outside 1..length(levels), or NA, becomes NA. Behind
-// factor_from_codes() (R/collect.R).
-// [[Rcpp::export]]
-SEXP factor_from_codes_cpp(IntegerVector codes, SEXP levels, bool ordered) {
-    const R_xlen_t n = codes.size();
+// factor_from_codes() (R/collect.R), which finishes a factor column of collect() and
+// print(): the rules above the download code apply, as in int64_bits_to_double().
+// [[Rcpp::export(rng = false)]]
+SEXP factor_from_codes_cpp(SEXP codes, SEXP levels, bool ordered) {
+    if (TYPEOF(codes) != INTSXP) {
+        Rcpp::stop("factor_from_codes_cpp(): `codes` must be an integer vector, not %s",
+                   Rf_type2char(TYPEOF(codes)));
+    }
+    const R_xlen_t n = Rf_xlength(codes);
     const R_xlen_t nlev = Rf_xlength(levels);
     Rcpp::Shield<SEXP> out(Rf_allocVector(INTSXP, n));
     const int* src = INTEGER(codes);
@@ -1777,8 +1804,9 @@ SEXP factor_from_codes_cpp(IntegerVector codes, SEXP levels, bool ordered) {
         dst[i] = (c >= 1 && static_cast<R_xlen_t>(c) <= nlev) ? c : NA_INTEGER;
     }
     Rf_setAttrib(out, R_LevelsSymbol, levels);
-    Rcpp::Shield<SEXP> cls(ordered ? Rcpp::CharacterVector::create("ordered", "factor")
-                                   : Rcpp::CharacterVector::create("factor"));
+    Rcpp::Shield<SEXP> cls(Rf_allocVector(STRSXP, ordered ? 2 : 1));
+    if (ordered) SET_STRING_ELT(cls, 0, Rf_mkChar("ordered"));
+    SET_STRING_ELT(cls, ordered ? 1 : 0, Rf_mkChar("factor"));
     Rf_setAttrib(out, R_ClassSymbol, cls);
     return out;
 }

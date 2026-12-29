@@ -1151,22 +1151,20 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_dim
-IntegerVector gpu_dim(SEXP xptr);
+SEXP gpu_dim(SEXP xptr);
 RcppExport SEXP _cuplyr_gpu_dim(SEXP xptrSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
     rcpp_result_gen = Rcpp::wrap(gpu_dim(xptr));
     return rcpp_result_gen;
 END_RCPP
 }
 // gpu_dim_or_gone
-IntegerVector gpu_dim_or_gone(SEXP xptr);
+SEXP gpu_dim_or_gone(SEXP xptr);
 RcppExport SEXP _cuplyr_gpu_dim_or_gone(SEXP xptrSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
     rcpp_result_gen = Rcpp::wrap(gpu_dim_or_gone(xptr));
     return rcpp_result_gen;
@@ -1252,12 +1250,11 @@ BEGIN_RCPP
 END_RCPP
 }
 // int64_bits_to_double
-NumericVector int64_bits_to_double(NumericVector x);
+SEXP int64_bits_to_double(SEXP x);
 RcppExport SEXP _cuplyr_int64_bits_to_double(SEXP xSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< NumericVector >::type x(xSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type x(xSEXP);
     rcpp_result_gen = Rcpp::wrap(int64_bits_to_double(x));
     return rcpp_result_gen;
 END_RCPP
@@ -1298,12 +1295,11 @@ BEGIN_RCPP
 END_RCPP
 }
 // factor_from_codes_cpp
-SEXP factor_from_codes_cpp(IntegerVector codes, SEXP levels, bool ordered);
+SEXP factor_from_codes_cpp(SEXP codes, SEXP levels, bool ordered);
 RcppExport SEXP _cuplyr_factor_from_codes_cpp(SEXP codesSEXP, SEXP levelsSEXP, SEXP orderedSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
-    Rcpp::traits::input_parameter< IntegerVector >::type codes(codesSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type codes(codesSEXP);
     Rcpp::traits::input_parameter< SEXP >::type levels(levelsSEXP);
     Rcpp::traits::input_parameter< bool >::type ordered(orderedSEXP);
     rcpp_result_gen = Rcpp::wrap(factor_from_codes_cpp(codes, levels, ordered));

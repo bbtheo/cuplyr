@@ -989,7 +989,11 @@ switches, which are read only by the load that creates the resource.
   `begin_operation()`. A new converter takes a `Slot`, allocates its vector with `slot.make()` and
   writes into it; it never builds an Rcpp vector. Other exports that hold an `XPtr` while they call R
   do not follow these rules. Code whose caller holds a device column (`decimal_to_f64_column()`, for
-  the parquet reader) makes no R object at all: an allocation there would leak the column.
+  the parquet reader) makes no R object at all: an allocation there would leak the column. The
+  exports R calls after the transfer (`factor_from_codes_cpp()`, `int64_bits_to_double()`,
+  `gpu_dim()`, `gpu_dim_or_gone()`) keep rules 1 and 4 too: with an Rcpp vector as the argument, a
+  failed allocation of the result keeps the collected column in R's memory for the session. A
+  `SEXP` argument is not coerced, so they check its type and the R caller passes the exact one.
 - **Huge pages for a large result** (`collect()`, `pull()`; not `print()`, which collects about ten
   rows). R takes a large vector's memory fresh from the system, and the first write to each 4 KiB
   page is a page fault: about half the time of a 1e7-row, four-column `collect()`. `Slot::make()`

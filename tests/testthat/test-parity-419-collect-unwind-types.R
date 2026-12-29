@@ -1,7 +1,7 @@
 # #419, more column types: R running out of memory while collect() makes an integer64
-# or a factor column leaves no table on the GPU and nothing in R. Both are made through
-# the same Slot::make() as the types test-parity-419-collect-unwind.R covers; this
-# checks that they are (a factor's codes come with levels, an integer64 with a class).
+# column leaves no table on the GPU and nothing in R (test-parity-419-collect-unwind.R has
+# the other types, factors included), and the two helpers that finish a column in R take
+# only the type they are written for.
 
 # Allocator bytes in use once R has collected everything it can.
 p419t_used <- function() {
@@ -40,7 +40,7 @@ p419t_skip_big_heap <- function() {
 }
 
 # df's expensive first upload (ALTREP sequences expand for good), then the table
-p419t_run <- function(df, rooms, check, run = function(g) collect(g)) {
+p419t_run <- function(df, rooms, check) {
   g <- tbl_gpu(df, lazy = FALSE)
   rm(g)
   before <- p419t_used()
@@ -48,7 +48,7 @@ p419t_run <- function(df, rooms, check, run = function(g) collect(g)) {
   failed <- 0L
   for (room in rooms) {
     g <- tbl_gpu(df, lazy = FALSE)
-    got <- p419t_with_room(room, run(g))
+    got <- p419t_with_room(room, collect(g))
     if (is.character(got)) {
       failed <- failed + 1L
       expect_match(got, "memory|allocate", info = paste(room, "MB"))
@@ -75,22 +75,16 @@ test_that("R running out of memory in collect() of integer64 columns leaves noth
   })
 })
 
-test_that("R running out of memory in gpu_collect() of factor columns leaves nothing behind", {
+test_that("the helpers that finish a column refuse another type", {
   skip_if_no_gpu()
-  p419t_skip_big_heap()
-  n <- 2.5e5L   # each factor's codes 1 MB, copied again in R
-  lv <- c("lo", "mid", "hi")
-  f1 <- factor(lv[seq_len(n) %% 3L + 1L], levels = lv)
-  f2 <- factor(lv[seq_len(n) %% 2L + 1L], levels = lv)
-  f1[c(1L, n)] <- NA
-  df <- tibble::tibble(f1 = f1, f2 = f2, x = as.numeric(seq_len(n)))
-  # gpu_collect() is the export (its factor codes are what the C++ makes); collect() goes on
-  # in R (a factor's codes are copied again), which this test does not cover
-  p419t_run(df, c(0.5, 1.5, 3, 5, 20),
-            function(got, room) {
-              expect_identical(as.integer(got$f1), as.integer(df$f1), info = paste(room, "MB"))
-              expect_identical(as.integer(got$f2), as.integer(df$f2), info = paste(room, "MB"))
-              expect_identical(got$x, df$x, info = paste(room, "MB"))
-            },
-            run = function(g) gpu_collect(unclass(g)$ptr, names(df)))
+  # their argument is not coerced: a wrong type must not be read as the right one
+  expect_error(factor_from_codes_cpp(c(1, 2), c("a", "b"), FALSE),
+               "`codes` must be an integer vector, not double")
+  expect_error(int64_bits_to_double(1:2), "`x` must be a double vector, not integer")
+  # factor_from_codes() is what R code calls: it converts the codes first
+  lv <- c("a", "b")
+  expect_identical(factor_from_codes(c(2, NA, 1, 3), lv), factor(c("b", NA, "a", NA), levels = lv))
+  expect_identical(factor_from_codes(2:1, structure(lv, ordered = TRUE)),
+                   factor(c("b", "a"), levels = lv, ordered = TRUE))
+  expect_identical(factor_from_codes(integer(), lv), factor(character(), levels = lv))
 })
