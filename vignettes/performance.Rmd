@@ -251,6 +251,16 @@ the process instead of handing it back to the system. Upload took 37.7 to
 38.5 ms with the defaults and 39.2 to 39.6 ms with the changed setting. The
 tables show the default settings, which is what you get.
 
+Text columns add a cost of R's own: the garbage collector. The strings of a
+large result can push R past the point where it collects, and then a call
+spends most of its time there. In a separate check on 2026-12-29 (4e6 rows,
+seven columns, one of them text), `collect()` took 113 to 116 ms in a fresh R
+session at its default settings, and 50 to 52 ms in one started with the
+environment variable `R_VSIZE=3G`, which lets R's memory grow to 3 GB before it
+collects. The process used about the same memory either way (712 and 720 MB).
+R reads `R_VSIZE` only when it starts, so cuplyr can't set it for you: put it
+in `~/.Renviron` if your session collects large tables with text.
+
 ### A case built for the optimizer
 
 A 21-column table (`g` plus `x1` to `x20`) and a query that computes columns it
