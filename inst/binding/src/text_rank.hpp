@@ -54,7 +54,7 @@ namespace cuplyr {
 //
 // Measured on an RTX 5070 at 1e4 to 1e6 rows with 4, 8 and 25 byte text (some at 40 and 200):
 // under these limits ranked text of 8 bytes or more was at most 2 % slower, and 4 byte codes
-// with a quarter or more NA up to 9 % (at most 0.2 ms). When in doubt the limits
+// with a quarter or more NA up to 11 % (at most 0.2 ms). When in doubt the limits
 // refuse: text that would have gained keeps the string sort.
 struct RankLimit {
     cudf::size_type rows;
@@ -89,7 +89,7 @@ enum class RankNulls { Keep, Last, LastDescending };
 // `key` does. Callers pass the key that leads the sort only. nullptr when `key` is not
 // text, has fewer rows than the route's threshold, has no value, is over the limit above
 // (more than half NA is refused from the counts alone, the rest from an estimate of the
-// distinct values, 0.05 to 0.1 ms; a threshold of 0 skips both), has codes that are not
+// distinct values, 0.04 to 0.12 ms; a threshold of 0 skips both), has codes that are not
 // INT32, or the GPU has no room: sort the text itself then.
 //
 // Only a lack of GPU memory is absorbed (rmm::out_of_memory: what the pool, the async
@@ -105,10 +105,10 @@ inline std::unique_ptr<cudf::column> text_rank(const cudf::column_view& key,
         if (threshold > 0) {
             const cudf::size_type values = n - key.null_count();
             const double max_share = rank_max_share(n, key.null_count());
-            // (INCLUDE: NA counts as one more value; leaving NA out costs the sketch extra steps)
+            // (default arguments, so NA is left out: on libcudf 26.02 INCLUDE estimates far too high)
             if (max_share == 0.0 ||
-                static_cast<double>(cudf::approx_distinct_count(cudf::table_view({key}), 12, cudf::null_policy::INCLUDE)
-                                        .estimate()) > max_share * values) {
+                static_cast<double>(cudf::approx_distinct_count(cudf::table_view({key})).estimate()) >
+                    max_share * values) {
                 return nullptr;
             }
         }

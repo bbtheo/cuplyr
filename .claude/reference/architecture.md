@@ -796,13 +796,15 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   | 10,000 | 7.5 % | 7.5 % | never |
 
   A key more than half `NA` is refused from the counts alone, the rest by one
-  `approx_distinct_count()` (0.05 to 0.1 ms, which is up to 10 % of a sort that takes less
-  than a millisecond). The limits rise with the rows because libcudf's string sort takes about
-  twice as long from some 210,000 rows on, and fall with `NA` because it passes over `NA` rows
-  cheaply while the rank costs the same on every row. They come from a grid of 1e4 to 1e6 rows,
-  1 to 75 % distinct, 0 to 75 % `NA`, 4 to 200 byte text (RTX 5070): ranked text of 8 bytes or
-  more is at most 2 % slower, 4-byte codes with a quarter or more `NA` up to 9 % (at
-  most 0.2 ms), and some keys that would gain are refused.
+  `approx_distinct_count()` (0.04 to 0.12 ms from 20,000 to 1e6 rows, more with `NA`; 4 to 8 %
+  of the string sort at 20,000). It keeps the default arguments, which leave `NA` out: with
+  `null_policy::INCLUDE` libcudf 26.02 estimates far too high. The limits rise with the rows
+  because libcudf's string sort takes about twice as long from some 210,000 rows on, and fall
+  with `NA` because it passes over `NA` rows cheaply while the rank costs the same on every
+  row. They come from a grid of 1e4 to 1e6 rows, 1 to 75 % distinct, 0 to 75 % `NA`, 4 to 200
+  byte text (RTX 5070): ranked text of 8 bytes or more is at most 2 % slower, 4-byte codes with
+  a quarter or more `NA` up to 11 % (at most 0.2 ms), and some keys that would gain are
+  refused.
   In `arrange()` and as a window's group key a NA row takes a rank past the others on the side
   the key sorts last (the number of distinct strings ascending, -1 descending), so the rank has
   no null mask. Where the rank is the only sort key (`arrange(g)`, `group_by(g)` without an
