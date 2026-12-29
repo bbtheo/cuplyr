@@ -36,16 +36,17 @@ library(dplyr)
 
 ## Reading the plan
 
-`show_query()` and `explain()` print the plan as R code, in the order you
-wrote it: the source first, then one line per step, each step the dplyr call it
-stands for. In this article a step is *below* another when it is closer to the
-source, so it runs earlier, and *above* it when it is closer to the result.
-Think of a stack with the source at the bottom. The printout lists the stack
-from the bottom: the source on the first line and the last step at the end, so
-a step below another is printed before it. Neither runs anything.
+`show_query()` and `explain()` print the plan as R code. Neither runs anything.
 `explain(x)` prints the plan the optimizer will run.
-`show_query(x, optimized = FALSE)` prints the plan as you wrote it. `show_query(x)`
-prints the same text as `explain(x)`.
+`show_query(x, optimized = FALSE)` prints the plan as you wrote it.
+`show_query(x)` prints the same text as `explain(x)`.
+
+The printout starts with the source, then has one line per step, each step the
+dplyr call it stands for. In this article a step is *below* another when it is
+closer to the source, so it runs earlier, and *above* it when it is closer to
+the result. Think of a stack with the source at the bottom. The printout lists
+the stack from the bottom: the source on the first line and the last step at
+the end, so a step below another is printed before it.
 
 
 ``` r
@@ -93,7 +94,7 @@ Some calls show several steps. A grouped `slice_head()` shows an `arrange()`,
 `mutate()` steps, a `filter()` and `select()` steps.
 
 A step that is longer than 80 characters prints one argument per line. A join
-prints its right-hand plan under `y:`.
+prints a `y:` line and then its right-hand plan, indented.
 
 ## The passes
 
@@ -156,8 +157,8 @@ tbl_gpu(mtcars) |>
 ```
 
 The fused step evaluates its expressions in the order you wrote them, each one
-seeing the columns the earlier ones left. That's dplyr's order, so `c` below
-uses the original `a` and `b`, as in dplyr:
+seeing the columns the earlier ones left. That's dplyr's order, so in the
+next example `c` uses the original `a` and `b`, as in dplyr:
 
 
 ``` r
@@ -260,11 +261,12 @@ tbl_gpu(data.frame(a = 1:3, b = 1, c = 2)) |>
 
 ## Filter pushdown
 
-Moving a filter down means the steps it passes, which are now above it, see fewer rows.
+Moving a filter down means the steps it passes, which are now above it, see
+fewer rows.
 
 ### Past a mutate
 
-A filter moves below the `mutate` under it unless the mutate:
+A filter moves below the `mutate` below it unless the mutate:
 
 - creates or overwrites a column the filter reads,
 - holds a vector literal,
@@ -347,8 +349,8 @@ tbl_gpu(data.frame(k = 1:20, a = 1, b = 2)) |>
 #> select(k, a, z)
 ```
 
-The mutates don't have to fuse for this. With the 5 + 4 expressions from
-above, they stay two steps, and the filter still gets below both:
+The mutates don't have to fuse for this. With the 5 + 4 expressions of the
+fusion example, they stay two steps, and the filter still moves below both:
 
 
 ``` r
@@ -368,8 +370,8 @@ tbl_gpu(mtcars) |>
 ### Into a join
 
 A filter that sits directly on a join, as you wrote it or after crossing a
-barrier above the join, can move into the join's inputs. It stops at the top of
-each input it enters. A filter written above a `mutate()` or `select()` on a
+barrier above the join, can move into the join's inputs. It lands on the last
+step of each input it enters. A filter written above a `mutate()` or `select()` on a
 join usually stays above the join: write it right after the join if you want it
 to move. What moves depends on the join type and its arguments. The examples
 use two small tables:
@@ -404,7 +406,7 @@ runs the check on the keys of the inputs as they were before the filter moved,
 and the join itself on the filtered inputs. The warning or error is the one
 dplyr gives, naming the same rows. dplyr runs the default check only for joins
 whose conditions are all `==`, called from your own code. `explain()` shows the
-filters at the inputs and a `check:` line under the join:
+filters at the inputs and a `check:` line after the join line:
 
 
 ``` r
@@ -604,7 +606,7 @@ Some filters don't merge:
   it, because dplyr only warns about overflow in the rows those filters keep.
   It can still absorb the filters above it.
 - On a rowwise table, a filter holding one of the rowwise aggregates listed
-  under "Past a mutate" isn't merged. The filters below it still are.
+  in the section "Past a mutate" isn't merged. The filters below it still are.
 
 So this stays two steps:
 
@@ -766,10 +768,10 @@ filter ended up.
 
 ### Segments
 
-Each part between barriers is a segment. The optimizer works from the top
-down. A segment below a barrier keeps only the columns that the barrier and
-everything above it read, but it keeps every `mutate` expression, because dplyr
-would compute them. Here the second filter crosses `arrange()` and joins the
+Each part between barriers is a segment. The optimizer works from the result
+towards the source. A segment below a barrier keeps only the columns that the
+barrier and everything above it read, but it keeps every `mutate` expression,
+because dplyr would compute them. Here the second filter crosses `arrange()` and joins the
 first at the source, and the two mutates stay on either side of the sort:
 
 

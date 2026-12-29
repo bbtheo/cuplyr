@@ -765,9 +765,10 @@
   `vignette("getting-started")`, `vignette("complex-analysis")` and
   `vignette("performance")` say in the same words when the GPU pays off: for a
   five-verb pipeline, from the smallest table measured (10 rows), with the data
-  on the GPU and with the upload and collect counted.
-  `vignette("query-optimization")` uses "below" in one sense only: closer to the
-  source (#404).
+  on the GPU and with the upload and collect counted. They say that most of the
+  75.2 ms to collect 1e7 rows is R getting memory for the result, not the copy
+  from the GPU. In `vignette("query-optimization")`, "below" and "above" mean
+  one thing: closer to the source and closer to the result (#404).
 
 # cuplyr 0.2.0
 

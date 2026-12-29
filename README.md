@@ -101,7 +101,7 @@ tbl_gpu(mtcars) |>
 
 The optimizer drops columns the result never reads, fuses consecutive `mutate()` calls, pushes filters below mutates, selects and some joins, and merges consecutive filters into one. `vignette("query-optimization")` describes each pass.
 
-For a single pipeline, lazy is as fast as eager up to 1e6 rows and 0.72 ms slower at 1e7 (5.78 against 5.05 ms). In exchange it holds no GPU memory between calls. Eager mode keeps intermediate results on the GPU until R's next `gc()`: 324 MB per call at 1e7 rows. In a loop on big tables they pile up and fill the card.
+For a single pipeline, lazy is as fast as eager up to 1e6 rows and 0.72 ms slower at 1e7 (5.78 against 5.05 ms, from the run described under "Performance" below). In exchange it holds no GPU memory between calls. Eager mode keeps intermediate results on the GPU until R's next `gc()`: 324 MB per call at 1e7 rows. In a loop on big tables they pile up and fill the card.
 
 Eager mode runs each verb as soon as you call it, which is easier when you step through code by hand:
 
@@ -114,18 +114,29 @@ options(cuplyr.exec_mode = "eager")    # every table created afterwards
 
 ## Performance
 
-Measured on 2026-12-29 with cuplyr 0.2.0.9000 on an NVIDIA GeForce RTX 5070 (12 GB), driver 620.85.02. A five-verb pipeline (`filter`, `mutate`, `group_by`, `summarise`, `arrange`), lazy cuplyr against dplyr, median ms per call. "Data on the GPU" leaves the upload out. "With upload and collect" runs `tbl_gpu(df)`, the pipeline and `collect()` in each call:
+Measured on 2026-12-29 with cuplyr 0.2.0.9000 on an NVIDIA GeForce RTX 5070 (12 GB), driver 620.85.02. A five-verb pipeline (`filter`, `mutate`, `group_by`, `summarise`, `arrange`), lazy cuplyr against dplyr, median ms per call. Data already on the GPU, so the upload is left out:
 
-| rows | cuplyr, data on the GPU | dplyr | cuplyr, with upload and collect | dplyr |
-|---|---|---|---|---|
-| 1e1 | 1.75 | 2.70 | 1.98 | 2.71 |
-| 1e3 | 1.77 | 3.32 | 2.02 | 3.31 |
-| 1e6 | 2.05 | 21.3 | 6.64 | 22.1 |
-| 1e7 | 5.78 | 263 | 44.4 | 228 |
+| rows | cuplyr | dplyr | dplyr / cuplyr |
+|---|---|---|---|
+| 10 | 1.75 | 2.70 | 1.54 |
+| 1e3 | 1.77 | 3.32 | 1.87 |
+| 1e6 | 2.05 | 21.3 | 10.4 |
+| 1e7 | 5.78 | 263 | 45.5 |
 
-The GPU pays off from the smallest table we measured, 10 rows, for a five-verb pipeline: dplyr did not win at any size from 10 to 1e7 rows. With the data already on the GPU, lazy cuplyr took 1.75 ms against 2.70 ms for dplyr at 10 rows, and 2.05 ms against 21.3 ms at 1e6 rows. With the upload and the collect counted, it took 1.98 ms against 2.71 ms at 10 rows, and 6.64 ms against 22.1 ms at 1e6 rows. Up to 1e4 rows the gain is under 2 ms, so it rarely matters there. One cheap verb is a tie or a loss on a small table: at 1e3 rows `filter()` and `mutate()` take as long as dplyr's, and a `filter()` with the upload and the collect counted takes 0.82 ms against 0.34 ms. The figures are from the run of 2026-12-29 on an RTX 5070.
+The same pipeline from a data frame, with `tbl_gpu(df)`, the pipeline and `collect()` in each call:
 
-Transfers cost more than most verbs. Uploading 1e7 rows of 4 columns (280 MB) takes 38.4 ms and collecting all of them takes 75.2 ms. Keep data on the GPU between steps and collect once at the end, after the rows are filtered and the columns chosen.
+| rows | cuplyr | dplyr | dplyr / cuplyr |
+|---|---|---|---|
+| 10 | 1.98 | 2.71 | 1.37 |
+| 1e3 | 2.02 | 3.31 | 1.64 |
+| 1e6 | 6.64 | 22.1 | 3.33 |
+| 1e7 | 44.4 | 228 | 5.14 |
+
+Each table has its own dplyr column, and each ratio uses the dplyr time next to it. The two tables were timed in different processes, and dplyr's time for the same pipeline on the same data differed between them by up to 22% (at 3e5 rows; 15% at 1e7). The three processes of each table agreed within 8.5%. We did not measure why the two tables differ. A guess, not tested: memory allocation in R, which depends on what ran earlier in the process.
+
+The GPU pays off from the smallest table we measured, 10 rows, for a five-verb pipeline in a warm session (not the first call of a session). dplyr did not win at any size from 10 to 1e7 rows, whether the data was already on the GPU or the upload and the collect were counted. At 10 rows, cuplyr with its default settings took 1.75 ms against 2.70 ms for dplyr with the data on the GPU, and 1.98 ms against 2.71 ms with the upload and the collect counted. Up to 1e4 rows the gain is under 2 ms, so it rarely matters there. `filter()` and `mutate()` on their own are a tie or a loss on a small table: at 1e3 rows they take as long as dplyr's, and a `filter()` with the upload and the collect counted takes 0.82 ms against 0.34 ms. The figures are from the run of 2026-12-29 on an RTX 5070.
+
+Transfers cost more than most verbs. Uploading 1e7 rows of 4 columns (280 MB) takes 38.4 ms and collecting all of them takes 75.2 ms. Most of the collect time is R getting fresh memory from the system for the 280 MB result, not the copy from the GPU. Keep data on the GPU between steps and collect once at the end, after the rows are filtered and the columns chosen.
 
 `vignette("performance")` has the method, eager timings, memory per call and the other cases where dplyr wins. `vignette("memory")` explains how cuplyr allocates GPU memory and when `gpu_gc()` gives it back.
 

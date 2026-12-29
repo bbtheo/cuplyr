@@ -15,20 +15,21 @@ vignette: >
 
 This article shows where time and memory go in a cuplyr pipeline, when to use
 eager or lazy execution, and where the GPU loses to plain dplyr. The numbers
-come from one machine on one day (see "Measurements").
+come from one benchmark run on one machine (see "Measurements"). One figure
+comes from an earlier run and carries its own date.
 `vignette("query-optimization", package = "cuplyr")` explains the optimizer
 passes. This article measures what they buy.
 
 The GPU pays off from the smallest table we measured, 10 rows, for a five-verb
-pipeline: dplyr did not win at any size from 10 to 1e7 rows. With the data already
-on the GPU, lazy cuplyr took 1.75 ms against 2.70 ms for dplyr at 10 rows, and
-2.05 ms against 21.3 ms at 1e6 rows. With the upload and the collect counted, it
-took 1.98 ms against 2.71 ms at 10 rows, and 6.64 ms against 22.1 ms at 1e6
-rows. Up to 1e4 rows the gain is under 2 ms, so it rarely matters there. One
-cheap verb is a tie or a loss on a small table: at 1e3 rows `filter()` and
-`mutate()` take as long as dplyr's, and a `filter()` with the upload and the
-collect counted takes 0.82 ms against 0.34 ms. The figures are from the run of
-2026-12-29 on an RTX 5070.
+pipeline in a warm session (not the first call of a session). dplyr did not win
+at any size from 10 to 1e7 rows, whether the data was already on the GPU or the
+upload and the collect were counted. At 10 rows, cuplyr with its default
+settings took 1.75 ms against 2.70 ms for dplyr with the data on the GPU, and
+1.98 ms against 2.71 ms with the upload and the collect counted. Up to 1e4 rows
+the gain is under 2 ms, so it rarely matters there. `filter()` and `mutate()` on
+their own are a tie or a loss on a small table: at 1e3 rows they take as long as
+dplyr's, and a `filter()` with the upload and the collect counted takes 0.82 ms
+against 0.34 ms. The figures are from the run of 2026-12-29 on an RTX 5070.
 
 Use lazy (the default) for pipelines. It is not faster. It ties with eager up to
 1e6 rows and is 0.72 ms slower at 1e7 rows. Its advantage is memory. Lazy frees
@@ -54,11 +55,11 @@ library(dplyr)
 ## How a cuplyr call runs
 
 Each verb does some work in R, such as checking arguments and working out the
-new schema. In eager mode it then runs on the GPU. On small tables the R part
-dominates: the eager five-verb pipeline below takes 1.80 ms at 10 rows and
-1.83 ms at 1e5 rows, so up to 1e5 rows the time is a cost per call, not per row.
-That fixed cost is the per-call floor. One verb at 1e3 rows takes 0.10 to
-0.42 ms.
+new schema. In eager mode it then runs on the GPU. On small tables the time does
+not depend on the number of rows: the eager five-verb pipeline below takes
+1.80 ms at 10 rows and 1.83 ms at 1e5 rows, so up to 1e5 rows the time is a cost
+per call, not per row. That fixed cost is the per-call floor. One verb at 1e3
+rows takes 0.10 to 0.42 ms.
 
 The two modes differ in when the GPU work happens.
 
@@ -140,8 +141,18 @@ code is at the end.
   sample times a batch of calls fenced with `gpu_sync()`, aiming at 30 ms per
   batch. Calls slower than 30 ms ran one per batch. `gc()` ran untimed before
   every batch. Each number is the median of three fresh R processes. The three
-  differed by up to 8.5%, and by under 3% at nine points in ten. The timer is
-  `Sys.time()`, which has microsecond resolution on Linux.
+  differed by up to 8.5%, and by under 3% at nine points in ten.
+- One exception. The five-verb table (data on the GPU) and the end-to-end table
+  each time dplyr on the same pipeline and the same data, in different
+  processes. Their dplyr times differ. The first is within 1% of the second up
+  to 1e4 rows, then higher by 8% at 3e4 rows, 4% at 1e5, 22% at 3e5, 16% at
+  3e6 and 15% at 1e7 rows, and lower by 4% at 1e6 rows. Within each table the
+  three processes agree (dplyr at most 8.5% apart). We did not measure why the
+  tables differ. A guess, not tested: memory allocation in R, which depends on
+  what ran earlier in the process. Every ratio below uses the dplyr time of its
+  own table. cuplyr's own times do not show this: lazy at 1e7 rows took 5.78 ms
+  in the five-verb table and 5.77 ms in the table "Recording a lazy plan".
+- The timer is `Sys.time()`, which has microsecond resolution on Linux.
 - Ratios and differences in the text are worked out from the unrounded medians,
   so they can differ in the last digit from the rounded table figures.
 - Sizes go up to 1e7 rows. Larger tables were not measured.
@@ -154,23 +165,24 @@ filter(x > 0.1) |> mutate(z = x * y + w) |> group_by(g) |>
 ```
 
 The table has an integer `g` with 100 groups and double columns `x`, `y` and
-`w`. The dplyr column runs the same pipeline on a tibble. "Held" is the GPU
-memory one call leaves allocated until R's next `gc()`, measured as the growth
-of `gpu_memory_state()$pool_used_bytes`.
+`w`. The dplyr column runs the same pipeline on a tibble. The ratio is dplyr's
+time over lazy cuplyr's. "Held" is the GPU memory one call leaves allocated
+until R's next `gc()`, measured as the growth of
+`gpu_memory_state()$pool_used_bytes`.
 
-| rows | eager ms | lazy ms | dplyr ms | eager held MB | lazy held MB |
-|---|---|---|---|---|---|
-| 1e1 | 1.80 | 1.75 | 2.70 | 0.001 | 0 |
-| 1e2 | 1.80 | 1.77 | 3.04 | 0.005 | 0 |
-| 1e3 | 1.82 | 1.77 | 3.32 | 0.036 | 0 |
-| 3e3 | 1.82 | 1.78 | 3.34 | 0.10 | 0 |
-| 1e4 | 1.82 | 1.77 | 3.44 | 0.33 | 0 |
-| 3e4 | 1.82 | 1.78 | 3.97 | 0.97 | 0 |
-| 1e5 | 1.83 | 1.79 | 5.44 | 3.24 | 0 |
-| 3e5 | 1.90 | 1.87 | 10.3 | 9.72 | 0 |
-| 1e6 | 2.10 | 2.05 | 21.3 | 32.4 | 0 |
-| 3e6 | 2.56 | 2.82 | 76.3 | 97.2 | 0 |
-| 1e7 | 5.05 | 5.78 | 263 | 324 | 0 |
+| rows | eager ms | lazy ms | dplyr ms | dplyr / lazy | eager held MB | lazy held MB |
+|---|---|---|---|---|---|---|
+| 10 | 1.80 | 1.75 | 2.70 | 1.54 | 0.001 | 0 |
+| 100 | 1.80 | 1.77 | 3.04 | 1.72 | 0.005 | 0 |
+| 1e3 | 1.82 | 1.77 | 3.32 | 1.87 | 0.036 | 0 |
+| 3e3 | 1.82 | 1.78 | 3.34 | 1.88 | 0.10 | 0 |
+| 1e4 | 1.82 | 1.77 | 3.44 | 1.94 | 0.33 | 0 |
+| 3e4 | 1.82 | 1.78 | 3.97 | 2.24 | 0.97 | 0 |
+| 1e5 | 1.83 | 1.79 | 5.44 | 3.05 | 3.24 | 0 |
+| 3e5 | 1.90 | 1.87 | 10.3 | 5.50 | 9.72 | 0 |
+| 1e6 | 2.10 | 2.05 | 21.3 | 10.4 | 32.4 | 0 |
+| 3e6 | 2.56 | 2.82 | 76.3 | 27.0 | 97.2 | 0 |
+| 1e7 | 5.05 | 5.78 | 263 | 45.5 | 324 | 0 |
 
 At 1e7 rows, eager with a `gpu_sync()` after every verb took 5.87 ms.
 
@@ -178,21 +190,22 @@ At 1e7 rows, eager with a `gpu_sync()` after every verb took 5.87 ms.
 
 This is what a script does that starts from a data frame: `tbl_gpu(df)`, the
 lazy pipeline above, `collect()`. The dplyr column is the same pipeline on a
-tibble.
+tibble, timed in different processes from the dplyr column above (see
+"Measurements").
 
-| rows | cuplyr lazy ms | dplyr ms |
-|---|---|---|
-| 1e1 | 1.98 | 2.71 |
-| 1e2 | 1.99 | 3.01 |
-| 1e3 | 2.02 | 3.31 |
-| 3e3 | 2.02 | 3.34 |
-| 1e4 | 2.07 | 3.43 |
-| 3e4 | 2.17 | 3.66 |
-| 1e5 | 2.50 | 5.25 |
-| 3e5 | 3.47 | 8.44 |
-| 1e6 | 6.64 | 22.1 |
-| 3e6 | 15.1 | 65.9 |
-| 1e7 | 44.4 | 228 |
+| rows | cuplyr lazy ms | dplyr ms | dplyr / cuplyr |
+|---|---|---|---|
+| 10 | 1.98 | 2.71 | 1.37 |
+| 100 | 1.99 | 3.01 | 1.52 |
+| 1e3 | 2.02 | 3.31 | 1.64 |
+| 3e3 | 2.02 | 3.34 | 1.65 |
+| 1e4 | 2.07 | 3.43 | 1.66 |
+| 3e4 | 2.17 | 3.66 | 1.69 |
+| 1e5 | 2.50 | 5.25 | 2.10 |
+| 3e5 | 3.47 | 8.44 | 2.43 |
+| 1e6 | 6.64 | 22.1 | 3.33 |
+| 3e6 | 15.1 | 65.9 | 4.38 |
+| 1e7 | 44.4 | 228 | 5.14 |
 
 ### One eager verb at 1e3 rows
 
@@ -202,7 +215,7 @@ No `collect()`. The result stays on the GPU.
 |---|---|---|
 | filter | 0.35 | 0.34 |
 | mutate | 0.35 | 0.37 |
-| select | 0.100 | 0.42 |
+| select | 0.10 | 0.42 |
 | arrange | 0.12 | 0.64 |
 | grouped summarise | 0.42 | 0.74 |
 
@@ -220,12 +233,22 @@ tibble. The filter keeps about half the rows.
 ### Transfers (4 columns)
 
 The 4-column table takes 28 MB in memory at 1e6 rows and 280 MB at 1e7.
+`collect()` has to make a table of that size in R.
 
 | rows | `tbl_gpu()` upload ms | `collect()` of all rows ms |
 |---|---|---|
 | 1e3 | 0.16 | 0.12 |
 | 1e6 | 4.21 | 7.04 |
 | 1e7 | 38.4 | 75.2 |
+
+Most of the `collect()` time is R getting fresh memory from the system for the
+280 MB result, not the copy from the GPU. We checked this on the same day with
+the same case (1e7 rows, 4 columns): three fresh R processes for each setting,
+run alternately. `collect()` took 75.1 ms with glibc's default settings and
+32.1 ms with `MALLOC_MMAP_THRESHOLD_=4000000000`,
+`MALLOC_TRIM_THRESHOLD_=16000000000` and `MALLOC_TOP_PAD_=67108864`. Upload
+took 37.7 to 38.5 ms with the defaults and 39.2 to 39.6 ms with those settings.
+The tables show the default settings, which is what you get.
 
 ### A case built for the optimizer
 
@@ -264,22 +287,23 @@ is already recorded (optimize, run, copy the result to R):
   2.56 ms) and at 1e7 rows 0.72 ms slower (5.78 against 5.05 ms, 14%).
 - Up to 1e5 rows the time of a call does not depend on the number of rows. The
   eager pipeline takes 1.80 to 1.83 ms from 10 to 1e5 rows, and lazy takes 1.75
-  to 1.79 ms. That is the per-call floor: the work cuplyr does in the R session,
-  such as argument checks and the new schema.
+  to 1.79 ms. That is the per-call floor. Recording the lazy plan, which is work in the R
+  session only, takes 0.92 ms of lazy's 1.77 ms at 1e3 rows (see "Recording a
+  lazy plan").
 - Recording the five-verb lazy plan took 0.92 ms at 1e3 rows and at 1e7 rows.
   It does not depend on the number of rows. Running the recorded plan took
   0.75 ms at 1e3 rows and 4.74 ms at 1e7 rows.
-- Lazy is slower on big tables because it loses overlap. An eager verb returns
-  while its GPU work is still running, so the next verb's R work runs alongside
-  it. Lazy does all its R work first while the GPU waits. Forcing eager to wait
-  after every verb removes the overlap. At 1e7 rows eager took 5.05 ms normally
-  and 5.87 ms with a `gpu_sync()` after each verb, and lazy took 5.78 ms. So
-  lost overlap accounts for all of lazy's 0.72 ms. The overlap grows with the
-  GPU work, which is why the gap shows only on big tables.
+- Lazy is slower on big tables. One likely reason is lost overlap. An eager
+  verb returns while its GPU work is still running, so the next verb's R work
+  runs alongside it. Lazy does all its R work first while the GPU waits. As a
+  test, eager with a `gpu_sync()` after every verb, which removes the overlap,
+  took 5.87 ms at 1e7 rows (5.05 ms without the syncs). That is close to lazy's
+  5.78 ms, which is consistent with lost overlap. It is not proof: the synced
+  run also pays for the extra `gpu_sync()` calls, and it was measured only at
+  1e7 rows, so how the effect grows with the table is not measured.
 - In the optimizer case lazy wins on the bigger table, 5.46 against 7.08 ms at
-  1e7 rows (23% less). At 1e6 rows eager is faster, 1.55 against 1.73 ms. There
-  is too little GPU work for the skipped steps to matter, and lazy pays for
-  recording the plan.
+  1e7 rows (23% less). At 1e6 rows eager is faster, 1.55 against 1.73 ms. We did
+  not measure why.
 - Memory is the reason to prefer lazy. The eager pipeline leaves about 32 bytes
   per row behind until R's next `gc()`: 32.4 MB at 1e6 rows and 324 MB at 1e7
   rows. Run it again before the `gc()` and the pool keeps growing. This run did
@@ -290,9 +314,10 @@ is already recorded (optimize, run, copy the result to R):
   ran `gc()` and `gpu_gc()` and retried the step.
 - Against dplyr with the data on the GPU, both modes are 1.8 to 1.9 times as fast
   at 1e3 rows (3.32 ms against 1.82 eager and 1.77 lazy), 10 times as fast at
-  1e6 rows, and 45 to 52 times at 1e7 rows. With the upload and the collect
-  counted, lazy cuplyr is 1.6 times as fast at 1e3 rows, 3.3 times at 1e6 rows
-  and 5.1 times at 1e7 rows.
+  1e6 rows, and 45 to 52 times at 1e7 rows (dplyr's 263 ms from the first
+  table). With the upload and the collect counted, lazy cuplyr is 1.6 times as
+  fast at 1e3 rows, 3.3 times at 1e6 rows and 5.1 times at 1e7 rows (dplyr's
+  228 ms from the second table).
 
 ## Where the GPU loses
 
@@ -302,9 +327,10 @@ is already recorded (optimize, run, copy the result to R):
   1.8 times as fast, but that saves under 2 ms.
 - Transfers. Moving data costs more than computing on it. Uploading 1e7 rows
   (280 MB) takes 38.4 ms and collecting all of them 75.2 ms, 7.6 and 14.9 times
-  the 5.05 ms of the eager pipeline. If you upload, run one cheap verb and
-  collect the rows, the GPU gains little or loses: 0.82 ms against dplyr's
-  0.34 ms at 1e3 rows, 74.2 against 96.1 ms at 1e7 rows.
+  the 5.05 ms of the eager pipeline. Most of the collect time is R getting fresh
+  memory for the result (see "Transfers (4 columns)"). If you upload, run
+  `filter()` and collect the kept rows, the GPU gains little or loses: 0.82 ms
+  against dplyr's 0.34 ms at 1e3 rows, 74.2 against 96.1 ms at 1e7 rows.
 - CPU fallbacks. Some expressions have no GPU translation, so cuplyr evaluates
   them in R and copies data across. This is silent by default. Set
   `options(cuplyr.fallback = "warn")` to be told, or `"error"` to forbid it. The

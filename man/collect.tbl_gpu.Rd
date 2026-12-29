@@ -83,11 +83,13 @@ this can be slow and memory-intensive. Best practice is to:
 
 \subsection{Performance}{
 
-Collecting copies the whole table from the GPU to R, so it costs time in
+Collecting builds a table in R from the GPU table, so it costs time in
 proportion to the size of the result. On an NVIDIA GeForce RTX 5070 with
 cuplyr 0.2.0.9000 (measured on 2026-12-29), collecting 1e7 rows of 4 columns
-(280 MB in R) took 75.2 ms, and 1e6 rows (28 MB) took 7.04 ms. Uploading the
-same 1e7 rows with \code{tbl_gpu()} took 38.4 ms. Your card, driver and table will
+(280 MB in R) took 75.2 ms, and 1e6 rows (28 MB) took 7.04 ms. At 1e7 rows
+most of that time is R getting fresh memory from the system for the 280 MB
+result, not the copy from the GPU. Uploading the same 1e7 rows with
+\code{tbl_gpu()} took 38.4 ms. Your card, driver and table will
 differ. \code{vignette("performance", package = "cuplyr")} gives the method and
 the other timings.
 }
