@@ -88,7 +88,9 @@ sort).
 \item \code{cuplyr.sorted_min_rows} (\code{CUPLYR_SORTED_MIN_ROWS}): a whole number of
 rows, 0 or more; sets the row threshold of every sorted fast path when the
 GPU binding loads (0: each route runs whatever the size; the test suite
-runs its parity tests this way). Unset (the default): each route keeps its
+runs its parity tests this way). It also sets the row threshold of the
+text route of \code{collect()} (a text column with repeated values is encoded
+on the GPU first). Unset (the default): each route keeps its
 own threshold.
 \item \code{cuplyr.check_schema_cache} (\code{CUPLYR_CHECK_SCHEMA_CACHE}): \code{TRUE} or
 \code{FALSE} (the default); checks the cached schema of every lazy table on use

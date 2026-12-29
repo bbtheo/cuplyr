@@ -783,6 +783,30 @@ test_that("perf: transfer_download_1e7", {
   }, calibration = "transfer")
 })
 
+# collect() of one text column of 1e6 rows (#410): 50,000 distinct strings take the
+# encoded route (R makes one string per key); all-distinct strings do not, and the
+# benchmark guards what the sketch costs when the route is not taken.
+test_that("perf: collect_text_repeated_1e6", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  gt <- tbl_gpu(data.frame(s = sprintf("key%06d", sample.int(5e4, 1e6, replace = TRUE))),
+                lazy = FALSE)
+
+  expect_no_perf_regression("collect_text_repeated_1e6", function() {
+    collect(gt)
+  }, calibration = "transfer")
+})
+
+test_that("perf: collect_text_distinct_1e6", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  gt <- tbl_gpu(data.frame(s = sprintf("key%07d", sample.int(1e6))), lazy = FALSE)
+
+  expect_no_perf_regression("collect_text_distinct_1e6", function() {
+    collect(gt)
+  }, calibration = "transfer")
+})
+
 # --- checked integer arithmetic and rolling windows -----------------------------
 
 perf_int_df <- local({

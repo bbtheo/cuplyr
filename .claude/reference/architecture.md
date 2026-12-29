@@ -767,7 +767,8 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
 
 - The check costs about 0.045 ms and one host sync, so each route has a row threshold: `arrange`
   4,000,000, `arrange_string` 10,000, `window` 100,000, `summarise` 100,000, `distinct` 3,000,000,
-  `n_distinct` 10,000.
+  `n_distinct` 10,000, `collect_text` 50,000 (not a sortedness check: the row threshold of
+  `collect()`'s text route, see "Transfers and streams").
 - **Exact class** (`arrange`, `window`): the check uses the sort's own comparator, orders and null
   order, so the stable permutation would be the identity. Any key type may take it.
 - **Switching class** (`summarise`, `distinct`, `n_distinct`): another algorithm with its own
@@ -937,6 +938,18 @@ switches, which are read only by the load that creates the resource.
 - The buffer pool is never destroyed by a static destructor: CUDA may be gone at exit.
 - A verb returns when its work is queued. A timing needs `gpu_sync()`. `collect()` and `print()`
   wait by themselves.
+- **Text to R** (`gpu_to_character()`, `transfer_io.cpp`): R's lookup of one string per row is
+  most of a `collect()` of text. From `collect_text` rows (the sorted-path threshold, so
+  `gpu_sorted_min_rows()` and `cuplyr.sorted_min_rows` reach it) and when
+  `cudf::approx_distinct_count` is at most a share of the rows (0.7), the column is encoded with
+  `cudf::dictionary::encode()`, R makes one string per key (under `Rcpp::unwindProtect()`, so a
+  NUL byte's R error frees the device dictionary) and every row gets its key by its code (null
+  rows are NA; the index under a null is never read). `std::bad_alloc` in the sketch or the encode
+  gives today's route, as does a column that does not qualify; a wrong estimate costs time, never
+  a value. Every path to R takes it (`collect()`, `pull()`, group keys, `group_split()`, CPU
+  fallbacks); factor levels never do (`keys_to_character()`: keys are distinct by definition).
+  Test hooks: `gpu_collect_text_max_share(x)` (NA reads; a share >= 1 forces the route and skips
+  the sketch) and `gpu_sorted_hits()[["collect_text"]]`, one hit per column filled from codes.
 
 ## Per-call cost
 
