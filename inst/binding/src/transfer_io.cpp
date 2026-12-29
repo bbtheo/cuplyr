@@ -663,27 +663,75 @@ static void fill_text(const cudf::column_view& col, CharacterVector& result) {
 }
 
 // Above this share of distinct values the strings themselves are the whole cost
-// (the share of rows; test hook gpu_collect_text_max_share()). A value >= 1 forces
-// the route: the estimate is not made.
+// (the share of the non-null rows; test hook gpu_collect_text_max_share()). A value
+// >= 1 forces the route: the estimate is not made. A value <= 0 never takes it.
 static std::atomic<double> g_collect_text_max_share{0.7};
 
+// The keys of a dictionary as R strings, one CHARSXP per key, in `out` (length =
+// the number of keys, protected by the caller). False, with `out` left empty, when a
+// key holds a NUL byte or is longer than R can hold: the caller then takes today's
+// route, which raises today's error for the first such string in row order.
+//
+// Everything that can throw or has a destructor happens before the R strings are
+// made: the keys' offsets and bytes come down to host buffers first (check_cuda
+// and `new` throw C++ exceptions, which must not cross R_UnwindProtect's C frames).
+// The region under Rcpp::unwindProtect() holds only Rf_mkCharLenCE and
+// SET_STRING_ELT, so the one thing that can still unwind it, an R memory error,
+// is turned into a C++ exception by Rcpp after the region has been left.
+template <typename OffT>
+static bool make_key_strings(const cudf::column_view& keys, CharacterVector& out) {
+    const size_type n = keys.size();
+    cudf::strings_column_view sv(keys);
+    std::unique_ptr<OffT[]> off(new OffT[static_cast<size_t>(n) + 1]);
+    download_copy<OffT>(sv.offsets().data<OffT>() + keys.offset(), n + 1, off.get());
+    const int64_t base = static_cast<int64_t>(off[0]);
+    const size_t total = static_cast<size_t>(off[n] - off[0]);
+
+    std::unique_ptr<char[]> bytes(new char[total + 1]);
+    if (total > 0) {
+        staging::download_chunks(sv.chars_begin(cudf::get_default_stream()) + base, total, 1,
+            [&](const char* host, size_t at, size_t nb) { std::memcpy(bytes.get() + at, host, nb); });
+    }
+    if (total > 0 && std::memchr(bytes.get(), 0, total) != nullptr) return false;
+    for (size_type i = 0; i < n; ++i) {
+        if (static_cast<int64_t>(off[i + 1]) - static_cast<int64_t>(off[i]) >
+            static_cast<int64_t>(std::numeric_limits<int>::max())) return false;
+    }
+    HostValidity v(keys);   // encode() makes no null keys; a null one is NA, never read
+
+    const char* chars = bytes.get();
+    const OffT* o = off.get();
+    SEXP dst = out;
+    Rcpp::unwindProtect([=]() -> SEXP {
+        for (size_type i = 0; i < n; ++i) {
+            const int len = static_cast<int>(static_cast<int64_t>(o[i + 1]) - static_cast<int64_t>(o[i]));
+            if (len > 0) {
+                SET_STRING_ELT(dst, i, Rf_mkCharLenCE(chars + (static_cast<int64_t>(o[i]) - base),
+                                                      len, CE_UTF8));
+            }
+        }
+        return R_NilValue;
+    });
+    if (v.any()) v.for_each_null(n, [&](size_type i) { SET_STRING_ELT(out, i, NA_STRING); });
+    return true;
+}
+
 // Fill `result` from a dictionary with string keys and INT32 indices: every key
-// becomes one CHARSXP and every row a pointer to it. The keys are made under
-// unwindProtect(), so an R error (a NUL byte) unwinds the C++ frames and frees the
-// caller's device column.
-static void fill_from_dictionary(const cudf::column_view& dict, CharacterVector& result) {
+// becomes one CHARSXP and every row a pointer to it. False, with `result` untouched,
+// when a key cannot be made into an R string (see make_key_strings()).
+static bool fill_from_dictionary(const cudf::column_view& dict, CharacterVector& result) {
     const cudf::column_view keys = cudf::dictionary_column_view(dict).keys();
     const cudf::column_view& ic = dict.child(0);
     const size_type nkeys = keys.size();
     CharacterVector key_strings(nkeys);   // protects every key's CHARSXP below
     if (nkeys > 0) {
-        Rcpp::unwindProtect([&]() -> SEXP {
-            fill_text(keys, key_strings);
-            return R_NilValue;
-        });
+        const bool made = keys.child(0).type().id() == type_id::INT64
+                              ? make_key_strings<int64_t>(keys, key_strings)
+                              : make_key_strings<int32_t>(keys, key_strings);
+        if (!made) return false;
     }
-    std::vector<SEXP> key(nkeys);
-    for (size_type i = 0; i < nkeys; ++i) key[i] = STRING_ELT(key_strings, i);
+    // Nothing below allocates R memory, so the pointers stay valid.
+    const SEXP* key = STRING_PTR_RO(key_strings);
 
     HostValidity v(dict);
     const bool nulls = v.any();
@@ -703,27 +751,36 @@ static void fill_from_dictionary(const cudf::column_view& dict, CharacterVector&
             }
         });
     if (out_of_range) Rcpp::stop("collect(): a dictionary code is outside its keys");
+    return true;
 }
 
 // Text whose values repeat, encoded on the GPU first: R then looks up each
 // distinct string once instead of once per row. False, with `result` untouched,
-// when the values hardly repeat (looking up the strings is the whole cost then)
-// or the GPU has no room for the sketch or the codes.
+// when the route would not pay or cannot run: the values hardly repeat (looking up
+// the strings is the whole cost then), the GPU has no room for the sketch or the
+// codes, or a key has a NUL byte (today's route then raises today's error).
+//
+// The rule counts the non-null rows only: a null row costs no lookup on either
+// route, and cudf's sketch leaves nulls out, so the route is taken when the estimate
+// of distinct values is at most `share` of the non-null rows. A column with no
+// non-null row has nothing to gain and never takes it (unless forced).
 static bool fill_encoded(const cudf::column_view& col, CharacterVector& result) {
-    const size_type n = col.size();
     const double share = g_collect_text_max_share.load(std::memory_order_relaxed);
+    if (share <= 0) return false;
     std::unique_ptr<cudf::column> dict;
     try {
         if (share < 1.0) {
+            const size_type non_null = col.size() - col.null_count();
+            if (non_null == 0) return false;
             const cudf::approx_distinct_count sketch(cudf::table_view({col}));
-            if (static_cast<double>(sketch.estimate()) > share * static_cast<double>(n)) return false;
+            if (static_cast<double>(sketch.estimate()) > share * static_cast<double>(non_null)) return false;
         }
         dict = cudf::dictionary::encode(col);
     } catch (const std::bad_alloc&) {   // rmm::out_of_memory is one
         return false;
     }
     if (dict->view().num_children() != 2 || dict->view().child(0).type().id() != type_id::INT32) return false;
-    fill_from_dictionary(dict->view(), result);
+    if (!fill_from_dictionary(dict->view(), result)) return false;
     cuplyr::sorted_path::hit(cuplyr::sorted_path::Site::CollectText);
     return true;
 }

@@ -281,7 +281,7 @@ cuplyr_option_registry <- list(
   sorted_min_rows = opt_new(
     "sorted_min_rows", NA_real_, "CUPLYR_SORTED_MIN_ROWS",
     opt_parse_rows, opt_unset_na(blank = TRUE),
-    "Internal: row threshold of every sorted fast path (unset: each route's own; 0: every route runs). Read when the binding loads.",
+    "Internal: row threshold of every sorted fast path and of the text route of collect() (unset: each route's own; 0: every route runs). Read when the binding loads.",
     "a whole number of rows, 0 or more",
     internal = TRUE, default_label = "each route's own threshold"
   ),

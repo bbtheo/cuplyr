@@ -940,16 +940,24 @@ switches, which are read only by the load that creates the resource.
   wait by themselves.
 - **Text to R** (`gpu_to_character()`, `transfer_io.cpp`): R's lookup of one string per row is
   most of a `collect()` of text. From `collect_text` rows (the sorted-path threshold, so
-  `gpu_sorted_min_rows()` and `cuplyr.sorted_min_rows` reach it) and when
-  `cudf::approx_distinct_count` is at most a share of the rows (0.7), the column is encoded with
-  `cudf::dictionary::encode()`, R makes one string per key (under `Rcpp::unwindProtect()`, so a
-  NUL byte's R error frees the device dictionary) and every row gets its key by its code (null
-  rows are NA; the index under a null is never read). `std::bad_alloc` in the sketch or the encode
-  gives today's route, as does a column that does not qualify; a wrong estimate costs time, never
-  a value. Every path to R takes it (`collect()`, `pull()`, group keys, `group_split()`, CPU
+  `gpu_sorted_min_rows()` and `cuplyr.sorted_min_rows` reach it) the column is encoded with
+  `cudf::dictionary::encode()` when `cudf::approx_distinct_count` is at most a share (0.7) of its
+  **non-null** rows: a null row costs no lookup on either route and the sketch leaves nulls out,
+  so nulls count neither for nor against; a column with no non-null row never takes it, a share
+  of 0 or less never, a share >= 1 always (no sketch). R then makes one string per key and every
+  row gets its key by its code (null rows are NA; the index under a null is never read).
+  `std::bad_alloc` in the sketch or the encode gives today's route, as does a column that does not
+  qualify or whose keys hold a NUL byte (or a string past R's limit): today's route then raises
+  today's error, naming the first such string in row order. A wrong estimate costs time, never a
+  value. Every path to R takes it (`collect()`, `pull()`, group keys, `group_split()`, CPU
   fallbacks); factor levels never do (`keys_to_character()`: keys are distinct by definition).
-  Test hooks: `gpu_collect_text_max_share(x)` (NA reads; a share >= 1 forces the route and skips
-  the sketch) and `gpu_sorted_hits()[["collect_text"]]`, one hit per column filled from codes.
+  Rule for the keys (`make_key_strings()`): a C++ exception must never cross `R_UnwindProtect`'s
+  C frames, so the keys' offsets and bytes (64-bit offsets possible) are downloaded to host
+  buffers first, the NUL / length check runs on them, and the region under `Rcpp::unwindProtect()`
+  holds only `Rf_mkCharLenCE` and `SET_STRING_ELT` (what remains is R's own memory error). Keep
+  anything that can throw or has a destructor out of it. Test hooks:
+  `gpu_collect_text_max_share(x)` (NA reads) and `gpu_sorted_hits()[["collect_text"]]`, one hit per
+  column filled from codes.
 
 ## Per-call cost
 

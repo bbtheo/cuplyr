@@ -483,7 +483,7 @@
 
 * `collect()` of a text column whose values repeat makes each distinct string
   once instead of one per row, so it returns sooner. From 50,000 rows on, when
-  at most about 70% of the values differ, the GPU encodes the column and R
+  at most about 70% of the values (not counting `NA`) differ, the GPU encodes the column and R
   looks up only the distinct strings; the vector is the same, `NA`, `""` and
   encodings included, and `pull()`, `group_split()` and group keys gain the
   same way. Columns that hardly repeat, and factor levels, keep the old route
