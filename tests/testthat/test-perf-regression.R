@@ -1154,8 +1154,8 @@ test_that("perf: arrange_text_distinct_eager", {
   }, calibration = "kernel")
 })
 
-# A unique key before the text key: the sort never compares the text, so the route must
-# leave it alone (the estimate of the keys before it is this id's cost).
+# A unique key before the text key: only a leading text key is ranked, so this is main's
+# string sort with no extra GPU work.
 test_that("perf: arrange_unique_then_text_eager", {
   skip_if_no_gpu()
   set.seed(20261229)
@@ -1172,8 +1172,8 @@ test_that("perf: arrange_unique_then_text_eager", {
 })
 
 # Mostly distinct text after a key of 1e4 values: ranking would sort 7.5e5 distinct strings
-# where the string sort compares only within groups of ~100 rows, so the route must leave it
-# alone (the estimates of the key and of the text are this case's cost).
+# where the string sort compares only within groups of ~100 rows. Only a leading text key is
+# ranked, so this is main's string sort with no extra GPU work.
 test_that("perf: arrange_text_after_key_eager", {
   skip_if_no_gpu()
   set.seed(20261229)

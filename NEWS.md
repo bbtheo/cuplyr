@@ -511,12 +511,13 @@
 
 * `arrange()` and the window functions (`row_number()`, `lag()`, `min_rank()`,
   `cumsum()`, ... under `group_by()` or `order_by`) are much faster when a text
-  column is the sort or group key and its values repeat, from 10,000 rows on:
-  the distinct strings are sorted once and the rows by that rank, so a 4e6-row
-  table with 500 distinct values sorts several times faster. The row order is
-  unchanged (bytes of the UTF-8 text, `NA` last, ties in input order). Text
-  that is mostly distinct keeps the string sort, and so does a text key after
-  other keys when an estimate of both says ranking would not pay (#409).
+  column leads the sort and its values repeat, from 10,000 rows on: the
+  distinct strings are sorted once and the rows by that rank, so a 4e6-row
+  table with 500 distinct values sorts several times faster. The text key that
+  leads is `arrange()`'s first key, a window function's first group key, or
+  its first order key when it is not grouped; later text keys sort as before.
+  The row order is unchanged (bytes of the UTF-8 text, `NA` last, ties in input
+  order). Text that is mostly distinct keeps the string sort (#409).
 
 ## Minor improvements and bug fixes
 

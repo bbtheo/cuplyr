@@ -774,34 +774,22 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   equality, so only an allowlist of key types takes it. Doubles never do, because grouping and
   sorting treat NaN, `NA` and -0 differently. `distinct` leaves out strings, where it is slower.
 - `cudf::unique_count()` returns 0 for an all-null column. `n_distinct()` of one is 1.
-- **Text rank** (`text_rank.hpp`, route `text_rank`, hit site `text_rank`): a text sort key of
-  `arrange()` or a window's group or order key becomes the INT32 rank of its string among the
-  distinct strings (`dictionary::encode()`, then a sort of the keys and its inverse), so the row
-  sort sorts integers. Same order and ties as the strings (libcudf compares bytes). It runs
-  after the sorted check, which sees the strings, and only when a sort is needed. Threshold 10,000
-  rows (`gpu_sorted_min_rows()["text_rank"]`; 0 also skips every estimate and ranks every text
-  key with a value, which is what the `sorted0` shard exercises). Above it:
-  - the first key is ranked when its `approx_distinct_count()` is at most 80 % of its rows;
-  - a key after others (the earlier sort keys, ranks standing in for earlier text; in a window
-    the group keys first) is ranked when `text_rank_pays_after()`'s cost model says ranking
-    beats the string sort: ranking costs an encode and a sort of the D distinct strings, which
-    in libcudf takes time per byte the strings share at their start; the string sort compares
-    the text only between rows tied on the keys before, reading the shared bytes of different
-    strings and all bytes of equal ones. Inputs: estimated distinct rows of the keys before
-    (over 10 % of the rows: never), of the text (over 30 %: never) and, only when the bounds
-    leave it open, of both together; mean length and shared start from 64 sampled rows. Text
-    of at most 64 values whose rows repeat 20 times or more with the keys before is always
-    ranked. Below 250,000 rows nothing else is; from there the model decides, with a margin of
-    0.5 ms per 1e6 rows. Constants fitted on the RTX 5070 (1.2e4 to 1e6 rows, text 1 to 26
-    bytes, 3 to 7.5e5 values): no measured key it ranks was slower than the string sort, but
-    that few-values text (3 short values after a key of ~80 values: 1.08x at 2e4 rows, 1.06x at
-    1e5). A key it refuses pays its estimates: 1.01 to 1.04x on 25-byte text, 1.04 to 1.10x on
-    8-byte text (whose string sort is short; worst from 2.5e5 to 1e6 rows, where the sample and
-    the joint estimate run). Another GPU may want other constants.
-  - Once a key is left as text, later keys are not ranked either. One hit per key column
-  ranked. Only a lack of GPU memory (`rmm::out_of_memory`) inside the route is absorbed (the
-  string sort runs, no hit); the OOM retry is not involved. In a window the value columns keep
-  their strings; `ops_window.cpp` lists the readers of the key positions.
+- **Text rank** (`text_rank.hpp`, route `text_rank`, hit site `text_rank`): the text key that
+  leads the sort becomes the INT32 rank of its string among the distinct strings
+  (`dictionary::encode()`, then a sort of the keys and its inverse), so the row sort sorts
+  integers there. Same order and ties as the strings (libcudf compares bytes). The leading key is
+  `arrange()`'s first key (with `.by_group`, the first group key), a window's first group key,
+  or in an ungrouped window the first order key (not the constant key). Every later text key
+  keeps the string sort with no extra GPU work: the sort compares it only between rows tied on
+  the keys before it, and no cheap estimate told well when ranking pays there (later-key ranking
+  is a possible follow-up). It runs after the sorted check, which sees the strings, and only
+  when a sort is needed. Threshold 10,000 rows (`gpu_sorted_min_rows()["text_rank"]`; 0 also
+  skips the estimate and ranks a leading text key with a value, which is what the `sorted0`
+  shard exercises). Above it the key is ranked when its `approx_distinct_count()` is at most
+  80 % of its rows. One hit per key ranked. Only a lack of GPU memory (`rmm::out_of_memory`)
+  inside the route is absorbed (the string sort runs, no hit); the OOM retry is not involved.
+  `arrange()` frees the rank before its gather. In a window the value columns keep their
+  strings; `ops_window.cpp` lists the readers of the ranked key position.
   `slice_min()`/`slice_max()`, joins and `summarise()` sort strings themselves and don't use it.
 - Measured and dropped: a sort-merge join for sorted keys, and `distinct()` on sorted strings.
 - Tests set the thresholds with `gpu_sorted_min_rows()` and count the paths taken with

@@ -292,7 +292,7 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
         // its with_order()/nth() tie it with NA, last. libcudf would sort it above +Inf. The
         // value columns keep their NaN.
         std::vector<std::unique_ptr<cudf::column>> nan_nulled_keepalive;
-        std::vector<std::unique_ptr<cudf::column>> ranks;  // text keys' ranks (text_rank.hpp), which `needed` may view
+        std::unique_ptr<cudf::column> rank;  // the leading text key's rank (text_rank.hpp), which `needed` may view
         for (int i = 0; i < order_idx_r.size(); ++i) {
             int idx = order_idx_r[i];
             if (idx < 0 || idx >= n_input) {
@@ -331,23 +331,27 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
             if (sorted_path::check(sorted_path::Route::Window, sort_keys, orders, null_precs)) {
                 sorted_path::hit(sorted_path::Site::Window);
             } else {
-                // Text group and order keys become INT32 ranks (text_rank.hpp), here and not
-                // before the check above, which looked at the strings: a sorted table encodes
-                // nothing. A key position is only read, after this point, for which rows are
-                // equal and in what order, and ranks give both exactly as the strings do
-                // (equal strings, equal ranks; byte order, rank order; nulls kept):
+                // The key that leads the sort, when it is text, becomes INT32 ranks
+                // (text_rank.hpp): the first group key, or in an ungrouped frame the first
+                // order key (position 1, after the constant key; a frame without groups or an
+                // order never gets here). Later text keys stay text. Here and not before the
+                // check above, which looked at the strings: a sorted table encodes nothing.
+                // That position is only read, after this point, for which rows are equal and
+                // in what order, and ranks give both exactly as the strings do (equal
+                // strings, equal ranks; byte order, rank order; nulls kept):
                 //  - the sort and the gather below (the gather carries the rank column);
-                //  - the groupby's keys (sorted::YES, equality only) and `n`, COUNT_ALL and
-                //    the group sizes, which count rows through key column 0;
-                //  - the rank scans on the first order column (ties and order) and
+                //  - as the first group key: the groupby's keys (sorted::YES, equality only)
+                //    and `n`, COUNT_ALL and the group sizes, which count rows through key
+                //    column 0; rolling windows (grouped_rolling_window() and RollRows: group
+                //    bounds and row numbers from the keys), shift (lag/lead), nth/first/last
+                //    (positions in a group) and the sum rescan (groups only);
+                //  - as the first order key: the rank scans on it (ties and order) and
                 //    percent_rank's non-null count of it;
-                //  - rolling windows (grouped_rolling_window() and RollRows: group bounds and
-                //    row numbers from the keys), shift (lag/lead), nth/first/last (positions
-                //    in a group) and the sum rescan (groups only);
                 //  - the scatter back, which uses `perm` and no key.
                 // A value column is its own entry of `needed` (value_pos), copied from the
                 // table's original column: lag(g) grouped by g still reads strings.
-                rank_text_keys(needed, group_indices.size() == 0 ? 1 : 0, n_sort_keys, ranks);
+                const std::size_t lead = group_indices.size() == 0 ? 1 : 0;
+                if ((rank = text_rank(needed[lead]))) needed[lead] = rank->view();
                 const cudf::table_view ranked_keys(
                     std::vector<cudf::column_view>(needed.begin(), needed.begin() + n_sort_keys));
                 perm = cudf::stable_sorted_order(ranked_keys, orders, null_precs);
