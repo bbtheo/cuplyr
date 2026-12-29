@@ -28,11 +28,11 @@ passes. This article measures what they buy.
 
 The GPU pays off from the smallest table we measured, 10 rows, for a pipeline of
 five verbs. dplyr was slower at every size up to 1e7 rows. That holds with the
-data already on the GPU and with the upload counted. Up to 1e4
-rows the gain is under 2 ms, so it rarely matters. On a small table, one
-`filter()` or `mutate()` takes about as long as in dplyr, and a `filter()` with
-the upload and the collect counted is slower. All figures are from warm runs,
-not from the first call of a session, on 2026-12-29 on an RTX 5070.
+data already on the GPU and with the upload counted. Up to 1e4 rows the gain is
+under 2 ms, so it rarely matters. On a small table, one `filter()` or `mutate()`
+takes about as long as in dplyr, and a `filter()` with the upload and the
+collect counted is slower. All figures are from warm runs, not from the first
+call of a session, on 2026-12-29 on an RTX 5070.
 
 Use lazy (the default) for pipelines. It is not faster in general. On the
 five-verb pipeline it ties with eager up to 1e6 rows and is 0.72 ms slower at
@@ -305,9 +305,9 @@ is already recorded (optimize, run, copy the result to R):
 - Against dplyr with the data on the GPU, both modes are 1.8 to 1.9 times as
   fast at 1e3 rows (3.32 ms against 1.82 eager and 1.77 lazy), 10 times as fast
   at 1e6 rows, and 45 to 52 times at 1e7 rows (dplyr's 263 ms from the first
-  table). With the upload counted, lazy cuplyr is 1.6 times as
-  fast at 1e3 rows, 3.3 times at 1e6 rows and 5.1 times at 1e7 rows
-  (dplyr's 228 ms from the second table).
+  table). With the upload counted, lazy cuplyr is 1.6 times as fast at 1e3 rows,
+  3.3 times at 1e6 rows and 5.1 times at 1e7 rows (dplyr's 228 ms from the
+  second table).
 
 ## Where the GPU loses
 
@@ -334,8 +334,8 @@ is already recorded (optimize, run, copy the result to R):
 
 - Upload once, keep the data on the GPU, and collect once at the end.
 - Use lazy for pipelines, especially on big tables and in loops. Don't expect it
-  to be faster, except where the optimizer can cut work. Its gain is that
-  intermediates don't pile up.
+  to be faster, except on big tables where the optimizer can cut work. Its
+  gain is that intermediates don't pile up.
 - Use eager for interactive exploration and single calls where you want each
   result at once.
 - To branch from a shared prefix, `compute()` it once and build the branches
@@ -414,7 +414,7 @@ c(eager = per_call(function() collect(pipeline(eg))),
 c(eager = held_mb(function() collect(pipeline(eg))),
   lazy  = held_mb(function() collect(pipeline(lz))))
 
-# Upload and collect counted
+# From a data frame: upload counted
 c(lazy  = per_call(function() collect(pipeline(tbl_gpu(df)))),
   dplyr = per_call(function() pipeline(tb)))
 ```

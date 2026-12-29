@@ -767,8 +767,8 @@
   date. The README, `vignette("getting-started")`,
   `vignette("complex-analysis")` and `vignette("performance")` say in the same
   words when the GPU pays off: for a five-verb pipeline, from the smallest
-  table measured (10 rows), with the data on the GPU and with the upload and
-  collect counted. The README, `vignette("performance")` and
+  table measured (10 rows), with the data on the GPU and with the upload
+  counted. The README, `vignette("performance")` and
   `?collect.tbl_gpu` say that most of the 75.2 ms to collect 1e7 rows is R
   getting memory for the result, not the copy from the GPU. In
   `vignette("query-optimization")`, "below" always means closer to the source
