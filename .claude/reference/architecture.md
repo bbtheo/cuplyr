@@ -802,9 +802,11 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   file goes to `gpu_parquet_probe()`, libcudf's metadata read plus a 0-row read, as does every
   file when `parquet_footer_walk(FALSE)` (the tests' oracle). Many files are walked on up to 8
   threads (plain C++ only, never more than the cores, one per 4 files). Files that give the same
-  answer are compared once in R (`which`). `scan_check_files()` walks the footers again at each
-  run, compares fingerprints and gives the read the statistics verdict of those fresh footers
-  (an eager read has the open's, a moment old); the footers are not kept between calls.
+  answer are compared once in R (`which`); the answers are looked up by a hash, so files that all
+  differ (pandas puts the row count in `ARROW:schema`) are not compared with each other.
+  `scan_check_files()` walks the footers again at each run, compares fingerprints and gives the
+  read the statistics verdict of those fresh footers (an eager read has the open's, a moment old);
+  the footers are not kept between calls.
 - **One libcudf parse per read.** Opening walks each footer once; `gpu_parquet_read()` hands libcudf
   one parse of the footers (`read_parquet_footers()`)
   and reads with `read_parquet(sources, metadata, options)`; the returned names and types are
@@ -820,6 +822,13 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   read too, by page number. So a bad index of a column that is read (a pushed filter's included) is
   `cuplyr_error_parquet_invalid` at the read (the open succeeds, since the walk does not read the
   index), and a bad one of any other column is dropped from the metadata libcudf gets.
+  Two things that a valid file can have are dropped whether the column is read or not: the index of
+  a chunk without pages in a row group without rows (libcudf takes the first page of the empty
+  list), and the text sizes per page (`unencoded_byte_array_data_bytes`) unless none is negative
+  and they add up to the chunk's total in the footer's `size_statistics`, because libcudf sizes its
+  text buffer by them. Without them 26.10 works the sizes of those pages out itself and 26.02 goes
+  by the page headers for the whole read; a file with sizes but no total pays for that. Sizes moved
+  between pages under the right total are not seen.
   `null_pages`, `min_values` and `max_values` are not checked: only libcudf's experimental hybrid
   scan reads them. That is so in 26.02 and 26.10; look again when libcudf changes.
 - **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min

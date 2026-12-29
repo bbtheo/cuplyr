@@ -119,3 +119,49 @@ test_that("a page count far too large in a list column that isn't read doesn't s
   expect_identical(nrow(want), 3L)
   expect_identical(pi_read(f, columns = "x"), want)
 })
+
+test_that("the index of a chunk without pages in a row group without rows is dropped, not an error", {
+  skip_if_no_gpu()
+  # the full file and a second row group: no rows, a dictionary page per column, empty page lists
+  f <- pi_file("group_without_pages")
+  want <- pi_rows()
+  for (lazy in c(FALSE, TRUE)) {
+    expect_identical(pi_read(f, lazy = lazy), want)
+    expect_identical(pi_read(f, columns = "s", lazy = lazy), want["s"])
+    expect_identical(pi_read(f, columns = "i", lazy = lazy), want["i"])
+  }
+  expect_identical(as.data.frame(collect(filter(read_parquet_gpu(f, lazy = TRUE), i > 8L))),
+                   want[!is.na(want$i) & want$i > 8L, , drop = FALSE], ignore_attr = "row.names")
+  two <- pi_read(c(f, pi_file("full")))
+  expect_identical(two, rbind(want, want), ignore_attr = "row.names")
+})
+
+test_that("page sizes of a text column that don't add up to the footer's total are not used", {
+  skip_if_no_gpu()
+  # the fixture has the total too (94,116); its sizes are 37,646, 37,648 and 18,822 bytes, three
+  # bytes each in the file (zigzag varints), so each can be changed in place
+  b <- readBin(pi_file("text_total"), "raw", file.size(pi_file("text_total")))
+  at <- pi_find(b, as.raw(c(0x9c, 0xcc, 0x04, 0xa0, 0xcc, 0x04, 0x8c, 0xa6, 0x02)))
+  total <- pi_find(b, as.raw(c(0xc8, 0xbe, 0x0b)))
+  num <- function(x) as.raw(c(x %% 128 + 128, x %/% 128 %% 128 + 128, x %/% 16384))
+  size <- function(v) num(if (v < 0) -2 * v - 1 else 2 * v)
+  expect_identical(b[at + 0:8], c(size(37646), size(37648), size(18822)))
+  expect_identical(b[total + 0:2], size(94116))
+  want <- pi_rows()
+  f <- withr::local_tempfile(fileext = ".parquet")
+  # (sizes, total)
+  cases <- list(intact = list(c(37646, 37648, 18822), 94116), zero = list(c(0, 0, 0), 94116),
+                one_more = list(c(37647, 37648, 18822), 94116), one_less = list(c(37646, 37648, 18821), 94116),
+                negative = list(c(-2, 75296, 18822), 94116), other_total = list(c(37646, 37648, 18822), 5),
+                negative_total = list(c(37646, 37648, 18822), -5))
+  for (nm in names(cases)) {
+    x <- b
+    x[at + 0:8] <- unlist(lapply(cases[[nm]][[1L]], size))
+    x[total + 0:2] <- size(cases[[nm]][[2L]])
+    writeBin(x, f)
+    expect_identical(pi_read(f), want, info = nm)
+    expect_identical(pi_read(f, columns = "s"), want["s"], info = nm)
+    expect_identical(pi_read(f, columns = "i"), want["i"], info = nm)
+  }
+  expect_identical(collect(tbl_gpu(data.frame(a = 1:3)))$a, 1:3)
+})

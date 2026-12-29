@@ -48,6 +48,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -546,10 +547,29 @@ List gpu_parquet_probe(CharacterVector paths) {
 
 namespace {
 
-// Do two files give the same answer to R (their columns, types, key-values, untrusted statistics)?
-bool same_answer(const cuplyr::FooterInfo& a, const cuplyr::FooterInfo& b) {
-    return a.names == b.names && a.types == b.types && a.verdict.untrusted == b.verdict.untrusted && a.kv == b.kv;
-}
+// The part of a footer that R is told once for all the files that share it: their columns, types,
+// key-values and untrusted statistics. The hash finds the entry, the comparison decides.
+struct AnswerHash {
+    size_t operator()(const cuplyr::FooterInfo* a) const {
+        const std::hash<std::string> of;
+        size_t h = a->names.size();
+        const auto add = [&](const std::string& s) { h = h * 1000003 ^ of(s); };
+        for (const auto* part : {&a->names, &a->types, &a->verdict.untrusted}) {
+            for (const auto& s : *part) add(s);
+        }
+        for (const auto& kv : a->kv) {
+            add(kv.first);
+            add(kv.second);
+        }
+        return h;
+    }
+};
+struct SameAnswer {
+    bool operator()(const cuplyr::FooterInfo* a, const cuplyr::FooterInfo* b) const {
+        return a->names == b->names && a->types == b->types && a->verdict.untrusted == b->verdict.untrusted &&
+               a->kv == b->kv;
+    }
+};
 
 }  // namespace
 
@@ -570,7 +590,9 @@ List gpu_parquet_open(CharacterVector paths_) {
     NumericVector nrow(n);
     int fail = 0;
     std::vector<List> out;
-    std::vector<size_t> shown;  // the file an entry of `out` was made from; n for one libcudf gave
+    // the answers of the walk so far and their entry in `out` (1-based); one libcudf gave is not
+    // among them. Files whose footers all differ must not be compared with each other.
+    std::unordered_map<const cuplyr::FooterInfo*, int, AnswerHash, SameAnswer> seen;
     for (size_t i = 0; i < n; ++i) {
         const cuplyr::FooterInfo& in = got[i];
         if (!in.regular) {
@@ -586,15 +608,13 @@ List gpu_parquet_open(CharacterVector paths_) {
                 break;
             }
             out.push_back(one);
-            shown.push_back(n);
             which[i] = static_cast<int>(out.size());
             nrow[i] = as<double>(one["nrow"]);
             row_groups[i] = as<int>(one["row_groups"]);
             continue;
         }
-        size_t s = 0;
-        while (s < shown.size() && !(shown[s] < n && same_answer(got[shown[s]], in))) ++s;
-        if (s == shown.size()) {
+        const auto [entry, fresh] = seen.try_emplace(&in, static_cast<int>(out.size()) + 1);
+        if (fresh) {
             CharacterVector kv(in.kv.size());
             std::vector<std::string> kk;
             for (size_t j = 0; j < in.kv.size(); ++j) {
@@ -605,9 +625,8 @@ List gpu_parquet_open(CharacterVector paths_) {
             out.push_back(List::create(_["nrow"] = in.nrow, _["row_groups"] = in.row_groups,
                                        _["names"] = utf8_strsxp(in.names), _["types"] = utf8_strsxp(in.types),
                                        _["kv"] = kv, _["stats_bad"] = utf8_strsxp(in.verdict.untrusted)));
-            shown.push_back(i);
         }
-        which[i] = static_cast<int>(s) + 1;
+        which[i] = entry->second;
         nrow[i] = in.nrow;
         row_groups[i] = in.row_groups;
     }
@@ -719,7 +738,7 @@ bool index_fits(const cudf::io::parquet::ColumnChunk& c, int64_t rows, int max_r
             return false;
         }
     }
-    if (np == 0) return rows == 0;
+    if (np == 0) return false;  // (none in a row group without rows: check_page_index() drops it before)
     int64_t at = pages[0].offset;
     if (at < start || pages[0].first_row_index != 0) return false;
     for (size_t i = 0; i < np; ++i) {
@@ -742,10 +761,29 @@ bool index_fits(const cudf::io::parquet::ColumnChunk& c, int64_t rows, int max_r
     return at == end;
 }
 
+// Can the byte sizes of a text chunk's pages be right? libcudf sizes its text buffer by them, so
+// false ones end in an illegal address or in wrong strings. They have to add up to the total the
+// footer gives for the chunk; without that total nothing vouches for them. (index_fits() has
+// checked that there is one per page. Sizes moved from one page to another are not seen.)
+bool text_sizes_add_up(const cudf::io::parquet::ColumnChunk& c) {
+    const auto& stats = c.meta_data.size_statistics;
+    if (!stats || !stats->unencoded_byte_array_data_bytes) return false;
+    int64_t left = *stats->unencoded_byte_array_data_bytes;
+    for (const int64_t size : *c.offset_index->unencoded_byte_array_data_bytes) {
+        if (size < 0 || size > left) return false;  // (so nothing overflows)
+        left -= size;
+    }
+    return left == 0;
+}
+
 // Hold the page index of every column chunk to its pages, in every file, before libcudf sees it.
 // libcudf goes over the indexes of all chunks of a row group it reads, those of columns that
 // aren't read (`names` has the ones that are) too, so none that doesn't fit may stay: in a
 // column that is read it is an error, in any other it is dropped, and libcudf does without it.
+// Two things are dropped whether the column is read or not, because the file can be valid: the
+// index of a chunk without pages in a row group without rows (some writers write one; libcudf
+// takes the first page of the empty list), and text sizes that nothing confirms
+// (text_sizes_add_up()), which libcudf then finds from the pages.
 void check_page_index(std::vector<FileMetaData>& md, const std::vector<std::string>& files,
                       const std::vector<std::string>& names) {
     std::unordered_map<std::string, int> want;
@@ -758,13 +796,18 @@ void check_page_index(std::vector<FileMetaData>& md, const std::vector<std::stri
                 // checked: dropped. libcudf itself refuses the -1 where it goes by indexes. An
                 // element past the schema it would not refuse; its parse gives none.
                 const bool placed = c.schema_idx >= 0 && static_cast<size_t>(c.schema_idx) < col.size();
+                const bool empty = c.offset_index && c.offset_index->page_locations.empty() && rg.num_rows == 0;
                 bool fits = false;
-                if (placed && c.offset_index) {
+                if (placed && c.offset_index && !empty) {
                     const auto& e = md[i].schema[c.schema_idx];
                     fits = index_fits(c, rg.num_rows, e.max_repetition_level, e.max_definition_level);
                 }
-                if (fits) continue;
-                if ((placed && c.offset_index && col[c.schema_idx] >= 0) || (!placed && c.schema_idx >= 0)) {
+                if (fits) {
+                    auto& sizes = c.offset_index->unencoded_byte_array_data_bytes;
+                    if (sizes && !text_sizes_add_up(c)) sizes.reset();
+                    continue;
+                }
+                if ((placed && c.offset_index && !empty && col[c.schema_idx] >= 0) || (!placed && c.schema_idx >= 0)) {
                     Rcpp::stop("the page index of '%s' does not fit its column chunks", files[i].c_str());
                 }
                 // (a column index is of no use to libcudf without its offset index)

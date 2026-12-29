@@ -32,3 +32,30 @@ test_that("keys that fit no column say nothing, and files with and without them 
   # (no text column at all, and the key of a blank name)
   expect_identical(parquet_footer_meta(fm_info("a", "INT32", c(cuplyr.levels. = "1:x"))), none)
 })
+
+test_that("files that say the same share one entry of an open, whatever comes between them", {
+  skip_if_no_gpu()
+  dir <- withr::local_tempdir()
+  put <- function(name, x) {
+    f <- file.path(dir, paste0(name, ".parquet"))
+    write_parquet_gpu(tbl_gpu(x), f)
+    f
+  }
+  lv <- function(...) factor(c("a", "b"), levels = c("a", "b", ...))
+  a <- put("a", data.frame(x = lv()))
+  a2 <- put("a2", data.frame(x = lv()[c(2L, 1L, 1L)]))  # (other rows, same columns and levels)
+  b <- put("b", data.frame(x = lv("c")))
+  d <- put("d", data.frame(y = lv()))
+  nested <- normalizePath(pq_fixture("arrow_nested.parquet"))  # (one the walk leaves to libcudf)
+  out <- gpu_parquet_open(c(a, b, nested, a2, d, nested, b, a))
+  expect_identical(out$fail, 0L)
+  # a file libcudf opened has an entry of its own
+  expect_identical(out$which, c(1L, 2L, 3L, 1L, 4L, 5L, 2L, 1L))
+  expect_length(out$infos, 5L)
+  expect_identical(out$nrow, c(2, 2, 3, 3, 2, 3, 2, 2))
+  expect_identical(lapply(out$infos[c(1L, 2L, 4L)], `[[`, "names"), list("x", "x", "y"))
+  expect_false(identical(out$infos[[1L]]$kv, out$infos[[2L]]$kv))
+  # the error names the first file that differs, also when others before it share an entry
+  err <- expect_error(read_parquet_gpu(c(a, a2, a, b, d), lazy = TRUE), class = "cuplyr_error_parquet_schema_mismatch")
+  expect_match(conditionMessage(err), "b.parquet", fixed = TRUE)
+})

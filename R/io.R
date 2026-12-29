@@ -143,8 +143,10 @@ parquet_probe <- function(paths) {
     return(parquet_probe_all_slow(paths))
   }
   out <- gpu_parquet_open(paths)
+  # (looked up at once: with files that all differ, a search per entry is quadratic)
+  first <- paths[match(seq_along(out$infos), out$which)]
   for (u in seq_along(out$infos)) {
-    parquet_check_names(out$infos[[u]], paths[[match(u, out$which)]])
+    parquet_check_names(out$infos[[u]], first[[u]])
   }
   if (out$fail == 0L) {
     return(out)
