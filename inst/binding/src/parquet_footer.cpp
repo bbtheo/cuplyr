@@ -60,6 +60,8 @@ struct Bad {};  // any malformed byte: unwinds to parquet_footer_verdict()
 
 constexpr int kMaxDepth = 32;
 constexpr size_t kMaxSchema = size_t(1) << 20;  // elements; far past any real table
+constexpr size_t kMaxPath = 1024;                // a chunk's path_in_schema: nesting levels
+constexpr int64_t kMaxRows = int64_t(1) << 56;   // rows of a file the walk answers for
 
 // thrift compact wire types
 enum : int { T_TRUE = 1, T_FALSE = 2, T_I8 = 3, T_I16 = 4, T_I32 = 5, T_I64 = 6,
@@ -488,11 +490,6 @@ private:
         }
         return true;
     }
-    std::string text() {
-        size_t len;
-        const uint8_t* b = r_.binary(len);
-        return std::string(reinterpret_cast<const char*>(b), len);
-    }
 
     void parse() {
         r_.fields(0, [&](int id, int type) {
@@ -532,6 +529,13 @@ private:
         }
     }
 
+    // Only the key-values R reads are kept (ARROW:schema and cuplyr.*): a footer may hold
+    // millions of others, and each copy would cost memory the file's size doesn't pay for.
+    static bool wanted_key(const uint8_t* k, size_t n) {
+        return n >= 7 && (std::memcmp(k, "cuplyr.", 7) == 0 ||
+                          (n == 12 && std::memcmp(k, "ARROW:schema", 12) == 0));
+    }
+
     void read_key_values() {
         int et;
         const size_t size = r_.list_header(et);
@@ -541,14 +545,19 @@ private:
             return;
         }
         for (size_t i = 0; i < size; ++i) {
-            std::string k, v;
+            const uint8_t *k = nullptr, *v = nullptr;
+            size_t klen = 0, vlen = 0;
             r_.fields(1, [&](int id, int type) {
                 if (id != 1 && id != 2) return false;
                 if (type != T_BINARY) return skip_as(type, T_BINARY);
-                (id == 1 ? k : v) = text();
+                if (id == 1) k = r_.binary(klen);
+                else v = r_.binary(vlen);
                 return true;
             });
-            kv_.emplace_back(std::move(k), std::move(v));
+            if (k != nullptr && wanted_key(k, klen)) {
+                kv_.emplace_back(std::string(reinterpret_cast<const char*>(k), klen),
+                                 v != nullptr ? std::string(reinterpret_cast<const char*>(v), vlen) : std::string());
+            }
         }
     }
 
@@ -719,7 +728,8 @@ private:
                 case 3: {
                     if (type != T_I64) return skip_as(type, T_I64);
                     const int64_t n = r_.i64(type);
-                    if (n < 0 || n > (int64_t(1) << 56)) sure_ = false;
+                    // (no addition that could overflow: past the limit the answer is "not sure")
+                    if (n < 0 || n > kMaxRows || rg_rows_ > kMaxRows - n) sure_ = false;
                     else rg_rows_ += n;
                     has_rows = true;
                     return true;
@@ -740,7 +750,7 @@ private:
                 for (size_t j = 0; j < ncol; ++j) read_chunk(j);
                 return true;
             });
-            if (!has_columns || !has_rows || rg_rows_ > (int64_t(1) << 56)) sure_ = false;
+            if (!has_columns || !has_rows) sure_ = false;
         }
         row_groups_ = size;
     }
@@ -781,6 +791,7 @@ private:
                     int pet;
                     const size_t np = r_.list_header(pet);
                     r_.need_type(pet, T_BINARY);
+                    if (np > kMaxPath) throw Bad{};
                     path_.reserve(np);
                     for (size_t k = 0; k < np; ++k) {
                         size_t len;
@@ -966,7 +977,6 @@ FooterVerdict parquet_footer_verdict(const uint8_t* buf, size_t n) {
 FooterInfo parquet_footer_info(const uint8_t* buf, size_t n, uint64_t file_size) {
     FooterInfo out;
     if (buf == nullptr || n == 0) return out;
-    parquet_counts().walk.fetch_add(1, std::memory_order_relaxed);
     Footer f(buf, n);
     out.verdict = f.run();
     try {
@@ -989,7 +999,8 @@ bool read_at(int fd, char* to, size_t n, uint64_t at) {
 
 // The footer's bytes: from the last 4 KB (which hold the whole footer of a table of few
 // columns and row groups), else a second read of the rest. The length the file gives is
-// held to the file's size, so nothing larger than the file is allocated.
+// held to the file's size and to kMaxWalkedFooter, so nothing larger than either is allocated;
+// a longer footer is left to libcudf.
 bool read_footer_at(int fd, uint64_t size, std::string& buf, size_t& len_out) {
     const size_t tail = static_cast<size_t>(std::min<uint64_t>(size, 4096));
     char head[4];
@@ -1000,7 +1011,7 @@ bool read_footer_at(int fd, uint64_t size, std::string& buf, size_t& len_out) {
     }
     const auto* e = reinterpret_cast<const unsigned char*>(&buf[tail - 8]);
     const uint64_t len = uint64_t(e[0]) | uint64_t(e[1]) << 8 | uint64_t(e[2]) << 16 | uint64_t(e[3]) << 24;
-    if (len == 0 || len > size - 12 || len > (256u << 20)) return false;
+    if (len == 0 || len > size - 12 || len > kMaxWalkedFooter) return false;
     len_out = static_cast<size_t>(len);
     if (len + 8 <= tail) {
         buf.erase(0, tail - 8 - len_out);  // the footer first, then its 8 closing bytes
@@ -1033,6 +1044,7 @@ FooterInfo parquet_open_footer(const std::string& path) {
             if (st.st_size >= 12 && read_footer_at(fd, static_cast<uint64_t>(st.st_size), buf, len)) {
                 FooterInfo in = parquet_footer_info(reinterpret_cast<const uint8_t*>(buf.data()), len,
                                                     static_cast<uint64_t>(st.st_size));
+                parquet_counts().walk.fetch_add(1, std::memory_order_relaxed);
                 in.regular = true;
                 out = std::move(in);
             }

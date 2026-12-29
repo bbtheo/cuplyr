@@ -419,9 +419,10 @@ parquet_diff <- function(want, got) {
 #' (`columns =` names no column or is empty), `_file_emptied` (a file emptied
 #' after a `min()`/`max()` typed a plan from its footer), `_write` and
 #' `_compression`.
-#' A file whose page index alone is damaged (its footer is intact) opens without
-#' an error and fails at the read with `cuplyr_error_parquet_invalid`, not when
-#' a lazy table is made.
+#' A file with a page index whose pages don't fit their column chunk (its footer
+#' is intact) opens without an error and fails at the read with
+#' `cuplyr_error_parquet_invalid`, not when a lazy table is made. Only the
+#' columns that are read are held to this.
 #' Several files are read by one libcudf call that doesn't say which file a
 #' problem is in, so those messages say "one of the parquet files". Running out
 #' of GPU memory is `cuplyr_error_gpu_oom`, with the file in the message; a sticky
@@ -526,8 +527,9 @@ parquet_diff <- function(want, got) {
 #' the variable exists, so any value, `0` included, turns the switch on. To turn
 #' it off, call `Sys.unsetenv("LIBCUDF_USE_DEBUG_STREAM_POOL")` after loading
 #' cuplyr and before the first `read_parquet_gpu()` or `write_parquet_gpu()`
-#' call in the session. A lazy `read_parquet_gpu()` counts too: it runs
-#' libcudf's reader when it is called. libcudf creates its stream pool once, so
+#' call in the session. A lazy `read_parquet_gpu()` counts too: it may run
+#' libcudf's reader when it is called (it does for a file whose footer cuplyr
+#' doesn't read itself). libcudf creates its stream pool once, so
 #' unsetting the variable later has no effect.
 #'
 #' @seealso [tbl_gpu()], [collect.tbl_gpu()]
@@ -620,7 +622,9 @@ parquet_make_scan <- function(paths, columns) {
 }
 
 # Hold the files of a scan to what they were when it was opened: an error when one changed.
-# Returns their rows.
+# Returns list(nrow, stats_bad): their rows, and the columns whose statistics are untrusted
+# in the footers as they are now (the INT_MIN check of the read goes by these, not by the
+# open's).
 scan_check_files <- function(scan) {
   paths <- scan$paths
   probe <- parquet_probe(paths)
@@ -658,7 +662,8 @@ scan_check_files <- function(scan) {
                   bullets = c(x = "A min() or max() in this plan was typed from the rows the file had; dplyr types it differently for none.",
                               i = "Call `read_parquet_gpu()` again."))
   }
-  invisible(nrow)
+  list(nrow = nrow,
+       stats_bad = unique(unlist(lapply(infos, function(i) i$stats_bad), use.names = FALSE)) %||% character())
 }
 
 # Read a scan: probe the footers again, compare them with the scan's fingerprint,
@@ -670,7 +675,9 @@ lower_scan <- function(scan, schema, probe = TRUE) {
     return(csv_lower_scan(scan, schema))
   }
   paths <- scan$paths
-  if (probe) scan_check_files(scan)
+  # (a scan made a moment ago has its open's verdict still; else the fresh one from the check)
+  stats_bad <- scan$stats_bad %||% character()
+  if (probe) stats_bad <- scan_check_files(scan)$stats_bad
 
   cols <- scan$columns %||% scan$file_names
   if (!identical(cols, schema$names)) {
@@ -695,7 +702,7 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   pushed <- vapply(scan$predicates, function(p) p$text, character(1))
   ptr <- tryCatch(
     gpu_parquet_read(paths, scan$columns, limit, unname(schema$types), lvls, atoms %||% list(), cols,
-                     ftypes, scan$stats_bad %||% character()),
+                     ftypes, stats_bad),
     error = function(e) parquet_cpp_error(e, paths, "invalid", "read", pushed = pushed)
   )
   parquet_raise_read_issues(ptr, cols, paths)

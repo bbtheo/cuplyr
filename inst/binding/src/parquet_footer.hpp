@@ -16,6 +16,9 @@ namespace cuplyr {
 // false when the file has no footer this can read.
 bool read_footer_bytes(const std::string& path, std::string& buf);
 
+// The longest footer cuplyr walks itself; a longer one is left to libcudf (`known` false).
+constexpr size_t kMaxWalkedFooter = size_t(64) << 20;
+
 struct FooterVerdict {
     bool parsed = false;                 // false: nothing here can be trusted
     std::vector<std::string> untrusted;  // top-level column names, schema order
@@ -49,7 +52,9 @@ FooterInfo parquet_open_footer(const std::string& path);
 // How often the reader did what the tests count (parquet_footer_counts() in R). Counted
 // where it happens; atomic because the walk runs in threads.
 struct ParquetCounts {
-    std::atomic<uint64_t> walk{0};            // footers parsed by the walk
+    // footers walked by parquet_open_footer(): the walks of an open and of a run's check of its
+    // files (not the walk FooterSource makes to find a page index)
+    std::atomic<uint64_t> walk{0};
     std::atomic<uint64_t> libcudf_footer{0};  // footers parsed by libcudf
     std::atomic<uint64_t> probe_read{0};      // zero-row reads
     std::atomic<uint64_t> int_min_reduce{0};  // device reductions of the INT_MIN check

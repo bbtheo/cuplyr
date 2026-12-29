@@ -240,6 +240,7 @@ std::unique_ptr<cudf::column> normalise(std::unique_ptr<cudf::column> col, const
 }
 
 using FileMetaData = cudf::io::parquet::FileMetaData;
+using SchemaElement = cudf::io::parquet::SchemaElement;
 
 // Do the statistics of a chunk say that it holds no INT_MIN (INT64_MIN)? `width` is the
 // type's. Bounds the format can't have given (another width, a min above the max, a null
@@ -265,6 +266,54 @@ bool chunk_above_min(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t ro
     return !(has_hi && lo > hi) && lo > std::numeric_limits<T>::min();
 }
 
+// For each schema element, the position in `names` of the top-level column it belongs to (the
+// element itself, or its ancestor below the root); -1 when none is asked for.
+std::vector<int> column_of_element(const FileMetaData& f, const std::unordered_map<std::string, int>& want) {
+    std::vector<int> col(f.schema.size(), -1);
+    for (size_t e = 1; e < f.schema.size(); ++e) {
+        size_t top = e;
+        // (the parent of an element comes before it; the count only guards a schema that isn't)
+        for (size_t hops = 0; f.schema[top].parent_idx > 0 && hops < f.schema.size(); ++hops) {
+            top = static_cast<size_t>(f.schema[top].parent_idx);
+        }
+        auto it = want.find(f.schema[top].name);
+        if (it != want.end()) col[e] = it->second;
+    }
+    return col;
+}
+
+// The width the integer annotations of a leaf give, 0 for none, -1 for an annotation of another
+// kind. libcudf reads the LogicalType before the ConvertedType; both are held to the type.
+int logical_int_width(const SchemaElement& e) {
+    using cudf::io::parquet::LogicalType;
+    if (!e.logical_type.has_value() || e.logical_type->type == LogicalType::UNDEFINED) return 0;
+    if (e.logical_type->type != LogicalType::INTEGER || !e.logical_type->int_type.has_value()) return -1;
+    return e.logical_type->int_type->bitWidth;
+}
+
+int converted_int_width(const SchemaElement& e) {
+    using cudf::io::parquet::ConvertedType;
+    if (!e.converted_type.has_value() || *e.converted_type == ConvertedType::UNKNOWN) return 0;
+    switch (*e.converted_type) {
+    case ConvertedType::UINT_8: case ConvertedType::INT_8: return 8;
+    case ConvertedType::UINT_16: case ConvertedType::INT_16: return 16;
+    case ConvertedType::UINT_32: case ConvertedType::INT_32: return 32;
+    case ConvertedType::UINT_64: case ConvertedType::INT_64: return 64;
+    default: return -1;
+    }
+}
+
+// Is the leaf the plain integer of its physical type: no annotation, or one of the type's own
+// width? The statistics of another physical width must never stand for the column the reader
+// returns (an INT64 chunk annotated as INT(32) is read as INT32).
+bool integer_as_stored(const SchemaElement& e) {
+    const int width = e.type == cudf::io::parquet::Type::INT32 ? 32 : 64;
+    for (int w : {logical_int_width(e), converted_int_width(e)}) {
+        if (w != 0 && w != width) return false;
+    }
+    return true;
+}
+
 // The top-level columns of `names` for which no file can hold the value null_int_min()
 // looks for, going by the statistics of the metadata the read itself uses.
 //
@@ -273,7 +322,9 @@ bool chunk_above_min(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t ro
 // column's order is TYPE_ORDER (a signed comparison) and the bounds and the null count are
 // consistent (chunk_above_min()). `stats_bad` are the columns the walk of parquet_footer.cpp
 // found malformed in some other way (an annotation that asks for another physical type,
-// say); they are never cleared. What can't be seen is a min that is false: a file that
+// say) in the footers as they are at this run; they are never cleared, and neither is a column
+// whose integer annotation is not the width of its physical type (integer_as_stored()). What
+// can't be seen is a min that is false: a file that
 // writes one AND holds the sentinel as a value keeps it as a number here, where the
 // reduction found it. The sentinel is R's NA, which only R's own writers produce.
 std::vector<char> int_min_ruled_out(const std::vector<FileMetaData>& md, const std::vector<std::string>& names,
@@ -287,15 +338,10 @@ std::vector<char> int_min_ruled_out(const std::vector<FileMetaData>& md, const s
         if (it != want.end()) ok[it->second] = 0;
     }
     for (const auto& f : md) {
-        // schema element -> column asked for
-        std::vector<int> col(f.schema.size(), -1);
+        const std::vector<int> col = column_of_element(f, want);  // schema element -> column asked for
         std::vector<int> leaf;  // chunk position -> schema element
         for (size_t e = 1; e < f.schema.size(); ++e) {
-            if (f.schema[e].num_children != 0) continue;
-            leaf.push_back(static_cast<int>(e));
-            if (f.schema[e].parent_idx != 0) continue;
-            auto it = want.find(f.schema[e].name);
-            if (it != want.end()) col[e] = it->second;
+            if (f.schema[e].num_children == 0) leaf.push_back(static_cast<int>(e));
         }
         std::vector<int> seen(names.size(), 0);
         for (const auto& rg : f.row_groups) {
@@ -303,14 +349,14 @@ std::vector<char> int_min_ruled_out(const std::vector<FileMetaData>& md, const s
                 const auto& c = rg.columns[k];
                 if (c.schema_idx < 0 || static_cast<size_t>(c.schema_idx) >= col.size()) continue;
                 const int j = col[c.schema_idx];
-                if (j < 0) continue;
+                if (j < 0 || f.schema[c.schema_idx].parent_idx != 0) continue;  // (nested: not this check's)
                 ++seen[j];
                 if (!ok[j]) continue;
                 const auto& e = f.schema[c.schema_idx];
                 const bool order = !f.column_orders.has_value() ||
                                    (k < leaf.size() && leaf[k] == c.schema_idx && k < f.column_orders->size() &&
                                     (*f.column_orders)[k].type == cudf::io::parquet::ColumnOrder::TYPE_ORDER);
-                ok[j] = order && c.meta_data.type == e.type &&
+                ok[j] = order && c.meta_data.type == e.type && integer_as_stored(e) &&
                         ((e.type == Type::INT32 && chunk_above_min<int32_t>(c.meta_data, rg.num_rows)) ||
                          (e.type == Type::INT64 && chunk_above_min<int64_t>(c.meta_data, rg.num_rows)));
             }
@@ -602,7 +648,7 @@ class FooterSource : public cudf::io::datasource {
         uint8_t e[8];
         if (all < 12 || file_.host_read(all - 8, 8, e) != 8) return nullptr;
         const size_t len = size_t(e[0]) | size_t(e[1]) << 8 | size_t(e[2]) << 16 | size_t(e[3]) << 24;
-        if (len == 0 || len > all - 12 || len > (256u << 20)) return nullptr;
+        if (len == 0 || len > all - 12 || len > cuplyr::kMaxWalkedFooter) return nullptr;
         const auto footer = file_.host_read(all - 8 - len, len);
         if (footer->size() != len) return nullptr;
         const cuplyr::FooterInfo in = cuplyr::parquet_footer_info(footer->data(), len, all);
@@ -633,38 +679,76 @@ int64_t chunk_start(const cudf::io::parquet::ColumnChunkMetaData& m) {
     return dict ? m.dictionary_page_offset : m.data_page_offset;
 }
 
-// Does the offset index of a chunk fit its footer entry? Its data pages lie one after the
-// other and end where the chunk does, the rows they start at begin with 0, never go back and
-// stay within the row group. libcudf goes by the index without a check, and an index that
-// does not fit (zeroed, say) ends in an illegal address on the device, which breaks the GPU
-// for the rest of the session.
-bool index_fits(const cudf::io::parquet::ColumnChunk& c, int64_t rows) {
-    const auto& pages = c.offset_index->page_locations;
+// Does the page index of a chunk fit its footer entry? The data pages lie one after the other
+// and end where the chunk does; the rows they start at begin with 0 and go up, so that every
+// page holds rows and the last one ends within the row group; and every per-page list of the
+// offset index and the column index has an entry per page (a histogram one per level and page),
+// no null count above the rows of its page. libcudf goes by all of this without a check, and an
+// index that does not fit (zeroed, say) ends in an illegal address on the device, which breaks
+// the GPU for the rest of the session. `max_rep` and `max_def` are the column's levels.
+bool index_fits(const cudf::io::parquet::ColumnChunk& c, int64_t rows, int max_rep, int max_def) {
+    const auto& oi = *c.offset_index;
+    const auto& pages = oi.page_locations;
     const auto& m = c.meta_data;
+    const size_t np = pages.size();
     const int64_t start = chunk_start(m), size = m.total_compressed_size;
     if (start < 0 || size < 0 || size > std::numeric_limits<int64_t>::max() - start) return false;
     const int64_t end = start + size;
-    if (pages.empty()) return rows == 0;
-    int64_t at = pages[0].offset, row = 0;
-    if (at < start || pages[0].first_row_index != 0) return false;
-    for (const auto& p : pages) {
-        // (a writer may start its data pages after the dictionary page the footer points at)
-        if (p.offset != at || p.compressed_page_size <= 0 || p.first_row_index < row ||
-            p.first_row_index >= std::max<int64_t>(rows, 1)) {
+    if (oi.unencoded_byte_array_data_bytes && oi.unencoded_byte_array_data_bytes->size() != np) return false;
+    const cudf::io::parquet::ColumnIndex* ci = c.column_index ? &*c.column_index : nullptr;
+    if (ci) {
+        if (ci->null_pages.size() != np || ci->min_values.size() != np || ci->max_values.size() != np ||
+            (ci->null_counts && ci->null_counts->size() != np)) {
             return false;
         }
-        if (p.compressed_page_size > end - at) return false;
+        // (libcudf reads the histograms at page * (max level + 1))
+        const auto short_of = [np](const auto& h, int max_level) {
+            const size_t levels = static_cast<size_t>(std::max(max_level, 0)) + 1;
+            return h && h->size() / levels < np;
+        };
+        if (short_of(ci->repetition_level_histogram, max_rep) || short_of(ci->definition_level_histogram, max_def)) {
+            return false;
+        }
+    }
+    if (np == 0) return rows == 0;
+    int64_t at = pages[0].offset;
+    if (at < start || pages[0].first_row_index != 0) return false;
+    for (size_t i = 0; i < np; ++i) {
+        const auto& p = pages[i];
+        // (a writer may start its data pages after the dictionary page the footer points at)
+        if (p.offset != at || p.compressed_page_size <= 0 || p.compressed_page_size > end - at) return false;
+        // the rows of the page: up to the next page's first row, the last one up to the row group's
+        // end; a page with no rows only in a row group with none
+        const int64_t next = i + 1 < np ? pages[i + 1].first_row_index : rows;
+        if (p.first_row_index < 0 || next > rows || next < p.first_row_index) return false;
+        const int64_t page_rows = next - p.first_row_index;  // (no overflow: 0 <= first <= next <= rows)
+        if (page_rows == 0 && !(rows == 0 && np == 1)) return false;
+        if (ci && ci->null_counts) {
+            const int64_t nulls = (*ci->null_counts)[i];
+            // (a repeated column has several values per row, so only a flat one is held to its rows)
+            if (nulls < 0 || (max_rep == 0 && nulls > page_rows)) return false;
+        }
         at += p.compressed_page_size;
-        row = p.first_row_index;
     }
     return at == end;
 }
 
-void check_page_index(const std::vector<FileMetaData>& md, const std::vector<std::string>& files) {
+// Are the page indexes of the columns that are read (`names`) fine, in every file? A column that
+// isn't read is not looked at: libcudf doesn't use its index.
+void check_page_index(const std::vector<FileMetaData>& md, const std::vector<std::string>& files,
+                      const std::vector<std::string>& names) {
+    std::unordered_map<std::string, int> want;
+    for (size_t j = 0; j < names.size(); ++j) want.emplace(names[j], static_cast<int>(j));
     for (size_t i = 0; i < md.size() && i < files.size(); ++i) {
+        const std::vector<int> col = column_of_element(md[i], want);
         for (const auto& rg : md[i].row_groups) {
             for (const auto& c : rg.columns) {
-                if (c.offset_index && !index_fits(c, rg.num_rows)) {
+                if (!c.offset_index || c.schema_idx < 0 || static_cast<size_t>(c.schema_idx) >= col.size() ||
+                    col[c.schema_idx] < 0) {
+                    continue;
+                }
+                const auto& e = md[i].schema[c.schema_idx];
+                if (!index_fits(c, rg.num_rows, e.max_repetition_level, e.max_definition_level)) {
                     Rcpp::stop("the page index of '%s' does not fit its column chunks", files[i].c_str());
                 }
             }
@@ -785,7 +869,7 @@ SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows,
         footers = cudf::io::read_parquet_footers(parse);
     }
     parquet_counts().libcudf_footer.fetch_add(files.size(), std::memory_order_relaxed);
-    check_page_index(footers, files);
+    check_page_index(footers, files, utf8_vector(expect));
     std::vector<char> no_int_min = int_min_ruled_out(footers, utf8_vector(expect), utf8_vector(stats_bad));
     auto res = cudf::io::read_parquet(std::move(sources), std::move(footers), options);
 

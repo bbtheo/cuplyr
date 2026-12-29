@@ -796,29 +796,37 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   once: names, the types libcudf's reader gives, rows, row groups, the key-values R reads
   (`ARROW:schema`, `cuplyr.*`), the statistics verdict and where the page index lies. Every length
   is bounded by the file size and the bytes left, counts by the bytes left, nesting is capped, and
-  it never throws. `known = false` for anything it has no rule for (nested columns, durations,
+  it never throws; it keeps only the key-values R reads and takes no footer above 64 MB (`known = false`,
+  libcudf parses it). `known = false` for anything it has no rule for (nested columns, durations,
   unknown annotations or wire types, row counts that disagree, a page index in an odd place): that
   file goes to `gpu_parquet_probe()`, libcudf's metadata read plus a 0-row read, as does every
   file when `parquet_footer_walk(FALSE)` (the tests' oracle). Many files are walked on up to 8
   threads (plain C++ only, never more than the cores, one per 4 files). Files that give the same
   answer are compared once in R (`which`). `scan_check_files()` walks the footers again at each
-  run and compares fingerprints; the footers are not kept between calls.
-- **One libcudf parse per read.** `gpu_parquet_read()` parses the footers once (`read_parquet_footers()`)
+  run, compares fingerprints and gives the read the statistics verdict of those fresh footers
+  (an eager read has the open's, a moment old); the footers are not kept between calls.
+- **One libcudf parse per read.** Opening walks each footer once; `gpu_parquet_read()` hands libcudf
+  one parse of the footers (`read_parquet_footers()`)
   and reads with `read_parquet(sources, metadata, options)`; the returned names and types are
   checked against the scan's. libcudf reads a file with text columns from its first column index on,
   and a file with an offset index but no statistics has none, so it would copy the whole file to
   host memory per parse. `FooterSource` hands it the page index alone for that one read. Before
-  the read, `check_page_index()` holds every chunk's offset index to its footer entry (data pages
-  one after the other to the chunk's end, rows ascending from 0 within the row group): libcudf goes
-  by the index unchecked, and a damaged one breaks the GPU. That is `cuplyr_error_parquet_invalid` at the read (the open
-  succeeds, since the walk does not read the index).
+  the read, `check_page_index()` holds the page index of every column that is read to its footer
+  entry: the data pages one after the other to the chunk's end, rows ascending from 0 so that each
+  page holds rows and the last ends within the row group, every per-page list of the offset index
+  and the column index as long as the pages (histograms: a level per page), no null count above
+  its page's rows. libcudf goes by the index unchecked, and a page index whose pages don't fit their
+  column chunk breaks the GPU. That is `cuplyr_error_parquet_invalid` at the read (the open
+  succeeds, since the walk does not read the index); an unread column's index is not looked at.
 - **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min
   statistic (from the read's own parse) is above the sentinel, the chunk has the schema's physical
-  type, the column order is TYPE_ORDER, the bounds are consistent and the walk did not mark the
-  column's statistics untrusted (`scan$stats_bad`). The other short columns are concatenated and reduced
+  type and no integer annotation of another width, the column order is TYPE_ORDER, the bounds are
+  consistent and the walk did not mark the column's statistics untrusted (`stats_bad` of the
+  footers as they are at the run). The other short columns are concatenated and reduced
   once. A file with a false minimum AND INT_MIN stored as a value keeps it as a number; pushdown
   trusts the same statistics.
-- `parquet_footer_counts()` counts walks, libcudf footer parses, 0-row reads, INT_MIN reductions
+- `parquet_footer_counts()` counts walks (open and check; not the walk that finds a page index),
+  libcudf footer parses, 0-row reads, INT_MIN reductions
   and page-index-only handovers (for tests).
 - The schema holds mapped types only (`parquet_type_map()`), so no verb sees a type the file
   introduced. An INT_MIN or INT64_MIN in a file is nulled at read: it is R's `NA`.

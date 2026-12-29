@@ -134,9 +134,10 @@ file, corrupt footer), \verb{_unsupported_type}, \verb{_schema_changed},
 (\verb{columns =} names no column or is empty), \verb{_file_emptied} (a file emptied
 after a \code{min()}/\code{max()} typed a plan from its footer), \verb{_write} and
 \verb{_compression}.
-A file whose page index alone is damaged (its footer is intact) opens without
-an error and fails at the read with \code{cuplyr_error_parquet_invalid}, not when
-a lazy table is made.
+A file with a page index whose pages don't fit their column chunk (its footer
+is intact) opens without an error and fails at the read with
+\code{cuplyr_error_parquet_invalid}, not when a lazy table is made. Only the
+columns that are read are held to this.
 Several files are read by one libcudf call that doesn't say which file a
 problem is in, so those messages say "one of the parquet files". Running out
 of GPU memory is \code{cuplyr_error_gpu_oom}, with the file in the message; a sticky
@@ -249,8 +250,9 @@ value you set before loading is left alone, but libcudf only tests whether
 the variable exists, so any value, \code{0} included, turns the switch on. To turn
 it off, call \code{Sys.unsetenv("LIBCUDF_USE_DEBUG_STREAM_POOL")} after loading
 cuplyr and before the first \code{read_parquet_gpu()} or \code{write_parquet_gpu()}
-call in the session. A lazy \code{read_parquet_gpu()} counts too: it runs
-libcudf's reader when it is called. libcudf creates its stream pool once, so
+call in the session. A lazy \code{read_parquet_gpu()} counts too: it may run
+libcudf's reader when it is called (it does for a file whose footer cuplyr
+doesn't read itself). libcudf creates its stream pool once, so
 unsetting the variable later has no effect.
 }
 }
