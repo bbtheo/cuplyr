@@ -173,6 +173,9 @@ test_that("R running out of memory in collect() leaves nothing on the GPU or in 
     d = as.Date("2026-01-01") + seq_len(n) %% 1000L,
     t = as.POSIXct("2026-01-01", tz = "UTC") + seq_len(n)
   )
+  # the first upload expands df's sequences (ALTREP) in R for good: before measuring
+  g <- tbl_gpu(df, lazy = FALSE)
+  rm(g)
   want <- tibble::as_tibble(df)
   before <- p419_used()
   r_before <- p419_r_used()
@@ -208,6 +211,10 @@ test_that("R running out of memory while collect() makes strings leaves nothing 
             lazy = FALSE)
   }
   ends <- c(1L, 2L, n)
+  # the first upload of these strings grows R's global string table for good: before
+  # measuring
+  g <- make_g()
+  rm(g)
   before <- p419_used()
   r_before <- p419_r_used()
   failed <- 0L
