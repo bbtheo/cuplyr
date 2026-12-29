@@ -980,12 +980,37 @@ switches, which are read only by the load that creates the resource.
      before the region (the carry of a string spanning chunks, the check for a string past R's limit).
   4. **Exports are `// [[Rcpp::export(rng = false)]]`**: the generated `RNGScope` raises a counter
      inside Rcpp, shared by every Rcpp package, which a skipped destructor leaves raised.
-  The error the user sees is R's own, unchanged. An interrupt and `options(warn = 2)` cannot jump
-  here: R acts on them only in `R_CheckUserInterrupt()` and the evaluator, and no code on these
-  routes calls either or raises an R warning from C++. Device memory in a skipped frame (the staging
-  pool) is waited for and freed by the next operation's `begin_operation()`. A new converter takes a
-  `Slot`, allocates its vector with `slot.make()` and writes into it; it never builds an Rcpp vector.
-  Other exports that hold an `XPtr` while they call R do not follow these rules.
+  The error the user sees is R's own, unchanged. **Any R allocation can jump**, with an error (out of
+  memory, a NUL byte) or with an interrupt: R's garbage collector ends with `END_SUSPEND_INTERRUPTS`
+  and delivers a pending Ctrl-C at the first allocation that triggers a collection. That is why every
+  allocation on these routes runs in a region, and why no allocation is "too small to fail". No C++
+  on them raises an R warning, so `options(warn = 2)` is not a source of jumps. Device memory in a
+  skipped frame (the staging pool) is waited for and freed by the next operation's
+  `begin_operation()`. A new converter takes a `Slot`, allocates its vector with `slot.make()` and
+  writes into it; it never builds an Rcpp vector. Other exports that hold an `XPtr` while they call R
+  do not follow these rules. Code whose caller holds a device column (`decimal_to_f64_column()`, for
+  the parquet reader) makes no R object at all: an allocation there would leak the column.
+- **Huge pages for a large result** (`collect()`, `pull()`; not `print()`, which collects about ten
+  rows). R takes a large vector's memory fresh from the system, and the first write to each 4 KiB
+  page is a page fault: about half the time of a 1e7-row, four-column `collect()`. `Slot::make()`
+  calls `advise_huge_pages()` (`transfer_io.cpp`), `madvise(MADV_HUGEPAGE)` on the whole huge pages
+  inside the new numeric, integer or logical vector's data (start rounded up, end down, so never a
+  byte outside the vector), after R allocates it and before the first write. The advice is therefore
+  only given for a vector made through `slot.make()`; a new converter that allocates in any other
+  way gets none, and a vector R initialises itself (character, list) is written before cuplyr can
+  ask, so those get none either. Any error from the call is ignored. **It is given only where the
+  kernel's THP `defrag` setting (the bracketed word in
+  `/sys/kernel/mm/transparent_hugepage/defrag`) is `defer` or `never`**, read once together with
+  `hpage_pmd_size` (2 MiB if absent); `enabled` = `never`, any other `defrag` (the kernel default
+  `madvise`, `defer+madvise`, `always`) or a missing file means no advice. Under those settings a
+  fault in an advised range may stall to compact memory directly, which on a host whose memory is
+  full of page cache could make `collect()` slower and push cached file data out; that could not be
+  measured on the development machine (`defrag` = `defer`), so the gain is only claimed where
+  nothing can stall (maintainers' decision, #417). A factor's codes and a POSIXct outside UTC are
+  copied again in R afterwards, so the gain there is smaller. Test hooks: `gpu_collect_hugepages(on)`
+  (logical; NA reads; returns the old setting; default TRUE) switches the advice, and
+  `gpu_collect_hugepage_count()` counts the vectors advised with a successful call in this process
+  (`test-parity-417-collect-hugepages.R`).
 
 ## Per-call cost
 

@@ -470,14 +470,18 @@
 
 ## Performance
 
-* `collect()`, `pull()` and `print()` of a large table ask Linux for 2 MB memory
-  pages for the memory of each large numeric, integer, logical, Date, POSIXct
-  and `integer64` column of the result, and for a factor's codes, before they
-  write into it. Faulting in a large result one 4 KB page at a time was about
-  half of the time of a `collect()` of 1e7 rows and four numeric columns, which
-  now takes about 40 ms instead of 75 ms in the fastest of 15 calls, with the
-  same values and the same memory use. Systems that don't offer the pages, and
-  text columns, are not affected (#417).
+* `collect()` and `pull()` of a large table ask Linux for 2 MB memory pages for
+  the memory of each large numeric, integer, logical, Date, POSIXct and
+  `integer64` column of the result, before they write into it. Faulting in a
+  large result one 4 KB page at a time was about half of the time of a
+  `collect()` of 1e7 rows and four numeric columns, which now takes about 40 ms
+  instead of 75 ms in the fastest of 15 calls, with the same values and the same
+  memory use. The pages are requested only where the kernel's transparent huge
+  page setting `defrag` (in `/sys/kernel/mm/transparent_hugepage/`) is `defer`
+  or `never`, so that asking can never make the system stop to free memory; most
+  distributions use `madvise` and see no change. Text columns, factors and
+  date-times in a time zone other than UTC (which R copies again afterwards)
+  gain little or nothing (#417).
 
 * `tbl_gpu()` and `collect()` move data between R and the GPU about twice as
   fast: a 1e7-row data frame with integer, double, logical, Date, POSIXct,
@@ -532,11 +536,11 @@
 ## Minor improvements and bug fixes
 
 * `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
-  the result (a string with an embedded NUL byte, R out of memory) now give the
-  GPU memory of the table back. Before, the failed call kept the table on the
-  GPU until the R session ended, and the columns already made stayed in R's
-  memory too, so each failed call cost the table's size again. The error
-  message is the same as before (#419).
+  the result (a string with an embedded NUL byte, R out of memory) or that you
+  interrupt (Ctrl-C) now give the GPU memory of the table back. Before, the
+  failed call kept the table on the GPU until the R session ended, and the
+  columns already made stayed in R's memory too, so each failed call cost the
+  table's size again. The error message is the same as before (#419).
 
 * `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern that compiles to
   a GPU program of about 2,048 bytes on the CPU, with the usual notice. A plain
