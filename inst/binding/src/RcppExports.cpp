@@ -186,8 +186,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_csv_read
-SEXP gpu_csv_read(std::string path, CharacterVector names, CharacterVector use_cols, CharacterVector targets, bool header, double skiprows, double nrows, std::string delim, std::string quote, CharacterVector na, std::string decimal, bool crlf, int open_end);
-RcppExport SEXP _cuplyr_gpu_csv_read(SEXP pathSEXP, SEXP namesSEXP, SEXP use_colsSEXP, SEXP targetsSEXP, SEXP headerSEXP, SEXP skiprowsSEXP, SEXP nrowsSEXP, SEXP delimSEXP, SEXP quoteSEXP, SEXP naSEXP, SEXP decimalSEXP, SEXP crlfSEXP, SEXP open_endSEXP) {
+SEXP gpu_csv_read(std::string path, CharacterVector names, CharacterVector use_cols, CharacterVector targets, bool header, double skiprows, double nrows, std::string delim, std::string quote, CharacterVector na, std::string decimal, bool crlf, int open_end, double slice_rows, double small_file_bytes);
+RcppExport SEXP _cuplyr_gpu_csv_read(SEXP pathSEXP, SEXP namesSEXP, SEXP use_colsSEXP, SEXP targetsSEXP, SEXP headerSEXP, SEXP skiprowsSEXP, SEXP nrowsSEXP, SEXP delimSEXP, SEXP quoteSEXP, SEXP naSEXP, SEXP decimalSEXP, SEXP crlfSEXP, SEXP open_endSEXP, SEXP slice_rowsSEXP, SEXP small_file_bytesSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -204,19 +204,22 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< std::string >::type decimal(decimalSEXP);
     Rcpp::traits::input_parameter< bool >::type crlf(crlfSEXP);
     Rcpp::traits::input_parameter< int >::type open_end(open_endSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_csv_read(path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal, crlf, open_end));
+    Rcpp::traits::input_parameter< double >::type slice_rows(slice_rowsSEXP);
+    Rcpp::traits::input_parameter< double >::type small_file_bytes(small_file_bytesSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_csv_read(path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal, crlf, open_end, slice_rows, small_file_bytes));
     return rcpp_result_gen;
 END_RCPP
 }
 // gpu_csv_sample
-SEXP gpu_csv_sample(std::string path, CharacterVector names, CharacterVector use_cols, bool header, double skiprows, double nrows, std::string delim, std::string quote, CharacterVector na, double guess_max, bool crlf, int open_end);
-RcppExport SEXP _cuplyr_gpu_csv_sample(SEXP pathSEXP, SEXP namesSEXP, SEXP use_colsSEXP, SEXP headerSEXP, SEXP skiprowsSEXP, SEXP nrowsSEXP, SEXP delimSEXP, SEXP quoteSEXP, SEXP naSEXP, SEXP guess_maxSEXP, SEXP crlfSEXP, SEXP open_endSEXP) {
+SEXP gpu_csv_sample(std::string path, CharacterVector names, CharacterVector use_cols, CharacterVector keep, bool header, double skiprows, double nrows, std::string delim, std::string quote, CharacterVector na, double guess_max, bool crlf, int open_end, double small_file_bytes);
+RcppExport SEXP _cuplyr_gpu_csv_sample(SEXP pathSEXP, SEXP namesSEXP, SEXP use_colsSEXP, SEXP keepSEXP, SEXP headerSEXP, SEXP skiprowsSEXP, SEXP nrowsSEXP, SEXP delimSEXP, SEXP quoteSEXP, SEXP naSEXP, SEXP guess_maxSEXP, SEXP crlfSEXP, SEXP open_endSEXP, SEXP small_file_bytesSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
     Rcpp::traits::input_parameter< CharacterVector >::type names(namesSEXP);
     Rcpp::traits::input_parameter< CharacterVector >::type use_cols(use_colsSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type keep(keepSEXP);
     Rcpp::traits::input_parameter< bool >::type header(headerSEXP);
     Rcpp::traits::input_parameter< double >::type skiprows(skiprowsSEXP);
     Rcpp::traits::input_parameter< double >::type nrows(nrowsSEXP);
@@ -226,7 +229,24 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< double >::type guess_max(guess_maxSEXP);
     Rcpp::traits::input_parameter< bool >::type crlf(crlfSEXP);
     Rcpp::traits::input_parameter< int >::type open_end(open_endSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_csv_sample(path, names, use_cols, header, skiprows, nrows, delim, quote, na, guess_max, crlf, open_end));
+    Rcpp::traits::input_parameter< double >::type small_file_bytes(small_file_bytesSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_csv_sample(path, names, use_cols, keep, header, skiprows, nrows, delim, quote, na, guess_max, crlf, open_end, small_file_bytes));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_csv_convert
+SEXP gpu_csv_convert(SEXP text, CharacterVector targets, CharacterVector na, std::string decimal, std::string quote, double slice_rows);
+RcppExport SEXP _cuplyr_gpu_csv_convert(SEXP textSEXP, SEXP targetsSEXP, SEXP naSEXP, SEXP decimalSEXP, SEXP quoteSEXP, SEXP slice_rowsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type text(textSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type targets(targetsSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type na(naSEXP);
+    Rcpp::traits::input_parameter< std::string >::type decimal(decimalSEXP);
+    Rcpp::traits::input_parameter< std::string >::type quote(quoteSEXP);
+    Rcpp::traits::input_parameter< double >::type slice_rows(slice_rowsSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_csv_convert(text, targets, na, decimal, quote, slice_rows));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1353,8 +1373,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_env_kind", (DL_FUNC) &_cuplyr_gpu_env_kind, 2},
     {"_cuplyr_gpu_scope_depth", (DL_FUNC) &_cuplyr_gpu_scope_depth, 0},
     {"_cuplyr_gpu_csv_guess_rows", (DL_FUNC) &_cuplyr_gpu_csv_guess_rows, 2},
-    {"_cuplyr_gpu_csv_read", (DL_FUNC) &_cuplyr_gpu_csv_read, 13},
-    {"_cuplyr_gpu_csv_sample", (DL_FUNC) &_cuplyr_gpu_csv_sample, 12},
+    {"_cuplyr_gpu_csv_read", (DL_FUNC) &_cuplyr_gpu_csv_read, 15},
+    {"_cuplyr_gpu_csv_sample", (DL_FUNC) &_cuplyr_gpu_csv_sample, 14},
+    {"_cuplyr_gpu_csv_convert", (DL_FUNC) &_cuplyr_gpu_csv_convert, 6},
     {"_cuplyr_gpu_parquet_probe", (DL_FUNC) &_cuplyr_gpu_parquet_probe, 1},
     {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 7},
     {"_cuplyr_gpu_parquet_write", (DL_FUNC) &_cuplyr_gpu_parquet_write, 8},

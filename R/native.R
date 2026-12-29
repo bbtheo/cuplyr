@@ -70,12 +70,16 @@ gpu_csv_guess_rows <- function(rows, guess_max) {
     .Call(.cuplyr_native$`_cuplyr_gpu_csv_guess_rows`, rows, guess_max)
 }
 
-gpu_csv_read <- function(path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal, crlf, open_end) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_csv_read`, path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal, crlf, open_end)
+gpu_csv_read <- function(path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal, crlf, open_end, slice_rows, small_file_bytes) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_csv_read`, path, names, use_cols, targets, header, skiprows, nrows, delim, quote, na, decimal, crlf, open_end, slice_rows, small_file_bytes)
 }
 
-gpu_csv_sample <- function(path, names, use_cols, header, skiprows, nrows, delim, quote, na, guess_max, crlf, open_end) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_csv_sample`, path, names, use_cols, header, skiprows, nrows, delim, quote, na, guess_max, crlf, open_end)
+gpu_csv_sample <- function(path, names, use_cols, keep, header, skiprows, nrows, delim, quote, na, guess_max, crlf, open_end, small_file_bytes) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_csv_sample`, path, names, use_cols, keep, header, skiprows, nrows, delim, quote, na, guess_max, crlf, open_end, small_file_bytes)
+}
+
+gpu_csv_convert <- function(text, targets, na, decimal, quote, slice_rows) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_csv_convert`, text, targets, na, decimal, quote, slice_rows)
 }
 
 gpu_parquet_probe <- function(paths) {

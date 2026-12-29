@@ -209,7 +209,9 @@ test_that("read_csv_gpu() reports a sticky error as cuplyr_error_gpu_fatal, not 
   f <- withr::local_tempfile(fileext = ".csv")
   writeLines(c("a,b", "1,x", "2,y"), f)
   local({
-    local_mocked_bindings(gpu_csv_read = function(...) stop(h245_fatal_700()))
+    # (an eager read that guesses types converts the text of the guess: gpu_csv_convert())
+    local_mocked_bindings(gpu_csv_read = function(...) stop(h245_fatal_700()),
+                          gpu_csv_convert = function(...) stop(h245_fatal_700()))
     h245_expect_fatal(h245_catch(read_csv_gpu(f, lazy = FALSE))$err)
     h245_expect_fatal(h245_catch(collect(read_csv_gpu(f, lazy = TRUE)))$err)
     # declared types: no guessing parse before the read
