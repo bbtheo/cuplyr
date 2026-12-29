@@ -1,0 +1,281 @@
+# #409: arrange() and the window functions sort a text key by the rank of its string
+# among the column's distinct strings, an INT32 column, instead of comparing the
+# strings themselves at every step of the sort.
+#
+# The contract is the row order: strings by their UTF-8 bytes (dplyr's C locale), NA
+# last in both directions, ties in their original order, several keys mixed. The
+# route is the "text_rank" entry of the sorted-route hooks:
+#   gpu_sorted_min_rows()["text_rank"]  rows from which a text key is ranked (10,000);
+#                                       at 0 every text key with a value is ranked,
+#                                       whatever the estimate of its distinct values
+#                                       (the suite's sorted0 shard sets every route to 0)
+#   gpu_sorted_hits()["text_rank"]      text sort keys ranked, one per key column
+# From the row threshold on, a key whose estimated distinct values are more than 80 %
+# of its rows keeps the string sort.
+
+# The default thresholds of the routes these tests assert on, whatever the process
+# set (the sorted0 shard sets them all to 0), until the caller returns.
+t409_defaults <- function(env = parent.frame()) {
+  old <- gpu_sorted_min_rows(c(text_rank = 10000L, arrange_string = 10000L, window = 100000L,
+                               arrange = 4000000L))
+  withr::defer(gpu_sorted_min_rows(old), envir = env)
+  # every pipeline here runs on the GPU: a CPU fallback would take no route at all
+  withr::local_options(cuplyr.fallback = "error", .local_envir = env)
+  invisible(old)
+}
+
+# The window planner decides how many sorts a call makes: at least one ranked key.
+t409_ranked <- function(hits) expect_true(all(hits >= 1), info = paste(hits, collapse = " "))
+
+t409_hits <- function(code) p16_hits("text_rank", code)
+
+# Text that sorts differently by bytes than by any locale, with NA and "".
+t409_words <- c(NA, "", " ", "A", "B", "Z", "a", "aa", "ab", "a ", "a\u00e9", "\u00e9", "e",
+                "f", "\u00c9", "z", "\u4e16\u754c", "\U1F600", "\uffff", "~", "0", "10", "9",
+                "abcdefghi", "abcdefgh")
+
+t409_frame <- function(n = 12000L, seed = 409) {
+  withr::local_seed(seed)
+  y <- round(stats::rnorm(n), 1)
+  y[sample.int(n, n %/% 50)] <- NaN
+  y[sample.int(n, n %/% 50)] <- NA
+  tibble::tibble(
+    i = seq_len(n),
+    g = sample(t409_words, n, TRUE),
+    h = sample(c(NA, "m", "\u00e9", "b"), n, TRUE),
+    k = sample.int(9L, n, TRUE),
+    y = y
+  )
+}
+
+# `n` rows of which about `share` are distinct strings with a long common start.
+t409_share <- function(n, share, seed = 1) {
+  withr::local_seed(seed)
+  pool <- sprintf("customer-account-%08d", sample.int(1e8, max(1L, round(n * share))))
+  g <- c(pool, sample(pool, n - length(pool), TRUE))
+  tibble::tibble(i = seq_len(n), g = sample(g), y = stats::runif(n))
+}
+
+# --- The hooks ----------------------------------------------------------------------
+
+test_that("the sorted-route hooks have a text_rank entry, 10,000 rows by default", {
+  skip_if_no_gpu()
+  t409_defaults()
+  expect_true("text_rank" %in% names(gpu_sorted_hits()))
+  th <- gpu_sorted_min_rows(NA_integer_)
+  expect_identical(th[["text_rank"]], 10000L)
+  old <- gpu_sorted_min_rows(c(text_rank = 7L))
+  expect_identical(gpu_sorted_min_rows(NA_integer_)[["text_rank"]], 7L)
+  gpu_sorted_min_rows(old)
+  expect_identical(gpu_sorted_min_rows(NA_integer_), th)
+})
+
+# --- arrange() ----------------------------------------------------------------------
+
+test_that("arrange() by repeated text takes the rank route and keeps dplyr's order", {
+  skip_if_no_gpu()
+  t409_defaults()
+  d <- t409_frame()
+  expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(d, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
+  # two text keys, each ranked, with a double key holding NaN and NA after them
+  expect_equal(p16_both(d, function(x) arrange(x, g, desc(h), y), "text_rank"),
+               c(eager = 2, lazy = 2))
+  expect_equal(p16_both(d, function(x) arrange(x, k, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(d, function(x) arrange(x, desc(y), h), "text_rank"), c(eager = 1, lazy = 1))
+  # ties keep the input order: the key alone, the row number dropped
+  expect_same_as_dplyr(d, function(x) select(arrange(x, h), h, k))
+  expect_same_as_dplyr_lazy(d, function(x) select(arrange(x, desc(h)), h, k))
+})
+
+test_that("arrange() of grouped text with .by_group, and after a filter", {
+  skip_if_no_gpu()
+  t409_defaults()
+  d <- t409_frame(15000L, seed = 2)
+  expect_same_as_dplyr(d, function(x) arrange(group_by(x, h), desc(g), .by_group = TRUE))
+  expect_same_as_dplyr_lazy(d, function(x) arrange(group_by(x, h), g, i, .by_group = TRUE))
+  expect_same_as_dplyr_lazy(d, function(x) arrange(filter(x, k > 2L), desc(g), i))
+  expect_same_as_dplyr_lazy(d, function(x) arrange(mutate(x, g2 = paste0(h, g)), g2))
+})
+
+test_that("latin1 text is ranked by its UTF-8 bytes", {
+  skip_if_no_gpu()
+  t409_defaults()
+  withr::local_seed(3)
+  words <- c(iconv(c("caf\u00e9", "\u00c9t\u00e9", "na\u00efve", "\u00fcber"), "UTF-8", "latin1"),
+             "cafe", "Ete", "zebra", NA)
+  d <- tibble::tibble(i = 1:12000, g = sample(words, 12000L, TRUE))
+  expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_same_as_dplyr(d, function(x) arrange(x, desc(g), i))
+})
+
+test_that("the row threshold: 9,999 rows sort the text, 10,000 rank it", {
+  skip_if_no_gpu()
+  t409_defaults()
+  below <- t409_frame(9999L, seed = 4)
+  at <- t409_frame(10000L, seed = 4)
+  expect_equal(p16_both(below, function(x) arrange(x, g, h), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(at, function(x) arrange(x, g, h), "text_rank"), c(eager = 2, lazy = 2))
+  expect_equal(p16_both(at, function(x) arrange(x, desc(h), g), "text_rank"), c(eager = 2, lazy = 2))
+})
+
+test_that("tables of 1,000 rows are never ranked", {
+  skip_if_no_gpu()
+  t409_defaults()
+  d <- t409_frame(1000L, seed = 5)
+  expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) mutate(group_by(x, g), r = dplyr::row_number()), "text_rank"),
+               c(eager = 0, lazy = 0))
+})
+
+test_that("the distinct limit: mostly repeated text is ranked, mostly distinct text is not", {
+  skip_if_no_gpu()
+  t409_defaults()
+  # Both sides of the 80 % limit, far enough from it for the estimate's error
+  low <- t409_share(20000L, 0.6)
+  high <- t409_share(20000L, 0.95)
+  all_distinct <- tibble::tibble(i = 1:20000, g = sprintf("u%06d", rev(seq_len(20000L))))
+  expect_equal(p16_both(low, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(high, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(all_distinct, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(low, function(x) arrange(x, desc(g), y), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(high, function(x) arrange(x, desc(g), y), "text_rank"), c(eager = 0, lazy = 0))
+  # Near the limit the estimate may go either way; the order may not
+  for (share in c(0.75, 0.8, 0.85)) {
+    near <- t409_share(20000L, share, seed = 7)
+    expect_same_as_dplyr(near, function(x) arrange(x, g))
+    expect_same_as_dplyr(near, function(x) arrange(x, desc(g), i))
+  }
+})
+
+test_that("all-NA, constant, one-value and empty-string text keys", {
+  skip_if_no_gpu()
+  t409_defaults()
+  n <- 12000L
+  all_na <- tibble::tibble(i = seq_len(n), g = NA_character_)
+  constant <- tibble::tibble(i = seq_len(n), g = "x")
+  one_value <- tibble::tibble(i = seq_len(n), g = replace(rep(NA_character_, n), 5000L, "x"))
+  blanks <- tibble::tibble(i = seq_len(n), g = rep(c("", NA, " ", ""), n / 4))
+  # an all-NA key has nothing to rank
+  expect_equal(p16_both(all_na, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(constant, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(one_value, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(one_value, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(blanks, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(blanks, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
+  expect_same_as_dplyr(tibble::tibble(i = integer(), g = character()), function(x) arrange(x, g))
+})
+
+test_that("text already in order skips the sort before any rank is made", {
+  skip_if_no_gpu()
+  t409_defaults()
+  gpu_sorted_min_rows(c(window = 10000L))
+  d <- dplyr::arrange(t409_frame(), g, i)
+  expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_hits("arrange", collect(arrange(tbl_gpu(d, lazy = FALSE), g))), 1)
+  expect_equal(p16_both(d, function(x) mutate(group_by(x, g), r = dplyr::row_number(), l = dplyr::lag(k)),
+                        "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_hits("window", collect(mutate(group_by(tbl_gpu(d, lazy = FALSE), g),
+                                                 r = dplyr::row_number()))), 1)
+})
+
+# --- Window functions ---------------------------------------------------------------
+
+test_that("window functions grouped by repeated text are dplyr's", {
+  skip_if_no_gpu()
+  t409_defaults()
+  d <- t409_frame(12000L, seed = 6)
+  t409_ranked(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number(), l = dplyr::lag(k),
+                                                     s = cumsum(k))), "text_rank"))
+  t409_ranked(p16_both(d, function(x) ungroup(mutate(group_by(x, g, h), l = dplyr::lead(i), n = dplyr::n())),
+                       "text_rank"))
+  expect_same_as_dplyr_lazy(d, function(x) ungroup(mutate(group_by(x, h), m = mean(y, na.rm = TRUE),
+                                                          f = dplyr::first(i), z = dplyr::last(k))))
+})
+
+test_that("a text group key read as a value keeps its strings", {
+  skip_if_no_gpu()
+  t409_defaults()
+  d <- t409_frame(12000L, seed = 7)
+  # the key's own values: the sort and the groups may use ranks, the values may not
+  t409_ranked(p16_both(d, function(x) ungroup(mutate(group_by(x, g), l = dplyr::lag(g), f = dplyr::first(g),
+                                                     t = dplyr::nth(h, 2L))), "text_rank"))
+  expect_same_as_dplyr(d, function(x) ungroup(mutate(group_by(x, h), l = dplyr::lead(h), p = dplyr::lag(g, order_by = i))))
+})
+
+test_that("window functions ordered by text are dplyr's", {
+  skip_if_no_gpu()
+  t409_defaults()
+  d <- t409_frame(12000L, seed = 8)
+  # ranks of text: the rank scan reads the order column itself
+  t409_ranked(p16_both(d, function(x) mutate(x, r = dplyr::min_rank(g), q = dplyr::dense_rank(g),
+                                             p = dplyr::percent_rank(h), c = dplyr::cume_dist(g)), "text_rank"))
+  t409_ranked(p16_both(d, function(x) ungroup(mutate(group_by(x, k), r = dplyr::min_rank(g), q = dplyr::row_number(h))),
+                       "text_rank"))
+  expect_same_as_dplyr_lazy(d, function(x) ungroup(mutate(group_by(x, k), r = dplyr::dense_rank(g))))
+  # an order_by() of text
+  expect_same_as_dplyr(d, function(x) mutate(x, l = dplyr::lag(i, order_by = g), c = cumsum(k)))
+  expect_same_as_dplyr_lazy(d, function(x) ungroup(mutate(group_by(x, h), l = dplyr::lead(y, order_by = g))))
+})
+
+test_that("rows already sorted by text groups take the window's sorted route", {
+  skip_if_no_gpu()
+  t409_defaults()
+  gpu_sorted_min_rows(c(window = 0L))
+  d <- dplyr::arrange(t409_frame(12000L, seed = 9), g)
+  expect_same_as_dplyr(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number(), l = dplyr::lag(i))))
+})
+
+# --- Out of memory ------------------------------------------------------------------
+
+test_that("arrange() out of GPU memory in the rank route sorts the text, and keeps nothing", {
+  skip_if_no_gpu()
+  t409_defaults()
+  # no sorted check before the route: its first allocation is the route's own
+  gpu_sorted_min_rows(c(arrange_string = .Machine$integer.max))
+  withr::defer(gpu_oom_inject(0L))
+  d <- t409_frame(12000L, seed = 10)
+  g <- tbl_gpu(d, lazy = FALSE)
+  orig <- gpu_arrange
+  armed <- TRUE
+  local_mocked_bindings(gpu_arrange = function(...) {
+    if (armed) {
+      armed <<- FALSE
+      gpu_oom_inject(1L)
+    }
+    orig(...)
+  })
+  gc()
+  before <- gpu_alloc_used_bytes()
+  hits <- t409_hits(res <- collect(arrange(g, g, i)))
+  expect_false(armed)
+  expect_identical(gpu_oom_inject_remaining(), 0L)
+  # no retry: the route gave up, the string sort ran
+  expect_equal(hits, 0)
+  expect_equal(tibble::as_tibble(res), dplyr::arrange(d, g, i))
+  gc()
+  expect_lte(gpu_alloc_used_bytes(), before)
+})
+
+test_that("window functions out of GPU memory in the rank route sort the text", {
+  skip_if_no_gpu()
+  t409_defaults()
+  withr::defer(gpu_oom_inject(0L))
+  d <- t409_frame(12000L, seed = 11)
+  g <- tbl_gpu(d, lazy = FALSE)
+  orig <- gpu_window
+  armed <- TRUE
+  local_mocked_bindings(gpu_window = function(...) {
+    if (armed) {
+      armed <<- FALSE
+      gpu_oom_inject(1L)
+    }
+    orig(...)
+  })
+  hits <- t409_hits(res <- collect(ungroup(mutate(group_by(g, g), r = dplyr::row_number()))))
+  expect_false(armed)
+  expect_identical(gpu_oom_inject_remaining(), 0L)
+  expect_equal(hits, 0)
+  expect_equal(tibble::as_tibble(res),
+               dplyr::ungroup(dplyr::mutate(dplyr::group_by(d, g), r = dplyr::row_number())))
+})
