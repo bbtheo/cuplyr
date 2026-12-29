@@ -66,6 +66,8 @@ p410_draw <- function(pool, n) {
 test_that("the route has a row threshold, a share and a hit counter", {
   skip_if_no_gpu()
   rows <- gpu_sorted_min_rows(NA)
+  # the suite's sorted0 shard sets every threshold to 0 before the file runs
+  skip_if(all(rows == 0L), "every sorted-route threshold is 0 (the sorted0 shard)")
   expect_true("collect_text" %in% names(rows))
   expect_gt(rows[["collect_text"]], 0)
   share <- gpu_collect_text_max_share(NA)
@@ -145,12 +147,40 @@ test_that("the route runs up to its share of distinct values, and not above it",
     expect_identical(r$hits, if (distinct <= 0.5) 1 else 0, info = paste("distinct", distinct))
     expect_identical(r$value, x, info = paste("distinct", distinct))
   }
-  # a share of 0 never takes it
+  # a share of 0 never takes it, not even for a column with no values at all
   gpu_collect_text_max_share(0)
-  t <- tbl_gpu(data.frame(g = rep(c("a", "b"), 1000L)), lazy = FALSE)
+  for (x in list(rep(c("a", "b"), 1000L), rep(NA_character_, 2000L))) {
+    t <- tbl_gpu(data.frame(g = x), lazy = FALSE)
+    r <- p410_count(collect(t)$g)
+    expect_identical(r$hits, 0)
+    expect_identical(r$value, x)
+  }
+})
+
+test_that("null rows count neither for nor against the route", {
+  skip_if_no_gpu()
+  p410_route(rows = 0L, share = 0.7)
+  n <- 20000L
+  has_value <- seq_len(n) %% 5L %in% c(0L, 1L)   # 40 % of the rows, 60 % NA
+  # the values never repeat: nothing to gain, so no route
+  x <- rep(NA_character_, n)
+  x[has_value] <- sprintf("u%06d", seq_len(sum(has_value)))
+  t <- tbl_gpu(data.frame(g = x), lazy = FALSE)
   r <- p410_count(collect(t)$g)
   expect_identical(r$hits, 0)
-  expect_identical(r$value, rep(c("a", "b"), 1000L))
+  expect_identical(r$value, x)
+  # the values repeat: the route
+  x[has_value] <- p410_draw(c("caf\u00e9", "a", ""), sum(has_value))
+  t <- tbl_gpu(data.frame(g = x), lazy = FALSE)
+  r <- p410_count(collect(t)$g)
+  expect_identical(r$hits, 1)
+  expect_identical(r$value, x)
+  # no values at all: nothing to gain
+  x <- rep(NA_character_, n)
+  t <- tbl_gpu(data.frame(g = x), lazy = FALSE)
+  r <- p410_count(collect(t)$g)
+  expect_identical(r$hits, 0)
+  expect_identical(r$value, x)
 })
 
 test_that("zero rows, sliced views and staging chunks collect their own rows", {
@@ -292,7 +322,11 @@ test_that("a NUL byte gives today's error and leaves nothing on the GPU", {
   f <- withr::local_tempfile(fileext = ".parquet")
   con <- DBI::dbConnect(duckdb::duckdb(), dbdir = ":memory:")
   DBI::dbExecute(con, sprintf(
-    "copy (select case when i %% 7 = 0 then chr(97) || chr(0) || chr(98) else chr(99) end as g from range(700) r(i)) to '%s' (format parquet)",
+    paste(
+      "copy (select case when i %% 7 = 1 then chr(98) || chr(0) || chr(120)",
+      "when i %% 7 = 3 then chr(97) || chr(0) || chr(121) else chr(99) end as g",
+      "from range(700) r(i)) to '%s' (format parquet)"
+    ),
     f
   ))
   DBI::dbDisconnect(con, shutdown = TRUE)
