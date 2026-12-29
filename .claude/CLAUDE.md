@@ -160,11 +160,11 @@ others are subagents of the PM (`.claude/agents/`):
 
 | Role | Model | Does |
 |---|---|---|
-| Orchestrator | Opus (its own thread) | Opens PM threads in board order, keeps the board status and the local run state, opens follow-up issues, writes post-mortems, runs the merge queue. |
-| PM | Opus (one thread per feature) | One feature in its own worktree. Writes the acceptance tests, then drives coder -> tester -> reviewer rounds. Asks Theo in the thread when a decision is his. |
-| `coder` | Sonnet (rounds 1-2), Opus (rounds 3-4) | Writes the code. Can't touch the PM's acceptance tests. Runs only targeted test files. Posts once per round to the PM's thread. |
-| `tester` | Haiku | Runs the test files, perf and conformance the PM lists, and the full suite once on the final head; writes logs; reports facts only. |
-| `reviewer` | Opus | Adversarial review of diff and logs. Never runs code; asks a tester instead. Posts its verdict to the PM's thread. |
+| Orchestrator | Opus 5.6 (its own thread) | Opens PM threads in board order, keeps the board status and the local run state, opens follow-up issues, writes post-mortems, runs the merge queue. |
+| PM | Opus 5.6 (one thread per feature) | One feature in its own worktree. Writes the acceptance tests, then drives coder -> tester -> reviewer rounds. Asks Theo in the thread when a decision is his. |
+| `coder` | Opus 5.6 | Writes the code. Can't touch the PM's acceptance tests. Runs only targeted test files. Posts once per round to the PM's thread. |
+| `tester` | Opus 5.6 | Runs the test files, perf and conformance the PM lists, and the full suite once on the final head; writes logs; reports facts only. |
+| `reviewer` | Opus 5.6 | Adversarial review of diff and logs. Never runs code; asks a tester instead. Posts its verdict to the PM's thread. |
 
 How one feature moves:
 
