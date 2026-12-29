@@ -430,4 +430,4 @@ c(eager = held_mb(function() collect(pipeline(eg))),
 c(lazy  = per_call(function() collect(pipeline(tbl_gpu(df)))),
   dplyr = per_call(function() pipeline(tb)))
 ```
-<!-- cuplyr-vignette-checksum: 4b1dd4e9de01b03073cd1e58e795ec3f -->
+<!-- cuplyr-vignette-checksum: b8263b1019044b09e9e2ce4b2c4d7584 -->
