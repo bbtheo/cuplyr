@@ -200,7 +200,7 @@ test_that("damaged footers open as libcudf alone opens them", {
 # Fewer parses (#301)
 # ---------------------------------------------------------------------------------------
 
-test_that("each footer is parsed once at open, once per read, and never read for zero rows", {
+test_that("a footer is walked once at open; a run adds one walk per file to the read's own parse; no zero-row reads", {
   skip_if_no_gpu()
   skip_if_not_installed("duckdb")
   withr::defer(parquet_footer_walk(TRUE))
@@ -293,6 +293,37 @@ test_that("R's NA stored as a plain integer still reads as missing", {
   }
   # the committed file with R's sentinels
   fw_expect_same(fw_both(fw_read(normalizePath(pq_fixture("arrow_r_na_sentinels.parquet")))))
+})
+
+test_that("R's NA in several integer columns of one type is found when they are checked together", {
+  skip_if_no_gpu()
+  skip_if_not_installed("duckdb")
+  skip_if_not_installed("bit64")
+  withr::defer(parquet_footer_walk(TRUE))
+  parquet_footer_walk(TRUE)
+  sql <- paste(
+    "SELECT CASE WHEN range = 3 THEN -2147483648 ELSE range END::INTEGER AS a,",
+    "CASE WHEN range = 900 THEN -2147483648 ELSE range END::INTEGER AS b,",
+    "CASE WHEN range IN (0, 999) THEN -2147483648 ELSE range END::INTEGER AS c,",
+    "range::INTEGER AS clean,",
+    "CASE WHEN range = 10 THEN -9223372036854775808 ELSE range END::BIGINT AS d,",
+    "CASE WHEN range = 500 THEN -9223372036854775808 ELSE range END::BIGINT AS e,",
+    "range::BIGINT AS clean64",
+    "FROM range(1000)")
+  f <- fw_duck(sql)
+  fw_reset()
+  got <- fw_read(f)
+  # (each sentinel column is reduced at most once alone after its batch)
+  expect_lte(fw_counts()[["int_min_reduce"]], 7)
+  expect_identical(which(is.na(got$a)), 4L)
+  expect_identical(which(is.na(got$b)), 901L)
+  expect_identical(which(is.na(got$c)), c(1L, 1000L))
+  expect_identical(which(is.na(got$d)), 11L)
+  expect_identical(which(is.na(got$e)), 501L)
+  expect_false(anyNA(got$clean) || anyNA(got$clean64))
+  fw_expect_same(fw_both(fw_read(f)))
+  g <- read_parquet_gpu(f, lazy = TRUE)
+  expect_identical(collect(summarise(g, n = sum(is.na(a)) + sum(is.na(b)) + sum(is.na(c))))$n, 4L)
 })
 
 # ---------------------------------------------------------------------------------------
@@ -408,7 +439,7 @@ test_that("a file with text, a page index and no statistics reads whole, by the 
   fw_expect_same(fw_both(fw_read(f)))
 })
 
-test_that("a damaged page index is an error at the read, never a broken GPU", {
+test_that("a page index whose pages don't fit their column chunks is an error at the read, not a broken GPU", {
   skip_if_no_gpu()
   withr::defer(parquet_footer_walk(TRUE))
   for (walk in c(TRUE, FALSE)) {
@@ -433,3 +464,20 @@ test_that("a damaged page index is an error at the read, never a broken GPU", {
   parquet_footer_walk(TRUE)
   expect_identical(fw_read(fw_index_file()), fw_index_rows())
 })
+
+test_that("a damaged page index of a column that isn't read doesn't stop the read", {
+  skip_if_no_gpu()
+  withr::defer(parquet_footer_walk(TRUE))
+  parquet_footer_walk(TRUE)
+  b <- readBin(fw_index_file(), "raw", file.size(fw_index_file()))
+  # the offset indexes of `i` in each row group (those of `s` lie between them)
+  b[c(102416:102426, 102440:102452, 102467:102479)] <- as.raw(0L)
+  f <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(b, f)
+  want <- fw_index_rows()
+  expect_identical(as.data.frame(collect(read_parquet_gpu(f, columns = "s", lazy = FALSE))), want["s"])
+  expect_identical(as.data.frame(collect(select(read_parquet_gpu(f, lazy = TRUE), s))), want["s"])
+  expect_error(collect(read_parquet_gpu(f, lazy = FALSE)), class = "cuplyr_error_parquet_invalid")
+  expect_identical(collect(tbl_gpu(data.frame(a = 1:3)))$a, 1:3)
+})
+
