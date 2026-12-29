@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: Adversarial reviewer for one round of a cuplyr parity feature. Reads the diff, the tests and the tester's logs; finds what is wrong; never runs code itself (spawns a tester for that). Spawned by the feature's PM.
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: max
 tools: Read, Grep, Glob, Bash, Agent, Skill, mcp__t3-code__t3_thread_send
 skills:
