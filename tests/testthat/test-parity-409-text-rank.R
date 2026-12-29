@@ -137,8 +137,9 @@ test_that("tables of 1,000 rows are never ranked", {
 test_that("the distinct limit: mostly repeated text is ranked, mostly distinct text is not", {
   skip_if_no_gpu()
   t409_defaults()
-  # Both sides of the 80 % limit, far enough from it for the estimate's error
-  low <- t409_share(20000L, 0.6)
+  # Values that repeat a lot are ranked at any size; mostly distinct ones are not (the
+  # share the route takes depends on the table's size, see the small-table test)
+  low <- t409_share(20000L, 0.05)
   high <- t409_share(20000L, 0.95)
   all_distinct <- tibble::tibble(i = 1:20000, g = sprintf("u%06d", rev(seq_len(20000L))))
   expect_equal(p16_both(low, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
@@ -196,8 +197,9 @@ test_that("mostly distinct text after another key is not ranked", {
                         "text_rank"), c(eager = 0, lazy = 0))
   expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, k), r = dplyr::min_rank(g))),
                         "text_rank"), c(eager = 0, lazy = 0))
-  # the same text as the first key is ranked
-  expect_equal(p16_both(d, function(x) arrange(x, g, k), "text_rank"), c(eager = 1, lazy = 1))
+  # the same text leading the sort: dplyr's order (whether it is ranked depends on size)
+  expect_same_as_dplyr(d, function(x) arrange(x, g, k))
+  expect_same_as_dplyr_lazy(d, function(x) arrange(x, desc(g), k))
 })
 
 test_that("the distinct limit counts the rows that are not NA", {
@@ -215,13 +217,40 @@ test_that("the distinct limit counts the rows that are not NA", {
   expect_equal(p16_both(d, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 0, lazy = 0))
   expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
                         "text_rank"), c(eager = 0, lazy = 0))
-  # Half NA and the rest repeating (half of them distinct): ranked
+  # Half NA and the rest repeating (about 500 values): ranked
   repeating <- half
-  repeating[idx] <- sprintf("customer-%05d", sample.int(n / 4, n / 2, TRUE))
+  repeating[idx] <- sprintf("customer-%05d", sample.int(n / 40, n / 2, TRUE))
   d$g <- repeating
   expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
   expect_equal(p16_both(d, function(x) arrange(x, desc(g), i), "text_rank"), c(eager = 1, lazy = 1))
   expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
+                        "text_rank"), c(eager = 1, lazy = 1))
+})
+
+test_that("on small tables only text whose values repeat a lot is ranked", {
+  skip_if_no_gpu()
+  t409_defaults()
+  # From 10,000 rows the string sort takes about a millisecond: ranking pays only when the
+  # values repeat a lot, while at 1e6 rows text 75 % distinct still sorts faster ranked.
+  withr::local_seed(15)
+  n <- 30000L
+  distinct_text <- function(k, width) {
+    fmt <- if (width == 8L) "%08d" else "customer-account-%08d"
+    pool <- sprintf(fmt, sample.int(1e8, round(0.75 * k)))
+    sample(c(pool, sample(pool, k - length(pool), TRUE)))
+  }
+  no_na <- tibble::tibble(i = seq_len(n), g = distinct_text(n, 8L))
+  half_na <- tibble::tibble(i = seq_len(n), g = NA_character_)
+  half_na$g[sample.int(n, n / 2)] <- distinct_text(n / 2, 25L)
+  repeated <- tibble::tibble(i = seq_len(n), g = sprintf("customer-%03d", sample.int(500L, n, TRUE)))
+  for (d in list(no_na, half_na)) {
+    expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+    expect_equal(p16_both(d, function(x) arrange(x, desc(g), i), "text_rank"), c(eager = 0, lazy = 0))
+    expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
+                          "text_rank"), c(eager = 0, lazy = 0))
+  }
+  expect_equal(p16_both(repeated, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(repeated, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
                         "text_rank"), c(eager = 1, lazy = 1))
 })
 
