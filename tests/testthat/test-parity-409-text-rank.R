@@ -151,6 +151,8 @@ test_that("the distinct limit: mostly repeated text is ranked, mostly distinct t
 test_that("all-NA, constant, one-value and empty-string text keys", {
   skip_if_no_gpu()
   t409_defaults()
+  # a constant key is already in order: without the sorted check it reaches the route
+  gpu_sorted_min_rows(c(arrange_string = .Machine$integer.max))
   n <- 12000L
   all_na <- tibble::tibble(i = seq_len(n), g = NA_character_)
   constant <- tibble::tibble(i = seq_len(n), g = "x")
