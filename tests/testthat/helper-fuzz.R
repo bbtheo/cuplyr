@@ -759,13 +759,12 @@ fz_lookup_env <- local({
 })
 
 # The environment a case's calls are evaluated in: the lookup env above, the
-# case's variables and `y`, and cuplyr's bind_rows (which routes non-GPU input to
-# dplyr unchanged).
+# case's variables and `y`, and dplyr's bind_rows (which binds a tbl_gpu on the GPU).
 fz_env <- function(case, y = case$y) {
   env <- new.env(parent = fz_lookup_env())
   for (nm in names(case$vars)) assign(nm, case$vars[[nm]], envir = env)
   env$y <- y
-  env$bind_rows <- getExportedValue("cuplyr", "bind_rows")
+  env$bind_rows <- dplyr::bind_rows
   env
 }
 
@@ -882,7 +881,7 @@ fuzz_code <- function(case) {
     lines <- c(lines, sprintf("%s <- %s", nm, fz_value_code(case$vars[[nm]])))
   }
   calls <- vapply(case$steps, function(s) {
-    if (identical(s[[1L]], quote(bind_rows))) s[[1L]] <- quote(cuplyr::bind_rows)
+    if (identical(s[[1L]], quote(bind_rows))) s[[1L]] <- quote(dplyr::bind_rows)
     paste(trimws(deparse(s, width.cutoff = 500L)), collapse = " ")
   }, "")
   body <- if (length(calls)) paste0("    ", calls, c(rep(" |>", length(calls) - 1L), "")) else character()

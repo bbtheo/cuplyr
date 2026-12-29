@@ -209,9 +209,9 @@ test_that("names<- on duplicated names re-keys levels by position (N1a)", {
 test_that("bind_cols() reads levels by position on a duplicated-name input (N1b)", {
   skip_if_no_gpu()
   d <- tibble::tibble(x = factor("a"), x = 2.5, .name_repair = "minimal")
-  out <- suppressMessages(cuplyr::bind_cols(tbl_gpu(d), tbl_gpu(tibble::tibble(z = 1))))
+  out <- suppressMessages(dplyr::bind_cols(tbl_gpu(d), tbl_gpu(tibble::tibble(z = 1))))
   expect_identical(collect(out), suppressMessages(dplyr::bind_cols(d, tibble::tibble(z = 1))))
-  out_min <- cuplyr::bind_cols(tbl_gpu(d), tbl_gpu(d), .name_repair = "minimal")
+  out_min <- dplyr::bind_cols(tbl_gpu(d), tbl_gpu(d), .name_repair = "minimal")
   expect_identical(collect(out_min), dplyr::bind_cols(d, d, .name_repair = "minimal"))
 })
 

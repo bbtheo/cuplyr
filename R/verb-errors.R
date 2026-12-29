@@ -3,7 +3,7 @@
 # dplyr reports an error against the call the user made (`filter()`, `count()`,
 # `add_tally()`), found by dplyr_error_call(): start at the verb's frame and follow the
 # `.__dplyr_error_call__.` binding of the frame that called it, as often as there is one.
-# verb_error_call() is that walk, started at the user-level call (gpu_entry_frame()), for
+# verb_error_call() is that walk, started at the user-level call (error_entry_frame()), for
 # every error cuplyr raises itself; fallback_error_call() makes dplyr's own errors on a CPU
 # route report the same. On the success path of a verb only the summarise() dot check, a
 # handler around the key parses of count()/distinct() and around group_by()'s mutate(), and
@@ -28,7 +28,7 @@ verb_error_call <- function(frame = parent.frame()) {
   if (n == 0L) {
     return(NULL)
   }
-  call <- sys.frame(gpu_entry_frame(n))
+  call <- error_entry_frame(n)
   while (is.environment(call)) {
     caller <- rlang::eval_bare(quote(base::parent.frame()), call)
     caller_call <- caller[[".__dplyr_error_call__."]]
@@ -38,6 +38,24 @@ verb_error_call <- function(frame = parent.frame()) {
     call <- caller_call
   }
   call
+}
+
+# The frame of the user-level call that frame `n` (cuplyr code) works for, as its errors
+# name it: gpu_entry_frame()'s. While dplyr::bind_rows()/bind_cols() hands a bind to
+# cuplyr (vctrs_delegate_dplyr_binder()), the entry is the vec_proxy.tbl_gpu() call that
+# vctrs made for dplyr: then it is dplyr's binder frame. Any other entry (a verb that user
+# code runs during the bind, from a condition handler) names itself.
+# (The release scope stays with gpu_entry_frame().)
+error_entry_frame <- function(n) {
+  entry <- sys.frame(gpu_entry_frame(n))
+  delegating <- vctrs_state$delegating
+  for (key in names(delegating)) {
+    d <- delegating[[key]]
+    if (identical(d$proxy, entry)) {
+      return(d$binder)
+    }
+  }
+  entry
 }
 
 # `expr_fn`, the function a CPU fallback runs dplyr's verb in, with the frame of the user's
@@ -50,7 +68,7 @@ fallback_error_call <- function(expr_fn, frame) {
   if (n == 0L || !is.function(expr_fn) || is.primitive(expr_fn)) {
     return(expr_fn)
   }
-  bind <- call("<-", quote(.__dplyr_error_call__.), sys.frame(gpu_entry_frame(n)))
+  bind <- call("<-", quote(.__dplyr_error_call__.), error_entry_frame(n))
   body(expr_fn) <- call("{", bind, body(expr_fn))
   expr_fn
 }

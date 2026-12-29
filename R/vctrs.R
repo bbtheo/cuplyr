@@ -49,7 +49,7 @@ vctrs_state <- list2env(
     by_addr = new.env(parent = emptyenv()),     # pointer address -> id
     pins = new.env(parent = emptyenv()),        # id -> list(tbl, n)
     memo = new.env(parent = emptyenv()),        # vctrs_computed()'s results
-    delegating = new.env(parent = emptyenv()),  # binder frames being delegated
+    delegating = new.env(parent = emptyenv()),  # address -> list(binder, proxy) frames being delegated
     next_id = 1,
     n_entries = 0L,
     sweep_at = 256L
@@ -261,8 +261,8 @@ vec_proxy.tbl_gpu <- function(x, ...) {
     rlang::abort(
       c(
         "Can't combine a tbl_gpu with `vec_rbind()`/`vec_cbind()`.",
-        i = "Use `cuplyr::bind_rows()` / `cuplyr::bind_cols()`, which stay on the GPU.",
-        i = "`dplyr::bind_rows()`, `dplyr::bind_cols()` and `purrr::map_dfr()` work too; `purrr::list_rbind()` / `list_cbind()` can't (they reject a tbl_gpu), so use `dplyr::bind_rows(list)` instead of `list_rbind()` and `dplyr::bind_cols(list)` instead of `list_cbind()`."
+        i = "Use `dplyr::bind_rows()` / `dplyr::bind_cols()`, which stay on the GPU for a tbl_gpu (see ?`tbl_gpu-rbind`).",
+        i = "`purrr::map_dfr()` works too; `purrr::list_rbind()` / `list_cbind()` can't (they reject a tbl_gpu), so use `dplyr::bind_rows(list)` instead of `list_rbind()` and `dplyr::bind_cols(list)` instead of `list_cbind()`."
       ),
       class = "cuplyr_error_vctrs_bind_unsupported"
     )
@@ -365,10 +365,17 @@ vctrs_delegate_dplyr_binder <- function(x, entry) {
   if (!is.null(st$delegating[[key]])) {
     return(invisible(NULL))
   }
-  st$delegating[[key]] <- TRUE
-  on.exit(rm(list = key, envir = st$delegating), add = TRUE)
-
+  # (the binder's frame, and that of the vec_proxy() call delegating it: cuplyr's
+  # errors raised for that call name the binder, error_entry_frame(). The entry
+  # is dropped on the way out, registered before it is stored so an interrupt
+  # can't leave it behind.)
   env <- found$env
+  on.exit(
+    if (exists(key, envir = st$delegating, inherits = FALSE)) rm(list = key, envir = st$delegating),
+    add = TRUE
+  )
+  st$delegating[[key]] <- list(binder = env, proxy = parent.frame())
+
   dots <- found$dots
   out <- if (found$verb == "bind_rows") {
     bind_rows_flat(dots, dots, get0(".id", env, inherits = FALSE), env)
@@ -376,7 +383,7 @@ vctrs_delegate_dplyr_binder <- function(x, entry) {
     # dplyr leaves the default choice vector for vec_cbind() to match
     repair <- get0(".name_repair", env, inherits = FALSE)
     if (is.character(repair) && length(repair) > 1L) repair <- repair[[1L]]
-    # cuplyr::bind_cols() takes only dplyr's four documented strings
+    # a tbl_gpu takes only dplyr's four documented strings
     if (!(is.character(repair) && length(repair) == 1L &&
           repair %in% c("unique", "universal", "check_unique", "minimal"))) {
       rlang::abort(

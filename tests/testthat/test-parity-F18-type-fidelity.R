@@ -232,7 +232,7 @@ test_that("F18 B: POSIXlt errors clearly at upload", {
 test_that("F18 B: bind_cols() of an unsupported class errors the same way", {
   skip_if_no_gpu()
   expect_error(
-    cuplyr::bind_cols(tbl_gpu(tibble::tibble(n = 1:3)), dtcol = as.difftime(c(1, 2, 3), units = "mins")),
+    dplyr::bind_cols(tbl_gpu(tibble::tibble(n = 1:3)), dtcol = as.difftime(c(1, 2, 3), units = "mins")),
     class = "cuplyr_error_unsupported_class"
   )
 })

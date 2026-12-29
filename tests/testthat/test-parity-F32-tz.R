@@ -219,9 +219,9 @@ test_that("bind_rows() and union() take vctrs' common tzone", {
   ny <- data.frame(t = f32_instants("America/New_York"), v = 1:6)
   utc <- data.frame(t = f32_instants("UTC")[1:3], v = 7:9)
   loc <- data.frame(t = f32_instants("")[4:5], v = 10:11)
-  expect_dplyr_both(ny, function(d) cuplyr::bind_rows(d, table_like(d, utc)))
-  expect_dplyr_both(utc, function(d) cuplyr::bind_rows(d, table_like(d, ny)))
-  expect_dplyr_both(loc, function(d) cuplyr::bind_rows(d, table_like(d, ny)))
+  expect_dplyr_both(ny, function(d) dplyr::bind_rows(d, table_like(d, utc)))
+  expect_dplyr_both(utc, function(d) dplyr::bind_rows(d, table_like(d, ny)))
+  expect_dplyr_both(loc, function(d) dplyr::bind_rows(d, table_like(d, ny)))
   expect_dplyr_both(ny, function(d) dplyr::union(d, table_like(d, utc)), arrange_by = c("t", "v"))
 })
 
@@ -229,8 +229,8 @@ test_that("bind_rows() of a Date and a zoned POSIXct casts to local midnight", {
   skip_if_no_gpu()
   dates <- data.frame(t = as.Date(c("2024-03-10", "2024-11-03", "2024-06-01")), v = 1:3)
   ny <- data.frame(t = f32_instants("America/New_York")[1:2], v = 4:5)
-  expect_dplyr_both(dates, function(d) cuplyr::bind_rows(d, table_like(d, ny)))
-  expect_dplyr_both(ny, function(d) cuplyr::bind_rows(d, table_like(d, dates)))
+  expect_dplyr_both(dates, function(d) dplyr::bind_rows(d, table_like(d, ny)))
+  expect_dplyr_both(ny, function(d) dplyr::bind_rows(d, table_like(d, dates)))
 })
 
 # -----------------------------------------------------------------------------
@@ -399,7 +399,7 @@ test_that("UTC and UTC-equivalent paths stay on the GPU", {
   d <- data.frame(k = as.Date("2024-03-10"), a = 1L)
   y <- data.frame(k = as.POSIXct("2024-03-10", tz = "UTC"), b = 1L)
   expect_no_error(collect(dplyr::left_join(tbl_gpu(d), tbl_gpu(y), by = "k")))
-  expect_no_error(collect(cuplyr::bind_rows(tbl_gpu(d), dplyr::rename(tbl_gpu(y), a = b))))
+  expect_no_error(collect(dplyr::bind_rows(tbl_gpu(d), dplyr::rename(tbl_gpu(y), a = b))))
   # a non-UTC zone is a (notified) CPU fallback
   gt_ny <- tbl_gpu(data.frame(t = f32_instants("America/New_York")))
   expect_error(collect(dplyr::mutate(gt_ny, h = lubridate::hour(t))), "fell back to CPU")
@@ -556,9 +556,7 @@ test_that("an absent tzone becomes \"\" exactly where dplyr/vctrs make it so", {
     window_max = function(d) dplyr::mutate(d, m = max(t)),
     left_join = function(d) dplyr::left_join(d, table_like(d, df), by = "g", relationship = "many-to-many"),
     join_key = function(d) dplyr::inner_join(d, table_like(d, df), by = "t"),
-    bind_rows = function(d) {
-      if (is_tbl_gpu(d)) cuplyr::bind_rows(d, table_like(d, df)) else dplyr::bind_rows(d, table_like(d, df))
-    },
+    bind_rows = function(d) dplyr::bind_rows(d, table_like(d, df)),
     union_all = function(d) dplyr::union_all(d, table_like(d, df)),
     intersect = function(d) dplyr::intersect(d, table_like(d, df)),
     semi_join = function(d) dplyr::semi_join(d, table_like(d, df), by = "v"),
@@ -719,6 +717,6 @@ test_that("a zone-only difference in bind_rows() is metadata, no column copy", {
   expect_true(identical(aligned$ptr, b$ptr))  # the same device table
   expect_dplyr_both(data.frame(t = f32_instants("America/New_York"), v = 1:6), function(d) {
     other <- data.frame(t = f32_instants("UTC"), v = 1:6)
-    if (is_tbl_gpu(d)) cuplyr::bind_rows(d, table_like(d, other)) else dplyr::bind_rows(d, other)
+    if (is_tbl_gpu(d)) dplyr::bind_rows(d, table_like(d, other)) else dplyr::bind_rows(d, other)
   })
 })

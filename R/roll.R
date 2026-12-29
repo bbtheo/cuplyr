@@ -94,6 +94,25 @@
 #' of `"auto"` (the default), `"scans"` or `"cudf"`, forces one of them. It
 #' exists for tests and benchmarks and changes speed, not results.
 #'
+#' @section Clash with RcppRoll:
+#' The RcppRoll package also exports `roll_mean()`, `roll_sum()`, `roll_min()`,
+#' `roll_max()`, `roll_sd()` and `roll_median()`, and the two do not agree.
+#' Going by RcppRoll's documentation, its defaults are `align = "center"` and
+#' `fill = numeric(0)`: the result is `n - 1` values shorter than `x`, and
+#' `align` only takes effect once `fill` is given. These functions are
+#' right-aligned and return `length(x)` values, the first `n - 1` of them `NA`.
+#' On a plain vector the package attached last wins.
+#'
+#' Inside `mutate()` or `filter()` on a `tbl_gpu`, when another `roll_mean()`
+#' (say RcppRoll's) is in front of cuplyr's, cuplyr notices and runs that
+#' function in dplyr on the CPU, and the GPU path is lost without a word
+#' unless `options(cuplyr.fallback = "warn")`. Going by RcppRoll's
+#' documentation, with its default `fill` the result has `n - 1` values fewer
+#' than the table (or group), so `mutate()` stops with dplyr's size error until
+#' `fill` is given; a window as wide as the table (or group) gives one value,
+#' which `mutate()` recycles to every row without a word. Write
+#' `cuplyr::roll_mean()` (and so on) to be sure which one runs.
+#'
 #' @param x A logical, numeric, `Date`, `POSIXct` or `bit64::integer64` vector.
 #' @param n A single positive whole number: the window width.
 #' @param na.rm Logical scalar, default `FALSE`. See Details.

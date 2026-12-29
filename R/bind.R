@@ -1,62 +1,51 @@
-# bind_rows() and bind_cols() for tbl_gpu
+# The GPU path of dplyr::bind_rows() and dplyr::bind_cols() for tbl_gpu
+#
+# cuplyr exports neither name. They are imported from dplyr so that a bare
+# bind_rows()/bind_cols() inside the package's namespace (and its tests) is
+# dplyr's, the entry users take.
+#' @importFrom dplyr bind_rows bind_cols
+NULL
 
-#' Bind multiple data frames/tables by column
-#'
-#' Combines objects horizontally by adding columns. For tbl_gpu objects,
-#' operations are performed on the GPU. For other objects, delegates to dplyr.
-#'
-#' @param ... Objects to bind (tbl_gpu, data.frame, vectors, or lists of
-#'   these, flattened recursively as in `dplyr::bind_cols()`). A vector
-#'   becomes one column named by its argument name. `NULL`s are dropped.
-#' @param .name_repair How to handle duplicate column names: `"unique"`,
-#'   `"universal"`, `"check_unique"` or `"minimal"`
-#'
-#' @details
-#' If any input (including one inside a list) is a `tbl_gpu`, the result is a
-#' `tbl_gpu`, wherever the `tbl_gpu` sits in the arguments. The exception is a
-#' data frame input with a list or data frame column, which has no GPU form:
-#' then dplyr binds the inputs on the CPU and the result is its data frame,
-#' with the first input's class and groups. `dplyr::bind_cols()`
-#' on a `tbl_gpu` input is handed to this function and gives the same result for the
-#' four `.name_repair` strings above; any other `.name_repair` (a `*_quiet`
-#' string, a function or a formula) is an error for a `tbl_gpu`.
-#' `vctrs::vec_cbind()` and `purrr::list_cbind()` can't be intercepted and
-#' raise an error for a `tbl_gpu` (use `dplyr::bind_cols(list)` instead of
-#' `list_cbind()`).
-#'
-#' @return Combined data frame or tbl_gpu
-#' @export
-bind_cols <- function(..., .name_repair = c("unique", "universal",
-                                             "check_unique", "minimal")) {
+# The direct bind of tables: cbind() on a tbl_gpu, and the internal callers
+# (rowwise helpers, cbind_gpu_columns()). dplyr::bind_cols() does not come here:
+# it enters bind_cols_flat() from vec_proxy.tbl_gpu() (R/vctrs.R) with its own
+# flattened inputs. Not exported and not named like dplyr's: a bare bind_cols()
+# is dplyr's. An error names the caller's call (cbind()'s for cbind()). No
+# formal besides `.name_repair` may follow `...`: it would take a user's input
+# of that name (`cbind(g, .call = 1:3)` is a column `.call`). See
+# ?`tbl_gpu-rbind` for what a user sees.
+gpu_bind_cols <- function(..., .name_repair = c("unique", "universal",
+                                                 "check_unique", "minimal")) {
+  call <- rlang::caller_env()
   .name_repair <- match.arg(.name_repair)
   args <- rlang::list2(...)
-  bind_cols_flat(bind_cols_inputs(args), args, .name_repair, call = rlang::current_env())
+  bind_cols_flat(bind_cols_inputs(args), args, .name_repair, call = call)
 }
 
-# Like dplyr's own, `bind_cols()`/`bind_rows()` are plain functions, not S3
-# generics: UseMethod() would force the first `...` element for dispatch and
-# so evaluate a spliced `!!!list` as a plain `!`. Any tbl_gpu among dplyr's
-# flattened inputs (`dots`) sends the call to the GPU, anything else goes to
-# dplyr unchanged (and so raises dplyr's own errors), as the already captured
-# `args`, so a spliced `!!!f()` is evaluated once. `call` is the user's call, for
-# errors raised on the GPU path. dplyr::bind_cols() and dplyr::bind_rows() enter
-# here with their own flattened `dots` (vec_proxy.tbl_gpu(), R/vctrs.R): never
-# flatten those again, dplyr's flattening is not idempotent.
+# The GPU route of a bind by columns. Any tbl_gpu among dplyr's flattened inputs
+# (`dots`) sends the call to the GPU, anything else goes to dplyr unchanged (and
+# so raises dplyr's own errors), as the already captured `args`, so a spliced
+# `!!!f()` is evaluated once. `call` is the user's call, for errors raised on
+# the GPU path. dplyr::bind_cols() and dplyr::bind_rows() enter here with their
+# own flattened `dots` (vec_proxy.tbl_gpu(), R/vctrs.R): never flatten those
+# again, dplyr's flattening is not idempotent. Only the direct route
+# (gpu_bind_*(), bind_rows_list()) flattens, with
+# bind_rows_inputs()/bind_cols_inputs().
 bind_cols_flat <- function(dots, args, .name_repair, call) {
   if (any(vapply(dots, is_tbl_gpu, logical(1)))) {
     if (bind_first_is_rowwise(dots)) {
-      return(bind_rowwise_first("bind_cols", dots, .name_repair = .name_repair))
+      return(bind_rowwise_first("bind_cols", dots, call, .name_repair = .name_repair))
     }
     if (bind_later_is_rowwise(dots)) {
       # the rowwise_df of bind_cols(<vector>, <rowwise>) goes back up as a rowwise tbl_gpu
-      return(bind_on_cpu("bind_cols", dots, .name_repair = .name_repair,
+      return(bind_on_cpu("bind_cols", dots, .name_repair = .name_repair, call = call,
                          reason = "a rowwise data frame next to a vector as the first input makes dplyr's result a rowwise_df.",
                          reupload = TRUE, rowwise_from = seq_along(dots)))
     }
     # (the result keeps the list column, so it stays on the host)
     reason <- bind_list_column_reason(dots)
     if (!is.null(reason)) {
-      return(bind_on_cpu("bind_cols", dots, .name_repair = .name_repair,
+      return(bind_on_cpu("bind_cols", dots, .name_repair = .name_repair, call = call,
                          reason = reason, reupload = TRUE, rowwise_from = integer()))
     }
     return(result_mode_of_inputs(bind_cols_gpu(dots, .name_repair, call), dots))
@@ -64,64 +53,83 @@ bind_cols_flat <- function(dots, args, .name_repair, call) {
   dplyr::bind_cols(!!!args, .name_repair = .name_repair)
 }
 
-#' Bind multiple data frames/tables by row
-#'
-#' Combines objects vertically by stacking rows. For tbl_gpu objects,
-#' operations are performed on the GPU. For other objects, delegates to dplyr.
-#'
-#' @param ... Objects to bind (tbl_gpu, data.frame, or lists of these,
-#'   flattened as in `dplyr::bind_rows()`). `NULL`s are dropped.
-#' @param .id Optional column name to identify source tables
-#'
-#' @details
-#' If any input (including one inside a list) is a `tbl_gpu`, the result is a
-#' `tbl_gpu`, wherever the `tbl_gpu` sits in the arguments. The exception is a
-#' data frame input with a list or data frame column, which has no GPU form:
-#' then dplyr binds the inputs on the CPU and the result is its data frame,
-#' with the first input's class and groups and the `.id` column. A matrix
-#' column with more than one column raises an error that names it.
-#' `dplyr::bind_rows()`
-#' and `purrr::map_dfr()` on a `tbl_gpu` input are handed to this function and
-#' give the same result; `vctrs::vec_rbind()` and `purrr::list_rbind()` can't
-#' be intercepted and raise an error for a `tbl_gpu` (use
-#' `dplyr::bind_rows(list)` instead of `list_rbind()`).
-#'
-#' As in dplyr, a logical column that is all `NA` (or a
-#' `vctrs::unspecified()` one) takes the type of the same column in the other
-#' inputs, whether character, factor, `Date` or `POSIXct`; a logical column with
-#' a `TRUE` or `FALSE`, or with no rows, is an error next to those types.
-#'
-#' @return Combined data frame or tbl_gpu
-#' @export
-bind_rows <- function(..., .id = NULL) {
-  args <- rlang::list2(...)
-  bind_rows_flat(bind_rows_inputs(args), args, .id, call = rlang::current_env())
+# The direct bind of tables by rows, see gpu_bind_cols(): rbind() on a tbl_gpu
+# and the internal callers. `.id` is the only formal after `...`.
+gpu_bind_rows <- function(..., .id = NULL) {
+  bind_rows_list(rlang::list2(...), .id, call = rlang::caller_env())
 }
 
-#' Base `rbind()` / `cbind()` for GPU tables
+# gpu_bind_rows() of the list `args`, with errors naming `call` (the set
+# operations bind from inside a helper, for the user's call).
+bind_rows_list <- function(args, .id = NULL, call = rlang::caller_env()) {
+  bind_rows_flat(bind_rows_inputs(args), args, .id, call = call)
+}
+
+#' Binding GPU tables
 #'
-#' `rbind(gt, ...)` is [bind_rows()] (keeping the first table's groups) and
-#' `cbind(gt, ...)` is [bind_cols()], so
-#' the result is a `tbl_gpu` built on the GPU (base R would otherwise bind the
-#' internal fields of the list). Base R picks the method from the arguments, so
-#' this applies when a `tbl_gpu` comes first (or no argument is a plain
+#' `dplyr::bind_rows()` and `dplyr::bind_cols()` bind a `tbl_gpu` on the GPU:
+#' if any input (including one inside a list) is a `tbl_gpu`, the result is a
+#' `tbl_gpu`, wherever it sits in the arguments. cuplyr has no `bind_rows()` or
+#' `bind_cols()` of its own; write `dplyr::bind_rows()` or attach dplyr.
+#' `purrr::map_dfr()` works the same way. Binds of plain data frames are
+#' dplyr's alone. `rbind(gt, ...)` and `cbind(gt, ...)` bind the same way
+#' (keeping the first table's groups for `rbind()`), so the result is a
+#' `tbl_gpu` built on the GPU (base R would otherwise bind the internal
+#' fields of the list). Base R picks the method from the arguments, so this
+#' applies when a `tbl_gpu` comes first (or no argument is a plain
 #' `data.frame`).
 #'
-#' @param ... `tbl_gpu`s, data frames and vectors, as for [bind_rows()] /
-#'   [bind_cols()].
+#' @section Rows:
+#' `dplyr::bind_rows()` takes `tbl_gpu`s, data frames or lists of these,
+#' flattened as dplyr flattens them; `NULL`s are dropped, `.id` names the
+#' source of each row. The result is a `tbl_gpu` that takes the groups of the
+#' first input, and collects to the class of the first input when that is a
+#' data frame (a tibble, a plain data frame).
+#'
+#' A data frame input with a list column or a data frame column has no GPU
+#' form: dplyr then binds the inputs on the CPU and the result is its data
+#' frame, with the first input's class and groups and the `.id` column. A
+#' matrix column with more than one column raises an error that names it.
+#'
+#' As in dplyr, a logical column that is all `NA` (or a `vctrs::unspecified()`
+#' one) takes the type of the same column in the other inputs, whether
+#' character, factor, `Date` or `POSIXct`; a logical column with a `TRUE` or
+#' `FALSE`, or with no rows, is an error next to those types.
+#'
+#' @section Columns:
+#' `dplyr::bind_cols()` takes `tbl_gpu`s, data frames, vectors or lists of
+#' these, flattened recursively; a vector becomes one column named by its
+#' argument name, `NULL`s are dropped. The same list column and data frame
+#' column rule applies: such an input is bound by dplyr on the CPU.
+#'
+#' `.name_repair` takes dplyr's four strings for a `tbl_gpu`: `"unique"`,
+#' `"universal"`, `"check_unique"` and `"minimal"`. Any other value (a
+#' `*_quiet` string, a function or a formula) is an error of class
+#' `cuplyr_error_bind_unsupported` for a `tbl_gpu`; plain data frames accept
+#' every value dplyr does.
+#'
+#' @section Functions that can't bind a tbl_gpu:
+#' `vctrs::vec_rbind()`, `vctrs::vec_cbind()`, `purrr::list_rbind()` and
+#' `purrr::list_cbind()` can't be intercepted and raise an error for a
+#' `tbl_gpu`. Use `dplyr::bind_rows(list)` instead of `list_rbind()` and
+#' `dplyr::bind_cols(list)` instead of `list_cbind()`.
+#'
+#' @param ... `tbl_gpu`s, data frames and vectors, as for
+#'   `dplyr::bind_rows()` / `dplyr::bind_cols()`.
 #' @param deparse.level Ignored.
 #' @return A `tbl_gpu`; a data frame when an input has a list or data frame
-#'   column (see [bind_rows()]).
+#'   column.
 #' @name tbl_gpu-rbind
+#' @aliases tbl_gpu-bind
 #' @export
 rbind.tbl_gpu <- function(..., deparse.level = 1) {
-  bind_rows(...)
+  gpu_bind_rows(...)
 }
 
 #' @rdname tbl_gpu-rbind
 #' @export
 cbind.tbl_gpu <- function(..., deparse.level = 1) {
-  bind_cols(...)
+  gpu_bind_cols(...)
 }
 
 # See bind_cols_flat(). The inputs are checked the way dplyr::bind_rows() checks
@@ -132,7 +140,7 @@ bind_rows_flat <- function(dots, args, .id, call) {
     return(dplyr::bind_rows(!!!args, .id = .id))
   }
   if (bind_first_is_rowwise(dots)) {
-    return(bind_rowwise_first("bind_rows", dots, .id = .id))
+    return(bind_rowwise_first("bind_rows", dots, call, .id = .id))
   }
   # Only the other inputs are checked: vctrs::vec_is() on a lazy tbl_gpu
   # would compute it, and bind_rows_gpu() computes it again.
@@ -175,7 +183,7 @@ bind_rows_flat <- function(dots, args, .id, call) {
   # host: `reupload` never uploads here.
   reason <- bind_list_column_reason(dots) %||% col_bind_reason(dots)
   if (!is.null(reason)) {
-    return(bind_on_cpu("bind_rows", dots, .id = .id,
+    return(bind_on_cpu("bind_rows", dots, .id = .id, call = call,
                        reason = reason, reupload = TRUE, rowwise_from = integer()))
   }
 
@@ -473,8 +481,8 @@ bind_first_is_rowwise <- function(dots) {
   length(dots) > 0L && (inherits(dots[[1L]], "rowwise_df") || is_rowwise_gpu(dots[[1L]]))
 }
 
-bind_rowwise_first <- function(verb, dots, ...) {
-  bind_on_cpu(verb, dots, ...,
+bind_rowwise_first <- function(verb, dots, call, ...) {
+  bind_on_cpu(verb, dots, ..., call = call,
     reason = "a rowwise data frame as the first input makes dplyr's result a rowwise_df.",
     # a rowwise tbl_gpu first goes back up, a host rowwise_df stays on the host
     reupload = is_rowwise_gpu(dots[[1L]]), rowwise_from = 1L
@@ -513,8 +521,9 @@ bind_list_column_reason <- function(dots) {
 # fallback). A tbl_gpu first collects with its groups (or as a rowwise_df):
 # dplyr's result takes the first input's class and groups. `rowwise_from`: the
 # later positions whose rowwise tbl_gpu collects as a rowwise_df; any other
-# tbl_gpu hands over its columns only.
-bind_on_cpu <- function(verb, dots, ..., reason, reupload, rowwise_from) {
+# tbl_gpu hands over its columns only. dplyr's errors name `call`, the user's call
+# (`rbind()`, or dplyr's binder frame on its own route).
+bind_on_cpu <- function(verb, dots, ..., call, reason, reupload, rowwise_from) {
   # (computed first, so the notice can size what is collected)
   dots <- lapply(dots, fallback_materialize)
   size <- fallback_size_of(unname(dots))
@@ -529,10 +538,23 @@ bind_on_cpu <- function(verb, dots, ..., reason, reupload, rowwise_from) {
       collect_other_side(d)
     }
   })
-  # Called by name so dplyr's errors read `bind_rows()` / `bind_cols()`.
-  out <- switch(verb,
-    bind_rows = rlang::inject(dplyr::bind_rows(!!!dots, ...)),
-    bind_cols = rlang::inject(dplyr::bind_cols(!!!dots, ...))
+  # dplyr's errors name its own frame (`dplyr::bind_rows(<df>, ...)`, with the
+  # collected inputs inlined): a copy with the user's call is signalled in their
+  # place, from where they were raised, so outer handlers see only the copy. An
+  # rlang error goes through rlang again (cnd_signal()), which keeps its class,
+  # backtrace and printed format.
+  out <- withCallingHandlers(
+    switch(verb,
+      bind_rows = rlang::inject(dplyr::bind_rows(!!!dots, ...)),
+      bind_cols = rlang::inject(dplyr::bind_cols(!!!dots, ...))
+    ),
+    error = function(e) {
+      if (is.null(conditionCall(e))) {
+        return()
+      }
+      e$call <- rlang::frame_call(call)
+      if (inherits(e, "rlang_error")) rlang::cnd_signal(e) else stop(e)
+    }
   )
   if (reupload && is.data.frame(out) && !has_list_column(out)) {
     out <- tbl_gpu(out, lazy = was_lazy)
@@ -1056,7 +1078,7 @@ make_id_table <- function(id_col_name, source_names, row_counts) {
 # positional select drops the old column and puts the id in its slot.
 add_id_column <- function(result, id_col_name, row_counts, source_names) {
   id_tbl <- make_id_table(id_col_name, source_names, row_counts)
-  out <- bind_cols(id_tbl, result, .name_repair = "minimal")
+  out <- gpu_bind_cols(id_tbl, result, .name_repair = "minimal")
 
   existing <- match(id_col_name, result$schema$names)
   if (!is.na(existing)) {
