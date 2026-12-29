@@ -103,10 +103,9 @@ test_that("every public page documents all the arguments in its usage (the usage
 
 # --- examples -----------------------------------------------------------------------
 
-# The pages that need no example: defunct functions (they only raise an error),
-# the package page, and the pages that go with the bind_rows()/bind_cols()
-# exports (#304).
-p307_no_example <- c("bind_cols", "bind_rows", "tbl_gpu-rbind")
+# The pages that need no example besides the defunct functions (they only
+# raise an error) and the package page: none.
+p307_no_example <- character()
 
 test_that("every public page that documents a function has an example", {
   skip_if_no_source_tree()
@@ -119,7 +118,8 @@ test_that("every public page that documents a function has an example", {
 test_that("the pages the issue lists first have examples: explain() and the joins", {
   skip_if_no_source_tree()
   pages <- p307_pages()
-  for (nm in c("explain.tbl_gpu", "mutating-joins", "semi-anti-joins", "cross_join.tbl_gpu", "set-ops")) {
+  for (nm in c("roll", "explain.tbl_gpu", "mutating-joins", "semi-anti-joins", "cross_join.tbl_gpu",
+               "set-ops")) {
     expect_true(isTRUE(pages[[nm]]$has_examples), info = nm)
   }
 })
@@ -134,7 +134,7 @@ test_that("the new examples run only with a GPU, through @examplesIf has_gpu()",
            "same_src.tbl_gpu", "sample_n.tbl_gpu", "semi-anti-joins", "set-ops", "slice_head.tbl_gpu",
            "slice_max.tbl_gpu", "slice_min.tbl_gpu", "slice_sample.tbl_gpu", "slice_tail.tbl_gpu",
            "slice.tbl_gpu", "sub-.tbl_gpu", "summary.tbl_gpu", "tail.tbl_gpu", "tbl_gpu-coerce",
-           "tbl_sum.tbl_gpu", "unique.tbl_gpu")
+           "tbl_sum.tbl_gpu", "unique.tbl_gpu", "roll", "tbl_gpu-rbind")
   for (nm in new) {
     expect_true(nm %in% names(pages), info = nm)
     expect_match(pages[[nm]]$text, "\\dontshow{if (has_gpu())", fixed = TRUE, info = nm)
@@ -250,6 +250,12 @@ test_that("every public topic is in exactly one section of the reference index, 
   expect_identical(entries[is.na(owner)], character())
   counts <- table(factor(owner, levels = names(pages)))
   expect_identical(names(counts)[counts != 1L], character())
+})
+
+test_that("the reference index names no topic of the removed bind_rows()/bind_cols() exports", {
+  skip_if_no_source_tree()
+  entries <- unlist(lapply(p307_reference(), function(s) unlist(s$contents)))
+  expect_identical(intersect(entries, c("bind_rows", "bind_cols")), character())
 })
 
 test_that("pkgdown accepts the configuration without building the site", {

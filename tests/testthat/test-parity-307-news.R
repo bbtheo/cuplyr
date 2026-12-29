@@ -53,7 +53,8 @@ test_that("the changes that alter results or break scripts are under Breaking ch
     case_when = "gives dplyr's recycling error where it used to return a value (#140)",
     dplyr = "cuplyr now requires dplyr 1.2.0 or later",
     infer_schema = "`infer_schema()` is deprecated",
-    binding = "The C++ is no longer compiled when the package is installed"
+    binding = "The C++ is no longer compiled when the package is installed",
+    bind = "`bind_rows()` and `bind_cols()` are no longer exported"
   )
   for (nm in names(needles)) {
     expect_match(breaking, needles[[nm]], fixed = TRUE, info = nm)
