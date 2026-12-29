@@ -1171,6 +1171,24 @@ test_that("perf: arrange_unique_then_text_eager", {
   }, calibration = "kernel")
 })
 
+# Mostly distinct text after a key of 1e4 values: ranking would sort 7.5e5 distinct strings
+# where the string sort compares only within groups of ~100 rows, so the route must leave it
+# alone (the estimates of the key and of the text are this case's cost).
+test_that("perf: arrange_text_after_key_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  pool <- sprintf("customer-account-%08d", sample.int(1e8, 7.5e5))
+  df <- data.frame(k = sample.int(1e4, 1e6, replace = TRUE),
+                   g = sample(c(pool, sample(pool, 2.5e5, replace = TRUE))))
+  gpu_df <- tbl_gpu(df, lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_after_key_eager", function() {
+    out <- dplyr::arrange(gpu_df, k, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
 test_that("perf: summarise_sorted_keys_eager", {
   skip_if_no_gpu()
   gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)

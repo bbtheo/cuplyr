@@ -515,7 +515,8 @@
   the distinct strings are sorted once and the rows by that rank, so a 4e6-row
   table with 500 distinct values sorts several times faster. The row order is
   unchanged (bytes of the UTF-8 text, `NA` last, ties in input order). Text
-  that is mostly distinct keeps the string sort (#409).
+  that is mostly distinct keeps the string sort, and so does a text key after
+  other keys when an estimate of both says ranking would not pay (#409).
 
 ## Minor improvements and bug fixes
 
