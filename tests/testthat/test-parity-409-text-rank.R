@@ -169,6 +169,26 @@ test_that("a text key after keys with few ties is not ranked", {
                        "text_rank"))
 })
 
+test_that("mostly distinct text after another key is not ranked", {
+  skip_if_no_gpu()
+  t409_defaults()
+  # Behind a key with a few hundred values the string sort only compares text within its
+  # groups; ranking a mostly distinct column costs more than that.
+  withr::local_seed(13)
+  n <- 20000L
+  pool <- sprintf("customer-account-%08d", sample.int(1e8, 0.6 * n))
+  d <- tibble::tibble(i = seq_len(n), k = sample.int(100L, n, TRUE),
+                      g = sample(c(pool, sample(pool, n - length(pool), TRUE))))
+  expect_equal(p16_both(d, function(x) arrange(x, k, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) arrange(x, desc(k), desc(g)), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, k, g), r = dplyr::row_number())),
+                        "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, k), r = dplyr::min_rank(g))),
+                        "text_rank"), c(eager = 0, lazy = 0))
+  # the same text as the first key is ranked
+  expect_equal(p16_both(d, function(x) arrange(x, g, k), "text_rank"), c(eager = 1, lazy = 1))
+})
+
 test_that("all-NA, constant, one-value and empty-string text keys", {
   skip_if_no_gpu()
   t409_defaults()
