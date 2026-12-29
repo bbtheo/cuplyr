@@ -254,6 +254,60 @@ test_that("R running out of memory in print() leaves nothing on the GPU", {
   expect_identical(p419_used(), before)
 })
 
+# collect() finishes two column types in R, through helpers of the binding that take the
+# collected vector and allocate another of its length: a factor's codes, and an
+# integer64 column when bit64 is absent. A failed allocation there must not keep the
+# vector it was given.
+test_that("R running out of memory while a column is finished leaves nothing in R", {
+  skip_if_no_gpu()
+  p419_skip_big_heap()
+  n <- 5e5L
+  codes <- rep_len(1:3, n)
+  bits <- as.numeric(rep_len(1:3, n))
+  # the helper's result needs more than the 0.5 MB left (2 MB of codes, 4 MB of doubles)
+  for (k in 1:2) {
+    r_before <- p419_r_used()
+    own_codes <- codes + 0L
+    own_bits <- bits + 0
+    for (j in 1:3) {
+      expect_match(p419_with_room(0.5, factor_from_codes_cpp(own_codes, c("a", "b", "c"), FALSE)),
+                   "memory|allocate")
+      expect_match(p419_with_room(0.5, int64_bits_to_double(own_bits)), "memory|allocate")
+    }
+    rm(own_codes, own_bits)
+    expect_lt(p419_r_used() - r_before, 0.5 * 2^20)
+  }
+})
+
+test_that("R running out of memory in collect() of factors leaves nothing behind", {
+  skip_if_no_gpu()
+  p419_skip_big_heap()
+  n <- 5e5L   # each factor's codes 2 MB, made again in R
+  lv <- c("lo", "mid", "hi")
+  df <- data.frame(f = factor(lv[rep_len(1:3, n)], levels = lv),
+                   h = factor(lv[rep_len(c(2L, NA), n)], levels = lv))
+  g <- tbl_gpu(df, lazy = FALSE)
+  rm(g)
+  want <- tibble::as_tibble(df)
+  before <- p419_used()
+  r_before <- p419_r_used()
+  failed <- 0L
+  for (room in c(1, 3, 5, 7, 9, 11, 40)) {
+    g <- tbl_gpu(df, lazy = FALSE)
+    got <- p419_with_room(room, collect(g))
+    if (is.character(got)) {
+      failed <- failed + 1L
+      expect_match(got, "memory|allocate", info = paste(room, "MB"))
+    } else {
+      expect_identical(tibble::as_tibble(got), want, info = paste(room, "MB"))
+    }
+    rm(g, got)
+    expect_identical(p419_used(), before, info = paste(room, "MB"))
+    expect_lt(p419_r_used() - r_before, 0.5 * 2^20)
+  }
+  expect_gt(failed, 2L)
+})
+
 test_that("every column type comes back intact under gctorture", {
   skip_if_no_gpu()
   df <- tibble::tibble(
