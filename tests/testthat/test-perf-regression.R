@@ -1213,8 +1213,8 @@ test_that("perf: arrange_text_after_key_eager", {
   }, calibration = "kernel")
 })
 
-# A quarter NA, every other value distinct: the estimate leaves NA out and is held against
-# the non-NA rows, so this is the string sort plus the estimate's own cost.
+# A quarter NA, every other value distinct: the estimate is held against the non-NA rows,
+# so this is the string sort plus the estimate's own cost.
 test_that("perf: arrange_text_na_distinct_eager", {
   skip_if_no_gpu()
   set.seed(20261229)
@@ -1223,6 +1223,23 @@ test_that("perf: arrange_text_na_distinct_eager", {
   gpu_df <- tbl_gpu(data.frame(g = g, y = runif(1e6)), lazy = FALSE)
 
   expect_no_perf_regression("arrange_text_na_distinct_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# A small table, half NA and 75 % of the other values distinct: the string sort takes about
+# 3 ms, and ranking this key took 1.6 times as long. The estimate must turn it down.
+test_that("perf: arrange_text_small_distinct_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  pool <- sprintf("customer-account-%08d", sample.int(1e8, 11250))
+  g <- rep(NA_character_, 3e4)
+  g[sample.int(3e4, 1.5e4)] <- sample(c(pool, sample(pool, 3750, replace = TRUE)))
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(3e4)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_small_distinct_eager", function() {
     out <- dplyr::arrange(gpu_df, g)
     gpu_sync()
     out

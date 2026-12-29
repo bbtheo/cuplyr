@@ -785,17 +785,32 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   keeps the string sort with no extra GPU work: the sort compares it only between rows tied on
   the keys before it, and no cheap estimate told well when ranking pays there (later-key ranking
   is a possible follow-up). It runs after the sorted check, which sees the strings, and only
-  when a sort is needed. Threshold 10,000 rows (`gpu_sorted_min_rows()["text_rank"]`; 0 also
-  skips the estimate and ranks a leading text key with a value, which is what the `sorted0`
-  shard exercises). Above it the key is ranked when at least 20 % of its rows are not NA and
-  its `approx_distinct_count()` (which leaves NA out) is at most 80 % of its non-NA rows. The
-  string sort passes over NA rows cheaply while the rank costs the same on every row, so a
-  mostly NA key lost (99 % NA, a quarter of the rest distinct: 1.1-1.3x). In `arrange()` and as a window's group key a NA
-  row takes a rank past the others on the side the key sorts last (the number of distinct
-  strings ascending, -1 descending), so the rank has no null mask and the INT32 sort takes
-  libcudf's radix path; an ungrouped window's order key keeps its nulls, which the rank scans
-  and `percent_rank()`'s count read. One hit per key ranked. Only a lack of GPU memory (`rmm::out_of_memory`)
-  inside the route is absorbed (the string sort runs, no hit); the OOM retry is not involved.
+  when a sort is needed. Threshold 10,000 rows (`gpu_sorted_min_rows()["text_rank"]`; 0 skips
+  every limit below and ranks any leading text key with a value, which is what the `sorted0`
+  shard exercises). Above it, `kRankLimits` says how many of the non-NA values may be distinct:
+
+  | rows from | at most a quarter `NA` | at most half `NA` | more `NA` |
+  |---|---|---|---|
+  | 500,000 | 50 % | 25 % | never |
+  | 300,000 | 15 % | 7.5 % | never |
+  | 10,000 | 7.5 % | 7.5 % | never |
+
+  A key more than half `NA` is refused from the counts alone, the rest by one
+  `approx_distinct_count()` (0.05 to 0.1 ms, which is up to 10 % of a sort that takes less
+  than a millisecond). The limits rise with the rows because libcudf's string sort takes about
+  twice as long from some 210,000 rows on, and fall with `NA` because it passes over `NA` rows
+  cheaply while the rank costs the same on every row. They come from a grid of 1e4 to 1e6 rows,
+  1 to 75 % distinct, 0 to 75 % `NA`, 4 to 200 byte text (RTX 5070): ranked text of 8 bytes or
+  more is at most 2 % slower, 4-byte codes with a quarter or more `NA` up to 9 % (at
+  most 0.2 ms), and some keys that would gain are refused.
+  In `arrange()` and as a window's group key a NA row takes a rank past the others on the side
+  the key sorts last (the number of distinct strings ascending, -1 descending), so the rank has
+  no null mask. Where the rank is the only sort key (`arrange(g)`, `group_by(g)` without an
+  order) the INT32 sort then takes libcudf's radix path. With a second key, and in every
+  ungrouped window, whose constant key sorts first, it is the comparison sort, on integers. An
+  ungrouped window's order key keeps its nulls, which the rank scans and `percent_rank()`'s
+  count read. One hit per key ranked. Only a lack of GPU memory (`rmm::out_of_memory`) inside
+  the route is absorbed (the string sort runs, no hit); the OOM retry is not involved.
   `arrange()` frees the rank before its gather. In a window the value columns keep their
   strings; `ops_window.cpp` lists the readers of the ranked key position.
   `slice_min()`/`slice_max()`, joins and `summarise()` sort strings themselves and don't use it.

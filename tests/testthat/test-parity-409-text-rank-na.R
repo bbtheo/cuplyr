@@ -4,8 +4,12 @@
 # runs without nulls. An ungrouped window's order key keeps its nulls (the rank scans
 # and percent_rank's count read them). Either way the rows must come out in dplyr's
 # order: NA last in both directions, NA rows tied, ties broken by the later keys or kept
-# in input order. From the route's row threshold on, a key with fewer than a fifth of
-# its rows not NA is not ranked: the string sort passes over NA rows cheaply.
+# in input order.
+#
+# The last tests are about which keys are ranked: the share of distinct values allowed
+# steps up with the row count and down with the NA rows (text_rank.hpp, kRankLimits), and
+# a key more than half NA is never ranked, because the string sort passes over NA rows
+# cheaply.
 
 # Every leading text key with a value ranked, whatever its distinct share.
 t409na_force <- function(env = parent.frame()) {
@@ -68,25 +72,73 @@ test_that("an ungrouped window ordered by text with NA ranks as dplyr does", {
   t409na_ranked(p16_both(d, function(x) mutate(x, l = dplyr::lag(y, order_by = g)), "text_rank"))
 })
 
-test_that("a text key with under a fifth of its rows not NA keeps the string sort", {
+# --- Which keys are ranked ------------------------------------------------------------
+
+# `n` rows, a share `na` of them NA; of the others a share `distinct` is distinct values,
+# each present, so the share is exact. The estimate is off by 2 % of it, seldom by 5 %.
+t409na_share <- function(n, na, distinct, seed = 4094) {
+  withr::local_seed(seed)
+  k <- round(n * (1 - na))
+  pool <- sprintf("v%08d", sample.int(1e8, round(k * distinct)))
+  g <- rep(NA_character_, n)
+  g[sample.int(n, k)] <- sample(c(pool, sample(pool, k - length(pool), TRUE)))
+  tibble::tibble(i = seq_len(n), g = g)
+}
+
+# The key is ranked (`hits` 1) or not (0), by arrange() and as a window's group key, in
+# dplyr's order either way.
+t409na_expect <- function(n, na, distinct, hits) {
+  d <- t409na_share(n, na, distinct)
+  what <- sprintf("%d rows, %g NA, %g distinct", as.integer(n), na, distinct)
+  want <- c(eager = hits, lazy = hits)
+  expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), want, info = what)
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
+                        "text_rank"), want, info = what)
+}
+
+test_that("a text key more than half NA keeps the string sort", {
   skip_if_no_gpu()
   t409na_force()
   gpu_sorted_min_rows(c(text_rank = 10000L))
-  withr::local_seed(4093)
-  n <- 20000L
-  sparse <- function(values) {
-    g <- rep(NA_character_, n)
-    g[sample.int(n, values)] <- sprintf("v%03d", sample.int(values / 10L, values, TRUE))
-    tibble::tibble(i = seq_len(n), g = g)
+  t409na_expect(20000L, na = 0.45, distinct = 0.02, hits = 1)
+  t409na_expect(20000L, na = 0.55, distinct = 0.02, hits = 0)
+  # also where the string sort is slow
+  t409na_expect(520000L, na = 0.55, distinct = 0.02, hits = 0)
+  # at threshold 0 it is ranked
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  t409na_expect(20000L, na = 0.55, distinct = 0.02, hits = 1)
+})
+
+test_that("below 300,000 rows a key is ranked when few of its values are distinct", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  for (n in c(10000L, 290000L)) {
+    t409na_expect(n, na = 0, distinct = 0.06, hits = 1)
+    t409na_expect(n, na = 0, distinct = 0.11, hits = 0)
   }
-  # 85 % NA, the rest repeating: refused
-  d <- sparse(3000L)
-  expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
-  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
-                        "text_rank"), c(eager = 0, lazy = 0))
-  # 75 % NA, the same repeats: ranked
-  d <- sparse(5000L)
-  expect_equal(p16_both(d, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
-  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
-                        "text_rank"), c(eager = 1, lazy = 1))
+  t409na_expect(20000L, na = 0.4, distinct = 0.06, hits = 1)
+  t409na_expect(20000L, na = 0.4, distinct = 0.11, hits = 0)
+})
+
+test_that("from 300,000 rows more distinct values are allowed, unless many rows are NA", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  t409na_expect(310000L, na = 0, distinct = 0.11, hits = 1)
+  t409na_expect(310000L, na = 0.2, distinct = 0.11, hits = 1)
+  t409na_expect(310000L, na = 0, distinct = 0.2, hits = 0)
+  t409na_expect(310000L, na = 0.4, distinct = 0.06, hits = 1)
+  t409na_expect(310000L, na = 0.4, distinct = 0.11, hits = 0)
+  t409na_expect(490000L, na = 0, distinct = 0.2, hits = 0)
+})
+
+test_that("from 500,000 rows up to half of the values may be distinct", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  t409na_expect(510000L, na = 0, distinct = 0.4, hits = 1)
+  t409na_expect(510000L, na = 0, distinct = 0.6, hits = 0)
+  t409na_expect(510000L, na = 0.4, distinct = 0.2, hits = 1)
+  t409na_expect(510000L, na = 0.4, distinct = 0.32, hits = 0)
 })
