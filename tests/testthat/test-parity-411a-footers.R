@@ -478,6 +478,38 @@ test_that("a damaged page index of a column that isn't read doesn't stop the rea
   expect_identical(as.data.frame(collect(read_parquet_gpu(f, columns = "s", lazy = FALSE))), want["s"])
   expect_identical(as.data.frame(collect(select(read_parquet_gpu(f, lazy = TRUE), s))), want["s"])
   expect_error(collect(read_parquet_gpu(f, lazy = FALSE)), class = "cuplyr_error_parquet_invalid")
+  # a column that only a pushed filter uses is read as well
+  expect_error(collect(select(filter(read_parquet_gpu(f, lazy = TRUE), i > 5900L), s)),
+               class = "cuplyr_error_parquet_invalid")
   expect_identical(collect(tbl_gpu(data.frame(a = 1:3)))$a, 1:3)
 })
 
+test_that("lists of a column index that libcudf never looks at don't stop a read", {
+  skip_if_no_gpu()
+  r <- 0:49999
+  want <- data.frame(i = ifelse(r %% 13L == 0L, NA_integer_, r %/% 5000L),
+                     s = ifelse(r %% 17L == 0L, NA_character_, paste0("v", r %/% 5000L)))
+  for (nm in c("page_index_null_pages_short.parquet", "page_index_min_values_short.parquet")) {
+    f <- normalizePath(pq_fixture(nm))
+    expect_identical(fw_read(f), want, info = nm)
+    expect_identical(as.data.frame(collect(read_parquet_gpu(f, lazy = TRUE))), want, info = nm)
+  }
+})
+
+# Keep this test last: without the check of the columns that aren't read, libcudf runs past the
+# end of a list on the host, which ends the R process.
+test_that("a page count far too large in a column that isn't read doesn't end R", {
+  skip_if_no_gpu()
+  src <- normalizePath(pq_fixture("page_index_full.parquet"))
+  b <- readBin(src, "raw", file.size(src))
+  # the offset index of `i` (33 bytes): 20,000,000 empty page locations instead of 3
+  b[1525:1557] <- as.raw(c(0x19, 0xfc, 0x80, 0xda, 0xc4, 0x09, rep(0L, 27L)))
+  f <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(b, f)
+  want <- as.data.frame(collect(read_parquet_gpu(src, columns = "s", lazy = FALSE)))
+  expect_identical(nrow(want), 50000L)
+  expect_identical(as.data.frame(collect(read_parquet_gpu(f, columns = "s", lazy = FALSE))), want)
+  expect_identical(as.data.frame(collect(select(read_parquet_gpu(f, lazy = TRUE), s))), want)
+  expect_error(collect(read_parquet_gpu(f, lazy = FALSE)), class = "cuplyr_error_parquet_invalid")
+  expect_identical(collect(tbl_gpu(data.frame(a = 1:3)))$a, 1:3)
+})
