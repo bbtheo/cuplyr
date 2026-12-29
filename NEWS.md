@@ -470,18 +470,18 @@
 
 ## Performance
 
-* `collect()` and `pull()` of a large table ask Linux for 2 MB memory pages for
-  the memory of each large numeric, integer, logical, Date, POSIXct and
-  `integer64` column of the result, before they write into it. Faulting in a
-  large result one 4 KB page at a time was about half of the time of a
-  `collect()` of 1e7 rows and four numeric columns, which now takes about 40 ms
-  instead of 75 ms in the fastest of 15 calls, with the same values and the same
-  memory use. The pages are requested only where the kernel's transparent huge
-  page setting `defrag` (in `/sys/kernel/mm/transparent_hugepage/`) is `defer`
-  or `never`, so that asking can never make the system stop to free memory; most
-  distributions use `madvise` and see no change. Text columns, factors and
-  date-times in a time zone other than UTC (which R copies again afterwards)
-  gain little or nothing (#417).
+* `collect()` and `pull()` of a large table are faster on Linux systems whose
+  `defrag` setting for large memory pages is `defer`: collecting 1e7 rows of
+  four numeric columns takes 41 ms instead of 75 ms (medians, RTX 5070), with
+  the same values and the same memory use. About half of the time went to
+  getting memory for the result in pieces of 4 KB, and cuplyr now asks Linux
+  for pieces of 2 MB. It also asks where the setting is `never`, which we did
+  not measure. With any other setting nothing changes, and that includes
+  `madvise`, the usual one, because asking could then make the system stop to
+  clear space. The file `/sys/kernel/mm/transparent_hugepage/defrag` shows the
+  setting in square brackets. The gain is for large numeric, integer, logical,
+  Date, POSIXct and `integer64` columns. Text columns, factors and date-times
+  in a time zone other than UTC gain little or nothing (#417).
 
 * `tbl_gpu()` and `collect()` move data between R and the GPU about twice as
   fast: a 1e7-row data frame with integer, double, logical, Date, POSIXct,
