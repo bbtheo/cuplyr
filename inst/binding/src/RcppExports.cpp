@@ -1129,6 +1129,27 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_collect_hugepages
+bool gpu_collect_hugepages(SEXP on);
+RcppExport SEXP _cuplyr_gpu_collect_hugepages(SEXP onSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type on(onSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_collect_hugepages(on));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_collect_hugepage_count
+double gpu_collect_hugepage_count();
+RcppExport SEXP _cuplyr_gpu_collect_hugepage_count() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(gpu_collect_hugepage_count());
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_dim
 IntegerVector gpu_dim(SEXP xptr);
 RcppExport SEXP _cuplyr_gpu_dim(SEXP xptrSEXP) {
@@ -1452,6 +1473,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_sorted_hits", (DL_FUNC) &_cuplyr_gpu_sorted_hits, 0},
     {"_cuplyr_gpu_test_make_column", (DL_FUNC) &_cuplyr_gpu_test_make_column, 3},
     {"_cuplyr_gpu_collect_text_max_share", (DL_FUNC) &_cuplyr_gpu_collect_text_max_share, 1},
+    {"_cuplyr_gpu_collect_hugepages", (DL_FUNC) &_cuplyr_gpu_collect_hugepages, 1},
+    {"_cuplyr_gpu_collect_hugepage_count", (DL_FUNC) &_cuplyr_gpu_collect_hugepage_count, 0},
     {"_cuplyr_gpu_dim", (DL_FUNC) &_cuplyr_gpu_dim, 1},
     {"_cuplyr_gpu_dim_or_gone", (DL_FUNC) &_cuplyr_gpu_dim_or_gone, 1},
     {"_cuplyr_gpu_table_usable", (DL_FUNC) &_cuplyr_gpu_table_usable, 1},

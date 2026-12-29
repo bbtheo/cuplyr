@@ -25,6 +25,7 @@
 #include <atomic>
 #include <cmath>
 #include <csetjmp>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +34,10 @@
 #include <new>
 #include <string>
 #include <vector>
+
+#if defined(__linux__)
+#include <sys/mman.h>   // madvise(); MADV_HUGEPAGE is Linux's, so the advice is a no-op elsewhere
+#endif
 
 #include <Rcpp.h>
 
@@ -597,6 +602,66 @@ private:
     bool jumped_ = false;
 };
 
+// Huge pages for a large result vector. R takes a large vector's memory fresh from the
+// system (mmap), and the first write to each 4 KiB page of it is a page fault: for the
+// 280 MB result of a 1e7-row, four-column collect() that is about half of the time. With
+// transparent huge pages set to `madvise` (the common default) the kernel serves a
+// 2 MiB page per fault, and only to memory that asked for it, so the vector's memory
+// asks, after R allocates it and before the first write (a vector R initialises is
+// written first: a character vector, a list). Only the whole huge pages inside the
+// vector's data are advised, so no byte outside the vector is touched. The call is an
+// advice: any error from it (a kernel without THP, `never`, a container that refuses)
+// is ignored, and the data is the same either way.
+static std::atomic<bool> g_collect_hugepages{true};          // test hook gpu_collect_hugepages()
+static std::atomic<uint64_t> g_collect_hugepage_count{0};    // vectors advised with a successful call
+
+// The huge page size: what the kernel reports, 2 MiB when it does not say. A power
+// of two, else 2 MiB.
+static uintptr_t huge_page_bytes() {
+    static const uintptr_t bytes = [] {
+        uintptr_t b = static_cast<uintptr_t>(2) << 20;
+        if (std::FILE* f = std::fopen("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size", "r")) {
+            unsigned long long v = 0;
+            if (std::fscanf(f, "%llu", &v) == 1 && v >= 4096 && (v & (v - 1)) == 0) {
+                b = static_cast<uintptr_t>(v);
+            }
+            std::fclose(f);
+        }
+        return b;
+    }();
+    return bytes;
+}
+
+// Advise MADV_HUGEPAGE for the huge pages that lie wholly inside [data, data + bytes):
+// the start rounded up, the end rounded down. Nothing when no whole page does.
+static void advise_huge_pages(void* data, size_t bytes) {
+#ifdef MADV_HUGEPAGE
+    if (bytes == 0 || !g_collect_hugepages.load(std::memory_order_relaxed)) return;
+    const uintptr_t page = huge_page_bytes();
+    const uintptr_t begin = reinterpret_cast<uintptr_t>(data);
+    const uintptr_t from = (begin + page - 1) & ~(page - 1);
+    const uintptr_t to = (begin + bytes) & ~(page - 1);
+    if (to <= from) return;
+    if (madvise(reinterpret_cast<void*>(from), to - from, MADV_HUGEPAGE) == 0) {
+        g_collect_hugepage_count.fetch_add(1, std::memory_order_relaxed);
+    }
+#else
+    (void)data;
+    (void)bytes;
+#endif
+}
+
+// ... for the data of a fresh numeric, integer or logical vector.
+static void advise_huge_pages(SEXP v, SEXPTYPE type, R_xlen_t n) {
+    if (n <= 0) return;
+    switch (type) {
+        case REALSXP: advise_huge_pages(REAL(v), static_cast<size_t>(n) * sizeof(double)); break;
+        case INTSXP:  advise_huge_pages(INTEGER(v), static_cast<size_t>(n) * sizeof(int)); break;
+        case LGLSXP:  advise_huge_pages(LOGICAL(v), static_cast<size_t>(n) * sizeof(int)); break;
+        default: break;   // the others are written by R when it allocates them
+    }
+}
+
 // The attributes a collected column's vector gets with it.
 enum class Shape { Plain, Integer64, Date, Posixct, DifftimeSecs, DifftimeDays, Factor };
 
@@ -666,6 +731,7 @@ struct Slot {
               SEXP levels = R_NilValue) const {
         SEXP v = new_vector(token, type, n, shape, levels);
         SET_VECTOR_ELT(owner, idx, v);   // no R call between the region and here
+        advise_huge_pages(v, type, n);   // before the first write
         return v;
     }
     // the column cannot be held in R: its element stays NULL
@@ -1403,6 +1469,24 @@ double gpu_collect_text_max_share(double x) {
     if (x < 0) Rcpp::stop("gpu_collect_text_max_share(): `x` must not be negative");
     cuplyr::g_collect_text_max_share.store(x);
     return old;
+}
+
+// Test hook: whether collect() advises huge pages for large fixed-width result vectors.
+// `on` NA reads it; TRUE or FALSE sets it. Returns the old setting, so passing it back
+// restores it.
+// [[Rcpp::export]]
+bool gpu_collect_hugepages(SEXP on) {
+    const bool old = cuplyr::g_collect_hugepages.load();
+    const int v = Rf_asLogical(on);
+    if (v != NA_LOGICAL) cuplyr::g_collect_hugepages.store(v != 0);
+    return old;
+}
+
+// Test hook: how many result vectors collect() has advised so far in this process (a
+// madvise() call that succeeded).
+// [[Rcpp::export]]
+double gpu_collect_hugepage_count() {
+    return static_cast<double>(cuplyr::g_collect_hugepage_count.load());
 }
 
 // [[Rcpp::export]]

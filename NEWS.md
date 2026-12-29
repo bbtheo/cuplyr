@@ -470,6 +470,15 @@
 
 ## Performance
 
+* `collect()`, `pull()` and `print()` of a large table ask Linux for 2 MB memory
+  pages for the memory of each large numeric, integer, logical, Date, POSIXct
+  and `integer64` column of the result, and for a factor's codes, before they
+  write into it. Faulting in a large result one 4 KB page at a time was about
+  half of the time of a `collect()` of 1e7 rows and four numeric columns, which
+  now takes about 40 ms instead of 75 ms in the fastest of 15 calls, with the
+  same values and the same memory use. Systems that don't offer the pages, and
+  text columns, are not affected (#417).
+
 * `tbl_gpu()` and `collect()` move data between R and the GPU about twice as
   fast: a 1e7-row data frame with integer, double, logical, Date, POSIXct,
   factor and character columns uploads in about a third of the time and
