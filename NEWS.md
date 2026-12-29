@@ -529,7 +529,10 @@
   naming the file, and not when a lazy table is made; before, it broke the GPU
   for the rest of the session. Only the columns that are read are held to this.
   A file that holds `INT_MIN` as a value while its statistics wrongly give a
-  larger minimum keeps that number instead of reading it as `NA` (#411, #301).
+  larger minimum keeps that number instead of reading it as `NA`. A valid file
+  with a page index and a row group without rows no longer ends the R session,
+  and text sizes in a page index that don't add up to the footer's total are
+  ignored; before, they broke the GPU or gave a wrong string (#411, #301).
 
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==

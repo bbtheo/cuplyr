@@ -5,8 +5,10 @@
 # index, and copies of it with one thing wrong. libcudf goes by the pages, byte sizes, null
 # counts and histograms of a page index without a check, those of columns that aren't read too.
 # So a damaged one is an error at the read, naming the file, when its column is read, and is
-# kept from libcudf when it isn't. The column index's null pages, minimums and maximums are not
-# used by libcudf's reader, and a list of those that is too short stops nothing.
+# kept from libcudf when it isn't. Byte sizes are the exception: a list of the wrong length is an
+# error, but one that doesn't add up to the footer's total is only left out, and the read goes on.
+# The column index's null pages, minimums and maximums are not used by libcudf's reader, and a
+# list of those that is too short stops nothing.
 
 pi_file <- function(name) normalizePath(pq_fixture(paste0("page_index_", name, ".parquet")))
 pi_rows <- function() {
@@ -123,7 +125,7 @@ test_that("a page count far too large in a list column that isn't read doesn't s
 test_that("the index of a chunk without pages in a row group without rows is dropped, not an error", {
   skip_if_no_gpu()
   # the full file and a second row group: no rows, a dictionary page per column, empty page lists
-  f <- pi_file("group_without_pages")
+  f <- pi_file("empty_group")
   want <- pi_rows()
   for (lazy in c(FALSE, TRUE)) {
     expect_identical(pi_read(f, lazy = lazy), want)
@@ -163,5 +165,8 @@ test_that("page sizes of a text column that don't add up to the footer's total a
     expect_identical(pi_read(f, columns = "s"), want["s"], info = nm)
     expect_identical(pi_read(f, columns = "i"), want["i"], info = nm)
   }
+  # pages with sizes and pages without in one read
+  expect_identical(pi_read(c(pi_file("text_total"), pi_file("full"))), rbind(want, want),
+                   ignore_attr = "row.names")
   expect_identical(collect(tbl_gpu(data.frame(a = 1:3)))$a, 1:3)
 })
