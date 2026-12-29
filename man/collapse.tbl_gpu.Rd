@@ -33,9 +33,9 @@ library(dplyr)
 df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
 lazy <- tbl_gpu(df, lazy = TRUE)
 
-# without collapse(), the filter moves below the mutate
+# without collapse(), the filter runs before the mutate
 lazy |> mutate(z = x * 2) |> filter(x > 2) |> explain()
-# collapse() ends one stage of the plan, so the filter stays above it
+# collapse() ends one stage of the plan, so the filter still runs after it
 lazy |> mutate(z = x * 2) |> collapse() |> filter(x > 2) |> explain()
 \dontshow{\}) # examplesIf}
 }

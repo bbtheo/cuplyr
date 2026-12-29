@@ -141,3 +141,22 @@ which \code{mutate()} recycles to every row without a word. Write
 \code{cuplyr::roll_mean()} (and so on) to be sure which one runs.
 }
 
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+prices <- tbl_gpu(data.frame(day = 1:6, price = c(10, 12, 11, 15, 14, 16)))
+
+# three-day windows; the first two rows have no complete window, so NA
+prices |>
+  mutate(avg3 = roll_mean(price, 3), sum3 = roll_sum(price, 3)) |>
+  collect()
+
+# the cuplyr:: prefix picks these functions over RcppRoll's
+prices |>
+  mutate(max3 = cuplyr::roll_max(price, 3)) |>
+  collect()
+
+# on an ordinary vector they run in R
+roll_mean(c(1, 2, 3, NA, 5), 2, na.rm = TRUE)
+\dontshow{\}) # examplesIf}
+}

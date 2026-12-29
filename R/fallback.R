@@ -405,7 +405,7 @@ collect_other_side <- function(y) {
 #' GPU-native. The notice names the verb, the expression, the reason and the
 #' size collected; see [cuplyr-fallback].
 #'
-#' @param .data,x,y,tbl,.tbl A `tbl_gpu` object (or, for `y`/two-table verbs,
+#' @param .data,x,y,.tbl A `tbl_gpu` object (or, for `y`/two-table verbs,
 #'   optionally a plain `data.frame`).
 #' @param ... Passed through to the corresponding dplyr verb.
 #' @param by,copy,keep,name,na_matches,unmatched,.f,.keep,.key As in the dplyr

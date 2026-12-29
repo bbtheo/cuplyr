@@ -1,6 +1,6 @@
 #' Transfer GPU table data back to R
 #'
-#' Copies data from GPU memory back to R as a tibble. This is typically
+#' Copies data from GPU memory back to R as a data frame. This is typically
 #' the final step in a GPU data manipulation pipeline, after filtering,
 #' mutating, and selecting the data you need.
 #'

@@ -42,7 +42,7 @@ A \code{tbl_gpu} has no such attribute, so \code{cuplyr} computes it on demand w
 one GPU groupby. All of them run on the GPU.
 }
 \details{
-\code{group_data()} returns a tibble of the grouping columns (in ascending key
+\code{group_data()} returns a data frame of the grouping columns (in ascending key
 order, \code{NA} sorted last, as in dplyr) plus a \code{.rows}
 list-of column of 1-based row indices; called on an ungrouped table it
 returns a single row whose \code{.rows} holds every row, in original order.

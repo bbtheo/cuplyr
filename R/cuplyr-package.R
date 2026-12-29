@@ -25,8 +25,9 @@
 #' @section Help pages are named after the method:
 #' dplyr's verbs are generic functions, and cuplyr adds a method for GPU
 #' tables to each one. A cuplyr help page is named after that method. So
-#' `?filter` opens dplyr's page for `filter()`, and `?filter.tbl_gpu` opens
-#' cuplyr's: what runs on the GPU, what runs on the CPU, and what comes back.
+#' `?dplyr::filter` opens dplyr's page for `filter()`, and `?filter.tbl_gpu`
+#' opens cuplyr's: what runs on the GPU, what runs on the CPU, and what comes
+#' back.
 #' The same goes for `?collect.tbl_gpu`, `?mutate.tbl_gpu`,
 #' `?left_join.tbl_gpu` and every other verb.
 #'

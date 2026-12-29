@@ -81,8 +81,6 @@ reference:
       - cross_join.tbl_gpu
       - set-ops
       - rows-tbl_gpu
-      - bind_cols
-      - bind_rows
       - tbl_gpu-rbind
 
   - title: Rolling windows
@@ -144,7 +142,7 @@ reference:
       - unique.tbl_gpu
       - na.omit.tbl_gpu
 
-  - title: Methods for tibble, pillar and dplyr generics
+  - title: Methods for pillar and dplyr generics
     desc: How a GPU table answers `glimpse()`, `tbl_sum()` and `same_src()`.
     contents:
       - glimpse.tbl_gpu

@@ -36,8 +36,9 @@ binding yet; see \code{vignette("installation")}.
 
 dplyr's verbs are generic functions, and cuplyr adds a method for GPU
 tables to each one. A cuplyr help page is named after that method. So
-\code{?filter} opens dplyr's page for \code{filter()}, and \code{?filter.tbl_gpu} opens
-cuplyr's: what runs on the GPU, what runs on the CPU, and what comes back.
+\code{?dplyr::filter} opens dplyr's page for \code{filter()}, and \code{?filter.tbl_gpu}
+opens cuplyr's: what runs on the GPU, what runs on the CPU, and what comes
+back.
 The same goes for \code{?collect.tbl_gpu}, \code{?mutate.tbl_gpu},
 \code{?left_join.tbl_gpu} and every other verb.
 }

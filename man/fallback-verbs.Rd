@@ -33,7 +33,7 @@
 \method{nest_by}{tbl_gpu}(.data, ..., .key = "data", .keep = FALSE)
 }
 \arguments{
-\item{.data, x, y, tbl, .tbl}{A \code{tbl_gpu} object (or, for \code{y}/two-table verbs,
+\item{.data, x, y, .tbl}{A \code{tbl_gpu} object (or, for \code{y}/two-table verbs,
 optionally a plain \code{data.frame}).}
 
 \item{...}{Passed through to the corresponding dplyr verb.}

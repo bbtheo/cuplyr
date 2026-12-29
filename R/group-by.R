@@ -928,7 +928,7 @@ stop_defunct_group_dots <- function(verb) {
 #' A `tbl_gpu` has no such attribute, so `cuplyr` computes it on demand with
 #' one GPU groupby. All of them run on the GPU.
 #'
-#' `group_data()` returns a tibble of the grouping columns (in ascending key
+#' `group_data()` returns a data frame of the grouping columns (in ascending key
 #' order, `NA` sorted last, as in dplyr) plus a `.rows`
 #' list-of column of 1-based row indices; called on an ungrouped table it
 #' returns a single row whose `.rows` holds every row, in original order.

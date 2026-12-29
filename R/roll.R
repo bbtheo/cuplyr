@@ -119,6 +119,22 @@
 #' @return A vector the same length as `x`: of the type of `x` for `roll_min()`
 #'   and `roll_max()`, a double for the others. See "Result types".
 #' @name roll
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' prices <- tbl_gpu(data.frame(day = 1:6, price = c(10, 12, 11, 15, 14, 16)))
+#'
+#' # three-day windows; the first two rows have no complete window, so NA
+#' prices |>
+#'   mutate(avg3 = roll_mean(price, 3), sum3 = roll_sum(price, 3)) |>
+#'   collect()
+#'
+#' # the cuplyr:: prefix picks these functions over RcppRoll's
+#' prices |>
+#'   mutate(max3 = cuplyr::roll_max(price, 3)) |>
+#'   collect()
+#'
+#' # on an ordinary vector they run in R
+#' roll_mean(c(1, 2, 3, NA, 5), 2, na.rm = TRUE)
 NULL
 
 #' @rdname roll

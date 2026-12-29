@@ -53,7 +53,7 @@ have class \code{cuplyr_warning_collect_precision} and name every column
 concerned. \code{print()} and \code{glimpse()} show such a column as a placeholder.
 }
 \description{
-Copies data from GPU memory back to R as a tibble. This is typically
+Copies data from GPU memory back to R as a data frame. This is typically
 the final step in a GPU data manipulation pipeline, after filtering,
 mutating, and selecting the data you need.
 }
