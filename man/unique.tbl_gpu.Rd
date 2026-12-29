@@ -21,3 +21,10 @@ A \code{tbl_gpu} with duplicate rows removed (groups are kept).
 \description{
 \code{unique(x)} is \code{distinct(x)}: duplicate rows over all columns are dropped.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+gpu_df <- tbl_gpu(data.frame(x = c(1, 1, 2), y = c("a", "a", "b")))
+unique(gpu_df) |> collect()
+\dontshow{\}) # examplesIf}
+}

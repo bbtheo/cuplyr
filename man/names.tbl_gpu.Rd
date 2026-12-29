@@ -15,3 +15,9 @@ A character vector of column names.
 \description{
 Get column names of a GPU table
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8), cyl = c(6, 4)))
+names(gpu_cars)
+\dontshow{\}) # examplesIf}
+}

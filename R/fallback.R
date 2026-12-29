@@ -399,17 +399,29 @@ collect_other_side <- function(y) {
 #' does not pay (the time is building the nested tibbles on the host), so they
 #' stay CPU fallbacks.
 #'
-#' Every fallback calls `cuplyr_fallback_notify()`, so
+#' Every fallback sends a notice, so
 #' `options(cuplyr.fallback = "warn")` (or `"error"`) can be used to surface
 #' (or forbid) accidental fallbacks in code that's expected to stay fully
 #' GPU-native. The notice names the verb, the expression, the reason and the
 #' size collected; see [cuplyr-fallback].
 #'
-#' @param .data,x,y,tbl,.tbl A `tbl_gpu` object (or, for `y`/two-table verbs,
+#' @param .data,x,y,.tbl A `tbl_gpu` object (or, for `y`/two-table verbs,
 #'   optionally a plain `data.frame`).
 #' @param ... Passed through to the corresponding dplyr verb.
+#' @param by,copy,keep,name,na_matches,unmatched,.f,.keep,.key As in the dplyr
+#'   verb of the same name.
+#' @return What the dplyr verb returns for the same input. A result that is a
+#'   plain table goes back to the GPU as a `tbl_gpu`. A result with list columns
+#'   (`nest_join()`, `nest_by()`, `group_nest()`) or one that is not a table
+#'   comes back as a plain R object.
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' x <- tbl_gpu(data.frame(g = c("a", "a", "b"), v = 1:3))
+#' y <- data.frame(g = c("a", "b"), w = c(10, 20))
+#'
+#' # runs in dplyr on the CPU; the nested column has no GPU form
+#' x |> nest_join(y, by = "g", copy = TRUE)
 #' @name fallback-verbs
-#' @keywords internal
 NULL
 
 #' @rdname fallback-verbs
@@ -476,6 +488,12 @@ nest_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE, keep = NULL,
 #' @return A [vctrs::list_of()] of `tbl_gpu` tables.
 #' @export
 #' @importFrom dplyr group_split
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' # a list with one GPU table per group
+#' tbl_gpu(df) |> group_by(g) |> group_split()
 group_split.tbl_gpu <- function(.tbl, ..., .keep = TRUE, keep = lifecycle::deprecated()) {
   if (lifecycle::is_present(keep)) {
     lifecycle::deprecate_stop("1.0.0", "group_split(keep = )", "group_split(.keep = )",

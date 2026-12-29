@@ -183,6 +183,11 @@ distinct_fallback <- function(.data, dots, .keep_all, reason) {
 #'   rather than silently ignored.
 #' @return A `tbl_gpu` with duplicate rows removed (groups are kept).
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' gpu_df <- tbl_gpu(data.frame(x = c(1, 1, 2), y = c("a", "a", "b")))
+#' unique(gpu_df) |> collect()
 unique.tbl_gpu <- function(x, incomparables = FALSE, ...) {
   if (!isFALSE(incomparables)) {
     stop("`incomparables` is not supported for tbl_gpu; use `FALSE`.", call. = FALSE)

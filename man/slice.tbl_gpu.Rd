@@ -52,3 +52,15 @@ As in dplyr: ungrouped, the rows come in the order of the positions. After
 groups come in the order each first appears in \code{.data}.
 }
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+gpu_df <- tbl_gpu(df)
+slice(gpu_df, 2, 4) |> collect()
+# a negative position drops that row
+slice(gpu_df, -1) |> collect()
+# the first row of each group
+gpu_df |> group_by(g) |> slice(1) |> collect()
+\dontshow{\}) # examplesIf}
+}

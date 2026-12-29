@@ -311,6 +311,17 @@ regroup_set_op <- function(result, x) {
 #'   `FALSE`.
 #' @name set-ops
 #' @rdname set-ops
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' a <- tbl_gpu(data.frame(x = c(1, 2, 3), y = c("p", "q", "r")))
+#' b <- tbl_gpu(data.frame(x = c(3, 4), y = c("r", "s")))
+#'
+#' union(a, b) |> collect()
+#' union_all(a, b) |> collect()
+#' intersect(a, b) |> collect()
+#' setdiff(a, b) |> collect()
+#' setequal(a, b)
 NULL
 
 #' @rdname set-ops

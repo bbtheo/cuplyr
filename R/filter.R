@@ -207,6 +207,14 @@ filter.tbl_gpu <- function(.data, ..., .by = NULL, .preserve = FALSE) {
 #'
 #' @export
 #' @importFrom dplyr filter_out
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+#' gpu_df <- tbl_gpu(df)
+#'
+#' # drops the rows where the condition is TRUE, the opposite of filter()
+#' gpu_df |> filter_out(x > 4) |> collect()
 filter_out.tbl_gpu <- function(.data, ..., .by = NULL, .preserve = FALSE) {
   if (!is.null(.subset2(.data, "col_attrs")) && col_names_move(.data)) {
     return(rowwise_cpu(.data, "filter_out", reason = col_names_reason(.data)))
@@ -1273,6 +1281,11 @@ filter_eval_mask <- function(.data, quo, keep) {
 #' @return A `tbl_gpu` without the incomplete rows.
 #' @export
 #' @importFrom stats na.omit
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' df <- data.frame(x = c(1, NA, 3), y = c("a", "b", NA))
+#' na.omit(tbl_gpu(df)) |> collect()
 na.omit.tbl_gpu <- function(object, ...) {
   nms <- current_schema(object)$names
   if (length(nms) == 0L) {

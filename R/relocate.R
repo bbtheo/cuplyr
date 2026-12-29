@@ -7,7 +7,8 @@
 #' Moves columns of a GPU table to a new position, similar to
 #' `dplyr::relocate()`. The reorder runs on the GPU as a column selection,
 #' like [select.tbl_gpu()]; a rename (`relocate(df, a = x)`) only changes the
-#' column names, like [rename.tbl_gpu()].
+#' column names, like [rename.tbl_gpu()]. Like `select()` and `rename()`,
+#' `relocate()` shares the input's columns: it allocates no new column data.
 #'
 #' @param .data A `tbl_gpu` object created by [tbl_gpu()].
 #' @param ... Columns to move (tidyselect syntax; may include `new = old`

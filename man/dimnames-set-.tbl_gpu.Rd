@@ -18,3 +18,10 @@ The modified \code{tbl_gpu} object.
 Only the column names can be set (\code{colnames(x) <- value}); rows are
 unnamed, so \code{value[[1]]} must be \code{NULL}.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8), cyl = c(6, 4)))
+colnames(gpu_cars) <- c("miles_per_gallon", "cylinders")
+colnames(gpu_cars)
+\dontshow{\}) # examplesIf}
+}

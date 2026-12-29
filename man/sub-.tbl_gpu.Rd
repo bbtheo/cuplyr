@@ -58,3 +58,12 @@ Divergences from tibble, all loud errors: duplicated columns
 subscripts (\code{x[m]}, and the soft-deprecated one-column matrix row subscript
 \code{x[m, ]}, which tibble still accepts with a deprecation notice).
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+gpu_df <- tbl_gpu(data.frame(a = 1:4, b = c("w", "x", "y", "z"), c = c(2.5, 3.5, 4.5, 5.5)))
+gpu_df[1:2, ] |> collect()
+gpu_df[, c("a", "c")] |> collect()
+gpu_df[gpu_df$a > 2, "b"] |> collect()
+\dontshow{\}) # examplesIf}
+}

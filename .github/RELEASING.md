@@ -237,14 +237,12 @@ them and opens a pull request that adds the rows to
 
 ## Gating the lockfile pull request
 
-*This is the proposed procedure; the maintainers have not decided it yet.*
-
 The pull request that adds the rows is opened by `github-actions[bot]` from the
 branch `feat/lock-binding-0.3.0` with the workflow's `GITHUB_TOKEN`. The `main`
 branch requires the `gpu-gate` status that only the GPU merge gate posts, so
 the merge button alone is refused; the gate does not read the GitHub Actions
 checks, and the bot's pull request starts none (see the note on `GITHUB_TOKEN`
-below). Proposed, so that the rows go through the gate like every other change
+below). So that the rows go through the gate like every other change
 and the commit has a maintainer as its author: once the release check above
 has passed and the draft is published, a maintainer adds the release's rows
 to `main`'s current `inst/runtime/binding.tsv`, on a branch of their own cut

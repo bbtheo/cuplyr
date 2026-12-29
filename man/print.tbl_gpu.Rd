@@ -54,6 +54,13 @@ preview of the first rows of each column. Only those rows are copied from the
 GPU, never the whole table. A lazy table with pending steps is run to show it
 (see \code{\link[=tbl_gpu]{tbl_gpu()}}).
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+gpu_df <- tbl_gpu(data.frame(x = 1:3, y = c("a", "b", "c")))
+print(gpu_df)
+print(gpu_df, n = 2)
+\dontshow{\}) # examplesIf}
+}
 \seealso{
 \code{\link[=glimpse.tbl_gpu]{glimpse.tbl_gpu()}} for the preview \code{print()} uses.
 }

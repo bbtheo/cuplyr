@@ -1241,6 +1241,20 @@ filtering_join <- function(join_type, x, y, by, copy, na_matches, user_env) {
 #' @rdname mutating-joins
 #' @export
 #' @importFrom dplyr left_join
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' orders <- tbl_gpu(data.frame(id = c(1L, 2L, 3L, 4L), item = c("pen", "ink", "pad", "cap")))
+#' prices <- tbl_gpu(data.frame(item = c("pen", "ink", "pad"), price = c(1.5, 4, 2.25)))
+#'
+#' # every order, with its price where there is one
+#' left_join(orders, prices, by = "item") |> collect()
+#' # only the orders that have a price
+#' inner_join(orders, prices, by = "item") |> collect()
+#' # every price, with the orders that match
+#' right_join(orders, prices, by = "item") |> collect()
+#' # every row of both
+#' full_join(orders, prices, by = "item") |> collect()
 left_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE,
                               suffix = c(".x", ".y"), ..., keep = NULL,
                               na_matches = "na", multiple = "all",
@@ -1321,6 +1335,16 @@ right_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE,
 #' @rdname semi-anti-joins
 #' @export
 #' @importFrom dplyr semi_join
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' orders <- tbl_gpu(data.frame(id = c(1L, 2L, 3L, 4L), item = c("pen", "ink", "pad", "cap")))
+#' prices <- tbl_gpu(data.frame(item = c("pen", "ink", "pad"), price = c(1.5, 4, 2.25)))
+#'
+#' # orders that have a price, with no price column added
+#' semi_join(orders, prices, by = "item") |> collect()
+#' # orders that have no price
+#' anti_join(orders, prices, by = "item") |> collect()
 semi_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE, ...,
                               na_matches = "na") {
   rlang::check_dots_empty0(...)
@@ -1373,6 +1397,14 @@ anti_join.tbl_gpu <- function(x, y, by = NULL, copy = FALSE, ...,
 #'   survives suffixing unchanged.
 #' @export
 #' @importFrom dplyr cross_join
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' sizes <- tbl_gpu(data.frame(size = c("S", "M", "L")))
+#' colours <- tbl_gpu(data.frame(colour = c("red", "blue")))
+#'
+#' # every size with every colour: 3 * 2 rows
+#' cross_join(sizes, colours) |> collect()
 cross_join.tbl_gpu <- function(x, y, ..., copy = FALSE, suffix = c(".x", ".y")) {
   rlang::check_dots_empty0(...)
   y <- dplyr::auto_copy(x, y, copy = copy)

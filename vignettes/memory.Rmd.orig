@@ -35,12 +35,12 @@ library(dplyr)
 
 ## The three resources
 
-When it loads, cuplyr installs one RMM memory resource. Every GPU allocation in
-the R process goes through it.
+cuplyr installs one RMM memory resource, at the first GPU call (`library(cuplyr)`
+is one). Every GPU allocation in the R process goes through it.
 
 | Resource | What it is | Speed per allocation | Memory after you drop a table | Sharing the card |
 |---|---|---|---|---|
-| `"async"` (default) | CUDA's stream-ordered allocator (`cudaMallocAsync`) | Fast. Within 1-3% of the pool on real tables; a few per cent slower on very small ones (1,000 rows), 0.01-0.1 ms per call | Cached for reuse until `gpu_gc()` returns it, or returned by CUDA with the opt-in `cuplyr.release_threshold` | Good, `gpu_gc()` hands back what you dropped |
+| `"async"` (default) | CUDA's stream-ordered allocator (`cudaMallocAsync`) | Fast. Within 1-3% of the pool on real tables; a few per cent slower on very small ones (1,000 rows), 0.01-0.1 ms per call | Cached for reuse until `gpu_gc()` returns it, or returned by CUDA with the opt-in `cuplyr.release_threshold` | Good with `gpu_gc()`. From `library(cuplyr)` on, the session holds up to 1 GiB (`cuplyr.pool_initial`) even with no tables. `gpu_gc()` hands that back, and what you dropped |
 | `"pool"` | RMM's pool, one big reservation split into columns | Fast | Kept until the R session ends, the pool never shrinks | Poor, the card stays as full as your peak |
 | `"cuda"` | No resource, a plain `cudaMalloc`/`cudaFree` per column | Slowest | Returned to the device when R collects the table | Good, but every allocation pays the driver |
 

@@ -11,6 +11,11 @@
 #' @return A named character vector.
 #' @export
 #' @importFrom pillar tbl_sum
+#'
+#' @examplesIf has_gpu()
+#' gpu_df <- tbl_gpu(data.frame(x = 1:3, y = c("a", "b", "c")))
+#' # the header lines that print() puts above the table
+#' pillar::tbl_sum(gpu_df)
 tbl_sum.tbl_gpu <- function(x, ...) {
   out <- stats::setNames(
     pillar::dim_desc(x),
@@ -131,6 +136,11 @@ format.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL
 #'   as a character vector.
 #' @seealso [glimpse.tbl_gpu()] for the preview `print()` uses.
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' gpu_df <- tbl_gpu(data.frame(x = 1:3, y = c("a", "b", "c")))
+#' print(gpu_df)
+#' print(gpu_df, n = 2)
 print.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL,
                           max_footer_lines = NULL) {
   writeLines(format(x, width = width, ..., n = n, max_extra_cols = max_extra_cols,

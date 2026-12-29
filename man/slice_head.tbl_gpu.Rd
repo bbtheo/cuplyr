@@ -34,3 +34,13 @@ Keeps the first \code{n} (or \code{prop} fraction of) rows of a GPU table, as
 dplyr: in ascending group-key order (an \code{NA} key last) after \code{group_by()},
 and in the order each group first appears in \code{.data} with \code{by}.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+gpu_df <- tbl_gpu(df)
+slice_head(gpu_df, n = 2) |> collect()
+# the first row of each group
+gpu_df |> group_by(g) |> slice_head(n = 1) |> collect()
+\dontshow{\}) # examplesIf}
+}

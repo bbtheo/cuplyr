@@ -27,3 +27,13 @@ as a \code{tbl_gpu}.
 \code{tbl_gpu} methods for dplyr's \code{\link[dplyr:same_src]{dplyr::same_src()}} and \code{\link[dplyr:auto_copy]{dplyr::auto_copy()}}
 generics, used by the join verbs' \verb{copy =} handling.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+gpu_df <- tbl_gpu(data.frame(x = 1:3))
+same_src(gpu_df, gpu_df)
+same_src(gpu_df, data.frame(x = 1:3))
+# auto_copy() uploads a data frame so that it can be joined to a GPU table
+auto_copy(gpu_df, data.frame(x = 1:3), copy = TRUE)
+\dontshow{\}) # examplesIf}
+}

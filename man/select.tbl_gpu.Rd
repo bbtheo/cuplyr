@@ -65,9 +65,11 @@ pending operations is computed first to get that count.
 
 \subsection{Performance}{
 
-Select operations involve copying column data to a new table structure.
-For very wide tables, selecting fewer columns can significantly reduce
-memory usage and improve performance of subsequent operations.
+\code{select()}, \code{\link[=rename.tbl_gpu]{rename.tbl_gpu()}} and \code{\link[=relocate.tbl_gpu]{relocate.tbl_gpu()}} share the input's
+columns. They allocate no new column data, and a rename only changes
+names. For very wide tables, selecting fewer columns still lowers the
+memory that later operations (a filter or a join, say) need, because
+they then work on fewer columns.
 }
 }
 \examples{

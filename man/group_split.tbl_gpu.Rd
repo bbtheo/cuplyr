@@ -28,3 +28,11 @@ per group. The pieces are \code{tbl_gpu} tables, as dplyr's pieces have the
 class of the ungrouped input, and the \code{list_of} prototype is a 0-row
 \code{tbl_gpu}. A table left with no columns (every column dropped by \code{.keep = FALSE}) runs in dplyr on the CPU.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+# a list with one GPU table per group
+tbl_gpu(df) |> group_by(g) |> group_split()
+\dontshow{\}) # examplesIf}
+}

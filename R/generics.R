@@ -30,7 +30,7 @@
 #' @return A new `tbl_gpu`.
 #' @export
 #' @importFrom dplyr dplyr_row_slice
-#' @keywords internal
+#' @noRd
 dplyr_row_slice.tbl_gpu <- function(data, i, ..., preserve = FALSE) {
   if (is.logical(i)) {
     i <- which(i)
@@ -102,7 +102,7 @@ dplyr_row_slice.tbl_gpu <- function(data, i, ..., preserve = FALSE) {
 #' @return A new `tbl_gpu`.
 #' @export
 #' @importFrom dplyr dplyr_col_modify
-#' @keywords internal
+#' @noRd
 dplyr_col_modify.tbl_gpu <- function(data, cols) {
   if (length(cols) == 0) {
     return(data)
@@ -196,8 +196,8 @@ apply_col_changes <- function(x, m, final_names, new_cols) {
 #' it were real tabular data, which would error (or silently corrupt) the
 #' moment `df_to_gpu()` saw an external pointer as a "column".
 #'
-#' Because of this, [dplyr_row_slice.tbl_gpu()] and
-#' [dplyr_col_modify.tbl_gpu()] (above) deliberately do NOT call
+#' Because of this, `dplyr_row_slice.tbl_gpu()` and
+#' `dplyr_col_modify.tbl_gpu()` (above) deliberately do NOT call
 #' `dplyr::dplyr_reconstruct()` themselves -- their own results are already
 #' fully-formed `tbl_gpu` objects, so routing them through the top-level
 #' function would trigger this exact mangling for no benefit. This method
@@ -210,7 +210,7 @@ apply_col_changes <- function(x, m, final_names, new_cols) {
 #' @return A `tbl_gpu` object.
 #' @export
 #' @importFrom dplyr dplyr_reconstruct
-#' @keywords internal
+#' @noRd
 dplyr_reconstruct.tbl_gpu <- function(data, template) {
   if (is_tbl_gpu(data)) {
     return(data)
@@ -297,6 +297,13 @@ dplyr_reconstruct.tbl_gpu <- function(data, template) {
 #' @param drop If `TRUE` and the result has one column, return the column.
 #' @return A `tbl_gpu`, or a vector when `drop = TRUE` selects one column.
 #' @export
+#'
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' gpu_df <- tbl_gpu(data.frame(a = 1:4, b = c("w", "x", "y", "z"), c = c(2.5, 3.5, 4.5, 5.5)))
+#' gpu_df[1:2, ] |> collect()
+#' gpu_df[, c("a", "c")] |> collect()
+#' gpu_df[gpu_df$a > 2, "b"] |> collect()
 `[.tbl_gpu` <- function(x, i, j, drop = FALSE) {
   # Subscript labels and the error call are the user's, as in tibble.
   i_arg <- substitute(i)

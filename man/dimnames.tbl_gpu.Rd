@@ -16,3 +16,10 @@
 Rows are unnamed; the column names are the table's current names (no plan
 is run), so \code{colnames()} works.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+gpu_cars <- tbl_gpu(data.frame(mpg = c(21, 22.8), cyl = c(6, 4)))
+dimnames(gpu_cars)
+colnames(gpu_cars)
+\dontshow{\}) # examplesIf}
+}

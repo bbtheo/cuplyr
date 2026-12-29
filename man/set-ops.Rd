@@ -70,6 +70,19 @@ These run in dplyr on the CPU: tables with duplicated column names; a
 or a one-column matrix column, which dplyr combines by its own rules
 (except in \code{setequal()}); and a rowwise \code{x}.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+a <- tbl_gpu(data.frame(x = c(1, 2, 3), y = c("p", "q", "r")))
+b <- tbl_gpu(data.frame(x = c(3, 4), y = c("r", "s")))
+
+union(a, b) |> collect()
+union_all(a, b) |> collect()
+intersect(a, b) |> collect()
+setdiff(a, b) |> collect()
+setequal(a, b)
+\dontshow{\}) # examplesIf}
+}
 \seealso{
 \link{tbl_gpu-rbind} for \code{dplyr::bind_rows()} and \code{dplyr::bind_cols()}
 on GPU tables.

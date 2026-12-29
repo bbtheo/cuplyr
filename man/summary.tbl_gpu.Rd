@@ -20,3 +20,9 @@ once and returns \code{summary()} of the collected table. Like
 \link[=tbl_gpu-coerce]{as.data.frame()}, it hands back a host object, so it is not
 reported as a CPU fallback.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+gpu_df <- tbl_gpu(data.frame(x = c(1, 2, 3, 4), y = c(10, 20, 30, 40)))
+summary(gpu_df)
+\dontshow{\}) # examplesIf}
+}

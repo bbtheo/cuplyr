@@ -63,6 +63,11 @@
 
 \item{...}{Must be empty.}
 }
+\value{
+A \code{tbl_gpu}: \code{x} with the rows of \code{y} inserted, updated, patched,
+upserted or deleted. The result is a new table; \code{x} is not changed
+(\code{in_place = TRUE} is an error, as for any table that is not a database).
+}
 \description{
 \code{rows_insert()}, \code{rows_append()}, \code{rows_update()}, \code{rows_patch()},
 \code{rows_upsert()} and \code{rows_delete()} for \code{tbl_gpu}. Tables whose columns are
@@ -75,4 +80,15 @@ joins, a \code{y} that is not a \code{tbl_gpu} needs \code{copy = TRUE}. A lazy 
 computed at call time (the verbs are not nodes of the lazy plan), and the
 result stays lazy.
 }
-\keyword{internal}
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+x <- tbl_gpu(data.frame(id = 1:3, v = c(10, 20, 30)))
+y <- data.frame(id = c(2L, 4L), v = c(21, 40))
+
+x |> rows_update(y[1, ], by = "id", copy = TRUE) |> collect()
+x |> rows_upsert(y, by = "id", copy = TRUE) |> collect()
+# id 4 is not in x: with unmatched = "ignore" it is skipped, not an error
+x |> rows_delete(y["id"], by = "id", copy = TRUE, unmatched = "ignore") |> collect()
+\dontshow{\}) # examplesIf}
+}

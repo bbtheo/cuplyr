@@ -36,3 +36,13 @@ dropped. It runs like \code{filter()}: the same conditions run on the GPU,
 with the same window predicates, \code{.by}, CPU fallbacks, and eager and lazy
 modes.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+gpu_df <- tbl_gpu(df)
+
+# drops the rows where the condition is TRUE, the opposite of filter()
+gpu_df |> filter_out(x > 4) |> collect()
+\dontshow{\}) # examplesIf}
+}

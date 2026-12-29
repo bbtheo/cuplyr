@@ -75,3 +75,17 @@ every value dplyr does.
 \code{dplyr::bind_cols(list)} instead of \code{list_cbind()}.
 }
 
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+a <- tbl_gpu(data.frame(id = 1:2, x = c(1.5, 2.5)))
+b <- tbl_gpu(data.frame(id = 3L, x = 3.5))
+
+# dplyr's bind_rows() binds GPU tables on the GPU; .id names the source
+dplyr::bind_rows(first = a, second = b, .id = "source") |> collect()
+
+# rbind() and cbind() work on a tbl_gpu too
+rbind(a, b) |> collect()
+cbind(a, y = c("p", "q")) |> collect()
+\dontshow{\}) # examplesIf}
+}

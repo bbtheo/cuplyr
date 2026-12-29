@@ -26,6 +26,15 @@
 (matching dplyr 1.0.0+, where the \code{...} argument of both was
 deprecated then made defunct -- passing anything here is an error).}
 }
+\value{
+\code{group_data()} returns a data frame: a tibble, or a plain
+\code{data.frame} for an ungrouped table made from one, as in dplyr.
+\code{group_keys()} returns a tibble. \code{group_rows()}
+returns a list of integer row positions, one element per group.
+\code{group_indices()} returns an integer vector with one group number per row.
+\code{group_size()} returns an integer vector with one row count per group, and
+\code{n_groups()} returns the number of groups as one integer.
+}
 \description{
 \code{group_data()} (and the queries derived from it below) report the
 \emph{grouping structure} that dplyr's \code{grouped_df} carries as an attribute.
@@ -33,7 +42,7 @@ A \code{tbl_gpu} has no such attribute, so \code{cuplyr} computes it on demand w
 one GPU groupby. All of them run on the GPU.
 }
 \details{
-\code{group_data()} returns a tibble of the grouping columns (in ascending key
+\code{group_data()} returns a data frame of the grouping columns (in ascending key
 order, \code{NA} sorted last, as in dplyr) plus a \code{.rows}
 list-of column of 1-based row indices; called on an ungrouped table it
 returns a single row whose \code{.rows} holds every row, in original order.
@@ -42,4 +51,16 @@ returns a single row whose \code{.rows} holds every row, in original order.
 \code{group_data()}'s row order); \code{group_size()} is the per-group row count
 (\code{group_data()} order); \code{n_groups()} is the group count.
 }
-\keyword{internal}
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+g <- tbl_gpu(data.frame(g = c("b", "a", "b"), v = 1:3)) |> group_by(g)
+
+group_data(g)
+group_keys(g)
+group_rows(g)
+group_indices(g)
+group_size(g)
+n_groups(g)
+\dontshow{\}) # examplesIf}
+}

@@ -121,6 +121,17 @@ bind_rows_list <- function(args, .id = NULL, call = rlang::caller_env()) {
 #'   column.
 #' @name tbl_gpu-rbind
 #' @aliases tbl_gpu-bind
+#' @examplesIf has_gpu()
+#' library(dplyr)
+#' a <- tbl_gpu(data.frame(id = 1:2, x = c(1.5, 2.5)))
+#' b <- tbl_gpu(data.frame(id = 3L, x = 3.5))
+#'
+#' # dplyr's bind_rows() binds GPU tables on the GPU; .id names the source
+#' dplyr::bind_rows(first = a, second = b, .id = "source") |> collect()
+#'
+#' # rbind() and cbind() work on a tbl_gpu too
+#' rbind(a, b) |> collect()
+#' cbind(a, y = c("p", "q")) |> collect()
 #' @export
 rbind.tbl_gpu <- function(..., deparse.level = 1) {
   gpu_bind_rows(...)

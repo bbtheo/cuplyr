@@ -18,3 +18,10 @@ A named character vector.
 dplyr's \code{tbl_sum()} for a data frame or tibble: \code{"A tibble"} (\code{"A data frame"} for an ungrouped table from a plain \code{data.frame}) with the
 dimensions, plus the groups of a grouped table.
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+gpu_df <- tbl_gpu(data.frame(x = 1:3, y = c("a", "b", "c")))
+# the header lines that print() puts above the table
+pillar::tbl_sum(gpu_df)
+\dontshow{\}) # examplesIf}
+}

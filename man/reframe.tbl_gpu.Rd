@@ -50,3 +50,13 @@ probability drops its element names (\code{"10\%"}, \code{"90\%"}). The CPU path
 them, as dplyr does.
 }
 
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(g = c("a", "a", "b", "b", "c"), x = c(5, 3, 8, 1, 6), y = 1:5)
+# reframe() may return any number of rows per group
+tbl_gpu(df) |>
+  reframe(range = range(x), .by = g) |>
+  collect()
+\dontshow{\}) # examplesIf}
+}

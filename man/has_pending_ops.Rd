@@ -15,3 +15,16 @@ Logical. \code{TRUE} if there are pending operations.
 \description{
 Check if a tbl_gpu has pending lazy operations
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+df <- data.frame(x = 1:3)
+has_pending_ops(tbl_gpu(df))
+
+lazy <- tbl_gpu(df, lazy = TRUE) |> filter(x > 1)
+has_pending_ops(lazy)
+
+# compute() runs the plan
+has_pending_ops(compute(lazy))
+\dontshow{\}) # examplesIf}
+}

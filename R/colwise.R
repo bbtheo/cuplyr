@@ -294,7 +294,7 @@ colwise_called_by_tbl_if_vars <- function(n) {
 #' @return A data frame, or `.data`.
 #' @importFrom dplyr tbl_ptype
 #' @export
-#' @keywords internal
+#' @noRd
 tbl_ptype.tbl_gpu <- function(.data) {
   if (!colwise_called_by_tbl_if_vars(sys.parent())) {
     return(.data)

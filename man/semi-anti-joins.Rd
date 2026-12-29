@@ -47,3 +47,15 @@ string columns; other shapes run in dplyr on the CPU, as for the mutating
 joins (set \code{options(cuplyr.fallback = "warn")} to be told when; see
 \link{cuplyr-fallback}).
 }
+\examples{
+\dontshow{if (has_gpu()) withAutoprint(\{ # examplesIf}
+library(dplyr)
+orders <- tbl_gpu(data.frame(id = c(1L, 2L, 3L, 4L), item = c("pen", "ink", "pad", "cap")))
+prices <- tbl_gpu(data.frame(item = c("pen", "ink", "pad"), price = c(1.5, 4, 2.25)))
+
+# orders that have a price, with no price column added
+semi_join(orders, prices, by = "item") |> collect()
+# orders that have no price
+anti_join(orders, prices, by = "item") |> collect()
+\dontshow{\}) # examplesIf}
+}
