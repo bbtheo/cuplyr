@@ -199,6 +199,31 @@ test_that("mostly distinct text after another key is not ranked", {
   expect_equal(p16_both(d, function(x) arrange(x, g, k), "text_rank"), c(eager = 1, lazy = 1))
 })
 
+test_that("the distinct limit counts the rows that are not NA", {
+  skip_if_no_gpu()
+  t409_defaults()
+  # Half NA and every other value distinct: the strings don't repeat, so ranking can't pay
+  withr::local_seed(14)
+  n <- 20000L
+  half <- rep(NA_character_, n)
+  idx <- sample.int(n, n / 2)
+  unique_rest <- half
+  unique_rest[idx] <- sprintf("%08d", sample.int(1e8, n / 2))
+  d <- tibble::tibble(i = seq_len(n), g = unique_rest)
+  expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
+                        "text_rank"), c(eager = 0, lazy = 0))
+  # Half NA and the rest repeating (half of them distinct): ranked
+  repeating <- half
+  repeating[idx] <- sprintf("customer-%05d", sample.int(n / 4, n / 2, TRUE))
+  d$g <- repeating
+  expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(d, function(x) arrange(x, desc(g), i), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
+                        "text_rank"), c(eager = 1, lazy = 1))
+})
+
 test_that("all-NA, constant, one-value and empty-string text keys", {
   skip_if_no_gpu()
   t409_defaults()
