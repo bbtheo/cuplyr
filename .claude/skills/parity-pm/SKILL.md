@@ -221,9 +221,8 @@ Up to 4 rounds. Each round is coder, then tester, then reviewer:
 
 | Round | Coder spawn |
 |---|---|
-| 1 | `coder` agent, defaults (Sonnet, medium effort) |
-| 2 | `coder` agent with `effort: high` |
-| 3, 4 | `coder` agent with `model: opus`, `effort: high` (escalation; same branch, continue from current state) |
+| 1 | `coder` agent, defaults (Opus 5.6, medium effort) |
+| 2, 3, 4 | `coder` agent with `effort: high` (same branch, continue from current state) |
 
 Spawn each subagent with `run_in_background: false`; the rounds are
 sequential.

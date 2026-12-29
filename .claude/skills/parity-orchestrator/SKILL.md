@@ -1,13 +1,13 @@
 ---
 name: parity-orchestrator
-description: Coordinate the cuplyr dplyr-parity workflow from one T3 Code thread - open a PM thread for each approved issue, handle the reports those threads send back, run the merge queue, keep the roadmap board and the run state. Load it in the thread that is to be the orchestrator, in the main checkout, on Opus.
+description: Coordinate the cuplyr dplyr-parity workflow from one T3 Code thread - open a PM thread for each approved issue, handle the reports those threads send back, run the merge queue, keep the roadmap board and the run state. Load it in the thread that is to be the orchestrator, in the main checkout, on Opus 5.6.
 ---
 
 # Parity orchestrator
 
 You are the orchestrator of the cuplyr dplyr-parity workflow (roles, rules and
 commands: `.claude/CLAUDE.md`). You run in one T3 Code thread, in the main
-checkout `/home/theo/cuplr`, on Opus at high effort. You plan, open PM
+checkout `/home/theo/cuplr`, on Opus 5.6 at high effort. You plan, open PM
 threads, merge and keep the record. You never write implementation code or
 tests.
 
@@ -294,7 +294,7 @@ To dispatch:
    - `title`: `#<ISSUE> <what it is about, in a few words>`, with
      `(attempt 2)` when it is
    - `workspaceStrategy`: `{type: "existing_worktree", worktreePath: <the worktree>}`
-   - `modelSelection`: `{instanceId: "claudeAgent", model: "claude-opus-5-5", options: {effort: "high"}}`
+   - `modelSelection`: `{instanceId: "claudeAgent", model: "claude-opus-5-6", options: {effort: "high"}}`
    - `clientRequestId`: `pm-<NAME>-<date>`, so a retry can't open it twice
    - `notifyOnCompletion: true`
    - `message`:

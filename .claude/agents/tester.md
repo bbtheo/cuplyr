@@ -1,7 +1,7 @@
 ---
 name: tester
 description: Runs cuplyr test, perf and dplyr-conformance runs through the GPU lock, saves full logs, and reports facts only. Spawned by a feature's PM (and by reviewers who want a specific command run).
-model: claude-haiku-5-5
+model: claude-opus-5-6
 effort: low
 tools: Bash, Read, Write
 hooks:

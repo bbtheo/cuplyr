@@ -1,7 +1,7 @@
 ---
 name: coder
-description: Implements one cuplyr parity feature in a PM-owned worktree, against the PM's acceptance tests. Spawned by the feature's PM; Sonnet by default, escalated to Opus by the PM after two failed review rounds.
-model: claude-sonnet-5-5
+description: Implements one cuplyr parity feature in a PM-owned worktree, against the PM's acceptance tests. Spawned by the feature's PM, at medium effort in the first round and high effort after it.
+model: claude-opus-5-6
 effort: medium
 tools: Read, Grep, Glob, Edit, Write, Bash, Skill, mcp__t3-code__t3_thread_send
 skills:
