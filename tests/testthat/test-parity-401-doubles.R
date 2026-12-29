@@ -133,10 +133,13 @@ test_that("a double column converted in slices joins up, whichever path each sli
 test_that("a written exponent of 19 or more digits reads like any other large exponent", {
   skip_if_no_gpu()
   # The one value that changes with #401: before it the exponent overflowed and
-  # 55e17591458947326880999 read as 55. readr overflows too (into 5.5e-306); this is
-  # listed under "Differences from readr" in ?read_csv_gpu.
-  r <- p401d_read(c("55e17591458947326880999", "55e1759145894732688", "-55e17591458947326880999",
-                    "-55e1759145894732688", "55e-17591458947326880999", "55e-1759145894732688"))
-  expect_identical(r$got[c(1, 3, 5)], r$got[c(2, 4, 6)])
-  expect_identical(r$got[1:4], c(Inf, Inf, -Inf, -Inf))
+  # 55e17591458947326880999 read as 55. readr is not asked: its exponent is a 32-bit int,
+  # undefined past 2^31 (listed under "Differences from readr" in ?read_csv_gpu).
+  txt <- c("55e17591458947326880999", "55e1759145894732688", "-55e17591458947326880999",
+           "-55e1759145894732688", "55e-17591458947326880999", "55e-1759145894732688")
+  f <- withr::local_tempfile(fileext = ".csv")
+  writeLines(c("x;k", paste0(txt, ";1")), f)
+  got <- collect(read_csv_gpu(f, delim = ";", col_types = c(x = "double", k = "integer"), lazy = FALSE))$x
+  expect_identical(got[c(1, 3, 5)], got[c(2, 4, 6)])
+  expect_identical(got[1:4], c(Inf, Inf, -Inf, -Inf))
 })
